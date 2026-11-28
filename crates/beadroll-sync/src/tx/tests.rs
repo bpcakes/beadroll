@@ -323,6 +323,46 @@ fn an_event_nested_past_a_hundred_levels_is_refused() {
     .unwrap();
 }
 
+/// Payload diagnostics that happen to mention `timestamp` keep their own text rather than being
+/// mistaken for an event id minted past the year 2100, while a clock past 2100 still reports the
+/// clock diagnostic.
+#[test]
+fn validation_mentioning_timestamp_is_not_mistaken_for_a_clock_past_2100() {
+    let fixture = Fixture::new("");
+    locked(&fixture.ws, || -> Result<(), Error> {
+        let mut tx = Tx::new(&fixture.ws, &fixture.actor)?;
+        let uid = tx.state()?.resolve(&fixture.key).unwrap().uid().to_string();
+        let mut fields = Object::new();
+        fields.insert("timestamp".into(), Value::from("2026-01-01T00:00:00Z"));
+        let mut data = Object::new();
+        data.insert("fields".into(), Value::from(fields));
+        let refused = tx.emit(OpName::Set, Some(&uid), data, None);
+        assert_eq!(
+            refused,
+            Err(Error::Validation(
+                "field 'timestamp' is not writable".to_owned()
+            ))
+        );
+        Ok(())
+    })
+    .unwrap();
+
+    let future = Fixture::new("clock@always=at(4429000000000000000)");
+    locked(&future.ws, || -> Result<(), Error> {
+        let mut tx = Tx::new(&future.ws, &future.actor)?;
+        let uid = tx.state()?.resolve(&future.key).unwrap().uid().to_string();
+        let refused = tx.emit(OpName::Comment, Some(&uid), comment(), None);
+        assert_eq!(
+            refused,
+            Err(Error::Validation(
+                "the clock is beyond the year 2100; fix it before writing".to_owned()
+            ))
+        );
+        Ok(())
+    })
+    .unwrap();
+}
+
 /// An attempt scope routes ordinary edits with the claim and never changes later emission.
 #[test]
 fn attempt_emission_is_scoped_even_after_an_error() {

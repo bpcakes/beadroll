@@ -1469,9 +1469,10 @@ These were decided deliberately. Report problems *with* them, not their existenc
   state `still_held` reads) is freed as before. Libraries never leak: `run_with`, which `cargo
   xtask bead` and in-process tests call, frees the state when the run ends, so a test that runs
   bead twice in a process accumulates nothing, and `writing`, `coordinated`, `view` and
-  pancake-studio's use of `beadroll-core` keep their ordinary lifetimes. `log` and `machines`,
-  which load the journal beside the state they replay, are not given the rule here (X09 changes
-  them). The other half is the write's: `writing` and each round of `coordinated` held their
+  pancake-studio's use of `beadroll-core` keep their ordinary lifetimes. `log` and `machines`
+  were not given the rule in X10, while they loaded the journal beside the state they replayed;
+  once X09 moved them onto the projection, `roll-9rqv.1` gave both `Outcome::answered_from` too.
+  The other half is the write's: `writing` and each round of `coordinated` held their
   transaction, which owns the store's whole projection (83 ms to free at 200,000 events), inside
   `locked`, so every command waiting for the store lock waited for the free too; both now keep the
   transaction outside the closure and drop it after the lock is let go of, and it is freed, not

@@ -74,7 +74,7 @@ pub(crate) fn log(
     if lines.is_empty() {
         lines.push("No events".into());
     }
-    Ok(Outcome::new(Value::Array(result), lines))
+    Ok(Outcome::new(Value::Array(result), lines).answered_from(st))
 }
 
 /// One event as `log` shows it: its row, and its line, `title` after the issue when given (as
@@ -202,7 +202,7 @@ pub(crate) fn machines(ctx: &Context<'_>, name: Option<&OsStr>) -> Result<Outcom
     if lines.is_empty() {
         lines.push("No machines yet".to_owned());
     }
-    Ok(Outcome::new(Value::Array(rows), lines))
+    Ok(Outcome::new(Value::Array(rows), lines).answered_from(projection.into_state()))
 }
 
 /// Each machine the journal has seen, by id: how many events it wrote, its segments' records and

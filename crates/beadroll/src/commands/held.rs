@@ -12,7 +12,7 @@ use beadroll_test_support::Machine;
 
 use super::{
     CommentArgs, Context, CreateArgs, Failure, Outcome, OwnershipArgs, Transition, TransitionArgs,
-    UpdateArgs, claim, comments, create, dep, import, transition, update,
+    UpdateArgs, claim, comments, create, dep, history, import, info, transition, update,
 };
 use crate::testing::{actor, tracker, workspace};
 
@@ -288,5 +288,31 @@ fn a_write_with_nowhere_to_publish_itself_reads_no_state_after_it() {
     assert_eq!(
         ending, unclaimed,
         "an update that ends a claim read the store again"
+    );
+}
+
+/// `info`, `log` and `machines` hand the command line the state they answered from, and `info`
+/// diagnoses a store whose `meta.json` cannot be read without failing on `last_sync`.
+#[test]
+fn info_log_and_machines_hand_over_their_state_and_info_tolerates_bad_meta() {
+    let (sandbox, machine) = tracker();
+    let _one = issue(&machine, "one");
+    let ws = workspace(&machine, sandbox.origin(), &[]);
+    let actor = actor(&machine);
+    let ctx = Context {
+        ws: &ws,
+        actor: &actor,
+    };
+    assert!(holds(info::info(&ctx)), "info");
+    assert!(holds(history::log(&ctx, None, None)), "log");
+    assert!(holds(history::machines(&ctx, None)), "machines");
+
+    std::fs::write(ws.dir.join(beadroll_store::layout::META), b"not json").expect("corrupt meta");
+    let diagnosed = info::info(&ctx).expect("info diagnoses corrupt meta.json");
+    assert!(diagnosed.held.is_some(), "info with corrupt meta");
+    let body = diagnosed.result.expect("info json");
+    assert_eq!(
+        body.get("last_sync"),
+        Some(&beadroll_core::json::Value::Null)
     );
 }

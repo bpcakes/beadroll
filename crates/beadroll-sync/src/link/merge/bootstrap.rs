@@ -6,6 +6,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+use beadroll_git::IoError;
 use beadroll_store::{Failpoints, PreparedAtomic, complete_prefix, layout, prepare_atomic};
 
 use super::{Merging, attempt_shaped, newlines, segment_shaped};
@@ -140,7 +141,7 @@ fn prepare(
         let workers: Vec<_> = downloads
             .iter()
             .map(|download| {
-                std::thread::Builder::new()
+                let worker = std::thread::Builder::new()
                     .name("bead-download".to_owned())
                     .spawn_scoped(scope, move || {
                         if !download.attempt && download.data.is_empty() {
@@ -148,24 +149,30 @@ fn prepare(
                         } else {
                             prepare_atomic(&download.target, &download.data, failpoints).map(Some)
                         }
-                    })
+                    });
+                (&download.target, worker)
             })
             .collect();
         workers
             .into_iter()
-            .map(|worker| match worker {
-                Ok(worker) => worker.join().unwrap_or_else(|_| {
-                    Err(beadroll_store::Error::io_message(
-                        "journal preparation worker failed",
-                    ))
-                }),
-                Err(error) => Err(beadroll_store::Error::io_message(format!(
-                    "cannot start journal preparation: {error}"
-                ))),
-            })
-            .map(|result| result.map_err(Error::from))
+            .map(|(target, worker)| worker_outcome(target, worker))
             .collect()
     })
+}
+
+fn worker_outcome<T>(
+    target: &Path,
+    worker: std::io::Result<std::thread::ScopedJoinHandle<'_, Result<T, beadroll_store::Error>>>,
+) -> Result<T, Error> {
+    let result = match worker {
+        Ok(worker) => worker.join().unwrap_or_else(|_| {
+            Err(beadroll_store::Error::io_message(
+                "journal preparation worker failed",
+            ))
+        }),
+        Err(error) => Err(IoError::at(&error, target).into()),
+    };
+    result.map_err(Error::from)
 }
 
 #[cfg(test)]
@@ -209,5 +216,18 @@ mod tests {
         std::fs::remove_dir(&events).unwrap();
         std::os::unix::fs::symlink(sandbox.root().join("absent"), &events).unwrap();
         assert!(!independent_targets(&events, &canonical));
+    }
+
+    #[test]
+    fn worker_spawn_failure_names_target_without_os_error_number() {
+        let target = Path::new("/store/events/0000ab01/000001.jsonl");
+        let raw = std::io::Error::from_raw_os_error(13);
+        let err = worker_outcome::<()>(target, Err(raw)).unwrap_err();
+        let shown = err.to_string();
+        assert!(
+            shown.ends_with(": /store/events/0000ab01/000001.jsonl"),
+            "{shown}"
+        );
+        assert!(!shown.contains("os error"), "{shown}");
     }
 }

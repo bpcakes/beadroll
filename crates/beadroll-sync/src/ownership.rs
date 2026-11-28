@@ -4,6 +4,7 @@
 //! prevents them from landing. Receipts recognise accepted retries by the same actor without
 //! applying twice. Backoff never holds the store lock.
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 
 use beadroll_core::json::Value;
@@ -254,7 +255,7 @@ fn published(ws: &Workspace, link: &mut Link<'_>, remote: &Endpoint) -> Result<(
 /// brought (another machine's events) is not counted as this machine's to publish, while what is
 /// only here still is. Bookkeeping, as `note_sync` is: it never turns the refusal into another
 /// failure.
-fn note_fetched(ws: &Workspace, remote: &std::collections::HashMap<String, usize>) {
+fn note_fetched(ws: &Workspace, remote: &BTreeMap<String, usize>) {
     let Ok(meta) = ws.metadata(MetadataRead::Lenient) else {
         return;
     };
@@ -299,12 +300,74 @@ fn connection(
 
 #[cfg(test)]
 mod tests {
-    use super::Mode;
+    use std::collections::BTreeMap;
+    use std::ffi::OsString;
+    use std::sync::Arc;
+
+    use beadroll_core::json::{Object, Value};
+    use beadroll_store::{Settings, Workspace, layout};
+    use beadroll_test_support::{Sandbox, built_bead};
+
+    use super::{Mode, note_fetched};
 
     /// A claim made offline records the mode replay reads as provisional (`Claiming::provisional`).
     #[test]
     fn an_offline_claim_is_written_with_the_provisional_mode() {
         assert_eq!(Mode::Offline.as_str(), beadroll_core::op::PROVISIONAL);
         assert_ne!(Mode::Online.as_str(), beadroll_core::op::PROVISIONAL);
+    }
+
+    #[test]
+    fn note_fetched_writes_published_entries_in_deterministic_order() {
+        let sandbox = Sandbox::new(built_bead());
+        let home = sandbox.root().join("home");
+        let vars = BTreeMap::from([(OsString::from("BEAD_HOME"), home.into_os_string())]);
+        let settings = Arc::new(
+            Settings::from_process(
+                vars,
+                None,
+                sandbox.root().as_os_str().to_owned(),
+                sandbox.root().to_path_buf(),
+                &|_| None,
+            )
+            .unwrap(),
+        );
+        let ws = Workspace::new(settings, "store", None, None, Object::new()).unwrap();
+        let mut initial = Object::new();
+        initial.insert("events/bbbb0002/000001.jsonl".into(), Value::from(5));
+        initial.insert("events/dddd0004/000001.jsonl".into(), Value::from(1));
+        ws.save_meta(&[("published", Value::from(initial))])
+            .unwrap();
+
+        let remote = BTreeMap::from([
+            ("events/cccc0003/000001.jsonl".to_owned(), 3usize),
+            ("events/aaaa0001/000001.jsonl".to_owned(), 2usize),
+            ("events/bbbb0002/000001.jsonl".to_owned(), 2usize),
+            ("events/dddd0004/000001.jsonl".to_owned(), 4usize),
+        ]);
+        note_fetched(&ws, &remote);
+
+        let raw = std::fs::read_to_string(ws.dir.join(layout::META)).unwrap();
+        let parsed = beadroll_core::json::parse(raw.as_bytes()).unwrap().value;
+        let published = parsed.get("published").and_then(Value::as_object).unwrap();
+        let keys: Vec<&str> = published.keys().map(String::as_str).collect();
+        // Existing keys keep their written order; newly fetched paths follow in sorted order.
+        assert_eq!(
+            keys,
+            [
+                "events/bbbb0002/000001.jsonl",
+                "events/dddd0004/000001.jsonl",
+                "events/aaaa0001/000001.jsonl",
+                "events/cccc0003/000001.jsonl",
+            ]
+        );
+        assert_eq!(
+            published.get("events/bbbb0002/000001.jsonl"),
+            Some(&Value::from(5))
+        );
+        assert_eq!(
+            published.get("events/dddd0004/000001.jsonl"),
+            Some(&Value::from(4))
+        );
     }
 }

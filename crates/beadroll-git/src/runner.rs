@@ -181,6 +181,11 @@ impl Git<'_> {
         self.timeout.is_some()
     }
 
+    /// Where this git's unlinked output files live.
+    pub(crate) fn tmp(&self) -> &Path {
+        &self.env.tmp
+    }
+
     fn execute(self) -> Result<(Output, Vec<OsString>), Error> {
         let (command, out, err) = self.prepare()?;
         let waited = wait_for(command, self.timeout, self.kill_scope)?;
@@ -191,7 +196,7 @@ impl Git<'_> {
                 seconds: seconds(self.timeout.unwrap_or_default()),
             });
         };
-        Ok((finished(status, &out, &err)?, self.args))
+        Ok((finished(status, &out, &err, &self.env.tmp)?, self.args))
     }
 
     /// The command that runs this git, its output going to the two unlinked files returned with it.
@@ -237,16 +242,22 @@ fn seconds(timeout: Duration) -> String {
     text.strip_suffix('.').unwrap_or(text).to_owned()
 }
 
-/// A completed git's status and captured output.
-pub(crate) fn finished(status: ExitStatus, out: &File, err: &File) -> Result<Output, Error> {
+/// A completed git's status and captured output, naming `tmp` if reading an unlinked output file
+/// fails.
+pub(crate) fn finished(
+    status: ExitStatus,
+    out: &File,
+    err: &File,
+    tmp: &Path,
+) -> Result<Output, Error> {
     let ended = match status.code() {
         Some(code) => Ended::Exit(code),
         None => Ended::Signal(status.signal().unwrap_or_default()),
     };
     Ok(Output {
         ended,
-        stdout: read_whole(out)?,
-        stderr: read_whole(err)?,
+        stdout: read_whole(out, tmp)?,
+        stderr: read_whole(err, tmp)?,
     })
 }
 
@@ -364,11 +375,7 @@ fn wait_for(
         Err(error) => {
             drop(give);
             let _ = waiter.join();
-            // a directory to start in that is gone (a deleted worktree) fails the spawn as a git
-            // that is not there would: name what is missing
-            let missing = (command.get_current_dir()).filter(|dir| !dir.is_dir());
-            let blamed = missing.unwrap_or(Path::new("git"));
-            return Err(Error::Io(IoError::at(&error, blamed)));
+            return Err(spawn_error(&command, &error));
         }
     };
     let pid = child.id();
@@ -442,10 +449,17 @@ pub(crate) fn detach(command: &mut Command) {
     }
 }
 
-/// Reads `file` from the start without changing the shared offset, allowing surviving git
-/// children to keep appending.
-fn read_whole(file: &File) -> Result<Vec<u8>, Error> {
-    let io = |e: io::Error| Error::Io(IoError::bare(&e));
+/// An OS error from starting `command`: a directory to start in that is gone (a deleted worktree)
+/// fails the spawn as a missing `git` would, so name what is missing.
+pub(crate) fn spawn_error(command: &Command, error: &io::Error) -> Error {
+    let missing = command.get_current_dir().filter(|dir| !dir.is_dir());
+    Error::Io(IoError::at(error, missing.unwrap_or(Path::new("git"))))
+}
+
+/// Reads `file` (an unlinked file in `tmp`) from the start without changing the shared offset,
+/// allowing surviving git children to keep appending.
+fn read_whole(file: &File, tmp: &Path) -> Result<Vec<u8>, Error> {
+    let io = |e: io::Error| Error::Io(IoError::at(&e, tmp));
     let size = file.metadata().map_err(io)?.len();
     let mut data = vec![0; usize::try_from(size).unwrap_or(usize::MAX)];
     file.read_exact_at(&mut data, 0).map_err(io)?;
@@ -540,9 +554,9 @@ mod tests {
             tempfile::tempfile_in(&tmp).unwrap(),
         );
         // wait statuses: a signal in the low bits, an exit code in the next byte
-        let killed = finished(ExitStatus::from_raw(libc::SIGKILL), &out, &err).unwrap();
+        let killed = finished(ExitStatus::from_raw(libc::SIGKILL), &out, &err, &tmp).unwrap();
         assert!(killed.killed() && !killed.success());
-        let exited = finished(ExitStatus::from_raw(128 << 8), &out, &err).unwrap();
+        let exited = finished(ExitStatus::from_raw(128 << 8), &out, &err, &tmp).unwrap();
         assert!(!exited.killed() && !exited.success());
         assert_eq!(exited.ended, Ended::Exit(128));
         assert_eq!(killed.ended, Ended::Signal(libc::SIGKILL));

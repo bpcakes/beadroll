@@ -1,12 +1,8 @@
 //! The operating-system lock and the cache phase it protects have one lifetime.
 
-use std::fs::{File, OpenOptions};
-use std::os::unix::fs::OpenOptionsExt as _;
-
-use beadroll_git::IoError;
-
 use super::{LockState, Workspace};
-use crate::{Error, fs::FileMode, layout, private_dir, private_dirs};
+use crate::fs::LockedFile;
+use crate::{Error, layout, private_dir, private_dirs};
 
 /// An exclusive store lock. Dropping it invalidates the phase's cached identities before
 /// releasing the file lock, including when a caller unwinds.
@@ -14,7 +10,7 @@ use crate::{Error, fs::FileMode, layout, private_dir, private_dirs};
 #[must_use = "dropping the guard releases the store lock"]
 pub struct WorkspaceLock<'a> {
     workspace: &'a Workspace,
-    file: File,
+    _file: LockedFile,
 }
 
 impl Workspace {
@@ -33,32 +29,19 @@ impl Workspace {
         private_dir(&self.settings.home()?)?;
         private_dir(&self.dir)?;
         private_dirs(&self.events_dir)?;
-        let path = self.dir.join(layout::LOCK);
-        let file = OpenOptions::new()
-            .read(true)
-            .append(true)
-            .create(true)
-            .mode(FileMode::Private.bits())
-            .open(&path)
-            .map_err(|error| IoError::at(&error, &path))?;
-        file.lock().map_err(|error| IoError::at(&error, &path))?;
+        let file = LockedFile::open(&self.dir.join(layout::LOCK))?;
         self.set_holding(LockState::Locked);
         Ok(WorkspaceLock {
             workspace: self,
-            file,
+            _file: file,
         })
     }
 }
 
 impl Drop for WorkspaceLock<'_> {
     fn drop(&mut self) {
+        // Invalidated before `self.file` (`LockedFile`) drops and unlocks the descriptor.
         self.workspace.set_holding(LockState::Unlocked);
-        // Unlocked here, not when the file closes: a lock taken with `flock` lasts until every
-        // descriptor of the open file is closed, and a child that another thread is starting holds
-        // a copy of each until its exec closes them, so that the store would stay locked for a
-        // moment after the guard is gone (roll-x9x5). Should the unlock fail, the close still
-        // releases it.
-        let _ = self.file.unlock();
     }
 }
 

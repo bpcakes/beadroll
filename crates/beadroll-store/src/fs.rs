@@ -2,8 +2,10 @@
 //! directory listings that distinguish absence from unreadability.
 
 pub(crate) mod abandoned;
+mod locked;
 mod prepared;
 
+pub(crate) use locked::LockedFile;
 pub use prepared::{PreparedAtomic, prepare_atomic};
 
 use std::ffi::OsStr;

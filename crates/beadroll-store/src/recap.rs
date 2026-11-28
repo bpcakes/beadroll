@@ -2,10 +2,8 @@
 //! `BEAD_HOME`, found without a checkout, and the cursor, what it has shown of each.
 
 use std::collections::BTreeMap;
-use std::fs::OpenOptions;
 use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt as _;
-use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -15,6 +13,7 @@ use beadroll_core::recap::joined;
 use beadroll_core::text::printed_text;
 use beadroll_git::IoError;
 
+use crate::fs::LockedFile;
 use crate::{
     Error, FileMode, Settings, Unreadable, Workspace, dir_entries, layout, private_dir,
     read_json_text,
@@ -155,15 +154,7 @@ impl RecapCursor {
         settings.failpoints.hit("recap.before-save");
         let home = settings.home()?;
         private_dir(&home)?;
-        let path = home.join(LOCK);
-        let lock = OpenOptions::new()
-            .read(true)
-            .append(true)
-            .create(true)
-            .mode(FileMode::Private.bits())
-            .open(&path)
-            .map_err(|e| IoError::at(&e, &path))?;
-        lock.lock().map_err(|e| IoError::at(&e, &path))?;
+        let _lock = LockedFile::open(&home.join(LOCK))?;
         let path = home.join(CURSOR);
         let mut now = read_cursor(&path)?;
         for (id, (mark, placed)) in marks {
@@ -184,7 +175,6 @@ impl RecapCursor {
             FileMode::Private,
             &settings.failpoints,
         )?;
-        drop(lock);
         Ok(())
     }
 

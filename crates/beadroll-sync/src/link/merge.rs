@@ -81,7 +81,7 @@ pub(crate) struct Merged {
 
 #[derive(Default)]
 pub(crate) struct MergeFacts {
-    pub remote_counts: HashMap<String, usize>,
+    pub remote_counts: BTreeMap<String, usize>,
     pub forks: Vec<String>,
     pub confirmed: Vec<String>,
     pub confirmed_events: Vec<Value>,

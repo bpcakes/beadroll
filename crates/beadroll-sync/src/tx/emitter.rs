@@ -9,6 +9,7 @@ use beadroll_core::json::{Object, Value};
 use beadroll_core::op::OpName;
 use beadroll_core::projection::Record;
 use beadroll_core::state::State;
+use beadroll_core::time::MAX_MILLIS;
 use beadroll_store::{Workspace, encode_events, uuid7};
 
 use super::attempt::Route;
@@ -145,6 +146,13 @@ impl Emitter<'_> {
         let predecessor =
             (*self.predecessor).filter(|predecessor| sequenced && parent != Some(*predecessor));
         let id = event_id.map_or_else(|| uuid7(&self.ws.settings.clock), |minted| minted.0);
+        let emitted =
+            EventId::parse(&id).ok_or_else(|| Error::Validation("id is not a UUID".to_owned()))?;
+        if emitted.millis() > MAX_MILLIS {
+            return Err(Error::Validation(
+                "the clock is beyond the year 2100; fix it before writing".to_owned(),
+            ));
+        }
         let deps: Vec<Value> = (heads.iter().chain(&predecessor).chain(&parent))
             .map(|dep| Value::from(dep.to_string()))
             .collect();
@@ -162,15 +170,11 @@ impl Emitter<'_> {
             event.insert("where".into(), place.clone());
         }
         let event = Value::from(event);
-        let problem = event_problem(&event)
+        if let Some(problem) = event_problem(&event)
             .or_else(|| payload_problem(&event))
-            .or_else(|| write_problem(&event));
-        if let Some(problem) = problem {
-            return Err(Error::Validation(if problem.contains("timestamp") {
-                "the clock is beyond the year 2100; fix it before writing".to_owned()
-            } else {
-                problem
-            }));
+            .or_else(|| write_problem(&event))
+        {
+            return Err(Error::Validation(problem));
         }
         if event.deeper_than(MAX_NESTING) {
             return Err(Error::Validation(format!(
@@ -185,9 +189,6 @@ impl Emitter<'_> {
         if !sequenced {
             self.ownership.push(event.clone());
         }
-        // the id passed validation above; later emits build on it
-        let emitted = EventId::parse(&id)
-            .ok_or_else(|| Error::Validation(format!("{id} is not an event id")))?;
         self.heads.emitted(emitted, lane);
         self.emitted.push(Record {
             value: event,
