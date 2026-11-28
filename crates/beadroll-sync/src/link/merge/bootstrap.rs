@@ -170,7 +170,10 @@ fn worker_outcome<T>(
                 "journal preparation worker failed",
             ))
         }),
-        Err(error) => Err(IoError::at(&error, target).into()),
+        Err(error) => Err(beadroll_store::Error::io_message(format!(
+            "cannot start journal preparation: {}",
+            IoError::at(&error, target)
+        ))),
     };
     result.map_err(Error::from)
 }
@@ -219,11 +222,15 @@ mod tests {
     }
 
     #[test]
-    fn worker_spawn_failure_names_target_without_os_error_number() {
+    fn worker_spawn_failure_names_context_and_target_without_os_error_number() {
         let target = Path::new("/store/events/0000ab01/000001.jsonl");
         let raw = std::io::Error::from_raw_os_error(13);
         let err = worker_outcome::<()>(target, Err(raw)).unwrap_err();
         let shown = err.to_string();
+        assert!(
+            shown.starts_with("cannot start journal preparation: "),
+            "{shown}"
+        );
         assert!(
             shown.ends_with(": /store/events/0000ab01/000001.jsonl"),
             "{shown}"

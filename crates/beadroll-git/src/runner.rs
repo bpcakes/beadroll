@@ -596,4 +596,20 @@ mod tests {
         let error = empty.git(["--version"]).run().unwrap_err();
         assert_eq!(error.to_string(), "No such file or directory: git");
     }
+
+    #[test]
+    fn a_failed_output_read_names_the_capture_directory() {
+        let (scratch, _) = crate::testing::scratch();
+        let tmp = scratch.path().join("capture-tmp");
+        std::fs::create_dir(&tmp).unwrap();
+        let path = scratch.path().join("write-only-out");
+        std::fs::write(&path, b"stdout").unwrap();
+        let write_only = File::options().write(true).open(&path).unwrap();
+        let err = tempfile::tempfile_in(&tmp).unwrap();
+        let error = finished(ExitStatus::from_raw(0), &write_only, &err, &tmp).unwrap_err();
+        let Error::Io(io_error) = error else {
+            panic!("{error:?}");
+        };
+        assert_eq!(io_error.path.as_deref(), Some(tmp.as_path()));
+    }
 }

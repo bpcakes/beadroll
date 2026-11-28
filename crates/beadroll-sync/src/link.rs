@@ -22,7 +22,7 @@ mod write;
 pub(crate) use merge::Merged;
 pub use publish::PublishMode;
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::PathBuf;
@@ -76,7 +76,7 @@ pub struct Link<'a> {
     /// What git said about the last push that did not go through.
     pub last_error: String,
     /// What the remote holds, by path: lines per segment, one per attempt file.
-    pub remote_counts: BTreeMap<String, usize>,
+    pub remote_counts: HashMap<String, usize>,
     /// Paths whose local copy differed from the published one: kept beside it, replaced.
     pub forks: Vec<String>,
     /// This machine's pending attempts the last merge found accepted.
@@ -333,7 +333,7 @@ impl<'a> Link<'a> {
             env,
             object_format: None,
             last_error: String::new(),
-            remote_counts: BTreeMap::new(),
+            remote_counts: HashMap::new(),
             forks: Vec::new(),
             confirmed: Vec::new(),
             confirmed_events: Vec::new(),
@@ -531,7 +531,7 @@ impl<'a> Link<'a> {
 fn count_unpublished(
     ws: &Workspace,
     memo: &mut Memo,
-    remote_counts: &BTreeMap<String, usize>,
+    remote_counts: &HashMap<String, usize>,
 ) -> Result<i64, Error> {
     let mut count: i64 = 0;
     for path in segment_files(ws)? {
