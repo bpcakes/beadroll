@@ -154,7 +154,7 @@ impl RecapCursor {
         settings.failpoints.hit("recap.before-save");
         let home = settings.home()?;
         private_dir(&home)?;
-        let _lock = LockedFile::open(&home.join(LOCK))?;
+        let lock = LockedFile::open(&home.join(LOCK))?;
         let path = home.join(CURSOR);
         let mut now = read_cursor(&path)?;
         for (id, (mark, placed)) in marks {
@@ -169,13 +169,14 @@ impl RecapCursor {
             now.at = Some(now.at.map_or(at, |was| was.max(at)));
         }
         let text = json::write(&now.to_value(), Format::COMPACT)?;
-        crate::write_atomic(
+        let written = crate::write_atomic(
             &path,
             text.as_bytes(),
             FileMode::Private,
             &settings.failpoints,
-        )?;
-        Ok(())
+        );
+        drop(lock);
+        written
     }
 
     /// As its file holds it: `{"version": 1, "at": MILLIS, "workspaces": {ID: {"frontier":

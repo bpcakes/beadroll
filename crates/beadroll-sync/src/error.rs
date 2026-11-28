@@ -115,6 +115,7 @@ impl Error {
     pub fn os_error(&self) -> Option<&str> {
         let io = match self {
             Error::Store(beadroll_store::Error::Io(io))
+            | Error::Store(beadroll_store::Error::IoContext { source: io, .. })
             | Error::Store(beadroll_store::Error::Git(beadroll_git::Error::Io(io))) => io,
             _ => return None,
         };

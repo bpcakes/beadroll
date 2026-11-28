@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use beadroll_git::{IoError, strerror};
+use beadroll_git::IoError;
 use beadroll_store::{Failpoints, PreparedAtomic, complete_prefix, layout, prepare_atomic};
 
 use super::{Merging, attempt_shaped, newlines, segment_shaped};
@@ -170,11 +170,10 @@ fn worker_outcome<T>(
                 "journal preparation worker failed",
             ))
         }),
-        Err(error) => Err(IoError {
-            strerror: format!("cannot start journal preparation: {}", strerror(&error)),
-            ..IoError::at(&error, target)
-        }
-        .into()),
+        Err(error) => Err(beadroll_store::Error::io_context(
+            "cannot start journal preparation",
+            IoError::at(&error, target),
+        )),
     };
     result.map_err(Error::from)
 }
@@ -231,19 +230,21 @@ mod tests {
             b"/store/\xff/events/0000ab01/000001.jsonl",
         ));
         let raw = std::io::Error::from_raw_os_error(13);
+        let expected = beadroll_git::strerror(&raw);
         let err = worker_outcome::<()>(target, Err(raw)).unwrap_err();
-        assert!(err.os_error().is_some(), "{err:?}");
-        let Error::Store(beadroll_store::Error::Io(io)) = &err else {
+        assert_eq!(err.os_error(), Some(expected.as_str()));
+        let Error::Store(beadroll_store::Error::IoContext { context, source }) = &err else {
             panic!("{err:?}");
         };
-        assert_eq!(io.errno, Some(13));
-        assert_eq!(io.path.as_deref(), Some(target));
+        assert_eq!(*context, "cannot start journal preparation");
+        assert_eq!(source.errno, Some(13));
+        assert_eq!(source.strerror, expected);
+        assert_eq!(source.path.as_deref(), Some(target));
+        let shown = err.to_string();
         assert!(
-            io.strerror
-                .starts_with("cannot start journal preparation: "),
-            "{}",
-            io.strerror
+            shown.starts_with(&format!("cannot start journal preparation: {expected}: ")),
+            "{shown}"
         );
-        assert!(!io.strerror.contains("os error"), "{}", io.strerror);
+        assert!(!shown.contains("os error"), "{shown}");
     }
 }

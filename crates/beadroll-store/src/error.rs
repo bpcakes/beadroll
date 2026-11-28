@@ -12,6 +12,14 @@ pub enum Error {
     /// A file of the store, or one named on the command line, could not be read or written (`IO`).
     #[error("{0}")]
     Io(IoError),
+    /// A store operation could not proceed because of an operating-system failure (`IO`).
+    #[error("{context}: {source}")]
+    IoContext {
+        /// The operation that could not proceed.
+        context: &'static str,
+        /// The operating-system error and affected path.
+        source: IoError,
+    },
     /// This machine's identity file is not one (`IDENTITY`).
     #[error("{0}")]
     Identity(String),
@@ -39,12 +47,17 @@ impl Error {
     pub fn code(&self) -> Code {
         match self {
             Error::Config(_) => Code::Config,
-            Error::Io(_) => Code::Io,
+            Error::Io(_) | Error::IoContext { .. } => Code::Io,
             Error::Identity(_) => Code::Identity,
             Error::NoWorkspace(_) => Code::NoWorkspace,
             Error::Validation(_) => Code::Validation,
             Error::Git(error) => git_code(error),
         }
+    }
+
+    /// An operating-system error with bead's context before `{strerror}: {path}`.
+    pub fn io_context(context: &'static str, source: IoError) -> Error {
+        Error::IoContext { context, source }
     }
 
     /// An IO error with bead's own message rather than the system's.
