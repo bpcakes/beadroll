@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::ffi::OsStr;
 
-use beadroll_core::json::Value;
+use beadroll_core::json::{Int, Object, Value};
 use beadroll_git::PushOutcome;
 use beadroll_store::{
     Actor, Endpoint, MetadataRead, PublicationState, Workspace, ensure_replica_id, load_pending,
@@ -259,21 +259,30 @@ fn note_fetched(ws: &Workspace, remote: &HashMap<String, usize>) {
     let Ok(meta) = ws.metadata(MetadataRead::Lenient) else {
         return;
     };
+    let counts = meta.published();
+    let mut updated = Vec::new();
+    let mut added = Vec::new();
+    for (name, &held) in remote {
+        let held = Int::from(held as i64);
+        let kept = counts.and_then(|counts| counts.count(name));
+        if kept.is_none_or(|kept| kept < held) {
+            if counts.is_some_and(|counts| counts.contains_key(name)) {
+                updated.push((name.as_str(), held));
+            } else {
+                added.push((name.as_str(), held));
+            }
+        }
+    }
+    if updated.is_empty() && added.is_empty() {
+        return;
+    }
+    added.sort_unstable_by_key(|&(name, _)| name);
     let mut published = match (*meta).clone().into_object().shift_remove("published") {
         Some(Value::Object(published)) => *published,
-        _ => beadroll_core::json::Object::new(),
+        _ => Object::new(),
     };
-    let mut entries: Vec<(&str, usize)> = remote
-        .iter()
-        .map(|(name, &held)| (name.as_str(), held))
-        .collect();
-    entries.sort_unstable_by_key(|&(name, _)| name);
-    for (name, held) in entries {
-        let held = beadroll_core::json::Int::from(held as i64);
-        let kept = meta.published().and_then(|counts| counts.count(name));
-        if kept.is_none_or(|kept| kept < held) {
-            published.insert(name.to_owned(), Value::Int(held));
-        }
+    for (name, held) in updated.into_iter().chain(added) {
+        published.insert(name.to_owned(), Value::Int(held));
     }
     let _ = ws.save_meta(&[("published", Value::from(published))]);
 }
@@ -332,7 +341,13 @@ mod tests {
     fn note_fetched_writes_published_entries_in_deterministic_order() {
         let sandbox = Sandbox::new(built_bead());
         let home = sandbox.root().join("home");
-        let vars = BTreeMap::from([(OsString::from("BEAD_HOME"), home.into_os_string())]);
+        let vars = BTreeMap::from([
+            (OsString::from("BEAD_HOME"), home.into_os_string()),
+            (
+                OsString::from("BEAD_FAILPOINTS"),
+                OsString::from("atomic-write:meta.json@always=sleep(0)"),
+            ),
+        ]);
         let settings = Arc::new(
             Settings::from_process(
                 vars,
@@ -355,6 +370,7 @@ mod tests {
             let mut initial = Object::new();
             initial.insert("events/bbbb0002/000001.jsonl".into(), Value::from(5));
             initial.insert("events/dddd0004/000001.jsonl".into(), Value::from(1));
+            initial.insert("events/zzzz0007/000001.jsonl".into(), Value::from(2));
             ws.save_meta(&[("published", Value::from(initial))])
                 .unwrap();
 
@@ -365,8 +381,14 @@ mod tests {
                 ("events/eeee0005/000001.jsonl".to_owned(), 7usize),
                 ("events/bbbb0002/000001.jsonl".to_owned(), 2usize),
                 ("events/dddd0004/000001.jsonl".to_owned(), 4usize),
+                ("events/zzzz0007/000001.jsonl".to_owned(), 6usize),
             ]);
             note_fetched(&ws, &remote);
+            let writes = settings.failpoints.hits("atomic-write:meta.json");
+            // When every remote file is already recorded at or above its fetched count,
+            // note_fetched leaves meta.json untouched.
+            note_fetched(&ws, &remote);
+            assert_eq!(settings.failpoints.hits("atomic-write:meta.json"), writes);
 
             let raw = std::fs::read_to_string(ws.dir.join(layout::META)).unwrap();
             let parsed = beadroll_core::json::parse(raw.as_bytes()).unwrap().value;
@@ -378,6 +400,7 @@ mod tests {
                 [
                     "events/bbbb0002/000001.jsonl",
                     "events/dddd0004/000001.jsonl",
+                    "events/zzzz0007/000001.jsonl",
                     "events/aaaa0001/000001.jsonl",
                     "events/cccc0003/000001.jsonl",
                     "events/eeee0005/000001.jsonl",
@@ -391,6 +414,10 @@ mod tests {
             assert_eq!(
                 published.get("events/dddd0004/000001.jsonl"),
                 Some(&Value::from(4))
+            );
+            assert_eq!(
+                published.get("events/zzzz0007/000001.jsonl"),
+                Some(&Value::from(6))
             );
         }
     }

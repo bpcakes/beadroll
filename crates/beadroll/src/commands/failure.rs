@@ -137,3 +137,32 @@ impl From<beadroll_core::import::ImportError> for Failure {
         Failure::new(error.code(), error.to_string())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::path::PathBuf;
+
+    use beadroll_core::code::Code;
+    use beadroll_git::IoError;
+
+    use super::Failure;
+
+    #[test]
+    fn os_failure_renders_non_utf8_io_error_path_bytes_as_question_marks() {
+        let sync_error = beadroll_sync::Error::from(IoError {
+            errno: Some(13),
+            strerror: "cannot start journal preparation: Permission denied".into(),
+            path: Some(PathBuf::from(OsStr::from_bytes(
+                b"/store/\xff/events/0000ab01/000001.jsonl",
+            ))),
+        });
+        let failure = Failure::from(sync_error);
+        assert_eq!(failure.code, Code::Io);
+        assert_eq!(
+            failure.printed(),
+            "cannot start journal preparation: Permission denied: /store/?/events/0000ab01/000001.jsonl"
+        );
+    }
+}

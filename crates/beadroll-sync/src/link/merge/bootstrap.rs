@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use beadroll_git::IoError;
+use beadroll_git::{IoError, strerror};
 use beadroll_store::{Failpoints, PreparedAtomic, complete_prefix, layout, prepare_atomic};
 
 use super::{Merging, attempt_shaped, newlines, segment_shaped};
@@ -170,10 +170,11 @@ fn worker_outcome<T>(
                 "journal preparation worker failed",
             ))
         }),
-        Err(error) => Err(beadroll_store::Error::io_message(format!(
-            "cannot start journal preparation: {}",
-            IoError::at(&error, target)
-        ))),
+        Err(error) => Err(IoError {
+            strerror: format!("cannot start journal preparation: {}", strerror(&error)),
+            ..IoError::at(&error, target)
+        }
+        .into()),
     };
     result.map_err(Error::from)
 }
@@ -222,19 +223,27 @@ mod tests {
     }
 
     #[test]
-    fn worker_spawn_failure_names_context_and_target_without_os_error_number() {
-        let target = Path::new("/store/events/0000ab01/000001.jsonl");
+    fn worker_spawn_failure_preserves_os_error_and_raw_target_path() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let target = Path::new(OsStr::from_bytes(
+            b"/store/\xff/events/0000ab01/000001.jsonl",
+        ));
         let raw = std::io::Error::from_raw_os_error(13);
         let err = worker_outcome::<()>(target, Err(raw)).unwrap_err();
-        let shown = err.to_string();
+        assert!(err.os_error().is_some(), "{err:?}");
+        let Error::Store(beadroll_store::Error::Io(io)) = &err else {
+            panic!("{err:?}");
+        };
+        assert_eq!(io.errno, Some(13));
+        assert_eq!(io.path.as_deref(), Some(target));
         assert!(
-            shown.starts_with("cannot start journal preparation: "),
-            "{shown}"
+            io.strerror
+                .starts_with("cannot start journal preparation: "),
+            "{}",
+            io.strerror
         );
-        assert!(
-            shown.ends_with(": /store/events/0000ab01/000001.jsonl"),
-            "{shown}"
-        );
-        assert!(!shown.contains("os error"), "{shown}");
+        assert!(!io.strerror.contains("os error"), "{}", io.strerror);
     }
 }
