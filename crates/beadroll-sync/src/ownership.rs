@@ -273,7 +273,9 @@ fn note_fetched(ws: &Workspace, remote: &HashMap<String, usize>) {
             }
         }
     }
-    if updated.is_empty() && added.is_empty() {
+    let origin_remembered =
+        meta.value("remote").is_some() && matches!(ws.remembered_remote(), Ok(None));
+    if updated.is_empty() && added.is_empty() && !origin_remembered {
         return;
     }
     added.sort_unstable_by_key(|&(name, _)| name);
@@ -318,7 +320,7 @@ mod tests {
     use std::ffi::OsString;
     use std::sync::Arc;
 
-    use beadroll_core::json::{Object, Value};
+    use beadroll_core::json::{Format, Object, Value, write};
     use beadroll_store::{Settings, Workspace, layout};
     use beadroll_test_support::{Sandbox, built_bead};
 
@@ -368,9 +370,9 @@ mod tests {
             )
             .unwrap();
             let mut initial = Object::new();
+            initial.insert("events/zzzz0007/000001.jsonl".into(), Value::from(2));
             initial.insert("events/bbbb0002/000001.jsonl".into(), Value::from(5));
             initial.insert("events/dddd0004/000001.jsonl".into(), Value::from(1));
-            initial.insert("events/zzzz0007/000001.jsonl".into(), Value::from(2));
             ws.save_meta(&[("published", Value::from(initial))])
                 .unwrap();
 
@@ -394,18 +396,22 @@ mod tests {
             let parsed = beadroll_core::json::parse(raw.as_bytes()).unwrap().value;
             let published = parsed.get("published").and_then(Value::as_object).unwrap();
             let keys: Vec<&str> = published.keys().map(String::as_str).collect();
-            // Existing keys keep their written order; newly fetched paths follow in sorted order.
+            // Existing keys keep their written (nonlexical) order; newly fetched paths follow sorted.
             assert_eq!(
                 keys,
                 [
+                    "events/zzzz0007/000001.jsonl",
                     "events/bbbb0002/000001.jsonl",
                     "events/dddd0004/000001.jsonl",
-                    "events/zzzz0007/000001.jsonl",
                     "events/aaaa0001/000001.jsonl",
                     "events/cccc0003/000001.jsonl",
                     "events/eeee0005/000001.jsonl",
                     "events/ffff0006/000001.jsonl",
                 ]
+            );
+            assert_eq!(
+                published.get("events/zzzz0007/000001.jsonl"),
+                Some(&Value::from(6))
             );
             assert_eq!(
                 published.get("events/bbbb0002/000001.jsonl"),
@@ -415,10 +421,72 @@ mod tests {
                 published.get("events/dddd0004/000001.jsonl"),
                 Some(&Value::from(4))
             );
-            assert_eq!(
-                published.get("events/zzzz0007/000001.jsonl"),
-                Some(&Value::from(6))
-            );
         }
+    }
+
+    #[test]
+    fn note_fetched_cleans_up_legacy_remembered_origin_when_counts_are_unchanged() {
+        let sandbox = Sandbox::new(built_bead());
+        let home = sandbox.root().join("home");
+        let vars = BTreeMap::from([
+            (OsString::from("BEAD_HOME"), home.into_os_string()),
+            (
+                OsString::from("BEAD_FAILPOINTS"),
+                OsString::from("atomic-write:meta.json@always=sleep(0)"),
+            ),
+        ]);
+        let settings = Arc::new(
+            Settings::from_process(
+                vars,
+                None,
+                sandbox.root().as_os_str().to_owned(),
+                sandbox.root().to_path_buf(),
+                &|_| None,
+            )
+            .unwrap(),
+        );
+        let origin_a = OsString::from("https://forge.example/o/a.git");
+        let origin_b = OsString::from("https://forge.example/o/b.git");
+        let ws_a = Workspace::new(
+            Arc::clone(&settings),
+            "fixed",
+            None,
+            Some(origin_a),
+            Object::new(),
+        )
+        .unwrap();
+        std::fs::create_dir_all(&ws_a.dir).unwrap();
+        let mut published = Object::new();
+        published.insert("events/aaaa0001/000001.jsonl".into(), Value::from(3));
+        let mut legacy = Object::new();
+        legacy.insert(
+            "remote".into(),
+            Value::from("https://forge.example/o/a.git"),
+        );
+        legacy.insert("published".into(), Value::from(published));
+        std::fs::write(
+            ws_a.dir.join(layout::META),
+            write(&Value::from(legacy), Format::INDENTED).unwrap(),
+        )
+        .unwrap();
+
+        let remote = HashMap::from([("events/aaaa0001/000001.jsonl".to_owned(), 3usize)]);
+        note_fetched(&ws_a, &remote);
+        assert_eq!(settings.failpoints.hits("atomic-write:meta.json"), 1);
+
+        let ws_b = Workspace::new(
+            Arc::clone(&settings),
+            "fixed",
+            None,
+            Some(origin_b.clone()),
+            Object::new(),
+        )
+        .unwrap();
+        assert_eq!(ws_b.remembered_remote().unwrap(), None);
+        assert_eq!(ws_b.endpoint(None).unwrap().unwrap().url, origin_b);
+
+        // Once the legacy origin entry is gone, unchanged counts skip rewriting meta.json.
+        note_fetched(&ws_b, &remote);
+        assert_eq!(settings.failpoints.hits("atomic-write:meta.json"), 1);
     }
 }

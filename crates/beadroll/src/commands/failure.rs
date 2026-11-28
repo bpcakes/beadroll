@@ -86,7 +86,8 @@ impl From<beadroll_sync::Error> for Failure {
 impl From<beadroll_store::Error> for Failure {
     fn from(error: beadroll_store::Error) -> Failure {
         match &error {
-            beadroll_store::Error::Io(io) => os_failure(io),
+            beadroll_store::Error::Io(io)
+            | beadroll_store::Error::Git(beadroll_git::Error::Io(io)) => os_failure(io),
             _ => Failure::new(error.code(), error.to_string()),
         }
     }
@@ -101,7 +102,10 @@ impl From<beadroll_core::json::WriteError> for Failure {
 
 impl From<beadroll_git::Error> for Failure {
     fn from(error: beadroll_git::Error) -> Failure {
-        Failure::new(beadroll_store::git_code(&error), error.to_string())
+        match &error {
+            beadroll_git::Error::Io(io) => os_failure(io),
+            _ => Failure::new(beadroll_store::git_code(&error), error.to_string()),
+        }
     }
 }
 
@@ -151,18 +155,18 @@ mod tests {
 
     #[test]
     fn os_failure_renders_non_utf8_io_error_path_bytes_as_question_marks() {
-        let sync_error = beadroll_sync::Error::from(IoError {
+        let io = IoError {
             errno: Some(13),
-            strerror: "cannot start journal preparation: Permission denied".into(),
-            path: Some(PathBuf::from(OsStr::from_bytes(
-                b"/store/\xff/events/0000ab01/000001.jsonl",
-            ))),
-        });
-        let failure = Failure::from(sync_error);
-        assert_eq!(failure.code, Code::Io);
-        assert_eq!(
-            failure.printed(),
-            "cannot start journal preparation: Permission denied: /store/?/events/0000ab01/000001.jsonl"
-        );
+            strerror: "Permission denied".into(),
+            path: Some(PathBuf::from(OsStr::from_bytes(b"/work/\xff/checkout"))),
+        };
+        for failure in [
+            Failure::from(beadroll_sync::Error::from(io.clone())),
+            Failure::from(beadroll_git::Error::Io(io.clone())),
+            Failure::from(beadroll_sync::Error::from(beadroll_git::Error::Io(io))),
+        ] {
+            assert_eq!(failure.code, Code::Io);
+            assert_eq!(failure.printed(), "Permission denied: /work/?/checkout");
+        }
     }
 }
