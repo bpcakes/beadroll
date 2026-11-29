@@ -82,6 +82,9 @@ impl From<beadroll_sync::Error> for Failure {
     fn from(error: beadroll_sync::Error) -> Failure {
         match error {
             beadroll_sync::Error::Store(error) => error.into(),
+            beadroll_sync::Error::IoContext { context, source } => {
+                os_failure(Some(context), &source)
+            }
             error => Failure::new(error.code(), error.to_string()),
         }
     }
@@ -92,9 +95,6 @@ impl From<beadroll_store::Error> for Failure {
         match &error {
             beadroll_store::Error::Io(io)
             | beadroll_store::Error::Git(beadroll_git::Error::Io(io)) => os_failure(None, io),
-            beadroll_store::Error::IoContext { context, source } => {
-                os_failure(Some(context), source)
-            }
             _ => Failure::new(error.code(), error.to_string()),
         }
     }
@@ -177,8 +177,9 @@ mod tests {
             assert_eq!(failure.code, Code::Io);
             assert_eq!(failure.printed(), "Permission denied: /work/?/checkout");
         }
-        let contextual = Failure::from(beadroll_sync::Error::from(
-            beadroll_store::Error::io_context("cannot start journal preparation", io),
+        let contextual = Failure::from(beadroll_sync::Error::io_context(
+            "cannot start journal preparation",
+            io,
         ));
         assert_eq!(contextual.code, Code::Io);
         assert_eq!(

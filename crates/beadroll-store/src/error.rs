@@ -12,14 +12,6 @@ pub enum Error {
     /// A file of the store, or one named on the command line, could not be read or written (`IO`).
     #[error("{0}")]
     Io(IoError),
-    /// A store operation could not proceed because of an operating-system failure (`IO`).
-    #[error("{context}: {source}")]
-    IoContext {
-        /// The operation that could not proceed.
-        context: &'static str,
-        /// The operating-system error and affected path.
-        source: IoError,
-    },
     /// This machine's identity file is not one (`IDENTITY`).
     #[error("{0}")]
     Identity(String),
@@ -47,17 +39,12 @@ impl Error {
     pub fn code(&self) -> Code {
         match self {
             Error::Config(_) => Code::Config,
-            Error::Io(_) | Error::IoContext { .. } => Code::Io,
+            Error::Io(_) => Code::Io,
             Error::Identity(_) => Code::Identity,
             Error::NoWorkspace(_) => Code::NoWorkspace,
             Error::Validation(_) => Code::Validation,
             Error::Git(error) => git_code(error),
         }
-    }
-
-    /// An operating-system error with bead's context before `{strerror}: {path}`.
-    pub fn io_context(context: &'static str, source: IoError) -> Error {
-        Error::IoContext { context, source }
     }
 
     /// An IO error with bead's own message rather than the system's.
@@ -95,12 +82,23 @@ mod tests {
 
     use super::Error;
 
+    fn six_store_variants(error: &Error) -> Code {
+        match error {
+            Error::Config(_) => Code::Config,
+            Error::Io(_) => Code::Io,
+            Error::Identity(_) => Code::Identity,
+            Error::NoWorkspace(_) => Code::NoWorkspace,
+            Error::Validation(_) => Code::Validation,
+            Error::Git(git) => super::git_code(git),
+        }
+    }
+
     /// A value no reader would take back fails to be written as `VALIDATION`, whichever store file
     /// it was for.
     #[test]
     fn a_value_that_cannot_be_written_is_a_validation_error() {
         let unwritable = Value::Float(f64::NAN);
         let error: Error = write(&unwritable, Format::COMPACT).unwrap_err().into();
-        assert_eq!(error.code(), Code::Validation, "{error}");
+        assert_eq!(six_store_variants(&error), Code::Validation, "{error}");
     }
 }

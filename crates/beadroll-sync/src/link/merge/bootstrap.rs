@@ -164,18 +164,20 @@ fn worker_outcome<T>(
     target: &Path,
     worker: std::io::Result<std::thread::ScopedJoinHandle<'_, Result<T, beadroll_store::Error>>>,
 ) -> Result<T, Error> {
-    let result = match worker {
-        Ok(worker) => worker.join().unwrap_or_else(|_| {
-            Err(beadroll_store::Error::io_message(
-                "journal preparation worker failed",
-            ))
-        }),
-        Err(error) => Err(beadroll_store::Error::io_context(
+    match worker {
+        Ok(worker) => worker
+            .join()
+            .unwrap_or_else(|_| {
+                Err(beadroll_store::Error::io_message(
+                    "journal preparation worker failed",
+                ))
+            })
+            .map_err(Error::from),
+        Err(error) => Err(Error::io_context(
             "cannot start journal preparation",
             IoError::at(&error, target),
         )),
-    };
-    result.map_err(Error::from)
+    }
 }
 
 #[cfg(test)]
@@ -233,7 +235,7 @@ mod tests {
         let expected = beadroll_git::strerror(&raw);
         let err = worker_outcome::<()>(target, Err(raw)).unwrap_err();
         assert_eq!(err.os_error(), Some(expected.as_str()));
-        let Error::Store(beadroll_store::Error::IoContext { context, source }) = &err else {
+        let Error::IoContext { context, source } = &err else {
             panic!("{err:?}");
         };
         assert_eq!(*context, "cannot start journal preparation");
