@@ -8,11 +8,12 @@
 
 use std::fs::File;
 use std::io;
+use std::path::PathBuf;
 use std::process::Child;
 
 use crate::KillScope;
 use crate::error::{Error, IoError};
-use crate::runner::{Git, Output, finished, kill};
+use crate::runner::{Git, Output, finished, kill, spawn_error};
 
 impl Git<'_> {
     /// Runs this git and `others` at once, each as [`Git::run`] runs it: `others` started first, in
@@ -39,19 +40,19 @@ struct Running {
     child: Option<Child>,
     out: File,
     err: File,
+    tmp: PathBuf,
 }
 
 impl Running {
     /// Starts `git`, to be waited for later.
     fn start(git: &Git<'_>) -> Result<Running, Error> {
         let (mut command, out, err) = git.prepare()?;
-        let child = command
-            .spawn()
-            .map_err(|e| Error::Io(IoError::at(&e, "git")))?;
+        let child = command.spawn().map_err(|e| spawn_error(&command, &e))?;
         Ok(Running {
             child: Some(child),
             out,
             err,
+            tmp: git.tmp().to_path_buf(),
         })
     }
 
@@ -62,7 +63,7 @@ impl Running {
             None => Err(io::Error::other("the git was already waited for")),
         };
         let status = status.map_err(|e| Error::Io(IoError::bare(&e)))?;
-        finished(status, &self.out, &self.err)
+        finished(status, &self.out, &self.err, &self.tmp)
     }
 }
 
@@ -106,5 +107,13 @@ mod tests {
             .run_alongside([empty.git(["--version"])]);
         assert_eq!(a.unwrap_err().to_string(), "No such file or directory: git");
         assert_eq!(b.unwrap_err().to_string(), "No such file or directory: git");
+
+        let gone = _dir.path().join("deleted-worktree");
+        let missing_dir = env.with_dir(gone);
+        let (a, [b]) = missing_dir
+            .git(["--version"])
+            .run_alongside([missing_dir.git(["--version"])]);
+        assert!(a.unwrap_err().to_string().contains("deleted-worktree"));
+        assert!(b.unwrap_err().to_string().contains("deleted-worktree"));
     }
 }

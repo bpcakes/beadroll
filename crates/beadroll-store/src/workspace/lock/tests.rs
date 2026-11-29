@@ -19,7 +19,7 @@ fn a_dropped_guard_unlocks_though_a_copy_of_its_file_is_still_open() {
     let settings = Arc::new(Settings::at_home(home.path(), None));
     let ws = Workspace::new(settings, "store", None, None, Object::new()).unwrap();
     let guard = ws.lock().unwrap();
-    let copy = guard.file.try_clone().unwrap();
+    let copy = guard._file.try_clone().unwrap();
     drop(guard);
     let probe = File::options()
         .read(true)

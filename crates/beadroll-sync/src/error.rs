@@ -3,6 +3,7 @@
 use beadroll_core::code::Code;
 use beadroll_core::json::Value;
 use beadroll_core::state::KeySpace;
+use beadroll_git::IoError;
 use beadroll_store::ViewError;
 
 /// A failure of a local write or of the exchange with the coordination remote.
@@ -11,6 +12,14 @@ pub enum Error {
     /// The store, workspace discovery or a git it runs failed.
     #[error("{0}")]
     Store(#[from] beadroll_store::Error),
+    /// A sync step could not proceed because of an operating-system failure (`IO`).
+    #[error("{context}: {source}")]
+    IoContext {
+        /// The operation that could not proceed.
+        context: &'static str,
+        /// The operating-system error and affected path.
+        source: IoError,
+    },
     /// A renamed copy found every free key taken (`KEY_SPACE`).
     #[error("{0}")]
     KeySpace(#[from] KeySpace),
@@ -86,6 +95,7 @@ impl Error {
     pub fn code(&self) -> Code {
         match self {
             Error::Store(error) => error.code(),
+            Error::IoContext { .. } => Code::Io,
             Error::KeySpace(error) => error.code(),
             Error::Validation(_) => Code::Validation,
             Error::NotInitialized(_) => Code::NotInitialized,
@@ -110,11 +120,17 @@ impl Error {
         Error::Injected { code, point }
     }
 
+    /// An operating-system error with sync's context before `{strerror}: {path}`.
+    pub fn io_context(context: &'static str, source: IoError) -> Error {
+        Error::IoContext { context, source }
+    }
+
     /// Whether the error originated in the operating system, and its diagnostic. publish_soon
     /// formats operating-system and bead errors differently.
     pub fn os_error(&self) -> Option<&str> {
         let io = match self {
-            Error::Store(beadroll_store::Error::Io(io))
+            Error::IoContext { source: io, .. }
+            | Error::Store(beadroll_store::Error::Io(io))
             | Error::Store(beadroll_store::Error::Git(beadroll_git::Error::Io(io))) => io,
             _ => return None,
         };

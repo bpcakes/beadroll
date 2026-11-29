@@ -61,16 +61,20 @@ impl Failure {
     }
 }
 
-/// An operating-system error formatted as `{strerror}: {path}`, retaining the path's original
-/// bytes.
-fn os_failure(error: &beadroll_git::IoError) -> Failure {
+/// An operating-system error formatted as `{strerror}: {path}` (after `{context}: ` when given),
+/// retaining the path's original bytes.
+fn os_failure(context: Option<&str>, error: &beadroll_git::IoError) -> Failure {
+    let prefix = match context {
+        Some(context) => format!("{context}: {}", error.strerror),
+        None => error.strerror.clone(),
+    };
     match &error.path {
         Some(path) => {
-            let mut raw = format!("{}: ", error.strerror).into_bytes();
+            let mut raw = format!("{prefix}: ").into_bytes();
             raw.extend_from_slice(path.as_os_str().as_bytes());
             Failure::bytes(Code::Io, raw)
         }
-        None => Failure::new(Code::Io, error.to_string()),
+        None => Failure::new(Code::Io, prefix),
     }
 }
 
@@ -78,6 +82,9 @@ impl From<beadroll_sync::Error> for Failure {
     fn from(error: beadroll_sync::Error) -> Failure {
         match error {
             beadroll_sync::Error::Store(error) => error.into(),
+            beadroll_sync::Error::IoContext { context, source } => {
+                os_failure(Some(context), &source)
+            }
             error => Failure::new(error.code(), error.to_string()),
         }
     }
@@ -86,7 +93,8 @@ impl From<beadroll_sync::Error> for Failure {
 impl From<beadroll_store::Error> for Failure {
     fn from(error: beadroll_store::Error) -> Failure {
         match &error {
-            beadroll_store::Error::Io(io) => os_failure(io),
+            beadroll_store::Error::Io(io)
+            | beadroll_store::Error::Git(beadroll_git::Error::Io(io)) => os_failure(None, io),
             _ => Failure::new(error.code(), error.to_string()),
         }
     }
@@ -101,13 +109,16 @@ impl From<beadroll_core::json::WriteError> for Failure {
 
 impl From<beadroll_git::Error> for Failure {
     fn from(error: beadroll_git::Error) -> Failure {
-        Failure::new(beadroll_store::git_code(&error), error.to_string())
+        match &error {
+            beadroll_git::Error::Io(io) => os_failure(None, io),
+            _ => Failure::new(beadroll_store::git_code(&error), error.to_string()),
+        }
     }
 }
 
 impl From<beadroll_git::IoError> for Failure {
     fn from(error: beadroll_git::IoError) -> Failure {
-        os_failure(&error)
+        os_failure(None, &error)
     }
 }
 
@@ -135,5 +146,45 @@ impl From<beadroll_core::state::MissingTexts> for Failure {
 impl From<beadroll_core::import::ImportError> for Failure {
     fn from(error: beadroll_core::import::ImportError) -> Failure {
         Failure::new(error.code(), error.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::path::PathBuf;
+
+    use beadroll_core::code::Code;
+    use beadroll_git::IoError;
+
+    use super::Failure;
+
+    #[test]
+    fn os_failure_renders_non_utf8_io_error_path_bytes_as_question_marks() {
+        let io = IoError {
+            errno: Some(13),
+            strerror: "Permission denied".into(),
+            path: Some(PathBuf::from(OsStr::from_bytes(b"/work/\xff/checkout"))),
+        };
+        for failure in [
+            Failure::from(beadroll_sync::Error::from(io.clone())),
+            Failure::from(beadroll_git::Error::Io(io.clone())),
+            Failure::from(beadroll_sync::Error::from(beadroll_git::Error::Io(
+                io.clone(),
+            ))),
+        ] {
+            assert_eq!(failure.code, Code::Io);
+            assert_eq!(failure.printed(), "Permission denied: /work/?/checkout");
+        }
+        let contextual = Failure::from(beadroll_sync::Error::io_context(
+            "cannot start journal preparation",
+            io,
+        ));
+        assert_eq!(contextual.code, Code::Io);
+        assert_eq!(
+            contextual.printed(),
+            "cannot start journal preparation: Permission denied: /work/?/checkout"
+        );
     }
 }

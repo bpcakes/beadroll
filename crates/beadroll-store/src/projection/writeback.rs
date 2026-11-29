@@ -5,7 +5,7 @@ use beadroll_core::projection::Projection;
 use super::file::{self, Made};
 use super::texts::{self, TextFileAccess};
 use super::{SLACK, projection_path, texts_path};
-use crate::fs::{abandoned, write_cache_parts};
+use crate::fs::{LockedFile, abandoned, write_cache_parts};
 use crate::workspace::Workspace;
 
 /// Writes `projection` back as made from `made`, when the store is there; a cache that cannot be
@@ -26,7 +26,7 @@ pub(super) fn save(ws: &Workspace, mut made: Made, projection: &mut Projection) 
     let generation = projection.state().texts_file();
     if let Some(generation) = generation
         && let Some(file) = texts::open(ws, generation, TextFileAccess::Append)
-        && file.lock().is_ok()
+        && let Ok(file) = LockedFile::lock(file)
         && let Ok(len) = file.metadata().map(|meta| meta.len())
     {
         let read = projection.state().placed_text_bytes();

@@ -27,6 +27,8 @@ remote resolution, actor detection, `view`, and the failpoint registry.
   tests, `Settings::at_home`, a machine whose home is a directory, under failpoints when given;
   `src/testing.rs`, what they share besides: `set_modified`, a file's or directory's time moved.
 - `src/fs.rs`: `private_dirs`, `private_dir`, `write_atomic`, `write_cache_parts`, `fsync`,
+  `LockedFile` (`src/fs/locked.rs`: exclusive `flock` guards unlocked before descriptor close,
+  used by `WorkspaceLock`, `RecapCursor::save` and `projection/writeback.rs`),
   `dir_entries`, `glob_ending`, `abandoned::remove` (the temporary files a killed writer left
   beside the caches, which the projection's write-back removes, `src/fs/abandoned.rs`,
   roll-lqjj.52),

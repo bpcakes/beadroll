@@ -4,9 +4,10 @@
 //! prevents them from landing. Receipts recognise accepted retries by the same actor without
 //! applying twice. Backoff never holds the store lock.
 
+use std::collections::HashMap;
 use std::ffi::OsStr;
 
-use beadroll_core::json::Value;
+use beadroll_core::json::{Int, Object, Value};
 use beadroll_git::PushOutcome;
 use beadroll_store::{
     Actor, Endpoint, MetadataRead, PublicationState, Workspace, ensure_replica_id, load_pending,
@@ -254,20 +255,37 @@ fn published(ws: &Workspace, link: &mut Link<'_>, remote: &Endpoint) -> Result<(
 /// brought (another machine's events) is not counted as this machine's to publish, while what is
 /// only here still is. Bookkeeping, as `note_sync` is: it never turns the refusal into another
 /// failure.
-fn note_fetched(ws: &Workspace, remote: &std::collections::HashMap<String, usize>) {
+fn note_fetched(ws: &Workspace, remote: &HashMap<String, usize>) {
     let Ok(meta) = ws.metadata(MetadataRead::Lenient) else {
         return;
     };
+    let counts = meta.published();
+    let mut updated = Vec::new();
+    let mut added = Vec::new();
+    for (name, &held) in remote {
+        let held = Int::from(held as i64);
+        let kept = counts.and_then(|counts| counts.count(name));
+        if kept.is_none_or(|kept| kept < held) {
+            if counts.is_some_and(|counts| counts.contains_key(name)) {
+                updated.push((name.as_str(), held));
+            } else {
+                added.push((name.as_str(), held));
+            }
+        }
+    }
+    if updated.is_empty() && added.is_empty() {
+        drop(meta);
+        let _ = ws.drop_remembered_origin();
+        return;
+    }
+    added.sort_unstable_by_key(|&(name, _)| name);
     let mut published = match (*meta).clone().into_object().shift_remove("published") {
         Some(Value::Object(published)) => *published,
-        _ => beadroll_core::json::Object::new(),
+        _ => Object::new(),
     };
-    for (name, held) in remote {
-        let held = beadroll_core::json::Int::from(*held as i64);
-        let kept = meta.published().and_then(|counts| counts.count(name));
-        if kept.is_none_or(|kept| kept < held) {
-            published.insert(name.clone(), Value::Int(held));
-        }
+    drop(meta);
+    for (name, held) in updated.into_iter().chain(added) {
+        published.insert(name.to_owned(), Value::Int(held));
     }
     let _ = ws.save_meta(&[("published", Value::from(published))]);
 }
@@ -298,13 +316,4 @@ fn connection(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::Mode;
-
-    /// A claim made offline records the mode replay reads as provisional (`Claiming::provisional`).
-    #[test]
-    fn an_offline_claim_is_written_with_the_provisional_mode() {
-        assert_eq!(Mode::Offline.as_str(), beadroll_core::op::PROVISIONAL);
-        assert_ne!(Mode::Online.as_str(), beadroll_core::op::PROVISIONAL);
-    }
-}
+mod tests;
