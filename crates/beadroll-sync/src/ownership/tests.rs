@@ -174,38 +174,40 @@ fn note_fetched_cleans_up_legacy_remembered_origin_when_counts_are_unchanged() {
 }
 
 #[test]
-fn note_fetched_checks_named_remote_only_once_when_fetched_counts_changed() {
+fn note_fetched_checks_remotes_and_rewrite_rules_only_once() {
     let sandbox = Sandbox::new(built_bead());
-    let bin = sandbox.root().join("bin");
-    let calls = sandbox.root().join("git.calls");
+    let quoted = sandbox.root().join("quote's");
+    let bin = quoted.join("bin");
+    let calls = quoted.join("git.calls");
     std::fs::create_dir_all(&bin).unwrap();
     let fake_git = bin.join("git");
     std::fs::write(
         &fake_git,
-        format!(
-            "#!/bin/sh\nprintf 'x' >> '{}'\nprintf 'remote.coord.url https://forge.example/o/coord.git\\n'\n",
-            calls.display()
-        ),
+        "#!/bin/sh\nprintf 'x' >> \"$CALLS\"\ncase \"$*\" in\n  *coord*) printf 'remote.coord.url https://forge.example/o/coord.git\\n' ;;\n  *) exit 1 ;;\nesac\n",
     )
     .unwrap();
     std::fs::set_permissions(&fake_git, std::fs::Permissions::from_mode(0o755)).unwrap();
 
+    let path = std::env::join_paths([
+        bin.as_path(),
+        std::path::Path::new("/usr/bin"),
+        std::path::Path::new("/bin"),
+    ])
+    .unwrap();
     let vars = BTreeMap::from([
         (
             OsString::from("BEAD_HOME"),
-            sandbox.root().join("home").into_os_string(),
+            quoted.join("home").into_os_string(),
         ),
-        (
-            OsString::from("PATH"),
-            OsString::from(format!("{}:/usr/bin:/bin", bin.display())),
-        ),
+        (OsString::from("CALLS"), calls.clone().into_os_string()),
+        (OsString::from("PATH"), path),
     ]);
     let settings = Arc::new(
         Settings::from_process(
             vars,
             None,
-            sandbox.root().as_os_str().to_owned(),
-            sandbox.root().to_path_buf(),
+            quoted.as_os_str().to_owned(),
+            quoted.clone(),
             &|_| None,
         )
         .unwrap(),
@@ -230,14 +232,45 @@ fn note_fetched_checks_named_remote_only_once_when_fetched_counts_changed() {
     )
     .unwrap();
 
-    // When counts rise, save_meta already checks whether the remembered remote is origin;
-    // note_fetched must not run remembered_remote() beforehand.
+    // When counts rise, save_meta checks whether the remembered remote is origin once.
     let remote = HashMap::from([("events/aaaa0001/000001.jsonl".to_owned(), 5usize)]);
     note_fetched(&ws, &remote);
     assert_eq!(std::fs::read(&calls).unwrap().len(), 1);
 
-    // When counts are unchanged on a non-origin named remote, remembered_remote() checks once
-    // and skips save_meta.
+    // When counts are unchanged on a non-origin named remote, drop_remembered_origin checks once
+    // and skips rewriting meta.json.
     note_fetched(&ws, &remote);
     assert_eq!(std::fs::read(&calls).unwrap().len(), 2);
+
+    // When legacy meta.json remembers origin via an equivalent SSH URL while the checkout uses
+    // HTTPS, drop_remembered_origin checks rewrite rules once per URL (two git calls total) and
+    // removes the legacy remote entry.
+    let ssh_ws = Workspace::new(
+        Arc::clone(&settings),
+        "ssh-origin-store",
+        None,
+        Some(OsString::from("https://forge.example/o/a.git")),
+        Object::new(),
+    )
+    .unwrap();
+    std::fs::create_dir_all(&ssh_ws.dir).unwrap();
+    let mut ssh_published = Object::new();
+    ssh_published.insert("events/aaaa0001/000001.jsonl".into(), Value::from(3));
+    let mut ssh_meta = Object::new();
+    ssh_meta.insert("remote".into(), Value::from("git@forge.example:o/a.git"));
+    ssh_meta.insert("published".into(), Value::from(ssh_published));
+    std::fs::write(
+        ssh_ws.dir.join(layout::META),
+        write(&Value::from(ssh_meta), Format::INDENTED).unwrap(),
+    )
+    .unwrap();
+
+    let unchanged = HashMap::from([("events/aaaa0001/000001.jsonl".to_owned(), 3usize)]);
+    note_fetched(&ssh_ws, &unchanged);
+    assert_eq!(std::fs::read(&calls).unwrap().len(), 4);
+    assert_eq!(ssh_ws.remembered_remote().unwrap(), None);
+
+    // Subsequent unchanged fetches make zero git calls because the legacy remote entry is gone.
+    note_fetched(&ssh_ws, &unchanged);
+    assert_eq!(std::fs::read(&calls).unwrap().len(), 4);
 }

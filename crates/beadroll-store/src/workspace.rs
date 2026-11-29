@@ -309,6 +309,29 @@ impl Workspace {
         {
             meta.shift_remove("remote");
         }
+        self.write_meta_object(meta)
+    }
+
+    /// Removes a legacy `remote` entry from `meta.json` when it names origin, leaving the file
+    /// untouched when no `remote` is recorded, when it names another remote, or when `meta.json`
+    /// is damaged.
+    pub fn drop_remembered_origin(&self) -> Result<(), Error> {
+        let Ok(meta) = self.metadata(MetadataRead::Strict) else {
+            return Ok(());
+        };
+        let Some(Value::Str(remote)) = meta.value("remote") else {
+            return Ok(());
+        };
+        if !self.is_origin_chosen(OsStr::new(remote))? {
+            return Ok(());
+        }
+        self.meta_read.replace(None);
+        let mut meta = Arc::unwrap_or_clone(meta).into_object();
+        meta.shift_remove("remote");
+        self.write_meta_object(meta)
+    }
+
+    fn write_meta_object(&self, meta: Object) -> Result<(), Error> {
         let meta = Value::from(meta);
         let text = json::write(&meta, Format::INDENTED)?;
         let path = self.dir.join(layout::META);

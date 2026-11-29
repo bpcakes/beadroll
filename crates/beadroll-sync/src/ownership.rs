@@ -273,10 +273,9 @@ fn note_fetched(ws: &Workspace, remote: &HashMap<String, usize>) {
             }
         }
     }
-    if updated.is_empty()
-        && added.is_empty()
-        && (meta.value("remote").is_none() || !matches!(ws.remembered_remote(), Ok(None)))
-    {
+    if updated.is_empty() && added.is_empty() {
+        drop(meta);
+        let _ = ws.drop_remembered_origin();
         return;
     }
     added.sort_unstable_by_key(|&(name, _)| name);
@@ -284,6 +283,7 @@ fn note_fetched(ws: &Workspace, remote: &HashMap<String, usize>) {
         Some(Value::Object(published)) => *published,
         _ => Object::new(),
     };
+    drop(meta);
     for (name, held) in updated.into_iter().chain(added) {
         published.insert(name.to_owned(), Value::Int(held));
     }
