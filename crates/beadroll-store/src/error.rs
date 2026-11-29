@@ -82,14 +82,14 @@ mod tests {
 
     use super::Error;
 
-    fn six_store_variants(error: &Error) -> Code {
+    fn six_store_variants(error: &Error) {
         match error {
-            Error::Config(_) => Code::Config,
-            Error::Io(_) => Code::Io,
-            Error::Identity(_) => Code::Identity,
-            Error::NoWorkspace(_) => Code::NoWorkspace,
-            Error::Validation(_) => Code::Validation,
-            Error::Git(git) => super::git_code(git),
+            Error::Config(_)
+            | Error::Io(_)
+            | Error::Identity(_)
+            | Error::NoWorkspace(_)
+            | Error::Validation(_)
+            | Error::Git(_) => {}
         }
     }
 
@@ -99,6 +99,7 @@ mod tests {
     fn a_value_that_cannot_be_written_is_a_validation_error() {
         let unwritable = Value::Float(f64::NAN);
         let error: Error = write(&unwritable, Format::COMPACT).unwrap_err().into();
-        assert_eq!(six_store_variants(&error), Code::Validation, "{error}");
+        six_store_variants(&error);
+        assert_eq!(error.code(), Code::Validation, "{error}");
     }
 }

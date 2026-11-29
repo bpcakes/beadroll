@@ -1,10 +1,11 @@
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt as _;
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use beadroll_core::json::{Format, Object, Value, write};
-use beadroll_store::{Settings, Workspace, layout};
+use beadroll_core::json::{Format, Int, Object, Value, write};
+use beadroll_store::{MetadataRead, Settings, Workspace, layout};
 use beadroll_test_support::{Sandbox, built_bead};
 
 use super::{Mode, note_fetched};
@@ -173,9 +174,9 @@ fn note_fetched_cleans_up_legacy_remembered_origin_when_counts_are_unchanged() {
     assert_eq!(settings.failpoints.hits("atomic-write:meta.json"), 1);
 }
 
-#[test]
-fn note_fetched_checks_remotes_and_rewrite_rules_only_once() {
-    let sandbox = Sandbox::new(built_bead());
+/// Settings whose checkout `git` appends a byte per call to `calls` inside an apostrophe-named
+/// directory, with `atomic-write:meta.json` counted in `settings.failpoints`.
+fn settings_with_fake_git(sandbox: &Sandbox) -> (Arc<Settings>, PathBuf) {
     let quoted = sandbox.root().join("quote's");
     let bin = quoted.join("bin");
     let calls = quoted.join("git.calls");
@@ -199,19 +200,24 @@ fn note_fetched_checks_remotes_and_rewrite_rules_only_once() {
             OsString::from("BEAD_HOME"),
             quoted.join("home").into_os_string(),
         ),
+        (
+            OsString::from("BEAD_FAILPOINTS"),
+            OsString::from("atomic-write:meta.json@always=sleep(0)"),
+        ),
         (OsString::from("CALLS"), calls.clone().into_os_string()),
         (OsString::from("PATH"), path),
     ]);
     let settings = Arc::new(
-        Settings::from_process(
-            vars,
-            None,
-            quoted.as_os_str().to_owned(),
-            quoted.clone(),
-            &|_| None,
-        )
-        .unwrap(),
+        Settings::from_process(vars, None, quoted.as_os_str().to_owned(), quoted, &|_| None)
+            .unwrap(),
     );
+    (settings, calls)
+}
+
+#[test]
+fn note_fetched_checks_named_remote_once_and_skips_write_when_unchanged() {
+    let sandbox = Sandbox::new(built_bead());
+    let (settings, calls) = settings_with_fake_git(&sandbox);
     let ws = Workspace::new(
         Arc::clone(&settings),
         "coord-store",
@@ -232,19 +238,31 @@ fn note_fetched_checks_remotes_and_rewrite_rules_only_once() {
     )
     .unwrap();
 
-    // When counts rise, save_meta checks whether the remembered remote is origin once.
+    // When counts rise, save_meta checks whether the remembered remote is origin once and persists
+    // the updated count.
     let remote = HashMap::from([("events/aaaa0001/000001.jsonl".to_owned(), 5usize)]);
     note_fetched(&ws, &remote);
     assert_eq!(std::fs::read(&calls).unwrap().len(), 1);
+    assert_eq!(settings.failpoints.hits("atomic-write:meta.json"), 1);
+    assert_eq!(
+        ws.metadata(MetadataRead::Strict)
+            .unwrap()
+            .published()
+            .and_then(|counts| counts.count("events/aaaa0001/000001.jsonl")),
+        Some(Int::from(5))
+    );
 
     // When counts are unchanged on a non-origin named remote, drop_remembered_origin checks once
-    // and skips rewriting meta.json.
+    // and leaves meta.json untouched.
     note_fetched(&ws, &remote);
     assert_eq!(std::fs::read(&calls).unwrap().len(), 2);
+    assert_eq!(settings.failpoints.hits("atomic-write:meta.json"), 1);
+}
 
-    // When legacy meta.json remembers origin via an equivalent SSH URL while the checkout uses
-    // HTTPS, drop_remembered_origin checks rewrite rules once per URL (two git calls total) and
-    // removes the legacy remote entry.
+#[test]
+fn note_fetched_checks_rewrite_rules_once_when_cleaning_up_legacy_ssh_origin() {
+    let sandbox = Sandbox::new(built_bead());
+    let (settings, calls) = settings_with_fake_git(&sandbox);
     let ssh_ws = Workspace::new(
         Arc::clone(&settings),
         "ssh-origin-store",
@@ -265,12 +283,16 @@ fn note_fetched_checks_remotes_and_rewrite_rules_only_once() {
     )
     .unwrap();
 
+    // Legacy SSH origin against HTTPS checkout origin checks rewrite rules once per URL (two git
+    // calls total) and rewrites meta.json once to drop the legacy remote entry.
     let unchanged = HashMap::from([("events/aaaa0001/000001.jsonl".to_owned(), 3usize)]);
     note_fetched(&ssh_ws, &unchanged);
-    assert_eq!(std::fs::read(&calls).unwrap().len(), 4);
+    assert_eq!(std::fs::read(&calls).unwrap().len(), 2);
+    assert_eq!(settings.failpoints.hits("atomic-write:meta.json"), 1);
     assert_eq!(ssh_ws.remembered_remote().unwrap(), None);
 
-    // Subsequent unchanged fetches make zero git calls because the legacy remote entry is gone.
+    // Subsequent unchanged fetches neither run git nor rewrite meta.json.
     note_fetched(&ssh_ws, &unchanged);
-    assert_eq!(std::fs::read(&calls).unwrap().len(), 4);
+    assert_eq!(std::fs::read(&calls).unwrap().len(), 2);
+    assert_eq!(settings.failpoints.hits("atomic-write:meta.json"), 1);
 }
