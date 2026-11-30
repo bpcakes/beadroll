@@ -36,7 +36,7 @@ use heads::Heads;
 use materialized::Materialized;
 pub use minted::Minted;
 
-pub(crate) use writes::confirm_ownership;
+pub(crate) use writes::{confirm_ownership, with_lock};
 pub use writes::{drop_pending, locked, writing, writing_spent, writing_state};
 
 /// Ownership events: settled with the remote, and kept one attempt per file.

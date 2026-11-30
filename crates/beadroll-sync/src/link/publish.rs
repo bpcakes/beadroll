@@ -176,7 +176,7 @@ impl Link<'_> {
         // git option.
         failpoints.hit("push.before");
         let pushed = self
-            .remote_env()
+            .remote_env()?
             .git([
                 OsStr::new("push"),
                 "--porcelain".as_ref(),

@@ -17,6 +17,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
+use crate::env::ConfigCount;
 use crate::error::{Error, IoError};
 use crate::signal::signal_name;
 use crate::text::{strip, strip_ascii};
@@ -41,17 +42,16 @@ pub struct Env {
 }
 
 impl Env {
-    /// An environment of exactly `vars`, starting in `dir`, with output files in `tmp`.
+    /// An environment starting in `dir`, with output files in `tmp`. A supplied
+    /// `GIT_CONFIG_COUNT` is checked and normalized before any command can run.
     pub fn new(
         vars: impl IntoIterator<Item = (OsString, OsString)>,
         dir: Option<PathBuf>,
         tmp: PathBuf,
-    ) -> Env {
-        Env {
-            vars: vars.into_iter().collect(),
-            dir,
-            tmp,
-        }
+    ) -> Result<Env, Error> {
+        let mut vars = vars.into_iter().collect();
+        ConfigCount::normalize(&mut vars)?;
+        Ok(Env { vars, dir, tmp })
     }
 
     /// The variable `name`, if it is set (to anything, the empty string included).
@@ -74,13 +74,9 @@ impl Env {
         &self.tmp
     }
 
-    /// The same directories with exactly `vars`.
-    pub fn with_vars(&self, vars: BTreeMap<OsString, OsString>) -> Env {
-        Env {
-            vars,
-            dir: self.dir.clone(),
-            tmp: self.tmp.clone(),
-        }
+    /// The same directories with new variables checked as in [`Env::new`].
+    pub fn with_vars(&self, vars: BTreeMap<OsString, OsString>) -> Result<Env, Error> {
+        Self::new(vars, self.dir.clone(), self.tmp.clone())
     }
 
     /// The same environment and directory with output files made in `tmp`.
@@ -473,7 +469,7 @@ mod tests {
     /// An `Env` on the test's own `PATH`, starting git in `dir` with its temporary files in `tmp`.
     fn env_at(dir: Option<PathBuf>, tmp: PathBuf) -> Env {
         let path = std::env::var_os("PATH").unwrap_or_default();
-        Env::new([(OsString::from("PATH"), path)], dir, tmp)
+        Env::new([(OsString::from("PATH"), path)], dir, tmp).unwrap()
     }
 
     /// A directory to start git in that is gone (a deleted worktree) is named, not `git`, which a
@@ -531,7 +527,8 @@ mod tests {
             [(OsString::from("PATH"), OsString::from("/usr/bin:/bin"))],
             None,
             std::env::temp_dir(),
-        );
+        )
+        .unwrap();
         let error = shell
             .git(["-c", "alias.die=!kill -9 $$", "die"])
             .check()
@@ -592,7 +589,8 @@ mod tests {
             [(OsString::from("PATH"), OsString::from("/nonexistent"))],
             None,
             std::env::temp_dir(),
-        );
+        )
+        .unwrap();
         let error = empty.git(["--version"]).run().unwrap_err();
         assert_eq!(error.to_string(), "No such file or directory: git");
     }

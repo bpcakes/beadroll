@@ -5,6 +5,9 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::Path;
 
+use rustix::io::Errno;
+use rustix::process::{Pid, WaitOptions, waitpid};
+
 use crate::runner::Env;
 
 /// The options that give git a committer for a commit a test makes, its configuration reading
@@ -24,7 +27,7 @@ pub(crate) fn clean_env(dir: Option<&Path>, home: &Path, extra: &[(&str, &OsStri
     for (name, value) in extra {
         vars.insert((*name).into(), (*value).clone());
     }
-    Env::new(vars, dir.map(Path::to_path_buf), std::env::temp_dir())
+    Env::new(vars, dir.map(Path::to_path_buf), std::env::temp_dir()).unwrap()
 }
 
 /// A new empty directory, and the environment that runs git there with no repository around it: for a
@@ -53,4 +56,13 @@ pub(crate) fn bare(format: &str) -> (tempfile::TempDir, Env) {
     .unwrap();
     let env = clean_env(None, dir.path(), &[("GIT_DIR", &git_dir.into_os_string())]);
     (dir, env)
+}
+
+/// A reaped session is no longer a child. A live child or a waitable exit fails the assertion.
+pub(crate) fn assert_reaped(pid: Pid) {
+    let status = waitpid(Some(pid), WaitOptions::NOHANG);
+    assert!(
+        matches!(status, Err(Errno::CHILD)),
+        "session {pid} was not reaped: {status:?}"
+    );
 }

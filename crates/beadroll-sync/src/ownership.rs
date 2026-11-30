@@ -10,14 +10,15 @@ use std::ffi::OsStr;
 use beadroll_core::json::{Int, Object, Value};
 use beadroll_git::PushOutcome;
 use beadroll_store::{
-    Actor, Endpoint, MetadataRead, PublicationState, Workspace, ensure_replica_id, load_pending,
+    Actor, Endpoint, MetadataRead, PublicationState, Workspace, WorkspaceLock, ensure_replica_id,
+    sweep_pending,
 };
 
 use crate::error::Error;
 use crate::link::Link;
 use crate::receipts::{Request, RetireAfterSuccess, settle};
 use crate::synchronise::{ROUNDS, conflict_detail, pause, refused, refused_attempt};
-use crate::tx::{Spent, Tx, drop_pending, locked, writing};
+use crate::tx::{Spent, Tx, drop_pending, locked, with_lock, writing};
 use crate::{NetworkMode, PublishMode};
 
 mod attempt;
@@ -58,13 +59,14 @@ pub enum Settled {
 
 /// Settles unknown local attempts after merging tip has confirmed accepted ones. Fence remaining
 /// attempts, which were absent at tip, with a commit on that head before dropping them, so an
-/// in-flight push cannot land later. Requires the store lock.
+/// in-flight push cannot land later.
 pub fn settle_pending(
-    ws: &Workspace,
+    lock: &WorkspaceLock<'_>,
     link: &mut Link<'_>,
     tip: Option<&str>,
 ) -> Result<Settled, Error> {
-    let pending = load_pending(ws)?;
+    let ws = lock.workspace();
+    let pending = sweep_pending(lock)?;
     if pending.is_empty() {
         return Ok(Settled::Clear);
     }
@@ -113,7 +115,7 @@ pub fn coordinated<E: From<Error>>(
     let mut pending_write = None;
     for attempt in 1..=ROUNDS {
         let mut unused_merge = None;
-        let round = locked(ws, || -> Result<Option<Mode>, Round<E>> {
+        let round = with_lock(ws, |lock| -> Result<Option<Mode>, Round<E>> {
             // under the lock: ownership is decided against the head as it is now
             let tip = link.fetch()?;
             let merged = link.merge_from(tip.as_deref(), crate::synchronise::SyncReport::Skip)?;
@@ -134,7 +136,7 @@ pub fn coordinated<E: From<Error>>(
                     published(ws, &mut link, &remote)?;
                     return Ok(BeforeBuild::Done(Some(Mode::Online)));
                 }
-                match settle_pending(ws, &mut link, tip.as_deref())? {
+                match settle_pending(lock, &mut link, tip.as_deref())? {
                     Settled::Unresolved => return Err(unresolved(&link).into()),
                     Settled::Moved => return Ok(BeforeBuild::Done(None)),
                     Settled::Clear => {}

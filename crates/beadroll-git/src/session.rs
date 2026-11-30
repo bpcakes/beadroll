@@ -20,12 +20,23 @@ const LINE_LIMIT: u64 = 4096;
 #[error("the long-lived git gave no usable answer")]
 pub struct NoAnswer;
 
+/// Live vs poisoned state of a [`Session`]'s child pipes.
+#[derive(Debug)]
+enum PipeState {
+    Ready {
+        child: Child,
+        input: ChildStdin,
+        output: BufReader<ChildStdout>,
+    },
+    /// A write, read or protocol check failed: the child has been killed and reaped so no unread
+    /// bytes can desynchronise a later call.
+    Broken,
+}
+
 /// One long-lived git, spoken to through its standard input and output.
 #[derive(Debug)]
 pub(crate) struct Session {
-    child: Child,
-    input: ChildStdin,
-    output: BufReader<ChildStdout>,
+    state: PipeState,
 }
 
 impl Session {
@@ -52,9 +63,11 @@ impl Session {
         drop(command); // our copy of its standard error goes now
         match (child.stdin.take(), child.stdout.take()) {
             (Some(input), Some(output)) => Ok(Session {
-                child,
-                input,
-                output: BufReader::new(output),
+                state: PipeState::Ready {
+                    child,
+                    input,
+                    output: BufReader::new(output),
+                },
             }),
             _ => {
                 end(&mut child);
@@ -63,35 +76,66 @@ impl Session {
         }
     }
 
-    /// Writes `data` to git and flushes it.
-    pub(crate) fn send(&mut self, data: &[u8]) -> Result<(), NoAnswer> {
-        self.input
-            .write_all(data)
-            .and_then(|()| self.input.flush())
-            .map_err(|_| NoAnswer)
+    /// Marks the session broken, killing and reaping the child immediately so unread output from a
+    /// failed or desynchronised request can never answer a later call.
+    pub(crate) fn poison(&mut self) {
+        if let PipeState::Ready {
+            mut child,
+            input,
+            output,
+        } = std::mem::replace(&mut self.state, PipeState::Broken)
+        {
+            drop(input);
+            drop(output);
+            end(&mut child);
+        }
     }
 
-    /// The next line git writes, without its newline.
+    #[cfg(test)]
+    pub(crate) fn pid(&self) -> Option<rustix::process::Pid> {
+        match &self.state {
+            PipeState::Ready { child, .. } => Some(rustix::process::Pid::from_child(child)),
+            PipeState::Broken => None,
+        }
+    }
+
+    /// Writes `data` to git and flushes it. Any error poisons the session.
+    pub(crate) fn send(&mut self, data: &[u8]) -> Result<(), NoAnswer> {
+        let PipeState::Ready { input, .. } = &mut self.state else {
+            return Err(NoAnswer);
+        };
+        if input.write_all(data).and_then(|()| input.flush()).is_err() {
+            self.poison();
+            return Err(NoAnswer);
+        }
+        Ok(())
+    }
+
+    /// The next line git writes, without its newline. EOF, an I/O error or a line past
+    /// [`LINE_LIMIT`] poisons the session.
     pub(crate) fn line(&mut self) -> Result<Vec<u8>, NoAnswer> {
+        let PipeState::Ready { output, .. } = &mut self.state else {
+            return Err(NoAnswer);
+        };
         let mut line = Vec::new();
-        (&mut self.output)
-            .take(LINE_LIMIT)
-            .read_until(b'\n', &mut line)
-            .map_err(|_| NoAnswer)?;
-        if line.pop() != Some(b'\n') {
+        let read = output.take(LINE_LIMIT).read_until(b'\n', &mut line);
+        if read.is_err() || line.pop() != Some(b'\n') {
+            self.poison();
             return Err(NoAnswer); // gone, or a line longer than any answer
         }
         Ok(line)
     }
 
-    /// The next `size` bytes git writes, read as they come: never more than git has sent.
+    /// The next `size` bytes git writes, read as they come: never more than git has sent. A short
+    /// read or I/O error poisons the session.
     pub(crate) fn exact(&mut self, size: u64) -> Result<Vec<u8>, NoAnswer> {
+        let PipeState::Ready { output, .. } = &mut self.state else {
+            return Err(NoAnswer);
+        };
         let mut data = Vec::new();
-        (&mut self.output)
-            .take(size)
-            .read_to_end(&mut data)
-            .map_err(|_| NoAnswer)?;
-        if data.len() as u64 != size {
+        let read = output.take(size).read_to_end(&mut data);
+        if read.is_err() || data.len() as u64 != size {
+            self.poison();
             return Err(NoAnswer);
         }
         Ok(data)
@@ -100,7 +144,7 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        end(&mut self.child);
+        self.poison();
     }
 }
 
@@ -130,11 +174,9 @@ mod tests {
                 b"ce013625030ba8dba906f756967f9e9ca394464a"
             );
         }
-        let pid = i32::try_from(session.child.id()).unwrap();
+        let pid = session.pid().unwrap();
         drop(session);
-        let gone = rustix::process::Pid::from_raw(pid)
-            .is_none_or(|pid| rustix::process::test_kill_process(pid).is_err());
-        assert!(gone, "the session's git outlived it");
+        crate::testing::assert_reaped(pid);
     }
 
     #[test]
@@ -143,7 +185,23 @@ mod tests {
         let mut session = Session::start(&scratch, ["hash-object", "--stdin-paths"]).unwrap();
         session.send(b"/nonexistent/bead/file\n").unwrap();
         assert_eq!(session.line(), Err(NoAnswer));
+        assert!(session.pid().is_none(), "poisoned and reaped on EOF");
         assert_eq!(session.exact(1), Err(NoAnswer));
+    }
+
+    /// A line longer than `LINE_LIMIT` leaves its unread tail in the pipe: `line()` poisons and
+    /// reaps the child immediately so a later read cannot see the truncated suffix as a new line.
+    #[test]
+    fn an_oversized_line_poisons_and_reaps_the_session() {
+        let (_dir, scratch) = crate::testing::scratch();
+        let long = "a".repeat(usize::try_from(LINE_LIMIT).unwrap() + 128);
+        let mut session =
+            Session::start(&scratch, ["rev-parse", "--sq-quote", long.as_str()]).unwrap();
+        let pid = session.pid().unwrap();
+        assert_eq!(session.line(), Err(NoAnswer));
+        assert!(session.pid().is_none(), "session marked broken");
+        crate::testing::assert_reaped(pid);
+        assert_eq!(session.line(), Err(NoAnswer));
     }
 
     #[test]
@@ -155,7 +213,8 @@ mod tests {
             )],
             None,
             std::env::temp_dir(),
-        );
+        )
+        .unwrap();
         assert_eq!(
             Session::start(&empty, ["cat-file", "--batch"]).err(),
             Some(NoAnswer)

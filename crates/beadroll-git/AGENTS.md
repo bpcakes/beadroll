@@ -18,7 +18,8 @@ resolution shared with the store.
   (`checked_text`, `failed`, and `killed` for a git a signal ended); the audited `pre_exec`
   (`setsid`, SIGXFSZ back to default).
 - `src/session.rs`: `Session`, one long-lived git spoken to through pipes, started as the runner
-  starts every git and killed with its helpers and reaped when dropped; `NoAnswer`.
+  starts every git, poisoned (killed and reaped immediately) on any write, read or protocol
+  failure so unread output cannot desynchronise a later call, and reaped when dropped; `NoAnswer`.
 - `src/objects.rs`: `batch_answers`, the one reader of `git cat-file --batch` output, whose
   headers are checked as strictly as `Objects` checks its own; `Objects` (`cat-file
   --batch-command`: `name`, `get`, `start`, `stop`),
@@ -46,8 +47,8 @@ resolution shared with the store.
 - `src/env.rs`: `sync_env` (the coordination environment), `transport_settings` (reads
   `config --null --get-regexp` of `TRANSPORT_KEYS` each time a link is made),
   `transport_config` (from its answer), `with_settings` (settings after a link's `GIT_CONFIG_COUNT`
-  ones, as `-c` gives them), `REPO_LOCATION_ENV`, `SYNC_REPO_CONFIG`, `CountRules` (how
-  `GIT_CONFIG_COUNT` is read).
+  ones, as `-c` gives them), `REPO_LOCATION_ENV`, and `SYNC_REPO_CONFIG`.
+  `Env` validates and normalizes a supplied count before the first checkout query.
 - `src/classify.rs`: `local_damage`, `remote_lacks_objects`, `push_outcome` and `PushOutcome`.
 - `src/url.rs`: `without_password`, `normalize_remote`, `is_local_path`, `strip_text_bytes`,
   `lowercase_text_bytes`.
@@ -96,8 +97,8 @@ resolution shared with the store.
   `unsafe` spots, with a `// SAFETY:` comment (`CONTRIBUTING.md`); never `process_group(0)`
   first: `setpgid` keeps the controlling terminal, and a group leader cannot `setsid`.
 - `sync.git`'s git runs with `LC_ALL=C`; checkout-side git keeps the caller's locale.
-- It depends on no other workspace crate (core and git build in parallel): text handling uses
-  supplied rules (`CountRules`) or operates on ASCII.
+- It depends on no other workspace crate (core and git build in parallel): Git config counts use
+  decimal ASCII digits with an optional sign and surrounding whitespace.
 - No panics outside tests; nothing read from the process environment, the working directory or the
   clock: every git runs in an `Env` its caller built.
 

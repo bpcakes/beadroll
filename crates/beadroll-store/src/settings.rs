@@ -164,7 +164,7 @@ impl Settings {
             repack_loose: int("BEAD_REPACK_LOOSE", REPACK_LOOSE)?,
             repack_packs: int("BEAD_REPACK_PACKS", REPACK_PACKS)?,
             // git starts where relative paths are read from: the checkout the caller names
-            git: Env::new(vars.clone(), cwd.clone(), tmp),
+            git: Env::new(vars, cwd.clone(), tmp)?,
             checkout: Checkout::default(),
             cwd: cwd.unwrap_or_else(|| PathBuf::from(".")),
             user_home,

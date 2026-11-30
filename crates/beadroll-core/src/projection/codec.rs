@@ -3,7 +3,7 @@
 //! and referred to by its number, so that the state read back shares them as replay's did. An
 //! issue's texts, bytes of their own, write each the first time and refer to it after; a part of
 //! records (the state, the index) refers to a table of its own instead, written after its records
-//! and placed by its first eight bytes ([`Writer::tabled`], [`Reader::tabled`]), so that a record's
+//! and placed by its first eight bytes ([`TabledWriter`], [`Reader::tabled`]), so that a record's
 //! bytes mean the same wherever they are, and a write-back can copy them (roll-lqjj.44).
 //!
 //! Nothing read is trusted further than the bytes there are: a count is at most the bytes left,
@@ -113,50 +113,124 @@ pub(super) fn bytes_of(value: &Value) -> Vec<u8> {
     w.finish()
 }
 
+/// How a [`Writer`] interns names and shared values.
+enum WriteMode {
+    /// Each name or value is written inline on first sight (tag `0`), then referred to by number.
+    Inline {
+        names: HashMap<Arc<str>, u32>,
+        shared: HashMap<usize, u32>,
+    },
+    /// Every name or value is referred to by its number in the part's trailing table.
+    Tabled(Numbering),
+}
+
+impl Default for WriteMode {
+    fn default() -> WriteMode {
+        WriteMode::Inline {
+            names: HashMap::new(),
+            shared: HashMap::new(),
+        }
+    }
+}
+
 /// Bytes being written: names and shared values each written the first time and referred to after,
-/// or, for a part of records, referred to in its table.
+/// or, inside a [`TabledWriter`], referred to in its table.
 #[derive(Default)]
 pub(crate) struct Writer {
     out: Vec<u8>,
-    names: HashMap<Arc<str>, u32>,
-    shared: HashMap<usize, u32>,
-    table: Option<Numbering>,
+    mode: WriteMode,
+}
+
+/// A part of records referring to its own table, written after the records by
+/// [`TabledWriter::write_table`] and placed by its first eight bytes.
+pub(crate) struct TabledWriter {
+    writer: Writer,
+}
+
+impl TabledWriter {
+    /// A part of records referring to `table`, and to what is added to it, by number: its first
+    /// eight bytes kept for where the table will be written ([`TabledWriter::write_table`]).
+    pub(crate) fn new(table: Table, capacity: usize) -> TabledWriter {
+        let mut out = Vec::with_capacity(capacity);
+        out.extend_from_slice(&[0; 8]);
+        TabledWriter {
+            writer: Writer {
+                out,
+                mode: WriteMode::Tabled(Numbering::of(table)),
+            },
+        }
+    }
+
+    /// The record writer, referring to this part's table.
+    pub(crate) fn records(&mut self) -> &mut Writer {
+        &mut self.writer
+    }
+
+    /// Writes the table here, after the part's records, patches its offset into the first eight
+    /// bytes, and hands back a [`TrailerWriter`] for what follows the table and the table as
+    /// written.
+    pub(crate) fn write_table(self) -> (TrailerWriter, Table) {
+        let mut out = self.writer.out;
+        let at = (out.len() as u64).to_le_bytes();
+        if let Some(head) = out.get_mut(..8) {
+            head.copy_from_slice(&at);
+        }
+        let table = match self.writer.mode {
+            WriteMode::Tabled(numbering) => numbering.table,
+            WriteMode::Inline { .. } => Table::default(),
+        };
+        let mut writer = Writer {
+            out,
+            mode: WriteMode::default(),
+        };
+        writer.count(table.names.len());
+        for name in &table.names {
+            writer.text(name);
+        }
+        writer.count(table.values.len());
+        for value in &table.values {
+            writer.value(value);
+        }
+        (TrailerWriter { out: writer.out }, table)
+    }
+}
+
+/// Bytes written after a part's table: plain counts, numbers and copied slices, with no name or
+/// shared-value interning.
+pub(crate) struct TrailerWriter {
+    out: Vec<u8>,
+}
+
+impl TrailerWriter {
+    /// `bytes` as they are: copied trailer slices.
+    pub(crate) fn copy(&mut self, bytes: &[u8]) {
+        self.out.extend_from_slice(bytes);
+    }
+
+    pub(crate) fn number(&mut self, n: u64) {
+        write_number(&mut self.out, n);
+    }
+
+    pub(crate) fn count(&mut self, n: usize) {
+        self.number(n as u64);
+    }
+
+    /// What was written.
+    pub(crate) fn finish(self) -> Vec<u8> {
+        self.out
+    }
+}
+
+/// `n`, seven bits a byte, the last byte's high bit clear.
+fn write_number(out: &mut Vec<u8>, mut n: u64) {
+    while n >= 0x80 {
+        out.push((n as u8) | 0x80);
+        n >>= 7;
+    }
+    out.push(n as u8);
 }
 
 impl Writer {
-    /// A part of records referring to `table`, and to what is added to it, by number: its first
-    /// eight bytes kept for where the table will be written ([`Writer::table_here`]).
-    pub(crate) fn tabled(table: Table, capacity: usize) -> Writer {
-        let mut out = Vec::with_capacity(capacity);
-        out.extend_from_slice(&[0; 8]);
-        Writer {
-            out,
-            names: HashMap::new(),
-            shared: HashMap::new(),
-            table: Some(Numbering::of(table)),
-        }
-    }
-
-    /// Writes the table here, after the part's records, and says so in its first eight bytes: what
-    /// follows is read with it. What the table is, as written.
-    pub(crate) fn table_here(&mut self) -> Table {
-        let at = (self.out.len() as u64).to_le_bytes();
-        if let Some(head) = self.out.get_mut(..8) {
-            head.copy_from_slice(&at);
-        }
-        let table = self.table.take().map(|numbering| numbering.table);
-        let table = table.unwrap_or_default();
-        self.count(table.names.len());
-        for name in &table.names {
-            self.text(name);
-        }
-        self.count(table.values.len());
-        for value in &table.values {
-            self.value(value);
-        }
-        table
-    }
-
     /// `bytes` as they are: records copied.
     pub(crate) fn copy(&mut self, bytes: &[u8]) {
         self.out.extend_from_slice(bytes);
@@ -172,12 +246,8 @@ impl Writer {
     }
 
     /// `n`, seven bits a byte, the last byte's high bit clear.
-    pub(crate) fn number(&mut self, mut n: u64) {
-        while n >= 0x80 {
-            self.out.push((n as u8) | 0x80);
-            n >>= 7;
-        }
-        self.out.push(n as u8);
+    pub(crate) fn number(&mut self, n: u64) {
+        write_number(&mut self.out, n);
     }
 
     pub(crate) fn count(&mut self, n: usize) {
@@ -217,18 +287,20 @@ impl Writer {
     /// a part of records, always its number in the part's table + 1, as a reader that has read the
     /// table first reads it.
     pub(crate) fn name(&mut self, name: &Arc<str>) {
-        if let Some(table) = &mut self.table {
-            let number = table.name(name);
-            return self.number(u64::from(number) + 1);
-        }
-        match self.names.get(name) {
-            Some(number) => self.number(u64::from(*number) + 1),
-            None => {
-                let number = position(self.names.len());
-                self.names.insert(Arc::clone(name), number);
-                self.number(0);
-                self.text(name);
+        match &mut self.mode {
+            WriteMode::Tabled(table) => {
+                let number = table.name(name);
+                write_number(&mut self.out, u64::from(number) + 1);
             }
+            WriteMode::Inline { names, .. } => match names.get(name) {
+                Some(number) => write_number(&mut self.out, u64::from(*number) + 1),
+                None => {
+                    let number = position(names.len());
+                    names.insert(Arc::clone(name), number);
+                    write_number(&mut self.out, 0);
+                    self.text(name);
+                }
+            },
         }
     }
 
@@ -241,18 +313,22 @@ impl Writer {
 
     /// A value events share, as [`Writer::name`] writes a name.
     pub(crate) fn shared(&mut self, value: &Arc<Value>) {
-        if let Some(table) = &mut self.table {
-            let number = table.value(value);
-            return self.number(u64::from(number) + 1);
-        }
-        let address = Arc::as_ptr(value) as usize;
-        match self.shared.get(&address) {
-            Some(number) => self.number(u64::from(*number) + 1),
-            None => {
-                let number = position(self.shared.len());
-                self.shared.insert(address, number);
-                self.number(0);
-                self.value(value);
+        match &mut self.mode {
+            WriteMode::Tabled(table) => {
+                let number = table.value(value);
+                write_number(&mut self.out, u64::from(number) + 1);
+            }
+            WriteMode::Inline { shared, .. } => {
+                let address = Arc::as_ptr(value) as usize;
+                match shared.get(&address) {
+                    Some(number) => write_number(&mut self.out, u64::from(*number) + 1),
+                    None => {
+                        let number = position(shared.len());
+                        shared.insert(address, number);
+                        write_number(&mut self.out, 0);
+                        self.value(value);
+                    }
+                }
             }
         }
     }
@@ -327,18 +403,35 @@ impl Writer {
     }
 }
 
+/// How a [`Reader`] resolves interned names and shared values.
+pub(crate) enum ReadInterning {
+    /// Inline stream: tag `0` introduces a new entry; `n >= 1` refers to entry `n - 1`.
+    Inline {
+        names: Vec<Arc<str>>,
+        shared: Vec<Arc<Value>>,
+    },
+    /// Fixed part table: only `1..=len` are valid; tag `0` is refused so records cannot diverge
+    /// from the table kept for copy-back.
+    Fixed {
+        names: Vec<Arc<str>>,
+        shared: Vec<Arc<Value>>,
+    },
+}
+
 /// Bytes being read.
-pub(crate) struct Reader<'a> {
+pub(crate) struct Reader<'a, I = ReadInterning> {
     bytes: &'a [u8],
     at: usize,
     /// Each array item and object member has its own value tag in `bytes`. Charge its slot
     /// before reserving so nested containers cannot all reserve against the same bytes.
     value_slots_left: usize,
-    names: Vec<Arc<str>>,
-    shared: Vec<Arc<Value>>,
+    interning: I,
     /// Where `bytes` begin in the part they were taken from.
     base: usize,
 }
+
+/// A trailer has no intern table, so only plain fields can be read from it.
+pub(crate) type TrailerReader<'a> = Reader<'a, ()>;
 
 impl<'a> Reader<'a> {
     pub(crate) fn new(bytes: &'a [u8]) -> Reader<'a> {
@@ -346,16 +439,19 @@ impl<'a> Reader<'a> {
             bytes,
             at: 0,
             value_slots_left: bytes.len(),
-            names: Vec::new(),
-            shared: Vec::new(),
+            interning: ReadInterning::Inline {
+                names: Vec::new(),
+                shared: Vec::new(),
+            },
             base: 0,
         }
     }
 
-    /// A part [`Writer::tabled`] wrote: a reader of its records, which refer to its table, and one
-    /// of what follows the table, and the table. The records' reader holds the table's entries as
-    /// it would hold names and values it had read, so it reads their numbers as it reads any.
-    pub(crate) fn tabled(bytes: &'a [u8]) -> Result<(Reader<'a>, Reader<'a>, Table), Unreadable> {
+    /// A part [`TabledWriter`] wrote: a reader of its records, which refer only to its fixed
+    /// table, one of what follows the table (with no interning), and the table.
+    pub(crate) fn tabled(
+        bytes: &'a [u8],
+    ) -> Result<(Reader<'a>, TrailerReader<'a>, Table), Unreadable> {
         let head: [u8; 8] = (bytes.get(..8))
             .and_then(|head| head.try_into().ok())
             .ok_or(Unreadable("cut short"))?;
@@ -364,8 +460,13 @@ impl<'a> Reader<'a> {
         let (Some(records), Some(after)) = (records, after) else {
             return Err(Unreadable("a table"));
         };
-        let mut after = Reader::new(after);
-        after.base = at;
+        let mut after = Reader {
+            bytes: after,
+            at: 0,
+            value_slots_left: after.len(),
+            interning: (),
+            base: at,
+        };
         let mut table = Table::default();
         for _ in 0..after.count()? {
             table.names.push(Arc::from(after.text()?));
@@ -374,21 +475,27 @@ impl<'a> Reader<'a> {
             table.values.push(Arc::new(after.value()?));
         }
         let records = Reader {
-            names: table.names.clone(),
-            shared: table.values.clone(),
+            bytes: records,
+            at: 0,
+            value_slots_left: records.len(),
+            interning: ReadInterning::Fixed {
+                names: table.names.clone(),
+                shared: table.values.clone(),
+            },
             base: 8,
-            ..Reader::new(records)
         };
         Ok((records, after, table))
     }
+}
 
+impl<'a, I> Reader<'a, I> {
     /// Where it is in the part it reads: what a write-back copies is placed by this.
     pub(crate) fn at(&self) -> usize {
         self.base + self.at
     }
 
     /// Whether every byte was read: a projection's sections are read whole.
-    pub(crate) fn done(&self) -> Result<(), Unreadable> {
+    pub(crate) fn done(self) -> Result<(), Unreadable> {
         if self.at == self.bytes.len() {
             Ok(())
         } else {
@@ -477,18 +584,32 @@ impl<'a> Reader<'a> {
     pub(crate) fn optional_text(&mut self) -> Result<Option<String>, Unreadable> {
         self.flag()?.then(|| self.text()).transpose()
     }
+}
 
+impl Reader<'_> {
     pub(crate) fn name(&mut self) -> Result<Arc<str>, Unreadable> {
         match self.number()? {
             0 => {
+                if !matches!(self.interning, ReadInterning::Inline { .. }) {
+                    return Err(Unreadable("a name"));
+                }
                 let name: Arc<str> = Arc::from(self.text()?);
-                self.names.push(Arc::clone(&name));
+                if let ReadInterning::Inline { names, .. } = &mut self.interning {
+                    names.push(Arc::clone(&name));
+                }
                 Ok(name)
             }
-            n => (usize::try_from(n - 1).ok())
-                .and_then(|at| self.names.get(at))
-                .cloned()
-                .ok_or(Unreadable("a name")),
+            n => {
+                let names = match &self.interning {
+                    ReadInterning::Inline { names, .. } | ReadInterning::Fixed { names, .. } => {
+                        names
+                    }
+                };
+                (usize::try_from(n - 1).ok())
+                    .and_then(|at| names.get(at))
+                    .cloned()
+                    .ok_or(Unreadable("a name"))
+            }
         }
     }
 
@@ -499,21 +620,35 @@ impl<'a> Reader<'a> {
     pub(crate) fn shared(&mut self) -> Result<Arc<Value>, Unreadable> {
         match self.number()? {
             0 => {
+                if !matches!(self.interning, ReadInterning::Inline { .. }) {
+                    return Err(Unreadable("a shared value"));
+                }
                 let value = Arc::new(self.value()?);
-                self.shared.push(Arc::clone(&value));
+                if let ReadInterning::Inline { shared, .. } = &mut self.interning {
+                    shared.push(Arc::clone(&value));
+                }
                 Ok(value)
             }
-            n => (usize::try_from(n - 1).ok())
-                .and_then(|at| self.shared.get(at))
-                .cloned()
-                .ok_or(Unreadable("a shared value")),
+            n => {
+                let shared = match &self.interning {
+                    ReadInterning::Inline { shared, .. } | ReadInterning::Fixed { shared, .. } => {
+                        shared
+                    }
+                };
+                (usize::try_from(n - 1).ok())
+                    .and_then(|at| shared.get(at))
+                    .cloned()
+                    .ok_or(Unreadable("a shared value"))
+            }
         }
     }
 
     pub(crate) fn optional_shared(&mut self) -> Result<Option<Arc<Value>>, Unreadable> {
         self.flag()?.then(|| self.shared()).transpose()
     }
+}
 
+impl<I> Reader<'_, I> {
     pub(crate) fn value(&mut self) -> Result<Value, Unreadable> {
         self.value_within(NESTING)
     }

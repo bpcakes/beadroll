@@ -2108,8 +2108,8 @@ These were decided deliberately. Report problems *with* them, not their existenc
   `CONFIG` when bead starts, `--version` included; the last segment of this machine's journal, when
   its name is not a number (or the next one's would be beyond what bead counts) and bead appends
   after it, is `IO`; a `published` count in `meta.json` that is not a number, or counts that put
-  the unpublished count beyond what bead counts, is `IO`; a `GIT_CONFIG_COUNT` that is not a
-  number where git reads one (it is not digits and nothing was carried over) is `CONFIG`; an
+  the unpublished count beyond what bead counts, is `IO`; a `GIT_CONFIG_COUNT` that is not an
+  integer is `CONFIG`; an
   answer standard output refuses (other than a closed pipe or a hung-up terminal) is an `IO` error
   on standard error, exit 1; a `ps` line that names no command ends the nearest-harness walk.
 - The final unpublished count is bookkeeping after a command, not part of its commit (AF01).
@@ -2130,11 +2130,10 @@ These were decided deliberately. Report problems *with* them, not their existenc
 - Since roll-lqjj.53.2, integer `BEAD_ROTATE_BYTES`, `BEAD_REPACK_LOOSE` and `BEAD_REPACK_PACKS`
   values beyond an `i128` are `CONFIG`, and out-of-range integer flags are usage errors, rather
   than saturating at that bound (AD05). Unreadable or out-of-range `COLUMNS` falls back to the
-  terminal width, or no wrapping when output is not a terminal. `GIT_CONFIG_COUNT`'s predicate
-  now recognises ASCII digits only. A nondigit count is zero when settings are carried; without
-  carried settings it must still parse as an integer. A digits-only count must fit an `i128`,
-  with room after it for the settings bead adds; failure is `CONFIG`. The git crate takes these rules from its caller, so its `CountRules`
-  contract describes the supplied predicate.
+  terminal width, or no wrapping when output is not a terminal. `GIT_CONFIG_COUNT` follows the integer
+  rule before any checkout query or appended settings: an empty or missing
+  count is zero. A negative or unreadable count, or a total above Git’s signed 32-bit limit, is
+  `CONFIG`. The Git environment constructor applies the same rule to initial and replacement variables.
 - The Rust bead keeps CPython's semantics wherever Python's bead had them, as the port plan's
   ledger of them decided (the rows not stated above): replay takes a boolean where an integer is due
   (`"v": true` is format 1; a `true` priority sorts as 1, keeps its JSON and prints as 1 in both

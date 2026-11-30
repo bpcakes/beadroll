@@ -34,23 +34,26 @@ impl Hasher {
     }
 
     /// The blob names of the files at `paths`, in order: what `hash-object -w --no-filters
-    /// --stdin-paths` prints for them, one a line.
+    /// --stdin-paths` prints for them, one a line. Pre-send validation leaves the session usable;
+    /// any post-send failure poisons and reaps it so unread answers cannot shift a later call.
     pub fn hash(&mut self, paths: &[&Path]) -> Result<Vec<String>, NoAnswer> {
+        for path in paths {
+            let bytes = path.as_os_str().as_bytes();
+            // a newline ends the line early, a leading quote is unquoted: not the same question
+            if bytes.is_empty() || bytes.contains(&b'\n') || bytes.starts_with(b"\"") {
+                return Err(NoAnswer);
+            }
+        }
         let mut names = Vec::with_capacity(paths.len());
         for chunk in paths.chunks(PATHS_AT_A_TIME) {
             let mut request = Vec::new();
             for path in chunk {
-                let bytes = path.as_os_str().as_bytes();
-                // a newline ends the line early, a leading quote is unquoted: not the same question
-                if bytes.is_empty() || bytes.contains(&b'\n') || bytes.starts_with(b"\"") {
-                    return Err(NoAnswer);
-                }
-                request.extend_from_slice(bytes);
+                request.extend_from_slice(path.as_os_str().as_bytes());
                 request.push(b'\n');
             }
             self.session.send(&request)?;
             for _ in chunk {
-                names.push(object_name(self.session.line()?)?);
+                names.push(read_object_name(&mut self.session)?);
             }
         }
         Ok(names)
@@ -95,7 +98,7 @@ impl Trees {
         let mut request = entries.to_vec();
         request.push(b'\n');
         self.session.send(&request)?;
-        object_name(self.session.line()?)
+        read_object_name(&mut self.session)
     }
 }
 
@@ -130,6 +133,7 @@ impl Refs {
         self.session.send(request.as_bytes())?;
         for expected in [&b"start: ok"[..], b"commit: ok"] {
             if self.session.line()? != expected {
+                self.session.poison();
                 return Err(NoAnswer);
             }
         }
@@ -137,12 +141,16 @@ impl Refs {
     }
 }
 
-/// An object name as git prints it on a line of its own.
-fn object_name(line: Vec<u8>) -> Result<String, NoAnswer> {
-    let name = String::from_utf8(line).map_err(|_| NoAnswer)?;
-    if crate::objects::is_object_name(name.as_bytes()) {
+/// The next object name from a writer. Once Git has answered outside the protocol, no
+/// later request may read another line from this session.
+fn read_object_name(session: &mut Session) -> Result<String, NoAnswer> {
+    let line = session.line()?;
+    if let Ok(name) = String::from_utf8(line)
+        && crate::objects::is_object_name(name.as_bytes())
+    {
         Ok(name)
     } else {
+        session.poison();
         Err(NoAnswer)
     }
 }
@@ -154,6 +162,11 @@ mod tests {
     /// A bare repository in a temporary directory, and the environment git runs in there.
     fn repository() -> (tempfile::TempDir, Env) {
         crate::testing::bare("sha1")
+    }
+
+    /// A live helper that echoes each input line and waits for the next one.
+    fn echo_lines(env: &Env) -> Session {
+        Session::start(env, ["-c", "alias.echo-lines=!cat", "echo-lines"]).unwrap()
     }
 
     #[test]
@@ -208,6 +221,69 @@ mod tests {
             refs.apply(&["delete refs/beads/x".to_owned()]),
             Err(NoAnswer)
         );
-        assert_eq!(hasher.hash(&[Path::new("/no\nsuch")]), Err(NoAnswer));
+    }
+
+    /// AW18. An unrepresentable path in a later chunk rejects the whole request before Git
+    /// writes any blob. The same helper can still accept a valid request.
+    #[test]
+    fn an_invalid_path_after_a_full_chunk_leaves_its_blob_unwritten() {
+        let (dir, env) = repository();
+        let file = dir.path().join("blob");
+        let content = "first chunk\n";
+        std::fs::write(&file, content).unwrap();
+        let oid = env
+            .git(["hash-object", "--stdin"])
+            .input(content)
+            .string()
+            .unwrap();
+        let mut paths = vec![file.as_path(); PATHS_AT_A_TIME];
+        paths.push(Path::new("bad\npath"));
+
+        let mut hasher = Hasher::start(&env).unwrap();
+        assert_eq!(hasher.hash(&paths), Err(NoAnswer));
+        let found = env
+            .git(["cat-file", "--batch-check"])
+            .input(format!("{oid}\n"))
+            .string()
+            .unwrap();
+        assert_eq!(found, format!("{oid} missing"));
+        assert_eq!(hasher.hash(&[&file]).unwrap(), [oid]);
+    }
+
+    /// AW17. A bad start or commit acknowledgement reaps the live ref writer immediately.
+    /// A later transaction cannot use the complete acknowledgement pair queued behind it.
+    #[test]
+    fn a_malformed_acknowledgement_reaps_the_ref_writer_before_retry() {
+        let (_dir, env) = crate::testing::scratch();
+        let commands = [String::from("delete refs/beads/test")];
+        let ok = "start: ok\ncommit: ok\n";
+        for malformed in ["unexpected\n", "start: ok\nunexpected\n"] {
+            let mut session = echo_lines(&env);
+            let pid = session.pid().unwrap();
+            session
+                .send(format!("{ok}{malformed}{ok}").as_bytes())
+                .unwrap();
+            let mut refs = Refs { session };
+            assert_eq!(refs.apply(&commands), Ok(()));
+            assert_eq!(refs.apply(&commands), Err(NoAnswer));
+            crate::testing::assert_reaped(pid);
+            assert_eq!(refs.apply(&commands), Err(NoAnswer));
+        }
+    }
+
+    /// A malformed complete answer reaps the helper before returning, even if nobody retries.
+    /// A later hash cannot consume the valid answer queued behind it (AW11, AW13).
+    #[test]
+    fn a_malformed_batch_reply_cannot_answer_a_later_hash() {
+        let (_dir, env) = crate::testing::scratch();
+        let session = echo_lines(&env);
+        let pid = session.pid().unwrap();
+        let mut hasher = Hasher { session };
+        let oid = "ce013625030ba8dba906f756967f9e9ca394464a";
+        let valid = Path::new(oid);
+        assert_eq!(hasher.hash(&[valid]).unwrap(), [oid]);
+        assert_eq!(hasher.hash(&[Path::new("malformed"), valid]), Err(NoAnswer));
+        crate::testing::assert_reaped(pid);
+        assert_eq!(hasher.hash(&[Path::new("later")]), Err(NoAnswer));
     }
 }

@@ -90,6 +90,18 @@ pub enum LockState {
     Locked,
 }
 
+/// Internal lock ownership phase separating a live [`WorkspaceLock`] guard from the external
+/// compatibility setter [`Workspace::set_holding`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LockPhase {
+    Unlocked,
+    /// Locked via [`Workspace::lock`]: reentrant `lock()` is refused and `set_holding` cannot
+    /// clear this phase while the guard is live.
+    Guarded,
+    /// Locked via [`Workspace::set_holding`] by a caller managing its own OS lock.
+    External,
+}
+
 /// The coordination ref when the tracked configuration names none.
 pub(crate) const DEFAULT_REF: &str = "refs/beads/journal";
 /// Where `sync.git` keeps what it last fetched or published.
@@ -120,7 +132,7 @@ pub struct Workspace {
     pub events_dir: PathBuf,
     /// The settings it was found with.
     pub settings: Arc<Settings>,
-    holding: Cell<LockState>,
+    holding: Cell<LockPhase>,
     command: Cell<CommandState>,
     pub(crate) claims: RefCell<Claims>,
     /// What `meta.json` held when this process last read or wrote it, by that file's identity.
@@ -157,30 +169,56 @@ impl Workspace {
             events_dir: dir.join(layout::EVENTS),
             dir,
             settings,
-            holding: Cell::new(LockState::Unlocked),
+            holding: Cell::new(LockPhase::Unlocked),
             command: Cell::new(CommandState::NEW),
             claims: RefCell::new(Claims::default()),
             meta_read: RefCell::new(None),
         })
     }
 
-    /// Whether this process holds the store lock.
+    /// Whether this handle is in a locked cache phase.
     pub fn holding(&self) -> bool {
         self.lock_state() == LockState::Locked
     }
 
-    /// The store lock as this process holds it, or does not.
+    /// The lock state recorded on this workspace handle.
     pub fn lock_state(&self) -> LockState {
-        self.holding.get()
+        match self.holding.get() {
+            LockPhase::Unlocked => LockState::Unlocked,
+            LockPhase::Guarded | LockPhase::External => LockState::Locked,
+        }
     }
 
-    /// Records whether this process holds the store lock. A new locked or unlocked phase lists
-    /// attempts afresh and stats each again: another command may write while a sync fetches
-    /// outside the lock. Prefer [`Workspace::lock`], which pairs this phase with the file lock.
-    /// This setter remains for callers that manage their own lock.
+    pub(crate) fn is_guarded(&self) -> bool {
+        self.holding.get() == LockPhase::Guarded
+    }
+
+    pub(crate) fn enter_guarded_lock(&self) {
+        self.holding.set(LockPhase::Guarded);
+        *self.claims.borrow_mut() = Claims::default();
+    }
+
+    pub(crate) fn leave_guarded_lock(&self) {
+        self.holding.set(LockPhase::Unlocked);
+        *self.claims.borrow_mut() = Claims::default();
+    }
+
+    /// Records whether this process holds the store lock. Entering a locked phase always clears
+    /// cached attempt names and identities, even if a previous external lock did not clear
+    /// `Unlocked` first. Prefer [`Workspace::lock`], which pairs this phase with the file lock;
+    /// while a [`WorkspaceLock`] guard is active, this setter cannot drop its guarded state.
     pub fn set_holding(&self, holding: LockState) {
-        if self.holding.replace(holding) != holding {
-            *self.claims.borrow_mut() = Claims::default();
+        match (self.holding.get(), holding) {
+            (LockPhase::Guarded, _) => {}
+            (_, LockState::Locked) => {
+                self.holding.set(LockPhase::External);
+                *self.claims.borrow_mut() = Claims::default();
+            }
+            (LockPhase::External, LockState::Unlocked) => {
+                self.holding.set(LockPhase::Unlocked);
+                *self.claims.borrow_mut() = Claims::default();
+            }
+            (LockPhase::Unlocked, LockState::Unlocked) => {}
         }
     }
 

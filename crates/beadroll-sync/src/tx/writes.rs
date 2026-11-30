@@ -4,7 +4,8 @@
 use beadroll_core::json::Value;
 use beadroll_core::state::State;
 use beadroll_store::{
-    Actor, PublicationState, Workspace, attempt_path, pending_paths, remove, write_attempt_file,
+    Actor, PublicationState, Workspace, WorkspaceLock, attempt_path, pending_paths, remove,
+    write_attempt_file,
 };
 
 use super::{Spent, Tx};
@@ -20,14 +21,23 @@ pub(crate) enum WriteResult {
     KeepState,
 }
 
+/// Runs `body` holding the store lock (`<ws>/lock`, `flock(2)` exclusive), handing the guard to
+/// `body` so operations that require the lock can prove it at compile time.
+pub(crate) fn with_lock<T, E: From<Error>>(
+    ws: &Workspace,
+    body: impl FnOnce(&WorkspaceLock<'_>) -> Result<T, E>,
+) -> Result<T, E> {
+    let lock = ws.lock().map_err(Error::from).map_err(E::from)?;
+    body(&lock)
+}
+
 /// Runs `body` holding the store lock (`<ws>/lock`, `flock(2)` exclusive), the store's directories
 /// made private first.
 pub fn locked<T, E: From<Error>>(
     ws: &Workspace,
     body: impl FnOnce() -> Result<T, E>,
 ) -> Result<T, E> {
-    let _lock = ws.lock().map_err(Error::from).map_err(E::from)?;
-    body()
+    with_lock(ws, |_| body())
 }
 
 /// The attempt counts: written, as one file, where every machine reads it.

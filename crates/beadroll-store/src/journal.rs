@@ -25,7 +25,7 @@ use crate::{
     layout,
     listing::Stamp,
     memo::FileKey,
-    workspace::Workspace,
+    workspace::{Workspace, WorkspaceLock},
 };
 
 /// Whether a journal read also computes file content sums.
@@ -464,12 +464,32 @@ pub(crate) fn folder_name(path: &Path, up: usize) -> String {
         .into_owned()
 }
 
-/// This machine's unconfirmed attempts, each a list of events. Only the holder of the store lock
-/// sweeps: a pending file it has read and found not to be an attempt is nothing to settle, and is
-/// removed with its receipt. A file that cannot be read is not junk (it may be an accepted attempt
-/// whose receipt a retry needs): under the lock that is an IO error, and a reader skips it, as it
-/// skips a file that vanished (settled meanwhile by the lock holder, which keeps the receipt).
+/// This machine's unconfirmed attempts, each a list of events. Strictly read-only: files that
+/// vanished or cannot be read are skipped, and junk files are left untouched, even if this process
+/// holds the store lock. Locked settlement sweeps through [`sweep_pending`].
 pub fn load_pending(ws: &Workspace) -> Result<Vec<Vec<Value>>, Error> {
+    let mut out = Vec::new();
+    let listed = pending_files(ws);
+    ws.settings.failpoints.hit("pending.after-list");
+    for path in listed {
+        let Ok(data) = std::fs::read(&path) else {
+            continue;
+        };
+        let events = journal::read_attempt(&data, &path.display().to_string(), None);
+        if !events.is_empty() {
+            out.push(events);
+        }
+    }
+    Ok(out)
+}
+
+/// This machine's unconfirmed attempts while holding the store lock. A pending file that cannot be
+/// read is an IO error rather than junk (it may be an accepted attempt whose receipt a retry
+/// needs); one that reads as no attempt is swept with its receipt, removing the receipt before the
+/// pending file so a crash or failure between removals never leaves an orphaned `.command` receipt
+/// mimicking a confirmed attempt.
+pub fn sweep_pending(lock: &WorkspaceLock<'_>) -> Result<Vec<Vec<Value>>, Error> {
+    let ws = lock.workspace();
     let mut out = Vec::new();
     let listed = pending_files(ws);
     ws.settings.failpoints.hit("pending.after-list");
@@ -477,15 +497,14 @@ pub fn load_pending(ws: &Workspace) -> Result<Vec<Vec<Value>>, Error> {
         let data = match std::fs::read(&path) {
             Ok(data) => data,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) if ws.holding() => return Err(IoError::at(&error, &path).into()),
-            Err(_) => continue,
+            Err(error) => return Err(IoError::at(&error, &path).into()),
         };
         let events = journal::read_attempt(&data, &path.display().to_string(), None);
         if !events.is_empty() {
             out.push(events);
-        } else if ws.holding() {
-            remove(&path)?;
+        } else {
             remove(&path.with_extension("command"))?;
+            remove(&path)?;
         }
     }
     Ok(out)
@@ -543,6 +562,7 @@ mod tests {
     use super::*;
 
     use beadroll_core::json::Object;
+    use beadroll_test_support::events::{Event, id};
 
     /// Events given by value, to be let go of as they are encoded (roll-lqjj.9), make the lines
     /// the same events given by reference make.
@@ -586,5 +606,66 @@ mod tests {
             ends_whole(&missing).unwrap_err(),
             Error::Io(IoError::at(&read, &missing))
         );
+    }
+
+    /// A workspace with an empty pending directory under the test's temporary home.
+    fn pending_workspace(home: &Path) -> Workspace {
+        let settings = Arc::new(crate::Settings::at_home(home, None));
+        let ws = Workspace::new(settings, "store", None, None, Object::new()).unwrap();
+        std::fs::create_dir_all(pending_dir(&ws)).unwrap();
+        ws
+    }
+
+    /// AW15. Under the same lock a reader skips an unreadable attempt and a sweep reports
+    /// its read error, preserving the attempt and its receipt for recovery.
+    #[test]
+    fn a_locked_read_skips_an_unreadable_pending_attempt_and_a_sweep_reports_it() {
+        let home = tempfile::tempdir().unwrap();
+        let ws = pending_workspace(home.path());
+        let pending = pending_dir(&ws);
+        let unreadable = pending.join(format!("{}.json", id(1)));
+        let receipt = unreadable.with_extension("command");
+        std::fs::create_dir(&unreadable).unwrap();
+        std::fs::write(&receipt, b"{}").unwrap();
+        let read_error = std::fs::read(&unreadable).unwrap_err();
+
+        let valid = [Event::new(&id(2), "claim").json()];
+        let (path, _) = pending_paths(&ws, &valid).unwrap();
+        std::fs::write(path, encode_events(&valid).unwrap()).unwrap();
+
+        let lock = ws.lock().unwrap();
+        assert_eq!(load_pending(&ws).unwrap(), [valid]);
+        assert_eq!(
+            sweep_pending(&lock).unwrap_err(),
+            Error::Io(IoError::at(&read_error, &unreadable))
+        );
+        assert!(unreadable.is_dir());
+        assert_eq!(std::fs::read(receipt).unwrap(), b"{}");
+    }
+
+    /// A read leaves malformed pending data alone. A sweep removes its receipt first so a
+    /// failure to remove the receipt leaves the attempt available for the next sweep.
+    #[test]
+    fn load_pending_stays_read_only_and_sweep_removes_receipt_before_junk_attempt() {
+        let home = tempfile::tempdir().unwrap();
+        let ws = pending_workspace(home.path());
+        let junk = pending_dir(&ws).join("01900000-0000-7000-8000-0000000000aa.json");
+        let receipt = junk.with_extension("command");
+        std::fs::write(&junk, b"{").unwrap();
+        // A directory at the receipt path makes `remove_file` fail portably, even as root.
+        std::fs::create_dir(&receipt).unwrap();
+        let lock = ws.lock().unwrap();
+        assert!(load_pending(&ws).unwrap().is_empty());
+        assert!(junk.exists() && receipt.is_dir());
+        let error = sweep_pending(&lock).unwrap_err();
+        assert_eq!(error.code(), beadroll_core::code::Code::Io);
+        assert!(
+            junk.exists(),
+            "junk attempt must remain if removing its receipt failed"
+        );
+        std::fs::remove_dir(&receipt).unwrap();
+        std::fs::write(&receipt, b"{}").unwrap();
+        assert!(sweep_pending(&lock).unwrap().is_empty());
+        assert!(!junk.exists() && !receipt.exists());
     }
 }

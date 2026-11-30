@@ -318,3 +318,52 @@ fn a_state_naming_a_create_the_index_holds_pending_is_refused() {
     );
     assert!(refusal(paired(&after, &after)).is_none(), "as written");
 }
+
+/// A tabled part's record reader accepts only indices into its fixed table (`1..=len`), refusing
+/// inline tag `0` entries that would diverge from the `Table` kept for copy-back, and its trailer
+/// reader exposes the following plain fields.
+#[test]
+fn tabled_records_accept_references_and_refuse_inline_entries() {
+    use std::sync::Arc;
+
+    use super::super::codec::{Reader, Table, TabledWriter, Unreadable, Writer};
+
+    // Valid tabled round-trip with a trailer number.
+    let mut tabled = TabledWriter::new(Table::default(), 0);
+    let label: Arc<str> = Arc::from("alpha");
+    let shared = Arc::new(Value::from("payload"));
+    tabled.records().name(&label);
+    tabled.records().shared(&shared);
+    let (mut trailer, table) = tabled.write_table();
+    trailer.number(7);
+    let bytes = trailer.finish();
+    let (mut r, mut after, read_table) = Reader::tabled(&bytes).unwrap();
+    assert_eq!(read_table, table);
+    assert_eq!(r.name().unwrap(), label);
+    assert_eq!(r.shared().unwrap(), shared);
+    r.done().unwrap();
+    assert_eq!(after.number().unwrap(), 7);
+    after.done().unwrap();
+
+    // Hand-craft a tabled part whose record stream holds an inline tag-0 name.
+    let mut inline_name = Writer::default();
+    inline_name.name(&label);
+    let mut forged = TabledWriter::new(Table::default(), 0);
+    forged.records().copy(&inline_name.finish());
+    let (trailer, _) = forged.write_table();
+    let bytes = trailer.finish();
+    let (mut r, after, _) = Reader::tabled(&bytes).unwrap();
+    assert_eq!(r.name(), Err(Unreadable("a name")));
+    after.done().unwrap();
+
+    // Hand-craft a tabled part whose record stream holds an inline tag-0 shared value.
+    let mut inline_shared = Writer::default();
+    inline_shared.shared(&shared);
+    let mut forged = TabledWriter::new(Table::default(), 0);
+    forged.records().copy(&inline_shared.finish());
+    let (trailer, _) = forged.write_table();
+    let bytes = trailer.finish();
+    let (mut r, after, _) = Reader::tabled(&bytes).unwrap();
+    assert_eq!(r.shared(), Err(Unreadable("a shared value")));
+    after.done().unwrap();
+}

@@ -15,10 +15,12 @@ remote resolution, actor detection, `view`, and the failpoint registry.
   `sync.git/journal-memo`); a path to one of them joins its constant, never a literal, in this
   crate and in sync.
 - `src/workspace/lock.rs`: `Workspace::lock` returns a `WorkspaceLock` owning the OS lock and
-  cache phase. Drop invalidates claim identities before releasing the file lock, including unwind,
-  and unlocks the file before it closes it: a `flock` lasts until every descriptor of the open
-  file is closed, which a child another thread is starting delays until its exec (roll-x9x5).
-  External callers managing their own locks retain the `set_holding` compatibility interface.
+  cache phase, and returns `IO` if the same workspace handle already holds a guard. Drop invalidates claim
+  identities before releasing the file lock, including unwind, and unlocks the file before it
+  closes it: a `flock` lasts until every descriptor of the open file is closed, which a child
+  another thread is starting delays until its exec (roll-x9x5). External callers managing their
+  own locks retain `set_holding`, which always resets claim caches when entering a locked phase
+  and cannot drop an active `WorkspaceLock`'s phase.
 
 - `src/settings.rs`: `Settings` (the variables, the environment git inherits, the working directory,
   the clock; `home()` with the `BEAD_HOME` rules; `checkout` and `fact`: what checkout-side git says
@@ -71,7 +73,9 @@ remote resolution, actor detection, `view`, and the failpoint registry.
   `tracked_config_warning` (a `.beadroll.json` the other checkouts do not see), `workspaces_named`.
 - `src/journal.rs`: segment, attempt and pending files, `append_events`, `repair_tail` (a segment
   that ends with a newline is whole, and only its last byte is read), `load_journal`,
-  `load_pending`, `view`, `pending_listed` (what `view` makes of a state a caller has already,
+  `load_pending` (strictly read-only, never sweeps even while locked), `sweep_pending` (requires
+  `&WorkspaceLock`, fails on unreadable files and removes a junk attempt's `.command` receipt
+  before its `.json`), `view`, `pending_listed` (what `view` makes of a state a caller has already,
   roll-lqjj.29); `src/place.rs`: `capture_where`, `merged_into_default` (every commit a command
   shows, asked of git at once: roll-lqjj.26);
   `src/elsewhere.rs`: `elsewhere`, the branches and worktrees whose copy of a file (Beads'

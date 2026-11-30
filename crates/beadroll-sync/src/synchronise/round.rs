@@ -2,13 +2,13 @@
 
 use beadroll_core::json::Object;
 use beadroll_git::PushOutcome;
-use beadroll_store::{Workspace, load_pending, segment_files};
+use beadroll_store::{Workspace, segment_files, sweep_pending};
 
 use super::{KeysBefore, SyncReport, nothing_published, refused};
 use crate::PublishMode;
 use crate::error::Error;
 use crate::link::{Link, Merged};
-use crate::tx::{drop_pending, locked};
+use crate::tx::{drop_pending, with_lock};
 
 /// A merge can bring events in before publication fails. Keep that progress on every outcome
 /// so a later round's successful report includes what came in before a rebuild.
@@ -68,8 +68,8 @@ pub(super) fn sync_round(
     let mut discarded = None;
     let outcome = (|| {
         let mut tip = link.fetch()?;
-        locked(ws, || {
-            if !load_pending(ws)?.is_empty() {
+        with_lock(ws, |lock| {
+            if !sweep_pending(lock)?.is_empty() {
                 // Also sweeps pending files that are not attempts; settling our own attempts
                 // needs the current head, not a snapshot.
                 tip = link.fetch()?;
@@ -81,7 +81,7 @@ pub(super) fn sync_round(
                     return Err(nothing_published(ws, &link.endpoint()));
                 }
                 let pushed = link.unpublished_after(&merged)?;
-                let fence = if load_pending(ws)?.is_empty() {
+                let fence = if sweep_pending(lock)?.is_empty() {
                     PublishMode::IfChanged
                 } else {
                     PublishMode::Fence
@@ -89,7 +89,7 @@ pub(super) fn sync_round(
                 match link.publish(tip.as_deref(), "sync", &[], fence)? {
                     PushOutcome::Ok => {
                         // Absent at a head we just advanced: they can never land.
-                        drop_pending(ws, &load_pending(ws)?)?;
+                        drop_pending(ws, &sweep_pending(lock)?)?;
                         // the publication took effect: maintenance that fails leaves sync.git
                         // unpacked for the next sync, never this one failed
                         let repacked = link.maintain().unwrap_or(false);

@@ -21,7 +21,7 @@ enum Receipt {
 
 impl Receipt {
     /// What the receipt at `path` is to `actor`. One that cannot be read is an error, never
-    /// junk: under the lock it is a receipt a retry may need, as `load_pending` keeps its attempt.
+    /// junk: under the lock it is a receipt a retry may need, as `sweep_pending` keeps its attempt.
     fn read(actor: &Actor, path: &Path) -> Result<Self, Error> {
         let data = match std::fs::read(path) {
             Ok(data) => data,

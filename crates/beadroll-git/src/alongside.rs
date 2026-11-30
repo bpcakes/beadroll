@@ -101,7 +101,8 @@ mod tests {
             [(OsString::from("PATH"), OsString::from("/nonexistent"))],
             None,
             std::env::temp_dir(),
-        );
+        )
+        .unwrap();
         let (a, [b]) = empty
             .git(["--version"])
             .run_alongside([empty.git(["--version"])]);

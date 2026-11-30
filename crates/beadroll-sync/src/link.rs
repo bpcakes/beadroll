@@ -29,8 +29,8 @@ use std::path::PathBuf;
 
 use beadroll_core::json::{Object, Value};
 use beadroll_git::{
-    CountRules, Env, IoError, local_damage, normalize_remote, sync_env, transport_config,
-    transport_settings, with_settings,
+    Env, IoError, local_damage, normalize_remote, sync_env, transport_config, transport_settings,
+    with_settings,
 };
 use beadroll_store::{
     Endpoint, Memo, Workspace, claim_files, dir_entries, has_suffix, hex_token, layout,
@@ -119,17 +119,7 @@ pub struct Link<'a> {
 fn link_env(ws: &Workspace) -> Result<Env, Error> {
     let settings = &ws.settings;
     let carried = transport_config(&transport_settings(&settings.git)?);
-    let int = |text: &str| beadroll_core::text::parse_integer(text).map(|n| n.as_i128());
-    let rules = CountRules {
-        is_digit: &beadroll_core::text::is_digits,
-        int: &int,
-    };
-    let env = sync_env(
-        &settings.git,
-        &ws.dir.join(layout::SYNC_GIT),
-        &carried,
-        &rules,
-    )?;
+    let env = sync_env(&settings.git, &ws.dir.join(layout::SYNC_GIT), &carried)?;
     Ok(if let Some(top) = settings.toplevel()? {
         env.with_dir(top)
     } else {
@@ -144,7 +134,12 @@ fn link_env(ws: &Workspace) -> Result<Env, Error> {
 /// remote's (`insteadOf`, and for a push `pushInsteadOf` unless it is the remote's own push URL),
 /// as for `git fetch NAME` and `git push NAME`. `name` is made for the link, so that no
 /// configuration defines that remote already: its URLs would be added to.
-pub(crate) fn defining_remote(env: &Env, name: &str, url: &OsStr, own_push_url: PushUrl) -> Env {
+pub(crate) fn defining_remote(
+    env: &Env,
+    name: &str,
+    url: &OsStr,
+    own_push_url: PushUrl,
+) -> Result<Env, Error> {
     let keys: &[&str] = match own_push_url {
         PushUrl::Explicit => &["url", "pushurl"],
         PushUrl::Rewrite => &["url"],
@@ -153,7 +148,7 @@ pub(crate) fn defining_remote(env: &Env, name: &str, url: &OsStr, own_push_url: 
         .iter()
         .map(|key| (format!("remote.{name}.{key}"), url.to_owned()))
         .collect();
-    with_settings(env, &settings)
+    Ok(with_settings(env, &settings)?)
 }
 
 /// `Ok` unless git would fetch `remote` from one repository and push it to another: a
@@ -356,7 +351,7 @@ impl<'a> Link<'a> {
 
     /// This link's environment with its remote defined ([`defining_remote`]), for the gits that
     /// reach it.
-    fn remote_env(&self) -> Env {
+    fn remote_env(&self) -> Result<Env, Error> {
         defining_remote(
             &self.env,
             &self.remote_name,
@@ -478,6 +473,9 @@ impl<'a> Link<'a> {
         if (loose as i128) < settings.repack_loose && (packs as i128) < settings.repack_packs {
             return Ok(false);
         }
+        // End persistent helpers before repacking so none keeps open handles to removed packs or a
+        // stale pack list afterward.
+        self.helpers.stop();
         let repacked = self.run(&[
             OsStr::new("repack"),
             "-a".as_ref(),

@@ -84,7 +84,7 @@ impl Link<'_> {
     fn fetch_into(&self, mine: &str) -> Result<Output, Error> {
         let refspec = format!("+{}:{mine}", self.ref_name);
         Ok(self
-            .remote_env()
+            .remote_env()?
             .git([
                 OsStr::new("fetch"),
                 "--quiet".as_ref(),

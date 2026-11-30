@@ -10,6 +10,9 @@ same thing*) and the variables bead reads (*Configuration*).
 
 ## Rust readers
 
+- A second `Workspace::lock` on a handle with a live guard returns `IO`.
+  Independent handles for the same store wait for the operating-system lock.
+
 - Journal collections, ordering and recap are read through `SettledJournal`. Its borrow prevents
   adding records while the view is in use; obtaining it settles all records or reports that the
   builder is still dirty. A reader cannot observe an old quarantine map beside newly added records.
@@ -534,7 +537,9 @@ else's store.
 bead's own git runs in a private bare repository with the checkout's transport
 settings carried over (`http.*.extraheader`, credential helpers,
 `core.sshCommand`, `includeIf` includes), the project's object format, no
-client hooks, and the remote string always passed after `--`.
+client hooks, and the remote string always passed after `--`. Before workspace discovery,
+bead checks a supplied `GIT_CONFIG_COUNT` and gives Git its decimal spelling. An unreadable
+count, a negative count, or a total above Git’s limit of 2,147,483,647 is `CONFIG`.
 `"where": false` in `.beadroll.json` stops events from recording the branch and
 commit; outside a checkout nothing is recorded anyway.
 

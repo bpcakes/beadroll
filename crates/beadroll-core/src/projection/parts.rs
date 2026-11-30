@@ -1,6 +1,6 @@
 //! A projection's two parts as bytes (roll-lqjj.35, roll-lqjj.44): its state, which a command that
 //! only reads decodes alone, and its index, which applying more events needs besides. Each is a
-//! part of records ([`super::codec::Writer::tabled`]): every issue's record in the state part and
+//! part of records ([`super::codec::TabledWriter`]): every issue's record in the state part and
 //! every event's in the index refer to the names and values they share by their number in the
 //! part's table, which only grows, so that a record means the same wherever it sits.
 //!
@@ -18,7 +18,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::codec::{Reader, Table, Unreadable, Writer};
+use super::codec::{Reader, Table, TabledWriter, Unreadable, Writer};
 use super::state_codec::{Records, read_state, write_state};
 use super::text_codec::write_texts;
 use super::{Encoded, Projection, names, retained, sum};
@@ -207,17 +207,17 @@ impl Projection {
         let capacity = records.map_or(0, |records| {
             records.bytes.len() + records.bytes.len() / SPARE
         });
-        let mut w = Writer::tabled(table, capacity);
-        write_state(&mut w, &self.state, given, records);
-        let table = w.table_here();
+        let mut w = TabledWriter::new(table, capacity);
+        write_state(w.records(), &self.state, given, records);
+        let (mut after, table) = w.write_table();
         let entries = table.names.len() + table.values.len();
         // how many entries the table had when it was last made anew: now, if it is
         let fresh = match self.kept.as_deref() {
             Some(kept) if !anew => kept.fresh,
             _ => entries,
         };
-        w.number(fresh as u64);
-        (w.finish(), entries)
+        after.number(fresh as u64);
+        (after.finish(), entries)
     }
 
     /// The index, of `knowledge` and `compacted`, the records of the events read back, the chain
@@ -237,21 +237,22 @@ impl Projection {
                 && knowledge.arena().1 >= kept.positions.1
         });
         let capacity = kept.map_or(0, |kept| kept.index.len() + kept.index.len() / SPARE);
-        let mut w = Writer::tabled(table, capacity);
+        let mut tabled = TabledWriter::new(table, capacity);
+        let w = tabled.records();
         w.count(knowledge.events.len());
         let stored = |range: &Range<usize>| copied.and_then(|kept| kept.index.get(range.clone()));
         let from = copied.map_or(0, |kept| kept.events.1);
         w.copy(copied.map_or(&[][..], |kept| stored(&kept.events.0).unwrap_or_default()));
-        knowledge.write_records(&mut w, from);
+        knowledge.write_records(w, from);
         w.copy(copied.map_or(&[][..], |kept| stored(&kept.places).unwrap_or_default()));
-        knowledge.write_places(&mut w, from);
+        knowledge.write_places(w, from);
         w.copy(copied.map_or(&[][..], |kept| stored(&kept.clocks).unwrap_or_default()));
-        knowledge.write_clocks(&mut w, from);
-        knowledge.write_chains(&mut w);
+        knowledge.write_clocks(w, from);
+        knowledge.write_chains(w);
         w.count(compacted);
         w.ids(self.heads.iter());
         match copied.filter(|kept| self.ids.len() == kept.ids.1 + self.added.len()) {
-            Some(kept) => self.merged_ids(&mut w, kept),
+            Some(kept) => self.merged_ids(w, kept),
             None => w.ids(self.ids.iter()),
         }
         let mut lengths: Vec<(&String, &u32)> = self.lengths.iter().collect();
@@ -279,14 +280,14 @@ impl Projection {
         superseded.sort_unstable();
         w.ids(superseded.iter());
         w.byte(u8::from(self.open));
-        w.table_here();
+        let (mut after, _) = tabled.write_table();
         let arena = copied.map(|kept| crate::state::Arena {
             counts: (kept.sets.1, kept.positions.1),
             sets: kept.index.get(kept.sets.0.clone()).unwrap_or_default(),
             positions: kept.index.get(kept.positions.0.clone()).unwrap_or_default(),
         });
-        knowledge.write_arena(&mut w, arena);
-        w.finish()
+        knowledge.write_arena(&mut after, arena);
+        after.finish()
     }
 
     /// The ids, as the ascending run `kept` read, with every id taken in since merged in where it

@@ -15,7 +15,7 @@ use indexmap::IndexSet;
 
 use super::{Clock, Knowledge, Place, UNOBSERVED};
 use crate::journal::Event;
-use crate::projection::codec::{Reader, Unreadable, Writer};
+use crate::projection::codec::{Reader, TrailerReader, TrailerWriter, Unreadable, Writer};
 
 impl Knowledge {
     /// The record of every event from the `from`th on, in the journal's order (roll-lqjj.44): its
@@ -171,7 +171,7 @@ impl Knowledge {
     /// The chain sets from the `sets`th on and the positions from the `positions`th on, which
     /// clocks refer to: what follows `stored`, the bytes of those before, copied as they were read
     /// ([`Knowledge::read_arena`]), when they are given.
-    pub(crate) fn write_arena(&self, w: &mut Writer, stored: Option<Arena<'_>>) {
+    pub(crate) fn write_arena(&self, w: &mut TrailerWriter, stored: Option<Arena<'_>>) {
         let ancestry = &self.ancestry;
         let (sets, positions) = stored.map_or((0, 0), |arena| arena.counts);
         w.count(ancestry.sets.len());
@@ -197,7 +197,7 @@ impl Knowledge {
     /// where in `r`'s bytes the sets and the positions are, to be copied.
     pub(crate) fn read_arena(
         &mut self,
-        r: &mut Reader<'_>,
+        r: &mut TrailerReader<'_>,
     ) -> Result<(Range<usize>, Range<usize>), Unreadable> {
         let n = r.count()?;
         let from = r.at();

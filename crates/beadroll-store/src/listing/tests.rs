@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use super::{Claims, DirectoryKey};
+use super::{Claims, DirectoryKey, DirectoryStability, directory_stability};
 use crate::LockState;
 use crate::memo::FileKey;
 use crate::testing::set_modified;
@@ -83,6 +83,7 @@ fn a_stamp_follows_each_claims_directory_whatever_wrote_in_it() {
     std::fs::create_dir_all(&b).unwrap();
     std::fs::write(a.join("1.json"), b"one").unwrap();
     let mut claims = Claims::default();
+    assert!(claims.stamp().is_none(), "no listing yet");
     claims.files(&events).unwrap();
     let first = claims.stamp().expect("stable directories");
     let identities: Vec<_> = first
@@ -112,6 +113,7 @@ fn a_stamp_follows_each_claims_directory_whatever_wrote_in_it() {
     std::fs::remove_file(a.join("2.json")).unwrap();
     aged(&a);
     claims.forget(&a.join("2.json"));
+    assert!(claims.stamp().is_none(), "forget invalidates the stamp");
     claims.files(&events).unwrap();
     assert_ne!(claims.stamp().unwrap(), third);
 
@@ -342,4 +344,131 @@ fn a_random_walk_over_claims_directories_lists_what_the_tree_holds() {
         listed_files += usize::from(!listed.is_empty());
     }
     assert!(listed_files > 400, "the walk lists files: {listed_files}");
+}
+
+/// An error listing the second directory leaves the last complete listing intact, including
+/// the first directory's cached names even when new names were read there (AW14).
+#[test]
+fn a_failed_scan_preserves_the_last_complete_listing() {
+    let home = tempfile::tempdir().unwrap();
+    let events = home.path().join("events");
+    let a = events.join("a/claims");
+    let b = events.join("b/claims");
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    std::fs::write(a.join("1.json"), b"one").unwrap();
+    std::fs::write(b.join("2.json"), b"two").unwrap();
+    let mut claims = Claims::default();
+    let files = claims.files(&events).unwrap();
+    let stamp = claims.stamp().expect("stable stamp after files");
+    let directories = claims.directories.clone();
+    assert_eq!(directories[&a].1.as_ref(), [a.join("1.json")]);
+
+    std::fs::write(a.join("3.json"), b"three").unwrap();
+    aged(&a);
+    std::fs::remove_dir_all(&b).unwrap();
+    std::fs::write(&b, b"not a dir").unwrap();
+    let error = claims.files(&events).unwrap_err();
+    assert!(
+        matches!(&error, crate::Error::Io(io) if io.path.as_ref() == Some(&b)),
+        "{error}"
+    );
+    assert_eq!(claims.directories, directories);
+    assert_eq!(claims.files, files);
+    assert_eq!(claims.stamp(), Some(stamp));
+
+    std::fs::remove_file(&b).unwrap();
+    assert_eq!(
+        claims.files(&events).unwrap().as_ref(),
+        [a.join("1.json"), a.join("3.json")]
+    );
+}
+
+/// During bootstrap the locked listing has no identities to invalidate. Writes before the
+/// next listing must not accumulate paths just because the empty listing was cached (AW03).
+#[test]
+fn bootstrap_writes_keep_no_invalidations_for_an_empty_locked_listing() {
+    let events = tempfile::tempdir().unwrap();
+    let mut claims = Claims::default();
+    let empty = claims.files(events.path()).unwrap();
+    assert!(claims.keys(&empty, LockState::Locked).is_empty());
+
+    let folder = events.path().join("a/claims");
+    std::fs::create_dir_all(&folder).unwrap();
+    for name in ["1.json", "2.json", "3.json"] {
+        let file = folder.join(name);
+        std::fs::write(&file, b"{}\n").unwrap();
+        claims.forget(&file);
+    }
+    assert!(claims.written.is_empty());
+    let listed = claims.files(events.path()).unwrap();
+    let keys = claims.keys(&listed, LockState::Locked);
+    assert_eq!(keys.len(), 3);
+    assert!(keys.iter().all(Option::is_some));
+}
+
+/// Reusing an older listing `Arc` after `forget(path)` must still re-stat `path` instead of
+/// hitting the `Arc::ptr_eq` cache with stale pre-write metadata, and repeated `forget` calls for
+/// the same path must not double-count `written`.
+#[test]
+fn keys_re_stats_forgotten_file_for_a_retained_listing_arc() {
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("a/claims");
+    std::fs::create_dir_all(&folder).unwrap();
+    let one = folder.join("1.json");
+    let two = folder.join("2.json");
+    std::fs::write(&one, b"one").unwrap();
+    std::fs::write(&two, b"two").unwrap();
+    let mut claims = Claims::default();
+    let listed = claims.files(home.path()).unwrap();
+    let before = claims.keys(&listed, LockState::Locked);
+
+    set_modified(&two, SystemTime::now() - Duration::from_secs(60));
+    std::fs::write(&one, b"rewritten-longer").unwrap();
+    claims.forget(&folder.join("new.json"));
+    assert_eq!(
+        claims.identities(),
+        2,
+        "a new path invalidates no cached identity"
+    );
+    claims.forget(&one);
+    claims.forget(&one);
+    assert_eq!(claims.identities(), 1);
+    let after = claims.keys(&listed, LockState::Locked);
+    assert_eq!(after[0], FileKey::of(&one), "forgotten file re-statted");
+    assert_ne!(after[0], before[0]);
+    assert_eq!(after[1], before[1], "unwritten file kept its locked key");
+}
+
+/// A claims directory that did not exist before enumeration and appeared during it (empty or with
+/// files) is classified as unstable so `stamp()` never vouches it as stably absent.
+#[test]
+fn directory_created_during_enumeration_is_unstable() {
+    let home = tempfile::tempdir().unwrap();
+    let key = DirectoryKey::of(home.path()).unwrap();
+    let some_file = vec![home.path().join("1.json")];
+    assert_eq!(
+        directory_stability(Some(key.clone()), Some(key.clone()), &some_file),
+        DirectoryStability::Present(key.clone())
+    );
+    assert_eq!(
+        directory_stability(None, None, &[]),
+        DirectoryStability::Absent
+    );
+    assert_eq!(
+        directory_stability(None, Some(key.clone()), &some_file),
+        DirectoryStability::Unstable
+    );
+    assert_eq!(
+        directory_stability(None, Some(key.clone()), &[]),
+        DirectoryStability::Unstable
+    );
+    assert_eq!(
+        directory_stability(None, None, &some_file),
+        DirectoryStability::Unstable
+    );
+    assert_eq!(
+        directory_stability(Some(key), None, &[]),
+        DirectoryStability::Unstable
+    );
 }

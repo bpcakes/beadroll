@@ -79,7 +79,7 @@ pub fn elsewhere(settings: &Settings, path: &str) -> Result<Elsewhere, Error> {
         })
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect();
-    let in_its_own = git.with_vars(own);
+    let in_its_own = git.with_vars(own)?;
     for field in worktrees.stdout.split(|byte| *byte == 0) {
         let Some(tree) = field.strip_prefix(b"worktree ") else {
             continue;

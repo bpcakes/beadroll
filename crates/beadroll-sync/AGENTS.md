@@ -143,7 +143,8 @@ the ownership protocol (`coordinated`, receipts, fences, `settle_pending`).
   of the tip it merged holds it at that path, so that a blob a gc dropped is never named in a
   tree. Its `cat-file` starts before a fetch, its `hash-object` and `mktree` after it, its
   `update-ref` after a successful fetch (before `commit-tree` if no head was fetched), and all
-  end with the link or when `sync.git` is set aside (`rebuild`, a stale format).
+  end with the link, before repacking (`maintain`), or when `sync.git` is set aside (`rebuild`, a
+  stale format).
   Hash and ref writers that cannot answer restart on their next request; a failed tree batch
   stays on standalone mktree for the rest of that publication unless the rehash fallback explicitly
   retries it. Ending helpers happens before a repository rename, including one that fails.

@@ -1,9 +1,9 @@
 //! What a link keeps of git (`crates/beadroll-git/AGENTS.md`): the long-lived gits it asks end with
 //! it, killed and reaped, on every path out, an error's included.
 
-use beadroll_store::{Endpoint, REMOTE_REF};
+use beadroll_store::{Endpoint, REMOTE_REF, Workspace};
 use beadroll_sync::{Error, Link, PublishMode, PushOutcome, locked, synchronise};
-use beadroll_test_support::Machine;
+use beadroll_test_support::{Machine, executable, git_on_path, shell_quoted};
 use rustix::io::Errno;
 use rustix::process::{WaitOptions, wait};
 
@@ -15,6 +15,14 @@ fn open_descriptors() -> usize {
     std::fs::read_dir("/dev/fd")
         .expect("/dev/fd lists this process's descriptors")
         .count()
+}
+
+/// A live child gives Ok(None), a waitable exit Ok(Some(_)). Only ECHILD proves
+/// every helper was reaped; its pipes and capture files must be closed as well.
+fn assert_helpers_gone(before: usize) {
+    let children = wait(WaitOptions::NOHANG);
+    assert!(matches!(children, Err(Errno::CHILD)), "{children:?}");
+    assert_eq!(open_descriptors(), before);
 }
 
 /// Syncs through links that went through, and through one an unreachable remote ended, leave this
@@ -36,11 +44,7 @@ fn the_gits_a_link_keeps_end_with_it() {
     let nowhere = sandbox.root().join("nowhere.git");
     let error = synchronise(&ws, &Endpoint::at(&nowhere)).expect_err("no remote there");
     assert_eq!(error.code().as_str(), "REMOTE_UNREACHABLE", "{error}");
-    // Ask the kernel whether we own any child, without a process-list snapshot or a helper to
-    // filter out. A live child gives Ok(None), an unreaped exit Ok(Some(_)); only ECHILD passes.
-    let children = wait(WaitOptions::NOHANG);
-    assert!(matches!(children, Err(Errno::CHILD)), "{children:?}");
-    assert_eq!(open_descriptors(), before);
+    assert_helpers_gone(before);
 }
 
 /// A link keeps each fetched head reachable, removes its temporary ref, and can use the same
@@ -92,10 +96,61 @@ fn rebuilding_a_live_link_ends_its_helpers_and_it_can_publish_again() {
     a.bead(["init", "--prefix", "ex"]);
     a.bead(["create", "x"]);
     let ws = workspace(&a, sandbox.origin(), &[]);
-    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin())).unwrap();
+    check_helper_lifetimes(&ws, &Endpoint::at(sandbox.origin()), |link| link.rebuild());
+}
+
+/// Repacking `sync.git` through `Link::maintain` must stop every persistent helper before
+/// rewriting packs so none keeps open handles to removed packs or stale pack lists, while leaving
+/// the live `Link` able to fetch and publish again through fresh helpers (AW12).
+#[test]
+fn maintaining_a_live_link_ends_its_helpers_and_it_can_publish_again() {
+    let sandbox = sandbox();
+    let a = Machine::new(&sandbox, "a");
+    a.bead(["init", "--prefix", "ex"]);
+    a.bead(["create", "x"]);
+    // Observe the kernel's child list inside the repack invocation, before execing Git.
+    // The observer itself must appear, so a missing wrapper or failed ps cannot pass.
+    let log = sandbox.root().join("repack-children");
+    let script = r#"#!/bin/sh
+if [ "$1" = repack ]; then
+    ps -A -o ppid= -o pid= | awk -v parent="$PPID" -v me="$$" \
+        '$1 == parent {print ($2 == me ? "repack" : $2)}' > @log@
+fi
+exec @git@ "$@"
+"#
+    .replace("@log@", &shell_quoted(&log))
+    .replace("@git@", &shell_quoted(git_on_path()));
+    let bin = sandbox.root().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    executable(bin.join("git"), script);
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let ws = workspace(
+        &a,
+        sandbox.origin(),
+        &[("PATH", &path), ("BEAD_REPACK_LOOSE", "1")],
+    );
+    check_helper_lifetimes(&ws, &Endpoint::at(sandbox.origin()), |link| {
+        assert!(link.maintain()?, "maintenance reached repack");
+        let children = std::fs::read_to_string(&log).expect("observed repack entry");
+        assert_eq!(
+            children.lines().collect::<Vec<_>>(),
+            ["repack"],
+            "children at repack entry"
+        );
+        Ok(())
+    });
+}
+
+/// Checks a repository change with live helpers, then fetches and publishes on the same link.
+fn check_helper_lifetimes(
+    ws: &Workspace,
+    origin: &Endpoint,
+    change: impl FnOnce(&mut Link<'_>) -> Result<(), Error>,
+) {
+    let mut link = Link::new(ws, origin).unwrap();
     let before = open_descriptors();
     let tip = link.fetch().unwrap();
-    locked(&ws, || -> Result<(), Error> {
+    locked(ws, || -> Result<(), Error> {
         link.merge(tip.as_deref())?;
         assert_eq!(
             link.publish(tip.as_deref(), "sync", &[], PublishMode::Fence)?,
@@ -107,19 +162,16 @@ fn rebuilding_a_live_link_ends_its_helpers_and_it_can_publish_again() {
     // Warm the next tree batch as well as the reader, hasher and reused ref writer.
     let published = link.fetch().unwrap();
     assert!(matches!(wait(WaitOptions::NOHANG), Ok(None)));
-    locked(&ws, || link.rebuild()).unwrap();
-    let children = wait(WaitOptions::NOHANG);
-    assert!(matches!(children, Err(Errno::CHILD)), "{children:?}");
-    assert_eq!(open_descriptors(), before);
+    locked(ws, || change(&mut link)).unwrap();
+    assert_helpers_gone(before);
     let tip = link.fetch().unwrap();
     assert_eq!(tip, published);
-    locked(&ws, || {
+    let outcome = locked(ws, || {
         link.publish(tip.as_deref(), "sync", &[], PublishMode::Fence)
     })
     .unwrap();
+    assert_eq!(outcome, PushOutcome::Ok);
     assert_ne!(link.last_commit, published);
     drop(link);
-    let children = wait(WaitOptions::NOHANG);
-    assert!(matches!(children, Err(Errno::CHILD)), "{children:?}");
-    assert_eq!(open_descriptors(), before);
+    assert_helpers_gone(before);
 }

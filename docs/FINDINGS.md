@@ -22,6 +22,29 @@ plan the port followed, removed once the port was done (roll-dih8.24); it is in 
 Reviewers: propose new rows in your report using the next free id for your review (see
 `REVIEWING.md`); the maintainer merges them here.
 
+## Projection, lock, claim-cache and Git environment review (roll-8dst)
+
+| Id | Severity | Finding | Status | Resolution | Tests |
+|---|---|---|---|---|---|
+| AW01 | High | Trailer interning test reached EOF | fixed | The trailer reader has no interning methods. The record reader receives complete inline name and value encodings in the rejection cases. | `tabled_records_accept_references_and_refuse_inline_entries` |
+| AW02 | Medium | Lock tests imported the crate root twice | fixed | The lock tests group the three imports. | `a_modules_items_are_imported_in_one_line` |
+| AW03 | Medium | Bootstrap scanned every previously written claim to invalidate the next | fixed | An empty identity cache records no writes. A populated cache deduplicates paths in a hash set. | `bootstrap_writes_keep_no_invalidations_for_an_empty_locked_listing`, `keys_re_stats_forgotten_file_for_a_retained_listing_arc` |
+| AW04 | Medium | Negative config counts silently lost settings | fixed | Both append paths check Git's index range and return `ConfigCount` on invalid input or overflow. | `carried_settings_share_single_pass_config_count_rules` |
+| AW05 | Medium | The reentrancy guarantee covered handles that could still block | fixed | The same handle rejects a second lock. Separate handles synchronize through the file lock. | `reentrant_lock_fails_immediately_and_set_holding_cannot_drop_a_live_guard` |
+| AW06 | Medium | Checkout discovery received the raw config count and reported `NO_WORKSPACE` | fixed | Constructing or replacing a Git environment validates and normalizes the supplied count before any Git query. | `sync_checks_the_git_config_count_before_discovering_the_workspace` |
+| AW07 | Medium | Two live Git configuration tests could bypass the Git selected by CI | fixed | Both use the Git crate's clean environment with the test runner's PATH and a temporary home. | `transport_lookup_uses_the_normalized_count`, `carried_settings_share_single_pass_config_count_rules` |
+| AW08 | Medium | A newline made an unchanged mirror tip pass the push assertion | fixed | A machine with a fresh store syncs from the mirror and must read the issue created offline. | `sync_checks_the_git_config_count_before_discovering_the_workspace` |
+| AW09 | Medium | The build-specific config-count test ran the alternate binary | fixed | Both machines select the binary Cargo built through `rust_only`. | `sync_checks_the_git_config_count_before_discovering_the_workspace` with `BEAD_UNDER_TEST` set |
+| AW10 | Low | The AW03 regression used only a populated cache | fixed | The bootstrap case caches an empty locked listing, writes three files and checks pending invalidations before the next key lookup. | `bootstrap_writes_keep_no_invalidations_for_an_empty_locked_listing` |
+| AW11 | Medium | An EOF test could pass when a malformed hash reply left a live writer out of sync | fixed | Blob and tree writers use one object-name reader that reaps the session on an invalid line. An echoing helper returns a malformed line followed by a valid name in the same batch. The next request must decline the queued name. | `a_malformed_batch_reply_cannot_answer_a_later_hash` |
+| AW12 | Low | Checking children on return from maintenance missed helpers that lived through repack | fixed | The repack wrapper records the link’s children at entry. Only the repack process may be present. A subsequent fetch and fence push must succeed on the same link. | `maintaining_a_live_link_ends_its_helpers_and_it_can_publish_again` |
+| AW13 | Low | A retry could reap the malformed-reply helper before the test checked its PID | fixed | Check that the child has been reaped immediately after the malformed batch returns, then try the later hash. | `a_malformed_batch_reply_cannot_answer_a_later_hash` |
+| AW14 | Low | The failed-scan fixture had no changed directory to roll back | fixed | Change the first directory, fail on the second, compare cached entries, files and stamp with the prior listing, then retry successfully. | `a_failed_scan_preserves_the_last_complete_listing` |
+| AW15 | Low | The locked pending-read test supplied malformed bytes but never triggered a read error | fixed | Use a directory at the pending file path. Under one guard the reader returns the later valid claim and the sweep reports the directory's read error, leaving the directory and receipt intact. | `a_locked_read_skips_an_unreadable_pending_attempt_and_a_sweep_reports_it` |
+| AW16 | Low | The live Git config test pointed `GIT_DIR` at the host path `/s` | fixed | Use the bare-repository fixture and check that Git reads its local `http.sslverify` value before the carried value. | `carried_settings_share_single_pass_config_count_rules` |
+| AW17 | Medium | A ref writer that exited on a failed transaction hid missing cleanup after a malformed acknowledgement | fixed | Queue a bad start or commit acknowledgement ahead of a valid pair in a live helper. Check that the helper is reaped before retry and that the retry returns `NoAnswer`. | `a_malformed_acknowledgement_reaps_the_ref_writer_before_retry` |
+| AW18 | Low | A single invalid path could not expose partial blob writes across hash chunks | fixed | Put an invalid path after a full chunk and ask Git whether the first chunk's blob exists before retrying on the same helper. | `an_invalid_path_after_a_full_chunk_leaves_its_blob_unwritten` |
+
 ## Mid-command publication (roll-e3pu, ids AV)
 
 | Id | Severity | Finding | Status | Resolution | Tests |

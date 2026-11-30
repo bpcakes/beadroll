@@ -22,7 +22,7 @@ impl Link<'_> {
         vars.remove(OsStr::new("GIT_DIR"));
         let name = format!("bead-{}", hex_token(12));
         let listed = defining_remote(
-            &env.with_vars(vars),
+            &env.with_vars(vars)?,
             &name,
             &remote.url,
             if remote.own_push_url {
@@ -30,7 +30,7 @@ impl Link<'_> {
             } else {
                 PushUrl::Rewrite
             },
-        )
+        )?
         .git([
             OsStr::new("ls-remote"),
             "--refs".as_ref(),

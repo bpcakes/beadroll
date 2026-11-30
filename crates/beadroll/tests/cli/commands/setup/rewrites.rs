@@ -9,6 +9,47 @@ use beadroll_test_support::{Json, Machine, code, git, parse_json, path_text};
 
 use super::{alias_both_ways, commit, json, mirror, set_origin, titles, tracked_file, workspace};
 
+/// Discovery and sync see the same numbered Git settings (AW06). A count that cannot
+/// name settings is CONFIG, and a padded count still routes a push to the rewritten URL.
+#[test]
+fn sync_checks_the_git_config_count_before_discovering_the_workspace() {
+    let sandbox = crate::sandbox();
+    let a = crate::rust_only(&sandbox, "a");
+    json(&a, &["init", "--prefix", "ex"]);
+    let before = sandbox.remote_journal().expect("init published");
+    let other = sandbox.root().join("mirror.git");
+    mirror(&sandbox, &other);
+    json(&a, &["create", "--offline", "waiting to publish"]);
+
+    let refused = a
+        .cmd(["sync", "--json"])
+        .env("GIT_CONFIG_COUNT", "-3")
+        .run();
+    assert_ne!(refused.returncode(), 0);
+    assert_eq!(code(&refused), "CONFIG");
+    assert!(
+        refused.stderr.contains("GIT_CONFIG_COUNT"),
+        "{}",
+        refused.stderr
+    );
+
+    let synced = a
+        .cmd(["sync", "--json"])
+        .env("GIT_CONFIG_COUNT", " 1 ")
+        .env(
+            "GIT_CONFIG_KEY_0",
+            format!("url.{}.insteadOf", path_text(&other)),
+        )
+        .env("GIT_CONFIG_VALUE_0", path_text(sandbox.origin()))
+        .run();
+    assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
+    assert_eq!(sandbox.remote_journal(), Some(before));
+    let reader = crate::rust_only(&sandbox, "reader");
+    set_origin(&reader, &other);
+    json(&reader, &["sync"]);
+    assert_eq!(titles(&reader), ["waiting to publish"]);
+}
+
 /// A remote's name means its URL as configured, as discovery reads origin's: with a
 /// `pushInsteadOf` that spells origin's push URL another way, `sync --remote origin` still names
 /// this checkout's origin, and adopts the tracker a moved repository published under its old id.

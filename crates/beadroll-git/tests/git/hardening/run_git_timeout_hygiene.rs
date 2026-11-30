@@ -55,7 +55,7 @@ fn timeouts_leak_nothing_and_reap_as_documented() {
     )
     .unwrap();
     std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let env = Env::new(std::env::vars_os(), None, std::env::temp_dir());
+    let env = Env::new(std::env::vars_os(), None, std::env::temp_dir()).unwrap();
     let args: Vec<OsString> = vec![
         "-C".into(),
         root.into_os_string(),

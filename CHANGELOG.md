@@ -6,6 +6,10 @@ versioned separately (format 1, frozen; see *Format and upgrades* in `docs/GUARA
 
 ## [Unreleased]
 
+- Before workspace discovery, bead validates `GIT_CONFIG_COUNT` and normalizes surrounding
+  whitespace. A negative count or a total above Git’s signed 32-bit limit reports `CONFIG`,
+  including settings bead adds for a fetch or push.
+
 - The store lock is released when the command lets go of it, not when its file is closed: a
   `flock` lasts until every descriptor of the file is closed, and a child that another thread was
   starting kept one for a moment (roll-x9x5). bead starts no child then, so only the tests saw it.
