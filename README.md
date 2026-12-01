@@ -14,7 +14,8 @@ task claims, dependency tracking, and Beads JSONL import and export.
   daemon, or database to set up.
 
 [Install](#install) · [Quick start](#quick-start) · [For agents](#for-agents) ·
-[Migration guide](MIGRATING.md) · [Contributing](CONTRIBUTING.md)
+[Coming from Beads](#coming-from-beads) · [Configuration](#configuration) ·
+[Contributing](#contributing)
 
 ## Install
 
@@ -98,11 +99,11 @@ sync first when you need the latest changes.
 | Inspect an issue and its history | `bead show ID`, `bead log ID` |
 | List or search issues | `bead list`, `bead search "query"` |
 | See who is working on what | `bead claims` |
-| Hand back unfinished work | `bead release ID` |
+| Hand back unfinished work | `bead release ID`, `bead close --recursive ID` |
 | Create a child task | `bead create "Title" --parent ID` |
 | Inspect blockers | `bead blocked`, `bead dep tree ID` |
 | Review activity across local trackers | `bead recap` |
-| Inspect the store and remote | `bead info` |
+| Inspect the store and remote | `bead info`, `bead machines` |
 
 Run `bead` for the command overview and `bead help COMMAND` for usage and
 options. Add `--json` for machine-readable output.
@@ -142,40 +143,45 @@ task before taking it over; claims never expire automatically.
 
 For automation, use `--json` and inspect structured error codes such as
 `ALREADY_CLAIMED`. If a write succeeds but bead cannot count unpublished
-events, the result stays on stdout and a warning goes to stderr. With
-`--json`, the warning is a separate JSON document. Do not repeat a successful
-write because of that warning; follow its repair instructions. See the
-[command guarantees](docs/GUARANTEES.md) for error and recovery details.
+events, the result stays on stdout and a warning goes to stderr (`{"warning":
+{"code", "message"}}` under `--json`). Do not repeat a successful write because
+of that warning; follow its repair instructions.
 
 ## Coming from Beads
 
 beadroll reads and writes [Beads](https://github.com/steveyegge/beads) JSONL,
 including issue IDs, parent-child keys, dependencies, comments, labels,
-statuses, and timestamps. Preview an import, then apply it:
+statuses, and timestamps.
+
+1. If changes live only in `br` or `bd`'s database, flush them first (`br sync
+   --flush-only` or `bd export`), and merge any branches or worktrees with
+   unmerged `.beads/issues.jsonl` edits.
+2. Preview the import (which checks every record, infers the shared prefix, and
+   warns about unmerged `.beads/issues.jsonl` copies), then run it once on one
+   machine:
+
+   ```sh
+   bead init --import .beads/issues.jsonl --dry-run
+   bead init --import .beads/issues.jsonl
+   ```
+
+3. Replace `br`/`bd` instructions in `AGENTS.md` / `CLAUDE.md` with `bead onboard`.
+   Other clones and machines simply run `bead sync`.
+
+After migration, `.beads/` is no longer read or updated automatically. Imported
+`in_progress` issues arrive without an owner (`bead list --status in_progress`
+lists them so someone can `claim` or reopen each). Claims have no Beads
+equivalent and export as `in_progress`. To export for `bv` or move back to
+Beads:
 
 ```sh
-bead init --import .beads/issues.jsonl --dry-run
-bead init --import .beads/issues.jsonl
+bead export -o .beads/issues.jsonl
+br sync --import-only
 ```
 
-After migration, use `bead` for tracker changes. The old `.beads/` directory
-is no longer read or updated automatically. Export when a Beads reader such
-as `bv` needs a copy:
-
-```sh
-bead export -o issues.jsonl
-```
-
-Imported `in_progress` issues have no owner until someone claims them.
-beadroll's claims have no Beads equivalent and are not exported. The
-[migration guide](MIGRATING.md) covers preparation, validation, and moving back.
-
-Compatibility checks cover import, export, `ready`, and `blocked` against
-`br` 0.5.7 on 48 real trackers, plus reading exports with `bv`. Upstream `bd`
-has not been tested. Imports containing memory records (`_type: memory`)
-are rejected. Commands and features not implemented include `stats`, `count`,
-`epic status`, `graph`, saved queries, templates, external-project
-dependencies, and `bv`-style ranking.
+Imports containing memory records (`_type: memory`) are rejected. Unimplemented
+Beads features include `stats`, `count`, `epic status`, `graph`, saved queries,
+templates, external-project dependencies, and `bv`-style ranking.
 
 ## How it works
 
@@ -185,23 +191,17 @@ share the store. Sync exchanges journals through `refs/beads/journal` on the
 coordination remote, which defaults to `origin`. Events record what their
 writer had seen, allowing every machine to reconstruct the same issue state.
 
-Claims use a conditional update of the remote ref. A claim is exclusive only
-after the remote accepts it; an offline or unanswered claim is provisional.
-Publishing is serialized on that ref, so heavy contention and network latency
-can delay writes.
+Claims use a conditional fast-forward push of the remote ref. A claim is
+exclusive only after the remote accepts it; an offline or unanswered claim is
+provisional, and unanswered attempts are confirmed or fenced off on the next
+sync. Publishing is serialized on that ref, so heavy contention and network
+latency can delay writes. Interrupted journal tails (`*.torn-*`), foreign
+journal forks (`*.fork-*`), and damaged local `sync.git` caches self-heal
+automatically while preserving set-aside copies for inspection (`bead info`).
 
 The stored and published format is frozen at version 1, with additive changes
-only. Machines can upgrade in any order. Older versions preserve and report
-events they cannot apply until upgraded; one addition, the parent a child names,
-an older version reads differently, so during an upgrade a child's key can
-differ between machines (*Format and upgrades* in the guarantees). The [guarantees](docs/GUARANTEES.md)
-describe recovery after interrupted writes, lost acknowledgements, and damaged
-stores, along with measured performance and known limits.
-
-`log` keeps a disposable history metadata cache for repeated reads, and first sync into an
-empty store flushes independent journal files in bounded parallel batches. The
-[3,135-event before/after probe](docs/evidence/hotspots-2026-11-08.md) records the measurements,
-output equivalence and remaining first-read cost.
+only. Machines can upgrade in any order; older versions quarantine unfamiliar
+events under `integrity` without losing them and apply them once upgraded.
 
 ### When two machines edit the same thing
 
@@ -227,41 +227,41 @@ origin URL; SSH and HTTPS URLs for the same host and repository resolve to
 the same workspace. A repository with neither a remote nor a `.beadroll.json`
 gets a machine-local tracker that cannot sync.
 
-For a different coordination remote, create a tracked configuration:
+If a repository's `origin` URL changes (for example after a forge rename or
+transfer that keeps `refs/beads/journal`), the first `bead sync` at the new URL
+adopts the published tracker automatically (`moved.json`). If refs were not
+copied during a move, republish from a machine that holds the store with
+`BEAD_WORKSPACE=ID bead sync --remote origin`.
+
+For a coordination remote other than `origin` (or `"where": false`), create a
+tracked configuration and commit `.beadroll.json` on the default branch:
 
 ```sh
 bead init --tracked --remote NAME_OR_URL
 ```
 
-Commit the generated `.beadroll.json` on the default branch so other
-checkouts can find it. bead uses your checkout's Git transport settings,
-including credential helpers and SSH configuration. See
-[configuration](docs/GUARANTEES.md#configuration) and
-[moving a repository](docs/GUARANTEES.md#moving-a-repository) for details.
-
-All environment variables are optional:
+bead uses your checkout's Git transport settings, including credential helpers
+and SSH configuration. All environment variables are optional:
 
 | Variable | Purpose / default |
 |---|---|
 | `BEAD_HOME` | Store root; must be absolute after `~` expansion. Default: `~/.local/state/beadroll`. |
-| `BEAD_WORKSPACE` | Override the derived workspace ID and its check; see the repository move guide above. |
+| `BEAD_WORKSPACE` | Override the derived workspace ID and its check. |
 | `BEAD_REMOTE` | Coordination remote for this call: a remote name, URL, or path. |
 | `BEAD_AGENT`, `BEAD_THREAD`, `BEAD_ACTOR` | Override detected identity. `--actor` takes precedence. |
 | `CLAUDE_CODE_SESSION_ID`, `CLAUDECODE`, `CODEX_THREAD_ID`, `CODEX_SESSION_ID`, `CURSOR_CONVERSATION_ID`, `CURSOR_AGENT` | Agent harness and session detection. |
 | `BEAD_NET_TIMEOUT` | Fetch or push timeout in seconds, including decimals. Default: 45. |
 | `BEAD_ROTATE_BYTES` | Journal segment rotation size. Default: 262,144 bytes. |
 | `BEAD_REPACK_LOOSE`, `BEAD_REPACK_PACKS` | Repack thresholds for loose objects and packs. Defaults: 1,000 and 40. |
-| `NO_COLOR`, `CLICOLOR`, `CLICOLOR_FORCE`, `TERM` | Terminal color; see the [command-line reference](docs/GUARANTEES.md#the-command-line). |
+| `NO_COLOR`, `CLICOLOR`, `CLICOLOR_FORCE`, `TERM` | Terminal color (`--color always\|never` overrides; `FORCE_COLOR` is ignored). |
 | `COLUMNS` | Text wrapping width, else the terminal's; either is capped at 100. A value that is not a positive whole number is ignored. |
 | `HOME` | Where `~` in `BEAD_HOME` and the default store root point. |
 | `TMPDIR`, `TEMP`, `TMP` | Where temporary files go, the first usable; else `/tmp`, `/var/tmp`, `/usr/tmp`, then the working directory. |
 | `GIT_DIR`, `GIT_WORK_TREE` | The checkout bead works in, found as git finds it. |
 | `GIT_SSH_COMMAND`, `GIT_SSH` | Used as git uses them. With neither, and no `core.sshCommand`, bead's fetches and pushes run `ssh` with a 15 s connect timeout and keepalives, so a dead remote fails instead of hanging. |
 
-Invalid numeric settings (`BEAD_NET_TIMEOUT`, `BEAD_ROTATE_BYTES`, `BEAD_REPACK_*`) produce a
-`CONFIG` error, even for `--version`.
-Variables used by tests and infrastructure scripts are listed in
-[CONTRIBUTING.md](CONTRIBUTING.md#variables-the-tests-and-drivers-read).
+Invalid numeric settings (`BEAD_NET_TIMEOUT`, `BEAD_ROTATE_BYTES`, `BEAD_REPACK_*`)
+and invalid `GIT_CONFIG_COUNT` values produce a `CONFIG` error, even for `--version`.
 
 ## Published data
 
@@ -274,72 +274,21 @@ the command ran. Set `"where": false` in `.beadroll.json` to omit the branch
 and commit from future events. Hostnames used as machine aliases stay local;
 remote URL credentials are removed before storage or display.
 
-## Reading from Rust
-
-`beadroll-core` reads a coordination ref's tree without I/O. Pass its paths and bytes to
-`published::Tree::read(entries, expected_workspace)`, then call `tree.snapshot()?`.
-The snapshot supplies `state().export_records()`, `journal()`, `knowledge()` and
-`recap(Window::After(saved_frontier))`. Iterate the recap's `events()` and resolve each event's
-`issue()` through that same snapshot. Valid creation events name themselves as the issue and
-resolve here too; the issue reflects the snapshot, including later edits captured in that read.
-Save the recap's frontier only after delivery; use
-`recap.joined(other_frontier)` when another read may have advanced the cursor meanwhile.
-
-Source-pinned consumers must migrate the older direct readers: journal collections, causal order
-and `recap::unseen` require `journal.settled_view()` (or a checked `journal.settled()`), complete
-export requires `state.hydrated()?`, and whole-journal ancestry requires `state.full_knowledge()`.
-A projection retains only part of the history; loading its texts enables export but does not
-recover full ancestry. `Tree::snapshot()` supplies both capabilities from one replay.
-Pending events are included in its knowledge, but `saw` recognizes only their direct causes;
-check `state().pending()` before treating a false ancestry answer as ruling out an ancestor.
-These are source API changes; CLI output and format 1 are unchanged.
-
-For selective cache reads, obtain `issue.hydrated()?` before reading long fields, comments,
-extras, ownership history, full details or conflict alternatives. Other issues may stay unloaded.
-`issue.read_field(field)?` also reads short fields without loading texts; an unloaded long field
-returns an error, distinct from an absent or empty value. Summary and topology queries keep
-their existing cost.
-`state.dependency_summary(issue)` returns dependency, dependent and unresolved-key rows from
-an outline without building full details or loading texts.
-
-To advance a projection, use `projection.prepare_extension(records)`, load the preparation's
-`wanted_texts()` from its text-file generation, and consume it with `apply()`. Missing texts or
-an unsafe batch return `Extended::Replay`. The store's `extend_projection` performs that loading
-for both cache reads and sync transactions.
-
-To persist a projection, use `prepare_append` for its existing text-file generation or
-`prepare_rewrite` after loading all texts. The returned `Writeback` exclusively borrows the
-projection and supplies its bytes and generation. Call `written()` only after successfully
-writing both texts and projection; dropping it leaves new text locations unacknowledged.
-The pure `encode` entrypoint still supports standalone serialization, without acknowledging
-storage. Raw `about`, `extend` and `placed` are now internal.
-
-## Documentation and support
-
-- [Migration guide](MIGRATING.md): move a Beads tracker to beadroll or export it back.
-- [Guarantees](docs/GUARANTEES.md): behavior, recovery, configuration, and known limits.
-- [Design and review guide](docs/REVIEWING.md): architecture, format, and design decisions.
-- [Review findings](docs/FINDINGS.md): findings and their resolutions.
-- [Changelog](CHANGELOG.md): changes by version.
-
-To report a problem, [open an issue](https://github.com/bpcakes/beadroll/issues)
-with the command you ran, its `--json` output, `bead info --json`, and your
-Git version. Check the output for private information before posting it.
-
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, crate boundaries,
-and test requirements. From the checkout root:
+See [AGENTS.md](AGENTS.md) for workspace architecture, crate rules, Format 1,
+testing, and release steps, and [CHANGELOG.md](CHANGELOG.md) for release notes.
+Rust library consumers of `beadroll-core` can read its crate documentation via
+`cargo doc --open --no-deps -p beadroll-core`. From the checkout root:
 
 ```sh
 cargo build --package beadroll
 ./check.sh
 ```
 
-The build produces `target/debug/bead`. The baseline requires cargo-nextest
-and Python 3 in addition to the install prerequisites. Tests use temporary
-stores; for manual experiments, set `BEAD_HOME` to a scratch directory and
-work in a disposable repository to keep real trackers untouched.
+To report a problem, [open an issue](https://github.com/bpcakes/beadroll/issues)
+with the command you ran, its `--json` output, `bead info --json`, and your
+Git version. Check the output for private information before posting it.
 
 ## License
 

@@ -1,6 +1,5 @@
-//! Path existence and lenient canonicalization, as Python's `os.path.realpath`
-//! (`docs/REVIEWING.md` §2). Missing or inaccessible components remain in the result, unlike libc
-//! realpath, which fails on missing components.
+//! Path existence and lenient canonicalization. Missing or inaccessible components remain in the
+//! result, unlike libc realpath, which fails on missing components.
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};

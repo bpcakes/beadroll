@@ -7,10 +7,10 @@
 //! (.24), `degree`, the edges of one issue given many (.21), and `renamed`, the key of a copy two
 //! machines minted alike (roll-lqjj.25), of a numbered key too (.46).
 //!
-//! Shapes whose cost still grows faster than their input by design are not guarded, and
-//! `docs/REVIEWING.md` §2 says why for each: a batch that changes an edge builds the parent-child
-//! index again over the whole state (roll-lqjj.17), one issue that waits for N keys that come one
-//! batch at a time copies its own growing list (roll-lqjj.18), and many kinds of edge on one target
+//! Shapes whose cost still grows faster than their input by design are not guarded: a batch that
+//! changes an edge builds the parent-child index again over the whole state (roll-lqjj.17), one
+//! issue that waits for N keys that come one batch at a time copies its own growing list
+//! (roll-lqjj.18), and many kinds of edge on one target
 //! are compared with each other (roll-lqjj.21).
 
 mod awaiting;

@@ -1,5 +1,5 @@
 //! G16: concurrent bead processes on one machine share no fetch destination: each fetch lands in a
-//! ref of its own process (`docs/FINDINGS.md`), and a fetch that loses to another process's
+//! ref of its own process, and a fetch that loses to another process's
 //! fetch, its ref gone while git read the refs, is tried again (roll-dih8.12).
 
 use std::path::PathBuf;

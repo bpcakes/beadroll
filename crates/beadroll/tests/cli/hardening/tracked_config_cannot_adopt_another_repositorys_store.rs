@@ -1,4 +1,4 @@
-//! G02 (`docs/FINDINGS.md`): a committed `.beadroll.json` could bind a checkout to another
+//! G02: a committed `.beadroll.json` could bind a checkout to another
 //! repository's URL-derived store and redirect an existing store's remote.
 
 use std::path::{Path, PathBuf};

@@ -1,5 +1,5 @@
-//! Reads the remote journal through the link's persistent cat-file
-//! (`crates/beadroll-git/AGENTS.md`). Resolves the fetch ref, manifest, file listing, blobs and
+//! Reads the remote journal through the link's persistent cat-file.
+//! Resolves the fetch ref, manifest, file listing, blobs and
 //! commit tree with the same results as the corresponding git commands. Missing, damaged or
 //! unusual answers return NoAnswer and fall back to standalone git with the same error
 //! classification. Tree contents are also checked against their names: neither cat-file nor

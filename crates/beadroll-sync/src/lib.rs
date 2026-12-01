@@ -2,8 +2,11 @@
 //! fetch/merge/publish, maintenance, pending-attempt settlement, unpublished counts, receipts and
 //! fences.
 //!
-//! Commands try up to [`ROUNDS`] rounds. Between rounds they wait outside the store lock for a
-//! random duration up to `0.1 × 2^(attempt − 1)` seconds, capped at two seconds.
+//! Commands try up to [`ROUNDS`] rounds, waiting outside the store lock for a random duration up
+//! to `0.1 × 2^(attempt − 1)` seconds (capped at two seconds) between contested rounds, with one
+//! `sync.git` damage-rebuild allowance per command. Materialized projections and attempt payloads
+//! ([`Spent`]) are dropped outside the store lock, and receipt classification preserves idempotent
+//! retries across lost acknowledgements.
 
 mod error;
 mod link;

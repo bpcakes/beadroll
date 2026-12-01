@@ -1,4 +1,4 @@
-//! G01 (`docs/FINDINGS.md`): a tracked `remote` starting with `-` reached git as an option, so
+//! G01: a tracked `remote` starting with `-` reached git as an option, so
 //! `--upload-pack=<cmd>` ran a command.
 
 use beadroll_test_support::{Machine, git, json, json_line, printed_id};

@@ -113,8 +113,7 @@ pub(crate) fn write_atomic_parts(
 }
 
 /// [`write_atomic`] of a store file, with the identity of the file written, taken from its own
-/// descriptor once it is in place (an identity not yet settled, which `docs/REVIEWING.md` §2
-/// weighs for `meta.json`).
+/// descriptor once it is in place.
 pub(crate) fn write_atomic_keyed(
     path: &Path,
     data: &[u8],
@@ -134,7 +133,7 @@ pub(crate) fn write_atomic_keyed(
 /// whose every part a reader checks against a sum kept of it and which bead makes again from the
 /// journal whenever it is missing, cut, damaged or out of step with the other. Renamed into place
 /// whole, so that no reader sees it half-written; a crash may leave it lost, cut, zeroed or as it
-/// was before, and each costs a replay (`docs/REVIEWING.md` §2), where flushing it cost the
+/// was before, and each costs a replay, where flushing it cost the
 /// command after every write as much again as the write (X05). The rename's failpoints
 /// (`atomic-write:`, `atomic-written:`) fire as for [`write_atomic`]; the flush's, with no fsync,
 /// do not. A bead killed between its write and its rename leaves the temporary file,
@@ -179,8 +178,7 @@ fn temporary(path: &Path) -> PathBuf {
     path.with_file_name(OsStr::from_bytes(&raw))
 }
 
-/// Flushes `file`, open on `path`, which a failure names. Uses fsync(2), never F_FULLFSYNC
-/// (`docs/REVIEWING.md` §2).
+/// Flushes `file`, open on `path`, which a failure names. Uses fsync(2), never F_FULLFSYNC.
 pub fn fsync(file: &File, path: &Path) -> Result<(), IoError> {
     rustix::fs::fsync(file).map_err(|e| IoError::at(&io::Error::from(e), path))
 }

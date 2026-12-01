@@ -149,7 +149,7 @@ jobs:
       - name: The same for fuzz/'s own workspace, under fuzz/deny.toml
         run: cargo deny --manifest-path fuzz/Cargo.toml --locked check
 
-  # The infra/ drivers stay stdlib Python (docs/REVIEWING.md §2) and run on the maintainer's
+  # The infra/ drivers stay stdlib Python and run on the maintainer's
   # machines with whatever Python each has, so their tests run on the Pythons check.sh ran them on
   # before the cutover: 3.11 to 3.14 on Linux, the newest on macOS. They drive stand-ins, never a
   # bead.

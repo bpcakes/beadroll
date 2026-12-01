@@ -1,4 +1,4 @@
-//! G10 (`docs/FINDINGS.md`): a recognised retry reported "Claimed (confirmed)" or "Updated" while
+//! G10: a recognised retry reported "Claimed (confirmed)" or "Updated" while
 //! another agent held the issue, and a takeover retry crashed with `KeyError`. The first attempt
 //! stops on the crash hook `BEAD_TEST_CRASH_AFTER_PUSH`, which any bead under test implements: exit
 //! status 99 once the remote has taken the push.

@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-/// An event id: the UUID shape exactly, with no trailing newline (U02 in `docs/FINDINGS.md`).
+/// An event id: the UUID shape exactly, with no trailing newline (U02).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct EventId(u128);
 

@@ -1,4 +1,4 @@
-//! G27 (`docs/FINDINGS.md`): Link.fetch treats sync.git as ready whenever the directory exists,
+//! G27: Link.fetch treats sync.git as ready whenever the directory exists,
 //! and creates it with `git init` in the caller's raw environment. GIT_WORK_TREE at first contact
 //! makes that init fail after mkdir, an init killed midway leaves the same empty directory, and
 //! GIT_OBJECT_DIRECTORY sends sync.git's objects to the caller's directory. Every later sync and

@@ -7,7 +7,7 @@ use crate::json::Int;
 use crate::text::b36;
 
 /// A key that ends in `.` and a number, as `(.+)\.([0-9]+)` matches it whole: what comes before the
-/// last dot (no newline in it), and the ASCII digits after it (U06 in `docs/FINDINGS.md`).
+/// last dot (no newline in it), and the ASCII digits after it (U06).
 pub(crate) fn split_number(key: &str) -> Option<(&str, &str)> {
     let (stem, digits) = key.rsplit_once('.')?;
     let numbered = !stem.is_empty()

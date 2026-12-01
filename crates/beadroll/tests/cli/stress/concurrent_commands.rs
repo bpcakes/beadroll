@@ -1,4 +1,4 @@
-//! A six-machine concurrency model (`docs/reviews/2026-10-06-2-reaudit.md`) with 24 editable
+//! A six-machine concurrency model with 24 editable
 //! issues and 12 issues reserved for ownership operations. Ten waves run fifty commands per
 //! machine concurrently. Machines `wave % 6` and `(wave + 2) % 6` substitute reads for ownership
 //! and sync while their other writes publish normally.

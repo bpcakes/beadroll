@@ -2,8 +2,11 @@
 //! permissions, atomic writes, journals and pending attempts, journal memo, identity, aliases,
 //! workspace discovery, remote resolution, actors and command views.
 //!
-//! Ambient environment, directory and clock values arrive through [`Settings`]. Persistent
-//! tracker bytes obey format 1; memo and projection files are disposable caches.
+//! Ambient environment, directory and clock values arrive through [`Settings`]. Store directories
+//! are mode `0700` and files `0600`; Format 1 files flush with `fsync(2)`, while disposable
+//! build-scoped caches (`projection`, `projection-texts`, `history`) use checksummed atomic
+//! replacements without `fsync` and fall back to journal replay on any mismatch. [`WorkspaceLock`]
+//! unlocks its `flock` before descriptor close and clears cached claim listings at lock boundaries.
 
 mod actor;
 mod discover;

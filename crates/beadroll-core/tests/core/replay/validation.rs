@@ -1,4 +1,4 @@
-//! What replay accepts (U01–U04 and U06–U10, `docs/FINDINGS.md`): journal interpretation must be
+//! What replay accepts (U01–U04 and U06–U10): journal interpretation must be
 //! deterministic, and no accepted create payload may break a query.
 
 mod lines;

@@ -1,4 +1,4 @@
-//! What a sync accepts from the remote (U05, U06, `docs/FINDINGS.md`): torn-tail repair and
+//! What a sync accepts from the remote (U05, U06): torn-tail repair and
 //! manifests refuse non-finite JSON; a manifest's format must be the integer 1, not true or 1.0;
 //! segment numbers are ASCII digits. These tests write remote content directly with git.
 
@@ -66,7 +66,7 @@ fn a_manifest_that_only_equals_format_1_is_refused() {
     }
 }
 
-/// U06 (`docs/FINDINGS.md`): the merge took any Unicode digits for a segment's number,
+/// U06: the merge took any Unicode digits for a segment's number,
 /// so a published `events/<machine>/٠٠٠٠٠١.jsonl` was copied in and read as a journal.
 #[test]
 fn only_segments_numbered_in_ascii_digits_are_merged() {

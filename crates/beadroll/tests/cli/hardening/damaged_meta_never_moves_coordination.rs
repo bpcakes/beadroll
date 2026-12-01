@@ -1,4 +1,4 @@
-//! G03 (`docs/FINDINGS.md`): an unreadable `meta.json` silently moved coordination to origin (two
+//! G03: an unreadable `meta.json` silently moved coordination to origin (two
 //! confirmed owners; the tracker pushed into the code origin).
 //!
 //! G03: without --tracked, the coordination remote named with `init --remote` / `sync --remote`

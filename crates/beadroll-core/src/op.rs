@@ -10,7 +10,7 @@ use crate::id::EventId;
 use crate::json::{Int, Object, Value};
 
 /// An integer field read from a format-1 event, retaining a legacy boolean representation.
-/// Replay accepts booleans in integer fields of old histories (`docs/REVIEWING.md` §2).
+/// Replay accepts booleans in integer fields of old histories.
 /// Comparison and display use their numeric values (`true` is 1, `false` is 0), while JSON keeps
 /// the original type.
 #[derive(Clone, Debug)]

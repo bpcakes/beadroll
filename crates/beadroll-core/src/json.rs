@@ -1,6 +1,5 @@
 //! JSON contracts for stored data and output: serde_json reads into bead's own [`Value`], and
-//! bead's own writer prints it in the dialects bead's files and output are written in
-//! (`docs/REVIEWING.md` §2).
+//! bead's own writer prints it in the dialects bead's files and output are written in.
 //!
 //! [`parse()`] reads strict JSON: UTF-8 throughout, a lone surrogate refused, nesting bounded by
 //! [`MAX_DEPTH`], non-finite numbers refused, integers exact within a `u64` or an `i64`. A

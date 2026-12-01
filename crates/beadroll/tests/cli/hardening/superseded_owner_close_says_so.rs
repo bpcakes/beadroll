@@ -3,7 +3,7 @@
 use beadroll_test_support::{Json, Machine, git, json, parse_json};
 
 /// G65: an owner's close (or delete) published right after another machine's takeover is
-/// ignored everywhere and listed under stale, as REVIEWING section 2 decides; but the command
+/// ignored everywhere and listed under stale; the command
 /// still answers '✓ Closed' / status closed with exit 0, although its own publish has just
 /// fetched the takeover and this machine now shows the issue in_progress under the new owner.
 #[test]
@@ -29,7 +29,7 @@ fn close_superseded_by_a_takeover_does_not_answer_closed() {
     });
     let status = shown["status"].as_str().expect("a status");
     assert_eq!((status, stale), ("in_progress", vec!["close".to_owned()]));
-    // exit 0, as the decision in REVIEWING §2 has it, saying it was superseded and not closed
+    // exit 0, saying it was superseded and not closed
     assert_eq!(closed.returncode(), 0, "{}", closed.stderr);
     let result = parse_json(&closed.stdout).expect("close printed JSON");
     assert_ne!(

@@ -1,4 +1,4 @@
-//! G04 (`docs/FINDINGS.md`): re-running `init --tracked` rewrote `.beadroll.json` from scratch,
+//! G04: re-running `init --tracked` rewrote `.beadroll.json` from scratch,
 //! dropping `ref`, `where` and unknown keys (two refs, so two owners).
 //!
 //! G04: `init --tracked` rebuilds .beadroll.json from scratch, keeping only workspace and remote.

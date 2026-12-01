@@ -1,5 +1,5 @@
 //! G15: a key minted by `create --parent`, or one the merge renames a twin to, never takes a key
-//! an imported dependency is still waiting for (`docs/FINDINGS.md`).
+//! an imported dependency is still waiting for.
 //!
 //! mint_key (create --parent) and State.free_key (the rename of a key two machines minted
 //! concurrently) avoid only keys that are issues, not keys an imported dependency is still waiting

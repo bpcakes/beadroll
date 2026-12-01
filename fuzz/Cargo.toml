@@ -1,6 +1,6 @@
 # fuzz/Cargo.toml — bead's fuzz targets (cargo-fuzz, roll-k2wy.14.4): a workspace of its own, so
 # that its nightly toolchain (rust-toolchain.toml here) and its dependencies stay out of the main
-# workspace and its Cargo.lock. README.md says how to build, seed and run them.
+# workspace and its Cargo.lock. fuzz/seed.sh seeds the corpus outside the checkout (AGENTS.md).
 [package]
 name = "beadroll-fuzz"
 version = "0.0.0"

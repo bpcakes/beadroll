@@ -1,4 +1,4 @@
-//! G24 (`docs/FINDINGS.md`): without .beadroll.json the workspace id is a hash of the origin URL
+//! G24: without .beadroll.json the workspace id is a hash of the origin URL
 //! (find_workspace). When the repository is renamed or moved, a machine that updates origin and
 //! every fresh clone under the new URL derive another id: the tracker their own origin holds is
 //! refused with WORKSPACE_MISMATCH, which names no remedy, and no command adopts it. A fix must

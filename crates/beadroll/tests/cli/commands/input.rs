@@ -66,8 +66,7 @@ fn non_utf8_input_is_a_structured_error() {
 }
 
 /// An import keeps a cycle its records form between them, as the export has it, where `dep add`
-/// would refuse the edge that closes it: both issues come in, and `dep cycles` reports the loop
-/// (the maintainer's decision of 2026-11-18, `docs/REVIEWING.md` §2).
+/// would refuse the edge that closes it: both issues come in, and `dep cycles` reports the loop.
 #[test]
 fn import_keeps_a_cycle_its_records_form_and_dep_cycles_reports_it() {
     let sandbox = crate::sandbox();
@@ -285,7 +284,7 @@ fn nullable_import_values_do_not_crash_render_or_export() {
     assert_eq!(exported.returncode(), 0, "{}", exported.stderr);
 }
 
-/// U09 (docs/FINDINGS.md): a record whose created_at is null imported, and then `list` failed
+/// U09: a record whose created_at is null imported, and then `list` failed
 /// comparing times; the import fails whole instead, and the tracker keeps listing.
 #[test]
 fn a_record_without_a_creation_time_is_not_imported() {
@@ -313,7 +312,7 @@ fn a_record_without_a_creation_time_is_not_imported() {
     assert_eq!(titles, [Some("listed first")]);
 }
 
-/// U11 (docs/FINDINGS.md): an escaped lone surrogate failed an import only where it reached an
+/// U11: an escaped lone surrogate failed an import only where it reached an
 /// event ("text is not valid UTF-8" when the create was written), and passed where the import
 /// drops it (a known record, source_repo_path); every record is refused for it, as a raw one
 /// already was: since roll-lqjj.53 the record is not valid JSONL at all, named by its line.

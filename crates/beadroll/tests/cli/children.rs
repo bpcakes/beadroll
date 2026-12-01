@@ -1,6 +1,6 @@
 //! Child processes inherit only standard input, output and error. These tests also pin which git
 //! processes bead starts, their arguments and timing, and the equivalence of in-process object
-//! reads to git's answers (`crates/beadroll-git/AGENTS.md`).
+//! reads to git's answers.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};

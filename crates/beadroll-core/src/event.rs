@@ -468,7 +468,7 @@ pub fn write_problem(event: &Value) -> Option<String> {
             return Some("create event names itself as its 'parent'".into());
         }
         // replay follows only a parent the child's writer saw, which naming it among the causes
-        // shows whatever the journal comes to hold (`docs/REVIEWING.md` §2)
+        // shows whatever the journal comes to hold
         let caused =
             (event.get("deps").and_then(Value::as_array)).is_some_and(|deps| deps.contains(parent));
         if !caused {

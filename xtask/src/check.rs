@@ -326,7 +326,7 @@ pub(crate) fn run(
 }
 
 /// A round trip: when it passed, only the last line it printed, its summary; when it failed,
-/// everything it printed, so that a failure keeps its whole report (H02 in `docs/FINDINGS.md`).
+/// everything it printed, so that a failure keeps its whole report (H02).
 /// What it said on standard error goes to `err`.
 fn report_roundtrip(output: &Output, out: &mut dyn Write, err: &mut dyn Write) -> io::Result<()> {
     let stdout = String::from_utf8_lossy(&output.stdout);

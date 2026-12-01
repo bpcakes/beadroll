@@ -10,7 +10,7 @@
 //! probes measure, at a size and at [`LARGER`] times it, and fail when the larger takes more than
 //! [`BOUND`] times as long.
 //!
-//! The one exception to "timings never gate" (`xtask/AGENTS.md`): each test is ignored, because a
+//! The one exception to "timings never gate": each test is ignored, because a
 //! debug build's figures say nothing and a loaded machine's little more, and the nightly workflow
 //! runs them in release on a runner of its own, `cargo nextest run --release --locked --package
 //! xtask --run-ignored only -E 'test(/^timing::growth::/)'`. The fastest of [`RUNS`] runs of each

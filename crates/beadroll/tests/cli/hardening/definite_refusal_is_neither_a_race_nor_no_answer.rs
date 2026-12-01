@@ -1,6 +1,5 @@
 //! G18: a definite refusal (a declining hook, a read-only key) is reported at once with the
-//! remote's or git's reason, neither retried as a lost race nor reported as no answer
-//! (`docs/FINDINGS.md`).
+//! remote's or git's reason, neither retried as a lost race nor reported as no answer.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};

@@ -1,4 +1,4 @@
-//! G26 (`docs/FINDINGS.md`): bead creates sync.git with a plain `git init --bare`, so its hash
+//! G26: bead creates sync.git with a plain `git init --bare`, so its hash
 //! follows this machine's default (init.defaultObjectFormat, GIT_DEFAULT_HASH, Git 3's announced
 //! sha256 default), not the project's. A SHA-256 project, or a SHA-256 default against a SHA-1
 //! project, can never publish: every push is 'uncertain' (sync: REMOTE_UNREACHABLE 'the push got

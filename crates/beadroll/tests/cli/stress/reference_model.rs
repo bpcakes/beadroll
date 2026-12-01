@@ -1,5 +1,5 @@
-//! A six-machine reference model running 2,400 seeded commands sequentially
-//! (`docs/reviews/2026-10-06-1-audit.md`). Record accepted claims from command results. Every 300
+//! A six-machine reference model running 2,400 seeded commands sequentially.
+//! Record accepted claims from command results. Every 300
 //! commands, settle the fleet and compare exports, details, readiness, owners and generations,
 //! checking that no accepted claim disappears from journals or claim history.
 //!

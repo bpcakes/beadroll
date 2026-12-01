@@ -1,4 +1,4 @@
-//! G22 (`docs/FINDINGS.md`): find_workspace takes origin from `git config --get
+//! G22: find_workspace takes origin from `git config --get
 //! remote.origin.url`, which is the LAST url value and never the pushurl. bead then derives the
 //! workspace id from it and coordinates through it, while `git push origin` goes to the pushurl
 //! (or the first url) and `git fetch` reads the first url.

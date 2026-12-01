@@ -1,11 +1,11 @@
-//! G08 (`docs/FINDINGS.md`): stale receipts were dropped right after `build`, before the push; a
+//! G08: stale receipts were dropped right after `build`, before the push; a
 //! failure after that lost them, and the retry rebuilt an accepted command. The tests stop commands
 //! on the crash hooks any bead under test implements: `BEAD_TEST_CRASH_AFTER_PUSH` (exit status 99
 //! once the remote has taken the push) and `BEAD_TEST_CRASH_BEFORE_PUSH` (98, before the push).
 //!
 //! coordinated drops the actor's settled receipts as soon as a later command's build succeeds
 //! (bead 1910), before its push. When that later command then fails, the retry of the earlier,
-//! accepted command is no longer recognised, although REVIEWING section 2 says a receipt survives
+//! accepted command is no longer recognised, although a receipt must survive
 //! a failed later command by the same actor.
 
 use beadroll_test_support::{Invocation, Json, Machine, code, executable, printed_id};

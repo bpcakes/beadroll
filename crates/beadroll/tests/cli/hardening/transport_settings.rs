@@ -1,6 +1,5 @@
 //! G20: the settings that let git reach the remote from the checkout reach bead's fetch and push
-//! too: the checkout's transport keys, global includes, `GIT_SSH` and `core.sshCommand`
-//! (`docs/FINDINGS.md`).
+//! too: the checkout's transport keys, global includes, `GIT_SSH` and `core.sshCommand`.
 //!
 //! G20: sync.git lives under BEAD_HOME and bead passes it only the remote URL, so the settings
 //! that let git reach the remote from the checkout do not apply to bead's fetch and push: the

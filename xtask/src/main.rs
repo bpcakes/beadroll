@@ -6,7 +6,7 @@
 //! - `timing` runs a command and records how long it took, as evidence.
 //! - `bead` runs bead in xtask's own process, which counts its heap.
 //!
-//! It is a developer tool, so it prints; the product crates do not (`CONTRIBUTING.md`).
+//! It is a developer tool, so it prints; the product crates do not (`AGENTS.md`).
 #![allow(
     clippy::print_stdout,
     reason = "a developer tool reports on its own terminal"

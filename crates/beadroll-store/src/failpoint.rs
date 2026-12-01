@@ -1,5 +1,5 @@
-//! Fault injection compiled into every build, so that the binary shipped is the binary tested
-//! (`docs/REVIEWING.md` §2), and configured once through BEAD_FAILPOINTS. Semicolon-separated
+//! Fault injection compiled into every build, so that the binary shipped is the binary tested,
+//! and configured once through BEAD_FAILPOINTS. Semicolon-separated
 //! specs are `point=action` (the first hit), `point@nth(k)=action` (the k-th, from one) or
 //! `point@always=action` (every hit in the process): `backoff@always=skip` removes every wait
 //! between rounds, `backoff=skip` only the first. Malformed specs, unknown points, actions a point
