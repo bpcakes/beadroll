@@ -35,7 +35,7 @@ thiserror = "2"
 uuid = { version = "1", features = ["v4"] }  # the random bits of an event id and a machine id; the UUIDv7 layout is identity.rs's own
 
 [workspace.lints.rust]
-unsafe_code = "deny"                        # three documented exceptions, CONTRIBUTING.md
+unsafe_code = "deny"                        # three documented exceptions, AGENTS.md
 missing_docs = "warn"
 unreachable_pub = "warn"
 rust_2018_idioms = { level = "warn", priority = -1 }
@@ -59,7 +59,7 @@ panic = "deny"
 todo = "deny"
 unimplemented = "deny"
 dbg_macro = "deny"
-print_stdout = "deny"                       # EPIPE-safe output only, CONTRIBUTING.md
+print_stdout = "deny"                       # EPIPE-safe output only, AGENTS.md
 print_stderr = "deny"
 allow_attributes_without_reason = "deny"
 undocumented_unsafe_blocks = "deny"

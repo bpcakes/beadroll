@@ -1,4 +1,4 @@
-//! Settings explicitly select the checkout in which git runs (`CONTRIBUTING.md`).
+//! Settings explicitly select the checkout in which git runs (`AGENTS.md`).
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;

@@ -1,11 +1,13 @@
 //! Repository hygiene: tracked files must not expose maintainer home directories, LAN or tailnet
 //! hostnames, or SSH targets. Patterns describe shapes rather than private names. ASCII word
 //! boundaries deliberately also catch matches beside non-ASCII letters. Lint exemptions sit at a
-//! crate or module root, apart from the two `CONTRIBUTING.md` names, no Rust source grows past
+//! crate or module root, apart from the two `AGENTS.md` names, no Rust source grows past
 //! the line it should have been split long before, nothing is named for a finding, a
 //! module's items are imported in one `use` line, the store's and sync's errors of the
-//! operating system name their path, no Python catches every exception, and no doc reads a mode
-//! as a flag.
+//! operating system name their path, no Python catches every exception, no doc reads a mode
+//! as a flag, and markdown stays consolidated in the root files `AGENTS.md` names.
+
+mod markdown;
 
 /// The repository's tracked files that `pathspecs` match (all of them when none is given), by their
 /// paths from its root. A listing without `expected` fails the test: a scan of nothing would pass.
@@ -180,7 +182,7 @@ mod repository_hygiene {
     }
 }
 
-/// A lint is exempted for a crate or a module, never an item, but for the two CONTRIBUTING.md
+/// A lint is exempted for a crate or a module, never an item, but for the two `AGENTS.md`
 /// accepts.
 mod lint_exemptions {
     use regex_lite::Regex;
@@ -188,9 +190,9 @@ mod lint_exemptions {
     /// An exemption on one item rather than a whole crate or module: an outer `allow` or `expect`.
     const OUTER: &str = r"(?m)^[ \t]*#\[(?:allow|expect)\(";
 
-    /// The item-level exemptions `CONTRIBUTING.md` accepts, by file and the lint they name:
+    /// The item-level exemptions `AGENTS.md` accepts, by file and the lint they name:
     /// beadroll-git's `detach`, one of the audited unsafe spots in a module that is otherwise safe,
-    /// and the sweep's `sweep::sweep`, kept for the test filters and findings that name it.
+    /// and the sweep's `sweep::sweep`, kept for the test filters that name it.
     const ACCEPTED: [(&str, &str); 2] = [
         ("crates/beadroll-git/src/runner.rs", "unsafe_code"),
         (
@@ -222,7 +224,7 @@ mod lint_exemptions {
     }
 
     /// Every lint exemption in the repository's Rust is a crate's or module's (`#![allow]`), apart
-    /// from the accepted ones: a long test, say, is split rather than exempted (`CONTRIBUTING.md`).
+    /// from the accepted ones: a long test, say, is split rather than exempted (`AGENTS.md`).
     #[test]
     fn exemptions_sit_at_a_crate_or_module_root() {
         let found: Vec<String> = (super::rust_sources().iter())
@@ -259,7 +261,7 @@ mod lint_exemptions {
 /// No Rust source runs past 800 lines.
 mod file_lengths {
 
-    /// The most lines a Rust source may have: `CONTRIBUTING.md` asks for under 500, and a file past
+    /// The most lines a Rust source may have: `AGENTS.md` asks for under 500, and a file past
     /// this was not split when it should have been.
     const LIMIT: usize = 800;
 
@@ -309,24 +311,21 @@ mod finding_names {
 
     use crate::workspace;
 
-    /// The ids of the findings `ledger` (`docs/FINDINGS.md`) has a row for, lower-cased as a name
-    /// would carry them.
-    fn finding_ids(ledger: &str) -> Vec<String> {
-        let row = Regex::new(r"(?m)^\| ([A-Z]{1,2}[0-9]{2}) \|").expect("a valid pattern");
-        (row.captures_iter(ledger))
-            .map(|found| found[1].to_lowercase())
-            .collect()
-    }
+    /// Domain or primitive prefixes that match `[a-z]{1,2}[0-9]{2}` without naming a review
+    /// finding (`b36` base-36 encoding, standard numeric widths).
+    const NON_FINDING_PREFIXES: [&str; 11] = [
+        "b36", "u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "f32", "f64",
+    ];
 
-    /// The functions and modules of `text`, the file `name`, whose names begin with one of `ids`,
-    /// as NAME:LINE: ITEM.
-    fn named_for_a_finding(name: &str, text: &str, ids: &[String]) -> Vec<String> {
+    /// The functions and modules of `text`, the file `name`, whose names begin with a review
+    /// finding prefix (`[a-z]{1,2}[0-9]{2}_`, outside [`NON_FINDING_PREFIXES`]), as NAME:LINE: ITEM.
+    fn named_for_a_finding(name: &str, text: &str) -> Vec<String> {
         let item = Regex::new(
             r"(?m)^[ \t]*(?:pub(?:\([a-z]+\))? )?(?:fn|mod) ([a-z]{1,2}[0-9]{2})_[a-z0-9_]*",
         )
         .expect("a valid pattern");
         (item.captures_iter(text))
-            .filter(|found| ids.iter().any(|id| *id == found[1]))
+            .filter(|found| !NON_FINDING_PREFIXES.contains(&&found[1]))
             .map(|found| {
                 let at = found.get(0).expect("the match").start();
                 let line = text[..at].matches('\n').count() + 1;
@@ -372,25 +371,21 @@ mod finding_names {
     }
 
     /// No function or module is named for a finding or an issue: a test is named for the contract
-    /// it checks and cites its finding or issue in its doc comment (`AGENTS.md`, *Making a change*).
+    /// it checks and cites its finding or issue in its doc comment (`AGENTS.md`).
     #[test]
     fn nothing_is_named_for_a_finding() {
         let root = workspace::root();
-        let ledger = std::fs::read_to_string(root.join("docs/FINDINGS.md")).expect("the ledger");
-        let ids = finding_ids(&ledger);
-        // A ledger read as empty would pass everything: it has hundreds of rows.
-        assert!(ids.len() > 100, "{} finding ids", ids.len());
         let sources = super::rust_sources();
-        let docs = ["docs/FINDINGS.md", "docs/REVIEWING.md", "CHANGELOG.md"]
+        let docs = ["AGENTS.md", "CHANGELOG.md"]
             .map(|doc| std::fs::read_to_string(root.join(doc)).expect("a doc"));
         let cited =
             (docs.iter().map(String::as_str)).chain(sources.iter().map(|(_, t)| t.as_str()));
         let issues = issue_ids(cited);
-        // Cited ids read as none would pass everything: the docs cite dozens.
+        // Cited ids read as none would pass everything: the sources cite hundreds.
         assert!(issues.len() > 3, "{issues:?}");
         let found: Vec<String> = (sources.iter())
             .flat_map(|(name, text)| {
-                let mut found = named_for_a_finding(name, text, &ids);
+                let mut found = named_for_a_finding(name, text);
                 found.extend(named_for_an_issue(name, text, &issues));
                 found
             })
@@ -402,19 +397,17 @@ mod finding_names {
         );
     }
 
-    /// A name beginning with a ledger's id is found, as a function or a module and at any
-    /// indentation; one beginning with letters and digits that are no finding's is not.
+    /// A name beginning with a finding-shaped prefix is found, as a function or a module and at
+    /// any indentation; an allowed domain/numeric prefix (`b36`, `u64`) is not.
     #[test]
-    fn a_finding_prefix_is_found_only_for_a_finding_in_the_ledger() {
-        let ids = finding_ids("| G25 | Low | a row |\n| AD01 | High | another |\nprose | X99 |\n");
-        assert_eq!(ids, ["g25", "ad01"]);
-        let text = "fn ad01_a() {}\n    mod g25_b {}\nfn b36_c() {}\npub(crate) fn g25_d() {}\n";
+    fn a_finding_prefix_is_found_and_non_finding_prefixes_are_not() {
+        let text = "fn ad01_a() {}\n    mod g25_b {}\nfn b36_c() {}\nfn u64_d() {}\npub(crate) fn g25_e() {}\n";
         assert_eq!(
-            named_for_a_finding("x.rs", text, &ids),
+            named_for_a_finding("x.rs", text),
             [
                 "x.rs:1: fn ad01_a",
                 "x.rs:2: mod g25_b",
-                "x.rs:4: pub(crate) fn g25_d"
+                "x.rs:5: pub(crate) fn g25_e"
             ]
         );
     }
@@ -516,7 +509,7 @@ mod pathless_errors {
     }
 
     /// The store and sync name the path of every error of the operating system they report, as
-    /// `CONTRIBUTING.md` asks (`{strerror}: {path}`): `IoError::at`, never `IoError::bare`.
+    /// `AGENTS.md` asks (`{strerror}: {path}`): `IoError::at`, never `IoError::bare`.
     #[test]
     fn the_store_and_sync_name_the_path_of_every_os_error() {
         let found: Vec<String> = (super::rust_sources().iter())
@@ -662,7 +655,7 @@ mod modes_read_as_flags {
     }
 
     /// No doc reads a parameter of a mode's type as a flag: when a bool became a mode
-    /// (`CONTRIBUTING.md`), its doc says which value it means, or a reader looks for a bool to pass.
+    /// (`AGENTS.md`), its doc says which value it means, or a reader looks for a bool to pass.
     #[test]
     fn no_doc_reads_a_mode_as_a_flag() {
         let found: Vec<String> = (super::rust_sources().iter())

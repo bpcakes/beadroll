@@ -1,4 +1,4 @@
-//! G23 (`docs/FINDINGS.md`): find_workspace reads .beadroll.json from the working tree only. A
+//! G23: find_workspace reads .beadroll.json from the working tree only. A
 //! checkout whose tree predates the commit that added it (a worktree on an older branch, a bisect,
 //! a bare clone) falls back to the URL-derived workspace: NOT_INITIALIZED with 'run `bead init`',
 //! and doing so starts a second tracker.

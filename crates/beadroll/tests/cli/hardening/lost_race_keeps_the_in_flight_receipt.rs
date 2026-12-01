@@ -1,6 +1,6 @@
 //! G09: after settling a receipt, a claim whose push loses a race must retry without corrupting
 //! the in-flight receipt. This `rust_only` test pauses at `claim.before-push` while another
-//! machine publishes (`docs/FINDINGS.md`).
+//! machine publishes.
 //!
 //! `for receipt in stale:` (bead 1910) rebinds `receipt`, the in-flight (events, result) tuple, to
 //! a Path. When the push is then refused because another machine published first, the next round

@@ -1,7 +1,12 @@
 //! The `bead` command: `commands` maps typed requests to typed outcomes;
 //! `cli` parses arguments, renders results and owns the output streams and exit codes; `sys` is
-//! what it needs of the operating system around `main`. The library target exists for the binary,
-//! its tests, and `cargo xtask bead`, which runs it in a process that counts its heap.
+//! what it needs of the operating system around `main`.
+//!
+//! Only `cli` reads the process environment, working directory and wall clock, and all standard
+//! stream writes go through `cli/output.rs` so broken pipes or hung-up terminals exit quietly.
+//! Commands hand at most one materialized state or [`beadroll_sync::Spent`] transaction to their
+//! outcome, kept until process exit in [`run`] and freed on return in [`run_with`] (used by tests
+//! and `cargo xtask bead`).
 
 mod cli;
 mod commands;

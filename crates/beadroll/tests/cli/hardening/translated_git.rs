@@ -1,5 +1,5 @@
 //! G17: the first sync of a new tracker and a claim work under a translated git: bead runs its
-//! private repository's git in the C locale (`docs/FINDINGS.md`).
+//! private repository's git in the C locale.
 
 use std::process::Command;
 

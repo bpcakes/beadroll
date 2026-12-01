@@ -1,5 +1,4 @@
-//! G19: the user's client hooks never run on bead's private pushes; the remote's hooks still apply
-//! (`docs/FINDINGS.md`).
+//! G19: the user's client hooks never run on bead's private pushes; the remote's hooks still apply.
 //!
 //! G19: bead's private journal pushes run the user's client hooks: `git init` copies
 //! init.templateDir's hooks into $BEAD_HOME/<ws>/sync.git (where they stay), and a global

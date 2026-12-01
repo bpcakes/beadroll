@@ -1,6 +1,6 @@
 //! G21: remotes resolve as git resolves them, not against the working directory: a configured
 //! remote wins over a directory of its name, and stored relative paths resolve from the top of the
-//! checkout (`docs/FINDINGS.md`).
+//! checkout.
 
 use std::path::Path;
 

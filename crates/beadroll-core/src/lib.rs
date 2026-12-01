@@ -1,5 +1,6 @@
 //! The pure core of bead: tracker reading and derivation without filesystem access, processes,
-//! clock or environment.
+//! clock or environment. Replay is total (unreadable or unfamiliar inputs are quarantined or
+//! reported, never panicked on) and deterministic (no hash-map order reaches output or state).
 //!
 //! - [`json`] and [`text`]: stored-data and output contracts.
 //! - [`id`], [`time`] and [`key`]: event ids, timestamps and issue keys.
@@ -15,6 +16,19 @@
 //! - [`configuration`] and [`metadata`]: the tracked configuration and a store's metadata, read
 //!   with their types.
 //! - [`code`]: wire error codes.
+//!
+//! # Reading from Rust
+//!
+//! External consumers read a coordination ref's tree via [`published::Tree::read`] and
+//! [`published::Tree::snapshot`], which settles and replays the journal once into an immutable
+//! `Send + Sync` [`snapshot::Snapshot`] providing Beads export, causal knowledge, and bound
+//! [`snapshot::Recap`] cursors. Direct journal readers obtain [`journal::SettledJournal`] via
+//! [`journal::Journal::settled_view`]; complete export requires [`state::State::hydrated`], and
+//! selective long-field/detail reads on cached outlines require [`state::Issue::hydrated`] (or
+//! [`state::Issue::read_field`] for short fields). Projections advance via
+//! [`projection::Projection::prepare_extension`] and persist via
+//! [`projection::Projection::prepare_append`] or [`projection::Projection::prepare_rewrite`],
+//! calling [`projection::Writeback::written`] only after durable storage writes succeed.
 
 pub mod code;
 pub mod configuration;

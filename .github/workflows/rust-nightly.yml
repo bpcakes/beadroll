@@ -147,7 +147,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo nextest run --locked --release --package xtask --run-ignored only --test-threads 1 -E 'test(/^timing::growth::/)'
 
-  # The differential tests over 10,000 seeded histories, which docs/REVIEWING.md cites as evidence:
+  # The differential tests over 10,000 seeded histories:
   # about nine minutes in release on 16 cores, so a job of their own beside `slow`'s budget.
   seeds:
     name: projection over many seeds, in release (ubuntu-latest)

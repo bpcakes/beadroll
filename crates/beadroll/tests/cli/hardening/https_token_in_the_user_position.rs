@@ -1,4 +1,4 @@
-//! G06 (`docs/FINDINGS.md`): `https://TOKEN:x-oauth-basic@host` kept the token in
+//! G06: `https://TOKEN:x-oauth-basic@host` kept the token in
 //! `.beadroll.json` and `meta.json` while claiming the password was dropped.
 
 use std::net::TcpListener;

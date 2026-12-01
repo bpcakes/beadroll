@@ -5,7 +5,7 @@
 //! close-on-exec so child processes receive only standard input, output and error.
 #![allow(
     unsafe_code,
-    reason = "one of the two audited unsafe spots (CONTRIBUTING.md): a constructor that runs before main, the signal disposition and descriptor flags"
+    reason = "one of the two audited unsafe spots (AGENTS.md): a constructor that runs before main, the signal disposition and descriptor flags"
 )]
 
 use std::sync::atomic::{AtomicBool, Ordering};

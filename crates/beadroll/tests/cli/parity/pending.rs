@@ -1,5 +1,5 @@
 //! State retained between commands: pending attempts and receipts settled by sync, invalid
-//! pending files and published counts in `meta.json` (`docs/REVIEWING.md` §1).
+//! pending files and published counts in `meta.json` (`AGENTS.md`).
 
 use beadroll_test_support::{Machine, code, json_id, parse_json};
 

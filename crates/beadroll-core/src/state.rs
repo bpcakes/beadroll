@@ -194,8 +194,7 @@ impl State {
         self.prefix.as_ref()
     }
 
-    /// The prefix as a key is made of it: `str_of` of it, and `None` for a tracker no `init` named,
-    /// as Python's f-string made such keys (`docs/REVIEWING.md` §2, CPython's semantics).
+    /// The prefix as a key is made of it: `str_of` of it, and `None` for a tracker no `init` named.
     pub fn key_prefix(&self) -> String {
         str_of(self.prefix.as_ref().unwrap_or(&Value::Null))
     }
@@ -350,7 +349,7 @@ impl State {
     /// Whether [`State::claimed_keys`] holds `key`: an issue's, or one an imported dependency still
     /// waits for, asked of the key alone. Replay asks it of every key it tries for a copy two
     /// machines minted alike, which collecting every key for each copy made cost the whole tracker
-    /// a copy (X03 in `docs/FINDINGS.md`).
+    /// a copy (X03).
     pub(crate) fn claims_key(&self, key: &str) -> bool {
         tally(Work::Key, 1);
         let claimed = self.by_key.contains_key(key) || self.awaiting.names(key);

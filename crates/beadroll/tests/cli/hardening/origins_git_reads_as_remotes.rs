@@ -1,4 +1,4 @@
-//! G05 (`docs/FINDINGS.md`): `host:path`, ssh aliases, `gh:` shortcuts, `[::1]:path`, upper-case
+//! G05: `host:path`, ssh aliases, `gh:` shortcuts, `[::1]:path`, upper-case
 //! schemes and `transport::` origins were joined onto the checkout as paths: one tracker per clone.
 
 use std::collections::BTreeMap;

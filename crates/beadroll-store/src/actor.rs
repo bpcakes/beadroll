@@ -30,7 +30,7 @@ pub fn nearest_harness(parent: u32, ps: &Ps<'_>) -> Option<&'static str> {
             .split(beadroll_core::text::is_space)
             .filter(|w| !w.is_empty())
             .collect();
-        // A row without a command ends the process-tree walk (`docs/REVIEWING.md` §2).
+        // A row without a command ends the process-tree walk.
         let first = words.first().copied()?;
         let command = first.rsplit('/').next().unwrap_or_default();
         if command.starts_with("codex") || first.contains("/codex") {

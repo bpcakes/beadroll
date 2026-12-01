@@ -24,9 +24,9 @@ fn the_nightly_times_the_growth_guards_in_release_one_at_a_time() {
     }
 }
 
-/// The projection's differential tests over 10,000 seeds, which `docs/REVIEWING.md` cites as
-/// evidence, and over histories whose journals the frontier leaves, are ignored by every run but
-/// the nightly's: in release, or they would never end.
+/// The projection's differential tests over 10,000 seeds, and over histories whose journals the
+/// frontier leaves, are ignored by every run but the nightly's: in release, or they would never
+/// end.
 #[test]
 fn the_nightly_runs_cores_many_seeds_in_release() {
     let nightly = workflow(".github/workflows/rust-nightly.yml");

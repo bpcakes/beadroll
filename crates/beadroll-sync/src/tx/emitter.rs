@@ -65,7 +65,7 @@ pub(crate) fn names_parent(op: OpName, data: &Object) -> bool {
 /// key is the caller's to mint from the parent's current key (`State::mint_key`, as `bead create`
 /// does), of a shape `write_problem` judges: judging the key itself would need the parent's
 /// settled key, which the state has only once every event emitted before is applied, a pass over
-/// every issue a create (`docs/REVIEWING.md` §2).
+/// every issue a create.
 pub(crate) fn parent_problem(
     made: Made<'_>,
     created: &HashMap<EventId, usize>,

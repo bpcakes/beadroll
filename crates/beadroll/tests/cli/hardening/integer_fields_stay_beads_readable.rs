@@ -1,4 +1,4 @@
-//! G32 (`docs/FINDINGS.md`): integer fields stay readable by Beads. The test's replay and
+//! G32: integer fields stay readable by Beads. The test's replay and
 //! `read_attempt` half is beadroll-store's (`tests/store/hardening.rs`); this is its command-line
 //! half.
 

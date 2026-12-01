@@ -367,7 +367,7 @@ fn a_parent_not_among_the_creates_causes_is_followed_nowhere() {
 /// A parent whose key grew past the bound by merges is not followed, the documented exception:
 /// an import keyed with 150 leading zeros, renamed `pr-x.1` in its writer's view, gets its own key
 /// back once a merge removes the collision, and the child minted `pr-x.1.1` keeps that key while
-/// its parent edge names the parent (`docs/REVIEWING.md` §2). (AT100)
+/// its parent edge names the parent. (AT100)
 #[test]
 fn a_parent_regaining_a_key_past_the_bound_is_not_followed() {
     let padded = format!("pr-x.{}1", "0".repeat(150));
@@ -399,9 +399,9 @@ fn a_create_naming_a_held_parent_extends_the_projection() {
 
 /// The one journal, read by this build with and without the create's `parent` member, as a
 /// released reader reads it, ignoring the member: the child of a parent that gave way is
-/// `pr-base.2.1` with it and `pr-base.1.1` without, its minted key, as *Format and upgrades* in
-/// GUARANTEES says. This build reads both; CI runs no released bead, so this stands in for the
-/// difference a mixed fleet shows, not a run of one (AT100).
+/// `pr-base.2.1` with it and `pr-base.1.1` without, its minted key. This build reads both; CI runs
+/// no released bead, so this stands in for the difference a mixed fleet shows, not a run of one
+/// (AT100).
 #[test]
 fn a_create_without_its_parent_member_keys_the_child_from_its_minted_key() {
     let mut rest = two_firsts(2);

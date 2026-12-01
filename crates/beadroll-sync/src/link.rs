@@ -222,7 +222,7 @@ fn place(url: &OsStr, cwd: &std::path::Path) -> Vec<u8> {
 }
 
 /// `place` with a home-directory path (`host/~/r`) read as the root's (`host/r`), as a forge
-/// serves both, and a relative scp path and an absolute one alike (REVIEWING §2).
+/// serves both, and a relative scp path and an absolute one alike.
 fn home_as_root(place: &[u8]) -> Vec<u8> {
     if place.starts_with(b"/") {
         return place.to_vec(); // a local path

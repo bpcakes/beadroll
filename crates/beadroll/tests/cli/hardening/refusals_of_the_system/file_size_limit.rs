@@ -37,7 +37,7 @@ fn file_size_limit_is_io_and_the_next_write_and_sync_are_clean() {
         created.stderr
     );
     // the error names the segment the append was for, as every error of the operating system names
-    // its path (`CONTRIBUTING.md`)
+    // its path (`AGENTS.md`)
     assert!(
         created.stderr.contains("File too large: ") && created.stderr.contains(".jsonl"),
         "{}",

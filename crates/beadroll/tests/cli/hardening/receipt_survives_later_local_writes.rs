@@ -1,4 +1,4 @@
-//! G07 (`docs/FINDINGS.md`): a settled receipt survived the actor's later successful local writes,
+//! G07: a settled receipt survived the actor's later successful local writes,
 //! so a deliberate repeat of a claim was answered "Claimed (confirmed)" while nobody held the
 //! issue. The first attempt stops on the crash hook `BEAD_TEST_CRASH_AFTER_PUSH`, which any bead
 //! under test implements: exit status 99 once the remote has taken the push.

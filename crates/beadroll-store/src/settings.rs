@@ -1,4 +1,4 @@
-//! The settings bead runs with, built once by the CLI from the process (`CONTRIBUTING.md`):
+//! The settings bead runs with, built once by the CLI from the process (`AGENTS.md`):
 //! no library reads the environment, the working directory or the clock offset itself.
 
 use std::collections::BTreeMap;
@@ -98,7 +98,7 @@ pub struct Settings {
     /// derived from.
     pub git: Env,
     /// What checkout-side git says about the repository and its configuration, asked once in
-    /// [`Settings::git`] (`crates/beadroll-git/AGENTS.md`): set `git` before the first question.
+    /// [`Settings::git`]: set `git` before the first question.
     pub checkout: Checkout,
     /// The working directory relative paths are read from.
     pub cwd: PathBuf,

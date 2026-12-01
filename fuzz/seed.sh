@@ -16,7 +16,7 @@
 # is why OUT may not be inside this checkout: nothing derived from a real export may land where it
 # could be checked in. libFuzzer writes what it finds into the first corpus directory it is given,
 # and what crashes into its artifact prefix, so run the targets on OUT with OUT/artifacts as that
-# prefix (fuzz/README.md).
+# prefix (AGENTS.md).
 set -eu
 
 if [ $# -lt 1 ]; then

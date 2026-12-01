@@ -1,7 +1,6 @@
-//! Black-box hardening tests: the findings the port of Python's suite brought with it, a module for
-//! each, or for each group of related ones, named for what it checks; its doc names the finding
-//! (`docs/FINDINGS.md`). Fault injection uses failpoints on this build's binary
-//! (`crate::rust_only`); `beadroll_test_support::Gate` coordinates a test with a paused process.
+//! Black-box hardening tests: a module for each contract or group of related ones, named for what
+//! it checks. Fault injection uses failpoints on this build's binary (`crate::rust_only`);
+//! `beadroll_test_support::Gate` coordinates a test with a paused process.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
