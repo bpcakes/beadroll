@@ -7,14 +7,15 @@ use std::sync::{Arc, Mutex};
 use beadroll_core::code::Code;
 use beadroll_core::json::{Format, Object, Value, write};
 use beadroll_core::op::OpName;
-use beadroll_store::{Actor, Endpoint, LockState, Workspace, pending_files};
-use beadroll_test_support::json;
+use beadroll_store::{
+    Actor, Endpoint, LockState, Workspace, append_events, pending_files, replica_id,
+};
+use beadroll_test_support::{Gate, Sandbox, built_bead, events, json};
 
 use super::Link;
 use super::tests::fixture;
-use crate::synchronise::SyncReport;
-use crate::tx::DropProbe;
-use crate::{Error, Mode, NetworkMode, coordinated, locked, synchronise};
+use crate::tx::{DropProbe, with_lock_deferred};
+use crate::{Error, Mode, NetworkMode, coordinated, synchronise};
 
 struct Observation {
     lock: PathBuf,
@@ -65,9 +66,9 @@ fn unused_merge_probe_detects_destruction_while_locked() {
     let (sandbox, ws) = fixture("");
     let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin())).unwrap();
     let (result, states) = observe(&ws, || {
-        locked(&ws, || -> Result<(), Error> {
+        with_lock_deferred(&ws, |_, deferred| -> Result<(), Error> {
             let tip = link.fetch()?;
-            let merged = link.merge_from(tip.as_deref(), SyncReport::Collect)?;
+            let merged = link.merge_from(tip.as_deref(), deferred)?;
             drop(merged);
             Ok(())
         })
@@ -124,5 +125,136 @@ fn accepted_receipt_destroys_its_unused_merge_after_unlocking() {
     });
     assert_eq!(result.unwrap(), Mode::Online);
     assert!(pending_files(&ws).is_empty());
+    assert_eq!(states, [LockState::Unlocked]);
+}
+
+#[test]
+fn failed_reporting_merge_destroys_its_starting_projection_after_unlocking() {
+    let (sandbox, ws) = fixture("");
+    let own = replica_id(&ws.settings).unwrap().expect("own replica");
+    // Rewrite our own published segment with an incompatible event so merge_listing fails with
+    // a non-SyncRepoDamaged error (JournalFork) after reading the starting projection.
+    let forked = events::Event::new(&events::id(8), "create")
+        .replica(&own)
+        .data(json!({"key": "ex-forked", "fields": {}}))
+        .json();
+    let line = format!(
+        "{}\n",
+        write(&forked, Format::COMPACT).expect("compact event")
+    );
+    std::fs::write(ws.events_dir.join(&own).join("000001.jsonl"), line).unwrap();
+    let (result, states) = observe(&ws, || synchronise(&ws, &Endpoint::at(sandbox.origin())));
+    assert!(matches!(result, Err(Error::JournalFork(_))), "{result:?}");
+    assert_eq!(states, [LockState::Unlocked]);
+}
+
+#[test]
+fn merge_with_own_chain_break_destroys_its_projection_after_unlocking() {
+    let (sandbox, ws) = fixture("");
+    let own = replica_id(&ws.settings).unwrap().expect("own replica");
+    let broken = events::Event::new(&events::id(9), "create")
+        .replica(&own)
+        .data(json!({"key": "ex-broken", "fields": {}}))
+        .json();
+    append_events(&ws, &own, [broken]).unwrap();
+    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin())).unwrap();
+    let (result, states) = observe(&ws, || {
+        with_lock_deferred(&ws, |_, deferred| -> Result<(), Error> {
+            let tip = link.fetch()?;
+            link.merge_from(tip.as_deref(), deferred)?;
+            Ok(())
+        })
+    });
+    assert!(matches!(result, Err(Error::JournalFork(_))), "{result:?}");
+    assert_eq!(states, [LockState::Unlocked]);
+}
+
+#[test]
+fn coordinated_stale_merge_and_failed_tx_start_destroy_merged_views_after_unlocking() {
+    // 1. A journal write during the merge-to-tx window makes `merged` stale; `Tx::on_merged`
+    // defers the stale merge past unlock and completes from a fresh projection.
+    let gate_sandbox = Sandbox::new(built_bead());
+    let gate = Gate::new(&gate_sandbox, "stale-window");
+    let (sandbox, ws) = fixture(&format!("ownership.before-transaction={}", gate.action()));
+    let actor = Actor::writable(json!({"agent": "codex", "thread": "stale-drop"}));
+    let signature = write(
+        &json!({"actor": (actor.value.clone()), "args": {"command": "claim"}, "request": null}),
+        Format::SORTED_ASCII,
+    )
+    .unwrap();
+    let extra = events::Event::new(&events::id(10), "create")
+        .replica("bbbb0002")
+        .data(json!({"key": "ex-window", "fields": {}}))
+        .json();
+    let foreign_dir = ws.events_dir.join("bbbb0002");
+    let foreign_seg = foreign_dir.join("000001.jsonl");
+    let line = format!(
+        "{}\n",
+        write(&extra, Format::COMPACT).expect("compact event")
+    );
+    let ((result, states), met) = std::thread::scope(|scope| {
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let waiter = std::sync::Arc::clone(&done);
+        let side = scope.spawn(move || {
+            gate.meet(
+                &|| waiter.load(std::sync::atomic::Ordering::Acquire),
+                || {
+                    std::fs::create_dir_all(&foreign_dir).unwrap();
+                    std::fs::write(&foreign_seg, &line).unwrap();
+                },
+            )
+        });
+        let outcome = observe(&ws, || {
+            coordinated(
+                &ws,
+                &actor,
+                NetworkMode::Online,
+                None,
+                &signature,
+                |_, mode| -> Result<Mode, Error> { Ok(mode) },
+            )
+        });
+        done.store(true, std::sync::atomic::Ordering::Release);
+        (outcome, side.join().unwrap())
+    });
+    assert!(met.is_some(), "stale-window gate reached");
+    assert_eq!(result.unwrap(), Mode::Online);
+    assert_eq!(states, [LockState::Unlocked]);
+    drop(sandbox);
+
+    // 2. Corrupting `replica.json` at `ownership.before-transaction` makes `Tx::on_merged` fail
+    // after the merge already succeeded; the unused merge must still drop after unlocking.
+    let fail_gate = Gate::new(&gate_sandbox, "tx-start-fail");
+    let (_sandbox, ws) = fixture(&format!(
+        "ownership.before-transaction={}",
+        fail_gate.action()
+    ));
+    let replica_file = ws.settings.home().unwrap().join("replica.json");
+    let ((result, states), met) = std::thread::scope(|scope| {
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let waiter = std::sync::Arc::clone(&done);
+        let side = scope.spawn(move || {
+            fail_gate.meet(
+                &|| waiter.load(std::sync::atomic::Ordering::Acquire),
+                || {
+                    std::fs::write(&replica_file, b"{").unwrap();
+                },
+            )
+        });
+        let outcome = observe(&ws, || {
+            coordinated(
+                &ws,
+                &actor,
+                NetworkMode::Online,
+                None,
+                &signature,
+                |_, mode| -> Result<Mode, Error> { Ok(mode) },
+            )
+        });
+        done.store(true, std::sync::atomic::Ordering::Release);
+        (outcome, side.join().unwrap())
+    });
+    assert!(met.is_some(), "tx-start-fail gate reached");
+    assert_eq!(result.unwrap_err().code(), Code::Identity);
     assert_eq!(states, [LockState::Unlocked]);
 }

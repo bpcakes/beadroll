@@ -1,16 +1,89 @@
 //! The writes that go through a transaction: the store lock, a local write that appends what its
 //! body emitted, and what each hands back of the transaction (nothing, its state, or what it held).
 
+use std::path::PathBuf;
+
 use beadroll_core::json::Value;
+use beadroll_core::projection::Projection;
 use beadroll_core::state::State;
 use beadroll_store::{
-    Actor, PublicationState, Workspace, WorkspaceLock, attempt_path, pending_paths, remove,
-    write_attempt_file,
+    Actor, PublicationState, Sourced, Workspace, WorkspaceLock, attempt_path, pending_paths,
+    remove, write_attempt_file,
 };
 
+use super::prepared::PreparedWrite;
 use super::{Spent, Tx};
 use crate::error::{Error, OWN_CHAIN};
+use crate::link::Merged;
 use crate::receipts::forget_receipts;
+
+/// Large projections, merge results, and prepared writes set aside to be freed only after the
+/// store lock is released ([`with_lock_deferred`]). Holding them here guarantees destruction
+/// happens outside the lock on every exit path, including early errors.
+#[derive(Default)]
+pub(crate) struct Deferred {
+    projections: Vec<Projection>,
+    sourced: Vec<DeferredSourced>,
+    merged: Vec<Merged>,
+    spent: Vec<Spent>,
+    prepared: Vec<PreparedWrite>,
+}
+
+struct DeferredSourced {
+    _sourced: Sourced,
+    // Last field: observes destruction after the sourced projection, in unit tests only.
+    #[cfg(test)]
+    _drop_probe: Option<super::DropProbe>,
+}
+
+impl Deferred {
+    /// Holds a standalone `projection` until after the store lock releases.
+    pub(crate) fn push_projection(&mut self, projection: Projection) {
+        self.projections.push(projection);
+    }
+    /// Holds `sourced` until after the store lock releases.
+    pub(crate) fn push_sourced(&mut self, ws: &Workspace, sourced: Sourced) {
+        let _ = ws;
+        self.sourced.push(DeferredSourced {
+            _sourced: sourced,
+            #[cfg(test)]
+            _drop_probe: crate::link::merge_drop_probe(ws),
+        });
+    }
+
+    /// Holds `merged` (and its projection) until after the store lock releases.
+    pub(crate) fn push_merged(&mut self, merged: Merged) {
+        self.merged.push(merged);
+    }
+
+    /// Holds a transaction's retained materialized view until after the store lock releases.
+    pub(crate) fn push_spent(&mut self, spent: Spent) {
+        self.spent.push(spent);
+    }
+
+    /// Holds `prepared` until after the store lock releases and returns a mutable handle to drain
+    /// its sequential and ownership events while the lock is still held.
+    pub(crate) fn push_prepared(&mut self, prepared: PreparedWrite) -> &mut PreparedWrite {
+        let index = self.prepared.len();
+        self.prepared.push(prepared);
+        &mut self.prepared[index]
+    }
+
+    /// Extracts a deferred sourced projection for callers that retain it on an outer handle
+    /// (`Link::merge`), disarming its deferred drop probe.
+    pub(crate) fn take_sourced(&mut self) -> Option<Sourced> {
+        self.sourced.pop().map(|entry| {
+            #[cfg(test)]
+            {
+                let mut probe = entry._drop_probe;
+                if let Some(probe) = &mut probe {
+                    probe.disarm();
+                }
+            }
+            entry._sourced
+        })
+    }
+}
 
 /// Whether the transaction must apply its emitted events for its caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,14 +94,19 @@ pub(crate) enum WriteResult {
     KeepState,
 }
 
-/// Runs `body` holding the store lock (`<ws>/lock`, `flock(2)` exclusive), handing the guard to
-/// `body` so operations that require the lock can prove it at compile time.
-pub(crate) fn with_lock<T, E: From<Error>>(
+/// Runs `body` holding the store lock, freeing everything placed in [`Deferred`] only after the
+/// lock guard is dropped and unlocked, on both success and error paths.
+pub(crate) fn with_lock_deferred<T, E: From<Error>>(
     ws: &Workspace,
-    body: impl FnOnce(&WorkspaceLock<'_>) -> Result<T, E>,
+    body: impl FnOnce(&WorkspaceLock<'_>, &mut Deferred) -> Result<T, E>,
 ) -> Result<T, E> {
-    let lock = ws.lock().map_err(Error::from).map_err(E::from)?;
-    body(&lock)
+    let mut deferred = Deferred::default();
+    let result = {
+        let lock = ws.lock().map_err(Error::from).map_err(E::from)?;
+        body(&lock, &mut deferred)
+    };
+    drop(deferred);
+    result
 }
 
 /// Runs `body` holding the store lock (`<ws>/lock`, `flock(2)` exclusive), the store's directories
@@ -37,7 +115,8 @@ pub fn locked<T, E: From<Error>>(
     ws: &Workspace,
     body: impl FnOnce() -> Result<T, E>,
 ) -> Result<T, E> {
-    with_lock(ws, |_| body())
+    let _lock = ws.lock().map_err(Error::from).map_err(E::from)?;
+    body()
 }
 
 /// The attempt counts: written, as one file, where every machine reads it.
@@ -112,9 +191,8 @@ fn written<T, E: From<Error>>(
     body: impl FnOnce(&mut Tx<'_>) -> Result<T, E>,
 ) -> Result<Written<T>, E> {
     let mut spent = Spent::default();
-    let mut pending_write = None;
-    let result = locked(ws, || -> Result<(T, bool), E> {
-        let mut tx = Tx::new(ws, actor)?;
+    let result = with_lock_deferred(ws, |_, deferred| -> Result<(T, bool), E> {
+        let mut tx = Tx::new_deferred(ws, actor, deferred)?;
         let built = (|| {
             let replica = tx.replica.clone();
             if tx.state()?.chain_breaks().contains_key(&replica) {
@@ -126,7 +204,7 @@ fn written<T, E: From<Error>>(
         let applied = built.is_ok() && keep == WriteResult::KeepState && tx.state().is_ok();
         let (prepared, retained) = tx.prepare();
         spent = retained;
-        let prepared = pending_write.insert(prepared);
+        let prepared = deferred.push_prepared(prepared);
         // Even a failed body releases its large view only after the lock is gone.
         let result = built?;
         let mut finish = || -> Result<(), Error> {
@@ -149,6 +227,35 @@ fn written<T, E: From<Error>>(
         applied,
         spent,
     })
+}
+
+/// Swept pending attempts reduced to their fence need and `(attempt, receipt)` paths, freeing the
+/// decoded event payloads before tree construction or network pushes.
+pub(crate) struct SweptPending {
+    pub(crate) any: bool,
+    paths: Vec<(PathBuf, PathBuf)>,
+}
+
+impl SweptPending {
+    /// Consumes swept pending attempts, keeping only whether any were present and their removable
+    /// `(attempt, receipt)` paths.
+    pub(crate) fn from_swept(ws: &Workspace, attempts: Vec<Vec<Value>>) -> Self {
+        let any = !attempts.is_empty();
+        let paths = attempts
+            .iter()
+            .filter_map(|events| pending_paths(ws, events))
+            .collect();
+        Self { any, paths }
+    }
+
+    /// Removes each swept attempt's pending file and receipt.
+    pub(crate) fn drop_files(&self) -> Result<(), Error> {
+        for (attempt, receipt) in &self.paths {
+            remove(attempt)?;
+            remove(receipt)?;
+        }
+        Ok(())
+    }
 }
 
 /// Removes these attempts' pending files and their receipts.

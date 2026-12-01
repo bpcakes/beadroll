@@ -28,6 +28,7 @@ use beadroll_store::{
 };
 
 use crate::error::Error;
+use crate::link::Merged;
 pub use attempt::Attempt;
 use attempt::Route;
 pub use emitter::Emitter;
@@ -36,7 +37,7 @@ use heads::Heads;
 use materialized::Materialized;
 pub use minted::Minted;
 
-pub(crate) use writes::{confirm_ownership, with_lock};
+pub(crate) use writes::{Deferred, SweptPending, confirm_ownership, with_lock_deferred};
 pub use writes::{drop_pending, locked, writing, writing_spent, writing_state};
 
 /// Ownership events: settled with the remote, and kept one attempt per file.
@@ -94,7 +95,35 @@ impl<'a> Tx<'a> {
     /// A transaction of `actor` on `ws`: this machine's identity (minted on first use), the store's
     /// journal, and where the caller works.
     pub fn new(ws: &'a Workspace, actor: &Actor) -> Result<Tx<'a>, Error> {
-        Tx::from(ws, actor, projection(ws)?)
+        let loaded = projection(ws)?;
+        let replica = ensure_replica_id(&ws.settings)?;
+        let place = capture_where(ws)?;
+        Ok(Tx::from_parts(ws, actor, replica, place, loaded))
+    }
+
+    /// [`Tx::new`], deferring destruction of the loaded projection until after the store lock
+    /// releases if reading the replica identity or checkout location fails.
+    pub(crate) fn new_deferred(
+        ws: &'a Workspace,
+        actor: &Actor,
+        deferred: &mut Deferred,
+    ) -> Result<Tx<'a>, Error> {
+        let loaded = projection(ws)?;
+        let replica = match ensure_replica_id(&ws.settings) {
+            Ok(replica) => replica,
+            Err(error) => {
+                deferred.push_projection(loaded);
+                return Err(error.into());
+            }
+        };
+        let place = match capture_where(ws) {
+            Ok(place) => place,
+            Err(error) => {
+                deferred.push_projection(loaded);
+                return Err(error.into());
+            }
+        };
+        Ok(Tx::from_parts(ws, actor, replica, place, loaded))
     }
 
     /// [`Tx::new`] on the store's projection as the caller read it under the store lock it still
@@ -104,19 +133,57 @@ impl<'a> Tx<'a> {
     /// `new` does (roll-lqjj.37).
     pub fn on(ws: &'a Workspace, actor: &Actor, read: Sourced) -> Result<Tx<'a>, Error> {
         match read.into_current(ws) {
-            Some(projection) => Tx::from(ws, actor, projection),
+            Some(projection) => {
+                let replica = ensure_replica_id(&ws.settings)?;
+                let place = capture_where(ws)?;
+                Ok(Tx::from_parts(ws, actor, replica, place, projection))
+            }
             None => Tx::new(ws, actor),
         }
     }
 
+    /// [`Tx::on`], deferring destruction of `merged` until after the store lock releases when the
+    /// merge's projection is stale or starting the transaction fails.
+    pub(crate) fn on_merged(
+        ws: &'a Workspace,
+        actor: &Actor,
+        merged: Merged,
+        deferred: &mut Deferred,
+    ) -> Result<Tx<'a>, Error> {
+        if !merged.state.is_current(ws) {
+            deferred.push_merged(merged);
+            return Tx::new_deferred(ws, actor, deferred);
+        }
+        let replica = match ensure_replica_id(&ws.settings) {
+            Ok(replica) => replica,
+            Err(error) => {
+                deferred.push_merged(merged);
+                return Err(error.into());
+            }
+        };
+        let place = match capture_where(ws) {
+            Ok(place) => place,
+            Err(error) => {
+                deferred.push_merged(merged);
+                return Err(error.into());
+            }
+        };
+        let projection = merged.into_used_projection();
+        Ok(Tx::from_parts(ws, actor, replica, place, projection))
+    }
+
     /// A transaction on `projection`, the store's as it is now.
-    fn from(ws: &'a Workspace, actor: &Actor, projection: Projection) -> Result<Tx<'a>, Error> {
-        let replica = ensure_replica_id(&ws.settings)?;
-        let place = capture_where(ws)?;
+    fn from_parts(
+        ws: &'a Workspace,
+        actor: &Actor,
+        replica: String,
+        place: Option<Value>,
+        projection: Projection,
+    ) -> Tx<'a> {
         // with this machine's last applicable event where the frontier does not reach it, which its
         // first record of the journal names: replay sets aside a record that does not build on it
         let causes = projection.causes_for(&replica);
-        Ok(Tx {
+        Tx {
             ws,
             actor: actor.value.clone(),
             replica,
@@ -131,7 +198,7 @@ impl<'a> Tx<'a> {
             place,
             ownership: Vec::new(),
             writable: actor.writable,
-        })
+        }
     }
 
     /// The state the journal replays into, with every event emitted so far. Of its issues' texts,

@@ -2,24 +2,57 @@
 
 use beadroll_core::json::Object;
 use beadroll_git::PushOutcome;
-use beadroll_store::{Workspace, segment_files, sweep_pending};
+use beadroll_store::{Sourced, Workspace, segment_files, sweep_pending};
 
-use super::{KeysBefore, SyncReport, nothing_published, refused};
+use super::{RenameBaseline, nothing_published, refused};
 use crate::PublishMode;
 use crate::error::Error;
 use crate::link::{Link, Merged};
-use crate::tx::{drop_pending, with_lock};
+use crate::tx::{SweptPending, with_lock_deferred};
 
 /// A merge can bring events in before publication fails. Keep that progress on every outcome
 /// so a later round's successful report includes what came in before a rebuild.
 pub(super) struct Round {
     pub pulled: i64,
     pub outcome: Result<Outcome, Error>,
+    /// Unmodified pre-merge projection retained outside the lock when `sync.git` damage happens,
+    /// so the controller can capture starting keys only if another round will actually run.
+    pub unwritten: Option<BaselineSource>,
 }
 
 pub(super) enum Outcome {
     Published(Published),
-    Contended,
+    /// Push was rejected; retains the completed merge outside the lock so the controller can
+    /// capture starting keys only if another round will actually run.
+    Contended(Box<Merged>),
+}
+
+/// Starting projection carried out past lock release on a round that did not write or publish.
+pub(super) enum BaselineSource {
+    Merged(Box<Merged>),
+    Sourced {
+        sourced: Box<Sourced>,
+        #[cfg(test)]
+        _drop_probe: Option<crate::tx::DropProbe>,
+    },
+}
+
+impl BaselineSource {
+    fn from_sourced(ws: &Workspace, sourced: Box<Sourced>) -> Self {
+        let _ = ws;
+        Self::Sourced {
+            sourced,
+            #[cfg(test)]
+            _drop_probe: crate::link::merge_drop_probe(ws),
+        }
+    }
+
+    pub(super) fn into_sourced(self) -> Sourced {
+        match self {
+            Self::Merged(merged) => merged.state,
+            Self::Sourced { sourced, .. } => *sourced,
+        }
+    }
 }
 
 /// Only the successful round contributes its outgoing count and maintenance result.
@@ -31,7 +64,8 @@ pub(super) struct Published {
 }
 
 /// Independent of the path Link keeps for the report: recovery spends this allowance once.
-pub(super) enum Rebuild {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Rebuild {
     Available,
     Used,
 }
@@ -43,9 +77,18 @@ pub(super) enum AfterError {
 }
 
 impl Rebuild {
-    pub(super) fn after_error(&mut self, attempt: u32, error: &Error) -> AfterError {
+    /// Spends the single rebuild allowance when `error` is local `sync.git` damage.
+    pub(crate) fn consume_for_damage(&mut self, error: &Error) -> bool {
         if matches!(error, Error::SyncRepoDamaged(_)) && matches!(self, Self::Available) {
             *self = Self::Used;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn after_error(&mut self, attempt: u32, error: &Error) -> AfterError {
+        if self.consume_for_damage(error) {
             AfterError::Rebuild
         } else if attempt == 1 {
             AfterError::ConsiderAdoption
@@ -57,39 +100,49 @@ impl Rebuild {
 
 /// Fetch before locking, and fetch again under the lock when pending attempts need the current
 /// head. All merge, fence, retirement, maintenance and publication counting stays under that
-/// same lock.
+/// same lock; large views are freed only after unlocking.
 pub(super) fn sync_round(
     ws: &Workspace,
     link: &mut Link<'_>,
-    report: SyncReport,
-    rebuild: &Rebuild,
+    baseline: &mut RenameBaseline,
 ) -> Round {
     let mut pulled = 0;
-    let mut discarded = None;
+    let mut unwritten = None;
     let outcome = (|| {
         let mut tip = link.fetch()?;
-        with_lock(ws, |lock| {
+        with_lock_deferred(ws, |lock, deferred| {
             if !sweep_pending(lock)?.is_empty() {
                 // Also sweeps pending files that are not attempts; settling our own attempts
                 // needs the current head, not a snapshot.
                 tip = link.fetch()?;
             }
-            let merged = link.merge_from(tip.as_deref(), report)?;
+            let merged = match link.merge_for_sync(tip.as_deref(), baseline, deferred) {
+                Ok(merged) => merged,
+                Err(failed) => {
+                    if let Some(sourced) = failed.unwritten {
+                        unwritten = Some(BaselineSource::from_sourced(ws, sourced));
+                    }
+                    return Err(failed.error);
+                }
+            };
             pulled = merged.pulled;
             let publication = (|| {
                 if tip.is_none() && segment_files(ws)?.is_empty() {
                     return Err(nothing_published(ws, &link.endpoint()));
                 }
                 let pushed = link.unpublished_after(&merged)?;
-                let fence = if sweep_pending(lock)?.is_empty() {
-                    PublishMode::IfChanged
-                } else {
+                // Free the decoded pending payloads before tree construction and push; only the
+                // fence flag and file paths are needed after the push succeeds.
+                let remaining = SweptPending::from_swept(ws, sweep_pending(lock)?);
+                let fence = if remaining.any {
                     PublishMode::Fence
+                } else {
+                    PublishMode::IfChanged
                 };
                 match link.publish(tip.as_deref(), "sync", &[], fence)? {
                     PushOutcome::Ok => {
                         // Absent at a head we just advanced: they can never land.
-                        drop_pending(ws, &sweep_pending(lock)?)?;
+                        remaining.drop_files()?;
                         // the publication took effect: maintenance that fails leaves sync.git
                         // unpacked for the next sync, never this one failed
                         let repacked = link.maintain().unwrap_or(false);
@@ -113,42 +166,24 @@ pub(super) fn sync_round(
                     counts,
                     merged: Box::new(merged),
                 })),
-                other => {
-                    // A failed or contended round also frees its view after unlocking.
-                    discarded = Some(merged);
-                    other.map(|_| Outcome::Contended)
+                Ok(None) => Ok(Outcome::Contended(Box::new(merged))),
+                Err(error) => {
+                    if matches!(error, Error::SyncRepoDamaged(_)) {
+                        // Retain until after unlock so the controller captures keys only if a
+                        // rebuilt round will follow.
+                        unwritten = Some(BaselineSource::Merged(Box::new(merged)));
+                    } else {
+                        // A failed round also frees its view after unlocking.
+                        deferred.push_merged(merged);
+                    }
+                    Err(error)
                 }
             }
         })
     })();
-    // a round that wrote nothing keeps the keys it began with before another round, which another
-    // process may run a merge before, as the sync reports against the keys of its start: a
-    // rejected push, or a damaged `sync.git` a rebuild retries. Taken once the store is let go of,
-    // from the state the round began with; an error that ends the sync keeps none
-    let again = match &outcome {
-        Ok(Outcome::Contended) => true,
-        Err(Error::SyncRepoDamaged(_)) => matches!(rebuild, Rebuild::Available),
-        _ => false,
-    };
-    let unwritten = link.unwritten.take();
-    // a round that gives way lets go of the store, which another process may sync meanwhile and
-    // change a key in with no rename: from here the report compares every key
-    if again && let Some(before) = &mut link.keys_before {
-        before.unsettle();
+    Round {
+        pulled,
+        outcome,
+        unwritten,
     }
-    if again && report == SyncReport::Collect && link.keys_before.is_none() {
-        let began = (discarded.map(|merged| merged.state)).or(unwritten);
-        if let Some(began) = began {
-            ws.settings.failpoints.hit("sync.keys-before");
-            let mut before = KeysBefore::taken(began.into_projection().into_state());
-            before.unsettle();
-            link.keys_before = Some(before);
-        }
-    } else {
-        // the merge the round made, whole, after the store is let go of: its last field, a test's
-        // probe, goes after its projection
-        drop(discarded);
-        drop(unwritten);
-    }
-    Round { pulled, outcome }
 }

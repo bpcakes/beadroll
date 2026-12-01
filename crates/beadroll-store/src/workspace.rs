@@ -336,7 +336,10 @@ impl Workspace {
             }
         };
         for (key, value) in values {
-            if value.truthy() {
+            // An empty `published` map is a valid snapshot for an empty remote and must replace
+            // any previous remote's counts rather than leaving them paired with the new
+            // `published_to`.
+            if value.truthy() || (*key == "published" && matches!(value, Value::Object(_))) {
                 meta.insert((*key).to_owned(), value.clone());
             } else if matches!(value, Value::Null) {
                 meta.shift_remove(*key);

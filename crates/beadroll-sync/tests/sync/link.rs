@@ -3,11 +3,11 @@
 
 use beadroll_store::{Endpoint, REMOTE_REF, Workspace};
 use beadroll_sync::{Error, Link, PublishMode, PushOutcome, locked, synchronise};
-use beadroll_test_support::{Machine, executable, git_on_path, shell_quoted};
+use beadroll_test_support::{Machine, executable, git, git_on_path, shell_quoted};
 use rustix::io::Errno;
 use rustix::process::{WaitOptions, wait};
 
-use crate::support::{sandbox, workspace};
+use crate::support::{actor, claim_command, sandbox, text, workspace};
 
 /// How many descriptors this process has open; a `/dev/fd` that cannot be listed fails the test,
 /// rather than comparing nothing with nothing.
@@ -174,4 +174,77 @@ fn check_helper_lifetimes(
     assert_ne!(link.last_commit, published);
     drop(link);
     assert_helpers_gone(before);
+}
+
+/// Failing to update `refs/beads/remote` in `sync.git` (as when a concurrent unlocked fetch holds
+/// the ref lock, under either the `files` or `reftable` backend) must never turn an
+/// already-accepted claim push into an error: `keep_published` is best-effort cache bookkeeping,
+/// so local confirmation and metadata still complete.
+#[test]
+fn a_failed_remote_ref_update_does_not_fail_an_accepted_publish() {
+    let sandbox = sandbox();
+    let a = Machine::new(&sandbox, "a");
+    let b = Machine::new(&sandbox, "b");
+    a.bead(["init", "--prefix", "ex"]);
+    let key = text(&a.bead(["create", "claimable"]).unwrap()["id"]);
+    b.bead(["sync"]);
+
+    let log = sandbox.root().join("update-ref-failures.log");
+    let script = r#"#!/bin/sh
+if [ "$1" = update-ref ]; then
+    printf '%s\n' "$*" >> @log@
+    printf 'fatal: cannot lock ref '\''refs/beads/remote'\''\n' >&2
+    exit 1
+fi
+exec @git@ "$@"
+"#
+    .replace("@log@", &shell_quoted(&log))
+    .replace("@git@", &shell_quoted(git_on_path()));
+    let bin = sandbox.root().join("refuse-update-ref");
+    std::fs::create_dir(&bin).unwrap();
+    executable(bin.join("git"), script);
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let ws = workspace(&a, sandbox.origin(), &[("PATH", &path)]);
+
+    let mode = claim_command(&ws, &actor(&a), &key)
+        .expect("accepted claim succeeds despite update-ref failure");
+    assert_eq!(mode, beadroll_sync::Mode::Online);
+    assert!(ws.committed(), "accepted claim recorded locally");
+    assert!(!ws.wrote(), "accepted claim is already published");
+    assert!(beadroll_store::pending_files(&ws).is_empty());
+    assert!(a.show(&key).get("claim").is_some());
+    b.bead(["sync"]);
+    assert_eq!(a.export(), b.export());
+
+    let published_tip = git(
+        [
+            "--git-dir",
+            sandbox.origin().to_str().unwrap(),
+            "rev-parse",
+            "refs/beads/journal",
+        ],
+        None,
+    );
+    let published_tip = published_tip.trim();
+    let logged = std::fs::read_to_string(&log).expect("update-ref failure log");
+    let expected_fallback = format!("update-ref {REMOTE_REF} {published_tip}");
+    assert!(
+        logged.lines().any(|line| line == "update-ref --stdin")
+            && logged.lines().any(|line| line == expected_fallback),
+        "expected both persistent transaction and standalone fallback to fail:\n{logged}"
+    );
+
+    let healthy = workspace(&a, sandbox.origin(), &[]);
+    let synced = synchronise(&healthy, &Endpoint::at(sandbox.origin())).expect("sync recovers");
+    assert_eq!(synced.tip.as_deref(), Some(published_tip));
+    let kept = git(
+        [
+            "--git-dir",
+            healthy.dir.join("sync.git").to_str().unwrap(),
+            "rev-parse",
+            REMOTE_REF,
+        ],
+        None,
+    );
+    assert_eq!(kept.trim(), published_tip);
 }

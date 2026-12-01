@@ -18,9 +18,9 @@ use crate::error::Error;
 use crate::link::Link;
 use crate::tx::locked;
 
-pub(crate) use self::renamed::KeysBefore;
-use self::renamed::renamed_by_merge;
-use self::round::{AfterError, Outcome, Rebuild, sync_round};
+pub(crate) use self::renamed::RenameBaseline;
+pub(crate) use self::round::Rebuild;
+use self::round::{AfterError, BaselineSource, Outcome, sync_round};
 
 mod renamed;
 mod round;
@@ -190,6 +190,7 @@ fn exchange(
     sync_report: SyncReport,
 ) -> Result<Option<Synced>, Error> {
     let mut link = Link::new(ws, remote)?;
+    let mut baseline = RenameBaseline::for_report(sync_report);
     let mut pulled = 0;
     let mut rebuild = Rebuild::Available;
     let mut rounds = 1..=ROUNDS;
@@ -200,14 +201,25 @@ fn exchange(
                 conflict_detail(&link)
             )));
         };
-        let round = sync_round(ws, &mut link, sync_report, &rebuild);
+        let round = sync_round(ws, &mut link, &mut baseline);
         pulled += round.pulled;
         match round.outcome {
             Ok(Outcome::Published(published)) => break (attempt, published),
-            Ok(Outcome::Contended) => pause(attempt, &ws.settings.failpoints),
+            Ok(Outcome::Contended(merged)) => {
+                if attempt < ROUNDS {
+                    baseline.on_retry(ws, Some(merged.state));
+                    pause(attempt, &ws.settings.failpoints);
+                }
+            }
             Err(error) => match rebuild.after_error(attempt, &error) {
-                AfterError::Rebuild => locked(ws, || link.rebuild())?,
+                AfterError::Rebuild => {
+                    locked(ws, || link.rebuild())?;
+                    if attempt < ROUNDS {
+                        baseline.on_retry(ws, round.unwritten.map(BaselineSource::into_sourced));
+                    }
+                }
                 AfterError::ConsiderAdoption => {
+                    drop(round.unwritten);
                     let Some(adopted) = adopt_published(ws, remote, &error)? else {
                         return Err(error);
                     };
@@ -238,7 +250,7 @@ fn exchange(
         sync_repo_rebuilt: link.rebuilt.clone(),
         repacked: published.repacked,
         issues: state.issues().count(),
-        renamed: renamed_by_merge(state, link.keys_before.as_ref()),
+        renamed: baseline.renamed(state),
         forked_journals: published.merged.facts.forks,
         confirmed: published.merged.facts.confirmed,
         waiting_events: state.pending().len(),

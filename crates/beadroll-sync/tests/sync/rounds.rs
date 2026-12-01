@@ -1,14 +1,17 @@
 //! Sync recovery keeps progress, spends one rebuild, and stops without retrying other errors.
 
+mod publication;
+mod recovery;
 mod reports;
+mod retry_counts;
 
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
 use beadroll_core::json::Object;
-use beadroll_store::{Endpoint, PublicationState, Workspace};
-use beadroll_sync::{Error, ROUNDS, synchronise};
+use beadroll_store::{Endpoint, PublicationState, Workspace, glob_ending, pending_files};
+use beadroll_sync::{Error, Mode, ROUNDS, synchronise};
 use beadroll_test_support::{Machine, executable, git, git_on_path, shell_quoted};
 
 use crate::support::{Gate, actor, alongside, claim_command, sandbox, settings, text, workspace};
@@ -290,4 +293,114 @@ fn the_last_round_is_not_followed_by_a_wait() {
     let lost = claim_command(&ws, &actor(&a), &key).unwrap_err();
     assert!(matches!(lost, Error::SyncConflict(_)), "{lost}");
     assert_eq!(ws.settings.failpoints.hits("backoff"), between);
+}
+
+/// Local `sync.git` damage during a claim's tree/commit construction happens before `git push`
+/// starts: retiring the never-pushed pending attempt lets the rebuilt round publish the claim in a
+/// single commit with no spurious fence commit.
+#[test]
+fn a_damaged_claim_publish_rebuilds_without_a_spurious_fence_commit() {
+    let sandbox = sandbox();
+    let a = Machine::new(&sandbox, "a");
+    let b = Machine::new(&sandbox, "b");
+    a.bead(["init", "--prefix", "ex"]);
+    let key = text(&a.bead(["create", "claimable"]).unwrap()["id"]);
+    b.bead(["sync"]);
+    let before_tip = git(
+        [
+            "--git-dir",
+            sandbox.origin().to_str().unwrap(),
+            "rev-parse",
+            "refs/beads/journal",
+        ],
+        None,
+    )
+    .trim()
+    .to_owned();
+    let gate = Gate::new(&sandbox, "claim-publish");
+    let faults = format!("publish.before={};backoff@always=skip", gate.action());
+    let ws = workspace(&a, sandbox.origin(), &[("BEAD_FAILPOINTS", &faults)]);
+    let (result, met) = alongside(
+        || claim_command(&ws, &actor(&a), &key),
+        |done| gate.meet(done, || damage_tip(&ws.dir.join("sync.git"), &before_tip)),
+    );
+    assert!(met.is_some(), "claim reached publish.before");
+    assert_eq!(result.expect("rebuilt claim succeeds"), Mode::Online);
+    assert!(pending_files(&ws).is_empty());
+    assert!(glob_ending(&ws.dir.join("pending"), ".command").is_empty());
+    let added = git(
+        [
+            "--git-dir",
+            sandbox.origin().to_str().unwrap(),
+            "rev-list",
+            "--count",
+            &format!("{before_tip}..refs/beads/journal"),
+        ],
+        None,
+    );
+    assert_eq!(
+        added.trim(),
+        "1",
+        "only the claim commit should be pushed, with no spurious fence commit"
+    );
+    b.bead(["sync"]);
+    assert_eq!(a.export(), b.export());
+}
+
+/// When a claim exhausts its single rebuild allowance on pre-push damage, retiring the
+/// never-pushed attempt leaves neither a pending file nor an orphaned receipt on disk.
+#[test]
+fn a_second_damaged_claim_leaves_no_orphan_pending_attempt() {
+    let sandbox = sandbox();
+    let a = Machine::new(&sandbox, "a");
+    a.bead(["init", "--prefix", "ex"]);
+    let key = text(&a.bead(["create", "claimable"]).unwrap()["id"]);
+    let before_tip = git(
+        [
+            "--git-dir",
+            sandbox.origin().to_str().unwrap(),
+            "rev-parse",
+            "refs/beads/journal",
+        ],
+        None,
+    )
+    .trim()
+    .to_owned();
+    let fetched = Gate::new(&sandbox, "claim-fetched");
+    let publishing = Gate::new(&sandbox, "claim-publishing");
+    let faults = format!(
+        "fetch.fetched={};publish.before={};backoff@always=skip",
+        fetched.action(),
+        publishing.action()
+    );
+    let ws = workspace(&a, sandbox.origin(), &[("BEAD_FAILPOINTS", &faults)]);
+    let (result, met) = alongside(
+        || claim_command(&ws, &actor(&a), &key),
+        |done| {
+            let first = fetched.meet(done, || damage_tip(&ws.dir.join("sync.git"), &before_tip));
+            let second =
+                publishing.meet(done, || damage_tip(&ws.dir.join("sync.git"), &before_tip));
+            (first, second)
+        },
+    );
+    assert!(met.0.is_some() && met.1.is_some(), "both gates reached");
+    assert!(
+        matches!(result, Err(Error::SyncRepoDamaged(_))),
+        "{result:?}"
+    );
+    assert!(pending_files(&ws).is_empty(), "no orphan pending attempt");
+    assert!(
+        glob_ending(&ws.dir.join("pending"), ".command").is_empty(),
+        "no orphan receipt"
+    );
+    let after_tip = git(
+        [
+            "--git-dir",
+            sandbox.origin().to_str().unwrap(),
+            "rev-parse",
+            "refs/beads/journal",
+        ],
+        None,
+    );
+    assert_eq!(after_tip.trim(), before_tip);
 }

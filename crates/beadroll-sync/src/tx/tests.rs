@@ -20,16 +20,28 @@ use crate::{Error, Mode, NetworkMode, coordinated};
 pub(crate) struct DropProbe {
     lock: PathBuf,
     observed: Arc<Mutex<Vec<LockState>>>,
+    armed: bool,
 }
 
 impl DropProbe {
     pub(crate) fn new(lock: PathBuf, observed: Arc<Mutex<Vec<LockState>>>) -> Self {
-        Self { lock, observed }
+        Self {
+            lock,
+            observed,
+            armed: true,
+        }
+    }
+
+    pub(crate) fn disarm(&mut self) {
+        self.armed = false;
     }
 }
 
 impl Drop for DropProbe {
     fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
         let file = File::options()
             .read(true)
             .write(true)
@@ -53,10 +65,7 @@ impl Spent {
             | Materialized::Replayed { drop_probe, .. } => drop_probe,
             Materialized::ReplayNeeded => panic!("no retained view to observe"),
         };
-        *slot = Some(DropProbe {
-            lock,
-            observed: Arc::clone(&observed),
-        });
+        *slot = Some(DropProbe::new(lock, Arc::clone(&observed)));
         observed
     }
 }
@@ -224,10 +233,7 @@ fn observe(tx: &mut Tx<'_>, view: View, observed: &Arc<Mutex<Vec<LockState>>>) {
         | (Materialized::Replayed { drop_probe, .. }, View::Replay) => drop_probe,
         _ => panic!("the requested view was not materialized"),
     };
-    *slot = Some(DropProbe {
-        lock: tx.ws.dir.join("lock"),
-        observed: Arc::clone(observed),
-    });
+    *slot = Some(DropProbe::new(tx.ws.dir.join("lock"), Arc::clone(observed)));
 }
 
 #[test]

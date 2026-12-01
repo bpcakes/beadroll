@@ -1952,14 +1952,39 @@ These were decided deliberately. Report problems *with* them, not their existenc
   explicit internal states (roll-jg0k). These types change no format-1 bytes, public entrypoints,
   failpoints or ordering of durable writes:
   - `ownership/attempt.rs`: a `PendingAttempt` exists after its receipt and pending file are
-    written. Publication confirms it, rejects or refuses it, or returns it as uncertain with its
-    saved answer. `Recovery::Awaiting` retains that answer across rounds; a merge can recover it,
-    and only settlement permits a new build. Dropping a value does not remove its files.
+    written. Publication confirms it, rejects or refuses it, cleans up pre-push local `sync.git`
+    damage before returning `SyncRepoDamaged` (post-push `keep_published` is best-effort cache
+    bookkeeping so local ref lock contention cannot fail an accepted push), or returns it as
+    uncertain with its saved answer. Once a coordinated push or fence succeeds on the remote (or a
+    merge recovers a lost acknowledgement), the unpublished flag is cleared before fallible local
+    confirmation or cleanup, and a successful fence saves its published counts under the store lock
+    for that endpoint as best-effort bookkeeping (before pending cleanup, while still propagating
+    pending cleanup errors). Only pushes made under the same store lock save local published
+    counts; receipt recognition and lost-acknowledgement recovery save the completed merge's remote
+    counts (including an empty `published` map for an empty remote, ordered identically to
+    `Link::published_counts`: all segments first, then all claims) before unlinking any confirmed
+    pending `.json` twin (`merge_from` defers twin removal until after commitment and remote-count
+    bookkeeping, removing already-verified twins best-effort if the merge or receipt classification
+    fails) or retiring receipts, so intervening local offline writes remain reported as
+    unpublished and cleanup failures still update `meta.json`. `PendingAttempt` borrows the attempt
+    payload from the lock's deferred
+    storage while `ConfirmedAttempt` and `Recovery::Awaiting` keep only the attempt's three paths
+    and saved answer across rounds, so attempt payloads are never dropped under the store lock;
+    both `Recovery::check` and `ConfirmedAttempt::finish` remove the confirmed pending `.json` twin
+    first, then retire older deferred receipts before removing this attempt's `.command` receipt so
+    a cleanup failure keeps retry recognition intact without reporting a confirmed claim as
+    pending, with `Recovery::check` recording commitment before retirement, and only settlement
+    permits a new build. Dropping a value does not remove its files.
   - `receipts.rs`: malformed, foreign, pending and settled receipts are distinct. Settled receipts
-    are accepted or unaccepted; retirement is immediate for older receipts, on recognition of the
-    matching accepted request, or deferred until this command succeeds. Sync retains accepted
-    receipts. A successful local write still retires its actor's receipts even when their attempts
-    remain pending; unreadable receipts are left alone by that local-write cleanup.
+    are accepted or unaccepted; `settle` classifies receipts read-only so `Settlement::Accepted`
+    (`RecognizedRetry`) records commitment and remote counts before unlinking confirmed pending
+    twins or retiring malformed, older and newer unaccepted receipts (removing the matching
+    accepted receipt last), while `Settlement::New` retires malformed and superseded receipts
+    before building and defers the rest until this command succeeds. Sync retains
+    accepted receipts. A successful local write still retires its actor's receipts even when their
+    attempts remain pending; unreadable receipts are left alone by that local-write cleanup. Any
+    sequential append during a coordinated command marks the workspace unpublished immediately,
+    cleared as soon as a subsequent push, fence or recovery confirms publication.
   - `tx/materialized.rs`: a transaction holds a projection and its applied prefix, needs replay,
     or holds a replayed state and its applied prefix. An extension that cannot apply falls back to
     replay; an error leaves replay needed, so the next state request can retry. Later emissions
@@ -1976,7 +2001,10 @@ These were decided deliberately. Report problems *with* them, not their existenc
   from a completed merge even when publication later fails. A successful report sums incoming
   events across rounds and takes outgoing events and maintenance from the successful round.
   The controller names rebuild, adoption consideration and stop decisions; its rebuild allowance
-  is independent of `Link::rebuilt`, which supplies the report's path. Contention waits outside
+  (`Rebuild`) is independent of `Link::rebuilt`, which supplies the report's path, and is shared by
+  `coordinated`. The reporting rename baseline (`RenameBaseline`) lives on `exchange` rather than
+  `Link`, and captures starting keys between rounds only when another round will actually run
+  (`attempt < ROUNDS`). Contention waits outside
   the lock; rebuilding runs under the lock and consumes a round without backoff. Only the first
   round may adopt another workspace, restarting the exchange there as before. Exhaustion after
   24 rounds remains `SYNC_CONFLICT`, including a rebuild in the last round. Publication, pending

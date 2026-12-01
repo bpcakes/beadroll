@@ -5,10 +5,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use beadroll_core::json::{Format, Int, Object, Value, write};
-use beadroll_store::{MetadataRead, Settings, Workspace, layout};
+use beadroll_store::{Endpoint, MetadataRead, Settings, Workspace, layout};
 use beadroll_test_support::{Sandbox, built_bead};
 
-use super::{Mode, note_fetched};
+use super::{Mode, note_fetched, note_remote_published};
 use crate::Link;
 
 fn public_remote_counts<'a>(link: &'a Link<'_>) -> &'a HashMap<String, usize> {
@@ -295,4 +295,84 @@ fn note_fetched_checks_rewrite_rules_once_when_cleaning_up_legacy_ssh_origin() {
     note_fetched(&ssh_ws, &unchanged);
     assert_eq!(std::fs::read(&calls).unwrap().len(), 2);
     assert_eq!(settings.failpoints.hits("atomic-write:meta.json"), 1);
+}
+
+/// Saving remote counts on receipt recognition or lost-acknowledgement recovery must preserve the
+/// exact `published` map key order written by `Link::published_counts` (all segments first, then
+/// all claims, each in path-component order), even when replica A's claims sort before replica B's
+/// segments as full strings.
+#[test]
+fn note_remote_published_matches_published_counts_key_order() {
+    let sandbox = Sandbox::new(built_bead());
+    let home = sandbox.root().join("home");
+    let vars = BTreeMap::from([(OsString::from("BEAD_HOME"), home.into_os_string())]);
+    let settings = Arc::new(
+        Settings::from_process(
+            vars,
+            None,
+            sandbox.root().as_os_str().to_owned(),
+            sandbox.root().to_path_buf(),
+            &|_| None,
+        )
+        .unwrap(),
+    );
+    let remote = Endpoint::at(sandbox.origin());
+    for round in 0..8 {
+        let ws = Workspace::new(
+            Arc::clone(&settings),
+            &format!("remote-order-{round}"),
+            None,
+            None,
+            Object::new(),
+        )
+        .unwrap();
+        let a_dir = ws.events_dir.join("aaaa0001");
+        let b_dir = ws.events_dir.join("bbbb0002");
+        let a_claims = a_dir.join(layout::CLAIMS);
+        let b_claims = b_dir.join(layout::CLAIMS);
+        std::fs::create_dir_all(&a_claims).unwrap();
+        std::fs::create_dir_all(&b_claims).unwrap();
+        std::fs::write(a_dir.join("000001.jsonl"), b"{}\n{}\n").unwrap();
+        std::fs::write(a_dir.join("000002.jsonl"), b"{}\n").unwrap();
+        std::fs::write(b_dir.join("000001.jsonl"), b"{}\n{}\n{}\n").unwrap();
+        let claim_1 = "01900000-0000-7000-8000-000000000001.json";
+        let claim_2 = "01900000-0000-7000-8000-000000000002.json";
+        let claim_3 = "01900000-0000-7000-8000-000000000003.json";
+        std::fs::write(a_claims.join(claim_1), b"{}\n").unwrap();
+        std::fs::write(a_claims.join(claim_2), b"{}\n").unwrap();
+        std::fs::write(b_claims.join(claim_3), b"{}\n").unwrap();
+
+        let mut link = Link::new(&ws, &remote).unwrap();
+        let expected = link.published_counts().unwrap();
+
+        let remote_counts = HashMap::from([
+            (format!("events/aaaa0001/claims/{claim_2}"), 1usize),
+            ("events/bbbb0002/000001.jsonl".to_owned(), 3usize),
+            (format!("events/bbbb0002/claims/{claim_3}"), 1usize),
+            ("events/aaaa0001/000002.jsonl".to_owned(), 1usize),
+            (format!("events/aaaa0001/claims/{claim_1}"), 1usize),
+            ("events/aaaa0001/000001.jsonl".to_owned(), 2usize),
+        ]);
+        note_remote_published(&ws, &remote, &remote_counts);
+
+        let raw = std::fs::read_to_string(ws.dir.join(layout::META)).unwrap();
+        let parsed = beadroll_core::json::parse(raw.as_bytes()).unwrap().value;
+        let actual = parsed.get("published").and_then(Value::as_object).unwrap();
+        let keys: Vec<&str> = actual.keys().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            [
+                "events/aaaa0001/000001.jsonl",
+                "events/aaaa0001/000002.jsonl",
+                "events/bbbb0002/000001.jsonl",
+                &format!("events/aaaa0001/claims/{claim_1}"),
+                &format!("events/aaaa0001/claims/{claim_2}"),
+                &format!("events/bbbb0002/claims/{claim_3}"),
+            ]
+        );
+        assert_eq!(
+            write(&Value::from(actual.clone()), Format::INDENTED).unwrap(),
+            write(&Value::from(expected), Format::INDENTED).unwrap(),
+        );
+    }
 }

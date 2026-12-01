@@ -57,12 +57,17 @@ impl Sourced {
         self.projection
     }
 
+    /// Whether the journal's files are still the ones this projection was made from: a segment
+    /// grown, added, replaced or gone, or an attempt file added, replaced or gone returns `false`.
+    pub fn is_current(&self, ws: &Workspace) -> bool {
+        self.sources.as_ref().is_some_and(|s| s.unchanged(ws))
+    }
+
     /// The projection when the journal's files are still the ones it was made from, else `None`:
     /// a segment grown, added, replaced or gone, an attempt file added, replaced or gone. The
     /// caller then reads the store again ([`super::projection`]).
     pub fn into_current(self, ws: &Workspace) -> Option<Projection> {
-        let unchanged = self.sources.as_ref().is_some_and(|s| s.unchanged(ws));
-        unchanged.then_some(self.projection)
+        self.is_current(ws).then_some(self.projection)
     }
 }
 

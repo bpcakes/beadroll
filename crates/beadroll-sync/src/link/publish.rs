@@ -208,7 +208,7 @@ impl Link<'_> {
         let (outcome, said) = judged;
         if outcome == PushOutcome::Ok {
             // the remote holds it, whatever went wrong afterwards
-            self.keep_published(&commit)?;
+            self.keep_published(&commit);
             self.last_commit = Some(commit);
             failpoints.hit("push.after-ok");
             return Ok(PushOutcome::Ok);

@@ -146,16 +146,21 @@ impl Link<'_> {
         self.helpers.ready_refs(&self.env);
     }
 
-    /// Updates refs/beads/remote to the accepted commit. Failure may indicate local damage.
-    pub(super) fn keep_published(&mut self, commit: &str) -> Result<(), Error> {
+    /// Updates `refs/beads/remote` to the accepted commit as best-effort cache bookkeeping: the
+    /// remote already holds `commit`, so lock contention (such as a concurrent unlocked fetch) or
+    /// local cache failure must never turn an accepted push into an error.
+    pub(super) fn keep_published(&mut self, commit: &str) {
         if self
             .transaction(&[format!("update {REMOTE_REF} {commit}")])
             .is_ok()
         {
-            return Ok(());
+            return;
         }
-        let args = ["update-ref", REMOTE_REF, commit].map(OsStr::new);
-        self.git(&args, None).map(drop)
+        let _ = self.run(&[
+            OsStr::new("update-ref"),
+            REMOTE_REF.as_ref(),
+            commit.as_ref(),
+        ]);
     }
 
     /// `commands` as one transaction of the link's `update-ref`, started when first needed;

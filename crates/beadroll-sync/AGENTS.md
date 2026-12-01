@@ -16,11 +16,11 @@ the ownership protocol (`coordinated`, receipts, fences, `settle_pending`).
   on an event the remote may refuse. `locked`
   uses the store's `WorkspaceLock` guard for both the OS lock and cache phase.
 - `src/link/merge.rs`: `Merging` owns incomplete per-round facts; only a successful merge yields
-  `Merged` (checked state, incoming count and report facts). Internal callers consume it; public
-  `Link::merge` retains its count and report-field interface. Rename baseline and recovery remain
-  on the command's link/loop, while the report consumes the successful round's snapshot. The public
-  wrapper keeps only opaque `Spent` until the next merge or link destruction, deferring disposal
-  when its caller keeps the link outside the lock.
+  `Merged` (checked state, incoming count and report facts). Internal callers consume it through
+  `merge_for_sync` or `merge_from` and defer unused or failed merge projections via `Deferred`
+  until after unlocking; public `Link::merge` retains its count and report-field interface and
+  keeps only opaque `Spent` on the link until the next `Link::merge` or link destruction. The
+  reporting rename baseline (`RenameBaseline`) lives on `exchange`, never on `Link`.
 
 - `src/tx/prepared.rs`: consuming `Tx::prepare` separates `PreparedWrite` (events to persist,
   with no emitter or applied prefix) from `Spent` (the retained materialized view). Both local
@@ -30,9 +30,11 @@ the ownership protocol (`coordinated`, receipts, fences, `settle_pending`).
   and the judgement of a create's parent. A `Tx` starts from the
   store's projection (`on`: one the caller read under the lock it holds, with the journal files it
   was made from (`Sourced`); read again, as `new` does, when a file was written since,
-  roll-lqjj.37) and applies each event it emits to it; one the projection cannot take (a takeover)
+  roll-lqjj.37; `on_merged` defers stale or failed merges past unlock) and applies each event it
+  emits to it; one the projection cannot take (a takeover)
   has the journal replayed instead. `lend` lends the state beside an `Emitter`, for a command that
-  reads it while it emits, without a copy (roll-lqjj.29). `src/tx/writes.rs`: `locked`, `writing`,
+  reads it while it emits, without a copy (roll-lqjj.29). `src/tx/writes.rs`: `locked`,
+  `with_lock_deferred` (`Deferred`), `writing`,
   `writing_state`, which hands back the state a write leaves, `writing_spent`, which hands back
   what its transaction held (`Spent`), for a caller whose process ends with its command to keep
   (roll-lqjj.42), and `drop_pending`. `src/tx/materialized.rs` keeps the projection, replay-needed
@@ -107,9 +109,11 @@ the ownership protocol (`coordinated`, receipts, fences, `settle_pending`).
   Its test-only probe follows the view through preparation; a locked-drop control checks that the
   probe detects the forbidden order. It is attached after the body's final state read, so it does
   not observe replacement during event application.
-  `src/link/merge/drop_tests.rs` observes unused completed merges on failed sync and accepted-receipt
-  exits, with its own locked-drop control. Its test-only observer is scoped to a thread and store;
-  it does not follow a merge's state once moved into `Tx`, which the transaction probes cover.
+  `src/link/merge/drop_tests.rs` observes unused completed merges and failed/stale merge
+  projections on failed sync, reporting merge error, own chain break, accepted-receipt, stale
+  window and failed transaction-start exits, with its own locked-drop control. Its test-only
+  observer is scoped to a thread and store; it disarms once a healthy merge's projection moves into
+  `Tx`, which the transaction probes cover.
 - Up to 24 rounds per command, with a uniformly sampled pause from zero up to
   `min(0.1 × 2^(attempt − 1), 2)` seconds after a failed round, outside the store lock
   (roll-lqjj.7; `docs/REVIEWING.md` §2).
@@ -150,7 +154,9 @@ the ownership protocol (`coordinated`, receipts, fences, `settle_pending`).
   retries it. Ending helpers happens before a repository rename, including one that fails.
 - One `update-ref` transaction keeps the fetched head in `refs/beads/remote` and deletes the
   fetch's private ref, reusing that git after a push (roll-dih8.14). A failed transaction falls
-  back to the established separate calls. Deleting the private ref can race another fetch's
+  back to the established separate calls, and post-push `keep_published` is best-effort cache
+  bookkeeping so lock contention or local cache failure never turns an accepted push into an error.
+  Deleting the private ref can race another fetch's
   checks of all refs; that fetch retries under the bounded policy in `link/fetch.rs`.
 - A publish can name a claims subtree without rebuilding it only when the last merged tip holds
   it at that path and its object name equals the desired entries' canonical tree name. Merge,

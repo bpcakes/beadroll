@@ -22,7 +22,9 @@ enum Receipt {
 impl Receipt {
     /// What the receipt at `path` is to `actor`. One that cannot be read is an error, never
     /// junk: under the lock it is a receipt a retry may need, as `sweep_pending` keeps its attempt.
-    fn read(actor: &Actor, path: &Path) -> Result<Self, Error> {
+    /// Any twin already confirmed by this round's merge (`confirmed_pending`) counts as settled
+    /// even before its pending `.json` file is unlinked.
+    fn read(actor: &Actor, path: &Path, confirmed_pending: &[PathBuf]) -> Result<Self, Error> {
         let data = match std::fs::read(path) {
             Ok(data) => data,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Self::Gone),
@@ -35,7 +37,8 @@ impl Receipt {
         if !actor.writable || recorded.get("actor") != Some(&actor.value) {
             return Ok(Self::Foreign);
         }
-        if path.with_extension("json").exists() {
+        let twin = path.with_extension("json");
+        if twin.exists() && !confirmed_pending.iter().any(|confirmed| confirmed == &twin) {
             return Ok(Self::Pending);
         }
         Ok(Self::Settled)
@@ -80,39 +83,73 @@ enum Retirement {
     AfterSuccess,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Request {
-    New,
-    Accepted,
-}
-
 #[derive(Default)]
 pub(crate) struct RetireAfterSuccess(Vec<PathBuf>);
 
 impl RetireAfterSuccess {
-    pub(crate) fn retire(&self) -> Result<(), Error> {
+    pub(crate) fn retire(self) -> Result<(), Error> {
         forget(&self.0)
     }
 }
 
-pub(crate) struct SettledCommands {
-    pub(crate) request: Request,
-    pub(crate) retire: RetireAfterSuccess,
+/// An accepted retry recognised from its receipt; retires malformed, older, and newer unaccepted
+/// settled receipts first so a cleanup failure leaves the matching accepted receipt on disk for
+/// the next retry.
+pub(crate) struct RecognizedRetry {
+    accepted: PathBuf,
+    retire: Vec<PathBuf>,
 }
 
-/// Classifies under the store lock. Malformed receipts are removed during the initial scan,
-/// before decisions about settled receipts, preserving the order of fallible file operations.
+impl RecognizedRetry {
+    pub(crate) fn finish(self) -> Result<(), Error> {
+        forget(&self.retire)?;
+        remove(&self.accepted)?;
+        Ok(())
+    }
+}
+
+/// Settled receipts when no accepted receipt matched this request: stale receipts (malformed or
+/// superseded by a newer accepted receipt) are retired before building, while the rest stay on
+/// disk until the new command succeeds.
+pub(crate) struct NewCommandReceipts {
+    retire_now: Vec<PathBuf>,
+    retire_after: RetireAfterSuccess,
+}
+
+impl NewCommandReceipts {
+    pub(crate) fn retire_stale(self) -> Result<RetireAfterSuccess, Error> {
+        forget(&self.retire_now)?;
+        Ok(self.retire_after)
+    }
+}
+
+/// Result of classifying this actor's receipts before building a coordinated command.
+pub(crate) enum Settlement {
+    /// No accepted receipt matched; remove stale receipts before building, and defer the rest
+    /// until this command succeeds.
+    New(NewCommandReceipts),
+    /// An earlier run of this exact command was already accepted.
+    Accepted(RecognizedRetry),
+}
+
+/// Classifies receipts under the store lock without deleting any files, so the caller can record
+/// commitment and remote publication counts on [`Settlement::Accepted`] before any fallible
+/// unlink. [`RecognizedRetry::finish`] retires malformed, older and newer unaccepted receipts
+/// before removing the matching accepted receipt last; [`NewCommandReceipts::retire_stale`]
+/// removes malformed and superseded receipts before building a new command.
 pub(crate) fn settle(
     ws: &Workspace,
     replica: &str,
     actor: &Actor,
     signature: &str,
-) -> Result<SettledCommands, Error> {
+    confirmed_pending: &[PathBuf],
+) -> Result<Settlement, Error> {
+    let mut retire_now = Vec::new();
     let mut settled = Vec::new();
     for path in receipt_files(ws) {
-        let receipt = Receipt::read(actor, &path)?;
+        let receipt = Receipt::read(actor, &path, confirmed_pending)?;
         match receipt {
-            Receipt::Malformed => remove(&path)?,
+            Receipt::Malformed => retire_now.push(path),
             Receipt::Gone | Receipt::Foreign | Receipt::Pending => {}
             Receipt::Settled => settled.push(path),
         }
@@ -131,25 +168,32 @@ pub(crate) fn settle(
         .rev()
         .find(|(_, receipt)| *receipt == Acceptance::Accepted)
         .map(|(path, _)| path.as_path());
-    let mut result = SettledCommands {
-        request: Request::New,
-        retire: RetireAfterSuccess::default(),
-    };
+    let mut recognized = None;
+    let mut retire_after = RetireAfterSuccess::default();
     for (path, receipt) in &settled {
         match receipt.retirement(path, latest, signature)? {
-            Retirement::Now => remove(path)?,
-            Retirement::Recognized => {
-                result.request = Request::Accepted;
-                remove(path)?;
-            }
-            Retirement::AfterSuccess => result.retire.0.push(path.clone()),
+            Retirement::Now => retire_now.push(path.clone()),
+            Retirement::Recognized => recognized = Some(path.clone()),
+            Retirement::AfterSuccess => retire_after.0.push(path.clone()),
         }
     }
-    Ok(result)
+    Ok(match recognized {
+        Some(accepted) => {
+            retire_now.extend(retire_after.0);
+            Settlement::Accepted(RecognizedRetry {
+                accepted,
+                retire: retire_now,
+            })
+        }
+        None => Settlement::New(NewCommandReceipts {
+            retire_now,
+            retire_after,
+        }),
+    })
 }
 
 /// Removes these receipts: the actor has moved on from them.
-pub(crate) fn forget(receipts: &[PathBuf]) -> Result<(), Error> {
+fn forget(receipts: &[PathBuf]) -> Result<(), Error> {
     receipts.iter().try_for_each(|receipt| remove(receipt))?;
     Ok(())
 }
@@ -169,4 +213,91 @@ pub(crate) fn forget_receipts(ws: &Workspace, actor: &Value) -> Result<(), Error
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::ffi::OsString;
+    use std::sync::Arc;
+
+    use beadroll_core::code::Code;
+    use beadroll_core::json::{Format, Object, write};
+    use beadroll_store::{Actor, Settings, Workspace, layout};
+    use beadroll_test_support::{Sandbox, built_bead, json};
+
+    use super::{Settlement, settle};
+
+    /// Retiring newer unaccepted receipts must happen before deleting the matching accepted
+    /// receipt: if cleanup fails, the matching receipt remains on disk so a retry still recognises
+    /// the accepted command instead of entering the transaction builder again.
+    #[test]
+    fn a_recognised_retry_keeps_its_accepted_receipt_when_retiring_newer_receipts_fails() {
+        let sandbox = Sandbox::new(built_bead());
+        let home = sandbox.root().join("home");
+        let vars = BTreeMap::from([(OsString::from("BEAD_HOME"), home.into_os_string())]);
+        let settings = Arc::new(
+            Settings::from_process(
+                vars,
+                None,
+                sandbox.root().as_os_str().to_owned(),
+                sandbox.root().to_path_buf(),
+                &|_| None,
+            )
+            .unwrap(),
+        );
+        let ws = Workspace::new(settings, "receipt-order", None, None, Object::new()).unwrap();
+        let replica = "aaaa0001";
+        let actor = Actor::writable(json!({"agent": "codex", "thread": "retry-order"}));
+        let signature = write(
+            &json!({"actor": (actor.value.clone()), "args": {"command": "claim"}, "request": null}),
+            Format::SORTED_ASCII,
+        )
+        .unwrap();
+        let accepted_id = "0190a8a2-5e9a-7000-8000-000000000001";
+        let newer_id = "ffffffff-ffff-7fff-8fff-ffffffffffff";
+        let claims = ws.events_dir.join(replica).join(layout::CLAIMS);
+        let pending = ws.dir.join("pending");
+        std::fs::create_dir_all(&claims).unwrap();
+        std::fs::create_dir_all(&pending).unwrap();
+        std::fs::write(claims.join(format!("{accepted_id}.json")), b"{}\n").unwrap();
+        let accepted = pending.join(format!("{accepted_id}.command"));
+        let newer = pending.join(format!("{newer_id}.command"));
+        std::fs::write(&accepted, signature.as_bytes()).unwrap();
+        std::fs::write(&newer, signature.as_bytes()).unwrap();
+
+        let Settlement::Accepted(recognized) = settle(&ws, replica, &actor, &signature, &[])
+            .expect("settle recognises accepted receipt")
+        else {
+            panic!("expected Settlement::Accepted");
+        };
+        assert!(
+            accepted.exists(),
+            "settle must keep the matching accepted receipt on disk until cleanup finishes"
+        );
+
+        // Replacing the newer receipt with a directory makes `remove_file` fail portably, even as
+        // root, simulating an immutable newer receipt.
+        std::fs::remove_file(&newer).unwrap();
+        std::fs::create_dir(&newer).unwrap();
+        let error = recognized
+            .finish()
+            .expect_err("failing to retire newer receipt returns IO");
+        assert_eq!(error.code(), Code::Io);
+        assert!(
+            accepted.exists(),
+            "matching accepted receipt must survive a failed cleanup of newer receipts"
+        );
+
+        // Once the newer receipt can be removed, the next identical retry still recognises the
+        // accepted command and cleans up the matching receipt.
+        std::fs::remove_dir(&newer).unwrap();
+        let Settlement::Accepted(recognized_again) =
+            settle(&ws, replica, &actor, &signature, &[]).expect("retry still recognises receipt")
+        else {
+            panic!("expected Settlement::Accepted on retry");
+        };
+        recognized_again.finish().expect("cleanup succeeds");
+        assert!(!accepted.exists());
+    }
 }

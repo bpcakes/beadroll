@@ -6,23 +6,24 @@
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
+use std::path::PathBuf;
 
 use beadroll_core::json::{Int, Object, Value};
 use beadroll_git::PushOutcome;
 use beadroll_store::{
     Actor, Endpoint, MetadataRead, PublicationState, Workspace, WorkspaceLock, ensure_replica_id,
-    sweep_pending,
+    remove, sweep_pending,
 };
 
 use crate::error::Error;
-use crate::link::Link;
-use crate::receipts::{Request, RetireAfterSuccess, settle};
-use crate::synchronise::{ROUNDS, conflict_detail, pause, refused, refused_attempt};
-use crate::tx::{Spent, Tx, drop_pending, locked, with_lock, writing};
+use crate::link::{Link, MergeFacts};
+use crate::receipts::{RetireAfterSuccess, Settlement, settle};
+use crate::synchronise::{ROUNDS, Rebuild, conflict_detail, pause, refused, refused_attempt};
+use crate::tx::{SweptPending, Tx, locked, with_lock_deferred, writing};
 use crate::{NetworkMode, PublishMode};
 
 mod attempt;
-use attempt::{AttemptOutcome, PendingAttempt, Recovery};
+use attempt::{AttemptOutcome, PendingAttempt, Recovery, RecoveryCheck};
 
 /// How an ownership change was made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,13 +67,22 @@ pub fn settle_pending(
     tip: Option<&str>,
 ) -> Result<Settled, Error> {
     let ws = lock.workspace();
-    let pending = sweep_pending(lock)?;
-    if pending.is_empty() {
+    // Free decoded pending payloads before building trees and pushing the fence commit.
+    let pending = SweptPending::from_swept(ws, sweep_pending(lock)?);
+    if !pending.any {
         return Ok(Settled::Clear);
     }
     match link.publish(tip, "fence", &[], PublishMode::Fence)? {
         PushOutcome::Ok => {
-            drop_pending(ws, &pending)?;
+            // The fence commit published the local store (including any offline or earlier-round
+            // sequential events) to the remote; clear the unpublished flag and record the fence's
+            // published counts as best-effort bookkeeping under the store lock before fallible
+            // pending cleanup, so a metadata counting failure never aborts a command whose fence
+            // and cleanup succeeded.
+            ws.set_wrote(PublicationState::Published);
+            let endpoint = link.endpoint();
+            let _ = published(ws, link, &endpoint);
+            pending.drop_files()?;
             Ok(Settled::Clear)
         }
         // the attempts stay pending: the fence that would settle them did not land
@@ -105,105 +115,90 @@ pub fn coordinated<E: From<Error>>(
     };
     let mut link = Link::new(ws, &remote).map_err(E::from)?;
     let replica = ensure_replica_id(&ws.settings).map_err(|e| E::from(e.into()))?;
-    // a push of ours that got no answer, with what it answered: it may still have landed
+    let request = RequestContext {
+        remote: &remote,
+        replica: &replica,
+        actor,
+        signature,
+    };
+    // a push of ours that got no answer, with its answer and deferred receipts: it may have landed
     let mut recovery = Recovery::Ready;
-    // this actor's settled receipts: dropped only once this command has gone through
-    let mut stale = RetireAfterSuccess::default();
-    // Preparing consumes each round's transaction. Its view and any unwritten events are let go
-    // of after the lock, as `writing` lets go of its own, including on a failed build.
-    let mut spent = Spent::default();
-    let mut pending_write = None;
+    let mut rebuild = Rebuild::Available;
     for attempt in 1..=ROUNDS {
-        let mut unused_merge = None;
-        let round = with_lock(ws, |lock| -> Result<Option<Mode>, Round<E>> {
+        let round = with_lock_deferred(ws, |lock, deferred| -> Result<Option<Mode>, Round<E>> {
             // under the lock: ownership is decided against the head as it is now
             let tip = link.fetch()?;
-            let merged = link.merge_from(tip.as_deref(), crate::synchronise::SyncReport::Skip)?;
-            let before = (|| -> Result<BeforeBuild, Round<E>> {
-                if let Some(answer) = recovery.confirmed(ws)? {
-                    // it had landed: the work is done, not to be redone
-                    stale.retire()?;
-                    // The merge confirmed this request without going through confirm_ownership.
-                    ws.record_commit();
-                    published(ws, &mut link, &remote)?;
-                    return Ok(BeforeBuild::Done(Some(answer)));
-                }
-                let settled = settle(ws, &replica, actor, signature)?;
-                stale = settled.retire;
-                if settled.request == Request::Accepted {
-                    // an earlier run of this command was accepted
-                    ws.record_commit();
-                    published(ws, &mut link, &remote)?;
-                    return Ok(BeforeBuild::Done(Some(Mode::Online)));
-                }
-                match settle_pending(lock, &mut link, tip.as_deref())? {
-                    Settled::Unresolved => return Err(unresolved(&link).into()),
-                    Settled::Moved => return Ok(BeforeBuild::Done(None)),
-                    Settled::Clear => {}
-                }
-                Ok(BeforeBuild::Build)
-            })();
-            match before {
-                Ok(BeforeBuild::Build) => {}
+            let mut merged = link.merge_from(tip.as_deref(), deferred)?;
+            let before = settle_before_build(
+                lock,
+                &mut link,
+                &request,
+                tip.as_deref(),
+                &merged.facts,
+                &mut recovery,
+            );
+            let stale = match before {
+                Ok(BeforeBuild::Build(stale)) => stale,
                 Ok(BeforeBuild::Done(answer)) => {
-                    unused_merge = Some(merged);
+                    deferred.push_merged(merged);
                     return Ok(answer);
                 }
                 Err(error) => {
-                    unused_merge = Some(merged);
-                    return Err(error);
+                    deferred.push_merged(merged);
+                    return Err(error.into());
                 }
-            }
-            // whatever this command had in flight is settled one way or the other
-            recovery = Recovery::Ready;
+            };
+            let remote_counts = std::mem::take(&mut merged.facts.remote_counts);
             // nothing between the merge and here writes the journal, so the projection the merge
-            // left is the store's (roll-lqjj.29); `Tx::on` reads the store again if something did
-            // (roll-lqjj.37)
+            // left is the store's (roll-lqjj.29); `Tx::on_merged` reads the store again if
+            // something did (roll-lqjj.37), deferring stale or failed merges past unlock.
             ws.settings.failpoints.hit("ownership.before-transaction");
-            let mut tx = Tx::on(ws, actor, merged.state)?;
+            let mut tx = Tx::on_merged(ws, actor, merged, deferred)?;
             let built = build(&mut tx, Mode::Online).map_err(Round::Build);
             let (prepared, retained) = tx.prepare();
-            spent = retained;
-            let prepared = pending_write.insert(prepared);
+            deferred.push_spent(retained);
+            let prepared = deferred.push_prepared(prepared);
             if built.is_err() {
                 // refused, but the fetch took in what the remote holds: that is published
-                note_fetched(ws, &merged.facts.remote_counts);
+                note_fetched(ws, &remote_counts);
             }
             let answer = built?;
-            prepared.append(ws)?;
+            if prepared.append(ws)? {
+                // Sequential records are now durable locally and not yet on the remote; only a
+                // subsequent publication (`published`) clears this flag, even if this round later
+                // retries and a rebuilt round emits nothing.
+                ws.set_wrote(PublicationState::Unpublished);
+            }
             if prepared.ownership.is_empty() {
                 stale.retire()?; // nothing to settle: this command went through
                 return Ok(Some(answer));
             }
-            let pending = PendingAttempt::prepare(
-                ws,
-                std::mem::take(&mut prepared.ownership),
-                signature,
-                answer,
-            )?;
+            let pending = PendingAttempt::prepare(ws, &prepared.ownership, signature, answer)?;
             let outcome = pending.publish(ws, &mut link, tip.as_deref())?;
             match outcome {
-                AttemptOutcome::Confirmed(answer) => {
-                    // this command went through: the actor has moved on from those
-                    stale.retire()?;
+                AttemptOutcome::Confirmed(confirmed) => {
+                    // Remove the confirmed pending twin, retire older receipts, then drop this
+                    // attempt's receipt; `prepared.ownership` stays in `deferred` until unlock.
+                    let answer = confirmed.finish(stale)?;
                     published(ws, &mut link, &remote)?;
                     Ok(Some(answer))
                 }
                 AttemptOutcome::Refused => Err(refused_attempt(&link).into()),
                 // someone else got there first; decide again against the new head
                 AttemptOutcome::Rejected => Ok(None),
-                AttemptOutcome::Uncertain(pending) => {
-                    recovery = Recovery::Awaiting(pending);
+                AttemptOutcome::Uncertain(attempt) => {
+                    recovery = Recovery::Awaiting {
+                        attempt,
+                        retire: stale,
+                    };
                     Ok(None)
                 }
             }
         });
-        drop(std::mem::take(&mut spent));
-        drop(pending_write.take());
         match round {
             Ok(Some(answer)) => return Ok(answer),
             Ok(None) => {}
-            Err(Round::Sync(Error::SyncRepoDamaged(_))) if link.rebuilt.is_none() => {
+            Err(Round::Sync(error)) if rebuild.consume_for_damage(&error) => {
                 // once: set the sync repository aside and decide again
                 locked(ws, || link.rebuild()).map_err(E::from)?;
                 continue;
@@ -214,6 +209,98 @@ pub fn coordinated<E: From<Error>>(
         pause(attempt, &ws.settings.failpoints);
     }
     Err(contended(&link).into())
+}
+
+/// Fixed parameters of one coordinated command across its rounds.
+struct RequestContext<'a> {
+    remote: &'a Endpoint,
+    replica: &'a str,
+    actor: &'a Actor,
+    signature: &'a str,
+}
+
+/// Resolves any in-flight recovery, accepted retry receipts, and unsettled local attempts after a
+/// round's merge. Returns the round's deferred receipt batch only when a fresh build may proceed.
+fn settle_before_build(
+    lock: &WorkspaceLock<'_>,
+    link: &mut Link<'_>,
+    request: &RequestContext<'_>,
+    tip: Option<&str>,
+    facts: &MergeFacts,
+    recovery: &mut Recovery,
+) -> Result<BeforeBuild, Error> {
+    let ws = lock.workspace();
+    let prior = std::mem::replace(recovery, Recovery::Ready);
+    match prior.check() {
+        RecoveryCheck::Confirmed(recovered) => {
+            // The merge confirmed this command's earlier uncertain push on the remote: record
+            // commitment and save the completed merge's remote counts before unlinking any
+            // confirmed pending twin or retiring receipts.
+            ws.record_commit();
+            note_remote_published(ws, request.remote, &facts.remote_counts);
+            drop_confirmed_pending(&facts.confirmed_pending)?;
+            let answer = recovered.finish()?;
+            return Ok(BeforeBuild::Done(Some(answer)));
+        }
+        RecoveryCheck::Unconfirmed(still) => *recovery = still,
+    }
+    let retire = match settle(
+        ws,
+        request.replica,
+        request.actor,
+        request.signature,
+        &facts.confirmed_pending,
+    ) {
+        Ok(Settlement::Accepted(recognized)) => {
+            // An earlier run of this command was accepted: record commitment and save the
+            // completed merge's remote counts at recognition, before unlinking any confirmed
+            // pending twin or retiring receipts.
+            ws.record_commit();
+            note_remote_published(ws, request.remote, &facts.remote_counts);
+            drop_confirmed_pending(&facts.confirmed_pending)?;
+            recognized.finish()?;
+            return Ok(BeforeBuild::Done(Some(Mode::Online)));
+        }
+        Ok(Settlement::New(new)) => {
+            // Remove confirmed pending twins from this merge before retiring stale receipts or
+            // sweeping any still-unconfirmed attempts to fence.
+            drop_confirmed_pending(&facts.confirmed_pending)?;
+            new.retire_stale()?
+        }
+        Err(error) => {
+            // The merge already verified and installed these attempts in `claims/`; unlink their
+            // pending `.json` twins best-effort so readers do not report a confirmed claim as
+            // unconfirmed, while preserving the classification error and every `.command` receipt.
+            let _ = drop_confirmed_pending(&facts.confirmed_pending);
+            return Err(error);
+        }
+    };
+    match settle_pending(lock, link, tip)? {
+        Settled::Unresolved => return Err(unresolved(link)),
+        Settled::Moved => return Ok(BeforeBuild::Done(None)),
+        Settled::Clear => {}
+    }
+    // whatever this command had in flight is settled one way or the other
+    *recovery = Recovery::Ready;
+    Ok(BeforeBuild::Build(retire))
+}
+
+/// Removes every confirmed pending `.json` twin, returning the first I/O error (if any) only
+/// after attempting all of them so one unremovable path cannot leave other confirmed twins
+/// reported as unconfirmed.
+fn drop_confirmed_pending(paths: &[PathBuf]) -> Result<(), Error> {
+    let mut first = None;
+    for path in paths {
+        if let Err(error) = remove(path)
+            && first.is_none()
+        {
+            first = Some(error.into());
+        }
+    }
+    match first {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
 }
 
 /// Why a round of [`coordinated`] stopped: the protocol's own failure, which one rebuild of a
@@ -244,12 +331,32 @@ impl<E> From<Error> for Round<E> {
     }
 }
 
-/// The remote has all of this store: the counts it holds, and nothing left unpublished.
+/// The remote has all of this store (after a push made under the current store lock): record
+/// local counts as published and clear the unpublished flag.
 fn published(ws: &Workspace, link: &mut Link<'_>, remote: &Endpoint) -> Result<(), Error> {
     let counts = link.published_counts()?;
     ws.note_sync(remote, &[("published", Value::from(counts))]);
     ws.set_wrote(PublicationState::Published);
     Ok(())
+}
+
+/// Records the remote counts observed by this round's merge (used when recognising an accepted
+/// receipt or recovering a lost acknowledgement without pushing under this lock, so intervening
+/// local offline writes remain counted as unpublished). Entries are ordered identically to
+/// [`Link::published_counts`]: all segments first, then all claims, each in path-component order.
+fn note_remote_published(ws: &Workspace, remote: &Endpoint, counts: &HashMap<String, usize>) {
+    let mut sorted: Vec<(&str, usize)> = counts.iter().map(|(k, &v)| (k.as_str(), v)).collect();
+    sorted.sort_unstable_by(|&(a, _), &(b, _)| {
+        a.ends_with(".json")
+            .cmp(&b.ends_with(".json"))
+            .then_with(|| a.split('/').cmp(b.split('/')))
+    });
+    let mut published = Object::new();
+    for (name, held) in sorted {
+        published.insert(name.to_owned(), Value::from(held as i64));
+    }
+    ws.note_sync(remote, &[("published", Value::from(published))]);
+    ws.set_wrote(PublicationState::Published);
 }
 
 /// A command refused after its fetch merged the remote in: each file the remote holds is
@@ -292,9 +399,10 @@ fn note_fetched(ws: &Workspace, remote: &HashMap<String, usize>) {
     let _ = ws.save_meta(&[("published", Value::from(published))]);
 }
 
-/// Settlement either allows a fresh transaction or finishes this round (retrying on `None`).
+/// Settlement either allows a fresh transaction (carrying its deferred receipt batch) or finishes
+/// this round (retrying on `None`).
 enum BeforeBuild {
-    Build,
+    Build(RetireAfterSuccess),
     Done(Option<Mode>),
 }
 
