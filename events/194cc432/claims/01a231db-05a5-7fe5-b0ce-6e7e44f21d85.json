@@ -1,0 +1,1 @@
+{"v":1,"id":"01a231db-05a5-7fe5-b0ce-6e7e44f21d85","replica":"194cc432","deps":["01a231da-45c2-7bbd-94c2-2c2f277f97ad"],"actor":{"agent":"human"},"op":"claim","issue":"01a231da-45c2-7bbd-94c2-2c2f277f97ad","data":{"mode":"online","generation":1},"where":{"branch":"worktree/clear-cloud-2f0a","commit":"7ad0ddf4c5a8048553946185f4b4dc51c86d2178"}}
