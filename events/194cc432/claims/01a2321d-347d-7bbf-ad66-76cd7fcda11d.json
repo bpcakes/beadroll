@@ -1,0 +1,1 @@
+{"v":1,"id":"01a2321d-347d-7bbf-ad66-76cd7fcda11d","replica":"194cc432","deps":["01a2321c-e363-7a1a-973a-fad9ac15bfd7"],"actor":{"agent":"human"},"op":"release","issue":"01a231da-45c2-7bbd-94c2-2c2f277f97ad","data":{"claim":"01a231db-05a5-7fe5-b0ce-6e7e44f21d85"},"where":{"branch":"docs/reduce-markdown-sprawl","commit":"5437db8c069a5ac3b68494bc7ad253a6157d8b1a"}}
