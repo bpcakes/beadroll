@@ -18,12 +18,13 @@ use beadroll_store::{
     read_json_text, view_outline, write_atomic,
 };
 
-use super::{Context, Failure, Line, Outcome, Tone, need_tracker, resolve_arg, text};
+use super::{Context, Failure, Line, Outcome, Tone, need_tracker, not_shown, resolve_arg, text};
 
 /// The tracker's events in causal order, excluding `init`, or one issue's events: time, machine,
 /// who (the actor's name when it was given one, as its claims are labelled, else its agent and
 /// thread), operation (with the fields a `set` changed) and issue. A positive `limit` keeps the
-/// last that many; a negative limit leaves that many off the start.
+/// last that many; a negative limit leaves that many off the start. Either way the text says how
+/// many it left out ([`not_shown`]).
 ///
 /// The metadata and order come from the journal or its validated history cache. Issue keys
 /// come from the state, read afterwards so every issue an event names is there (roll-lqjj.31).
@@ -55,6 +56,7 @@ pub(crate) fn log(
         .filter(|e| wanted.is_none() || e.issue.as_deref() == wanted.as_deref())
         .collect();
     let limit = limit.map_or(0, Int::as_i128);
+    let mut earlier = 0;
     if limit != 0 {
         let len = rows.len() as i128;
         let start = if limit > 0 {
@@ -62,7 +64,8 @@ pub(crate) fn log(
         } else {
             limit.saturating_neg().min(len)
         };
-        rows.drain(..usize::try_from(start).unwrap_or(0));
+        earlier = usize::try_from(start).unwrap_or(0);
+        rows.drain(..earlier);
     }
     let mut result = Vec::new();
     let mut lines = Vec::new();
@@ -74,6 +77,7 @@ pub(crate) fn log(
     if lines.is_empty() {
         lines.push("No events".into());
     }
+    lines.extend(not_shown(earlier, "earlier event"));
     Ok(Outcome::new(Value::Array(result), lines).answered_from(st))
 }
 

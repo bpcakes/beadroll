@@ -120,6 +120,20 @@ pub(crate) fn first<T>(items: Vec<T>, limit: &Int) -> Vec<T> {
     items.into_iter().take(keep as usize).collect()
 }
 
+/// The dim line that ends a listing its limit cut short: how many it left out, each a `kind`
+/// (`more issue`, `earlier event`), and how to see them all; none when it left none out. Without
+/// it the text shows a page as though it were the whole list (roll-otwh): `--json` says as much
+/// in `has_more`, where it has one.
+pub(crate) fn not_shown(left_out: usize, kind: &str) -> Option<Line> {
+    let plural = if left_out == 1 { "" } else { "s" };
+    (left_out > 0).then(|| {
+        Line::toned(
+            Tone::Dim,
+            format!("{left_out} {kind}{plural} not shown (--limit 0 lists all)"),
+        )
+    })
+}
+
 /// `issues` as a listing answers them: each one's brief, in order, and each one's [`row`], or the
 /// single line `empty` when there are none.
 pub(crate) fn listed(st: &State, issues: &[&Issue], empty: &str) -> (Value, Vec<Line>) {

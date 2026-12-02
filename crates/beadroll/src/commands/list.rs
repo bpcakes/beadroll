@@ -7,7 +7,9 @@ use beadroll_core::json::{Int, Object, Value};
 use beadroll_store::view_outline;
 
 use super::args::{TextValidity, resolve_arg};
-use super::{Context, Failure, Filters, Outcome, first, listed, need_tracker, select, split_args};
+use super::{
+    Context, Failure, Filters, Outcome, first, listed, need_tracker, not_shown, select, split_args,
+};
 
 /// The filters `list` and `ready` take, as given.
 pub(crate) struct FilterArgs {
@@ -97,7 +99,8 @@ fn filters(
     }
 }
 
-/// Issues (open ones by default), by priority, creation time and key; `--limit 0` lists them all.
+/// Issues (open ones by default), by priority, creation time and key; `--limit 0` lists them all,
+/// and the text says how many a limit left out ([`not_shown`]).
 pub(crate) fn list(ctx: &Context<'_>, args: &ListArgs) -> Result<Outcome, Failure> {
     let st = view_outline(ctx.ws)?;
     need_tracker(&st)?;
@@ -120,7 +123,8 @@ pub(crate) fn list(ctx: &Context<'_>, args: &ListArgs) -> Result<Outcome, Failur
     } else {
         first(items, limit)
     };
-    let (issues, lines) = listed(&st, &shown, "No issues");
+    let (issues, mut lines) = listed(&st, &shown, "No issues");
+    lines.extend(not_shown(total - shown.len(), "more issue"));
     let mut result = Object::new();
     result.insert("issues".into(), issues);
     result.insert("total".into(), Value::from(total as i64));
@@ -154,9 +158,11 @@ pub(crate) fn ready(ctx: &Context<'_>, args: &ReadyArgs) -> Result<Outcome, Fail
         .filter(|i| beneath.as_ref().is_none_or(|b| b.contains(&i.uid())))
         .filter(|i| st.is_ready(&held, i))
         .collect();
+    let ready = items.len();
     if args.filters.limit != Int::from(0) {
         items = first(items, &args.filters.limit);
     }
-    let (result, lines) = listed(&st, &items, "Nothing is ready");
+    let (result, mut lines) = listed(&st, &items, "Nothing is ready");
+    lines.extend(not_shown(ready - items.len(), "more issue"));
     Ok(Outcome::new(result, lines).answered_from(st))
 }
