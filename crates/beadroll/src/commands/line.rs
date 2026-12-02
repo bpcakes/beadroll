@@ -125,3 +125,34 @@ impl From<&str> for Line {
         Line::toned(Tone::Plain, text)
     }
 }
+
+/// `count` and the noun for it, `one` or `many`: "1 issue", "2 issues".
+pub(crate) fn counted(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
+}
+
+/// Ends `lines`, a listing of `shown` items, with a dim line saying how many its `--limit` left
+/// out (`left_out`, each `one` or `many`) and how to see them; when it showed none, that line
+/// takes the place of the one saying there were none, which would not be true. Nothing when it
+/// left none out. Without it a page reads as the whole list (roll-otwh): `list --json` says as
+/// much in `has_more`.
+pub(crate) fn say_not_shown(
+    lines: &mut Vec<Line>,
+    shown: usize,
+    left_out: usize,
+    one: &str,
+    many: &str,
+) {
+    if left_out == 0 {
+        return;
+    }
+    if shown == 0 {
+        lines.clear();
+    }
+    let pronoun = if left_out == 1 { "it" } else { "them" };
+    let said = format!(
+        "{} not shown (--limit 0 shows {pronoun})",
+        counted(left_out, one, many)
+    );
+    lines.push(Line::toned(Tone::Dim, said));
+}

@@ -7,7 +7,10 @@ use beadroll_core::json::{Int, Object, Value};
 use beadroll_store::view_outline;
 
 use super::args::{TextValidity, resolve_arg};
-use super::{Context, Failure, Filters, Outcome, first, listed, need_tracker, select, split_args};
+use super::{
+    Context, Failure, Filters, Outcome, first, listed, need_tracker, say_not_shown, select,
+    split_args,
+};
 
 /// The filters `list` and `ready` take, as given.
 pub(crate) struct FilterArgs {
@@ -97,7 +100,8 @@ fn filters(
     }
 }
 
-/// Issues (open ones by default), by priority, creation time and key; `--limit 0` lists them all.
+/// Issues (open ones by default), by priority, creation time and key; `--limit 0` lists them all,
+/// and the text says how many a limit left out ([`say_not_shown`]).
 pub(crate) fn list(ctx: &Context<'_>, args: &ListArgs) -> Result<Outcome, Failure> {
     let st = view_outline(ctx.ws)?;
     need_tracker(&st)?;
@@ -115,12 +119,9 @@ pub(crate) fn list(ctx: &Context<'_>, args: &ListArgs) -> Result<Outcome, Failur
     let items = select(&st, &filters)?;
     let total = items.len();
     let limit = &args.filters.limit;
-    let shown = if *limit == Int::from(0) {
-        items
-    } else {
-        first(items, limit)
-    };
-    let (issues, lines) = listed(&st, &shown, "No issues");
+    let (shown, left_out) = first(items, limit);
+    let (issues, mut lines) = listed(&st, &shown, "No issues");
+    say_not_shown(&mut lines, shown.len(), left_out, "issue", "issues");
     let mut result = Object::new();
     result.insert("issues".into(), issues);
     result.insert("total".into(), Value::from(total as i64));
@@ -149,14 +150,13 @@ pub(crate) fn ready(ctx: &Context<'_>, args: &ReadyArgs) -> Result<Outcome, Fail
         ..filters(&[], &args.filters, None, &[])
     };
     let held = st.readiness();
-    let mut items: Vec<_> = select(&st, &filters)?
+    let items: Vec<_> = select(&st, &filters)?
         .into_iter()
         .filter(|i| beneath.as_ref().is_none_or(|b| b.contains(&i.uid())))
         .filter(|i| st.is_ready(&held, i))
         .collect();
-    if args.filters.limit != Int::from(0) {
-        items = first(items, &args.filters.limit);
-    }
-    let (result, lines) = listed(&st, &items, "Nothing is ready");
+    let (items, left_out) = first(items, &args.filters.limit);
+    let (result, mut lines) = listed(&st, &items, "Nothing is ready");
+    say_not_shown(&mut lines, items.len(), left_out, "issue", "issues");
     Ok(Outcome::new(result, lines).answered_from(st))
 }

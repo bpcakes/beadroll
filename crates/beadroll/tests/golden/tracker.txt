@@ -202,6 +202,7 @@ exit 0
 
 $ bead ready --limit 1
 ○ ex-a.3 [P1] [task] - Native child (main)
+2 issues not shown (--limit 0 shows them)
 exit 0
 
 $ bead blocked
@@ -270,6 +271,7 @@ $ bead log --limit 3
 <TIME>  gold-a     codex  gold-a-t  close        ex-a.3  (main)
 <TIME>  gold-a     codex  gold-a-t  reopen       ex-a.3  (main)
 <TIME>  gold-a     codex  gold-a-t  delete       <KEY1>  (main)
+21 earlier events not shown (--limit 0 shows them)
 exit 0
 
 $ bead machines

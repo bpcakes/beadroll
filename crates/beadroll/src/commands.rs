@@ -72,7 +72,7 @@ pub(crate) use history::{log, machines};
 pub(crate) use import::import;
 pub(crate) use info::info;
 pub(crate) use init::{InitArgs, init};
-pub(crate) use line::{Line, Tone};
+pub(crate) use line::{Line, Tone, counted, say_not_shown};
 pub(crate) use list::{FilterArgs, ListArgs, ReadyArgs, list, ready};
 pub(crate) use ownership::{OwnershipArgs, claim, release, takeover};
 pub(crate) use queries::{blocked, lint, search};
@@ -346,11 +346,6 @@ pub(crate) fn need_tracker(st: &State) -> Result<(), Failure> {
         ));
     }
     Ok(())
-}
-
-/// `count` and the noun for it, `one` or `many`: "1 issue", "2 issues".
-pub(crate) fn counted(count: usize, one: &str, many: &str) -> String {
-    format!("{count} {}", if count == 1 { one } else { many })
 }
 
 /// The issue a key (or a bare suffix) names.

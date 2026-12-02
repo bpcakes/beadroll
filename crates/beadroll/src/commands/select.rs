@@ -108,16 +108,17 @@ pub(crate) fn select<'s>(st: &'s State, filters: &Filters) -> Result<Vec<&'s Iss
     Ok(items)
 }
 
-/// The first `limit` items; a negative limit leaves that many off the end.
-pub(crate) fn first<T>(items: Vec<T>, limit: &Int) -> Vec<T> {
+/// The first `limit` items, all of them for a limit of 0, and how many that left out; a negative
+/// limit leaves that many off the end.
+pub(crate) fn first<T>(items: Vec<T>, limit: &Int) -> (Vec<T>, usize) {
     let limit = limit.as_i128();
-    let len = items.len() as i128;
-    let keep = if limit < 0 {
-        (len + limit).max(0)
-    } else {
-        limit.min(len)
+    let len = items.len();
+    let keep = match limit {
+        0 => len,
+        ..0 => len.saturating_sub(usize::try_from(limit.unsigned_abs()).unwrap_or(usize::MAX)),
+        _ => usize::try_from(limit).map_or(len, |limit| limit.min(len)),
     };
-    items.into_iter().take(keep as usize).collect()
+    (items.into_iter().take(keep).collect(), len - keep)
 }
 
 /// `issues` as a listing answers them: each one's brief, in order, and each one's [`row`], or the
