@@ -8,7 +8,7 @@ use super::fixtures::{machine, ok, record};
 /// The note that ends a listing which left `count` of a `kind` out.
 fn not_shown(count: usize, kind: &str) -> String {
     let plural = if count == 1 { "" } else { "s" };
-    format!("{count} {kind}{plural} not shown (--limit 0 lists all)")
+    format!("{count} {kind}{plural} not shown (--limit 0 shows them)")
 }
 
 /// A machine whose tracker holds `count` open issues nobody holds, imported in one command.
@@ -35,17 +35,18 @@ fn lines(machine: &Machine, args: &[&str]) -> Vec<String> {
 }
 
 /// A bare `bead list` past its default of fifty ends with how many more there are, one left out
-/// in the singular; a list that shows every issue says nothing more; and `--json` is as it was,
-/// the page with its `total` and `has_more`.
+/// in the singular, and a limit that leaves every issue out says that alone rather than that there
+/// are none; a list that shows every issue says nothing more; and `--json` is as it was, the page
+/// with its `total` and `has_more`.
 #[test]
 fn a_list_cut_short_by_its_limit_says_how_many_it_left_out() {
     let sandbox = crate::sandbox();
     let a = with_open_issues(&sandbox, 52);
     let page = lines(&a, &["list"]);
     assert_eq!(page.len(), 51, "{page:#?}");
-    assert_eq!(page.last(), Some(&not_shown(2, "more issue")));
+    assert_eq!(page.last(), Some(&not_shown(2, "issue")));
     let page = lines(&a, &["list", "--limit", "51"]);
-    assert_eq!(page.last(), Some(&not_shown(1, "more issue")));
+    assert_eq!(page.last(), Some(&not_shown(1, "issue")));
     for args in [&["list", "--limit", "0"][..], &["list", "--limit", "52"]] {
         let all = lines(&a, args);
         assert_eq!(all.len(), 52, "{args:?}: {all:#?}");
@@ -54,6 +55,9 @@ fn a_list_cut_short_by_its_limit_says_how_many_it_left_out() {
             "{args:?}"
         );
     }
+    // a limit that leaves every issue out says so alone, not that there are none
+    let none = lines(&a, &["list", "--limit", "-52"]);
+    assert_eq!(none, [not_shown(52, "issue")]);
     let listed = a.bead(["list"]).expect("a list");
     assert_eq!(
         listed["issues"].as_array().map(|items| items.len()),
@@ -71,7 +75,7 @@ fn ready_and_log_cut_short_by_their_limit_say_how_many_they_left_out() {
     let a = with_open_issues(&sandbox, 3);
     let ready = lines(&a, &["ready", "--limit", "1"]);
     assert_eq!(ready.len(), 2, "{ready:#?}");
-    assert_eq!(ready.last(), Some(&not_shown(2, "more issue")));
+    assert_eq!(ready.last(), Some(&not_shown(2, "issue")));
     let ready = a.bead(["ready", "--limit", "1"]).expect("ready");
     assert_eq!(ready.as_array().map(|items| items.len()), Some(1));
     let all = lines(&a, &["ready"]);
@@ -90,4 +94,6 @@ fn ready_and_log_cut_short_by_their_limit_say_how_many_they_left_out() {
     assert_eq!(log.as_array().map(|items| items.len()), Some(2));
     let all = lines(&a, &["log", "--limit", "0"]);
     assert_eq!(all.len(), events, "{all:#?}");
+    let none = lines(&a, &["log", "--limit", &format!("-{events}")]);
+    assert_eq!(none, [not_shown(events, "earlier event")]);
 }
