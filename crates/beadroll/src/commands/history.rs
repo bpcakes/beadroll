@@ -80,13 +80,12 @@ pub(crate) fn log(
     if lines.is_empty() {
         lines.push("No events".into());
     }
-    say_not_shown(
-        &mut lines,
-        shown,
-        earlier,
-        "earlier event",
-        "earlier events",
-    );
+    let (one, many) = if shown == 0 {
+        ("event", "events")
+    } else {
+        ("earlier event", "earlier events")
+    };
+    say_not_shown(&mut lines, shown, earlier, one, many);
     Ok(Outcome::new(Value::Array(result), lines).answered_from(st))
 }
 

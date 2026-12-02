@@ -1,5 +1,5 @@
 //! A listing its `--limit` cut short says so in its text: how many it left out and how to see
-//! them all, where it used to show the page as though it were the whole list (roll-otwh).
+//! them, where it used to show the page as though it were the whole list (roll-otwh).
 
 use beadroll_test_support::{Machine, Sandbox, json, json_line};
 
@@ -7,8 +7,12 @@ use super::fixtures::{machine, ok, record};
 
 /// The note that ends a listing which left `count` of a `kind` out.
 fn not_shown(count: usize, kind: &str) -> String {
-    let plural = if count == 1 { "" } else { "s" };
-    format!("{count} {kind}{plural} not shown (--limit 0 shows them)")
+    let (plural, pronoun) = if count == 1 {
+        ("", "it")
+    } else {
+        ("s", "them")
+    };
+    format!("{count} {kind}{plural} not shown (--limit 0 shows {pronoun})")
 }
 
 /// A machine whose tracker holds `count` open issues nobody holds, imported in one command.
@@ -46,7 +50,10 @@ fn a_list_cut_short_by_its_limit_says_how_many_it_left_out() {
     assert_eq!(page.len(), 51, "{page:#?}");
     assert_eq!(page.last(), Some(&not_shown(2, "issue")));
     let page = lines(&a, &["list", "--limit", "51"]);
-    assert_eq!(page.last(), Some(&not_shown(1, "issue")));
+    assert_eq!(
+        page.last().map(String::as_str),
+        Some("1 issue not shown (--limit 0 shows it)")
+    );
     for args in [&["list", "--limit", "0"][..], &["list", "--limit", "52"]] {
         let all = lines(&a, args);
         assert_eq!(all.len(), 52, "{args:?}: {all:#?}");
@@ -92,8 +99,13 @@ fn ready_and_log_cut_short_by_their_limit_say_how_many_they_left_out() {
     assert_eq!(log.last(), Some(&not_shown(events - 2, "earlier event")));
     let log = a.bead(["log", "--limit", "2"]).expect("a log");
     assert_eq!(log.as_array().map(|items| items.len()), Some(2));
+    let log = lines(&a, &["log", "--limit", "-1"]);
+    assert_eq!(
+        log.last().map(String::as_str),
+        Some("1 earlier event not shown (--limit 0 shows it)")
+    );
     let all = lines(&a, &["log", "--limit", "0"]);
     assert_eq!(all.len(), events, "{all:#?}");
     let none = lines(&a, &["log", "--limit", &format!("-{events}")]);
-    assert_eq!(none, [not_shown(events, "earlier event")]);
+    assert_eq!(none, [not_shown(events, "event")]);
 }
