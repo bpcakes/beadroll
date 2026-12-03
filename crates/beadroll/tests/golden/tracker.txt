@@ -62,7 +62,9 @@ $ bead show ex-a
 ○ ex-a · Ship the port   [P1 · OPEN]
   last worked on branch main (<COMMIT1>)
   type epic · created <TIME> by seed · assignee maintainer
-  description: Port bead to Rust.\x0aKeep parity.
+  description:
+  │ Port bead to Rust.
+  │ Keep parity.
   acceptance_criteria: Every verb ported
   notes: Phase 2b
   design: One table drives the parser.
@@ -100,7 +102,9 @@ $ bead show ex-a.3
 ○ ex-a.3 · Native child   [P1 · OPEN]
   last worked on branch main (<COMMIT1>)
   type task · created <TIME> by codex:gold-a-thread-0001@<MACHINE1>
-  description: first line\x0asecond line
+  description:
+  │ first line
+  │ second line
   acceptance_criteria: renders
   labels: alpha, beta
   depends on (parent-child): ex-a [open] Ship the port

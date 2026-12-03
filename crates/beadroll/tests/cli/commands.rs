@@ -16,6 +16,7 @@ mod history;
 mod input;
 mod list_filters;
 mod listing_limits;
+mod multiline_texts;
 mod nested_agent_identity;
 mod output;
 pub(crate) mod ownership;

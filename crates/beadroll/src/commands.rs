@@ -72,7 +72,7 @@ pub(crate) use history::{log, machines};
 pub(crate) use import::import;
 pub(crate) use info::info;
 pub(crate) use init::{InitArgs, init};
-pub(crate) use line::{Line, Tone, counted, say_not_shown};
+pub(crate) use line::{Line, Tone, counted, say_not_shown, written};
 pub(crate) use list::{FilterArgs, ListArgs, ReadyArgs, list, ready};
 pub(crate) use ownership::{OwnershipArgs, claim, release, takeover};
 pub(crate) use queries::{blocked, lint, search};
