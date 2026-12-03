@@ -20,8 +20,8 @@ use beadroll_sync::{Emitter, Mode, NetworkMode, coordinated, writing_state};
 use super::ownership::{ClaimStep, claim_note, command_signature, details, still_held};
 use super::publish::{Published, publish_first};
 use super::{
-    ContentArgs, Context, Failure, Line, Outcome, Payload, Tone, arg_texts, edge_data, encodable,
-    ended_by, field_args, holds_nothing, issue_line, need_tracker, refuse_foreign_claim,
+    ContentArgs, Context, Failure, Line, Outcome, Payload, StatusOf, Tone, arg_texts, edge_data,
+    encodable, ended_by, field_args, holds_nothing, issue_line, need_tracker, refuse_foreign_claim,
     remove_edge, resolve_arg, split_args, view_of, view_of_written,
 };
 
@@ -56,7 +56,7 @@ pub(crate) fn update(ctx: &Context<'_>, args: &UpdateArgs) -> Result<Outcome, Fa
     if args.title.as_deref().is_some_and(holds_nothing) {
         return Err(Failure::new(Code::Validation, "a title cannot be empty"));
     }
-    let mut fields = field_args(args.title.as_deref(), &args.fields)?;
+    let mut fields = field_args(args.title.as_deref(), &args.fields, StatusOf::Update)?;
     let status = fields.values.shift_remove("status").map(|s| str_of(&s));
     if status.as_deref() == Some(status::TOMBSTONE) {
         return Err(Failure::new(

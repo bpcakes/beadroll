@@ -11,6 +11,7 @@ use beadroll_core::json::{Int, Object, Value};
 use beadroll_core::state::{Issue, State};
 use beadroll_core::text::{is_space, repr_bytes};
 
+use super::statuses::{StatusOf, not_settable};
 use super::{
     Failure, holds_nothing, issue_not_found, parse_priority, priority_out_of_range, read_utf8,
     resolve,
@@ -183,9 +184,13 @@ pub(crate) struct ContentArgs {
 }
 
 /// The supplied fields: texts first, then priority, type, estimate and status. An invalid
-/// priority or status is refused here; text that is not UTF-8 is refused when the event is
-/// written ([`Payload`]).
-pub(crate) fn field_args(title: Option<&OsStr>, flags: &ContentArgs) -> Result<Payload, Failure> {
+/// priority or status is refused here, the status naming those `command` takes; text that is not
+/// UTF-8 is refused when the event is written ([`Payload`]).
+pub(crate) fn field_args(
+    title: Option<&OsStr>,
+    flags: &ContentArgs,
+    command: StatusOf,
+) -> Result<Payload, Failure> {
     let mut fields = Payload::new();
     let texts = [
         ("title", title),
@@ -246,10 +251,7 @@ pub(crate) fn field_args(title: Option<&OsStr>, flags: &ContentArgs) -> Result<P
     }
     if let Some(status) = flags.status.as_deref() {
         let Some(status) = status.to_str().filter(|s| STATUSES.contains(s)) else {
-            return Err(Failure::new(
-                Code::Validation,
-                format!("unknown status {}", repr_bytes(status.as_bytes())),
-            ));
+            return Err(not_settable(status.as_bytes(), command));
         };
         fields.values.insert("status".into(), Value::from(status));
     }

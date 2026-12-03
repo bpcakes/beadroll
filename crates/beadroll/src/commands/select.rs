@@ -9,6 +9,7 @@ use beadroll_core::state::{Issue, State, Target};
 use std::ffi::OsString;
 
 use super::args::{parse_priority_arg, resolve_arg};
+use super::statuses::EVERY_STATUS;
 use super::{Failure, Line, Tone, holds_nothing, split_list};
 
 /// The filters shared by `list` and `ready`, as given. Command-line text that is not UTF-8 matches
@@ -41,7 +42,7 @@ pub(crate) fn select<'s>(st: &'s State, filters: &Filters) -> Result<Vec<&'s Iss
     let statuses = split_list(&filters.status);
     // `--status all` names every status; `--all` only lifts the default that leaves done and
     // deferred issues out, so that statuses named beside it still filter
-    let every_status = statuses.iter().any(|s| s == "all");
+    let every_status = statuses.iter().any(|s| s == EVERY_STATUS);
     let parent = match &filters.parent {
         Some(key) => Some(Target::Id(resolve_arg(st, key)?.uid())),
         None => None,

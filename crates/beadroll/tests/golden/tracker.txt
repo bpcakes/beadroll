@@ -291,7 +291,7 @@ stderr: Error: ex-a.1 -> ex-a.2 would create a dependency cycle
 exit 1
 
 $ bead update ex-b --status bogus
-stderr: Error: unknown status 'bogus'
+stderr: Error: unknown status 'bogus': --status takes open, blocked, deferred or closed, or in_progress to claim the issue
 exit 1
 
 $ bead update ex-b --status tombstone

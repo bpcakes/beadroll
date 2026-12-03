@@ -124,11 +124,15 @@ const ARGUMENTS: [Case; 17] = [
             b"--status",
             b"bogus",
         ],
-        (1, "", "Error: unknown status 'bogus'"),
         (
             1,
             "",
-            r#"{"error": {"code": "VALIDATION", "message": "unknown status 'bogus'"}}"#,
+            "Error: unknown status 'bogus': --status takes open, blocked, deferred or closed, or in_progress to claim the issue",
+        ),
+        (
+            1,
+            "",
+            r#"{"error": {"code": "VALIDATION", "message": "unknown status 'bogus': --status takes open, blocked, deferred or closed, or in_progress to claim the issue"}}"#,
         ),
     ),
     (

@@ -426,3 +426,56 @@ fn an_option_given_as_nothing_is_refused() {
     }
     assert_eq!(events(), before, "a refused option wrote");
 }
+
+/// A status that is none is refused by `update` and `create` with the statuses that command
+/// takes: `create` those an issue is made with, `update` those and `in_progress`, which claims.
+/// A near miss is answered with the status it meant where the command takes that one.
+#[test]
+fn an_unknown_status_to_set_is_refused_with_those_the_command_takes() {
+    let sandbox = crate::sandbox();
+    let machine = Machine::new(&sandbox, "a");
+    machine.bead(["init", "--prefix", "ex"]);
+    let created = machine.bead(["create", "x"]).unwrap();
+    let key = created["id"].as_str().unwrap();
+    let events = || machine.bead(["info"]).unwrap()["events"].clone();
+    let before = events();
+    let settable = "--status takes open, blocked, deferred or closed";
+    let refused: [(&[&str], String); 6] = [
+        (
+            &["update", key, "--status", "done"],
+            format!("unknown status 'done': {settable}, or in_progress to claim the issue"),
+        ),
+        (
+            &["update", key, "-s", "in-progress"],
+            format!(
+                "unknown status 'in-progress': {settable}, or in_progress to claim the issue; \
+                 did you mean in_progress?"
+            ),
+        ),
+        (
+            &["update", key, "--claim", "--status", "Closed"],
+            format!(
+                "unknown status 'Closed': {settable}, or in_progress to claim the issue; \
+                 did you mean closed?"
+            ),
+        ),
+        (
+            &["create", "y", "-s", "done"],
+            format!("unknown status 'done': {settable}"),
+        ),
+        (
+            &["create", "y", "--status", "in-progress"],
+            format!("unknown status 'in-progress': {settable}"),
+        ),
+        (
+            &["create", "y", "--status", "block"],
+            format!("unknown status 'block': {settable}; did you mean blocked?"),
+        ),
+    ];
+    for (args, message) in refused {
+        rejected(&machine, args, &message);
+        let human = machine.run(args);
+        assert_eq!(human.stderr.trim_end(), format!("Error: {message}"));
+    }
+    assert_eq!(events(), before, "a refused status wrote");
+}
