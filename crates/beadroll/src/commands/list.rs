@@ -135,7 +135,9 @@ pub(crate) fn list(ctx: &Context<'_>, args: &ListArgs) -> Result<Outcome, Failur
 /// those beneath it. The scope decides membership only: readiness is judged on the whole tracker,
 /// so a blocker outside it (on the root, an ancestor or a second parent) still holds an issue
 /// inside it, and once for every issue (`State::readiness`, roll-lqjj.19) rather than candidate by
-/// candidate.
+/// candidate. With none to list, the text says why of the issues in the same scope and under the
+/// same filters that are not done or deferred: how many are blocked, by that same judgement, and
+/// how many held (`select::nothing_ready`); `--json` is the empty array either way.
 pub(crate) fn ready(ctx: &Context<'_>, args: &ReadyArgs) -> Result<Outcome, Failure> {
     let st = view_outline(ctx.ws)?;
     need_tracker(&st)?;
@@ -150,13 +152,26 @@ pub(crate) fn ready(ctx: &Context<'_>, args: &ReadyArgs) -> Result<Outcome, Fail
         ..filters(&[], &args.filters, None, &[])
     };
     let held = st.readiness();
+    let within = |uid| beneath.as_ref().is_none_or(|b| b.contains(&uid));
     let items: Vec<_> = select(&st, &filters)?
         .into_iter()
-        .filter(|i| beneath.as_ref().is_none_or(|b| b.contains(&i.uid())))
+        .filter(|i| within(i.uid()))
         .filter(|i| st.is_ready(&held, i))
         .collect();
+    // read only when nothing is ready: the issues of any status `list` shows unasked
+    let open: Vec<_> = if items.is_empty() {
+        let unasked = Filters {
+            status: Vec::new(),
+            ..filters
+        };
+        let open = select(&st, &unasked)?.into_iter();
+        open.filter(|i| within(i.uid())).collect()
+    } else {
+        Vec::new()
+    };
+    let nothing = super::select::nothing_ready(&held, &open);
     let (items, left_out) = first(items, &args.filters.limit);
-    let (result, mut lines) = listed(&st, &items, "Nothing is ready");
+    let (result, mut lines) = listed(&st, &items, &nothing);
     say_not_shown(&mut lines, items.len(), left_out, "issue", "issues");
     Ok(Outcome::new(result, lines).answered_from(st))
 }

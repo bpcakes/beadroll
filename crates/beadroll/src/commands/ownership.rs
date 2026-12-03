@@ -9,14 +9,18 @@ use beadroll_core::code::Code;
 use beadroll_core::event::Field;
 use beadroll_core::json::{Format, Object, Value, write};
 use beadroll_core::op::OpName;
-use beadroll_core::state::State;
+use beadroll_core::state::{Issue, State};
 use beadroll_core::text::{printed_text, str_of};
 use beadroll_store::{Actor, ensure_replica_id, view_outline};
 use beadroll_sync::{Mode, NetworkMode, Tx, coordinated};
 
 use super::{
-    Context, Failure, Outcome, Payload, encodable, issue_line, need_tracker, resolve_arg, view_of,
+    Context, Failure, Line, Outcome, Payload, Tone, encodable, issue_line, need_tracker,
+    resolve_arg, view_of,
 };
+
+/// The most blockers a claim's note names ([`blocked_notes`]); `bead blocked` lists the rest.
+const BLOCKERS_NAMED: usize = 5;
 
 /// The arguments the coordinated commands share.
 pub(crate) struct OwnershipArgs {
@@ -181,7 +185,50 @@ pub(crate) fn details(st: &State, keys: &[OsString]) -> Result<Vec<Object>, Fail
         .collect()
 }
 
-/// `bead claim`: takes ownership of each issue.
+/// A note for each issue of `details`, the answer of a claim, that the claim took while something
+/// holds it back, as its detail's `blocked` says: the issues blocking it as `bead blocked` lists
+/// them ([`State::open_blockers`]), each with who holds it or else its status, the first
+/// [`BLOCKERS_NAMED`] of them by name. The claim stands all the same, and without the note its
+/// text read as any other claim's, only `--json` saying `blocked`. An issue named twice gets one
+/// note; several issues' blockers are found once for all of them (roll-lqjj.24).
+pub(crate) fn blocked_notes(st: &State, details: &[Object]) -> Vec<String> {
+    let mut blocked: Vec<&Issue> = Vec::new();
+    for item in details {
+        let key = item.get("id").map(str_of).unwrap_or_default();
+        if item.get("blocked") == Some(&Value::Bool(true))
+            && let Some(issue) = st.resolve(&key)
+            && !blocked.iter().any(|seen| seen.uid() == issue.uid())
+        {
+            blocked.push(issue);
+        }
+    }
+    let lists = (blocked.len() > 1).then(|| st.blocker_lists());
+    let named = |blocker: &&Issue| match blocker.claim() {
+        Some(held) => format!("{} (held by {})", blocker.key(), held.owner),
+        None => format!("{} ({})", blocker.key(), blocker.status()),
+    };
+    let mut notes = Vec::new();
+    for issue in blocked {
+        let blockers = match &lists {
+            Some(lists) => lists.of(issue),
+            None => st.open_blockers(issue),
+        };
+        if blockers.is_empty() {
+            continue;
+        }
+        let shown: Vec<String> = blockers.iter().take(BLOCKERS_NAMED).map(named).collect();
+        let more = match blockers.len().saturating_sub(BLOCKERS_NAMED) {
+            0 => String::new(),
+            more => format!(" and {more} more (bead blocked)"),
+        };
+        let key = issue.key();
+        notes.push(format!("{key} is blocked by {}{more}", shown.join(", ")));
+    }
+    notes
+}
+
+/// `bead claim`: takes ownership of each issue; one that something blocks is claimed all the same,
+/// and a note says what blocks it ([`blocked_notes`]).
 pub(crate) fn claim(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Outcome, Failure> {
     let step = ClaimStep {
         actor: ctx.actor,
@@ -202,10 +249,12 @@ pub(crate) fn claim(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Outcome, 
         still_held(ctx, &st, &args.ids)?;
     }
     let result = details(&st, &args.ids)?;
-    let lines = result
+    let mut lines: Vec<Line> = result
         .iter()
-        .map(|item| format!("{} ({})", issue_line("Claimed", item), claim_note(mode)))
+        .map(|item| format!("{} ({})", issue_line("Claimed", item), claim_note(mode)).into())
         .collect();
+    let notes = blocked_notes(&st, &result).into_iter();
+    lines.extend(notes.map(|note| Line::toned(Tone::Warning, note)));
     let result = Value::from(result);
     Ok(Outcome::new(result, lines).answered_from(st))
 }
