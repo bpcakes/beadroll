@@ -21,8 +21,9 @@ use crate::support::{
 
 /// A store that lost published records after its merge would publish a tree without them. Each
 /// such publish is held back as `Unmerged`, naming the file, and nothing is pushed: an attempt
-/// replaced under its published id, an attempt file gone, and a segment cut short. The next
-/// sync's merge puts the records back.
+/// replaced under its published id, an attempt file gone, a segment's complete record rewritten
+/// at the same length, a segment cut short, and one gone. The next sync's merge puts the records
+/// back.
 #[test]
 fn a_publish_that_would_drop_published_records_is_held_back_before_any_push() {
     let sandbox = sandbox();
@@ -68,10 +69,15 @@ fn a_publish_that_would_drop_published_records_is_held_back_before_any_push() {
     let whole = fs::read(&segment).unwrap();
     let first_line = whole.iter().position(|b| *b == b'\n').unwrap() + 1;
     assert!(first_line < whole.len(), "more than one record");
-    for kept in [0, first_line] {
-        fs::write(&segment, &whole[..kept]).unwrap();
+    // a complete record rewritten in place, its length kept; then the segment cut short, and gone
+    let mut rewritten = whole.clone();
+    rewritten[first_line - 2] ^= 1;
+    for kept in [rewritten, whole[..0].to_vec(), whole[..first_line].to_vec()] {
+        fs::write(&segment, &kept).unwrap();
         rejected(&[], &segment_path);
     }
+    fs::remove_file(&segment).unwrap();
+    rejected(&[], &segment_path);
     drop(link);
 
     let synced = synchronise(&ws, &origin).unwrap();
@@ -113,57 +119,75 @@ fn a_published_segment_with_no_complete_record_holds_up_no_publish() {
 
 /// The preflight reads blobs from `sync.git`, where a loose object can hold another blob's content
 /// that git reads back without a word. One there that would make a cut-short segment look whole
-/// is `SYNC_REPO_DAMAGED`, and nothing is pushed.
+/// is `SYNC_REPO_DAMAGED`, and nothing is pushed: on the outgoing side, the cut-short segment's blob
+/// holding the whole segment, and on the published side, the head's blob holding the cut-short one.
 #[test]
 fn a_blob_whose_content_is_not_its_own_holds_up_the_publish_as_damage() {
-    let sandbox = sandbox();
-    let origin = Endpoint::at(sandbox.origin());
-    let (a, ws, key) = published(&sandbox);
-    // two records written together, so the segment holding only the first was never published
-    a.bead(["comments", "add", &key, "one", "--offline"]);
-    a.bead(["comments", "add", &key, "two", "--offline"]);
-    a.bead(["sync"]);
-    let head = sandbox.remote_journal().unwrap();
-    let me = replica_id(&ws.settings).unwrap().unwrap();
-    let segment = ws.events_dir.join(&me).join("000001.jsonl");
-    let whole = fs::read(&segment).unwrap();
-    let last_line = whole[..whole.len() - 1]
-        .iter()
-        .rposition(|b| *b == b'\n')
-        .unwrap()
-        + 1;
+    for published_side in [false, true] {
+        let sandbox = sandbox();
+        let origin = Endpoint::at(sandbox.origin());
+        let (a, ws, key) = published(&sandbox);
+        // two records written together, so the segment holding only the first was never published
+        a.bead(["comments", "add", &key, "one", "--offline"]);
+        a.bead(["comments", "add", &key, "two", "--offline"]);
+        a.bead(["sync"]);
+        let head = sandbox.remote_journal().unwrap();
+        let me = replica_id(&ws.settings).unwrap().unwrap();
+        let segment = ws.events_dir.join(&me).join("000001.jsonl");
+        let whole = fs::read(&segment).unwrap();
+        let last_line = whole[..whole.len() - 1]
+            .iter()
+            .rposition(|b| *b == b'\n')
+            .unwrap()
+            + 1;
 
-    let mut link = Link::new(&ws, &origin).unwrap();
-    let fetched = link.fetch().unwrap();
-    let error = locked(&ws, |lock| -> Result<PublishOutcome, Error> {
-        let merged = link.merge(lock, &fetched)?;
-        fs::write(&segment, &whole[..last_line]).unwrap();
-        // the cut-short segment's blob, planted with the whole segment's content, both named as
-        // `sync.git` names them
-        let format = sync_git(["rev-parse", "--show-object-format"], link.git_dir());
-        let scratch = sandbox.root().join("scratch.git");
-        let format = format!("--object-format={}", format.trim());
-        let init = ["init", "-q", "--bare", &format, scratch.to_str().unwrap()];
-        beadroll_test_support::git(init, None);
-        let at = |git_dir: &std::path::Path, oid: &str| {
-            git_dir.join("objects").join(&oid[..2]).join(&oid[2..])
-        };
-        let short = blob_name(&segment, link.git_dir());
-        let copy = sandbox.root().join("whole.jsonl");
-        fs::write(&copy, &whole).unwrap();
-        let long = sync_git(
-            ["hash-object", "-w", "--no-filters", copy.to_str().unwrap()],
-            &scratch,
-        );
-        let planted = at(link.git_dir(), short.trim());
-        assert!(!planted.exists(), "never written to sync.git");
-        fs::create_dir_all(planted.parent().unwrap()).unwrap();
-        fs::copy(at(&scratch, long.trim()), &planted).unwrap();
-        link.publish(lock, &merged, "sync", &[], PublishMode::Fence)
-    })
-    .unwrap_err();
-    assert_eq!(error.code(), Code::SyncRepoDamaged, "{error}");
-    assert_eq!(sandbox.remote_journal(), Some(head));
+        let mut link = Link::new(&ws, &origin).unwrap();
+        let fetched = link.fetch().unwrap();
+        let error = locked(&ws, |lock| -> Result<PublishOutcome, Error> {
+            let merged = link.merge(lock, &fetched)?;
+            let copy = sandbox.root().join("whole.jsonl");
+            fs::write(&copy, &whole).unwrap();
+            let long = blob_name(&copy, link.git_dir());
+            fs::write(&segment, &whole[..last_line]).unwrap();
+            let short = blob_name(&segment, link.git_dir());
+            let (name, content) = if published_side {
+                (long, &whole[..last_line])
+            } else {
+                (short, &whole[..])
+            };
+            plant(&sandbox, link.git_dir(), name.trim(), content);
+            link.publish(lock, &merged, "sync", &[], PublishMode::Fence)
+        })
+        .unwrap_err();
+        assert_eq!(error.code(), Code::SyncRepoDamaged, "{error}");
+        assert_eq!(sandbox.remote_journal(), Some(head));
+    }
+}
+
+/// Plants in the repository at `git_dir` the loose object `content` makes, under the name `oid`,
+/// replacing a loose one there: made in a scratch repository of the same object format.
+fn plant(sandbox: &Sandbox, git_dir: &std::path::Path, oid: &str, content: &[u8]) {
+    let format = sync_git(["rev-parse", "--show-object-format"], git_dir);
+    let scratch = sandbox.root().join("scratch.git");
+    let format = format!("--object-format={}", format.trim());
+    let init = ["init", "-q", "--bare", &format, scratch.to_str().unwrap()];
+    beadroll_test_support::git(init, None);
+    let at = |git_dir: &std::path::Path, oid: &str| {
+        git_dir.join("objects").join(&oid[..2]).join(&oid[2..])
+    };
+    let file = sandbox.root().join("planted");
+    fs::write(&file, content).unwrap();
+    let made = sync_git(
+        ["hash-object", "-w", "--no-filters", file.to_str().unwrap()],
+        &scratch,
+    );
+    let planted = at(git_dir, oid);
+    match fs::remove_file(&planted) {
+        Ok(()) => {}
+        Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::NotFound, "{error}"),
+    }
+    fs::create_dir_all(planted.parent().unwrap()).unwrap();
+    fs::copy(at(&scratch, made.trim()), &planted).unwrap();
 }
 
 /// A sync or a claim whose publish is held back for records the store lacks ends there, with `IO`

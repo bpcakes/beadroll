@@ -212,8 +212,17 @@ impl Link<'_> {
         for (path, sha) in blobs {
             let parts: Vec<&str> = path.split('/').collect();
             // a machine's segments, and its accepted attempts under `claims/`: anything else under
-            // `events/` is reported, never left out of the tree without a word
+            // `events/` is reported, never left out of the tree without a word. A NUL would end
+            // its `mktree -z` entry early and start another: no file has one, but a pending
+            // attempt's place is made from its events.
             let group = match parts.as_slice() {
+                _ if path.contains('\0') => {
+                    return Err(Error::Validation(format!(
+                        "{} is not a journal segment or an attempt bead publishes: a name holds a \
+                         NUL",
+                        path.escape_debug()
+                    )));
+                }
                 [_, _, _] => "",
                 [_, _, group, _] if *group == layout::CLAIMS => group,
                 _ => {

@@ -1,21 +1,23 @@
 //! The heads a link hands out: a merge takes only a head its own link fetched, and a publish only
 //! one it merged, each under the store lock of the link's own workspace handle. The coordination
 //! ref is read through an annotated tag to its commit, and a ref that names no commit fails the
-//! fetch. Published names reach the tree byte for byte. What a publish refuses to push onto the
-//! head it merged is [`preflight`]'s.
+//! fetch. Published names reach the tree byte for byte, and a pending attempt's name with a NUL is
+//! refused. A settling fence held back keeps the attempt it would settle. What a publish refuses
+//! to push onto the head it merged is [`preflight`]'s.
 
 mod preflight;
 
 use std::fs;
 
 use beadroll_core::code::Code;
-use beadroll_store::{Endpoint, Workspace};
+use beadroll_core::json::Value;
+use beadroll_store::{Endpoint, Workspace, claim_files, pending_dir, read_attempt, replica_id};
 use beadroll_sync::{
     Error, Link, PublishMode, PublishOutcome, PushOutcome, locked, settle_pending, synchronise,
 };
 use beadroll_test_support::{Machine, Sandbox};
 
-use crate::support::{sandbox, text, workspace};
+use crate::support::{actor, claim_command, sandbox, text, workspace};
 
 /// Machine a's tracker with issue x, published: a, its store opened here, and x's key.
 fn published(sandbox: &Sandbox) -> (Machine, Workspace, String) {
@@ -229,4 +231,83 @@ fn published_machine_names_reach_the_next_tree_byte_for_byte() {
         assert_eq!(entry(&after).map(|(_, oid)| oid), Some(machine.clone()));
     }
     assert_eq!(after.len(), before.len(), "{after:?}");
+}
+
+/// A pending attempt's place in the tree is made from its first event's replica and id, which
+/// never touch the filesystem. One whose id holds a NUL, which would end its tree entry there and
+/// start another of the event's making, is refused (`VALIDATION`) and nothing is pushed.
+#[test]
+fn a_pending_attempt_whose_name_holds_a_nul_is_refused_before_any_push() {
+    let sandbox = sandbox();
+    let origin = Endpoint::at(sandbox.origin());
+    let (a, ws, key) = published(&sandbox);
+    claim_command(&ws, &actor(&a), &key).unwrap();
+    let head = sandbox.remote_journal().unwrap();
+    let me = replica_id(&ws.settings).unwrap().unwrap();
+    let segment = format!("{head}:events/{me}/000001.jsonl");
+    let segment = sandbox.origin_plumbing(&["rev-parse", &segment], None);
+    let mut forged = read_attempt(&claim_files(&ws).unwrap()[0], None);
+    let Value::Object(event) = &mut forged[0] else {
+        panic!("a claim event")
+    };
+    let id = format!("x\0100644 blob {}\tforged", segment.trim());
+    event.insert("id".into(), Value::from(id.as_str()));
+
+    let mut link = Link::new(&ws, &origin).unwrap();
+    let fetched = link.fetch().unwrap();
+    let error = locked(&ws, |lock| {
+        let merged = link.merge(lock, &fetched)?;
+        link.publish(lock, &merged, "claim", &forged, PublishMode::IfChanged)
+    })
+    .unwrap_err();
+    assert_eq!(error.code(), Code::Validation, "{error}");
+    assert!(error.to_string().contains("a name holds a NUL"), "{error}");
+    assert_eq!(sandbox.remote_journal(), Some(head));
+}
+
+/// A fence that would settle an earlier attempt, held back for records the store lost after its
+/// merge, keeps that attempt and its receipt: the attempt may still land, and only a fence that
+/// lands settles it. The error names the file, and nothing is pushed.
+#[test]
+fn a_held_back_fence_keeps_the_attempt_it_would_settle() {
+    let sandbox = sandbox();
+    let origin = Endpoint::at(sandbox.origin());
+    let (a, ws, key) = published(&sandbox);
+    a.bead(["comments", "add", &key, "a second record"]);
+    // every publish fails as if the remote never answered, so the claim's attempt stays pending
+    let faults = "publish.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip";
+    let unanswered = workspace(&a, sandbox.origin(), &[("BEAD_FAILPOINTS", faults)]);
+    let _ = claim_command(&unanswered, &actor(&a), &key);
+    let names = || {
+        let mut names: Vec<_> = fs::read_dir(pending_dir(&ws))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let pending = names();
+    assert_eq!(pending.len(), 2, "the attempt and its receipt: {pending:?}");
+    let head = sandbox.remote_journal();
+    let me = replica_id(&ws.settings).unwrap().unwrap();
+    let segment_path = format!("events/{me}/000001.jsonl");
+    let segment = ws.dir.join(&segment_path);
+    let whole = fs::read(&segment).unwrap();
+    let first_line = whole.iter().position(|b| *b == b'\n').unwrap() + 1;
+    assert!(first_line < whole.len(), "more than one record");
+
+    let mut link = Link::new(&ws, &origin).unwrap();
+    let fetched = link.fetch().unwrap();
+    let error = locked(&ws, |lock| {
+        let merged = link.merge(lock, &fetched)?;
+        fs::write(&segment, &whole[..first_line]).unwrap();
+        settle_pending(lock, &mut link, &merged)
+    })
+    .unwrap_err();
+    assert_eq!(error.code(), Code::Io, "{error}");
+    let said = error.to_string();
+    assert!(said.starts_with("nothing was published: "), "{said}");
+    assert!(said.contains(&segment_path), "{said}");
+    assert_eq!(sandbox.remote_journal(), head);
+    assert_eq!(names(), pending);
 }

@@ -1,7 +1,7 @@
 //! Persistent git writers: hash-object for blobs, mktree for trees and update-ref transactions
 //! for ref bookkeeping. Results match standalone commands. An unrepresentable request, such as an
-//! empty path, returns [`NoAnswer`] before sending anything; invalid responses do likewise,
-//! allowing the caller to use the standalone command.
+//! empty path or one with a NUL, returns [`NoAnswer`] before sending anything; invalid responses
+//! do likewise, allowing the caller to use the standalone command.
 
 use std::io::Write as _;
 use std::os::unix::ffi::OsStrExt as _;
@@ -14,9 +14,13 @@ use crate::text::c_quoted;
 /// The line by which `--stdin-paths` names `path`, its newline included: the path as it is, or
 /// quoted ([`c_quoted`]) where git would read another name from it. A newline would end the line
 /// early, a carriage return at its end is taken off with the newline, and a name beginning with a
-/// double quote is unquoted.
-pub fn path_line(path: &Path) -> Vec<u8> {
+/// double quote is unquoted. `None` for a path with a NUL, which no file's name holds: git ends a
+/// name there, raw or unquoted, and would hash another file.
+pub fn path_line(path: &Path) -> Option<Vec<u8>> {
     let bytes = path.as_os_str().as_bytes();
+    if bytes.contains(&0) {
+        return None;
+    }
     let odd = bytes.starts_with(b"\"") || bytes.iter().any(|b| matches!(b, b'\n' | b'\r'));
     let mut line = if odd {
         c_quoted(bytes).into_bytes()
@@ -24,7 +28,7 @@ pub fn path_line(path: &Path) -> Vec<u8> {
         bytes.to_vec()
     };
     line.push(b'\n');
-    line
+    Some(line)
 }
 
 /// Paths asked of `hash-object` at a time: their answers (one name a line) always fit in a pipe's
@@ -52,19 +56,17 @@ impl Hasher {
 
     /// The blob names of the files at `paths`, in order: what `hash-object -w --no-filters
     /// --stdin-paths` prints for them, one a line, each named by its [`path_line`]. Pre-send
-    /// validation (no path is empty) leaves the session usable; any post-send failure poisons and
-    /// reaps it so unread answers cannot shift a later call.
+    /// validation (no path is empty or holds a NUL) leaves the session usable; any post-send
+    /// failure poisons and reaps it so unread answers cannot shift a later call.
     pub fn hash(&mut self, paths: &[&Path]) -> Result<Vec<String>, NoAnswer> {
-        if paths.iter().any(|path| path.as_os_str().is_empty()) {
-            return Err(NoAnswer);
-        }
+        let lines: Vec<Vec<u8>> = paths
+            .iter()
+            .map(|path| path_line(path).filter(|_| !path.as_os_str().is_empty()))
+            .collect::<Option<_>>()
+            .ok_or(NoAnswer)?;
         let mut names = Vec::with_capacity(paths.len());
-        for chunk in paths.chunks(PATHS_AT_A_TIME) {
-            let mut request = Vec::new();
-            for path in chunk {
-                request.extend(path_line(path));
-            }
-            self.session.send(&request)?;
+        for chunk in lines.chunks(PATHS_AT_A_TIME) {
+            self.session.send(&chunk.concat())?;
             for _ in chunk {
                 names.push(read_object_name(&mut self.session)?);
             }
@@ -247,7 +249,8 @@ mod tests {
     }
 
     /// AW18. An unrepresentable path in a later chunk rejects the whole request before Git
-    /// writes any blob. The same helper can still accept a valid request.
+    /// writes any blob: an empty one, or one with a NUL, which git would end there and so hash
+    /// the file its first part names. The same helper can still accept a valid request.
     #[test]
     fn an_invalid_path_after_a_full_chunk_leaves_its_blob_unwritten() {
         let (dir, env) = repository();
@@ -259,17 +262,21 @@ mod tests {
             .input(content)
             .string()
             .unwrap();
-        let mut paths = vec![file.as_path(); PATHS_AT_A_TIME];
-        paths.push(Path::new(""));
-
+        let truncated = [file.as_os_str().as_bytes(), b"\0tail\nline"].concat();
+        let truncated = Path::new(std::ffi::OsStr::from_bytes(&truncated));
+        assert_eq!(path_line(truncated), None);
         let mut hasher = Hasher::start(&env).unwrap();
-        assert_eq!(hasher.hash(&paths), Err(NoAnswer));
-        let found = env
-            .git(["cat-file", "--batch-check"])
-            .input(format!("{oid}\n"))
-            .string()
-            .unwrap();
-        assert_eq!(found, format!("{oid} missing"));
+        for invalid in [Path::new(""), truncated] {
+            let mut paths = vec![file.as_path(); PATHS_AT_A_TIME];
+            paths.push(invalid);
+            assert_eq!(hasher.hash(&paths), Err(NoAnswer), "{invalid:?}");
+            let found = env
+                .git(["cat-file", "--batch-check"])
+                .input(format!("{oid}\n"))
+                .string()
+                .unwrap();
+            assert_eq!(found, format!("{oid} missing"), "{invalid:?}");
+        }
         assert_eq!(hasher.hash(&[&file]).unwrap(), [oid]);
     }
 
@@ -291,11 +298,14 @@ mod tests {
         let paths: Vec<&Path> = files.iter().map(|file| file.as_path()).collect();
         let mut hasher = Hasher::start(&env).unwrap();
         assert_eq!(hasher.hash(&paths).unwrap(), expected);
-        let lines: Vec<u8> = paths.iter().flat_map(|path| path_line(path)).collect();
+        let lines: Vec<u8> = paths
+            .iter()
+            .flat_map(|path| path_line(path).unwrap())
+            .collect();
         let once = env.git(["hash-object", "--stdin-paths"]).input(lines);
         assert_eq!(once.string().unwrap().lines().collect::<Vec<_>>(), expected);
-        assert_eq!(path_line(Path::new("\"q")), b"\"\\\"q\"\n");
-        assert_eq!(path_line(Path::new("plain")), b"plain\n");
+        assert_eq!(path_line(Path::new("\"q")).unwrap(), b"\"\\\"q\"\n");
+        assert_eq!(path_line(Path::new("plain")).unwrap(), b"plain\n");
     }
 
     /// AW17. A bad start or commit acknowledgement reaps the live ref writer immediately.

@@ -83,7 +83,14 @@ impl Link<'_> {
         match self.helpers.hash(&self.env, paths) {
             Ok(shas) => Ok(shas),
             Err(NoAnswer) => {
-                let input = paths.iter().flat_map(|path| path_line(path)).collect();
+                let mut input = Vec::new();
+                for path in paths {
+                    // a name with a NUL, which no listed file has: git would hash another file
+                    let line = path_line(path).ok_or_else(|| {
+                        Error::Validation(format!("{} has a NUL in its name", path.display()))
+                    })?;
+                    input.extend(line);
+                }
                 let args = ["hash-object", "-w", "--no-filters", "--stdin-paths"].map(OsStr::new);
                 let printed = self.git(&args, Some(input))?;
                 let shas: Vec<String> = printed.split_whitespace().map(str::to_owned).collect();

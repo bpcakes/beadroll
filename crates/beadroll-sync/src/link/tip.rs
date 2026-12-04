@@ -1,9 +1,13 @@
 //! What a fetch found and what a merge brought in, each bound to the [`Link`] that made it: a
 //! merge takes only a head this link fetched, and a publish only a head this link merged.
 //!
-//! The binding is to the link's `sync.git` as well: [`Link::rebuild`] sets that repository aside,
-//! and a head fetched or merged before it names objects the new one may not hold, so it is
-//! refused (`IO`) like one from another link.
+//! The binding is to the link's own rebuilds as well: its [`Link::rebuild`] sets `sync.git` aside,
+//! and a head fetched or merged before it names objects the new repository may not hold, so it is
+//! refused (`IO`) like one from another link. Another link or process that rebuilds the same
+//! `sync.git` is not seen here, and needs not be: objects are named by their content, so one the
+//! new repository holds is the same object, and a head's commit, tree or listed blob it lacks
+//! fails its merge or publish (`GIT_ERROR`, or `SYNC_REPO_DAMAGED` where the check reads it)
+//! before anything is pushed.
 
 use super::Link;
 use crate::error::Error;

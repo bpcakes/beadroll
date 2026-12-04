@@ -216,8 +216,7 @@ impl Git<'_> {
                 seconds: seconds(self.timeout.unwrap_or_default()),
             }));
         };
-        let output = finished(status, &out, &err, &self.env.tmp).map_err(Stopped::Started)?;
-        Ok((output, self.args))
+        Ok((collected(status, &out, &err, &self.env.tmp)?, self.args))
     }
 
     /// The command that runs this git, its output going to the two unlinked files returned with it.
@@ -261,6 +260,12 @@ fn seconds(timeout: Duration) -> String {
     let text = format!("{:.3}", timeout.as_secs_f64());
     let text = text.trim_end_matches('0');
     text.strip_suffix('.').unwrap_or(text).to_owned()
+}
+
+/// [`finished`] for a git [`Git::launch`] ran: a failure to read back what it said is
+/// [`Stopped::Started`], since git ran and may have done its work.
+fn collected(status: ExitStatus, out: &File, err: &File, tmp: &Path) -> Result<Output, Stopped> {
+    finished(status, out, err, tmp).map_err(Stopped::Started)
 }
 
 /// A completed git's status and captured output, naming `tmp` if reading an unlinked output file
@@ -651,6 +656,8 @@ mod tests {
         assert_eq!(error.to_string(), "No such file or directory: git");
     }
 
+    /// Output git wrote that cannot be read back is a failure after git started, so a caller
+    /// keeps what a push that may have landed needs; it names the capture directory.
     #[test]
     fn a_failed_output_read_names_the_capture_directory() {
         let (scratch, _) = crate::testing::scratch();
@@ -660,9 +667,9 @@ mod tests {
         std::fs::write(&path, b"stdout").unwrap();
         let write_only = File::options().write(true).open(&path).unwrap();
         let err = tempfile::tempfile_in(&tmp).unwrap();
-        let error = finished(ExitStatus::from_raw(0), &write_only, &err, &tmp).unwrap_err();
-        let Error::Io(io_error) = error else {
-            panic!("{error:?}");
+        let stopped = collected(ExitStatus::from_raw(0), &write_only, &err, &tmp).unwrap_err();
+        let Stopped::Started(Error::Io(io_error)) = stopped else {
+            panic!("{stopped:?}");
         };
         assert_eq!(io_error.path.as_deref(), Some(tmp.as_path()));
     }

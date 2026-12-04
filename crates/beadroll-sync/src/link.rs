@@ -423,8 +423,10 @@ impl<'a> Link<'a> {
         .into())
     }
 
-    /// `Ok` when this link, with the `sync.git` it has now, made the `token` (a [`FetchedHead`] or
-    /// a [`MergedTip`]) known by `link_id`; `IO` for another link's, or one from before a rebuild.
+    /// `Ok` when this link made the `token` (a [`FetchedHead`] or a [`MergedTip`]) known by
+    /// `link_id` since its last [`Link::rebuild`]; `IO` for another link's, or one from before
+    /// that rebuild. Another link's rebuild is not seen here, and needs not be (the `tip`
+    /// module says why).
     fn require_link(&self, token: &str, link_id: u64) -> Result<(), Error> {
         if link_id == self.link_id {
             return Ok(());
@@ -500,8 +502,8 @@ impl<'a> Link<'a> {
     }
 
     /// `sync.git` is a cache of what the remote holds and of `events/`: a damaged one is set aside,
-    /// kept for a look, and made again by the next fetch. Every head fetched or merged before is
-    /// refused from here on. Under the store lock.
+    /// kept for a look, and made again by the next fetch. Every head this link fetched or merged
+    /// before is refused from here on. Under the store lock.
     pub fn rebuild(&mut self, lock: &WorkspaceLock<'_>) -> Result<(), Error> {
         self.require_workspace_lock(lock)?;
         self.before_replacement();
