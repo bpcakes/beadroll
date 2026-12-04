@@ -47,9 +47,12 @@ pub(super) struct AttemptFiles {
 }
 
 impl AttemptFiles {
+    /// Drops an attempt no remote took, its receipt first, as the store's sweep of pending files
+    /// does: a removal that fails, or an exit between the two, leaves the attempt (which a later
+    /// fence settles) rather than a `.command` receipt no sweep reads.
     fn drop_pending(&self) -> Result<(), Error> {
-        remove(&self.pending)?;
         remove(&self.receipt)?;
+        remove(&self.pending)?;
         Ok(())
     }
 
@@ -283,3 +286,6 @@ impl<'a> PendingAttempt<'a> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

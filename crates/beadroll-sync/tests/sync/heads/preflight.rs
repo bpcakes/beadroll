@@ -13,7 +13,7 @@ use beadroll_core::code::Code;
 use beadroll_core::json::Value;
 use beadroll_store::{Endpoint, claim_files, pending_dir, read_attempt, replica_id};
 use beadroll_sync::{Error, Link, PublishMode, PublishOutcome, PushOutcome, locked, synchronise};
-use beadroll_test_support::Sandbox;
+use beadroll_test_support::{Machine, Sandbox};
 
 use super::{published, remote_commit_with};
 use crate::support::{
@@ -156,6 +156,44 @@ fn a_published_record_lacking_only_its_newline_is_held_like_any_other() {
         commit: head.clone(),
     };
     assert_eq!(outcome, unmerged);
+    assert_eq!(sandbox.remote_journal(), Some(head));
+}
+
+/// An empty store's first download lists what it brings in for the publish after it, as a merge
+/// into a store that holds journals does: a downloaded segment lost before that publish holds it
+/// back as `Unmerged`, checked against the download's listing with no second walk, and nothing is
+/// pushed.
+#[test]
+fn a_segment_lost_after_an_empty_stores_first_download_holds_back_its_publish() {
+    let sandbox = sandbox();
+    let origin = Endpoint::at(sandbox.origin());
+    let (_a, theirs, _key) = published(&sandbox);
+    let theirs = replica_id(&theirs.settings).unwrap().unwrap();
+    let b = Machine::new(&sandbox, "b");
+    b.bead(["sync"]);
+    let ws = workspace(&b, sandbox.origin(), &[]);
+    // the store holds no journal again, so its next merge is a first download
+    for entry in fs::read_dir(&ws.events_dir).unwrap() {
+        fs::remove_dir_all(entry.unwrap().path()).unwrap();
+    }
+    let head = sandbox.remote_journal().unwrap();
+    let segment_path = format!("events/{theirs}/000001.jsonl");
+
+    let mut link = Link::new(&ws, &origin).unwrap();
+    let fetched = link.fetch().unwrap();
+    let outcome = locked(&ws, |lock| -> Result<PublishOutcome, Error> {
+        let merged = link.merge(lock, &fetched)?;
+        assert!(merged.pulled() > 0, "downloaded");
+        fs::remove_file(ws.dir.join(&segment_path)).unwrap();
+        link.publish(lock, &merged, "sync", &[], PublishMode::IfChanged)
+    })
+    .unwrap();
+    let unmerged = PublishOutcome::Unmerged {
+        path: segment_path,
+        commit: head.clone(),
+    };
+    assert_eq!(outcome, unmerged);
+    assert_eq!(link.walks, 1, "checked against the download's listing");
     assert_eq!(sandbox.remote_journal(), Some(head));
 }
 
