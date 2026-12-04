@@ -179,11 +179,8 @@ fn note_fetched_cleans_up_legacy_remembered_origin_when_counts_are_unchanged() {
     assert_eq!(settings.failpoints.hits("atomic-write:meta.json"), 1);
 }
 
-/// Counts recorded for another place than the remote fetched from (`published_to`, after a
-/// one-call `--remote`) are left as they are: what one remote holds says nothing of another.
-#[test]
-fn note_fetched_leaves_the_counts_of_another_remote_as_they_are() {
-    let sandbox = Sandbox::new(built_bead());
+/// A store in `sandbox` named `name`, with no remote of its own and nothing published.
+fn store(sandbox: &Sandbox, name: &str) -> Workspace {
     let home = sandbox.root().join("home");
     let vars = BTreeMap::from([(OsString::from("BEAD_HOME"), home.into_os_string())]);
     let settings = Arc::new(
@@ -196,23 +193,59 @@ fn note_fetched_leaves_the_counts_of_another_remote_as_they_are() {
         )
         .unwrap(),
     );
-    let ws = Workspace::new(settings, "two-remotes", None, None, Object::new()).unwrap();
+    Workspace::new(settings, name, None, None, Object::new()).unwrap()
+}
+
+/// The segment these tests count, and its count in `ws`'s published counts.
+const SEGMENT: &str = "events/aaaa0001/000001.jsonl";
+fn published_count(ws: &Workspace) -> Option<Int> {
+    let meta = ws.metadata(MetadataRead::Strict).unwrap();
+    meta.published().and_then(|counts| counts.count(SEGMENT))
+}
+
+/// Published counts of one: `SEGMENT` at 1.
+fn one_published() -> Value {
+    let mut published = Object::new();
+    published.insert(SEGMENT.into(), Value::from(1));
+    Value::from(published)
+}
+
+/// Counts recorded for another place than the remote fetched from (`published_to`, after a
+/// one-call `--remote`) are left as they are: what one remote holds says nothing of another.
+#[test]
+fn note_fetched_leaves_the_counts_of_another_remote_as_they_are() {
+    let sandbox = Sandbox::new(built_bead());
+    let ws = store(&sandbox, "two-remotes");
     let usual = Endpoint::at(sandbox.root().join("usual.git"));
     let other = Endpoint::at(sandbox.root().join("other.git"));
-    let segment = "events/aaaa0001/000001.jsonl";
-    let mut published = Object::new();
-    published.insert(segment.into(), Value::from(1));
     let to = published_to(&ws, &usual);
-    (ws.save_meta(&[("published", Value::from(published)), ("published_to", to)])).unwrap();
-    let count = |ws: &Workspace| {
-        let meta = ws.metadata(MetadataRead::Strict).unwrap();
-        meta.published().and_then(|counts| counts.count(segment))
-    };
-    let fetched = HashMap::from([(segment.to_owned(), 5usize)]);
+    (ws.save_meta(&[("published", one_published()), ("published_to", to)])).unwrap();
+    let fetched = HashMap::from([(SEGMENT.to_owned(), 5usize)]);
     note_fetched(&ws, &other, &fetched);
-    assert_eq!(count(&ws), Some(Int::from(1)), "the other remote's count");
+    assert_eq!(published_count(&ws), Some(Int::from(1)), "the other's");
     note_fetched(&ws, &usual, &fetched);
-    assert_eq!(count(&ws), Some(Int::from(5)));
+    assert_eq!(published_count(&ws), Some(Int::from(5)));
+}
+
+/// Counts with no place recorded (written before `published_to` was, or by a fetch before a first
+/// publication) are raised by a fetch and saved with the remote it was from as their place, as a
+/// sync saves its own: nothing reads them later as another remote's, and a fetch from another
+/// leaves them as they are.
+#[test]
+fn note_fetched_saves_the_counts_it_raises_with_the_remote_they_came_from() {
+    let sandbox = Sandbox::new(built_bead());
+    let ws = store(&sandbox, "no-place");
+    let usual = Endpoint::at(sandbox.root().join("usual.git"));
+    let other = Endpoint::at(sandbox.root().join("other.git"));
+    (ws.save_meta(&[("published", one_published())])).unwrap();
+    note_fetched(&ws, &other, &HashMap::from([(SEGMENT.to_owned(), 5usize)]));
+    let meta = ws.metadata(MetadataRead::Strict).unwrap();
+    let place = meta.value("published_to").cloned();
+    drop(meta);
+    assert_eq!(place, Some(published_to(&ws, &other)), "no place");
+    assert_eq!(published_count(&ws), Some(Int::from(5)));
+    note_fetched(&ws, &usual, &HashMap::from([(SEGMENT.to_owned(), 7usize)]));
+    assert_eq!(published_count(&ws), Some(Int::from(5)), "the usual's");
 }
 
 /// Settings whose checkout `git` appends a byte per call to `calls` inside an apostrophe-named
@@ -280,10 +313,11 @@ fn note_fetched_checks_named_remote_once_and_skips_write_when_unchanged() {
     .unwrap();
 
     // When counts rise, save_meta checks whether the remembered remote is origin once and persists
-    // the updated count.
+    // the updated count, with its place: `published_to` asks for the checkout's top, its combined
+    // rev-parse and then the fact alone here (a run has both from discovery), once a process.
     let remote = HashMap::from([("events/aaaa0001/000001.jsonl".to_owned(), 5usize)]);
     note_fetched(&ws, &fetched_from(&sandbox), &remote);
-    assert_eq!(std::fs::read(&calls).unwrap().len(), 1);
+    assert_eq!(std::fs::read(&calls).unwrap().len(), 3);
     assert_eq!(settings.failpoints.hits("atomic-write:meta.json"), 1);
     assert_eq!(
         ws.metadata(MetadataRead::Strict)
@@ -296,7 +330,7 @@ fn note_fetched_checks_named_remote_once_and_skips_write_when_unchanged() {
     // When counts are unchanged on a non-origin named remote, drop_remembered_origin checks once
     // and leaves meta.json untouched.
     note_fetched(&ws, &fetched_from(&sandbox), &remote);
-    assert_eq!(std::fs::read(&calls).unwrap().len(), 2);
+    assert_eq!(std::fs::read(&calls).unwrap().len(), 4);
     assert_eq!(settings.failpoints.hits("atomic-write:meta.json"), 1);
 }
 

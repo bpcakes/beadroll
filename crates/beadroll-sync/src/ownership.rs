@@ -419,8 +419,9 @@ fn note_remote_published(ws: &Workspace, remote: &Endpoint, counts: &HashMap<Str
 /// that what the fetch brought (another machine's events) is not counted as this machine's to
 /// publish, while what is only here still is. Counts recorded for another place than `endpoint`
 /// (`published_to`, after a one-call `--remote`) are left as they are: what this remote holds
-/// says nothing of what that one does. Bookkeeping, as `note_sync` is: it never turns the refusal
-/// into another failure, nor the answer into one.
+/// says nothing of what that one does. Counts it raises are saved with `endpoint` as their place,
+/// as `note_sync` saves its own, so that none is read later as another remote's. Bookkeeping, as
+/// `note_sync` is: it never turns the refusal into another failure, nor the answer into one.
 fn note_fetched(ws: &Workspace, endpoint: &Endpoint, remote: &HashMap<String, usize>) {
     let Ok(meta) = ws.metadata(MetadataRead::Lenient) else {
         return;
@@ -456,7 +457,11 @@ fn note_fetched(ws: &Workspace, endpoint: &Endpoint, remote: &HashMap<String, us
     for (name, held) in updated.into_iter().chain(added) {
         published.insert(name.to_owned(), Value::Int(held));
     }
-    let _ = ws.save_meta(&[("published", Value::from(published))]);
+    let place = published_to(ws, endpoint);
+    let _ = ws.save_meta(&[
+        ("published", Value::from(published)),
+        ("published_to", place),
+    ]);
 }
 
 /// Settlement either allows a fresh transaction (carrying its deferred receipt batch) or finishes
