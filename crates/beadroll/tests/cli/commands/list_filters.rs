@@ -213,3 +213,52 @@ fn a_status_of_another_tool_filters_while_an_issue_has_it() {
         )
     );
 }
+
+/// A blank `--status`, alone or after a comma, is no filter: `-s ''` and `-s ' '` list what plain
+/// `list` does and `-s 'open,'` what `-s open` does, in text and in JSON, never a refusal.
+#[test]
+fn a_blank_status_is_no_filter() {
+    let sandbox = crate::sandbox();
+    let a = machine(&sandbox, "a");
+    let open = printed_id(a.bead(["create", "open one"]));
+    let closed = printed_id(a.bead(["create", "closed one"]));
+    a.bead(["close", &closed, "--reason", "done"]);
+    assert_eq!(listed(&a, &[]), std::slice::from_ref(&open));
+    // the default leaves the closed issue out, so no filter, none matched and all differ
+    for status in ["", " ", "open,"] {
+        assert_eq!(
+            listed(&a, &["-s", status]),
+            std::slice::from_ref(&open),
+            "{status:?}"
+        );
+        let human = a.run(["list", "-s", status]);
+        assert_eq!(human.returncode(), 0, "{status:?}: {human:?}");
+        assert!(
+            human.stdout.contains(open.as_str()),
+            "{status:?}: {human:?}"
+        );
+        assert!(
+            !human.stdout.contains(closed.as_str()),
+            "{status:?}: {human:?}"
+        );
+    }
+}
+
+/// `-s deferred` names deferred issues, which `list` otherwise leaves out: they are listed without
+/// `--deferred`.
+#[test]
+fn a_status_of_deferred_lists_deferred_issues() {
+    let sandbox = crate::sandbox();
+    let a = machine(&sandbox, "a");
+    let open = printed_id(a.bead(["create", "open one"]));
+    let deferred = printed_id(a.bead(["create", "deferred one"]));
+    a.bead(["update", &deferred, "--status", "deferred"]);
+    assert_eq!(listed(&a, &[]), std::slice::from_ref(&open));
+    assert_eq!(
+        listed(&a, &["-s", "deferred"]),
+        std::slice::from_ref(&deferred)
+    );
+    let mut both = vec![open, deferred];
+    both.sort();
+    assert_eq!(listed(&a, &["-s", "open,deferred"]), both);
+}
