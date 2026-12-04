@@ -283,10 +283,11 @@ impl Link<'_> {
         Ok(blob.stdout)
     }
 
-    /// Whether `sync.git` lacks the object `oid` ([`tip_missing`] of its `cat-file -e`).
-    pub(super) fn lacks(&self, oid: &str) -> Result<bool, Error> {
-        let present = self.run(&[OsStr::new("cat-file"), "-e".as_ref(), oid.as_ref()])?;
-        Ok(tip_missing(&present))
+    /// Whether `sync.git` holds no blob named `oid`: its `cat-file -t` failed by git's own exit
+    /// ([`tip_missing`]), or named another type. One a signal ended says nothing.
+    pub(super) fn lacks_blob(&self, oid: &str) -> Result<bool, Error> {
+        let kind = self.run(&[OsStr::new("cat-file"), "-t".as_ref(), oid.as_ref()])?;
+        Ok(tip_missing(&kind) || kind.success() && kind.stdout_text() != "blob")
     }
 
     /// The tree of commit `tip`. A failed lookup may indicate local damage.
@@ -301,7 +302,7 @@ impl Link<'_> {
     }
 }
 
-/// Whether `cat-file -e` of a fetched tip (or any object), which answered `present`, says
+/// Whether `cat-file -e` or `-t` of a fetched tip (or any object), which answered `present`, says
 /// `sync.git` lacks it: git ended failing by its own exit, not by a signal.
 fn tip_missing(present: &Output) -> bool {
     !present.success() && !present.killed()

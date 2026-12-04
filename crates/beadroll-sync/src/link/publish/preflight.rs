@@ -75,13 +75,18 @@ impl Link<'_> {
     }
 
     /// A blob of the tree to publish, `oid`, read as [`Link::verified_blob`] reads it. A failed
-    /// read is diagnosed against `commit`, which does not reach the blobs made for that tree: one
-    /// `sync.git` lacks, as a prune racing the publish leaves, is `SYNC_REPO_DAMAGED` too. The
-    /// head's own entries keep their diagnosis: a gitlink names a commit no fetch brings.
+    /// read is diagnosed against `commit`, which does not reach the blobs made for that tree: a
+    /// blob `sync.git` lacks, as a prune racing the publish leaves, or holds as an object of
+    /// another type, is `SYNC_REPO_DAMAGED` too, since bead made it as a blob. The head's own
+    /// entries keep their diagnosis: a gitlink names a commit no fetch brings.
     fn outgoing_blob(&mut self, commit: &str, oid: &str) -> Result<Vec<u8>, Error> {
         match self.verified_blob(commit, oid) {
-            Err(error) if !matches!(error, Error::SyncRepoDamaged(_)) && self.lacks(oid)? => {
-                Err(self.damage(&format!("blob {oid}, of the tree to publish, is missing")))
+            Err(error)
+                if !matches!(error, Error::SyncRepoDamaged(_)) && self.lacks_blob(oid)? =>
+            {
+                Err(self.damage(&format!(
+                    "blob {oid}, of the tree to publish, is missing or not a blob"
+                )))
             }
             read => read,
         }
@@ -116,8 +121,8 @@ pub(crate) fn unmerged(ws: &Workspace, path: &str, commit: &str) -> Error {
         "nothing was published: {path} on the remote (journal commit {commit}) holds records that \
          this store ({}) lacks after merging it, and publishing would drop them from the remote. \
          If a file of the store changed during the command, `bead sync` puts back the records it \
-         lost; if records of this machine's own were rewritten rather than lost, that sync stops \
-         with JOURNAL_FORK instead. If sync says this again, the store cannot hold the file as \
+         lost; if one of this machine's own segments was rewritten rather than cut short, that \
+         sync stops with JOURNAL_FORK instead. If sync says this again, the store cannot hold the file as \
          published, and no sync will change that: \
          the remote's tree lists the name twice, with different contents, or the name differs \
          only in case from another's, on a filesystem that does not tell them apart. Compare the \

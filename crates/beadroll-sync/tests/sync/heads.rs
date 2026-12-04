@@ -85,9 +85,20 @@ fn a_head_is_taken_only_from_its_own_link_under_its_own_lock_and_not_after_a_reb
     })
     .unwrap();
 
-    // the lock of another handle on the same store
+    // the lock of another handle on the same store, which settles nothing: a pending pair that
+    // reads as no attempt, which a sweep would remove, stays
+    let junk = [
+        pending_dir(&ws).join("junk.json"),
+        pending_dir(&ws).join("junk.command"),
+    ];
+    fs::create_dir_all(pending_dir(&ws)).unwrap();
+    for file in &junk {
+        fs::write(file, b"not an attempt").unwrap();
+    }
     let handle = workspace(&a, sandbox.origin(), &[]);
     locked(&handle, |lock| -> Result<(), Error> {
+        io(settle_pending(lock, &mut link, &merged).unwrap_err());
+        assert!(junk.iter().all(|file| file.exists()), "nothing was swept");
         io(link.merge(lock, &fetched).unwrap_err());
         io(link.publish(lock, &merged, "sync", &[], fence).unwrap_err());
         io(link.maintain(lock).unwrap_err());
@@ -95,6 +106,7 @@ fn a_head_is_taken_only_from_its_own_link_under_its_own_lock_and_not_after_a_reb
         Ok(())
     })
     .unwrap();
+    junk.iter().for_each(|file| fs::remove_file(file).unwrap());
 
     // its own link, once `sync.git` was made again: what it fetches and merges then is taken
     locked(&ws, |lock| -> Result<(), Error> {
@@ -114,7 +126,8 @@ fn a_head_is_taken_only_from_its_own_link_under_its_own_lock_and_not_after_a_reb
 }
 
 /// An annotated tag at the coordination ref is read through to its commit: the fetch gives both,
-/// a publish with nothing to say leaves the tag, and one with something is a child of the commit.
+/// read through a persistent git or standalone, a publish with nothing to say leaves the tag, and
+/// one with something is a child of the commit.
 #[test]
 fn an_annotated_tag_at_the_coordination_ref_is_read_through_to_its_commit() {
     let sandbox = sandbox();
@@ -125,6 +138,12 @@ fn an_annotated_tag_at_the_coordination_ref_is_read_through_to_its_commit() {
     let tag_of_tag = remote_tag(&sandbox, &tag, "tag");
     sandbox.origin_git(["update-ref", "refs/beads/journal", &tag_of_tag, &commit]);
 
+    // read standalone too, with no persistent git to answer
+    let (refusing, gits) = without_kept_gits(&sandbox, &a);
+    let standalone = Link::new(&refusing, &origin).unwrap().fetch().unwrap();
+    assert_eq!(standalone.ref_oid(), Some(tag_of_tag.as_str()));
+    assert_eq!(standalone.commit_oid(), Some(commit.as_str()));
+    assert!(gits().lines().any(|line| line == "refused cat-file"));
     let mut link = Link::new(&ws, &origin).unwrap();
     let fetched = link.fetch().unwrap();
     assert_eq!(fetched.ref_oid(), Some(tag_of_tag.as_str()));
@@ -366,8 +385,23 @@ fn a_standalone_hash_reads_a_name_holding_a_newline_as_one_file() {
     assert_eq!(before.as_ref().map(|(_, oid)| oid), Some(&machine));
     fs::remove_file(ws.dir.join(layout::SYNC_GIT).join(layout::JOURNAL_MEMO)).unwrap();
 
+    let (refusing, gits) = without_kept_gits(&sandbox, &a);
+    a.bead(["comments", "add", &key, "hashed standalone", "--offline"]);
+    let synced = synchronise(&refusing, &origin).unwrap();
+    assert_eq!(synced.pushed, 1);
+    assert_eq!(entry(), before);
+    let gits = gits();
+    for asked in ["refused hash-object", "hash-object"] {
+        assert!(gits.lines().any(|line| line == asked), "{asked}: {gits}");
+    }
+}
+
+/// Machine `a`'s store opened with a git wrapper first on its `PATH` that ends every git whose
+/// standard input is a pipe, so no persistent git answers and each question is a standalone git;
+/// with what the wrapper logged so far (each git's first argument, `refused` before those ended).
+fn without_kept_gits(sandbox: &Sandbox, a: &Machine) -> (Workspace, impl Fn() -> String) {
     let shims = sandbox.root().join("refusing-shims");
-    fs::create_dir(&shims).unwrap();
+    fs::create_dir_all(&shims).unwrap();
     let log = sandbox.root().join("gits.log");
     let script = format!(
         "#!/bin/sh\nif [ -p /dev/stdin ]; then echo \"refused $1\" >> {log}; exit 1; fi\n\
@@ -378,13 +412,8 @@ fn a_standalone_hash_reads_a_name_holding_a_newline_as_one_file() {
     executable(shims.join("git"), script);
     let path = std::env::var("PATH").unwrap_or_default();
     let path = format!("{}:{path}", shims.display());
-    let refusing = workspace(&a, sandbox.origin(), &[("PATH", &path)]);
-    a.bead(["comments", "add", &key, "hashed standalone", "--offline"]);
-    let synced = synchronise(&refusing, &origin).unwrap();
-    assert_eq!(synced.pushed, 1);
-    assert_eq!(entry(), before);
-    let gits = fs::read_to_string(&log).unwrap();
-    for asked in ["refused hash-object", "hash-object"] {
-        assert!(gits.lines().any(|line| line == asked), "{asked}: {gits}");
-    }
+    let refusing = workspace(a, sandbox.origin(), &[("PATH", &path)]);
+    (refusing, move || {
+        fs::read_to_string(&log).unwrap_or_default()
+    })
 }
