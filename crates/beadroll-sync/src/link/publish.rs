@@ -391,13 +391,7 @@ impl Link<'_> {
             .launch();
         let mut push = match pushed {
             Ok(push) => push,
-            Err(Stopped::Unstarted(error)) => return Err(PublishError::Unsent(error.into())),
-            Err(Stopped::Started(error @ beadroll_git::Error::Timeout { .. })) => {
-                return Ok(PublishOutcome::Uncertain {
-                    detail: error.to_string(),
-                });
-            }
-            Err(Stopped::Started(error)) => return Err(PublishError::Pushing(error.into())),
+            Err(stopped) => return unanswered(stopped),
         };
         let mut judged = push_outcome(push.ended, &push.stdout, &push.stderr, &refspec);
         if failpoints.hit("push.reply") == Some(Fired::FailReply) && judged.0 == PushOutcome::Ok {
@@ -422,6 +416,23 @@ impl Link<'_> {
         })
     }
 }
+
+/// What a push that gave no output came to: one git never started sent nothing (`Unsent`); one
+/// that ran out of time may have landed, as one the remote never answered may (`Uncertain`); any
+/// other failure once git started may have landed too, and keeps its error (`Pushing`), so the
+/// attempt it carried is never dropped as unsent.
+fn unanswered(stopped: Stopped) -> Result<PublishOutcome, PublishError> {
+    match stopped {
+        Stopped::Unstarted(error) => Err(PublishError::Unsent(error.into())),
+        Stopped::Started(error @ beadroll_git::Error::Timeout { .. }) => {
+            Ok(PublishOutcome::Uncertain {
+                detail: error.to_string(),
+            })
+        }
+        Stopped::Started(error) => Err(PublishError::Pushing(error.into())),
+    }
+}
+
 /// The `mktree -z` input for ordinary files, allocated only for trees being written.
 fn blob_entries(entries: &[(&str, &str)]) -> String {
     entries
@@ -429,3 +440,6 @@ fn blob_entries(entries: &[(&str, &str)]) -> String {
         .map(|(name, oid)| format!("100644 blob {oid}\t{name}\0"))
         .collect()
 }
+
+#[cfg(test)]
+mod tests;

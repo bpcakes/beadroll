@@ -22,8 +22,9 @@ use crate::support::{
 /// A store that lost published records after its merge would publish a tree without them. Each
 /// such publish is held back as `Unmerged`, naming the file, and nothing is pushed: an attempt
 /// replaced under its published id, an attempt file gone, a segment's complete record rewritten
-/// at the same length, a segment cut short, and one gone. The next sync's merge puts the records
-/// back.
+/// at the same length, a segment cut short, and one gone. The next sync's merge puts back what a
+/// file lost, and stops with `JOURNAL_FORK` at this machine's own record rewritten, as the
+/// refusal says.
 #[test]
 fn a_publish_that_would_drop_published_records_is_held_back_before_any_push() {
     let sandbox = sandbox();
@@ -72,14 +73,18 @@ fn a_publish_that_would_drop_published_records_is_held_back_before_any_push() {
     // a complete record rewritten in place, its length kept; then the segment cut short, and gone
     let mut rewritten = whole.clone();
     rewritten[first_line - 2] ^= 1;
-    for kept in [rewritten, whole[..0].to_vec(), whole[..first_line].to_vec()] {
-        fs::write(&segment, &kept).unwrap();
+    for kept in [&rewritten[..], &whole[..0], &whole[..first_line]] {
+        fs::write(&segment, kept).unwrap();
         rejected(&[], &segment_path);
     }
     fs::remove_file(&segment).unwrap();
     rejected(&[], &segment_path);
     drop(link);
 
+    fs::write(&segment, &rewritten).unwrap();
+    let forked = synchronise(&ws, &origin).unwrap_err();
+    assert_eq!(forked.code(), Code::JournalFork, "{forked}");
+    fs::remove_file(&segment).unwrap();
     let synced = synchronise(&ws, &origin).unwrap();
     assert_eq!(fs::read(&segment).unwrap(), whole, "the merge put it back");
     assert_eq!(synced.tip.as_deref(), Some(head.as_str()));

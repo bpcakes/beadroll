@@ -115,8 +115,10 @@ pub(crate) fn unmerged(ws: &Workspace, path: &str, commit: &str) -> Error {
     beadroll_store::Error::io_message(format!(
         "nothing was published: {path} on the remote (journal commit {commit}) holds records that \
          this store ({}) lacks after merging it, and publishing would drop them from the remote. \
-         If a file of the store changed during the command, `bead sync` settles it. If that says \
-         this again, the store cannot hold the file as published, and no sync will change that: \
+         If a file of the store changed during the command, `bead sync` puts back the records it \
+         lost; if records of this machine's own were rewritten rather than lost, that sync stops \
+         with JOURNAL_FORK instead. If sync says this again, the store cannot hold the file as \
+         published, and no sync will change that: \
          the remote's tree lists the name twice, with different contents, or the name differs \
          only in case from another's, on a filesystem that does not tell them apart. Compare the \
          entries `git ls-tree -r {commit} -- events/` lists in {}",

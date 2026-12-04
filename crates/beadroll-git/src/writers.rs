@@ -21,14 +21,19 @@ pub fn path_line(path: &Path) -> Option<Vec<u8>> {
     if bytes.contains(&0) {
         return None;
     }
-    let odd = bytes.starts_with(b"\"") || bytes.iter().any(|b| matches!(b, b'\n' | b'\r'));
-    let mut line = if odd {
-        c_quoted(bytes).into_bytes()
-    } else {
-        bytes.to_vec()
-    };
-    line.push(b'\n');
+    let mut line = Vec::with_capacity(bytes.len() + 1);
+    put_path_line(bytes, &mut line);
     Some(line)
+}
+
+/// Appends the [`path_line`] of a name without a NUL to `request`.
+fn put_path_line(bytes: &[u8], request: &mut Vec<u8>) {
+    if bytes.starts_with(b"\"") || bytes.iter().any(|b| matches!(b, b'\n' | b'\r')) {
+        request.extend_from_slice(c_quoted(bytes).as_bytes());
+    } else {
+        request.extend_from_slice(bytes);
+    }
+    request.push(b'\n');
 }
 
 /// Paths asked of `hash-object` at a time: their answers (one name a line) always fit in a pipe's
@@ -57,16 +62,24 @@ impl Hasher {
     /// The blob names of the files at `paths`, in order: what `hash-object -w --no-filters
     /// --stdin-paths` prints for them, one a line, each named by its [`path_line`]. Pre-send
     /// validation (no path is empty or holds a NUL) leaves the session usable; any post-send
-    /// failure poisons and reaps it so unread answers cannot shift a later call.
+    /// failure poisons and reaps it so unread answers cannot shift a later call. Only the lines of
+    /// the batch being sent are held at a time.
     pub fn hash(&mut self, paths: &[&Path]) -> Result<Vec<String>, NoAnswer> {
-        let lines: Vec<Vec<u8>> = paths
-            .iter()
-            .map(|path| path_line(path).filter(|_| !path.as_os_str().is_empty()))
-            .collect::<Option<_>>()
-            .ok_or(NoAnswer)?;
+        let unnameable = |path: &&Path| {
+            let bytes = path.as_os_str().as_bytes();
+            bytes.is_empty() || bytes.contains(&0)
+        };
+        if paths.iter().any(unnameable) {
+            return Err(NoAnswer);
+        }
         let mut names = Vec::with_capacity(paths.len());
-        for chunk in lines.chunks(PATHS_AT_A_TIME) {
-            self.session.send(&chunk.concat())?;
+        let mut request = Vec::new();
+        for chunk in paths.chunks(PATHS_AT_A_TIME) {
+            request.clear();
+            for path in chunk {
+                put_path_line(path.as_os_str().as_bytes(), &mut request);
+            }
+            self.session.send(&request)?;
             for _ in chunk {
                 names.push(read_object_name(&mut self.session)?);
             }
