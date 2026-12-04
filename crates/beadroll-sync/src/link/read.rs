@@ -55,15 +55,13 @@ impl Link<'_> {
                 self.url_text()
             )));
         }
-        let commit_oid = self.git(
-            &[
-                OsStr::new("rev-parse"),
-                "--verify".as_ref(),
-                commit.as_ref(),
-            ],
-            None,
-        )?;
-        Ok(FetchedTip::new(ref_oid, commit_oid))
+        // an object of the chain can go between the two reads, as a prune racing the fetch leaves
+        let args = ["rev-parse", "--verify", &commit].map(OsStr::new);
+        let commit_oid = self.run(&args)?;
+        if !commit_oid.success() {
+            return Err(self.read_failed(&ref_oid, None, &args, &commit_oid)?);
+        }
+        Ok(FetchedTip::new(ref_oid, commit_oid.stdout_text()))
     }
 
     /// The manifest.json bytes at `tip`, or `None` if git cannot read them while every object the

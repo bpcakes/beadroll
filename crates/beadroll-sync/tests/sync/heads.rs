@@ -1,25 +1,25 @@
 //! The heads a link hands out: a merge takes only a head its own link fetched, and a publish only
 //! one it merged, each under the store lock of the link's own workspace handle. The coordination
 //! ref is read through an annotated tag to its commit, and a ref that names no commit fails the
-//! fetch. Published names reach the tree byte for byte, a standalone hash reads a name holding a
-//! newline as one file, and a pending attempt's name with a NUL is refused. A settling fence held
-//! back keeps the attempt it would settle, as a claim whose push failed once started keeps its
-//! own. What a publish refuses to push onto the head it merged is [`preflight`]'s.
+//! fetch. Published names reach the tree byte for byte, and a pending attempt's name with a NUL is
+//! refused. A settling fence held back keeps the attempt it would settle, as a claim whose push
+//! failed once started keeps its own. What a publish refuses to push onto the head it merged is
+//! [`preflight`]'s, and what a link with no persistent git reads is [`standalone`]'s.
 
 mod preflight;
+mod standalone;
 
 use std::fs;
 
 use beadroll_core::code::Code;
 use beadroll_core::json::Value;
-use beadroll_store::{
-    Endpoint, Workspace, claim_files, layout, pending_dir, read_attempt, replica_id,
-};
+use beadroll_store::{Endpoint, Workspace, claim_files, pending_dir, read_attempt, replica_id};
 use beadroll_sync::{
     Error, Link, PublishMode, PublishOutcome, PushOutcome, locked, settle_pending, synchronise,
 };
-use beadroll_test_support::{Machine, Sandbox, executable, git_on_path, shell_quoted};
+use beadroll_test_support::{Machine, Sandbox};
 
+use self::standalone::without_kept_gits;
 use crate::support::{actor, claim_command, sandbox, text, workspace};
 
 /// Machine a's tracker with issue x, published: a, its store opened here, and x's key.
@@ -139,7 +139,7 @@ fn an_annotated_tag_at_the_coordination_ref_is_read_through_to_its_commit() {
     sandbox.origin_git(["update-ref", "refs/beads/journal", &tag_of_tag, &commit]);
 
     // read standalone too, with no persistent git to answer
-    let (refusing, gits) = without_kept_gits(&sandbox, &a);
+    let (refusing, gits) = without_kept_gits(&sandbox, &a, "");
     let standalone = Link::new(&refusing, &origin).unwrap().fetch().unwrap();
     assert_eq!(standalone.ref_oid(), Some(tag_of_tag.as_str()));
     assert_eq!(standalone.commit_oid(), Some(commit.as_str()));
@@ -358,62 +358,4 @@ fn a_claim_whose_push_fails_once_started_keeps_its_attempt_and_receipt() {
     let extensions: Vec<_> = kept.iter().filter_map(|path| path.extension()).collect();
     assert_eq!(extensions, ["command", "json"], "{kept:?}");
     assert_eq!(kept[0].file_stem(), kept[1].file_stem());
-}
-
-/// With no persistent git to ask (a wrapper ends every git whose standard input is a pipe), each
-/// file a sync must hash goes to one standalone `hash-object --stdin-paths`, which reads the same
-/// quoted lines: a segment under a machine name holding a newline, hashed afresh there with
-/// nothing remembered, is read as one file and keeps its published entry.
-#[test]
-fn a_standalone_hash_reads_a_name_holding_a_newline_as_one_file() {
-    let sandbox = sandbox();
-    let origin = Endpoint::at(sandbox.origin());
-    let (a, ws, key) = published(&sandbox);
-    let record = sandbox.origin_plumbing(&["hash-object", "-w", "--stdin"], Some(b"{\"v\":2}\n"));
-    let machine = format!("100644 blob {record}\t000001.jsonl\0");
-    let machine = sandbox.origin_plumbing(&["mktree", "-z"], Some(machine.as_bytes()));
-    remote_commit_with(
-        &sandbox,
-        format!("040000 tree {machine}\tnew\nline\0").as_bytes(),
-    );
-    synchronise(&ws, &origin).unwrap();
-    let entry = || {
-        let events = remote_events(&sandbox);
-        events.into_iter().find(|(name, _)| name == b"new\nline")
-    };
-    let before = entry();
-    assert_eq!(before.as_ref().map(|(_, oid)| oid), Some(&machine));
-    fs::remove_file(ws.dir.join(layout::SYNC_GIT).join(layout::JOURNAL_MEMO)).unwrap();
-
-    let (refusing, gits) = without_kept_gits(&sandbox, &a);
-    a.bead(["comments", "add", &key, "hashed standalone", "--offline"]);
-    let synced = synchronise(&refusing, &origin).unwrap();
-    assert_eq!(synced.pushed, 1);
-    assert_eq!(entry(), before);
-    let gits = gits();
-    for asked in ["refused hash-object", "hash-object"] {
-        assert!(gits.lines().any(|line| line == asked), "{asked}: {gits}");
-    }
-}
-
-/// Machine `a`'s store opened with a git wrapper first on its `PATH` that ends every git whose
-/// standard input is a pipe, so no persistent git answers and each question is a standalone git;
-/// with what the wrapper logged so far (each git's first argument, `refused` before those ended).
-fn without_kept_gits(sandbox: &Sandbox, a: &Machine) -> (Workspace, impl Fn() -> String) {
-    let shims = sandbox.root().join("refusing-shims");
-    fs::create_dir_all(&shims).unwrap();
-    let log = sandbox.root().join("gits.log");
-    let script = format!(
-        "#!/bin/sh\nif [ -p /dev/stdin ]; then echo \"refused $1\" >> {log}; exit 1; fi\n\
-         echo \"$1\" >> {log}\nexec {git} \"$@\"\n",
-        log = shell_quoted(&log),
-        git = shell_quoted(git_on_path()),
-    );
-    executable(shims.join("git"), script);
-    let path = std::env::var("PATH").unwrap_or_default();
-    let path = format!("{}:{path}", shims.display());
-    let refusing = workspace(a, sandbox.origin(), &[("PATH", &path)]);
-    (refusing, move || {
-        fs::read_to_string(&log).unwrap_or_default()
-    })
 }

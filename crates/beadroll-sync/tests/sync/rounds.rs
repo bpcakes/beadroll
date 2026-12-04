@@ -58,6 +58,15 @@ fn fixture_git_isolation_keeps_the_selected_binary_without_a_default() {
 /// Unpack before emptying the commit, so git cannot fall back to a healthy packed copy. The
 /// remote's object remains intact, and the live reader may finish any read it already started.
 pub(crate) fn damage_tip(sync_git: &Path, tip: &str) {
+    loosen(sync_git);
+    let object = sync_git.join("objects").join(&tip[..2]).join(&tip[2..]);
+    std::fs::set_permissions(&object, std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::fs::write(object, b"").unwrap();
+}
+
+/// Every object of `sync_git`'s packs made a loose object of its own, the packs set aside, so that
+/// removing or damaging one leaves git no packed copy to fall back to.
+pub(crate) fn loosen(sync_git: &Path) {
     let packs = sync_git.join("objects/pack");
     let aside = sync_git.join("packs-before-damage");
     std::fs::create_dir(&aside).unwrap();
@@ -84,9 +93,6 @@ pub(crate) fn damage_tip(sync_git: &Path, tip: &str) {
             String::from_utf8_lossy(&unpacked.stderr)
         );
     }
-    let object = sync_git.join("objects").join(&tip[..2]).join(&tip[2..]);
-    std::fs::set_permissions(&object, std::fs::Permissions::from_mode(0o644)).unwrap();
-    std::fs::write(object, b"").unwrap();
 }
 
 /// Damage after the merge must not erase its incoming count when the rebuilt round brings no
