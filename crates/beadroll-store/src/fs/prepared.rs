@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 
 use beadroll_git::IoError;
 
-use super::{Durability, FileMode, fsync, private_dirs, temporary};
+use super::{
+    Durability, FileMode, Naming, Unflushed, flush_parent, fsync, private_dirs, temporary,
+};
 use crate::Error;
 use crate::failpoint::{Failpoints, Fired};
 
@@ -20,11 +22,14 @@ pub struct PreparedAtomic {
     target: PathBuf,
     temporary: PathBuf,
     file: Option<File>,
+    /// How much of it is flushed: whether its directory is, once it is installed.
+    durability: Durability,
 }
 
-/// Writes and fsyncs a private file beside `path`, without replacing `path` yet. The returned
-/// value can be moved between threads, and can be installed only once. Every preparation for
-/// one target must finish or be dropped before another begins for that target.
+/// Writes and fsyncs a private file beside `path`, without replacing `path` yet; its directory is
+/// flushed once it is installed. The returned value can be moved between threads, and can be
+/// installed only once. Every preparation for one target must finish or be dropped before another
+/// begins for that target.
 pub fn prepare_atomic(
     path: &Path,
     data: &[u8],
@@ -48,7 +53,7 @@ pub(super) fn parts(
 ) -> Result<PreparedAtomic, Error> {
     let parent = path.parent().unwrap_or(Path::new("."));
     match mode {
-        FileMode::Private => private_dirs(parent)?,
+        FileMode::Private => private_dirs(parent, failpoints)?,
         FileMode::Checkout => {
             std::fs::create_dir_all(parent).map_err(|e| IoError::at(&e, parent))?;
         }
@@ -65,6 +70,7 @@ pub(super) fn parts(
         target: path.to_owned(),
         temporary,
         file: Some(file),
+        durability,
     };
     let mut file = prepared
         .file
@@ -73,7 +79,7 @@ pub(super) fn parts(
     for part in parts {
         file.write_all(part).map_err(|e| IoError::at(&e, path))?;
     }
-    if matches!(durability, Durability::Durable) {
+    if matches!(durability, Durability::Whole | Durability::Durable) {
         if let Some(Fired::Errno(errno)) = failpoints.hit_path("atomic-flush", path) {
             return Err(IoError::at(&io::Error::from_raw_os_error(errno), path).into());
         }
@@ -84,12 +90,31 @@ pub(super) fn parts(
 }
 
 impl PreparedAtomic {
-    /// Installs the complete file, with the same before/after-rename failpoints as `write_atomic`.
+    /// Installs the complete file and flushes its directory, with the same failpoints after the
+    /// flush of the file as `write_atomic`.
     pub fn install(self, failpoints: &Failpoints) -> Result<(), Error> {
-        self.install_file(failpoints).map(drop)
+        self.install_file(Naming::Now, failpoints).map(drop)
     }
 
-    pub(super) fn install_file(mut self, failpoints: &Failpoints) -> Result<File, Error> {
+    /// [`PreparedAtomic::install`], leaving the flush of its directory to `unflushed`, which
+    /// flushes each directory once however many files were installed in it.
+    pub fn install_unflushed(
+        self,
+        unflushed: &mut Unflushed,
+        failpoints: &Failpoints,
+    ) -> Result<(), Error> {
+        self.install_file(Naming::Batch(unflushed), failpoints)
+            .map(drop)
+    }
+
+    /// Renames the file into place, then, when it is durable, flushes its directory as `naming`
+    /// says. A flush that fails leaves the file installed, reported as the IO error naming its
+    /// directory.
+    pub(super) fn install_file(
+        mut self,
+        naming: Naming<'_>,
+        failpoints: &Failpoints,
+    ) -> Result<File, Error> {
         if let Some(Fired::Errno(errno)) = failpoints.hit_path("atomic-write", &self.target) {
             // as the rename it stands in for would fail: naming its target
             return Err(IoError::at(&io::Error::from_raw_os_error(errno), &self.target).into());
@@ -97,9 +122,17 @@ impl PreparedAtomic {
         std::fs::rename(&self.temporary, &self.target)
             .map_err(|e| IoError::at(&e, &self.target))?;
         failpoints.hit_path("atomic-written", &self.target);
-        self.file
+        let file = self
+            .file
             .take()
-            .ok_or_else(|| Error::io_message("missing prepared file"))
+            .ok_or_else(|| Error::io_message("missing prepared file"))?;
+        if self.durability == Durability::Durable {
+            match naming {
+                Naming::Now => flush_parent(&self.target, failpoints)?,
+                Naming::Batch(unflushed) => unflushed.note(&self.target),
+            }
+        }
+        Ok(file)
     }
 }
 

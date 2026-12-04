@@ -19,8 +19,8 @@ use crate::{
     error::Error,
     failpoint::{Fired, kill_self},
     fs::{
-        content_sum, dir_entries, fsync, glob_ending, has_suffix, private_dirs, read, read_keyed,
-        write_atomic,
+        Unflushed, content_sum, dir_entries, flush_parent, fsync, glob_ending, has_suffix,
+        private_dirs, read, read_keyed, write_atomic, write_atomic_unflushed,
     },
     layout,
     listing::Stamp,
@@ -256,8 +256,11 @@ pub fn active_segment(ws: &Workspace, replica: &str) -> Result<PathBuf, Error> {
 }
 
 /// Appends sequential events to this machine's journal, after repairing any torn tail. Called with
-/// the store lock held. With the `append.mid` failpoint set, the first half of the line is written
-/// and flushed before it is passed (`torn-sigkill` fsyncs that half and dies there).
+/// the store lock held. An append that begins a segment, new or left empty, flushes the journal's
+/// directory after the segment ([`flush_parent`], the failpoint `dir-flush:<part>` naming the
+/// segment), so that a power loss does not take the segment back with what it holds. With the
+/// `append.mid` failpoint set, the first half of the line is written and flushed before it is
+/// passed (`torn-sigkill` fsyncs that half and dies there).
 pub fn append_events(
     ws: &Workspace,
     replica: &str,
@@ -268,8 +271,9 @@ pub fn append_events(
         repair_tail(ws, &segment)?;
     }
     let path = active_segment(ws, replica)?;
+    let failpoints = &ws.settings.failpoints;
     if let Some(parent) = path.parent() {
-        private_dirs(parent)?;
+        private_dirs(parent, failpoints)?;
     }
     let data = encode_events(events)?;
     let mut file = OpenOptions::new()
@@ -280,9 +284,9 @@ pub fn append_events(
         .map_err(|e| IoError::at(&e, &path))?;
     // Seek to the end before writing so Darwin checks the file-size limit against the correct
     // descriptor offset.
-    file.seek(SeekFrom::End(0))
+    let began = file
+        .seek(SeekFrom::End(0))
         .map_err(|e| IoError::at(&e, &path))?;
-    let failpoints = &ws.settings.failpoints;
     let mut rest: &[u8] = &data;
     if failpoints.has("append.mid") {
         let (half, after) = data.split_at(data.len() / 2);
@@ -296,6 +300,9 @@ pub fn append_events(
     }
     file.write_all(rest).map_err(|e| IoError::at(&e, &path))?;
     fsync(&file, &path)?;
+    if began == 0 {
+        flush_parent(&path, failpoints)?;
+    }
     if !data.is_empty() {
         ws.record_commit();
     }
@@ -319,12 +326,27 @@ pub fn extend_segment(path: &Path, more: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
-/// Writes an attempt whole: a reader sees all of it or none of it. The attempt names listed in
-/// this phase are forgotten, since a directory that gains a file within one tick of its listing
-/// keeps its identity, and so is the identity taken of the file ([`Workspace::forget_claims`]).
+/// Writes an attempt whole, its directory flushed after it: a reader sees all of it or none of it,
+/// and once it returns a power loss leaves it there. The attempt names listed in this phase are
+/// forgotten, since a directory that gains a file within one tick of its listing keeps its
+/// identity, and so is the identity taken of the file ([`Workspace::forget_claims`]).
 pub fn write_attempt_file(ws: &Workspace, path: &Path, events: &[Value]) -> Result<(), Error> {
     let data = encode_events(events)?;
     write_atomic(path, &data, FileMode::Private, &ws.settings.failpoints)?;
+    ws.forget_claims(path);
+    Ok(())
+}
+
+/// [`write_attempt_file`], the flush of its directory left to `unflushed`: a pending attempt,
+/// flushed into `pending/` at once with its receipt.
+pub fn write_attempt_file_unflushed(
+    ws: &Workspace,
+    path: &Path,
+    events: &[Value],
+    unflushed: &mut Unflushed,
+) -> Result<(), Error> {
+    let data = encode_events(events)?;
+    write_atomic_unflushed(path, &data, unflushed, &ws.settings.failpoints)?;
     ws.forget_claims(path);
     Ok(())
 }

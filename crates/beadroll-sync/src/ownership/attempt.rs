@@ -7,8 +7,8 @@ use beadroll_core::code::Code;
 use beadroll_core::json::Value;
 use beadroll_git::PushOutcome;
 use beadroll_store::{
-    FileMode, Fired, PublicationState, Workspace, attempt_path, pending_dir, pending_paths,
-    private_dirs, remove, write_atomic, write_attempt_file,
+    Fired, PublicationState, Unflushed, Workspace, attempt_path, pending_dir, pending_paths,
+    private_dirs, remove, write_atomic_unflushed, write_attempt_file_unflushed,
 };
 
 use super::Mode;
@@ -166,9 +166,12 @@ pub(super) struct PendingAttempt<'a> {
 }
 
 impl<'a> PendingAttempt<'a> {
-    /// The receipt is durable before the pending attempt, as required by retry recognition.
-    /// Borrows `events` from the lock's deferred storage so the payload is always freed after
-    /// unlocking.
+    /// The receipt is in place before the pending attempt, as required by retry recognition: a
+    /// process that dies between them leaves no attempt without its receipt. Both are flushed into
+    /// `pending/` at once, after the attempt and before it can be published, so that a power loss
+    /// keeps both once either could have reached the remote; before that flush it may keep either,
+    /// as nothing has been published yet. Borrows `events` from the lock's deferred storage so the
+    /// payload is always freed after unlocking.
     pub(super) fn prepare(
         ws: &Workspace,
         events: &'a [Value],
@@ -179,14 +182,12 @@ impl<'a> PendingAttempt<'a> {
             Error::Validation("an attempt whose first event has no id".to_owned())
         })?;
         let confirmed = attempt_path(ws, events);
-        private_dirs(&pending_dir(ws))?;
-        write_atomic(
-            &receipt,
-            signature.as_bytes(),
-            FileMode::Private,
-            &ws.settings.failpoints,
-        )?;
-        write_attempt_file(ws, &pending, events)?;
+        let failpoints = &ws.settings.failpoints;
+        private_dirs(&pending_dir(ws), failpoints)?;
+        let mut unflushed = Unflushed::new();
+        write_atomic_unflushed(&receipt, signature.as_bytes(), &mut unflushed, failpoints)?;
+        write_attempt_file_unflushed(ws, &pending, events, &mut unflushed)?;
+        unflushed.flush(failpoints)?;
         Ok(Self {
             events,
             files: AttemptFiles {

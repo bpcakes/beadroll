@@ -9,8 +9,9 @@ use beadroll_core::json::Value;
 use beadroll_core::projection::Projection;
 use beadroll_core::text::newlines;
 use beadroll_store::{
-    FileMode, Memo, Sourced, complete_prefix, extend_segment, layout, pending_files,
+    FileMode, Memo, Sourced, Unflushed, complete_prefix, extend_segment, layout, pending_files,
     projection_sourced, read, read_attempt, repair_tail, replica_id, segment_files, write_atomic,
+    write_atomic_unflushed,
 };
 
 use super::Link;
@@ -133,6 +134,9 @@ struct Merging<'l, 'w, 'b> {
     pending_cleanup: PendingCleanup,
     facts: MergeFacts,
     wrote: bool,
+    /// The directories of the journal files the merge wrote, flushed once each at its end: they
+    /// are the remote's, which a power loss before then costs the next sync a download of.
+    unflushed: Unflushed,
     /// The store's projection as a reporting sync's merge read it before merging, which it goes on
     /// with when it writes nothing and keeps the keys of before its first write.
     found: Option<Sourced>,
@@ -243,6 +247,7 @@ impl<'l, 'w, 'b> Merging<'l, 'w, 'b> {
             pending_cleanup,
             facts: MergeFacts::default(),
             wrote: false,
+            unflushed: Unflushed::new(),
             found: None,
         }
     }
@@ -314,7 +319,8 @@ impl<'l, 'w, 'b> Merging<'l, 'w, 'b> {
     }
 
     /// Brings in the journals at `tip`: each published file merged into the store's copy, or every
-    /// one downloaded into a store that has none. How many events came in.
+    /// one downloaded into a store that has none, and the directories written in flushed, once
+    /// each, before anything is built on them. How many events came in.
     fn merge_listing(
         &mut self,
         tip: Option<&str>,
@@ -345,11 +351,12 @@ impl<'l, 'w, 'b> Merging<'l, 'w, 'b> {
                 }
             }
         }
+        std::mem::take(&mut self.unflushed).flush(&self.link.ws.settings.failpoints)?;
         Ok(pulled)
     }
 
-    /// Writes `data` to the journal file at `target` (`path` under the store) as published: the
-    /// memo remembers it, and the merge has written.
+    /// Writes `data` to the journal file at `target` (`path` under the store) as published, its
+    /// directory flushed at the merge's end: the memo remembers it, and the merge has written.
     fn write_journal(
         &mut self,
         path: &str,
@@ -363,10 +370,10 @@ impl<'l, 'w, 'b> Merging<'l, 'w, 'b> {
         if self.baseline.is_captured() && target.exists() {
             self.baseline.unsettle();
         }
-        write_atomic(
+        write_atomic_unflushed(
             target,
             data,
-            FileMode::Private,
+            &mut self.unflushed,
             &self.link.ws.settings.failpoints,
         )?;
         self.wrote(path, target, data, blob);

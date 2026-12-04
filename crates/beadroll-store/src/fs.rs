@@ -1,10 +1,14 @@
-//! Store filesystem rules: private permissions regardless of umask, atomic whole-file writes and
-//! directory listings that distinguish absence from unreadability.
+//! Store filesystem rules: private permissions regardless of umask, atomic whole-file writes whose
+//! names are flushed into their directories, and directory listings that distinguish absence from
+//! unreadability.
 
 pub(crate) mod abandoned;
+mod directory;
 mod locked;
 mod prepared;
 
+pub use directory::Unflushed;
+pub(crate) use directory::flush_parent;
 pub(crate) use locked::LockedFile;
 pub use prepared::{PreparedAtomic, prepare_atomic};
 
@@ -24,13 +28,27 @@ use crate::error::Error;
 use crate::failpoint::Failpoints;
 use crate::memo::FileKey;
 
-/// Whether an atomic write must be flushed before rename.
+/// How much of an atomic write is flushed to disk before it returns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Durability {
-    /// Not fsynced: a cache that a crash may lose, and that is made again.
+    /// Nothing: a cache that a crash may lose, cut or zero, and that is made again.
     Cache,
-    /// Fsynced before the rename, so that a crash leaves the old file or the new one.
+    /// The file before the rename, so that a crash leaves the old file or the new one whole, but
+    /// not its name after it, so that a power loss may leave the old one: the journal memo, which
+    /// no sum guards against a torn file but which nothing depends on.
+    Whole,
+    /// The file before the rename and its directory after it ([`flush_parent`]), so that a crash
+    /// leaves the old file or the new one and, once the write has returned, a power loss leaves
+    /// the new one: every Format 1 file.
     Durable,
+}
+
+/// When a durable installation flushes its directory.
+pub(crate) enum Naming<'a> {
+    /// Before the installation returns.
+    Now,
+    /// When this batch is flushed, once for every file installed in the directory.
+    Batch(&'a mut Unflushed),
 }
 
 /// Permissions for an atomic write.
@@ -53,9 +71,11 @@ impl FileMode {
     }
 }
 
-/// `path` and any missing parents made as 0700 (less the umask, as `mkdir` gives it); a race loser
-/// is fine, a file in the way is an error.
-pub fn private_dirs(path: &Path) -> Result<(), Error> {
+/// `path` and any missing parents made as 0700 (less the umask, as `mkdir` gives it), each flushed
+/// into the directory above it so that a power loss does not take it back with the files later
+/// installed in it ([`flush_parent`], the failpoint `dir-flush:<part>` naming the directory made).
+/// A race loser is fine and flushes the winner's directory too; a file in the way is an error.
+pub fn private_dirs(path: &Path, failpoints: &Failpoints) -> Result<(), Error> {
     let mut missing = Vec::new();
     let mut at = path;
     while !at.is_dir() {
@@ -75,23 +95,28 @@ pub fn private_dirs(path: &Path) -> Result<(), Error> {
         {
             return Err(IoError::at(&error, folder).into());
         }
+        flush_parent(folder, failpoints)?;
     }
     Ok(())
 }
 
-/// A directory only its owner can enter: the store and everything beneath it.
-pub fn private_dir(path: &Path) -> Result<(), Error> {
-    private_dirs(path)?;
+/// A directory only its owner can enter: the store and everything beneath it, made as
+/// [`private_dirs`] makes it.
+pub fn private_dir(path: &Path, failpoints: &Failpoints) -> Result<(), Error> {
+    private_dirs(path, failpoints)?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
         .map_err(|e| IoError::at(&e, path).into())
 }
 
-/// `data` written whole to a temporary file beside `path` (`.NAME.PID.tmp`), fsynced, then renamed
-/// into place. Store files are 0600; a file written with [`FileMode::Checkout`]
-/// follows the caller's umask like any other file there. A write that fails leaves nothing behind.
-/// The failpoints `atomic-flush:<part>` (before the fsync), `atomic-flushed:<part>` (after it),
-/// `atomic-write:<part>` (before the rename) and `atomic-written:<part>` (after it) fire for a
-/// target whose path holds `<part>`.
+/// `data` written whole to a temporary file beside `path` (`.NAME.PID.tmp`), fsynced, renamed into
+/// place, and its directory fsynced, so that once it returns a power loss leaves the new file.
+/// Store files are 0600; a file written with [`FileMode::Checkout`] follows the caller's umask like
+/// any other file there. A write that fails before its rename leaves nothing behind; one whose
+/// directory cannot be flushed after it leaves the new file in place, reported as the IO error
+/// naming the directory. The failpoints `atomic-flush:<part>` (before the fsync),
+/// `atomic-flushed:<part>` (after it), `atomic-write:<part>` (before the rename),
+/// `atomic-written:<part>` (after it) and `dir-flush:<part>` (before the directory's fsync) fire
+/// for a target whose path holds `<part>`.
 pub fn write_atomic(
     path: &Path,
     data: &[u8],
@@ -109,7 +134,35 @@ pub(crate) fn write_atomic_parts(
     file_mode: FileMode,
     failpoints: &Failpoints,
 ) -> Result<(), Error> {
-    written_whole(path, parts, file_mode, Durability::Durable, failpoints).map(drop)
+    written_whole(
+        path,
+        parts,
+        file_mode,
+        Durability::Durable,
+        Naming::Now,
+        failpoints,
+    )
+    .map(drop)
+}
+
+/// [`write_atomic`] of a store file whose directory's flush is left to `unflushed`, which flushes
+/// each directory once however many files were written in it: what a merge writes of the files it
+/// brings in, flushing their directories at its end.
+pub fn write_atomic_unflushed(
+    path: &Path,
+    data: &[u8],
+    unflushed: &mut Unflushed,
+    failpoints: &Failpoints,
+) -> Result<(), Error> {
+    written_whole(
+        path,
+        &[data],
+        FileMode::Private,
+        Durability::Durable,
+        Naming::Batch(unflushed),
+        failpoints,
+    )
+    .map(drop)
 }
 
 /// [`write_atomic`] of a store file, with the identity of the file written, taken from its own
@@ -124,6 +177,7 @@ pub(crate) fn write_atomic_keyed(
         &[data],
         FileMode::Private,
         Durability::Durable,
+        Naming::Now,
         failpoints,
     )?;
     Ok(file.metadata().ok().as_ref().and_then(FileKey::of_meta))
@@ -135,9 +189,10 @@ pub(crate) fn write_atomic_keyed(
 /// whole, so that no reader sees it half-written; a crash may leave it lost, cut, zeroed or as it
 /// was before, and each costs a replay, where flushing it cost the
 /// command after every write as much again as the write (X05). The rename's failpoints
-/// (`atomic-write:`, `atomic-written:`) fire as for [`write_atomic`]; the flush's, with no fsync,
-/// do not. A bead killed between its write and its rename leaves the temporary file,
-/// which the projection's write-back removes, both caches' at once, before it writes either
+/// (`atomic-write:`, `atomic-written:`) fire as for [`write_atomic`]; the flushes', with no fsync
+/// of the file or of its directory, do not. A bead killed between its write and its rename leaves
+/// the temporary file, which the projection's write-back removes, both caches' at once, before it
+/// writes either
 /// ([`abandoned`], roll-lqjj.52). Journal temporaries are not swept. An interrupted first sync
 /// can leave up to eight prepared files, with a batch reaching four MiB plus the last file's
 /// overshoot. Readers ignore these files, but later processes can leave them on disk indefinitely.
@@ -151,22 +206,45 @@ pub(crate) fn write_cache_parts(
         parts,
         FileMode::Private,
         Durability::Cache,
+        Naming::Now,
         failpoints,
     )
     .map(drop)
 }
 
-/// `parts` written to a temporary file beside `path`, fsynced when `durable` is
-/// `Durability::Durable`, and renamed into place, the file written still open:
-/// [`write_atomic_parts`], [`write_atomic_keyed`] and [`write_cache_parts`].
+/// [`write_atomic`] of a store cache with no sum to find a torn file by, the journal memo: its
+/// file fsynced before the rename, so that a crash leaves the old memo or the new one whole, but
+/// not its directory after it, so that a power loss may leave the old one, which costs the next
+/// command a hash or a read of the files it no longer remembers. The failpoints fire as for
+/// [`write_atomic`] but for `dir-flush:`.
+pub(crate) fn write_cache_whole(
+    path: &Path,
+    data: &[u8],
+    failpoints: &Failpoints,
+) -> Result<(), Error> {
+    written_whole(
+        path,
+        &[data],
+        FileMode::Private,
+        Durability::Whole,
+        Naming::Now,
+        failpoints,
+    )
+    .map(drop)
+}
+
+/// `parts` written to a temporary file beside `path`, flushed as `durable` says, and renamed into
+/// place, the file written still open: [`write_atomic_parts`], [`write_atomic_unflushed`],
+/// [`write_atomic_keyed`], [`write_cache_parts`] and [`write_cache_whole`].
 fn written_whole(
     path: &Path,
     parts: &[&[u8]],
     private: FileMode,
     durable: Durability,
+    naming: Naming<'_>,
     failpoints: &Failpoints,
 ) -> Result<File, Error> {
-    prepared::parts(path, parts, private, durable, failpoints)?.install_file(failpoints)
+    prepared::parts(path, parts, private, durable, failpoints)?.install_file(naming, failpoints)
 }
 
 /// `.NAME.PID.tmp` beside `path`, its name's bytes kept as they are.

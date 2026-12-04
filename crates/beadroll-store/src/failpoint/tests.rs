@@ -47,7 +47,8 @@ fn every_action_reads_as_its_point_takes_it() {
         " push.reply@always=fail-reply ; publish.result=error(REMOTE_UNREACHABLE);\
          atomic-write:pending/=errno(ENOSPC);append.mid=torn-sigkill;clock@always=offset(-48h);\
          push.before=sleep(0);ownership.after-confirm=error(IO);\
-         atomic-flush:pending/=errno(ENOSPC);atomic-flushed:pending/=sleep(0)",
+         atomic-flush:pending/=errno(ENOSPC);atomic-flushed:pending/=sleep(0);\
+         dir-flush:claims/=errno(EIO)",
     )
     .unwrap();
     assert_eq!(
@@ -81,6 +82,14 @@ fn every_action_reads_as_its_point_takes_it() {
         fp.hit_path("atomic-write", written),
         Some(Fired::Errno(_))
     ));
+    assert_eq!(fp.hit_path("dir-flush", written), None);
+    assert_eq!(
+        fp.hit_path(
+            "dir-flush",
+            Path::new("/s/ws/events/0000ab01/claims/x.json")
+        ),
+        Some(Fired::Errno(rustix::io::Errno::IO.raw_os_error()))
+    );
     assert_eq!(
         points("clock=at(4429000000000000000)")
             .unwrap()
@@ -104,6 +113,8 @@ fn what_cannot_fire_as_written_is_refused() {
         "atomic-written:x=errno(ENOSPC)",
         "atomic-flush:=sigkill",
         "atomic-flushed:x=errno(ENOSPC)",
+        "dir-flush:=sleep(0)",
+        "dir-flush:x=skip",
         "publish.result=error(NO_SUCH_CODE)",
         "push.before=error(IO)",
         "backoff=exit(nine)",

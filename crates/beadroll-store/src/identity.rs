@@ -11,7 +11,7 @@ use beadroll_core::json::{self, Format, Object, Value};
 use beadroll_git::IoError;
 
 use crate::error::Error;
-use crate::fs::{FileMode, fsync, json_text, private_dir};
+use crate::fs::{FileMode, flush_parent, fsync, json_text, private_dir};
 use crate::settings::{Clock, Settings};
 
 /// A UUIDv7 event id: clock milliseconds followed by random bits. Clock order is for display;
@@ -49,12 +49,13 @@ pub fn replica_id(settings: &Settings) -> Result<Option<String>, Error> {
 
 /// The opaque id of this machine, minted first if it has none: what every event it writes
 /// carries. The file is written whole under a temporary name and then linked into place, so it is
-/// never seen half done, and the first writer wins.
+/// never seen half done, and the first writer wins; `BEAD_HOME` is flushed after the link, so that
+/// no event carries an id a power loss could take back.
 pub fn ensure_replica_id(settings: &Settings) -> Result<String, Error> {
     let home = settings.home()?;
     let path = home.join(layout::REPLICA);
     if !path.exists() {
-        private_dir(&home)?;
+        private_dir(&home, &settings.failpoints)?;
         mint(&path, settings)?;
     }
     read_replica_id(&path)
@@ -90,7 +91,9 @@ fn read_replica_id(path: &Path) -> Result<String, Error> {
     })
 }
 
-/// Writes a new identity beside `path` and links it into place; another process may win.
+/// Writes a new identity beside `path` and links it into place; another process may win. Either
+/// way the link and the temporary file's removal are flushed into the directory together
+/// ([`flush_parent`], the failpoint `dir-flush:<part>` naming `path`) before the id is used.
 fn mint(path: &Path, settings: &Settings) -> Result<(), Error> {
     let tmp = path.with_file_name(format!(".replica.{}.tmp", std::process::id()));
     let mut body = Object::new();
@@ -122,7 +125,8 @@ fn mint(path: &Path, settings: &Settings) -> Result<(), Error> {
     };
     // Always remove the temporary file after linking; a cleanup failure takes precedence.
     crate::journal::remove(&tmp)?;
-    linked.map_err(Error::Io)
+    linked.map_err(Error::Io)?;
+    flush_parent(path, &settings.failpoints)
 }
 
 /// The hostname up to its first dot.
