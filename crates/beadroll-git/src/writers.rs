@@ -1,7 +1,7 @@
 //! Persistent git writers: hash-object for blobs, mktree for trees and update-ref transactions
-//! for ref bookkeeping. Results match standalone commands. An unrepresentable request, such as a
-//! newline in a line-based name, returns [`NoAnswer`] before sending anything; invalid responses
-//! do likewise, allowing the caller to use the standalone command.
+//! for ref bookkeeping. Results match standalone commands. An unrepresentable request, such as an
+//! empty path, returns [`NoAnswer`] before sending anything; invalid responses do likewise,
+//! allowing the caller to use the standalone command.
 
 use std::io::Write as _;
 use std::os::unix::ffi::OsStrExt as _;
@@ -9,6 +9,23 @@ use std::path::Path;
 
 use crate::runner::Env;
 use crate::session::{NoAnswer, Session};
+use crate::text::c_quoted;
+
+/// The line by which `--stdin-paths` names `path`, its newline included: the path as it is, or
+/// quoted ([`c_quoted`]) where git would read another name from it. A newline would end the line
+/// early, a carriage return at its end is taken off with the newline, and a name beginning with a
+/// double quote is unquoted.
+pub fn path_line(path: &Path) -> Vec<u8> {
+    let bytes = path.as_os_str().as_bytes();
+    let odd = bytes.starts_with(b"\"") || bytes.iter().any(|b| matches!(b, b'\n' | b'\r'));
+    let mut line = if odd {
+        c_quoted(bytes).into_bytes()
+    } else {
+        bytes.to_vec()
+    };
+    line.push(b'\n');
+    line
+}
 
 /// Paths asked of `hash-object` at a time: their answers (one name a line) always fit in a pipe's
 /// buffer, so git never waits for bead to read while bead waits for git to read.
@@ -34,22 +51,18 @@ impl Hasher {
     }
 
     /// The blob names of the files at `paths`, in order: what `hash-object -w --no-filters
-    /// --stdin-paths` prints for them, one a line. Pre-send validation leaves the session usable;
-    /// any post-send failure poisons and reaps it so unread answers cannot shift a later call.
+    /// --stdin-paths` prints for them, one a line, each named by its [`path_line`]. Pre-send
+    /// validation (no path is empty) leaves the session usable; any post-send failure poisons and
+    /// reaps it so unread answers cannot shift a later call.
     pub fn hash(&mut self, paths: &[&Path]) -> Result<Vec<String>, NoAnswer> {
-        for path in paths {
-            let bytes = path.as_os_str().as_bytes();
-            // a newline ends the line early, a leading quote is unquoted: not the same question
-            if bytes.is_empty() || bytes.contains(&b'\n') || bytes.starts_with(b"\"") {
-                return Err(NoAnswer);
-            }
+        if paths.iter().any(|path| path.as_os_str().is_empty()) {
+            return Err(NoAnswer);
         }
         let mut names = Vec::with_capacity(paths.len());
         for chunk in paths.chunks(PATHS_AT_A_TIME) {
             let mut request = Vec::new();
             for path in chunk {
-                request.extend_from_slice(path.as_os_str().as_bytes());
-                request.push(b'\n');
+                request.extend(path_line(path));
             }
             self.session.send(&request)?;
             for _ in chunk {
@@ -247,7 +260,7 @@ mod tests {
             .string()
             .unwrap();
         let mut paths = vec![file.as_path(); PATHS_AT_A_TIME];
-        paths.push(Path::new("bad\npath"));
+        paths.push(Path::new(""));
 
         let mut hasher = Hasher::start(&env).unwrap();
         assert_eq!(hasher.hash(&paths), Err(NoAnswer));
@@ -258,6 +271,31 @@ mod tests {
             .unwrap();
         assert_eq!(found, format!("{oid} missing"));
         assert_eq!(hasher.hash(&[&file]).unwrap(), [oid]);
+    }
+
+    /// A path git would read another name from (a newline in it, a carriage return at its end, a
+    /// leading double quote) is named quoted, and hashed as the file it names: by the session, and
+    /// by a standalone `--stdin-paths` given the same lines.
+    #[test]
+    fn a_path_git_would_misread_is_hashed_as_the_file_it_names() {
+        let (dir, env) = repository();
+        let names = ["n\nl", "cr\r", "b\\s", "\"q"];
+        let files: Vec<std::path::PathBuf> =
+            names.iter().map(|name| dir.path().join(name)).collect();
+        let mut expected = Vec::new();
+        for (file, name) in files.iter().zip(names) {
+            std::fs::write(file, name).unwrap();
+            let blob = env.git(["hash-object", "--stdin"]).input(name);
+            expected.push(blob.string().unwrap());
+        }
+        let paths: Vec<&Path> = files.iter().map(|file| file.as_path()).collect();
+        let mut hasher = Hasher::start(&env).unwrap();
+        assert_eq!(hasher.hash(&paths).unwrap(), expected);
+        let lines: Vec<u8> = paths.iter().flat_map(|path| path_line(path)).collect();
+        let once = env.git(["hash-object", "--stdin-paths"]).input(lines);
+        assert_eq!(once.string().unwrap().lines().collect::<Vec<_>>(), expected);
+        assert_eq!(path_line(Path::new("\"q")), b"\"\\\"q\"\n");
+        assert_eq!(path_line(Path::new("plain")), b"plain\n");
     }
 
     /// AW17. A bad start or commit acknowledgement reaps the live ref writer immediately.

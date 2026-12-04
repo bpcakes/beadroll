@@ -12,9 +12,8 @@ use beadroll_store::{
 
 use super::Mode;
 use crate::error::Error;
-use crate::link::{Link, MergedTip, PublishMode, PublishOutcome};
+use crate::link::{Link, MergedTip, PublishMode, PublishOutcome, unmerged};
 use crate::receipts::RetireAfterSuccess;
-use crate::synchronise::unmerged;
 use crate::tx::confirm_ownership;
 
 /// The store paths belonging to one ownership attempt, derived once at preparation so later

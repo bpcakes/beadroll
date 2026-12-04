@@ -6,16 +6,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use beadroll_git::NoAnswer;
+use beadroll_git::{NoAnswer, path_line};
 use beadroll_store::{FileKey, Memo, REMOTE_REF, claim_files, claim_keys, relative, segment_files};
 
 use super::Link;
 use super::helpers::TreeBatch;
 use crate::error::Error;
-
-/// Files a standalone `hash-object` is given at a time, as arguments: few enough that their paths
-/// stay far below the system's limit on a command line.
-const PATHS_PER_HASH: usize = 256;
 
 /// What local journal blob names are needed for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,22 +76,17 @@ impl Link<'_> {
         Ok(blobs)
     }
 
-    /// Blobs for `paths`, in order, through persistent hash-object or standalone fallback. The
-    /// fallback names the files as arguments, as they are, where a line of `--stdin-paths` could
-    /// not hold a newline in one. Failures may indicate local damage.
+    /// Blobs for `paths`, in order, through persistent hash-object or standalone fallback. Both
+    /// read the files' names one a line, each quoted where git would read another name from it
+    /// ([`path_line`]). Failures may indicate local damage.
     fn hash_files(&mut self, paths: &[&Path]) -> Result<Vec<String>, Error> {
         match self.helpers.hash(&self.env, paths) {
             Ok(shas) => Ok(shas),
             Err(NoAnswer) => {
-                let mut shas = Vec::with_capacity(paths.len());
-                for chunk in paths.chunks(PATHS_PER_HASH) {
-                    let mut args = ["hash-object", "-w", "--no-filters", "--"]
-                        .map(OsStr::new)
-                        .to_vec();
-                    args.extend(chunk.iter().map(|path| path.as_os_str()));
-                    let printed = self.git(&args, None)?;
-                    shas.extend(printed.split_whitespace().map(str::to_owned));
-                }
+                let input = paths.iter().flat_map(|path| path_line(path)).collect();
+                let args = ["hash-object", "-w", "--no-filters", "--stdin-paths"].map(OsStr::new);
+                let printed = self.git(&args, Some(input))?;
+                let shas: Vec<String> = printed.split_whitespace().map(str::to_owned).collect();
                 if shas.len() != paths.len() {
                     return Err(Error::GitError(format!(
                         "git hash-object named {} blobs for {} files",

@@ -282,6 +282,12 @@ impl Link<'_> {
         Ok(blob.stdout)
     }
 
+    /// Whether `sync.git` lacks the object `oid` ([`tip_missing`] of its `cat-file -e`).
+    pub(super) fn lacks(&self, oid: &str) -> Result<bool, Error> {
+        let present = self.run(&[OsStr::new("cat-file"), "-e".as_ref(), oid.as_ref()])?;
+        Ok(tip_missing(&present))
+    }
+
     /// The tree of commit `tip`. A failed lookup may indicate local damage.
     pub(super) fn tip_tree(&mut self, tip: &str) -> Result<String, Error> {
         if let Ok(commit) = self.helpers.objects.get(tip)
@@ -294,8 +300,8 @@ impl Link<'_> {
     }
 }
 
-/// Whether `cat-file -e` of a fetched tip, which answered `present`, says `sync.git` lacks it: git
-/// ended failing by its own exit, not by a signal.
+/// Whether `cat-file -e` of a fetched tip (or any object), which answered `present`, says
+/// `sync.git` lacks it: git ended failing by its own exit, not by a signal.
 fn tip_missing(present: &Output) -> bool {
     !present.success() && !present.killed()
 }

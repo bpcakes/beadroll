@@ -3,8 +3,10 @@
 //!
 //! Before anything is pushed onto a head, the tree to publish is checked against that head's
 //! ([`Link::unmerged_journal`]): every journal file there must be in the new tree, whole. A store
-//! that lost records after its merge (a file truncated, removed or moved by hand) is answered as a
-//! push the remote rejected, and the next round's merge puts them back.
+//! that lost records after its merge (a file truncated, removed or moved by hand), or that cannot
+//! hold them as published, is answered with [`PublishOutcome::Unmerged`] and nothing is pushed.
+//! Unlike a rejection, that is not retried: the merge just made should have brought the records
+//! in, so the command ends with an error naming the file ([`unmerged`]).
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -12,11 +14,11 @@ use std::ffi::OsStr;
 use beadroll_core::event::FORMAT;
 use beadroll_core::json::{self, Format, Object, Value};
 use beadroll_git::{
-    Ended, KillScope, Object as GitObject, PushOutcome, blob_tree_id, push_outcome,
+    Ended, KillScope, Object as GitObject, PushOutcome, blob_tree_id, c_quoted, push_outcome,
 };
 use beadroll_store::{
-    Fired, WorkspaceLock, attempt_path, complete_prefix, encode_events, hex_token, layout,
-    relative, repair_tail, segment_files,
+    Fired, Workspace, WorkspaceLock, attempt_path, complete_prefix, encode_events, hex_token,
+    layout, relative, repair_tail, segment_files,
 };
 
 use super::helpers::TreeBatch;
@@ -63,9 +65,11 @@ pub enum PublishOutcome {
     /// Nothing was pushed: the tree to publish would have dropped records that the merged head
     /// holds at `path` and the store's copy does not. The merge brings those in, so this says the
     /// store lost them since, or cannot hold them as published (two paths that differ only in
-    /// case, on a filesystem that does not tell them apart): merging again may not help.
+    /// case, on a filesystem that does not tell them apart, or a name that is not UTF-8): merging
+    /// again may not help, and a caller ends with an error naming the file rather than retrying.
     Unmerged {
-        /// The journal file, by its path in the store and the published tree.
+        /// The journal file, by its path in the published tree and the store; a name that is not
+        /// UTF-8, which no store holds, quoted as git quotes it ([`c_quoted`]).
         path: String,
         /// The merged head's journal commit.
         commit: String,
@@ -79,13 +83,13 @@ pub enum PublishOutcome {
 
 impl PublishOutcome {
     /// Which of git's push outcomes this is, without its commit or what git said. A push held
-    /// back for records it would drop ([`PublishOutcome::Unmerged`]) is the rejection that a
-    /// fresh fetch and merge answers, when anything does.
+    /// back for records it would drop ([`PublishOutcome::Unmerged`]) counts as a refusal: nothing
+    /// landed, and another round of the same command would not get further.
     pub fn kind(&self) -> PushOutcome {
         match self {
             Self::Ok { .. } | Self::Unchanged { .. } => PushOutcome::Ok,
-            Self::Refused { .. } => PushOutcome::Refused,
-            Self::Rejected { .. } | Self::Unmerged { .. } => PushOutcome::Rejected,
+            Self::Refused { .. } | Self::Unmerged { .. } => PushOutcome::Refused,
+            Self::Rejected { .. } => PushOutcome::Rejected,
             Self::Uncertain { .. } => PushOutcome::Uncertain,
         }
     }
@@ -226,11 +230,14 @@ impl Link<'_> {
     /// update on the same head dies. Under the store lock; a head another link merged, or this one
     /// before a rebuild, is `IO`. Nothing is pushed that would drop records `parent` holds, a
     /// journal file of it missing from the new tree or cut short there: that is
-    /// [`PublishOutcome::Rejected`], as a head that moved is.
+    /// [`PublishOutcome::Unmerged`], which no retry answers, where a head that moved is
+    /// [`PublishOutcome::Rejected`], to fetch and merge again. A blob that check reads which does
+    /// not hash to its name, or is missing, is `SYNC_REPO_DAMAGED`.
     ///
     /// Failpoints: `publish.before` and `publish.result` (`error(CODE)` fails the publish) at its
-    /// start; `push.before`, `push.reply` (`fail-reply` turns an accepted push into a lost
-    /// acknowledgement) and `push.after-ok` around the push.
+    /// start; `publish.preflight` once the tree is made, before that check; `push.before`,
+    /// `push.reply` (`fail-reply` turns an accepted push into a lost acknowledgement) and
+    /// `push.after-ok` around the push.
     ///
     /// A head that was only fetched is not one to publish onto:
     ///
@@ -259,6 +266,7 @@ impl Link<'_> {
             return Err(Error::injected(code, "publish.result"));
         }
         let (tree, blobs) = self.tree(pending)?;
+        failpoints.hit("publish.preflight");
         let tip = parent.tip().map(|tip| tip.commit_oid());
         if let Some(head) = parent.tip() {
             let commit = head.commit_oid();
@@ -339,34 +347,39 @@ impl Link<'_> {
 
     /// The first journal file at `commit`, the merged head, that the tree to publish (`blobs`, by
     /// path in the store) would not hold whole: an attempt file that is not there as published,
-    /// or a segment whose complete records the outgoing one does not begin with. `None` when
-    /// every one is there, which a merge of `commit` leaves, a segment with no complete record
-    /// (never written to the store) left aside. Only what differs is read.
+    /// or a segment whose complete records the outgoing one does not begin with. A name that is
+    /// not UTF-8 is in no store, so in no tree to publish: one shaped as a journal file is named
+    /// quoted ([`c_quoted`]). `None` when every one is there, which a merge of `commit` leaves, a
+    /// segment with no complete record (never written to the store) left aside. Only what differs
+    /// is read.
     fn unmerged_journal(
         &mut self,
         commit: &str,
         blobs: &BTreeMap<String, String>,
     ) -> Result<Option<String>, Error> {
-        for (path, theirs) in self.listing(commit)? {
-            let Ok(path) = String::from_utf8(path) else {
-                continue; // a name no bead writes
-            };
-            let ours = blobs.get(&path);
+        for (name, theirs) in self.listing(commit)? {
+            let ours = std::str::from_utf8(&name)
+                .ok()
+                .and_then(|path| blobs.get(path));
             if ours == Some(&theirs) {
                 continue;
             }
-            if attempt_shaped(&path) {
-                return Ok(Some(path)); // immutable: any other content is not it
-            }
-            if !segment_shaped(&path) {
+            // an invalid byte reads as U+FFFD, never a `/`: the shape of the name as it is
+            let shape = String::from_utf8_lossy(&name);
+            let kept = if attempt_shaped(&shape) {
+                false // immutable: any other content is not it
+            } else if segment_shaped(&shape) {
+                let published = complete_prefix(&self.verified_blob(commit, &theirs)?);
+                match ours {
+                    Some(ours) => self.verified_blob(commit, ours)?.starts_with(&published),
+                    None => published.is_empty(),
+                }
+            } else {
                 continue;
-            }
-            let published = complete_prefix(&self.verified_blob(commit, &theirs)?);
-            let kept = match ours {
-                Some(ours) => self.verified_blob(commit, ours)?.starts_with(&published),
-                None => published.is_empty(),
             };
             if !kept {
+                let path = String::from_utf8(name)
+                    .unwrap_or_else(|unstored| c_quoted(unstored.as_bytes()));
                 return Ok(Some(path));
             }
         }
@@ -376,12 +389,21 @@ impl Link<'_> {
     /// The content of blob `oid`, read for the preflight of a publish onto `commit`, checked
     /// against its name: a loose object can hold another blob's well-formed content, which git
     /// reads back without a word, and a shorter one there would make records the remote holds
-    /// look kept. Content that does not hash to its name is `SYNC_REPO_DAMAGED`.
+    /// look kept. Content that does not hash to its name is `SYNC_REPO_DAMAGED`, and so is a blob
+    /// `sync.git` lacks: a failed read is diagnosed against `commit`, which does not reach the
+    /// blobs made for the tree to publish.
     fn verified_blob(&mut self, commit: &str, oid: &str) -> Result<Vec<u8>, Error> {
+        let data = match self.blob(commit, oid) {
+            Ok(data) => data,
+            Err(error) if !matches!(error, Error::SyncRepoDamaged(_)) && self.lacks(oid)? => {
+                return Err(self.damage(&format!("blob {oid} is missing")));
+            }
+            Err(error) => return Err(error),
+        };
         let object = GitObject {
             oid: oid.to_owned(),
             kind: "blob".to_owned(),
-            data: self.blob(commit, oid)?,
+            data,
         };
         if object.matches_name() {
             return Ok(object.data);
@@ -390,6 +412,23 @@ impl Link<'_> {
             "the content read for blob {oid} does not hash to that name"
         )))
     }
+}
+
+/// What a publish held back for records it would drop ([`PublishOutcome::Unmerged`], the remote's
+/// journal commit `commit` holding them at `path`) ends a sync or coordinated command with: `IO`,
+/// naming the file. The merge made under the same lock should have brought them in, so another
+/// round of the same command would only say the same.
+pub(crate) fn unmerged(ws: &Workspace, path: &str, commit: &str) -> Error {
+    beadroll_store::Error::io_message(format!(
+        "nothing was published: {path} on the remote (journal commit {commit}) holds records that \
+         this store ({}) lacks after merging it, and publishing would drop them from the remote. \
+         Either a file of the store changed during the command, or the store cannot hold that \
+         file as published: its name differs only in case from another's, on a filesystem that \
+         does not tell them apart, or is not UTF-8 (quoted, as git quotes it). Run `bead sync`, \
+         and if it says this again, compare the two",
+        ws.dir.display()
+    ))
+    .into()
 }
 
 /// The `mktree -z` input for ordinary files, allocated only for trees being written.

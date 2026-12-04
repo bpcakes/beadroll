@@ -15,11 +15,9 @@ use beadroll_store::{
 };
 
 use crate::error::Error;
-use crate::link::{Link, MergeFacts, MergedTip};
+use crate::link::{Link, MergeFacts, MergedTip, unmerged};
 use crate::receipts::{RetireAfterSuccess, Settlement, settle};
-use crate::synchronise::{
-    ROUNDS, Rebuild, conflict_detail, pause, refused, refused_attempt, unmerged,
-};
+use crate::synchronise::{ROUNDS, Rebuild, conflict_detail, pause, refused, refused_attempt};
 use crate::tx::{SweptPending, Tx, locked, with_lock_deferred, writing};
 use crate::{NetworkMode, PublishMode, PublishOutcome};
 

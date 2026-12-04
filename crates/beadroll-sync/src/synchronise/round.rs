@@ -3,9 +3,9 @@
 use beadroll_core::json::Object;
 use beadroll_store::{Sourced, Workspace, segment_files, sweep_pending};
 
-use super::{RenameBaseline, nothing_published, refused, unmerged};
+use super::{RenameBaseline, nothing_published, refused};
 use crate::error::Error;
-use crate::link::{Link, Merged};
+use crate::link::{Link, Merged, unmerged};
 use crate::tx::{SweptPending, with_lock_deferred};
 use crate::{PublishMode, PublishOutcome};
 
