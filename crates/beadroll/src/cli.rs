@@ -14,6 +14,7 @@ mod parse;
 mod recap;
 mod report;
 mod spec;
+mod standing;
 mod tempdir;
 mod texts;
 

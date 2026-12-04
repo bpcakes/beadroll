@@ -6,6 +6,7 @@
 mod commands;
 mod compat;
 mod hardening;
+mod landed;
 mod names;
 mod replay;
 mod settings;
