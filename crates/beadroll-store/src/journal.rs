@@ -336,9 +336,10 @@ pub fn extend_segment(path: &Path, more: &[u8]) -> Result<(), Error> {
 /// Writes an attempt of this machine's accepted here, `events/<machine>/claims/<id>.json`, whole,
 /// its directory flushed after it: a reader sees all of it or none of it, and once it returns a
 /// power loss leaves it there. The machine's first accepted claim in the workspace (no other in
-/// its directory) flushes every directory up to `BEAD_HOME`'s own entry ([`flush_up_to`]), as its
-/// first segment does: a claim, which offline has no copy on the remote, is never recorded under an
-/// identity or in a directory a power loss could take back. The attempt names listed in this phase
+/// its directory) first flushes every directory up to `BEAD_HOME`'s own entry ([`flush_up_to`]),
+/// as its first segment does, and a failure there leaves no claim for the next to count as first:
+/// a claim, which offline has no copy on the remote, is never recorded under an identity or in a
+/// directory a power loss could take back. The attempt names listed in this phase
 /// are forgotten, since a directory that gains a file within one tick of its listing keeps its
 /// identity, and so is the identity taken of the file ([`Workspace::forget_claims`]).
 pub fn write_attempt_file(ws: &Workspace, path: &Path, events: &[Value]) -> Result<(), Error> {
@@ -350,10 +351,13 @@ pub fn write_attempt_file(ws: &Workspace, path: &Path, events: &[Value]) -> Resu
             .iter()
             .all(|other| other == path)
     });
-    write_atomic(path, &data, FileMode::Private, failpoints)?;
+    // before the claim, as a first segment's before its first record: a chain flush that fails
+    // leaves no claim, so the next is a first claim still and flushes the chain again
     if let Some(claims) = claims.filter(|_| first) {
+        private_dirs(claims, failpoints)?;
         flush_up_to(claims, &ws.settings.home()?, failpoints)?;
     }
+    write_atomic(path, &data, FileMode::Private, failpoints)?;
     ws.forget_claims(path);
     Ok(())
 }

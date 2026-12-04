@@ -185,10 +185,11 @@ fn a_journals_first_segment_flushes_every_directory_up_to_its_home() {
     }
 }
 
-/// A machine's first accepted claim in a workspace flushes `claims/`, then every directory up
-/// to the one holding `BEAD_HOME`, as its first segment does, so that a machine whose first
-/// write there is a claim records it under an identity and in directories a power loss cannot
-/// take back; its later claims flush `claims/` alone.
+/// A machine's first accepted claim in a workspace flushes every directory up to the one holding
+/// `BEAD_HOME` before it is installed and flushed into `claims/`, as its first segment does, so
+/// that a machine whose first write there is a claim records it under an identity and in
+/// directories a power loss cannot take back; its later claims flush `claims/` alone. A chain
+/// flush that fails leaves no claim, so the next claim is first still and flushes it again.
 #[test]
 fn a_machines_first_claim_flushes_every_directory_up_to_its_home() {
     let home = tempfile::tempdir().unwrap();
@@ -206,11 +207,26 @@ fn a_machines_first_claim_flushes_every_directory_up_to_its_home() {
     write_attempt_file(&ws, &claims.join("b.json"), &[event(2)]).unwrap();
     assert_eq!(ws.settings.failpoints.hits(&part), 7, "claims/ alone");
 
-    let ws = workspace(home.path(), &format!("{part}@nth(5)=errno(EIO)"));
+    let ws = workspace(home.path(), &format!("{part}@nth(4)=errno(EIO)"));
     let claims = ws.events_dir.join("0000cd02").join(layout::CLAIMS);
     std::fs::create_dir_all(&claims).unwrap();
     let error = write_attempt_file(&ws, &claims.join("c.json"), &[event(3)]).unwrap_err();
-    assert_eq!(error, eio_at(home.path()));
+    assert_eq!(
+        error,
+        eio_at(home.path()),
+        "BEAD_HOME, holding the workspace"
+    );
+    assert_eq!(
+        dir_entries(&claims).unwrap(),
+        Vec::<PathBuf>::new(),
+        "no claim"
+    );
+    write_attempt_file(&ws, &claims.join("d.json"), &[event(4)]).unwrap();
+    assert_eq!(
+        ws.settings.failpoints.hits(&part),
+        4 + 6,
+        "the whole chain again, then claims/"
+    );
 }
 
 /// A machine's identity is flushed into `BEAD_HOME` once linked, before any event can carry
