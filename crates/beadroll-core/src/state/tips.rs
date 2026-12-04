@@ -1,5 +1,7 @@
-//! The branch tips an issue's events recorded: what tells a branch that moved while the issue was
-//! worked on from one only ever seen at the commit it started from.
+//! The branch tip an issue was last worked on, and whether someone who held the issue was there:
+//! what tells work on an issue from an event anyone made on it while working on something else.
+
+use std::sync::Arc;
 
 use super::{Comment, HydratedIssue, Issue};
 use crate::json::Value;
@@ -36,9 +38,10 @@ impl Issue {
     }
 
     /// Its last tip, when an event after its create recorded another place than the create did: an
-    /// issue nothing touched since it was made, or touched only where it was made, has none. Read
-    /// without its texts, so that a reader asks for the texts of these issues alone before it asks
-    /// [`HydratedIssue::branch_moved`].
+    /// issue nothing touched since it was made, or touched only where it was made, as one filed
+    /// from a branch that works on something else, has none. Read without its texts, so that a
+    /// reader asks for the texts of these issues alone before it asks
+    /// [`HydratedIssue::held_at_last_tip`].
     pub fn tip_since_created(&self) -> Option<Tip<'_>> {
         let last = self.last_tip()?;
         let created = self.origin.place.as_deref().and_then(Tip::of);
@@ -46,40 +49,33 @@ impl Issue {
     }
 }
 
-impl<'a> HydratedIssue<'a> {
-    /// The tips its events recorded, as far as it keeps them: where it was created, where each of
-    /// its claims was made (those that ended, the current one and the offline ones), where each
-    /// comment made here was written, and where it was last worked on. Of the other events (a
-    /// `set`, a label, a dependency) it keeps only the last one's place.
-    pub fn tips(self) -> Vec<Tip<'a>> {
+impl HydratedIssue<'_> {
+    /// Whether someone who held it was at its last tip: a claim on it was made there (one that
+    /// ended, the current one or an offline one), or someone who made such a claim commented
+    /// there. The last tip alone is where anyone last touched the issue: a comment, a label or a
+    /// priority given from a branch that works on something else records that branch too, and
+    /// says nothing of where the issue's own work is.
+    ///
+    /// Of a release, a `set` or a dependency the issue keeps the place only when it is its last
+    /// event, without who made it, so a holder who did nothing else there is not seen.
+    pub fn held_at_last_tip(self) -> bool {
         let issue = self.as_issue();
-        let ended = issue.claim_history.iter().map(|ended| &ended.claim.where_);
-        let offline = issue.provisional_claims.iter().map(|claim| &claim.where_);
-        let comments = issue.comments.iter().filter_map(|comment| match comment {
-            Comment::Native { where_, .. } => Some(where_),
-            Comment::Imported(_) => None,
-        });
-        std::iter::once(&issue.origin.place)
-            .chain(ended)
-            .chain(issue.claim.as_deref().map(|claim| &claim.where_))
-            .chain(offline)
-            .chain(comments)
-            .chain(std::iter::once(&issue.where_))
-            .filter_map(|place| place.as_deref().and_then(Tip::of))
-            .collect()
-    }
-
-    /// Whether its events recorded the branch it was last worked on at more than one commit: the
-    /// branch moved while the issue was worked on, by a commit made on it or by following another
-    /// branch. A branch created for the issue and not committed to since is recorded at one commit
-    /// however many events were made on it, and so is one whose every earlier event was made
-    /// elsewhere.
-    pub fn branch_moved(self) -> bool {
-        let Some(last) = self.as_issue().last_tip() else {
+        let Some(last) = issue.last_tip() else {
             return false;
         };
-        self.tips()
-            .iter()
-            .any(|tip| tip.branch == last.branch && tip.commit != last.commit)
+        let there = |place: &Option<Arc<Value>>| place.as_deref().and_then(Tip::of) == Some(last);
+        let ended = issue.claim_history.iter().map(|ended| &ended.claim);
+        let confirmed = (ended.chain(issue.claim.as_deref())).map(|c| (&c.owner, &c.where_));
+        let offline = (issue.provisional_claims.iter()).map(|c| (&c.owner, &c.where_));
+        let claims: Vec<(&Arc<str>, &Option<Arc<Value>>)> = confirmed.chain(offline).collect();
+        if claims.iter().any(|(_, place)| there(place)) {
+            return true;
+        }
+        issue.comments.iter().any(|comment| match comment {
+            Comment::Native { author, where_, .. } => {
+                there(where_) && claims.iter().any(|(owner, _)| *owner == author)
+            }
+            Comment::Imported(_) => false,
+        })
     }
 }

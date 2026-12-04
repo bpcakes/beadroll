@@ -7,7 +7,8 @@
 //! those issues, with what tells an abandoned session from one still at work beside this one. The
 //! third names work that is merged while its issue stays open, which nothing else in bead points
 //! at. Both are local: the store's state, and a fixed number of gits in this repository for the
-//! few issues whose own events show their branch moved ([`merged_work`]).
+//! few issues someone who held them last worked on away from where they were filed
+//! ([`merged_work`]).
 
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Int, Object, Value};
@@ -327,37 +328,51 @@ fn candidates(st: &State, me: &Label, others: Option<&OtherThreads>) -> Vec<Even
 }
 
 /// The issues among `examined`, in that order, whose last work was made on another branch than
-/// the default one and has since been merged into it. Each must pass two tests, so that an issue
-/// claimed or commented on from a branch just created, which records the default branch's own
-/// commit, is never named:
+/// the default one and has since been merged into it. Each must pass two tests:
 ///
-/// - its events recorded the branch it was last worked on at more than one commit
-///   ([`HydratedIssue::branch_moved`]), read from the journal alone, before git is asked anything;
-/// - that last commit is in the default branch and not on its first-parent history
+/// - someone who held it was at the tip it was last worked on
+///   ([`HydratedIssue::held_at_last_tip`]), read from the journal alone, before git is asked
+///   anything: a comment or a priority anyone gave it from a branch that works on something else
+///   is not its work;
+/// - that tip's commit is in the default branch and not on its first-parent history
 ///   ([`DefaultBranch::merged`]): a merge commit brought it in.
+///
+/// An issue claimed or commented on from a branch just created off the default branch records
+/// the default branch's own commit, which stays on that first-parent history however the branch
+/// is merged later, so the second test keeps it out. One commit recorded on the branch is
+/// enough: work on one branch and a single note from the branch it went out on is how most
+/// issues are left open after a merge.
+///
+/// That leaves two histories in which an issue is named although a branch with no commit of its
+/// own recorded another's commit, and the reader is told to verify, not that it is done:
+///
+/// - the branch was created from a commit of another branch, not of the default one (stacked on
+///   it), and that other branch was merged;
+/// - the default branch's commit it was created from has left the first-parent history: a merge
+///   made the other way round, with the default branch's old tip as its second parent.
 ///
 /// A git that cannot answer (no repository here, no default branch, no git) names nothing, and
 /// `prime` says the rest.
 fn merged_work<'s>(ws: &Workspace, st: &'s State, examined: &[EventId]) -> Vec<&'s Issue> {
-    let moved: Vec<(&Issue, Tip<'_>)> = (examined.iter())
+    let worked: Vec<(&Issue, Tip<'_>)> = (examined.iter())
         .filter_map(|uid| st.issue(*uid))
-        .filter(|issue| issue.hydrated().is_ok_and(HydratedIssue::branch_moved))
+        .filter(|issue| issue.hydrated().is_ok_and(HydratedIssue::held_at_last_tip))
         .filter_map(|issue| Some((issue, issue.last_tip()?)))
         .collect();
-    if moved.is_empty() {
+    if worked.is_empty() {
         return Vec::new();
     }
     let Ok(Some(default)) = DefaultBranch::find(&ws.settings) else {
         return Vec::new();
     };
-    let moved: Vec<(&Issue, Tip<'_>)> = (moved.into_iter())
+    let worked: Vec<(&Issue, Tip<'_>)> = (worked.into_iter())
         .filter(|(_, tip)| tip.branch != default.name())
         .collect();
-    let commits: Vec<&str> = moved.iter().map(|(_, tip)| tip.commit).collect();
+    let commits: Vec<&str> = worked.iter().map(|(_, tip)| tip.commit).collect();
     let Ok(merged) = default.merged(&commits) else {
         return Vec::new();
     };
-    (moved.into_iter().zip(merged))
+    (worked.into_iter().zip(merged))
         .filter(|(_, merged)| *merged)
         .map(|((issue, _), _)| issue)
         .collect()
