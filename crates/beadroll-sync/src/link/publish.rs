@@ -149,12 +149,23 @@ enum Ready {
 /// Filenames and blob names in a directory, in filename order.
 type BlobEntries<'a> = Vec<(&'a str, &'a str)>;
 
+/// A tree to publish, made by [`Link::tree`].
+struct Outgoing {
+    /// The tree's name.
+    tree: String,
+    /// The blob of every journal file in it, by its path in the store.
+    blobs: BTreeMap<String, String>,
+    /// The manifest's blob.
+    manifest: String,
+}
+
 impl Link<'_> {
     /// The tree to publish: the manifest and every journal file, with `pending`'s attempt at the
     /// place it will live if accepted. An interrupted write is never published. Its trees are made
     /// by one `mktree --batch`: the one the last fetch started, or one started now, ready when the
-    /// blobs are. With it, the blob of every journal file in it, by its path in the store.
-    fn tree(&mut self, pending: &[Value]) -> Result<(String, BTreeMap<String, String>), Error> {
+    /// blobs are. With it, the blob of every journal file in it, by its path in the store, and the
+    /// manifest's.
+    fn tree(&mut self, pending: &[Value]) -> Result<Outgoing, Error> {
         let mut trees = self.helpers.trees(&self.env);
         for path in segment_files(self.ws)? {
             repair_tail(self.ws, &path)?;
@@ -182,10 +193,14 @@ impl Link<'_> {
         manifest.insert("workspace".into(), Value::from(self.ws.id.as_str()));
         let mut manifest = json::write(&Value::from(manifest), Format::SORTED_ASCII)?;
         manifest.push('\n');
-        let manifest_sha = self.blob_of(manifest.into_bytes())?;
-        let top =
-            format!("040000 tree {events}\tevents\0100644 blob {manifest_sha}\tmanifest.json\0");
-        Ok((self.make_tree(&mut trees, top)?, blobs))
+        let manifest = self.blob_of(manifest.into_bytes())?;
+        let top = format!("040000 tree {events}\tevents\0100644 blob {manifest}\tmanifest.json\0");
+        let tree = self.make_tree(&mut trees, top)?;
+        Ok(Outgoing {
+            tree,
+            blobs,
+            manifest,
+        })
     }
 
     /// Every journal file's blob, by its path in the store, with `pending`'s attempt at the place
@@ -336,7 +351,11 @@ impl Link<'_> {
         pending: &[Value],
         fence: PublishMode,
     ) -> Result<Ready, Error> {
-        let (tree, blobs) = self.tree(pending)?;
+        let Outgoing {
+            tree,
+            blobs,
+            manifest,
+        } = self.tree(pending)?;
         self.ws.settings.failpoints.hit("publish.preflight");
         let tip = parent.tip().map(|tip| tip.commit_oid());
         if let Some(head) = parent.tip() {
@@ -348,15 +367,16 @@ impl Link<'_> {
                         commit: commit.to_owned(),
                     }));
                 }
-            } else if let Some(path) = self.unmerged_journal(commit, &blobs)? {
+            } else if let Some(path) = self.unmerged_journal(commit, &blobs, &manifest)? {
                 return Ok(Ready::Done(PublishOutcome::Unmerged {
                     path,
                     commit: commit.to_owned(),
                 }));
             }
         } else {
-            // a first publication: the push sends every blob
-            self.outgoing_present(blobs.values().map(String::as_str))?;
+            // a first publication: the push sends every blob, the manifest's too
+            let sent = blobs.values().chain([&manifest]).map(String::as_str);
+            self.outgoing_present(sent)?;
         }
         // there is a push to make: the `update-ref` for the ref after it starts while the commit is
         // made, and is ready when the push is done

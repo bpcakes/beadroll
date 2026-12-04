@@ -265,7 +265,8 @@ fn an_unreadable_batch_answer_ends_the_reading() {
 
 /// An object's type is found without reading it, as git finds it at each question: a blob, a
 /// tree, and `None` for one that is missing, including one removed after the git started. A name
-/// git cannot be asked about is no answer, never `None`.
+/// git cannot be asked about is no answer, never `None`, and never the type of the name a NUL in
+/// it would leave git reading.
 #[test]
 fn a_kind_is_found_as_git_finds_it_now_and_a_missing_object_is_none() {
     for format in ["sha1", "sha256"] {
@@ -296,5 +297,7 @@ fn a_kind_is_found_as_git_finds_it_now_and_a_missing_object_is_none() {
         );
         assert_eq!(objects.kind(""), Err(NoAnswer));
         assert_eq!(objects.kind("a\nb"), Err(NoAnswer));
+        assert_eq!(objects.kind(&format!("{tree}\0tail")), Err(NoAnswer));
+        assert_eq!(objects.kind(&tree), Ok(Some("tree".to_owned())), "{format}");
     }
 }

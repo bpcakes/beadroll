@@ -92,7 +92,8 @@ impl Objects {
     }
 
     fn found(&mut self, command: &str, name: &str) -> Result<Option<Object>, NoAnswer> {
-        if name.is_empty() || name.contains(['\n', '\r']) {
+        // git reads a request up to its line's end, and a name only up to a NUL in it
+        if name.is_empty() || name.contains(['\n', '\r', '\0']) {
             return Err(NoAnswer);
         }
         let session = match &mut self.session {

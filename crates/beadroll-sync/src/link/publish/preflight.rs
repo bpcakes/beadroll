@@ -3,8 +3,8 @@
 //! and attempts named by their id, under names in UTF-8: what the whole team reads, and what
 //! `bead sync` puts back if the store lost it. A file under any other name, which no merge brings
 //! in and no other machine reads, holds up no publish, as it never did. Each blob read is checked
-//! against its name, and every blob the push would send that the head does not hold is checked to
-//! be in `sync.git`.
+//! against its name, and every other blob the push would send, one the head lists under no name
+//! (the manifest's included), is checked to be in `sync.git`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
@@ -23,15 +23,21 @@ impl Link<'_> {
     /// one is there, which a merge of `commit` leaves, a segment with no complete record (never
     /// written to the store) left aside. The head's files are those its merge listed, every entry
     /// of a name listed twice included, when that was this link's last merge, else listed now;
-    /// only what differs is read. Then each blob of `blobs` at a path the head does not hold, which
-    /// the push would send, must be in `sync.git` ([`Link::outgoing_present`]).
+    /// only what differs is read. Then each blob of `blobs` and the manifest's, `manifest`, that
+    /// the head lists under no name, which the push would send whatever its path, must be in
+    /// `sync.git` ([`Link::outgoing_present`]), unless it was read whole here.
     pub(super) fn unmerged_journal(
         &mut self,
         commit: &str,
         blobs: &BTreeMap<String, String>,
+        manifest: &str,
     ) -> Result<Option<String>, Error> {
         let kept = self.known.listing(commit);
-        let Survey { differing, fresh } = match kept.map(|listing| survey(listing, blobs)) {
+        let surveyed = kept.map(|listing| survey(listing, blobs, manifest));
+        let Survey {
+            differing,
+            mut fresh,
+        } = match surveyed {
             Some(survey) => survey,
             None => {
                 let listing = self.listing(commit)?;
@@ -39,7 +45,7 @@ impl Link<'_> {
                     // a name that is not UTF-8 is no bead's, and no merge brings it in
                     Some((std::str::from_utf8(name).ok()?, oid.as_str()))
                 });
-                survey(named, blobs)
+                survey(named, blobs, manifest)
             }
         };
         for (path, theirs) in differing {
@@ -48,7 +54,11 @@ impl Link<'_> {
             } else {
                 let published = complete_prefix(&self.verified_blob(commit, &theirs)?);
                 match blobs.get(&path) {
-                    Some(ours) => self.outgoing_blob(commit, ours)?.starts_with(&published),
+                    Some(ours) => {
+                        // read whole and hashed: there as a blob
+                        fresh.remove(ours);
+                        self.outgoing_blob(commit, ours)?.starts_with(&published)
+                    }
                     None => published.is_empty(),
                 }
             };
@@ -150,19 +160,22 @@ struct Survey {
     /// The journal files of the listing that the tree does not hold as they are, in name order,
     /// with the head's objects: a name listed twice once for each.
     differing: Vec<(String, String)>,
-    /// The tree's blobs at paths the listing does not hold, which a push sends.
-    fresh: Vec<String>,
+    /// The tree's blobs, the manifest's included, that the listing holds under no name, which a
+    /// push sends: at a new path, or a changed one, whatever it is named.
+    fresh: BTreeSet<String>,
 }
 
-/// [`Survey`] of `blobs` against `listing`, a head's names with their objects.
+/// [`Survey`] of `blobs` and the manifest's blob, `manifest`, against `listing`, a head's names
+/// with their objects.
 fn survey<'a>(
     listing: impl Iterator<Item = (&'a str, &'a str)>,
     blobs: &BTreeMap<String, String>,
+    manifest: &str,
 ) -> Survey {
-    let mut held = BTreeSet::new();
+    let mut listed = BTreeSet::new();
     let mut differing = Vec::new();
     for (path, theirs) in listing {
-        held.insert(path);
+        listed.insert(theirs);
         if blobs.get(path).map(String::as_str) != Some(theirs)
             && (attempt_shaped(path) || segment_shaped(path))
         {
@@ -171,9 +184,11 @@ fn survey<'a>(
     }
     differing.sort();
     let fresh = blobs
-        .iter()
-        .filter(|(path, _)| !held.contains(path.as_str()))
-        .map(|(_, oid)| oid.clone())
+        .values()
+        .map(String::as_str)
+        .chain([manifest])
+        .filter(|oid| !listed.contains(oid))
+        .map(str::to_owned)
         .collect();
     Survey { differing, fresh }
 }
