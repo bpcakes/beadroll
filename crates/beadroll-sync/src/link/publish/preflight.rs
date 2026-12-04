@@ -3,9 +3,11 @@
 //! and attempts named by their id, under names in UTF-8: what the whole team reads, and what
 //! `bead sync` puts back if the store lost it. A file under any other name, which no merge brings
 //! in and no other machine reads, holds up no publish, as it never did. Each blob read is checked
-//! against its name.
+//! against its name, and every blob the push would send that the head does not hold is checked to
+//! be in `sync.git`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 
 use beadroll_git::Object as GitObject;
 use beadroll_store::{Workspace, complete_prefix, layout};
@@ -21,22 +23,23 @@ impl Link<'_> {
     /// one is there, which a merge of `commit` leaves, a segment with no complete record (never
     /// written to the store) left aside. The head's files are those its merge listed, every entry
     /// of a name listed twice included, when that was this link's last merge, else listed now;
-    /// only what differs is read.
+    /// only what differs is read. Then each blob of `blobs` at a path the head does not hold, which
+    /// the push would send, must be in `sync.git` ([`Link::outgoing_present`]).
     pub(super) fn unmerged_journal(
         &mut self,
         commit: &str,
         blobs: &BTreeMap<String, String>,
     ) -> Result<Option<String>, Error> {
         let kept = self.known.listing(commit);
-        let differing = match kept.map(|listing| differing(listing, blobs)) {
-            Some(differing) => differing,
+        let Survey { differing, fresh } = match kept.map(|listing| survey(listing, blobs)) {
+            Some(survey) => survey,
             None => {
                 let listing = self.listing(commit)?;
                 let named = listing.iter().filter_map(|(name, oid)| {
                     // a name that is not UTF-8 is no bead's, and no merge brings it in
                     Some((std::str::from_utf8(name).ok()?, oid.as_str()))
                 });
-                differing(named, blobs)
+                survey(named, blobs)
             }
         };
         for (path, theirs) in differing {
@@ -53,7 +56,41 @@ impl Link<'_> {
                 return Ok(Some(path));
             }
         }
+        self.outgoing_present(fresh.iter().map(String::as_str))?;
         Ok(None)
+    }
+
+    /// Checks that each blob of `oids`, which a push would send, is in `sync.git` as a blob, in one
+    /// `cat-file --batch-check` and without reading any. A prune racing the publish can take one
+    /// after the tree was made, and the push would then fail as a push. One missing, or of another
+    /// type, is `SYNC_REPO_DAMAGED`, which the command recovers from by making `sync.git` again.
+    pub(super) fn outgoing_present<'a>(
+        &mut self,
+        oids: impl Iterator<Item = &'a str>,
+    ) -> Result<(), Error> {
+        let oids: BTreeSet<&str> = oids.collect();
+        if oids.is_empty() {
+            return Ok(());
+        }
+        let mut input = Vec::new();
+        for oid in &oids {
+            input.extend_from_slice(oid.as_bytes());
+            input.push(b'\n');
+        }
+        let args = ["cat-file", "--batch-check"].map(OsStr::new);
+        let answer = self.git(&args, Some(input))?;
+        let mut lines = answer.lines();
+        for oid in oids {
+            // `OID blob SIZE`, or `OID missing`
+            let line = lines.next().unwrap_or_default();
+            let mut fields = line.split(' ');
+            if fields.next() != Some(oid) || fields.next() != Some("blob") {
+                return Err(self.damage(&format!(
+                    "blob {oid}, of the tree to publish, is missing or not a blob"
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// The content of blob `oid`, read for the preflight of a publish onto `commit`, checked
@@ -93,21 +130,37 @@ impl Link<'_> {
     }
 }
 
-/// The journal files of `listing` (names with their objects, a name listed twice once for each)
-/// that `blobs` does not hold as they are, in name order.
-fn differing<'a>(
+/// What a head's listing says of the tree to publish.
+struct Survey {
+    /// The journal files of the listing that the tree does not hold as they are, in name order,
+    /// with the head's objects: a name listed twice once for each.
+    differing: Vec<(String, String)>,
+    /// The tree's blobs at paths the listing does not hold, which a push sends.
+    fresh: Vec<String>,
+}
+
+/// [`Survey`] of `blobs` against `listing`, a head's names with their objects.
+fn survey<'a>(
     listing: impl Iterator<Item = (&'a str, &'a str)>,
     blobs: &BTreeMap<String, String>,
-) -> Vec<(String, String)> {
-    let mut differing: Vec<(String, String)> = listing
-        .filter(|(path, theirs)| {
-            blobs.get(*path).map(String::as_str) != Some(*theirs)
-                && (attempt_shaped(path) || segment_shaped(path))
-        })
-        .map(|(path, theirs)| (path.to_owned(), theirs.to_owned()))
-        .collect();
+) -> Survey {
+    let mut held = BTreeSet::new();
+    let mut differing = Vec::new();
+    for (path, theirs) in listing {
+        held.insert(path);
+        if blobs.get(path).map(String::as_str) != Some(theirs)
+            && (attempt_shaped(path) || segment_shaped(path))
+        {
+            differing.push((path.to_owned(), theirs.to_owned()));
+        }
+    }
     differing.sort();
-    differing
+    let fresh = blobs
+        .iter()
+        .filter(|(path, _)| !held.contains(path.as_str()))
+        .map(|(_, oid)| oid.clone())
+        .collect();
+    Survey { differing, fresh }
 }
 
 /// What a publish held back for records it would drop ([`super::PublishOutcome::Unmerged`], the
@@ -122,11 +175,12 @@ pub(crate) fn unmerged(ws: &Workspace, path: &str, commit: &str) -> Error {
          this store ({}) lacks after merging it, and publishing would drop them from the remote. \
          If a file of the store changed during the command, `bead sync` puts back the records it \
          lost; if one of this machine's own segments was rewritten rather than cut short, that \
-         sync stops with JOURNAL_FORK instead. If sync says this again, the store cannot hold the file as \
-         published, and no sync will change that: \
-         the remote's tree lists the name twice, with different contents, or the name differs \
-         only in case from another's, on a filesystem that does not tell them apart. Compare the \
-         entries `git ls-tree -r {commit} -- events/` lists in {}",
+         sync stops with JOURNAL_FORK instead. If sync says this again, first make sure nothing \
+         outside bead writes to the store's files, which would cut it short again. If nothing \
+         does, the store cannot hold the file as published: the remote's tree lists the name \
+         twice, with different contents, or the name differs only in case from another's, on a \
+         filesystem that does not tell them apart. Compare the entries \
+         `git ls-tree -r {commit} -- events/` lists in {}",
         ws.dir.display(),
         ws.dir.join(layout::SYNC_GIT).display(),
     ))

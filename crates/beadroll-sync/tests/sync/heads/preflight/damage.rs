@@ -1,17 +1,20 @@
 //! What the preflight reads is checked: a blob that does not hash to its name, on either side, is
 //! `SYNC_REPO_DAMAGED` and nothing is pushed, and a blob made for the tree to publish that
-//! `sync.git` lacks, or holds as another type, is damage the command recovers from.
+//! `sync.git` lacks, or holds as another type, is damage the command recovers from, whether the
+//! check reads it or only finds it there before the push sends it.
 
 use std::fs;
 use std::path::Path;
 
 use beadroll_core::code::Code;
-use beadroll_store::{Endpoint, Workspace, claim_files, replica_id};
+use beadroll_store::{Endpoint, Workspace, claim_files, pending_dir, replica_id};
 use beadroll_sync::{Error, Link, PublishMode, PublishOutcome, locked, synchronise};
-use beadroll_test_support::Sandbox;
+use beadroll_test_support::{Machine, Sandbox};
 
 use super::super::published;
-use crate::support::{Gate, actor, alongside, claim_command, pending_ids, sandbox, workspace};
+use crate::support::{
+    Gate, actor, alongside, claim_command, pending_ids, sandbox, text, workspace,
+};
 
 /// The preflight reads blobs from `sync.git`, where a loose object can hold another blob's content
 /// that git reads back without a word. One there that would make a cut-short segment look whole
@@ -149,6 +152,69 @@ fn a_blob_of_the_tree_to_publish_gone_before_its_check_is_damage_the_command_rec
     assert_eq!(damaged(&ws), 3, "sync.git was made again");
     assert!(pending_ids(&ws).is_empty(), "no attempt left pending");
     assert_eq!(claim_files(&ws).unwrap().len(), 1, "the claim, confirmed");
+}
+
+/// A blob the push would send that no check reads, at a path the merged head does not hold (a
+/// claim's own attempt), or of a first publication (its segment), gone from `sync.git` before the
+/// push is `SYNC_REPO_DAMAGED` all the same, found before any push starts: the sync and the claim
+/// each make `sync.git` again and publish, and the claim leaves no pending attempt.
+#[test]
+fn a_new_blob_of_the_tree_to_publish_gone_before_the_push_is_damage_the_command_recovers_from() {
+    let sandbox = sandbox();
+    let origin = Endpoint::at(sandbox.origin());
+    let a = Machine::new(&sandbox, "a");
+    a.bead(["init", "--prefix", "ex", "--offline"]);
+    let key = text(&a.bead(["create", "x", "--offline"]).expect("a create")["id"]);
+    assert_eq!(sandbox.remote_journal(), None, "nothing published yet");
+    let ws = workspace(&a, sandbox.origin(), &[]);
+    let me = replica_id(&ws.settings).unwrap().unwrap();
+    let segment = ws.events_dir.join(&me).join("000001.jsonl");
+    let git_dir = ws.dir.join("sync.git");
+    let lose = |path: &Path| {
+        let oid = blob_name(path, &git_dir);
+        let oid = oid.trim();
+        fs::remove_file(git_dir.join("objects").join(&oid[..2]).join(&oid[2..])).unwrap();
+    };
+    let paused = |gate: &Gate| {
+        let faults = gate.at("publish.preflight");
+        workspace(&a, sandbox.origin(), &[("BEAD_FAILPOINTS", &faults)])
+    };
+
+    let first = Gate::new(&sandbox, "first-preflight");
+    let paused_first = paused(&first);
+    let (synced, met) = alongside(
+        || synchronise(&paused_first, &origin),
+        |done| first.meet(done, || lose(&segment)),
+    );
+    let synced = synced.unwrap();
+    assert_eq!(met, Some(()));
+    assert_eq!(damaged(&ws), 1, "sync.git was made again");
+    assert!(synced.tip.is_some());
+    assert_eq!(synced.tip, sandbox.remote_journal());
+
+    let head = sandbox.remote_journal();
+    let claiming = Gate::new(&sandbox, "claim-new-blob");
+    let paused_claim = paused(&claiming);
+    let pending = pending_dir(&ws);
+    let lose_attempt = || {
+        let attempts: Vec<_> = fs::read_dir(&pending)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+            .collect();
+        assert_eq!(attempts.len(), 1, "{attempts:?}");
+        lose(&attempts[0]);
+    };
+    let (claimed, met) = alongside(
+        || claim_command(&paused_claim, &actor(&a), &key),
+        |done| claiming.meet(done, lose_attempt),
+    );
+    claimed.unwrap();
+    assert_eq!(met, Some(()));
+    assert_eq!(damaged(&ws), 2, "sync.git was made again");
+    assert!(pending_ids(&ws).is_empty(), "no attempt left pending");
+    assert_eq!(claim_files(&ws).unwrap().len(), 1, "the claim, confirmed");
+    assert_ne!(sandbox.remote_journal(), head);
 }
 
 /// What git says to `args` in the repository at `git_dir`.

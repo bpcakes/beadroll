@@ -35,7 +35,7 @@ use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use beadroll_core::json::{Object, Value};
 use beadroll_git::{
@@ -53,9 +53,18 @@ use crate::tx::Spent;
 use self::helpers::Helpers;
 use self::known::KnownObjects;
 
-/// What each link, and each `sync.git` a link has made again, is known by to the heads it hands
-/// out ([`FetchedHead`], [`MergedTip`]): never reused within a process.
-static NEXT_LINK_ID: AtomicU64 = AtomicU64::new(1);
+/// What the next link, or `sync.git` a link makes again, is known by to the heads it hands out
+/// ([`FetchedHead`], [`MergedTip`]): taken by [`next_link_id`], never reused within a process. A
+/// lock, not a 64-bit atomic, which not every target bead builds for has.
+static NEXT_LINK_ID: Mutex<u64> = Mutex::new(1);
+
+/// A link identity no other link or `sync.git` of this process has had.
+fn next_link_id() -> u64 {
+    let mut next = NEXT_LINK_ID.lock().unwrap_or_else(PoisonError::into_inner);
+    let id = *next;
+    *next = id.wrapping_add(1);
+    id
+}
 
 /// Whether a remote has its own configured push URL.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -327,7 +336,7 @@ impl<'a> Link<'a> {
         one_repository(ws, &env, remote)?;
         Ok(Link {
             ws,
-            link_id: NEXT_LINK_ID.fetch_add(1, Ordering::Relaxed),
+            link_id: next_link_id(),
             url: remote.url.clone(),
             own_push_url: remote.own_push_url,
             remote_name: format!("bead-{}", hex_token(12)),
@@ -507,7 +516,7 @@ impl<'a> Link<'a> {
     pub fn rebuild(&mut self, lock: &WorkspaceLock<'_>) -> Result<(), Error> {
         self.require_workspace_lock(lock)?;
         self.before_replacement();
-        self.link_id = NEXT_LINK_ID.fetch_add(1, Ordering::Relaxed);
+        self.link_id = next_link_id();
         let aside = self.git_dir.with_file_name(format!(
             "sync.git.damaged-{}",
             self.ws.settings.clock.real_ns()

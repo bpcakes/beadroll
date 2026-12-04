@@ -39,8 +39,10 @@ pub(crate) enum MemoRead {
 
 /// The memo's first line: what it is, and the version of its layout. Each file follows as its path
 /// in the store, a NUL, then its identity, its lines and its blob (`-` when not known), separated
-/// by spaces and ended by a newline.
-const HEADER: &[u8] = b"bead journal memo 1\n";
+/// by spaces and ended by a newline. Version 2 is the first whose blobs were hashed with a name
+/// holding a newline read as one path: a version-1 memo, which may remember the blob of another
+/// file under such a name, is read as none, and every file is hashed again once.
+const HEADER: &[u8] = b"bead journal memo 2\n";
 
 /// Where `ws` keeps its memo: in `sync.git`, whose objects the blobs it remembers are.
 pub fn memo_path(ws: &Workspace) -> PathBuf {

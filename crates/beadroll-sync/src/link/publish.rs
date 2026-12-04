@@ -269,7 +269,9 @@ impl Link<'_> {
     /// journal file of it missing from the new tree or cut short there: that is
     /// [`PublishOutcome::Unmerged`], which no retry answers, where a head that moved is
     /// [`PublishOutcome::Rejected`], to fetch and merge again. A blob that check reads which does
-    /// not hash to its name, or is missing, is `SYNC_REPO_DAMAGED`.
+    /// not hash to its name, or is missing, is `SYNC_REPO_DAMAGED`, as is any blob the push would
+    /// send (every blob of the tree at a path `parent` does not hold, or of a first publication)
+    /// that `sync.git` lacks or holds as another type.
     ///
     /// Failpoints: `publish.before` and `publish.result` (`error(CODE)` fails the publish) at its
     /// start; `publish.preflight` once the tree is made, before that check; `push.before`,
@@ -352,6 +354,9 @@ impl Link<'_> {
                     commit: commit.to_owned(),
                 }));
             }
+        } else {
+            // a first publication: the push sends every blob
+            self.outgoing_present(blobs.values().map(String::as_str))?;
         }
         // there is a push to make: the `update-ref` for the ref after it starts while the commit is
         // made, and is ready when the push is done

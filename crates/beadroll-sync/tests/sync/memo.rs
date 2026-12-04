@@ -230,7 +230,7 @@ fn a_memo_that_is_missing_stale_or_unreadable_is_not_trusted() {
         (all.clone(), quiet.tree.clone())
     );
 
-    std::fs::write(&memo, b"bead journal memo 1\nnot a record").expect("a memo");
+    std::fs::write(&memo, b"bead journal memo 2\nnot a record").expect("a memo");
     assert_eq!(round(&ws, origin).hashed, all, "an unreadable memo");
     assert_eq!(
         settled_round(&ws, origin).hashed,

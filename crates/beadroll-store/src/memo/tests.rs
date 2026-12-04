@@ -35,6 +35,27 @@ fn a_memo_reads_back_as_it_was_written() {
     assert_eq!(parse(HEADER, &|_| true), Some(BTreeMap::new()));
 }
 
+/// A memo of version 1, written before a name holding a newline was hashed as one path, is none
+/// whatever it holds: a blob it remembers under such a name may be another file's, so every file
+/// is hashed again rather than trusted.
+#[test]
+fn a_memo_of_the_version_before_newline_names_hashed_whole_is_none() {
+    let mut memo = Memo::default();
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    memo.set(
+        "events/odd\nname/000001.jsonl",
+        key(10),
+        Some(3),
+        Some(sha.into()),
+    );
+    memo.set("events/m/000001.jsonl", key(4), Some(1), Some(sha.into()));
+    let text = String::from_utf8(memo.render()).unwrap();
+    let older = text.replacen("bead journal memo 2\n", "bead journal memo 1\n", 1);
+    assert_ne!(older, text);
+    assert_eq!(parse(older.as_bytes(), &|_| true), None);
+    assert_eq!(parse(older.as_bytes(), &|path| !path.contains('\n')), None);
+}
+
 #[test]
 fn a_memo_that_is_not_whole_is_none() {
     let mut memo = Memo::default();
@@ -49,7 +70,7 @@ fn a_memo_that_is_not_whole_is_none() {
     }
     let text = String::from_utf8(written.clone()).unwrap();
     for wrong in [
-        text.replace("bead journal memo 1", "bead journal memo 2"),
+        text.replace("bead journal memo 2", "bead journal memo 3"),
         text.replace(" 3 ", " +3 "),
         text.replace(" 3 ", " three "),
         text.replace(sha, &sha.to_uppercase()),
@@ -86,9 +107,9 @@ fn a_memo_read_for_some_files_is_checked_whole() {
     // out of order: not as one is written
     let mut lines: Vec<&str> = text[HEADER.len()..].split_inclusive('\n').collect();
     lines.swap(1, 2);
-    let swapped = format!("{}{}", "bead journal memo 1\n", lines.concat());
-    assert_eq!(parse(swapped.as_bytes(), &|_| true), None);
-    assert_eq!(parse(swapped.as_bytes(), &segments), None);
+    let swapped = [HEADER, lines.concat().as_bytes()].concat();
+    assert_eq!(parse(&swapped, &|_| true), None);
+    assert_eq!(parse(&swapped, &segments), None);
 }
 
 #[test]

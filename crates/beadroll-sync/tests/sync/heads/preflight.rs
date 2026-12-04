@@ -219,6 +219,11 @@ fn a_round_whose_publish_would_drop_records_ends_naming_the_file() {
         let said = error.to_string();
         assert!(said.starts_with("nothing was published: "), "{said}");
         assert!(said.contains(&segment_path), "{said}");
+        // another round can be held back for a writer outside bead, so that comes first
+        let outside = said.find("nothing outside bead writes").expect(&said);
+        let permanent = said.find("lists the name twice").expect(&said);
+        assert!(outside < permanent, "{said}");
+        assert!(!said.contains("no sync will change that"), "{said}");
     };
 
     let publishing = Gate::new(&sandbox, "sync-publishing");

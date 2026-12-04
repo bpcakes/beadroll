@@ -117,7 +117,7 @@ pub(crate) fn damage(ws: &Workspace, how: &str) {
             file.set_times(FileTimes::new().set_modified(later))
                 .expect("a time");
         }
-        "garbage" => std::fs::write(&memo, b"bead journal memo 1\nnot a record").expect("a memo"),
+        "garbage" => std::fs::write(&memo, b"bead journal memo 2\nnot a record").expect("a memo"),
         "an attempt file's fields" => {
             // a line as a memo is not written, among lines of files the count reads
             let text = std::fs::read_to_string(&memo).expect("a memo");
