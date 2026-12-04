@@ -9,7 +9,9 @@
 mod preflight;
 mod standalone;
 
+use std::ffi::OsStr;
 use std::fs;
+use std::os::unix::ffi::OsStrExt as _;
 
 use beadroll_core::code::Code;
 use beadroll_core::json::Value;
@@ -253,6 +255,35 @@ fn published_machine_names_reach_the_next_tree_byte_for_byte() {
         assert_eq!(entry(&after).map(|(_, oid)| oid), Some(machine.clone()));
     }
     assert_eq!(after.len(), before.len(), "{after:?}");
+}
+
+/// A journal file in the store whose path is not UTF-8, which bead never writes and a merge never
+/// brings in, fails the merge with `VALIDATION` naming it, before anything is hashed or pushed:
+/// read as text, it would be published under a name that is not its own. A filesystem that refuses
+/// such a name (`EILSEQ`, as APFS does) holds no such file, and leaves nothing to check.
+#[test]
+fn a_store_journal_whose_name_is_not_utf8_fails_the_merge_before_any_push() {
+    let sandbox = sandbox();
+    let origin = Endpoint::at(sandbox.origin());
+    let (_a, ws, _key) = published(&sandbox);
+    let odd = ws.events_dir.join(OsStr::from_bytes(b"n\xff\nx"));
+    match fs::create_dir(&odd) {
+        Err(error) if error.raw_os_error() == Some(rustix::io::Errno::ILSEQ.raw_os_error()) => {
+            return;
+        }
+        made => made.unwrap(),
+    }
+    fs::write(odd.join("000001.jsonl"), b"{}\n").unwrap();
+    let head = sandbox.remote_journal();
+
+    let mut link = Link::new(&ws, &origin).unwrap();
+    let fetched = link.fetch().unwrap();
+    let Err(error) = locked(&ws, |lock| link.merge(lock, &fetched)) else {
+        panic!("the merge took a name that is not UTF-8");
+    };
+    assert_eq!(error.code(), Code::Validation, "{error}");
+    assert!(error.to_string().contains(r"n\xFF\nx"), "{error}");
+    assert_eq!(sandbox.remote_journal(), head);
 }
 
 /// A pending attempt's place in the tree is made from its first event's replica and id, which

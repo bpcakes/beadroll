@@ -7,7 +7,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use beadroll_git::{NoAnswer, path_line};
-use beadroll_store::{FileKey, Memo, REMOTE_REF, claim_files, claim_keys, relative, segment_files};
+use beadroll_store::{FileKey, Memo, REMOTE_REF, claim_files, claim_keys, segment_files};
 
 use super::Link;
 use super::helpers::TreeBatch;
@@ -40,8 +40,7 @@ impl Link<'_> {
             .chain(claim_keys(ws, &attempts).iter().copied())
             .collect::<Vec<_>>();
         let files: Vec<&PathBuf> = segments.iter().chain(attempts.iter()).collect();
-        let names: Vec<String> = files.iter().map(|file| relative(ws, file)).collect();
-        distinct_names(&files, &names)?;
+        let names = store_names(&ws.dir, &files)?;
         let present: BTreeSet<&str> = names.iter().map(String::as_str).collect();
         let memo = self.memo.get_or_insert_with(|| Memo::load(ws));
         memo.retain(|name| present.contains(name));
@@ -185,22 +184,26 @@ impl Link<'_> {
     }
 }
 
-/// Refuses two journal files whose store names (`names`, as [`relative`] reads `files`, a byte
-/// that is not UTF-8 as U+FFFD) read as the same text: a tree holds one entry for the name, so one
-/// file would replace the other and never reach the remote. Only a directory made by hand in the
-/// store is named so, since a merge writes no name that is not UTF-8.
-fn distinct_names(files: &[&PathBuf], names: &[String]) -> Result<(), Error> {
-    let mut seen: BTreeMap<&str, &Path> = BTreeMap::new();
-    for (file, name) in files.iter().zip(names) {
-        if let Some(first) = seen.insert(name, file.as_path()) {
-            return Err(Error::Validation(format!(
-                "the journal files {first:?} and {:?} would both be published as {name:?}, as \
-                 bead publishes names in UTF-8: move the one bead did not write out of the store",
-                file.as_path()
-            )));
-        }
-    }
-    Ok(())
+/// Each of `files` by its path in the store at `dir`, refused (`VALIDATION`) unless that path is
+/// UTF-8. Bead writes no other name, and a merge brings none in. Read as text, a byte that is not
+/// UTF-8 becomes U+FFFD: the file would be published under a name that is not its own, which
+/// this store's next merge would look for in vain, and two such names could come to one entry and
+/// lose a file. Only the path within the store counts, not how `dir` itself is spelled.
+fn store_names(dir: &Path, files: &[&PathBuf]) -> Result<Vec<String>, Error> {
+    files
+        .iter()
+        .map(|file| {
+            let name = file.strip_prefix(dir).unwrap_or(file);
+            let text = name.to_str().ok_or_else(|| {
+                Error::Validation(format!(
+                    "the journal file {name:?} in {} has a name that is not UTF-8, which bead \
+                     never writes and cannot publish as it is: move it out of the store",
+                    dir.display()
+                ))
+            })?;
+            Ok(text.to_owned())
+        })
+        .collect()
 }
 
 #[cfg(test)]
