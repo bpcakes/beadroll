@@ -17,8 +17,8 @@ use crate::link::{Link, PublishMode};
 use crate::receipts::{Accepted, Receipts, RetireAfterSuccess};
 use crate::tx::confirm_ownership;
 
-/// How a coordinated command went ([`coordinated_until_answered`](super::coordinated_until_answered)): how its change was made, and
-/// the attempt the remote accepted for it, this run's or an earlier run's it recognised, whose
+/// How a coordinated command went ([`super::coordinated_until_answered`]): how its change was made,
+/// and the attempt the remote accepted for it, this run's or an earlier run's it recognised, whose
 /// receipt stays until the caller has answered.
 #[derive(Debug)]
 pub struct Coordinated {
@@ -26,6 +26,16 @@ pub struct Coordinated {
     pub mode: Mode,
     /// The attempt the remote accepted, its receipt kept: `None` when nothing was pushed.
     pub accepted: Option<Accepted>,
+}
+
+impl Coordinated {
+    /// A command whose change was made `mode`, with no attempt pushed for it.
+    pub(super) fn unpushed(mode: Mode) -> Coordinated {
+        Coordinated {
+            mode,
+            accepted: None,
+        }
+    }
 }
 
 /// The store paths belonging to one ownership attempt, derived once at preparation so later

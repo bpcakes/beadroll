@@ -141,14 +141,11 @@ fn coordinate<E: From<Error>>(
     receipts: Receipts,
     mut build: impl FnMut(&mut Tx<'_>, Mode) -> Result<Mode, E>,
 ) -> Result<Coordinated, E> {
-    let remote = match connection(ws, network_mode, remote).map_err(E::from)? {
+    let named = remote;
+    let remote = match connection(ws, network_mode, named).map_err(E::from)? {
         Connection::Remote(remote) => remote,
         Connection::Local(mode) => {
-            let mode = writing(ws, actor, |tx| build(tx, mode))?;
-            return Ok(Coordinated {
-                mode,
-                accepted: None,
-            });
+            return writing(ws, actor, |tx| build(tx, mode)).map(Coordinated::unpushed);
         }
     };
     let mut link = Link::new(ws, &remote).map_err(E::from)?;
@@ -199,7 +196,7 @@ fn coordinate<E: From<Error>>(
             let prepared = deferred.push_prepared(prepared);
             if built.is_err() {
                 // refused, but the fetch took in what the remote holds: that is published
-                note_fetched(ws, &remote, &remote_counts);
+                note_fetched(ws, &remote, named, &remote_counts);
             }
             let answer = built?;
             if prepared.append(ws)? {
@@ -211,12 +208,9 @@ fn coordinate<E: From<Error>>(
             if prepared.ownership.is_empty() {
                 // nothing to push, so no publication records what the fetch took in: it is the
                 // remote's all the same, and not this machine's to publish
-                note_fetched(ws, &remote, &remote_counts);
+                note_fetched(ws, &remote, named, &remote_counts);
                 stale.retire()?; // nothing to settle: this command went through
-                return Ok(Some(Coordinated {
-                    mode: answer,
-                    accepted: None,
-                }));
+                return Ok(Some(Coordinated::unpushed(answer)));
             }
             let pending = PendingAttempt::prepare(ws, &prepared.ownership, signature, answer)?;
             let outcome = pending.publish(ws, &mut link, tip.as_deref())?;
@@ -417,16 +411,25 @@ fn note_remote_published(ws: &Workspace, remote: &Endpoint, counts: &HashMap<Str
 /// of ownership to push (a claim of an issue already held, `claim --next` with nothing ready): each
 /// file the remote holds is published as far as the remote holds it, raised and never lowered, so
 /// that what the fetch brought (another machine's events) is not counted as this machine's to
-/// publish, while what is only here still is. Counts recorded for another place than `endpoint`
-/// (`published_to`, after a one-call `--remote`) are left as they are: what this remote holds
-/// says nothing of what that one does. Counts it raises are saved with `endpoint` as their place,
-/// as `note_sync` saves its own, so that none is read later as another remote's. Bookkeeping, as
+/// publish, while what is only here still is. Only `endpoint`'s counts are raised, and saved with
+/// it as their place (`published_to`), as `note_sync` saves its own. Counts of another place are
+/// left as they are, and so are counts with no place recorded when a remote is `named` for this
+/// call: those are the usual remote's, as `unpublished_count` reads them. Bookkeeping, as
 /// `note_sync` is: it never turns the refusal into another failure, nor the answer into one.
-fn note_fetched(ws: &Workspace, endpoint: &Endpoint, remote: &HashMap<String, usize>) {
+fn note_fetched(
+    ws: &Workspace,
+    endpoint: &Endpoint,
+    named: Option<&OsStr>,
+    remote: &HashMap<String, usize>,
+) {
     let Ok(meta) = ws.metadata(MetadataRead::Lenient) else {
         return;
     };
-    if (meta.value("published_to")).is_some_and(|to| *to != published_to(ws, endpoint)) {
+    let theirs = match meta.value("published_to") {
+        Some(to) => *to == published_to(ws, endpoint),
+        None => named.is_none(),
+    };
+    if !theirs {
         return;
     }
     let counts = meta.published();
@@ -457,11 +460,8 @@ fn note_fetched(ws: &Workspace, endpoint: &Endpoint, remote: &HashMap<String, us
     for (name, held) in updated.into_iter().chain(added) {
         published.insert(name.to_owned(), Value::Int(held));
     }
-    let place = published_to(ws, endpoint);
-    let _ = ws.save_meta(&[
-        ("published", Value::from(published)),
-        ("published_to", place),
-    ]);
+    let place = ("published_to", published_to(ws, endpoint));
+    let _ = ws.save_meta(&[("published", Value::from(published)), place]);
 }
 
 /// Settlement either allows a fresh transaction (carrying its deferred receipt batch) or finishes
