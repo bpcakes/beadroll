@@ -7,6 +7,7 @@ use beadroll_core::json::{Int, Object, Value};
 use beadroll_store::view_outline;
 
 use super::args::{TextValidity, resolve_arg};
+use super::statuses::filterable;
 use super::{
     Context, Failure, Filters, Outcome, first, listed, need_tracker, say_not_shown, select,
     split_args,
@@ -101,7 +102,8 @@ fn filters(
 }
 
 /// Issues (open ones by default), by priority, creation time and key; `--limit 0` lists them all,
-/// and the text says how many a limit left out ([`say_not_shown`]).
+/// and the text says how many a limit left out ([`say_not_shown`]). A status no issue can have is
+/// refused ([`filterable`]), never answered as a tracker without issues is.
 pub(crate) fn list(ctx: &Context<'_>, args: &ListArgs) -> Result<Outcome, Failure> {
     let st = view_outline(ctx.ws)?;
     need_tracker(&st)?;
@@ -116,6 +118,7 @@ pub(crate) fn list(ctx: &Context<'_>, args: &ListArgs) -> Result<Outcome, Failur
             &args.id,
         )
     };
+    filterable(&st, &filters.status)?;
     let items = select(&st, &filters)?;
     let total = items.len();
     let limit = &args.filters.limit;

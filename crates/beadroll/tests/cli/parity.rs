@@ -14,6 +14,7 @@ use beadroll_test_support::{Json, Machine, git, json_id, json_ids};
 
 mod actors;
 mod inputs;
+mod paths;
 mod pending;
 mod receipts;
 mod retries;
