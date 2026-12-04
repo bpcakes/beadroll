@@ -221,26 +221,26 @@ fn a_blank_status_is_no_filter() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
     let open = printed_id(a.bead(["create", "open one"]));
+    let blocked = printed_id(a.bead(["create", "blocked one"]));
+    a.bead(["update", &blocked, "--status", "blocked"]);
     let closed = printed_id(a.bead(["create", "closed one"]));
     a.bead(["close", &closed, "--reason", "done"]);
-    assert_eq!(listed(&a, &[]), std::slice::from_ref(&open));
-    // the default leaves the closed issue out, so no filter, none matched and all differ
-    for status in ["", " ", "open,"] {
-        assert_eq!(
-            listed(&a, &["-s", status]),
-            std::slice::from_ref(&open),
-            "{status:?}"
-        );
+    // the default lists the blocked issue and leaves the closed one out, so no filter, `open`
+    // alone, nothing matched and every status all answer differently
+    let mut shown = vec![open.clone(), blocked.clone()];
+    shown.sort();
+    assert_eq!(listed(&a, &[]), shown);
+    for (status, wanted) in [("", &shown), (" ", &shown), ("open,", &vec![open.clone()])] {
+        assert_eq!(&listed(&a, &["-s", status]), wanted, "{status:?}");
         let human = a.run(["list", "-s", status]);
         assert_eq!(human.returncode(), 0, "{status:?}: {human:?}");
-        assert!(
-            human.stdout.contains(open.as_str()),
-            "{status:?}: {human:?}"
-        );
-        assert!(
-            !human.stdout.contains(closed.as_str()),
-            "{status:?}: {human:?}"
-        );
+        for id in [&open, &blocked, &closed] {
+            assert_eq!(
+                human.stdout.contains(id.as_str()),
+                wanted.contains(id),
+                "{status:?} {id}: {human:?}"
+            );
+        }
     }
 }
 
