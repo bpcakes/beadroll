@@ -10,8 +10,8 @@ use beadroll_core::text::{str_of, strip};
 use beadroll_sync::writing_spent;
 
 use super::{
-    Context, Failure, Outcome, arg_text, encodable, holds_nothing, need_tracker, read_utf8,
-    resolve_arg, view_of,
+    Context, Failure, Line, Outcome, arg_text, encodable, holds_nothing, need_tracker, read_utf8,
+    resolve_arg, view_of, written,
 };
 use crate::commands::args::TextValidity;
 
@@ -57,9 +57,9 @@ pub(crate) fn comments(ctx: &Context<'_>, args: &CommentArgs) -> Result<Outcome,
         Some(Value::Array(items)) => items.clone(),
         _ => Vec::new(),
     };
-    let mut lines: Vec<String> = comments
+    let mut lines: Vec<Line> = comments
         .iter()
-        .map(|c| {
+        .flat_map(|c| {
             let or = |key: &str| {
                 c.get(key)
                     .filter(|v| v.truthy())
@@ -67,11 +67,11 @@ pub(crate) fn comments(ctx: &Context<'_>, args: &CommentArgs) -> Result<Outcome,
             };
             let created: String = or("created_at").chars().take(16).collect();
             let text = c.get("text").map(str_of).unwrap_or_default();
-            format!("[{created}] {}: {text}", or("author"))
+            written("", &format!("[{created}] {}:", or("author")), &text)
         })
         .collect();
     if lines.is_empty() {
-        lines.push("No comments".to_owned());
+        lines.push("No comments".into());
     }
     Ok(Outcome::new(Value::Array(comments), lines).answered_from(st))
 }
