@@ -365,6 +365,11 @@ impl Issue {
         self.where_.as_deref()
     }
 
+    /// When an event last touched it, as it shows `updated_at`; `""` when that is not text.
+    pub fn updated_at(&self) -> &str {
+        self.stamps.updated_at.as_str().unwrap_or_default()
+    }
+
     /// Where it was closed, until reopened.
     pub fn closed_on(&self) -> Option<&Value> {
         self.closed_on.as_deref()

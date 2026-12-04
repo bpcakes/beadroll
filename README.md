@@ -131,12 +131,19 @@ starts a session with `bead prime`, which reports its identity, held issues,
 workflow, and error codes.
 
 bead detects Claude Code, Codex, and Cursor session identities from their
-environments. A claim belongs to the agent thread that made it. To continue your
-own work in a new session:
+environments. A claim belongs to the agent thread that made it, so a new
+session holds nothing. `bead prime` names the issues other threads of the same
+agent hold on this machine, with their branch and how long each thread has been
+idle. To continue your own work in a new session:
 
 ```sh
 bead takeover ID -r "same task, new session"
 ```
+
+`bead prime` also names open issues whose branch a merge commit has brought
+into the default branch, to verify and close. It asks only the local
+repository, and leaves out work that was fast-forwarded, rebased, or squashed,
+which it cannot tell apart from the default branch's own commits.
 
 Use `--actor NAME` or `BEAD_ACTOR` for an explicit identity. Verify who owns a
 task before taking it over; claims never expire automatically.

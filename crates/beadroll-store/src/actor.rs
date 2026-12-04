@@ -170,6 +170,65 @@ impl Actor {
     }
 }
 
+impl Actor {
+    /// The owner labels of this actor's agent on machine `replica` under other threads than its
+    /// own: what an earlier or a parallel session of the same agent on this machine holds, which
+    /// this one does not ([`Label::is`]). `None` for an actor with a name (`--actor`,
+    /// `BEAD_ACTOR`): the name is its whole label on every machine and thread, so what any session
+    /// under that name holds is its own already.
+    pub fn other_threads(&self, replica: &str) -> Option<OtherThreads> {
+        let member = |key: &str| self.value.get(key).and_then(Value::as_str);
+        let (agent, named) = match &self.given {
+            Some(given) => (
+                given.agent.as_bytes().to_vec(),
+                given.name.as_ref().is_some_and(|name| !name.is_empty()),
+            ),
+            None => (
+                member("agent").unwrap_or("human").as_bytes().to_vec(),
+                self.value.get("name").is_some_and(Value::truthy),
+            ),
+        };
+        (!named).then(|| OtherThreads {
+            agent,
+            machine: format!("@{replica}"),
+            own: self.label(replica),
+        })
+    }
+}
+
+/// The owner labels of one agent on one machine under every thread but one
+/// ([`Actor::other_threads`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OtherThreads {
+    agent: Vec<u8>,
+    /// `@` and the machine's id, as a label ends.
+    machine: String,
+    own: Label,
+}
+
+impl OtherThreads {
+    /// The thread `owner` names, `""` when it names none, when that label is the agent's on the
+    /// machine and not the actor's own: `agent@machine` or `agent:THREAD@machine`. `None` for
+    /// every other owner: another agent, another machine, a name, the actor itself.
+    pub fn thread_of<'o>(&self, owner: &'o str) -> Option<&'o str> {
+        if self.own.is(owner) {
+            return None;
+        }
+        let rest = owner.strip_suffix(self.machine.as_str())?;
+        match rest.as_bytes().strip_prefix(self.agent.as_slice())? {
+            [] => Some(""),
+            // the agent's bytes end where the colon, a character of its own, begins
+            [b':', ..] => rest.get(self.agent.len() + 1..),
+            _ => None,
+        }
+    }
+
+    /// The agent, as bead prints it: a `?` for each byte that is not UTF-8.
+    pub fn agent(&self) -> String {
+        printed_text(&self.agent)
+    }
+}
+
 /// Whether `name` ends in `@` and eight lowercase hex digits, as a thread's label ends in its
 /// machine's id.
 fn ends_in_a_machine(name: &[u8]) -> bool {

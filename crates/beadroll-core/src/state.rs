@@ -13,6 +13,7 @@ mod runs;
 mod seen;
 mod small;
 mod texts;
+mod tips;
 
 use indexmap::IndexMap;
 
@@ -40,6 +41,7 @@ pub(crate) use runs::used;
 pub(crate) use seen::{Arena, Knowledge, Place, raise, reached};
 pub use small::{IdMap, IdSet, VecMap};
 pub use texts::{Stored, TextPlace, Texts, is_text};
+pub use tips::Tip;
 
 /// A problem replay reports: an unusable record, or an event it could not apply.
 #[derive(Clone, Debug, PartialEq, Eq)]

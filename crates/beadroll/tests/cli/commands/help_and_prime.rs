@@ -1,6 +1,8 @@
 //! The overview, one command's help, `prime` and `onboard`, with and without a
 //! tracker.
 
+mod standing;
+
 use std::path::Path;
 use std::process::Command;
 

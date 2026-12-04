@@ -17,6 +17,7 @@ mod fs;
 mod history;
 mod identity;
 mod journal;
+mod landed;
 pub mod layout;
 mod listing;
 mod memo;
@@ -28,7 +29,7 @@ mod settings;
 mod testing;
 mod workspace;
 
-pub use actor::{Actor, Label, detect_actor, nearest_harness};
+pub use actor::{Actor, Label, OtherThreads, detect_actor, nearest_harness};
 pub use discover::{
     checked_config, derived_shaped, find_workspace, moved_workspaces, tracked_config_warning,
     workspaces_named,
@@ -49,6 +50,7 @@ pub use journal::{
     pending_files, pending_listed, pending_paths, read_attempt, receipt_files, remove, repair_tail,
     segment_files, sweep_pending, view, view_outline, write_attempt_file,
 };
+pub use landed::DefaultBranch;
 pub use memo::{FileKey, Memo, memo_path};
 pub use place::{capture_where, merged_into_default, object_format};
 pub use projection::{

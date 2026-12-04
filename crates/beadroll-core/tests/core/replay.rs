@@ -2,6 +2,7 @@
 //! validation and cycles.
 
 mod ancestry;
+mod branch_tips;
 mod builders;
 mod comment_ids;
 mod cycles;
