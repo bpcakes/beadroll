@@ -3,7 +3,8 @@
 //! loses to another machine's claim of the chosen issue is followed by a round that takes the
 //! issue after it, as many times as its bound allows and no more; a push that loses to anything
 //! else chooses the same issue again. A run stopped once the remote had accepted its claim, and
-//! before its answer was written, is answered for by the next run, which claims nothing more. The
+//! before its answer was written, is answered for by the next run, which claims nothing more,
+//! whether the claim was confirmed at once, after a lost push reply or by recognising it. The
 //! losing pushes are made with gates between a round's fetch and its push, never with timing, so
 //! machine a runs this build.
 
@@ -182,10 +183,12 @@ fn claim_next_run_again_after_the_remote_accepted_it_answers_with_the_issue_it_t
 /// written.
 const BEFORE_THE_ANSWER: &str = "view.before-load-pending=exit(97)";
 
-/// `bead claim --next` on `machine`, stopped by [`BEFORE_THE_ANSWER`]: it printed nothing.
-fn stopped_before_the_answer(machine: &Machine) {
+/// `bead claim --next` on `machine` with the failpoint specs `faults`, stopped by
+/// [`BEFORE_THE_ANSWER`]: it printed nothing.
+fn stopped_before_the_answer(machine: &Machine, faults: &[&str]) {
+    let specs = [faults, &[BEFORE_THE_ANSWER]].concat().join(";");
     let stopped = machine.cmd(["claim", "--next"]);
-    let stopped = stopped.env("BEAD_FAILPOINTS", BEFORE_THE_ANSWER).run();
+    let stopped = stopped.env("BEAD_FAILPOINTS", &specs).run();
     assert_eq!(stopped.returncode(), 97, "{}", stopped.stderr);
     assert_eq!(stopped.stdout, "");
 }
@@ -198,7 +201,7 @@ fn stopped_before_the_answer(machine: &Machine) {
 fn claim_next_stopped_before_it_answers_is_answered_for_by_the_next_run() {
     let sandbox = crate::sandbox();
     let (a, _b) = two_machines(&sandbox, 3);
-    stopped_before_the_answer(&a);
+    stopped_before_the_answer(&a, &[]);
     assert_eq!(holder(&a, "ex-1").as_deref(), Some("a-thread-0001"));
     assert_eq!(receipts(&a).len(), 1, "the receipt went before the answer");
     let again = a.run(["claim", "--next", "--json"]);
@@ -211,6 +214,33 @@ fn claim_next_stopped_before_it_answers_is_answered_for_by_the_next_run() {
     assert_eq!(next(&a, &[]), ["ex-2"]);
 }
 
+/// A `claim --next` whose push the remote took but whose reply was lost, so that its next round
+/// found the claim on the remote and confirmed it, keeps its receipt as a confirmed claim does:
+/// stopped before its answer was written, it is answered for by the next run, which claims nothing
+/// more.
+#[test]
+fn claim_next_recovered_after_a_lost_push_reply_and_stopped_before_it_answers_is_answered_for() {
+    let sandbox = crate::sandbox();
+    let (a, _b) = two_machines(&sandbox, 3);
+    stopped_before_the_answer(&a, &["push.reply=fail-reply", "backoff@always=skip"]);
+    let info = a.bead(["info"]).expect("info prints a document");
+    let recovered = "the lost reply was not recovered in that run";
+    assert_eq!(
+        info["pending_ownership"],
+        Json::Array(Vec::new()),
+        "{recovered}"
+    );
+    assert_eq!(holder(&a, "ex-1").as_deref(), Some("a-thread-0001"));
+    assert_eq!(receipts(&a).len(), 1, "the receipt went before the answer");
+    let again = a.run(["claim", "--next", "--json"]);
+    assert_eq!(again.returncode(), 0, "{}", again.stderr);
+    let again = parse_json(&again.stdout).expect("a list");
+    assert_eq!(json_ids(&again), ["ex-1"]);
+    assert_eq!(count(&ops(&a, "ex-1"), "claim"), 1, "claimed again");
+    assert_eq!(holder(&a, "ex-2"), None);
+    assert!(receipts(&a).is_empty(), "the answered receipt was kept");
+}
+
 /// A run that recognised an earlier run's accepted claim, stopped in its turn before its answer was
 /// written, leaves the receipt as it found it: the run after it still answers with that issue.
 #[test]
@@ -218,7 +248,7 @@ fn claim_next_retry_stopped_before_it_answers_leaves_the_receipt_for_the_next() 
     let sandbox = crate::sandbox();
     let (a, _b) = two_machines(&sandbox, 3);
     let signed = stopped_after_the_push(&a);
-    stopped_before_the_answer(&a);
+    stopped_before_the_answer(&a, &[]);
     let left = receipts(&a);
     assert_eq!(left.len(), 1, "{left:?}");
     assert_eq!(
