@@ -7,7 +7,6 @@
 
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::PermissionsExt;
 
 use beadroll_core::code::Code;
 use beadroll_core::json::Value;
@@ -16,7 +15,9 @@ use beadroll_sync::{Error, Link, PublishMode, PublishOutcome, PushOutcome, locke
 use beadroll_test_support::Sandbox;
 
 use super::{published, remote_commit_with};
-use crate::support::{Gate, actor, alongside, claim_command, pending_ids, sandbox, workspace};
+use crate::support::{
+    Gate, actor, alongside, claim_command, pending_ids, sandbox, workspace, workspace_with_tmp,
+};
 
 /// A store that lost published records after its merge would publish a tree without them. Each
 /// such publish is held back as `Unmerged`, naming the file, and nothing is pushed: an attempt
@@ -412,42 +413,47 @@ fn every_entry_of_a_name_the_head_lists_twice_is_checked() {
 
     let error = synchronise(&ws, &origin).unwrap_err();
     assert_eq!(error.code(), Code::Io, "{error}");
+    let shown = error.to_string();
     let opening = format!("nothing was published: events/0000ab99/claims/{id}.json on the remote");
-    assert!(error.to_string().starts_with(&opening), "{error}");
+    assert!(shown.starts_with(&opening), "{error}");
+    assert!(shown.contains("lists the name twice"), "{error}");
+    let listing = format!("`git ls-tree {head} events/0000ab99/claims/` lists in ");
+    assert!(shown.contains(&listing), "{error}");
     assert_eq!(sandbox.remote_journal(), Some(head));
 }
 
-/// A claim whose publish fails before any push, here at a segment of the store it cannot read,
-/// leaves neither its attempt nor its receipt: nothing was sent, so nothing is left for a later
-/// command to fence.
+/// A claim whose publish fails before git starts its push, while it makes the commit or sets the
+/// push up (here git's output files cannot be made: their directory is gone), leaves neither its
+/// attempt nor its receipt: nothing was sent, so nothing is left for a later command to fence.
 #[test]
-fn a_claim_whose_publish_fails_before_its_push_leaves_nothing_pending() {
+fn a_claim_whose_publish_fails_before_git_starts_its_push_leaves_nothing_pending() {
     let sandbox = sandbox();
     let (a, ws, key) = published(&sandbox);
     let head = sandbox.remote_journal();
-    let me = replica_id(&ws.settings).unwrap().unwrap();
-    let segment = ws.events_dir.join(&me).join("000001.jsonl");
-    let mode = |bits| fs::set_permissions(&segment, fs::Permissions::from_mode(bits)).unwrap();
-    let publishing = Gate::new(&sandbox, "claim-publishing");
-    let paused = workspace(
-        &a,
-        sandbox.origin(),
-        &[("BEAD_FAILPOINTS", &publishing.at("publish.before"))],
-    );
-    let (claimed, met) = alongside(
-        || claim_command(&paused, &actor(&a), &key),
-        |done| publishing.meet(done, || mode(0o000)),
-    );
-    mode(0o600);
-    let error = claimed.unwrap_err();
-    assert_eq!(met, Some(()));
-    assert_eq!(error.code(), Code::Io, "{error}");
-    assert!(
-        error.to_string().contains(segment.to_str().unwrap()),
-        "{error}"
-    );
-    assert_eq!(sandbox.remote_journal(), head);
-    let left: Vec<_> = fs::read_dir(pending_dir(&ws)).unwrap().collect();
-    assert!(left.is_empty(), "{left:?}");
-    assert!(claim_files(&ws).unwrap().is_empty(), "and never confirmed");
+    let tmp = sandbox.root().join("git-output");
+    let aside = sandbox.root().join("git-output-aside");
+    fs::create_dir(&tmp).unwrap();
+    for (n, failpoint) in ["publish.before", "push.before"].into_iter().enumerate() {
+        let publishing = Gate::new(&sandbox, &format!("claim-publishing-{n}"));
+        let faults = publishing.at(failpoint);
+        let paused =
+            workspace_with_tmp(&a, sandbox.origin(), &[("BEAD_FAILPOINTS", &faults)], &tmp);
+        let (claimed, met) = alongside(
+            || claim_command(&paused, &actor(&a), &key),
+            |done| publishing.meet(done, || fs::rename(&tmp, &aside).unwrap()),
+        );
+        assert_eq!(met, Some(()), "{failpoint}");
+        fs::rename(&aside, &tmp).unwrap();
+        let error = claimed.unwrap_err();
+        assert_eq!(error.code(), Code::Io, "{failpoint}: {error}");
+        let named = error.to_string().contains(tmp.to_str().unwrap());
+        assert!(named, "{failpoint}: {error}");
+        assert_eq!(sandbox.remote_journal(), head, "{failpoint}");
+        let left: Vec<_> = fs::read_dir(pending_dir(&ws)).unwrap().collect();
+        assert!(left.is_empty(), "{failpoint}: {left:?}");
+        assert!(
+            claim_files(&ws).unwrap().is_empty(),
+            "{failpoint}: never confirmed"
+        );
+    }
 }

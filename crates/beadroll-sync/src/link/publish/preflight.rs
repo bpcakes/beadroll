@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 
 use beadroll_git::Object as GitObject;
-use beadroll_store::{Workspace, complete_prefix};
+use beadroll_store::{Workspace, complete_prefix, layout};
 
 use crate::error::Error;
 use crate::link::Link;
@@ -110,13 +110,17 @@ fn differing<'a>(
 /// with: `IO`, naming the file. The merge made under the same lock should have brought them in, so
 /// another round of the same command would only say the same.
 pub(crate) fn unmerged(ws: &Workspace, path: &str, commit: &str) -> Error {
+    let folder = path.rsplit_once('/').map_or(path, |(folder, _)| folder);
     beadroll_store::Error::io_message(format!(
         "nothing was published: {path} on the remote (journal commit {commit}) holds records that \
          this store ({}) lacks after merging it, and publishing would drop them from the remote. \
-         Either a file of the store changed during the command, or the store cannot hold that \
-         file as published: its name differs only in case from another's, on a filesystem that \
-         does not tell them apart. Run `bead sync`, and if it says this again, compare the two",
-        ws.dir.display()
+         If a file of the store changed during the command, `bead sync` settles it. If that says \
+         this again, the store cannot hold the file as published, and no sync will change that: \
+         the remote's tree lists the name twice, with different contents, or the name differs \
+         only in case from another's, on a filesystem that does not tell them apart. Compare the \
+         entries `git ls-tree {commit} {folder}/` lists in {}",
+        ws.dir.display(),
+        ws.dir.join(layout::SYNC_GIT).display(),
     ))
     .into()
 }

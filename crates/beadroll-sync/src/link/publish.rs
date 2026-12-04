@@ -16,7 +16,7 @@ use std::ffi::OsStr;
 
 use beadroll_core::event::FORMAT;
 use beadroll_core::json::{self, Format, Object, Value};
-use beadroll_git::{Ended, KillScope, PushOutcome, blob_tree_id, push_outcome};
+use beadroll_git::{Ended, KillScope, PushOutcome, Stopped, blob_tree_id, push_outcome};
 use beadroll_store::{
     Fired, WorkspaceLock, attempt_path, encode_events, hex_token, layout, relative, repair_tail,
     segment_files,
@@ -67,8 +67,9 @@ pub enum PublishOutcome {
     },
     /// Nothing was pushed: the tree to publish would have dropped records that the merged head
     /// holds at `path` and the store's copy does not. The merge brings those in, so this says the
-    /// store lost them since, or cannot hold them as published (two paths that differ only in
-    /// case, on a filesystem that does not tell them apart): merging again may not help, and a
+    /// store lost them since, or cannot hold them as published (a name the head's tree lists
+    /// twice, or two that differ only in case on a filesystem that does not tell them apart):
+    /// merging again may not help, and a
     /// caller ends with an error naming the file rather than retrying. Only journal files a merge
     /// brings in count: one under a name no merge takes is no other machine's to keep.
     Unmerged {
@@ -123,10 +124,11 @@ impl PublishOutcome {
 
 /// A [`Link::publish`] that failed, by where it stopped.
 pub(crate) enum PublishError {
-    /// Before its push started: nothing was sent.
+    /// Before git started its push (its output files or its process could not be made among
+    /// them): nothing was sent.
     Unsent(Error),
-    /// At its push, or what `publish.result` injects in place of one: the remote may have taken
-    /// it.
+    /// Once git started its push, or what `publish.result` injects in place of one: the remote
+    /// may have taken it.
     Pushing(Error),
 }
 
@@ -309,7 +311,7 @@ impl Link<'_> {
             )));
         }
         match self.ready(parent, note, pending, fence).map_err(unsent)? {
-            Ready::Push(commit) => self.push(commit).map_err(PublishError::Pushing),
+            Ready::Push(commit) => self.push(commit),
             Ready::Done(outcome) => Ok(outcome),
         }
     }
@@ -354,8 +356,9 @@ impl Link<'_> {
         Ok(Ready::Push(self.git(&args, None)?))
     }
 
-    /// Pushes `commit` to the coordination ref as a fast-forward, and says what came of it.
-    fn push(&mut self, commit: String) -> Result<PublishOutcome, Error> {
+    /// Pushes `commit` to the coordination ref as a fast-forward, and says what came of it. A
+    /// failure before git started is [`PublishError::Unsent`].
+    fn push(&mut self, commit: String) -> Result<PublishOutcome, PublishError> {
         let failpoints = std::sync::Arc::clone(&self.ws.settings.failpoints);
         let refspec = format!("{commit}:{}", self.ref_name);
         // through the link's remote, as `git push NAME` pushes (its own push URL as it is);
@@ -364,7 +367,8 @@ impl Link<'_> {
         // git option.
         failpoints.hit("push.before");
         let pushed = self
-            .remote_env()?
+            .remote_env()
+            .map_err(PublishError::Unsent)?
             .git([
                 OsStr::new("push"),
                 "--porcelain".as_ref(),
@@ -375,15 +379,16 @@ impl Link<'_> {
             ])
             .timeout(self.ws.settings.net_timeout)
             .reap(KillScope::Client)
-            .run();
+            .launch();
         let mut push = match pushed {
             Ok(push) => push,
-            Err(error @ beadroll_git::Error::Timeout { .. }) => {
+            Err(Stopped::Unstarted(error)) => return Err(PublishError::Unsent(error.into())),
+            Err(Stopped::Started(error @ beadroll_git::Error::Timeout { .. })) => {
                 return Ok(PublishOutcome::Uncertain {
                     detail: error.to_string(),
                 });
             }
-            Err(error) => return Err(error.into()),
+            Err(Stopped::Started(error)) => return Err(PublishError::Pushing(error.into())),
         };
         let mut judged = push_outcome(push.ended, &push.stdout, &push.stderr, &refspec);
         if failpoints.hit("push.reply") == Some(Fired::FailReply) && judged.0 == PushOutcome::Ok {

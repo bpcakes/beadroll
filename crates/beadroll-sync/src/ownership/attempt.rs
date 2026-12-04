@@ -220,8 +220,8 @@ impl<'a> PendingAttempt<'a> {
         let outcome = match published {
             Ok(outcome) => Some(outcome),
             Err(PublishError::Unsent(error)) => {
-                // Nothing was sent (a tree or a check of it that failed, local cache damage among
-                // them), so retiring the never-pushed pending files avoids a spurious fence commit
+                // Nothing was sent (a tree or a check of it that failed, local cache damage, or a
+                // push git never started), so retiring the never-pushed pending files avoids a spurious fence commit
                 // on the next round or command and leaves no orphan if the rebuild allowance is
                 // spent. Best-effort: if cleanup itself fails, a later fence settles them.
                 let _ = self.files.drop_pending();
