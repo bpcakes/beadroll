@@ -17,7 +17,7 @@ use beadroll_test_support::Sandbox;
 
 use super::{published, remote_commit_with};
 use crate::support::{
-    Gate, actor, alongside, claim_command, pending_ids, sandbox, workspace, workspace_with_tmp,
+    Gate, actor, alongside, claim_command, sandbox, workspace, workspace_with_tmp,
 };
 
 /// A store that lost published records after its merge would publish a tree without them. Each
@@ -161,7 +161,8 @@ fn a_published_record_lacking_only_its_newline_is_held_like_any_other() {
 
 /// A sync or a claim whose publish is held back for records the store lacks ends there, with `IO`
 /// naming the file, rather than merging and failing again round after round: the merge just made
-/// under the same lock would only say the same. The claim's attempt, never pushed, is dropped.
+/// under the same lock would only say the same. The claim's attempt, never pushed, is dropped
+/// with its receipt.
 #[test]
 fn a_round_whose_publish_would_drop_records_ends_naming_the_file() {
     let sandbox = sandbox();
@@ -210,7 +211,11 @@ fn a_round_whose_publish_would_drop_records_ends_naming_the_file() {
     said_of(&claimed.unwrap_err());
     assert_eq!(met, Some(()));
     assert_eq!(sandbox.remote_journal(), head);
-    assert!(pending_ids(&ws).is_empty(), "the attempt was dropped");
+    let left: Vec<_> = fs::read_dir(pending_dir(&ws)).unwrap().collect();
+    assert!(
+        left.is_empty(),
+        "the attempt and its receipt were dropped: {left:?}"
+    );
     assert!(claim_files(&ws).unwrap().is_empty(), "and never confirmed");
 }
 
