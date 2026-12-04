@@ -3,9 +3,10 @@
 //! and attempts named by their id, under names in UTF-8: what the whole team reads, and what
 //! `bead sync` puts back if the store lost it. A file under any other name, which no merge brings
 //! in and no other machine reads, holds up no publish, as it never did. Each blob read is checked
-//! against its name, and every other blob the push would send, one the head lists as a blob under
-//! no name (the manifest's included), is checked to be in `sync.git`. A gitlink there is no
-//! evidence: the push's walk of the head passes over it.
+//! against its name, and every other blob the push may send, one the head does not list as that
+//! blob at that path (the manifest's included), is checked to be in `sync.git`. The same object
+//! elsewhere in the head is no evidence, as git's sparse walk of it passes over a directory left
+//! as it was, nor is a gitlink, which every walk of it passes over.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
@@ -13,6 +14,7 @@ use std::ffi::OsStr;
 use beadroll_git::{FileKind, NoAnswer, Object as GitObject};
 use beadroll_store::{Workspace, complete_prefix, layout};
 
+use super::MANIFEST;
 use crate::error::Error;
 use crate::link::Link;
 use crate::link::merge::{attempt_shaped, segment_shaped};
@@ -25,8 +27,7 @@ impl Link<'_> {
     /// written to the store) left aside. The head's files are those its merge listed, every entry
     /// of a name listed twice included, when that was this link's last merge, else listed now;
     /// only what differs is read. Then each blob of `blobs` and the manifest's, `manifest`, that
-    /// the head lists as a blob under no name, which the push would send whatever its path (a
-    /// gitlink naming it included), must be in
+    /// the head does not list as that blob at that path, which the push may send, must be in
     /// `sync.git` ([`Link::outgoing_present`]), unless it was read whole here.
     pub(super) fn unmerged_journal(
         &mut self,
@@ -163,8 +164,8 @@ struct Survey {
     /// The journal files of the listing that the tree does not hold as they are, in name order,
     /// with the head's objects: a name listed twice once for each.
     differing: Vec<(String, String)>,
-    /// The tree's blobs, the manifest's included, that the listing holds as a blob under no name,
-    /// which a push sends: at a new path, or a changed one, whatever it is named.
+    /// The tree's blobs, the manifest's included, at paths where the listing does not hold them as
+    /// those blobs, which a push may send: at a new path, or a changed one, whatever it is named.
     fresh: BTreeSet<String>,
 }
 
@@ -175,11 +176,13 @@ fn survey<'a>(
     blobs: &BTreeMap<String, String>,
     manifest: &str,
 ) -> Survey {
-    let mut listed = BTreeSet::new();
+    // the entries a push leaves out whatever else it walks: git marks every blob of a directory
+    // the head and the tree both hold, changed or not, but none of a directory left as it was
+    let mut held = BTreeSet::new();
     let mut differing = Vec::new();
     for (path, theirs, kind) in listing {
         if kind == FileKind::Blob {
-            listed.insert(theirs);
+            held.insert((path, theirs));
         }
         if blobs.get(path).map(String::as_str) != Some(theirs)
             && (attempt_shaped(path) || segment_shaped(path))
@@ -189,11 +192,11 @@ fn survey<'a>(
     }
     differing.sort();
     let fresh = blobs
-        .values()
-        .map(String::as_str)
-        .chain([manifest])
-        .filter(|oid| !listed.contains(oid))
-        .map(str::to_owned)
+        .iter()
+        .map(|(path, oid)| (path.as_str(), oid.as_str()))
+        .chain([(MANIFEST, manifest)])
+        .filter(|entry| !held.contains(entry))
+        .map(|(_, oid)| oid.to_owned())
         .collect();
     Survey { differing, fresh }
 }

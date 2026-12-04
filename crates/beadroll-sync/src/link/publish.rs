@@ -149,6 +149,9 @@ enum Ready {
 /// Filenames and blob names in a directory, in filename order.
 type BlobEntries<'a> = Vec<(&'a str, &'a str)>;
 
+/// Where a published tree holds its manifest.
+const MANIFEST: &str = "manifest.json";
+
 /// A tree to publish, made by [`Link::tree`].
 struct Outgoing {
     /// The tree's name.
@@ -194,7 +197,7 @@ impl Link<'_> {
         let mut manifest = json::write(&Value::from(manifest), Format::SORTED_ASCII)?;
         manifest.push('\n');
         let manifest = self.blob_of(manifest.into_bytes())?;
-        let top = format!("040000 tree {events}\tevents\0100644 blob {manifest}\tmanifest.json\0");
+        let top = format!("040000 tree {events}\tevents\0100644 blob {manifest}\t{MANIFEST}\0");
         let tree = self.make_tree(&mut trees, top)?;
         Ok(Outgoing {
             tree,

@@ -287,10 +287,13 @@ impl Listing<'_> {
             let mut path = prefix.to_vec();
             path.extend_from_slice(entry.name);
             let oid = hex(entry.oid);
+            // as git reads a mode (canon_mode): a type it does not know is a gitlink to it, which
+            // its listing reports and its walks pass over, so leave that entry to git
             let kind = match entry.mode & 0o170000 {
                 0o040000 => None,
+                0o100000 | 0o120000 => Some(FileKind::Blob),
                 0o160000 => Some(FileKind::Gitlink),
-                _ => Some(FileKind::Blob),
+                _ => return Err(NoAnswer),
             };
             if let Some(kind) = kind {
                 self.rows.push(ListedFile { path, oid, kind });

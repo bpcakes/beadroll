@@ -311,3 +311,34 @@ fn a_kind_is_found_as_git_finds_it_now_and_a_missing_object_is_none() {
         assert_eq!(objects.kind(&tree), Ok(Some("tree".to_owned())), "{format}");
     }
 }
+
+/// An entry of a type git does not know, which `mktree` writes as given (`10000`), is a gitlink to
+/// git: its listing says so, and its walks pass over the object it names. The in-process listing
+/// leaves such a tree to git, rather than call the entry a blob.
+#[test]
+fn an_entry_of_a_mode_git_reads_as_a_gitlink_is_left_to_git() {
+    for format in ["sha1", "sha256"] {
+        let (_dir, env) = crate::testing::bare(format);
+        let blob = env
+            .git(["hash-object", "-w", "--stdin"])
+            .input(b"x\n".to_vec())
+            .string()
+            .unwrap();
+        let rows = format!("010000 blob {blob}\tfifo\n");
+        let tree = env.git(["mktree"]).input(rows).string().unwrap();
+        let identity = crate::testing::IDENTITY;
+        let args = identity
+            .into_iter()
+            .chain(["commit-tree", tree.as_str(), "-m", "m"]);
+        let commit = env.git(args).string().unwrap();
+        let gitlink = ListedFile {
+            path: b"fifo".to_vec(),
+            oid: blob,
+            kind: FileKind::Gitlink,
+        };
+        assert_eq!(ls_tree(&env, &commit), [gitlink], "{format}");
+        let mut objects = Objects::new(&env);
+        let tip = objects.get(&commit).unwrap();
+        assert_eq!(list_tree(&mut objects, &tip), Err(NoAnswer), "{format}");
+    }
+}

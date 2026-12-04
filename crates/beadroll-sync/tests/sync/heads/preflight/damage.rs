@@ -12,8 +12,8 @@ use beadroll_store::{Endpoint, Workspace, claim_files, pending_dir, replica_id};
 use beadroll_sync::{Error, Link, PublishMode, PublishOutcome, locked, synchronise};
 use beadroll_test_support::{Machine, Sandbox, shell_quoted};
 
+use super::super::published;
 use super::super::standalone::refusing_path;
-use super::super::{published, remote_commit_with};
 use crate::support::{Gate, actor, alongside, claim_command, pending_ids, sandbox, workspace};
 
 /// The preflight reads blobs from `sync.git`, where a loose object can hold another blob's content
@@ -252,18 +252,23 @@ fn a_claims_attempt_blob_gone_or_of_another_type_is_damage_the_claim_recovers_fr
     }
 }
 
-/// A push sends a changed blob at a path the merged head holds as surely as one at a new path, and
-/// one the head names only by a gitlink, which the push's walk of the head passes over. One that
-/// no record comparison reads, gone from `sync.git` before the push, is `SYNC_REPO_DAMAGED` found
-/// before any push starts: a segment not named by its number, written again (its new blob also
-/// named by a gitlink at the head, listed in-process or by a standalone `ls-tree`), and the
-/// manifest where the head's is spelled otherwise. The sync makes `sync.git` again and publishes it.
+/// A push may send any blob that the merged head does not hold as that blob at that path: one
+/// written again at a path the head holds; one the head holds there only as a gitlink, or under a
+/// mode git reads as one, which every walk of the head passes over; and a copy, in a new
+/// directory, of a blob the head holds in a directory left as it was, which git's sparse walk of
+/// the head passes over too. Such a blob that no record comparison reads, gone from `sync.git`
+/// before the push, is `SYNC_REPO_DAMAGED` found before any push starts: a segment not named by
+/// its number (in-process, and with a standalone `ls-tree` for a gitlink), and the manifest where
+/// the head's is spelled otherwise. The sync makes `sync.git` again and publishes it.
 #[test]
-fn a_changed_blob_at_a_held_path_gone_before_the_push_is_damage_the_sync_recovers_from() {
-    for changed in [
+fn a_blob_the_head_does_not_hold_at_its_path_gone_before_the_push_is_damage_the_sync_recovers_from()
+{
+    for case in [
         "unnumbered segment",
-        "unnumbered segment, a gitlink naming it",
-        "unnumbered segment, a gitlink naming it, standalone",
+        "unnumbered segment, a gitlink at its path",
+        "unnumbered segment, a gitlink at its path, standalone",
+        "unnumbered segment, mode 10000 at its path",
+        "published segment copied to a new directory",
         "manifest",
     ] {
         let sandbox = sandbox();
@@ -271,28 +276,41 @@ fn a_changed_blob_at_a_held_path_gone_before_the_push_is_damage_the_sync_recover
         let (a, ws, _key) = published(&sandbox);
         let git_dir = ws.dir.join("sync.git");
         let base = sandbox.remote_journal().unwrap();
-        let (path, ours) = if changed == "manifest" {
+        let odd = ws.events_dir.join("0000ab99").join("old.jsonl");
+        fs::create_dir_all(odd.parent().unwrap()).unwrap();
+        let (path, ours) = if case == "manifest" {
             let ours = remote_object(&sandbox, &base, "manifest.json");
             let spelled = format!("{{\"format\":1,\"workspace\":\"{}\"}}\n", ws.id);
             respell_manifest(&sandbox, &base, &spelled);
             ("manifest.json", ours)
+        } else if case.starts_with("published segment") {
+            let me = replica_id(&ws.settings).unwrap().unwrap();
+            let held = format!("events/{me}/000001.jsonl");
+            fs::copy(ws.dir.join(&held), &odd).unwrap();
+            let ours = blob_name(&odd, &git_dir).trim().to_owned();
+            assert_eq!(remote_object(&sandbox, &base, &held), ours, "held there");
+            ("events/0000ab99/old.jsonl", ours)
         } else {
-            let odd = ws.events_dir.join("0000ab99").join("old.jsonl");
-            fs::create_dir_all(odd.parent().unwrap()).unwrap();
             fs::write(&odd, b"{\"v\":2}\n").unwrap();
             a.bead(["sync"]).expect("a sync");
             let held = sandbox.remote_journal().unwrap();
             let published = remote_object(&sandbox, &held, "events/0000ab99/old.jsonl");
-            assert_eq!(
-                published,
-                blob_name(&odd, &git_dir).trim(),
-                "held as it was"
-            );
-            fs::write(&odd, b"{\"v\":2}\n{\"v\":2,\"n\":1}\n").unwrap();
+            let first = blob_name(&odd, &git_dir);
+            assert_eq!(published, first.trim(), "held as it was");
+            let again = b"{\"v\":2}\n{\"v\":2,\"n\":1}\n";
+            fs::write(&odd, again).unwrap();
             let ours = blob_name(&odd, &git_dir).trim().to_owned();
-            if changed.contains("gitlink") {
-                let gitlink = format!("160000 commit {ours}\tlinked\0");
-                remote_commit_with(&sandbox, gitlink.as_bytes());
+            let entry = if case.contains("gitlink") {
+                Some(format!("160000 commit {ours}"))
+            } else if case.contains("mode 10000") {
+                // written as given, and read by git as a gitlink; mktree wants the blob there
+                sandbox.origin_plumbing(&["hash-object", "-w", "--stdin"], Some(again));
+                Some(format!("10000 blob {ours}"))
+            } else {
+                None
+            };
+            if let Some(entry) = entry {
+                remote_folder(&sandbox, "0000ab99", &format!("{entry}\told.jsonl\0"));
             }
             ("events/0000ab99/old.jsonl", ours)
         };
@@ -300,7 +318,7 @@ fn a_changed_blob_at_a_held_path_gone_before_the_push_is_damage_the_sync_recover
         let faults = syncing.at("publish.preflight");
         let (refusing, gits) = refusing_path(&sandbox, "");
         let mut vars = vec![("BEAD_FAILPOINTS", faults.as_str())];
-        if changed.ends_with("standalone") {
+        if case.ends_with("standalone") {
             vars.push(("PATH", refusing.as_str()));
         }
         let paused = workspace(&a, sandbox.origin(), &vars);
@@ -310,17 +328,14 @@ fn a_changed_blob_at_a_held_path_gone_before_the_push_is_damage_the_sync_recover
             |done| syncing.meet(done, || lose_oid(&git_dir, &ours)),
         );
         let synced = synced.unwrap();
-        assert_eq!(met, Some(()), "{changed}");
-        assert_eq!(damaged(&ws), 1, "{changed}: sync.git was made again");
+        assert_eq!(met, Some(()), "{case}");
+        assert_eq!(damaged(&ws), 1, "{case}: sync.git was made again");
         let tip = synced.tip.expect("a published commit");
         assert_eq!(sandbox.remote_journal().as_deref(), Some(tip.as_str()));
-        assert_eq!(remote_object(&sandbox, &tip, path), ours, "{changed}");
-        if changed.ends_with("standalone") {
+        assert_eq!(remote_object(&sandbox, &tip, path), ours, "{case}");
+        if case.ends_with("standalone") {
             let gits = gits();
-            assert!(
-                gits.lines().any(|line| line == "ls-tree"),
-                "{changed}: {gits}"
-            );
+            assert!(gits.lines().any(|line| line == "ls-tree"), "{case}: {gits}");
         }
     }
 }
@@ -330,6 +345,29 @@ fn respell_manifest(sandbox: &Sandbox, base: &str, spelled: &str) {
     let manifest =
         sandbox.origin_plumbing(&["hash-object", "-w", "--stdin"], Some(spelled.as_bytes()));
     let events = remote_object(sandbox, base, "events");
+    commit_on_remote(sandbox, base, &events, &manifest);
+}
+
+/// Commits on the remote, onto its head, the same tree with its folder `events/{folder}` made of
+/// `rows` (`mktree -z` input) instead.
+fn remote_folder(sandbox: &Sandbox, folder: &str, rows: &str) {
+    let base = sandbox.remote_journal().unwrap();
+    let inner = sandbox.origin_plumbing(&["mktree", "-z"], Some(rows.as_bytes()));
+    let listed = sandbox.origin_plumbing(&["ls-tree", "-z", &format!("{base}:events")], None);
+    let own = format!("\t{folder}");
+    let mut events: String = listed
+        .split('\0')
+        .filter(|row| !row.is_empty() && !row.ends_with(&own))
+        .map(|row| format!("{row}\0"))
+        .collect();
+    events.push_str(&format!("040000 tree {inner}\t{folder}\0"));
+    let events = sandbox.origin_plumbing(&["mktree", "-z"], Some(events.as_bytes()));
+    let manifest = remote_object(sandbox, &base, "manifest.json");
+    commit_on_remote(sandbox, &base, &events, &manifest);
+}
+
+/// Commits on the remote, onto its head `base`, the tree of `events` and `manifest`.
+fn commit_on_remote(sandbox: &Sandbox, base: &str, events: &str, manifest: &str) {
     let top = format!("040000 tree {events}\tevents\0100644 blob {manifest}\tmanifest.json\0");
     let top = sandbox.origin_plumbing(&["mktree", "-z"], Some(top.as_bytes()));
     let commit = sandbox.origin_plumbing(&["commit-tree", &top, "-p", base, "-m", "by hand"], None);
