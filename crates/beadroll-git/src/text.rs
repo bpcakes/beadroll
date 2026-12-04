@@ -3,7 +3,7 @@
 /// `name` quoted as git quotes a path (C style, as with `core.quotePath`): in double quotes, with
 /// `"`, `\`, control characters and every byte past ASCII escaped. The text is ASCII whatever
 /// `name` holds, and git's unquoting gives back `name` byte for byte.
-pub fn c_quoted(name: &[u8]) -> String {
+pub(crate) fn c_quoted(name: &[u8]) -> String {
     let mut quoted = String::with_capacity(name.len() + 2);
     quoted.push('"');
     for &byte in name {

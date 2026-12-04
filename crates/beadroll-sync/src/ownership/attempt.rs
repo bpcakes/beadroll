@@ -12,7 +12,7 @@ use beadroll_store::{
 
 use super::Mode;
 use crate::error::Error;
-use crate::link::{Link, MergedTip, PublishMode, PublishOutcome, unmerged};
+use crate::link::{Link, MergedTip, PublishError, PublishMode, PublishOutcome, unmerged};
 use crate::receipts::{Accepted, Receipts, RetireAfterSuccess};
 use crate::tx::confirm_ownership;
 
@@ -215,21 +215,21 @@ impl<'a> PendingAttempt<'a> {
         let failpoints = &ws.settings.failpoints;
         failpoints.hit("ownership.before-publish");
         failpoints.hit("claim.before-push");
-        let published = link.publish(lock, parent, "claim", self.events, PublishMode::IfChanged);
+        let mode = PublishMode::IfChanged;
+        let published = link.publish_staged(lock, parent, "claim", self.events, mode);
         let outcome = match published {
             Ok(outcome) => Some(outcome),
-            // no push was judged: nothing says whether the remote took one
-            Err(error) if error.code() == Code::RemoteUnreachable => None,
-            Err(error @ Error::SyncRepoDamaged(_)) => {
-                // Local cache damage happens while building objects/trees before `git push`
-                // starts (post-push ref bookkeeping is best-effort), so retiring the never-pushed
-                // pending files avoids a spurious fence commit on the rebuilt round and leaves no
-                // orphan if the rebuild allowance is spent. Best-effort: if cleanup itself fails,
-                // the rebuilt round's fence will settle them.
+            Err(PublishError::Unsent(error)) => {
+                // Nothing was sent (a tree or a check of it that failed, local cache damage among
+                // them), so retiring the never-pushed pending files avoids a spurious fence commit
+                // on the next round or command and leaves no orphan if the rebuild allowance is
+                // spent. Best-effort: if cleanup itself fails, a later fence settles them.
                 let _ = self.files.drop_pending();
                 return Err(error);
             }
-            Err(error) => return Err(error),
+            // no push was judged: nothing says whether the remote took one
+            Err(PublishError::Pushing(error)) if error.code() == Code::RemoteUnreachable => None,
+            Err(PublishError::Pushing(error)) => return Err(error),
         };
         match outcome {
             Some(PublishOutcome::Ok { .. } | PublishOutcome::Unchanged { .. }) => {

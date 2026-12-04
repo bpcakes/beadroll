@@ -27,7 +27,7 @@ mod write;
 #[cfg(test)]
 pub(crate) use merge::drop_probe as merge_drop_probe;
 pub(crate) use merge::{MergeFacts, Merged};
-pub(crate) use publish::unmerged;
+pub(crate) use publish::{PublishError, unmerged};
 pub use publish::{PublishMode, PublishOutcome};
 pub use tip::{FetchedHead, FetchedTip, MergedTip};
 
