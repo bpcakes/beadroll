@@ -174,21 +174,20 @@ fn logged_summary(
 }
 
 /// Every machine that wrote to the tracker, with its local display name, how many events it wrote
-/// and when it last wrote. With `name` (`ID=ALIAS`), that name is recorded first.
+/// and when it last wrote. With `name` (`ID=ALIAS`), that name is recorded first. Before any
+/// tracker it is `NOT_INITIALIZED`, as `log` and `list` are: there is no journal to list the
+/// machines of, which "no machines yet" would hide.
 ///
 /// Each machine's journal length and latest event are the store's projection's: the journal is
 /// read only when the projection is not the journal's, to make it (roll-lqjj.31).
 pub(crate) fn machines(ctx: &Context<'_>, name: Option<&OsStr>) -> Result<Outcome, Failure> {
     let projection = projection(ctx.ws)?;
+    // a name not given as ID=NAME is a wrong command line, with a tracker or without one
+    let named = name.map(alias_given).transpose()?;
+    need_tracker(projection.state())?;
     let seen = machines_seen(ctx.ws, &projection)?;
-    if let Some(name) = name {
-        if name.is_empty() {
-            return Err(Failure::usage(
-                "--name takes ID=NAME (ID= takes the name back), not nothing",
-                "",
-            ));
-        }
-        record_alias(ctx, name, &seen)?;
+    if let Some((ident, alias)) = named {
+        record_alias(ctx, &ident, &alias, &seen)?;
     }
     let aliases = machine_aliases(&ctx.ws.settings);
     let mut rows = Vec::new();
@@ -273,16 +272,17 @@ fn seen_machine<'s>(
     }
 }
 
-/// Records `ID=ALIAS` in `aliases.json`, retaining existing names: `ID` a machine the journal has
-/// seen, or a prefix of one alone, or an id named here already, whose name it changes or (`ID=`)
-/// takes back. An
-/// unreadable file is never replaced, and a name that is not UTF-8 is refused, as every text bead
-/// writes is.
-fn record_alias(
-    ctx: &Context<'_>,
-    name: &OsStr,
-    seen: &BTreeMap<String, (i64, Option<EventId>)>,
-) -> Result<(), Failure> {
+/// The machine and the name `--name ID=ALIAS` gives it. Nothing, or a word without `=`, is
+/// `USAGE`; a name that is not UTF-8 is refused, as every text bead writes is; an empty `ID` names
+/// no machine, and is refused before `aliases.json` is read, which may hold the empty id an older
+/// bead wrote, never to be renamed.
+fn alias_given(name: &OsStr) -> Result<(String, String), Failure> {
+    if name.is_empty() {
+        return Err(Failure::usage(
+            "--name takes ID=NAME (ID= takes the name back), not nothing",
+            "",
+        ));
+    }
     let name = text(name)?;
     let Some((ident, alias)) = name.split_once('=') else {
         return Err(Failure::usage(
@@ -290,6 +290,24 @@ fn record_alias(
             "",
         ));
     };
+    if ident.is_empty() {
+        return Err(Failure::new(
+            Code::Validation,
+            "--name takes ID=NAME: give the machine's id before =; `bead machines` lists them",
+        ));
+    }
+    Ok((ident.to_owned(), alias.to_owned()))
+}
+
+/// Records `ALIAS` for `ident` in `aliases.json`, retaining existing names: `ident` a machine the
+/// journal has seen, or a prefix of one alone, or an id named here already, whose name it changes
+/// or (an empty `alias`) takes back ([`alias_given`]). An unreadable file is never replaced.
+fn record_alias(
+    ctx: &Context<'_>,
+    ident: &str,
+    alias: &str,
+    seen: &BTreeMap<String, (i64, Option<EventId>)>,
+) -> Result<(), Failure> {
     let path = ctx.ws.settings.home()?.join(layout::ALIASES);
     let shown = printed_text(path.as_os_str().as_bytes());
     let cannot = |problem: &str| {

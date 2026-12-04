@@ -8,6 +8,7 @@ use std::os::unix::ffi::OsStrExt as _;
 
 use beadroll_core::code::Code;
 use beadroll_core::event::Field;
+use beadroll_core::id::EventId;
 use beadroll_core::json::{Format, Object, Value, write};
 use beadroll_core::op::OpName;
 use beadroll_core::state::{Issue, State};
@@ -62,15 +63,39 @@ pub(crate) struct ClaimStep<'a> {
     pub(crate) takeover: Option<&'a OsStr>,
 }
 
+/// Whom the claim step found holding an issue it names, as its transaction read the issue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Found {
+    /// Another owner: a takeover's claim names theirs, with its reason beside it.
+    Another,
+    /// Nobody: the issue is claimed, and a takeover's reason recorded in the claim all the same.
+    Nobody,
+    /// The actor: nothing is written, so a takeover's reason is recorded nowhere.
+    Actor,
+}
+
 impl ClaimStep<'_> {
     /// Claims each issue in `keys` for the actor, with generation one greater than its last, and
     /// leaves one the actor already holds as it is; a takeover replaces the owner. A done issue, a
     /// disputed status or another owner's claim without a takeover refuses the whole transaction.
     pub(crate) fn run(&self, tx: &mut Tx<'_>, mode: Mode) -> Result<Mode, Failure> {
+        self.run_finding(tx, mode).map(|(mode, _)| mode)
+    }
+
+    /// [`ClaimStep::run`], and whom it found holding each issue it names, by its id, once each.
+    /// A takeover's reason goes into every claim it writes, of an issue another owner held or
+    /// nobody did, so that what its answer says was given is in the journal, where `recap` reads
+    /// it.
+    pub(crate) fn run_finding(
+        &self,
+        tx: &mut Tx<'_>,
+        mode: Mode,
+    ) -> Result<(Mode, Vec<(EventId, Found)>), Failure> {
         let me = self.actor.label(tx.replica());
         // read as it was before anything is emitted, without a copy (roll-lqjj.29)
         let (st, mut tx) = tx.lend()?;
         need_tracker(st)?;
+        let mut found = Vec::new();
         // an issue named twice is claimed once: the state lent is the one before this step wrote
         let mut seen = std::collections::HashSet::new();
         for key in self.keys {
@@ -95,6 +120,7 @@ impl ClaimStep<'_> {
                 ));
             }
             if held.is_some_and(|held| me.is(&held.owner)) {
+                found.push((issue.uid(), Found::Actor));
                 continue;
             }
             if let Some(held) = held
@@ -123,8 +149,13 @@ impl ClaimStep<'_> {
                 )
             })?;
             (data.values).insert("generation".into(), Value::Int(generation));
-            if let (Some(reason), Some(held)) = (self.takeover, held) {
-                (data.values).insert("takeover".into(), Value::from(held.id.to_string()));
+            if let Some(reason) = self.takeover {
+                // of an issue nobody held, the claim names none it takes over and keeps the reason
+                // all the same: Format 1 reads a claim's reason with or without one, and `recap`
+                // shows it ("claim: REASON")
+                if let Some(held) = held {
+                    (data.values).insert("takeover".into(), Value::from(held.id.to_string()));
+                }
                 data.set_text("reason", reason);
             }
             tx.emit(
@@ -134,8 +165,14 @@ impl ClaimStep<'_> {
                 None,
             )?;
             encodable(data.valid)?;
+            let whom = if held.is_some() {
+                Found::Another
+            } else {
+                Found::Nobody
+            };
+            found.push((issue.uid(), whom));
         }
-        Ok(mode)
+        Ok((mode, found))
     }
 }
 
@@ -283,7 +320,11 @@ pub(crate) fn claim(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Outcome, 
 }
 
 /// `bead takeover`: replaces the current owner of each issue, after investigating; it must be
-/// coordinated online and give its reason.
+/// coordinated online and give its reason. An issue nobody held is claimed, and its answer says
+/// so, with the reason, which the claim records; one the actor held already is left as it is, and
+/// its answer marks it `unchanged` and says the reason is not recorded rather than echoing it. A
+/// takeover recognised from its receipt was written by an earlier run, whose findings are not
+/// known here: each issue is answered as taken over.
 pub(crate) fn takeover(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Outcome, Failure> {
     if args.network == NetworkMode::Offline {
         return Err(Failure::new(
@@ -300,6 +341,9 @@ pub(crate) fn takeover(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Outcom
         takeover: Some(reason),
     };
     let signature = command_signature(ctx.actor, &args.asked, None);
+    // whom the attempt the remote accepted found holding each issue: the last round's, the one
+    // it published; none when an earlier run's was recognised from its receipt
+    let mut found = Vec::new();
     // Online only: an offline takeover was refused above.
     coordinated(
         ctx.ws,
@@ -307,24 +351,50 @@ pub(crate) fn takeover(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Outcom
         NetworkMode::Online,
         args.remote.as_deref(),
         &signature,
-        |tx, mode| step.run(tx, mode),
+        |tx, mode| {
+            let (mode, now) = step.run_finding(tx, mode)?;
+            found = now;
+            Ok::<_, Failure>(mode)
+        },
     )?;
     let st = view_of(ctx.ws, &args.ids)?;
     still_held(ctx, &st, &args.ids)?;
-    let result = details(&st, &args.ids)?;
+    let issues = (args.ids.iter())
+        .map(|key| resolve_arg(&st, key))
+        .collect::<Result<Vec<_>, Failure>>()?;
+    let mut result = details_of(&st, &issues)?;
     let reason = printed_text(reason.as_bytes());
-    let lines = result
-        .iter()
-        .map(|item| {
-            let generation = item
-                .get("claim")
-                .and_then(|claim| claim.get("generation"))
-                .map(str_of)
-                .unwrap_or_default();
-            let id = item.get("id").map(str_of).unwrap_or_default();
-            format!("Took over {id} (generation {generation}): {reason}")
-        })
-        .collect();
+    let mut lines: Vec<Line> = Vec::new();
+    let mut notes = Vec::new();
+    for (item, issue) in result.iter_mut().zip(&issues) {
+        let generation = item
+            .get("claim")
+            .and_then(|claim| claim.get("generation"))
+            .map(str_of)
+            .unwrap_or_default();
+        let id = item.get("id").map(str_of).unwrap_or_default();
+        let whom = (found.iter()).find_map(|(uid, whom)| (*uid == issue.uid()).then_some(*whom));
+        lines.push(Line::from(match whom {
+            Some(Found::Another) | None => {
+                format!("Took over {id} (generation {generation}): {reason}")
+            }
+            Some(Found::Nobody) => {
+                format!("Claimed {id} (generation {generation}, nobody held it): {reason}")
+            }
+            Some(Found::Actor) => {
+                item.insert("unchanged".into(), Value::from("already yours"));
+                notes.push(format!(
+                    "{id} was already yours: the reason given is not recorded"
+                ));
+                format!("Already yours: {id} (generation {generation})")
+            }
+        }));
+    }
+    lines.extend(
+        notes
+            .into_iter()
+            .map(|note| Line::toned(Tone::Warning, note)),
+    );
     let result = Value::from(result);
     Ok(Outcome::new(result, lines).answered_from(st))
 }

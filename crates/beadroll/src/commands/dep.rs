@@ -61,7 +61,9 @@ impl Action {
     }
 }
 
-/// Runs `dep ACTION ...`; without a known action word, `list`.
+/// Runs `dep ACTION ...`; without a known action word, `list`. `edges` are those `cycles`
+/// follows: `--blocking-only` ([`Edges::Blocking`]) is refused by every other form, which follows
+/// no edges to choose among, as `--type` is refused by the reads.
 pub(crate) fn dep(
     ctx: &Context<'_>,
     words: &[OsString],
@@ -72,6 +74,12 @@ pub(crate) fn dep(
         Some((first, rest)) if let Some(action) = Action::named(first) => (action, rest),
         _ => (Action::List, words),
     };
+    if edges == Edges::Blocking && action != Action::Cycles {
+        return Err(Failure::new(
+            Code::Validation,
+            "--blocking-only requires bead dep cycles",
+        ));
+    }
     if matches!(action, Action::Add | Action::Remove | Action::Rm) {
         return change(ctx, action, words, kind);
     }

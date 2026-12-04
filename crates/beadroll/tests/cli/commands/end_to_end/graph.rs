@@ -413,3 +413,50 @@ fn a_new_issue_under_two_parents_that_close_a_loop_is_refused() {
         ok.stderr
     );
 }
+
+/// `--blocking-only` chooses the edges `dep cycles` follows. Every other form of `dep` follows
+/// none, and refuses it as `VALIDATION`, writing nothing, as the reads refuse `--type`: `list`,
+/// `tree`, `add` and `rm` took it and went on as if it had not been given.
+#[test]
+fn only_dep_cycles_takes_blocking_only() {
+    let sandbox = crate::sandbox();
+    let a = Machine::new(&sandbox, "a");
+    a.bead(["init", "--prefix", "ex"]);
+    let x = json_id(&a.bead(["create", "x"]).unwrap());
+    let y = json_id(&a.bead(["create", "y"]).unwrap());
+    let z = json_id(&a.bead(["create", "z"]).unwrap());
+    a.bead(["dep", "add", &x, &y]);
+    let events = || a.bead(["info"]).unwrap()["events"].clone();
+    let before = events();
+    let forms: [&[&str]; 7] = [
+        &["dep", &x],
+        &["dep", "list", &x],
+        &["dep", "tree", &x],
+        &["dep", "add", &x, &z],
+        &["dep", "add", &x, &z, "--type", "related"],
+        &["dep", "remove", &x, &y],
+        &["dep", "rm", &x, &y],
+    ];
+    for form in forms {
+        let args = || form.iter().copied().chain(["--blocking-only"]);
+        let refused = a.run(args().chain(["--json"]));
+        assert_eq!(code(&refused), "VALIDATION", "{form:?}: {}", refused.stderr);
+        assert!(refused.stdout.is_empty(), "{form:?}: {}", refused.stdout);
+        let human = a.run(args());
+        assert_eq!(human.returncode(), 1, "{form:?}: {}", human.stdout);
+        assert!(
+            human
+                .stderr
+                .contains("--blocking-only requires bead dep cycles"),
+            "{form:?}: {}",
+            human.stderr
+        );
+    }
+    assert_eq!(events(), before, "a refused form wrote");
+    let listed = a.bead(["dep", "list", &x]).expect("a list");
+    assert_eq!(listed["dependencies"].as_array().map(<[_]>::len), Some(1));
+    let cycles = a
+        .bead(["dep", "cycles", "--blocking-only"])
+        .expect("cycles");
+    assert_eq!(cycles["count"], Json::from(0), "{cycles:?}");
+}

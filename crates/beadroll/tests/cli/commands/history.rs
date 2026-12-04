@@ -321,6 +321,55 @@ fn a_machine_name_without_an_id_is_refused() {
     );
 }
 
+/// `bead machines` before any tracker is `NOT_INITIALIZED`, as `log` and `list` are, not "No
+/// machines yet": with `--name` too, which writes no `aliases.json`.
+#[test]
+fn machines_without_a_tracker_says_there_is_none() {
+    let sandbox = crate::sandbox();
+    let machine = Machine::new(&sandbox, "a");
+    for args in [
+        &["machines"][..],
+        &["machines", "--name", "deadbeef=laptop"],
+    ] {
+        let run = machine.run(args.iter().copied().chain(["--json"]));
+        assert_eq!(
+            beadroll_test_support::code(&run),
+            "NOT_INITIALIZED",
+            "{args:?}: {}",
+            run.stderr
+        );
+        let human = machine.run(args);
+        assert_eq!(human.returncode(), 1, "{args:?}: {}", human.stdout);
+        assert!(human.stdout.is_empty(), "{args:?}: {}", human.stdout);
+        assert!(human.stderr.contains("no tracker"), "{}", human.stderr);
+    }
+    assert!(!machine.home().join("aliases.json").exists());
+}
+
+/// `machines --name =NAME` names no machine: `VALIDATION`, leaving `aliases.json` as it was, also
+/// when the file holds the empty id an older bead wrote there, which it renamed.
+#[test]
+fn a_machine_name_with_an_empty_id_is_refused() {
+    let sandbox = crate::sandbox();
+    let machine = Machine::new(&sandbox, "a");
+    machine.bead(["init", "--prefix", "ex"]);
+    let aliases = machine.home().join("aliases.json");
+    let older = r#"{"": "old"}"#;
+    std::fs::write(&aliases, older).unwrap();
+    for given in ["=x", "="] {
+        let refused = machine.run(["machines", "--name", given, "--json"]);
+        assert_eq!(
+            beadroll_test_support::code(&refused),
+            "VALIDATION",
+            "{given}: {}",
+            refused.stderr
+        );
+        assert_eq!(std::fs::read_to_string(&aliases).unwrap(), older, "{given}");
+    }
+    let listed = machine.bead(["machines"]).unwrap();
+    assert_eq!(listed[0]["machine"], json!(machine.id()), "{listed:?}");
+}
+
 /// `bead export` before any tracker is `NOT_INITIALIZED` and leaves a file it was told to write as
 /// it was, never an empty export over it.
 #[test]
