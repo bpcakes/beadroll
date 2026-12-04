@@ -390,7 +390,9 @@ fn a_blob_of_the_tree_to_publish_gone_before_its_check_is_damage_the_command_rec
 
 /// A tree can list a name twice. The merge leaves the last entry's attempt in the store, so a tree
 /// from the store would drop the first: the check takes every entry of the head the merge listed,
-/// not one per name, and the publish is held back naming it.
+/// not one per name, and the publish is held back naming it. The machine folder here has a name a
+/// shell would split and run: the command the refusal suggests lists the whole of `events/`, and
+/// names no folder of the remote's.
 #[test]
 fn every_entry_of_a_name_the_head_lists_twice_is_checked() {
     let sandbox = sandbox();
@@ -406,19 +408,25 @@ fn every_entry_of_a_name_the_head_lists_twice_is_checked() {
     let listed = sandbox.origin_plumbing(&["ls-tree", &claims], None);
     assert_eq!(listed.lines().count(), 2, "{listed}");
     let machine = tree(format!("040000 tree {claims}\tclaims\0"));
+    let name = "0000ab99 ;$(touch x)";
     let head = remote_commit_with(
         &sandbox,
-        format!("040000 tree {machine}\t0000ab99\0").as_bytes(),
+        format!("040000 tree {machine}\t{name}\0").as_bytes(),
     );
 
     let error = synchronise(&ws, &origin).unwrap_err();
     assert_eq!(error.code(), Code::Io, "{error}");
     let shown = error.to_string();
-    let opening = format!("nothing was published: events/0000ab99/claims/{id}.json on the remote");
+    let opening = format!("nothing was published: events/{name}/claims/{id}.json on the remote");
     assert!(shown.starts_with(&opening), "{error}");
     assert!(shown.contains("lists the name twice"), "{error}");
-    let listing = format!("`git ls-tree {head} events/0000ab99/claims/` lists in ");
+    let listing = format!("`git ls-tree -r {head} -- events/` lists in ");
     assert!(shown.contains(&listing), "{error}");
+    assert_eq!(
+        shown.matches(name).count(),
+        1,
+        "named once, as the file: {error}"
+    );
     assert_eq!(sandbox.remote_journal(), Some(head));
 }
 

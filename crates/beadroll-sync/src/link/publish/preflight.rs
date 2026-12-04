@@ -110,7 +110,8 @@ fn differing<'a>(
 /// with: `IO`, naming the file. The merge made under the same lock should have brought them in, so
 /// another round of the same command would only say the same.
 pub(crate) fn unmerged(ws: &Workspace, path: &str, commit: &str) -> Error {
-    let folder = path.rsplit_once('/').map_or(path, |(folder, _)| folder);
+    // The command shown names no folder: the remote names its machines, and a name of its making
+    // is never one to paste into a shell. The whole of `events/` holds a twin in another case too.
     beadroll_store::Error::io_message(format!(
         "nothing was published: {path} on the remote (journal commit {commit}) holds records that \
          this store ({}) lacks after merging it, and publishing would drop them from the remote. \
@@ -118,7 +119,7 @@ pub(crate) fn unmerged(ws: &Workspace, path: &str, commit: &str) -> Error {
          this again, the store cannot hold the file as published, and no sync will change that: \
          the remote's tree lists the name twice, with different contents, or the name differs \
          only in case from another's, on a filesystem that does not tell them apart. Compare the \
-         entries `git ls-tree {commit} {folder}/` lists in {}",
+         entries `git ls-tree -r {commit} -- events/` lists in {}",
         ws.dir.display(),
         ws.dir.join(layout::SYNC_GIT).display(),
     ))
