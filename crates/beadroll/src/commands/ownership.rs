@@ -66,6 +66,8 @@ impl ClaimStep<'_> {
     /// Claims each issue in `keys` for the actor, with generation one greater than its last, and
     /// leaves one the actor already holds as it is; a takeover replaces the owner. A done issue, a
     /// disputed status or another owner's claim without a takeover refuses the whole transaction.
+    /// A takeover's reason goes into every claim it writes, of an issue another owner held or
+    /// nobody did, so that the reason its answer echoes is in the journal, where `recap` reads it.
     pub(crate) fn run(&self, tx: &mut Tx<'_>, mode: Mode) -> Result<Mode, Failure> {
         let me = self.actor.label(tx.replica());
         // read as it was before anything is emitted, without a copy (roll-lqjj.29)
@@ -123,8 +125,13 @@ impl ClaimStep<'_> {
                 )
             })?;
             (data.values).insert("generation".into(), Value::Int(generation));
-            if let (Some(reason), Some(held)) = (self.takeover, held) {
-                (data.values).insert("takeover".into(), Value::from(held.id.to_string()));
+            if let Some(reason) = self.takeover {
+                // of an issue nobody held, the claim names none it takes over and keeps the reason
+                // all the same: Format 1 reads a claim's reason with or without one, and `recap`
+                // shows it ("claim: REASON")
+                if let Some(held) = held {
+                    (data.values).insert("takeover".into(), Value::from(held.id.to_string()));
+                }
                 data.set_text("reason", reason);
             }
             tx.emit(
@@ -283,7 +290,8 @@ pub(crate) fn claim(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Outcome, 
 }
 
 /// `bead takeover`: replaces the current owner of each issue, after investigating; it must be
-/// coordinated online and give its reason.
+/// coordinated online and give its reason. An issue nobody held is claimed, with the reason in its
+/// claim all the same.
 pub(crate) fn takeover(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Outcome, Failure> {
     if args.network == NetworkMode::Offline {
         return Err(Failure::new(

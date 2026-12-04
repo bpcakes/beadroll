@@ -390,9 +390,17 @@ fn refuse_nothing_given(args: &InitArgs) -> Result<(), Failure> {
     Ok(())
 }
 
+/// The `--prefix` given, when it is not the tracker's `prefix`: a tracker keeps the prefix it was
+/// started with, so one given to a tracker already here or joined is not applied, and `init` says
+/// so rather than answering as if it were.
+fn prefix_not_applied<'g>(given: Option<&'g str>, prefix: &Value) -> Option<&'g str> {
+    given.filter(|given| !given.is_empty() && prefix.as_str() != Some(*given))
+}
+
 /// Creates the tracker here: the `init` event (once), an optional import, the remote recorded,
 /// and publishes at once unless `--offline`. A tracker the remote already publishes is joined
-/// instead of a second one started ([`join_published`]).
+/// instead of a second one started ([`join_published`]). A tracker here already, or joined, keeps
+/// its prefix: a `--prefix` that differs is answered as not applied ([`prefix_not_applied`]).
 pub(crate) fn init(ctx: &Context<'_>, args: InitArgs) -> Result<Outcome, Failure> {
     refuse_nothing_given(&args)?;
     if args.mode == ImportMode::DryRun {
@@ -460,6 +468,36 @@ pub(crate) fn init(ctx: &Context<'_>, args: InitArgs) -> Result<Outcome, Failure
         // the tracker exists for the other machines now, not at a later sync
         notes.extend(publication_note(ws, live.as_ref())?);
     }
+    let (result, lines) = answer(
+        ws,
+        &args,
+        prefix_flag.as_deref(),
+        (prefix, imported),
+        joined.as_ref(),
+        notes,
+    );
+    let outcome = Outcome::new(result, lines);
+    if chosen.is_some() || live.is_some() || published {
+        // written through another workspace than the one the command was given, published to the
+        // endpoint init chose (origin's own URL reached as origin), or published above, whether
+        // that went through or not: its own count, and no publish after it through the remote as
+        // typed, which may lead elsewhere or has just been tried
+        return outcome.published_itself(ws);
+    }
+    Ok(outcome)
+}
+
+/// `init`'s answer, as data and as lines: the tracker it started, found here or `joined`, with its
+/// `prefix` and what it `imported`; that the `--prefix` given (`prefix_flag`) is not applied, when
+/// the tracker has another ([`prefix_not_applied`]); then the `notes` it gathered.
+fn answer(
+    ws: &Workspace,
+    args: &InitArgs,
+    prefix_flag: Option<&str>,
+    (prefix, imported): (Value, Imported),
+    joined: Option<&Joined>,
+    notes: Vec<String>,
+) -> (Object, Vec<String>) {
     let mut result = Object::new();
     result.insert("workspace".into(), Value::from(ws.id.as_str()));
     result.insert("prefix".into(), prefix.clone());
@@ -476,8 +514,12 @@ pub(crate) fn init(ctx: &Context<'_>, args: InitArgs) -> Result<Outcome, Failure
     }
     result.insert("tracked_config".into(), Value::Bool(!ws.config.is_empty()));
     result.insert("joined".into(), Value::Bool(joined.is_some()));
+    let unapplied = prefix_not_applied(prefix_flag, &prefix);
+    if let Some(given) = unapplied {
+        result.insert("prefix_not_applied".into(), Value::from(given));
+    }
     let mut lines = Vec::new();
-    if let Some(Joined { pulled, remote }) = &joined {
+    if let Some(Joined { pulled, remote }) = joined {
         lines.push(format!(
             "{remote} already publishes this repository's tracker: joined it (pulled {pulled} \
              event(s)), no second one started"
@@ -493,6 +535,13 @@ pub(crate) fn init(ctx: &Context<'_>, args: InitArgs) -> Result<Outcome, Failure
             format!(" ({})", said.join(", "))
         }
     ));
+    if let Some(given) = unapplied {
+        lines.push(format!(
+            "--prefix {} is not applied: this tracker's prefix is {}, given when it was started",
+            repr(&Value::from(given)),
+            repr(&prefix)
+        ));
+    }
     if args.tracked {
         lines.push(
             "Wrote .beadroll.json: commit it so every checkout and machine uses this workspace"
@@ -500,15 +549,7 @@ pub(crate) fn init(ctx: &Context<'_>, args: InitArgs) -> Result<Outcome, Failure
         );
     }
     lines.extend(notes);
-    let outcome = Outcome::new(result, lines);
-    if chosen.is_some() || live.is_some() || published {
-        // written through another workspace than the one the command was given, published to the
-        // endpoint init chose (origin's own URL reached as origin), or published above, whether
-        // that went through or not: its own count, and no publish after it through the remote as
-        // typed, which may lead elsewhere or has just been tried
-        return outcome.published_itself(ws);
-    }
-    Ok(outcome)
+    (result, lines)
 }
 
 /// `init --import FILE --dry-run`: what the import would do, planned against the tracker this
@@ -537,10 +578,20 @@ fn dry_run(ctx: &Context<'_>, args: &InitArgs) -> Result<Outcome, Failure> {
             .to_owned(),
     ];
     let mut refused_first = None;
-    if state.prefix().is_some() {
+    let mut unapplied = None;
+    if let Some(prefix) = state.prefix() {
         notes.push(
             "This checkout has a tracker here already: the import would add to it.".to_owned(),
         );
+        let given = args.prefix.as_deref().map(text).transpose()?;
+        if let Some(given) = prefix_not_applied(given.as_deref(), prefix) {
+            notes.push(format!(
+                "--prefix {} would not be applied: this tracker's prefix is {}.",
+                repr(&Value::from(given)),
+                repr(prefix)
+            ));
+            unapplied = Some(given.to_owned());
+        }
     } else if let Some(prefix) = args.prefix.as_ref().filter(|p| !p.is_empty()) {
         notes.push(format!(
             "The tracker would start under the prefix {}.",
@@ -560,6 +611,9 @@ fn dry_run(ctx: &Context<'_>, args: &InitArgs) -> Result<Outcome, Failure> {
             Err(failure) => refused_first = Some(failure.message),
         }
     }
-    let answer = answer_dry_run(ctx.ws, &state, (path, &content), notes, refused_first)?;
+    let mut answer = answer_dry_run(ctx.ws, &state, (path, &content), notes, refused_first)?;
+    if let (Some(given), Some(Value::Object(result))) = (unapplied, answer.result.as_mut()) {
+        result.insert("prefix_not_applied".into(), Value::from(given));
+    }
     Ok(answer.answered_from(state))
 }

@@ -138,9 +138,10 @@ fn every_store_path_is_owner_only_under_umask_022() {
     );
 }
 
-/// G47: `machines --name` as the first command in a fresh BEAD_HOME created it 0755. It names
-/// only a machine the journal has seen, so as the first command it is refused before it makes a
-/// home at all; the name a machine gives itself once it has written leaves the home private.
+/// G47: `machines --name` as the first command in a fresh BEAD_HOME created it 0755. There is no
+/// tracker then, and no machine it could name, so as the first command it is refused
+/// (`NOT_INITIALIZED`) before it makes a home at all; the name a machine gives itself once it has
+/// written leaves the home private.
 #[test]
 fn machines_name_as_first_command_makes_a_private_home() {
     let sandbox = crate::sandbox();
@@ -148,7 +149,7 @@ fn machines_name_as_first_command_makes_a_private_home() {
     let named = m.run(["machines", "--name", "deadbeef=laptop", "--json"]);
     assert_eq!(
         beadroll_test_support::code(&named),
-        "VALIDATION",
+        "NOT_INITIALIZED",
         "{}",
         named.stderr
     );
