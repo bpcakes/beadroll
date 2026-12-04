@@ -330,8 +330,8 @@ fn candidates(st: &State, me: &Label, others: Option<&OtherThreads>) -> Vec<Even
 /// The issues among `examined`, in that order, whose last work was made on another branch than
 /// the default one and has since been merged into it. Each must pass two tests:
 ///
-/// - someone who held it was at the tip it was last worked on
-///   ([`HydratedIssue::held_at_last_tip`]), read from the journal alone, before git is asked
+/// - someone who held it was on the branch it was last worked on, at that tip or another commit
+///   ([`HydratedIssue::held_on_last_branch`]), read from the journal alone, before git is asked
 ///   anything: a comment or a priority anyone gave it from a branch that works on something else
 ///   is not its work;
 /// - that tip's commit is in the default branch and not on its first-parent history
@@ -341,7 +341,8 @@ fn candidates(st: &State, me: &Label, others: Option<&OtherThreads>) -> Vec<Even
 /// the default branch's own commit, which stays on that first-parent history however the branch
 /// is merged later, so the second test keeps it out. One commit recorded on the branch is
 /// enough: work on one branch and a single note from the branch it went out on is how most
-/// issues are left open after a merge.
+/// issues are left open after a merge, and so is a claim where the branch began and a release
+/// from the commit made on it.
 ///
 /// That leaves two histories in which an issue is named although a branch with no commit of its
 /// own recorded another's commit, and the reader is told to verify, not that it is done:
@@ -356,7 +357,11 @@ fn candidates(st: &State, me: &Label, others: Option<&OtherThreads>) -> Vec<Even
 fn merged_work<'s>(ws: &Workspace, st: &'s State, examined: &[EventId]) -> Vec<&'s Issue> {
     let worked: Vec<(&Issue, Tip<'_>)> = (examined.iter())
         .filter_map(|uid| st.issue(*uid))
-        .filter(|issue| issue.hydrated().is_ok_and(HydratedIssue::held_at_last_tip))
+        .filter(|issue| {
+            issue
+                .hydrated()
+                .is_ok_and(HydratedIssue::held_on_last_branch)
+        })
         .filter_map(|issue| Some((issue, issue.last_tip()?)))
         .collect();
     if worked.is_empty() {

@@ -1,5 +1,6 @@
-//! The branch tip an issue was last worked on, and whether someone who held the issue was there:
-//! what tells work on an issue from an event anyone made on it while working on something else.
+//! The branch tip an issue was last worked on, and whether someone who held the issue was on that
+//! branch: what tells work on an issue from an event anyone made on it while working on something
+//! else.
 
 use std::sync::Arc;
 
@@ -41,7 +42,7 @@ impl Issue {
     /// issue nothing touched since it was made, or touched only where it was made, as one filed
     /// from a branch that works on something else, has none. Read without its texts, so that a
     /// reader asks for the texts of these issues alone before it asks
-    /// [`HydratedIssue::held_at_last_tip`].
+    /// [`HydratedIssue::held_on_last_branch`].
     pub fn tip_since_created(&self) -> Option<Tip<'_>> {
         let last = self.last_tip()?;
         let created = self.origin.place.as_deref().and_then(Tip::of);
@@ -50,20 +51,25 @@ impl Issue {
 }
 
 impl HydratedIssue<'_> {
-    /// Whether someone who held it was at its last tip: a claim on it was made there (one that
-    /// ended, the current one or an offline one), or someone who made such a claim commented
-    /// there. The last tip alone is where anyone last touched the issue: a comment, a label or a
-    /// priority given from a branch that works on something else records that branch too, and
-    /// says nothing of where the issue's own work is.
+    /// Whether someone who held it was on the branch of its last tip, at that commit or another:
+    /// a claim on it was made on that branch (one that ended, the current one or an offline
+    /// one), or someone who made such a claim commented there. A holder there at another commit
+    /// means the branch moved while the issue was worked on: claimed where the branch began,
+    /// committed to, then released or set from the new commit. The last tip alone is where anyone
+    /// last touched the issue: a comment, a label or a priority given from a branch that works on
+    /// something else records that branch too, at however many commits, and says nothing of
+    /// where the issue's own work is.
     ///
     /// Of a release, a `set` or a dependency the issue keeps the place only when it is its last
-    /// event, without who made it, so a holder who did nothing else there is not seen.
-    pub fn held_at_last_tip(self) -> bool {
+    /// event, without who made it, so a holder who did nothing else on the branch is not seen.
+    pub fn held_on_last_branch(self) -> bool {
         let issue = self.as_issue();
         let Some(last) = issue.last_tip() else {
             return false;
         };
-        let there = |place: &Option<Arc<Value>>| place.as_deref().and_then(Tip::of) == Some(last);
+        let there = |place: &Option<Arc<Value>>| {
+            (place.as_deref().and_then(Tip::of)).is_some_and(|tip| tip.branch == last.branch)
+        };
         let ended = issue.claim_history.iter().map(|ended| &ended.claim);
         let confirmed = (ended.chain(issue.claim.as_deref())).map(|c| (&c.owner, &c.where_));
         let offline = (issue.provisional_claims.iter()).map(|c| (&c.owner, &c.where_));

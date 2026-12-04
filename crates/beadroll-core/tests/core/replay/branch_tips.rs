@@ -1,4 +1,4 @@
-//! The branch tip an issue was last worked on, and whether someone who held it was there.
+//! The branch tip an issue was last worked on, and whether someone who held it was on that branch.
 
 use beadroll_core::id::EventId;
 use beadroll_core::state::{State, Tip};
@@ -34,12 +34,12 @@ fn tracker(created: Option<Json>, later: &[(&str, &str, Json, Option<Json>)]) ->
     state(&events)
 }
 
-/// Whether someone who held the one issue was at its last tip, and its last tip since it was
-/// created.
+/// Whether someone who held the one issue was on its last tip's branch, and its last tip since it
+/// was created.
 fn judged(st: &State) -> (bool, Option<Tip<'_>>) {
     let issue = st.issue(EventId::parse(&id(1)).unwrap()).unwrap();
     (
-        issue.hydrated().unwrap().held_at_last_tip(),
+        issue.hydrated().unwrap().held_on_last_branch(),
         issue.tip_since_created(),
     )
 }
@@ -141,20 +141,63 @@ fn an_event_by_someone_who_never_held_it_shows_no_holder_there() {
     assert!(!judged(&set_there).0);
 }
 
-/// The same branch at another commit, or the same commit under another branch's name, is another
-/// tip: a holder who was there was not at the last one.
+/// A holder on the last tip's branch at another commit was there while the branch moved: claimed
+/// where the branch began, committed to, then released, given a field or commented on from the
+/// new commit, by the holder (of which a release or a `set` keeps no author) or by anyone else.
 #[test]
-fn a_holder_at_another_tip_was_not_at_the_last_one() {
-    for claimed in [at("feat", "c0"), at("work", "c1")] {
+fn a_holder_on_the_last_branch_at_another_commit_was_there() {
+    let last = Tip {
+        branch: "feat",
+        commit: "c1",
+    };
+    let after_claim: [(&str, &str, Json); 3] = [
+        ("a", "release", json!({"claim": (id(2))})),
+        ("a", "set", retitle()),
+        ("b", "comment", comment()),
+    ];
+    for (thread, op, data) in after_claim {
         let st = tracker(
             Some(at("main", "c0")),
             &[
-                ("a", "claim", claim(1), Some(claimed)),
-                ("b", "comment", comment(), Some(at("feat", "c1"))),
+                ("a", "claim", claim(1), Some(at("feat", "c0"))),
+                (thread, op, data, Some(at("feat", "c1"))),
             ],
         );
-        assert!(!judged(&st).0);
+        assert_eq!(judged(&st), (true, Some(last)), "{op}");
     }
+    let noted = tracker(
+        Some(at("main", "c0")),
+        &[
+            ("a", "claim", claim(1), Some(at("work", "c0"))),
+            ("a", "comment", comment(), Some(at("feat", "c0"))),
+            ("b", "set", retitle(), Some(at("feat", "c1"))),
+        ],
+    );
+    assert_eq!(judged(&noted), (true, Some(last)));
+}
+
+/// The same commit under another branch's name is another branch: a holder who was there was not
+/// on the last tip's branch, and neither is anyone who never held the issue, at however many of
+/// that branch's commits.
+#[test]
+fn a_holder_on_another_branch_was_not_on_the_last_one() {
+    let st = tracker(
+        Some(at("main", "c0")),
+        &[
+            ("a", "claim", claim(1), Some(at("work", "c1"))),
+            ("b", "comment", comment(), Some(at("feat", "c1"))),
+        ],
+    );
+    assert!(!judged(&st).0);
+    let touched_twice = tracker(
+        Some(at("main", "c0")),
+        &[
+            ("a", "claim", claim(1), Some(at("work", "c0"))),
+            ("b", "comment", comment(), Some(at("feat", "c0"))),
+            ("b", "comment", comment(), Some(at("feat", "c1"))),
+        ],
+    );
+    assert!(!judged(&touched_twice).0);
 }
 
 /// An issue nothing touched since it was made, or touched only where it was made, has no tip

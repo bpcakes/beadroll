@@ -95,6 +95,28 @@ fn work_noted_once_from_the_branch_that_was_merged_is_named() {
     assert_eq!(row["commit"].as_str(), Some(commit.as_str()));
 }
 
+/// Claimed where the branch began, committed to, and released from the new commit without a word:
+/// the branch moved while its holder was on it, and once a merge commit brings that commit in the
+/// issue is named.
+#[test]
+fn work_claimed_where_its_branch_began_and_released_after_a_commit_is_named() {
+    let sandbox = crate::sandbox();
+    let a = machine(&sandbox, "a");
+    let key = issue(&a, "claimed, committed to, released");
+    g(&a, &["checkout", "-q", "-b", "fix/quiet", "main"]);
+    on(&a, "old", &["claim", &key]);
+    g(&a, &["commit", "-q", "--allow-empty", "-m", "the work"]);
+    let commit = g(&a, &["rev-parse", "HEAD"]);
+    release(&a, "old", &key, "fix/quiet");
+    let before = prime(&a, "new");
+    assert_eq!(line(&before.stdout, MERGED), None, "{}", before.stdout);
+    merge(&a, "fix/quiet");
+    let document = on(&a, "new", &["prime"]).unwrap();
+    assert_eq!(ids(&document, "merged_not_closed"), [key]);
+    let row = &document["merged_not_closed"][0];
+    assert_eq!(row["commit"].as_str(), Some(commit.as_str()));
+}
+
 /// A branch just created off the default branch records the default branch's own commit, which
 /// stays the default branch's own however other branches are merged afterwards: an issue claimed
 /// or commented on from such a branch is never called merged, nor is one whose branch only
