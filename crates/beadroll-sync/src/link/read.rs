@@ -14,7 +14,9 @@
 use std::ffi::OsStr;
 
 use beadroll_core::text::strip;
-use beadroll_git::{Object, Output, list_tree_with_subtrees, local_damage, root_tree};
+use beadroll_git::{
+    FileKind, ListedFile, Object, Output, list_tree_with_subtrees, local_damage, root_tree,
+};
 
 use super::{FetchedTip, Link};
 use crate::error::Error;
@@ -201,9 +203,9 @@ impl Link<'_> {
         })
     }
 
-    /// Nontree entries under `tip`, with path and object name in git's ls-tree order. Failure
-    /// returns GIT_ERROR, or local damage when a tree of the tip is missing or damaged here.
-    pub(super) fn listing(&mut self, tip: &str) -> Result<Vec<(Vec<u8>, String)>, Error> {
+    /// Nontree entries under `tip`, with path, object name and kind in git's ls-tree order.
+    /// Failure returns GIT_ERROR, or local damage when a tree of the tip is missing or damaged here.
+    pub(super) fn listing(&mut self, tip: &str) -> Result<Vec<ListedFile>, Error> {
         self.walks += 1;
         if let Ok(commit) = self.helpers.objects.get(tip)
             && let Ok(listing) = list_tree_with_subtrees(&mut self.helpers.objects, &commit)
@@ -235,7 +237,17 @@ impl Link<'_> {
                 self.verify_tree(tip, sha)?;
                 continue;
             }
-            rows.push((row[tab + 1..].to_vec(), sha.to_owned()));
+            // `commit`: a gitlink, which no tree walk follows
+            let kind = if kind == Some("commit") {
+                FileKind::Gitlink
+            } else {
+                FileKind::Blob
+            };
+            rows.push(ListedFile {
+                path: row[tab + 1..].to_vec(),
+                oid: sha.to_owned(),
+                kind,
+            });
         }
         Ok(rows)
     }

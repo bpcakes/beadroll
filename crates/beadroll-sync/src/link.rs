@@ -401,18 +401,36 @@ impl<'a> Link<'a> {
         &self.url
     }
 
-    /// The coordination ref this link fetches and publishes.
+    /// The coordination ref this link fetches and publishes, fixed when the link is made:
+    ///
+    /// ```compile_fail,E0616
+    /// fn retarget(link: &mut beadroll_sync::Link<'_>) {
+    ///     link.ref_name = String::from("refs/beads/elsewhere");
+    /// }
+    /// ```
     pub fn ref_name(&self) -> &str {
         &self.ref_name
     }
 
-    /// The private bare repository, `<ws>/sync.git`.
+    /// The private bare repository, `<ws>/sync.git`, fixed when the link is made:
+    ///
+    /// ```compile_fail,E0616
+    /// fn retarget(link: &mut beadroll_sync::Link<'_>) {
+    ///     link.git_dir = std::path::PathBuf::from("elsewhere.git");
+    /// }
+    /// ```
     pub fn git_dir(&self) -> &Path {
         &self.git_dir
     }
 
     /// The environment this link's git runs in: `sync.git`, with the checkout's transport
-    /// settings.
+    /// settings, fixed when the link is made:
+    ///
+    /// ```compile_fail,E0616
+    /// fn retarget(link: &mut beadroll_sync::Link<'_>) {
+    ///     let _ = &mut link.env;
+    /// }
+    /// ```
     pub fn env(&self) -> &Env {
         &self.env
     }

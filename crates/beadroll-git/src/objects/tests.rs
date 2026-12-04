@@ -61,8 +61,8 @@ fn a_commit_names_its_tree_as_git_reads_it() {
     }
 }
 
-/// `ls-tree -r -z` of `commit` in `env`, read back as rows.
-fn ls_tree(env: &Env, commit: &str) -> Vec<(Vec<u8>, String)> {
+/// `ls-tree -r -z` of `commit` in `env`, read back as rows, each of the kind git names.
+fn ls_tree(env: &Env, commit: &str) -> Vec<ListedFile> {
     let listing = env.git(["ls-tree", "-r", "-z", commit]).check().unwrap();
     let rows = listing
         .stdout
@@ -71,8 +71,18 @@ fn ls_tree(env: &Env, commit: &str) -> Vec<(Vec<u8>, String)> {
     rows.map(|row| {
         let tab = row.iter().position(|b| *b == b'\t').unwrap();
         let meta = String::from_utf8(row[..tab].to_vec()).unwrap();
-        let sha = meta.split_whitespace().nth(2).unwrap().to_owned();
-        (row[tab + 1..].to_vec(), sha)
+        let mut fields = meta.split_whitespace().skip(1);
+        let kind = match fields.next().unwrap() {
+            "blob" => FileKind::Blob,
+            "commit" => FileKind::Gitlink,
+            other => panic!("{other}"),
+        };
+        let oid = fields.next().unwrap().to_owned();
+        ListedFile {
+            path: row[tab + 1..].to_vec(),
+            oid,
+            kind,
+        }
     })
     .collect()
 }

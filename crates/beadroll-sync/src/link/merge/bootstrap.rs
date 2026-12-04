@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use beadroll_git::IoError;
+use beadroll_git::{IoError, ListedFile};
 use beadroll_store::{Failpoints, PreparedAtomic, complete_prefix, layout, prepare_atomic};
 
 use super::{Merging, attempt_shaped, newlines, segment_shaped};
@@ -25,15 +25,11 @@ struct Download {
 }
 
 impl Merging<'_, '_, '_> {
-    pub(super) fn can_bootstrap(&self, listing: &[(Vec<u8>, String)]) -> bool {
+    pub(super) fn can_bootstrap(&self, listing: &[ListedFile]) -> bool {
         independent_targets(&self.link.ws.events_dir, listing)
     }
 
-    pub(super) fn bootstrap(
-        &mut self,
-        tip: &str,
-        listing: &[(Vec<u8>, String)],
-    ) -> Result<i64, Error> {
+    pub(super) fn bootstrap(&mut self, tip: &str, listing: &[ListedFile]) -> Result<i64, Error> {
         let mut pulled = 0;
         let mut listing = listing.iter().peekable();
         while listing.peek().is_some() {
@@ -42,13 +38,18 @@ impl Merging<'_, '_, '_> {
             // One large file may exceed the budget, as in the serial merge, but eight large
             // files cannot multiply that peak: stop once this batch reaches four MiB.
             while downloads.len() < WIDTH && bytes < BUFFER_BYTES {
-                let Some((path, sha)) = listing.next() else {
+                let Some(ListedFile {
+                    path,
+                    oid: sha,
+                    kind,
+                }) = listing.next()
+                else {
                     break;
                 };
                 let Ok(path) = std::str::from_utf8(path) else {
                     continue;
                 };
-                self.link.known.listed_blob(path.to_owned(), sha.clone());
+                self.link.known.listed(path.to_owned(), sha.clone(), *kind);
                 let attempt = attempt_shaped(path);
                 if !attempt && !segment_shaped(path) {
                     continue;
@@ -99,12 +100,12 @@ impl Merging<'_, '_, '_> {
 /// No target or parent may alias another target. Canonical machine names exclude dot components
 /// and case aliases on case-insensitive Unix filesystems; duplicate tree entries are refused too.
 /// The store lock creates an empty events directory, which is allowed when it is no symlink.
-fn independent_targets(events: &Path, listing: &[(Vec<u8>, String)]) -> bool {
+fn independent_targets(events: &Path, listing: &[ListedFile]) -> bool {
     if !unaliased_directory(events) {
         return false;
     }
     let mut paths = HashSet::new();
-    listing.iter().all(|(path, _)| {
+    listing.iter().all(|ListedFile { path, .. }| {
         let Ok(path) = std::str::from_utf8(path) else {
             return true;
         };
@@ -189,10 +190,11 @@ mod tests {
         let sandbox = beadroll_test_support::Sandbox::new(beadroll_test_support::built_bead());
         let events = sandbox.root().join("events");
         let listing = |machine: &str| {
-            vec![(
-                format!("events/{machine}/000001.jsonl").into_bytes(),
-                String::new(),
-            )]
+            vec![ListedFile {
+                path: format!("events/{machine}/000001.jsonl").into_bytes(),
+                oid: String::new(),
+                kind: beadroll_git::FileKind::Blob,
+            }]
         };
         let canonical = listing("0000ab01");
         assert!(independent_targets(&events, &canonical));
@@ -213,7 +215,11 @@ mod tests {
         std::fs::write(&file, b"existing").unwrap();
         assert!(!independent_targets(&events, &canonical));
         std::fs::remove_file(file).unwrap();
-        let claim = vec![(b"events/0000ab01/claims/abc.json".to_vec(), String::new())];
+        let claim = vec![ListedFile {
+            path: b"events/0000ab01/claims/abc.json".to_vec(),
+            oid: String::new(),
+            kind: beadroll_git::FileKind::Blob,
+        }];
         std::os::unix::fs::symlink(sandbox.root().join("absent"), machine.join("claims")).unwrap();
         assert!(!independent_targets(&events, &claim));
         std::fs::remove_file(machine.join("claims")).unwrap();

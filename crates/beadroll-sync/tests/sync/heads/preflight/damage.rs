@@ -12,8 +12,8 @@ use beadroll_store::{Endpoint, Workspace, claim_files, pending_dir, replica_id};
 use beadroll_sync::{Error, Link, PublishMode, PublishOutcome, locked, synchronise};
 use beadroll_test_support::{Machine, Sandbox, shell_quoted};
 
-use super::super::published;
 use super::super::standalone::refusing_path;
+use super::super::{published, remote_commit_with};
 use crate::support::{Gate, actor, alongside, claim_command, pending_ids, sandbox, workspace};
 
 /// The preflight reads blobs from `sync.git`, where a loose object can hold another blob's content
@@ -252,13 +252,20 @@ fn a_claims_attempt_blob_gone_or_of_another_type_is_damage_the_claim_recovers_fr
     }
 }
 
-/// A push sends a changed blob at a path the merged head holds as surely as one at a new path. One
-/// that no record comparison reads, gone from `sync.git` before the push, is `SYNC_REPO_DAMAGED`
-/// found before any push starts: a segment not named by its number, written again, and the manifest
-/// where the head's is spelled otherwise. The sync makes `sync.git` again and publishes it.
+/// A push sends a changed blob at a path the merged head holds as surely as one at a new path, and
+/// one the head names only by a gitlink, which the push's walk of the head passes over. One that
+/// no record comparison reads, gone from `sync.git` before the push, is `SYNC_REPO_DAMAGED` found
+/// before any push starts: a segment not named by its number, written again (its new blob also
+/// named by a gitlink at the head, listed in-process or by a standalone `ls-tree`), and the
+/// manifest where the head's is spelled otherwise. The sync makes `sync.git` again and publishes it.
 #[test]
 fn a_changed_blob_at_a_held_path_gone_before_the_push_is_damage_the_sync_recovers_from() {
-    for changed in ["unnumbered segment", "manifest"] {
+    for changed in [
+        "unnumbered segment",
+        "unnumbered segment, a gitlink naming it",
+        "unnumbered segment, a gitlink naming it, standalone",
+        "manifest",
+    ] {
         let sandbox = sandbox();
         let origin = Endpoint::at(sandbox.origin());
         let (a, ws, _key) = published(&sandbox);
@@ -283,11 +290,20 @@ fn a_changed_blob_at_a_held_path_gone_before_the_push_is_damage_the_sync_recover
             );
             fs::write(&odd, b"{\"v\":2}\n{\"v\":2,\"n\":1}\n").unwrap();
             let ours = blob_name(&odd, &git_dir).trim().to_owned();
+            if changed.contains("gitlink") {
+                let gitlink = format!("160000 commit {ours}\tlinked\0");
+                remote_commit_with(&sandbox, gitlink.as_bytes());
+            }
             ("events/0000ab99/old.jsonl", ours)
         };
         let syncing = Gate::new(&sandbox, "held-path-preflight");
         let faults = syncing.at("publish.preflight");
-        let paused = workspace(&a, sandbox.origin(), &[("BEAD_FAILPOINTS", &faults)]);
+        let (refusing, gits) = refusing_path(&sandbox, "");
+        let mut vars = vec![("BEAD_FAILPOINTS", faults.as_str())];
+        if changed.ends_with("standalone") {
+            vars.push(("PATH", refusing.as_str()));
+        }
+        let paused = workspace(&a, sandbox.origin(), &vars);
 
         let (synced, met) = alongside(
             || synchronise(&paused, &origin),
@@ -299,6 +315,13 @@ fn a_changed_blob_at_a_held_path_gone_before_the_push_is_damage_the_sync_recover
         let tip = synced.tip.expect("a published commit");
         assert_eq!(sandbox.remote_journal().as_deref(), Some(tip.as_str()));
         assert_eq!(remote_object(&sandbox, &tip, path), ours, "{changed}");
+        if changed.ends_with("standalone") {
+            let gits = gits();
+            assert!(
+                gits.lines().any(|line| line == "ls-tree"),
+                "{changed}: {gits}"
+            );
+        }
     }
 }
 

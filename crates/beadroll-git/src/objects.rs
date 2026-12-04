@@ -206,20 +206,39 @@ pub fn root_tree(objects: &mut Objects, commit: &Object) -> Result<Object, NoAns
 }
 
 /// What `git ls-tree -r -z COMMIT` lists for `commit`, read with [`Objects::get`]: every entry of
-/// its tree that is not itself a tree, depth first in each tree's own order, as its path and its
-/// object's name.
-pub fn list_tree(
-    objects: &mut Objects,
-    commit: &Object,
-) -> Result<Vec<(Vec<u8>, String)>, NoAnswer> {
+/// its tree that is not itself a tree, depth first in each tree's own order, as its path, its
+/// object's name and what that object is.
+pub fn list_tree(objects: &mut Objects, commit: &Object) -> Result<Vec<ListedFile>, NoAnswer> {
     Ok(list_tree_with_subtrees(objects, commit)?.files)
+}
+
+/// A nontree entry of a listing, as `ls-tree -r` gives it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListedFile {
+    /// Its path from the root tree, as the trees spell it, `/` between names.
+    pub path: Vec<u8>,
+    /// The name of its object.
+    pub oid: String,
+    /// What it names.
+    pub kind: FileKind,
+}
+
+/// What a nontree entry names: a blob (a file, executable or not, or a symlink), or a commit (a
+/// gitlink, mode `160000`). Git's tree walks pass over a gitlink, so neither a fetch nor a push
+/// takes the object it names as one the tree reaches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileKind {
+    /// A blob.
+    Blob,
+    /// A commit, of another repository as git sees it.
+    Gitlink,
 }
 
 /// A recursive listing together with the subtree objects encountered along its paths.
 #[derive(Debug)]
 pub struct TreeListing {
     /// Nontree entries, as [`list_tree`] returns them.
-    pub files: Vec<(Vec<u8>, String)>,
+    pub files: Vec<ListedFile>,
     /// Subtree names by their paths, without a trailing slash.
     pub subtrees: HashMap<Vec<u8>, String>,
 }
@@ -252,7 +271,7 @@ struct Listing<'a> {
     objects: &'a mut Objects,
     raw_len: usize,
     trees: HashMap<String, Vec<u8>>,
-    rows: Vec<(Vec<u8>, String)>,
+    rows: Vec<ListedFile>,
     subtrees: HashMap<Vec<u8>, String>,
 }
 
@@ -268,8 +287,13 @@ impl Listing<'_> {
             let mut path = prefix.to_vec();
             path.extend_from_slice(entry.name);
             let oid = hex(entry.oid);
-            if entry.mode & 0o170000 != 0o040000 {
-                self.rows.push((path, oid));
+            let kind = match entry.mode & 0o170000 {
+                0o040000 => None,
+                0o160000 => Some(FileKind::Gitlink),
+                _ => Some(FileKind::Blob),
+            };
+            if let Some(kind) = kind {
+                self.rows.push(ListedFile { path, oid, kind });
                 continue;
             }
             // A directory: follow ls-tree's order, but verify its content before trusting it.

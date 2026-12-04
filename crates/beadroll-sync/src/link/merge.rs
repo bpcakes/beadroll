@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use beadroll_core::json::Value;
 use beadroll_core::projection::Projection;
 use beadroll_core::text::newlines;
+use beadroll_git::ListedFile;
 use beadroll_store::{
     FileMode, Memo, Sourced, WorkspaceLock, complete_prefix, extend_segment, layout, pending_files,
     projection_sourced, read, read_attempt, repair_tail, replica_id, segment_files, write_atomic,
@@ -353,11 +354,16 @@ impl<'l, 'w, 'b> Merging<'l, 'w, 'b> {
             if local.is_empty() && pending.is_empty() && self.can_bootstrap(&listing) {
                 pulled += self.bootstrap(tip, &listing)?;
             } else {
-                for (path, sha) in listing {
+                for ListedFile {
+                    path,
+                    oid: sha,
+                    kind,
+                } in listing
+                {
                     let Ok(path) = String::from_utf8(path) else {
                         continue; // a name no bead writes
                     };
-                    self.link.known.listed_blob(path.clone(), sha.clone());
+                    self.link.known.listed(path.clone(), sha.clone(), kind);
                     if attempt_shaped(&path) {
                         if self.merge_attempt(tip, &path, &sha, &local, pending)? {
                             pulled += 1;
