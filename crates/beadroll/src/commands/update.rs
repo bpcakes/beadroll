@@ -155,7 +155,7 @@ pub(crate) fn update(ctx: &Context<'_>, args: &UpdateArgs) -> Result<Outcome, Fa
         still_held(ctx, &st, &args.ids)?;
     }
     let mut result = details(&st, &args.ids)?;
-    if wants_claim {
+    if wants_claim && ctx.output == super::OutputMode::Human {
         // claimed all the same: what blocks each issue that something does, as `claim` says it
         notes.extend(blocked_notes(&st, &result));
     }

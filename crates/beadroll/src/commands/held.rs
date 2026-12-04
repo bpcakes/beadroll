@@ -59,10 +59,7 @@ fn a_write_hands_the_command_line_its_transaction_to_keep() {
     let (one, two) = (issue(&machine, "one"), issue(&machine, "two"));
     let ws = workspace(&machine, sandbox.origin(), &[]);
     let actor = actor(&machine);
-    let ctx = Context {
-        ws: &ws,
-        actor: &actor,
-    };
+    let ctx = Context::new(&ws, &actor, super::OutputMode::Human);
     let made = create(
         &ctx,
         &CreateArgs {
@@ -135,10 +132,7 @@ fn a_write_that_publishes_or_fails_hands_over_nothing() {
     let key = issue(&machine, "claimed");
     let ws = workspace(&machine, sandbox.origin(), &[]);
     let actor = actor(&machine);
-    let ctx = Context {
-        ws: &ws,
-        actor: &actor,
-    };
+    let ctx = Context::new(&ws, &actor, super::OutputMode::Human);
     let taking = OwnershipArgs {
         ids: vec![key.clone()],
         reason: None,
@@ -216,10 +210,7 @@ fn a_write_with_nowhere_to_publish_itself_reads_no_state_after_it() {
     let counted = [("BEAD_FAILPOINTS", "projection.read@nth(1000000)=sleep(0)")];
     let ws = workspace(&machine, sandbox.origin(), &counted);
     let actor = actor(&machine);
-    let ctx = Context {
-        ws: &ws,
-        actor: &actor,
-    };
+    let ctx = Context::new(&ws, &actor, super::OutputMode::Human);
     let offline = |title: &str, parent: Option<&OsString>| {
         let fields = super::ContentArgs {
             parent: parent.cloned(),
@@ -299,10 +290,7 @@ fn info_log_and_machines_hand_over_their_state_and_info_tolerates_bad_meta() {
     let _one = issue(&machine, "one");
     let ws = workspace(&machine, sandbox.origin(), &[]);
     let actor = actor(&machine);
-    let ctx = Context {
-        ws: &ws,
-        actor: &actor,
-    };
+    let ctx = Context::new(&ws, &actor, super::OutputMode::Human);
     assert!(holds(info::info(&ctx)), "info");
     assert!(holds(history::log(&ctx, None, None)), "log");
     assert!(holds(history::machines(&ctx, None)), "machines");

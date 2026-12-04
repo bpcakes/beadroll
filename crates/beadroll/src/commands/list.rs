@@ -159,17 +159,16 @@ pub(crate) fn ready(ctx: &Context<'_>, args: &ReadyArgs) -> Result<Outcome, Fail
         .filter(|i| st.is_ready(&held, i))
         .collect();
     // read only when nothing is ready: the issues of any status `list` shows unasked
-    let open: Vec<_> = if items.is_empty() {
+    let nothing = if items.is_empty() && ctx.output == super::OutputMode::Human {
         let unasked = Filters {
             status: Vec::new(),
             ..filters
         };
-        let open = select(&st, &unasked)?.into_iter();
-        open.filter(|i| within(i.uid())).collect()
+        let open = super::select::matching(&st, &unasked)?.into_iter();
+        super::select::nothing_ready(&held, open.filter(|i| within(i.uid())))
     } else {
-        Vec::new()
+        "Nothing is ready".to_owned()
     };
-    let nothing = super::select::nothing_ready(&held, &open);
     let (items, left_out) = first(items, &args.filters.limit);
     let (result, mut lines) = listed(&st, &items, &nothing);
     say_not_shown(&mut lines, items.len(), left_out, "issue", "issues");

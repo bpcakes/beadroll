@@ -97,6 +97,19 @@ fn an_update_that_claims_a_blocked_issue_names_what_blocks_it() {
     );
 }
 
+#[test]
+fn a_blocker_note_identifies_a_provisional_claimant() {
+    let sandbox = crate::sandbox();
+    let (a, confirmed) = tracker(&sandbox);
+    a.bead(["claim", "ex-4", "--offline"]);
+    let blocker = a.show("ex-4");
+    let provisional = blocker["provisional_claims"][0]["owner"].as_str().unwrap();
+    let expected = format!(
+        "ex-3 is blocked by ex-1 (held by {confirmed}), ex-4 (provisional claim by {provisional})"
+    );
+    assert!(lines(&a, &["claim", "ex-3", "--offline"]).contains(&expected));
+}
+
 /// Several issues claimed in one command each get their line, after every issue's own, one for an
 /// issue named twice and none for an issue nothing blocks.
 #[test]

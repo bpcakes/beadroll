@@ -36,6 +36,13 @@ pub(crate) struct Filters {
 /// no issue and a priority that is none are errors, never an empty answer: both are read before
 /// anything is filtered.
 pub(crate) fn select<'s>(st: &'s State, filters: &Filters) -> Result<Vec<&'s Issue>, Failure> {
+    let mut items = matching(st, filters)?;
+    beadroll_core::query::sort_for_listing(&mut items);
+    Ok(items)
+}
+
+/// The issues matching the listing filters, in traversal order.
+pub(super) fn matching<'s>(st: &'s State, filters: &Filters) -> Result<Vec<&'s Issue>, Failure> {
     // an empty assignee is no one named: refused, never every issue instead
     if filters.assignee.as_deref().is_some_and(holds_nothing) {
         return Err(Failure::new(Code::Validation, "--assignee needs a name"));
@@ -106,7 +113,6 @@ pub(crate) fn select<'s>(st: &'s State, filters: &Filters) -> Result<Vec<&'s Iss
         }
         items.push(issue);
     }
-    beadroll_core::query::sort_for_listing(&mut items);
     Ok(items)
 }
 
@@ -148,7 +154,10 @@ pub(crate) fn listed(st: &State, issues: &[&Issue], empty: &str) -> (Value, Vec<
 ///
 /// An issue both blocked and held is in both counts. A deferred issue is in none, being put off
 /// rather than waiting, so that with no issue in `open` the answer is the plain line.
-pub(crate) fn nothing_ready(held: &Readiness<'_>, open: &[&Issue]) -> String {
+pub(crate) fn nothing_ready<'a>(
+    held: &Readiness<'_>,
+    open: impl Iterator<Item = &'a Issue>,
+) -> String {
     let (mut blocked, mut claimed, mut neither) = (0_usize, 0_usize, 0_usize);
     for issue in open {
         let waits = held.is_blocked(issue);

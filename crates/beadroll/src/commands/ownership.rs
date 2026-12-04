@@ -2,6 +2,7 @@
 //! (`beadroll_sync::coordinated`): a claim is exclusive once the remote accepts it, and lasts until
 //! a release, a close or a takeover.
 
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt as _;
 
@@ -185,43 +186,51 @@ pub(crate) fn details(st: &State, keys: &[OsString]) -> Result<Vec<Object>, Fail
         .collect()
 }
 
-/// A note for each issue of `details`, the answer of a claim, that the claim took while something
-/// holds it back, as its detail's `blocked` says: the issues blocking it as `bead blocked` lists
-/// them ([`State::open_blockers`]), each with who holds it or else its status, the first
-/// [`BLOCKERS_NAMED`] of them by name. The claim stands all the same, and without the note its
-/// text read as any other claim's, only `--json` saying `blocked`. An issue named twice gets one
-/// note; several issues' blockers are found once for all of them (roll-lqjj.24).
-pub(crate) fn blocked_notes(st: &State, details: &[Object]) -> Vec<String> {
-    let mut blocked: Vec<&Issue> = Vec::new();
-    for item in details {
-        let key = item.get("id").map(str_of).unwrap_or_default();
-        if item.get("blocked") == Some(&Value::Bool(true))
-            && let Some(issue) = st.resolve(&key)
-            && !blocked.iter().any(|seen| seen.uid() == issue.uid())
-        {
-            blocked.push(issue);
-        }
+/// A named blocker and its confirmed holder, provisional claimants, or status.
+fn named_blocker(blocker: &Issue) -> String {
+    let key = blocker.key();
+    if let Some(held) = blocker.claim() {
+        return format!("{key} (held by {})", held.owner);
     }
-    let lists = (blocked.len() > 1).then(|| st.blocker_lists());
-    let named = |blocker: &&Issue| match blocker.claim() {
-        Some(held) => format!("{} (held by {})", blocker.key(), held.owner),
-        None => format!("{} ({})", blocker.key(), blocker.status()),
-    };
+    let provisional = blocker.provisional_claims();
+    if provisional.is_empty() {
+        return format!("{key} ({})", blocker.status());
+    }
+    let owners: Vec<&str> = provisional.iter().map(|p| p.owner.as_ref()).collect();
+    format!("{key} (provisional claim by {})", owners.join(", "))
+}
+
+/// Describe up to [`BLOCKERS_NAMED`] blockers per claimed issue, in first-occurrence order.
+pub(crate) fn blocked_notes(st: &State, details: &[Object]) -> Vec<String> {
     let mut notes = Vec::new();
-    for issue in blocked {
-        let blockers = match &lists {
-            Some(lists) => lists.of(issue),
-            None => st.open_blockers(issue),
+    let mut seen = HashSet::new();
+    for item in details {
+        if item.get("blocked") != Some(&Value::Bool(true)) {
+            continue;
+        }
+        let Some(key) = item.get("id").and_then(Value::as_str) else {
+            continue;
         };
+        if !seen.insert(key) {
+            continue;
+        }
+        let Some(issue) = st.resolve(key) else {
+            continue;
+        };
+        let blockers = st.open_blockers(issue);
         if blockers.is_empty() {
             continue;
         }
-        let shown: Vec<String> = blockers.iter().take(BLOCKERS_NAMED).map(named).collect();
-        let more = match blockers.len().saturating_sub(BLOCKERS_NAMED) {
+        let count = blockers.len();
+        let shown: Vec<String> = blockers
+            .into_iter()
+            .take(BLOCKERS_NAMED)
+            .map(named_blocker)
+            .collect();
+        let more = match count.saturating_sub(BLOCKERS_NAMED) {
             0 => String::new(),
             more => format!(" and {more} more (bead blocked)"),
         };
-        let key = issue.key();
         notes.push(format!("{key} is blocked by {}{more}", shown.join(", ")));
     }
     notes
@@ -253,8 +262,10 @@ pub(crate) fn claim(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Outcome, 
         .iter()
         .map(|item| format!("{} ({})", issue_line("Claimed", item), claim_note(mode)).into())
         .collect();
-    let notes = blocked_notes(&st, &result).into_iter();
-    lines.extend(notes.map(|note| Line::toned(Tone::Warning, note)));
+    if ctx.output == super::OutputMode::Human {
+        let notes = blocked_notes(&st, &result).into_iter();
+        lines.extend(notes.map(|note| Line::toned(Tone::Warning, note)));
+    }
     let result = Value::from(result);
     Ok(Outcome::new(result, lines).answered_from(st))
 }
