@@ -9,11 +9,11 @@ use beadroll_core::json::Value;
 use beadroll_core::projection::Projection;
 use beadroll_core::text::newlines;
 use beadroll_store::{
-    FileMode, Memo, Sourced, complete_prefix, extend_segment, layout, pending_files,
+    FileMode, Memo, Sourced, WorkspaceLock, complete_prefix, extend_segment, layout, pending_files,
     projection_sourced, read, read_attempt, repair_tail, replica_id, segment_files, write_atomic,
 };
 
-use super::Link;
+use super::{FetchedHead, Link, MergedTip};
 use crate::error::{Error, OWN_CHAIN};
 use crate::link::write::BlobUse;
 use crate::synchronise::RenameBaseline;
@@ -28,7 +28,7 @@ const OWN_FORK: &str = "this machine's journal differs from the published one: t
                         identity is being used from two places. Give one of them a new identity.";
 
 /// `events/<machine>/claims/<id>.json`, the id of `[0-9a-f-]+`.
-fn attempt_shaped(path: &str) -> bool {
+pub(super) fn attempt_shaped(path: &str) -> bool {
     let parts: Vec<&str> = path.split('/').collect();
     let [events, machine, claims, file] = parts.as_slice() else {
         return false;
@@ -46,7 +46,7 @@ fn attempt_shaped(path: &str) -> bool {
 }
 
 /// `events/<machine>/<digits>.jsonl`.
-fn segment_shaped(path: &str) -> bool {
+pub(super) fn segment_shaped(path: &str) -> bool {
     let parts: Vec<&str> = path.split('/').collect();
     let [events, machine, file] = parts.as_slice() else {
         return false;
@@ -75,10 +75,11 @@ fn stem(path: &Path) -> String {
     }
 }
 
-/// A completed merge owns the checked state and the facts from that same round.
+/// A completed merge owns the checked state, the head it merged (which its publish is given) and
+/// the facts from that same round.
 pub(crate) struct Merged {
     pub state: Sourced,
-    pub pulled: i64,
+    pub tip: MergedTip,
     pub facts: MergeFacts,
     // Last field: observes destruction after the unused sourced projection, in unit tests only.
     #[cfg(test)]
@@ -139,13 +140,22 @@ struct Merging<'l, 'w, 'b> {
 }
 
 impl Link<'_> {
-    /// Brings in the journals at `tip`, checking this machine's chain, and returns the number of
-    /// events received. Foreign forks are preserved beside their published replacements; an own
-    /// fork fails. Pending attempts found published are confirmed. Call with the store lock held.
+    /// Brings in the journals at the head this link `fetched`, checking this machine's chain, and
+    /// returns that head as merged, with the number of events received, for [`Link::publish`].
+    /// Foreign forks are preserved beside their published replacements; an own fork fails. Pending
+    /// attempts found published are confirmed. Under the store lock; a head another link fetched,
+    /// or this one before a rebuild, is `IO`.
     /// The public report fields retain this operation's facts, including progress before an error.
     /// Keep this link outside the lock scope: it retains the completed view until its next merge
     /// or destruction, so freeing a large projection need not hold up other writers.
-    pub fn merge(&mut self, tip: Option<&str>) -> Result<i64, Error> {
+    pub fn merge(
+        &mut self,
+        lock: &WorkspaceLock<'_>,
+        fetched: &FetchedHead,
+    ) -> Result<MergedTip, Error> {
+        self.require_workspace_lock(lock)?;
+        fetched.require_link(self)?;
+        let tip = fetched.commit_oid();
         self.retained = Spent::default();
         let mut baseline = RenameBaseline::Skip;
         let mut deferred = Deferred::default();
@@ -159,7 +169,7 @@ impl Link<'_> {
         match result {
             Ok((state, pulled)) => {
                 self.retained = Spent::from_projection(state.into_projection());
-                Ok(pulled)
+                Ok(MergedTip::new(self, fetched.tip(), pulled))
             }
             Err(failed) => {
                 if let Some(sourced) = deferred.take_sourced() {
@@ -175,11 +185,21 @@ impl Link<'_> {
     /// Other failure projections are deferred until after unlock.
     pub(crate) fn merge_for_sync(
         &mut self,
-        tip: Option<&str>,
+        lock: &WorkspaceLock<'_>,
+        fetched: &FetchedHead,
         baseline: &mut RenameBaseline,
         deferred: &mut Deferred,
     ) -> Result<Merged, MergeError> {
-        self.merge_internal(tip, baseline, PendingCleanup::Immediate, deferred)
+        if let Err(error) = self
+            .require_workspace_lock(lock)
+            .and_then(|()| fetched.require_link(self))
+        {
+            return Err(MergeError {
+                error,
+                unwritten: None,
+            });
+        }
+        self.merge_internal(fetched, baseline, PendingCleanup::Immediate, deferred)
     }
 
     /// Internal ownership rounds receive a completed merge whose confirmed pending `.json` twins
@@ -187,11 +207,14 @@ impl Link<'_> {
     /// remote counts before unlinking them.
     pub(crate) fn merge_from(
         &mut self,
-        tip: Option<&str>,
+        lock: &WorkspaceLock<'_>,
+        fetched: &FetchedHead,
         deferred: &mut Deferred,
     ) -> Result<Merged, Error> {
+        self.require_workspace_lock(lock)?;
+        fetched.require_link(self)?;
         let mut baseline = RenameBaseline::Skip;
-        match self.merge_internal(tip, &mut baseline, PendingCleanup::Deferred, deferred) {
+        match self.merge_internal(fetched, &mut baseline, PendingCleanup::Deferred, deferred) {
             Ok(merged) => Ok(merged),
             Err(failed) => {
                 if let Some(unwritten) = failed.unwritten {
@@ -202,15 +225,16 @@ impl Link<'_> {
         }
     }
 
+    /// The merge of a head the caller has checked is this link's, under its store lock.
     fn merge_internal(
         &mut self,
-        tip: Option<&str>,
+        fetched: &FetchedHead,
         baseline: &mut RenameBaseline,
         pending_cleanup: PendingCleanup,
         deferred: &mut Deferred,
     ) -> Result<Merged, MergeError> {
         let mut merging = Merging::new(self, baseline, pending_cleanup);
-        let (state, pulled) = match merging.run(tip, deferred) {
+        let (state, pulled) = match merging.run(fetched.commit_oid(), deferred) {
             Ok(done) => done,
             Err(failed) => {
                 // Any pending `.json` twin already verified and installed into `claims/` before
@@ -221,10 +245,11 @@ impl Link<'_> {
                 return Err(failed);
             }
         };
+        let facts = merging.facts;
         Ok(Merged {
             state,
-            pulled,
-            facts: merging.facts,
+            tip: MergedTip::new(self, fetched.tip(), pulled),
+            facts,
             #[cfg(test)]
             _drop_probe: drop_tests::probe(self.ws),
         })

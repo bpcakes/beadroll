@@ -9,6 +9,10 @@
 //! The journal memo avoids hashing unchanged files (roll-lqjj.1). Publication reuses a remembered
 //! blob only while file identity matches and the blob is known present: this link created it or
 //! the last merged tree references it. The resulting tree is identical to hashing every file.
+//!
+//! The exchange goes one way, and its types say so: [`Link::fetch`] gives a [`FetchedHead`],
+//! [`Link::merge`] takes one under the store lock and gives a [`MergedTip`], and [`Link::publish`]
+//! takes that, so no commit is pushed onto a head whose journals the store has not taken in.
 
 mod asked;
 mod fetch;
@@ -17,17 +21,20 @@ mod known;
 mod merge;
 mod publish;
 mod read;
+mod tip;
 mod write;
 
 #[cfg(test)]
 pub(crate) use merge::drop_probe as merge_drop_probe;
 pub(crate) use merge::{MergeFacts, Merged};
-pub use publish::PublishMode;
+pub use publish::{PublishMode, PublishOutcome};
+pub use tip::{FetchedHead, FetchedTip, MergedTip};
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use beadroll_core::json::{Object, Value};
 use beadroll_git::{
@@ -35,8 +42,8 @@ use beadroll_git::{
     with_settings,
 };
 use beadroll_store::{
-    Endpoint, Memo, Workspace, claim_files, dir_entries, has_suffix, hex_token, layout,
-    private_dir, relative, relative_name, segment_files,
+    Endpoint, Memo, Workspace, WorkspaceLock, claim_files, dir_entries, has_suffix, hex_token,
+    layout, private_dir, relative, relative_name, segment_files,
 };
 
 use crate::error::Error;
@@ -44,6 +51,10 @@ use crate::tx::Spent;
 
 use self::helpers::Helpers;
 use self::known::KnownObjects;
+
+/// What each link, and each `sync.git` a link has made again, is known by to the heads it hands
+/// out ([`FetchedHead`], [`MergedTip`]): never reused within a process.
+static NEXT_LINK_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Whether a remote has its own configured push URL.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +69,9 @@ pub(crate) enum PushUrl {
 #[derive(Debug)]
 pub struct Link<'a> {
     ws: &'a Workspace,
+    /// What the heads this link fetched and merged are bound to: its own until `sync.git` is set
+    /// aside ([`Link::rebuild`]), which takes a new one.
+    link_id: u64,
     /// The remote, as git is given it.
     pub url: OsString,
     /// Whether that is the remote's own push URL, which a push goes to as `git push NAME` goes
@@ -74,8 +88,6 @@ pub struct Link<'a> {
     /// The environment its git runs in.
     pub env: Env,
     object_format: Option<String>,
-    /// What git said about the last push that did not go through.
-    pub last_error: String,
     /// What the remote holds, by path: lines per segment, one per attempt file.
     pub remote_counts: HashMap<String, usize>,
     /// Paths whose local copy differed from the published one: kept beside it, replaced.
@@ -86,8 +98,6 @@ pub struct Link<'a> {
     pub confirmed_events: Vec<Value>,
     /// Where `sync.git` was set aside after damage, once per command.
     pub rebuilt: Option<String>,
-    /// The commit the last publish left the remote at.
-    pub last_commit: Option<String>,
     /// Independent reader, fetch-writer, publication-batch and ref-writer lifetimes.
     helpers: Helpers,
     /// What is remembered of the store's journal files: read again by each merge, under the store
@@ -311,6 +321,7 @@ impl<'a> Link<'a> {
         one_repository(ws, &env, remote)?;
         Ok(Link {
             ws,
+            link_id: NEXT_LINK_ID.fetch_add(1, Ordering::Relaxed),
             url: remote.url.clone(),
             own_push_url: remote.own_push_url,
             remote_name: format!("bead-{}", hex_token(12)),
@@ -320,13 +331,11 @@ impl<'a> Link<'a> {
             helpers: Helpers::new(&env),
             env,
             object_format: None,
-            last_error: String::new(),
             remote_counts: HashMap::new(),
             forks: Vec::new(),
             confirmed: Vec::new(),
             confirmed_events: Vec::new(),
             rebuilt: None,
-            last_commit: None,
             memo: None,
             known: KnownObjects::default(),
             hashed: Vec::new(),
@@ -362,6 +371,34 @@ impl<'a> Link<'a> {
             own_push_url: self.own_push_url,
             name: self.name.clone(),
         }
+    }
+
+    /// `Ok` when `lock` is the store lock of this link's workspace handle, which every call that
+    /// reads or writes the store's journals or replaces `sync.git` is given; `IO` for another
+    /// handle's, which says nothing of this one's cached listings.
+    pub(crate) fn require_workspace_lock(&self, lock: &WorkspaceLock<'_>) -> Result<(), Error> {
+        if std::ptr::eq(lock.workspace(), self.ws) {
+            return Ok(());
+        }
+        Err(beadroll_store::Error::io_message(format!(
+            "the store lock given is {}'s, taken on another workspace handle than this link's ({})",
+            lock.workspace().dir.display(),
+            self.ws.dir.display()
+        ))
+        .into())
+    }
+
+    /// `Ok` when this link, with the `sync.git` it has now, made the `token` (a [`FetchedHead`] or
+    /// a [`MergedTip`]) known by `link_id`; `IO` for another link's, or one from before a rebuild.
+    fn require_link(&self, token: &str, link_id: u64) -> Result<(), Error> {
+        if link_id == self.link_id {
+            return Ok(());
+        }
+        Err(beadroll_store::Error::io_message(format!(
+            "this {token} is not of this link as it is now ({}): another link made it, or this              one before its sync repository was made again; fetch and merge again",
+            self.git_dir.display()
+        ))
+        .into())
     }
 
     /// `git ARGS` in `sync.git`, its output stripped; a failure that is damage to `sync.git`'s own
@@ -427,9 +464,12 @@ impl<'a> Link<'a> {
     }
 
     /// `sync.git` is a cache of what the remote holds and of `events/`: a damaged one is set aside,
-    /// kept for a look, and made again by the next fetch. Lock held.
-    pub fn rebuild(&mut self) -> Result<(), Error> {
+    /// kept for a look, and made again by the next fetch. Every head fetched or merged before is
+    /// refused from here on. Under the store lock.
+    pub fn rebuild(&mut self, lock: &WorkspaceLock<'_>) -> Result<(), Error> {
+        self.require_workspace_lock(lock)?;
         self.before_replacement();
+        self.link_id = NEXT_LINK_ID.fetch_add(1, Ordering::Relaxed);
         let aside = self.git_dir.with_file_name(format!(
             "sync.git.damaged-{}",
             self.ws.settings.clock.real_ns()
@@ -447,10 +487,12 @@ impl<'a> Link<'a> {
 
     /// Repacks `sync.git` when loose objects or packs have piled up: one pack, loose copies of
     /// packed objects gone, unreachable loose objects older than an hour gone (an in-flight fetch's
-    /// are younger). Lock held, so no bead process of this store is writing; git's own maintenance
-    /// is off. A blob this link wrote may be gone afterwards, unless a tree it published holds it.
-    /// Whether it repacked: a repack git refused is no repack, and nothing is pruned after it.
-    pub fn maintain(&mut self) -> Result<bool, Error> {
+    /// are younger). Under the store lock, so no bead process of this store is writing; git's own
+    /// maintenance is off. A blob this link wrote may be gone afterwards, unless a tree it
+    /// published holds it. Whether it repacked: a repack git refused is no repack, and nothing is
+    /// pruned after it.
+    pub fn maintain(&mut self, lock: &WorkspaceLock<'_>) -> Result<bool, Error> {
+        self.require_workspace_lock(lock)?;
         let objects = self.git_dir.join("objects");
         let mut loose = 0usize;
         for n in 0..256 {

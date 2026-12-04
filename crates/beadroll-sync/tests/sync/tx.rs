@@ -79,7 +79,7 @@ fn a_lent_state_is_the_one_before_and_the_next_has_every_event() {
         machine.bead(["sync"]);
         let ws = workspace(machine, sandbox.origin(), &[]);
         let actor = actor(machine);
-        locked(&ws, || -> Result<(), Error> {
+        locked(&ws, |_| -> Result<(), Error> {
             let mut tx = Tx::new(&ws, &actor)?;
             let uid = tx.state()?.resolve(&key).expect("the issue").uid();
             let id = uid.to_string();
@@ -259,7 +259,7 @@ fn a_create_whose_parent_is_no_issue_is_refused() {
     let actor = actor(&a);
     let child = format!("{key}.1");
     let create = |parent: &str| create_of(&child, Some(parent));
-    locked(&ws, || -> Result<(), Error> {
+    locked(&ws, |_| -> Result<(), Error> {
         let mut tx = Tx::new(&ws, &actor)?;
         let uid = tx.state()?.resolve(&key).expect("the issue").uid();
         let mut said = Object::new();
@@ -290,7 +290,7 @@ fn a_create_under_a_parent_is_judged_for_its_structure() {
     let key = text(&a.bead(["create", "x"]).expect("an issue")["id"]);
     let ws = workspace(&a, sandbox.origin(), &[]);
     let actor = actor(&a);
-    locked(&ws, || -> Result<(), Error> {
+    locked(&ws, |_| -> Result<(), Error> {
         let mut tx = Tx::new(&ws, &actor)?;
         let uid = tx
             .state()?
@@ -356,7 +356,7 @@ fn a_create_built_on_a_waiting_cause_is_no_parent_however_the_transaction_is_rea
     beadroll_store::append_events(&ws, "0000000f", [&event]).expect("the foreign journal");
     let actor = actor(&a);
     for read_between in [false, true] {
-        locked(&ws, || -> Result<(), Error> {
+        locked(&ws, |_| -> Result<(), Error> {
             let mut tx = Tx::new(&ws, &actor)?;
             let parent = tx.emit(OpName::Create, None, create_of("ex-p", None), None)?;
             if read_between {
@@ -399,7 +399,7 @@ fn a_create_on_a_broken_chain_is_no_parent_however_the_transaction_is_read() {
     beadroll_store::append_events(&ws, &replica, [&event]).expect("the stray record");
     let actor = actor(&a);
     for read_between in [false, true] {
-        locked(&ws, || -> Result<(), Error> {
+        locked(&ws, |_| -> Result<(), Error> {
             let mut tx = Tx::new(&ws, &actor)?;
             assert!(tx.state()?.chain_breaks().contains_key(&replica), "broken");
             let parent = tx.emit(OpName::Create, None, create_of("ex-p", None), None)?;
@@ -416,7 +416,7 @@ fn a_create_on_a_broken_chain_is_no_parent_however_the_transaction_is_read() {
         })
         .expect("a transaction");
         // an attempt's create is in no journal's chain, and applies: its child is taken
-        locked(&ws, || -> Result<(), Error> {
+        locked(&ws, |_| -> Result<(), Error> {
             let mut tx = Tx::new(&ws, &actor)?;
             let parent = tx
                 .attempt()
@@ -454,7 +454,7 @@ fn a_create_after_a_placeholder_that_broke_the_chain_is_a_parent() {
     beadroll_store::append_events(&ws, &replica, [&event]).expect("the placeholder");
     let actor = actor(&a);
     for read_between in [false, true] {
-        locked(&ws, || -> Result<(), Error> {
+        locked(&ws, |_| -> Result<(), Error> {
             let mut tx = Tx::new(&ws, &actor)?;
             assert!(tx.state()?.chain_breaks().contains_key(&replica), "a break");
             let parent = tx.emit(OpName::Create, None, create_of("ex-p", None), None)?;

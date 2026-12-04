@@ -9,18 +9,17 @@ use std::ffi::OsStr;
 use std::path::PathBuf;
 
 use beadroll_core::json::{Int, Object, Value};
-use beadroll_git::PushOutcome;
 use beadroll_store::{
     Actor, Endpoint, MetadataRead, PublicationState, Workspace, WorkspaceLock, ensure_replica_id,
     remove, sweep_pending,
 };
 
 use crate::error::Error;
-use crate::link::{Link, MergeFacts};
+use crate::link::{Link, MergeFacts, MergedTip};
 use crate::receipts::{RetireAfterSuccess, Settlement, settle};
 use crate::synchronise::{ROUNDS, Rebuild, conflict_detail, pause, refused, refused_attempt};
 use crate::tx::{SweptPending, Tx, locked, with_lock_deferred, writing};
-use crate::{NetworkMode, PublishMode};
+use crate::{NetworkMode, PublishMode, PublishOutcome};
 
 mod attempt;
 use attempt::{AttemptOutcome, PendingAttempt, Recovery, RecoveryCheck};
@@ -48,32 +47,41 @@ impl Mode {
 }
 
 /// The result of settling this machine's pending attempts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Settled {
     /// None is left: each was confirmed, or fenced off and dropped.
     Clear,
     /// The head moved before the fence landed: fetch again.
-    Moved,
+    Moved {
+        /// What git said of the fence's rejected push.
+        detail: String,
+    },
     /// The fence's push did not complete: they stay unsettled.
-    Unresolved,
+    Unresolved {
+        /// What git said of the fence's push, or its timeout.
+        detail: String,
+    },
 }
 
-/// Settles unknown local attempts after merging tip has confirmed accepted ones. Fence remaining
-/// attempts, which were absent at tip, with a commit on that head before dropping them, so an
-/// in-flight push cannot land later.
+/// Settles unknown local attempts after the merge of `parent` has confirmed accepted ones. Fence
+/// remaining attempts, which were absent at that head, with a commit on it before dropping them,
+/// so an in-flight push cannot land later.
 pub fn settle_pending(
     lock: &WorkspaceLock<'_>,
     link: &mut Link<'_>,
-    tip: Option<&str>,
+    parent: &MergedTip,
 ) -> Result<Settled, Error> {
+    // before any pending file is swept: a head that is not this link's settles nothing
+    link.require_workspace_lock(lock)?;
+    parent.require_link(link)?;
     let ws = lock.workspace();
     // Free decoded pending payloads before building trees and pushing the fence commit.
     let pending = SweptPending::from_swept(ws, sweep_pending(lock)?);
     if !pending.any {
         return Ok(Settled::Clear);
     }
-    match link.publish(tip, "fence", &[], PublishMode::Fence)? {
-        PushOutcome::Ok => {
+    match link.publish(lock, parent, "fence", &[], PublishMode::Fence)? {
+        PublishOutcome::Ok { .. } | PublishOutcome::Unchanged { .. } => {
             // The fence commit published the local store (including any offline or earlier-round
             // sequential events) to the remote; clear the unpublished flag and record the fence's
             // published counts as best-effort bookkeeping under the store lock before fallible
@@ -86,9 +94,9 @@ pub fn settle_pending(
             Ok(Settled::Clear)
         }
         // the attempts stay pending: the fence that would settle them did not land
-        PushOutcome::Refused => Err(refused(link)),
-        PushOutcome::Rejected => Ok(Settled::Moved),
-        PushOutcome::Uncertain => Ok(Settled::Unresolved),
+        PublishOutcome::Refused { detail } => Err(refused(&link.ref_name, &detail)),
+        PublishOutcome::Rejected { detail } => Ok(Settled::Moved { detail }),
+        PublishOutcome::Uncertain { detail } => Ok(Settled::Unresolved { detail }),
     }
 }
 
@@ -124,16 +132,18 @@ pub fn coordinated<E: From<Error>>(
     // a push of ours that got no answer, with its answer and deferred receipts: it may have landed
     let mut recovery = Recovery::Ready;
     let mut rebuild = Rebuild::Available;
+    // what git said of the last push that did not go through
+    let mut last_said = String::new();
     for attempt in 1..=ROUNDS {
-        let round = with_lock_deferred(ws, |lock, deferred| -> Result<Option<Mode>, Round<E>> {
+        let round = with_lock_deferred(ws, |lock, deferred| -> Result<Step, Round<E>> {
             // under the lock: ownership is decided against the head as it is now
-            let tip = link.fetch()?;
-            let mut merged = link.merge_from(tip.as_deref(), deferred)?;
+            let fetched = link.fetch()?;
+            let mut merged = link.merge_from(lock, &fetched, deferred)?;
             let before = settle_before_build(
                 lock,
                 &mut link,
                 &request,
-                tip.as_deref(),
+                &merged.tip,
                 &merged.facts,
                 &mut recovery,
             );
@@ -141,13 +151,18 @@ pub fn coordinated<E: From<Error>>(
                 Ok(BeforeBuild::Build(stale)) => stale,
                 Ok(BeforeBuild::Done(answer)) => {
                     deferred.push_merged(merged);
-                    return Ok(answer);
+                    return Ok(Step::Done(answer));
+                }
+                Ok(BeforeBuild::Moved(detail)) => {
+                    deferred.push_merged(merged);
+                    return Ok(Step::Again(Some(detail)));
                 }
                 Err(error) => {
                     deferred.push_merged(merged);
                     return Err(error.into());
                 }
             };
+            let parent = merged.tip.clone();
             let remote_counts = std::mem::take(&mut merged.facts.remote_counts);
             // nothing between the merge and here writes the journal, so the projection the merge
             // left is the store's (roll-lqjj.29); `Tx::on_merged` reads the store again if
@@ -171,36 +186,39 @@ pub fn coordinated<E: From<Error>>(
             }
             if prepared.ownership.is_empty() {
                 stale.retire()?; // nothing to settle: this command went through
-                return Ok(Some(answer));
+                return Ok(Step::Done(answer));
             }
             let pending = PendingAttempt::prepare(ws, &prepared.ownership, signature, answer)?;
-            let outcome = pending.publish(ws, &mut link, tip.as_deref())?;
+            let outcome = pending.publish(lock, &mut link, &parent)?;
             match outcome {
                 AttemptOutcome::Confirmed(confirmed) => {
                     // Remove the confirmed pending twin, retire older receipts, then drop this
                     // attempt's receipt; `prepared.ownership` stays in `deferred` until unlock.
                     let answer = confirmed.finish(stale)?;
                     published(ws, &mut link, &remote)?;
-                    Ok(Some(answer))
+                    Ok(Step::Done(answer))
                 }
-                AttemptOutcome::Refused => Err(refused_attempt(&link).into()),
+                AttemptOutcome::Refused(detail) => {
+                    Err(refused_attempt(&link.ref_name, &detail).into())
+                }
                 // someone else got there first; decide again against the new head
-                AttemptOutcome::Rejected => Ok(None),
-                AttemptOutcome::Uncertain(attempt) => {
+                AttemptOutcome::Rejected(detail) => Ok(Step::Again(Some(detail))),
+                AttemptOutcome::Uncertain { attempt, detail } => {
                     recovery = Recovery::Awaiting {
                         attempt,
                         retire: stale,
                     };
-                    Ok(None)
+                    Ok(Step::Again(detail))
                 }
             }
         });
         match round {
-            Ok(Some(answer)) => return Ok(answer),
-            Ok(None) => {}
+            Ok(Step::Done(answer)) => return Ok(answer),
+            Ok(Step::Again(Some(said))) => last_said = said,
+            Ok(Step::Again(None)) => {}
             Err(Round::Sync(error)) if rebuild.consume_for_damage(&error) => {
                 // once: set the sync repository aside and decide again
-                locked(ws, || link.rebuild()).map_err(E::from)?;
+                locked(ws, |lock| link.rebuild(lock)).map_err(E::from)?;
                 continue;
             }
             Err(Round::Sync(error)) => return Err(error.into()),
@@ -208,7 +226,7 @@ pub fn coordinated<E: From<Error>>(
         }
         pause(attempt, &ws.settings.failpoints);
     }
-    Err(contended(&link).into())
+    Err(contended(&last_said).into())
 }
 
 /// Fixed parameters of one coordinated command across its rounds.
@@ -225,7 +243,7 @@ fn settle_before_build(
     lock: &WorkspaceLock<'_>,
     link: &mut Link<'_>,
     request: &RequestContext<'_>,
-    tip: Option<&str>,
+    parent: &MergedTip,
     facts: &MergeFacts,
     recovery: &mut Recovery,
 ) -> Result<BeforeBuild, Error> {
@@ -240,7 +258,7 @@ fn settle_before_build(
             note_remote_published(ws, request.remote, &facts.remote_counts);
             drop_confirmed_pending(&facts.confirmed_pending)?;
             let answer = recovered.finish()?;
-            return Ok(BeforeBuild::Done(Some(answer)));
+            return Ok(BeforeBuild::Done(answer));
         }
         RecoveryCheck::Unconfirmed(still) => *recovery = still,
     }
@@ -259,7 +277,7 @@ fn settle_before_build(
             note_remote_published(ws, request.remote, &facts.remote_counts);
             drop_confirmed_pending(&facts.confirmed_pending)?;
             recognized.finish()?;
-            return Ok(BeforeBuild::Done(Some(Mode::Online)));
+            return Ok(BeforeBuild::Done(Mode::Online));
         }
         Ok(Settlement::New(new)) => {
             // Remove confirmed pending twins from this merge before retiring stale receipts or
@@ -275,9 +293,9 @@ fn settle_before_build(
             return Err(error);
         }
     };
-    match settle_pending(lock, link, tip)? {
-        Settled::Unresolved => return Err(unresolved(link)),
-        Settled::Moved => return Ok(BeforeBuild::Done(None)),
+    match settle_pending(lock, link, parent)? {
+        Settled::Unresolved { detail } => return Err(unresolved(&detail)),
+        Settled::Moved { detail } => return Ok(BeforeBuild::Moved(detail)),
         Settled::Clear => {}
     }
     // whatever this command had in flight is settled one way or the other
@@ -310,18 +328,17 @@ enum Round<E> {
     Build(E),
 }
 
-fn contended(link: &Link<'_>) -> Error {
+fn contended(last_said: &str) -> Error {
     Error::SyncConflict(format!(
         "the remote journal kept moving; try again{}",
-        conflict_detail(link)
+        conflict_detail(last_said)
     ))
 }
 
-fn unresolved(link: &Link<'_>) -> Error {
+fn unresolved(detail: &str) -> Error {
     Error::Unresolved(format!(
         "an ownership attempt is unsettled and the push that would settle it did \
-         not complete ({}); it counts for nothing until `bead sync` can settle it",
-        link.last_error
+         not complete ({detail}); it counts for nothing until `bead sync` can settle it"
     ))
 }
 
@@ -399,11 +416,21 @@ fn note_fetched(ws: &Workspace, remote: &HashMap<String, usize>) {
     let _ = ws.save_meta(&[("published", Value::from(published))]);
 }
 
-/// Settlement either allows a fresh transaction (carrying its deferred receipt batch) or finishes
-/// this round (retrying on `None`).
+/// What one locked round of [`coordinated`] came to, when it did not fail.
+enum Step {
+    /// The command went through.
+    Done(Mode),
+    /// Decide again against the head as it is then, with what git said of this round's push when
+    /// it said anything.
+    Again(Option<String>),
+}
+
+/// Settlement either allows a fresh transaction (carrying its deferred receipt batch), finishes
+/// the command, or finds the head moved under its fence, with what git said of that.
 enum BeforeBuild {
     Build(RetireAfterSuccess),
-    Done(Option<Mode>),
+    Done(Mode),
+    Moved(String),
 }
 
 /// Whether this request reaches a coordination remote or writes provisionally on this machine.

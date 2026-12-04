@@ -17,7 +17,7 @@ use beadroll_git::{
 };
 use beadroll_store::{Failpoints, Fired, hex_token, object_format};
 
-use super::Link;
+use super::{FetchedHead, Link};
 use crate::error::Error;
 
 /// Where each bead process of a store fetches the coordination ref, into a ref of its own.
@@ -27,14 +27,16 @@ const FETCH_REFS: &str = "refs/beads/fetch/";
 const FETCH_ATTEMPTS: u32 = 5;
 
 impl Link<'_> {
-    /// Fetches exactly the coordination ref: its head, or `None` if nobody has published. The
-    /// manifest must name this workspace in format 1. A fetch that lost to another process's
-    /// fetch is tried again, `FETCH_ATTEMPTS` times in all.
+    /// Fetches exactly the coordination ref: its head, bound to this link, or none if nobody has
+    /// published. The ref must name a commit, or an annotated tag of one, which is read through
+    /// ([`FetchedTip`](super::FetchedTip)); anything else is `GIT_ERROR`. The commit's manifest
+    /// must name this workspace in format 1. A fetch that lost to another process's fetch is tried
+    /// again, `FETCH_ATTEMPTS` times in all.
     ///
     /// Failpoints: `fetch.result` (`error(CODE)` fails the fetch) at its start; `fetch.retry`
     /// before each wait to try again (`skip` waits not at all); `fetch.fetched` once a fetch has
     /// brought a head, before its tip is read.
-    pub fn fetch(&mut self) -> Result<Option<String>, Error> {
+    pub fn fetch(&mut self) -> Result<FetchedHead, Error> {
         if let Some(Fired::Error(code)) = self.ws.settings.failpoints.hit("fetch.result") {
             return Err(Error::injected(code, "fetch.result"));
         }
@@ -72,11 +74,12 @@ impl Link<'_> {
             return self.fetch_failed(&proc.stderr);
         }
         self.ws.settings.failpoints.hit("fetch.fetched");
-        let tip = self.fetched_tip(&mine)?;
+        let ref_oid = self.fetched_ref(&mine)?;
         // keeps what was fetched reachable
-        self.keep_fetched(&tip, &mine)?;
-        self.check_manifest(&tip)?;
-        Ok(Some(tip))
+        self.keep_fetched(&ref_oid, &mine)?;
+        let tip = self.peeled(ref_oid)?;
+        self.check_manifest(tip.commit_oid())?;
+        Ok(FetchedHead::with_tip(self.link_id, tip))
     }
 
     /// `git fetch` of the coordination ref into `mine`, from the remote defined for the link,
@@ -164,9 +167,9 @@ impl Link<'_> {
         Ok(())
     }
 
-    fn fetch_failed(&self, stderr: &[u8]) -> Result<Option<String>, Error> {
+    fn fetch_failed(&self, stderr: &[u8]) -> Result<FetchedHead, Error> {
         if found_nothing(stderr) {
-            return Ok(None);
+            return Ok(FetchedHead::empty(self.link_id));
         }
         let said = String::from_utf8_lossy(stderr);
         let said = strip(&said);

@@ -76,31 +76,30 @@ fn longest_pause(attempt: u32) -> f64 {
 mod tests;
 
 /// What the remote last answered, when it was not the plain race the message names.
-pub(crate) fn conflict_detail(link: &Link<'_>) -> String {
-    if link.last_error.contains("[remote rejected]") {
-        format!(" (the remote last answered: {})", link.last_error)
+pub(crate) fn conflict_detail(detail: &str) -> String {
+    if detail.contains("[remote rejected]") {
+        format!(" (the remote last answered: {detail})")
     } else {
         String::new()
     }
 }
 
-/// The remote refuses bead's update of its ref: retrying will not help.
-pub fn refused(link: &Link<'_>) -> Error {
+/// The remote refuses bead's update of its ref `ref_name`, saying `detail`: retrying will not
+/// help.
+pub fn refused(ref_name: &str, detail: &str) -> Error {
     Error::RemoteRefused(format!(
-        "the remote refuses bead's update of {}; nothing was lost, and retrying will not help \
-         until the remote allows it: {}",
-        link.ref_name, link.last_error
+        "the remote refuses bead's update of {ref_name}; nothing was lost, and retrying will not \
+         help until the remote allows it: {detail}"
     ))
 }
 
 /// The remote refused a coordinated command's own attempt: its claim, release or takeover, and
 /// the edits made with it, which land together or not at all, were not recorded. Where `refused`
 /// says nothing was lost, of a sync's local writes that stay, this says what the command must do.
-pub(crate) fn refused_attempt(link: &Link<'_>) -> Error {
+pub(crate) fn refused_attempt(ref_name: &str, detail: &str) -> Error {
     Error::RemoteRefused(format!(
-        "the remote refuses bead's update of {}, so this command was not recorded, nor the edits \
-         made with it: run it again once the remote allows it: {}",
-        link.ref_name, link.last_error
+        "the remote refuses bead's update of {ref_name}, so this command was not recorded, nor the \
+         edits made with it: run it again once the remote allows it: {detail}"
     ))
 }
 
@@ -193,19 +192,22 @@ fn exchange(
     let mut baseline = RenameBaseline::for_report(sync_report);
     let mut pulled = 0;
     let mut rebuild = Rebuild::Available;
+    // what git said of the last push that was rejected
+    let mut last_rejection = String::new();
     let mut rounds = 1..=ROUNDS;
     let (attempts, published) = loop {
         let Some(attempt) = rounds.next() else {
             return Err(Error::SyncConflict(format!(
                 "the remote journal kept moving; run sync again{}",
-                conflict_detail(&link)
+                conflict_detail(&last_rejection)
             )));
         };
         let round = sync_round(ws, &mut link, &mut baseline);
         pulled += round.pulled;
         match round.outcome {
             Ok(Outcome::Published(published)) => break (attempt, published),
-            Ok(Outcome::Contended(merged)) => {
+            Ok(Outcome::Contended { merged, detail }) => {
+                last_rejection = detail;
                 if attempt < ROUNDS {
                     baseline.on_retry(ws, Some(merged.state));
                     pause(attempt, &ws.settings.failpoints);
@@ -213,7 +215,7 @@ fn exchange(
             }
             Err(error) => match rebuild.after_error(attempt, &error) {
                 AfterError::Rebuild => {
-                    locked(ws, || link.rebuild())?;
+                    locked(ws, |lock| link.rebuild(lock))?;
                     if attempt < ROUNDS {
                         baseline.on_retry(ws, round.unwritten.map(BaselineSource::into_sourced));
                     }
@@ -245,7 +247,7 @@ fn exchange(
         pulled,
         pushed: published.pushed,
         attempts,
-        tip: link.last_commit.clone(),
+        tip: Some(published.tip),
         remote: remote.url.clone(),
         sync_repo_rebuilt: link.rebuilt.clone(),
         repacked: published.repacked,

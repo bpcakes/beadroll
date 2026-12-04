@@ -1,5 +1,10 @@
-//! Publishes a manifest and journal tree in a commit parented by the fetched head. Git's ref
+//! Publishes a manifest and journal tree in a commit parented by the merged head. Git's ref
 //! status determines the push outcome.
+//!
+//! Before anything is pushed onto a head, the tree to publish is checked against that head's
+//! ([`Link::unmerged_journal`]): every journal file there must be in the new tree, whole. A store
+//! that lost records after its merge (a file truncated, removed or moved by hand) is answered as a
+//! push the remote rejected, and the next round's merge puts them back.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -8,11 +13,13 @@ use beadroll_core::event::FORMAT;
 use beadroll_core::json::{self, Format, Object, Value};
 use beadroll_git::{Ended, KillScope, PushOutcome, blob_tree_id, push_outcome};
 use beadroll_store::{
-    Fired, attempt_path, encode_events, hex_token, layout, relative, repair_tail, segment_files,
+    Fired, WorkspaceLock, attempt_path, complete_prefix, encode_events, hex_token, layout,
+    relative, repair_tail, segment_files,
 };
 
-use super::Link;
 use super::helpers::TreeBatch;
+use super::merge::{attempt_shaped, segment_shaped};
+use super::{Link, MergedTip};
 use crate::error::Error;
 use crate::link::write::BlobUse;
 
@@ -25,6 +32,72 @@ pub enum PublishMode {
     Fence,
 }
 
+/// What [`Link::publish`] came to. What git said of a push that did not go through comes with it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PublishOutcome {
+    /// The remote took the push: its ref names this commit.
+    Ok {
+        /// The commit published.
+        commit: String,
+    },
+    /// The tree was the merged head's already, and nothing was pushed.
+    Unchanged {
+        /// What the remote's ref names, an annotated tag itself where it is one.
+        tip: String,
+        /// The journal commit there, whose tree it is.
+        commit: String,
+    },
+    /// The remote refuses the update (a hook, permissions, a rule on the ref): retrying will not
+    /// help.
+    Refused {
+        /// What git said of the refusal.
+        detail: String,
+    },
+    /// The head moved, or the remote could not take the push: fetch and merge again. So is a push
+    /// that would have dropped records the merged head holds, which is not made.
+    Rejected {
+        /// What git said of the rejection, or which journal file kept the push from being made.
+        detail: String,
+    },
+    /// The push timed out or its answer was lost: the remote may have taken it.
+    Uncertain {
+        /// What git said, or the timeout.
+        detail: String,
+    },
+}
+
+impl PublishOutcome {
+    /// Which of git's push outcomes this is, without its commit or what git said.
+    pub fn kind(&self) -> PushOutcome {
+        match self {
+            Self::Ok { .. } | Self::Unchanged { .. } => PushOutcome::Ok,
+            Self::Refused { .. } => PushOutcome::Refused,
+            Self::Rejected { .. } => PushOutcome::Rejected,
+            Self::Uncertain { .. } => PushOutcome::Uncertain,
+        }
+    }
+
+    /// What the remote's ref names once the publish went through: the commit pushed, or the head
+    /// left as it was.
+    pub fn tip(&self) -> Option<&str> {
+        match self {
+            Self::Ok { commit } => Some(commit),
+            Self::Unchanged { tip, .. } => Some(tip),
+            Self::Refused { .. } | Self::Rejected { .. } | Self::Uncertain { .. } => None,
+        }
+    }
+
+    /// What git said of a publish that did not go through.
+    pub fn detail(&self) -> Option<&str> {
+        match self {
+            Self::Ok { .. } | Self::Unchanged { .. } => None,
+            Self::Refused { detail } | Self::Rejected { detail } | Self::Uncertain { detail } => {
+                Some(detail)
+            }
+        }
+    }
+}
+
 /// Filenames and blob names in a directory, in filename order.
 type BlobEntries<'a> = Vec<(&'a str, &'a str)>;
 
@@ -32,13 +105,13 @@ impl Link<'_> {
     /// The tree to publish: the manifest and every journal file, with `pending`'s attempt at the
     /// place it will live if accepted. An interrupted write is never published. Its trees are made
     /// by one `mktree --batch`: the one the last fetch started, or one started now, ready when the
-    /// blobs are.
-    fn tree(&mut self, pending: &[Value]) -> Result<String, Error> {
+    /// blobs are. With it, the blob of every journal file in it, by its path in the store.
+    fn tree(&mut self, pending: &[Value]) -> Result<(String, BTreeMap<String, String>), Error> {
         let mut trees = self.helpers.trees(&self.env);
         for path in segment_files(self.ws)? {
             repair_tail(self.ws, &path)?;
         }
-        let (blobs, remembered) = self.blobs(pending)?;
+        let (mut blobs, remembered) = self.blobs(pending)?;
         let reused = self.reused_trees.len();
         let events = match self.events_tree(&mut trees, &blobs) {
             // A remembered blob or reused tree `sync.git` no longer holds. Every file is hashed
@@ -50,7 +123,7 @@ impl Link<'_> {
             {
                 self.forget_blobs();
                 self.known.forget_trees();
-                let (blobs, _) = self.blobs(pending)?;
+                (blobs, _) = self.blobs(pending)?;
                 trees.retry(&self.env);
                 self.events_tree(&mut trees, &blobs)?
             }
@@ -64,7 +137,7 @@ impl Link<'_> {
         let manifest_sha = self.blob_of(manifest.into_bytes())?;
         let top =
             format!("040000 tree {events}\tevents\n100644 blob {manifest_sha}\tmanifest.json\n");
-        self.make_tree(&mut trees, top)
+        Ok((self.make_tree(&mut trees, top)?, blobs))
     }
 
     /// Every journal file's blob, by its path in the store, with `pending`'s attempt at the place
@@ -131,33 +204,62 @@ impl Link<'_> {
         self.make_tree(trees, rows)
     }
 
-    /// A conditional update: the new commit's parent is the head fetched, and the push is a plain
-    /// fast-forward, so the remote refuses it if anyone else got there first. With `fence`, a
-    /// commit is pushed even when nothing changed, so that any earlier in-flight update on the same
-    /// head dies. [`Link::last_error`] keeps what git said when it did not go through.
+    /// A conditional update: the new commit's parent is the head this link merged, `parent`, and
+    /// the push is a plain fast-forward, so the remote refuses it if anyone else got there first.
+    /// With `fence`, a commit is pushed even when nothing changed, so that any earlier in-flight
+    /// update on the same head dies. Under the store lock; a head another link merged, or this one
+    /// before a rebuild, is `IO`. Nothing is pushed that would drop records `parent` holds, a
+    /// journal file of it missing from the new tree or cut short there: that is
+    /// [`PublishOutcome::Rejected`], as a head that moved is.
     ///
     /// Failpoints: `publish.before` and `publish.result` (`error(CODE)` fails the publish) at its
     /// start; `push.before`, `push.reply` (`fail-reply` turns an accepted push into a lost
     /// acknowledgement) and `push.after-ok` around the push.
+    ///
+    /// A head that was only fetched is not one to publish onto:
+    ///
+    /// ```compile_fail
+    /// fn publish_unmerged(
+    ///     link: &mut beadroll_sync::Link<'_>,
+    ///     lock: &beadroll_store::WorkspaceLock<'_>,
+    ///     fetched: &beadroll_sync::FetchedHead,
+    /// ) {
+    ///     let _ = link.publish(lock, fetched, "sync", &[], beadroll_sync::PublishMode::IfChanged);
+    /// }
+    /// ```
     pub fn publish(
         &mut self,
-        tip: Option<&str>,
+        lock: &WorkspaceLock<'_>,
+        parent: &MergedTip,
         note: &str,
         pending: &[Value],
         fence: PublishMode,
-    ) -> Result<PushOutcome, Error> {
+    ) -> Result<PublishOutcome, Error> {
+        self.require_workspace_lock(lock)?;
+        parent.require_link(self)?;
         let failpoints = std::sync::Arc::clone(&self.ws.settings.failpoints);
         failpoints.hit("publish.before");
         if let Some(Fired::Error(code)) = failpoints.hit("publish.result") {
             return Err(Error::injected(code, "publish.result"));
         }
-        let tree = self.tree(pending)?;
-        if let Some(tip) = tip
-            && fence == PublishMode::IfChanged
-            && self.tip_tree(tip)? == tree
-        {
-            self.last_commit = Some(tip.to_owned());
-            return Ok(PushOutcome::Ok);
+        let (tree, blobs) = self.tree(pending)?;
+        let tip = parent.tip().map(|tip| tip.commit_oid());
+        if let Some(head) = parent.tip() {
+            let commit = head.commit_oid();
+            if self.tip_tree(commit)? == tree {
+                if fence == PublishMode::IfChanged {
+                    return Ok(PublishOutcome::Unchanged {
+                        tip: head.ref_oid().to_owned(),
+                        commit: commit.to_owned(),
+                    });
+                }
+            } else if let Some(path) = self.unmerged_journal(commit, &blobs)? {
+                return Ok(PublishOutcome::Rejected {
+                    detail: format!(
+                        "{path} at the merged head {commit} holds records the store's copy does                          not, and publishing would drop them; fetch and merge again"
+                    ),
+                });
+            }
         }
         // there is a push to make: the `update-ref` for the ref after it starts while the commit is
         // made, and is ready when the push is done
@@ -191,8 +293,9 @@ impl Link<'_> {
         let mut push = match pushed {
             Ok(push) => push,
             Err(error @ beadroll_git::Error::Timeout { .. }) => {
-                self.last_error = error.to_string();
-                return Ok(PushOutcome::Uncertain);
+                return Ok(PublishOutcome::Uncertain {
+                    detail: error.to_string(),
+                });
             }
             Err(error) => return Err(error.into()),
         };
@@ -205,16 +308,54 @@ impl Link<'_> {
             push.stderr = b"connection closed after remote accepted".to_vec();
             judged = push_outcome(push.ended, &push.stdout, &push.stderr, &refspec);
         }
-        let (outcome, said) = judged;
-        if outcome == PushOutcome::Ok {
-            // the remote holds it, whatever went wrong afterwards
-            self.keep_published(&commit);
-            self.last_commit = Some(commit);
-            failpoints.hit("push.after-ok");
-            return Ok(PushOutcome::Ok);
+        let (outcome, detail) = judged;
+        Ok(match outcome {
+            PushOutcome::Ok => {
+                // the remote holds it, whatever went wrong afterwards
+                self.keep_published(&commit);
+                failpoints.hit("push.after-ok");
+                PublishOutcome::Ok { commit }
+            }
+            PushOutcome::Refused => PublishOutcome::Refused { detail },
+            PushOutcome::Rejected => PublishOutcome::Rejected { detail },
+            PushOutcome::Uncertain => PublishOutcome::Uncertain { detail },
+        })
+    }
+
+    /// The first journal file at `commit`, the merged head, that the tree to publish (`blobs`, by
+    /// path in the store) would not hold whole: an attempt file that is not there as published,
+    /// or a segment whose complete records the outgoing one does not begin with. `None` when
+    /// every one is there, which a merge of `commit` leaves, a segment with no complete record
+    /// (never written to the store) left aside. Only what differs is read.
+    fn unmerged_journal(
+        &mut self,
+        commit: &str,
+        blobs: &BTreeMap<String, String>,
+    ) -> Result<Option<String>, Error> {
+        for (path, theirs) in self.listing(commit)? {
+            let Ok(path) = String::from_utf8(path) else {
+                continue; // a name no bead writes
+            };
+            let ours = blobs.get(&path);
+            if ours == Some(&theirs) {
+                continue;
+            }
+            if attempt_shaped(&path) {
+                return Ok(Some(path)); // immutable: any other content is not it
+            }
+            if !segment_shaped(&path) {
+                continue;
+            }
+            let published = complete_prefix(&self.blob(commit, &theirs)?);
+            let kept = match ours {
+                Some(ours) => self.blob(commit, ours)?.starts_with(&published),
+                None => published.is_empty(),
+            };
+            if !kept {
+                return Ok(Some(path));
+            }
         }
-        self.last_error = said;
-        Ok(outcome)
+        Ok(None)
     }
 }
 

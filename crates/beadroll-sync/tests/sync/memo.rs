@@ -20,7 +20,7 @@ use beadroll_core::op::OpName;
 use beadroll_store::{
     Endpoint, Workspace, claim_files, memo_path, relative, replica_id, segment_files,
 };
-use beadroll_sync::{Error, Link, PublishMode, PushOutcome, locked, writing};
+use beadroll_sync::{Error, Link, PublishMode, PublishOutcome, PushOutcome, locked, writing};
 use beadroll_test_support::{Machine, Sandbox, git};
 
 use crate::support::{actor, claim_command, sandbox, workspace};
@@ -48,13 +48,13 @@ struct Round {
 fn round(ws: &Workspace, origin: &Path) -> Round {
     let mut link = Link::new(ws, &Endpoint::at(origin)).expect("a link");
     let tip = link.fetch().expect("a fetch");
-    let outcome = locked(ws, || -> Result<PushOutcome, Error> {
-        link.merge(tip.as_deref())?;
-        link.publish(tip.as_deref(), "sync", &[], PublishMode::IfChanged)
+    let outcome = locked(ws, |lock| -> Result<PublishOutcome, Error> {
+        let merged = link.merge(lock, &tip)?;
+        link.publish(lock, &merged, "sync", &[], PublishMode::IfChanged)
     })
     .expect("a round");
-    assert_eq!(outcome, PushOutcome::Ok);
-    let commit = link.last_commit.clone().expect("the remote's head");
+    assert_eq!(outcome.kind(), PushOutcome::Ok, "{outcome:?}");
+    let commit = outcome.tip().expect("the remote's head");
     let origin = origin.to_str().expect("a path in UTF-8");
     let spec = format!("{commit}^{{tree}}");
     let tree = git(["--git-dir", origin, "rev-parse", spec.as_str()], None);
@@ -356,7 +356,7 @@ fn a_remembered_blob_sync_git_lost_is_hashed_again() {
     memo_time(&ws, Duration::from_secs(60), TimeDirection::Later);
     let mut link = Link::new(&ws, &Endpoint::at(origin)).expect("a link");
     let tip = link.fetch().expect("a fetch");
-    locked(&ws, || link.merge(tip.as_deref())).expect("a merge");
+    locked(&ws, |lock| link.merge(lock, &tip)).expect("a merge");
     assert_eq!(link.hashed, [first.as_str()]);
     drop(link);
     let sync_git = ws.dir.join("sync.git");

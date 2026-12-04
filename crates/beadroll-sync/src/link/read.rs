@@ -16,16 +16,53 @@ use std::ffi::OsStr;
 use beadroll_core::text::strip;
 use beadroll_git::{Object, Output, list_tree_with_subtrees, local_damage, root_tree};
 
-use super::Link;
+use super::{FetchedTip, Link};
 use crate::error::Error;
 
 impl Link<'_> {
-    /// The commit named by fetch ref `mine`. A failed rev-parse may indicate local damage.
-    pub(super) fn fetched_tip(&mut self, mine: &str) -> Result<String, Error> {
+    /// The object named by fetch ref `mine`. A failed rev-parse may indicate local damage.
+    pub(super) fn fetched_ref(&mut self, mine: &str) -> Result<String, Error> {
         match self.helpers.objects.name(mine) {
             Ok(tip) => Ok(tip),
             Err(_) => self.git(&[OsStr::new("rev-parse"), mine.as_ref()], None),
         }
+    }
+
+    /// The fetched head `ref_oid` with the journal commit it names: itself, or what an annotated
+    /// tag (of a tag, and so on) comes to, as git peels one. The manifest and the journals are
+    /// read from that commit, and a publish is its child, which is a fast-forward of the tag too.
+    /// A ref that comes to a tree or a blob is `GIT_ERROR`, here rather than when a push onto it
+    /// fails; an object of the chain missing or unreadable in `sync.git` is local damage
+    /// ([`Link::lost`]).
+    pub(super) fn peeled(&mut self, ref_oid: String) -> Result<FetchedTip, Error> {
+        let commit = format!("{ref_oid}^{{commit}}");
+        if let Ok(commit_oid) = self.helpers.objects.name(&commit) {
+            return Ok(FetchedTip::new(ref_oid, commit_oid));
+        }
+        // no commit there, or no answer: what the ref comes to says which
+        let target = format!("{ref_oid}^{{}}");
+        let args = ["cat-file", "-t", &target].map(OsStr::new);
+        let kind = self.run(&args)?;
+        if !kind.success() {
+            return Err(self.read_failed(&ref_oid, None, &args, &kind)?);
+        }
+        let kind = kind.stdout_text();
+        if kind != "commit" {
+            return Err(Error::GitError(format!(
+                "{} on {} names a {kind} ({ref_oid}), not a commit: bead publishes commits there                  and reads nothing else",
+                self.ref_name,
+                self.url_text()
+            )));
+        }
+        let commit_oid = self.git(
+            &[
+                OsStr::new("rev-parse"),
+                "--verify".as_ref(),
+                commit.as_ref(),
+            ],
+            None,
+        )?;
+        Ok(FetchedTip::new(ref_oid, commit_oid))
     }
 
     /// The manifest.json bytes at `tip`, or `None` if git cannot read them while every object the

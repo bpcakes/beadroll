@@ -75,9 +75,9 @@ fn pending_attempts_a_stopped_claim_left_are_settled_by_sync() {
 fn leave_pending(ws: &Workspace, actor: &Value, issue: &str, publish: PendingSetup) {
     let remote = ws.endpoint(None).unwrap().unwrap();
     let mut link = Link::new(ws, &remote).unwrap();
-    locked(ws, || -> Result<(), beadroll_sync::Error> {
+    locked(ws, |lock| -> Result<(), beadroll_sync::Error> {
         let tip = link.fetch()?;
-        link.merge(tip.as_deref())?;
+        let merged = link.merge(lock, &tip)?;
         let mut tx = Tx::new(ws, &beadroll_store::Actor::writable(actor.clone()))?;
         let mut data = Object::new();
         data.insert("mode".into(), Value::from("online"));
@@ -98,12 +98,13 @@ fn leave_pending(ws: &Workspace, actor: &Value, issue: &str, publish: PendingSet
         write_attempt_file(ws, &folder.join(format!("{first}.json")), tx.ownership())?;
         if publish == PendingSetup::Published {
             let outcome = link.publish(
-                tip.as_deref(),
+                lock,
+                &merged,
                 "claim",
                 tx.ownership(),
                 PublishMode::IfChanged,
             )?;
-            assert_eq!(outcome, PushOutcome::Ok);
+            assert_eq!(outcome.kind(), PushOutcome::Ok, "{outcome:?}");
         }
         Ok(())
     })

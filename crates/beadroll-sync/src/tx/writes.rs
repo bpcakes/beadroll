@@ -110,13 +110,14 @@ pub(crate) fn with_lock_deferred<T, E: From<Error>>(
 }
 
 /// Runs `body` holding the store lock (`<ws>/lock`, `flock(2)` exclusive), the store's directories
-/// made private first.
+/// made private first. `body` is given the lock, which a [`Link`](crate::Link) asks for where it
+/// merges, publishes, rebuilds or maintains.
 pub fn locked<T, E: From<Error>>(
     ws: &Workspace,
-    body: impl FnOnce() -> Result<T, E>,
+    body: impl FnOnce(&WorkspaceLock<'_>) -> Result<T, E>,
 ) -> Result<T, E> {
-    let _lock = ws.lock().map_err(Error::from).map_err(E::from)?;
-    body()
+    let lock = ws.lock().map_err(Error::from).map_err(E::from)?;
+    body(&lock)
 }
 
 /// The attempt counts: written, as one file, where every machine reads it.

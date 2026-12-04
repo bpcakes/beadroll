@@ -5,15 +5,14 @@ use std::path::PathBuf;
 
 use beadroll_core::code::Code;
 use beadroll_core::json::Value;
-use beadroll_git::PushOutcome;
 use beadroll_store::{
-    FileMode, Fired, PublicationState, Workspace, attempt_path, pending_dir, pending_paths,
-    private_dirs, remove, write_atomic, write_attempt_file,
+    FileMode, Fired, PublicationState, Workspace, WorkspaceLock, attempt_path, pending_dir,
+    pending_paths, private_dirs, remove, write_atomic, write_attempt_file,
 };
 
 use super::Mode;
 use crate::error::Error;
-use crate::link::{Link, PublishMode};
+use crate::link::{Link, MergedTip, PublishMode, PublishOutcome};
 use crate::receipts::RetireAfterSuccess;
 use crate::tx::confirm_ownership;
 
@@ -98,9 +97,15 @@ impl Recovery {
 
 pub(super) enum AttemptOutcome {
     Confirmed(ConfirmedAttempt),
-    Rejected,
-    Refused,
-    Uncertain(UncertainAttempt),
+    /// With what git said of the rejection.
+    Rejected(String),
+    /// With what git said of the refusal.
+    Refused(String),
+    /// With what git said of the push, when it got as far as one.
+    Uncertain {
+        attempt: UncertainAttempt,
+        detail: Option<String>,
+    },
 }
 
 /// An accepted attempt confirmed locally (`claims/`) whose pending `.json` twin is removed first
@@ -163,16 +168,19 @@ impl<'a> PendingAttempt<'a> {
     /// rejection retires it immediately; uncertainty retains both files and the saved answer.
     pub(super) fn publish(
         self,
-        ws: &Workspace,
+        lock: &WorkspaceLock<'_>,
         link: &mut Link<'_>,
-        tip: Option<&str>,
+        parent: &MergedTip,
     ) -> Result<AttemptOutcome, Error> {
+        let ws = lock.workspace();
         let failpoints = &ws.settings.failpoints;
         failpoints.hit("ownership.before-publish");
         failpoints.hit("claim.before-push");
-        let outcome = match link.publish(tip, "claim", self.events, PublishMode::IfChanged) {
-            Ok(outcome) => outcome,
-            Err(error) if error.code() == Code::RemoteUnreachable => PushOutcome::Uncertain,
+        let published = link.publish(lock, parent, "claim", self.events, PublishMode::IfChanged);
+        let outcome = match published {
+            Ok(outcome) => Some(outcome),
+            // no push was judged: nothing says whether the remote took one
+            Err(error) if error.code() == Code::RemoteUnreachable => None,
             Err(error @ Error::SyncRepoDamaged(_)) => {
                 // Local cache damage happens while building objects/trees before `git push`
                 // starts (post-push ref bookkeeping is best-effort), so retiring the never-pushed
@@ -185,7 +193,7 @@ impl<'a> PendingAttempt<'a> {
             Err(error) => return Err(error),
         };
         match outcome {
-            PushOutcome::Ok => {
+            Some(PublishOutcome::Ok { .. } | PublishOutcome::Unchanged { .. }) => {
                 // The remote now holds the local store (including any sequential events appended
                 // in this round) and this attempt: clear the unpublished flag before fallible
                 // local confirmation or cleanup.
@@ -206,18 +214,28 @@ impl<'a> PendingAttempt<'a> {
                     answer: self.answer,
                 }))
             }
-            PushOutcome::Refused | PushOutcome::Rejected => {
+            Some(PublishOutcome::Refused { detail }) => {
                 self.files.drop_pending()?;
-                Ok(if outcome == PushOutcome::Refused {
-                    AttemptOutcome::Refused
-                } else {
-                    AttemptOutcome::Rejected
-                })
+                Ok(AttemptOutcome::Refused(detail))
             }
-            PushOutcome::Uncertain => Ok(AttemptOutcome::Uncertain(UncertainAttempt {
+            Some(PublishOutcome::Rejected { detail }) => {
+                self.files.drop_pending()?;
+                Ok(AttemptOutcome::Rejected(detail))
+            }
+            Some(PublishOutcome::Uncertain { detail }) => Ok(self.uncertain(Some(detail))),
+            None => Ok(self.uncertain(None)),
+        }
+    }
+
+    /// The push may have landed: both files and the saved answer are kept for the round that
+    /// finds out.
+    fn uncertain(self, detail: Option<String>) -> AttemptOutcome {
+        AttemptOutcome::Uncertain {
+            attempt: UncertainAttempt {
                 files: self.files,
                 answer: self.answer,
-            })),
+            },
+            detail,
         }
     }
 }
