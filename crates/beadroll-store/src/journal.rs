@@ -260,8 +260,9 @@ pub fn active_segment(ws: &Workspace, replica: &str) -> Result<PathBuf, Error> {
 /// directory before writing to it ([`flush_parent`], the failpoint `dir-flush:<part>` naming the
 /// segment), so that a power loss does not take the segment back with what it holds, and a flush
 /// that fails or never ran leaves it empty for the next append to flush again. The journal's first
-/// segment flushes every directory up to `BEAD_HOME` ([`flush_up_to`]): the machine's, the events
-/// directory, the workspace's, and `BEAD_HOME`, which holds the identity the records carry. With the
+/// segment flushes every directory up to `BEAD_HOME`'s own entry ([`flush_up_to`]): the machine's,
+/// the events directory, the workspace's, `BEAD_HOME`, which holds the identity the records carry,
+/// and the one that holds `BEAD_HOME`. With the
 /// `append.mid` failpoint set, the first half of the line is written and flushed before it is
 /// passed (`torn-sigkill` fsyncs that half and dies there).
 pub fn append_events(
@@ -332,13 +333,27 @@ pub fn extend_segment(path: &Path, more: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
-/// Writes an attempt whole, its directory flushed after it: a reader sees all of it or none of it,
-/// and once it returns a power loss leaves it there. The attempt names listed in this phase are
-/// forgotten, since a directory that gains a file within one tick of its listing keeps its
+/// Writes an attempt of this machine's accepted here, `events/<machine>/claims/<id>.json`, whole,
+/// its directory flushed after it: a reader sees all of it or none of it, and once it returns a
+/// power loss leaves it there. The machine's first accepted claim in the workspace (no other in
+/// its directory) flushes every directory up to `BEAD_HOME`'s own entry ([`flush_up_to`]), as its
+/// first segment does: a claim, which offline has no copy on the remote, is never recorded under an
+/// identity or in a directory a power loss could take back. The attempt names listed in this phase
+/// are forgotten, since a directory that gains a file within one tick of its listing keeps its
 /// identity, and so is the identity taken of the file ([`Workspace::forget_claims`]).
 pub fn write_attempt_file(ws: &Workspace, path: &Path, events: &[Value]) -> Result<(), Error> {
     let data = encode_events(events)?;
-    write_atomic(path, &data, FileMode::Private, &ws.settings.failpoints)?;
+    let failpoints = &ws.settings.failpoints;
+    let claims = path.parent();
+    let first = claims.is_some_and(|claims| {
+        glob_ending(claims, ".json")
+            .iter()
+            .all(|other| other == path)
+    });
+    write_atomic(path, &data, FileMode::Private, failpoints)?;
+    if let Some(claims) = claims.filter(|_| first) {
+        flush_up_to(claims, &ws.settings.home()?, failpoints)?;
+    }
     ws.forget_claims(path);
     Ok(())
 }

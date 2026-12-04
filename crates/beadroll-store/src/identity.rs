@@ -52,11 +52,10 @@ pub fn replica_id(settings: &Settings) -> Result<Option<String>, Error> {
 /// never seen half done, and the first writer wins; `BEAD_HOME` is flushed after the link. A
 /// process that finds the file there already does not flush it again, which would cost every write
 /// a flush, though it may have found it before its maker flushed it, or after that flush failed:
-/// a journal's first segment flushes `BEAD_HOME` before its first record ([`crate::append_events`]),
-/// so no record in a journal carries an id a power loss could take back. An ownership attempt made
-/// before this machine has a segment in its workspace is published as soon as it is flushed; were
-/// a power loss then to take such an identity back, the claim it made stays on the remote under
-/// it, for `bead takeover` to move.
+/// a machine's first segment and its first accepted claim in a workspace flush `BEAD_HOME`
+/// ([`crate::append_events`], [`crate::write_attempt_file`]), and a claim is answered only once
+/// recorded here, so no record in its journal and no claim a command reported carries an id a
+/// power loss could take back.
 pub fn ensure_replica_id(settings: &Settings) -> Result<String, Error> {
     let home = settings.home()?;
     let path = home.join(layout::REPLICA);
