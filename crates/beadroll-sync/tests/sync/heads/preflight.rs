@@ -123,6 +123,42 @@ fn a_published_segment_with_no_complete_record_holds_up_no_publish() {
     assert_ne!(outcome.tip(), Some(head.as_str()));
 }
 
+/// A published segment's last record that lacks only its newline is a record, as every store reads
+/// it: a publish that would drop it, the store's copy cut back to the record before, is held back
+/// as `Unmerged`, and nothing is pushed.
+#[test]
+fn a_published_record_lacking_only_its_newline_is_held_like_any_other() {
+    let sandbox = sandbox();
+    let origin = Endpoint::at(sandbox.origin());
+    let (_a, ws, _key) = published(&sandbox);
+    let unended = sandbox.origin_plumbing(
+        &["hash-object", "-w", "--stdin"],
+        Some(b"{\"v\":1}\n{\"v\":2}"),
+    );
+    let machine = format!("100644 blob {unended}\t000001.jsonl\0");
+    let machine = sandbox.origin_plumbing(&["mktree", "-z"], Some(machine.as_bytes()));
+    let row = format!("040000 tree {machine}\t0000ab99\0");
+    let head = remote_commit_with(&sandbox, row.as_bytes());
+    let segment = ws.events_dir.join("0000ab99").join("000001.jsonl");
+
+    let mut link = Link::new(&ws, &origin).unwrap();
+    let fetched = link.fetch().unwrap();
+    let outcome = locked(&ws, |lock| -> Result<PublishOutcome, Error> {
+        let merged = link.merge(lock, &fetched)?;
+        let kept = fs::read(&segment).unwrap();
+        assert!(kept.starts_with(b"{\"v\":1}\n{\"v\":2}"), "merged whole");
+        fs::write(&segment, b"{\"v\":1}\n").unwrap();
+        link.publish(lock, &merged, "sync", &[], PublishMode::IfChanged)
+    })
+    .unwrap();
+    let unmerged = PublishOutcome::Unmerged {
+        path: "events/0000ab99/000001.jsonl".to_owned(),
+        commit: head.clone(),
+    };
+    assert_eq!(outcome, unmerged);
+    assert_eq!(sandbox.remote_journal(), Some(head));
+}
+
 /// A sync or a claim whose publish is held back for records the store lacks ends there, with `IO`
 /// naming the file, rather than merging and failing again round after round: the merge just made
 /// under the same lock would only say the same. The claim's attempt, never pushed, is dropped.
@@ -232,8 +268,8 @@ fn files_under_names_no_merge_brings_in_hold_up_no_publish() {
 }
 
 /// A publish onto the head its link merged last checks it against what that merge listed, walking
-/// the head's trees no second time. A head merged before another is walked again, never checked
-/// against the other's listing.
+/// the head's trees no second time. A head merged before another is walked again (and checked
+/// against what that walk lists, as the next test shows).
 #[test]
 fn a_publish_onto_the_head_just_merged_walks_its_trees_no_second_time() {
     let sandbox = sandbox();
@@ -242,7 +278,6 @@ fn a_publish_onto_the_head_just_merged_walks_its_trees_no_second_time() {
     a.bead(["comments", "add", &key, "to publish", "--offline"]);
     let mut link = Link::new(&ws, &origin).unwrap();
     let fetched = link.fetch().unwrap();
-    let first = fetched.commit_oid().unwrap().to_owned();
     let earlier = locked(&ws, |lock| -> Result<_, Error> {
         let merged = link.merge(lock, &fetched)?;
         let record = sandbox.origin_plumbing(&["hash-object", "-w", "--stdin"], Some(b"{}\n"));
@@ -255,10 +290,9 @@ fn a_publish_onto_the_head_just_merged_walks_its_trees_no_second_time() {
         Ok(merged)
     })
     .unwrap();
-    assert_eq!(link.walked, std::slice::from_ref(&first));
+    assert_eq!(link.walks, 1);
 
     let fetched = link.fetch().unwrap();
-    let second = fetched.commit_oid().unwrap().to_owned();
     let outcome = locked(&ws, |lock| -> Result<_, Error> {
         let merged = link.merge(lock, &fetched)?;
         let stale = link.publish(lock, &earlier, "sync", &[], PublishMode::IfChanged)?;
@@ -267,7 +301,7 @@ fn a_publish_onto_the_head_just_merged_walks_its_trees_no_second_time() {
     })
     .unwrap();
     assert_eq!(outcome.kind(), PushOutcome::Ok, "{outcome:?}");
-    assert_eq!(link.walked, [first.clone(), second, first]);
+    assert_eq!(link.walks, 3, "the merges, and the earlier head again");
 }
 
 /// A publish onto a head merged before the link's last merge is checked against that head's own
