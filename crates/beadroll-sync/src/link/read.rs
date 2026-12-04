@@ -206,6 +206,7 @@ impl Link<'_> {
     /// Nontree entries under `tip`, with path and object name in git's ls-tree order. Failure
     /// returns GIT_ERROR, or local damage when a tree of the tip is missing or damaged here.
     pub(super) fn listing(&mut self, tip: &str) -> Result<Vec<(Vec<u8>, String)>, Error> {
+        self.walked.push(tip.to_owned());
         if let Ok(commit) = self.helpers.objects.get(tip)
             && let Ok(listing) = list_tree_with_subtrees(&mut self.helpers.objects, &commit)
         {

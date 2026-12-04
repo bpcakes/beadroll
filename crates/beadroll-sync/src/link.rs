@@ -113,6 +113,9 @@ pub struct Link<'a> {
     pub hashed: Vec<String>,
     /// Unchanged claims directories named directly in publication trees, without mktree input.
     pub reused_trees: Vec<String>,
+    /// The commits whose trees this link has walked for their journal files, in order. A publish
+    /// onto the head its last merge listed checks it against that listing, not walking it again.
+    pub walked: Vec<String>,
     /// The public merge API cannot return its view. Retain only disposable state until the next
     /// merge or this link's destruction; internal rounds never read or reuse it.
     retained: Spent,
@@ -343,6 +346,7 @@ impl<'a> Link<'a> {
             known: KnownObjects::default(),
             hashed: Vec::new(),
             reused_trees: Vec::new(),
+            walked: Vec::new(),
             retained: Spent::default(),
         })
     }

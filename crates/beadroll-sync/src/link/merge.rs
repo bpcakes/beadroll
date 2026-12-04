@@ -354,8 +354,13 @@ impl<'l, 'w, 'b> Merging<'l, 'w, 'b> {
                 pulled += self.bootstrap(tip, &listing)?;
             } else {
                 for (path, sha) in listing {
-                    let Ok(path) = String::from_utf8(path) else {
-                        continue; // a name no bead writes
+                    let path = match String::from_utf8(path) {
+                        Ok(path) => path,
+                        Err(unstored) => {
+                            // a name no bead writes or brings in: the publish's check reads it
+                            self.link.known.listed_unstored(unstored.into_bytes(), sha);
+                            continue;
+                        }
                     };
                     self.link.known.listed_blob(path.clone(), sha.clone());
                     if attempt_shaped(&path) {
@@ -369,6 +374,7 @@ impl<'l, 'w, 'b> Merging<'l, 'w, 'b> {
                     }
                 }
             }
+            self.link.known.listed_all(tip);
         }
         Ok(pulled)
     }

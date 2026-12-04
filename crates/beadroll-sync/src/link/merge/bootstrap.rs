@@ -46,6 +46,7 @@ impl Merging<'_, '_, '_> {
                     break;
                 };
                 let Ok(path) = std::str::from_utf8(path) else {
+                    self.link.known.listed_unstored(path.clone(), sha.clone());
                     continue;
                 };
                 self.link.known.listed_blob(path.to_owned(), sha.clone());

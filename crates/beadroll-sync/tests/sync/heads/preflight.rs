@@ -7,7 +7,7 @@ use std::fs;
 
 use beadroll_core::code::Code;
 use beadroll_core::json::Value;
-use beadroll_store::{Endpoint, claim_files, read_attempt, replica_id};
+use beadroll_store::{Endpoint, Workspace, claim_files, read_attempt, replica_id};
 use beadroll_sync::{Error, Link, PublishMode, PublishOutcome, PushOutcome, locked, synchronise};
 
 use super::{published, remote_commit_with};
@@ -217,9 +217,21 @@ fn a_round_whose_publish_would_drop_records_ends_naming_the_file() {
     assert!(claim_files(&ws).unwrap().is_empty(), "and never confirmed");
 }
 
+/// How many sync repositories set aside as damaged are kept beside `ws`'s.
+fn damaged(ws: &Workspace) -> usize {
+    let names = fs::read_dir(&ws.dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name());
+    names
+        .filter(|name| name.to_string_lossy().starts_with("sync.git.damaged-"))
+        .count()
+}
+
 /// A journal file the merged head holds under a name that is not UTF-8 is never brought into a
 /// store, so a tree from the store would drop it: a segment with records, or an attempt. The sync
-/// ends naming it as git quotes it, and nothing is pushed.
+/// ends naming it as git quotes it, and nothing is pushed. A gitlink where such a segment goes
+/// names a commit no fetch brings: its read fails `GIT_ERROR`, as the merge's does where the name
+/// is UTF-8, and `sync.git` is kept.
 #[test]
 fn records_under_a_name_that_is_not_utf8_are_never_published_over() {
     let sandbox = sandbox();
@@ -232,20 +244,72 @@ fn records_under_a_name_that_is_not_utf8_are_never_published_over() {
     let segment = tree(format!("100644 blob {record}\t000001.jsonl\0"));
     let claims = tree(format!("100644 blob {record}\t{id}.json\0"));
     let attempt = tree(format!("040000 tree {claims}\tclaims\0"));
-    for (machine, path) in [
-        (segment, "\"events/\\377/000001.jsonl\"".to_owned()),
-        (attempt, format!("\"events/\\377/claims/{id}.json\"")),
+    let empty = tree(String::new());
+    let elsewhere = sandbox.origin_plumbing(&["commit-tree", &empty, "-m", "not fetched"], None);
+    let gitlink = tree(format!("160000 commit {elsewhere}\t000001.jsonl\0"));
+    let segment_path = "\"events/\\377/000001.jsonl\"";
+    for (machine, code, path) in [
+        (segment, Code::Io, segment_path.to_owned()),
+        (
+            attempt,
+            Code::Io,
+            format!("\"events/\\377/claims/{id}.json\""),
+        ),
+        (gitlink, Code::GitError, elsewhere),
     ] {
         sandbox.origin_git(["update-ref", "refs/beads/journal", &base]);
         let row = [format!("040000 tree {machine}\t").as_bytes(), b"\xff\0"].concat();
         let head = remote_commit_with(&sandbox, &row);
         let error = synchronise(&ws, &origin).unwrap_err();
-        assert_eq!(error.code(), Code::Io, "{error}");
+        assert_eq!(error.code(), code, "{error}");
         let said = error.to_string();
-        let opening = format!("nothing was published: {path} on the remote");
-        assert!(said.starts_with(&opening), "{said}");
+        assert!(said.contains(&path), "{said}");
+        if code == Code::Io {
+            let opening = format!("nothing was published: {path} on the remote");
+            assert!(said.starts_with(&opening), "{said}");
+        }
         assert_eq!(sandbox.remote_journal(), Some(head));
+        assert_eq!(damaged(&ws), 0, "sync.git kept");
     }
+}
+
+/// A publish onto the head its link merged last checks it against what that merge listed, walking
+/// the head's trees no second time. A head merged before another is walked again, never checked
+/// against the other's listing.
+#[test]
+fn a_publish_onto_the_head_just_merged_walks_its_trees_no_second_time() {
+    let sandbox = sandbox();
+    let origin = Endpoint::at(sandbox.origin());
+    let (a, ws, key) = published(&sandbox);
+    a.bead(["comments", "add", &key, "to publish", "--offline"]);
+    let mut link = Link::new(&ws, &origin).unwrap();
+    let fetched = link.fetch().unwrap();
+    let first = fetched.commit_oid().unwrap().to_owned();
+    let earlier = locked(&ws, |lock| -> Result<_, Error> {
+        let merged = link.merge(lock, &fetched)?;
+        let record = sandbox.origin_plumbing(&["hash-object", "-w", "--stdin"], Some(b"{}\n"));
+        let machine = format!("100644 blob {record}\t000001.jsonl\0");
+        let machine = sandbox.origin_plumbing(&["mktree", "-z"], Some(machine.as_bytes()));
+        remote_commit_with(
+            &sandbox,
+            format!("040000 tree {machine}\t0000ab99\0").as_bytes(),
+        );
+        Ok(merged)
+    })
+    .unwrap();
+    assert_eq!(link.walked, std::slice::from_ref(&first));
+
+    let fetched = link.fetch().unwrap();
+    let second = fetched.commit_oid().unwrap().to_owned();
+    let outcome = locked(&ws, |lock| -> Result<_, Error> {
+        let merged = link.merge(lock, &fetched)?;
+        let stale = link.publish(lock, &earlier, "sync", &[], PublishMode::IfChanged)?;
+        assert_eq!(stale.kind(), PushOutcome::Rejected, "{stale:?}");
+        link.publish(lock, &merged, "sync", &[], PublishMode::IfChanged)
+    })
+    .unwrap();
+    assert_eq!(outcome.kind(), PushOutcome::Ok, "{outcome:?}");
+    assert_eq!(link.walked, [first.clone(), second, first]);
 }
 
 /// A blob made for the tree to publish that `sync.git` lacks by the time the preflight reads it,
@@ -265,13 +329,6 @@ fn a_blob_of_the_tree_to_publish_gone_before_its_check_is_damage_the_command_rec
         let objects = ws.dir.join("sync.git").join("objects");
         fs::remove_file(objects.join(&oid[..2]).join(&oid[2..])).unwrap();
     };
-    let damaged = || {
-        let entries = fs::read_dir(&ws.dir).unwrap();
-        let names = entries.map(|entry| entry.unwrap().file_name());
-        names
-            .filter(|name| name.to_string_lossy().starts_with("sync.git.damaged-"))
-            .count()
-    };
     let paused = |gate: &Gate| {
         let faults = gate.at("publish.preflight");
         workspace(&a, sandbox.origin(), &[("BEAD_FAILPOINTS", &faults)])
@@ -287,7 +344,7 @@ fn a_blob_of_the_tree_to_publish_gone_before_its_check_is_damage_the_command_rec
     );
     let synced = synced.unwrap();
     assert_eq!(met, Some(()));
-    assert_eq!(damaged(), 1, "sync.git was made again");
+    assert_eq!(damaged(&ws), 1, "sync.git was made again");
     assert_ne!(synced.tip, head);
     assert_eq!(synced.tip, sandbox.remote_journal());
 
@@ -300,7 +357,7 @@ fn a_blob_of_the_tree_to_publish_gone_before_its_check_is_damage_the_command_rec
     );
     claimed.unwrap();
     assert_eq!(met, Some(()));
-    assert_eq!(damaged(), 2, "sync.git was made again");
+    assert_eq!(damaged(&ws), 2, "sync.git was made again");
     assert!(pending_ids(&ws).is_empty(), "no attempt left pending");
     assert_eq!(claim_files(&ws).unwrap().len(), 1, "the claim, confirmed");
 }
