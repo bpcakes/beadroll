@@ -270,6 +270,40 @@ fn a_publish_onto_the_head_just_merged_walks_its_trees_no_second_time() {
     assert_eq!(link.walked, [first.clone(), second, first]);
 }
 
+/// A publish onto a head merged before the link's last merge is checked against that head's own
+/// trees, walked again: a complete segment only that head holds, lost here since, holds the publish
+/// back, though git would take the push as a child of the head the remote still names.
+#[test]
+fn a_publish_onto_a_head_merged_before_another_is_checked_against_its_own_trees() {
+    let sandbox = sandbox();
+    let origin = Endpoint::at(sandbox.origin());
+    let (_a, ws, _key) = published(&sandbox);
+    let mut link = Link::new(&ws, &origin).unwrap();
+    let older = link.fetch().unwrap();
+    let record = sandbox.origin_plumbing(&["hash-object", "-w", "--stdin"], Some(b"{}\n"));
+    let machine = format!("100644 blob {record}\t000001.jsonl\0");
+    let machine = sandbox.origin_plumbing(&["mktree", "-z"], Some(machine.as_bytes()));
+    let row = format!("040000 tree {machine}\t0000ab99\0");
+    let newer_commit = remote_commit_with(&sandbox, row.as_bytes());
+    let newer = link.fetch().unwrap();
+    let segment = ws.events_dir.join("0000ab99").join("000001.jsonl");
+
+    let outcome = locked(&ws, |lock| -> Result<_, Error> {
+        let merged_newer = link.merge(lock, &newer)?;
+        assert!(segment.exists(), "the newer head's segment, merged");
+        link.merge(lock, &older)?;
+        fs::remove_file(&segment).unwrap();
+        link.publish(lock, &merged_newer, "sync", &[], PublishMode::IfChanged)
+    })
+    .unwrap();
+    let unmerged = PublishOutcome::Unmerged {
+        path: "events/0000ab99/000001.jsonl".to_owned(),
+        commit: newer_commit.clone(),
+    };
+    assert_eq!(outcome, unmerged);
+    assert_eq!(sandbox.remote_journal(), Some(newer_commit));
+}
+
 /// A tree can list a name twice. The merge leaves the last entry's attempt in the store, so a tree
 /// from the store would drop the first: the check takes every entry of the head the merge listed,
 /// not one per name, and the publish is held back naming it. The machine folder here has a name a
