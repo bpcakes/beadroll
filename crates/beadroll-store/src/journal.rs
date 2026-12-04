@@ -4,6 +4,7 @@
 use std::borrow::Borrow;
 use std::fs::OpenOptions;
 use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -346,11 +347,7 @@ pub fn write_attempt_file(ws: &Workspace, path: &Path, events: &[Value]) -> Resu
     let data = encode_events(events)?;
     let failpoints = &ws.settings.failpoints;
     let claims = path.parent();
-    let first = claims.is_some_and(|claims| {
-        glob_ending(claims, ".json")
-            .iter()
-            .all(|other| other == path)
-    });
+    let first = claims.is_some_and(|claims| first_claim(claims, path));
     // before the claim, as a first segment's before its first record: a chain flush that fails
     // leaves no claim, so the next is a first claim still and flushes the chain again
     if let Some(claims) = claims.filter(|_| first) {
@@ -360,6 +357,20 @@ pub fn write_attempt_file(ws: &Workspace, path: &Path, events: &[Value]) -> Resu
     write_atomic(path, &data, FileMode::Private, failpoints)?;
     ws.forget_claims(path);
     Ok(())
+}
+
+/// Whether `claims` holds no attempt but the one at `path`, the machine's first claim there. The
+/// listing stops at the first other attempt it meets, so a claim costs no more than the first few
+/// entries however many claims the machine has; a directory that is not there or cannot be read
+/// holds none, which costs at most a flush of the directories above it.
+fn first_claim(claims: &Path, path: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(claims) else {
+        return true;
+    };
+    !entries.filter_map(Result::ok).any(|entry| {
+        let other = entry.path();
+        other.as_os_str().as_bytes().ends_with(b".json") && other != path
+    })
 }
 
 /// [`write_attempt_file`], the flush of its directory left to `unflushed`: a pending attempt,
