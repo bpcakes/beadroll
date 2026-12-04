@@ -5,7 +5,8 @@
 //! Ambient environment, directory and clock values arrive through [`Settings`]. Store directories
 //! are mode `0700` and files `0600`; Format 1 files flush with `fsync(2)`, and so does the
 //! directory each is renamed, linked or created in, and each store directory made, so that a write
-//! that returned survives a power loss. Disposable build-scoped caches (`projection`,
+//! that returned survives a power loss as far as `fsync(2)` reaches (a macOS drive's cache is
+//! beyond it). Disposable build-scoped caches (`projection`,
 //! `projection-texts`, `history`) use checksummed atomic replacements without either `fsync` and
 //! fall back to journal replay on any mismatch; the journal memo flushes its file but not its
 //! directory. [`WorkspaceLock`] unlocks its `flock` before descriptor close and clears cached claim
@@ -41,9 +42,9 @@ pub use elsewhere::{Elsewhere, elsewhere};
 pub use error::{Error, git_code};
 pub use failpoint::{Action, CrashHooks, Failpoints, Fired, POINTS, kill_self};
 pub use fs::{
-    FileMode, PreparedAtomic, Unflushed, Unreadable, dir_entries, fsync, glob_ending, has_suffix,
-    json_text, os_error_str, prepare_atomic, private_dir, private_dirs, read, read_json_text,
-    utf8_error, write_atomic, write_atomic_unflushed,
+    FileMode, PreparedAtomic, Unflushed, Unreadable, dir_entries, flush_parent, fsync, glob_ending,
+    has_suffix, json_text, os_error_str, prepare_atomic, private_dir, private_dirs, read,
+    read_json_text, utf8_error, write_atomic, write_atomic_unflushed,
 };
 pub use history::history;
 pub use identity::{ensure_replica_id, hex_token, machine_aliases, replica_id, uuid7};

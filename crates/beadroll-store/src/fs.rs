@@ -7,16 +7,16 @@ mod directory;
 mod locked;
 mod prepared;
 
-pub use directory::Unflushed;
-pub(crate) use directory::flush_parent;
+pub(crate) use directory::flush_up_to;
+pub use directory::{Unflushed, flush_parent};
 pub(crate) use locked::LockedFile;
 pub use prepared::{PreparedAtomic, prepare_atomic};
 
 use std::ffi::OsStr;
-use std::fs::{DirBuilder, File};
+use std::fs::File;
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt as _;
-use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use beadroll_core::json::{self, Value};
@@ -39,7 +39,7 @@ pub(crate) enum Durability {
     Whole,
     /// The file before the rename and its directory after it ([`flush_parent`]), so that a crash
     /// leaves the old file or the new one and, once the write has returned, a power loss leaves
-    /// the new one: every Format 1 file.
+    /// the new one, as far as `fsync(2)` reaches: every Format 1 file.
     Durable,
 }
 
@@ -76,28 +76,7 @@ impl FileMode {
 /// installed in it ([`flush_parent`], the failpoint `dir-flush:<part>` naming the directory made).
 /// A race loser is fine and flushes the winner's directory too; a file in the way is an error.
 pub fn private_dirs(path: &Path, failpoints: &Failpoints) -> Result<(), Error> {
-    let mut missing = Vec::new();
-    let mut at = path;
-    while !at.is_dir() {
-        let Some(parent) = at.parent().filter(|p| *p != at) else {
-            break;
-        };
-        missing.push(at);
-        at = if parent.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            parent
-        };
-    }
-    for folder in missing.into_iter().rev() {
-        if let Err(error) = DirBuilder::new().mode(0o700).create(folder)
-            && !(error.kind() == io::ErrorKind::AlreadyExists && folder.is_dir())
-        {
-            return Err(IoError::at(&error, folder).into());
-        }
-        flush_parent(folder, failpoints)?;
-    }
-    Ok(())
+    directory::made_dirs(path, 0o700, failpoints)
 }
 
 /// A directory only its owner can enter: the store and everything beneath it, made as
@@ -109,9 +88,12 @@ pub fn private_dir(path: &Path, failpoints: &Failpoints) -> Result<(), Error> {
 }
 
 /// `data` written whole to a temporary file beside `path` (`.NAME.PID.tmp`), fsynced, renamed into
-/// place, and its directory fsynced, so that once it returns a power loss leaves the new file.
+/// place, and its directory fsynced, so that once it returns a power loss leaves the new file, as
+/// far as `fsync(2)` reaches (on macOS a drive's cache may still lose it; see [`flush_parent`]).
 /// Store files are 0600; a file written with [`FileMode::Checkout`] follows the caller's umask like
-/// any other file there. A write that fails before its rename leaves nothing behind; one whose
+/// any other file there, as do the directories made for it, each flushed into its parent. A
+/// directory its user can write in but not read is not flushed. A write that fails before its
+/// rename leaves nothing behind; one whose
 /// directory cannot be flushed after it leaves the new file in place, reported as the IO error
 /// naming the directory. The failpoints `atomic-flush:<part>` (before the fsync),
 /// `atomic-flushed:<part>` (after it), `atomic-write:<part>` (before the rename),

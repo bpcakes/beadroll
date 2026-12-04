@@ -19,8 +19,8 @@ use crate::{
     error::Error,
     failpoint::{Fired, kill_self},
     fs::{
-        Unflushed, content_sum, dir_entries, flush_parent, fsync, glob_ending, has_suffix,
-        private_dirs, read, read_keyed, write_atomic, write_atomic_unflushed,
+        Unflushed, content_sum, dir_entries, flush_parent, flush_up_to, fsync, glob_ending,
+        has_suffix, private_dirs, read, read_keyed, write_atomic, write_atomic_unflushed,
     },
     layout,
     listing::Stamp,
@@ -257,8 +257,11 @@ pub fn active_segment(ws: &Workspace, replica: &str) -> Result<PathBuf, Error> {
 
 /// Appends sequential events to this machine's journal, after repairing any torn tail. Called with
 /// the store lock held. An append that begins a segment, new or left empty, flushes the journal's
-/// directory after the segment ([`flush_parent`], the failpoint `dir-flush:<part>` naming the
-/// segment), so that a power loss does not take the segment back with what it holds. With the
+/// directory before writing to it ([`flush_parent`], the failpoint `dir-flush:<part>` naming the
+/// segment), so that a power loss does not take the segment back with what it holds, and a flush
+/// that fails or never ran leaves it empty for the next append to flush again. The journal's first
+/// segment flushes every directory up to `BEAD_HOME` ([`flush_up_to`]): the machine's, the events
+/// directory, the workspace's, and `BEAD_HOME`, which holds the identity the records carry. With the
 /// `append.mid` failpoint set, the first half of the line is written and flushed before it is
 /// passed (`torn-sigkill` fsyncs that half and dies there).
 pub fn append_events(
@@ -267,8 +270,9 @@ pub fn append_events(
     events: impl IntoIterator<Item = impl Borrow<Value>>,
 ) -> Result<(), Error> {
     let folder = ws.events_dir.join(replica);
-    for segment in glob_ending(&folder, ".jsonl") {
-        repair_tail(ws, &segment)?;
+    let segments = glob_ending(&folder, ".jsonl");
+    for segment in &segments {
+        repair_tail(ws, segment)?;
     }
     let path = active_segment(ws, replica)?;
     let failpoints = &ws.settings.failpoints;
@@ -287,6 +291,11 @@ pub fn append_events(
     let began = file
         .seek(SeekFrom::End(0))
         .map_err(|e| IoError::at(&e, &path))?;
+    if began == 0 && segments.iter().all(|segment| *segment == path) {
+        flush_up_to(&path, &ws.settings.home()?, failpoints)?;
+    } else if began == 0 {
+        flush_parent(&path, failpoints)?;
+    }
     let mut rest: &[u8] = &data;
     if failpoints.has("append.mid") {
         let (half, after) = data.split_at(data.len() / 2);
@@ -300,9 +309,6 @@ pub fn append_events(
     }
     file.write_all(rest).map_err(|e| IoError::at(&e, &path))?;
     fsync(&file, &path)?;
-    if began == 0 {
-        flush_parent(&path, failpoints)?;
-    }
     if !data.is_empty() {
         ws.record_commit();
     }

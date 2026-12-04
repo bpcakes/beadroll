@@ -54,9 +54,8 @@ pub(super) fn parts(
     let parent = path.parent().unwrap_or(Path::new("."));
     match mode {
         FileMode::Private => private_dirs(parent, failpoints)?,
-        FileMode::Checkout => {
-            std::fs::create_dir_all(parent).map_err(|e| IoError::at(&e, parent))?;
-        }
+        // as `mkdir -p` makes them, under the caller's umask, and flushed as the store's are
+        FileMode::Checkout => super::directory::made_dirs(parent, 0o777, failpoints)?,
     }
     let temporary = temporary(path);
     let file = OpenOptions::new()

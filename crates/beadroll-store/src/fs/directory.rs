@@ -1,11 +1,23 @@
 //! Directory flushes: `fsync(2)` of a file makes its bytes durable, never the entry that names it.
 //! A file renamed or linked into place, a segment created and a directory made are each undone by
-//! a power loss until the directory that holds them is flushed too, after which the entry stays.
-//! Every Format 1 install flushes its directory before the command that made it answers; the
-//! disposable caches and the journal memo never do, since a power loss costing them costs a replay.
+//! a power loss until the directory that holds them is flushed too, after which the entry stays as
+//! far as `fsync(2)` reaches: on macOS it hands the data to the drive, whose cache a power loss may
+//! still empty (bead never pays for `F_FULLFSYNC`; the remote is the durable copy). Every Format 1
+//! install flushes its directory before the command that made it answers; the disposable caches
+//! and the journal memo never do, since a power loss costing them costs a replay.
+//!
+//! A flush that fails, or a process that dies before it, leaves an entry in place that a power
+//! loss may still undo, and a later process finding it there cannot tell. A journal's segment is
+//! therefore flushed before its first record, so that the next append, finding it empty, flushes
+//! again; a journal's first segment flushes every directory up to `BEAD_HOME`, which also holds the
+//! machine's identity, so that no record lands in a directory, or under an identity, a power loss
+//! could take back. What remains is what the remote holds: an ownership attempt is published as
+//! soon as it is flushed, and a merge's copies are fetched again by the next sync.
 
 use std::collections::BTreeMap;
+use std::fs::DirBuilder;
 use std::io;
+use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 
 use beadroll_git::IoError;
@@ -27,8 +39,55 @@ pub(super) fn parent_of(entry: &Path) -> &Path {
 /// fires first for an entry whose path holds `<part>`, and fails the flush there with
 /// `errno(NAME)`. A failure is the IO error naming the directory: `entry` is in place by then and
 /// readers may see it, but a power loss may still take it back.
-pub(crate) fn flush_parent(entry: &Path, failpoints: &Failpoints) -> Result<(), Error> {
+pub fn flush_parent(entry: &Path, failpoints: &Failpoints) -> Result<(), Error> {
     flush_dir(parent_of(entry), entry, failpoints)
+}
+
+/// Flushes the directory that holds `entry`, then each directory above it up to and including
+/// `top`, each as [`flush_parent`] flushes one and named by the entry it holds (the failpoint
+/// `dir-flush:<part>`): a journal's first segment makes its machine's directory, the events
+/// directory, the workspace's and `BEAD_HOME`, which holds the identity, durable before its first
+/// record, whoever made them. An `entry` outside `top` flushes its own directory alone.
+pub(crate) fn flush_up_to(entry: &Path, top: &Path, failpoints: &Failpoints) -> Result<(), Error> {
+    let mut at = entry;
+    loop {
+        flush_parent(at, failpoints)?;
+        let dir = parent_of(at);
+        if dir == top || !dir.starts_with(top) || dir == at {
+            return Ok(());
+        }
+        at = dir;
+    }
+}
+
+/// `path` and any missing parents made with `mode` (less the umask, as `mkdir` gives it), each
+/// flushed into the directory above it so that a power loss does not take it back with the files
+/// later installed in it ([`flush_parent`], the failpoint `dir-flush:<part>` naming the directory
+/// made). A race loser is fine and flushes the winner's directory too; a file in the way is an
+/// error.
+pub(super) fn made_dirs(path: &Path, mode: u32, failpoints: &Failpoints) -> Result<(), Error> {
+    let mut missing = Vec::new();
+    let mut at = path;
+    while !at.is_dir() {
+        let Some(parent) = at.parent().filter(|p| *p != at) else {
+            break;
+        };
+        missing.push(at);
+        at = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+    }
+    for folder in missing.into_iter().rev() {
+        if let Err(error) = DirBuilder::new().mode(mode).create(folder)
+            && !(error.kind() == io::ErrorKind::AlreadyExists && folder.is_dir())
+        {
+            return Err(IoError::at(&error, folder).into());
+        }
+        flush_parent(folder, failpoints)?;
+    }
+    Ok(())
 }
 
 /// Flushes `dir`, which `entry` was made in: the entry names the failpoint.
@@ -39,7 +98,15 @@ fn flush_dir(dir: &Path, entry: &Path, failpoints: &Failpoints) -> Result<(), Er
     }
     let named = |error: rustix::io::Errno| Error::Io(IoError::at(&io::Error::from(error), dir));
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
-    let folder = rustix::fs::open(dir, flags, Mode::empty()).map_err(named)?;
+    let folder = match rustix::fs::open(dir, flags, Mode::empty()) {
+        Ok(folder) => folder,
+        // EACCES: a directory its user may write in but not read, such as an export's drop box,
+        // cannot be opened to be flushed, and the file is in it already. Store directories are
+        // the user's own and 0700, so this is never one of them (PostgreSQL's `fsync_fname`
+        // passes over it too).
+        Err(rustix::io::Errno::ACCESS) => return Ok(()),
+        Err(error) => return Err(named(error)),
+    };
     match rustix::fs::fsync(&folder) {
         // EINVAL: a file system that cannot flush a directory keeps its entries as it keeps them,
         // and failing every write there would leave bead unusable on it (PostgreSQL's
@@ -89,6 +156,7 @@ impl Unflushed {
 #[cfg(test)]
 mod tests {
     use std::ffi::OsStr;
+    use std::os::unix::fs::PermissionsExt as _;
     use std::sync::Arc;
 
     use beadroll_core::json::{Object, Value};
@@ -171,29 +239,92 @@ mod tests {
         Workspace::new(settings, "store", None, None, Object::new()).unwrap()
     }
 
-    /// An append that begins a segment flushes the journal's directory once the segment holds its
-    /// lines, and one that adds to a segment it did not begin flushes nothing; a flush that fails
-    /// is the IO error naming the journal's directory, the lines written.
+    /// One event, numbered `n`.
+    fn event(n: i64) -> Value {
+        let mut event = Object::new();
+        event.insert("v".into(), Value::from(1));
+        event.insert("n".into(), Value::from(n));
+        Value::from(event)
+    }
+
+    /// An append that begins a segment flushes the journal's directory before writing to it, and
+    /// one that adds to a segment it did not begin flushes nothing. A flush that fails is the IO
+    /// error naming the journal's directory, and leaves the segment empty, so that the next append
+    /// begins it again and flushes again rather than adding to a name never flushed.
     #[test]
-    fn an_append_that_begins_a_segment_flushes_its_directory() {
+    fn a_segment_is_flushed_into_its_directory_before_its_first_record() {
         let home = tempfile::tempdir().unwrap();
-        let event = |n: i64| {
-            let mut event = Object::new();
-            event.insert("v".into(), Value::from(1));
-            event.insert("n".into(), Value::from(n));
-            Value::from(event)
-        };
-        let ws = workspace(home.path(), "dir-flush:.jsonl@always=sleep(0)");
+        let mut settings = Settings::at_home(home.path(), Some("dir-flush:.jsonl@always=sleep(0)"));
+        settings.rotate_bytes = 1;
+        let ws = Workspace::new(Arc::new(settings), "store", None, None, Object::new()).unwrap();
         append_events(&ws, "0000ab01", [event(1)]).unwrap();
         assert_eq!(ws.settings.failpoints.hits("dir-flush:.jsonl"), 1);
+        // a segment begun by rotation, past one byte
         append_events(&ws, "0000ab01", [event(2)]).unwrap();
-        assert_eq!(ws.settings.failpoints.hits("dir-flush:.jsonl"), 1);
-        let ws = workspace(home.path(), "dir-flush:0000cd02/000001.jsonl=errno(EIO)");
-        let error = append_events(&ws, "0000cd02", [event(3)]).unwrap_err();
+        assert_eq!(ws.settings.failpoints.hits("dir-flush:.jsonl"), 2);
+        let ws = workspace(home.path(), "dir-flush:.jsonl@always=sleep(0)");
+        append_events(&ws, "0000ab01", [event(3)]).unwrap();
+        assert_eq!(
+            ws.settings.failpoints.hits("dir-flush:.jsonl"),
+            0,
+            "added to"
+        );
+
+        let ws = workspace(
+            home.path(),
+            "dir-flush:0000cd02/000001.jsonl@always=errno(EIO)",
+        );
         let journal = ws.events_dir.join("0000cd02");
-        assert_eq!(error, eio_at(&journal));
+        for _ in 0..2 {
+            let error = append_events(&ws, "0000cd02", [event(4)]).unwrap_err();
+            assert_eq!(error, eio_at(&journal));
+            assert_eq!(std::fs::read(journal.join("000001.jsonl")).unwrap(), b"");
+        }
+        let ws = workspace(home.path(), "dir-flush:0000cd02/000001.jsonl=sleep(0)");
+        append_events(&ws, "0000cd02", [event(4)]).unwrap();
+        assert_eq!(
+            ws.settings
+                .failpoints
+                .hits("dir-flush:0000cd02/000001.jsonl"),
+            1
+        );
         let segment = std::fs::read(journal.join("000001.jsonl")).unwrap();
-        assert_eq!(segment, b"{\"v\":1,\"n\":3}\n");
+        assert_eq!(segment, b"{\"v\":1,\"n\":4}\n");
+    }
+
+    /// A journal's first segment flushes its directory, the events directory, the workspace's and
+    /// `BEAD_HOME` before its first record, whoever made them: an identity found there before its
+    /// maker flushed it, or after that flush failed, and directories a process made and died
+    /// before flushing, are flushed before any record carries the identity or lands beneath them.
+    #[test]
+    fn a_journals_first_segment_flushes_every_directory_up_to_its_home() {
+        let home = tempfile::tempdir().unwrap();
+        let settings = Settings::at_home(home.path(), Some("dir-flush:replica.json=errno(EIO)"));
+        ensure_replica_id(&settings).unwrap_err();
+        let id = ensure_replica_id(&settings).unwrap();
+        assert_eq!(
+            settings.failpoints.hits("dir-flush:replica.json"),
+            1,
+            "found there, not flushed"
+        );
+        let ws = workspace(home.path(), "dir-flush:store@always=sleep(0)");
+        // made, as by a process that died before flushing them
+        std::fs::create_dir_all(ws.events_dir.join(&id)).unwrap();
+        append_events(&ws, &id, [event(1)]).unwrap();
+        assert_eq!(
+            ws.settings.failpoints.hits("dir-flush:store"),
+            4,
+            "the journal's, the events', the workspace's and BEAD_HOME"
+        );
+        append_events(&ws, &id, [event(2)]).unwrap();
+        assert_eq!(ws.settings.failpoints.hits("dir-flush:store"), 4);
+
+        let ws = workspace(home.path(), "dir-flush:store@nth(4)=errno(EIO)");
+        std::fs::create_dir_all(ws.events_dir.join("0000ef03")).unwrap();
+        let error = append_events(&ws, "0000ef03", [event(3)]).unwrap_err();
+        assert_eq!(error, eio_at(home.path()));
+        let segment = ws.events_dir.join("0000ef03/000001.jsonl");
+        assert_eq!(std::fs::read(segment).unwrap(), b"", "nothing written");
     }
 
     /// A machine's identity is flushed into `BEAD_HOME` once linked, before any event can carry
@@ -276,5 +407,51 @@ mod tests {
         let path = dir.path().join("events/a/000003.jsonl");
         write_atomic(&path, b"", FileMode::Private, &faults).unwrap();
         assert_eq!(faults.hits("dir-flush:events/"), 4);
+    }
+
+    /// A checkout's file has the directories it needs made as `mkdir -p` makes them, under the
+    /// caller's umask, each flushed into the one above it before the file is flushed into its own.
+    #[test]
+    fn a_checkout_file_flushes_each_directory_made_for_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("checkout-made/deeper/out.jsonl");
+        let faults = failpoints("dir-flush:checkout-made@always=sleep(0)");
+        write_atomic(&target, b"x\n", FileMode::Checkout, &faults).unwrap();
+        assert_eq!(
+            faults.hits("dir-flush:checkout-made"),
+            3,
+            "checkout-made, deeper and the file"
+        );
+        let made = dir.path().join("made/by/mkdir");
+        std::fs::create_dir_all(&made).unwrap();
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode(&dir.path().join("checkout-made/deeper")), mode(&made));
+        let deeper = dir.path().join("checkout-made/deeper");
+        let faults = failpoints("dir-flush:checkout-made/deeper/again=errno(EIO)");
+        let again = deeper.join("again/out.jsonl");
+        let error = write_atomic(&again, b"", FileMode::Checkout, &faults).unwrap_err();
+        assert_eq!(
+            error,
+            eio_at(&deeper),
+            "`again` flushed into `deeper` once made"
+        );
+        assert!(deeper.join("again").is_dir());
+    }
+
+    /// A file written into a directory its user may write in but not read, which cannot be opened
+    /// to be flushed, is written all the same, the flush passed over.
+    #[test]
+    fn a_directory_that_cannot_be_read_is_written_into_unflushed() {
+        let dir = tempfile::tempdir().unwrap();
+        let drop_box = dir.path().join("drop-box");
+        std::fs::create_dir(&drop_box).unwrap();
+        std::fs::set_permissions(&drop_box, std::fs::Permissions::from_mode(0o300)).unwrap();
+        let target = drop_box.join("out.jsonl");
+        let written = write_atomic(&target, b"x\n", FileMode::Checkout, &Failpoints::none());
+        let flushed = flush_parent(&target, &Failpoints::none());
+        std::fs::set_permissions(&drop_box, std::fs::Permissions::from_mode(0o700)).unwrap();
+        written.unwrap();
+        flushed.unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"x\n");
     }
 }

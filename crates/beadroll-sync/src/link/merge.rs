@@ -403,8 +403,11 @@ impl<'l, 'w, 'b> Merging<'l, 'w, 'b> {
     }
 
     /// Removes a confirmed pending `.json` twin immediately or records it for post-bookkeeping
-    /// cleanup by an ownership round.
-    fn retire_pending_twin(&mut self, pending_path: &Path) -> Result<(), Error> {
+    /// cleanup by an ownership round, once `accepted`, the copy that replaces it, is flushed into
+    /// its directory: written in this merge's batch, or by one a crash or a failed flush cut
+    /// short, it could otherwise be undone by a power loss that kept the removal, leaving neither.
+    fn retire_pending_twin(&mut self, pending_path: &Path, accepted: &Path) -> Result<(), Error> {
+        beadroll_store::flush_parent(accepted, &self.link.ws.settings.failpoints)?;
         match self.pending_cleanup {
             PendingCleanup::Immediate => beadroll_store::remove(pending_path)?,
             PendingCleanup::Deferred => self
@@ -438,7 +441,7 @@ impl<'l, 'w, 'b> Merging<'l, 'w, 'b> {
             if read(pending_path)? != theirs {
                 if target.exists() && read(&target)? == theirs {
                     // a leftover twin of a confirmed attempt; its receipt stays: it was accepted
-                    self.retire_pending_twin(pending_path)?;
+                    self.retire_pending_twin(pending_path, &target)?;
                     return Ok(false);
                 }
                 return Err(Error::AttemptFork(format!(
@@ -450,7 +453,7 @@ impl<'l, 'w, 'b> Merging<'l, 'w, 'b> {
                 self.write_journal(path, &target, &theirs, Some(sha))?;
                 self.link.ws.forget_claims(&target);
             }
-            self.retire_pending_twin(pending_path)?;
+            self.retire_pending_twin(pending_path, &target)?;
             self.facts.confirmed.push(attempt_id);
             self.facts
                 .confirmed_events

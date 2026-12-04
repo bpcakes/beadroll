@@ -2,8 +2,12 @@
 //! command that made it answers, so that a power loss cannot take back what a command reported
 //! done. These `rust_only` tests fail each flush through `dir-flush:<part>=errno(EIO)`: the
 //! command fails with the IO error naming the directory. The disposable caches and the journal
-//! memo never flush theirs, and a sync flushes each directory it brought files into once.
+//! memo never flush theirs, a sync flushes each directory it brought files into once, a pending
+//! attempt stays until the copy that confirms it is flushed, and an export flushes the directories
+//! it made.
 
+use std::fs::Permissions;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use beadroll_test_support::{Machine, Run, code, parse_json, printed_id};
@@ -64,11 +68,12 @@ fn each_format_one_install_fails_its_command_when_its_directory_cannot_be_flushe
     assert!(names(&io_message(&run), identity.home()), "{}", run.stderr);
     assert!(identity.home().join("replica.json").is_file());
 
+    // the segment is flushed into its directory before its first record: none written
     let segment = crate::rust_only(&sandbox, "segment");
     let run = under(&segment, "dir-flush:000001.jsonl=errno(EIO)", &["init"]);
     let journal = segment.store().join("events").join(replica(&segment));
     assert!(names(&io_message(&run), &journal), "{}", run.stderr);
-    assert!(journal.join("000001.jsonl").is_file());
+    assert_eq!(std::fs::read(journal.join("000001.jsonl")).unwrap(), b"");
 
     let tracked = crate::rust_only(&sandbox, "tracked");
     let argv = ["init", "--tracked", "--prefix", "ex"];
@@ -124,14 +129,15 @@ fn each_format_one_install_fails_its_command_when_its_directory_cannot_be_flushe
 }
 
 /// The projection, its text file, the history cache and the journal memo are written with every
-/// flush of a directory holding one of them failing: they never flush theirs, so every command
-/// that writes them goes through.
+/// flush of a directory holding one of them ending the process: they never flush theirs, so every
+/// command that writes them goes through. (An error would not show it: their writers pass over
+/// their own failures.)
 #[test]
 fn caches_and_the_journal_memo_never_flush_their_directory() {
     let sandbox = crate::sandbox();
     let m = crate::rust_only(&sandbox, "m");
-    let spec = "dir-flush:/projection@always=errno(EIO);dir-flush:/history@always=errno(EIO);\
-                dir-flush:journal-memo@always=errno(EIO)";
+    let spec = "dir-flush:/projection@always=exit(97);dir-flush:/history@always=exit(97);\
+                dir-flush:journal-memo@always=exit(97)";
     let run = under(&m, spec, &["init", "--prefix", "ex"]);
     assert_eq!(run.returncode(), 0, "{}", run.stderr);
     let created = under(&m, spec, &["create", "cached"]);
@@ -196,4 +202,65 @@ fn a_sync_flushes_each_directory_it_brought_files_into_once() {
     let claims = c.store().join("events").join(&id).join("claims");
     assert!(names(&io_message(&run), &claims), "{}", run.stderr);
     assert_eq!(ending(&claims, ".json").len(), 9, "every file in place");
+}
+
+/// A pending attempt the remote accepted, its acknowledgement lost, stays until the accepted copy
+/// that confirms it is flushed into its directory: a sync whose flush of `claims/` fails keeps it
+/// for the next sync, which records the claim.
+#[test]
+fn a_pending_attempt_stays_until_the_copy_that_confirms_it_is_flushed() {
+    let sandbox = crate::sandbox();
+    let m = crate::rust_only(&sandbox, "m");
+    m.bead(["init", "--prefix", "ex"]);
+    let key = printed_id(m.bead(["create", "claimed"]));
+    let lost = (m.cmd(["claim", &key, "--json"]))
+        .env("BEAD_FAILPOINTS", "ownership.after-publish-ok=exit(99)")
+        .run();
+    assert_eq!(lost.returncode(), 99, "{}", lost.stderr);
+    let pending = m.store().join("pending");
+    assert_eq!(ending(&pending, ".json").len(), 1, "the attempt pending");
+    let claims = m.store().join("events").join(m.id()).join("claims");
+    let run = under(&m, "dir-flush:claims/=errno(EIO)", &["sync"]);
+    assert!(names(&io_message(&run), &claims), "{}", run.stderr);
+    assert_eq!(
+        ending(&pending, ".json").len(),
+        1,
+        "kept until its copy is flushed"
+    );
+    m.bead(["sync"]);
+    assert_eq!(ending(&pending, ".json"), Vec::<PathBuf>::new());
+    assert_eq!(m.show(&key)["status"].as_str(), Some("in_progress"));
+}
+
+/// An export flushes each directory it made for its file into the one above it, and writes into a
+/// directory its user may write in but not read, which it cannot open to flush, all the same.
+#[test]
+fn an_export_flushes_the_directories_it_made_and_writes_where_it_cannot_read() {
+    let sandbox = crate::sandbox();
+    let m = crate::rust_only(&sandbox, "m");
+    m.bead(["init", "--prefix", "ex"]);
+    m.bead(["create", "exported"]);
+    let root = sandbox.root().join("exports");
+    std::fs::create_dir(&root).unwrap();
+    let target = root.join("new").join("deeper").join("issues.jsonl");
+    let argv = ["export", "-o", target.to_str().unwrap()];
+    // `deeper` is flushed into `new` once made, before the file is flushed into `deeper`
+    let run = under(&m, "dir-flush:new/deeper=errno(EIO)", &argv);
+    assert!(
+        names(&io_message(&run), &root.join("new")),
+        "{}",
+        run.stderr
+    );
+    let run = m.cmd([&argv[..], &["--json"]].concat()).run();
+    assert_eq!(run.returncode(), 0, "{}", run.stderr);
+    assert!(target.is_file());
+
+    let drop_box = sandbox.root().join("drop-box");
+    std::fs::create_dir(&drop_box).unwrap();
+    std::fs::set_permissions(&drop_box, Permissions::from_mode(0o300)).unwrap();
+    let dropped = drop_box.join("issues.jsonl");
+    let run = m.cmd(["export", "-o", dropped.to_str().unwrap()]).run();
+    std::fs::set_permissions(&drop_box, Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(run.returncode(), 0, "{}", run.stderr);
+    assert!(dropped.is_file());
 }
