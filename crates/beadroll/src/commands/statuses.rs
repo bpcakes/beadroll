@@ -49,6 +49,10 @@ pub(crate) fn not_settable(given: &[u8], command: StatusOf) -> Failure {
 /// Refuses a status filter that can match nothing: a value that is neither a status bead sets,
 /// nor one an issue of this tracker has (Beads tools write their own, which an import keeps as
 /// they are), nor `all`. A mistyped status is then never read as "No issues".
+///
+/// `given` holds only the values `list` kept: one that is not UTF-8 is dropped before this, and
+/// matches nothing without an error as every filter's does (`parity::inputs` pins it), and a
+/// blank one is no filter at all. Neither is refused here.
 pub(crate) fn filterable(st: &State, given: &[String]) -> Result<(), Failure> {
     let named = |value: &str| value == EVERY_STATUS || STATUSES.contains(&value);
     if given.iter().all(|value| named(value)) {
@@ -108,18 +112,31 @@ fn either(names: &[&str]) -> String {
 /// The name `given` most likely meant: the first of those nearest to it, letters and digits
 /// alone compared whatever their case (`in-progress` and `Open` are `in_progress` and `open`),
 /// when at most a third of the longer of the two differs, one character at least and never all of
-/// them (`close` is `closed`; `done` is nothing).
+/// them (`close` is `closed`; `done` is nothing). A name whose length alone differs by more than
+/// that is passed over before any distance is counted, so a long value set against many statuses
+/// costs no more than its length times theirs.
 fn nearest<'n>(given: &str, names: impl Iterator<Item = &'n str>) -> Option<&'n str> {
     let given = folded(given);
+    let given_len = given.chars().count();
     names
-        .map(|name| {
+        .filter_map(|name| {
             let other = folded(name);
-            let longer = given.chars().count().max(other.chars().count());
-            (distance(&given, &other), longer, name)
+            let other_len = other.chars().count();
+            let longer = given_len.max(other_len);
+            let allowed = within(longer);
+            // `distance` is never less than the difference in length
+            (given_len.abs_diff(other_len) <= allowed)
+                .then(|| (distance(&given, &other), longer, allowed, name))
         })
-        .filter(|(distance, longer, _)| *distance <= (longer / 3).max(1) && distance < longer)
-        .min_by_key(|(distance, _, _)| *distance)
-        .map(|(_, _, name)| name)
+        .filter(|(distance, longer, allowed, _)| distance <= allowed && distance < longer)
+        .min_by_key(|(distance, _, _, _)| *distance)
+        .map(|(_, _, _, name)| name)
+}
+
+/// How many characters may differ between a value and a name the longer of which has `longer`:
+/// a third of it, and one at least.
+fn within(longer: usize) -> usize {
+    (longer / 3).max(1)
 }
 
 /// The letters and digits of `text`, in lower case.
@@ -199,6 +216,24 @@ mod tests {
         ] {
             assert_eq!(nearest(given, NAMES.into_iter()), meant, "{given:?}");
         }
+    }
+
+    #[test]
+    fn a_name_whose_length_alone_is_too_far_off_is_never_the_nearest() {
+        // against `abcdefghi`, 9 long, a third of the longer may differ: a name of 5 (3 may
+        // differ) or 14 (4 may) is too far off whatever its letters; one of 6 or 12 is near
+        let long = "abcdefghi";
+        assert_eq!(nearest(long, ["abcde"].into_iter()), None);
+        assert_eq!(nearest(long, ["abcdefghijklmn"].into_iter()), None);
+        assert_eq!(nearest(long, ["abcdef"].into_iter()), Some("abcdef"));
+        assert_eq!(
+            nearest(long, ["abcdefghijkl"].into_iter()),
+            Some("abcdefghijkl")
+        );
+        // a value thousands of characters long is near none of many short names
+        let huge = "x".repeat(16_000);
+        let many: Vec<String> = (0..1_000).map(|n| format!("status{n}")).collect();
+        assert_eq!(nearest(&huge, many.iter().map(String::as_str)), None);
     }
 
     #[test]
