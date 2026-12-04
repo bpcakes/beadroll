@@ -2,6 +2,7 @@
 
 mod claim_endings;
 mod claim_locations;
+mod claiming_blocked;
 mod cli_compatibility;
 mod clock;
 mod close_recursive;
@@ -18,6 +19,7 @@ mod list_filters;
 mod listing_limits;
 mod multiline_texts;
 mod nested_agent_identity;
+mod nothing_ready;
 mod output;
 pub(crate) mod ownership;
 mod publish_on_write;

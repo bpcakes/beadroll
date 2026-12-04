@@ -2,6 +2,7 @@
 //! (`beadroll_sync::coordinated`): a claim is exclusive once the remote accepts it, and lasts until
 //! a release, a close or a takeover.
 
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt as _;
 
@@ -9,14 +10,18 @@ use beadroll_core::code::Code;
 use beadroll_core::event::Field;
 use beadroll_core::json::{Format, Object, Value, write};
 use beadroll_core::op::OpName;
-use beadroll_core::state::State;
+use beadroll_core::state::{Issue, State};
 use beadroll_core::text::{printed_text, str_of};
 use beadroll_store::{Actor, ensure_replica_id, view_outline};
 use beadroll_sync::{Mode, NetworkMode, Tx, coordinated};
 
 use super::{
-    Context, Failure, Outcome, Payload, encodable, issue_line, need_tracker, resolve_arg, view_of,
+    Context, Failure, Line, Outcome, Payload, Tone, encodable, issue_line, need_tracker,
+    resolve_arg, view_of,
 };
+
+/// The most blockers a claim's note names ([`blocked_notes`]); `bead blocked` lists the rest.
+const BLOCKERS_NAMED: usize = 5;
 
 /// The arguments the coordinated commands share.
 pub(crate) struct OwnershipArgs {
@@ -181,7 +186,61 @@ pub(crate) fn details(st: &State, keys: &[OsString]) -> Result<Vec<Object>, Fail
         .collect()
 }
 
-/// `bead claim`: takes ownership of each issue.
+/// A named blocker and its confirmed holder, provisional claimants, or status.
+fn named_blocker(blocker: &Issue) -> String {
+    let mut claims = Vec::new();
+    if let Some(held) = blocker.claim() {
+        claims.push(format!("held by {}", held.owner));
+    }
+    let provisional = blocker.provisional_claims();
+    if !provisional.is_empty() {
+        let owners: Vec<&str> = provisional.iter().map(|p| p.owner.as_ref()).collect();
+        claims.push(format!("provisional claim by {}", owners.join(", ")));
+    }
+    if claims.is_empty() {
+        claims.push(blocker.status().to_owned());
+    }
+    format!("{} ({})", blocker.key(), claims.join(", "))
+}
+
+/// Describe up to [`BLOCKERS_NAMED`] blockers per claimed issue, in first-occurrence order.
+pub(crate) fn blocked_notes(st: &State, details: &[Object]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let targets: Vec<_> = details
+        .iter()
+        .filter(|item| item.get("blocked") == Some(&Value::Bool(true)))
+        .filter_map(|item| item.get("id")?.as_str())
+        .filter(|key| seen.insert(*key))
+        .filter_map(|key| st.resolve(key))
+        .collect();
+    let shared = (targets.len() > 2).then(|| st.blocker_lists_for(&targets));
+    let mut notes = Vec::new();
+    for issue in targets {
+        let key = issue.key();
+        let blockers = match &shared {
+            Some(lists) => lists.of(issue),
+            None => st.open_blockers(issue),
+        };
+        if blockers.is_empty() {
+            continue;
+        }
+        let count = blockers.len();
+        let shown: Vec<String> = blockers
+            .into_iter()
+            .take(BLOCKERS_NAMED)
+            .map(named_blocker)
+            .collect();
+        let more = match count.saturating_sub(BLOCKERS_NAMED) {
+            0 => String::new(),
+            more => format!(" and {more} more (bead blocked)"),
+        };
+        notes.push(format!("{key} is blocked by {}{more}", shown.join(", ")));
+    }
+    notes
+}
+
+/// `bead claim`: takes ownership of each issue; one that something blocks is claimed all the same,
+/// and a note says what blocks it ([`blocked_notes`]).
 pub(crate) fn claim(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Outcome, Failure> {
     let step = ClaimStep {
         actor: ctx.actor,
@@ -202,10 +261,14 @@ pub(crate) fn claim(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Outcome, 
         still_held(ctx, &st, &args.ids)?;
     }
     let result = details(&st, &args.ids)?;
-    let lines = result
+    let mut lines: Vec<Line> = result
         .iter()
-        .map(|item| format!("{} ({})", issue_line("Claimed", item), claim_note(mode)))
+        .map(|item| format!("{} ({})", issue_line("Claimed", item), claim_note(mode)).into())
         .collect();
+    if ctx.output == super::OutputMode::Human {
+        let notes = blocked_notes(&st, &result).into_iter();
+        lines.extend(notes.map(|note| Line::toned(Tone::Warning, note)));
+    }
     let result = Value::from(result);
     Ok(Outcome::new(result, lines).answered_from(st))
 }

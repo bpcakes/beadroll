@@ -41,7 +41,8 @@ use spec::Scope;
 
 use crate::cli::paint::Color;
 use crate::commands::{
-    self, Context, Delivered, Failure, Held, Line, Outcome, SearchScope, Tone, Transition, VERSION,
+    self, Context, Delivered, Failure, Held, Line, Outcome, OutputMode, SearchScope, Tone,
+    Transition, VERSION,
 };
 
 /// Whether another state will be read to publish the command.
@@ -60,15 +61,6 @@ pub(crate) enum RunLifetime {
     Embedded,
     /// The process exits after the run, so what the command held need not be freed.
     Process,
-}
-
-/// The representation requested for command output.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum OutputMode {
-    /// Lines for a reader, painted on a terminal.
-    Human,
-    /// `--json`: one JSON document on standard output, errors as JSON on standard error.
-    Json,
 }
 
 #[cfg(test)]
@@ -346,7 +338,7 @@ fn execute(
         return Err(Failure::new(Code::Validation, problem));
     }
     let (outcome, network, remote) = match &ws {
-        Some(ws) if !free => dispatch(&Context { ws, actor: &actor }, &ns)?,
+        Some(ws) if !free => dispatch(&Context::new(ws, &actor, output_mode), &ns)?,
         _ => (
             free::run(&ns, ws.as_ref(), &actor, &settings, colors.stdout)?,
             NetworkMode::Online,

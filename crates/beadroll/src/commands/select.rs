@@ -1,9 +1,11 @@
-//! The issues `list` and `ready` show: filtered, limited and laid out as rows.
+//! The issues `list` and `ready` show: filtered, limited and laid out as rows, and what `ready`
+//! says when it has none to show.
 
 use beadroll_core::code::Code;
 use beadroll_core::event::{DONE, Field, PARENT_CHILD, status};
 use beadroll_core::json::{Int, Value};
 use beadroll_core::op::IntegerField;
+use beadroll_core::query::Readiness;
 use beadroll_core::state::{Issue, State, Target};
 
 use std::ffi::OsString;
@@ -34,6 +36,13 @@ pub(crate) struct Filters {
 /// no issue and a priority that is none are errors, never an empty answer: both are read before
 /// anything is filtered.
 pub(crate) fn select<'s>(st: &'s State, filters: &Filters) -> Result<Vec<&'s Issue>, Failure> {
+    let mut items = matching(st, filters)?;
+    beadroll_core::query::sort_for_listing(&mut items);
+    Ok(items)
+}
+
+/// The issues matching the listing filters, in traversal order.
+pub(super) fn matching<'s>(st: &'s State, filters: &Filters) -> Result<Vec<&'s Issue>, Failure> {
     // an empty assignee is no one named: refused, never every issue instead
     if filters.assignee.as_deref().is_some_and(holds_nothing) {
         return Err(Failure::new(Code::Validation, "--assignee needs a name"));
@@ -104,7 +113,6 @@ pub(crate) fn select<'s>(st: &'s State, filters: &Filters) -> Result<Vec<&'s Iss
         }
         items.push(issue);
     }
-    beadroll_core::query::sort_for_listing(&mut items);
     Ok(items)
 }
 
@@ -130,6 +138,47 @@ pub(crate) fn listed(st: &State, issues: &[&Issue], empty: &str) -> (Value, Vec<
         lines.push(empty.into());
     }
     (briefs, lines)
+}
+
+/// What `bead ready` says when it lists nothing, and why when `open` has issues: those in its scope
+/// and under its filters that `bead list` shows unasked, neither done nor deferred, none of them
+/// ready. Each count stands beside the command that lists its issues, and a count of none is left
+/// out:
+///
+/// - blocked, as `held` judges ([`State::readiness`], by which `ready` left the issue out and
+///   `bead blocked` lists it): a prerequisite of its own or of an ancestor, or, for an epic, a
+///   child that is not done;
+/// - held, by a claim or by an offline one not yet settled, as `bead claims` lists both;
+/// - neither, kept back by its status alone: one other than open, or one two writers dispute, as
+///   `bead list` shows it.
+///
+/// An issue both blocked and held is in both counts. A deferred issue is in none, being put off
+/// rather than waiting, so that with no issue in `open` the answer is the plain line.
+pub(crate) fn nothing_ready<'a>(
+    held: &Readiness<'_>,
+    open: impl Iterator<Item = &'a Issue>,
+) -> String {
+    let (mut blocked, mut claimed, mut neither) = (0_usize, 0_usize, 0_usize);
+    for issue in open {
+        let waits = held.is_blocked(issue);
+        let owned = issue.claim().is_some() || !issue.provisional_claims().is_empty();
+        blocked += usize::from(waits);
+        claimed += usize::from(owned);
+        neither += usize::from(!waits && !owned);
+    }
+    let reasons = [
+        (blocked, "blocked (bead blocked)"),
+        (claimed, "held (bead claims)"),
+        (neither, "not open or disputed (bead list)"),
+    ];
+    let reasons: Vec<String> = (reasons.iter())
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, what)| format!("{count} {what}"))
+        .collect();
+    if reasons.is_empty() {
+        return "Nothing is ready".to_owned();
+    }
+    format!("Nothing is ready: {}", reasons.join(", "))
 }
 
 /// An issue's one-line summary ([`State::row`]) as parts: its status icon, id and priority

@@ -1,8 +1,9 @@
 //! `bead update`: fields, labels and parent, checked for every issue before anything is written.
 //! Changing the status of an issue someone else holds needs `--force`; closing your own claim this
 //! way ends it and is published at once. A claim (`--claim`, `--status in_progress`) and the edits
-//! made with it are one attempt, coordinated with the remote: both land, or neither. An update
-//! that asks for nothing writes nothing and says so.
+//! made with it are one attempt, coordinated with the remote: both land, or neither, and a note
+//! says what blocks an issue claimed while something does. An update that asks for nothing writes
+//! nothing and says so.
 
 use std::ffi::{OsStr, OsString};
 
@@ -17,7 +18,9 @@ use beadroll_core::text::str_of;
 use beadroll_store::Label;
 use beadroll_sync::{Emitter, Mode, NetworkMode, coordinated, writing_state};
 
-use super::ownership::{ClaimStep, claim_note, command_signature, details, still_held};
+use super::ownership::{
+    ClaimStep, blocked_notes, claim_note, command_signature, details, still_held,
+};
 use super::publish::{Published, publish_first};
 use super::{
     ContentArgs, Context, Failure, Line, Outcome, Payload, Tone, arg_texts, edge_data, encodable,
@@ -152,6 +155,10 @@ pub(crate) fn update(ctx: &Context<'_>, args: &UpdateArgs) -> Result<Outcome, Fa
         still_held(ctx, &st, &args.ids)?;
     }
     let mut result = details(&st, &args.ids)?;
+    if wants_claim && ctx.output == super::OutputMode::Human {
+        // claimed all the same: what blocks each issue that something does, as `claim` says it
+        notes.extend(blocked_notes(&st, &result));
+    }
     let lines = answer(&mut result, kind, notes, warning.clone());
     let result = Value::from(result);
     let outcome = Outcome::new(result, lines).answered_from(st);

@@ -198,3 +198,32 @@ fn the_details_of_every_issue_judge_readiness_reading_each_edge_a_bounded_number
         },
     );
 }
+
+#[test]
+fn scoped_blocker_lists_share_ancestor_walks_and_skip_unrelated_edges() {
+    grows_linearly(
+        "inherited blocker shared by a batch of descendants",
+        &[Work::Edge],
+        |issues| Shape::ChainHeld.state(issues),
+        |state| {
+            let targets: Vec<_> = state.issues().skip(1).step_by(2).collect();
+            let lists = state.blocker_lists_for(&targets);
+            for issue in targets {
+                assert_eq!(lists.of(issue).len(), 1);
+            }
+        },
+    );
+    let edge_reads = |size| {
+        let state = Shape::ChainHeld.state(size);
+        let targets: Vec<_> = state.issues().take(6).collect();
+        super::super::counted(|| {
+            let lists = state.blocker_lists_for(&targets);
+            for issue in targets {
+                drop(lists.of(issue));
+            }
+        })
+        .1
+        .of(Work::Edge)
+    };
+    assert_eq!(edge_reads(20), edge_reads(200));
+}
