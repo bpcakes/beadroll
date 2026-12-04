@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 
 use beadroll_core::json::Value;
 use beadroll_git::IoError;
-use beadroll_store::{Actor, Workspace, json_text, layout, read, receipt_files, remove};
+use beadroll_store::{
+    Actor, Workspace, json_text, layout, read, read_attempt, receipt_files, remove,
+};
 
 use crate::error::Error;
 
@@ -92,19 +94,66 @@ impl RetireAfterSuccess {
     }
 }
 
+/// What a coordinated command does with the receipt of an attempt the remote accepted, once that
+/// attempt counts here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Receipts {
+    /// Retire it at once: a repeat of the command finds what it asked for done already.
+    Retire,
+    /// Keep it until the caller has answered ([`Accepted::retire`]): a repeat of the command would
+    /// choose again (`claim --next`), so until the answer is out it has to recognise the attempt.
+    UntilAnswered,
+}
+
+/// An attempt the remote accepted whose command's receipt is kept until the command has answered
+/// ([`Receipts::UntilAnswered`]): until then, a repeat of the command recognises the attempt and
+/// answers with it instead of making another.
+#[derive(Debug)]
+pub struct Accepted {
+    /// The attempt file, `events/<machine>/claims/<id>.json`.
+    attempt: PathBuf,
+    /// The receipt, `pending/<id>.command`.
+    receipt: PathBuf,
+}
+
+impl Accepted {
+    pub(crate) fn new(attempt: PathBuf, receipt: PathBuf) -> Accepted {
+        Accepted { attempt, receipt }
+    }
+
+    /// The attempt's events, as replay reads them: none when its file cannot be read.
+    pub fn events(&self) -> Vec<Value> {
+        read_attempt(&self.attempt, None)
+    }
+
+    /// Retires the receipt, the command's answer delivered: a repeat is a new command.
+    pub fn retire(self) -> Result<(), Error> {
+        remove(&self.receipt)?;
+        Ok(())
+    }
+}
+
 /// An accepted retry recognised from its receipt; retires malformed, older, and newer unaccepted
 /// settled receipts first so a cleanup failure leaves the matching accepted receipt on disk for
 /// the next retry.
 pub(crate) struct RecognizedRetry {
     accepted: PathBuf,
+    attempt: PathBuf,
     retire: Vec<PathBuf>,
 }
 
 impl RecognizedRetry {
-    pub(crate) fn finish(self) -> Result<(), Error> {
+    /// Retires the other receipts, then the matching one, unless `receipts` keeps it until the
+    /// command has answered: then it is handed back with its attempt.
+    pub(crate) fn finish(self, receipts: Receipts) -> Result<Option<Accepted>, Error> {
         forget(&self.retire)?;
-        remove(&self.accepted)?;
-        Ok(())
+        match receipts {
+            Receipts::Retire => {
+                remove(&self.accepted)?;
+                Ok(None)
+            }
+            Receipts::UntilAnswered => Ok(Some(Accepted::new(self.attempt, self.accepted))),
+        }
     }
 }
 
@@ -180,8 +229,12 @@ pub(crate) fn settle(
     Ok(match recognized {
         Some(accepted) => {
             retire_now.extend(retire_after.0);
+            // the attempt it answers for, as `Acceptance::read` found it accepted
+            let name = accepted.with_extension("json");
+            let attempt = claims.join(name.file_name().unwrap_or_default());
             Settlement::Accepted(RecognizedRetry {
                 accepted,
+                attempt,
                 retire: retire_now,
             })
         }
@@ -226,7 +279,7 @@ mod tests {
     use beadroll_store::{Actor, Settings, Workspace, layout};
     use beadroll_test_support::{Sandbox, built_bead, json};
 
-    use super::{Settlement, settle};
+    use super::{Receipts, Settlement, settle};
 
     /// Retiring newer unaccepted receipts must happen before deleting the matching accepted
     /// receipt: if cleanup fails, the matching receipt remains on disk so a retry still recognises
@@ -281,7 +334,7 @@ mod tests {
         std::fs::remove_file(&newer).unwrap();
         std::fs::create_dir(&newer).unwrap();
         let error = recognized
-            .finish()
+            .finish(Receipts::Retire)
             .expect_err("failing to retire newer receipt returns IO");
         assert_eq!(error.code(), Code::Io);
         assert!(
@@ -297,7 +350,7 @@ mod tests {
         else {
             panic!("expected Settlement::Accepted on retry");
         };
-        recognized_again.finish().expect("cleanup succeeds");
+        (recognized_again.finish(Receipts::Retire)).expect("cleanup succeeds");
         assert!(!accepted.exists());
     }
 }

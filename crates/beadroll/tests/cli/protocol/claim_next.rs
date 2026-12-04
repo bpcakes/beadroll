@@ -2,9 +2,10 @@
 //! in each round of the claim's transaction, on the state that round's fetch merged: a push that
 //! loses to another machine's claim of the chosen issue is followed by a round that takes the
 //! issue after it, as many times as its bound allows and no more; a push that loses to anything
-//! else chooses the same issue again. A run stopped once the remote had accepted its claim is
-//! answered for by the next run, which claims nothing more. The losing pushes are made with gates
-//! between a round's fetch and its push, never with timing, so machine a runs this build.
+//! else chooses the same issue again. A run stopped once the remote had accepted its claim, and
+//! before its answer was written, is answered for by the next run, which claims nothing more. The
+//! losing pushes are made with gates between a round's fetch and its push, never with timing, so
+//! machine a runs this build.
 
 use beadroll_store::glob_ending;
 use beadroll_test_support::{
@@ -176,9 +177,89 @@ fn claim_next_run_again_after_the_remote_accepted_it_answers_with_the_issue_it_t
     assert!(receipts(&a).is_empty(), "the recognised receipt was kept");
 }
 
+/// The failpoint spec that stops `claim --next` once its claim counts here, as it reads the state
+/// it answers from: after the point where `claim ID` retires its receipt, before anything is
+/// written.
+const BEFORE_THE_ANSWER: &str = "view.before-load-pending=exit(97)";
+
+/// `bead claim --next` on `machine`, stopped by [`BEFORE_THE_ANSWER`]: it printed nothing.
+fn stopped_before_the_answer(machine: &Machine) {
+    let stopped = machine.cmd(["claim", "--next"]);
+    let stopped = stopped.env("BEAD_FAILPOINTS", BEFORE_THE_ANSWER).run();
+    assert_eq!(stopped.returncode(), 97, "{}", stopped.stderr);
+    assert_eq!(stopped.stdout, "");
+}
+
+/// A `claim --next` whose claim the remote accepted and that counts here, stopped before its answer
+/// was written, keeps its receipt, where `claim ID` would have retired it: the next run answers
+/// with the issue the first took and claims nothing more, and the receipt goes once that answer is
+/// written.
+#[test]
+fn claim_next_stopped_before_it_answers_is_answered_for_by_the_next_run() {
+    let sandbox = crate::sandbox();
+    let (a, _b) = two_machines(&sandbox, 3);
+    stopped_before_the_answer(&a);
+    assert_eq!(holder(&a, "ex-1").as_deref(), Some("a-thread-0001"));
+    assert_eq!(receipts(&a).len(), 1, "the receipt went before the answer");
+    let again = a.run(["claim", "--next", "--json"]);
+    assert_eq!(again.returncode(), 0, "{}", again.stderr);
+    let again = parse_json(&again.stdout).expect("a list");
+    assert_eq!(json_ids(&again), ["ex-1"]);
+    assert_eq!(count(&ops(&a, "ex-1"), "claim"), 1, "claimed again");
+    assert_eq!(holder(&a, "ex-2"), None);
+    assert!(receipts(&a).is_empty(), "the answered receipt was kept");
+    assert_eq!(next(&a, &[]), ["ex-2"]);
+}
+
+/// A run that recognised an earlier run's accepted claim, stopped in its turn before its answer was
+/// written, leaves the receipt as it found it: the run after it still answers with that issue.
+#[test]
+fn claim_next_retry_stopped_before_it_answers_leaves_the_receipt_for_the_next() {
+    let sandbox = crate::sandbox();
+    let (a, _b) = two_machines(&sandbox, 3);
+    let signed = stopped_after_the_push(&a);
+    stopped_before_the_answer(&a);
+    let left = receipts(&a);
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(
+        std::fs::read_to_string(&left[0]).expect("a receipt"),
+        signed
+    );
+    let again = a.run(["claim", "--next"]);
+    assert_eq!(again.returncode(), 0, "{}", again.stderr);
+    assert!(
+        again.stdout.starts_with("Claimed ex-1: "),
+        "{}",
+        again.stdout
+    );
+    assert_eq!(count(&ops(&a, "ex-1"), "claim"), 1, "claimed again");
+    assert_eq!(ready(&a, &[]), ["ex-2", "ex-3"]);
+    assert!(receipts(&a).is_empty(), "the answered receipt was kept");
+}
+
+/// The claim an earlier run left accepted has ended, taken over and released, before the run was
+/// repeated: the retry claims nothing in its place and says the claim ended, `NOT_OWNER` as a
+/// repeated `claim ID` says, and the run after it chooses afresh.
+#[test]
+fn claim_next_run_again_after_its_claim_ended_says_so_and_claims_nothing() {
+    let sandbox = crate::sandbox();
+    let (a, b) = two_machines(&sandbox, 3);
+    stopped_after_the_push(&a);
+    b.bead(["sync"]);
+    b.bead(["takeover", "ex-1", "-r", "a went quiet"]);
+    b.bead(["release", "ex-1"]);
+    let again = a.run(["claim", "--next", "--json"]);
+    assert_eq!(code(&again), "NOT_OWNER");
+    assert!(again.stderr.contains("has since ended"), "{}", again.stderr);
+    assert_eq!(holder(&a, "ex-1"), None);
+    assert_eq!(holder(&a, "ex-2"), None);
+    assert!(receipts(&a).is_empty(), "the recognised receipt was kept");
+    assert_eq!(next(&a, &[]), ["ex-1"]);
+}
+
 /// The claim an earlier run left accepted was taken over before the run was repeated: the retry
-/// claims nothing in its place and says the issue changed hands, as a repeated `claim ID` does,
-/// and the run after it takes the next issue.
+/// claims nothing in its place and says the issue is held by another, as a repeated `claim ID`
+/// does, and the run after it takes the next issue.
 #[test]
 fn claim_next_run_again_after_its_issue_changed_hands_says_so_and_claims_nothing() {
     let sandbox = crate::sandbox();
@@ -188,7 +269,7 @@ fn claim_next_run_again_after_its_issue_changed_hands_says_so_and_claims_nothing
     b.bead(["takeover", "ex-1", "-r", "a went quiet"]);
     let again = a.run(["claim", "--next", "--json"]);
     assert_eq!(code(&again), "ALREADY_CLAIMED");
-    assert!(again.stderr.contains("changed hands"), "{}", again.stderr);
+    assert!(again.stderr.contains("is now held by"), "{}", again.stderr);
     assert_eq!(holder(&a, "ex-1").as_deref(), Some("b-thread-0001"));
     assert_eq!(holder(&a, "ex-2"), None);
     assert!(receipts(&a).is_empty(), "the recognised receipt was kept");

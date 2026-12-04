@@ -5,11 +5,16 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use beadroll_core::json::{Format, Int, Object, Value, write};
-use beadroll_store::{Endpoint, MetadataRead, Settings, Workspace, layout};
+use beadroll_store::{Endpoint, MetadataRead, Settings, Workspace, layout, published_to};
 use beadroll_test_support::{Sandbox, built_bead};
 
 use super::{Mode, note_fetched, note_remote_published};
 use crate::Link;
+
+/// The remote a fetch in these tests is from: one no `published_to` names, which runs no git.
+fn fetched_from(sandbox: &Sandbox) -> Endpoint {
+    Endpoint::at(sandbox.origin())
+}
 
 fn public_remote_counts<'a>(link: &'a Link<'_>) -> &'a HashMap<String, usize> {
     &link.remote_counts
@@ -69,11 +74,11 @@ fn note_fetched_writes_published_entries_in_deterministic_order() {
             ("events/dddd0004/000001.jsonl".to_owned(), 4usize),
             ("events/zzzz0007/000001.jsonl".to_owned(), 6usize),
         ]);
-        note_fetched(&ws, &remote);
+        note_fetched(&ws, &fetched_from(&sandbox), &remote);
         let writes = settings.failpoints.hits("atomic-write:meta.json");
         // When every remote file is already recorded at or above its fetched count,
         // note_fetched leaves meta.json untouched.
-        note_fetched(&ws, &remote);
+        note_fetched(&ws, &fetched_from(&sandbox), &remote);
         assert_eq!(settings.failpoints.hits("atomic-write:meta.json"), writes);
 
         let raw = std::fs::read_to_string(ws.dir.join(layout::META)).unwrap();
@@ -155,7 +160,7 @@ fn note_fetched_cleans_up_legacy_remembered_origin_when_counts_are_unchanged() {
     .unwrap();
 
     let remote = HashMap::from([("events/aaaa0001/000001.jsonl".to_owned(), 3usize)]);
-    note_fetched(&ws_a, &remote);
+    note_fetched(&ws_a, &fetched_from(&sandbox), &remote);
     assert_eq!(settings.failpoints.hits("atomic-write:meta.json"), 1);
 
     let ws_b = Workspace::new(
@@ -170,8 +175,44 @@ fn note_fetched_cleans_up_legacy_remembered_origin_when_counts_are_unchanged() {
     assert_eq!(ws_b.endpoint(None).unwrap().unwrap().url, origin_b);
 
     // Once the legacy origin entry is gone, unchanged counts skip rewriting meta.json.
-    note_fetched(&ws_b, &remote);
+    note_fetched(&ws_b, &fetched_from(&sandbox), &remote);
     assert_eq!(settings.failpoints.hits("atomic-write:meta.json"), 1);
+}
+
+/// Counts recorded for another place than the remote fetched from (`published_to`, after a
+/// one-call `--remote`) are left as they are: what one remote holds says nothing of another.
+#[test]
+fn note_fetched_leaves_the_counts_of_another_remote_as_they_are() {
+    let sandbox = Sandbox::new(built_bead());
+    let home = sandbox.root().join("home");
+    let vars = BTreeMap::from([(OsString::from("BEAD_HOME"), home.into_os_string())]);
+    let settings = Arc::new(
+        Settings::from_process(
+            vars,
+            None,
+            sandbox.root().as_os_str().to_owned(),
+            sandbox.root().to_path_buf(),
+            &|_| None,
+        )
+        .unwrap(),
+    );
+    let ws = Workspace::new(settings, "two-remotes", None, None, Object::new()).unwrap();
+    let usual = Endpoint::at(sandbox.root().join("usual.git"));
+    let other = Endpoint::at(sandbox.root().join("other.git"));
+    let segment = "events/aaaa0001/000001.jsonl";
+    let mut published = Object::new();
+    published.insert(segment.into(), Value::from(1));
+    let to = published_to(&ws, &usual);
+    (ws.save_meta(&[("published", Value::from(published)), ("published_to", to)])).unwrap();
+    let count = |ws: &Workspace| {
+        let meta = ws.metadata(MetadataRead::Strict).unwrap();
+        meta.published().and_then(|counts| counts.count(segment))
+    };
+    let fetched = HashMap::from([(segment.to_owned(), 5usize)]);
+    note_fetched(&ws, &other, &fetched);
+    assert_eq!(count(&ws), Some(Int::from(1)), "the other remote's count");
+    note_fetched(&ws, &usual, &fetched);
+    assert_eq!(count(&ws), Some(Int::from(5)));
 }
 
 /// Settings whose checkout `git` appends a byte per call to `calls` inside an apostrophe-named
@@ -241,7 +282,7 @@ fn note_fetched_checks_named_remote_once_and_skips_write_when_unchanged() {
     // When counts rise, save_meta checks whether the remembered remote is origin once and persists
     // the updated count.
     let remote = HashMap::from([("events/aaaa0001/000001.jsonl".to_owned(), 5usize)]);
-    note_fetched(&ws, &remote);
+    note_fetched(&ws, &fetched_from(&sandbox), &remote);
     assert_eq!(std::fs::read(&calls).unwrap().len(), 1);
     assert_eq!(settings.failpoints.hits("atomic-write:meta.json"), 1);
     assert_eq!(
@@ -254,7 +295,7 @@ fn note_fetched_checks_named_remote_once_and_skips_write_when_unchanged() {
 
     // When counts are unchanged on a non-origin named remote, drop_remembered_origin checks once
     // and leaves meta.json untouched.
-    note_fetched(&ws, &remote);
+    note_fetched(&ws, &fetched_from(&sandbox), &remote);
     assert_eq!(std::fs::read(&calls).unwrap().len(), 2);
     assert_eq!(settings.failpoints.hits("atomic-write:meta.json"), 1);
 }
@@ -286,13 +327,13 @@ fn note_fetched_checks_rewrite_rules_once_when_cleaning_up_legacy_ssh_origin() {
     // Legacy SSH origin against HTTPS checkout origin checks rewrite rules once per URL (two git
     // calls total) and rewrites meta.json once to drop the legacy remote entry.
     let unchanged = HashMap::from([("events/aaaa0001/000001.jsonl".to_owned(), 3usize)]);
-    note_fetched(&ssh_ws, &unchanged);
+    note_fetched(&ssh_ws, &fetched_from(&sandbox), &unchanged);
     assert_eq!(std::fs::read(&calls).unwrap().len(), 2);
     assert_eq!(settings.failpoints.hits("atomic-write:meta.json"), 1);
     assert_eq!(ssh_ws.remembered_remote().unwrap(), None);
 
     // Subsequent unchanged fetches neither run git nor rewrite meta.json.
-    note_fetched(&ssh_ws, &unchanged);
+    note_fetched(&ssh_ws, &fetched_from(&sandbox), &unchanged);
     assert_eq!(std::fs::read(&calls).unwrap().len(), 2);
     assert_eq!(settings.failpoints.hits("atomic-write:meta.json"), 1);
 }

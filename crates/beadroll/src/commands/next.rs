@@ -13,6 +13,12 @@
 //! back, chooses again: the issue after it. [`NEXT_ATTEMPTS`] bounds how many issues are gone for
 //! this way. Every other failure stops the command as it stops `bead claim ID`, and nothing is
 //! ever claimed provisionally: `--offline` is refused.
+//!
+//! A repeat of the command line would choose again rather than find its claim made, so the receipt
+//! of the claim the remote accepted stays until the answer is written
+//! ([`beadroll_sync::coordinated_until_answered`], [`Delivered`]): a run stopped before then, after
+//! its push or after its claim counts here, is answered for by the next run, which recognises the
+//! receipt under the store lock and answers with the issue that claim is of.
 
 use std::ffi::OsString;
 
@@ -20,14 +26,15 @@ use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
 use beadroll_core::json::Value;
 use beadroll_core::state::Issue;
-use beadroll_store::{Workspace, ensure_replica_id, read, receipt_files, view_outline};
-use beadroll_sync::{NetworkMode, Tx, coordinated};
+use beadroll_store::view_outline;
+use beadroll_sync::{Accepted, NetworkMode, Tx, coordinated_until_answered};
 
 use super::list::{ReadyArgs, ready_in};
-use super::ownership::{ClaimStep, claim_note, command_signature, details, still_held};
+use super::ownership::{ClaimStep, claim_note, command_signature, details_of, still_holds};
 use super::show::lines_of;
 use super::{
-    Context, Failure, Line, Outcome, OwnershipArgs, issue_line, listed, need_tracker, view_of,
+    Context, Delivered, Failure, Line, Outcome, OwnershipArgs, issue_line, listed, need_tracker,
+    texts_in,
 };
 
 /// How many ready issues one `claim --next` goes for: each after the first because another owner's
@@ -40,7 +47,7 @@ pub(crate) const NEXT_ATTEMPTS: usize = 5;
 /// What the transaction chose, the last time a round asked it to.
 enum Choice {
     /// No round asked: an earlier run of this command line had been accepted before it could
-    /// answer, and `coordinated` recognised it by its receipt instead of claiming again.
+    /// answer, and the transaction recognised it by its receipt instead of claiming again.
     Unasked,
     /// Nothing was ready: the line `ready` says so with, and why, of the state that was judged.
     Nothing(String),
@@ -73,14 +80,12 @@ pub(crate) fn claim_next(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Outc
     }
     let scope = ReadyArgs::beneath(root);
     let signature = command_signature(ctx.actor, &args.asked, None);
-    let earlier = signed_before(ctx.ws, &signature);
     let mut choice = Choice::Unasked;
     let mut lost = Vec::new();
     // Online only: an offline one was refused above.
-    let mode = coordinated(
+    let done = coordinated_until_answered(
         ctx.ws,
         ctx.actor,
-        NetworkMode::Online,
         args.remote.as_deref(),
         &signature,
         |tx, mode| match choose(ctx, tx, &scope, &mut choice, &mut lost)? {
@@ -95,29 +100,56 @@ pub(crate) fn claim_next(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Outc
             None => Ok(mode),
         },
     )?;
-    let key = match choice {
-        Choice::Issue(_, key) => key,
-        Choice::Nothing(nothing) => {
-            let st = view_outline(ctx.ws)?;
-            let (result, lines) = listed(&st, &[], &nothing);
-            return Ok(Outcome::new(result, lines).answered_from(st));
-        }
-        Choice::Unasked => accepted_earlier(ctx, &earlier)?,
+    if let Choice::Nothing(nothing) = choice {
+        let st = view_outline(ctx.ws)?;
+        let (result, lines) = listed(&st, &[], &nothing);
+        return Ok(Outcome::new(result, lines).answered_from(st));
+    }
+    // The issue is the one the claim the remote accepted is of, whether this run's or an earlier
+    // run's it recognised; on a tracker with no remote, the one chosen. By its id, not its key,
+    // which a merge since the choice may have given another issue.
+    let chosen = match choice {
+        Choice::Issue(uid, _) => Some(uid),
+        Choice::Nothing(_) | Choice::Unasked => None,
     };
-    let keys = [OsString::from(key)];
-    let st = view_of(ctx.ws, &keys)?;
-    still_held(ctx, &st, &keys)?;
-    let result = details(&st, &keys)?;
+    let uid = (done.accepted.as_ref().and_then(claimed_in))
+        .or(chosen)
+        .ok_or_else(|| {
+            Failure::new(
+                Code::Unresolved,
+                "claim --next went through, but which issue it claimed cannot be read here; \
+                 bead claims lists what you hold",
+            )
+        })?;
+    let st = texts_in(ctx.ws, view_outline(ctx.ws)?, [uid])?;
+    let issue = st.issue(uid).ok_or_else(|| {
+        Failure::new(
+            Code::IssueNotFound,
+            format!("{uid}: the issue claim --next claimed is not in this store"),
+        )
+    })?;
+    if let Err(gone) = still_holds(ctx, issue) {
+        // that is the answer: the claim changed hands or ended, and the receipt that answered for
+        // it goes with it, so that the next run chooses afresh
+        if let Some(accepted) = done.accepted {
+            accepted.retire()?;
+        }
+        return Err(gone);
+    }
+    let result = details_of(&st, &[issue])?;
     // No note of what blocks the issue, as `claim ID` adds for one it claims though something
     // blocks it (`ownership::blocked_notes`): an issue is ready only when nothing does
     // (`State::is_ready`), so this command never claims such a one, and the issue printed in full
     // below names its dependencies whatever has become of them since.
+    let note = claim_note(done.mode);
     let mut lines: Vec<Line> = Vec::new();
     for item in &result {
-        lines.push(format!("{} ({})", issue_line("Claimed", item), claim_note(mode)).into());
+        lines.push(format!("{} ({note})", issue_line("Claimed", item)).into());
         lines.extend(lines_of(item));
     }
-    Ok(Outcome::new(Value::from(result), lines).answered_from(st))
+    let retire = (done.accepted).map(|accepted| Delivered::new(move || Ok(accepted.retire()?)));
+    let outcome = Outcome::new(Value::from(result), lines).answered_from(st);
+    Ok(outcome.once_delivered(retire))
 }
 
 /// A round's choice, made on the state the round decides on: the key of the first ready issue in
@@ -161,34 +193,9 @@ fn choose(
     })
 }
 
-/// The claims that earlier runs of this command line left a receipt for: a receipt is named after
-/// its attempt's first event, which for a claim alone is the claim.
-fn signed_before(ws: &Workspace, signature: &str) -> Vec<EventId> {
-    receipt_files(ws)
-        .into_iter()
-        .filter(|path| read(path).is_ok_and(|signed| signed == signature.as_bytes()))
-        .filter_map(|path| EventId::parse(path.file_stem()?.to_str()?))
-        .collect()
-}
-
-/// The key of the issue an earlier run of this command line claimed, which the remote accepted
-/// before that run could answer: the one this actor still holds by one of the claims `earlier`
-/// names. When it holds none of them any more, that issue has changed hands or its claim has
-/// ended, and the receipt that answered for it is retired, so the next run chooses afresh.
-fn accepted_earlier(ctx: &Context<'_>, earlier: &[EventId]) -> Result<String, Failure> {
-    let st = view_outline(ctx.ws)?;
-    let replica = ensure_replica_id(&ctx.ws.settings)?;
-    let me = ctx.actor.label(&replica);
-    let held = st.issues().filter_map(|issue| {
-        let held = issue.claim()?;
-        (me.is(&held.owner) && earlier.contains(&held.id)).then_some((held.id, issue.key()))
-    });
-    match held.max_by_key(|(claim, _)| *claim) {
-        Some((_, key)) => Ok(key.to_owned()),
-        None => Err(Failure::new(
-            Code::AlreadyClaimed,
-            "an earlier claim --next of yours was accepted, but the issue it took has since \
-             changed hands or its claim has ended; run it again to take the next",
-        )),
-    }
+/// The issue the claim `accepted` holds is of: the one its first event, the claim, names. `None`
+/// when its attempt file cannot be read.
+fn claimed_in(accepted: &Accepted) -> Option<EventId> {
+    let events = accepted.events();
+    EventId::parse(events.first()?.get("issue")?.as_str()?)
 }
