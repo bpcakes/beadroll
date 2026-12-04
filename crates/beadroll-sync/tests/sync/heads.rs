@@ -1,5 +1,6 @@
 //! The heads a link hands out: a merge takes only a head its own link fetched, and a publish only
-//! one it merged, each under the store lock of the link's own workspace handle. The coordination
+//! one it merged, each under the store lock of the link's own workspace handle, whether the head
+//! has a tip or says nobody has published. The coordination
 //! ref is read through an annotated tag to its commit, and a ref that names no commit fails the
 //! fetch. Published names reach the tree byte for byte, and a pending attempt's name with a NUL is
 //! refused. A settling fence held back keeps the attempt it would settle, as a claim whose push
@@ -125,6 +126,39 @@ fn a_head_is_taken_only_from_its_own_link_under_its_own_lock_and_not_after_a_reb
     })
     .unwrap();
     assert_ne!(sandbox.remote_journal(), head, "the fence was pushed");
+}
+
+/// A head that says nobody has published belongs to its link as one with a tip does: another link
+/// of the store takes neither the fetched nor the merged one, nor does its own link once `sync.git`
+/// was made again (`IO`). Nothing is pushed, and the coordination ref stays absent.
+#[test]
+fn an_absent_head_is_taken_only_from_its_own_link_and_not_after_a_rebuild() {
+    let sandbox = sandbox();
+    let origin = Endpoint::at(sandbox.origin());
+    let a = Machine::new(&sandbox, "a");
+    a.bead(["init", "--prefix", "ex", "--offline"]);
+    a.bead(["create", "x", "--offline"]).expect("a create");
+    let ws = workspace(&a, sandbox.origin(), &[]);
+    let mut link = Link::new(&ws, &origin).unwrap();
+    let mut other = Link::new(&ws, &origin).unwrap();
+    let fetched = link.fetch().unwrap();
+    assert!(fetched.tip().is_none(), "nobody has published");
+    let merged = locked(&ws, |lock| link.merge(lock, &fetched)).unwrap();
+    let io = |error: Error| assert_eq!(error.code(), Code::Io, "{error}");
+    let fence = PublishMode::Fence;
+
+    locked(&ws, |lock| -> Result<(), Error> {
+        io(other.merge(lock, &fetched).unwrap_err());
+        io(other
+            .publish(lock, &merged, "sync", &[], fence)
+            .unwrap_err());
+        link.rebuild(lock)?;
+        io(link.merge(lock, &fetched).unwrap_err());
+        io(link.publish(lock, &merged, "sync", &[], fence).unwrap_err());
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(sandbox.remote_journal(), None, "nothing was pushed");
 }
 
 /// An annotated tag at the coordination ref is read through to its commit: the fetch gives both,
