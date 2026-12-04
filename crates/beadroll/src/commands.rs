@@ -3,6 +3,7 @@
 mod args;
 mod claims;
 mod comments;
+mod context;
 mod create;
 mod dep;
 mod export;
@@ -36,7 +37,7 @@ use beadroll_core::op::OpName;
 use beadroll_core::state::{Issue, State, Target};
 use beadroll_core::text::{repr_str, strip};
 use beadroll_store::{
-    Actor, Label, Workspace, normalize_path, pending_listed, read_texts, view, view_outline,
+    Label, Workspace, normalize_path, pending_listed, read_texts, view, view_outline,
 };
 use beadroll_sync::{Emitter, Spent, unpublished_count};
 
@@ -64,6 +65,7 @@ pub(crate) use args::{
 };
 pub(crate) use claims::claims;
 pub(crate) use comments::{CommentArgs, comments};
+pub(crate) use context::{Context, OutputMode};
 pub(crate) use create::{CreateArgs, create};
 pub(crate) use dep::dep;
 pub(crate) use export::export;
@@ -264,28 +266,6 @@ pub(crate) fn note_unpublished(
         ));
     }
     Ok(None)
-}
-
-/// The representation requested for command output.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum OutputMode {
-    /// Lines for a reader, painted on a terminal.
-    Human,
-    /// `--json`: one JSON document on standard output, errors as JSON on standard error.
-    Json,
-}
-
-/// What every command is given: the workspace, whose settings it reads, and the actor.
-pub(crate) struct Context<'a> {
-    pub(crate) output: OutputMode,
-    pub(crate) ws: &'a Workspace,
-    pub(crate) actor: &'a Actor,
-}
-
-impl<'a> Context<'a> {
-    pub(crate) fn new(ws: &'a Workspace, actor: &'a Actor, output: OutputMode) -> Self {
-        Self { ws, actor, output }
-    }
 }
 
 /// An argument as text: text that is not valid UTF-8 cannot be written to an event.

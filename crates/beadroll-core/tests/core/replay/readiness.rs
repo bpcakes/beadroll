@@ -106,10 +106,18 @@ fn frontier<'s>(st: &'s State, beneath: Option<&BTreeSet<EventId>>) -> Vec<&'s I
 fn agree(st: &State) -> Vec<String> {
     let readiness = st.readiness();
     let lists = st.blocker_lists();
+    let targets: Vec<_> = st.issues().step_by(2).collect();
+    let scoped = st.blocker_lists_for(&targets);
     let details = st.details_of(st.issues());
     let mut held = Vec::new();
     for issue in st.issues() {
         let blockers = st.open_blockers(issue);
+        assert_eq!(
+            keys(&scoped.of(issue)),
+            keys(&blockers),
+            "scoped list for {}",
+            issue.key()
+        );
         let listed = !blockers.is_empty();
         assert_eq!(
             keys(&lists.of(issue)),

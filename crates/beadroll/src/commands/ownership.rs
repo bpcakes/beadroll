@@ -188,36 +188,39 @@ pub(crate) fn details(st: &State, keys: &[OsString]) -> Result<Vec<Object>, Fail
 
 /// A named blocker and its confirmed holder, provisional claimants, or status.
 fn named_blocker(blocker: &Issue) -> String {
-    let key = blocker.key();
+    let mut claims = Vec::new();
     if let Some(held) = blocker.claim() {
-        return format!("{key} (held by {})", held.owner);
+        claims.push(format!("held by {}", held.owner));
     }
     let provisional = blocker.provisional_claims();
-    if provisional.is_empty() {
-        return format!("{key} ({})", blocker.status());
+    if !provisional.is_empty() {
+        let owners: Vec<&str> = provisional.iter().map(|p| p.owner.as_ref()).collect();
+        claims.push(format!("provisional claim by {}", owners.join(", ")));
     }
-    let owners: Vec<&str> = provisional.iter().map(|p| p.owner.as_ref()).collect();
-    format!("{key} (provisional claim by {})", owners.join(", "))
+    if claims.is_empty() {
+        claims.push(blocker.status().to_owned());
+    }
+    format!("{} ({})", blocker.key(), claims.join(", "))
 }
 
 /// Describe up to [`BLOCKERS_NAMED`] blockers per claimed issue, in first-occurrence order.
 pub(crate) fn blocked_notes(st: &State, details: &[Object]) -> Vec<String> {
-    let mut notes = Vec::new();
     let mut seen = HashSet::new();
-    for item in details {
-        if item.get("blocked") != Some(&Value::Bool(true)) {
-            continue;
-        }
-        let Some(key) = item.get("id").and_then(Value::as_str) else {
-            continue;
+    let targets: Vec<_> = details
+        .iter()
+        .filter(|item| item.get("blocked") == Some(&Value::Bool(true)))
+        .filter_map(|item| item.get("id")?.as_str())
+        .filter(|key| seen.insert(*key))
+        .filter_map(|key| st.resolve(key))
+        .collect();
+    let shared = (targets.len() > 2).then(|| st.blocker_lists_for(&targets));
+    let mut notes = Vec::new();
+    for issue in targets {
+        let key = issue.key();
+        let blockers = match &shared {
+            Some(lists) => lists.of(issue),
+            None => st.open_blockers(issue),
         };
-        if !seen.insert(key) {
-            continue;
-        }
-        let Some(issue) = st.resolve(key) else {
-            continue;
-        };
-        let blockers = st.open_blockers(issue);
         if blockers.is_empty() {
             continue;
         }

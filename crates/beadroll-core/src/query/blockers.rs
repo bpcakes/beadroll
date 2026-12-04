@@ -6,6 +6,8 @@
 //! that adds no blocker of its own to the one set it inherits shares that set, so the work grows
 //! with the issues, their edges and the blockers listed, not with the depth of every ancestry.
 
+use indexmap::IndexSet;
+
 use crate::event::PARENT_CHILD;
 use crate::state::{Issue, State, Target};
 use crate::work::{Work, tally};
@@ -77,16 +79,45 @@ impl Rows {
     }
 }
 
+/// Row numbers are state places in a full query, or compact positions in its ancestor set.
+#[derive(Clone, Debug)]
+enum Scope {
+    All,
+    Ancestors(IndexSet<usize>),
+}
+
+impl Scope {
+    fn row(&self, global: usize) -> Option<usize> {
+        match self {
+            Self::All => Some(global),
+            Self::Ancestors(places) => places.get_index_of(&global),
+        }
+    }
+
+    fn done_at(&self, state: &State, done: &[bool], global: usize) -> bool {
+        match self.row(global) {
+            Some(row) => done[row],
+            // A direct prerequisite or an epic's child can lie outside the ancestor rows.
+            None => state
+                .issues
+                .get_index(global)
+                .is_some_and(|(_, i)| state.is_done(i)),
+        }
+    }
+}
+
 /// Every issue's blockers, found once for all of them, each issue's as [`State::open_blockers`]
 /// lists it: [`State::blocker_lists`] makes it, and `bead blocked` asks it for the lists it prints.
 #[derive(Clone, Debug)]
 pub struct BlockerLists<'a> {
     state: &'a State,
-    /// Whether each issue is done, by its place in the state.
+    /// For a scoped query, maps between state places and compact ancestor rows.
+    scope: Scope,
+    /// Whether each issue is done, by row.
     done: Vec<bool>,
-    /// The places of the issues each issue names as parents.
+    /// The parent rows of each issue.
     parents: Rows,
-    /// The places of each issue's direct blockers, ascending.
+    /// The state places of each row's direct blockers, ascending.
     direct: Rows,
     /// For each issue that is not done, its set in `sets`: the direct blockers of every issue it
     /// reaches up its parents through issues that are not done, itself included. [`NONE`] for an
@@ -101,7 +132,9 @@ impl<'a> BlockerLists<'a> {
     /// The issues blocking `issue`, sorted by key: what [`State::open_blockers`] lists for it. An
     /// issue that is not the state's is listed on its own.
     pub fn of(&self, issue: &Issue) -> Vec<&'a Issue> {
-        let Some(at) = self.state.issues.get_index_of(&issue.uid()).map(small) else {
+        let place = self.state.issues.get_index_of(&issue.uid());
+        let at = place.and_then(|global| self.scope.row(global));
+        let Some(at) = at.map(small) else {
             return self.state.open_blockers(issue);
         };
         let mut found: Vec<u32> = match self.inherited.get(at as usize) {
@@ -122,7 +155,11 @@ impl<'a> BlockerLists<'a> {
             // only an epic waits for its children, and nothing beneath it inherits that wait
             let children = self.state.children(issue.uid()).iter();
             let places = children.filter_map(|child| self.state.issues.get_index_of(child));
-            found.extend(places.map(small).filter(|&child| !self.is_done(child)));
+            found.extend(
+                places
+                    .filter(|&child| !self.scope.done_at(self.state, &self.done, child))
+                    .map(small),
+            );
         }
         found.sort_unstable();
         found.dedup();
@@ -133,10 +170,6 @@ impl<'a> BlockerLists<'a> {
             .collect();
         listed.sort_by(|a, b| a.key().cmp(b.key()));
         listed
-    }
-
-    fn is_done(&self, at: u32) -> bool {
-        self.done.get(at as usize).copied().unwrap_or(false)
     }
 
     /// Set `at`, empty when it is [`NONE`].
@@ -157,15 +190,54 @@ impl State {
     /// set of the one group above it when it adds nothing. An issue that is done is not passed
     /// through: it has its own direct blockers and its parents' sets, as its walk would find them.
     pub fn blocker_lists(&self) -> BlockerLists<'_> {
-        let count = self.issues.len();
-        let place = |to: &Target| to.id().and_then(|uid| self.issues.get_index_of(&uid));
-        let done: Vec<bool> = self.issues().map(|issue| self.is_done(issue)).collect();
-        let edges = |at: usize| {
-            (self.issues.get_index(at).into_iter()).flat_map(|(_, issue)| issue.deps().keys())
+        self.build_blocker_lists(Scope::All)
+    }
+
+    /// Shares inherited blockers for the requested issues and their reachable unfinished ancestors.
+    /// Asking the result about an issue outside those rows falls back to its individual lookup.
+    pub fn blocker_lists_for(&self, issues: &[&Issue]) -> BlockerLists<'_> {
+        let mut scope: IndexSet<usize> = issues
+            .iter()
+            .filter_map(|issue| self.issues.get_index_of(&issue.uid()))
+            .collect();
+        let mut next = 0;
+        while let Some(&global) = scope.get_index(next) {
+            next += 1;
+            if let Some((_, issue)) = self.issues.get_index(global) {
+                for edge in issue.deps().keys().filter(|e| e.kind() == PARENT_CHILD) {
+                    if let Some((parent, _, issue)) =
+                        edge.to().id().and_then(|id| self.issues.get_full(&id))
+                        && !self.is_done(issue)
+                    {
+                        scope.insert(parent);
+                    }
+                }
+            }
+        }
+        self.build_blocker_lists(Scope::Ancestors(scope))
+    }
+
+    fn build_blocker_lists(&self, scope: Scope) -> BlockerLists<'_> {
+        let count = match &scope {
+            Scope::All => self.issues.len(),
+            Scope::Ancestors(places) => places.len(),
         };
+        let issue_at = |row: usize| {
+            let at = match &scope {
+                Scope::All => row,
+                Scope::Ancestors(places) => places[row],
+            };
+            self.issues.get_index(at).map(|(_, issue)| issue)
+        };
+        let place = |to: &Target| to.id().and_then(|uid| self.issues.get_index_of(&uid));
+        let done: Vec<bool> = (0..count)
+            .map(|row| issue_at(row).is_some_and(|i| self.is_done(i)))
+            .collect();
+        let edges = |row| issue_at(row).into_iter().flat_map(|i| i.deps().keys());
         let parents = Rows::of(count, |at, row| {
             let named = edges(at).filter(|edge| edge.kind() == PARENT_CHILD);
-            row.extend(named.filter_map(|edge| place(edge.to())).map(small));
+            let global = named.filter_map(|edge| place(edge.to()));
+            row.extend(global.filter_map(|p| scope.row(p)).map(small));
         });
         let direct = Rows::of(count, |at, row| {
             let from = row.len();
@@ -173,7 +245,7 @@ impl State {
             let targets = named.filter_map(|edge| place(edge.to()));
             row.extend(
                 targets
-                    .filter(|&to| !done.get(to).copied().unwrap_or(false))
+                    .filter(|&to| !scope.done_at(self, &done, to))
                     .map(small),
             );
             if let Some(added) = row.get_mut(from..) {
@@ -183,6 +255,7 @@ impl State {
         let (inherited, sets) = Groups::new(&done, &parents, &direct).walk();
         BlockerLists {
             state: self,
+            scope,
             done,
             parents,
             direct,

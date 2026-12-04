@@ -110,6 +110,29 @@ fn a_blocker_note_identifies_a_provisional_claimant() {
     assert!(lines(&a, &["claim", "ex-3", "--offline"]).contains(&expected));
 }
 
+#[test]
+fn a_blocker_note_shows_confirmed_and_provisional_claimants_together() {
+    let sandbox = crate::sandbox();
+    let (a, _) = tracker(&sandbox);
+    let b = Machine::new(&sandbox, "b");
+    b.bead(["sync"]);
+    a.bead(["claim", "ex-4"]);
+    b.bead(["claim", "ex-4", "--offline"]);
+    b.bead(["sync"]);
+    a.bead(["sync"]);
+    let blocker = a.show("ex-4");
+    let held = blocker["claim"]["owner"].as_str().unwrap();
+    let provisional = blocker["provisional_claims"][0]["owner"].as_str().unwrap();
+    assert_ne!(held, provisional);
+    let note = lines(&a, &["claim", "ex-3"]).pop().unwrap();
+    assert!(
+        note.ends_with(&format!(
+            "ex-4 (held by {held}, provisional claim by {provisional})"
+        )),
+        "{note}"
+    );
+}
+
 /// Several issues claimed in one command each get their line, after every issue's own, one for an
 /// issue named twice and none for an issue nothing blocks.
 #[test]
@@ -142,6 +165,29 @@ fn each_blocked_issue_of_several_claimed_at_once_gets_its_line() {
                 "ex-3 is blocked by ex-1 (held by {owner}), ex-4 (held by {})",
                 a.show("ex-4")["claim"]["owner"].as_str().unwrap()
             ),
+        ]
+    );
+}
+
+#[test]
+fn a_batch_of_descendants_names_the_shared_prerequisite_in_request_order() {
+    let sandbox = crate::sandbox();
+    let a = Machine::new(&sandbox, "a");
+    let rows = [
+        issue("ex-gate", json!({}), &[], &[]),
+        issue("ex-root", json!({}), &[], &["ex-gate"]),
+        issue("ex-left", json!({}), &["ex-root"], &[]),
+        issue("ex-leaf", json!({}), &["ex-left"], &[]),
+    ];
+    let rows = sandbox.records("issues.jsonl", &rows);
+    a.bead(["init", "--prefix", "ex", "--import", rows.to_str().unwrap()]);
+    let output = lines(&a, &["claim", "ex-leaf", "ex-root", "ex-left", "ex-leaf"]);
+    assert_eq!(
+        &output[4..],
+        [
+            "ex-leaf is blocked by ex-gate (open)",
+            "ex-root is blocked by ex-gate (open)",
+            "ex-left is blocked by ex-gate (open)",
         ]
     );
 }
