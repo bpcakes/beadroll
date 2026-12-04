@@ -170,6 +170,86 @@ impl Actor {
     }
 }
 
+impl Actor {
+    /// The owner labels of this actor's agent on machine `replica` under other threads than its
+    /// own: what an earlier or a parallel session of the same agent on this machine holds, which
+    /// this one does not ([`Label::is`]). `None` for an actor with a name (`--actor`,
+    /// `BEAD_ACTOR`): the name is its whole label on every machine and thread, so what any session
+    /// under that name holds is its own already.
+    pub fn other_threads(&self, replica: &str) -> Option<OtherThreads> {
+        let member = |key: &str| self.value.get(key).and_then(Value::as_str);
+        let (agent, named) = match &self.given {
+            Some(given) => (
+                given.agent.as_bytes().to_vec(),
+                given.name.as_ref().is_some_and(|name| !name.is_empty()),
+            ),
+            None => (
+                member("agent").unwrap_or("human").as_bytes().to_vec(),
+                self.value.get("name").is_some_and(Value::truthy),
+            ),
+        };
+        (!named).then(|| OtherThreads {
+            agent,
+            machine: replica.to_owned(),
+            own: self.label(replica),
+        })
+    }
+}
+
+/// The owner labels of one agent on one machine under every thread but one
+/// ([`Actor::other_threads`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OtherThreads {
+    agent: Vec<u8>,
+    /// The machine's id.
+    machine: String,
+    own: Label,
+}
+
+/// Who holds a claim, as the claim records it: the owner's label, and the machine, the agent and
+/// the thread of the actor that made it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Holder<'a> {
+    /// The owner's label: `agent:thread@machine`, or a name the actor gave.
+    pub owner: &'a str,
+    /// The machine that made the claim.
+    pub machine: &'a str,
+    /// The agent, as the claim's actor named it; `None` for one that named none.
+    pub agent: Option<&'a str>,
+    /// The agent's thread; `None` for none.
+    pub thread: Option<&'a str>,
+}
+
+impl OtherThreads {
+    /// The thread `holder` is, `""` for none, when the claim was made by the agent on the machine
+    /// under another thread than the actor's own, with no name of its own: its owner is the label
+    /// its machine, agent and thread make, `agent@machine` or `agent:THREAD@machine`. `None` for
+    /// every other holder: another agent, another machine, a name, the actor itself. What the
+    /// claim recorded decides, not how its label reads, so an agent whose name holds a `:` is
+    /// never taken for another agent's thread, nor a name shaped like a label for a thread.
+    pub fn thread_of<'h>(&self, holder: &Holder<'h>) -> Option<&'h str> {
+        if self.own.is(holder.owner) || holder.machine != self.machine {
+            return None;
+        }
+        // an actor naming no agent is `human`'s, as its label says
+        let agent = holder.agent.unwrap_or("human");
+        if agent.as_bytes() != self.agent.as_slice() {
+            return None;
+        }
+        let thread = holder.thread.filter(|thread| !thread.is_empty());
+        let label = match thread {
+            Some(thread) => format!("{agent}:{thread}@{}", self.machine),
+            None => format!("{agent}@{}", self.machine),
+        };
+        (holder.owner == label).then_some(thread.unwrap_or(""))
+    }
+
+    /// The agent, as bead prints it: a `?` for each byte that is not UTF-8.
+    pub fn agent(&self) -> String {
+        printed_text(&self.agent)
+    }
+}
+
 /// Whether `name` ends in `@` and eight lowercase hex digits, as a thread's label ends in its
 /// machine's id.
 fn ends_in_a_machine(name: &[u8]) -> bool {

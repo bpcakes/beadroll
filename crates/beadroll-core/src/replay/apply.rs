@@ -221,13 +221,15 @@ fn set(c: &Ctx<'_>, issue: &mut Issue, fields: &[(Field, Value)]) -> bool {
     true
 }
 
-/// A comment, by its nonempty `author` or otherwise by the event's writer.
+/// A comment, by its nonempty `author` or otherwise by the event's writer, who is kept beside an
+/// author it states.
 fn comment(c: &Ctx<'_>, issue: &mut Issue, seq: u64, text: &str, author: Option<&str>) -> bool {
-    let author = author.filter(|a| !a.is_empty()).unwrap_or(c.who);
+    let stated = author.filter(|a| !a.is_empty() && *a != c.who);
     issue.comments.push(Comment::Native {
         uid: c.eid,
         seq,
-        author: c.name(author),
+        author: c.name(stated.unwrap_or(c.who)),
+        by: stated.map(|_| c.name(c.who)),
         text: text.to_owned(),
         where_: c.place.cloned(),
     });

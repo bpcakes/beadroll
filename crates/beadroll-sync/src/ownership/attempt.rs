@@ -13,8 +13,29 @@ use beadroll_store::{
 use super::Mode;
 use crate::error::Error;
 use crate::link::{Link, MergedTip, PublishMode, PublishOutcome, unmerged};
-use crate::receipts::RetireAfterSuccess;
+use crate::receipts::{Accepted, Receipts, RetireAfterSuccess};
 use crate::tx::confirm_ownership;
+
+/// How a coordinated command went ([`super::coordinated_until_answered`]): how its change was made,
+/// and the attempt the remote accepted for it, this run's or an earlier run's it recognised, whose
+/// receipt stays until the caller has answered.
+#[derive(Debug)]
+pub struct Coordinated {
+    /// How the change was made.
+    pub mode: Mode,
+    /// The attempt the remote accepted, its receipt kept: `None` when nothing was pushed.
+    pub accepted: Option<Accepted>,
+}
+
+impl Coordinated {
+    /// A command whose change was made `mode`, with no attempt pushed for it.
+    pub(super) fn unpushed(mode: Mode) -> Coordinated {
+        Coordinated {
+            mode,
+            accepted: None,
+        }
+    }
+}
 
 /// The store paths belonging to one ownership attempt, derived once at preparation so later
 /// confirmation and cross-round recovery neither retain nor drop the attempt's event payload under
@@ -35,12 +56,27 @@ impl AttemptFiles {
     /// Completes cleanup for an attempt already confirmed in `claims/`: removes the pending `.json`
     /// twin first (so readers never see a confirmed claim as unconfirmed), retires older deferred
     /// receipts while this attempt's `.command` receipt is still on disk, and removes that receipt
-    /// last.
-    fn retire_confirmed(&self, stale: RetireAfterSuccess) -> Result<(), Error> {
+    /// last, unless `receipts` keeps it until the command has answered: then the command answers
+    /// `answer` with it.
+    fn retire_confirmed(
+        self,
+        stale: RetireAfterSuccess,
+        receipts: Receipts,
+        answer: Mode,
+    ) -> Result<Coordinated, Error> {
         remove(&self.pending)?;
         stale.retire()?;
-        remove(&self.receipt)?;
-        Ok(())
+        let accepted = match receipts {
+            Receipts::Retire => {
+                remove(&self.receipt)?;
+                None
+            }
+            Receipts::UntilAnswered => Some(Accepted::new(self.confirmed, self.receipt)),
+        };
+        Ok(Coordinated {
+            mode: answer,
+            accepted,
+        })
     }
 }
 
@@ -76,9 +112,9 @@ pub(super) struct RecoveredAttempt {
 }
 
 impl RecoveredAttempt {
-    pub(super) fn finish(self) -> Result<Mode, Error> {
-        self.attempt.files.retire_confirmed(self.retire)?;
-        Ok(self.attempt.answer)
+    pub(super) fn finish(self, receipts: Receipts) -> Result<Coordinated, Error> {
+        let UncertainAttempt { files, answer } = self.attempt;
+        files.retire_confirmed(self.retire, receipts, answer)
     }
 }
 
@@ -118,10 +154,13 @@ pub(super) struct ConfirmedAttempt {
 
 impl ConfirmedAttempt {
     /// Drops the confirmed pending `.json` twin, retires `stale` receipts, and then removes this
-    /// attempt's `.command` receipt.
-    pub(super) fn finish(self, stale: RetireAfterSuccess) -> Result<Mode, Error> {
-        self.files.retire_confirmed(stale)?;
-        Ok(self.answer)
+    /// attempt's `.command` receipt, or keeps it as `receipts` says.
+    pub(super) fn finish(
+        self,
+        stale: RetireAfterSuccess,
+        receipts: Receipts,
+    ) -> Result<Coordinated, Error> {
+        self.files.retire_confirmed(stale, receipts, self.answer)
     }
 }
 

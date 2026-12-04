@@ -3,7 +3,9 @@
 mod args;
 mod claims;
 mod comments;
+mod context;
 mod create;
+mod delivered;
 mod dep;
 mod export;
 mod failure;
@@ -15,12 +17,14 @@ mod info;
 mod init;
 mod line;
 mod list;
+mod next;
 mod ownership;
 mod publish;
 mod queries;
 mod recap;
 mod select;
 mod show;
+mod statuses;
 mod sync;
 mod transition;
 mod update;
@@ -36,7 +40,7 @@ use beadroll_core::op::OpName;
 use beadroll_core::state::{Issue, State, Target};
 use beadroll_core::text::{repr_str, strip};
 use beadroll_store::{
-    Actor, Label, Workspace, normalize_path, pending_listed, read_texts, view, view_outline,
+    Label, Workspace, normalize_path, pending_listed, read_texts, view, view_outline,
 };
 use beadroll_sync::{Emitter, Spent, unpublished_count};
 
@@ -64,7 +68,9 @@ pub(crate) use args::{
 };
 pub(crate) use claims::claims;
 pub(crate) use comments::{CommentArgs, comments};
+pub(crate) use context::{Context, OutputMode};
 pub(crate) use create::{CreateArgs, create};
+pub(crate) use delivered::Delivered;
 pub(crate) use dep::dep;
 pub(crate) use export::export;
 pub(crate) use failure::Failure;
@@ -72,13 +78,15 @@ pub(crate) use history::{log, machines};
 pub(crate) use import::import;
 pub(crate) use info::info;
 pub(crate) use init::{InitArgs, init};
-pub(crate) use line::{Line, Tone, counted, say_not_shown};
+pub(crate) use line::{Line, Tone, counted, say_not_shown, written};
 pub(crate) use list::{FilterArgs, ListArgs, ReadyArgs, list, ready};
+pub(crate) use next::claim_next;
 pub(crate) use ownership::{OwnershipArgs, claim, release, takeover};
 pub(crate) use queries::{blocked, lint, search};
 pub(crate) use recap::{Layout, RecapArgs, recap};
 pub(crate) use select::{Filters, first, listed, row, select};
 pub(crate) use show::show;
+pub(crate) use statuses::StatusOf;
 pub(crate) use sync::sync;
 pub(crate) use transition::{Transition, TransitionArgs, transition};
 pub(crate) use update::{UpdateArgs, update};
@@ -108,6 +116,8 @@ pub(crate) struct Outcome {
     pub(crate) held: Option<Box<dyn Held>>,
     /// Where the lines after the answer's first go when a human reads it ([`Outcome::first_line_alone`]).
     pub(crate) notes: Notes,
+    /// What follows once the answer is on standard output ([`Outcome::once_delivered`]).
+    pub(crate) delivered: Option<Delivered>,
 }
 
 /// Where an outcome's lines after its first go in human output: with it on standard output, or,
@@ -142,7 +152,13 @@ impl Outcome {
             count_warning: None,
             held: None,
             notes: Notes::WithAnswer,
+            delivered: None,
         }
+    }
+
+    /// This outcome, with `delivered` to do once the answer is on standard output, and only then.
+    pub(crate) fn once_delivered(self, delivered: Option<Delivered>) -> Outcome {
+        Outcome { delivered, ..self }
     }
 
     /// This outcome, whose first line is the whole answer, as `--silent` promises: what is said
@@ -164,6 +180,7 @@ impl Outcome {
             count_warning: None,
             held: None,
             notes: Notes::WithAnswer,
+            delivered: None,
         }
     }
 
@@ -214,22 +231,6 @@ impl Outcome {
     }
 }
 
-/// What a command does once its answer has reached standard output, and only then: `recap` marks
-/// what it showed as seen. A run whose answer is never written, to a reader that went away or by a
-/// write that failed, does nothing of it.
-pub(crate) struct Delivered(Box<dyn FnOnce() -> Result<(), Failure>>);
-
-impl Delivered {
-    pub(crate) fn new(then: impl FnOnce() -> Result<(), Failure> + 'static) -> Delivered {
-        Delivered(Box::new(then))
-    }
-
-    /// Does it, the answer written.
-    pub(crate) fn done(self) -> Result<(), Failure> {
-        (self.0)()
-    }
-}
-
 /// What `ws` has not published, said in `result` (`unpublished`) and `lines`, when there is any:
 /// after `--offline`, a remote that did not answer, or on a store that has never published.
 /// A count failure after a write is a warning, not a failed command: the write already committed.
@@ -264,12 +265,6 @@ pub(crate) fn note_unpublished(
         ));
     }
     Ok(None)
-}
-
-/// What every command is given: the workspace, whose settings it reads, and the actor.
-pub(crate) struct Context<'a> {
-    pub(crate) ws: &'a Workspace,
-    pub(crate) actor: &'a Actor,
 }
 
 /// An argument as text: text that is not valid UTF-8 cannot be written to an event.

@@ -161,7 +161,20 @@ pub(super) const UPDATE: &[ArgSpec] = &[
     REMOTE_COORDINATED,
 ];
 
-pub(super) const CLAIM: &[ArgSpec] = &[IDS, OFFLINE_COORDINATED, REMOTE_COORDINATED];
+/// `claim`'s issues; with `--next`, the one issue it takes from beneath, if any.
+const CLAIM_IDS: ArgSpec = positional("ids", Nargs::OneOrMore)
+    .metavar("ID")
+    .help("issue ids, in full or without the prefix; with --next, one at most: only its subtree")
+    .scope_with("next");
+
+pub(super) const CLAIM: &[ArgSpec] = &[
+    CLAIM_IDS,
+    flag(&["--next"], "next")
+        .help("claim the first issue `bead ready [ID]` would list, judged on what the remote has now, and print it in full")
+        .signed_when_given(),
+    OFFLINE_COORDINATED,
+    REMOTE_COORDINATED,
+];
 
 pub(super) const RELEASE: &[ArgSpec] = &[
     IDS,

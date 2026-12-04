@@ -15,6 +15,8 @@ Find work   ready [ID]             unblocked open issues nobody holds; ID: only
             search TEXT   blocked   dep tree ID   dep cycles
 Do work     claim ID...            take ownership (or: update ID --status
                                    in_progress)
+            claim --next [ID]      take the first ready issue and print it in
+                                   full; ID: only its subtree
             comments add ID TEXT   record progress and decisions
             update ID [--title T] [--notes N] [--add-label L] [--parent P]
               [--status S]
@@ -74,6 +76,9 @@ Do work
   claim ID...
     take ownership (or: update ID
     --status in_progress)
+  claim --next [ID]
+    take the first ready issue and print
+    it in full; ID: only its subtree
   comments add ID TEXT
     record progress and decisions
   update ID [--title T] [--notes N]
@@ -146,6 +151,7 @@ Find work   ready [ID]             unblocked open issues nobody holds; ID: only 
             show ID...             full detail: body, acceptance criteria, deps, comments, claim
             search TEXT   blocked   dep tree ID   dep cycles
 Do work     claim ID...            take ownership (or: update ID --status in_progress)
+            claim --next [ID]      take the first ready issue and print it in full; ID: only its subtree
             comments add ID TEXT   record progress and decisions
             update ID [--title T] [--notes N] [--add-label L] [--parent P] [--status S]
             close ID -r REASON     finish: ends your claim and publishes at once
@@ -181,7 +187,11 @@ repository's tracker, or `bead init` to start one if it has none.
                                           deps, comments, who holds it
               bead claims                 what others hold, on which branch,
                                           since when
-2. Take it    bead claim ID               exclusive once the remote accepts it;
+2. Take it    bead claim --next [ID]      the first ready issue (ID: only its
+                                          subtree) as the remote has it now,
+                                          claimed and printed in full: no ready
+                                          or show needed
+              bead claim ID               exclusive once the remote accepts it;
                                           ALREADY_CLAIMED: pick another (bead
                                           update ID --status in_progress does
                                           the same)
@@ -236,7 +246,8 @@ No tracker here yet (NOT_INITIALIZED): run `bead sync` to fetch this repository'
 1. Find work  bead ready [ID] --json      unblocked issues nobody holds (ID: only its subtree)
               bead show ID --json         description, acceptance criteria, deps, comments, who holds it
               bead claims                 what others hold, on which branch, since when
-2. Take it    bead claim ID               exclusive once the remote accepts it; ALREADY_CLAIMED: pick another (bead update ID --status in_progress does the same)
+2. Take it    bead claim --next [ID]      the first ready issue (ID: only its subtree) as the remote has it now, claimed and printed in full: no ready or show needed
+              bead claim ID               exclusive once the remote accepts it; ALREADY_CLAIMED: pick another (bead update ID --status in_progress does the same)
 3. Work       bead comments add ID "..."  progress and decisions, for the next session and other agents
               bead update ID --notes "..." | --add-label L | --parent P
               bead create "title" --parent ID -t task
@@ -268,6 +279,8 @@ Find work   ready [ID]             unblocked open issues nobody holds; ID: only
             search TEXT   blocked   dep tree ID   dep cycles
 Do work     claim ID...            take ownership (or: update ID --status
                                    in_progress)
+            claim --next [ID]      take the first ready issue and print it in
+                                   full; ID: only its subtree
             comments add ID TEXT   record progress and decisions
             update ID [--title T] [--notes N] [--add-label L] [--parent P]
               [--status S]
@@ -316,6 +329,8 @@ Find work   ready [ID]             unblocked open issues nobody holds; ID: only
             search TEXT   blocked   dep tree ID   dep cycles
 Do work     claim ID...            take ownership (or: update ID --status
                                    in_progress)
+            claim --next [ID]      take the first ready issue and print it in
+                                   full; ID: only its subtree
             comments add ID TEXT   record progress and decisions
             update ID [--title T] [--notes N] [--add-label L] [--parent P]
               [--status S]
@@ -732,12 +747,15 @@ exit 0
 $ bead claim --help
 take ownership; it lasts until release, close or takeover
 
-Usage: bead claim [OPTIONS] <ID>...
+Usage: bead claim [OPTIONS] [ID]...
 
 Arguments:
-  <ID>...  issue ids, in full or without the prefix
+  [ID]...  issue ids, in full or without the prefix; with --next, one at most:
+           only its subtree
 
 Options:
+      --next             claim the first issue `bead ready [ID]` would list,
+                         judged on what the remote has now, and print it in full
       --offline          do not contact the remote; a claim made this way is
                          provisional
       --remote <REMOTE>  coordination remote (name or URL) for this call
@@ -754,12 +772,15 @@ exit 0
 $ bead help claim
 take ownership; it lasts until release, close or takeover
 
-Usage: bead claim [OPTIONS] <ID>...
+Usage: bead claim [OPTIONS] [ID]...
 
 Arguments:
-  <ID>...  issue ids, in full or without the prefix
+  [ID]...  issue ids, in full or without the prefix; with --next, one at most:
+           only its subtree
 
 Options:
+      --next             claim the first issue `bead ready [ID]` would list,
+                         judged on what the remote has now, and print it in full
       --offline          do not contact the remote; a claim made this way is
                          provisional
       --remote <REMOTE>  coordination remote (name or URL) for this call
@@ -1896,6 +1917,9 @@ Do work
   claim ID...
     take ownership (or: update ID
     --status in_progress)
+  claim --next [ID]
+    take the first ready issue and print
+    it in full; ID: only its subtree
   comments add ID TEXT
     record progress and decisions
   update ID [--title T] [--notes N]

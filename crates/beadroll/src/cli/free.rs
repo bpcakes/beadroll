@@ -4,22 +4,18 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 
 use beadroll_core::code::Code;
-use beadroll_core::json::{Int, Object, Value};
-use beadroll_core::state::State;
-use beadroll_core::text::{repr, repr_bytes, str_of};
-use beadroll_store::{
-    Actor, Label, MetadataRead, Settings, Workspace, replica_id, tracked_config_warning,
-    view_outline,
-};
-use beadroll_sync::unpublished_count;
+use beadroll_core::json::{Object, Value};
+use beadroll_core::text::repr_bytes;
+use beadroll_store::{Actor, Settings, Workspace, replica_id, tracked_config_warning};
 
 use super::help;
 use super::layout::{self, lay_out, lay_out_lines, paragraph, paragraph_lines};
 use super::parse::Namespace;
 use super::spec::find;
+use super::standing::{Reader, Standing, standing};
 use super::texts::{ONBOARD, OVERVIEW, PRIME, PRIME_TITLE};
 use crate::cli::paint::Color;
-use crate::commands::{Failure, Line, Outcome, Tone, need_tracker};
+use crate::commands::{Failure, Line, Outcome, Tone};
 
 /// Runs `help`, `prime` or `onboard`; `ws` is the workspace when there is one. A help page is
 /// coloured as `color_mode` says.
@@ -90,17 +86,26 @@ fn help_page(
 }
 
 /// The workflow, with where this agent stands: who it is, and in a repository with a tracker how
-/// many issues are ready, which it holds and when this machine last synced.
+/// many issues are ready, which it holds, when this machine last synced, what other threads of its
+/// agent hold here and which open issues have their work in the default branch already
+/// ([`standing`]). `--json` lists those last two in full, as `held_by_other_threads` and
+/// `merged_not_closed`, wherever there is a tracker.
 fn prime(ws: Option<&Workspace>, actor: &Actor, settings: &Settings) -> Result<Outcome, Failure> {
     let replica = replica_id(settings)?;
     let me = actor.label(replica.as_deref().unwrap_or("?"));
     let mut context = vec![format!("You are {} (machine, agent, thread).", me.shown())];
-    let mut state = None;
+    let mut stands = None;
+    let reader = Reader {
+        actor,
+        me: &me,
+        replica: replica.as_deref(),
+        now: super::real_seconds(&settings.clock),
+    };
     match ws {
-        Some(ws) => match standing(ws, &me) {
-            Ok((line, st)) => {
-                context.push(line);
-                state = Some(st);
+        Some(ws) => match standing(ws, &reader) {
+            Ok(mut found) => {
+                context.append(&mut found.lines);
+                stands = Some(found);
             }
             // the system's errors are not an answer here; bead's are
             Err(failure) if failure.code == Code::Io => return Err(failure),
@@ -134,68 +139,24 @@ fn prime(ws: Option<&Workspace>, actor: &Actor, settings: &Settings) -> Result<O
     shown.push(Line::new());
     shown.extend(lay_out_lines(PRIME, width));
     let mut outcome = outcome_of("prime", &text, shown);
-    if let Some(Value::Object(result)) = &mut outcome.result {
-        result.insert("actor".into(), Value::from(me.shown()));
-    }
+    let Some(Value::Object(result)) = &mut outcome.result else {
+        return Ok(outcome);
+    };
+    result.insert("actor".into(), Value::from(me.shown()));
+    // without a tracker here nothing is held or merged: the lists are there, empty
+    let (elsewhere, merged, state) = match stands {
+        Some(Standing {
+            elsewhere,
+            merged,
+            state,
+            ..
+        }) => (elsewhere, merged, Some(state)),
+        None => (Vec::new(), Vec::new(), None),
+    };
+    result.insert("held_by_other_threads".into(), Value::from(elsewhere));
+    result.insert("merged_not_closed".into(), Value::from(merged));
     Ok(match state {
         Some(state) => outcome.answered_from(state),
         None => outcome,
     })
-}
-
-/// The tracker's line in `prime`: how many issues are ready, which `me` holds, which it holds
-/// provisionally (claimed offline, not exclusive), how many of this machine's attempts await the
-/// remote, how many events are not yet published, as every other command says, and the last
-/// sync; with the state it was read from.
-fn standing(ws: &Workspace, me: &Label) -> Result<(String, State), Failure> {
-    let st = view_outline(ws)?;
-    need_tracker(&st)?;
-    let held: Vec<&str> = st
-        .issues()
-        .filter(|i| i.claim().is_some_and(|c| me.is(&c.owner)))
-        .map(|i| i.key())
-        .collect();
-    let readiness = st.readiness();
-    let ready = st.issues().filter(|i| st.is_ready(&readiness, i)).count();
-    let waiting: usize = st.issues().map(|i| i.unconfirmed().len()).sum();
-    let prefix = repr(st.prefix().unwrap_or(&Value::Null));
-    let mut line = format!(
-        "Tracker {prefix}: {ready} ready, {} held by you",
-        held.len()
-    );
-    if !held.is_empty() {
-        line.push_str(&format!(" ({})", held.join(", ")));
-    }
-    let provisional: Vec<&str> = (st.issues())
-        .filter(|i| (i.provisional_claims().iter()).any(|p| me.is(&p.owner)))
-        .map(|i| i.key())
-        .collect();
-    if !provisional.is_empty() {
-        line.push_str(&format!(
-            ", {} claimed provisionally by you, offline and not exclusive ({})",
-            provisional.len(),
-            provisional.join(", ")
-        ));
-    }
-    if waiting > 0 {
-        line.push_str(&format!(
-            ", {waiting} attempt(s) of this machine awaiting the remote"
-        ));
-    }
-    let meta = ws.metadata(MetadataRead::Lenient)?;
-    let synced = meta
-        .value("last_sync")
-        .filter(|v| v.truthy())
-        .map_or_else(|| "never".to_owned(), str_of);
-    // what `note_unpublished` tells every other command's reader; a count that fails says nothing
-    if let Ok(Some(behind)) = unpublished_count(ws)
-        && behind > Int::from(0)
-    {
-        let plural = if behind == Int::from(1) { "" } else { "s" };
-        line.push_str(&format!(
-            ", {behind} event{plural} not yet published: bead sync"
-        ));
-    }
-    line.push_str(&format!(". Last sync: {synced}."));
-    Ok((line, st))
 }

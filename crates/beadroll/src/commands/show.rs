@@ -10,7 +10,7 @@ use beadroll_core::text::str_of;
 use beadroll_core::view::icon;
 use beadroll_store::merged_into_default;
 
-use super::{Context, Failure, Line, Outcome, Tone, need_tracker, resolve_arg, view_of};
+use super::{Context, Failure, Line, Outcome, Tone, need_tracker, resolve_arg, view_of, written};
 
 /// The issues `ids` name in full, each with whether the commit that closed it is on the default
 /// branch.
@@ -89,16 +89,31 @@ fn or(value: Option<&Value>, default: &str) -> String {
 }
 
 /// An issue's lines, as `show` prints it for a human.
-fn lines_of(item: &Object) -> Vec<Line> {
+pub(super) fn lines_of(item: &Object) -> Vec<Line> {
     let (first, rest) = summary(item);
     let mut lines = vec![first];
     lines.extend(rest.into_iter().map(Line::from));
-    lines.extend(relations(item).into_iter().map(Line::from));
+    lines.extend(texts(item));
+    lines.extend(dependencies(item).into_iter().map(Line::from));
+    lines.extend(comments(item));
+    lines.extend(losses(item).into_iter().map(Line::from));
     lines
 }
 
-/// The issue's first lines: what it is, where it was worked on and closed, who holds it, and its
-/// texts.
+/// What starts each line of an issue after its first.
+const INDENT: &str = "  ";
+
+/// The fields that are texts someone wrote for a reader: a line break in one is a line break when
+/// it is shown ([`written`]). Every other value is one line, whatever it holds.
+const WRITTEN: [&str; 5] = [
+    "description",
+    "acceptance_criteria",
+    "notes",
+    "design",
+    "close_reason",
+];
+
+/// The issue's first lines: what it is, where it was worked on and closed, and who holds it.
 fn summary(item: &Object) -> (Line, Vec<String>) {
     let mut lines = Vec::new();
     let status = field(item, "status");
@@ -175,6 +190,12 @@ fn summary(item: &Object) -> (Line, Vec<String>) {
             head(&text_of(attempt, "since"), 16)
         ));
     }
+    (first, lines)
+}
+
+/// The issue's texts and other fields, each under its name, and its labels.
+fn texts(item: &Object) -> Vec<Line> {
+    let mut lines = Vec::new();
     for name in [
         "description",
         "acceptance_criteria",
@@ -184,20 +205,25 @@ fn summary(item: &Object) -> (Line, Vec<String>) {
         "estimated_minutes",
         "close_reason",
     ] {
-        if let Some(value) = item.get(name).filter(|v| v.truthy()) {
-            lines.push(format!("  {name}: {}", str_of(value)));
+        let Some(value) = item.get(name).filter(|v| v.truthy()) else {
+            continue;
+        };
+        let value = str_of(value);
+        if WRITTEN.contains(&name) {
+            lines.extend(written(INDENT, &format!("{name}:"), &value));
+        } else {
+            lines.push(Line::from(format!("{INDENT}{name}: {value}")));
         }
     }
     if let Some(Value::Array(labels)) = item.get("labels").filter(|l| l.truthy()) {
         let labels: Vec<String> = labels.iter().map(str_of).collect();
-        lines.push(format!("  labels: {}", labels.join(", ")));
+        lines.push(Line::from(format!("  labels: {}", labels.join(", "))));
     }
-    (first, lines)
+    lines
 }
 
-/// The issue's other lines: dependencies both ways, comments, conflicts, and the claims and ends
-/// that lost.
-fn relations(item: &Object) -> Vec<String> {
+/// The issue's dependencies, both ways.
+fn dependencies(item: &Object) -> Vec<String> {
     let mut lines = Vec::new();
     for dep in list(item, "dependencies") {
         lines.push(format!(
@@ -224,14 +250,26 @@ fn relations(item: &Object) -> Vec<String> {
             text_of(dep, "title")
         ));
     }
+    lines
+}
+
+/// The issue's comments: when each was made and by whom, and what it says.
+fn comments(item: &Object) -> Vec<Line> {
+    let mut lines = Vec::new();
     for comment in list(item, "comments") {
-        lines.push(format!(
-            "  [{}] {}: {}",
+        let said = format!(
+            "[{}] {}:",
             head(&or(comment.get("created_at"), "?"), 16),
-            or(comment.get("author"), "?"),
-            text_of(comment, "text")
-        ));
+            or(comment.get("author"), "?")
+        );
+        lines.extend(written(INDENT, &said, &text_of(comment, "text")));
     }
+    lines
+}
+
+/// The issue's conflicts, and the claims and ends that lost.
+fn losses(item: &Object) -> Vec<String> {
+    let mut lines = Vec::new();
     if let Some(Value::Object(conflicts)) = item.get("conflicts") {
         for (name, options) in conflicts.iter() {
             let options: Vec<String> = options

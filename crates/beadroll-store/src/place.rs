@@ -97,7 +97,7 @@ pub fn merged_into_default(
 /// The refs that stand for the default branch here: `refs/remotes/origin/NAME` and
 /// `refs/heads/NAME`, those that exist, for the first NAME that has either of origin/HEAD's
 /// branch, `main` and `master`; none when no NAME has.
-fn default_refs(git: &Env) -> Result<Vec<String>, Error> {
+pub(crate) fn default_refs(git: &Env) -> Result<Vec<String>, Error> {
     let mut names: Vec<String> = Vec::new();
     let head = git
         .git(["symbolic-ref", "-q", "refs/remotes/origin/HEAD"])
@@ -139,7 +139,7 @@ fn default_refs(git: &Env) -> Result<Vec<String>, Error> {
 /// How many commits of the default branch's history [`screened`] walks for each commit it has
 /// left to settle: walking one costs git a microsecond or a few, starting a git to ask one alone a
 /// millisecond or more.
-const WALKED_PER_COMMIT: usize = 1_000;
+pub(crate) const WALKED_PER_COMMIT: usize = 1_000;
 
 /// Answers each of `named`, distinct full object names, as [`ancestor_of_any`] would, into
 /// `answers`, and returns those it leaves unsettled, to ask alone. The one exception is a damaged
@@ -233,7 +233,7 @@ fn screened<'c>(
 }
 
 /// The lines of git's output, without their newlines.
-fn lines(output: &[u8]) -> impl Iterator<Item = &[u8]> {
+pub(crate) fn lines(output: &[u8]) -> impl Iterator<Item = &[u8]> {
     output
         .split(|byte| *byte == b'\n')
         .filter(|line| !line.is_empty())

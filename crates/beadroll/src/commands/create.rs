@@ -15,9 +15,9 @@ use beadroll_sync::{NetworkMode, Tx, writing_spent};
 
 use super::publish::{Published, publish_first};
 use super::{
-    ContentArgs, Context, Failure, Line, Outcome, Payload, Tone, arg_text, arg_texts, edge_data,
-    encodable, field_args, holds_nothing, need_tracker, resolve_arg, rpartition, split_args,
-    texts_in,
+    ContentArgs, Context, Failure, Line, Outcome, Payload, StatusOf, Tone, arg_text, arg_texts,
+    edge_data, encodable, field_args, holds_nothing, need_tracker, resolve_arg, rpartition,
+    split_args, texts_in,
 };
 
 /// `create`'s arguments.
@@ -44,7 +44,7 @@ pub(crate) fn create(ctx: &Context<'_>, args: &CreateArgs) -> Result<Outcome, Fa
     let Some(title) = title else {
         return Err(Failure::new(Code::Validation, "a title is required"));
     };
-    let mut fields = field_args(args.title.as_deref(), &args.fields)?;
+    let mut fields = field_args(args.title.as_deref(), &args.fields, StatusOf::Create)?;
     fields.set_text("title", title);
     if fields.values.get("status") == Some(&Value::from(status::TOMBSTONE)) {
         return Err(Failure::new(

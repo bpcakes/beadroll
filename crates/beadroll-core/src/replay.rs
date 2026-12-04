@@ -376,11 +376,13 @@ fn apply_one(
     let actor = trace.actor();
     let who = actor_label(actor, trace.replica());
     let when = event_time(id.millis());
-    let thread = actor
-        .and_then(|actor| actor.get("thread"))
-        .and_then(Value::as_str);
-    st.last_by_thread
-        .insert((trace.replica().to_owned(), thread.map(str::to_owned)), id);
+    let named = |key: &str| {
+        (actor.and_then(|actor| actor.get(key)))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    };
+    let key = (trace.replica().to_owned(), named("agent"), named("thread"));
+    st.last_by_thread.insert(key, id);
     let doing = apply::Doing {
         at,
         id,

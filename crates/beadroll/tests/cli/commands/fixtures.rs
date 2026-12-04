@@ -76,6 +76,28 @@ pub(crate) fn record(key: &str, title: &str, more: Json) -> Json {
     Json::from(members)
 }
 
+/// [`record`] `key`, titled as its key, with the dependencies a Beads export gives an issue that is
+/// a child of each of `parents` and waits for each of `blocked_by`.
+pub(crate) fn linked_record(key: &str, more: Json, parents: &[&str], blocked_by: &[&str]) -> Json {
+    let links = [("parent-child", parents), ("blocks", blocked_by)];
+    let deps: Vec<Json> = links
+        .into_iter()
+        .flat_map(|(kind, targets)| {
+            targets.iter().map(move |to| {
+                json!({"issue_id": key, "depends_on_id": (*to), "type": kind,
+                       "created_at": "2026-01-01T00:00:00Z", "created_by": "seed"})
+            })
+        })
+        .collect();
+    let mut made = record(key, key, more);
+    if let Json::Object(members) = &mut made
+        && !deps.is_empty()
+    {
+        members.insert("dependencies".into(), Json::Array(deps));
+    }
+    made
+}
+
 /// Reads strict JSON or fails the test. NaN, infinity and numbers overflowing a float are
 /// refused.
 pub(crate) fn strict_json(text: &str) -> Json {

@@ -1,7 +1,7 @@
 //! Claims: exclusive online, provisional offline, lasting until release, close or takeover, and
 //! leaving no trace when refused.
 
-use beadroll_test_support::{Json, Machine, code, json, json_id, pool_map};
+use beadroll_test_support::{Json, Machine, code, git, json, json_id, path_text, pool_map};
 
 use super::{column, length, owner, settle, sorted_codes, two_machines};
 
@@ -187,6 +187,51 @@ fn a_refused_claim_counts_nothing_it_fetched_as_unpublished() {
         1,
         "b's own offline write is no longer counted"
     );
+}
+
+/// A claim of an issue its owner already holds goes through and writes nothing, so nothing is
+/// pushed; what its fetch took in of another machine's is not counted as this machine's to publish
+/// either, and the answer has no "not yet published" line for what the remote already holds.
+#[test]
+fn a_claim_already_held_counts_nothing_it_fetched_as_unpublished() {
+    let sandbox = crate::sandbox();
+    let (a, b, x, y) = two_machines(&sandbox);
+    a.bead(["claim", &x]);
+    b.bead(["claim", &y]);
+    b.bead(["comments", "add", &y, "b's own"]);
+    let again = a.run(["claim", &x]);
+    assert_eq!(again.returncode(), 0, "{}", again.stderr);
+    assert_eq!(again.stdout.lines().count(), 1, "{}", again.stdout);
+    assert!(again.stdout.starts_with("Claimed "), "{}", again.stdout);
+    let info = a.bead(["info"]).expect("bead info prints a record");
+    let unpublished = info.get("unpublished").and_then(Json::as_i64);
+    assert_eq!(unpublished.unwrap_or(0), 0, "what it fetched counts as a's");
+    assert!(a.show(&y).get("claim").is_some(), "the fetch brought b's");
+}
+
+/// The same claim made through a remote other than the one this store's published counts are of
+/// (`--remote` for this call alone) leaves those counts as they were: what that remote holds says
+/// nothing of what the usual one does, so an event only it has is still not published here.
+#[test]
+fn a_claim_through_another_remote_credits_nothing_it_fetched_to_the_usual_one() {
+    let sandbox = crate::sandbox();
+    let (a, b, x, y) = two_machines(&sandbox);
+    a.bead(["claim", &x]);
+    let mirror = sandbox.root().join("mirror.git");
+    let bare = ["init", "-q", "--bare", "-b", "main", path_text(&mirror)];
+    git(bare, None);
+    for machine in [&a, &b] {
+        let add = ["remote", "add", "mirror", path_text(&mirror)];
+        git(add, Some(machine.checkout()));
+    }
+    b.bead(["comments", "add", &y, "only on the mirror", "--offline"]);
+    b.bead(["sync", "--remote", "mirror"]);
+    let again = a.run(["claim", &x, "--remote", "mirror"]);
+    assert_eq!(again.returncode(), 0, "{}", again.stderr);
+    assert!(a.show(&y).get("comments").is_some(), "no fetch");
+    let info = a.bead(["info"]).expect("bead info prints a record");
+    let unpublished = info.get("unpublished").and_then(Json::as_i64);
+    assert_eq!(unpublished, Some(1), "counted as on origin");
 }
 
 /// A claiming update the remote refuses is not recorded, nor its edits, which land with the claim or

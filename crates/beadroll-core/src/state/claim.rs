@@ -118,6 +118,12 @@ pub struct Provisional {
     pub id: EventId,
     /// Who made it.
     pub owner: Arc<str>,
+    /// The machine that made it.
+    pub machine: Arc<str>,
+    /// The agent, as the claim's actor named it.
+    pub agent: Option<Arc<str>>,
+    /// The agent's thread.
+    pub thread: Option<Arc<str>>,
     /// The checkout it was made in.
     pub where_: Option<Arc<Value>>,
 }

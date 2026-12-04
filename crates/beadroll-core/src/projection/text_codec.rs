@@ -14,8 +14,8 @@ use crate::id::EventId;
 use crate::json::Object;
 use crate::query::split;
 use crate::state::{
-    Comment, DepTags, EndedClaim, Issue, LostClaim, Meta, Stale, Stored, TextPlace, Texts, VecMap,
-    is_text,
+    Comment, DepTags, EndedClaim, Issue, LostClaim, Meta, Provisional, Stale, Stored, TextPlace,
+    Texts, VecMap, is_text,
 };
 
 /// The metadata of an addition whose issue's texts are not in it: never written, since only texts
@@ -61,6 +61,7 @@ pub(crate) fn write_texts(issue: &Issue) -> Vec<u8> {
                 uid,
                 seq,
                 author,
+                by,
                 text,
                 where_,
             } => {
@@ -68,6 +69,7 @@ pub(crate) fn write_texts(issue: &Issue) -> Vec<u8> {
                 w.id(*uid);
                 w.number(*seq);
                 w.name(author);
+                w.optional_name(by.as_ref());
                 w.text(text);
                 w.optional_shared(where_.as_ref());
             }
@@ -125,8 +127,8 @@ fn of_edges(metadata: &[Vec<(EventId, Object)>], edges: &DepTags) -> bool {
         })
 }
 
-/// An issue's ownership history: the claims that ended, the claims that lost, the ends that came
-/// too late.
+/// An issue's ownership history: the claims that ended, the offline claims released, the claims
+/// that lost, the ends that came too late.
 fn write_history(w: &mut Writer, issue: &Issue) {
     w.count(issue.claim_history.len());
     for ended in &issue.claim_history {
@@ -135,6 +137,10 @@ fn write_history(w: &mut Writer, issue: &Issue) {
         w.name(&ended.ended_by);
         write_how(w, ended.how);
         w.optional_text(ended.reason.as_deref());
+    }
+    w.count(issue.released_offline.len());
+    for offline in &issue.released_offline {
+        write_offline(w, offline);
     }
     w.count(issue.lost_claims.len());
     for lost in &issue.lost_claims {
@@ -154,6 +160,7 @@ fn write_history(w: &mut Writer, issue: &Issue) {
 /// An issue's ownership history, as [`write_history`] wrote it.
 struct History {
     ended: Vec<EndedClaim>,
+    released: Vec<Provisional>,
     lost: Vec<LostClaim>,
     stale: Vec<Stale>,
 }
@@ -168,6 +175,10 @@ fn read_history(r: &mut Reader<'_>) -> Result<History, Unreadable> {
             how: read_how(r)?,
             reason: r.optional_text()?,
         });
+    }
+    let mut released = Vec::new();
+    for _ in 0..r.count()? {
+        released.push(read_offline(r)?);
     }
     let mut lost = Vec::new();
     for _ in 0..r.count()? {
@@ -186,7 +197,12 @@ fn read_history(r: &mut Reader<'_>) -> Result<History, Unreadable> {
             claim: r.optional_text()?,
         });
     }
-    Ok(History { ended, lost, stale })
+    Ok(History {
+        ended,
+        released,
+        lost,
+        stale,
+    })
 }
 
 /// Reads `issue`'s texts in from `bytes`, the ones [`write_texts`] wrote at `place`: they must be
@@ -221,6 +237,7 @@ pub(crate) fn read_texts(
                 uid: r.id()?,
                 seq: r.number()?,
                 author: r.name()?,
+                by: r.optional_name()?,
                 text: r.text()?,
                 where_: r.optional_shared()?,
             },
@@ -268,8 +285,31 @@ pub(crate) fn read_texts(
         }
     }
     issue.claim_history = history.ended;
+    issue.released_offline = history.released;
     issue.lost_claims = history.lost;
     issue.stale = history.stale;
     issue.texts = Texts::Read(place);
     Ok(())
+}
+
+/// An offline claim, as [`read_offline`] reads it back.
+pub(super) fn write_offline(w: &mut Writer, offline: &Provisional) {
+    w.id(offline.id);
+    w.name(&offline.owner);
+    w.name(&offline.machine);
+    w.optional_name(offline.agent.as_ref());
+    w.optional_name(offline.thread.as_ref());
+    w.optional_shared(offline.where_.as_ref());
+}
+
+/// An offline claim, as [`write_offline`] wrote it.
+pub(super) fn read_offline(r: &mut Reader<'_>) -> Result<Provisional, Unreadable> {
+    Ok(Provisional {
+        id: r.id()?,
+        owner: r.name()?,
+        machine: r.name()?,
+        agent: r.optional_name()?,
+        thread: r.optional_name()?,
+        where_: r.optional_shared()?,
+    })
 }

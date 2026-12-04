@@ -24,7 +24,7 @@
 use std::collections::HashMap;
 
 use super::codec::{Reader, Unreadable, Writer};
-use super::text_codec::summary;
+use super::text_codec::{read_offline, summary, write_offline};
 use crate::event::Field;
 use crate::id::EventId;
 use crate::json::{Int, Value};
@@ -116,8 +116,9 @@ pub(crate) fn write_state(
     w.number(st.orphans);
     w.number(st.comment_count);
     w.count(st.last_by_thread.len());
-    for ((replica, thread), id) in &st.last_by_thread {
+    for ((replica, agent, thread), id) in &st.last_by_thread {
         w.text(replica);
+        w.optional_text(agent.as_deref());
         w.optional_text(thread.as_deref());
         w.id(*id);
     }
@@ -193,7 +194,7 @@ pub(crate) fn read_state(
     st.orphans = r.number()?;
     st.comment_count = r.number()?;
     for _ in 0..r.count()? {
-        let thread = (r.text()?, r.optional_text()?);
+        let thread = (r.text()?, r.optional_text()?, r.optional_text()?);
         st.last_by_thread.insert(thread, r.id()?);
     }
     for _ in 0..r.count()? {
@@ -375,6 +376,7 @@ fn read_issue(r: &mut Reader<'_>, knowledge: &mut Knowledge) -> Result<Issue, Un
         claim_generation: held.claim_generation,
         claim_history: Vec::new(),
         provisional_claims: held.provisional_claims,
+        released_offline: Vec::new(),
         lost_claims: Vec::new(),
         stale: Vec::new(),
         unconfirmed,
@@ -454,9 +456,7 @@ fn write_ownership(w: &mut Writer, issue: &Issue) {
     w.value(&Value::Int(issue.claim_generation.clone()));
     w.count(issue.provisional_claims.len());
     for offline in &issue.provisional_claims {
-        w.id(offline.id);
-        w.name(&offline.owner);
-        w.optional_shared(offline.where_.as_ref());
+        write_offline(w, offline);
     }
 }
 
@@ -465,11 +465,7 @@ fn read_ownership(r: &mut Reader<'_>) -> Result<Ownership, Unreadable> {
     let claim_generation = read_int(r)?;
     let mut provisional_claims = Vec::new();
     for _ in 0..r.count()? {
-        provisional_claims.push(Provisional {
-            id: r.id()?,
-            owner: r.name()?,
-            where_: r.optional_shared()?,
-        });
+        provisional_claims.push(read_offline(r)?);
     }
     Ok(Ownership {
         claim,

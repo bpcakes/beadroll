@@ -78,6 +78,10 @@ bead show app-zs43
 A confirmed claim belongs to its owner until release, close, or takeover.
 Other agents cannot claim it, and `bead ready` excludes it while held.
 
+`bead claim --next` does `ready`, `claim`, and `show` in one command: it claims
+the first ready issue as the remote has it now, passing over any that another
+agent claimed since your last sync, and prints the issue in full.
+
 On another machine, run these commands in any clone of the same repository:
 
 ```sh
@@ -96,6 +100,7 @@ sync first when you need the latest changes.
 | Task | Command |
 |---|---|
 | Find available work | `bead ready`, or `bead ready EPIC` for an epic's subtree |
+| Take the next available issue | `bead claim --next`, or `bead claim --next EPIC` within an epic's subtree |
 | Inspect an issue and its history | `bead show ID`, `bead log ID` |
 | List or search issues | `bead list`, `bead search "query"` |
 | See who is working on what | `bead claims` |
@@ -131,12 +136,19 @@ starts a session with `bead prime`, which reports its identity, held issues,
 workflow, and error codes.
 
 bead detects Claude Code, Codex, and Cursor session identities from their
-environments. A claim belongs to the agent thread that made it. To continue your
-own work in a new session:
+environments. A claim belongs to the agent thread that made it, so a new
+session holds nothing. `bead prime` names the issues other threads of the same
+agent hold on this machine, with their branch and how long each thread has been
+idle. To continue your own work in a new session:
 
 ```sh
 bead takeover ID -r "same task, new session"
 ```
+
+`bead prime` also names open issues whose branch a merge commit has brought
+into the default branch, to verify and close. It asks only the local
+repository, and leaves out work that was fast-forwarded, rebased, or squashed,
+which it cannot tell apart from the default branch's own commits.
 
 Use `--actor NAME` or `BEAD_ACTOR` for an explicit identity. Verify who owns a
 task before taking it over; claims never expire automatically.

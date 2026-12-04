@@ -14,6 +14,7 @@ mod parse;
 mod recap;
 mod report;
 mod spec;
+mod standing;
 mod tempdir;
 mod texts;
 
@@ -41,7 +42,8 @@ use spec::Scope;
 
 use crate::cli::paint::Color;
 use crate::commands::{
-    self, Context, Delivered, Failure, Held, Line, Outcome, SearchScope, Tone, Transition, VERSION,
+    self, Context, Delivered, Failure, Held, Line, Outcome, OutputMode, SearchScope, Tone,
+    Transition, VERSION,
 };
 
 /// Whether another state will be read to publish the command.
@@ -60,15 +62,6 @@ pub(crate) enum RunLifetime {
     Embedded,
     /// The process exits after the run, so what the command held need not be freed.
     Process,
-}
-
-/// The representation requested for command output.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum OutputMode {
-    /// Lines for a reader, painted on a terminal.
-    Human,
-    /// `--json`: one JSON document on standard output, errors as JSON on standard error.
-    Json,
 }
 
 #[cfg(test)]
@@ -345,8 +338,8 @@ fn execute(
     if let Some(problem) = actor.problem().filter(|_| ns.spec.name != "help") {
         return Err(Failure::new(Code::Validation, problem));
     }
-    let (outcome, network, remote) = match &ws {
-        Some(ws) if !free => dispatch(&Context { ws, actor: &actor }, &ns)?,
+    let (mut outcome, network, remote) = match &ws {
+        Some(ws) if !free => dispatch(&Context::new(ws, &actor, output_mode), &ns)?,
         _ => (
             free::run(&ns, ws.as_ref(), &actor, &settings, colors.stdout)?,
             NetworkMode::Online,
@@ -354,6 +347,7 @@ fn execute(
         ),
     };
     let notes = outcome.notes;
+    let delivered = outcome.delivered.take();
     let finished = finish(
         outcome,
         ws.as_ref().filter(|_| !free),
@@ -366,7 +360,8 @@ fn execute(
         return Ok(None);
     };
     said_after_the_answer(notes, output_mode, colors, &mut answer);
-    Ok(rendered(answer, output_mode, colors)?.map(Printed::from))
+    let text = rendered(answer, output_mode, colors)?;
+    Ok(text.map(|text| Printed { text, delivered }))
 }
 
 /// Writes to standard error what `answer` says after its first line, when its outcome's `notes`
@@ -429,8 +424,10 @@ fn finish(
         settled,
         held,
         count_warning,
-        // read by the command line before it calls this, to place the lines this returns
+        // read by the command line before it calls this, to place the lines this returns, and
+        // what follows the answer once it is written
         notes: _,
+        delivered: _,
     } = outcome;
     let ws = ws.filter(|_| !settled);
     // where what the command wrote goes, chosen before what it held is let go of: a write with no
@@ -542,6 +539,7 @@ fn dispatch(
         "info" => commands::info(ctx)?,
         "machines" => commands::machines(ctx, ns.text("name"))?,
         "claims" => commands::claims(ctx, real_seconds(&ctx.ws.settings.clock))?,
+        "claim" if ns.flag("next") => commands::claim_next(ctx, &ownership_args(ns))?,
         "claim" => commands::claim(ctx, &ownership_args(ns))?,
         "takeover" => commands::takeover(ctx, &ownership_args(ns))?,
         "release" => commands::release(ctx, &ownership_args(ns))?,
