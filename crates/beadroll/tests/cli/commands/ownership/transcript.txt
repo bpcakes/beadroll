@@ -321,7 +321,8 @@ Tracker 'ow': 1 ready, 1 held by you (ow-7), 1 claimed provisionally by you, off
 1. Find work  bead ready [ID] --json      unblocked issues nobody holds (ID: only its subtree)
               bead show ID --json         description, acceptance criteria, deps, comments, who holds it
               bead claims                 what others hold, on which branch, since when
-2. Take it    bead claim ID               exclusive once the remote accepts it; ALREADY_CLAIMED: pick another (bead update ID --status in_progress does the same)
+2. Take it    bead claim --next [ID]      the first ready issue (ID: only its subtree) as the remote has it now, claimed and printed in full: no ready or show needed
+              bead claim ID               exclusive once the remote accepts it; ALREADY_CLAIMED: pick another (bead update ID --status in_progress does the same)
 3. Work       bead comments add ID "..."  progress and decisions, for the next session and other agents
               bead update ID --notes "..." | --add-label L | --parent P
               bead create "title" --parent ID -t task
@@ -501,7 +502,8 @@ Tracker 'ow': 3 ready, 2 held by you (ow-2, ow-6). Last sync: <TIME>.
 1. Find work  bead ready [ID] --json      unblocked issues nobody holds (ID: only its subtree)
               bead show ID --json         description, acceptance criteria, deps, comments, who holds it
               bead claims                 what others hold, on which branch, since when
-2. Take it    bead claim ID               exclusive once the remote accepts it; ALREADY_CLAIMED: pick another (bead update ID --status in_progress does the same)
+2. Take it    bead claim --next [ID]      the first ready issue (ID: only its subtree) as the remote has it now, claimed and printed in full: no ready or show needed
+              bead claim ID               exclusive once the remote accepts it; ALREADY_CLAIMED: pick another (bead update ID --status in_progress does the same)
 3. Work       bead comments add ID "..."  progress and decisions, for the next session and other agents
               bead update ID --notes "..." | --add-label L | --parent P
               bead create "title" --parent ID -t task

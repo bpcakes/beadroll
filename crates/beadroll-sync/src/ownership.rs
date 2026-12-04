@@ -12,17 +12,18 @@ use beadroll_core::json::{Int, Object, Value};
 use beadroll_git::PushOutcome;
 use beadroll_store::{
     Actor, Endpoint, MetadataRead, PublicationState, Workspace, WorkspaceLock, ensure_replica_id,
-    remove, sweep_pending,
+    published_to, remove, sweep_pending,
 };
 
 use crate::error::Error;
 use crate::link::{Link, MergeFacts};
-use crate::receipts::{RetireAfterSuccess, Settlement, settle};
+use crate::receipts::{Receipts, RetireAfterSuccess, Settlement, settle};
 use crate::synchronise::{ROUNDS, Rebuild, conflict_detail, pause, refused, refused_attempt};
 use crate::tx::{SweptPending, Tx, locked, with_lock_deferred, writing};
 use crate::{NetworkMode, PublishMode};
 
 mod attempt;
+pub use attempt::Coordinated;
 use attempt::{AttemptOutcome, PendingAttempt, Recovery, RecoveryCheck};
 
 /// How an ownership change was made.
@@ -107,11 +108,45 @@ pub fn coordinated<E: From<Error>>(
     network_mode: NetworkMode,
     remote: Option<&OsStr>,
     signature: &str,
-    mut build: impl FnMut(&mut Tx<'_>, Mode) -> Result<Mode, E>,
+    build: impl FnMut(&mut Tx<'_>, Mode) -> Result<Mode, E>,
 ) -> Result<Mode, E> {
-    let remote = match connection(ws, network_mode, remote).map_err(E::from)? {
+    let receipts = Receipts::Retire;
+    coordinate(ws, actor, network_mode, remote, signature, receipts, build).map(|done| done.mode)
+}
+
+/// [`coordinated`], for a command whose repeat would not find its change made but choose again
+/// (`claim --next`): the receipt of the attempt the remote accepted, made now or by an earlier run
+/// and recognised under the store lock, stays until the caller has answered and retires it
+/// ([`crate::Accepted::retire`]), so that a run stopped before its answer is out is answered for
+/// by the next.
+pub fn coordinated_until_answered<E: From<Error>>(
+    ws: &Workspace,
+    actor: &Actor,
+    remote: Option<&OsStr>,
+    signature: &str,
+    build: impl FnMut(&mut Tx<'_>, Mode) -> Result<Mode, E>,
+) -> Result<Coordinated, E> {
+    let (online, receipts) = (NetworkMode::Online, Receipts::UntilAnswered);
+    coordinate(ws, actor, online, remote, signature, receipts, build)
+}
+
+/// [`coordinated`] and [`coordinated_until_answered`], with what becomes of an accepted attempt's
+/// receipt: `receipts`.
+fn coordinate<E: From<Error>>(
+    ws: &Workspace,
+    actor: &Actor,
+    network_mode: NetworkMode,
+    remote: Option<&OsStr>,
+    signature: &str,
+    receipts: Receipts,
+    mut build: impl FnMut(&mut Tx<'_>, Mode) -> Result<Mode, E>,
+) -> Result<Coordinated, E> {
+    let named = remote;
+    let remote = match connection(ws, network_mode, named).map_err(E::from)? {
         Connection::Remote(remote) => remote,
-        Connection::Local(mode) => return writing(ws, actor, |tx| build(tx, mode)),
+        Connection::Local(mode) => {
+            return writing(ws, actor, |tx| build(tx, mode)).map(Coordinated::unpushed);
+        }
     };
     let mut link = Link::new(ws, &remote).map_err(E::from)?;
     let replica = ensure_replica_id(&ws.settings).map_err(|e| E::from(e.into()))?;
@@ -120,12 +155,13 @@ pub fn coordinated<E: From<Error>>(
         replica: &replica,
         actor,
         signature,
+        receipts,
     };
     // a push of ours that got no answer, with its answer and deferred receipts: it may have landed
     let mut recovery = Recovery::Ready;
     let mut rebuild = Rebuild::Available;
     for attempt in 1..=ROUNDS {
-        let round = with_lock_deferred(ws, |lock, deferred| -> Result<Option<Mode>, Round<E>> {
+        let round = with_lock_deferred(ws, |lock, deferred| -> Answered<E> {
             // under the lock: ownership is decided against the head as it is now
             let tip = link.fetch()?;
             let mut merged = link.merge_from(tip.as_deref(), deferred)?;
@@ -160,7 +196,7 @@ pub fn coordinated<E: From<Error>>(
             let prepared = deferred.push_prepared(prepared);
             if built.is_err() {
                 // refused, but the fetch took in what the remote holds: that is published
-                note_fetched(ws, &remote_counts);
+                note_fetched(ws, &remote, named, &remote_counts);
             }
             let answer = built?;
             if prepared.append(ws)? {
@@ -170,16 +206,20 @@ pub fn coordinated<E: From<Error>>(
                 ws.set_wrote(PublicationState::Unpublished);
             }
             if prepared.ownership.is_empty() {
+                // nothing to push, so no publication records what the fetch took in: it is the
+                // remote's all the same, and not this machine's to publish
+                note_fetched(ws, &remote, named, &remote_counts);
                 stale.retire()?; // nothing to settle: this command went through
-                return Ok(Some(answer));
+                return Ok(Some(Coordinated::unpushed(answer)));
             }
             let pending = PendingAttempt::prepare(ws, &prepared.ownership, signature, answer)?;
             let outcome = pending.publish(ws, &mut link, tip.as_deref())?;
             match outcome {
                 AttemptOutcome::Confirmed(confirmed) => {
                     // Remove the confirmed pending twin, retire older receipts, then drop this
-                    // attempt's receipt; `prepared.ownership` stays in `deferred` until unlock.
-                    let answer = confirmed.finish(stale)?;
+                    // attempt's receipt unless `receipts` keeps it until the answer;
+                    // `prepared.ownership` stays in `deferred` until unlock.
+                    let answer = confirmed.finish(stale, receipts)?;
                     published(ws, &mut link, &remote)?;
                     Ok(Some(answer))
                 }
@@ -217,6 +257,7 @@ struct RequestContext<'a> {
     replica: &'a str,
     actor: &'a Actor,
     signature: &'a str,
+    receipts: Receipts,
 }
 
 /// Resolves any in-flight recovery, accepted retry receipts, and unsettled local attempts after a
@@ -239,7 +280,7 @@ fn settle_before_build(
             ws.record_commit();
             note_remote_published(ws, request.remote, &facts.remote_counts);
             drop_confirmed_pending(&facts.confirmed_pending)?;
-            let answer = recovered.finish()?;
+            let answer = recovered.finish(request.receipts)?;
             return Ok(BeforeBuild::Done(Some(answer)));
         }
         RecoveryCheck::Unconfirmed(still) => *recovery = still,
@@ -258,8 +299,11 @@ fn settle_before_build(
             ws.record_commit();
             note_remote_published(ws, request.remote, &facts.remote_counts);
             drop_confirmed_pending(&facts.confirmed_pending)?;
-            recognized.finish()?;
-            return Ok(BeforeBuild::Done(Some(Mode::Online)));
+            let accepted = recognized.finish(request.receipts)?;
+            return Ok(BeforeBuild::Done(Some(Coordinated {
+                mode: Mode::Online,
+                accepted,
+            })));
         }
         Ok(Settlement::New(new)) => {
             // Remove confirmed pending twins from this merge before retiring stale receipts or
@@ -302,6 +346,10 @@ fn drop_confirmed_pending(paths: &[PathBuf]) -> Result<(), Error> {
         None => Ok(()),
     }
 }
+
+/// What a round of [`coordinated`] comes to: the command's answer, `None` to decide again, or why
+/// it stopped.
+type Answered<E> = Result<Option<Coordinated>, Round<E>>;
 
 /// Why a round of [`coordinated`] stopped: the protocol's own failure, which one rebuild of a
 /// damaged sync repository may cure, or the command's.
@@ -359,15 +407,31 @@ fn note_remote_published(ws: &Workspace, remote: &Endpoint, counts: &HashMap<Str
     ws.set_wrote(PublicationState::Published);
 }
 
-/// A command refused after its fetch merged the remote in: each file the remote holds is
-/// published as far as the remote holds it, raised and never lowered, so that what the fetch
-/// brought (another machine's events) is not counted as this machine's to publish, while what is
-/// only here still is. Bookkeeping, as `note_sync` is: it never turns the refusal into another
-/// failure.
-fn note_fetched(ws: &Workspace, remote: &HashMap<String, usize>) {
+/// A command refused after its fetch merged the remote in, or one that went through with nothing
+/// of ownership to push (a claim of an issue already held, `claim --next` with nothing ready): each
+/// file the remote holds is published as far as the remote holds it, raised and never lowered, so
+/// that what the fetch brought (another machine's events) is not counted as this machine's to
+/// publish, while what is only here still is. Only `endpoint`'s counts are raised, and saved with
+/// it as their place (`published_to`), as `note_sync` saves its own. Counts of another place are
+/// left as they are, and so are counts with no place recorded when a remote is `named` for this
+/// call: those are the usual remote's, as `unpublished_count` reads them. Bookkeeping, as
+/// `note_sync` is: it never turns the refusal into another failure, nor the answer into one.
+fn note_fetched(
+    ws: &Workspace,
+    endpoint: &Endpoint,
+    named: Option<&OsStr>,
+    remote: &HashMap<String, usize>,
+) {
     let Ok(meta) = ws.metadata(MetadataRead::Lenient) else {
         return;
     };
+    let theirs = match meta.value("published_to") {
+        Some(to) => *to == published_to(ws, endpoint),
+        None => named.is_none(),
+    };
+    if !theirs {
+        return;
+    }
     let counts = meta.published();
     let mut updated = Vec::new();
     let mut added = Vec::new();
@@ -396,14 +460,15 @@ fn note_fetched(ws: &Workspace, remote: &HashMap<String, usize>) {
     for (name, held) in updated.into_iter().chain(added) {
         published.insert(name.to_owned(), Value::Int(held));
     }
-    let _ = ws.save_meta(&[("published", Value::from(published))]);
+    let place = ("published_to", published_to(ws, endpoint));
+    let _ = ws.save_meta(&[("published", Value::from(published)), place]);
 }
 
 /// Settlement either allows a fresh transaction (carrying its deferred receipt batch) or finishes
 /// this round (retrying on `None`).
 enum BeforeBuild {
     Build(RetireAfterSuccess),
-    Done(Option<Mode>),
+    Done(Option<Coordinated>),
 }
 
 /// Whether this request reaches a coordination remote or writes provisionally on this machine.

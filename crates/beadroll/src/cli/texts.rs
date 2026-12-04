@@ -41,6 +41,11 @@ const COMMANDS: &[Row] = &[
         "claim ID...",
         "take ownership (or: update ID --status in_progress)",
     ),
+    row(
+        "",
+        "claim --next [ID]",
+        "take the first ready issue and print it in full; ID: only its subtree",
+    ),
     row("", "comments add ID TEXT", "record progress and decisions"),
     row(
         "",
@@ -137,6 +142,12 @@ const STEPS: &[Row] = &[
     ),
     row(
         "2. Take it",
+        "bead claim --next [ID]",
+        "the first ready issue (ID: only its subtree) as the remote has it now, claimed and \
+         printed in full: no ready or show needed",
+    ),
+    row(
+        "",
         "bead claim ID",
         "exclusive once the remote accepts it; ALREADY_CLAIMED: pick another (bead update ID \
          --status in_progress does the same)",

@@ -238,3 +238,38 @@ fn a_receipt_signs_every_destination_with_its_value_or_default() {
          \"reason\": \"done\", \"recursive\": false, \"remote\": null}"
     );
 }
+
+/// `claim` gained `--next` after its receipts were first signed: a claim by id signs to the bytes
+/// it did (above), and one with `--next` signs the flag and its scope, so neither answers for the
+/// other.
+#[test]
+fn a_receipt_signs_an_argument_its_command_gained_later_only_when_given() {
+    assert_eq!(
+        parsed(&["claim", "--next"]).asked(),
+        "{\"command\": \"claim\", \"ids\": null, \"next\": true, \"offline\": false, \
+         \"remote\": null}"
+    );
+    assert_eq!(
+        parsed(&["claim", "A", "--next", "--remote", "r"]).asked(),
+        "{\"command\": \"claim\", \"ids\": [\"A\"], \"next\": true, \"offline\": false, \
+         \"remote\": \"r\"}"
+    );
+}
+
+#[test]
+fn a_flag_that_makes_a_positional_a_scope_takes_one_value_of_it_at_most() {
+    let ns = parsed(&["claim", "--next"]);
+    assert!(ns.flag("next"));
+    assert!(ns.texts("ids").is_empty());
+    assert_eq!(texts(&parsed(&["claim", "--next", "A"]), "ids"), ["A"]);
+    assert_eq!(texts(&parsed(&["claim", "A", "--next"]), "ids"), ["A"]);
+    let several = "the argument '--next' cannot be used with more than one <ID>";
+    assert_eq!(usage(&["claim", "--next", "A", "B"]), several);
+    assert_eq!(usage(&["claim", "A", "--next", "B"]), several);
+    // without the flag the positional is what it was: required, and any number
+    let ns = parsed(&["claim", "A", "B"]);
+    assert!(!ns.flag("next"));
+    assert_eq!(texts(&ns, "ids"), ["A", "B"]);
+    assert!(usage(&["claim"]).contains("<ID>"));
+    assert!(usage(&["claim", "--offline"]).contains("<ID>"));
+}
