@@ -4,43 +4,14 @@
 
 use std::fs::OpenOptions;
 use std::io::Write as _;
-use std::path::PathBuf;
-use std::time::Duration;
 
-use beadroll_test_support::{
-    Json, Machine, executable, git_on_path, segments, shell_quoted, within,
-};
+use beadroll_store::glob_ending;
+use beadroll_test_support::{Gate, Json, Machine, beside, parse_json, segments};
 
 use super::{column, owner, settle, two_machines};
 
 /// The hook that stops a claim after the remote took its push, before bead hears back.
 const CRASH_AFTER_PUSH: &str = "BEAD_TEST_CRASH_AFTER_PUSH";
-
-/// A directory holding a `git` that, at the first fetch, touches `held.ready` in the sandbox and
-/// waits for `held.go` (a minute at most) before running the git on `PATH`; every other git runs
-/// at once. With the directory put first on `PATH`: a process held inside its first fetch, which
-/// the test lets go once it has acted. Black-box, so that it holds any bead under test.
-fn holding_first_fetch(sandbox: &beadroll_test_support::Sandbox) -> (PathBuf, PathBuf, PathBuf) {
-    let git = git_on_path();
-    let root = sandbox.root();
-    let (once, ready, go) = (
-        root.join("held"),
-        root.join("held.ready"),
-        root.join("held.go"),
-    );
-    let script = format!(
-        "#!/bin/sh\nif [ \"$1\" = fetch ] && mkdir {} 2>/dev/null; then\n  touch {}\n  n=0\n  \
-         while [ ! -f {} ] && [ \"$n\" -lt 1200 ]; do sleep 0.05; n=$((n+1)); done\nfi\nexec {} \"$@\"\n",
-        shell_quoted(&once),
-        shell_quoted(&ready),
-        shell_quoted(&go),
-        shell_quoted(&git),
-    );
-    let folder = root.join("holding-git");
-    std::fs::create_dir(&folder).unwrap();
-    executable(folder.join("git"), script);
-    (folder, ready, go)
-}
 
 /// A claim the remote accepted but never acknowledged is not counted until a retry finds it
 /// there; the retry claims nothing again, and every machine sees the same owner.
@@ -128,41 +99,66 @@ fn a_claim_stopped_before_its_push_leaves_no_false_owner() {
     assert!(owner(&issue).contains("b-thread"), "{issue:?}");
 }
 
-/// A sync that fetched before a claim from the same machine was accepted, and whose
-/// acknowledgement was lost, does not void that claim: it stands everywhere.
+/// The ids of the attempts `machine` has pending: written, and not yet found on the remote.
+fn pending_attempts(machine: &Machine) -> Vec<Json> {
+    let files = glob_ending(&machine.store().join("pending"), ".json");
+    let stems = files.iter().map(|path| path.file_stem().unwrap().to_str());
+    stems.map(|id| Json::from(id.unwrap())).collect()
+}
+
+/// A sync whose fetch read the remote before a claim of this machine landed there, the claim's
+/// acknowledgement lost, settles that claim against the head as it is under the store lock, not
+/// the one it fetched: its first round confirms the claim, which stands everywhere. Settled against
+/// the head it fetched, which lacks the claim, the round would push a fence that the remote refuses,
+/// the claim being on it already, and only a second round would confirm the claim.
 #[test]
-fn a_sync_that_fetched_before_a_lost_acknowledgement_does_not_void_it() {
+fn a_sync_that_fetched_before_a_lost_acknowledgement_confirms_it_in_its_first_round() {
     let sandbox = crate::sandbox();
-    let (a, b, x, _) = two_machines(&sandbox);
-    let (holding, ready, go) = holding_first_fetch(&sandbox);
-    let mut path = holding.into_os_string();
-    path.push(":");
-    path.push(std::env::var_os("PATH").expect("the test's PATH"));
-    let (crashed, synced) = std::thread::scope(|scope| {
-        let syncing = scope.spawn(|| {
-            let sync = a.cmd(["sync", "--json"]).env("PATH", &path);
-            sync.thread("a-sync").run()
-        });
-        let held = within(Duration::from_secs(20), || {
-            ready.exists() || syncing.is_finished()
-        });
-        let crashed = (held && ready.exists()).then(|| {
-            // the sync is inside its first fetch
-            let claim = a.cmd(["claim", &x]).env(CRASH_AFTER_PUSH, "1");
-            claim.thread("a-claimer").run() // accepted, unacknowledged
-        });
-        std::fs::write(&go, b"").unwrap();
-        (crashed, syncing.join().expect("the sync's thread"))
-    });
-    let crashed = crashed.expect("the sync never reached its first fetch");
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
-    assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
+    let a = crate::rust_only(&sandbox, "a");
+    a.bead(["init", "--prefix", "ex"]);
+    let x = a.bead(["create", "Issue X"]).unwrap()["id"].clone();
+    let x = x.as_str().unwrap();
+    a.bead(["sync"]);
+    let b = Machine::new(&sandbox, "b");
     b.bead(["sync"]);
-    let issue = b.show(&x);
+    let head = || {
+        let head = sandbox.origin_git(["rev-parse", "refs/beads/journal"]);
+        head.trim().to_owned()
+    };
+    let fetched = Gate::new(&sandbox, "fetched");
+    let failpoints = fetched.at("fetch.fetched");
+    let (synced, met) = beside(
+        || {
+            let sync = a.cmd(["sync", "--json"]).thread("a-sync");
+            sync.env("BEAD_FAILPOINTS", &failpoints).run()
+        },
+        |finished| {
+            fetched.meet(finished, || {
+                // the sync has fetched, before taking the lock: the head it fetched is this one
+                let stale = head();
+                let claim = a.cmd(["claim", x]).env(CRASH_AFTER_PUSH, "1");
+                let crashed = claim.thread("a-claimer").run(); // accepted, unacknowledged
+                (stale, head(), crashed, pending_attempts(&a))
+            })
+        },
+    );
+    let (stale, claimed, crashed, attempts) = met.expect("the sync never reached its fetch");
+    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
+    // the claim landed after the sync's fetch: the head the sync goes on with is stale
+    assert_ne!(stale, claimed);
+    assert_eq!(attempts.len(), 1, "{attempts:?}");
+    assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
+    let report = parse_json(&synced.stdout).expect("the sync's report");
+    // settled against the head the lock found: confirmed by the first round, with no fence over it
+    assert_eq!(report["attempts"].as_i64(), Some(1), "{report:?}");
+    assert_eq!(report["confirmed"], Json::Array(attempts), "{report:?}");
+    assert_eq!(report["tip"].as_str(), Some(claimed.as_str()), "{report:?}");
+    assert!(pending_attempts(&a).is_empty());
+    b.bead(["sync"]);
+    let issue = b.show(x);
     // the accepted claim stands everywhere
     assert!(owner(&issue).contains("a-claimer"), "{issue:?}");
-    let ops = column(&b.bead(["log", &x]).unwrap(), "op");
-    assert!(!ops.contains(&Json::from("void")), "{ops:?}");
+    assert_eq!(a.show(x)["claim"], issue["claim"]);
 }
 
 /// The torn tail a crash leaves halfway through an append is skipped by readers, and set aside
