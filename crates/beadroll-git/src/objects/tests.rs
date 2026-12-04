@@ -262,3 +262,39 @@ fn an_unreadable_batch_answer_ends_the_reading() {
     }
     assert_eq!(batch_answers(b"", 2), [None, None]);
 }
+
+/// An object's type is found without reading it, as git finds it at each question: a blob, a
+/// tree, and `None` for one that is missing, including one removed after the git started. A name
+/// git cannot be asked about is no answer, never `None`.
+#[test]
+fn a_kind_is_found_as_git_finds_it_now_and_a_missing_object_is_none() {
+    for format in ["sha1", "sha256"] {
+        let (dir, env) = crate::testing::bare(format);
+        let blob = env
+            .git(["hash-object", "-w", "--stdin"])
+            .input(b"a record\n".to_vec())
+            .string()
+            .unwrap();
+        let commit = journal_commit(&env);
+        let tree = env
+            .git(["rev-parse", &format!("{commit}^{{tree}}")])
+            .string()
+            .unwrap();
+        let mut objects = Objects::new(&env);
+        assert_eq!(objects.kind(&blob), Ok(Some("blob".to_owned())), "{format}");
+        assert_eq!(objects.kind(&tree), Ok(Some("tree".to_owned())), "{format}");
+        let loose = dir
+            .path()
+            .join("r.git/objects")
+            .join(&blob[..2])
+            .join(&blob[2..]);
+        std::fs::remove_file(loose).unwrap();
+        assert_eq!(
+            objects.kind(&blob),
+            Ok(None),
+            "{format}: gone since the git started"
+        );
+        assert_eq!(objects.kind(""), Err(NoAnswer));
+        assert_eq!(objects.kind("a\nb"), Err(NoAnswer));
+    }
+}

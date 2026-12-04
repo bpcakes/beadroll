@@ -9,9 +9,10 @@ use std::path::Path;
 use beadroll_core::code::Code;
 use beadroll_store::{Endpoint, Workspace, claim_files, pending_dir, replica_id};
 use beadroll_sync::{Error, Link, PublishMode, PublishOutcome, locked, synchronise};
-use beadroll_test_support::{Machine, Sandbox};
+use beadroll_test_support::{Machine, Sandbox, shell_quoted};
 
 use super::super::published;
+use super::super::standalone::refusing_path;
 use crate::support::{
     Gate, actor, alongside, claim_command, pending_ids, sandbox, text, workspace,
 };
@@ -170,11 +171,6 @@ fn a_new_blob_of_the_tree_to_publish_gone_before_the_push_is_damage_the_command_
     let me = replica_id(&ws.settings).unwrap().unwrap();
     let segment = ws.events_dir.join(&me).join("000001.jsonl");
     let git_dir = ws.dir.join("sync.git");
-    let lose = |path: &Path| {
-        let oid = blob_name(path, &git_dir);
-        let oid = oid.trim();
-        fs::remove_file(git_dir.join("objects").join(&oid[..2]).join(&oid[2..])).unwrap();
-    };
     let paused = |gate: &Gate| {
         let faults = gate.at("publish.preflight");
         workspace(&a, sandbox.origin(), &[("BEAD_FAILPOINTS", &faults)])
@@ -184,7 +180,7 @@ fn a_new_blob_of_the_tree_to_publish_gone_before_the_push_is_damage_the_command_
     let paused_first = paused(&first);
     let (synced, met) = alongside(
         || synchronise(&paused_first, &origin),
-        |done| first.meet(done, || lose(&segment)),
+        |done| first.meet(done, || lose(&git_dir, &segment)),
     );
     let synced = synced.unwrap();
     assert_eq!(met, Some(()));
@@ -196,18 +192,9 @@ fn a_new_blob_of_the_tree_to_publish_gone_before_the_push_is_damage_the_command_
     let claiming = Gate::new(&sandbox, "claim-new-blob");
     let paused_claim = paused(&claiming);
     let pending = pending_dir(&ws);
-    let lose_attempt = || {
-        let attempts: Vec<_> = fs::read_dir(&pending)
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
-            .collect();
-        assert_eq!(attempts.len(), 1, "{attempts:?}");
-        lose(&attempts[0]);
-    };
     let (claimed, met) = alongside(
         || claim_command(&paused_claim, &actor(&a), &key),
-        |done| claiming.meet(done, lose_attempt),
+        |done| claiming.meet(done, || lose_attempt(&git_dir, &pending)),
     );
     claimed.unwrap();
     assert_eq!(met, Some(()));
@@ -215,6 +202,64 @@ fn a_new_blob_of_the_tree_to_publish_gone_before_the_push_is_damage_the_command_
     assert!(pending_ids(&ws).is_empty(), "no attempt left pending");
     assert_eq!(claim_files(&ws).unwrap().len(), 1, "the claim, confirmed");
     assert_ne!(sandbox.remote_journal(), head);
+}
+
+/// With no persistent git to ask, the blobs a push would send are found by one standalone
+/// `cat-file --batch-check`: a claim's own attempt blob gone before the push is damage the claim
+/// recovers from all the same, making `sync.git` again and leaving nothing pending.
+#[test]
+fn a_new_blob_gone_before_a_standalone_check_is_damage_the_claim_recovers_from() {
+    let sandbox = sandbox();
+    let (a, ws, key) = published(&sandbox);
+    let git_dir = ws.dir.join("sync.git");
+    let pending = pending_dir(&ws);
+    let checked = sandbox.root().join("batch-checks");
+    let count = format!(
+        "case \" $* \" in *' --batch-check '*) echo checked >> {} ;; esac\n",
+        shell_quoted(&checked)
+    );
+    let (path, gits) = refusing_path(&sandbox, &count);
+    let claiming = Gate::new(&sandbox, "claim-standalone-check");
+    let faults = claiming.at("publish.preflight");
+    let vars = [
+        ("PATH", path.as_str()),
+        ("BEAD_FAILPOINTS", faults.as_str()),
+    ];
+    let paused = workspace(&a, sandbox.origin(), &vars);
+
+    let (claimed, met) = alongside(
+        || claim_command(&paused, &actor(&a), &key),
+        |done| claiming.meet(done, || lose_attempt(&git_dir, &pending)),
+    );
+    claimed.unwrap();
+    assert_eq!(met, Some(()));
+    assert_eq!(damaged(&ws), 1, "sync.git was made again");
+    assert!(pending_ids(&ws).is_empty(), "no attempt left pending");
+    assert_eq!(claim_files(&ws).unwrap().len(), 1, "the claim, confirmed");
+    assert!(gits().lines().any(|line| line == "refused cat-file"));
+    let checks = fs::read_to_string(&checked).unwrap_or_default();
+    assert!(
+        checks.lines().count() >= 2,
+        "checked standalone, before and after: {checks:?}"
+    );
+}
+
+/// Removes the loose blob that the file at `path` hashes to from the repository at `git_dir`.
+fn lose(git_dir: &Path, path: &Path) {
+    let oid = blob_name(path, git_dir);
+    let oid = oid.trim();
+    fs::remove_file(git_dir.join("objects").join(&oid[..2]).join(&oid[2..])).unwrap();
+}
+
+/// [`lose`] for the one pending attempt in `pending`, the blob a claim's tree holds for it.
+fn lose_attempt(git_dir: &Path, pending: &Path) {
+    let attempts: Vec<_> = fs::read_dir(pending)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .collect();
+    assert_eq!(attempts.len(), 1, "{attempts:?}");
+    lose(git_dir, &attempts[0]);
 }
 
 /// What git says to `args` in the repository at `git_dir`.

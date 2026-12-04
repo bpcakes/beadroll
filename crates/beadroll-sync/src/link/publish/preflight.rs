@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 
-use beadroll_git::Object as GitObject;
+use beadroll_git::{NoAnswer, Object as GitObject};
 use beadroll_store::{Workspace, complete_prefix, layout};
 
 use crate::error::Error;
@@ -60,37 +60,52 @@ impl Link<'_> {
         Ok(None)
     }
 
-    /// Checks that each blob of `oids`, which a push would send, is in `sync.git` as a blob, in one
-    /// `cat-file --batch-check` and without reading any. A prune racing the publish can take one
-    /// after the tree was made, and the push would then fail as a push. One missing, or of another
-    /// type, is `SYNC_REPO_DAMAGED`, which the command recovers from by making `sync.git` again.
+    /// Checks that each blob of `oids`, which a push would send, is in `sync.git` as a blob, without
+    /// reading any: asked of the link's persistent reader, and what no persistent git answers of a
+    /// standalone `cat-file --batch-check`, so that a command starts no git for it. A prune racing
+    /// the publish can take one after the tree was made, and the push would then fail as a push.
+    /// One missing, or of another type, is `SYNC_REPO_DAMAGED`, which the command recovers from by
+    /// making `sync.git` again.
     pub(super) fn outgoing_present<'a>(
         &mut self,
         oids: impl Iterator<Item = &'a str>,
     ) -> Result<(), Error> {
-        let oids: BTreeSet<&str> = oids.collect();
-        if oids.is_empty() {
+        let oids: Vec<&str> = oids.collect::<BTreeSet<_>>().into_iter().collect();
+        let mut found = 0;
+        for &oid in &oids {
+            match self.helpers.objects.kind(oid) {
+                Ok(Some(kind)) if kind == "blob" => found += 1,
+                Ok(_) => return Err(self.lost_outgoing(oid)),
+                Err(NoAnswer) => break, // the rest, standalone
+            }
+        }
+        let rest = &oids[found..];
+        if rest.is_empty() {
             return Ok(());
         }
         let mut input = Vec::new();
-        for oid in &oids {
+        for oid in rest {
             input.extend_from_slice(oid.as_bytes());
             input.push(b'\n');
         }
         let args = ["cat-file", "--batch-check"].map(OsStr::new);
         let answer = self.git(&args, Some(input))?;
         let mut lines = answer.lines();
-        for oid in oids {
+        for &oid in rest {
             // `OID blob SIZE`, or `OID missing`
             let line = lines.next().unwrap_or_default();
             let mut fields = line.split(' ');
             if fields.next() != Some(oid) || fields.next() != Some("blob") {
-                return Err(self.damage(&format!(
-                    "blob {oid}, of the tree to publish, is missing or not a blob"
-                )));
+                return Err(self.lost_outgoing(oid));
             }
         }
         Ok(())
+    }
+
+    fn lost_outgoing(&self, oid: &str) -> Error {
+        self.damage(&format!(
+            "blob {oid}, of the tree to publish, is missing or not a blob"
+        ))
     }
 
     /// The content of blob `oid`, read for the preflight of a publish onto `commit`, checked

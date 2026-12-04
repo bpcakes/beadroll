@@ -78,7 +78,20 @@ impl Objects {
         self.ask("contents", name)
     }
 
+    /// The type of the object `name` names (`blob`, `tree`, `commit` or `tag`), found but not
+    /// read, as git finds it now; `None` when git says it is missing (or the name ambiguous). No
+    /// answer when git cannot be asked or answers outside the protocol, which says nothing of the
+    /// object.
+    pub fn kind(&mut self, name: &str) -> Result<Option<String>, NoAnswer> {
+        Ok(self.found("info", name)?.map(|object| object.kind))
+    }
+
     fn ask(&mut self, command: &str, name: &str) -> Result<Object, NoAnswer> {
+        // missing: the git itself is fine
+        self.found(command, name)?.ok_or(NoAnswer)
+    }
+
+    fn found(&mut self, command: &str, name: &str) -> Result<Option<Object>, NoAnswer> {
         if name.is_empty() || name.contains(['\n', '\r']) {
             return Err(NoAnswer);
         }
@@ -87,8 +100,7 @@ impl Objects {
             slot @ None => slot.insert(Session::start(&self.env, ["cat-file", "--batch-command"])?),
         };
         match ask(session, command, name) {
-            Ok(Some(object)) => Ok(object),
-            Ok(None) => Err(NoAnswer), // missing: the git itself is fine
+            Ok(found) => Ok(found),
             Err(NoAnswer) => {
                 self.session = None;
                 Err(NoAnswer)

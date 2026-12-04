@@ -118,6 +118,13 @@ pub(super) fn without_kept_gits(
     a: &Machine,
     ahead: &str,
 ) -> (Workspace, impl Fn() -> String) {
+    let (path, gits) = refusing_path(sandbox, ahead);
+    (workspace(a, sandbox.origin(), &[("PATH", &path)]), gits)
+}
+
+/// The `PATH` of [`without_kept_gits`], for a store opened with other settings beside it, with
+/// what its wrapper logged so far.
+pub(super) fn refusing_path(sandbox: &Sandbox, ahead: &str) -> (String, impl Fn() -> String) {
     let shims = sandbox.root().join("refusing-shims");
     fs::create_dir_all(&shims).unwrap();
     let log = sandbox.root().join("gits.log");
@@ -130,8 +137,5 @@ pub(super) fn without_kept_gits(
     executable(shims.join("git"), script);
     let path = std::env::var("PATH").unwrap_or_default();
     let path = format!("{}:{path}", shims.display());
-    let refusing = workspace(a, sandbox.origin(), &[("PATH", &path)]);
-    (refusing, move || {
-        fs::read_to_string(&log).unwrap_or_default()
-    })
+    (path, move || fs::read_to_string(&log).unwrap_or_default())
 }
