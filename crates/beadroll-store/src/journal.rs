@@ -4,6 +4,7 @@
 use std::borrow::Borrow;
 use std::fs::OpenOptions;
 use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -19,8 +20,8 @@ use crate::{
     error::Error,
     failpoint::{Fired, kill_self},
     fs::{
-        content_sum, dir_entries, fsync, glob_ending, has_suffix, private_dirs, read, read_keyed,
-        write_atomic,
+        Unflushed, content_sum, dir_entries, flush_parent, flush_up_to, fsync, glob_ending,
+        has_suffix, private_dirs, read, read_keyed, write_atomic, write_atomic_unflushed,
     },
     layout,
     listing::Stamp,
@@ -256,20 +257,29 @@ pub fn active_segment(ws: &Workspace, replica: &str) -> Result<PathBuf, Error> {
 }
 
 /// Appends sequential events to this machine's journal, after repairing any torn tail. Called with
-/// the store lock held. With the `append.mid` failpoint set, the first half of the line is written
-/// and flushed before it is passed (`torn-sigkill` fsyncs that half and dies there).
+/// the store lock held. An append that begins a segment, new or left empty, flushes the journal's
+/// directory before writing to it ([`flush_parent`], the failpoint `dir-flush:<part>` naming the
+/// segment), so that a power loss does not take the segment back with what it holds, and a flush
+/// that fails or never ran leaves it empty for the next append to flush again. The journal's first
+/// segment flushes every directory up to `BEAD_HOME`'s own entry ([`flush_up_to`]): the machine's,
+/// the events directory, the workspace's, `BEAD_HOME`, which holds the identity the records carry,
+/// and the one that holds `BEAD_HOME`. With the
+/// `append.mid` failpoint set, the first half of the line is written and flushed before it is
+/// passed (`torn-sigkill` fsyncs that half and dies there).
 pub fn append_events(
     ws: &Workspace,
     replica: &str,
     events: impl IntoIterator<Item = impl Borrow<Value>>,
 ) -> Result<(), Error> {
     let folder = ws.events_dir.join(replica);
-    for segment in glob_ending(&folder, ".jsonl") {
-        repair_tail(ws, &segment)?;
+    let segments = glob_ending(&folder, ".jsonl");
+    for segment in &segments {
+        repair_tail(ws, segment)?;
     }
     let path = active_segment(ws, replica)?;
+    let failpoints = &ws.settings.failpoints;
     if let Some(parent) = path.parent() {
-        private_dirs(parent)?;
+        private_dirs(parent, failpoints)?;
     }
     let data = encode_events(events)?;
     let mut file = OpenOptions::new()
@@ -280,9 +290,14 @@ pub fn append_events(
         .map_err(|e| IoError::at(&e, &path))?;
     // Seek to the end before writing so Darwin checks the file-size limit against the correct
     // descriptor offset.
-    file.seek(SeekFrom::End(0))
+    let began = file
+        .seek(SeekFrom::End(0))
         .map_err(|e| IoError::at(&e, &path))?;
-    let failpoints = &ws.settings.failpoints;
+    if began == 0 && segments.iter().all(|segment| *segment == path) {
+        flush_up_to(&path, &ws.settings.home()?, failpoints)?;
+    } else if began == 0 {
+        flush_parent(&path, failpoints)?;
+    }
     let mut rest: &[u8] = &data;
     if failpoints.has("append.mid") {
         let (half, after) = data.split_at(data.len() / 2);
@@ -319,12 +334,55 @@ pub fn extend_segment(path: &Path, more: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
-/// Writes an attempt whole: a reader sees all of it or none of it. The attempt names listed in
-/// this phase are forgotten, since a directory that gains a file within one tick of its listing
-/// keeps its identity, and so is the identity taken of the file ([`Workspace::forget_claims`]).
+/// Writes an attempt of this machine's accepted here, `events/<machine>/claims/<id>.json`, whole,
+/// its directory flushed after it: a reader sees all of it or none of it, and once it returns a
+/// power loss leaves it there. The machine's first accepted claim in the workspace (no other in
+/// its directory) first flushes every directory up to `BEAD_HOME`'s own entry ([`flush_up_to`]),
+/// as its first segment does, and a failure there leaves no claim for the next to count as first:
+/// a claim, which offline has no copy on the remote, is never recorded under an identity or in a
+/// directory a power loss could take back. The attempt names listed in this phase
+/// are forgotten, since a directory that gains a file within one tick of its listing keeps its
+/// identity, and so is the identity taken of the file ([`Workspace::forget_claims`]).
 pub fn write_attempt_file(ws: &Workspace, path: &Path, events: &[Value]) -> Result<(), Error> {
     let data = encode_events(events)?;
-    write_atomic(path, &data, FileMode::Private, &ws.settings.failpoints)?;
+    let failpoints = &ws.settings.failpoints;
+    let claims = path.parent();
+    let first = claims.is_some_and(|claims| first_claim(claims, path));
+    // before the claim, as a first segment's before its first record: a chain flush that fails
+    // leaves no claim, so the next is a first claim still and flushes the chain again
+    if let Some(claims) = claims.filter(|_| first) {
+        private_dirs(claims, failpoints)?;
+        flush_up_to(claims, &ws.settings.home()?, failpoints)?;
+    }
+    write_atomic(path, &data, FileMode::Private, failpoints)?;
+    ws.forget_claims(path);
+    Ok(())
+}
+
+/// Whether `claims` holds no attempt but the one at `path`, the machine's first claim there. The
+/// listing stops at the first other attempt it meets, so a claim costs no more than the first few
+/// entries however many claims the machine has; a directory that is not there or cannot be read
+/// holds none, which costs at most a flush of the directories above it.
+fn first_claim(claims: &Path, path: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(claims) else {
+        return true;
+    };
+    !entries.filter_map(Result::ok).any(|entry| {
+        let other = entry.path();
+        other.as_os_str().as_bytes().ends_with(b".json") && other != path
+    })
+}
+
+/// [`write_attempt_file`], the flush of its directory left to `unflushed`: a pending attempt,
+/// flushed into `pending/` at once with its receipt.
+pub fn write_attempt_file_unflushed(
+    ws: &Workspace,
+    path: &Path,
+    events: &[Value],
+    unflushed: &mut Unflushed,
+) -> Result<(), Error> {
+    let data = encode_events(events)?;
+    write_atomic_unflushed(path, &data, unflushed, &ws.settings.failpoints)?;
     ws.forget_claims(path);
     Ok(())
 }

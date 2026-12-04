@@ -7,8 +7,8 @@ use beadroll_core::code::Code;
 use beadroll_core::json::Value;
 use beadroll_git::PushOutcome;
 use beadroll_store::{
-    FileMode, Fired, PublicationState, Workspace, attempt_path, pending_dir, pending_paths,
-    private_dirs, remove, write_atomic, write_attempt_file,
+    Fired, PublicationState, Unflushed, Workspace, attempt_path, pending_dir, pending_paths,
+    private_dirs, remove, write_atomic_unflushed, write_attempt_file_unflushed,
 };
 
 use super::Mode;
@@ -166,9 +166,12 @@ pub(super) struct PendingAttempt<'a> {
 }
 
 impl<'a> PendingAttempt<'a> {
-    /// The receipt is durable before the pending attempt, as required by retry recognition.
-    /// Borrows `events` from the lock's deferred storage so the payload is always freed after
-    /// unlocking.
+    /// The receipt is in place before the pending attempt, as required by retry recognition: a
+    /// process that dies between them leaves no attempt without its receipt. Both are flushed into
+    /// `pending/` at once, after the attempt and before it can be published, so that a power loss
+    /// keeps both once either could have reached the remote; before that flush it may keep either,
+    /// as nothing has been published yet. Borrows `events` from the lock's deferred storage so the
+    /// payload is always freed after unlocking.
     pub(super) fn prepare(
         ws: &Workspace,
         events: &'a [Value],
@@ -179,14 +182,12 @@ impl<'a> PendingAttempt<'a> {
             Error::Validation("an attempt whose first event has no id".to_owned())
         })?;
         let confirmed = attempt_path(ws, events);
-        private_dirs(&pending_dir(ws))?;
-        write_atomic(
-            &receipt,
-            signature.as_bytes(),
-            FileMode::Private,
-            &ws.settings.failpoints,
-        )?;
-        write_attempt_file(ws, &pending, events)?;
+        let failpoints = &ws.settings.failpoints;
+        private_dirs(&pending_dir(ws), failpoints)?;
+        let mut unflushed = Unflushed::new();
+        write_atomic_unflushed(&receipt, signature.as_bytes(), &mut unflushed, failpoints)?;
+        write_attempt_file_unflushed(ws, &pending, events, &mut unflushed)?;
+        unflushed.flush(failpoints)?;
         Ok(Self {
             events,
             files: AttemptFiles {
@@ -232,10 +233,7 @@ impl<'a> PendingAttempt<'a> {
                 failpoints.hit("ownership.after-publish-ok");
                 // the remote holds it now: a failure here is no `IO` that left nothing half-done
                 if let Err(error) = confirm_ownership(ws, self.events) {
-                    return Err(Error::Store(beadroll_store::Error::io_message(format!(
-                        "the remote accepted this, so it stands, but recording it here failed \
-                         ({error}): run `bead sync` to record it here"
-                    ))));
+                    return Err(accepted_unrecorded(error));
                 }
                 if let Some(Fired::Error(code)) = failpoints.hit("ownership.after-confirm") {
                     return Err(Error::injected(code, "ownership.after-confirm"));
@@ -258,5 +256,78 @@ impl<'a> PendingAttempt<'a> {
                 answer: self.answer,
             })),
         }
+    }
+}
+
+/// What a claim whose confirmation fails after the remote accepted it reports, with `IO`: that it
+/// stands and `bead sync` records it here, where a bare `IO`, which leaves nothing half-done, would
+/// tell its agent nothing was held. An operating-system error stays the source, with its error
+/// number and the path it names.
+const ACCEPTED: &str = "the remote accepted this, so it stands (`bead sync` records it here), but \
+                        recording it here failed";
+
+/// The error of a confirmation that failed, `error`, once the remote accepted the attempt.
+fn accepted_unrecorded(error: Error) -> Error {
+    let source = match &error {
+        Error::IoContext { source, .. }
+        | Error::Store(beadroll_store::Error::Io(source))
+        | Error::Store(beadroll_store::Error::Git(beadroll_git::Error::Io(source))) => {
+            Some(source.clone())
+        }
+        _ => None,
+    };
+    match source {
+        Some(source) => Error::io_context(ACCEPTED, source),
+        None => Error::Store(beadroll_store::Error::io_message(format!(
+            "{ACCEPTED} ({error})"
+        ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::path::Path;
+
+    use beadroll_git::IoError;
+
+    use super::*;
+
+    /// A claim the remote accepted whose recording fails with an operating-system error keeps that
+    /// error, its number and the path it names, raw bytes and all, under the explanation that the
+    /// claim stands; any other failure is quoted in it, and both are `IO`.
+    #[test]
+    fn an_accepted_claim_whose_recording_fails_keeps_its_os_error() {
+        let eio = std::io::Error::from_raw_os_error(5);
+        let claims = Path::new(OsStr::from_bytes(b"/store/\xff/events/0000ab01/claims"));
+        let source = IoError::at(&eio, claims);
+        let failed = Error::Store(beadroll_store::Error::Io(source.clone()));
+        let error = accepted_unrecorded(failed);
+        assert_eq!(error, Error::io_context(ACCEPTED, source.clone()));
+        assert_eq!(error.code(), Code::Io);
+        let Error::IoContext { source: kept, .. } = &error else {
+            panic!("{error:?}");
+        };
+        assert_eq!(kept.errno, Some(5));
+        assert_eq!(kept.path.as_deref(), Some(claims));
+        let shown = error.to_string();
+        assert!(shown.starts_with("the remote accepted this"), "{shown}");
+        assert!(shown.contains("bead sync"), "{shown}");
+        let error = accepted_unrecorded(Error::io_context("context", source));
+        assert_eq!(error.code(), Code::Io);
+        assert!(
+            matches!(
+                error,
+                Error::IoContext {
+                    context: ACCEPTED,
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+        let error = accepted_unrecorded(Error::Validation("not this".to_owned()));
+        assert_eq!(error.code(), Code::Io);
+        assert!(error.to_string().ends_with("(not this)"), "{error}");
     }
 }

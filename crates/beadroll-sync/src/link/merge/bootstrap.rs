@@ -1,7 +1,8 @@
 //! An empty store's first download. At most eight independent files are written and flushed
 //! concurrently. Installation and bookkeeping keep the ordinary merge's order, and every worker
-//! is joined before returning, including on an error. No existing journal or pending attempt
-//! takes this path.
+//! is joined before returning, including on an error; the directories installed in are flushed
+//! once each at the merge's end, as the ordinary merge's are. No existing journal or pending
+//! attempt takes this path.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -78,7 +79,10 @@ impl Merging<'_, '_, '_> {
                     .insert(download.path.clone(), download.count);
                 if let Some(prepared) = prepared? {
                     self.before_writing();
-                    prepared.install(&self.link.ws.settings.failpoints)?;
+                    prepared.install_unflushed(
+                        &mut self.unflushed,
+                        &self.link.ws.settings.failpoints,
+                    )?;
                     self.wrote(
                         &download.path,
                         &download.target,
