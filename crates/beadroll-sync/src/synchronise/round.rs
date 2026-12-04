@@ -3,7 +3,7 @@
 use beadroll_core::json::Object;
 use beadroll_store::{Sourced, Workspace, segment_files, sweep_pending};
 
-use super::{RenameBaseline, nothing_published, refused};
+use super::{RenameBaseline, nothing_published, refused, unmerged};
 use crate::error::Error;
 use crate::link::{Link, Merged};
 use crate::tx::{SweptPending, with_lock_deferred};
@@ -172,7 +172,8 @@ pub(super) fn sync_round(
                             counts,
                         })
                     }
-                    PublishOutcome::Refused { detail } => Err(refused(&link.ref_name, &detail)),
+                    PublishOutcome::Refused { detail } => Err(refused(link.ref_name(), &detail)),
+                    PublishOutcome::Unmerged { path, commit } => Err(unmerged(ws, &path, &commit)),
                     PublishOutcome::Uncertain { detail } => Err(Error::RemoteUnreachable(format!(
                         "the push did not complete; nothing was lost, run sync again once the \
                          cause is fixed: {detail}"

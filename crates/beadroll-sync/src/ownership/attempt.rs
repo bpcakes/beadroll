@@ -14,6 +14,7 @@ use super::Mode;
 use crate::error::Error;
 use crate::link::{Link, MergedTip, PublishMode, PublishOutcome};
 use crate::receipts::RetireAfterSuccess;
+use crate::synchronise::unmerged;
 use crate::tx::confirm_ownership;
 
 /// The store paths belonging to one ownership attempt, derived once at preparation so later
@@ -221,6 +222,11 @@ impl<'a> PendingAttempt<'a> {
             Some(PublishOutcome::Rejected { detail }) => {
                 self.files.drop_pending()?;
                 Ok(AttemptOutcome::Rejected(detail))
+            }
+            Some(PublishOutcome::Unmerged { path, commit }) => {
+                // never pushed: the attempt is recorded nowhere, and nothing is left to fence
+                self.files.drop_pending()?;
+                Err(unmerged(ws, &path, &commit))
             }
             Some(PublishOutcome::Uncertain { detail }) => Ok(self.uncertain(Some(detail))),
             None => Ok(self.uncertain(None)),

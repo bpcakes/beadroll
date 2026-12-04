@@ -103,6 +103,24 @@ pub(crate) fn refused_attempt(ref_name: &str, detail: &str) -> Error {
     ))
 }
 
+/// A publish held back because the tree would have dropped records the remote's head (journal
+/// commit `commit`) holds at `path` and the store's copy does not ([`PublishOutcome::Unmerged`]):
+/// an `IO` error naming the file, since the merge made under the same lock should have brought
+/// them in, and doing it again in this command would only say the same.
+///
+/// [`PublishOutcome::Unmerged`]: crate::PublishOutcome::Unmerged
+pub(crate) fn unmerged(ws: &Workspace, path: &str, commit: &str) -> Error {
+    beadroll_store::Error::io_message(format!(
+        "nothing was published: {path} on the remote (journal commit {commit}) holds records this \
+         store's copy ({}) lacks after merging it, and publishing would drop them from the \
+         remote. A file of the store changed during the command, or this filesystem cannot keep \
+         two published paths apart (names that differ only in case): run `bead sync`, and if it \
+         says this again, compare the two",
+        ws.dir.join(path).display()
+    ))
+    .into()
+}
+
 /// What a sync did, in the order `bead sync --json` reports it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Synced {

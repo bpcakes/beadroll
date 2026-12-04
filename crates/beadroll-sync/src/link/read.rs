@@ -49,7 +49,8 @@ impl Link<'_> {
         let kind = kind.stdout_text();
         if kind != "commit" {
             return Err(Error::GitError(format!(
-                "{} on {} names a {kind} ({ref_oid}), not a commit: bead publishes commits there                  and reads nothing else",
+                "{} on {} names a {kind} ({ref_oid}), not a commit: bead publishes commits there \
+                 and reads nothing else",
                 self.ref_name,
                 self.url_text()
             )));

@@ -109,14 +109,14 @@ fn a_pending_attempt_changes_the_tree_even_when_all_accepted_files_are_unchanged
     assert!(link.reused_trees.is_empty());
     let commit = outcome.tip().unwrap();
     let tree = link
-        .env
+        .env()
         .git(["rev-parse", &format!("{commit}^{{tree}}")])
         .string()
         .unwrap();
     assert_ne!(tree, before.tree);
     let path = relative(&ws, &attempt_path(&ws, &pending));
     let bytes = link
-        .env
+        .env()
         .git(["show", &format!("{commit}:{path}")])
         .run()
         .unwrap()
@@ -139,7 +139,7 @@ fn a_new_merge_forgets_subtrees_no_longer_reachable_from_its_tip() {
         tip.commit_oid().unwrap(),
         own_machine(&ws)
     );
-    let forgotten = link.env.git(["rev-parse", &spec]).string().unwrap();
+    let forgotten = link.env().git(["rev-parse", &spec]).string().unwrap();
     // Rewind the throwaway remote and merge the earlier tip through the same link. No tree from
     // the earlier merge may vouch for this publication, even if the local files still match it.
     git(
@@ -147,7 +147,7 @@ fn a_new_merge_forgets_subtrees_no_longer_reachable_from_its_tip() {
             "--git-dir",
             origin.to_str().unwrap(),
             "update-ref",
-            &link.ref_name,
+            link.ref_name(),
             earlier.commit_oid().unwrap(),
         ],
         None,
@@ -155,13 +155,13 @@ fn a_new_merge_forgets_subtrees_no_longer_reachable_from_its_tip() {
     let tip = link.fetch().unwrap();
     locked(&ws, |lock| -> Result<(), Error> {
         let merged = link.merge(lock, &tip)?;
-        link.env
+        link.env()
             .git(["gc", "--prune=now", "--quiet"])
             .check()
             .unwrap();
         assert!(
             !link
-                .env
+                .env()
                 .git(["cat-file", "-e", &forgotten])
                 .run()
                 .unwrap()
@@ -192,7 +192,7 @@ fn a_missing_reused_tree_is_rebuilt_from_local_files() {
             tip.commit_oid().unwrap(),
             own_machine(&ws)
         );
-        let tree = link.env.git(["rev-parse", &spec]).string().unwrap();
+        let tree = link.env().git(["rev-parse", &spec]).string().unwrap();
         // Every file's identity changes, so the publish hashes all its blobs afresh. It still
         // needs to recover the reused tree: blob rehashing alone cannot make that tree exist.
         for file in journal_files(&ws) {
@@ -201,7 +201,7 @@ fn a_missing_reused_tree_is_rebuilt_from_local_files() {
             std::fs::write(file, bytes).unwrap();
         }
         let loose = link
-            .git_dir
+            .git_dir()
             .join("objects")
             .join(&tree[..2])
             .join(&tree[2..]);
@@ -238,7 +238,7 @@ fn a_rebuild_forgets_created_blobs_and_merged_subtrees() {
             origin.to_str().unwrap(),
             "update-ref",
             "-d",
-            &link.ref_name,
+            link.ref_name(),
         ],
         None,
     );
@@ -254,7 +254,7 @@ fn a_rebuild_forgets_created_blobs_and_merged_subtrees() {
     assert!(link.reused_trees.is_empty());
     let commit = result.tip().unwrap();
     let tree = link
-        .env
+        .env()
         .git(["rev-parse", &format!("{commit}^{{tree}}")])
         .string()
         .unwrap();

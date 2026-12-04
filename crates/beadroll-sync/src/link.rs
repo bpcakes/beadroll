@@ -33,7 +33,7 @@ pub use tip::{FetchedHead, FetchedTip, MergedTip};
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use beadroll_core::json::{Object, Value};
@@ -72,8 +72,10 @@ pub struct Link<'a> {
     /// What the heads this link fetched and merged are bound to: its own until `sync.git` is set
     /// aside ([`Link::rebuild`]), which takes a new one.
     link_id: u64,
-    /// The remote, as git is given it.
-    pub url: OsString,
+    /// The remote, as git is given it. This and the fields that say where git reads and writes
+    /// (`ref_name`, `git_dir`, `env`) are fixed when the link is made: a head it fetched and merged
+    /// is bound to them ([`MergedTip`]), so they are read through [`Link::url`] and its siblings.
+    url: OsString,
     /// Whether that is the remote's own push URL, which a push goes to as `git push NAME` goes
     /// there, without `pushInsteadOf` ([`Endpoint`]).
     own_push_url: bool,
@@ -82,11 +84,11 @@ pub struct Link<'a> {
     /// The name of the remote it was chosen by, when it was ([`Endpoint`]).
     name: Option<OsString>,
     /// The coordination ref.
-    pub ref_name: String,
+    ref_name: String,
     /// The private bare repository, `<ws>/sync.git`.
-    pub git_dir: PathBuf,
+    git_dir: PathBuf,
     /// The environment its git runs in.
-    pub env: Env,
+    env: Env,
     object_format: Option<String>,
     /// What the remote holds, by path: lines per segment, one per attempt file.
     pub remote_counts: HashMap<String, usize>,
@@ -373,6 +375,34 @@ impl<'a> Link<'a> {
         }
     }
 
+    /// The remote, as git is given it. It is fixed when the link is made, as are the coordination
+    /// ref and where git runs, since the heads the link hands out are bound to them:
+    ///
+    /// ```compile_fail
+    /// fn retarget(link: &mut beadroll_sync::Link<'_>) {
+    ///     link.url = std::ffi::OsString::from("elsewhere");
+    /// }
+    /// ```
+    pub fn url(&self) -> &OsStr {
+        &self.url
+    }
+
+    /// The coordination ref this link fetches and publishes.
+    pub fn ref_name(&self) -> &str {
+        &self.ref_name
+    }
+
+    /// The private bare repository, `<ws>/sync.git`.
+    pub fn git_dir(&self) -> &Path {
+        &self.git_dir
+    }
+
+    /// The environment this link's git runs in: `sync.git`, with the checkout's transport
+    /// settings.
+    pub fn env(&self) -> &Env {
+        &self.env
+    }
+
     /// `Ok` when `lock` is the store lock of this link's workspace handle, which every call that
     /// reads or writes the store's journals or replaces `sync.git` is given; `IO` for another
     /// handle's, which says nothing of this one's cached listings.
@@ -395,7 +425,8 @@ impl<'a> Link<'a> {
             return Ok(());
         }
         Err(beadroll_store::Error::io_message(format!(
-            "this {token} is not of this link as it is now ({}): another link made it, or this              one before its sync repository was made again; fetch and merge again",
+            "this {token} is not of this link as it is now ({}): another link made it, or this \
+             one before its sync repository was made again; fetch and merge again",
             self.git_dir.display()
         ))
         .into())

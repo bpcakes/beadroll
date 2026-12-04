@@ -17,7 +17,9 @@ use beadroll_store::{
 use crate::error::Error;
 use crate::link::{Link, MergeFacts, MergedTip};
 use crate::receipts::{RetireAfterSuccess, Settlement, settle};
-use crate::synchronise::{ROUNDS, Rebuild, conflict_detail, pause, refused, refused_attempt};
+use crate::synchronise::{
+    ROUNDS, Rebuild, conflict_detail, pause, refused, refused_attempt, unmerged,
+};
 use crate::tx::{SweptPending, Tx, locked, with_lock_deferred, writing};
 use crate::{NetworkMode, PublishMode, PublishOutcome};
 
@@ -94,7 +96,10 @@ pub fn settle_pending(
             Ok(Settled::Clear)
         }
         // the attempts stay pending: the fence that would settle them did not land
-        PublishOutcome::Refused { detail } => Err(refused(&link.ref_name, &detail)),
+        PublishOutcome::Refused { detail } => Err(refused(link.ref_name(), &detail)),
+        PublishOutcome::Unmerged { path, commit } => {
+            Err(unmerged(lock.workspace(), &path, &commit))
+        }
         PublishOutcome::Rejected { detail } => Ok(Settled::Moved { detail }),
         PublishOutcome::Uncertain { detail } => Ok(Settled::Unresolved { detail }),
     }
@@ -199,7 +204,7 @@ pub fn coordinated<E: From<Error>>(
                     Ok(Step::Done(answer))
                 }
                 AttemptOutcome::Refused(detail) => {
-                    Err(refused_attempt(&link.ref_name, &detail).into())
+                    Err(refused_attempt(link.ref_name(), &detail).into())
                 }
                 // someone else got there first; decide again against the new head
                 AttemptOutcome::Rejected(detail) => Ok(Step::Again(Some(detail))),

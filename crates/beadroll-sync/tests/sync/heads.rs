@@ -1,7 +1,9 @@
 //! The heads a link hands out: a merge takes only a head its own link fetched, and a publish only
 //! one it merged, each under the store lock of the link's own workspace handle. The coordination
 //! ref is read through an annotated tag to its commit, and a ref that names no commit fails the
-//! fetch. A publish that would drop records the merged head holds is rejected before any push.
+//! fetch. A publish that would drop records the merged head holds is held back before any push,
+//! checking the blobs it reads against their names, and the command that made it ends saying
+//! which file. Published names reach the tree byte for byte.
 
 use std::fs;
 
@@ -13,7 +15,9 @@ use beadroll_sync::{
 };
 use beadroll_test_support::{Machine, Sandbox};
 
-use crate::support::{actor, claim_command, sandbox, text, workspace};
+use crate::support::{
+    Gate, actor, alongside, claim_command, pending_ids, sandbox, text, workspace,
+};
 
 /// Machine a's tracker with issue x, published: a, its store opened here, and x's key.
 fn published(sandbox: &Sandbox) -> (Machine, Workspace, String) {
@@ -25,16 +29,16 @@ fn published(sandbox: &Sandbox) -> (Machine, Workspace, String) {
     (a, ws, key)
 }
 
-/// A commit on the remote's head with `rows` (`ls-tree` lines) added to its `events/`, written
-/// there by hand; the ref is moved to it.
+/// A commit on the remote's head with `rows` (`ls-tree -z` entries, each ending in NUL) added to
+/// its `events/`, written there by hand; the ref is moved to it.
 fn remote_commit_with(sandbox: &Sandbox, rows: &str) -> String {
     let base = sandbox.remote_journal().expect("a head");
-    let events = sandbox.origin_git(["ls-tree", &format!("{base}:events")]);
-    let events = format!("{}\n{rows}", events.trim_end());
-    let events = sandbox.origin_plumbing(&["mktree"], Some(events.as_bytes()));
+    let events = sandbox.origin_plumbing(&["ls-tree", "-z", &format!("{base}:events")], None);
+    let events = format!("{events}{rows}");
+    let events = sandbox.origin_plumbing(&["mktree", "-z"], Some(events.as_bytes()));
     let manifest = sandbox.origin_plumbing(&["rev-parse", &format!("{base}:manifest.json")], None);
-    let top = format!("040000 tree {events}\tevents\n100644 blob {manifest}\tmanifest.json\n");
-    let top = sandbox.origin_plumbing(&["mktree"], Some(top.as_bytes()));
+    let top = format!("040000 tree {events}\tevents\0100644 blob {manifest}\tmanifest.json\0");
+    let top = sandbox.origin_plumbing(&["mktree", "-z"], Some(top.as_bytes()));
     let commit =
         sandbox.origin_plumbing(&["commit-tree", &top, "-p", &base, "-m", "by hand"], None);
     sandbox.origin_git(["update-ref", "refs/beads/journal", &commit, &base]);
@@ -175,11 +179,11 @@ fn a_coordination_ref_that_names_no_commit_fails_the_fetch() {
 }
 
 /// A store that lost published records after its merge would publish a tree without them. Each
-/// such publish is answered as a push the remote rejected, naming the file, and nothing is
-/// pushed: an attempt replaced under its published id, an attempt file gone, and a segment cut
-/// short. The next sync's merge puts the records back.
+/// such publish is held back as `Unmerged`, naming the file, and nothing is pushed: an attempt
+/// replaced under its published id, an attempt file gone, and a segment cut short. The next
+/// sync's merge puts the records back.
 #[test]
-fn a_publish_that_would_drop_published_records_is_rejected_before_any_push() {
+fn a_publish_that_would_drop_published_records_is_held_back_before_any_push() {
     let sandbox = sandbox();
     let origin = Endpoint::at(sandbox.origin());
     let (a, ws, key) = published(&sandbox);
@@ -194,9 +198,12 @@ fn a_publish_that_would_drop_published_records_is_rejected_before_any_push() {
             link.publish(lock, &merged, "sync", pending, PublishMode::Fence)
         })
         .unwrap();
-        assert_eq!(outcome.kind(), PushOutcome::Rejected, "{outcome:?}");
-        let detail = outcome.detail().unwrap();
-        assert!(detail.starts_with(&format!("{path} at the merged head {head} ")));
+        let unmerged = PublishOutcome::Unmerged {
+            path: path.to_owned(),
+            commit: head.clone(),
+        };
+        assert_eq!(outcome, unmerged);
+        assert_eq!(outcome.kind(), PushOutcome::Rejected);
         assert_eq!(sandbox.remote_journal().as_deref(), Some(head.as_str()));
     };
 
@@ -245,7 +252,7 @@ fn a_published_segment_with_no_complete_record_holds_up_no_publish() {
     );
     let machine = format!("100644 blob {torn}\t000001.jsonl\n");
     let machine = sandbox.origin_plumbing(&["mktree"], Some(machine.as_bytes()));
-    let head = remote_commit_with(&sandbox, &format!("040000 tree {machine}\t0000ab99\n"));
+    let head = remote_commit_with(&sandbox, &format!("040000 tree {machine}\t0000ab99\0"));
 
     a.bead(["comments", "add", &key, "to publish", "--offline"]);
     let mut link = Link::new(&ws, &origin).unwrap();
@@ -260,4 +267,171 @@ fn a_published_segment_with_no_complete_record_holds_up_no_publish() {
     assert_eq!(outcome.kind(), PushOutcome::Ok, "{outcome:?}");
     assert_eq!(outcome.tip(), sandbox.remote_journal().as_deref());
     assert_ne!(outcome.tip(), Some(head.as_str()));
+}
+
+/// What the remote's `events/` holds: each entry's name, as its bytes, with its object.
+fn remote_events(sandbox: &Sandbox) -> Vec<(Vec<u8>, String)> {
+    let head = sandbox.remote_journal().expect("a head");
+    let listed = sandbox.origin_plumbing(&["ls-tree", "-z", &format!("{head}:events")], None);
+    listed
+        .split('\0')
+        .filter(|row| !row.is_empty())
+        .map(|row| {
+            let (meta, name) = row.split_once('\t').expect("a tab");
+            let oid = meta.rsplit(' ').next().expect("an object");
+            (name.as_bytes().to_vec(), oid.to_owned())
+        })
+        .collect()
+}
+
+/// A published machine directory keeps its name through a merge and the publishes after it, byte
+/// for byte: one that begins with a double quote (which a line of git's tree input would unquote)
+/// and one holding a newline (which would end that line).
+#[test]
+fn published_machine_names_reach_the_next_tree_byte_for_byte() {
+    let sandbox = sandbox();
+    let origin = Endpoint::at(sandbox.origin());
+    let (a, ws, key) = published(&sandbox);
+    let record = sandbox.origin_plumbing(&["hash-object", "-w", "--stdin"], Some(b"{\"v\":2}\n"));
+    let machine = format!("100644 blob {record}\t000001.jsonl\0");
+    let machine = sandbox.origin_plumbing(&["mktree", "-z"], Some(machine.as_bytes()));
+    let odd = ["\"quoted\"", "new\nline"];
+    let rows: String = odd
+        .iter()
+        .map(|name| format!("040000 tree {machine}\t{name}\0"))
+        .collect();
+    remote_commit_with(&sandbox, &rows);
+    let before = remote_events(&sandbox);
+
+    a.bead(["comments", "add", &key, "after the odd names", "--offline"]);
+    let synced = synchronise(&ws, &origin).unwrap();
+    assert_eq!((synced.pulled > 0, synced.pushed), (true, 1));
+    for name in odd {
+        let local = ws.events_dir.join(name).join("000001.jsonl");
+        assert_eq!(fs::read(local).unwrap(), b"{\"v\":2}\n", "{name:?}");
+    }
+    let after = remote_events(&sandbox);
+    for name in odd {
+        let entry = |events: &[(Vec<u8>, String)]| {
+            events
+                .iter()
+                .find(|(listed, _)| listed == name.as_bytes())
+                .cloned()
+        };
+        assert_eq!(entry(&after), entry(&before), "{name:?}");
+        assert_eq!(entry(&after).map(|(_, oid)| oid), Some(machine.clone()));
+    }
+    assert_eq!(after.len(), before.len(), "{after:?}");
+}
+
+/// The preflight reads blobs from `sync.git`, where a loose object can hold another blob's content
+/// that git reads back without a word. One there that would make a cut-short segment look whole
+/// is `SYNC_REPO_DAMAGED`, and nothing is pushed.
+#[test]
+fn a_blob_whose_content_is_not_its_own_holds_up_the_publish_as_damage() {
+    let sandbox = sandbox();
+    let origin = Endpoint::at(sandbox.origin());
+    let (a, ws, key) = published(&sandbox);
+    // two records written together, so the segment holding only the first was never published
+    a.bead(["comments", "add", &key, "one", "--offline"]);
+    a.bead(["comments", "add", &key, "two", "--offline"]);
+    a.bead(["sync"]);
+    let head = sandbox.remote_journal().unwrap();
+    let me = replica_id(&ws.settings).unwrap().unwrap();
+    let segment = ws.events_dir.join(&me).join("000001.jsonl");
+    let whole = fs::read(&segment).unwrap();
+    let last_line = whole[..whole.len() - 1]
+        .iter()
+        .rposition(|b| *b == b'\n')
+        .unwrap()
+        + 1;
+
+    let mut link = Link::new(&ws, &origin).unwrap();
+    let fetched = link.fetch().unwrap();
+    let error = locked(&ws, |lock| -> Result<PublishOutcome, Error> {
+        let merged = link.merge(lock, &fetched)?;
+        fs::write(&segment, &whole[..last_line]).unwrap();
+        // the cut-short segment's blob, planted with the whole segment's content
+        let scratch = sandbox.root().join("scratch.git");
+        beadroll_test_support::git(["init", "-q", "--bare", scratch.to_str().unwrap()], None);
+        let at = |git_dir: &std::path::Path, oid: &str| {
+            git_dir.join("objects").join(&oid[..2]).join(&oid[2..])
+        };
+        let short = beadroll_test_support::git(["hash-object", segment.to_str().unwrap()], None);
+        let copy = sandbox.root().join("whole.jsonl");
+        fs::write(&copy, &whole).unwrap();
+        let long = beadroll_test_support::git(
+            [
+                "--git-dir",
+                scratch.to_str().unwrap(),
+                "hash-object",
+                "-w",
+                copy.to_str().unwrap(),
+            ],
+            None,
+        );
+        let planted = at(link.git_dir(), short.trim());
+        assert!(!planted.exists(), "never written to sync.git");
+        fs::create_dir_all(planted.parent().unwrap()).unwrap();
+        fs::copy(at(&scratch, long.trim()), &planted).unwrap();
+        link.publish(lock, &merged, "sync", &[], PublishMode::Fence)
+    })
+    .unwrap_err();
+    assert_eq!(error.code(), Code::SyncRepoDamaged, "{error}");
+    assert_eq!(sandbox.remote_journal(), Some(head));
+}
+
+/// A sync or a claim whose publish is held back for records the store lacks ends there, with `IO`
+/// naming the file, rather than merging and failing again round after round: the merge just made
+/// under the same lock would only say the same. The claim's attempt, never pushed, is dropped.
+#[test]
+fn a_round_whose_publish_would_drop_records_ends_naming_the_file() {
+    let sandbox = sandbox();
+    let origin = Endpoint::at(sandbox.origin());
+    let (a, ws, key) = published(&sandbox);
+    a.bead(["comments", "add", &key, "a second record"]);
+    let head = sandbox.remote_journal();
+    let me = replica_id(&ws.settings).unwrap().unwrap();
+    let segment_path = format!("events/{me}/000001.jsonl");
+    let segment = ws.dir.join(&segment_path);
+    let whole = fs::read(&segment).unwrap();
+    let first_line = whole.iter().position(|b| *b == b'\n').unwrap() + 1;
+    let cut = || fs::write(&segment, &whole[..first_line]).unwrap();
+    let said_of = |error: &Error| {
+        assert_eq!(error.code(), Code::Io, "{error}");
+        let said = error.to_string();
+        assert!(said.starts_with("nothing was published: "), "{said}");
+        assert!(said.contains(&segment_path), "{said}");
+    };
+
+    let publishing = Gate::new(&sandbox, "sync-publishing");
+    let backoff = Gate::new(&sandbox, "sync-backoff");
+    let faults = format!(
+        "publish.before={};backoff={}",
+        publishing.action(),
+        backoff.action()
+    );
+    let paused = workspace(&a, sandbox.origin(), &[("BEAD_FAILPOINTS", &faults)]);
+    let (synced, met) = alongside(
+        || synchronise(&paused, &origin),
+        |done| (publishing.meet(done, cut), backoff.meet(done, || ())),
+    );
+    said_of(&synced.unwrap_err());
+    assert_eq!(met, (Some(()), None), "one round, and no other");
+    assert_eq!(sandbox.remote_journal(), head);
+
+    synchronise(&ws, &origin).unwrap();
+    assert_eq!(fs::read(&segment).unwrap(), whole, "the merge put it back");
+    let claiming = Gate::new(&sandbox, "claim-publishing");
+    let faults = format!("publish.before={}", claiming.action());
+    let paused = workspace(&a, sandbox.origin(), &[("BEAD_FAILPOINTS", &faults)]);
+    let (claimed, met) = alongside(
+        || claim_command(&paused, &actor(&a), &key),
+        |done| claiming.meet(done, cut),
+    );
+    said_of(&claimed.unwrap_err());
+    assert_eq!(met, Some(()));
+    assert_eq!(sandbox.remote_journal(), head);
+    assert!(pending_ids(&ws).is_empty(), "the attempt was dropped");
+    assert!(claim_files(&ws).unwrap().is_empty(), "and never confirmed");
 }

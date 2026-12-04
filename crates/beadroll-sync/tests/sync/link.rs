@@ -62,23 +62,23 @@ fn fetched_heads_are_kept_temporary_refs_removed_and_failed_bookkeeping_fails_no
         let fetched = link.fetch().expect("a fetch");
         let tip = fetched.ref_oid().expect("a head");
         let kept = link
-            .env
+            .env()
             .git(["rev-parse", REMOTE_REF])
             .string()
             .expect("kept");
         assert_eq!(kept, tip);
         let temporary = link
-            .env
+            .env()
             .git(["for-each-ref", "refs/beads/fetch/"])
             .string()
             .expect("temporary refs");
         assert!(temporary.is_empty(), "{temporary}");
     }
-    let lock = link.git_dir.join("refs/beads/remote.lock");
+    let lock = link.git_dir().join("refs/beads/remote.lock");
     std::fs::write(&lock, b"").expect("block bookkeeping");
     assert!(link.fetch().expect("bookkeeping is best effort").is_some());
     assert!(
-        link.env
+        link.env()
             .git(["for-each-ref", "refs/beads/fetch/"])
             .string()
             .expect("temporary refs")

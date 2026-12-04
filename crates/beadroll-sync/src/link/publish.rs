@@ -11,7 +11,9 @@ use std::ffi::OsStr;
 
 use beadroll_core::event::FORMAT;
 use beadroll_core::json::{self, Format, Object, Value};
-use beadroll_git::{Ended, KillScope, PushOutcome, blob_tree_id, push_outcome};
+use beadroll_git::{
+    Ended, KillScope, Object as GitObject, PushOutcome, blob_tree_id, push_outcome,
+};
 use beadroll_store::{
     Fired, WorkspaceLock, attempt_path, complete_prefix, encode_events, hex_token, layout,
     relative, repair_tail, segment_files,
@@ -53,11 +55,20 @@ pub enum PublishOutcome {
         /// What git said of the refusal.
         detail: String,
     },
-    /// The head moved, or the remote could not take the push: fetch and merge again. So is a push
-    /// that would have dropped records the merged head holds, which is not made.
+    /// The head moved, or the remote could not take the push: fetch and merge again.
     Rejected {
-        /// What git said of the rejection, or which journal file kept the push from being made.
+        /// What git said of the rejection.
         detail: String,
+    },
+    /// Nothing was pushed: the tree to publish would have dropped records that the merged head
+    /// holds at `path` and the store's copy does not. The merge brings those in, so this says the
+    /// store lost them since, or cannot hold them as published (two paths that differ only in
+    /// case, on a filesystem that does not tell them apart): merging again may not help.
+    Unmerged {
+        /// The journal file, by its path in the store and the published tree.
+        path: String,
+        /// The merged head's journal commit.
+        commit: String,
     },
     /// The push timed out or its answer was lost: the remote may have taken it.
     Uncertain {
@@ -67,12 +78,14 @@ pub enum PublishOutcome {
 }
 
 impl PublishOutcome {
-    /// Which of git's push outcomes this is, without its commit or what git said.
+    /// Which of git's push outcomes this is, without its commit or what git said. A push held
+    /// back for records it would drop ([`PublishOutcome::Unmerged`]) is the rejection that a
+    /// fresh fetch and merge answers, when anything does.
     pub fn kind(&self) -> PushOutcome {
         match self {
             Self::Ok { .. } | Self::Unchanged { .. } => PushOutcome::Ok,
             Self::Refused { .. } => PushOutcome::Refused,
-            Self::Rejected { .. } => PushOutcome::Rejected,
+            Self::Rejected { .. } | Self::Unmerged { .. } => PushOutcome::Rejected,
             Self::Uncertain { .. } => PushOutcome::Uncertain,
         }
     }
@@ -83,14 +96,17 @@ impl PublishOutcome {
         match self {
             Self::Ok { commit } => Some(commit),
             Self::Unchanged { tip, .. } => Some(tip),
-            Self::Refused { .. } | Self::Rejected { .. } | Self::Uncertain { .. } => None,
+            Self::Refused { .. }
+            | Self::Rejected { .. }
+            | Self::Unmerged { .. }
+            | Self::Uncertain { .. } => None,
         }
     }
 
-    /// What git said of a publish that did not go through.
+    /// What git said of a push that did not go through: nothing for one never made.
     pub fn detail(&self) -> Option<&str> {
         match self {
-            Self::Ok { .. } | Self::Unchanged { .. } => None,
+            Self::Ok { .. } | Self::Unchanged { .. } | Self::Unmerged { .. } => None,
             Self::Refused { detail } | Self::Rejected { detail } | Self::Uncertain { detail } => {
                 Some(detail)
             }
@@ -136,7 +152,7 @@ impl Link<'_> {
         manifest.push('\n');
         let manifest_sha = self.blob_of(manifest.into_bytes())?;
         let top =
-            format!("040000 tree {events}\tevents\n100644 blob {manifest_sha}\tmanifest.json\n");
+            format!("040000 tree {events}\tevents\0100644 blob {manifest_sha}\tmanifest.json\0");
         Ok((self.make_tree(&mut trees, top)?, blobs))
     }
 
@@ -196,10 +212,10 @@ impl Link<'_> {
                 } else {
                     self.make_tree(trees, blob_entries(claims))?
                 };
-                entries.push_str(&format!("040000 tree {tree}\tclaims\n"));
+                entries.push_str(&format!("040000 tree {tree}\tclaims\0"));
             }
             let tree = self.make_tree(trees, entries)?;
-            rows.push_str(&format!("040000 tree {tree}\t{replica}\n"));
+            rows.push_str(&format!("040000 tree {tree}\t{replica}\0"));
         }
         self.make_tree(trees, rows)
     }
@@ -254,10 +270,9 @@ impl Link<'_> {
                     });
                 }
             } else if let Some(path) = self.unmerged_journal(commit, &blobs)? {
-                return Ok(PublishOutcome::Rejected {
-                    detail: format!(
-                        "{path} at the merged head {commit} holds records the store's copy does                          not, and publishing would drop them; fetch and merge again"
-                    ),
+                return Ok(PublishOutcome::Unmerged {
+                    path,
+                    commit: commit.to_owned(),
                 });
             }
         }
@@ -346,9 +361,9 @@ impl Link<'_> {
             if !segment_shaped(&path) {
                 continue;
             }
-            let published = complete_prefix(&self.blob(commit, &theirs)?);
+            let published = complete_prefix(&self.verified_blob(commit, &theirs)?);
             let kept = match ours {
-                Some(ours) => self.blob(commit, ours)?.starts_with(&published),
+                Some(ours) => self.verified_blob(commit, ours)?.starts_with(&published),
                 None => published.is_empty(),
             };
             if !kept {
@@ -357,12 +372,30 @@ impl Link<'_> {
         }
         Ok(None)
     }
+
+    /// The content of blob `oid`, read for the preflight of a publish onto `commit`, checked
+    /// against its name: a loose object can hold another blob's well-formed content, which git
+    /// reads back without a word, and a shorter one there would make records the remote holds
+    /// look kept. Content that does not hash to its name is `SYNC_REPO_DAMAGED`.
+    fn verified_blob(&mut self, commit: &str, oid: &str) -> Result<Vec<u8>, Error> {
+        let object = GitObject {
+            oid: oid.to_owned(),
+            kind: "blob".to_owned(),
+            data: self.blob(commit, oid)?,
+        };
+        if object.matches_name() {
+            return Ok(object.data);
+        }
+        Err(self.damage(&format!(
+            "the content read for blob {oid} does not hash to that name"
+        )))
+    }
 }
 
-/// The canonical mktree input for ordinary files, allocated only for trees being written.
+/// The `mktree -z` input for ordinary files, allocated only for trees being written.
 fn blob_entries(entries: &[(&str, &str)]) -> String {
     entries
         .iter()
-        .map(|(name, oid)| format!("100644 blob {oid}\t{name}\n"))
+        .map(|(name, oid)| format!("100644 blob {oid}\t{name}\0"))
         .collect()
 }

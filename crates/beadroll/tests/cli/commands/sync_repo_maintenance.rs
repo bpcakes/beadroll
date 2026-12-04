@@ -52,7 +52,7 @@ fn no_git_maintenance_in_sync_git_and_fetches_stay_packed() {
     let ws = find_workspace(&settings).unwrap();
     let link = Link::new(&ws, &Endpoint::at(sandbox.origin())).unwrap();
     for (key, value) in SYNC_REPO_CONFIG {
-        let seen = link.env.git(["config", "--get", key]).string().unwrap();
+        let seen = link.env().git(["config", "--get", key]).string().unwrap();
         assert_eq!(seen, value, "{key}");
     }
     let (_, packs_before) = counts(&a);

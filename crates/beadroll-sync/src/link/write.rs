@@ -4,7 +4,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 
 use beadroll_git::NoAnswer;
@@ -13,6 +12,10 @@ use beadroll_store::{FileKey, Memo, REMOTE_REF, claim_files, claim_keys, relativ
 use super::Link;
 use super::helpers::TreeBatch;
 use crate::error::Error;
+
+/// Files a standalone `hash-object` is given at a time, as arguments: few enough that their paths
+/// stay far below the system's limit on a command line.
+const PATHS_PER_HASH: usize = 256;
 
 /// What local journal blob names are needed for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,20 +80,30 @@ impl Link<'_> {
         Ok(blobs)
     }
 
-    /// Blobs for `paths`, in order, through persistent hash-object or standalone fallback.
-    /// Failures may indicate local damage.
+    /// Blobs for `paths`, in order, through persistent hash-object or standalone fallback. The
+    /// fallback names the files as arguments, as they are, where a line of `--stdin-paths` could
+    /// not hold a newline in one. Failures may indicate local damage.
     fn hash_files(&mut self, paths: &[&Path]) -> Result<Vec<String>, Error> {
         match self.helpers.hash(&self.env, paths) {
             Ok(shas) => Ok(shas),
             Err(NoAnswer) => {
-                let mut input = Vec::new();
-                for path in paths {
-                    input.extend_from_slice(path.as_os_str().as_bytes());
-                    input.push(b'\n');
+                let mut shas = Vec::with_capacity(paths.len());
+                for chunk in paths.chunks(PATHS_PER_HASH) {
+                    let mut args = ["hash-object", "-w", "--no-filters", "--"]
+                        .map(OsStr::new)
+                        .to_vec();
+                    args.extend(chunk.iter().map(|path| path.as_os_str()));
+                    let printed = self.git(&args, None)?;
+                    shas.extend(printed.split_whitespace().map(str::to_owned));
                 }
-                let args = ["hash-object", "-w", "--no-filters", "--stdin-paths"].map(OsStr::new);
-                let printed = self.git(&args, Some(input))?;
-                Ok(printed.split_whitespace().map(str::to_owned).collect())
+                if shas.len() != paths.len() {
+                    return Err(Error::GitError(format!(
+                        "git hash-object named {} blobs for {} files",
+                        shas.len(),
+                        paths.len()
+                    )));
+                }
+                Ok(shas)
             }
         }
     }
@@ -106,8 +119,8 @@ impl Link<'_> {
         }
     }
 
-    /// Creates the tree from `entries` through this publish's mktree batch process while
-    /// available. Failure may indicate local damage.
+    /// Creates the tree from `entries` (`mktree -z` input) through this publish's mktree batch
+    /// process while available, else a one-shot `mktree -z`. Failure may indicate local damage.
     pub(super) fn make_tree(
         &self,
         trees: &mut TreeBatch,
@@ -116,7 +129,10 @@ impl Link<'_> {
         if let Ok(tree) = trees.make(entries.as_bytes()) {
             return Ok(tree);
         }
-        self.git(&[OsStr::new("mktree")], Some(entries.into_bytes()))
+        self.git(
+            &[OsStr::new("mktree"), "-z".as_ref()],
+            Some(entries.into_bytes()),
+        )
     }
 
     /// After fetching `tip` into `mine`, update refs/beads/remote to keep the fetched objects

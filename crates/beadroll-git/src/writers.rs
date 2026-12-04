@@ -71,7 +71,9 @@ impl Hasher {
     }
 }
 
-/// `git mktree --batch`: the trees of one publish, each written as one-shot `mktree` writes it. A
+/// `git mktree -z --batch`: the trees of one publish, each written as one-shot `mktree -z` writes
+/// it. Entries end in NUL, so a name reaches the tree byte for byte: newline-ended input would
+/// unquote a name that begins with a double quote, and could not hold one with a newline. A
 /// `mktree` looks objects up without looking for packs again, so one is started after the fetch
 /// whose packs its trees name.
 #[derive(Debug)]
@@ -80,23 +82,23 @@ pub struct Trees {
 }
 
 impl Trees {
-    /// A `mktree --batch` in the repository `env` runs git in.
+    /// A `mktree -z --batch` in the repository `env` runs git in.
     pub fn start(env: &Env) -> Result<Trees, NoAnswer> {
         Ok(Trees {
-            session: Session::start(env, ["mktree", "--batch"])?,
+            session: Session::start(env, ["mktree", "-z", "--batch"])?,
         })
     }
 
-    /// The name of the tree `entries` make (`mktree`'s input: one entry a line, each ending in a
-    /// newline; none for the empty tree), written.
+    /// The name of the tree `entries` make (`mktree -z`'s input: `MODE TYPE OID\tNAME`, each
+    /// ending in a NUL; none for the empty tree), written.
     pub fn make(&mut self, entries: &[u8]) -> Result<String, NoAnswer> {
-        // a blank line ends a tree in batch mode, where one-shot mktree refuses it
-        let blank = entries.starts_with(b"\n") || entries.windows(2).any(|w| w == b"\n\n");
-        if blank || !(entries.is_empty() || entries.ends_with(b"\n")) {
+        // an empty entry ends a tree in batch mode, where one-shot mktree refuses it
+        let empty = entries.starts_with(b"\0") || entries.windows(2).any(|w| w == b"\0\0");
+        if empty || !(entries.is_empty() || entries.ends_with(b"\0")) {
             return Err(NoAnswer);
         }
         let mut request = entries.to_vec();
-        request.push(b'\n');
+        request.push(b'\0');
         self.session.send(&request)?;
         read_object_name(&mut self.session)
     }
@@ -186,15 +188,23 @@ mod tests {
         let blob = hasher.hash_data(b"hello\n", &std::env::temp_dir()).unwrap();
         assert_eq!(blob, names[0]);
         let mut trees = Trees::start(&env).unwrap();
-        let entry = format!("100644 blob {blob}\thello\n");
+        let entry = format!("100644 blob {blob}\thello\0");
         let tree = trees.make(entry.as_bytes()).unwrap();
-        let once = env.git(["mktree"]).input(entry).string().unwrap();
+        let once = env.git(["mktree", "-z"]).input(entry).string().unwrap();
         assert_eq!(tree, once);
         assert_eq!(
             trees.make(b"").unwrap(),
             "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
         );
-        assert_eq!(trees.make(b"x\n\ny\n"), Err(NoAnswer));
+        assert_eq!(trees.make(b"x\0\0y\0"), Err(NoAnswer));
+        // names as they are, a leading quote and a newline included
+        let odd = format!("100644 blob {blob}\t\"q\"\0100644 blob {blob}\tn\nl\0");
+        let tree = trees.make(odd.as_bytes()).unwrap();
+        let listed = env
+            .git(["ls-tree", "-z", "--name-only", &tree])
+            .run()
+            .unwrap();
+        assert_eq!(listed.stdout, b"\"q\"\0n\nl\0");
         let commit = env
             .git((crate::testing::IDENTITY.into_iter()).chain([
                 "commit-tree",
