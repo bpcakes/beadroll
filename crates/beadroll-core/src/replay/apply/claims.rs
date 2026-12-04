@@ -51,6 +51,9 @@ pub(super) fn claim(
             issue.provisional_claims.push(Provisional {
                 id: c.eid,
                 owner: c.name(who),
+                machine: Arc::clone(c.event.trace.shared_replica()),
+                agent: actor_text(c.event.trace, "agent").map(|agent| c.name(agent)),
+                thread: actor_text(c.event.trace, "thread").map(|thread| c.name(thread)),
                 where_: c.place.cloned(),
             });
             if c.claim.is_none() {
@@ -119,7 +122,13 @@ pub(super) fn release(c: &Ctx<'_>, issue: &mut Issue, ending: &Ending) -> bool {
         c.write_status(issue, "open", None, &[held.id]);
         c.write(issue, Field::Assignee, before, &[held.id]);
     } else if issue.provisional_claims.iter().any(|p| *p.owner == *c.who) {
-        issue.provisional_claims.retain(|p| *p.owner != *c.who);
+        let (released, kept) = (std::mem::take(&mut issue.provisional_claims).into_iter())
+            .partition(|p| *p.owner == *c.who);
+        issue.provisional_claims = kept;
+        let released: Vec<Provisional> = released;
+        for offline in released {
+            issue.released(offline);
+        }
         if c.claim.is_none() && issue.provisional_claims.is_empty() {
             c.write_status(issue, "open", None, &[]);
         }

@@ -194,9 +194,9 @@ fn commit_dates_do_not_decide_what_is_merged() {
     assert_eq!(merged(&settings, &names, &[on_side]), [true]);
 }
 
-/// A default branch longer than one walk covers still says what a recent merge brought in, each
-/// commit asked alone, and leaves unsaid what lies deeper than a walk goes: a merge of long ago is
-/// not found, and never guessed.
+/// A default branch longer than one walk covers still says what a recent merge brought in, once
+/// the walk has gone below where its branch started, and leaves unsaid what lies deeper than a
+/// walk goes: a merge of long ago is not found, and never guessed.
 #[test]
 fn a_long_history_names_recent_merges_and_guesses_none() {
     let dir = tempfile::tempdir().unwrap();
@@ -215,7 +215,7 @@ fn a_long_history_names_recent_merges_and_guesses_none() {
     // four commits: one walk of 4,000 covers the whole history, and every answer is exact
     let all = [old_side, old_main, new_side, new_main];
     assert_eq!(merged(&settings, &names, &all), [true, false, true, false]);
-    // two: the walk of 2,000 ends before the history does, and each is asked alone
+    // two: the walk of 2,000 ends before the history does, below where the new branch started
     assert_eq!(
         merged(&settings, &names, &[new_side, new_main]),
         [true, false]
@@ -228,10 +228,10 @@ fn a_long_history_names_recent_merges_and_guesses_none() {
     assert_eq!(merged(&settings, &names, &[old_side]), [false]);
 }
 
-/// Where the history is too long for one walk, only a few commits are asked alone, so that the
-/// gits started do not grow with the commits asked about: the rest stay unsaid.
+/// Where the history is too long for one walk, every recent merge among the commits asked about
+/// is still named, whatever their names' order, in gits that do not grow with them.
 #[test]
-fn only_a_few_commits_are_asked_alone() {
+fn recent_merges_on_a_long_history_are_all_named() {
     let dir = tempfile::tempdir().unwrap();
     let mut history = History::default();
     let root = history.commit("main", &[], 1_700_000_000);
@@ -244,9 +244,40 @@ fn only_a_few_commits_are_asked_alone() {
         sides.push(side);
     }
     let (settings, names) = history.import(dir.path());
-    let answered = merged(&settings, &names, &sides);
-    assert_eq!(answered.iter().filter(|merged| **merged).count(), 5);
-    assert_eq!(merged(&settings, &names, &sides[..5]), [true; 5]);
+    assert_eq!(merged(&settings, &names, &sides), [true; 7]);
+    let mut reversed = sides.clone();
+    reversed.reverse();
+    assert_eq!(merged(&settings, &names, &reversed), [true; 7]);
+    // the default branch's own commits beside them, one deeper than the walks go, stay its own
+    let with_own = [sides[0], root, main, sides[6]];
+    assert_eq!(
+        merged(&settings, &names, &with_own),
+        [true, false, false, true]
+    );
+}
+
+/// A commit dated ahead of the history a merge brought it into, far below the local default
+/// branch's tip while the remote-tracking one still stands where the branch started, is listed by
+/// the first walk although the local branch contains it, and is merged all the same.
+#[test]
+fn a_merged_commit_dated_ahead_is_merged_whatever_the_walk_lists() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut history = History::default();
+    let (ahead, behind) = (3_786_912_000, 978_307_200);
+    let root = history.commit("main", &[], behind);
+    let side = history.commit("side", &[root], ahead);
+    let merge = history.commit("main", &[root, side], behind + 10);
+    history.chain("main", merge, 20, behind + 20);
+    let (settings, names) = history.import(dir.path());
+    let repo = dir.path().join("repo");
+    let base = [
+        "update-ref",
+        "refs/remotes/origin/main",
+        names[&root].as_str(),
+    ];
+    git(base, Some(&repo));
+    assert_eq!(merged(&settings, &names, &[side, root]), [true, false]);
+    assert_eq!(merged(&settings, &names, &[side]), [true]);
 }
 
 /// Without a default branch there is nothing to ask: a repository whose only branch has another

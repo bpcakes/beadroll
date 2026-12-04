@@ -149,7 +149,18 @@ fn prime_does_not_name_what_another_agent_or_another_machine_holds() {
         "{held}"
     );
     let document = on(&a, "new", &["prime"]).unwrap();
-    assert_eq!(ids(&document, "held_by_other_threads"), [mine]);
+    assert_eq!(ids(&document, "held_by_other_threads"), [mine.as_str()]);
+    // another agent writing under the same thread's name is not the holder at work: its last
+    // activity stays its own claim, in prime as in claims
+    let claims = a.bead(["claims"]).unwrap();
+    let rows = claims["claims"].as_array().unwrap();
+    let held = rows
+        .iter()
+        .find(|row| row["id"].as_str() == Some(&mine))
+        .unwrap();
+    assert_eq!(held["last_activity"], held["since"], "{held:?}");
+    let row = &document["held_by_other_threads"][0];
+    assert_eq!(row["last_activity"], held["since"], "{row:?}");
 }
 
 /// A reader named by `BEAD_ACTOR` is that name on every thread, and is offered no thread's work;
@@ -321,6 +332,23 @@ fn prime_outside_a_checkout_says_what_the_store_knows() {
         "{held}"
     );
     assert_eq!(line(&outside.stdout, MERGED), None, "{}", outside.stdout);
+}
+
+/// `prime --json` always lists what other threads hold and what is merged: empty where there is
+/// no tracker yet, and outside a repository.
+#[test]
+fn prime_json_lists_both_empty_without_a_tracker() {
+    let sandbox = crate::sandbox();
+    let a = Machine::new(&sandbox, "a");
+    let outside = a.cmd(["prime"]).cwd(sandbox.root()).json();
+    for document in [a.bead(["prime"]), outside] {
+        let document = document.unwrap();
+        assert!(document["actor"].as_str().is_some(), "{document:?}");
+        for list in ["held_by_other_threads", "merged_not_closed"] {
+            let rows = document[list].as_array();
+            assert!(rows.is_some_and(<[_]>::is_empty), "{list}: {document:?}");
+        }
+    }
 }
 
 /// A branch's name comes from a journal any machine wrote: what a terminal would act on is

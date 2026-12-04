@@ -181,6 +181,7 @@ fn new_issue(event: &Doing<'_>, create: &Create, key: String, who: &str, when: &
         claim_generation: Int::from(0),
         claim_history: Vec::new(),
         provisional_claims: Vec::new(),
+        released_offline: Vec::new(),
         lost_claims: Vec::new(),
         stale: Vec::new(),
         unconfirmed: Vec::new(),

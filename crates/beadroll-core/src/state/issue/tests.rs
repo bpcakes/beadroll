@@ -12,6 +12,7 @@ fn native(seq: u64, where_: Option<Value>) -> Comment {
         uid: EventId::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0001),
         seq,
         author: Arc::from("codex:t"),
+        by: None,
         text: "said".to_owned(),
         where_: where_.map(Arc::new),
     }

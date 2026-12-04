@@ -16,17 +16,13 @@
 //! nothing, as its first-parent history ends where the clone does, and a commit past that end
 //! could look merged. An answer git leaves open is never "merged".
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 
 use beadroll_git::{Env, is_object_name};
 
 use crate::error::Error;
 use crate::place::{WALKED_PER_COMMIT, default_refs, lines};
 use crate::settings::Settings;
-
-/// How many commits [`DefaultBranch::merged`] asks about one at a time, when the default branch's
-/// first-parent history is too long for one walk to settle them together.
-const ASKED_ALONE: usize = 5;
 
 /// Makes `rev-list` pass over a name no object here has, instead of failing.
 const UNKNOWN_PASSED_OVER: &str = "--ignore-missing";
@@ -72,37 +68,63 @@ impl DefaultBranch {
     /// this one through a merge commit: a default ref contains it, and none has it on its
     /// first-parent history. False for everything else, and for whatever git leaves open: a name
     /// that is not a full object name, a commit unknown here, another kind of object, a history
-    /// too long to settle.
+    /// too long to settle. Every question is asked of the commits the default refs were at when
+    /// it began ([`Self::tips`]), so a fetch or a reset made meanwhile cannot mix two states.
     ///
-    /// One `rev-list` answers which of them a default ref contains: it lists what the refs do not
-    /// reach, walking from the commits and from the refs, and git leaves out only what it found
-    /// the refs reach, so a commit it does not list is contained whatever the commits' dates say
-    /// (one it lists may be contained too, and is then not merged here; an object missing from
-    /// the repository only makes it list more). Names git does not know are passed over there,
-    /// so a second `rev-list`, which walks nothing, tells the known commits among those not
-    /// listed. Whether these are on the first-parent history is asked last
-    /// ([`Self::on_mainline`]), and not at all in a shallow clone. In a repository where nothing
-    /// asked about is contained, that is one git after the default branch is found.
+    /// One `rev-list` answers which of them a default ref contains: it lists what the tips do not
+    /// reach, walking from the commits and from the tips, and git leaves out only what it found
+    /// the tips reach, so a commit it does not list is contained whatever the commits' dates say;
+    /// an object missing from the repository only makes it list more. Names git does not know are
+    /// passed over there, so a second `rev-list`, which walks nothing, tells the known commits
+    /// among those not listed. One it lists may still be contained, where commit dates disagree
+    /// with history, and those are looked for in the tips' history itself
+    /// ([`Self::in_history`]). Whether the contained ones are on the first-parent history is
+    /// asked last ([`Self::on_mainline`]), and not at all in a shallow clone. The gits started
+    /// grow with the default refs, at most two, and never with the commits asked about.
     pub fn merged(&self, commits: &[&str]) -> Result<Vec<bool>, Error> {
+        let mut seen = HashSet::new();
         let asked: Vec<&str> = (commits.iter().copied())
-            .filter(|commit| is_object_name(commit.as_bytes()))
-            .collect::<BTreeSet<&str>>()
-            .into_iter()
+            .filter(|commit| is_object_name(commit.as_bytes()) && seen.insert(*commit))
             .collect();
-        let merged = if asked.is_empty() {
-            Vec::new()
+        let merged: HashSet<&str> = if asked.is_empty() {
+            HashSet::new()
         } else {
-            self.merged_among(&asked)?
+            self.merged_among(&asked)?.into_iter().collect()
         };
         Ok((commits.iter())
-            .map(|commit| merged.binary_search(commit).is_ok())
+            .map(|commit| merged.contains(commit))
             .collect())
     }
 
-    /// Those of `asked`, distinct full object names in order, that are merged, in that order.
+    /// The commits the default refs are at now, one for each ref, in their order; `None` when git
+    /// cannot say for one of them.
+    fn tips(&self) -> Result<Option<Vec<String>>, Error> {
+        let mut ask = vec![
+            "rev-parse".to_owned(),
+            "--verify".to_owned(),
+            "-q".to_owned(),
+        ];
+        let mut tips = Vec::new();
+        for target in &self.refs {
+            ask.truncate(3);
+            ask.push(format!("{target}^{{commit}}"));
+            let tip = self.git.git(&ask).run()?;
+            let tip = lines(&tip.stdout).next().filter(|_| tip.success());
+            match tip.filter(|tip| is_object_name(tip)) {
+                Some(tip) => tips.push(String::from_utf8_lossy(tip).into_owned()),
+                None => return Ok(None),
+            }
+        }
+        Ok(Some(tips))
+    }
+
+    /// Those of `asked`, distinct full object names, that are merged, in that order.
     fn merged_among<'c>(&self, asked: &[&'c str]) -> Result<Vec<&'c str>, Error> {
-        let mut input: Vec<u8> = (self.refs.iter())
-            .flat_map(|target| format!("^{target}\n").into_bytes())
+        let Some(tips) = self.tips()? else {
+            return Ok(Vec::new());
+        };
+        let mut input: Vec<u8> = (tips.iter())
+            .flat_map(|tip| format!("^{tip}\n").into_bytes())
             .collect();
         for commit in asked {
             input.extend_from_slice(commit.as_bytes());
@@ -114,40 +136,71 @@ impl DefaultBranch {
             return Ok(Vec::new());
         }
         let outside: HashSet<&[u8]> = lines(&outside.stdout).collect();
-        let inside: Vec<&str> = (asked.iter().copied())
-            .filter(|commit| !outside.contains(commit.as_bytes()))
-            .collect();
-        if inside.is_empty() {
-            return Ok(Vec::new());
-        }
-        // a name git does not know was passed over: what is listed under its own name is a
-        // commit here, where a tag is listed under its commit's and other objects not at all
-        let names: String = inside.iter().map(|name| format!("{name}\n")).collect();
-        let known = [
-            "rev-list",
-            "--no-walk",
-            UNKNOWN_PASSED_OVER,
-            NOTHING_FETCHED,
-            "--stdin",
-        ];
-        let known = self.git.git(known).input(names).run()?;
-        if !known.success() {
-            return Ok(Vec::new());
-        }
-        let known: HashSet<&[u8]> = lines(&known.stdout).collect();
-        let contained: Vec<&str> = (inside.into_iter())
-            .filter(|commit| known.contains(commit.as_bytes()))
+        let (listed, inside): (Vec<&str>, Vec<&str>) =
+            (asked.iter().copied()).partition(|commit| outside.contains(commit.as_bytes()));
+        let known = if inside.is_empty() {
+            HashSet::new()
+        } else {
+            // a name git does not know was passed over: what is listed under its own name is a
+            // commit here, where a tag is listed under its commit's and other objects not at all
+            let names: String = inside.iter().map(|name| format!("{name}\n")).collect();
+            let known = [
+                "rev-list",
+                "--no-walk",
+                UNKNOWN_PASSED_OVER,
+                NOTHING_FETCHED,
+                "--stdin",
+            ];
+            let known = self.git.git(known).input(names).run()?;
+            if !known.success() {
+                return Ok(Vec::new());
+            }
+            lines(&known.stdout).map(<[u8]>::to_vec).collect()
+        };
+        let found = self.in_history(&tips, &listed)?;
+        let contained: Vec<&str> = (asked.iter().copied())
+            .filter(|commit| known.contains(commit.as_bytes()) || found.contains(commit))
             .collect();
         if contained.is_empty() || !self.whole_history()? {
             return Ok(Vec::new());
         }
         let mut merged = Vec::new();
-        for (commit, mainline) in contained.iter().zip(self.on_mainline(&contained)?) {
+        for (commit, mainline) in contained.iter().zip(self.on_mainline(&tips, &contained)?) {
             if mainline == Some(false) {
                 merged.push(*commit);
             }
         }
         Ok(merged)
+    }
+
+    /// Those of `listed`, commits the first `rev-list` of [`Self::merged_among`] listed, that the
+    /// history of `tips` holds all the same: `rev-list` stops walking the tips' history by commit
+    /// date, a few commits after all it has left to walk is what the tips reach, and where dates
+    /// disagree with history (a commit made while the clock was ahead) it can list a commit a
+    /// tip contains. So the tips' history itself is listed, newest first, up to
+    /// [`WALKED_PER_COMMIT`] commits for each of them, as [`crate::merged_into_default`] does: one
+    /// it lists is contained, and one it does not is left not merged.
+    fn in_history<'c>(
+        &self,
+        tips: &[String],
+        listed: &[&'c str],
+    ) -> Result<HashSet<&'c str>, Error> {
+        if listed.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let bound = WALKED_PER_COMMIT * listed.len();
+        let mut walk = vec!["rev-list".to_owned(), format!("--max-count={bound}")];
+        walk.extend(tips.iter().cloned());
+        // a file named like a commit would make git ask which of them is meant
+        walk.push("--".to_owned());
+        let history = self.git.git(&walk).run()?;
+        if !history.success() {
+            return Ok(HashSet::new());
+        }
+        let walked: HashSet<&[u8]> = lines(&history.stdout).collect();
+        Ok((listed.iter().copied())
+            .filter(|commit| walked.contains(commit.as_bytes()))
+            .collect())
     }
 
     /// Whether the repository has its commits' whole history, as a shallow clone has not. There a
@@ -158,76 +211,91 @@ impl DefaultBranch {
         Ok(shallow.success() && lines(&shallow.stdout).eq([b"false".as_slice()]))
     }
 
-    /// Whether each of `contained`, commits a default ref contains, is on a default ref's
-    /// first-parent history; `None` where the walks below end before they can say.
-    ///
-    /// Several commits are looked for in one `rev-list --first-parent` over the default refs, up
-    /// to [`WALKED_PER_COMMIT`] commits for each of them: it follows first parents alone and
-    /// leaves nothing out, so a commit it lists is on that history, and one it does not list is
-    /// not when the walk reached the history's end. A single commit, and the first
-    /// [`ASKED_ALONE`] that a longer history leaves unsettled, are each asked alone
-    /// ([`Self::alone_on_mainline`]).
-    fn on_mainline(&self, contained: &[&str]) -> Result<Vec<Option<bool>>, Error> {
-        let mut answers = vec![None; contained.len()];
-        if contained.len() > 1 {
-            let bound = WALKED_PER_COMMIT * contained.len();
-            let Some(walked) = self.first_parents(bound, None)? else {
-                return Ok(answers);
-            };
-            let listed: HashSet<&[u8]> = lines(&walked).collect();
-            // a ref that is a commit lists itself, so nothing listed is no history, not all of it
-            let whole = !listed.is_empty() && listed.len() < bound;
-            for (answer, commit) in answers.iter_mut().zip(contained) {
-                if listed.contains(commit.as_bytes()) {
-                    *answer = Some(true);
-                } else if whole {
-                    *answer = Some(false);
-                }
+    /// Whether each of `contained`, commits a tip contains, is on a tip's first-parent history;
+    /// `None` where the walks below end before they can say. Each tip is asked alone, in at most
+    /// two gits however many commits are asked about ([`Self::on_first_parents`]): on one tip's
+    /// history is on the default branch's, and off it means off every tip's.
+    fn on_mainline(&self, tips: &[String], contained: &[&str]) -> Result<Vec<Option<bool>>, Error> {
+        let mut answers = vec![Some(false); contained.len()];
+        for tip in tips {
+            let on = self.on_first_parents(tip, contained)?;
+            for (answer, on) in answers.iter_mut().zip(on) {
+                *answer = match (*answer, on) {
+                    (Some(true), _) | (_, Some(true)) => Some(true),
+                    (Some(false), Some(false)) => Some(false),
+                    _ => None,
+                };
             }
-        }
-        let open = (answers.iter_mut().zip(contained)).filter(|(answer, _)| answer.is_none());
-        for (answer, commit) in open.take(ASKED_ALONE) {
-            *answer = self.alone_on_mainline(commit)?;
         }
         Ok(answers)
     }
 
-    /// Whether `commit` is on a default ref's first-parent history, asked alone: the walk leaves
-    /// out what the commit's parents reach, so it lists the commit itself, at its end, when it
-    /// gets there by first parents, and stops a little past the merge that brought it in when it
-    /// does not. It can list more than it should where commit dates disagree with history, never
-    /// less, and never a commit no first parent leads to, so both answers hold whatever the dates
-    /// say. `None` when it lists [`WALKED_PER_COMMIT`] commits without the commit among them.
-    fn alone_on_mainline(&self, commit: &str) -> Result<Option<bool>, Error> {
-        let Some(walked) = self.first_parents(WALKED_PER_COMMIT, Some(commit))? else {
-            return Ok(None);
-        };
-        let listed = lines(&walked).count();
-        Ok(if lines(&walked).any(|line| line == commit.as_bytes()) {
-            Some(true)
-        } else if listed < WALKED_PER_COMMIT {
-            Some(false)
-        } else {
-            None
-        })
-    }
-
-    /// What `rev-list --first-parent` lists of the default refs' history, at most `bound`
-    /// commits, without what the parents of `below` reach when one is given; `None` when git
-    /// failed.
-    fn first_parents(&self, bound: usize, below: Option<&str>) -> Result<Option<Vec<u8>>, Error> {
-        let mut walk = vec![
-            "rev-list".to_owned(),
-            "--first-parent".to_owned(),
-            format!("--max-count={bound}"),
+    /// Whether each of `contained` is on `tip`'s first-parent history; `None` where the walks end
+    /// before they can say.
+    ///
+    /// One `rev-list --first-parent` lists that history from `tip`, up to [`WALKED_PER_COMMIT`]
+    /// commits for each commit asked about: one it lists is on it, and when it ends before that
+    /// bound, one it does not list is not. When it reaches the bound, a commit it did not list is
+    /// off that history once the walk has gone below it: when the last commit it listed is an
+    /// ancestor of it, for a commit further down that history is an ancestor of the last one, and
+    /// no commit is its own ancestor's ancestor. One `rev-list --ancestry-path` from that last
+    /// commit answers this for them all, listing those it is an ancestor of; it follows parents,
+    /// never dates. The others are left open: a branch that started further down than the walk
+    /// went, or a commit of that history the walk did not reach.
+    fn on_first_parents(&self, tip: &str, contained: &[&str]) -> Result<Vec<Option<bool>>, Error> {
+        let bound = WALKED_PER_COMMIT * contained.len();
+        let walk = [
+            "rev-list",
+            "--first-parent",
+            &format!("--max-count={bound}"),
+            tip,
+            "--",
         ];
-        walk.extend(self.refs.iter().cloned());
-        if let Some(below) = below {
-            walk.extend(["--not".to_owned(), format!("{below}^@")]);
+        let walked = self.git.git(walk).run()?;
+        if !walked.success() {
+            return Ok(vec![None; contained.len()]);
         }
-        // a file named like a ref would make git ask which of them is meant
-        walk.push("--".to_owned());
-        let history = self.git.git(&walk).run()?;
-        Ok(history.success().then_some(history.stdout))
+        let listed: Vec<&[u8]> = lines(&walked.stdout).collect();
+        let last = listed.last().copied();
+        let listed: HashSet<&[u8]> = listed.into_iter().collect();
+        // a tip is a commit, which lists itself, so nothing listed is no history, not all of it
+        let whole = !listed.is_empty() && listed.len() < bound;
+        let mut answers: Vec<Option<bool>> = (contained.iter())
+            .map(|commit| {
+                if listed.contains(commit.as_bytes()) {
+                    Some(true)
+                } else if whole {
+                    Some(false)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let open: Vec<&str> = (answers.iter().zip(contained))
+            .filter(|(answer, _)| answer.is_none())
+            .map(|(_, commit)| *commit)
+            .collect();
+        let Some(last) = last.filter(|_| !open.is_empty()) else {
+            return Ok(answers);
+        };
+        let mut input = b"^".to_vec();
+        input.extend_from_slice(last);
+        input.push(b'\n');
+        for commit in &open {
+            input.extend_from_slice(commit.as_bytes());
+            input.push(b'\n');
+        }
+        let below = ["rev-list", "--ancestry-path", NOTHING_FETCHED, "--stdin"];
+        let below = self.git.git(below).input(input).run()?;
+        if !below.success() {
+            return Ok(answers);
+        }
+        let below: HashSet<&[u8]> = lines(&below.stdout).collect();
+        for (answer, commit) in answers.iter_mut().zip(contained) {
+            if answer.is_none() && below.contains(commit.as_bytes()) {
+                *answer = Some(false);
+            }
+        }
+        Ok(answers)
     }
 }

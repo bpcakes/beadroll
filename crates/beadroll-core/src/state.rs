@@ -110,6 +110,9 @@ pub struct KeySpace {
 /// Every key and the issue that has it, in the order they were taken ([`State::keys`]).
 pub type Keys = IndexMap<String, EventId>;
 
+/// A machine id, agent and thread (`None`: none named), as [`State::last_by_thread`] keys them.
+pub type ThreadKey = (String, Option<String>, Option<String>);
+
 /// Current state, as any machine holding the same events derives it.
 #[derive(Clone, Debug)]
 pub struct State {
@@ -127,7 +130,7 @@ pub struct State {
     pub(crate) pending: Vec<EventId>,
     pub(crate) orphans: u64,
     pub(crate) comment_count: u64,
-    pub(crate) last_by_thread: IndexMap<(String, Option<String>), EventId>,
+    pub(crate) last_by_thread: IndexMap<ThreadKey, EventId>,
     /// Each parent's children, by the id their parent-child edges name, in replay order: built
     /// once replay ends, when edges no longer change. An edge to text names no parent.
     pub(crate) children: std::collections::HashMap<EventId, Vec<EventId>>,
@@ -270,8 +273,8 @@ impl State {
         self.comment_count
     }
 
-    /// The last applied event of each machine and agent thread.
-    pub fn last_by_thread(&self) -> &IndexMap<(String, Option<String>), EventId> {
+    /// The last applied event of each machine, agent and thread.
+    pub fn last_by_thread(&self) -> &IndexMap<ThreadKey, EventId> {
         &self.last_by_thread
     }
 

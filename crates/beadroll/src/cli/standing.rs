@@ -12,11 +12,11 @@
 
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Int, Object, Value};
-use beadroll_core::state::{HydratedIssue, Issue, State, Tip};
+use beadroll_core::state::{Claim, HydratedIssue, Issue, Provisional, State, Tip};
 use beadroll_core::text::{repr, str_of};
 use beadroll_core::time::event_time;
 use beadroll_store::{
-    Actor, DefaultBranch, Label, MetadataRead, OtherThreads, Workspace, view_outline,
+    Actor, DefaultBranch, Holder, Label, MetadataRead, OtherThreads, Workspace, view_outline,
 };
 use beadroll_sync::unpublished_count;
 
@@ -62,10 +62,12 @@ pub(crate) fn standing(ws: &Workspace, reader: &Reader<'_>) -> Result<Standing, 
     let others = (reader.replica).and_then(|replica| reader.actor.other_threads(replica));
     let examined = candidates(&st, reader.me, others.as_ref());
     let st = texts_in(ws, st, examined.iter().copied())?;
+    // where the texts could not be read alone, the state is read anew: the candidates are its
+    let examined = candidates(&st, reader.me, others.as_ref());
     let merged = merged_work(ws, &st, &examined);
-    let elsewhere = match (&others, reader.replica) {
-        (Some(others), Some(replica)) => held_elsewhere(&st, others, replica),
-        _ => Vec::new(),
+    let elsewhere = match &others {
+        Some(others) => held_elsewhere(&st, others),
+        None => Vec::new(),
     };
     let mut lines = vec![tracker_line(ws, &st, reader.me)?];
     if let Some(others) = others.as_ref().filter(|_| !elsewhere.is_empty()) {
@@ -155,29 +157,52 @@ struct Elsewhere<'s> {
     last: EventId,
 }
 
+/// Who holds `claim`, as it recorded them.
+fn holder_of(claim: &Claim) -> Holder<'_> {
+    Holder {
+        owner: &claim.owner,
+        machine: &claim.machine,
+        agent: claim.agent.as_deref(),
+        thread: claim.thread.as_deref(),
+    }
+}
+
+/// Who holds `offline`, as it recorded them.
+fn offline_holder(offline: &Provisional) -> Holder<'_> {
+    Holder {
+        owner: &offline.owner,
+        machine: &offline.machine,
+        agent: offline.agent.as_deref(),
+        thread: offline.thread.as_deref(),
+    }
+}
+
 /// The issues not done that a thread `others` names holds: by a confirmed claim, or, when nobody
 /// holds the issue, by an offline one. Those whose holder wrote last come first, then by key.
-fn held_elsewhere<'s>(st: &'s State, others: &OtherThreads, replica: &str) -> Vec<Elsewhere<'s>> {
+fn held_elsewhere<'s>(st: &'s State, others: &OtherThreads) -> Vec<Elsewhere<'s>> {
     let mut found = Vec::new();
     for issue in st.issues().filter(|issue| !st.is_done(issue)) {
         let offline = || {
-            let theirs = |owner: &str| others.thread_of(owner).is_some();
             let mut claims = issue.provisional_claims().iter();
-            claims.find(|claim| theirs(&claim.owner))
+            claims.find(|claim| others.thread_of(&offline_holder(claim)).is_some())
         };
-        let (owner, claimed, state) = match (issue.claim(), offline()) {
-            (Some(claim), _) => (&*claim.owner, claim.id, "confirmed"),
-            (None, Some(claim)) => (&*claim.owner, claim.id, "provisional"),
+        let (holder, claimed, state) = match (issue.claim(), offline()) {
+            (Some(claim), _) => (holder_of(claim), claim.id, "confirmed"),
+            (None, Some(claim)) => (offline_holder(claim), claim.id, "provisional"),
             (None, None) => continue,
         };
-        let Some(thread) = others.thread_of(owner) else {
+        let Some(thread) = others.thread_of(&holder) else {
             continue;
         };
-        let thread = (!thread.is_empty()).then(|| thread.to_owned());
-        let last = st.last_by_thread().get(&(replica.to_owned(), thread));
+        let key = (
+            holder.machine.to_owned(),
+            holder.agent.map(str::to_owned),
+            (!thread.is_empty()).then(|| thread.to_owned()),
+        );
+        let last = st.last_by_thread().get(&key);
         found.push(Elsewhere {
             issue,
-            owner,
+            owner: holder.owner,
             state,
             last: last.copied().unwrap_or(claimed),
         });
@@ -314,13 +339,14 @@ fn merged_value(issue: &Issue) -> Object {
 /// than the one they were created at, and held by nobody, by `me`, or by a thread `others` names.
 /// What someone else holds is theirs to close, and their own `prime` names it.
 fn candidates(st: &State, me: &Label, others: Option<&OtherThreads>) -> Vec<EventId> {
-    let ours = |owner: &str| {
-        me.is(owner) || others.is_some_and(|others| others.thread_of(owner).is_some())
+    let ours = |claim: &Claim| {
+        me.is(&claim.owner)
+            || others.is_some_and(|others| others.thread_of(&holder_of(claim)).is_some())
     };
     let mut found: Vec<&Issue> = (st.issues())
         .filter(|issue| !st.is_done(issue))
         .filter(|issue| issue.tip_since_created().is_some())
-        .filter(|issue| issue.claim().is_none_or(|claim| ours(&claim.owner)))
+        .filter(|issue| issue.claim().is_none_or(ours))
         .collect();
     found.sort_by(|a, b| (b.updated_at().cmp(a.updated_at())).then_with(|| a.key().cmp(b.key())));
     found.truncate(EXAMINED);

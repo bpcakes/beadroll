@@ -40,6 +40,9 @@ pub struct Issue {
     /// added to through [`Issue::ended`] alone.
     pub(crate) claim_history: Vec<EndedClaim>,
     pub(crate) provisional_claims: Vec<Provisional>,
+    /// The offline claims their owners released, oldest first: part of its ownership history,
+    /// kept with its texts and added to through [`Issue::released`] alone.
+    pub(crate) released_offline: Vec<Provisional>,
     pub(crate) lost_claims: Vec<LostClaim>,
     pub(crate) stale: Vec<Stale>,
     pub(crate) unconfirmed: Vec<Value>,
@@ -305,6 +308,12 @@ impl Issue {
         self.texts_changed();
     }
 
+    /// Adds an offline claim its owner released to its ownership history.
+    pub(crate) fn released(&mut self, released: Provisional) {
+        self.released_offline.push(released);
+        self.texts_changed();
+    }
+
     /// Adds a claim that lost to its ownership history.
     pub(crate) fn lost(&mut self, lost: LostClaim) {
         self.lost_claims.push(lost);
@@ -392,8 +401,11 @@ pub enum Comment {
         uid: EventId,
         /// Its place among the tracker's comments made here.
         seq: u64,
-        /// Who wrote it.
+        /// Who wrote it, as it says: its stated author, or else the writer.
         author: Arc<str>,
+        /// The writer, when the comment states another author (`comments add --author`): who
+        /// made the event, whatever name it gives.
+        by: Option<Arc<str>>,
         /// What it says.
         text: String,
         /// The checkout it was written in.
@@ -420,6 +432,14 @@ impl Comment {
         }
     }
 
+    /// Who made a comment made here: its writer, whatever author it states.
+    pub fn writer(&self) -> Option<&Arc<str>> {
+        match self {
+            Comment::Native { author, by, .. } => Some(by.as_ref().unwrap_or(author)),
+            Comment::Imported(_) => None,
+        }
+    }
+
     /// The comment event, for a comment made here.
     pub fn uid(&self) -> Option<EventId> {
         match self {
@@ -441,6 +461,7 @@ impl Comment {
                 author,
                 text,
                 where_,
+                ..
             } => (uid, seq, author, text, where_),
             Comment::Imported(members) => return members.get(key).cloned(),
         };

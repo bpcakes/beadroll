@@ -117,6 +117,21 @@ fn work_claimed_where_its_branch_began_and_released_after_a_commit_is_named() {
     assert_eq!(row["commit"].as_str(), Some(commit.as_str()));
 }
 
+/// The same with an offline claim: once released it is no one's, and its work merged is named.
+#[test]
+fn work_claimed_offline_and_released_after_a_commit_is_named() {
+    let sandbox = crate::sandbox();
+    let a = machine(&sandbox, "a");
+    let key = issue(&a, "claimed offline, committed to, released");
+    g(&a, &["checkout", "-q", "-b", "fix/offline", "main"]);
+    on(&a, "old", &["claim", &key, "--offline"]);
+    g(&a, &["commit", "-q", "--allow-empty", "-m", "the work"]);
+    release(&a, "old", &key, "fix/offline");
+    merge(&a, "fix/offline");
+    let document = on(&a, "new", &["prime"]).unwrap();
+    assert_eq!(ids(&document, "merged_not_closed"), [key]);
+}
+
 /// A branch just created off the default branch records the default branch's own commit, which
 /// stays the default branch's own however other branches are merged afterwards: an issue claimed
 /// or commented on from such a branch is never called merged, nor is one whose branch only

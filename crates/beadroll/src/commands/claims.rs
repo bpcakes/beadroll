@@ -33,6 +33,7 @@ pub(crate) fn claims(ctx: &Context<'_>, now: f64) -> Result<Outcome, Failure> {
         if let Some(held) = issue.claim() {
             let thread = (
                 held.machine.to_string(),
+                held.agent.as_deref().map(str::to_owned),
                 held.thread.as_deref().map(str::to_owned),
             );
             let last: EventId = st.last_by_thread().get(&thread).copied().unwrap_or(held.id);

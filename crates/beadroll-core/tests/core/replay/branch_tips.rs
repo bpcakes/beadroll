@@ -224,3 +224,55 @@ fn an_issue_touched_only_where_it_was_created_has_no_later_tip() {
     let nowhere = tracker(None, &[("a", "comment", comment(), None)]);
     assert_eq!(judged(&nowhere), (false, None));
 }
+
+/// An offline claim made where the branch began still shows its holder there once released:
+/// claimed offline, committed to, and released from the new commit.
+#[test]
+fn a_released_offline_claim_still_shows_its_holder_on_the_branch() {
+    let offline = json!({"mode": "offline", "generation": 1});
+    let st = tracker(
+        Some(at("main", "c0")),
+        &[
+            ("a", "claim", offline, Some(at("feat", "c0"))),
+            ("a", "release", json!({}), Some(at("feat", "c1"))),
+        ],
+    );
+    let issue = st.issue(EventId::parse(&id(1)).unwrap()).unwrap();
+    assert!(issue.provisional_claims().is_empty());
+    let last = Tip {
+        branch: "feat",
+        commit: "c1",
+    };
+    assert_eq!(judged(&st), (true, Some(last)));
+}
+
+/// A comment counts as its writer's, whatever author it states: one written by someone who never
+/// held the issue under its holder's name shows no holder there, and the holder's own, under
+/// another name, does.
+#[test]
+fn a_comment_counts_as_its_writers_whatever_author_it_states() {
+    let claimed = tracker(
+        Some(at("main", "c0")),
+        &[("a", "claim", claim(1), Some(at("work", "c0")))],
+    );
+    let issue = claimed.issue(EventId::parse(&id(1)).unwrap()).unwrap();
+    let holder = issue.claim().unwrap().owner.to_string();
+    let posing = json!({"text": "progress", "author": (holder.as_str())});
+    let posed = tracker(
+        Some(at("main", "c0")),
+        &[
+            ("a", "claim", claim(1), Some(at("work", "c0"))),
+            ("b", "comment", posing, Some(at("feat", "c1"))),
+        ],
+    );
+    assert!(!judged(&posed).0);
+    let renamed = json!({"text": "progress", "author": "someone else"});
+    let own = tracker(
+        Some(at("main", "c0")),
+        &[
+            ("a", "claim", claim(1), Some(at("work", "c0"))),
+            ("a", "comment", renamed, Some(at("feat", "c1"))),
+        ],
+    );
+    assert!(judged(&own).0);
+}

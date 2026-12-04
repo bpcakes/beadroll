@@ -143,16 +143,20 @@ fn prime(ws: Option<&Workspace>, actor: &Actor, settings: &Settings) -> Result<O
         return Ok(outcome);
     };
     result.insert("actor".into(), Value::from(me.shown()));
-    let Some(Standing {
-        elsewhere,
-        merged,
-        state,
-        ..
-    }) = stands
-    else {
-        return Ok(outcome);
+    // without a tracker here nothing is held or merged: the lists are there, empty
+    let (elsewhere, merged, state) = match stands {
+        Some(Standing {
+            elsewhere,
+            merged,
+            state,
+            ..
+        }) => (elsewhere, merged, Some(state)),
+        None => (Vec::new(), Vec::new(), None),
     };
     result.insert("held_by_other_threads".into(), Value::from(elsewhere));
     result.insert("merged_not_closed".into(), Value::from(merged));
-    Ok(outcome.answered_from(state))
+    Ok(match state {
+        Some(state) => outcome.answered_from(state),
+        None => outcome,
+    })
 }

@@ -52,13 +52,13 @@ impl Issue {
 
 impl HydratedIssue<'_> {
     /// Whether someone who held it was on the branch of its last tip, at that commit or another:
-    /// a claim on it was made on that branch (one that ended, the current one or an offline
-    /// one), or someone who made such a claim commented there. A holder there at another commit
-    /// means the branch moved while the issue was worked on: claimed where the branch began,
-    /// committed to, then released or set from the new commit. The last tip alone is where anyone
-    /// last touched the issue: a comment, a label or a priority given from a branch that works on
-    /// something else records that branch too, at however many commits, and says nothing of
-    /// where the issue's own work is.
+    /// a claim on it was made on that branch (one that ended, the current one, an offline one or
+    /// an offline one released), or someone who made such a claim wrote a comment there, whatever
+    /// author the comment states. A holder there at another commit means the branch moved while
+    /// the issue was worked on: claimed where the branch began, committed to, then released or set
+    /// from the new commit. The last tip alone is where anyone last touched the issue: a comment,
+    /// a label or a priority given from a branch that works on something else records that branch
+    /// too, at however many commits, and says nothing of where the issue's own work is.
     ///
     /// Of a release, a `set` or a dependency the issue keeps the place only when it is its last
     /// event, without who made it, so a holder who did nothing else on the branch is not seen.
@@ -72,14 +72,17 @@ impl HydratedIssue<'_> {
         };
         let ended = issue.claim_history.iter().map(|ended| &ended.claim);
         let confirmed = (ended.chain(issue.claim.as_deref())).map(|c| (&c.owner, &c.where_));
-        let offline = (issue.provisional_claims.iter()).map(|c| (&c.owner, &c.where_));
+        let offline = (issue.provisional_claims.iter())
+            .chain(&issue.released_offline)
+            .map(|c| (&c.owner, &c.where_));
         let claims: Vec<(&Arc<str>, &Option<Arc<Value>>)> = confirmed.chain(offline).collect();
         if claims.iter().any(|(_, place)| there(place)) {
             return true;
         }
         issue.comments.iter().any(|comment| match comment {
-            Comment::Native { author, where_, .. } => {
-                there(where_) && claims.iter().any(|(owner, _)| *owner == author)
+            Comment::Native { where_, .. } => {
+                let writer = comment.writer();
+                there(where_) && claims.iter().any(|(owner, _)| Some(*owner) == writer)
             }
             Comment::Imported(_) => false,
         })
