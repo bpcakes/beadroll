@@ -414,9 +414,10 @@ fn a_new_issue_under_two_parents_that_close_a_loop_is_refused() {
     );
 }
 
-/// `--blocking-only` chooses the edges `dep cycles` follows. Every other form of `dep` follows
-/// none, and refuses it as `VALIDATION`, writing nothing, as the reads refuse `--type`: `list`,
-/// `tree`, `add` and `rm` took it and went on as if it had not been given.
+/// `--blocking-only` chooses the edges `dep cycles` follows. No other form of `dep` looks for
+/// cycles (`tree` shows every dependency type), so each refuses it as `VALIDATION`, writing
+/// nothing, as the reads refuse `--type`: `list`, `tree`, `add` and `rm` took it and went on as if
+/// it had not been given.
 #[test]
 fn only_dep_cycles_takes_blocking_only() {
     let sandbox = crate::sandbox();

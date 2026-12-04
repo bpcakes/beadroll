@@ -61,9 +61,9 @@ impl Action {
     }
 }
 
-/// Runs `dep ACTION ...`; without a known action word, `list`. `edges` are those `cycles`
-/// follows: `--blocking-only` ([`Edges::Blocking`]) is refused by every other form, which follows
-/// no edges to choose among, as `--type` is refused by the reads.
+/// Runs `dep ACTION ...`; without a known action word, `list`. `edges` are those cycle detection
+/// follows, and no other form looks for cycles (`tree` shows every dependency type), so each
+/// refuses `--blocking-only` ([`Edges::Blocking`]), as the reads refuse `--type`.
 pub(crate) fn dep(
     ctx: &Context<'_>,
     words: &[OsString],
