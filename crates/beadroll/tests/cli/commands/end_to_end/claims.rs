@@ -189,6 +189,26 @@ fn a_refused_claim_counts_nothing_it_fetched_as_unpublished() {
     );
 }
 
+/// A claim of an issue its owner already holds goes through and writes nothing, so nothing is
+/// pushed; what its fetch took in of another machine's is not counted as this machine's to publish
+/// either, and the answer has no "not yet published" line for what the remote already holds.
+#[test]
+fn a_claim_already_held_counts_nothing_it_fetched_as_unpublished() {
+    let sandbox = crate::sandbox();
+    let (a, b, x, y) = two_machines(&sandbox);
+    a.bead(["claim", &x]);
+    b.bead(["claim", &y]);
+    b.bead(["comments", "add", &y, "b's own"]);
+    let again = a.run(["claim", &x]);
+    assert_eq!(again.returncode(), 0, "{}", again.stderr);
+    assert_eq!(again.stdout.lines().count(), 1, "{}", again.stdout);
+    assert!(again.stdout.starts_with("Claimed "), "{}", again.stdout);
+    let info = a.bead(["info"]).expect("bead info prints a record");
+    let unpublished = info.get("unpublished").and_then(Json::as_i64);
+    assert_eq!(unpublished.unwrap_or(0), 0, "what it fetched counts as a's");
+    assert!(a.show(&y).get("claim").is_some(), "the fetch brought b's");
+}
+
 /// A claiming update the remote refuses is not recorded, nor its edits, which land with the claim or
 /// not at all: its answer says so and to run it again, never that nothing was lost.
 #[test]

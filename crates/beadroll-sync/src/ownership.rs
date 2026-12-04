@@ -170,6 +170,9 @@ pub fn coordinated<E: From<Error>>(
                 ws.set_wrote(PublicationState::Unpublished);
             }
             if prepared.ownership.is_empty() {
+                // nothing to push, so no publication records what the fetch took in: it is the
+                // remote's all the same, and not this machine's to publish
+                note_fetched(ws, &remote_counts);
                 stale.retire()?; // nothing to settle: this command went through
                 return Ok(Some(answer));
             }
@@ -359,11 +362,12 @@ fn note_remote_published(ws: &Workspace, remote: &Endpoint, counts: &HashMap<Str
     ws.set_wrote(PublicationState::Published);
 }
 
-/// A command refused after its fetch merged the remote in: each file the remote holds is
-/// published as far as the remote holds it, raised and never lowered, so that what the fetch
-/// brought (another machine's events) is not counted as this machine's to publish, while what is
-/// only here still is. Bookkeeping, as `note_sync` is: it never turns the refusal into another
-/// failure.
+/// A command refused after its fetch merged the remote in, or one that went through with nothing
+/// of ownership to push (a claim of an issue already held, `claim --next` with nothing ready): each
+/// file the remote holds is published as far as the remote holds it, raised and never lowered, so
+/// that what the fetch brought (another machine's events) is not counted as this machine's to
+/// publish, while what is only here still is. Bookkeeping, as `note_sync` is: it never turns the
+/// refusal into another failure, nor the answer into one.
 fn note_fetched(ws: &Workspace, remote: &HashMap<String, usize>) {
     let Ok(meta) = ws.metadata(MetadataRead::Lenient) else {
         return;

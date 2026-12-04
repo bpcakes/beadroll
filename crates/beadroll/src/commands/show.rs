@@ -89,7 +89,7 @@ fn or(value: Option<&Value>, default: &str) -> String {
 }
 
 /// An issue's lines, as `show` prints it for a human.
-fn lines_of(item: &Object) -> Vec<Line> {
+pub(super) fn lines_of(item: &Object) -> Vec<Line> {
     let (first, rest) = summary(item);
     let mut lines = vec![first];
     lines.extend(rest.into_iter().map(Line::from));

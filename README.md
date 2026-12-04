@@ -78,6 +78,10 @@ bead show app-zs43
 A confirmed claim belongs to its owner until release, close, or takeover.
 Other agents cannot claim it, and `bead ready` excludes it while held.
 
+`bead claim --next` does `ready`, `claim`, and `show` in one command: it claims
+the first ready issue as the remote has it now, passing over any that another
+agent claimed since your last sync, and prints the issue in full.
+
 On another machine, run these commands in any clone of the same repository:
 
 ```sh
@@ -96,6 +100,7 @@ sync first when you need the latest changes.
 | Task | Command |
 |---|---|
 | Find available work | `bead ready`, or `bead ready EPIC` for an epic's subtree |
+| Take the next available issue | `bead claim --next`, or `bead claim --next EPIC` within an epic's subtree |
 | Inspect an issue and its history | `bead show ID`, `bead log ID` |
 | List or search issues | `bead list`, `bead search "query"` |
 | See who is working on what | `bead claims` |

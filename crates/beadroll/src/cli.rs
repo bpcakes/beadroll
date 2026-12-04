@@ -534,6 +534,7 @@ fn dispatch(
         "info" => commands::info(ctx)?,
         "machines" => commands::machines(ctx, ns.text("name"))?,
         "claims" => commands::claims(ctx, real_seconds(&ctx.ws.settings.clock))?,
+        "claim" if ns.flag("next") => commands::claim_next(ctx, &ownership_args(ns))?,
         "claim" => commands::claim(ctx, &ownership_args(ns))?,
         "takeover" => commands::takeover(ctx, &ownership_args(ns))?,
         "release" => commands::release(ctx, &ownership_args(ns))?,

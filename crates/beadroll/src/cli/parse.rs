@@ -17,7 +17,7 @@ use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command};
 
 use super::layout::lay_out_lines;
 use super::paint::render_all;
-use super::spec::{Action, ArgSpec, COMMANDS, CommandSpec, DESCRIPTION, Kind, Nargs, find};
+use super::spec::{Action, ArgSpec, COMMANDS, CommandSpec, DESCRIPTION, Kind, Nargs, Signed, find};
 use crate::cli::paint::Color;
 
 /// The options every command takes, which bead reads before clap does (`read_request`): clap
@@ -125,13 +125,18 @@ impl Namespace {
 
     /// The namespace used in a receipt signature: `command` and every destination with its value
     /// or default, sorted by key and written as spaced, ASCII-escaped JSON. Bytes that are not
-    /// UTF-8 become U+FFFD.
+    /// UTF-8 become U+FFFD. An argument signed only when given ([`Signed::Given`]) is left out
+    /// while it holds its default.
     pub(crate) fn asked(&self) -> String {
         let mut entries: Vec<(&str, String)> =
             vec![("command", json_ascii_bytes(self.spec.name.as_bytes()))];
+        let unsigned = |dest: &str, value: &Value| {
+            let spec = self.spec.args.iter().find(|arg| arg.dest == dest);
+            spec.is_some_and(|arg| arg.signed == Signed::Given && *value == default(arg))
+        };
         entries.extend(
-            self.values
-                .iter()
+            (self.values.iter())
+                .filter(|(dest, value)| !unsigned(dest, value))
                 .map(|(dest, value)| (*dest, json_of(value))),
         );
         entries.sort_by(|a, b| a.0.cmp(b.0));
@@ -264,7 +269,13 @@ fn argument(spec: &ArgSpec) -> Arg {
     arg = match (spec.action, spec.nargs) {
         (Action::StoreTrue, _) => arg.action(ArgAction::SetTrue),
         (_, Nargs::ZeroOrMore) => arg.action(ArgAction::Append).num_args(0..),
-        (_, Nargs::OneOrMore) => arg.action(ArgAction::Append).num_args(1..).required(true),
+        (_, Nargs::OneOrMore) => {
+            let arg = arg.action(ArgAction::Append).num_args(1..);
+            match spec.scope_with {
+                Some(flag) => arg.required_unless_present(flag),
+                None => arg.required(true),
+            }
+        }
         // a scope given twice is refused, after the parse
         (Action::Append | Action::Once, _) => arg.action(ArgAction::Append),
         (_, Nargs::One) if positional => arg.action(ArgAction::Set).required(true),
@@ -370,7 +381,7 @@ pub(crate) fn parse(args: &[OsString]) -> Parsed {
 
 /// What `arg` holds after the parse, as argparse held it: its default when not given (an empty
 /// list for a positional that takes any number), else its value or values. A scope given more than
-/// once is refused.
+/// once is refused, as is more than one value of a positional that the flag given makes a scope.
 fn value(arg: &ArgSpec, matches: &ArgMatches) -> Result<Value, String> {
     if arg.action == Action::StoreTrue {
         return Ok(Value::Bool(matches.get_flag(arg.dest)));
@@ -391,6 +402,15 @@ fn value(arg: &ArgSpec, matches: &ArgMatches) -> Result<Value, String> {
         .get_many::<OsString>(arg.dest)
         .map(|values| values.cloned().collect())
         .unwrap_or_default();
+    if let Some(flag) = arg.scope_with
+        && given.len() > 1
+        && matches!(matches.try_get_one::<bool>(flag), Ok(Some(true)))
+    {
+        return Err(format!(
+            "the argument '--{flag}' cannot be used with more than one <{}>",
+            arg.metavar.unwrap_or(arg.dest)
+        ));
+    }
     match (arg.action, arg.nargs) {
         (Action::Once, _) if given.len() > 1 => Err(format!(
             "the argument '{} <{}>' cannot be used multiple times",

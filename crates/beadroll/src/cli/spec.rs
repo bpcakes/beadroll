@@ -48,6 +48,17 @@ pub(crate) enum Kind {
     Int,
 }
 
+/// When a receipt's signature names an argument (`parse::Namespace::asked`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Signed {
+    /// Always, with its value or its default.
+    Always,
+    /// Only when it is given: an argument a command gained after its receipts were first signed,
+    /// so that a command line that could be written before it signs to the bytes it did, and a
+    /// retry recognises a receipt another version wrote.
+    Given,
+}
+
 /// One argument of one command.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ArgSpec {
@@ -66,6 +77,11 @@ pub(crate) struct ArgSpec {
     /// Whether it belongs to the command's one mutually exclusive group (`ready`'s scope, `recap`'s
     /// `--advance` and `--no-advance`).
     pub(crate) exclusive: bool,
+    /// For a positional, the destination of the flag that makes it a scope: with that flag none
+    /// need be given, and one at most may be (`claim --next [ID]`).
+    pub(crate) scope_with: Option<&'static str>,
+    /// When a receipt's signature names it.
+    pub(crate) signed: Signed,
 }
 
 /// One command: its name, its line in `bead -h`'s list (its page's description too), its
@@ -104,6 +120,8 @@ const fn opt(flags: &'static [&'static str], dest: &'static str) -> ArgSpec {
         default: None,
         help: None,
         exclusive: false,
+        scope_with: None,
+        signed: Signed::Always,
     }
 }
 
@@ -151,6 +169,16 @@ impl ArgSpec {
 
     const fn exclusive(mut self) -> ArgSpec {
         self.exclusive = true;
+        self
+    }
+
+    const fn scope_with(mut self, flag: &'static str) -> ArgSpec {
+        self.scope_with = Some(flag);
+        self
+    }
+
+    const fn signed_when_given(mut self) -> ArgSpec {
+        self.signed = Signed::Given;
         self
     }
 
