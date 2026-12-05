@@ -2,7 +2,7 @@ use beadroll_core::json::Value;
 use beadroll_test_support::{code, json_id, parse_json};
 
 use super::super::on_remote;
-use super::{durable_inputs, json, published_three};
+use super::{PublishedThree, durable_inputs, json, published_three};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Recovery {
@@ -15,7 +15,12 @@ fn a_published_write_keeps_its_result_when_saving_counts_fails() {
     for command in ["comment", "init", "claim"] {
         let sandbox = crate::sandbox();
         let r = crate::rust_only(&sandbox, "r");
-        let (meta, original, segment, published) = published_three(&r);
+        let PublishedThree {
+            meta,
+            original,
+            segment,
+            published,
+        } = published_three(&r);
         let key = json_id(&json(&r, &["list"])["issues"][0]);
         let edited = original.replacen(
             &published,
@@ -110,7 +115,12 @@ fn an_earlier_invocations_accepted_receipt_keeps_its_result() {
 fn recovered_claim_keeps_result(restart: Recovery) {
     let sandbox = crate::sandbox();
     let r = crate::rust_only(&sandbox, "r");
-    let (meta, original, segment, published) = published_three(&r);
+    let PublishedThree {
+        meta,
+        original,
+        segment,
+        published,
+    } = published_three(&r);
     let key = json_id(&json(&r, &["list"])["issues"][0]);
     let edited = original.replacen(
         &published,

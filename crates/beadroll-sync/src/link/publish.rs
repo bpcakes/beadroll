@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 
 use beadroll_core::event::FORMAT;
-use beadroll_core::json::{self, Format, Object, Value};
+use beadroll_core::json::{self, Fields, Format, Value};
 use beadroll_git::{Ended, KillScope, PushOutcome, blob_tree_id, push_outcome};
 use beadroll_store::{
     Fired, attempt_path, encode_events, hex_token, layout, relative, repair_tail, segment_files,
@@ -42,10 +42,11 @@ impl Link<'_> {
             }
             built => built?,
         };
-        let mut manifest = Object::new();
-        manifest.insert("format".into(), Value::from(FORMAT));
-        manifest.insert("workspace".into(), Value::from(self.ws.id.as_str()));
-        let mut manifest = json::write(&Value::from(manifest), Format::SORTED_ASCII)?;
+        let manifest = Fields::new()
+            .with("format", FORMAT)
+            .with("workspace", self.ws.id.as_str())
+            .into_value();
+        let mut manifest = json::write(&manifest, Format::SORTED_ASCII)?;
         manifest.push('\n');
         let manifest_sha = self.blob_of(manifest.into_bytes())?;
         let top =

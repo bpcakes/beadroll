@@ -67,7 +67,7 @@ fn a_sync_that_brings_a_rename_reads_the_state_before_and_after_its_merge() {
     assert_eq!((synced.pulled, synced.issues), (1, 2));
     assert_eq!(synced.renamed.len(), 1, "{:?}", synced.renamed);
     let renamed = &synced.renamed[0];
-    assert_eq!(renamed.get("from").and_then(Value::as_str), Some("ex-a"));
+    assert_eq!(renamed.from, "ex-a");
     assert_eq!(keys_kept(&ws), 1);
     let again = synchronise(&ws, &Endpoint::at(sandbox.origin())).expect("a sync");
     assert!(again.renamed.is_empty(), "{:?}", again.renamed);

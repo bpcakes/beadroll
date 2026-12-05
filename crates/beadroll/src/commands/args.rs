@@ -60,10 +60,14 @@ impl Payload {
         Payload::default()
     }
 
+    pub(crate) fn set(&mut self, name: &str, value: impl Into<Value>) {
+        self.values.insert(name.to_owned(), value.into());
+    }
+
     pub(crate) fn set_text(&mut self, name: &str, value: &OsStr) {
         let (text, valid) = arg_text(value);
         self.valid = self.valid.and(valid);
-        self.values.insert(name.into(), Value::from(text));
+        self.set(name, text);
     }
 }
 
@@ -84,8 +88,14 @@ pub(crate) fn split_args(values: &[OsString]) -> Vec<OsString> {
         .collect()
 }
 
+struct ByteUnit {
+    start: usize,
+    end: usize,
+    ch: Option<char>,
+}
+
 fn strip_arg(data: &[u8]) -> &[u8] {
-    let mut units: Vec<(usize, usize, Option<char>)> = Vec::new();
+    let mut units: Vec<ByteUnit> = Vec::new();
     let mut at = 0;
     while at < data.len() {
         let (valid, bad) = match std::str::from_utf8(&data[at..]) {
@@ -99,20 +109,31 @@ fn strip_arg(data: &[u8]) -> &[u8] {
         };
         let text = std::str::from_utf8(&data[at..at + valid]).unwrap_or_default();
         for (offset, c) in text.char_indices() {
-            units.push((at + offset, at + offset + c.len_utf8(), Some(c)));
+            units.push(ByteUnit {
+                start: at + offset,
+                end: at + offset + c.len_utf8(),
+                ch: Some(c),
+            });
         }
         for byte in at + valid..at + valid + bad {
-            units.push((byte, byte + 1, None));
+            units.push(ByteUnit {
+                start: byte,
+                end: byte + 1,
+                ch: None,
+            });
         }
         at += valid + bad;
     }
-    let space = |unit: &&(usize, usize, Option<char>)| unit.2.is_some_and(is_space);
-    let start = units.iter().find(|u| !space(u)).map_or(data.len(), |u| u.0);
+    let space = |unit: &&ByteUnit| unit.ch.is_some_and(is_space);
+    let start = units
+        .iter()
+        .find(|u| !space(u))
+        .map_or(data.len(), |u| u.start);
     let end = units
         .iter()
         .rev()
         .find(|u| !space(u))
-        .map_or(start, |u| u.1);
+        .map_or(start, |u| u.end);
     &data[start..end.max(start)]
 }
 
@@ -176,7 +197,7 @@ pub(crate) fn field_args(
         match (name, flags.description_file.as_deref()) {
             ("description", Some(path)) if !path.is_empty() => {
                 let text = read_utf8(path, OsStr::new(name))?;
-                fields.values.insert(name.into(), Value::from(text));
+                fields.set(name, text);
             }
             _ => {
                 if let Some(value) = value {
@@ -187,9 +208,7 @@ pub(crate) fn field_args(
     }
     if let Some(priority) = &flags.priority {
         let priority = parse_priority_arg(priority)?;
-        fields
-            .values
-            .insert("priority".into(), Value::from(priority));
+        fields.set("priority", priority);
     }
     if flags.issue_type.as_deref().is_some_and(holds_nothing) {
         return Err(Failure::new(
@@ -208,9 +227,7 @@ pub(crate) fn field_args(
         fields.set_text("issue_type", kind);
     }
     if let Some(estimate) = &flags.estimate {
-        fields
-            .values
-            .insert("estimated_minutes".into(), Value::Int(estimate.clone()));
+        fields.set("estimated_minutes", estimate.clone());
     }
     if flags.status.as_deref().is_some_and(holds_nothing) {
         return Err(Failure::new(
@@ -222,7 +239,7 @@ pub(crate) fn field_args(
         let Some(status) = status.to_str().filter(|s| STATUSES.contains(s)) else {
             return Err(not_settable(status.as_bytes(), command));
         };
-        fields.values.insert("status".into(), Value::from(status));
+        fields.set("status", status);
     }
     Ok(fields)
 }

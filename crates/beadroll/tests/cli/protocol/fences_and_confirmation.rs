@@ -27,16 +27,23 @@ fn setup_with(make: fn(&Sandbox, &str) -> Machine) -> TwoMachines {
     TwoMachines { sandbox, a, b, key }
 }
 
-fn seen(issue: &Json) -> (bool, String, Vec<String>) {
+#[derive(Debug, PartialEq, Eq)]
+struct ObservedIssue {
+    claimed: bool,
+    title: String,
+    labels: Vec<String>,
+}
+
+fn seen(issue: &Json) -> ObservedIssue {
     let title = json_member(issue, "title").as_str().expect("a title");
     let labels = issue.get("labels").and_then(Json::as_array);
     let labels = labels.unwrap_or_default().iter();
     let labels = labels.map(|label| label.as_str().expect("a label").to_owned());
-    (
-        issue.get("claim").is_some(),
-        title.to_owned(),
-        labels.collect(),
-    )
+    ObservedIssue {
+        claimed: issue.get("claim").is_some(),
+        title: title.to_owned(),
+        labels: labels.collect(),
+    }
 }
 
 impl TwoMachines {
@@ -111,8 +118,16 @@ fn kill_during_local_confirmation_does_not_leave_partial_atomic_update() {
         json_member(&recovered, "claim"),
         json_member(&remote, "claim")
     );
-    let none = (false, "before".to_owned(), Vec::new());
-    let all = (true, "after".to_owned(), vec!["accepted".to_owned()]);
+    let none = ObservedIssue {
+        claimed: false,
+        title: "before".to_owned(),
+        labels: Vec::new(),
+    };
+    let all = ObservedIssue {
+        claimed: true,
+        title: "after".to_owned(),
+        labels: vec!["accepted".to_owned()],
+    };
     let partial = seen(&partial);
     assert!(
         partial == none || partial == all,

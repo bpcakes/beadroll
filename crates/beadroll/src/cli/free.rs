@@ -2,7 +2,7 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 
 use beadroll_core::code::Code;
-use beadroll_core::json::{Object, Value};
+use beadroll_core::json::{Fields, Value};
 use beadroll_core::text::repr_bytes;
 use beadroll_store::{Actor, Settings, Workspace, replica_id, tracked_config_warning};
 
@@ -10,10 +10,39 @@ use super::help;
 use super::layout::{self, lay_out, lay_out_lines, paragraph, paragraph_lines};
 use super::parse::Namespace;
 use super::spec::find;
-use super::standing::{Reader, Standing, standing};
+use super::standing::{ElsewhereClaim, MergedIssue, Reader, Standing, standing};
 use super::texts::{ONBOARD, OVERVIEW, PRIME, PRIME_TITLE};
 use crate::cli::paint::Color;
 use crate::commands::{Failure, Line, Outcome, Tone};
+
+struct TextResult {
+    key: &'static str,
+    text: String,
+}
+
+impl From<TextResult> for Value {
+    fn from(result: TextResult) -> Value {
+        Fields::new().with(result.key, result.text).into_value()
+    }
+}
+
+struct PrimeResult {
+    prime: String,
+    actor: String,
+    held_by_other_threads: Vec<ElsewhereClaim>,
+    merged_not_closed: Vec<MergedIssue>,
+}
+
+impl From<PrimeResult> for Value {
+    fn from(result: PrimeResult) -> Value {
+        Fields::new()
+            .with("prime", result.prime)
+            .with("actor", result.actor)
+            .with("held_by_other_threads", result.held_by_other_threads)
+            .with("merged_not_closed", result.merged_not_closed)
+            .into_value()
+    }
+}
 
 pub(crate) fn run(
     ns: &Namespace,
@@ -29,19 +58,17 @@ pub(crate) fn run(
     }
 }
 
-fn text_outcome(name: &str, text: &str) -> Outcome {
+fn text_outcome(name: &'static str, text: &str) -> Outcome {
     let lines = text
         .trim_end_matches('\n')
         .split('\n')
         .map(Line::from)
         .collect();
-    outcome_of(name, text, lines)
+    outcome_of(name, text.to_owned(), lines)
 }
 
-fn outcome_of(name: &str, text: &str, shown: Vec<Line>) -> Outcome {
-    let mut result = Object::new();
-    result.insert(name.into(), Value::from(text));
-    Outcome::new(result, shown)
+fn outcome_of(key: &'static str, text: String, shown: Vec<Line>) -> Outcome {
+    Outcome::new(TextResult { key, text }, shown)
 }
 
 fn help_page(
@@ -53,7 +80,7 @@ fn help_page(
         let width = layout::width(settings.var("COLUMNS"));
         return Ok(outcome_of(
             "help",
-            &lay_out(OVERVIEW, None),
+            lay_out(OVERVIEW, None),
             lay_out_lines(OVERVIEW, width),
         ));
     };
@@ -71,7 +98,7 @@ fn help_page(
     let shown = Line::toned(Tone::Verbatim, shown.trim_end_matches('\n'));
     Ok(outcome_of(
         "help",
-        &help::page(spec, None, Color::Plain),
+        help::page(spec, None, Color::Plain),
         vec![shown],
     ))
 }
@@ -122,22 +149,32 @@ fn prime(ws: Option<&Workspace>, actor: &Actor, settings: &Settings) -> Result<O
     }
     shown.push(Line::new());
     shown.extend(lay_out_lines(PRIME, width));
-    let mut outcome = outcome_of("prime", &text, shown);
-    let Some(Value::Object(result)) = &mut outcome.result else {
-        return Ok(outcome);
-    };
-    result.insert("actor".into(), Value::from(me.shown()));
-    let (elsewhere, merged, state) = match stands {
+    let (result, state) = match stands {
         Some(Standing {
             elsewhere,
             merged,
             state,
             ..
-        }) => (elsewhere, merged, Some(state)),
-        None => (Vec::new(), Vec::new(), None),
+        }) => (
+            PrimeResult {
+                prime: text,
+                actor: me.shown(),
+                held_by_other_threads: elsewhere,
+                merged_not_closed: merged,
+            },
+            Some(state),
+        ),
+        None => (
+            PrimeResult {
+                prime: text,
+                actor: me.shown(),
+                held_by_other_threads: Vec::new(),
+                merged_not_closed: Vec::new(),
+            },
+            None,
+        ),
     };
-    result.insert("held_by_other_threads".into(), Value::from(elsewhere));
-    result.insert("merged_not_closed".into(), Value::from(merged));
+    let outcome = Outcome::new(result, shown);
     Ok(match state {
         Some(state) => outcome.answered_from(state),
         None => outcome,

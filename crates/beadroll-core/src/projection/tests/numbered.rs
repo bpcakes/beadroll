@@ -43,7 +43,7 @@ fn asked_of(rest: &[Record]) -> Vec<(String, bool)> {
         );
     assert_eq!(replayed, in_one_batch);
     (replayed.into_iter())
-        .map(|(key, claimed, _, _)| (key, claimed))
+        .map(|ask| (ask.key, ask.claimed))
         .collect()
 }
 

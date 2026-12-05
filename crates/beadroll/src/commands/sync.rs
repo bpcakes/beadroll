@@ -1,7 +1,6 @@
 use std::ffi::OsString;
 
 use beadroll_core::code::Code;
-use beadroll_core::text::str_of;
 use beadroll_sync::synchronise;
 
 use super::{Context, Failure, Outcome};
@@ -22,12 +21,9 @@ pub(crate) fn sync(ctx: &Context<'_>, remote: Option<&OsString>) -> Result<Outco
         synced.pushed
     )];
     for renamed in &synced.renamed {
-        let part = |key: &str| renamed.get(key).map(str_of).unwrap_or_default();
         lines.push(format!(
             "  renamed {} -> {} (created on machine {})",
-            part("from"),
-            part("to"),
-            part("replica")
+            renamed.from, renamed.to, renamed.replica
         ));
     }
     for path in &synced.forked_journals {
@@ -42,5 +38,5 @@ pub(crate) fn sync(ctx: &Context<'_>, remote: Option<&OsString>) -> Result<Outco
             synced.integrity
         ));
     }
-    Ok(Outcome::new(synced.to_value(), lines))
+    Ok(Outcome::new(synced, lines))
 }

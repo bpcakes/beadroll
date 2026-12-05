@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use beadroll_test_support::{Json, Machine, code, git, json, json_id, pool_map};
 
-use super::{column, settle, two_machines};
+use super::{TwoMachines, column, settle, two_machines};
 
 fn texts(values: &[Json]) -> BTreeSet<String> {
     let text = |value: &Json| {
@@ -17,7 +17,7 @@ fn texts(values: &[Json]) -> BTreeSet<String> {
 #[test]
 fn two_machines_converge_and_flag_what_both_changed() {
     let sandbox = crate::sandbox();
-    let (a, b, x, y) = two_machines(&sandbox);
+    let TwoMachines { a, b, x, y } = two_machines(&sandbox);
     assert_eq!(b.show(&x)["description"].as_str(), Some("original"));
     a.bead([
         "update",
@@ -80,7 +80,7 @@ fn two_machines_converge_and_flag_what_both_changed() {
 #[test]
 fn an_edit_made_after_seeing_another_is_not_a_conflict() {
     let sandbox = crate::sandbox();
-    let (a, b, x, _) = two_machines(&sandbox);
+    let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
     a.bead(["update", &x, "--priority", "0"]);
     a.bead(["sync"]);
     b.bead(["sync"]);
@@ -95,7 +95,7 @@ fn an_edit_made_after_seeing_another_is_not_a_conflict() {
 #[test]
 fn removing_a_label_only_removes_what_the_remover_saw() {
     let sandbox = crate::sandbox();
-    let (a, b, x, _) = two_machines(&sandbox);
+    let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
     a.bead(["update", &x, "--add-label", "urgent"]);
     settle(&[&a, &b]);
     b.bead(["update", &x, "--add-label", "urgent"]);
@@ -110,7 +110,7 @@ fn removing_a_label_only_removes_what_the_remover_saw() {
 #[test]
 fn status_disagreement_holds_dependents_until_settled() {
     let sandbox = crate::sandbox();
-    let (a, b, x, y) = two_machines(&sandbox);
+    let TwoMachines { a, b, x, y } = two_machines(&sandbox);
     a.bead(["dep", "add", &y, &x]);
     settle(&[&a, &b]);
     a.bead(["close", &x, "--reason", "done"]);
@@ -134,7 +134,7 @@ fn status_disagreement_holds_dependents_until_settled() {
 #[test]
 fn same_child_number_on_two_machines_is_renumbered_identically() {
     let sandbox = crate::sandbox();
-    let (a, b, x, _) = two_machines(&sandbox);
+    let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
     let (first, second) = (format!("{x}.1"), format!("{x}.2"));
     let on_a = ["create", "child made on a", "--parent", &x, "--offline"];
     assert_eq!(json_id(&a.bead(on_a).unwrap()), first);
@@ -163,7 +163,7 @@ fn same_child_number_on_two_machines_is_renumbered_identically() {
 #[test]
 fn an_online_child_answers_the_key_its_publish_settled() {
     let sandbox = crate::sandbox();
-    let (a, b, x, _) = two_machines(&sandbox);
+    let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
     let first = format!("{x}.1");
     assert_eq!(
         json_id(&a.bead(["create", "on a", "--parent", &x]).unwrap()),
@@ -186,7 +186,7 @@ fn an_online_child_answers_the_key_its_publish_settled() {
 #[test]
 fn closes_with_different_reasons_are_a_conflict_a_new_close_settles() {
     let sandbox = crate::sandbox();
-    let (a, b, x, _) = two_machines(&sandbox);
+    let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
     let after = json_id(&a.bead(["create", "after x"]).unwrap());
     a.bead(["dep", "add", &after, &x]);
     b.bead(["sync"]);
@@ -219,7 +219,7 @@ fn closes_with_different_reasons_are_a_conflict_a_new_close_settles() {
 #[test]
 fn deletes_with_different_reasons_are_one_tombstone() {
     let sandbox = crate::sandbox();
-    let (a, b, x, _) = two_machines(&sandbox);
+    let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
     let after = json_id(&a.bead(["create", "after x"]).unwrap());
     a.bead(["dep", "add", &after, &x]);
     b.bead(["sync"]);
@@ -236,7 +236,7 @@ fn deletes_with_different_reasons_are_one_tombstone() {
 #[test]
 fn closes_with_the_same_reason_agree() {
     let sandbox = crate::sandbox();
-    let (a, b, x, _) = two_machines(&sandbox);
+    let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
     a.bead(["close", &x, "-r", "done", "--offline"]);
     b.bead(["close", &x, "-r", "done"]);
     settle(&[&a, &b]);
@@ -247,7 +247,7 @@ fn closes_with_the_same_reason_agree() {
 #[test]
 fn concurrent_sync_from_three_machines_all_succeed() {
     let sandbox = crate::sandbox();
-    let (a, b, _, _) = two_machines(&sandbox);
+    let TwoMachines { a, b, .. } = two_machines(&sandbox);
     let c = Machine::new(&sandbox, "c");
     c.bead(["sync"]);
     for machine in [&a, &b, &c] {

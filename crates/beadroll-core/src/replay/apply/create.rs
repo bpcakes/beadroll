@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{Doing, Names, dangling_type};
 use crate::event::{Field, REGISTERS};
 use crate::id::EventId;
-use crate::json::{Int, Object, Value};
+use crate::json::{Fields, Int, Object, Value};
 use crate::key::child_number;
 use crate::op::Create;
 use crate::state::{
@@ -114,15 +114,12 @@ fn new_issue(event: &Doing<'_>, create: &Create, key: String, who: &str, when: &
             reg.insert(field, IdMap::of(eid, value));
         }
     }
-    let mut status = Object::new();
     let open = Value::from("open");
-    status.insert("status".into(), given(Field::Status).unwrap_or(open));
+    let mut status = Fields::new().with("status", given(Field::Status).unwrap_or(open));
     for field in [Field::ClosedAt, Field::CloseReason] {
-        if let Some(value) = given(field) {
-            status.insert(field.name().into(), value);
-        }
+        status.set_some(field.name(), given(field));
     }
-    reg.insert(Field::Status, IdMap::of(eid, Value::from(status)));
+    reg.insert(Field::Status, IdMap::of(eid, status.into_value()));
     Issue {
         uid: eid,
         key,
@@ -155,14 +152,11 @@ fn new_issue(event: &Doing<'_>, create: &Create, key: String, who: &str, when: &
 }
 
 fn imported_comment(comment: &Object) -> Comment {
-    let mut members = Object::new();
-    members.insert("uid".into(), Value::Null);
-    members.extend(
-        comment
-            .iter()
-            .map(|(name, value)| (name.clone(), value.clone())),
-    );
-    Comment::Imported(members)
+    let mut members = Fields::new().with("uid", Value::Null);
+    for (name, value) in comment {
+        members.set(name, value.clone());
+    }
+    Comment::Imported(members.into_object())
 }
 
 fn bind(k: &Knowledge, names: &Names, issue: &mut Issue, dep: &Value, target: EventId) {
@@ -178,15 +172,14 @@ fn bind(k: &Knowledge, names: &Names, issue: &mut Issue, dep: &Value, target: Ev
     if taken_back {
         return;
     }
-    let mut meta = Object::new();
-    meta.insert("created_at".into(), Value::from(event_time(uid.millis())));
     let creator = k.who(uid).unwrap_or_default();
-    meta.insert("created_by".into(), Value::from(creator));
+    let mut meta = Fields::new()
+        .with("created_at", event_time(uid.millis()))
+        .with("created_by", creator);
     for name in ["created_at", "created_by", "metadata", "thread_id"] {
-        if let Some(value) = dep.get(name) {
-            meta.insert(name.into(), value.clone());
-        }
+        meta.set_some(name, dep.get(name).cloned());
     }
+    let meta = meta.into_object();
     let edge = Edge {
         to: Target::Id(target),
         kind: names.of(&kind),

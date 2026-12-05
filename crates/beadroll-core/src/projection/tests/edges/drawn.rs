@@ -20,6 +20,12 @@ const NAMELESS: [&str; 3] = [
     "01a00000-0000-7000-8000-000000000000",
 ];
 
+pub(in super::super) struct DrawnEdge {
+    pub(in super::super) op: &'static str,
+    pub(in super::super) issue: String,
+    pub(in super::super) data: Object,
+}
+
 impl World {
     pub(in super::super) fn awaited(&mut self, roll: usize) -> Vec<Value> {
         let mut named = Vec::new();
@@ -68,7 +74,7 @@ impl World {
         issue: String,
         issues: &[String],
         roll: usize,
-    ) -> (&'static str, String, Object) {
+    ) -> DrawnEdge {
         let mut data = Object::new();
         let kind = KINDS[self.rng.below(KINDS.len())];
         data.insert("type".into(), kind.map_or(Value::Null, Value::from));
@@ -99,12 +105,20 @@ impl World {
         };
         data.insert("to".into(), Value::from(to));
         if !add {
-            return ("dep_remove", on, data);
+            return DrawnEdge {
+                op: "dep_remove",
+                issue: on,
+                data,
+            };
         }
         if !data.contains_key("meta") {
             data.insert("meta".into(), Value::from(Object::new()));
         }
-        ("dep_add", on, data)
+        DrawnEdge {
+            op: "dep_add",
+            issue: on,
+            data,
+        }
     }
 
     fn renamed(&self, m: usize) -> Option<String> {

@@ -1,6 +1,5 @@
 use std::path::{Path, PathBuf};
 
-use beadroll_core::json::Value;
 use beadroll_store::{Endpoint, claim_files, read_attempt};
 use beadroll_sync::{Error, Tx, locked, synchronise};
 use beadroll_test_support::{Machine, git, json, json_line};
@@ -385,10 +384,7 @@ fn a_key_restored_between_rounds_without_a_rename_is_reported() {
         synced.sync_repo_rebuilt.is_some(),
         "the first merge found sync.git damaged"
     );
-    let back = |r: &Value| {
-        r.get("from").and_then(Value::as_str) == Some(forged.as_str())
-            && r.get("to").and_then(Value::as_str) == Some(key.as_str())
-    };
+    let back = |r: &beadroll_core::state::Rename| r.from == forged && r.to == key;
     assert!(synced.renamed.iter().any(back), "{:?}", synced.renamed);
 }
 
@@ -405,17 +401,24 @@ fn uid_of(machine: &Machine, origin: &Path, key: &str) -> Option<String> {
     .expect("the store, read")
 }
 
-fn reports_the_copy_that_gave_way(machine: &Machine, origin: &Path, renamed: &[Value]) {
-    let moved: Vec<&Value> = (renamed.iter())
-        .filter(|row| row.get("from").and_then(Value::as_str) == Some("ex-a"))
-        .collect();
+fn reports_the_copy_that_gave_way(
+    machine: &Machine,
+    origin: &Path,
+    renamed: &[beadroll_core::state::Rename],
+) {
+    let moved: Vec<&beadroll_core::state::Rename> =
+        (renamed.iter()).filter(|row| row.from == "ex-a").collect();
     let [row] = moved[..] else {
         panic!("one move of ex-a: {renamed:?}");
     };
-    let field = |name: &str| row.get(name).and_then(Value::as_str).unwrap_or_default();
-    let (uid, to) = (field("uid"), field("to"));
+    let uid = row.uid.to_string();
+    let to = row.to.as_str();
     assert_ne!(to, "ex-a", "{row:?}");
-    assert_eq!(uid_of(machine, origin, to).as_deref(), Some(uid), "{row:?}");
+    assert_eq!(
+        uid_of(machine, origin, to).as_deref(),
+        Some(uid.as_str()),
+        "{row:?}"
+    );
     let kept = uid_of(machine, origin, "ex-a");
     assert!(kept.is_some_and(|kept| kept != uid), "{row:?}");
 }

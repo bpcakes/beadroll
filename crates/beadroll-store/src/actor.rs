@@ -1,7 +1,7 @@
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 
-use beadroll_core::json::{Object, Value};
+use beadroll_core::json::{Fields, Value};
 use beadroll_core::state::actor_label;
 use beadroll_core::text::{printed_text, repr_str, strip};
 
@@ -276,20 +276,17 @@ pub fn detect_actor(
         (OsString::from(chosen.0), chosen.1)
     };
     let thread = raw("BEAD_THREAD").or(thread);
-    let mut actor = Object::new();
-    actor.insert("agent".into(), Value::from(text(&agent)));
-    if let Some(thread) = &thread {
-        actor.insert("thread".into(), Value::from(text(thread)));
-    }
     let name = name
         .filter(|n| !n.is_empty())
         .map(OsStr::to_os_string)
         .or_else(|| raw("BEAD_ACTOR"));
-    if let Some(name) = &name {
-        actor.insert("name".into(), Value::from(text(name)));
-    }
+    let actor = Fields::new()
+        .with("agent", text(&agent))
+        .with_some("thread", thread.as_deref().map(&mut text))
+        .with_some("name", name.as_deref().map(&mut text))
+        .into_value();
     Actor {
-        value: Value::from(actor),
+        value: actor,
         writable,
         given: Some(Given {
             agent,

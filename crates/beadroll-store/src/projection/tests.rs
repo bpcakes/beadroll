@@ -171,7 +171,13 @@ fn a_journal_changed_otherwise_is_replayed() {
 #[test]
 fn an_identity_of_the_projections_own_tick_is_read_against_its_sum() {
     let path = format!("{HERE}/000001.jsonl");
-    let key = FileKey::from_parts((40, 100, 90, 7, 3));
+    let key = FileKey::from_parts(crate::FileKeyParts {
+        len: 40,
+        modified: 100,
+        changed: 90,
+        inode: 7,
+        device: 3,
+    });
     let held = |sum| Held {
         path: path.clone(),
         key,

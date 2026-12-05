@@ -1,12 +1,13 @@
 use std::collections::BTreeMap;
 
 use beadroll_core::journal::Event;
-use beadroll_core::json::Object;
+use beadroll_core::json::Value;
 use beadroll_core::op::Op;
 use beadroll_core::state::{Issue, State};
 use beadroll_core::text::str_of;
 use beadroll_core::view::icon;
 
+use super::{RecapEvent, RecapRow};
 use crate::commands::{Line, Tone};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,15 +28,15 @@ impl Layout {
     }
 }
 
-pub(super) fn activity(layout: Layout, rows: &[(&Event, Object, Line)], st: &State) -> Vec<Line> {
+pub(super) fn activity(layout: Layout, rows: &[RecapRow<'_>], st: &State) -> Vec<Line> {
     match layout {
         _ if rows.is_empty() => vec!["  No new activity".into()],
         Layout::Events => (rows.iter())
-            .map(|(_, _, line)| Line::toned(Tone::Plain, "  ").then(line.clone()))
+            .map(|row| Line::toned(Tone::Plain, "  ").then(row.line.clone()))
             .collect(),
         Layout::Issues => issue_lines(rows, st),
         Layout::Full => (rows.iter())
-            .flat_map(|(_, row, _)| full_lines(row))
+            .flat_map(|row| full_lines(&row.entry))
             .collect(),
     }
 }
@@ -44,12 +45,12 @@ pub(super) fn time(at: &str) -> String {
     at.chars().take(19).collect()
 }
 
-fn issue_lines(rows: &[(&Event, Object, Line)], st: &State) -> Vec<Line> {
+fn issue_lines(rows: &[RecapRow<'_>], st: &State) -> Vec<Line> {
     let mut issues: Vec<(Option<&str>, Vec<usize>)> = Vec::new();
     let mut found: BTreeMap<Option<&str>, usize> = BTreeMap::new();
-    for (at, (event, _, _)) in rows.iter().enumerate() {
-        let index = *found.entry(event.issue()).or_insert_with(|| {
-            issues.push((event.issue(), Vec::new()));
+    for (at, row) in rows.iter().enumerate() {
+        let index = *found.entry(row.event.issue()).or_insert_with(|| {
+            issues.push((row.event.issue(), Vec::new()));
             issues.len() - 1
         });
         if let Some((_, ats)) = issues.get_mut(index) {
@@ -60,7 +61,7 @@ fn issue_lines(rows: &[(&Event, Object, Line)], st: &State) -> Vec<Line> {
     let mut lines = Vec::with_capacity(issues.len());
     for (uid, ats) in issues {
         let events: Vec<&Event> = (ats.iter().filter_map(|at| rows.get(*at)))
-            .map(|(event, _, _)| *event)
+            .map(|row| row.event)
             .collect();
         let issue = uid.and_then(|uid| st.issue_named(uid));
         let status = issue.map_or("", Issue::status);
@@ -71,9 +72,12 @@ fn issue_lines(rows: &[(&Event, Object, Line)], st: &State) -> Vec<Line> {
             .with(Tone::Id, key)
             .with(Tone::Plain, format!("  {}", issue.map_or("", Issue::title)))
             .with(Tone::Plain, format!("  {}", happened(&events)));
-        if let Some((_, row, _)) = ats.last().and_then(|at| rows.get(*at)) {
-            line.push(Tone::Who, format!("  {}", who(row)));
-            line.push(Tone::Dim, format!("  {}", time(&text(row, "at"))));
+        if let Some(row) = ats.last().and_then(|at| rows.get(*at)) {
+            line.push(Tone::Who, format!("  {}", who(&row.entry)));
+            line.push(
+                Tone::Dim,
+                format!("  {}", time(non_empty(&row.entry.base.at))),
+            );
         }
         lines.push(line);
     }
@@ -81,7 +85,10 @@ fn issue_lines(rows: &[(&Event, Object, Line)], st: &State) -> Vec<Line> {
 }
 
 fn happened(events: &[&Event]) -> String {
-    let (mut changes, mut comments, mut edits, mut others) = (Vec::new(), 0, 0, 0);
+    let mut changes = Vec::new();
+    let mut comments = 0;
+    let mut edits = 0;
+    let mut others = 0;
     for event in events {
         let change = match event.op() {
             Op::Create(create) if create.imported => "imported",
@@ -130,46 +137,59 @@ fn happened(events: &[&Event]) -> String {
     parts.join(", ")
 }
 
-fn who(row: &Object) -> String {
-    let named = row.get("name").filter(|name| name.truthy()).map(str_of);
-    let who = named.unwrap_or_else(|| {
-        let agent = (row.get("agent").filter(|agent| agent.truthy()))
-            .map_or_else(|| "?".to_owned(), str_of);
-        let thread: String = text(row, "thread").chars().take(8).collect();
+fn who(row: &RecapEvent) -> String {
+    let who = if row.base.name.truthy() {
+        str_of(&row.base.name)
+    } else {
+        let agent = if row.base.agent.truthy() {
+            str_of(&row.base.agent)
+        } else {
+            "?".to_owned()
+        };
+        let thread: String = value_text(&row.base.thread).chars().take(8).collect();
         format!("{agent} {thread}")
-    });
-    format!("{} {who}", text(row, "machine"))
+    };
+    format!("{} {who}", non_empty(&row.base.machine))
 }
 
-fn text(row: &Object, key: &str) -> String {
-    (row.get(key).filter(|value| value.truthy())).map_or_else(|| "-".to_owned(), str_of)
+fn non_empty(text: &str) -> &str {
+    if text.is_empty() { "-" } else { text }
 }
 
-fn full_lines(row: &Object) -> Vec<Line> {
-    let machine = text(row, "machine_id");
-    let alias = match text(row, "machine") {
+fn value_text(value: &Value) -> String {
+    if value.truthy() {
+        str_of(value)
+    } else {
+        "-".to_owned()
+    }
+}
+
+fn full_lines(row: &RecapEvent) -> Vec<Line> {
+    let machine = non_empty(&row.machine_id);
+    let alias = match non_empty(&row.base.machine) {
         alias if alias != machine => format!(" ({alias})"),
         _ => String::new(),
     };
+    let title = row.title.as_deref().map_or("-", non_empty);
     vec![
         Line::new()
-            .with(Tone::Dim, format!("  {}  ", text(row, "at")))
-            .with(Tone::Id, text(row, "issue"))
-            .with(Tone::Plain, format!("  {}", text(row, "title"))),
-        Line::from(format!("    {}", text(row, "summary"))),
+            .with(Tone::Dim, format!("  {}  ", non_empty(&row.base.at)))
+            .with(Tone::Id, value_text(&row.base.issue))
+            .with(Tone::Plain, format!("  {title}")),
+        Line::from(format!("    {}", non_empty(&row.summary))),
         Line::toned(
             Tone::Who,
             format!(
                 "    machine={machine}{alias} agent={} thread={} name={}",
-                text(row, "agent"),
-                text(row, "thread"),
-                text(row, "name")
+                value_text(&row.base.agent),
+                value_text(&row.base.thread),
+                value_text(&row.base.name)
             ),
         ),
         Line::from(format!(
             "    branch={} commit={}",
-            text(row, "branch"),
-            text(row, "commit")
+            value_text(&row.base.branch),
+            value_text(&row.commit)
         )),
     ]
 }

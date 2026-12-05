@@ -3,8 +3,9 @@ use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use beadroll_core::json::{self, Format, Int, Object, Value};
+use beadroll_core::json::{self, Fields, Format, Int, Value};
 use beadroll_core::metadata::Counts;
+use beadroll_core::state::Rename;
 use beadroll_core::text::shell_quote;
 use beadroll_store::{
     Endpoint, Failpoints, FileMode, Fired, Memo, MetadataRead, PublicationState, RemoteSource,
@@ -93,7 +94,7 @@ pub struct Synced {
     pub sync_repo_rebuilt: Option<String>,
     pub repacked: bool,
     pub issues: usize,
-    pub renamed: Vec<Value>,
+    pub renamed: Vec<Rename>,
     pub forked_journals: Vec<String>,
     pub confirmed: Vec<String>,
     pub waiting_events: usize,
@@ -101,35 +102,28 @@ pub struct Synced {
 }
 
 impl Synced {
-    pub fn to_value(&self) -> Value {
-        let mut out = Object::new();
-        out.insert("pulled".into(), Value::from(self.pulled));
-        out.insert("pushed".into(), Value::from(self.pushed));
-        out.insert("attempts".into(), Value::from(i64::from(self.attempts)));
-        out.insert("tip".into(), Value::from(self.tip.clone()));
-        out.insert(
-            "remote".into(),
-            Value::from(self.remote.to_string_lossy().into_owned()),
-        );
-        if let Some(rebuilt) = &self.sync_repo_rebuilt {
-            out.insert("sync_repo_rebuilt".into(), Value::from(rebuilt.as_str()));
-        }
-        if self.repacked {
-            out.insert("repacked".into(), Value::Bool(true));
-        }
-        out.insert("issues".into(), Value::from(self.issues as i64));
-        out.insert("renamed".into(), Value::Array(self.renamed.clone()));
-        let texts = |items: &[String]| {
-            Value::Array(items.iter().map(|s| Value::from(s.as_str())).collect())
-        };
-        out.insert("forked_journals".into(), texts(&self.forked_journals));
-        out.insert("confirmed".into(), texts(&self.confirmed));
-        out.insert(
-            "waiting_events".into(),
-            Value::from(self.waiting_events as i64),
-        );
-        out.insert("integrity".into(), Value::from(self.integrity as i64));
-        Value::from(out)
+    pub fn into_value(self) -> Value {
+        Fields::new()
+            .with("pulled", self.pulled)
+            .with("pushed", self.pushed)
+            .with("attempts", i64::from(self.attempts))
+            .with("tip", self.tip)
+            .with("remote", self.remote.to_string_lossy().into_owned())
+            .with_some("sync_repo_rebuilt", self.sync_repo_rebuilt)
+            .with_some("repacked", self.repacked.then_some(true))
+            .with("issues", self.issues as i64)
+            .with("renamed", self.renamed)
+            .with("forked_journals", self.forked_journals)
+            .with("confirmed", self.confirmed)
+            .with("waiting_events", self.waiting_events as i64)
+            .with("integrity", self.integrity as i64)
+            .into_value()
+    }
+}
+
+impl From<Synced> for Value {
+    fn from(synced: Synced) -> Value {
+        synced.into_value()
     }
 }
 

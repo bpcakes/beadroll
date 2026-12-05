@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use beadroll_core::id::EventId;
-use beadroll_core::json::{self, Format, Object, Value};
+use beadroll_core::json::{self, Fields, Format, Object, Value};
 use beadroll_core::recap::joined;
 use beadroll_core::text::printed_text;
 use beadroll_git::IoError;
@@ -142,24 +142,22 @@ impl RecapCursor {
         let number = |n: u64| Value::from(i64::try_from(n).unwrap_or(i64::MAX));
         let workspaces: Object = (self.marks.iter())
             .map(|(id, mark)| {
-                let mut entry = Object::new();
-                match mark {
+                let entry = match mark {
                     Mark::Shown(frontier) => {
-                        let frontier = frontier.iter().map(|e| Value::from(e.to_string()));
-                        entry.insert("frontier".into(), Value::Array(frontier.collect()));
+                        let frontier: Vec<String> =
+                            frontier.iter().map(EventId::to_string).collect();
+                        Fields::new().with("frontier", frontier).into_value()
                     }
-                    Mark::Owed(since) => {
-                        entry.insert("since".into(), number(*since));
-                    }
-                }
-                (id.clone(), Value::from(entry))
+                    Mark::Owed(since) => Fields::new().with("since", number(*since)).into_value(),
+                };
+                (id.clone(), entry)
             })
             .collect();
-        let mut value = Object::new();
-        value.insert("version".into(), Value::from(1));
-        value.insert("at".into(), self.at.map_or(Value::Null, number));
-        value.insert("workspaces".into(), Value::from(workspaces));
-        Value::from(value)
+        Fields::new()
+            .with("version", 1_i64)
+            .with("at", self.at.map_or(Value::Null, number))
+            .with("workspaces", workspaces)
+            .into_value()
     }
 }
 

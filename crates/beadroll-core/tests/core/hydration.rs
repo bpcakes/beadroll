@@ -136,8 +136,10 @@ fn dependency_summaries_match_full_details_without_loading_texts() {
     let outline = decode_state(&encoded.state).unwrap();
     for issue in outline.issues() {
         assert!(issue.hydrated().is_err());
-        let detail = full.detail(full.issue(issue.uid()).unwrap().hydrated().unwrap());
-        let summary = outline.dependency_summary(issue);
+        let detail = full
+            .detail(full.issue(issue.uid()).unwrap().hydrated().unwrap())
+            .into_object();
+        let summary = outline.dependency_summary(issue).into_object();
         let selected: beadroll_core::json::Object =
             ["dependencies", "dependents", "unresolved_dependencies"]
                 .into_iter()

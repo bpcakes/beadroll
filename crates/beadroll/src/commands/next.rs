@@ -8,7 +8,7 @@ use beadroll_store::view_outline;
 use beadroll_sync::{Accepted, NetworkMode, Tx, coordinated_until_answered};
 
 use super::list::{ReadyArgs, ready_in};
-use super::ownership::{ClaimStep, claim_note, command_signature, details_of, still_holds};
+use super::ownership::{ClaimStep, claim_note, command_signature, map_details_of, still_holds};
 use super::show::lines_of;
 use super::{
     Context, Delivered, Failure, Line, Outcome, OwnershipArgs, issue_line, listed, need_tracker,
@@ -64,8 +64,8 @@ pub(crate) fn claim_next(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Outc
     )?;
     if let Choice::Nothing(nothing) = choice {
         let st = view_outline(ctx.ws)?;
-        let (result, lines) = listed(&st, &[], &nothing);
-        return Ok(Outcome::new(result, lines).answered_from(st));
+        let listed = listed(&st, &[], &nothing);
+        return Ok(Outcome::new(listed.issues, listed.lines).answered_from(st));
     }
     let chosen = match choice {
         Choice::Issue(uid, _) => Some(uid),
@@ -93,15 +93,21 @@ pub(crate) fn claim_next(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Outc
         }
         return Err(gone);
     }
-    let result = details_of(&st, &[issue])?;
     let note = claim_note(done.mode);
     let mut lines: Vec<Line> = Vec::new();
-    for item in &result {
-        lines.push(format!("{} ({note})", issue_line("Claimed", item)).into());
-        lines.extend(lines_of(item));
-    }
+    let result = map_details_of(&st, &[issue], |item| {
+        lines.push(
+            format!(
+                "{} ({note})",
+                issue_line("Claimed", &item.id, &item.title_text())
+            )
+            .into(),
+        );
+        lines.extend(lines_of(&item));
+        Value::from(item)
+    })?;
     let retire = (done.accepted).map(|accepted| Delivered::new(move || Ok(accepted.retire()?)));
-    let outcome = Outcome::new(Value::from(result), lines).answered_from(st);
+    let outcome = Outcome::new(Value::Array(result), lines).answered_from(st);
     Ok(outcome.once_delivered(retire))
 }
 

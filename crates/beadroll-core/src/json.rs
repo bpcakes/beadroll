@@ -1,9 +1,11 @@
+mod fields;
 mod int;
 mod read;
 mod write;
 
 use indexmap::IndexMap;
 
+pub use fields::Fields;
 pub use int::Int;
 pub(crate) use read::deserialize;
 pub use read::{MAX_DEPTH, ParseError, Parsed, parse};
@@ -194,6 +196,12 @@ impl From<i64> for Value {
     }
 }
 
+impl From<Int> for Value {
+    fn from(value: Int) -> Value {
+        Value::Int(value)
+    }
+}
+
 impl From<bool> for Value {
     fn from(value: bool) -> Value {
         Value::Bool(value)
@@ -208,7 +216,15 @@ impl From<Object> for Value {
 
 impl<T: Into<Value>> From<Vec<T>> for Value {
     fn from(items: Vec<T>) -> Value {
-        Value::Array(items.into_iter().map(Into::into).collect())
+        if size_of::<T>() > size_of::<Value>() {
+            let mut values = Vec::with_capacity(items.len());
+            for item in items {
+                values.push(item.into());
+            }
+            Value::Array(values)
+        } else {
+            Value::Array(items.into_iter().map(Into::into).collect())
+        }
     }
 }
 
@@ -254,5 +270,26 @@ mod tests {
         assert!(!value.deeper_than(3));
         assert!(value.deeper_than(2));
         assert!(!Value::from("x").deeper_than(0));
+    }
+
+    #[test]
+    fn vec_conversion_does_not_retain_oversized_buffer() {
+        struct Wide([Value; 8]);
+        impl From<Wide> for Value {
+            fn from(wide: Wide) -> Value {
+                wide.0.into_iter().next().unwrap_or(Value::Null)
+            }
+        }
+        assert_eq!(align_of::<Wide>(), align_of::<Value>());
+        assert!(size_of::<Wide>() > size_of::<Value>());
+        let items: Vec<Wide> = (0..128)
+            .map(|n| Wide(std::array::from_fn(|_| Value::from(n))))
+            .collect();
+        let values = match Value::from(items) {
+            Value::Array(values) => values,
+            _ => Vec::new(),
+        };
+        assert_eq!(values.len(), 128);
+        assert_eq!(values.capacity(), 128);
     }
 }

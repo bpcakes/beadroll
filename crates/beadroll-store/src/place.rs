@@ -1,6 +1,6 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use beadroll_core::json::{Object, Value};
+use beadroll_core::json::{Fields, Value};
 use beadroll_git::{Ended, Env, Fact, HeadAnswers, head_and_branch, is_object_name};
 
 use crate::error::Error;
@@ -22,18 +22,16 @@ pub fn capture_where(ws: &Workspace) -> Result<Option<Value>, Error> {
     if !is_object_name(beadroll_core::text::strip(&commit).as_bytes()) {
         return Ok(None);
     }
-    let mut place = Object::new();
     let branch = if branch.is_empty() || branch == "HEAD" {
         Value::Null
     } else {
         Value::from(branch)
     };
-    place.insert("branch".into(), branch);
-    place.insert(
-        "commit".into(),
-        Value::from(beadroll_core::text::strip(&commit)),
-    );
-    Ok(Some(Value::from(place)))
+    let place = Fields::new()
+        .with("branch", branch)
+        .with("commit", beadroll_core::text::strip(&commit))
+        .into_value();
+    Ok(Some(place))
 }
 
 pub fn merged_into_default(

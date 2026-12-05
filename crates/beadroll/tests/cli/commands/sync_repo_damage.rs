@@ -3,7 +3,13 @@ use std::path::PathBuf;
 
 use beadroll_test_support::{Json, Machine, Sandbox, git, parse_json};
 
-fn set_up(sandbox: &Sandbox) -> (Machine, Machine, String) {
+struct Setup {
+    a: Machine,
+    b: Machine,
+    key: String,
+}
+
+fn set_up(sandbox: &Sandbox) -> Setup {
     let a = Machine::new(sandbox, "a");
     a.bead(["init", "--prefix", "ex"]);
     let created = a.bead(["create", "x"]).unwrap();
@@ -11,7 +17,7 @@ fn set_up(sandbox: &Sandbox) -> (Machine, Machine, String) {
     a.bead(["sync"]);
     let b = Machine::new(sandbox, "b");
     b.bead(["sync"]);
-    (a, b, key)
+    Setup { a, b, key }
 }
 
 fn damage(a: &Machine) -> PathBuf {
@@ -39,7 +45,7 @@ fn damage(a: &Machine) -> PathBuf {
 #[test]
 fn sync_rebuilds_a_damaged_sync_repo_once_and_info_lists_the_copy() {
     let sandbox = crate::sandbox();
-    let (a, b, _) = set_up(&sandbox);
+    let Setup { a, b, .. } = set_up(&sandbox);
     b.bead(["create", "from b"]);
     b.bead(["sync"]);
     let sync_git = damage(&a);
@@ -84,7 +90,7 @@ fn sync_rebuilds_a_damaged_sync_repo_once_and_info_lists_the_copy() {
 #[test]
 fn a_claim_rebuilds_a_damaged_sync_repo_and_goes_through_it() {
     let sandbox = crate::sandbox();
-    let (a, b, key) = set_up(&sandbox);
+    let Setup { a, b, key } = set_up(&sandbox);
     damage(&a);
     let claimed = a.run(["claim", &key, "--json"]);
     assert_eq!(claimed.returncode(), 0, "{}", claimed.stderr);

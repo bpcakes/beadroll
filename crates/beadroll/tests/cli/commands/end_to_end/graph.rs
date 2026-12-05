@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use beadroll_test_support::{Json, Machine, code, json_id};
 
-use super::{settle, two_machines};
+use super::{TwoMachines, settle, two_machines};
 
 #[test]
 fn readiness_follows_the_rule_br_uses() {
@@ -42,7 +42,7 @@ fn readiness_follows_the_rule_br_uses() {
 #[test]
 fn cycle_formed_by_a_merge_is_reported_and_never_ready() {
     let sandbox = crate::sandbox();
-    let (a, b, x, y) = two_machines(&sandbox);
+    let TwoMachines { a, b, x, y } = two_machines(&sandbox);
     a.bead(["dep", "add", &x, &y]);
     assert_eq!(code(&a.run(["dep", "add", &y, &x, "--json"])), "CYCLE");
     b.bead(["dep", "add", &y, &x]);
@@ -57,7 +57,7 @@ fn cycle_formed_by_a_merge_is_reported_and_never_ready() {
 #[test]
 fn a_parent_change_cannot_form_a_loop() {
     let sandbox = crate::sandbox();
-    let (a, _, x, y) = two_machines(&sandbox);
+    let TwoMachines { a, x, y, .. } = two_machines(&sandbox);
     let own = a.run(["update", &x, "--parent", &x, "--json"]);
     assert_eq!(code(&own), "CYCLE");
     a.bead(["update", &y, "--parent", &x]);
@@ -187,7 +187,7 @@ fn removing_a_dependency_that_is_not_there_is_refused() {
 #[test]
 fn blocked_lists_an_issue_whose_ending_is_disputed() {
     let sandbox = crate::sandbox();
-    let (a, b, x, gate) = super::two_machines(&sandbox);
+    let TwoMachines { a, b, x, y: gate } = super::two_machines(&sandbox);
     a.bead(["dep", "add", &x, &gate]);
     super::settle(&[&a, &b]);
     a.bead(["close", &x, "--reason", "done here", "--offline"]);

@@ -7,7 +7,7 @@ use std::hash::Hash;
 
 use crate::event::{BLOCKS, DONE, Field, PARENT_CHILD, status};
 use crate::id::EventId;
-use crate::json::{self, Format, Object, Value};
+use crate::json::{self, Fields, Format, Object, Value};
 use crate::state::{Edge, HydratedIssue, IdMap, Issue, State, Texts};
 use crate::time::event_time;
 
@@ -32,15 +32,35 @@ pub struct Alternative {
 
 impl Alternative {
     pub fn to_value(&self) -> Object {
-        let mut out = Object::new();
-        out.insert("value".into(), self.value.clone());
-        if let Some(reason) = &self.close_reason {
-            out.insert("close_reason".into(), reason.clone());
-        }
-        out.insert("by".into(), Value::from(self.by.as_str()));
-        out.insert("at".into(), Value::from(self.at.as_str()));
-        out.insert("event".into(), Value::from(self.event.to_string()));
-        out
+        Fields::new()
+            .with("value", self.value.clone())
+            .with_some("close_reason", self.close_reason.clone())
+            .with("by", self.by.as_str())
+            .with("at", self.at.as_str())
+            .with("event", self.event.to_string())
+            .into_object()
+    }
+
+    pub fn into_value(self) -> Object {
+        Fields::new()
+            .with("value", self.value)
+            .with_some("close_reason", self.close_reason)
+            .with("by", self.by)
+            .with("at", self.at)
+            .with("event", self.event.to_string())
+            .into_object()
+    }
+}
+
+impl From<&Alternative> for Value {
+    fn from(alternative: &Alternative) -> Value {
+        Value::from(alternative.to_value())
+    }
+}
+
+impl From<Alternative> for Value {
+    fn from(alternative: Alternative) -> Value {
+        Value::from(alternative.into_value())
     }
 }
 

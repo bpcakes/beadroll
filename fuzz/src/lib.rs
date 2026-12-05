@@ -83,8 +83,14 @@ pub fn answers(state: &State) -> Vec<(String, String)> {
                 format!("{:?}", hydrated.field(field)),
             );
         }
-        say(format!("{key} brief"), shown(state.brief(issue)));
-        say(format!("{key} detail"), shown(state.detail(hydrated)));
+        say(
+            format!("{key} brief"),
+            shown(state.brief(issue).into_object()),
+        );
+        say(
+            format!("{key} detail"),
+            shown(state.detail(hydrated).into_object()),
+        );
         say(format!("{key} line"), state.line(issue));
         say(
             format!("{key} conflicts"),

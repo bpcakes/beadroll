@@ -113,18 +113,30 @@ impl Runs {
     }
 
     #[cfg(test)]
-    pub(crate) fn listed(&self) -> Vec<(String, String, String)> {
-        let mut listed: Vec<(String, String, String)> = (self.stems.iter())
+    pub(crate) fn listed(&self) -> Vec<RunEntry> {
+        let mut listed: Vec<RunEntry> = (self.stems.iter())
             .flat_map(|(stem, runs)| {
-                (runs.iter()).map(|(start, end)| (stem.clone(), start.0.clone(), end.0.clone()))
+                (runs.iter()).map(|(start, end)| RunEntry {
+                    stem: stem.clone(),
+                    start: start.0.clone(),
+                    end: end.0.clone(),
+                })
             })
             .collect();
         listed.sort_by(|a, b| {
             let number = |text: &str| Number(text.to_owned());
-            (a.0.cmp(&b.0)).then_with(|| number(&a.1).cmp(&number(&b.1)))
+            (a.stem.cmp(&b.stem)).then_with(|| number(&a.start).cmp(&number(&b.start)))
         });
         listed
     }
+}
+
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RunEntry {
+    pub(crate) stem: String,
+    pub(crate) start: String,
+    pub(crate) end: String,
 }
 
 #[cfg(test)]

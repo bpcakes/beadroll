@@ -6,9 +6,24 @@ use crate::work::{Work, tally};
 
 use super::Issue;
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct AwaitedEntry {
+    pub(crate) key: String,
+    pub(crate) uid: EventId,
+    pub(crate) number: usize,
+}
+
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct ListedAwaited {
+    pub(crate) key: String,
+    pub(crate) uid: EventId,
+    pub(crate) at: Option<usize>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Awaiting {
-    entries: BTreeSet<(String, EventId, usize)>,
+    entries: BTreeSet<AwaitedEntry>,
     numbers: BTreeMap<EventId, Vec<usize>>,
     unsettled: Vec<EventId>,
 }
@@ -41,7 +56,11 @@ impl Awaiting {
         }
         for (number, dep) in issue.dangling.iter().enumerate() {
             if let Some(key) = named(dep) {
-                self.entries.insert((key.to_owned(), issue.uid, number));
+                self.entries.insert(AwaitedEntry {
+                    key: key.to_owned(),
+                    uid: issue.uid,
+                    number,
+                });
             }
         }
         (self.numbers).insert(issue.uid, (0..issue.dangling.len()).collect());
@@ -51,15 +70,23 @@ impl Awaiting {
         if self.entries.is_empty() {
             return false;
         }
-        let from = (key.to_owned(), EventId::from_u128(0), 0);
-        (self.entries.range(from..).next()).is_some_and(|(named, _, _)| named == key)
+        let from = AwaitedEntry {
+            key: key.to_owned(),
+            uid: EventId::from_u128(0),
+            number: 0,
+        };
+        (self.entries.range(from..).next()).is_some_and(|entry| entry.key == key)
     }
 
     pub(crate) fn waiting(&self, key: &str) -> Vec<EventId> {
-        let from = (key.to_owned(), EventId::from_u128(0), 0);
+        let from = AwaitedEntry {
+            key: key.to_owned(),
+            uid: EventId::from_u128(0),
+            number: 0,
+        };
         let waiting: Vec<EventId> = (self.entries.range(from..))
-            .take_while(|(named, _, _)| named == key)
-            .map(|(_, uid, _)| *uid)
+            .take_while(|entry| entry.key == key)
+            .map(|entry| entry.uid)
             .collect();
         tally(Work::Waiting, waiting.len());
         waiting
@@ -69,10 +96,17 @@ impl Awaiting {
         if self.entries.is_empty() {
             return Vec::new();
         }
-        let range = (key.to_owned(), EventId::from_u128(0), 0)
-            ..=(key.to_owned(), EventId::from_u128(u128::MAX), usize::MAX);
+        let range = AwaitedEntry {
+            key: key.to_owned(),
+            uid: EventId::from_u128(0),
+            number: 0,
+        }..=AwaitedEntry {
+            key: key.to_owned(),
+            uid: EventId::from_u128(u128::MAX),
+            number: usize::MAX,
+        };
         let arrived: Vec<(EventId, usize)> = (self.entries.extract_if(range, |_| true))
-            .map(|(_, uid, number)| (uid, number))
+            .map(|entry| (entry.uid, entry.number))
             .collect();
         tally(Work::Waiting, arrived.len());
         arrived
@@ -87,14 +121,22 @@ impl Awaiting {
         let Awaiting {
             entries, numbers, ..
         } = self;
-        let range = (key.to_owned(), issue.uid, 0)..=(key.to_owned(), issue.uid, usize::MAX);
-        let retracted: Vec<usize> = (entries.extract_if(range, |(_, uid, number)| {
+        let range = AwaitedEntry {
+            key: key.to_owned(),
+            uid: issue.uid,
+            number: 0,
+        }..=AwaitedEntry {
+            key: key.to_owned(),
+            uid: issue.uid,
+            number: usize::MAX,
+        };
+        let retracted: Vec<usize> = (entries.extract_if(range, |entry| {
             tally(Work::Waiting, 1);
-            (place(numbers, *uid, *number))
+            (place(numbers, entry.uid, entry.number))
                 .and_then(|at| issue.dangling.get(at))
                 .is_some_and(&chosen)
         }))
-        .map(|(_, _, number)| number)
+        .map(|entry| entry.number)
         .collect();
         for number in retracted {
             self.take(issue, number);
@@ -136,14 +178,20 @@ impl Awaiting {
     pub(crate) fn listed(
         &self,
         issues: &indexmap::IndexMap<EventId, Box<Issue>>,
-    ) -> Vec<(String, EventId, Option<usize>)> {
-        let mut listed: Vec<(String, EventId, Option<usize>)> = (self.entries.iter())
-            .map(|(key, uid, number)| {
-                let at = place(&self.numbers, *uid, *number).filter(|at| {
-                    let dep = issues.get(uid).and_then(|issue| issue.dangling.get(*at));
-                    dep.and_then(named) == Some(key.as_str())
+    ) -> Vec<ListedAwaited> {
+        let mut listed: Vec<ListedAwaited> = (self.entries.iter())
+            .map(|entry| {
+                let at = place(&self.numbers, entry.uid, entry.number).filter(|at| {
+                    let dep = issues
+                        .get(&entry.uid)
+                        .and_then(|issue| issue.dangling.get(*at));
+                    dep.and_then(named) == Some(entry.key.as_str())
                 });
-                (key.clone(), *uid, at)
+                ListedAwaited {
+                    key: entry.key.clone(),
+                    uid: entry.uid,
+                    at,
+                }
             })
             .collect();
         listed.sort();
@@ -151,7 +199,7 @@ impl Awaiting {
     }
 
     #[cfg(test)]
-    pub(crate) fn numbered(&self) -> Vec<(String, EventId, usize)> {
+    pub(crate) fn numbered(&self) -> Vec<AwaitedEntry> {
         self.entries.iter().cloned().collect()
     }
 }

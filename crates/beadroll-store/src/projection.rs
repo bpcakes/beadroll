@@ -135,12 +135,15 @@ fn current(ws: &Workspace, want: Want) -> Result<Now, ViewError> {
     let mut projection = project(loaded.journal)?;
     let read = (segments.iter().zip(loaded.segments))
         .map(|(path, (key, sum))| kept(ws, path, key, JournalFile::Segment, sum))
-        .chain(
-            loaded
-                .attempts
-                .iter()
-                .map(|(path, key, sum)| kept(ws, path, *key, JournalFile::Attempt, *sum)),
-        )
+        .chain(loaded.attempts.iter().map(|attempt| {
+            kept(
+                ws,
+                &attempt.path,
+                attempt.key,
+                JournalFile::Attempt,
+                attempt.sum,
+            )
+        }))
         .collect::<Option<Vec<Held>>>();
     if let Some(files) = read.filter(|_| loaded.whole) {
         let build = build.to_owned();

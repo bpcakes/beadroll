@@ -1,11 +1,26 @@
 use beadroll_core::code::Code;
-use beadroll_core::json::{self, Format, Object, Value};
+use beadroll_core::json::{self, Fields, Format, Value};
 use beadroll_core::text::json_ascii_bytes;
 
 use super::OutputMode;
 use super::output::{Stream, emit};
 use super::paint::{self, Color};
 use crate::commands::{Failure, Line, Tone};
+
+struct ErrorEnvelope<'a> {
+    code: &'a str,
+    message: &'a str,
+}
+
+impl From<ErrorEnvelope<'_>> for Value {
+    fn from(envelope: ErrorEnvelope<'_>) -> Value {
+        let error = Fields::new()
+            .with("code", envelope.code)
+            .with("message", envelope.message)
+            .into_value();
+        Fields::new().with("error", error).into_value()
+    }
+}
 
 pub(super) fn warn(failure: &Failure, output: OutputMode, color_mode: Color) {
     let text = if output == OutputMode::Json {
@@ -32,12 +47,11 @@ pub(super) fn report(failure: &Failure, output: OutputMode, color_mode: Color) -
             json_ascii_bytes(raw)
         ),
         (true, None) => {
-            let mut error = Object::new();
-            error.insert("code".into(), Value::from(failure.code.as_str()));
-            error.insert("message".into(), Value::from(failure.message.as_str()));
-            let mut body = Object::new();
-            body.insert("error".into(), Value::from(error));
-            json::write(&Value::from(body), Format::ASCII).unwrap_or_default()
+            let body = Value::from(ErrorEnvelope {
+                code: failure.code.as_str(),
+                message: failure.message.as_str(),
+            });
+            json::write(&body, Format::ASCII).unwrap_or_default()
         }
         (false, _) => {
             let mut lines = vec![

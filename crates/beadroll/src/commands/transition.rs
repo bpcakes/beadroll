@@ -7,9 +7,9 @@ use beadroll_core::id::EventId;
 use beadroll_core::json::{Object, Value};
 use beadroll_core::op::OpName;
 use beadroll_core::state::{Issue, State};
-use beadroll_core::text::str_of;
+use beadroll_core::view::Brief;
 use beadroll_store::{Label, view_outline};
-use beadroll_sync::{NetworkMode, writing_spent};
+use beadroll_sync::{NetworkMode, Tx, writing_spent};
 
 use super::publish::{Published, after_releasing, publish_first};
 use super::{
@@ -32,6 +32,45 @@ struct Plan {
     unknown: Option<Failure>,
 }
 
+#[derive(Clone, Copy)]
+struct TransitionWords {
+    verb: &'static str,
+    status: &'static str,
+    past: &'static str,
+}
+
+#[derive(Clone, Copy)]
+struct NamedClaim {
+    issue: EventId,
+    claim: EventId,
+}
+
+struct TransitionItem {
+    brief: Brief,
+    unpublished: Option<String>,
+    superseded: Option<String>,
+    unchanged: Option<String>,
+}
+
+impl From<TransitionItem> for Value {
+    fn from(item: TransitionItem) -> Value {
+        item.brief
+            .into_fields()
+            .with_some("unpublished", item.unpublished)
+            .with_some("superseded", item.superseded)
+            .with_some("unchanged", item.unchanged)
+            .into_value()
+    }
+}
+
+struct WrittenTransition {
+    items: Vec<TransitionItem>,
+    ended: bool,
+    named: Vec<NamedClaim>,
+    unchanged: Vec<bool>,
+    plan: Plan,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Transition {
     Close,
@@ -48,11 +87,23 @@ impl Transition {
         }
     }
 
-    fn words(self) -> (&'static str, &'static str, &'static str) {
+    fn words(self) -> TransitionWords {
         match self {
-            Transition::Close => ("Closed", status::CLOSED, "closed"),
-            Transition::Reopen => ("Reopened", status::OPEN, "open"),
-            Transition::Delete => ("Deleted", status::TOMBSTONE, "deleted"),
+            Transition::Close => TransitionWords {
+                verb: "Closed",
+                status: status::CLOSED,
+                past: "closed",
+            },
+            Transition::Reopen => TransitionWords {
+                verb: "Reopened",
+                status: status::OPEN,
+                past: "open",
+            },
+            Transition::Delete => TransitionWords {
+                verb: "Deleted",
+                status: status::TOMBSTONE,
+                past: "deleted",
+            },
         }
     }
 
@@ -69,63 +120,11 @@ pub(crate) fn transition(
     op: Transition,
     args: &TransitionArgs,
 ) -> Result<Outcome, Failure> {
-    let kind = op.op();
-    let (verb, status, said) = op.words();
-    let written = writing_spent(ctx.ws, ctx.actor, |tx| {
-        let me = ctx.actor.label(tx.replica());
-        let st = tx.state()?;
-        need_tracker(st)?;
-        let mut plan = plan(st, args)?;
-        if args.recursive && !args.force {
-            let subtree: Vec<EventId> = plan.issues.iter().chain(&plan.left).copied().collect();
-            refuse_claimed(st, &subtree, &me)?;
-        }
-        let names_claim = op.names_claim();
-        let mut decided = Decided {
-            ended: names_claim
-                && (plan.left.iter())
-                    .filter_map(|uid| st.issue(*uid))
-                    .any(|issue| ended_by(issue, &me)),
-            ..Decided::default()
-        };
-        let mut events: Vec<(EventId, Object)> = Vec::new();
-        let mut unwritten: HashSet<EventId> = HashSet::new();
-        let mut failure = None;
-        for &uid in &plan.issues {
-            if unwritten.contains(&uid) {
-                for (uid, data) in events.drain(..) {
-                    tx.emit(kind, Some(&uid.to_string()), data, None)?;
-                }
-                unwritten.clear();
-            }
-            match decide(tx.state()?, uid, (op, status), args, &me, &mut decided) {
-                Ok(Some(data)) => {
-                    unwritten.insert(uid);
-                    events.push((uid, data));
-                }
-                Ok(None) => {}
-                Err(stop) => {
-                    failure = Some(stop);
-                    break;
-                }
-            }
-        }
-        for (uid, data) in events {
-            tx.emit(kind, Some(&uid.to_string()), data, None)?;
-        }
-        if let Some(failure) = failure.or_else(|| plan.unknown.take()) {
-            return Err(failure);
-        }
-        let result = briefs(tx.state()?, &plan.issues)?;
-        let Decided {
-            ended,
-            named,
-            unchanged,
-        } = decided;
-        Ok::<_, Failure>((result, ended, named, unchanged, plan))
+    let words = op.words();
+    let (mut written, spent) = writing_spent(ctx.ws, ctx.actor, |tx| {
+        write_transition(tx, ctx, op, words, args)
     })?;
-    let ((mut result, ended, named, unchanged, plan), spent) = written;
-    let (spent, warning) = if ended {
+    let (spent, warning) = if written.ended {
         match publish_first(ctx.ws, args.network, args.remote.as_deref(), spent) {
             Published::Unsent { held, warning } => (Some(held), warning),
             Published::Exchanged { warning } => (None, warning),
@@ -136,30 +135,39 @@ pub(crate) fn transition(
     let mut notes = Vec::new();
     let spent = if let Some(warning) = &warning {
         notes.push(warning.clone());
-        for item in &mut result {
-            item.insert("unpublished".into(), Value::from(warning.as_str()));
+        for item in &mut written.items {
+            item.unpublished = Some(warning.clone());
         }
         spent
-    } else if !named.is_empty() {
+    } else if !written.named.is_empty() {
         after_releasing(spent, || {
-            superseded(ctx, op, &plan.issues, &named, &mut result, &mut notes)
+            superseded(
+                ctx,
+                op,
+                &written.plan.issues,
+                &written.named,
+                &mut written.items,
+                &mut notes,
+            )
         })?;
         None
     } else {
         spent
     };
     let mut lines = answer(
-        &mut result,
-        &unchanged,
-        (verb, said),
+        &mut written.items,
+        &written.unchanged,
+        words,
         args.reason.as_deref(),
         notes,
     );
-    if !plan.left.is_empty() {
-        lines.insert(result.len(), Line::from(left_as_they_are(plan.left.len())));
+    if !written.plan.left.is_empty() {
+        lines.insert(
+            written.items.len(),
+            Line::from(left_as_they_are(written.plan.left.len())),
+        );
     }
-    let result = Value::from(result);
-    let outcome = Outcome::new(result, lines);
+    let outcome = Outcome::new(written.items, lines);
     let outcome = match spent {
         Some(spent) => outcome.wrote_in(spent),
         None => outcome,
@@ -167,9 +175,71 @@ pub(crate) fn transition(
     outcome.after_its_publish(ctx.ws, warning.as_deref())
 }
 
+fn write_transition(
+    tx: &mut Tx<'_>,
+    ctx: &Context<'_>,
+    op: Transition,
+    words: TransitionWords,
+    args: &TransitionArgs,
+) -> Result<WrittenTransition, Failure> {
+    let kind = op.op();
+    let me = ctx.actor.label(tx.replica());
+    let st = tx.state()?;
+    need_tracker(st)?;
+    let mut plan = plan(st, args)?;
+    if args.recursive && !args.force {
+        let subtree: Vec<EventId> = plan.issues.iter().chain(&plan.left).copied().collect();
+        refuse_claimed(st, &subtree, &me)?;
+    }
+    let names_claim = op.names_claim();
+    let mut decided = Decided {
+        ended: names_claim
+            && (plan.left.iter())
+                .filter_map(|uid| st.issue(*uid))
+                .any(|issue| ended_by(issue, &me)),
+        ..Decided::default()
+    };
+    let mut events: Vec<(EventId, Object)> = Vec::new();
+    let mut unwritten: HashSet<EventId> = HashSet::new();
+    let mut failure = None;
+    for &uid in &plan.issues {
+        if unwritten.contains(&uid) {
+            for (uid, data) in events.drain(..) {
+                tx.emit(kind, Some(&uid.to_string()), data, None)?;
+            }
+            unwritten.clear();
+        }
+        match decide(tx.state()?, uid, op, words.status, args, &me, &mut decided) {
+            Ok(Some(data)) => {
+                unwritten.insert(uid);
+                events.push((uid, data));
+            }
+            Ok(None) => {}
+            Err(stop) => {
+                failure = Some(stop);
+                break;
+            }
+        }
+    }
+    for (uid, data) in events {
+        tx.emit(kind, Some(&uid.to_string()), data, None)?;
+    }
+    if let Some(failure) = failure.or_else(|| plan.unknown.take()) {
+        return Err(failure);
+    }
+    let items = items_of(tx.state()?, &plan.issues)?;
+    Ok(WrittenTransition {
+        items,
+        ended: decided.ended,
+        named: decided.named,
+        unchanged: decided.unchanged,
+        plan,
+    })
+}
+
 #[derive(Default)]
 struct Decided {
-    named: Vec<(EventId, EventId)>,
+    named: Vec<NamedClaim>,
     ended: bool,
     unchanged: Vec<bool>,
 }
@@ -177,7 +247,8 @@ struct Decided {
 fn decide(
     st: &State,
     uid: EventId,
-    (op, status): (Transition, &str),
+    op: Transition,
+    status: &str,
     args: &TransitionArgs,
     me: &Label,
     decided: &mut Decided,
@@ -193,10 +264,13 @@ fn decide(
         data.set_text("reason", reason);
     }
     if names_claim && let Some(held) = held.filter(|held| me.is(&held.owner)) {
-        (data.values).insert("claim".into(), Value::from(held.id.to_string()));
-        match decided.named.iter_mut().find(|(issue, _)| *issue == uid) {
-            Some(entry) => entry.1 = held.id,
-            None => decided.named.push((uid, held.id)),
+        data.set("claim", held.id.to_string());
+        match decided.named.iter_mut().find(|entry| entry.issue == uid) {
+            Some(entry) => entry.claim = held.id,
+            None => decided.named.push(NamedClaim {
+                issue: uid,
+                claim: held.id,
+            }),
         }
     }
     decided.ended = decided.ended || held.is_some() || (names_claim && ended_by(issue, me));
@@ -272,10 +346,17 @@ fn known(st: &State, uid: EventId) -> Result<&Issue, Failure> {
         .ok_or_else(|| issue_not_found(uid.to_string().as_bytes()))
 }
 
-fn briefs(st: &State, issues: &[EventId]) -> Result<Vec<Object>, Failure> {
+fn items_of(st: &State, issues: &[EventId]) -> Result<Vec<TransitionItem>, Failure> {
     issues
         .iter()
-        .map(|uid| Ok(st.brief(known(st, *uid)?)))
+        .map(|uid| {
+            Ok(TransitionItem {
+                brief: st.brief(known(st, *uid)?),
+                unpublished: None,
+                superseded: None,
+                unchanged: None,
+            })
+        })
         .collect()
 }
 
@@ -294,29 +375,32 @@ fn already(st: &State, issue: &Issue, status: &str) -> bool {
 }
 
 fn answer(
-    result: &mut [Object],
+    items: &mut [TransitionItem],
     unchanged: &[bool],
-    (verb, said): (&str, &str),
+    words: TransitionWords,
     reason: Option<&OsStr>,
     mut notes: Vec<String>,
 ) -> Vec<Line> {
-    for (item, _) in result.iter_mut().zip(unchanged).filter(|(_, u)| **u) {
-        item.insert("unchanged".into(), Value::from(format!("already {said}")));
+    for (item, _) in items.iter_mut().zip(unchanged).filter(|(_, u)| **u) {
+        item.unchanged = Some(format!("already {}", words.past));
         if reason.is_some_and(|r| !r.is_empty()) {
-            let key = item.get("id").map(str_of).unwrap_or_default();
             notes.push(format!(
-                "{key} was already {said}: the reason given is not recorded"
+                "{} was already {}: the reason given is not recorded",
+                item.brief.id, words.past
             ));
         }
     }
-    let mut lines: Vec<Line> = result
+    let mut lines: Vec<Line> = items
         .iter()
         .map(|item| {
-            let done = match item.get("unchanged") {
-                Some(_) => format!("Already {said}"),
-                None => verb.to_owned(),
+            let done = match item.unchanged {
+                Some(_) => format!("Already {}", words.past),
+                None => words.verb.to_owned(),
             };
-            Line::from(format!("✓ {}", issue_line(&done, item)))
+            Line::from(format!(
+                "✓ {}",
+                issue_line(&done, &item.brief.id, &item.brief.title_text())
+            ))
         })
         .collect();
     lines.extend(
@@ -331,35 +415,38 @@ fn superseded(
     ctx: &Context<'_>,
     op: Transition,
     issues: &[EventId],
-    named: &[(EventId, EventId)],
-    result: &mut Vec<Object>,
+    named: &[NamedClaim],
+    items: &mut Vec<TransitionItem>,
     notes: &mut Vec<String>,
 ) -> Result<(), Failure> {
-    let uids = named.iter().map(|(uid, _)| *uid);
+    let uids = named.iter().map(|entry| entry.issue);
     let st = texts_in(ctx.ws, view_outline(ctx.ws)?, uids)?;
     let mut lost = Vec::new();
-    for (uid, claim) in named {
-        if let Some(issue) = st.issue(*uid)
+    for entry in named {
+        if let Some(issue) = st.issue(entry.issue)
             && issue.hydrated()?.stale().iter().any(|stale| {
-                stale.op == op.op().as_str() && stale.claim.as_deref() == Some(&claim.to_string())
+                stale.op == op.op().as_str()
+                    && stale.claim.as_deref() == Some(&entry.claim.to_string())
             })
         {
-            lost.push(*uid);
+            lost.push(entry.issue);
         }
     }
     if lost.is_empty() {
         return Ok(());
     }
-    *result = briefs(&st, issues)?;
-    for (item, uid) in result.iter_mut().zip(issues) {
+    *items = items_of(&st, issues)?;
+    for (item, uid) in items.iter_mut().zip(issues) {
         if lost.contains(uid) {
-            let key = item.get("id").map(str_of).unwrap_or_default();
             let text = format!(
                 "another owner took over before this {} reached the remote; it is ignored",
                 op.op().as_str()
             );
-            item.insert("superseded".into(), Value::from(text.as_str()));
-            notes.push(format!("! {key}: {text} (see `bead show`, under stale)"));
+            notes.push(format!(
+                "! {}: {text} (see `bead show`, under stale)",
+                item.brief.id
+            ));
+            item.superseded = Some(text);
         }
     }
     Ok(())

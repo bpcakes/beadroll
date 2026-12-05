@@ -10,7 +10,13 @@ fn meta(machine: &Machine) -> PathBuf {
         .expect("a meta.json in the machine's home")
 }
 
-fn init(machine: &Machine, url: &str) -> (String, Option<Json>, Json) {
+struct InitCheck {
+    said: String,
+    stored: Option<Json>,
+    used: Json,
+}
+
+fn init(machine: &Machine, url: &str) -> InitCheck {
     let made = machine.run(["init", "--prefix", "ex", "--remote", url]);
     assert_eq!(made.returncode(), 0, "{}", made.stderr);
     let info = machine.run(["info", "--json"]);
@@ -21,11 +27,11 @@ fn init(machine: &Machine, url: &str) -> (String, Option<Json>, Json) {
         .unwrap_or_else(|error| panic!("info --json: {error}: {}", info.stdout));
     let used = shown.get("remote").cloned();
     let used = used.unwrap_or_else(|| panic!("info has no remote: {}", info.stdout));
-    (
-        made.stdout + &made.stderr,
-        meta.get("remote").cloned(),
+    InitCheck {
+        said: made.stdout + &made.stderr,
+        stored: meta.get("remote").cloned(),
         used,
-    )
+    }
 }
 
 #[test]
@@ -40,7 +46,7 @@ fn at_sign_in_path_query_or_port_url_is_not_user_info() {
     ];
     for (number, url) in urls.into_iter().enumerate() {
         let machine = Machine::new(&sandbox, &format!("at{number}"));
-        let (said, stored, used) = init(&machine, url);
+        let InitCheck { said, stored, used } = init(&machine, url);
         assert_eq!(
             stored,
             Some(Json::from(url)),
@@ -59,7 +65,7 @@ fn at_sign_in_path_query_or_port_url_is_not_user_info() {
 fn password_is_dropped_but_host_and_path_are_kept() {
     let sandbox = crate::sandbox();
     let machine = Machine::new(&sandbox, "both");
-    let (said, stored, used) = init(&machine, "https://u:p4ss@h.example/r@x");
+    let InitCheck { said, stored, used } = init(&machine, "https://u:p4ss@h.example/r@x");
     for value in [stored, Some(used)] {
         let text = value.as_ref().and_then(Json::as_str);
         let text = text.unwrap_or_else(|| panic!("the remote is {value:?}"));

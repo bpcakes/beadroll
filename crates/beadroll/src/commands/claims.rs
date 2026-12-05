@@ -1,36 +1,103 @@
 use beadroll_core::event::Field;
 use beadroll_core::id::EventId;
-use beadroll_core::json::{Int, Object, Value};
+use beadroll_core::json::{Fields, Int, Value};
+use beadroll_core::state::ThreadKey;
 use beadroll_core::text::str_of;
 use beadroll_core::time::event_time;
 use beadroll_store::{MetadataRead, machine_aliases, view_outline};
 
 use super::{Context, Failure, Line, Outcome, Tone, need_tracker};
 
+struct ConfirmedClaim {
+    id: String,
+    title: Value,
+    owner: String,
+    machine: String,
+    agent: Option<String>,
+    thread: Option<String>,
+    generation: Int,
+    since: String,
+    branch: Value,
+    last_activity: String,
+    idle_minutes: Option<Int>,
+}
+
+struct PendingClaim {
+    id: String,
+    title: Value,
+    owner: Value,
+    since: Value,
+    state: String,
+}
+
+enum ClaimEntry {
+    Confirmed(ConfirmedClaim),
+    Pending(PendingClaim),
+}
+
+impl From<ClaimEntry> for Value {
+    fn from(entry: ClaimEntry) -> Value {
+        match entry {
+            ClaimEntry::Confirmed(row) => Fields::new()
+                .with("id", row.id)
+                .with("title", row.title)
+                .with("owner", row.owner)
+                .with("machine", row.machine)
+                .with("agent", row.agent)
+                .with("thread", row.thread)
+                .with("generation", row.generation)
+                .with("since", row.since)
+                .with("branch", row.branch)
+                .with("state", "confirmed")
+                .with("last_activity", row.last_activity)
+                .with("idle_minutes", row.idle_minutes)
+                .into_value(),
+            ClaimEntry::Pending(row) => Fields::new()
+                .with("id", row.id)
+                .with("title", row.title)
+                .with("owner", row.owner)
+                .with("since", row.since)
+                .with("state", row.state)
+                .into_value(),
+        }
+    }
+}
+
+struct ClaimsResult {
+    claims: Vec<Value>,
+    last_sync: Value,
+}
+
+impl From<ClaimsResult> for Value {
+    fn from(result: ClaimsResult) -> Value {
+        Fields::new()
+            .with("claims", Value::Array(result.claims))
+            .with("last_sync", result.last_sync)
+            .into_value()
+    }
+}
+
 pub(crate) fn claims(ctx: &Context<'_>, now: f64) -> Result<Outcome, Failure> {
     let st = view_outline(ctx.ws)?;
     need_tracker(&st)?;
     let aliases = machine_aliases(&ctx.ws.settings);
-    let mut rows: Vec<Object> = Vec::new();
+    let mut rows: Vec<Value> = Vec::new();
+    let mut lines: Vec<Line> = Vec::new();
+    let mut push = |entry: ClaimEntry| {
+        lines.push(line(&entry));
+        rows.push(Value::from(entry));
+    };
     for issue in st.issues_by_key() {
         let title = issue
             .read_field(Field::Title)?
             .cloned()
             .unwrap_or(Value::Null);
-        let row = |owner: Value, since: Value| {
-            let mut row = Object::new();
-            row.insert("id".into(), Value::from(issue.key()));
-            row.insert("title".into(), title.clone());
-            row.insert("owner".into(), owner);
-            row.insert("since".into(), since);
-            row
-        };
         if let Some(held) = issue.claim() {
-            let thread = (
-                held.machine.to_string(),
-                held.agent.as_deref().map(str::to_owned),
-                held.thread.as_deref().map(str::to_owned),
-            );
+            let thread = ThreadKey {
+                machine: held.machine.to_string(),
+                agent: held.agent.as_deref().map(str::to_owned),
+                thread: held.thread.as_deref().map(str::to_owned),
+            };
             let last: EventId = st.last_by_thread().get(&thread).copied().unwrap_or(held.id);
             let millis = last.millis();
             let machine = (aliases.get(&*held.machine))
@@ -44,33 +111,37 @@ pub(crate) fn claims(ctx: &Context<'_>, now: f64) -> Result<Outcome, Failure> {
                 .cloned()
                 .unwrap_or(Value::Null);
             let idle = ((now - millis as f64 / 1000.0) / 60.0).trunc();
-            let mut entry = Object::new();
-            entry.insert("id".into(), Value::from(issue.key()));
-            entry.insert("title".into(), title.clone());
-            entry.insert("owner".into(), Value::from(&*held.owner));
-            entry.insert("machine".into(), Value::from(machine));
-            entry.insert("agent".into(), Value::from(held.agent.as_deref()));
-            entry.insert("thread".into(), Value::from(held.thread.as_deref()));
-            entry.insert("generation".into(), Value::Int(held.generation.clone()));
-            entry.insert("since".into(), Value::from(held.since()));
-            entry.insert("branch".into(), branch);
-            entry.insert("state".into(), Value::from("confirmed"));
-            entry.insert("last_activity".into(), Value::from(event_time(millis)));
-            let idle = Int::from_f64(idle).map_or(Value::Null, Value::Int);
-            entry.insert("idle_minutes".into(), idle);
-            rows.push(entry);
+            push(ClaimEntry::Confirmed(ConfirmedClaim {
+                id: issue.key().to_owned(),
+                title: title.clone(),
+                owner: held.owner.to_string(),
+                machine: machine.to_owned(),
+                agent: held.agent.as_deref().map(str::to_owned),
+                thread: held.thread.as_deref().map(str::to_owned),
+                generation: held.generation.clone(),
+                since: held.since(),
+                branch,
+                last_activity: event_time(millis),
+                idle_minutes: Int::from_f64(idle),
+            }));
         }
         for attempt in issue.provisional_claims() {
-            let mut entry = row(Value::from(&*attempt.owner), Value::from(attempt.since()));
-            entry.insert("state".into(), Value::from("provisional"));
-            rows.push(entry);
+            push(ClaimEntry::Pending(PendingClaim {
+                id: issue.key().to_owned(),
+                title: title.clone(),
+                owner: Value::from(&*attempt.owner),
+                since: Value::from(attempt.since()),
+                state: "provisional".to_owned(),
+            }));
         }
         for pending in issue.unconfirmed() {
-            let part = |key: &str| pending.get(key).cloned().unwrap_or(Value::Null);
-            let mut entry = row(part("by"), part("at"));
-            let op = pending.get("op").map(str_of).unwrap_or_default();
-            entry.insert("state".into(), Value::from(format!("unconfirmed {op}")));
-            rows.push(entry);
+            push(ClaimEntry::Pending(PendingClaim {
+                id: issue.key().to_owned(),
+                title: title.clone(),
+                owner: Value::from(pending.by.as_str()),
+                since: Value::from(pending.at.as_str()),
+                state: format!("unconfirmed {}", str_of(&pending.op)),
+            }));
         }
     }
     let synced = ctx
@@ -78,7 +149,6 @@ pub(crate) fn claims(ctx: &Context<'_>, now: f64) -> Result<Outcome, Failure> {
         .metadata(MetadataRead::Lenient)?
         .value("last_sync")
         .cloned();
-    let mut lines: Vec<Line> = rows.iter().map(line).collect();
     if lines.is_empty() {
         lines.push("Nothing is claimed".into());
     }
@@ -90,40 +160,49 @@ pub(crate) fn claims(ctx: &Context<'_>, now: f64) -> Result<Outcome, Failure> {
         Tone::Dim,
         format!("(as of this machine's last sync: {shown})"),
     ));
-    let mut result = Object::new();
-    result.insert("claims".into(), Value::from(rows));
-    result.insert("last_sync".into(), synced.unwrap_or(Value::Null));
+    let result = ClaimsResult {
+        claims: rows,
+        last_sync: synced.unwrap_or(Value::Null),
+    };
     Ok(Outcome::new(result, lines).answered_from(st))
 }
 
-fn line(row: &Object) -> Line {
-    let field = |key: &str| row.get(key).map(str_of).unwrap_or_default();
-    let head = |key: &str| field(key).chars().take(16).collect::<String>();
-    let state = field("state");
-    let tone = if state == "confirmed" {
-        Tone::Done
-    } else {
-        Tone::Warning
-    };
-    let mut out = Line::new()
-        .with(Tone::Id, field("id"))
-        .with(Tone::Plain, "  ")
-        .with(tone, format!("{state:<11}"))
-        .with(Tone::Plain, " ")
-        .with(Tone::Who, field("owner"))
-        .with(Tone::Plain, format!("  since {}", head("since")));
-    if row.contains_key("generation") {
-        out.push(
-            Tone::Plain,
-            format!(
-                "  gen {}  last activity {}",
-                field("generation"),
-                head("last_activity")
+fn head(text: &str) -> String {
+    text.chars().take(16).collect()
+}
+
+fn line(row: &ClaimEntry) -> Line {
+    match row {
+        ClaimEntry::Confirmed(row) => {
+            let mut out = Line::new()
+                .with(Tone::Id, row.id.as_str())
+                .with(Tone::Plain, "  ")
+                .with(Tone::Done, format!("{:<11}", "confirmed"))
+                .with(Tone::Plain, " ")
+                .with(Tone::Who, row.owner.as_str())
+                .with(Tone::Plain, format!("  since {}", head(&row.since)));
+            out.push(
+                Tone::Plain,
+                format!(
+                    "  gen {}  last activity {}",
+                    row.generation,
+                    head(&row.last_activity)
+                ),
+            );
+            if row.branch.truthy() {
+                out.push(Tone::Dim, format!("  on {}", str_of(&row.branch)));
+            }
+            out
+        }
+        ClaimEntry::Pending(row) => Line::new()
+            .with(Tone::Id, row.id.as_str())
+            .with(Tone::Plain, "  ")
+            .with(Tone::Warning, format!("{:<11}", row.state))
+            .with(Tone::Plain, " ")
+            .with(Tone::Who, str_of(&row.owner))
+            .with(
+                Tone::Plain,
+                format!("  since {}", head(&str_of(&row.since))),
             ),
-        );
     }
-    if row.get("branch").is_some_and(Value::truthy) {
-        out.push(Tone::Dim, format!("  on {}", field("branch")));
-    }
-    out
 }

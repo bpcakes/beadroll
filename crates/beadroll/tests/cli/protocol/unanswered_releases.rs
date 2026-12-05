@@ -6,11 +6,17 @@ use beadroll_test_support::{
     Gate, Machine, Run, Sandbox, beside, executable, git, shell_quoted, within,
 };
 
+struct ClaimedTarget {
+    a: Machine,
+    b: Machine,
+    key: String,
+}
+
 fn claimed_target(
     sandbox: &Sandbox,
     name: &str,
     make: fn(&Sandbox, &str) -> Machine,
-) -> (Machine, Machine, String) {
+) -> ClaimedTarget {
     let a = make(sandbox, &format!("{name}-a"));
     a.bead(["init", "--prefix", "ex"]);
     let created = a.bead(["create", "release target"]).unwrap();
@@ -22,7 +28,7 @@ fn claimed_target(
     let b = make(sandbox, &format!("{name}-b"));
     b.bead(["sync"]);
     a.bead(["claim", &key]);
-    (a, b, key)
+    ClaimedTarget { a, b, key }
 }
 
 fn pending(machine: &Machine) -> Vec<PathBuf> {
@@ -61,7 +67,7 @@ fn release(a: &Machine, key: &str, between: &Gate) -> Run {
 #[test]
 fn timed_out_accepted_release_returns_success() {
     let sandbox = crate::sandbox();
-    let (a, b, key) = claimed_target(&sandbox, "timeout", crate::rust_only);
+    let ClaimedTarget { a, b, key } = claimed_target(&sandbox, "timeout", crate::rust_only);
     let go = hold_first_push(&sandbox, "timeout");
     let before = remote_kinds(&sandbox);
     let between = Gate::new(&sandbox, "timeout-between-rounds");
@@ -99,7 +105,7 @@ fn timed_out_accepted_release_returns_success() {
 #[test]
 fn timed_out_release_fenced_by_its_own_next_round_is_built_again() {
     let sandbox = crate::sandbox();
-    let (a, b, key) = claimed_target(&sandbox, "fenced", crate::rust_only);
+    let ClaimedTarget { a, b, key } = claimed_target(&sandbox, "fenced", crate::rust_only);
     let go = hold_first_push(&sandbox, "fenced");
     let before = remote_kinds(&sandbox);
     let between = Gate::new(&sandbox, "fenced-between-rounds");
@@ -125,7 +131,7 @@ fn timed_out_release_fenced_by_its_own_next_round_is_built_again() {
 #[test]
 fn crash_after_accepted_release_can_be_retried_idempotently() {
     let sandbox = crate::sandbox();
-    let (a, b, key) = claimed_target(&sandbox, "crash", Machine::new);
+    let ClaimedTarget { a, b, key } = claimed_target(&sandbox, "crash", Machine::new);
 
     let crashed = a
         .cmd(["release", &key, "--json"])

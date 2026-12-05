@@ -104,12 +104,12 @@ pub(super) fn sync_round(
         };
         pulled = merged.pulled;
         match publish_merged(lock, link, tip.as_deref(), &merged) {
-            Ok(Some((pushed, repacked, counts))) => {
+            Ok(Some(published)) => {
                 out.keep(merged.state);
                 Ok(LockOutcome::Published {
-                    pushed,
-                    repacked,
-                    counts,
+                    pushed: published.pushed,
+                    repacked: published.repacked,
+                    counts: published.counts,
                     forks: std::mem::take(&mut merged.facts.forks),
                     confirmed: std::mem::take(&mut merged.facts.confirmed),
                 })
@@ -163,12 +163,18 @@ pub(super) fn sync_round(
     }
 }
 
+struct PublishedMerge {
+    pushed: i64,
+    repacked: bool,
+    counts: Object,
+}
+
 fn publish_merged(
     lock: &WorkspaceLock<'_>,
     link: &mut Link<'_>,
     tip: Option<&str>,
     merged: &Merged<'_>,
-) -> Result<Option<(i64, bool, Object)>, Error> {
+) -> Result<Option<PublishedMerge>, Error> {
     let ws = lock.workspace();
     if tip.is_none() && segment_files(ws)?.is_empty() {
         return Err(nothing_published(ws, &link.endpoint()));
@@ -185,7 +191,11 @@ fn publish_merged(
             remaining.drop_files()?;
             let repacked = link.maintain().unwrap_or(false);
             let counts = link.published_counts()?;
-            Ok(Some((pushed, repacked, counts)))
+            Ok(Some(PublishedMerge {
+                pushed,
+                repacked,
+                counts,
+            }))
         }
         PushOutcome::Refused => Err(refused(link)),
         PushOutcome::Uncertain => Err(Error::RemoteUnreachable(format!(

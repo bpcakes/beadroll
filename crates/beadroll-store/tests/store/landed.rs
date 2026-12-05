@@ -92,7 +92,13 @@ fn merged(settings: &Settings, names: &BTreeMap<usize, String>, numbers: &[usize
     default.merged(&asked).unwrap()
 }
 
-fn merged_side_branch(dir: &Path) -> (Arc<Settings>, BTreeMap<usize, String>, [usize; 8]) {
+struct SideBranch {
+    settings: Arc<Settings>,
+    names: BTreeMap<usize, String>,
+    all: [usize; 8],
+}
+
+fn merged_side_branch(dir: &Path) -> SideBranch {
     let mut history = History::default();
     let root = history.commit("main", &[], 1_700_000_000);
     let m1 = history.commit("main", &[root], 1_700_000_010);
@@ -103,13 +109,21 @@ fn merged_side_branch(dir: &Path) -> (Arc<Settings>, BTreeMap<usize, String>, [u
     let m3 = history.commit("main", &[merge], 1_700_000_060);
     let unmerged = history.commit("unmerged", &[m3], 1_700_000_070);
     let (settings, names) = history.import(dir);
-    (settings, names, [root, m1, s1, s2, m2, merge, m3, unmerged])
+    SideBranch {
+        settings,
+        names,
+        all: [root, m1, s1, s2, m2, merge, m3, unmerged],
+    }
 }
 
 #[test]
 fn only_what_a_merge_brought_in_is_merged() {
     let dir = tempfile::tempdir().unwrap();
-    let (settings, names, all) = merged_side_branch(dir.path());
+    let SideBranch {
+        settings,
+        names,
+        all,
+    } = merged_side_branch(dir.path());
     let default = DefaultBranch::find(&settings).unwrap().unwrap();
     assert_eq!(default.name(), "main");
     let expected = [false, false, true, true, false, false, false, false];
@@ -126,7 +140,11 @@ fn only_what_a_merge_brought_in_is_merged() {
 #[test]
 fn a_name_that_is_not_a_known_commits_is_not_merged() {
     let dir = tempfile::tempdir().unwrap();
-    let (settings, names, all) = merged_side_branch(dir.path());
+    let SideBranch {
+        settings,
+        names,
+        all,
+    } = merged_side_branch(dir.path());
     let repo = dir.path().join("repo");
     let identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
     for (tag, number) in [("on-main", all[1]), ("on-side", all[2])] {
@@ -290,7 +308,7 @@ fn files_under(dir: &Path) -> Vec<PathBuf> {
 #[test]
 fn a_partial_clone_is_not_made_to_fetch_a_commit_it_lacks() {
     let dir = tempfile::tempdir().unwrap();
-    let (_, names, all) = merged_side_branch(dir.path());
+    let SideBranch { names, all, .. } = merged_side_branch(dir.path());
     let settings = cloned(dir.path(), &["--filter=blob:none"]);
     let repo = dir.path().join("repo");
     let made = [

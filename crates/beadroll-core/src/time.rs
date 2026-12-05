@@ -4,20 +4,48 @@ pub fn event_time(millis: u64) -> String {
     let millis = millis.min(MAX_MILLIS);
     let (seconds, fraction) = (millis / 1000, millis % 1000);
     let (days, rest) = (seconds / 86_400, seconds % 86_400);
-    let (year, month, day) = civil(days);
+    let date = civil(days);
     let mut out = String::with_capacity(24);
     let parts = [
-        (year, 4, '-'),
-        (month, 2, '-'),
-        (day, 2, 'T'),
-        (rest / 3600, 2, ':'),
-        (rest % 3600 / 60, 2, ':'),
-        (rest % 60, 2, '.'),
-        (fraction, 3, 'Z'),
+        TimePart {
+            value: date.year,
+            width: 4,
+            after: '-',
+        },
+        TimePart {
+            value: date.month,
+            width: 2,
+            after: '-',
+        },
+        TimePart {
+            value: date.day,
+            width: 2,
+            after: 'T',
+        },
+        TimePart {
+            value: rest / 3600,
+            width: 2,
+            after: ':',
+        },
+        TimePart {
+            value: rest % 3600 / 60,
+            width: 2,
+            after: ':',
+        },
+        TimePart {
+            value: rest % 60,
+            width: 2,
+            after: '.',
+        },
+        TimePart {
+            value: fraction,
+            width: 3,
+            after: 'Z',
+        },
     ];
-    for (value, width, after) in parts {
-        padded(&mut out, value, width);
-        out.push(after);
+    for part in parts {
+        padded(&mut out, part.value, part.width);
+        out.push(part.after);
     }
     out
 }
@@ -43,7 +71,7 @@ fn padded(out: &mut String, value: u64, width: usize) {
 
 pub fn utc_stamp(seconds: u64) -> String {
     let (days, rest) = (seconds / 86_400, seconds % 86_400);
-    let (year, month, day) = civil(days);
+    let CivilDate { year, month, day } = civil(days);
     format!(
         "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
         rest / 3600,
@@ -52,7 +80,21 @@ pub fn utc_stamp(seconds: u64) -> String {
     )
 }
 
-fn civil(days: u64) -> (u64, u64, u64) {
+#[derive(Clone, Copy)]
+struct TimePart {
+    value: u64,
+    width: usize,
+    after: char,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CivilDate {
+    year: u64,
+    month: u64,
+    day: u64,
+}
+
+fn civil(days: u64) -> CivilDate {
     let z = days + 719_468;
     let era = z / 146_097;
     let doe = z % 146_097;
@@ -61,7 +103,11 @@ fn civil(days: u64) -> (u64, u64, u64) {
     let mp = (5 * doy + 2) / 153;
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    (yoe + era * 400 + u64::from(month <= 2), month, day)
+    CivilDate {
+        year: yoe + era * 400 + u64::from(month <= 2),
+        month,
+        day,
+    }
 }
 
 #[cfg(test)]
@@ -91,7 +137,7 @@ mod tests {
             let millis = millis.min(MAX_MILLIS);
             let (seconds, fraction) = (millis / 1000, millis % 1000);
             let (days, rest) = (seconds / 86_400, seconds % 86_400);
-            let (year, month, day) = civil(days);
+            let CivilDate { year, month, day } = civil(days);
             format!(
                 "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{fraction:03}Z",
                 rest / 3600,

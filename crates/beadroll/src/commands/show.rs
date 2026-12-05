@@ -1,11 +1,11 @@
 use std::ffi::OsString;
 
-use beadroll_core::event::status;
-use beadroll_core::json::{self, Format, Object, Value};
+use beadroll_core::event::{Field, status};
+use beadroll_core::json::{self, Format, Value};
 use beadroll_core::op::IntegerField;
 use beadroll_core::state::Issue;
 use beadroll_core::text::str_of;
-use beadroll_core::view::icon;
+use beadroll_core::view::{Detail, Merged, icon};
 use beadroll_store::merged_into_default;
 
 use super::{Context, Failure, Line, Outcome, Tone, need_tracker, resolve_arg, view_of, written};
@@ -26,24 +26,22 @@ pub(crate) fn show(ctx: &Context<'_>, ids: &[OsString]) -> Result<Outcome, Failu
         .collect();
     let asked: Vec<&str> = closing.iter().flatten().map(String::as_str).collect();
     let mut merged = merged_into_default(&ctx.ws.settings, &asked)?.into_iter();
-    let mut result = Vec::new();
+    let mut result = Vec::with_capacity(issues.len());
+    let mut lines = Vec::new();
     for (at, issue) in issues.into_iter().enumerate() {
         let issue = issue?;
         let mut detail = details.of(issue.hydrated()?);
-        if closing[at].is_some()
-            && let Some(at) = detail.get_index_of("closed_on")
-        {
-            let merged = match merged.next().flatten() {
-                Some(merged) => Value::Bool(merged),
-                None => Value::from("unknown"),
-            };
-            detail.shift_insert(at + 1, "merged".into(), merged);
+        if closing[at].is_some() && detail.closed_on.is_some() {
+            detail.merged = Some(match merged.next().flatten() {
+                Some(true) => Merged::Yes,
+                Some(false) => Merged::No,
+                None => Merged::Unknown,
+            });
         }
-        result.push(detail);
+        lines.extend(lines_of(&detail));
+        result.push(Value::from(detail));
     }
-    let lines: Vec<Line> = result.iter().flat_map(lines_of).collect();
-    let result = Value::from(result);
-    Ok(Outcome::new(result, lines).answered_from(st))
+    Ok(Outcome::new(Value::Array(result), lines).answered_from(st))
 }
 
 fn closing_commit(issue: &Issue) -> Option<String> {
@@ -54,12 +52,8 @@ fn closing_commit(issue: &Issue) -> Option<String> {
     (issue.status() == status::CLOSED).then(|| commit.unwrap_or_default())
 }
 
-fn field(item: &Object, key: &str) -> String {
-    item.get(key).map(str_of).unwrap_or_default()
-}
-
-fn member<'v>(value: Option<&'v Value>, key: &str) -> Option<&'v Value> {
-    value.and_then(|v| v.get(key))
+fn field_text(item: &Detail, name: Field) -> String {
+    item.field(name).map(str_of).unwrap_or_default()
 }
 
 fn head(text: &str, n: usize) -> String {
@@ -72,10 +66,8 @@ fn or(value: Option<&Value>, default: &str) -> String {
         .map_or_else(|| default.to_owned(), str_of)
 }
 
-pub(super) fn lines_of(item: &Object) -> Vec<Line> {
-    let (first, rest) = summary(item);
-    let mut lines = vec![first];
-    lines.extend(rest.into_iter().map(Line::from));
+pub(super) fn lines_of(item: &Detail) -> Vec<Line> {
+    let mut lines = summary(item);
     lines.extend(texts(item));
     lines.extend(dependencies(item).into_iter().map(Line::from));
     lines.extend(comments(item));
@@ -85,210 +77,200 @@ pub(super) fn lines_of(item: &Object) -> Vec<Line> {
 
 const INDENT: &str = "  ";
 
-const WRITTEN: [&str; 5] = [
-    "description",
-    "acceptance_criteria",
-    "notes",
-    "design",
-    "close_reason",
+const TEXT_FIELDS: [Field; 7] = [
+    Field::Description,
+    Field::AcceptanceCriteria,
+    Field::Notes,
+    Field::Design,
+    Field::ExternalRef,
+    Field::EstimatedMinutes,
+    Field::CloseReason,
 ];
 
-fn summary(item: &Object) -> (Line, Vec<String>) {
-    let mut lines = Vec::new();
-    let status = field(item, "status");
+const WRITTEN: [Field; 5] = [
+    Field::Description,
+    Field::AcceptanceCriteria,
+    Field::Notes,
+    Field::Design,
+    Field::CloseReason,
+];
+
+fn summary(item: &Detail) -> Vec<Line> {
+    let status = field_text(item, Field::Status);
     let priority = item
-        .get("priority")
+        .field(Field::Priority)
         .and_then(IntegerField::read)
         .map_or_else(String::new, |priority| priority.to_string());
     let first = Line::new()
         .with(Tone::of_status(&status), icon(&status))
         .with(Tone::Plain, " ")
-        .with(Tone::Id, field(item, "id"))
+        .with(Tone::Id, item.id.as_str())
         .with(Tone::Plain, " · ")
-        .with(Tone::Strong, field(item, "title"))
+        .with(Tone::Strong, item.title_text())
         .with(Tone::Plain, "   [")
         .with(Tone::of_priority(&priority), format!("P{priority}"))
         .with(Tone::Plain, " · ")
         .with(Tone::of_status(&status), status.to_uppercase())
         .with(Tone::Plain, "]");
-    let place = item.get("where");
-    if let Some(branch) = member(place, "branch").filter(|b| b.truthy()) {
-        let commit = member(place, "commit").map(str_of).unwrap_or_default();
-        lines.push(format!(
+    let mut rest = Vec::new();
+    if let Some(place) = &item.where_
+        && let Some(branch) = place.get("branch").filter(|b| b.truthy())
+    {
+        let commit = place.get("commit").map(str_of).unwrap_or_default();
+        rest.push(format!(
             "  last worked on branch {} ({})",
             str_of(branch),
             head(&commit, 12)
         ));
     }
-    if let Some(closed) = item.get("closed_on").filter(|c| c.truthy()) {
-        let merged = match item.get("merged") {
-            Some(Value::Bool(true)) => " · merged into the default branch",
-            Some(Value::Bool(false)) => " · NOT yet on the default branch",
-            _ => "",
+    if let Some(closed) = &item.closed_on {
+        let merged = match item.merged {
+            Some(Merged::Yes) => " · merged into the default branch",
+            Some(Merged::No) => " · NOT yet on the default branch",
+            Some(Merged::Unknown) | None => "",
         };
-        lines.push(format!(
+        rest.push(format!(
             "  closed on {} at {}{merged}",
             or(closed.get("branch"), "detached HEAD"),
             head(&or(closed.get("commit"), ""), 12)
         ));
     }
-    lines.push(format!(
+    rest.push(format!(
         "  type {} · created {} by {}{}",
-        field(item, "issue_type"),
-        head(&field(item, "created_at"), 10),
-        or(item.get("created_by"), "unknown"),
-        match item.get("assignee").filter(|a| a.truthy()) {
+        field_text(item, Field::IssueType),
+        head(&field_text(item, Field::CreatedAt), 10),
+        or(item.field(Field::CreatedBy), "unknown"),
+        match item.field(Field::Assignee).filter(|a| a.truthy()) {
             Some(assignee) => format!(" · assignee {}", str_of(assignee)),
             None => String::new(),
         }
     ));
-    if let Some(held) = item.get("claim").filter(|c| c.truthy()) {
-        let since = member(Some(held), "since").map(str_of).unwrap_or_default();
-        let branch = member(member(Some(held), "where"), "branch").filter(|b| b.truthy());
-        lines.push(format!(
+    if let Some(held) = &item.claim {
+        let since = held.since();
+        let branch = held
+            .where_
+            .as_deref()
+            .and_then(|place| place.get("branch"))
+            .filter(|b| b.truthy());
+        rest.push(format!(
             "  claimed by {} · generation {} · since {}{}",
-            member(Some(held), "owner").map(str_of).unwrap_or_default(),
-            member(Some(held), "generation")
-                .map(str_of)
-                .unwrap_or_default(),
+            held.owner,
+            held.generation,
             head(&since, 16),
             branch.map_or_else(String::new, |b| format!(" · on branch {}", str_of(b)))
         ));
     }
-    for pending in list(item, "unconfirmed") {
-        lines.push(format!(
+    for pending in &item.unconfirmed {
+        rest.push(format!(
             "  {} by {} awaiting the remote's acknowledgement",
-            text_of(pending, "op"),
-            text_of(pending, "by")
+            str_of(&pending.op),
+            pending.by
         ));
     }
-    for attempt in list(item, "provisional_claims") {
-        lines.push(format!(
+    for attempt in &item.provisional_claims {
+        rest.push(format!(
             "  provisional claim by {} since {} (not exclusive)",
-            text_of(attempt, "owner"),
-            head(&text_of(attempt, "since"), 16)
+            attempt.owner,
+            head(&attempt.since(), 16)
         ));
     }
-    (first, lines)
+    let mut lines = Vec::with_capacity(rest.len() + 1);
+    lines.push(first);
+    lines.extend(rest.into_iter().map(Line::from));
+    lines
 }
 
-fn texts(item: &Object) -> Vec<Line> {
+fn texts(item: &Detail) -> Vec<Line> {
     let mut lines = Vec::new();
-    for name in [
-        "description",
-        "acceptance_criteria",
-        "notes",
-        "design",
-        "external_ref",
-        "estimated_minutes",
-        "close_reason",
-    ] {
-        let Some(value) = item.get(name).filter(|v| v.truthy()) else {
+    for field in TEXT_FIELDS {
+        let Some(value) = item.field(field).filter(|v| v.truthy()) else {
             continue;
         };
+        let name = field.name();
         let value = str_of(value);
-        if WRITTEN.contains(&name) {
+        if WRITTEN.contains(&field) {
             lines.extend(written(INDENT, &format!("{name}:"), &value));
         } else {
             lines.push(Line::from(format!("{INDENT}{name}: {value}")));
         }
     }
-    if let Some(Value::Array(labels)) = item.get("labels").filter(|l| l.truthy()) {
-        let labels: Vec<String> = labels.iter().map(str_of).collect();
-        lines.push(Line::from(format!("  labels: {}", labels.join(", "))));
+    if !item.labels.is_empty() {
+        lines.push(Line::from(format!("  labels: {}", item.labels.join(", "))));
     }
     lines
 }
 
-fn dependencies(item: &Object) -> Vec<String> {
+fn dependencies(item: &Detail) -> Vec<String> {
     let mut lines = Vec::new();
-    for dep in list(item, "dependencies") {
+    for dep in &item.dependencies {
         lines.push(format!(
             "  depends on ({}): {} [{}] {}",
-            text_of(dep, "dependency_type"),
-            text_of(dep, "id"),
-            text_of(dep, "status"),
-            text_of(dep, "title")
+            dep.dependency_type,
+            dep.id,
+            str_of(&dep.status),
+            str_of(&dep.title)
         ));
     }
-    for dep in list(item, "unresolved_dependencies") {
+    for dep in &item.unresolved_dependencies {
         lines.push(format!(
             "  depends on ({}): {} (not an issue yet)",
-            text_of(dep, "dependency_type"),
-            text_of(dep, "id")
+            dep.dependency_type, dep.id
         ));
     }
-    for dep in list(item, "dependents") {
+    for dep in &item.dependents {
         lines.push(format!(
             "  needed by ({}): {} [{}] {}",
-            text_of(dep, "dependency_type"),
-            text_of(dep, "id"),
-            text_of(dep, "status"),
-            text_of(dep, "title")
+            dep.dependency_type,
+            dep.id,
+            str_of(&dep.status),
+            str_of(&dep.title)
         ));
     }
     lines
 }
 
-fn comments(item: &Object) -> Vec<Line> {
+fn comments(item: &Detail) -> Vec<Line> {
     let mut lines = Vec::new();
-    for comment in list(item, "comments") {
+    for comment in &item.comments {
         let said = format!(
             "[{}] {}:",
-            head(&or(comment.get("created_at"), "?"), 16),
-            or(comment.get("author"), "?")
+            head(&or(Some(&comment.created_at), "?"), 16),
+            or(Some(&comment.author), "?")
         );
-        lines.extend(written(INDENT, &said, &text_of(comment, "text")));
+        lines.extend(written(INDENT, &said, &str_of(&comment.text)));
     }
     lines
 }
 
-fn losses(item: &Object) -> Vec<String> {
+fn losses(item: &Detail) -> Vec<String> {
     let mut lines = Vec::new();
-    if let Some(Value::Object(conflicts)) = item.get("conflicts") {
-        for (name, options) in conflicts.iter() {
-            let options: Vec<String> = options
-                .as_array()
-                .unwrap_or_default()
-                .iter()
-                .map(|o| {
-                    let value = o.get("value").unwrap_or(&Value::Null);
-                    let shown = json::write(value, Format::COMPACT)
-                        .unwrap_or_else(|_| format!("{value:?}"));
-                    let reason = match o.get("close_reason") {
-                        Some(reason) => format!(" ({})", str_of(reason)),
-                        None => String::new(),
-                    };
-                    format!("{shown}{reason} by {}", text_of(o, "by"))
-                })
-                .collect();
-            lines.push(format!(
-                "  ⚠ {name} was changed on two machines at once: {}",
-                options.join(" | ")
-            ));
-        }
-    }
-    for lost in list(item, "lost_claims") {
+    for (field, options) in &item.conflicts {
+        let options: Vec<String> = options
+            .iter()
+            .map(|o| {
+                let shown = json::write(&o.value, Format::COMPACT)
+                    .unwrap_or_else(|_| format!("{:?}", o.value));
+                let reason = match &o.close_reason {
+                    Some(reason) => format!(" ({})", str_of(reason)),
+                    None => String::new(),
+                };
+                format!("{shown}{reason} by {}", o.by)
+            })
+            .collect();
         lines.push(format!(
-            "  ! claim by {} lost to {}",
-            text_of(lost, "by"),
-            text_of(lost, "held_by")
+            "  ⚠ {} was changed on two machines at once: {}",
+            field.name(),
+            options.join(" | ")
         ));
     }
-    for old in list(item, "stale") {
+    for lost in &item.lost_claims {
+        lines.push(format!("  ! claim by {} lost to {}", lost.by, lost.held_by));
+    }
+    for old in &item.stale {
         lines.push(format!(
             "  ! ignored {} by {}: it named a claim that is no longer current",
-            text_of(old, "op"),
-            text_of(old, "by")
+            old.op, old.by
         ));
     }
     lines
-}
-
-fn list<'i>(item: &'i Object, key: &str) -> &'i [Value] {
-    item.get(key).and_then(Value::as_array).unwrap_or_default()
-}
-
-fn text_of(value: &Value, key: &str) -> String {
-    value.get(key).map(str_of).unwrap_or_default()
 }

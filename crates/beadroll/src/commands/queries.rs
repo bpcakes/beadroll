@@ -1,13 +1,28 @@
 use std::ffi::OsStr;
 
 use beadroll_core::event::{DONE, Field};
-use beadroll_core::json::{Object, Value};
+use beadroll_core::json::{Fields, Value};
 use beadroll_core::state::Issue;
 use beadroll_core::text::str_of;
+use beadroll_core::view::Brief;
 use beadroll_store::{view, view_outline};
 
 use super::{Context, Failure, Line, Outcome, Tone, listed, need_tracker, row};
 use crate::commands::SearchScope;
+
+struct BlockedIssue {
+    brief: Brief,
+    blocked_by: Vec<String>,
+}
+
+impl From<BlockedIssue> for Value {
+    fn from(item: BlockedIssue) -> Value {
+        item.brief
+            .into_fields()
+            .with("blocked_by", item.blocked_by)
+            .into_value()
+    }
+}
 
 pub(crate) fn blocked(ctx: &Context<'_>) -> Result<Outcome, Failure> {
     let st = view_outline(ctx.ws)?;
@@ -19,8 +34,8 @@ pub(crate) fn blocked(ctx: &Context<'_>) -> Result<Outcome, Failure> {
         .filter(|(_, blockers)| !blockers.is_empty())
         .collect();
     items.sort_by(|(a, _), (b, _)| a.key().cmp(b.key()));
-    let mut result = Vec::new();
-    let mut lines: Vec<Line> = Vec::new();
+    let mut result = Vec::with_capacity(items.len());
+    let mut lines: Vec<Line> = Vec::with_capacity(items.len());
     for (issue, blockers) in items {
         let blockers: Vec<String> = blockers.iter().map(|b| b.key().to_owned()).collect();
         lines.push(
@@ -28,9 +43,10 @@ pub(crate) fn blocked(ctx: &Context<'_>) -> Result<Outcome, Failure> {
                 .with(Tone::Plain, "  ⟵ ")
                 .with(Tone::Id, blockers.join(", ")),
         );
-        let mut item = st.brief(issue);
-        item.insert("blocked_by".into(), Value::from(blockers));
-        result.push(Value::from(item));
+        result.push(Value::from(BlockedIssue {
+            brief: st.brief(issue),
+            blocked_by: blockers,
+        }));
     }
     if lines.is_empty() {
         lines.push("Nothing is blocked".into());
@@ -85,8 +101,38 @@ pub(crate) fn search(
             .cmp(&b.priority())
             .then_with(|| a.key().cmp(b.key()))
     });
-    let (result, lines) = listed(&st, &hits, "No matches");
-    Ok(Outcome::new(result, lines).answered_from(st))
+    let listed = listed(&st, &hits, "No matches");
+    Ok(Outcome::new(listed.issues, listed.lines).answered_from(st))
+}
+
+struct LintFinding {
+    id: String,
+    title: Value,
+    problem: &'static str,
+}
+
+impl From<LintFinding> for Value {
+    fn from(finding: LintFinding) -> Value {
+        Fields::new()
+            .with("id", finding.id)
+            .with("title", finding.title)
+            .with("problem", finding.problem)
+            .into_value()
+    }
+}
+
+struct LintResult {
+    findings: Vec<LintFinding>,
+}
+
+impl From<LintResult> for Value {
+    fn from(result: LintResult) -> Value {
+        let count = result.findings.len() as i64;
+        Fields::new()
+            .with("findings", result.findings)
+            .with("count", count)
+            .into_value()
+    }
 }
 
 pub(crate) fn lint(ctx: &Context<'_>) -> Result<Outcome, Failure> {
@@ -109,28 +155,20 @@ pub(crate) fn lint(ctx: &Context<'_>) -> Result<Outcome, Failure> {
     }
     missing.sort_by(|a, b| a.key().cmp(b.key()));
     let problem = "missing acceptance criteria";
-    let findings: Vec<Value> = missing
+    let findings: Vec<LintFinding> = missing
         .iter()
-        .map(|issue| {
-            let mut item = Object::new();
-            item.insert("id".into(), Value::from(issue.key()));
-            item.insert(
-                "title".into(),
-                issue.get(Field::Title).cloned().unwrap_or(Value::Null),
-            );
-            item.insert("problem".into(), Value::from(problem));
-            Value::from(item)
+        .map(|issue| LintFinding {
+            id: issue.key().to_owned(),
+            title: issue.get(Field::Title).cloned().unwrap_or(Value::Null),
+            problem,
         })
         .collect();
-    let mut lines: Vec<String> = missing
+    let mut lines: Vec<String> = findings
         .iter()
-        .map(|issue| format!("{}: {problem}", issue.key()))
+        .map(|finding| format!("{}: {}", finding.id, finding.problem))
         .collect();
     if lines.is_empty() {
         lines.push("Clean".to_owned());
     }
-    let mut result = Object::new();
-    result.insert("count".into(), Value::from(findings.len() as i64));
-    result.shift_insert(0, "findings".into(), Value::Array(findings));
-    Ok(Outcome::new(result, lines).answered_from(st))
+    Ok(Outcome::new(LintResult { findings }, lines).answered_from(st))
 }
