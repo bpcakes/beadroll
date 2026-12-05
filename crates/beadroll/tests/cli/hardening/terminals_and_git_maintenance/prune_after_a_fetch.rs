@@ -24,7 +24,9 @@ enum Harm {
 }
 
 fn plumbing(git_dir: &Path, args: &[&str], input: Option<&str>) -> String {
+    let identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
     let mut child = beadroll_test_support::git_command()
+        .args(identity)
         .arg("--git-dir")
         .arg(git_dir)
         .args(args)
