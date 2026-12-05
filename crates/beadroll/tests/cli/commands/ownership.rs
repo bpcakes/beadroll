@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::process::Stdio;
 
 use beadroll_core::json::{Format, write};
 use beadroll_store::glob_ending;
@@ -345,5 +346,32 @@ fn a_takeover_stopped_before_it_answers_is_answered_for_by_the_next_run() {
     let line = format!("Took over {theirs} (generation 2): {reason}\n");
     assert_eq!(again.stdout, line);
     assert_eq!(claim_summaries(&a, &theirs), taken, "claimed again");
+    assert!(receipts(&a).is_empty(), "the answered receipt was kept");
+}
+
+#[test]
+fn a_takeover_whose_reader_went_away_is_answered_for_by_the_next_run() {
+    let sandbox = crate::sandbox();
+    let a = crate::rust_only(&sandbox, "own-a");
+    a.bead(["init", "--prefix", "ex"]);
+    let theirs = json_id(&a.bead(["create", "theirs"]).expect("an issue"));
+    let claimed = a.cmd(["claim", &theirs]).thread("other-thread").run();
+    assert_eq!(claimed.returncode(), 0, "{}", claimed.stderr);
+    let reason = "other-thread went quiet";
+    let takeover = ["takeover", theirs.as_str(), "-r", reason];
+    let (reader, writer) = std::io::pipe().expect("a pipe");
+    drop(reader);
+    let gone = (a.cmd(takeover).command())
+        .stdin(Stdio::null())
+        .stdout(writer)
+        .stderr(Stdio::piped())
+        .output()
+        .expect("a run");
+    assert!(gone.status.success(), "{gone:?}");
+    assert_eq!(receipts(&a).len(), 1, "the receipt went unanswered");
+    let again = a.run(takeover);
+    assert_eq!(again.returncode(), 0, "{}", again.stderr);
+    let line = format!("Took over {theirs} (generation 2): {reason}\n");
+    assert_eq!(again.stdout, line);
     assert!(receipts(&a).is_empty(), "the answered receipt was kept");
 }
