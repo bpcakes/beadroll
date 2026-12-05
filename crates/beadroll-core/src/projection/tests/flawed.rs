@@ -233,17 +233,69 @@ fn every_extension_past_an_integrity_entry_is_replays_answer_or_declined() {
     assert_eq!(tally.owned, super::owned::FLAWED, "{:#x}", tally.owned);
 }
 
-/// The same over many more seeds, eight threads at a time: `cargo test --release --package
-/// beadroll-core -- --ignored many_seeds`, as the nightly workflow's `seeds` job runs it.
-#[test]
-#[ignore = "minutes: run in release"]
-fn many_seeds_past_integrity_entries() {
-    const SEEDS: u64 = 10_000;
-    const THREADS: u64 = 8;
+/// Total seeds covered across the sharded `many_seeds_past_integrity_entries_shard_*` tests.
+const MANY_SEEDS: u64 = 10_000;
+/// Worker threads spawned within each seed shard.
+const MANY_SEED_THREADS: u64 = 8;
+
+/// Defines the sharded flawed-seed tests and [`SHARD_DISPATCH`] from the same list so the
+/// partition test checks the exact shard indices dispatched by the ignored tests.
+macro_rules! define_many_seed_shards {
+    ($(
+        $(#[$meta:meta])*
+        $name:ident => $shard:expr
+    ),+ $(,)?) => {
+        /// Every sharded flawed-seed test paired with the shard index it dispatches.
+        const SHARD_DISPATCH: &[(&str, u64)] = &[ $((stringify!($name), $shard)),+ ];
+
+        $(
+            $(#[$meta])*
+            #[test]
+            #[ignore = "minutes: run in release"]
+            fn $name() {
+                many_seeds_shard($shard);
+            }
+        )+
+    };
+}
+
+define_many_seed_shards! {
+    /// First quarter of the 10,000 flawed seeds (`0..2_500`), eight threads at a time:
+    /// `cargo test --release --package beadroll-core -- --ignored
+    /// many_seeds_past_integrity_entries_shard_0` (or add `--test-threads=1 many_seeds` to run
+    /// all four shards serially), as the nightly workflow's `seeds` matrix runs them.
+    many_seeds_past_integrity_entries_shard_0 => 0,
+    /// Second quarter of the 10,000 flawed seeds (`2_500..5_000`), eight threads at a time.
+    many_seeds_past_integrity_entries_shard_1 => 1,
+    /// Third quarter of the 10,000 flawed seeds (`5_000..7_500`), eight threads at a time.
+    many_seeds_past_integrity_entries_shard_2 => 2,
+    /// Fourth quarter of the 10,000 flawed seeds (`7_500..10_000`), eight threads at a time.
+    many_seeds_past_integrity_entries_shard_3 => 3,
+}
+
+/// Number of shards [`MANY_SEEDS`] is split into so each nightly matrix runner stays well within
+/// nextest's slow-timeout ceiling.
+const MANY_SEED_SHARDS: u64 = SHARD_DISPATCH.len() as u64;
+
+/// Seed range for shard `shard` of [`MANY_SEED_SHARDS`] over `0..`[`MANY_SEEDS`].
+fn shard_range(shard: u64) -> std::ops::Range<u64> {
+    assert!(shard < MANY_SEED_SHARDS);
+    shard * MANY_SEEDS / MANY_SEED_SHARDS..(shard + 1) * MANY_SEEDS / MANY_SEED_SHARDS
+}
+
+/// Sub-range of `range` assigned to worker `n` of `threads`.
+fn thread_range(range: std::ops::Range<u64>, n: u64, threads: u64) -> std::ops::Range<u64> {
+    let len = range.end - range.start;
+    range.start + n * len / threads..range.start + (n + 1) * len / threads
+}
+
+/// Runs shard `shard` of [`MANY_SEED_SHARDS`] over `0..`[`MANY_SEEDS`], eight threads at a time.
+fn many_seeds_shard(shard: u64) {
+    let range = shard_range(shard);
     let tallies: Vec<Tally> = std::thread::scope(|scope| {
-        let runs: Vec<_> = (0..THREADS)
+        let runs: Vec<_> = (0..MANY_SEED_THREADS)
             .map(|n| {
-                let seeds = n * SEEDS / THREADS..(n + 1) * SEEDS / THREADS;
+                let seeds = thread_range(range.clone(), n, MANY_SEED_THREADS);
                 scope.spawn(move || differential(seeds, HistoryKind::Flawed))
             })
             .collect();
@@ -271,4 +323,20 @@ fn many_seeds_past_integrity_entries() {
     }
     println!("{tally:#?}");
     assert!(tally.declined.is_empty(), "{:?}", tally.declined);
+}
+
+#[test]
+fn many_seed_shards_partition_the_full_seed_range() {
+    let mut covered = Vec::new();
+    for &(name, shard) in SHARD_DISPATCH {
+        let range = shard_range(shard);
+        assert!(!range.is_empty(), "{name} (shard {shard}) is empty");
+        let per_thread: Vec<u64> = (0..MANY_SEED_THREADS)
+            .flat_map(|n| thread_range(range.clone(), n, MANY_SEED_THREADS))
+            .collect();
+        assert_eq!(per_thread, range.clone().collect::<Vec<_>>());
+        covered.extend(range);
+    }
+    covered.sort_unstable();
+    assert_eq!(covered, (0..MANY_SEEDS).collect::<Vec<_>>());
 }
