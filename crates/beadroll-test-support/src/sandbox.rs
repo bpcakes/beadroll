@@ -234,11 +234,19 @@ impl Drop for Sandbox {
     }
 }
 
+/// Keeps the global and system git configuration of whoever runs the tests out of fixtures and of
+/// the git a machine's bead starts; a test that needs one sets its own `GIT_CONFIG_GLOBAL` after.
+pub const NO_GLOBAL_GIT_CONFIG: [(&str, &str); 2] = [
+    ("GIT_CONFIG_GLOBAL", "/dev/null"),
+    ("GIT_CONFIG_NOSYSTEM", "1"),
+];
+
 fn fixture_git(inherited: impl Iterator<Item = OsString>) -> Command {
     let mut command = Command::new("git");
     for name in inherited.filter(|name| name.as_encoded_bytes().starts_with(b"GIT_")) {
         command.env_remove(name);
     }
+    command.envs(NO_GLOBAL_GIT_CONFIG);
     command.args(["-c", "maintenance.auto=false"]);
     command
 }
@@ -273,12 +281,26 @@ mod tests {
 
     #[test]
     fn a_fixtures_git_takes_none_of_the_inherited_git_variables() {
-        let inherited = ["GIT_DIR", "GIT_INDEX_FILE", "GITHUB_TOKEN", "PATH"];
+        let inherited = [
+            "GIT_DIR",
+            "GIT_INDEX_FILE",
+            "GIT_CONFIG_GLOBAL",
+            "GITHUB_TOKEN",
+            "PATH",
+        ];
         let command = fixture_git(inherited.into_iter().map(OsString::from));
-        let removed: Vec<_> = (command.get_envs())
-            .map(|(name, value)| (name.to_str().unwrap(), value.is_none()))
+        let set: Vec<_> = (command.get_envs())
+            .map(|(name, value)| (name.to_str().unwrap(), value.and_then(OsStr::to_str)))
             .collect();
-        assert_eq!(removed, [("GIT_DIR", true), ("GIT_INDEX_FILE", true)]);
+        assert_eq!(
+            set,
+            [
+                ("GIT_CONFIG_GLOBAL", Some("/dev/null")),
+                ("GIT_CONFIG_NOSYSTEM", Some("1")),
+                ("GIT_DIR", None),
+                ("GIT_INDEX_FILE", None),
+            ]
+        );
     }
 
     #[test]
