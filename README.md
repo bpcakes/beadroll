@@ -176,9 +176,14 @@ of that warning; follow its repair instructions.
   {"permissions": {"allow": ["write_file(/home/<name>/.local/state/beadroll)"]}}
   ```
 
-- The sandbox has no network and no SSH agent, so a write to a remote over SSH
-  is recorded locally and reported as not yet published (`REMOTE_UNREACHABLE`);
-  run `bead sync` outside the sandbox to publish it.
+- The sandbox has no network and no SSH agent, so a remote over SSH cannot be
+  reached from it. A write such as `bead create` or `bead comments add` is
+  recorded locally and reported as not yet published (`REMOTE_UNREACHABLE`);
+  run `bead sync` outside the sandbox to publish it. A command that changes who
+  holds an issue (`claim`, `claim --next`, `takeover`, `release`, or an
+  `update` that claims) needs the remote: it fails with `REMOTE_UNREACHABLE`
+  and records nothing, and an `--offline` claim is provisional, never
+  exclusive. Take and hand back issues from outside the sandbox.
 
 Taken from the Sandbox and Permissions pages of
 [Antigravity's docs](https://antigravity.google/docs), not tried: a
