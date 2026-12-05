@@ -38,7 +38,8 @@
 //! `journal.before-read` (before each segment is read), `journal.read-attempt` (each accepted
 //! attempt read for its events during catch-up or full replay), `view.before-load-pending` and
 //! `identity.before-link`, for readers racing writers; `recap.before-save`, once a recap's answer
-//! is written and before it takes the cursor's lock;
+//! is written and before it takes the cursor's lock; `lock.wait`, when the store lock is held by
+//! another process and this one is about to wait for it, never when it is free;
 //! `projection.before-save`, once a projection to write back is caught up or made and before its
 //! text file is opened, where a test acts as another process would between a read and its
 //! write-back; `projection.texts-appended`, after a projection's texts are appended and before the
@@ -73,7 +74,7 @@ use beadroll_core::code::Code;
 use crate::error::Error;
 
 /// The points bead has, besides the path-qualified atomic write and flush points above.
-pub const POINTS: [&str; 29] = [
+pub const POINTS: [&str; 30] = [
     "ownership.before-publish",
     "ownership.before-transaction",
     "ownership.after-publish-ok",
@@ -102,6 +103,7 @@ pub const POINTS: [&str; 29] = [
     "view.before-load-pending",
     "identity.before-link",
     "recap.before-save",
+    "lock.wait",
     "clock",
 ];
 

@@ -10,17 +10,20 @@ fail-fast = false
 # A hang fails instead of stalling the run: a warning every minute, killed after five.
 slow-timeout = { period = "60s", terminate-after = 5 }
 
-# These run alone, their clocks tight: the lost-acknowledgement test's BEAD_NET_TIMEOUT of 0.4 s,
-# meant to cut a push short, caps every local fetch too, V1's stalled receive fetches before it
-# pushes under a 1.5 s timeout, V1's helpers must start within a 0.2 s timeout, and the fence test publishes
-# within 2 s, by which time the remote's stalling hook must have started; tests running beside them
-# can slow those fetches and pushes past the mark.
+# These run alone, their clocks tight: the lost-acknowledgement test's BEAD_NET_TIMEOUT of 2 s,
+# meant to cut a push short, caps every local fetch too; V1's stalled receive fetches before it
+# pushes under a 1.5 s timeout; V1's helpers must start within a 0.2 s timeout; the fence test and
+# the delayed-push test each publish within 2 s, by which time the remote's stalling hook must have
+# started; and replaying a long claim and release history must take less than a second. Tests
+# running beside them can slow those fetches, pushes and replays past the mark.
 [[profile.default.overrides]]
 filter = """\
     test(=protocol::journal_sync::lost_acks::claim_timeout_after_real_applied_push_is_recovered) \
     | test(=protocol::fences_and_confirmation::fence_wins_against_a_real_push_still_running_after_timeout) \
+    | test(=protocol::settled_attempts::delayed_push_after_timeout_and_absent_fetch_must_not_fork) \
     | test(=hardening::stalled_and_translated_pushes::stalled_receive_timeouts::stalled_receive_with_a_stderr_flood_is_given_up_before_the_stall_ends) \
-    | test(=hardening::run_git_timeout_hygiene::timeouts_leak_nothing_and_reap_as_documented)"""
+    | test(=hardening::run_git_timeout_hygiene::timeouts_leak_nothing_and_reap_as_documented) \
+    | test(=replay::replay_scale::ownership_ancestry_replays_within_a_second_on_a_long_claim_release_history)"""
 threads-required = "num-cpus"
 
 # The stress models (8 to 20 minutes each), the full sweep (BEAD_SWEEP=full: 660 schedules,

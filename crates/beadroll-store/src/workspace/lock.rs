@@ -45,7 +45,9 @@ impl Workspace {
         private_dir(&self.settings.home()?, failpoints)?;
         private_dir(&self.dir, failpoints)?;
         private_dirs(&self.events_dir, failpoints)?;
-        let file = LockedFile::open(&lock_path)?;
+        let file = LockedFile::open_waiting(&lock_path, || {
+            failpoints.hit("lock.wait");
+        })?;
         self.enter_guarded_lock();
         Ok(WorkspaceLock {
             workspace: self,

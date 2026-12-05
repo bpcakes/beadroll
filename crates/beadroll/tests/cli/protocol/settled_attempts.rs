@@ -81,8 +81,9 @@ impl Reaudit {
     }
 
     /// The `try` block of the delayed-push test: a claim, then a sync, each giving up on a push
-    /// the hook holds, leave the attempt pending and the claim unseen; local work goes on. Each
-    /// gives up after [`GIVE_UP`], which has to outlast the push's way to the hook.
+    /// the hook holds, leave the attempt pending and the claim unseen; local work goes on. Each,
+    /// and the local work's publication, gives up after [`GIVE_UP`], which has to outlast the
+    /// push's way to the hook.
     fn stalled_claim_stays_pending(&self, started: &Path, finished: &Path) {
         let result = self
             .a
@@ -116,8 +117,12 @@ impl Reaudit {
             1,
             "an unsettled attempt is never dropped on a guess"
         );
+        // local work goes on, its publication given up on as the hook holds it too: left to the
+        // default timeout, its push would outlast the hook's own limit, and the delayed push would
+        // land at that limit rather than when the test releases it
         let note = "work while the attempt is unsettled";
-        self.a.bead(["comments", "add", &self.key, note]);
+        let commented = self.a.cmd(["comments", "add", &self.key, note]);
+        commented.env("BEAD_NET_TIMEOUT", GIVE_UP).json();
     }
 }
 
