@@ -67,7 +67,7 @@ fn settings_in(home: &Path, cwd: PathBuf) -> Arc<Settings> {
     let mut vars: BTreeMap<OsString, OsString> = std::env::vars_os()
         .filter(|(name, _)| {
             let name = name.to_string_lossy();
-            !["BEAD_", "CLAUDE", "CODEX", "CURSOR", "GIT_"]
+            !["BEAD_", "CLAUDE", "CODEX", "CURSOR", "ANTIGRAVITY", "GIT_"]
                 .iter()
                 .any(|prefix| name.starts_with(prefix))
         })

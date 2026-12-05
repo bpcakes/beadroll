@@ -97,6 +97,84 @@ mod actor_detection {
             ),
             json!({"agent": "cursor", "thread": "override"})
         );
+        assert_eq!(
+            actor(
+                &[
+                    ("BEAD_THREAD", "override"),
+                    ("ANTIGRAVITY_CONVERSATION_ID", "detected"),
+                    (
+                        "ANTIGRAVITY_SOURCE_METADATA",
+                        r#"{"rootConversationId": "root"}"#
+                    )
+                ],
+                None
+            ),
+            json!({"agent": "antigravity", "thread": "override"})
+        );
+    }
+
+    #[test]
+    fn an_antigravity_session_is_its_root_conversation() {
+        let conversation = ("ANTIGRAVITY_CONVERSATION_ID", "child-id");
+        assert_eq!(
+            actor(&[conversation], None),
+            json!({"agent": "antigravity", "thread": "child-id"})
+        );
+        let subagent = (
+            "ANTIGRAVITY_SOURCE_METADATA",
+            r#"{"rootConversationId": "parent-id", "other": {"rootConversationId": "x"}}"#,
+        );
+        assert_eq!(
+            actor(&[("ANTIGRAVITY_AGENT", "1"), conversation, subagent], None),
+            json!({"agent": "antigravity", "thread": "parent-id"})
+        );
+        for metadata in [
+            "",
+            "not json",
+            "{\"rootConversationId\": ",
+            "[\"parent-id\"]",
+            "{}",
+            "{\"other\": {\"rootConversationId\": \"parent-id\"}}",
+            "{\"rootConversationId\": null}",
+            "{\"rootConversationId\": 7}",
+            "{\"rootConversationId\": \"\"}",
+            "{\"rootConversationId\": \"  \"}",
+        ] {
+            assert_eq!(
+                actor(
+                    &[conversation, ("ANTIGRAVITY_SOURCE_METADATA", metadata)],
+                    None
+                ),
+                json!({"agent": "antigravity", "thread": "child-id"}),
+                "{metadata}"
+            );
+        }
+        assert_eq!(
+            actor(&[("ANTIGRAVITY_AGENT", "1")], None),
+            json!({"agent": "antigravity"})
+        );
+        assert_eq!(
+            actor(&[("ANTIGRAVITY_AGENT", "1"), subagent], None),
+            json!({"agent": "antigravity", "thread": "parent-id"})
+        );
+        assert_eq!(actor(&[subagent], None), json!({"agent": "human"}));
+        assert_eq!(
+            actor(
+                &[
+                    ("BEAD_AGENT", "other"),
+                    ("BEAD_THREAD", "stable"),
+                    ("ANTIGRAVITY_AGENT", "1"),
+                    conversation,
+                    subagent
+                ],
+                Some("name")
+            ),
+            json!({"agent": "other", "thread": "stable", "name": "name"})
+        );
+        assert_eq!(
+            actor(&[("BEAD_AGENT", "other"), conversation, subagent], None),
+            json!({"agent": "other"})
+        );
     }
 
     #[test]
@@ -133,6 +211,60 @@ mod actor_detection {
         assert_eq!(
             actor_with(&codex_and_cursor, None, None),
             json!({"agent": "codex", "thread": "codex-id"})
+        );
+
+        let all = [
+            ("CLAUDE_CODE_SESSION_ID", "claude-id"),
+            ("CODEX_THREAD_ID", "codex-id"),
+            ("CURSOR_CONVERSATION_ID", "cursor-id"),
+            ("ANTIGRAVITY_CONVERSATION_ID", "antigravity-id"),
+            (
+                "ANTIGRAVITY_SOURCE_METADATA",
+                r#"{"rootConversationId": "root-id"}"#,
+            ),
+        ];
+        for (nearest, want) in [
+            (
+                Some("antigravity"),
+                json!({"agent": "antigravity", "thread": "root-id"}),
+            ),
+            (
+                Some("cursor"),
+                json!({"agent": "cursor", "thread": "cursor-id"}),
+            ),
+            (
+                Some("claude"),
+                json!({"agent": "claude", "thread": "claude-id"}),
+            ),
+            (None, json!({"agent": "codex", "thread": "codex-id"})),
+        ] {
+            assert_eq!(actor_with(&all, None, nearest), want, "{nearest:?}");
+        }
+        let claude_and_antigravity = [
+            ("CLAUDECODE", "1"),
+            ("CLAUDE_CODE_SESSION_ID", "claude-id"),
+            ("ANTIGRAVITY_AGENT", "1"),
+            ("ANTIGRAVITY_CONVERSATION_ID", "antigravity-id"),
+        ];
+        assert_eq!(
+            actor_with(&claude_and_antigravity, None, Some("antigravity")),
+            json!({"agent": "antigravity", "thread": "antigravity-id"})
+        );
+        for nearest in [None, Some("codex"), Some("cursor")] {
+            assert_eq!(
+                actor_with(&claude_and_antigravity, None, nearest),
+                json!({"agent": "claude", "thread": "claude-id"}),
+                "{nearest:?}"
+            );
+        }
+        let cursor_and_antigravity = [("CURSOR_AGENT", "1"), ("ANTIGRAVITY_AGENT", "1")];
+        assert_eq!(
+            actor_with(&cursor_and_antigravity, None, None),
+            json!({"agent": "cursor"})
+        );
+        assert_eq!(
+            actor_with(&cursor_and_antigravity, None, Some("antigravity")),
+            json!({"agent": "antigravity"})
         );
     }
 }
