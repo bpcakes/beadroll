@@ -3,7 +3,9 @@
 //! recovered, never applied twice.
 
 use beadroll_store::{Endpoint, Workspace, write_attempt_file};
-use beadroll_sync::{Error, Link, Mode, PublishMode, PushOutcome, Tx, locked, synchronise};
+use beadroll_sync::{
+    Error, Link, Mode, PublishMode, PublishOutcome, PushOutcome, Tx, locked, synchronise,
+};
 use beadroll_test_support::{
     Json, Machine, REMOTE_SETTLES, Sandbox, executable, git, shell_quoted, wait_until,
 };
@@ -87,29 +89,31 @@ fn fence_wins_against_a_real_push_still_running_after_timeout() {
     let _release = Open(gate.clone());
     let origin = s.sandbox.origin().as_os_str();
     let ws = workspace(&s.a, s.sandbox.origin(), &[]);
-    // The per-Link timeout of this one publish. It has to outlast the push's way to the hook, which
+    // The timeout of the link that publishes. It has to outlast the push's way to the hook, which
     // a loaded machine stretches past a quarter of a second, and the hook holds the push until the
     // test releases it, however long the timeout.
     let short = workspace(&s.a, s.sandbox.origin(), &[("BEAD_NET_TIMEOUT", "2")]);
     let actor = actor(&s.a);
-    let outcome = locked(&ws, || -> Result<PushOutcome, Error> {
-        let mut link = Link::new(&ws, &Endpoint::at(origin))?;
+    let outcome = locked(&short, |lock| -> Result<PublishOutcome, Error> {
+        // one link fetches, merges and publishes: a publish takes only a head its own link merged
+        let mut link = Link::new(&short, &Endpoint::at(origin))?;
         let tip = link.fetch()?;
-        link.merge(tip.as_deref())?;
-        let mut tx = Tx::new(&ws, &actor)?;
+        let merged = link.merge(lock, &tip)?;
+        let mut tx = Tx::new(&short, &actor)?;
         claim(&mut tx, Mode::Online, &s.key)?;
         let id = text(&tx.ownership()[0]["id"]);
-        let pending = ws.dir.join("pending").join(format!("{id}.json"));
-        write_attempt_file(&ws, &pending, tx.ownership())?;
-        Link::new(&short, &Endpoint::at(origin))?.publish(
-            tip.as_deref(),
+        let pending = short.dir.join("pending").join(format!("{id}.json"));
+        write_attempt_file(&short, &pending, tx.ownership())?;
+        link.publish(
+            lock,
+            &merged,
             "claim",
             tx.ownership(),
             PublishMode::IfChanged,
         )
     })
     .unwrap();
-    assert_eq!(outcome, PushOutcome::Uncertain);
+    assert_eq!(outcome.kind(), PushOutcome::Uncertain, "{outcome:?}");
     assert!(first.exists());
     assert!(!finished.exists());
     assert_eq!(pending_ids(&ws).len(), 1);

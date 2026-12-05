@@ -78,8 +78,22 @@ impl Objects {
         self.ask("contents", name)
     }
 
+    /// The type of the object `name` names (`blob`, `tree`, `commit` or `tag`), found but not
+    /// read, as git finds it now; `None` when git says it is missing (or the name ambiguous). No
+    /// answer when git cannot be asked or answers outside the protocol, which says nothing of the
+    /// object.
+    pub fn kind(&mut self, name: &str) -> Result<Option<String>, NoAnswer> {
+        Ok(self.found("info", name)?.map(|object| object.kind))
+    }
+
     fn ask(&mut self, command: &str, name: &str) -> Result<Object, NoAnswer> {
-        if name.is_empty() || name.contains(['\n', '\r']) {
+        // missing: the git itself is fine
+        self.found(command, name)?.ok_or(NoAnswer)
+    }
+
+    fn found(&mut self, command: &str, name: &str) -> Result<Option<Object>, NoAnswer> {
+        // git reads a request up to its line's end, and a name only up to a NUL in it
+        if name.is_empty() || name.contains(['\n', '\r', '\0']) {
             return Err(NoAnswer);
         }
         let session = match &mut self.session {
@@ -87,8 +101,7 @@ impl Objects {
             slot @ None => slot.insert(Session::start(&self.env, ["cat-file", "--batch-command"])?),
         };
         match ask(session, command, name) {
-            Ok(Some(object)) => Ok(object),
-            Ok(None) => Err(NoAnswer), // missing: the git itself is fine
+            Ok(found) => Ok(found),
             Err(NoAnswer) => {
                 self.session = None;
                 Err(NoAnswer)
@@ -193,20 +206,39 @@ pub fn root_tree(objects: &mut Objects, commit: &Object) -> Result<Object, NoAns
 }
 
 /// What `git ls-tree -r -z COMMIT` lists for `commit`, read with [`Objects::get`]: every entry of
-/// its tree that is not itself a tree, depth first in each tree's own order, as its path and its
-/// object's name.
-pub fn list_tree(
-    objects: &mut Objects,
-    commit: &Object,
-) -> Result<Vec<(Vec<u8>, String)>, NoAnswer> {
+/// its tree that is not itself a tree, depth first in each tree's own order, as its path, its
+/// object's name and what that object is.
+pub fn list_tree(objects: &mut Objects, commit: &Object) -> Result<Vec<ListedFile>, NoAnswer> {
     Ok(list_tree_with_subtrees(objects, commit)?.files)
+}
+
+/// A nontree entry of a listing, as `ls-tree -r` gives it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListedFile {
+    /// Its path from the root tree, as the trees spell it, `/` between names.
+    pub path: Vec<u8>,
+    /// The name of its object.
+    pub oid: String,
+    /// What it names.
+    pub kind: FileKind,
+}
+
+/// What a nontree entry names: a blob (a file, executable or not, or a symlink), or a commit (a
+/// gitlink, mode `160000`). Git's tree walks pass over a gitlink, so neither a fetch nor a push
+/// takes the object it names as one the tree reaches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileKind {
+    /// A blob.
+    Blob,
+    /// A commit, of another repository as git sees it.
+    Gitlink,
 }
 
 /// A recursive listing together with the subtree objects encountered along its paths.
 #[derive(Debug)]
 pub struct TreeListing {
     /// Nontree entries, as [`list_tree`] returns them.
-    pub files: Vec<(Vec<u8>, String)>,
+    pub files: Vec<ListedFile>,
     /// Subtree names by their paths, without a trailing slash.
     pub subtrees: HashMap<Vec<u8>, String>,
 }
@@ -239,7 +271,7 @@ struct Listing<'a> {
     objects: &'a mut Objects,
     raw_len: usize,
     trees: HashMap<String, Vec<u8>>,
-    rows: Vec<(Vec<u8>, String)>,
+    rows: Vec<ListedFile>,
     subtrees: HashMap<Vec<u8>, String>,
 }
 
@@ -255,8 +287,16 @@ impl Listing<'_> {
             let mut path = prefix.to_vec();
             path.extend_from_slice(entry.name);
             let oid = hex(entry.oid);
-            if entry.mode & 0o170000 != 0o040000 {
-                self.rows.push((path, oid));
+            // as git reads a mode (canon_mode): a type it does not know is a gitlink to it, which
+            // its listing reports and its walks pass over, so leave that entry to git
+            let kind = match entry.mode & 0o170000 {
+                0o040000 => None,
+                0o100000 | 0o120000 => Some(FileKind::Blob),
+                0o160000 => Some(FileKind::Gitlink),
+                _ => return Err(NoAnswer),
+            };
+            if let Some(kind) = kind {
+                self.rows.push(ListedFile { path, oid, kind });
                 continue;
             }
             // A directory: follow ls-tree's order, but verify its content before trusting it.

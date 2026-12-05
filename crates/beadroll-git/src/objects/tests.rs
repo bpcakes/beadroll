@@ -61,8 +61,8 @@ fn a_commit_names_its_tree_as_git_reads_it() {
     }
 }
 
-/// `ls-tree -r -z` of `commit` in `env`, read back as rows.
-fn ls_tree(env: &Env, commit: &str) -> Vec<(Vec<u8>, String)> {
+/// `ls-tree -r -z` of `commit` in `env`, read back as rows, each of the kind git names.
+fn ls_tree(env: &Env, commit: &str) -> Vec<ListedFile> {
     let listing = env.git(["ls-tree", "-r", "-z", commit]).check().unwrap();
     let rows = listing
         .stdout
@@ -71,8 +71,18 @@ fn ls_tree(env: &Env, commit: &str) -> Vec<(Vec<u8>, String)> {
     rows.map(|row| {
         let tab = row.iter().position(|b| *b == b'\t').unwrap();
         let meta = String::from_utf8(row[..tab].to_vec()).unwrap();
-        let sha = meta.split_whitespace().nth(2).unwrap().to_owned();
-        (row[tab + 1..].to_vec(), sha)
+        let mut fields = meta.split_whitespace().skip(1);
+        let kind = match fields.next().unwrap() {
+            "blob" => FileKind::Blob,
+            "commit" => FileKind::Gitlink,
+            other => panic!("{other}"),
+        };
+        let oid = fields.next().unwrap().to_owned();
+        ListedFile {
+            path: row[tab + 1..].to_vec(),
+            oid,
+            kind,
+        }
     })
     .collect()
 }
@@ -261,4 +271,74 @@ fn an_unreadable_batch_answer_ends_the_reading() {
         assert_eq!(batch_answers(out.as_bytes(), 2), [None, None], "{out:?}");
     }
     assert_eq!(batch_answers(b"", 2), [None, None]);
+}
+
+/// An object's type is found without reading it, as git finds it at each question: a blob, a
+/// tree, and `None` for one that is missing, including one removed after the git started. A name
+/// git cannot be asked about is no answer, never `None`, and never the type of the name a NUL in
+/// it would leave git reading.
+#[test]
+fn a_kind_is_found_as_git_finds_it_now_and_a_missing_object_is_none() {
+    for format in ["sha1", "sha256"] {
+        let (dir, env) = crate::testing::bare(format);
+        let blob = env
+            .git(["hash-object", "-w", "--stdin"])
+            .input(b"a record\n".to_vec())
+            .string()
+            .unwrap();
+        let commit = journal_commit(&env);
+        let tree = env
+            .git(["rev-parse", &format!("{commit}^{{tree}}")])
+            .string()
+            .unwrap();
+        let mut objects = Objects::new(&env);
+        assert_eq!(objects.kind(&blob), Ok(Some("blob".to_owned())), "{format}");
+        assert_eq!(objects.kind(&tree), Ok(Some("tree".to_owned())), "{format}");
+        let loose = dir
+            .path()
+            .join("r.git/objects")
+            .join(&blob[..2])
+            .join(&blob[2..]);
+        std::fs::remove_file(loose).unwrap();
+        assert_eq!(
+            objects.kind(&blob),
+            Ok(None),
+            "{format}: gone since the git started"
+        );
+        assert_eq!(objects.kind(""), Err(NoAnswer));
+        assert_eq!(objects.kind("a\nb"), Err(NoAnswer));
+        assert_eq!(objects.kind(&format!("{tree}\0tail")), Err(NoAnswer));
+        assert_eq!(objects.kind(&tree), Ok(Some("tree".to_owned())), "{format}");
+    }
+}
+
+/// An entry of a type git does not know, which `mktree` writes as given (`10000`), is a gitlink to
+/// git: its listing says so, and its walks pass over the object it names. The in-process listing
+/// leaves such a tree to git, rather than call the entry a blob.
+#[test]
+fn an_entry_of_a_mode_git_reads_as_a_gitlink_is_left_to_git() {
+    for format in ["sha1", "sha256"] {
+        let (_dir, env) = crate::testing::bare(format);
+        let blob = env
+            .git(["hash-object", "-w", "--stdin"])
+            .input(b"x\n".to_vec())
+            .string()
+            .unwrap();
+        let rows = format!("010000 blob {blob}\tfifo\n");
+        let tree = env.git(["mktree"]).input(rows).string().unwrap();
+        let identity = crate::testing::IDENTITY;
+        let args = identity
+            .into_iter()
+            .chain(["commit-tree", tree.as_str(), "-m", "m"]);
+        let commit = env.git(args).string().unwrap();
+        let gitlink = ListedFile {
+            path: b"fifo".to_vec(),
+            oid: blob,
+            kind: FileKind::Gitlink,
+        };
+        assert_eq!(ls_tree(&env, &commit), [gitlink], "{format}");
+        let mut objects = Objects::new(&env);
+        let tip = objects.get(&commit).unwrap();
+        assert_eq!(list_tree(&mut objects, &tip), Err(NoAnswer), "{format}");
+    }
 }

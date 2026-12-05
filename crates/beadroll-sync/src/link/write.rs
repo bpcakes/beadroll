@@ -4,11 +4,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 
-use beadroll_git::NoAnswer;
-use beadroll_store::{FileKey, Memo, REMOTE_REF, claim_files, claim_keys, relative, segment_files};
+use beadroll_git::{NoAnswer, path_line};
+use beadroll_store::{FileKey, Memo, REMOTE_REF, claim_files, claim_keys, segment_files};
 
 use super::Link;
 use super::helpers::TreeBatch;
@@ -41,7 +40,7 @@ impl Link<'_> {
             .chain(claim_keys(ws, &attempts).iter().copied())
             .collect::<Vec<_>>();
         let files: Vec<&PathBuf> = segments.iter().chain(attempts.iter()).collect();
-        let names: Vec<String> = files.iter().map(|file| relative(ws, file)).collect();
+        let names = store_names(&ws.dir, &files)?;
         let present: BTreeSet<&str> = names.iter().map(String::as_str).collect();
         let memo = self.memo.get_or_insert_with(|| Memo::load(ws));
         memo.retain(|name| present.contains(name));
@@ -77,20 +76,32 @@ impl Link<'_> {
         Ok(blobs)
     }
 
-    /// Blobs for `paths`, in order, through persistent hash-object or standalone fallback.
-    /// Failures may indicate local damage.
+    /// Blobs for `paths`, in order, through persistent hash-object or standalone fallback. Both
+    /// read the files' names one a line, each quoted where git would read another name from it
+    /// ([`path_line`]). Failures may indicate local damage.
     fn hash_files(&mut self, paths: &[&Path]) -> Result<Vec<String>, Error> {
         match self.helpers.hash(&self.env, paths) {
             Ok(shas) => Ok(shas),
             Err(NoAnswer) => {
                 let mut input = Vec::new();
                 for path in paths {
-                    input.extend_from_slice(path.as_os_str().as_bytes());
-                    input.push(b'\n');
+                    // a name with a NUL, which no listed file has: git would hash another file
+                    let line = path_line(path).ok_or_else(|| {
+                        Error::Validation(format!("{} has a NUL in its name", path.display()))
+                    })?;
+                    input.extend(line);
                 }
                 let args = ["hash-object", "-w", "--no-filters", "--stdin-paths"].map(OsStr::new);
                 let printed = self.git(&args, Some(input))?;
-                Ok(printed.split_whitespace().map(str::to_owned).collect())
+                let shas: Vec<String> = printed.split_whitespace().map(str::to_owned).collect();
+                if shas.len() != paths.len() {
+                    return Err(Error::GitError(format!(
+                        "git hash-object named {} blobs for {} files",
+                        shas.len(),
+                        paths.len()
+                    )));
+                }
+                Ok(shas)
             }
         }
     }
@@ -106,8 +117,8 @@ impl Link<'_> {
         }
     }
 
-    /// Creates the tree from `entries` through this publish's mktree batch process while
-    /// available. Failure may indicate local damage.
+    /// Creates the tree from `entries` (`mktree -z` input) through this publish's mktree batch
+    /// process while available, else a one-shot `mktree -z`. Failure may indicate local damage.
     pub(super) fn make_tree(
         &self,
         trees: &mut TreeBatch,
@@ -116,7 +127,10 @@ impl Link<'_> {
         if let Ok(tree) = trees.make(entries.as_bytes()) {
             return Ok(tree);
         }
-        self.git(&[OsStr::new("mktree")], Some(entries.into_bytes()))
+        self.git(
+            &[OsStr::new("mktree"), "-z".as_ref()],
+            Some(entries.into_bytes()),
+        )
     }
 
     /// After fetching `tip` into `mine`, update refs/beads/remote to keep the fetched objects
@@ -169,3 +183,28 @@ impl Link<'_> {
         self.helpers.transaction(&self.env, commands)
     }
 }
+
+/// Each of `files` by its path in the store at `dir`, refused (`VALIDATION`) unless that path is
+/// UTF-8. Bead writes no other name, and a merge brings none in. Read as text, a byte that is not
+/// UTF-8 becomes U+FFFD: the file would be published under a name that is not its own, which
+/// this store's next merge would look for in vain, and two such names could come to one entry and
+/// lose a file. Only the path within the store counts, not how `dir` itself is spelled.
+fn store_names(dir: &Path, files: &[&PathBuf]) -> Result<Vec<String>, Error> {
+    files
+        .iter()
+        .map(|file| {
+            let name = file.strip_prefix(dir).unwrap_or(file);
+            let text = name.to_str().ok_or_else(|| {
+                Error::Validation(format!(
+                    "the journal file {name:?} in {} has a name that is not UTF-8, which bead \
+                     never writes and cannot publish as it is: move it out of the store",
+                    dir.display()
+                ))
+            })?;
+            Ok(text.to_owned())
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests;

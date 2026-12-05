@@ -31,6 +31,24 @@ pub enum KillScope {
     ProcessGroup,
 }
 
+/// Why [`Git::launch`] gave no output, by whether git started.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stopped {
+    /// git never started (its output files, its input or its process could not be made), so it
+    /// did nothing.
+    Unstarted(Error),
+    /// git started, and then ran out of time, or its end or its output was lost.
+    Started(Error),
+}
+
+impl From<Stopped> for Error {
+    fn from(stopped: Stopped) -> Error {
+        match stopped {
+            Stopped::Unstarted(error) | Stopped::Started(error) => error,
+        }
+    }
+}
+
 /// A git process's explicit environment, working directory (`None` inherits the caller's) and
 /// output-file directory. The CLI builds the initial environment; [`crate::sync_env`] derives the
 /// private repository's environment.
@@ -147,6 +165,12 @@ impl Git<'_> {
 
     /// Runs git and returns its result regardless of exit status.
     pub fn run(self) -> Result<Output, Error> {
+        Ok(self.launch()?)
+    }
+
+    /// [`Git::run`], with a failure told by whether git started: a git that started may have
+    /// done its work (a push that landed) whatever became of its answer.
+    pub fn launch(self) -> Result<Output, Stopped> {
         let (output, _) = self.execute()?;
         Ok(output)
     }
@@ -182,17 +206,17 @@ impl Git<'_> {
         &self.env.tmp
     }
 
-    fn execute(self) -> Result<(Output, Vec<OsString>), Error> {
-        let (command, out, err) = self.prepare()?;
+    fn execute(self) -> Result<(Output, Vec<OsString>), Stopped> {
+        let (command, out, err) = self.prepare().map_err(Stopped::Unstarted)?;
         let waited = wait_for(command, self.timeout, self.kill_scope)?;
         let Some(status) = waited else {
             let first = self.args.first().map(|a| a.to_string_lossy());
-            return Err(Error::Timeout {
+            return Err(Stopped::Started(Error::Timeout {
                 command: first.unwrap_or_default().into_owned(),
                 seconds: seconds(self.timeout.unwrap_or_default()),
-            });
+            }));
         };
-        Ok((finished(status, &out, &err, &self.env.tmp)?, self.args))
+        Ok((collected(status, &out, &err, &self.env.tmp)?, self.args))
     }
 
     /// The command that runs this git, its output going to the two unlinked files returned with it.
@@ -236,6 +260,12 @@ fn seconds(timeout: Duration) -> String {
     let text = format!("{:.3}", timeout.as_secs_f64());
     let text = text.trim_end_matches('0');
     text.strip_suffix('.').unwrap_or(text).to_owned()
+}
+
+/// [`finished`] for a git [`Git::launch`] ran: a failure to read back what it said is
+/// [`Stopped::Started`], since git ran and may have done its work.
+fn collected(status: ExitStatus, out: &File, err: &File, tmp: &Path) -> Result<Output, Stopped> {
+    finished(status, out, err, tmp).map_err(Stopped::Started)
 }
 
 /// A completed git's status and captured output, naming `tmp` if reading an unlinked output file
@@ -348,12 +378,12 @@ fn failure(args: &[OsString], output: &Output) -> Error {
 
 /// Starts `command` and waits for it: `Some(status)`, or `None` when it took longer than `timeout`
 /// and was killed (its group with [`KillScope::ProcessGroup`], else the client alone) and
-/// then reaped.
+/// then reaped. A failure is [`Stopped::Started`] once git is spawned.
 fn wait_for(
     mut command: Command,
     timeout: Option<Duration>,
     kill_scope: KillScope,
-) -> Result<Option<ExitStatus>, Error> {
+) -> Result<Option<ExitStatus>, Stopped> {
     // The waiter exists before git does, so that a git is never started without someone to reap it:
     // a blocking wait on its own thread, not a loop of sleeps.
     let (give, child_slot) = mpsc::channel::<Child>();
@@ -365,21 +395,24 @@ fn wait_for(
                 let _ = tell.send(child.wait());
             }
         })
-        .map_err(|e| Error::Io(IoError::bare(&e)))?;
+        .map_err(|e| Stopped::Unstarted(Error::Io(IoError::bare(&e))))?;
     let child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
             drop(give);
             let _ = waiter.join();
-            return Err(spawn_error(&command, &error));
+            return Err(Stopped::Unstarted(spawn_error(&command, &error)));
         }
     };
     let pid = child.id();
     drop(command); // our copies of git's output files and input go now
-    if give.send(child).is_err() {
-        return Err(Error::Io(IoError::bare(&io::Error::other(
+    let gone = || {
+        Error::Io(IoError::bare(&io::Error::other(
             "the git waiter thread is gone",
-        ))));
+        )))
+    };
+    if give.send(child).is_err() {
+        return Err(Stopped::Started(gone()));
     }
     let status = match timeout.map(|limit| done.recv_timeout(limit)) {
         None => done.recv(),
@@ -393,12 +426,10 @@ fn wait_for(
         }
     };
     let _ = waiter.join();
-    let status = status.map_err(|_| {
-        Error::Io(IoError::bare(&io::Error::other(
-            "the git waiter thread is gone",
-        )))
-    })?;
-    status.map(Some).map_err(|e| Error::Io(IoError::bare(&e)))
+    let status = status.map_err(|_| Stopped::Started(gone()))?;
+    status
+        .map(Some)
+        .map_err(|e| Stopped::Started(Error::Io(IoError::bare(&e))))
 }
 
 /// Kills git (with [`KillScope::ProcessGroup`], its whole process group: git and every helper it
@@ -492,6 +523,36 @@ mod tests {
         let missing = scratch.path().join("no-tmp-here");
         let error = env_at(None, missing).git(["--version"]).run().unwrap_err();
         assert!(error.to_string().contains("no-tmp-here"), "{error}");
+    }
+
+    /// A failure says whether git started: one whose output files or process could not be made
+    /// never ran, and one that ran out of time did.
+    #[test]
+    fn a_run_tells_a_git_that_never_started_from_one_that_did() {
+        let (scratch, _) = crate::testing::scratch();
+        let tmp = scratch.path().to_path_buf();
+        let nowhere = [(OsString::from("PATH"), OsString::from("/nonexistent"))];
+        let unstarted = [
+            env_at(None, scratch.path().join("no-tmp-here")),
+            env_at(Some(scratch.path().join("deleted-worktree")), tmp.clone()),
+            Env::new(nowhere, None, tmp.clone()).unwrap(),
+        ];
+        for env in &unstarted {
+            let stopped = env.git(["--version"]).launch().unwrap_err();
+            assert!(
+                matches!(stopped, Stopped::Unstarted(Error::Io(_))),
+                "{stopped:?}"
+            );
+        }
+        let stopped = env_at(None, tmp)
+            .git(["-c", "alias.stall=!sleep 5", "stall"])
+            .timeout(Duration::from_millis(100))
+            .launch()
+            .unwrap_err();
+        assert!(
+            matches!(stopped, Stopped::Started(Error::Timeout { .. })),
+            "{stopped:?}"
+        );
     }
 
     #[test]
@@ -595,6 +656,8 @@ mod tests {
         assert_eq!(error.to_string(), "No such file or directory: git");
     }
 
+    /// Output git wrote that cannot be read back is a failure after git started, so a caller
+    /// keeps what a push that may have landed needs; it names the capture directory.
     #[test]
     fn a_failed_output_read_names_the_capture_directory() {
         let (scratch, _) = crate::testing::scratch();
@@ -604,9 +667,9 @@ mod tests {
         std::fs::write(&path, b"stdout").unwrap();
         let write_only = File::options().write(true).open(&path).unwrap();
         let err = tempfile::tempfile_in(&tmp).unwrap();
-        let error = finished(ExitStatus::from_raw(0), &write_only, &err, &tmp).unwrap_err();
-        let Error::Io(io_error) = error else {
-            panic!("{error:?}");
+        let stopped = collected(ExitStatus::from_raw(0), &write_only, &err, &tmp).unwrap_err();
+        let Stopped::Started(Error::Io(io_error)) = stopped else {
+            panic!("{stopped:?}");
         };
         assert_eq!(io_error.path.as_deref(), Some(tmp.as_path()));
     }

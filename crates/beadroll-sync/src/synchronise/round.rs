@@ -1,14 +1,13 @@
 //! A sync round's progress and outcome, and the recovery allowed between rounds.
 
 use beadroll_core::json::Object;
-use beadroll_git::PushOutcome;
 use beadroll_store::{Sourced, Workspace, segment_files, sweep_pending};
 
 use super::{RenameBaseline, nothing_published, refused};
-use crate::PublishMode;
 use crate::error::Error;
-use crate::link::{Link, Merged};
+use crate::link::{Link, Merged, unmerged};
 use crate::tx::{SweptPending, with_lock_deferred};
+use crate::{PublishMode, PublishOutcome};
 
 /// A merge can bring events in before publication fails. Keep that progress on every outcome
 /// so a later round's successful report includes what came in before a rebuild.
@@ -23,8 +22,12 @@ pub(super) struct Round {
 pub(super) enum Outcome {
     Published(Published),
     /// Push was rejected; retains the completed merge outside the lock so the controller can
-    /// capture starting keys only if another round will actually run.
-    Contended(Box<Merged>),
+    /// capture starting keys only if another round will actually run, and what git said of the
+    /// rejection, for the report of a sync whose every round was contended.
+    Contended {
+        merged: Box<Merged>,
+        detail: String,
+    },
 }
 
 /// Starting projection carried out past lock release on a round that did not write or publish.
@@ -55,8 +58,22 @@ impl BaselineSource {
     }
 }
 
-/// Only the successful round contributes its outgoing count and maintenance result.
+/// What a round's publish came to, when it did not fail: the remote took it (or held the tree
+/// already), or rejected it, saying why.
+enum Pushed {
+    Accepted {
+        tip: String,
+        pushed: i64,
+        repacked: bool,
+        counts: Object,
+    },
+    Rejected(String),
+}
+
+/// Only the successful round contributes what the remote's ref names after it, its outgoing
+/// count and its maintenance result.
 pub(super) struct Published {
+    pub tip: String,
     pub pushed: i64,
     pub repacked: bool,
     pub counts: Object,
@@ -118,7 +135,7 @@ pub(super) fn sync_round(
                 // refuses, the attempt already on it, and leave the attempt to the next round.
                 tip = link.fetch()?;
             }
-            let merged = match link.merge_for_sync(tip.as_deref(), baseline, deferred) {
+            let merged = match link.merge_for_sync(lock, &tip, baseline, deferred) {
                 Ok(merged) => merged,
                 Err(failed) => {
                     if let Some(sourced) = failed.unwritten {
@@ -127,7 +144,7 @@ pub(super) fn sync_round(
                     return Err(failed.error);
                 }
             };
-            pulled = merged.pulled;
+            pulled = merged.tip.pulled();
             let publication = (|| {
                 if tip.is_none() && segment_files(ws)?.is_empty() {
                     return Err(nothing_published(ws, &link.endpoint()));
@@ -141,34 +158,48 @@ pub(super) fn sync_round(
                 } else {
                     PublishMode::IfChanged
                 };
-                match link.publish(tip.as_deref(), "sync", &[], fence)? {
-                    PushOutcome::Ok => {
+                match link.publish(lock, &merged.tip, "sync", &[], fence)? {
+                    PublishOutcome::Ok { commit: tip } | PublishOutcome::Unchanged { tip, .. } => {
                         // Absent at a head we just advanced: they can never land.
                         remaining.drop_files()?;
                         // the publication took effect: maintenance that fails leaves sync.git
                         // unpacked for the next sync, never this one failed
-                        let repacked = link.maintain().unwrap_or(false);
+                        let repacked = link.maintain(lock).unwrap_or(false);
                         // Later offline writes must not be counted as part of this publication.
                         let counts = link.published_counts()?;
-                        Ok(Some((pushed, repacked, counts)))
+                        Ok(Pushed::Accepted {
+                            tip,
+                            pushed,
+                            repacked,
+                            counts,
+                        })
                     }
-                    PushOutcome::Refused => Err(refused(link)),
-                    PushOutcome::Uncertain => Err(Error::RemoteUnreachable(format!(
-                        "the push did not complete; nothing was lost, run sync again once the cause is \
-                     fixed: {}",
-                        link.last_error
+                    PublishOutcome::Refused { detail } => Err(refused(link.ref_name(), &detail)),
+                    PublishOutcome::Unmerged { path, commit } => Err(unmerged(ws, &path, &commit)),
+                    PublishOutcome::Uncertain { detail } => Err(Error::RemoteUnreachable(format!(
+                        "the push did not complete; nothing was lost, run sync again once the \
+                         cause is fixed: {detail}"
                     ))),
-                    PushOutcome::Rejected => Ok(None),
+                    PublishOutcome::Rejected { detail } => Ok(Pushed::Rejected(detail)),
                 }
             })();
             match publication {
-                Ok(Some((pushed, repacked, counts))) => Ok(Outcome::Published(Published {
+                Ok(Pushed::Accepted {
+                    tip,
+                    pushed,
+                    repacked,
+                    counts,
+                }) => Ok(Outcome::Published(Published {
+                    tip,
                     pushed,
                     repacked,
                     counts,
                     merged: Box::new(merged),
                 })),
-                Ok(None) => Ok(Outcome::Contended(Box::new(merged))),
+                Ok(Pushed::Rejected(detail)) => Ok(Outcome::Contended {
+                    merged: Box::new(merged),
+                    detail,
+                }),
                 Err(error) => {
                     if matches!(error, Error::SyncRepoDamaged(_)) {
                         // Retain until after unlock so the controller captures keys only if a

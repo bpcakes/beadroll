@@ -434,7 +434,7 @@ fn a_key_restored_between_rounds_without_a_rename_is_reported() {
 fn uid_of(machine: &Machine, origin: &Path, key: &str) -> Option<String> {
     let ws = workspace(machine, origin, &[]);
     let actor = actor(machine);
-    locked(&ws, || -> Result<_, Error> {
+    locked(&ws, |_| -> Result<_, Error> {
         let mut tx = Tx::new(&ws, &actor)?;
         Ok(tx
             .state()?

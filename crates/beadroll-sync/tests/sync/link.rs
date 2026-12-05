@@ -1,7 +1,7 @@
 //! What a link keeps of git: the long-lived gits it asks end with
 //! it, killed and reaped, on every path out, an error's included.
 
-use beadroll_store::{Endpoint, REMOTE_REF, Workspace};
+use beadroll_store::{Endpoint, REMOTE_REF, Workspace, WorkspaceLock};
 use beadroll_sync::{Error, Link, PublishMode, PushOutcome, locked, synchronise};
 use beadroll_test_support::{Machine, executable, git, git_on_path, shell_quoted};
 use rustix::io::Errno;
@@ -59,25 +59,26 @@ fn fetched_heads_are_kept_temporary_refs_removed_and_failed_bookkeeping_fails_no
     let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin())).expect("a link");
     for n in 0..2 {
         a.bead(["create", &format!("issue {n}")]);
-        let tip = link.fetch().expect("a fetch").expect("a head");
+        let fetched = link.fetch().expect("a fetch");
+        let tip = fetched.ref_oid().expect("a head");
         let kept = link
-            .env
+            .env()
             .git(["rev-parse", REMOTE_REF])
             .string()
             .expect("kept");
         assert_eq!(kept, tip);
         let temporary = link
-            .env
+            .env()
             .git(["for-each-ref", "refs/beads/fetch/"])
             .string()
             .expect("temporary refs");
         assert!(temporary.is_empty(), "{temporary}");
     }
-    let lock = link.git_dir.join("refs/beads/remote.lock");
+    let lock = link.git_dir().join("refs/beads/remote.lock");
     std::fs::write(&lock, b"").expect("block bookkeeping");
     assert!(link.fetch().expect("bookkeeping is best effort").is_some());
     assert!(
-        link.env
+        link.env()
             .git(["for-each-ref", "refs/beads/fetch/"])
             .string()
             .expect("temporary refs")
@@ -96,7 +97,9 @@ fn rebuilding_a_live_link_ends_its_helpers_and_it_can_publish_again() {
     a.bead(["init", "--prefix", "ex"]);
     a.bead(["create", "x"]);
     let ws = workspace(&a, sandbox.origin(), &[]);
-    check_helper_lifetimes(&ws, &Endpoint::at(sandbox.origin()), |link| link.rebuild());
+    check_helper_lifetimes(&ws, &Endpoint::at(sandbox.origin()), |link, lock| {
+        link.rebuild(lock)
+    });
 }
 
 /// Repacking `sync.git` through `Link::maintain` must stop every persistent helper before
@@ -129,8 +132,8 @@ exec @git@ "$@"
         sandbox.origin(),
         &[("PATH", &path), ("BEAD_REPACK_LOOSE", "1")],
     );
-    check_helper_lifetimes(&ws, &Endpoint::at(sandbox.origin()), |link| {
-        assert!(link.maintain()?, "maintenance reached repack");
+    check_helper_lifetimes(&ws, &Endpoint::at(sandbox.origin()), |link, lock| {
+        assert!(link.maintain(lock)?, "maintenance reached repack");
         let children = std::fs::read_to_string(&log).expect("observed repack entry");
         assert_eq!(
             children.lines().collect::<Vec<_>>(),
@@ -141,37 +144,37 @@ exec @git@ "$@"
     });
 }
 
-/// Checks a repository change with live helpers, then fetches and publishes on the same link.
+/// Checks a repository change with live helpers, then fetches, merges and publishes on the same
+/// link.
 fn check_helper_lifetimes(
     ws: &Workspace,
     origin: &Endpoint,
-    change: impl FnOnce(&mut Link<'_>) -> Result<(), Error>,
+    change: impl FnOnce(&mut Link<'_>, &WorkspaceLock<'_>) -> Result<(), Error>,
 ) {
     let mut link = Link::new(ws, origin).unwrap();
     let before = open_descriptors();
     let tip = link.fetch().unwrap();
-    locked(ws, || -> Result<(), Error> {
-        link.merge(tip.as_deref())?;
-        assert_eq!(
-            link.publish(tip.as_deref(), "sync", &[], PublishMode::Fence)?,
-            PushOutcome::Ok
-        );
+    locked(ws, |lock| -> Result<(), Error> {
+        let merged = link.merge(lock, &tip)?;
+        let outcome = link.publish(lock, &merged, "sync", &[], PublishMode::Fence)?;
+        assert_eq!(outcome.kind(), PushOutcome::Ok, "{outcome:?}");
         Ok(())
     })
     .unwrap();
     // Warm the next tree batch as well as the reader, hasher and reused ref writer.
     let published = link.fetch().unwrap();
     assert!(matches!(wait(WaitOptions::NOHANG), Ok(None)));
-    locked(ws, || change(&mut link)).unwrap();
+    locked(ws, |lock| change(&mut link, lock)).unwrap();
     assert_helpers_gone(before);
     let tip = link.fetch().unwrap();
-    assert_eq!(tip, published);
-    let outcome = locked(ws, || {
-        link.publish(tip.as_deref(), "sync", &[], PublishMode::Fence)
+    assert_eq!(tip.tip(), published.tip());
+    let outcome = locked(ws, |lock| {
+        let merged = link.merge(lock, &tip)?;
+        link.publish(lock, &merged, "sync", &[], PublishMode::Fence)
     })
     .unwrap();
-    assert_eq!(outcome, PushOutcome::Ok);
-    assert_ne!(link.last_commit, published);
+    assert_eq!(outcome.kind(), PushOutcome::Ok, "{outcome:?}");
+    assert_ne!(outcome.tip(), published.ref_oid());
     drop(link);
     assert_helpers_gone(before);
 }

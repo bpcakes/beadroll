@@ -17,7 +17,7 @@ mod tx;
 
 pub use beadroll_git::PushOutcome;
 pub use error::Error;
-pub use link::{Link, PublishMode};
+pub use link::{FetchedHead, FetchedTip, Link, MergedTip, PublishMode, PublishOutcome};
 pub use ownership::{
     Coordinated, Mode, Settled, coordinated, coordinated_until_answered, settle_pending,
 };

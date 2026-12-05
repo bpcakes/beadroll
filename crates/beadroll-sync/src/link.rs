@@ -9,6 +9,10 @@
 //! The journal memo avoids hashing unchanged files (roll-lqjj.1). Publication reuses a remembered
 //! blob only while file identity matches and the blob is known present: this link created it or
 //! the last merged tree references it. The resulting tree is identical to hashing every file.
+//!
+//! The exchange goes one way, and its types say so: [`Link::fetch`] gives a [`FetchedHead`],
+//! [`Link::merge`] takes one under the store lock and gives a [`MergedTip`], and [`Link::publish`]
+//! takes that, so no commit is pushed onto a head whose journals the store has not taken in.
 
 mod asked;
 mod fetch;
@@ -17,17 +21,21 @@ mod known;
 mod merge;
 mod publish;
 mod read;
+mod tip;
 mod write;
 
 #[cfg(test)]
 pub(crate) use merge::drop_probe as merge_drop_probe;
 pub(crate) use merge::{MergeFacts, Merged};
-pub use publish::PublishMode;
+pub(crate) use publish::{PublishError, unmerged};
+pub use publish::{PublishMode, PublishOutcome};
+pub use tip::{FetchedHead, FetchedTip, MergedTip};
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use beadroll_core::json::{Object, Value};
 use beadroll_git::{
@@ -35,8 +43,8 @@ use beadroll_git::{
     with_settings,
 };
 use beadroll_store::{
-    Endpoint, Memo, Workspace, claim_files, dir_entries, has_suffix, hex_token, layout,
-    private_dir, relative, relative_name, segment_files,
+    Endpoint, Memo, Workspace, WorkspaceLock, claim_files, dir_entries, has_suffix, hex_token,
+    layout, private_dir, relative, relative_name, segment_files,
 };
 
 use crate::error::Error;
@@ -44,6 +52,19 @@ use crate::tx::Spent;
 
 use self::helpers::Helpers;
 use self::known::KnownObjects;
+
+/// What the next link, or `sync.git` a link makes again, is known by to the heads it hands out
+/// ([`FetchedHead`], [`MergedTip`]): taken by [`next_link_id`], never reused within a process. A
+/// lock, not a 64-bit atomic, which not every target bead builds for has.
+static NEXT_LINK_ID: Mutex<u64> = Mutex::new(1);
+
+/// A link identity no other link or `sync.git` of this process has had.
+fn next_link_id() -> u64 {
+    let mut next = NEXT_LINK_ID.lock().unwrap_or_else(PoisonError::into_inner);
+    let id = *next;
+    *next = id.wrapping_add(1);
+    id
+}
 
 /// Whether a remote has its own configured push URL.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,8 +79,13 @@ pub(crate) enum PushUrl {
 #[derive(Debug)]
 pub struct Link<'a> {
     ws: &'a Workspace,
-    /// The remote, as git is given it.
-    pub url: OsString,
+    /// What the heads this link fetched and merged are bound to: its own until `sync.git` is set
+    /// aside ([`Link::rebuild`]), which takes a new one.
+    link_id: u64,
+    /// The remote, as git is given it. This and the fields that say where git reads and writes
+    /// (`ref_name`, `git_dir`, `env`) are fixed when the link is made: a head it fetched and merged
+    /// is bound to them ([`MergedTip`]), so they are read through [`Link::url`] and its siblings.
+    url: OsString,
     /// Whether that is the remote's own push URL, which a push goes to as `git push NAME` goes
     /// there, without `pushInsteadOf` ([`Endpoint`]).
     own_push_url: bool,
@@ -68,14 +94,12 @@ pub struct Link<'a> {
     /// The name of the remote it was chosen by, when it was ([`Endpoint`]).
     name: Option<OsString>,
     /// The coordination ref.
-    pub ref_name: String,
+    ref_name: String,
     /// The private bare repository, `<ws>/sync.git`.
-    pub git_dir: PathBuf,
+    git_dir: PathBuf,
     /// The environment its git runs in.
-    pub env: Env,
+    env: Env,
     object_format: Option<String>,
-    /// What git said about the last push that did not go through.
-    pub last_error: String,
     /// What the remote holds, by path: lines per segment, one per attempt file.
     pub remote_counts: HashMap<String, usize>,
     /// Paths whose local copy differed from the published one: kept beside it, replaced.
@@ -86,8 +110,6 @@ pub struct Link<'a> {
     pub confirmed_events: Vec<Value>,
     /// Where `sync.git` was set aside after damage, once per command.
     pub rebuilt: Option<String>,
-    /// The commit the last publish left the remote at.
-    pub last_commit: Option<String>,
     /// Independent reader, fetch-writer, publication-batch and ref-writer lifetimes.
     helpers: Helpers,
     /// What is remembered of the store's journal files: read again by each merge, under the store
@@ -100,6 +122,9 @@ pub struct Link<'a> {
     pub hashed: Vec<String>,
     /// Unchanged claims directories named directly in publication trees, without mktree input.
     pub reused_trees: Vec<String>,
+    /// How many times this link has walked a commit's trees for their journal files. A publish
+    /// onto the head its last merge listed checks it against that listing, not walking it again.
+    pub walks: usize,
     /// The public merge API cannot return its view. Retain only disposable state until the next
     /// merge or this link's destruction; internal rounds never read or reuse it.
     retained: Spent,
@@ -311,6 +336,7 @@ impl<'a> Link<'a> {
         one_repository(ws, &env, remote)?;
         Ok(Link {
             ws,
+            link_id: next_link_id(),
             url: remote.url.clone(),
             own_push_url: remote.own_push_url,
             remote_name: format!("bead-{}", hex_token(12)),
@@ -320,17 +346,16 @@ impl<'a> Link<'a> {
             helpers: Helpers::new(&env),
             env,
             object_format: None,
-            last_error: String::new(),
             remote_counts: HashMap::new(),
             forks: Vec::new(),
             confirmed: Vec::new(),
             confirmed_events: Vec::new(),
             rebuilt: None,
-            last_commit: None,
             memo: None,
             known: KnownObjects::default(),
             hashed: Vec::new(),
             reused_trees: Vec::new(),
+            walks: 0,
             retained: Spent::default(),
         })
     }
@@ -362,6 +387,83 @@ impl<'a> Link<'a> {
             own_push_url: self.own_push_url,
             name: self.name.clone(),
         }
+    }
+
+    /// The remote, as git is given it. It is fixed when the link is made, as are the coordination
+    /// ref and where git runs, since the heads the link hands out are bound to them:
+    ///
+    /// ```compile_fail
+    /// fn retarget(link: &mut beadroll_sync::Link<'_>) {
+    ///     link.url = std::ffi::OsString::from("elsewhere");
+    /// }
+    /// ```
+    pub fn url(&self) -> &OsStr {
+        &self.url
+    }
+
+    /// The coordination ref this link fetches and publishes, fixed when the link is made:
+    ///
+    /// ```compile_fail,E0616
+    /// fn retarget(link: &mut beadroll_sync::Link<'_>) {
+    ///     link.ref_name = String::from("refs/beads/elsewhere");
+    /// }
+    /// ```
+    pub fn ref_name(&self) -> &str {
+        &self.ref_name
+    }
+
+    /// The private bare repository, `<ws>/sync.git`, fixed when the link is made:
+    ///
+    /// ```compile_fail,E0616
+    /// fn retarget(link: &mut beadroll_sync::Link<'_>) {
+    ///     link.git_dir = std::path::PathBuf::from("elsewhere.git");
+    /// }
+    /// ```
+    pub fn git_dir(&self) -> &Path {
+        &self.git_dir
+    }
+
+    /// The environment this link's git runs in: `sync.git`, with the checkout's transport
+    /// settings, fixed when the link is made:
+    ///
+    /// ```compile_fail,E0616
+    /// fn retarget(link: &mut beadroll_sync::Link<'_>) {
+    ///     let _ = &mut link.env;
+    /// }
+    /// ```
+    pub fn env(&self) -> &Env {
+        &self.env
+    }
+
+    /// `Ok` when `lock` is the store lock of this link's workspace handle, which every call that
+    /// reads or writes the store's journals or replaces `sync.git` is given; `IO` for another
+    /// handle's, which says nothing of this one's cached listings.
+    pub(crate) fn require_workspace_lock(&self, lock: &WorkspaceLock<'_>) -> Result<(), Error> {
+        if std::ptr::eq(lock.workspace(), self.ws) {
+            return Ok(());
+        }
+        Err(beadroll_store::Error::io_message(format!(
+            "the store lock given is {}'s, taken on another workspace handle than this link's ({})",
+            lock.workspace().dir.display(),
+            self.ws.dir.display()
+        ))
+        .into())
+    }
+
+    /// `Ok` when this link made the `token` (a [`FetchedHead`] or a [`MergedTip`]) known by
+    /// `link_id` since its last [`Link::rebuild`]; `IO` for another link's, or one from before
+    /// that rebuild. Another link's rebuild is not seen here, and needs not be (the `tip`
+    /// module says why).
+    fn require_link(&self, token: &str, link_id: u64) -> Result<(), Error> {
+        if link_id == self.link_id {
+            return Ok(());
+        }
+        Err(beadroll_store::Error::io_message(format!(
+            "this {token} is not of this link as it is now ({}): another link made it, or this \
+             one before its sync repository was made again; fetch and merge again",
+            self.git_dir.display()
+        ))
+        .into())
     }
 
     /// `git ARGS` in `sync.git`, its output stripped; a failure that is damage to `sync.git`'s own
@@ -427,9 +529,12 @@ impl<'a> Link<'a> {
     }
 
     /// `sync.git` is a cache of what the remote holds and of `events/`: a damaged one is set aside,
-    /// kept for a look, and made again by the next fetch. Lock held.
-    pub fn rebuild(&mut self) -> Result<(), Error> {
+    /// kept for a look, and made again by the next fetch. Every head this link fetched or merged
+    /// before is refused from here on. Under the store lock.
+    pub fn rebuild(&mut self, lock: &WorkspaceLock<'_>) -> Result<(), Error> {
+        self.require_workspace_lock(lock)?;
         self.before_replacement();
+        self.link_id = next_link_id();
         let aside = self.git_dir.with_file_name(format!(
             "sync.git.damaged-{}",
             self.ws.settings.clock.real_ns()
@@ -447,10 +552,12 @@ impl<'a> Link<'a> {
 
     /// Repacks `sync.git` when loose objects or packs have piled up: one pack, loose copies of
     /// packed objects gone, unreachable loose objects older than an hour gone (an in-flight fetch's
-    /// are younger). Lock held, so no bead process of this store is writing; git's own maintenance
-    /// is off. A blob this link wrote may be gone afterwards, unless a tree it published holds it.
-    /// Whether it repacked: a repack git refused is no repack, and nothing is pruned after it.
-    pub fn maintain(&mut self) -> Result<bool, Error> {
+    /// are younger). Under the store lock, so no bead process of this store is writing; git's own
+    /// maintenance is off. A blob this link wrote may be gone afterwards, unless a tree it
+    /// published holds it. Whether it repacked: a repack git refused is no repack, and nothing is
+    /// pruned after it.
+    pub fn maintain(&mut self, lock: &WorkspaceLock<'_>) -> Result<bool, Error> {
+        self.require_workspace_lock(lock)?;
         let objects = self.git_dir.join("objects");
         let mut loose = 0usize;
         for n in 0..256 {

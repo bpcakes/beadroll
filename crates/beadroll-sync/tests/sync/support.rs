@@ -39,13 +39,29 @@ pub(crate) fn settings(machine: &Machine, vars: &[(&str, &str)]) -> Arc<Settings
 
 /// Opens the machine's store in-process with its environment plus vars.
 pub(crate) fn workspace(machine: &Machine, origin: &Path, vars: &[(&str, &str)]) -> Workspace {
+    opened(machine, origin, settings(machine, vars))
+}
+
+/// [`workspace`], with git's output files made in `tmp`.
+pub(crate) fn workspace_with_tmp(
+    machine: &Machine,
+    origin: &Path,
+    vars: &[(&str, &str)],
+    tmp: &Path,
+) -> Workspace {
+    let mut settings = Arc::unwrap_or_clone(settings(machine, vars));
+    settings.git = settings.git.with_tmp(tmp.to_path_buf());
+    opened(machine, origin, Arc::new(settings))
+}
+
+fn opened(machine: &Machine, origin: &Path, settings: Arc<Settings>) -> Workspace {
     let store = machine.store();
     let id = store
         .file_name()
         .and_then(OsStr::to_str)
         .expect("a store id");
     let origin = Some(origin.as_os_str().to_owned());
-    Workspace::new(settings(machine, vars), id, None, origin, Object::new()).expect("the store")
+    Workspace::new(settings, id, None, origin, Object::new()).expect("the store")
 }
 
 /// The actor detected on the machine.

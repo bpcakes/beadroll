@@ -11,21 +11,69 @@
 //! which making `sync.git` again repairs, never a remote without a manifest or a failed git. A git
 //! a signal ended says nothing either way, and is never taken as damage.
 
+use std::collections::HashMap;
 use std::ffi::OsStr;
 
 use beadroll_core::text::strip;
-use beadroll_git::{Object, Output, list_tree_with_subtrees, local_damage, root_tree};
+use beadroll_git::{
+    FileKind, ListedFile, Object, Output, list_tree_with_subtrees, local_damage, root_tree,
+};
 
-use super::Link;
+use super::{FetchedTip, Link};
 use crate::error::Error;
 
+/// A head's listing: its nontree entries, and the trees under it that an in-process walk read and
+/// checked, by path (none when git listed it standalone). Only the merge of that head installs the
+/// trees as evidence for the publishes after it; a walk of the head for any other reason, as a
+/// publish onto a head merged earlier makes, leaves the last merge's evidence as it was.
+pub(super) struct HeadListing {
+    pub(super) files: Vec<ListedFile>,
+    pub(super) subtrees: HashMap<Vec<u8>, String>,
+}
+
 impl Link<'_> {
-    /// The commit named by fetch ref `mine`. A failed rev-parse may indicate local damage.
-    pub(super) fn fetched_tip(&mut self, mine: &str) -> Result<String, Error> {
+    /// The object named by fetch ref `mine`. A failed rev-parse may indicate local damage.
+    pub(super) fn fetched_ref(&mut self, mine: &str) -> Result<String, Error> {
         match self.helpers.objects.name(mine) {
             Ok(tip) => Ok(tip),
             Err(_) => self.git(&[OsStr::new("rev-parse"), mine.as_ref()], None),
         }
+    }
+
+    /// The fetched head `ref_oid` with the journal commit it names: itself, or what an annotated
+    /// tag (of a tag, and so on) comes to, as git peels one. The manifest and the journals are
+    /// read from that commit, and a publish is its child, which is a fast-forward of the tag too.
+    /// A ref that comes to a tree or a blob is `GIT_ERROR`, here rather than when a push onto it
+    /// fails; an object of the chain missing or unreadable in `sync.git` is local damage
+    /// ([`Link::lost`]).
+    pub(super) fn peeled(&mut self, ref_oid: String) -> Result<FetchedTip, Error> {
+        let commit = format!("{ref_oid}^{{commit}}");
+        if let Ok(commit_oid) = self.helpers.objects.name(&commit) {
+            return Ok(FetchedTip::new(ref_oid, commit_oid));
+        }
+        // no commit there, or no answer: what the ref comes to says which
+        let target = format!("{ref_oid}^{{}}");
+        let args = ["cat-file", "-t", &target].map(OsStr::new);
+        let kind = self.run(&args)?;
+        if !kind.success() {
+            return Err(self.read_failed(&ref_oid, None, &args, &kind)?);
+        }
+        let kind = kind.stdout_text();
+        if kind != "commit" {
+            return Err(Error::GitError(format!(
+                "{} on {} names a {kind} ({ref_oid}), not a commit: bead publishes commits there \
+                 and reads nothing else",
+                self.ref_name,
+                self.url_text()
+            )));
+        }
+        // an object of the chain can go between the two reads, as a prune racing the fetch leaves
+        let args = ["rev-parse", "--verify", &commit].map(OsStr::new);
+        let commit_oid = self.run(&args)?;
+        if !commit_oid.success() {
+            return Err(self.read_failed(&ref_oid, None, &args, &commit_oid)?);
+        }
+        Ok(FetchedTip::new(ref_oid, commit_oid.stdout_text()))
     }
 
     /// The manifest.json bytes at `tip`, or `None` if git cannot read them while every object the
@@ -165,14 +213,18 @@ impl Link<'_> {
         })
     }
 
-    /// Nontree entries under `tip`, with path and object name in git's ls-tree order. Failure
-    /// returns GIT_ERROR, or local damage when a tree of the tip is missing or damaged here.
-    pub(super) fn listing(&mut self, tip: &str) -> Result<Vec<(Vec<u8>, String)>, Error> {
+    /// Nontree entries under `tip`, with path, object name and kind in git's ls-tree order, and
+    /// the subtrees an in-process walk read ([`HeadListing`]). Failure returns GIT_ERROR, or local
+    /// damage when a tree of the tip is missing or damaged here.
+    pub(super) fn listing(&mut self, tip: &str) -> Result<HeadListing, Error> {
+        self.walks += 1;
         if let Ok(commit) = self.helpers.objects.get(tip)
             && let Ok(listing) = list_tree_with_subtrees(&mut self.helpers.objects, &commit)
         {
-            self.known.listed_trees(listing.subtrees);
-            return Ok(listing.files);
+            return Ok(HeadListing {
+                files: listing.files,
+                subtrees: listing.subtrees,
+            });
         }
         // Include trees, even empty ones: ls-tree accepts a subtree holding another tree's bytes.
         // The in-process walk checks those bytes; every fallback must check them too.
@@ -198,9 +250,22 @@ impl Link<'_> {
                 self.verify_tree(tip, sha)?;
                 continue;
             }
-            rows.push((row[tab + 1..].to_vec(), sha.to_owned()));
+            // `commit`: a gitlink, which no tree walk follows
+            let kind = if kind == Some("commit") {
+                FileKind::Gitlink
+            } else {
+                FileKind::Blob
+            };
+            rows.push(ListedFile {
+                path: row[tab + 1..].to_vec(),
+                oid: sha.to_owned(),
+                kind,
+            });
         }
-        Ok(rows)
+        Ok(HeadListing {
+            files: rows,
+            subtrees: HashMap::new(),
+        })
     }
 
     /// Verifies a subtree from the standalone listing before the merge can trust it as empty or
@@ -244,6 +309,13 @@ impl Link<'_> {
         Ok(blob.stdout)
     }
 
+    /// Whether `sync.git` holds no blob named `oid`: its `cat-file -t` failed by git's own exit
+    /// ([`tip_missing`]), or named another type. One a signal ended says nothing.
+    pub(super) fn lacks_blob(&self, oid: &str) -> Result<bool, Error> {
+        let kind = self.run(&[OsStr::new("cat-file"), "-t".as_ref(), oid.as_ref()])?;
+        Ok(tip_missing(&kind) || kind.success() && kind.stdout_text() != "blob")
+    }
+
     /// The tree of commit `tip`. A failed lookup may indicate local damage.
     pub(super) fn tip_tree(&mut self, tip: &str) -> Result<String, Error> {
         if let Ok(commit) = self.helpers.objects.get(tip)
@@ -256,8 +328,8 @@ impl Link<'_> {
     }
 }
 
-/// Whether `cat-file -e` of a fetched tip, which answered `present`, says `sync.git` lacks it: git
-/// ended failing by its own exit, not by a signal.
+/// Whether `cat-file -e` or `-t` of a fetched tip (or any object), which answered `present`, says
+/// `sync.git` lacks it: git ended failing by its own exit, not by a signal.
 fn tip_missing(present: &Output) -> bool {
     !present.success() && !present.killed()
 }

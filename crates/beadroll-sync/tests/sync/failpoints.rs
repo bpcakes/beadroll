@@ -2,7 +2,7 @@
 //! (`crates/beadroll-store/src/failpoint.rs`).
 
 use beadroll_store::Endpoint;
-use beadroll_sync::{Error, Link, PublishMode, PushOutcome, locked};
+use beadroll_sync::{Error, Link, PublishMode, PublishOutcome, PushOutcome, locked};
 use beadroll_test_support::{Machine, executable, git, git_on_path, shell_quoted};
 
 use crate::support::{sandbox, workspace};
@@ -53,14 +53,14 @@ fn a_lost_reply_drops_acceptance_whatever_the_exit_status() {
             &[("PATH", path), ("BEAD_FAILPOINTS", failpoints)],
         );
         let before = tip();
-        let outcome = locked(&ws, || -> Result<PushOutcome, Error> {
+        let outcome = locked(&ws, |lock| -> Result<PublishOutcome, Error> {
             let mut link = Link::new(&ws, &Endpoint::at(origin))?;
             let fetched = link.fetch()?;
-            link.merge(fetched.as_deref())?;
-            link.publish(fetched.as_deref(), "fence", &[], PublishMode::Fence)
+            let merged = link.merge(lock, &fetched)?;
+            link.publish(lock, &merged, "fence", &[], PublishMode::Fence)
         })
         .unwrap();
-        assert_eq!(outcome, answer, "{failpoints:?}");
+        assert_eq!(outcome.kind(), answer, "{failpoints:?}: {outcome:?}");
         assert_ne!(tip(), before, "the remote took the push: {failpoints:?}");
         let fired = u64::from(!failpoints.is_empty());
         assert_eq!(ws.settings.failpoints.hits("push.reply"), fired);

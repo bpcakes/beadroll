@@ -241,7 +241,7 @@ fn a_drop_probe_detects_a_view_destroyed_while_locked() {
     let fixture = Fixture::new("");
     for view in [View::Projection, View::Replay] {
         let observed = Arc::new(Mutex::new(Vec::new()));
-        locked(&fixture.ws, || -> Result<(), Error> {
+        locked(&fixture.ws, |_| -> Result<(), Error> {
             let mut tx = Tx::new(&fixture.ws, &fixture.actor)?;
             observe(&mut tx, view, &observed);
             drop(tx);
@@ -306,7 +306,7 @@ fn an_event_nested_past_a_hundred_levels_is_refused() {
             Value::Array(vec![inner])
         })
     };
-    locked(&fixture.ws, || -> Result<(), Error> {
+    locked(&fixture.ws, |_| -> Result<(), Error> {
         let mut tx = Tx::new(&fixture.ws, &fixture.actor)?;
         let uid = tx.state()?.resolve(&fixture.key).unwrap().uid().to_string();
         let comment = |depth: usize| {
@@ -335,7 +335,7 @@ fn an_event_nested_past_a_hundred_levels_is_refused() {
 #[test]
 fn validation_mentioning_timestamp_is_not_mistaken_for_a_clock_past_2100() {
     let fixture = Fixture::new("");
-    locked(&fixture.ws, || -> Result<(), Error> {
+    locked(&fixture.ws, |_| -> Result<(), Error> {
         let mut tx = Tx::new(&fixture.ws, &fixture.actor)?;
         let uid = tx.state()?.resolve(&fixture.key).unwrap().uid().to_string();
         let mut fields = Object::new();
@@ -354,7 +354,7 @@ fn validation_mentioning_timestamp_is_not_mistaken_for_a_clock_past_2100() {
     .unwrap();
 
     let future = Fixture::new("clock@always=at(4429000000000000000)");
-    locked(&future.ws, || -> Result<(), Error> {
+    locked(&future.ws, |_| -> Result<(), Error> {
         let mut tx = Tx::new(&future.ws, &future.actor)?;
         let uid = tx.state()?.resolve(&future.key).unwrap().uid().to_string();
         let refused = tx.emit(OpName::Comment, Some(&uid), comment(), None);
@@ -373,7 +373,7 @@ fn validation_mentioning_timestamp_is_not_mistaken_for_a_clock_past_2100() {
 #[test]
 fn attempt_emission_is_scoped_even_after_an_error() {
     let fixture = Fixture::new("");
-    locked(&fixture.ws, || -> Result<(), Error> {
+    locked(&fixture.ws, |_| -> Result<(), Error> {
         let mut tx = Tx::new(&fixture.ws, &fixture.actor)?;
         let uid = tx.state()?.resolve(&fixture.key).unwrap().uid().to_string();
         tx.emit(OpName::Comment, Some(&uid), comment(), None)?;
@@ -454,7 +454,7 @@ fn a_create_the_state_applies_is_a_parent_only_if_replay_made_it() {
 #[test]
 fn a_record_of_the_journal_after_the_attempt_began_is_refused() {
     let fixture = Fixture::new("");
-    locked(&fixture.ws, || -> Result<(), Error> {
+    locked(&fixture.ws, |_| -> Result<(), Error> {
         let mut tx = Tx::new(&fixture.ws, &fixture.actor)?;
         let uid = tx.state()?.resolve(&fixture.key).unwrap().uid().to_string();
         let labels = || {

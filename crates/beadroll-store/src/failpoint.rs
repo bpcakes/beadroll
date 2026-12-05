@@ -23,6 +23,8 @@
 //! Points. `ownership.before-publish` and `ownership.after-publish-ok`, around an ownership
 //! command's publish; `ownership.after-confirm`, after its confirmation and before its pending
 //! files are cleaned up; `publish.before` and `publish.result`, at the start of a publish;
+//! `publish.preflight`, once a publish has made its tree and before it checks that tree against the
+//! merged head, where a test removes what it made from `sync.git` as a prune racing it would;
 //! `push.before`, `push.reply` (after git push returns) and `push.after-ok`, around every push;
 //! `ownership.before-transaction`, after a round's merge and what settles after it and before the
 //! transaction that starts from the projection the merge read, where a test writes the journal to
@@ -73,7 +75,7 @@ use beadroll_core::code::Code;
 use crate::error::Error;
 
 /// The points bead has, besides the path-qualified atomic write and flush points above.
-pub const POINTS: [&str; 29] = [
+pub const POINTS: [&str; 30] = [
     "ownership.before-publish",
     "ownership.before-transaction",
     "ownership.after-publish-ok",
@@ -83,6 +85,7 @@ pub const POINTS: [&str; 29] = [
     "push.reply",
     "publish.result",
     "publish.before",
+    "publish.preflight",
     "fetch.result",
     "fetch.retry",
     "fetch.fetched",

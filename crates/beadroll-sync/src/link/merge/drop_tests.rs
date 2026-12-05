@@ -66,9 +66,9 @@ fn unused_merge_probe_detects_destruction_while_locked() {
     let (sandbox, ws) = fixture("");
     let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin())).unwrap();
     let (result, states) = observe(&ws, || {
-        with_lock_deferred(&ws, |_, deferred| -> Result<(), Error> {
+        with_lock_deferred(&ws, |lock, deferred| -> Result<(), Error> {
             let tip = link.fetch()?;
-            let merged = link.merge_from(tip.as_deref(), deferred)?;
+            let merged = link.merge_from(lock, &tip, deferred)?;
             drop(merged);
             Ok(())
         })
@@ -159,9 +159,9 @@ fn merge_with_own_chain_break_destroys_its_projection_after_unlocking() {
     append_events(&ws, &own, [broken]).unwrap();
     let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin())).unwrap();
     let (result, states) = observe(&ws, || {
-        with_lock_deferred(&ws, |_, deferred| -> Result<(), Error> {
+        with_lock_deferred(&ws, |lock, deferred| -> Result<(), Error> {
             let tip = link.fetch()?;
-            link.merge_from(tip.as_deref(), deferred)?;
+            link.merge_from(lock, &tip, deferred)?;
             Ok(())
         })
     });
