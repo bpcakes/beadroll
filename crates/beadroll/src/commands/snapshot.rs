@@ -1,11 +1,14 @@
 use std::os::unix::ffi::OsStrExt as _;
+use std::sync::Arc;
 
 use beadroll_core::json::{Object, Value};
+use beadroll_core::metadata::Metadata;
 use beadroll_core::projection::Projection;
 use beadroll_core::state::State;
 use beadroll_core::text::{printed_text, str_of};
 use beadroll_store::{
-    MetadataRead, Workspace, load_pending_files, pending_files, projection_hydrated, replica_id,
+    FileKey, MetadataRead, Workspace, layout, load_pending_files, pending_files,
+    projection_hydrated, replica_id,
 };
 
 use super::info::{name_shown, pending_ids, remote_shown};
@@ -14,19 +17,26 @@ use super::{Context, Failure, Outcome, need_tracker};
 const CONSISTENT_READS: usize = 4;
 
 struct SnapshotState {
+    events: i64,
+    waiting_events: i64,
     frontier: Vec<Value>,
     state: State,
     pending: Vec<Vec<Value>>,
+    meta: Arc<Metadata>,
+    remote: Value,
 }
 
 pub(crate) fn snapshot(ctx: &Context<'_>) -> Result<Outcome, Failure> {
     let ws = ctx.ws;
     let SnapshotState {
+        events,
+        waiting_events,
         frontier,
         state: st,
         pending,
+        meta,
+        remote,
     } = consistent_state(ws)?;
-    let meta = ws.metadata(MetadataRead::Lenient).unwrap_or_default();
     let mut result = Object::new();
     result.insert("workspace".into(), Value::from(ws.id.as_str()));
     result.insert(
@@ -35,15 +45,17 @@ pub(crate) fn snapshot(ctx: &Context<'_>) -> Result<Outcome, Failure> {
     );
     result.insert("name".into(), name_shown(ws, &meta, &st));
     result.insert("prefix".into(), st.prefix().cloned().unwrap_or(Value::Null));
-    result.insert("remote".into(), remote_shown(ws));
+    result.insert("remote".into(), remote);
     result.insert("ref".into(), Value::from(ws.ref_name()?));
     result.insert("machine".into(), Value::from(replica_id(&ws.settings)?));
     result.insert(
         "last_sync".into(),
         meta.value("last_sync").cloned().unwrap_or(Value::Null),
     );
+    result.insert("events".into(), Value::from(events));
     result.insert("frontier".into(), Value::Array(frontier));
     result.insert("pending_ownership".into(), pending_ids(&pending));
+    result.insert("waiting_events".into(), Value::from(waiting_events));
     let mut lines: Vec<String> = (result.iter())
         .map(|(key, value)| format!("{key}: {}", str_of(value)))
         .collect();
@@ -54,36 +66,61 @@ pub(crate) fn snapshot(ctx: &Context<'_>) -> Result<Outcome, Failure> {
 }
 
 fn consistent_state(ws: &Workspace) -> Result<SnapshotState, Failure> {
+    let meta_path = ws.dir.join(layout::META);
     for _ in 0..CONSISTENT_READS {
+        let meta_before = FileKey::of(&meta_path);
         let loaded = load_pending_files(ws)?;
         let sourced = projection_hydrated(ws)?;
         need_tracker(sourced.state())?;
-        if sourced.is_current(ws) && pending_files(ws) == loaded.listed {
-            return Ok(finish_snapshot(sourced.into_projection(), loaded.attempts));
+        let meta = ws.metadata(MetadataRead::Lenient).unwrap_or_default();
+        let remote = remote_shown(ws);
+        if sourced.is_current(ws)
+            && pending_files(ws) == loaded.listed
+            && FileKey::of(&meta_path) == meta_before
+        {
+            return Ok(finish_snapshot(
+                sourced.into_projection(),
+                loaded.attempts,
+                meta,
+                remote,
+            ));
         }
     }
-    let (projected, attempts) = {
+    let (projected, attempts, meta, remote) = {
         let _guard = ws.lock()?;
         let loaded = load_pending_files(ws)?;
         let sourced = projection_hydrated(ws)?;
         need_tracker(sourced.state())?;
-        (sourced.into_projection(), loaded.attempts)
+        let meta = ws.metadata(MetadataRead::Lenient).unwrap_or_default();
+        let remote = remote_shown(ws);
+        (sourced.into_projection(), loaded.attempts, meta, remote)
     };
-    Ok(finish_snapshot(projected, attempts))
+    Ok(finish_snapshot(projected, attempts, meta, remote))
 }
 
-fn finish_snapshot(projected: Projection, pending: Vec<Vec<Value>>) -> SnapshotState {
+fn finish_snapshot(
+    projected: Projection,
+    pending: Vec<Vec<Value>>,
+    meta: Arc<Metadata>,
+    remote: Value,
+) -> SnapshotState {
+    let events = projected.event_count() as i64;
     let frontier = frontier_of(&projected);
     let mut state = projected.into_state();
+    let waiting_events = state.pending().len() as i64;
     for attempt in &pending {
         for event in attempt {
             state.add_unconfirmed(event);
         }
     }
     SnapshotState {
+        events,
+        waiting_events,
         frontier,
         state,
         pending,
+        meta,
+        remote,
     }
 }
 

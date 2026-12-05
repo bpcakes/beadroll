@@ -44,8 +44,10 @@ fn snapshot_says_what_info_says_and_details_every_issue_as_show_does() {
         "ref",
         "machine",
         "last_sync",
+        "events",
         "frontier",
         "pending_ownership",
+        "waiting_events",
     ] {
         assert_eq!(snapshot[member], info[member], "{member}");
     }
@@ -446,4 +448,77 @@ fn snapshot_propagates_lock_error_after_retries_are_exhausted() {
     assert_eq!(out.returncode(), 1, "{}", out.stderr);
     assert_eq!(code(&out), "IO", "{}", out.stderr);
     assert!(out.stderr.contains("lock"), "{}", out.stderr);
+}
+
+#[test]
+fn snapshot_retries_when_sync_updates_meta_and_issues_during_its_read() {
+    let sandbox = crate::sandbox();
+    let a = crate::rust_only(&sandbox, "a");
+    a.bead(["init", "--prefix", "ex"]);
+    a.bead(["create", "Initial"]);
+    a.bead(["sync"]);
+    let b = crate::rust_only(&sandbox, "b");
+    b.bead(["sync"]);
+    let second = sandbox.bare("second.git");
+    let second_text = second.to_str().unwrap().to_owned();
+    b.bead(["create", "Pulled from B"]);
+    b.bead(["sync", "--remote", &second_text]);
+
+    // Warm the projection cache so projection.read-index fires.
+    let before = a.bead(["snapshot"]).unwrap();
+    assert_ne!(before["remote"].as_str(), Some(second_text.as_str()));
+
+    let gate = Gate::new(&sandbox, "sync-during-snapshot");
+    let failpoints = gate.at("projection.read-index");
+    let (run, met) = beside(
+        || {
+            a.cmd(["snapshot", "--json"])
+                .env("BEAD_FAILPOINTS", &failpoints)
+                .run()
+        },
+        |finished| {
+            gate.meet(finished, || {
+                a.bead(["sync", "--remote", &second_text]);
+            })
+        },
+    );
+    assert!(
+        met.is_some(),
+        "snapshot never reached projection.read-index"
+    );
+    assert_eq!(run.returncode(), 0, "{}", run.stderr);
+    let snapshot = parse_json(&run.stdout).unwrap();
+    let expected_remote = a.bead(["info"]).unwrap()["remote"].clone();
+    assert_eq!(snapshot["remote"], expected_remote);
+    let titles: Vec<String> = issues(&snapshot)
+        .iter()
+        .map(|issue| issue["title"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(
+        titles.iter().any(|t| t == "Pulled from B"),
+        "snapshot reported new remote without the pulled issue: {titles:?}"
+    );
+}
+
+#[test]
+fn snapshot_reports_unreadable_pending_file_as_io_error() {
+    let sandbox = crate::sandbox();
+    let a = Machine::new(&sandbox, "a");
+    a.bead(["init", "--prefix", "ex"]);
+    a.bead(["create", "First"]);
+
+    let bad = a.store().join("pending").join("unreadable.json");
+    std::fs::create_dir_all(&bad).unwrap();
+
+    let failed = a.run(["snapshot", "--json"]);
+    assert_eq!(failed.returncode(), 1, "{}", failed.stderr);
+    assert_eq!(code(&failed), "IO", "{}", failed.stderr);
+    assert!(
+        failed.stderr.contains("unreadable.json"),
+        "{}",
+        failed.stderr
+    );
+
+    let info = a.run(["info", "--json"]);
+    assert_eq!(info.returncode(), 0, "{}", info.stderr);
 }

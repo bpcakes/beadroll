@@ -174,8 +174,9 @@ the checkout switching to another configured remote or ref before syncing, it
 passes `bead sync --expect-remote URL --expect-ref REF` with the values it
 read: if the checkout's configured remote URL or ref has changed (or the remote
 was removed), the sync is refused with `EXPECTATION_MISMATCH` and nothing is
-exchanged. (Git transport rewrites such as `url.*.insteadOf` still apply when
-Git connects.)
+exchanged (configuration errors such as a conflicting `.beadroll.json` still
+report `CONFIG` first). (Git transport rewrites such as `url.*.insteadOf` still
+apply when Git connects.)
 
 ### Under Antigravity's sandbox
 
