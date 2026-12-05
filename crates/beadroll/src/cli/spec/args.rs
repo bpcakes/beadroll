@@ -276,8 +276,15 @@ pub(super) const COMMENTS: &[ArgSpec] = &[
     OFFLINE_LOCAL,
 ];
 
-pub(super) const SYNC: &[ArgSpec] =
-    &[opt(&["--remote"], "remote").help("coordination remote (name or URL) for this sync")];
+pub(super) const SYNC: &[ArgSpec] = &[
+    opt(&["--remote"], "remote").help("coordination remote (name or URL) for this sync"),
+    opt(&["--expect-remote"], "expect_remote")
+        .metavar("URL")
+        .help("sync only if the coordination remote is this URL, as `bead info` prints it"),
+    opt(&["--expect-ref"], "expect_ref")
+        .metavar("REF")
+        .help("sync only if the coordination ref is this one, as `bead info` prints it"),
+];
 
 pub(super) const LOG: &[ArgSpec] = &[
     positional("key", Nargs::Optional)

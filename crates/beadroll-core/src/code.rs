@@ -7,6 +7,7 @@ pub enum Code {
     ClaimedByOther,
     Config,
     Cycle,
+    ExpectationMismatch,
     FormatUnsupported,
     GitError,
     Identity,
@@ -32,12 +33,13 @@ pub enum Code {
 }
 
 impl Code {
-    pub const ALL: [Code; 27] = [
+    pub const ALL: [Code; 28] = [
         Code::AlreadyClaimed,
         Code::AttemptFork,
         Code::ClaimedByOther,
         Code::Config,
         Code::Cycle,
+        Code::ExpectationMismatch,
         Code::FormatUnsupported,
         Code::GitError,
         Code::Identity,
@@ -69,6 +71,7 @@ impl Code {
             Code::ClaimedByOther => "CLAIMED_BY_OTHER",
             Code::Config => "CONFIG",
             Code::Cycle => "CYCLE",
+            Code::ExpectationMismatch => "EXPECTATION_MISMATCH",
             Code::FormatUnsupported => "FORMAT_UNSUPPORTED",
             Code::GitError => "GIT_ERROR",
             Code::Identity => "IDENTITY",

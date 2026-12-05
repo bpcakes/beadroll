@@ -109,6 +109,7 @@ sync first when you need the latest changes.
 | Inspect blockers | `bead blocked`, `bead dep tree ID` |
 | Review activity across local trackers | `bead recap` |
 | Inspect the store and remote | `bead info`, `bead machines` |
+| Read the whole tracker at once, for a program | `bead snapshot --json` |
 
 Run `bead` for the command overview and `bead help COMMAND` for usage and
 options. Add `--json` for machine-readable output.
@@ -160,6 +161,16 @@ For automation, use `--json` and inspect structured error codes such as
 events, the result stays on stdout and a warning goes to stderr (`{"warning":
 {"code", "message"}}` under `--json`). Do not repeat a successful write because
 of that warning; follow its repair instructions.
+
+A program that shows a tracker reads it with `bead snapshot --json`: what
+`bead info` says of where it lives and syncs, the journal's `frontier`, and
+every issue as `bead show` details it, each with a `uid` that stays with the
+issue when a sync renames its key. It is one read of the journal: while
+`bead info` reports the same `frontier`, `pending_ownership` and `last_sync`,
+nothing it shows has changed. To sync what it showed and nothing
+else, it passes `bead sync --expect-remote URL --expect-ref REF` with the values
+it read: if the checkout names another remote or ref by then, the sync is
+refused with `EXPECTATION_MISMATCH` and nothing is exchanged.
 
 ### Under Antigravity's sandbox
 
