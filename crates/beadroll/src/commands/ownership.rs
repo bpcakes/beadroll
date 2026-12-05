@@ -4,15 +4,16 @@ use std::os::unix::ffi::OsStrExt as _;
 
 use beadroll_core::code::Code;
 use beadroll_core::event::Field;
+use beadroll_core::id::EventId;
 use beadroll_core::json::{Format, Object, Value, write};
 use beadroll_core::op::OpName;
 use beadroll_core::state::{Issue, State};
 use beadroll_core::text::{printed_text, str_of};
 use beadroll_store::{Actor, Label, ensure_replica_id, view_outline};
-use beadroll_sync::{Mode, NetworkMode, Tx, coordinated};
+use beadroll_sync::{Accepted, Mode, NetworkMode, Tx, coordinated, coordinated_until_answered};
 
 use super::{
-    Context, Failure, Line, Outcome, Payload, Tone, encodable, issue_line, need_tracker,
+    Context, Delivered, Failure, Line, Outcome, Payload, Tone, encodable, issue_line, need_tracker,
     resolve_arg, view_of,
 };
 
@@ -51,9 +52,18 @@ pub(crate) struct ClaimStep<'a> {
 
 impl ClaimStep<'_> {
     pub(crate) fn run(&self, tx: &mut Tx<'_>, mode: Mode) -> Result<Mode, Failure> {
+        self.run_claiming(tx, mode).map(|(mode, _)| mode)
+    }
+
+    pub(crate) fn run_claiming(
+        &self,
+        tx: &mut Tx<'_>,
+        mode: Mode,
+    ) -> Result<(Mode, Vec<EventId>), Failure> {
         let me = self.actor.label(tx.replica());
         let (st, mut tx) = tx.lend()?;
         need_tracker(st)?;
+        let mut claims = Vec::new();
         let mut seen = std::collections::HashSet::new();
         for key in self.keys {
             let issue = resolve_arg(st, key)?;
@@ -111,15 +121,16 @@ impl ClaimStep<'_> {
                 }
                 data.set_text("reason", reason);
             }
-            tx.emit(
+            let claim = tx.emit(
                 OpName::Claim,
                 Some(&issue.uid().to_string()),
                 data.values,
                 None,
             )?;
             encodable(data.valid)?;
+            claims.push(claim);
         }
-        Ok(mode)
+        Ok((mode, claims))
     }
 }
 
@@ -269,32 +280,82 @@ pub(crate) fn takeover(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Outcom
         takeover: Some(reason),
     };
     let signature = command_signature(ctx.actor, &args.asked, None);
-    coordinated(
+    let mut local = Vec::new();
+    let done = coordinated_until_answered(
         ctx.ws,
         ctx.actor,
-        NetworkMode::Online,
         args.remote.as_deref(),
         &signature,
-        |tx, mode| step.run(tx, mode),
+        |tx, mode| {
+            let (mode, claims) = step.run_claiming(tx, mode)?;
+            if mode == Mode::Local {
+                local = claims;
+            }
+            Ok::<_, Failure>(mode)
+        },
     )?;
+    // Answer from the claims the accepted attempt wrote, not from what a round saw: a rejected
+    // round can be followed by one that recognises an earlier run's attempt by its receipt.
+    let written = done.accepted.as_ref().map_or(local, events_in);
     let st = view_of(ctx.ws, &args.ids)?;
-    still_held(ctx, &st, &args.ids)?;
-    let result = details(&st, &args.ids)?;
-    let reason = printed_text(reason.as_bytes());
-    let lines = result
-        .iter()
-        .map(|item| {
-            let generation = item
-                .get("claim")
-                .and_then(|claim| claim.get("generation"))
-                .map(str_of)
-                .unwrap_or_default();
-            let id = item.get("id").map(str_of).unwrap_or_default();
-            format!("Took over {id} (generation {generation}): {reason}")
-        })
-        .collect();
-    let result = Value::from(result);
-    Ok(Outcome::new(result, lines).answered_from(st))
+    if let Err(gone) = still_held(ctx, &st, &args.ids) {
+        if let Some(accepted) = done.accepted {
+            accepted.retire()?;
+        }
+        return Err(gone);
+    }
+    let issues = (args.ids.iter())
+        .map(|key| resolve_arg(&st, key))
+        .collect::<Result<Vec<_>, Failure>>()?;
+    let mut result = details_of(&st, &issues)?;
+    let lines = taken_over(
+        &mut result,
+        &issues,
+        &written,
+        &printed_text(reason.as_bytes()),
+    );
+    let retire = (done.accepted).map(|accepted| Delivered::new(move || Ok(accepted.retire()?)));
+    let outcome = Outcome::new(Value::from(result), lines).answered_from(st);
+    Ok(outcome.once_delivered(retire))
+}
+
+fn taken_over(
+    result: &mut [Object],
+    issues: &[&Issue],
+    written: &[EventId],
+    reason: &str,
+) -> Vec<Line> {
+    let mut lines: Vec<Line> = Vec::new();
+    let mut notes = Vec::new();
+    for (item, issue) in result.iter_mut().zip(issues) {
+        let generation = item
+            .get("claim")
+            .and_then(|claim| claim.get("generation"))
+            .map(str_of)
+            .unwrap_or_default();
+        let id = item.get("id").map(str_of).unwrap_or_default();
+        if issue.claim().is_some_and(|held| written.contains(&held.id)) {
+            lines.push(format!("Took over {id} (generation {generation}): {reason}").into());
+        } else {
+            item.insert("unchanged".into(), Value::from("already yours"));
+            notes.push(format!(
+                "{id} was already yours: the reason given is not recorded"
+            ));
+            lines.push(format!("Already yours: {id} (generation {generation})").into());
+        }
+    }
+    lines.extend(
+        notes
+            .into_iter()
+            .map(|note| Line::toned(Tone::Warning, note)),
+    );
+    lines
+}
+
+fn events_in(accepted: &Accepted) -> Vec<EventId> {
+    (accepted.events().iter())
+        .filter_map(|event| EventId::parse(event.get("id")?.as_str()?))
+        .collect()
 }
 
 pub(crate) fn release(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Outcome, Failure> {
