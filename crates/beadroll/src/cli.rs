@@ -38,8 +38,8 @@ use spec::Scope;
 
 use crate::cli::paint::Color;
 use crate::commands::{
-    self, Context, Delivered, Failure, Held, Line, Outcome, OutputMode, SearchScope, Tone,
-    Transition, VERSION,
+    self, Context, Delivered, Expected, Failure, Held, Line, Outcome, OutputMode, SearchScope,
+    Tone, Transition, VERSION,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -462,9 +462,17 @@ fn dispatch(
         )?,
         "comments" => commands::comments(ctx, &comment_args(ns))?,
         "lint" => commands::lint(ctx)?,
-        "sync" => commands::sync(ctx, remote.as_ref())?,
+        "sync" => commands::sync(
+            ctx,
+            remote.as_ref(),
+            &Expected {
+                remote: ns.text("expect_remote"),
+                ref_name: ns.text("expect_ref"),
+            },
+        )?,
         "log" => commands::log(ctx, ns.text("key"), ns.int("limit"))?,
         "info" => commands::info(ctx)?,
+        "snapshot" => commands::snapshot(ctx)?,
         "machines" => commands::machines(ctx, ns.text("name"))?,
         "claims" => commands::claims(ctx, real_seconds(&ctx.ws.settings.clock))?,
         "claim" if ns.flag("next") => commands::claim_next(ctx, &ownership_args(ns))?,

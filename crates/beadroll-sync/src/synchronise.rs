@@ -90,6 +90,7 @@ pub struct Synced {
     pub attempts: u32,
     pub tip: Option<String>,
     pub remote: OsString,
+    pub ref_name: String,
     pub sync_repo_rebuilt: Option<String>,
     pub repacked: bool,
     pub issues: usize,
@@ -111,6 +112,7 @@ impl Synced {
             "remote".into(),
             Value::from(self.remote.to_string_lossy().into_owned()),
         );
+        out.insert("ref".into(), Value::from(self.ref_name.as_str()));
         if let Some(rebuilt) = &self.sync_repo_rebuilt {
             out.insert("sync_repo_rebuilt".into(), Value::from(rebuilt.as_str()));
         }
@@ -201,6 +203,7 @@ fn exchange(
         attempts,
         tip: link.last_commit.clone(),
         remote: remote.url.clone(),
+        ref_name: link.ref_name.clone(),
         sync_repo_rebuilt: link.rebuilt.clone(),
         repacked: published.repacked,
         issues: state.issues().count(),

@@ -1,7 +1,9 @@
 use std::os::unix::ffi::OsStrExt as _;
 
 use beadroll_core::json::{Object, Value};
+use beadroll_core::metadata::Metadata;
 use beadroll_core::projection::Projection;
+use beadroll_core::state::State;
 use beadroll_core::text::{printed_text, str_of};
 use beadroll_store::{
     MetadataRead, Workspace, dir_entries, load_pending, projection, replica_id, segment_files,
@@ -16,11 +18,7 @@ pub(crate) fn info(ctx: &Context<'_>) -> Result<Outcome, Failure> {
     let projection = projection(ws)?;
     let st = projection.state();
     let replica = replica_id(&ws.settings)?;
-    let remote = match ws.remote(None) {
-        Ok(Some(remote)) => Value::from(printed_text(remote.as_bytes())),
-        Ok(None) => Value::Null,
-        Err(error) => Value::from(format!("unknown ({}: {error})", error.code().as_str())),
-    };
+    let remote = remote_shown(ws);
     let source = if ws.settings.var("BEAD_WORKSPACE").is_some() {
         "BEAD_WORKSPACE"
     } else if ws.config.get("workspace").is_some_and(Value::truthy) {
@@ -31,13 +29,7 @@ pub(crate) fn info(ctx: &Context<'_>) -> Result<Outcome, Failure> {
         "local path"
     };
     let meta = ws.metadata(MetadataRead::Lenient).unwrap_or_default();
-    let name = match tracker_name(&meta, st) {
-        Some(name) => name,
-        None => ws
-            .name
-            .as_ref()
-            .map_or(Value::Null, |n| Value::from(printed_text(n.as_bytes()))),
-    };
+    let name = name_shown(ws, &meta, st);
     let mut result = Object::new();
     result.insert("version".into(), Value::from(VERSION));
     result.insert("workspace".into(), Value::from(ws.id.as_str()));
@@ -76,6 +68,24 @@ pub(crate) fn info(ctx: &Context<'_>) -> Result<Outcome, Failure> {
         .map(|(key, value)| format!("{key}: {}", str_of(value)))
         .collect();
     Ok(Outcome::new(result, lines).answered_from(projection.into_state()))
+}
+
+pub(super) fn remote_shown(ws: &Workspace) -> Value {
+    match ws.remote(None) {
+        Ok(Some(remote)) => Value::from(printed_text(remote.as_bytes())),
+        Ok(None) => Value::Null,
+        Err(error) => Value::from(format!("unknown ({}: {error})", error.code().as_str())),
+    }
+}
+
+pub(super) fn name_shown(ws: &Workspace, meta: &Metadata, st: &State) -> Value {
+    match tracker_name(meta, st) {
+        Some(name) => name,
+        None => ws
+            .name
+            .as_ref()
+            .map_or(Value::Null, |n| Value::from(printed_text(n.as_bytes()))),
+    }
 }
 
 fn numbers(ws: &Workspace, projection: &Projection, result: &mut Object) -> Result<(), Failure> {
