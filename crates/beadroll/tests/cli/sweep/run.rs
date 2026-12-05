@@ -14,8 +14,8 @@ use beadroll_test_support::{Json, Machine, Sandbox, executable};
 
 use super::call::{Step, answer, exec, tail};
 use super::{
-    A1, A2, B1, C1, Keys, OPS, Op, Pre, STALL, STALL_FENCED, STALL_LANDED, Schedule, Variant,
-    fault_env, fault_fired,
+    A1, A2, B1, C1, Keys, OPS, Op, Pre, STALL_FENCED, STALL_LANDED, Schedule, Variant, fault_env,
+    fault_fired,
 };
 use crate::sweep::FaultProgress;
 
@@ -272,25 +272,27 @@ impl Run {
                 STALL_LANDED
             };
             let root = shell_quoted(self.sandbox.root());
-            let script = template.replace("{root}", &root).replace("{stall}", STALL);
+            let script = template.replace("{root}", &root);
             hook(&self.sandbox, "pre-receive", &script);
         }
         fault_env(self.schedule.op, fault)
     }
 
-    /// A violation unless the operation's run `op` shows that the schedule's fault fired
-    /// ([`fault_fired`]): the stall hook's mark stays after the hook is taken away.
-    fn fired(&self, op: &Step) {
-        let stalled = self.sandbox.root().join("hook-started").exists();
-        if !fault_fired(
-            self.schedule.fault,
-            op.rc,
-            if stalled {
-                FaultProgress::Stalled
-            } else {
-                FaultProgress::Continued
-            },
-        ) {
+    /// Whether the stall hook holds a push now, which the operation that just ended made: it has
+    /// started, and the test has not yet released it.
+    fn held(&self) -> FaultProgress {
+        let root = self.sandbox.root();
+        if root.join("hook-started").exists() && !root.join("hook-finished").exists() {
+            FaultProgress::Stalled
+        } else {
+            FaultProgress::Continued
+        }
+    }
+
+    /// A violation unless the operation's run `op`, and whether the stall hook still held its push
+    /// when it ended (`held`), show that the schedule's fault fired ([`fault_fired`]).
+    fn fired(&self, op: &Step, held: FaultProgress) {
+        if !fault_fired(self.schedule.fault, op.rc, held) {
             let code = op.code.as_deref().unwrap_or("-");
             self.violation(format!(
                 "op: {} never fired: bead {} -> rc {} {code} ({} ms)",
@@ -302,13 +304,15 @@ impl Run {
         }
     }
 
-    /// Lets a stalled receive-pack finish (landing or failing), then takes the stall hook away.
+    /// Releases a stalled receive-pack and lets it finish (landing or failing), then takes the stall
+    /// hook away.
     fn quiesce(&self) {
         let hook = self.sandbox.origin().join("hooks").join("pre-receive");
         if !hook.exists() {
             return;
         }
         let root = self.sandbox.root();
+        std::fs::write(root.join("hook-release"), b"").expect("the stall hook's release");
         let deadline = Instant::now() + Duration::from_secs(20);
         if root.join("hook-started").exists() {
             while !root.join("hook-finished").exists() && Instant::now() < deadline {
@@ -354,8 +358,9 @@ impl Run {
         let op_argv = (run.op().argv)(&run.keys);
         let env = run.fault_args();
         let first = run.call(&run.m1, &op_argv, A1, Some(env), "op");
+        let held = run.held();
         run.quiesce();
-        run.fired(&first);
+        run.fired(&first, held);
         let before = run.observe("op");
         run.judge(&first, &before, ("m1", A1), None);
         let pair = run.schedule.pair;

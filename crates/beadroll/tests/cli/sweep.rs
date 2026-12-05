@@ -17,12 +17,13 @@ use std::collections::BTreeMap;
 
 use call::Rc;
 
-/// Whether an injected pause held the command.
+/// Whether the remote's stall hook held the operation's push when the operation ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FaultProgress {
-    /// The remote's stall hook never started: no push of the operation's reached it.
+    /// It held none: no push of the operation's reached it, or it had let that push go.
     Continued,
-    /// The remote's stall hook started for the operation's push.
+    /// It still held the operation's push, which the test releases only once the operation has
+    /// ended: the operation gave up on a push in flight.
     Stalled,
 }
 
@@ -249,8 +250,8 @@ impl Keys {
 /// `atomic-write:claims/=sigkill`. Atomic-write failures occur after the temporary file is
 /// written and fsynced, before rename, leaving the target untouched and temporary file behind.
 ///
-/// Timeout schedules use no failpoint: a pre-receive hook stalls the first push beyond
-/// BEAD_NET_TIMEOUT (`Run::fault_args`).
+/// Timeout schedules use no failpoint: a pre-receive hook holds the first push until the test
+/// releases it, once the operation has ended, past BEAD_NET_TIMEOUT (`Run::fault_args`).
 fn fault_env(op: &str, fault: &str) -> (&'static str, &'static str) {
     let coordinated = COORDINATED.contains(&op);
     let spec = match (fault, coordinated) {
@@ -268,8 +269,9 @@ fn fault_env(op: &str, fault: &str) -> (&'static str, &'static str) {
 
 /// Whether the run of the operation shows that `fault` fired, ending it at its boundary: the exit
 /// its failpoint gives (98 before the push, 99 once the remote accepted it), a SIGKILL (-9), or,
-/// for a timeout, the remote's stall hook started (`stalled`) by the operation's push, which the
-/// client then waited on past its timeout. Any other end means the operation never got there.
+/// for a timeout, the operation ended while the remote's stall hook still held its push
+/// (`stalled`): it gave that push up, unanswered, past its timeout. Any other end means the
+/// operation never got there.
 fn fault_fired(fault: &str, rc: Rc, stalled: FaultProgress) -> bool {
     match fault {
         "crash-before-push" => rc.is(98),
@@ -279,34 +281,39 @@ fn fault_fired(fault: &str, rc: Rc, stalled: FaultProgress) -> bool {
     }
 }
 
-/// The first push stalls past the client's timeout, then lets receive-pack try its update; every
-/// later push (the fence) goes straight through, so the fence lands first and the stalled one
-/// loses. `{root}` is the sandbox, `{stall}` the seconds of the stall.
+/// The first push stalls until the test releases it, once the operation has given up on it, then
+/// lets receive-pack try its update; every later push (the fence) goes straight through, so the
+/// fence lands first and the stalled one loses. `{root}` is the sandbox; the hook gives up waiting
+/// for `hook-release` after 20 seconds.
 const STALL_FENCED: &str = "#!/bin/sh
-# The first push stalls past the client's timeout, then lets receive-pack try its update; every
+# The first push stalls until the test releases it, then lets receive-pack try its update; every
 # later push (the fence) goes straight through, so the fence lands first and the stalled one loses.
 if mkdir {root}/hook-first 2>/dev/null; then
-  touch {root}/hook-started; sleep {stall}; touch {root}/hook-finished
+  touch {root}/hook-started
+  n=0; while [ ! -f {root}/hook-release ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1)); done
+  touch {root}/hook-finished
 fi
 exit 0
 ";
 
-/// The first push stalls past the client's timeout and then lands; every later push (the fence)
-/// waits behind it, so the first one wins and the fence's ref update fails.
+/// The first push stalls until the test releases it, once the operation has given up on it, and
+/// then lands; every later push (the fence) waits behind it, so the first one wins and the fence's
+/// ref update fails.
 const STALL_LANDED: &str = "#!/bin/sh
-# The first push stalls past the client's timeout and then lands; every later push (the fence)
+# The first push stalls until the test releases it and then lands; every later push (the fence)
 # waits behind it, so the first one wins and the fence's ref update fails.
 if mkdir {root}/hook-first 2>/dev/null; then
-  touch {root}/hook-started; sleep {stall}; touch {root}/hook-finished; exit 0
+  touch {root}/hook-started
+  n=0; while [ ! -f {root}/hook-release ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1)); done
+  touch {root}/hook-finished; exit 0
 fi
 n=0; while [ ! -f {root}/hook-finished ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1)); done
 sleep 0.3
 exit 0
 ";
 
-/// The client's timeout during a timeout fault, and how long the first push stalls.
+/// The client's timeout during a timeout fault.
 const NET_TIMEOUT: &str = "1.0";
-const STALL: &str = "3.5";
 
 /// The codes of an answer that says the outcome is not known: excused, as exits 98, 99 and -9 are.
 const UNCERTAIN: [&str; 3] = ["UNRESOLVED", "REMOTE_UNREACHABLE", "SYNC_CONFLICT"];

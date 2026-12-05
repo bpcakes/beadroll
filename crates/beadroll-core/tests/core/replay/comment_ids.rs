@@ -1,10 +1,8 @@
 //! A comment's exported id survives what arrives later: a legacy import with the same id, or a
-//! colliding comment from another machine.
+//! comment from another machine whose derived id collides with it and whose event id sorts after
+//! it. Colliding derived ids are told apart by event ids alone, never by arrival order.
 
-use std::collections::HashMap;
-
-use beadroll_test_support::json;
-use sha2::{Digest, Sha256};
+use beadroll_test_support::{Json, json};
 
 use super::builders::{id_of, serial};
 
@@ -43,52 +41,53 @@ fn new_comment_integer_survives_collision_with_later_legacy_import() {
     );
 }
 
-/// Two valid comments whose ids collided under the retired seven-digit formula: the comment
-/// exported first keeps its id when the other arrives from another machine.
+/// Two event ids whose comments derive the same exported id (`comment_id`: the first six bytes of
+/// the SHA-256 of the id's text, modulo 2^47, counted from 2^47), found offline by cycle-finding
+/// over ids of this shape. The first sorts before the second.
+const COLLIDING: [&str; 2] = [
+    "019a1111-2222-7000-8000-0d6e558ce628",
+    "019a1111-2222-7000-8000-0f60b4311cdd",
+];
+
+/// Two comments, from two machines, whose derived ids collide: alone, each exports the same id;
+/// together, whichever arrives first, the one whose event id sorts first keeps it and the other
+/// counts on to the next. A comment exported first so keeps its id when the colliding comment that
+/// arrives sorts after it, and gives it up when that one sorts first (a one-in-10^14 event, the
+/// price of every machine exporting the pair alike whatever order it saw them in).
 #[test]
-fn valid_colliding_comments_keep_exported_ids_when_other_machine_arrives() {
+fn colliding_derived_ids_are_told_apart_by_event_id_whatever_arrives_first() {
     let mut f = serial::Fixture::new();
     let (init, create) = f.base();
-    let mut seen: HashMap<u64, String> = HashMap::new();
-    let mut pair = None;
-    for n in 0..100_000u64 {
-        let id = format!("019a1111-2222-7000-8000-{n:012x}");
-        let digest = Sha256::digest(id.as_bytes());
-        let head = u64::from(u32::from_be_bytes([
-            digest[0], digest[1], digest[2], digest[3],
-        ]));
-        let number = 1_000_000 + head % 9_000_000;
-        if let Some(earlier) = seen.get(&number) {
-            pair = Some((earlier.clone(), id));
-            break;
-        }
-        seen.insert(number, id);
-    }
-    let (earlier_id, later_id) = pair.expect("deterministic fixture should find a hash collision");
     let on = Some(id_of(&create));
-    let earlier = serial::built(
-        &earlier_id,
-        "comment",
-        "b",
-        &[id_of(&create)],
-        on,
-        json!({"text": "arrives later"}),
-    );
-    let later = serial::built(
-        &later_id,
-        "comment",
-        "c",
-        &[id_of(&create)],
-        on,
-        json!({"text": "already exported"}),
-    );
-    let state = serial::replayed(&[init.clone(), create.clone(), later.clone()]);
-    let before = state.hydrated().unwrap().export_records()[0]["comments"][0]["id"].clone();
-    let state = serial::replayed(&[init, create, later, earlier]);
-    assert!(state.integrity().is_empty());
-    let after = serial::exported_comment(&state, "ex-one", "already exported");
+    let comment = |id: &str, replica: &str, text: &str| {
+        let data = json!({"text": text});
+        serial::built(id, "comment", replica, &[id_of(&create)], on, data)
+    };
+    let first = comment(COLLIDING[0], "b", "sorts first");
+    let second = comment(COLLIDING[1], "c", "sorts second");
+    let alone = |event: &Json, text: &str| {
+        let state = serial::replayed(&[init.clone(), create.clone(), event.clone()]);
+        serial::exported_comment(&state, "ex-one", text).as_i64()
+    };
+    let derived = alone(&first, "sorts first").expect("a derived id is a number");
     assert_eq!(
-        after, before,
-        "valid comments ({earlier_id}, {later_id}) collide and remote arrival renumbers existing export"
+        alone(&second, "sorts second"),
+        Some(derived),
+        "{COLLIDING:?} no longer derive one id: find a pair that does"
     );
+    for (arriving, arrival) in [
+        ("in order", [&first, &second]),
+        ("reversed", [&second, &first]),
+    ] {
+        let mut events = vec![init.clone(), create.clone()];
+        events.extend(arrival.into_iter().cloned());
+        let state = serial::replayed(&events);
+        assert!(state.integrity().is_empty(), "{arriving}");
+        let id = |text| serial::exported_comment(&state, "ex-one", text).as_i64();
+        assert_eq!(
+            (id("sorts first"), id("sorts second")),
+            (Some(derived), Some(derived + 1)),
+            "arriving {arriving}"
+        );
+    }
 }
