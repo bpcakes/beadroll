@@ -1,7 +1,7 @@
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 
-use beadroll_test_support::{Machine, code, git};
+use beadroll_test_support::{Machine, code, git, git_command};
 
 #[test]
 fn sync_exchanges_only_through_the_remote_and_ref_it_expects() {
@@ -192,4 +192,51 @@ fn removing_an_expected_remote_is_an_expectation_mismatch() {
 
     let unguarded = a.run(["sync", "--json"]);
     assert_eq!(code(&unguarded), "NO_REMOTE", "{}", unguarded.stderr);
+}
+
+#[test]
+fn non_utf8_remote_reported_by_info_and_snapshot_cannot_match_a_question_mark_path() {
+    let sandbox = crate::sandbox();
+    let a = Machine::new(&sandbox, "a");
+    let status = git_command()
+        .args([
+            OsStr::new("config"),
+            OsStr::new("remote.origin.url"),
+            OsStr::from_bytes(b"/nonexistent/repo-\xff.git"),
+        ])
+        .current_dir(a.checkout())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    a.bead(["init", "--prefix", "ex", "--offline"]);
+
+    let info = a.bead(["info"]).unwrap();
+    let snapshot = a.bead(["snapshot"]).unwrap();
+    assert_eq!(info["remote"], snapshot["remote"]);
+    let shown = snapshot["remote"].as_str().unwrap();
+    assert!(shown.starts_with("unknown (non-utf8: "), "{shown:?}");
+    assert_ne!(shown, "/nonexistent/repo-?.git");
+
+    let switched = a.run([
+        "sync",
+        "--json",
+        "--remote",
+        "/nonexistent/repo-?.git",
+        "--expect-remote",
+        shown,
+    ]);
+    assert_eq!(
+        code(&switched),
+        "EXPECTATION_MISMATCH",
+        "{}",
+        switched.stderr
+    );
+
+    let unchanged = a.run(["sync", "--json", "--expect-remote", shown]);
+    assert_eq!(
+        code(&unchanged),
+        "EXPECTATION_MISMATCH",
+        "{}",
+        unchanged.stderr
+    );
 }

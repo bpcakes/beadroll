@@ -56,6 +56,13 @@ pub fn projection_sourced(ws: &Workspace) -> Result<Sourced, ViewError> {
     }
 }
 
+pub fn projection_hydrated(ws: &Workspace) -> Result<Sourced, ViewError> {
+    match current(ws, Want::Full)? {
+        Now::Projection(projection, sources) => Ok(Sourced::new(*projection, sources)),
+        Now::State(_) => Ok(Sourced::new(project(load_journal(ws)?)?, None)),
+    }
+}
+
 pub(crate) fn state(ws: &Workspace) -> Result<State, ViewError> {
     Ok(match current(ws, Want::Texts)? {
         Now::State(state) => *state,
@@ -101,6 +108,7 @@ fn read_wanted(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Want {
     Projection,
+    Full,
     Texts,
     Outline,
 }
@@ -116,7 +124,7 @@ fn current(ws: &Workspace, want: Want) -> Result<Now, ViewError> {
     ws.settings.failpoints.hit("journal.after-enumerate");
     let Some(build) = ws.settings.build.as_deref() else {
         let loaded = load_listed(ws, &segments, ContentSums::Skip)?;
-        return Ok(if want == Want::Projection {
+        return Ok(if matches!(want, Want::Projection | Want::Full) {
             let sources = Sources::read(ws, &segments, &loaded);
             Now::Projection(Box::new(project(loaded.journal)?), sources)
         } else {
@@ -214,7 +222,7 @@ fn from_stored(
     }
     projection.let_go();
     Ok(
-        (want != Want::Texts || read_all(ws, projection.state_mut()))
+        (matches!(want, Want::Projection | Want::Outline) || read_all(ws, projection.state_mut()))
             .then_some(Now::Projection(projection, sources)),
     )
 }
@@ -227,7 +235,7 @@ fn unchanged(
     want: Want,
 ) -> Option<Now> {
     let file = Some(stored.made.texts);
-    if want != Want::Projection {
+    if matches!(want, Want::Texts | Want::Outline) {
         let mut state = decode_state(&stored.state).ok()?;
         state.set_texts_file(file);
         return (want == Want::Outline || read_all(ws, &mut state))
@@ -236,6 +244,9 @@ fn unchanged(
     let mut projection = stored.decode(&ws.settings.failpoints)?;
     projection.state_mut().set_texts_file(file);
     projection.let_go();
+    if want == Want::Full && !read_all(ws, projection.state_mut()) {
+        return None;
+    }
     let seen = seen.into_iter().map(|held| (held.path, held.key)).collect();
     let sources = Sources::of(seen, listed.paths, listed.keys, listed.stamp);
     Some(Now::Projection(Box::new(projection), sources))

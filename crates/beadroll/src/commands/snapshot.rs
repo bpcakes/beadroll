@@ -1,18 +1,17 @@
 use std::os::unix::ffi::OsStrExt as _;
 
 use beadroll_core::json::{Object, Value};
-use beadroll_core::projection::{Projection, project};
+use beadroll_core::projection::Projection;
 use beadroll_core::state::State;
 use beadroll_core::text::{printed_text, str_of};
 use beadroll_store::{
-    MetadataRead, ViewError, Workspace, load_journal, load_pending_files, pending_files,
-    projection, read_texts, replica_id,
+    MetadataRead, Workspace, load_pending_files, pending_files, projection_hydrated, replica_id,
 };
 
 use super::info::{name_shown, pending_ids, remote_shown};
 use super::{Context, Failure, Outcome, need_tracker};
 
-const CONSISTENT_READS: usize = 8;
+const CONSISTENT_READS: usize = 4;
 
 struct SnapshotState {
     frontier: Vec<Value>,
@@ -27,7 +26,6 @@ pub(crate) fn snapshot(ctx: &Context<'_>) -> Result<Outcome, Failure> {
         state: st,
         pending,
     } = consistent_state(ws)?;
-    need_tracker(&st)?;
     let meta = ws.metadata(MetadataRead::Lenient).unwrap_or_default();
     let mut result = Object::new();
     result.insert("workspace".into(), Value::from(ws.id.as_str()));
@@ -58,16 +56,18 @@ pub(crate) fn snapshot(ctx: &Context<'_>) -> Result<Outcome, Failure> {
 fn consistent_state(ws: &Workspace) -> Result<SnapshotState, Failure> {
     for _ in 0..CONSISTENT_READS {
         let loaded = load_pending_files(ws)?;
-        let projected = whole(ws)?;
-        if pending_files(ws) == loaded.listed {
-            return Ok(finish_snapshot(projected, loaded.attempts));
+        let sourced = projection_hydrated(ws)?;
+        need_tracker(sourced.state())?;
+        if sourced.is_current(ws) && pending_files(ws) == loaded.listed {
+            return Ok(finish_snapshot(sourced.into_projection(), loaded.attempts));
         }
     }
     let (projected, attempts) = {
-        let _guard = ws.lock().ok();
+        let _guard = ws.lock()?;
         let loaded = load_pending_files(ws)?;
-        let projected = whole(ws)?;
-        (projected, loaded.attempts)
+        let sourced = projection_hydrated(ws)?;
+        need_tracker(sourced.state())?;
+        (sourced.into_projection(), loaded.attempts)
     };
     Ok(finish_snapshot(projected, attempts))
 }
@@ -97,17 +97,6 @@ fn issues(st: &State) -> Result<Vec<Value>, Failure> {
         shown.push(Value::from(detail));
     }
     Ok(shown)
-}
-
-fn whole(ws: &Workspace) -> Result<Projection, Failure> {
-    let mut stored = projection(ws)?;
-    let uids: Vec<_> = stored.state().issues().map(|issue| issue.uid()).collect();
-    if read_texts(ws, stored.state_mut(), uids) {
-        return Ok(stored);
-    }
-    // A write replaced the text file since this projection was stored: replay, so the issues,
-    // their texts and the frontier all come from one state of the journal.
-    Ok(project(load_journal(ws)?).map_err(ViewError::from)?)
 }
 
 fn frontier_of(projection: &Projection) -> Vec<Value> {

@@ -4,7 +4,7 @@ use beadroll_core::json::{Object, Value};
 use beadroll_core::metadata::Metadata;
 use beadroll_core::projection::Projection;
 use beadroll_core::state::State;
-use beadroll_core::text::{printed_text, str_of};
+use beadroll_core::text::{printed_text, repr_bytes, str_of};
 use beadroll_store::{
     MetadataRead, Workspace, dir_entries, load_pending, projection, replica_id, segment_files,
     tracked_config_warning,
@@ -72,7 +72,13 @@ pub(crate) fn info(ctx: &Context<'_>) -> Result<Outcome, Failure> {
 
 pub(super) fn remote_shown(ws: &Workspace) -> Value {
     match ws.remote(None) {
-        Ok(Some(remote)) => Value::from(printed_text(remote.as_bytes())),
+        Ok(Some(remote)) => match remote.to_str() {
+            Some(text) => Value::from(text),
+            None => Value::from(format!(
+                "unknown (non-utf8: {})",
+                repr_bytes(remote.as_bytes())
+            )),
+        },
         Ok(None) => Value::Null,
         Err(error) => Value::from(format!("unknown ({}: {error})", error.code().as_str())),
     }

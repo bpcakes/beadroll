@@ -156,6 +156,7 @@ fn snapshot_reads_the_journal_when_its_text_file_is_gone() {
     let after = a.bead(["snapshot"]).unwrap();
     assert_eq!(after, before);
     assert_eq!(issues(&after)[0]["description"], json!("a body"));
+    assert!(texts.exists(), "snapshot rebuilt {}", texts.display());
 }
 
 #[test]
@@ -335,4 +336,114 @@ fn snapshot_retries_when_a_pending_claim_is_rejected_during_its_read() {
     assert_eq!(shown.len(), 1);
     assert_eq!(shown[0]["claim"], winner_claim);
     assert!(shown[0].get("unconfirmed").is_none(), "{:?}", shown[0]);
+}
+
+#[test]
+fn snapshot_retries_when_journal_segments_change_during_its_read() {
+    let sandbox = crate::sandbox();
+    let a = crate::rust_only(&sandbox, "a");
+    a.bead(["init", "--prefix", "ex"]);
+    a.bead(["create", "Initial A"]);
+    a.bead(["sync"]);
+    let b = crate::rust_only(&sandbox, "b");
+    b.bead(["sync"]);
+    b.bead(["create", "Initial B"]);
+    b.bead(["sync"]);
+    a.bead(["sync"]);
+
+    let (first_machine, second_machine) = if a.id() < b.id() { (&a, &b) } else { (&b, &a) };
+    let projection = a.store().join("projection");
+    if projection.exists() {
+        std::fs::remove_file(&projection).unwrap();
+    }
+
+    let gate = Gate::new(&sandbox, "between-segments");
+    let failpoints = format!("journal.before-read@nth(2)={}", gate.action());
+    let (run, met) = beside(
+        || {
+            a.cmd(["snapshot", "--json"])
+                .env("BEAD_FAILPOINTS", &failpoints)
+                .run()
+        },
+        |finished| {
+            gate.meet(finished, || {
+                first_machine.bead(["create", "Update first"]);
+                first_machine.bead(["sync"]);
+                second_machine.bead(["create", "Update second"]);
+                second_machine.bead(["sync"]);
+                a.bead(["sync"]);
+            })
+        },
+    );
+    assert!(
+        met.is_some(),
+        "snapshot never reached second segment read: {}",
+        run.stderr
+    );
+    assert_eq!(run.returncode(), 0, "{}", run.stderr);
+    let snapshot = parse_json(&run.stdout).unwrap();
+    let titles: Vec<String> = issues(&snapshot)
+        .iter()
+        .map(|issue| issue["title"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(
+        titles.iter().any(|t| t == "Update first") && titles.iter().any(|t| t == "Update second"),
+        "expected both updates in consistent snapshot, got {titles:?}"
+    );
+}
+
+#[test]
+fn snapshot_propagates_lock_error_after_retries_are_exhausted() {
+    let sandbox = crate::sandbox();
+    let a = crate::rust_only(&sandbox, "a");
+    a.bead(["init", "--prefix", "ex"]);
+    a.bead(["create", "First"]);
+
+    let lock = a.store().join("lock");
+    if lock.exists() {
+        std::fs::remove_file(&lock).unwrap();
+    }
+    std::fs::create_dir(&lock).unwrap();
+    let pending = a.store().join("pending");
+    std::fs::create_dir_all(&pending).unwrap();
+
+    let points = [
+        "pending.after-list",
+        "projection.read",
+        "journal.after-enumerate",
+        "projection.read-index",
+    ];
+    let gates: Vec<Gate> = (0..points.len())
+        .map(|n| Gate::new(&sandbox, &format!("retry-{n}")))
+        .collect();
+    let failpoints = points
+        .iter()
+        .zip(&gates)
+        .enumerate()
+        .map(|(i, (point, gate))| gate.at(&format!("{point}@nth({})", i + 1)))
+        .collect::<Vec<_>>()
+        .join(";");
+
+    let (out, stopped) = beside(
+        || {
+            a.cmd(["snapshot", "--json"])
+                .env("BEAD_FAILPOINTS", &failpoints)
+                .run()
+        },
+        |finished| {
+            gates
+                .iter()
+                .enumerate()
+                .filter_map(|(i, gate)| {
+                    gate.meet(finished, || {
+                        std::fs::write(pending.join(format!("churn-{i}.json")), b"").unwrap();
+                    })
+                })
+                .count()
+        },
+    );
+    assert_eq!(stopped, points.len(), "{}", out.stderr);
+    assert_eq!(out.returncode(), 1, "{}", out.stderr);
+    assert_eq!(code(&out), "IO", "{}", out.stderr);
+    assert!(out.stderr.contains("lock"), "{}", out.stderr);
 }
