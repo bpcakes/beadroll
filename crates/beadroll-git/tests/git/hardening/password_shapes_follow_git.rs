@@ -184,12 +184,62 @@ fn git_confirmed_password_shapes_are_dropped() {
     for url in unchanged {
         assert_eq!(wp(url), (url.into(), false), "{url}");
     }
-    assert_eq!((dropped.len(), unchanged.len()), (8, 7));
+}
+
+/// What `git --version` says of `root`'s git, as (major, minor).
+fn git_version(root: &Path) -> (u32, u32) {
+    let said = Command::new("git")
+        .arg("--version")
+        .current_dir(root)
+        .env_clear()
+        .envs(git_env(root, &[]))
+        .output()
+        .unwrap();
+    let said = String::from_utf8(said.stdout).unwrap();
+    // "git version 2.43.0", or "git version 2.39.5 (Apple Git-154)"
+    let number = said.split_whitespace().nth(2).unwrap_or_default();
+    let mut parts = number.split('.').map(|part| part.parse::<u32>().ok());
+    match (parts.next().flatten(), parts.next().flatten()) {
+        (Some(major), Some(minor)) => (major, minor),
+        _ => panic!("no version in {said:?}"),
+    }
+}
+
+/// The shapes of `shapes` this git is known to send no secret for, decided before any is tried: an
+/// upper-case scheme where git's exec path holds no `git-remote-HTTP`, the helper git looks for
+/// as the scheme is written (only a file system that ignores case, as macOS's does, finds
+/// `git-remote-http` under that name); and a password after an empty user on git 2.46 to 2.48,
+/// which send empty credentials instead (git 610cbc1dfb, "http: allow authenticating proactively",
+/// broke it, 3306edb380 in 2.49 mended it).
+fn known_unsent<'s>(root: &Path, shapes: &[(&'s str, &str)]) -> Vec<&'s str> {
+    let exec_path = Command::new("git")
+        .arg("--exec-path")
+        .env_clear()
+        .envs(git_env(root, &[]))
+        .output()
+        .unwrap();
+    let exec_path = PathBuf::from(String::from_utf8(exec_path.stdout).unwrap().trim());
+    assert!(
+        exec_path.join("git-remote-http").exists(),
+        "this git has no http transport in {}",
+        exec_path.display()
+    );
+    let upper_case_helper = exec_path.join("git-remote-HTTP").exists();
+    let version = git_version(root);
+    let empty_user_unsent = ((2, 46)..=(2, 48)).contains(&version);
+    (shapes.iter())
+        .map(|(template, _)| *template)
+        .filter(|template| {
+            (template.starts_with("HTTP://") && !upper_case_helper)
+                || (template.contains("://:") && empty_user_unsent)
+        })
+        .collect()
 }
 
 /// Against a local 401 server recording Authorization, git sends the secret of each shape; with
 /// the URL without_password returns, git sends no secret (and no user either over http). A shape
-/// this git sends no secret for is not one the check applies to, and is skipped, saying so.
+/// git sends no secret for is not one the check applies to; those it skips must be exactly the
+/// ones this git is known not to send ([`known_unsent`]), and every other shape is checked.
 #[test]
 fn http_secrets_git_sends_are_the_ones_bead_drops() {
     let (_dir, root) = scratch();
@@ -201,22 +251,16 @@ fn http_secrets_git_sends_are_the_ones_bead_drops() {
         ("http://:TOKEN@{hp}/org/repo.git", "TOKEN"),
         ("http://TOKEN@{hp}/org/repo.git", "TOKEN"),
     ];
+    let unsent = known_unsent(&root, &shapes);
+    let (mut checked, mut skipped) = (Vec::new(), Vec::new());
     for (template, secret) in shapes {
         let url = template.replace("{hp}", &format!("127.0.0.1:{port}"));
         seen.lock().unwrap().clear();
         ls_remote(&root, &url, &[]);
         let sent: Vec<String> = seen.lock().unwrap().iter().map(|h| basic(h)).collect();
-        if sent.is_empty() {
-            // git looks for a remote helper named after the scheme as written: git-remote-HTTP
-            // exists only where the file system ignores case, as macOS's does
-            eprintln!("skipped {url}: this git has no remote helper for the scheme");
-            continue;
-        }
-        // git 2.46 to 2.48 send empty credentials, never the password, when the user is empty:
-        // git 610cbc1dfb ("http: allow authenticating proactively") broke it, 3306edb380 in 2.49
-        // mended it
-        if template.contains("://:") && sent.iter().all(|auth| auth.is_empty() || auth == ":") {
-            eprintln!("skipped {url}: this git sends no password with an empty user");
+        // no request at all (no helper for the scheme), or only empty credentials
+        if sent.iter().all(|auth| auth.is_empty() || auth == ":") {
+            skipped.push(template);
             continue;
         }
         assert!(
@@ -236,7 +280,17 @@ fn http_secrets_git_sends_are_the_ones_bead_drops() {
             !sent.iter().any(|auth| auth.contains(secret)),
             "git still sends {secret:?} from {rewritten}"
         );
+        checked.push(template);
     }
+    assert_eq!(
+        skipped, unsent,
+        "the shapes this git sent no secret for are not the ones it is known not to send"
+    );
+    assert_eq!(
+        checked.len(),
+        shapes.len() - unsent.len(),
+        "checked {checked:?}"
+    );
 }
 
 /// Through a logging GIT_SSH_COMMAND, git hands ssh the logins bead keeps, and the password bead
