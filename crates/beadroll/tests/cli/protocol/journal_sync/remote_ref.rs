@@ -1,7 +1,3 @@
-//! The remote's journal ref when it is not what bead published: rolled back, deleted, pointed at a
-//! commit that is no journal, another workspace's, or moved on by someone else before every push
-//! bead makes.
-
 use std::ffi::OsString;
 use std::path::Path;
 
@@ -10,9 +6,6 @@ use beadroll_test_support::{Machine, Sandbox, code, executable, git_on_path, she
 
 use super::{setup, setup_with, two_with};
 
-/// A git wrapper advances the remote journal before every push by adding a commit with the same
-/// tree under identity `audit`, recording each in `counter`. The real push then fails as
-/// non-fast-forward. Other git commands run unchanged.
 fn hostile_git(sandbox: &Sandbox, counter: &Path) -> OsString {
     let folder = sandbox.root().join("hostile-git");
     std::fs::create_dir(&folder).unwrap();
@@ -42,9 +35,6 @@ exec @git@ "$@"
     path
 }
 
-/// A remote journal rolled back to an older commit, and later deleted, is restored from the copy a
-/// machine still holds: its next sync publishes everything again, and a new machine reads the
-/// whole tracker each time.
 #[test]
 fn remote_rollback_and_deleted_ref_restore_from_surviving_copy() {
     let sandbox = crate::sandbox();
@@ -67,9 +57,6 @@ fn remote_rollback_and_deleted_ref_restore_from_surviving_copy() {
     assert_eq!(c.export(), expected);
 }
 
-/// A journal ref that points at a commit without a manifest, the code's `main`, is refused with
-/// MANIFEST_MISSING; once the ref is gone and the journal published again, a sync under another
-/// workspace's name is refused with WORKSPACE_MISMATCH.
 #[test]
 fn manifest_missing_and_foreign_workspace_are_refused() {
     let sandbox = crate::sandbox();
@@ -85,18 +72,12 @@ fn manifest_missing_and_foreign_workspace_are_refused() {
     assert_eq!(code(&elsewhere.run()), "WORKSPACE_MISMATCH");
 }
 
-/// Advance the remote before every push. Claim and sync must each exhaust exactly ROUNDS attempts
-/// with SYNC_CONFLICT, preserving offline edits and leaving no partial claim. Skip backoff with
-/// `backoff@always=skip` and count pushes to prove each round ran. Once the remote stops
-/// changing, sync must publish all remaining work.
 #[test]
 fn retry_exhaustion_retains_local_edits_and_no_partial_claim() {
     let sandbox = crate::sandbox();
     let (a, key) = setup_with(&sandbox, crate::rust_only);
     two_with(&sandbox, &a, crate::rust_only);
     a.bead(["create", "unpublished edit", "--offline"]);
-    // Move the actual local remote forward immediately before each attempted push.
-    // The transport and fast-forward rejection remain real; only backoff is suppressed.
     let counter = sandbox.root().join("rejections");
     let path = hostile_git(&sandbox, &counter);
     let before = a.export();

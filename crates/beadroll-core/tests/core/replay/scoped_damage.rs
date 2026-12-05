@@ -1,7 +1,3 @@
-//! Storage damage stays scoped to the offending event, and replayed state does not depend on
-//! journal delivery order. The merged-parent-cycle command test is the CLI suite's
-//! `replay::merged_cycles`.
-
 use beadroll_test_support::{Json, json, json_id};
 
 mod scale;
@@ -13,7 +9,6 @@ use beadroll_core::replay::replay;
 use beadroll_core::state::{Integrity, State};
 use beadroll_test_support::events::{Event, journal};
 
-/// Events with fixed UUIDv7s, so every order assertion is independent of the clock.
 pub(crate) struct Fixture {
     serial: u64,
 }
@@ -23,7 +18,6 @@ impl Fixture {
         Fixture { serial: 0 }
     }
 
-    /// The next event: `op` by machine `machine`, on `issue` (itself when `None`).
     pub(crate) fn event(
         &mut self,
         op: &str,
@@ -43,7 +37,6 @@ impl Fixture {
             .json()
     }
 
-    /// The tracker's init, and one issue, `ex-ok`, titled `survivor`.
     pub(crate) fn fixture(&mut self) -> (Json, Json) {
         let init = self.event("init", "a", &[], None, json!({"prefix": "ex"}));
         let create = self.event(
@@ -57,12 +50,10 @@ impl Fixture {
     }
 }
 
-/// The state `events` replay to, each in its writer's journal.
 fn replayed(events: &[Json]) -> State {
     replay(journal(events)).unwrap()
 }
 
-/// An integrity row as a JSON object.
 pub(crate) fn row(row: &Integrity) -> Json {
     let mut members = json!({
         "event": (row.event.clone()),
@@ -75,7 +66,6 @@ pub(crate) fn row(row: &Integrity) -> Json {
     members
 }
 
-/// A deterministic text snapshot of export, issue details, integrity rows and pending events.
 pub(crate) fn projection(journal: Journal) -> String {
     let st = replay(journal).unwrap();
     let canonical = |value: &Json| write(value, Format::CANONICAL).unwrap();
@@ -104,12 +94,10 @@ pub(crate) fn projection(journal: Journal) -> String {
     }))
 }
 
-/// The issue `event` created.
 fn issue<'a>(st: &'a State, event: &Json) -> &'a beadroll_core::state::Issue {
     st.issue_named(&json_id(event)).unwrap()
 }
 
-/// A copy of `event` with member `name` set to `value`.
 fn with(event: &Json, name: &str, value: Json) -> Json {
     let mut copy = event.clone();
     if let Json::Object(members) = &mut copy {
@@ -126,7 +114,6 @@ fn malformed_duplicate_order_does_not_change_projection() {
     let build = |variant_first: bool| {
         let mut j = Journal::new();
         j.add(init.clone(), "a", "", JournalOrder::Sequenced);
-        // Corruption in another machine's copy; valid envelope cannot be checked for placement.
         let mut rows = vec![(malformed.clone(), "b"), (create.clone(), "a")];
         if !variant_first {
             rows.reverse();
@@ -141,7 +128,6 @@ fn malformed_duplicate_order_does_not_change_projection() {
         left.hydrated().unwrap().export_records(),
         right.hydrated().unwrap().export_records()
     );
-    // the projection itself, as the name says, and the event ignored in both orders
     assert_eq!(projection(build(true)), projection(build(false)));
     for state in [&left, &right] {
         assert!(
@@ -228,7 +214,6 @@ fn malformed_set_is_atomic_and_cannot_overwrite_internal_state() {
     let st = replayed(&[init, create.clone(), invalid]);
     let survivor = issue(&st, &create);
     assert_eq!(survivor.title(), "survivor");
-    // The create's registers remain unchanged.
     assert_eq!(
         survivor
             .hydrated()
@@ -349,7 +334,6 @@ fn every_clearable_register_preserves_none_against_concurrent_value() {
     let mut f = Fixture::new();
     let (init, create) = f.fixture();
     let uid = json_id(&create);
-    // Q09: the required registers cannot be cleared.
     let clearable: Vec<Field> = REGISTERS
         .into_iter()
         .filter(|field| !REQUIRED_FIELDS.contains(field))

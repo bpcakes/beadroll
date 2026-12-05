@@ -1,14 +1,3 @@
-//! `Sweep.test_sweep`. Verified property (sweep): for every schedule, its fault fired at its
-//! boundary, at most one confirmed owner, generations monotonic, every confirmed claim one the
-//! remote accepted, identical exports, `show` and `claims` everywhere after settling, no waiting
-//! events, integrity entries, pending attempts or forked journals, and each command's answer
-//! consistent with what the remote holds. Measured
-//! by the review: 660 schedules on each of three hosts, plus 660 with `git gc --prune=now` on the
-//! remote after every push and 330 + 330 with the two follow-ups run concurrently; the only
-//! failures were the ten G12 schedules, fixed since that review. `BEAD_SWEEP=full` runs all 660
-//! (`BEAD_SWEEP_GC=1` and `BEAD_SWEEP_CONCURRENT=1` select the variants). Every selected schedule
-//! must pass; each one that fails is named with its violations.
-
 use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -18,33 +7,24 @@ use super::call::{Step, tail};
 use super::run::Run;
 use super::{SLICE, Schedule, Variant, schedules};
 
-/// How a sweep executes each pair of follow-ups.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Execution {
-    /// One follow-up after the other.
     Sequential,
-    /// Both follow-ups at once (`BEAD_SWEEP_CONCURRENT=1`).
     Concurrent,
 }
 
-/// Which schedules a sweep selects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ScheduleSet {
-    /// The thirteen schedules the fast suite runs.
     Slice,
-    /// All 660 (`BEAD_SWEEP=full`).
     Full,
 }
 
-/// What one schedule came to: its violations, and its steps but the setup and the views.
 pub(super) struct Report {
     pub(super) schedule: Schedule,
     pub(super) violations: Vec<String>,
     pub(super) steps: Vec<Step>,
 }
 
-/// Runs one schedule in a sandbox of its own, removed when it is done. A schedule that cannot even
-/// be driven is a result too: a driver error.
 fn run_schedule(schedule: Schedule, variant: Variant) -> Report {
     let mut run = match catch_unwind(|| Run::new(schedule, variant)) {
         Ok(run) => run,
@@ -67,7 +47,6 @@ fn run_schedule(schedule: Schedule, variant: Variant) -> Report {
     }
 }
 
-/// The panic diagnostic recorded for a driver error.
 fn driver_error(panic: &(dyn Any + Send)) -> String {
     let said = panic
         .downcast_ref::<String>()
@@ -77,8 +56,6 @@ fn driver_error(panic: &(dyn Any + Send)) -> String {
     format!("driver error: {said}")
 }
 
-/// Runs `chosen` through `run` in parallel, on as many workers as the machine has cores (each
-/// schedule in a sandbox of its own); the reports in the order of `chosen`.
 fn run_all(chosen: &[Schedule], run: &(dyn Fn(Schedule) -> Report + Sync)) -> Vec<Report> {
     let cores = std::thread::available_parallelism().map_or(4, usize::from);
     let workers = cores.min(chosen.len()).max(1);
@@ -101,8 +78,6 @@ fn run_all(chosen: &[Schedule], run: &(dyn Fn(Schedule) -> Report + Sync)) -> Ve
     reports
 }
 
-/// A failed schedule, for the test's failure: the schedule, its violations, and its steps with
-/// what each answered.
 fn describe(report: &Report, variant: Variant) -> String {
     let Schedule { op, fault, pair } = report.schedule;
     let mut text = format!("{op} {fault} {pair} ({variant:?})\n  violations:\n");
@@ -128,14 +103,10 @@ fn describe(report: &Report, variant: Variant) -> String {
     text
 }
 
-/// Whether the variable `name` is set to `value`.
 fn set(name: &str, value: &str) -> bool {
     std::env::var_os(name).is_some_and(|set| set == value)
 }
 
-/// The schedules a sweep runs: with `full` (`BEAD_SWEEP=full`) every one of `every`, else the
-/// `slice`; in the concurrent variant only the pairs whose letters are in order, each unordered
-/// pair once.
 pub(super) fn selected(
     full: ScheduleSet,
     concurrent: Execution,
@@ -156,8 +127,6 @@ pub(super) fn selected(
     chosen
 }
 
-/// Runs `chosen` through `run` and fails naming every schedule that found a violation, with its
-/// violations and its steps.
 pub(super) fn verdict(
     chosen: &[Schedule],
     variant: Variant,

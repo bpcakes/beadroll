@@ -1,19 +1,8 @@
-//! G09: after settling a receipt, a claim whose push loses a race must retry without corrupting
-//! the in-flight receipt. This `rust_only` test pauses at `claim.before-push` while another
-//! machine publishes.
-//!
-//! `for receipt in stale:` (bead 1910) rebinds `receipt`, the in-flight (events, result) tuple, to
-//! a Path. When the push is then refused because another machine published first, the next round
-//! evaluates `receipt[0]` on a PosixPath: TypeError, a traceback instead of another round.
-
 use beadroll_store::glob_ending;
 use beadroll_test_support::{Gate, beside, printed_id};
 
 use crate::hardening::{TrackerSetup, rust_tracker_machine};
 
-/// G09: after an earlier lost acknowledgement leaves a settled receipt, a claim losing its
-/// first push race must retry successfully. Pause at the first claim.before-push, between
-/// fetch and push, while machine B creates an issue and syncs.
 #[test]
 fn ordinary_contention_after_a_settled_receipt_retries_the_claim() {
     let sandbox = crate::sandbox();
@@ -27,7 +16,6 @@ fn ordinary_contention_after_a_settled_receipt_retries_the_claim() {
         .env("BEAD_TEST_CRASH_AFTER_PUSH", "1")
         .run();
     assert_eq!(lost.returncode(), 99, "{}", lost.stderr);
-    // the accepted claim is found; its receipt is settled
     assert_eq!(a.run(["sync"]).returncode(), 0);
     let receipts = glob_ending(&a.store().join("pending"), ".command");
     assert_eq!(receipts.len(), 1, "{receipts:?}");
@@ -41,7 +29,6 @@ fn ordinary_contention_after_a_settled_receipt_retries_the_claim() {
         |finished| {
             contention.meet(finished, || {
                 b.bead(["create", "B's unrelated work"]);
-                // machine B publishes between A's fetch and A's push
                 b.bead(["sync"]);
             })
         },

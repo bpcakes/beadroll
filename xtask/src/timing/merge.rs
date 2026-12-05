@@ -1,31 +1,15 @@
-//! `timing --merge N`: how long a `bead sync` takes that merges the events another machine wrote
-//! after everything a store of N events holds (`--batch M` of them, ten by default), against a
-//! local bare remote: with the store's projection in place (`seconds`), where the merged events are
-//! applied after it, and removed before each sync (`cold_seconds`), where the journal is replayed,
-//! as every sync did before roll-lqjj.2. With `--concurrent` the store writes a comment of its own
-//! before each merge, so that the events merged were written concurrently with its own, the one
-//! before among them, which the merge before replayed into the projection: the projection then
-//! declines them and the journal is replayed (roll-lqjj.8; events concurrent only with writes left
-//! after the projection would be extended, roll-lqjj.36), and the sync also publishes the store's
-//! write. Evidence, never a gate.
-
 use super::history::{ROTATE_BYTES, Shape, history};
 use super::world::{RUNS, World, bead, profile, write_store};
 use crate::workspace::{Failure, json_string};
 
-/// Whether the timing history makes concurrent local writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MergeHistory {
-    /// Sequential.
     Sequential,
-    /// Concurrent.
     Concurrent,
 }
 
-/// How many events each merge brings when `--batch` does not say.
 pub(crate) const BATCH: usize = 10;
 
-/// Measures; returns the beginning of the line to record.
 pub(crate) fn measure(
     count: usize,
     shape: Shape,
@@ -42,7 +26,6 @@ pub(crate) fn measure(
     here.bead(&["sync"])?;
     let other = here.another(&dir.join("other"))?;
     other.bead(&["sync"])?;
-    // the other machine writes after everything published, publishes, and this one merges
     let mut best = [f64::INFINITY; 2];
     for (cold, best) in [false, true].into_iter().zip(&mut best) {
         for run in 0..RUNS {

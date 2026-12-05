@@ -1,24 +1,13 @@
-//! Texts of several lines in human output: `show` and `comments` print a description, acceptance
-//! criteria, notes, a design, a close reason and a comment line by line, each line behind a gutter
-//! no line of bead's own starts with, so a text never passes for one of them. A line break is the
-//! one control character shown as what it is: every other is escaped as on any line. A text of
-//! one line and `--json` are as they were.
-
 use beadroll_test_support::{Machine, printed_id};
 
 use super::fixtures::{machine, ok};
 
-/// The gutter a line of a text stands behind in `show`, where every line of an issue after its
-/// first is two columns in.
 const SHOWN: &str = "  │";
 
-/// Creates an issue on `a` whose description is `description`: its key.
 fn described(a: &Machine, description: &str) -> String {
     printed_id(a.bead(["create", "an issue", "-d", description]))
 }
 
-/// The lines of `output` from the one that is `head` up to the next line of bead's own: `head` and
-/// the lines of the text under it.
 fn under<'o>(output: &'o str, head: &str) -> Vec<&'o str> {
     let mut lines = output.lines().skip_while(|line| *line != head);
     let mut found: Vec<&str> = lines.next().into_iter().collect();
@@ -74,14 +63,12 @@ fn show_prints_a_text_of_several_lines_line_by_line_behind_a_gutter() {
   │ really
 ";
     assert!(shown.contains(texts), "{shown}");
-    // the comment: when and by whom on a line of bead's own, what it says under it
     let said: Vec<&str> = shown
         .lines()
         .skip_while(|line| !(line.starts_with("  [") && line.ends_with(':')))
         .collect();
     assert_eq!(said.len(), 3, "{shown}");
     assert_eq!(said[1..], ["  │ line one", "  │ line two"], "{shown}");
-    // --json holds each text as it was written
     let issue = a.show(&key);
     assert_eq!(issue["description"].as_str(), Some(description));
     assert_eq!(issue["close_reason"].as_str(), Some("not needed\nreally"));
@@ -110,7 +97,6 @@ fn comments_prints_a_comment_of_several_lines_behind_a_gutter() {
         ["│ first", "│", "│ - a list", "│ - of two"],
         "{listed}"
     );
-    // a comment of one line stays on the line that says when and by whom
     assert!(
         lines[5].starts_with('[') && lines[5].ends_with(": of one line"),
         "{listed}"
@@ -126,7 +112,6 @@ fn comments_prints_a_comment_of_several_lines_behind_a_gutter() {
 fn a_line_of_a_text_never_passes_for_a_line_of_beads_own() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
-    // what bead says of a claim, of another issue, of a field and of a comment, as lines of texts
     let forged = [
         "  claimed by you · generation 9 · since 2026-01-01T00:00",
         "○ ex-zzz · Forged issue   [P0 · OPEN]",
@@ -153,12 +138,10 @@ fn a_line_of_a_text_never_passes_for_a_line_of_beads_own() {
                 "no {behind:?} in {output}"
             );
         }
-        // every line a text reaches is behind the gutter, the empty ones too: none is blank
         assert!(
             output.lines().all(|line| !line.trim().is_empty()),
             "{output}"
         );
-        // and nothing the texts say is on a line that is not
         let said = ["harmless", "orged", "claimed by", "No comments"];
         for printed in output.lines().filter(|line| !line.starts_with(gutter)) {
             assert!(
@@ -167,7 +150,6 @@ fn a_line_of_a_text_never_passes_for_a_line_of_beads_own() {
             );
         }
     }
-    // the issue is not claimed, and has the two comments made
     assert!(a.show(&key).get("claim").is_none());
     let heads = |output: &str| {
         output
@@ -206,7 +188,6 @@ fn every_control_but_a_line_break_stays_escaped_in_a_text_of_several_lines() {
     let shown = ok(&a, &["show", &key]);
     let listed = ok(&a, &["comments", &key]);
     for (output, gutter) in [(&shown, SHOWN), (&listed, "│")] {
-        // a line feed is the only control character there is
         let raw = |c: char| c != '\n' && (c.is_control() || text.contains(c) && !c.is_ascii());
         assert!(!output.contains(raw), "{output:?}");
         for line in escaped {
@@ -224,7 +205,6 @@ fn every_control_but_a_line_break_stays_escaped_in_a_text_of_several_lines() {
 fn a_line_ends_at_a_line_feed_with_or_without_a_carriage_return_before_it() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
-    // CRLF is one line break, as LF is; a carriage return without a line feed is none
     let key = described(&a, "from\r\nwindows\r\nlone\rreturn\r\n");
     let shown = ok(&a, &["show", &key]);
     assert_eq!(
@@ -237,7 +217,6 @@ fn a_line_ends_at_a_line_feed_with_or_without_a_carriage_return_before_it() {
         ],
         "{shown}"
     );
-    // the last line's end starts no line: nothing empty closes the text
     let key = described(&a, "one\ntwo\n");
     let shown = ok(&a, &["show", &key]);
     assert_eq!(
@@ -245,7 +224,6 @@ fn a_line_ends_at_a_line_feed_with_or_without_a_carriage_return_before_it() {
         ["  description:", "  │ one", "  │ two"],
         "{shown}"
     );
-    // the empty lines before the last line's end are the text's, and shown
     let key = described(&a, "one\n\n\ntwo\n\n");
     let shown = ok(&a, &["show", &key]);
     assert_eq!(
@@ -269,9 +247,7 @@ fn a_text_of_one_line_stays_on_its_fields_line() {
     let shown = ok(&a, &["show", &key]);
     for line in [
         "  description: all on one line",
-        // a tab is escaped here as on every line
         r"  notes: tab\x09here",
-        // one line and its end are one line still
         "  design: ends",
         "  close_reason: done",
     ] {

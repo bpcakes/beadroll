@@ -1,6 +1,3 @@
-//! The statuses each command's `--status` takes, and the refusal of a value that is none of them:
-//! it names the value, what the option takes and, for a near miss, the one that was meant.
-
 use std::collections::BTreeSet;
 
 use beadroll_core::code::Code;
@@ -10,11 +7,8 @@ use beadroll_core::text::repr_bytes;
 
 use super::Failure;
 
-/// What `list --status` takes besides a status: every one of them.
 pub(crate) const EVERY_STATUS: &str = "all";
 
-/// The statuses `create` and `update` set as they are. `tombstone` is `bead delete`'s, and
-/// `in_progress` is reached only through a claim.
 const SETTABLE: [&str; 4] = [
     status::OPEN,
     status::BLOCKED,
@@ -22,17 +16,13 @@ const SETTABLE: [&str; 4] = [
     status::CLOSED,
 ];
 
-/// The command a status to set was given to: each takes its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StatusOf {
-    /// `create --status`: the statuses an issue can be created with.
     Create,
-    /// `update --status`: those, and `in_progress`, which claims the issue.
     Update,
 }
 
 impl StatusOf {
-    /// The word this command takes besides the statuses it sets, and what it asks for.
     fn besides(self) -> Option<(&'static str, &'static str)> {
         match self {
             StatusOf::Create => None,
@@ -41,18 +31,10 @@ impl StatusOf {
     }
 }
 
-/// The refusal of `given`, which is no status at all, as the status `command` is to set.
 pub(crate) fn not_settable(given: &[u8], command: StatusOf) -> Failure {
     unknown_status(given, &SETTABLE, command.besides())
 }
 
-/// Refuses a status filter that can match nothing: a value that is neither a status bead sets,
-/// nor one an issue of this tracker has (Beads tools write their own, which an import keeps as
-/// they are), nor `all`. A mistyped status is then never read as "No issues".
-///
-/// `given` holds only the values `list` kept: one that is not UTF-8 is dropped before this, and
-/// matches nothing without an error as every filter's does (`parity::inputs` pins it), and a
-/// blank one is no filter at all. Neither is refused here.
 pub(crate) fn filterable(st: &State, given: &[String]) -> Result<(), Failure> {
     let named = |value: &str| value == EVERY_STATUS || STATUSES.contains(&value);
     if given.iter().all(|value| named(value)) {
@@ -76,8 +58,6 @@ pub(crate) fn filterable(st: &State, given: &[String]) -> Result<(), Failure> {
     }
 }
 
-/// `unknown status 'GIVEN': --status takes A, B or C`, then `, or WORD PURPOSE` for the word taken
-/// `besides` the statuses, then `; did you mean B?` when `given` is close to one of them.
 fn unknown_status(given: &[u8], statuses: &[&str], besides: Option<(&str, &str)>) -> Failure {
     let mut message = format!(
         "unknown status {}: --status takes {}",
@@ -100,7 +80,6 @@ fn unknown_status(given: &[u8], statuses: &[&str], besides: Option<(&str, &str)>
     Failure::new(Code::Validation, message)
 }
 
-/// `a`, `a or b`, `a, b or c`.
 fn either(names: &[&str]) -> String {
     match names.split_last() {
         None => String::new(),
@@ -109,12 +88,6 @@ fn either(names: &[&str]) -> String {
     }
 }
 
-/// The name `given` most likely meant: the first of those nearest to it, letters and digits
-/// alone compared whatever their case (`in-progress` and `Open` are `in_progress` and `open`),
-/// when at most a third of the longer of the two differs, one character at least and never all of
-/// them (`close` is `closed`; `done` is nothing). A name whose length alone differs by more than
-/// that is passed over before any distance is counted, so a long value set against many statuses
-/// costs no more than its length times theirs.
 fn nearest<'n>(given: &str, names: impl Iterator<Item = &'n str>) -> Option<&'n str> {
     let given = folded(given);
     let given_len = given.chars().count();
@@ -124,7 +97,6 @@ fn nearest<'n>(given: &str, names: impl Iterator<Item = &'n str>) -> Option<&'n 
             let other_len = other.chars().count();
             let longer = given_len.max(other_len);
             let allowed = within(longer);
-            // `distance` is never less than the difference in length
             (given_len.abs_diff(other_len) <= allowed)
                 .then(|| (distance(&given, &other), longer, allowed, name))
         })
@@ -133,13 +105,10 @@ fn nearest<'n>(given: &str, names: impl Iterator<Item = &'n str>) -> Option<&'n 
         .map(|(_, _, _, name)| name)
 }
 
-/// How many characters may differ between a value and a name the longer of which has `longer`:
-/// a third of it, and one at least.
 fn within(longer: usize) -> usize {
     (longer / 3).max(1)
 }
 
-/// The letters and digits of `text`, in lower case.
 fn folded(text: &str) -> String {
     text.chars()
         .filter(|c| c.is_alphanumeric())
@@ -147,7 +116,6 @@ fn folded(text: &str) -> String {
         .collect()
 }
 
-/// How many characters must be added, dropped or replaced to turn `a` into `b`.
 fn distance(a: &str, b: &str) -> usize {
     let mut row: Vec<usize> = (0..=b.chars().count()).collect();
     for (at, x) in a.chars().enumerate() {
@@ -220,8 +188,6 @@ mod tests {
 
     #[test]
     fn a_name_whose_length_alone_is_too_far_off_is_never_the_nearest() {
-        // against `abcdefghi`, 9 long, a third of the longer may differ: a name of 5 (3 may
-        // differ) or 14 (4 may) is too far off whatever its letters; one of 6 or 12 is near
         let long = "abcdefghi";
         assert_eq!(nearest(long, ["abcde"].into_iter()), None);
         assert_eq!(nearest(long, ["abcdefghijklmn"].into_iter()), None);
@@ -230,7 +196,6 @@ mod tests {
             nearest(long, ["abcdefghijkl"].into_iter()),
             Some("abcdefghijkl")
         );
-        // a value thousands of characters long is near none of many short names
         let huge = "x".repeat(16_000);
         let many: Vec<String> = (0..1_000).map(|n| format!("status{n}")).collect();
         assert_eq!(nearest(&huge, many.iter().map(String::as_str)), None);
@@ -256,12 +221,10 @@ mod tests {
             "unknown status 'in-progress': --status takes open, blocked, deferred or closed, \
              or in_progress to claim the issue; did you mean in_progress?"
         );
-        // create takes no in_progress, so it is never what was meant there
         assert_eq!(
             said(not_settable(b"in-progress", StatusOf::Create)),
             "unknown status 'in-progress': --status takes open, blocked, deferred or closed"
         );
-        // bytes that are not UTF-8 are shown escaped and are near nothing
         assert_eq!(
             said(unknown_status(b"ope\xff", &["open"], None)),
             "unknown status 'ope\\udcff': --status takes open"

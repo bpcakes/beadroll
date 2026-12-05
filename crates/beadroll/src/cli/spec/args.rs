@@ -1,13 +1,9 @@
-//! Each command's arguments, in declaration order, with the help their pages show.
-
 use super::{ArgSpec, Nargs, flag, opt, positional};
 
 const OFFLINE_LOCAL: ArgSpec = flag(&["--offline"], "offline")
     .help("record locally only; the next sync or online command publishes it");
 const OFFLINE_COORDINATED: ArgSpec = flag(&["--offline"], "offline")
     .help("do not contact the remote; a claim made this way is provisional");
-/// `takeover`'s `--offline`, kept so that it answers as the refusal it is (`VALIDATION`), never
-/// offered as a way to take over provisionally.
 const OFFLINE_REFUSED: ArgSpec =
     flag(&["--offline"], "offline").help("refused: a takeover is only ever coordinated online");
 const REMOTE_COORDINATED: ArgSpec =
@@ -17,7 +13,6 @@ const IDS: ArgSpec = positional("ids", Nargs::OneOrMore)
     .help("issue ids, in full or without the prefix");
 const REASON: ArgSpec = opt(&["-r", "--reason"], "reason");
 
-/// `content_flags`: the fields `create` and `update` set.
 macro_rules! content_flags {
     () => {
         [
@@ -51,7 +46,6 @@ macro_rules! content_flags {
 
 const CONTENT: [ArgSpec; 12] = content_flags!();
 
-/// `filters`: what `list` and `ready` share, `--limit`'s default being the command's.
 const fn filters(limit: &'static str, limit_help: &'static str) -> [ArgSpec; 5] {
     [
         opt(&["-t", "--type"], "type")
@@ -92,7 +86,6 @@ pub(super) const IMPORT: &[ArgSpec] = &[
     DRY_RUN,
 ];
 
-/// `--dry-run`, of `init --import` and `import`.
 const DRY_RUN: ArgSpec = flag(&["--dry-run"], "dry_run")
     .help("say what the import would do and import nothing, asking no remote");
 
@@ -161,7 +154,6 @@ pub(super) const UPDATE: &[ArgSpec] = &[
     REMOTE_COORDINATED,
 ];
 
-/// `claim`'s issues; with `--next`, the one issue it takes from beneath, if any.
 const CLAIM_IDS: ArgSpec = positional("ids", Nargs::OneOrMore)
     .metavar("ID")
     .help("issue ids, in full or without the prefix; with --next, one at most: only its subtree")
@@ -198,7 +190,6 @@ pub(super) const TRANSITION: &[ArgSpec] = &[
     REMOTE_COORDINATED,
 ];
 
-/// `close` takes `reopen`'s and `delete`'s arguments, and `--recursive`, which only it has.
 pub(super) const CLOSE: &[ArgSpec] = &[
     TRANSITION[0],
     TRANSITION[1],

@@ -1,7 +1,3 @@
-//! V3: what bead reads that is not the text it expects: non-UTF-8 identity and text on the command
-//! line and in the environment, import records whose members have the wrong shape, and a folder of
-//! the coordination ref whose name is not UTF-8.
-
 use crate::commands::fixtures::record_fields;
 
 mod non_utf8_identity_and_text {
@@ -10,15 +6,8 @@ mod non_utf8_identity_and_text {
 
     use beadroll_test_support::{Machine, json, parse_json};
 
-    /// A variable bead reads its identity from, and the bytes it holds.
     type Variable<'a> = (&'a str, &'a [u8]);
 
-    /// Verified (V3): non-UTF-8 identity or text arriving through argv or the environment
-    /// (--actor, BEAD_THREAD on claim and on update --claim, BEAD_AGENT, BEAD_ACTOR, --author) is a
-    /// structured VALIDATION error and writes nothing; F07 holds for argv/env. The review measured
-    /// 6 cases on an initialised, synced machine, all rc 1 with
-    /// {"error":{"code":"VALIDATION","message":"text is not valid UTF-8"}}, no traceback, export
-    /// byte-identical afterwards and info pending_ownership == [].
     #[test]
     fn non_utf8_identity_and_text_are_validation_and_write_nothing() {
         let sandbox = crate::sandbox();
@@ -84,17 +73,10 @@ mod import_shape_errors {
     use beadroll_core::json::{Format, Object, write};
     use beadroll_test_support::{Json, Machine, code, json};
 
-    /// The test's comment, `{"id": 1, "author": "a", "text": "t", "created_at": None}`, with `id`
-    /// and `text` as given.
     fn comment(id: Json, text: Json) -> Json {
         json!({"id": id, "author": "a", "text": text, "created_at": null})
     }
 
-    /// Verified (V3): import records whose labels or dependencies have the wrong container type,
-    /// or whose comment members have a wrong-typed id or text, are rejected with VALIDATION (no
-    /// traceback) and leave no integrity entries. The review measured 6 single-record files
-    /// (labels "a,b" and [1], dependencies as a dict and as a str, comment id 1.5, comment text 5):
-    /// all 6 VALIDATION, and info integrity == [] afterwards.
     #[test]
     fn import_shape_errors_are_validation() {
         let sandbox = crate::sandbox();
@@ -150,8 +132,6 @@ mod foreign_folder_default_quote_path {
 
     use beadroll_test_support::Machine;
 
-    /// Git with byte arguments, so that path names need not be UTF-8, run in `repo` with
-    /// `data` on its standard input; what it printed, or the test fails with its standard error.
     fn git(repo: &Path, args: &[&[u8]], data: Option<&[u8]>) -> Vec<u8> {
         let mut command = beadroll_test_support::git_command();
         command
@@ -178,12 +158,10 @@ mod foreign_folder_default_quote_path {
         output.stdout
     }
 
-    /// Bytes without surrounding ASCII whitespace.
     fn strip(bytes: &[u8]) -> Vec<u8> {
         bytes.trim_ascii().to_vec()
     }
 
-    /// The NUL-terminated entries `ls-tree -z` printed, the empty ones left out.
     fn entries(listing: &[u8]) -> Vec<Vec<u8>> {
         listing
             .split(|byte| *byte == 0)
@@ -192,7 +170,6 @@ mod foreign_folder_default_quote_path {
             .collect()
     }
 
-    /// `entries` as `mktree -z` reads them: each one terminated by a NUL.
     fn terminated(entries: &[Vec<u8>]) -> Vec<u8> {
         let mut bytes = Vec::new();
         for entry in entries {
@@ -202,14 +179,10 @@ mod foreign_folder_default_quote_path {
         bytes
     }
 
-    /// The tree entry `040000 tree SHA<TAB>NAME`.
     fn tree_entry(sha: &[u8], name: &[u8]) -> Vec<u8> {
         [b"040000 tree ".as_slice(), sha, b"\t".as_slice(), name].concat()
     }
 
-    /// A commit on the coordination ref of `bare` adding
-    /// `events/<name>/000001.jsonl` (empty), as a foreign writer would; `name` is raw bytes and
-    /// need not be UTF-8.
     fn add_foreign_folder(bare: &Path, name: &[u8]) {
         let reference: &[u8] = b"refs/beads/journal";
         let tip = strip(&git(bare, &[b"rev-parse", reference], None));
@@ -261,7 +234,6 @@ mod foreign_folder_default_quote_path {
         git(bare, &[b"update-ref", reference, &commit], None);
     }
 
-    /// The names in `dir`, as bytes, sorted.
     fn listing(dir: &Path) -> Vec<Vec<u8>> {
         let mut names: Vec<Vec<u8>> = std::fs::read_dir(dir)
             .expect("the events folder")
@@ -271,11 +243,6 @@ mod foreign_folder_default_quote_path {
         names
     }
 
-    /// Verified (V3): a coordination-ref folder events/<name>/000001.jsonl whose name is not
-    /// UTF-8 (caf\xe9) or holds U+2028 does not crash sync under git's default core.quotePath
-    /// (empty GIT_CONFIG_GLOBAL, GIT_CONFIG_NOSYSTEM=1): git ASCII-escapes the path, so it decodes,
-    /// and the folder is skipped because the path pattern no longer matches. The review measured
-    /// sync rc 0 for both names (the crash needs core.quotePath=false, a separate finding).
     #[test]
     fn non_utf8_ref_folder_does_not_crash_sync_under_default_quotepath() {
         let sandbox = crate::sandbox();
@@ -302,11 +269,6 @@ mod foreign_folder_default_quote_path {
     }
 }
 
-/// An identity that holds nothing, or whose parts would print another identity's owner label, is
-/// `VALIDATION` before anything is read or written: a claim's owner is its label
-/// (`agent:thread@machine`, or a name), so `a:b` with `c` and `a` with `b:c`, or a name ending in
-/// `@` and a machine id, would hold or end another's claim. An empty `--actor` is refused, never
-/// passed over for `BEAD_ACTOR`; a name like `alice@example.com` and a thread holding `:` are fine.
 #[test]
 fn identities_that_hold_nothing_or_print_another_label_are_refused() {
     use beadroll_test_support::{Machine, code};
@@ -349,7 +311,6 @@ fn identities_that_hold_nothing_or_print_another_label_are_refused() {
         .env("BEAD_ACTOR", "alice@example.com");
     let fine = fine.run();
     assert_eq!(fine.returncode(), 0, "{}", fine.stderr);
-    // a name is the whole label: an agent holding ':' beside it prints nothing that collides
     let named = machine
         .cmd(["ready", "--json"])
         .agent("a:b")

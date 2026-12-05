@@ -1,6 +1,3 @@
-//! An accepted receipt carries commitment across invocations, even when the confirming command
-//! failed before it could retire its pending twin.
-
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 
@@ -69,8 +66,6 @@ fn a_confirmed_attempts_receipt_recovers_commitment_without_another_transaction(
     assert_eq!(a.show(&key)["claim"], accepted);
 }
 
-/// A recognised retry succeeds and must retire any newer unaccepted settled receipts of the same
-/// actor rather than leaking them in `pending/`.
 #[test]
 fn a_recognised_retry_retires_newer_unaccepted_receipts() {
     let sandbox = sandbox();
@@ -85,15 +80,12 @@ fn a_recognised_retry_retires_newer_unaccepted_receipts() {
     );
     let error = claim_command(&ws, &actor, &key).expect_err("stopped after confirmation");
     assert_eq!(error.code(), Code::Io);
-    // Sync removes the confirmed pending .json while keeping its accepted .command receipt.
     synchronise(&ws, &Endpoint::at(sandbox.origin())).expect("sync confirms");
     assert!(pending_files(&ws).is_empty());
     let receipts = glob_ending(&ws.dir.join("pending"), ".command");
     assert_eq!(receipts.len(), 1);
     let accepted_receipt = std::fs::read(&receipts[0]).expect("accepted receipt bytes");
 
-    // Place a lexically newer settled unaccepted receipt for the same actor (as left by a later
-    // fenced attempt that never landed).
     let newer = ws
         .dir
         .join("pending")
@@ -123,8 +115,6 @@ fn a_recognised_retry_retires_newer_unaccepted_receipts() {
     );
 }
 
-/// A coordinated command that emits sequential journal events without an ownership attempt leaves
-/// those events local and must mark the workspace unpublished.
 #[test]
 fn a_coordinated_sequential_only_write_marks_the_workspace_unpublished() {
     let sandbox = sandbox();
@@ -155,7 +145,6 @@ fn a_coordinated_sequential_only_write_marks_the_workspace_unpublished() {
     );
 }
 
-/// Restores a directory's permissions on drop so temporary test cleanup always succeeds.
 struct RestoreMode(PathBuf, u32);
 
 impl Drop for RestoreMode {
@@ -164,9 +153,6 @@ impl Drop for RestoreMode {
     }
 }
 
-/// When an accepted receipt matches this retry but retiring a newer unaccepted receipt fails,
-/// commitment is still recorded immediately on the workspace and the matching receipt stays on
-/// disk so a subsequent retry still recognises it without entering the builder.
 #[test]
 fn a_recognised_retry_records_commitment_even_when_retiring_newer_receipts_fails() {
     if skipped_as_root("chmod 0500 on pending/ does not block unlink as root") {
@@ -244,7 +230,6 @@ fn a_recognised_retry_records_commitment_even_when_retiring_newer_receipts_fails
     assert!(glob_ending(&pending, ".command").is_empty());
 }
 
-/// Writes a lexically older settled unaccepted receipt for `actor` in `ws`'s `pending/`.
 fn write_older_receipt(ws: &beadroll_store::Workspace, actor: &beadroll_store::Actor) -> PathBuf {
     let pending = ws.dir.join("pending");
     std::fs::create_dir_all(&pending).unwrap();
@@ -258,10 +243,6 @@ fn write_older_receipt(ws: &beadroll_store::Workspace, actor: &beadroll_store::A
     older
 }
 
-/// When an ownership-only lost acknowledgement is recovered by the next round's merge on a fresh
-/// workspace (with no prior sequential append), commitment and merged remote counts are recorded
-/// before retiring older deferred receipts; if that retirement fails, the attempt's own receipt
-/// stays on disk for retry.
 #[test]
 fn a_recovered_lost_acknowledgement_records_commitment_before_receipt_cleanup_fails() {
     let sandbox = sandbox();
@@ -288,9 +269,6 @@ fn a_recovered_lost_acknowledgement_records_commitment_before_receipt_cleanup_fa
     let (result, met) = alongside(
         || claim_command(&ws, &actor, &key),
         |done| {
-            // Confirm round 1's ownership-only attempt is still unconfirmed locally, then replace
-            // the older receipt with a directory so retiring it fails portably (even as root)
-            // during Recovery::check.
             gate.meet(done, || {
                 assert!(
                     glob_ending(&claims, ".json").is_empty(),
@@ -319,7 +297,6 @@ fn a_recovered_lost_acknowledgement_records_commitment_before_receipt_cleanup_fa
         "bead info must see zero unpublished events once lost-ack recovery saved counts"
     );
     std::fs::remove_dir(&older).unwrap();
-    // Our own accepted receipt survived the cleanup failure so a retry still recognises it.
     assert_eq!(glob_ending(&pending, ".command").len(), 1);
     let retry = workspace(
         &a,
@@ -344,10 +321,6 @@ fn a_recovered_lost_acknowledgement_records_commitment_before_receipt_cleanup_fa
     assert!(b.show(&key).get("claim").is_some());
 }
 
-/// After an accepted claim is confirmed in `claims/`, its pending `.json` twin is removed before
-/// older deferred receipts are retired, while its `.command` receipt stays until retirement
-/// succeeds: if retiring an older receipt fails with `IO`, `bead show` and `bead info` must not
-/// report the confirmed claim as pending, and a retry must still recognise the accepted receipt.
 #[test]
 fn a_confirmed_claim_drops_its_pending_twin_before_retiring_older_receipts() {
     let sandbox = sandbox();
@@ -370,8 +343,6 @@ fn a_confirmed_claim_drops_its_pending_twin_before_retiring_older_receipts() {
     let (result, met) = alongside(
         || claim_command(&ws, &actor, &key),
         |done| {
-            // Make retiring the older receipt fail portably (even as root) after `settle` already
-            // scheduled it for post-success retirement.
             gate.meet(done, || {
                 std::fs::remove_file(&older).unwrap();
                 std::fs::create_dir(&older).unwrap();

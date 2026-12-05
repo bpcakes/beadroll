@@ -1,5 +1,3 @@
-//! Which `bead` the tests run, checked from the test root that supplies the default.
-
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -18,7 +16,6 @@ fn machines_run_bead_under_test_or_else_the_binary_cargo_built() {
 #[test]
 fn a_machine_with_its_own_binary_runs_it_beside_the_others() {
     let sandbox = crate::sandbox();
-    // Keep the utility name: multicall coreutils selects echo from argv[0].
     let own = sandbox.root().join("echo");
     std::os::unix::fs::symlink("/bin/echo", &own).unwrap();
     let usual = Machine::new(&sandbox, "usual");
@@ -42,7 +39,6 @@ fn a_machine_runs_in_its_checkout_with_its_own_identity_and_nothing_inherited() 
     let machine = Machine::new(&sandbox, "m").with_bead(&env);
     let shown = machine.cmd(["pwd"]).run();
     assert_eq!(shown.returncode(), 0, "{}", shown.stderr);
-    // `env pwd` prints the directory it ran in.
     assert_eq!(
         PathBuf::from(shown.stdout.trim()),
         machine.checkout().canonicalize().unwrap()
@@ -81,9 +77,6 @@ fn a_rust_only_machine_runs_the_binary_cargo_built_whatever_bead_under_test_says
         PathBuf::from(env!("CARGO_BIN_EXE_bead"))
     );
 }
-
-// The sandboxes below take the value of BEAD_UNDER_TEST as given, not from the environment, which
-// a test cannot set for itself alone; so these tests pass whatever the run's own variables say.
 
 #[test]
 fn bead_under_test_names_every_machines_bead_unless_a_machine_has_its_own() {

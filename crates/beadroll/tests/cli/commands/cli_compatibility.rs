@@ -1,7 +1,3 @@
-//! What a Beads user expects of the command line: global options in any position, standard input
-//! and commands of several ids, the JSON error envelopes, the workspace configuration, what an
-//! import keeps, and the metadata events carry.
-
 use std::path::Path;
 
 use beadroll_core::text::is_space;
@@ -9,7 +5,6 @@ use beadroll_test_support::{
     Json, Machine, Sandbox, code, json, json_id, json_ids, json_line, parse_json,
 };
 
-/// A sandbox and machine `compat`, whose tracker (prefix `ex`) holds issues X and Y.
 fn set_up() -> (Sandbox, Machine, String, String) {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "compat");
@@ -19,7 +14,6 @@ fn set_up() -> (Sandbox, Machine, String, String) {
     (sandbox, a, x, y)
 }
 
-/// The record `key` of a Beads export: the first line that names it.
 fn record(export: &str, key: &str) -> Json {
     export
         .lines()
@@ -175,7 +169,6 @@ fn workspace_config_cannot_escape_home() {
         );
         assert_eq!(code(&p), "CONFIG", "{wid}");
     }
-    // and nothing written where either names
     assert!(!absolute.exists(), "{}", absolute.display());
     assert!(
         !a.home().join("../escaped-relative").exists(),
@@ -247,7 +240,6 @@ fn metadata_excludes_local_machine_identifiers() {
         format!("{}@", user()),
     ];
     let events = journal_events(&a.store());
-    // a journal read as none, its layout changed, would leave every check below unmade
     assert!(
         !events.is_empty(),
         "no event read from the store's journals"
@@ -268,12 +260,11 @@ fn metadata_excludes_local_machine_identifiers() {
     }
 }
 
-/// Every event in the store's journals, `events/*/*.jsonl`.
 fn journal_events(store: &Path) -> Vec<Json> {
     let mut events = Vec::new();
     for replica in std::fs::read_dir(store.join("events")).unwrap() {
         let Ok(segments) = std::fs::read_dir(replica.unwrap().path()) else {
-            continue; // not a directory
+            continue;
         };
         for segment in segments {
             let path = segment.unwrap().path();
@@ -286,7 +277,6 @@ fn journal_events(store: &Path) -> Vec<Json> {
     events
 }
 
-/// The user's home from `HOME`, else the password database, without a trailing slash.
 fn user_home() -> String {
     let home = std::env::var("HOME").unwrap_or_else(|_| {
         let user = nix::unistd::User::from_uid(nix::unistd::Uid::current());
@@ -298,14 +288,11 @@ fn user_home() -> String {
     }
 }
 
-/// The machine's hostname.
 fn hostname() -> String {
     let name = rustix::system::uname();
     name.nodename().to_string_lossy().into_owned()
 }
 
-/// The user's login name: the first of `LOGNAME`, `USER`, `LNAME`
-/// and `USERNAME` that is set, else the password database's.
 fn user() -> String {
     ["LOGNAME", "USER", "LNAME", "USERNAME"]
         .into_iter()

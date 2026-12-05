@@ -1,9 +1,3 @@
-//! G50: `machines --name` never replaces an `aliases.json` it could not read with one holding only
-//! the new name.
-//!
-//! G50: `machines --name` treats an aliases.json it cannot read or parse as empty and replaces it
-//! with a file holding only the new name: every other machine name is lost, with exit 0.
-
 use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
@@ -11,19 +5,14 @@ use std::path::{Path, PathBuf};
 use beadroll_core::json::{Format, write};
 use beadroll_test_support::{Json, Machine, Run, Sandbox, json, parse_json, skipped_as_root};
 
-/// `OTHERS`: the names of two other machines, which every test expects to survive.
 fn others() -> Json {
     json!({"abcd0001": "desktop", "abcd0002": "ci"})
 }
 
-/// The aliases as one-space-indented JSON with a final newline.
 fn well_formed() -> String {
     write(&others(), Format::INDENTED).expect("the names") + "\n"
 }
 
-/// Machine g50, its tracker initialised with the prefix `ex`, and the path
-/// of its `aliases.json`. Should a test fail with the file unreadable, the sandbox's drop makes
-/// it writable again, which is all its removal needs.
 fn setup(sandbox: &Sandbox) -> (Machine, PathBuf) {
     let machine = Machine::new(sandbox, "g50");
     machine.bead(["init", "--prefix", "ex"]);
@@ -31,9 +20,6 @@ fn setup(sandbox: &Sandbox) -> (Machine, PathBuf) {
     (machine, aliases)
 }
 
-/// `name_over`: `machines --name OWN=new`, `OWN` the machine's own id, over an `aliases.json`
-/// holding `text` with the permissions `mode`: what it answered, and what the file holds after
-/// it, read back with mode 0600.
 fn name_over(machine: &Machine, aliases: &Path, text: &str, mode: u32) -> (Run, String) {
     let own = format!("{}=new", machine.id());
     std::fs::write(aliases, text).unwrap();
@@ -44,13 +30,10 @@ fn name_over(machine: &Machine, aliases: &Path, text: &str, mode: u32) -> (Run, 
     (named, after)
 }
 
-/// `check_kept`: `machines --name` over `text` either refuses, with a structured error and the
-/// file left exactly as it was, or goes through and keeps every name that was there.
 fn check_kept(machine: &Machine, aliases: &Path, label: &str, text: &str, mode: u32) {
     let (named, after) = name_over(machine, aliases, text, mode);
     assert!(!named.crashed(), "{label}: {}", named.stderr);
     if named.returncode() != 0 {
-        // Refused: a structured error and the file left exactly as it was.
         let answer = parse_json(&named.stderr)
             .unwrap_or_else(|error| panic!("{label}: {error}: {}", named.stderr));
         let has_error = answer
@@ -62,7 +45,6 @@ fn check_kept(machine: &Machine, aliases: &Path, label: &str, text: &str, mode: 
             "{label}: refused, but aliases.json was rewritten anyway"
         );
     } else {
-        // Accepted: every name that was there survives.
         let others = others();
         let names = others.as_object().expect("the names");
         for (ident, alias) in names {
@@ -75,8 +57,6 @@ fn check_kept(machine: &Machine, aliases: &Path, label: &str, text: &str, mode: 
     }
 }
 
-/// G50: a hand edit that leaves a trailing comma (or a BOM) makes `machines --name` drop every
-/// other name; a well-formed file is merged.
 #[test]
 fn a_hand_edited_file_with_a_trailing_comma_keeps_every_name() {
     let sandbox = crate::sandbox();
@@ -89,7 +69,6 @@ fn a_hand_edited_file_with_a_trailing_comma_keeps_every_name() {
     expected.insert("abcd0002".into(), json!("ci"));
     expected.insert(machine.id(), json!("new"));
     let expected = Json::from(expected);
-    // dicts compare without regard to order, and so do the objects of `Json`
     assert_eq!(merged, expected);
     let cases = [
         (
@@ -103,7 +82,6 @@ fn a_hand_edited_file_with_a_trailing_comma_keeps_every_name() {
     }
 }
 
-/// G50: an aliases.json that is not an object is replaced by one holding only the new name.
 #[test]
 fn a_file_of_the_wrong_shape_keeps_every_name() {
     let sandbox = crate::sandbox();
@@ -112,8 +90,6 @@ fn a_file_of_the_wrong_shape_keeps_every_name() {
     check_kept(&machine, &aliases, "list", text, 0o600);
 }
 
-/// G50: an aliases.json bead cannot read (EACCES) is replaced, since renaming needs only the
-/// directory to be writable. Skipped as root, who reads files of mode 0.
 #[test]
 fn an_unreadable_file_keeps_every_name() {
     if skipped_as_root("root reads mode-0 files") {

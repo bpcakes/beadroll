@@ -1,6 +1,3 @@
-//! Store API tests for coordination refs, shared machine homes, actor detection, remembered
-//! remotes, attempt reading and the journal's lines read back. Names preserve findings-ledger
-//! references.
 #![cfg(test)]
 
 mod commands;
@@ -20,8 +17,6 @@ use std::sync::Arc;
 
 use beadroll_store::Settings;
 
-/// Settings as a `bead` run with `vars` (and the test's own environment, less anything of the
-/// developer's harness, store or repository) would have them, its store at `home`.
 pub(crate) fn settings(home: &Path, vars: &[(&str, &str)]) -> Arc<Settings> {
     let mut all: BTreeMap<OsString, OsString> = std::env::vars_os()
         .filter(|(name, _)| {

@@ -1,15 +1,9 @@
-//! The tracked configuration's known fields read with their types, preserving its public map.
-
 use std::fmt;
 
 use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
 
 use crate::json::{self, Object, ParseError, Value};
 
-/// Reads the known text and boolean fields directly, moving them into the configuration's
-/// public map. Unknown fields stay generic and retain their written positions. A type mismatch
-/// falls back to the generic reader so final duplicate values and established validation
-/// diagnostics, including a nonobject root, remain the caller's decision.
 pub fn read(bytes: &[u8]) -> Result<Value, ParseError> {
     match json::deserialize::<Configuration>(bytes) {
         Ok(config) => Ok(Value::from(config.0)),

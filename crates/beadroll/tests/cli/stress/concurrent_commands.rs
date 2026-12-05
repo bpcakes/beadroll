@@ -1,14 +1,3 @@
-//! A six-machine concurrency model with 24 editable
-//! issues and 12 issues reserved for ownership operations. Ten waves run fifty commands per
-//! machine concurrently. Machines `wave % 6` and `(wave + 2) % 6` substitute reads for ownership
-//! and sync while their other writes publish normally.
-//!
-//! After each wave, sync twice and compare exports, details, pending state and integrity across
-//! the fleet. Successful command receipts determine expected owners and monotonic generations. An
-//! independent detail-based oracle checks blockers and readiness, and every accepted claim must
-//! remain visible. Worker seeds are `20261007 + wave * 101 + machine * 907`; each worker has its
-//! own deterministic random stream and command interleaving.
-
 use beadroll_test_support::{Json, Machine, Run, json_id, reported_code};
 
 mod oracle;
@@ -21,16 +10,12 @@ use super::{
     Rng, details, each, joined, machines, missing, realized, reply, run_json, sorted, viewed, words,
 };
 
-/// Whether a stress worker is isolated from the remote.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Connectivity {
-    /// The worker reaches the remote.
     Connected,
-    /// The worker is cut off: it reads (`show`, `info`) where a connected one claims or syncs.
     Partitioned,
 }
 
-/// What a worker's step does.
 #[derive(Clone, Copy, Debug)]
 enum Action {
     Show,
@@ -47,7 +32,6 @@ enum Action {
     Sync,
 }
 
-/// The worker's actions and selection weights.
 const ACTIONS: [(Action, usize); 12] = [
     (Action::Show, 28),
     (Action::List, 8),
@@ -63,8 +47,6 @@ const ACTIONS: [(Action, usize); 12] = [
     (Action::Sync, 6),
 ];
 
-/// The codes a refused command may report: domain refusals, and the remote moving or failing
-/// under six machines at once; never a failure of bead.
 const ALLOWED: [&str; 9] = [
     "ALREADY_CLAIMED",
     "NOT_OWNER",
@@ -77,17 +59,12 @@ const ALLOWED: [&str; 9] = [
     "REMOTE_UNREACHABLE",
 ];
 
-/// The issues the workers draw from.
 struct Keys {
-    /// Editable issues, including every issue a worker creates.
     editable: Vec<String>,
-    /// The issues only claimed, taken over and released (`owned`).
     owned: Vec<String>,
-    /// Every issue (`allkeys`).
     all: Vec<String>,
 }
 
-/// A command a worker ran, as the transcript keeps it.
 struct Row {
     wave: usize,
     machine: usize,
@@ -114,7 +91,6 @@ impl std::fmt::Debug for Row {
     }
 }
 
-/// A successful claim, takeover or release, and the claim it took or ended.
 struct Receipt {
     op: String,
     key: String,
@@ -135,7 +111,6 @@ impl std::fmt::Debug for Receipt {
 }
 
 impl Receipt {
-    /// `op` on `key`, which took or ended the claim `held`.
     fn of(op: &str, key: &str, held: &Json) -> Receipt {
         let generation = held["generation"].as_i64();
         Receipt {
@@ -152,7 +127,6 @@ impl Receipt {
     }
 }
 
-/// One worker's results, created keys and receipts for a wave.
 #[derive(Default)]
 struct Done {
     rows: Vec<Row>,
@@ -160,8 +134,6 @@ struct Done {
     receipts: Vec<Receipt>,
 }
 
-/// One machine's fifty commands in a wave. `claims` maps issues to this worker's receipt claims;
-/// a release must find its claim there.
 fn work(
     machine: &Machine,
     (mi, wave, seed): (usize, usize, u64),
@@ -207,7 +179,6 @@ fn work(
     done
 }
 
-/// The worker's command at `step`.
 fn command(
     rng: &mut Rng,
     (mi, wave, step): (usize, usize, usize),
@@ -261,9 +232,6 @@ fn command(
 }
 
 impl Done {
-    /// What a successful command leaves: a new issue's key; for a claim or a takeover, a receipt
-    /// of the claim it printed, which is the machine's claim on that issue from now on; for a
-    /// release, a receipt of the claim it ended, which must be one of the machine's own.
     fn record(&mut self, row: &Row, run: &Run, claims: &mut BTreeMap<String, Json>) {
         let val = reply(run, row);
         let key = row.args.get(1).cloned().unwrap_or_default();
@@ -287,15 +255,11 @@ impl Done {
     }
 }
 
-/// The model's run: the fleet, the issues, the receipts and what happened so far.
 struct Fleet {
     machines: Vec<Machine>,
     keys: Keys,
-    /// Every receipt, wave after wave (`histories`).
     histories: Vec<Receipt>,
-    /// Each machine's claims by issue, from its own receipts (`workerclaims`).
     claims: Vec<BTreeMap<String, Json>>,
-    /// Each owned issue's last generation at a checkpoint (`generations`).
     generations: BTreeMap<String, i64>,
     operations: usize,
     counts: BTreeMap<String, usize>,
@@ -303,8 +267,6 @@ struct Fleet {
     started: Instant,
 }
 
-/// `run_concurrent_stress`: `waves` waves of `per_wave` commands from each machine, seeded from
-/// `seed`, each wave checked; the run, once it has passed.
 fn run_concurrent_stress(waves: usize, per_wave: usize, seed: u64) -> Fleet {
     let started = Instant::now();
     let sandbox = crate::sandbox();
@@ -349,8 +311,6 @@ fn run_concurrent_stress(waves: usize, per_wave: usize, seed: u64) -> Fleet {
 }
 
 impl Fleet {
-    /// Wave `wave`: every machine's worker at once, a thread each, then what they did gathered in
-    /// the machines' order.
     fn wave(&mut self, wave: usize, per_wave: usize, seed: u64) {
         let keys = &self.keys;
         let done: Vec<Done> = std::thread::scope(|scope| {
@@ -376,7 +336,6 @@ impl Fleet {
         }
     }
 
-    /// Checks after wave `wave`.
     fn check(&mut self, wave: usize) {
         for machine in self.machines.iter().chain(&self.machines) {
             let r = machine.bead(["sync"]).expect("a sync report");
@@ -414,9 +373,6 @@ impl Fleet {
         );
     }
 
-    /// The claim each owned issue must have, from the receipts: the claim of the highest
-    /// generation, or none if that claim was released. One claim to a generation, and a
-    /// generation that never goes back from one checkpoint to the next.
     fn expected_claims(&mut self) -> BTreeMap<String, Option<String>> {
         let mut expected = BTreeMap::new();
         for key in &self.keys.owned {
@@ -446,8 +402,6 @@ impl Fleet {
     }
 }
 
-/// Ten waves in which six machines, two of them partitioned, run fifty seeded commands each at
-/// once: 3,000 commands, the fleet checked after every wave.
 #[test]
 #[ignore = "stress: randomised models"]
 fn six_machine_3000_concurrent_commands_with_partitions() {

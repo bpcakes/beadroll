@@ -1,7 +1,3 @@
-//! The first audit's fixture (`ReplayAuditFixture`): a history of an `init` and the issue
-//! `au-one` on machine `seed`, the events a test adds, and the snapshot of what a reader sees,
-//! which `properties`, `ancestry`, `quarantine` and `readiness` share.
-
 use beadroll_core::event::Field;
 use beadroll_core::journal::Journal;
 use beadroll_core::json::{Format, Object, write};
@@ -11,15 +7,11 @@ use beadroll_core::state::{Integrity, Issue, State};
 use beadroll_test_support::events::journal;
 use beadroll_test_support::{Json, json};
 
-/// A cause no journal holds.
 pub(crate) const MISSING: &str = "6f2c1b9a-3d4e-4f50-8a61-7b8c9d0e1f2a";
 
-/// The audit's history: an `init` and the issue `au-one` on machine `seed`, then whatever a test
-/// adds. Ids carry the event's number in their clock and their random bits, so they sort as made.
 pub(crate) struct Fixture {
     pub(crate) events: Vec<Json>,
     counter: u128,
-    /// The id of `au-one`'s create.
     pub(crate) issue: String,
 }
 
@@ -41,7 +33,6 @@ impl Fixture {
         f
     }
 
-    /// Records an event as the audit wrote them; returns its id.
     pub(crate) fn event(
         &mut self,
         op: &str,
@@ -67,7 +58,6 @@ impl Fixture {
         eid
     }
 
-    /// A create on `seed` after the last event, its title its key.
     pub(crate) fn create(&mut self, key: &str) -> String {
         let last = self.last();
         self.event(
@@ -79,7 +69,6 @@ impl Fixture {
         )
     }
 
-    /// The id of the last event.
     pub(crate) fn last(&self) -> String {
         self.events
             .last()
@@ -89,7 +78,6 @@ impl Fixture {
             .to_owned()
     }
 
-    /// Modifies the recorded event `eid` in place.
     pub(crate) fn edit(&mut self, eid: &str, change: impl FnOnce(&mut Object)) {
         let event = self
             .events
@@ -100,7 +88,6 @@ impl Fixture {
         }
     }
 
-    /// Every event, each in its own machine's journal (an event that names none in machine `a`'s).
     pub(crate) fn journal(&self) -> Journal {
         journal(&self.events)
     }
@@ -110,19 +97,16 @@ impl Fixture {
     }
 }
 
-/// A `set` payload writing one field.
 pub(crate) fn fields(field: Field, value: Json) -> Json {
     let mut fields = Object::new();
     fields.insert(field.name().into(), value);
     json!({"fields": (Json::from(fields))})
 }
 
-/// The issue `uid`.
 pub(crate) fn issue<'a>(st: &'a State, uid: &str) -> &'a Issue {
     st.issue_named(uid).unwrap()
 }
 
-/// The alternatives of a disputed field, if it is disputed.
 pub(crate) fn conflict(st: &State, issue: &Issue, field: Field) -> Option<Vec<Alternative>> {
     st.conflicts(issue.hydrated().unwrap())
         .into_iter()
@@ -138,8 +122,6 @@ fn integrity_row(row: &Integrity) -> Json {
     out
 }
 
-/// Everything a reader sees of a journal: the export, every issue in full, what is ready,
-/// integrity and pending events.
 pub(crate) fn snapshot(journal: Journal) -> String {
     let st = replay(journal).unwrap();
     let issues = st.issues_by_key();

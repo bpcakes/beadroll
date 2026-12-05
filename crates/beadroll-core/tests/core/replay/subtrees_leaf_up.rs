@@ -1,13 +1,8 @@
-//! `State::subtrees_leaf_up`, the order `bead close --recursive` writes in: each root and every
-//! issue beneath it once, each after everything beneath it, children in the order they were
-//! created, through loops and at any depth.
-
 use beadroll_core::id::EventId;
 use beadroll_test_support::{Json, json};
 
 use super::properties::fixture::Fixture;
 
-/// Makes `child` a child of `parent` after the last event.
 fn adopt(f: &mut Fixture, child: &str, parent: &str) {
     let last = f.last();
     f.event(
@@ -33,16 +28,13 @@ fn every_issue_comes_after_those_beneath_it_and_each_once() {
     let second = f.create("au-second");
     let deep = f.create("au-deep");
     let other = f.create("au-other");
-    // created first, adopted last: the order of creation decides, not of adoption
     adopt(&mut f, &second, &root);
     adopt(&mut f, &first, &root);
     adopt(&mut f, &deep, &first);
-    // reached twice: beneath the root through first, and named again
     adopt(&mut f, &deep, &other);
     let st = f.state();
     let order = st.subtrees_leaf_up(&ids(&[&root, &first, &other]));
     assert_eq!(order, ids(&[&deep, &first, &second, &root, &other]));
-    // a root with nothing beneath it is itself
     assert_eq!(st.subtrees_leaf_up(&ids(&[&second])), ids(&[&second]));
 }
 
@@ -52,8 +44,6 @@ fn siblings_come_in_the_order_they_were_made_not_of_their_ids() {
     let root = f.create("au-root");
     let first = f.create("au-first");
     let made = f.create("au-second");
-    // made after the first, which it saw, under an id that sorts before every other, as two
-    // ids of one millisecond can
     let second = beadroll_test_support::events::id_at(1_790_000_000_000, 0);
     f.edit(&made, |event| {
         event.insert("id".into(), Json::from(second.as_str()));

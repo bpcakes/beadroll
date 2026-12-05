@@ -1,7 +1,3 @@
-//! Replay properties: delivery order does not affect state; registers retain concurrent writes;
-//! labels and dependencies are add-wins; missing causes hold their descendants. Shared fixtures
-//! are in fixture; workspace isolation belongs to store tests.
-
 pub(crate) mod fixture;
 
 use std::collections::BTreeSet;
@@ -17,7 +13,6 @@ use fixture::{Fixture, MISSING, conflict, fields, issue, snapshot};
 
 use beadroll_test_support::values::Rng;
 
-/// Every order of `n` things.
 fn permutations(n: usize) -> Vec<Vec<usize>> {
     if n == 0 {
         return vec![Vec::new()];
@@ -102,7 +97,6 @@ fn six_machine_3000_event_replay_all_720_enumerations() {
         .collect();
     let expected = snapshot(f.journal());
     for order in permutations(replicas.len()) {
-        // Repeat delivery, including seed events, while preserving each journal's append order.
         let mut j = Journal::new();
         for &replica in order.iter().chain(order.iter().rev()) {
             for event in &grouped[replica] {
@@ -173,7 +167,6 @@ fn every_clearable_register_keeps_concurrent_clear_and_value_then_settle() {
         let mut f = Fixture::new();
         let uid = f.issue.clone();
         if REQUIRED_FIELDS.contains(&field) {
-            // Q09: clearing a required field is a validation error, not a write.
             let before = issue(&f.state(), &uid)
                 .hydrated()
                 .unwrap()

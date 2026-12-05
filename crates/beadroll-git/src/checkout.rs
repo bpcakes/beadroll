@@ -1,40 +1,22 @@
-//! Checkout facts with minimal git invocations. One combined
-//! rev-parse obtains the repository top, common directory and object format once per process.
-//! Split answers only when unambiguous, preserving each standalone call's output; otherwise ask
-//! each fact separately when needed. These immutable facts use the first query's environment.
-//!
-//! Mutable configuration is never cached: read origin URLs whenever finding the workspace,
-//! transport settings whenever creating a link, and HEAD and branch whenever starting a
-//! transaction under the store lock. Configuration and checkout changes while waiting therefore
-//! affect the command.
-
 use std::sync::OnceLock;
 
 use crate::error::Error;
 use crate::runner::{Ended, Env, Git, Output};
 
-/// The keys that hold origin's URLs (`git config --get-regexp`).
 pub const ORIGIN_KEYS: &str = r"^remote\.origin\.(push)?url$";
 
-/// The git configuration query for origin URLs, without `--null`.
 const ORIGIN_ARGS: [&str; 3] = ["config", "--get-regexp", ORIGIN_KEYS];
 
-/// An immutable checkout fact queried through git rev-parse.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fact {
-    /// `--show-toplevel`: the top of the working tree.
     Toplevel,
-    /// `--path-format=absolute --git-common-dir`: the repository's common directory.
     CommonDir,
-    /// `--show-object-format`: `sha1` or `sha256`.
     ObjectFormat,
 }
 
 impl Fact {
-    /// Every fact, in the order the combined `rev-parse` prints them.
     const ALL: [Fact; 3] = [Fact::Toplevel, Fact::CommonDir, Fact::ObjectFormat];
 
-    /// Arguments for querying this fact alone.
     pub fn args(self) -> &'static [&'static str] {
         match self {
             Fact::Toplevel => &["rev-parse", "--show-toplevel"],
@@ -48,20 +30,13 @@ impl Fact {
     }
 }
 
-/// The checkout's facts, each asked of git at most once.
 #[derive(Clone, Debug, Default)]
 pub struct Checkout {
-    /// The combined `rev-parse`'s lines, one a fact; `None` when it cannot answer for them.
     combined: OnceLock<Option<Vec<Vec<u8>>>>,
-    /// Facts asked on their own.
     single: [OnceLock<Result<Output, Error>>; 3],
 }
 
 impl Checkout {
-    /// Queries ORIGIN_KEYS with git config whenever the workspace is found, and runs `also`, a
-    /// local question the caller may need answered there (the committed `.beadroll.json`), beside
-    /// it: origin's answer, and `also`'s. The first query runs beside the combined rev-parse; none
-    /// waits for another.
     pub fn origin_urls(
         &self,
         env: &Env,
@@ -92,7 +67,6 @@ impl Checkout {
         (origin, also)
     }
 
-    /// What `git rev-parse` prints for `fact` alone, in `env`: its exit status and output.
     pub fn fact(&self, env: &Env, fact: Fact) -> Result<Output, Error> {
         let combined = self
             .combined
@@ -102,14 +76,12 @@ impl Checkout {
             stdout.push(b'\n');
             return Ok(success(stdout));
         }
-        // every fact has its place: `index` is below `Fact::ALL.len()`
         self.single[fact.index()]
             .get_or_init(|| env.git(fact.args()).run())
             .clone()
     }
 }
 
-/// The combined `rev-parse`: every fact's arguments, in [`Fact::ALL`]'s order.
 fn rev_parse_args() -> Vec<&'static str> {
     let mut args = vec!["rev-parse"];
     for fact in Fact::ALL {
@@ -118,7 +90,6 @@ fn rev_parse_args() -> Vec<&'static str> {
     args
 }
 
-/// A call that succeeded, printing `stdout`.
 fn success(stdout: Vec<u8>) -> Output {
     Output {
         ended: Ended::Exit(0),
@@ -127,9 +98,6 @@ fn success(stdout: Vec<u8>) -> Output {
     }
 }
 
-/// The lines of the combined `rev-parse`, which answered `answer`, when it succeeded and each line
-/// can only be the fact it stands for: three of them, an absolute top and common directory and a
-/// known format. A path holding a newline would make more lines than three.
 fn combined_rev_parse(answer: Result<Output, Error>) -> Option<Vec<Vec<u8>>> {
     let lines = answer_lines(answer)?;
     let [top, common, format] = lines.as_slice() else {
@@ -140,8 +108,6 @@ fn combined_rev_parse(answer: Result<Output, Error>) -> Option<Vec<Vec<u8>>> {
     (absolute && known).then_some(lines)
 }
 
-/// The lines of a call that succeeded, each without its newline; `None` for a call that failed or
-/// whose output does not end in one.
 fn answer_lines(answer: Result<Output, Error>) -> Option<Vec<Vec<u8>>> {
     let output = answer.ok()?;
     if !output.success() {
@@ -151,25 +117,14 @@ fn answer_lines(answer: Result<Output, Error>) -> Option<Vec<Vec<u8>>> {
     Some(text.split(|b| *b == b'\n').map(<[u8]>::to_vec).collect())
 }
 
-/// HEAD and branch from `rev-parse HEAD` followed, only on success, by `rev-parse --abbrev-ref
-/// HEAD`, retaining each command's output.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HeadAnswers {
-    /// `rev-parse HEAD`: the commit checked out.
     pub head: Output,
-    /// `rev-parse --abbrev-ref HEAD`, asked once `head` succeeded: its branch, or `HEAD` when
-    /// detached.
     pub branch: Option<Output>,
 }
 
-/// HEAD's full object name followed by its branch, queried together.
 const HEAD_ARGS: [&str; 4] = ["rev-parse", "HEAD", "--abbrev-ref", "HEAD"];
 
-/// Reads HEAD and branch afresh when a transaction starts under the store lock, including every
-/// ownership round. A combined `rev-parse HEAD --abbrev-ref HEAD` is used only when its lines are
-/// unambiguous: a 40- or 64-digit lowercase hex object name, then branch. Otherwise fall back to
-/// the separate queries in order, covering unborn HEAD, ambiguous branch names and absent
-/// repositories.
 pub fn head_and_branch(env: &Env) -> Result<HeadAnswers, Error> {
     if let Some([head, branch]) = answer_lines(env.git(HEAD_ARGS).run()).as_deref()
         && crate::objects::is_object_name(head)
@@ -194,14 +149,10 @@ pub fn head_and_branch(env: &Env) -> Result<HeadAnswers, Error> {
 mod tests {
     use super::*;
 
-    /// `git ARGS` in `dir` with the test's clean environment, which must succeed.
     fn git(env: &Env, args: &[&str]) {
         env.git(args).check().unwrap();
     }
 
-    /// Checkouts of every kind, by name, in a temporary home: a commit on a branch, a detached
-    /// HEAD, no commit yet, a branch named `HEAD` beside HEAD (which `--abbrev-ref` finds
-    /// ambiguous), a bare repository, no repository at all, and SHA-256.
     fn checkouts(home: &std::path::Path) -> Vec<(&'static str, Env)> {
         let make = |name: &str| {
             let dir = home.join(name);
@@ -258,8 +209,6 @@ mod tests {
                 let found = checkout.fact(&env, fact).unwrap();
                 assert_eq!(found, single, "{fact:?} in {name}");
             }
-            // the combined call answers in a working tree, commit or none, and cuts its answer
-            // apart exactly; a bare repository and none at all ask each fact on its own
             let answered = matches!(checkout.combined.get(), Some(Some(_)));
             assert_eq!(answered, !matches!(name, "bare" | "nowhere"), "{name}");
         }
@@ -277,18 +226,15 @@ mod tests {
             });
             let expected = HeadAnswers { head, branch };
             assert_eq!(head_and_branch(&env).unwrap(), expected, "{name}");
-            // one rev-parse answers both wherever its two lines are certain
             let combined = answer_lines(env.git(HEAD_ARGS).run()).is_some_and(|l| l.len() == 2);
             let certain = matches!(name, "committed" | "detached" | "sha256");
             assert_eq!(combined, certain, "{name}");
         }
-        // asked again after the checkout moved: the new branch, nothing kept
         let moved = root.path().join("committed");
         let env = crate::testing::clean_env(Some(&moved), root.path(), &[]);
         git(&env, &["checkout", "-q", "-b", "moved"]);
         let branch = head_and_branch(&env).unwrap().branch.unwrap();
         assert_eq!(branch.stdout, b"moved\n");
-        // and the new commit once one is made there, HEAD read again too
         let identity = crate::testing::IDENTITY;
         git(
             &env,
@@ -311,8 +257,6 @@ mod tests {
         git(&env, &["init", "-q"]);
         let transport = ["config", "--null", "--get-regexp", crate::TRANSPORT_KEYS];
         let checkout = Checkout::default();
-        // the first question of a checkout without a commit yet: the combined rev-parse runs
-        // beside origin's call and the caller's own question, and answers the facts
         let committed = || {
             env.git(["cat-file", "--batch"])
                 .input(&b"HEAD:.beadroll.json\n"[..])
@@ -327,7 +271,6 @@ mod tests {
         assert_eq!(checkout.fact(&env, Fact::Toplevel).unwrap(), top);
         let settings = crate::transport_settings(&env).unwrap();
         assert_eq!(settings, env.git(transport).run().unwrap());
-        // set afterwards, both are what the next question finds: nothing is kept
         let local = "[remote \"origin\"]\n\turl = ../o.git\n\tpushurl = \"a b\"\n\tpushurl\n\
                      [remote \"Origin\"]\n\turl = /x\n[url \"git@h:\"]\n\tinsteadOf = h:\n";
         let config = dir.join(".git/config");

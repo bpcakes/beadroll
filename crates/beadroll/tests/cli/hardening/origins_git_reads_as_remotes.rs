@@ -1,6 +1,3 @@
-//! G05: `host:path`, ssh aliases, `gh:` shortcuts, `[::1]:path`, upper-case
-//! schemes and `transport::` origins were joined onto the checkout as paths: one tracker per clone.
-
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::Path;
@@ -8,8 +5,6 @@ use std::process::Command;
 
 use beadroll_test_support::{Json, Machine, Sandbox, git, json_member, parse_json};
 
-/// A scratch global git config for this sandbox (never the developer's own),
-/// holding `text`, and the variables that make git read it alone.
 fn git_env(sandbox: &Sandbox, text: &str) -> BTreeMap<OsString, OsString> {
     let entries = std::fs::read_dir(sandbox.root()).unwrap();
     let taken = entries
@@ -26,8 +21,6 @@ fn git_env(sandbox: &Sandbox, text: &str) -> BTreeMap<OsString, OsString> {
     ])
 }
 
-/// What `bead info --json` reports on `machine`, run in `cwd` (its checkout when
-/// `None`); a failure fails the test.
 fn info(machine: &Machine, cwd: Option<&Path>) -> Json {
     let mut invocation = machine.cmd(["info", "--json"]);
     if let Some(cwd) = cwd {
@@ -38,10 +31,6 @@ fn info(machine: &Machine, cwd: Option<&Path>) -> Json {
     parse_json(&run.stdout).unwrap_or_else(|error| panic!("{error}: {}", run.stdout))
 }
 
-/// G05: an origin git reads as ssh or a remote helper (host:path without user@, an ssh alias,
-/// an insteadOf shorthand such as gh:org/repo, bracketed IPv6 scp, an upper-case scheme,
-/// transport::address) is not a path under the checkout: every clone, worktree and
-/// subdirectory gets one workspace and the remote is the URL itself.
 #[test]
 fn origin_shapes_git_reads_as_remotes_are_one_workspace() {
     let sandbox = crate::sandbox();
@@ -95,7 +84,6 @@ fn origin_shapes_git_reads_as_remotes_are_one_workspace() {
     }
 }
 
-/// G05: HTTPS://Host/org/repo and https://host/org/repo are one remote, so one workspace.
 #[test]
 fn upper_case_scheme_is_the_same_remote() {
     let sandbox = crate::sandbox();
@@ -117,9 +105,6 @@ fn upper_case_scheme_is_the_same_remote() {
     );
 }
 
-/// G05: `myhost:origin.git` (an ssh alias, no user@) and `gh:origin.git` (an insteadOf
-/// shorthand) are remotes git reaches; bead must sync through them and a second clone must see
-/// the issue.
 #[test]
 fn scp_and_shorthand_origins_sync() {
     let sandbox = crate::sandbox();

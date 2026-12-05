@@ -1,6 +1,3 @@
-//! The core behaviours, end to end. Its tests are grouped by subject in the modules
-//! below; the replay test and the helpers they share are here.
-
 mod checkouts;
 mod claims;
 mod compat;
@@ -23,7 +20,6 @@ use beadroll_store::{
 };
 use beadroll_test_support::{Json, Machine, Run, Sandbox, converge, json_ids};
 
-/// Machine a owns an initialised tracker with issues X and Y; machine b has synced it.
 pub(crate) fn two_machines(sandbox: &Sandbox) -> (Machine, Machine, String, String) {
     let a = Machine::new(sandbox, "a");
     a.bead(["init", "--prefix", "ex"]);
@@ -36,8 +32,6 @@ pub(crate) fn two_machines(sandbox: &Sandbox) -> (Machine, Machine, String, Stri
     (a, b, text(x), text(y))
 }
 
-/// The machines converge (`beadroll_test_support::converge`); then they must also show the same
-/// issues, claims and conflicts included.
 pub(crate) fn settle(machines: &[&Machine]) {
     converge(machines);
     let views: Vec<String> = machines
@@ -57,13 +51,11 @@ pub(crate) fn settle(machines: &[&Machine]) {
     );
 }
 
-/// Who holds the claim on `issue`, as `show` prints it.
 pub(crate) fn owner(issue: &Json) -> &str {
     let owner = issue["claim"]["owner"].as_str();
     owner.unwrap_or_else(|| panic!("no claim owner in {issue:?}"))
 }
 
-/// The member `key` of every row of the list `rows`, in order.
 pub(crate) fn column(rows: &Json, key: &str) -> Vec<Json> {
     let rows = rows
         .as_array()
@@ -71,7 +63,6 @@ pub(crate) fn column(rows: &Json, key: &str) -> Vec<Json> {
     rows.iter().map(|row| row[key].clone()).collect()
 }
 
-/// The number of items in `list`.
 pub(crate) fn length(list: &Json) -> usize {
     let items = list
         .as_array()
@@ -79,14 +70,12 @@ pub(crate) fn length(list: &Json) -> usize {
     items.len()
 }
 
-/// The exit statuses of `runs`, in ascending order.
 pub(crate) fn sorted_codes(runs: &[Run]) -> Vec<i32> {
     let mut codes: Vec<i32> = runs.iter().map(Run::returncode).collect();
     codes.sort_unstable();
     codes
 }
 
-/// What a reader sees of `journal`: the export and every issue in full, as sorted JSON.
 fn view(journal: Journal) -> String {
     let st = replay(journal).unwrap();
     let mut issues: Vec<_> = st.issues().collect();
@@ -108,8 +97,6 @@ fn view(journal: Journal) -> String {
     write(&Value::Array(vec![export, details]), Format::SORTED_ASCII).unwrap()
 }
 
-/// Replay is the same under every delivery order of the machines' journals, each event delivered
-/// twice; an event whose cause has not arrived waits, never treated as concurrent.
 #[test]
 fn replay_does_not_depend_on_delivery_order() {
     let sandbox = crate::sandbox();
@@ -142,7 +129,6 @@ fn replay_does_not_depend_on_delivery_order() {
     let ws = Workspace::new(settings.clone(), id, None, None, Default::default()).unwrap();
     let journal = load_journal(&ws).unwrap();
     let expected = view(journal.clone());
-    // the records as the store holds them: a journal keeps only what replay reads of each
     let segments = segment_files(&ws).unwrap().into_iter();
     let mut written: BTreeMap<EventId, Value> = BTreeMap::new();
     for event in segments.flat_map(|path| read_segment(&std::fs::read(path).unwrap(), "", None)) {
@@ -161,7 +147,6 @@ fn replay_does_not_depend_on_delivery_order() {
     for order in orders {
         let mut shuffled = Journal::new();
         for replica in order.iter().chain(&order) {
-            // every event delivered twice
             for id in &journal.settled().unwrap().order()[replica] {
                 shuffled.add(written[id].clone(), replica, "", JournalOrder::Sequenced);
             }
@@ -188,8 +173,6 @@ fn replay_does_not_depend_on_delivery_order() {
     assert!(waiting.join(" ").contains("after seeing everything"));
 }
 
-/// Every order of `items[at..]` after `items[..at]`, in lexicographic order of the items' places
-/// in `items`.
 fn permutations(items: &mut Vec<String>, at: usize, out: &mut Vec<Vec<String>>) {
     if at == items.len() {
         out.push(items.clone());

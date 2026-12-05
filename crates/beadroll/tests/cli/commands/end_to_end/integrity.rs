@@ -1,6 +1,3 @@
-//! Identity and integrity: who made every event, and what bead does with a damaged line, a forged
-//! event or a copied machine identity.
-
 use std::collections::BTreeSet;
 
 use beadroll_core::json::{Format, write};
@@ -8,8 +5,6 @@ use beadroll_test_support::{Json, Machine, code, copy_tree, json, json_id, parse
 
 use super::{column, length, settle, two_machines};
 
-/// The UUID version, or `None` without the RFC 4122 variant. Text that is not a UUID fails the
-/// test.
 fn uuid_version(text: &str) -> Option<u128> {
     let hex = text.replace("urn:", "").replace("uuid:", "");
     let hex = hex.trim_matches(['{', '}']).replace('-', "");
@@ -23,7 +18,6 @@ fn uuid_version(text: &str) -> Option<u128> {
     rfc_4122.then_some((value >> 76) & 0xf)
 }
 
-/// Every event carries the machine, agent and thread that made it, and its id is a UUIDv7.
 #[test]
 fn every_event_carries_machine_agent_and_thread() {
     let sandbox = crate::sandbox();
@@ -53,8 +47,6 @@ fn every_event_carries_machine_agent_and_thread() {
     assert_eq!(uuid_version(event), Some(7), "{event}");
 }
 
-/// A line of a segment that is not JSON is reported as one integrity problem, and the tracker
-/// reads and writes on.
 #[test]
 fn a_damaged_line_is_reported_not_fatal() {
     let sandbox = crate::sandbox();
@@ -72,9 +64,6 @@ fn a_damaged_line_is_reported_not_fatal() {
     assert_eq!(a.bead(["list"]).unwrap()["total"].as_i64(), Some(2));
 }
 
-/// A forged event under the id of a real one, in a segment of a machine of its own, is reported
-/// as one integrity problem, with both variants kept, and the issue it would change is set aside;
-/// nothing else waits behind it, and the tracker carries on.
 #[test]
 fn one_corrupt_event_does_not_stop_the_tracker() {
     let sandbox = crate::sandbox();
@@ -99,9 +88,7 @@ fn one_corrupt_event_does_not_stop_the_tracker() {
     let line = write(&Json::from(forged), Format::ASCII).unwrap() + "\n";
     std::fs::write(folder.join("000001.jsonl"), line).unwrap();
     let info = a.bead(["info"]).unwrap();
-    // the ambiguous event is reported, with both variants kept
     assert_eq!(length(&info["integrity"]), 1, "{info:?}");
-    // and nothing else is held up behind it
     assert_eq!(info["waiting_events"].as_i64(), Some(0));
     assert_eq!(a.show(&y)["title"].as_str(), Some("Issue Y"));
     assert_eq!(code(&a.run(["show", &x, "--json"])), "ISSUE_NOT_FOUND");
@@ -109,27 +96,22 @@ fn one_corrupt_event_does_not_stop_the_tracker() {
     assert_eq!(a.ready().len(), 2);
 }
 
-/// The title a create event supplies at `data.fields.title`; absence fails the test.
 fn title(event: &Json) -> &Json {
     let fields = event.get("data").and_then(|data| data.get("fields"));
     let title = fields.and_then(|fields| fields.get("title"));
     title.unwrap_or_else(|| panic!("no title in {event:?}"))
 }
 
-/// A copy of a machine's home, a restored backup or a cloned disk, has the same identity in two
-/// places: its sync is refused as a fork of the journal, and everyone else carries on.
 #[test]
 fn a_copied_machine_identity_is_detected() {
     let sandbox = crate::sandbox();
     let (a, b, _, _) = two_machines(&sandbox);
     let twin = Machine::new(&sandbox, "twin");
-    // a restored backup or cloned disk: same identity, two places
     copy_tree(a.home(), twin.home());
     a.bead(["create", "made on the original"]);
     twin.bead(["create", "made on the copy"]);
     a.bead(["sync"]);
     assert_eq!(code(&twin.run(["sync", "--json"])), "JOURNAL_FORK");
     b.bead(["sync"]);
-    // everyone else carries on
     assert_eq!(b.bead(["list"]).unwrap()["total"].as_i64(), Some(3));
 }

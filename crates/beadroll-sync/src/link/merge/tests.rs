@@ -1,5 +1,3 @@
-//! A completed merge remains its own snapshot while the link fails and retries later rounds.
-
 use std::sync::Arc;
 
 use beadroll_core::json::Object;
@@ -74,7 +72,6 @@ fn completed_merges_keep_their_state_and_counts_across_failed_rounds() {
         assert_ne!(second.facts.remote_counts, original_counts);
         assert_eq!(first.state.state().issues().count(), 1);
         assert_eq!(first.facts.remote_counts, original_counts);
-        // The compatibility API still exposes the latest merge's report on Link.
         assert_eq!(link.merge(tip.as_deref())?, 0);
         assert_eq!(link.remote_counts, second.facts.remote_counts);
         assert_eq!(link.unpublished()?, 0);
@@ -83,8 +80,6 @@ fn completed_merges_keep_their_state_and_counts_across_failed_rounds() {
     .unwrap();
 }
 
-/// Public merge callers keep Link outside the lock; its retained projection must follow it.
-/// Dropping the retained view under the lock is the negative control for the same probe.
 #[test]
 fn public_merge_keeps_its_view_until_the_link_is_dropped() {
     let (sandbox, ws) = fixture("");

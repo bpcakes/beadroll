@@ -1,13 +1,7 @@
-//! G21: remotes resolve as git resolves them, not against the working directory: a configured
-//! remote wins over a directory of its name, and stored relative paths resolve from the top of the
-//! checkout.
-
 use std::path::Path;
 
 use beadroll_test_support::{Json, Machine, code, git, json, json_line, parse_json, printed_id};
 
-/// A repository at `path` inside the checkout (vendored code, a
-/// submodule-like directory), with one commit on `main`.
 fn nested_repository(path: &Path) {
     git(
         [
@@ -24,8 +18,6 @@ fn nested_repository(path: &Path) {
     git(identity.into_iter().chain(commit), Some(path));
 }
 
-/// The refs under `refs/beads` of the repository at `path`, as `git for-each-ref`
-/// lists them, trimmed; nothing when git lists none, or cannot.
 fn beads_refs(path: &Path) -> String {
     let output = beadroll_test_support::git_command()
         .args(["for-each-ref", "refs/beads"])
@@ -35,14 +27,11 @@ fn beads_refs(path: &Path) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_owned()
 }
 
-/// A tracked configuration naming workspace named-ws and remote upstream, as JSON with a
-/// final newline.
 fn named_config() -> String {
     let config = json!({"workspace": "named-ws", "remote": "upstream"});
     json_line(&config) + "\n"
 }
 
-/// The remote `bead info --json` names, from `info`'s output.
 fn remote(info: &str) -> String {
     let info = parse_json(info).expect("info prints JSON");
     let remote = info.get("remote").and_then(Json::as_str);
@@ -51,8 +40,6 @@ fn remote(info: &str) -> String {
         .to_owned()
 }
 
-/// G21: a relative remote path in .beadroll.json is read from the top of the checkout, as git
-/// reads a relative remote URL, so sync works from a subdirectory too.
 #[test]
 fn relative_tracked_remote_works_from_a_subdirectory() {
     let sandbox = crate::sandbox();
@@ -83,13 +70,9 @@ fn relative_tracked_remote_works_from_a_subdirectory() {
     );
 }
 
-/// G21: `init --remote ../../tracker.git` typed in src/ names a tracker beside the checkout;
-/// bead must store it so that sync finds that tracker from the top as well (tracked and
-/// untracked).
 #[test]
 fn relative_remote_given_to_init_in_a_subdirectory_works_from_the_top() {
     let sandbox = crate::sandbox();
-    // Separate cases for tracked and untracked workspaces.
     for (tracked, shown) in [(true, "True"), (false, "False")] {
         let tracker = sandbox.bare(&format!("tracker-{shown}.git"));
         let machine = Machine::new(&sandbox, &format!("typed-{shown}"));
@@ -123,8 +106,6 @@ fn relative_remote_given_to_init_in_a_subdirectory_works_from_the_top() {
     }
 }
 
-/// G21: a configured remote whose URL is relative (../tracker.git) is reached from a
-/// subdirectory, as git reaches it (`git ls-remote tr` works there).
 #[test]
 fn named_remote_with_a_relative_url_works_from_a_subdirectory() {
     let sandbox = crate::sandbox();
@@ -134,7 +115,6 @@ fn named_remote_with_a_relative_url_works_from_a_subdirectory() {
     std::fs::create_dir(&src).unwrap();
     let add = ["remote", "add", "tr", "../tracker.git"];
     git(add, Some(machine.checkout()));
-    // git itself reaches it from src/
     git(["ls-remote", "tr"], Some(&src));
     let init = machine.run(["init", "--prefix", "ex"]);
     assert_eq!(init.returncode(), 0, "{}", init.stderr);
@@ -145,8 +125,6 @@ fn named_remote_with_a_relative_url_works_from_a_subdirectory() {
     assert_eq!(sub.returncode(), 0, "{}", sub.stderr);
 }
 
-/// G21: like git, a configured remote name is that remote even when the cwd holds a directory
-/// of the same name; bead must not publish the journal into a repository inside the checkout.
 #[test]
 fn configured_remote_name_wins_over_a_same_named_directory() {
     let sandbox = crate::sandbox();
@@ -180,8 +158,6 @@ fn configured_remote_name_wins_over_a_same_named_directory() {
     );
 }
 
-/// G21: with the remote shadowed at the top of one checkout, that machine's claim lands in the
-/// nested repository and a second machine is also granted the claim against the real remote.
 #[test]
 fn a_directory_named_like_the_remote_does_not_let_two_machines_claim_one_issue() {
     let sandbox = crate::sandbox();
@@ -207,7 +183,6 @@ fn a_directory_named_like_the_remote_does_not_let_two_machines_claim_one_issue()
     let init = b.run(["init", "--prefix", "ex"]);
     assert_eq!(init.returncode(), 0, "{}", init.stderr);
     b.bead(["sync"]);
-    // at the top of A's checkout
     let first = a.run(["claim", &key, "--json"]);
     assert_eq!(first.returncode(), 0, "{}", first.stderr);
     let second = b.run(["claim", &key, "--json"]);

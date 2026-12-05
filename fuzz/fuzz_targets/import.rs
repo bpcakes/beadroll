@@ -1,10 +1,3 @@
-//! The Beads importer (roll-k2wy.14.4). Any text, imported into a small tracker that already holds
-//! issues, one of them with dependencies that wait for keys: an import refused is refused with an
-//! error, never a panic, and the dry run finds a problem exactly when the import is refused
-//! (`dry_run::problems`). An import that goes through plans events `Tx::emit` writes (each valid,
-//! nested within the limit, written), its preview counts what it plans, and replayed after the
-//! tracker's they keep every new record's id as its key. That tracker's export is read back by the
-//! importer's reader, and imported again it plans nothing.
 #![no_main]
 
 use std::sync::LazyLock;
@@ -21,7 +14,6 @@ use libfuzzer_sys::fuzz_target;
 
 const FILE: &str = "issues.jsonl";
 
-/// The tracker's events: `fz-1`, which waits for `fz-9` and `gone`, and `fz-2`.
 static TRACKER: LazyLock<Vec<Value>> = LazyLock::new(|| {
     let members = |pairs: Vec<(&str, Value)>| -> Object {
         pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()
@@ -73,7 +65,7 @@ fn tracker(events: &[Value]) -> State {
 
 fuzz_target!(|data: &[u8]| {
     let Ok(text) = std::str::from_utf8(data) else {
-        return; // bead reads an export as UTF-8 or refuses it (`read_utf8`)
+        return;
     };
     let state = tracker(&TRACKER);
     let found = problems(&state, text, FILE);
@@ -97,7 +89,6 @@ fuzz_target!(|data: &[u8]| {
     assert_eq!(would.records, records.len());
     assert_eq!(would.known + plan.imported, records.len(), "{would:?}");
 
-    // The plan's events, emitted as `import_records` emits them, each after the last.
     let mut events = TRACKER.clone();
     let mut created: Vec<String> = Vec::new();
     for step in plan.steps {

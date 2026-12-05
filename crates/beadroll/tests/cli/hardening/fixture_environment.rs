@@ -1,5 +1,3 @@
-//! AS08: exercise the test-local Git writers, not just the shared command builder.
-
 #[test]
 fn fixture_git_writes_ignore_inherited_repository_and_object_routing() {
     beadroll_test_support::assert_git_isolation(&[

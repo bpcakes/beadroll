@@ -2,7 +2,6 @@ use super::round::AfterError;
 use super::{ROUNDS, Rebuild, RenameBaseline, SyncReport, longest_pause};
 use crate::Error;
 
-/// B02: the bound doubles from 100 ms, then stays at two seconds for every remaining round.
 #[test]
 fn pause_bound_doubles_then_stays_capped() {
     for (attempt, expected_ms) in [(1, 100), (2, 200), (3, 400), (4, 800), (5, 1600)] {
@@ -14,7 +13,6 @@ fn pause_bound_doubles_then_stays_capped() {
     }
 }
 
-/// B02: the public pause's zero and extreme attempt inputs retain their bounded calculation.
 #[test]
 fn pause_bound_handles_zero_and_extreme_attempts() {
     assert_eq!(longest_pause(0), longest_pause(1));
@@ -23,7 +21,6 @@ fn pause_bound_handles_zero_and_extreme_attempts() {
     }
 }
 
-/// Rebuild spends its single allowance once across damage errors and leaves other errors untouched.
 #[test]
 fn rebuild_allowance_is_spent_once_for_damage() {
     let damage = Error::SyncRepoDamaged("corrupt".to_owned());
@@ -51,7 +48,6 @@ fn rebuild_allowance_is_spent_once_for_damage() {
     assert!(matches!(rebuild.after_error(2, &damage), AfterError::Stop));
 }
 
-/// Non-reporting baselines never request an initial projection; reporting baselines start pending.
 #[test]
 fn rename_baseline_starts_according_to_sync_report() {
     let skip = RenameBaseline::for_report(SyncReport::Skip);

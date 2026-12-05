@@ -1,16 +1,9 @@
-//! Direct checks of failpoint contracts used by protocol tests
-//! (`crates/beadroll-store/src/failpoint.rs`).
-
 use beadroll_store::Endpoint;
 use beadroll_sync::{Error, Link, PublishMode, PushOutcome, locked};
 use beadroll_test_support::{Machine, executable, git, git_on_path, shell_quoted};
 
 use crate::support::{sandbox, workspace};
 
-/// `fail-reply` makes a push the remote took a lost acknowledgement whatever git's exit status
-/// said: here git pushes and still exits 1, and the status line that names the ref counts as
-/// acceptance on its own, so without the failpoint the publish is accepted, and with it the answer
-/// is lost although the remote holds the commit.
 #[test]
 fn a_lost_reply_drops_acceptance_whatever_the_exit_status() {
     let sandbox = sandbox();
@@ -39,8 +32,6 @@ fn a_lost_reply_drops_acceptance_whatever_the_exit_status() {
         ];
         git(args, None)
     };
-    // git that exits 1 after pushing, and the real one, which exits 0: the lost reply is lost
-    // whatever the status said
     let real_path = std::env::var("PATH").unwrap_or_default();
     for (path, failpoints, answer) in [
         (&path, "", PushOutcome::Ok),

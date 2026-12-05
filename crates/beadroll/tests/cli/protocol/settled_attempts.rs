@@ -1,8 +1,3 @@
-//! Black-box: an ownership attempt whose push the remote took while bead heard nothing back (the
-//! acknowledgement lost, the client killed at its timeout, or git exiting 1 after the push) settles
-//! one way or the other, whole, and no journal forks. Related in-process tests are in
-//! `beadroll-sync` (`tests/sync/protocol/unpublished_claims.rs`).
-
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -13,10 +8,8 @@ use beadroll_test_support::{
     wait_until,
 };
 
-/// The hook that stops a command after the remote took its push, before bead hears back.
 const CRASH_AFTER_PUSH: &str = "BEAD_TEST_CRASH_AFTER_PUSH";
 
-/// Machine a's tracker with one issue, "ownership target", synced to machine b.
 struct Reaudit {
     sandbox: Sandbox,
     a: Machine,
@@ -24,9 +17,6 @@ struct Reaudit {
     key: String,
 }
 
-/// The network timeout of a command that gives up on a push the hook holds. A loaded machine
-/// stretches the push's way to the hook past a fraction of a second; the hook holds it until the
-/// test releases it (up to 20 seconds), however long this is.
 const GIVE_UP: &str = "2";
 
 fn setup() -> Reaudit {
@@ -45,8 +35,6 @@ fn setup() -> Reaudit {
 }
 
 impl Reaudit {
-    /// The ids of the events of machine a's unsettled attempt: every line of every attempt file in
-    /// its `pending/`, ownership events and their edits alike.
     fn pending_ids(&self) -> Vec<String> {
         let mut ids = Vec::new();
         for path in glob_ending(&self.a.store().join("pending"), ".json") {
@@ -59,7 +47,6 @@ impl Reaudit {
         ids
     }
 
-    /// Both machines sync twice; then they agree, and the issue is what they agree on.
     fn settle(&self) -> Json {
         for machine in [&self.a, &self.b, &self.a, &self.b] {
             machine.bead(["sync"]);
@@ -69,7 +56,6 @@ impl Reaudit {
         self.a.show(&self.key)
     }
 
-    /// The commit the remote's coordination ref holds.
     fn remote_tip(&self) -> String {
         let args = [
             OsStr::new("--git-dir"),
@@ -80,10 +66,6 @@ impl Reaudit {
         git(args, None).trim().to_owned()
     }
 
-    /// The `try` block of the delayed-push test: a claim, then a sync, each giving up on a push
-    /// the hook holds, leave the attempt pending and the claim unseen; local work goes on. Each,
-    /// and the local work's publication, gives up after [`GIVE_UP`], which has to outlast the
-    /// push's way to the hook.
     fn stalled_claim_stays_pending(&self, started: &Path, finished: &Path) {
         let result = self
             .a
@@ -104,7 +86,6 @@ impl Reaudit {
             "the unanswered attempt must stay pending"
         );
         assert!(self.a.show(&self.key).get("claim").is_none());
-        // the fence stalls behind the hook too
         let stalled = self
             .a
             .cmd(["sync", "--json"])
@@ -117,16 +98,13 @@ impl Reaudit {
             1,
             "an unsettled attempt is never dropped on a guess"
         );
-        // local work goes on, its publication given up on as the hook holds it too: left to the
-        // default timeout, its push would outlast the hook's own limit, and the delayed push would
-        // land at that limit rather than when the test releases it
         let note = "work while the attempt is unsettled";
+        // the hook holds this push too: left to the default timeout it would outlast the hook
         let commented = self.a.cmd(["comments", "add", &self.key, note]);
         commented.env("BEAD_NET_TIMEOUT", GIVE_UP).json();
     }
 }
 
-/// The texts of an issue's comments, as `show` gives them.
 fn comments(issue: &Json) -> Vec<&str> {
     let comments = issue["comments"].as_array().expect("the issue's comments");
     comments
@@ -135,7 +113,6 @@ fn comments(issue: &Json) -> Vec<&str> {
         .collect()
 }
 
-/// Touches its file when dropped: the hook is released whatever the test came to.
 struct Touch(PathBuf);
 
 impl Drop for Touch {
@@ -144,10 +121,6 @@ impl Drop for Touch {
     }
 }
 
-/// A claiming update that also sets the title and adds a label, whose acknowledgement is lost
-/// after the remote took it, counts for nothing here until a sync finds it on the remote; then it
-/// applies as one transaction on every machine (the claim, the title and the label), with no
-/// integrity problem.
 #[test]
 fn multievent_update_lost_ack_applies_whole_transaction() {
     let s = setup();
@@ -177,9 +150,6 @@ fn multievent_update_lost_ack_applies_whole_transaction() {
     );
 }
 
-/// A push the client gave up on may still land later. The claim is pending meanwhile; the fences
-/// bead pushes to settle it also stall behind the same hook, so when the hook releases, one of
-/// several commits on the same head wins. Either way the attempt settles and no journal forks.
 #[test]
 fn delayed_push_after_timeout_and_absent_fetch_must_not_fork() {
     let s = setup();
@@ -199,10 +169,10 @@ fn delayed_push_after_timeout_and_absent_fetch_must_not_fork() {
     let previous_tip = s.remote_tip();
     let released = Touch(release);
     s.stalled_claim_stays_pending(&started, &finished);
-    drop(released); // the `finally`: release the hook, then wait for a push to land
+    drop(released);
     let landed = || s.remote_tip() != previous_tip;
     wait_until("the delayed push to land", Duration::from_secs(30), landed);
-    s.sandbox.await_remote_settled(); // the losing receive-packs finish failing
+    s.sandbox.await_remote_settled();
     let recovered = s.a.run(["sync", "--json"]);
     assert_eq!(
         recovered.returncode(),
@@ -222,10 +192,8 @@ fn delayed_push_after_timeout_and_absent_fetch_must_not_fork() {
         Json::Array(Vec::new())
     );
     if last.get("claim").is_some() {
-        // the delayed claim won the race: it is confirmed everywhere
         assert_eq!(last["claim"]["thread"].as_str(), Some("a-thread-0001"));
     } else {
-        // a fence won: the claim died in flight and nobody ever saw it
         for machine in [&s.a, &s.b] {
             let claims = machine.bead(["claims"]).unwrap();
             assert_eq!(claims["claims"], Json::Array(Vec::new()));
@@ -233,16 +201,12 @@ fn delayed_push_after_timeout_and_absent_fetch_must_not_fork() {
     }
 }
 
-/// git's status line outranks its exit status: a push the remote accepted, after which git exits
-/// 1 as if the transport's acknowledgement were lost, counts as accepted. The claim succeeds, it is
-/// the claim the other machine sees, and later work and a sync keep it, with no integrity problem.
 #[test]
 fn successful_push_with_nonzero_exit_must_preserve_accepted_claim() {
     let s = setup();
     let wrapper = s.sandbox.root().join("git-wrapper");
     std::fs::create_dir(&wrapper).unwrap();
     let git = shell_quoted(git_on_path());
-    // Run a real local push, then inject a lost transport acknowledgement as status 1.
     let script = format!(
         "#!/bin/sh\nif [ \"$1\" = push ]; then\n  {git} \"$@\" || exit $?\n  exit 1\nfi\nexec \
          {git} \"$@\"\n"

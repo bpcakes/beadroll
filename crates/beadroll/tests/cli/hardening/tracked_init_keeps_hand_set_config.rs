@@ -1,8 +1,3 @@
-//! G04: re-running `init --tracked` rewrote `.beadroll.json` from scratch,
-//! dropping `ref`, `where` and unknown keys (two refs, so two owners).
-//!
-//! G04: `init --tracked` rebuilds .beadroll.json from scratch, keeping only workspace and remote.
-
 use std::path::Path;
 
 use beadroll_core::json::{Format, Object, write};
@@ -10,7 +5,6 @@ use beadroll_test_support::{
     Json, Machine, Run, git, json, json_line, parse_json, path_text, segments,
 };
 
-/// Commits `machine`'s .beadroll.json and pushes it to origin's `main`.
 fn commit_config(machine: &Machine) {
     git(["add", ".beadroll.json"], Some(machine.checkout()));
     let identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
@@ -26,7 +20,6 @@ fn commit_config(machine: &Machine) {
     );
 }
 
-/// The owner a successful claim reports, or the error of a refused one.
 fn outcome(run: &Run) -> String {
     if run.returncode() != 0 {
         return run.stderr.trim().chars().take(200).collect();
@@ -41,7 +34,6 @@ fn outcome(run: &Run) -> String {
     format!("confirmed owner {}", owner.as_str().expect("an owner"))
 }
 
-/// The JSON object held by path.
 fn read_object(path: &Path) -> Object {
     let read = std::fs::read_to_string(path).unwrap();
     match parse_json(&read) {
@@ -53,13 +45,11 @@ fn read_object(path: &Path) -> Object {
     }
 }
 
-/// Writes config as ASCII-escaped JSON with one-space indentation and a final newline.
 fn write_indented(path: &Path, config: Object) {
     let written = write(&Json::from(config), Format::INDENTED).expect("a config");
     std::fs::write(path, written + "\n").unwrap();
 }
 
-/// `config.update(members)`: each member replaced in place, or added at the end.
 fn update(config: &mut Object, members: Json) {
     let Json::Object(members) = members else {
         panic!("{members:?} is not an object");
@@ -67,9 +57,6 @@ fn update(config: &mut Object, members: Json) {
     config.extend(*members);
 }
 
-/// G04: re-running `init --tracked --remote X` keeps `"where": false`, `"ref"` and keys bead
-/// does not know; without them the next event records branch and commit again and the
-/// checkout changes ref.
 #[test]
 fn reinit_keeps_where_false_ref_and_unknown_keys() {
     let sandbox = crate::sandbox();
@@ -116,9 +103,6 @@ fn reinit_keeps_where_false_ref_and_unknown_keys() {
     );
 }
 
-/// G04: re-init naming the same remote drops `"ref"`: this checkout moves to
-/// refs/beads/journal while its teammates stay on the committed ref, and two machines both
-/// hold an online-confirmed claim on one issue.
 #[test]
 fn reinit_does_not_move_the_checkout_to_another_ref() {
     let sandbox = crate::sandbox();
@@ -155,7 +139,6 @@ fn reinit_does_not_move_the_checkout_to_another_ref() {
                 .run()
         })
         .collect();
-    // Build the diagnostic before comparing the values.
     let outcomes: Vec<String> = claims.iter().map(outcome).collect();
     let mut codes: Vec<i32> = claims.iter().map(|run| run.returncode()).collect();
     codes.sort_unstable();
@@ -172,9 +155,6 @@ fn reinit_does_not_move_the_checkout_to_another_ref() {
     );
 }
 
-/// G04: re-running `init --tracked` keeps `"where": false` and, while keeping the existing
-/// keys, never writes a hand-set password back into the tracked file (guard for the fix; bead
-/// never stores one).
 #[test]
 fn reinit_does_not_write_back_a_hand_set_password() {
     let sandbox = crate::sandbox();

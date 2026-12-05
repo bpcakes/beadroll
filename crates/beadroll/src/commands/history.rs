@@ -1,5 +1,3 @@
-//! `bead log` and `bead machines`: who did what, and the machines that did it.
-
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
@@ -22,16 +20,6 @@ use super::{
     Context, Failure, Line, Outcome, Tone, need_tracker, resolve_arg, say_not_shown, text,
 };
 
-/// The tracker's events in causal order, excluding `init`, or one issue's events: time, machine,
-/// who (the actor's name when it was given one, as its claims are labelled, else its agent and
-/// thread), operation (with the fields a `set` changed) and issue. A positive `limit` keeps the
-/// last that many; a negative limit leaves that many off the start. Either way the text says how
-/// many it left out ([`say_not_shown`]).
-///
-/// The metadata and order come from the journal or its validated history cache. Issue keys
-/// come from the state, read afterwards so every issue an event names is there (roll-lqjj.31).
-/// A cache miss reads the whole journal; a hit checks source identities and reads only metadata.
-/// Replay is needed only to rebuild a stale projection, as for every command.
 pub(crate) fn log(
     ctx: &Context<'_>,
     key: Option<&OsStr>,
@@ -41,7 +29,6 @@ pub(crate) fn log(
     let st = view_outline(ctx.ws)?;
     need_tracker(&st)?;
     let aliases = machine_aliases(&ctx.ws.settings);
-    // an empty key names no issue: refused, never every event instead
     let wanted = match key {
         Some(key) if key.is_empty() => {
             return Err(Failure::new(
@@ -89,10 +76,6 @@ pub(crate) fn log(
     Ok(Outcome::new(Value::Array(result), lines).answered_from(st))
 }
 
-/// One event as `log` shows it: its row, and its line, `title` after the issue when given (as
-/// `recap` gives it): time, machine (its local display name, else its id), who (the actor's name,
-/// else its agent and thread), operation (with the fields a `set` changed), issue and branch. The
-/// keys are `st`'s, the state read after the journal the event is from.
 pub(crate) fn logged(
     event: &Event,
     st: &State,
@@ -116,7 +99,6 @@ fn logged_summary(
     };
     let at = event_time(event.id.millis());
     let replica = event.machine.as_str();
-    // a machine whose name was taken back (`--name ID=`) goes by its id, as one never named
     let machine =
         (aliases.get(replica).filter(|alias| !alias.is_empty())).map_or(replica, String::as_str);
     let issue = match event.issue.as_deref() {
@@ -134,7 +116,6 @@ fn logged_summary(
     row.insert("issue".into(), issue.clone());
     row.insert("event".into(), Value::from(event.id.to_string()));
     row.insert("branch".into(), branch.clone());
-    // the event is a claim, as the journal records it; that it took one over is said beside it
     if let Some(taken) = &event.takeover_of {
         row.insert("takeover".into(), Value::from(taken.as_str()));
     }
@@ -173,16 +154,8 @@ fn logged_summary(
     (row, line)
 }
 
-/// Every machine that wrote to the tracker, with its local display name, how many events it wrote
-/// and when it last wrote. With `name` (`ID=ALIAS`), that name is recorded first. Before any
-/// tracker it is `NOT_INITIALIZED`, as `log` and `list` are: there is no journal to list the
-/// machines of, which "no machines yet" would hide.
-///
-/// Each machine's journal length and latest event are the store's projection's: the journal is
-/// read only when the projection is not the journal's, to make it (roll-lqjj.31).
 pub(crate) fn machines(ctx: &Context<'_>, name: Option<&OsStr>) -> Result<Outcome, Failure> {
     let projection = projection(ctx.ws)?;
-    // a name not given as ID=NAME is a wrong command line, with a tracker or without one
     let named = name.map(alias_given).transpose()?;
     need_tracker(projection.state())?;
     let seen = machines_seen(ctx.ws, &projection)?;
@@ -216,9 +189,6 @@ pub(crate) fn machines(ctx: &Context<'_>, name: Option<&OsStr>) -> Result<Outcom
     Ok(Outcome::new(Value::Array(rows), lines).answered_from(projection.into_state()))
 }
 
-/// Each machine the journal has seen, by id: how many events it wrote, its segments' records and
-/// its accepted attempt files (a machine whose only writes are claims has no segment), and the
-/// latest of them.
 pub(crate) fn machines_seen(
     ws: &beadroll_store::Workspace,
     projection: &Projection,
@@ -227,7 +197,6 @@ pub(crate) fn machines_seen(
         .map(|(machine, events, last)| (machine.to_owned(), (i64::from(events), last)))
         .collect();
     for path in claim_files(ws)?.iter() {
-        // `events/<machine>/claims/<id>.json`
         let machine = (path.strip_prefix(&ws.events_dir).ok())
             .and_then(|inside| inside.components().next())
             .and_then(|first| first.as_os_str().to_str());
@@ -240,7 +209,6 @@ pub(crate) fn machines_seen(
     Ok(seen)
 }
 
-/// The machine `ident` names among those `seen`: its id, or a prefix of one id alone.
 fn seen_machine<'s>(
     ident: &str,
     seen: &'s BTreeMap<String, (i64, Option<EventId>)>,
@@ -272,10 +240,6 @@ fn seen_machine<'s>(
     }
 }
 
-/// The machine and the name `--name ID=ALIAS` gives it. Nothing, or a word without `=`, is
-/// `USAGE`; a name that is not UTF-8 is refused, as every text bead writes is; an empty `ID` names
-/// no machine, and is refused before `aliases.json` is read, which may hold the empty id an older
-/// bead wrote, never to be renamed.
 fn alias_given(name: &OsStr) -> Result<(String, String), Failure> {
     if name.is_empty() {
         return Err(Failure::usage(
@@ -299,9 +263,6 @@ fn alias_given(name: &OsStr) -> Result<(String, String), Failure> {
     Ok((ident.to_owned(), alias.to_owned()))
 }
 
-/// Records `ALIAS` for `ident` in `aliases.json`, retaining existing names: `ident` a machine the
-/// journal has seen, or a prefix of one alone, or an id named here already, whose name it changes
-/// or (an empty `alias`) takes back ([`alias_given`]). An unreadable file is never replaced.
 fn record_alias(
     ctx: &Context<'_>,
     ident: &str,
@@ -327,7 +288,6 @@ fn record_alias(
         Err(Unreadable::Missing) => Object::new(),
         Err(Unreadable::Other(problem)) => return Err(cannot(&problem)),
     };
-    // a name stored already is this machine's to change or take back, the machine seen or not
     let ident = if aliases.contains_key(ident) {
         ident
     } else {

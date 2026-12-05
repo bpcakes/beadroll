@@ -1,5 +1,3 @@
-//! The check's own tests: its options, how each runner's output is read, and how `bead` is built.
-
 use super::*;
 
 #[test]
@@ -50,9 +48,6 @@ fn summaries_are_read_from_each_runners_output() {
     );
 }
 
-/// The real-export test passes where `br`, `bv` or the exports are missing, saying it skipped:
-/// its step reads as skipped, and why, never as the test it passed; a run that did compare, or
-/// failed, reads as nextest sums it up.
 #[test]
 fn an_optional_test_that_skipped_reads_as_skipped_not_passed() {
     use std::os::unix::process::ExitStatusExt as _;
@@ -141,8 +136,6 @@ fn bead_is_built_in_the_profile_xtask_runs_from_and_reports_its_artifacts() {
 
 #[test]
 fn the_executable_tested_is_the_one_cargo_reports_for_bead() {
-    // What `cargo build --message-format=json-render-diagnostics` prints, shortened: the library
-    // has no executable, the binary has one, wherever a build target put it.
     let lib = r#"{"reason":"compiler-artifact","target":{"kind":["lib"],"crate_types":["lib"],"name":"beadroll"},"executable":null,"fresh":true}"#;
     let bin = r#"{"reason":"compiler-artifact","target":{"kind":["bin"],"crate_types":["bin"],"name":"bead"},"filenames":["/t/x86_64-unknown-linux-gnu/debug/bead"],"executable":"/t/x86_64-unknown-linux-gnu/debug/bead","fresh":false}"#;
     let done = r#"{"reason":"build-finished","success":true}"#;

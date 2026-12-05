@@ -1,8 +1,3 @@
-//! `bead recap` (roll-dih8.2): what is new in every tracker on the machine since a recap last marked
-//! activity seen, whatever the clocks said, with each event's provenance, in three layouts. The
-//! tests run bead through pipes, where nothing is marked seen unless `--advance` asks; the
-//! terminal's rule is `recap::delivery`'s.
-
 mod delivery;
 mod stores;
 
@@ -17,27 +12,22 @@ pub(crate) fn create(machine: &Machine, title: &str) -> String {
         .to_owned()
 }
 
-/// Every event an answer shows, tracker after tracker.
 pub(crate) fn events(answer: &Json) -> Vec<&Json> {
     (answer["workspaces"].as_array().unwrap().iter())
         .flat_map(|ws| ws["events"].as_array().into_iter().flatten())
         .collect()
 }
 
-/// What `member` of each event an answer shows says.
 pub(crate) fn each<'a>(answer: &'a Json, member: &str) -> Vec<&'a str> {
     (events(answer).into_iter())
         .map(|event| event[member].as_str().unwrap_or("-"))
         .collect()
 }
 
-/// A recap that marks what it shows as seen, as one on a terminal does.
 pub(crate) fn recap(machine: &Machine) -> Json {
     machine.bead(["recap", "--advance"]).unwrap()
 }
 
-/// The event `op` on a new issue, from machine `feedface`, built on all `machine` holds: an
-/// operation a newer bead could write and this one cannot apply.
 fn newer_event(machine: &Machine, op: &str) {
     let info = machine.bead(["info"]).unwrap();
     let id = uuid7(&Clock::system());
@@ -55,7 +45,6 @@ fn newer_event(machine: &Machine, op: &str) {
 fn the_first_recap_shows_the_last_day_and_counts_what_came_before() {
     let sandbox = crate::sandbox();
     let a = crate::rust_only(&sandbox, "a");
-    // each event's own time, as its writer's clock gave it: an hour either side of a day ago
     let hours_ago = |hours: u32| format!("clock@always=offset(-{hours}h)");
     a.cmd(["init", "--prefix", "ex"])
         .env("BEAD_FAILPOINTS", hours_ago(26))
@@ -83,7 +72,6 @@ fn the_first_recap_shows_the_last_day_and_counts_what_came_before() {
     let tracker = &first["workspaces"][0];
     assert_eq!(tracker["earlier"].as_i64(), Some(1));
     assert!(tracker["since"].as_str().is_some_and(|s| s.ends_with('Z')));
-    // what the first recap covered is seen, the event it left out included
     create(&a, "Tomorrow's");
     let later = recap(&a);
     assert_eq!(each(&later, "title"), ["Tomorrow's"]);
@@ -116,7 +104,6 @@ fn each_event_is_its_log_row_with_title_summary_machine_and_commit() {
     let machine = a.id();
     a.bead(["machines", "--name", &format!("{machine}=laptop")]);
     let commit = git(["rev-parse", "HEAD"], Some(a.checkout()));
-    // --json marks nothing, and leaves nothing behind
     let preview = a.bead(["recap"]).unwrap();
     assert_eq!(preview["advance"], Json::Bool(false));
     assert!(!a.home().join(".recap.json").exists());
@@ -170,7 +157,6 @@ fn the_three_layouts_show_the_same_activity() {
         assert_eq!(run.returncode(), 0, "{}", run.stderr);
         run.stdout
     };
-    // events, the default: one line per event, as log prints it, with the title after the issue
     let events = shown("events");
     assert_eq!(a.run(["recap", "--all", "--color", "never"]).stdout, events);
     let lines: Vec<&str> = events.lines().skip(1).collect();
@@ -178,7 +164,6 @@ fn the_three_layouts_show_the_same_activity() {
     let logged = a.run(["log", "--limit", "0", "--color", "never"]);
     assert_eq!(logged.returncode(), 0, "{}", logged.stderr);
     let log = logged.stdout;
-    // the same six events, so that every line is compared rather than as many as the shorter has
     assert_eq!(log.lines().count(), lines.len(), "{log}");
     for (line, logged) in lines.iter().zip(log.lines()) {
         let (before, branch) = logged.rsplit_once("  (").unwrap_or((logged, ""));
@@ -189,7 +174,6 @@ fn the_three_layouts_show_the_same_activity() {
         assert!(line.ends_with(branch), "{line}\n{logged}");
     }
     assert!(lines[0].contains("Fix the flaky sync test"), "{events}");
-    // issues: one line per issue, in the order of its last event
     let issues = shown("issues");
     let lines: Vec<&str> = issues.lines().skip(1).collect();
     assert_eq!(lines.len(), 2, "{issues}");
@@ -197,7 +181,6 @@ fn the_three_layouts_show_the_same_activity() {
     assert!(lines[0].contains(&format!("✓ {key}")), "{issues}");
     assert!(lines[0].contains(happened), "{issues}");
     assert!(lines[1].contains(&format!("○ {other}  Untouched since  created")));
-    // full: each event's summary, machine, whole thread and commit
     let full = shown("full");
     assert!(
         full.contains("    comment: Reproduced on macOS\n"),
@@ -209,7 +192,6 @@ fn the_three_layouts_show_the_same_activity() {
         full.contains(&format!("commit={}", commit.trim())),
         "{full}"
     );
-    // --format shapes human output only: --json is the same under every layout
     let plain = a.bead(["recap", "--all"]).unwrap();
     for layout in ["events", "issues", "full"] {
         let json = a.bead(["recap", "--all", "--format", layout]).unwrap();
@@ -224,7 +206,6 @@ fn an_issue_row_names_who_wrote_its_last_event_and_when() {
     let sandbox = crate::sandbox();
     let a = crate::rust_only(&sandbox, "a");
     a.bead(["init", "--prefix", "ex"]);
-    // created two hours ago by the machine's agent, and commented on last by Alex, now
     let created = a
         .cmd(["create", "Reviewed"])
         .env("BEAD_FAILPOINTS", "clock@always=offset(-2h)")
@@ -252,7 +233,6 @@ fn issue_rows_follow_the_order_of_each_ones_last_event() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a");
     a.bead(["init", "--prefix", "ex"]);
-    // created first and written to last: by its first event it would come first
     let busy = create(&a, "Written to last");
     let quiet = create(&a, "Created after it");
     a.bead(["comments", "add", &busy, "Still going"]);
@@ -370,7 +350,6 @@ fn an_event_this_bead_cannot_apply_is_reported_and_the_cursor_still_moves() {
     );
     assert!(told.contains(&listed), "{told}");
     assert!(told.contains("No new activity"), "{told}");
-    // among the issues it has a row too: no status or title the state could give, the id it names
     let issues = a.run(["recap", "--all", "--format", "issues", "--color", "never"]);
     let row = format!(
         "  ? {}    1 other event  ",
@@ -410,8 +389,6 @@ fn hostile_text_reaches_no_layout_raw_and_json_keeps_it() {
     assert_eq!(each(&answer, "title")[0], title);
 }
 
-/// A reopen's reason shows in its summary, as a close's and a delete's do: it was recorded and
-/// never shown.
 #[test]
 fn a_reopen_says_why() {
     let sandbox = crate::sandbox();

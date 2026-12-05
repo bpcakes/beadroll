@@ -1,5 +1,3 @@
-//! `bead create`: one issue, with its parent and dependencies, published at once.
-
 use std::ffi::OsString;
 
 use beadroll_core::code::Code;
@@ -20,7 +18,6 @@ use super::{
     split_args, texts_in,
 };
 
-/// `create`'s arguments.
 #[derive(Default)]
 pub(crate) struct CreateArgs {
     pub(crate) title_pos: Option<OsString>,
@@ -33,10 +30,7 @@ pub(crate) struct CreateArgs {
     pub(crate) remote: Option<OsString>,
 }
 
-/// Creates an issue: its key minted under its parent or from its id, its parent and dependency
-/// edges with it. In-progress is reached only through a claim.
 pub(crate) fn create(ctx: &Context<'_>, args: &CreateArgs) -> Result<Outcome, Failure> {
-    // a title that holds nothing, spaces alone, is none, as `update` refuses one
     let title = [&args.title, &args.title_pos]
         .into_iter()
         .flatten()
@@ -64,14 +58,8 @@ pub(crate) fn create(ctx: &Context<'_>, args: &CreateArgs) -> Result<Outcome, Fa
     if !child {
         return Ok(answer(args, key, &title, result).wrote_in(spent));
     }
-    // A child's key is the one a merge renumbers when another machine gave its parent a child of
-    // the same number first: published here rather than after the answer, so that the answer
-    // names the key the issue has once its publish has merged, never one that names another
     let published = publish_first(ctx.ws, args.network, args.remote.as_deref(), spent);
     let warning = published.warning().map(str::to_owned);
-    // --json is told too, in the failed publish's words: the count of what is not yet published
-    // replaces them when there is one, and they are all it has where none can be made (a remote
-    // that cannot be chosen, a store that never counted)
     let told = |mut result: Object| {
         if let Some(warning) = &warning {
             result.insert("unpublished".into(), Value::from(warning.as_str()));
@@ -79,7 +67,6 @@ pub(crate) fn create(ctx: &Context<'_>, args: &CreateArgs) -> Result<Outcome, Fa
         result
     };
     let mut outcome = match published {
-        // nothing merged: the issue is as the write left it, and the answer is the write's
         Published::Unsent { held, .. } => answer(args, key, &title, told(result)).wrote_in(held),
         Published::Exchanged { .. } => {
             let st = view_outline(ctx.ws)?;
@@ -95,7 +82,6 @@ pub(crate) fn create(ctx: &Context<'_>, args: &CreateArgs) -> Result<Outcome, Fa
     outcome.after_its_publish(ctx.ws, warning.as_deref())
 }
 
-/// What `create` answers of the issue it made, `key`: its key alone (`--silent`), or its detail.
 fn answer(args: &CreateArgs, key: String, title: &str, result: Object) -> Outcome {
     if args.silent {
         let mut out = Object::new();
@@ -105,7 +91,6 @@ fn answer(args: &CreateArgs, key: String, title: &str, result: Object) -> Outcom
     Outcome::new(result, vec![format!("✓ Created {key}: {title}")])
 }
 
-/// The issue `uid` as `create` shows it: its key, its title and its detail.
 fn shown(st: &State, uid: &str) -> Result<(String, String, Object), Failure> {
     let issue = st
         .issue_named(uid)
@@ -117,14 +102,11 @@ fn shown(st: &State, uid: &str) -> Result<(String, String, Object), Failure> {
     ))
 }
 
-/// Emits the issue (`fields`, under `--parent`, depending on each `--deps` item, `[type:]KEY`,
-/// with `--labels`): its key, its title and its detail, and its id.
 fn write_issue(
     tx: &mut Tx<'_>,
     args: &CreateArgs,
     fields: &Payload,
 ) -> Result<((String, String, Object), String), Failure> {
-    // the id first, minted by the transaction, which alone can give it to the create
     let minted = tx.mint();
     let uid = minted.as_str().to_owned();
     let (deps, parent_uid, key) = {
@@ -145,9 +127,6 @@ fn write_issue(
             };
             deps.push((resolve_arg(st, target)?.uid(), kind, valid));
         }
-        // The new issue waits for what it blocks on, and each of its parents waits for it, whether
-        // named by --parent or as a parent-child dependency: none of them may be reached from what
-        // it waits for, or the edges would close a loop through it.
         let parents: Vec<EventId> = (parent.map(|parent| parent.uid()).into_iter())
             .chain(
                 (deps.iter())
@@ -157,8 +136,6 @@ fn write_issue(
             .collect();
         for &parent in &parents {
             for (target, kind, _) in &deps {
-                // reached through its parents alone, the new issue loops when a prerequisite waits on
-                // one of them, what parents pass down counted
                 if blocking(kind) && st.waits_on(*target, parent) {
                     return Err(Failure::new(
                         Code::Cycle,
@@ -171,7 +148,6 @@ fn write_issue(
                 }
             }
         }
-        // two parents: one waits for the new issue, which inherits what the other passes down
         for &waiting in &parents {
             for &passing in parents.iter().filter(|other| **other != waiting) {
                 if st.passes_down_to(passing, waiting) {
@@ -195,9 +171,6 @@ fn write_issue(
     data.insert("key".into(), Value::from(key));
     data.insert("fields".into(), Value::from(fields.values.clone()));
     data.insert("labels".into(), Value::from(labels));
-    // the parent its key was minted under, by id, which it follows when a merge renames it: the
-    // transaction names it among the create's causes too, as replay follows only a parent named
-    // there
     if let Some(parent) = &parent_uid {
         data.insert("parent".into(), Value::from(parent.as_str()));
     }

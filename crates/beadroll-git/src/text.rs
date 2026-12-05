@@ -1,6 +1,3 @@
-//! Whitespace and line boundaries in git's output.
-
-/// Bytes without the ASCII whitespace at either end.
 pub(crate) fn strip_ascii(data: &[u8]) -> &[u8] {
     let space = |b: &u8| matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0B | 0x0C);
     let start = data.iter().position(|b| !space(b)).unwrap_or(data.len());
@@ -11,20 +8,14 @@ pub(crate) fn strip_ascii(data: &[u8]) -> &[u8] {
     data.get(start..end).unwrap_or_default()
 }
 
-/// Whether `c` is Unicode whitespace or one of the separators U+001C to U+001F: what Python's
-/// `str.strip()` takes away, as `strip` and `url`'s byte stripping do. beadroll-core has the same
-/// rule for its own text (`text::is_space`); the git crate cannot depend on core.
 pub(crate) fn is_space(c: char) -> bool {
     c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
 }
 
-/// Text without whitespace at either end ([`is_space`]).
 pub(crate) fn strip(text: &str) -> &str {
     text.trim_matches(is_space)
 }
 
-/// Lines split at `\n`, `\r`, `\r\n`, `\x0b`, `\x0c`, `\x1c`-`\x1e`, `\x85`, U+2028 and
-/// U+2029, without the separators. A final separator does not add an empty line.
 pub(crate) fn split_lines(text: &str) -> Vec<&str> {
     let mut lines = Vec::new();
     let mut start = 0;

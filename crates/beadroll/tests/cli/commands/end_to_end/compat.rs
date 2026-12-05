@@ -1,12 +1,8 @@
-//! Beads compatibility: Beads JSONL records round-trip through bead.
-
 use std::collections::BTreeSet;
 
 use beadroll_core::json::{Format, write};
 use beadroll_test_support::{Json, Machine, json, parse_json};
 
-/// Three Beads records: an epic, its closed child with a dependency on an issue that is not
-/// there, a comment and a field Beads does not know, and a tombstone.
 fn records() -> Vec<Json> {
     vec![
         json!({"id": "ex-aaa", "title": "Parent", "description": "d", "status": "open",
@@ -36,14 +32,10 @@ fn records() -> Vec<Json> {
     ]
 }
 
-/// Every line of an export, read as JSON.
 fn rows(export: &str) -> Vec<Json> {
     export.lines().map(|row| parse_json(row).unwrap()).collect()
 }
 
-/// Beads records survive an import and an export whole, all but the machine-local path, and
-/// importing them again adds nothing; an imported comment keeps its id and a new one gets a
-/// stable id out of Beads' range; what is ready is what br would offer.
 #[test]
 fn import_export_round_trips_beads_records() {
     let sandbox = crate::sandbox();
@@ -67,16 +59,15 @@ fn import_export_round_trips_beads_records() {
         .unwrap();
     assert_eq!(init["imported"].as_i64(), Some(3));
     let exported = rows(&a.export());
-    assert_eq!(exported, records); // everything but the machine-local path survives
+    assert_eq!(exported, records);
     let again = a.bead(["import", source]).unwrap();
-    assert_eq!(again["imported"].as_i64(), Some(0)); // importing again adds nothing
+    assert_eq!(again["imported"].as_i64(), Some(0));
     a.bead(["comments", "add", "ex-aaa.1", "second"]);
     let comments = rows(&a.export())[1]["comments"].clone();
-    assert_eq!(comments[0]["id"].as_i64(), Some(41)); // a legacy id is kept as imported
+    assert_eq!(comments[0]["id"].as_i64(), Some(41));
     let new = comments[1]["id"].as_i64().unwrap();
-    assert!(new >= 1_000_000, "{new}"); // a new one is stable and out of Beads' range
+    assert!(new >= 1_000_000, "{new}");
     assert_eq!(comments[1]["id"], rows(&a.export())[1]["comments"][1]["id"]);
-    // the open epic, as in br
     assert_eq!(a.ready(), BTreeSet::from(["ex-aaa".to_owned()]));
     assert_eq!(
         a.bead(["ready", "--type", "task"]),

@@ -1,10 +1,3 @@
-//! What a remote given by name means (`--remote`, `$BEAD_REMOTE`, `.beadroll.json`): the URL it is
-//! configured with, where `git push NAME` goes, read as discovery reads origin (G22); origin's own
-//! URL stored as `origin`, so that the tracked file follows origin when the repository moves; a
-//! remote remembered as it was chosen, by its name or as a URL, an older bead's saved URL, one
-//! typed or given as a path; and where git reaches a remote from, the top of the checkout. Git's
-//! own rewrites of a remote's URL are in `rewrites`.
-
 use std::path::{Path, PathBuf};
 
 use beadroll_core::json::{Format, write};
@@ -14,7 +7,6 @@ use super::{
     alias_both_ways, commit, commit_tracked_file, json, mirror, set_origin, titles, tracked_file,
 };
 
-/// `store`'s `meta.json` saying that it last went through `remote`, as an older bead left it.
 pub(super) fn save_remote(store: &Path, remote: &str) {
     let path = store.join("meta.json");
     let body = std::fs::read_to_string(&path).expect("a meta.json");
@@ -26,8 +18,6 @@ pub(super) fn save_remote(store: &Path, remote: &str) {
     std::fs::write(&path, body).expect("the meta.json");
 }
 
-/// `init --tracked --remote` given origin's own URL stores the name `origin`, so the tracked file
-/// follows origin when the repository moves, where a stored URL would keep the old place.
 #[test]
 fn init_tracked_given_origins_url_stores_its_name() {
     let sandbox = crate::sandbox();
@@ -53,8 +43,6 @@ fn init_tracked_given_origins_url_stores_its_name() {
     assert_eq!(titles(&b), ["after the move", "before the move"]);
 }
 
-/// A copy of the sandbox's remote at `path` with its branches only, as an import of branches and
-/// tags leaves the tracker's ref behind.
 fn branches_only(sandbox: &Sandbox, path: &Path) {
     git(
         ["init", "-q", "--bare", "-b", "main", path_text(path)],
@@ -72,7 +60,6 @@ fn branches_only(sandbox: &Sandbox, path: &Path) {
     git(pushed, None);
 }
 
-/// Whether the repository at `path` holds the tracker's ref.
 fn holds_the_tracker(path: &Path) -> bool {
     let dir = path_text(path);
     let shown = git(
@@ -82,9 +69,6 @@ fn holds_the_tracker(path: &Path) -> bool {
     !shown.is_empty()
 }
 
-/// A tracked file naming `origin`: the first sync after a move whose copy left the tracker's ref
-/// behind publishes the tracker at the new URL, under the same id, and another machine's next sync
-/// there adopts it.
 #[test]
 fn a_tracked_origin_publishes_the_tracker_where_a_move_left_it_behind() {
     let sandbox = crate::sandbox();
@@ -115,8 +99,6 @@ fn a_tracked_origin_publishes_the_tracker_where_a_move_left_it_behind() {
     assert_eq!(titles(&b), ["before the move"]);
 }
 
-/// `$BEAD_REMOTE` given as a remote's name is that remote's URL: the tracker goes there, and never
-/// to origin.
 #[test]
 fn bead_remote_names_a_remote_of_the_checkout() {
     let sandbox = crate::sandbox();
@@ -143,8 +125,6 @@ fn bead_remote_names_a_remote_of_the_checkout() {
     );
 }
 
-/// A tracked remote stored as a URL keeps pointing at the old place; `init --tracked --remote
-/// origin` rewrites it to `origin`, keeping the id.
 #[test]
 fn init_tracked_rewrites_a_remote_stored_as_a_url_to_origin() {
     let sandbox = crate::sandbox();
@@ -166,9 +146,6 @@ fn init_tracked_rewrites_a_remote_stored_as_a_url_to_origin() {
     assert_eq!(tracked_file(&a)["workspace"], id);
 }
 
-/// Origin is where `git push origin` goes (G22): a checkout whose origin fetches from one URL and
-/// pushes to another coordinates through the push URL, and a tracked `origin` (what `init --tracked
-/// --remote` stores for that URL) resolves to the same push URL, never the fetch one.
 #[test]
 fn a_tracked_origin_resolves_to_where_git_pushes() {
     let sandbox = crate::sandbox();
@@ -203,10 +180,6 @@ fn a_tracked_origin_resolves_to_where_git_pushes() {
     );
 }
 
-/// A clone whose committed `.beadroll.json` names `"remote": "origin"`: `init --remote origin` joins
-/// the tracker without writing anything, and keeps the remote as it was chosen, origin, which is
-/// never remembered, as a sync would, so that the commands after it, which compare the tracked
-/// remote with the one remembered, keep working.
 #[test]
 fn init_joining_keeps_a_named_remote_as_it_was_chosen() {
     let sandbox = crate::sandbox();
@@ -228,7 +201,6 @@ fn init_joining_keeps_a_named_remote_as_it_was_chosen() {
     assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
     let claimed = b.run(["claim", &key, "--json"]);
     assert_eq!(claimed.returncode(), 0, "{}", claimed.stderr);
-    // origin, as it was chosen, never remembered
     let stored = crate::commands::fixtures::metas(&b);
     assert_eq!(stored.len(), 1, "{stored:?}");
     let meta =
@@ -236,10 +208,6 @@ fn init_joining_keeps_a_named_remote_as_it_was_chosen() {
     assert_eq!(meta.get("remote"), None, "{meta:?}");
 }
 
-/// A tracked remote's name whose URL git rewrites (`url.<base>.insteadOf`), in a store an older
-/// bead left: it saved the name as `git remote get-url` gives it, rewritten, which is the same
-/// remote as the URL configured, so bead goes on through it. A push URL of the name's own is
-/// another place, which older beads never went through: moving there stays deliberate.
 #[test]
 fn a_tracked_remote_saved_as_git_rewrote_it_is_still_the_same_remote() {
     let sandbox = crate::sandbox();
@@ -266,8 +234,6 @@ fn a_tracked_remote_saved_as_git_rewrote_it_is_still_the_same_remote() {
     assert_eq!(code(&a.run(["sync", "--json"])), "CONFIG");
 }
 
-/// A checkout whose directory's name ends in a space: git reaches the remote from that directory,
-/// as `git rev-parse --show-toplevel` prints it, the space kept.
 #[test]
 fn a_checkout_whose_name_ends_in_a_space_reaches_its_remote() {
     let sandbox = crate::sandbox();
@@ -289,9 +255,6 @@ fn a_checkout_whose_name_ends_in_a_space_reaches_its_remote() {
     assert_ne!(git(refs, None), "", "nothing reached the remote");
 }
 
-/// A remote whose URL is a relative path that is also another remote's name (`remote.tracker.url
-/// = origin`, a repository `origin` in the checkout): bead reads the URL as the path it is, not as
-/// the remote `origin`.
 #[test]
 fn a_remote_url_that_names_another_remote_is_still_a_path() {
     let sandbox = crate::sandbox();
@@ -331,14 +294,11 @@ fn a_remote_url_that_names_another_remote_is_still_a_path() {
     );
 }
 
-/// A relative path typed in a subdirectory names a place from there, also where nothing is: bead
-/// reaches it from there, not from the top of the checkout, where git starts.
 #[test]
 fn a_typed_relative_path_is_read_from_where_it_was_typed() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a");
     json(&a, &["init", "--prefix", "ex"]);
-    // what `../tracker.git` names from the top of the checkout, the sandbox's `a-main`
     let beside = sandbox.bare("tracker.git");
     let below = a.checkout().join("src");
     std::fs::create_dir(&below).expect("a subdirectory");
@@ -358,8 +318,6 @@ fn a_typed_relative_path_is_read_from_where_it_was_typed() {
     );
 }
 
-/// A store an older bead left with a remote's name saved as `init --offline --remote NAME` gave it,
-/// no sync having replaced it with its URL yet: the name, which no rule rewrites, is that remote.
 #[test]
 fn a_remote_name_an_older_bead_saved_is_that_remote() {
     let sandbox = crate::sandbox();
@@ -384,9 +342,6 @@ fn a_remote_name_an_older_bead_saved_is_that_remote() {
     );
 }
 
-/// A store that goes through a remote by its name, whose `.beadroll.json` is changed to that
-/// remote's own push URL: the same URL, but another choice, pushed to as any URL, which a
-/// `pushInsteadOf` rule can send elsewhere; refused (`CONFIG`) until changed deliberately.
 #[test]
 fn a_tracked_remote_pushed_to_otherwise_is_a_change() {
     let sandbox = crate::sandbox();
@@ -408,8 +363,6 @@ fn a_tracked_remote_pushed_to_otherwise_is_a_change() {
     assert_eq!(code(&a.run(["sync", "--json"])), "CONFIG");
 }
 
-/// `init --remote NAME` where NAME is a configured remote's name and also, as a path from where
-/// `init` runs, origin's repository: the remote of that name, which wins over a same-named path.
 #[test]
 fn init_given_a_remotes_name_that_is_also_origins_path_reaches_the_remote() {
     let sandbox = crate::sandbox();
@@ -433,9 +386,6 @@ fn init_given_a_remotes_name_that_is_also_origins_path_reaches_the_remote() {
     assert_eq!(refs(&inside), "", "init took the name for origin's path");
 }
 
-/// A remote whose URL is an alias git rewrites and also another remote's name: bead reaches the
-/// rewritten URL, as git does, and so does every command after, which goes by the remote's name it
-/// remembered and gives git that remote's URL as a URL, never as the remote it also names.
 #[test]
 fn a_url_that_names_another_remote_stays_a_url() {
     let sandbox = crate::sandbox();
@@ -464,8 +414,6 @@ fn a_url_that_names_another_remote_stays_a_url() {
     );
 }
 
-/// A store that goes through a remote whose URL is an alias git rewrites, whose `.beadroll.json` is
-/// changed to name the remote of the alias's name: that URL's spelling, another remote; refused.
 #[test]
 fn a_tracked_name_spelled_like_the_saved_alias_is_a_change() {
     let sandbox = crate::sandbox();
@@ -500,9 +448,6 @@ fn a_tracked_name_spelled_like_the_saved_alias_is_a_change() {
     );
 }
 
-/// A store that coordinates through a repository, whose `.beadroll.json` is changed to name a
-/// remote that git fetches from there but pushes elsewhere (`insteadOf` and `pushInsteadOf` for
-/// its URL): another place for every write; refused (`CONFIG`) until changed deliberately.
 #[test]
 fn a_tracked_name_that_pushes_elsewhere_is_a_change() {
     let sandbox = crate::sandbox();
@@ -527,9 +472,6 @@ fn a_tracked_name_that_pushes_elsewhere_is_a_change() {
     assert_eq!(git(refs, None), "", "a write went where the name pushes");
 }
 
-/// `init --remote` given origin's own push URL, which a `pushInsteadOf` rule would rewrite, when
-/// its first publish fails: nothing is published after it through the URL as typed, which the
-/// rule would send elsewhere; the events wait, counted, for the next sync.
 #[test]
 fn init_publishes_only_where_it_chose_to() {
     let sandbox = crate::sandbox();
@@ -539,7 +481,6 @@ fn init_publishes_only_where_it_chose_to() {
     let pushed = sandbox.bare("push.git");
     let rewrite = format!("url.{}.pushInsteadOf", path_text(&pushed));
     commit(&a, &["config", &rewrite, &own]);
-    // from now on origin refuses every push
     let hook = sandbox.origin().join("hooks").join("pre-receive");
     executable(&hook, "#!/bin/sh\necho refused >&2\nexit 1\n");
     let run = a.run(["init", "--prefix", "ex", "--remote", &own, "--json"]);
@@ -560,9 +501,6 @@ fn init_publishes_only_where_it_chose_to() {
     );
 }
 
-/// A store an older bead left going through a URL that an `insteadOf` rule rewrites, whose
-/// `.beadroll.json` names a remote that another rule rewrites to that very URL: git rewrites once,
-/// so the saved URL reaches one place and the name another; refused (`CONFIG`).
 #[test]
 fn a_tracked_name_reaching_another_place_than_the_saved_url_is_a_change() {
     let sandbox = crate::sandbox();
@@ -581,9 +519,6 @@ fn a_tracked_name_reaching_another_place_than_the_saved_url_is_a_change() {
     assert_eq!(code(&a.run(["sync", "--json"])), "CONFIG");
 }
 
-/// A remote whose own push URL is origin's URL, which a `pushInsteadOf` rule sends elsewhere when
-/// it is origin's: a sync through that remote is remembered by its name, not forgotten as origin,
-/// so the commands after publish where it did.
 #[test]
 fn a_remote_pushed_to_by_origins_url_is_not_forgotten_as_origin() {
     let sandbox = crate::sandbox();
@@ -612,9 +547,6 @@ fn a_remote_pushed_to_by_origins_url_is_not_forgotten_as_origin() {
     );
 }
 
-/// A remote whose URL is a symbolic link to origin's repository, which an `insteadOf` rule
-/// rewrites to another repository: a sync through it is remembered by its name, not forgotten as
-/// origin, which the link alone would make it, and the writes after go where the sync went.
 #[test]
 fn a_remote_rewritten_away_from_origin_is_not_forgotten_as_origin() {
     let sandbox = crate::sandbox();
@@ -643,10 +575,6 @@ fn a_remote_rewritten_away_from_origin_is_not_forgotten_as_origin() {
     assert_eq!(tip(), before, "a write after the sync went to origin");
 }
 
-/// Counts published to one coordination remote say nothing of another: switched to a remote, by
-/// `BEAD_REMOTE` or `sync --remote`, a store counts as unpublished what it has not published
-/// there, never 0 because the last remote had it all (a count may err high, never low), and the
-/// sync that publishes there settles it.
 #[test]
 fn the_unpublished_count_is_of_the_remote_chosen_now() {
     let sandbox = crate::sandbox();
@@ -678,9 +606,6 @@ fn the_unpublished_count_is_of_the_remote_chosen_now() {
     assert_eq!(unpublished(None), 0);
 }
 
-/// Two clones of one repository on one machine, their origin spelled `origin.git` and
-/// `origin.git/`, are one tracker and one remote: what either publishes is published for both,
-/// never counted unpublished in the other because the spellings differ.
 #[test]
 fn clones_spelling_one_origin_apart_count_one_publication() {
     let sandbox = crate::sandbox();

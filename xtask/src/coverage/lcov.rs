@@ -1,31 +1,20 @@
-//! The line records of an `lcov.info`, as `cargo llvm-cov report --lcov` writes it: which lines of
-//! each source file have code, and how often each ran. Only `SF:` (a file) and `DA:` (a line and
-//! its count) are read; everything else a report holds is left to its HTML.
-
 use std::path::Path;
 
-/// One source file's lines that have code.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct File {
-    /// The path relative to the repository's root, or as the report gave it when it is elsewhere.
     pub(super) path: String,
-    /// Each line with code, in order, with the number of times it ran.
     lines: Vec<(u32, u64)>,
 }
 
 impl File {
-    /// How many lines have code.
     pub(super) fn total(&self) -> usize {
         self.lines.len()
     }
 
-    /// How many of them ran at least once.
     pub(super) fn covered(&self) -> usize {
         self.lines.iter().filter(|(_, hits)| *hits > 0).count()
     }
 
-    /// The runs of lines with code that never ran, as first and last line: a comment or a blank
-    /// line between two lines that never ran does not end the run, a line that ran does.
     pub(super) fn unreached(&self) -> Vec<(u32, u32)> {
         let mut runs: Vec<(u32, u32)> = Vec::new();
         let mut open = false;
@@ -46,8 +35,6 @@ impl File {
     }
 }
 
-/// The files `text` records, in its order, their paths made relative to `root`. A record that
-/// does not read is an error: a report read wrongly would say less than it holds.
 pub(super) fn parse(text: &str, root: &Path) -> Result<Vec<File>, String> {
     let mut files: Vec<File> = Vec::new();
     for (index, entry) in text.lines().enumerate() {
@@ -61,7 +48,6 @@ pub(super) fn parse(text: &str, root: &Path) -> Result<Vec<File>, String> {
                 lines: Vec::new(),
             });
         } else if let Some(record) = entry.strip_prefix("DA:") {
-            // `DA:LINE,COUNT`, with a checksum after the count when the report has one.
             let mut fields = record.split(',');
             let line = fields.next().and_then(|line| line.parse().ok());
             let hits = fields.next().and_then(|hits| hits.parse().ok());
@@ -122,7 +108,6 @@ end_of_record
     #[test]
     fn lines_that_never_ran_are_runs_that_a_line_that_ran_ends() {
         let files = parse(REPORT, Path::new("/repo")).unwrap();
-        // 2-3, then 7-8 after line 5 ran; line 4 and 6 have no code and end nothing
         assert_eq!(files[0].unreached(), [(2, 3), (7, 8)]);
         assert_eq!(files[1].unreached(), []);
     }

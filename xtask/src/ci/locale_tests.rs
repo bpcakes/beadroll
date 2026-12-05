@@ -1,22 +1,11 @@
-//! The tests that need locales and git's German and French messages are ignored wherever those may
-//! be missing, so that a machine without them reports them skipped rather than passed, and they
-//! fail when run without them. Every push runs them where both are installed: nextest's `locales`
-//! profile selects exactly the tests ignored for that reason, and the test job runs that profile's
-//! ignored tests once the locales are installed.
-
 use regex_lite::Regex;
 
 use super::{job, read, step_with, workflow};
 
-/// The attribute every test that needs locales and git's translations carries.
 const IGNORED: &str =
     r#"#[ignore = "needs locales and git's translations: nextest's locales profile runs it"]"#;
 
-/// The tests of `path` (a test binary's source, from the repository's root) that carry
-/// [`IGNORED`], named as nextest filters them: the modules of their file under the binary's root,
-/// then the function.
 fn ignored_in(path: &str, text: &str) -> Vec<String> {
-    // crates/<crate>/tests/<binary>/<modules...>.rs, the binary's root being main.rs
     let file = path.strip_suffix(".rs").unwrap_or(path);
     let below: Vec<&str> = file.split('/').skip(4).collect();
     let modules = if below == ["main"] {
@@ -43,7 +32,6 @@ fn ignored_in(path: &str, text: &str) -> Vec<String> {
     found
 }
 
-/// The tests `filter`, a nextest filterset, names with `test(=NAME)`.
 fn named(filter: &str) -> Vec<String> {
     let exact = Regex::new(r"test\(=([^)\s]+)\)").expect("a valid pattern");
     (exact.captures_iter(filter))
@@ -51,7 +39,6 @@ fn named(filter: &str) -> Vec<String> {
         .collect()
 }
 
-/// The `default-filter` of nextest's `locales` profile in `settings`.
 fn locales_profile(settings: &str) -> &str {
     let (_, profile) = (settings.split_once("\n[profile.locales]\n"))
         .expect(".config/nextest.toml has no locales profile");
@@ -112,8 +99,6 @@ fn every_push_runs_the_locale_tests_once_their_locales_are_installed() {
     );
 }
 
-/// A test's name is its file's modules under the binary's root, then the function; the root's
-/// own tests have no module.
 #[test]
 fn an_ignored_test_is_named_as_nextest_filters_it() {
     let text = format!("#[test]\n{IGNORED}\nfn needs_them() {{\n}}\n#[test]\nfn other() {{}}\n");

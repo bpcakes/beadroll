@@ -1,23 +1,14 @@
-//! The imported dependencies that wait for keys (roll-lqjj.18): a create visits the entries its key
-//! settles and a removal by key the entries for that key, and nothing else waiting.
-
 use super::super::Work;
 use super::{History, grows_linearly, key, one_at_a_time};
 use crate::json::{Object, Value};
 use crate::replay::replay;
 
-/// Whether generated dependencies name keys later brought by the history.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AwaitedKeys {
-    /// Keys that never come.
     Missing,
-    /// Keys the second half of the history brings.
     Brought,
 }
 
-/// The history of `issues` creates whose imports each wait for a key no issue has: the first
-/// half's for the keys the second half brings when `brought` is `AwaitedKeys::Brought`, and for keys that never come
-/// otherwise.
 fn waiting(issues: usize, brought: AwaitedKeys) -> History {
     let mut history = History::new();
     let half = issues / 2;

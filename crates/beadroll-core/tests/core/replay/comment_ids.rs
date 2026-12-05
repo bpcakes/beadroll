@@ -1,13 +1,7 @@
-//! A comment's exported id survives what arrives later: a legacy import with the same id, or a
-//! comment from another machine whose derived id collides with it and whose event id sorts after
-//! it. Colliding derived ids are told apart by event ids alone, never by arrival order.
-
 use beadroll_test_support::{Json, json};
 
 use super::builders::{id_of, serial};
 
-/// A legacy comment imported later with the id a comment made here already exports does not renumber
-/// that comment.
 #[test]
 fn new_comment_integer_survives_collision_with_later_legacy_import() {
     let mut f = serial::Fixture::new();
@@ -41,19 +35,12 @@ fn new_comment_integer_survives_collision_with_later_legacy_import() {
     );
 }
 
-/// Two event ids whose comments derive the same exported id (`comment_id`: the first six bytes of
-/// the SHA-256 of the id's text, modulo 2^47, counted from 2^47), found offline by cycle-finding
-/// over ids of this shape. The first sorts before the second.
+// two event ids whose comments derive the same exported id
 const COLLIDING: [&str; 2] = [
     "019a1111-2222-7000-8000-0d6e558ce628",
     "019a1111-2222-7000-8000-0f60b4311cdd",
 ];
 
-/// Two comments, from two machines, whose derived ids collide: alone, each exports the same id;
-/// together, whichever arrives first, the one whose event id sorts first keeps it and the other
-/// counts on to the next. A comment exported first so keeps its id when the colliding comment that
-/// arrives sorts after it, and gives it up when that one sorts first (a one-in-10^14 event, the
-/// price of every machine exporting the pair alike whatever order it saw them in).
 #[test]
 fn colliding_derived_ids_are_told_apart_by_event_id_whatever_arrives_first() {
     let mut f = serial::Fixture::new();

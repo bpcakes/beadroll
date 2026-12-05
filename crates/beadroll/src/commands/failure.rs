@@ -1,21 +1,14 @@
-//! What a command that failed reports: its code, its message (with the bytes of one that is not
-//! UTF-8), and the conversions from every crate's errors.
-
 use std::os::unix::ffi::OsStrExt as _;
 
 use beadroll_core::code::Code;
 use beadroll_core::text::printed_text;
 use beadroll_store::ViewError;
 
-/// A command failure: the code and message bead reports.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Failure {
     pub(crate) code: Code,
     pub(crate) message: String,
-    /// The original message bytes when a command-line argument or path is not UTF-8. `message`
-    /// substitutes U+FFFD; human output uses `?` for each such byte, and JSON `\ufffd`.
     pub(crate) raw: Option<Vec<u8>>,
-    /// What a human reads after the message of a usage error: the usage, and where help is.
     pub(crate) after: Option<String>,
 }
 
@@ -29,8 +22,6 @@ impl Failure {
         }
     }
 
-    /// A usage error: `message`, bytes that may not all be UTF-8, then `after` for a human (the
-    /// usage, and where help is).
     pub(crate) fn usage(message: impl Into<Vec<u8>>, after: impl Into<String>) -> Failure {
         let after: String = after.into();
         Failure {
@@ -39,7 +30,6 @@ impl Failure {
         }
     }
 
-    /// A failure whose message is `raw`, bytes that may not all be UTF-8.
     pub(crate) fn bytes(code: Code, raw: Vec<u8>) -> Failure {
         match String::from_utf8(raw) {
             Ok(message) => Failure::new(code, message),
@@ -52,7 +42,6 @@ impl Failure {
         }
     }
 
-    /// The message for human output, replacing each byte that is not UTF-8 with `?`.
     pub(crate) fn printed(&self) -> String {
         match &self.raw {
             Some(raw) => printed_text(raw),
@@ -61,8 +50,6 @@ impl Failure {
     }
 }
 
-/// An operating-system error formatted as `{strerror}: {path}` (after `{context}: ` when given),
-/// retaining the path's original bytes.
 fn os_failure(context: Option<&str>, error: &beadroll_git::IoError) -> Failure {
     let prefix = match context {
         Some(context) => format!("{context}: {}", error.strerror),
@@ -100,7 +87,6 @@ impl From<beadroll_store::Error> for Failure {
     }
 }
 
-/// A value that cannot be written as JSON is the data's fault (`VALIDATION`), as the store says.
 impl From<beadroll_core::json::WriteError> for Failure {
     fn from(error: beadroll_core::json::WriteError) -> Failure {
         beadroll_store::Error::from(error).into()

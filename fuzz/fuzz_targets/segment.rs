@@ -1,13 +1,3 @@
-//! The segment reader (roll-k2wy.14.4). Any bytes, read as a journal segment and as an attempt
-//! file: what cannot be read is reported, never a panic; an attempt read whole holds what the
-//! segment reader reads of the same bytes; the values read, written again as journal lines, read
-//! back alike with nothing reported. Then what was read goes where a store would find it, each
-//! record in the journal of the machine it names, and is replayed, which is total: whichever order
-//! the journals are read in, with each journal's own order kept, the state answers alike (what
-//! could not be used compared as a set, being reported in the order found), unless an input has an
-//! id that roll-k2wy.14.14 lets the journals' order place, whose orders are not compared at all;
-//! its export is written and read back by the importer's reader; and the projection of the same
-//! journal, encoded and decoded with its texts read back, answers as replay does.
 #![no_main]
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -23,8 +13,6 @@ use beadroll_fuzz::{
 };
 use libfuzzer_sys::fuzz_target;
 
-/// The machine in whose journal `record` is found: the one it names, as a store holding it would
-/// find it, or [`MACHINE`] when it names none that can be a folder.
 fn machine_of(record: &Value) -> &str {
     let named = record.get("replica").and_then(Value::as_str);
     named
@@ -32,13 +20,6 @@ fn machine_of(record: &Value) -> &str {
         .unwrap_or(MACHINE)
 }
 
-/// Whether an id of `records` has several contents, not exactly one of them its writer's own (a
-/// valid event in the journal of the machine it names), in two journals or more: the journal then
-/// places it by the first own copy it found, or the first copy, so the order the journals were read
-/// in, which a store keeps the same, their names', decides which issue its stand-in names, which
-/// chain holds it and what its integrity row says, and with the issue all that issue answers
-/// (roll-k2wy.14.14). Copies in one journal are read in its order whatever the order of the
-/// journals.
 fn placed_by_order(records: &[Value]) -> bool {
     #[derive(Default)]
     struct Copies<'r> {
@@ -83,7 +64,6 @@ fuzz_target!(|data: &[u8]| {
         "lines bead wrote read back otherwise"
     );
 
-    // Each record in the journal of the machine it names, the attempt's in an attempt file.
     let mut machines: Vec<(String, Vec<&Value>)> = Vec::new();
     for value in &read {
         let machine = machine_of(value);
@@ -112,13 +92,10 @@ fuzz_target!(|data: &[u8]| {
     };
     let first = journal(&machines);
     let Ok(state) = replay(first.clone()) else {
-        return; // a renamed copy found no free key: reported as KEY_SPACE
+        return;
     };
     let said = answers(&state);
 
-    // The same records as a store's files hold them, each machine's lines a segment and the
-    // attempt's an attempt file, read straight into the journal (roll-lqjj.53.1): what the journal
-    // keeps of a line is what it keeps of the value read from it.
     let mut typed = Journal::new();
     for (machine, records) in &machines {
         let segment = beadroll_fuzz::lines(records.iter().copied());

@@ -1,15 +1,9 @@
-//! `list`'s filters: an issue matches `--parent` through any of its parents, and a status no
-//! issue can have is refused, never answered "No issues".
-
 use beadroll_test_support::{Machine, code, json, json_ids, json_lines, parse_json, printed_id};
 
 use super::fixtures::{machine, record};
 
-/// The statuses `list --status` takes whatever the tracker holds, as its refusal lists them.
 const TAKEN: &str = "open, in_progress, blocked, deferred, closed or tombstone";
 
-/// `bead ARGS` refused as invalid in text and in JSON, nothing listed: the message, which both
-/// give.
 fn refused(machine: &Machine, args: &[&str]) -> String {
     let human = machine.run(args);
     assert_eq!(human.returncode(), 1, "{args:?}: {human:?}");
@@ -24,7 +18,6 @@ fn refused(machine: &Machine, args: &[&str]) -> String {
     message.to_owned()
 }
 
-/// The ids `bead list ARGS` answers, sorted.
 fn listed(machine: &Machine, args: &[&str]) -> Vec<String> {
     let answer = machine.bead(["list"].into_iter().chain(args.iter().copied()));
     let mut ids = json_ids(&answer.expect("a list")["issues"]);
@@ -32,7 +25,6 @@ fn listed(machine: &Machine, args: &[&str]) -> Vec<String> {
     ids
 }
 
-/// E11: --parent must match any parent represented in the issue's dependency set.
 #[test]
 fn parent_filter_matches_every_direct_parent() {
     let sandbox = crate::sandbox();
@@ -51,8 +43,6 @@ fn parent_filter_matches_every_direct_parent() {
     }
 }
 
-/// `--all` lifts only the default that leaves done issues out: a status named beside it still
-/// filters, as it does without it.
 #[test]
 fn a_status_named_beside_all_still_filters() {
     let sandbox = crate::sandbox();
@@ -79,9 +69,6 @@ fn a_status_named_beside_all_still_filters() {
     assert_eq!(ids, both);
 }
 
-/// A status that is none bead sets, that no issue has and that is not `all` is a mistake: it is
-/// refused with the statuses there are, in text and in JSON, where it used to answer "No issues"
-/// as an empty tracker does.
 #[test]
 fn a_status_no_issue_can_have_is_refused_with_the_statuses_there_are() {
     let sandbox = crate::sandbox();
@@ -95,8 +82,6 @@ fn a_status_no_issue_can_have_is_refused_with_the_statuses_there_are() {
     }
 }
 
-/// One value that is no status fails the filter whatever is given beside it: in a comma list,
-/// in a repeated option, next to `all` and under `--all`.
 #[test]
 fn one_unknown_status_among_those_given_is_refused() {
     let sandbox = crate::sandbox();
@@ -118,8 +103,6 @@ fn one_unknown_status_among_those_given_is_refused() {
     }
 }
 
-/// A value that differs from a status by its case, its separators or a letter is answered with
-/// the status it meant; one that is near none is answered with the list alone.
 #[test]
 fn a_near_miss_of_a_status_is_answered_with_the_one_it_meant() {
     let sandbox = crate::sandbox();
@@ -142,8 +125,6 @@ fn a_near_miss_of_a_status_is_answered_with_the_one_it_meant() {
     assert!(!far.contains("did you mean"), "{far}");
 }
 
-/// Every status bead sets filters as it did, alone, in a comma list and repeated, whether or not
-/// an issue has it; `all` is every status, deleted issues included.
 #[test]
 fn every_status_bead_sets_and_all_still_filter() {
     let sandbox = crate::sandbox();
@@ -182,9 +163,6 @@ fn every_status_bead_sets_and_all_still_filter() {
     );
 }
 
-/// Beads tools write statuses of their own, which an import keeps: such a status is a filter
-/// while an issue of the tracker has it, the refusal of another value lists it, and it is refused
-/// as any unknown word is where no issue has it.
 #[test]
 fn a_status_of_another_tool_filters_while_an_issue_has_it() {
     let sandbox = crate::sandbox();
@@ -214,8 +192,6 @@ fn a_status_of_another_tool_filters_while_an_issue_has_it() {
     );
 }
 
-/// A blank `--status`, alone or after a comma, is no filter: `-s ''` and `-s ' '` list what plain
-/// `list` does and `-s 'open,'` what `-s open` does, in text and in JSON, never a refusal.
 #[test]
 fn a_blank_status_is_no_filter() {
     let sandbox = crate::sandbox();
@@ -225,8 +201,6 @@ fn a_blank_status_is_no_filter() {
     a.bead(["update", &blocked, "--status", "blocked"]);
     let closed = printed_id(a.bead(["create", "closed one"]));
     a.bead(["close", &closed, "--reason", "done"]);
-    // the default lists the blocked issue and leaves the closed one out, so no filter, `open`
-    // alone, nothing matched and every status all answer differently
     let mut shown = vec![open.clone(), blocked.clone()];
     shown.sort();
     assert_eq!(listed(&a, &[]), shown);
@@ -244,8 +218,6 @@ fn a_blank_status_is_no_filter() {
     }
 }
 
-/// `-s deferred` names deferred issues, which `list` otherwise leaves out: they are listed without
-/// `--deferred`.
 #[test]
 fn a_status_of_deferred_lists_deferred_issues() {
     let sandbox = crate::sandbox();

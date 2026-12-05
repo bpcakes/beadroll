@@ -1,6 +1,3 @@
-//! V7: origins with user parts or schemes yield stable workspace ids, and scp-like origins with
-//! users sync over SSH. Password-shape and normalization checks are in beadroll-git.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::Path;
@@ -11,11 +8,8 @@ use beadroll_test_support::{
     Json, Machine, ProcessGroup, Spawned, git, json_member, parse_json, shell_quoted,
 };
 
-/// Environment variables for a child process.
 type Env = BTreeMap<OsString, OsString>;
 
-/// Git with no user, system or global config, no proxies and no prompts: it sees
-/// only `root`. `more` is set last.
 fn git_env(root: &Path, more: &[(&str, &str)]) -> Env {
     let home = root.join("v7-home");
     if !home.is_dir() {
@@ -57,8 +51,6 @@ fn git_env(root: &Path, more: &[(&str, &str)]) -> Env {
     env
 }
 
-/// What `bead info --json` printed, run by `machine` in `cwd` (its checkout when
-/// `None`), which must succeed.
 fn info(machine: &Machine, cwd: Option<&Path>) -> Json {
     let mut invocation = machine.cmd(["info", "--json"]);
     if let Some(cwd) = cwd {
@@ -69,18 +61,11 @@ fn info(machine: &Machine, cwd: Option<&Path>) -> Json {
     parse_json(&proc.stdout).unwrap()
 }
 
-/// Runs `command` with empty standard input: its status and standard error. If it has not ended
-/// within `timeout`, it is killed and the test fails.
 fn run_within(command: Command, timeout: Duration) -> (ExitStatus, String) {
     let run = Spawned::start(command, ProcessGroup::Inherited).communicate(timeout);
     (run.status, run.stderr)
 }
 
-/// Verified (V7): an origin with a user part or a scheme (scp `git@host.example:org/repo.git`,
-/// `ssh://git@...`, `https://...`, `git://...`) gives one workspace id, and `info` reports the
-/// origin itself as the remote, in a clone, its linked worktree, a subdirectory and a second
-/// clone. The review measured 4 shapes x 4 locations = 16 info calls and 1 distinct id,
-/// 987c37c1f56322a0.
 #[test]
 fn shapes_with_a_user_or_scheme_give_one_workspace_everywhere() {
     let sandbox = crate::sandbox();
@@ -127,10 +112,6 @@ fn shapes_with_a_user_or_scheme_give_one_workspace_everywhere() {
     assert_eq!(ids, BTreeSet::from(["987c37c1f56322a0".to_owned()]));
 }
 
-/// Verified (V7): an scp-like origin with a user part (`git@myhost:origin.git`, reached through
-/// an ssh stand-in that runs the remote command in the sandbox) syncs, and the clone, its linked
-/// worktree and a second clone agree on the workspace. The review measured sync rc 0 with pushed
-/// 1 and the one id 606ef04ef5c6313e in all three places.
 #[test]
 fn scp_origin_with_a_user_syncs_over_ssh() {
     let sandbox = crate::sandbox();
@@ -166,7 +147,6 @@ fn scp_origin_with_a_user_syncs_over_ssh() {
     let worktree = sandbox.root().join("a-wt");
     let added = worktree.to_str().expect("a UTF-8 path");
     git(["worktree", "add", "-q", added], Some(a.checkout()));
-    // kept local: the sync below is the publish
     let made = a.run(["init", "--prefix", "ex", "--offline", "--json"]);
     assert_eq!(made.returncode(), 0, "{}", made.stderr);
     let synced = a.run(["sync", "--json"]);

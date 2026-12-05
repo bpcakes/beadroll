@@ -1,7 +1,3 @@
-//! Writes to sync.git through persistent git processes: hash-object between fetches for files the
-//! memo cannot validate, mktree per publication and update-ref transactions after fetches and
-//! pushes. Unusable answers fall back to standalone commands.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
@@ -14,22 +10,13 @@ use super::Link;
 use super::helpers::TreeBatch;
 use crate::error::Error;
 
-/// What local journal blob names are needed for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BlobUse {
-    /// To compare with a tree: any blob the memo remembers will do.
     Comparison,
-    /// To build the tree pushed: only blobs the sync repository holds are taken from the memo.
     Publication,
 }
 
 impl Link<'_> {
-    /// Local journal blobs by store path, under the lock. Reuse a memoized hash while the file
-    /// identity matches: an attempt file's is the one taken in this locked phase, each stat-ed
-    /// once whoever asks ([`claim_keys`]). A publication tree additionally requires the blob to
-    /// exist in sync.git: this link created it or the last merged tree references it at this
-    /// path, protecting against garbage collection. Merge comparisons need only the hash. Hash and
-    /// remember other files; failures may indicate local damage.
     pub(super) fn local_blobs(
         &mut self,
         for_tree: BlobUse,
@@ -77,8 +64,6 @@ impl Link<'_> {
         Ok(blobs)
     }
 
-    /// Blobs for `paths`, in order, through persistent hash-object or standalone fallback.
-    /// Failures may indicate local damage.
     fn hash_files(&mut self, paths: &[&Path]) -> Result<Vec<String>, Error> {
         match self.helpers.hash(&self.env, paths) {
             Ok(shas) => Ok(shas),
@@ -95,7 +80,6 @@ impl Link<'_> {
         }
     }
 
-    /// Writes `data` as a blob using hash-object -w --stdin. Failure may indicate local damage.
     pub(super) fn blob_of(&mut self, data: Vec<u8>) -> Result<String, Error> {
         match self.helpers.hash_data(&self.env, &data) {
             Ok(sha) => Ok(sha),
@@ -106,8 +90,6 @@ impl Link<'_> {
         }
     }
 
-    /// Creates the tree from `entries` through this publish's mktree batch process while
-    /// available. Failure may indicate local damage.
     pub(super) fn make_tree(
         &self,
         trees: &mut TreeBatch,
@@ -119,12 +101,6 @@ impl Link<'_> {
         self.git(&[OsStr::new("mktree")], Some(entries.into_bytes()))
     }
 
-    /// After fetching `tip` into `mine`, update refs/beads/remote to keep the fetched objects
-    /// reachable and delete `mine` in the same transaction. Ignore failures of these bookkeeping
-    /// calls, falling back to separate invocations if the transaction cannot answer.
-    ///
-    /// Deleting the fetch ref can race another fetch's check of all refs. That fetch retries
-    /// (`fetch.retry`), including when this transaction removes the ref sooner than two calls did.
     pub(super) fn keep_fetched(&mut self, tip: &str, mine: &str) -> Result<(), Error> {
         if self
             .transaction(&[
@@ -140,15 +116,10 @@ impl Link<'_> {
         Ok(())
     }
 
-    /// Starts the link's `update-ref` if the fetch did not, once a publish knows it will push:
-    /// it is ready when the push is done.
     pub(super) fn ready_refs(&mut self) {
         self.helpers.ready_refs(&self.env);
     }
 
-    /// Updates `refs/beads/remote` to the accepted commit as best-effort cache bookkeeping: the
-    /// remote already holds `commit`, so lock contention (such as a concurrent unlocked fetch) or
-    /// local cache failure must never turn an accepted push into an error.
     pub(super) fn keep_published(&mut self, commit: &str) {
         if self
             .transaction(&[format!("update {REMOTE_REF} {commit}")])
@@ -163,8 +134,6 @@ impl Link<'_> {
         ]);
     }
 
-    /// `commands` as one transaction of the link's `update-ref`, started when first needed;
-    /// one that does not go through ends it.
     fn transaction(&mut self, commands: &[String]) -> Result<(), NoAnswer> {
         self.helpers.transaction(&self.env, commands)
     }

@@ -1,29 +1,15 @@
-//! G12: retrying an owner's close, delete or `update --status closed` after a crash before
-//! publication must publish the claim's end. These `rust_only` tests inject
-//! `push.before=exit(98)`, which stops before the first push, including one from `publish_soon`.
-//!
-//! G12: the owner's close/delete records the end of its claim locally, then publishes it at once
-//! (publish_soon). If the process dies before that push, the retry finds no claim held any more,
-//! so `ended` stays False: it answers success and never publishes; other machines keep seeing the
-//! issue claimed until some later, unrelated sync.
-
 use crate::hardening::status_and_owner;
 use beadroll_test_support::{Machine, Sandbox};
 
-/// Stops before the first push with exit status 98, leaving the writes local and unpublished.
 const BEFORE_ANY_PUSH: &str = "push.before=exit(98)";
 
-/// One test's world: machines a and b, and the issue a holds.
 struct SetUp {
-    // removed when the test ends
     _sandbox: Sandbox,
     a: Machine,
     b: Machine,
     key: String,
 }
 
-/// Machine a publishes its tracker (prefix `gc`) with the issue `work`,
-/// which it claims once machine b has synced; b syncs again and sees the claim.
 fn set_up() -> SetUp {
     let sandbox = crate::sandbox();
     let (a, b) = (
@@ -49,9 +35,6 @@ fn set_up() -> SetUp {
     }
 }
 
-/// `crash_then_retry`: `bead COMMAND KEY REST... --json` on a, stopped right before its first
-/// push; b sees nothing of it; then the same command again, which must succeed. What b then
-/// sees of the issue.
 fn crash_then_retry(command: &str, rest: &[&str]) -> (String, Option<String>) {
     let s = set_up();
     let argv: Vec<&str> = [command, s.key.as_str()]
@@ -78,7 +61,6 @@ fn crash_then_retry(command: &str, rest: &[&str]) -> (String, Option<String>) {
     status_and_owner(&s.b, &s.key)
 }
 
-/// The message of a retried end of claim that was never published.
 fn unpublished(command: &str, seen: &(String, Option<String>)) -> String {
     format!(
         "the retried {command} answered success, yet the other machine still sees the issue \
@@ -87,29 +69,22 @@ fn unpublished(command: &str, seen: &(String, Option<String>)) -> String {
     )
 }
 
-/// The `(status, no owner)` a published end of claim leaves.
 fn ended(status: &str) -> (String, Option<String>) {
     (status.to_owned(), None)
 }
 
-/// G12: retry an owner's close interrupted by BEFORE_ANY_PUSH. Success must publish the
-/// claim's end.
 #[test]
 fn retried_close_publishes_the_end_of_the_claim() {
     let seen = crash_then_retry("close", &["--reason", "done"]);
     assert_eq!(seen, ended("closed"), "{}", unpublished("close", &seen));
 }
 
-/// G12: retry an owner's delete interrupted by BEFORE_ANY_PUSH. Success must publish the
-/// claim's end.
 #[test]
 fn retried_delete_publishes_the_end_of_the_claim() {
     let seen = crash_then_retry("delete", &["--reason", "gone"]);
     assert_eq!(seen, ended("tombstone"), "{}", unpublished("delete", &seen));
 }
 
-/// G12: retry `update --status closed` interrupted by BEFORE_ANY_PUSH, with the same
-/// publication requirement as close.
 #[test]
 fn retried_update_status_closed_publishes_the_end_of_the_claim() {
     let seen = crash_then_retry("update", &["--status", "closed"]);

@@ -1,18 +1,3 @@
-//! `timing --extend N`: what applying events to a projection takes on the shape the finishing
-//! pass was worst for (roll-lqjj.17) — a tracker of N issues, each with two labels and a parent in
-//! the tenth before it, and then N events applied to it one at a time, as a command that writes
-//! one event per issue and reads the state between them does, against the same events in one
-//! batch. It measures closes, which change neither labels nor edges; label additions, which change
-//! the labels of the issue each names; and dependency additions, which the parent-child index is
-//! made of, so one of them has it built again over the whole state. Two shapes measure what the
-//! finishing pass and the ids cost when a batch is not one event per issue in clock order: N label
-//! additions to one issue in a single batch, whose labels are derived once rather than once per
-//! event, and N closes one at a time whose ids all sort before every id held, as a machine's own
-//! writes do after its clock rolls back or a peer's clock runs ahead (Z02 follow-up). And N closes
-//! one at a time to the tracker with an event of an operation a newer bead writes after its last
-//! create, which replay reports and sets aside: a projection holding it is extended all the same
-//! (roll-lqjj.28). The fastest of [`RUNS`] runs counts. Evidence, never a gate.
-
 use beadroll_core::journal::{Journal, JournalOrder};
 use beadroll_core::json::{Object, Value};
 use beadroll_core::projection::{Extended, Projection, Record, project};
@@ -21,39 +6,28 @@ use super::history::stamped;
 use super::world::profile;
 use crate::workspace::{Failure, json_string};
 
-/// How many times each measurement is made; the fastest run counts.
 const RUNS: usize = 3;
 
-/// The machine whose journal the probe's events are in.
 const MACHINE: &str = "a";
 
-/// The id of the probe's event number `n`: a UUIDv7, ids in the order of their numbers, so that
-/// what a machine writes comes after every event it holds.
 pub(super) fn id(n: u64) -> String {
     stamped(1_791_558_245_123, n)
 }
 
-/// The id of event `n` written a year earlier: before every id [`id`] gives, whatever `n` is, as a
-/// machine's own write is after its clock rolls back or when it takes in a peer that ran ahead.
 fn earlier(n: u64) -> String {
     stamped(1_759_935_845_123, n)
 }
 
-/// An event as `Tx.emit` writes it: numbered `n`, doing `op` on `issue`, built on `after` alone,
-/// as the events of one machine's journal are.
 fn event(n: u64, op: &str, issue: &str, after: Option<u64>, data: Object) -> Value {
     let deps = after.map(id).into_iter().collect();
     super::history::event(id(n), MACHINE, deps, op, issue, Value::from(data))
 }
 
-/// An event as [`event`] writes it, but identified by [`earlier`]: its id sorts before every id of
-/// the tracker, and it still builds on `after`, which is one of them.
 fn event_earlier(n: u64, op: &str, issue: &str, after: Option<&str>, data: Object) -> Value {
     let deps = after.map(str::to_owned).into_iter().collect();
     super::history::event(earlier(n), MACHINE, deps, op, issue, Value::from(data))
 }
 
-/// A record of that machine's journal.
 fn record(value: Value) -> Record {
     Record {
         value,
@@ -63,15 +37,10 @@ fn record(value: Value) -> Record {
     }
 }
 
-/// The number of the event that creates issue `n`, the issues numbered from one: the `init` is
-/// event one, so each create follows the one before it.
 pub(super) fn created(n: usize) -> u64 {
     n as u64 + 1
 }
 
-/// The create of issue `n`: two labels, and, unless it is the first of its ten, an imported
-/// dependency on the key of that first, which becomes a parent-child edge at once because the key
-/// already has its issue. The shape leaves a tenth of the issues a parent of nine.
 fn create(n: usize) -> Object {
     let mut fields = Object::new();
     fields.insert("title".into(), Value::from(format!("issue {n}")));
@@ -94,8 +63,6 @@ fn create(n: usize) -> Object {
     data
 }
 
-/// The journal of the tracker the probe applies events to: `issues` issues, in one machine's
-/// journal, each event built on the one before it.
 fn journal(issues: usize) -> Journal {
     let mut data = Object::new();
     data.insert("prefix".into(), Value::from("ex"));
@@ -114,13 +81,10 @@ fn journal(issues: usize) -> Journal {
     journal
 }
 
-/// That tracker, replayed.
 pub(super) fn tracker(issues: usize) -> Result<Projection, Failure> {
     replayed(journal(issues))
 }
 
-/// That tracker with one event more, built on its last create: of an operation a newer bead writes
-/// and this one does not know, which replay reports and sets aside.
 fn tracker_past_newer(issues: usize) -> Result<Projection, Failure> {
     let mut journal = journal(issues);
     let number = created(issues) + 1;
@@ -135,19 +99,14 @@ fn tracker_past_newer(issues: usize) -> Result<Projection, Failure> {
     replayed(journal)
 }
 
-/// `journal` replayed into a projection.
 fn replayed(journal: Journal) -> Result<Projection, Failure> {
     project(journal).map_err(|_| Failure::Failed("the probe's own tracker does not replay".into()))
 }
 
-/// What the probe applies to that tracker: `issues` events doing `op`, one per issue, each built on
-/// the one before it, the first on the tracker's last event. `payload` makes each one's data from
-/// the number of the issue it is about.
 fn events(issues: usize, op: &str, payload: impl Fn(usize) -> Object) -> Vec<Record> {
     events_after(created(issues), issues, op, payload)
 }
 
-/// [`events`] after the tracker's event numbered `last`.
 fn events_after(
     last: u64,
     issues: usize,
@@ -163,8 +122,6 @@ fn events_after(
         .collect()
 }
 
-/// The `issues` closes again, each identified before every id the tracker holds and chained after
-/// the one before it, the first on the tracker's last event: ids that are never appended.
 pub(super) fn closes_before_held(issues: usize, head: &str) -> Vec<Record> {
     (1..=issues)
         .map(|n| {
@@ -186,8 +143,6 @@ pub(super) fn closes_before_held(issues: usize, head: &str) -> Vec<Record> {
         .collect()
 }
 
-/// `issues` label additions to the first issue alone, chained: one batch that changes one issue's
-/// labels over and over, where the labels derived are those it holds once they have all applied.
 fn churn(issues: usize) -> Vec<Record> {
     let issue = id(created(1));
     (1..=issues)
@@ -205,14 +160,12 @@ fn churn(issues: usize) -> Vec<Record> {
         .collect()
 }
 
-/// A close, with the reason a `bead close -r` records.
 fn closing(_: usize) -> Object {
     let mut data = Object::new();
     data.insert("reason".into(), Value::from("done"));
     data
 }
 
-/// A label added that the issue does not have, so that its labels change.
 fn labelling(n: usize) -> Object {
     let mut data = Object::new();
     data.insert(
@@ -222,8 +175,6 @@ fn labelling(n: usize) -> Object {
     data
 }
 
-/// A `blocks` dependency on the issue after this one, the last on the first: an edge the
-/// parent-child index is built again for, though it holds no parent-child edge of its own.
 fn wiring(issues: usize) -> impl Fn(usize) -> Object {
     move |n| {
         let mut data = Object::new();
@@ -235,7 +186,6 @@ fn wiring(issues: usize) -> impl Fn(usize) -> Object {
     }
 }
 
-/// `records` applied to `seed`, one event at a time: the projection they make.
 pub(super) fn one_at_a_time(seed: Projection, records: Vec<Record>) -> Result<Projection, Failure> {
     let mut projection = seed;
     for record in records {
@@ -244,7 +194,6 @@ pub(super) fn one_at_a_time(seed: Projection, records: Vec<Record>) -> Result<Pr
     Ok(projection)
 }
 
-/// `records` applied to `projection`, which must take them.
 fn applied(projection: Projection, records: Vec<Record>) -> Result<Projection, Failure> {
     match projection.prepare_extension(records).apply() {
         Ok(Extended::Applied(extended)) => Ok(*extended),
@@ -255,8 +204,6 @@ fn applied(projection: Projection, records: Vec<Record>) -> Result<Projection, F
     }
 }
 
-/// The fastest of [`RUNS`] runs of `apply` on a fresh copy of `seed` and of `records`, neither
-/// copied while the clock runs.
 fn fastest(
     seed: &Projection,
     records: &[Record],
@@ -266,7 +213,6 @@ fn fastest(
     super::fastest_of(RUNS, given, |(seed, records)| apply(seed, records)).map(|(best, _)| best)
 }
 
-/// Measures; returns the beginning of the line to record.
 pub(crate) fn measure(issues: usize, label: Option<&str>) -> Result<String, Failure> {
     let seed = tracker(issues)?;
     let closes = events(issues, "close", closing);
@@ -375,7 +321,6 @@ mod tests {
         let seed = tracker(6).unwrap();
         let head = id(created(6));
         let batch = closes_before_held(6, &head);
-        // `head` is the tracker's last event and its largest id, as [`id`] ascends with `n`.
         for held in &batch {
             let written = held.value.get("id").and_then(Value::as_str).unwrap();
             assert!(written < head.as_str(), "{written} comes before {head}");

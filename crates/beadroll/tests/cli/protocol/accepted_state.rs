@@ -1,11 +1,3 @@
-//! What the remote accepted stays as it accepted it. An attempt damaged in one store never replaces
-//! the one the remote accepted, and an attempt with a malformed line is inert as a whole (Q01); the
-//! retry of an accepted claiming update repeats none of its effects (Q02, on the crash hook
-//! `BEAD_TEST_CRASH_AFTER_PUSH`, which any bead under test implements: exit status 99 once the
-//! remote has taken the push); a manifest of a future format at the remote is refused, never
-//! rewritten (Q04). Q03 interrupts a release between its confirmation and its cleanup, which takes
-//! an in-crate API test: beadroll-sync's `protocol::retried_release`.
-
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -15,18 +7,14 @@ use beadroll_test_support::{
     Json, Machine, failure_code, git, json, json_line, parse_json, printed_id, segments,
 };
 
-/// The hook that stops an ownership command once the remote has taken its push, before bead hears
-/// back: the lost acknowledgement.
 const CRASH_AFTER_PUSH: &str = "BEAD_TEST_CRASH_AFTER_PUSH";
 
-/// Compact, ASCII-escaped JSON.
 const COMPACT_ASCII: Format = Format {
     style: Style::Compact,
     ascii: true,
     sorted: false,
 };
 
-/// `remote_blob`: the bytes `git show REVISION:PATH` prints from the bare repository `remote`.
 fn remote_blob(remote: &Path, revision_path: &str) -> Vec<u8> {
     let output = beadroll_test_support::git_command()
         .arg("--git-dir")
@@ -44,7 +32,6 @@ fn remote_blob(remote: &Path, revision_path: &str) -> Vec<u8> {
     output.stdout
 }
 
-/// The entries of `machine`'s `events` folder, one folder per machine, in directory order.
 fn replicas(machine: &Machine) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(machine.store().join("events")) else {
         return Vec::new();
@@ -54,7 +41,6 @@ fn replicas(machine: &Machine) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The attempt files in `machine`'s store, in directory order, under `events/*/claims/`.
 fn attempts(machine: &Machine) -> Vec<PathBuf> {
     let replicas = replicas(machine).into_iter();
     replicas
@@ -62,14 +48,11 @@ fn attempts(machine: &Machine) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The file's text, which must be UTF-8.
 fn read_text(path: &Path) -> String {
     std::fs::read_to_string(path)
         .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()))
 }
 
-/// Splits text at newline, CRLF, carriage return, vertical tab, form feed, U+001C–U+001E, U+0085,
-/// U+2028 and U+2029, without a final empty line.
 fn splitlines(text: &str) -> Vec<&str> {
     let mut lines = Vec::new();
     let mut start = 0;
@@ -102,7 +85,6 @@ fn splitlines(text: &str) -> Vec<&str> {
     lines
 }
 
-/// Q01: a damaged foreign attempt must be refused or repaired, never republished.
 #[test]
 fn damaged_immutable_attempt_cannot_replace_remote_transaction() {
     let sandbox = crate::sandbox();
@@ -135,8 +117,6 @@ fn damaged_immutable_attempt_cannot_replace_remote_transaction() {
     let text = read_text(&attempt);
     std::fs::write(&attempt, format!("{}\n", splitlines(&text)[0])).unwrap();
 
-    // A repair may succeed or a fork check may refuse.  In either case the
-    // authoritative remote transaction must remain complete for a fresh peer.
     b.run(["sync", "--json"]);
     c.bead(["sync"]);
     let shown = c.show(&key);
@@ -148,7 +128,6 @@ fn damaged_immutable_attempt_cannot_replace_remote_transaction() {
     );
 }
 
-/// Q01: one malformed line must make the whole ownership attempt inert.
 #[test]
 fn malformed_attempt_is_inert_as_a_whole() {
     let sandbox = crate::sandbox();
@@ -187,7 +166,6 @@ fn malformed_attempt_is_inert_as_a_whole() {
         .join("corrupt")
         .join("claims")
         .join(format!("{claim_id}.json"));
-    // Create parents as needed; the folder itself must be new.
     let folder = path.parent().expect("the attempt's folder");
     std::fs::create_dir_all(folder.parent().expect("the replica's folder")).unwrap();
     std::fs::create_dir(folder).unwrap();
@@ -203,7 +181,6 @@ fn malformed_attempt_is_inert_as_a_whole() {
     assert!(a.bead(["info"]).unwrap()["integrity"].truthy());
 }
 
-/// Q02: retrying an accepted claiming parent move must not remove the new parent.
 #[test]
 fn retry_after_accepted_claiming_parent_move_keeps_parent() {
     let sandbox = crate::sandbox();
@@ -228,7 +205,6 @@ fn retry_after_accepted_claiming_parent_move_keeps_parent() {
     assert_eq!(peer.show(&child).get("parent"), Some(&second));
 }
 
-/// Q02: recovery must not append a second close with new time/provenance.
 #[test]
 fn retry_after_accepted_claiming_close_emits_one_close() {
     let sandbox = crate::sandbox();
@@ -250,7 +226,6 @@ fn retry_after_accepted_claiming_close_emits_one_close() {
     assert_eq!(closes, 1, "the recovered command appended a second close");
 }
 
-/// Q04: an older client must not replace a future manifest/tree at the remote tip.
 #[test]
 fn future_manifest_is_refused_without_remote_rewrite() {
     let sandbox = crate::sandbox();

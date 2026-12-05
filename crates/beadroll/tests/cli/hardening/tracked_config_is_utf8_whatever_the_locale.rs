@@ -1,28 +1,15 @@
-//! G13: committed `.beadroll.json` is UTF-8 under every locale, so its bytes always name the same
-//! coordination ref. Run under C everywhere, and under ISO-8859-1 and US-ASCII where nextest's
-//! `locales` profile runs the ignored tests, which fail where those locales are missing. An
-//! alternate interpreter launcher that encodes git arguments using the locale's codeset skips
-//! affected cases outside macOS (roll-k2wy.18). Native bead runs every case.
-
 use std::process::{Command, Stdio};
 
 use beadroll_test_support::{Invocation, Machine, Sandbox, code, parse_json};
 
-/// The ref the committed `.beadroll.json` names.
 const REF: &str = "refs/beads/équipe";
 
-/// A locale's codeset as glibc compares codesets: its letters and digits, lower-cased, so that
-/// macOS's `en_US.ISO8859-1` and glibc's `en_US.iso88591` are one locale. `None` for a locale
-/// named without one, such as `C`.
 fn codeset(name: &str) -> Option<String> {
     let (_, codeset) = name.split_once('.')?;
     let kept = codeset.chars().filter(char::is_ascii_alphanumeric);
     Some(kept.map(|c| c.to_ascii_lowercase()).collect())
 }
 
-/// The name under which `locale -a` lists `wanted`: the same language with the same codeset. A
-/// system without such a locale, or without a `locale` to ask, fails the test, which has nothing
-/// to run under there.
 fn installed(wanted: &str) -> String {
     let language = |name: &str| name.split('.').next().map(str::to_owned);
     let listed = Command::new("locale")
@@ -39,10 +26,6 @@ fn installed(wanted: &str) -> String {
     found.to_owned()
 }
 
-/// Whether the alternate bead is an interpreter launcher on a platform where git arguments use
-/// the locale's codeset. Such cases meet roll-k2wy.18 (the launcher hands git the ref in that
-/// codeset) and skip; macOS always uses UTF-8. Native
-/// bead is an executable, while the supported legacy launcher is a script.
 fn legacy_launcher_hands_git_the_locales_codeset(machine: &Machine) -> bool {
     let mut head = [0u8; 2];
     let script = std::fs::File::open(machine.executable())
@@ -50,15 +33,11 @@ fn legacy_launcher_hands_git_the_locales_codeset(machine: &Machine) -> bool {
         .is_ok_and(|()| &head == b"#!");
     let meets = script && !cfg!(target_vendor = "apple");
     if meets {
-        eprintln!(
-            "skipped: the legacy launcher hands git the ref in the locale's codeset (roll-k2wy.18)"
-        );
+        eprintln!("skipped: the legacy launcher hands git the ref in the locale's codeset");
     }
     meets
 }
 
-/// Runs `invocation` with `LC_ALL` and `LANG` set to `locale`. Disable interpreter locale coercion
-/// and UTF-8 mode when an alternate launcher is under test (PEP 538 and PEP 540).
 fn under<'m>(invocation: Invocation<'m>, locale: &str) -> Invocation<'m> {
     invocation
         .env("LC_ALL", locale)
@@ -67,8 +46,6 @@ fn under<'m>(invocation: Invocation<'m>, locale: &str) -> Invocation<'m> {
         .env("PYTHONCOERCECLOCALE", "0")
 }
 
-/// Lists refs under refs/beads on the remote, decoding invalid UTF-8 with replacement so a
-/// locale-encoded second tracker remains visible to the test.
 fn coordination_refs(sandbox: &Sandbox) -> Vec<String> {
     let listed = beadroll_test_support::git_command()
         .args(["for-each-ref", "--format=%(refname)", "refs/beads"])
@@ -82,9 +59,6 @@ fn coordination_refs(sandbox: &Sandbox) -> Vec<String> {
     refs.split_whitespace().map(str::to_owned).collect()
 }
 
-/// Machines `g13-a` and `g13-b`, whose clones hold the same `.beadroll.json`
-/// bytes (a workspace id and [`REF`], in UTF-8); the tracker made on `a` with one issue, and both
-/// synced. The issue's id.
 fn set_up(sandbox: &Sandbox) -> (Machine, Machine, String) {
     let config = format!(r#"{{"workspace": "ws-g13-0001", "ref": "{REF}"}}"#);
     let (a, b) = (
@@ -92,7 +66,6 @@ fn set_up(sandbox: &Sandbox) -> (Machine, Machine, String) {
         Machine::new(sandbox, "g13-b"),
     );
     for machine in [&a, &b] {
-        // the same committed bytes in both clones
         std::fs::write(machine.checkout().join(".beadroll.json"), &config).unwrap();
     }
     a.bead(["init", "--prefix", "ex"]);
@@ -103,8 +76,6 @@ fn set_up(sandbox: &Sandbox) -> (Machine, Machine, String) {
     (a, b, key)
 }
 
-/// [`ascii_locale_reads_a_valid_utf8_config`] under `wanted`: `info` reads the valid UTF-8
-/// config, instead of refusing it as not valid JSON, and answers its ref.
 fn reads_a_valid_utf8_config(wanted: &str) {
     let locale = installed(wanted);
     let sandbox = crate::sandbox();
@@ -123,8 +94,6 @@ fn reads_a_valid_utf8_config(wanted: &str) {
     assert_eq!(info["ref"].as_str(), Some(REF), "{info:?}");
 }
 
-/// G13: under an ISO-8859-1 locale bead reads the UTF-8 `.beadroll.json` as UTF-8 and uses the
-/// committed ref, instead of decoding it as Latin-1 and using another.
 #[test]
 #[ignore = "needs locales and git's translations: nextest's locales profile runs it"]
 fn latin1_session_resolves_the_committed_ref() {
@@ -141,9 +110,6 @@ fn latin1_session_resolves_the_committed_ref() {
     );
 }
 
-/// G13: a claim made under ISO-8859-1 lands on the one coordination ref, so another agent's
-/// claim under UTF-8 is refused, instead of landing on a second ref beside which it also
-/// succeeds.
 #[test]
 #[ignore = "needs locales and git's translations: nextest's locales profile runs it"]
 fn latin1_claim_excludes_a_utf8_claim() {
@@ -166,16 +132,12 @@ fn latin1_claim_excludes_a_utf8_claim() {
     assert_eq!(refs, [REF], "one tracker, one coordination ref");
 }
 
-/// G13: under a US-ASCII locale a valid UTF-8 `.beadroll.json` is read, not rejected as "not
-/// valid JSON".
 #[test]
 #[ignore = "needs locales and git's translations: nextest's locales profile runs it"]
 fn ascii_locale_reads_a_valid_utf8_config() {
     reads_a_valid_utf8_config("en_US.US-ASCII");
 }
 
-/// G13: the same under the C locale, which every system has and whose codeset is ASCII on
-/// macOS and glibc alike; few systems but macOS list `en_US.US-ASCII`.
 #[test]
 fn c_locale_reads_a_valid_utf8_config() {
     reads_a_valid_utf8_config("C");

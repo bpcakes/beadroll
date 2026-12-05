@@ -1,17 +1,10 @@
-//! G62: in a checkout git refuses for dubious ownership (container mounts, shared machines, CI
-//! runners), bead's error keeps git's reason and its `safe.directory` fix.
-
 use std::process::{Command, Stdio};
 
 use beadroll_test_support::{Machine, Run, Sandbox, parse_json};
 
-/// A sandbox whose checkout git refuses for dubious ownership under `locale`.
-/// `GIT_TEST_ASSUME_DIFFERENT_OWNER` invokes the real ownership check. Return `None` when git
-/// does not honour it, as determined under the C locale.
 fn refused_checkout(locale: &str) -> Option<(Sandbox, Machine)> {
     let sandbox = crate::sandbox();
     let mut a = Machine::new(&sandbox, "a");
-    // never the developer's own config (it may hold safe.directory)
     let scratch = sandbox.root().join("global.gitconfig");
     std::fs::write(&scratch, "").unwrap();
     let extra = [
@@ -44,9 +37,6 @@ fn refused_checkout(locale: &str) -> Option<(Sandbox, Machine)> {
     Some((sandbox, a))
 }
 
-/// Whether git speaks `locale`, which its message for a repository that is not one shows:
-/// something, without the English "not a git repository". The "fatal:" before it is no sign: git's
-/// German and French messages keep it.
 fn translates(locale: &str) -> bool {
     let inherited = std::env::vars_os().filter(|(key, _)| {
         let key = key.as_encoded_bytes();
@@ -71,7 +61,6 @@ fn translates(locale: &str) -> bool {
     !stderr.trim().is_empty() && !stderr.contains("not a git repository")
 }
 
-/// The error code and message from JSON stderr, both required.
 fn error(run: &Run) -> (String, String) {
     let document = parse_json(&run.stderr).unwrap();
     let error = document.get("error").expect("an error");
@@ -84,10 +73,6 @@ fn error(run: &Run) -> (String, String) {
     (member("code"), member("message"))
 }
 
-/// G62: in a checkout git refuses for dubious ownership (container mounts, shared machines, CI
-/// runners), `info` and `sync` answer `NO_WORKSPACE` with git's reason and its
-/// `safe.directory` fix, not "not inside a git repository (or set BEAD_WORKSPACE)", which
-/// drops both.
 #[test]
 fn dubious_ownership_gives_gits_reason_and_fix() {
     let Some((_sandbox, a)) = refused_checkout("C") else {
@@ -109,7 +94,6 @@ fn dubious_ownership_gives_gits_reason_and_fix() {
     }
 }
 
-/// G62: the human error carries git's `safe.directory` command as one copyable line.
 #[test]
 fn human_error_shows_the_fix_command_readably() {
     let Some((_sandbox, a)) = refused_checkout("C") else {
@@ -128,9 +112,6 @@ fn human_error_shows_the_fix_command_readably() {
     );
 }
 
-/// G62: the same under a translated git (the `safe.directory` command itself is never
-/// translated). Where git has neither German nor French messages the test fails, having nothing
-/// to run under.
 #[test]
 #[ignore = "needs locales and git's translations: nextest's locales profile runs it"]
 fn reason_survives_a_translated_git() {

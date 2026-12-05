@@ -1,9 +1,3 @@
-//! Reads and settles records from all journal files together, so duplicate and malformed records
-//! are judged independently of file-read order. Keeps only what replay needs from each record
-//! ([`Event`], roll-dih8.11): a line is read straight into that, with no value built for it
-//! ([`Journal::add_segment`], [`Journal::add_attempt`], roll-lqjj.53.1), and a record built in
-//! memory is read as a line of it would be ([`Journal::add`]).
-
 mod content;
 mod event;
 mod read;
@@ -23,12 +17,9 @@ use crate::id::EventId;
 use crate::json::{self, Format, Value};
 use crate::op::Op;
 
-/// Whether a record belongs to the machine journal order or an ownership attempt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JournalOrder {
-    /// An ownership attempt's file: its events have no place in the replica's order.
     Attempt,
-    /// A segment of a replica's journal, whose records come in the order the replica wrote them.
     Sequenced,
 }
 
@@ -37,15 +28,10 @@ pub(crate) use event::Rest;
 pub use read::{read_attempt, read_segment};
 pub use settled::SettledJournal;
 
-/// Something a reader could not use: an unreadable line or file, an event that fails validation, a
-/// copy in the wrong journal. Replay reports each as an integrity row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Problem {
-    /// The event's id, when one could be read.
     pub event: Option<String>,
-    /// Where it was found: a path, with `:LINE` for a line.
     pub origin: String,
-    /// The diagnostic describing the problem.
     pub problem: String,
 }
 
@@ -59,9 +45,6 @@ impl Problem {
     }
 }
 
-/// All events held by a machine, retaining each writer's append order. Raw records are collected
-/// before settling.
-///
 /// ```compile_fail,E0624
 /// use beadroll_core::journal::Journal;
 /// let journal = Journal::new();
@@ -72,24 +55,15 @@ pub struct Journal {
     events: IndexMap<EventId, Event>,
     order: IndexMap<String, Vec<EventId>>,
     quarantined: IndexMap<EventId, Vec<Event>>,
-    /// What could not be used, in the order found; replay reports each.
     pub(crate) invalid: Vec<Problem>,
-    /// Every record with a readable id, in the order added.
     raw: Vec<Event>,
-    /// Ids that have records but no event: every record of them was found in another machine's
-    /// journal. Every other id with a record has its event, once settled.
     unplaced: HashSet<EventId>,
     counter: u64,
     settled: bool,
-    /// The texts and values events repeat, held once.
     shared: Shared,
-    /// Where the last record was found: the next ones from its file share it.
     last_source: Option<Arc<Source>>,
 }
 
-/// A settled journal taken apart for replay (roll-dih8.11): its events by id, in the order
-/// installed, each machine's append order, the ids found with several contents, and what could not
-/// be used. Its raw records go with the rest: replay reads each event once.
 pub(crate) struct Parts {
     pub(crate) events: IndexMap<EventId, Event>,
     pub(crate) order: IndexMap<String, Vec<EventId>>,
@@ -104,9 +78,6 @@ impl Default for Journal {
 }
 
 impl Journal {
-    /// Settles every record and borrows the resulting collections. While this view is in use,
-    /// records cannot be added to invalidate them.
-    ///
     /// ```compile_fail,E0499
     /// use beadroll_core::journal::Journal;
     /// let mut journal = Journal::new();
@@ -119,18 +90,14 @@ impl Journal {
         SettledJournal::new(self)
     }
 
-    /// Borrows collections only when every record has been judged. Use
-    /// [`Self::settled_view`] to settle a dirty journal first.
     pub fn settled(&self) -> Option<SettledJournal<'_>> {
         self.settled.then(|| SettledJournal::new(self))
     }
 
-    /// Records an unreadable file or line supplied by the caller.
     pub fn report(&mut self, problem: Problem) {
         self.invalid.push(problem);
     }
 
-    /// An empty journal.
     pub fn new() -> Journal {
         Journal {
             events: IndexMap::new(),
@@ -146,10 +113,6 @@ impl Journal {
         }
     }
 
-    /// Adds a record built in memory, found in `replica`'s journal at `origin`;
-    /// [`JournalOrder::Attempt`] events have no place in the journal's order. It is read
-    /// as the line bead writes of it would be. Anything without a readable id is reported at once;
-    /// the rest is judged when the journal settles.
     pub fn add(&mut self, event: Value, replica: &str, origin: &str, journal_order: JournalOrder) {
         let digest = self.shared.digester.digest_of(&event);
         self.add_for_replay(
@@ -177,13 +140,11 @@ impl Journal {
         }
     }
 
-    /// Adds one admitted record with the order and digest of its source.
     fn add_read(&mut self, record: Admitted, digest: Digest, replica: &str, origin: &str) {
         self.counter += 1;
         let source = self.source(replica, origin, record.order);
         let record = Event::read(record, digest, &source, self.counter, &mut self.shared);
         let id = record.id();
-        // The first record of an id is the common case: a fresh, valid event, installed at once.
         let first = !self.events.contains_key(&id) && !self.unplaced.contains(&id);
         let fresh = first && record.own();
         self.raw.push(record.clone());
@@ -194,10 +155,7 @@ impl Journal {
         }
     }
 
-    /// Where a record of `replica`'s journal at `origin` was found, shared with the records before
-    /// it from the same file.
     fn source(&mut self, replica: &str, origin: &str, order: JournalOrder) -> Arc<Source> {
-        // the source stores the order as the flag every record reads
         let sequenced = order == JournalOrder::Sequenced;
         if let Some(last) = &self.last_source
             && *last.replica == *replica
@@ -229,9 +187,6 @@ impl Journal {
         self.events.insert(id, event);
     }
 
-    /// Rebuilds from the raw records: one content per id is an event; several contents are a
-    /// quarantined id; a malformed record keeps its place as an inert placeholder; a copy found only
-    /// in another machine's journal is ignored.
     pub fn settle(&mut self) {
         if self.settled {
             return;
@@ -240,9 +195,8 @@ impl Journal {
         self.order.clear();
         self.quarantined.clear();
         self.unplaced.clear();
-        self.invalid.retain(|entry| entry.event.is_none()); // unreadable lines and files stay reported
+        self.invalid.retain(|entry| entry.event.is_none());
         let raw = std::mem::take(&mut self.raw);
-        // Each id's records, ids in the order first found, records in the order added.
         let mut by_id: IndexMap<EventId, Vec<&Event>> = IndexMap::new();
         for record in &raw {
             by_id.entry(record.id()).or_default().push(record);
@@ -255,10 +209,9 @@ impl Journal {
                 placed.push((records, own.is_some(), placement));
             }
         }
-        placed.sort_by_key(|(_, _, placement)| placement.counter()); // each journal keeps its own order
+        placed.sort_by_key(|(_, _, placement)| placement.counter());
         for (records, own, placement) in placed {
             let id = placement.id();
-            // Keep each distinct content once, in discovery order.
             let mut distinct: Vec<&Event> = Vec::new();
             for record in records {
                 if !distinct.iter().any(|seen| seen.digest() == record.digest()) {
@@ -274,7 +227,6 @@ impl Journal {
                 } else {
                     Box::default()
                 };
-                // A copy that is not valid may name anything: only a string is an issue (U10).
                 let issue = placement.issue().map(|issue| self.shared.text(issue));
                 let stand_in = Event::stand_in(placement, Op::Quarantined, trusted, issue);
                 self.install(stand_in);
@@ -312,7 +264,6 @@ impl Journal {
         self.settled = true;
     }
 
-    /// The journal taken apart for replay, settled first.
     pub(crate) fn into_parts(mut self) -> Parts {
         self.settle();
         Parts {
@@ -323,16 +274,12 @@ impl Journal {
         }
     }
 
-    /// The frontier: events nothing else here has built on yet, in order.
     pub fn heads(&mut self) -> Vec<EventId> {
         self.settle();
         self.frontier()
     }
 
-    /// The frontier of a settled journal (what [`Journal::heads`] answers once it has settled).
     pub(crate) fn frontier(&self) -> Vec<EventId> {
-        // The events another one builds on, by index: worked out when asked, since a write asks
-        // once, where a set kept as events arrive would hold every id again.
         let mut referenced = vec![false; self.events.len()];
         for event in self.events.values() {
             for at in event
@@ -353,41 +300,31 @@ impl Journal {
         heads
     }
 
-    /// The events, in the order they were installed. Settle first.
     pub(crate) fn events(&self) -> &IndexMap<EventId, Event> {
         &self.events
     }
 
-    /// The event `id`, if this journal holds it.
     pub(crate) fn event(&self, id: EventId) -> Option<&Event> {
         self.events.get(&id)
     }
 
-    /// Each machine's events, in its append order.
     pub(crate) fn order(&self) -> &IndexMap<String, Vec<EventId>> {
         &self.order
     }
 
-    /// Ids found with several contents: a record of each content, in the order found.
     pub(crate) fn quarantined(&self) -> &IndexMap<EventId, Vec<Event>> {
         &self.quarantined
     }
 
-    /// Every record with a readable id, in the order added, settled or not.
     pub(crate) fn raw(&self) -> &[Event] {
         &self.raw
     }
 
-    /// Whether every record added has been judged.
     pub fn is_settled(&self) -> bool {
         self.settled
     }
 }
 
-/// Compact JSON with sorted keys, for tests and tools comparing values independently of member
-/// order. Quarantine compares line-byte digests instead.
 pub fn canonical(event: &Value) -> String {
-    // Only a value built in memory fails to print (a float that is not finite, nesting too deep);
-    // its debug form still tells contents apart.
     json::write(event, Format::CANONICAL).unwrap_or_else(|_| format!("{event:?}"))
 }

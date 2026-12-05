@@ -1,23 +1,11 @@
-//! The readers that judge every issue at once — `bead ready`, `bead blocked` and `bead prime`'s
-//! count of what is ready — agree with `bead show`'s `blocked`, which judges one issue
-//! (roll-lqjj.19), on a tracker with a prerequisite inherited down a chain and through a second
-//! parent, a merged parent loop, an epic waiting for its child, and done ancestors and targets;
-//! `blocked` still lists each issue's blockers, and a scope still leaves out what an outside
-//! prerequisite holds. The commands that answer with several issues in full — `show`, `update` and
-//! `claim` — judge `blocked` for all of them at once (roll-lqjj.24) and give each the detail
-//! `show` gives of it alone.
-
 use std::collections::BTreeSet;
 
 use beadroll_test_support::{Json, Machine, json};
 
 use super::fixtures::{alone, as_written};
 
-/// When every record was made and last changed.
 const CREATED: &str = "2026-01-01T00:00:00Z";
 
-/// A Beads record: `key`, of `kind`, in `status`, a child of each of `parents`, waiting for each of
-/// `blocked_by`.
 fn record(key: &str, kind: &str, status: &str, parents: &[&str], blocked_by: &[&str]) -> Json {
     let links = [("parent-child", parents), ("blocks", blocked_by)];
     let deps: Vec<Json> = links
@@ -43,9 +31,6 @@ fn record(key: &str, kind: &str, status: &str, parents: &[&str], blocked_by: &[&
     record
 }
 
-/// The tracker: a gate holding a chain of three beneath a root, and through the chain's end a
-/// second parent's child; a second gate holding a loop and what is beneath it; an epic with an open
-/// and a closed child; a closed parent with a prerequisite, and an issue waiting for a closed one.
 fn tree() -> Vec<Json> {
     vec![
         record("ex-gate", "task", "open", &[], &[]),
@@ -72,7 +57,6 @@ fn set(ids: &[&str]) -> BTreeSet<String> {
     ids.iter().map(|id| (*id).to_owned()).collect()
 }
 
-/// What `bead blocked` lists: each issue's key and the keys of its blockers, in its order.
 fn blocked(machine: &Machine) -> Vec<(String, Vec<String>)> {
     let listed = machine.bead(["blocked"]).unwrap();
     (listed.as_array().unwrap().iter())
@@ -85,8 +69,6 @@ fn blocked(machine: &Machine) -> Vec<(String, Vec<String>)> {
         .collect()
 }
 
-/// Every reader against `show`: `ready` lists exactly the open, unheld issues; `blocked` lists
-/// exactly the open issues whose detail says `blocked`; `prime` counts what `ready` lists.
 fn readers_agree(machine: &Machine, keys: &[&str], ready: &[&str]) {
     let shown: Vec<(String, bool, bool)> = (keys.iter())
         .map(|key| {
@@ -140,8 +122,6 @@ fn ready_blocked_and_prime_judge_every_issue_at_once_as_show_judges_each() {
         &keys,
         &["ex-gate", "ex-gate2", "ex-free", "ex-x", "ex-d1", "ex-t"],
     );
-    // the lists are what they were: inherited down the chain and through the second parent, around
-    // the loop, and an epic's open child; a done issue's own prerequisite still shows on it
     let lists: Vec<(&str, Vec<&str>)> = [
         ("ex-c1", vec!["ex-gate"]),
         ("ex-c2", vec!["ex-gate"]),
@@ -163,10 +143,8 @@ fn ready_blocked_and_prime_judge_every_issue_at_once_as_show_judges_each() {
         })
         .collect();
     assert_eq!(blocked(&a), wanted);
-    // done, it is held by nothing, as `bead blocked` above leaves it out
     assert_eq!(a.show("ex-done")["blocked"].as_bool(), Some(false));
     assert_eq!(a.show("ex-y")["blocked"].as_bool(), Some(false));
-    // the scope leaves out what the gate outside it holds, and lists it once the gate closes
     assert_eq!(a.bead(["ready", "ex-root"]), Some(Json::Array(Vec::new())));
     a.bead(["close", "ex-gate", "--reason", "done"]);
     readers_agree(
@@ -203,9 +181,6 @@ fn several_issues_shown_in_full_are_judged_at_once_as_each_is_judged_alone() {
     ];
     let shown = a.bead(["show"].into_iter().chain(keys)).unwrap();
     assert_eq!(as_written(&shown), alone(&a, &keys));
-    // what is held: the chain and what hangs from it, the loop and what hangs from it, and the epic
-    // with an open child; a closed issue whose prerequisite is open is done, held by nothing, as
-    // `bead blocked` leaves it out (its dependencies still show the prerequisite open)
     let held: BTreeSet<String> = (shown.as_array().unwrap().iter())
         .filter(|detail| detail["blocked"].as_bool().unwrap())
         .map(|detail| detail["id"].as_str().unwrap().to_owned())
@@ -216,7 +191,6 @@ fn several_issues_shown_in_full_are_judged_at_once_as_each_is_judged_alone() {
             "ex-root", "ex-c1", "ex-c2", "ex-c3", "ex-s", "ex-k", "ex-m", "ex-z", "ex-e"
         ])
     );
-    // update and claim answer the same way, and a gate closing frees what it held in every answer
     let several = ["ex-c1", "ex-s", "ex-z", "ex-free"];
     let updated = a
         .bead(

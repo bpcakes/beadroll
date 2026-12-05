@@ -1,7 +1,3 @@
-//! Command-line text with validity tracked separately. Bytes that are not UTF-8 match no key,
-//! status or name, print as `?`, and fail only when an event carrying them is encoded. They are
-//! represented here by U+FFFD and a flag, preserving that validation order.
-
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt as _;
 
@@ -17,19 +13,14 @@ use super::{
     resolve,
 };
 
-/// Whether command-line text can be encoded in an event. It travels with the text from where the
-/// argument is read to the [`encodable`] check after the event is emitted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum TextValidity {
-    /// Some bytes are not UTF-8: they are held as U+FFFD, and writing the text fails.
     Invalid,
-    /// Every byte is UTF-8 (no text at all is too): the text can be written.
     #[default]
     Utf8,
 }
 
 impl TextValidity {
-    /// The validity of this text and `other` written together: valid only if both are.
     pub(crate) fn and(self, other: TextValidity) -> TextValidity {
         match (self, other) {
             (TextValidity::Utf8, TextValidity::Utf8) => TextValidity::Utf8,
@@ -38,8 +29,6 @@ impl TextValidity {
     }
 }
 
-/// Command-line text and its UTF-8 validity. Invalid bytes are represented by U+FFFD; they match
-/// no key, status or name and cause a write to fail when encoded.
 pub(crate) fn arg_text(value: &OsStr) -> (String, TextValidity) {
     match value.to_str() {
         Some(text) => (text.to_owned(), TextValidity::Utf8),
@@ -47,7 +36,6 @@ pub(crate) fn arg_text(value: &OsStr) -> (String, TextValidity) {
     }
 }
 
-/// [`arg_text`] of each, and the validity of them all.
 pub(crate) fn arg_texts(values: &[OsString]) -> (Vec<String>, TextValidity) {
     let mut valid = TextValidity::Utf8;
     let texts = values
@@ -61,8 +49,6 @@ pub(crate) fn arg_texts(values: &[OsString]) -> (Vec<String>, TextValidity) {
     (texts, valid)
 }
 
-/// An event payload and whether it contains command-line text that is not valid UTF-8. Encoding
-/// checks validity after all other validation ([`encodable`]).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Payload {
     pub(crate) values: Object,
@@ -74,7 +60,6 @@ impl Payload {
         Payload::default()
     }
 
-    /// Sets `name` to command-line text, in place when it is there already.
     pub(crate) fn set_text(&mut self, name: &str, value: &OsStr) {
         let (text, valid) = arg_text(value);
         self.valid = self.valid.and(valid);
@@ -82,8 +67,6 @@ impl Payload {
     }
 }
 
-/// Checks that an emitted event can be encoded: command-line text that is not valid UTF-8 fails
-/// after all other validation. A failed transaction writes nothing.
 pub(crate) fn encodable(valid: TextValidity) -> Result<(), Failure> {
     match valid {
         TextValidity::Utf8 => Ok(()),
@@ -91,8 +74,6 @@ pub(crate) fn encodable(valid: TextValidity) -> Result<(), Failure> {
     }
 }
 
-/// Comma-separated command-line items, trimmed, with empty items dropped and bytes that are not
-/// UTF-8 preserved.
 pub(crate) fn split_args(values: &[OsString]) -> Vec<OsString> {
     values
         .iter()
@@ -103,8 +84,6 @@ pub(crate) fn split_args(values: &[OsString]) -> Vec<OsString> {
         .collect()
 }
 
-/// Command-line bytes without Unicode whitespace or separators U+001C to U+001F at either end.
-/// Bytes that are not UTF-8 are not whitespace.
 fn strip_arg(data: &[u8]) -> &[u8] {
     let mut units: Vec<(usize, usize, Option<char>)> = Vec::new();
     let mut at = 0;
@@ -137,8 +116,6 @@ fn strip_arg(data: &[u8]) -> &[u8] {
     &data[start..end.max(start)]
 }
 
-/// `spec.rpartition(sep)` of command-line bytes: before the last `sep` and after it, or nothing
-/// and all of it.
 pub(crate) fn rpartition(spec: &OsStr, sep: u8) -> (&OsStr, &OsStr) {
     let bytes = spec.as_bytes();
     match bytes.iter().rposition(|b| *b == sep) {
@@ -150,7 +127,6 @@ pub(crate) fn rpartition(spec: &OsStr, sep: u8) -> (&OsStr, &OsStr) {
     }
 }
 
-/// The issue a command-line key names; a key that is not UTF-8 names none.
 pub(crate) fn resolve_arg<'s>(st: &'s State, key: &OsStr) -> Result<&'s Issue, Failure> {
     match key.to_str() {
         Some(key) => resolve(st, key),
@@ -158,7 +134,6 @@ pub(crate) fn resolve_arg<'s>(st: &'s State, key: &OsStr) -> Result<&'s Issue, F
     }
 }
 
-/// A priority supplied on the command line.
 pub(crate) fn parse_priority_arg(value: &OsStr) -> Result<i64, Failure> {
     match value.to_str() {
         Some(value) => parse_priority(value),
@@ -166,7 +141,6 @@ pub(crate) fn parse_priority_arg(value: &OsStr) -> Result<i64, Failure> {
     }
 }
 
-/// The content flags shared by `create` and `update`, as given.
 #[derive(Default)]
 pub(crate) struct ContentArgs {
     pub(crate) description: Option<OsString>,
@@ -183,9 +157,6 @@ pub(crate) struct ContentArgs {
     pub(crate) parent: Option<OsString>,
 }
 
-/// The supplied fields: texts first, then priority, type, estimate and status. An invalid
-/// priority or status is refused here, the status naming those `command` takes; text that is not
-/// UTF-8 is refused when the event is written ([`Payload`]).
 pub(crate) fn field_args(
     title: Option<&OsStr>,
     flags: &ContentArgs,
@@ -220,7 +191,6 @@ pub(crate) fn field_args(
             .values
             .insert("priority".into(), Value::from(priority));
     }
-    // an empty type or parent is not one: refused, as an empty title is, never read as not given
     if flags.issue_type.as_deref().is_some_and(holds_nothing) {
         return Err(Failure::new(
             Code::Validation,
@@ -242,7 +212,6 @@ pub(crate) fn field_args(
             .values
             .insert("estimated_minutes".into(), Value::Int(estimate.clone()));
     }
-    // an empty status is none: refused, as an empty type is, never read as not given
     if flags.status.as_deref().is_some_and(holds_nothing) {
         return Err(Failure::new(
             Code::Validation,

@@ -1,16 +1,5 @@
-//! G14: retracting an imported dependency by key survives a concurrent create with an earlier id.
-//! The clock does not decide the result. The replay-only test is in beadroll-core's
-//! `tests/core/hardening/key_retraction_survives_a_concurrent_target.rs`.
-//!
-//! A key-based dep_remove (the target is not an issue on the remover's machine) only filters
-//! `dangling`. When another machine's concurrent import of the target has the earlier event id,
-//! replay has already turned the entry into an edge, so the retraction is lost and the edge comes
-//! back.
-
 use beadroll_test_support::{Json, Machine, Sandbox, converge, json, path_text};
 
-/// The Beads record of `key`, titled `key` in capitals, with a `blocks` dependency on
-/// each key of `depends_on`, if there is any.
 fn record(key: &str, depends_on: &[&str]) -> Json {
     let mut record = json!({
         "id": key,
@@ -35,8 +24,6 @@ fn record(key: &str, depends_on: &[&str]) -> Json {
     record
 }
 
-/// The dependencies `show` lists for `key` on `machine`, as sorted pairs of the id
-/// and the dependency's type; none when it lists no dependencies.
 fn edges(machine: &Machine, key: &str) -> Vec<(String, String)> {
     let shown = machine.show(key);
     let Some(dependencies) = shown.get("dependencies") else {
@@ -58,8 +45,6 @@ fn edges(machine: &Machine, key: &str) -> Vec<(String, String)> {
     edges
 }
 
-/// Machine m1 has initialised tracker `ex`, imported ex-a, which depends on ex-b,
-/// an issue nowhere yet, and synced; then machine m2 has synced.
 fn pair(sandbox: &Sandbox) -> (Machine, Machine) {
     let m1 = Machine::new(sandbox, "m1");
     m1.bead(["init", "--prefix", "ex"]);
@@ -73,20 +58,15 @@ fn pair(sandbox: &Sandbox) -> (Machine, Machine) {
     (m1, m2)
 }
 
-/// G14: `dep remove ex-a ex-b` of an imported dependency on a key that is not an issue yet
-/// stays removed after sync even when another machine's concurrent import of ex-b has the
-/// earlier id.
 #[test]
 fn dep_remove_of_a_dangling_key_survives_a_concurrent_target_import() {
     let sandbox = crate::sandbox();
     let (m1, m2) = pair(&sandbox);
     let none: Vec<(String, String)> = Vec::new();
-    // earlier id: sorts first
     m2.bead([
         "import",
         path_text(&sandbox.records("b.jsonl", &[record("ex-b", &["ex-a"])])),
     ]);
-    // m1 has not seen ex-b: the removal is key-based
     m1.bead(["dep", "remove", "ex-a", "ex-b"]);
     assert_eq!(edges(&m1, "ex-a"), none);
     converge(&[&m1, &m2]);
@@ -104,8 +84,6 @@ fn dep_remove_of_a_dangling_key_survives_a_concurrent_target_import() {
     assert_eq!(count, &Json::from(0));
 }
 
-/// G14: a re-import that no longer lists the dangling dependency (a key-based retraction)
-/// stays removed after sync even when a concurrent import of the target sorts first.
 #[test]
 fn reimport_that_drops_the_dependency_survives_a_concurrent_target_import() {
     let sandbox = crate::sandbox();

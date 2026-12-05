@@ -1,14 +1,3 @@
-//! A six-machine reference model running 2,400 seeded commands sequentially.
-//! Record accepted claims from command results. Every 300
-//! commands, settle the fleet and compare exports, details, readiness, owners and generations,
-//! checking that no accepted claim disappears from journals or claim history.
-//!
-//! Every 160 commands, select a machine for a soft partition lasting 40–99 commands: use offline
-//! claims and substitute reads for sync, release and takeover. Closes are offline and limited to
-//! unowned issues. Seed 20261006 reproduces the command sequence; draws depend only on the random
-//! stream and number of issues. All machines use this build's binary because checks read stores
-//! in-process.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
@@ -21,7 +10,6 @@ use super::{
     status_disputed, words,
 };
 
-/// What a step of the model does.
 #[derive(Clone, Copy, Debug)]
 enum Action {
     Show,
@@ -38,7 +26,6 @@ enum Action {
     Sync,
 }
 
-/// Actions and their selection weights.
 const ACTIONS: [(Action, usize); 12] = [
     (Action::Show, 32),
     (Action::Update, 12),
@@ -54,7 +41,6 @@ const ACTIONS: [(Action, usize); 12] = [
     (Action::Sync, 9),
 ];
 
-/// The codes a refused command may report: domain refusals, never a failure of bead.
 const ALLOWED: [&str; 7] = [
     "ISSUE_NOT_FOUND",
     "VALIDATION",
@@ -65,20 +51,14 @@ const ALLOWED: [&str; 7] = [
     "CYCLE",
 ];
 
-/// The claims the remote accepted, as the commands that made them reported them.
 #[derive(Default)]
 struct Model {
-    /// The expected current claim for each owned issue.
     holder: BTreeMap<String, String>,
-    /// The machine that made it.
     owner: BTreeMap<String, usize>,
-    /// Each issue's last claim generation.
     generations: BTreeMap<String, i64>,
-    /// Every claim the remote accepted.
     accepted: BTreeSet<String>,
 }
 
-/// One step's command, as the transcript keeps it.
 struct Row<'a> {
     step: usize,
     machine: usize,
@@ -102,7 +82,6 @@ impl std::fmt::Debug for Row<'_> {
     }
 }
 
-/// What one machine showed at a full check.
 struct Seen {
     export: String,
     view: String,
@@ -110,7 +89,6 @@ struct Seen {
     events: i64,
 }
 
-/// A full-check summary and when it passed.
 struct Check {
     step: usize,
     issues: usize,
@@ -131,12 +109,10 @@ impl std::fmt::Display for Check {
     }
 }
 
-/// The model's run: the fleet, the issues, the model and what happened so far.
 struct Soak {
     machines: Vec<Machine>,
     keys: Vec<String>,
     model: Model,
-    /// Each partitioned machine, and the last step it stays partitioned for.
     partitions: BTreeMap<usize, usize>,
     counts: BTreeMap<String, usize>,
     errors: BTreeMap<String, usize>,
@@ -144,8 +120,6 @@ struct Soak {
     started: Instant,
 }
 
-/// `audit_model_run`: `operations` commands drawn from `seed` on six machines, then the run's
-/// summary.
 fn audit_model_run(operations: usize, seed: u64) -> Soak {
     let started = Instant::now();
     let sandbox = crate::sandbox();
@@ -186,7 +160,6 @@ fn audit_model_run(operations: usize, seed: u64) -> Soak {
 }
 
 impl Soak {
-    /// Step `step`: perhaps a new partition, then one command from a machine drawn at random.
     fn step(&mut self, rng: &mut Rng, step: usize) {
         if step % 160 == 1 {
             let chosen = rng.below(6);
@@ -223,7 +196,6 @@ impl Soak {
         }
     }
 
-    /// The action applied to a randomly selected key at this step.
     fn command(&self, rng: &mut Rng, step: usize, mi: usize, offline: NetworkMode) -> Vec<String> {
         let action = rng.weighted(&ACTIONS);
         let key = rng.choice(&self.keys).as_str();
@@ -248,8 +220,6 @@ impl Soak {
                 ])
             }
             Action::Create => words(["create", &format!("generated {step}")]),
-            // Random closes keep to issues without a confirmed model owner; late closes and
-            // takeovers and forced transitions have regressions of their own.
             Action::Close if self.model.holder.contains_key(key) => words(["show", key]),
             Action::Close => words(["close", key, "--offline"]),
             Action::Dep => {
@@ -269,9 +239,6 @@ impl Soak {
         }
     }
 
-    /// What a successful command changes in the model: a new issue joins the keys; an online
-    /// claim or takeover is the issue's claim now, one generation on unless it is the claim the
-    /// issue already had; a release by the machine whose claim the model has ends that claim.
     fn record(&mut self, row: &Row<'_>, run: &Run) {
         let result = reply(run, row);
         let key = row.args.get(1).cloned().unwrap_or_default();
@@ -300,10 +267,6 @@ impl Soak {
         }
     }
 
-    /// `full_check`: every machine syncs twice, with no forked journal and no event waiting for
-    /// its causes; then each machine's export, details and ready set agree with every other's,
-    /// its claims with the model, its readiness with each issue's status, blockers and disputes,
-    /// and its journal and claims with every claim the model accepted.
     fn full_check(&mut self, step: usize) {
         for machine in self.machines.iter().chain(&self.machines) {
             let result = machine.bead(["sync"]).expect("a sync report");
@@ -334,8 +297,6 @@ impl Soak {
         self.checks.push(check);
     }
 
-    /// One machine's part of a full check: what it shows, each issue checked against the model,
-    /// and its store against the accepted claims.
     fn seen_by(&self, step: usize, machine: &Machine) -> Seen {
         let export = machine.export();
         let info = machine.bead(["info"]).expect("an info report");
@@ -355,8 +316,6 @@ impl Soak {
         }
     }
 
-    /// An issue as `machine` shows it: claimed as the model has it, and ready exactly when it is
-    /// open, unblocked and its status undisputed.
     fn check_issue(&self, step: usize, machine: &Machine, issue: &Json, ready: &BTreeSet<String>) {
         let key = json_id(issue);
         let current = issue.get("claim").filter(|claim| claim.truthy());
@@ -377,8 +336,6 @@ impl Soak {
         assert_eq!(ready.contains(&key), expect_ready, "{}", context());
     }
 
-    /// `machine`'s store, replayed in-process: its journal holds every accepted claim's event, and
-    /// each is the current claim of its issue or in its claim history.
     fn check_store(&self, step: usize, machine: &Machine) {
         let state = replayed(machine);
         let lost: Vec<&String> = (self.model.accepted.iter())
@@ -395,8 +352,6 @@ impl Soak {
     }
 }
 
-/// 2,400 seeded commands from six machines against the reference model of accepted claims, with
-/// eight full checks.
 #[test]
 #[ignore = "stress: randomised models"]
 fn six_machine_2400_operation_reference_model() {

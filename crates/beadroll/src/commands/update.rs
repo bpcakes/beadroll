@@ -1,10 +1,3 @@
-//! `bead update`: fields, labels and parent, checked for every issue before anything is written.
-//! Changing the status of an issue someone else holds needs `--force`; closing your own claim this
-//! way ends it and is published at once. A claim (`--claim`, `--status in_progress`) and the edits
-//! made with it are one attempt, coordinated with the remote: both land, or neither, and a note
-//! says what blocks an issue claimed while something does. An update that asks for nothing writes
-//! nothing and says so.
-
 use std::ffi::{OsStr, OsString};
 
 use beadroll_core::code::Code;
@@ -28,16 +21,12 @@ use super::{
     remove_edge, resolve_arg, split_args, view_of, view_of_written,
 };
 
-/// Whether an update requested any changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum UpdateKind {
-    /// A field, the status, a label or the parent was named.
     Changed,
-    /// Nothing to update was named: every issue is answered unchanged.
     Empty,
 }
 
-/// `update`'s arguments.
 pub(crate) struct UpdateArgs {
     pub(crate) ids: Vec<OsString>,
     pub(crate) title: Option<OsString>,
@@ -49,13 +38,10 @@ pub(crate) struct UpdateArgs {
     pub(crate) set_labels: Option<OsString>,
     pub(crate) network: NetworkMode,
     pub(crate) remote: Option<OsString>,
-    /// The parsed command line as the receipt names it (`Namespace::asked`).
     pub(crate) asked: String,
 }
 
-/// Changes each issue as asked; its detail afterwards.
 pub(crate) fn update(ctx: &Context<'_>, args: &UpdateArgs) -> Result<Outcome, Failure> {
-    // a title is never cleared, by null or by text that holds nothing, as create refuses one
     if args.title.as_deref().is_some_and(holds_nothing) {
         return Err(Failure::new(Code::Validation, "a title cannot be empty"));
     }
@@ -67,7 +53,6 @@ pub(crate) fn update(ctx: &Context<'_>, args: &UpdateArgs) -> Result<Outcome, Fa
             "use `bead delete` to tombstone an issue; it ends the claim as well",
         ));
     }
-    // in_progress is reached only through a claim
     let wants_claim = args.claim || status.as_deref() == Some(status::IN_PROGRESS);
     let status = status.filter(|named| named != status::IN_PROGRESS);
     refuse_undoing_itself(args, status.as_deref())?;
@@ -84,10 +69,7 @@ pub(crate) fn update(ctx: &Context<'_>, args: &UpdateArgs) -> Result<Outcome, Fa
         UpdateKind::Changed
     };
     let mut notes = Vec::new();
-    // the state the write left, which the answer reads unless an exchange with the remote follows
-    // (roll-lqjj.29)
     let mut written = None;
-    // a retried claim may have been accepted and changed hands since
     let mut check_held = false;
     let ended = if wants_claim {
         let step = ClaimStep {
@@ -101,7 +83,6 @@ pub(crate) fn update(ctx: &Context<'_>, args: &UpdateArgs) -> Result<Outcome, Fa
         let request = Value::from(request);
         let signature = command_signature(ctx.actor, &args.asked, Some(&request));
         let mut ended = Vec::new();
-        // the claim and its edits are one attempt: both land, or neither
         let mode = coordinated(
             ctx.ws,
             ctx.actor,
@@ -125,7 +106,6 @@ pub(crate) fn update(ctx: &Context<'_>, args: &UpdateArgs) -> Result<Outcome, Fa
         if mode == Mode::Offline {
             notes.push(format!("claim is {}", claim_note(Mode::Offline)));
         }
-        // a claiming close ends the claim on purpose
         check_held = mode != Mode::Offline && status.as_deref() != Some(status::CLOSED);
         ended
     } else {
@@ -136,14 +116,11 @@ pub(crate) fn update(ctx: &Context<'_>, args: &UpdateArgs) -> Result<Outcome, Fa
         written = state;
         ended
     };
-    // the same promptness `bead close` gives
     let (written, warning) = if ended.is_empty() {
         (written, None)
     } else {
         match publish_first(ctx.ws, args.network, args.remote.as_deref(), written) {
-            // nothing exchanged: the store is as the write left it
             Published::Unsent { held, warning } => (held, warning),
-            // the publish may bring in what other machines wrote: read after it
             Published::Exchanged { warning } => (None, warning),
         }
     };
@@ -156,7 +133,6 @@ pub(crate) fn update(ctx: &Context<'_>, args: &UpdateArgs) -> Result<Outcome, Fa
     }
     let mut result = details(&st, &args.ids)?;
     if wants_claim && ctx.output == super::OutputMode::Human {
-        // claimed all the same: what blocks each issue that something does, as `claim` says it
         notes.extend(blocked_notes(&st, &result));
     }
     let lines = answer(&mut result, kind, notes, warning.clone());
@@ -165,12 +141,7 @@ pub(crate) fn update(ctx: &Context<'_>, args: &UpdateArgs) -> Result<Outcome, Fa
     outcome.after_its_publish(ctx.ws, warning.as_deref())
 }
 
-/// Refuses, before anything is written, an update that would undo part of itself: `--claim` (or
-/// `--status in_progress`) with `status` open, whose reopen ends the claim it takes (written whole
-/// and answered `NOT_OWNER`, each retry would write it again), and `--set-labels`, which replaces
-/// the labels whole, beside `--add-label` or `--remove-label`.
 fn refuse_undoing_itself(args: &UpdateArgs, status: Option<&str>) -> Result<(), Failure> {
-    // `in_progress` is taken out of `status`: open comes with `--claim` alone
     if args.claim && status == Some(status::OPEN) {
         return Err(Failure::new(
             Code::Validation,
@@ -186,8 +157,6 @@ fn refuse_undoing_itself(args: &UpdateArgs, status: Option<&str>) -> Result<(), 
     Ok(())
 }
 
-/// The answer's lines, `Updated` (or `Unchanged` when nothing was asked) for each issue, then
-/// `notes` and `warning`, which `result` carries too, as warnings.
 fn answer(
     result: &mut [Object],
     kind: UpdateKind,
@@ -222,7 +191,6 @@ fn answer(
     );
     if let Some(warning) = warning {
         for item in result.iter_mut() {
-            // --json is told too: the other machines do not know yet
             item.insert("unpublished".into(), Value::from(warning.as_str()));
         }
         lines.push(Line::toned(Tone::Warning, warning));
@@ -230,8 +198,6 @@ fn answer(
     lines
 }
 
-/// Validates every target first, then emits; nothing is written if any part is wrong. The keys of
-/// the issues whose claim a close or a reopen ends.
 fn edits(
     (st, mut tx): (&State, Emitter<'_>),
     me: &Label,
@@ -275,22 +241,14 @@ fn edits(
     Ok(ended)
 }
 
-/// What an update asks of every issue it names, decided once from the command line and the state.
 struct Change<'a> {
-    /// The command line.
     args: &'a UpdateArgs,
-    /// The fields to set, and whether their text can be written.
     fields: &'a Payload,
-    /// The status asked for, if any (`in_progress` already made a claim).
     status: Option<&'a str>,
-    /// The new parent, if `--parent` names one.
     new_parent: Option<EventId>,
-    /// Who is asking.
     me: &'a Label,
 }
 
-/// Why `issue` cannot be changed as asked: a parent beneath it, someone else's claim on a status
-/// change without `--force`, or your own claim given up by reopening rather than releasing.
 fn check(st: &State, issue: &Issue, change: &Change<'_>) -> Result<(), Failure> {
     let Change {
         args,
@@ -303,7 +261,6 @@ fn check(st: &State, issue: &Issue, change: &Change<'_>) -> Result<(), Failure> 
         && st.would_wait_for_itself(GraphChange::Parent {
             child: issue.uid(),
             parent,
-            // `--parent` takes the place of the parents the issue has
             others: OtherParents::Replaced,
         })
     {
@@ -322,7 +279,6 @@ fn check(st: &State, issue: &Issue, change: &Change<'_>) -> Result<(), Failure> 
     Ok(())
 }
 
-/// Emits the changes to one issue: its fields, its status, its labels and its parent.
 fn edit(
     tx: &mut Emitter<'_>,
     st: &State,
@@ -348,14 +304,12 @@ fn edit(
     }
     match status {
         Some(status::CLOSED) => {
-            // the same transition `bead close` makes, ending exactly our claim
             let mut data = Object::new();
             if let Some(held) = issue.claim().filter(|held| me.is(&held.owner)) {
                 data.insert("claim".into(), Value::from(held.id.to_string()));
             }
             tx.emit(OpName::Close, Some(&uid), data, None)?;
         }
-        // the same transition `bead reopen` makes, ending the claim it holds
         Some(status::OPEN) if DONE.contains(&issue.status()) || issue.claim().is_some() => {
             tx.emit(OpName::Reopen, Some(&uid), Object::new(), None)?;
         }
@@ -371,8 +325,6 @@ fn edit(
         (OpName::LabelRemove, &args.remove_label),
     ] {
         if !given.is_empty() {
-            // a label given as nothing (`--add-label ""`, `,`) adds or takes back nothing, and nor
-            // does taking back one the issue does not have: no event, no `updated_at` moved
             let mut named = split_args(given);
             if op == OpName::LabelRemove {
                 let has = issue.labels();
@@ -403,14 +355,12 @@ fn edit(
     Ok(())
 }
 
-/// `{name: value}`.
 fn with(name: &str, value: Object) -> Object {
     let mut out = Object::new();
     out.insert(name.into(), Value::from(value));
     out
 }
 
-/// Emits a label event: `{"labels": [...]}`.
 fn labels(tx: &mut Emitter<'_>, op: OpName, uid: &str, items: &[OsString]) -> Result<(), Failure> {
     let (items, valid) = arg_texts(items);
     let mut data = Object::new();

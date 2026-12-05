@@ -1,6 +1,3 @@
-//! How `bead recap` lays a tracker's activity out for a person (`--format`): one line per event, one
-//! per issue, or every event in full. `--json` is the same whatever the layout.
-
 use std::collections::BTreeMap;
 
 use beadroll_core::journal::Event;
@@ -12,19 +9,14 @@ use beadroll_core::view::icon;
 
 use crate::commands::{Line, Tone};
 
-/// How the human output lays the activity out (`--format`); `--json` always lists every event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Layout {
-    /// One line per event, as `log` prints it, with its issue's title.
     Events,
-    /// One line per issue: its status, what happened to it, who wrote last and when.
     Issues,
-    /// Every event with its summary, machine, agent, thread, branch and commit.
     Full,
 }
 
 impl Layout {
-    /// The layout `name` names: `events`, `issues` or `full`.
     pub(crate) fn named(name: &str) -> Option<Layout> {
         match name {
             "events" => Some(Layout::Events),
@@ -35,8 +27,6 @@ impl Layout {
     }
 }
 
-/// The lines of a tracker's activity laid out as `layout`: `rows`, each event shown with the row
-/// and the line `log` made of it, in causal order, and `st`, the tracker's state now.
 pub(super) fn activity(layout: Layout, rows: &[(&Event, Object, Line)], st: &State) -> Vec<Line> {
     match layout {
         _ if rows.is_empty() => vec!["  No new activity".into()],
@@ -50,13 +40,10 @@ pub(super) fn activity(layout: Layout, rows: &[(&Event, Object, Line)], st: &Sta
     }
 }
 
-/// A time as `log` prints it: to the second.
 pub(super) fn time(at: &str) -> String {
     at.chars().take(19).collect()
 }
 
-/// One line for each issue the events of `rows` are about, in the order of each one's last event:
-/// its status now, key and title; what happened to it; and who wrote its last event, where and when.
 fn issue_lines(rows: &[(&Event, Object, Line)], st: &State) -> Vec<Line> {
     let mut issues: Vec<(Option<&str>, Vec<usize>)> = Vec::new();
     let mut found: BTreeMap<Option<&str>, usize> = BTreeMap::new();
@@ -93,8 +80,6 @@ fn issue_lines(rows: &[(&Event, Object, Line)], st: &State) -> Vec<Line> {
     lines
 }
 
-/// What `events`, all about one issue, did to it, in order: its changes of state, then how many
-/// comments, edits and other events.
 fn happened(events: &[&Event]) -> String {
     let (mut changes, mut comments, mut edits, mut others) = (Vec::new(), 0, 0, 0);
     for event in events {
@@ -145,8 +130,6 @@ fn happened(events: &[&Event]) -> String {
     parts.join(", ")
 }
 
-/// Who wrote the event of `row`, a row `log` made of it, as `log` names them: the machine, then the
-/// actor's name, else its agent (`?` when it has none) and the start of its thread.
 fn who(row: &Object) -> String {
     let named = row.get("name").filter(|name| name.truthy()).map(str_of);
     let who = named.unwrap_or_else(|| {
@@ -158,13 +141,10 @@ fn who(row: &Object) -> String {
     format!("{} {who}", text(row, "machine"))
 }
 
-/// The member `key` of `row` as text, `-` when it is empty or absent.
 fn text(row: &Object, key: &str) -> String {
     (row.get(key).filter(|value| value.truthy())).map_or_else(|| "-".to_owned(), str_of)
 }
 
-/// An event in full: when, its issue and title; what it did; the machine that wrote it (and its
-/// local name), the agent, thread and actor's name; and the branch and commit it was written on.
 fn full_lines(row: &Object) -> Vec<Line> {
     let machine = text(row, "machine_id");
     let alias = match text(row, "machine") {

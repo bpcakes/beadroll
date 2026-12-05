@@ -1,17 +1,9 @@
-//! Exact integers within an `i128` (roll-lqjj.53.2): what bead reads (an integer within a `u64` or
-//! an `i64`, which is what serde_json keeps exact; one beyond arrives as a float), counts (a
-//! segment's number, a claim's generation, the unpublished count) and mints (a key's number). Each
-//! count is checked, never wrapped: what cannot be counted on is `None`, and the caller says so.
-
 use std::fmt;
 
-/// An integer, exact within an `i128`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Int(i128);
 
 impl Int {
-    /// Reads a decimal integer: an optional `-`, then ASCII digits. `None` if the text is not one,
-    /// or its value is beyond an `i128`.
     pub fn parse(text: &str) -> Option<Int> {
         let digits = text.strip_prefix('-').unwrap_or(text);
         if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
@@ -20,51 +12,40 @@ impl Int {
         text.parse().ok().map(Int)
     }
 
-    /// The integer `value` holds.
     pub fn from_u64(value: u64) -> Int {
         Int(i128::from(value))
     }
 
-    /// The integer `value` holds.
     pub fn from_i128(value: i128) -> Int {
         Int(value)
     }
 
-    /// The value, if it fits an `i64`.
     pub fn as_i64(&self) -> Option<i64> {
         i64::try_from(self.0).ok()
     }
 
-    /// The value.
     pub fn as_i128(&self) -> i128 {
         self.0
     }
 
-    /// This integer plus one, or `None` beyond an `i128`.
     pub fn plus_one(&self) -> Option<Int> {
         self.0.checked_add(1).map(Int)
     }
 
-    /// This integer plus `other`, or `None` beyond an `i128`.
     pub fn add(&self, other: &Int) -> Option<Int> {
         self.0.checked_add(other.0).map(Int)
     }
 
-    /// This integer minus `other`, or `None` beyond an `i128`.
     pub fn sub(&self, other: &Int) -> Option<Int> {
         self.0.checked_sub(other.0).map(Int)
     }
 
-    /// The integer part of the finite float `value`, truncated toward zero. `None` for NaN,
-    /// infinity, or a value beyond an `i128`.
     pub fn from_f64(value: f64) -> Option<Int> {
         let whole = value.trunc();
-        // Every float from -2^127 up to but not including 2^127 is an i128, exactly.
         (whole.is_finite() && whole >= -(2f64.powi(127)) && whole < 2f64.powi(127))
             .then_some(Int(whole as i128))
     }
 
-    /// Digits zero-padded after the sign to a total width of `width` characters.
     pub fn zero_padded(&self, width: usize) -> String {
         let sign = if self.0 < 0 { "-" } else { "" };
         let room = width.saturating_sub(sign.len());

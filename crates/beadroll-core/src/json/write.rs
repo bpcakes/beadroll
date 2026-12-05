@@ -1,65 +1,47 @@
-//! JSON writing in bead's established dialects, with shortest round-tripping float
-//! representations.
-
 use std::fmt::Write as _;
 
 use super::Value;
 
-/// How members and items are separated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Style {
-    /// `separators=(",", ":")`.
     Compact,
-    /// Spaced separators: `, ` and `: `.
     Spaced,
-    /// `indent=1`: one item per line, one space of indent per level, `","` and `": "`.
     Indented,
 }
 
-/// A JSON output dialect.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Format {
-    /// The separators and line layout.
     pub style: Style,
-    /// `ensure_ascii`: everything outside printable ASCII escaped.
     pub ascii: bool,
-    /// `sort_keys`: object members in key order instead of insertion order.
     pub sorted: bool,
 }
 
 impl Format {
-    /// Journal lines, attempt files and Beads export: compact, raw UTF-8.
     pub const COMPACT: Format = Format {
         style: Style::Compact,
         ascii: false,
         sorted: false,
     };
-    /// `--json` results: spaced, raw UTF-8.
     pub const SPACED: Format = Format {
         style: Style::Spaced,
         ascii: false,
         sorted: false,
     };
-    /// Errors, `--version` and `replica.json`: spaced, ASCII-escaped.
     pub const ASCII: Format = Format {
         style: Style::Spaced,
         ascii: true,
         sorted: false,
     };
-    /// `meta.json`, `aliases.json`, `moved.json` and `.beadroll.json`: `indent=1`, ASCII-escaped.
     pub const INDENTED: Format = Format {
         style: Style::Indented,
         ascii: true,
         sorted: false,
     };
-    /// Sorted keys, compact, raw UTF-8: `journal::canonical`'s, for comparing values whatever the
-    /// order of their members. Quarantine compares digests of compact lines instead.
     pub const CANONICAL: Format = Format {
         style: Style::Compact,
         ascii: false,
         sorted: true,
     };
-    /// The published manifest and command receipts: sorted keys, spaced, ASCII-escaped.
     pub const SORTED_ASCII: Format = Format {
         style: Style::Spaced,
         ascii: true,
@@ -67,28 +49,20 @@ impl Format {
     };
 }
 
-/// Why a value cannot be written as JSON.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum WriteError {
-    /// A float that is not finite, built in memory: no reader would take it back.
     #[error("Out of range float values are not JSON compliant: {0}")]
     NotFinite(&'static str),
-    /// Nesting beyond what any reader takes back.
     #[error("nested deeper than any reader takes back")]
     TooDeep,
 }
 
-/// The deepest a value may nest to be written: twice what is read, so that a value read and wrapped
-/// a few levels deeper is still written, and nothing built in memory recurses without bound.
 const WRITE_DEPTH: usize = 2 * super::MAX_DEPTH;
 
-/// Serializes value using format.
 pub fn write(value: &Value, format: Format) -> Result<String, WriteError> {
     encode(value, format, &|_, _| Ok(()))
 }
 
-/// A compact journal line only if reading it would recover the exact value. Check the
-/// reader's depth and integer bounds during serialization, including unknown members.
 pub(crate) fn record_line(value: &Value) -> Option<String> {
     struct Inexact;
     impl From<WriteError> for Inexact {
@@ -175,7 +149,6 @@ fn write_value<E: From<WriteError>>(
     Ok(())
 }
 
-/// Before item `index` of a container at `level`: the item separator, and the line and indent.
 fn separate(out: &mut String, style: Style, index: usize, level: usize) {
     match style {
         Style::Compact if index > 0 => out.push(','),
@@ -199,8 +172,6 @@ fn close(out: &mut String, style: Style, level: usize, bracket: char) {
     out.push(bracket);
 }
 
-/// Quotes a JSON string, escaping delimiters, backslashes and control characters. ASCII mode also
-/// escapes all characters outside space through tilde, using surrogate pairs beyond the BMP.
 pub(crate) fn write_str(out: &mut String, text: &str, format: Format) {
     out.push('"');
     for c in text.chars() {
@@ -224,8 +195,6 @@ pub(crate) fn write_str(out: &mut String, text: &str, format: Format) {
     out.push('"');
 }
 
-/// Shortest digits that round-trip to the same float. Use positional notation from 1e-4 up to
-/// 1e16, adding `.0` without a fraction; otherwise use `d.ddde±XX`.
 pub fn float_repr(value: f64) -> Result<String, WriteError> {
     if value.is_nan() {
         return Err(WriteError::NotFinite("nan"));
@@ -286,9 +255,6 @@ pub fn float_repr(value: f64) -> Result<String, WriteError> {
     Ok(out)
 }
 
-/// Shortest round-tripping digits for positive finite `value`, and the exponent of the first
-/// digit. Among shortest representations choose the closest, breaking equal-distance ties toward
-/// an even last digit (David Gay's dtoa, mode 0). Rust's `{:e}` breaks that tie upward instead.
 fn shortest_digits(value: f64) -> (String, i32) {
     let split = |text: &str| -> (String, i32) {
         let (mantissa, exponent) = text.split_once('e').unwrap_or((text, "0"));
@@ -299,9 +265,6 @@ fn shortest_digits(value: f64) -> (String, i32) {
     };
     let shortest = format!("{value:e}");
     let (digits, exponent) = split(&shortest);
-    // At the shortest precision, explicit precision rounds ties to even. At a power of
-    // two the adjacent floats have unequal spacing, so that rounded decimal can belong
-    // to the other float. Rust's shortest form already round-trips in that case.
     let even = format!("{:.*e}", digits.len() - 1, value);
     if even != shortest && even.parse::<f64>() == Ok(value) {
         split(&even)
@@ -331,7 +294,6 @@ mod tests {
         }
     }
 
-    /// Either side of a power of two can have a different gap to the next float (AU30).
     #[test]
     fn the_shortest_float_at_an_exponent_boundary_reads_back_exactly() {
         let exact = 2.0_f64.powi(-24);
@@ -427,7 +389,6 @@ mod tests {
             write(&Value::from(members), Format::COMPACT),
             Err(WriteError::NotFinite("inf"))
         );
-        // every integer is written: the widest there is
         let widest = Int::from_i128(i128::MAX);
         assert_eq!(
             write(&Value::Int(widest), Format::COMPACT).as_deref(),

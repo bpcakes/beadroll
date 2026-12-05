@@ -1,10 +1,3 @@
-//! The journal and its sync: an append cut short, a journal forked by a rewritten or a copied
-//! history, rotation under parallel writers, a remote that lost its history, lost acknowledgements,
-//! and git stalled in a push or a fetch. Its tests are grouped by subject in the modules below;
-//! their shared helpers are here. The kill in the middle of an append and the exhaustion of a
-//! command's retries are `rust_only`: they stop the Rust `bead` at its `append.mid` failpoint, and
-//! skip its waits between rounds at `backoff`.
-
 mod chains;
 mod forks;
 mod lost_acks;
@@ -17,26 +10,18 @@ use std::path::{Path, PathBuf};
 
 use beadroll_test_support::{Machine, Sandbox, executable, git_on_path, segments_in, shell_quoted};
 
-/// Where a test wrapper pauses relative to its git command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HookPosition {
-    /// The wrapper marks and waits before git runs: the operation has not happened.
     Before,
-    /// Git runs first, then the wrapper marks and waits: the operation happened, its answer withheld.
     After,
 }
 
-/// How a test makes its machines: `Machine::new`, or `crate::rust_only` for a test that injects its
-/// fault through a failpoint.
 type Make = fn(&Sandbox, &str) -> Machine;
 
-/// Machine a, its tracker initialised with the prefix `audit`, and the key of
-/// the one issue it holds, `Original issue`.
 fn setup(sandbox: &Sandbox) -> (Machine, String) {
     setup_with(sandbox, Machine::new)
 }
 
-/// Sets up machine a using `make`.
 fn setup_with(sandbox: &Sandbox, make: Make) -> (Machine, String) {
     let a = make(sandbox, "a");
     a.bead(["init", "--prefix", "audit"]);
@@ -45,12 +30,10 @@ fn setup_with(sandbox: &Sandbox, make: Make) -> (Machine, String) {
     (a, key)
 }
 
-/// `two`: a publishes its tracker, and a second machine, b, syncs it.
 fn two(sandbox: &Sandbox, a: &Machine) -> Machine {
     two_with(sandbox, a, Machine::new)
 }
 
-/// `two` with machine b made by `make`.
 fn two_with(sandbox: &Sandbox, a: &Machine, make: Make) -> Machine {
     a.bead(["sync"]);
     let b = make(sandbox, "b");
@@ -58,8 +41,6 @@ fn two_with(sandbox: &Sandbox, a: &Machine, make: Make) -> Machine {
     b
 }
 
-/// `own_segment`: the last segment of `machine`'s own journal, the one its next event is appended
-/// to, `events/<machine>/*.jsonl` in its store by name.
 fn own_segment(machine: &Machine) -> PathBuf {
     let info = machine.bead(["info"]).expect("bead info prints a record");
     let own = info["machine"].as_str().expect("the machine's id");
@@ -67,15 +48,10 @@ fn own_segment(machine: &Machine) -> PathBuf {
     found.pop().expect("a segment of the machine's own journal")
 }
 
-/// `remote_blob`: the file `path` of the journal as the remote's `refs/beads/journal` holds it.
 fn remote_blob(sandbox: &Sandbox, path: &str) -> String {
     sandbox.origin_git(["show", format!("refs/beads/journal:{path}").as_str()])
 }
 
-/// A git wrapper delays push or fetch for 20 seconds. With `after`, run the operation before
-/// creating `marker` and waiting, simulating a lost acknowledgement; otherwise mark and wait
-/// first. Other git calls pass through. The shell's sleep child can outlive the client killed on
-/// push timeout and finishes after its 20 seconds.
 fn git_wrapper(sandbox: &Sandbox, action: &str, marker: &Path, after: HookPosition) -> OsString {
     let folder = sandbox.root().join(format!("wrapper-{action}"));
     std::fs::create_dir_all(&folder).unwrap();
@@ -87,7 +63,6 @@ fn git_wrapper(sandbox: &Sandbox, action: &str, marker: &Path, after: HookPositi
     } else {
         format!("  printf ready > {marker}\n  sleep 20\n")
     };
-    // Only delay the specified transport operation. All other git commands remain real.
     let script =
         format!("#!/bin/sh\nif [ \"$1\" = {action} ]; then\n{held}fi\nexec {git} \"$@\"\n");
     let wrapper = folder.join("git");

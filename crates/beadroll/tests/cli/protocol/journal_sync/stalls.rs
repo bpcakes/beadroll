@@ -1,19 +1,11 @@
-//! git stalled in a transport operation, then the sync killed: a push holds the store lock and a
-//! local writer waits for it, a fetch holds nothing and a local writer goes ahead. The writer's
-//! machine runs this build's bead, whose `lock.wait` failpoint tells the two apart.
-
 use std::time::Duration;
 
 use super::{git_wrapper, setup_with, two};
 use crate::protocol::journal_sync::HookPosition;
 use beadroll_test_support::{Gate, ProcessGroup};
 
-/// How long a process the test waits for may take: `communicate(timeout=5)`, `run(timeout=5)`.
 const FIVE_SECONDS: Duration = Duration::from_secs(5);
 
-/// A sync stalled in its push holds the store lock: a local writer finds it held and waits for it
-/// (it reaches `lock.wait`, which fires only then), and completes once the sync is killed. Nothing
-/// is lost, and the next sync leaves nothing waiting.
 #[test]
 fn slow_push_holds_lock_then_local_writer_completes_without_loss() {
     let sandbox = crate::sandbox();
@@ -31,7 +23,7 @@ fn slow_push_holds_lock_then_local_writer_completes_without_loss() {
     let writing = a.cmd(["create", "during push", "--offline", "--json"]);
     let writing = writing.env("BEAD_FAILPOINTS", gate.at("lock.wait"));
     let mut writer = writing.spawn(ProcessGroup::Inherited);
-    // the writer ending first, having taken the lock without waiting, fails the test here
+    // a writer that took the lock without waiting ends first, and fails wait_for
     writer.wait_for(&gate.ready(), Duration::from_secs(15));
     gate.open();
     sync.kill().expect("the sync's process group");
@@ -46,9 +38,6 @@ fn slow_push_holds_lock_then_local_writer_completes_without_loss() {
     );
 }
 
-/// A sync stalled in its first fetch holds no lock: a local write meanwhile never finds the store
-/// lock held (`lock.wait` would end it with 97) and completes, and once the sync is killed nothing
-/// is lost.
 #[test]
 fn killed_slow_fetch_does_not_block_local_writer() {
     let sandbox = crate::sandbox();

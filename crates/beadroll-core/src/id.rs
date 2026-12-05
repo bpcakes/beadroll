@@ -1,17 +1,11 @@
-//! Event ids: fixed-width lowercase UUIDv7 strings (`8-4-4-4-12` hex), held as numbers. Numeric
-//! and lexical ordering agree.
-
 use std::fmt;
 
-/// An event id: the UUID shape exactly, with no trailing newline (U02).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct EventId(u128);
 
-/// The groups of a UUID's hex digits, dash-separated.
 const GROUPS: [usize; 5] = [8, 4, 4, 4, 12];
 
 impl EventId {
-    /// The event id spelled by `text`, if it matches the UUID shape exactly.
     pub fn parse(text: &str) -> Option<EventId> {
         let bytes = text.as_bytes();
         if bytes.len() != 36 {
@@ -39,17 +33,14 @@ impl EventId {
         Some(EventId(value))
     }
 
-    /// The id whose 128 bits are `value`.
     pub fn from_u128(value: u128) -> EventId {
         EventId(value)
     }
 
-    /// Its 128 bits.
     pub fn as_u128(self) -> u128 {
         self.0
     }
 
-    /// The timestamp in milliseconds, from the first 48 bits.
     pub fn millis(self) -> u64 {
         (self.0 >> 80) as u64
     }

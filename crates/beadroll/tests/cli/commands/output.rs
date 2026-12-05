@@ -1,9 +1,3 @@
-//! F04–F06, E01, E05–E07, V01 and verified properties: what bead prints and the files it writes for
-//! others to read. Files written into a checkout follow the caller's umask while the store stays
-//! private, the human output escapes what a terminal would act on, `--json` is always JSON and
-//! keeps text exactly, an export never holds a number JSON cannot, a closed stream leaves the
-//! command's own status, and the help pages create no state.
-
 use std::io::Read as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
@@ -13,12 +7,10 @@ use beadroll_test_support::{Machine, Run, code, parse_json, printed_id};
 
 use super::fixtures::{machine, metas, strict_json};
 
-/// The permission bits of `path`: `stat.S_IMODE(path.stat().st_mode)`.
 fn mode(path: &Path) -> u32 {
     std::fs::metadata(path).unwrap().permissions().mode() & 0o7777
 }
 
-/// `output` as a [`Run`]; output that is not UTF-8 fails the test.
 fn finished(output: Output) -> Run {
     Run {
         status: output.status,
@@ -27,11 +19,8 @@ fn finished(output: Output) -> Run {
     }
 }
 
-/// Runs `command` to completion with empty standard input and captures output bytes for lossy
-/// text comparison.
 fn communicate(mut command: Command) -> Run {
     let child = command.stdin(Stdio::null()).spawn().unwrap();
-    // Our copy of the pipe's write end goes with the command.
     drop(command);
     let output = child.wait_with_output().unwrap();
     Run {
@@ -41,7 +30,6 @@ fn communicate(mut command: Command) -> Run {
     }
 }
 
-/// F04: `.beadroll.json` and `export -o` are not forced owner-only.
 #[test]
 fn checkout_files_stay_readable_in_a_shared_tree() {
     let sandbox = crate::sandbox();
@@ -60,7 +48,6 @@ fn checkout_files_stay_readable_in_a_shared_tree() {
     }
 }
 
-/// F05: human output escapes TAB and Unicode line separators.
 #[test]
 fn human_output_escapes_tab_and_line_separators() {
     let sandbox = crate::sandbox();
@@ -74,7 +61,6 @@ fn human_output_escapes_tab_and_line_separators() {
             created.stdout
         );
     }
-    // escaped, not dropped: the title is all there, as a reader can see it
     assert!(
         created
             .stdout
@@ -84,7 +70,6 @@ fn human_output_escapes_tab_and_line_separators() {
     );
 }
 
-/// F06: a closed stderr on a failed command exits with the command status, not 120.
 #[test]
 fn failed_command_with_closed_stderr_keeps_its_status() {
     let sandbox = crate::sandbox();
@@ -97,8 +82,6 @@ fn failed_command_with_closed_stderr_keeps_its_status() {
     assert_eq!(proc.returncode(), 1);
 }
 
-/// Verified (no finding): a closed stdout after a successful read exits 0; store files stay
-/// private.
 #[test]
 fn closed_stdout_on_success_exits_zero_and_store_stays_private() {
     let sandbox = crate::sandbox();
@@ -121,7 +104,6 @@ fn closed_stdout_on_success_exits_zero_and_store_stays_private() {
     );
 }
 
-/// Verified (no finding): JSON keeps bidi characters in the stored title and escapes them as JSON.
 #[test]
 fn json_keeps_bidi_text() {
     let sandbox = crate::sandbox();
@@ -133,7 +115,6 @@ fn json_keeps_bidi_text() {
     assert_eq!(result["title"].as_str(), Some(title));
 }
 
-/// Verified (no finding): prime's ready count matches bead ready, and help creates no state.
 #[test]
 fn prime_matches_ready_and_help_outside_a_repository_is_silent() {
     let sandbox = crate::sandbox();
@@ -157,7 +138,6 @@ fn prime_matches_ready_and_help_outside_a_repository_is_silent() {
     let outside = sandbox.root().join("outside");
     std::fs::create_dir(&outside).unwrap();
     let state = sandbox.root().join("outside-state");
-    // The test's own environment without bead's, git's or a harness's variables, and no identity.
     let env: Vec<_> = std::env::vars_os()
         .filter(|(key, _)| {
             let key = key.as_encoded_bytes();
@@ -188,7 +168,6 @@ fn prime_matches_ready_and_help_outside_a_repository_is_silent() {
     }
 }
 
-/// E01: untrusted fields must not execute terminal protocols or forge lines.
 #[test]
 fn human_output_escapes_terminal_controls() {
     let sandbox = crate::sandbox();
@@ -205,7 +184,6 @@ fn human_output_escapes_terminal_controls() {
     }
 }
 
-/// E05: every successful --json command must emit valid JSON.
 #[test]
 fn silent_create_still_honors_json_mode() {
     let sandbox = crate::sandbox();
@@ -222,7 +200,6 @@ fn silent_create_still_honors_json_mode() {
     assert!(members.contains_key("id"), "{result:?}");
 }
 
-/// E06: accepted data must not make Beads JSONL violate RFC 8259.
 #[test]
 fn an_import_holding_nan_is_refused_whole_with_a_strict_json_error() {
     let sandbox = crate::sandbox();
@@ -236,7 +213,6 @@ fn an_import_holding_nan_is_refused_whole_with_a_strict_json_error() {
     );
     std::fs::write(&source, nonfinite).unwrap();
     let imported = machine.run(["import", &source.display().to_string(), "--json"]);
-    // refused whole, with an error that is itself strict JSON: nothing is there to export
     assert_eq!(imported.returncode(), 1, "{}", imported.stdout);
     strict_json(&imported.stderr);
     assert_eq!(code(&imported), "VALIDATION", "{}", imported.stderr);
@@ -245,7 +221,6 @@ fn an_import_holding_nan_is_refused_whole_with_a_strict_json_error() {
     assert_eq!(exported.stdout, "");
 }
 
-/// E07: an early pipeline consumer exit must not produce flush errors.
 #[test]
 fn closed_downstream_pipe_has_defined_quiet_exit() {
     let sandbox = crate::sandbox();
@@ -257,7 +232,6 @@ fn closed_downstream_pipe_has_defined_quiet_exit() {
         .stderr(Stdio::piped())
         .spawn()
         .expect("bead starts");
-    // the reader of standard output is gone before bead writes to it
     drop(child.stdout.take());
     let mut stderr = Vec::new();
     child
@@ -271,12 +245,10 @@ fn closed_downstream_pipe_has_defined_quiet_exit() {
         stdout: String::new(),
         stderr: String::from_utf8_lossy(&stderr).into_owned(),
     };
-    // a reader that went away is a quiet exit 0, whether bead found it gone or wrote first
     assert_eq!(run.returncode(), 0, "{}", run.stderr);
     assert_eq!(run.stderr, "");
 }
 
-/// V01: the standard JSON serializer keeps control data inert and recoverable.
 #[test]
 fn machine_json_preserves_and_escapes_control_data() {
     let sandbox = crate::sandbox();
@@ -288,8 +260,6 @@ fn machine_json_preserves_and_escapes_control_data() {
     assert_eq!(strict_json(&result.stdout)["title"].as_str(), Some(title));
 }
 
-/// `export --json` without `-o` is `USAGE`: its standard output is Beads JSONL, a document an
-/// issue, never the one document `--json` promises. With `-o`, the answer is what was written.
 #[test]
 fn export_with_json_needs_a_file() {
     let sandbox = crate::sandbox();
@@ -312,7 +282,6 @@ fn export_with_json_needs_a_file() {
     );
 }
 
-/// `show`'s text gives every field its `--json` has: an external reference and an estimate too.
 #[test]
 fn show_text_gives_the_external_ref_and_the_estimate() {
     let sandbox = crate::sandbox();
@@ -336,8 +305,6 @@ fn show_text_gives_the_external_ref_and_the_estimate() {
     );
 }
 
-/// `create --silent` prints the new id alone on standard output, offline too: that it is not yet
-/// published goes to standard error, so that `ID=$(bead create … --silent --offline)` is the id.
 #[test]
 fn create_silent_prints_the_id_alone_offline_too() {
     let sandbox = crate::sandbox();

@@ -1,5 +1,3 @@
-//! Resolves a checkout's tracker from its repository identity, independent of the checkout path.
-
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
@@ -19,16 +17,13 @@ use crate::fs::{json_text, read_json_text};
 use crate::settings::{Settings, join_path, normalize_path};
 use crate::workspace::{Workspace, configured_url, listed_url};
 
-/// The JSON type a tracked configuration key must have.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ConfigType {
-    /// A string, never empty: an empty one would silently mean "not set".
     Text,
     Bool,
 }
 
 impl ConfigType {
-    /// The type's name in a refusal, as Python's bead named it (`str`, `bool`).
     fn name(self) -> &'static str {
         match self {
             ConfigType::Text => "str",
@@ -36,7 +31,6 @@ impl ConfigType {
         }
     }
 
-    /// Whether `value` has this type.
     fn fits(self, value: &Value) -> bool {
         matches!(
             (self, value),
@@ -45,7 +39,6 @@ impl ConfigType {
     }
 }
 
-/// The tracked configuration's keys bead reads, and the JSON type each must have.
 const CONFIG_KEYS: [(&str, ConfigType); 4] = [
     ("workspace", ConfigType::Text),
     ("ref", ConfigType::Text),
@@ -53,8 +46,6 @@ const CONFIG_KEYS: [(&str, ConfigType); 4] = [
     ("where", ConfigType::Bool),
 ];
 
-/// The tracked configuration, or a `CONFIG` error naming what is wrong with it. Unknown keys are
-/// left for newer versions to understand.
 pub fn checked_config(config: Value, path: &str) -> Result<Object, Error> {
     let Value::Object(config) = config else {
         return Err(Error::Config(format!("{path} must hold a JSON object")));
@@ -80,11 +71,8 @@ pub fn checked_config(config: Value, path: &str) -> Result<Object, Error> {
     Ok(*config)
 }
 
-/// Where [`committed_config`] looks for `.beadroll.json`, in order: HEAD's copy first, then the
-/// default branch's.
 const COMMITTED_REFS: [&str; 2] = ["HEAD", "refs/remotes/origin/HEAD"];
 
-/// The git that reads the committed `.beadroll.json` ([`committed_config`]): one git call.
 fn committed_query(settings: &Settings) -> Git<'_> {
     let input: String = COMMITTED_REFS
         .iter()
@@ -96,15 +84,11 @@ fn committed_query(settings: &Settings) -> Git<'_> {
         .input(input.into_bytes())
 }
 
-/// The committed `.beadroll.json`, for a checkout whose tree has none (a worktree on a branch cut
-/// before it was committed, a bisect, a bare clone), from what [`committed_query`] answered: HEAD's
-/// copy first, then the default branch's.
 fn committed_config(answer: Result<Output, beadroll_git::Error>) -> Result<Object, Error> {
     let proc = answer?;
     let out: &[u8] = if proc.success() { &proc.stdout } else { b"" };
     let answers = batch_answers(out, COMMITTED_REFS.len());
     for (name, answer) in COMMITTED_REFS.iter().zip(answers) {
-        // missing: not in that commit, or no such ref
         if let Some(object) = answer.filter(|object| object.kind == "blob") {
             let origin = format!("{name}:.beadroll.json");
             let config = beadroll_core::configuration::read(&object.data)
@@ -115,15 +99,6 @@ fn committed_config(answer: Result<Output, beadroll_git::Error>) -> Result<Objec
     Ok(Object::new())
 }
 
-/// Why this checkout's `.beadroll.json` does not reach the other checkouts and machines, if it does
-/// not: it is not committed (untracked, ignored or only staged), its content is not its commit's
-/// (whatever `--skip-worktree` or `--assume-unchanged` hide from `git status`), or origin's default
-/// branch, which a clone and a worktree on an older branch read it from ([`committed_config`]),
-/// lacks it or holds another; with an `origin` but no `refs/remotes/origin/HEAD` to tell its
-/// default branch by, that is said too. The same goes for HEAD's copy where the tree has none
-/// (deleted, or left out of a sparse checkout), which `ws` then uses. `None` when the copy in use is
-/// on the default branch unchanged, or when `ws` uses none: then git is not asked. One git call,
-/// two when the file is not committed (to say why).
 pub fn tracked_config_warning(ws: &Workspace) -> Result<Option<String>, Error> {
     let settings = &ws.settings;
     let Some(top) = settings.toplevel()? else {
@@ -147,7 +122,6 @@ pub fn tracked_config_warning(ws: &Workspace) -> Result<Option<String>, Error> {
     ))
     .unwrap_or_default();
     let committed = match (at_head.as_ref(), &here) {
-        // neither here nor at HEAD: the default branch's copy, which every clone reads, or none
         (None, None) => return Ok(None),
         (None, Some(_)) => return not_committed(settings).map(Some),
         (Some(object), Some(here)) if !same_settings(&object.data, here) => {
@@ -157,7 +131,6 @@ pub fn tracked_config_warning(ws: &Workspace) -> Result<Option<String>, Error> {
                     .to_owned(),
             ));
         }
-        // the tree's copy is the commit's, or the tree has none and HEAD's is the one in use
         (Some(object), _) => &object.oid,
     };
     Ok(match (&origin_head, &at_origin) {
@@ -181,8 +154,6 @@ pub fn tracked_config_warning(ws: &Workspace) -> Result<Option<String>, Error> {
     })
 }
 
-/// Why the tree's `.beadroll.json`, which HEAD lacks, is not committed, as git's status says it:
-/// ignored, only added, or neither.
 fn not_committed(settings: &Settings) -> Result<String, Error> {
     let unseen = "other worktrees, clones and machines of this repository do not see it, and \
                   use the workspace derived from the origin URL instead";
@@ -207,9 +178,6 @@ fn not_committed(settings: &Settings) -> Result<String, Error> {
     })
 }
 
-/// Whether two texts of `.beadroll.json` hold the same settings: compared as JSON, so that line
-/// endings git converts on checkout (`core.autocrlf`, `eol`), or layout alone, make no difference;
-/// a text that is not JSON is compared as it is.
 fn same_settings(committed: &[u8], here: &[u8]) -> bool {
     match (json_text(committed), json_text(here)) {
         (Ok(committed), Ok(here)) => committed == here,
@@ -217,8 +185,6 @@ fn same_settings(committed: &[u8], here: &[u8]) -> bool {
     }
 }
 
-/// The other workspaces of this store whose `meta.json` names `name`, by id: where a repository
-/// that moved left its tracker, when nothing is published at its new URL.
 pub fn workspaces_named(
     settings: &Settings,
     name: &OsStr,
@@ -255,7 +221,6 @@ pub fn workspaces_named(
     Ok(found)
 }
 
-/// URL-derived ids whose repository's tracker was found under another id (`adopt_published`).
 pub fn moved_workspaces(settings: &Settings) -> Result<Object, Error> {
     let path = settings.home()?.join(layout::MOVED);
     Ok(match read_json_text(&path) {
@@ -267,13 +232,6 @@ pub fn moved_workspaces(settings: &Settings) -> Result<Object, Error> {
     })
 }
 
-/// Whether discovery may read the committed `.beadroll.json` ([`committed_config`]), as far as the
-/// directory git starts in tells before git answers: the tree git would find from there has no
-/// `.beadroll.json` (a symbolic link counts, even a dangling one), or no tree is found, or
-/// `GIT_DIR` or `GIT_WORK_TREE` name one elsewhere. Then the committed copy's `cat-file` starts
-/// with discovery's other two gits instead of after them. Only the guess of when to start it:
-/// git's top decides whether its answer is used, and a wrong guess costs a git whose answer is
-/// unused, or one started after the others, as it would be without the guess.
 fn may_read_committed(settings: &Settings) -> bool {
     let cwd = &settings.cwd;
     if !cwd.is_absolute()
@@ -283,8 +241,6 @@ fn may_read_committed(settings: &Settings) -> bool {
     {
         return true;
     }
-    // git's discovery, upwards: a `.git` (a directory or a file naming one) marks the top of a
-    // working tree; a directory that is itself a repository (bare, or a `.git`) has no tree
     let present = |path: &Path| path.symlink_metadata().is_ok();
     for dir in cwd.ancestors() {
         if present(&dir.join(".git")) {
@@ -297,10 +253,6 @@ fn may_read_committed(settings: &Settings) -> bool {
     true
 }
 
-/// The checkout's origin, from what `git config --get-regexp ^remote\.origin\.(push)?url$`
-/// printed there (`asked`): its [`configured_url`] as configured, the URL bead gives git to reach
-/// origin as `git push origin` does (a relative path, or a spelling a rule rewrites, left to git),
-/// and whether that is its own push URL.
 fn origin(asked: Result<Output, beadroll_git::Error>) -> Result<(OsString, bool), Error> {
     let proc = asked?;
     if !proc.success() {
@@ -311,7 +263,6 @@ fn origin(asked: Result<Output, beadroll_git::Error>) -> Result<(OsString, bool)
     Ok((OsString::from_vec(url), push))
 }
 
-/// `origin` as the URL-derived id reads it: a relative path from the top of the checkout.
 pub(crate) fn anchored(origin: &OsStr, root: Option<&Path>) -> OsString {
     match root {
         Some(root) if is_local_path(origin) && !origin.as_bytes().starts_with(b"/") => {
@@ -321,13 +272,7 @@ pub(crate) fn anchored(origin: &OsStr, root: Option<&Path>) -> OsString {
     }
 }
 
-/// Identifies the tracker from the repository, never from the checkout path. A tracked
-/// `.beadroll.json` names the workspace explicitly; without one, the id is derived from the origin
-/// URL, so every worktree and clone agrees; without an origin, it is local to the repository.
 pub fn find_workspace(settings: &Arc<Settings>) -> Result<Workspace, Error> {
-    // Query origin URLs at each discovery. On the first call, run that query beside checkout
-    // discovery and consume its result when needed; where the tree may have no `.beadroll.json`,
-    // read the committed copy beside them too, and use it only if git's top has none.
     let early = may_read_committed(settings).then(|| committed_query(settings));
     let (origin_urls, committed) = settings.checkout.origin_urls(&settings.git, early);
     let root: Option<PathBuf> = settings
@@ -346,8 +291,6 @@ pub fn find_workspace(settings: &Arc<Settings>) -> Result<Workspace, Error> {
     let config = match &tracked_file {
         Some(file) if file.exists() => {
             let shown = file.display().to_string();
-            // a file that cannot be read (a directory, no permission) is that, with its path, not
-            // a file whose JSON is wrong
             let bytes = std::fs::read(file).map_err(|error| IoError::at(&error, file))?;
             let Ok(config) = beadroll_core::configuration::read(&bytes) else {
                 return Err(Error::Config(format!("{shown} is not valid JSON")));
@@ -419,12 +362,9 @@ pub fn find_workspace(settings: &Arc<Settings>) -> Result<Workspace, Error> {
     Ok(ws)
 }
 
-/// The id of a repository without an origin: a hash of its common directory, symlinks resolved.
 fn local_id(settings: &Settings) -> Result<String, Error> {
     let common = settings.fact(Fact::CommonDir)?;
     if !common.success() {
-        // git's own reason, in the user's language: no repository here, or one git refuses to use
-        // (dubious ownership, with the safe.directory command that fixes it). One line.
         let said = String::from_utf8_lossy(&common.stderr);
         let said: Vec<&str> = said
             .split(beadroll_core::text::is_space)
@@ -445,13 +385,11 @@ fn local_id(settings: &Settings) -> Result<String, Error> {
     Ok(format!("local-{}", &hex16(&digest)[..12]))
 }
 
-/// `[0-9a-f]{16}|local-[0-9a-f]{12}`, whole: the shape of an id bead derives itself.
 pub fn derived_shaped(id: &str) -> bool {
     let hex = |s: &str, n: usize| s.len() == n && beadroll_core::text::is_lower_hex(s.as_bytes());
     hex(id, 16) || id.strip_prefix("local-").is_some_and(|rest| hex(rest, 12))
 }
 
-/// The first 16 hex digits of a digest.
 fn hex16(digest: &[u8]) -> String {
     digest.iter().take(8).map(|b| format!("{b:02x}")).collect()
 }

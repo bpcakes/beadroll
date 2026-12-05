@@ -1,14 +1,3 @@
-//! The only crate that starts git, always invoking the `git` binary rather than a library so
-//! repository rules, hooks, transports and object formats match the user's git. It owns process
-//! sessions, timeout handling (killing the process group on a fetch timeout, and only the client
-//! on a push timeout so uncertain pushes settle through the protocol), persistent object readers
-//! and writers (falling back to standalone `git` on [`NoAnswer`]), checkout facts, transport
-//! environments, push and damage classification, URL normalization and lenient path resolution.
-//!
-//! Every process runs in an explicit [`Env`]; this crate reads no ambient environment, working
-//! directory or clock. [`Checkout`] caches only immutable repository facts (toplevel, common dir,
-//! object format), querying origin URLs, transport settings and `HEAD` afresh.
-
 mod alongside;
 mod checkout;
 mod classify;

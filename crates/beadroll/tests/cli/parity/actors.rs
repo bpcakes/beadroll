@@ -1,7 +1,3 @@
-//! Actor text that is not UTF-8 prints `?` for each invalid byte, matches no owner (including a
-//! literal `?` name), and is shown as U+FFFD in JSON errors. Fixed expected outputs
-//! use `{held}` and `{free}` for issue keys and `<TIME>` for the claim time.
-
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 
@@ -9,7 +5,6 @@ use beadroll_test_support::{Machine, json_id, parse_json};
 
 use super::json;
 
-/// `text` with the time after each `since ` up to the `)` that closes it written `<TIME>`.
 fn untimed(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
@@ -23,10 +18,8 @@ fn untimed(text: &str) -> String {
     out
 }
 
-/// Expected status and stderr for a command with empty stdout.
 type Said = (i32, &'static str);
 
-/// Commands run by actor `\xff`, with expected human and JSON results.
 const REFUSED: [(&[&str], Said, Said); 9] = [
     (
         &["claim", "{held}"],
@@ -140,7 +133,6 @@ fn an_actor_that_is_not_utf8_holds_nothing() {
             assert_eq!(answer, wanted, "{command:?}, --json {json_mode}");
         }
     }
-    // `prime` is for anyone: \xff holds nothing, and `?` holds what `?` claimed
     for (actor, holds) in [
         (&b"\xff"[..], "0 held by you."),
         (b"?", "1 held by you ({held})."),

@@ -1,10 +1,6 @@
-//! What the state's own helpers answer of an event's actor.
-
 use super::actor_label;
 use crate::json::{Object, Value};
 
-/// An actor that is absent, or not an object, names nobody: the label is the machine's human,
-/// so no caller has to filter a falsy actor out first.
 #[test]
 fn an_actor_that_names_nobody_is_the_machines_human() {
     let empty = Value::Object(Box::default());

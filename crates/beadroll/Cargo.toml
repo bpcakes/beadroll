@@ -25,8 +25,8 @@ textwrap.workspace = true
 
 [dev-dependencies]
 beadroll-test-support.workspace = true
-sha2.workspace = true                       # G02 derives the workspace id as bead does
-rustix = { workspace = true, features = ["pty"] }  # G36 opens a pseudo-terminal
+sha2.workspace = true
+rustix = { workspace = true, features = ["pty"] }
 
 [lints]
 workspace = true

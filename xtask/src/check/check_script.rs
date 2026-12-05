@@ -1,15 +1,9 @@
-//! The baseline fails if a selected step fails. Fake cargo and python3 executables produce
-//! synthetic statuses, round-trip details and summaries, and failure diagnostics on stderr.
-
 use super::*;
 
-/// A check with `--real` whose test steps exit with `module_status` and whose round trip exits
-/// with `real_status`: whether it passed, and what it printed on each stream.
 fn check(module_status: i32, real_status: i32) -> (bool, String, String) {
     check_saying("", module_status, real_status)
 }
 
-/// [`check`], cargo's test steps first printing `said` on standard error.
 fn check_saying(said: &str, module_status: i32, real_status: i32) -> (bool, String, String) {
     let dir = tempfile::tempdir().expect("a scratch directory");
     let verdict = if module_status == 0 { "OK" } else { "FAILED" };
@@ -75,9 +69,6 @@ fn successful_roundtrip_does_not_hide_a_failed_module() {
     assert!(out.contains("roundtrip summary"), "{out}");
 }
 
-/// Where `br`, `bv` or the exports are missing, the real-export step reads as skipped, and why,
-/// rather than as a pass; the test suite's step, which runs other tests, still reads as nextest
-/// sums it up.
 #[test]
 fn a_real_export_test_with_nothing_to_compare_reads_as_skipped() {
     let said = "    skipped: br, bv unavailable on this machine\n";

@@ -1,7 +1,3 @@
-//! V4: dangling imported dependencies replay independently of journal delivery order. Fixed
-//! splitmix64 streams generate 10,156 events with unique keys and 10,350 with duplicates, pinning
-//! the history shapes and counts.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use beadroll_core::journal::{Journal, JournalOrder};
@@ -10,20 +6,15 @@ use beadroll_core::replay::replay;
 use beadroll_core::state::State;
 use beadroll_test_support::json;
 
-/// Whether machines may mint keys another machine took: the duplicates the module's second
-/// history has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Identities {
-    /// A machine mints only keys no machine has used.
     Unique,
-    /// A machine mints keys its own state does not hold, so two may mint the same one.
     Twins,
 }
 
 const SEEDS: u64 = 1000;
 const ORDERS: usize = 4;
 
-/// Floats in [0, 1) drawn from the shared seeded generator.
 struct Stream(beadroll_test_support::values::Rng);
 
 impl Stream {
@@ -31,7 +22,6 @@ impl Stream {
         (self.0.bits() >> 11) as f64 / (1u64 << 53) as f64
     }
 
-    /// An index below `n`, from a random fraction scaled by `n` and truncated.
     fn index(&mut self, n: usize) -> usize {
         (self.random() * n as f64) as usize
     }
@@ -80,8 +70,6 @@ fn replayed(events: &[Value]) -> State {
     replay(journal).unwrap()
 }
 
-/// Each issue's dependency edges (by key) and unresolved dangling keys, plus how many events replay
-/// could not apply (pending) or flagged (integrity).
 type Projection = BTreeMap<String, (Vec<(String, String)>, Vec<String>)>;
 
 fn projection(events: &[Value]) -> (Projection, usize, usize) {
@@ -112,7 +100,6 @@ fn projection(events: &[Value]) -> (Projection, usize, usize) {
     (issues, st.pending().len(), st.integrity().len())
 }
 
-/// A generated history across three replicas.
 struct History<'s> {
     stream: &'s mut Stream,
     events: Vec<Value>,
@@ -123,7 +110,6 @@ struct History<'s> {
 const REPLICAS: [&str; 3] = ["r0", "r1", "r2"];
 
 impl History<'_> {
-    /// Appends an event by `replica`, naming everything it knows as its causes; its id.
     fn emit(&mut self, replica: &str, op: &str, issue: Option<&str>, data: Value) -> String {
         self.counter += 1;
         let id = eid(self.counter);
@@ -138,7 +124,6 @@ impl History<'_> {
         id
     }
 
-    /// `replica` imports one record, with dependencies on keys it has seen or not.
     fn import(&mut self, replica: &str, st: &State, fresh: &[String], used: &mut BTreeSet<String>) {
         let pool = pool();
         let key = self.stream.choice(fresh);
@@ -165,7 +150,6 @@ impl History<'_> {
         }
     }
 
-    /// `replica` removes a dependency by key or by uid, or adds one.
     fn edit(&mut self, replica: &str, st: &State, roll: f64) {
         let issues: Vec<_> = st.issues().collect();
         if issues.is_empty() {
@@ -180,13 +164,11 @@ impl History<'_> {
             .collect();
         edges.sort();
         if roll < 0.7 && !issue.dangling().is_empty() {
-            // Dep remove by key, or a re-import that drops it.
             let dep = self.stream.choice(issue.dangling());
             let kind = self.stream.choice(&[Value::Null, Value::from("blocks")]);
             let data = json!({"key": (dep["depends_on_id"].clone()), "type": kind});
             self.emit(replica, "dep_remove", Some(&uid), data);
         } else if roll < 0.85 && !edges.is_empty() {
-            // Dep remove by uid.
             let (to, _) = self.stream.choice(&edges);
             self.emit(
                 replica,
@@ -195,7 +177,6 @@ impl History<'_> {
                 json!({"to": (to.as_str()), "type": null}),
             );
         } else if issues.len() > 1 {
-            // Explicit dep add.
             let others: Vec<String> = issues
                 .iter()
                 .filter(|i| i.uid() != issue.uid())
@@ -216,8 +197,6 @@ fn pool() -> Vec<String> {
     "abcdefgh".chars().map(|c| format!("ex-{c}")).collect()
 }
 
-/// A CLI-shaped history on three replicas, each acting on its own replayed knowledge. With
-/// duplicates enabled, two replicas may mint the same key.
 fn generate(stream: &mut Stream, twins: Identities) -> Vec<Value> {
     let known = REPLICAS.iter().map(|r| (*r, BTreeSet::new())).collect();
     let mut history = History {
@@ -242,7 +221,6 @@ fn generate(stream: &mut Stream, twins: Identities) -> Vec<Value> {
         let st = replayed(&seen);
         let roll = history.stream.random();
         if roll < 0.15 {
-            // Sync two replicas.
             let others: Vec<&str> = REPLICAS.iter().copied().filter(|x| *x != r).collect();
             let other = history.stream.choice(&others);
             let union: BTreeSet<String> = history.known[r]
@@ -325,7 +303,6 @@ fn check(identities: Identities) {
             }
         }
         for _ in 0..ORDERS {
-            // Whole journals in a random order, each in its own order.
             let mut replicas: Vec<usize> = (0..per_replica.len()).collect();
             stream.shuffle(&mut replicas);
             let order: Vec<Value> = replicas
@@ -339,8 +316,6 @@ fn check(identities: Identities) {
             );
         }
     }
-    // The generated histories actually exercise what the property is about.
-    // the shapes the module's doc pins
     assert_eq!(
         stats.events,
         if twins { 10_350 } else { 10_156 },
@@ -356,16 +331,11 @@ fn check(identities: Identities) {
     }
 }
 
-/// Verified (V4): replay is deterministic for dangling histories: the same events give the same
-/// projection (edges by key and unresolved dangling keys) under any whole-journal delivery order,
-/// over 1000 seeds × 4 orders of the generator.
 #[test]
 fn unique_key_histories_replay_identically_under_any_delivery_order() {
     check(Identities::Unique);
 }
 
-/// Verified (V4): the same determinism holds when a key may be minted on two replicas (twin keys,
-/// so one copy is renamed).
 #[test]
 fn twin_key_histories_replay_identically_under_any_delivery_order() {
     check(Identities::Twins);

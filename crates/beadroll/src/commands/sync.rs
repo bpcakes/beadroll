@@ -1,5 +1,3 @@
-//! `bead sync`: exchange the journal with the other machines through the coordination ref.
-
 use std::ffi::OsString;
 
 use beadroll_core::code::Code;
@@ -8,7 +6,6 @@ use beadroll_sync::synchronise;
 
 use super::{Context, Failure, Outcome};
 
-/// Synchronises with the coordination remote (`--remote`, or the one this tracker uses).
 pub(crate) fn sync(ctx: &Context<'_>, remote: Option<&OsString>) -> Result<Outcome, Failure> {
     let remote = ctx.ws.endpoint(remote.map(OsString::as_os_str))?;
     let Some(remote) = remote.filter(|remote| !remote.url.is_empty()) else {

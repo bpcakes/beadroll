@@ -1,24 +1,14 @@
-//! Path existence and lenient canonicalization. Missing or inaccessible components remain in the
-//! result, unlike libc realpath, which fails on missing components.
-
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
 
-/// Whether `path` (relative to `cwd`) names something, symlinks followed.
-/// The empty path, a path with a NUL byte and one the system cannot look at all answer no.
 pub fn exists(path: &OsStr, cwd: &Path) -> bool {
     !path.is_empty() && std::fs::metadata(cwd.join(path)).is_ok()
 }
 
-/// Makes `path` absolute from `cwd` and resolves symbolic links component by component. Missing
-/// or inaccessible components and their remaining suffix are retained; loops remain unresolved.
-/// `cwd` must be absolute and free of symlinks.
 pub fn realpath(path: &OsStr, cwd: &Path) -> PathBuf {
     let filename = path.as_bytes();
-    // The stack of unresolved parts, last part first. `None` marks a symlink whose target has been
-    // pushed after it: popping it records the target's resolution under the link's path.
     let mut rest: Vec<Option<Vec<u8>>> = filename
         .split(|b| *b == b'/')
         .rev()
@@ -30,7 +20,6 @@ pub fn realpath(path: &OsStr, cwd: &Path) -> PathBuf {
     } else {
         cwd.as_os_str().as_bytes().to_vec()
     };
-    // A link's path to its fully resolved target, or None while it is being resolved (a loop).
     let mut seen: HashMap<Vec<u8>, Option<Vec<u8>>> = HashMap::new();
     while part_count > 0 {
         let Some(name) = rest.pop() else { break };
@@ -59,14 +48,13 @@ pub fn realpath(path: &OsStr, cwd: &Path) -> PathBuf {
         let as_path = Path::new(OsStr::from_bytes(&newpath));
         let is_link = match std::fs::symlink_metadata(as_path) {
             Ok(meta) => meta.file_type().is_symlink(),
-            Err(_) => false, // an error, ignored: the component stays as it is
+            Err(_) => false,
         };
         if !is_link {
             resolved = newpath;
             continue;
         }
         if let Some(known) = seen.get(&newpath) {
-            // Already seen: its resolution, or a loop, left unresolved.
             resolved = known.clone().unwrap_or(newpath);
             continue;
         }
@@ -103,7 +91,6 @@ mod tests {
         std::fs::create_dir(root.join("real")).unwrap();
         std::os::unix::fs::symlink(root.join("real"), root.join("link")).unwrap();
         std::os::unix::fs::symlink("loop", root.join("loop")).unwrap();
-        // Keep missing components, but still apply `..`: missing is removed again and x remains.
         assert_eq!(
             realpath(OsStr::new("link/missing/../x"), &root),
             root.join("real/x")

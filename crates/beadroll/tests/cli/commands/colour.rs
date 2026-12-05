@@ -1,9 +1,5 @@
-//! Colour (roll-dih8.23): where it is asked for, or a terminal shows it, and never in JSON or
-//! instead of escaping what an issue says. Terminals are `hardening::help_is_plain_text`'s and `hardening::terminals_and_git_maintenance`'s.
-
 use beadroll_test_support::{Machine, Run, parse_json, uncoloured};
 
-/// Machine a with tracker `ex` and one issue whose title holds a colour code of its own.
 fn set_up(sandbox: &beadroll_test_support::Sandbox) -> (Machine, String) {
     let a = Machine::new(sandbox, "a");
     a.bead(["init", "--prefix", "ex"]);
@@ -11,12 +7,10 @@ fn set_up(sandbox: &beadroll_test_support::Sandbox) -> (Machine, String) {
     (a, made["id"].as_str().unwrap().to_owned())
 }
 
-/// Whether `text` holds an escape character.
 fn coloured(text: &str) -> bool {
     text.contains('\u{1b}')
 }
 
-/// `bead ARGS` on `a` with `vars` set: what it printed, having succeeded.
 fn ok(a: &Machine, args: &[&str], vars: &[(&str, &str)]) -> Run {
     let mut command = a.cmd(args);
     for (key, value) in vars {
@@ -39,7 +33,6 @@ fn a_pipe_is_plain_unless_colour_is_asked_for() {
     assert!(coloured(
         &ok(&a, &["list", "--color", "always"], &[]).stdout
     ));
-    // NO_COLOR outweighs CLICOLOR_FORCE, and --color both
     let off = [("CLICOLOR_FORCE", "1"), ("NO_COLOR", "1")];
     assert!(!coloured(&ok(&a, &["list"], &off).stdout));
     assert!(coloured(&ok(&a, &["--color=always", "list"], &off).stdout));
@@ -47,7 +40,6 @@ fn a_pipe_is_plain_unless_colour_is_asked_for() {
     assert!(!coloured(
         &ok(&a, &["--color=never", "list"], &forced).stdout
     ));
-    // FORCE_COLOR is not bead's to follow: agent harnesses set it
     assert!(!coloured(
         &ok(&a, &["list"], &[("FORCE_COLOR", "1")]).stdout
     ));

@@ -1,43 +1,31 @@
-//! What `prime` says of the tracker beyond its own line: the issues other threads of the reader's
-//! agent hold on this machine, and the issues nobody closed whose work a merge commit has brought
-//! into the default branch.
-
 mod merged;
 
 use beadroll_test_support::{Json, Machine, Run, Sandbox, git, json_id};
 
-/// How the line that names what other threads hold begins.
 const HELD: &str = "Held by other threads of codex on this machine: ";
 
-/// How the line that names merged work begins.
 const MERGED: &str = "Merged into the default branch, not closed: ";
 
-/// A machine with a tracker (prefix `ex`), its checkout on `main`.
 fn machine(sandbox: &Sandbox, name: &str) -> Machine {
     let machine = Machine::new(sandbox, name);
     machine.bead(["init", "--prefix", "ex"]);
     machine
 }
 
-/// `git ARGS` in the machine's checkout, with a committer.
 fn g(machine: &Machine, args: &[&str]) -> String {
     let identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
     let args = identity.iter().chain(args);
     git(args, Some(machine.checkout())).trim().to_owned()
 }
 
-/// `bead ARGS --json` on `thread`, which must succeed.
 fn on(machine: &Machine, thread: &str, args: &[&str]) -> Option<Json> {
     machine.cmd(args).thread(thread).json()
 }
 
-/// A new issue's key.
 fn issue(machine: &Machine, title: &str) -> String {
     json_id(&machine.bead(["create", title]).unwrap())
 }
 
-/// `thread` works on `key` on a new branch off `main`: claims it there, commits, and comments;
-/// the checkout is back on `main` afterwards. The commit it made.
 fn work(machine: &Machine, thread: &str, key: &str, branch: &str) -> String {
     g(machine, &["checkout", "-q", "-b", branch, "main"]);
     on(machine, thread, &["claim", key]);
@@ -48,32 +36,26 @@ fn work(machine: &Machine, thread: &str, key: &str, branch: &str) -> String {
     commit
 }
 
-/// `thread` hands `key` back from `branch`, where it worked on it: an event made on `main` would
-/// make `main` the place the issue was last worked on.
 fn release(machine: &Machine, thread: &str, key: &str, branch: &str) {
     g(machine, &["checkout", "-q", branch]);
     on(machine, thread, &["release", key]);
     g(machine, &["checkout", "-q", "main"]);
 }
 
-/// Merges `branch` into `main` with a merge commit, as a pull request merged that way is.
 fn merge(machine: &Machine, branch: &str) {
     g(machine, &["merge", "-q", "--no-ff", "-m", "merge", branch]);
 }
 
-/// `bead prime` as `thread` reads it, which must succeed.
 fn prime(machine: &Machine, thread: &str) -> Run {
     let primed = machine.cmd(["prime"]).thread(thread).run();
     assert_eq!(primed.returncode(), 0, "{}", primed.stderr);
     primed
 }
 
-/// The line of `text` that begins with `start`, without it; `None` when there is none.
 fn line<'t>(text: &'t str, start: &str) -> Option<&'t str> {
     text.lines().find_map(|line| line.strip_prefix(start))
 }
 
-/// The ids a list of `prime --json` names, sorted.
 fn ids(document: &Json, list: &str) -> Vec<String> {
     let rows = document[list].as_array().unwrap();
     let mut ids: Vec<String> = rows.iter().map(json_id).collect();
@@ -81,8 +63,6 @@ fn ids(document: &Json, list: &str) -> Vec<String> {
     ids
 }
 
-/// A session that starts while an earlier thread of its agent still holds an issue here is told
-/// which, on which branch, how long that thread has been idle, and how to continue it.
 #[test]
 fn prime_names_what_other_threads_of_the_agent_hold_on_this_machine() {
     let sandbox = crate::sandbox();
@@ -112,11 +92,9 @@ fn prime_names_what_other_threads_of_the_agent_hold_on_this_machine() {
     let owner = row["owner"].as_str().unwrap();
     assert!(owner.starts_with("codex:old@"), "{owner}");
     assert!(document["prime"].as_str().unwrap().contains(HELD));
-    // the earlier thread reads its own claim as held by it, and no other thread's
     let own = prime(&a, "old");
     assert!(own.stdout.contains(&format!("1 held by you ({key})")));
     assert_eq!(line(&own.stdout, HELD), None, "{}", own.stdout);
-    // once taken over as the line says, it is the reader's
     on(
         &a,
         "new",
@@ -127,8 +105,6 @@ fn prime_names_what_other_threads_of_the_agent_hold_on_this_machine() {
     assert_eq!(line(&primed.stdout, HELD), None, "{}", primed.stdout);
 }
 
-/// What another agent holds on this machine, or the same agent and thread name on another
-/// machine, is someone else's: `claims` lists it, and `prime` does not offer it for takeover.
 #[test]
 fn prime_does_not_name_what_another_agent_or_another_machine_holds() {
     let sandbox = crate::sandbox();
@@ -150,8 +126,6 @@ fn prime_does_not_name_what_another_agent_or_another_machine_holds() {
     );
     let document = on(&a, "new", &["prime"]).unwrap();
     assert_eq!(ids(&document, "held_by_other_threads"), [mine.as_str()]);
-    // another agent writing under the same thread's name is not the holder at work: its last
-    // activity stays its own claim, in prime as in claims
     let claims = a.bead(["claims"]).unwrap();
     let rows = claims["claims"].as_array().unwrap();
     let held = rows
@@ -163,9 +137,6 @@ fn prime_does_not_name_what_another_agent_or_another_machine_holds() {
     assert_eq!(row["last_activity"], held["since"], "{row:?}");
 }
 
-/// A reader named by `BEAD_ACTOR` is that name on every thread, and is offered no thread's work;
-/// a reader without a thread is offered what its agent's threads hold, and holds itself what
-/// another threadless session claimed.
 #[test]
 fn a_named_reader_has_no_other_threads_and_a_threadless_one_has_its_agents() {
     let sandbox = crate::sandbox();
@@ -190,7 +161,6 @@ fn a_named_reader_has_no_other_threads_and_a_threadless_one_has_its_agents() {
         "{held}"
     );
     assert!(!held.contains(&threadless), "{held}");
-    // and a thread is offered what the threadless session holds
     let held = prime(&a, "new");
     let held = line(&held.stdout, HELD).expect("a line for other threads");
     assert!(
@@ -199,7 +169,6 @@ fn a_named_reader_has_no_other_threads_and_a_threadless_one_has_its_agents() {
     );
 }
 
-/// An offline claim of another thread, on an issue nobody holds, is named as provisional.
 #[test]
 fn an_offline_claim_of_another_thread_is_named_provisional() {
     let sandbox = crate::sandbox();
@@ -215,8 +184,6 @@ fn an_offline_claim_of_another_thread_is_named_provisional() {
     assert_eq!(state.as_str(), Some("provisional"));
 }
 
-/// Each line names five issues and counts the rest with the command that lists them, and
-/// `--json` keeps its members and lists every issue of both.
 #[test]
 fn each_list_names_five_and_counts_the_rest() {
     let sandbox = crate::sandbox();
@@ -268,9 +235,6 @@ fn each_list_names_five_and_counts_the_rest() {
     assert_eq!(ids(&document, "merged_not_closed"), keys);
 }
 
-/// `prime` answers from this machine's store and repository: with the remote gone and every
-/// fetch, publish and push set to end the run, it names both lists, and no git it starts talks
-/// to a remote.
 #[test]
 fn prime_reads_local_state_and_contacts_no_remote() {
     let sandbox = crate::sandbox();
@@ -306,8 +270,6 @@ fn prime_reads_local_state_and_contacts_no_remote() {
     }
 }
 
-/// Outside a checkout, with `BEAD_WORKSPACE` naming the tracker, there is no repository to ask
-/// what is merged: `prime` says what the store knows and does not fail.
 #[test]
 fn prime_outside_a_checkout_says_what_the_store_knows() {
     let sandbox = crate::sandbox();
@@ -334,8 +296,6 @@ fn prime_outside_a_checkout_says_what_the_store_knows() {
     assert_eq!(line(&outside.stdout, MERGED), None, "{}", outside.stdout);
 }
 
-/// `prime --json` always lists what other threads hold and what is merged: empty where there is
-/// no tracker yet, and outside a repository.
 #[test]
 fn prime_json_lists_both_empty_without_a_tracker() {
     let sandbox = crate::sandbox();
@@ -351,8 +311,6 @@ fn prime_json_lists_both_empty_without_a_tracker() {
     }
 }
 
-/// A branch's name comes from a journal any machine wrote: what a terminal would act on is
-/// printed escaped, as every other text from a journal is.
 #[test]
 fn a_branch_name_is_printed_escaped() {
     let sandbox = crate::sandbox();

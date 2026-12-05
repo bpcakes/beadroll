@@ -1,16 +1,7 @@
-//! What `replica.json` and `.beadroll.json` hold is checked; members
-//! bead does not know are let be, and a ref or a workspace name it cannot use is `CONFIG`, as is a
-//! numeric setting it cannot read, even for `--version`.
-
 use beadroll_test_support::{Json, Machine, code, failure_code, json, json_line};
 
 use super::replica_id;
 
-/// Verified (V6): replica.json and .beadroll.json shapes are validated. The review measured
-/// replica.json with an integer alias or extra keys: create, machines and claims exit 0. The
-/// refs refs/heads/x, refs/beads/../x, refs/beads/x.lock and 'refs/beads/a b' are CONFIG; the
-/// workspaces '.', '..', 101 characters, 'wö' and 'w1\n' are CONFIG; unknown keys are
-/// accepted.
 #[test]
 fn identity_and_tracked_config_shapes_are_validated() {
     let sandbox = crate::sandbox();
@@ -70,7 +61,6 @@ fn identity_and_tracked_config_shapes_are_validated() {
     assert_eq!(proc.returncode(), 0, "{}", proc.stderr);
 }
 
-/// A numeric setting bead cannot read is `CONFIG` before anything runs, even for `--version`.
 #[test]
 fn an_unreadable_numeric_setting_refuses_even_version() {
     let sandbox = crate::sandbox();
@@ -91,8 +81,6 @@ fn an_unreadable_numeric_setting_refuses_even_version() {
     }
 }
 
-/// A `.beadroll.json` that cannot be read, a directory here, is `IO` naming it, not a file whose
-/// JSON is wrong (`CONFIG`), which a file that does not parse still is.
 #[test]
 fn an_unreadable_tracked_file_is_io_not_bad_json() {
     let sandbox = crate::sandbox();

@@ -1,11 +1,5 @@
-//! A tracker imported on one machine sat unpublished until a manual sync, and
-//! nothing said so. Now a local write (create, update, comment, dep, import, init) publishes at
-//! once, as a close already did; `--offline` keeps it local; and every command reports what the
-//! remote still lacks.
-
 use beadroll_test_support::{Json, Machine, Sandbox, json, json_line, parse_json, printed_id};
 
-/// Machine a has initialised tracker `ex`; machine b has synced it.
 fn set_up(sandbox: &Sandbox) -> (Machine, Machine) {
     let a = Machine::new(sandbox, "a");
     a.bead(["init", "--prefix", "ex"]);
@@ -14,7 +8,6 @@ fn set_up(sandbox: &Sandbox) -> (Machine, Machine) {
     (a, b)
 }
 
-/// The `field` of every issue `bead list` printed, in its order.
 fn listed(machine: &Machine, field: &str) -> Vec<String> {
     let list = machine.bead(["list"]).unwrap();
     let issues = list["issues"].as_array().unwrap();
@@ -62,7 +55,6 @@ fn offline_keeps_it_local_and_says_so_until_the_next_publish() {
         Some("2 events not yet published: bead sync")
     );
     assert_eq!(a.bead(["info"]).unwrap()["unpublished"].as_i64(), Some(2));
-    // reads carry it in JSON objects only: a list of issues has no place for it
     assert_eq!(a.bead(["list"]).unwrap()["unpublished"].as_i64(), Some(2));
     let ready = a.bead(["ready"]).unwrap();
     let ready = ready.as_array().expect("ready prints a list");
@@ -70,7 +62,6 @@ fn offline_keeps_it_local_and_says_so_until_the_next_publish() {
     assert!(ready.iter().all(|issue| issue.get("unpublished").is_none()));
     b.bead(["sync"]);
     assert_eq!(b.bead(["list"]).unwrap()["issues"], Json::Array(Vec::new()));
-    // an online write carries the backlog
     a.bead(["create", "published, and the two before it with it"]);
     assert!(a.bead(["info"]).unwrap().get("unpublished").is_none());
     b.bead(["sync"]);
@@ -101,10 +92,6 @@ fn an_unreachable_remote_never_fails_a_write() {
     assert_eq!(titles, ["still away", "while away"]);
 }
 
-/// AS07: a close, a delete and a closing update that end a confirmed claim publish it themselves.
-/// When that publish failed, the command line tried the remote once more and said "not yet
-/// published" twice. Here the publish fails once (`publish.result`, the first hit): the answer
-/// says so once and counts the event, and the remote has not moved, so nothing tried again.
 #[test]
 fn a_failed_publish_of_an_ended_claim_is_said_once_and_not_tried_again() {
     let sandbox = crate::sandbox();
@@ -147,10 +134,6 @@ fn a_failed_publish_of_an_ended_claim_is_said_once_and_not_tried_again() {
     }
 }
 
-/// A child is published by `create` itself, before it answers, so that its key is the one the
-/// merge leaves (roll-e3pu). When that publish fails, the answer says so once and `--json` counts
-/// its two events (the create and its parent edge), as for any create, and the command line does
-/// not try the remote again.
 #[test]
 fn a_failed_publish_of_a_child_is_said_once_and_counted() {
     let sandbox = crate::sandbox();
@@ -185,14 +168,9 @@ fn a_failed_publish_of_a_child_is_said_once_and_counted() {
     );
 }
 
-/// A child whose remote cannot be chosen is not published, and no count can be made: its `--json`
-/// answer says so in the failed publish's words, all it has to say it with. Here `.beadroll.json`
-/// names one remote where the store already coordinates through another.
 #[test]
 fn a_child_whose_remote_cannot_be_chosen_says_so_in_json() {
     let sandbox = crate::sandbox();
-    // any bead under test: the words have been in a child's answer since 2e01dd2, no failpoint
-    // or in-process read is needed, and an older bead without them is what such a run is to find
     let a = Machine::new(&sandbox, "a");
     a.bead(["init", "--prefix", "ex"]);
     let parent = printed_id(a.bead(["create", "parent"]));

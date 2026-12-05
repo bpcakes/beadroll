@@ -1,6 +1,3 @@
-//! What an event has seen is what its causes and its own journal say: never what the journal's
-//! order suggests, or where a copy of it was found, and a takeover only supersedes a claim it saw.
-
 use beadroll_core::event::Field;
 use beadroll_core::journal::{Journal, JournalOrder};
 use beadroll_core::op::IntegerField;
@@ -95,7 +92,6 @@ fn identical_id_in_different_machine_journals_is_order_independent() {
     for order in [["a", "b"], ["b", "a"]] {
         let mut j = journal(&f.events[..2]);
         for replica in order {
-            // Machine b contains an identical misplaced copy of a, then its own concurrent edit.
             let events = if replica == "a" {
                 vec![a.clone()]
             } else {
@@ -113,7 +109,6 @@ fn identical_id_in_different_machine_journals_is_order_independent() {
     );
 }
 
-/// Q07: an inert placeholder must not invent predecessor ancestry for its tail.
 #[test]
 fn invalid_placeholder_cannot_bridge_a_broken_machine_chain() {
     let init = numbered::event(1, "init", "seed", &[], None, json!({"prefix": "ex"}));
@@ -145,7 +140,7 @@ fn invalid_placeholder_cannot_bridge_a_broken_machine_chain() {
     let Json::Object(mut members) = malformed else {
         panic!("an event is an object")
     };
-    members.insert("actor".into(), json!([])); // not an actor: the event is invalid
+    members.insert("actor".into(), json!([]));
     let malformed = Json::Object(members);
     let later = numbered::event(
         5,
@@ -172,8 +167,6 @@ fn invalid_placeholder_cannot_bridge_a_broken_machine_chain() {
     assert!(state.chain_breaks().contains_key("a"));
 }
 
-/// An identical copy of a machine's event in another machine's journal, read before or after the
-/// real one, does not reorder or break the real journal.
 #[test]
 fn identical_misplaced_duplicate_does_not_reorder_own_journal() {
     let mut f = serial::Fixture::new();

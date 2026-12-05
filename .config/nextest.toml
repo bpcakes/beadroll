@@ -11,11 +11,11 @@ fail-fast = false
 slow-timeout = { period = "60s", terminate-after = 5 }
 
 # These run alone, their clocks tight: the lost-acknowledgement test's BEAD_NET_TIMEOUT of 2 s,
-# meant to cut a push short, caps every local fetch too; V1's stalled receive fetches before it
-# pushes under a 1.5 s timeout; V1's helpers must start within a 0.2 s timeout; the fence test and
-# the delayed-push test each publish within 2 s, by which time the remote's stalling hook must have
-# started; and replaying a long claim and release history must take less than a second. Tests
-# running beside them can slow those fetches, pushes and replays past the mark.
+# meant to cut a push short, caps every local fetch too; the stalled-receive test fetches before it
+# pushes under a 1.5 s timeout; the timeout-hygiene test's helpers must start within 0.2 s; the fence
+# and delayed-push tests each publish within 2 s, by which time the remote's stalling hook must have
+# started; and a long claim and release history must replay in under a second. Tests running beside
+# them can slow those fetches, pushes and replays past the mark.
 [[profile.default.overrides]]
 filter = """\
     test(=protocol::journal_sync::lost_acks::claim_timeout_after_real_applied_push_is_recovered) \
@@ -27,20 +27,20 @@ filter = """\
 threads-required = "num-cpus"
 
 # The stress models (8 to 20 minutes each), the full sweep (BEAD_SWEEP=full: 660 schedules,
-# about 11 minutes on 16 cores and longer on fewer) and core's many seeds (about nine minutes in
-# release on 16 cores, and its chained seeds about three) outlast the five minutes after which a test counts as hung; each of the sweep's runs of bead still counts as hung after 180 s.
+# about 11 minutes on 16 cores and longer on fewer) and core's many seeds (four shards of 2,500
+# flawed seeds and 2,000 chained seeds, each several minutes in release on a small runner) outlast
+# the five minutes after which a test counts as hung; each of the sweep's runs of bead still counts
+# as hung after 180 s.
 [[profile.default.overrides]]
 filter = """\
     test(=sweep::sweep::sweep) \
     | test(/^stress::(reference_model|concurrent_commands)::/) \
-    | test(=projection::tests::flawed::many_seeds_past_integrity_entries) \
+    | test(/^projection::tests::flawed::many_seeds_past_integrity_entries_shard_/) \
     | test(=projection::tests::chained::many_chained_seeds)"""
 slow-timeout = { period = "60s", terminate-after = 60 }
 
-# The tests that need locales and git's German and French messages, ignored everywhere else so that
-# a machine without them reports them skipped, never passed; run without them, each fails. CI's test
-# job installs both and runs these, `cargo nextest run --profile locales --run-ignored only`; xtask's
-# CI checks keep this list to the tests ignored for that reason.
+# The tests needing locales and git's German and French messages, ignored elsewhere; CI's test job
+# installs both and runs these. xtask keeps this list equal to the tests ignored for that reason.
 [profile.locales]
 default-filter = """\
     test(=hardening::dubious_ownership::reason_survives_a_translated_git) \

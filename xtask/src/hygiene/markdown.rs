@@ -1,15 +1,9 @@
-//! Markdown stays consolidated in the root files `AGENTS.md` names: no per-crate `AGENTS.md` or
-//! sprawling `docs/` tree, `CLAUDE.md` stays a one-line `@AGENTS.md` include, and no tracked file
-//! cites the retired markdown documents.
-
 use regex_lite::Regex;
 
 use crate::workspace;
 
-/// The only tracked markdown files allowed in the repository (`AGENTS.md`, *Documentation policy*).
 const ALLOWED_MARKDOWN: [&str; 4] = ["AGENTS.md", "CHANGELOG.md", "CLAUDE.md", "README.md"];
 
-/// Tracked markdown paths outside [`ALLOWED_MARKDOWN`].
 fn unexpected_markdown<'n>(names: impl IntoIterator<Item = &'n str>) -> Vec<String> {
     (names.into_iter())
         .filter(|name| !ALLOWED_MARKDOWN.contains(name))
@@ -17,7 +11,6 @@ fn unexpected_markdown<'n>(names: impl IntoIterator<Item = &'n str>) -> Vec<Stri
         .collect()
 }
 
-/// Pattern matching citations to retired markdown files or nested `AGENTS.md` guides.
 fn retired_doc_pattern() -> Regex {
     let md = "md";
     let pattern = format!(
@@ -26,8 +19,6 @@ fn retired_doc_pattern() -> Regex {
     Regex::new(&pattern).expect("a valid pattern")
 }
 
-/// Lines in `text` (from file `name`) citing a retired markdown path, except historical git `show`
-/// commands (`git show <rev>:docs/RUST-PORT.md`).
 fn retired_citations(name: &str, text: &str, retired: &Regex) -> Vec<String> {
     (text.lines().enumerate())
         .filter_map(|(index, line)| {
@@ -47,7 +38,7 @@ fn only_the_consolidated_markdown_files_exist() {
     let extra = unexpected_markdown(names.iter().map(String::as_str));
     assert!(
         extra.is_empty(),
-        "unexpected markdown files (document crate internals in //! rustdoc; see AGENTS.md):\n{}",
+        "unexpected markdown files (see AGENTS.md):\n{}",
         extra.join("\n")
     );
     assert_eq!(names, ALLOWED_MARKDOWN);

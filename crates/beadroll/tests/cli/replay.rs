@@ -1,13 +1,7 @@
-//! Command-level replay checks: claims use the full thread id, and concurrent parent edits
-//! forming a cycle report it while both issues remain ready, matching Beads behavior. In-process
-//! replay checks live in beadroll-core's `tests/core/replay.rs`.
-
 mod thread_ownership {
 
     use beadroll_test_support::{Machine, code};
 
-    /// From the first independent audit: a thread whose id begins with the same eight characters
-    /// as the owner's is another thread, which cannot release the owner's claim.
     #[test]
     fn distinct_threads_with_shared_first_eight_characters_are_not_same_owner() {
         let sandbox = crate::sandbox();
@@ -33,10 +27,6 @@ mod merged_cycles {
 
     use beadroll_test_support::{Machine, json, printed_id};
 
-    /// From the second independent audit: a makes y the parent of x while b makes x the parent of
-    /// y; once both edits have merged, `dep cycles` finds the one cycle, and both issues are ready,
-    /// as `br` 0.5.7 has it for issues that are not epics. Each machine uses a scratch home and
-    /// drops inherited `BEAD_*` variables.
     #[test]
     fn merged_parent_cycle_matches_br_readiness() {
         let sandbox = crate::sandbox();

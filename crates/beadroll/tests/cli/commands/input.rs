@@ -1,11 +1,3 @@
-//! F07–F09, E04, E08, Q06, Q10, R13, U09, U11 and a verified property of F09's fix: what bead
-//! reads. Text that is not UTF-8, on the command line or in a file, is a structured error; an
-//! import checks its dependencies before it writes, fails whole on a record it cannot take (one
-//! without a creation time, or with a lone surrogate anywhere), takes null where a field may be,
-//! renumbers no comment already exported, and keeps a reserved field it imports from breaking the
-//! export; a dependency taken back before its target exists stays taken back; and an import split
-//! in two, or a mutual dependency imported in two batches, is the one a single import makes.
-
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
@@ -19,12 +11,10 @@ use super::fixtures::{STAND_IN, machine, published_issue, record, record_text, s
 
 mod init_import;
 
-/// F07: non-UTF-8 titles and description files return a JSON error and store nothing.
 #[test]
 fn non_utf8_input_is_a_structured_error() {
     let sandbox = crate::sandbox();
     let machine = machine(&sandbox, "f07");
-    // The invalid byte 0xFF appears within the supplied title.
     let title = OsStr::from_bytes(b"bad\xfftitle");
     let created = machine
         .cmd([OsStr::new("create"), title, OsStr::new("--json")])
@@ -32,7 +22,6 @@ fn non_utf8_input_is_a_structured_error() {
     assert_ne!(created.returncode(), 0, "{}", created.stdout);
     assert!(!created.crashed(), "{}", created.stderr);
     assert_eq!(code(&created), "VALIDATION", "{}", created.stderr);
-    // No issue was created: the title is nowhere, as itself, as U+FFFD or as an escape.
     let listed = machine.run(["list", "--all", "--limit", "0", "--json"]);
     assert_eq!(listed.returncode(), 0, "{}", listed.stderr);
     let titles: Vec<_> = parse_json(&listed.stdout).unwrap()["issues"]
@@ -65,8 +54,6 @@ fn non_utf8_input_is_a_structured_error() {
     assert!(shown.get("description").is_none(), "{shown:?}");
 }
 
-/// An import keeps a cycle its records form between them, as the export has it, where `dep add`
-/// would refuse the edge that closes it: both issues come in, and `dep cycles` reports the loop.
 #[test]
 fn import_keeps_a_cycle_its_records_form_and_dep_cycles_reports_it() {
     let sandbox = crate::sandbox();
@@ -82,12 +69,10 @@ fn import_keeps_a_cycle_its_records_form_and_dep_cycles_reports_it() {
     assert_eq!(imported.returncode(), 0, "{}", imported.stderr);
     let cycles = machine.bead(["dep", "cycles"]).expect("the cycles");
     assert_eq!(cycles["count"].as_i64(), Some(1), "{cycles:?}");
-    // the same edge given by hand is refused
     let by_hand = machine.run(["dep", "add", "ex-b", "ex-a", "--json"]);
     assert_eq!(code(&by_hand), "CYCLE", "{}", by_hand.stderr);
 }
 
-/// F08: a bad dependency fails the import; it is not dropped and it is not a traceback.
 #[test]
 fn import_probes_dependencies_before_writing() {
     let sandbox = crate::sandbox();
@@ -104,7 +89,6 @@ fn import_probes_dependencies_before_writing() {
     assert!(!imported.crashed(), "{}", imported.stderr);
     assert_eq!(code(&imported), "VALIDATION", "{}", imported.stderr);
     assert_eq!(machine.bead(["info"]).unwrap()["integrity"], json!([]));
-    // probed before writing: neither record's create was written
     let none = machine
         .bead(["list", "--all", "--limit", "0"])
         .expect("a list");
@@ -120,7 +104,6 @@ fn import_probes_dependencies_before_writing() {
     assert_eq!(listed.unwrap()["total"].as_i64(), Some(0));
 }
 
-/// The dependencies `bead show KEY` lists, as sorted (id, type) pairs.
 fn edges(machine: &Machine, key: &str) -> Vec<(String, String)> {
     let shown = machine.show(key);
     let text = |value: &Json| value.as_str().unwrap().to_owned();
@@ -134,13 +117,11 @@ fn edges(machine: &Machine, key: &str) -> Vec<(String, String)> {
     edges
 }
 
-/// A record's `dependencies`: `key` is blocked by `blocker`.
 fn blocked_by(key: &str, blocker: &str) -> Json {
     let dependency = json!({"issue_id": key, "depends_on_id": blocker, "type": "blocks"});
     json!({"dependencies": [dependency]})
 }
 
-/// Verified (no finding): a mutual dependency imported in two batches matches one import.
 #[test]
 fn incremental_mutual_import_matches_one_shot() {
     let sandbox = crate::sandbox();
@@ -171,8 +152,6 @@ fn incremental_mutual_import_matches_one_shot() {
     assert_eq!(split.ready(), BTreeSet::new());
 }
 
-/// F09: a dependency removed before its target exists does not reappear, and does not cycle (the
-/// command-line subtests; the replay one is beadroll-core's `commands::dangling_dependencies`).
 #[test]
 fn dangling_dependency_can_be_retracted_before_its_target_exists() {
     let sandbox = crate::sandbox();
@@ -194,7 +173,6 @@ fn dangling_dependency_can_be_retracted_before_its_target_exists() {
     }
     let file = |name: &str| root.join(format!("{name}.jsonl")).display().to_string();
 
-    // dep remove
     let retracted = machine(&sandbox, "f09");
     retracted.bead(["import", &file("a")]);
     let removed = retracted.run(["dep", "remove", "ex-a", "ex-b", "--json"]);
@@ -209,7 +187,6 @@ fn dangling_dependency_can_be_retracted_before_its_target_exists() {
     assert!(ready.contains("ex-a"), "dep remove: {ready:?}");
     assert!(!ready.contains("ex-b"), "dep remove: {ready:?}");
 
-    // reimport
     let reimported = machine(&sandbox, "f09-reimport");
     for name in ["a", "cleared", "b"] {
         reimported.bead(["import", &file(name)]);
@@ -227,12 +204,10 @@ fn dangling_dependency_can_be_retracted_before_its_target_exists() {
     assert_eq!(cycles["count"].as_i64(), Some(0), "reimport");
 }
 
-/// The text of a JSON string.
 fn str_of(value: &Json) -> String {
     value.as_str().expect("a string").to_owned()
 }
 
-/// E04: an import count and exit zero must mean the issue was imported.
 #[test]
 fn invalid_import_fails_instead_of_counting_an_inert_event() {
     let sandbox = crate::sandbox();
@@ -240,7 +215,6 @@ fn invalid_import_fails_instead_of_counting_an_inert_event() {
     let source = sandbox.root().join("invalid.jsonl");
     let invalid = record_text(
         json!({"id": "ex-invalid", "title": "discarded"}),
-        // a lower-case custom status imports
         json!({"status": "NOT A STATUS"}),
     );
     std::fs::write(&source, invalid + "\n").unwrap();
@@ -251,7 +225,6 @@ fn invalid_import_fails_instead_of_counting_an_inert_event() {
     assert_eq!(machine.bead(["info"]).unwrap()["integrity"], json!([]));
 }
 
-/// E08: values accepted by import validation must be safe in every query path.
 #[test]
 fn nullable_import_values_do_not_crash_render_or_export() {
     let sandbox = crate::sandbox();
@@ -284,8 +257,6 @@ fn nullable_import_values_do_not_crash_render_or_export() {
     assert_eq!(exported.returncode(), 0, "{}", exported.stderr);
 }
 
-/// U09: a record whose created_at is null imported, and then `list` failed
-/// comparing times; the import fails whole instead, and the tracker keeps listing.
 #[test]
 fn a_record_without_a_creation_time_is_not_imported() {
     let sandbox = crate::sandbox();
@@ -312,17 +283,11 @@ fn a_record_without_a_creation_time_is_not_imported() {
     assert_eq!(titles, [Some("listed first")]);
 }
 
-/// U11: an escaped lone surrogate failed an import only where it reached an
-/// event ("text is not valid UTF-8" when the create was written), and passed where the import
-/// drops it (a known record, source_repo_path); every record is refused for it, as a raw one
-/// already was: since roll-lqjj.53 the record is not valid JSONL at all, named by its line.
 #[test]
 fn an_escaped_lone_surrogate_fails_the_import_wherever_it_is() {
     let sandbox = crate::sandbox();
     let machine = machine(&sandbox, "u11-surrogate");
     let good = record_text(json!({"id": "ex-fine", "title": "fine"}), json!({}));
-    // A Rust string cannot hold a lone surrogate. Write STAND_IN instead, then replace its JSON
-    // escape with the surrogate escape.
     let escape = |unit: u32| format!(r"\u{unit:04x}");
     let lone = |line: String, surrogate: u32| {
         let stand_in = escape(u32::from(STAND_IN));
@@ -343,7 +308,6 @@ fn an_escaped_lone_surrogate_fails_the_import_wherever_it_is() {
     ];
     for (name, bad) in cases {
         let source = sandbox.root().join(format!("{name}.jsonl"));
-        // escaped: ASCII text
         std::fs::write(&source, format!("{good}\n{bad}\n")).unwrap();
         let imported = machine.run(["import", &source.display().to_string(), "--json"]);
         assert_eq!(imported.returncode(), 1, "{name}: {}", imported.stdout);
@@ -356,7 +320,6 @@ fn an_escaped_lone_surrogate_fails_the_import_wherever_it_is() {
     assert_eq!(machine.bead(["list"]).unwrap()["issues"], json!([]));
 }
 
-/// An issue record as Q06 writes it: `id` and `title`, then the fields both of its records share.
 fn issue(id: &str, title: &str) -> Object {
     let record = json!({
         "id": id, "title": title, "status": "open", "priority": 2, "issue_type": "task",
@@ -366,7 +329,6 @@ fn issue(id: &str, title: &str) -> Object {
     record.as_object().unwrap().clone()
 }
 
-/// Q06: split and one-shot imports must have the same dependencies and readiness.
 #[test]
 fn incremental_import_resolves_late_dependency_target() {
     let sandbox = crate::sandbox();
@@ -414,7 +376,6 @@ fn incremental_import_resolves_late_dependency_target() {
     assert_eq!(split.ready(), one.ready());
 }
 
-/// Q10: an imported unknown field must not poison internal dependency bookkeeping.
 #[test]
 fn reserved_dangling_extra_cannot_crash_export() {
     let sandbox = crate::sandbox();
@@ -433,7 +394,6 @@ fn reserved_dangling_extra_cannot_crash_export() {
     assert_eq!(exported["_dangling_dependencies"], json!("user supplied"));
 }
 
-/// The first comment id in the exported record for key.
 fn first_comment_id(export: &str, key: &str) -> Json {
     let record = export
         .lines()
@@ -445,8 +405,6 @@ fn first_comment_id(export: &str, key: &str) -> Json {
     id.unwrap_or_else(|| panic!("no first comment id in {record:?}"))
 }
 
-/// R13: importing a legacy Beads record whose comment has id 41 does not renumber the comment this
-/// machine had already exported.
 #[test]
 fn importing_legacy_comment_does_not_renumber_existing_local_comment() {
     let sandbox = crate::sandbox();
@@ -481,9 +439,6 @@ fn importing_legacy_comment_does_not_renumber_existing_local_comment() {
     );
 }
 
-/// A record to import with a title that holds nothing, or a dependency that names another issue as
-/// its own, is refused whole, naming it, and nothing is imported: an issue no reader can name, or a
-/// dependency moved onto another record without a word, is never made.
 #[test]
 fn import_refuses_a_blank_title_and_a_dependency_of_another_record() {
     let sandbox = crate::sandbox();
@@ -522,9 +477,6 @@ fn import_refuses_a_blank_title_and_a_dependency_of_another_record() {
     assert_eq!(listed["total"], json!(0), "{listed:?}");
 }
 
-/// What the import refuses whatever shape its records take: a Beads memory (`_type: memory`), with
-/// an id and a title too, which was imported as a task and exported back with its `_type`; and a
-/// record keyed under no prefix (`-1`), which started a tracker whose prefix was empty.
 #[test]
 fn memories_and_records_without_a_prefix_are_refused() {
     let sandbox = crate::sandbox();
@@ -546,8 +498,6 @@ fn memories_and_records_without_a_prefix_are_refused() {
     }
 }
 
-/// A re-import that only takes back a dependency, its record imported again without it, says so,
-/// `taken_back` in `--json` too: it answered `Imported 0 issues` while it wrote a `dep_remove`.
 #[test]
 fn a_reimport_that_takes_back_a_dependency_says_so() {
     let sandbox = crate::sandbox();

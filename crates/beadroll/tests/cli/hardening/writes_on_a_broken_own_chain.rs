@@ -1,24 +1,17 @@
-//! G64: writes on a broken own chain are refused with a structured error and write nothing.
-
 use beadroll_core::json::{Format, Style, write};
 use beadroll_test_support::{Json, Machine, code, parse_json, segments_in};
 
-/// Compact, ASCII-escaped JSON.
 const COMPACT_ASCII: Format = Format {
     style: Style::Compact,
     ascii: true,
     sorted: false,
 };
 
-/// The last `count` Unicode scalar values of `text`.
 fn tail(text: &str, count: usize) -> String {
     let skip = text.chars().count().saturating_sub(count);
     text.chars().skip(skip).collect()
 }
 
-/// `event` made the first of a chain of its own, as a copied identity or a write made while the
-/// journal directory could not be listed leaves one: its id (and the issue it creates) the
-/// same but for the last 12 digits, no causes, and the key `cb-forked`.
 fn forked(event: &mut Json) {
     let Json::Object(members) = event else {
         panic!("an event is an object: {event:?}");
@@ -34,12 +27,6 @@ fn forked(event: &mut Json) {
     data.insert("key".into(), Json::from("cb-forked"));
 }
 
-/// G64: once this machine's own journal has an event that does not build on its predecessor
-/// (a copied identity, or a write made while the journal directory could not be listed),
-/// every later local write would be inert on replay. `create` then answers `JOURNAL_FORK`
-/// and appends nothing (it crashed with a KeyError at `cmd_create`'s
-/// `tx.state.issues[uid]`), and `update` does not exit 0 having changed nothing (other writes,
-/// update, comments and close, exited 0, appended an event and changed nothing).
 #[test]
 fn create_on_a_broken_own_chain_is_a_structured_error_and_writes_nothing() {
     let sandbox = crate::sandbox();
@@ -55,7 +42,6 @@ fn create_on_a_broken_own_chain_is_a_structured_error_and_writes_nothing() {
         .next()
         .expect("a segment of the machine's own journal");
     let text = std::fs::read_to_string(&segment).unwrap();
-    // The events are ASCII and have no line separator other than newline.
     let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
     let mut bad = parse_json(lines.last().expect("an event")).unwrap();
     forked(&mut bad);

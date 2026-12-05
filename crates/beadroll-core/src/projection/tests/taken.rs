@@ -1,12 +1,3 @@
-//! Machine 0's store of a world taking in what the machines write, batch by batch, its projection
-//! extended by each or declining it, every extension compared with projecting the whole journal;
-//! and the projection that store last wrote back, extended by every batch since at once, as the
-//! next command extends it when the writes before it left it as it was (roll-lqjj.36). Each is
-//! kept three ways (roll-lqjj.43): written back as the store writes it, and at every write-back
-//! with what every event had seen left as it is, holding events the state no longer names, or cut
-//! down to those it names. Every extension of a projection read back is checked for what a
-//! write-back may copy of it (roll-lqjj.44, [`marked`]).
-
 use crate::projection::Appended;
 use std::collections::BTreeMap;
 
@@ -22,21 +13,6 @@ use crate::projection::tests::HistoryKind;
 use crate::projection::tests::edges::AnswerCoverage;
 use crate::replay::replay;
 
-/// What [`differential`] saw: the batches taken in, the merges among them, the batches that came to
-/// a projection that could not be extended, and the local writes declined by one that could that are
-/// not takeovers (by seed); with the extensions applied to a projection that held each kind of
-/// integrity entry (by [`flawed::kinds`]), and the entries of each kind the batches brought; and
-/// of the projection written back some batches before, the extensions by two batches or more at
-/// once, and the most batches one took in: each of the projection written back as the store
-/// writes it. Of the write-backs that left what every event had seen as it was, those that left
-/// events the state no longer names, and the most such events one left; of those the store made,
-/// those that left such events, and those that compacted them away. And by seed, the digest of what
-/// every state replay made of its history, batch by batch, answers of its edges ([`edges::fold`]),
-/// and what those states hold of the edges the generator draws for that ([`edges::drawn`]). And
-/// the digest of what replay answers of every issue's ownership at the end of each seed's history
-/// (`owned::answers`), and what those histories hold of it, with the extensions of a projection
-/// read back that added to a history it had read in. And what the extensions of projections read
-/// back changed ([`marked::Exercised`]).
 #[derive(Default, Debug)]
 pub(super) struct Tally {
     pub(super) applied: usize,
@@ -59,8 +35,6 @@ pub(super) struct Tally {
 }
 
 impl Tally {
-    /// Counts what `read`, read back from `written` written back as `back` says, knows that its
-    /// state no longer names.
     fn read_back(&mut self, written: &Projection, read: &Projection, back: WriteBack) {
         let kept = retained(read.state(), &read.heads, &read.tails);
         let events = read.state.knowledge.events.keys();
@@ -79,10 +53,6 @@ impl Tally {
     }
 }
 
-/// Machine 0's store, of each seed's world, takes in 60 batches, each extending its projection or
-/// declined; every extension must be what projecting the whole journal makes, and answer as replay
-/// does of every event the state names, whichever way the projection was written back. A world
-/// `flawed` has machines that also write what replay reports, and one whose identity was copied.
 pub(super) fn differential(seeds: impl IntoIterator<Item = u64>, flawed: HistoryKind) -> Tally {
     let mut tally = Tally {
         owned: owned::BASIS,
@@ -95,15 +65,9 @@ pub(super) fn differential(seeds: impl IntoIterator<Item = u64>, flawed: History
         world.write(0, "init", None, data);
         let mut held: Vec<usize> = vec![0];
         let first = project(load(&world, &held)).unwrap();
-        // the store, each way: its projection, extended by each batch, its text file, and what it
-        // held as it was last read back, if it was since replay last made it
         let mut tracks = WriteBack::EVERY.map(|back| (first.clone(), TextFile::new(), back, None));
-        // the store whose writes leave the projection to a later command, each way: what it wrote
-        // back last, with its own text file, the batches taken in since, and draws of its own, so
-        // that the world is the one it was before it
         let mut stored = WriteBack::EVERY.map(|back| Stored::new(&first, back, seed));
         let mut answers = edges::START;
-        // the tracks' own draws: which texts they read in besides the batch's
         let mut coin = Rng::new(seed);
         for n in 0..60 {
             let batch = world.next_batch();
@@ -130,9 +94,7 @@ pub(super) fn differential(seeds: impl IntoIterator<Item = u64>, flawed: History
             let local = batch.iter().all(|at| world.events[*at].machine == 0);
             let records = records(&world, &batch);
             let appended = Appended::from(records.clone());
-            // as a store does: the texts of the issues the batch is about read in first
             tracks = tracks.map(|(mut projection, mut file, back, mut held)| {
-                // the figures are the store's
                 let counted = back == WriteBack::Encoded;
                 if reading_back {
                     let read = read_back(&projection, &mut file, back);
@@ -176,7 +138,7 @@ pub(super) fn differential(seeds: impl IntoIterator<Item = u64>, flawed: History
                         if counted && local && open && !world.takes_over(&batch) {
                             tally.declined.push(seed);
                         }
-                        held = None; // replayed: nothing read back
+                        held = None;
                         full.clone()
                     }
                 };
@@ -190,8 +152,6 @@ pub(super) fn differential(seeds: impl IntoIterator<Item = u64>, flawed: History
 }
 
 impl Tally {
-    /// Folds in what replay answers of every issue's ownership at the end of `world`'s history and
-    /// what that history holds of it, once each track's projection, read back, answers the same.
     fn owned_alike(
         &mut self,
         world: &World,
@@ -213,23 +173,17 @@ impl Tally {
     }
 }
 
-/// The projection a store wrote back last, what it held as it was read back, its text file, and
-/// what came after it.
 struct Stored {
     projection: Projection,
     read: Records,
     file: TextFile,
-    /// The events taken in since it was written back, as they came.
     since: Vec<usize>,
-    /// How many batches they came in.
     batches: usize,
     coin: Rng,
-    /// How it is written back.
     back: WriteBack,
 }
 
 impl Stored {
-    /// The store's first projection, `first`, written back as `back` says, with draws of its own.
     fn new(first: &Projection, back: WriteBack, seed: u64) -> Stored {
         let mut file = TextFile::new();
         let projection = read_back(first, &mut file, back);
@@ -244,10 +198,6 @@ impl Stored {
         }
     }
 
-    /// Takes `batch` in: the projection written back is extended by every record since at once, as
-    /// a store reads them, and must be what projecting the whole journal makes (`full`); it is then
-    /// written back now and then, as a read or a write after many records does, or, declined, made
-    /// whole and written back, as a store replays.
     fn take(
         &mut self,
         world: &World,
@@ -294,9 +244,6 @@ impl Stored {
     }
 }
 
-/// The records of `since` as a store reads them after its projection: each machine's folder's
-/// segment records in the order they were appended, the folders by name, then the attempt files,
-/// by name.
 fn read_after(world: &World, since: &[usize]) -> Vec<Record> {
     let mut order: Vec<usize> = Vec::with_capacity(since.len());
     for folder in MACHINES {

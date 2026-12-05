@@ -1,30 +1,18 @@
-//! `bead close`, `reopen` and `delete` of several issues decide every one from the state before
-//! they write and read the state once more after, and once more before each issue named again
-//! (roll-lqjj.28): every issue is answered as the events before it left it, on a clean journal, one
-//! with a newer bead's operation in it, and one with a takeover of an id no event has, which keeps
-//! the store's projection from being extended; and on journals whose waiting events keep the
-//! events written from applying, or from seeing everything.
-
 use std::path::Path;
 
 use super::fixtures::ok;
 use beadroll_store::{Clock, uuid7};
 use beadroll_test_support::{Json, Machine, json, json_line, json_lines, parse_json};
 
-/// What a journal holds besides this machine's records.
 #[derive(Clone, Copy, Debug)]
 enum Journal {
-    /// Nothing.
     Clean,
-    /// An event of an operation this bead does not know, as a newer bead writes.
     Newer,
-    /// A takeover of an id no event has: replay refuses it, and a projection of it is not extended.
     Dangling,
 }
 
 const JOURNALS: [Journal; 3] = [Journal::Clean, Journal::Newer, Journal::Dangling];
 
-/// Creates an issue titled `title` on `machine`, beneath `parent` when given: its key.
 fn create(machine: &Machine, title: &str, parent: Option<&str>) -> String {
     let mut args = vec!["create", title];
     args.extend(
@@ -39,12 +27,10 @@ fn create(machine: &Machine, title: &str, parent: Option<&str>) -> String {
         .to_owned()
 }
 
-/// The lines of `out` that answer for an issue.
 fn answers(out: &str) -> Vec<&str> {
     out.lines().filter(|line| line.starts_with('✓')).collect()
 }
 
-/// Writes `record` as the only one of the journal of a machine of its own, `feedface`.
 fn place(machine: &Machine, record: &Json) {
     let folder = machine.store().join("events").join("feedface");
     std::fs::create_dir_all(&folder).unwrap();
@@ -52,8 +38,6 @@ fn place(machine: &Machine, record: &Json) {
     std::fs::write(Path::new(&folder).join("000001.jsonl"), line).unwrap();
 }
 
-/// Puts `journal`'s record, built on everything `machine` holds, in a journal of a machine of its
-/// own, and checks that replay reports what it should of it.
 fn add(machine: &Machine, journal: Journal) {
     let event = |op: &str, data: Json| {
         let info = machine.bead(["info"]).unwrap();
@@ -100,7 +84,6 @@ fn several_issues_and_one_named_twice_are_answered_as_each_event_left_them() {
             0
         );
 
-        // the claim ended once, the issue named again already closed
         let closed = ok(&a, &["close", &one, &two, &one, "--offline", "-r", "done"]);
         assert_eq!(
             answers(&closed),
@@ -113,14 +96,12 @@ fn several_issues_and_one_named_twice_are_answered_as_each_event_left_them() {
         );
         assert!(closed.contains(&format!("{one} was already closed: the reason given")));
         assert!(a.show(&one)["claim"] == Json::Null, "{journal:?}");
-        // a delete leaves a provisional claim, so the issue named again is deleted again
         let deleted = a.run(["delete", &three, &three, "--offline", "--json"]);
         let deleted = parse_json(&deleted.stdout).unwrap();
         let unchanged: Vec<bool> = (deleted.as_array().unwrap().iter())
             .map(|item| item.get("unchanged").is_some())
             .collect();
         assert_eq!(unchanged, [false, false], "{journal:?}");
-        // another owner's claim, forced: ended by the first close, the second finds it closed
         let forced = ok(&a, &["close", &four, &four, "--force", "--offline"]);
         assert_eq!(
             answers(&forced),
@@ -130,7 +111,6 @@ fn several_issues_and_one_named_twice_are_answered_as_each_event_left_them() {
             ],
             "{journal:?}"
         );
-        // named and beneath a named one: once, children first
         let recursive = ok(&a, &["close", "--recursive", &epic, &kid, "--offline"]);
         assert_eq!(
             answers(&recursive),
@@ -177,10 +157,6 @@ fn a_transition_reads_the_state_once_more_and_again_only_before_an_issue_named_a
         a.bead(["init", "--prefix", "ex"]);
         let keys: Vec<String> = (0..6).map(|n| create(&a, &format!("t{n}"), None)).collect();
         add(&a, journal);
-        // The projection read, or the journal: once, and once more after the events only when
-        // the projection cannot be extended past them, and before an issue named again, after the
-        // events before it, likewise. Every issue's state read again after the event before it
-        // would load the journal once an issue.
         let stop = |nth: usize| format!("journal.after-enumerate@nth({nth})=exit(97)");
         for (op, again) in [("close", false), ("reopen", true), ("delete", true)] {
             let reads = match journal {
@@ -195,7 +171,6 @@ fn a_transition_reads_the_state_once_more_and_again_only_before_an_issue_named_a
             }
             args.extend(keys[3..].iter().map(String::as_str));
             args.push("--offline");
-            // the last read is reached, and stops it before anything is written
             let stopped = a.cmd(&args).env("BEAD_FAILPOINTS", stop(reads)).run();
             assert_eq!(
                 stopped.returncode(),
@@ -223,8 +198,6 @@ fn an_issue_named_again_after_an_event_that_waits_is_decided_as_it_was() {
         ["claimed", "open", "closed", "deleted"].map(|t| create(&a, t, None));
     ok(&a, &["claim", &claimed, "--offline"]);
     ok(&a, &["close", &closed]);
-    // On the frontier, an event waiting for a cause no record has: every event written after it
-    // builds on it and waits too, so an issue named again is as it was before the first.
     let id = uuid7(&Clock::system());
     place(
         &a,
@@ -260,7 +233,6 @@ fn an_issue_named_again_after_an_event_that_waits_is_decided_as_it_was() {
     let deletes = a.run(["delete", &deleted, &deleted, "--offline", "--json"]);
     assert_eq!(deletes.returncode(), 0, "{}", deletes.stderr);
     let deletes = parse_json(&deletes.stdout).unwrap();
-    // one answer for each id named, or the checks below would run over none
     assert_eq!(
         deletes.as_array().map(|items| items.len()),
         Some(2),
@@ -288,8 +260,6 @@ fn an_issue_named_again_is_as_its_event_left_it_though_events_off_the_frontier_w
     a.bead(["init", "--prefix", "ex"]);
     let [claimed, open] = ["claimed", "open"].map(|t| create(&a, t, None));
     ok(&a, &["claim", &claimed, "--offline"]);
-    // Two events, each naming the other as its cause: both wait, and neither is on the frontier,
-    // so the events written after them apply.
     let [first, second] = [(); 2].map(|()| uuid7(&Clock::system()));
     let frontier = a.bead(["info"]).unwrap()["frontier"].clone();
     let event = |id: &str, cause: &str| {
@@ -327,9 +297,6 @@ fn an_issue_named_again_is_as_the_events_before_left_it_though_they_did_not_see_
         .unwrap()
         .to_owned();
     create(&a, "beta", None);
-    // Another machine set alpha's status without having seen beta's create, and two events naming
-    // each other, one of them that change, wait: the change is on no head's past, so the close
-    // built on the frontier does not see it, and alpha's status stays disputed after it.
     let [change, first, second] = [(); 3].map(|()| uuid7(&Clock::system()));
     let event = |id: &str, deps: &[&str], issue: &str, data: Json| {
         let deps = Json::Array(deps.iter().map(|dep| Json::from(*dep)).collect());
@@ -353,7 +320,6 @@ fn an_issue_named_again_is_as_the_events_before_left_it_though_they_did_not_see_
     let info = a.bead(["info"]).unwrap();
     assert_eq!(info["waiting_events"].as_i64(), Some(2));
     assert_eq!(info["frontier"].as_array().map(<[Json]>::len), Some(1));
-    // this machine's records
     let own = || {
         let me = a.id();
         (std::fs::read_dir(a.store().join("events").join(me)).unwrap())

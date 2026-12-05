@@ -1,9 +1,3 @@
-//! Command-line parsing with clap, built from the argument table (`cli/spec.rs`; roll-dih8.23).
-//! A receipt signs the resulting namespace: every destination with its value or default. An unambiguous prefix
-//! of a long option names that option, the last value of an option wins, a scope (`--parent`,
-//! `--epic`) is given once, and an option's value may start with `-`. Errors are clap's, with its
-//! suggestions, as `USAGE`. Arguments keep their OS bytes until a command reads them.
-
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt as _;
 
@@ -20,8 +14,6 @@ use super::paint::render_all;
 use super::spec::{Action, ArgSpec, COMMANDS, CommandSpec, DESCRIPTION, Kind, Nargs, Signed, find};
 use crate::cli::paint::Color;
 
-/// The options every command takes, which bead reads before clap does (`read_request`): clap
-/// shows them on every page, and refuses them when they reach it, abbreviated.
 const GLOBAL: [(&str, Option<&str>, &str); 3] = [
     (
         "json",
@@ -41,45 +33,34 @@ const GLOBAL: [(&str, Option<&str>, &str); 3] = [
     ),
 ];
 
-/// A parsed command-line value.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Value {
-    /// Not given, with no default.
     None,
     Bool(bool),
     Text(OsString),
     Int(Int),
-    /// `append`, or a positional that takes several values.
     List(Vec<OsString>),
 }
 
-/// A help page: `bead`'s own overview, or a command's.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Page {
     Top,
     Command(&'static CommandSpec),
 }
 
-/// What a command line asks for.
 #[derive(Debug)]
 pub(crate) enum Parsed {
-    /// Run a command with its arguments.
     Command(Namespace),
-    /// Show a help page, and do nothing else.
     Help(Page),
-    /// A usage error.
     Usage(Usage),
 }
 
-/// A usage error as clap words it: what is wrong, with its tips, as the bytes of the arguments it
-/// quotes; and the usage and pointer to help a human reads after it.
 #[derive(Debug)]
 pub(crate) struct Usage {
     pub(crate) message: Vec<u8>,
     pub(crate) usage: String,
 }
 
-/// A parsed command and its arguments, indexed by destination.
 #[derive(Debug)]
 pub(crate) struct Namespace {
     pub(crate) spec: &'static CommandSpec,
@@ -94,7 +75,6 @@ impl Namespace {
             .map_or(&Value::None, |(_, value)| value)
     }
 
-    /// A text value, or `None`.
     pub(crate) fn text(&self, dest: &str) -> Option<&OsStr> {
         match self.get(dest) {
             Value::Text(text) => Some(text),
@@ -102,7 +82,6 @@ impl Namespace {
         }
     }
 
-    /// Every value of an `append` option or a positional that takes several; none when absent.
     pub(crate) fn texts(&self, dest: &str) -> &[OsString] {
         match self.get(dest) {
             Value::List(items) => items,
@@ -110,12 +89,10 @@ impl Namespace {
         }
     }
 
-    /// Whether a flag was given.
     pub(crate) fn flag(&self, dest: &str) -> bool {
         matches!(self.get(dest), Value::Bool(true))
     }
 
-    /// A whole number, or `None`.
     pub(crate) fn int(&self, dest: &str) -> Option<&Int> {
         match self.get(dest) {
             Value::Int(int) => Some(int),
@@ -123,10 +100,6 @@ impl Namespace {
         }
     }
 
-    /// The namespace used in a receipt signature: `command` and every destination with its value
-    /// or default, sorted by key and written as spaced, ASCII-escaped JSON. Bytes that are not
-    /// UTF-8 become U+FFFD. An argument signed only when given ([`Signed::Given`]) is left out
-    /// while it holds its default.
     pub(crate) fn asked(&self) -> String {
         let mut entries: Vec<(&str, String)> =
             vec![("command", json_ascii_bytes(self.spec.name.as_bytes()))];
@@ -148,7 +121,6 @@ impl Namespace {
     }
 }
 
-/// A namespace value as ASCII-escaped JSON. Bytes that are not UTF-8 become U+FFFD.
 fn json_of(value: &Value) -> String {
     match value {
         Value::None => "null".to_owned(),
@@ -166,7 +138,6 @@ fn json_of(value: &Value) -> String {
     }
 }
 
-/// The styles of help pages and usage errors, cargo's: green headings, cyan literals.
 pub(crate) fn styles() -> Styles {
     Styles::styled()
         .header(AnsiColor::Green.on_default().bold())
@@ -178,8 +149,6 @@ pub(crate) fn styles() -> Styles {
         .invalid(AnsiColor::Yellow.on_default().bold())
 }
 
-/// bead's command line as clap reads it, its help laid out `width` wide (none: unwrapped): a
-/// subcommand for every command in the table.
 pub(crate) fn command(width: Option<usize>) -> Command {
     let subcommands = COMMANDS.iter().map(|spec| subcommand(spec, width));
     let globals = GLOBAL.iter().map(|(name, value, help)| {
@@ -203,8 +172,6 @@ pub(crate) fn command(width: Option<usize>) -> Command {
         .subcommands(subcommands)
 }
 
-/// What every command keeps of argparse: prefixes of long options, the last value winning; and
-/// how its help looks.
 fn settings(command: Command, width: Option<usize>) -> Command {
     command
         .infer_long_args(true)
@@ -213,7 +180,6 @@ fn settings(command: Command, width: Option<usize>) -> Command {
         .term_width(width.unwrap_or(0))
 }
 
-/// One command, its arguments as the table declares them.
 fn subcommand(spec: &'static CommandSpec, width: Option<usize>) -> Command {
     let mut command = settings(Command::new(spec.name), width)
         .about(spec.help)
@@ -228,15 +194,11 @@ fn subcommand(spec: &'static CommandSpec, width: Option<usize>) -> Command {
         command = command.group(ArgGroup::new("scope").args(scope).multiple(false));
     }
     if let Some(epilog) = spec.epilog {
-        // clap wraps nothing it is given at the width it was laid out for, and shows its colour
-        // only on a page it paints
         command = command.after_help(render_all(&lay_out_lines(epilog, width), Color::Ansi));
     }
     command
 }
 
-/// One argument as clap takes it: its option strings, value name, help, how many values and of
-/// what type.
 fn argument(spec: &ArgSpec) -> Arg {
     let positional = spec.is_positional();
     let mut arg = Arg::new(spec.dest);
@@ -276,14 +238,11 @@ fn argument(spec: &ArgSpec) -> Arg {
                 None => arg.required(true),
             }
         }
-        // a scope given twice is refused, after the parse
         (Action::Append | Action::Once, _) => arg.action(ArgAction::Append),
         (_, Nargs::One) if positional => arg.action(ArgAction::Set).required(true),
         _ => arg.action(ArgAction::Set),
     };
     if !positional && spec.nargs != Nargs::Zero {
-        // an option's value is the next argument, whatever it starts with; a positional's starts
-        // with `-` only after `--`, so that a mistyped option is never taken for a value
         arg = arg.allow_hyphen_values(true);
     }
     match (spec.nargs, spec.kind) {
@@ -293,9 +252,6 @@ fn argument(spec: &ArgSpec) -> Arg {
     }
 }
 
-/// A whole number: an optional sign and ASCII digits, whitespace around them allowed
-/// (`parse_integer`); anything else, bytes that are not UTF-8 included, is refused naming the
-/// option and the value.
 #[derive(Clone, Copy, Debug)]
 struct Integer;
 
@@ -319,7 +275,6 @@ impl TypedValueParser for Integer {
     }
 }
 
-/// An argument's value before anything is given: its default, `false` for a flag.
 fn default(spec: &ArgSpec) -> Value {
     match (spec.action, spec.kind, spec.default) {
         (Action::StoreTrue, _, _) => Value::Bool(false),
@@ -329,8 +284,6 @@ fn default(spec: &ArgSpec) -> Value {
     }
 }
 
-/// Parses `args`, the command line once `--json`, `--actor`, `--color` and their values are
-/// taken out.
 pub(crate) fn parse(args: &[OsString]) -> Parsed {
     let mut root = command(None);
     let argv = std::iter::once(OsString::from("bead")).chain(args.iter().cloned());
@@ -339,7 +292,6 @@ pub(crate) fn parse(args: &[OsString]) -> Parsed {
         Err(error) if error.kind() == ErrorKind::DisplayHelp => return Parsed::Help(page(args)),
         Err(error) => return Parsed::Usage(usage(&error, args)),
     };
-    // `--json`, `--actor` and `--color` reach clap only abbreviated
     if let Some((name, _, _)) = GLOBAL.iter().find(|(name, _, _)| {
         matches
             .subcommand()
@@ -353,7 +305,6 @@ pub(crate) fn parse(args: &[OsString]) -> Parsed {
             args,
         ));
     }
-    // clap requires a command, and knows only the table's
     let Some((spec, matches)) = matches
         .subcommand()
         .and_then(|(name, matches)| Some((find(name)?, matches)))
@@ -379,9 +330,6 @@ pub(crate) fn parse(args: &[OsString]) -> Parsed {
     Parsed::Command(Namespace { spec, values })
 }
 
-/// What `arg` holds after the parse, as argparse held it: its default when not given (an empty
-/// list for a positional that takes any number), else its value or values. A scope given more than
-/// once is refused, as is more than one value of a positional that the flag given makes a scope.
 fn value(arg: &ArgSpec, matches: &ArgMatches) -> Result<Value, String> {
     if arg.action == Action::StoreTrue {
         return Ok(Value::Bool(matches.get_flag(arg.dest)));
@@ -422,8 +370,6 @@ fn value(arg: &ArgSpec, matches: &ArgMatches) -> Result<Value, String> {
     }
 }
 
-/// The page help was asked for: `bead`'s when `-h` or `--help` came before the command (the only
-/// options `bead` itself has), else the command's.
 fn page(args: &[OsString]) -> Page {
     match args.first() {
         Some(first) if !first.as_bytes().starts_with(b"-") => first
@@ -434,10 +380,6 @@ fn page(args: &[OsString]) -> Page {
     }
 }
 
-/// A clap error as bead reports it: the message and its tips (`message`), and what follows them
-/// (`usage`), both plain. Where the message quotes one of `args` that is not UTF-8, which clap
-/// shows with U+FFFD, it holds that argument's own bytes, so that a human reads `?` for each byte
-/// and JSON `\ufffd`, as every other message shows them.
 fn usage(error: &clap::Error, args: &[OsString]) -> Usage {
     let rendered = error.render().to_string();
     let rendered = rendered.trim_end();
@@ -446,8 +388,6 @@ fn usage(error: &clap::Error, args: &[OsString]) -> Usage {
         Some(at) => (&body[..at], body[at + 2..].trim_end()),
         None => (body, ""),
     };
-    // clap's lines as one: a line that ends introducing the next (`not provided:`) runs on into it,
-    // others are parted by `; `
     let mut said_once = String::new();
     for line in said
         .split('\n')
@@ -471,7 +411,6 @@ fn usage(error: &clap::Error, args: &[OsString]) -> Usage {
     }
 }
 
-/// `bytes` with every `from` in it replaced by `to`.
 fn replaced(bytes: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
     let mut rest = bytes;

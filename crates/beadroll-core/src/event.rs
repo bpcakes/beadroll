@@ -1,9 +1,3 @@
-//! Event validation: the shared envelope (`event_problem`), each operation's payload
-//! (`payload_problem`) and stricter rules for new writes (`write_problem`). Each returns a
-//! diagnostic or `None`. The envelope's rules are judged on what was read of it ([`Envelope`],
-//! roll-lqjj.53.1), which a journal line is read straight into and an event built in memory walks
-//! into.
-
 mod borrowed;
 mod envelope;
 
@@ -15,36 +9,23 @@ use crate::text::repr_str;
 
 pub(crate) use envelope::{Data, Envelope};
 
-/// Which fields an operation may write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FieldScope {
-    /// A `set`: only the fields a user edits.
     Editable,
-    /// A `create`: `created_at`, `updated_at` and `created_by` too.
     Create,
 }
 
-/// The format of events this bead reads and writes.
 pub const FORMAT: i64 = 1;
 
-/// The statuses bead's own commands set, one name each. Beads tools write others, which bead keeps
-/// as they are, so a status stays text.
 pub mod status {
-    /// Waiting to be worked on.
     pub const OPEN: &str = "open";
-    /// Being worked on: what `update --status in_progress` asks of a claim.
     pub const IN_PROGRESS: &str = "in_progress";
-    /// Waiting on something outside the tracker.
     pub const BLOCKED: &str = "blocked";
-    /// Put off; left out of a listing unless asked for.
     pub const DEFERRED: &str = "deferred";
-    /// Done.
     pub const CLOSED: &str = "closed";
-    /// Deleted: kept so that what named it still resolves.
     pub const TOMBSTONE: &str = "tombstone";
 }
 
-/// The statuses bead's own commands set; Beads tools write others, kept as they are.
 pub const STATUSES: [&str; 6] = [
     status::OPEN,
     status::IN_PROGRESS,
@@ -54,67 +35,41 @@ pub const STATUSES: [&str; 6] = [
     status::TOMBSTONE,
 ];
 
-/// Statuses that count as finished.
 pub const DONE: [&str; 2] = [status::CLOSED, status::TOMBSTONE];
 
-/// The dependency type that keeps its issue waiting until the target is done, and the type of a
-/// dependency that names none.
 pub const BLOCKS: &str = "blocks";
 
-/// The dependency type that makes its target the issue's parent.
 pub const PARENT_CHILD: &str = "parent-child";
 
-/// The maximum nesting of arrays and objects in an event this bead writes.
 pub const MAX_NESTING: usize = 100;
 
-/// The type an issue field holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FieldType {
-    /// A string.
     Str,
-    /// An integer, including legacy boolean values during replay.
     Int,
 }
 
-/// An editable issue field, in validation and display order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Field {
-    /// `title`.
     Title,
-    /// `description`.
     Description,
-    /// `design`.
     Design,
-    /// `acceptance_criteria`.
     AcceptanceCriteria,
-    /// `notes`.
     Notes,
-    /// `priority`.
     Priority,
-    /// `issue_type`.
     IssueType,
-    /// `assignee`.
     Assignee,
-    /// `estimated_minutes`.
     EstimatedMinutes,
-    /// `external_ref`.
     ExternalRef,
-    /// `status`.
     Status,
-    /// `created_at`.
     CreatedAt,
-    /// `updated_at`.
     UpdatedAt,
-    /// `closed_at`.
     ClosedAt,
-    /// `close_reason`.
     CloseReason,
-    /// `created_by`.
     CreatedBy,
 }
 
 impl Field {
-    /// Every field, in the order they are declared.
     pub const ALL: [Field; 16] = [
         Field::Title,
         Field::Description,
@@ -134,7 +89,6 @@ impl Field {
         Field::CreatedBy,
     ];
 
-    /// Its name in events and records.
     pub fn name(self) -> &'static str {
         match self {
             Field::Title => "title",
@@ -156,12 +110,10 @@ impl Field {
         }
     }
 
-    /// The field called `name`, if events may set one.
     pub fn from_name(name: &str) -> Option<Field> {
         Field::ALL.into_iter().find(|field| field.name() == name)
     }
 
-    /// The type it holds.
     pub fn kind(self) -> FieldType {
         match self {
             Field::Priority | Field::EstimatedMinutes => FieldType::Int,
@@ -169,18 +121,15 @@ impl Field {
         }
     }
 
-    /// Its position in [`Field::ALL`].
     pub fn index(self) -> usize {
         self as usize
     }
 
-    /// Whether only a create may set it (`created_at`, `updated_at`, `created_by`).
     pub fn bookkeeping(self) -> bool {
         matches!(self, Field::CreatedAt | Field::UpdatedAt | Field::CreatedBy)
     }
 }
 
-/// Fields every issue shows, which cannot be cleared.
 pub const REQUIRED_FIELDS: [Field; 4] = [
     Field::Title,
     Field::Priority,
@@ -188,7 +137,6 @@ pub const REQUIRED_FIELDS: [Field; 4] = [
     Field::Status,
 ];
 
-/// The fields a create keeps as registers: every value a writer had not seen replaced.
 pub const REGISTERS: [Field; 10] = [
     Field::Title,
     Field::Description,
@@ -202,7 +150,6 @@ pub const REGISTERS: [Field; 10] = [
     Field::ExternalRef,
 ];
 
-/// The fields of a Beads record, in the order br writes them.
 pub(crate) const EXPORT_FIELDS: [Field; 16] = [
     Field::Title,
     Field::Description,
@@ -222,34 +169,26 @@ pub(crate) const EXPORT_FIELDS: [Field; 16] = [
     Field::ExternalRef,
 ];
 
-/// Whether the value is an integer or a legacy boolean integer field.
 pub(crate) fn is_int(value: &Value) -> bool {
     matches!(value, Value::Int(_) | Value::Bool(_))
 }
 
-/// An integer field's numeric value, mapping true to 1 and false to 0.
 fn number(value: &Value) -> Option<Int> {
     IntegerField::read(value).map(|value| value.number())
 }
 
-/// Whether the member is absent, null or a string.
 fn str_or_none(value: Option<&Value>) -> bool {
     matches!(value, None | Some(Value::Null | Value::Str(_)))
 }
 
-/// Whether `value` is absent, null or an object.
 fn object_or_none(value: Option<&Value>) -> bool {
     matches!(value, None | Some(Value::Null | Value::Object(_)))
 }
 
-/// Why an event's envelope cannot be used, or `None`: [`Envelope::problem`] of what is read of
-/// `event`.
 pub fn event_problem(event: &Value) -> Option<String> {
     borrowed::Borrowed::of(event).checked_id().err()
 }
 
-/// Why `fields` cannot be written, or `None`. A create's fields (`FieldScope::Create`) may hold
-/// `created_at`, `updated_at` and `created_by` too.
 pub(crate) fn fields_problem(fields: &Value, scope: FieldScope) -> Option<String> {
     let Value::Object(fields) = fields else {
         return Some("fields is not an object".into());
@@ -261,7 +200,6 @@ pub(crate) fn fields_problem(fields: &Value, scope: FieldScope) -> Option<String
             return Some(format!("field {} is not writable", repr_str(name)));
         };
         if *value == Value::Null {
-            // Lists sort by creation time, so a create cannot clear it either (U09).
             if REQUIRED_FIELDS.contains(&field) || field == Field::CreatedAt {
                 return Some(format!("field {} cannot be cleared", repr_str(name)));
             }
@@ -290,7 +228,6 @@ pub(crate) fn fields_problem(fields: &Value, scope: FieldScope) -> Option<String
     None
 }
 
-/// Whether a status other tools may write looks like one: `[a-z][a-z0-9_-]{0,39}`, whole.
 pub(crate) fn status_shaped(status: &str) -> bool {
     let mut chars = status.chars();
     chars.next().is_some_and(|c| c.is_ascii_lowercase())
@@ -298,24 +235,19 @@ pub(crate) fn status_shaped(status: &str) -> bool {
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
 }
 
-/// The `data` object of a valid event; null or absent data yields `None` and is treated as empty.
 pub(crate) fn data_of(event: &Value) -> Option<&Object> {
     event.get("data").and_then(Value::as_object)
 }
 
-/// The attempt event as written, including unknown members, after admission.
 pub(crate) fn checked_attempt(value: Value) -> Result<Value, String> {
     borrowed::Borrowed::of(&value).attempt_id()?;
     Ok(value)
 }
 
-/// Why an event's content cannot be applied, or `None`. Called only after envelope validation.
 pub fn payload_problem(event: &Value) -> Option<String> {
     borrowed::Borrowed::of(event).payload_problem()
 }
 
-/// Why the payload `data` of the operation `op` cannot be applied, or `None`, for the event `id`
-/// about `issue` (a create must name itself). Called only after envelope validation.
 pub(crate) fn payload_problem_of(
     op: &str,
     data: Option<&Object>,
@@ -333,7 +265,6 @@ pub(crate) fn payload_problem_of(
     };
     match name {
         OpName::Create => {
-            // An id's spelling is exact, so the issue names it exactly when it spells it.
             let names_itself = id.is_some() && issue.and_then(EventId::parse) == id;
             if !names_itself {
                 Some("create event does not name itself as the issue".into())
@@ -356,7 +287,6 @@ pub(crate) fn payload_problem_of(
             if !valid_target || !str_or_none(get("type")) {
                 return Some(format!("{op} event has no valid target"));
             }
-            // What apply reads beside the target: dep_add's meta, dep_remove's key.
             let (member_name, valid) = if name == OpName::DepAdd {
                 ("meta", object_or_none(get("meta")))
             } else {
@@ -432,7 +362,6 @@ fn create_problem(data: Option<&Object>, strings: &dyn Fn(&str) -> bool) -> Opti
             comment.get("legacy_id"),
             None | Some(Value::Null | Value::Str(_) | Value::Int(_))
         );
-        // A comment made here has a uid and a where; an imported one has neither (U08).
         let imported = !comment.contains_key("uid") && !comment.contains_key("where");
         if !text_valid || !present || !legacy_valid || !imported {
             return Some("create event has a malformed comment".into());
@@ -441,8 +370,6 @@ fn create_problem(data: Option<&Object>, strings: &dyn Fn(&str) -> bool) -> Opti
     None
 }
 
-/// Stricter validation for new writes: priority and estimated_minutes must be non-negative 32-bit
-/// integers for Beads readers; booleans are refused even though legacy replay accepts them.
 pub fn write_problem(event: &Value) -> Option<String> {
     let op = event
         .get("op")
@@ -451,8 +378,6 @@ pub fn write_problem(event: &Value) -> Option<String> {
     if !matches!(op, Some(OpName::Create | OpName::Set)) {
         return None;
     }
-    // added to format 1 (#307): the parent a child was made under, by its id. Replay reads a value
-    // that is no id as no parent, as a create an older bead wrote with any member there was applied
     if op == Some(OpName::Create)
         && let Some(parent) = data_of(event).and_then(|d| d.get("parent"))
     {
@@ -462,19 +387,14 @@ pub fn write_problem(event: &Value) -> Option<String> {
         {
             return Some("create event has a malformed 'parent'".into());
         }
-        // a create is no parent of itself: its id taken for an issue's, it would put a second
-        // create under that id, and the journal would set both aside
         if event.get("id") == Some(parent) {
             return Some("create event names itself as its 'parent'".into());
         }
-        // replay follows only a parent the child's writer saw, which naming it among the causes
-        // shows whatever the journal comes to hold
         let caused =
             (event.get("deps").and_then(Value::as_array)).is_some_and(|deps| deps.contains(parent));
         if !caused {
             return Some("create event names a 'parent' that is not among its deps".into());
         }
-        // a child is keyed under its parent's key with a number, which replay follows
         let key = data_of(event)
             .and_then(|d| d.get("key"))
             .and_then(Value::as_str);

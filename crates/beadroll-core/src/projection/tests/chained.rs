@@ -1,11 +1,3 @@
-//! Histories whose journals hold what keeps the frontier off a machine's last record (AT102): a
-//! cycle of causes, a cause no journal holds yet (later written, by another machine), an operation
-//! replay does not know, a placeholder (an operation that is no text), a record written with the
-//! clock turned back, in the store's own journal as in others. Machine 0 builds each write on what
-//! its projection names (`Projection::causes_for`), as a transaction builds it, and replay must
-//! take it into its journal's chain, or not, exactly as those causes said it would; and every
-//! extension is still what projecting the whole journal makes, or declines.
-
 use super::taken::differential;
 use super::{MACHINES, Machine, World, load};
 use crate::id::EventId;
@@ -15,7 +7,6 @@ use crate::replay::replay;
 use crate::state::{Place, State};
 
 impl World {
-    /// The world of `seed` of `kind`.
     pub(super) fn of(seed: u64, kind: HistoryKind) -> World {
         match kind {
             HistoryKind::Valid => World::new(seed),
@@ -24,12 +15,6 @@ impl World {
         }
     }
 
-    /// A flawed world ([`World::flawed`]) whose machines, machine 0 among them, also write what
-    /// keeps the frontier off a journal's last record ([`World::chain_flaw`]), and whose machine 0
-    /// builds on what its projection names. What never lets go is in some worlds only, as it
-    /// leaves the rest of a history to replay: in a third, cycles of causes, which leave the
-    /// projection waiting; in a fourth, a fifth machine, a copy of machine 0's identity, that now
-    /// and then breaks its journal's chain, setting aside every later write of the store.
     fn chained(seed: u64) -> World {
         let mut world = World::flawed(seed);
         if seed % 4 == 1 {
@@ -41,11 +26,6 @@ impl World {
         world
     }
 
-    /// One thing machine `m` writes that keeps the frontier off a journal's last record, or that
-    /// releases what waited (an event of an id one names, by a machine other than the store under
-    /// test): two comments each naming the other, a comment naming an id no event has, an operation
-    /// replay does not know, a placeholder, or what machine `m` does with its clock turned back. Of
-    /// machine 0's, only the last are writes of a transaction, and judged.
     pub(super) fn chain_flaw(&mut self, m: usize) {
         let (issues, _) = self.issues(m);
         let Some(issue) = self.rng.pick(&issues).cloned() else {
@@ -57,7 +37,6 @@ impl World {
             data.insert("text".into(), Value::from(text));
             data
         };
-        // a cycle in the store's own journal would leave every later write of it waiting
         match self.rng.below(5) {
             0 if m != 0 && self.cycles => {
                 let second = self.mint();
@@ -74,7 +53,6 @@ impl World {
             }
             2 => drop(self.write(m, "future_op", Some(issue), Object::new())),
             3 => {
-                // a placeholder: an op that is no text, no applicable position of its journal
                 self.write(m, "comment", Some(issue), text("placeholder"));
                 let at = self.events.len() - 1;
                 let mut event = self.events[at]
@@ -90,16 +68,12 @@ impl World {
                 self.clock = now.saturating_sub(1 + self.rng.below(40) as u64);
                 self.next_id = Some(self.mint());
                 self.clock = now;
-                // what it does is judged, as any write of a transaction is
                 return self.act(m);
             }
         }
         self.built.truncate(judged);
     }
 
-    /// Machine `m`, not the store under test, before it takes in the latest, writes more often
-    /// than not an event of an id an event names that no event has, releasing what waits for it:
-    /// one it knows no event naming, so as not to build on what waits for it; whether it did.
     pub(super) fn pays(&mut self, m: usize) -> bool {
         if !self.chained || m == 0 || !self.rng.chance(80) {
             return false;
@@ -125,7 +99,6 @@ impl World {
         true
     }
 
-    /// The event written at `at`, naming `cause` too.
     fn add_cause(&mut self, at: usize, cause: &str) {
         let mut event = self.events[at]
             .value
@@ -142,10 +115,6 @@ impl World {
     }
 }
 
-/// Whether replay took the event `id` in `state` into its journal's chain: observed, its causes
-/// before it, and its position not one replay recorded as a break in that chain (what a write
-/// built as a transaction builds it must be; that its operation then took effect is another
-/// question, which the differential tests ask of the state).
 fn in_chain(state: &State, id: &str) -> bool {
     let knowledge = &state.knowledge;
     let Some(at) = EventId::parse(id).and_then(|id| knowledge.events.get_index_of(&id)) else {
@@ -161,10 +130,6 @@ fn in_chain(state: &State, id: &str) -> bool {
     observed && !broke
 }
 
-/// What [`judged`] saw: machine 0's writes judged; those built on its last record beside the
-/// frontier, that record's id sorting before another of its journal's (written with the clock
-/// turned back), on a frontier that waited, on a last record that waited, after a broken chain,
-/// and after a placeholder last in its journal; and those replay took into its chain.
 #[derive(Debug, Default)]
 struct Judged {
     writes: usize,
@@ -177,8 +142,6 @@ struct Judged {
     in_chain: usize,
 }
 
-/// Machine 0's writes in each seed's chained world, each judged once its batch is written: replay
-/// of what machine 0 holds applies it exactly when the causes it was built on said it would.
 fn judged(seeds: impl IntoIterator<Item = u64>) -> Judged {
     let mut judged = Judged::default();
     for seed in seeds {
@@ -209,7 +172,6 @@ fn judged(seeds: impl IntoIterator<Item = u64>) -> Judged {
                     .filter(|at| world.folders[world.events[*at].machine] == MACHINES[0])
                     .filter(|at| !world.events[*at].attempt)
                     .collect();
-                // the record before it is a placeholder, its op no text
                 let placeholder = (before.last()).is_some_and(|last| {
                     world.events[*last]
                         .value
@@ -249,7 +211,6 @@ fn every_write_built_on_what_the_projection_names_joins_its_chain_as_it_said() {
 #[test]
 fn every_extension_past_a_journal_the_frontier_leaves_is_replays_answer_or_declined() {
     let tally = differential(0..40, HistoryKind::Chained);
-    // what waits closes the projection to extension: most batches come to one replay makes whole
     assert!(tally.applied > 300, "{tally:?}");
     assert!(tally.deferred > 80, "{tally:?}");
     assert!(
@@ -258,8 +219,6 @@ fn every_extension_past_a_journal_the_frontier_leaves_is_replays_answer_or_decli
     );
 }
 
-/// The same over many more seeds, eight threads at a time: `cargo test --release --package
-/// beadroll-core -- --ignored many_chained`, as the nightly workflow's `seeds` job runs it.
 #[test]
 #[ignore = "minutes: run in release"]
 fn many_chained_seeds() {

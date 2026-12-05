@@ -1,5 +1,3 @@
-//! AD01–AD02: stored key text and native claim counters keep their separate boundaries.
-
 use beadroll_core::id::EventId;
 use beadroll_core::journal::Journal;
 use beadroll_core::json::Int;
@@ -8,11 +6,8 @@ use beadroll_core::replay::replay;
 use beadroll_test_support::events::{Event, id, journal};
 use beadroll_test_support::{Json, json};
 
-/// AD01: imported long numbered keys disappeared on cold replay.
 #[test]
 fn a_long_key_written_by_the_old_importer_still_replays() {
-    // Unmodified journal bytes from 9e27e78's `init --prefix x --import issues.jsonl` on a
-    // synthetic local remote, recorded 2026-10-23. The source id is x. followed by forty 1s.
     let mut journal = Journal::new();
     journal.add_segment(
         include_bytes!("numeric_limits/legacy-import.jsonl"),
@@ -53,7 +48,6 @@ fn claimed(generation: i128) -> Vec<Json> {
     ]
 }
 
-/// AD02: native claim-generation overflow silently reused the old generation.
 #[test]
 fn exhausted_reclaim_reports_integrity_without_changing_the_issue() {
     let mut events = claimed(i128::MAX);
@@ -73,7 +67,6 @@ fn exhausted_reclaim_reports_integrity_without_changing_the_issue() {
         after.integrity()[0].problem,
         "claim generation is beyond what bead counts"
     );
-    // The projection's shared application path must give the same refusal, or ask for replay.
     if let Extended::Applied(extended) = saved
         .prepare_extension(vec![Record {
             value: events[4].clone(),
@@ -94,11 +87,8 @@ fn exhausted_reclaim_reports_integrity_without_changing_the_issue() {
     }
 }
 
-/// AD02: native claim-generation overflow silently reused the old generation.
 #[test]
 fn exhausted_takeover_keeps_the_owner_and_does_not_silence_its_release() {
-    // Reach MAX both by proposing it and by incrementing MAX-1, so refusal cannot depend on
-    // looking only at the previous claim's payload.
     for direct in [true, false] {
         let mut events = claimed(if direct { i128::MAX } else { i128::MAX - 1 });
         let claim = if direct {
@@ -123,8 +113,6 @@ fn exhausted_takeover_keeps_the_owner_and_does_not_silence_its_release() {
             after.detail(after.issue(uid).unwrap().hydrated().unwrap())
         );
         assert_eq!(after.integrity().len(), 1);
-        // The old owner's later release did not see the takeover. A valid takeover would
-        // supersede it globally; an exhausted one must leave it effective.
         events.push(
             Event::new(&id(claim + 2), "release")
                 .deps(&[&id(claim)])
@@ -150,8 +138,6 @@ fn exhausted_takeover_keeps_the_owner_and_does_not_silence_its_release() {
     }
 }
 
-/// AE01: retrying replay after native claim exhaustion lost the flag for another takeover's missing
-/// target.
 #[test]
 fn exhaustion_retry_keeps_a_missing_takeover_target_unsettled() {
     let mut events = claimed(i128::MAX);
@@ -172,8 +158,6 @@ fn exhaustion_retry_keeps_a_missing_takeover_target_unsettled() {
         problem(saved.state()),
         "takeover names a claim that is not a claim on this issue"
     );
-    // Arrival changes why the takeover was refused. The projection must ask for replay rather
-    // than keep the earlier diagnostic alongside an otherwise successfully applied record.
     let arrived = Event::new(&id(99), "claim")
         .deps(&[&id(5)])
         .issue(&id(2))

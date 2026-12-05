@@ -1,14 +1,8 @@
-//! G22: find_workspace takes origin from `git config --get
-//! remote.origin.url`, which is the LAST url value and never the pushurl. bead then derives the
-//! workspace id from it and coordinates through it, while `git push origin` goes to the pushurl
-//! (or the first url) and `git fetch` reads the first url.
-
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use beadroll_test_support::{Machine, Sandbox, git, path_text, printed_id};
 
-/// Whether the repository `repo` has a `refs/beads/journal`.
 fn has_journal(repo: &Path) -> bool {
     let status = beadroll_test_support::git_command()
         .arg("--git-dir")
@@ -22,9 +16,6 @@ fn has_journal(repo: &Path) -> bool {
     status.success()
 }
 
-/// A machine `name` that fetches from a mirror and pushes to the primary
-/// (url=mirror, pushurl=primary), and the mirror, `mirror.git`, cloned from the primary the
-/// first time a test asks for it.
 fn mirror_machine(sandbox: &Sandbox, name: &str) -> (Machine, PathBuf) {
     let mirror = sandbox.root().join("mirror.git");
     let origin = path_text(sandbox.origin());
@@ -51,8 +42,6 @@ fn mirror_machine(sandbox: &Sandbox, name: &str) -> (Machine, PathBuf) {
     (m, mirror)
 }
 
-/// G22: with remote.origin.pushurl set, bead publishes to the fetch url (a mirror), not where
-/// `git push origin` goes.
 #[test]
 fn pushurl_receives_the_tracker() {
     let sandbox = crate::sandbox();
@@ -71,8 +60,6 @@ fn pushurl_receives_the_tracker() {
     );
 }
 
-/// G22: a machine with url=mirror and pushurl=primary derives another workspace id than its
-/// crew's direct clones and cannot join the tracker they publish on the primary.
 #[test]
 fn mirror_fetching_machine_joins_the_crews_tracker() {
     let sandbox = crate::sandbox();
@@ -90,9 +77,6 @@ fn mirror_fetching_machine_joins_the_crews_tracker() {
     assert_eq!(a.show(&added)["title"].as_str(), Some("two"));
 }
 
-/// G22: after `git remote set-url --add origin <backup>` (git still fetches from the first url
-/// and pushes code to both), bead coordinates through the last url: NOT_INITIALIZED, and
-/// following its advice would start a second tracker on the backup.
 #[test]
 fn second_url_does_not_move_the_tracker() {
     let sandbox = crate::sandbox();
@@ -102,7 +86,6 @@ fn second_url_does_not_move_the_tracker() {
     a.bead(["sync"]);
     let origin = path_text(sandbox.origin());
     let backup = sandbox.root().join("backup.git");
-    // branches only: no tracker
     git(["clone", "-q", "--bare", origin, path_text(&backup)], None);
     let c = Machine::new(&sandbox, "c");
     git(

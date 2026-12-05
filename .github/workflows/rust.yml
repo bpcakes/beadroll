@@ -118,10 +118,8 @@ jobs:
       # Nextest does not run doctests.
       - name: Run the doctests
         run: cargo test --workspace --doc --locked
-      # The locale tests, ignored where their locales or git's German and French messages may be
-      # missing, run here with both installed, and fail without them (.config/nextest.toml's
-      # `locales` profile). macOS ships every locale they use; on Ubuntu this step generates them,
-      # and git's German and French messages come with the language packs.
+      # The ignored locale tests, which fail without their locales and git's German and French
+      # messages; macOS ships both, Ubuntu needs them installed.
       - name: Install the locales and git translations the locale tests need
         if: runner.os == 'Linux'
         run: |

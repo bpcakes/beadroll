@@ -1,7 +1,3 @@
-//! G16: concurrent bead processes on one machine share no fetch destination: each fetch lands in a
-//! ref of its own process, and a fetch that loses to another process's
-//! fetch, its ref gone while git read the refs, is tried again (roll-dih8.12).
-
 use std::path::PathBuf;
 use std::process::{Output, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -9,13 +5,9 @@ use std::time::Duration;
 
 use beadroll_test_support::{Gate, Invocation, Json, Machine, Run, beside, code, parse_json};
 
-/// A `bead` started beside others: nothing on its standard
-/// input, its output piped and read to the end by a thread of its own, which hands it over
-/// once the process has ended.
 struct Started(Receiver<std::io::Result<Output>>);
 
 impl Started {
-    /// Starts `invocation`.
     fn start(invocation: Invocation<'_>) -> Started {
         let mut command = invocation.command();
         command
@@ -30,7 +22,6 @@ impl Started {
         Started(receiver)
     }
 
-    /// Waits for completion and captures output; exceeding `timeout` fails the test.
     fn communicate(self, timeout: Duration) -> Run {
         let output = self.0.recv_timeout(timeout);
         let output = output.unwrap_or_else(|_| panic!("bead had not ended after {timeout:?}"));
@@ -44,7 +35,6 @@ impl Started {
     }
 }
 
-/// The message in a failed JSON command's error object.
 fn message(run: &Run) -> String {
     let document = parse_json(&run.stderr)
         .unwrap_or_else(|error| panic!("bead's error is not JSON ({error}): {}", run.stderr));
@@ -55,11 +45,6 @@ fn message(run: &Run) -> String {
         .to_owned()
 }
 
-/// G16: every bead process of a store fetches into the one refs/beads/remote, and git fetch
-/// updates it only if it still holds the value that fetch read first. Concurrent syncs and
-/// claims on one machine (agents in several worktrees share one store) fail with
-/// REMOTE_UNREACHABLE 'cannot reach the coordination remote ... cannot lock ref
-/// refs/beads/remote', although the remote was reachable and nothing contended on it.
 #[test]
 fn concurrent_syncs_and_claims_on_one_machine_do_not_fail_on_the_shared_remote_ref() {
     let sandbox = crate::sandbox();
@@ -77,7 +62,6 @@ fn concurrent_syncs_and_claims_on_one_machine_do_not_fail_on_the_shared_remote_r
     let mut failures = Vec::new();
     for round_no in 0..3 {
         b.bead(["create", &format!("round {round_no}")]);
-        // the remote moved: every fetch below updates the local copy of the remote head
         b.bead(["sync"]);
         let mut argvs: Vec<Vec<&str>> = vec![vec!["sync"]; 5];
         argvs.push(vec!["claim", &keys[2 * round_no]]);
@@ -108,8 +92,6 @@ fn concurrent_syncs_and_claims_on_one_machine_do_not_fail_on_the_shared_remote_r
     assert_eq!(exported, b.export());
 }
 
-/// A ref among the fetch refs of `machine`'s `sync.git` that names no object: what git takes
-/// another process's fetch ref for when it is gone between listing it and reading it.
 fn broken_fetch_ref(machine: &Machine) -> PathBuf {
     let path = machine.store().join("sync.git/refs/beads/fetch/1-0badc0de");
     std::fs::create_dir_all(path.parent().expect("a directory")).expect("the fetch refs");
@@ -117,12 +99,6 @@ fn broken_fetch_ref(machine: &Machine) -> PathBuf {
     path
 }
 
-/// roll-dih8.12: git's checks of a fetch read every ref, so a fetch could find another
-/// process's fetch ref gone between listing it and reading it (`fatal: bad object
-/// refs/beads/fetch/...`), and the command failed with REMOTE_UNREACHABLE although the remote
-/// answered. A fetch ref that names no object stands in for that one: the fetch fails on it
-/// and waits to try again, the ref goes as the other process's does once its fetch is over,
-/// and the next attempt goes through.
 #[test]
 fn a_fetch_that_loses_to_another_fetch_tries_again() {
     let sandbox = crate::sandbox();
@@ -143,8 +119,6 @@ fn a_fetch_that_loses_to_another_fetch_tries_again() {
     assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
 }
 
-/// A fetch that loses every time is not tried for ever: after five attempts, four waits, it
-/// fails as it did before it was tried again, REMOTE_UNREACHABLE in git's own words.
 #[test]
 fn a_fetch_that_keeps_losing_gives_up_after_five_attempts() {
     let sandbox = crate::sandbox();

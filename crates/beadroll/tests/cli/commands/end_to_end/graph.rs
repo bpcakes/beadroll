@@ -1,15 +1,9 @@
-//! The dependency graph: the edges `dep` adds and takes back, what is ready, and the cycles bead
-//! refuses or, when a merge forms one, reports.
-
 use std::collections::BTreeSet;
 
 use beadroll_test_support::{Json, Machine, code, json_id};
 
 use super::{settle, two_machines};
 
-/// Readiness follows the rule br uses: an epic waits for its open children and any other parent
-/// does not; an issue held by its prerequisite holds everything beneath it until the prerequisite
-/// closes; and a dependency the graph already has the other way round is refused as a cycle.
 #[test]
 fn readiness_follows_the_rule_br_uses() {
     let sandbox = crate::sandbox();
@@ -31,10 +25,10 @@ fn readiness_follows_the_rule_br_uses() {
     let subtask = create(&["create", "subtask", "--parent", &feature]);
     let plain = create(&["create", "plain parent", "-t", "feature"]);
     a.bead(["create", "its child", "--parent", &plain]);
-    assert!(!a.ready().contains(&epic)); // an epic waits for its open children
-    assert!(a.ready().contains(&plain)); // any other parent does not
-    assert!(!a.ready().contains(&feature)); // held by its prerequisite
-    assert!(!a.ready().contains(&subtask)); // and so is everything beneath it
+    assert!(!a.ready().contains(&epic));
+    assert!(a.ready().contains(&plain));
+    assert!(!a.ready().contains(&feature));
+    assert!(!a.ready().contains(&subtask));
     a.bead(["close", &gate, "--reason", "done"]);
     let ready = a.ready();
     assert!(
@@ -42,19 +36,16 @@ fn readiness_follows_the_rule_br_uses() {
         "{ready:?}"
     );
     let cycle = a.run(["dep", "add", &subtask, &epic, "--json"]);
-    assert_eq!(code(&cycle), "CYCLE"); // epic already waits for it
+    assert_eq!(code(&cycle), "CYCLE");
 }
 
-/// An edge refused locally because it would close a cycle can still be added on a machine that
-/// has not seen the other edge; once the two merge, every machine reports the cycle, and nothing
-/// is ready.
 #[test]
 fn cycle_formed_by_a_merge_is_reported_and_never_ready() {
     let sandbox = crate::sandbox();
     let (a, b, x, y) = two_machines(&sandbox);
     a.bead(["dep", "add", &x, &y]);
-    assert_eq!(code(&a.run(["dep", "add", &y, &x, "--json"])), "CYCLE"); // refused locally
-    b.bead(["dep", "add", &y, &x]); // valid on b, which has not seen a's edge
+    assert_eq!(code(&a.run(["dep", "add", &y, &x, "--json"])), "CYCLE");
+    b.bead(["dep", "add", &y, &x]);
     settle(&[&a, &b]);
     for machine in [&a, &b] {
         let cycles = machine.bead(["dep", "cycles"]).unwrap();
@@ -63,8 +54,6 @@ fn cycle_formed_by_a_merge_is_reported_and_never_ready() {
     }
 }
 
-/// A parent change that would make an issue its own parent, or the parent of its parent, is
-/// refused as a cycle, and leaves no cycle behind.
 #[test]
 fn a_parent_change_cannot_form_a_loop() {
     let sandbox = crate::sandbox();
@@ -78,9 +67,6 @@ fn a_parent_change_cannot_form_a_loop() {
     assert_eq!(cycles["count"].as_i64(), Some(0));
 }
 
-/// A new issue whose parent, named by `--parent` or as a `parent-child` dependency, already waits on
-/// one of its blocking dependencies would close a loop through it: refused as a cycle, as `dep add`
-/// refuses the same edge, and no loop left behind (AT03).
 #[test]
 fn a_new_issue_cannot_close_a_loop_through_its_parent() {
     let sandbox = crate::sandbox();
@@ -88,8 +74,7 @@ fn a_new_issue_cannot_close_a_loop_through_its_parent() {
     a.bead(["init", "--prefix", "ex"]);
     let x = json_id(&a.bead(["create", "x"]).expect("x"));
     let y = json_id(&a.bead(["create", "y"]).expect("y"));
-    a.bead(["dep", "add", &y, &x]); // y waits for x
-    // x as the new issue's parent waits for it, and it waits for y
+    a.bead(["dep", "add", &y, &x]);
     let as_dependency = format!("parent-child:{x},blocks:{y}");
     let blocking = format!("blocks:{y}");
     let ways: [&[&str]; 2] = [
@@ -106,8 +91,6 @@ fn a_new_issue_cannot_close_a_loop_through_its_parent() {
     }
 }
 
-/// `dep add`, `dep remove` and `dep rm` each answer with the action by the word that asked for it,
-/// and `rm` takes an edge back as `remove` does.
 #[test]
 fn dep_answers_with_the_action_word_it_was_given() {
     let sandbox = crate::sandbox();
@@ -136,8 +119,6 @@ fn dep_answers_with_the_action_word_it_was_given() {
     }
 }
 
-/// An empty `--type` is no type given: `dep add` adds `blocks`, and `dep remove` takes back the
-/// edge whatever its type, rather than matching an empty type no edge has and saying it removed it.
 #[test]
 fn an_empty_dependency_type_is_no_type_given() {
     let sandbox = crate::sandbox();
@@ -167,8 +148,6 @@ fn an_empty_dependency_type_is_no_type_given() {
     );
 }
 
-/// `dep remove` of a dependency the issue does not have, of any type or of the one named, is
-/// refused as `VALIDATION` and writes nothing, rather than saying it took back what was never there.
 #[test]
 fn removing_a_dependency_that_is_not_there_is_refused() {
     let sandbox = crate::sandbox();
@@ -202,13 +181,9 @@ fn removing_a_dependency_that_is_not_there_is_refused() {
         "a second removal: {}",
         removed.stderr
     );
-    // the refusals wrote nothing: an add and one removal since
     assert_eq!(events(&a).as_i64(), before.as_i64().map(|n| n + 2));
 }
 
-/// An issue two machines end apart (closed on one, deleted on the other) has a disputed status,
-/// which is not done until a write settles it, for `blocked` as for `show` and readiness: an open
-/// blocker still holds it, and `blocked` lists it, though either status it shows is a done one.
 #[test]
 fn blocked_lists_an_issue_whose_ending_is_disputed() {
     let sandbox = crate::sandbox();
@@ -234,10 +209,6 @@ fn blocked_lists_an_issue_whose_ending_is_disputed() {
     }
 }
 
-/// A child inherits its ancestors' prerequisites, so a loop through them makes an issue wait for
-/// itself though `dep cycles` finds no cycle: `update --parent`, `dep add --type parent-child` and a
-/// `blocks` dependency on a descendant are refused as `CYCLE`, as `create` refused the same loop.
-/// Parenting that closes no loop still goes through.
 #[test]
 fn a_loop_through_an_inherited_prerequisite_is_refused() {
     let sandbox = crate::sandbox();
@@ -279,8 +250,6 @@ fn a_loop_through_an_inherited_prerequisite_is_refused() {
     }
 }
 
-/// `dep tree --json` gives each row as data too, `nodes`: the issue's brief, its depth, and
-/// `again` for an issue met before, where `tree` holds only the rendered lines.
 #[test]
 fn dep_tree_json_gives_each_row_as_data() {
     let sandbox = crate::sandbox();
@@ -325,10 +294,6 @@ fn dep_tree_json_gives_each_row_as_data() {
     );
 }
 
-/// The loop check judges the graph as it will be: a child moved under an issue that waits on one of
-/// the child's own descendants, and a prerequisite waiting on what its issue passes down to a
-/// child, are `CYCLE`; a child moved from a parent to one that waits on that old parent is not,
-/// since `--parent` takes the old one's place. Both loops were accepted, and the move refused.
 #[test]
 fn a_loop_is_judged_on_the_graph_as_it_will_be() {
     let sandbox = crate::sandbox();
@@ -385,9 +350,6 @@ fn a_loop_is_judged_on_the_graph_as_it_will_be() {
     }
 }
 
-/// A new issue under two parents loops when what one passes down reaches the other: p1 waits for
-/// its child, the child inherits p2's prerequisite x, and x waits for p1. `create` refuses it as
-/// `dep add` refuses the same second parent; it made both.
 #[test]
 fn a_new_issue_under_two_parents_that_close_a_loop_is_refused() {
     let sandbox = crate::sandbox();
@@ -414,10 +376,6 @@ fn a_new_issue_under_two_parents_that_close_a_loop_is_refused() {
     );
 }
 
-/// `--blocking-only` chooses the edges `dep cycles` follows. No other form of `dep` looks for
-/// cycles (`tree` shows every dependency type), so each refuses it as `VALIDATION`, writing
-/// nothing, as the reads refuse `--type`: `list`, `tree`, `add` and `rm` took it and went on as if
-/// it had not been given.
 #[test]
 fn only_dep_cycles_takes_blocking_only() {
     let sandbox = crate::sandbox();

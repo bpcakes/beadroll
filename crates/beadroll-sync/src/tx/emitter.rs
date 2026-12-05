@@ -1,6 +1,3 @@
-//! What emits into a transaction ([`Emitter`]): every event's causes, its checks, and the record
-//! it leaves; and the judgement of a create's parent by the state and the creates emitted since.
-
 use std::collections::HashMap;
 
 use beadroll_core::event::{FORMAT, MAX_NESTING, event_problem, payload_problem, write_problem};
@@ -17,9 +14,6 @@ use super::heads::Heads;
 use super::{Minted, OWNERSHIP};
 use crate::error::Error;
 
-/// What emits into a [`Tx`](super::Tx) while its state is lent ([`Tx::lend`](super::Tx::lend)). It
-/// judges a create's parent by the state lent and the creates emitted since, as
-/// [`Tx::emit`](super::Tx::emit) does.
 #[derive(Debug)]
 pub struct Emitter<'t> {
     pub(super) ws: &'t Workspace,
@@ -28,44 +22,27 @@ pub struct Emitter<'t> {
     pub(super) heads: &'t mut Heads,
     pub(super) emitted: &'t mut Vec<Record>,
     pub(super) created: &'t mut HashMap<EventId, usize>,
-    /// Whether replay applies nothing emitted from here until a cause comes ([`Tx`](super::Tx)'s
-    /// `waits`).
     pub(super) waits: &'t mut bool,
-    /// The cause the transaction's first record of its journal names beside the frontier.
     pub(super) predecessor: &'t mut Option<EventId>,
-    /// Whether it waits for a cause of its own.
     pub(super) predecessor_waits: bool,
-    /// Whether the machine's journal chain is broken already ([`Tx`](super::Tx)'s `broken`).
     pub(super) broken: bool,
     pub(super) place: &'t Option<Value>,
     pub(super) ownership: &'t mut Vec<Value>,
     pub(super) route: Route,
     pub(super) writable: bool,
-    /// The state it was lent beside, which a create's parent must be an issue of; none for an
-    /// emitter the transaction makes for one event, whose caller asked its own state first.
     pub(super) known: Option<Made<'t>>,
 }
 
-/// A transaction's state, with how many of the events it emitted that state applies: a create
-/// among them is a parent by the state once it is applied, set aside by replay or not, and by
-/// [`Tx`](super::Tx)'s creates until then.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Made<'s> {
     pub(super) state: Option<&'s State>,
     pub(super) applied: usize,
 }
 
-/// Whether `op` with `data` is a create naming a parent, which [`parent_problem`] judges.
 pub(crate) fn names_parent(op: OpName, data: &Object) -> bool {
     op == OpName::Create && data.contains_key("parent")
 }
 
-/// `VALIDATION` for a create naming as its parent (`parent`) what is neither an issue of `state`
-/// nor a create among `created` (this transaction's): replay would find no parent to follow. Its
-/// key is the caller's to mint from the parent's current key (`State::mint_key`, as `bead create`
-/// does), of a shape `write_problem` judges: judging the key itself would need the parent's
-/// settled key, which the state has only once every event emitted before is applied, a pass over
-/// every issue a create.
 pub(crate) fn parent_problem(
     made: Made<'_>,
     created: &HashMap<EventId, usize>,
@@ -93,14 +70,10 @@ pub(crate) fn parent_problem(
 }
 
 impl Emitter<'_> {
-    /// A fresh id for the next event the caller emits ([`Minted`]).
     pub fn mint(&self) -> Minted {
         Minted(uuid7(&self.ws.settings.clock))
     }
 
-    /// Emits op on issue, defaulting issue to the event itself, with data and a supplied or fresh
-    /// id: the id of the event emitted. Validate before minting, including the [`MAX_NESTING`]
-    /// write limit.
     pub fn emit(
         &mut self,
         op: OpName,
@@ -113,9 +86,6 @@ impl Emitter<'_> {
         {
             parent_problem(known, self.created, op, &data)?;
         }
-        // a create's parent among its causes, however it is emitted (siblings of one parent each
-        // name it, the head before them being the sibling before): replay follows only a parent
-        // named there. This event's alone: the heads change only once it is emitted
         let sequenced = !OWNERSHIP.contains(&op) && self.route == Route::Journal;
         let parent = (names_parent(op, &data))
             .then(|| {
@@ -124,13 +94,11 @@ impl Emitter<'_> {
                     .and_then(EventId::parse)
             })
             .flatten();
-        // the route the event takes: a claim or a release is an attempt's, wherever it is emitted
         let lane = if sequenced {
             Route::Journal
         } else {
             Route::Attempt
         };
-        // every record of the journal before the attempt's first event ([`Heads`])
         if !self.heads.admits(lane) {
             return Err(Error::Validation(
                 "a record of the journal must come before this command's ownership attempt: \
@@ -140,9 +108,6 @@ impl Emitter<'_> {
         }
         let heads = self.heads.ids();
         let parent = parent.filter(|parent| !heads.contains(parent));
-        // this machine's last applicable event, where the frontier does not reach it, among the
-        // causes of the transaction's first record of the journal: replay sets aside a record that
-        // does not build on it. An attempt's event is in no journal's chain
         let predecessor =
             (*self.predecessor).filter(|predecessor| sequenced && parent != Some(*predecessor));
         let id = event_id.map_or_else(|| uuid7(&self.ws.settings.clock), |minted| minted.0);
@@ -183,7 +148,6 @@ impl Emitter<'_> {
         }
         encode_events(std::slice::from_ref(&event))?;
         if !self.writable {
-            // Invalid UTF-8 actor text cannot be encoded in an event.
             return Err(Error::Validation("text is not valid UTF-8".to_owned()));
         }
         if !sequenced {
@@ -196,8 +160,6 @@ impl Emitter<'_> {
             origin: String::new(),
             sequenced,
         });
-        // a parent by its record only where replay applies it as it comes: a create built on a
-        // cause that waits makes no issue until then, as the state says once it is applied
         if sequenced && self.predecessor.take().is_some() {
             *self.waits |= self.predecessor_waits;
         }

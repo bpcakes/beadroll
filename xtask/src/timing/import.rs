@@ -1,14 +1,3 @@
-//! `timing --import N`: what importing a generated Beads export of N records takes (roll-lqjj.9),
-//! the export shaped as real trackers' are (a description of 1.2-2.4 KB, notes on half the issues,
-//! up to three comments, labels, a parent or a blocker among the earlier issues, most closed): how
-//! many bytes it is, and the time, the peak resident set and the heap peak of `bead init --import`
-//! into a scratch store, recorded locally only (`--offline`) and published to a local bare remote,
-//! as a first import is, and of the first `bead sync` after an offline import, which publishes it
-//! and makes the projection of it, and how many bytes the projection and its text file hold
-//! after the published import. Bead runs in xtask (`cargo xtask bead`), whose heap is counted,
-//! unless `BEAD_UNDER_TEST` names another bead, whose heap is then not known. Evidence, never a
-//! gate.
-
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
@@ -18,11 +7,9 @@ use super::history::ROTATE_BYTES;
 use super::world::{World, bead, profile};
 use crate::workspace::{Failure, json_string};
 
-/// A fixed sequence of numbers: every run generates the same export.
 struct Draws(u64);
 
 impl Draws {
-    /// A number below `n`.
     fn below(&mut self, n: usize) -> usize {
         self.0 = (self.0)
             .wrapping_mul(6_364_136_223_846_793_005)
@@ -30,7 +17,6 @@ impl Draws {
         usize::try_from((self.0 >> 33) % u64::try_from(n.max(1)).unwrap_or(1)).unwrap_or(0)
     }
 
-    /// Prose of `at_least` bytes and up to twice that.
     fn prose(&mut self, at_least: usize) -> String {
         const WORDS: [&str; 16] = [
             "the", "import", "keeps", "every", "record", "and", "its", "comments", "so", "that",
@@ -48,7 +34,6 @@ impl Draws {
     }
 }
 
-/// A generated export of `records` records, as Beads writes one: a JSON object a line.
 pub(crate) fn export(records: usize) -> String {
     let mut draws = Draws(0x1A9);
     let mut out = String::new();
@@ -110,8 +95,6 @@ pub(crate) fn export(records: usize) -> String {
     out
 }
 
-/// What runs bead so that its heap is counted: xtask itself, unless `BEAD_UNDER_TEST` names
-/// another bead.
 fn counted() -> Option<PathBuf> {
     if crate::workspace::under_test().is_some() {
         return None;
@@ -119,12 +102,10 @@ fn counted() -> Option<PathBuf> {
     std::env::current_exe().ok()
 }
 
-/// A peak in bytes, or `null`.
 fn peak_bytes(peak: Option<u64>) -> String {
     peak.map_or_else(|| "null".to_owned(), |peak| peak.to_string())
 }
 
-/// Measures; returns the beginning of the line to record.
 pub(crate) fn measure(records: usize, label: Option<&str>) -> Result<String, Failure> {
     let bead = bead()?;
     let counted = counted();
@@ -155,7 +136,6 @@ pub(crate) fn measure(records: usize, label: Option<&str>) -> Result<String, Fai
                 peak_bytes(peaks.heap),
             ));
         }
-        // the projection the import's publish made, every text in its text file
         if !offline {
             fields.push(format!(
                 "\"projection_bytes\": {}, \"texts_bytes\": {}, ",
@@ -185,7 +165,6 @@ mod tests {
         let text = export(300);
         let records = read_records(&text, "issues.jsonl").unwrap();
         assert_eq!(records.len(), 300);
-        // about 3.5 KB a record, as real trackers' are
         let per = text.len() / 300;
         assert!((2_500..5_000).contains(&per), "{per} bytes a record");
         assert_eq!(export(300), text, "the same every run");

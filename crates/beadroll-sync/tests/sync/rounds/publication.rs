@@ -1,7 +1,3 @@
-//! Publication-state tracking across mixed sequential/ownership coordinated commands: sequential
-//! appends mark the workspace unpublished immediately, and any successful push (direct, fence, or
-//! recovered) clears the flag before fallible local cleanup.
-
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 
@@ -15,8 +11,6 @@ use beadroll_test_support::{Machine, git, skipped_as_root};
 use super::damage_tip;
 use crate::support::{Gate, actor, alongside, claim_command, sandbox, text, workspace};
 
-/// Emits a sequential title change (`"after"`) plus a claim only when the title is still
-/// `"before"`; a later round that observes `"after"` already applied emits nothing.
 fn set_title_and_claim_if_needed(tx: &mut Tx<'_>, mode: Mode, key: &str) -> Result<Mode, Error> {
     let (st, mut emitter) = tx.lend()?;
     let issue = st.resolve(key).expect("issue");
@@ -36,10 +30,6 @@ fn set_title_and_claim_if_needed(tx: &mut Tx<'_>, mode: Mode, key: &str) -> Resu
     Ok(mode)
 }
 
-/// A mixed coordinated transaction appends its sequential events before attempting to publish its
-/// ownership attempt. If pre-push damage rebuilds `sync.git` and the rebuilt round observes the
-/// already-applied sequential edit and emits nothing, the workspace must remain marked unpublished
-/// until a subsequent sync publishes that edit.
 #[test]
 fn a_mixed_write_that_rebuilds_and_becomes_a_noop_stays_marked_unpublished() {
     let sandbox = sandbox();
@@ -92,9 +82,6 @@ fn a_mixed_write_that_rebuilds_and_becomes_a_noop_stays_marked_unpublished() {
     assert_eq!(text(&b.show(&key)["title"]), "after");
 }
 
-/// When a mixed write's first push is uncertain and the retry's fence commit publishes the local
-/// store (including the sequential edit), a rebuilt transaction that emits nothing must return
-/// with `ws.wrote() == false`.
 #[test]
 fn a_mixed_write_published_by_a_fence_clears_unpublished_before_a_noop_rebuild() {
     let sandbox = sandbox();
@@ -136,7 +123,6 @@ fn a_mixed_write_published_by_a_fence_clears_unpublished_before_a_noop_rebuild()
     assert_eq!(text(&b.show(&key)["title"]), "after");
 }
 
-/// Restores a directory's permissions on drop so temporary test cleanup always succeeds.
 struct RestoreMode(PathBuf, u32);
 
 impl Drop for RestoreMode {
@@ -145,10 +131,6 @@ impl Drop for RestoreMode {
     }
 }
 
-/// An offline edit followed by an interrupted claim and then a true no-op coordinated command
-/// publishes the offline edit inside the fence commit alone; saving the fence's published counts
-/// under the store lock ensures `bead info` and `unpublished_count` report zero unpublished events
-/// afterwards.
 #[test]
 fn an_ownership_fence_saves_published_counts_when_the_following_build_is_a_noop() {
     let sandbox = sandbox();
@@ -192,7 +174,6 @@ fn an_ownership_fence_saves_published_counts_when_the_following_build_is_a_noop(
     .trim()
     .to_owned();
 
-    // A true no-op builder emits zero events: only the fence commit advances the remote.
     let noop = workspace(&a, sandbox.origin(), &[]);
     let mode = coordinated(
         &noop,
@@ -249,9 +230,6 @@ fn an_ownership_fence_saves_published_counts_when_the_following_build_is_a_noop(
     assert!(b.show(&other).get("claim").is_none());
 }
 
-/// If a fence commit succeeds on the remote and publishes an offline edit, but removing the fenced
-/// pending files fails with `IO`, the accepted fence's published counts are still saved in
-/// `meta.json` while the cleanup error is surfaced.
 #[test]
 fn an_ownership_fence_saves_published_counts_even_when_pending_cleanup_fails() {
     if skipped_as_root("chmod 0500 on pending/ does not block unlink as root") {
@@ -332,9 +310,6 @@ fn an_ownership_fence_saves_published_counts_even_when_pending_cleanup_fails() {
     assert_eq!(text(&b.show(&offline_key)["title"]), "offline edit");
 }
 
-/// If counting local files for `meta.json` fails with an I/O error right after a fence push
-/// succeeds, that metadata bookkeeping failure must not abort the command: pending cleanup still
-/// completes and `coordinated` proceeds to run its builder.
 #[test]
 fn an_ownership_fence_proceeds_when_post_fence_count_bookkeeping_fails() {
     if skipped_as_root("chmod 0000 on events/ does not block listing as root") {
@@ -412,8 +387,6 @@ fn an_ownership_fence_proceeds_when_post_fence_count_bookkeeping_fails() {
     assert!(pending_files(&ws).is_empty());
 }
 
-/// When a mixed write's push succeeds on the remote and local post-confirm cleanup fails, the
-/// workspace must already have cleared `ws.wrote()` while retaining `ws.committed()`.
 #[test]
 fn a_mixed_write_failing_after_confirm_clears_unpublished_once_pushed() {
     let sandbox = sandbox();

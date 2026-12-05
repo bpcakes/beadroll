@@ -1,11 +1,5 @@
-//! A whole run of the command on a fake `cargo`: the reports it writes, what it says of the suites,
-//! and what it does when a suite fails or no report is made.
-
 use super::*;
 
-/// What a run of the whole command does on a fake `cargo`: nextest ends with `nextest_exit`, a
-/// report is written from `lcov` (none when it is `None`, as when no profile was made), and every
-/// report step warns that each of `unmerged` was left out.
 struct Fake {
     dir: tempfile::TempDir,
     out: PathBuf,
@@ -24,7 +18,6 @@ impl Fake {
         }
     }
 
-    /// Runs the command with `options`: whether it passed, standard output and standard error.
     fn run(
         &self,
         nextest_exit: i32,
@@ -35,7 +28,6 @@ impl Fake {
         let source = root.join("report.lcov");
         match lcov {
             Some(text) => {
-                // The report is of files under the root it was made in.
                 let text = text.replace("SF:/repo/", &format!("SF:{}/", root.display()));
                 std::fs::write(&source, text).expect("the report to copy");
             }
@@ -219,7 +211,6 @@ fn a_profile_left_out_of_the_reports_is_said_and_fails_the_run() {
     fake.unmerged = vec!["beadroll-1_3.profraw"];
     let (passed, out, _) = fake.run(0, Some(&report(REPORT)), Options::default());
     assert!(!passed.expect("a report"), "{out}");
-    // Three report steps warned of it; it is one profile.
     let first = format!("{}/beadroll-1_3.profraw", fake.dir.path().display());
     let said = format!(
         "profiles       1 profile could not be merged and the counts in them are missing from this report, the first {first} (target/coverage/logs/report-*.log name them all)"
@@ -273,7 +264,6 @@ fn a_step_that_fails_is_reported_failed_with_what_it_printed_and_never_as_done()
         "no report: {made:?}"
     );
     let shown = String::from_utf8(stdout).expect("UTF-8");
-    // However long a fake step took: whole seconds, as the runner counts them.
     let failed = regex_lite::Regex::new(r"(?m)^(.{14}) failed, exit 1 \(\d+s\)\n    error: boom$")
         .expect("a valid pattern");
     let steps: Vec<&str> = (failed.captures_iter(&shown))

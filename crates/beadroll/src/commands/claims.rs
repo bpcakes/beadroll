@@ -1,5 +1,3 @@
-//! `bead claims`: who holds what, and when each owner was last active.
-
 use beadroll_core::event::Field;
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Int, Object, Value};
@@ -9,9 +7,6 @@ use beadroll_store::{MetadataRead, machine_aliases, view_outline};
 
 use super::{Context, Failure, Line, Outcome, Tone, need_tracker};
 
-/// Every claim, by issue key: confirmed owners with machine, thread, generation, branch and time
-/// since their thread last wrote; offline claims; and this machine's attempts awaiting the
-/// remote. `now` is seconds since the epoch.
 pub(crate) fn claims(ctx: &Context<'_>, now: f64) -> Result<Outcome, Failure> {
     let st = view_outline(ctx.ws)?;
     need_tracker(&st)?;
@@ -48,7 +43,6 @@ pub(crate) fn claims(ctx: &Context<'_>, now: f64) -> Result<Outcome, Failure> {
                 .and_then(|place| place.get("branch"))
                 .cloned()
                 .unwrap_or(Value::Null);
-            // Elapsed minutes, truncating the floating-point result towards zero.
             let idle = ((now - millis as f64 / 1000.0) / 60.0).trunc();
             let mut entry = Object::new();
             entry.insert("id".into(), Value::from(issue.key()));
@@ -102,8 +96,6 @@ pub(crate) fn claims(ctx: &Context<'_>, now: f64) -> Result<Outcome, Failure> {
     Ok(Outcome::new(result, lines).answered_from(st))
 }
 
-/// A claim's line: key, state, owner and since; for a confirmed claim its generation and last
-/// activity; its branch when it has one.
 fn line(row: &Object) -> Line {
     let field = |key: &str| row.get(key).map(str_of).unwrap_or_default();
     let head = |key: &str| field(key).chars().take(16).collect::<String>();

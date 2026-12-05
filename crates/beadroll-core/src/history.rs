@@ -1,5 +1,3 @@
-//! The metadata history displays, without operation payloads or replay authority.
-
 use crate::id::EventId;
 use crate::journal::Event;
 use crate::json::Value;
@@ -7,29 +5,17 @@ use crate::op::Op;
 use crate::projection::Unreadable;
 use crate::projection::codec::{Reader, Writer};
 
-/// One settled event's display metadata. Issue ids and machine ids remain unresolved so a
-/// reader uses today's keys and aliases. This is not an event that replay can apply.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HistoryEntry {
-    /// The event's id, including its timestamp.
     pub id: EventId,
-    /// The machine id as recorded.
     pub machine: String,
-    /// The actor's agent, as recorded, or null.
     pub agent: Value,
-    /// The actor's thread, as recorded, or null.
     pub thread: Value,
-    /// The actor's explicit name, as recorded, or null.
     pub name: Value,
-    /// The operation's name, including invalid and quarantined placeholders.
     pub operation: String,
-    /// The issue's internal id, when the event names one.
     pub issue: Option<String>,
-    /// The branch as recorded, or null.
     pub branch: Value,
-    /// Fields a `set` changed, in their original order.
     pub changed_fields: Vec<String>,
-    /// The claim a `claim` took over, by its event id, when it is a takeover.
     pub takeover_of: Option<String>,
 }
 
@@ -71,7 +57,6 @@ impl From<&Event> for HistoryEntry {
 }
 
 impl HistoryEntry {
-    /// The compact JSON representation of this row. The store uses the binary batch codec.
     pub fn cached(&self) -> Value {
         Value::Array(vec![
             Value::from(self.id.to_string()),
@@ -92,7 +77,6 @@ impl HistoryEntry {
         ])
     }
 
-    /// Reads a record written by [`Self::cached`], or refuses a malformed cache.
     pub fn from_cached(value: &Value) -> Option<Self> {
         let [
             id,
@@ -135,9 +119,6 @@ impl HistoryEntry {
     }
 }
 
-/// The bytes a cache keeps of `entries`, in order: no part of format 1, written in the codec a
-/// projection is ([`crate::projection`]), and read back only by the build that wrote them
-/// ([`from_cached`]). Returns `None` if a caller-built value exceeds the decoder's nesting limit.
 pub fn cached(entries: &[HistoryEntry]) -> Option<Vec<u8>> {
     let mut w = Writer::default();
     w.count(entries.len());
@@ -147,12 +128,8 @@ pub fn cached(entries: &[HistoryEntry]) -> Option<Vec<u8>> {
     Some(w.finish())
 }
 
-/// The fewest bytes an entry is written in: its id's 16, and one for each of its other nine fields.
 const ENTRY_BYTES: usize = 16 + 9;
 
-/// Reads a complete sequence of history entries in the cache format, returning `None` for
-/// structurally invalid input. Equivalent encodings, such as a zero count with a redundant
-/// varint byte, decode to the same entries. The store checks its checksum separately.
 pub fn from_cached(bytes: &[u8]) -> Option<Vec<HistoryEntry>> {
     read_cache(bytes).ok()
 }
@@ -202,7 +179,6 @@ impl HistoryEntry {
             operation: r.text()?,
             issue: r.optional_text()?,
             branch: r.value()?,
-            // grown as they are read: a field takes a byte at least, and its text 24 in memory
             changed_fields: (0..r.count()?)
                 .map(|_| r.text())
                 .collect::<Result<_, _>>()?,

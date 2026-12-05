@@ -1,5 +1,3 @@
-//! Object reads and listings checked against git in both object formats.
-
 use super::*;
 
 fn raw(hex: &str) -> Vec<u8> {
@@ -28,7 +26,6 @@ fn tree_entries_are_read_as_git_reads_them() {
     assert_eq!(entries[1].name, b"claims");
     assert_eq!(hex(entries[1].oid), BLOB);
     assert_eq!(tree_entries(b"", 20), Some(Vec::new()));
-    // what git refuses
     for bad in [
         entry(" 100644", "a", BLOB),
         entry("100648", "a", BLOB),
@@ -61,7 +58,6 @@ fn a_commit_names_its_tree_as_git_reads_it() {
     }
 }
 
-/// `ls-tree -r -z` of `commit` in `env`, read back as rows.
 fn ls_tree(env: &Env, commit: &str) -> Vec<(Vec<u8>, String)> {
     let listing = env.git(["ls-tree", "-r", "-z", commit]).check().unwrap();
     let rows = listing
@@ -77,8 +73,6 @@ fn ls_tree(env: &Env, commit: &str) -> Vec<(Vec<u8>, String)> {
     .collect()
 }
 
-/// A commit of a tree shaped like a published journal, with an entry of every kind git has
-/// (executable, link, gitlink, a subtree twice), in `env`'s repository; its name.
 fn journal_commit(env: &Env) -> String {
     let blob = |data: &str| {
         let hashed = env.git(["hash-object", "-w", "--stdin"]).input(data);
@@ -138,7 +132,6 @@ fn listings_trees_and_names_are_the_ones_git_gives() {
             (manifest.kind.as_str(), &manifest.data[..]),
             ("blob", &b"a\n"[..])
         );
-        // missing: no answer, and the same git answers the next question
         assert_eq!(objects.get(&"2".repeat(commit.len())), Err(NoAnswer));
         assert_eq!(objects.name("refs/beads/none"), Err(NoAnswer));
         assert_eq!(objects.get(&commit).unwrap().oid, commit);
@@ -164,14 +157,12 @@ fn an_object_that_is_not_what_its_name_says_is_left_to_git() {
             .join(&name[..2])
             .join(&name[2..])
     };
-    // the commit's file now holds another commit, whole and readable
     std::fs::remove_file(loose(&commit)).unwrap();
     std::fs::copy(loose(&other), loose(&commit)).unwrap();
     let mut objects = Objects::new(&env);
     let tip = objects.get(&commit).unwrap();
     assert_eq!(list_tree(&mut objects, &tip), Err(NoAnswer));
     assert_eq!(root_tree(&mut objects, &tip), Err(NoAnswer));
-    // git refuses both: the caller's git gives bead the same failure as before
     assert!(
         !env.git(["ls-tree", "-r", "-z", &commit])
             .run()
@@ -212,7 +203,6 @@ fn a_subtree_with_another_trees_content_is_never_listed() {
                 };
                 std::fs::remove_file(loose(&tree)).unwrap();
                 std::fs::copy(loose(&other), loose(&tree)).unwrap();
-                // Git still lists the tree successfully, with its original entries missing.
                 assert_ne!(ls_tree(&env, &commit), before);
                 let mut objects = Objects::new(&env);
                 assert!(!objects.get(&tree).unwrap().matches_name());
@@ -224,8 +214,6 @@ fn a_subtree_with_another_trees_content_is_never_listed() {
     }
 }
 
-/// `cat-file --batch`'s answers are read one by one: an object, `missing`, then an object again;
-/// a SHA-256 name too.
 #[test]
 fn batch_answers_are_objects_or_missing_in_order() {
     let blob = "a".repeat(40);
@@ -247,16 +235,14 @@ fn batch_answers_are_objects_or_missing_in_order() {
     );
 }
 
-/// An answer not as git writes one ends the reading: what follows it cannot be told apart, and no
-/// object is guessed at.
 #[test]
 fn an_unreadable_batch_answer_ends_the_reading() {
     let blob = "c".repeat(40);
     for out in [
-        format!("{blob} blob 9\nabc\n{blob} blob 1\nx\n"), // content cut short
-        format!("{blob}  blob 3\nabc\n{blob} blob 1\nx\n"), // two spaces
-        format!("{blob} widget 3\nabc\n{blob} blob 1\nx\n"), // no such type
-        format!("{blob} blob 3\nabcd{blob} blob 1\nx\n"),  // no newline after the content
+        format!("{blob} blob 9\nabc\n{blob} blob 1\nx\n"),
+        format!("{blob}  blob 3\nabc\n{blob} blob 1\nx\n"),
+        format!("{blob} widget 3\nabc\n{blob} blob 1\nx\n"),
+        format!("{blob} blob 3\nabcd{blob} blob 1\nx\n"),
     ] {
         assert_eq!(batch_answers(out.as_bytes(), 2), [None, None], "{out:?}");
     }

@@ -1,24 +1,14 @@
-//! Waiting for something a test cannot be told about directly: a condition polled with a deadline,
-//! which fails the test when the deadline passes ([`wait_until`]) or says that it passed
-//! ([`within`], [`exited_within`]), rather than a fixed sleep that only hopes. A
-//! wait that bead itself can be held for is a failpoint's `pause-until` instead ([`crate::Gate`]).
-
 use std::process::{Child, Command, ExitStatus};
 use std::time::{Duration, Instant};
 
 use crate::Sandbox;
 
-/// How long a test waits for its remote to settle: a receive side stalled in a hook a test has
-/// released finishes in well under a second, so twenty is a hang, not a slow machine.
 pub const REMOTE_SETTLES: Duration = Duration::from_secs(20);
 
-/// Polls `done` every 10 ms until it holds; panics, naming `what`, if `limit` passes first.
 pub fn wait_until(what: &str, limit: Duration, done: impl FnMut() -> bool) {
     assert!(within(limit, done), "waited {limit:?} for {what}, in vain");
 }
 
-/// Polls `done` every 10 ms until it holds or `limit` passes: whether it held. For a test that
-/// still has to clean up when it did not, before it fails.
 pub fn within(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + limit;
     loop {
@@ -32,9 +22,6 @@ pub fn within(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
     }
 }
 
-/// How `child` ended, polled every 10 ms, or `None` if it is still running once `limit` has passed:
-/// for a process a test starts with standard streams of its own, which [`crate::Spawned`] does not
-/// give it.
 pub fn exited_within(child: &mut Child, limit: Duration) -> Option<ExitStatus> {
     let mut ended = None;
     within(limit, || {
@@ -45,8 +32,6 @@ pub fn exited_within(child: &mut Child, limit: Duration) -> Option<ExitStatus> {
 }
 
 impl Sandbox {
-    /// Whether a `git receive-pack` is still serving the sandbox's remote. A push bead gave up on
-    /// (`BEAD_NET_TIMEOUT`) goes on at the remote until its hooks return, and then lands or fails.
     pub fn receive_pack_running(&self) -> bool {
         let pattern = format!("receive-pack.*{}", self.origin().display());
         let found = Command::new("pgrep")
@@ -56,9 +41,6 @@ impl Sandbox {
         !String::from_utf8_lossy(&found.stdout).trim().is_empty()
     }
 
-    /// Waits until no receive-pack serves the remote, so that every push still in flight has
-    /// landed or failed and the remote stays as the test then reads it. Panics after
-    /// [`REMOTE_SETTLES`].
     pub fn await_remote_settled(&self) {
         wait_until(
             "the remote's receive-packs to finish",
@@ -85,8 +67,6 @@ mod tests {
         wait_until("the impossible", Duration::from_millis(50), || false);
     }
 
-    /// A push held in the remote's pre-receive hook is seen running, and the remote is settled
-    /// once the hook is let go. Any file stands in for bead, since no machine runs here.
     #[test]
     fn a_push_held_at_the_remote_is_running_until_its_hook_returns() {
         let this = std::env::current_exe().expect("the running test's own executable");

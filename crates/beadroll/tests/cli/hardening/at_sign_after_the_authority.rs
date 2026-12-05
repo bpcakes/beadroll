@@ -1,12 +1,7 @@
-//! G40: an '@' after a URL's authority is not user-info: bead keeps such a remote as given, and
-//! drops only the password that does sit in the user-info.
-
 use std::path::PathBuf;
 
 use beadroll_test_support::{Json, Machine, git, parse_json};
 
-/// The `meta.json` of the first store in `machine`'s
-/// home, in directory order.
 fn meta(machine: &Machine) -> PathBuf {
     let entries = std::fs::read_dir(machine.home()).expect("the machine's home");
     entries
@@ -15,8 +10,6 @@ fn meta(machine: &Machine) -> PathBuf {
         .expect("a meta.json in the machine's home")
 }
 
-/// `init --remote URL` on a new machine: what init printed (its standard output,
-/// then its standard error), meta.json's remote (`None` when it has none) and info's remote.
 fn init(machine: &Machine, url: &str) -> (String, Option<Json>, Json) {
     let made = machine.run(["init", "--prefix", "ex", "--remote", url]);
     assert_eq!(made.returncode(), 0, "{}", made.stderr);
@@ -35,9 +28,6 @@ fn init(machine: &Machine, url: &str) -> (String, Option<Json>, Json) {
     )
 }
 
-/// G40: an '@' after the authority (in the path or query, after a port or a bracketed IPv6
-/// host) is not user-info: bead must store and use the URL as given, not a different host,
-/// and not claim it dropped a password.
 #[test]
 fn at_sign_in_path_query_or_port_url_is_not_user_info() {
     let sandbox = crate::sandbox();
@@ -65,8 +55,6 @@ fn at_sign_in_path_query_or_port_url_is_not_user_info() {
     }
 }
 
-/// G40: in https://u:p@h/r@x the user-info ends at the first '/': git sends u:p to host h for
-/// path /r@x, so bead must drop the password and keep host h and path /r@x.
 #[test]
 fn password_is_dropped_but_host_and_path_are_kept() {
     let sandbox = crate::sandbox();
@@ -84,8 +72,6 @@ fn password_is_dropped_but_host_and_path_are_kept() {
     assert!(said.contains("password was dropped"), "{said}");
 }
 
-/// G40: a file:// origin whose path holds ':' and '@' is the repository git fetches; bead must
-/// sync with it rather than with a path it made up by reading 'a:b' as user:password.
 #[test]
 fn origin_with_at_sign_in_its_path_syncs() {
     let sandbox = crate::sandbox();
@@ -96,7 +82,6 @@ fn origin_with_at_sign_in_its_path_syncs() {
         ["remote", "set-url", "origin", url.as_str()],
         Some(machine.checkout()),
     );
-    // git itself reaches it
     git(["ls-remote", "origin"], Some(machine.checkout()));
     assert_eq!(machine.run(["init", "--prefix", "ex"]).returncode(), 0);
     machine.bead(["create", "through a path with an at sign"]);

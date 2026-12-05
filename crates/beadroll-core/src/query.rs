@@ -1,7 +1,3 @@
-//! Queries over state: conflicts, blockers (listed for one issue here, and for every issue at once
-//! in [`blockers`]), descendants and subtrees, readiness (judged for one issue here, and for every
-//! issue at once in [`readiness`]) and waits-for cycles.
-
 mod blockers;
 mod loops;
 mod readiness;
@@ -19,31 +15,22 @@ pub use blockers::BlockerLists;
 pub use loops::{GraphChange, OtherParents};
 pub use readiness::Readiness;
 
-/// At most this many cycles are reported.
 pub(crate) const MAX_CYCLES: usize = 200;
 
-/// Whether this dependency type blocks its issue until the target is done.
 pub fn blocking(kind: &str) -> bool {
     kind == BLOCKS
 }
 
-/// One value of a disputed field.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Alternative {
-    /// The value (for `status`, the status alone).
     pub value: Value,
-    /// For a done `status`, the reason it was closed with, when it was given one.
     pub close_reason: Option<Value>,
-    /// Who wrote it.
     pub by: String,
-    /// When.
     pub at: String,
-    /// The event that wrote it.
     pub event: EventId,
 }
 
 impl Alternative {
-    /// As a JSON object, in field order.
     pub fn to_value(&self) -> Object {
         let mut out = Object::new();
         out.insert("value".into(), self.value.clone());
@@ -57,28 +44,19 @@ impl Alternative {
     }
 }
 
-/// Which edges a cycle follows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Edges {
-    /// `blocks` dependencies, and parent to child (br's rule, used by `bead dep cycles`).
     WaitsFor,
-    /// `blocks` dependencies only.
     Blocking,
 }
 
-/// Which issues readiness considers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReadyScope {
-    /// Every issue.
     All,
-    /// The issues beneath one (its descendants through parent-child edges, itself excluded).
     Subtree(EventId),
 }
 
 impl State {
-    /// Fields two writers changed without seeing each other, with every alternative, in the order
-    /// the issue's registers were made. The issue must be hydrated so long-field alternatives
-    /// cannot disappear from the answer; [`State::disputed_fields`] needs no texts.
     pub fn conflicts(&self, issue: HydratedIssue<'_>) -> Vec<(Field, Vec<Alternative>)> {
         let mut out = Vec::new();
         for (field, register) in issue.registers() {
@@ -99,9 +77,6 @@ impl State {
         out
     }
 
-    /// The fields of `issue` two writers set differently ([`State::conflicts`]), in the order its
-    /// registers were made; for an issue whose texts were not read, its long fields as its texts
-    /// were when written, after the others (roll-lqjj.6).
     pub fn disputed_fields(&self, issue: &Issue) -> Vec<Field> {
         let mut out: Vec<Field> = (issue.registers().iter())
             .filter(|(field, register)| split(**field, register))
@@ -113,17 +88,14 @@ impl State {
         out
     }
 
-    /// Whether a field of `issue` is disputed.
     pub fn disputed(&self, issue: &Issue, field: Field) -> bool {
         self.disputed_fields(issue).contains(&field)
     }
 
-    /// Finished for the purposes of unblocking others. A disputed status does not count.
     pub fn is_done(&self, issue: &Issue) -> bool {
         DONE.contains(&issue.status()) && !self.disputed(issue, Field::Status)
     }
 
-    /// Whether `start` already waits, directly or not, for `goal`.
     pub fn reaches(&self, start: EventId, goal: EventId) -> bool {
         let (mut stack, mut seen) = (vec![start], HashSet::new());
         while let Some(uid) = stack.pop() {
@@ -138,7 +110,6 @@ impl State {
         false
     }
 
-    /// The issues `issue` names as parents, by sorted edge.
     pub fn parents_of(&self, issue: &Issue) -> Vec<&Issue> {
         let mut edges: Vec<&Edge> = issue.deps().keys().collect();
         edges.sort();
@@ -149,9 +120,6 @@ impl State {
             .collect()
     }
 
-    /// Every issue beneath `uid`: its children, theirs, and so on, through every parent link and
-    /// whatever the issues in between are. Only parent-child edges count, and `uid` itself is never
-    /// among them, even when a merged cycle leads back.
     pub fn descendants(&self, uid: EventId) -> BTreeSet<EventId> {
         let mut found = BTreeSet::new();
         let mut stack: Vec<EventId> = self.children(uid).to_vec();
@@ -163,13 +131,7 @@ impl State {
         found
     }
 
-    /// Each of `roots` and every issue beneath it, as [`State::descendants`] finds them, each once
-    /// and after every issue beneath it: children in the order replay made them, which is the
-    /// order of their creates (never their ids', which share a millisecond in random order), roots
-    /// in the order given. A merged cycle is followed until it leads back to an issue already
-    /// listed. The walk keeps its own stack, so a deep tree cannot overflow the thread's.
     pub fn subtrees_leaf_up(&self, roots: &[EventId]) -> Vec<EventId> {
-        // the children still to visit, the last made first so that the first made pops first
         let pending = |uid: EventId| {
             let mut children = self.children(uid).to_vec();
             children.reverse();
@@ -196,7 +158,6 @@ impl State {
         listed
     }
 
-    /// The `blocks` targets of `issue` that are issues and not done, by sorted edge.
     pub fn direct_blockers(&self, issue: &Issue) -> Vec<&Issue> {
         let mut edges: Vec<&Edge> = issue.deps().keys().collect();
         edges.sort();
@@ -208,8 +169,6 @@ impl State {
             .collect()
     }
 
-    /// br's readiness rule: prerequisites block directly; an epic (only an epic) waits for its open
-    /// children; and an ancestor held by a prerequisite holds its descendants. Sorted by key.
     pub fn open_blockers(&self, issue: &Issue) -> Vec<&Issue> {
         let mut found: HashMap<EventId, &Issue> = self
             .direct_blockers(issue)
@@ -242,9 +201,6 @@ impl State {
         blockers
     }
 
-    /// Whether `issue` is ready, with `held` the tracker's [`State::readiness`]: open, nobody holds
-    /// it, nothing blocks it and its status is not disputed. The one rule `ready`, `prime`'s count
-    /// and [`State::ready`] keep.
     pub fn is_ready(&self, held: &Readiness<'_>, issue: &Issue) -> bool {
         issue.status() == status::OPEN
             && issue.claim().is_none()
@@ -252,10 +208,6 @@ impl State {
             && !self.disputed(issue, Field::Status)
     }
 
-    /// What `bead ready` lists: open issues in scope that nobody holds, nothing blocks and whose
-    /// status is not disputed, by priority, then creation time, then key. Readiness is judged on the
-    /// whole tracker, so a blocker outside the scope still holds an issue inside it, and once for
-    /// every issue ([`State::readiness`]) rather than candidate by candidate.
     pub fn ready(&self, scope: ReadyScope) -> Vec<&Issue> {
         let beneath = match scope {
             ReadyScope::All => None,
@@ -275,8 +227,6 @@ impl State {
         items
     }
 
-    /// Every elementary cycle of the graph (Johnson's algorithm), each written from its smallest
-    /// member's key, at most [`MAX_CYCLES`] of them.
     pub fn cycles(&self, edges: Edges) -> Vec<Vec<String>> {
         let follow = |uid: &EventId| -> Vec<EventId> {
             match edges {
@@ -312,7 +262,6 @@ impl State {
     }
 }
 
-/// Sorts as `bead list` and `bead ready` list: by priority (`true` is 1), creation time, then key.
 pub fn sort_for_listing(items: &mut [&Issue]) {
     items.sort_by(|a, b| {
         (a.priority().cmp(&b.priority()))
@@ -321,15 +270,12 @@ pub fn sort_for_listing(items: &mut [&Issue]) {
     });
 }
 
-/// When an issue was created, as listings sort it: borrowed, since a sort asks it of each issue
-/// about log₂ N times (roll-lqjj.24).
 fn created(issue: &Issue) -> &str {
     (issue.get(Field::CreatedAt))
         .and_then(Value::as_str)
         .unwrap_or_default()
 }
 
-/// What a register of `field` shows of `value`: a status register's status, any other's value.
 fn shown(field: Field, value: &Value) -> Value {
     if field == Field::Status {
         value.get("status").cloned().unwrap_or(Value::Null)
@@ -338,9 +284,6 @@ fn shown(field: Field, value: &Value) -> Value {
     }
 }
 
-/// The reason a `status` value of a close was closed with, when it was given one: what tells two
-/// closes apart, beside the status. A delete's reason is not one: two deletes are one tombstone,
-/// each reason kept in `delete_reason`, as the maintainer's decision is of closes alone.
 fn given_reason(field: Field, value: &Value) -> Option<Value> {
     (field == Field::Status && value.get("status") == Some(&Value::from(status::CLOSED)))
         .then(|| value.get("close_reason"))
@@ -349,9 +292,6 @@ fn given_reason(field: Field, value: &Value) -> Option<Value> {
         .cloned()
 }
 
-/// What two values of `field` are compared by: a `status` by the status and the reason it was
-/// closed with (two closes with different reasons are a conflict, settled by a close that saw
-/// both), never by `closed_at`, which two closes give apart always; any other field whole.
 fn compared(field: Field, value: &Value) -> Value {
     match given_reason(field, value) {
         Some(reason) => Value::from(vec![shown(field, value), reason]),
@@ -359,8 +299,6 @@ fn compared(field: Field, value: &Value) -> Value {
     }
 }
 
-/// Whether `register`, of `field`, holds values two writers left different, as conflicts compare
-/// them: what a projection keeps of a long field whose texts it has not read (roll-lqjj.6).
 pub(crate) fn split(field: Field, register: &IdMap<Value>) -> bool {
     register.len() > 1 && {
         let distinct: HashSet<String> = (register.values())
@@ -370,13 +308,10 @@ pub(crate) fn split(field: Field, register: &IdMap<Value>) -> bool {
     }
 }
 
-/// Sorted-key JSON used to compare conflicting values.
 fn dumps(value: &Value) -> String {
     json::write(value, Format::SORTED_ASCII).unwrap_or_else(|_| format!("{value:?}"))
 }
 
-/// Tarjan's strongly connected components, without recursion, over `nodes` in order: only the
-/// components that can hold a cycle, each sorted.
 pub(crate) fn strongly_connected<N, F>(nodes: &[N], edges: &F) -> Vec<Vec<N>>
 where
     N: Clone + Ord + Hash,
@@ -440,8 +375,6 @@ where
     out
 }
 
-/// Enumerates elementary cycles using iterative Johnson's algorithm. Each begins at its smallest
-/// member; return at most [`MAX_CYCLES`] in deterministic traversal order.
 pub fn find_cycles<N, F>(nodes: &[N], edges: &F) -> Vec<Vec<N>>
 where
     N: Clone + Ord + Hash,
@@ -489,7 +422,6 @@ where
             work.pop();
             path.pop();
             if closed.contains(&node) {
-                // A cycle went through here: everything waiting on it may try again.
                 let mut queue = vec![node];
                 while let Some(unblocked) = queue.pop() {
                     if blocked.remove(&unblocked) {
@@ -502,7 +434,6 @@ where
                 }
             }
         }
-        // Cycles through `start` are all found; the rest live in what remains.
         component.remove(&start);
         let remaining: Vec<N> = component.iter().cloned().collect();
         let within = |uid: &N| inside(uid, &component);

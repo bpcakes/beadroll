@@ -1,13 +1,7 @@
-//! G17: the first sync of a new tracker and a claim work under a translated git: bead runs its
-//! private repository's git in the C locale.
-
 use std::process::Command;
 
 use beadroll_test_support::{Json, Machine, Sandbox, parse_json};
 
-/// A locale in which this git prints a translated "couldn't find remote
-/// ref", or `None`. git answers for itself: a fetch of a ref the sandbox's remote does not have,
-/// with no user or system config, under each locale in turn.
 fn translated_locale(sandbox: &Sandbox) -> Option<&'static str> {
     ["de_DE.UTF-8", "fr_FR.UTF-8"].into_iter().find(|locale| {
         let inherited =
@@ -35,9 +29,6 @@ fn translated_locale(sandbox: &Sandbox) -> Option<&'static str> {
     })
 }
 
-/// G17: fetch must recognise an unpublished journal even when checkout-side git uses German
-/// or French messages. Otherwise the first sync and every claim fail until another machine
-/// publishes. Where git has neither translation the test fails, having nothing to run under.
 #[test]
 #[ignore = "needs locales and git's translations: nextest's locales profile runs it"]
 fn first_sync_and_claim_work_under_a_translated_git() {
@@ -48,7 +39,6 @@ fn first_sync_and_claim_work_under_a_translated_git() {
     for (name, value) in [("LANG", locale), ("LC_ALL", locale), ("LANGUAGE", "")] {
         a.extra.insert(name.into(), value.into());
     }
-    // kept local, so the sync below is the push under this locale
     a.bead(["init", "--prefix", "lo", "--offline"]);
     let created = a.bead(["create", "x", "--offline"]).expect("the new issue");
     let key = created["id"].as_str().expect("the issue's id").to_owned();

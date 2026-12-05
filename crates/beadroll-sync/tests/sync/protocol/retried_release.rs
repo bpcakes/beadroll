@@ -1,13 +1,9 @@
-//! A release confirmed here but cut off before its pending twin was removed is
-//! recognised as done when it is run again (Q03).
-
 use beadroll_core::code::Code;
 use beadroll_store::{claim_files, detect_actor, find_workspace, pending_files};
 use beadroll_test_support::Machine;
 
 use crate::support::{release_command, sandbox, settings, text};
 
-/// Q03: a final attempt plus its pending twin must be recognised as accepted.
 #[test]
 fn crash_after_confirmation_before_cleanup_is_idempotent() {
     let sandbox = sandbox();
@@ -16,7 +12,6 @@ fn crash_after_confirmation_before_cleanup_is_idempotent() {
     let key = text(&a.bead(["create", "release once"]).unwrap()["id"]);
     a.bead(["claim", &key]);
 
-    // the release counts here, and fails before its pending twin is removed
     let settings = settings(
         &a,
         &[("BEAD_FAILPOINTS", "ownership.after-confirm=error(IO)")],

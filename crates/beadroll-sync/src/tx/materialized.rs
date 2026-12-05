@@ -1,6 +1,3 @@
-//! A transaction has one materialized view. Once incremental application cannot reproduce replay,
-//! it stays on replay; a failed read or application leaves it ready to retry from the journal.
-
 use beadroll_core::journal::JournalOrder;
 use beadroll_core::projection::{Appended, Extended, Projection, Record};
 use beadroll_core::replay::replay;
@@ -14,7 +11,6 @@ pub(super) enum Materialized {
     Projected {
         projection: Box<Projection>,
         applied: usize,
-        // Dropped after the actual view; present only in unit tests of lock lifetimes.
         #[cfg(test)]
         drop_probe: Option<super::tests::DropProbe>,
     },
@@ -38,7 +34,6 @@ impl Materialized {
         }
     }
 
-    /// How many of the transaction's emitted events its state applies: none where there is none.
     pub(super) fn applied(&self) -> usize {
         match self {
             Self::Projected { applied, .. } | Self::Replayed { applied, .. } => *applied,
@@ -61,8 +56,6 @@ impl Materialized {
             }
             _ => {}
         }
-        // Leave the view ready to replay on error. Only an extendable projection needs a
-        // batch of its own. Full replay reads the original records below.
         if let Self::Projected {
             projection,
             applied,

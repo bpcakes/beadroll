@@ -1,19 +1,12 @@
-//! Deterministic MT19937 draws with integer seeding, ranges, choices and weighted choices.
-//! The stream and sampling rules preserve recorded stress scenarios.
-
-/// The words of the generator's state, and the offset of its second tap.
 const N: usize = 624;
 const M: usize = 397;
 
-/// The generator: its state, and the next word to temper.
 pub(crate) struct Rng {
     state: [u32; N],
     index: usize,
 }
 
 impl Rng {
-    /// Seeds `init_by_array` with the seed's 32-bit words, least significant
-    /// first (`random_seed`).
     pub(crate) fn new(seed: u64) -> Rng {
         let (low, high) = ((seed & 0xffff_ffff) as u32, (seed >> 32) as u32);
         let key: &[u32] = if high == 0 { &[low] } else { &[low, high] };
@@ -25,7 +18,6 @@ impl Rng {
         rng
     }
 
-    /// `init_genrand(s)`.
     fn init_genrand(&mut self, s: u32) {
         self.state[0] = s;
         for i in 1..N {
@@ -37,7 +29,6 @@ impl Rng {
         self.index = N;
     }
 
-    /// `init_by_array(key)`.
     fn init_by_array(&mut self, key: &[u32]) {
         self.init_genrand(19_650_218);
         let mt = &mut self.state;
@@ -70,7 +61,6 @@ impl Rng {
         mt[0] = 0x8000_0000;
     }
 
-    /// `genrand_uint32`: the next 32 random bits, the state regenerated every 624 words.
     fn next_u32(&mut self) -> u32 {
         if self.index >= N {
             for k in 0..N {
@@ -88,8 +78,6 @@ impl Rng {
         y ^ (y >> 18)
     }
 
-    /// `getrandbits(k)` for `k` from 1 to 64: whole words, least significant first, the last one
-    /// cut to its top bits.
     fn getrandbits(&mut self, k: u32) -> u64 {
         if k <= 32 {
             return u64::from(self.next_u32() >> (32 - k));
@@ -98,15 +86,12 @@ impl Rng {
         low | (u64::from(self.next_u32() >> (64 - k)) << 32)
     }
 
-    /// `random()`: 53 random bits as a float in [0, 1).
     fn random(&mut self) -> f64 {
         let a = f64::from(self.next_u32() >> 5);
         let b = f64::from(self.next_u32() >> 6);
         (a * 67_108_864.0 + b) * (1.0 / 9_007_199_254_740_992.0)
     }
 
-    /// `randrange(n)` (`_randbelow`): an integer in `0..n`, drawn as `n.bit_length()` random bits
-    /// until one is below `n`.
     pub(crate) fn below(&mut self, n: usize) -> usize {
         assert!(n > 0, "a choice among nothing");
         let n = n as u64;
@@ -119,18 +104,14 @@ impl Rng {
         }
     }
 
-    /// `randrange(start, stop)`.
     pub(crate) fn range(&mut self, start: usize, stop: usize) -> usize {
         start + self.below(stop - start)
     }
 
-    /// `choice(items)`.
     pub(crate) fn choice<'a, T>(&mut self, items: &'a [T]) -> &'a T {
         &items[self.below(items.len())]
     }
 
-    /// `choices(items, weights)[0]`: `random() * total` placed among the cumulative weights by
-    /// `bisect_right`, whose search stops short of the last one (`hi = n - 1`).
     pub(crate) fn weighted<T: Copy>(&mut self, items: &[(T, usize)]) -> T {
         let cumulative: Vec<f64> = (items.iter())
             .scan(0, |sum, &(_, weight)| {
@@ -152,7 +133,6 @@ impl Rng {
     }
 }
 
-/// Recorded 32-bit stream words for one-word, zero and two-word seeds.
 #[test]
 fn words_match_recorded_seed_streams() {
     let words = |seed, n| {
@@ -175,7 +155,6 @@ fn words_match_recorded_seed_streams() {
     );
 }
 
-/// Recorded floats and wide integer draws.
 #[test]
 fn floats_and_wide_draws_match_recorded_values() {
     let mut rng = Rng::new(0);
@@ -189,8 +168,6 @@ fn floats_and_wide_draws_match_recorded_values() {
     assert_eq!(rng.below(1_000_000_000_000), 317_471_819_536);
 }
 
-/// Expected model draws from a worker seed: weighted action, choice among 36, ranges 5 and
-/// 40–100, and choice among one.
 #[test]
 fn model_draws_match_recorded_scenarios() {
     let weights = [28, 8, 6, 14, 6, 5, 5, 5, 8, 5, 4, 6];

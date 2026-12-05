@@ -1,9 +1,3 @@
-//! Segments, torn tails, rotation, reader/writer races and initial machine identity, as several
-//! processes meet them. Build-specific failpoints stop claims before publication, readers around
-//! journal and pending reads, and identity creation before linking. The `pause-until` handshake
-//! exposes each boundary; `@always` pauses every hit. Direct damage tests using the selected binary
-//! are in `damaged`.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -15,12 +9,8 @@ use beadroll_test_support::{
 
 mod damaged;
 
-/// How a test makes its machines: `Machine::new`, which runs the bead under test, or
-/// `crate::rust_only` for a test that stops bead at a failpoint.
 type Make = fn(&Sandbox, &str) -> Machine;
 
-/// Machine `storage-a`, made by `make`, has initialised the tracker `ex` and
-/// created the issue the tests work on, `storage survivor`. Returns the machine and the issue's id.
 fn set_up(sandbox: &Sandbox, make: Make) -> (Machine, String) {
     let a = make(sandbox, "storage-a");
     a.bead(["init", "--prefix", "ex"]);
@@ -29,7 +19,6 @@ fn set_up(sandbox: &Sandbox, make: Make) -> (Machine, String) {
     (a, key)
 }
 
-/// `own`: this machine's id, as `bead info` reports it.
 fn own(machine: &Machine) -> String {
     let info = machine.bead(["info"]).expect("bead info prints a record");
     info["machine"]
@@ -38,7 +27,6 @@ fn own(machine: &Machine) -> String {
         .to_owned()
 }
 
-/// `two`: a publishes its tracker, and a second machine, `storage-b`, made by `make`, syncs it.
 fn two(sandbox: &Sandbox, a: &Machine, make: Make) -> Machine {
     a.bead(["sync"]);
     let b = make(sandbox, "storage-b");
@@ -46,13 +34,11 @@ fn two(sandbox: &Sandbox, a: &Machine, make: Make) -> Machine {
     b
 }
 
-/// The segments of the machine's own journal, sorted by path.
 fn segments(machine: &Machine) -> Vec<PathBuf> {
     let folder = machine.store().join("events").join(own(machine));
     segments_in(&folder)
 }
 
-/// The machine's own journal, each segment's bytes by its path.
 fn journal(machine: &Machine) -> BTreeMap<PathBuf, Vec<u8>> {
     segments(machine)
         .into_iter()
@@ -63,32 +49,27 @@ fn journal(machine: &Machine) -> BTreeMap<PathBuf, Vec<u8>> {
         .collect()
 }
 
-/// The machine's pending attempt files, sorted by path.
 fn pending(machine: &Machine) -> Vec<PathBuf> {
     glob_ending(&machine.store().join("pending"), ".json")
 }
 
-/// The events of the attempt file `path`, one JSON document a line.
 fn events(path: &Path) -> Vec<Json> {
     let text = std::fs::read_to_string(path).expect("an attempt file");
     let lines = text.lines().map(|line| parse_json(line).expect("an event"));
     lines.collect()
 }
 
-/// The claim returned when `machine` claims `key`.
 fn claim(machine: &Machine, key: &str) -> Json {
     let claimed = machine.bead(["claim", key]).expect("the claimed issue");
     json_member(&claimed[0], "claim").clone()
 }
 
-/// The first issue a `show --json` printed.
 fn shown(run: &Run) -> Json {
     let printed = parse_json(&run.stdout)
         .unwrap_or_else(|error| panic!("bead printed no JSON ({error}): {}", run.stdout));
     printed[0].clone()
 }
 
-/// The `.replica.*.tmp` files an identity is written to before it is linked into place.
 fn identity_temporaries(home: &Path) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(home) else {
         return Vec::new();
@@ -101,9 +82,6 @@ fn identity_temporaries(home: &Path) -> Vec<PathBuf> {
     paths.filter(|path| named(path)).collect()
 }
 
-/// A refused claiming update leaves the journal byte-identical before, during and after the
-/// attempt; a reader must see no partial state. Pause the update at its first `publish.before`
-/// and the reader at each `journal.after-enumerate`, between listing and reading segments.
 #[test]
 fn refused_claiming_update_leaves_the_journal_untouched_under_a_reader() {
     let sandbox = crate::sandbox();
@@ -174,9 +152,6 @@ fn refused_claiming_update_leaves_the_journal_untouched_under_a_reader() {
     assert_eq!(a.show(&key)["title"].as_str(), Some("storage survivor"));
 }
 
-/// An unlocked journal/pending snapshot must not promote a refused claim. Pause the claim at its
-/// first `publish.before` and the reader at every `view.before-load-pending`, after replay and
-/// before pending attempts are loaded.
 #[test]
 fn reader_never_confirms_a_claim_whose_push_was_rejected() {
     let sandbox = crate::sandbox();
@@ -217,17 +192,12 @@ fn reader_never_confirms_a_claim_whose_push_was_rejected() {
     );
 }
 
-/// Separate workspace locks share one newly created replica identity. Pause the first process at
-/// every `identity.before-link`, after writing the temporary identity but before linking it into
-/// place, then run a second bead normally.
 #[test]
 fn machine_identity_first_use_is_atomic_across_workspaces() {
     let sandbox = crate::sandbox();
     let _ = set_up(&sandbox, crate::rust_only);
     let fresh = crate::rust_only(&sandbox, "identity-fresh");
     let gate = Gate::new(&sandbox, "identity");
-    // offline: these are workspaces named beside the tracker `set_up` published, which `init`
-    // online refuses to start a second tracker against; the machine's identity is what is tested
     let init = |workspace: &str| {
         let init = fresh.cmd(["init", "--offline", "--json"]);
         init.env("BEAD_WORKSPACE", workspace)
@@ -237,7 +207,6 @@ fn machine_identity_first_use_is_atomic_across_workspaces() {
     let mut first = pausing.spawn(ProcessGroup::Own);
     first.wait_for(&gate.ready(), Duration::from_secs(10));
     let mut second = init("identity-two").spawn(ProcessGroup::Own);
-    // a correct implementation may wait for the creator
     let second_done = second.within(Duration::from_secs(2));
     gate.open();
     let second_out = second_done.unwrap_or_else(|| second.communicate(Duration::from_secs(10)));
@@ -272,15 +241,12 @@ fn machine_identity_first_use_is_atomic_across_workspaces() {
     );
 }
 
-/// SIGKILL before linking the identity must leave it absent or complete and allow later writes.
-/// Pause at each `identity.before-link` and kill the process group there.
 #[test]
 fn machine_identity_can_recover_from_first_use_crash() {
     let sandbox = crate::sandbox();
     let _ = set_up(&sandbox, crate::rust_only);
     let fresh = crate::rust_only(&sandbox, "identity-killed");
     let gate = Gate::new(&sandbox, "identity-killed");
-    // offline, as in the test above: a workspace named beside the published tracker
     let init = || {
         let init = fresh.cmd(["init", "--offline", "--json"]);
         init.env("BEAD_WORKSPACE", "identity-crash")

@@ -1,7 +1,3 @@
-//! What `timing --sync`, `--read` and `--merge` run `bead` on: a scratch checkout whose origin is a
-//! local bare repository, a scratch `BEAD_HOME`, and in it the store of a history `timing --replay`
-//! generates, as a store holds it.
-
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -11,10 +7,8 @@ use super::history::{Files, segments};
 use super::memory::{self, Peaks};
 use crate::workspace::{self, Failure};
 
-/// How many runs each figure is the best of.
 pub(super) const RUNS: usize = 5;
 
-/// The profile xtask was built in, which the `bead` it builds shares.
 pub(super) fn profile() -> &'static str {
     if cfg!(debug_assertions) {
         "debug"
@@ -23,23 +17,18 @@ pub(super) fn profile() -> &'static str {
     }
 }
 
-/// The workspace the store is opened as.
 const WORKSPACE: &str = "timing";
 
-/// The `bead` measured: `BEAD_UNDER_TEST`, else the one Cargo builds in xtask's own profile.
 pub(super) fn bead() -> Result<PathBuf, Failure> {
     workspace::bead()
 }
 
-/// What the store was given.
 pub(super) struct Layout {
     pub(super) segments: usize,
     pub(super) attempts: usize,
     pub(super) bytes: usize,
 }
 
-/// Writes `files` into `store` as bead holds them: each machine's journal cut into segments, a new
-/// one started once the last has reached `rotate` bytes, and its attempt files.
 pub(super) fn write_store(store: &Path, files: &[Files], rotate: usize) -> Result<Layout, Failure> {
     let mut layout = Layout {
         segments: 0,
@@ -70,7 +59,6 @@ pub(super) fn write_store(store: &Path, files: &[Files], rotate: usize) -> Resul
     Ok(layout)
 }
 
-/// A checkout whose origin is a local bare repository, and a scratch `BEAD_HOME`.
 pub(super) struct World {
     bead: PathBuf,
     checkout: PathBuf,
@@ -105,12 +93,10 @@ impl World {
         })
     }
 
-    /// The store, as `BEAD_WORKSPACE` names it.
     pub(super) fn store(&self) -> PathBuf {
         self.home.join(WORKSPACE)
     }
 
-    /// How many bytes the store's file `name` holds (`projection`, `projection-texts`).
     pub(super) fn stored_bytes(&self, name: &str) -> Result<u64, Failure> {
         let path = self.store().join(name);
         let metadata =
@@ -118,14 +104,10 @@ impl World {
         Ok(metadata.len())
     }
 
-    /// `bead ARGS` in the checkout, on the scratch store ([`isolated`]); a failure fails the
-    /// timing.
     pub(super) fn bead(&self, args: &[&str]) -> Result<(), Failure> {
         self.output(args, None).map(drop)
     }
 
-    /// What `bead ARGS` printed, run as [`World::bead`] runs it, with `failpoints` as its
-    /// `BEAD_FAILPOINTS` when given.
     pub(super) fn output(
         &self,
         args: &[&str],
@@ -155,10 +137,6 @@ impl World {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
-    /// How long `bead ARGS` took, in seconds, and what it held at its peak: its resident set, as
-    /// `/usr/bin/time` reports it when it exits (`None` where there is no such report), and its
-    /// heap when `counted` is xtask's own executable, which runs it as `cargo xtask bead` does
-    /// ([`memory::bead`]).
     pub(super) fn peaks(
         &self,
         args: &[&str],
@@ -192,7 +170,6 @@ impl World {
                 .output()
         };
         let clock = Instant::now();
-        // no /usr/bin/time here: the heap is still xtask's to say
         let (output, timed) = match run(true) {
             Ok(output) => (output, true),
             Err(_) => (
@@ -216,25 +193,20 @@ impl World {
         Ok((seconds, peaks))
     }
 
-    /// A local write, not published: a comment on the history's first issue.
     pub(super) fn write(&self, text: &str) -> Result<(), Failure> {
         self.bead(&["comments", "add", "ex-1", text, "--offline"])
     }
 
-    /// Takes the checkout's origin away, the remote its store publishes to, so that the store has
-    /// none: a write that is not `--offline` then publishes nowhere (roll-lqjj.50).
     pub(super) fn without_remote(&self) -> Result<(), Failure> {
         git(&self.checkout, &["remote", "remove", "origin"])
     }
 
-    /// How long `bead ARGS` took, in seconds.
     pub(super) fn timed(&self, args: &[&str]) -> Result<f64, Failure> {
         let clock = Instant::now();
         self.bead(args)?;
         Ok(clock.elapsed().as_secs_f64())
     }
 
-    /// Removes the store's file `name` (`projection`, `sync.git/journal-memo`), if it is there.
     pub(super) fn forget(&self, name: &str) -> Result<(), Failure> {
         let path = self.store().join(name);
         match std::fs::remove_file(&path) {
@@ -244,8 +216,6 @@ impl World {
         }
     }
 
-    /// Another machine on the same remote, under `dir`: a checkout cloned from it and a
-    /// `BEAD_HOME` of its own, where it opens the same workspace.
     pub(super) fn another(&self, dir: &Path) -> Result<World, Failure> {
         let origin = self.checkout.with_file_name("origin.git");
         let checkout = dir.join("work");
@@ -263,8 +233,6 @@ impl World {
     }
 }
 
-/// `program`, run with none of this shell's `BEAD_*` and `GIT_*` variables: they would take bead
-/// to another store, or git to another repository (`GIT_DIR`), than the scratch ones.
 pub(super) fn isolated(program: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new(program);
     for (key, _) in std::env::vars_os() {
@@ -276,8 +244,6 @@ pub(super) fn isolated(program: impl AsRef<OsStr>) -> Command {
     command
 }
 
-/// `git ARGS` in `dir`, in the scratch repositories alone ([`isolated`]); a failure fails the
-/// timing.
 pub(super) fn git(dir: &Path, args: &[&str]) -> Result<(), Failure> {
     let output = isolated("git")
         .args(args.iter().map(OsStr::new))
@@ -344,7 +310,6 @@ mod tests {
                 let data = std::fs::read(path).unwrap();
                 assert!(data.ends_with(b"\n"), "whole lines only");
                 if n + 1 < segments.len() {
-                    // full: the line that reached the size is the last one written to it
                     assert!(data.len() >= 4096);
                     let before_last = data[..data.len() - 1].iter().rposition(|b| *b == b'\n');
                     assert!(before_last.map_or(0, |at| at + 1) < 4096);

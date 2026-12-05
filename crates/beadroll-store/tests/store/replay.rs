@@ -1,5 +1,3 @@
-//! Store replay and isolation tests.
-
 mod refs_and_isolation {
     use beadroll_core::json::Object;
     use beadroll_core::json::Value;
@@ -36,7 +34,6 @@ mod workspace_isolation {
     use beadroll_test_support::events::Event;
     use beadroll_test_support::{Json, json};
 
-    /// The first audit's history: an `init` and the issue `au-one` on machine `seed`.
     fn audit_events() -> (Vec<Json>, String) {
         let id = |n: u64| beadroll_test_support::events::id_at(1_790_000_000_000 + n, n);
         let actor = json!({"agent": "codex", "thread": "seed-thread"});
@@ -54,7 +51,6 @@ mod workspace_isolation {
         (vec![init, create], id(2))
     }
 
-    /// The same event ids in two workspaces replay independently.
     #[test]
     fn reused_event_ids_are_isolated_across_workspaces() {
         let (events, issue) = audit_events();

@@ -1,7 +1,3 @@
-//! A store's projection answers as its journal replayed, whatever happened to either: records
-//! appended, files replaced or rewritten, a projection damaged, cut, removed or written by another
-//! build. Every answer is checked against replay.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -24,12 +20,10 @@ use crate::workspace::Workspace;
 
 const HERE: &str = "0000aa01";
 
-/// A store under `home`, its projection kept for `build` (`None`: none kept).
 fn store(home: &Path, build: Option<&str>) -> Workspace {
     failing(home, build, None)
 }
 
-/// [`store`], with the failpoints `failpoints`.
 fn failing(home: &Path, build: Option<&str>, failpoints: Option<&str>) -> Workspace {
     let mut settings = Settings::at_home(home, failpoints);
     settings.build = build.map(str::to_owned);
@@ -71,7 +65,6 @@ fn title(n: u128, deps: &[u128], issue: u128, title: &str) -> Value {
     event(n, deps, "set", issue, data)
 }
 
-/// A tracker of two issues, the second retitled: the frontier is event 4.
 fn begun(ws: &Workspace) {
     let mut init = Object::new();
     init.insert("prefix".into(), Value::from("pr"));
@@ -84,7 +77,6 @@ fn begun(ws: &Workspace) {
     append_events(ws, HERE, &events).unwrap();
 }
 
-/// What a state answers: its issues by key, its integrity reports, its renames.
 fn answers(state: &State) -> String {
     let issues: Vec<String> = (state.issues_by_key().iter())
         .map(|issue| format!("{issue:?}"))
@@ -92,8 +84,6 @@ fn answers(state: &State) -> String {
     format!("{issues:?} {:?} {:?}", state.integrity(), state.renames())
 }
 
-/// Whether `ws` answers as its journal replayed, through its projection, its texts read in, and
-/// through `view`.
 fn replays(ws: &Workspace) -> bool {
     let replayed = answers(&replay(load_journal(ws).unwrap()).unwrap());
     let mut projected = projection(ws).unwrap().into_state();
@@ -103,7 +93,6 @@ fn replays(ws: &Workspace) -> bool {
         && answers(&projected) == replayed
 }
 
-/// What the stored projection was made from, by path: each file's length.
 fn made(ws: &Workspace) -> Option<BTreeMap<String, u64>> {
     let stored = file::read(&projection_path(ws))?;
     Some(
@@ -117,9 +106,6 @@ fn segment(ws: &Workspace) -> PathBuf {
     ws.events_dir.join(HERE).join("000001.jsonl")
 }
 
-/// Moves the projection's own time back behind every file it was made from, so that none of them
-/// is settled before it: the file identities then vouch for nothing, as they do not when a command
-/// writes the projection in the timestamp tick of the files it has just read.
 fn unsettle(ws: &Workspace) {
     let earlier = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
     crate::testing::set_modified(&projection_path(ws), earlier);
@@ -135,7 +121,6 @@ fn a_projection_is_kept_and_read_back_as_the_journal_replayed() {
     let size = std::fs::metadata(segment(&ws)).unwrap().len();
     let expected = BTreeMap::from([(format!("{HERE}/000001.jsonl"), size)]);
     assert_eq!(made(&ws), Some(expected));
-    // read back: the same answers
     assert!(replays(&ws));
 }
 
@@ -168,17 +153,13 @@ fn a_journal_changed_otherwise_is_replayed() {
     let ws = store(home.path(), Some("this build"));
     begun(&ws);
     assert!(replays(&ws));
-    // rewritten in place, its length kept, the projection's own time behind it: nothing but the
-    // sum kept of the segment can say that its bytes are not the ones it was made from
     unsettle(&ws);
     let data = std::fs::read_to_string(segment(&ws)).unwrap();
     std::fs::write(segment(&ws), data.replace("renamed", "RENAMED")).unwrap();
     assert!(replays(&ws));
-    // replaced by a shorter one
     let lines: Vec<&str> = data.lines().take(3).collect();
     std::fs::write(segment(&ws), format!("{}\n", lines.join("\n"))).unwrap();
     assert!(replays(&ws));
-    // a line not yet whole: replayed, and nothing kept of it
     let before = made(&ws);
     let mut torn = std::fs::read(segment(&ws)).unwrap();
     torn.extend_from_slice(b"{\"v\": 1, \"id\"");
@@ -187,10 +168,6 @@ fn a_journal_changed_otherwise_is_replayed() {
     assert_eq!(made(&ws), before);
 }
 
-/// What a projection was made from and what its files look like now say whether it may be read:
-/// an identity settled before the projection was written stands on its own; one of the
-/// projection's own timestamp tick, which a rewrite in place at the same length could have kept,
-/// has its file read against the sum kept of it; and one with no sum has the journal replayed.
 #[test]
 fn an_identity_of_the_projections_own_tick_is_read_against_its_sum() {
     let path = format!("{HERE}/000001.jsonl");
@@ -219,10 +196,6 @@ fn an_identity_of_the_projections_own_tick_is_read_against_its_sum() {
     assert!(grown(&made(None), &now, 100).is_none(), "nothing summed");
 }
 
-/// An attempt file of the projection's own tick is the one it was made from only when its bytes
-/// sum to what was kept of them: its identity cannot say, since a rewrite in place that keeps its
-/// length keeps every part of it. Whether the identity moved is for the filesystem's clock to
-/// decide, so the sum is checked here, where it cannot be skipped.
 #[test]
 fn an_attempt_of_the_projections_own_tick_is_read_against_its_sum() {
     let home = tempfile::tempdir().unwrap();
@@ -237,18 +210,14 @@ fn an_attempt_of_the_projections_own_tick_is_read_against_its_sum() {
     let now = kept(&ws, &path, FileKey::of(&path), JournalFile::Attempt, None).unwrap();
     let was = |sum| Held { sum, ..now.clone() };
     let summed = was(Some(content_sum(&bytes)));
-    // the bytes it was made from: the file stands, and what is kept of it keeps that sum
     assert_eq!(resummed(&ws, &path, &summed, &now), Some(summed.clone()));
-    // other bytes than the ones summed, and nothing summed of it at all
     assert_eq!(resummed(&ws, &path, &was(Some([0; 16])), &now), None);
     assert_eq!(resummed(&ws, &path, &was(None), &now), None);
-    // another file at that path than the one listed
     let listed = Held {
         key: now.key.up_to(now.key.len() + 1),
         ..now.clone()
     };
     assert_eq!(resummed(&ws, &path, &summed, &listed), None);
-    // the bytes changed, its length kept: no sum of them is the one kept
     let changed = String::from_utf8(bytes)
         .unwrap()
         .replace("before", "AFTER!");
@@ -266,8 +235,6 @@ fn an_attempt_of_the_projections_own_tick_is_read_against_its_sum() {
     );
 }
 
-/// A cached claims listing says nothing about bytes. Keep the directory unchanged while an
-/// accepted attempt changes its title at the same length: projection must answer the new bytes.
 #[test]
 fn an_attempt_rewritten_in_place_invalidates_the_projection() {
     let home = tempfile::tempdir().unwrap();
@@ -313,7 +280,6 @@ fn a_new_lock_phase_lists_attempts_afresh() {
     assert!(!std::sync::Arc::ptr_eq(&first, &again));
 }
 
-/// Both a returned error and an unwinding caller release the OS lock and end cache reuse.
 #[test]
 fn leaving_a_lock_guard_ends_the_cache_phase_on_error_and_unwind() {
     let home = tempfile::tempdir().unwrap();
@@ -354,9 +320,6 @@ fn leaving_a_lock_guard_ends_the_cache_phase_on_error_and_unwind() {
     ));
 }
 
-/// An attempt bead writes is listed again whatever the claims directory's times say: one that
-/// gains a file within one tick of its listing keeps its identity, so the write forgets the names
-/// (Y01).
 #[test]
 fn an_attempt_written_here_is_listed_whatever_the_times_say() {
     let home = tempfile::tempdir().unwrap();
@@ -371,7 +334,6 @@ fn an_attempt_written_here_is_listed_whatever_the_times_say() {
     let when = std::fs::metadata(&claims).unwrap().modified().unwrap();
     write_attempt_file(&ws, &attempt(6), &[title(6, &[5], 2, "after")]).unwrap();
     assert_eq!(ws.claims.borrow().listed(), 0, "forgotten by the write");
-    // the directory's time put back where it was when it was listed
     crate::testing::set_modified(&claims, when);
     let both = crate::claim_files(&ws).unwrap();
     assert_eq!(&*both, &[attempt(5), attempt(6)]);
@@ -385,7 +347,6 @@ fn a_damaged_projection_is_never_trusted() {
     assert!(replays(&ws));
     let path = projection_path(&ws);
     let good = std::fs::read(&path).unwrap();
-    // every cut, and a byte changed anywhere, is no projection: replayed, and written again whole
     let mut damaged: Vec<Vec<u8>> = (0..good.len()).map(|cut| good[..cut].to_vec()).collect();
     for at in (0..good.len()).step_by(7) {
         let mut flipped = good.clone();
@@ -413,12 +374,10 @@ fn another_builds_projection_is_not_read() {
     let ws = store(home.path(), Some("one build"));
     begun(&ws);
     assert!(replays(&ws));
-    // another build replays, and keeps its own projection
     let other = store(home.path(), Some("another build"));
     assert!(replays(&other));
     let stored = file::read(&projection_path(&ws)).unwrap();
     assert_eq!(stored.made.build, "another build");
-    // a bead that keeps none reads none, and writes none
     std::fs::remove_file(projection_path(&ws)).unwrap();
     let none = store(home.path(), None);
     assert!(replays(&none));
@@ -442,7 +401,6 @@ fn a_projection_that_cannot_be_written_leaves_the_last_one() {
     assert!(replays(&ws));
     let before = std::fs::read(projection_path(&ws)).unwrap();
     append_events(&ws, HERE, &[title(5, &[4], 2, "later")]).unwrap();
-    // the volume is full as the next one is written
     let full = failing(
         home.path(),
         Some("this build"),
@@ -460,7 +418,6 @@ fn a_projection_that_cannot_be_written_leaves_the_last_one() {
             .any(|name| name.to_string_lossy().ends_with(".tmp")),
         "{left:?}"
     );
-    // the next command takes the appended record in, and keeps it
     assert!(replays(&ws));
     assert_ne!(std::fs::read(projection_path(&ws)).unwrap(), before);
 }
@@ -471,8 +428,6 @@ fn a_segment_rewritten_and_then_appended_to_is_replayed() {
     let ws = store(home.path(), Some("this build"));
     begun(&ws);
     assert!(replays(&ws));
-    // the second title rewritten where it is, its length kept, then a record appended: the same
-    // file, longer, but not what the projection was made from followed by more
     let data = std::fs::read_to_string(segment(&ws)).unwrap();
     std::fs::write(segment(&ws), data.replace("renamed", "RENAMED")).unwrap();
     append_events(&ws, HERE, &[title(5, &[4], 2, "later")]).unwrap();
@@ -501,8 +456,6 @@ fn an_earlier_segment_that_grows_is_replayed() {
     let second = ws.events_dir.join(HERE).join("000002.jsonl");
     std::fs::write(&second, line(&title(3, &[2], 2, "second"))).unwrap();
     assert!(replays(&ws));
-    // a record put in the first segment, behind the second's: in the journal it comes before it,
-    // and the second no longer builds on its predecessor
     let mut labels = Object::new();
     labels.insert("labels".into(), Value::Array(vec![Value::from("ops")]));
     let late = line(&event(4, &[3], "label_add", 2, labels));

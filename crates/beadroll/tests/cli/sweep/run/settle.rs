@@ -1,5 +1,3 @@
-//! Syncs each machine twice, compares their states and stops every remaining sandbox process.
-
 use std::collections::BTreeMap;
 use std::process::Command;
 
@@ -8,13 +6,9 @@ use beadroll_test_support::Json;
 use super::{Run, lock, shown};
 use crate::sweep::call::tail;
 
-/// What one machine shows once settled: its export, `show` of every issue, and its claims.
 type Seen = (String, Option<Json>, Vec<Json>);
 
 impl Run {
-    /// Two rounds of syncs everywhere; then every machine must show the same tracker (exports,
-    /// `show`, `claims`), with no integrity entries, waiting events or pending attempts, no sync
-    /// may have reported a forked journal, and no process of the sandbox may be left running.
     pub(super) fn settle(&self) {
         for _ in 0..2 {
             for (machine, thread) in self.machines() {
@@ -69,7 +63,6 @@ impl Run {
         self.stray_processes();
     }
 
-    /// m2 and m3 must agree with m1: exports, `show` of every issue, and claims.
     fn compare(&self, seen: &BTreeMap<&str, Seen>) {
         let first = &seen["m1"];
         for name in ["m2", "m3"] {
@@ -86,7 +79,6 @@ impl Run {
         }
     }
 
-    /// No process of the sandbox may outlive the schedule.
     fn stray_processes(&self) {
         let listing = Command::new("ps")
             .args(["-eo", "pid=,stat=,args="])
@@ -104,8 +96,6 @@ impl Run {
     }
 }
 
-/// The rows of `bead claims`, without the two fields that differ from machine to machine:
-/// `idle_minutes`, which moves with the clock, and `machine`, a local alias.
 fn claim_rows(listed: Option<&Json>) -> Vec<Json> {
     let rows = listed.and_then(|listed| listed["claims"].as_array());
     let rows = rows.unwrap_or_default().iter().filter_map(Json::as_object);

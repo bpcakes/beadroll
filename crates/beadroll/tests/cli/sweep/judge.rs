@@ -1,14 +1,9 @@
-//! Checks that each command's answer matches the remote state immediately afterward, refusals
-//! included. Refusal may also reflect the acting machine's unpublished writes; a concurrent
-//! follow-up may use the remote state before either operation.
-
 use beadroll_test_support::Json;
 
 use super::UNCERTAIN;
 use super::call::{Rc, Step};
 use super::run::{Earlier, OBS, Remote, Run};
 
-/// The refusals a command may answer with, when the remote agrees.
 const REFUSALS: [&str; 4] = [
     "NOT_OWNER",
     "ALREADY_CLAIMED",
@@ -16,50 +11,37 @@ const REFUSALS: [&str; 4] = [
     "VALIDATION",
 ];
 
-/// What the judge knows of a step: the owner label of whoever ran it, the issue it named, that
-/// issue on the remote and as the acting machine sees it.
 struct Facts<'a> {
     step: &'a Step,
     me: String,
-    /// `X` or `Z`, when the command names one of them.
     key: Option<char>,
-    /// The issue as the remote holds it.
     issue: Option<&'a Json>,
-    /// The remote's confirmed claim of it.
     held: Option<&'a Json>,
-    /// The remote's status of it.
     status: Option<&'a str>,
-    /// The issue as the acting machine sees it, including the remote state before a concurrent
-    /// follow-up.
     seen: Json,
 }
 
 impl Facts<'_> {
-    /// Whether the command line holds `word`.
     fn has(&self, word: &str) -> bool {
         self.step.argv.iter().any(|arg| arg == word)
     }
 
-    /// The owner of the remote claim, or its empty-state representation.
     fn holder(&self) -> String {
         self.held
             .map_or_else(|| "None".to_owned(), |held| text(&held["owner"]))
     }
 
-    /// Whether the remote's claim is held by someone other than the one who ran the step.
     fn held_by_other(&self) -> bool {
         self.held
             .is_some_and(|held| held["owner"].as_str() != Some(&self.me))
     }
 
-    /// Whether the acting machine shows a claim of someone other than the one who ran the step.
     fn seen_held_by_other(&self) -> bool {
         let local = &self.seen["claim"];
         local.truthy() && local["owner"].as_str() != Some(&self.me)
     }
 }
 
-/// A member rendered as text, using `None` for an absent value.
 fn text(value: &Json) -> String {
     match value {
         Json::Null => "None".to_owned(),
@@ -68,16 +50,11 @@ fn text(value: &Json) -> String {
     }
 }
 
-/// Whether a status says the issue is done: closed, or deleted.
 fn done(status: Option<&str>) -> bool {
     matches!(status, Some("closed" | "tombstone"))
 }
 
 impl Run {
-    /// Judges `step`, run by `who` (machine, thread), against `remote`, what the observer read
-    /// right after it. Exits 98, 99 and -9 (the fault itself) and the uncertain codes are excused,
-    /// and nothing is judged when the remote could not be read. `earlier`: the step ran beside
-    /// another, and its answer may rest on the remote before both.
     pub(super) fn judge(
         &self,
         step: &Step,
@@ -133,7 +110,6 @@ impl Run {
         }
     }
 
-    /// What the judge knows of `step`.
     fn facts<'a>(
         &self,
         step: &'a Step,
@@ -172,9 +148,6 @@ impl Run {
         facts
     }
 
-    /// A claim (or a takeover, or an update with `--claim`) reported done: the remote must hold
-    /// this actor's claim, or the issue closed when the update closed it, with everything the
-    /// update bundled.
     fn judge_claimed(&self, facts: &Facts<'_>) {
         if facts.has("--status") && facts.has("closed") {
             if facts.status != Some("closed") {
@@ -207,7 +180,6 @@ impl Run {
         }
     }
 
-    /// A close or a delete reported done, with no warning in its JSON: the remote must have it.
     fn judge_ended(&self, facts: &Facts<'_>, verb: &str) {
         let want = if verb == "close" {
             "closed"
@@ -226,8 +198,6 @@ impl Run {
         }
     }
 
-    /// A sync reported success: this machine's export must be the remote's (or, beside another
-    /// command, the remote's before both).
     fn judge_synced(&self, facts: &Facts<'_>, earlier: Option<&Earlier>) {
         let (step, machine) = (facts.step, self.machine(&facts.step.machine));
         let mine = self.call(
@@ -245,7 +215,6 @@ impl Run {
         }
     }
 
-    /// Records the step's answer as inconsistent with the remote, and why.
     fn bad(&self, facts: &Facts<'_>, why: &str) {
         let step = facts.step;
         let code = step.code.as_deref().unwrap_or("");
@@ -257,9 +226,6 @@ impl Run {
     }
 }
 
-/// Why a close or a delete that failed is inconsistent with the remote, if it is: the one refusal
-/// either gives, CLAIMED_BY_OTHER, needs another owner's claim on the remote or on the acting
-/// machine; any other failure is unexpected.
 fn refused_end(facts: &Facts<'_>) -> Option<String> {
     match facts.step.code.as_deref() {
         Some("CLAIMED_BY_OTHER") if facts.held_by_other() || facts.seen_held_by_other() => None,
@@ -271,9 +237,6 @@ fn refused_end(facts: &Facts<'_>) -> Option<String> {
     }
 }
 
-/// The issue as the actor sees it, for a step run beside another: a claim someone else held on the
-/// remote before both, which this actor does not hold now, counts as seen; so does an issue that
-/// was already closed or deleted.
 fn before_both(facts: &Facts<'_>, earlier: &Earlier) -> Json {
     let mut seen = facts.seen.clone();
     let before = facts.key.and_then(|key| earlier.remote.get(&key));
@@ -296,8 +259,6 @@ fn before_both(facts: &Facts<'_>, earlier: &Earlier) -> Json {
     seen
 }
 
-/// A close or delete refused as claimed by another is consistent only with another owner's claim,
-/// on the remote or on the acting machine; any other failure of either is unexpected.
 #[test]
 fn a_refused_close_is_checked_against_the_remote() {
     use beadroll_test_support::json;

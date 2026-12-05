@@ -1,5 +1,3 @@
-//! Applies a create and turns imported dependencies on its key into edges once the key exists.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Doing, Names, dangling_type};
@@ -14,7 +12,6 @@ use crate::state::{
 };
 use crate::time::event_time;
 
-/// Makes the issue a create names.
 pub(super) fn create(
     st: &mut State,
     k: &Knowledge,
@@ -24,23 +21,15 @@ pub(super) fn create(
     names: &Names,
 ) -> Result<(), KeySpace> {
     let eid = event.id;
-    // a child minted under its parent's key follows that parent's key now, and a key another
-    // machine's create took first gives way: settled here, before anything binds to it
-    // the parent named among its own causes, as every create a writer of the member makes names
-    // it: an older create may carry the member, naming any issue, seen or not, or seen through
-    // other events only, and keeps its key
     let follows = (create.parent)
         .filter(|parent| !create.imported && event.trace.deps().contains(parent))
         .and_then(|parent| followed(st, parent, &create.key));
-    // a key the create gives may be the one an import waits for, which it then satisfies; a key it
-    // follows to is no import's, and one an import waits for is passed over as an issue's is
     let taken = match &follows {
         Some(key) => st.claims_key(key),
         None => st.by_key.contains_key(&create.key),
     };
     let mut key = follows.unwrap_or_else(|| create.key.clone());
     if taken {
-        // Two machines minted the same key before they synced, or an import waits for it.
         key = st.free_key(&key, eid)?;
     }
     if key != create.key {
@@ -53,8 +42,6 @@ pub(super) fn create(
     }
     let mut issue = new_issue(event, create, key.clone(), who, when);
     st.by_key.insert(key.clone(), eid);
-    // What the import names of keys that have their issues becomes edges now; the rest waits. Its
-    // own key never settles what it names of itself.
     for dep in std::mem::take(&mut issue.dangling) {
         let target = (awaited(&dep))
             .and_then(|named| st.by_key.get(named))
@@ -64,45 +51,26 @@ pub(super) fn create(
             None => issue.dangling.push(dep),
         }
     }
-    // An import may have named this key before it existed: the entries that wait for it become
-    // edges, and nothing else waiting is visited (roll-lqjj.18). Each touches its own issue alone.
-    // The key is an issue's now, so it stays claimed, and a run that holds it stays true
-    // (`state::Runs`).
     for (uid, number) in st.awaiting.arrived(&key) {
         let Some(other) = st.issues.get_mut(&uid) else {
             continue;
         };
         if let Some(dep) = st.awaiting.take(other, number) {
             bind(k, names, other, &dep, eid);
-            // the edge's metadata is with its texts, read in for this (`Projection::texts_in`)
             other.texts_changed();
         }
     }
-    // Listed after the key's own entries are settled, so that what it names of itself waits.
     st.awaiting.wait(&issue);
     st.issues.insert(eid, Box::new(issue));
     Ok(())
 }
 
-/// How much longer merges may make each level of a key: a copy counts a number up past those other
-/// issues hold (as many digits as a tracker's count of issues has), or, at a level that is no
-/// number's (the root, or under a stem holding a newline), takes a prefix of its digest, shorter
-/// than a whole digest's 50 digits.
 const LEVEL_GROWTH: usize = 64;
 
-/// The key a child minted as `minted` under `parent`'s key, as its writer saw the tracker, has
-/// now: `parent`'s key with its own number (`t-x.15.1` under a parent now `t-x.16` is `t-x.16.1`),
-/// where it would read as a child of the issue that holds `t-x.15`. `None` when the parent's key is
-/// the one it was minted under, or `minted` has no number.
 fn followed(st: &State, parent: EventId, minted: &str) -> Option<String> {
     let (under, number) = child_number(minted)?;
     let now = st.issues.get(&parent)?.key();
-    // merges make a key a little longer at each of its levels at most (a number counted up past
-    // others, or a digest's prefix where the level is no number's): a parent whose key is longer
-    // than that is no merge's work, and is followed nowhere, so that no record makes a key more
-    // than a bounded multiple of its own (a chain of them would grow every key it makes)
     let levels = under.bytes().filter(|b| *b == b'.').count() + 1;
-    // saturating, so that a key of more dots than an address counts bounds alike everywhere
     let bounded = now.len()
         <= under
             .len()
@@ -110,9 +78,6 @@ fn followed(st: &State, parent: EventId, minted: &str) -> Option<String> {
     (now != under && bounded).then(|| format!("{now}.{number}"))
 }
 
-/// The issue a create makes, under `key`: a register for each field it carries, the status's
-/// holding its closed_at and close_reason too, its stamps (given, or of the create), and what an
-/// import brings (labels, extras, comments, dependencies on keys).
 fn new_issue(event: &Doing<'_>, create: &Create, key: String, who: &str, when: &str) -> Issue {
     let eid = event.id;
     let place = (event.what.place.as_ref())
@@ -132,7 +97,6 @@ fn new_issue(event: &Doing<'_>, create: &Create, key: String, who: &str, when: &
     };
     let stamps = Stamps {
         created_at: given(Field::CreatedAt).unwrap_or_else(|| Value::from(when)),
-        // an import's record that does not say has an unknown author, not the importer
         created_by: given(Field::CreatedBy).unwrap_or_else(|| {
             if create.imported {
                 Value::Null
@@ -144,8 +108,6 @@ fn new_issue(event: &Doing<'_>, create: &Create, key: String, who: &str, when: &
         own_closed_at: false,
         own_close_reason: false,
     };
-    // Each field it gives is kept in a register, which shows it, and nowhere else; a field it
-    // does not give shows its default until a write gives it a register (roll-lqjj.41).
     let mut reg = VecMap::default();
     for field in REGISTERS {
         if let Some(value) = given(field) {
@@ -192,7 +154,6 @@ fn new_issue(event: &Doing<'_>, create: &Create, key: String, who: &str, when: &
     }
 }
 
-/// An imported comment with uid defaulting to null, followed by the imported fields.
 fn imported_comment(comment: &Object) -> Comment {
     let mut members = Object::new();
     members.insert("uid".into(), Value::Null);
@@ -204,9 +165,6 @@ fn imported_comment(comment: &Object) -> Comment {
     Comment::Imported(members)
 }
 
-/// An imported dependency on a key that did not exist yet becomes a real edge to `target`, the issue
-/// that has the key, the moment the key exists, tagged with the create that carried it, so every
-/// machine derives the same edge and a later removal that saw that create can take it away.
 fn bind(k: &Knowledge, names: &Names, issue: &mut Issue, dep: &Value, target: EventId) {
     let uid = issue.uid;
     let kind = dangling_type(dep);
@@ -218,9 +176,9 @@ fn bind(k: &Knowledge, names: &Names, issue: &mut Issue, dep: &Value, target: Ev
         .flatten()
         .any(|removal| k.saw(*removal, uid));
     if taken_back {
-        return; // taken back before the target existed, by someone who had seen this import
+        return;
     }
-    let mut meta = Object::new(); // as dep_add stamps it
+    let mut meta = Object::new();
     meta.insert("created_at".into(), Value::from(event_time(uid.millis())));
     let creator = k.who(uid).unwrap_or_default();
     meta.insert("created_by".into(), Value::from(creator));

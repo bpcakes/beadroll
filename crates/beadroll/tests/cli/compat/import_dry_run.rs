@@ -1,13 +1,7 @@
-//! `--dry-run` of `bead init --import FILE` and `bead import FILE` (roll-dih8.26): what the import
-//! would do, every problem it would be refused for, and where the Beads tracker has changes the
-//! checkout lacks; nothing imported, no store started, no remote asked.
-
 use std::path::Path;
 
 use beadroll_test_support::{Json, Machine, code, git};
 
-/// A Beads export: ex-1 open, ex-2 in progress and waiting for ex-9, which it does not hold,
-/// ex-3 closed.
 const EXPORT: &str = concat!(
     "{\"id\":\"ex-1\",\"title\":\"one\",\"status\":\"open\"}\n",
     "{\"id\":\"ex-2\",\"title\":\"two\",\"status\":\"in_progress\",\"dependencies\":",
@@ -16,7 +10,6 @@ const EXPORT: &str = concat!(
     "\"closed_at\":\"2026-01-02T00:00:00Z\"}\n",
 );
 
-/// The tracker file `machine`'s checkout keeps, as Beads keeps it, holding `text`.
 fn beads_file(machine: &Machine, text: &str) -> String {
     let dir = machine.checkout().join(".beads");
     std::fs::create_dir_all(&dir).unwrap();
@@ -24,7 +17,6 @@ fn beads_file(machine: &Machine, text: &str) -> String {
     ".beads/issues.jsonl".to_owned()
 }
 
-/// `git commit ARGS` by an author named here, whatever identity this machine has or lacks.
 fn commit<'a>(args: &[&'a str]) -> Vec<&'a str> {
     let identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
     let mut command = identity.to_vec();
@@ -33,7 +25,6 @@ fn commit<'a>(args: &[&'a str]) -> Vec<&'a str> {
     command
 }
 
-/// Whether the remote publishes a tracker.
 fn published(origin: &Path) -> bool {
     !git(
         ["ls-remote", origin.to_str().unwrap(), "refs/beads/journal"],
@@ -42,7 +33,6 @@ fn published(origin: &Path) -> bool {
     .is_empty()
 }
 
-/// `bead ARGS --json` on `machine`, which must succeed: its answer.
 fn answer(machine: &Machine, args: &[&str]) -> Json {
     let run = machine.cmd(args.iter().chain(&["--json"])).run();
     assert_eq!(run.returncode(), 0, "{}", run.stderr);
@@ -61,8 +51,6 @@ fn init_says_what_it_would_import_and_writes_nothing() {
     assert_eq!(said["statuses"]["in_progress"].as_i64(), Some(1));
     assert_eq!(said["unowned"][0].as_str(), Some("ex-2"));
     assert_eq!(said["waiting"][0].as_str(), Some("ex-9"));
-    // nothing started here (bead makes a machine's home, `home-NAME`, with its first store) or
-    // there
     assert!(!sandbox.root().join("home-a").exists());
     assert!(!published(sandbox.origin()));
     let human = a.run(["init", "--import", &file, "--dry-run"]);
@@ -78,7 +66,6 @@ fn init_says_what_it_would_import_and_writes_nothing() {
         "{}",
         human.stdout
     );
-    // and the import does what it said
     let done = a.bead(["init", "--import", &file]).unwrap();
     assert_eq!(done["imported"].as_i64(), Some(3));
     assert!(published(sandbox.origin()));
@@ -88,7 +75,6 @@ fn init_says_what_it_would_import_and_writes_nothing() {
 fn every_problem_is_listed_and_the_dry_run_still_answers() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a");
-    // two Beads memory records, refused as memories, and a repeated id
     let text = format!(
         "{EXPORT}{{\"_type\":\"memory\",\"key\":\"a\",\"value\":\"x\"}}\n\
          {{\"_type\":\"memory\",\"key\":\"b\",\"value\":\"y\"}}\n{{\"id\":\"ex-1\",\"title\":\"again\"}}\n"
@@ -118,14 +104,10 @@ fn every_problem_is_listed_and_the_dry_run_still_answers() {
         "{}",
         human.stdout
     );
-    // the import refuses it as the dry run said, at the first problem
     let refused = a.run(["init", "--import", &file, "--json"]);
     assert_eq!(code(&refused), "VALIDATION", "{}", refused.stderr);
 }
 
-/// Run as a hook runs it, `GIT_DIR` and `GIT_INDEX_FILE` naming this checkout's, the dry run still
-/// asks each other worktree about its own files: one whose tracker change is committed on its own
-/// branch has nothing uncommitted, and is not named, whatever this checkout's index holds.
 #[test]
 fn a_worktree_is_judged_in_its_own_repository_whatever_the_callers_git_dir() {
     let sandbox = crate::sandbox();
@@ -171,16 +153,13 @@ fn branches_and_worktrees_with_tracker_changes_the_checkout_lacks_are_named() {
     let at = Some(checkout);
     git(["add", ".beads"], at);
     git(commit(&["-q", "-m", "tracker"]), at);
-    // behind HEAD: nothing it lacks
     git(["branch", "behind", "HEAD~1"], at);
-    // ahead: one commit that touches the tracker file, one that does not
     git(["checkout", "-q", "-b", "ahead"], at);
     let more = format!("{EXPORT}{{\"id\":\"ex-4\",\"title\":\"four\"}}\n");
     beads_file(&a, &more);
     git(commit(&["-q", "-am", "tracker work"]), at);
     git(commit(&["-q", "--allow-empty", "-m", "code work"]), at);
     git(["checkout", "-q", "-"], at);
-    // a worktree with tracker changes not committed, and one with none
     let changed = checkout.with_file_name("changed-tree");
     let clean = checkout.with_file_name("clean-tree");
     for (tree, branch) in [(&changed, "changed"), (&clean, "clean")] {
@@ -216,7 +195,6 @@ fn branches_and_worktrees_with_tracker_changes_the_checkout_lacks_are_named() {
         "{}",
         human.stdout
     );
-    // the same from deeper in the checkout: the file is the one at its top
     let sub = checkout.join("sub");
     std::fs::create_dir_all(&sub).unwrap();
     let from_sub = a
@@ -263,8 +241,6 @@ fn another_worktrees_index_is_left_as_it_is() {
         ],
         at,
     );
-    // the same bytes written again, dated later than the index: its index entry's stat data is
-    // stale, which a plain git status would refresh and write back
     let copy = tree.join(".beads/issues.jsonl");
     std::fs::write(&copy, std::fs::read(&copy).unwrap()).unwrap();
     let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
@@ -280,7 +256,6 @@ fn another_worktrees_index_is_left_as_it_is() {
     assert_eq!(std::fs::read(&index).unwrap(), before);
 }
 
-/// Every file in `store`, with its size and when it last changed: what a dry run must leave.
 fn files(store: &Path) -> Vec<(std::path::PathBuf, u64, std::time::SystemTime)> {
     let mut found = Vec::new();
     let mut folders = vec![store.to_path_buf()];
@@ -304,7 +279,6 @@ fn a_dry_run_writes_nothing_in_a_store_either() {
     let a = Machine::new(&sandbox, "a");
     let file = beads_file(&a, EXPORT);
     a.bead(["init", "--import", &file, "--offline"]);
-    // without its projection, a read would make it again and keep it: a dry run must not
     let store = a.store();
     for name in ["projection", "projection-texts"] {
         let _ = std::fs::remove_file(store.join(name));
@@ -345,8 +319,6 @@ fn init_dry_run_needs_an_import() {
     assert!(!sandbox.root().join("home-a").exists());
 }
 
-/// `--dry-run` plans only the import: `--tracked` or `--remote` beside it is `USAGE`, rather than
-/// accepted and not applied; `--prefix`, which decides what the import would start, it takes.
 #[test]
 fn a_dry_run_refuses_what_it_would_not_apply() {
     let sandbox = crate::sandbox();

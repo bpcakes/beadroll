@@ -1,6 +1,3 @@
-//! Which commits a merge brought into the default branch, asked of scratch repositories whose
-//! histories one `git fast-import` makes.
-
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::Write as _;
@@ -11,8 +8,6 @@ use std::sync::Arc;
 use beadroll_store::{DefaultBranch, Settings};
 use beadroll_test_support::{git, git_command};
 
-/// A history to import: commits numbered from 1 in the order they are added, each on a branch,
-/// with its parents (the first is the one its branch was at) and its date in seconds.
 #[derive(Default)]
 struct History {
     stream: String,
@@ -20,7 +15,6 @@ struct History {
 }
 
 impl History {
-    /// Adds a commit on `branch` with `parents`, dated `date`; its number.
     fn commit(&mut self, branch: &str, parents: &[usize], date: i64) -> usize {
         self.commits += 1;
         let mark = self.commits;
@@ -36,16 +30,12 @@ impl History {
         mark
     }
 
-    /// `count` commits on `branch`, each on the one before, the first on `from`, dated a second
-    /// apart from `date`; the last one's number.
     fn chain(&mut self, branch: &str, from: usize, count: usize, date: i64) -> usize {
         (0..count).fold(from, |parent, step| {
             self.commit(branch, &[parent], date + step as i64)
         })
     }
 
-    /// The history imported into a new repository in `dir`: the settings bead would have there,
-    /// and each commit's name by its number.
     fn import(&self, dir: &Path) -> (Arc<Settings>, BTreeMap<usize, String>) {
         let repo = dir.join("repo");
         git(["init", "-q", repo.to_str().unwrap()], None);
@@ -73,8 +63,6 @@ impl History {
     }
 }
 
-/// Settings as a `bead` started in `cwd` would have them, reading no configuration of the
-/// developer's and none of the repository the tests run in.
 fn settings_in(home: &Path, cwd: PathBuf) -> Arc<Settings> {
     let mut vars: BTreeMap<OsString, OsString> = std::env::vars_os()
         .filter(|(name, _)| {
@@ -98,15 +86,12 @@ fn settings_in(home: &Path, cwd: PathBuf) -> Arc<Settings> {
     Arc::new(settings.unwrap())
 }
 
-/// Which of the commits `numbers` name are merged, as [`DefaultBranch::merged`] answers.
 fn merged(settings: &Settings, names: &BTreeMap<usize, String>, numbers: &[usize]) -> Vec<bool> {
     let default = DefaultBranch::find(settings).unwrap().unwrap();
     let asked: Vec<&str> = numbers.iter().map(|n| names[n].as_str()).collect();
     default.merged(&asked).unwrap()
 }
 
-/// A default branch with a side branch merged into it, and a branch that is not: the settings,
-/// the names, and the numbers of `[root, m1, s1, s2, m2, merge, m3, unmerged]`.
 fn merged_side_branch(dir: &Path) -> (Arc<Settings>, BTreeMap<usize, String>, [usize; 8]) {
     let mut history = History::default();
     let root = history.commit("main", &[], 1_700_000_000);
@@ -121,8 +106,6 @@ fn merged_side_branch(dir: &Path) -> (Arc<Settings>, BTreeMap<usize, String>, [u
     (settings, names, [root, m1, s1, s2, m2, merge, m3, unmerged])
 }
 
-/// Only the commits of the side branch are merged: the default branch's own commits, the merge
-/// commit itself and a commit no default ref contains are not, asked together or one at a time.
 #[test]
 fn only_what_a_merge_brought_in_is_merged() {
     let dir = tempfile::tempdir().unwrap();
@@ -140,9 +123,6 @@ fn only_what_a_merge_brought_in_is_merged() {
     }
 }
 
-/// A name git cannot be asked about, or that is no commit's own, is never merged: an
-/// abbreviation, a revision expression, a name no object has, and a tag's name although the
-/// commit it tags is on the default branch or was merged into it.
 #[test]
 fn a_name_that_is_not_a_known_commits_is_not_merged() {
     let dir = tempfile::tempdir().unwrap();
@@ -172,8 +152,6 @@ fn a_name_that_is_not_a_known_commits_is_not_merged() {
     assert_eq!(default.merged(&[]).unwrap(), Vec::<bool>::new());
 }
 
-/// History decides, not commit dates: a commit the default branch was at stays its own, and one a
-/// merge brought in stays merged, when each is dated decades after everything made since.
 #[test]
 fn commit_dates_do_not_decide_what_is_merged() {
     let dir = tempfile::tempdir().unwrap();
@@ -194,9 +172,6 @@ fn commit_dates_do_not_decide_what_is_merged() {
     assert_eq!(merged(&settings, &names, &[on_side]), [true]);
 }
 
-/// A default branch longer than one walk covers still says what a recent merge brought in, once
-/// the walk has gone below where its branch started, and leaves unsaid what lies deeper than a
-/// walk goes: a merge of long ago is not found, and never guessed.
 #[test]
 fn a_long_history_names_recent_merges_and_guesses_none() {
     let dir = tempfile::tempdir().unwrap();
@@ -212,10 +187,8 @@ fn a_long_history_names_recent_merges_and_guesses_none() {
     let new_main = history.chain("main", new_merge, 10, 1_700_010_002);
     history.chain("main", new_main, 40, 1_700_010_100);
     let (settings, names) = history.import(dir.path());
-    // four commits: one walk of 4,000 covers the whole history, and every answer is exact
     let all = [old_side, old_main, new_side, new_main];
     assert_eq!(merged(&settings, &names, &all), [true, false, true, false]);
-    // two: the walk of 2,000 ends before the history does, below where the new branch started
     assert_eq!(
         merged(&settings, &names, &[new_side, new_main]),
         [true, false]
@@ -228,8 +201,6 @@ fn a_long_history_names_recent_merges_and_guesses_none() {
     assert_eq!(merged(&settings, &names, &[old_side]), [false]);
 }
 
-/// Where the history is too long for one walk, every recent merge among the commits asked about
-/// is still named, whatever their names' order, in gits that do not grow with them.
 #[test]
 fn recent_merges_on_a_long_history_are_all_named() {
     let dir = tempfile::tempdir().unwrap();
@@ -248,7 +219,6 @@ fn recent_merges_on_a_long_history_are_all_named() {
     let mut reversed = sides.clone();
     reversed.reverse();
     assert_eq!(merged(&settings, &names, &reversed), [true; 7]);
-    // the default branch's own commits beside them, one deeper than the walks go, stay its own
     let with_own = [sides[0], root, main, sides[6]];
     assert_eq!(
         merged(&settings, &names, &with_own),
@@ -256,9 +226,6 @@ fn recent_merges_on_a_long_history_are_all_named() {
     );
 }
 
-/// A commit dated ahead of the history a merge brought it into, far below the local default
-/// branch's tip while the remote-tracking one still stands where the branch started, is listed by
-/// the first walk although the local branch contains it, and is merged all the same.
 #[test]
 fn a_merged_commit_dated_ahead_is_merged_whatever_the_walk_lists() {
     let dir = tempfile::tempdir().unwrap();
@@ -280,8 +247,6 @@ fn a_merged_commit_dated_ahead_is_merged_whatever_the_walk_lists() {
     assert_eq!(merged(&settings, &names, &[side]), [true]);
 }
 
-/// Without a default branch there is nothing to ask: a repository whose only branch has another
-/// name, and a directory that is no repository.
 #[test]
 fn no_default_branch_is_found_where_there_is_none() {
     let dir = tempfile::tempdir().unwrap();
@@ -295,7 +260,6 @@ fn no_default_branch_is_found_where_there_is_none() {
     assert!(DefaultBranch::find(&settings).unwrap().is_none());
 }
 
-/// A clone of the repository in `dir`, made over `file://` with `how`: its settings.
 fn cloned(dir: &Path, how: &[&str]) -> Arc<Settings> {
     let (repo, clone) = (dir.join("repo"), dir.join("clone"));
     for setting in ["uploadpack.allowFilter", "uploadpack.allowAnySHA1InWant"] {
@@ -309,7 +273,6 @@ fn cloned(dir: &Path, how: &[&str]) -> Arc<Settings> {
     settings_in(dir, clone)
 }
 
-/// Every file under `dir`, sorted.
 fn files_under(dir: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     for entry in std::fs::read_dir(dir).unwrap() {
@@ -324,8 +287,6 @@ fn files_under(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// A partial clone would fetch an object it lacks from its remote when asked about it. A commit
-/// an event recorded and the clone never received is not merged, and asking brings no object in.
 #[test]
 fn a_partial_clone_is_not_made_to_fetch_a_commit_it_lacks() {
     let dir = tempfile::tempdir().unwrap();
@@ -354,9 +315,6 @@ fn a_partial_clone_is_not_made_to_fetch_a_commit_it_lacks() {
     assert_eq!(files_under(&objects), before);
 }
 
-/// A shallow clone keeps a commit its first-parent history no longer reaches when a merged branch
-/// started from it, and there it would look like one a merge brought in: nothing is called merged
-/// in a shallow clone, where the same commits asked of the whole history are told apart.
 #[test]
 fn a_shallow_clone_calls_nothing_merged() {
     let dir = tempfile::tempdir().unwrap();

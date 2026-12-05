@@ -1,6 +1,3 @@
-//! Shared protocol fixtures: in-process stores and actors, coordinated command bodies and
-//! pause-until handshakes.
-
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -14,14 +11,10 @@ use beadroll_sync::{Error, Mode, NetworkMode, Tx, coordinated};
 pub(crate) use beadroll_test_support::Gate;
 use beadroll_test_support::{Json, Machine, Sandbox, built_bead, json};
 
-/// A sandbox whose machines run `BEAD_UNDER_TEST`, else the `bead` Cargo built beside this test
-/// binary ([`built_bead`]); a missing one fails the test, saying how to build it.
 pub(crate) fn sandbox() -> Sandbox {
     Sandbox::new(built_bead())
 }
 
-/// The settings of `machine`'s runs, from its checkout, with `vars` set besides
-/// (`BEAD_FAILPOINTS`, `BEAD_NET_TIMEOUT`).
 pub(crate) fn settings(machine: &Machine, vars: &[(&str, &str)]) -> Arc<Settings> {
     let mut env: BTreeMap<OsString, OsString> = machine.env(None, "codex");
     for (name, value) in vars {
@@ -37,7 +30,6 @@ pub(crate) fn settings(machine: &Machine, vars: &[(&str, &str)]) -> Arc<Settings
     Arc::new(settings.expect("the machine's settings"))
 }
 
-/// Opens the machine's store in-process with its environment plus vars.
 pub(crate) fn workspace(machine: &Machine, origin: &Path, vars: &[(&str, &str)]) -> Workspace {
     let store = machine.store();
     let id = store
@@ -48,18 +40,15 @@ pub(crate) fn workspace(machine: &Machine, origin: &Path, vars: &[(&str, &str)])
     Workspace::new(settings(machine, vars), id, None, origin, Object::new()).expect("the store")
 }
 
-/// The actor detected on the machine.
 pub(crate) fn actor(machine: &Machine) -> Actor {
     let thread = format!("{}-thread-0001", machine.name());
     Actor::writable(json!({"agent": "codex", "thread": thread}))
 }
 
-/// What `text` holds as a string.
 pub(crate) fn text(value: &Json) -> String {
     value.as_str().expect("a string").to_owned()
 }
 
-/// The ids of the events this machine has pending: its unsettled attempts.
 pub(crate) fn pending_ids(ws: &Workspace) -> Vec<String> {
     pending_files(ws)
         .iter()
@@ -68,19 +57,16 @@ pub(crate) fn pending_ids(ws: &Workspace) -> Vec<String> {
         .collect()
 }
 
-/// The texts of an issue's comments, as `show` gives them.
 pub(crate) fn comments(issue: &Json) -> Vec<String> {
     let comments = issue["comments"].as_array().unwrap_or_default();
     comments.iter().map(|c| text(&c["text"])).collect()
 }
 
-/// The receipt signature for the complete parsed command namespace in asked.
 fn signature(actor: &Actor, asked: Json, request: Json) -> String {
     let receipt = json!({"actor": (actor.value.clone()), "args": asked, "request": request});
     write(&receipt, Format::SORTED_ASCII).expect("a receipt")
 }
 
-/// Builds a claim for key with generation one greater than the issue's last.
 pub(crate) fn claim(tx: &mut Tx<'_>, mode: Mode, key: &str) -> Result<Mode, Error> {
     let (st, mut tx) = tx.lend()?;
     let issue = st
@@ -97,7 +83,6 @@ pub(crate) fn claim(tx: &mut Tx<'_>, mode: Mode, key: &str) -> Result<Mode, Erro
     Ok(mode)
 }
 
-/// `bead claim KEY` by `actor`.
 pub(crate) fn claim_command(ws: &Workspace, actor: &Actor, key: &str) -> Result<Mode, Error> {
     let asked = json!({"command": "claim", "ids": [key], "offline": false, "remote": null});
     let signature = signature(actor, asked, Json::Null);
@@ -111,8 +96,6 @@ pub(crate) fn claim_command(ws: &Workspace, actor: &Actor, key: &str) -> Result<
     )
 }
 
-/// A claiming title update, optionally adding a label. The actor's claim and edits land together
-/// or not at all.
 pub(crate) fn claiming_update(
     ws: &Workspace,
     actor: &Actor,
@@ -138,7 +121,6 @@ pub(crate) fn claiming_update(
         &signature,
         |tx, mode| {
             let mode = claim(tx, mode, key)?;
-            // every edit joins the attempt: it lands with the claim or not at all
             let mut tx = tx.attempt();
             let uid = tx
                 .state()?
@@ -160,7 +142,6 @@ pub(crate) fn claiming_update(
     )
 }
 
-/// `bead release KEY` by `actor`, who holds its claim.
 pub(crate) fn release_command(ws: &Workspace, actor: &Actor, key: &str) -> Result<Mode, Error> {
     let asked = json!({
         "command": "release", "ids": [key], "offline": false, "reason": null, "remote": null
@@ -189,7 +170,6 @@ pub(crate) fn release_command(ws: &Workspace, actor: &Actor, key: &str) -> Resul
     )
 }
 
-/// Touches its file when dropped: a hook released, whatever the test came to.
 pub(crate) struct Open(pub(crate) PathBuf);
 
 impl Drop for Open {
@@ -198,7 +178,6 @@ impl Drop for Open {
     }
 }
 
-/// Sets its flag when dropped.
 struct Done<'a>(&'a AtomicBool);
 
 impl Drop for Done<'_> {
@@ -207,9 +186,6 @@ impl Drop for Done<'_> {
     }
 }
 
-/// Runs `main` in this thread and `helper` beside it, which meets `main` at its gates and is told
-/// whether `main` has finished: what each came to. The in-process counterpart of
-/// [`beadroll_test_support::beside`].
 pub(crate) fn alongside<M, H: Send>(
     main: impl FnOnce() -> M,
     helper: impl FnOnce(&dyn Fn() -> bool) -> H + Send,

@@ -1,5 +1,3 @@
-//! Machine identity and aliases, plus random event ids and hexadecimal tokens.
-
 use std::collections::BTreeMap;
 use std::fs::OpenOptions;
 use std::io::{self, Write as _};
@@ -14,8 +12,6 @@ use crate::error::Error;
 use crate::fs::{FileMode, flush_parent, fsync, json_text, private_dir};
 use crate::settings::{Clock, Settings};
 
-/// A UUIDv7 event id: clock milliseconds followed by random bits. Clock order is for display;
-/// deps determine causality.
 pub fn uuid7(clock: &Clock) -> String {
     let millis = (clock.now_ns().div_euclid(1_000_000) as u128) & ((1 << 48) - 1);
     let random = uuid::Uuid::new_v4().as_u128();
@@ -27,7 +23,6 @@ pub fn uuid7(clock: &Clock) -> String {
     uuid::Uuid::from_u128(value).hyphenated().to_string()
 }
 
-/// Exactly `n` random lowercase hexadecimal digits.
 pub fn hex_token(n: usize) -> String {
     let mut out = String::new();
     while out.len() < n {
@@ -37,8 +32,6 @@ pub fn hex_token(n: usize) -> String {
     out
 }
 
-/// The opaque id of this machine, from `$BEAD_HOME/replica.json`, if it has one yet: a read never
-/// mints one ([`ensure_replica_id`] does). The hostname stays in a local alias, never in events.
 pub fn replica_id(settings: &Settings) -> Result<Option<String>, Error> {
     let path = settings.home()?.join(layout::REPLICA);
     if !path.exists() {
@@ -47,15 +40,6 @@ pub fn replica_id(settings: &Settings) -> Result<Option<String>, Error> {
     read_replica_id(&path).map(Some)
 }
 
-/// The opaque id of this machine, minted first if it has none: what every event it writes
-/// carries. The file is written whole under a temporary name and then linked into place, so it is
-/// never seen half done, and the first writer wins; `BEAD_HOME` is flushed after the link. A
-/// process that finds the file there already does not flush it again, which would cost every write
-/// a flush, though it may have found it before its maker flushed it, or after that flush failed:
-/// a machine's first segment and its first accepted claim in a workspace flush `BEAD_HOME`
-/// ([`crate::append_events`], [`crate::write_attempt_file`]), and a claim is answered only once
-/// recorded here, so no record in its journal and no claim a command reported carries an id a
-/// power loss could take back.
 pub fn ensure_replica_id(settings: &Settings) -> Result<String, Error> {
     let home = settings.home()?;
     let path = home.join(layout::REPLICA);
@@ -66,8 +50,6 @@ pub fn ensure_replica_id(settings: &Settings) -> Result<String, Error> {
     read_replica_id(&path)
 }
 
-/// The id `path`, a machine identity file, holds: eight lowercase hex digits, or an error that says
-/// to fix the file rather than replace it.
 fn read_replica_id(path: &Path) -> Result<String, Error> {
     let raw = std::fs::read(path).map_err(|error| {
         Error::io_message(format!(
@@ -96,9 +78,6 @@ fn read_replica_id(path: &Path) -> Result<String, Error> {
     })
 }
 
-/// Writes a new identity beside `path` and links it into place; another process may win. Either
-/// way the link and the temporary file's removal are flushed into the directory together
-/// ([`flush_parent`], the failpoint `dir-flush:<part>` naming `path`) before the id is used.
 fn mint(path: &Path, settings: &Settings) -> Result<(), Error> {
     let tmp = path.with_file_name(format!(".replica.{}.tmp", std::process::id()));
     let mut body = Object::new();
@@ -118,31 +97,26 @@ fn mint(path: &Path, settings: &Settings) -> Result<(), Error> {
             fsync(&file, path)
         });
     if let Err(error) = written {
-        // nothing was linked: what was written of the temporary file goes with the attempt
         let _ = std::fs::remove_file(&tmp);
         return Err(Error::Io(error));
     }
     settings.failpoints.hit("identity.before-link");
     let linked = match std::fs::hard_link(&tmp, path) {
         Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()), // another process won
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
         Err(error) => Err(IoError::at(&error, path)),
     };
-    // Always remove the temporary file after linking; a cleanup failure takes precedence.
     crate::journal::remove(&tmp)?;
     linked.map_err(Error::Io)?;
     flush_parent(path, &settings.failpoints)
 }
 
-/// The hostname up to its first dot.
 fn short_hostname() -> String {
     let uname = rustix::system::uname();
     let name = uname.nodename().to_string_lossy();
     name.split('.').next().unwrap_or_default().to_owned()
 }
 
-/// Local machine display names, from this machine's replica.json alias then aliases.json. Skip
-/// unreadable or malformed files and entries.
 pub fn machine_aliases(settings: &Settings) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     let Ok(home) = settings.home() else {
@@ -184,8 +158,6 @@ mod tests {
         assert_eq!(hex_token(40).len(), 40);
     }
 
-    /// AS02: an identity that cannot be written whole (here the device is full) leaves nothing
-    /// beside the one it was for, neither the identity nor its temporary file.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_failed_identity_write_leaves_no_temporary_file() {
@@ -197,7 +169,6 @@ mod tests {
         let tmp = home
             .path()
             .join(format!(".replica.{}.tmp", std::process::id()));
-        // every write to /dev/full fails with ENOSPC, and the open follows the link
         std::os::unix::fs::symlink("/dev/full", &tmp).unwrap();
         let failed = mint(&path, &settings).unwrap_err();
         assert_eq!(failed.code(), beadroll_core::code::Code::Io, "{failed}");

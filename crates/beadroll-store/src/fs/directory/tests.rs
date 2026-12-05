@@ -1,6 +1,3 @@
-//! What each install flushes, and when: renames, segments, identities, directories made, batches
-//! and the chain up to `BEAD_HOME`, with the caches and the journal memo flushing none.
-
 use std::ffi::OsStr;
 use std::os::unix::fs::PermissionsExt as _;
 use std::sync::Arc;
@@ -20,15 +17,11 @@ fn failpoints(spec: &str) -> Failpoints {
     Failpoints::from_env(Some(OsStr::new(spec)), CrashHooks::default()).unwrap()
 }
 
-/// The error a flush of `dir` failing with EIO is.
 fn eio_at(dir: &Path) -> Error {
     let eio = io::Error::from_raw_os_error(rustix::io::Errno::IO.raw_os_error());
     Error::Io(IoError::at(&eio, dir))
 }
 
-/// A durable write flushes its directory once its file is renamed into place, whichever way it
-/// is written; a flush that fails leaves the new file there, nothing beside it, as the IO error
-/// naming the directory; and a write that fails before its rename flushes nothing.
 #[test]
 fn a_durable_write_flushes_its_directory_after_its_rename() {
     let dir = tempfile::tempdir().unwrap();
@@ -63,8 +56,6 @@ fn a_durable_write_flushes_its_directory_after_its_rename() {
     assert_eq!(std::fs::read(&target).unwrap(), b"prepared");
 }
 
-/// The caches never flush their directory, nor their file; the journal memo flushes its file,
-/// so that it is never torn, but not its directory.
 #[test]
 fn caches_and_the_journal_memo_never_flush_their_directory() {
     let dir = tempfile::tempdir().unwrap();
@@ -81,13 +72,11 @@ fn caches_and_the_journal_memo_never_flush_their_directory() {
     assert_eq!(faults.hits("dir-flush:cache"), 0);
 }
 
-/// The store of a workspace whose home is `home`, under the failpoints `spec`.
 fn workspace(home: &Path, spec: &str) -> Workspace {
     let settings = Arc::new(Settings::at_home(home, Some(spec)));
     Workspace::new(settings, "store", None, None, Object::new()).unwrap()
 }
 
-/// One event, numbered `n`.
 fn event(n: i64) -> Value {
     let mut event = Object::new();
     event.insert("v".into(), Value::from(1));
@@ -95,10 +84,6 @@ fn event(n: i64) -> Value {
     Value::from(event)
 }
 
-/// An append that begins a segment flushes the journal's directory before writing to it, and
-/// one that adds to a segment it did not begin flushes nothing. A flush that fails is the IO
-/// error naming the journal's directory, and leaves the segment empty, so that the next append
-/// begins it again and flushes again rather than adding to a name never flushed.
 #[test]
 fn a_segment_is_flushed_into_its_directory_before_its_first_record() {
     let home = tempfile::tempdir().unwrap();
@@ -107,7 +92,6 @@ fn a_segment_is_flushed_into_its_directory_before_its_first_record() {
     let ws = Workspace::new(Arc::new(settings), "store", None, None, Object::new()).unwrap();
     append_events(&ws, "0000ab01", [event(1)]).unwrap();
     assert_eq!(ws.settings.failpoints.hits("dir-flush:.jsonl"), 1);
-    // a segment begun by rotation, past one byte
     append_events(&ws, "0000ab01", [event(2)]).unwrap();
     assert_eq!(ws.settings.failpoints.hits("dir-flush:.jsonl"), 2);
     let ws = workspace(home.path(), "dir-flush:.jsonl@always=sleep(0)");
@@ -140,16 +124,10 @@ fn a_segment_is_flushed_into_its_directory_before_its_first_record() {
     assert_eq!(segment, b"{\"v\":1,\"n\":4}\n");
 }
 
-/// The failpoint part every entry beneath `home` holds: its name.
 fn beneath(home: &Path) -> String {
     home.file_name().unwrap().to_str().unwrap().to_owned()
 }
 
-/// A journal's first segment flushes its directory, the events directory, the workspace's,
-/// `BEAD_HOME` and the one holding `BEAD_HOME` before its first record, whoever made them: an
-/// identity found there before its maker flushed it, or after that flush failed, and
-/// directories a process made and died before flushing, are flushed before any record carries
-/// the identity or lands beneath them.
 #[test]
 fn a_journals_first_segment_flushes_every_directory_up_to_its_home() {
     let home = tempfile::tempdir().unwrap();
@@ -163,7 +141,6 @@ fn a_journals_first_segment_flushes_every_directory_up_to_its_home() {
     );
     let part = format!("dir-flush:{}", beneath(home.path()));
     let ws = workspace(home.path(), &format!("{part}@always=sleep(0)"));
-    // made, as by a process that died before flushing them
     std::fs::create_dir_all(ws.events_dir.join(&id)).unwrap();
     append_events(&ws, &id, [event(1)]).unwrap();
     assert_eq!(
@@ -185,18 +162,12 @@ fn a_journals_first_segment_flushes_every_directory_up_to_its_home() {
     }
 }
 
-/// A machine's first accepted claim in a workspace flushes every directory up to the one holding
-/// `BEAD_HOME` before it is installed and flushed into `claims/`, as its first segment does, so
-/// that a machine whose first write there is a claim records it under an identity and in
-/// directories a power loss cannot take back; its later claims flush `claims/` alone. A chain
-/// flush that fails leaves no claim, so the next claim is first still and flushes it again.
 #[test]
 fn a_machines_first_claim_flushes_every_directory_up_to_its_home() {
     let home = tempfile::tempdir().unwrap();
     let part = format!("dir-flush:{}", beneath(home.path()));
     let ws = workspace(home.path(), &format!("{part}@always=sleep(0)"));
     let claims = ws.events_dir.join("0000ab01").join(layout::CLAIMS);
-    // made, as by a process that died before flushing them
     std::fs::create_dir_all(&claims).unwrap();
     write_attempt_file(&ws, &claims.join("a.json"), &[event(1)]).unwrap();
     assert_eq!(
@@ -229,8 +200,6 @@ fn a_machines_first_claim_flushes_every_directory_up_to_its_home() {
     );
 }
 
-/// A machine's identity is flushed into `BEAD_HOME` once linked, before any event can carry
-/// it; a flush that fails is the IO error naming `BEAD_HOME`, the identity in place.
 #[test]
 fn a_minted_identity_is_flushed_into_its_home() {
     let home = tempfile::tempdir().unwrap();
@@ -243,8 +212,6 @@ fn a_minted_identity_is_flushed_into_its_home() {
     assert_eq!(ensure_replica_id(&settings).unwrap().len(), 8);
 }
 
-/// A flush that fails is the IO error naming the directory flushed, never the entry, with the
-/// strerror of the error number it failed with.
 #[test]
 fn a_failed_directory_flush_names_the_directory() {
     let dir = tempfile::tempdir().unwrap();
@@ -254,7 +221,6 @@ fn a_failed_directory_flush_names_the_directory() {
     let eio = io::Error::from_raw_os_error(rustix::io::Errno::IO.raw_os_error());
     assert_eq!(error, Error::Io(IoError::at(&eio, dir.path())));
     assert_eq!(faults.hits("dir-flush:replica.json"), 1);
-    // a directory that is not there is the same error, of the open
     let gone = dir.path().join("gone/replica.json");
     let error = flush_parent(&gone, &Failpoints::none()).unwrap_err();
     assert_eq!(error.code().as_str(), "IO");
@@ -262,8 +228,6 @@ fn a_failed_directory_flush_names_the_directory() {
     flush_parent(&entry, &Failpoints::none()).unwrap();
 }
 
-/// Each directory made is flushed into the one above it, the first made into one that was
-/// there; a directory already there is not flushed again.
 #[test]
 fn each_directory_made_is_flushed_into_its_parent() {
     let dir = tempfile::tempdir().unwrap();
@@ -278,8 +242,6 @@ fn each_directory_made_is_flushed_into_its_parent() {
         3,
         "nothing made, nothing flushed"
     );
-    // the second directory's flush fails: the first stays made, the error names its parent,
-    // and the second is removed again, for the next call to make and flush anew
     let faults = failpoints("dir-flush:fresh@nth(2)=errno(EIO)");
     let error = private_dirs(&dir.path().join("fresh/claims"), &faults).unwrap_err();
     assert!(error.to_string().ends_with("/fresh"), "{error}");
@@ -290,8 +252,6 @@ fn each_directory_made_is_flushed_into_its_parent() {
     assert!(dir.path().join("fresh/claims").is_dir());
 }
 
-/// A batch flushes each directory once, however many files were installed in it, and none
-/// before it is told to; files written one by one flush theirs each time.
 #[test]
 fn a_batch_flushes_each_directory_once() {
     let dir = tempfile::tempdir().unwrap();
@@ -316,8 +276,6 @@ fn a_batch_flushes_each_directory_once() {
     assert_eq!(faults.hits("dir-flush:events/"), 4);
 }
 
-/// A checkout's file has the directories it needs made as `mkdir -p` makes them, under the
-/// caller's umask, each flushed into the one above it before the file is flushed into its own.
 #[test]
 fn a_checkout_file_flushes_each_directory_made_for_it() {
     let dir = tempfile::tempdir().unwrap();
@@ -348,8 +306,6 @@ fn a_checkout_file_flushes_each_directory_made_for_it() {
     );
 }
 
-/// A file written into a directory its user may write in but not read, which cannot be opened
-/// to be flushed, is written all the same, the flush passed over.
 #[test]
 fn a_directory_that_cannot_be_read_is_written_into_unflushed() {
     let dir = tempfile::tempdir().unwrap();

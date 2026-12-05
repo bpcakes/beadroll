@@ -1,17 +1,11 @@
-//! G57: a lone surrogate in a journal is scoped to the line containing it. Attempt-file checks
-//! read `claims/*.json` in beadroll-store's `tests/store/hardening.rs`.
-
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Format, write};
 use beadroll_test_support::{Json, Machine, json, json_line, last_line, parse_json};
 
-/// What stands for the lone surrogate U+D800 in a title until the line is bytes: a Rust string
-/// cannot hold one.
 const SURROGATE: &str = "<lone surrogate>";
 
-/// A UUIDv7 for now, with `n` in its random bits.
 fn event_id(n: u128) -> String {
     let millis = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -20,7 +14,6 @@ fn event_id(n: u128) -> String {
     EventId::from_u128((millis << 80) | (0x7 << 76) | (0b10 << 62) | n).to_string()
 }
 
-/// Event `n`, machine `replica` creating issue `key` titled `title`.
 fn create(n: u128, replica: &str, key: &str, title: &str) -> Json {
     let eid = event_id(n);
     json!({
@@ -29,25 +22,17 @@ fn create(n: u128, replica: &str, key: &str, title: &str) -> Json {
     })
 }
 
-/// The event as a JSON line with `SURROGATE` encoded as `\ud800`.
 fn escaped_line(event: &Json) -> Vec<u8> {
     let line = json_line(event);
     line.replace(SURROGATE, r"\ud800").into_bytes()
 }
 
-/// A journal line containing the raw surrogate encoding ED A0 80.
 fn raw_line(event: &Json) -> Vec<u8> {
     let line = write(event, Format::SPACED).unwrap();
     let (before, after) = line.split_once(SURROGATE).expect("the stand-in");
     [before.as_bytes(), b"\xed\xa0\x80", after.as_bytes()].concat()
 }
 
-/// G57: a journal line whose text holds a lone surrogate (escaped `\ud800`, or the raw bytes
-/// ED A0 80; bead itself refuses to write one) is not UTF-8 text, so it is no event: it is
-/// reported under `integrity`, its issue is nowhere, and `export -o` and `export` to standard
-/// output both work and agree. Before the fix it replayed unreported, then `export -o` died
-/// with UnicodeEncodeError and `export` to standard output wrote '?'; until roll-lqjj.53 the
-/// surrogate read as U+FFFD and the line was an event.
 #[test]
 fn export_survives_a_lone_surrogate_in_a_journal() {
     let sandbox = crate::sandbox();
@@ -60,7 +45,6 @@ fn export_survives_a_lone_surrogate_in_a_journal() {
         ("fffffff0", escaped_line(&escaped)),
         ("fffffff1", raw_line(&raw)),
     ] {
-        // `events/` is there already, the tracker having events: only the replica's folder is new
         let folder = m.store().join("events").join(replica);
         std::fs::create_dir(&folder).unwrap();
         std::fs::write(folder.join("000001.jsonl"), [line, b"\n".to_vec()].concat()).unwrap();

@@ -1,7 +1,3 @@
-//! Storage damage tests directly edit journal files: invalid events, missing final newlines, torn
-//! tails, rewritten remote copies and copied machine identities that diverge across rotation.
-//! Commands run through the selected bead binary.
-
 use std::fs::OpenOptions;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -12,37 +8,31 @@ use beadroll_test_support::{
 
 use super::{segments, set_up, two};
 
-/// The last segment of the machine's own journal.
 fn segment(machine: &Machine) -> PathBuf {
     let last = segments(machine).pop();
     last.expect("a segment of the machine's own journal")
 }
 
-/// The path of `file` in `machine`'s store: `file.relative_to(machine.store())`.
 fn relative(file: &Path, machine: &Machine) -> PathBuf {
     let store = machine.store();
     let relative = file.strip_prefix(&store).expect("a file in the store");
     relative.to_path_buf()
 }
 
-/// The folder `path` is in: `path.parent`.
 fn parent(path: &Path) -> &Path {
     path.parent().expect("a folder")
 }
 
-/// The bytes of the file at `path`: `path.read_bytes()`.
 fn bytes(path: &Path) -> Vec<u8> {
     std::fs::read(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
-/// Appends `bytes` to the file at `path`.
 fn append(path: &Path, bytes: &[u8]) {
     let file = OpenOptions::new().append(true).create(true).open(path);
     let mut file = file.unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     file.write_all(bytes).expect("the appended bytes");
 }
 
-/// The entries of `folder` whose names contain `infix`, such as `.torn-` for quarantined files.
 fn named(folder: &Path, infix: &str) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(folder) else {
         return Vec::new();
@@ -55,7 +45,6 @@ fn named(folder: &Path, infix: &str) -> Vec<PathBuf> {
     paths.filter(|path| holds(path)).collect()
 }
 
-/// The mutable member `key` of object `value`.
 fn member_mut<'v>(value: &'v mut Json, key: &str) -> &'v mut Json {
     match value {
         Json::Object(members) => {
@@ -66,7 +55,6 @@ fn member_mut<'v>(value: &'v mut Json, key: &str) -> &'v mut Json {
     }
 }
 
-/// `event["data"]["fields"]["title"] = title`.
 fn retitle(event: &mut Json, title: &str) {
     match member_mut(member_mut(event, "data"), "fields") {
         Json::Object(fields) => {
@@ -76,7 +64,6 @@ fn retitle(event: &mut Json, title: &str) {
     }
 }
 
-/// Replay scopes JSON null, but remote_own must use the same validation boundary.
 #[test]
 fn invalid_own_remote_record_must_not_disable_sync() {
     let sandbox = crate::sandbox();
@@ -92,7 +79,6 @@ fn invalid_own_remote_record_must_not_disable_sync() {
         &json!("storage survivor")
     );
     let synced = a.bead(["sync"]).expect("bead sync prints a record");
-    // publication itself succeeds
     assert_eq!(json_member(&synced, "integrity"), &json!(1));
     let again = a.run(["sync", "--json"]);
     assert_eq!(
@@ -109,7 +95,6 @@ fn repair_preserves_a_complete_record_that_only_lacks_newline() {
     let (a, _) = set_up(&sandbox, Machine::new);
     let expected = a.export();
     let segment = segment(&a);
-    // `segment.read_bytes().rstrip(b"\n")`
     let mut stripped = bytes(&segment);
     while stripped.last() == Some(&b'\n') {
         stripped.pop();
@@ -175,8 +160,6 @@ fn rewritten_foreign_file_preserves_local_backup_and_published_bytes() {
     assert_eq!(a.export(), b.export());
 }
 
-/// A file forked twice keeps both copies: the backup is named by the real clock, which the `clock`
-/// failpoint does not stop, so a second fork at the same event time never overwrites the first.
 #[test]
 fn a_file_forked_twice_keeps_both_copies_whatever_the_event_clock() {
     let sandbox = crate::sandbox();
@@ -188,7 +171,6 @@ fn a_file_forked_twice_keeps_both_copies_whatever_the_event_clock() {
     let original = bytes(&foreign);
     let pinned = "clock@always=at(1800000000000000000)";
     for n in 1..=2 {
-        // diverged, not extended: the last event retitled, as a damaged copy is
         let text = String::from_utf8(original.clone()).expect("a segment is UTF-8");
         let mut rows: Vec<Json> = (text.lines())
             .map(|line| parse_json(line).expect("an event"))
@@ -214,8 +196,6 @@ fn a_file_forked_twice_keeps_both_copies_whatever_the_event_clock() {
     assert_eq!(kept.len(), 2, "{kept:?}");
 }
 
-/// An attempt file is immutable once accepted: a confirmed copy changed here is replaced by the
-/// remote's on the next sync, the changed bytes kept beside it as `*.fork-*` and reported.
 #[test]
 fn rewritten_confirmed_attempt_is_replaced_by_the_remote_copy_and_kept_beside_it() {
     let sandbox = crate::sandbox();

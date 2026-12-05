@@ -1,30 +1,16 @@
-//! G07: a settled receipt survived the actor's later successful local writes,
-//! so a deliberate repeat of a claim was answered "Claimed (confirmed)" while nobody held the
-//! issue. The first attempt stops on the crash hook `BEAD_TEST_CRASH_AFTER_PUSH`, which any bead
-//! under test implements: exit status 99 once the remote has taken the push.
-//!
-//! Only a coordinated command drops an actor's receipts. Later local writes by that actor (close,
-//! reopen, update without --claim, comments) go through without dropping them, so a later
-//! deliberate repeat of the same command is answered from the old receipt and does nothing,
-//! exit 0.
-
 use beadroll_test_support::{Json, Machine, printed_id};
 
 use crate::hardening::{TrackerSetup, tracker_machine};
 
-/// The claim `show` reports, `None` when there is none or it is `null`.
 fn claim(issue: &Json) -> Option<&Json> {
     issue.get("claim").filter(|claim| **claim != Json::Null)
 }
 
-/// Runs `bead ARGS` on `machine` and asserts it exited 0.
 fn succeeds(machine: &Machine, args: &[&str]) {
     let run = machine.run(args);
     assert_eq!(run.returncode(), 0, "bead {args:?}: {}", run.stderr);
 }
 
-/// G07: after the actor's own close, reopen and edit went through, `claim X` claims X; it is
-/// not answered "Claimed (confirmed)" from the old receipt while nobody holds X.
 #[test]
 fn new_claim_after_close_and_reopen_claims() {
     let sandbox = crate::sandbox();
@@ -36,7 +22,7 @@ fn new_claim_after_close_and_reopen_claims() {
         .env("BEAD_TEST_CRASH_AFTER_PUSH", "1")
         .run();
     assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
-    succeeds(&a, &["sync"]); // the agent finds it holds X and works on it
+    succeeds(&a, &["sync"]);
     succeeds(&a, &["close", &x]);
     succeeds(&a, &["reopen", &x]);
     succeeds(&a, &["update", &x, "--title", "X again"]);
@@ -49,8 +35,6 @@ fn new_claim_after_close_and_reopen_claims() {
     );
 }
 
-/// G07: after the actor's own reopen went through, `update X --claim --status closed` closes X
-/// again; it is not answered "Updated" from the old receipt while X stays open.
 #[test]
 fn new_claiming_close_after_reopen_closes() {
     let sandbox = crate::sandbox();
@@ -74,8 +58,6 @@ fn new_claiming_close_after_reopen_closes() {
     );
 }
 
-/// G07: a comment made before anyone synced (the attempt still pending) went through after the
-/// crash, so once sync has settled the attempt and the claim has ended, `claim X` claims X.
 #[test]
 fn write_made_while_the_attempt_was_pending_also_moves_the_actor_on() {
     let sandbox = crate::sandbox();
@@ -88,7 +70,7 @@ fn write_made_while_the_attempt_was_pending_also_moves_the_actor_on() {
         .run();
     assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
     succeeds(&a, &["comments", "add", &x, "work continues"]);
-    succeeds(&a, &["sync"]); // settles the attempt: a holds X
+    succeeds(&a, &["sync"]);
     let b = tracker_machine(&sandbox, "g07-pending-write-b", TrackerSetup::Sync);
     succeeds(&b, &["takeover", &x, "--reason", "a went quiet"]);
     succeeds(&b, &["release", &x]);

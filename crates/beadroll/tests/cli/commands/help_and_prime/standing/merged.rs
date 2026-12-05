@@ -1,10 +1,5 @@
-//! Which open issues `prime` calls merged into the default branch, and which it leaves unsaid.
-
 use super::{HELD, MERGED, g, ids, issue, line, machine, merge, on, prime, release, work};
 
-/// An issue worked on a branch that a merge commit then brought into the default branch, and
-/// that nobody closed, is named with its branch and what to do, to whoever may close it: nobody
-/// holds it, or the reader does. Closing it ends the reminder.
 #[test]
 fn prime_names_work_a_merge_commit_brought_into_the_default_branch() {
     let sandbox = crate::sandbox();
@@ -25,7 +20,6 @@ fn prime_names_work_a_merge_commit_brought_into_the_default_branch() {
     assert_eq!(row["id"].as_str(), Some(key.as_str()));
     assert_eq!(row["branch"].as_str(), Some("chore/merged"));
     assert_eq!(row["commit"].as_str(), Some(commit.as_str()));
-    // claimed where the work was made, it is the reader's, and still to verify and close
     g(&a, &["checkout", "-q", "chore/merged"]);
     on(&a, "new", &["claim", &key]);
     g(&a, &["checkout", "-q", "main"]);
@@ -37,8 +31,6 @@ fn prime_names_work_a_merge_commit_brought_into_the_default_branch() {
     assert_eq!(line(&closed.stdout, MERGED), None, "{}", closed.stdout);
 }
 
-/// An issue another thread of the agent holds whose work is merged is said once: among what the
-/// other threads hold, marked merged, with what to do about it.
 #[test]
 fn an_issue_held_by_another_thread_and_merged_is_named_once() {
     let sandbox = crate::sandbox();
@@ -60,9 +52,6 @@ fn an_issue_held_by_another_thread_and_merged_is_named_once() {
     assert_eq!(ids(&document, "merged_not_closed"), [key]);
 }
 
-/// Work on one branch, then a single note and a release from the branch it went out on: that
-/// branch is recorded at one commit only, and once a merge commit brings that commit in the issue
-/// is named, as one left open after its pull request merged is.
 #[test]
 fn work_noted_once_from_the_branch_that_was_merged_is_named() {
     let sandbox = crate::sandbox();
@@ -95,9 +84,6 @@ fn work_noted_once_from_the_branch_that_was_merged_is_named() {
     assert_eq!(row["commit"].as_str(), Some(commit.as_str()));
 }
 
-/// Claimed where the branch began, committed to, and released from the new commit without a word:
-/// the branch moved while its holder was on it, and once a merge commit brings that commit in the
-/// issue is named.
 #[test]
 fn work_claimed_where_its_branch_began_and_released_after_a_commit_is_named() {
     let sandbox = crate::sandbox();
@@ -117,7 +103,6 @@ fn work_claimed_where_its_branch_began_and_released_after_a_commit_is_named() {
     assert_eq!(row["commit"].as_str(), Some(commit.as_str()));
 }
 
-/// The same with an offline claim: once released it is no one's, and its work merged is named.
 #[test]
 fn work_claimed_offline_and_released_after_a_commit_is_named() {
     let sandbox = crate::sandbox();
@@ -132,10 +117,6 @@ fn work_claimed_offline_and_released_after_a_commit_is_named() {
     assert_eq!(ids(&document, "merged_not_closed"), [key]);
 }
 
-/// A branch just created off the default branch records the default branch's own commit, which
-/// stays the default branch's own however other branches are merged afterwards: an issue claimed
-/// or commented on from such a branch is never called merged, nor is one whose branch only
-/// followed the default branch.
 #[test]
 fn a_branch_just_created_off_the_default_branch_is_never_called_merged() {
     let sandbox = crate::sandbox();
@@ -153,14 +134,12 @@ fn a_branch_just_created_off_the_default_branch_is_never_called_merged() {
         on(&a, "new", &["claim", key]);
         on(&a, "new", &["comments", "add", key, "starting"]);
     }
-    // the default branch moves on, and the last branch follows it before anything is committed
     g(&a, &["checkout", "-q", "main"]);
     g(&a, &["commit", "-q", "--allow-empty", "-m", "on main"]);
     g(&a, &["checkout", "-q", "following"]);
     g(&a, &["merge", "-q", "--ff-only", "main"]);
     on(&a, "new", &["comments", "add", &following, "caught up"]);
     g(&a, &["checkout", "-q", "main"]);
-    // another branch is worked on and merged with a merge commit: it alone is named
     work(&a, "new", &other, "other");
     merge(&a, "other");
     g(&a, &["push", "-q", "origin", "main"]);
@@ -174,9 +153,6 @@ fn a_branch_just_created_off_the_default_branch_is_never_called_merged() {
     assert_eq!(ids(&document, "merged_not_closed"), [other]);
 }
 
-/// What anyone did to an issue from a branch that works on something else is not the issue's
-/// work: one commented on or given a priority there by someone who never held it, one whose
-/// holder was never there, and one filed there are not called merged when that branch is.
 #[test]
 fn an_issue_only_touched_from_a_branch_by_someone_who_never_held_it_is_not_called_merged() {
     let sandbox = crate::sandbox();
@@ -207,10 +183,6 @@ fn an_issue_only_touched_from_a_branch_by_someone_who_never_held_it_is_not_calle
     }
 }
 
-/// A known imprecision, pinned so that changing it is a decision: a branch created from another
-/// branch, not from the default one, records that branch's commit, and an issue claimed there
-/// before the branch has a commit of its own is named once the other branch is merged. The line
-/// says to verify, and the first event made after a commit on the branch ends it.
 #[test]
 fn an_issue_claimed_on_a_branch_stacked_on_a_merged_one_is_named_until_its_branch_moves() {
     let sandbox = crate::sandbox();
@@ -233,9 +205,6 @@ fn an_issue_claimed_on_a_branch_stacked_on_a_merged_one_is_named_until_its_branc
     assert_eq!(ids(&document, "merged_not_closed"), [base]);
 }
 
-/// A known imprecision, pinned so that changing it is a decision: a merge made the other way
-/// round, with the default branch's old tip as its second parent, takes that commit off the
-/// first-parent history, and an issue claimed on a branch just created from it is then named.
 #[test]
 fn an_issue_claimed_at_a_default_branch_tip_a_merge_made_a_second_parent_is_named() {
     let sandbox = crate::sandbox();
@@ -255,9 +224,6 @@ fn an_issue_claimed_at_a_default_branch_tip_a_merge_made_a_second_parent_is_name
     assert_eq!(ids(&document, "merged_not_closed"), [key]);
 }
 
-/// An issue last worked on the default branch is not called merged into it, even where history
-/// was rewritten so that its commit came in through a merge; the same commit recorded on another
-/// branch is, until an event made on the default branch becomes the last place it was worked on.
 #[test]
 fn an_issue_last_worked_on_the_default_branch_is_not_called_merged() {
     let sandbox = crate::sandbox();
@@ -272,7 +238,6 @@ fn an_issue_last_worked_on_the_default_branch_is_not_called_merged() {
     g(&a, &["checkout", "-q", "twin"]);
     g(&a, &["merge", "-q", "--ff-only", "main"]);
     on(&a, "new", &["comments", "add", &on_twin, "the same commit"]);
-    // another line of history takes main's commit in as a merge's second parent, and becomes main
     g(&a, &["checkout", "-q", "-b", "other", "origin/main"]);
     g(
         &a,
@@ -289,9 +254,6 @@ fn an_issue_last_worked_on_the_default_branch_is_not_called_merged() {
     assert_eq!(ids(&document, "merged_not_closed"), Vec::<String>::new());
 }
 
-/// Work that reached the default branch without a merge commit is left unsaid rather than
-/// guessed at: fast-forwarded, its commits cannot be told from the default branch's own, and
-/// squashed, its commits are not there at all.
 #[test]
 fn work_fast_forwarded_or_squashed_is_left_unsaid() {
     let sandbox = crate::sandbox();

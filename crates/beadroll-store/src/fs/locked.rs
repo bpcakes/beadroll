@@ -1,5 +1,3 @@
-//! An exclusive file lock (`flock`) unlocked before its descriptor closes.
-
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
 use std::ops::Deref;
@@ -10,22 +8,15 @@ use beadroll_git::IoError;
 
 use super::FileMode;
 
-/// An open file holding an exclusive `flock(2)` lock, unlocked when dropped rather than left for
-/// the last descriptor's close: a child another thread starts between `open` and `exec` inherits a
-/// copy of every open descriptor until `exec` closes it, which would otherwise keep the lock held
-/// past the guard's lifetime (roll-x9x5).
 #[derive(Debug)]
 #[must_use = "dropping the guard unlocks the file"]
 pub(crate) struct LockedFile(File);
 
 impl LockedFile {
-    /// Opens or creates a private lock file at `path` and locks it exclusively.
     pub(crate) fn open(path: &Path) -> Result<Self, IoError> {
         Self::open_waiting(path, || ())
     }
 
-    /// [`LockedFile::open`], calling `waiting` first when another descriptor holds the lock and
-    /// this one is about to wait for it: never when the lock is free.
     pub(crate) fn open_waiting(path: &Path, waiting: impl FnOnce()) -> Result<Self, IoError> {
         let file = OpenOptions::new()
             .read(true)
@@ -45,7 +36,6 @@ impl LockedFile {
         Ok(Self(file))
     }
 
-    /// Locks `file` exclusively.
     pub(crate) fn lock(file: File) -> io::Result<Self> {
         file.lock()?;
         Ok(Self(file))
@@ -62,7 +52,7 @@ impl Deref for LockedFile {
 
 impl Drop for LockedFile {
     fn drop(&mut self) {
-        // Should the explicit unlock fail, dropping the inner `File` still closes our descriptor.
+        // Explicitly unlock before close: a concurrently forked child inherits the fd until exec.
         let _ = self.0.unlock();
     }
 }
@@ -71,7 +61,6 @@ impl Drop for LockedFile {
 mod tests {
     use super::*;
 
-    /// `waiting` runs only when the lock is held elsewhere, before this descriptor waits for it.
     #[test]
     fn waiting_is_called_only_when_another_descriptor_holds_the_lock() {
         let dir = tempfile::tempdir().unwrap();

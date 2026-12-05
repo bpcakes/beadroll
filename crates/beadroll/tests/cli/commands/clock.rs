@@ -1,31 +1,19 @@
-//! F14 and a verified property: an incorrect clock. These `rust_only` tests set the `clock`
-//! failpoint at every reading (`clock@always`). `at(NS)` sets nanoseconds since the epoch;
-//! `offset(±DUR)` shifts the clock (`crates/beadroll-store/src/failpoint.rs`).
-
 use std::collections::BTreeSet;
 
 use beadroll_test_support::{Json, Machine, Sandbox, printed_id, reported_code};
 
 use super::fixtures::set_stamps;
 
-/// The clock-skew test's clock: 48 hours behind at every reading.
 const BEHIND: &str = "clock@always=offset(-48h)";
 
-/// 47 hours in milliseconds: the 48 hours the clock is set back, less an hour for the time that
-/// passes between two edits of the clock-skew test.
 const NEARLY_48_HOURS: i64 = 47 * 3600 * 1000;
 
-/// A machine `name` that runs the Rust `bead`, its
-/// tracker initialised with the prefix `ex`.
 fn machine(sandbox: &Sandbox, name: &str) -> Machine {
     let machine = crate::rust_only(sandbox, name);
     machine.bead(["init", "--prefix", "ex"]);
     machine
 }
 
-/// There is no history boundary: work written offline six months ago (by the clock, set back 180
-/// days) merges on the next sync, while the other machine has kept working, and nothing is refused
-/// for its age.
 #[test]
 fn work_written_offline_months_ago_still_merges() {
     let sandbox = crate::sandbox();
@@ -57,7 +45,6 @@ fn work_written_offline_months_ago_still_merges() {
             .filter_map(|comment| comment["text"].as_str())
             .collect();
         assert_eq!(texts, ["written months ago"], "{}", machine.name());
-        // stamped months before the issue it comments on was made: ISO times sort as text
         let written = shown["comments"][0]["created_at"]
             .as_str()
             .expect("its time");
@@ -74,8 +61,6 @@ fn work_written_offline_months_ago_still_merges() {
     }
 }
 
-/// F14: a clock past year 2100 must not crash create. Set every clock reading to the year 2110
-/// with `clock@always=at(4429000000000000000)`.
 #[test]
 fn future_clock_create_is_a_structured_error() {
     let sandbox = crate::sandbox();
@@ -97,10 +82,6 @@ fn future_clock_create_is_a_structured_error() {
     assert!(!titles.contains(&"future"), "{titles:?}");
 }
 
-/// A write that has seen another still settles it when its clock is behind. Set
-/// `clock@always=offset(-48h)` for two updates by `clock-future`. Check that each timestamp is
-/// more than 47 hours before the edit it follows or races, so the test proves the clock shifted
-/// as well as checking the resulting registers.
 #[test]
 fn clock_skew_does_not_override_causality() {
     let sandbox = crate::sandbox();

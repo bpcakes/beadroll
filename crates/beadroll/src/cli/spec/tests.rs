@@ -1,5 +1,3 @@
-//! The command table: every command has a page of its own.
-
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 
@@ -8,9 +6,6 @@ use crate::cli::help::page;
 use crate::cli::paint::Color;
 use crate::cli::parse::{Page, Parsed, parse};
 
-/// Every command has help, over the table: more
-/// than 20 commands, each under a name of its own, which `help NAME` finds; `NAME --help`
-/// shows that command's page, whose usage is `bead NAME`.
 #[test]
 fn every_command_has_help() {
     let names: BTreeSet<&str> = COMMANDS.iter().map(|command| command.name).collect();

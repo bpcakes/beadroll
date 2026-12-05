@@ -1,22 +1,13 @@
-//! A journal file written between an ownership round's merge and its transaction (roll-lqjj.37):
-//! the claim `bead claim` makes builds on it, as it does on what the merge brought in. The round
-//! is held at `ownership.before-transaction`, where nothing writes today, while the test puts
-//! another machine's journal file into the store as a change that wrote there would have. The
-//! reads the round makes are counted in-process (`beadroll-sync`'s `reads::` tests).
-
 use std::path::Path;
 
 use beadroll_store::{glob_ending, json_text, read_attempt};
 use beadroll_test_support::{Gate, Json, Machine, Sandbox, beside};
 
-/// Machine `a`, which started a tracker of three issues and has written alone, and machine `b`,
-/// which joined it.
 struct Pair {
     sandbox: Sandbox,
     a: Machine,
     b: Machine,
     keys: [String; 3],
-    /// `a`'s folder under `events/`.
     own: String,
 }
 
@@ -46,7 +37,6 @@ impl Pair {
         }
     }
 
-    /// `b`'s folder under `events/` once it has written, which `a` has not.
     fn theirs(&self) -> String {
         let mut own: Vec<String> = (folders(&self.b).into_iter())
             .filter(|folder| *folder != self.own)
@@ -55,8 +45,6 @@ impl Pair {
         own.pop().unwrap_or_default()
     }
 
-    /// The causes of the claim of the first issue `a` makes while the file at `path` under `b`'s
-    /// `events/` is copied to `a`'s, in the window between its merge and its transaction.
     fn causes_of_a_claim_while_copying(&self, path: &str) -> Vec<Json> {
         let from = self.b.store().join("events").join(path);
         let to = self.a.store().join("events").join(path);
@@ -68,8 +56,6 @@ impl Pair {
         })
     }
 
-    /// The causes of the claim of the first issue `a` makes while `write` is done, from outside
-    /// its process, in the window between its merge and its transaction.
     fn causes_of_a_claim_while(&self, write: impl FnOnce() + Send) -> Vec<Json> {
         let window = Gate::new(&self.sandbox, "window");
         let failpoints = format!("ownership.before-transaction={}", window.action());
@@ -91,9 +77,6 @@ impl Pair {
     }
 }
 
-/// Puts the modification time of the directory `dir` back a minute, so that a change made in it is
-/// seen however coarse the clock its times come from is: a directory that gains a file within one
-/// tick of its listing keeps its identity (X13).
 fn aged(dir: &Path) {
     let earlier = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
     let opened = std::fs::File::open(dir).expect("a directory");
@@ -101,7 +84,6 @@ fn aged(dir: &Path) {
     opened.set_times(times).expect("a time");
 }
 
-/// The folders under a machine's `events/`.
 fn folders(machine: &Machine) -> Vec<String> {
     let entries = std::fs::read_dir(machine.store().join("events")).expect("a store");
     let names = entries.map(|entry| entry.expect("an entry").file_name());
@@ -110,7 +92,6 @@ fn folders(machine: &Machine) -> Vec<String> {
         .collect()
 }
 
-/// The id of the last event of the journal file `file`.
 fn last_id(file: &Path) -> Json {
     let data = std::fs::read(file).expect("a journal file");
     let last = data.split(|b| *b == b'\n').rfind(|line| !line.is_empty());
@@ -118,9 +99,6 @@ fn last_id(file: &Path) -> Json {
     Json::from(event["id"].as_str().expect("an id"))
 }
 
-/// Another machine's event is written into the store between the claim's merge and its
-/// transaction, as a merge would have brought it in: the claim builds on it, where it built on
-/// the heads from before the window when it went on from the merge's projection unchecked.
 #[test]
 fn a_claim_builds_on_a_segment_written_between_its_merge_and_its_transaction() {
     let s = Pair::new();
@@ -131,8 +109,6 @@ fn a_claim_builds_on_a_segment_written_between_its_merge_and_its_transaction() {
     assert!(causes.contains(&written), "{written:?} among {causes:?}");
 }
 
-/// The likeliest write of all: an event appended to a segment `a` has already, as a merge extends
-/// one. The claim builds on the event appended.
 #[test]
 fn a_claim_builds_on_an_event_appended_to_a_segment_it_has() {
     let s = Pair::new();
@@ -154,8 +130,6 @@ fn a_claim_builds_on_an_event_appended_to_a_segment_it_has() {
     assert!(causes.contains(&written), "{written:?} among {causes:?}");
 }
 
-/// The same for an attempt file: another machine's claim of the second issue, accepted by that
-/// machine alone.
 #[test]
 fn a_claim_builds_on_an_attempt_file_written_between_its_merge_and_its_transaction() {
     let s = Pair::new();
@@ -170,8 +144,6 @@ fn a_claim_builds_on_an_attempt_file_written_between_its_merge_and_its_transacti
     assert!(causes.contains(&written), "{written:?} among {causes:?}");
 }
 
-/// The same for a claims directory `a` has already, which gains a file: another claim of `b`'s,
-/// accepted by `b` alone, written with nothing told to the claim's process.
 #[test]
 fn a_claim_builds_on_an_attempt_file_added_to_a_claims_directory_it_has() {
     let s = Pair::new();
