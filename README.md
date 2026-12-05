@@ -169,11 +169,13 @@ status on closed issues), each with a `uid` that stays with the issue when a
 sync renames its key. It is one read of the journal. A program polling
 `bead info --json` between snapshots should check both the journal state
 (`frontier`, `events`, `waiting_events`, `pending_ownership`) and the tracker
-metadata it displays (`remote`, `ref`, `name`, `last_sync`). To sync what it
-showed and nothing else, it passes `bead sync --expect-remote URL --expect-ref
-REF` with the values it read: if the checkout's configured remote or ref has
-changed by then, the sync is refused with `EXPECTATION_MISMATCH` and nothing is
-exchanged.
+metadata it displays (`remote`, `ref`, `name`, `last_sync`). To guard against
+the checkout switching to another configured remote or ref before syncing, it
+passes `bead sync --expect-remote URL --expect-ref REF` with the values it
+read: if the checkout's configured remote URL or ref has changed (or the remote
+was removed), the sync is refused with `EXPECTATION_MISMATCH` and nothing is
+exchanged. (Git transport rewrites such as `url.*.insteadOf` still apply when
+Git connects.)
 
 ### Under Antigravity's sandbox
 

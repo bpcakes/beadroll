@@ -1,7 +1,7 @@
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 
-use beadroll_test_support::{Machine, code};
+use beadroll_test_support::{Machine, code, git};
 
 #[test]
 fn sync_exchanges_only_through_the_remote_and_ref_it_expects() {
@@ -151,4 +151,45 @@ fn remote_expectation_refuses_lossy_question_mark_for_non_utf8_path() {
         "expected reversible byte escape in {}",
         refused.stderr
     );
+}
+
+#[test]
+fn removing_an_expected_remote_is_an_expectation_mismatch() {
+    let sandbox = crate::sandbox();
+    let a = Machine::new(&sandbox, "a");
+    a.bead(["init", "--prefix", "ex"]);
+    let remote = a.bead(["snapshot"]).unwrap()["remote"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    git(["remote", "remove", "origin"], Some(a.checkout()));
+
+    let guarded = a.run(["sync", "--json", "--expect-remote", &remote]);
+    assert_eq!(code(&guarded), "EXPECTATION_MISMATCH", "{}", guarded.stderr);
+
+    let secret_guarded = a.run([
+        "sync",
+        "--json",
+        "--expect-remote",
+        "https://user:removedsecret@example.com/org/repo.git",
+    ]);
+    assert_eq!(
+        code(&secret_guarded),
+        "EXPECTATION_MISMATCH",
+        "{}",
+        secret_guarded.stderr
+    );
+    assert!(
+        !secret_guarded.stderr.contains("removedsecret"),
+        "leaked password in {}",
+        secret_guarded.stderr
+    );
+    assert!(
+        secret_guarded.stderr.contains("(credentials omitted)"),
+        "{}",
+        secret_guarded.stderr
+    );
+
+    let unguarded = a.run(["sync", "--json"]);
+    assert_eq!(code(&unguarded), "NO_REMOTE", "{}", unguarded.stderr);
 }

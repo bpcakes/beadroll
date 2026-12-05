@@ -420,27 +420,29 @@ pub(crate) fn folder_name(path: &Path, up: usize) -> String {
         .into_owned()
 }
 
-pub fn load_pending(ws: &Workspace) -> Result<Vec<Vec<Value>>, Error> {
-    Ok(load_pending_files(ws)?
-        .into_iter()
-        .map(|(_, events)| events)
-        .collect())
+pub struct PendingLoaded {
+    pub listed: Vec<PathBuf>,
+    pub attempts: Vec<Vec<Value>>,
 }
 
-pub fn load_pending_files(ws: &Workspace) -> Result<Vec<(PathBuf, Vec<Value>)>, Error> {
-    let mut out = Vec::new();
+pub fn load_pending(ws: &Workspace) -> Result<Vec<Vec<Value>>, Error> {
+    Ok(load_pending_files(ws)?.attempts)
+}
+
+pub fn load_pending_files(ws: &Workspace) -> Result<PendingLoaded, Error> {
+    let mut attempts = Vec::new();
     let listed = pending_files(ws);
     ws.settings.failpoints.hit("pending.after-list");
-    for path in listed {
-        let Ok(data) = std::fs::read(&path) else {
+    for path in &listed {
+        let Ok(data) = std::fs::read(path) else {
             continue;
         };
         let events = journal::read_attempt(&data, &path.display().to_string(), None);
         if !events.is_empty() {
-            out.push((path, events));
+            attempts.push(events);
         }
     }
-    Ok(out)
+    Ok(PendingLoaded { listed, attempts })
 }
 
 pub fn sweep_pending(lock: &WorkspaceLock<'_>) -> Result<Vec<Vec<Value>>, Error> {

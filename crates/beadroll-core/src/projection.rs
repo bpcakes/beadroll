@@ -141,10 +141,6 @@ impl Projection {
         self.ids.len()
     }
 
-    pub fn contains(&self, event: EventId) -> bool {
-        self.ids.contains(&event)
-    }
-
     pub fn journals(&self) -> Vec<(&str, u32, Option<EventId>)> {
         let mut out: Vec<(&str, u32, Option<EventId>)> = (self.lengths.iter())
             .map(|(machine, length)| (machine.as_str(), *length, self.lasts.get(machine).copied()))

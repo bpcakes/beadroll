@@ -1,14 +1,12 @@
 use std::os::unix::ffi::OsStrExt as _;
-use std::path::PathBuf;
 
-use beadroll_core::id::EventId;
 use beadroll_core::json::{Object, Value};
 use beadroll_core::projection::{Projection, project};
 use beadroll_core::state::State;
 use beadroll_core::text::{printed_text, str_of};
 use beadroll_store::{
-    MetadataRead, ViewError, Workspace, load_journal, load_pending_files, projection, read_texts,
-    replica_id,
+    MetadataRead, ViewError, Workspace, load_journal, load_pending_files, pending_files,
+    projection, read_texts, replica_id,
 };
 
 use super::info::{name_shown, pending_ids, remote_shown};
@@ -58,47 +56,35 @@ pub(crate) fn snapshot(ctx: &Context<'_>) -> Result<Outcome, Failure> {
 }
 
 fn consistent_state(ws: &Workspace) -> Result<SnapshotState, Failure> {
-    let mut attempt = 0usize;
-    loop {
-        attempt += 1;
+    for _ in 0..CONSISTENT_READS {
         let loaded = load_pending_files(ws)?;
         let projected = whole(ws)?;
-        let mut kept: Vec<(PathBuf, Vec<Value>)> = Vec::with_capacity(loaded.len());
-        for (path, events) in loaded {
-            let remaining: Vec<Value> = events
-                .into_iter()
-                .filter(|event| !in_projection(&projected, event))
-                .collect();
-            if !remaining.is_empty() {
-                kept.push((path, remaining));
-            }
+        if pending_files(ws) == loaded.listed {
+            return Ok(finish_snapshot(projected, loaded.attempts));
         }
-        if attempt < CONSISTENT_READS && kept.iter().any(|(path, _)| !path.exists()) {
-            continue;
-        }
-        let frontier = frontier_of(&projected);
-        let mut state = projected.into_state();
-        let mut pending = Vec::with_capacity(kept.len());
-        for (_, events) in kept {
-            for event in &events {
-                state.add_unconfirmed(event);
-            }
-            pending.push(events);
-        }
-        return Ok(SnapshotState {
-            frontier,
-            state,
-            pending,
-        });
     }
+    let (projected, attempts) = {
+        let _guard = ws.lock().ok();
+        let loaded = load_pending_files(ws)?;
+        let projected = whole(ws)?;
+        (projected, loaded.attempts)
+    };
+    Ok(finish_snapshot(projected, attempts))
 }
 
-fn in_projection(projected: &Projection, event: &Value) -> bool {
-    event
-        .get("id")
-        .and_then(Value::as_str)
-        .and_then(EventId::parse)
-        .is_some_and(|id| projected.contains(id))
+fn finish_snapshot(projected: Projection, pending: Vec<Vec<Value>>) -> SnapshotState {
+    let frontier = frontier_of(&projected);
+    let mut state = projected.into_state();
+    for attempt in &pending {
+        for event in attempt {
+            state.add_unconfirmed(event);
+        }
+    }
+    SnapshotState {
+        frontier,
+        state,
+        pending,
+    }
 }
 
 fn issues(st: &State) -> Result<Vec<Value>, Failure> {

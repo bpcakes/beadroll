@@ -21,6 +21,16 @@ pub(crate) fn sync(
 ) -> Result<Outcome, Failure> {
     let remote = ctx.ws.endpoint(remote.map(OsString::as_os_str))?;
     let Some(remote) = remote.filter(|remote| !remote.url.is_empty()) else {
+        if let Some(expected_remote) = expected.remote {
+            return Err(Failure::new(
+                Code::ExpectationMismatch,
+                format!(
+                    "the tracker has no coordination remote, not the expected {}: nothing was \
+                     exchanged",
+                    shown_expected_remote(expected_remote),
+                ),
+            ));
+        }
         return Err(Failure::new(
             Code::NoRemote,
             "no coordination remote known for this tracker: pass --remote",
@@ -77,13 +87,7 @@ fn expect(kind: Kind, actual: &OsStr, expected: Option<&OsStr>) -> Result<(), Fa
         return Ok(());
     }
     let (what, expected_shown) = match kind {
-        Kind::Remote => match without_password(expected) {
-            (clean, true) => (
-                "coordination remote",
-                format!("{} (credentials omitted)", repr_bytes(clean.as_bytes())),
-            ),
-            (clean, false) => ("coordination remote", repr_bytes(clean.as_bytes())),
-        },
+        Kind::Remote => ("coordination remote", shown_expected_remote(expected)),
         Kind::Ref => ("coordination ref", repr_bytes(expected.as_bytes())),
     };
     Err(Failure::new(
@@ -93,4 +97,11 @@ fn expect(kind: Kind, actual: &OsStr, expected: Option<&OsStr>) -> Result<(), Fa
             repr_bytes(actual.as_bytes()),
         ),
     ))
+}
+
+fn shown_expected_remote(expected: &OsStr) -> String {
+    match without_password(expected) {
+        (clean, true) => format!("{} (credentials omitted)", repr_bytes(clean.as_bytes())),
+        (clean, false) => repr_bytes(clean.as_bytes()),
+    }
 }
