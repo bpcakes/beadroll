@@ -1,18 +1,8 @@
-use std::time::{SystemTime, UNIX_EPOCH};
-
-use beadroll_core::id::EventId;
 use beadroll_core::json::{Format, write};
+use beadroll_test_support::events::id_now as event_id;
 use beadroll_test_support::{Json, Machine, json, json_line, last_line, parse_json};
 
 const SURROGATE: &str = "<lone surrogate>";
-
-fn event_id(n: u128) -> String {
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_millis();
-    EventId::from_u128((millis << 80) | (0x7 << 76) | (0b10 << 62) | n).to_string()
-}
 
 fn create(n: u128, replica: &str, key: &str, title: &str) -> Json {
     let eid = event_id(n);

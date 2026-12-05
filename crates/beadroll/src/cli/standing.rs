@@ -1,6 +1,6 @@
 use beadroll_core::id::EventId;
-use beadroll_core::json::{Int, Object, Value};
-use beadroll_core::state::{Claim, HydratedIssue, Issue, Provisional, State, Tip};
+use beadroll_core::json::{Fields, Int, Value};
+use beadroll_core::state::{Claim, HydratedIssue, Issue, Provisional, State, ThreadKey, Tip};
 use beadroll_core::text::{repr, str_of};
 use beadroll_core::time::event_time;
 use beadroll_store::{
@@ -22,10 +22,50 @@ pub(crate) struct Reader<'a> {
     pub(crate) now: f64,
 }
 
+pub(crate) struct ElsewhereClaim {
+    pub(crate) id: String,
+    pub(crate) owner: String,
+    pub(crate) state: &'static str,
+    pub(crate) branch: Option<String>,
+    pub(crate) last_activity: String,
+    pub(crate) idle_minutes: Option<Int>,
+    pub(crate) merged: bool,
+}
+
+impl From<ElsewhereClaim> for Value {
+    fn from(claim: ElsewhereClaim) -> Value {
+        Fields::new()
+            .with("id", claim.id)
+            .with("owner", claim.owner)
+            .with("state", claim.state)
+            .with("branch", claim.branch)
+            .with("last_activity", claim.last_activity)
+            .with("idle_minutes", claim.idle_minutes)
+            .with("merged", claim.merged)
+            .into_value()
+    }
+}
+
+pub(crate) struct MergedIssue {
+    pub(crate) id: String,
+    pub(crate) branch: Option<String>,
+    pub(crate) commit: Option<String>,
+}
+
+impl From<MergedIssue> for Value {
+    fn from(issue: MergedIssue) -> Value {
+        Fields::new()
+            .with("id", issue.id)
+            .with("branch", issue.branch)
+            .with("commit", issue.commit)
+            .into_value()
+    }
+}
+
 pub(crate) struct Standing {
     pub(crate) lines: Vec<String>,
-    pub(crate) elsewhere: Vec<Object>,
-    pub(crate) merged: Vec<Object>,
+    pub(crate) elsewhere: Vec<ElsewhereClaim>,
+    pub(crate) merged: Vec<MergedIssue>,
     pub(crate) state: State,
 }
 
@@ -52,9 +92,9 @@ pub(crate) fn standing(ws: &Workspace, reader: &Reader<'_>) -> Result<Standing, 
         lines.push(merged_line(&unsaid));
     }
     let elsewhere = (elsewhere.iter())
-        .map(|held| held.to_value(&merged, reader.now))
+        .map(|held| held.to_claim(&merged, reader.now))
         .collect();
-    let merged = merged.iter().map(|issue| merged_value(issue)).collect();
+    let merged = merged.iter().map(|issue| merged_issue(issue)).collect();
     Ok(Standing {
         lines,
         elsewhere,
@@ -145,25 +185,38 @@ fn held_elsewhere<'s>(st: &'s State, others: &OtherThreads) -> Vec<Elsewhere<'s>
             let mut claims = issue.provisional_claims().iter();
             claims.find(|claim| others.thread_of(&offline_holder(claim)).is_some())
         };
-        let (holder, claimed, state) = match (issue.claim(), offline()) {
-            (Some(claim), _) => (holder_of(claim), claim.id, "confirmed"),
-            (None, Some(claim)) => (offline_holder(claim), claim.id, "provisional"),
+        struct FoundClaim<'s> {
+            holder: Holder<'s>,
+            claimed: EventId,
+            state: &'static str,
+        }
+        let found_claim = match (issue.claim(), offline()) {
+            (Some(claim), _) => FoundClaim {
+                holder: holder_of(claim),
+                claimed: claim.id,
+                state: "confirmed",
+            },
+            (None, Some(claim)) => FoundClaim {
+                holder: offline_holder(claim),
+                claimed: claim.id,
+                state: "provisional",
+            },
             (None, None) => continue,
         };
-        let Some(thread) = others.thread_of(&holder) else {
+        let Some(thread) = others.thread_of(&found_claim.holder) else {
             continue;
         };
-        let key = (
-            holder.machine.to_owned(),
-            holder.agent.map(str::to_owned),
-            (!thread.is_empty()).then(|| thread.to_owned()),
-        );
+        let key = ThreadKey {
+            machine: found_claim.holder.machine.to_owned(),
+            agent: found_claim.holder.agent.map(str::to_owned),
+            thread: (!thread.is_empty()).then(|| thread.to_owned()),
+        };
         let last = st.last_by_thread().get(&key);
         found.push(Elsewhere {
             issue,
-            owner: holder.owner,
-            state,
-            last: last.copied().unwrap_or(claimed),
+            owner: found_claim.holder.owner,
+            state: found_claim.state,
+            last: last.copied().unwrap_or(found_claim.claimed),
         });
     }
     found.sort_by(|a, b| {
@@ -198,19 +251,16 @@ impl Elsewhere<'_> {
         format!("{} ({})", self.issue.key(), parts.join(", "))
     }
 
-    fn to_value(&self, merged: &[&Issue], now: f64) -> Object {
-        let branch = self.issue.last_tip().map(|tip| tip.branch);
-        let idle = Int::from_f64(self.idle_minutes(now)).map_or(Value::Null, Value::Int);
-        let mut out = Object::new();
-        out.insert("id".into(), Value::from(self.issue.key()));
-        out.insert("owner".into(), Value::from(self.owner));
-        out.insert("state".into(), Value::from(self.state));
-        out.insert("branch".into(), Value::from(branch));
-        let last = event_time(self.last.millis());
-        out.insert("last_activity".into(), Value::from(last));
-        out.insert("idle_minutes".into(), idle);
-        out.insert("merged".into(), Value::Bool(self.merged(merged)));
-        out
+    fn to_claim(&self, merged: &[&Issue], now: f64) -> ElsewhereClaim {
+        ElsewhereClaim {
+            id: self.issue.key().to_owned(),
+            owner: self.owner.to_owned(),
+            state: self.state,
+            branch: self.issue.last_tip().map(|tip| tip.branch.to_owned()),
+            last_activity: event_time(self.last.millis()),
+            idle_minutes: Int::from_f64(self.idle_minutes(now)),
+            merged: self.merged(merged),
+        }
     }
 }
 
@@ -271,13 +321,13 @@ fn merged_line(merged: &[&Issue]) -> String {
     )
 }
 
-fn merged_value(issue: &Issue) -> Object {
+fn merged_issue(issue: &Issue) -> MergedIssue {
     let tip = issue.last_tip();
-    let mut out = Object::new();
-    out.insert("id".into(), Value::from(issue.key()));
-    out.insert("branch".into(), Value::from(tip.map(|tip| tip.branch)));
-    out.insert("commit".into(), Value::from(tip.map(|tip| tip.commit)));
-    out
+    MergedIssue {
+        id: issue.key().to_owned(),
+        branch: tip.map(|tip| tip.branch.to_owned()),
+        commit: tip.map(|tip| tip.commit.to_owned()),
+    }
 }
 
 fn candidates(st: &State, me: &Label, others: Option<&OtherThreads>) -> Vec<EventId> {

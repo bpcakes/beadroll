@@ -1,4 +1,4 @@
-use super::super::{Extended, Projection, Record, project};
+use super::super::{Extended, JournalSummary, Projection, Record, project};
 use super::hostile::{HERE, event, id, journal, record};
 use super::same;
 use super::shown::replayed;
@@ -355,7 +355,14 @@ fn each_machines_latest_event_is_its_greatest_id_however_its_records_sort() {
     held.extend(out_of_order.clone());
     let nine = EventId::parse(&id(9));
     let full = project(journal(&held)).unwrap();
-    assert_eq!(full.journals(), [(HERE, 5, nine)]);
+    assert_eq!(
+        full.journals(),
+        [JournalSummary {
+            machine: HERE,
+            events: 5,
+            last: nine,
+        }]
+    );
     assert_eq!(full.event_count(), 5);
     let one_by_one = extended(&base, out_of_order.clone());
     let batched = in_one_batch(&base, &out_of_order);

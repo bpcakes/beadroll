@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::{Run, Sandbox};
@@ -52,12 +53,38 @@ impl Gate {
     }
 }
 
-struct Open(PathBuf);
+pub struct Open(pub PathBuf);
 
 impl Drop for Open {
     fn drop(&mut self) {
         let _ = std::fs::write(&self.0, b"");
     }
+}
+
+struct Done<'a>(&'a AtomicBool);
+
+impl Drop for Done<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+pub fn alongside<M, H: Send>(
+    main: impl FnOnce() -> M,
+    helper: impl FnOnce(&dyn Fn() -> bool) -> H + Send,
+) -> (M, H) {
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let helper = scope.spawn(|| helper(&|| done.load(Ordering::SeqCst)));
+        let out = {
+            let _done = Done(&done);
+            main()
+        };
+        let met = helper
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        (out, met)
+    })
 }
 
 pub fn beside<T>(

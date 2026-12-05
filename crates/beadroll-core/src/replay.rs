@@ -253,14 +253,25 @@ fn settle_takeovers(
         };
         let named = EventId::parse(takeover);
         awaiting |= named.is_some_and(|named| !k.events.contains_key(&named));
+        struct PriorClaim<'a> {
+            index: usize,
+            id: EventId,
+            event: &'a Rest,
+        }
         let previous = named.and_then(|p| {
-            let (before, previous, _) = k.events.get_full(&p)?;
-            Some((before, *previous, what(before)?))
+            let (index, id, _) = k.events.get_full(&p)?;
+            Some(PriorClaim {
+                index,
+                id: *id,
+                event: what(index)?,
+            })
         });
         let refused = match previous {
-            Some((before, previous, earlier))
-                if matches!(earlier.op, Op::Claim(_)) && earlier.issue == event.issue =>
-            {
+            Some(PriorClaim {
+                index: before,
+                id: previous,
+                event: earlier,
+            }) if matches!(earlier.op, Op::Claim(_)) && earlier.issue == event.issue => {
                 if !k.saw_at(at, previous) {
                     Some("takeover of a claim its writer had not seen")
                 } else {
@@ -333,7 +344,11 @@ fn apply_one(
             .and_then(Value::as_str)
             .map(str::to_owned)
     };
-    let key = (trace.replica().to_owned(), named("agent"), named("thread"));
+    let key = crate::state::ThreadKey {
+        machine: trace.replica().to_owned(),
+        agent: named("agent"),
+        thread: named("thread"),
+    };
     st.last_by_thread.insert(key, id);
     let doing = apply::Doing {
         at,

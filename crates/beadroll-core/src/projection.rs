@@ -27,9 +27,16 @@ pub use extension::Extension;
 pub use parts::decode_state;
 pub use writeback::Writeback;
 
-pub const ENCODING: u32 = 18;
+pub const ENCODING: u32 = 19;
 
 pub const COMPACTED: usize = 8;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JournalSummary<'a> {
+    pub machine: &'a str,
+    pub events: u32,
+    pub last: Option<EventId>,
+}
 
 #[derive(Clone, Debug)]
 pub struct Encoded {
@@ -141,11 +148,15 @@ impl Projection {
         self.ids.len()
     }
 
-    pub fn journals(&self) -> Vec<(&str, u32, Option<EventId>)> {
-        let mut out: Vec<(&str, u32, Option<EventId>)> = (self.lengths.iter())
-            .map(|(machine, length)| (machine.as_str(), *length, self.lasts.get(machine).copied()))
+    pub fn journals(&self) -> Vec<JournalSummary<'_>> {
+        let mut out: Vec<JournalSummary<'_>> = (self.lengths.iter())
+            .map(|(machine, length)| JournalSummary {
+                machine: machine.as_str(),
+                events: *length,
+                last: self.lasts.get(machine).copied(),
+            })
             .collect();
-        out.sort_unstable_by(|a, b| a.0.cmp(b.0));
+        out.sort_unstable_by(|a, b| a.machine.cmp(b.machine));
         out
     }
 

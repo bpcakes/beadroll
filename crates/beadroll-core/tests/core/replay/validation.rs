@@ -1,42 +1,17 @@
 mod lines;
 
 use beadroll_core::event::payload_problem;
-use beadroll_core::id::EventId;
 use beadroll_core::journal::{Journal, JournalOrder};
 use beadroll_core::json::Object;
 use beadroll_core::replay::replay;
 use beadroll_core::state::{Integrity, Issue, Rename, State};
-use beadroll_test_support::events::Event;
 use beadroll_test_support::{Json, json};
 
-fn event(
-    number: u64,
-    op: &str,
-    replica: &str,
-    deps: &[&str],
-    issue: Option<&str>,
-    data: Json,
-) -> Json {
-    let id = format!("019a5555-5555-7000-8000-{number:012x}");
-    let event = Event::new(&id, op).replica(replica).deps(deps).data(data);
-    match issue {
-        Some(issue) => event.issue(issue).json(),
-        None => event.json(),
-    }
-}
-
-fn id_of(event: &Json) -> &str {
-    event["id"].as_str().unwrap()
-}
-
-fn uid(event: &Json) -> EventId {
-    EventId::parse(id_of(event)).unwrap()
-}
+use super::builders::numbered::event;
+use super::builders::{id_of, serial, uid};
 
 fn with(event: &Json, name: &str, value: Json) -> Json {
-    let mut members = event.as_object().unwrap().clone();
-    members.insert(name.to_owned(), value);
-    Json::from(members)
+    serial::with(event, &[name], value)
 }
 
 fn merged(base: &Json, extra: &Json) -> Json {

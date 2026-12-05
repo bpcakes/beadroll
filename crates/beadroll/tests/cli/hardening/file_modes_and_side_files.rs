@@ -4,7 +4,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use beadroll_test_support::{
-    Json, Machine, Sandbox, executable, json_member, parse_json, printed_id, shell_quoted,
+    Json, Machine, Sandbox, executable, json_member, printed_id, shell_quoted,
 };
 
 fn mode(path: &Path) -> u32 {
@@ -26,13 +26,6 @@ fn distinct_modes(paths: &[PathBuf]) -> BTreeSet<u32> {
 
 fn origin(sandbox: &Sandbox) -> &str {
     sandbox.origin().to_str().expect("a UTF-8 path")
-}
-
-fn replica_id(machine: &Machine) -> String {
-    let text = std::fs::read_to_string(machine.home().join("replica.json")).unwrap();
-    let identity = parse_json(&text).unwrap();
-    let id = json_member(&identity, "id");
-    id.as_str().expect("a replica id").to_owned()
 }
 
 mod data_file_modes {
@@ -261,7 +254,7 @@ mod side_files_ignored {
         let key = printed_id(m.bead(["create", "x"]));
         m.bead(["claim", &key]);
         let before = m.export();
-        let own = m.store().join("events").join(replica_id(&m));
+        let own = m.store().join("events").join(m.replica_id());
         assert!(own.join("claims").is_dir());
         for name in [
             ".000001.jsonl.1.tmp",

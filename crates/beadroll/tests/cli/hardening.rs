@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::Path;
+use std::process::Stdio;
 
-use beadroll_test_support::{Machine, Sandbox, git, path_text};
+use beadroll_test_support::{Machine, Sandbox, git, git_command, path_text};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TrackerSetup {
@@ -35,6 +36,31 @@ pub(crate) fn scratch_git_config(sandbox: &Sandbox, text: &str) -> BTreeMap<OsSt
         ("GIT_CONFIG_GLOBAL".into(), path.into_os_string()),
         ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
     ])
+}
+
+pub(crate) fn git_with_env(
+    args: &[&str],
+    cwd: Option<&Path>,
+    env: &BTreeMap<OsString, OsString>,
+) -> String {
+    let mut command = git_command();
+    command
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+        .args(args)
+        .envs(env)
+        .stdin(Stdio::null());
+    if let Some(dir) = cwd {
+        command.current_dir(dir);
+    }
+    let output = command.output().expect("git starts");
+    assert!(
+        output.status.success(),
+        "git {}: {}",
+        args.join(" "),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).expect("git's output is UTF-8");
+    stdout.trim().to_owned()
 }
 
 pub(crate) fn reclone(machine: &Machine, origin: &Path) {

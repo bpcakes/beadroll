@@ -144,11 +144,13 @@ fn raw(c: char) -> bool {
     )
 }
 
-fn piped(
-    machine: &Machine,
-    args: &[String],
-    env: &BTreeMap<OsString, OsString>,
-) -> (ExitStatus, Vec<u8>, Vec<u8>) {
+struct CapturedOutput {
+    status: ExitStatus,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+fn piped(machine: &Machine, args: &[String], env: &BTreeMap<OsString, OsString>) -> CapturedOutput {
     let mut child = Command::new(machine.executable())
         .args(args)
         .current_dir(machine.checkout())
@@ -169,7 +171,11 @@ fn piped(
     let limit = Duration::from_secs(60);
     let stdout = stdout.recv_timeout(limit).expect("bead's output ends");
     let stderr = stderr.recv_timeout(limit).expect("bead's errors end");
-    (status, stdout, stderr)
+    CapturedOutput {
+        status,
+        stdout,
+        stderr,
+    }
 }
 
 fn on_terminals(
@@ -177,7 +183,7 @@ fn on_terminals(
     args: &[String],
     env: &BTreeMap<OsString, OsString>,
     ready: &[PathBuf; 2],
-) -> (ExitStatus, Vec<u8>, Vec<u8>) {
+) -> CapturedOutput {
     let out_terminal = Terminal::open(&ready[0]);
     let err_terminal = Terminal::open(&ready[1]);
     let out_slave = out_terminal.slave();
@@ -197,7 +203,11 @@ fn on_terminals(
         let _ = child.wait();
         panic!("bead {args:?} did not end within 60 s on a terminal");
     };
-    (status, out_terminal.close(), err_terminal.close())
+    CapturedOutput {
+        status,
+        stdout: out_terminal.close(),
+        stderr: err_terminal.close(),
+    }
 }
 
 #[test]
@@ -253,54 +263,61 @@ fn pty_output_matches_pipe_output_and_escapes_hostile_text() {
         let coloured = mode == ColorMode::Colored;
         let label = format!("{:?} coloured={coloured}", &args[..args.len().min(2)]);
         let env = environment(&a, mode);
-        let (pipe_status, pipe_stdout, pipe_stderr) = piped(&a, args, &env);
+        let pipe = piped(&a, args, &env);
         let terminals = ["stdout", "stderr"].map(|stream| {
             sandbox
                 .root()
                 .join(format!("{stream}-{index}-{coloured}.tty"))
         });
-        let (status, out, err) = on_terminals(&a, args, &env, &terminals);
+        let tty = on_terminals(&a, args, &env, &terminals);
         if coloured && args[0] == "list" {
-            assert!(out.contains(&0x1b), "{label}: not coloured on a terminal");
-        }
-        let (out, err) = (uncoloured(&out), uncoloured(&err));
-        let shown = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
-        assert_eq!(returncode(status), returncode(pipe_status), "{label}");
-        assert!(
-            lf(&out) == pipe_stdout,
-            "{label}: standard output differs\n  terminal: {:?}\n  pipe:     {:?}",
-            shown(&out),
-            shown(&pipe_stdout)
-        );
-        assert!(
-            lf(&err) == pipe_stderr,
-            "{label}: standard error differs\n  terminal: {:?}\n  pipe:     {:?}",
-            shown(&err),
-            shown(&pipe_stderr)
-        );
-        if returncode(pipe_status) != 0 {
             assert!(
-                out.is_empty(),
-                "{label}: an error wrote to stdout: {:?}",
-                shown(&out)
+                tty.stdout.contains(&0x1b),
+                "{label}: not coloured on a terminal"
             );
-            assert!(!err.is_empty(), "{label}");
         }
-        let text = |bytes: Vec<u8>| {
-            let text = String::from_utf8(bytes).expect("bead's output is UTF-8");
-            text.replace("\r\n", "\n")
-        };
-        let text = text(out) + &text(err);
-        let found: Vec<char> = text.chars().filter(|c| raw(*c)).collect();
-        assert_eq!(found, Vec::<char>::new(), "{label}: {text:?}");
-        assert!(!text.contains("\nFORGED"), "{label}: {text:?}");
-        let run = Run {
-            status,
-            stdout: String::new(),
-            stderr: text,
-        };
-        assert!(!run.crashed(), "{label}: {}", run.stderr);
+        assert_same_output(&label, pipe, tty);
     }
+}
+
+fn assert_same_output(label: &str, pipe: CapturedOutput, tty: CapturedOutput) {
+    let (out, err) = (uncoloured(&tty.stdout), uncoloured(&tty.stderr));
+    let shown = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    assert_eq!(returncode(tty.status), returncode(pipe.status), "{label}");
+    assert!(
+        lf(&out) == pipe.stdout,
+        "{label}: standard output differs\n  terminal: {:?}\n  pipe:     {:?}",
+        shown(&out),
+        shown(&pipe.stdout)
+    );
+    assert!(
+        lf(&err) == pipe.stderr,
+        "{label}: standard error differs\n  terminal: {:?}\n  pipe:     {:?}",
+        shown(&err),
+        shown(&pipe.stderr)
+    );
+    if returncode(pipe.status) != 0 {
+        assert!(
+            out.is_empty(),
+            "{label}: an error wrote to stdout: {:?}",
+            shown(&out)
+        );
+        assert!(!err.is_empty(), "{label}");
+    }
+    let text = |bytes: Vec<u8>| {
+        let text = String::from_utf8(bytes).expect("bead's output is UTF-8");
+        text.replace("\r\n", "\n")
+    };
+    let text = text(out) + &text(err);
+    let found: Vec<char> = text.chars().filter(|c| raw(*c)).collect();
+    assert_eq!(found, Vec::<char>::new(), "{label}: {text:?}");
+    assert!(!text.contains("\nFORGED"), "{label}: {text:?}");
+    let run = Run {
+        status: tty.status,
+        stdout: String::new(),
+        stderr: text,
+    };
+    assert!(!run.crashed(), "{label}: {}", run.stderr);
 }
 
 fn environment(machine: &Machine, coloured: ColorMode) -> BTreeMap<OsString, OsString> {

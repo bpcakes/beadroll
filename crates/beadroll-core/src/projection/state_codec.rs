@@ -8,7 +8,8 @@ use crate::json::{Int, Value};
 use crate::replay::Batch;
 use crate::state::{
     Awaiting, Claim, DepTags, Edge, Ended, IdMap, IdSet, Integrity, Issue, Knowledge, Meta, Origin,
-    Provisional, Rename, Stamps, State, Stored, Target, TextPlace, Texts, VecMap, is_text,
+    Provisional, Rename, Stamps, State, Stored, Target, TextPlace, Texts, ThreadKey, Unconfirmed,
+    VecMap, is_text,
 };
 
 const NOWHERE: TextPlace = TextPlace {
@@ -82,10 +83,10 @@ pub(crate) fn write_state(
     w.number(st.orphans);
     w.number(st.comment_count);
     w.count(st.last_by_thread.len());
-    for ((replica, agent, thread), id) in &st.last_by_thread {
-        w.text(replica);
-        w.optional_text(agent.as_deref());
-        w.optional_text(thread.as_deref());
+    for (thread, id) in &st.last_by_thread {
+        w.text(&thread.machine);
+        w.optional_text(thread.agent.as_deref());
+        w.optional_text(thread.thread.as_deref());
         w.id(*id);
     }
     let breaks = &st.knowledge.chain_breaks;
@@ -155,7 +156,11 @@ pub(crate) fn read_state(
     st.orphans = r.number()?;
     st.comment_count = r.number()?;
     for _ in 0..r.count()? {
-        let thread = (r.text()?, r.optional_text()?, r.optional_text()?);
+        let thread = ThreadKey {
+            machine: r.text()?,
+            agent: r.optional_text()?,
+            thread: r.optional_text()?,
+        };
         st.last_by_thread.insert(thread, r.id()?);
     }
     for _ in 0..r.count()? {
@@ -218,7 +223,7 @@ pub(super) fn write_issue(w: &mut Writer, issue: &Issue, place: TextPlace, knowl
         w.ids(removals.iter());
     }
     write_ownership(w, issue);
-    write_values(w, &issue.unconfirmed);
+    write_unconfirmed(w, &issue.unconfirmed);
     w.name(&issue.origin.machine);
     w.optional_shared(issue.origin.actor.as_ref());
     w.optional_shared(issue.origin.place.as_ref());
@@ -284,7 +289,7 @@ fn read_issue(r: &mut Reader<'_>, knowledge: &mut Knowledge) -> Result<Issue, Un
         retracted.insert(removed, read_ids(r)?);
     }
     let held = read_ownership(r)?;
-    let unconfirmed = read_values(r)?;
+    let unconfirmed = read_unconfirmed(r)?;
     let origin = Origin {
         machine: r.name()?,
         actor: r.optional_shared()?,
@@ -415,6 +420,31 @@ fn read_ownership(r: &mut Reader<'_>) -> Result<Ownership, Unreadable> {
         claim_generation,
         provisional_claims,
     })
+}
+
+fn write_unconfirmed(w: &mut Writer, entries: &[Unconfirmed]) {
+    w.count(entries.len());
+    for entry in entries {
+        w.text(&entry.event);
+        w.value(&entry.op);
+        w.text(&entry.by);
+        w.text(&entry.at);
+        w.optional_value(entry.where_.as_ref());
+    }
+}
+
+fn read_unconfirmed(r: &mut Reader<'_>) -> Result<Vec<Unconfirmed>, Unreadable> {
+    let mut entries = Vec::new();
+    for _ in 0..r.count()? {
+        entries.push(Unconfirmed {
+            event: r.text()?,
+            op: r.value()?,
+            by: r.text()?,
+            at: r.text()?,
+            where_: r.optional_value()?,
+        });
+    }
+    Ok(entries)
 }
 
 pub(super) fn write_how(w: &mut Writer, how: &str) {

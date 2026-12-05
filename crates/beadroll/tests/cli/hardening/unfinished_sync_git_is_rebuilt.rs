@@ -2,7 +2,13 @@ use std::path::{Path, PathBuf};
 
 use beadroll_test_support::{Machine, Sandbox};
 
-fn set_up(sandbox: &Sandbox) -> (Machine, Machine, String) {
+struct Setup {
+    a: Machine,
+    b: Machine,
+    issue: String,
+}
+
+fn set_up(sandbox: &Sandbox) -> Setup {
     let config = sandbox.root().join("global.gitconfig");
     std::fs::write(&config, "").expect("the scratch config");
     let (mut a, mut b) = (Machine::new(sandbox, "a"), Machine::new(sandbox, "b"));
@@ -17,7 +23,7 @@ fn set_up(sandbox: &Sandbox) -> (Machine, Machine, String) {
         .expect("bead create prints the issue");
     let issue = created["id"].as_str().expect("an id").to_owned();
     a.bead(["sync"]);
-    (a, b, issue)
+    Setup { a, b, issue }
 }
 
 fn assert_b_works(a: &Machine, b: &Machine, issue: &str, after: &str) {
@@ -58,7 +64,7 @@ fn files_under(dir: &Path) -> Vec<String> {
 #[test]
 fn git_work_tree_at_first_contact() {
     let sandbox = crate::sandbox();
-    let (a, b, issue) = set_up(&sandbox);
+    let Setup { a, b, issue } = set_up(&sandbox);
     let first = b
         .cmd(["sync", "--json"])
         .env("GIT_WORK_TREE", b.checkout())
@@ -75,7 +81,7 @@ fn git_work_tree_at_first_contact() {
 #[test]
 fn sync_git_left_empty_by_an_interrupted_init_is_completed() {
     let sandbox = crate::sandbox();
-    let (a, b, issue) = set_up(&sandbox);
+    let Setup { a, b, issue } = set_up(&sandbox);
     b.bead(["sync"]);
     let sync_git = b.store().join("sync.git");
     std::fs::remove_dir_all(&sync_git).expect("b's sync.git");
@@ -86,7 +92,7 @@ fn sync_git_left_empty_by_an_interrupted_init_is_completed() {
 #[test]
 fn caller_object_directory_never_reaches_sync_git() {
     let sandbox = crate::sandbox();
-    let (a, b, issue) = set_up(&sandbox);
+    let Setup { a, b, issue } = set_up(&sandbox);
     let objects = sandbox.root().join("caller-objects");
     std::fs::create_dir(&objects).expect("the caller's object directory");
     let first = b
@@ -120,7 +126,7 @@ fn caller_object_directory_never_reaches_sync_git() {
 #[test]
 fn sync_git_without_objects_is_completed() {
     let sandbox = crate::sandbox();
-    let (a, b, issue) = set_up(&sandbox);
+    let Setup { a, b, issue } = set_up(&sandbox);
     b.bead(["sync"]);
     let objects = b.store().join("sync.git").join("objects");
     std::fs::remove_dir_all(objects).expect("sync.git's objects");

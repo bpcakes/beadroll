@@ -302,16 +302,7 @@ fn published(ws: &Workspace, link: &mut Link<'_>, remote: &Endpoint) -> Result<(
 }
 
 fn note_remote_published(ws: &Workspace, remote: &Endpoint, counts: &HashMap<String, usize>) {
-    let mut sorted: Vec<(&str, usize)> = counts.iter().map(|(k, &v)| (k.as_str(), v)).collect();
-    sorted.sort_unstable_by(|&(a, _), &(b, _)| {
-        a.ends_with(".json")
-            .cmp(&b.ends_with(".json"))
-            .then_with(|| a.split('/').cmp(b.split('/')))
-    });
-    let mut published = Object::new();
-    for (name, held) in sorted {
-        published.insert(name.to_owned(), Value::from(held as i64));
-    }
+    let published = crate::counts::remote_published_counts(counts);
     ws.note_sync(remote, &[("published", Value::from(published))]);
     ws.set_wrote(PublicationState::Published);
 }

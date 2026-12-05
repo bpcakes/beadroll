@@ -261,7 +261,13 @@ fn an_identity_is_kept_in_its_parts_bytes_in_order_and_read_back_from_them() {
     let key = key(7);
     assert_eq!(
         key.parts(),
-        (7, 1_791_558_245_123_456_789, -5, 42, u64::MAX)
+        FileKeyParts {
+            len: 7,
+            modified: 1_791_558_245_123_456_789,
+            changed: -5,
+            inode: 42,
+            device: u64::MAX,
+        }
     );
     assert_eq!(FileKey::from_parts(key.parts()), key);
     let bytes = key.bytes();

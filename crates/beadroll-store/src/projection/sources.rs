@@ -77,7 +77,7 @@ impl Sources {
                 Some((held.path, held.key))
             })
             .collect::<Option<Vec<_>>>()?;
-        let keys: Keys = loaded.attempts.iter().map(|(_, key, _)| *key).collect();
+        let keys: Keys = loaded.attempts.iter().map(|attempt| attempt.key).collect();
         let (paths, stamp) = &loaded.listing;
         Sources::of(held, Arc::clone(paths), keys, stamp.clone())
     }

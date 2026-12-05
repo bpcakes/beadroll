@@ -10,7 +10,7 @@ use indexmap::IndexMap;
 use crate::event::{BLOCKS, DONE, Field};
 use crate::id::EventId;
 use crate::journal::{Event, Rest};
-use crate::json::{Object, Value};
+use crate::json::{Fields, Object, Value};
 use crate::op::Op;
 use crate::replay::apply::claims::EndingKind;
 use crate::state::{
@@ -118,7 +118,11 @@ pub(super) fn apply_event(
         Op::DepRemove { to, key, kind } => dep_remove(
             &c,
             issue,
-            (&st.by_key, &mut st.awaiting, &mut st.runs),
+            &mut DepRemoveContext {
+                by_key: &st.by_key,
+                awaiting: &mut st.awaiting,
+                runs: &mut st.runs,
+            },
             to.as_deref(),
             key.as_deref(),
             kind.as_deref(),
@@ -219,30 +223,39 @@ fn dep_add(c: &Ctx<'_>, issue: &mut Issue, to: &str, kind: Option<&str>, meta: &
         to: Target::of(to),
         kind: c.name(kind),
     };
-    let mut stamp = Object::new();
-    stamp.insert("created_at".into(), Value::from(c.when));
-    stamp.insert("created_by".into(), Value::from(c.who));
-    stamp.extend(
-        meta.iter()
-            .map(|(name, value)| (name.clone(), value.clone())),
-    );
-    issue.dep_tags.added(edge).insert(c.eid, Meta::of(stamp));
+    let mut stamp = Fields::new()
+        .with("created_at", c.when)
+        .with("created_by", c.who);
+    for (name, value) in meta {
+        stamp.set(name, value.clone());
+    }
+    issue
+        .dep_tags
+        .added(edge)
+        .insert(c.eid, Meta::of(stamp.into_object()));
     true
+}
+
+struct DepRemoveContext<'a> {
+    by_key: &'a IndexMap<String, EventId>,
+    awaiting: &'a mut Awaiting,
+    runs: &'a mut Runs,
 }
 
 fn dep_remove(
     c: &Ctx<'_>,
     issue: &mut Issue,
-    (by_key, awaiting, runs): (&IndexMap<String, EventId>, &mut Awaiting, &mut Runs),
+    ctx: &mut DepRemoveContext<'_>,
     to: Option<&str>,
     key: Option<&str>,
     wanted: Option<&str>,
 ) -> bool {
     let matches = |kind: &str| wanted.is_none_or(|wanted| wanted == kind);
     if let Some(key) = key.filter(|key| !key.is_empty()) {
-        awaiting.retract(issue, key, |dep| matches(&dangling_type(dep)));
-        runs.forget(key);
-        if let Some(bound) = by_key.get(key).filter(|_| c.k.saw_at(c.at, c.uid)) {
+        ctx.awaiting
+            .retract(issue, key, |dep| matches(&dangling_type(dep)));
+        ctx.runs.forget(key);
+        if let Some(bound) = ctx.by_key.get(key).filter(|_| c.k.saw_at(c.at, c.uid)) {
             issue
                 .dep_tags
                 .for_each_to(&Target::Id(*bound), |edge, tags| {
@@ -333,21 +346,18 @@ fn write_status(
     reason: Option<&str>,
     supersede: &[EventId],
 ) {
-    let mut value = Object::new();
-    value.insert("status".into(), Value::from(status));
+    let mut value = Fields::new().with("status", status);
     if DONE.contains(&status) {
-        value.insert("closed_at".into(), Value::from(when));
-        value.insert(
-            "close_reason".into(),
-            Value::from(reason.unwrap_or_default()),
-        );
+        value
+            .set("closed_at", when)
+            .set("close_reason", reason.unwrap_or_default());
     }
     write_register(
         k,
         issue,
         Field::Status,
         (at, eid),
-        Value::from(value),
+        value.into_value(),
         supersede,
     );
 }

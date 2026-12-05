@@ -147,9 +147,10 @@ fn taken(
 }
 
 fn comments(projection: &Projection, count: usize) -> Vec<Record> {
-    let Some(&(machine, length, _)) = projection.journals().first() else {
+    let Some(first) = projection.journals().into_iter().next() else {
         return Vec::new();
     };
+    let (machine, length) = (first.machine, first.events);
     let issue = (projection.state().issues().next())
         .map_or_else(String::new, |issue| issue.uid().to_string());
     let mut deps: Vec<Value> = (projection.heads().iter())

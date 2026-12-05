@@ -8,7 +8,7 @@ use crate::event::{
 };
 use crate::export::reserved;
 use crate::id::EventId;
-use crate::json::{self, Object, Value};
+use crate::json::{self, Fields, Object, Value};
 use crate::op::OpName;
 use crate::state::State;
 use crate::text::{repr_str, strip};
@@ -164,15 +164,15 @@ fn create_problem(record: &Value, data: &Object) -> Option<ImportError> {
             repr_str(id_of(record))
         )));
     }
-    let mut probe = Object::new();
-    probe.insert("v".into(), Value::from(FORMAT));
-    probe.insert("id".into(), Value::from(PROBE_ID));
-    probe.insert("replica".into(), Value::from("probe"));
-    probe.insert("deps".into(), Value::Array(Vec::new()));
-    probe.insert("op".into(), Value::from(OpName::Create.as_str()));
-    probe.insert("issue".into(), Value::from(PROBE_ID));
-    probe.insert("data".into(), Value::from(data.clone()));
-    let probe = Value::from(probe);
+    let probe = Fields::new()
+        .with("v", FORMAT)
+        .with("id", PROBE_ID)
+        .with("replica", "probe")
+        .with("deps", Value::Array(Vec::new()))
+        .with("op", OpName::Create.as_str())
+        .with("issue", PROBE_ID)
+        .with("data", data.clone())
+        .into_value();
     let problem = event_problem(&probe)
         .or_else(|| payload_problem(&probe))
         .or_else(|| write_problem(&probe))?;
@@ -304,14 +304,13 @@ fn create_data(record: &Value, taken: &dyn Fn(&str) -> bool) -> Object {
         .iter()
         .filter(|dep| !taken(target(dep)))
         .map(|dep| {
-            let mut dep = dep.as_object().cloned().unwrap_or_default();
+            let dep = dep.as_object().cloned().unwrap_or_default();
             let kind = dep
                 .get("type")
                 .filter(|kind| kind.truthy())
                 .cloned()
                 .unwrap_or(Value::from(BLOCKS));
-            dep.insert("type".into(), kind);
-            Value::from(dep)
+            Fields::from_object(dep).with("type", kind).into_value()
         })
         .collect();
     let comments: Vec<Value> = record
@@ -344,16 +343,14 @@ fn create_data(record: &Value, taken: &dyn Fn(&str) -> bool) -> Object {
         .filter(|labels| labels.truthy())
         .cloned()
         .unwrap_or(Value::Array(Vec::new()));
-    let mut data = members([
+    Fields::from_object(members([
         ("key", Value::from(id_of(record))),
         ("fields", Value::from(fields)),
         ("labels", labels),
         ("comments", Value::Array(comments)),
         ("extra", Value::from(extra)),
         ("imported", Value::Bool(true)),
-    ]);
-    if !dangling.is_empty() {
-        data.insert("dangling".into(), Value::Array(dangling));
-    }
-    data
+    ]))
+    .with_non_empty("dangling", dangling)
+    .into_object()
 }

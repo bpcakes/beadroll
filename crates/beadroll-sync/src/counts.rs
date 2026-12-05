@@ -1,0 +1,240 @@
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+
+use beadroll_core::json::{Int, Object, Value};
+use beadroll_core::metadata::{Counts, Metadata};
+use beadroll_store::{
+    Endpoint, Memo, MetadataRead, Workspace, claim_files, layout, published_to, relative,
+    relative_name, segment_files,
+};
+
+use crate::error::Error;
+
+pub(crate) trait Baseline {
+    fn segment_count(&self, name: &str) -> Result<Int, Error>;
+    fn has_claim(&self, name: &str) -> bool;
+    fn segment_overflow(&self) -> Error;
+    fn claim_overflow(&self) -> Error;
+}
+
+impl Baseline for HashMap<String, usize> {
+    fn segment_count(&self, name: &str) -> Result<Int, Error> {
+        Ok(Int::from(self.get(name).copied().unwrap_or(0) as i64))
+    }
+
+    fn has_claim(&self, name: &str) -> bool {
+        self.contains_key(name)
+    }
+
+    fn segment_overflow(&self) -> Error {
+        Error::Validation(
+            "the remote counts put the unpublished count beyond what bead counts".to_owned(),
+        )
+    }
+
+    fn claim_overflow(&self) -> Error {
+        Error::Validation(
+            "the attempt files put the unpublished count beyond what bead counts".to_owned(),
+        )
+    }
+}
+
+struct Stored<'a> {
+    ws: &'a Workspace,
+    counts: &'a Counts,
+}
+
+impl Stored<'_> {
+    fn unreadable(&self, what: String) -> Error {
+        Error::Store(beadroll_store::Error::io_message(format!(
+            "{}: {what}; repair it, or run `bead sync`",
+            self.ws.dir.join(layout::META).display()
+        )))
+    }
+}
+
+impl Baseline for Stored<'_> {
+    fn segment_count(&self, name: &str) -> Result<Int, Error> {
+        self.counts.count(name).ok_or_else(|| {
+            self.unreadable(format!("the published count of {name} is not a number"))
+        })
+    }
+
+    fn has_claim(&self, name: &str) -> bool {
+        self.counts.contains_key(name)
+    }
+
+    fn segment_overflow(&self) -> Error {
+        self.unreadable(
+            "the published counts put the unpublished count beyond what bead counts".to_owned(),
+        )
+    }
+
+    fn claim_overflow(&self) -> Error {
+        self.unreadable(
+            "the attempt files put the unpublished count beyond what bead counts".to_owned(),
+        )
+    }
+}
+
+fn segment_stream(ws: &Workspace) -> Result<impl Iterator<Item = (PathBuf, String)> + '_, Error> {
+    Ok(segment_files(ws)?.into_iter().map(|path| {
+        let name = relative(ws, &path);
+        (path, name)
+    }))
+}
+
+pub(crate) fn unpublished_against(
+    ws: &Workspace,
+    segments: impl IntoIterator<Item = (PathBuf, String)>,
+    memo: &mut Memo,
+    baseline: &impl Baseline,
+) -> Result<Int, Error> {
+    let zero = Int::from(0);
+    let mut count = Int::from(0);
+    for (path, name) in segments {
+        let lines = Int::from(memo.lines(&name, &path)? as i64);
+        let known = baseline.segment_count(&name)?;
+        let behind = lines
+            .sub(&known)
+            .ok_or_else(|| baseline.segment_overflow())?;
+        if behind > zero {
+            count = count
+                .add(&behind)
+                .ok_or_else(|| baseline.segment_overflow())?;
+        }
+    }
+    for path in claim_files(ws)?.iter() {
+        if !baseline.has_claim(&relative_name(ws, path)) {
+            count = count
+                .add(&Int::from(1))
+                .ok_or_else(|| baseline.claim_overflow())?;
+        }
+    }
+    Ok(count)
+}
+
+pub(crate) fn unpublished_with_remote(
+    ws: &Workspace,
+    memo: &mut Memo,
+    remote_counts: &HashMap<String, usize>,
+) -> Result<i64, Error> {
+    let count = unpublished_against(ws, segment_stream(ws)?, memo, remote_counts)?;
+    Ok(count.as_i64().unwrap_or(i64::MAX))
+}
+
+pub(crate) fn published_counts(ws: &Workspace, memo: &mut Memo) -> Result<Object, Error> {
+    let mut counts = Object::new();
+    for (path, name) in segment_stream(ws)? {
+        let lines = memo.lines(&name, &path)? as i64;
+        counts.insert(name, Value::from(lines));
+    }
+    for path in claim_files(ws)?.iter() {
+        counts.insert(relative(ws, path), Value::from(1));
+    }
+    Ok(counts)
+}
+
+pub(crate) fn remote_published_counts(counts: &HashMap<String, usize>) -> Object {
+    let mut sorted: Vec<(&str, usize)> = counts.iter().map(|(k, &v)| (k.as_str(), v)).collect();
+    sorted.sort_unstable_by(|&(a, _), &(b, _)| {
+        a.ends_with(".json")
+            .cmp(&b.ends_with(".json"))
+            .then_with(|| a.split('/').cmp(b.split('/')))
+    });
+    let mut published = Object::new();
+    for (name, held) in sorted {
+        published.insert(name.to_owned(), Value::from(held as i64));
+    }
+    published
+}
+
+pub fn unpublished_count(ws: &Workspace) -> Result<Option<Int>, Error> {
+    let endpoint = match ws.endpoint(None) {
+        Ok(Some(endpoint)) if !endpoint.url.is_empty() => endpoint,
+        _ => return Ok(None),
+    };
+    let meta = ws.metadata(MetadataRead::Lenient)?;
+    unpublished_count_from(ws, &endpoint, &meta)
+}
+
+pub fn unpublished_count_from(
+    ws: &Workspace,
+    endpoint: &Endpoint,
+    meta: &Metadata,
+) -> Result<Option<Int>, Error> {
+    let none = Counts::default();
+    let elsewhere = meta
+        .value("published_to")
+        .is_some_and(|to| *to != published_to(ws, endpoint));
+    let published = match meta.published() {
+        Some(_) if elsewhere => &none,
+        Some(published) => published,
+        _ if meta.value("last_sync").is_some_and(Value::truthy) => return Ok(None),
+        _ => &none,
+    };
+    let segments: Vec<(PathBuf, String)> = segment_stream(ws)?.collect();
+    let mut memo = {
+        let names: HashSet<&str> = segments.iter().map(|(_, name)| name.as_str()).collect();
+        Memo::load_only(ws, &|name| name.ends_with(".jsonl") && names.contains(name))
+    };
+    let baseline = Stored {
+        ws,
+        counts: published,
+    };
+    unpublished_against(ws, segments, &mut memo, &baseline).map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use beadroll_core::json::{Int, Object, Value};
+    use beadroll_core::metadata::Metadata;
+    use beadroll_store::{Memo, layout};
+    use beadroll_test_support::{Sandbox, built_bead};
+
+    use super::{Stored, segment_stream, unpublished_against, unpublished_with_remote};
+    use crate::testing::store;
+
+    #[test]
+    fn remote_and_stored_baselines_count_segments_and_claims_identically() {
+        let sandbox = Sandbox::new(built_bead());
+        let ws = store(&sandbox, "counts-shared");
+        let machine = ws.events_dir.join("aaaa0001");
+        let claims = machine.join(layout::CLAIMS);
+        std::fs::create_dir_all(&claims).unwrap();
+        std::fs::write(machine.join("000001.jsonl"), "{}\n{}\n{}\n").unwrap();
+        std::fs::write(
+            claims.join("0190a8a2-5e9a-7000-8000-000000000001.json"),
+            "{}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            claims.join("0190a8a2-5e9a-7000-8000-000000000002.json"),
+            "{}\n",
+        )
+        .unwrap();
+
+        let seg = "events/aaaa0001/000001.jsonl";
+        let known_claim = "events/aaaa0001/claims/0190a8a2-5e9a-7000-8000-000000000001.json";
+        let remote = HashMap::from([(seg.to_owned(), 1usize), (known_claim.to_owned(), 1usize)]);
+        let mut published = Object::new();
+        published.insert(seg.into(), Value::from(1));
+        published.insert(known_claim.into(), Value::from(1));
+        let mut meta = Object::new();
+        meta.insert("published".into(), Value::from(published));
+        let meta = Metadata::from_object(meta);
+        let stored = Stored {
+            ws: &ws,
+            counts: meta.published().unwrap(),
+        };
+
+        let mut memo = Memo::load(&ws);
+        let from_remote = unpublished_with_remote(&ws, &mut memo, &remote).unwrap();
+        let from_stored =
+            unpublished_against(&ws, segment_stream(&ws).unwrap(), &mut memo, &stored).unwrap();
+        assert_eq!(from_remote, 3);
+        assert_eq!(from_stored, Int::from(3));
+    }
+}

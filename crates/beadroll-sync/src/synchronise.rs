@@ -1,15 +1,12 @@
-use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
-use std::path::PathBuf;
 use std::time::Duration;
 
-use beadroll_core::json::{self, Format, Int, Object, Value};
-use beadroll_core::metadata::{Counts, Metadata};
+use beadroll_core::json::{self, Fields, Format, Value};
+use beadroll_core::state::Rename;
 use beadroll_core::text::shell_quote;
 use beadroll_store::{
-    Endpoint, Failpoints, FileMode, Fired, Memo, MetadataRead, PublicationState, RemoteSource,
-    Workspace, claim_files, layout, moved_workspaces, pending_files, published_to, relative,
-    relative_name, segment_files, workspaces_named, write_atomic,
+    Endpoint, Failpoints, FileMode, Fired, PublicationState, RemoteSource, Workspace, claim_files,
+    layout, moved_workspaces, pending_files, segment_files, workspaces_named, write_atomic,
 };
 
 use crate::error::Error;
@@ -94,7 +91,7 @@ pub struct Synced {
     pub sync_repo_rebuilt: Option<String>,
     pub repacked: bool,
     pub issues: usize,
-    pub renamed: Vec<Value>,
+    pub renamed: Vec<Rename>,
     pub forked_journals: Vec<String>,
     pub confirmed: Vec<String>,
     pub waiting_events: usize,
@@ -102,36 +99,29 @@ pub struct Synced {
 }
 
 impl Synced {
-    pub fn to_value(&self) -> Value {
-        let mut out = Object::new();
-        out.insert("pulled".into(), Value::from(self.pulled));
-        out.insert("pushed".into(), Value::from(self.pushed));
-        out.insert("attempts".into(), Value::from(i64::from(self.attempts)));
-        out.insert("tip".into(), Value::from(self.tip.clone()));
-        out.insert(
-            "remote".into(),
-            Value::from(self.remote.to_string_lossy().into_owned()),
-        );
-        out.insert("ref".into(), Value::from(self.ref_name.as_str()));
-        if let Some(rebuilt) = &self.sync_repo_rebuilt {
-            out.insert("sync_repo_rebuilt".into(), Value::from(rebuilt.as_str()));
-        }
-        if self.repacked {
-            out.insert("repacked".into(), Value::Bool(true));
-        }
-        out.insert("issues".into(), Value::from(self.issues as i64));
-        out.insert("renamed".into(), Value::Array(self.renamed.clone()));
-        let texts = |items: &[String]| {
-            Value::Array(items.iter().map(|s| Value::from(s.as_str())).collect())
-        };
-        out.insert("forked_journals".into(), texts(&self.forked_journals));
-        out.insert("confirmed".into(), texts(&self.confirmed));
-        out.insert(
-            "waiting_events".into(),
-            Value::from(self.waiting_events as i64),
-        );
-        out.insert("integrity".into(), Value::from(self.integrity as i64));
-        Value::from(out)
+    pub fn into_value(self) -> Value {
+        Fields::new()
+            .with("pulled", self.pulled)
+            .with("pushed", self.pushed)
+            .with("attempts", i64::from(self.attempts))
+            .with("tip", self.tip)
+            .with("remote", self.remote.to_string_lossy().into_owned())
+            .with("ref", self.ref_name)
+            .with_some("sync_repo_rebuilt", self.sync_repo_rebuilt)
+            .with_some("repacked", self.repacked.then_some(true))
+            .with("issues", self.issues as i64)
+            .with("renamed", self.renamed)
+            .with("forked_journals", self.forked_journals)
+            .with("confirmed", self.confirmed)
+            .with("waiting_events", self.waiting_events as i64)
+            .with("integrity", self.integrity as i64)
+            .into_value()
+    }
+}
+
+impl From<Synced> for Value {
+    fn from(synced: Synced) -> Value {
+        synced.into_value()
     }
 }
 
@@ -296,74 +286,6 @@ pub fn adopt_published(
         &ws.settings.failpoints,
     )?;
     Ok(Some(adopted))
-}
-
-pub fn unpublished_count(ws: &Workspace) -> Result<Option<Int>, Error> {
-    let endpoint = match ws.endpoint(None) {
-        Ok(Some(endpoint)) if !endpoint.url.is_empty() => endpoint,
-        _ => return Ok(None),
-    };
-    let meta = ws.metadata(MetadataRead::Lenient)?;
-    unpublished_count_from(ws, &endpoint, &meta)
-}
-
-pub fn unpublished_count_from(
-    ws: &Workspace,
-    endpoint: &Endpoint,
-    meta: &Metadata,
-) -> Result<Option<Int>, Error> {
-    let none = Counts::default();
-    let elsewhere = meta
-        .value("published_to")
-        .is_some_and(|to| *to != published_to(ws, endpoint));
-    let published = match meta.published() {
-        Some(_) if elsewhere => &none,
-        Some(published) => published,
-        _ if meta.value("last_sync").is_some_and(Value::truthy) => return Ok(None),
-        _ => &none,
-    };
-    let unreadable = |what: String| {
-        Error::Store(beadroll_store::Error::io_message(format!(
-            "{}: {what}; repair it, or run `bead sync`",
-            ws.dir.join(layout::META).display()
-        )))
-    };
-    let zero = Int::from(0);
-    let mut count = Int::from(0);
-    let segments: Vec<(PathBuf, String)> = (segment_files(ws)?.into_iter())
-        .map(|path| {
-            let name = relative(ws, &path);
-            (path, name)
-        })
-        .collect();
-    let names: HashSet<&str> = segments.iter().map(|(_, name)| name.as_str()).collect();
-    let mut memo = Memo::load_only(ws, &|name| name.ends_with(".jsonl") && names.contains(name));
-    for (path, name) in &segments {
-        let lines = Int::from(memo.lines(name, path)? as i64);
-        let known = published
-            .count(name)
-            .ok_or_else(|| unreadable(format!("the published count of {name} is not a number")))?;
-        let beyond = || {
-            unreadable(
-                "the published counts put the unpublished count beyond what bead counts".to_owned(),
-            )
-        };
-        let behind = lines.sub(&known).ok_or_else(beyond)?;
-        count = count
-            .add(if behind > zero { &behind } else { &zero })
-            .ok_or_else(beyond)?;
-    }
-    for path in claim_files(ws)?.iter() {
-        if !published.contains_key(&relative_name(ws, path)) {
-            count = count.add(&Int::from(1)).ok_or_else(|| {
-                unreadable(
-                    "the attempt files put the unpublished count beyond what bead counts"
-                        .to_owned(),
-                )
-            })?;
-        }
-    }
-    Ok(Some(count))
 }
 
 pub fn publish_soon(

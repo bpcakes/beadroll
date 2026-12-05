@@ -1,5 +1,4 @@
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::PathBuf;
 
 use beadroll_core::code::Code;
 use beadroll_core::json::{Format, Int, Object, Value, write};
@@ -8,28 +7,10 @@ use beadroll_store::{Actor, Workspace, glob_ending, pending_files};
 use beadroll_sync::{Error, Mode, NetworkMode, coordinated, unpublished_count};
 use beadroll_test_support::{Machine, json, skipped_as_root};
 
-use crate::support::{Gate, actor, alongside, claim_command, sandbox, text, workspace};
-
-struct RestoreMode(PathBuf, u32);
-
-impl Drop for RestoreMode {
-    fn drop(&mut self) {
-        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(self.1));
-    }
-}
-
-fn write_older_receipt(ws: &Workspace, actor: &Actor) -> PathBuf {
-    let pending = ws.dir.join("pending");
-    std::fs::create_dir_all(&pending).unwrap();
-    let older = pending.join("00000000-0000-7000-8000-000000000001.command");
-    let sig = write(
-        &json!({"actor": (actor.value.clone()), "args": {"command": "older"}, "request": null}),
-        Format::SORTED_ASCII,
-    )
-    .unwrap();
-    std::fs::write(&older, sig.as_bytes()).unwrap();
-    older
-}
+use crate::support::{
+    Gate, RestoreMode, actor, alongside, claim_command, sandbox, text, workspace,
+    write_older_receipt,
+};
 
 fn mixed_set_and_claim(
     ws: &Workspace,

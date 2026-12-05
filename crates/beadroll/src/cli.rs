@@ -25,8 +25,7 @@ use args::{
     ready_args, remote, transition_args, update_args,
 };
 use beadroll_core::code::Code;
-use beadroll_core::event::FORMAT;
-use beadroll_core::json::{self, Format, Object, Value};
+use beadroll_core::json::{self, Format, Value};
 use beadroll_core::query::Edges;
 use beadroll_store::{Clock, Settings, detect_actor, find_workspace, nearest_harness};
 use beadroll_sync::{NetworkMode, publish_soon_at};
@@ -201,6 +200,17 @@ fn run(argv: Vec<OsString>, run_lifetime: RunLifetime) -> u8 {
     }
 }
 
+struct Dispatched {
+    outcome: Outcome,
+    network: NetworkMode,
+    remote: Option<OsString>,
+}
+
+struct Answer {
+    result: Option<Value>,
+    lines: Option<Vec<Line>>,
+}
+
 struct Printed {
     text: String,
     delivered: Option<Delivered>,
@@ -224,33 +234,24 @@ fn execute(
     let mut settings = settings()?;
     let args = &request.args;
     if args.len() == 1 && (args[0] == "--version" || args[0] == "-V") {
-        return Ok(Some(Printed::from(if request.output == OutputMode::Json {
-            let mut out = Object::new();
-            out.insert("version".into(), Value::from(VERSION));
-            out.insert("format".into(), Value::from(FORMAT));
-            json::write(&Value::from(out), Format::ASCII)?
-        } else {
-            format!("bead {VERSION}")
-        })));
+        return Ok(Some(Printed::from(help::version(request.output)?)));
     }
-    let overview = || -> Result<Option<Printed>, Failure> {
-        Ok(Some(Printed::from(if request.output == OutputMode::Json {
-            let mut out = Object::new();
-            let overview = layout::lay_out(texts::OVERVIEW, None);
-            out.insert("help".into(), Value::from(overview));
-            json::write(&Value::from(out), Format::ASCII)?
-        } else {
-            let width = layout::width(settings.var("COLUMNS"));
-            let overview = layout::lay_out_lines(texts::OVERVIEW, width);
-            paint::render_all(&overview, colors.stdout)
-        })))
-    };
     if args.is_empty() || (args.len() == 1 && (args[0] == "-h" || args[0] == "--help")) {
-        return overview();
+        return Ok(Some(Printed::from(help::overview(
+            output_mode,
+            &settings,
+            colors,
+        )?)));
     }
     let ns = match parse::parse(args) {
         Parsed::Command(ns) => ns,
-        Parsed::Help(Page::Top) => return overview(),
+        Parsed::Help(Page::Top) => {
+            return Ok(Some(Printed::from(help::overview(
+                output_mode,
+                &settings,
+                colors,
+            )?)));
+        }
         Parsed::Help(Page::Command(spec)) => {
             let page = help::page(spec, layout::width(settings.var("COLUMNS")), colors.stdout);
             return match output::emit_raw(page.as_bytes()) {
@@ -262,9 +263,16 @@ fn execute(
     };
     if ns.spec.scope == Scope::Home {
         let args = recap::args(&ns, output_mode, &settings.clock)?;
-        let (outcome, delivered) = commands::recap(&Arc::new(settings), &args)?;
-        let text = rendered((outcome.result, outcome.lines), output_mode, colors)?;
-        return Ok(text.map(|text| Printed { text, delivered }));
+        let recapped = commands::recap(&Arc::new(settings), &args)?;
+        let answer = Answer {
+            result: recapped.outcome.result,
+            lines: recapped.outcome.lines,
+        };
+        let text = rendered(answer, output_mode, colors)?;
+        return Ok(text.map(|text| Printed {
+            text,
+            delivered: recapped.delivered,
+        }));
     }
     if ns.spec.name == "export"
         && output_mode == OutputMode::Json
@@ -294,21 +302,21 @@ fn execute(
     if let Some(problem) = actor.problem().filter(|_| ns.spec.name != "help") {
         return Err(Failure::new(Code::Validation, problem));
     }
-    let (mut outcome, network, remote) = match &ws {
+    let mut dispatched = match &ws {
         Some(ws) if !free => dispatch(&Context::new(ws, &actor, output_mode), &ns)?,
-        _ => (
-            free::run(&ns, ws.as_ref(), &actor, &settings, colors.stdout)?,
-            NetworkMode::Online,
-            None,
-        ),
+        _ => Dispatched {
+            outcome: free::run(&ns, ws.as_ref(), &actor, &settings, colors.stdout)?,
+            network: NetworkMode::Online,
+            remote: None,
+        },
     };
-    let notes = outcome.notes;
-    let delivered = outcome.delivered.take();
+    let notes = dispatched.outcome.notes;
+    let delivered = dispatched.outcome.delivered.take();
     let finished = finish(
-        outcome,
+        dispatched.outcome,
         ws.as_ref().filter(|_| !free),
-        network,
-        &remote,
+        dispatched.network,
+        &dispatched.remote,
         run_lifetime,
         |warning| warn(&warning, output_mode, colors.stderr),
     )?;
@@ -328,7 +336,7 @@ fn said_after_the_answer(
 ) {
     if notes == commands::Notes::OnStderr
         && output == OutputMode::Human
-        && let Some(lines) = &mut answer.1
+        && let Some(lines) = &mut answer.lines
         && lines.len() > 1
     {
         let said = lines.split_off(1);
@@ -339,14 +347,8 @@ fn said_after_the_answer(
     }
 }
 
-type Answer = (Option<Value>, Option<Vec<Line>>);
-
-fn rendered(
-    (result, lines): Answer,
-    output: OutputMode,
-    colors: Colors,
-) -> Result<Option<String>, Failure> {
-    Ok(match (result, lines) {
+fn rendered(answer: Answer, output: OutputMode, colors: Colors) -> Result<Option<String>, Failure> {
+    Ok(match (answer.result, answer.lines) {
         (None, None) => None,
         (result, _) if output == OutputMode::Json => {
             Some(json::write(&result.unwrap_or(Value::Null), Format::SPACED)?)
@@ -399,7 +401,7 @@ fn finish(
         }
     }
     let Some(ws) = ws else {
-        return Ok(Some((result, lines)));
+        return Ok(Some(Answer { result, lines }));
     };
     if let Some(warning) = publish_soon_at(ws, destination)
         && let Some(lines) = &mut lines
@@ -409,7 +411,7 @@ fn finish(
     if let Some(count_warning) = commands::note_unpublished(ws, &mut result, &mut lines)? {
         warning(count_warning);
     }
-    Ok(Some((result, lines)))
+    Ok(Some(Answer { result, lines }))
 }
 
 fn ended_with(held: Option<Box<dyn Held>>, after: AfterCommand, lifetime: RunLifetime) -> bool {
@@ -422,10 +424,7 @@ fn ended_with(held: Option<Box<dyn Held>>, after: AfterCommand, lifetime: RunLif
     }
 }
 
-fn dispatch(
-    ctx: &Context<'_>,
-    ns: &Namespace,
-) -> Result<(Outcome, NetworkMode, Option<OsString>), Failure> {
+fn dispatch(ctx: &Context<'_>, ns: &Namespace) -> Result<Dispatched, Failure> {
     let network = network(ns);
     let remote = remote(ns);
     let outcome = match ns.spec.name {
@@ -481,7 +480,11 @@ fn dispatch(
         "release" => commands::release(ctx, &ownership_args(ns))?,
         other => return Err(Failure::new(Code::Usage, format!("no command {other}"))),
     };
-    Ok((outcome, network, remote))
+    Ok(Dispatched {
+        outcome,
+        network,
+        remote,
+    })
 }
 
 fn real_seconds(clock: &Clock) -> f64 {

@@ -129,31 +129,20 @@ impl SweptPending {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-    use std::ffi::OsString;
-    use std::sync::Arc;
-
     use beadroll_core::code::Code;
-    use beadroll_core::json::Object;
     use beadroll_store::{
-        Settings, Workspace, pending_dir, pending_paths, private_dirs, sweep_pending,
-        write_attempt_file,
+        pending_dir, pending_paths, private_dirs, sweep_pending, write_attempt_file,
     };
     use beadroll_test_support::events::{Event, id};
     use beadroll_test_support::{Sandbox, built_bead};
 
     use super::SweptPending;
+    use crate::testing::store;
 
     #[test]
     fn a_fenced_attempt_whose_receipt_cannot_be_removed_is_left_for_the_next_sweep() {
         let sandbox = Sandbox::new(built_bead());
-        let home = sandbox.root().join("home");
-        let vars = BTreeMap::from([(OsString::from("BEAD_HOME"), home.into_os_string())]);
-        let root = sandbox.root();
-        let settings =
-            Settings::from_process(vars, None, root.as_os_str().into(), root.into(), &|_| None)
-                .unwrap();
-        let ws = Workspace::new(Arc::new(settings), "fenced", None, None, Object::new()).unwrap();
+        let ws = store(&sandbox, "fenced");
         let events = [Event::new(&id(1), "claim").json()];
         let (pending, receipt) = pending_paths(&ws, &events).unwrap();
         private_dirs(&pending_dir(&ws), &ws.settings.failpoints).unwrap();

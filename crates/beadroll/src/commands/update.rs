@@ -3,16 +3,17 @@ use std::ffi::{OsStr, OsString};
 use beadroll_core::code::Code;
 use beadroll_core::event::{DONE, PARENT_CHILD, status};
 use beadroll_core::id::EventId;
-use beadroll_core::json::{Object, Value};
+use beadroll_core::json::{Fields, Object, Value};
 use beadroll_core::op::OpName;
 use beadroll_core::query::{GraphChange, OtherParents};
 use beadroll_core::state::{Issue, State};
 use beadroll_core::text::str_of;
+use beadroll_core::view::Detail;
 use beadroll_store::Label;
 use beadroll_sync::{Emitter, Mode, NetworkMode, coordinated, writing_state};
 
 use super::ownership::{
-    ClaimStep, blocked_notes, claim_note, command_signature, details, still_held,
+    ClaimStep, blocked_notes, claim_note, command_signature, map_details, still_held,
 };
 use super::publish::{Published, publish_first};
 use super::{
@@ -41,6 +42,48 @@ pub(crate) struct UpdateArgs {
     pub(crate) asked: String,
 }
 
+struct UpdatedItem<'a> {
+    detail: Detail,
+    unchanged: Option<&'static str>,
+    unpublished: Option<&'a str>,
+}
+
+impl From<UpdatedItem<'_>> for Value {
+    fn from(item: UpdatedItem<'_>) -> Value {
+        item.detail
+            .into_fields()
+            .with_some("unchanged", item.unchanged)
+            .with_some("unpublished", item.unpublished)
+            .into_value()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClaimIntent {
+    Claiming,
+    Plain,
+}
+
+fn update_kind(
+    args: &UpdateArgs,
+    fields: &Payload,
+    status: Option<&str>,
+    intent: ClaimIntent,
+) -> UpdateKind {
+    if fields.values.is_empty()
+        && status.is_none()
+        && intent == ClaimIntent::Plain
+        && split_args(&args.add_label).is_empty()
+        && split_args(&args.remove_label).is_empty()
+        && args.set_labels.is_none()
+        && args.fields.parent.as_deref().is_none_or(OsStr::is_empty)
+    {
+        UpdateKind::Empty
+    } else {
+        UpdateKind::Changed
+    }
+}
+
 pub(crate) fn update(ctx: &Context<'_>, args: &UpdateArgs) -> Result<Outcome, Failure> {
     if args.title.as_deref().is_some_and(holds_nothing) {
         return Err(Failure::new(Code::Validation, "a title cannot be empty"));
@@ -53,34 +96,27 @@ pub(crate) fn update(ctx: &Context<'_>, args: &UpdateArgs) -> Result<Outcome, Fa
             "use `bead delete` to tombstone an issue; it ends the claim as well",
         ));
     }
-    let wants_claim = args.claim || status.as_deref() == Some(status::IN_PROGRESS);
+    let intent = if args.claim || status.as_deref() == Some(status::IN_PROGRESS) {
+        ClaimIntent::Claiming
+    } else {
+        ClaimIntent::Plain
+    };
     let status = status.filter(|named| named != status::IN_PROGRESS);
     refuse_undoing_itself(args, status.as_deref())?;
-    let kind = if fields.values.is_empty()
-        && status.is_none()
-        && !wants_claim
-        && split_args(&args.add_label).is_empty()
-        && split_args(&args.remove_label).is_empty()
-        && args.set_labels.is_none()
-        && args.fields.parent.as_deref().is_none_or(OsStr::is_empty)
-    {
-        UpdateKind::Empty
-    } else {
-        UpdateKind::Changed
-    };
+    let kind = update_kind(args, &fields, status.as_deref(), intent);
     let mut notes = Vec::new();
     let mut written = None;
     let mut check_held = false;
-    let ended = if wants_claim {
+    let ended = if intent == ClaimIntent::Claiming {
         let step = ClaimStep {
             actor: ctx.actor,
             keys: &args.ids,
             takeover: None,
         };
-        let mut request = Object::new();
-        request.insert("fields".into(), Value::from(fields.values.clone()));
-        request.insert("status".into(), Value::from(status.clone()));
-        let request = Value::from(request);
+        let request = Fields::new()
+            .with("fields", fields.values.clone())
+            .with("status", status.clone())
+            .into_value();
         let signature = command_signature(ctx.actor, &args.asked, Some(&request));
         let mut ended = Vec::new();
         let mode = coordinated(
@@ -131,14 +167,23 @@ pub(crate) fn update(ctx: &Context<'_>, args: &UpdateArgs) -> Result<Outcome, Fa
     if check_held {
         still_held(ctx, &st, &args.ids)?;
     }
-    let mut result = details(&st, &args.ids)?;
-    if wants_claim && ctx.output == super::OutputMode::Human {
-        notes.extend(blocked_notes(&st, &result));
-    }
-    let lines = answer(&mut result, kind, notes, warning.clone());
-    let result = Value::from(result);
-    let outcome = Outcome::new(result, lines).answered_from(st);
-    outcome.after_its_publish(ctx.ws, warning.as_deref())
+    let show_blocked = match (intent, ctx.output) {
+        (ClaimIntent::Claiming, super::OutputMode::Human) => BlockedNotes::Show,
+        _ => BlockedNotes::Hide,
+    };
+    let outcome = answer(
+        &st,
+        &args.ids,
+        Answer {
+            kind,
+            show_blocked,
+            notes,
+            warning: warning.as_deref(),
+        },
+    )?;
+    outcome
+        .answered_from(st)
+        .after_its_publish(ctx.ws, warning.as_deref())
 }
 
 fn refuse_undoing_itself(args: &UpdateArgs, status: Option<&str>) -> Result<(), Failure> {
@@ -157,45 +202,62 @@ fn refuse_undoing_itself(args: &UpdateArgs, status: Option<&str>) -> Result<(), 
     Ok(())
 }
 
-fn answer(
-    result: &mut [Object],
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BlockedNotes {
+    Show,
+    Hide,
+}
+
+struct Answer<'a> {
     kind: UpdateKind,
-    mut notes: Vec<String>,
-    warning: Option<String>,
-) -> Vec<Line> {
-    if kind == UpdateKind::Empty {
-        for item in result.iter_mut() {
-            item.insert(
-                "unchanged".into(),
-                Value::from("nothing to update was given"),
-            );
+    show_blocked: BlockedNotes,
+    notes: Vec<String>,
+    warning: Option<&'a str>,
+}
+
+fn answer(st: &State, ids: &[OsString], mut options: Answer<'_>) -> Result<Outcome, Failure> {
+    let done = match options.kind {
+        UpdateKind::Empty => "Unchanged",
+        UpdateKind::Changed => "Updated",
+    };
+    let unchanged = (options.kind == UpdateKind::Empty).then_some("nothing to update was given");
+    let mut lines = Vec::with_capacity(ids.len());
+    let mut blocked = Vec::new();
+    let result = map_details(st, ids, |detail| {
+        lines.push(Line::from(issue_line(
+            done,
+            &detail.id,
+            &detail.title_text(),
+        )));
+        if options.show_blocked == BlockedNotes::Show && detail.blocked {
+            blocked.push(detail.id.clone());
         }
-        notes.push(
+        Value::from(UpdatedItem {
+            detail,
+            unchanged,
+            unpublished: options.warning,
+        })
+    })?;
+    if !blocked.is_empty() {
+        options.notes.extend(blocked_notes(st, &blocked));
+    }
+    if options.kind == UpdateKind::Empty {
+        options.notes.push(
             "nothing to update was given: name a field, --status, a label or --parent \
              (bead update --help)"
                 .to_owned(),
         );
     }
-    let done = match kind {
-        UpdateKind::Empty => "Unchanged",
-        UpdateKind::Changed => "Updated",
-    };
-    let mut lines: Vec<Line> = result
-        .iter()
-        .map(|item| Line::from(issue_line(done, item)))
-        .collect();
     lines.extend(
-        notes
+        options
+            .notes
             .into_iter()
             .map(|note| Line::toned(Tone::Warning, note)),
     );
-    if let Some(warning) = warning {
-        for item in result.iter_mut() {
-            item.insert("unpublished".into(), Value::from(warning.as_str()));
-        }
+    if let Some(warning) = options.warning {
         lines.push(Line::toned(Tone::Warning, warning));
     }
-    lines
+    Ok(Outcome::new(Value::Array(result), lines))
 }
 
 fn edits(
@@ -304,18 +366,18 @@ fn edit(
     }
     match status {
         Some(status::CLOSED) => {
-            let mut data = Object::new();
-            if let Some(held) = issue.claim().filter(|held| me.is(&held.owner)) {
-                data.insert("claim".into(), Value::from(held.id.to_string()));
-            }
+            let claim = issue
+                .claim()
+                .filter(|held| me.is(&held.owner))
+                .map(|held| held.id.to_string());
+            let data = Fields::new().with_some("claim", claim).into_object();
             tx.emit(OpName::Close, Some(&uid), data, None)?;
         }
         Some(status::OPEN) if DONE.contains(&issue.status()) || issue.claim().is_some() => {
             tx.emit(OpName::Reopen, Some(&uid), Object::new(), None)?;
         }
         Some(status) => {
-            let mut changed = Object::new();
-            changed.insert("status".into(), Value::from(status));
+            let changed = Fields::new().with("status", status).into_object();
             tx.emit(OpName::Set, Some(&uid), with("fields", changed), None)?;
         }
         None => {}
@@ -356,15 +418,12 @@ fn edit(
 }
 
 fn with(name: &str, value: Object) -> Object {
-    let mut out = Object::new();
-    out.insert(name.into(), Value::from(value));
-    out
+    Fields::new().with(name, value).into_object()
 }
 
 fn labels(tx: &mut Emitter<'_>, op: OpName, uid: &str, items: &[OsString]) -> Result<(), Failure> {
     let (items, valid) = arg_texts(items);
-    let mut data = Object::new();
-    data.insert("labels".into(), Value::from(items));
+    let data = Fields::new().with("labels", items).into_object();
     tx.emit(op, Some(uid), data, None)?;
     encodable(valid)
 }

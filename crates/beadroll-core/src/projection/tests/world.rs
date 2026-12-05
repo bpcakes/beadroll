@@ -259,8 +259,8 @@ impl World {
             }
             55..=66 if self.rng.chance(40) => {
                 let issue = issue.unwrap_or_default();
-                let (op, on, data) = self.edge_drawn(m, issue, &issues, roll);
-                return drop(self.write(m, op, Some(on), data));
+                let drawn = self.edge_drawn(m, issue, &issues, roll);
+                return drop(self.write(m, drawn.op, Some(drawn.issue), drawn.data));
             }
             55..=66 => {
                 let to = self.rng.pick(&issues).cloned().unwrap_or_default();

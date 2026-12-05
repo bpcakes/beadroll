@@ -348,11 +348,17 @@ pub fn load_journal(ws: &Workspace) -> Result<Journal, Error> {
     Ok(load_listed(ws, &segments, ContentSums::Skip)?.journal)
 }
 
+pub(crate) struct AttemptFile {
+    pub(crate) path: PathBuf,
+    pub(crate) key: Option<FileKey>,
+    pub(crate) sum: Option<[u8; 16]>,
+}
+
 pub(crate) struct Loaded {
     pub(crate) journal: Journal,
     pub(crate) whole: bool,
     pub(crate) segments: Vec<(Option<FileKey>, Option<[u8; 16]>)>,
-    pub(crate) attempts: Vec<(PathBuf, Option<FileKey>, Option<[u8; 16]>)>,
+    pub(crate) attempts: Vec<AttemptFile>,
     pub(crate) listing: (Arc<[PathBuf]>, Option<Stamp>),
 }
 
@@ -397,7 +403,11 @@ pub(crate) fn load_listed(
                 (None, None)
             }
         };
-        attempts.push((path.clone(), key, sum));
+        attempts.push(AttemptFile {
+            path: path.clone(),
+            key,
+            sum,
+        });
     }
     journal.settle();
     Ok(Loaded {

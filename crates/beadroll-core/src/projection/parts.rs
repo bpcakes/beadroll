@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::codec::{Reader, Table, TabledWriter, Unreadable, Writer};
+use super::codec::{Reader, Table, Tabled, TabledWriter, Unreadable, Writer};
 use super::state_codec::{Records, read_state, write_state};
 use super::text_codec::write_texts;
 use super::{Encoded, Projection, names, retained, sum};
@@ -268,34 +268,37 @@ impl Projection {
 
     pub fn decode(encoded: Encoded) -> Result<Projection, Unreadable> {
         let Encoded { state, index, .. } = encoded;
-        let (mut r, mut after, state_table) = Reader::tabled(&state)?;
+        let mut tabled = Reader::tabled(&state)?;
         let mut starts = Vec::new();
-        let (mut read, keys) = read_state(&mut r, Some(&mut starts))?;
+        let (mut read, keys) = read_state(&mut tabled.records, Some(&mut starts))?;
         let keys = (keys, read.by_key.len());
-        r.done()?;
-        let fresh = usize::try_from(after.number()?).map_err(|_| Unreadable("a count"))?;
-        after.done()?;
+        tabled.records.done()?;
+        let fresh = usize::try_from(tabled.trailer.number()?).map_err(|_| Unreadable("a count"))?;
+        tabled.trailer.done()?;
+        let state_table = tabled.table;
         if fresh > state_table.names.len() + state_table.values.len() {
             return Err(Unreadable("the entries made anew"));
         }
-        let (mut r, mut after, index_table) = Reader::tabled(&index)?;
+        let mut tabled = Reader::tabled(&index)?;
+        let index_table = tabled.table;
+        let r = &mut tabled.records;
         let mut knowledge = Knowledge::default();
         let n = r.count()?;
         let from = r.at();
-        knowledge.read_records(&mut r, n)?;
+        knowledge.read_records(r, n)?;
         let events = (from..r.at(), n);
         let from = r.at();
-        knowledge.read_places(&mut r, n)?;
+        knowledge.read_places(r, n)?;
         let places = from..r.at();
         let from = r.at();
-        knowledge.read_clocks(&mut r, n)?;
+        knowledge.read_clocks(r, n)?;
         let clocks = from..r.at();
         let writers = std::mem::take(&mut read.knowledge);
         if !(writers.events.keys()).all(|writer| knowledge.events.contains_key(writer)) {
             return Err(Unreadable("the writers"));
         }
         knowledge.chain_breaks = writers.chain_breaks;
-        knowledge.read_chains(&mut r)?;
+        knowledge.read_chains(r)?;
         let compacted = r.count()?;
         if compacted > knowledge.events.len() {
             return Err(Unreadable("the events last compacted"));
@@ -311,15 +314,15 @@ impl Projection {
         if !ids.windows(2).all(|pair| matches!(pair, [a, b] if a < b)) {
             return Err(Unreadable("the ids"));
         }
-        let lengths = by_machine(&mut r, Reader::small)?;
-        let lasts = by_machine(&mut r, Reader::id)?;
-        let tails = by_machine(&mut r, Reader::id)?;
+        let lengths = by_machine(r, Reader::small)?;
+        let lasts = by_machine(r, Reader::id)?;
+        let tails = by_machine(r, Reader::id)?;
         let superseded: HashSet<EventId> = r.ids()?.into_iter().collect();
         held(&ids, &knowledge, &read, &lasts, &superseded)?;
         let open = r.flag()?;
-        r.done()?;
-        let (sets, positions) = knowledge.read_arena(&mut after)?;
-        after.done()?;
+        tabled.records.done()?;
+        let (sets, positions) = knowledge.read_arena(&mut tabled.trailer)?;
+        tabled.trailer.done()?;
         let arena = knowledge.arena();
         read.knowledge = knowledge;
         read.knowledge_scope = crate::state::KnowledgeScope::Retained;
@@ -363,11 +366,16 @@ impl Projection {
 }
 
 pub fn decode_state(bytes: &[u8]) -> Result<State, Unreadable> {
-    let (mut r, mut after, _) = Reader::tabled(bytes)?;
-    let (state, _) = read_state(&mut r, None)?;
-    r.done()?;
-    after.number()?;
-    after.done()?;
+    let Tabled {
+        mut records,
+        mut trailer,
+        table,
+    } = Reader::tabled(bytes)?;
+    drop(table);
+    let (state, _) = read_state(&mut records, None)?;
+    records.done()?;
+    trailer.number()?;
+    trailer.done()?;
     Ok(state)
 }
 

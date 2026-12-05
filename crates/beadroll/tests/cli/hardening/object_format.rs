@@ -1,37 +1,11 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::Path;
-use std::process::{Command, Stdio};
 
-use crate::hardening::scratch_git_config;
+use crate::hardening::{git_with_env as git, scratch_git_config};
 use beadroll_test_support::{Machine, Sandbox, path_text, printed_id};
 
 type Env = BTreeMap<OsString, OsString>;
-
-fn git(args: &[&str], cwd: Option<&Path>, env: &Env) -> String {
-    let inherited = std::env::vars_os();
-    let kept = inherited.filter(|(key, _)| !key.as_encoded_bytes().starts_with(b"GIT_"));
-    let mut command = Command::new("git");
-    command
-        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
-        .args(args)
-        .env_clear()
-        .envs(kept)
-        .envs(env)
-        .stdin(Stdio::null());
-    if let Some(dir) = cwd {
-        command.current_dir(dir);
-    }
-    let output = command.output().expect("git starts");
-    assert!(
-        output.status.success(),
-        "git {}: {}",
-        args.join(" "),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let printed = String::from_utf8(output.stdout).expect("git's output is UTF-8");
-    printed.trim().to_owned()
-}
 
 fn machines(sandbox: &Sandbox, genv: &Env) -> (Machine, Machine) {
     let (mut a, mut b) = (Machine::new(sandbox, "a"), Machine::new(sandbox, "b"));

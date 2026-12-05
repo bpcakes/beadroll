@@ -1,11 +1,25 @@
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 
-use beadroll_core::json::{self, Format, Object, Value};
+use beadroll_core::json::{self, Fields, Format, Value};
 use beadroll_core::text::printed_text;
 use beadroll_store::{FileMode, normalize_path, view, write_atomic};
 
 use super::{Context, Failure, Outcome, need_tracker};
+
+struct ExportResult {
+    exported: usize,
+    path: String,
+}
+
+impl From<ExportResult> for Value {
+    fn from(result: ExportResult) -> Value {
+        Fields::new()
+            .with("exported", result.exported as i64)
+            .with("path", result.path)
+            .into_value()
+    }
+}
 
 pub(crate) fn export(ctx: &Context<'_>, output: Option<&OsStr>) -> Result<Outcome, Failure> {
     let st = view(ctx.ws)?;
@@ -33,8 +47,10 @@ pub(crate) fn export(ctx: &Context<'_>, output: Option<&OsStr>) -> Result<Outcom
     )?;
     let count = st.issues().count();
     let shown = printed_text(output.as_bytes());
-    let mut result = Object::new();
-    result.insert("exported".into(), Value::from(count as i64));
-    result.insert("path".into(), Value::from(shown.as_str()));
-    Ok(Outcome::new(result, vec![format!("Exported {count} issues to {shown}")]).answered_from(st))
+    let line = format!("Exported {count} issues to {shown}");
+    let result = ExportResult {
+        exported: count,
+        path: shown,
+    };
+    Ok(Outcome::new(result, vec![line]).answered_from(st))
 }

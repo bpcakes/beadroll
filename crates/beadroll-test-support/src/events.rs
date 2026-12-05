@@ -1,3 +1,6 @@
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use beadroll_core::id::EventId;
 use beadroll_core::journal::{Journal, JournalOrder};
 use beadroll_core::json::Object;
 use beadroll_core::replay::replay;
@@ -21,6 +24,14 @@ macro_rules! json {
 
 pub fn id(n: u64) -> String {
     id_at(1_762_400_000_000, n)
+}
+
+pub fn id_now(offset: u128) -> String {
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock after Unix epoch")
+        .as_millis();
+    EventId::from_u128((millis << 80) | (0x7 << 76) | (0b10 << 62) | offset).to_string()
 }
 
 pub fn id_at(millis: u64, n: u64) -> String {

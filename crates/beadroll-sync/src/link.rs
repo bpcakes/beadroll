@@ -23,10 +23,10 @@ use beadroll_git::{
     with_settings,
 };
 use beadroll_store::{
-    Endpoint, Memo, Workspace, claim_files, dir_entries, has_suffix, hex_token, layout,
-    private_dir, relative, relative_name, segment_files,
+    Endpoint, Memo, Workspace, dir_entries, has_suffix, hex_token, layout, private_dir,
 };
 
+use crate::counts;
 use crate::error::Error;
 use crate::tx::Spent;
 
@@ -388,47 +388,18 @@ impl<'a> Link<'a> {
     pub fn unpublished(&mut self) -> Result<i64, Error> {
         let ws = self.ws;
         let memo = self.memo.get_or_insert_with(|| Memo::load(ws));
-        count_unpublished(ws, memo, &self.remote_counts)
+        counts::unpublished_with_remote(ws, memo, &self.remote_counts)
     }
 
     pub(crate) fn unpublished_after(&mut self, merged: &Merged<'_>) -> Result<i64, Error> {
         let ws = self.ws;
-        count_unpublished(ws, self.memo(), &merged.facts.remote_counts)
+        counts::unpublished_with_remote(ws, self.memo(), &merged.facts.remote_counts)
     }
 
     pub fn published_counts(&mut self) -> Result<Object, Error> {
         let ws = self.ws;
-        let mut counts = Object::new();
-        for path in segment_files(ws)? {
-            let name = relative(ws, &path);
-            let lines = self.memo().lines(&name, &path)? as i64;
-            counts.insert(name, Value::from(lines));
-        }
-        for path in claim_files(ws)?.iter() {
-            counts.insert(relative(ws, path), Value::from(1));
-        }
-        Ok(counts)
+        counts::published_counts(ws, self.memo())
     }
-}
-
-fn count_unpublished(
-    ws: &Workspace,
-    memo: &mut Memo,
-    remote_counts: &HashMap<String, usize>,
-) -> Result<i64, Error> {
-    let mut count: i64 = 0;
-    for path in segment_files(ws)? {
-        let name = relative(ws, &path);
-        let lines = memo.lines(&name, &path)?;
-        let known = remote_counts.get(&name).copied().unwrap_or(0);
-        count += (lines as i64 - known as i64).max(0);
-    }
-    for path in claim_files(ws)?.iter() {
-        if !remote_counts.contains_key(&*relative_name(ws, path)) {
-            count += 1;
-        }
-    }
-    Ok(count)
 }
 
 #[cfg(test)]

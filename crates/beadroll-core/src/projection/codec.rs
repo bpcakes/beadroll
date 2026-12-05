@@ -365,6 +365,12 @@ pub(crate) struct Reader<'a, I = ReadInterning> {
 
 pub(crate) type TrailerReader<'a> = Reader<'a, ()>;
 
+pub(crate) struct Tabled<'a> {
+    pub(crate) records: Reader<'a>,
+    pub(crate) trailer: TrailerReader<'a>,
+    pub(crate) table: Table,
+}
+
 impl<'a> Reader<'a> {
     pub(crate) fn new(bytes: &'a [u8]) -> Reader<'a> {
         Reader {
@@ -379,9 +385,7 @@ impl<'a> Reader<'a> {
         }
     }
 
-    pub(crate) fn tabled(
-        bytes: &'a [u8],
-    ) -> Result<(Reader<'a>, TrailerReader<'a>, Table), Unreadable> {
+    pub(crate) fn tabled(bytes: &'a [u8]) -> Result<Tabled<'a>, Unreadable> {
         let head: [u8; 8] = (bytes.get(..8))
             .and_then(|head| head.try_into().ok())
             .ok_or(Unreadable("cut short"))?;
@@ -390,7 +394,7 @@ impl<'a> Reader<'a> {
         let (Some(records), Some(after)) = (records, after) else {
             return Err(Unreadable("a table"));
         };
-        let mut after = Reader {
+        let mut trailer = Reader {
             bytes: after,
             at: 0,
             value_slots_left: after.len(),
@@ -398,11 +402,11 @@ impl<'a> Reader<'a> {
             base: at,
         };
         let mut table = Table::default();
-        for _ in 0..after.count()? {
-            table.names.push(Arc::from(after.text()?));
+        for _ in 0..trailer.count()? {
+            table.names.push(Arc::from(trailer.text()?));
         }
-        for _ in 0..after.count()? {
-            table.values.push(Arc::new(after.value()?));
+        for _ in 0..trailer.count()? {
+            table.values.push(Arc::new(trailer.value()?));
         }
         let records = Reader {
             bytes: records,
@@ -414,7 +418,11 @@ impl<'a> Reader<'a> {
             },
             base: 8,
         };
-        Ok((records, after, table))
+        Ok(Tabled {
+            records,
+            trailer,
+            table,
+        })
     }
 }
 

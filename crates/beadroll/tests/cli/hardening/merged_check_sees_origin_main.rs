@@ -1,11 +1,8 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use std::sync::mpsc;
 use std::time::Duration;
 
-use beadroll_test_support::{Json, Machine, Sandbox, git_command};
-use rustix::process::{Pid, Signal, kill_process};
+use beadroll_test_support::{Json, Machine, ProcessGroup, Sandbox, Spawned, git_command};
 
 fn genv(sandbox: &Sandbox) -> [(OsString, OsString); 2] {
     let config = sandbox.root().join("global.gitconfig");
@@ -24,32 +21,21 @@ fn set_up(sandbox: &Sandbox) -> Machine {
 }
 
 fn git(sandbox: &Sandbox, args: &[&str], cwd: &Path) -> String {
-    let child = git_command()
+    let mut command = git_command();
+    command
         .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
         .args(args)
         .current_dir(cwd)
-        .envs(genv(sandbox))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("git starts");
-    let pid = Pid::from_child(&child);
-    let (sender, receiver) = mpsc::channel();
-    std::thread::spawn(move || sender.send(child.wait_with_output()));
-    let Ok(output) = receiver.recv_timeout(Duration::from_secs(30)) else {
-        let _ = kill_process(pid, Signal::KILL);
-        panic!("git {} took more than 30 seconds", args.join(" "));
-    };
-    let output = output.expect("git's output");
+        .envs(genv(sandbox));
+    let drained =
+        Spawned::start(command, ProcessGroup::Inherited).communicate(Duration::from_secs(30));
     assert!(
-        output.status.success(),
+        drained.status.success(),
         "git {}: {}",
         args.join(" "),
-        String::from_utf8_lossy(&output.stderr)
+        drained.stderr
     );
-    let printed = String::from_utf8(output.stdout).expect("git's output is UTF-8");
-    printed.trim().to_owned()
+    drained.stdout.trim().to_owned()
 }
 
 fn close_on_a_feature_branch(sandbox: &Sandbox, a: &Machine) -> (String, PathBuf) {

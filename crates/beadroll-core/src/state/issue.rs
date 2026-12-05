@@ -1,13 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock};
 
-use super::claim::{Claim, Ended, EndedClaim, LostClaim, Provisional, Stale};
+use super::claim::{Claim, Ended, EndedClaim, LostClaim, Provisional, Stale, Unconfirmed};
 use super::edges::{DepTags, Deps};
 use super::small::{IdMap, IdSet, VecMap};
 use super::texts::{Texts, is_text};
 use crate::event::Field;
 use crate::id::EventId;
-use crate::json::{Int, Object, Value};
+use crate::json::{Fields, Int, Object, Value};
 use crate::op::IntegerField;
 use crate::time::event_time;
 use crate::work::{Work, tally};
@@ -32,7 +32,7 @@ pub struct Issue {
     pub(crate) released_offline: Vec<Provisional>,
     pub(crate) lost_claims: Vec<LostClaim>,
     pub(crate) stale: Vec<Stale>,
-    pub(crate) unconfirmed: Vec<Value>,
+    pub(crate) unconfirmed: Vec<Unconfirmed>,
     pub(crate) origin: Origin,
     pub(crate) where_: Option<Arc<Value>>,
     pub(crate) closed_on: Option<Arc<Value>>,
@@ -253,7 +253,7 @@ impl Issue {
         }
     }
 
-    pub fn unconfirmed(&self) -> &[Value] {
+    pub fn unconfirmed(&self) -> &[Unconfirmed] {
         &self.unconfirmed
     }
 
@@ -267,20 +267,17 @@ impl Issue {
             actor,
             place,
         } = &self.origin;
-        let mut origin = Object::new();
-        origin.insert("machine".into(), Value::from(&**machine));
+        let mut origin = Fields::new().with("machine", &**machine);
         for (name, value) in actor
             .as_deref()
             .and_then(Value::as_object)
             .into_iter()
             .flatten()
         {
-            origin.insert(name.clone(), value.clone());
+            origin.set(name, value.clone());
         }
-        if let Some(place) = place {
-            origin.insert("where".into(), Value::clone(place));
-        }
-        origin
+        origin.set_some("where", place.as_deref().cloned());
+        origin.into_object()
     }
 
     pub fn where_(&self) -> Option<&Value> {

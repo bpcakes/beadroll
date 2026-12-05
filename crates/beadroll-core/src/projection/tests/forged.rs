@@ -286,13 +286,13 @@ fn tabled_records_accept_references_and_refuse_inline_entries() {
     let (mut trailer, table) = tabled.write_table();
     trailer.number(7);
     let bytes = trailer.finish();
-    let (mut r, mut after, read_table) = Reader::tabled(&bytes).unwrap();
-    assert_eq!(read_table, table);
-    assert_eq!(r.name().unwrap(), label);
-    assert_eq!(r.shared().unwrap(), shared);
-    r.done().unwrap();
-    assert_eq!(after.number().unwrap(), 7);
-    after.done().unwrap();
+    let mut tabled = Reader::tabled(&bytes).unwrap();
+    assert_eq!(tabled.table, table);
+    assert_eq!(tabled.records.name().unwrap(), label);
+    assert_eq!(tabled.records.shared().unwrap(), shared);
+    tabled.records.done().unwrap();
+    assert_eq!(tabled.trailer.number().unwrap(), 7);
+    tabled.trailer.done().unwrap();
 
     let mut inline_name = Writer::default();
     inline_name.name(&label);
@@ -300,9 +300,9 @@ fn tabled_records_accept_references_and_refuse_inline_entries() {
     forged.records().copy(&inline_name.finish());
     let (trailer, _) = forged.write_table();
     let bytes = trailer.finish();
-    let (mut r, after, _) = Reader::tabled(&bytes).unwrap();
-    assert_eq!(r.name(), Err(Unreadable("a name")));
-    after.done().unwrap();
+    let mut tabled = Reader::tabled(&bytes).unwrap();
+    assert_eq!(tabled.records.name(), Err(Unreadable("a name")));
+    tabled.trailer.done().unwrap();
 
     let mut inline_shared = Writer::default();
     inline_shared.shared(&shared);
@@ -310,7 +310,7 @@ fn tabled_records_accept_references_and_refuse_inline_entries() {
     forged.records().copy(&inline_shared.finish());
     let (trailer, _) = forged.write_table();
     let bytes = trailer.finish();
-    let (mut r, after, _) = Reader::tabled(&bytes).unwrap();
-    assert_eq!(r.shared(), Err(Unreadable("a shared value")));
-    after.done().unwrap();
+    let mut tabled = Reader::tabled(&bytes).unwrap();
+    assert_eq!(tabled.records.shared(), Err(Unreadable("a shared value")));
+    tabled.trailer.done().unwrap();
 }

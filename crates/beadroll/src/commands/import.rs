@@ -1,24 +1,35 @@
+mod dry_run;
+
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
 use beadroll_core::code::Code;
-use beadroll_core::import::dry_run::{Preview, preview, problems};
 use beadroll_core::import::{Step, Target, plan_import, read_records};
-use beadroll_core::json::{Object, Value};
+use beadroll_core::json::{Fields, Value};
 use beadroll_core::op::OpName;
 use beadroll_core::replay::replay;
 use beadroll_core::state::State;
-use beadroll_core::text::printed_text;
-use beadroll_store::{Elsewhere, ViewError, Workspace, elsewhere, load_journal};
+use beadroll_store::{ViewError, Workspace, load_journal};
 use beadroll_sync::{Tx, writing_spent};
 
-use super::{Context, Failure, Line, Outcome, Tone, counted, need_tracker, read_utf8};
+pub(crate) use self::dry_run::{DryRunSource, answer_dry_run};
+use super::{Context, Failure, Outcome, counted, need_tracker, read_utf8};
 use crate::commands::ImportMode;
 
-const BEADS_FILE: &str = ".beads/issues.jsonl";
+struct ImportResult {
+    imported: usize,
+    taken_back: Option<usize>,
+}
 
-const SHOWN: usize = 20;
+impl From<ImportResult> for Value {
+    fn from(result: ImportResult) -> Value {
+        Fields::new()
+            .with("imported", result.imported as i64)
+            .with_some("taken_back", result.taken_back.map(|n| n as i64))
+            .into_value()
+    }
+}
 
 pub(crate) fn import(
     ctx: &Context<'_>,
@@ -29,16 +40,25 @@ pub(crate) fn import(
         let state = read_only(ctx.ws)?;
         need_tracker(&state)?;
         let content = read_utf8(path, path)?;
-        let answer = answer_dry_run(ctx.ws, &state, (path, &content), Vec::new(), None)?;
+        let source = DryRunSource {
+            path,
+            content: &content,
+            notes: Vec::new(),
+            refused_first: None,
+            prefix_not_applied: None,
+        };
+        let answer = answer_dry_run(ctx.ws, &state, source)?;
         return Ok(answer.answered_from(state));
     }
     let (imported, spent) = writing_spent(ctx.ws, ctx.actor, |tx| {
         need_tracker(tx.state()?)?;
         import_records(tx, path)
     })?;
-    let mut result = Object::new();
-    result.insert("imported".into(), Value::from(imported.issues as i64));
-    let line = imported_line(&mut result, &imported);
+    let line = imported_line(&imported);
+    let result = ImportResult {
+        imported: imported.issues,
+        taken_back: (imported.taken_back > 0).then_some(imported.taken_back),
+    };
     Ok(Outcome::new(result, vec![line]).wrote_in(spent))
 }
 
@@ -47,10 +67,9 @@ pub(crate) struct Imported {
     pub(crate) taken_back: usize,
 }
 
-pub(crate) fn imported_line(result: &mut Object, imported: &Imported) -> String {
+fn imported_line(imported: &Imported) -> String {
     let mut line = format!("Imported {} issues", imported.issues);
     if imported.taken_back > 0 {
-        result.insert("taken_back".into(), Value::from(imported.taken_back as i64));
         line.push_str(&format!(
             ", took back {}",
             counted(imported.taken_back, "dependency", "dependencies")
@@ -219,11 +238,10 @@ pub(crate) fn import_read(tx: &mut Tx<'_>, records: Vec<Value>) -> Result<Import
                     Target::Issue(uid) => uid.to_string(),
                     Target::Created(n) => made(n)?,
                 };
-                let mut payload = Object::new();
-                payload.insert("to".into(), Value::from(to));
+                let mut payload = Fields::new().with("to", to);
                 payload.extend(data);
                 let issue = made(issue)?;
-                tx.emit(OpName::DepAdd, Some(&issue), payload, None)?;
+                tx.emit(OpName::DepAdd, Some(&issue), payload.into_object(), None)?;
             }
         }
     }
@@ -235,184 +253,4 @@ pub(crate) fn import_read(tx: &mut Tx<'_>, records: Vec<Value>) -> Result<Import
 
 pub(crate) fn read_only(ws: &Workspace) -> Result<State, Failure> {
     Ok(replay(load_journal(ws)?).map_err(ViewError::from)?)
-}
-
-pub(crate) fn answer_dry_run(
-    ws: &Workspace,
-    state: &State,
-    (path, content): (&OsStr, &str),
-    notes: Vec<String>,
-    refused_first: Option<String>,
-) -> Result<Outcome, Failure> {
-    let shown = printed_text(path.as_bytes());
-    let mut result = Object::new();
-    result.insert("dry_run".into(), Value::Bool(true));
-    result.insert("file".into(), Value::from(shown.as_str()));
-    let mut lines = vec![Line::from("Dry run: nothing imported, no remote asked.")];
-    let planned = read_records(content, &shown)
-        .and_then(|records| Ok((preview(state, &records), plan_import(state, &records)?)));
-    match (planned, refused_first) {
-        (Ok((would, plan)), None) => {
-            let retracted = (plan.steps.iter())
-                .filter(|step| matches!(step, Step::DepRemove { .. }))
-                .count();
-            result.insert("importable".into(), Value::Bool(true));
-            importable(&mut result, &mut lines, &would, retracted, &shown);
-        }
-        (planned, first) => {
-            let mut found: Vec<String> = (problems(state, content, &shown).iter())
-                .map(ToString::to_string)
-                .collect();
-            if let (true, Err(refused)) = (found.is_empty(), &planned) {
-                found.push(refused.to_string());
-            }
-            if let Some(first) = first {
-                found.insert(0, first);
-            }
-            result.insert("importable".into(), Value::Bool(false));
-            let messages: Vec<Value> = found.iter().map(|p| Value::from(p.to_string())).collect();
-            result.insert("problems".into(), Value::Array(messages));
-            lines.push(Line::toned(
-                Tone::Error,
-                format!(
-                    "Would refuse {shown}: {}, nothing would be imported",
-                    counted(found.len(), "problem", "problems")
-                ),
-            ));
-            for problem in found.iter().take(SHOWN) {
-                lines.push(Line::toned(Tone::Error, format!("  {problem}")));
-            }
-            if found.len() > SHOWN {
-                lines.push(Line::from(format!(
-                    "  and {} more (--json lists all)",
-                    found.len() - SHOWN
-                )));
-            }
-        }
-    }
-    let changes = elsewhere(&ws.settings, BEADS_FILE)?;
-    report_elsewhere(&mut result, &mut lines, &changes);
-    lines.extend(notes.into_iter().map(Line::from));
-    Ok(Outcome::new(result, lines))
-}
-
-fn importable(
-    result: &mut Object,
-    lines: &mut Vec<Line>,
-    would: &Preview,
-    retracted: usize,
-    shown: &str,
-) {
-    let new = would.records - would.known;
-    for (name, count) in [
-        ("records", would.records),
-        ("new", new),
-        ("known", would.known),
-    ] {
-        result.insert(name.into(), Value::from(count as i64));
-    }
-    result.insert("retracted".into(), Value::from(retracted as i64));
-    let statuses: Object = (would.statuses.iter())
-        .map(|(status, count)| (status.clone(), Value::from(*count as i64)))
-        .collect();
-    result.insert("statuses".into(), Value::from(statuses));
-    let keys =
-        |keys: &[String]| Value::Array(keys.iter().map(|k| Value::from(k.as_str())).collect());
-    result.insert("unowned".into(), keys(&would.unowned));
-    result.insert("waiting".into(), keys(&would.waiting));
-    let mut said = format!(
-        "Would import {} from {shown}",
-        counted(new, "issue", "issues")
-    );
-    if would.known > 0 {
-        said.push_str(&format!(
-            " ({} already here, left as they are)",
-            would.known
-        ));
-    }
-    lines.push(Line::from(said));
-    if !would.statuses.is_empty() {
-        let counts: Vec<String> = (would.statuses.iter())
-            .map(|(status, count)| format!("{status} {count}"))
-            .collect();
-        lines.push(Line::from(format!("  {}", counts.join(", "))));
-    }
-    if retracted > 0 {
-        lines.push(Line::from(format!(
-            "Would take back {} the issues already here no longer list",
-            counted(retracted, "dependency", "dependencies")
-        )));
-    }
-    if !would.unowned.is_empty() {
-        lines.push(Line::toned(
-            Tone::Warning,
-            format!(
-                "No owner for {} (a claim, in bead): claim or reopen each after the import: {}",
-                counted(
-                    would.unowned.len(),
-                    "in_progress issue",
-                    "in_progress issues"
-                ),
-                listed(&would.unowned)
-            ),
-        ));
-    }
-    if !would.waiting.is_empty() {
-        lines.push(Line::from(format!(
-            "Depended on but in neither the tracker nor the file, kept until such an issue \
-             arrives: {}, {}",
-            counted(would.waiting.len(), "key", "keys"),
-            listed(&would.waiting)
-        )));
-    }
-}
-
-fn report_elsewhere(result: &mut Object, lines: &mut Vec<Line>, changes: &Elsewhere) {
-    let refs: Vec<Value> = (changes.refs.iter())
-        .map(|(name, commits)| {
-            let mut entry = Object::new();
-            entry.insert("ref".into(), Value::from(name.as_str()));
-            entry.insert("commits".into(), Value::from(*commits as i64));
-            Value::from(entry)
-        })
-        .collect();
-    let worktrees: Vec<Value> = (changes.worktrees.iter())
-        .map(|tree| Value::from(tree.as_str()))
-        .collect();
-    let mut found = Object::new();
-    found.insert("refs".into(), Value::Array(refs));
-    found.insert("worktrees".into(), Value::Array(worktrees));
-    result.insert("elsewhere".into(), Value::from(found));
-    if changes.refs.is_empty() && changes.worktrees.is_empty() {
-        return;
-    }
-    lines.push(Line::toned(
-        Tone::Warning,
-        format!(
-            "{BEADS_FILE} has changes this checkout lacks: bring them here and export again first, \
-             or the import misses them (a later import adds issues, never newer copies of them)"
-        ),
-    ));
-    for (name, commits) in &changes.refs {
-        lines.push(Line::from(format!(
-            "  {name}: {} touching it that HEAD has not",
-            counted(*commits as usize, "commit", "commits")
-        )));
-    }
-    for tree in &changes.worktrees {
-        lines.push(Line::from(format!("  {tree}: changes to it not committed")));
-    }
-}
-
-fn listed(keys: &[String]) -> String {
-    let mut said = keys
-        .iter()
-        .take(SHOWN)
-        .cloned()
-        .collect::<Vec<_>>()
-        .join(", ");
-    if keys.len() > SHOWN {
-        said.push_str(&format!(" and {} more", keys.len() - SHOWN));
-    }
-    said
 }

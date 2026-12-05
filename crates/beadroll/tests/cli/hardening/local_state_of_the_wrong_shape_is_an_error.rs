@@ -1,12 +1,7 @@
 use beadroll_test_support::{Machine, Run, Sandbox, parse_json};
 
 fn setup(sandbox: &Sandbox) -> (Machine, String) {
-    let a = Machine::new(sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let created = a.bead(["create", "x"]).expect("create prints the issue");
-    let key = created["id"].as_str().expect("the issue's id").to_owned();
-    a.bead(["sync"]);
-    (a, key)
+    crate::fixtures::published_issue(sandbox, Machine::new, "a", "ex", "x")
 }
 
 fn answered(proc: &Run, what: &str) {

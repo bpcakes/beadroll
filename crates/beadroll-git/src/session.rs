@@ -1,9 +1,9 @@
 use std::ffi::OsStr;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 
 use crate::KillScope;
-use crate::runner::{Env, detach, kill};
+use crate::runner::{Env, kill};
 
 const LINE_LIMIT: u64 = 4096;
 
@@ -33,18 +33,11 @@ impl Session {
         S: AsRef<OsStr>,
     {
         let errors = tempfile::tempfile_in(env.tmp()).map_err(|_| NoAnswer)?;
-        let mut command = Command::new("git");
+        let mut command = env.command(args);
         command
-            .args(args)
-            .env_clear()
-            .envs(env.vars())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(errors);
-        if let Some(dir) = env.dir() {
-            command.current_dir(dir);
-        }
-        detach(&mut command);
         let mut child = command.spawn().map_err(|_| NoAnswer)?;
         drop(command);
         match (child.stdin.take(), child.stdout.take()) {

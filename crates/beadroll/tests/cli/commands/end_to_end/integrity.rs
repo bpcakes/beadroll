@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use beadroll_core::json::{Format, write};
 use beadroll_test_support::{Json, Machine, code, copy_tree, json, json_id, parse_json, segments};
 
-use super::{column, length, settle, two_machines};
+use super::{TwoMachines, column, length, settle, two_machines};
 
 fn uuid_version(text: &str) -> Option<u128> {
     let hex = text.replace("urn:", "").replace("uuid:", "");
@@ -21,7 +21,7 @@ fn uuid_version(text: &str) -> Option<u128> {
 #[test]
 fn every_event_carries_machine_agent_and_thread() {
     let sandbox = crate::sandbox();
-    let (a, b, x, _) = two_machines(&sandbox);
+    let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
     b.cmd(["comments", "add", &x, "from a claude session"])
         .agent("claude")
         .thread("0f0f0f0f-claude-session")
@@ -67,7 +67,7 @@ fn a_damaged_line_is_reported_not_fatal() {
 #[test]
 fn one_corrupt_event_does_not_stop_the_tracker() {
     let sandbox = crate::sandbox();
-    let (a, _, x, y) = two_machines(&sandbox);
+    let TwoMachines { a, x, y, .. } = two_machines(&sandbox);
     let store = a.store();
     let mut events = Vec::new();
     for path in segments(&store) {
@@ -105,7 +105,7 @@ fn title(event: &Json) -> &Json {
 #[test]
 fn a_copied_machine_identity_is_detected() {
     let sandbox = crate::sandbox();
-    let (a, b, _, _) = two_machines(&sandbox);
+    let TwoMachines { a, b, .. } = two_machines(&sandbox);
     let twin = Machine::new(&sandbox, "twin");
     copy_tree(a.home(), twin.home());
     a.bead(["create", "made on the original"]);

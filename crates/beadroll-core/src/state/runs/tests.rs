@@ -5,13 +5,17 @@ use crate::projection::tests::Rng;
 
 const NEAR_MOST: &str = "17014118346046923173168730371588410572";
 
-fn listed(runs: &Runs) -> Vec<(String, String, String)> {
+fn listed(runs: &Runs) -> Vec<RunEntry> {
     runs.listed()
 }
 
-fn written(runs: &[(&str, &str, &str)]) -> Vec<(String, String, String)> {
+fn written(runs: &[(&str, &str, &str)]) -> Vec<RunEntry> {
     (runs.iter())
-        .map(|(stem, start, end)| ((*stem).to_owned(), (*start).to_owned(), (*end).to_owned()))
+        .map(|(stem, start, end)| RunEntry {
+            stem: (*stem).to_owned(),
+            start: (*start).to_owned(),
+            end: (*end).to_owned(),
+        })
         .collect()
 }
 
@@ -109,10 +113,10 @@ fn key(rng: &mut Rng) -> String {
 }
 
 fn sound(runs: &Runs, claimed: &dyn Fn(&str) -> bool) {
-    for (stem, start, end) in runs.listed() {
-        let (mut number, end) = (Number(start), Number(end));
+    for run in runs.listed() {
+        let (mut number, end) = (Number(run.start), Number(run.end));
         while number < end {
-            let key = format!("{stem}.{}", number.0);
+            let key = format!("{}.{}", run.stem, number.0);
             assert!(claimed(&key), "{key} is in a run and claimed by nothing");
             number = number.next();
         }

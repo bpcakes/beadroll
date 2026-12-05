@@ -231,19 +231,17 @@ fn accepted_unrecorded(error: Error) -> Error {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-    use std::ffi::{OsStr, OsString};
+    use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt as _;
     use std::path::Path;
-    use std::sync::Arc;
 
-    use beadroll_core::json::Object;
     use beadroll_git::IoError;
-    use beadroll_store::{Settings, sweep_pending};
+    use beadroll_store::sweep_pending;
     use beadroll_test_support::events::{Event, id};
     use beadroll_test_support::{Sandbox, built_bead};
 
     use super::*;
+    use crate::testing::store;
 
     #[test]
     fn an_accepted_claim_whose_recording_fails_keeps_its_os_error() {
@@ -282,13 +280,7 @@ mod tests {
     #[test]
     fn a_refused_attempt_whose_receipt_cannot_be_removed_is_left_for_the_next_sweep() {
         let sandbox = Sandbox::new(built_bead());
-        let home = sandbox.root().join("home");
-        let vars = BTreeMap::from([(OsString::from("BEAD_HOME"), home.into_os_string())]);
-        let root = sandbox.root();
-        let settings =
-            Settings::from_process(vars, None, root.as_os_str().into(), root.into(), &|_| None)
-                .unwrap();
-        let ws = Workspace::new(Arc::new(settings), "refused", None, None, Object::new()).unwrap();
+        let ws = store(&sandbox, "refused");
         let events = [Event::new(&id(1), "claim").json()];
         let attempt = PendingAttempt::prepare(&ws, &events, "{}", Mode::Online).unwrap();
         let receipt = &attempt.files.receipt;

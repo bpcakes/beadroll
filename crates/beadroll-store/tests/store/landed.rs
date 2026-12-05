@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::ffi::OsString;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -7,6 +6,8 @@ use std::sync::Arc;
 
 use beadroll_store::{DefaultBranch, Settings};
 use beadroll_test_support::{git, git_command};
+
+use crate::settings_in;
 
 #[derive(Default)]
 struct History {
@@ -63,36 +64,19 @@ impl History {
     }
 }
 
-fn settings_in(home: &Path, cwd: PathBuf) -> Arc<Settings> {
-    let mut vars: BTreeMap<OsString, OsString> = std::env::vars_os()
-        .filter(|(name, _)| {
-            let name = name.to_string_lossy();
-            !["BEAD_", "CLAUDE", "CODEX", "CURSOR", "ANTIGRAVITY", "GIT_"]
-                .iter()
-                .any(|prefix| name.starts_with(prefix))
-        })
-        .collect();
-    let config = home.join("gitconfig");
-    std::fs::write(&config, "").unwrap();
-    vars.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
-    vars.insert("GIT_CONFIG_GLOBAL".into(), config.into());
-    let settings = Settings::from_process(
-        vars,
-        Some(cwd),
-        home.as_os_str().to_owned(),
-        std::env::temp_dir(),
-        &|_| None,
-    );
-    Arc::new(settings.unwrap())
-}
-
 fn merged(settings: &Settings, names: &BTreeMap<usize, String>, numbers: &[usize]) -> Vec<bool> {
     let default = DefaultBranch::find(settings).unwrap().unwrap();
     let asked: Vec<&str> = numbers.iter().map(|n| names[n].as_str()).collect();
     default.merged(&asked).unwrap()
 }
 
-fn merged_side_branch(dir: &Path) -> (Arc<Settings>, BTreeMap<usize, String>, [usize; 8]) {
+struct SideBranch {
+    settings: Arc<Settings>,
+    names: BTreeMap<usize, String>,
+    all: [usize; 8],
+}
+
+fn merged_side_branch(dir: &Path) -> SideBranch {
     let mut history = History::default();
     let root = history.commit("main", &[], 1_700_000_000);
     let m1 = history.commit("main", &[root], 1_700_000_010);
@@ -103,13 +87,21 @@ fn merged_side_branch(dir: &Path) -> (Arc<Settings>, BTreeMap<usize, String>, [u
     let m3 = history.commit("main", &[merge], 1_700_000_060);
     let unmerged = history.commit("unmerged", &[m3], 1_700_000_070);
     let (settings, names) = history.import(dir);
-    (settings, names, [root, m1, s1, s2, m2, merge, m3, unmerged])
+    SideBranch {
+        settings,
+        names,
+        all: [root, m1, s1, s2, m2, merge, m3, unmerged],
+    }
 }
 
 #[test]
 fn only_what_a_merge_brought_in_is_merged() {
     let dir = tempfile::tempdir().unwrap();
-    let (settings, names, all) = merged_side_branch(dir.path());
+    let SideBranch {
+        settings,
+        names,
+        all,
+    } = merged_side_branch(dir.path());
     let default = DefaultBranch::find(&settings).unwrap().unwrap();
     assert_eq!(default.name(), "main");
     let expected = [false, false, true, true, false, false, false, false];
@@ -126,7 +118,11 @@ fn only_what_a_merge_brought_in_is_merged() {
 #[test]
 fn a_name_that_is_not_a_known_commits_is_not_merged() {
     let dir = tempfile::tempdir().unwrap();
-    let (settings, names, all) = merged_side_branch(dir.path());
+    let SideBranch {
+        settings,
+        names,
+        all,
+    } = merged_side_branch(dir.path());
     let repo = dir.path().join("repo");
     let identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
     for (tag, number) in [("on-main", all[1]), ("on-side", all[2])] {
@@ -290,7 +286,7 @@ fn files_under(dir: &Path) -> Vec<PathBuf> {
 #[test]
 fn a_partial_clone_is_not_made_to_fetch_a_commit_it_lacks() {
     let dir = tempfile::tempdir().unwrap();
-    let (_, names, all) = merged_side_branch(dir.path());
+    let SideBranch { names, all, .. } = merged_side_branch(dir.path());
     let settings = cloned(dir.path(), &["--filter=blob:none"]);
     let repo = dir.path().join("repo");
     let made = [

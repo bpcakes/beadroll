@@ -3,9 +3,7 @@ use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
-use beadroll_test_support::{
-    Json, Machine, Sandbox, descendants, executable, parse_json, shell_quoted,
-};
+use beadroll_test_support::{Machine, Sandbox, descendants, executable, shell_quoted};
 
 fn machine(sandbox: &Sandbox, name: &str) -> Machine {
     let wrapper = sandbox.root().join("bead-umask-022");
@@ -34,13 +32,6 @@ fn loose(root: &Path) -> Vec<String> {
         }
     }
     out
-}
-
-fn replica(machine: &Machine) -> String {
-    let text = std::fs::read_to_string(machine.home().join("replica.json")).unwrap();
-    let identity = parse_json(&text).unwrap_or_else(|error| panic!("{error}: {text}"));
-    let id = identity.get("id").and_then(Json::as_str);
-    id.unwrap_or_else(|| panic!("no id in {text}")).to_owned()
 }
 
 fn names(dir: &Path) -> Vec<(PathBuf, String)> {
@@ -90,7 +81,7 @@ fn every_store_path_is_owner_only_under_umask_022() {
     b.bead(["create", "from b"]);
     b.bead(["sync"]);
     a.bead(["sync"]);
-    let (own, foreign) = (replica(&a), replica(&b));
+    let (own, foreign) = (a.replica_id(), b.replica_id());
     let events = a.store().join("events");
     let segment = last_segment(&events.join(&own));
     let mut file = OpenOptions::new().append(true).open(&segment).unwrap();
@@ -150,7 +141,7 @@ fn two_torn_fragments_in_one_second_are_both_kept() {
     let m = crate::rust_only(&sandbox, "g47-torn");
     m.bead(["init", "--prefix", "ex"]);
     m.bead(["create", "one"]);
-    let folder = m.store().join("events").join(replica(&m));
+    let folder = m.store().join("events").join(m.replica_id());
     let segment = last_segment(&folder);
     let cuts: [(&[u8], i128); 2] = [
         (br#"{"first"#, 1_791_394_588_250_000_000),

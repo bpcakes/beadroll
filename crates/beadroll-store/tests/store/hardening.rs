@@ -100,18 +100,11 @@ mod integer_fields_stay_beads_readable {
 
 mod lone_surrogate_in_a_journal_is_scoped {
     use beadroll_store::read_attempt;
+    use beadroll_test_support::events::id_now;
 
     #[test]
     fn attempt_file_with_a_lone_surrogate_is_reported_and_ignored() {
-        let millis = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_millis();
-        let id = |n: u128| {
-            beadroll_core::id::EventId::from_u128((millis << 80) | (0x7 << 76) | (0b10 << 62) | n)
-                .to_string()
-        };
-        let (claim, issue) = (id(3), id(4));
+        let (claim, issue) = (id_now(3), id_now(4));
         let line = format!(
             r#"{{"v": 1, "id": "{claim}", "replica": "fffffff0", "deps": [], "actor": {{"agent": "human", "thread": "t\ud800"}}, "op": "claim", "issue": "{issue}", "data": {{"generation": 1}}}}"#
         );

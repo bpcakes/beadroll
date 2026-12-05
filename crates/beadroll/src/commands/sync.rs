@@ -2,7 +2,7 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt as _;
 
 use beadroll_core::code::Code;
-use beadroll_core::text::{repr_bytes, str_of};
+use beadroll_core::text::repr_bytes;
 use beadroll_git::without_password;
 use beadroll_sync::synchronise;
 
@@ -50,12 +50,9 @@ pub(crate) fn sync(
         synced.pushed
     )];
     for renamed in &synced.renamed {
-        let part = |key: &str| renamed.get(key).map(str_of).unwrap_or_default();
         lines.push(format!(
             "  renamed {} -> {} (created on machine {})",
-            part("from"),
-            part("to"),
-            part("replica")
+            renamed.from, renamed.to, renamed.replica
         ));
     }
     for path in &synced.forked_journals {
@@ -70,7 +67,7 @@ pub(crate) fn sync(
             synced.integrity
         ));
     }
-    Ok(Outcome::new(synced.to_value(), lines))
+    Ok(Outcome::new(synced, lines))
 }
 
 #[derive(Clone, Copy)]

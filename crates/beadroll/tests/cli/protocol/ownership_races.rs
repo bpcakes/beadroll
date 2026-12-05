@@ -8,12 +8,7 @@ fn set_up(sandbox: &Sandbox) -> (Machine, String) {
 }
 
 fn set_up_with(sandbox: &Sandbox, make: fn(&Sandbox, &str) -> Machine) -> (Machine, String) {
-    let a = make(sandbox, "root-a");
-    a.bead(["init", "--prefix", "root"]);
-    let created = a.bead(["create", "ownership check"]).expect("the issue");
-    let key = created["id"].as_str().expect("an id").to_owned();
-    a.bead(["sync"]);
-    (a, key)
+    crate::fixtures::published_issue(sandbox, make, "root-a", "root", "ownership check")
 }
 
 fn machine(sandbox: &Sandbox, name: &str) -> Machine {

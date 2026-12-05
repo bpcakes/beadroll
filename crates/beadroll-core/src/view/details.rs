@@ -1,5 +1,4 @@
-use super::Dependents;
-use crate::json::Object;
+use super::{BlockedState, Dependents, Detail};
 use crate::query::Readiness;
 use crate::state::{HydratedIssue, Issue, State};
 
@@ -11,12 +10,17 @@ pub struct Details<'s> {
 }
 
 impl Details<'_> {
-    pub fn of(&self, issue: HydratedIssue<'_>) -> Object {
-        let blocked = match &self.readiness {
+    pub fn of(&self, issue: HydratedIssue<'_>) -> Detail {
+        let is_blocked = match &self.readiness {
             Some(readiness) => readiness.is_blocked(issue.as_issue()),
             None => self.state.is_blocked(issue.as_issue()),
         };
-        (self.state).detail_judged(issue, &self.dependents, crate::json::Value::Bool(blocked))
+        let blocked = if is_blocked {
+            BlockedState::Blocked
+        } else {
+            BlockedState::Free
+        };
+        (self.state).detail_judged(issue, &self.dependents, blocked)
     }
 }
 

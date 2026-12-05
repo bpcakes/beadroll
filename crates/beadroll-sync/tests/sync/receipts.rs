@@ -1,14 +1,16 @@
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::PathBuf;
 
 use beadroll_core::code::Code;
-use beadroll_core::json::{Format, Int, Object, Value, write};
+use beadroll_core::json::{Int, Object, Value};
 use beadroll_core::op::OpName;
 use beadroll_store::{Endpoint, glob_ending, pending_files};
 use beadroll_sync::{Mode, NetworkMode, coordinated, synchronise, unpublished_count};
-use beadroll_test_support::{Machine, json, skipped_as_root};
+use beadroll_test_support::{Machine, skipped_as_root};
 
-use crate::support::{Gate, actor, alongside, claim_command, sandbox, text, workspace};
+use crate::support::{
+    Gate, RestoreMode, actor, alongside, claim_command, sandbox, text, workspace,
+    write_older_receipt,
+};
 
 #[test]
 fn a_confirmed_attempts_receipt_recovers_commitment_without_another_transaction() {
@@ -145,14 +147,6 @@ fn a_coordinated_sequential_only_write_marks_the_workspace_unpublished() {
     );
 }
 
-struct RestoreMode(PathBuf, u32);
-
-impl Drop for RestoreMode {
-    fn drop(&mut self) {
-        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(self.1));
-    }
-}
-
 #[test]
 fn a_recognised_retry_records_commitment_even_when_retiring_newer_receipts_fails() {
     if skipped_as_root("chmod 0500 on pending/ does not block unlink as root") {
@@ -228,19 +222,6 @@ fn a_recognised_retry_records_commitment_even_when_retiring_newer_receipts_fails
         0
     );
     assert!(glob_ending(&pending, ".command").is_empty());
-}
-
-fn write_older_receipt(ws: &beadroll_store::Workspace, actor: &beadroll_store::Actor) -> PathBuf {
-    let pending = ws.dir.join("pending");
-    std::fs::create_dir_all(&pending).unwrap();
-    let older = pending.join("00000000-0000-7000-8000-000000000001.command");
-    let sig = write(
-        &json!({"actor": (actor.value.clone()), "args": {"command": "older"}, "request": null}),
-        Format::SORTED_ASCII,
-    )
-    .unwrap();
-    std::fs::write(&older, sig.as_bytes()).unwrap();
-    older
 }
 
 #[test]

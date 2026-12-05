@@ -36,7 +36,10 @@ fn state(issues: usize) -> Result<State, Failure> {
 }
 
 fn listed(detail: &Object) -> usize {
-    (detail.get("dependents").and_then(Value::as_array)).map_or(0, <[Value]>::len)
+    detail
+        .get("dependents")
+        .and_then(Value::as_array)
+        .map_or(0, <[_]>::len)
 }
 
 fn scanned(state: &State, issue: &Issue) -> usize {
@@ -68,7 +71,7 @@ fn questions(state: &State) -> Result<[Question<'_>; 7], Failure> {
             Box::new(move || {
                 let details = state.details_of(state.issues());
                 (together.iter())
-                    .map(|issue| listed(&details.of(*issue)))
+                    .map(|issue| listed(&details.of(*issue).into_object()))
                     .sum()
             }),
         ),
@@ -76,7 +79,7 @@ fn questions(state: &State) -> Result<[Question<'_>; 7], Failure> {
             "each",
             Box::new(move || {
                 (each.iter())
-                    .map(|issue| listed(&state.detail(*issue)))
+                    .map(|issue| listed(&state.detail(*issue).into_object()))
                     .sum()
             }),
         ),
@@ -95,7 +98,7 @@ fn questions(state: &State) -> Result<[Question<'_>; 7], Failure> {
         ),
         (
             "single",
-            Box::new(move || listed(&state.detail(hydrated_one))),
+            Box::new(move || listed(&state.detail(hydrated_one).into_object())),
         ),
         (
             "single_lookup",
@@ -142,11 +145,10 @@ mod tests {
         }
         let dependents = |n: usize| -> Vec<String> {
             let shown = state.detail(state.resolve(&key(n)).unwrap().hydrated().unwrap());
-            (shown["dependents"].as_array().unwrap().iter())
-                .map(|dep| {
-                    let part = |name: &str| dep[name].as_str().unwrap().to_owned();
-                    format!("{} {}", part("id"), part("dependency_type"))
-                })
+            shown
+                .dependents
+                .iter()
+                .map(|dep| format!("{} {}", dep.id, dep.dependency_type))
                 .collect()
         };
         assert_eq!(dependents(1), ["ex-2 blocks", "ex-3 blocks"]);

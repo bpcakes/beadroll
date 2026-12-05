@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::id::EventId;
-use crate::json::{Int, Object, Value};
+use crate::json::{Fields, Int, Object, Value};
 use crate::time::event_time;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -23,19 +23,32 @@ impl Claim {
     }
 
     pub fn to_value(&self) -> Object {
-        let mut out = Object::new();
-        out.insert("id".into(), Value::from(self.id.to_string()));
-        out.insert("owner".into(), Value::from(&*self.owner));
-        out.insert("machine".into(), Value::from(&*self.machine));
-        out.insert("agent".into(), Value::from(self.agent.as_deref()));
-        out.insert("thread".into(), Value::from(self.thread.as_deref()));
-        out.insert("generation".into(), Value::Int(self.generation.clone()));
-        out.insert("since".into(), Value::from(self.since()));
-        out.insert("mode".into(), Value::from(&*self.mode));
-        if let Some(place) = &self.where_ {
-            out.insert("where".into(), Value::clone(place));
-        }
-        out
+        Fields::new()
+            .with("id", self.id.to_string())
+            .with("owner", &*self.owner)
+            .with("machine", &*self.machine)
+            .with("agent", self.agent.as_deref())
+            .with("thread", self.thread.as_deref())
+            .with("generation", self.generation.clone())
+            .with("since", self.since())
+            .with("mode", &*self.mode)
+            .with_some("where", self.where_.as_deref().cloned())
+            .into_object()
+    }
+
+    pub fn into_value(self) -> Object {
+        let since = self.since();
+        Fields::new()
+            .with("id", self.id.to_string())
+            .with("owner", &*self.owner)
+            .with("machine", &*self.machine)
+            .with("agent", self.agent.as_deref())
+            .with("thread", self.thread.as_deref())
+            .with("generation", self.generation)
+            .with("since", since)
+            .with("mode", &*self.mode)
+            .with_some("where", self.where_.map(Arc::unwrap_or_clone))
+            .into_object()
     }
 }
 
@@ -61,14 +74,12 @@ impl EndedClaim {
     }
 
     pub fn to_value(&self) -> Object {
-        let mut out = self.claim.to_value();
-        out.insert("ended".into(), Value::from(self.ended()));
-        out.insert("ended_by".into(), Value::from(&*self.ended_by));
-        out.insert("how".into(), Value::from(self.how));
-        if let Some(reason) = &self.reason {
-            out.insert("reason".into(), Value::from(reason.as_str()));
-        }
-        out
+        Fields::from_object(self.claim.to_value())
+            .with("ended", self.ended())
+            .with("ended_by", &*self.ended_by)
+            .with("how", self.how)
+            .with_some("reason", self.reason.as_deref())
+            .into_object()
     }
 }
 
@@ -94,14 +105,22 @@ impl Provisional {
     }
 
     pub fn to_value(&self) -> Object {
-        let mut out = Object::new();
-        out.insert("id".into(), Value::from(self.id.to_string()));
-        out.insert("owner".into(), Value::from(&*self.owner));
-        out.insert("since".into(), Value::from(self.since()));
-        if let Some(place) = &self.where_ {
-            out.insert("where".into(), Value::clone(place));
-        }
-        out
+        Fields::new()
+            .with("id", self.id.to_string())
+            .with("owner", &*self.owner)
+            .with("since", self.since())
+            .with_some("where", self.where_.as_deref().cloned())
+            .into_object()
+    }
+
+    pub fn into_value(self) -> Object {
+        let since = self.since();
+        Fields::new()
+            .with("id", self.id.to_string())
+            .with("owner", &*self.owner)
+            .with("since", since)
+            .with_some("where", self.where_.map(Arc::unwrap_or_clone))
+            .into_object()
     }
 }
 
@@ -118,12 +137,12 @@ impl LostClaim {
     }
 
     pub fn to_value(&self) -> Object {
-        let mut out = Object::new();
-        out.insert("by".into(), Value::from(&*self.by));
-        out.insert("at".into(), Value::from(self.at()));
-        out.insert("held_by".into(), Value::from(&*self.held_by));
-        out.insert("event".into(), Value::from(self.event.to_string()));
-        out
+        Fields::new()
+            .with("by", &*self.by)
+            .with("at", self.at())
+            .with("held_by", &*self.held_by)
+            .with("event", self.event.to_string())
+            .into_object()
     }
 }
 
@@ -137,11 +156,111 @@ pub struct Stale {
 
 impl Stale {
     pub fn to_value(&self) -> Object {
-        let mut out = Object::new();
-        out.insert("op".into(), Value::from(self.op.as_str()));
-        out.insert("by".into(), Value::from(&*self.by));
-        out.insert("at".into(), Value::from(self.at.as_str()));
-        out.insert("claim".into(), Value::from(self.claim.clone()));
-        out
+        Fields::new()
+            .with("op", self.op.as_str())
+            .with("by", &*self.by)
+            .with("at", self.at.as_str())
+            .with("claim", self.claim.clone())
+            .into_object()
+    }
+
+    pub fn into_value(self) -> Object {
+        Fields::new()
+            .with("op", self.op)
+            .with("by", &*self.by)
+            .with("at", self.at)
+            .with("claim", self.claim)
+            .into_object()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Unconfirmed {
+    pub event: String,
+    pub op: Value,
+    pub by: String,
+    pub at: String,
+    pub where_: Option<Value>,
+}
+
+impl Unconfirmed {
+    pub fn to_value(&self) -> Object {
+        Fields::new()
+            .with("event", self.event.as_str())
+            .with("op", self.op.clone())
+            .with("by", self.by.as_str())
+            .with("at", self.at.as_str())
+            .with_some("where", self.where_.clone())
+            .into_object()
+    }
+
+    pub fn into_value(self) -> Object {
+        Fields::new()
+            .with("event", self.event)
+            .with("op", self.op)
+            .with("by", self.by)
+            .with("at", self.at)
+            .with_some("where", self.where_)
+            .into_object()
+    }
+}
+
+impl From<&Claim> for Value {
+    fn from(claim: &Claim) -> Value {
+        Value::from(claim.to_value())
+    }
+}
+
+impl From<Claim> for Value {
+    fn from(claim: Claim) -> Value {
+        Value::from(claim.into_value())
+    }
+}
+
+impl From<&Provisional> for Value {
+    fn from(provisional: &Provisional) -> Value {
+        Value::from(provisional.to_value())
+    }
+}
+
+impl From<Provisional> for Value {
+    fn from(provisional: Provisional) -> Value {
+        Value::from(provisional.into_value())
+    }
+}
+
+impl From<&LostClaim> for Value {
+    fn from(lost: &LostClaim) -> Value {
+        Value::from(lost.to_value())
+    }
+}
+
+impl From<LostClaim> for Value {
+    fn from(lost: LostClaim) -> Value {
+        Value::from(lost.to_value())
+    }
+}
+
+impl From<&Stale> for Value {
+    fn from(stale: &Stale) -> Value {
+        Value::from(stale.to_value())
+    }
+}
+
+impl From<Stale> for Value {
+    fn from(stale: Stale) -> Value {
+        Value::from(stale.into_value())
+    }
+}
+
+impl From<&Unconfirmed> for Value {
+    fn from(unconfirmed: &Unconfirmed) -> Value {
+        Value::from(unconfirmed.to_value())
+    }
+}
+
+impl From<Unconfirmed> for Value {
+    fn from(unconfirmed: Unconfirmed) -> Value {
+        Value::from(unconfirmed.into_value())
     }
 }

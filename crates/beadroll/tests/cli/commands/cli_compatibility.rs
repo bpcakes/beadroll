@@ -5,13 +5,20 @@ use beadroll_test_support::{
     Json, Machine, Sandbox, code, json, json_id, json_ids, json_line, parse_json,
 };
 
-fn set_up() -> (Sandbox, Machine, String, String) {
+struct CompatSetup {
+    sandbox: Sandbox,
+    a: Machine,
+    x: String,
+    y: String,
+}
+
+fn set_up() -> CompatSetup {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "compat");
     a.bead(["init", "--prefix", "ex"]);
     let x = json_id(&a.bead(["create", "Issue X"]).unwrap());
     let y = json_id(&a.bead(["create", "Issue Y"]).unwrap());
-    (sandbox, a, x, y)
+    CompatSetup { sandbox, a, x, y }
 }
 
 fn record(export: &str, key: &str) -> Json {
@@ -24,7 +31,11 @@ fn record(export: &str, key: &str) -> Json {
 
 #[test]
 fn global_json_actor_positions() {
-    let (_sandbox, a, _, _) = set_up();
+    let CompatSetup {
+        sandbox: _sandbox,
+        a,
+        ..
+    } = set_up();
     for args in [
         &["--json", "--actor", "reviewer", "info"][..],
         &["info", "--json", "--actor", "reviewer"],
@@ -40,7 +51,12 @@ fn global_json_actor_positions() {
 
 #[test]
 fn description_stdin_multi_id_and_filters() {
-    let (_sandbox, a, x, y) = set_up();
+    let CompatSetup {
+        sandbox: _sandbox,
+        a,
+        x,
+        y,
+    } = set_up();
     let p = a
         .cmd(["update", &x, &y, "--description-file", "-", "--json"])
         .stdin("multiline\nbody\n")
@@ -90,7 +106,12 @@ fn description_stdin_multi_id_and_filters() {
 
 #[test]
 fn multi_id_update_rolls_back_on_missing_issue() {
-    let (_sandbox, a, x, _) = set_up();
+    let CompatSetup {
+        sandbox: _sandbox,
+        a,
+        x,
+        ..
+    } = set_up();
     let before = a.export();
     let p = a.run(["update", &x, "missing", "--title", "changed", "--json"]);
     assert_eq!(p.returncode(), 1);
@@ -100,7 +121,11 @@ fn multi_id_update_rolls_back_on_missing_issue() {
 
 #[test]
 fn domain_error_json_envelope() {
-    let (_sandbox, a, _, _) = set_up();
+    let CompatSetup {
+        sandbox: _sandbox,
+        a,
+        ..
+    } = set_up();
     let p = a.run(["show", "missing", "--json"]);
     assert_eq!(p.returncode(), 1);
     assert_eq!(p.stdout, "");
@@ -109,7 +134,11 @@ fn domain_error_json_envelope() {
 
 #[test]
 fn parser_error_json_envelope() {
-    let (_sandbox, a, _, _) = set_up();
+    let CompatSetup {
+        sandbox: _sandbox,
+        a,
+        ..
+    } = set_up();
     let p = a.run(["show", "--json"]);
     assert_eq!(p.returncode(), 2);
     assert_eq!(p.stdout, "");
@@ -123,7 +152,11 @@ fn parser_error_json_envelope() {
 
 #[test]
 fn global_options_respect_end_of_options() {
-    let (_sandbox, a, _, _) = set_up();
+    let CompatSetup {
+        sandbox: _sandbox,
+        a,
+        ..
+    } = set_up();
     let p = a.run(["create", "--", "--json"]);
     assert_eq!(
         p.returncode(),
@@ -143,7 +176,12 @@ fn global_options_respect_end_of_options() {
 
 #[test]
 fn claiming_update_validates_parent_before_committing_claim() {
-    let (_sandbox, a, x, _) = set_up();
+    let CompatSetup {
+        sandbox: _sandbox,
+        a,
+        x,
+        ..
+    } = set_up();
     let p = a.run(["update", &x, "--claim", "--parent", "missing", "--json"]);
     assert_ne!(p.returncode(), 0);
     assert_eq!(code(&p), "ISSUE_NOT_FOUND", "{}", p.stderr);
@@ -155,7 +193,7 @@ fn claiming_update_validates_parent_before_committing_claim() {
 
 #[test]
 fn workspace_config_cannot_escape_home() {
-    let (sandbox, a, _, _) = set_up();
+    let CompatSetup { sandbox, a, .. } = set_up();
     let absolute = sandbox.root().join("escaped-absolute");
     for wid in [absolute.to_str().unwrap(), "../escaped-relative"] {
         let config = json_line(&json!({ "workspace": wid }));
@@ -178,7 +216,12 @@ fn workspace_config_cannot_escape_home() {
 
 #[test]
 fn changed_workspace_config_does_not_delete_old_store() {
-    let (_sandbox, a, x, _) = set_up();
+    let CompatSetup {
+        sandbox: _sandbox,
+        a,
+        x,
+        ..
+    } = set_up();
     let before = a.store();
     let saved = a.export();
     let config = a.checkout().join(".beadroll.json");
@@ -193,7 +236,7 @@ fn changed_workspace_config_does_not_delete_old_store() {
 
 #[test]
 fn import_preserves_dependency_metadata_extra_and_tombstone_mutation() {
-    let (sandbox, a, x, _) = set_up();
+    let CompatSetup { sandbox, a, x, .. } = set_up();
     let src = sandbox.root().join("import.jsonl");
     let rec = json!({
         "id": "ex-z", "title": "imported", "status": "open", "priority": 2,
@@ -217,7 +260,7 @@ fn import_preserves_dependency_metadata_extra_and_tombstone_mutation() {
 
 #[test]
 fn imported_comment_zero_id_roundtrips() {
-    let (sandbox, a, _, _) = set_up();
+    let CompatSetup { sandbox, a, .. } = set_up();
     let src = sandbox.root().join("comment-zero.jsonl");
     let rec = json!({"id": "ex-z", "title": "zero comment", "comments": [{
         "id": 0, "author": "audit", "text": "zero", "created_at": "2026-01-01T00:00:00Z"
@@ -231,7 +274,7 @@ fn imported_comment_zero_id_roundtrips() {
 
 #[test]
 fn metadata_excludes_local_machine_identifiers() {
-    let (sandbox, a, x, _) = set_up();
+    let CompatSetup { sandbox, a, x, .. } = set_up();
     a.bead(["comments", "add", &x, "synthetic comment"]);
     let forbidden = [
         user_home(),

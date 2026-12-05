@@ -3,7 +3,7 @@ use std::ffi::OsString;
 
 use beadroll_core::event::status;
 use beadroll_core::id::EventId;
-use beadroll_core::json::{Int, Object, Value};
+use beadroll_core::json::{Fields, Int, Value};
 use beadroll_core::query::Readiness;
 use beadroll_core::state::{Issue, State};
 use beadroll_store::view_outline;
@@ -140,6 +140,26 @@ fn filters(
     }
 }
 
+struct ListResult {
+    issues: Vec<Value>,
+    total: usize,
+    limit: Int,
+    offset: i64,
+    has_more: bool,
+}
+
+impl From<ListResult> for Value {
+    fn from(result: ListResult) -> Value {
+        Fields::new()
+            .with("issues", Value::Array(result.issues))
+            .with("total", result.total as i64)
+            .with("limit", result.limit)
+            .with("offset", result.offset)
+            .with("has_more", result.has_more)
+            .into_value()
+    }
+}
+
 pub(crate) fn list(ctx: &Context<'_>, args: &ListArgs) -> Result<Outcome, Failure> {
     let st = view_outline(ctx.ws)?;
     need_tracker(&st)?;
@@ -159,21 +179,22 @@ pub(crate) fn list(ctx: &Context<'_>, args: &ListArgs) -> Result<Outcome, Failur
     let total = items.len();
     let limit = &args.filters.limit;
     let (shown, left_out) = first(items, limit);
-    let (issues, mut lines) = listed(&st, &shown, "No issues");
-    say_not_shown(&mut lines, shown.len(), left_out, "issue", "issues");
-    let mut result = Object::new();
-    result.insert("issues".into(), issues);
-    result.insert("total".into(), Value::from(total as i64));
-    result.insert("limit".into(), Value::Int(limit.clone()));
-    result.insert("offset".into(), Value::from(0));
-    result.insert("has_more".into(), Value::Bool(shown.len() < total));
-    Ok(Outcome::new(result, lines).answered_from(st))
+    let mut listed = listed(&st, &shown, "No issues");
+    say_not_shown(&mut listed.lines, shown.len(), left_out, "issue", "issues");
+    let result = ListResult {
+        issues: listed.issues,
+        total,
+        limit: limit.clone(),
+        offset: 0,
+        has_more: shown.len() < total,
+    };
+    Ok(Outcome::new(result, listed.lines).answered_from(st))
 }
 
 pub(crate) fn ready(ctx: &Context<'_>, args: &ReadyArgs) -> Result<Outcome, Failure> {
     let st = view_outline(ctx.ws)?;
     need_tracker(&st)?;
-    let (result, lines) = {
+    let listed = {
         let Ready { items, otherwise } = ready_in(&st, args)?;
         let nothing = if items.is_empty() {
             otherwise.line(ctx.output)?
@@ -181,11 +202,11 @@ pub(crate) fn ready(ctx: &Context<'_>, args: &ReadyArgs) -> Result<Outcome, Fail
             String::new()
         };
         let (items, left_out) = first(items, &args.filters.limit);
-        let (result, mut lines) = listed(&st, &items, &nothing);
-        say_not_shown(&mut lines, items.len(), left_out, "issue", "issues");
-        (result, lines)
+        let mut listed = listed(&st, &items, &nothing);
+        say_not_shown(&mut listed.lines, items.len(), left_out, "issue", "issues");
+        listed
     };
-    Ok(Outcome::new(result, lines).answered_from(st))
+    Ok(Outcome::new(Value::Array(listed.issues), listed.lines).answered_from(st))
 }
 
 pub(crate) fn ready_in<'s>(st: &'s State, args: &ReadyArgs) -> Result<Ready<'s>, Failure> {

@@ -36,14 +36,24 @@ fn export(count: usize) -> String {
         .collect()
 }
 
-fn tracker() -> (Sandbox, Machine, Heap) {
+struct Tracker {
+    _sandbox: Sandbox,
+    machine: Machine,
+    import: Heap,
+}
+
+fn tracker() -> Tracker {
     let sandbox = Sandbox::new(XTASK);
     let machine = Machine::new(&sandbox, "a").with_bead(XTASK);
     let file = sandbox.root().join("issues.jsonl");
     std::fs::write(&file, export(ISSUES)).expect("an export");
     let file = file.to_string_lossy().into_owned();
-    let (_, heap) = bead(&machine, &["init", "--prefix", "ex", "--import", &file]);
-    (sandbox, machine, heap)
+    let (_, import) = bead(&machine, &["init", "--prefix", "ex", "--import", &file]);
+    Tracker {
+        _sandbox: sandbox,
+        machine,
+        import,
+    }
 }
 
 fn bead(machine: &Machine, args: &[&str]) -> (Run, Heap) {
@@ -72,7 +82,11 @@ fn measured(machine: &Machine, args: &[&str]) -> Heap {
 
 #[test]
 fn bead_returns_holding_nothing_of_what_it_made() {
-    let (_sandbox, machine, import) = tracker();
+    let Tracker {
+        _sandbox,
+        machine,
+        import,
+    } = tracker();
     assert!(import.held < LEFT, "the import: {import:?}");
     let commands: [(&str, &[&str]); 12] = [
         ("a read", &["list"]),
@@ -120,7 +134,9 @@ fn bead_returns_holding_nothing_of_what_it_made() {
 
 #[test]
 fn no_command_holds_its_transaction_beside_the_state_it_goes_on_to_read() {
-    let (_sandbox, machine, _) = tracker();
+    let Tracker {
+        _sandbox, machine, ..
+    } = tracker();
     let not_published = measured(&machine, &["comments", "add", "ex-1", "one", "--offline"]);
     let published = measured(&machine, &["comments", "add", "ex-1", "two"]);
     assert!(

@@ -3,7 +3,7 @@ use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
 
 use beadroll_core::code::Code;
-use beadroll_core::json::{self, Format, Object, Value};
+use beadroll_core::json::{self, Fields, Format, Value};
 use beadroll_core::op::OpName;
 use beadroll_core::text::repr;
 use beadroll_git::{Fact, is_local_path, realpath, without_password};
@@ -16,9 +16,45 @@ use beadroll_sync::{
 };
 
 use super::import::{
-    Imported, answer_dry_run, export_records, import_read, read_only, tracker_prefix,
+    DryRunSource, Imported, answer_dry_run, export_records, import_read, read_only, tracker_prefix,
 };
 use super::{Context, Failure, ImportMode, Outcome, counted, holds_nothing, text};
+
+struct InitResult {
+    workspace: String,
+    prefix: Value,
+    path: String,
+    imported: usize,
+    taken_back: Option<usize>,
+    tracked_config: bool,
+    joined: bool,
+    prefix_not_applied: Option<String>,
+}
+
+impl From<InitResult> for Value {
+    fn from(result: InitResult) -> Value {
+        Fields::new()
+            .with("workspace", result.workspace)
+            .with("prefix", result.prefix)
+            .with("path", result.path)
+            .with("imported", result.imported as i64)
+            .with_some("taken_back", result.taken_back.map(|n| n as i64))
+            .with("tracked_config", result.tracked_config)
+            .with("joined", result.joined)
+            .with_some("prefix_not_applied", result.prefix_not_applied)
+            .into_value()
+    }
+}
+
+struct ExportFile<'a> {
+    path: &'a OsString,
+    records: Vec<Value>,
+}
+
+struct InitWritten {
+    prefix: Value,
+    imported: Imported,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WorkspaceId {
@@ -156,21 +192,20 @@ fn write_tracked(ws: &Workspace, remote: Option<&OsStr>, id: WorkspaceId) -> Res
         let args: Vec<&OsStr> = Fact::Toplevel.args().iter().map(OsStr::new).collect();
         return Err(settings.fact(Fact::Toplevel)?.failed(&args).into());
     };
-    let mut config: Object = ws.config.clone();
-    let workspace = match config.get("workspace") {
+    let workspace = match ws.config.get("workspace") {
         Some(value) if value.truthy() => value.clone(),
         _ if id == WorkspaceId::Keep => Value::from(ws.id.as_str()),
         _ if settings.var("BEAD_WORKSPACE").is_some() => Value::from(ws.id.as_str()),
         _ => Value::from(uuid7(&settings.clock)),
     };
-    config.insert("workspace".into(), workspace);
+    let mut config = Fields::from_object(ws.config.clone()).with("workspace", workspace);
     if let Some(remote) = remote {
-        config.insert("remote".into(), Value::from(text(remote)?));
-    } else if let Some(Value::Str(remote)) = config.get("remote").filter(|r| r.truthy()) {
+        config.set("remote", text(remote)?);
+    } else if let Some(Value::Str(remote)) = ws.config.get("remote").filter(|r| r.truthy()) {
         let kept = without_password(OsStr::new(remote)).0;
-        config.insert("remote".into(), Value::from(text(&kept)?));
+        config.set("remote", text(&kept)?);
     }
-    let mut body = json::write(&Value::from(config), Format::INDENTED)?;
+    let mut body = json::write(&config.into_value(), Format::INDENTED)?;
     body.push('\n');
     write_atomic(
         &Path::new(&top).join(".beadroll.json"),
@@ -297,14 +332,14 @@ fn publication_note(ws: &Workspace, live: Option<&Endpoint>) -> Result<Option<St
     )))
 }
 
-fn read_export(args: &InitArgs) -> Result<Option<(&OsString, Vec<Value>)>, Failure> {
+fn read_export(args: &InitArgs) -> Result<Option<ExportFile<'_>>, Failure> {
     let Some(path) = args.import_path.as_ref().filter(|p| !p.is_empty()) else {
         return Ok(None);
     };
-    Ok(Some((
+    Ok(Some(ExportFile {
         path,
-        export_records(&super::read_utf8(path, path)?, path)?,
-    )))
+        records: export_records(&super::read_utf8(path, path)?, path)?,
+    }))
 }
 
 fn refuse_nothing_given(args: &InitArgs) -> Result<(), Failure> {
@@ -339,15 +374,15 @@ pub(crate) fn init(ctx: &Context<'_>, args: InitArgs) -> Result<Outcome, Failure
     let Chosen { ws: chosen, joined } = workspace_for(ctx, given.as_ref(), &args)?;
     let ws: &Workspace = chosen.as_ref().unwrap_or(ctx.ws);
     let prefix_flag = args.prefix.as_deref().map(text).transpose()?;
-    let (prefix, imported) = writing(ws, ctx.actor, |tx| -> Result<_, Failure> {
+    let written = writing(ws, ctx.actor, |tx| -> Result<InitWritten, Failure> {
         if tx.state()?.prefix().is_none() {
             let name = match &ws.name {
                 Some(name) if !name.is_empty() => Some(text(name)?),
                 _ => None,
             };
             let imported = match &export {
-                Some((path, records)) if prefix_flag.as_ref().is_none_or(String::is_empty) => {
-                    tracker_prefix(path, records, &ws.settings.cwd)?
+                Some(export) if prefix_flag.as_ref().is_none_or(String::is_empty) => {
+                    tracker_prefix(export.path, &export.records, &ws.settings.cwd)?
                 }
                 _ => None,
             };
@@ -357,20 +392,21 @@ pub(crate) fn init(ctx: &Context<'_>, args: InitArgs) -> Result<Outcome, Failure
                     imported.unwrap_or_else(|| default_prefix(name.as_deref().unwrap_or("bead")))
                 }
             };
-            let mut data = Object::new();
-            data.insert("prefix".into(), Value::from(prefix.as_str()));
-            data.insert("name".into(), Value::from(name.unwrap_or(prefix)));
+            let data = Fields::new()
+                .with("prefix", prefix.as_str())
+                .with("name", name.unwrap_or(prefix))
+                .into_object();
             tx.emit(OpName::Init, None, data, None)?;
         }
         let prefix = tx.state()?.prefix().cloned().unwrap_or(Value::Null);
-        let imported = match export.map(|(_, records)| records) {
+        let imported = match export.map(|export| export.records) {
             Some(records) => import_read(tx, records)?,
             None => Imported {
                 issues: 0,
                 taken_back: 0,
             },
         };
-        Ok((prefix, imported))
+        Ok(InitWritten { prefix, imported })
     })?;
     let mut values = Vec::new();
     if let Some(name) = &ws.name {
@@ -384,15 +420,14 @@ pub(crate) fn init(ctx: &Context<'_>, args: InitArgs) -> Result<Outcome, Failure
     if published {
         notes.extend(publication_note(ws, live.as_ref())?);
     }
-    let (result, lines) = answer(
+    let outcome = answer(
         ws,
         &args,
         prefix_flag.as_deref(),
-        (prefix, imported),
+        written,
         joined.as_ref(),
         notes,
     );
-    let outcome = Outcome::new(result, lines);
     if chosen.is_some() || live.is_some() || published {
         return outcome.published_itself(ws);
     }
@@ -403,29 +438,19 @@ fn answer(
     ws: &Workspace,
     args: &InitArgs,
     prefix_flag: Option<&str>,
-    (prefix, imported): (Value, Imported),
+    written: InitWritten,
     joined: Option<&Joined>,
     notes: Vec<String>,
-) -> (Object, Vec<String>) {
-    let mut result = Object::new();
-    result.insert("workspace".into(), Value::from(ws.id.as_str()));
-    result.insert("prefix".into(), prefix.clone());
-    result.insert("path".into(), Value::from(ws.dir.display().to_string()));
-    result.insert("imported".into(), Value::from(imported.issues as i64));
+) -> Outcome {
+    let InitWritten { prefix, imported } = written;
     let mut said = Vec::new();
     if imported.issues > 0 {
         said.push(format!("{} issues imported", imported.issues));
     }
     if imported.taken_back > 0 {
-        result.insert("taken_back".into(), Value::from(imported.taken_back as i64));
         said.push(counted(imported.taken_back, "dependency", "dependencies") + " taken back");
     }
-    result.insert("tracked_config".into(), Value::Bool(!ws.config.is_empty()));
-    result.insert("joined".into(), Value::Bool(joined.is_some()));
     let unapplied = prefix_not_applied(prefix_flag, &prefix);
-    if let Some(given) = unapplied {
-        result.insert("prefix_not_applied".into(), Value::from(given));
-    }
     let mut lines = Vec::new();
     if let Some(Joined { pulled, remote }) = joined {
         lines.push(format!(
@@ -457,7 +482,17 @@ fn answer(
         );
     }
     lines.extend(notes);
-    (result, lines)
+    let result = InitResult {
+        workspace: ws.id.clone(),
+        prefix,
+        path: ws.dir.display().to_string(),
+        imported: imported.issues,
+        taken_back: (imported.taken_back > 0).then_some(imported.taken_back),
+        tracked_config: !ws.config.is_empty(),
+        joined: joined.is_some(),
+        prefix_not_applied: unapplied.map(str::to_owned),
+    };
+    Outcome::new(result, lines)
 }
 
 fn dry_run(ctx: &Context<'_>, args: &InitArgs) -> Result<Outcome, Failure> {
@@ -512,9 +547,13 @@ fn dry_run(ctx: &Context<'_>, args: &InitArgs) -> Result<Outcome, Failure> {
             Err(failure) => refused_first = Some(failure.message),
         }
     }
-    let mut answer = answer_dry_run(ctx.ws, &state, (path, &content), notes, refused_first)?;
-    if let (Some(given), Some(Value::Object(result))) = (unapplied, answer.result.as_mut()) {
-        result.insert("prefix_not_applied".into(), Value::from(given));
-    }
+    let source = DryRunSource {
+        path,
+        content: &content,
+        notes,
+        refused_first,
+        prefix_not_applied: unapplied,
+    };
+    let answer = answer_dry_run(ctx.ws, &state, source)?;
     Ok(answer.answered_from(state))
 }

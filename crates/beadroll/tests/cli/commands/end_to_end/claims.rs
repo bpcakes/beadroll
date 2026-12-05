@@ -1,18 +1,29 @@
 use beadroll_test_support::{Json, Machine, code, git, json, json_id, path_text, pool_map};
 
-use super::{column, length, owner, settle, sorted_codes, two_machines};
+use super::{TwoMachines, column, length, owner, settle, sorted_codes, two_machines};
 
-fn claim_rows(machine: &Machine) -> Vec<(Json, Json, Json)> {
+#[derive(Debug, PartialEq)]
+struct ClaimRow {
+    id: Json,
+    state: Json,
+    generation: Json,
+}
+
+fn claim_rows(machine: &Machine) -> Vec<ClaimRow> {
     let listed = machine.bead(["claims"]).unwrap();
     let claims = listed["claims"].as_array().unwrap();
-    let row = |c: &Json| (c["id"].clone(), c["state"].clone(), c["generation"].clone());
+    let row = |c: &Json| ClaimRow {
+        id: c["id"].clone(),
+        state: c["state"].clone(),
+        generation: c["generation"].clone(),
+    };
     claims.iter().map(row).collect()
 }
 
 #[test]
 fn online_claim_is_exclusive_across_machines() {
     let sandbox = crate::sandbox();
-    let (a, b, x, y) = two_machines(&sandbox);
+    let TwoMachines { a, b, x, y } = two_machines(&sandbox);
     let first = a.bead(["claim", &x]).unwrap()[0]["claim"].clone();
     assert_eq!(first["generation"].as_i64(), Some(1));
     let refused = b.run(["claim", &x, "--json"]);
@@ -32,17 +43,17 @@ fn online_claim_is_exclusive_across_machines() {
 #[test]
 fn claim_lasts_until_its_owner_releases_or_closes_it() {
     let sandbox = crate::sandbox();
-    let (a, b, x, _) = two_machines(&sandbox);
+    let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
     let shortcut = a.run(["create", "shortcut", "--status", "in_progress", "--json"]);
     assert_eq!(code(&shortcut), "VALIDATION");
     a.bead(["claim", &x]);
     assert_eq!(claim_rows(&b), []);
     b.bead(["sync"]);
-    let confirmed = (
-        Json::from(x.as_str()),
-        Json::from("confirmed"),
-        Json::from(1),
-    );
+    let confirmed = ClaimRow {
+        id: Json::from(x.as_str()),
+        state: Json::from("confirmed"),
+        generation: Json::from(1),
+    };
     assert_eq!(claim_rows(&b), [confirmed]);
     assert_eq!(code(&b.run(["close", &x, "--json"])), "CLAIMED_BY_OTHER");
     assert_eq!(code(&b.run(["release", &x, "--json"])), "NOT_OWNER");
@@ -62,7 +73,7 @@ fn claim_lasts_until_its_owner_releases_or_closes_it() {
 #[test]
 fn update_to_open_ends_your_claim_as_reopen_does() {
     let sandbox = crate::sandbox();
-    let (a, b, x, y) = two_machines(&sandbox);
+    let TwoMachines { a, b, x, y } = two_machines(&sandbox);
     a.bead(["claim", &x]);
     a.bead(["claim", &y]);
     let updated = a.run(["update", &x, "--status", "open", "--json"]);
@@ -85,7 +96,7 @@ fn update_to_open_ends_your_claim_as_reopen_does() {
 #[test]
 fn releasing_a_provisional_claim_keeps_its_reason() {
     let sandbox = crate::sandbox();
-    let (a, _b, x, _) = two_machines(&sandbox);
+    let TwoMachines { a, x, .. } = two_machines(&sandbox);
     a.bead(["claim", &x, "--offline"]);
     let released = a.run([
         "release",
@@ -110,7 +121,7 @@ fn releasing_a_provisional_claim_keeps_its_reason() {
 #[test]
 fn an_issue_named_twice_is_claimed_and_released_once() {
     let sandbox = crate::sandbox();
-    let (a, _b, x, _) = two_machines(&sandbox);
+    let TwoMachines { a, x, .. } = two_machines(&sandbox);
     let claimed = a.bead(["claim", &x, &x]).expect("the claims");
     assert_eq!(
         claimed.as_array().map(<[Json]>::len),
@@ -142,7 +153,7 @@ fn an_issue_named_twice_is_claimed_and_released_once() {
 #[test]
 fn a_refused_claim_counts_nothing_it_fetched_as_unpublished() {
     let sandbox = crate::sandbox();
-    let (a, b, x, _) = two_machines(&sandbox);
+    let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
     let unpublished = |machine: &Machine| {
         let info = machine.bead(["info"]).expect("bead info prints a record");
         info.get("unpublished").and_then(Json::as_i64).unwrap_or(0)
@@ -169,7 +180,7 @@ fn a_refused_claim_counts_nothing_it_fetched_as_unpublished() {
 #[test]
 fn a_claim_already_held_counts_nothing_it_fetched_as_unpublished() {
     let sandbox = crate::sandbox();
-    let (a, b, x, y) = two_machines(&sandbox);
+    let TwoMachines { a, b, x, y } = two_machines(&sandbox);
     a.bead(["claim", &x]);
     b.bead(["claim", &y]);
     b.bead(["comments", "add", &y, "b's own"]);
@@ -186,7 +197,7 @@ fn a_claim_already_held_counts_nothing_it_fetched_as_unpublished() {
 #[test]
 fn a_claim_through_another_remote_credits_nothing_it_fetched_to_the_usual_one() {
     let sandbox = crate::sandbox();
-    let (a, b, x, y) = two_machines(&sandbox);
+    let TwoMachines { a, b, x, y } = two_machines(&sandbox);
     a.bead(["claim", &x]);
     let mirror = sandbox.root().join("mirror.git");
     let bare = ["init", "-q", "--bare", "-b", "main", path_text(&mirror)];
@@ -208,7 +219,7 @@ fn a_claim_through_another_remote_credits_nothing_it_fetched_to_the_usual_one() 
 #[test]
 fn a_refused_claiming_update_says_its_edits_were_not_recorded() {
     let sandbox = crate::sandbox();
-    let (a, _b, x, _) = two_machines(&sandbox);
+    let TwoMachines { a, x, .. } = two_machines(&sandbox);
     let hook = sandbox.origin().join("hooks").join("pre-receive");
     beadroll_test_support::executable(&hook, "#!/bin/sh\nexit 1\n");
     let refused = a.run(["update", &x, "--claim", "--notes", "important", "--json"]);
@@ -235,7 +246,7 @@ fn a_refused_claiming_update_says_its_edits_were_not_recorded() {
 #[test]
 fn ending_a_claim_gives_back_the_assignee_from_before_it() {
     let sandbox = crate::sandbox();
-    let (a, b, _, _) = two_machines(&sandbox);
+    let TwoMachines { a, b, .. } = two_machines(&sandbox);
     let assignee = |machine: &Machine, key: &str| machine.show(key).get("assignee").cloned();
     for end in ["release", "reopen", "open", "takeover"] {
         let key = json_id(&a.bead(["create", end, "--assignee", "bob"]).unwrap());
@@ -284,7 +295,7 @@ fn an_accepted_claim_whose_recording_fails_says_it_stands() {
 #[test]
 fn a_takeover_is_refused_offline() {
     let sandbox = crate::sandbox();
-    let (a, b, x, _) = two_machines(&sandbox);
+    let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
     a.bead(["claim", &x]);
     settle(&[&a, &b]);
     let events = |machine: &Machine| machine.bead(["log", &x, "--limit", "0"]).unwrap();
@@ -311,7 +322,7 @@ fn a_takeover_is_refused_offline() {
 #[test]
 fn takeover_fences_the_previous_owner() {
     let sandbox = crate::sandbox();
-    let (a, b, x, y) = two_machines(&sandbox);
+    let TwoMachines { a, b, x, y } = two_machines(&sandbox);
     a.bead(["claim", &x]);
     a.bead(["claim", &y]);
     let unexplained = b.run(["takeover", &x, "--json"]);
@@ -344,7 +355,7 @@ fn takeover_fences_the_previous_owner() {
 #[test]
 fn offline_claims_are_provisional() {
     let sandbox = crate::sandbox();
-    let (a, b, x, y) = two_machines(&sandbox);
+    let TwoMachines { a, b, x, y } = two_machines(&sandbox);
     a.bead(["claim", &x, "--offline"]);
     b.bead(["claim", &x, "--offline"]);
     settle(&[&a, &b]);
@@ -374,7 +385,7 @@ fn offline_claims_are_provisional() {
 #[test]
 fn a_refused_claim_leaves_no_trace_anywhere() {
     let sandbox = crate::sandbox();
-    let (a, b, x, _) = two_machines(&sandbox);
+    let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
     let attempts = pool_map(2, &[&a, &b], |m| m.run(["claim", &x, "--json"]));
     assert_eq!(sorted_codes(&attempts), [0, 1]);
     let winner = if attempts[0].returncode() != 0 {
@@ -405,7 +416,7 @@ fn a_refused_claim_leaves_no_trace_anywhere() {
 #[test]
 fn closing_through_update_publishes_like_close() {
     let sandbox = crate::sandbox();
-    let (a, b, x, _) = two_machines(&sandbox);
+    let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
     a.bead(["claim", &x]);
     a.bead([
         "update",
@@ -423,7 +434,7 @@ fn closing_through_update_publishes_like_close() {
 #[test]
 fn claim_needs_the_remote_unless_offline_is_asked_for() {
     let sandbox = crate::sandbox();
-    let (a, _, x, _) = two_machines(&sandbox);
+    let TwoMachines { a, x, .. } = two_machines(&sandbox);
     let gone = sandbox.root().join("unreachable.git");
     let gone = gone.to_str().unwrap();
     let refused = a.run(["claim", &x, "--remote", gone, "--json"]);

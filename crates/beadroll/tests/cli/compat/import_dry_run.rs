@@ -256,7 +256,14 @@ fn another_worktrees_index_is_left_as_it_is() {
     assert_eq!(std::fs::read(&index).unwrap(), before);
 }
 
-fn files(store: &Path) -> Vec<(std::path::PathBuf, u64, std::time::SystemTime)> {
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct FileEntry {
+    path: std::path::PathBuf,
+    len: u64,
+    modified: std::time::SystemTime,
+}
+
+fn files(store: &Path) -> Vec<FileEntry> {
     let mut found = Vec::new();
     let mut folders = vec![store.to_path_buf()];
     while let Some(folder) = folders.pop() {
@@ -266,7 +273,11 @@ fn files(store: &Path) -> Vec<(std::path::PathBuf, u64, std::time::SystemTime)> 
             if meta.is_dir() {
                 folders.push(path.clone());
             }
-            found.push((path, meta.len(), meta.modified().unwrap()));
+            found.push(FileEntry {
+                path,
+                len: meta.len(),
+                modified: meta.modified().unwrap(),
+            });
         }
     }
     found.sort();

@@ -5,11 +5,11 @@ use std::os::unix::ffi::OsStrExt as _;
 use beadroll_core::code::Code;
 use beadroll_core::event::{BLOCKS, PARENT_CHILD};
 use beadroll_core::id::EventId;
-use beadroll_core::json::{Object, Value};
+use beadroll_core::json::{Fields, Value};
 use beadroll_core::op::OpName;
 use beadroll_core::query::{Edges, GraphChange, OtherParents, blocking};
 use beadroll_core::state::{Edge, Issue, State, Target};
-use beadroll_core::text::str_of;
+use beadroll_core::view::Brief;
 use beadroll_store::view_outline;
 use beadroll_sync::writing_spent;
 
@@ -17,6 +17,71 @@ use super::{
     Context, Failure, Line, Outcome, TextValidity, Tone, arg_text, edge_data, encodable,
     need_tracker, remove_edge, resolve_arg, row,
 };
+
+struct CyclesResult {
+    cycles: Vec<Vec<String>>,
+}
+
+impl From<CyclesResult> for Value {
+    fn from(result: CyclesResult) -> Value {
+        let count = result.cycles.len() as i64;
+        Fields::new()
+            .with("cycles", result.cycles)
+            .with("count", count)
+            .into_value()
+    }
+}
+
+struct TreeNode {
+    brief: Brief,
+    depth: usize,
+    again: bool,
+}
+
+impl From<TreeNode> for Value {
+    fn from(node: TreeNode) -> Value {
+        node.brief
+            .into_fields()
+            .with("depth", node.depth as i64)
+            .with_some("again", node.again.then_some(true))
+            .into_value()
+    }
+}
+
+struct TreeResult {
+    tree: Vec<String>,
+    nodes: Vec<Value>,
+}
+
+impl From<TreeResult> for Value {
+    fn from(result: TreeResult) -> Value {
+        Fields::new()
+            .with("tree", result.tree)
+            .with("nodes", Value::Array(result.nodes))
+            .into_value()
+    }
+}
+
+struct DepTree {
+    lines: Vec<Line>,
+    nodes: Vec<Value>,
+}
+
+struct DepChanged {
+    issue_id: String,
+    depends_on_id: String,
+    action: &'static str,
+}
+
+impl From<DepChanged> for Value {
+    fn from(changed: DepChanged) -> Value {
+        Fields::new()
+            .with("issue_id", changed.issue_id)
+            .with("depends_on_id", changed.depends_on_id)
+            .with("action", changed.action)
+            .into_value()
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
@@ -105,11 +170,7 @@ pub(crate) fn dep(
         if lines.is_empty() {
             lines.push("No cycles".to_owned());
         }
-        let count = cycles.len() as i64;
-        let mut result = Object::new();
-        result.insert("cycles".into(), Value::from(cycles));
-        result.insert("count".into(), Value::from(count));
-        return Ok(Outcome::new(result, lines).answered_from(st));
+        return Ok(Outcome::new(CyclesResult { cycles }, lines).answered_from(st));
     }
     let Some(key) = words.first() else {
         return Err(Failure::new(
@@ -119,63 +180,46 @@ pub(crate) fn dep(
     };
     let issue = resolve_arg(&st, key)?;
     if action == Action::Tree {
-        let (lines, nodes) = tree(&st, issue);
-        let mut result = Object::new();
-        result.insert(
-            "tree".into(),
-            Value::Array(lines.iter().map(|l| Value::from(l.text())).collect()),
-        );
-        result.insert("nodes".into(), Value::Array(nodes));
-        return Ok(Outcome::new(result, lines).answered_from(st));
+        let built = tree(&st, issue);
+        let result = TreeResult {
+            tree: built.lines.iter().map(Line::text).collect(),
+            nodes: built.nodes,
+        };
+        return Ok(Outcome::new(result, built.lines).answered_from(st));
     }
-    let result = st.dependency_summary(issue);
-    let entries = |name: &str| match result.get(name) {
-        Some(Value::Array(items)) => items.clone(),
-        _ => Vec::new(),
-    };
-    let shown = |item: &Value, key: &str| item.get(key).map(str_of).unwrap_or_default();
+    let summary = st.dependency_summary(issue);
     let mut lines: Vec<String> = Vec::new();
-    for d in entries("dependencies") {
-        lines.push(format!(
-            "depends on {} ({})",
-            shown(&d, "id"),
-            shown(&d, "dependency_type")
-        ));
+    for d in &summary.dependencies {
+        lines.push(format!("depends on {} ({})", d.id, d.dependency_type));
     }
-    for d in entries("unresolved_dependencies") {
+    for d in &summary.unresolved_dependencies {
         lines.push(format!(
             "depends on {} ({}, not an issue yet)",
-            shown(&d, "id"),
-            shown(&d, "dependency_type")
+            d.id, d.dependency_type
         ));
     }
-    for d in entries("dependents") {
-        lines.push(format!(
-            "needed by {} ({})",
-            shown(&d, "id"),
-            shown(&d, "dependency_type")
-        ));
+    for d in &summary.dependents {
+        lines.push(format!("needed by {} ({})", d.id, d.dependency_type));
     }
     if lines.is_empty() {
         lines.push("No dependencies".to_owned());
     }
-    Ok(Outcome::new(result, lines).answered_from(st))
+    Ok(Outcome::new(summary, lines).answered_from(st))
 }
 
-fn tree(st: &State, issue: &Issue) -> (Vec<Line>, Vec<Value>) {
+fn tree(st: &State, issue: &Issue) -> DepTree {
     let mut lines = Vec::new();
     let mut nodes = Vec::new();
     let mut seen: BTreeSet<EventId> = BTreeSet::new();
     let mut work: Vec<(&Issue, usize)> = vec![(issue, 0)];
     while let Some((node, depth)) = work.pop() {
         lines.push(Line::toned(Tone::Plain, "  ".repeat(depth)).then(row(st, node)));
-        let mut data = st.brief(node);
-        data.insert("depth".into(), Value::from(depth as i64));
         let again = !seen.insert(node.uid());
-        if again {
-            data.insert("again".into(), Value::Bool(true));
-        }
-        nodes.push(Value::from(data));
+        nodes.push(Value::from(TreeNode {
+            brief: st.brief(node),
+            depth,
+            again,
+        }));
         if again {
             continue;
         }
@@ -187,7 +231,7 @@ fn tree(st: &State, issue: &Issue) -> (Vec<Line>, Vec<Value>) {
             .collect();
         work.extend(children.into_iter().rev().map(|child| (child, depth + 1)));
     }
-    (lines, nodes)
+    DepTree { lines, nodes }
 }
 
 fn closes_a_loop(st: &State, issue: &Issue, target: &Issue, kind: &str) -> bool {
@@ -261,9 +305,10 @@ fn change(
             }
             (_, None) => {
                 let key = dangling_key(st, issue, target_key).unwrap_or_default();
-                let mut data = Object::new();
-                data.insert("key".into(), Value::from(key.as_str()));
-                data.insert("type".into(), kind.clone().map_or(Value::Null, Value::from));
+                let data = Fields::new()
+                    .with("key", key.as_str())
+                    .with("type", kind.clone().map_or(Value::Null, Value::from))
+                    .into_object();
                 tx.emit(OpName::DepRemove, Some(&uid), data, None)?;
                 encodable(validity)?;
                 key
@@ -298,11 +343,13 @@ fn change(
     } else {
         "no longer depends on"
     };
-    let mut result = Object::new();
-    result.insert("issue_id".into(), Value::from(issue_key.as_str()));
-    result.insert("depends_on_id".into(), Value::from(shown.as_str()));
-    result.insert("action".into(), Value::from(action.word()));
-    Ok(Outcome::new(result, vec![format!("{issue_key} {done} {shown}")]).wrote_in(spent))
+    let line = format!("{issue_key} {done} {shown}");
+    let result = DepChanged {
+        issue_id: issue_key,
+        depends_on_id: shown,
+        action: action.word(),
+    };
+    Ok(Outcome::new(result, vec![line]).wrote_in(spent))
 }
 
 fn dangling_key(st: &State, issue: &Issue, given: &OsStr) -> Option<String> {

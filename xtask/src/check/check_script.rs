@@ -1,6 +1,12 @@
 use super::*;
 
-fn check(module_status: i32, real_status: i32) -> (bool, String, String) {
+struct CheckOutput {
+    passed: bool,
+    out: String,
+    err: String,
+}
+
+fn check(module_status: i32, real_status: i32) -> CheckOutput {
     let dir = tempfile::tempdir().expect("a scratch directory");
     let verdict = if module_status == 0 { "OK" } else { "FAILED" };
     let cargo = workspace::fake_tool(
@@ -38,12 +44,16 @@ fn check(module_status: i32, real_status: i32) -> (bool, String, String) {
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let passed = run(&steps(&setup, options), &setup, &mut out, &mut err).expect("a report");
     let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("UTF-8");
-    (passed, text(out), text(err))
+    CheckOutput {
+        passed,
+        out: text(out),
+        err: text(err),
+    }
 }
 
 #[test]
 fn success_keeps_the_roundtrip_summary() {
-    let (passed, out, err) = check(0, 0);
+    let CheckOutput { passed, out, err } = check(0, 0);
     assert!(passed, "{out}{err}");
     assert_eq!(out.lines().last(), Some("roundtrip summary"), "{out}");
     assert!(!out.contains("roundtrip details"), "{out}");
@@ -51,7 +61,7 @@ fn success_keeps_the_roundtrip_summary() {
 
 #[test]
 fn roundtrip_failure_fails_the_check_and_keeps_diagnostics() {
-    let (passed, out, err) = check(0, 17);
+    let CheckOutput { passed, out, err } = check(0, 17);
     assert!(!passed, "{out}");
     assert!(err.contains("roundtrip diagnostic"), "{err}");
     assert!(out.contains("roundtrip details"), "{out}");
@@ -59,7 +69,7 @@ fn roundtrip_failure_fails_the_check_and_keeps_diagnostics() {
 
 #[test]
 fn successful_roundtrip_does_not_hide_a_failed_module() {
-    let (passed, out, _) = check(19, 0);
+    let CheckOutput { passed, out, .. } = check(19, 0);
     assert!(!passed, "{out}");
     assert!(out.contains("roundtrip summary"), "{out}");
 }
