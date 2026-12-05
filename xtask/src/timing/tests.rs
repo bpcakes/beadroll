@@ -1,5 +1,3 @@
-//! What `cargo xtask timing` reads of its arguments and writes of what it measured.
-
 use super::*;
 use std::time::Duration;
 
@@ -112,7 +110,6 @@ fn extend_takes_a_count_of_issues_and_is_a_measurement_of_its_own() {
     for wrong in [
         &["--extend", "many"][..],
         &["--extend"],
-        // counted among the measurements, so it is refused beside another
         &["--extend", "10", "--plan", "10"],
         &["--extend", "10", "--replay", "10"],
         &["--extend", "10", "--rotate", "4096"],
@@ -131,7 +128,6 @@ fn dangling_takes_a_count_of_issues_and_is_a_measurement_of_its_own() {
     for wrong in [
         &["--dangling", "many"][..],
         &["--dangling"],
-        // counted among the measurements, so it is refused beside another
         &["--dangling", "10", "--extend", "10"],
         &["--dangling", "10", "--replay", "10"],
         &["--dangling", "10", "--rotate", "4096"],
@@ -150,7 +146,6 @@ fn ready_takes_a_count_of_issues_and_is_a_measurement_of_its_own() {
     for wrong in [
         &["--ready", "many"][..],
         &["--ready"],
-        // counted among the measurements, so it is refused beside another
         &["--ready", "10", "--dangling", "10"],
         &["--ready", "10", "--replay", "10"],
         &["--ready", "10", "--rotate", "4096"],
@@ -169,7 +164,6 @@ fn details_takes_a_count_of_issues_and_is_a_measurement_of_its_own() {
     for wrong in [
         &["--details", "many"][..],
         &["--details"],
-        // counted among the measurements, so it is refused beside another
         &["--details", "10", "--ready", "10"],
         &["--details", "10", "--replay", "10"],
         &["--details", "10", "--rotate", "4096"],
@@ -188,7 +182,6 @@ fn renames_takes_a_count_of_copies_and_is_a_measurement_of_its_own() {
     for wrong in [
         &["--renames", "many"][..],
         &["--renames"],
-        // counted among the measurements, so it is refused beside another
         &["--renames", "10", "--details", "10"],
         &["--renames", "10", "--replay", "10"],
         &["--renames", "10", "--rotate", "4096"],
@@ -208,7 +201,6 @@ fn decode_takes_a_count_of_events_a_shape_and_is_a_measurement_of_its_own() {
     for wrong in [
         &["--decode", "many"][..],
         &["--decode"],
-        // counted among the measurements, so it is refused beside another
         &["--decode", "10", "--read", "10"],
         &["--decode", "10", "--replay", "10"],
         &["--decode", "10", "--rotate", "4096"],
@@ -228,7 +220,6 @@ fn parse_takes_a_count_of_files_a_shape_and_is_a_measurement_of_its_own() {
     for wrong in [
         &["--parse", "many"][..],
         &["--parse"],
-        // counted among the measurements, so it is refused beside another
         &["--parse", "10", "--decode", "10"],
         &["--parse", "10", "--replay", "10"],
         &["--parse", "10", "--rotate", "4096"],
@@ -264,8 +255,6 @@ fn ownership_shapes_a_replay_and_load_names_a_directory() {
     }
 }
 
-/// The table every measurement is named in gives the usage texts the list they always had, a
-/// second measurement is refused where it is named, and one named again keeps its last count.
 #[test]
 fn measurements_are_named_once_and_one_at_a_time() {
     let usage = |words: &[&str]| match parse(args(words)) {

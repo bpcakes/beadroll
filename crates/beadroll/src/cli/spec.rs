@@ -1,7 +1,3 @@
-//! The command argument table: option strings in display order, destination, metavar, value
-//! count, action, value type and help text. clap's command line, its help pages and receipt
-//! signatures are all built from it (`parse`).
-
 use super::layout::Block;
 use super::texts;
 use args::{
@@ -11,101 +7,63 @@ use args::{
 
 mod args;
 
-/// The number of values an argument takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Nargs {
-    /// A flag: no value.
     Zero,
-    /// Exactly one value.
     One,
-    /// `?`: a positional that may be absent.
     Optional,
-    /// `*`: any number of positionals.
     ZeroOrMore,
-    /// `+`: at least one positional.
     OneOrMore,
 }
 
-/// The action taken when an argument is supplied.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
-    /// `store`: the last value wins.
     Store,
-    /// `store_true`.
     StoreTrue,
-    /// `append`: every value is kept.
     Append,
-    /// bead's `Once`: an option that names a scope; a second one is a usage error.
     Once,
 }
 
-/// The type a value is read as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
-    /// Text, kept as the OS gave it until it is used.
     Text,
-    /// An integer parsed by `beadroll_core::text::parse_integer`.
     Int,
 }
 
-/// When a receipt's signature names an argument (`parse::Namespace::asked`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Signed {
-    /// Always, with its value or its default.
     Always,
-    /// Only when it is given: an argument a command gained after its receipts were first signed,
-    /// so that a command line that could be written before it signs to the bytes it did, and a
-    /// retry recognises a receipt another version wrote.
     Given,
 }
 
-/// One argument of one command.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ArgSpec {
-    /// Its option strings, in declaration order; none for a positional.
     pub(crate) flags: &'static [&'static str],
-    /// Its destination in the namespace.
     pub(crate) dest: &'static str,
-    /// Its metavar, when it is not the destination (upper-cased for an option).
     pub(crate) metavar: Option<&'static str>,
     pub(crate) nargs: Nargs,
     pub(crate) action: Action,
     pub(crate) kind: Kind,
-    /// The default when not given: `None` means no value, or false for a flag.
     pub(crate) default: Option<&'static str>,
     pub(crate) help: Option<&'static str>,
-    /// Whether it belongs to the command's one mutually exclusive group (`ready`'s scope, `recap`'s
-    /// `--advance` and `--no-advance`).
     pub(crate) exclusive: bool,
-    /// For a positional, the destination of the flag that makes it a scope: with that flag none
-    /// need be given, and one at most may be (`claim --next [ID]`).
     pub(crate) scope_with: Option<&'static str>,
-    /// When a receipt's signature names it.
     pub(crate) signed: Signed,
 }
 
-/// One command: its name, its line in `bead -h`'s list (its page's description too), its
-/// arguments, in declaration order, and what its page says after them.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CommandSpec {
     pub(crate) name: &'static str,
     pub(crate) help: &'static str,
     pub(crate) args: &'static [ArgSpec],
-    /// What it runs on: the checkout's tracker, that tracker when there is one, or every tracker
-    /// under `BEAD_HOME`.
     pub(crate) scope: Scope,
-    /// The forms and rules its options do not tell, after them.
     pub(crate) epilog: Option<&'static [Block]>,
 }
 
-/// What a command runs on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Scope {
-    /// The tracker of the repository it runs in.
     Workspace,
-    /// That tracker when there is one, or none: help, prime and onboard work anywhere.
     Free,
-    /// Every tracker under `BEAD_HOME` and no checkout, so no git either: recap.
     Home,
 }
 
@@ -182,13 +140,11 @@ impl ArgSpec {
         self
     }
 
-    /// Whether it is a positional.
     pub(crate) fn is_positional(&self) -> bool {
         self.flags.is_empty()
     }
 }
 
-/// What `bead`'s own clap command says of itself.
 pub(crate) const DESCRIPTION: &str = "bead: a Beads-compatible issue tracker for agent crews \
      working across worktrees and machines. `bead help` gives the overview, `bead help COMMAND` \
      one command's page.";
@@ -224,7 +180,6 @@ impl CommandSpec {
     }
 }
 
-/// Every command, in help display order.
 pub(crate) const COMMANDS: [CommandSpec; 28] = [
     command("init", "create the tracker for this repository", INIT),
     command("import", "import a Beads JSONL export", IMPORT),
@@ -302,7 +257,6 @@ pub(crate) const COMMANDS: [CommandSpec; 28] = [
     free("onboard", "a snippet for CLAUDE.md / AGENTS.md", &[]),
 ];
 
-/// The command named `name`.
 pub(crate) fn find(name: &str) -> Option<&'static CommandSpec> {
     COMMANDS.iter().find(|c| c.name == name)
 }

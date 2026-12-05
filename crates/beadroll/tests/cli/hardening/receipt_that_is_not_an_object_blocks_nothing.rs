@@ -1,12 +1,5 @@
-//! G55: command settlement assumed every valid JSON receipt was an object; a
-//! receipt holding `[]` made every coordinated command of every actor using that store crash, and
-//! sync never swept it (`load_pending` sweeps `*.json` only).
-
 use beadroll_test_support::{Machine, printed_id};
 
-/// G55: a `pending/*.command` receipt holding valid JSON that is not an object is dropped like
-/// an unreadable one: `claim X` of any actor goes through instead of crashing, and the receipt
-/// is gone afterwards.
 #[test]
 fn list_receipt_does_not_block_claims() {
     let sandbox = crate::sandbox();
@@ -22,7 +15,7 @@ fn list_receipt_does_not_block_claims() {
     let receipt = pending.join("01900000-0000-7000-8000-0000000000bb.command");
     std::fs::write(&receipt, "[]").unwrap();
     assert_eq!(a.run(["sync"]).returncode(), 0);
-    assert!(receipt.exists()); // sync does not sweep it
+    assert!(receipt.exists());
     let claim = a
         .cmd(["claim", &x, "--json"])
         .thread("g55-other-thread")

@@ -1,13 +1,6 @@
-//! Fences and confirmation, black-box: a fence the remote refuses settles nothing, so the attempt
-//! it was to settle stays pending and counts for nothing until one lands; and a claiming update
-//! killed while it confirms the attempt the remote accepted leaves all of it or none, never part.
-//! The kill is the Rust `bead`'s `atomic-write:claims/` failpoint. Related in-process tests are in
-//! `beadroll-sync` (`tests/sync/protocol/fences_and_confirmation.rs`).
-
 use beadroll_store::{glob_ending, read_attempt};
 use beadroll_test_support::{Json, Machine, Sandbox, code, executable, json_member};
 
-/// Machine a's tracker with one issue, "before", synced to machine b.
 struct TwoMachines {
     sandbox: Sandbox,
     a: Machine,
@@ -19,8 +12,6 @@ fn setup() -> TwoMachines {
     setup_with(Machine::new)
 }
 
-/// Sets up machines made by `make`: `Machine::new`, or `crate::rust_only` for a test that
-/// injects its fault through a failpoint.
 fn setup_with(make: fn(&Sandbox, &str) -> Machine) -> TwoMachines {
     let sandbox = crate::sandbox();
     let a = make(&sandbox, "fences-a");
@@ -36,8 +27,6 @@ fn setup_with(make: fn(&Sandbox, &str) -> Machine) -> TwoMachines {
     TwoMachines { sandbox, a, b, key }
 }
 
-/// What a reader sees of a claiming update on `issue`: whether it is claimed, its title and its
-/// labels (an empty vector when it has none).
 fn seen(issue: &Json) -> (bool, String, Vec<String>) {
     let title = json_member(issue, "title").as_str().expect("a title");
     let labels = issue.get("labels").and_then(Json::as_array);
@@ -51,8 +40,6 @@ fn seen(issue: &Json) -> (bool, String, Vec<String>) {
 }
 
 impl TwoMachines {
-    /// The ids of the events of machine a's unsettled attempts, as bead reads its `pending/`: an
-    /// attempt is one file holding every event that lands with it.
     fn pending_ids(&self) -> Vec<String> {
         let attempts = glob_ending(&self.a.store().join("pending"), ".json");
         attempts
@@ -63,10 +50,6 @@ impl TwoMachines {
     }
 }
 
-/// A claim stopped before its push leaves its attempt pending. While the remote's hook refuses
-/// every push, the fence a sync pushes to settle the attempt is refused (REMOTE_REFUSED): the
-/// attempt stays pending and counts for nothing. Once the remote takes pushes again, a sync
-/// settles it, and the claim never counted.
 #[test]
 fn rejected_fences_leave_attempt_pending_and_excluded() {
     let s = setup();
@@ -79,7 +62,6 @@ fn rejected_fences_leave_attempt_pending_and_excluded() {
     assert_eq!(before.len(), 1);
     let hook = s.sandbox.origin().join("hooks").join("pre-receive");
     executable(&hook, "#!/bin/sh\nexit 1\n");
-    // Refusal ends sync in its first round, before any backoff.
     let refused = s.a.run(["sync", "--json"]);
     assert_eq!(refused.returncode(), 1, "{}", refused.stdout);
     assert_eq!(code(&refused), "REMOTE_REFUSED");
@@ -92,10 +74,6 @@ fn rejected_fences_leave_attempt_pending_and_excluded() {
     assert!(s.a.show(&s.key).get("claim").is_none());
 }
 
-/// The remote accepts all files; SIGKILL interrupts local confirmation. Inject
-/// `atomic-write:claims/@always=sigkill` after writing the temporary attempt file and before
-/// rename. Exit by SIGKILL proves confirmation was reached; retry must settle the remaining
-/// files.
 #[test]
 fn kill_during_local_confirmation_does_not_leave_partial_atomic_update() {
     let s = setup_with(crate::rust_only);

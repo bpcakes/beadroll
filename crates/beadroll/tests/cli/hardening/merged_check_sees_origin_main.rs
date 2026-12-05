@@ -1,6 +1,3 @@
-//! G61: whether an issue's closing commit is merged is judged against origin's default branch,
-//! whatever the local one says and whatever slashes its name holds.
-
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -10,7 +7,6 @@ use std::time::Duration;
 use beadroll_test_support::{Json, Machine, Sandbox, git_command};
 use rustix::process::{Pid, Signal, kill_process};
 
-/// A scratch global git configuration, and no system one.
 fn genv(sandbox: &Sandbox) -> [(OsString, OsString); 2] {
     let config = sandbox.root().join("global.gitconfig");
     [
@@ -19,7 +15,6 @@ fn genv(sandbox: &Sandbox) -> [(OsString, OsString); 2] {
     ]
 }
 
-/// Machine `a`, under the scratch git configuration, with a tracker (prefix `mg`).
 fn set_up(sandbox: &Sandbox) -> Machine {
     std::fs::write(sandbox.root().join("global.gitconfig"), "").unwrap();
     let mut a = Machine::new(sandbox, "a");
@@ -28,9 +23,6 @@ fn set_up(sandbox: &Sandbox) -> Machine {
     a
 }
 
-/// `git ARGS` in `cwd` as author and committer `t`, with the test's
-/// environment less every `GIT_*` variable, plus the scratch configuration; what it printed,
-/// stripped. A failure fails the test, and so does git still running after 30 seconds.
 fn git(sandbox: &Sandbox, args: &[&str], cwd: &Path) -> String {
     let child = git_command()
         .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
@@ -60,8 +52,6 @@ fn git(sandbox: &Sandbox, args: &[&str], cwd: &Path) -> String {
     printed.trim().to_owned()
 }
 
-/// `close_on_a_feature_branch`: an issue closed from a worktree on branch `feat`, whose commit
-/// is not on any default branch yet; its key and the worktree.
 fn close_on_a_feature_branch(sandbox: &Sandbox, a: &Machine) -> (String, PathBuf) {
     let created = a.bead(["create", "one"]).expect("bead printed a result");
     let key = created["id"].as_str().expect("an id").to_owned();
@@ -76,22 +66,16 @@ fn close_on_a_feature_branch(sandbox: &Sandbox, a: &Machine) -> (String, PathBuf
     (key, tree)
 }
 
-/// `show KEY`'s `merged`, which must be there; the tests compare it with `true` or `false`.
 fn merged(a: &Machine, key: &str) -> Json {
     a.show(key).get("merged").expect("show's merged").clone()
 }
 
-/// G61: `show` says the closing commit is merged into the default branch when it is on
-/// origin/main, although the local main (usually stale in a worktree workflow) has not been
-/// updated: the local branch is no longer checked first and left to decide alone.
 #[test]
 fn commit_on_origin_main_is_merged_although_local_main_is_stale() {
     let sandbox = crate::sandbox();
     let a = set_up(&sandbox);
     let (key, tree) = close_on_a_feature_branch(&sandbox, &a);
-    // control: not merged anywhere yet
     assert_eq!(merged(&a, &key), Json::Bool(false));
-    // merged on the server
     git(&sandbox, &["push", "-q", "origin", "feat:main"], &tree);
     git(&sandbox, &["fetch", "-q", "origin"], a.checkout());
     let shown = a.show(&key);
@@ -128,8 +112,6 @@ fn commit_on_origin_main_is_merged_although_local_main_is_stale() {
     );
 }
 
-/// G61: a default branch named `release/main` (origin/HEAD) is looked up whole, not as `main`,
-/// so a closing commit merged into origin/release/main is reported as on the default branch.
 #[test]
 fn default_branch_with_a_slash_is_looked_up_whole() {
     let sandbox = crate::sandbox();

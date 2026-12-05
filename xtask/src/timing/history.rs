@@ -1,35 +1,16 @@
-//! The histories `timing --replay` measures: six machines writing one tracker, every event valid,
-//! each machine building on what it has seen and syncing now and then. Each comes as the files a
-//! store holds: every machine's journal segment, and its attempt files (the ownership events a
-//! coordinated command published, which have no place in the journal's order).
-
 use std::collections::BTreeSet;
 
 use beadroll_core::json::{Format, Object, Value, write};
 
-/// Which history.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Shape {
-    /// Creates, edits, comments, labels, dependencies, claims and closes, every event in its
-    /// machine's journal: the history `timing --replay` has always measured.
     Plain,
-    /// Heavy in ownership: about half the events are claims, takeovers and releases, each in an
-    /// attempt file of its own as a coordinated command publishes it (with the edits an
-    /// `update --claim` makes beside it), decided against everything the machines have published;
-    /// owners edit, comment and close naming their claim in between.
     Ownership,
-    /// Heavy in churn: [`CHURN_ISSUES`] issues, then only titles changed and a label put on and
-    /// taken off, so that the state stays the size it is whatever the number of events: what the
-    /// projection's cost follows (roll-lqjj.2).
     Churn,
-    /// Heavy in text, as real trackers are (roll-lqjj.6): the plain history's operations, but a
-    /// create describes its issue in 1.2-2.4 KB, an edit rewrites the description or the notes in
-    /// 0.6-1.8 KB and a comment says 0.3-1.5 KB, so that texts are most of the state.
     Text,
 }
 
 impl Shape {
-    /// How a record names it.
     pub(crate) fn name(self) -> &'static str {
         match self {
             Shape::Plain => "plain",
@@ -39,7 +20,6 @@ impl Shape {
         }
     }
 
-    /// Its events, as a label names them.
     pub(crate) fn events(self) -> &'static str {
         match self {
             Shape::Plain => "events",
@@ -50,24 +30,16 @@ impl Shape {
     }
 }
 
-/// How many issues the churn history has.
 pub(crate) const CHURN_ISSUES: usize = 1000;
 
-/// One machine's files, as a store holds them.
 pub(crate) struct Files {
-    /// The machine.
     pub(crate) replica: String,
-    /// Its journal: one segment.
     pub(crate) segment: Vec<u8>,
-    /// Its attempt files, each named after its first event, in the order written.
     pub(crate) attempts: Vec<(String, Vec<u8>)>,
 }
 
-/// The rotation size bead uses when `BEAD_ROTATE_BYTES` is unset (`beadroll_store::ROTATE_BYTES`).
 pub(crate) const ROTATE_BYTES: usize = 256 * 1024;
 
-/// A machine's journal cut into segments as bead rotates it: a new one started once the last has
-/// reached `rotate` bytes, each of whole lines.
 pub(crate) fn segments(journal: &[u8], rotate: usize) -> Vec<&[u8]> {
     let mut cuts: Vec<&[u8]> = Vec::new();
     let mut start = 0;
@@ -83,7 +55,6 @@ pub(crate) fn segments(journal: &[u8], rotate: usize) -> Vec<&[u8]> {
     cuts
 }
 
-/// A history of `count` events.
 pub(crate) fn history(count: usize, shape: Shape) -> Vec<Files> {
     let mut writer = Writer::new();
     match shape {
@@ -95,7 +66,6 @@ pub(crate) fn history(count: usize, shape: Shape) -> Vec<Files> {
     writer.files
 }
 
-/// The UUIDv7 at `millis` whose random bits are `n`: what every timing's events are named by.
 pub(crate) fn stamped(millis: u64, n: u64) -> String {
     format!(
         "{:08x}-{:04x}-7000-8000-{:012x}",
@@ -105,15 +75,10 @@ pub(crate) fn stamped(millis: u64, n: u64) -> String {
     )
 }
 
-/// The id of a timing's event number `n`: a UUIDv7 one millisecond after event `n - 1`'s, so ids
-/// sort in the order of their numbers.
 pub(crate) fn id(n: u64) -> String {
     stamped(1_791_558_245_123 + n, n)
 }
 
-/// A timing's event as `Tx.emit` writes it: `id`, written by `machine` on the events whose ids are
-/// `deps`, doing `op` on `issue`, by the agent `timing` on the machine's own thread. Each timing
-/// names its events its own way ([`id`], or one millisecond for all), so the ids are given.
 pub(crate) fn event(
     id: String,
     machine: &str,
@@ -138,18 +103,14 @@ pub(crate) fn event(
     Value::from(members)
 }
 
-/// [`id`] of a history's event `n`, counted from its first.
 pub(crate) fn event_id(n: usize) -> String {
     id(u64::try_from(n).unwrap_or(0))
 }
 
-/// Six machines' files, and what each has seen.
 struct Writer {
     seed: u64,
     files: Vec<Files>,
-    /// What each machine's next event names as its causes.
     heads: Vec<Vec<String>>,
-    /// Events written so far.
     written: usize,
 }
 
@@ -170,7 +131,6 @@ impl Writer {
         }
     }
 
-    /// A number below `n`, from a fixed sequence: every run draws the same history.
     fn next(&mut self, n: usize) -> usize {
         self.seed = self
             .seed
@@ -179,12 +139,10 @@ impl Writer {
         usize::try_from((self.seed >> 33) % u64::try_from(n.max(1)).unwrap_or(1)).unwrap_or(0)
     }
 
-    /// The id of the next event: a UUIDv7 one millisecond after the last.
     fn id(&self) -> String {
         event_id(self.written)
     }
 
-    /// Machine `m` learns what machine `other` has seen.
     fn sync(&mut self, m: usize, other: usize) {
         let union: Vec<String> = self.heads[m]
             .iter()
@@ -194,14 +152,11 @@ impl Writer {
         self.heads[m] = union;
     }
 
-    /// Machine `m` fetches everything the machines have published, as a coordinated command
-    /// does before it decides anything.
     fn fetch(&mut self, m: usize) {
         let all: BTreeSet<String> = self.heads.iter().flatten().cloned().collect();
         self.heads[m] = all.into_iter().collect();
     }
 
-    /// Event `id` by machine `m`, as `Tx.emit` writes it, naming what `m` has seen.
     fn event(&mut self, m: usize, id: &str, op: &str, issue: &str, data: Value) -> Vec<u8> {
         let deps: Vec<Value> = self.heads[m]
             .iter()
@@ -230,8 +185,6 @@ impl Writer {
         line
     }
 
-    /// Appends an event to machine `m`'s journal; `None` for the issue names the event itself.
-    /// Returns its id.
     fn append(&mut self, m: usize, op: &str, issue: Option<&str>, data: Value) -> String {
         let id = self.id();
         let line = self.event(m, &id, op, issue.unwrap_or(&id), data);
@@ -239,7 +192,6 @@ impl Writer {
         id
     }
 
-    /// Writes one attempt file on machine `m`, its events building on each other. Returns their ids.
     fn attempt(&mut self, m: usize, issue: &str, events: Vec<(&str, Value)>) -> Vec<String> {
         let (mut ids, mut bytes) = (Vec::new(), Vec::new());
         for (op, data) in events {
@@ -253,8 +205,6 @@ impl Writer {
     }
 }
 
-/// The history `timing --replay` has always measured, draw for draw; with `texts`, the same
-/// operations carrying prose (`Shape::Text`), which takes draws of its own.
 fn plain(w: &mut Writer, count: usize, texts: Shape) {
     let mut issues: Vec<String> = Vec::new();
     let mut claims: Vec<(String, String)> = Vec::new();
@@ -317,7 +267,6 @@ fn plain(w: &mut Writer, count: usize, texts: Shape) {
     }
 }
 
-/// A history heavy in churn (`Shape::Churn`).
 fn churn(w: &mut Writer, count: usize) {
     let mut issues: Vec<String> = Vec::new();
     for n in 0..count {
@@ -345,15 +294,12 @@ fn churn(w: &mut Writer, count: usize) {
     }
 }
 
-/// An issue's claim as the machines agree on it.
 struct Held {
     claim: String,
     owner: usize,
 }
 
-/// A history heavy in ownership (`Shape::Ownership`).
 fn ownership(w: &mut Writer, count: usize) {
-    // Each issue, how many times it was claimed, and its claim, if it has one.
     let mut issues: Vec<(String, i64, Option<Held>)> = Vec::new();
     while w.written < count {
         let n = w.written;
@@ -391,7 +337,6 @@ fn ownership(w: &mut Writer, count: usize) {
                 w.append(m, "label_add", Some(&uid), data);
             }
             30..=39 => {
-                // `bead close` by the owner names the claim it ends; anyone else's ends it too.
                 let mut data = vec![("reason", Value::from("done"))];
                 if let Some(held) = held.take().filter(|held| held.owner == m) {
                     data.push(("claim", held.claim.into()));
@@ -402,7 +347,6 @@ fn ownership(w: &mut Writer, count: usize) {
                 w.append(m, "reopen", Some(&uid), Value::from(Object::new()));
             }
             _ if offline => {
-                // Claimed offline: provisional, never displacing a confirmed owner.
                 let data = obj(&[
                     ("mode", "offline".into()),
                     ("generation", Value::from(*generation + 1)),
@@ -426,7 +370,7 @@ fn ownership(w: &mut Writer, count: usize) {
                 }
                 let mut events = vec![("claim", obj(&data))];
                 if with_edit && w.written + 2 <= count {
-                    events.push(("set", edit(n))); // `update --claim` with an edit: one attempt
+                    events.push(("set", edit(n)));
                 }
                 w.fetch(m);
                 let ids = w.attempt(m, &uid, events);
@@ -453,7 +397,6 @@ fn edit(n: usize) -> Value {
     obj(&[("fields", obj(&[("title", format!("edit {n}").into())]))])
 }
 
-/// Prose of `at_least` bytes and up to twice that, in words drawn from a fixed vocabulary.
 fn prose(w: &mut Writer, at_least: usize) -> String {
     const WORDS: [&str; 32] = [
         "the", "replay", "of", "a", "journal", "keeps", "every", "event", "and", "its", "causes",
@@ -471,7 +414,6 @@ fn prose(w: &mut Writer, at_least: usize) -> String {
     text
 }
 
-/// Sets `field` to `text` among the fields of a create's or an edit's `data`.
 fn described(data: &mut Value, field: &str, text: String) {
     if let Value::Object(members) = data
         && let Some(Value::Object(fields)) = members.get_mut("fields")

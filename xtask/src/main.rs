@@ -1,12 +1,3 @@
-//! `cargo xtask`: the workspace's own tooling.
-//!
-//! - `check` runs the workspace's baseline: its tests, and with options the slow and real ones.
-//!   `./check.sh` is a thin wrapper around it.
-//! - `coverage` reports what the suites run of the product's code, with cargo-llvm-cov.
-//! - `timing` runs a command and records how long it took, as evidence.
-//! - `bead` runs bead in xtask's own process, which counts its heap.
-//!
-//! It is a developer tool, so it prints; the product crates do not (`AGENTS.md`).
 #![allow(
     clippy::print_stdout,
     reason = "a developer tool reports on its own terminal"
@@ -27,8 +18,6 @@ mod workspace;
 
 use std::process::ExitCode;
 
-/// The system allocator, counted: `timing --load` and `bead` report the most their process held on
-/// its heap.
 #[global_allocator]
 static HEAP: timing::heap::Counting = timing::heap::Counting;
 

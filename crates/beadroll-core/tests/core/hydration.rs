@@ -1,5 +1,3 @@
-//! Text-bearing reads require evidence for the issue being read, not for the whole tracker.
-
 use beadroll_core::code::Code;
 use beadroll_core::event::Field;
 use beadroll_core::id::EventId;

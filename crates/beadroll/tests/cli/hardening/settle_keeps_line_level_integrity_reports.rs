@@ -1,8 +1,5 @@
-//! G63: a damaged line in a journal stays reported whatever else the journals hold.
-
 use beadroll_test_support::{Json, Machine, segments_in};
 
-/// The problem of each row `info` reports under integrity: `[i["problem"] for i in ...]`.
 fn problems(machine: &Machine) -> Vec<Json> {
     let info = machine.bead(["info"]).expect("bead info prints a record");
     let integrity = info.get("integrity").expect("info's integrity");
@@ -12,11 +9,6 @@ fn problems(machine: &Machine) -> Vec<Json> {
         .collect()
 }
 
-/// G63: a "line is not valid JSON" report stays when a duplicate id (here a copy of one of the
-/// machine's own events) forces the journal to be rebuilt. `Journal.settle()` reset `invalid`
-/// to the unidentified records whenever it rebuilt, so the same damaged line was reported or
-/// not depending on what else the journals held: a duplicate id, a malformed event or a
-/// misplaced copy.
 #[test]
 fn unreadable_line_stays_reported_when_a_duplicate_forces_a_rebuild() {
     let sandbox = crate::sandbox();
@@ -31,16 +23,13 @@ fn unreadable_line_stays_reported_when_a_duplicate_forces_a_rebuild() {
         .next()
         .expect("a segment of the machine's own journal");
     let text = std::fs::read_to_string(&segment).unwrap();
-    // The events are ASCII and have no line separator other than newline.
     let first_event = text.lines().next().expect("an event");
     let foreign = a.store().join("events/fffffff0/000001.jsonl");
     std::fs::create_dir(foreign.parent().unwrap()).unwrap();
     std::fs::write(&foreign, "not json\n{}\n").unwrap();
     let not_json = Json::from("line is not valid JSON");
     let alone = problems(&a);
-    // control: reported while nothing forces a rebuild
     assert!(alone.contains(&not_json), "{alone:?}");
-    // a copy of one of a's own events
     std::fs::write(&foreign, format!("not json\n{first_event}\n")).unwrap();
     let with_copy = problems(&a);
     assert!(

@@ -1,6 +1,3 @@
-//! Applies one typed event operation to state. Ownership is handled in [`claims`]; creates and
-//! imported dependencies in [`create`].
-
 mod claims;
 mod create;
 
@@ -24,8 +21,6 @@ use crate::text::str_of;
 
 pub(super) const CLAIM_GENERATION_EXHAUSTED: &str = "claim generation is beyond what bead counts";
 
-/// The event replay is applying: its index in the journal, its id, what replay keeps of it, and
-/// what it does.
 pub(super) struct Doing<'a> {
     pub(super) at: usize,
     pub(super) id: EventId,
@@ -33,13 +28,10 @@ pub(super) struct Doing<'a> {
     pub(super) what: &'a Rest,
 }
 
-/// The names that claims, comments and edges repeat (owners, machines, agents, threads, modes,
-/// edges' kinds), held once while replay applies events: the records it makes share them.
 #[derive(Debug, Default)]
 pub(crate) struct Names(RefCell<HashSet<Arc<str>>>);
 
 impl Names {
-    /// `name`, held once.
     pub(super) fn of(&self, name: &str) -> Arc<str> {
         let mut held = self.0.borrow_mut();
         if let Some(name) = held.get(name) {
@@ -51,9 +43,6 @@ impl Names {
     }
 }
 
-/// Applies one event. `Ok(true)` when it applied to an existing issue, so that the issue's
-/// `updated_at` and `where` advance; a lost claim or a stale end is recorded on the issue but
-/// answers `false`.
 pub(super) fn apply_event(
     st: &mut State,
     k: &Knowledge,
@@ -137,46 +126,36 @@ pub(super) fn apply_event(
         Op::LabelAdd(labels) => label(&c, issue, labels, Labels::Add),
         Op::LabelRemove(labels) => label(&c, issue, labels, Labels::Remove),
         Op::LabelSet(labels) => label(&c, issue, labels, Labels::Set),
-        // Other operations change no fields but still touch the issue: a placeholder that broke
-        // its journal chain is not inert.
         Op::Init { .. } | Op::Create(_) | Op::Quarantined | Op::Invalid | Op::Unknown(_) => true,
     };
     Ok(applied)
 }
 
-/// What every operation reads: the event, its writer and time, and the issue's claim before it.
 struct Ctx<'a> {
     k: &'a Knowledge,
     names: &'a Names,
     event: &'a Doing<'a>,
-    /// The event's index in the journal.
     at: usize,
     eid: EventId,
     uid: EventId,
     who: &'a str,
     when: &'a str,
-    /// The event's `where`, when it names a place, shared with the events written alike.
     place: Option<&'a Arc<Value>>,
     claim: Option<Held>,
     superseded: &'a HashSet<EventId>,
 }
 
-/// The issue's claim before the event: all an operation asks of it.
 #[derive(Clone, Copy)]
 struct Held {
-    /// The claim event.
     id: EventId,
-    /// Whether the event's writer is its owner.
     mine: bool,
 }
 
 impl Ctx<'_> {
-    /// `name`, shared with the records that name the same.
     fn name(&self, name: &str) -> Arc<str> {
         self.names.of(name)
     }
 
-    /// Records an end of a claim that was no longer current; it applies nothing.
     fn stale(&self, issue: &mut Issue, named: Option<&str>) -> bool {
         issue.ignored(Stale {
             op: self.event.what.op.name().to_owned(),
@@ -221,8 +200,6 @@ fn set(c: &Ctx<'_>, issue: &mut Issue, fields: &[(Field, Value)]) -> bool {
     true
 }
 
-/// A comment, by its nonempty `author` or otherwise by the event's writer, who is kept beside an
-/// author it states.
 fn comment(c: &Ctx<'_>, issue: &mut Issue, seq: u64, text: &str, author: Option<&str>) -> bool {
     let stated = author.filter(|a| !a.is_empty() && *a != c.who);
     issue.comments.push(Comment::Native {
@@ -236,8 +213,6 @@ fn comment(c: &Ctx<'_>, issue: &mut Issue, seq: u64, text: &str, author: Option<
     true
 }
 
-/// A dependency on `to` with `kind` defaulting to blocks, the kind held once for every edge of it,
-/// event stamps and overriding metadata from `meta`.
 fn dep_add(c: &Ctx<'_>, issue: &mut Issue, to: &str, kind: Option<&str>, meta: &Object) -> bool {
     let kind = kind.filter(|kind| !kind.is_empty()).unwrap_or(BLOCKS);
     let edge = Edge {
@@ -255,8 +230,6 @@ fn dep_add(c: &Ctx<'_>, issue: &mut Issue, to: &str, kind: Option<&str>, meta: &
     true
 }
 
-/// Removes only the additions its writer had seen: by `key`, an imported dependency on a key that
-/// was not an issue for its writer; otherwise the edges to `to`, of type `wanted` or of any type.
 fn dep_remove(
     c: &Ctx<'_>,
     issue: &mut Issue,
@@ -267,18 +240,13 @@ fn dep_remove(
 ) -> bool {
     let matches = |kind: &str| wanted.is_none_or(|wanted| wanted == kind);
     if let Some(key) = key.filter(|key| !key.is_empty()) {
-        // the entries that wait for `key`, found where they are listed rather than by reading the
-        // issue's whole list
         awaiting.retract(issue, key, |dep| matches(&dangling_type(dep)));
-        // which may leave the key claimed by nothing: no run may hold it (roll-lqjj.46)
         runs.forget(key);
-        // A concurrent create of the key that sorted first bound it already.
         if let Some(bound) = by_key.get(key).filter(|_| c.k.saw_at(c.at, c.uid)) {
             issue
                 .dep_tags
                 .for_each_to(&Target::Id(*bound), |edge, tags| {
                     if matches(&edge.kind) {
-                        // the import's own tag only: an explicit `dep add` keeps its edge
                         tags.remove(&c.uid);
                     }
                 });
@@ -296,7 +264,6 @@ fn dep_remove(
     true
 }
 
-/// Which label operation.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Labels {
     Add,
@@ -304,8 +271,6 @@ enum Labels {
     Set,
 }
 
-/// Labels added, removed (what the writer saw of them), or set: every label the writer saw removed,
-/// then these added.
 fn label(c: &Ctx<'_>, issue: &mut Issue, labels: &[String], how: Labels) -> bool {
     if how != Labels::Add {
         let every: Vec<String>;
@@ -332,15 +297,12 @@ fn label(c: &Ctx<'_>, issue: &mut Issue, labels: &[String], how: Labels) -> bool
     true
 }
 
-/// A dangling dependency's type, defaulting to `blocks` when absent or falsy.
 fn dangling_type(dep: &Value) -> String {
     dep.get("type")
         .filter(|kind| kind.truthy())
         .map_or_else(|| BLOCKS.to_owned(), str_of)
 }
 
-/// Keeps every value its writer had not seen replaced; a write retires only what it observed (plus
-/// anything it names explicitly, such as the claim a close ends).
 fn write_register(
     k: &Knowledge,
     issue: &mut Issue,
@@ -352,10 +314,6 @@ fn write_register(
     let register = issue.reg.get_or_insert_with(field, IdMap::default);
     register.retain(|old, _| !(supersede.contains(old) || k.saw_at(at, *old)));
     register.insert(eid, value);
-    // Deterministic display: the entry of the largest id shows (`Issue::field`), the alternatives
-    // stay visible as a conflict. Nothing is copied out of the register (roll-lqjj.41); a
-    // closed_at or close_reason shows whichever of its own register and the status's was written
-    // last.
     match field {
         Field::Status => {
             issue.stamps.wrote(Field::ClosedAt, Field::Status);

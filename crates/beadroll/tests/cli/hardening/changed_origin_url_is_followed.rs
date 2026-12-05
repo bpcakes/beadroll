@@ -1,12 +1,6 @@
-//! G25: remembering origin's resolved URL must not pin an obsolete remote after `git remote
-//! set-url origin`. Both sync and ownership commands must follow the changed URL. Resolution of
-//! older stored spellings is checked in beadroll-store's `tests/store/hardening.rs`.
-
 use crate::hardening::reclone;
 use beadroll_test_support::{Machine, code, git, path_text, printed_id};
 
-/// `init --tracked` (prefix `fz`), committed and pushed, so every clone shares
-/// the workspace id whatever its URL.
 fn track(machine: &Machine) {
     machine.bead(["init", "--prefix", "fz", "--tracked"]);
     let checkout = machine.checkout();
@@ -17,8 +11,6 @@ fn track(machine: &Machine) {
     git(["push", "-q", "origin", "HEAD:main"], Some(checkout));
 }
 
-/// G25: after the repository moves and origin is re-pointed, git fetch works and bead sync and
-/// claim fail against the URL the first sync used.
 #[test]
 fn set_url_is_followed() {
     let sandbox = crate::sandbox();
@@ -32,7 +24,6 @@ fn set_url_is_followed() {
         ["remote", "set-url", "origin", path_text(&moved)],
         Some(a.checkout()),
     );
-    // git follows the change
     git(["fetch", "-q", "origin"], Some(a.checkout()));
     let sync = a.run(["sync", "--json"]);
     assert_eq!(sync.returncode(), 0, "{}", sync.stderr);
@@ -42,9 +33,6 @@ fn set_url_is_followed() {
     assert_eq!(claim.returncode(), 0, "{}", claim.stderr);
 }
 
-/// G25: the repository migrates and the old one stays writable. The machine that re-pointed
-/// origin keeps coordinating through the old URL, fresh clones use the new one, and both claims
-/// of one issue are confirmed.
 #[test]
 fn moved_repository_does_not_split_the_crew() {
     let sandbox = crate::sandbox();
@@ -53,7 +41,6 @@ fn moved_repository_does_not_split_the_crew() {
     let issue = printed_id(a.bead(["create", "contested"]));
     a.bead(["sync"]);
     let new_home = sandbox.root().join("new-home.git");
-    // tracker included
     git(
         [
             "clone",
@@ -68,7 +55,6 @@ fn moved_repository_does_not_split_the_crew() {
         ["remote", "set-url", "origin", path_text(&new_home)],
         Some(a.checkout()),
     );
-    // a fresh clone of the new home
     let b = Machine::new(&sandbox, "b");
     reclone(&b, &new_home);
     b.bead(["sync"]);

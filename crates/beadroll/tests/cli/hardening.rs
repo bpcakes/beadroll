@@ -1,24 +1,16 @@
-//! Black-box hardening tests: a module for each contract or group of related ones, named for what
-//! it checks. Fault injection uses failpoints on this build's binary (`crate::rust_only`);
-//! `beadroll_test_support::Gate` coordinates a test with a paused process.
-
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::Path;
 
 use beadroll_test_support::{Machine, Sandbox, git, path_text};
 
-/// How a test machine first opens its tracker.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TrackerSetup {
-    /// The tracker another machine published, fetched with `bead sync`.
     Sync,
-    /// A tracker started here with `bead init --prefix ex`.
     Init,
 }
 
 impl TrackerSetup {
-    /// `machine`, its tracker opened this way: started with prefix `ex`, or the published one synced.
     fn open(self, machine: Machine) -> Machine {
         match self {
             TrackerSetup::Init => machine.bead(["init", "--prefix", "ex"]),
@@ -28,19 +20,14 @@ impl TrackerSetup {
     }
 }
 
-/// Machine `name`, running the bead under test, its tracker opened as `setup` says.
 pub(crate) fn tracker_machine(sandbox: &Sandbox, name: &str, setup: TrackerSetup) -> Machine {
     setup.open(Machine::new(sandbox, name))
 }
 
-/// Machine `name`, running this build's bead (`crate::rust_only`), its tracker opened as `setup`
-/// says.
 pub(crate) fn rust_tracker_machine(sandbox: &Sandbox, name: &str, setup: TrackerSetup) -> Machine {
     setup.open(crate::rust_only(sandbox, name))
 }
 
-/// A scratch global git config holding `text` for this sandbox (never the user's), with system
-/// config off: the variables that select it.
 pub(crate) fn scratch_git_config(sandbox: &Sandbox, text: &str) -> BTreeMap<OsString, OsString> {
     let path = sandbox.root().join("global.gitconfig");
     std::fs::write(&path, text).expect("the scratch config");
@@ -50,7 +37,6 @@ pub(crate) fn scratch_git_config(sandbox: &Sandbox, text: &str) -> BTreeMap<OsSt
     ])
 }
 
-/// `machine`'s checkout cloned again, from `origin`.
 pub(crate) fn reclone(machine: &Machine, origin: &Path) {
     std::fs::remove_dir_all(machine.checkout()).expect("the machine's first clone");
     git(
@@ -64,7 +50,6 @@ pub(crate) fn reclone(machine: &Machine, origin: &Path) {
     );
 }
 
-/// The status of issue `key` as `machine` sees it, and its owner if it is claimed.
 pub(crate) fn status_and_owner(machine: &Machine, key: &str) -> (String, Option<String>) {
     let issue = machine.show(key);
     let status = issue["status"].as_str().expect("a status").to_owned();
@@ -72,7 +57,6 @@ pub(crate) fn status_and_owner(machine: &Machine, key: &str) -> (String, Option<
     (status, owner)
 }
 
-/// Whether `needle` occurs in `haystack`.
 pub(crate) fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
     haystack
         .windows(needle.len())

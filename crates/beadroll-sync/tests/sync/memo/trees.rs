@@ -1,12 +1,8 @@
-//! Subtree reuse changes neither the published bytes nor which local attempts get published.
-
 use beadroll_store::{attempt_path, encode_events};
 use beadroll_sync::PublishMode;
 
 use super::*;
 
-/// The tree a fresh link builds with no merged tip to vouch for any subtree. The files are already
-/// merged locally: the only difference from round() is that every tree must go through mktree.
 fn rebuilt_tree(ws: &Workspace, origin: &Path) -> String {
     let mut link = Link::new(ws, &Endpoint::at(origin)).unwrap();
     let tip = link.fetch().unwrap();
@@ -35,21 +31,17 @@ fn unchanged_claims_reuse_the_merged_tree_and_changed_claims_are_rebuilt() {
     assert_eq!(quiet.reused_trees, [path.as_str()]);
     assert_eq!(quiet.tree, rebuilt_tree(&ws, origin));
 
-    // A write to a segment leaves all claims unchanged.
     comment(&ws, &a, &key, "next");
     let written = round(&ws, origin);
     assert_eq!(written.reused_trees, [path.as_str()]);
     assert_eq!(written.tree, rebuilt_tree(&ws, origin));
 
-    // An accepted attempt brought by the merge is available to the very next publish, despite
-    // the listing the merge read before writing it.
     let other = b.bead(["create", "b's claim"]).unwrap();
     b.bead(["claim", other["id"].as_str().unwrap()]);
     let merged = round(&ws, origin);
     assert_eq!(merged.reused_trees.len(), 2);
     assert_eq!(merged.tree, rebuilt_tree(&ws, origin));
 
-    // A local attempt not in the merged tip changes that directory; the other one still reuses.
     a.bead(["release", &key, "--offline"]);
     let changed = round(&ws, origin);
     assert_eq!(changed.reused_trees.len(), 1);
@@ -66,8 +58,6 @@ fn a_pending_attempt_changes_the_tree_even_when_all_accepted_files_are_unchanged
     let before = round(&ws, origin);
     let accepted = claim_files(&ws).unwrap();
     let mut pending = beadroll_store::read_attempt(&accepted[0], None);
-    // A distinct attempt name is enough to check publication's tree union. The protocol tests
-    // exercise valid event generation and confirmation; this test compares the exact tree bytes.
     let Value::Object(event) = &mut pending[0] else {
         panic!("an event")
     };
@@ -125,8 +115,6 @@ fn a_new_merge_forgets_subtrees_no_longer_reachable_from_its_tip() {
         own_machine(&ws)
     );
     let forgotten = link.env.git(["rev-parse", &spec]).string().unwrap();
-    // Rewind the throwaway remote and merge the earlier tip through the same link. No tree from
-    // the earlier merge may vouch for this publication, even if the local files still match it.
     git(
         [
             "--git-dir",
@@ -185,8 +173,6 @@ fn a_missing_reused_tree_is_rebuilt_from_local_files() {
             own_machine(&ws)
         );
         let tree = link.env.git(["rev-parse", &spec]).string().unwrap();
-        // Every file's identity changes, so the publish hashes all its blobs afresh. It still
-        // needs to recover the reused tree: blob rehashing alone cannot make that tree exist.
         for file in journal_files(&ws) {
             let file = ws.dir.join(file);
             let bytes = std::fs::read(&file).unwrap();
@@ -214,8 +200,6 @@ fn a_missing_reused_tree_is_rebuilt_from_local_files() {
     assert_eq!(quiet.tree, rebuilt_tree(&ws, origin));
 }
 
-/// A rebuilt repository cannot reuse evidence from the old one, even if the journal memo still
-/// vouches for every file. With no fetched head, publication must make all local objects anew.
 #[test]
 fn a_rebuild_forgets_created_blobs_and_merged_subtrees() {
     let sandbox = sandbox();

@@ -1,6 +1,3 @@
-//! Seeded histories heavy in imports that wait, made every way a state is made, agree with each
-//! other and with what replay made of them before the index (`BEFORE_THE_INDEX`).
-
 use super::super::super::{Extended, project};
 use super::super::{
     MACHINES, TextFile, World, WriteBack, answers_alike, equal, load, read_back, read_in, records,
@@ -16,17 +13,13 @@ use crate::replay::replay;
 use crate::state::{State, asked};
 use crate::time::event_time;
 
-/// How many keys the seeded histories create, `pr-k0` onwards, and how many they name: the last
-/// five never have an issue.
 const MADE: usize = 25;
 const NAMED: usize = 30;
 
-/// Key number `n` of the seeded histories.
 fn key(n: usize) -> String {
     format!("pr-k{n}")
 }
 
-/// The types an import names: the usual three, none, and a falsy one, both of which are blocks.
 const KINDS: [Option<&str>; 5] = [
     Some("blocks"),
     Some("related"),
@@ -35,9 +28,6 @@ const KINDS: [Option<&str>; 5] = [
     Some(""),
 ];
 
-/// One thing machine `m` does in a history heavy in imports that wait: mostly creates, many of them
-/// imports naming keys that are not issues yet (their own among them), and removals by key and by
-/// target.
 fn act(world: &mut World, m: usize) {
     let (issues, _) = world.issues(m);
     let roll = world.rng.below(100);
@@ -103,7 +93,6 @@ fn act(world: &mut World, m: usize) {
     world.write(m, op, Some(issue), data);
 }
 
-/// What machine 0's store takes in next, as [`World::next_batch`] chooses it, with [`act`].
 fn next_batch(world: &mut World) -> Vec<usize> {
     loop {
         let m = world.rng.below(MACHINES.len());
@@ -127,19 +116,13 @@ fn next_batch(world: &mut World) -> Vec<usize> {
     }
 }
 
-/// What the seeded histories exercise, counted in what replay makes of them.
 #[derive(Debug, Default)]
 struct Exercised {
-    /// Edges an import brought to an issue made after the importing one: it waited for the key.
     waited: usize,
-    /// Entries still waiting, and those among them that name their own issue's key.
     waiting: usize,
     own: usize,
-    /// Copies renamed, and batches a projection took rather than replaying.
     renames: usize,
     applied: usize,
-    /// Keys asked of while copies were renamed, those claimed by a dependency that waits alone, and
-    /// those asked while an entry taken out of a list held its place.
     asked: usize,
     awaited: usize,
     mid_batch: usize,
@@ -168,7 +151,6 @@ impl Exercised {
         self.renames += state.renames().len();
     }
 
-    /// Counts the asks made since the last were taken.
     fn asks(&mut self) {
         for ask in asked::taken() {
             self.asked += 1;
@@ -178,9 +160,6 @@ impl Exercised {
     }
 }
 
-/// Fails unless the finished `state` answers of every key it holds or names, of every key the
-/// histories make or name, and of the keys their renames tried, whether it claims it as collecting
-/// every key does.
 fn claims_as_collected(state: &State) {
     let collected = state.claimed_keys();
     let mut keys: Vec<String> = collected.iter().map(|key| (*key).to_owned()).collect();
@@ -194,8 +173,6 @@ fn claims_as_collected(state: &State) {
     }
 }
 
-/// The digest [`rendered`] gives of every seed's whole history, as replay made it at cdf311f,
-/// before the index: replay must make the same of them.
 const BEFORE_THE_INDEX: u64 = 0xbffd_7bce_ab55_9b7c;
 
 #[test]
@@ -211,7 +188,6 @@ fn histories_heavy_in_imports_that_wait_agree_every_way_and_with_replay_before_t
         world.write(0, "init", None, data);
         let mut held: Vec<usize> = vec![0];
         let first = project(load(&world, &held)).unwrap();
-        // each way it can be written back (roll-lqjj.43), the figures the store's
         let mut tracks = WriteBack::EVERY.map(|back| (first.clone(), TextFile::new(), back));
         for n in 0..50 {
             let batch = next_batch(&mut world);
@@ -268,8 +244,6 @@ fn histories_heavy_in_imports_that_wait_agree_every_way_and_with_replay_before_t
             && seen.applied > 500,
         "{exercised:?}"
     );
-    // Every rename asked as collecting every key would, in the batch an entry was taken out in and
-    // of keys only an import waits for among them (`asked`, which fails otherwise).
     assert!(
         seen.asked > seen.renames && seen.awaited > 100 && seen.mid_batch > 500,
         "{exercised:?}"

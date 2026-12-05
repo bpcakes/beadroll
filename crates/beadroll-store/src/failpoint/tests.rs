@@ -1,5 +1,3 @@
-//! The registry: what parses, what is refused, and which hits fire.
-
 use std::ffi::OsStr;
 
 use super::*;
@@ -166,8 +164,6 @@ fn a_pause_waits_for_its_go_file() {
     opener.join().unwrap();
 }
 
-/// The clock failpoint and a configured offset move the event clock only: the real clock, which
-/// `last_sync`, a claim's age and `recap`'s now read, stays where it is.
 #[test]
 fn the_real_clock_is_not_moved_by_offsets_or_the_clock_failpoint() {
     let day = 86_400 * 1_000_000_000_i128;

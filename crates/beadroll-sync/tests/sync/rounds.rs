@@ -1,5 +1,3 @@
-//! Sync recovery keeps progress, spends one rebuild, and stops without retrying other errors.
-
 mod publication;
 mod recovery;
 mod reports;
@@ -16,7 +14,6 @@ use beadroll_test_support::{Machine, executable, git, git_on_path, shell_quoted}
 
 use crate::support::{Gate, actor, alongside, claim_command, sandbox, settings, text, workspace};
 
-/// AS08: unpacking objects must stay in the fixture even when object routing is inherited.
 #[test]
 fn fixture_git_writes_ignore_inherited_repository_and_object_routing() {
     beadroll_test_support::assert_git_isolation(&[
@@ -24,7 +21,6 @@ fn fixture_git_writes_ignore_inherited_repository_and_object_routing() {
     ]);
 }
 
-/// AS17: a child fixture must retain the selected binary even when its build has no default bead.
 #[test]
 fn fixture_git_isolation_keeps_the_selected_binary_without_a_default() {
     let sandbox = sandbox();
@@ -55,8 +51,6 @@ fn fixture_git_isolation_keeps_the_selected_binary_without_a_default() {
     );
 }
 
-/// Unpack before emptying the commit, so git cannot fall back to a healthy packed copy. The
-/// remote's object remains intact, and the live reader may finish any read it already started.
 pub(crate) fn damage_tip(sync_git: &Path, tip: &str) {
     let packs = sync_git.join("objects/pack");
     let aside = sync_git.join("packs-before-damage");
@@ -89,8 +83,6 @@ pub(crate) fn damage_tip(sync_git: &Path, tip: &str) {
     std::fs::write(object, b"").unwrap();
 }
 
-/// Damage after the merge must not erase its incoming count when the rebuilt round brings no
-/// further events in. Only the final round's outgoing count is reported.
 #[test]
 fn a_rebuild_after_merging_keeps_the_pulled_count() {
     let sandbox = sandbox();
@@ -128,9 +120,6 @@ fn a_rebuild_after_merging_keeps_the_pulled_count() {
     assert_eq!(a.export(), b.export());
 }
 
-/// The first fault is before the merge, the next after it. A command gets one rebuild across
-/// both boundaries, and a later command can still repair the cache and publish the local edit.
-/// (AT101)
 #[test]
 fn a_second_damaged_round_stops_without_another_rebuild() {
     let sandbox = sandbox();
@@ -171,7 +160,6 @@ fn a_second_damaged_round_stops_without_another_rebuild() {
         matches!(result, Err(Error::SyncRepoDamaged(_))),
         "{result:?}"
     );
-    // no round follows the second damage, so no keys were kept for one to report against
     assert_eq!(ws.settings.failpoints.hits("sync.keys-before"), 0);
     let copies = std::fs::read_dir(&ws.dir)
         .unwrap()
@@ -193,8 +181,6 @@ fn a_second_damaged_round_stops_without_another_rebuild() {
     assert_eq!(a.export(), b.export());
 }
 
-/// A rebuild consumes the first round. A workspace mismatch discovered afterwards cannot adopt
-/// until a new command, whose first round still has the usual adoption opportunity.
 #[test]
 fn adoption_is_only_considered_on_the_first_round() {
     let sandbox = sandbox();
@@ -237,8 +223,6 @@ fn adoption_is_only_considered_on_the_first_round() {
     assert!(ws.settings.home().unwrap().join("moved.json").exists());
 }
 
-/// A git that moves the remote's journal on before every push it is asked for, so that each
-/// round loses, and runs every command as it is.
 fn git_that_always_loses(sandbox: &beadroll_test_support::Sandbox) -> String {
     let real = git_on_path();
     let script = r#"#!/bin/sh
@@ -267,8 +251,6 @@ exec @git@ "$@"
     )
 }
 
-/// AS03: a sync and an ownership command that lose every round give up after the last one at
-/// once: they wait between two rounds, never after the last before they report the conflict.
 #[test]
 fn the_last_round_is_not_followed_by_a_wait() {
     let sandbox = sandbox();
@@ -295,9 +277,6 @@ fn the_last_round_is_not_followed_by_a_wait() {
     assert_eq!(ws.settings.failpoints.hits("backoff"), between);
 }
 
-/// Local `sync.git` damage during a claim's tree/commit construction happens before `git push`
-/// starts: retiring the never-pushed pending attempt lets the rebuilt round publish the claim in a
-/// single commit with no spurious fence commit.
 #[test]
 fn a_damaged_claim_publish_rebuilds_without_a_spurious_fence_commit() {
     let sandbox = sandbox();
@@ -347,8 +326,6 @@ fn a_damaged_claim_publish_rebuilds_without_a_spurious_fence_commit() {
     assert_eq!(a.export(), b.export());
 }
 
-/// When a claim exhausts its single rebuild allowance on pre-push damage, retiring the
-/// never-pushed attempt leaves neither a pending file nor an orphaned receipt on disk.
 #[test]
 fn a_second_damaged_claim_leaves_no_orphan_pending_attempt() {
     let sandbox = sandbox();

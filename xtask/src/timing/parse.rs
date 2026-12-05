@@ -1,36 +1,19 @@
-//! `timing --parse N`: what core's JSON reader takes in this process on what bead reads most often
-//! at a size (roll-lqjj.49): `meta.json` with a `published` map of N entries, one for every journal
-//! file, parsed generically (`published_seconds`) and as typed metadata (`metadata_seconds`);
-//! and the lines
-//! of a history of N events, every segment's and every attempt file's, parsed as values
-//! (`lines_seconds`) and read into a journal as a store loads one, each segment rotated as bead
-//! rotates it, straight into what the journal keeps of each record and settled
-//! (`journal_seconds`, roll-lqjj.53.1). Beside the map, what building its members costs on its
-//! own: the N members put into an object once, as a reader that builds each object once pays, and
-//! twice, by key as written and again by key as read, as the reader built every object. The
-//! fastest of [`RUNS`] runs counts. Evidence, never a gate.
-
 use beadroll_core::journal::Journal;
 use beadroll_core::json::{Format, Object, ParseError, Value, parse, write};
 use beadroll_core::metadata::Metadata;
 use indexmap::IndexMap;
 
-// the runs `decode::fastest` takes, which the record states
 use super::decode::{RUNS, fastest, fastest_of};
 use super::history::{Files, ROTATE_BYTES, Shape, event_id, history, segments};
 use super::world::profile;
 use crate::workspace::{Failure, json_string};
 
-/// How many machines the published map's files are spread over, as the histories' are.
 const MACHINES: usize = 6;
 
-/// The id of machine `n`.
 fn replica(n: usize) -> String {
     format!("{:08x}", 0x8a3f_0c11 + n)
 }
 
-/// `meta.json` as bead writes it for a store of `count` attempt files: a `published` map with an
-/// entry for each, and for every machine's segment, under the tracker's name and its remote.
 fn meta(count: usize) -> Result<Vec<u8>, Failure> {
     let mut published = Object::with_capacity(count + MACHINES);
     for machine in 0..MACHINES {
@@ -61,7 +44,6 @@ fn meta(count: usize) -> Result<Vec<u8>, Failure> {
         .map_err(|error| Failure::Failed(format!("meta.json cannot be written: {error}")))
 }
 
-/// The members of `parsed`'s published map, each key with its value.
 fn members(parsed: &Value) -> Result<Vec<(String, Value)>, Failure> {
     match parsed.get("published") {
         Some(Value::Object(map)) => Ok(map
@@ -74,7 +56,6 @@ fn members(parsed: &Value) -> Result<Vec<(String, Value)>, Failure> {
     }
 }
 
-/// The members put into an object once: what a reader that builds each object once pays for them.
 fn once(members: Vec<(String, Value)>) -> Object {
     let mut out = Object::with_capacity(members.len());
     for (key, value) in members {
@@ -83,9 +64,6 @@ fn once(members: Vec<(String, Value)>) -> Object {
     out
 }
 
-/// The members put in by key as written, then again by key as read, as the reader built every
-/// object until roll-lqjj.49: the key's bytes copied and held with its text, its value and whether
-/// either holds a lone surrogate, and the object made from them once the last member is in.
 fn twice(members: Vec<(String, Value)>) -> Object {
     let mut raw: IndexMap<Vec<u8>, (String, Value, bool)> = IndexMap::new();
     for (key, value) in members {
@@ -104,7 +82,6 @@ fn twice(members: Vec<(String, Value)>) -> Object {
     out
 }
 
-/// Every line the journal reader parses of `files`: each segment's, then each attempt file's.
 fn lines(files: &[Files]) -> Vec<&[u8]> {
     files
         .iter()
@@ -117,9 +94,6 @@ fn lines(files: &[Files]) -> Vec<&[u8]> {
         .collect()
 }
 
-/// The journal of `files`, read as a store loads one: each machine's segments, rotated as bead
-/// rotates them, then each machine's attempt files, each line read straight into what the journal
-/// keeps of it, and settled. Fails when any line was not read as an event.
 fn journal(files: &[Files]) -> Result<Journal, Failure> {
     let mut journal = Journal::new();
     for file in files {
@@ -143,7 +117,6 @@ fn journal(files: &[Files]) -> Result<Journal, Failure> {
     }
 }
 
-/// Measures; returns the beginning of the line to record.
 pub(crate) fn measure(count: usize, shape: Shape, label: Option<&str>) -> Result<String, Failure> {
     let unreadable =
         |error: ParseError| Failure::Failed(format!("the text does not parse: {error}"));

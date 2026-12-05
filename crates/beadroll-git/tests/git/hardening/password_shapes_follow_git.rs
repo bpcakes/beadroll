@@ -1,5 +1,3 @@
-//! V7: `without_password` drops exactly the secrets git would send.
-
 use std::ffi::OsStr;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::net::TcpListener;
@@ -15,7 +13,6 @@ fn wp(url: &str) -> (String, bool) {
     (out.into_string().unwrap(), dropped)
 }
 
-/// git with no user, system or global config, no proxies and no prompts: it sees only `root`.
 fn git_env(root: &Path, more: &[(&str, &str)]) -> Vec<(String, String)> {
     let home = root.join("v7-home");
     std::fs::create_dir_all(&home).unwrap();
@@ -73,7 +70,6 @@ fn scratch() -> (tempfile::TempDir, PathBuf) {
     (dir, root)
 }
 
-/// The user:password a Basic Authorization header carries ('' when it carries none).
 fn basic(header: &str) -> String {
     let Some(encoded) = header.strip_prefix("Basic ") else {
         return String::new();
@@ -95,8 +91,6 @@ fn basic(header: &str) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-/// An HTTP server on 127.0.0.1 that answers every request 401 (Basic) and records its
-/// Authorization header: its port and the headers seen.
 fn auth_server() -> (u16, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -131,8 +125,6 @@ fn auth_server() -> (u16, Arc<Mutex<Vec<String>>>) {
     (port, seen)
 }
 
-/// without_password drops the password of every shape git sends one for and leaves ssh users and
-/// ports, IPv6 hosts, scp with a user, `ssh://git%40corp@host` and '@' inside local paths unchanged.
 #[test]
 fn git_confirmed_password_shapes_are_dropped() {
     let dropped = [
@@ -187,9 +179,6 @@ fn git_confirmed_password_shapes_are_dropped() {
     assert_eq!((dropped.len(), unchanged.len()), (8, 7));
 }
 
-/// Against a local 401 server recording Authorization, git sends the secret of each shape; with
-/// the URL without_password returns, git sends no secret (and no user either over http). A shape
-/// this git sends no secret for is not one the check applies to, and is skipped, saying so.
 #[test]
 fn http_secrets_git_sends_are_the_ones_bead_drops() {
     let (_dir, root) = scratch();
@@ -207,14 +196,9 @@ fn http_secrets_git_sends_are_the_ones_bead_drops() {
         ls_remote(&root, &url, &[]);
         let sent: Vec<String> = seen.lock().unwrap().iter().map(|h| basic(h)).collect();
         if sent.is_empty() {
-            // git looks for a remote helper named after the scheme as written: git-remote-HTTP
-            // exists only where the file system ignores case, as macOS's does
             eprintln!("skipped {url}: this git has no remote helper for the scheme");
             continue;
         }
-        // git 2.46 to 2.48 send empty credentials, never the password, when the user is empty:
-        // git 610cbc1dfb ("http: allow authenticating proactively") broke it, 3306edb380 in 2.49
-        // mended it
         if template.contains("://:") && sent.iter().all(|auth| auth.is_empty() || auth == ":") {
             eprintln!("skipped {url}: this git sends no password with an empty user");
             continue;
@@ -239,8 +223,6 @@ fn http_secrets_git_sends_are_the_ones_bead_drops() {
     }
 }
 
-/// Through a logging GIT_SSH_COMMAND, git hands ssh the logins bead keeps, and the password bead
-/// drops never reaches ssh once dropped.
 #[test]
 fn ssh_logins_bead_keeps_are_what_git_hands_ssh() {
     let (_dir, root) = scratch();

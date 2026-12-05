@@ -1,5 +1,3 @@
-//! URL normalization tests.
-
 mod remote_identity {
     use std::ffi::OsStr;
     use std::path::Path;

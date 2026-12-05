@@ -1,6 +1,3 @@
-//! One schedule: a sandbox, three machines, a read-only remote observer, their shared tracker,
-//! the commands and all violations found.
-
 mod observe;
 mod settle;
 
@@ -19,20 +16,15 @@ use super::{
 };
 use crate::sweep::FaultProgress;
 
-/// The observer's thread.
 pub(super) const OBS: &str = "obs-thread";
 
-/// X, Y and Z as the observer read them from the remote, by letter; empty when it could not.
 pub(super) type Remote = BTreeMap<char, Json>;
 
-/// What the follow-ups of the concurrent variant may rest on: the remote, and its export, before
-/// them.
 pub(super) struct Earlier {
     pub(super) remote: Remote,
     pub(super) export: String,
 }
 
-/// One schedule and what it found.
 pub(super) struct Run {
     pub(super) schedule: Schedule,
     pub(super) variant: Variant,
@@ -42,33 +34,26 @@ pub(super) struct Run {
     m3: Machine,
     pub(super) obs: Machine,
     pub(super) keys: Keys,
-    /// Each machine's identity, by machine name, as `bead info` gives it.
     replica: BTreeMap<String, String>,
     steps: Mutex<Vec<Step>>,
     violations: Mutex<Vec<String>>,
-    /// The generations of X's claim each machine has shown, in order.
     generations: Mutex<BTreeMap<String, Vec<i64>>>,
-    /// The syncs that reported forked journals, with what they reported.
     forks: Mutex<Vec<(String, Json)>>,
 }
 
-/// `mutex`'s value, also after a panic of the schedule's driver while it held it.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// `value` as one line of JSON, for a message.
 pub(super) fn shown(value: &Json) -> String {
     write(value, Format::SPACED).unwrap_or_else(|_| format!("{value:?}"))
 }
 
-/// Installs the hook `name` of the sandbox's remote, `script`.
 fn hook(sandbox: &Sandbox, name: &str, script: &str) {
     let path = sandbox.origin().join("hooks").join(name);
     executable(&path, script);
 }
 
-/// `path` quoted for the shell, left unchanged when every character is safe.
 fn shell_quoted(path: &Path) -> String {
     let text = path.to_str().expect("a UTF-8 sandbox path");
     let safe = |c: char| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c);
@@ -80,8 +65,6 @@ fn shell_quoted(path: &Path) -> String {
 }
 
 impl Run {
-    /// A new sandbox with machines m1, m2, m3 and the observer, each running the `bead` Cargo
-    /// built. With `gc`, the remote collects garbage after every push it accepts, synchronously.
     pub(super) fn new(schedule: Schedule, variant: Variant) -> Run {
         let sandbox = crate::sandbox();
         if variant.gc {
@@ -108,10 +91,6 @@ impl Run {
         }
     }
 
-    // -- running commands
-
-    /// Runs `bead ARGV --json` on `machine` as `thread`, with `env` set last, and records the step
-    /// under `label`. A run that never ends, or crashes, is a violation.
     pub(super) fn call<S: AsRef<str>>(
         &self,
         machine: &Machine,
@@ -156,14 +135,12 @@ impl Run {
         step
     }
 
-    /// A step of the setup, which must succeed: what it printed.
     fn ok(&self, machine: &Machine, argv: &[&str], thread: &str) -> Option<Json> {
         let step = self.call(machine, argv, thread, None, "setup");
         assert!(step.rc.is(0), "setup {argv:?} failed: {}", step.err);
         step.out
     }
 
-    /// The id of the issue a setup step created.
     fn created(&self, argv: &[&str]) -> String {
         let out = self
             .ok(&self.m1, argv, A1)
@@ -171,19 +148,16 @@ impl Run {
         out["id"].as_str().expect("the new issue's id").to_owned()
     }
 
-    /// `bead export` on `machine`, on its default thread, without `--json`, which must succeed.
     fn export(machine: &Machine) -> String {
         let ran = exec(machine.cmd(["export"]));
         assert!(ran.rc.is(0), "bead export failed: {}", ran.stderr);
         ran.stdout
     }
 
-    /// Records a violation.
     pub(super) fn violation(&self, text: String) {
         lock(&self.violations).push(text);
     }
 
-    /// The machine named `name`.
     pub(super) fn machine(&self, name: &str) -> &Machine {
         match name {
             "m1" => &self.m1,
@@ -193,15 +167,10 @@ impl Run {
         }
     }
 
-    /// The three machines, each with the thread that works there.
     fn machines(&self) -> [(&Machine, &'static str); 3] {
         [(&self.m1, A1), (&self.m2, B1), (&self.m3, C1)]
     }
 
-    // -- setup
-
-    /// The tracker: Q, X (Q's child), Y, Z and P, on every machine; then the operation's
-    /// precondition.
     fn prepare(&mut self) {
         let (m1, m2, m3) = (&self.m1, &self.m2, &self.m3);
         self.ok(m1, &["init", "--prefix", "sw"], A1);
@@ -215,7 +184,6 @@ impl Run {
         for (machine, thread) in self.machines() {
             self.ok(machine, &["sync"], thread);
         }
-        // A machine that has not written yet has no identity.
         let replica = [m1, m2, m3].map(|machine| {
             let info = self
                 .ok(machine, &["info"], A1)
@@ -238,7 +206,6 @@ impl Run {
                 self.ok(m3, &["sync"], C1);
             }
             Pre::Sync => {
-                // a comment publishes at once; offline it waits for the sync under test
                 self.ok(m1, &["comments", "add", x, "local work", "--offline"], A1);
                 self.ok(m2, &["claim", y], B1);
             }
@@ -247,22 +214,16 @@ impl Run {
         self.replica = BTreeMap::from(replica);
     }
 
-    /// The operation of the schedule.
     fn op(&self) -> &'static Op {
         OPS.iter()
             .find(|op| op.name == self.schedule.op)
             .unwrap_or_else(|| panic!("no operation {}", self.schedule.op))
     }
 
-    /// The owner label `thread` on the machine `machine` has: `codex:THREAD@REPLICA`.
     pub(super) fn label(&self, machine: &str, thread: &str) -> String {
         format!("codex:{thread}@{}", self.replica[machine])
     }
 
-    // -- faults
-
-    /// The variable that injects the schedule's fault into the operation's run; a timeout installs
-    /// the remote's stall hook first.
     fn fault_args(&self) -> (&'static str, &'static str) {
         let fault = self.schedule.fault;
         if fault.starts_with("timeout") {
@@ -278,8 +239,6 @@ impl Run {
         fault_env(self.schedule.op, fault)
     }
 
-    /// A violation unless the operation's run `op` shows that the schedule's fault fired
-    /// ([`fault_fired`]): the stall hook's mark stays after the hook is taken away.
     fn fired(&self, op: &Step) {
         let stalled = self.sandbox.root().join("hook-started").exists();
         if !fault_fired(
@@ -302,7 +261,6 @@ impl Run {
         }
     }
 
-    /// Lets a stalled receive-pack finish (landing or failing), then takes the stall hook away.
     fn quiesce(&self) {
         let hook = self.sandbox.origin().join("hooks").join("pre-receive");
         if !hook.exists() {
@@ -326,9 +284,6 @@ impl Run {
         std::fs::remove_file(&hook).expect("the stall hook goes");
     }
 
-    // -- the schedule
-
-    /// Runs the follow-up `letter` after the operation `op_argv`: the step, and who ran it.
     fn follow(&self, letter: char, op_argv: &[String]) -> (Step, (&'static str, &'static str)) {
         let (x, z) = (self.keys.of('X'), self.keys.of('Z'));
         match letter {
@@ -345,9 +300,6 @@ impl Run {
         }
     }
 
-    /// The schedule: the tracker, the operation stopped at its fault, the remote left to settle,
-    /// the two follow-ups (one after the other, or at once), and each answer judged against the
-    /// remote right after it; then every machine settled and compared.
     pub(super) fn execute(&mut self) {
         self.prepare();
         let run: &Run = self;
@@ -394,7 +346,6 @@ impl Run {
         run.settle();
     }
 
-    /// The schedule's result: its violations, and its steps but those of the setup and the views.
     pub(super) fn report(&self) -> (Vec<String>, Vec<Step>) {
         let steps = lock(&self.steps)
             .iter()

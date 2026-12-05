@@ -1,11 +1,7 @@
-//! Claims: exclusive online, provisional offline, lasting until release, close or takeover, and
-//! leaving no trace when refused.
-
 use beadroll_test_support::{Json, Machine, code, git, json, json_id, path_text, pool_map};
 
 use super::{column, length, owner, settle, sorted_codes, two_machines};
 
-/// `(id, state, generation)` of every claim `bead claims` lists on `machine`.
 fn claim_rows(machine: &Machine) -> Vec<(Json, Json, Json)> {
     let listed = machine.bead(["claims"]).unwrap();
     let claims = listed["claims"].as_array().unwrap();
@@ -13,10 +9,6 @@ fn claim_rows(machine: &Machine) -> Vec<(Json, Json, Json)> {
     claims.iter().map(row).collect()
 }
 
-/// An online claim is exclusive across machines: another machine's claim is refused without a
-/// sync by hand, and that machine then sees the owner; of two claims made at the same instant
-/// through `update --status in_progress`, one wins, and the refused one leaves no trace in the
-/// journal.
 #[test]
 fn online_claim_is_exclusive_across_machines() {
     let sandbox = crate::sandbox();
@@ -24,9 +16,8 @@ fn online_claim_is_exclusive_across_machines() {
     let first = a.bead(["claim", &x]).unwrap()[0]["claim"].clone();
     assert_eq!(first["generation"].as_i64(), Some(1));
     let refused = b.run(["claim", &x, "--json"]);
-    assert_eq!(code(&refused), "ALREADY_CLAIMED"); // b never synced by hand
+    assert_eq!(code(&refused), "ALREADY_CLAIMED");
     assert_eq!(b.show(&x)["claim"]["owner"], first["owner"]);
-    // The same instant, from two machines, the way agents usually claim.
     let attempts = pool_map(2, &[&a, &b], |m| {
         m.run(["update", &y, "--status", "in_progress", "--json"])
     });
@@ -35,13 +26,9 @@ fn online_claim_is_exclusive_across_machines() {
     assert_eq!(code(refused), "ALREADY_CLAIMED");
     settle(&[&a, &b]);
     assert_eq!(a.show(&y)["claim"], b.show(&y)["claim"]);
-    // the refused attempt left no trace in the journal
     assert!(a.show(&y).get("lost_claims").is_none());
 }
 
-/// A claim lasts until its owner releases the issue or closes it: nobody else may close or release
-/// it, a release opens the issue again and the next claim is the next generation, and a close
-/// ends it everywhere. An issue cannot be created already in progress.
 #[test]
 fn claim_lasts_until_its_owner_releases_or_closes_it() {
     let sandbox = crate::sandbox();
@@ -72,8 +59,6 @@ fn claim_lasts_until_its_owner_releases_or_closes_it() {
     }
 }
 
-/// `update --status open` on an issue you hold ends your claim as `bead reopen` does, and publishes
-/// that at once, as a close does: the other machine's next sync sees neither held.
 #[test]
 fn update_to_open_ends_your_claim_as_reopen_does() {
     let sandbox = crate::sandbox();
@@ -97,8 +82,6 @@ fn update_to_open_ends_your_claim_as_reopen_does() {
     }
 }
 
-/// The reason given to `release` is recorded for a provisional claim as for a confirmed one: the
-/// release's event holds it, and `recap` shows it.
 #[test]
 fn releasing_a_provisional_claim_keeps_its_reason() {
     let sandbox = crate::sandbox();
@@ -124,9 +107,6 @@ fn releasing_a_provisional_claim_keeps_its_reason() {
     assert!(summary.contains("parked for now"), "{release:?}");
 }
 
-/// An issue named twice is claimed once and released once: the answer names it as often as it was
-/// named, as `show X X` does, but one claim and one release are written, as `close X X` closes it
-/// once.
 #[test]
 fn an_issue_named_twice_is_claimed_and_released_once() {
     let sandbox = crate::sandbox();
@@ -159,9 +139,6 @@ fn an_issue_named_twice_is_claimed_and_released_once() {
     );
 }
 
-/// A claim refused after its fetch took in another machine's events leaves nothing of them counted
-/// as this machine's to publish: no "not yet published" for what the remote already holds, while
-/// this machine's own offline write is still counted.
 #[test]
 fn a_refused_claim_counts_nothing_it_fetched_as_unpublished() {
     let sandbox = crate::sandbox();
@@ -189,9 +166,6 @@ fn a_refused_claim_counts_nothing_it_fetched_as_unpublished() {
     );
 }
 
-/// A claim of an issue its owner already holds goes through and writes nothing, so nothing is
-/// pushed; what its fetch took in of another machine's is not counted as this machine's to publish
-/// either, and the answer has no "not yet published" line for what the remote already holds.
 #[test]
 fn a_claim_already_held_counts_nothing_it_fetched_as_unpublished() {
     let sandbox = crate::sandbox();
@@ -209,9 +183,6 @@ fn a_claim_already_held_counts_nothing_it_fetched_as_unpublished() {
     assert!(a.show(&y).get("claim").is_some(), "the fetch brought b's");
 }
 
-/// The same claim made through a remote other than the one this store's published counts are of
-/// (`--remote` for this call alone) leaves those counts as they were: what that remote holds says
-/// nothing of what the usual one does, so an event only it has is still not published here.
 #[test]
 fn a_claim_through_another_remote_credits_nothing_it_fetched_to_the_usual_one() {
     let sandbox = crate::sandbox();
@@ -234,8 +205,6 @@ fn a_claim_through_another_remote_credits_nothing_it_fetched_to_the_usual_one() 
     assert_eq!(unpublished, Some(1), "counted as on origin");
 }
 
-/// A claiming update the remote refuses is not recorded, nor its edits, which land with the claim or
-/// not at all: its answer says so and to run it again, never that nothing was lost.
 #[test]
 fn a_refused_claiming_update_says_its_edits_were_not_recorded() {
     let sandbox = crate::sandbox();
@@ -263,10 +232,6 @@ fn a_refused_claiming_update_says_its_edits_were_not_recorded() {
     assert!(shown.get("claim").is_none(), "{shown:?}");
 }
 
-/// A claim makes its owner the assignee; every end of it but a close gives back the assignee the
-/// issue had before (a hand-set one, or none): a release, a reopen, `update --status open`, and a
-/// release after a takeover. A reopen left the old owner, so `ready` showed `@owner` as if held,
-/// and a release erased the hand-set one.
 #[test]
 fn ending_a_claim_gives_back_the_assignee_from_before_it() {
     let sandbox = crate::sandbox();
@@ -294,8 +259,6 @@ fn ending_a_claim_gives_back_the_assignee_from_before_it() {
     assert_eq!(assignee(&a, &unassigned), None);
 }
 
-/// A claim the remote accepted whose recording here fails says so: it stands, and `bead sync`
-/// records it, where a bare `IO`, which leaves nothing half-done, told its agent nothing was held.
 #[test]
 fn an_accepted_claim_whose_recording_fails_says_it_stands() {
     let sandbox = crate::sandbox();
@@ -318,8 +281,6 @@ fn an_accepted_claim_whose_recording_fails_says_it_stands() {
     assert!(shown["claim"]["owner"].as_str().is_some(), "{shown:?}");
 }
 
-/// A takeover is online only: `--offline` is refused as `VALIDATION`, before anything is written,
-/// and the owner stays.
 #[test]
 fn a_takeover_is_refused_offline() {
     let sandbox = crate::sandbox();
@@ -347,9 +308,6 @@ fn a_takeover_is_refused_offline() {
     }
 }
 
-/// A takeover needs a reason, and fences the previous owner: its closes, one written before the
-/// takeover and published after it, one written after, are stale everywhere, and the issues stay
-/// with the new owner, whose own close counts.
 #[test]
 fn takeover_fences_the_previous_owner() {
     let sandbox = crate::sandbox();
@@ -357,22 +315,19 @@ fn takeover_fences_the_previous_owner() {
     a.bead(["claim", &x]);
     a.bead(["claim", &y]);
     let unexplained = b.run(["takeover", &x, "--json"]);
-    assert_eq!(code(&unexplained), "VALIDATION"); // a reason is required
-    // written before the takeover, not yet published
+    assert_eq!(code(&unexplained), "VALIDATION");
     a.bead(["close", &y, "--reason", "finished", "--offline"]);
     for key in [&x, &y] {
         let takeover = ["takeover", key, "--reason", "owner crashed; continuing"];
         let taken = b.cmd(takeover).thread("b-developer").json().unwrap();
         assert_eq!(taken[0]["claim"]["generation"].as_i64(), Some(2));
     }
-    // The old owner comes back and acts on what it still believes.
     let closed = a.run(["close", &x, "--reason", "finished", "--json"]);
     assert_eq!(closed.returncode(), 0, "{}", closed.stderr);
     assert_eq!(code(&a.run(["release", &x, "--json"])), "NOT_OWNER");
     settle(&[&a, &b]);
     for machine in [&a, &b] {
         for key in [&x, &y] {
-            // neither close took effect, whichever was written first
             let issue = machine.show(key);
             assert_eq!(issue["status"].as_str(), Some("in_progress"));
             assert_eq!(issue["claim"]["generation"].as_i64(), Some(2));
@@ -386,8 +341,6 @@ fn takeover_fences_the_previous_owner() {
     assert_eq!(a.show(&x)["status"].as_str(), Some("closed"));
 }
 
-/// Offline claims are provisional: two of them leave the issue in progress with no owner; a
-/// claim made online gives it one; and a provisional claim never displaces a confirmed owner.
 #[test]
 fn offline_claims_are_provisional() {
     let sandbox = crate::sandbox();
@@ -397,11 +350,11 @@ fn offline_claims_are_provisional() {
     settle(&[&a, &b]);
     for machine in [&a, &b] {
         let issue = machine.show(&x);
-        assert!(issue.get("claim").is_none(), "{issue:?}"); // nobody owns it
+        assert!(issue.get("claim").is_none(), "{issue:?}");
         assert_eq!(length(&issue["provisional_claims"]), 2);
         assert_eq!(issue["status"].as_str(), Some("in_progress"));
     }
-    a.bead(["claim", &x]); // reconnecting means claiming normally
+    a.bead(["claim", &x]);
     settle(&[&a, &b]);
     for machine in [&a, &b] {
         let issue = machine.show(&x);
@@ -409,19 +362,15 @@ fn offline_claims_are_provisional() {
         assert_eq!(length(&issue["provisional_claims"]), 1);
     }
     a.bead(["claim", &y]);
-    b.bead(["claim", &y, "--offline"]); // b cannot see a's claim yet
+    b.bead(["claim", &y, "--offline"]);
     settle(&[&a, &b]);
     for machine in [&a, &b] {
-        // a provisional claim never displaces a confirmed owner
         let issue = machine.show(&y);
         assert!(owner(&issue).contains("a-thread"), "{issue:?}");
         assert_eq!(length(&machine.show(&y)["provisional_claims"]), 1);
     }
 }
 
-/// Of two machines claiming one issue at once, one wins, and the refused attempt leaves no trace
-/// anywhere: one claim in the log, the winner's, no lost claim and no integrity problem, on every
-/// machine.
 #[test]
 fn a_refused_claim_leaves_no_trace_anywhere() {
     let sandbox = crate::sandbox();
@@ -442,7 +391,6 @@ fn a_refused_claim_leaves_no_trace_anywhere() {
             .iter()
             .filter(|r| r["op"].as_str() == Some("claim"))
             .collect();
-        // the refused attempt was taken back, not recorded
         assert_eq!(claims.len(), 1, "{log:?}");
         let thread = claims[0]["thread"].as_str().unwrap();
         let wanted = format!("{}-thread", winner.name());
@@ -454,8 +402,6 @@ fn a_refused_claim_leaves_no_trace_anywhere() {
     }
 }
 
-/// Closing an issue through `update --status closed` publishes the close and ends the claim, as
-/// `close` does.
 #[test]
 fn closing_through_update_publishes_like_close() {
     let sandbox = crate::sandbox();
@@ -474,8 +420,6 @@ fn closing_through_update_publishes_like_close() {
     assert!(b.show(&x).get("claim").is_none());
 }
 
-/// A claim needs the remote: when it cannot be reached the claim fails and claims nothing, unless
-/// `--offline` asks for a provisional claim.
 #[test]
 fn claim_needs_the_remote_unless_offline_is_asked_for() {
     let sandbox = crate::sandbox();

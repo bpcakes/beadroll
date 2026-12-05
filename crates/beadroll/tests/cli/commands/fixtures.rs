@@ -1,6 +1,3 @@
-//! Fixtures the command modules share: a machine with a tracker, an issue's operations, the files
-//! of a store, and Beads records to import.
-
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -8,21 +5,18 @@ use beadroll_core::json::{Format, Object, write};
 use beadroll_store::Settings;
 use beadroll_test_support::{Json, Machine, Sandbox, json, parse_json};
 
-/// A machine `name` whose tracker is initialised, prefix `ex`.
 pub(crate) fn machine(sandbox: &Sandbox, name: &str) -> Machine {
     let machine = Machine::new(sandbox, name);
     machine.bead(["init", "--prefix", "ex"]);
     machine
 }
 
-/// Runs `bead ARGS` on `machine`, which must succeed: its standard output.
 pub(crate) fn ok(machine: &Machine, args: &[&str]) -> String {
     let run = machine.run(args);
     assert_eq!(run.returncode(), 0, "{}", run.stderr);
     run.stdout
 }
 
-/// `ops`: the operation of each of `key`'s events, as `bead log KEY --limit 0` lists them.
 pub(crate) fn ops(machine: &Machine, key: &str) -> Vec<String> {
     let log = machine.bead(["log", key, "--limit", "0"]).expect("a log");
     let events = log.as_array().expect("bead log prints a list");
@@ -32,12 +26,10 @@ pub(crate) fn ops(machine: &Machine, key: &str) -> Vec<String> {
         .collect()
 }
 
-/// The number of occurrences of `op` in `ops`.
 pub(crate) fn count(ops: &[String], op: &str) -> usize {
     ops.iter().filter(|each| *each == op).count()
 }
 
-/// The `meta.json` of each store in `machine`'s home, in directory order.
 pub(crate) fn metas(machine: &Machine) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(machine.home()) else {
         return Vec::new();
@@ -48,8 +40,6 @@ pub(crate) fn metas(machine: &Machine) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The fields every Beads record these tests import carries besides its id and title: an open
-/// task of priority 2, created and updated at the start of 2026 by `seed`.
 pub(crate) fn record_fields() -> Json {
     json!({
         "status": "open",
@@ -61,8 +51,6 @@ pub(crate) fn record_fields() -> Json {
     })
 }
 
-/// The Beads record with id `key` and title `title`, then [`record_fields`], then the members of
-/// `more`.
 pub(crate) fn record(key: &str, title: &str, more: Json) -> Json {
     let mut members = Object::new();
     members.insert("id".into(), Json::from(key));
@@ -76,8 +64,6 @@ pub(crate) fn record(key: &str, title: &str, more: Json) -> Json {
     Json::from(members)
 }
 
-/// [`record`] `key`, titled as its key, with the dependencies a Beads export gives an issue that is
-/// a child of each of `parents` and waits for each of `blocked_by`.
 pub(crate) fn linked_record(key: &str, more: Json, parents: &[&str], blocked_by: &[&str]) -> Json {
     let links = [("parent-child", parents), ("blocks", blocked_by)];
     let deps: Vec<Json> = links
@@ -98,14 +84,10 @@ pub(crate) fn linked_record(key: &str, more: Json, parents: &[&str], blocked_by:
     made
 }
 
-/// Reads strict JSON or fails the test. NaN, infinity and numbers overflowing a float are
-/// refused.
 pub(crate) fn strict_json(text: &str) -> Json {
     parse_json(text).unwrap_or_else(|error| panic!("not strict JSON ({error}): {text:?}"))
 }
 
-/// One Beads record as text: `head`, [`record_fields`] and `tail` merged in that order (a member already
-/// there keeps its place and takes the new value), written spaced and ASCII-escaped.
 pub(crate) fn record_text(head: Json, tail: Json) -> String {
     let mut members = Object::new();
     for part in [head, record_fields(), tail] {
@@ -117,11 +99,8 @@ pub(crate) fn record_text(head: Json, tail: Json) -> String {
     write(&Json::from(members), Format::ASCII).expect("a record")
 }
 
-/// A private-use stand-in for a lone surrogate, which a Rust string cannot hold.
 pub(crate) const STAND_IN: char = '\u{E000}';
 
-/// Machine `root2-a` with tracker `re` initialised, one issue created, and synced: the machine and
-/// the issue's id.
 pub(crate) fn published_issue(sandbox: &Sandbox) -> (Machine, String) {
     let a = Machine::new(sandbox, "root2-a");
     a.bead(["init", "--prefix", "re"]);
@@ -131,8 +110,6 @@ pub(crate) fn published_issue(sandbox: &Sandbox) -> (Machine, String) {
     (a, key)
 }
 
-/// The clock reading of each `set` event on `key`, in the order `bead log` lists them: the
-/// milliseconds since the epoch that lead its id (a UUIDv7).
 pub(crate) fn set_stamps(machine: &Machine, key: &str) -> Vec<i64> {
     let log = machine.bead(["log", key, "--limit", "0"]).expect("a log");
     let rows = log.as_array().expect("bead log prints a list");
@@ -144,8 +121,6 @@ pub(crate) fn set_stamps(machine: &Machine, key: &str) -> Vec<i64> {
     .collect()
 }
 
-/// The settings `machine`'s `bead` runs with, its checkout and environment as `Machine::run` gives
-/// them: for a test that reads or writes its store in-process.
 pub(crate) fn machine_settings(machine: &Machine) -> Arc<Settings> {
     let settings = Settings::from_process(
         machine.env(None, "codex"),
@@ -157,12 +132,10 @@ pub(crate) fn machine_settings(machine: &Machine) -> Arc<Settings> {
     Arc::new(settings.expect("the machine's settings"))
 }
 
-/// A value as written, members in their order: `Json` equality does not see the order.
 pub(crate) fn as_written(value: &Json) -> String {
     write(value, Format::COMPACT).unwrap()
 }
 
-/// What `bead show` gives of each of `keys` alone, in order, as one list.
 pub(crate) fn alone(machine: &Machine, keys: &[&str]) -> String {
     let shown: Vec<Json> = keys.iter().map(|key| machine.show(key)).collect();
     as_written(&Json::Array(shown))

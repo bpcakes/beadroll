@@ -1,5 +1,3 @@
-//! `bead list` and `bead ready`.
-
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 
@@ -18,7 +16,6 @@ use super::{
     select, split_args,
 };
 
-/// The filters `list` and `ready` take, as given.
 pub(crate) struct FilterArgs {
     pub(crate) issue_type: Vec<OsString>,
     pub(crate) label: Vec<OsString>,
@@ -27,7 +24,6 @@ pub(crate) struct FilterArgs {
     pub(crate) limit: Int,
 }
 
-/// `list`'s arguments.
 pub(crate) struct ListArgs {
     pub(crate) status: Vec<OsString>,
     pub(crate) all: bool,
@@ -38,7 +34,6 @@ pub(crate) struct ListArgs {
     pub(crate) filters: FilterArgs,
 }
 
-/// `ready`'s arguments: one scope at most (the parser refuses more).
 pub(crate) struct ReadyArgs {
     pub(crate) root: Option<OsString>,
     pub(crate) epic: Option<OsString>,
@@ -47,7 +42,6 @@ pub(crate) struct ReadyArgs {
 }
 
 impl ReadyArgs {
-    /// `ready [ROOT]` with no filter and no limit: what `claim --next [ROOT]` takes the first of.
     pub(crate) fn beneath(root: Option<OsString>) -> ReadyArgs {
         ReadyArgs {
             root,
@@ -64,15 +58,11 @@ impl ReadyArgs {
     }
 }
 
-/// What `ready` finds in a state ([`ready_in`]).
 pub(crate) struct Ready<'s> {
-    /// The ready issues, in `ready`'s order, before its limit.
     pub(crate) items: Vec<&'s Issue>,
-    /// What to say when there are none.
     pub(crate) otherwise: NothingReady<'s>,
 }
 
-/// What `ready` says when it lists nothing, left unread until it is asked for.
 pub(crate) struct NothingReady<'s> {
     st: &'s State,
     held: Readiness<'s>,
@@ -81,9 +71,6 @@ pub(crate) struct NothingReady<'s> {
 }
 
 impl NothingReady<'_> {
-    /// The line that says nothing is ready. For a reader it says why (`select::nothing_ready`), of
-    /// the issues of any status `list` shows unasked, in the same scope and under the same
-    /// filters, which are read only now; `--json` prints no line, so it gets the plain one.
     pub(crate) fn line(self, output: OutputMode) -> Result<String, Failure> {
         if output == OutputMode::Json {
             return Ok(nothing_ready(&self.held, std::iter::empty()));
@@ -98,8 +85,6 @@ impl NothingReady<'_> {
     }
 }
 
-/// Filter values from the command line, split at commas: those that are UTF-8, and whether every
-/// one given was (one that is not matches no issue).
 fn values(given: &[OsString]) -> (Vec<String>, TextValidity) {
     let mut valid = TextValidity::Utf8;
     let kept = split_args(given)
@@ -115,9 +100,6 @@ fn values(given: &[OsString]) -> (Vec<String>, TextValidity) {
     (kept, valid)
 }
 
-/// The filters `list` and `ready` share from their arguments. A list of values any of which an
-/// issue may have (statuses, types, ids) matches nothing when no value given is UTF-8; labels,
-/// every one of which an issue must have, and the assignee and title match nothing when one is not.
 fn filters(
     status: &[OsString],
     args: &FilterArgs,
@@ -158,9 +140,6 @@ fn filters(
     }
 }
 
-/// Issues (open ones by default), by priority, creation time and key; `--limit 0` lists them all,
-/// and the text says how many a limit left out ([`say_not_shown`]). A status no issue can have is
-/// refused ([`filterable`]), never answered as a tracker without issues is.
 pub(crate) fn list(ctx: &Context<'_>, args: &ListArgs) -> Result<Outcome, Failure> {
     let st = view_outline(ctx.ws)?;
     need_tracker(&st)?;
@@ -191,13 +170,6 @@ pub(crate) fn list(ctx: &Context<'_>, args: &ListArgs) -> Result<Outcome, Failur
     Ok(Outcome::new(result, lines).answered_from(st))
 }
 
-/// Open issues nobody holds, nothing blocks and whose status is not disputed; with a scope, only
-/// those beneath it. The scope decides membership only: readiness is judged on the whole tracker,
-/// so a blocker outside it (on the root, an ancestor or a second parent) still holds an issue
-/// inside it, and once for every issue (`State::readiness`, roll-lqjj.19) rather than candidate by
-/// candidate. With none to list, the text says why of the issues in the same scope and under the
-/// same filters that are not done or deferred: how many are blocked, by that same judgement, and
-/// how many held (`select::nothing_ready`); `--json` is the empty array either way.
 pub(crate) fn ready(ctx: &Context<'_>, args: &ReadyArgs) -> Result<Outcome, Failure> {
     let st = view_outline(ctx.ws)?;
     need_tracker(&st)?;
@@ -216,9 +188,6 @@ pub(crate) fn ready(ctx: &Context<'_>, args: &ReadyArgs) -> Result<Outcome, Fail
     Ok(Outcome::new(result, lines).answered_from(st))
 }
 
-/// What [`ready`] lists of `st`, whichever state that is: the one a reading command views, or the
-/// one a claim's transaction decides on (`claim --next`), so that both judge and order alike, and
-/// say the same when there is nothing.
 pub(crate) fn ready_in<'s>(st: &'s State, args: &ReadyArgs) -> Result<Ready<'s>, Failure> {
     let root = args.root.as_ref().or(args.epic.as_ref());
     let beneath = match root {

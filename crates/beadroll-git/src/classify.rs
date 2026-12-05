@@ -1,7 +1,3 @@
-//! What git's messages mean to bead: whether a complaint is about
-//! `sync.git`'s own objects, whether a fetch found the remote missing objects or lost to another
-//! process's fetch, and what a push's porcelain status line says happened.
-
 use std::sync::LazyLock;
 
 use regex_lite::Regex;
@@ -9,7 +5,6 @@ use regex_lite::Regex;
 use crate::runner::Ended;
 use crate::text::{split_lines, strip};
 
-/// Git's own read errors about local repository objects.
 static LOCAL_DAMAGE: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(concat!(
         r"object file .* is empty|corrupt or missing|cannot read existing object info|",
@@ -21,7 +16,6 @@ static LOCAL_DAMAGE: LazyLock<Option<Regex>> = LazyLock::new(|| {
     .ok()
 });
 
-/// Remote errors reporting objects missing from the remote's repository.
 static REMOTE_LACKS: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(concat!(
         r"not our ref|bad (?:tree |blob |commit )?object|unable to read [0-9a-f]{40}|",
@@ -30,7 +24,6 @@ static REMOTE_LACKS: LazyLock<Option<Regex>> = LazyLock::new(|| {
     .ok()
 });
 
-/// A rejection that means someone else updated the ref first.
 static RACE: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(concat!(
         r"cannot lock ref|failed to update ref|failed to lock|",
@@ -39,7 +32,6 @@ static RACE: LazyLock<Option<Regex>> = LazyLock::new(|| {
     .ok()
 });
 
-/// A `[remote rejected]` that is the remote's own verdict (a hook, a rule): final.
 static VERDICT: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(r"declined|prohibited|not allowed|denied|deny|checked out|funny|protected").ok()
 });
@@ -48,14 +40,10 @@ fn search(pattern: &LazyLock<Option<Regex>>, text: &str) -> bool {
     pattern.as_ref().is_some_and(|re| re.is_match(text))
 }
 
-/// Whether a line came from the remote, relayed by git (`remote:` or `upload-pack:`), rather than
-/// from git about this repository.
 fn relayed(line: &str) -> bool {
     line.starts_with("remote:") || line.contains("upload-pack:")
 }
 
-/// Whether git reports damage to local objects. Relayed remote lines concern remote objects and
-/// are excluded.
 pub fn local_damage(said: &str) -> bool {
     let local: Vec<&str> = split_lines(said)
         .into_iter()
@@ -64,7 +52,6 @@ pub fn local_damage(said: &str) -> bool {
     search(&LOCAL_DAMAGE, &local.join("\n"))
 }
 
-/// Whether a failed fetch's relayed lines say the remote lacks objects its ref names.
 pub fn remote_lacks_objects(said: &str) -> bool {
     let relayed: Vec<&str> = split_lines(said)
         .into_iter()
@@ -73,11 +60,6 @@ pub fn remote_lacks_objects(said: &str) -> bool {
     search(&REMOTE_LACKS, &relayed.join("\n"))
 }
 
-/// Whether a failed fetch lost to another process's fetch, each of which lands in a ref of its own
-/// under `namespace` and deletes it after: git listed such a ref that was gone when it read it
-/// (`bad object REF`, ref paranoia being on), or the directory of the fetch's own ref vanished
-/// while git made it (`cannot lock ref 'REF'`, after git's own tries). Never a line the remote
-/// relayed: its refs are not this repository's.
 pub fn lost_to_other_fetch(said: &str, namespace: &str) -> bool {
     let (listed, locked) = (
         format!("bad object {namespace}"),
@@ -89,25 +71,14 @@ pub fn lost_to_other_fetch(said: &str, namespace: &str) -> bool {
         .any(|line| line.contains(&listed) || line.contains(&locked))
 }
 
-/// What became of a push, as `Link.publish` reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PushOutcome {
-    /// The remote holds the commit.
     Ok,
-    /// The remote did not apply it: someone else got there first, or it could not take the pack
-    /// this time. Decide again against the new head.
     Rejected,
-    /// The remote did not apply it and will not on a retry: a hook, a rule.
     Refused,
-    /// Unknown: the update may still be applied.
     Uncertain,
 }
 
-/// The outcome of `git push --porcelain` of `refspec` (`<commit>:<ref>`): git's own status line
-/// for that ref (`<flag>\t<from>:<to>\t<summary>`), never what stderr says, since a server hook can
-/// print anything there, even after the ref was updated. Also what to keep as the error when it did
-/// not go through: the status summary and every stderr line but `To ...` and hints, or the exit
-/// status.
 pub fn push_outcome(
     ended: Ended,
     stdout: &[u8],
@@ -145,9 +116,6 @@ pub fn push_outcome(
         if summary.starts_with("[rejected]") || search(&RACE, summary) {
             PushOutcome::Rejected
         } else if summary.starts_with("[remote rejected]") {
-            // The remote's own verdict on this ref is final; one that could not take the pack
-            // (maintenance there, our sync repository pruned under us) answers differently after a
-            // fresh fetch.
             if search(&VERDICT, summary) {
                 PushOutcome::Refused
             } else {

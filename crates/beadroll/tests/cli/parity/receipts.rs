@@ -1,8 +1,3 @@
-//! Receipt signatures are a byte-level format contract (`AGENTS.md`).
-//! Equivalent command spellings produce identical receipts; an owner's close and delete leave
-//! none. Fixed reference fixtures pin compatibility across versions. Helpers also serve
-//! `parity::retries`.
-
 use std::collections::BTreeSet;
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -10,11 +5,8 @@ use std::process::{Command, Output, Stdio};
 
 use beadroll_test_support::{Json, Machine, Sandbox, parse_json};
 
-/// The crash hook that stops a coordinated command once the remote has taken its attempt, before
-/// it counts here: the attempt stays pending, its receipt with it.
 pub(super) const CRASH_AFTER: (&str, &str) = ("BEAD_TEST_CRASH_AFTER_PUSH", "1");
 
-/// The tracker every case runs on: Beads records with fixed keys, the same in every sandbox.
 fn issues() -> String {
     ('a'..='l')
         .map(|c| {
@@ -27,8 +19,6 @@ fn issues() -> String {
         .collect()
 }
 
-/// `bead ARGS` run as `machine`, with `stdin` fed to it and `vars` set over the machine's
-/// environment.
 pub(super) fn call(machine: &Machine, args: &[&str], stdin: &str, vars: &[(&str, &str)]) -> Output {
     let mut child = Command::new(machine.executable())
         .args(args)
@@ -42,13 +32,11 @@ pub(super) fn call(machine: &Machine, args: &[&str], stdin: &str, vars: &[(&str,
         .spawn()
         .expect("bead starts");
     if let Some(mut input) = child.stdin.take() {
-        // bead may not read it at all
         let _ = input.write_all(stdin.as_bytes());
     }
     child.wait_with_output().expect("bead's output")
 }
 
-/// What `call` printed on success; a failure panics with bead's standard error.
 pub(super) fn ok(machine: &Machine, args: &[&str]) -> Json {
     let mut all = args.to_vec();
     all.push("--json");
@@ -65,7 +53,6 @@ pub(super) fn ok(machine: &Machine, args: &[&str]) -> Json {
     parse_json(&printed).expect("bead's JSON")
 }
 
-/// A fresh tracker on `machine`: the fixed issues, and a description file in its checkout.
 pub(super) fn tracker(sandbox: &Sandbox, machine: &Machine) {
     let export = sandbox.root().join("issues.jsonl");
     std::fs::write(&export, issues()).expect("the export");
@@ -74,7 +61,6 @@ pub(super) fn tracker(sandbox: &Sandbox, machine: &Machine) {
     std::fs::write(machine.checkout().join("desc.txt"), "from a file\n").expect("the file");
 }
 
-/// The receipts in `machine`'s store.
 pub(super) fn receipts(machine: &Machine) -> BTreeSet<PathBuf> {
     let Ok(entries) = std::fs::read_dir(machine.store().join("pending")) else {
         return BTreeSet::new();
@@ -85,27 +71,20 @@ pub(super) fn receipts(machine: &Machine) -> BTreeSet<PathBuf> {
         .collect()
 }
 
-/// A command line, and the variables it runs with.
 type Step = (
     &'static [&'static str],
     &'static [(&'static str, &'static str)],
 );
 
-/// A command's setup, original spelling used for the fixture and an equivalent spelling.
 #[derive(Clone, Copy)]
 struct Case {
-    /// Run first, to the end.
     before: &'static [Step],
     given: &'static [&'static str],
     respelt: &'static [&'static str],
-    /// What it reads from standard input.
     stdin: &'static str,
-    /// Whether it is coordinated: it then stops at the crash hook (99) with a receipt written, and
-    /// otherwise ends normally without one.
     coordinated: bool,
 }
 
-/// A coordinated command, given as these two command lines.
 const fn given(given: &'static [&'static str], respelt: &'static [&'static str]) -> Case {
     Case {
         before: &[],
@@ -116,25 +95,21 @@ const fn given(given: &'static [&'static str], respelt: &'static [&'static str])
     }
 }
 
-/// The same command line both times.
 const fn both(args: &'static [&'static str]) -> Case {
     given(args, args)
 }
 
 const CASES: [Case; 12] = [
-    // a claim, with its defaults; --json never reaches the receipt, given to either
     both(&["claim", "ex-a"]),
     given(&["claim", "ex-b", "--json"], &["claim", "ex-b"]),
     given(
         &["claim", "ex-c", "ex-d"],
         &["claim", "ex-c", "ex-d", "--json"],
     ),
-    // a release with its reason, by the short flag and by an abbreviation of the long one
     given(
         &["release", "ex-a", "-r", "done for now"],
         &["release", "ex-a", "--reas", "done for now"],
     ),
-    // a takeover of another thread's claim
     Case {
         before: &[(&["claim", "ex-e"], &[("BEAD_THREAD", "other-thread")])],
         ..given(
@@ -142,7 +117,6 @@ const CASES: [Case; 12] = [
             &["takeover", "ex-e", "--reason", "stalled two days"],
         )
     },
-    // a claiming update: its fields, a description read from a file, labels, and aliases
     given(
         &[
             "update",
@@ -175,17 +149,14 @@ const CASES: [Case; 12] = [
             "1",
         ],
     ),
-    // a description read from standard input
     Case {
         stdin: "from stdin\n",
         ..both(&["update", "ex-g", "--claim", "--description-file", "-"])
     },
-    // --status in_progress claims
     given(
         &["update", "ex-h", "--status", "in_progress"],
         &["update", "ex-h", "-s", "in_progress"],
     ),
-    // the actor is named, not detected
     both(&["claim", "ex-i", "--actor", "reviewer"]),
     given(
         &["update", "ex-j", "--claim", "--acceptance", "works"],
@@ -197,7 +168,6 @@ const CASES: [Case; 12] = [
             "works",
         ],
     ),
-    // an owner's close and delete are local writes: no receipt
     Case {
         before: &[(&["claim", "ex-k"], &[])],
         coordinated: false,
@@ -210,57 +180,41 @@ const CASES: [Case; 12] = [
     },
 ];
 
-/// Expected receipt for each case, identical for `given` and `respelt`, using machine m's actor.
 const EXPECTED_RECEIPTS: [Option<&str>; 12] = [
-    // ["claim", "ex-a"]
     Some(
         r#"{"actor": {"agent": "codex", "thread": "m-thread-0001"}, "args": {"command": "claim", "ids": ["ex-a"], "offline": false, "remote": null}, "request": null}"#,
     ),
-    // ["claim", "ex-b", "--json"]
     Some(
         r#"{"actor": {"agent": "codex", "thread": "m-thread-0001"}, "args": {"command": "claim", "ids": ["ex-b"], "offline": false, "remote": null}, "request": null}"#,
     ),
-    // ["claim", "ex-c", "ex-d"]
     Some(
         r#"{"actor": {"agent": "codex", "thread": "m-thread-0001"}, "args": {"command": "claim", "ids": ["ex-c", "ex-d"], "offline": false, "remote": null}, "request": null}"#,
     ),
-    // ["release", "ex-a", "-r", "done for now"]
     Some(
         r#"{"actor": {"agent": "codex", "thread": "m-thread-0001"}, "args": {"command": "release", "ids": ["ex-a"], "offline": false, "reason": "done for now", "remote": null}, "request": null}"#,
     ),
-    // ["takeover", "ex-e", "-r", "stalled two days"]
     Some(
         r#"{"actor": {"agent": "codex", "thread": "m-thread-0001"}, "args": {"command": "takeover", "ids": ["ex-e"], "offline": false, "reason": "stalled two days", "remote": null}, "request": null}"#,
     ),
-    // ["update", "ex-f", "--claim", "--title", "Renamed", "--description-file", "desc.txt",
-    //  "--add-label", "x", "--add-label", "y,z", "-p", "1"]
     Some(
         r#"{"actor": {"agent": "codex", "thread": "m-thread-0001"}, "args": {"acceptance_criteria": null, "add_label": ["x", "y,z"], "assignee": null, "claim": true, "command": "update", "description": null, "description_file": "desc.txt", "design": null, "estimate": null, "external_ref": null, "force": false, "ids": ["ex-f"], "notes": null, "offline": false, "parent": null, "priority": "1", "remote": null, "remove_label": null, "set_labels": null, "status": null, "title": "Renamed", "type": null}, "request": {"fields": {"description": "from a file\n", "priority": 1, "title": "Renamed"}, "status": null}}"#,
     ),
-    // ["update", "ex-g", "--claim", "--description-file", "-"]
     Some(
         r#"{"actor": {"agent": "codex", "thread": "m-thread-0001"}, "args": {"acceptance_criteria": null, "add_label": null, "assignee": null, "claim": true, "command": "update", "description": null, "description_file": "-", "design": null, "estimate": null, "external_ref": null, "force": false, "ids": ["ex-g"], "notes": null, "offline": false, "parent": null, "priority": null, "remote": null, "remove_label": null, "set_labels": null, "status": null, "title": null, "type": null}, "request": {"fields": {"description": "from stdin\n"}, "status": null}}"#,
     ),
-    // ["update", "ex-h", "--status", "in_progress"]
     Some(
         r#"{"actor": {"agent": "codex", "thread": "m-thread-0001"}, "args": {"acceptance_criteria": null, "add_label": null, "assignee": null, "claim": false, "command": "update", "description": null, "description_file": null, "design": null, "estimate": null, "external_ref": null, "force": false, "ids": ["ex-h"], "notes": null, "offline": false, "parent": null, "priority": null, "remote": null, "remove_label": null, "set_labels": null, "status": "in_progress", "title": null, "type": null}, "request": {"fields": {}, "status": null}}"#,
     ),
-    // ["claim", "ex-i", "--actor", "reviewer"]
     Some(
         r#"{"actor": {"agent": "codex", "name": "reviewer", "thread": "m-thread-0001"}, "args": {"command": "claim", "ids": ["ex-i"], "offline": false, "remote": null}, "request": null}"#,
     ),
-    // ["update", "ex-j", "--claim", "--acceptance", "works"]
     Some(
         r#"{"actor": {"agent": "codex", "thread": "m-thread-0001"}, "args": {"acceptance_criteria": "works", "add_label": null, "assignee": null, "claim": true, "command": "update", "description": null, "description_file": null, "design": null, "estimate": null, "external_ref": null, "force": false, "ids": ["ex-j"], "notes": null, "offline": false, "parent": null, "priority": null, "remote": null, "remove_label": null, "set_labels": null, "status": null, "title": null, "type": null}, "request": {"fields": {"acceptance_criteria": "works"}, "status": null}}"#,
     ),
-    // ["close", "ex-k", "-r", "finished"]
     None,
-    // ["delete", "ex-l"]
     None,
 ];
 
-/// Runs every case on a fresh tracker, each given as `spelling` picks it: the receipt it wrote, if
-/// any.
 fn run_cases(spelling: fn(&Case) -> &'static [&'static str]) -> Vec<Option<String>> {
     let sandbox = crate::sandbox();
     let m = Machine::new(&sandbox, "m");

@@ -1,8 +1,5 @@
-//! AS18: a missing `add` must not silently turn supplied text or a dependency into a read.
-
 use beadroll_test_support::{Machine, code, json};
 
-/// Both human and JSON callers get an error, no answer, and the syntax they need.
 fn rejected(machine: &Machine, args: &[&str], syntax: &str) {
     let human = machine.run(args);
     assert_eq!(human.returncode(), 1, "{args:?}: {human:?}");
@@ -16,8 +13,6 @@ fn rejected(machine: &Machine, args: &[&str], syntax: &str) {
     assert!(json.stderr.contains(syntax), "{args:?}: {json:?}");
 }
 
-/// AS18: without `add`, `comments ISSUE TEXT` and `dep A B` silently discarded input and exited 0;
-/// explicit read forms and writing options on reads had the same gap.
 #[test]
 fn comments_require_add_for_text_and_writing_options() {
     let sandbox = crate::sandbox();
@@ -60,8 +55,6 @@ fn comments_require_add_for_text_and_writing_options() {
     );
 }
 
-/// AS18: without `add`, `comments ISSUE TEXT` and `dep A B` silently discarded input and exited 0;
-/// explicit read forms and writing options on reads had the same gap.
 #[test]
 fn dependency_reads_reject_surplus_issues_and_writing_options() {
     let sandbox = crate::sandbox();
@@ -161,8 +154,6 @@ fn dependency_reads_and_explicit_changes_keep_their_meaning() {
     );
 }
 
-/// A comment's text is given one way: words with `-m`, or `-m` with `-f`, is `USAGE` and writes
-/// nothing, rather than keeping one and dropping the other without a word.
 #[test]
 fn a_comment_given_two_ways_is_refused() {
     let sandbox = crate::sandbox();
@@ -200,9 +191,6 @@ fn a_comment_given_two_ways_is_refused() {
     );
 }
 
-/// A title is never cleared: `update --title ""` or spaces alone is `VALIDATION`, as `create`
-/// refuses a title that holds nothing, and the title stays; `create -s tombstone` is refused for
-/// `bead delete`; `--add-label ""` adds nothing and answers `Unchanged`, writing no event.
 #[test]
 fn empty_titles_tombstone_creates_and_empty_labels_change_nothing() {
     let sandbox = crate::sandbox();
@@ -250,8 +238,6 @@ fn empty_titles_tombstone_creates_and_empty_labels_change_nothing() {
     );
 }
 
-/// Taking back a label the issue does not have writes nothing: no `label_remove`, no `updated_at`
-/// moved, as a removal affects only the additions its writer saw.
 #[test]
 fn removing_a_label_the_issue_does_not_have_writes_nothing() {
     let sandbox = crate::sandbox();
@@ -274,8 +260,6 @@ fn removing_a_label_the_issue_does_not_have_writes_nothing() {
     );
 }
 
-/// A missing argument reads as clap means it, `not provided: <ID>...`, never `provided:; <ID>`;
-/// `comments add` with nothing after it gives `add`'s own syntax, not a pointer to the `add` typed.
 #[test]
 fn missing_arguments_say_what_is_missing_and_how_to_give_it() {
     let sandbox = crate::sandbox();
@@ -302,9 +286,6 @@ fn missing_arguments_say_what_is_missing_and_how_to_give_it() {
     );
 }
 
-/// An empty `--parent` or `--type` is refused, as an empty `--title` is, never read as not given:
-/// `update` said nothing was given, and `create` made a task. A parent is taken back with
-/// `bead dep remove`, which the refusal names.
 #[test]
 fn an_empty_parent_or_type_is_refused() {
     let sandbox = crate::sandbox();
@@ -339,9 +320,6 @@ fn an_empty_parent_or_type_is_refused() {
     );
 }
 
-/// What `update` cannot do as asked is refused before anything is written: `--claim --status open`,
-/// whose reopen would end the claim it takes (it wrote both and answered `NOT_OWNER`, again on
-/// each retry), and `--set-labels` beside `--add-label` or `--remove-label`, which it overwrote.
 #[test]
 fn update_refuses_what_it_would_undo_itself() {
     let sandbox = crate::sandbox();
@@ -387,10 +365,6 @@ fn update_refuses_what_it_would_undo_itself() {
     assert_eq!(events(), before, "a refused update wrote");
 }
 
-/// An option given as nothing is refused, never read as not given: `--status ""` left the status,
-/// `log ""` listed every event, `--assignee ""` every issue, `--author ""` wrote the actor,
-/// `export -o ""` wrote to standard output, `machines --name ""` only listed, and `init --prefix
-/// ""` or `--remote ""` took the repository's name or origin. None of them writes anything.
 #[test]
 fn an_option_given_as_nothing_is_refused() {
     let sandbox = crate::sandbox();
@@ -427,9 +401,6 @@ fn an_option_given_as_nothing_is_refused() {
     assert_eq!(events(), before, "a refused option wrote");
 }
 
-/// A status that is none is refused by `update` and `create` with the statuses that command
-/// takes: `create` those an issue is made with, `update` those and `in_progress`, which claims.
-/// A near miss is answered with the status it meant where the command takes that one.
 #[test]
 fn an_unknown_status_to_set_is_refused_with_those_the_command_takes() {
     let sandbox = crate::sandbox();

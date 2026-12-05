@@ -1,5 +1,3 @@
-//! History cache results against an uncached journal, including invalidation and damaged caches.
-
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
@@ -57,7 +55,6 @@ fn oracle(ws: &Workspace) -> Vec<HistoryEntry> {
 }
 
 fn settle_cache(ws: &Workspace) {
-    // A definite later tick without sleeps; the test controls this cache's timestamp.
     let later = UNIX_EPOCH + Duration::from_secs(4_000_000_000);
     crate::testing::set_modified(&ws.dir.join("history"), later);
 }

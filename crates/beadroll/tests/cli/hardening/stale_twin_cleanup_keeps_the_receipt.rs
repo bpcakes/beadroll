@@ -1,18 +1,8 @@
-//! G54: cleaning up a stale twin must retain the accepted attempt's receipt. This `rust_only`
-//! test injects `ownership.after-confirm=exit(97)` between confirmation and cleanup.
-//!
-//! Link.merge's stale-twin rule (F11) removes only the pending twin: were it to delete the receipt
-//! of the attempt the remote accepted too, the retry of that accepted command would not be
-//! recognised. Needs a twin that differs from the accepted copy, which only local damage produces.
-
 use std::fs::OpenOptions;
 use std::io::Write as _;
 
 use beadroll_store::glob_ending;
 
-/// G54: stop release with ownership.after-confirm=exit(97), retaining its confirmed attempt,
-/// pending twin and receipt. Damage the twin and retry: release must be recognised and return
-/// success.
 #[test]
 fn damaged_twin_of_an_accepted_release_keeps_its_receipt() {
     let sandbox = crate::sandbox();
@@ -35,7 +25,6 @@ fn damaged_twin_of_an_accepted_release_keeps_its_receipt() {
     assert_eq!(glob_ending(&pending, ".command").len(), 1);
     let twin = glob_ending(&pending, ".json");
     let twin = twin.first().expect("the pending twin");
-    // local damage: the twin no longer matches the accepted copy
     let mut file = OpenOptions::new().append(true).open(twin).unwrap();
     file.write_all(b"\n").unwrap();
     drop(file);

@@ -1,17 +1,9 @@
-//! `init --import`: the prefix a tracker started from an export takes, as Beads keyed its records
-//! (the ids, `.beads/config.yaml`, the repository directory's name), the export read once, from a
-//! file or standard input, and nothing written for an export it refuses.
-
 use beadroll_test_support::{Json, code, json, json_lines, parse_json};
 
 use super::record;
 
-/// `init --import` without `--prefix` starts the tracker under the prefix its records share, so
-/// that what is made after joins them, slug-keyed ids among them as real exports hold them;
-/// records that share none are `VALIDATION` asking for `--prefix`, and `--prefix` given wins.
 #[test]
 fn init_import_takes_the_prefix_its_records_share() {
-    // each its own sandbox: a second `init` beside a published tracker joins it, prefix and all
     let start = |name: &str, records: &[Json], given: &[&str]| {
         let sandbox = crate::sandbox();
         let file = sandbox.root().join(format!("{name}.jsonl"));
@@ -42,8 +34,6 @@ fn init_import_takes_the_prefix_its_records_share() {
     let (_kept, c, run) = start("c", &shared, &["--prefix", "own"]);
     assert_eq!(run.returncode(), 0, "{}", run.stderr);
     assert_eq!(c.bead(["info"]).unwrap()["prefix"], json!("own"));
-    // ids as real Beads exports hold them: `<prefix>-<hash>`, and `<prefix>-<slug>-<hash>` beside
-    // them, the prefix itself holding a `-` or not; the prefix is what every id shares
     let shapes = [
         (
             "d",
@@ -76,9 +66,6 @@ fn init_import_takes_the_prefix_its_records_share() {
     }
 }
 
-/// One case of an export kept where Beads keeps it: the directory `.beads` is in, the records' ids,
-/// what `config.yaml` holds, and the prefix the tracker starts under, or the code it is refused with
-/// and what its message says.
 type Keyed = (
     &'static str,
     &'static [&'static str],
@@ -86,10 +73,6 @@ type Keyed = (
     Result<&'static str, (&'static str, &'static str)>,
 );
 
-/// `init --import` of an export where Beads keeps it, `DIR/.beads/issues.jsonl`, takes the prefix
-/// Beads keyed it under: the `issue_prefix` its `config.yaml` names, which a lone slug-keyed id
-/// (`br-onboarding-style-q2`) cannot show, else the directory's name, Beads' default, which a slug
-/// may follow (`proj-fix-login-x1`). Records outside the configured prefix are `VALIDATION`.
 #[test]
 fn init_import_takes_the_prefix_beads_keyed_the_records_under() {
     let cases: [Keyed; 9] = [
@@ -111,7 +94,6 @@ fn init_import_takes_the_prefix_beads_keyed_the_records_under() {
             Some("issue_prefix: \"br\"\n"),
             Err(("VALIDATION", "not all keyed under br")),
         ),
-        // a byte order mark, and a space before the colon
         (
             "marked",
             &["br-x-q2"],
@@ -124,7 +106,6 @@ fn init_import_takes_the_prefix_beads_keyed_the_records_under() {
             Some("issue-prefix : br\n"),
             Ok("br"),
         ),
-        // YAML that is not a plain or quoted scalar is reported, never taken for the prefix
         (
             "block",
             &["br-x-q2"],
@@ -137,7 +118,6 @@ fn init_import_takes_the_prefix_beads_keyed_the_records_under() {
             Some("issue_prefix: !!str br\n"),
             Err(("VALIDATION", "YAML")),
         ),
-        // bd's spelling, and a comment after a tab
         (
             "bd",
             &["br-onboarding-style-q2"],
@@ -180,10 +160,6 @@ fn init_import_takes_the_prefix_beads_keyed_the_records_under() {
     }
 }
 
-/// `init --import -` reads the export from standard input once, for its prefix and its import alike:
-/// the prefix's read took every byte, and the import found nothing and answered `imported: 0`. Its
-/// dry run counts what it would import, and nothing beside standard input is read: a
-/// `config.yaml` directory where the command runs is no Beads configuration of it.
 #[test]
 fn init_imports_standard_input_once_for_its_prefix_and_its_records() {
     let sandbox = crate::sandbox();
@@ -214,9 +190,6 @@ fn init_imports_standard_input_once_for_its_prefix_and_its_records() {
     assert_eq!(listed["total"], json!(2), "{listed:?}");
 }
 
-/// An export `init --import` refuses leaves nothing written: it is read before a remote or a
-/// workspace is chosen, where a refused one left a `.beadroll.json` with a new id behind, or a
-/// published tracker already joined.
 #[test]
 fn a_refused_init_import_writes_nothing() {
     let sandbox = crate::sandbox();
@@ -238,9 +211,6 @@ fn a_refused_init_import_writes_nothing() {
     assert!(!machine.home().exists(), "a store was started");
 }
 
-/// `init --import --dry-run` reads the prefix as `init --import` would: records under several
-/// prefixes are a problem it lists, where it said the import would go through, and `--prefix`,
-/// which settles it, is taken.
 #[test]
 fn an_init_dry_run_reads_the_prefix_as_the_init_would() {
     let sandbox = crate::sandbox();

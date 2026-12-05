@@ -1,9 +1,3 @@
-//! The trackers a recap reads, every store under `BEAD_HOME` and no checkout, one that cannot be
-//! read among them, and the cursor it keeps of them: a frontier for each, in a file of its own. A
-//! test that parses or writes that file, or whose machines' recaps share it, runs this build's bead
-//! on those machines: the file's name and what it keeps are guaranteed, its layout is only this
-//! build's.
-
 use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt as _;
 
@@ -11,8 +5,6 @@ use beadroll_test_support::{Json, Machine, Sandbox, code, parse_json, segments, 
 
 use super::{create, each, events, recap};
 
-/// A machine of a sandbox of its own, made by `make`, whose stores go to `machine`'s home: a second
-/// repository with a tracker of its own on the same machine.
 fn beside(machine: &Machine, make: fn(&Sandbox, &str) -> Machine) -> (Sandbox, Machine) {
     let sandbox = crate::sandbox();
     let mut other = make(&sandbox, "b");
@@ -49,12 +41,9 @@ fn every_tracker_shows_from_anywhere_without_git_or_the_network() {
     assert!(ids[0] < ids[1], "trackers in workspace-id order");
     let keys: BTreeSet<&str> = each(&answer, "issue").into_iter().collect();
     assert_eq!(keys, BTreeSet::from([one.as_str(), two.as_str()]));
-    // the cursor and its lock, and nothing else
     assert_eq!(std::fs::read_dir(a.home()).unwrap().count(), listed + 2);
     assert!(events(&anywhere().json().unwrap()).is_empty());
-    // one cursor for the home, whichever checkout asks
     assert!(events(&recap(&b)).is_empty());
-    // to a person, each tracker's events come under a heading that names it, in the same order
     let told = a.run(["recap", "--all", "--color", "never"]);
     assert_eq!(told.returncode(), 0, "{}", told.stderr);
     let lines: Vec<&str> = told.stdout.lines().collect();
@@ -79,7 +68,6 @@ fn a_tracker_first_seen_after_a_recap_shows_what_came_since() {
     a.bead(["init", "--prefix", "one"]);
     create(&a, "Seen");
     recap(&a);
-    // a tracker synced here today, with a history written before the last recap
     let before = |args: &[&str]| {
         b.cmd(args)
             .env("BEAD_FAILPOINTS", "clock@always=offset(-2d)")
@@ -112,12 +100,10 @@ fn a_recap_of_everything_marks_where_a_tracker_first_seen_after_it_starts() {
         parse_json(&text).unwrap()["at"].as_i64().unwrap()
     };
     let marked = at();
-    // nothing new: --all shows again what was seen, and marks the time all the same
     let all = a.cmd(["recap", "--all", "--advance"]).json().unwrap();
     assert_eq!(each(&all, "title"), ["Seen"]);
     let again = at();
     assert!(again > marked, "{marked} {again}");
-    // a tracker synced here afterwards, with a history written just before that recap
     let before = |args: &[&str]| {
         let clock = format!("clock@always=at({})", (again - 1) * 1_000_000);
         b.cmd(args).env("BEAD_FAILPOINTS", clock).json()
@@ -134,7 +120,6 @@ fn a_recap_of_everything_marks_where_a_tracker_first_seen_after_it_starts() {
     );
 }
 
-/// A home with no tracker in it: `No local trackers`, status 0, and no trackers with `--json`.
 #[test]
 fn a_home_without_trackers_says_so_and_succeeds() {
     let sandbox = crate::sandbox();
@@ -187,13 +172,11 @@ fn a_tracker_that_cannot_be_read_is_reported_and_the_others_still_show() {
         .filter_map(|tracker| tracker["error"]["code"].as_str())
         .collect();
     assert_eq!(errors, ["IO", "CONFIG"], "{answer:?}");
-    // its meta.json unreadable, the healthy tracker is named as its own journal names it
     assert_eq!(named(&answer), name);
     assert_ne!(name, healthy_id, "named by its id, not its journal");
     let told = a.run(["recap"]).stdout;
     assert!(told.contains("old copy\n  cannot be read: "), "{told}");
     assert!(told.contains("is not a workspace id"), "{told}");
-    // the damaged store kept its mark: once repaired, what it holds unseen shows
     let marks = |text: &[u8]| parse_json(std::str::from_utf8(text).unwrap()).unwrap();
     let id = trackers
         .iter()
@@ -215,7 +198,6 @@ fn an_entry_of_the_home_bead_cannot_inspect_is_reported_and_the_others_still_sho
     let a = Machine::new(&sandbox, "a");
     a.bead(["init", "--prefix", "one"]);
     create(&a, "Shown all the same");
-    // a link to itself: what it is cannot be known, which is not its absence
     let entry = a.home().join("loop");
     std::os::unix::fs::symlink("loop", &entry).unwrap();
     let answer = a.bead(["recap"]).unwrap();
@@ -232,7 +214,6 @@ fn an_entry_of_the_home_bead_cannot_inspect_is_reported_and_the_others_still_sho
 
 #[test]
 fn a_store_whose_journal_bead_cannot_inspect_is_reported_and_shows_once_it_can() {
-    // root searches a directory whatever its mode says
     if skipped_as_root("root ignores directory modes") {
         return;
     }
@@ -248,8 +229,6 @@ fn a_store_whose_journal_bead_cannot_inspect_is_reported_and_shows_once_it_can()
         .unwrap()
         .to_owned();
     let store = std::path::Path::new(&path);
-    // its directory can be listed but not searched, so its journal cannot be looked at; the mode
-    // comes back before anything is asserted
     let searchable = std::fs::metadata(store).unwrap().permissions();
     std::fs::set_permissions(store, std::fs::Permissions::from_mode(0o600)).unwrap();
     let run = a.run(["recap", "--advance", "--json"]);
@@ -266,7 +245,6 @@ fn a_store_whose_journal_bead_cannot_inspect_is_reported_and_shows_once_it_can()
     let message = errors[0]["message"].as_str().unwrap();
     let journal = store.join("events");
     assert!(message.contains(journal.to_str().unwrap()), "{message}");
-    // the window it is owed stays, so once it can be searched what it holds shows
     assert_eq!(
         each(&recap(&a), "title"),
         ["Behind a directory bead cannot search"]
@@ -291,7 +269,6 @@ fn a_tracker_unreadable_when_first_found_is_owed_its_window_until_it_is_shown() 
     let original = std::fs::read(&segment).unwrap();
     std::fs::remove_file(&segment).unwrap();
     std::fs::create_dir(&segment).unwrap();
-    // the new tracker cannot be read while another moves the cursor on, past its event's time
     create(&a, "Moves the cursor on");
     assert_eq!(each(&recap(&a), "title"), ["Moves the cursor on"]);
     assert!(a.run(["recap"]).stdout.contains("cannot be read"));
@@ -316,7 +293,6 @@ fn a_store_whose_journal_path_is_unusable_when_first_found_is_owed_its_window() 
         .as_str()
         .unwrap()
         .to_owned();
-    // its journal path is no directory while another tracker moves the cursor on
     let journals = std::path::Path::new(&store).join("events");
     let held = journals.with_extension("held");
     std::fs::rename(&journals, &held).unwrap();
@@ -335,10 +311,6 @@ fn a_store_whose_journal_path_is_unusable_when_first_found_is_owed_its_window() 
     assert!(events(&recap(&a)).is_empty());
 }
 
-/// A tracker never shown, one event of it two days old and one new, whose segment `held` (by
-/// order) has not arrived at its first recap, so that nothing of it but at most its init is in
-/// causal order: it stays owed its window, and once the segment arrives shows only its new event
-/// and counts the old one.
 fn owed_until_its_events_can_show(held: usize) {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a");
@@ -396,12 +368,10 @@ fn a_recap_that_only_owes_a_window_leaves_the_time_a_later_tracker_starts_at() {
     a.bead(["init", "--prefix", "one"]);
     create(&a, "Seen");
     recap(&a);
-    // written elsewhere after that recap, and first synced here after the next
     let elsewhere = crate::sandbox();
     let c = Machine::new(&elsewhere, "c");
     c.bead(["init", "--prefix", "three"]);
     create(&c, "Written between the recaps");
-    // a tracker with only its init: owed its window, it marks nothing seen
     b.bead(["init", "--prefix", "two"]);
     assert!(events(&recap(&a)).is_empty());
     let store = c.store();

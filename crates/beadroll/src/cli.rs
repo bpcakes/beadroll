@@ -1,7 +1,3 @@
-//! The command line: the only code that reads the process environment, working directory and
-//! arguments. It finds the workspace, runs a command, publishes what it wrote and renders the
-//! result as JSON with `--json` or as human-readable lines.
-
 mod args;
 #[cfg(test)]
 mod ending;
@@ -46,31 +42,21 @@ use crate::commands::{
     Transition, VERSION,
 };
 
-/// Whether another state will be read to publish the command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AfterCommand {
-    /// Nothing follows: the answer is returned as the command made it.
     Return,
-    /// What the command wrote is published, which reads a state of its own.
     Publish,
 }
 
-/// Whether the process ends with the command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RunLifetime {
-    /// The process goes on after the run (a test in process): nothing the run made is kept.
     Embedded,
-    /// The process exits after the run, so what the command held need not be freed.
     Process,
 }
 
 #[cfg(test)]
 mod tests;
 
-/// Runs `bead` with the process's arguments; the exit status is 0, 1 for an error, 2 for a usage
-/// error. The process ends with the run, so what a command held when it answered, the state it
-/// answered from or the transaction it wrote in, is never freed ([`Outcome::answered_from`],
-/// [`Outcome::wrote_in`]).
 pub(crate) fn main() -> ExitCode {
     ExitCode::from(run(
         std::env::args_os().skip(1).collect(),
@@ -78,16 +64,10 @@ pub(crate) fn main() -> ExitCode {
     ))
 }
 
-/// Runs `bead` with `argv`, the arguments after the program's name, as [`main`] runs it, in a
-/// process that goes on afterwards: nothing the run made is kept, so that a caller that runs bead
-/// again (a test in process) does not pile one command's state on another's.
 pub(crate) fn main_with(argv: Vec<OsString>) -> ExitCode {
     ExitCode::from(run(argv, RunLifetime::Embedded))
 }
 
-/// What the command line asked for once `--json`, `--actor`, `--color` and `--` are read:
-/// everything after `--` is data, never an option; `--json` counts anywhere before it, `--actor`
-/// once, the last `--color` (`None` for one without its value).
 struct Request {
     output: OutputMode,
     name: Option<OsString>,
@@ -139,8 +119,6 @@ fn read_request(argv: Vec<OsString>) -> Request {
     }
 }
 
-/// Which streams show colour: none with `--json`, else as `--color` and the environment say
-/// ([`paint::colors`]); a `--color` that names no choice is a usage error.
 fn colors_for(request: &Request) -> Result<Colors, Failure> {
     let when = match &request.color {
         None => When::Auto,
@@ -163,7 +141,6 @@ fn colors_for(request: &Request) -> Result<Colors, Failure> {
     Ok(paint::colors(when, &|key| std::env::var_os(key)))
 }
 
-/// The settings of this process.
 fn settings() -> Result<Settings, Failure> {
     let vars: BTreeMap<OsString, OsString> = std::env::vars_os().collect();
     let user_home = match vars.get(std::ffi::OsStr::new("HOME")) {
@@ -177,9 +154,6 @@ fn settings() -> Result<Settings, Failure> {
     Ok(settings)
 }
 
-/// Which build of bead this is: its version and its executable's identity on disk, which every
-/// build and every install changes. `None` when the executable cannot be found: bead then keeps
-/// no projection.
 fn build() -> Option<String> {
     use std::os::unix::fs::MetadataExt as _;
     let meta = std::fs::metadata(std::env::current_exe().ok()?).ok()?;
@@ -194,7 +168,6 @@ fn build() -> Option<String> {
     ))
 }
 
-/// The home directory of user `name` from the password database, for `~NAME` in `BEAD_HOME`.
 fn home_of(name: &std::ffi::OsStr) -> Option<OsString> {
     let name = name.to_str()?;
     let user = nix::unistd::User::from_name(name).ok()??;
@@ -213,14 +186,11 @@ fn run(argv: Vec<OsString>, run_lifetime: RunLifetime) -> u8 {
     match execute(&request, colors, run_lifetime) {
         Ok(None) => 0,
         Ok(Some(printed)) => match emit(Some(&printed.text), Stream::Stdout) {
-            // written: then what follows it (recap marks what it showed as seen), whose failure is
-            // reported where it can still be read
             Ok(()) => match printed.delivered.map_or(Ok(()), Delivered::done) {
                 Ok(()) => 0,
                 Err(failure) => report(&failure, output, colors.stderr),
             },
             Err(Unwritten::Gone) => 0,
-            // the answer could not be delivered: say so where it can still be read
             Err(Unwritten::Failed(error)) => report(
                 &Failure::new(Code::Io, beadroll_git::IoError::bare(&error).to_string()),
                 output,
@@ -231,7 +201,6 @@ fn run(argv: Vec<OsString>, run_lifetime: RunLifetime) -> u8 {
     }
 }
 
-/// What a run prints on standard output, and what it does once that is written.
 struct Printed {
     text: String,
     delivered: Option<Delivered>,
@@ -246,9 +215,6 @@ impl From<String> for Printed {
     }
 }
 
-/// Runs the request: what standard output is to show, `None` when nothing (more) is to be printed.
-/// Standard output shows colour when `colors` says so; `run_lifetime` says whether the process
-/// ends with the run (`Process`) or goes on after it (`Embedded`).
 fn execute(
     request: &Request,
     colors: Colors,
@@ -269,7 +235,6 @@ fn execute(
     }
     let overview = || -> Result<Option<Printed>, Failure> {
         Ok(Some(Printed::from(if request.output == OutputMode::Json {
-            // laid out for no width: the reader wraps it
             let mut out = Object::new();
             let overview = layout::lay_out(texts::OVERVIEW, None);
             out.insert("help".into(), Value::from(overview));
@@ -287,7 +252,6 @@ fn execute(
         Parsed::Command(ns) => ns,
         Parsed::Help(Page::Top) => return overview(),
         Parsed::Help(Page::Command(spec)) => {
-            // `COMMAND --help`: the page, delivered like any output
             let page = help::page(spec, layout::width(settings.var("COLUMNS")), colors.stdout);
             return match output::emit_raw(page.as_bytes()) {
                 Ok(()) | Err(Unwritten::Gone) => Ok(None),
@@ -297,14 +261,11 @@ fn execute(
         Parsed::Usage(usage) => return Err(Failure::usage(usage.message, usage.usage)),
     };
     if ns.spec.scope == Scope::Home {
-        // every tracker of this machine's and no checkout: none to find, and no git to start
         let args = recap::args(&ns, output_mode, &settings.clock)?;
         let (outcome, delivered) = commands::recap(&Arc::new(settings), &args)?;
         let text = rendered((outcome.result, outcome.lines), output_mode, colors)?;
         return Ok(text.map(|text| Printed { text, delivered }));
     }
-    // export's standard output is Beads JSONL, a document an issue: never the one document --json
-    // promises, so only a file takes it then, and the answer is the file's
     if ns.spec.name == "export"
         && output_mode == OutputMode::Json
         && ns.text("output").is_none_or(std::ffi::OsStr::is_empty)
@@ -316,25 +277,20 @@ fn execute(
         ));
     }
     let free = ns.spec.scope == Scope::Free;
-    // Select a directory for output files before starting the first git process.
     let tmp = tempdir::temporary_directory(settings.git.vars(), Some(settings.cwd.as_path()))?;
     settings.git = settings.git.with_tmp(tmp);
     let settings = Arc::new(settings);
     let ws = match find_workspace(&settings) {
         Ok(ws) => Some(ws),
-        // help, prime and onboard work anywhere: they pass over bead's own errors, not the
-        // system's
         Err(error) if free && error.code() != Code::Io => None,
         Err(error) => return Err(error.into()),
     };
-    // an --actor given as nothing is refused, never passed over for BEAD_ACTOR or detection
     if request.name.as_ref().is_some_and(|name| name.is_empty()) {
         return Err(Failure::new(Code::Validation, "--actor needs a name"));
     }
     let actor = detect_actor(&settings, request.name.as_deref(), &|| {
         nearest_harness(std::os::unix::process::parent_id(), &run_ps)
     });
-    // an identity that holds nothing or prints another's label owns nothing; help needs none
     if let Some(problem) = actor.problem().filter(|_| ns.spec.name != "help") {
         return Err(Failure::new(Code::Validation, problem));
     }
@@ -364,9 +320,6 @@ fn execute(
     Ok(text.map(|text| Printed { text, delivered }))
 }
 
-/// Writes to standard error what `answer` says after its first line, when its outcome's `notes`
-/// say that line alone is the answer (`create --silent`) and a human reads it; `--json` is one
-/// document either way.
 fn said_after_the_answer(
     notes: commands::Notes,
     output: OutputMode,
@@ -386,11 +339,8 @@ fn said_after_the_answer(
     }
 }
 
-/// A command's answer: the result `--json` prints and the lines a human reads.
 type Answer = (Option<Value>, Option<Vec<Line>>);
 
-/// `answer` as standard output shows it: its result as JSON with `--json`, else its lines, painted
-/// when `colors` says so; `None` when it has neither.
 fn rendered(
     (result, lines): Answer,
     output: OutputMode,
@@ -405,10 +355,6 @@ fn rendered(
     })
 }
 
-/// What follows a command: its own output written (`export`), what it wrote published unless it
-/// was `--offline` or the tracker has no remote, and the count of events not yet published added;
-/// the result and lines then, or `None` when a reader went away. What the command held goes first
-/// ([`ended_with`]) when what it wrote is to reach a remote, and is kept otherwise.
 fn finish(
     outcome: Outcome,
     ws: Option<&beadroll_store::Workspace>,
@@ -424,14 +370,10 @@ fn finish(
         settled,
         held,
         count_warning,
-        // read by the command line before it calls this, to place the lines this returns, and
-        // what follows the answer once it is written
         notes: _,
         delivered: _,
     } = outcome;
     let ws = ws.filter(|_| !settled);
-    // where what the command wrote goes, chosen before what it held is let go of: a write with no
-    // remote to reach keeps it, as an offline write does (roll-lqjj.50)
     let destination = ws
         .filter(|ws| ws.wrote())
         .and_then(|ws| beadroll_sync::destination(ws, network_mode, remote.as_deref()));
@@ -448,8 +390,6 @@ fn finish(
         warning(count_warning);
     }
     if let Some(raw) = raw {
-        // the command's own output (`export`): written as the command runs, so a reader that went
-        // away ends the run there, and a failed write is the command's IO error
         match output::emit_raw(raw.as_bytes()) {
             Ok(()) => {}
             Err(Unwritten::Gone) => return Ok(None),
@@ -461,11 +401,10 @@ fn finish(
     let Some(ws) = ws else {
         return Ok(Some((result, lines)));
     };
-    if let Some(warning) = publish_soon_at(ws, destination) {
-        // a local write is published at once, as a close is
-        if let Some(lines) = &mut lines {
-            lines.push(Line::toned(Tone::Warning, warning));
-        }
+    if let Some(warning) = publish_soon_at(ws, destination)
+        && let Some(lines) = &mut lines
+    {
+        lines.push(Line::toned(Tone::Warning, warning));
     }
     if let Some(count_warning) = commands::note_unpublished(ws, &mut result, &mut lines)? {
         warning(count_warning);
@@ -473,18 +412,9 @@ fn finish(
     Ok(Some((result, lines)))
 }
 
-/// What becomes of what the command held (the state it answered from, or the transaction a
-/// write was made in), once the command is done: freed, or kept until the process exits when
-/// the run's `lifetime` is the process's, which is whether it was kept. A command answers from
-/// its state, or writes, and the process then ends, so freeing each of its issues first is work
-/// nobody waits for, a quarter of a reading command's time on a large tracker (roll-lqjj.32),
-/// and about 83 ms of a write's at 200,000 events (roll-lqjj.42). Freed instead when what
-/// follows the command (`after`) publishes what it wrote, which reads a state of its own, so
-/// that none is held beside another.
 fn ended_with(held: Option<Box<dyn Held>>, after: AfterCommand, lifetime: RunLifetime) -> bool {
     match (held, after, lifetime) {
         (Some(held), AfterCommand::Return, RunLifetime::Process) => {
-            // never freed: the process ends once the answer is written
             std::mem::forget(held);
             true
         }
@@ -492,8 +422,6 @@ fn ended_with(held: Option<Box<dyn Held>>, after: AfterCommand, lifetime: RunLif
     }
 }
 
-/// Runs the command; with what it says about publishing: whether it may reach the remote (not
-/// with `--offline`), and the remote it named.
 fn dispatch(
     ctx: &Context<'_>,
     ns: &Namespace,
@@ -543,19 +471,15 @@ fn dispatch(
         "claim" => commands::claim(ctx, &ownership_args(ns))?,
         "takeover" => commands::takeover(ctx, &ownership_args(ns))?,
         "release" => commands::release(ctx, &ownership_args(ns))?,
-        // the parser takes only the commands of the spec, each dispatched above
         other => return Err(Failure::new(Code::Usage, format!("no command {other}"))),
     };
     Ok((outcome, network, remote))
 }
 
-/// Seconds since the epoch on the real clock ([`Clock::real_ns`]), which the `clock` failpoint
-/// does not shift: how long a claim has been held.
 fn real_seconds(clock: &Clock) -> f64 {
     clock.real_ns() as f64 / 1e9
 }
 
-/// `ps -o ppid=,args= -p PID` from `PATH`: its exit status and output, or `None` when it cannot run.
 fn run_ps(pid: u32) -> Option<(i32, String)> {
     let output = std::process::Command::new("ps")
         .args(["-o", "ppid=,args=", "-p", &pid.to_string()])

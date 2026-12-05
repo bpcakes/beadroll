@@ -1,10 +1,3 @@
-//! An event's envelope as read (roll-lqjj.53.1): the members every event has, read once into
-//! typed members, so that a journal keeps nothing of a line but what replay reads, and validated
-//! from what was read. A line is read by serde_json straight into an [`Envelope`] through its
-//! `Deserialize`, with no value tree built for the line; an event built in memory walks into one
-//! ([`Envelope::from_value`]). The payload stays the object it was written as: every operation
-//! reads its own members of it ([`crate::op::Op::read`]).
-
 use std::fmt;
 
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
@@ -13,22 +6,16 @@ use super::borrowed::Borrowed;
 use crate::id::EventId;
 use crate::json::{Object, Value};
 
-/// A member that is text, null, absent, or something else.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub(crate) enum Text {
-    /// Absent.
     #[default]
     Absent,
-    /// `null`.
     Null,
-    /// A string.
     Str(String),
-    /// Anything else.
     Other,
 }
 
 impl Text {
-    /// The text, if it is one.
     pub(crate) fn as_str(&self) -> Option<&str> {
         match self {
             Text::Str(text) => Some(text),
@@ -36,7 +23,6 @@ impl Text {
         }
     }
 
-    /// The owned text retained by an admitted event.
     pub(crate) fn into_string(self) -> Option<String> {
         match self {
             Self::Str(text) => Some(text),
@@ -44,7 +30,6 @@ impl Text {
         }
     }
 
-    /// `value`'s text, null, or neither.
     fn of(value: Value) -> Text {
         match value {
             Value::Null => Text::Null,
@@ -54,22 +39,16 @@ impl Text {
     }
 }
 
-/// The `data` member: absent, null, an object, or something else.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub(crate) enum Data {
-    /// Absent.
     #[default]
     Absent,
-    /// `null`.
     Null,
-    /// An object.
     Object(Object),
-    /// Anything else.
     Other,
 }
 
 impl Data {
-    /// The payload, if it is an object.
     pub(crate) fn as_object(&self) -> Option<&Object> {
         match self {
             Data::Object(data) => Some(data),
@@ -77,7 +56,6 @@ impl Data {
         }
     }
 
-    /// `value` as the `data` member.
     fn of(value: Value) -> Data {
         match value {
             Value::Null => Data::Null,
@@ -87,38 +65,22 @@ impl Data {
     }
 }
 
-/// What was read of an event's envelope. A member the event does not have is absent; a member
-/// bead does not read is skipped, read as a value and let go of, so that a line nested deeper than
-/// any reader takes is refused wherever the nesting is (serde_json's own skip takes any depth); a
-/// repeated member keeps its last value, as an object read as a value does.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub(crate) struct Envelope {
-    /// Whether the value was an object at all.
     pub(crate) object: bool,
-    /// `id`, when it spells an event id.
     pub(crate) id: Option<EventId>,
-    /// `op`, when it is text.
     pub(crate) op: Option<String>,
-    /// `replica`, when it is text.
     pub(crate) replica: Option<String>,
-    /// The members of `deps` that are event ids.
     pub(crate) deps: Vec<EventId>,
-    /// Whether `deps` is absent or a list of event ids only.
     pub(crate) deps_valid: bool,
-    /// `data`.
     pub(crate) data: Data,
-    /// `v`, as written.
     pub(crate) v: Option<Value>,
-    /// `issue`.
     pub(crate) issue: Text,
-    /// `actor`, as written.
     pub(crate) actor: Option<Value>,
-    /// `where`, as written.
     pub(crate) place: Option<Value>,
 }
 
 impl Envelope {
-    /// An object's envelope before any member is read.
     fn empty() -> Envelope {
         Envelope {
             object: true,
@@ -127,7 +89,6 @@ impl Envelope {
         }
     }
 
-    /// `value` read as a line of it would be, each member taken from it.
     pub(crate) fn from_value(value: Value) -> Envelope {
         let Value::Object(members) = value else {
             return Envelope::default();
@@ -162,18 +123,14 @@ impl Envelope {
         read
     }
 
-    /// Why this envelope cannot be used, or `None`: the rules of `event_problem`, in its order.
     pub(crate) fn problem(&self) -> Option<String> {
         self.borrowed().checked_id().err()
     }
 
-    /// The id after checking all the rules for admission to an attempt.
     pub(crate) fn attempt_id(&self) -> Result<EventId, String> {
         self.borrowed().attempt_id()
     }
 
-    /// Why its payload cannot be applied, or `None` (`payload_problem`). Asked only of an
-    /// envelope [`Envelope::problem`] passes.
     pub(crate) fn payload_problem(&self) -> Option<String> {
         self.borrowed().payload_problem()
     }
@@ -196,7 +153,6 @@ impl Envelope {
     }
 }
 
-/// The members read, by name.
 #[derive(Clone, Copy)]
 enum Member {
     Id,
@@ -248,8 +204,6 @@ impl<'de> Deserialize<'de> for Member {
     }
 }
 
-/// A visitor for a member that keeps only a text, and notes anything else: every kind of value
-/// serde_json gives is taken, so that a member of any kind reads, and only the shape is kept.
 macro_rules! other_kinds {
     ($other:expr) => {
         fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
@@ -270,7 +224,6 @@ macro_rules! other_kinds {
     };
 }
 
-/// A text member, read without keeping anything but the text.
 struct TextMember(Text);
 
 impl<'de> Deserialize<'de> for TextMember {
@@ -313,8 +266,6 @@ impl<'de> Deserialize<'de> for TextMember {
     }
 }
 
-/// The `deps` member: the ids among its items, read from their text without keeping it, and
-/// whether every item was one.
 struct DepsMember(Vec<EventId>, bool);
 
 impl<'de> Deserialize<'de> for DepsMember {
@@ -360,7 +311,6 @@ impl<'de> Deserialize<'de> for DepsMember {
     }
 }
 
-/// The `data` member: its object read as a value, anything else noted.
 struct DataMember(Data);
 
 impl<'de> Deserialize<'de> for DataMember {
@@ -439,7 +389,6 @@ mod tests {
     use super::*;
     use crate::json::{Format, MAX_DEPTH, parse, write};
 
-    /// `text` read as a line, and read as the value it parses to: both ways must agree.
     fn both_ways(text: &str) -> Envelope {
         let as_line: Envelope = serde_json::from_slice(text.as_bytes()).unwrap();
         let as_value = Envelope::from_value(parse(text.as_bytes()).unwrap().value);
@@ -543,7 +492,6 @@ mod tests {
 
     #[test]
     fn an_envelope_read_from_a_value_is_the_one_read_from_its_line() {
-        // Members of every kind, nested values, escapes, repeated keys and a key bead does not read.
         let texts = [
             format!(
                 r#"{{"v": true, "id": "{ID}", "replica": "mé", "deps": [], "actor": null, "op": "claim", "issue": null, "data": {{"generation": 3, "mode": "offline", "x": [1, {{"y": 2.5}}]}}, "where": null, "where": {{"commit": "c"}}}}"#
@@ -554,7 +502,6 @@ mod tests {
         ];
         for text in texts {
             let read = both_ways(&text);
-            // and the line bead writes of the value reads back the same
             let written = write(&parse(text.as_bytes()).unwrap().value, Format::COMPACT).unwrap();
             assert_eq!(both_ways(&written), read, "{text}");
         }
@@ -562,8 +509,6 @@ mod tests {
 
     #[test]
     fn a_line_nested_too_deep_is_refused_wherever_the_nesting_is() {
-        // What a value refuses, the envelope refuses: a skipped member is read as a value, since
-        // serde_json's own skip takes any depth.
         let nested = |depth: usize| format!("{}{}", "[".repeat(depth), "]".repeat(depth));
         let (deep, fine) = (nested(MAX_DEPTH), nested(MAX_DEPTH - 1));
         let lines = [

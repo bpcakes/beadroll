@@ -1,7 +1,3 @@
-//! Importing a Beads JSONL export, preserving ids, timestamps, relationships and unknown fields.
-//! One invalid record fails the whole import before anything is written. A dry run says what an
-//! import would do, and imports nothing.
-
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
@@ -20,14 +16,10 @@ use beadroll_sync::{Tx, writing_spent};
 use super::{Context, Failure, Line, Outcome, Tone, counted, need_tracker, read_utf8};
 use crate::commands::ImportMode;
 
-/// The file Beads keeps its tracker in, on every branch.
 const BEADS_FILE: &str = ".beads/issues.jsonl";
 
-/// At most this many problems, and of each list of keys, are shown to a human.
 const SHOWN: usize = 20;
 
-/// `bead import PATH`: the export's records brought into this tracker, published at once; when
-/// `mode` is `ImportMode::DryRun`, what that would do, nothing imported.
 pub(crate) fn import(
     ctx: &Context<'_>,
     path: &OsStr,
@@ -50,15 +42,11 @@ pub(crate) fn import(
     Ok(Outcome::new(result, vec![line]).wrote_in(spent))
 }
 
-/// What an import did: the issues it made, and the dependencies it took back, which a record
-/// imported again without them retracts.
 pub(crate) struct Imported {
     pub(crate) issues: usize,
     pub(crate) taken_back: usize,
 }
 
-/// The line that says what `imported` did, `taken_back` in `result` too when it took any back:
-/// a re-import that only retracts writes, and says so, never `Imported 0 issues` alone.
 pub(crate) fn imported_line(result: &mut Object, imported: &Imported) -> String {
     let mut line = format!("Imported {} issues", imported.issues);
     if imported.taken_back > 0 {
@@ -71,21 +59,11 @@ pub(crate) fn imported_line(result: &mut Object, imported: &Imported) -> String 
     line
 }
 
-/// Emits the events that import the export at `path` (`-`: standard input) into `tx`; how many
-/// records were new.
-/// The prefix a tracker started from `records`, the export at `path`, takes without `--prefix`, as
-/// Beads keyed them: the `issue_prefix` its `config.yaml` beside the export names, every record
-/// keyed under it; else the name of the directory the `.beads` directory is in, Beads' default,
-/// when the ids share it ([`shared_prefix`]); else what the ids share. A slug-keyed id
-/// (`br-onboarding-style-q2`) does not say where its prefix ends, and these do. `None` without a
-/// record; `VALIDATION` asking for `--prefix` when the records share none, or step outside the one
-/// configured. A relative `path` is read from `cwd`, the command's directory.
 pub(crate) fn tracker_prefix(
     path: &OsStr,
     records: &[Value],
     cwd: &Path,
 ) -> Result<Option<String>, Failure> {
-    // standard input has no directory beside it: nothing is read there
     let file = cwd.join(path);
     let beads = file.parent().filter(|_| path != "-");
     if let Some(configured) = beads.map(configured_prefix).transpose()?.flatten() {
@@ -108,7 +86,6 @@ pub(crate) fn tracker_prefix(
     let Some(shared) = shared_prefix(records)? else {
         return Ok(None);
     };
-    // Beads' default prefix is the repository's directory's name, which a slug may follow
     let named = (beads.filter(|dir| dir.file_name() == Some(OsStr::new(".beads"))))
         .and_then(Path::parent)
         .and_then(Path::file_name)
@@ -119,10 +96,6 @@ pub(crate) fn tracker_prefix(
     }))
 }
 
-/// The `issue_prefix` Beads' `config.yaml` in `beads` names, when it names one: a line
-/// `issue_prefix: VALUE` at the start, its quotes taken off; `None` without the file or the line
-/// (a commented one is none), and refused when the value is YAML other than a plain or quoted
-/// scalar.
 fn configured_prefix(beads: &Path) -> Result<Option<String>, Failure> {
     let file = beads.join("config.yaml");
     let text = match std::fs::read(&file) {
@@ -130,8 +103,6 @@ fn configured_prefix(beads: &Path) -> Result<Option<String>, Failure> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(beadroll_git::IoError::at(&error, &file).into()),
     };
-    // `issue_prefix`, or bd's `issue-prefix`, a top-level key (unindented, spaces allowed before its
-    // colon); a comment begins at a `#` after whitespace; a byte order mark begins no key
     let without_comment = |value: &str| {
         let at = (value.char_indices().skip(1))
             .find(|(at, c)| *c == '#' && value[..*at].ends_with(char::is_whitespace))
@@ -146,8 +117,6 @@ fn configured_prefix(beads: &Path) -> Result<Option<String>, Failure> {
         .map(|(_, value)| without_comment(value))
         .map(|value| value.trim().trim_matches(['"', '\'']).to_owned())
         .find(|value| !value.is_empty());
-    // a block (`|`, `>`), a tag, an anchor, an alias or a flow collection is YAML this reading does
-    // not follow: reported, where its first character would have been taken for the prefix
     if let Some(value) = &value
         && value.starts_with(['|', '>', '!', '&', '*', '[', '{', '@', '`'])
     {
@@ -162,8 +131,6 @@ fn configured_prefix(beads: &Path) -> Result<Option<String>, Failure> {
     Ok(value)
 }
 
-/// The records of `content`, the export read from `path`: what every message about one of them
-/// begins with is `path` as it was given, its own bytes when they are not UTF-8.
 pub(crate) fn export_records(content: &str, path: &OsStr) -> Result<Vec<Value>, Failure> {
     Ok(match path.to_str() {
         Some(shown) => read_records(content, shown)?,
@@ -174,12 +141,6 @@ pub(crate) fn export_records(content: &str, path: &OsStr) -> Result<Vec<Value>, 
     })
 }
 
-/// The prefix every one of `records` is keyed under, as [`records_prefix`] reads it: what a dry
-/// run asks of records it could read, whose other problems it lists itself. Beads keys an issue
-/// `<prefix>-<hash>`, and some `<prefix>-<slug>-<hash>` (`syrup-rail-0u9` beside
-/// `syrup-rail-simplification-audit-x1`), so the prefix is the leading `-`-separated segments every
-/// id shares before its last one, never each id's text before its last `-`. Records that share
-/// none (`ap-1` and `zz-1`) are `VALIDATION`, asking for `--prefix`.
 pub(crate) fn shared_prefix(records: &[Value]) -> Result<Option<String>, Failure> {
     let stems: Vec<&str> = (records.iter())
         .filter_map(|record| record.get("id").and_then(Value::as_str))
@@ -196,8 +157,6 @@ pub(crate) fn shared_prefix(records: &[Value]) -> Result<Option<String>, Failure
         shared.truncate(common);
     }
     let prefix = shared.join("-");
-    // `-1` is keyed under no prefix, nor are records that share none: an empty one would be the
-    // tracker's, its keys `-xyz`
     if prefix.is_empty() {
         let mut named: Vec<&str> = stems
             .iter()
@@ -229,15 +188,10 @@ pub(crate) fn shared_prefix(records: &[Value]) -> Result<Option<String>, Failure
 pub(crate) fn import_records(tx: &mut Tx<'_>, path: &OsStr) -> Result<Imported, Failure> {
     let content = read_utf8(path, path)?;
     let records = export_records(&content, path)?;
-    // each form of the export let go of once the next is made: the text once read, the records
-    // once planned (roll-lqjj.9)
     drop(content);
     import_read(tx, records)
 }
 
-/// Emits the events that import `records`, an export already read, into `tx`: what `init`, which
-/// reads the export once for its prefix and its import alike (standard input can be read only
-/// once), and `import_records` both do.
 pub(crate) fn import_read(tx: &mut Tx<'_>, records: Vec<Value>) -> Result<Imported, Failure> {
     let plan = plan_import(tx.state()?, &records)?;
     drop(records);
@@ -253,8 +207,6 @@ pub(crate) fn import_read(tx: &mut Tx<'_>, records: Vec<Value>) -> Result<Import
                 created.push(tx.emit(OpName::Create, None, data, None)?.to_string());
             }
             Step::DepAdd { issue, to, data } => {
-                // a create the plan names that it does not hold is the planner's error, reported:
-                // an empty id would be taken for the event's own
                 let made = |n: usize| {
                     created.get(n).cloned().ok_or_else(|| {
                         Failure::new(
@@ -281,14 +233,10 @@ pub(crate) fn import_read(tx: &mut Tx<'_>, records: Vec<Value>) -> Result<Import
     })
 }
 
-/// The tracker `ws` keeps here, as its journal replays: read, and nothing written, where a view
-/// keeps the projection it makes. Empty where there is no store.
 pub(crate) fn read_only(ws: &Workspace) -> Result<State, Failure> {
     Ok(replay(load_journal(ws)?).map_err(ViewError::from)?)
 }
 
-/// What importing the export at `path` into `state`, `ws`'s tracker, would do: nothing imported, no
-/// remote asked. `notes` say what the plan does not know, and come last.
 pub(crate) fn answer_dry_run(
     ws: &Workspace,
     state: &State,
@@ -296,13 +244,11 @@ pub(crate) fn answer_dry_run(
     notes: Vec<String>,
     refused_first: Option<String>,
 ) -> Result<Outcome, Failure> {
-    // the file as given begins every message about its records, `?` for each byte not UTF-8
     let shown = printed_text(path.as_bytes());
     let mut result = Object::new();
     result.insert("dry_run".into(), Value::Bool(true));
     result.insert("file".into(), Value::from(shown.as_str()));
     let mut lines = vec![Line::from("Dry run: nothing imported, no remote asked.")];
-    // the import's own steps decide whether it goes through
     let planned = read_records(content, &shown)
         .and_then(|records| Ok((preview(state, &records), plan_import(state, &records)?)));
     match (planned, refused_first) {
@@ -320,7 +266,6 @@ pub(crate) fn answer_dry_run(
             if let (true, Err(refused)) = (found.is_empty(), &planned) {
                 found.push(refused.to_string());
             }
-            // what refuses the import before its records are read (`init`'s prefix) comes first
             if let Some(first) = first {
                 found.insert(0, first);
             }
@@ -351,7 +296,6 @@ pub(crate) fn answer_dry_run(
     Ok(Outcome::new(result, lines))
 }
 
-/// The answer of a dry run whose import would go through.
 fn importable(
     result: &mut Object,
     lines: &mut Vec<Line>,
@@ -423,7 +367,6 @@ fn importable(
     }
 }
 
-/// Where the tracker file has changes the checkout lacks, in the answer.
 fn report_elsewhere(result: &mut Object, lines: &mut Vec<Line>, changes: &Elsewhere) {
     let refs: Vec<Value> = (changes.refs.iter())
         .map(|(name, commits)| {
@@ -461,7 +404,6 @@ fn report_elsewhere(result: &mut Object, lines: &mut Vec<Line>, changes: &Elsewh
     }
 }
 
-/// `keys`, at most [`SHOWN`] of them, then how many more.
 fn listed(keys: &[String]) -> String {
     let mut said = keys
         .iter()

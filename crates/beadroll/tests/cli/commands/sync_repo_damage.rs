@@ -1,15 +1,8 @@
-//! A sync repository containing empty loose objects must be rebuilt instead of reporting the
-//! healthy remote as unreachable. It is a cache of the remote and `events/`, so both sync and
-//! claim set it aside and rebuild once per command. The classifier checks are in beadroll-git's
-//! `commands::sync_repo_damage`.
-
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 
 use beadroll_test_support::{Json, Machine, Sandbox, git, parse_json};
 
-/// Machine a's tracker holds issue x and is published; machine b has synced it. Also x's
-/// key.
 fn set_up(sandbox: &Sandbox) -> (Machine, Machine, String) {
     let a = Machine::new(sandbox, "a");
     a.bead(["init", "--prefix", "ex"]);
@@ -21,8 +14,6 @@ fn set_up(sandbox: &Sandbox) -> (Machine, Machine, String) {
     (a, b, key)
 }
 
-/// Empties the loose object of the commit machine a's sync.git remembers as the remote's head:
-/// fetch cannot even negotiate ('cannot read existing object info').
 fn damage(a: &Machine) -> PathBuf {
     let sync_git = a.store().join("sync.git");
     let head = git(
@@ -85,14 +76,11 @@ fn sync_rebuilds_a_damaged_sync_repo_once_and_info_lists_the_copy() {
             .exists(),
         "the damaged repository is kept for a look"
     );
-    // the rebuilt one is a normal sync.git
     assert_eq!(a.run(["sync", "--json"]).returncode(), 0);
     let again = parse_json(&a.run(["sync", "--json"]).stdout).unwrap();
     assert!(again.get("sync_repo_rebuilt").is_none(), "{again:?}");
 }
 
-/// A claim rebuilds a damaged sync repository and succeeds through the replacement; `info` lists
-/// the one copy set aside.
 #[test]
 fn a_claim_rebuilds_a_damaged_sync_repo_and_goes_through_it() {
     let sandbox = crate::sandbox();

@@ -1,6 +1,3 @@
-//! An event replay cannot apply, quarantined, malformed or inert, keeps its damage to itself: it
-//! applies nothing, holds up nothing it should not, and every query goes on.
-
 use std::collections::BTreeSet;
 
 use beadroll_core::event::Field;
@@ -116,8 +113,6 @@ fn quarantined_event_with_missing_cause_does_not_hold_descendants() {
 
 #[test]
 fn bad_event_schema_has_scoped_damage() {
-    // the control: the same comment, well formed, is applied, so a malformed one that is not was
-    // left out
     let mut f = Fixture::new();
     let uid = f.issue.clone();
     f.event(
@@ -164,8 +159,6 @@ fn bad_event_schema_has_scoped_damage() {
             };
             f.edit(&e, |event| drop(event.insert(member.into(), value)));
         }
-        // A panic in replay fails the test too; one that finishes must report the damage, and
-        // keep it to the one event: nothing waits on it, and its issue reads as before, without it.
         let st = f.state();
         let comments =
             (st.issue_named(&uid)).map(|issue| issue.hydrated().unwrap().comments().len());
@@ -211,8 +204,6 @@ fn missing_issue_creates_cannot_alias_and_overwrite() {
         json!({"key": "ex-second", "fields": {"title": "second"}}),
     );
     let state = actors::replayed(&[(&init, "a"), (&first, "a"), (&second, "b")]);
-    // The malformed creates are rejected, each with its row: they never share a missing UID and
-    // overwrite (issues are keyed by event id here, so none can).
     assert!(state.issue_named(&json_id(&first)).is_none());
     assert!(state.issue_named(&json_id(&second)).is_none());
     assert!(state.integrity().len() >= 2, "{:?}", state.integrity());
@@ -237,7 +228,6 @@ fn quarantined_common_descendant_dependency_is_scoped() {
         actors::Target::Named(&uid),
         json!({"text": "descendant survives"}),
     );
-    // The quarantined event names its own descendant as its cause, in both variants.
     let mut quarantined = quarantined;
     if let Json::Object(members) = &mut quarantined {
         members.insert("deps".into(), json!([(json_id(&child))]));
@@ -283,8 +273,6 @@ fn malformed_embedded_create_comment_is_scoped() {
         }),
     );
     let state = actors::replayed(&[(&init, "a"), (&create, "a"), (&malformed, "b")]);
-    // The malformed issue is rejected, and its one bad embedded comment cannot disable global
-    // export.
     let records = state.hydrated().unwrap().export_records();
     assert!(
         records
@@ -295,8 +283,6 @@ fn malformed_embedded_create_comment_is_scoped() {
     assert!(!state.integrity().is_empty());
 }
 
-/// A quarantined comment whose variants agree on a cause that loops back to it is released, applies
-/// nothing, and does not hold the comment built on it.
 #[test]
 fn quarantine_agreed_cycle_is_scoped() {
     let mut f = serial::Fixture::new();
@@ -328,8 +314,6 @@ fn quarantine_agreed_cycle_is_scoped() {
     assert!(!state.integrity().is_empty());
 }
 
-/// An id whose second copy has a scalar for its causes is quarantined, applies nothing, and replay
-/// goes on.
 #[test]
 fn quarantine_malformed_scalar_deps_is_scoped() {
     let mut f = serial::Fixture::new();
@@ -347,8 +331,6 @@ fn quarantine_malformed_scalar_deps_is_scoped() {
     assert!(!state.integrity().is_empty());
 }
 
-/// An embedded comment without its author and time makes its create inert, and every query and the
-/// export keep working.
 #[test]
 fn malformed_imported_comment_does_not_break_queries() {
     let mut f = serial::Fixture::new();
@@ -370,7 +352,6 @@ fn malformed_imported_comment_does_not_break_queries() {
     assert!(state.issue(uid(&create)).is_none());
 }
 
-/// A create that names no issue is inert: no issue is installed under no id.
 #[test]
 fn create_without_issue_id_is_inert() {
     let mut f = serial::Fixture::new();

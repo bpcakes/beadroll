@@ -1,13 +1,8 @@
-//! What a sync accepts from the remote (U05, U06): torn-tail repair and
-//! manifests refuse non-finite JSON; a manifest's format must be the integer 1, not true or 1.0;
-//! segment numbers are ASCII digits. These tests write remote content directly with git.
-
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use beadroll_test_support::{Json, Machine, Sandbox, code, json, json_line};
 
-/// Machine `u05-a` has a tracker, prefix `ex`, whose one issue it has published.
 fn set_up(sandbox: &Sandbox) -> Machine {
     let a = Machine::new(sandbox, "u05-a");
     a.bead(["init", "--prefix", "ex"]);
@@ -16,8 +11,6 @@ fn set_up(sandbox: &Sandbox) -> Machine {
     a
 }
 
-/// `publish_manifest`: points the remote's journal ref at a commit holding the same journals and
-/// `manifest`; the commit.
 fn publish_manifest(sandbox: &Sandbox, manifest: &[u8]) -> String {
     let tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
     let events = sandbox.origin_plumbing(&["rev-parse", &format!("{tip}:events")], None);
@@ -30,7 +23,6 @@ fn publish_manifest(sandbox: &Sandbox, manifest: &[u8]) -> String {
     commit
 }
 
-/// The entries of `dir` whose names `wanted` takes, in directory order, as `Path.glob` lists them.
 fn entries(dir: &Path, wanted: impl Fn(&[u8]) -> bool) -> Vec<PathBuf> {
     let listing = std::fs::read_dir(dir)
         .unwrap_or_else(|error| panic!("cannot list {}: {error}", dir.display()));
@@ -40,9 +32,6 @@ fn entries(dir: &Path, wanted: impl Fn(&[u8]) -> bool) -> Vec<PathBuf> {
         .collect()
 }
 
-/// U05: a published manifest whose format only equals 1 (`true` or `1.0`) is a format this bead
-/// does not read (`FORMAT_UNSUPPORTED`), and one that holds NaN is unreadable (`MANIFEST_MISSING`);
-/// either way the sync is refused and the remote's journal is left as it was.
 #[test]
 fn a_manifest_that_only_equals_format_1_is_refused() {
     let sandbox = crate::sandbox();
@@ -60,14 +49,11 @@ fn a_manifest_that_only_equals_format_1_is_refused() {
         let tip = publish_manifest(&sandbox, manifest.as_bytes());
         let synced = a.run(["sync", "--json"]);
         assert_eq!(code(&synced), expected, "format={spelling}");
-        // nothing rewritten
         let now = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
         assert_eq!(now, tip, "format={spelling}");
     }
 }
 
-/// U06: the merge took any Unicode digits for a segment's number,
-/// so a published `events/<machine>/٠٠٠٠٠١.jsonl` was copied in and read as a journal.
 #[test]
 fn only_segments_numbered_in_ascii_digits_are_merged() {
     let sandbox = crate::sandbox();
@@ -110,8 +96,6 @@ fn only_segments_numbered_in_ascii_digits_are_merged() {
     assert!(!copied.exists(), "{} was merged", copied.display());
 }
 
-/// U05: a torn tail that holds NaN is not a complete event: the next write cuts it off and keeps it
-/// aside, byte for byte, instead of completing it, and the tracker reports no damage.
 #[test]
 fn a_torn_tail_holding_nan_is_cut_and_kept_aside() {
     let sandbox = crate::sandbox();

@@ -1,9 +1,3 @@
-//! What a write-back copies of the bytes a projection was read back from (roll-lqjj.44), in the
-//! cases the differential histories do not draw: ids taken in that sort before and among those
-//! held, which a machine's clock gone back mints, and a state part's table that every write-back
-//! adds to, made anew while issues it does not change are there to be copied. [`super::read_back`] checks each write-back here as it checks the histories': what it
-//! copied is what it writes when it copies nothing, byte for byte, and it reads back as written.
-
 use super::super::parts::TABLE_SLACK;
 use super::super::{Extended, Projection, Record, project};
 use super::hostile::{HERE, event, fields, journal, record};
@@ -12,8 +6,6 @@ use crate::journal::JournalOrder;
 use crate::json::{Object, Value};
 use crate::projection::Appended;
 
-/// An `init` and issue 101 made by `HERE` as events 100 and 101, then titles set on it as the even
-/// events 102 to 120, each after the one before, ids ascending.
 fn held() -> Vec<Record> {
     let mut create = fields("first");
     create.insert("key".into(), Value::from("pr-a1"));
@@ -44,7 +36,6 @@ fn held() -> Vec<Record> {
     records
 }
 
-/// `projection`, read back and written back from `file`, extended by `batch` as a store extends it.
 fn taken(projection: &Projection, file: &mut TextFile, batch: Vec<Record>) -> Projection {
     let mut read = read_back(projection, file, WriteBack::Uncompacted);
     let batch = Appended::from(batch);
@@ -60,8 +51,6 @@ fn taken(projection: &Projection, file: &mut TextFile, batch: Vec<Record>) -> Pr
 fn ids_taken_in_before_and_among_those_held_are_merged_where_they_sort() {
     let mut records = held();
     let first = project(journal(&records)).unwrap();
-    // the next three after the frontier, minted by a clock gone back: before every id held, among
-    // them, and after them
     let batch: Vec<Record> = [(50, 120), (111, 50), (200, 111)]
         .into_iter()
         .map(|(n, after)| {
@@ -85,8 +74,6 @@ fn a_state_part_table_is_made_anew_once_it_holds_an_eighth_more_entries_and_a_fe
     let mut projection = project(journal(&records)).unwrap();
     let mut file = TextFile::new();
     let (mut most, mut made_anew) = (0, 0);
-    // each write-back writes the issue again, at a place its table has not held: the place before
-    // is held by nothing any more, and stays in the table until it is made anew
     for n in 121..=520 {
         let mut set = event(n, HERE, &[n - 1], "set", 101, fields("placed"));
         let mut place = Object::new();
@@ -113,7 +100,6 @@ fn a_state_part_table_is_made_anew_once_it_holds_an_eighth_more_entries_and_a_fe
     assert!(equal(&super::whole(&read, &file), &full));
 }
 
-/// `value`, an event, made on the branch `branch`.
 fn placed_on(mut value: Value, branch: &str) -> Value {
     let mut place = Object::new();
     place.insert("branch".into(), Value::from(branch));
@@ -123,12 +109,6 @@ fn placed_on(mut value: Value, branch: &str) -> Value {
     value
 }
 
-/// A state part's table made anew holds only what the records then written name, so every record
-/// is written again, those of the issues that did not change too: copied, theirs would name entries
-/// of the table before by number, and read back as others. Issue 101 is placed on a branch once and
-/// never changed; issue 103 is moved to a branch of its own at every write-back, until the table is
-/// made anew several times, and [`read_back`] compares each write-back with one that copies nothing
-/// (found by the review of roll-lqjj.44: copying there passed every other test).
 #[test]
 fn a_table_made_anew_has_every_record_written_again_those_unchanged_too() {
     let mut still = fields("still");

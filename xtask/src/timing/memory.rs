@@ -1,9 +1,3 @@
-//! The memory replay needs: the peak resident set of a process that does nothing but load a journal
-//! written to disk and replay it (`timing --load DIR`), so that neither the generator nor xtask's
-//! own copies count. The kernel keeps every process's peak; `/usr/bin/time` reports it when the
-//! process exits (`-l` on macOS, `-v` with GNU time on Linux). `cargo xtask bead` is such a
-//! process for a bead command: bead's own code, run in xtask, whose heap is counted.
-
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
@@ -15,18 +9,12 @@ use super::heap;
 use super::history::{Files, ROTATE_BYTES, segments};
 use crate::workspace::Failure;
 
-/// How much of a journal a memory probe loads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LoadMode {
-    /// Journal.
     Journal,
-    /// Replay.
     Replay,
 }
 
-/// Writes `files` under `dir` as a store holds them: `REPLICA/000001.jsonl` on, rotated as bead
-/// rotates its journal, and `REPLICA/claims/ID.json`, into a directory not yet made ([`super::scratch`]). The process
-/// that loads them then reads a segment at a time, as bead does.
 pub(crate) fn write_files(dir: &Path, files: &[Files]) -> Result<(), Failure> {
     for machine in files {
         let claims = dir.join(&machine.replica).join("claims");
@@ -48,8 +36,6 @@ pub(crate) fn write_files(dir: &Path, files: &[Files]) -> Result<(), Failure> {
     Ok(())
 }
 
-/// The journal in `dir`, read as a store's `load_journal` reads one: every machine's segments,
-/// then every machine's attempt files, in name order, settled.
 pub(crate) fn load(dir: &Path) -> Result<Journal, Failure> {
     let mut journal = Journal::new();
     let machines = sorted(dir)?;
@@ -78,7 +64,6 @@ pub(crate) fn load(dir: &Path) -> Result<Journal, Failure> {
     Ok(journal)
 }
 
-/// A directory's entries, sorted; none when it does not exist.
 fn sorted(dir: &Path) -> Result<Vec<std::path::PathBuf>, Failure> {
     let listing = match std::fs::read_dir(dir) {
         Ok(listing) => listing,
@@ -97,9 +82,6 @@ fn sorted(dir: &Path) -> Result<Vec<std::path::PathBuf>, Failure> {
     Ok(paths)
 }
 
-/// `timing --load DIR [--no-replay]`: loads the journal in `dir` and replays it once, or with
-/// `--no-replay` only loads it, and says how many events and issues there were, and the most the
-/// process held on its heap at once ([`heap::peak`]).
 pub(crate) fn main(dir: &Path, replaying: LoadMode) -> Result<ExitCode, Failure> {
     let mut journal = load(dir)?;
     let events = journal.settled_view().events().len();
@@ -114,11 +96,6 @@ pub(crate) fn main(dir: &Path, replaying: LoadMode) -> Result<ExitCode, Failure>
     Ok(ExitCode::SUCCESS)
 }
 
-/// `cargo xtask bead ARG...`: bead run with ARGs in this process, its exit status passed on, and
-/// once it is done the most the process held on its heap at once ([`heap::peak`]) said on standard
-/// error, after whatever bead wrote there (roll-lqjj.9), and what it still held ([`heap::held`]):
-/// `run_with` frees what the command made, so that is a few kilobytes of the process's own, and a
-/// tracker's projection would be megabytes (roll-lqjj.42).
 pub(crate) fn bead(args: Vec<OsString>) -> ExitCode {
     let code = beadroll::run_with(args);
     eprintln!("{HEAP_PEAK} {}", heap::peak());
@@ -126,23 +103,16 @@ pub(crate) fn bead(args: Vec<OsString>) -> ExitCode {
     code
 }
 
-/// How `--load` and `cargo xtask bead` say their heap peak.
 const HEAP_PEAK: &str = "heap peak:";
 
-/// How `cargo xtask bead` says what its process still held when bead returned.
 const HEAP_HELD: &str = "heap held:";
 
-/// What a `--load` run held at its peak, in bytes: its resident set, as `/usr/bin/time` reports
-/// it, and its heap, as it reported it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Peaks {
     pub(crate) resident: Option<u64>,
     pub(crate) heap: Option<u64>,
 }
 
-/// The peaks of `program ARGS`, a `--load` run: its resident set, as `/usr/bin/time` reports it
-/// when the program exits (`None` where there is no such report), and its heap, as the program
-/// says.
 pub(crate) fn peaks(program: &Path, args: &[&std::ffi::OsStr]) -> Result<Peaks, Failure> {
     let flag = if cfg!(target_os = "macos") {
         "-l"
@@ -157,7 +127,6 @@ pub(crate) fn peaks(program: &Path, args: &[&std::ffi::OsStr]) -> Result<Peaks, 
         .output();
     let (output, timed) = match timed {
         Ok(output) => (output, true),
-        // no /usr/bin/time here: the heap is still the program's to say
         Err(_) => {
             let output = Command::new(program)
                 .args(args)
@@ -182,13 +151,11 @@ pub(crate) fn peaks(program: &Path, args: &[&std::ffi::OsStr]) -> Result<Peaks, 
     })
 }
 
-/// The heap peak a `--load` or `cargo xtask bead` run said it reached.
 pub(super) fn heap_of(said: &str) -> Option<u64> {
     said.lines()
         .find_map(|line| line.strip_prefix(HEAP_PEAK)?.trim().parse().ok())
 }
 
-/// The peak in `/usr/bin/time`'s report: macOS prints bytes, GNU time kilobytes.
 pub(super) fn peak_of(report: &str) -> Option<u64> {
     report.lines().find_map(|line| {
         let line = line.trim();

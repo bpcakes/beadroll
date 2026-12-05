@@ -1,12 +1,7 @@
-//! G56: `-` with standard input closed.
-
 use std::process::Command;
 
 use beadroll_test_support::{Machine, parse_json, shell_quoted};
 
-/// G56: `-` names standard input. When descriptor 0 is closed, file-based comments,
-/// descriptions and import must return a structured error and write nothing. Open standard
-/// input must still work.
 #[test]
 fn closed_stdin_for_every_dash_reader_is_a_structured_error() {
     let sandbox = crate::sandbox();
@@ -53,7 +48,6 @@ fn closed_stdin_for_every_dash_reader_is_a_structured_error() {
         assert!(["IO", "VALIDATION"].contains(&code), "{label}: {stderr}");
     }
     assert_eq!(m.export(), before);
-    // an open stdin still works
     m.cmd(["update", &key, "--description-file", "-"])
         .stdin("from stdin")
         .json();

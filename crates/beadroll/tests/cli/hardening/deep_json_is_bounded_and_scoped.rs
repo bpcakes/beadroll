@@ -1,7 +1,3 @@
-//! G30: excessive JSON nesting has a bounded, scoped failure. An over-deep journal line produces
-//! one integrity problem; tracked configuration and manifests produce structured errors; import
-//! refuses records beyond the writing limit. A peer must keep working beside the refused import.
-
 use std::collections::BTreeSet;
 
 use beadroll_core::json::{Format, Object, write};
@@ -11,7 +7,6 @@ use beadroll_test_support::{
 
 use crate::commands::fixtures::record_fields;
 
-/// The JSON record without its closing brace, so more members can be appended.
 fn head(key: &str, title: &str) -> String {
     let mut members = Object::new();
     members.insert("id".into(), Json::from(key));
@@ -20,33 +15,27 @@ fn head(key: &str, title: &str) -> String {
         members.extend(*common);
     }
     let mut written = write(&Json::from(members), Format::ASCII).expect("a record");
-    written.pop(); // its closing brace
+    written.pop();
     written
 }
 
-/// `depth` arrays, each inside the one before: `"[" * depth + "]" * depth`.
 fn nested(depth: usize) -> String {
     format!("{}{}", "[".repeat(depth), "]".repeat(depth))
 }
 
-/// A foreign record nested beyond the reader's limit.
 fn foreign() -> String {
     nested(1_000_000)
 }
 
-/// A Beads record whose unknown field nests `depth` arrays (the record itself is
-/// one more level).
 fn record(key: &str, depth: usize, field: &str) -> String {
     format!("{}, \"{field}\": {}}}\n", head(key, "deep"), nested(depth))
 }
 
-/// The last `count` Unicode scalar values of `text`.
 fn last_chars(text: &str, count: usize) -> String {
     let skip = text.chars().count().saturating_sub(count);
     text.chars().skip(skip).collect()
 }
 
-/// Machine `g30`'s tracker (prefix `ex`) holds `ordinary work`.
 fn set_up(sandbox: &Sandbox) -> Machine {
     let m = Machine::new(sandbox, "g30");
     m.bead(["init", "--prefix", "ex"]);
@@ -54,20 +43,16 @@ fn set_up(sandbox: &Sandbox) -> Machine {
     m
 }
 
-/// `assert_no_traceback`: `what`, which `run` ran, did not crash.
 fn assert_no_crash(run: &Run, what: &str) {
     assert!(!run.crashed(), "{what} crashed: {}", last_line(&run.stderr));
 }
 
-/// `assert_works`: `what`, which `run` ran, did not crash and succeeded.
 fn assert_works(run: &Run, what: &str) {
     assert_no_crash(run, what);
     let said = last_chars(&run.stderr, 400);
     assert_eq!(run.returncode(), 0, "{what}: {said}");
 }
 
-/// G30: one journal line nested deeper than json can parse (foreign segment or attempt file)
-/// is reported as an unreadable line, not a RecursionError that takes down every command.
 #[test]
 fn line_too_deep_for_json_is_one_integrity_problem() {
     let sandbox = crate::sandbox();
@@ -93,7 +78,6 @@ fn line_too_deep_for_json_is_one_integrity_problem() {
     std::fs::write(attempt, foreign() + "\n").expect("a deep attempt file");
     let listed = m.run(["list", "--json"]);
     assert_works(&listed, "bead list with a deep attempt file");
-    // an unterminated deep final line is a torn tail to repair, also on sync
     let torn = m.store().join("events").join("fffffff1");
     std::fs::create_dir(&torn).expect("another foreign replica's folder");
     std::fs::write(torn.join("000001.jsonl"), foreign()).expect("a deep unterminated tail");
@@ -101,8 +85,6 @@ fn line_too_deep_for_json_is_one_integrity_problem() {
     assert_works(&synced, "bead sync with a deep unterminated tail");
 }
 
-/// G30: a committed .beadroll.json or a published manifest.json nested too deep for json gives
-/// CONFIG / MANIFEST_MISSING (and help still works), not a traceback.
 #[test]
 fn deep_tracked_config_or_manifest_is_a_structured_error() {
     let sandbox = crate::sandbox();
@@ -129,8 +111,6 @@ fn deep_tracked_config_or_manifest_is_a_structured_error() {
     assert_works(&help, "bead help beside a deep .beadroll.json");
 }
 
-/// G30: import must refuse a record nested 20,000 levels deep with VALIDATION before writing
-/// any part of it.
 #[test]
 fn import_refuses_nesting_that_not_every_machine_can_read() {
     let sandbox = crate::sandbox();
@@ -179,8 +159,6 @@ fn import_refuses_nesting_that_not_every_machine_can_read() {
     let custom = exported.get("custom").expect("its custom field");
     let written = json_line(custom);
     assert_eq!(written, nested(50));
-    // the bound itself: a create holds its record two levels down, so 100 levels allow a record 98
-    // deep (its object, then 97 arrays) and refuse one a level deeper
     for (depth, accepted) in [(97, true), (98, false)] {
         let path = sandbox.root().join(format!("bound-{depth}.jsonl"));
         let key = format!("ex-bound{depth}");
@@ -199,13 +177,10 @@ fn import_refuses_nesting_that_not_every_machine_can_read() {
     }
 }
 
-/// The ids of the issues a `bead list --json` printed.
 fn ids(listed: &Json) -> BTreeSet<String> {
     json_ids(&listed["issues"]).into_iter().collect()
 }
 
-/// G30: after one machine's 12,000-level import is refused, its peer keeps working and sees
-/// the same state.
 #[test]
 fn peer_keeps_working_after_a_deep_import_elsewhere() {
     let sandbox = crate::sandbox();

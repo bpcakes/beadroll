@@ -1,17 +1,10 @@
-//! Unusable payloads are scoped and reported; unknown event formats change nothing. Remote URL
-//! and coordination-ref checks live in git and store tests.
-
 use beadroll_core::event::Field;
 use beadroll_core::replay::replay;
 use beadroll_test_support::events::{id, journal};
 use beadroll_test_support::{Json, json};
 
-/// One event: its operation, machine, causes (by position), payload, and issue (by position, or
-/// the event itself).
 type Spec<'a> = (&'a str, &'a str, &'a [usize], Json, Option<usize>);
 
-/// Events built from the specs, with monotonically ordered ids a few milliseconds apart, and
-/// their ids.
 fn events(specs: Vec<Spec<'_>>) -> (Vec<Json>, Vec<String>) {
     let mut events = Vec::new();
     let mut ids: Vec<String> = Vec::new();
@@ -51,8 +44,8 @@ fn malformed_payloads_are_scoped_and_reported() {
             &[1],
             json!({"fields": {"title": "no key"}}),
             None,
-        ), // missing key
-        ("dep_add", "a", &[2], json!({"type": "blocks"}), Some(1)), // missing target
+        ),
+        ("dep_add", "a", &[2], json!({"type": "blocks"}), Some(1)),
         ("comment", "a", &[3], json!({"text": "x"}), Some(1)),
     ]);
     all.push(json!({
@@ -83,7 +76,6 @@ fn malformed_payloads_are_scoped_and_reported() {
 
 #[test]
 fn an_ignored_newer_format_event_cannot_change_ownership() {
-    // A takeover encoded in a format this bead does not know.
     let claim = id(3);
     let (mut all, ids) = events(vec![
         ("init", "a", &[], json!({"prefix": "ex"}), None),
@@ -121,7 +113,7 @@ fn an_ignored_newer_format_event_cannot_change_ownership() {
     }
     let st = replay(journal(&all)).unwrap();
     let issue = st.issue_named(&ids[1]).unwrap();
-    assert_eq!(issue.status(), "closed"); // the owner's own close stands
+    assert_eq!(issue.status(), "closed");
     assert!(issue.claim().is_none());
     assert!(issue.hydrated().unwrap().stale().is_empty());
     let problems: Vec<String> = st

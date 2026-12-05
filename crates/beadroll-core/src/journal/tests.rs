@@ -1,7 +1,3 @@
-//! A journal reads a line straight into what it keeps of a record, and a record built in memory
-//! as the line bead writes of it (roll-lqjj.53.1): both ways, the journal is the same, and the
-//! files are read by the rules the value readers keep.
-
 use std::collections::BTreeSet;
 
 use super::*;
@@ -10,7 +6,6 @@ use crate::json::parse;
 use crate::projection::Record;
 use crate::projection::tests::{HistoryKind, history};
 
-/// Event `n` by machine `a`, as one line without its newline.
 fn line(n: u64, op: &str, issue: Option<u64>, data: &str) -> String {
     let id = id(n);
     let issue = issue.map_or_else(|| id.clone(), id_of);
@@ -19,7 +14,6 @@ fn line(n: u64, op: &str, issue: Option<u64>, data: &str) -> String {
     )
 }
 
-/// The id of event `n`.
 fn id(n: u64) -> String {
     format!("0190{:04x}-0000-7000-8000-{:012x}", n % 0x1_0000, n)
 }
@@ -28,7 +22,6 @@ fn id_of(n: u64) -> String {
     id(n)
 }
 
-/// A segment of `lines`, each terminated.
 fn segment(lines: &[&str]) -> Vec<u8> {
     lines
         .iter()
@@ -42,8 +35,6 @@ fn problems(journal: &Journal) -> Vec<(String, String)> {
         .collect()
 }
 
-/// `records`, as a store's files hold them (one file per origin, in the order first found), read
-/// into a journal as values and as lines: both settled, taken apart, and compared whole.
 fn both_ways(records: &[Record]) -> Parts {
     let origins: Vec<&str> = {
         let mut seen = BTreeSet::new();
@@ -51,7 +42,6 @@ fn both_ways(records: &[Record]) -> Parts {
             .filter(|origin| seen.insert(*origin))
             .collect()
     };
-    // Two journals with one set of digest keys, so that their events' digests compare.
     let mut values = Journal::new();
     let mut lines = values.clone();
     for origin in origins {
@@ -112,8 +102,6 @@ fn a_journal_of_what_replay_reports_reads_alike_either_way() {
     assert!(reported > 0, "the flawed histories report nothing");
 }
 
-/// A duplicate invalidates derived collections, including fresh records that follow it. Both
-/// borrowed and compatibility readers must see the entire settled journal.
 #[test]
 fn settled_views_include_records_added_after_a_duplicate() {
     let mut journal = Journal::new();
@@ -185,7 +173,6 @@ fn a_segment_skips_a_last_line_not_yet_whole_and_reports_any_other() {
     );
     assert_eq!(journal.events().len(), 2);
     assert_eq!(journal.order()["a"].len(), 2);
-    // as the value reader reports the same bytes
     let mut reported = Vec::new();
     let values = read_segment(&data, "events/a/000001.jsonl", Some(&mut reported));
     assert_eq!(values.len(), 2);
@@ -217,8 +204,6 @@ fn a_segment_line_that_is_no_event_is_reported_with_its_file() {
     assert_eq!(journal.events().len(), 1);
 }
 
-/// A whole attempt may need many staged records. Their validation verdict replaces the
-/// fields used only to reach it (AU32).
 #[test]
 fn a_staged_attempt_record_fits_in_the_space_of_its_parsed_line() {
     assert!(size_of::<super::Admitted>() <= size_of::<crate::event::Envelope>());
@@ -337,8 +322,6 @@ fn a_line_is_one_content_whatever_the_whitespace_around_it() {
 
 #[test]
 fn a_copy_written_otherwise_is_another_content() {
-    // The same members in another order, or spaced: bead never writes a record twice, so two
-    // lines of one content are the same bytes, and a line that differs is another content.
     let text = line(1, "init", None, r#"{"prefix":"ex"}"#);
     let spaced = text.replace("\"v\":1,", "\"v\": 1, ");
     assert_eq!(

@@ -1,7 +1,3 @@
-//! Publication-count snapshots on receipt recognition and lost-acknowledgement recovery: both
-//! save the completed merge's remote counts (including an empty map for an empty remote) before
-//! fallible receipt cleanup, without counting intervening local offline writes as published.
-
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 
@@ -15,7 +11,6 @@ use crate::support::{
     Gate, actor, alongside, claim, claim_command, release_command, sandbox, text, workspace,
 };
 
-/// Restores a directory's permissions on drop so temporary test cleanup always succeeds.
 struct RestoreMode(PathBuf, u32);
 
 impl Drop for RestoreMode {
@@ -24,9 +19,6 @@ impl Drop for RestoreMode {
     }
 }
 
-/// Recognising an accepted receipt does not push the current local journal: an offline write made
-/// between the accepted command and its retry must remain reported as unpublished until a sync
-/// actually pushes it.
 #[test]
 fn a_recognised_retry_preserves_intervening_offline_writes_as_unpublished() {
     let sandbox = sandbox();
@@ -100,9 +92,6 @@ fn a_recognised_retry_preserves_intervening_offline_writes_as_unpublished() {
     );
 }
 
-/// Recovering a lost acknowledgement after a merge does not push intervening local offline writes
-/// created between rounds: those writes must remain reported as unpublished until a sync pushes
-/// them.
 #[test]
 fn a_recovered_lost_acknowledgement_preserves_intervening_offline_writes_as_unpublished() {
     let sandbox = sandbox();
@@ -167,9 +156,6 @@ fn a_recovered_lost_acknowledgement_preserves_intervening_offline_writes_as_unpu
     );
 }
 
-/// Retrying an accepted receipt against a brand-new empty remote must persist an empty `published`
-/// map paired with that remote's `published_to`, rather than skipping the empty map and relabeling
-/// the previous remote's counts as belonging to the empty remote.
 #[test]
 fn a_recognised_retry_against_an_empty_remote_persists_empty_published_counts() {
     let sandbox = sandbox();
@@ -189,8 +175,6 @@ fn a_recognised_retry_against_an_empty_remote_persists_empty_published_counts() 
             .code(),
         Code::Io
     );
-    // Sync on origin so `meta.json` records origin's counts and `pending/<id>.json` is removed
-    // while `pending/<id>.command` stays as a settled accepted receipt.
     synchronise(&failed, &Endpoint::at(sandbox.origin())).expect("sync on origin");
     assert_eq!(
         unpublished_count(&failed).expect("unpublished on origin"),
@@ -232,8 +216,6 @@ fn a_recognised_retry_against_an_empty_remote_persists_empty_published_counts() 
         0
     );
 
-    // Verify meta.json actually persisted an empty `published` map paired with `empty_remote`
-    // rather than leaving origin's counts untouched.
     let raw_meta = std::fs::read_to_string(retry.dir.join(layout::META)).expect("meta.json");
     let meta = parse_json(&raw_meta).expect("meta.json parses");
     assert_eq!(
@@ -250,7 +232,6 @@ fn a_recognised_retry_against_an_empty_remote_persists_empty_published_counts() 
         "published_to must name the empty remote: {meta:?}"
     );
 
-    // Three local events exist (init + create + claim), and none of them is on `empty_remote`.
     assert_eq!(
         unpublished_count(&retry).expect("unpublished on empty remote"),
         Some(Int::from(3))
@@ -268,10 +249,6 @@ fn a_recognised_retry_against_an_empty_remote_persists_empty_published_counts() 
     );
 }
 
-/// If a claim stopped at `ownership.after-confirm` (before saving published counts) and its retry
-/// cannot unlink a newer unaccepted receipt, the retry must still save the completed merge's
-/// remote counts before cleanup fails so `bead info` stops reporting the accepted claim as
-/// unpublished.
 #[test]
 fn a_recognised_retry_saves_merged_counts_even_when_retiring_newer_receipts_fails() {
     if skipped_as_root("chmod 0500 on pending/ does not block unlink as root") {
@@ -294,8 +271,6 @@ fn a_recognised_retry_saves_merged_counts_even_when_retiring_newer_receipts_fail
             .code(),
         Code::Io
     );
-    // Remove only the pending .json twin (without running `synchronise`) so `meta.json` still
-    // lacks the claim's published count while `pending/<id>.command` is a settled accepted receipt.
     for pending_json in pending_files(&failed) {
         std::fs::remove_file(pending_json).unwrap();
     }

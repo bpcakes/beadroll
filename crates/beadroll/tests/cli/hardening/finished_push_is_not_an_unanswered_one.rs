@@ -1,6 +1,3 @@
-//! G58: a push git finished is not one that got no answer, even when a transport helper's
-//! background child still holds git's standard error open.
-
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -8,9 +5,6 @@ use std::time::Instant;
 use beadroll_test_support::{Machine, executable};
 use rustix::process::{Pid, Signal, kill_process};
 
-/// A transport whose background job keeps git's stderr open after git has
-/// exited. It runs the remote command locally; a receive-pack first leaves a `sleep` of
-/// `G58_BG_SECONDS` behind, its pid noted in `G58_PIDS`.
 const SSH_SCRIPT: &str = r#"#!/bin/sh
 if [ "$1" = "-G" ]; then exit 1; fi
 for last; do :; done
@@ -21,16 +15,10 @@ esac
 exit 2
 "#;
 
-/// How long the helper's background job holds git's stderr, in seconds: well past
-/// [`HELD_PAST`], the network timeout a bead waiting on it would run into.
 const HELD: &str = "30";
 
-/// The network timeout the test runs with, in seconds: long enough for a push on a loaded
-/// machine, short of [`HELD`].
 const HELD_PAST: &str = "10";
 
-/// Sends SIGKILL to every helper named in the pid file, when
-/// the guard drops, before the sandbox goes.
 struct Helpers(PathBuf);
 
 impl Drop for Helpers {
@@ -44,10 +32,6 @@ impl Drop for Helpers {
     }
 }
 
-/// G58: bead waits for git, not for the end of git's pipes. When a transport helper's
-/// background child keeps git's standard error open, a push that git finished (and the remote
-/// applied) succeeds at once, instead of running into `BEAD_NET_TIMEOUT`, its exit status
-/// thrown away, and `sync` answering `REMOTE_UNREACHABLE` "the push got no answer".
 #[test]
 fn finished_push_is_not_reported_unanswered_when_a_helper_keeps_stderr() {
     let sandbox = crate::sandbox();
@@ -75,7 +59,6 @@ fn finished_push_is_not_reported_unanswered_when_a_helper_keeps_stderr() {
     let created = a.bead(["create", "one"]).expect("bead printed a result");
     let key = created["id"].as_str().expect("an id");
     a.bead(["sync"]);
-    // the sync below, under the slow helper, publishes it
     a.bead(["comments", "add", key, "publish me", "--offline"]);
     a.extra.insert("G58_BG_SECONDS".into(), HELD.into());
     let before = sandbox.remote_journal();
@@ -94,6 +77,4 @@ fn finished_push_is_not_reported_unanswered_when_a_helper_keeps_stderr() {
         took.as_secs_f64(),
         synced.stderr.trim()
     );
-    // and no time bound: the helper holds git's stderr past `BEAD_NET_TIMEOUT`, so a bead that
-    // waited for it would have answered `REMOTE_UNREACHABLE` above, however fast the machine
 }

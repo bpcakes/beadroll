@@ -1,6 +1,3 @@
-//! Independent lifetimes of a link's git processes. Fetch replaces the object writers;
-//! repository replacement also ends the reader and ref writer. A publication owns its tree batch.
-
 use std::path::Path;
 
 use beadroll_git::{Env, Hasher, NoAnswer, Objects, Refs, Trees};
@@ -23,14 +20,11 @@ impl Helpers {
         }
     }
 
-    /// Writers started before a fetch cannot see the pack it brings. The reader and ref writer
-    /// look up objects afresh and remain usable across fetches.
     pub(super) fn before_fetch(&mut self) {
         self.hasher = Restarting::Needed;
         self.prepared_trees = None;
     }
 
-    /// Warm the writers after a successful fetch, including one that found no published head.
     pub(super) fn after_fetch(&mut self, env: &Env) {
         self.hasher = Restarting::started(Hasher::start(env));
         self.prepared_trees = Trees::start(env).ok();
@@ -53,7 +47,6 @@ impl Helpers {
         })
     }
 
-    /// Transfer the warmed batch to this publication; its exit drops it on success or failure.
     pub(super) fn trees(&mut self, env: &Env) -> TreeBatch {
         match self.prepared_trees.take() {
             Some(trees) => TreeBatch::Batch(trees),
@@ -70,8 +63,6 @@ impl Helpers {
     }
 }
 
-/// Hash and ref writers retry on the next request after a failed start or answer. This request
-/// still returns NoAnswer so the caller can run its established standalone fallback.
 #[derive(Debug)]
 enum Restarting<T> {
     Needed,
@@ -110,8 +101,6 @@ impl<T> Restarting<T> {
     }
 }
 
-/// A failed tree batch stays on standalone mktree for the rest of this publication, unless the
-/// tree rebuild after a failed reuse explicitly retries it. It does not restart for each tree.
 pub(super) enum TreeBatch {
     Batch(Trees),
     Standalone,

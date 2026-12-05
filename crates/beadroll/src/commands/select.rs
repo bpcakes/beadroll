@@ -1,6 +1,3 @@
-//! The issues `list` and `ready` show: filtered, limited and laid out as rows, and what `ready`
-//! says when it has none to show.
-
 use beadroll_core::code::Code;
 use beadroll_core::event::{DONE, Field, PARENT_CHILD, status};
 use beadroll_core::json::{Int, Value};
@@ -14,9 +11,6 @@ use super::args::{parse_priority_arg, resolve_arg};
 use super::statuses::EVERY_STATUS;
 use super::{Failure, Line, Tone, holds_nothing, split_list};
 
-/// The filters shared by `list` and `ready`, as given. Command-line text that is not UTF-8 matches
-/// nothing (`args.rs`): the values that are UTF-8 are kept, and `unmatched` says that a filter
-/// asked for something no issue can have.
 #[derive(Default)]
 pub(crate) struct Filters {
     pub(crate) status: Vec<String>,
@@ -29,28 +23,20 @@ pub(crate) struct Filters {
     pub(crate) title_contains: Option<String>,
     pub(crate) id: Vec<String>,
     pub(crate) parent: Option<OsString>,
-    /// A filter no issue can pass, as one whose every value was not UTF-8.
     pub(crate) unmatched: bool,
 }
 
-/// The issues the filters select, ordered by priority, creation time and key. A parent that names
-/// no issue and a priority that is none are errors, never an empty answer: both are read before
-/// anything is filtered.
 pub(crate) fn select<'s>(st: &'s State, filters: &Filters) -> Result<Vec<&'s Issue>, Failure> {
     let mut items = matching(st, filters)?;
     beadroll_core::query::sort_for_listing(&mut items);
     Ok(items)
 }
 
-/// The issues matching the listing filters, in traversal order.
 pub(super) fn matching<'s>(st: &'s State, filters: &Filters) -> Result<Vec<&'s Issue>, Failure> {
-    // an empty assignee is no one named: refused, never every issue instead
     if filters.assignee.as_deref().is_some_and(holds_nothing) {
         return Err(Failure::new(Code::Validation, "--assignee needs a name"));
     }
     let statuses = split_list(&filters.status);
-    // `--status all` names every status; `--all` only lifts the default that leaves done and
-    // deferred issues out, so that statuses named beside it still filter
     let every_status = statuses.iter().any(|s| s == EVERY_STATUS);
     let parent = match &filters.parent {
         Some(key) => Some(Target::Id(resolve_arg(st, key)?.uid())),
@@ -117,8 +103,6 @@ pub(super) fn matching<'s>(st: &'s State, filters: &Filters) -> Result<Vec<&'s I
     Ok(items)
 }
 
-/// The first `limit` items, all of them for a limit of 0, and how many that left out; a negative
-/// limit leaves that many off the end.
 pub(crate) fn first<T>(items: Vec<T>, limit: &Int) -> (Vec<T>, usize) {
     let limit = limit.as_i128();
     let len = items.len();
@@ -130,8 +114,6 @@ pub(crate) fn first<T>(items: Vec<T>, limit: &Int) -> (Vec<T>, usize) {
     (items.into_iter().take(keep).collect(), len - keep)
 }
 
-/// `issues` as a listing answers them: each one's brief, in order, and each one's [`row`], or the
-/// single line `empty` when there are none.
 pub(crate) fn listed(st: &State, issues: &[&Issue], empty: &str) -> (Value, Vec<Line>) {
     let briefs = Value::Array(issues.iter().map(|i| Value::from(st.brief(i))).collect());
     let mut lines: Vec<Line> = issues.iter().map(|i| row(st, i)).collect();
@@ -141,20 +123,6 @@ pub(crate) fn listed(st: &State, issues: &[&Issue], empty: &str) -> (Value, Vec<
     (briefs, lines)
 }
 
-/// What `bead ready` says when it lists nothing, and why when `open` has issues: those in its scope
-/// and under its filters that `bead list` shows unasked, neither done nor deferred, none of them
-/// ready. Each count stands beside the command that lists its issues, and a count of none is left
-/// out:
-///
-/// - blocked, as `held` judges ([`State::readiness`], by which `ready` left the issue out and
-///   `bead blocked` lists it): a prerequisite of its own or of an ancestor, or, for an epic, a
-///   child that is not done;
-/// - held, by a claim or by an offline one not yet settled, as `bead claims` lists both;
-/// - neither, kept back by its status alone: one other than open, or one two writers dispute, as
-///   `bead list` shows it.
-///
-/// An issue both blocked and held is in both counts. A deferred issue is in none, being put off
-/// rather than waiting, so that with no issue in `open` the answer is the plain line.
 pub(crate) fn nothing_ready<'a>(
     held: &Readiness<'_>,
     open: impl Iterator<Item = &'a Issue>,
@@ -182,8 +150,6 @@ pub(crate) fn nothing_ready<'a>(
     format!("Nothing is ready: {}", reasons.join(", "))
 }
 
-/// An issue's one-line summary ([`State::row`]) as parts: its status icon, id and priority
-/// toned, its type and branch dim, its assignee and any conflict marked.
 pub(crate) fn row(st: &State, issue: &Issue) -> Line {
     let row = st.row(issue);
     let mut line = Line::new()

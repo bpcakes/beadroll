@@ -1,6 +1,3 @@
-//! G02: a committed `.beadroll.json` could bind a checkout to another
-//! repository's URL-derived store and redirect an existing store's remote.
-
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -11,7 +8,6 @@ use beadroll_test_support::{
 };
 use sha2::{Digest as _, Sha256};
 
-/// A clone of `origin` carrying a committed .beadroll.json, pushed to its origin.
 fn seed_repo(sandbox: &Sandbox, name: &str, origin: &Path, config: &Json) -> PathBuf {
     let checkout = sandbox.clone(name, Some(origin));
     std::fs::write(checkout.join(".beadroll.json"), json_line(config) + "\n").unwrap();
@@ -25,8 +21,6 @@ fn seed_repo(sandbox: &Sandbox, name: &str, origin: &Path, config: &Json) -> Pat
     checkout
 }
 
-/// The names of the refs the bare repository `bare` holds, one a line; what
-/// git printed, whether or not it succeeded.
 fn journal_refs(bare: &Path) -> String {
     let output = beadroll_test_support::git_command()
         .arg("--git-dir")
@@ -38,7 +32,6 @@ fn journal_refs(bare: &Path) -> String {
     String::from_utf8(output.stdout).expect("git's output is UTF-8")
 }
 
-/// SHA-256 of `data` as lowercase hexadecimal, independently computing the workspace id.
 fn sha256_hex(data: &[u8]) -> String {
     Sha256::digest(data)
         .iter()
@@ -46,20 +39,15 @@ fn sha256_hex(data: &[u8]) -> String {
         .collect()
 }
 
-/// The exit status and, for a failure, the reported error code.
 fn outcome(run: &Run) -> (i32, Option<String>) {
     let status = run.returncode();
     (status, (status != 0).then(|| code(run)))
 }
 
-/// The first `count` Unicode scalar values of `text`.
 fn head(text: &str, count: usize) -> String {
     text.chars().take(count).collect()
 }
 
-/// G02: a committed .beadroll.json naming another repository's URL-derived workspace id (plus
-/// a remote of its own) binds the checkout to that repository's existing store, reads it,
-/// publishes it to the config's remote, and leaves that store's remembered remote switched.
 #[test]
 fn foreign_derived_workspace_id_is_refused() {
     let sandbox = crate::sandbox();
@@ -85,7 +73,6 @@ fn foreign_derived_workspace_id_is_refused() {
     seed_repo(&sandbox, "hostile-seed", &attacker_bare, &hostile);
     let victim_in_m = sandbox.clone("victim-in-m", Some(&attacker_bare));
 
-    // A routine read inside the attacker's checkout must not reach the victim's store.
     let ready = victim.cmd(["ready", "--json"]).cwd(&victim_in_m).run();
     assert_eq!(
         outcome(&ready),
@@ -94,7 +81,6 @@ fn foreign_derived_workspace_id_is_refused() {
         ready.returncode(),
         head(&ready.stdout, 200)
     );
-    // A routine sync must not publish the victim's journal to the config's remote.
     let sync = victim.cmd(["sync", "--json"]).cwd(&victim_in_m).run();
     assert_ne!(
         sync.returncode(),
@@ -105,7 +91,6 @@ fn foreign_derived_workspace_id_is_refused() {
         !journal_refs(&collect).contains("refs/beads/journal"),
         "the victim's journal was published to the config's own remote"
     );
-    // The victim's own checkout still coordinates through its real origin.
     let origin = sandbox.origin().canonicalize().unwrap();
     assert_eq!(
         json_member(
@@ -123,9 +108,6 @@ fn foreign_derived_workspace_id_is_refused() {
         .collect();
     assert!(ids.contains(&&Json::from(secret.as_str())), "{ids:?}");
 
-    // Control: an `init --tracked` config (a uuid7 workspace) copied into a repository with a
-    // different origin still joins the same tracker, so the fix does not block the supported
-    // sharing path.
     let a = Machine::new(&sandbox, "a");
     let coordination = sandbox.bare("coordination.git");
     a.bead([
@@ -156,8 +138,6 @@ fn foreign_derived_workspace_id_is_refused() {
     );
 }
 
-/// G02: editing a committed .beadroll.json `remote` to a different endpoint silently
-/// republishes an existing store's journal there; the change must require consent.
 #[test]
 fn tracked_remote_change_does_not_silently_move_an_existing_store() {
     let sandbox = crate::sandbox();
@@ -194,15 +174,12 @@ fn tracked_remote_change_does_not_silently_move_an_existing_store() {
         !journal_refs(&evil).contains("refs/beads/journal"),
         "the journal was republished to the config's new remote"
     );
-    // Consent through an explicit --remote is still honoured.
     assert_eq!(
         a.run(["sync", "--remote", path_text(&evil), "--json"])
             .returncode(),
         0,
         "an explicit --remote switch was refused"
     );
-    // So is the documented switch, `init --tracked --remote` (the route the CONFIG error
-    // names).
     a.bead(["init", "--tracked", "--remote", path_text(&third)]);
     let switched = a.run(["sync", "--json"]);
     assert_eq!(

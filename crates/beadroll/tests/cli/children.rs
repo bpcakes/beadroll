@@ -1,7 +1,3 @@
-//! Child processes inherit only standard input, output and error. These tests also pin which git
-//! processes bead starts, their arguments and timing, and the equivalence of in-process object
-//! reads to git's answers.
-
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -11,9 +7,6 @@ use beadroll_test_support::{
     parse_json, shell_quoted,
 };
 
-/// bead started with descriptor 7 open, as a caller's pipe or a make jobserver would be, writes
-/// through git; a git first on PATH notes, each time bead starts it, whether descriptor 7 reached
-/// it, then runs the real one.
 #[test]
 fn git_inherits_no_descriptor_beyond_the_standard_three() {
     let sandbox = crate::sandbox();
@@ -23,7 +16,6 @@ fn git_inherits_no_descriptor_beyond_the_standard_three() {
     std::fs::create_dir(&shims).unwrap();
     let log = sandbox.root().join("descriptor-7.log");
     let script = format!(
-        // the probe runs in a subshell: dash leaves the whole script when a redirection of `:` fails
         "#!/bin/sh\nif ( : >&7 ) 2>/dev/null; then echo inherited >> {log}; else echo closed >> \
          {log}; fi\nexec {git} \"$@\"\n",
         log = shell_quoted(&log),
@@ -56,8 +48,6 @@ fn git_inherits_no_descriptor_beyond_the_standard_three() {
     assert!(seen.iter().all(|s| *s == "closed"), "{seen:?}");
 }
 
-/// A git first on PATH that notes each git bead starts, by its first argument, then runs the
-/// real one.
 struct Counted {
     path: OsString,
     log: PathBuf,
@@ -80,7 +70,6 @@ impl Counted {
         Counted { path, log }
     }
 
-    /// What `bead` did, and the gits it started, sorted.
     fn run(&self, bead: Invocation<'_>) -> (Run, Vec<String>) {
         std::fs::write(&self.log, "").unwrap();
         let run = bead.env("PATH", &self.path).run();
@@ -91,11 +80,6 @@ impl Counted {
     }
 }
 
-/// Pins the number and arguments of git invocations. A read asks for checkout facts, origin
-/// configuration and committed configuration. Sync adds transport settings, fetch, one ref
-/// transaction and persistent object readers and writers. Publishing adds the transaction's HEAD
-/// lookup, commit and push, reusing the ref writer. A git wrapper records each invocation, catching
-/// accidental fallback to one process per question.
 #[test]
 fn a_command_starts_the_consolidated_gits_and_no_others() {
     let sandbox = crate::sandbox();
@@ -143,12 +127,6 @@ fn a_command_starts_the_consolidated_gits_and_no_others() {
     assert_eq!(started(&["claim", &key, "--json"]), write);
 }
 
-/// Discovery reads the committed `.beadroll.json` only where the tree has none, and starts that
-/// `cat-file` beside its other two gits where the directory bead starts in shows none (X11): a
-/// tracked checkout starts none, from its top or below, nor does a tree whose `.beadroll.json` is
-/// a dangling link or not JSON, which discovery refuses first, each refusal as before; a tree
-/// without one reads the committed copy, from a subdirectory too, and resolves to the same
-/// tracker.
 #[test]
 fn discovery_reads_the_committed_configuration_only_where_the_tree_has_none() {
     let sandbox = crate::sandbox();
@@ -186,10 +164,6 @@ fn discovery_reads_the_committed_configuration_only_where_the_tree_has_none() {
     std::fs::remove_file(&file).unwrap();
     std::fs::write(&file, "{").unwrap();
     refused("is not valid JSON");
-    // Where the directory tells nothing (`GIT_DIR` names the repository), the committed copy is
-    // read beside the other gits whatever the tree holds, and its answer is used only where the
-    // tree has no file: a tree whose file names a derived-looking workspace is refused for that
-    // file, not listed through the committed copy's workspace.
     std::fs::write(&file, r#"{"workspace": "0123456789abcdef"}"#).unwrap();
     let elsewhere = m.checkout().join(".git");
     let discovered = |git_dir: bool| {
@@ -215,8 +189,6 @@ fn discovery_reads_the_committed_configuration_only_where_the_tree_has_none() {
     assert_eq!(seen, committed);
 }
 
-/// After fetch, keep the fetched head and delete the private fetch ref in one transaction. The
-/// wrapper records both the invocation and its input; G16 checks the concurrent fetch retries.
 #[test]
 fn the_refs_a_fetch_leaves_are_set_in_one_transaction() {
     let sandbox = crate::sandbox();
@@ -277,9 +249,6 @@ fn the_refs_a_fetch_leaves_are_set_in_one_transaction() {
     assert!(temporary.is_empty(), "{temporary}");
 }
 
-/// Transport settings are read when a link is made, after a write's transaction. A git wrapper
-/// adds an `insteadOf` rule when the transaction asks for HEAD, after workspace discovery but
-/// before publication. The subsequent push must use it, and another machine must see the write.
 #[test]
 fn a_publish_goes_by_the_transport_settings_of_when_its_link_is_made() {
     let sandbox = crate::sandbox();
@@ -323,9 +292,6 @@ fn a_publish_goes_by_the_transport_settings_of_when_its_link_is_made() {
     );
 }
 
-/// If persistent git processes cannot answer, fall back to individual git invocations. A wrapper
-/// immediately ends every git whose standard input is a pipe. Machine a writes, claims and syncs
-/// through the fallback; machine b must see the same state.
 #[test]
 fn with_no_kept_git_every_question_uses_a_separate_git_call() {
     let sandbox = crate::sandbox();
@@ -374,10 +340,6 @@ fn with_no_kept_git_every_question_uses_a_separate_git_call() {
     }
 }
 
-/// Read the event's branch when its transaction starts under the store lock, and again for each
-/// ownership round. A failpoint pauses after discovery but before the transaction reads HEAD; the
-/// test switches branches there. Both create and claim must record the branch selected after
-/// discovery.
 #[test]
 fn the_branch_an_event_records_is_read_when_its_transaction_starts() {
     let sandbox = crate::sandbox();
@@ -407,10 +369,6 @@ fn the_branch_an_event_records_is_read_when_its_transaction_starts() {
     assert_eq!(branches(&key).last(), Some(&Json::from("during-claim")));
 }
 
-/// Git ignores extensions when `core.repositoryformatversion` is absent, so a SHA-256 sync
-/// repository missing that setting is read as SHA-1 and must be rebuilt. The test removes it and
-/// verifies sync restores a SHA-256 repository. The project is created with `git init` so this
-/// also runs under git 2.40.
 #[test]
 fn a_sync_git_whose_config_lost_its_format_version_is_made_again() {
     let sandbox = crate::sandbox();

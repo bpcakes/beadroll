@@ -1,11 +1,6 @@
-//! Directory trees a test copies or walks: a whole tree copied as it is, every path under one, and
-//! the journal segments of a store or of one machine's journal.
-
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// The journal segments in the folder `dir`, its `*.jsonl`, sorted by name: one machine's journal.
-/// A folder that cannot be read fails the test, never passing for one with no segment.
 pub fn segments_in(dir: &Path) -> Vec<PathBuf> {
     let entries = std::fs::read_dir(dir)
         .unwrap_or_else(|error| panic!("a journal's folder {}: {error}", dir.display()));
@@ -17,7 +12,6 @@ pub fn segments_in(dir: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// Every journal segment in the store `store`, `events/*/*.jsonl`, sorted by path.
 pub fn segments(store: &Path) -> Vec<PathBuf> {
     let events = store.join("events");
     let replicas = std::fs::read_dir(&events)
@@ -30,8 +24,6 @@ pub fn segments(store: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// `to`, which must not exist yet, becomes a copy of the directory `from`, its files' modes and
-/// times kept (`cp -pR`): a machine's home cloned to make a twin, say.
 pub fn copy_tree(from: &Path, to: &Path) {
     assert!(!to.exists(), "{} exists", to.display());
     let status = Command::new("cp")
@@ -43,15 +35,12 @@ pub fn copy_tree(from: &Path, to: &Path) {
     assert!(status.success(), "cp -pR {} failed", from.display());
 }
 
-/// Every path under `dir`, `dir` itself not among them: depth first, each directory before what
-/// it holds, symbolic links listed and not followed.
 pub fn descendants(dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     gather(dir, &mut found);
     found
 }
 
-/// [`descendants`] of `dir`, appended to `found`.
 fn gather(dir: &Path, found: &mut Vec<PathBuf>) {
     let entries = std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
     for entry in entries {
@@ -68,8 +57,6 @@ fn gather(dir: &Path, found: &mut Vec<PathBuf>) {
 mod tests {
     use super::{copy_tree, descendants};
 
-    /// A copy holds what its source does; a walk lists each directory before what it holds and a
-    /// link without what it points at.
     #[test]
     fn a_tree_copied_is_walked_as_its_source() {
         let root = tempfile::tempdir().expect("a scratch directory");

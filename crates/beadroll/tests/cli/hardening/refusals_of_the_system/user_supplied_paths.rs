@@ -1,6 +1,3 @@
-//! V6: an operating-system error on a user path returns IO with exit 1 and writes nothing. Export
-//! creates missing parent directories. Skip permission-denial checks under root.
-
 use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
@@ -8,8 +5,6 @@ use std::path::{Path, PathBuf};
 use beadroll_test_support::{Machine, failure_code, json_member, printed_id, skipped_as_root};
 use rustix::fs::{Access, access};
 
-/// Splits text at newline, CRLF, carriage return, vertical tab, form feed, U+001C–U+001E, U+0085,
-/// U+2028 and U+2029, without a final empty line.
 fn line_count(text: &str) -> usize {
     let breaks = [
         '\n', '\r', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\u{85}', '\u{2028}', '\u{2029}',
@@ -31,16 +26,10 @@ fn line_count(text: &str) -> usize {
     count + usize::from(open)
 }
 
-/// `path` as the command line takes it.
 fn arg(path: &Path) -> &str {
     path.to_str().expect("a UTF-8 path")
 }
 
-/// Verified (V6): an OSError on a user-supplied input path is answered with code IO and exit 1
-/// and writes nothing. The review ran 6 kinds (ENOENT, EISDIR, EACCES, ELOOP, ENAMETOOLONG,
-/// ENOTDIR) x 5 commands (update --description-file, create --description-file, comments add -f,
-/// import, update --claim --description-file): 30/30 IO exit 1, no traceback, the journal event
-/// count unchanged and no claim taken.
 #[test]
 fn oserror_on_a_user_supplied_input_path_is_io_and_writes_nothing() {
     if skipped_as_root("chmod 0 does not deny access, so EACCES cannot be produced") {
@@ -98,9 +87,6 @@ fn oserror_on_a_user_supplied_input_path_is_io_and_writes_nothing() {
     std::fs::set_permissions(&noread, Permissions::from_mode(0o600)).unwrap();
 }
 
-/// V6: unusable export paths report IO for EISDIR, EACCES, ENAMETOOLONG and ENOTDIR; missing
-/// parent directories are created. Check `/dev/stdout` only when the test cannot write `/dev`,
-/// since atomic replacement must fail there.
 #[test]
 fn export_output_path_errors_are_io_and_missing_parents_are_created() {
     if skipped_as_root("chmod 0 does not deny access, so EACCES cannot be produced") {

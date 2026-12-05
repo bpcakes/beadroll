@@ -1,11 +1,7 @@
-//! A listing its `--limit` cut short says so in its text: how many it left out and how to see
-//! them, where it used to show the page as though it were the whole list (roll-otwh).
-
 use beadroll_test_support::{Machine, Sandbox, json, json_line};
 
 use super::fixtures::{machine, ok, record};
 
-/// The note that ends a listing which left `count` of a `kind` out.
 fn not_shown(count: usize, kind: &str) -> String {
     let (plural, pronoun) = if count == 1 {
         ("", "it")
@@ -15,7 +11,6 @@ fn not_shown(count: usize, kind: &str) -> String {
     format!("{count} {kind}{plural} not shown (--limit 0 shows {pronoun})")
 }
 
-/// A machine whose tracker holds `count` open issues nobody holds, imported in one command.
 fn with_open_issues(sandbox: &Sandbox, count: usize) -> Machine {
     let a = machine(sandbox, "a");
     let records: String = (1..=count)
@@ -33,15 +28,10 @@ fn with_open_issues(sandbox: &Sandbox, count: usize) -> Machine {
     a
 }
 
-/// The lines `bead ARGS` printed on `machine`.
 fn lines(machine: &Machine, args: &[&str]) -> Vec<String> {
     ok(machine, args).lines().map(str::to_owned).collect()
 }
 
-/// A bare `bead list` past its default of fifty ends with how many more there are, one left out
-/// in the singular, and a limit that leaves every issue out says that alone rather than that there
-/// are none; a list that shows every issue says nothing more; and `--json` is as it was, the page
-/// with its `total` and `has_more`.
 #[test]
 fn a_list_cut_short_by_its_limit_says_how_many_it_left_out() {
     let sandbox = crate::sandbox();
@@ -62,7 +52,6 @@ fn a_list_cut_short_by_its_limit_says_how_many_it_left_out() {
             "{args:?}"
         );
     }
-    // a limit that leaves every issue out says so alone, not that there are none
     let none = lines(&a, &["list", "--limit", "-52"]);
     assert_eq!(none, [not_shown(52, "issue")]);
     let listed = a.bead(["list"]).expect("a list");
@@ -74,8 +63,6 @@ fn a_list_cut_short_by_its_limit_says_how_many_it_left_out() {
     assert_eq!(listed["has_more"].as_bool(), Some(true));
 }
 
-/// `bead ready --limit N` says how many ready issues it left out, and `bead log`, which shows the
-/// last thirty events unless told otherwise, how many earlier ones; neither changes its `--json`.
 #[test]
 fn ready_and_log_cut_short_by_their_limit_say_how_many_they_left_out() {
     let sandbox = crate::sandbox();

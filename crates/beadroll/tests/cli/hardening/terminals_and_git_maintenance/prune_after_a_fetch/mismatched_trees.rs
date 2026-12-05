@@ -1,11 +1,6 @@
-//! Well-formed trees under another tree's name must not silently remove a machine's journal
-//! from the published tip (roll-dih8.31), even when that machine never syncs again.
-
 use super::*;
 use beadroll_test_support::{executable, git_on_path, shell_quoted};
 
-/// AJ02: a mismatched root fails either the manifest read or the listing. Both failures must
-/// rebuild, even when the persistent reader is unavailable, and leave b's journal for a fresh c.
 #[test]
 fn a_mismatched_root_is_local_damage_with_or_without_its_manifest() {
     for how in [Harm::OtherTree { empty: true }, Harm::OnlyManifest] {
@@ -48,7 +43,6 @@ fn a_mismatched_subtree_is_rebuilt_before_a_fresh_machine_syncs() {
         let sandbox = crate::sandbox();
         let (run, a) = sync_harming(&sandbox, B_FOLDER, Harm::OtherTree { empty });
         assert_rebuilt_and_synced(&run, &a);
-        // b never runs again: c can recover its issue only from the current published tip.
         let c = Machine::new(&sandbox, "c");
         c.bead(["sync"]);
         assert_eq!(a.export(), c.export());
@@ -57,8 +51,6 @@ fn a_mismatched_subtree_is_rebuilt_before_a_fresh_machine_syncs() {
     }
 }
 
-/// A commit with an uppercase tree name is valid to git, but the persistent listing leaves it
-/// to ls-tree before reading any subtree. That fallback must check the subtrees itself.
 #[test]
 fn a_mismatched_subtree_reached_only_by_git_is_local_damage() {
     let sandbox = crate::sandbox();
@@ -85,8 +77,6 @@ fn a_mismatched_subtree_reached_only_by_git_is_local_damage() {
     assert_eq!(a.export(), c.export());
 }
 
-/// The standalone tree read must reject the same mismatch when no persistent reader can answer.
-/// Its log proves that this command read the harmed tree through cat-file tree before rebuilding.
 #[test]
 fn a_mismatched_subtree_without_a_kept_reader_is_local_damage() {
     for empty in [true, false] {
@@ -125,15 +115,12 @@ fn a_mismatched_subtree_without_a_kept_reader_is_local_damage() {
             "{reads}"
         );
         assert_rebuilt_and_synced(&run, &a);
-        // b never runs again, so the current published tip must still carry its journal for c.
         let c = Machine::new(&sandbox, "c");
         c.bead(["sync"]);
         assert_eq!(a.export(), c.export());
     }
 }
 
-/// Refuses only the persistent object reader, as children.rs refuses kept git processes, and
-/// records each standalone tree read. The real git still supplies every object and tree byte.
 fn refuse_kept_reader(sandbox: &Sandbox, a: &mut Machine, log: &Path) {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let git = git_on_path();

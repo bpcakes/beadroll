@@ -1,5 +1,3 @@
-//! Owns state while applying events. Temporary dependency holes never leave a batch.
-
 use std::collections::HashSet;
 
 use super::{Names, apply_one, finish, finish_some};
@@ -36,7 +34,6 @@ impl Batch {
         )
     }
 
-    /// Replay can retry exhausted takeovers without exposing a partially applied State.
     pub(super) fn integrity(&self) -> &[Integrity] {
         &self.state.integrity
     }
@@ -47,7 +44,6 @@ impl Batch {
         self.state
     }
 
-    /// Incremental application derives only what this batch can have changed.
     pub(crate) fn finish_some(mut self, knowledge: Knowledge, doing: &[Box<Rest>]) -> State {
         self.state.knowledge = knowledge;
         finish_some(&mut self.state, doing);

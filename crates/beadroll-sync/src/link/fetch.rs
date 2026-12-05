@@ -1,10 +1,3 @@
-//! Fetching the coordination ref into `sync.git`. Every bead process of a store fetches at its own
-//! time, outside the store lock or under it, each into a ref of its own under `refs/beads/fetch/`
-//! that it deletes once it has kept what it fetched. git's checks of a fetch read every ref, so a
-//! fetch can find another process's fetch ref gone between listing it and reading it, or the
-//! directory of its own removed while it makes it, which git reports as a bad object or a ref it
-//! cannot lock. Such a fetch lost nothing and is tried again: the other fetch is over by then.
-
 use std::ffi::{OsStr, OsString};
 use std::time::Duration;
 
@@ -20,36 +13,20 @@ use beadroll_store::{Failpoints, Fired, hex_token, object_format};
 use super::Link;
 use crate::error::Error;
 
-/// Where each bead process of a store fetches the coordination ref, into a ref of its own.
 const FETCH_REFS: &str = "refs/beads/fetch/";
 
-/// How many times a fetch is tried that loses to other processes' fetches each time.
 const FETCH_ATTEMPTS: u32 = 5;
 
 impl Link<'_> {
-    /// Fetches exactly the coordination ref: its head, or `None` if nobody has published. The
-    /// manifest must name this workspace in format 1. A fetch that lost to another process's
-    /// fetch is tried again, `FETCH_ATTEMPTS` times in all.
-    ///
-    /// Failpoints: `fetch.result` (`error(CODE)` fails the fetch) at its start; `fetch.retry`
-    /// before each wait to try again (`skip` waits not at all); `fetch.fetched` once a fetch has
-    /// brought a head, before its tip is read.
     pub fn fetch(&mut self) -> Result<Option<String>, Error> {
         if let Some(Fired::Error(code)) = self.ws.settings.failpoints.hit("fetch.result") {
             return Err(Error::injected(code, "fetch.result"));
         }
-        // what this fetch brings may be in a pack a `hash-object` or `mktree` started earlier
-        // would not see
         self.helpers.before_fetch();
         self.prepare_repository()?;
-        // the reader starts while the fetch runs, ready when it is done: it finds names and
-        // objects afresh at each question
         self.helpers.objects.start();
         let mut attempt = 1;
         let (proc, mine) = loop {
-            // Into a ref of this process's own: git fetch updates its destination only if it still
-            // holds the value it read first, and every bead process of this store fetches at its
-            // own time.
             let mine = format!("{FETCH_REFS}{}-{}", std::process::id(), hex_token(8));
             let proc = self.fetch_into(&mine)?;
             let said = String::from_utf8_lossy(&proc.stderr);
@@ -59,13 +36,11 @@ impl Link<'_> {
             {
                 break (proc, mine);
             }
-            // that other fetch is over in a moment, its ref gone from the next listing
             wait_to_fetch_again(attempt, &self.ws.settings.failpoints);
             attempt += 1;
         };
         let nothing = !proc.success() && found_nothing(&proc.stderr);
         if proc.success() || nothing {
-            // the writers start once the fetch's pack is in place, ready when the round writes
             self.helpers.after_fetch(&self.env);
         }
         if !proc.success() {
@@ -73,14 +48,11 @@ impl Link<'_> {
         }
         self.ws.settings.failpoints.hit("fetch.fetched");
         let tip = self.fetched_tip(&mine)?;
-        // keeps what was fetched reachable
         self.keep_fetched(&tip, &mine)?;
         self.check_manifest(&tip)?;
         Ok(Some(tip))
     }
 
-    /// `git fetch` of the coordination ref into `mine`, from the remote defined for the link,
-    /// whatever its exit status.
     fn fetch_into(&self, mine: &str) -> Result<Output, Error> {
         let refspec = format!("+{}:{mine}", self.ref_name);
         Ok(self
@@ -98,8 +70,6 @@ impl Link<'_> {
             .run()?)
     }
 
-    /// Whether sync.git has an object format different from `wanted`. Trust a supported config
-    /// naming the wanted format; otherwise ask git. A failed query does not establish a mismatch.
     fn stored_format_differs(&self, wanted: &str) -> Result<bool, Error> {
         match stored_format(&self.git_dir) {
             StoredFormat::Absent => Ok(false),
@@ -111,15 +81,10 @@ impl Link<'_> {
         }
     }
 
-    /// `sync.git`, in the project's object format: made if it is not there, made again if it was
-    /// made in another.
     fn prepare_repository(&mut self) -> Result<(), Error> {
         if self.object_format.is_none() {
-            // sync.git hashes like the project, not like this machine's default
             let wanted = object_format(&self.ws.settings)?.unwrap_or_default();
             if !wanted.is_empty() && self.stored_format_differs(&wanted)? {
-                // made in another format it can never exchange objects with the remote; it holds
-                // nothing that is not also in events/ or on the remote, so it is made again
                 self.before_replacement();
                 let stale = self
                     .git_dir
@@ -137,9 +102,6 @@ impl Link<'_> {
         self.ensure_repository()
     }
 
-    /// A missing or unfinished `sync.git` (a failed or interrupted init) completed in place, with no
-    /// template (the user's hooks are for their repositories) and private modes. Two processes may
-    /// race here; whichever loses finds the directory in place.
     fn ensure_repository(&self) -> Result<(), Error> {
         let complete = ["HEAD", "objects", "refs"]
             .iter()
@@ -217,7 +179,6 @@ impl Link<'_> {
             });
         }
         let version = parsed.get("format").cloned().unwrap_or(Value::Null);
-        // Only integer 1 denotes format 1; boolean true and float 1.0 do not.
         if !matches!(&version, Value::Int(n) if n.as_i64() == Some(FORMAT)) {
             return Err(Error::FormatUnsupported(format!(
                 "{shown_ref} on {url} is in format {}; this version of bead reads format {FORMAT} \
@@ -229,9 +190,6 @@ impl Link<'_> {
     }
 }
 
-/// The wait before a fetch that lost to another process's fetch is tried again: `U(10, 50) ms ×
-/// attempt`, enough for that fetch to be over, short even under the store lock. The `fetch.retry`
-/// failpoint passes here (`skip` waits not at all).
 fn wait_to_fetch_again(attempt: u32, failpoints: &Failpoints) {
     if failpoints.hit("fetch.retry") == Some(Fired::Skip) {
         return;
@@ -240,7 +198,6 @@ fn wait_to_fetch_again(attempt: u32, failpoints: &Failpoints) {
     std::thread::sleep(Duration::from_secs_f64(seconds));
 }
 
-/// Whether a failed fetch found no coordination ref: nobody has published.
 fn found_nothing(stderr: &[u8]) -> bool {
     stderr.windows(15).any(|w| w == b"find remote ref")
 }

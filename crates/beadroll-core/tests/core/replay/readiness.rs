@@ -1,11 +1,3 @@
-//! `State::readiness`, every issue judged at once (roll-lqjj.19), against the blocker lists
-//! `State::open_blockers` builds issue by issue, and `State::is_blocked`, the same question asked of
-//! one issue; every issue's list made at once (`State::blocker_lists`, roll-lqjj.24) against its
-//! list made alone, and the `blocked` of details made together (`State::details_of`) against each
-//! detail made alone: deep chains, lattices, shared and second parents, merged parent cycles, done
-//! and disputed ancestors and targets, epics beside plain parents, claims, blockers outside a scoped
-//! subtree, and random graphs. `State::ready` keeps its order and `open_blockers` its lists.
-
 use std::collections::BTreeSet;
 
 use beadroll_core::event::{DONE, Field};
@@ -16,7 +8,6 @@ use beadroll_test_support::{Json, json};
 
 use super::properties::fixture::{Fixture, fields, issue};
 
-/// Adds a dependency of `kind` from `from` to `to` after the last event.
 fn link(f: &mut Fixture, from: &str, to: &str, kind: &str) {
     let last = f.last();
     f.event(
@@ -28,28 +19,23 @@ fn link(f: &mut Fixture, from: &str, to: &str, kind: &str) {
     );
 }
 
-/// Makes `child` a child of `parent`.
 fn adopt(f: &mut Fixture, child: &str, parent: &str) {
     link(f, child, parent, "parent-child");
 }
 
-/// Makes `issue` wait for `prerequisite`.
 fn wait(f: &mut Fixture, issue: &str, prerequisite: &str) {
     link(f, issue, prerequisite, "blocks");
 }
 
-/// Does `op` to `uid` after the last event, on `seed`.
 fn apply(f: &mut Fixture, op: &str, uid: &str, data: Json) {
     let last = f.last();
     f.event(op, Some(uid), "seed", &[&last], data);
 }
 
-/// Sets the status of `uid`.
 fn status(f: &mut Fixture, uid: &str, status: &str) {
     apply(f, "set", uid, fields(Field::Status, json!(status)));
 }
 
-/// Creates an epic.
 fn epic(f: &mut Fixture, key: &str) -> String {
     let last = f.last();
     f.event(
@@ -61,10 +47,6 @@ fn epic(f: &mut Fixture, key: &str) -> String {
     )
 }
 
-/// Disputes the status of `uid`: two machines of their own (named after `tag`, since a machine's
-/// events must each build on the one before) close and delete it without seeing each other, so the
-/// issue shows the tombstone while its register holds both: two done statuses that still do not
-/// make it done.
 fn dispute(f: &mut Fixture, uid: &str, tag: &str) {
     let last = f.last();
     f.event("close", Some(uid), &format!("a-{tag}"), &[&last], json!({}));
@@ -85,8 +67,6 @@ fn keys(issues: &[&Issue]) -> Vec<String> {
     issues.iter().map(|i| i.key().to_owned()).collect()
 }
 
-/// What `ready` must list by the blocker lists: open, unclaimed, undisputed issues whose list is
-/// empty, inside `beneath` when a scope is given, in listing order.
 fn frontier<'s>(st: &'s State, beneath: Option<&BTreeSet<EventId>>) -> Vec<&'s Issue> {
     let mut items: Vec<&Issue> = st
         .issues()
@@ -98,11 +78,6 @@ fn frontier<'s>(st: &'s State, beneath: Option<&BTreeSet<EventId>>) -> Vec<&'s I
     items
 }
 
-/// Every issue's answer judged with every other and asked on its own against its blocker list, its
-/// list made with every other's against the list made alone, the `blocked` of its detail made with
-/// every other's against the list too, false for a done issue as `bead blocked` leaves it out (the
-/// rest of the detail is `dependents.rs`'s), and `ready`
-/// against the same filter over the lists; the keys of the issues held, in replay order.
 fn agree(st: &State) -> Vec<String> {
     let readiness = st.readiness();
     let lists = st.blocker_lists();
@@ -125,7 +100,6 @@ fn agree(st: &State) -> Vec<String> {
             "{} listed with every issue",
             issue.key()
         );
-        // a done issue is shown held by nothing, as `bead blocked` leaves it out, whatever it lists
         let shown = listed && !st.is_done(issue);
         assert_eq!(
             details.of(issue.hydrated().unwrap()).get("blocked"),
@@ -153,8 +127,6 @@ fn agree(st: &State) -> Vec<String> {
     held
 }
 
-/// `ready` inside `root`'s subtree against the same filter over the lists, restricted to the
-/// subtree.
 fn agree_beneath(st: &State, root: &str) -> Vec<String> {
     let beneath = st.descendants(uid(root));
     let scoped = st.ready(ReadyScope::Subtree(uid(root)));
@@ -162,8 +134,6 @@ fn agree_beneath(st: &State, root: &str) -> Vec<String> {
     keys(&scoped)
 }
 
-/// A chain of `depth` issues, each the child of the one before, under the audit's `au-one`-free
-/// root `au-0`; the uids, top first.
 fn chain(f: &mut Fixture, depth: usize) -> Vec<String> {
     let mut chain = vec![f.create("au-0")];
     for level in 1..depth {
@@ -179,7 +149,6 @@ fn a_chain_is_held_by_its_roots_prerequisite_until_a_done_ancestor_cuts_it_off()
     let mut f = Fixture::new();
     let gate = f.issue.clone();
     let chain = chain(&mut f, 2_000);
-    // plain parents wait for nothing, and nothing holds a chain of them
     assert!(agree(&f.state()).is_empty());
     wait(&mut f, &chain[0], &gate);
     let st = f.state();
@@ -187,7 +156,6 @@ fn a_chain_is_held_by_its_roots_prerequisite_until_a_done_ancestor_cuts_it_off()
     assert_eq!(held.len(), 2_000, "every issue of the chain, not the gate");
     assert!(!held.contains(&"au-one".to_owned()));
     assert_eq!(keys(&st.ready(ReadyScope::All)), ["au-one"]);
-    // the gate in progress, and held: not done, so it still holds
     status(&mut f, &gate, "in_progress");
     apply(
         &mut f,
@@ -196,8 +164,6 @@ fn a_chain_is_held_by_its_roots_prerequisite_until_a_done_ancestor_cuts_it_off()
         json!({"mode": "online", "generation": 1}),
     );
     assert_eq!(agree(&f.state()).len(), 2_000);
-    // a done ancestor's prerequisites are not inherited, and the walk does not pass it: the issues
-    // beneath it are free, the ones above it and it itself still held through its own parent
     apply(&mut f, "close", &chain[1_000], json!({}));
     let st = f.state();
     let held = agree(&st);
@@ -205,7 +171,6 @@ fn a_chain_is_held_by_its_roots_prerequisite_until_a_done_ancestor_cuts_it_off()
     assert!(held.contains(&"au-1000".to_owned()));
     assert!(!held.contains(&"au-1001".to_owned()));
     assert_eq!(st.ready(ReadyScope::All).len(), 999, "au-1001 to au-1999");
-    // the gate closes: nothing holds anything
     apply(&mut f, "close", &gate, json!({}));
     assert!(agree(&f.state()).is_empty());
 }
@@ -228,7 +193,6 @@ fn a_chain_far_deeper_than_a_thread_stack_takes_is_judged_without_recursion() {
         keys(&st.open_blockers(issue(&st, &chain[19_999]))),
         ["au-one"]
     );
-    // every list at once, each the gate, and every detail together held
     let lists = st.blocker_lists();
     assert!(
         (chain.iter()).all(|uid| keys(&lists.of(issue(&st, uid))) == ["au-one"]),
@@ -247,8 +211,6 @@ fn a_chain_far_deeper_than_a_thread_stack_takes_is_judged_without_recursion() {
 
 #[test]
 fn distinct_blockers_gather_down_a_lattice_and_each_issue_lists_every_one_above_it() {
-    // rows of three, each issue the child of two in the row above and waiting for a gate of its
-    // own, so that what an issue inherits grows with its depth and every merge makes a new set
     let mut f = Fixture::new();
     let mut rows: Vec<Vec<String>> = Vec::new();
     for row in 0..6 {
@@ -268,10 +230,8 @@ fn distinct_blockers_gather_down_a_lattice_and_each_issue_lists_every_one_above_
     }
     let st = f.state();
     agree(&st);
-    // its own gate, the two of row 4 it reaches, and all three of every row above them
     let deepest = keys(&st.blocker_lists().of(issue(&st, &rows[5][0])));
     assert_eq!(deepest.len(), 1 + 2 + 3 * 4, "{deepest:?}");
-    // closing a gate frees only what it held, and a done row cuts off what is above it
     let gate = st.resolve("au-gate-0-0").unwrap().uid().to_string();
     apply(&mut f, "close", &gate, json!({}));
     agree(&f.state());
@@ -280,11 +240,8 @@ fn distinct_blockers_gather_down_a_lattice_and_each_issue_lists_every_one_above_
     }
     let st = f.state();
     agree(&st);
-    // its own gate and those of rows 3 and 4 it reaches: the done row 2 is not passed
     let lists = st.blocker_lists();
     assert_eq!(keys(&lists.of(issue(&st, &rows[5][0]))).len(), 1 + 2 + 3);
-    // a done issue of row 2 still lists its own gate, the two of row 1 it reaches and those of row
-    // 0 still open
     assert_eq!(keys(&lists.of(issue(&st, &rows[2][0]))).len(), 1 + 2 + 2);
 }
 
@@ -307,8 +264,6 @@ fn second_and_shared_parents_hold_through_whichever_of_them_is_held() {
         agree(&f.state()),
         ["au-held-parent", "au-child", "au-grandchild", "au-sibling"]
     );
-    // the held parent closed: its own prerequisite still lists it as held, but a done parent's
-    // prerequisite is not inherited, and its status alone never was what held the others
     apply(&mut f, "close", &held, json!({}));
     assert_eq!(agree(&f.state()), ["au-held-parent"]);
     apply(&mut f, "reopen", &held, json!({}));
@@ -334,13 +289,10 @@ fn a_merged_parent_cycle_ends_where_it_leads_back_and_a_self_parent_holds_nothin
     assert!(agree(&f.state()).is_empty());
     wait(&mut f, &m, &gate);
     assert_eq!(agree(&f.state()), ["au-k", "au-m", "au-n", "au-z"]);
-    // the loop broken by a done member: what reaches the prerequisite only through it is free,
-    // while the done member itself is still held through its own parent
     apply(&mut f, "close", &n, json!({}));
     assert_eq!(agree(&f.state()), ["au-m", "au-n"]);
     apply(&mut f, "close", &m, json!({}));
     assert_eq!(agree(&f.state()), ["au-m"], "held by its own prerequisite");
-    // an issue that is its own parent
     let own = f.create("au-own");
     adopt(&mut f, &own, &own);
     let beneath = f.create("au-beneath-own");
@@ -376,7 +328,6 @@ fn done_and_disputed_statuses_count_as_the_lists_count_them() {
         wait(&mut f, &issue, target);
         waiting.push(issue);
     }
-    // a done parent with a prerequisite, and one whose done status is disputed
     let done_parent = f.create("au-done-parent");
     wait(&mut f, &done_parent, &gate);
     apply(&mut f, "close", &done_parent, json!({}));
@@ -424,7 +375,6 @@ fn only_an_epic_waits_for_its_children_and_nothing_inherits_that_wait() {
     let under_nested = f.create("au-under-nested");
     adopt(&mut f, &under_nested, &nested);
     assert_eq!(agree(&f.state()), ["au-epic", "au-nested-epic"]);
-    // children done, deferred and deleted: only an unfinished one counts
     apply(&mut f, "close", &child, json!({}));
     assert_eq!(agree(&f.state()), ["au-epic", "au-nested-epic"]);
     apply(&mut f, "close", &under_nested, json!({}));
@@ -462,8 +412,6 @@ fn claims_and_a_scope_restrict_what_is_listed_and_never_what_holds() {
         ["au-urgent", "au-inside", "au-deeper", "au-twice"],
         "priority first, then creation, the root never among them"
     );
-    // a prerequisite outside the scope holds an issue inside it, through its parent and through a
-    // second parent, and a claimed issue is left out while the walk goes on beneath it
     wait(&mut f, &inside, &gate);
     wait(&mut f, &outsider, &gate);
     apply(
@@ -487,7 +435,6 @@ fn claims_and_a_scope_restrict_what_is_listed_and_never_what_holds() {
         ["au-inside", "au-deeper", "au-twice"]
     );
     assert_eq!(agree_beneath(&st, &inside), ["au-deeper"]);
-    // a claimed issue with issues beneath it: left out, the walk going on to them, and nothing held
     apply(
         &mut f,
         "claim",
@@ -500,8 +447,6 @@ fn claims_and_a_scope_restrict_what_is_listed_and_never_what_holds() {
     assert_eq!(agree_beneath(&st, &inside), ["au-deeper"]);
 }
 
-/// A deterministic generator, one linear congruential step a draw, so each seed's graph is the
-/// same on every run.
 struct Dice(u64);
 
 impl Dice {

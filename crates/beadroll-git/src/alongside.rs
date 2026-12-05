@@ -1,11 +1,3 @@
-//! Local gits at once: finding the workspace asks the combined `rev-parse`, origin's `config` and,
-//! where the tree may lack `.beadroll.json`, the committed copy's `cat-file`, and none waits for
-//! another.
-//!
-//! All are started from the calling thread, one after the other, so that none can inherit a
-//! descriptor another's start had not yet marked close-on-exec; each runs as the runner runs every
-//! git, and one started before is killed and reaped if it is never waited for.
-
 use std::fs::File;
 use std::io;
 use std::path::PathBuf;
@@ -16,9 +8,6 @@ use crate::error::{Error, IoError};
 use crate::runner::{Git, Output, finished, kill, spawn_error};
 
 impl Git<'_> {
-    /// Runs this git and `others` at once, each as [`Git::run`] runs it: `others` started first, in
-    /// order, then this one run to its end, then `others` waited for. For local questions; when one
-    /// has a time limit, each runs on its own, in turn.
     pub fn run_alongside<const N: usize>(
         self,
         others: [Git<'_>; N],
@@ -34,8 +23,6 @@ impl Git<'_> {
     }
 }
 
-/// A git started by [`Git::run_alongside`] and not yet waited for; dropped unfinished, it is killed
-/// with its helpers and reaped.
 struct Running {
     child: Option<Child>,
     out: File,
@@ -44,7 +31,6 @@ struct Running {
 }
 
 impl Running {
-    /// Starts `git`, to be waited for later.
     fn start(git: &Git<'_>) -> Result<Running, Error> {
         let (mut command, out, err) = git.prepare()?;
         let child = command.spawn().map_err(|e| spawn_error(&command, &e))?;
@@ -56,7 +42,6 @@ impl Running {
         })
     }
 
-    /// Waits for git and returns what it did.
     fn finish(mut self) -> Result<Output, Error> {
         let status = match self.child.take() {
             Some(mut child) => child.wait(),

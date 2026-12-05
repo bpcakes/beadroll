@@ -1,15 +1,7 @@
-//! `bead claim --next [ID]` takes the first issue `bead ready [ID]` would list, judged on what the
-//! remote has when it runs, and answers with the claim's line and the issue as `bead show` prints
-//! it (roll-o388): the order and the subtree it keeps to, the issue another machine claimed since
-//! this one last synced that it passes over, what it says and writes with nothing ready and with
-//! no remote to ask, the command lines it refuses, and that a plain `bead claim ID` answers as it
-//! did. The pushes it loses to another claim and its retries are in `protocol::claim_next`.
-
 use beadroll_test_support::{Json, Machine, Sandbox, code, git, json, json_ids, parse_json};
 
 use super::fixtures::{linked_record, ok, record};
 
-/// A Beads record `key` of `priority`, a child of `parent` when it has one.
 pub(crate) fn issue(key: &str, priority: i64, parent: Option<&str>) -> Json {
     let mut more = json!({"priority": priority});
     if let (Some(parent), Json::Object(members)) = (parent, &mut more) {
@@ -20,12 +12,10 @@ pub(crate) fn issue(key: &str, priority: i64, parent: Option<&str>) -> Json {
     record(key, &format!("Issue {key}"), more)
 }
 
-/// Machine `name` with a published tracker, prefix `ex`, holding `rows`.
 fn tracker(sandbox: &Sandbox, name: &str, rows: &[Json]) -> Machine {
     published(sandbox, Machine::new(sandbox, name), rows)
 }
 
-/// `machine` once it has started a tracker, prefix `ex`, imported `rows` and published them.
 pub(crate) fn published(sandbox: &Sandbox, machine: Machine, rows: &[Json]) -> Machine {
     machine.bead(["init", "--prefix", "ex"]);
     let export = sandbox.records("issues.jsonl", rows);
@@ -34,14 +24,12 @@ pub(crate) fn published(sandbox: &Sandbox, machine: Machine, rows: &[Json]) -> M
     machine
 }
 
-/// Another machine, synced with what the first published.
 pub(crate) fn joined(sandbox: &Sandbox, name: &str) -> Machine {
     let machine = Machine::new(sandbox, name);
     machine.bead(["sync"]);
     machine
 }
 
-/// Three issues nothing blocks, of priorities 1 to 3.
 fn three() -> [Json; 3] {
     [
         issue("ex-1", 1, None),
@@ -50,27 +38,22 @@ fn three() -> [Json; 3] {
     ]
 }
 
-/// The ids `bead ready SCOPE` lists on `machine`, in its order.
 pub(crate) fn ready(machine: &Machine, scope: &[&str]) -> Vec<String> {
     let args = ["ready"].iter().chain(scope);
     json_ids(&machine.bead(args).expect("ready prints a list"))
 }
 
-/// The ids of the issues `bead claim --next SCOPE` claimed on `machine`: one, or none.
 pub(crate) fn next(machine: &Machine, scope: &[&str]) -> Vec<String> {
     let args = ["claim", "--next"].iter().chain(scope);
     json_ids(&machine.bead(args).expect("claim --next prints a list"))
 }
 
-/// The thread that holds `key`, as `machine` shows it; `None` when nobody does.
 pub(crate) fn holder(machine: &Machine, key: &str) -> Option<String> {
     let shown = machine.show(key);
     let thread = shown.get("claim")?["thread"].as_str();
     Some(thread.expect("a claim's thread").to_owned())
 }
 
-/// Whether nobody holds any of `keys` on `machine`, confirmed or provisionally, and no attempt of
-/// its own is pending: what a refused or failed command must leave.
 fn nothing_claimed(machine: &Machine, keys: &[&str]) -> bool {
     let free = keys.iter().all(|key| {
         let shown = machine.show(key);
@@ -81,8 +64,6 @@ fn nothing_claimed(machine: &Machine, keys: &[&str]) -> bool {
     free && info["pending_ownership"] == Json::Array(Vec::new())
 }
 
-/// Each `claim --next` takes the issue `ready` lists first at that moment, the most urgent one
-/// left whatever order they were made in, and holds it for the caller's thread.
 #[test]
 fn claim_next_takes_the_first_issue_ready_lists() {
     let sandbox = crate::sandbox();
@@ -102,9 +83,6 @@ fn claim_next_takes_the_first_issue_ready_lists() {
     assert_eq!(taken, ["ex-1", "ex-2a", "ex-2b", "ex-3"]);
 }
 
-/// `claim --next ID` takes only from ID's subtree, as `ready ID` lists it: neither a more urgent
-/// issue outside it nor ID itself; with nothing ready beneath ID it claims nothing though other
-/// issues are ready; and an ID that names no issue is the error it is for `ready`.
 #[test]
 fn claim_next_with_an_id_takes_from_that_subtree_only() {
     let sandbox = crate::sandbox();
@@ -135,9 +113,6 @@ fn claim_next_with_an_id_takes_from_that_subtree_only() {
     assert_eq!(holder(&a, "ex-out"), None);
 }
 
-/// Machine b claims the first ready issue; machine a, which has not synced since, still lists it
-/// first, and a plain claim of it is refused. `claim --next` on such a view passes over it and
-/// takes the one after, in one command, and leaves b's claim alone.
 #[test]
 fn claim_next_passes_over_an_issue_claimed_elsewhere_since_the_last_sync() {
     let sandbox = crate::sandbox();
@@ -154,16 +129,12 @@ fn claim_next_passes_over_an_issue_claimed_elsewhere_since_the_last_sync() {
     assert_eq!(holder(&a, "ex-2").as_deref(), Some("a-thread-0001"));
     b.bead(["sync"]);
     assert_eq!(holder(&b, "ex-2").as_deref(), Some("a-thread-0001"));
-    // the same view, asked for the issue by name, is the refusal the one command spares
     let c = joined(&sandbox, "c");
     b.bead(["claim", "ex-3"]);
     let refused = c.run(["claim", "ex-3", "--json"]);
     assert_eq!(code(&refused), "ALREADY_CLAIMED");
 }
 
-/// The text answer is the line `claim` prints and then the issue exactly as `show` prints it, its
-/// description, acceptance criteria, labels, comments and the new claim among them: a text of
-/// several lines line by line behind `show`'s gutter, one of a single line after its name.
 #[test]
 fn claim_next_prints_the_claim_line_and_the_issue_as_show_does() {
     let sandbox = crate::sandbox();
@@ -205,8 +176,6 @@ fn claim_next_prints_the_claim_line_and_the_issue_as_show_does() {
     }
 }
 
-/// `--json` answers with the array `claim ID --json` answers with for the same issue: the holder's
-/// own claim of it, run again, leaves it as it is and prints it.
 #[test]
 fn claim_next_json_is_the_array_claim_answers_with() {
     let sandbox = crate::sandbox();
@@ -222,9 +191,6 @@ fn claim_next_json_is_the_array_claim_answers_with() {
     assert_eq!(taken[0]["claim"]["mode"].as_str(), Some("online"));
 }
 
-/// With nothing ready, on a tracker whose every issue is held or one with no issue at all,
-/// `claim --next` claims nothing and publishes nothing, exits 0, says what `ready` says, and
-/// answers `--json` with the empty array.
 #[test]
 fn claim_next_with_nothing_ready_claims_nothing_and_says_so() {
     let sandbox = crate::sandbox();
@@ -235,7 +201,6 @@ fn claim_next_with_nothing_ready_claims_nothing_and_says_so() {
     let none = a.run(["claim", "--next"]);
     assert_eq!(none.returncode(), 0, "{}", none.stderr);
     assert_eq!(none.stderr, "");
-    // b's claim, which a had not seen before this command, is why
     assert_eq!(none.stdout, "Nothing is ready: 1 held (bead claims)\n");
     assert_eq!(none.stdout, ok(&a, &["ready"]));
     assert_eq!(ok(&a, &["claim", "--next", "--json"]), "[]\n");
@@ -252,10 +217,6 @@ fn claim_next_with_nothing_ready_claims_nothing_and_says_so() {
     assert_eq!(ok(&e, &["claim", "--next", "--json"]), "[]\n");
 }
 
-/// With nothing ready, `claim --next [ID]` says why as `ready [ID]` does, of the same scope and of
-/// the state it judged, which is the remote's: how many issues are blocked and how many held,
-/// counting a claim made elsewhere that this machine had not seen. An issue outside the scope,
-/// ready or not, is neither taken nor counted.
 #[test]
 fn claim_next_with_nothing_ready_says_why_as_ready_does_for_the_same_scope() {
     let sandbox = crate::sandbox();
@@ -271,7 +232,6 @@ fn claim_next_with_nothing_ready_says_why_as_ready_does_for_the_same_scope() {
     let a = tracker(&sandbox, "a", &rows);
     let b = joined(&sandbox, "b");
     b.bead(["claim", "ex-e.3"]);
-    // a's own view is as old as its last sync: it still lists what b took
     assert_eq!(ready(&a, &["ex-e"]), ["ex-e.3"]);
     let none = a.run(["claim", "--next", "ex-e"]);
     assert_eq!(none.returncode(), 0, "{}", none.stderr);
@@ -280,17 +240,12 @@ fn claim_next_with_nothing_ready_says_why_as_ready_does_for_the_same_scope() {
     assert_eq!(none.stdout, ok(&a, &["ready", "ex-e"]));
     assert_eq!(ok(&a, &["claim", "--next", "ex-e", "--json"]), "[]\n");
     assert_eq!(holder(&a, "ex-out"), None);
-    // the whole tracker has an issue to take, and once it is taken says more than the scope did
     assert_eq!(next(&a, &[]), ["ex-out"]);
     let all = "Nothing is ready: 3 blocked (bead blocked), 2 held (bead claims)\n";
     assert_eq!(ok(&a, &["claim", "--next"]), all);
     assert_eq!(ok(&a, &["ready"]), all);
 }
 
-/// A plain `claim ID` takes an issue though something blocks it and adds a note of what does.
-/// `claim --next` has no such note to print: an issue that waits for another is not ready, so it
-/// is passed over for a less urgent one that is, and the issue it prints in full is one nothing
-/// blocks.
 #[test]
 fn claim_next_passes_over_a_blocked_issue_and_so_prints_no_note_of_blockers() {
     let sandbox = crate::sandbox();
@@ -308,7 +263,6 @@ fn claim_next_passes_over_a_blocked_issue_and_so_prints_no_note_of_blockers() {
     let why = "Nothing is ready: 1 blocked (bead blocked), 1 held (bead claims)\n";
     assert_eq!(ok(&a, &["claim", "--next"]), why);
     assert_eq!(holder(&a, "ex-1"), None);
-    // named, the blocked issue is claimed, with the note
     let named = ok(&a, &["claim", "ex-1"]);
     assert!(
         named.contains("ex-1 is blocked by ex-2 (held by "),
@@ -316,8 +270,6 @@ fn claim_next_passes_over_a_blocked_issue_and_so_prints_no_note_of_blockers() {
     );
 }
 
-/// A remote that cannot be reached stops `claim --next` with the error it stops `claim ID` with,
-/// and nothing is claimed in its place: no provisional claim, no attempt left pending.
 #[test]
 fn claim_next_stops_as_claim_does_when_the_remote_cannot_be_reached() {
     let sandbox = crate::sandbox();
@@ -334,9 +286,6 @@ fn claim_next_stops_as_claim_does_when_the_remote_cannot_be_reached() {
     assert_eq!(ready(&a, &[]), ["ex-1", "ex-2", "ex-3"]);
 }
 
-/// `--next` leaves no doubt about what it claims: more than one ID with it is a usage error,
-/// wherever the flag stands, and `--offline` with it is refused, since it would claim on a view
-/// nobody has checked; each claims nothing. Naming the issue is how to claim one provisionally.
 #[test]
 fn claim_next_refuses_several_ids_and_offline() {
     let sandbox = crate::sandbox();
@@ -361,7 +310,6 @@ fn claim_next_refuses_several_ids_and_offline() {
         assert!(refused.stderr.contains("bead claim ID --offline"));
     }
     assert!(nothing_claimed(&a, &["ex-1", "ex-2", "ex-3"]));
-    // still required without the flag, and still provisional when named
     let missing = a.run(["claim", "--json"]);
     assert_eq!(
         (missing.returncode(), code(&missing).as_str()),
@@ -372,8 +320,6 @@ fn claim_next_refuses_several_ids_and_offline() {
     assert_eq!(provisional.map(<[Json]>::len), Some(1));
 }
 
-/// `--remote` names the remote `claim --next` coordinates with, as it does for `claim ID`; and on
-/// a tracker with no remote it takes the first ready issue of the tracker as it is here.
 #[test]
 fn claim_next_coordinates_with_the_remote_named_or_with_none() {
     let sandbox = crate::sandbox();
@@ -396,8 +342,6 @@ fn claim_next_coordinates_with_the_remote_named_or_with_none() {
     assert_eq!(taken, format!("{line}{}", ok(&l, &["show", "ex-1"])));
 }
 
-/// A plain `bead claim ID...` prints what it printed before `--next` was there: one line an
-/// issue, and nothing of the issue's body.
 #[test]
 fn a_claim_by_id_prints_one_line_an_issue() {
     let sandbox = crate::sandbox();

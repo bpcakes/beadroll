@@ -1,5 +1,3 @@
-//! Issue presentation: objects in stable field order and the one-line list format.
-
 mod dependents;
 mod details;
 
@@ -12,7 +10,6 @@ use crate::text::str_of;
 pub use dependents::Dependents;
 pub use details::Details;
 
-/// The status icons `list` prints.
 pub fn icon(status: &str) -> &'static str {
     match status {
         "open" => "○",
@@ -25,19 +22,16 @@ pub fn icon(status: &str) -> &'static str {
     }
 }
 
-/// A field's value, or null when absent.
 fn field(issue: &Issue, name: Field) -> Value {
     issue.field(name).cloned().unwrap_or(Value::Null)
 }
 
-/// The branch an issue was last worked on, when it names one.
 fn branch(place: Option<&Value>) -> Option<&Value> {
     place
         .and_then(|place| place.get("branch"))
         .filter(|branch| branch.truthy())
 }
 
-/// The names of the disputed fields, sorted.
 fn disputed(st: &State, issue: &Issue) -> Vec<String> {
     let mut names: Vec<String> = (st.disputed_fields(issue).into_iter())
         .map(|field| field.name().to_owned())
@@ -47,7 +41,6 @@ fn disputed(st: &State, issue: &Issue) -> Vec<String> {
 }
 
 impl State {
-    /// An issue's list summary.
     pub fn brief(&self, issue: &Issue) -> Object {
         let mut out = Object::new();
         out.insert("id".into(), Value::from(issue.key()));
@@ -92,17 +85,10 @@ impl State {
         out
     }
 
-    /// Full details of a hydrated issue. The CLI adds the git-dependent `merged` field after
-    /// `closed_on`. The issues that depend on it are found by reading every issue's edges, once, and whether
-    /// anything holds it by walking its ancestors; a reader that shows several issues makes what
-    /// their details share once for all of them with [`State::details_of`].
     pub fn detail(&self, issue: HydratedIssue<'_>) -> Object {
         self.detail_with(issue, &self.dependents_of([issue.as_issue()]))
     }
 
-    /// Full issue details as [`State::detail`] gives them, the issues that depend on it taken from
-    /// `dependents` (roll-lqjj.20): found there when they were found in this state and it was asked
-    /// about, and for it alone otherwise. Whether anything holds it is judged for it alone.
     pub fn detail_with(&self, issue: HydratedIssue<'_>, dependents: &Dependents<'_>) -> Object {
         self.detail_judged(
             issue,
@@ -111,8 +97,6 @@ impl State {
         )
     }
 
-    /// Full issue details as [`State::detail_with`] gives them, `blocked` being whether anything
-    /// holds the issue, as [`State::is_blocked`] answers, and false for a done one.
     fn detail_judged(
         &self,
         hydrated: HydratedIssue<'_>,
@@ -161,8 +145,6 @@ impl State {
             .iter()
             .map(|comment| Value::from(shown_comment(comment)));
         out.insert("comments".into(), comments.collect::<Vec<_>>().into());
-        // a done issue is held by nothing, as `bead blocked` and readiness judge it: what it depends
-        // on can no longer hold it
         let blocked = if self.is_done(issue) {
             Value::Bool(false)
         } else {
@@ -221,9 +203,6 @@ impl State {
         out
     }
 
-    /// Dependency and dependent rows, with unresolved imported keys when present. These use
-    /// retained topology and short fields only, so a cached outline needs no text loading.
-    /// The rows contain no edge metadata, comments or other text-bearing detail fields.
     pub fn dependency_summary(&self, issue: &Issue) -> Object {
         let mut out = Object::new();
         out.insert("dependencies".into(), self.dependencies_shown(issue));
@@ -238,8 +217,6 @@ impl State {
         out
     }
 
-    /// What an issue depends on, by sorted edge: the key, title and status of each target (an
-    /// edge to text that names no issue shows it with status `unknown`).
     fn dependencies_shown(&self, issue: &Issue) -> Value {
         let mut edges: Vec<&Edge> = issue.deps().keys().collect();
         edges.sort();
@@ -258,12 +235,10 @@ impl State {
         dependencies.collect::<Vec<_>>().into()
     }
 
-    /// The one-line issue summary before output escaping.
     pub fn line(&self, issue: &Issue) -> String {
         self.row(issue).to_string()
     }
 
-    /// The one-line issue summary in parts, for a reader that shows them apart ([`Row`]).
     pub fn row(&self, issue: &Issue) -> Row {
         Row {
             icon: icon(issue.status()),
@@ -282,27 +257,16 @@ impl State {
     }
 }
 
-/// An issue's one-line summary in parts: `{icon} {key} [P{priority}] [{kind}] - {title}`, then
-/// ` @{assignee}`, ` ({branch})` and ` ⚠ conflict: {disputed}` when there are any.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
-    /// The status icon ([`icon`]).
     pub icon: &'static str,
-    /// The status.
     pub status: String,
-    /// The key.
     pub key: String,
-    /// The priority, as it prints.
     pub priority: String,
-    /// The type.
     pub kind: String,
-    /// The title.
     pub title: String,
-    /// The assignee, when there is one.
     pub assignee: Option<String>,
-    /// The branch it was last worked on, when one is named.
     pub branch: Option<String>,
-    /// The names of its disputed fields, sorted.
     pub disputed: Vec<String>,
 }
 
@@ -330,8 +294,6 @@ impl std::fmt::Display for Row {
     }
 }
 
-/// The issues that depend on one, as [`State::dependents_of`] found them: the key, title and status
-/// of each, and the type of its edge.
 fn dependents_shown(dependents: &[(&Issue, &str)]) -> Value {
     let dependents = dependents.iter().map(|(other, kind)| {
         let mut dep = Object::new();
@@ -344,13 +306,10 @@ fn dependents_shown(dependents: &[(&Issue, &str)]) -> Value {
     dependents.collect::<Vec<_>>().into()
 }
 
-/// Strings as a JSON array.
 fn texts<'a>(items: impl Iterator<Item = &'a str>) -> Value {
     Value::Array(items.map(Value::from).collect())
 }
 
-/// Imported dependencies on keys that are not issues yet, each key and type once, sorted: they bind
-/// when the key arrives.
 fn unresolved(issue: &Issue) -> Value {
     let unresolved: std::collections::BTreeSet<(String, String)> = issue
         .dangling()
@@ -373,8 +332,6 @@ fn unresolved(issue: &Issue) -> Value {
     unresolved.collect::<Vec<_>>().into()
 }
 
-/// A comment as `show` lists it: its id (the imported one, or the event's), author, text, time and
-/// branch.
 fn shown_comment(comment: &Comment) -> Object {
     let members = comment.to_value();
     let get = |key: &str| members.get(key).cloned().unwrap_or(Value::Null);

@@ -1,16 +1,7 @@
-//! The git environment a hook, an alias or `git -c` hands bead changes neither its workspace nor
-//! its claims.
-
 use beadroll_test_support::{Machine, parse_json};
 
 use super::scratch_git_config;
 
-/// Verified (V9): a caller's git environment as hooks, aliases and `git -c` set it does not
-/// change the workspace or break claims once sync.git exists. Cases: GIT_DIR alone (as a hook in a
-/// linked worktree gets it, cwd at the worktree top), GIT_DIR+GIT_WORK_TREE,
-/// GIT_INDEX_FILE+GIT_PREFIX (pre-commit), GIT_CONFIG_PARAMETERS, fixed
-/// GIT_COMMITTER_DATE/GIT_AUTHOR_DATE, and GIT_TRACE=1. The review measured 6/6 cases with the
-/// same workspace and claim and release rc 0 (git 2.55).
 #[test]
 fn hook_and_alias_git_environment_keeps_workspace_and_claims() {
     let sandbox = crate::sandbox();

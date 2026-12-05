@@ -1,18 +1,9 @@
-//! V6: exceeding the file-size limit returns IO, or GIT_ERROR naming SIGXFSZ if git hits it
-//! first. The next write and sync must be clean. Apply `ulimit -f 200` in `/bin/sh` using the
-//! shell's native block units; skip without the shell.
-
 use std::collections::BTreeSet;
 
 use beadroll_test_support::{Json, Machine, failure_code, json_member};
 
 use super::{limited, with_sh};
 
-/// Verified (V6): EFBIG from a file-size limit is IO, and the next write and sync are clean.
-/// The review measured, under `ulimit -f 200`: create with a 300 KB --description-file IO
-/// ('[Errno 27] File too large'), the next create exit 0; sync pulling another machine's 300 KB
-/// segment IO, the next sync exit 0; integrity [] afterwards. Under `ulimit -f 1200` both
-/// succeeded.
 #[test]
 fn file_size_limit_is_io_and_the_next_write_and_sync_are_clean() {
     if !with_sh() {
@@ -36,8 +27,6 @@ fn file_size_limit_is_io_and_the_next_write_and_sync_are_clean() {
         "{}",
         created.stderr
     );
-    // the error names the segment the append was for, as every error of the operating system names
-    // its path (`AGENTS.md`)
     assert!(
         created.stderr.contains("File too large: ") && created.stderr.contains(".jsonl"),
         "{}",
@@ -49,9 +38,6 @@ fn file_size_limit_is_io_and_the_next_write_and_sync_are_clean() {
     other.bead(["sync"]);
     let synced = limited(&a, "-f 200", &["sync"]);
     assert!(!synced.crashed(), "{}", synced.stderr);
-    // Adapted on closing G58: git's output for bead now goes through a file bead reads back, so the
-    // limit can hit git first (GIT_ERROR naming the SIGXFSZ that killed it) before bead's own
-    // segment write (IO).
     let code = failure_code(&synced);
     assert!(
         matches!(code.as_deref(), Some("IO" | "GIT_ERROR")),

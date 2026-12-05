@@ -1,17 +1,3 @@
-//! The machine-local store: explicit settings, BEAD_HOME files and
-//! permissions, atomic writes, journals and pending attempts, journal memo, identity, aliases,
-//! workspace discovery, remote resolution, actors and command views.
-//!
-//! Ambient environment, directory and clock values arrive through [`Settings`]. Store directories
-//! are mode `0700` and files `0600`; Format 1 files flush with `fsync(2)`, and so does the
-//! directory each is renamed, linked or created in, and each store directory made, so that a write
-//! that returned survives a power loss as far as `fsync(2)` reaches (a macOS drive's cache is
-//! beyond it). Disposable build-scoped caches (`projection`,
-//! `projection-texts`, `history`) use checksummed atomic replacements without either `fsync` and
-//! fall back to journal replay on any mismatch; the journal memo flushes its file but not its
-//! directory. [`WorkspaceLock`] unlocks its `flock` before descriptor close and clears cached claim
-//! listings at lock boundaries.
-
 mod actor;
 mod discover;
 mod elsewhere;

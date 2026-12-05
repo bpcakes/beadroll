@@ -1,31 +1,17 @@
-//! A published journal, as the coordination ref's tree holds it (`AGENTS.md`):
-//! `manifest.json`, then each machine's segments `events/MACHINE/N.jsonl` and attempt files
-//! `events/MACHINE/claims/ID.json`. The caller reads the entries from git; nothing here does.
-
 use crate::code::Code;
 use crate::event::FORMAT;
 use crate::journal::Journal;
 use crate::json::{self, Value};
 use crate::text::{repr, str_of};
 
-/// Why a published tree cannot be used, as `Link.fetch` refuses one.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum TreeError {
-    /// No `manifest.json`.
     #[error("the published journal has no manifest; refusing to adopt it")]
     NoManifest,
-    /// A manifest that is not a JSON object bead reads.
     #[error("the published journal has an unreadable manifest")]
     UnreadableManifest,
-    /// A journal belonging to another workspace, with the reported workspace name.
     #[error("the published journal belongs to workspace {found}, not {expected}")]
-    WorkspaceMismatch {
-        /// The workspace the manifest names.
-        found: String,
-        /// The workspace the caller expects.
-        expected: String,
-    },
-    /// A format other than the integer 1 (`true` and `1.0` are not format 1: U05).
+    WorkspaceMismatch { found: String, expected: String },
     #[error(
         "the published journal is in format {0}; this version of bead reads format 1 only and will not rewrite it"
     )]
@@ -33,7 +19,6 @@ pub enum TreeError {
 }
 
 impl TreeError {
-    /// `MANIFEST_MISSING`, `WORKSPACE_MISMATCH` or `FORMAT_UNSUPPORTED`.
     pub fn code(&self) -> Code {
         match self {
             TreeError::NoManifest | TreeError::UnreadableManifest => Code::ManifestMissing,
@@ -43,7 +28,6 @@ impl TreeError {
     }
 }
 
-/// A file of the published tree that is a journal: its machine and whether it is an attempt.
 fn journal_file(path: &str) -> Option<(&str, bool)> {
     let rest = path.strip_prefix("events/")?;
     let (replica, name) = rest.split_once('/')?;
@@ -69,18 +53,13 @@ fn journal_file(path: &str) -> Option<(&str, bool)> {
     (!stem.is_empty() && matches).then_some((replica, claims))
 }
 
-/// A published journal, its manifest checked.
 #[derive(Clone, Debug)]
 pub struct Tree {
     workspace: String,
-    /// Each journal file: its path, its machine, whether it is an attempt, and its bytes.
     files: Vec<(String, String, bool, Vec<u8>)>,
 }
 
 impl Tree {
-    /// The tree of `entries` (each path and its bytes), refused as `Link.fetch` refuses it: without
-    /// a readable manifest, for a workspace other than `expected`, or in a format other than 1.
-    /// Paths other than the manifest and journal files are ignored.
     pub fn read(
         entries: impl IntoIterator<Item = (String, Vec<u8>)>,
         expected: &str,
@@ -113,8 +92,6 @@ impl Tree {
         if !matches!(&format, Value::Int(n) if n.as_i64() == Some(FORMAT)) {
             return Err(TreeError::Format(repr(&format)));
         }
-        // Every machine's segments, then every machine's attempt files, each by machine and then
-        // by path.
         files.sort_by(|a, b| (a.2, &a.1, &a.0).cmp(&(b.2, &b.1, &b.0)));
         Ok(Tree {
             workspace: expected.to_owned(),
@@ -122,18 +99,14 @@ impl Tree {
         })
     }
 
-    /// The workspace it belongs to.
     pub fn workspace(&self) -> &str {
         &self.workspace
     }
 
-    /// The journal, its full state and bound recap/event readers from this one tree.
     pub fn snapshot(&self) -> Result<crate::snapshot::Snapshot, crate::state::KeySpace> {
         crate::snapshot::Snapshot::from_journal(self.journal())
     }
 
-    /// Its journal, read and settled as `load_journal` reads a store: a torn segment tail skipped,
-    /// every unreadable line, attempt and record reported.
     pub fn journal(&self) -> Journal {
         let mut journal = Journal::new();
         for (path, replica, attempt, bytes) in &self.files {
@@ -187,7 +160,6 @@ mod tests {
             refusal(entries("{\"format\": 1}")).code(),
             Code::WorkspaceMismatch
         );
-        // Only integer 1 denotes format 1. The refusal renders the supplied format with `repr`.
         for (format, shown) in [
             ("true", "True"),
             ("1.0", "1.0"),
@@ -236,7 +208,6 @@ mod tests {
                 line(9, "a", "").into_bytes(),
             ),
         ];
-        // Names a merge never copies: digits that are not ASCII, upper-case hex, other places.
         for path in [
             "events/a/\u{661}.jsonl",
             "events/a/claims/ABC.json",
@@ -254,8 +225,8 @@ mod tests {
             .iter()
             .map(ToString::to_string)
             .collect();
-        assert_eq!(order, [id(1), id(2)]); // its own order, the torn tail skipped
-        assert!(journal.events().keys().any(|e| e.to_string() == id(9))); // the attempt, unsequenced
+        assert_eq!(order, [id(1), id(2)]);
+        assert!(journal.events().keys().any(|e| e.to_string() == id(9)));
         assert!(!journal.events().keys().any(|e| e.to_string() == id(7)));
         assert!(journal.invalid.is_empty(), "{:?}", journal.invalid);
     }

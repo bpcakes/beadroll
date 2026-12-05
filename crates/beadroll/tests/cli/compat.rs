@@ -1,8 +1,3 @@
-//! Import preserves unknown statuses that bead's commands cannot set. Real Beads exports are also
-//! round-tripped through bead and compared with `br` and `bv`. Exported comment ids are checked
-//! in beadroll-core's `tests/core/compat.rs`; coordination-ref validation is checked in
-//! beadroll-store's `tests/store/compat.rs`.
-
 mod import_dry_run;
 
 mod compat_custom_statuses {
@@ -13,7 +8,6 @@ mod compat_custom_statuses {
         Json, Machine, code, json, json_ids, json_line, json_lines, parse_json,
     };
 
-    /// The record with this `id`, `title` and `status`, then the members of `fields`.
     fn record(id: &str, title: &str, status: &str, fields: &Object) -> Json {
         let mut members = Object::new();
         members.insert("id".to_owned(), Json::from(id));
@@ -23,7 +17,6 @@ mod compat_custom_statuses {
         Json::from(members)
     }
 
-    /// The status of each exported issue, indexed by id.
     fn statuses(export: &str) -> BTreeMap<String, String> {
         let status = |line: &str| {
             let record = parse_json(line).expect("a record");
@@ -33,10 +26,6 @@ mod compat_custom_statuses {
         export.lines().map(status).collect()
     }
 
-    /// Beads tools keep a status they do not know (beads_rust: `Status::Custom`); so does bead's
-    /// import, and such an issue is neither ready nor done. bead's own commands still set only
-    /// bead's vocabulary. After review 7: the beads_rust tracker on linux-1 could not be imported,
-    /// one record's status being "invalid".
     #[test]
     fn imported_custom_statuses_are_kept_and_never_ready() {
         let sandbox = crate::sandbox();
@@ -85,7 +74,6 @@ mod compat_custom_statuses {
             ["ex-open", "ex-pin", "ex-odd"].map(String::from).into()
         );
         assert_eq!(a.show("ex-odd")["status"], json!("invalid"));
-        // a record without created_by (28 of beads_rust's 1,031) is not attributed to the importer
         let export = a.export();
         let odd = export.lines().find(|line| line.contains(r#""ex-odd""#));
         let odd = parse_json(odd.expect("ex-odd in the export")).expect("a record");
@@ -112,7 +100,6 @@ mod compat_custom_statuses {
             "{}",
             malformed.stderr
         );
-        // neither ready nor done: a custom status holds what depends on it, as an open one does
         let created = a.bead(["create", "needs the pin", "--deps", "ex-pin"]);
         let created = created.expect("bead create prints a record");
         let held = created["id"].as_str().expect("an id").to_owned();
@@ -137,8 +124,6 @@ mod real_exports {
     };
     use rustix::fs::{Access, access};
 
-    /// Finds infra/compat_real.py in the source tree used to build the test, searching the crate
-    /// directory and its ancestors. Independent of the binary under test.
     fn helper() -> PathBuf {
         let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut candidates = crate_dir
@@ -148,8 +133,6 @@ mod real_exports {
         found.expect("infra/compat_real.py in the source tree")
     }
 
-    /// Expands `~/rest` using `HOME`, else the password database, removing a trailing slash from
-    /// the home before appending `/rest`. Without either home, leaves the path unchanged.
     fn expanded(rest: &str) -> PathBuf {
         let home = std::env::var_os("HOME").or_else(|| {
             let user = nix::unistd::User::from_uid(nix::unistd::Uid::current());
@@ -167,8 +150,6 @@ mod real_exports {
         PathBuf::from(OsString::from_vec(path))
     }
 
-    /// The first executable non-directory named `name` in the test's PATH. An empty or unset PATH
-    /// finds nothing.
     fn which(name: &str) -> Option<PathBuf> {
         let path = std::env::var_os("PATH").filter(|path| !path.is_empty())?;
         let mut candidates = std::env::split_paths(&path).map(|dir| dir.join(name));
@@ -176,14 +157,10 @@ mod real_exports {
             .find(|file| access(file, Access::EXISTS | Access::EXEC_OK).is_ok() && !file.is_dir())
     }
 
-    /// Whether the tool `name` is here, as the test and the helper look for it: on PATH, or in
-    /// `~/.local/bin`.
     fn installed(name: &str) -> bool {
         which(name).is_some() || expanded(&format!(".local/bin/{name}")).exists()
     }
 
-    /// Real exports under `~/Documents/*/.beads/issues.jsonl`, sorted. Include hidden
-    /// directories, directory symlinks and any matching filename, including dangling links.
     fn exports() -> Vec<PathBuf> {
         let Ok(entries) = std::fs::read_dir(expanded("Documents")) else {
             return Vec::new();
@@ -199,18 +176,14 @@ mod real_exports {
         found
     }
 
-    /// Runs `command` with empty standard input and captures its status and text output. If it
-    /// has not ended within `timeout`, it is killed and the test fails.
     fn run(command: Command, timeout: Duration) -> Run {
         Spawned::start(command, ProcessGroup::Inherited).communicate(timeout)
     }
 
-    /// `value[key]`: the member, or the `KeyError` that ends the subtest.
     fn field<'v>(value: &'v Json, key: &str) -> Result<&'v Json, String> {
         value.get(key).ok_or_else(|| format!("KeyError: {key:?}"))
     }
 
-    /// Nothing when `holds` is `CheckResult::Passed`, else the failure `what` that ends the subtest.
     fn check(holds: CheckResult, what: &str) -> Result<(), String> {
         if holds == CheckResult::Passed {
             Ok(())
@@ -219,7 +192,6 @@ mod real_exports {
         }
     }
 
-    /// The first check that one tracker's result row fails, or `Ok` if all checks pass.
     fn verdict(row: &Json) -> Result<(), String> {
         let zero = json!(0);
         check(
@@ -282,12 +254,10 @@ mod real_exports {
         Ok(())
     }
 
-    /// `value` as JSON text, for a failure's message.
     fn shown(value: &Json) -> String {
         json_line(value)
     }
 
-    /// What the test needs and this machine lacks: `br`, `bv`, or any real export.
     fn missing(exports: &[PathBuf]) -> Vec<&'static str> {
         let tools = ["br", "bv"].into_iter().filter(|tool| !installed(tool));
         let data = exports
@@ -296,12 +266,6 @@ mod real_exports {
         tools.chain(data).collect()
     }
 
-    /// Reads source JSONL without modifying it; the helper copies data into scratch repositories
-    /// with no remotes.
-    ///
-    /// `infra/compat_real.py` runs under `python3` from PATH. Without `br` or `bv` on PATH or in
-    /// `~/.local/bin`, or without a real export, report a skip on standard error. Check each
-    /// tracker separately and fail the test if any row fails.
     #[test]
     #[ignore = "needs br, bv and real Beads exports"]
     fn all_available_real_exports_and_br_bv_consumers() {
@@ -323,7 +287,6 @@ mod real_exports {
         command.env(UNDER_TEST, sandbox.bead());
         let proc = run(command, Duration::from_secs(180));
         assert_eq!(proc.returncode(), 0, "{}", proc.stderr);
-        // The helper's last line reports its coverage for manual runs.
         let summary = proc.stdout.lines().last().unwrap_or_default();
         let (script, bead) = (script.display(), sandbox.bead().display());
         eprintln!("{script} with {bead}: {summary}");
@@ -334,7 +297,6 @@ mod real_exports {
         assert!(!rows.is_empty(), "no tracker in results.json");
         let mut failures = Vec::new();
         for row in rows {
-            // `subTest(tracker=row["name"])`: a row without a name fails the whole test
             let tracker = row.get("name").expect("every row names its tracker");
             if let Err(failed) = verdict(row) {
                 let (tracker, row) = (shown(tracker), shown(row));
@@ -351,11 +313,8 @@ mod real_exports {
     }
 }
 
-/// Whether a round-trip comparison passed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CheckResult {
-    /// The round trip changed something, which the check reports.
     Failed,
-    /// The round trip gave back what went in.
     Passed,
 }

@@ -1,7 +1,3 @@
-//! When a projection caught up with the records after it is written back (roll-lqjj.36, X17): by a
-//! command that reads, whatever it caught up; by one that extends it to write, only once those
-//! records hold more than a [`TAIL`]th of its bytes.
-
 use super::super::{TAIL, Want, kept_for};
 use super::*;
 
@@ -24,21 +20,15 @@ fn a_read_writes_back_what_it_caught_up_and_a_write_only_many_records() {
     }
 }
 
-/// The bytes of the store's one segment.
 fn length(ws: &Workspace) -> u64 {
     std::fs::metadata(segment(ws)).unwrap().len()
 }
 
-/// Writes one after another, each finding the records the ones before it appended: the stored
-/// projection stays as it was until those records hold more than a [`TAIL`]th of its bytes, every
-/// write answering as replay all the same; then a write writes it back, and a read after any write
-/// does.
 #[test]
 fn a_projection_caught_up_for_a_write_is_written_back_once_the_records_after_it_are_many() {
     let home = tempfile::tempdir().unwrap();
     let ws = store(home.path(), Some("this build"));
     begun(&ws);
-    // a tracker whose projection a record is a small part of
     let creates: Vec<Value> = (5..205)
         .map(|n| create(n, &[n - 1], &format!("pr-{n}")))
         .collect();

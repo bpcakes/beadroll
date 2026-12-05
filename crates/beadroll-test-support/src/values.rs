@@ -1,19 +1,9 @@
-//! Seeded JSON values for the round-trip properties (roll-k2wy.14.4): strings of every kind of
-//! character a writer escapes or passes through (controls, quotes, backslashes, DEL, the line
-//! separators JSON allows raw, private-use characters, a BOM, characters beyond the BMP),
-//! integers within a `u64` or an `i64`, floats of every bit
-//! pattern that is finite, and arrays and objects nested to a given depth; and [`identical`], the
-//! comparison that tells `0.0` from `-0.0` and one key order from another, which `Value`'s
-//! equality does not. A failure names its seed: the same seed draws the same values on every run.
-
 use beadroll_core::json::{Int, Object};
 
 use crate::Json;
 
-/// A seeded generator (SplitMix64): the same draws on every run.
 pub struct Rng(u64);
 
-/// Characters a writer treats each its own way, drawn often among the rest.
 const AWKWARD: [char; 22] = [
     '"',
     '\\',
@@ -39,8 +29,6 @@ const AWKWARD: [char; 22] = [
     '\u{10ffff}',
 ];
 
-/// Floats at the edges of how they are written: zeros, the bounds of positional notation, the
-/// smallest and largest, and halves that round to an even last digit.
 const EDGES: [f64; 13] = [
     0.0,
     -0.0,
@@ -58,12 +46,10 @@ const EDGES: [f64; 13] = [
 ];
 
 impl Rng {
-    /// The generator of `seed`.
     pub fn new(seed: u64) -> Rng {
         Rng(seed)
     }
 
-    /// The next 64 bits.
     pub fn bits(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.0;
@@ -72,22 +58,18 @@ impl Rng {
         z ^ (z >> 31)
     }
 
-    /// A number below `n` (0 when `n` is 0).
     pub fn below(&mut self, n: usize) -> usize {
         (self.bits() % n.max(1) as u64) as usize
     }
 
-    /// One of `items`, or `None` when there are none.
     pub fn pick<'a, T>(&mut self, items: &'a [T]) -> Option<&'a T> {
         (!items.is_empty()).then(|| &items[self.below(items.len())])
     }
 
-    /// True `percent` times in a hundred.
     pub fn chance(&mut self, percent: u64) -> bool {
         self.bits() % 100 < percent
     }
 
-    /// A character: printable ASCII half the time, else one of [`AWKWARD`] or any Unicode scalar.
     pub fn char(&mut self) -> char {
         match self.below(4) {
             0 | 1 => char::from(b' ' + self.below(95) as u8),
@@ -100,14 +82,11 @@ impl Rng {
         }
     }
 
-    /// A string of up to `most` characters.
     pub fn text(&mut self, most: usize) -> String {
         let length = self.below(most + 1);
         (0..length).map(|_| self.char()).collect()
     }
 
-    /// An integer: small, an `i64` at its edges, or any `u64`, the most a reader keeps exact (an
-    /// integer beyond reads as a float, and bead writes none).
     pub fn int(&mut self) -> Int {
         match self.below(6) {
             0 => Int::from(i64::MIN),
@@ -117,7 +96,6 @@ impl Rng {
         }
     }
 
-    /// A finite float: any bit pattern, or one of [`EDGES`], or a whole number.
     pub fn float(&mut self) -> f64 {
         match self.below(4) {
             0 => EDGES[self.below(EDGES.len())],
@@ -131,7 +109,6 @@ impl Rng {
         }
     }
 
-    /// A value nested at most `depth` deep: a scalar at depth 0.
     pub fn value(&mut self, depth: usize) -> Json {
         let kinds = if depth == 0 { 6 } else { 8 };
         match self.below(kinds) {
@@ -148,7 +125,6 @@ impl Rng {
         }
     }
 
-    /// An object of up to four members, each nested at most `depth` deep.
     pub fn object(&mut self, depth: usize) -> Object {
         let length = self.below(5);
         (0..length)
@@ -156,7 +132,6 @@ impl Rng {
             .collect()
     }
 
-    /// `items` in an order drawn at random.
     pub fn shuffle<T>(&mut self, items: &mut [T]) {
         for at in (1..items.len()).rev() {
             items.swap(at, self.below(at + 1));
@@ -164,8 +139,6 @@ impl Rng {
     }
 }
 
-/// Whether `a` and `b` are the same value member for member, in the same order, every float the
-/// same bits: what reading back a value written in a dialect that keeps key order must give.
 pub fn identical(a: &Json, b: &Json) -> bool {
     match (a, b) {
         (Json::Float(a), Json::Float(b)) => a.to_bits() == b.to_bits(),
@@ -181,7 +154,6 @@ pub fn identical(a: &Json, b: &Json) -> bool {
     }
 }
 
-/// `value` with every object's members in key order, as a dialect that sorts keys writes it.
 pub fn sorted(value: &Json) -> Json {
     match value {
         Json::Array(items) => Json::Array(items.iter().map(sorted).collect()),

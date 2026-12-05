@@ -1,5 +1,3 @@
-//! Actor detection tests.
-
 mod actor_detection {
     use beadroll_store::detect_actor;
     use beadroll_test_support::{Json, json};
@@ -55,7 +53,6 @@ mod actor_detection {
             actor(&[("CURSOR_CONVERSATION_ID", "cursor-id")], None),
             json!({"agent": "cursor", "thread": "cursor-id"})
         );
-        // `CURSOR_AGENT` alone is Cursor with no conversation id to name a thread by
         assert_eq!(
             actor(&[("CURSOR_AGENT", "1")], None),
             json!({"agent": "cursor"})
@@ -71,12 +68,10 @@ mod actor_detection {
             ),
             json!({"agent": "other", "thread": "stable", "name": "name"})
         );
-        // `CLAUDECODE` alone is Claude Code with no session to name a thread by
         assert_eq!(
             actor(&[("CLAUDECODE", "1")], None),
             json!({"agent": "claude"})
         );
-        // `--actor` takes precedence over `BEAD_ACTOR`
         let named =
             |given: Option<&str>| actor(&[("BEAD_ACTOR", "from-env")], given)["name"].clone();
         assert_eq!(named(None), json!("from-env"));
@@ -118,7 +113,6 @@ mod actor_detection {
             actor_with(&claude_and_cursor, None, Some("claude")),
             json!({"agent": "claude", "thread": "claude-id"})
         );
-        // A harness absent from the environment is ignored; fallback prefers claude over cursor.
         assert_eq!(
             actor_with(&claude_and_cursor, None, Some("codex")),
             json!({"agent": "claude", "thread": "claude-id"})
@@ -157,7 +151,6 @@ mod other_threads {
         detect_actor(&settings, name.map(OsStr::new), &|| None)
     }
 
-    /// A claim made on `machine` by `agent` under `thread`, held under the label they make.
     fn made(
         machine: &'static str,
         agent: &'static str,
@@ -175,9 +168,6 @@ mod other_threads {
         }
     }
 
-    /// A claim is another thread of the reader's agent on its machine when that agent made it on
-    /// that machine under any other thread, or under none; never the reader's own, another
-    /// agent's (one whose name the reader's begins, too), or another machine's.
     #[test]
     fn another_thread_of_the_agent_on_the_machine_is_told_from_everyone_else() {
         let reader = detected(&[("BEAD_AGENT", "claude"), ("BEAD_THREAD", "new")], None);
@@ -203,9 +193,6 @@ mod other_threads {
         }
     }
 
-    /// What a claim recorded decides, not how its label reads: an agent whose name holds a `:`
-    /// is another agent, and a name another actor gave itself, shaped like one of the reader's
-    /// threads' labels, is that actor's whatever machine or agent it names.
     #[test]
     fn a_label_shaped_like_another_threads_is_not_one() {
         let reader = detected(&[("BEAD_AGENT", "claude"), ("BEAD_THREAD", "new")], None);
@@ -231,9 +218,6 @@ mod other_threads {
         }
     }
 
-    /// A reader without a thread is every threadless session of its agent on the machine, so that
-    /// label is its own, and the agent's threads are other threads; `human` is an agent like any,
-    /// and an actor naming no agent is `human`'s.
     #[test]
     fn a_reader_without_a_thread_sees_its_agents_threads_as_others() {
         for (vars, agent) in [(&[("BEAD_AGENT", "claude")][..], "claude"), (&[], "human")] {
@@ -255,8 +239,6 @@ mod other_threads {
         assert_eq!(others.thread_of(&unnamed), Some("t1"));
     }
 
-    /// A named reader's label is its name on every machine and thread: no claim is another thread
-    /// of it, whether the name came from `--actor`, `BEAD_ACTOR`, or an actor read back.
     #[test]
     fn a_named_reader_has_no_other_threads() {
         let vars = [("BEAD_AGENT", "claude"), ("BEAD_THREAD", "new")];

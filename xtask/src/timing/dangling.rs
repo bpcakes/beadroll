@@ -1,20 +1,3 @@
-//! `timing --dangling N`: what replay takes when imports name keys that no issue has yet
-//! (roll-lqjj.18) — N creates in one machine's journal, in five shapes: none naming such a key, the
-//! control; each naming a key that never arrives; the first half each naming the key of an issue
-//! in the second half, which arrives later; the first issue naming the key of every other, which
-//! arrive one create at a time; and, its control, the last issue naming the key of every other,
-//! which all have their issues already, so that it gets the same edges at once and nothing waits.
-//! Replay used to visit every issue still waiting, and each waiting issue's whole list, on every
-//! create, so the middle three grew with the square of N. One issue's N edges cost N² too while
-//! they were a vector searched in order (`state::small`, roll-dih8.11), however they came; they
-//! are indexed once they are many (`state::edges::DepTags`, roll-lqjj.21), and the probe measures
-//! the same edges given by `dep add` besides, one event each, as a third way they come. It also
-//! measures a projection of the first issue waiting for every other's key taking the creates that
-//! bring them one create a batch, as a store takes them a command at a time, against the same
-//! creates when it waits for nothing: each batch makes the issue's list whole again (W01) and
-//! builds the parent-child index again, which edges indexed leave as they were. The fastest of
-//! [`RUNS`] runs counts. Evidence, never a gate.
-
 use std::time::Instant;
 
 use beadroll_core::journal::{Journal, JournalOrder};
@@ -27,24 +10,16 @@ use super::history::id;
 use super::world::profile;
 use crate::workspace::{Failure, json_string};
 
-/// How many times each journal is replayed; the fastest run counts.
 const RUNS: usize = 3;
 
-/// The machine whose journal the probe's events are in.
 const MACHINE: &str = "a";
 
-/// What the creates name of keys no issue has when they are made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Shape {
-    /// Nothing: every dependency an import brings has its issue, as most do.
     Plain,
-    /// Each issue a key that no issue ever has.
     Never,
-    /// The first half each the key of an issue of the second half, made later.
     Arriving,
-    /// The first issue the key of every other, each made later, one create at a time.
     OneAwaitsMany,
-    /// The last issue the key of every other, each made already: the same edges, none waiting.
     OneHasMany,
 }
 
@@ -57,7 +32,6 @@ impl Shape {
         Shape::OneHasMany,
     ];
 
-    /// The name its figure is recorded under.
     fn name(self) -> &'static str {
         match self {
             Shape::Plain => "plain",
@@ -68,7 +42,6 @@ impl Shape {
         }
     }
 
-    /// The keys issue `n` of `issues` names, the issues numbered from one.
     fn named(self, n: usize, issues: usize) -> Vec<String> {
         let half = issues / 2;
         match self {
@@ -84,26 +57,20 @@ impl Shape {
     }
 }
 
-/// The key of issue `n`.
 fn key(n: usize) -> String {
     format!("ex-{n}")
 }
 
-/// An event as `Tx.emit` writes it: numbered `n`, doing `op` on itself, built on the event before
-/// it, as the events of one machine's journal are.
 fn event(n: u64, op: &str, data: Object) -> Value {
     event_on(n, op, &id(n), data)
 }
 
-/// The same, doing `op` on `issue`.
 fn event_on(n: u64, op: &str, issue: &str, data: Object) -> Value {
-    // built on the event before it, as one machine's journal is
     let after = n.checked_sub(1).filter(|earlier| *earlier > 0);
     let deps = after.map(id).into_iter().collect();
     super::history::event(id(n), MACHINE, deps, op, issue, Value::from(data))
 }
 
-/// The create of issue `n`, imported, with a `blocks` dependency on each key in `named`.
 fn create(n: usize, named: &[String]) -> Object {
     let mut fields = Object::new();
     fields.insert("title".into(), Value::from(format!("issue {n}")));
@@ -125,7 +92,6 @@ fn create(n: usize, named: &[String]) -> Object {
     data
 }
 
-/// The events of `issues` creates of `shape`, after an `init`.
 fn events(shape: Shape, issues: usize) -> Vec<Value> {
     let mut data = Object::new();
     data.insert("prefix".into(), Value::from("ex"));
@@ -136,7 +102,6 @@ fn events(shape: Shape, issues: usize) -> Vec<Value> {
         .collect()
 }
 
-/// The journal of `issues` creates of `shape`, after an `init`.
 pub(super) fn journal(shape: Shape, issues: usize) -> Journal {
     let mut journal = Journal::new();
     for value in events(shape, issues) {
@@ -145,23 +110,15 @@ pub(super) fn journal(shape: Shape, issues: usize) -> Journal {
     journal
 }
 
-/// The journal of `issues` creates, after an `init`, naming no key, and then the first issue given
-/// a `blocks` edge on every other by `dep add`, one event each, as `bead dep add` writes them: the
-/// edges [`Shape::OneAwaitsMany`] gives the same issue, one at a time.
 pub(super) fn added(issues: usize) -> Journal {
     journal_of(dep_events(issues, &["dep_add"]))
 }
 
-/// The same, and then each of those edges removed by `dep remove`, one event each, every other one
-/// of its type and the rest of any (roll-lqjj.21): what the nightly growth guard times of removals.
 #[cfg(test)]
 pub(super) fn removed(issues: usize) -> Journal {
     journal_of(dep_events(issues, &["dep_add", "dep_remove"]))
 }
 
-/// The journal of [`Shape::OneHasMany`]'s creates, and then each of the last issue's imported
-/// edges removed by the key it named, of its type, one event each, as `bead dep remove` removes an
-/// imported edge (roll-lqjj.21): what the nightly growth guard times of removals by key.
 #[cfg(test)]
 pub(super) fn unbound(issues: usize) -> Journal {
     let mut values = events(Shape::OneHasMany, issues);
@@ -175,8 +132,6 @@ pub(super) fn unbound(issues: usize) -> Journal {
     journal_of(values)
 }
 
-/// The creates of `issues` issues and then, for each of `ops` in turn, that operation on every edge
-/// of the first issue: the events of [`added`], and of `removed` with `dep_remove` after it.
 fn dep_events(issues: usize, ops: &[&str]) -> Vec<Value> {
     let mut values = events(Shape::Plain, issues);
     let first = id(2);
@@ -193,7 +148,6 @@ fn dep_events(issues: usize, ops: &[&str]) -> Vec<Value> {
     values
 }
 
-/// The journal of `values`, in their order.
 fn journal_of(values: Vec<Value>) -> Journal {
     let mut journal = Journal::new();
     for value in values {
@@ -202,8 +156,6 @@ fn journal_of(values: Vec<Value>) -> Journal {
     journal
 }
 
-/// A projection of the first of `issues` creates of `shape`, after an `init`, and the records of the
-/// others, to take in one a batch.
 fn extension(shape: Shape, issues: usize) -> Result<(Projection, Vec<Record>), Failure> {
     let mut events = events(shape, issues);
     let rest = events.split_off(events.len().min(2));
@@ -223,8 +175,6 @@ fn extension(shape: Shape, issues: usize) -> Result<(Projection, Vec<Record>), F
     Ok((seed, records))
 }
 
-/// The fastest of [`RUNS`] runs of a fresh copy of `seed` taking `records` one a batch, neither
-/// copied while the clock runs, and the edges and waiting dependencies of the state it made.
 fn fastest_taken(seed: &Projection, records: &[Record]) -> Result<(f64, (usize, usize)), Failure> {
     let mut best = f64::INFINITY;
     let mut counts = (0, 0);
@@ -248,15 +198,12 @@ fn fastest_taken(seed: &Projection, records: &[Record]) -> Result<(f64, (usize, 
     Ok((best, counts))
 }
 
-/// How many edges the state's issues have, and how many dependencies still wait for a key.
 fn counted(state: &State) -> (usize, usize) {
     (state.issues()).fold((0, 0), |(edges, waiting), issue| {
         (edges + issue.deps().len(), waiting + issue.dangling().len())
     })
 }
 
-/// The fastest of [`RUNS`] replays of `journal`, copied before the clock runs, and the edges and
-/// waiting dependencies of the state the last one made.
 fn fastest(journal: &Journal) -> Result<(f64, (usize, usize)), Failure> {
     let (best, state) = super::fastest_of(
         RUNS,
@@ -266,7 +213,6 @@ fn fastest(journal: &Journal) -> Result<(f64, (usize, usize)), Failure> {
     Ok((best, counted(&state)))
 }
 
-/// Measures; returns the beginning of the line to record.
 pub(crate) fn measure(issues: usize, label: Option<&str>) -> Result<String, Failure> {
     let mut figures = String::new();
     for shape in Shape::ALL {
@@ -307,7 +253,6 @@ pub(crate) fn measure(issues: usize, label: Option<&str>) -> Result<String, Fail
 mod tests {
     use super::*;
 
-    /// The keys each issue's edges go to, by issue key, and how many dependencies it still waits on.
     fn shape_of(shape: Shape, issues: usize) -> Vec<(String, Vec<String>, usize)> {
         let state = replay(journal(shape, issues)).unwrap();
         (state.issues())
@@ -371,7 +316,6 @@ mod tests {
                 .iter()
                 .all(|(_, to, waiting)| to.is_empty() && *waiting == 0)
         );
-        // Before the others are made, it waits on all five.
         let mut data = Object::new();
         data.insert("prefix".into(), Value::from("ex"));
         let mut alone = Journal::new();

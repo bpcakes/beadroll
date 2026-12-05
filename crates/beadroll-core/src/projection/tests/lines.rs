@@ -1,16 +1,9 @@
-//! A batch read from the lines a store's journal files grew by is the batch of the records those
-//! lines are: a projection reads the same issues' texts for it, and extends by it as it extends by
-//! the records built in memory, or declines both alike.
-
 use super::super::{Appended, Extended, Projection, Record, journal_of, project};
 use super::{HistoryKind, history};
 use crate::json::{Format, write};
 
-/// How many records each batch after a projection holds.
 const BATCH: usize = 3;
 
-/// `records` as a store's files hold them, read as a store reads what they grew by: each run of
-/// records of one file the lines of that file, written as bead writes them.
 fn read_from_lines(records: &[Record]) -> Appended {
     let mut appended = Appended::new();
     let mut at = 0;
@@ -33,14 +26,11 @@ fn read_from_lines(records: &[Record]) -> Appended {
     appended
 }
 
-/// The bytes of `projection`, encoded as a store writes it.
 fn bytes(projection: &Projection) -> [Vec<u8>; 3] {
     let (encoded, _) = projection.encode(0);
     [encoded.state, encoded.index, encoded.texts]
 }
 
-/// Each history held up to every place but its last few, and the next records after it applied to
-/// a projection of what is held, read both ways: how many extensions applied.
 fn extended_alike(kind: HistoryKind) -> usize {
     let mut applied = 0;
     for seed in 0..16 {
@@ -91,8 +81,6 @@ fn a_flawed_batch_read_from_lines_is_declined_or_applied_as_its_records_are() {
     assert!(extended_alike(HistoryKind::Flawed) > 0, "nothing applied");
 }
 
-/// Bytes a segment grew by that end in a line not yet whole: the batch is unreadable, and a
-/// projection declines it, rather than applying it without that line as a journal skips it.
 #[test]
 fn a_tail_ending_in_a_line_not_yet_whole_is_declined() {
     let records = history(20_261_126, 8, HistoryKind::Valid);
@@ -116,7 +104,6 @@ fn a_tail_ending_in_a_line_not_yet_whole_is_declined() {
     }
 }
 
-/// A malformed JSON line alone rules out extension (AU05).
 #[test]
 fn an_unreadable_line_leaves_the_batch_unreadable() {
     let mut appended = Appended::new();
@@ -127,8 +114,6 @@ fn an_unreadable_line_leaves_the_batch_unreadable() {
     assert!(appended.is_readable() && appended.is_empty());
 }
 
-/// A missing newline rules out the entire segment before parsing. Later additions to
-/// the same rejected batch also do no work (AU25).
 #[test]
 fn an_incomplete_segment_stops_the_batch_before_parsing_its_prefix() {
     use super::hostile::base;
@@ -161,8 +146,6 @@ fn an_incomplete_segment_stops_the_batch_before_parsing_its_prefix() {
     assert_eq!(work.of(Work::RecordDigest), 0);
 }
 
-/// Catch-up stops at the first unreadable record. Full replay reports it and recovers
-/// the later event from the same segment (AU26).
 #[test]
 fn catch_up_stops_at_a_bad_line_that_full_replay_reads_past() {
     use super::hostile::base;
@@ -194,8 +177,6 @@ fn catch_up_stops_at_a_bad_line_that_full_replay_reads_past() {
     }
 }
 
-/// A public caller with raw records pays no serialization cost when the projection is already
-/// committed to replay. An empty batch still leaves that projection alone (AU08).
 #[test]
 fn preparation_checks_for_replay_before_hashing_in_memory_records() {
     use super::hostile::{HERE, base, event, fields, record};
@@ -232,8 +213,6 @@ fn preparation_checks_for_replay_before_hashing_in_memory_records() {
     assert_eq!(work.of(Work::RecordDigest), 1);
 }
 
-/// A shared input keeps its original operations. Both the extended state and a full replay
-/// retain only the event metadata, including for a superseded update (AU21).
 #[test]
 fn applying_a_shared_batch_releases_its_operations_from_the_state() {
     use super::hostile::{HERE, base, event, fields, record};

@@ -1,11 +1,8 @@
-//! AD04: rotating at the numeric boundary never reuses or appends to a full segment.
-
 use beadroll_core::json::Object;
 use beadroll_store::{Workspace, active_segment, append_events, encode_events};
 use beadroll_test_support::events::{Event, id};
 use beadroll_test_support::json;
 
-/// AD04: segment rotation exhaustion lacked storage-boundary coverage.
 #[test]
 fn rotation_accepts_the_last_number_and_refuses_exhaustion_without_writing() {
     for last in [i128::MAX - 1, i128::MAX] {
@@ -53,10 +50,6 @@ fn rotation_accepts_the_last_number_and_refuses_exhaustion_without_writing() {
     }
 }
 
-/// A new segment is named so that it sorts after the last: `999999.jsonl` rotates into nothing,
-/// since `1000000.jsonl` would be read before it and its events before the ones they follow
-/// (roll-9lux). The write is refused with IO, no event appended and no segment started, saying
-/// how to go on; with the rotation size above the last segment's, it is appended to.
 #[test]
 fn a_rotation_whose_name_would_sort_before_the_last_is_refused_without_writing() {
     let root = tempfile::tempdir().unwrap();
@@ -98,9 +91,6 @@ fn a_rotation_whose_name_would_sort_before_the_last_is_refused_without_writing()
     assert_eq!(std::fs::read(&path).unwrap(), both);
 }
 
-/// The append target is a segment the readers take: a file named `.jsonl` alone, which
-/// `segment_files` passes over, is no journal's last segment, and a write goes to the first
-/// numbered segment instead of to a file nobody reads.
 #[test]
 fn a_bare_jsonl_file_is_never_appended_to() {
     let root = tempfile::tempdir().unwrap();

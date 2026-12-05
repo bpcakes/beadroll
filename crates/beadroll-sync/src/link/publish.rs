@@ -1,6 +1,3 @@
-//! Publishes a manifest and journal tree in a commit parented by the fetched head. Git's ref
-//! status determines the push outcome.
-
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 
@@ -16,23 +13,15 @@ use super::helpers::TreeBatch;
 use crate::error::Error;
 use crate::link::write::BlobUse;
 
-/// Whether publication skips an unchanged tree or fences earlier pushes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PublishMode {
-    /// Nothing is pushed when the tree is the remote tip's already.
     IfChanged,
-    /// A commit is pushed even onto the same tree, fencing off earlier pushes still in flight.
     Fence,
 }
 
-/// Filenames and blob names in a directory, in filename order.
 type BlobEntries<'a> = Vec<(&'a str, &'a str)>;
 
 impl Link<'_> {
-    /// The tree to publish: the manifest and every journal file, with `pending`'s attempt at the
-    /// place it will live if accepted. An interrupted write is never published. Its trees are made
-    /// by one `mktree --batch`: the one the last fetch started, or one started now, ready when the
-    /// blobs are.
     fn tree(&mut self, pending: &[Value]) -> Result<String, Error> {
         let mut trees = self.helpers.trees(&self.env);
         for path in segment_files(self.ws)? {
@@ -41,9 +30,6 @@ impl Link<'_> {
         let (blobs, remembered) = self.blobs(pending)?;
         let reused = self.reused_trees.len();
         let events = match self.events_tree(&mut trees, &blobs) {
-            // A remembered blob or reused tree `sync.git` no longer holds. Every file is hashed
-            // again and every tree rebuilt, as before the caches. A reused tree can be lost even
-            // when this publication freshly hashed all its blobs.
             Err(error)
                 if (remembered || self.reused_trees.len() > reused)
                     && !matches!(error, Error::SyncRepoDamaged(_)) =>
@@ -67,8 +53,6 @@ impl Link<'_> {
         self.make_tree(&mut trees, top)
     }
 
-    /// Every journal file's blob, by its path in the store, with `pending`'s attempt at the place
-    /// it will live if accepted; and whether any was remembered rather than hashed now.
     fn blobs(&mut self, pending: &[Value]) -> Result<(BTreeMap<String, String>, bool), Error> {
         let hashed = self.hashed.len();
         let mut blobs = self.local_blobs(BlobUse::Publication)?;
@@ -81,7 +65,6 @@ impl Link<'_> {
         Ok((blobs, remembered))
     }
 
-    /// The tree of `events/` that `blobs` make, by path in the store.
     fn events_tree(
         &mut self,
         trees: &mut TreeBatch,
@@ -90,8 +73,6 @@ impl Link<'_> {
         let mut folders: BTreeMap<&str, BTreeMap<&str, BlobEntries<'_>>> = BTreeMap::new();
         for (path, sha) in blobs {
             let parts: Vec<&str> = path.split('/').collect();
-            // a machine's segments, and its accepted attempts under `claims/`: anything else under
-            // `events/` is reported, never left out of the tree without a word
             let group = match parts.as_slice() {
                 [_, _, _] => "",
                 [_, _, group, _] if *group == layout::CLAIMS => group,
@@ -131,14 +112,6 @@ impl Link<'_> {
         self.make_tree(trees, rows)
     }
 
-    /// A conditional update: the new commit's parent is the head fetched, and the push is a plain
-    /// fast-forward, so the remote refuses it if anyone else got there first. With `fence`, a
-    /// commit is pushed even when nothing changed, so that any earlier in-flight update on the same
-    /// head dies. [`Link::last_error`] keeps what git said when it did not go through.
-    ///
-    /// Failpoints: `publish.before` and `publish.result` (`error(CODE)` fails the publish) at its
-    /// start; `push.before`, `push.reply` (`fail-reply` turns an accepted push into a lost
-    /// acknowledgement) and `push.after-ok` around the push.
     pub fn publish(
         &mut self,
         tip: Option<&str>,
@@ -159,8 +132,6 @@ impl Link<'_> {
             self.last_commit = Some(tip.to_owned());
             return Ok(PushOutcome::Ok);
         }
-        // there is a push to make: the `update-ref` for the ref after it starts while the commit is
-        // made, and is ready when the push is done
         self.ready_refs();
         let subject = format!("bead {note} {}", hex_token(12));
         let mut args: Vec<&OsStr> = vec![OsStr::new("commit-tree"), OsStr::new(&tree)];
@@ -170,10 +141,6 @@ impl Link<'_> {
         args.extend([OsStr::new("-m"), OsStr::new(&subject)]);
         let commit = self.git(&args, None)?;
         let refspec = format!("{commit}:{}", self.ref_name);
-        // through the link's remote, as `git push NAME` pushes (its own push URL as it is);
-        // --no-verify: the user's client pre-push hooks are written for their code pushes; the
-        // remote's own hooks still apply. `--`: a repository-controlled remote string is never a
-        // git option.
         failpoints.hit("push.before");
         let pushed = self
             .remote_env()?
@@ -198,8 +165,6 @@ impl Link<'_> {
         };
         let mut judged = push_outcome(push.ended, &push.stdout, &push.stderr, &refspec);
         if failpoints.hit("push.reply") == Some(Fired::FailReply) && judged.0 == PushOutcome::Ok {
-            // the remote took it, whatever the exit status said; the answer never arrived, git's
-            // status line with it
             push.ended = Ended::Exit(1);
             push.stdout.clear();
             push.stderr = b"connection closed after remote accepted".to_vec();
@@ -207,7 +172,6 @@ impl Link<'_> {
         }
         let (outcome, said) = judged;
         if outcome == PushOutcome::Ok {
-            // the remote holds it, whatever went wrong afterwards
             self.keep_published(&commit);
             self.last_commit = Some(commit);
             failpoints.hit("push.after-ok");
@@ -218,7 +182,6 @@ impl Link<'_> {
     }
 }
 
-/// The canonical mktree input for ordinary files, allocated only for trees being written.
 fn blob_entries(entries: &[(&str, &str)]) -> String {
     entries
         .iter()

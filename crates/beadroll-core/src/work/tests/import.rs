@@ -1,6 +1,3 @@
-//! Import planning (roll-lqjj.15): a dependency's key is looked up, never found by scanning the
-//! batch, so the keys read grow with the records and dependencies, not their product.
-
 use crate::import::dry_run::problems;
 use crate::import::{plan_import, read_records};
 use crate::json::{Format, Object, Value, write};
@@ -8,8 +5,6 @@ use crate::json::{Format, Object, Value, write};
 use super::super::Work;
 use super::{History, dependency, grows_linearly, key};
 
-/// The text of an export of `records` records, each depending on the key of the last, the last on
-/// the first: the forward reference a scan of the batch finds last (roll-lqjj.15).
 fn export(records: usize) -> String {
     let mut text = String::new();
     for n in 0..records {

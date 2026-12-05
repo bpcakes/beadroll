@@ -1,6 +1,3 @@
-//! Dependency cycles are found whole: each elementary cycle, the one left after a partial removal,
-//! and every small graph as a brute-force oracle finds them.
-
 use std::collections::BTreeSet;
 
 use beadroll_core::query::{Edges, find_cycles};
@@ -8,8 +5,6 @@ use beadroll_test_support::{Json, json, json_id};
 
 use super::builders::{actors, id_of, serial};
 
-/// The elementary cycles of a graph found by walking every path from each node through larger
-/// ones, each written from its smallest member.
 fn brute_force(size: usize, edges: &[BTreeSet<usize>]) -> BTreeSet<Vec<String>> {
     fn walk(
         start: usize,
@@ -37,7 +32,6 @@ fn brute_force(size: usize, edges: &[BTreeSet<usize>]) -> BTreeSet<Vec<String>> 
     cycles
 }
 
-/// D01 verification: every <=4-node directed graph matches a brute-force oracle.
 #[test]
 fn cycle_enumerator_matches_every_graph_through_four_nodes() {
     for size in 1..5usize {
@@ -52,7 +46,6 @@ fn cycle_enumerator_matches_every_graph_through_four_nodes() {
                 }
             }
             let expected = brute_force(size, &edges);
-            // Issues named "0" to "3", each waiting for its targets in sorted order.
             let nodes: Vec<String> = (0..size).map(|n| n.to_string()).collect();
             let follow = |uid: &String| -> Vec<String> {
                 let mut targets: Vec<String> = edges[uid.parse::<usize>().unwrap()]
@@ -68,8 +61,6 @@ fn cycle_enumerator_matches_every_graph_through_four_nodes() {
     }
 }
 
-/// `dep cycles` lists up to 200 elementary cycles: a complete digraph on six nodes has 409, and
-/// the enumerator stops at 200, each a real one and none twice.
 #[test]
 fn cycle_enumerator_stops_at_two_hundred() {
     let size = 6;
@@ -137,8 +128,6 @@ fn cycle_scan_reports_each_elementary_cycle() {
     assert_eq!(cycles, expected);
 }
 
-/// Two elementary cycles share an edge; removing a leaf edge of one leaves the other reported, and
-/// every issue on it blocked.
 #[test]
 fn merged_dependency_cycle_reports_remaining_cycle_after_partial_removal() {
     let mut f = serial::Fixture::new();

@@ -1,5 +1,3 @@
-//! `bead comments`: an issue's comments, or `comments add ID TEXT` to record one.
-
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 
@@ -18,7 +16,6 @@ use crate::commands::args::TextValidity;
 const USAGE: &str =
     "usage: bead comments [list] ISSUE; to add a comment, use: bead comments add ISSUE TEXT";
 
-/// `comments`' arguments.
 pub(crate) struct CommentArgs {
     pub(crate) words: Vec<OsString>,
     pub(crate) message: Option<OsString>,
@@ -26,8 +23,6 @@ pub(crate) struct CommentArgs {
     pub(crate) author: Option<OsString>,
 }
 
-/// Lists an issue's comments, or (`add`) records one: from `-m`, from `-f` (`-` is standard
-/// input), or the words after the issue.
 pub(crate) fn comments(ctx: &Context<'_>, args: &CommentArgs) -> Result<Outcome, Failure> {
     let (action, words) = match args.words.split_first() {
         Some((first, rest)) if matches!(first.as_bytes(), b"add" | b"list") => {
@@ -36,7 +31,6 @@ pub(crate) fn comments(ctx: &Context<'_>, args: &CommentArgs) -> Result<Outcome,
         _ => (&b"list"[..], &args.words[..]),
     };
     let Some(key) = words.first() else {
-        // `add` given and nothing after it: its own syntax, not a pointer to the `add` just typed
         let usage = if action == b"add" {
             "usage: bead comments add ISSUE TEXT"
         } else {
@@ -76,14 +70,12 @@ pub(crate) fn comments(ctx: &Context<'_>, args: &CommentArgs) -> Result<Outcome,
     Ok(Outcome::new(Value::Array(comments), lines).answered_from(st))
 }
 
-/// Records a comment on the issue `key` names.
 fn add(
     ctx: &Context<'_>,
     args: &CommentArgs,
     key: &OsString,
     rest: &[OsString],
 ) -> Result<Outcome, Failure> {
-    // one text, given one way: the others would be dropped without a word
     let given = [
         args.message.as_ref().is_some_and(|m| !m.is_empty()),
         args.file.as_ref().is_some_and(|f| !f.is_empty()),
@@ -113,7 +105,6 @@ fn add(
     if strip(&text).is_empty() {
         return Err(Failure::new(Code::Validation, "comment text is required"));
     }
-    // an empty author is none: refused, never the actor instead
     if args.author.as_deref().is_some_and(holds_nothing) {
         return Err(Failure::new(Code::Validation, "--author needs a name"));
     }

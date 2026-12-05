@@ -1,4 +1,3 @@
-//! Integration tests of beadroll-core's public APIs, using events from beadroll-test-support.
 #![cfg(test)]
 
 mod commands;

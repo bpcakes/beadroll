@@ -1,13 +1,8 @@
-//! The accepted attempt files a reader takes (roll-lqjj.30): listed once the segments are read,
-//! and each stat-ed once a locked phase.
-
 use std::time::{Duration, Instant};
 
 use super::*;
 use crate::LockState;
 
-/// Replay must fail if it cannot buffer an accepted attempt. A retry sees the confirmed claim
-/// in that same file (AU01).
 #[test]
 fn an_allocation_failure_reading_an_accepted_attempt_fails_the_view() {
     let home = tempfile::tempdir().unwrap();
@@ -43,11 +38,6 @@ fn an_allocation_failure_reading_an_accepted_attempt_fails_the_view() {
     );
 }
 
-/// A reader outside the lock lists the attempt files once it has read the segments, whatever it
-/// listed before: a claims directory that gains a file within one tick of a listing keeps its
-/// identity, and a listing taken before the segments were read leaves out an attempt that a record
-/// in them builds on (X13). Both ways a reader reads: a projection the record is applied after,
-/// and the journal replayed.
 #[test]
 fn attempts_are_listed_afresh_once_the_segments_are_read() {
     for stored in [true, false] {
@@ -59,17 +49,14 @@ fn attempts_are_listed_afresh_once_the_segments_are_read() {
         }
         let claims = ws.events_dir.join(HERE).join("claims");
         std::fs::create_dir_all(&claims).unwrap();
-        // the reader's listing, before anything below landed
         let before = crate::claim_files(&ws).unwrap().to_vec();
         assert!(before.is_empty());
-        // another process: an accepted attempt, then a record built on it
         let mut data = Object::new();
         data.insert("mode".into(), Value::from("online"));
         data.insert("generation".into(), Value::from(1));
         let claim = event(5, &[4], "claim", 2, data);
         write_attempt_file(&ws, &claims.join(format!("{}.json", id(5))), &[claim]).unwrap();
         append_events(&ws, HERE, &[title(6, &[5], 2, "after the claim")]).unwrap();
-        // the directory kept its identity: the reader's listing still stands for it
         ws.claims.borrow_mut().seed_same_tick(&claims, before);
         let read = projection(&ws).unwrap().into_state();
         assert!(
@@ -85,11 +72,6 @@ fn attempts_are_listed_afresh_once_the_segments_are_read() {
     }
 }
 
-/// The attempt files are listed after the segments are read, not merely afresh: a reader held
-/// before it reads a segment (`journal.before-read`), while another process accepts an attempt and
-/// appends a record built on it, reads that record, and so must find the attempt (X13). Both ways
-/// a reader reads: the segment's tail applied to a projection, where an attempt it could not find
-/// would have the journal replayed instead, and the journal replayed.
 #[test]
 fn a_record_read_from_the_segments_finds_the_attempt_it_builds_on() {
     for stored in [true, false] {
@@ -99,7 +81,6 @@ fn a_record_read_from_the_segments_finds_the_attempt_it_builds_on() {
         if stored {
             assert!(replays(&ws));
         }
-        // grown since the projection: the reader reads the segment's tail
         append_events(&ws, HERE, &[title(5, &[4], 2, "grown")]).unwrap();
         let claims = ws.events_dir.join(HERE).join("claims");
         std::fs::create_dir_all(&claims).unwrap();
@@ -122,7 +103,6 @@ fn a_record_read_from_the_segments_finds_the_attempt_it_builds_on() {
                 with(".ready").exists(),
                 "stored {stored}: never read a segment"
             );
-            // another process: an accepted attempt, then a record built on it
             let mut data = Object::new();
             data.insert("mode".into(), Value::from("online"));
             data.insert("generation".into(), Value::from(1));
@@ -135,21 +115,16 @@ fn a_record_read_from_the_segments_finds_the_attempt_it_builds_on() {
         let (settled, answers, reads) = read;
         assert!(settled, "stored {stored}: {answers}");
         assert!(answers.contains("after the claim"), "stored {stored}");
-        // the one segment read once: its tail applied to the projection, not the journal replayed
         assert_eq!(reads, 1, "stored {stored}: segments read");
         assert!(replays(&ws));
     }
 }
 
-/// Moves the projection's own time a minute past every file it was made from, so that each
-/// identity it keeps is settled before it, whatever tick the files were written in.
 fn settle(ws: &Workspace) {
     let later = std::time::SystemTime::now() + Duration::from_secs(60);
     crate::testing::set_modified(&projection_path(ws), later);
 }
 
-/// A stored projection waiting for a missing cause can answer an unchanged read. When a
-/// segment grows or an attempt arrives, only full replay reads the new records (AU11).
 #[test]
 fn a_waiting_projection_reads_changed_records_only_during_replay() {
     for kind in [JournalFile::Segment, JournalFile::Attempt] {
@@ -193,8 +168,6 @@ fn a_waiting_projection_reads_changed_records_only_during_replay() {
     }
 }
 
-/// A file of the projection's own timestamp can still match its checksum. A waiting
-/// projection verifies that file and reuses the other settled segments (AU14).
 #[test]
 fn a_waiting_projection_only_verifies_the_file_of_its_own_tick() {
     for kind in [JournalFile::Segment, JournalFile::Attempt] {
@@ -234,7 +207,6 @@ fn a_waiting_projection_only_verifies_the_file_of_its_own_tick() {
     }
 }
 
-/// A removed or replaced attempt invalidates the saved sources before the index is read (AU15).
 #[test]
 fn a_changed_attempt_replays_without_reading_the_saved_index() {
     for replacement in [None, Some("replaced")] {
@@ -270,8 +242,6 @@ fn a_changed_attempt_replays_without_reading_the_saved_index() {
     }
 }
 
-/// Even when the file identity still matches, a waiting cache must verify its attempt's saved
-/// checksum before reuse (AU20).
 #[test]
 fn a_waiting_projection_replays_on_an_attempt_checksum_mismatch() {
     let home = tempfile::tempdir().unwrap();
@@ -310,9 +280,6 @@ fn a_waiting_projection_replays_on_an_attempt_checksum_mismatch() {
     assert_eq!(reader.settings.failpoints.hits("projection.read-index"), 0);
 }
 
-/// Under the store lock each attempt file is stat-ed once a phase, whoever asks, and again once
-/// bead writes it: an attempt replaced under the lock, at the same length, is read as it is now
-/// (roll-lqjj.30). Outside the lock nothing is kept, and a new phase stats every file again.
 #[test]
 fn an_attempt_is_stat_ed_once_a_locked_phase_and_again_once_bead_writes_it() {
     let home = tempfile::tempdir().unwrap();
@@ -330,7 +297,6 @@ fn an_attempt_is_stat_ed_once_a_locked_phase_and_again_once_bead_writes_it() {
     assert!(replays(&ws));
     assert_eq!(ws.claims.borrow().identities(), 1);
     settle(&ws);
-    // replaced, as a merge replaces a damaged copy: another file, its length kept
     write_attempt_file(&ws, &path, &[title(5, &[4], 2, "AFTER!")]).unwrap();
     assert_eq!(ws.claims.borrow().identities(), 0, "forgotten by the write");
     let state = projection(&ws).unwrap().into_state();

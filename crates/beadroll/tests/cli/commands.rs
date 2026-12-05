@@ -1,5 +1,3 @@
-//! Command behavior and compatibility tests.
-
 mod claim_endings;
 mod claim_locations;
 pub(crate) mod claim_next;

@@ -1,15 +1,7 @@
-//! Every shape a checkout of one repository can take resolves to its one URL-derived workspace.
-
 use beadroll_test_support::Machine;
 
 use super::{git_env, scratch_git_config, sh};
 
-/// Verified (V9): with an untracked, URL-derived workspace, every checkout shape of one repository
-/// resolves to the same workspace and reads the same issue: a subdirectory, a linked worktree, a
-/// detached worktree, a bare clone as cwd, a shallow clone (depth 1), an unborn HEAD with the same
-/// origin, and a submodule checkout of the repository. The review measured 7/7 places agreeing
-/// (with a tracked .beadroll.json, 7 of 11 places agree; the other 4 are its finding G06 and are
-/// not tested here).
 #[test]
 fn checkout_shapes_of_one_repository_share_the_workspace() {
     let sandbox = crate::sandbox();

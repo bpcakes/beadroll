@@ -1,8 +1,3 @@
-//! An issue's edges answer what the vector searched in order they were held in before roll-lqjj.21
-//! answered, listed or indexed, built by replay or read back and changed after, on seeded draws of
-//! additions, removals and lookups; a few edges take a vector and a pointer, and an index is built
-//! only once the edges are changed past [`LISTED`].
-
 use std::sync::Arc;
 
 use super::super::super::small::IdMap;
@@ -13,16 +8,12 @@ use crate::json::{Object, Value};
 use crate::projection::tests::Rng;
 use crate::work::{Work, counted};
 
-/// Which edge kinds a test removal affects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RemovalScope {
-    /// Only edges of the kind named.
     Kind,
-    /// Edges of every kind.
     Any,
 }
 
-/// The edges as they were held before: a vector, searched in order.
 #[derive(Clone, Default)]
 struct Model(Vec<Entry>);
 
@@ -52,20 +43,16 @@ impl Model {
     }
 }
 
-/// The id of event `n`.
 fn id(n: u64) -> EventId {
     EventId::from_u128((u128::from(n) << 64) | 0x7000_8000_0000_0000)
 }
 
-/// Metadata that says which draw made it.
 fn meta(n: u64) -> Meta {
     let mut members = Object::new();
     members.insert("n".into(), Value::from(i64::try_from(n).unwrap()));
     Meta::of(members)
 }
 
-/// The kinds edges are drawn of, each one `Arc` as replay interns them, and the same texts in
-/// `Arc`s of their own, as an extension's batch holds them.
 fn kinds() -> Vec<Arc<str>> {
     let names = ["blocks", "parent-child", "related", "", "tracks"];
     (names.iter().map(|name| Arc::from(*name)))
@@ -73,7 +60,6 @@ fn kinds() -> Vec<Arc<str>> {
         .collect()
 }
 
-/// Target `n`: an id, or text that is none, an issue's key or a reference.
 fn target_of(n: usize) -> Target {
     match n % 3 {
         0 => Target::Text(format!("ex-{n}").into()),
@@ -82,14 +68,10 @@ fn target_of(n: usize) -> Target {
     }
 }
 
-/// One of the first `targets` targets.
 fn target(rng: &mut Rng, targets: usize) -> Target {
     target_of(rng.below(targets))
 }
 
-/// What a removal of the edges on a target does to each: when `any` is `RemovalScope::Any`, or
-/// when it is of `kind`, it
-/// is listed in `seen` and loses its additions before `below`.
 fn removal<'a>(
     any: RemovalScope,
     kind: &'a str,
@@ -104,8 +86,6 @@ fn removal<'a>(
     }
 }
 
-/// Asserts that `edges` answers what `model` does: every edge and its additions in order, and the
-/// additions behind every edge on each of `targets` of each of `kinds`.
 fn alike(edges: &DepTags, model: &Model, targets: &[Target], kinds: &[Arc<str>], what: &str) {
     let held: Vec<(&Edge, &IdMap<Meta>)> = edges.iter().collect();
     let modelled: Vec<(&Edge, &IdMap<Meta>)> = model.0.iter().map(|(e, t)| (e, t)).collect();
@@ -138,7 +118,6 @@ fn edges_answer_what_a_vector_searched_in_order_answered_listed_or_indexed() {
             let what = format!("seed {seed}, step {step}");
             let drawn = to.clone();
             match rng.below(10) {
-                // added, as dep_add adds it and as bind adds an import's
                 0..=4 => {
                     let edge = Edge { to: drawn, kind };
                     edges.added(edge.clone()).insert(id(n), meta(n));
@@ -152,7 +131,6 @@ fn edges_answer_what_a_vector_searched_in_order_answered_listed_or_indexed() {
                         .insert_if_absent(tag, value.clone());
                     model.added(edge).insert_if_absent(tag, value);
                 }
-                // removed, of one kind or of any, the additions before a point
                 6 | 7 => {
                     let any = rng.below(2) == 0;
                     let below = id(rng.below(n as usize + 1) as u64);
@@ -185,7 +163,6 @@ fn edges_answer_what_a_vector_searched_in_order_answered_listed_or_indexed() {
                     );
                     assert_eq!(held, modelled, "{what}: the edges removed, in order");
                 }
-                // read back, as a projection decodes it: listed until its next change
                 8 => {
                     edges = DepTags::from_entries(model.0.clone());
                     assert!(
@@ -193,10 +170,8 @@ fn edges_answer_what_a_vector_searched_in_order_answered_listed_or_indexed() {
                         "{what}: a state read alone builds no index"
                     );
                 }
-                // copied, as a state is
                 _ => edges = edges.clone(),
             }
-            // every target now and then, one never drawn among them; the one drawn every step
             if step % 8 == 7 {
                 alike(&edges, &model, &every, &kinds, &what);
                 let listed = DepTags::from_entries(model.0.clone());
@@ -234,7 +209,6 @@ fn a_few_edges_take_a_vector_and_a_pointer_and_are_indexed_at_the_first_change_p
         read.get(&Target::Id(id(1)), "blocks").map(IdMap::len),
         Some(1)
     );
-    // read back, the first change searches in order, and only the second indexes
     let add = |edges: &mut DepTags| {
         edges.added(edge(1));
     };
@@ -253,9 +227,6 @@ fn a_few_edges_take_a_vector_and_a_pointer_and_are_indexed_at_the_first_change_p
 
 #[test]
 fn an_edge_listed_twice_is_found_at_its_first_place_and_removed_at_both() {
-    // only bytes bead did not write hold an edge twice; a lookup finds it where a search in order
-    // did: read back, indexed, and once its index has grown, which may place the two in either
-    // order, so a hundred indexes, each drawing its own keys
     let edge = Edge {
         to: Target::Text("ex-1".into()),
         kind: "blocks".into(),
@@ -305,7 +276,6 @@ fn an_edge_listed_twice_is_found_at_its_first_place_and_removed_at_both() {
 
 #[test]
 fn an_edge_is_found_and_added_by_looking_at_the_edges_on_its_target_alone() {
-    // the work guards count this on replay (`work::tests::degree`); here, the edge set alone
     let edges_of = |n: u64| {
         let mut edges = DepTags::default();
         for at in 0..n {

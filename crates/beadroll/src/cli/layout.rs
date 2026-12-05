@@ -1,9 +1,3 @@
-//! bead's own texts laid out when they are printed: the overview, `prime` and the ends of help
-//! pages. A paragraph wraps to the width at spaces; a table keeps a column for its headings and
-//! one for its terms, each description wrapping under its own column, and stacks its rows when
-//! the width leaves descriptions too little room. With no width (standard output is not a
-//! terminal and `COLUMNS` says nothing) nothing wraps: the reader wraps for itself.
-
 use std::ffi::OsStr;
 
 use beadroll_core::text::parse_integer;
@@ -12,28 +6,18 @@ use textwrap::{Options, WordSeparator, WordSplitter};
 
 use crate::commands::{Line, Tone};
 
-/// The widest a text is laid out, however wide the terminal: longer lines are hard to read.
 const READABLE: usize = 100;
 
-/// The narrowest a table's description column may be; narrower than this, its rows stack.
 const NARROWEST: usize = 20;
 
-/// The widest a table's term column is, its gap included: a longer term has the line to itself,
-/// its description starting under the column on the next (argparse's `max_help_position` rule).
 const WIDEST_TERM: usize = 30;
 
-/// One part of a text, a blank line from the next.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Block {
-    /// Prose.
     Text(&'static str),
-    /// Rows laid out in columns.
     Rows(&'static [Row]),
 }
 
-/// A row of a table: the heading of the group it starts (empty to continue the group), a term (a
-/// command or an option) and what it does. A row without a term is prose under its heading; a
-/// row without a description lists terms, three spaces apart; a row with neither is a blank line.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Row {
     pub(crate) heading: &'static str,
@@ -41,7 +25,6 @@ pub(crate) struct Row {
     pub(crate) about: &'static str,
 }
 
-/// A row of a table ([`Row`]).
 pub(crate) const fn row(heading: &'static str, term: &'static str, about: &'static str) -> Row {
     Row {
         heading,
@@ -50,12 +33,8 @@ pub(crate) const fn row(heading: &'static str, term: &'static str, about: &'stat
     }
 }
 
-/// A blank line in a table.
 pub(crate) const BLANK: Row = row("", "", "");
 
-/// The width bead's own texts are laid out at: `COLUMNS` when it holds a positive number, else the
-/// width of the terminal on standard output, at most [`READABLE`]; none when standard output is
-/// not a terminal.
 pub(crate) fn width(variable: Option<&OsStr>) -> Option<usize> {
     let given = variable
         .and_then(OsStr::to_str)
@@ -70,7 +49,6 @@ pub(crate) fn width(variable: Option<&OsStr>) -> Option<usize> {
     Some(width.min(READABLE))
 }
 
-/// `blocks` laid out `width` wide as plain text, a blank line between them, ending with a newline.
 pub(crate) fn lay_out(blocks: &[Block], width: Option<usize>) -> String {
     let lines: Vec<String> = lay_out_lines(blocks, width)
         .iter()
@@ -79,8 +57,6 @@ pub(crate) fn lay_out(blocks: &[Block], width: Option<usize>) -> String {
     format!("{}\n", lines.join("\n"))
 }
 
-/// `blocks` laid out `width` wide, a blank line between them: lines whose headings and terms say
-/// what they are, for a terminal to paint.
 pub(crate) fn lay_out_lines(blocks: &[Block], width: Option<usize>) -> Vec<Line> {
     let mut lines = Vec::new();
     for (index, block) in blocks.iter().enumerate() {
@@ -95,12 +71,10 @@ pub(crate) fn lay_out_lines(blocks: &[Block], width: Option<usize>) -> Vec<Line>
     lines
 }
 
-/// Prose wrapped `width` wide at its spaces, without a final newline.
 pub(crate) fn paragraph(text: &str, width: Option<usize>) -> String {
     fill(text, width, 0, 0).join("\n")
 }
 
-/// Prose wrapped `width` wide at its spaces, as lines.
 pub(crate) fn paragraph_lines(text: &str, width: Option<usize>) -> Vec<Line> {
     fill(text, width, 0, 0)
         .into_iter()
@@ -108,23 +82,14 @@ pub(crate) fn paragraph_lines(text: &str, width: Option<usize>) -> Vec<Line> {
         .collect()
 }
 
-/// How many columns `text` takes on a terminal: two for a wide character, none for a combining
-/// one.
 fn length(text: &str) -> usize {
     display_width(text)
 }
 
-/// A space no line breaks at while a text is wrapped.
 const KEPT: char = '\u{a0}';
 
-/// What separates the terms a row lists.
 const BETWEEN_TERMS: &str = "   ";
 
-/// `text` in lines no longer than `width` columns, the first indented `first` columns and the
-/// others `rest`. It breaks only at spaces: never inside a word or after a hyphen, nor inside
-/// brackets (`[-l LABEL]`), nor inside a term of a list of terms three spaces apart unless that
-/// term is longer than a line. A word longer than a line has one to itself. The spaces between
-/// words on a line stay as written, so terms three apart stay three apart.
 fn fill(text: &str, width: Option<usize>, first: usize, rest: usize) -> Vec<String> {
     let line = width.map(|width| width.saturating_sub(first.max(rest)));
     let (first, rest) = (" ".repeat(first), " ".repeat(rest));
@@ -163,8 +128,6 @@ fn fill(text: &str, width: Option<usize>, first: usize, rest: usize) -> Vec<Stri
         .collect()
 }
 
-/// `rows` as lines: in columns when the width leaves the descriptions [`NARROWEST`] or more,
-/// else stacked.
 fn table(rows: &[Row], width: Option<usize>) -> Vec<Line> {
     let headings = rows
         .iter()
@@ -173,8 +136,6 @@ fn table(rows: &[Row], width: Option<usize>) -> Vec<Line> {
         .unwrap_or(0);
     let heading_width = if headings == 0 { 0 } else { headings + 2 };
     let room = width.map(|width| width.saturating_sub(heading_width));
-    // the term column fits the longest described term that fits in WIDEST_TERM and half the
-    // room; a longer one has its line to itself
     let widest = room.map_or(WIDEST_TERM, |room| WIDEST_TERM.min(room / 2));
     let term_width = rows
         .iter()
@@ -193,7 +154,6 @@ fn table(rows: &[Row], width: Option<usize>) -> Vec<Line> {
             lines.push(Line::new());
             continue;
         }
-        // the row's lines after the heading column, which the first line's heading fills
         let mut text: Vec<Line> = Vec::new();
         if row.term.is_empty() {
             text.extend(plain(
@@ -229,7 +189,6 @@ fn table(rows: &[Row], width: Option<usize>) -> Vec<Line> {
     lines
 }
 
-/// Laid-out lines without their first `at` columns (spaces), as prose.
 fn plain(lines: Vec<String>, at: usize) -> Vec<Line> {
     lines
         .into_iter()
@@ -237,7 +196,6 @@ fn plain(lines: Vec<String>, at: usize) -> Vec<Line> {
         .collect()
 }
 
-/// Laid-out lines without their first `at` columns (spaces), as terms after their indent.
 fn terms(lines: Vec<String>, at: usize) -> Vec<Line> {
     lines
         .into_iter()
@@ -249,8 +207,6 @@ fn terms(lines: Vec<String>, at: usize) -> Vec<Line> {
         .collect()
 }
 
-/// `rows` one above another: a heading on its own line, a term `indent` in and its description
-/// two columns further, prose `indent` in.
 fn stacked(rows: &[Row], width: Option<usize>, indent: usize) -> Vec<Line> {
     let mut lines = Vec::new();
     for row in rows {

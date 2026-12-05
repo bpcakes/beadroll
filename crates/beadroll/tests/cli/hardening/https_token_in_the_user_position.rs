@@ -1,18 +1,11 @@
-//! G06: `https://TOKEN:x-oauth-basic@host` kept the token in
-//! `.beadroll.json` and `meta.json` while claiming the password was dropped.
-
 use std::net::TcpListener;
 
 use beadroll_test_support::{Machine, git, json_member, parse_json};
 
 use crate::commands::fixtures::metas;
 
-/// A token in the shape of a GitHub one.
 const TOKEN: &str = "ghp_G06TESTTOKEN0123";
 
-/// G06: https://TOKEN:x-oauth-basic@host and https://TOKEN:@host carry the token as the user
-/// part; bead must not write it to .beadroll.json or meta.json (it says the password was
-/// dropped), and the value it stores must be the value it uses.
 #[test]
 fn token_user_part_is_not_written_to_tracked_config_or_meta() {
     let sandbox = crate::sandbox();
@@ -73,14 +66,12 @@ fn token_user_part_is_not_written_to_tracked_config_or_meta() {
     }
 }
 
-/// G06: a checkout whose origin is http://TOKEN:x-oauth-basic@host must not have bead print
-/// the token in info or in a sync error (git itself redacts it), nor store it in meta.json.
 #[test]
 fn token_user_part_of_origin_is_not_shown() {
     let port = {
         let probe = TcpListener::bind("127.0.0.1:0").unwrap();
         probe.local_addr().unwrap().port()
-    }; // closed again: connections are refused, nothing leaves the host
+    };
     let sandbox = crate::sandbox();
     let machine = Machine::new(&sandbox, "origin-token");
     let url = format!("http://{TOKEN}:x-oauth-basic@127.0.0.1:{port}/org/repo.git");
@@ -96,10 +87,8 @@ fn token_user_part_of_origin_is_not_shown() {
         .cmd(["sync", "--json"])
         .env("GIT_TERMINAL_PROMPT", "0")
         .run();
-    // nothing answers; only what bead prints matters
     assert_ne!(synced.returncode(), 0, "{}", synced.stdout);
     let stored = metas(&machine);
-    // a store without its meta.json would hide the token as well as one that never kept it
     assert!(!stored.is_empty(), "no store's meta.json to look in");
     let metas: String = (stored.iter())
         .map(|path| std::fs::read_to_string(path).unwrap())

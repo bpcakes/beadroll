@@ -1,6 +1,3 @@
-//! Where a write's own publish goes decides what becomes of what the write held: kept and handed
-//! back when nothing is exchanged, let go of before an exchange.
-
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use beadroll_core::json::{Object, Value};
@@ -10,8 +7,6 @@ use beadroll_test_support::Gate;
 use super::{Published, publish_first};
 use crate::testing::{probe, tracker, tracker_without_remote, without_origin, workspace};
 
-/// `--offline`, and a tracker with no remote, publish nothing: what the write held comes back
-/// as it was, never let go of, and nothing is said of publishing.
 #[test]
 fn with_nowhere_to_publish_what_the_write_held_is_handed_back() {
     let (sandbox, machine) = tracker();
@@ -40,9 +35,6 @@ fn with_nowhere_to_publish_what_the_write_held_is_handed_back() {
     drop(held);
 }
 
-/// A remote that cannot be chosen is not exchanged with either: what the write held comes back,
-/// and the publish says why, in the words a failed publish says it. Here `.beadroll.json` names
-/// one remote where the store already coordinates through another.
 #[test]
 fn a_remote_that_cannot_be_chosen_hands_it_back_and_says_why() {
     let (sandbox, machine) = tracker();
@@ -68,9 +60,6 @@ fn a_remote_that_cannot_be_chosen_hands_it_back_and_says_why() {
     drop(held);
 }
 
-/// A write with a remote is exchanged with it, and what the write held is let go of before the
-/// exchange first reads the store's state (`projection.read`, where the run is held), once: the
-/// exchange never holds it beside the state it reads.
 #[test]
 fn an_exchange_lets_go_of_what_the_write_held_before_it_reads_a_state() {
     let (sandbox, machine) = tracker();

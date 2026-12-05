@@ -1,35 +1,20 @@
-//! A record's content digest (roll-dih8.11): two SipHash-1-3 hashes, under keys drawn at random
-//! for each journal, of the bytes of its line, whitespace around it left out; of the line bead
-//! writes of it, when the record was built in memory (roll-lqjj.53.1). Two records of one id with
-//! the same digest hold the same content, which is to say the same text: bead writes every record
-//! once, compact and with its members in one order, and copies it byte for byte, so two lines of
-//! one content are the same bytes. The keys stay in-process, and only contents within the same
-//! journal are compared.
-
 use std::hash::{BuildHasher as _, Hash as _, Hasher as _, RandomState};
 
 use crate::json::{Format, Value, record_line, write};
 
-/// A record's content: equal for two records of one journal exactly when they hold the same
-/// content.
 pub(crate) type Digest = [u64; 2];
 
-/// A journal's digests: its keys, shared by its clones.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Digester {
     keys: [RandomState; 2],
 }
 
 impl Digester {
-    /// The digest of the content whose line is `bytes`, whitespace around it left out.
     pub(crate) fn digest(&self, bytes: &[u8]) -> Digest {
         let bytes = crate::text::strip_bytes(bytes);
         [self.keys[0].hash_one(bytes), self.keys[1].hash_one(bytes)]
     }
 
-    /// The digest of `value`'s content: that of the line bead writes of it. Only a value built in
-    /// memory fails to print (a float that is not finite, nesting too deep); an iterative encoding
-    /// keeps those contents distinct without asking the call stack to follow their depth.
     pub(crate) fn digest_of(&self, value: &Value) -> Digest {
         crate::work::tally(crate::work::Work::RecordDigest, 1);
         match write(value, Format::COMPACT) {
@@ -38,16 +23,12 @@ impl Digester {
         }
     }
 
-    /// Catch-up can only substitute a value for its line if the reader recovers it exactly.
     pub(super) fn readable_digest(&self, value: &Value) -> Option<Digest> {
         crate::work::tally(crate::work::Work::RecordDigest, 1);
         Some(self.digest(record_line(value)?.as_bytes()))
     }
 }
 
-/// An unprintable value's typed, length-delimited contents, in written member order. A separate
-/// domain keeps this encoding apart from serialized lines; no recursive formatting or hashing
-/// of a container is used, even when a caller built it deeper than JSON permits.
 fn fallback(key: &RandomState, value: &Value) -> u64 {
     let mut hash = key.build_hasher();
     "unprintable event".hash(&mut hash);
@@ -172,7 +153,6 @@ mod tests {
 
     #[test]
     fn a_value_of_any_depth_has_a_digest() {
-        // deeper than any text reads, as a value built in memory may be
         let nested = |depth: usize| {
             (0..depth).fold(Value::Array(Vec::new()), |inner, _| {
                 Value::Array(vec![inner])
@@ -182,7 +162,6 @@ mod tests {
         let mut one = nested(100_000);
         let mut two = nested(100_001);
         let different = digester.digest_of(&one) != digester.digest_of(&two);
-        // Dropping the test inputs recursively would test Value's destructor, not the digest.
         for value in [&mut one, &mut two] {
             while let Value::Array(mut items) = std::mem::replace(value, Value::Null) {
                 *value = items.pop().unwrap_or(Value::Null);

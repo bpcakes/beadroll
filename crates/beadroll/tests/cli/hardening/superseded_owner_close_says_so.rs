@@ -1,11 +1,5 @@
-//! G65: an owner's close that a takeover has already superseded does not answer as if it closed.
-
 use beadroll_test_support::{Json, Machine, git, json, parse_json};
 
-/// G65: an owner's close (or delete) published right after another machine's takeover is
-/// ignored everywhere and listed under stale; the command
-/// still answers '✓ Closed' / status closed with exit 0, although its own publish has just
-/// fetched the takeover and this machine now shows the issue in_progress under the new owner.
 #[test]
 fn close_superseded_by_a_takeover_does_not_answer_closed() {
     let sandbox = crate::sandbox();
@@ -29,7 +23,6 @@ fn close_superseded_by_a_takeover_does_not_answer_closed() {
     });
     let status = shown["status"].as_str().expect("a status");
     assert_eq!((status, stale), ("in_progress", vec!["close".to_owned()]));
-    // exit 0, saying it was superseded and not closed
     assert_eq!(closed.returncode(), 0, "{}", closed.stderr);
     let result = parse_json(&closed.stdout).expect("close printed JSON");
     assert_ne!(
@@ -46,12 +39,6 @@ fn close_superseded_by_a_takeover_does_not_answer_closed() {
     );
 }
 
-/// An owner's close made with nowhere to publish to (a tracker with no remote) is answered with
-/// what replay made of it as well, though nothing was exchanged (roll-e3pu): replay can put it
-/// before the claim it names, when an event of a cycle of causes, waiting forever, keeps that
-/// claim off the frontier the close builds on and the clock is behind the claim. The close is then
-/// ignored, the issue still in progress, and the answer says so: the close superseded, the issue
-/// in progress. What words it says it in is not this test's: no other owner took over here.
 #[test]
 fn a_close_replay_ignores_is_superseded_with_nothing_published() {
     let sandbox = crate::sandbox();
@@ -65,7 +52,6 @@ fn a_close_replay_ignores_is_superseded_with_nothing_published() {
     a.bead(["claim", &key]);
     let shown = a.show(&key);
     let claim = shown["claim"]["id"].as_str().expect("a claim").to_owned();
-    // the create is the last event of a's own journal: the issue its id names
     let segment = a.store().join("events").join(a.id()).join("000001.jsonl");
     let journal = std::fs::read_to_string(&segment).expect("a's journal");
     let created = journal.lines().last().expect("a record");

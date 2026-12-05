@@ -1,5 +1,3 @@
-//! Help pages: every command's, plain unless coloured.
-
 use super::*;
 use crate::cli::paint::Color;
 use crate::cli::spec::COMMANDS;

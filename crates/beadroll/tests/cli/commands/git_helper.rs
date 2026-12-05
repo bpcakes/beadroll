@@ -1,5 +1,3 @@
-//! F15: a fetch that times out takes git's helper on the remote side with it.
-
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -8,12 +6,10 @@ use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 
 use super::fixtures::machine;
 
-/// Whether process `pid` can be signalled, checked without sending a signal.
 fn alive(pid: i32) -> bool {
     Pid::from_raw(pid).is_some_and(|pid| test_kill_process(pid).is_ok())
 }
 
-/// F15: a fetch that times out does not leave git-upload-pack running.
 #[test]
 fn timeout_reaps_the_git_helper() {
     let sandbox = crate::sandbox();
@@ -52,14 +48,11 @@ fn timeout_reaps_the_git_helper() {
         .split_whitespace()
         .map(|line| line.parse().unwrap())
         .collect();
-    // a sync that failed before git started its helper would leave none to have outlived it
     assert!(!pids.is_empty(), "no git helper started");
-    // a helper killed with its group is gone once the system has reaped it
     within(Duration::from_secs(10), || {
         !pids.iter().any(|pid| alive(*pid))
     });
     let survivors: Vec<i32> = pids.into_iter().filter(|pid| alive(*pid)).collect();
-    // The `finally`: whatever the assertion says, no helper outlives the test.
     for pid in &survivors {
         if let Some(pid) = Pid::from_raw(*pid) {
             let _ = kill_process(pid, Signal::KILL);

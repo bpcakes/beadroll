@@ -1,7 +1,3 @@
-//! G34: what git and `ps` print is not always UTF-8: a branch, an origin URL, origin/HEAD's target,
-//! a folder of the published journal or a parent process's arguments named in Latin-1 bytes. Every
-//! command reads them without crashing.
-
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::io::Write as _;
@@ -11,12 +7,10 @@ use std::process::{Command, Output, Stdio};
 
 use beadroll_test_support::{Machine, Run, Sandbox, last_line, parse_json};
 
-/// Whether `byte` is ASCII whitespace, including vertical tab and form feed.
 fn is_space(byte: &u8) -> bool {
     b" \t\n\r\x0b\x0c".contains(byte)
 }
 
-/// `data` without the ASCII whitespace at either end.
 fn strip(data: &[u8]) -> &[u8] {
     let start = data.iter().position(|byte| !is_space(byte));
     let start = start.unwrap_or(data.len());
@@ -24,9 +18,6 @@ fn strip(data: &[u8]) -> &[u8] {
     &data[start..end.map_or(start, |at| at + 1)]
 }
 
-/// Git with byte arguments allowed, in `cwd`, with exactly the environment `env` when
-/// one is given, `data` on its standard input; its standard output, stripped. A git that fails
-/// fails the test.
 fn git_bytes(
     args: &[&[u8]],
     cwd: &Path,
@@ -61,14 +52,11 @@ fn git_bytes(
     strip(&output.stdout).to_vec()
 }
 
-/// What follows the first space of a `packed-refs` row: the name of its ref.
 fn ref_name(row: &[u8]) -> &[u8] {
     let space = row.iter().position(|byte| *byte == b' ');
     &row[space.expect("a packed ref: an object and a name") + 1..]
 }
 
-/// A ref whose name is not UTF-8. APFS refuses such file names, so it goes
-/// into packed-refs.
 fn add_packed_ref(checkout: &Path, name: &[u8], sha: &[u8]) {
     let path = checkout.join(".git").join("packed-refs");
     let old = if path.exists() {
@@ -89,7 +77,6 @@ fn add_packed_ref(checkout: &Path, name: &[u8], sha: &[u8]) {
     std::fs::write(&path, text).unwrap();
 }
 
-/// `items`, each followed by a NUL byte, then `last`: the input `git mktree -z` reads.
 fn nul_terminated(items: &[&[u8]], last: &[u8]) -> Vec<u8> {
     let mut data = Vec::new();
     for item in items {
@@ -100,7 +87,6 @@ fn nul_terminated(items: &[&[u8]], last: &[u8]) -> Vec<u8> {
     data
 }
 
-/// `output` as a [`Run`]; output that is not UTF-8 fails the test.
 fn finished(output: Output) -> Run {
     Run {
         status: output.status,
@@ -109,7 +95,6 @@ fn finished(output: Output) -> Run {
     }
 }
 
-/// `assert_no_traceback`: `proc` did not crash.
 fn assert_no_traceback(proc: &Run, what: &str) {
     assert!(
         !proc.crashed(),
@@ -118,9 +103,6 @@ fn assert_no_traceback(proc: &Run, what: &str) {
     );
 }
 
-/// G34: `capture_where` strictly decodes `rev-parse --abbrev-ref HEAD`, so `create` on a
-/// branch named with Latin-1 bytes is a UnicodeDecodeError traceback; it must work (the branch
-/// is not recorded).
 #[test]
 fn create_on_a_branch_whose_name_is_not_utf8() {
     let sandbox = crate::sandbox();
@@ -141,9 +123,6 @@ fn create_on_a_branch_whose_name_is_not_utf8() {
     assert!(!issue.contains_key("branch"), "{shown:?}");
 }
 
-/// G34: `find_workspace` strictly decodes remote.origin.url, and help/prime catch only
-/// BeadError, so a Latin-1 byte in the origin URL makes every command in the checkout a
-/// traceback, help included.
 #[test]
 fn every_command_with_an_origin_url_that_is_not_utf8() {
     let sandbox = crate::sandbox();
@@ -174,8 +153,6 @@ fn every_command_with_an_origin_url_that_is_not_utf8() {
     );
 }
 
-/// G34: `merged_into_default` strictly decodes the origin/HEAD target, so `show` of a closed
-/// issue is a traceback when origin/HEAD names a branch that is not UTF-8.
 #[test]
 fn show_closed_issue_when_origin_head_names_a_latin1_branch() {
     let sandbox = crate::sandbox();
@@ -195,8 +172,6 @@ fn show_closed_issue_when_origin_head_names_a_latin1_branch() {
     assert_eq!(proc.returncode(), 0, "{}", proc.stderr);
 }
 
-/// Adds `events/caf\xe9/1.jsonl` to the published coordination ref
-/// on the shared bare remote.
 fn plant_foreign_folder(sandbox: &Sandbox) {
     let mut env: BTreeMap<OsString, OsString> = std::env::vars_os()
         .filter(|(key, _)| !key.as_encoded_bytes().starts_with(b"GIT_"))
@@ -216,7 +191,6 @@ fn plant_foreign_folder(sandbox: &Sandbox) {
     let tip_tree = [tip.as_slice(), b"^{tree}"].concat();
     let top = git(&[b"ls-tree", b"-z", &tip_tree], None);
     let top: Vec<&[u8]> = top.split(|byte| *byte == 0).collect();
-    // r.split(b"\t")[0].split()[2] of the row that ends with "\tevents": its tree
     let events_row = top.iter().find(|row| row.ends_with(b"\tevents"));
     let events_row = events_row.expect("the journal's events folder");
     let head = events_row.split(|byte| *byte == b'\t').next().unwrap();
@@ -247,9 +221,6 @@ fn plant_foreign_folder(sandbox: &Sandbox) {
     git(&update, None);
 }
 
-/// G34: `Link.merge` decodes `ls-tree -r` strictly (`git_text`); with core.quotePath=false git
-/// prints a non-UTF-8 folder name raw and `sync` is a traceback. What merge sees must not
-/// depend on quotePath.
 #[test]
 fn sync_with_a_foreign_folder_named_in_latin1_and_quotepath_false() {
     let sandbox = crate::sandbox();
@@ -262,8 +233,6 @@ fn sync_with_a_foreign_folder_named_in_latin1_and_quotepath_false() {
     std::fs::write(&quote, "[core]\n\tquotePath = false\n").unwrap();
     let empty = sandbox.root().join("empty.gitconfig");
     std::fs::write(&empty, "").unwrap();
-    // quotePath=false first: a default-config sync would skip the quoted path and publish a
-    // tree without it
     let proc = m
         .cmd(["sync", "--json"])
         .env("GIT_CONFIG_GLOBAL", &quote)
@@ -280,9 +249,6 @@ fn sync_with_a_foreign_folder_named_in_latin1_and_quotepath_false() {
     assert_eq!(control.returncode(), 0, "{}", control.stderr);
 }
 
-/// G34: `nearest_harness` reads `ps` with `text=True` (strict decode); with both
-/// CLAUDE_CODE_SESSION_ID and CODEX_THREAD_ID set, a parent process whose argv holds Latin-1
-/// bytes makes even `help` a traceback.
 #[test]
 fn nested_harness_whose_parent_argv_is_not_utf8() {
     let sandbox = crate::sandbox();
@@ -297,10 +263,7 @@ fn nested_harness_whose_parent_argv_is_not_utf8() {
         "claude-session-0001".into(),
     );
     env.insert("CODEX_THREAD_ID".into(), "codex-thread-0001".into());
-    // `; exit $?` stops the shell from exec-ing bead, so that the shell stays its parent, and
-    // hands on bead's own status, which the checks below read
     let script = r#""$0" "$1" --json; exit $?"#;
-    // the ASCII control first
     for argument in [b"resume.txt".as_slice(), b"r\xe9sum\xe9.txt"] {
         let output = Command::new("sh")
             .arg("-c")

@@ -1,6 +1,3 @@
-//! A comment's exported id survives what arrives later: a legacy import with the same id, or a
-//! colliding comment from another machine.
-
 use std::collections::HashMap;
 
 use beadroll_test_support::json;
@@ -8,8 +5,6 @@ use sha2::{Digest, Sha256};
 
 use super::builders::{id_of, serial};
 
-/// A legacy comment imported later with the id a comment made here already exports does not renumber
-/// that comment.
 #[test]
 fn new_comment_integer_survives_collision_with_later_legacy_import() {
     let mut f = serial::Fixture::new();
@@ -43,8 +38,6 @@ fn new_comment_integer_survives_collision_with_later_legacy_import() {
     );
 }
 
-/// Two valid comments whose ids collided under the retired seven-digit formula: the comment
-/// exported first keeps its id when the other arrives from another machine.
 #[test]
 fn valid_colliding_comments_keep_exported_ids_when_other_machine_arrives() {
     let mut f = serial::Fixture::new();

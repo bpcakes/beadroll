@@ -1,5 +1,3 @@
-//! Consumer-facing state capabilities and reads tied to one published tree (roll-sb21).
-
 use beadroll_core::id::EventId;
 use beadroll_core::journal::{Journal, JournalOrder};
 use beadroll_core::json::{self, Format, Value};
@@ -101,7 +99,6 @@ fn complete_export_requires_every_issues_texts_and_failed_loading_grants_nothing
         .read_texts(uid, place, &encoded.texts[at..at + place.len as usize])
         .unwrap();
     assert_eq!(summary.hydrated().unwrap_err().issue, eid(2));
-    // Selective readers still have the first issue's detail before the rest are loaded.
     assert_eq!(
         summary
             .resolve("ex-one")
@@ -240,7 +237,7 @@ fn tree_snapshot_binds_activity_export_and_issue_resolution_to_one_read() {
     );
     assert_eq!(new.event(eid(3)).unwrap().issue().unwrap().title(), "after");
     assert_eq!(selected.event_ids(), [eid(1), eid(2), eid(3), eid(4)]);
-    assert_eq!(selected.placed().count(), 5); // init counts as placed, never activity
+    assert_eq!(selected.placed().count(), 5);
     assert_eq!(selected.frontier(), [eid(4)]);
     assert_eq!(
         new.recap(Window::After(selected.frontier())).event_ids(),
@@ -305,7 +302,6 @@ fn pending_ancestry_recognizes_only_named_causes_until_the_event_is_placed() {
 #[test]
 fn bound_recap_keeps_pending_and_quarantined_events_in_its_own_read() {
     let mut events = records();
-    // The cause arrives after a read that already holds the effect.
     let effect = Event::new(&id(6), "comment")
         .deps(&[&id(5)])
         .issue(&id(1))
@@ -339,7 +335,6 @@ fn bound_recap_keeps_pending_and_quarantined_events_in_its_own_read() {
         1,
         "the earlier result stays unchanged"
     );
-    // A conflicting copy becomes inert, and the bound reader reports that same judgment.
     events.push(
         Event::new(&id(5), "comment")
             .replica("b")

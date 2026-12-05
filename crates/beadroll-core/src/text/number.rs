@@ -1,15 +1,9 @@
-//! Numeric text accepted by `--limit`, `--estimate` and the `BEAD_*` settings (roll-lqjj.53.2):
-//! what Rust reads, whitespace around it allowed. An integer is an optional sign and ASCII digits
-//! within an `i128`; a float is what `f64` parses (`1e3`, `.5`, `5.`, `inf`, `nan`).
-
 use crate::json::Int;
 
-/// Whether `text` has at least one character and every character is an ASCII digit.
 pub fn is_digits(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// An exact decimal integer with an optional sign and whitespace around it, within an `i128`.
 pub fn parse_integer(text: &str) -> Option<Int> {
     let trimmed = text.trim();
     let digits = trimmed.strip_prefix(['+', '-']).unwrap_or(trimmed);
@@ -19,8 +13,6 @@ pub fn parse_integer(text: &str) -> Option<Int> {
     trimmed.parse().ok().map(Int::from_i128)
 }
 
-/// A decimal number, `inf`, `infinity` or `nan` in any case, with an optional sign and whitespace
-/// around it. Overflow produces infinity.
 pub fn parse_float(text: &str) -> Option<f64> {
     text.trim().parse().ok()
 }

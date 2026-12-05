@@ -1,5 +1,3 @@
-//! Coordination-ref validation tests.
-
 mod ref_validation {
     use beadroll_core::json::{Object, Value};
     use beadroll_store::Workspace;

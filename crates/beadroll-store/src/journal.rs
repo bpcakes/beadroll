@@ -1,6 +1,3 @@
-//! On-disk journals: local append-only segments, shared attempt files, local pending attempts and
-//! the state they replay into.
-
 use std::borrow::Borrow;
 use std::fs::OpenOptions;
 use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
@@ -29,16 +26,12 @@ use crate::{
     workspace::{Workspace, WorkspaceLock},
 };
 
-/// Whether a journal read also computes file content sums.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ContentSums {
-    /// Only the events.
     Skip,
-    /// Each file's content sum too, which a projection records.
     Compute,
 }
 
-/// Every segment of every journal in the store, journal by journal, in name order.
 pub fn segment_files(ws: &Workspace) -> Result<Vec<PathBuf>, Error> {
     let mut out = Vec::new();
     for folder in dir_entries(&ws.events_dir)? {
@@ -53,19 +46,10 @@ pub fn segment_files(ws: &Workspace) -> Result<Vec<PathBuf>, Error> {
     Ok(out)
 }
 
-/// Every accepted attempt file in the store (`events/<machine>/claims/<id>.json`), in name
-/// order. Reuse names only while their directories keep their identity.
 pub fn claim_files(ws: &Workspace) -> Result<Arc<[PathBuf]>, Error> {
     ws.claims.borrow_mut().files(&ws.events_dir)
 }
 
-/// [`claim_files`], listed once whatever records may build on them have been read: an attempt file
-/// is in place before any record built on it is appended. Under the store lock the names this
-/// phase listed stand, since no other bead process can add to them and bead's own writes forget
-/// them; without it every directory is read again, since one that gained a file within one tick of
-/// an earlier listing keeps its identity (X13). With the names, the identity each claims directory
-/// had when it was listed, which says later whether a file was written in any of them since
-/// (roll-lqjj.37).
 pub(crate) fn claim_files_afresh(ws: &Workspace) -> Result<(Arc<[PathBuf]>, Option<Stamp>), Error> {
     let mut claims = ws.claims.borrow_mut();
     let files = if ws.holding() {
@@ -76,32 +60,22 @@ pub(crate) fn claim_files_afresh(ws: &Workspace) -> Result<(Arc<[PathBuf]>, Opti
     Ok((files, claims.stamp()))
 }
 
-/// The identity of each of `files`, accepted attempt files: under the store lock, the one taken
-/// in this phase, each file stat-ed once whoever asks (the projection, the memo's blobs); without
-/// it, each stat-ed now. A directory's identity never vouches for its files (roll-lqjj.12), and
-/// what bead writes is stat-ed again ([`Workspace::forget_claims`]).
 pub fn claim_keys(ws: &Workspace, files: &Arc<[PathBuf]>) -> Arc<[Option<FileKey>]> {
     ws.claims.borrow_mut().keys(files, ws.lock_state())
 }
 
-/// The folder of this machine's ownership attempts the remote has not confirmed, each beside the
-/// receipt of the command that made it.
 pub fn pending_dir(ws: &Workspace) -> PathBuf {
     ws.dir.join(layout::PENDING)
 }
 
-/// This machine's own ownership attempts the remote has not confirmed. Never read as events.
 pub fn pending_files(ws: &Workspace) -> Vec<PathBuf> {
     glob_ending(&pending_dir(ws), ".json")
 }
 
-/// The receipts in [`pending_dir`]: what each command that made an attempt answered.
 pub fn receipt_files(ws: &Workspace) -> Vec<PathBuf> {
     glob_ending(&pending_dir(ws), ".command")
 }
 
-/// An attempt's pending file and its command's receipt, both named after its first event's id;
-/// `None` for an attempt whose first event has no id, which no file can be named after.
 pub fn pending_paths(ws: &Workspace, events: &[Value]) -> Option<(PathBuf, PathBuf)> {
     let id = events
         .first()?
@@ -115,8 +89,6 @@ pub fn pending_paths(ws: &Workspace, events: &[Value]) -> Option<(PathBuf, PathB
     ))
 }
 
-/// Where an attempt lives once it counts: one file, named after its first event, holding every
-/// event that has to land with it.
 pub fn attempt_path(ws: &Workspace, events: &[Value]) -> PathBuf {
     let first = events.first();
     let member = |key: &str| {
@@ -131,8 +103,6 @@ pub fn attempt_path(ws: &Workspace, events: &[Value]) -> PathBuf {
         .join(format!("{}.json", member("id")))
 }
 
-/// Events as journal lines: compact JSON, raw UTF-8, one per line. Events given by value are let go
-/// of as each is encoded, so that their lines and they are not all held at once (roll-lqjj.9).
 pub fn encode_events(
     events: impl IntoIterator<Item = impl Borrow<Value>>,
 ) -> Result<Vec<u8>, Error> {
@@ -145,8 +115,6 @@ pub fn encode_events(
     Ok(out)
 }
 
-/// The bytes up to the last complete record. A final record that only lacks its newline is kept,
-/// read as strictly as every other record.
 pub fn complete_prefix(data: &[u8]) -> Vec<u8> {
     if data.is_empty() || data.ends_with(b"\n") {
         return data.to_vec();
@@ -164,9 +132,6 @@ pub fn complete_prefix(data: &[u8]) -> Vec<u8> {
     }
 }
 
-/// Drops an interrupted final write, kept beside the segment as `NAME.torn-<ns>` for diagnosis, so
-/// that later appends stay readable. A segment that is empty or ends with a newline is whole, and
-/// only its last byte is read: a sync repairs every segment, and their length is the history's.
 pub fn repair_tail(ws: &Workspace, path: &Path) -> Result<(), Error> {
     if ends_whole(path)? {
         return Ok(());
@@ -177,7 +142,6 @@ pub fn repair_tail(ws: &Workspace, path: &Path) -> Result<(), Error> {
         return Ok(());
     }
     if !fixed.starts_with(&data) {
-        // an incomplete fragment, not just a missing newline
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let torn = path.with_file_name(format!("{name}.torn-{}", ws.settings.clock.real_ns()));
         write_atomic(
@@ -190,9 +154,6 @@ pub fn repair_tail(ws: &Workspace, path: &Path) -> Result<(), Error> {
     write_atomic(path, &fixed, FileMode::Private, &ws.settings.failpoints)
 }
 
-/// Whether the file at `path` is empty or ends with a newline, from its last byte alone; a file
-/// that cannot be opened is the IO error naming it, as reading it whole would be, and anything
-/// but a regular file is left to that read.
 fn ends_whole(path: &Path) -> Result<bool, Error> {
     let mut file = std::fs::File::open(path).map_err(|e| IoError::at(&e, path))?;
     let meta = file.metadata().map_err(|e| IoError::at(&e, path))?;
@@ -210,16 +171,8 @@ fn ends_whole(path: &Path) -> Result<bool, Error> {
     Ok(last == *b"\n")
 }
 
-/// The next append target: the last segment, or a new segment once it reaches the rotation size.
-/// Full segments are never modified. A nonnumeric last-segment name returns IO, and so does a new
-/// segment whose name would sort before the last's (`1000000.jsonl` after `999999.jsonl`): every
-/// reader takes a journal's segments in name order, so its events would be read before the ones
-/// they follow, and the chain would break (roll-9lux). Only a name the readers take is a segment:
-/// a bare `.jsonl` is not.
 pub fn active_segment(ws: &Workspace, replica: &str) -> Result<PathBuf, Error> {
     let folder = ws.events_dir.join(replica);
-    // the segments a reader takes (`segment_files`): a bare `.jsonl` is none, and a write to it
-    // would be read by nobody
     let segments: Vec<PathBuf> = (glob_ending(&folder, ".jsonl").into_iter())
         .filter(|path| has_suffix(path, ".jsonl"))
         .collect();
@@ -256,16 +209,6 @@ pub fn active_segment(ws: &Workspace, replica: &str) -> Result<PathBuf, Error> {
     Ok(next)
 }
 
-/// Appends sequential events to this machine's journal, after repairing any torn tail. Called with
-/// the store lock held. An append that begins a segment, new or left empty, flushes the journal's
-/// directory before writing to it ([`flush_parent`], the failpoint `dir-flush:<part>` naming the
-/// segment), so that a power loss does not take the segment back with what it holds, and a flush
-/// that fails or never ran leaves it empty for the next append to flush again. The journal's first
-/// segment flushes every directory up to `BEAD_HOME`'s own entry ([`flush_up_to`]): the machine's,
-/// the events directory, the workspace's, `BEAD_HOME`, which holds the identity the records carry,
-/// and the one that holds `BEAD_HOME`. With the
-/// `append.mid` failpoint set, the first half of the line is written and flushed before it is
-/// passed (`torn-sigkill` fsyncs that half and dies there).
 pub fn append_events(
     ws: &Workspace,
     replica: &str,
@@ -288,8 +231,6 @@ pub fn append_events(
         .mode(FileMode::Private.bits())
         .open(&path)
         .map_err(|e| IoError::at(&e, &path))?;
-    // Seek to the end before writing so Darwin checks the file-size limit against the correct
-    // descriptor offset.
     let began = file
         .seek(SeekFrom::End(0))
         .map_err(|e| IoError::at(&e, &path))?;
@@ -317,11 +258,6 @@ pub fn append_events(
     Ok(())
 }
 
-/// Appends `more` to the segment at `path`, which is there: what another machine's published copy
-/// has beyond ours, at a merge (roll-lqjj.2). Like bead's own records it is appended, never
-/// rewritten whole, so that the segment stays the file a projection was made from, and a
-/// projection takes in these lines alone. A reader of a segment skips a last line not yet whole,
-/// and a merge cuts one an interrupted append left before it reads ([`repair_tail`]).
 pub fn extend_segment(path: &Path, more: &[u8]) -> Result<(), Error> {
     let mut file = OpenOptions::new()
         .append(true)
@@ -334,22 +270,11 @@ pub fn extend_segment(path: &Path, more: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
-/// Writes an attempt of this machine's accepted here, `events/<machine>/claims/<id>.json`, whole,
-/// its directory flushed after it: a reader sees all of it or none of it, and once it returns a
-/// power loss leaves it there. The machine's first accepted claim in the workspace (no other in
-/// its directory) first flushes every directory up to `BEAD_HOME`'s own entry ([`flush_up_to`]),
-/// as its first segment does, and a failure there leaves no claim for the next to count as first:
-/// a claim, which offline has no copy on the remote, is never recorded under an identity or in a
-/// directory a power loss could take back. The attempt names listed in this phase
-/// are forgotten, since a directory that gains a file within one tick of its listing keeps its
-/// identity, and so is the identity taken of the file ([`Workspace::forget_claims`]).
 pub fn write_attempt_file(ws: &Workspace, path: &Path, events: &[Value]) -> Result<(), Error> {
     let data = encode_events(events)?;
     let failpoints = &ws.settings.failpoints;
     let claims = path.parent();
     let first = claims.is_some_and(|claims| first_claim(claims, path));
-    // before the claim, as a first segment's before its first record: a chain flush that fails
-    // leaves no claim, so the next is a first claim still and flushes the chain again
     if let Some(claims) = claims.filter(|_| first) {
         private_dirs(claims, failpoints)?;
         flush_up_to(claims, &ws.settings.home()?, failpoints)?;
@@ -359,10 +284,6 @@ pub fn write_attempt_file(ws: &Workspace, path: &Path, events: &[Value]) -> Resu
     Ok(())
 }
 
-/// Whether `claims` holds no attempt but the one at `path`, the machine's first claim there. The
-/// listing stops at the first other attempt it meets, so a claim costs no more than the first few
-/// entries however many claims the machine has; a directory that is not there or cannot be read
-/// holds none, which costs at most a flush of the directories above it.
 fn first_claim(claims: &Path, path: &Path) -> bool {
     let Ok(entries) = std::fs::read_dir(claims) else {
         return true;
@@ -373,8 +294,6 @@ fn first_claim(claims: &Path, path: &Path) -> bool {
     })
 }
 
-/// [`write_attempt_file`], the flush of its directory left to `unflushed`: a pending attempt,
-/// flushed into `pending/` at once with its receipt.
 pub fn write_attempt_file_unflushed(
     ws: &Workspace,
     path: &Path,
@@ -387,14 +306,10 @@ pub fn write_attempt_file_unflushed(
     Ok(())
 }
 
-/// The events of the attempt file at `path`, as replay reads them: an unreadable file, or any bad
-/// line, empties it, reported in `problems`.
 pub fn read_attempt(path: &Path, problems: Option<&mut Vec<Problem>>) -> Vec<Value> {
     attempt_events(path, std::fs::read(path).ok().as_deref(), problems)
 }
 
-/// The events of the attempt file at `path` whose bytes are `data` (`None`: it could not be read),
-/// as [`read_attempt`] reads them.
 fn attempt_events(
     path: &Path,
     data: Option<&[u8]>,
@@ -412,7 +327,6 @@ fn attempt_events(
     }
 }
 
-/// What replay reports of an attempt file at `origin` that could not be read.
 fn unreadable_attempt(origin: String) -> Problem {
     Problem {
         event: None,
@@ -421,33 +335,20 @@ fn unreadable_attempt(origin: String) -> Problem {
     }
 }
 
-/// Every event the store holds: the segments, then the accepted attempt files, settled.
 pub fn load_journal(ws: &Workspace) -> Result<Journal, Error> {
     let segments = segment_files(ws)?;
     ws.settings.failpoints.hit("journal.after-enumerate");
     Ok(load_listed(ws, &segments, ContentSums::Skip)?.journal)
 }
 
-/// What [`load_listed`] read.
 pub(crate) struct Loaded {
-    /// The journal, settled.
     pub(crate) journal: Journal,
-    /// Whether every segment ended with a whole line.
     pub(crate) whole: bool,
-    /// Each segment's identity as it was read, and the sum of its bytes when they were summed.
     pub(crate) segments: Vec<(Option<FileKey>, Option<[u8; 16]>)>,
-    /// The accepted attempt files, listed once the segments were read, each with its identity as
-    /// it was read (`None` when it could not be) and the sum of its bytes when they were summed.
     pub(crate) attempts: Vec<(PathBuf, Option<FileKey>, Option<[u8; 16]>)>,
-    /// The listing they are of, which the phase keeps, and the identity each claims directory had
-    /// when it was listed (roll-lqjj.37).
     pub(crate) listing: (Arc<[PathBuf]>, Option<Stamp>),
 }
 
-/// The journal of `segments`, then of the accepted attempt files, listed once the segments are
-/// read ([`claim_files_afresh`]): an attempt file is in place before any record built on it is
-/// appended. Each file's identity is the one it had as it was read; with `summed`, so is the sum of
-/// each file's bytes.
 pub(crate) fn load_listed(
     ws: &Workspace,
     segments: &[PathBuf],
@@ -501,8 +402,6 @@ pub(crate) fn load_listed(
     })
 }
 
-/// The attempt's bytes and file identity. Keep the error kind so replay can distinguish a
-/// failure to allocate its buffer from damage to the attempt.
 pub(crate) fn read_accepted(ws: &Workspace, path: &Path) -> io::Result<(Vec<u8>, Option<FileKey>)> {
     if let Some(Fired::Errno(errno)) = ws.settings.failpoints.hit("journal.read-attempt") {
         return Err(io::Error::from_raw_os_error(errno));
@@ -510,7 +409,6 @@ pub(crate) fn read_accepted(ws: &Workspace, path: &Path) -> io::Result<(Vec<u8>,
     read_keyed(path)
 }
 
-/// The name of `path`'s ancestor `up` levels above it (1: its folder).
 pub(crate) fn folder_name(path: &Path, up: usize) -> String {
     let mut at = path;
     for _ in 0..up {
@@ -522,9 +420,6 @@ pub(crate) fn folder_name(path: &Path, up: usize) -> String {
         .into_owned()
 }
 
-/// This machine's unconfirmed attempts, each a list of events. Strictly read-only: files that
-/// vanished or cannot be read are skipped, and junk files are left untouched, even if this process
-/// holds the store lock. Locked settlement sweeps through [`sweep_pending`].
 pub fn load_pending(ws: &Workspace) -> Result<Vec<Vec<Value>>, Error> {
     let mut out = Vec::new();
     let listed = pending_files(ws);
@@ -541,9 +436,6 @@ pub fn load_pending(ws: &Workspace) -> Result<Vec<Vec<Value>>, Error> {
     Ok(out)
 }
 
-/// This machine's unconfirmed attempts while holding the store lock. A pending file that cannot be
-/// read is an IO error rather than junk (it may be an accepted attempt whose receipt a retry
-/// needs); one that reads as no attempt is swept with its receipt ([`drop_unlanded`]).
 pub fn sweep_pending(lock: &WorkspaceLock<'_>) -> Result<Vec<Vec<Value>>, Error> {
     let ws = lock.workspace();
     let mut out = Vec::new();
@@ -565,18 +457,11 @@ pub fn sweep_pending(lock: &WorkspaceLock<'_>) -> Result<Vec<Vec<Value>>, Error>
     Ok(out)
 }
 
-/// Removes an attempt that will never land (refused, fenced off, never pushed, or no attempt at
-/// all): its receipt, then its pending file at `pending`. The pending file is what
-/// [`sweep_pending`] finds whoever runs it, so a crash or failure between the two leaves an attempt
-/// the next sweep settles again, never a receipt with no pending file, which no sweep sees and only
-/// its own actor's next command retires. An attempt the remote accepted is cleaned up the other
-/// way round: its receipt goes last, so that a retry still recognises it.
 pub fn drop_unlanded(pending: &Path) -> Result<(), Error> {
     remove(&pending.with_extension("command"))?;
     remove(pending)
 }
 
-/// Removes `path`; absence succeeds and any other failure returns IO naming the path.
 pub fn remove(path: &Path) -> Result<(), Error> {
     match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
@@ -585,34 +470,24 @@ pub fn remove(path: &Path) -> Result<(), Error> {
     }
 }
 
-/// Why the store's state could not be had: a file could not be read, or a renamed copy found every
-/// free key taken.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ViewError {
-    /// The store could not be read.
     #[error("{0}")]
     Store(#[from] Error),
-    /// Replay ran out of keys (`KEY_SPACE`).
     #[error("{0}")]
     KeySpace(#[from] KeySpace),
 }
 
-/// Current state as this machine should see it: confirmed events, with this machine's own
-/// unconfirmed ownership attempts listed on their issues but counting for nothing.
 pub fn view(ws: &Workspace) -> Result<State, ViewError> {
     let state = crate::projection::state(ws)?;
     pending_listed(ws, state)
 }
 
-/// [`view`], its issues' texts there (roll-lqjj.6): for a command that prints none of them, or
-/// reads in those it does (`read_texts`).
 pub fn view_outline(ws: &Workspace) -> Result<State, ViewError> {
     let state = crate::projection::outline(ws)?;
     pending_listed(ws, state)
 }
 
-/// `state` with this machine's own unconfirmed ownership attempts listed on their issues: what
-/// [`view`] makes of the state of the store's journal, given that state.
 pub fn pending_listed(ws: &Workspace, mut state: State) -> Result<State, ViewError> {
     ws.settings.failpoints.hit("view.before-load-pending");
     for attempt in load_pending(ws)? {
@@ -630,8 +505,6 @@ mod tests {
     use beadroll_core::json::Object;
     use beadroll_test_support::events::{Event, id};
 
-    /// Events given by value, to be let go of as they are encoded (roll-lqjj.9), make the lines
-    /// the same events given by reference make.
     #[test]
     fn events_encode_alike_given_by_value_or_by_reference() {
         let events: Vec<Value> = (1..=3)
@@ -648,9 +521,6 @@ mod tests {
         assert_eq!(encode_events(events).unwrap(), by_reference);
     }
 
-    /// A segment is whole when it is empty or ends with a newline, which its last byte says; any
-    /// other file is read whole, a directory included, and one that is not there is the IO error
-    /// naming it, as that read's is.
     #[test]
     fn a_segment_is_whole_by_its_last_byte() {
         let dir = tempfile::tempdir().unwrap();
@@ -674,7 +544,6 @@ mod tests {
         );
     }
 
-    /// A workspace with an empty pending directory under the test's temporary home.
     fn pending_workspace(home: &Path) -> Workspace {
         let settings = Arc::new(crate::Settings::at_home(home, None));
         let ws = Workspace::new(settings, "store", None, None, Object::new()).unwrap();
@@ -682,8 +551,6 @@ mod tests {
         ws
     }
 
-    /// AW15. Under the same lock a reader skips an unreadable attempt and a sweep reports
-    /// its read error, preserving the attempt and its receipt for recovery.
     #[test]
     fn a_locked_read_skips_an_unreadable_pending_attempt_and_a_sweep_reports_it() {
         let home = tempfile::tempdir().unwrap();
@@ -709,8 +576,6 @@ mod tests {
         assert_eq!(std::fs::read(receipt).unwrap(), b"{}");
     }
 
-    /// A read leaves malformed pending data alone. A sweep removes its receipt first so a
-    /// failure to remove the receipt leaves the attempt available for the next sweep.
     #[test]
     fn load_pending_stays_read_only_and_sweep_removes_receipt_before_junk_attempt() {
         let home = tempfile::tempdir().unwrap();
@@ -718,7 +583,6 @@ mod tests {
         let junk = pending_dir(&ws).join("01900000-0000-7000-8000-0000000000aa.json");
         let receipt = junk.with_extension("command");
         std::fs::write(&junk, b"{").unwrap();
-        // A directory at the receipt path makes `remove_file` fail portably, even as root.
         std::fs::create_dir(&receipt).unwrap();
         let lock = ws.lock().unwrap();
         assert!(load_pending(&ws).unwrap().is_empty());

@@ -1,30 +1,16 @@
-//! G08: stale receipts were dropped right after `build`, before the push; a
-//! failure after that lost them, and the retry rebuilt an accepted command. The tests stop commands
-//! on the crash hooks any bead under test implements: `BEAD_TEST_CRASH_AFTER_PUSH` (exit status 99
-//! once the remote has taken the push) and `BEAD_TEST_CRASH_BEFORE_PUSH` (98, before the push).
-//!
-//! coordinated drops the actor's settled receipts as soon as a later command's build succeeds
-//! (bead 1910), before its push. When that later command then fails, the retry of the earlier,
-//! accepted command is no longer recognised, although a receipt must survive
-//! a failed later command by the same actor.
-
 use beadroll_test_support::{Invocation, Json, Machine, code, executable, printed_id};
 
 use crate::commands::fixtures::{count, ops};
 use crate::hardening::{TrackerSetup, tracker_machine};
 
-/// `bead ARGS` from `machine`, stopped by the crash hook right after its push was accepted.
 fn crashing_after_push<'m>(machine: &'m Machine, args: &[&str]) -> Invocation<'m> {
     machine.cmd(args).env("BEAD_TEST_CRASH_AFTER_PUSH", "1")
 }
 
-/// `bead ARGS` from `machine`, stopped by the crash hook just before its push.
 fn crashing_before_push<'m>(machine: &'m Machine, args: &[&str]) -> Invocation<'m> {
     machine.cmd(args).env("BEAD_TEST_CRASH_BEFORE_PUSH", "1")
 }
 
-/// G08: a later `claim Y` that crashed before its push did not go through; the retry of the
-/// accepted claiming close is still recognised (not VALIDATION "is closed").
 #[test]
 fn crash_before_push_of_a_later_command_keeps_the_accepted_close() {
     let sandbox = crate::sandbox();
@@ -36,7 +22,6 @@ fn crash_before_push_of_a_later_command_keeps_the_accepted_close() {
     let first = crashing_after_push(&a, &close).run();
     assert_eq!(first.returncode(), 99, "{}", first.stderr);
     let later = crashing_before_push(&a, &["claim", &y, "--json"]).run();
-    // the later command failed: it never reached the remote
     assert_eq!(later.returncode(), 98, "{}", later.stderr);
     let retry = a.run(close);
     assert_eq!(
@@ -45,13 +30,10 @@ fn crash_before_push_of_a_later_command_keeps_the_accepted_close() {
         "retry of the accepted close not recognised: {}",
         retry.stderr
     );
-    // recognised as the close already accepted, not written again
     assert_eq!(count(&ops(&a, &x), "close"), 1);
     assert_eq!(a.show(&x)["status"], Json::from("closed"));
 }
 
-/// G08: a later `claim Y` that ended UNRESOLVED (and never landed) did not go through; the
-/// retry of the accepted release is still recognised (not NOT_OWNER).
 #[test]
 fn unresolved_later_command_keeps_the_accepted_release() {
     let sandbox = crate::sandbox();
@@ -75,7 +57,6 @@ fn unresolved_later_command_keeps_the_accepted_release() {
         .env("BEAD_NET_TIMEOUT", crate::GIVE_UP_ON_A_HELD_PUSH)
         .run();
     std::fs::remove_dir(&gate).unwrap();
-    // the held pushes are refused once the gate is gone
     sandbox.await_remote_settled();
     std::fs::remove_file(&hook).unwrap();
     assert_eq!(later.returncode(), 1, "{}", later.stderr);
@@ -87,7 +68,6 @@ fn unresolved_later_command_keeps_the_accepted_release() {
         "retry of the accepted release not recognised: {}",
         retry.stderr
     );
-    // recognised as the release already accepted, not written again
     assert_eq!(count(&ops(&a, &x), "release"), 1);
     assert!(
         a.show(&x).get("claim").is_none(),
@@ -95,9 +75,6 @@ fn unresolved_later_command_keeps_the_accepted_release() {
     );
 }
 
-/// G08: after a later command of the same actor failed before its push, the retry of an
-/// accepted `update --claim --title` must not apply the title a second time over another
-/// machine's newer one.
 #[test]
 fn failed_later_command_does_not_make_the_retry_reapply_edits() {
     let sandbox = crate::sandbox();

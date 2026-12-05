@@ -1,12 +1,3 @@
-//! An issue's texts as bytes of their own (roll-lqjj.6): its registers in their order, the long
-//! ones with their values, which are its long fields' values too (roll-lqjj.10: each written
-//! once), its comments, its extras, the metadata of each addition behind each of its edges
-//! (roll-lqjj.39) and its ownership history (the claims that ended, the claims that lost, the ends
-//! that came too late: roll-lqjj.40), which a projection keeps in its text file; and what an issue
-//! keeps of them unread ([`Stored`]). An edge and the events that added it are in the state part,
-//! which an issue's edges' metadata read in must match, as its long fields' registers must match
-//! [`Stored::tags`] and its last ended claim [`Stored::ended`].
-
 use super::codec::{Reader, Unreadable, Writer};
 use super::state_codec::{read_claim, read_how, read_tags, write_claim, write_how, write_tags};
 use crate::event::Field;
@@ -18,13 +9,8 @@ use crate::state::{
     Texts, VecMap, is_text,
 };
 
-/// The metadata of an addition whose issue's texts are not in it: never written, since only texts
-/// in their issue are.
 static NO_MEMBERS: std::sync::LazyLock<Object> = std::sync::LazyLock::new(Object::new);
 
-/// What an issue whose texts are in it keeps of them once they are written at `place`: the events
-/// behind each long field's register, the long fields disputed, and who ended its last claim that
-/// ended, and how.
 pub(super) fn summary(issue: &Issue, place: TextPlace) -> Stored {
     let (mut tags, mut disputed) = (Vec::new(), Vec::new());
     for (field, register) in issue.reg.iter().filter(|(field, _)| is_text(**field)) {
@@ -41,9 +27,6 @@ pub(super) fn summary(issue: &Issue, place: TextPlace) -> Stored {
     }
 }
 
-/// An issue's texts as bytes of their own: its registers in their order (the long ones with their
-/// values, which its long fields show), its comments, its extras, its edges' metadata and its
-/// ownership history.
 pub(crate) fn write_texts(issue: &Issue) -> Vec<u8> {
     let mut w = Writer::default();
     w.count(issue.reg.len());
@@ -88,9 +71,6 @@ pub(crate) fn write_texts(issue: &Issue) -> Vec<u8> {
     w.finish()
 }
 
-/// The metadata of each addition behind each edge of `edges`, in their order, each with the event
-/// that added it. An issue's texts are written only once they are in it ([`Texts::here`]), every
-/// addition's metadata with them.
 fn write_edge_metadata(w: &mut Writer, edges: &DepTags) {
     w.count(edges.len());
     for tags in edges.values() {
@@ -102,7 +82,6 @@ fn write_edge_metadata(w: &mut Writer, edges: &DepTags) {
     }
 }
 
-/// The metadata [`write_edge_metadata`] wrote, each edge's additions by id.
 fn read_edge_metadata(r: &mut Reader<'_>) -> Result<Vec<Vec<(EventId, Object)>>, Unreadable> {
     let n = r.count()?;
     let mut edges = Vec::with_capacity(n);
@@ -117,8 +96,6 @@ fn read_edge_metadata(r: &mut Reader<'_>) -> Result<Vec<Vec<(EventId, Object)>>,
     Ok(edges)
 }
 
-/// Whether `metadata`, read from an issue's texts, is of `edges`, the issue's: the same additions
-/// of each edge, in order.
 fn of_edges(metadata: &[Vec<(EventId, Object)>], edges: &DepTags) -> bool {
     metadata.len() == edges.len()
         && (metadata.iter().zip(edges.values())).all(|(read, tags)| {
@@ -127,8 +104,6 @@ fn of_edges(metadata: &[Vec<(EventId, Object)>], edges: &DepTags) -> bool {
         })
 }
 
-/// An issue's ownership history: the claims that ended, the offline claims released, the claims
-/// that lost, the ends that came too late.
 fn write_history(w: &mut Writer, issue: &Issue) {
     w.count(issue.claim_history.len());
     for ended in &issue.claim_history {
@@ -157,7 +132,6 @@ fn write_history(w: &mut Writer, issue: &Issue) {
     }
 }
 
-/// An issue's ownership history, as [`write_history`] wrote it.
 struct History {
     ended: Vec<EndedClaim>,
     released: Vec<Provisional>,
@@ -205,9 +179,6 @@ fn read_history(r: &mut Reader<'_>) -> Result<History, Unreadable> {
     })
 }
 
-/// Reads `issue`'s texts in from `bytes`, the ones [`write_texts`] wrote at `place`: they must be
-/// whole, have the events its long fields' registers were written with and the additions its edges
-/// have, and end the last claim that ended as the issue says. Nothing changes when they are not.
 pub(crate) fn read_texts(
     issue: &mut Issue,
     bytes: &[u8],
@@ -249,7 +220,6 @@ pub(crate) fn read_texts(
     let metadata = read_edge_metadata(&mut r)?;
     let history = read_history(&mut r)?;
     r.done()?;
-    // the texts this issue was written with: the same events behind each long field's register
     let tags: Vec<(Field, Vec<EventId>)> = (order.iter())
         .filter_map(|(field, tags)| {
             tags.as_ref()
@@ -262,7 +232,6 @@ pub(crate) fn read_texts(
     {
         return Err(Unreadable("texts of another issue"));
     }
-    // registers in the order they were made: as the texts were written, then any made since
     let mut held = std::mem::take(&mut issue.reg).into_entries();
     let mut reg = Vec::with_capacity(order.len() + held.len());
     for (field, tags) in order {
@@ -292,7 +261,6 @@ pub(crate) fn read_texts(
     Ok(())
 }
 
-/// An offline claim, as [`read_offline`] reads it back.
 pub(super) fn write_offline(w: &mut Writer, offline: &Provisional) {
     w.id(offline.id);
     w.name(&offline.owner);
@@ -302,7 +270,6 @@ pub(super) fn write_offline(w: &mut Writer, offline: &Provisional) {
     w.optional_shared(offline.where_.as_ref());
 }
 
-/// An offline claim, as [`write_offline`] wrote it.
 pub(super) fn read_offline(r: &mut Reader<'_>) -> Result<Provisional, Unreadable> {
     Ok(Provisional {
         id: r.id()?,

@@ -1,5 +1,3 @@
-//! Publication counts must describe the locked round, before another process writes offline.
-
 use beadroll_test_support::{Gate, beside, parse_json};
 
 #[test]
@@ -45,7 +43,6 @@ fn writes_after_the_sync_round_remain_unpublished() {
         assert!(met.is_some(), "{scenario}: the unlocked window was reached");
         assert_eq!(published.returncode(), 0, "{}", published.stderr);
 
-        // Another machine observes the actual published tree, independently of a's metadata.
         b.bead(["sync"]);
         let remote = b.show(key);
         assert!(remote.get("claim").is_none(), "{scenario}: {remote:?}");

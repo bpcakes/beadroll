@@ -1,6 +1,3 @@
-//! An event this bead cannot read, of an unknown version or operation, is reported and applies
-//! nothing, a stand-in's operation included.
-
 use beadroll_core::event::Field;
 use beadroll_test_support::{Json, json, json_id};
 
@@ -53,9 +50,6 @@ fn unknown_operation_is_reported_and_does_not_mutate_timestamp() {
     assert!(!st.integrity().is_empty());
 }
 
-/// AS01: an event may name the operation one of the journal's own stand-ins carries (`quarantined`,
-/// `invalid`). It is an unknown operation like any other: reported under its issue and applied
-/// nowhere, never taken for a stand-in that was reported as it was loaded.
 #[test]
 fn an_event_naming_a_stand_ins_operation_is_an_unknown_operation() {
     for op in ["frobnicate", "quarantined", "invalid"] {

@@ -1,6 +1,3 @@
-//! The world the differential tests draw histories from: machines that write, sync through a
-//! remote and race, each event as a store holds it, and the journal machine 0's store loads.
-
 use std::collections::{BTreeMap, HashSet};
 
 use super::fields::{CreateOrigin, created, written};
@@ -13,7 +10,6 @@ use crate::projection::Record;
 
 pub(super) const MACHINES: [&str; 3] = ["0000aa01", "0000bb02", "0000cc03"];
 
-/// An event as a store holds it: in its machine's journal, or in an attempt file.
 #[derive(Clone)]
 pub(super) struct Written {
     pub(super) value: Value,
@@ -21,7 +17,6 @@ pub(super) struct Written {
     pub(super) attempt: bool,
 }
 
-/// One machine: the events it knows, by index into the world's.
 #[derive(Default)]
 pub(super) struct Machine {
     pub(super) known: Vec<usize>,
@@ -31,25 +26,15 @@ pub(super) struct World {
     pub(super) rng: Rng,
     pub(super) events: Vec<Written>,
     pub(super) machines: Vec<Machine>,
-    /// The folder each machine writes its journal to: a machine whose identity was copied shares
-    /// it with the one it was copied from.
     pub(super) folders: Vec<&'static str>,
     pub(super) remote: Vec<usize>,
     pub(super) clock: u64,
-    /// Whether the machines other than machine 0 also write what replay reports ([`World::flaw`]).
     pub(super) flawed: bool,
-    /// The id the next event written gets, when one was named before it was written.
     pub(super) next_id: Option<String>,
-    /// Ids a takeover named before any event had them, with the issue it was on.
     pub(super) promised: Vec<(String, String)>,
-    /// Whether machine 0 builds on what its projection names (`Projection::causes_for`), and the
-    /// machines also write what keeps the frontier off a journal's last record.
     pub(super) chained: bool,
-    /// Machine 0's writes built so, by index, with what they were built on: for the test to judge.
     pub(super) built: Vec<(usize, Causes)>,
-    /// Ids events name as causes that no event has yet, for another machine to write later.
     pub(super) owed: Vec<String>,
-    /// Whether the machines also write cycles of causes, which replay never applies.
     pub(super) cycles: bool,
 }
 
@@ -76,12 +61,6 @@ impl World {
         str_of(self.events[at].value.get("id"))
     }
 
-    /// What machine `m` builds on: the events it knows that none it knows names, its records
-    /// settled into events as a journal settles them. An id's own record is a valid event in the
-    /// journal of the machine it names. An id found with several contents is an event, built on
-    /// what its first own record names (nothing, without one); one with a single content is, when
-    /// its record is own or not a valid event, built on what that record names; a valid record
-    /// found only in another machine's journal is no event.
     pub(super) fn heads(&self, m: usize) -> Vec<String> {
         let mut records: BTreeMap<String, Vec<&Written>> = BTreeMap::new();
         for at in &self.machines[m].known {
@@ -122,8 +101,6 @@ impl World {
         }
     }
 
-    /// Machine `m` writes `op` on `issue` (itself, for a create): an attempt file's for a claim
-    /// or a release, its journal's otherwise. Returns the event's id.
     pub(super) fn write(
         &mut self,
         m: usize,
@@ -134,7 +111,6 @@ impl World {
         self.write_as(m, None, op, issue, data)
     }
 
-    /// [`World::write`], by the agent's thread `thread` when given, and one drawn otherwise.
     pub(super) fn write_as(
         &mut self,
         m: usize,
@@ -160,7 +136,6 @@ impl World {
                 .causes_for(MACHINES[0])
         });
         let deps = match &causes {
-            // as a transaction builds: the machine's last record too, for one of its journal
             Some(causes) => (causes.ids.iter())
                 .chain(causes.predecessor.iter().filter(|_| !attempt))
                 .map(|id| Value::from(id.to_string()))
@@ -193,14 +168,12 @@ impl World {
         id
     }
 
-    /// A new event id, of the world's clock.
     pub(super) fn mint(&mut self) -> String {
         let random = u128::from(self.rng.bits()) & ((1 << 62) - 1);
         let value = (u128::from(self.clock) << 80) | (7 << 76) | (2 << 62) | random;
         EventId::from_u128(value).to_string()
     }
 
-    /// Machine `m` publishes what it knows and takes in what the remote has.
     pub(super) fn sync(&mut self, m: usize) -> Vec<usize> {
         for at in self.machines[m].known.clone() {
             if !self.remote.contains(&at) {
@@ -217,7 +190,6 @@ impl World {
         new
     }
 
-    /// The issues machine `m` knows of: their ids, and the claims on them it knows.
     pub(super) fn issues(&self, m: usize) -> (Vec<String>, Vec<(String, String)>) {
         let mut issues = Vec::new();
         let mut claims = Vec::new();
@@ -232,7 +204,6 @@ impl World {
         (issues, claims)
     }
 
-    /// Creates an issue, optionally with imported fields and unresolved dependencies.
     pub(super) fn create_issue(&mut self, m: usize, roll: usize, mut data: Object) {
         let key = format!("pr-{}", ["a1", "b2", "c3", "d4", "e5"][self.rng.below(5)]);
         data.insert("key".into(), Value::from(key));
@@ -258,7 +229,6 @@ impl World {
         self.write(m, "create", None, data);
     }
 
-    /// One thing machine `m` does.
     pub(super) fn act(&mut self, m: usize) {
         let (issues, claims) = self.issues(m);
         let r = &mut self.rng;
@@ -271,7 +241,6 @@ impl World {
             self.create_issue(m, roll, data);
             return;
         }
-        // who holds an issue, half the time drawn as a world heavy in ownership draws it
         if let Some(issue) = issue.clone().filter(|_| roll >= 70 && self.rng.chance(50)) {
             return self.own(m, issue);
         }
@@ -351,8 +320,6 @@ pub(super) fn str_of(value: Option<&Value>) -> String {
     value.and_then(Value::as_str).unwrap_or_default().to_owned()
 }
 
-/// The store of machine 0 as a list of what it took in, in order: its records, as a store's files
-/// hold them, a batch at a time.
 pub(super) fn records(world: &World, batch: &[usize]) -> Vec<Record> {
     batch
         .iter()
@@ -375,8 +342,6 @@ pub(super) fn records(world: &World, batch: &[usize]) -> Vec<Record> {
         .collect()
 }
 
-/// The journal a store holding `held` loads: every machine's records in its journal's order, then
-/// the attempt files, by name.
 pub(super) fn load(world: &World, held: &[usize]) -> Journal {
     let mut journal = Journal::new();
     let mut attempts: BTreeMap<(usize, String), usize> = BTreeMap::new();
@@ -410,10 +375,6 @@ pub(super) fn load(world: &World, held: &[usize]) -> Journal {
     journal
 }
 
-/// Every record the machines of the world of `seed` write while machine 0's store takes in
-/// `batches` batches, in the order they were written, each as a store holds it: the histories the
-/// properties of replay deliver in other orders (`replay::tests`). A world `flawed` also writes
-/// what replay reports.
 pub(crate) fn history(seed: u64, batches: usize, flawed: HistoryKind) -> Vec<Record> {
     let mut world = World::of(seed, flawed);
     let mut data = Object::new();
@@ -427,8 +388,6 @@ pub(crate) fn history(seed: u64, batches: usize, flawed: HistoryKind) -> Vec<Rec
 }
 
 impl World {
-    /// What machine 0's store takes in next, a local write's events or a merge's, after the other
-    /// machines have done what they do meanwhile.
     pub(super) fn next_batch(&mut self) -> Vec<usize> {
         loop {
             let m = self.rng.below(self.machines.len());
@@ -446,21 +405,17 @@ impl World {
             if m == 0 {
                 return self.sync(0);
             }
-            // a copied identity writes now and then, and breaks its journal's chain each time
             if self.flawed && m == 3 && !self.rng.chance(20) {
                 continue;
             }
-            // and a copy of machine 0's, seldom
             if m == 4 && !self.rng.chance(5) {
                 continue;
             }
-            // two machines now and then claim one issue at once
             if self.rng.chance(10) {
                 self.race();
                 continue;
             }
             self.pays(m);
-            // Another machine usually takes in the latest before it writes, and publishes after.
             if self.rng.chance(70) {
                 self.sync(m);
             }
@@ -477,7 +432,6 @@ impl World {
         }
     }
 
-    /// Whether `batch` holds a takeover.
     pub(super) fn takes_over(&self, batch: &[usize]) -> bool {
         (batch.iter()).any(|at| {
             let data = self.events[*at].value.get("data");

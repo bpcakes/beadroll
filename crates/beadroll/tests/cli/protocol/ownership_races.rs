@@ -1,23 +1,12 @@
-//! Ownership against a real coordination remote (A09). Claims, takeovers and releases raced from
-//! several machines end where the operations the remote accepted lead, with one confirmed owner at
-//! most and generations that only grow; a forced close or a tombstone ends ownership; a provisional
-//! claim can be released, or replaced by its thread's online claim; a status edit obeys the
-//! ownership rules `close` does; and an edit made after another settles the register even when its
-//! clock reads earlier, which the Rust `bead`'s `clock` failpoint shows.
-
 use std::sync::Barrier;
 
 use crate::commands::fixtures::set_stamps;
 use beadroll_test_support::{Json, Machine, Run, Sandbox, code, json_member, parse_json};
 
-/// Machine `root-a` has initialised tracker `root`, created the issue every test works
-/// on and synced. Returns the machine and the issue's id.
 fn set_up(sandbox: &Sandbox) -> (Machine, String) {
     set_up_with(sandbox, Machine::new)
 }
 
-/// Sets up machine `root-a` using `make`: `Machine::new`, or `crate::rust_only` for a test
-/// that injects its fault through a failpoint.
 fn set_up_with(sandbox: &Sandbox, make: fn(&Sandbox, &str) -> Machine) -> (Machine, String) {
     let a = make(sandbox, "root-a");
     a.bead(["init", "--prefix", "root"]);
@@ -27,16 +16,12 @@ fn set_up_with(sandbox: &Sandbox, make: fn(&Sandbox, &str) -> Machine) -> (Machi
     (a, key)
 }
 
-/// Another machine, synced.
 fn machine(sandbox: &Sandbox, name: &str) -> Machine {
     let machine = Machine::new(sandbox, name);
     machine.bead(["sync"]);
     machine
 }
 
-/// Every machine syncs twice, each sync reporting no forked journal and no
-/// event waiting for its causes; then every machine shows `key` as the first does, and that issue
-/// is returned.
 fn settle(machines: &[&Machine], key: &str) -> Json {
     for machine in machines.iter().chain(machines) {
         let report = machine.bead(["sync"]).expect("a sync report");
@@ -54,16 +39,12 @@ fn settle(machines: &[&Machine], key: &str) -> Json {
     expected
 }
 
-/// The claim in the first issue returned by a successful JSON command.
 fn claim_of(run: &Run) -> Json {
     let printed = parse_json(&run.stdout)
         .unwrap_or_else(|error| panic!("bead printed no JSON ({error}): {}", run.stdout));
     json_member(&printed[0], "claim").clone()
 }
 
-/// `bead ARGS` from each `(machine, ARGS)` at the same instant, a thread each, released together
-/// once every thread has started: the runs in the order given, as the futures of a
-/// `ThreadPoolExecutor` with a worker for each give them.
 fn race(runs: &[(&Machine, &[&str])]) -> Vec<Run> {
     let start = Barrier::new(runs.len());
     std::thread::scope(|scope| {
@@ -84,8 +65,6 @@ fn race(runs: &[(&Machine, &[&str])]) -> Vec<Run> {
     })
 }
 
-/// Six machines claim one issue at the same instant: one claim wins, the other five are refused
-/// with `ALREADY_CLAIMED`, and once they have all settled every machine shows the winner's claim.
 #[test]
 fn six_simultaneous_claims_have_one_winner() {
     let sandbox = crate::sandbox();
@@ -113,10 +92,6 @@ fn six_simultaneous_claims_have_one_winner() {
     assert_eq!(json_member(&settle(&machines, &key), "claim"), &winner);
 }
 
-/// The owner's release races another machine's claim: the release succeeds, and the issue settles
-/// as the order the remote accepted them in makes it. Either the claim came first and was refused
-/// with `ALREADY_CLAIMED`, and nobody holds the issue, or it came after the release and holds it,
-/// one generation after the released claim.
 #[test]
 fn claim_racing_release_matches_accepted_outcome() {
     let sandbox = crate::sandbox();
@@ -142,8 +117,6 @@ fn claim_racing_release_matches_accepted_outcome() {
     }
 }
 
-/// Two machines take over one claimed issue at the same instant: the takeovers are serialised and
-/// both succeed, at generations 2 and 3, and every machine settles on the generation 3 claim.
 #[test]
 fn two_takeovers_are_serial_and_generation_increases() {
     let sandbox = crate::sandbox();
@@ -168,9 +141,6 @@ fn two_takeovers_are_serial_and_generation_increases() {
     assert_eq!(json_member(&settle(&[&a, &b, &c], &key), "claim"), last);
 }
 
-/// The owner's release races another machine's takeover: the takeover succeeds, the release either
-/// lands before it or is refused with `NOT_OWNER`, and the issue settles with the new owner's
-/// claim, generation 2.
 #[test]
 fn takeover_racing_release_ends_at_new_owner() {
     let sandbox = crate::sandbox();
@@ -192,9 +162,6 @@ fn takeover_racing_release_ends_at_new_owner() {
     assert_eq!(held["generation"].as_i64(), Some(2));
 }
 
-/// Another machine's forced close ends the owner's claim: the closed issue cannot be claimed
-/// (`VALIDATION`) and has no claim; once reopened, its next claim is generation 2; and once it is
-/// deleted, its tombstone cannot be claimed either.
 #[test]
 fn forced_close_tombstone_and_reopen_generation() {
     let sandbox = crate::sandbox();
@@ -214,9 +181,6 @@ fn forced_close_tombstone_and_reopen_generation() {
     assert_eq!(code(&a.run(["claim", &key, "--json"])), "VALIDATION");
 }
 
-/// A provisional claim, made offline, can be released offline, which leaves the issue open with no
-/// provisional claim; and a thread's online claim over its own provisional one replaces it: the
-/// confirmed claim is generation 1, and no provisional claim is left.
 #[test]
 fn provisional_release_and_same_thread_online_upgrade() {
     let sandbox = crate::sandbox();
@@ -233,8 +197,6 @@ fn provisional_release_and_same_thread_online_upgrade() {
     assert!(issue.get("provisional_claims").is_none(), "{issue:?}");
 }
 
-/// A09: a thread that does not hold the claim can neither close the issue (`CLAIMED_BY_OTHER`) nor
-/// get around that guard with `update --status closed`, which would leave the claim live.
 #[test]
 fn nonowner_cannot_bypass_close_guard_with_status_update() {
     let sandbox = crate::sandbox();
@@ -252,7 +214,6 @@ fn nonowner_cannot_bypass_close_guard_with_status_update() {
         "CLAIMED_BY_OTHER",
         "update --status closed bypassed close ownership check and left claim live"
     );
-    // refused whole: neither closed nor its claim ended
     let shown = a.show(&key);
     assert_ne!(
         shown["status"],
@@ -262,8 +223,6 @@ fn nonowner_cannot_bypass_close_guard_with_status_update() {
     assert!(shown.get("claim").is_some(), "{shown:?}");
 }
 
-/// A09: a thread that does not hold the claim cannot set the issue's status to open, and `ready`
-/// still does not offer it, since it has a confirmed owner.
 #[test]
 fn claimed_issue_is_not_ready_after_nonowner_status_update() {
     let sandbox = crate::sandbox();
@@ -278,9 +237,6 @@ fn claimed_issue_is_not_ready_after_nonowner_status_update() {
     );
 }
 
-/// A later edit that has seen the earlier one must settle it despite a clock moving backward.
-/// Inject `clock@always=offset(-1d)` for the second edit and verify its timestamp is over 23
-/// hours earlier, proving both the clock shift and causal resolution.
 #[test]
 fn clock_moves_back_but_later_observed_edit_settles_register() {
     let sandbox = crate::sandbox();

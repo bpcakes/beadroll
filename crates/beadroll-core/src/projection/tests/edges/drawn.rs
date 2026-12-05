@@ -1,16 +1,7 @@
-//! The edges the differential tests' histories draw beside the generator's own blocks and
-//! parent-child additions and removals (roll-lqjj.39), so that holding edges typed is checked on
-//! what it changes: targets that name no issue (a key, an external reference, an id in capitals,
-//! an id no event has), kinds beyond blocks and parent-child (related, discovered-from, a kind of
-//! the user's own, none, and an empty one, both blocks), imports whose dependencies carry metadata
-//! with members of their own and wait for keys made later or never, an edge two machines add while
-//! neither has seen the other's, an edge removed and added again, and an edge to a renamed copy.
-
 use crate::json::{Object, Value};
 
 use super::super::{World, str_of};
 
-/// The kinds a drawn edge has: `None` and `""` are blocks.
 const KINDS: [Option<&str>; 7] = [
     Some("blocks"),
     Some("parent-child"),
@@ -21,12 +12,8 @@ const KINDS: [Option<&str>; 7] = [
     Some(""),
 ];
 
-/// Keys an import waits for: made by the generator's creates now and then (`pr-a1`, `pr-c3`), or
-/// never (`pr-f6`, `pr-g7`).
 const AWAITED: [&str; 4] = ["pr-a1", "pr-c3", "pr-f6", "pr-g7"];
 
-/// Targets that name no issue, as a `dep_add` may name them: a key, an external reference, and an
-/// id no event has. An id in capitals is drawn from the issues themselves.
 const NAMELESS: [&str; 3] = [
     "pr-b2",
     "jira:OPS-12",
@@ -34,9 +21,6 @@ const NAMELESS: [&str; 3] = [
 ];
 
 impl World {
-    /// The dependencies an import names by key, one to three, each of a kind drawn, now and then
-    /// with the members a Beads export gives (`created_at`, `created_by`, `metadata` with members
-    /// of its own, `thread_id`) and one bead keeps without reading (`note`).
     pub(in super::super) fn awaited(&mut self, roll: usize) -> Vec<Value> {
         let mut named = Vec::new();
         for n in 0..1 + self.rng.below(3) {
@@ -57,8 +41,6 @@ impl World {
         named
     }
 
-    /// A Beads export's members of a dependency, into `dep`: when and by whom it was made, now and
-    /// then null, its metadata, a JSON text with members of its own, empty or absent, and its thread.
     fn stamped(&mut self, dep: &mut Object, roll: usize, n: usize) {
         let made = match self.rng.below(4) {
             0 => Value::Null,
@@ -80,12 +62,6 @@ impl World {
         }
     }
 
-    /// An edge operation of machine `m` on `issue` (one of `issues`, those it knows), or on the
-    /// issue it knows first by id: to a target that names no issue, to a copy renamed for a key
-    /// two creates minted alike, the one edge every machine draws, related, from the issue it knows
-    /// first to the one it knows second (added or removed, so that two machines add it without seeing each
-    /// other's and it is removed and added again), or an import's addition with its record's
-    /// metadata; of a kind drawn. Returns the operation, its issue and its data.
     pub(in super::super) fn edge_drawn(
         &mut self,
         m: usize,
@@ -131,8 +107,6 @@ impl World {
         ("dep_add", on, data)
     }
 
-    /// The id of a create machine `m` knows whose key an earlier create it knows minted too: a copy
-    /// replay renames, or the issue that keeps the key when the copy sorts first.
     fn renamed(&self, m: usize) -> Option<String> {
         let mut minted: Vec<(String, String)> = Vec::new();
         let mut copies = Vec::new();
@@ -152,29 +126,19 @@ impl World {
     }
 }
 
-/// What histories' edges hold of what [`World::awaited`] and [`World::edge_drawn`] draw, counted in
-/// every state replay makes of them, batch by batch: an edge is counted in each state it is in.
 #[derive(Debug, Default)]
 pub(in super::super) struct Exercised {
-    /// Edges to a target that names no issue, and those among them to an id in capitals.
     pub(super) nameless: usize,
     pub(super) capitals: usize,
-    /// The kinds edges have.
     pub(super) kinds: std::collections::BTreeSet<String>,
-    /// Edges an import's create brought to a key made after it.
     pub(super) waited: usize,
-    /// Additions whose metadata has a Beads export's `metadata` or `thread_id`.
     pub(super) stamped: usize,
-    /// Edges added by two events neither of which had seen the other.
     pub(super) concurrent: usize,
-    /// Edges added again by an event that had seen a removal of them.
     pub(super) again: usize,
-    /// Edges to a copy replay renamed.
     pub(super) renamed: usize,
 }
 
 impl Exercised {
-    /// Fails unless the histories counted held each thing drawn.
     pub(in super::super) fn enough(&self) {
         assert!(
             self.nameless > 1_000
@@ -182,7 +146,6 @@ impl Exercised {
                 && self.kinds.len() == 5
                 && self.waited > 500
                 && self.stamped > 2_000
-                // 50 since the generator also draws whole ownership histories (roll-lqjj.40)
                 && self.concurrent > 40
                 && self.again > 200
                 && self.renamed > 5_000,
@@ -190,7 +153,6 @@ impl Exercised {
         );
     }
 
-    /// Counts what `state` holds.
     pub(in super::super) fn count(&mut self, state: &crate::state::State) {
         let renamed: Vec<String> = (state.renames().iter())
             .map(|rename| rename.uid.to_string())

@@ -1,25 +1,16 @@
-//! F01, F02, E12, E13 and a verified property: the retry of an accepted command is recognised by
-//! its receipt (`pending/*.command`), whatever failed or ran in between, whatever the locale, and
-//! whatever standard input held, and a retry whose file changed is a new request. The first attempt
-//! stops on the crash hook `BEAD_TEST_CRASH_AFTER_PUSH`, which any bead under test implements: exit
-//! status 99 once the remote has taken the push.
-
 use beadroll_store::glob_ending;
 use beadroll_test_support::{Invocation, Machine, printed_id};
 
 use super::fixtures::{count, machine, ops};
 
-/// `bead ARGS` from `machine`, stopped by the crash hook right after its push was accepted.
 fn crashing_after_push<'m>(machine: &'m Machine, args: &[&str]) -> Invocation<'m> {
     machine.cmd(args).env("BEAD_TEST_CRASH_AFTER_PUSH", "1")
 }
 
-/// How many `.command` receipts `machine`'s store keeps in `pending/`.
 fn receipts(machine: &Machine) -> usize {
     glob_ending(&machine.store().join("pending"), ".command").len()
 }
 
-/// F01: a failed command must not make a retry of an accepted command look new.
 #[test]
 fn failed_command_does_not_forget_an_accepted_retry() {
     let sandbox = crate::sandbox();
@@ -54,7 +45,6 @@ fn failed_command_does_not_forget_an_accepted_retry() {
     assert_eq!(count(&ops(&parent, &child), "dep_remove"), 1);
 }
 
-/// F02: a retry decodes the same file as the same request, whatever the locale.
 #[test]
 fn locale_retry_keeps_the_accepted_description() {
     let sandbox = crate::sandbox();
@@ -114,12 +104,9 @@ fn locale_retry_keeps_the_accepted_description() {
         sea.show(&key).get("description").and_then(|d| d.as_str()),
         Some("café body\n")
     );
-    // the accepted description kept, as for Latin-1, not written again by a new request
     assert_eq!(count(&ops(&sea, &key), "set"), 1);
 }
 
-/// Verified (no finding): another thread, a sync, changed stdin and `--json` do not confuse a
-/// receipt.
 #[test]
 fn receipt_identity_holds_for_actor_sync_stdin_and_json() {
     let sandbox = crate::sandbox();
@@ -183,7 +170,6 @@ fn receipt_identity_holds_for_actor_sync_stdin_and_json() {
     assert_eq!(count(&ops(&flagged, &key), "set"), 1);
 }
 
-/// E12: rendering in a reduced locale must not report failure after committing.
 #[test]
 fn ascii_locale_cannot_turn_a_committed_create_into_failure() {
     let sandbox = crate::sandbox();
@@ -201,7 +187,6 @@ fn ascii_locale_cannot_turn_a_committed_create_into_failure() {
     let issues = listed["issues"].as_array().expect("issues");
     let titles: Vec<Option<&str>> = issues.iter().map(|i| i["title"].as_str()).collect();
     assert_eq!(titles, [Some("committed but failed")]);
-    // and output is UTF-8 whatever the locale: a title that is not ASCII prints as its bytes
     let accented = machine
         .cmd(["create", "café"])
         .env("LC_ALL", "C")
@@ -216,7 +201,6 @@ fn ascii_locale_cannot_turn_a_committed_create_into_failure() {
     assert!(printed.stdout.contains("café"), "{:?}", printed.stdout);
 }
 
-/// E13: changed file input is a new semantic request after lost-ack recovery.
 #[test]
 fn receipt_identity_includes_resolved_file_content() {
     let sandbox = crate::sandbox();
@@ -248,9 +232,6 @@ fn receipt_identity_includes_resolved_file_content() {
     );
 }
 
-/// A receipt that cannot be read is never taken for junk and deleted: under the lock it may be
-/// what a retry needs, so a later command is refused as `IO` naming it and the receipt stays, and
-/// once it can be read again the retry is still recognised.
 #[test]
 fn an_unreadable_receipt_is_kept_and_reported() {
     use std::os::unix::fs::PermissionsExt as _;

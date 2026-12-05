@@ -1,7 +1,3 @@
-//! V9: bead among the user's git: global settings, checkout hooks, the git environment a hook or an
-//! alias runs in, every shape of checkout, and the transport and URL settings git honours. The
-//! shared helpers are here, with test scenarios grouped in the modules below.
-
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
@@ -15,11 +11,8 @@ mod every_checkout_shape_is_one_workspace;
 mod harmless_global_git_settings;
 mod transport_and_url_settings;
 
-/// An environment: variables and their values.
 type Env = BTreeMap<OsString, OsString>;
 
-/// The test process's environment without `GIT_*` variables, plus the scratch git
-/// config.
 fn git_env(genv: &Env) -> Env {
     let mut env: Env = std::env::vars_os()
         .filter(|(key, _)| !key.as_encoded_bytes().starts_with(b"GIT_"))
@@ -28,8 +21,6 @@ fn git_env(genv: &Env) -> Env {
     env
 }
 
-/// Git ARGS with a fixed identity, in `cwd` (the test's own directory when `None`) with
-/// exactly `env`; what it printed, stripped, or the test fails with git's standard error.
 fn sh<S: AsRef<OsStr>>(args: &[S], cwd: Option<&Path>, env: &Env) -> String {
     let mut command = Command::new("git");
     command
@@ -55,7 +46,6 @@ fn sh<S: AsRef<OsStr>>(args: &[S], cwd: Option<&Path>, env: &Env) -> String {
         .to_owned()
 }
 
-/// Whether the repository at `git_dir` has `reference`.
 fn has_ref(git_dir: &Path, reference: &str) -> bool {
     beadroll_test_support::git_command()
         .arg("--git-dir")

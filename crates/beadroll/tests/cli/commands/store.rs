@@ -1,9 +1,3 @@
-//! F10–F13, F16 and E09: the store's files when they are not what bead wrote. An attempt with a
-//! line that is not an event is inert, a stale pending twin of a confirmed attempt is no fork, a
-//! junk pending file is swept instead of fenced on every sync, the local state files are read as
-//! strict JSON, a configuration of the wrong types is a structured `CONFIG` error, and a read-only
-//! store refuses a write without losing what it holds.
-
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -12,7 +6,6 @@ use beadroll_test_support::{Machine, Run, Sandbox, code, git, parse_json, printe
 
 use super::fixtures::machine;
 
-/// The attempt files in `machine`'s store, in directory order, under `events/*/claims/`.
 fn attempts(machine: &Machine) -> Vec<PathBuf> {
     let Ok(replicas) = std::fs::read_dir(machine.store().join("events")) else {
         return Vec::new();
@@ -22,7 +15,6 @@ fn attempts(machine: &Machine) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Splits bytes at `\n`, `\r\n` or `\r`, without a final empty line.
 fn splitlines(bytes: &[u8]) -> Vec<&[u8]> {
     let mut lines = Vec::new();
     let (mut start, mut at) = (0, 0);
@@ -44,7 +36,6 @@ fn splitlines(bytes: &[u8]) -> Vec<&[u8]> {
     lines
 }
 
-/// The commits on the remote's `refs/beads/journal`.
 fn journal_commits(sandbox: &Sandbox) -> u64 {
     let origin = sandbox.origin().to_str().unwrap();
     let count = git(
@@ -60,7 +51,6 @@ fn journal_commits(sandbox: &Sandbox) -> u64 {
     count.trim().parse().unwrap()
 }
 
-/// `chmod -R MODE PATH`, which must succeed.
 fn chmod(mode: &str, path: &Path) {
     let status = Command::new("chmod")
         .args(["-R", mode])
@@ -70,7 +60,6 @@ fn chmod(mode: &str, path: &Path) {
     assert!(status.success(), "chmod -R {mode} {}", path.display());
 }
 
-/// `info --json` must print strict JSON.
 fn assert_strict_json(info: &Run) {
     if let Err(error) = parse_json(&info.stdout) {
         let start: String = info.stdout.chars().take(240).collect();
@@ -78,7 +67,6 @@ fn assert_strict_json(info: &Run) {
     }
 }
 
-/// F10: a later JSON value that is not an event voids the whole attempt.
 #[test]
 fn non_event_json_makes_the_whole_attempt_inert() {
     let sandbox = crate::sandbox();
@@ -111,7 +99,6 @@ fn non_event_json_makes_the_whole_attempt_inert() {
     assert!(reader.bead(["info"]).unwrap()["integrity"].truthy());
 }
 
-/// F11: a leftover pending twin must not raise ATTEMPT_FORK when the confirmed file matches.
 #[test]
 fn stale_pending_twin_does_not_fork_a_matching_attempt() {
     let sandbox = crate::sandbox();
@@ -136,9 +123,6 @@ fn stale_pending_twin_does_not_fork_a_matching_attempt() {
     assert!(shown.get("claim").is_some(), "{shown:?}");
 }
 
-/// A pending attempt that differs from the remote's file of the same id, with no confirmed copy
-/// here, is `ATTEMPT_FORK`: the machine identity is in use somewhere else. The sync stops, the
-/// pending attempt is kept, and nothing of the remote's is taken in for it.
 #[test]
 fn a_pending_attempt_that_differs_from_the_remote_one_is_an_attempt_fork() {
     let sandbox = crate::sandbox();
@@ -148,7 +132,6 @@ fn a_pending_attempt_that_differs_from_the_remote_one_is_an_attempt_fork() {
     let reader = Machine::new(&sandbox, "fork-reader");
     reader.bead(["sync"]);
     writer.bead(["claim", &key]);
-    // the writer's accepted attempt, pending on the reader under the same id with other bytes
     let attempt = attempts(&writer).into_iter().next().expect("an attempt");
     let mut other = std::fs::read(&attempt).unwrap();
     other.push(b'\n');
@@ -175,7 +158,6 @@ fn a_pending_attempt_that_differs_from_the_remote_one_is_an_attempt_fork() {
     );
 }
 
-/// F12: one corrupt pending file does not add a fence commit on every later sync.
 #[test]
 fn unreadable_pending_file_is_not_fenced_forever() {
     let sandbox = crate::sandbox();
@@ -199,7 +181,6 @@ fn unreadable_pending_file_is_not_fenced_forever() {
     );
 }
 
-/// F13: meta, replica and aliases reject non-strict or wrong-shaped JSON without a traceback.
 #[test]
 fn local_state_files_are_strict_json() {
     let sandbox = crate::sandbox();
@@ -228,7 +209,6 @@ fn local_state_files_are_strict_json() {
     assert_eq!(listed.returncode(), 0, "{}", listed.stderr);
 }
 
-/// F16: writing a read-only store fails without a traceback and keeps what was already there.
 #[test]
 fn read_only_store_write_is_a_structured_error() {
     let sandbox = crate::sandbox();
@@ -246,11 +226,9 @@ fn read_only_store_write_is_a_structured_error() {
         parse_json(&shown.stdout).unwrap()[0]["title"].as_str(),
         Some("kept")
     );
-    // The `finally`: should an assertion fail, the sandbox's drop makes the store writable again.
     chmod("u+w", &store);
 }
 
-/// E09: malformed tracked configuration must produce a structured error.
 #[test]
 fn invalid_config_types_return_structured_config_errors() {
     let sandbox = crate::sandbox();

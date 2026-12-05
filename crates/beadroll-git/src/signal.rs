@@ -1,12 +1,7 @@
-//! Platform signal names used in `killed by SIGNAME` git errors.
-
-/// The platform name for a signal, or `signal N` if unknown.
 pub(crate) fn signal_name(number: i32) -> String {
     named(number).map_or_else(|| format!("signal {number}"), str::to_owned)
 }
 
-/// Canonical signal aliases, ordered by value then name: SIGABRT before SIGIOT, SIGIO before
-/// SIGPOLL, and SIGCHLD before SIGCLD.
 fn named(number: i32) -> Option<&'static str> {
     let common = [
         (libc::SIGHUP, "SIGHUP"),
