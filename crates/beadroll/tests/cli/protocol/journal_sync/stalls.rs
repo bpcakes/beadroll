@@ -1,9 +1,10 @@
 //! git stalled in a transport operation, then the sync killed: a push holds the store lock and a
-//! local writer waits for it, a fetch holds nothing and a local writer goes ahead.
+//! local writer waits for it, a fetch holds nothing and a local writer goes ahead. The writer's
+//! machine runs this build's bead, whose `lock.wait` failpoint tells the two apart.
 
 use std::time::Duration;
 
-use super::{git_wrapper, setup, two};
+use super::{git_wrapper, setup_with, two};
 use crate::protocol::journal_sync::HookPosition;
 use beadroll_test_support::{Gate, ProcessGroup};
 
@@ -16,7 +17,7 @@ const FIVE_SECONDS: Duration = Duration::from_secs(5);
 #[test]
 fn slow_push_holds_lock_then_local_writer_completes_without_loss() {
     let sandbox = crate::sandbox();
-    let (a, _) = setup(&sandbox);
+    let (a, _) = setup_with(&sandbox, crate::rust_only);
     two(&sandbox, &a);
     let marker = sandbox.root().join("slow-push");
     a.bead(["create", "before slow push", "--offline"]);
@@ -51,7 +52,7 @@ fn slow_push_holds_lock_then_local_writer_completes_without_loss() {
 #[test]
 fn killed_slow_fetch_does_not_block_local_writer() {
     let sandbox = crate::sandbox();
-    let (a, _) = setup(&sandbox);
+    let (a, _) = setup_with(&sandbox, crate::rust_only);
     two(&sandbox, &a);
     let marker = sandbox.root().join("fetching");
     let path = git_wrapper(&sandbox, "fetch", &marker, HookPosition::Before);
