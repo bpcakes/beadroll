@@ -1,6 +1,9 @@
 //! What an ownership command records of what the remote holds: the counts of a store it
 //! published, the counts its round's merge saw, and the counts a refused or empty command's fetch
-//! brought in. Bookkeeping, as `note_sync` is: none of it turns an answer into a failure.
+//! brought in. Recording them is bookkeeping, as `note_sync` is, and never turns an answer into a
+//! failure. Counting the journals of a store just published (`published`) reads them, which can
+//! fail, and that error is returned to the caller to weigh: a fence's settling ignores it, and a
+//! confirmed claim returns it.
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -12,7 +15,8 @@ use crate::error::Error;
 use crate::link::Link;
 
 /// The remote has all of this store (after a push made under the current store lock): record
-/// local counts as published and clear the unpublished flag.
+/// local counts as published and clear the unpublished flag. A failure to count the store's
+/// journals is returned before anything is recorded.
 pub(super) fn published(
     ws: &Workspace,
     link: &mut Link<'_>,

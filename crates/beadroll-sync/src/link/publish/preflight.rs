@@ -43,7 +43,8 @@ impl Link<'_> {
         } = match surveyed {
             Some(survey) => survey,
             None => {
-                let listing = self.listing(commit)?;
+                // its files alone: the trees the last merge vouched for stay as they are
+                let listing = self.listing(commit)?.files;
                 let named = listing.iter().filter_map(|file| {
                     // a name that is not UTF-8 is no bead's, and no merge brings it in
                     let name = std::str::from_utf8(&file.path).ok()?;

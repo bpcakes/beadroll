@@ -11,6 +11,7 @@
 //! which making `sync.git` again repairs, never a remote without a manifest or a failed git. A git
 //! a signal ended says nothing either way, and is never taken as damage.
 
+use std::collections::HashMap;
 use std::ffi::OsStr;
 
 use beadroll_core::text::strip;
@@ -20,6 +21,15 @@ use beadroll_git::{
 
 use super::{FetchedTip, Link};
 use crate::error::Error;
+
+/// A head's listing: its nontree entries, and the trees under it that an in-process walk read and
+/// checked, by path (none when git listed it standalone). Only the merge of that head installs the
+/// trees as evidence for the publishes after it; a walk of the head for any other reason, as a
+/// publish onto a head merged earlier makes, leaves the last merge's evidence as it was.
+pub(super) struct HeadListing {
+    pub(super) files: Vec<ListedFile>,
+    pub(super) subtrees: HashMap<Vec<u8>, String>,
+}
 
 impl Link<'_> {
     /// The object named by fetch ref `mine`. A failed rev-parse may indicate local damage.
@@ -203,15 +213,18 @@ impl Link<'_> {
         })
     }
 
-    /// Nontree entries under `tip`, with path, object name and kind in git's ls-tree order.
-    /// Failure returns GIT_ERROR, or local damage when a tree of the tip is missing or damaged here.
-    pub(super) fn listing(&mut self, tip: &str) -> Result<Vec<ListedFile>, Error> {
+    /// Nontree entries under `tip`, with path, object name and kind in git's ls-tree order, and
+    /// the subtrees an in-process walk read ([`HeadListing`]). Failure returns GIT_ERROR, or local
+    /// damage when a tree of the tip is missing or damaged here.
+    pub(super) fn listing(&mut self, tip: &str) -> Result<HeadListing, Error> {
         self.walks += 1;
         if let Ok(commit) = self.helpers.objects.get(tip)
             && let Ok(listing) = list_tree_with_subtrees(&mut self.helpers.objects, &commit)
         {
-            self.known.listed_trees(listing.subtrees);
-            return Ok(listing.files);
+            return Ok(HeadListing {
+                files: listing.files,
+                subtrees: listing.subtrees,
+            });
         }
         // Include trees, even empty ones: ls-tree accepts a subtree holding another tree's bytes.
         // The in-process walk checks those bytes; every fallback must check them too.
@@ -249,7 +262,10 @@ impl Link<'_> {
                 kind,
             });
         }
-        Ok(rows)
+        Ok(HeadListing {
+            files: rows,
+            subtrees: HashMap::new(),
+        })
     }
 
     /// Verifies a subtree from the standalone listing before the merge can trust it as empty or

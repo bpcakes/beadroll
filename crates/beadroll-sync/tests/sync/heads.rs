@@ -424,3 +424,29 @@ fn a_claim_whose_push_fails_once_started_keeps_its_attempt_and_receipt() {
     assert_eq!(extensions, ["command", "json"], "{kept:?}");
     assert_eq!(kept[0].file_stem(), kept[1].file_stem());
 }
+
+/// A publish lands only while the remote's ref names the head its merge read. A remote rewound
+/// since, to an ancestor of that head, would take the commit as a fast-forward of what it names
+/// now; the publish is rejected instead, as one onto a head moved on is, and the remote keeps what
+/// it names.
+#[test]
+fn a_publish_onto_a_head_the_remote_has_since_rewound_past_is_rejected() {
+    let sandbox = sandbox();
+    let origin = Endpoint::at(sandbox.origin());
+    let (a, ws, key) = published(&sandbox);
+    let rewound = sandbox.remote_journal().unwrap();
+    a.bead(["comments", "add", &key, "published"]);
+    let head = sandbox.remote_journal().unwrap();
+    assert_ne!(head, rewound, "the comment published");
+    a.bead(["comments", "add", &key, "to publish", "--offline"]);
+    let mut link = Link::new(&ws, &origin).unwrap();
+    let fetched = link.fetch().unwrap();
+    let outcome = locked(&ws, |lock| -> Result<PublishOutcome, Error> {
+        let merged = link.merge(lock, &fetched)?;
+        sandbox.origin_git(["update-ref", "refs/beads/journal", &rewound, &head]);
+        link.publish(lock, &merged, "sync", &[], PublishMode::IfChanged)
+    })
+    .unwrap();
+    assert_eq!(outcome.kind(), PushOutcome::Rejected, "{outcome:?}");
+    assert_eq!(sandbox.remote_journal(), Some(rewound));
+}

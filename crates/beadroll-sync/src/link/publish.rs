@@ -140,9 +140,14 @@ impl From<PublishError> for Error {
     }
 }
 
-/// A publish made ready to push: its commit, or what it came to with nothing to push.
+/// A publish made ready to push, or what it came to with nothing to push.
 enum Ready {
-    Push(String),
+    /// The commit to push, and what the remote's ref named when the head it is a child of was
+    /// fetched (`None`: no ref), which the push leases.
+    Push {
+        commit: String,
+        over: Option<String>,
+    },
     Done(PublishOutcome),
 }
 
@@ -280,13 +285,15 @@ impl Link<'_> {
     }
 
     /// A conditional update: the new commit's parent is the head this link merged, `parent`, and
-    /// the push is a plain fast-forward, so the remote refuses it if anyone else got there first.
+    /// the push is a fast-forward that lands only while the remote's ref names that head as its
+    /// fetch read it, so the remote refuses it if anyone else got there first, or rewound the ref
+    /// since.
     /// With `fence`, a commit is pushed even when nothing changed, so that any earlier in-flight
     /// update on the same head dies. Under the store lock; a head another link merged, or this one
     /// before a rebuild, is `IO`. Nothing is pushed that would drop records `parent` holds, a
     /// journal file of it missing from the new tree or cut short there: that is
-    /// [`PublishOutcome::Unmerged`], which no retry answers, where a head that moved is
-    /// [`PublishOutcome::Rejected`], to fetch and merge again. A blob that check reads which does
+    /// [`PublishOutcome::Unmerged`], which no retry answers, where a head that moved, either way,
+    /// is [`PublishOutcome::Rejected`], to fetch and merge again. A blob that check reads which does
     /// not hash to its name, or is missing, is `SYNC_REPO_DAMAGED`, as is any blob the push would
     /// send (every blob of the tree at a path `parent` does not hold, or of a first publication)
     /// that `sync.git` lacks or holds as another type.
@@ -340,7 +347,7 @@ impl Link<'_> {
             )));
         }
         match self.ready(parent, note, pending, fence).map_err(unsent)? {
-            Ready::Push(commit) => self.push(commit),
+            Ready::Push { commit, over } => self.push(commit, over.as_deref()),
             Ready::Done(outcome) => Ok(outcome),
         }
     }
@@ -390,14 +397,32 @@ impl Link<'_> {
             args.extend([OsStr::new("-p"), OsStr::new(tip)]);
         }
         args.extend([OsStr::new("-m"), OsStr::new(&subject)]);
-        Ok(Ready::Push(self.git(&args, None)?))
+        Ok(Ready::Push {
+            commit: self.git(&args, None)?,
+            over: parent.tip().map(|head| head.ref_oid().to_owned()),
+        })
     }
 
-    /// Pushes `commit` to the coordination ref as a fast-forward, and says what came of it. A
-    /// failure before git started is [`PublishError::Unsent`].
-    fn push(&mut self, commit: String) -> Result<PublishOutcome, PublishError> {
+    /// Pushes `commit` to the coordination ref as a fast-forward of `over`, what the ref named when
+    /// the head merged was fetched (`None`: no ref), and says what came of it. A failure before git
+    /// started is [`PublishError::Unsent`].
+    ///
+    /// The push lands only while the ref still names `over`, under an explicit lease. A remote
+    /// rewound since, to an ancestor of that head, would otherwise take the commit as a fast-forward
+    /// of what it names now, and git would send what that ancestor lacks: blobs the preflight let
+    /// pass because the merged head holds them, which `sync.git` may no longer have. The lease
+    /// makes that push [`PublishOutcome::Rejected`] instead, as one onto a head moved on is.
+    fn push(&mut self, commit: String, over: Option<&str>) -> Result<PublishOutcome, PublishError> {
         let failpoints = std::sync::Arc::clone(&self.ws.settings.failpoints);
         let refspec = format!("{commit}:{}", self.ref_name);
+        // what the ref must name for the push to land (empty: no ref), as the fetch read it, an
+        // annotated tag's own object included; a lease that holds forces nothing, as `commit` is a
+        // child of that head, and one that fails is git's `[rejected] (stale info)`
+        let lease = format!(
+            "--force-with-lease={}:{}",
+            self.ref_name,
+            over.unwrap_or_default()
+        );
         // through the link's remote, as `git push NAME` pushes (its own push URL as it is);
         // --no-verify: the user's client pre-push hooks are written for their code pushes; the
         // remote's own hooks still apply. `--`: a repository-controlled remote string is never a
@@ -410,6 +435,7 @@ impl Link<'_> {
                 OsStr::new("push"),
                 "--porcelain".as_ref(),
                 "--no-verify".as_ref(),
+                lease.as_ref(),
                 "--".as_ref(),
                 self.remote_name.as_ref(),
                 refspec.as_ref(),

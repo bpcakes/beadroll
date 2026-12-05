@@ -14,6 +14,7 @@ use beadroll_store::{
     projection_sourced, read, read_attempt, repair_tail, replica_id, segment_files, write_atomic,
 };
 
+use super::read::HeadListing;
 use super::{FetchedHead, Link, MergedTip};
 use crate::error::{Error, OWN_CHAIN};
 use crate::link::write::BlobUse;
@@ -350,7 +351,12 @@ impl<'l, 'w, 'b> Merging<'l, 'w, 'b> {
         let mut pulled = 0;
         if let Some(tip) = tip {
             let local = self.link.local_blobs(BlobUse::Comparison)?;
-            let listing = self.link.listing(tip)?;
+            let HeadListing {
+                files: listing,
+                subtrees,
+            } = self.link.listing(tip)?;
+            // the trees this merge vouches for, to the publishes after it
+            self.link.known.listed_trees(subtrees);
             if local.is_empty() && pending.is_empty() && self.can_bootstrap(&listing) {
                 pulled += self.bootstrap(tip, &listing)?;
             } else {

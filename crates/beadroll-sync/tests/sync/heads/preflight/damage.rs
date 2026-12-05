@@ -340,6 +340,56 @@ fn a_blob_the_head_does_not_hold_at_its_path_gone_before_the_push_is_damage_the_
     }
 }
 
+/// A remote rewound past the merged head at publish.preflight, with a blob that head holds at its
+/// path lost here, still ends in a publish: the push onto the merged head is rejected, and the next
+/// round merges the head the remote names now, against which that blob is checked and made again,
+/// and publishes onto it.
+#[test]
+fn a_remote_rewound_before_the_push_is_published_onto_though_a_blob_its_merged_head_held_is_lost() {
+    let sandbox = sandbox();
+    let origin = Endpoint::at(sandbox.origin());
+    let (a, ws, _key) = published(&sandbox);
+    let git_dir = ws.dir.join("sync.git");
+    let rewound = sandbox.remote_journal().unwrap();
+    let odd = ws.events_dir.join("0000ab99").join("old.jsonl");
+    fs::create_dir_all(odd.parent().unwrap()).unwrap();
+    fs::write(&odd, b"{\"v\":2}\n").unwrap();
+    a.bead(["sync"]).expect("a sync");
+    let head = sandbox.remote_journal().unwrap();
+    let held = blob_name(&odd, &git_dir).trim().to_owned();
+    let path = "events/0000ab99/old.jsonl";
+    assert_eq!(
+        remote_object(&sandbox, &head, path),
+        held,
+        "the head holds it"
+    );
+    // something to publish onto the head
+    fs::write(odd.with_file_name("new.jsonl"), b"{\"v\":2,\"n\":2}\n").unwrap();
+    let syncing = Gate::new(&sandbox, "rewound-preflight");
+    let faults = syncing.at("publish.preflight");
+    let paused = workspace(
+        &a,
+        sandbox.origin(),
+        &[("BEAD_FAILPOINTS", faults.as_str())],
+    );
+
+    let (synced, met) = alongside(
+        || synchronise(&paused, &origin),
+        |done| {
+            syncing.meet(done, || {
+                sandbox.origin_git(["update-ref", "refs/beads/journal", &rewound, &head]);
+                lose_oid(&git_dir, &held);
+            })
+        },
+    );
+    assert_eq!(met, Some(()));
+    let tip = synced.unwrap().tip.expect("a published commit");
+    assert_eq!(sandbox.remote_journal().as_deref(), Some(tip.as_str()));
+    let parent = sandbox.origin_plumbing(&["rev-parse", &format!("{tip}^")], None);
+    assert_eq!(parent, rewound, "onto the head the remote names now");
+    assert_eq!(remote_object(&sandbox, &tip, path), held);
+}
+
 /// Commits on the remote, onto its head `base`, the same tree with the manifest `spelled` so.
 fn respell_manifest(sandbox: &Sandbox, base: &str, spelled: &str) {
     let manifest =

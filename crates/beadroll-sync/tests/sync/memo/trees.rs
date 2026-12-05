@@ -176,6 +176,39 @@ fn a_new_merge_forgets_subtrees_no_longer_reachable_from_its_tip() {
     assert_eq!(round(&ws, origin).tree, reference_tree(&ws));
 }
 
+/// A publish onto a head merged before the link's last merge walks that head again, and leaves the
+/// subtrees the last merge vouched for as they were: the next publish onto the head merged last
+/// still reuses its claims tree.
+#[test]
+fn walking_an_earlier_head_leaves_the_last_merges_subtrees_to_reuse() {
+    let sandbox = sandbox();
+    let origin = sandbox.origin();
+    let (a, ws, key, _b) = set_up(&sandbox);
+    let mut link = Link::new(&ws, &Endpoint::at(origin)).unwrap();
+    let fetched = link.fetch().unwrap();
+    let earlier = locked(&ws, |lock| link.merge(lock, &fetched)).unwrap();
+    claim_command(&ws, &actor(&a), &key).unwrap();
+    let path = format!("events/{}/claims", own_machine(&ws));
+    let latest = link.fetch().unwrap();
+    let walks = link.walks;
+    locked(&ws, |lock| -> Result<(), Error> {
+        let merged = link.merge(lock, &latest)?;
+        let stale = link.publish(lock, &earlier, "sync", &[], PublishMode::IfChanged)?;
+        assert_eq!(stale.kind(), PushOutcome::Rejected, "{stale:?}");
+        assert_eq!(
+            link.walks,
+            walks + 2,
+            "the merge, and the earlier head again"
+        );
+        let reused = link.reused_trees.len();
+        let outcome = link.publish(lock, &merged, "sync", &[], PublishMode::IfChanged)?;
+        assert_eq!(outcome.kind(), PushOutcome::Ok, "{outcome:?}");
+        assert_eq!(link.reused_trees[reused..], [path.as_str()]);
+        Ok(())
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_missing_reused_tree_is_rebuilt_from_local_files() {
     let sandbox = sandbox();
