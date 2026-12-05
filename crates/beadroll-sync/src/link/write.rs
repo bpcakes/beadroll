@@ -118,7 +118,8 @@ impl Link<'_> {
     }
 
     /// Creates the tree from `entries` (`mktree -z` input) through this publish's mktree batch
-    /// process while available, else a one-shot `mktree -z`. Failure may indicate local damage.
+    /// process while available, else a one-shot `mktree -z`. Failure may indicate local damage,
+    /// among it an entry's object of another type ([`Link::mistyped`]).
     pub(super) fn make_tree(
         &self,
         trees: &mut TreeBatch,
@@ -127,10 +128,58 @@ impl Link<'_> {
         if let Ok(tree) = trees.make(entries.as_bytes()) {
             return Ok(tree);
         }
-        self.git(
-            &[OsStr::new("mktree"), "-z".as_ref()],
-            Some(entries.into_bytes()),
-        )
+        let args = [OsStr::new("mktree"), "-z".as_ref()];
+        match self.git(&args, Some(entries.as_bytes().to_vec())) {
+            Err(error) if !matches!(error, Error::SyncRepoDamaged(_)) => {
+                Err(self.mistyped(&entries).unwrap_or(error))
+            }
+            made => made,
+        }
+    }
+
+    /// `SYNC_REPO_DAMAGED` for an entry of `entries` (`mktree -z` input) whose object `sync.git`
+    /// holds as another type than the entry says: bead made each object an entry names as that
+    /// type, and hashing it again never mends this, as git keeps whatever object is already under
+    /// a name. Told by one `cat-file --batch-check` of the entries' objects, never by what mktree
+    /// said, which quotes each entry's name. `None` when each is of its type or missing (a blob
+    /// hashed again mends that), or the question goes unanswered.
+    fn mistyped(&self, entries: &str) -> Option<Error> {
+        let named: Vec<(&str, &str)> = entries
+            .split('\0')
+            .filter_map(|row| {
+                let (meta, _) = row.split_once('\t')?;
+                let mut fields = meta.split(' ').skip(1); // the mode
+                Some((fields.next()?, fields.next()?))
+            })
+            .collect();
+        let mut input = Vec::new();
+        for (_, oid) in &named {
+            input.extend_from_slice(oid.as_bytes());
+            input.push(b'\n');
+        }
+        let args = ["cat-file", "--batch-check"].map(OsStr::new);
+        let answer = match self.git(&args, Some(input)) {
+            Ok(answer) => answer,
+            Err(error @ Error::SyncRepoDamaged(_)) => return Some(error),
+            Err(_) => return None,
+        };
+        let mut lines = answer.lines();
+        for (kind, oid) in named {
+            // `OID TYPE SIZE`, or `OID missing`
+            let mut fields = lines.next()?.split(' ');
+            if fields.next() != Some(oid) {
+                return None;
+            }
+            match fields.next() {
+                Some(found) if found != kind && found != "missing" => {
+                    return Some(self.damage(&format!(
+                        "object {oid}, made as a {kind} for a tree to publish, is a {found} there"
+                    )));
+                }
+                _ => {}
+            }
+        }
+        None
     }
 
     /// After fetching `tip` into `mine`, update refs/beads/remote to keep the fetched objects

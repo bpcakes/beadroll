@@ -154,13 +154,14 @@ fn a_blob_of_the_tree_to_publish_gone_before_its_check_is_damage_the_command_rec
     assert_eq!(claim_files(&ws).unwrap().len(), 1, "the claim, confirmed");
 }
 
-/// A blob a first publication would send that no check reads (its segment, or its manifest) is
-/// `SYNC_REPO_DAMAGED` found before any push starts, whether it is gone from `sync.git` after the
-/// tree was made, or a tree is there under its name before the tree is made, which hashing the file
-/// keeps and `mktree` refuses: the sync makes `sync.git` again once and publishes the store's bytes.
+/// A blob a first publication would send that no check reads (its segment, its manifest, or a
+/// journal whose name holds words git's diagnostics use) is `SYNC_REPO_DAMAGED` found before any
+/// push starts, whether it is gone from `sync.git` after the tree was made, or a tree is there
+/// under its name before the tree is made, which hashing the file keeps and `mktree` refuses: the
+/// sync makes `sync.git` again once and publishes the store's bytes.
 #[test]
 fn a_first_publications_blob_gone_or_of_another_type_is_damage_the_sync_recovers_from() {
-    for lost in ["segment", "manifest"] {
+    for lost in ["segment", "manifest", "upload-pack:old.jsonl"] {
         for (stage, kind) in [
             ("publish.preflight", None),
             ("publish.before", Some("tree")),
@@ -178,9 +179,15 @@ fn a_first_publications_blob_gone_or_of_another_type_is_damage_the_sync_recovers
                 let file = sandbox.root().join("manifest.json");
                 fs::write(&file, manifest).unwrap();
                 (file, "manifest.json".to_owned())
-            } else {
+            } else if lost == "segment" {
                 let file = ws.events_dir.join(&me).join("000001.jsonl");
                 (file, format!("events/{me}/000001.jsonl"))
+            } else {
+                // a line of git's that quotes this name reads as relayed from the remote
+                let file = ws.events_dir.join("0000ab99").join(lost);
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(&file, b"{\"v\":2}\n").unwrap();
+                (file, format!("events/0000ab99/{lost}"))
             };
             let git_dir = ws.dir.join("sync.git");
             let first = Gate::new(&sandbox, "first-publication");

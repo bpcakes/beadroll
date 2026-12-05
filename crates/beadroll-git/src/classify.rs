@@ -9,16 +9,14 @@ use regex_lite::Regex;
 use crate::runner::Ended;
 use crate::text::{split_lines, strip};
 
-/// Git's own read errors about local repository objects, and `mktree`'s report that an object an
-/// entry names as one type is another: every entry bead gives `mktree` names an object bead made,
-/// so that object is damage too.
+/// Git's own read errors about local repository objects.
 static LOCAL_DAMAGE: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(concat!(
         r"object file .* is empty|corrupt or missing|cannot read existing object info|",
         r"invalid index-pack output|unable to mmap|object .* is corrupt|bad object header|",
         r"unable to read [0-9a-f]{40,64}|missing object [0-9a-f]{40,64} for refs/|",
         r"packfile .* (?:cannot be accessed|is corrupt)|bad packed object|corrupted pack|",
-        r"index file .* is corrupt|object [0-9a-f]{40,64} is a [a-z]+ but specified type was",
+        r"index file .* is corrupt",
     ))
     .ok()
 });
@@ -175,21 +173,15 @@ mod tests {
         }
     }
 
-    /// `mktree` finding an entry's object to be of another type, as git 2.56 says it, is damage to
-    /// local objects in either object format; the entry contradicting its own mode is not, and
-    /// neither is a line the remote relayed.
+    /// What `mktree` says of an entry's object of another type quotes the entry's name, which any
+    /// file under `events/` chooses, so its words are no damage by themselves: a publish asks
+    /// `sync.git` for the type of each entry's object instead.
     #[test]
-    fn an_object_mktree_finds_of_another_type_is_local_damage() {
-        let sha256 = "5".repeat(64);
-        for oid in ["d4141f07601d3d82b72746081ede745b974f198b", sha256.as_str()] {
-            let said = format!(
-                "fatal: entry 'seg' object {oid} is a tree but specified type was (blob)\n"
-            );
-            assert!(local_damage(&said), "{said}");
-            assert!(!local_damage(&format!("remote: {said}")), "{said}");
-        }
-        let mode = "fatal: entry 'seg' object type (tree) doesn't match mode type (blob)\n";
-        assert!(!local_damage(mode));
+    fn mktrees_words_on_an_object_of_another_type_are_not_damage_by_themselves() {
+        let oid = "d4141f07601d3d82b72746081ede745b974f198b";
+        let said =
+            format!("fatal: entry 'seg' object {oid} is a tree but specified type was (blob)\n");
+        assert!(!local_damage(&said), "{said}");
     }
 
     #[test]

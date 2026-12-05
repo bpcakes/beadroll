@@ -184,8 +184,8 @@ impl Link<'_> {
             // A remembered blob or reused tree `sync.git` no longer holds. Every file is hashed
             // again and every tree rebuilt, as before the caches. A reused tree can be lost even
             // when this publication freshly hashed all its blobs. An object `sync.git` holds as
-            // another type than its entry says is damage, which hashing again never mends: git
-            // keeps whatever object is already under the name.
+            // another type than its entry says is damage (make_tree tells it), which hashing again
+            // never mends: git keeps whatever object is already under the name.
             Err(error)
                 if (remembered || self.reused_trees.len() > reused)
                     && !matches!(error, Error::SyncRepoDamaged(_)) =>
