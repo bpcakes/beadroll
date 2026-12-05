@@ -1,3 +1,6 @@
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt as _;
+
 use beadroll_test_support::{Machine, code};
 
 #[test]
@@ -60,4 +63,92 @@ fn sync_exchanges_only_through_the_remote_and_ref_it_expects() {
     assert_eq!(synced["ref"], info["ref"]);
     assert_eq!(synced["pushed"].as_i64(), Some(1));
     assert_ne!(sandbox.remote_journal(), published);
+}
+
+#[test]
+fn remote_expectation_mismatch_redacts_credentials_from_stderr() {
+    let sandbox = crate::sandbox();
+    let a = Machine::new(&sandbox, "a");
+    a.bead(["init", "--prefix", "ex"]);
+    a.bead(["sync"]);
+
+    for (expected, secret) in [
+        (
+            "https://user:supersecret@example.com/org/repo.git",
+            "supersecret",
+        ),
+        ("https://token-only@example.com/org/repo.git", "token-only"),
+        ("ssh://git:topsecret@example.com/org/repo.git", "topsecret"),
+    ] {
+        for args in [
+            &["sync", "--json", "--expect-remote", expected][..],
+            &["sync", "--expect-remote", expected][..],
+        ] {
+            let refused = a.run(args);
+            assert_eq!(refused.returncode(), 1, "{}", refused.stderr);
+            if args.contains(&"--json") {
+                assert_eq!(code(&refused), "EXPECTATION_MISMATCH", "{}", refused.stderr);
+            }
+            assert!(
+                !refused.stderr.contains(secret),
+                "leaked {secret:?} in {}",
+                refused.stderr
+            );
+            assert!(
+                refused.stderr.contains("(credentials omitted)"),
+                "{}",
+                refused.stderr
+            );
+        }
+    }
+
+    let same_host = a.run([
+        "sync",
+        "--json",
+        "--remote",
+        "https://user:actualsecret@example.com/org/repo.git",
+        "--expect-remote",
+        "https://user:actualsecret@example.com/org/repo.git",
+    ]);
+    assert_eq!(
+        code(&same_host),
+        "EXPECTATION_MISMATCH",
+        "{}",
+        same_host.stderr
+    );
+    assert!(
+        !same_host.stderr.contains("actualsecret"),
+        "leaked password in {}",
+        same_host.stderr
+    );
+    assert!(
+        same_host.stderr.contains("(credentials omitted)"),
+        "{}",
+        same_host.stderr
+    );
+}
+
+#[test]
+fn remote_expectation_refuses_lossy_question_mark_for_non_utf8_path() {
+    let sandbox = crate::sandbox();
+    let a = Machine::new(&sandbox, "a");
+    a.bead(["init", "--prefix", "ex"]);
+
+    let raw_remote = OsStr::from_bytes(b"/nonexistent/repo-\xff.git");
+    let refused = a
+        .cmd([
+            OsStr::new("sync"),
+            OsStr::new("--json"),
+            OsStr::new("--remote"),
+            raw_remote,
+            OsStr::new("--expect-remote"),
+            OsStr::new("/nonexistent/repo-?.git"),
+        ])
+        .run();
+    assert_eq!(code(&refused), "EXPECTATION_MISMATCH", "{}", refused.stderr);
+    assert!(
+        refused.stderr.contains(r"\\udcff"),
+        "expected reversible byte escape in {}",
+        refused.stderr
+    );
 }

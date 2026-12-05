@@ -27,7 +27,7 @@ Shape work  create TITLE [-t TYPE] [-p 0-4] [--parent P] [--deps blocks:ID]
             dep add A B [--type blocks|parent-child]   dep remove A B   lint
 Coordinate  sync                   exchange journals with the other machines
             claims                 who holds what, on which branch, since when
-            log ID   info   machines
+            log ID   info   snapshot   machines
             recap                  new activity across every local tracker
 Agents      prime                  the workflow to load at the start of a
                                    session
@@ -103,7 +103,7 @@ Coordinate
   claims
     who holds what, on which branch,
     since when
-  log ID   info   machines
+  log ID   info   snapshot   machines
   recap
     new activity across every local
     tracker
@@ -160,7 +160,7 @@ Shape work  create TITLE [-t TYPE] [-p 0-4] [--parent P] [--deps blocks:ID] [-l 
             dep add A B [--type blocks|parent-child]   dep remove A B   lint
 Coordinate  sync                   exchange journals with the other machines
             claims                 who holds what, on which branch, since when
-            log ID   info   machines
+            log ID   info   snapshot   machines
             recap                  new activity across every local tracker
 Agents      prime                  the workflow to load at the start of a session
             onboard                a snippet for CLAUDE.md / AGENTS.md
@@ -292,7 +292,7 @@ Shape work  create TITLE [-t TYPE] [-p 0-4] [--parent P] [--deps blocks:ID]
             dep add A B [--type blocks|parent-child]   dep remove A B   lint
 Coordinate  sync                   exchange journals with the other machines
             claims                 who holds what, on which branch, since when
-            log ID   info   machines
+            log ID   info   snapshot   machines
             recap                  new activity across every local tracker
 Agents      prime                  the workflow to load at the start of a
                                    session
@@ -342,7 +342,7 @@ Shape work  create TITLE [-t TYPE] [-p 0-4] [--parent P] [--deps blocks:ID]
             dep add A B [--type blocks|parent-child]   dep remove A B   lint
 Coordinate  sync                   exchange journals with the other machines
             claims                 who holds what, on which branch, since when
-            log ID   info   machines
+            log ID   info   snapshot   machines
             recap                  new activity across every local tracker
 Agents      prime                  the workflow to load at the start of a
                                    session
@@ -1555,6 +1555,40 @@ Global options:
                       or never
 exit 0
 
+$ bead snapshot --help
+the whole tracker at once, for programs: info, the journal's frontier, every
+issue in full
+
+Usage: bead snapshot [OPTIONS]
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --json          machine output: one JSON document; an error as {"error":
+                      {"code", "message"}} on stderr
+      --actor <NAME>  the name to record and hold claims as
+      --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
+                      or never
+exit 0
+
+$ bead help snapshot
+the whole tracker at once, for programs: info, the journal's frontier, every
+issue in full
+
+Usage: bead snapshot [OPTIONS]
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --json          machine output: one JSON document; an error as {"error":
+                      {"code", "message"}} on stderr
+      --actor <NAME>  the name to record and hold claims as
+      --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
+                      or never
+exit 0
+
 $ bead machines --help
 machines seen in the journal
 
@@ -1953,7 +1987,7 @@ Coordinate
   claims
     who holds what, on which branch,
     since when
-  log ID   info   machines
+  log ID   info   snapshot   machines
   recap
     new activity across every local
     tracker

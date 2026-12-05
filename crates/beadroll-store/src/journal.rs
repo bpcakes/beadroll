@@ -421,6 +421,13 @@ pub(crate) fn folder_name(path: &Path, up: usize) -> String {
 }
 
 pub fn load_pending(ws: &Workspace) -> Result<Vec<Vec<Value>>, Error> {
+    Ok(load_pending_files(ws)?
+        .into_iter()
+        .map(|(_, events)| events)
+        .collect())
+}
+
+pub fn load_pending_files(ws: &Workspace) -> Result<Vec<(PathBuf, Vec<Value>)>, Error> {
     let mut out = Vec::new();
     let listed = pending_files(ws);
     ws.settings.failpoints.hit("pending.after-list");
@@ -430,7 +437,7 @@ pub fn load_pending(ws: &Workspace) -> Result<Vec<Vec<Value>>, Error> {
         };
         let events = journal::read_attempt(&data, &path.display().to_string(), None);
         if !events.is_empty() {
-            out.push(events);
+            out.push((path, events));
         }
     }
     Ok(out)

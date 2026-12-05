@@ -164,13 +164,16 @@ of that warning; follow its repair instructions.
 
 A program that shows a tracker reads it with `bead snapshot --json`: what
 `bead info` says of where it lives and syncs, the journal's `frontier`, and
-every issue as `bead show` details it, each with a `uid` that stays with the
-issue when a sync renames its key. It is one read of the journal: while
-`bead info` reports the same `frontier`, `pending_ownership` and `last_sync`,
-nothing it shows has changed. To sync what it showed and nothing
-else, it passes `bead sync --expect-remote URL --expect-ref REF` with the values
-it read: if the checkout names another remote or ref by then, the sync is
-refused with `EXPECTATION_MISMATCH` and nothing is exchanged.
+every issue as `bead show` details it (without the checkout-derived `merged`
+status on closed issues), each with a `uid` that stays with the issue when a
+sync renames its key. It is one read of the journal. A program polling
+`bead info --json` between snapshots should check both the journal state
+(`frontier`, `events`, `waiting_events`, `pending_ownership`) and the tracker
+metadata it displays (`remote`, `ref`, `name`, `last_sync`). To sync what it
+showed and nothing else, it passes `bead sync --expect-remote URL --expect-ref
+REF` with the values it read: if the checkout's configured remote or ref has
+changed by then, the sync is refused with `EXPECTATION_MISMATCH` and nothing is
+exchanged.
 
 ### Under Antigravity's sandbox
 

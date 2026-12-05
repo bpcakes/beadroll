@@ -70,7 +70,7 @@ const COMMANDS: &[Row] = &[
         "exchange journals with the other machines",
     ),
     row("", "claims", "who holds what, on which branch, since when"),
-    row("", "log ID   info   machines", ""),
+    row("", "log ID   info   snapshot   machines", ""),
     row("", "recap", "new activity across every local tracker"),
     row(
         "Agents",

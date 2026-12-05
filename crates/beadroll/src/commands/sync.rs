@@ -2,7 +2,8 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt as _;
 
 use beadroll_core::code::Code;
-use beadroll_core::text::{printed_text, repr_str, str_of};
+use beadroll_core::text::{repr_bytes, str_of};
+use beadroll_git::without_password;
 use beadroll_sync::synchronise;
 
 use super::{Context, Failure, Outcome};
@@ -25,12 +26,12 @@ pub(crate) fn sync(
             "no coordination remote known for this tracker: pass --remote",
         ));
     };
+    expect(Kind::Remote, &remote.url, expected.remote)?;
     expect(
-        "coordination remote",
-        &printed_text(remote.url.as_bytes()),
-        expected.remote,
+        Kind::Ref,
+        OsStr::new(&ctx.ws.ref_name()?),
+        expected.ref_name,
     )?;
-    expect("coordination ref", &ctx.ws.ref_name()?, expected.ref_name)?;
     let synced = synchronise(ctx.ws, &remote)?;
     let mut lines = vec![format!(
         "Synced with {}: pulled {}, pushed {} event(s)",
@@ -62,16 +63,34 @@ pub(crate) fn sync(
     Ok(Outcome::new(synced.to_value(), lines))
 }
 
-fn expect(what: &str, actual: &str, expected: Option<&OsStr>) -> Result<(), Failure> {
-    match expected {
-        Some(expected) if expected.as_bytes() != actual.as_bytes() => Err(Failure::new(
-            Code::ExpectationMismatch,
-            format!(
-                "the {what} is {}, not the expected {}: nothing was exchanged",
-                repr_str(actual),
-                repr_str(&printed_text(expected.as_bytes()))
-            ),
-        )),
-        Some(_) | None => Ok(()),
+#[derive(Clone, Copy)]
+enum Kind {
+    Remote,
+    Ref,
+}
+
+fn expect(kind: Kind, actual: &OsStr, expected: Option<&OsStr>) -> Result<(), Failure> {
+    let Some(expected) = expected else {
+        return Ok(());
+    };
+    if expected.as_bytes() == actual.as_bytes() {
+        return Ok(());
     }
+    let (what, expected_shown) = match kind {
+        Kind::Remote => match without_password(expected) {
+            (clean, true) => (
+                "coordination remote",
+                format!("{} (credentials omitted)", repr_bytes(clean.as_bytes())),
+            ),
+            (clean, false) => ("coordination remote", repr_bytes(clean.as_bytes())),
+        },
+        Kind::Ref => ("coordination ref", repr_bytes(expected.as_bytes())),
+    };
+    Err(Failure::new(
+        Code::ExpectationMismatch,
+        format!(
+            "the {what} is {}, not the expected {expected_shown}: nothing was exchanged",
+            repr_bytes(actual.as_bytes()),
+        ),
+    ))
 }
