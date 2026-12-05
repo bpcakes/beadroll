@@ -10,7 +10,7 @@ fn codeset(name: &str) -> Option<String> {
     Some(kept.map(|c| c.to_ascii_lowercase()).collect())
 }
 
-fn installed(wanted: &str) -> Option<String> {
+fn installed(wanted: &str) -> String {
     let language = |name: &str| name.split('.').next().map(str::to_owned);
     let listed = Command::new("locale")
         .arg("-a")
@@ -22,10 +22,8 @@ fn installed(wanted: &str) -> Option<String> {
     let found = listed
         .lines()
         .find(|name| language(name) == language(wanted) && codeset(name) == codeset(wanted));
-    if found.is_none() {
-        eprintln!("skipped: locale -a lists no {wanted} locale here");
-    }
-    found.map(str::to_owned)
+    let found = found.unwrap_or_else(|| panic!("locale -a lists no {wanted} locale here"));
+    found.to_owned()
 }
 
 fn legacy_launcher_hands_git_the_locales_codeset(machine: &Machine) -> bool {
@@ -79,9 +77,7 @@ fn set_up(sandbox: &Sandbox) -> (Machine, Machine, String) {
 }
 
 fn reads_a_valid_utf8_config(wanted: &str) {
-    let Some(locale) = installed(wanted) else {
-        return;
-    };
+    let locale = installed(wanted);
     let sandbox = crate::sandbox();
     let (_a, b, _key) = set_up(&sandbox);
     if legacy_launcher_hands_git_the_locales_codeset(&b) {
@@ -99,10 +95,9 @@ fn reads_a_valid_utf8_config(wanted: &str) {
 }
 
 #[test]
+#[ignore = "needs locales and git's translations: nextest's locales profile runs it"]
 fn latin1_session_resolves_the_committed_ref() {
-    let Some(latin1) = installed("en_US.ISO8859-1") else {
-        return;
-    };
+    let latin1 = installed("en_US.ISO8859-1");
     let sandbox = crate::sandbox();
     let (_a, b, _key) = set_up(&sandbox);
     let info = under(b.cmd(["info", "--json"]), &latin1).run();
@@ -116,10 +111,9 @@ fn latin1_session_resolves_the_committed_ref() {
 }
 
 #[test]
+#[ignore = "needs locales and git's translations: nextest's locales profile runs it"]
 fn latin1_claim_excludes_a_utf8_claim() {
-    let Some(latin1) = installed("en_US.ISO8859-1") else {
-        return;
-    };
+    let latin1 = installed("en_US.ISO8859-1");
     let sandbox = crate::sandbox();
     let (a, b, key) = set_up(&sandbox);
     if legacy_launcher_hands_git_the_locales_codeset(&b) {
@@ -139,6 +133,7 @@ fn latin1_claim_excludes_a_utf8_claim() {
 }
 
 #[test]
+#[ignore = "needs locales and git's translations: nextest's locales profile runs it"]
 fn ascii_locale_reads_a_valid_utf8_config() {
     reads_a_valid_utf8_config("en_US.US-ASCII");
 }

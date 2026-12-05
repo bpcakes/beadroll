@@ -99,7 +99,9 @@ impl Reaudit {
             "an unsettled attempt is never dropped on a guess"
         );
         let note = "work while the attempt is unsettled";
-        self.a.bead(["comments", "add", &self.key, note]);
+        // the hook holds this push too: left to the default timeout it would outlast the hook
+        let commented = self.a.cmd(["comments", "add", &self.key, note]);
+        commented.env("BEAD_NET_TIMEOUT", GIVE_UP).json();
     }
 }
 

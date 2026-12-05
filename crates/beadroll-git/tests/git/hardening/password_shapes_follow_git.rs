@@ -176,7 +176,49 @@ fn git_confirmed_password_shapes_are_dropped() {
     for url in unchanged {
         assert_eq!(wp(url), (url.into(), false), "{url}");
     }
-    assert_eq!((dropped.len(), unchanged.len()), (8, 7));
+}
+
+fn git_version(root: &Path) -> (u32, u32) {
+    let said = Command::new("git")
+        .arg("--version")
+        .current_dir(root)
+        .env_clear()
+        .envs(git_env(root, &[]))
+        .output()
+        .unwrap();
+    let said = String::from_utf8(said.stdout).unwrap();
+    let number = said.split_whitespace().nth(2).unwrap_or_default();
+    let mut parts = number.split('.').map(|part| part.parse::<u32>().ok());
+    match (parts.next().flatten(), parts.next().flatten()) {
+        (Some(major), Some(minor)) => (major, minor),
+        _ => panic!("no version in {said:?}"),
+    }
+}
+
+fn known_unsent<'s>(root: &Path, shapes: &[(&'s str, &str)]) -> Vec<&'s str> {
+    let exec_path = Command::new("git")
+        .arg("--exec-path")
+        .env_clear()
+        .envs(git_env(root, &[]))
+        .output()
+        .unwrap();
+    let exec_path = PathBuf::from(String::from_utf8(exec_path.stdout).unwrap().trim());
+    assert!(
+        exec_path.join("git-remote-http").exists(),
+        "this git has no http transport in {}",
+        exec_path.display()
+    );
+    let upper_case_helper = exec_path.join("git-remote-HTTP").exists();
+    let version = git_version(root);
+    // git 2.46 to 2.48 send no password with an empty user
+    let empty_user_unsent = ((2, 46)..=(2, 48)).contains(&version);
+    (shapes.iter())
+        .map(|(template, _)| *template)
+        .filter(|template| {
+            (template.starts_with("HTTP://") && !upper_case_helper)
+                || (template.contains("://:") && empty_user_unsent)
+        })
+        .collect()
 }
 
 #[test]
@@ -190,17 +232,16 @@ fn http_secrets_git_sends_are_the_ones_bead_drops() {
         ("http://:TOKEN@{hp}/org/repo.git", "TOKEN"),
         ("http://TOKEN@{hp}/org/repo.git", "TOKEN"),
     ];
+    let unsent = known_unsent(&root, &shapes);
+    let (mut checked, mut skipped) = (Vec::new(), Vec::new());
     for (template, secret) in shapes {
         let url = template.replace("{hp}", &format!("127.0.0.1:{port}"));
         seen.lock().unwrap().clear();
         ls_remote(&root, &url, &[]);
         let sent: Vec<String> = seen.lock().unwrap().iter().map(|h| basic(h)).collect();
-        if sent.is_empty() {
-            eprintln!("skipped {url}: this git has no remote helper for the scheme");
-            continue;
-        }
-        if template.contains("://:") && sent.iter().all(|auth| auth.is_empty() || auth == ":") {
-            eprintln!("skipped {url}: this git sends no password with an empty user");
+        // nothing sent (no helper for the scheme) or only empty credentials
+        if sent.iter().all(|auth| auth.is_empty() || auth == ":") {
+            skipped.push(template);
             continue;
         }
         assert!(
@@ -220,7 +261,17 @@ fn http_secrets_git_sends_are_the_ones_bead_drops() {
             !sent.iter().any(|auth| auth.contains(secret)),
             "git still sends {secret:?} from {rewritten}"
         );
+        checked.push(template);
     }
+    assert_eq!(
+        skipped, unsent,
+        "the shapes this git sent no secret for are not the ones it is known not to send"
+    );
+    assert_eq!(
+        checked.len(),
+        shapes.len() - unsent.len(),
+        "checked {checked:?}"
+    );
 }
 
 #[test]
