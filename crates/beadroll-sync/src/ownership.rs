@@ -114,11 +114,12 @@ pub fn coordinated<E: From<Error>>(
     coordinate(ws, actor, network_mode, remote, signature, receipts, build).map(|done| done.mode)
 }
 
-/// [`coordinated`], for a command whose repeat would not find its change made but choose again
-/// (`claim --next`): the receipt of the attempt the remote accepted, made now or by an earlier run
-/// and recognised under the store lock, stays until the caller has answered and retires it
-/// ([`crate::Accepted::retire`]), so that a run stopped before its answer is out is answered for
-/// by the next.
+/// [`coordinated`], for a command whose repeat would not answer as the command would have: it
+/// would choose again (`claim --next`), or find its change made and answer that nothing changed
+/// (`takeover`, which answers from the claims of the attempt the remote accepted): the receipt of
+/// that attempt, made now or by an earlier run and recognised under the store lock, stays until
+/// the caller has answered and retires it ([`crate::Accepted::retire`]), so that a run stopped
+/// before its answer is out is answered for by the next.
 pub fn coordinated_until_answered<E: From<Error>>(
     ws: &Workspace,
     actor: &Actor,

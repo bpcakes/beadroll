@@ -8,15 +8,16 @@ use std::os::unix::ffi::OsStrExt as _;
 
 use beadroll_core::code::Code;
 use beadroll_core::event::Field;
+use beadroll_core::id::EventId;
 use beadroll_core::json::{Format, Object, Value, write};
 use beadroll_core::op::OpName;
 use beadroll_core::state::{Issue, State};
 use beadroll_core::text::{printed_text, str_of};
 use beadroll_store::{Actor, Label, ensure_replica_id, view_outline};
-use beadroll_sync::{Mode, NetworkMode, Tx, coordinated};
+use beadroll_sync::{Accepted, Mode, NetworkMode, Tx, coordinated, coordinated_until_answered};
 
 use super::{
-    Context, Failure, Line, Outcome, Payload, Tone, encodable, issue_line, need_tracker,
+    Context, Delivered, Failure, Line, Outcome, Payload, Tone, encodable, issue_line, need_tracker,
     resolve_arg, view_of,
 };
 
@@ -69,10 +70,20 @@ impl ClaimStep<'_> {
     /// A takeover's reason goes into every claim it writes, of an issue another owner held or
     /// nobody did, so that the reason its answer echoes is in the journal, where `recap` reads it.
     pub(crate) fn run(&self, tx: &mut Tx<'_>, mode: Mode) -> Result<Mode, Failure> {
+        self.run_claiming(tx, mode).map(|(mode, _)| mode)
+    }
+
+    /// [`ClaimStep::run`], and the ids of the claims it wrote, none for an issue the actor held.
+    pub(crate) fn run_claiming(
+        &self,
+        tx: &mut Tx<'_>,
+        mode: Mode,
+    ) -> Result<(Mode, Vec<EventId>), Failure> {
         let me = self.actor.label(tx.replica());
         // read as it was before anything is emitted, without a copy (roll-lqjj.29)
         let (st, mut tx) = tx.lend()?;
         need_tracker(st)?;
+        let mut claims = Vec::new();
         // an issue named twice is claimed once: the state lent is the one before this step wrote
         let mut seen = std::collections::HashSet::new();
         for key in self.keys {
@@ -134,15 +145,16 @@ impl ClaimStep<'_> {
                 }
                 data.set_text("reason", reason);
             }
-            tx.emit(
+            let claim = tx.emit(
                 OpName::Claim,
                 Some(&issue.uid().to_string()),
                 data.values,
                 None,
             )?;
             encodable(data.valid)?;
+            claims.push(claim);
         }
-        Ok(mode)
+        Ok((mode, claims))
     }
 }
 
@@ -291,7 +303,18 @@ pub(crate) fn claim(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Outcome, 
 
 /// `bead takeover`: replaces the current owner of each issue, after investigating; it must be
 /// coordinated online and give its reason. An issue nobody held is claimed, with the reason in its
-/// claim all the same.
+/// claim all the same. One the actor held already gets no claim, so no reason is recorded for it:
+/// its answer says it was already the actor's, marks it `unchanged` and says the reason is not
+/// recorded, rather than echo it, as `close -r` answers for an issue already closed.
+///
+/// Which issues the takeover claimed is read from the claims it wrote, never from what a round of
+/// its transaction found, which may be a round whose push the remote rejected before a later
+/// round recognised an earlier run's accepted attempt by its receipt: online, an issue is taken
+/// over when the claim the actor holds now is one of the attempt the remote accepted, this run's
+/// or the one recognised; on a tracker with no remote, one its single transaction wrote. The
+/// attempt's receipt stays until the answer is written ([`coordinated_until_answered`]), so that
+/// a run stopped before then is answered for by the next run as it would have been, and not as a
+/// takeover of issues already the actor's.
 pub(crate) fn takeover(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Outcome, Failure> {
     if args.network == NetworkMode::Offline {
         return Err(Failure::new(
@@ -308,33 +331,91 @@ pub(crate) fn takeover(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Outcom
         takeover: Some(reason),
     };
     let signature = command_signature(ctx.actor, &args.asked, None);
+    // what the one transaction on a tracker with no remote wrote: it has no rounds and no receipts
+    let mut local = Vec::new();
     // Online only: an offline takeover was refused above.
-    coordinated(
+    let done = coordinated_until_answered(
         ctx.ws,
         ctx.actor,
-        NetworkMode::Online,
         args.remote.as_deref(),
         &signature,
-        |tx, mode| step.run(tx, mode),
+        |tx, mode| {
+            let (mode, claims) = step.run_claiming(tx, mode)?;
+            if mode == Mode::Local {
+                local = claims;
+            }
+            Ok::<_, Failure>(mode)
+        },
     )?;
+    // online, the attempt the remote accepted, this run's or one recognised by its receipt; with
+    // none, nothing was pushed, so no claim was written unless there is no remote
+    let written = done.accepted.as_ref().map_or(local, events_in);
     let st = view_of(ctx.ws, &args.ids)?;
-    still_held(ctx, &st, &args.ids)?;
-    let result = details(&st, &args.ids)?;
-    let reason = printed_text(reason.as_bytes());
-    let lines = result
-        .iter()
-        .map(|item| {
-            let generation = item
-                .get("claim")
-                .and_then(|claim| claim.get("generation"))
-                .map(str_of)
-                .unwrap_or_default();
-            let id = item.get("id").map(str_of).unwrap_or_default();
-            format!("Took over {id} (generation {generation}): {reason}")
-        })
-        .collect();
-    let result = Value::from(result);
-    Ok(Outcome::new(result, lines).answered_from(st))
+    if let Err(gone) = still_held(ctx, &st, &args.ids) {
+        // that is the answer: the receipt that answered for the claims goes with them
+        if let Some(accepted) = done.accepted {
+            accepted.retire()?;
+        }
+        return Err(gone);
+    }
+    let issues = (args.ids.iter())
+        .map(|key| resolve_arg(&st, key))
+        .collect::<Result<Vec<_>, Failure>>()?;
+    let mut result = details_of(&st, &issues)?;
+    let lines = taken_over(
+        &mut result,
+        &issues,
+        &written,
+        &printed_text(reason.as_bytes()),
+    );
+    let retire = (done.accepted).map(|accepted| Delivered::new(move || Ok(accepted.retire()?)));
+    let outcome = Outcome::new(Value::from(result), lines).answered_from(st);
+    Ok(outcome.once_delivered(retire))
+}
+
+/// A takeover's lines, one for each issue of `issues`, whose details `result` holds in the same
+/// order: taken over, with `reason`, when the claim the actor holds of it is one of `written`;
+/// otherwise already the actor's, which `result` marks `unchanged`, and then a note for each of
+/// those that the reason given is not recorded.
+fn taken_over(
+    result: &mut [Object],
+    issues: &[&Issue],
+    written: &[EventId],
+    reason: &str,
+) -> Vec<Line> {
+    let mut lines: Vec<Line> = Vec::new();
+    let mut notes = Vec::new();
+    for (item, issue) in result.iter_mut().zip(issues) {
+        let generation = item
+            .get("claim")
+            .and_then(|claim| claim.get("generation"))
+            .map(str_of)
+            .unwrap_or_default();
+        let id = item.get("id").map(str_of).unwrap_or_default();
+        if issue.claim().is_some_and(|held| written.contains(&held.id)) {
+            lines.push(format!("Took over {id} (generation {generation}): {reason}").into());
+        } else {
+            item.insert("unchanged".into(), Value::from("already yours"));
+            notes.push(format!(
+                "{id} was already yours: the reason given is not recorded"
+            ));
+            lines.push(format!("Already yours: {id} (generation {generation})").into());
+        }
+    }
+    lines.extend(
+        notes
+            .into_iter()
+            .map(|note| Line::toned(Tone::Warning, note)),
+    );
+    lines
+}
+
+/// The ids of the events of the attempt `accepted`, whose claims a takeover answers for: none when
+/// its file cannot be read.
+fn events_in(accepted: &Accepted) -> Vec<EventId> {
+    (accepted.events().iter())
+        .filter_map(|event| EventId::parse(event.get("id")?.as_str()?))
+        .collect()
 }
 
 /// `bead release`: gives up the actor's claim on each issue, or its offline claim.
