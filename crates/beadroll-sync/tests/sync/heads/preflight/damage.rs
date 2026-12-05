@@ -154,42 +154,53 @@ fn a_blob_of_the_tree_to_publish_gone_before_its_check_is_damage_the_command_rec
     assert_eq!(claim_files(&ws).unwrap().len(), 1, "the claim, confirmed");
 }
 
-/// A blob a first publication would send that no check reads (its segment, or its manifest), gone
-/// from `sync.git` before the push, is `SYNC_REPO_DAMAGED` found before any push starts: the sync
-/// makes `sync.git` again and publishes.
+/// A blob a first publication would send that no check reads (its segment, or its manifest) is
+/// `SYNC_REPO_DAMAGED` found before any push starts, whether it is gone from `sync.git` after the
+/// tree was made, or a tree is there under its name before the tree is made, which hashing the file
+/// keeps and `mktree` refuses: the sync makes `sync.git` again once and publishes the store's bytes.
 #[test]
-fn a_first_publications_blob_gone_before_the_push_is_damage_the_sync_recovers_from() {
+fn a_first_publications_blob_gone_or_of_another_type_is_damage_the_sync_recovers_from() {
     for lost in ["segment", "manifest"] {
-        let sandbox = sandbox();
-        let origin = Endpoint::at(sandbox.origin());
-        let a = Machine::new(&sandbox, "a");
-        a.bead(["init", "--prefix", "ex", "--offline"]);
-        a.bead(["create", "x", "--offline"]).expect("a create");
-        assert_eq!(sandbox.remote_journal(), None, "nothing published yet");
-        let ws = workspace(&a, sandbox.origin(), &[]);
-        let file = if lost == "manifest" {
-            let manifest = format!("{{\"format\": 1, \"workspace\": \"{}\"}}\n", ws.id);
-            let file = sandbox.root().join("manifest.json");
-            fs::write(&file, manifest).unwrap();
-            file
-        } else {
+        for (stage, kind) in [
+            ("publish.preflight", None),
+            ("publish.before", Some("tree")),
+        ] {
+            let sandbox = sandbox();
+            let origin = Endpoint::at(sandbox.origin());
+            let a = Machine::new(&sandbox, "a");
+            a.bead(["init", "--prefix", "ex", "--offline"]);
+            a.bead(["create", "x", "--offline"]).expect("a create");
+            assert_eq!(sandbox.remote_journal(), None, "nothing published yet");
+            let ws = workspace(&a, sandbox.origin(), &[]);
             let me = replica_id(&ws.settings).unwrap().unwrap();
-            ws.events_dir.join(me).join("000001.jsonl")
-        };
-        let git_dir = ws.dir.join("sync.git");
-        let first = Gate::new(&sandbox, "first-preflight");
-        let faults = first.at("publish.preflight");
-        let paused = workspace(&a, sandbox.origin(), &[("BEAD_FAILPOINTS", &faults)]);
+            let (file, path) = if lost == "manifest" {
+                let manifest = format!("{{\"format\": 1, \"workspace\": \"{}\"}}\n", ws.id);
+                let file = sandbox.root().join("manifest.json");
+                fs::write(&file, manifest).unwrap();
+                (file, "manifest.json".to_owned())
+            } else {
+                let file = ws.events_dir.join(&me).join("000001.jsonl");
+                (file, format!("events/{me}/000001.jsonl"))
+            };
+            let git_dir = ws.dir.join("sync.git");
+            let first = Gate::new(&sandbox, "first-publication");
+            let faults = first.at(stage);
+            let paused = workspace(&a, sandbox.origin(), &[("BEAD_FAILPOINTS", &faults)]);
+            let spoiled = || spoil(&sandbox, &git_dir, blob_name(&file, &git_dir).trim(), kind);
 
-        let (synced, met) = alongside(
-            || synchronise(&paused, &origin),
-            |done| first.meet(done, || lose(&git_dir, &file)),
-        );
-        let synced = synced.unwrap();
-        assert_eq!(met, Some(()), "{lost}");
-        assert_eq!(damaged(&ws), 1, "{lost}: sync.git was made again");
-        assert!(synced.tip.is_some(), "{lost}");
-        assert_eq!(synced.tip, sandbox.remote_journal(), "{lost}");
+            let (synced, met) = alongside(
+                || synchronise(&paused, &origin),
+                |done| first.meet(done, spoiled),
+            );
+            let case = format!("{lost} at {stage}");
+            let synced = synced.unwrap();
+            assert_eq!(met, Some(()), "{case}");
+            assert_eq!(damaged(&ws), 1, "{case}: sync.git was made again");
+            let tip = synced.tip.clone().unwrap();
+            assert_eq!(synced.tip, sandbox.remote_journal(), "{case}");
+            let ours = blob_name(&file, &git_dir);
+            assert_eq!(remote_object(&sandbox, &tip, &path), ours.trim(), "{case}");
+        }
     }
 }
 
@@ -432,11 +443,6 @@ fn remote_object(sandbox: &Sandbox, commit: &str, path: &str) -> String {
 /// Removes the loose object `oid` from the repository at `git_dir`.
 fn lose_oid(git_dir: &Path, oid: &str) {
     fs::remove_file(git_dir.join("objects").join(&oid[..2]).join(&oid[2..])).unwrap();
-}
-
-/// Removes the loose blob that the file at `path` hashes to from the repository at `git_dir`.
-fn lose(git_dir: &Path, path: &Path) {
-    lose_oid(git_dir, blob_name(path, git_dir).trim());
 }
 
 /// The blob of the one pending attempt in `pending`, the one a claim's tree holds for it, in the
