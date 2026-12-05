@@ -1,6 +1,7 @@
-//! CI coverage: every push tests Linux and macOS, and nightly runs include the oldest supported
-//! git built from source, the growth guards timed in release, the coverage report and the fuzz
-//! targets; every push builds the docs with warnings denied. These checks keep the workflow
+//! CI coverage: every push tests Linux and macOS, the locale tests among them with their locales
+//! installed, and nightly runs include the oldest supported git built from source, the growth
+//! guards timed in release, the coverage report and the fuzz targets; every push builds the docs
+//! with warnings denied. These checks keep the workflow
 //! matrix aligned with supported environments.
 
 /// The text of the file at `path` from the repository's root.
@@ -70,4 +71,5 @@ mod coverage_report;
 mod documentation;
 mod fuzzing;
 mod growth_guards;
+mod locale_tests;
 mod supported_environments;

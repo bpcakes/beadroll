@@ -1,8 +1,8 @@
 //! G13: committed `.beadroll.json` is UTF-8 under every locale, so its bytes always name the same
-//! coordination ref. Run under ISO-8859-1, US-ASCII and C when available, reporting absent
-//! locales as skips. An alternate interpreter launcher that encodes git arguments using the
-//! locale's codeset skips affected cases outside macOS (roll-k2wy.18). Native bead runs every
-//! available case.
+//! coordination ref. Run under C everywhere, and under ISO-8859-1 and US-ASCII where nextest's
+//! `locales` profile runs the ignored tests, which fail where those locales are missing. An
+//! alternate interpreter launcher that encodes git arguments using the locale's codeset skips
+//! affected cases outside macOS (roll-k2wy.18). Native bead runs every case.
 
 use std::process::{Command, Stdio};
 
@@ -20,10 +20,10 @@ fn codeset(name: &str) -> Option<String> {
     Some(kept.map(|c| c.to_ascii_lowercase()).collect())
 }
 
-/// The name under which `locale -a` lists `wanted`: the same language with the same codeset. When
-/// the system has no such locale, or no `locale` to ask, the test has nothing to run under: this
-/// says so on standard error and answers `None`.
-fn installed(wanted: &str) -> Option<String> {
+/// The name under which `locale -a` lists `wanted`: the same language with the same codeset. A
+/// system without such a locale, or without a `locale` to ask, fails the test, which has nothing
+/// to run under there.
+fn installed(wanted: &str) -> String {
     let language = |name: &str| name.split('.').next().map(str::to_owned);
     let listed = Command::new("locale")
         .arg("-a")
@@ -35,10 +35,8 @@ fn installed(wanted: &str) -> Option<String> {
     let found = listed
         .lines()
         .find(|name| language(name) == language(wanted) && codeset(name) == codeset(wanted));
-    if found.is_none() {
-        eprintln!("skipped: locale -a lists no {wanted} locale here");
-    }
-    found.map(str::to_owned)
+    let found = found.unwrap_or_else(|| panic!("locale -a lists no {wanted} locale here"));
+    found.to_owned()
 }
 
 /// Whether the alternate bead is an interpreter launcher on a platform where git arguments use
@@ -108,9 +106,7 @@ fn set_up(sandbox: &Sandbox) -> (Machine, Machine, String) {
 /// [`ascii_locale_reads_a_valid_utf8_config`] under `wanted`: `info` reads the valid UTF-8
 /// config, instead of refusing it as not valid JSON, and answers its ref.
 fn reads_a_valid_utf8_config(wanted: &str) {
-    let Some(locale) = installed(wanted) else {
-        return;
-    };
+    let locale = installed(wanted);
     let sandbox = crate::sandbox();
     let (_a, b, _key) = set_up(&sandbox);
     if legacy_launcher_hands_git_the_locales_codeset(&b) {
@@ -130,10 +126,9 @@ fn reads_a_valid_utf8_config(wanted: &str) {
 /// G13: under an ISO-8859-1 locale bead reads the UTF-8 `.beadroll.json` as UTF-8 and uses the
 /// committed ref, instead of decoding it as Latin-1 and using another.
 #[test]
+#[ignore = "needs locales and git's translations: nextest's locales profile runs it"]
 fn latin1_session_resolves_the_committed_ref() {
-    let Some(latin1) = installed("en_US.ISO8859-1") else {
-        return;
-    };
+    let latin1 = installed("en_US.ISO8859-1");
     let sandbox = crate::sandbox();
     let (_a, b, _key) = set_up(&sandbox);
     let info = under(b.cmd(["info", "--json"]), &latin1).run();
@@ -150,10 +145,9 @@ fn latin1_session_resolves_the_committed_ref() {
 /// claim under UTF-8 is refused, instead of landing on a second ref beside which it also
 /// succeeds.
 #[test]
+#[ignore = "needs locales and git's translations: nextest's locales profile runs it"]
 fn latin1_claim_excludes_a_utf8_claim() {
-    let Some(latin1) = installed("en_US.ISO8859-1") else {
-        return;
-    };
+    let latin1 = installed("en_US.ISO8859-1");
     let sandbox = crate::sandbox();
     let (a, b, key) = set_up(&sandbox);
     if legacy_launcher_hands_git_the_locales_codeset(&b) {
@@ -175,6 +169,7 @@ fn latin1_claim_excludes_a_utf8_claim() {
 /// G13: under a US-ASCII locale a valid UTF-8 `.beadroll.json` is read, not rejected as "not
 /// valid JSON".
 #[test]
+#[ignore = "needs locales and git's translations: nextest's locales profile runs it"]
 fn ascii_locale_reads_a_valid_utf8_config() {
     reads_a_valid_utf8_config("en_US.US-ASCII");
 }

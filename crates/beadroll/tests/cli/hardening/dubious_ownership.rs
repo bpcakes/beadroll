@@ -44,8 +44,9 @@ fn refused_checkout(locale: &str) -> Option<(Sandbox, Machine)> {
     Some((sandbox, a))
 }
 
-/// Whether git speaks `locale`, which its message for a repository that is not
-/// one shows: something, without the untranslated "fatal:".
+/// Whether git speaks `locale`, which its message for a repository that is not one shows:
+/// something, without the English "not a git repository". The "fatal:" before it is no sign: git's
+/// German and French messages keep it.
 fn translates(locale: &str) -> bool {
     let inherited = std::env::vars_os().filter(|(key, _)| {
         let key = key.as_encoded_bytes();
@@ -67,7 +68,7 @@ fn translates(locale: &str) -> bool {
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&probe.stderr);
-    !stderr.trim().is_empty() && !stderr.contains("fatal:")
+    !stderr.trim().is_empty() && !stderr.contains("not a git repository")
 }
 
 /// The error code and message from JSON stderr, both required.
@@ -128,16 +129,16 @@ fn human_error_shows_the_fix_command_readably() {
 }
 
 /// G62: the same under a translated git (the `safe.directory` command itself is never
-/// translated).
+/// translated). Where git has neither German nor French messages the test fails, having nothing
+/// to run under.
 #[test]
+#[ignore = "needs locales and git's translations: nextest's locales profile runs it"]
 fn reason_survives_a_translated_git() {
     let found = ["de_DE.UTF-8", "fr_FR.UTF-8"]
         .into_iter()
         .find(|name| translates(name));
-    let Some(locale) = found else {
-        eprintln!("skipped: this git has no German or French messages");
-        return;
-    };
+    let locale =
+        found.expect("this git has no German or French messages, or no de_DE.UTF-8 or fr_FR.UTF-8");
     let Some((_sandbox, a)) = refused_checkout(locale) else {
         return;
     };

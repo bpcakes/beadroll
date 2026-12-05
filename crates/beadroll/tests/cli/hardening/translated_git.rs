@@ -37,14 +37,13 @@ fn translated_locale(sandbox: &Sandbox) -> Option<&'static str> {
 
 /// G17: fetch must recognise an unpublished journal even when checkout-side git uses German
 /// or French messages. Otherwise the first sync and every claim fail until another machine
-/// publishes. Skip where git has neither translation.
+/// publishes. Where git has neither translation the test fails, having nothing to run under.
 #[test]
+#[ignore = "needs locales and git's translations: nextest's locales profile runs it"]
 fn first_sync_and_claim_work_under_a_translated_git() {
     let sandbox = crate::sandbox();
-    let Some(locale) = translated_locale(&sandbox) else {
-        eprintln!("skipped: this git has no German or French messages");
-        return;
-    };
+    let locale = translated_locale(&sandbox)
+        .expect("this git has no German or French messages, or no de_DE.UTF-8 or fr_FR.UTF-8");
     let mut a = Machine::new(&sandbox, "a");
     for (name, value) in [("LANG", locale), ("LC_ALL", locale), ("LANGUAGE", "")] {
         a.extra.insert(name.into(), value.into());

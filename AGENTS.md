@@ -120,7 +120,10 @@ and apply them once upgraded.
   `BEAD_FAILPOINTS` (`crates/beadroll-store/src/failpoint.rs`, `backoff@always=skip`, and
   `beadroll_test_support::Gate` on a `rust_only` machine, or `Settings` in-process), and wait on
   external processes with `wait_until` or `Sandbox::await_remote_settled` — never sleeps.
-  Tests running `bead` under `ulimit` pass `beadroll_test_support::UNPROFILED`.
+  Tests running `bead` under `ulimit` pass `beadroll_test_support::UNPROFILED`. A test needing
+  what a machine may lack (locales, git's translations, `br` and `bv`) is `#[ignore]`d, so a run
+  without it reports it skipped, never passed; the locale tests, run anyway, fail without theirs
+  (`cargo nextest run --profile locales --run-ignored only`, as CI runs them with both installed).
 - **Test and driver variables:** `BEAD_UNDER_TEST` (override `bead` binary path),
   `BEAD_FAILPOINTS` (fault specs; `ownership.before-publish=exit(98)` and
   `ownership.after-publish-ok=exit(99)` for crash tests), `BEAD_SWEEP=full` / `BEAD_SWEEP_GC=1` /

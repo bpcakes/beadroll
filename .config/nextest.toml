@@ -34,6 +34,20 @@ filter = """\
     | test(=projection::tests::chained::many_chained_seeds)"""
 slow-timeout = { period = "60s", terminate-after = 60 }
 
+# The tests that need locales and git's German and French messages, ignored everywhere else so that
+# a machine without them reports them skipped, never passed; run without them, each fails. CI's test
+# job installs both and runs these, `cargo nextest run --profile locales --run-ignored only`; xtask's
+# CI checks keep this list to the tests ignored for that reason.
+[profile.locales]
+default-filter = """\
+    test(=hardening::dubious_ownership::reason_survives_a_translated_git) \
+    | test(=hardening::stalled_and_translated_pushes::push_side_translation::git_keeps_the_rejection_tokens_bead_reads_untranslated) \
+    | test(=hardening::stalled_and_translated_pushes::push_side_translation::lost_races_are_recognised_and_retried_under_translated_git) \
+    | test(=hardening::tracked_config_is_utf8_whatever_the_locale::ascii_locale_reads_a_valid_utf8_config) \
+    | test(=hardening::tracked_config_is_utf8_whatever_the_locale::latin1_claim_excludes_a_utf8_claim) \
+    | test(=hardening::tracked_config_is_utf8_whatever_the_locale::latin1_session_resolves_the_committed_ref) \
+    | test(=hardening::translated_git::first_sync_and_claim_work_under_a_translated_git)"""
+
 [profile.ci]
 # CI keeps each test's time as evidence; timings never gate a test.
 

@@ -1,6 +1,6 @@
-//! Push-side race classification survives translated git (run-git area).
-//! Each locale git has no translation for on this machine is skipped, and says so; the others still
-//! run.
+//! Push-side race classification survives translated git (run-git area). The C locale runs
+//! everywhere; the translated settings run where nextest's `locales` profile runs the ignored tests,
+//! and a setting git does not translate there fails the test.
 
 use std::io::Write as _;
 use std::os::unix::process::ExitStatusExt as _;
@@ -12,7 +12,7 @@ use beadroll_test_support::{
     Machine, Sandbox, executable, json_member, parse_json, printed_id, shell_quoted,
 };
 
-use super::{Env, WINNER_IDENTITY, applied, git_is_translated, locales};
+use super::{Env, Setting, WINNER_IDENTITY, applied, git_is_translated, locales};
 use crate::hardening::contains_bytes;
 
 /// `bytes` as text, for a failure's message.
@@ -233,17 +233,10 @@ impl Tokens {
     }
 }
 
-/// Verified (V1): the push-side tokens Link.publish matches stay English under translated git, so
-/// a lost race is still read as 'rejected'. The review compared pure git across 6 locale settings
-/// (C, LANG=de_DE.UTF-8, LC_ALL=de_DE.UTF-8, LANG=fr_FR.UTF-8, LANG=fr_FR.ISO8859-1, LANGUAGE=de
-/// with LANG=en_US.UTF-8): in all 6, ' ! [rejected] ... (non-fast-forward)', ' ! [remote rejected]
-/// ... (pre-receive hook declined)', 'remote: error: cannot lock ref ...' and ' ! [remote rejected]
-/// ... (incorrect old value provided)' stay English, and the porcelain status line
-/// '!\t<sha>:refs/beads/journal\t[rejected] (non-fast-forward)' is untranslated; only 'error:
-/// failed to push some refs' and the hints are translated ('Fehler: Fehler beim Versenden...',
-/// 'erreur : impossible de pousser...'). Locales without git translations skip.
-#[test]
-fn git_keeps_the_rejection_tokens_bead_reads_untranslated() {
+/// The client-side lost race, a policy refusal and a server-side lost race, pushed under each of
+/// `settings` (by name), each read as bead reads it. A translated setting git does not translate
+/// here fails: it would test nothing.
+fn rejection_tokens(settings: &[(&'static str, Setting)]) {
     let sandbox = crate::sandbox();
     let tokens = Tokens::new(&sandbox);
     let hook = tokens.remote.join("hooks").join("pre-receive");
@@ -256,12 +249,12 @@ fn git_keeps_the_rejection_tokens_bead_reads_untranslated() {
          GIT_DIR={r} git update-ref refs/beads/journal $N $W\nexit 0\n",
         r = shell_quoted(&tokens.remote)
     );
-    for (name, setting) in locales() {
-        let env = applied(&tokens.base, &setting);
-        if name != "C" && !git_is_translated(&env, sandbox.root()) {
-            eprintln!("skipped {name}: git has no translation for {name} on this machine");
-            continue;
-        }
+    for (name, setting) in settings {
+        let env = applied(&tokens.base, setting);
+        assert!(
+            *name == "C" || git_is_translated(&env, sandbox.root()),
+            "git has no translation for {name} on this machine"
+        );
         if let Err(error) = std::fs::remove_file(&hook) {
             assert_eq!(error.kind(), std::io::ErrorKind::NotFound, "{error}");
         }
@@ -277,33 +270,77 @@ fn git_keeps_the_rejection_tokens_bead_reads_untranslated() {
     }
 }
 
+/// The C control of [`git_keeps_the_rejection_tokens_bead_reads_untranslated`]: in C, git words
+/// a lost race, a policy refusal and a server-side race as bead reads them, and its summary is
+/// the English one the translated settings must not print.
+#[test]
+fn git_words_the_rejections_bead_reads_in_the_c_locale() {
+    let control: Vec<_> = locales()
+        .into_iter()
+        .filter(|(name, _)| *name == "C")
+        .collect();
+    assert_eq!(control.len(), 1, "locales() lists the C control");
+    rejection_tokens(&control);
+}
+
+/// Verified (V1): the push-side tokens Link.publish matches stay English under translated git, so
+/// a lost race is still read as 'rejected'. The review compared pure git across 6 locale settings
+/// (C, LANG=de_DE.UTF-8, LC_ALL=de_DE.UTF-8, LANG=fr_FR.UTF-8, LANG=fr_FR.ISO8859-1, LANGUAGE=de
+/// with LANG=en_US.UTF-8): in all 6, ' ! [rejected] ... (non-fast-forward)', ' ! [remote rejected]
+/// ... (pre-receive hook declined)', 'remote: error: cannot lock ref ...' and ' ! [remote rejected]
+/// ... (incorrect old value provided)' stay English, and the porcelain status line
+/// '!\t<sha>:refs/beads/journal\t[rejected] (non-fast-forward)' is untranslated; only 'error:
+/// failed to push some refs' and the hints are translated ('Fehler: Fehler beim Versenden...',
+/// 'erreur : impossible de pousser...'). Every translated setting runs; one git does not translate
+/// fails the test.
+#[test]
+#[ignore = "needs locales and git's translations: nextest's locales profile runs it"]
+fn git_keeps_the_rejection_tokens_bead_reads_untranslated() {
+    let translated: Vec<_> = locales()
+        .into_iter()
+        .filter(|(name, _)| *name != "C")
+        .collect();
+    assert_eq!(
+        translated.len(),
+        5,
+        "the five translated settings the review ran"
+    );
+    rejection_tokens(&translated);
+}
+
 /// Verified (V1): under translated git a coordinated publication that loses a race is still
 /// recognised as rejected and retried. The review ran bead end to end under LANG=de_DE.UTF-8: a
 /// server-side race inside one sync (a pre-receive moves the ref once, so git reports 'cannot lock
 /// ref') gave sync rc=0 with attempts=2; its TestCase passed 3 subtests (LANG=de_DE.UTF-8,
 /// LANG=fr_FR.UTF-8, LANGUAGE=de with LANG=en_US.UTF-8) on e9eed92. The first publication runs with
 /// LC_ALL=C, because the fetch side of a never-published remote is translated (lead observation
-/// 1). Locales without git translations skip.
+/// 1). A setting git does not translate here fails the test.
 #[test]
+#[ignore = "needs locales and git's translations: nextest's locales profile runs it"]
 fn lost_races_are_recognised_and_retried_under_translated_git() {
     let measured = [
         "LANG=de_DE.UTF-8",
         "LANG=fr_FR.UTF-8",
         "LANGUAGE=de LANG=en_US.UTF-8",
     ];
-    let chosen = locales()
-        .into_iter()
-        .filter(|(name, _)| measured.contains(name));
+    let chosen: Vec<_> = (locales().into_iter())
+        .filter(|(name, _)| measured.contains(name))
+        .collect();
+    assert_eq!(
+        chosen.len(),
+        measured.len(),
+        "locales() lists every one measured"
+    );
     for (name, setting) in chosen {
         let sandbox = crate::sandbox();
         let mut m = Machine::new(&sandbox, "x");
         for (key, value) in &setting {
             m.extra.insert(key.into(), value.into());
         }
-        if !git_is_translated(&m.env(None, "codex"), sandbox.root()) {
-            eprintln!("skipped {name}: git has no translation for {name} on this machine");
-            continue;
-        }
+        assert!(
+            git_is_translated(&m.env(None, "codex"), sandbox.root()),
+            "git has no translation for {name} on this machine"
+        );
         m.bead(["init", "--prefix", "ex"]);
         let key = printed_id(m.bead(["create", "one"]));
         // first publication
