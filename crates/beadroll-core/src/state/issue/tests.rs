@@ -1,5 +1,3 @@
-//! Fixed comment values keep member reads and whole-object rendering independently checked.
-
 use std::sync::Arc;
 
 use crate::id::EventId;
@@ -18,7 +16,6 @@ fn native(seq: u64, where_: Option<Value>) -> Comment {
     }
 }
 
-/// Neither expected values nor their order come from either method under test.
 fn assert_members(comment: Comment, expected: &str) {
     let expected = json::parse(expected.as_bytes()).unwrap().value;
     let expected = expected.as_object().unwrap();
@@ -43,7 +40,6 @@ fn assert_members(comment: Comment, expected: &str) {
     );
 }
 
-/// AS04: native member values, absent fields and order stay fixed, with and without a place.
 #[test]
 fn native_comment_members_match_fixed_values() {
     assert_members(
@@ -58,7 +54,6 @@ fn native_comment_members_match_fixed_values() {
     );
 }
 
-/// AS04: the optimized member reader keeps the whole object's existing sequence saturation.
 #[test]
 fn native_comment_sequence_keeps_legacy_saturation() {
     assert_members(
@@ -67,7 +62,6 @@ fn native_comment_sequence_keeps_legacy_saturation() {
     );
 }
 
-/// AS04: imported members keep their own values and order, including null and unknown members.
 #[test]
 fn imported_comment_members_match_fixed_values() {
     let mut imported = Object::new();

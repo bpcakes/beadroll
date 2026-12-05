@@ -1,12 +1,9 @@
-//! Storage tests: what the store writes, its readers read back.
-
 mod rotation;
 
 mod metadata {
     use beadroll_core::json::{self, Format, Int, Object, Value};
     use beadroll_store::Workspace;
 
-    /// AB03: typed counts survive generic rewrites with unknown fields and insertion order.
     #[test]
     fn typed_metadata_preserves_rewrites_and_refreshes_after_replacement() {
         let root = tempfile::tempdir().unwrap();
@@ -48,7 +45,6 @@ mod metadata {
                 .value("name"),
             Some(&Value::from("after"))
         );
-        // A replacement must invalidate the cached typed map, just as it invalidated the old map.
         let replacement = ws.dir.join("replacement");
         std::fs::write(&replacement, br#"{"published":{"a":9},"name":"next"}"#).unwrap();
         std::fs::rename(replacement, path).unwrap();
@@ -69,8 +65,6 @@ mod metadata {
         assert_eq!(before.value("name"), Some(&Value::from("before")));
     }
 
-    /// AB03: metadata shape errors still protect the remembered remote, and malformed UTF-8
-    /// keeps the store diagnostic rather than adopting serde's alternate diagnostic.
     #[test]
     fn typed_metadata_retains_strict_errors_and_lenient_empty_results() {
         let root = tempfile::tempdir().unwrap();
@@ -106,10 +100,6 @@ mod metadata {
     }
 }
 
-/// A journal's lines (roll-k2wy.14.4): events encoded as the store appends them, compact JSON a
-/// line, read back by the segment and attempt readers as the events written, member for member;
-/// and a segment whose last line was cut as it was appended loses only that line. The values are
-/// drawn by `beadroll_test_support::values`, seeded: a failure names its seed.
 mod journal_lines {
     use beadroll_core::journal::{Problem, read_attempt, read_segment};
     use beadroll_core::json::{self, Value};
@@ -132,8 +122,6 @@ mod journal_lines {
             let read = read_segment(&segment, "events/a/000001.jsonl", Some(&mut problems));
             assert!(problems.is_empty(), "seed {seed}: {problems:?}");
             assert!(read_back_alike(&read, &values), "seed {seed}");
-            // Cut inside its last line, as an append interrupted leaves it: every line before that
-            // one reads back as it was, and the cut line only if what is left of it is JSON.
             let last = segment.len() - 1;
             let start = segment[..last]
                 .iter()

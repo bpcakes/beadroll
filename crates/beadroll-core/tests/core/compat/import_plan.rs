@@ -1,5 +1,3 @@
-//! Import plans keep record order, dependency metadata and validation diagnostics.
-
 use beadroll_core::id::EventId;
 use beadroll_core::import::dry_run::problems;
 use beadroll_core::import::{Step, Target, plan_import, read_records};
@@ -157,9 +155,6 @@ fn dry_run_preserves_problem_phases_and_first_record_numbers() {
     );
 }
 
-/// An export of a history written before writes refused a boolean priority or an estimate out of
-/// range is one bead's own import takes back, as a Beads reader does: the priority as its number,
-/// the estimate left out, every other field as it was.
 #[test]
 fn an_export_of_legacy_integers_is_imported_again() {
     let legacy = state(&[
@@ -189,7 +184,6 @@ fn an_export_of_legacy_integers_is_imported_again() {
                 + "\n"
         })
         .collect();
-    // into a tracker of its own, which holds none of it yet
     let fresh = state(&[Event::new(&id(9), "init")
         .data(json!({"prefix": "ex"}))
         .json()]);

@@ -1,7 +1,3 @@
-//! G36: a terminal that hung up (its window closed, the ssh session that owned it gone) and
-//! descriptors closed at start: a command that committed exits 0 quietly, a reading command too,
-//! and a command that failed keeps its own status.
-
 use std::fs::{File, OpenOptions};
 use std::io::Write as _;
 use std::os::unix::ffi::OsStrExt as _;
@@ -13,9 +9,6 @@ use std::time::Duration;
 use beadroll_test_support::{Drained, Machine, Run, Sandbox, drain, exited_within};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 
-/// The slave side of a pseudo-terminal whose master is closed. Writes fail with EIO, as after a
-/// terminal window or SSH session disappears. It is opened without becoming a controlling
-/// terminal.
 fn hung_up_terminal() -> File {
     let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).expect("a pseudo-terminal");
     grantpt(&master).expect("grantpt");
@@ -28,7 +21,6 @@ fn hung_up_terminal() -> File {
         .custom_flags(libc::O_NOCTTY)
         .open(&name)
         .unwrap_or_else(|error| panic!("cannot open the terminal {}: {error}", name.display()));
-    // the master closes: the terminal hangs up
     drop(master);
     let error = (&terminal).write_all(b"x");
     let error = error.expect_err("a write to a hung-up terminal fails");
@@ -41,7 +33,6 @@ fn hung_up_terminal() -> File {
     terminal
 }
 
-/// How a run ended, and the last 300 characters of its standard error.
 fn noise(proc: &Run) -> String {
     let stderr = &proc.stderr;
     let from_end = stderr.char_indices().rev().nth(299);
@@ -53,17 +44,12 @@ fn noise(proc: &Run) -> String {
     )
 }
 
-/// What a reader thread read, decoded as UTF-8 with invalid sequences replaced; nothing for a
-/// stream that was not piped.
 fn decoded(reader: Option<Drained>) -> String {
     let bytes = reader.map(|read| read.recv().expect("a reader"));
     let bytes = bytes.unwrap_or_default();
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-/// `command` run to the end with nothing on its standard input, its piped output read on threads
-/// of their own. A command that runs longer than
-/// `limit` is killed and fails the test.
 fn run_within(mut command: Command, limit: Duration) -> Run {
     let mut child = command.stdin(Stdio::null()).spawn().expect("bead starts");
     let stdout = child.stdout.take().map(drain);
@@ -81,23 +67,18 @@ fn run_within(mut command: Command, limit: Duration) -> Run {
     }
 }
 
-/// Machine `tty`, its tracker initialised with the prefix `ex`.
 fn setup(sandbox: &Sandbox) -> Machine {
     let machine = Machine::new(sandbox, "tty");
     machine.bead(["init", "--prefix", "ex"]);
     machine
 }
 
-/// `run_bead`: bead ARGS in the machine's checkout with its environment, nothing on standard
-/// input, and standard output and error as given; at most 30 seconds.
 fn run_bead(machine: &Machine, args: &[&str], stdout: Stdio, stderr: Stdio) -> Run {
     let mut command = machine.cmd(args).command();
     command.stdout(stdout).stderr(stderr);
     run_within(command, Duration::from_secs(30))
 }
 
-/// `run_with_closed`: bead run as `bead ARGS >&-` (or `2>&-`), started with that descriptor
-/// closed; at most 30 seconds.
 fn run_with_closed(machine: &Machine, redirection: &str, args: &[&str]) -> Run {
     let mut command = Command::new("/bin/sh");
     command
@@ -113,7 +94,6 @@ fn run_with_closed(machine: &Machine, redirection: &str, args: &[&str]) -> Run {
     run_within(command, Duration::from_secs(30))
 }
 
-/// `titles`: the title of every issue, as `bead list --all --limit 0` lists them.
 fn titles(machine: &Machine) -> Vec<String> {
     let listed = machine.bead(["list", "--all", "--limit", "0"]).unwrap();
     let issues = listed["issues"].as_array().expect("the listed issues");
@@ -123,9 +103,6 @@ fn titles(machine: &Machine) -> Vec<String> {
         .collect()
 }
 
-/// G36: a create that committed exits 120 with an EIO traceback when its terminal hung up, so
-/// a wrapper that retries on failure creates the issue twice; EPIPE on a closed pipe already
-/// exits 0 quietly.
 #[test]
 fn committed_create_on_a_hung_up_terminal_exits_zero_quietly() {
     let sandbox = crate::sandbox();
@@ -137,7 +114,6 @@ fn committed_create_on_a_hung_up_terminal_exits_zero_quietly() {
     for args in cases {
         let terminal = hung_up_terminal();
         let proc = run_bead(&machine, args, Stdio::from(terminal), Stdio::piped());
-        // the write committed
         let listed = titles(&machine);
         assert!(
             listed.iter().any(|title| title == args[1]),
@@ -148,8 +124,6 @@ fn committed_create_on_a_hung_up_terminal_exits_zero_quietly() {
     }
 }
 
-/// G36: list, JSON list, overview, export and command help must exit quietly with status 0
-/// when the terminal hangs up.
 #[test]
 fn read_commands_on_a_hung_up_terminal_exit_zero_quietly() {
     let sandbox = crate::sandbox();
@@ -175,8 +149,6 @@ fn read_commands_on_a_hung_up_terminal_exit_zero_quietly() {
     }
 }
 
-/// G36: a failed command whose terminal hung up exits 120, not its own status (1, or 2 for
-/// USAGE), which F06 decided for a closed stderr.
 #[test]
 fn failed_command_on_a_hung_up_terminal_keeps_its_status() {
     let sandbox = crate::sandbox();
@@ -184,7 +156,6 @@ fn failed_command_on_a_hung_up_terminal_keeps_its_status() {
     let cases: [(&[&str], i32); 2] = [(&["show", "ex-nope"], 1), (&["no-such-command"], 2)];
     for (args, status) in cases {
         let terminal = hung_up_terminal();
-        // standard output and error on the one terminal, as `stdout=slave, stderr=slave`
         let errors = terminal.try_clone().expect("the terminal, again");
         let proc = run_bead(&machine, args, Stdio::from(terminal), Stdio::from(errors));
         assert_eq!(
@@ -197,15 +168,11 @@ fn failed_command_on_a_hung_up_terminal_keeps_its_status() {
     }
 }
 
-/// G36: started with stdout closed (`>&-`), a committed create exits 1 with an AttributeError
-/// traceback; started with stderr closed, a usage error exits 1 instead of 2 and prints its
-/// message on stdout.
 #[test]
 fn closed_descriptors_do_not_turn_a_committed_create_into_a_traceback() {
     let sandbox = crate::sandbox();
     let machine = setup(&sandbox);
     let made = run_with_closed(&machine, ">&-", &["create", "made with stdout closed"]);
-    // the write committed
     assert_eq!(titles(&machine), ["made with stdout closed"]);
     assert!(!made.crashed(), "{}", noise(&made));
     assert_eq!(made.returncode(), 0, "{}", noise(&made));

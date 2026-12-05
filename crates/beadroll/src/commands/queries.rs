@@ -1,5 +1,3 @@
-//! `bead blocked`, `bead search` and `bead lint`: questions about the whole tracker.
-
 use std::ffi::OsStr;
 
 use beadroll_core::event::{DONE, Field};
@@ -11,15 +9,11 @@ use beadroll_store::{view, view_outline};
 use super::{Context, Failure, Line, Outcome, Tone, listed, need_tracker, row};
 use crate::commands::SearchScope;
 
-/// Open issues something holds back, by key, each with the issues blocking it: every issue's
-/// blockers are listed once for all of them (`State::blocker_lists`, roll-lqjj.24), so that a deep
-/// tree is not walked up once for each issue in it.
 pub(crate) fn blocked(ctx: &Context<'_>) -> Result<Outcome, Failure> {
     let st = view_outline(ctx.ws)?;
     need_tracker(&st)?;
     let lists = st.blocker_lists();
     let mut items: Vec<(&Issue, Vec<&Issue>)> = (st.issues())
-        // done as readiness and `show` judge it: a closed status still disputed is not done
         .filter(|i| !st.is_done(i))
         .map(|i| (i, lists.of(i)))
         .filter(|(_, blockers)| !blockers.is_empty())
@@ -44,8 +38,6 @@ pub(crate) fn blocked(ctx: &Context<'_>) -> Result<Outcome, Failure> {
     Ok(Outcome::new(Value::Array(result), lines).answered_from(st))
 }
 
-/// Issues whose key, title, texts or comments contain `query`, ignoring case; open issues unless
-/// `scope` is `All`. A query that is not UTF-8 matches nothing.
 pub(crate) fn search(
     ctx: &Context<'_>,
     query: &OsStr,
@@ -97,7 +89,6 @@ pub(crate) fn search(
     Ok(Outcome::new(result, lines).answered_from(st))
 }
 
-/// Open tasks, bugs and features without acceptance criteria, by key.
 pub(crate) fn lint(ctx: &Context<'_>) -> Result<Outcome, Failure> {
     let st = view(ctx.ws)?;
     need_tracker(&st)?;

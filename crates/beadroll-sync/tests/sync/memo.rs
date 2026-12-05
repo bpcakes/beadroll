@@ -1,12 +1,3 @@
-//! What a publish hashes (roll-lqjj.1): the journal files the store's memo cannot vouch for, each
-//! once, and nothing else, while the tree it publishes is the one hashing every file makes; a memo
-//! that is missing, stale, unreadable or not past the files it remembers is never trusted.
-//!
-//! A memo vouches only for a file settled before the memo itself was written, and a command writes
-//! the memo in the timestamp tick of the files it just wrote, which the clock an inode's times come
-//! from need not have left. A test that measures what a publish hashes therefore moves the memo's
-//! own time past every file first ([`settled_round`]), so that what is measured is change alone.
-
 mod trees;
 
 use std::fs::{FileTimes, OpenOptions};
@@ -25,17 +16,12 @@ use beadroll_test_support::{Machine, Sandbox, git};
 
 use crate::support::{actor, claim_command, sandbox, workspace};
 
-/// Which side of the current time a memo timestamp is set to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TimeDirection {
-    /// Before now.
     Earlier,
-    /// After now.
     Later,
 }
 
-/// What one round did: the files its link hashed, the paths it found forked, and the tree the
-/// remote holds after it.
 struct Round {
     hashed: Vec<String>,
     forks: Vec<String>,
@@ -43,8 +29,6 @@ struct Round {
     reused_trees: Vec<String>,
 }
 
-/// A round of a sync through a link of its own, as a command makes one: a fetch, then a merge and
-/// a publish under the store lock, which goes through.
 fn round(ws: &Workspace, origin: &Path) -> Round {
     let mut link = Link::new(ws, &Endpoint::at(origin)).expect("a link");
     let tip = link.fetch().expect("a fetch");
@@ -66,8 +50,6 @@ fn round(ws: &Workspace, origin: &Path) -> Round {
     }
 }
 
-/// Sets the memo's own modification time `from_now` from now: a memo written after every file it
-/// remembers vouches for them all, one written before a file for none of what it says of that file.
 fn memo_time(ws: &Workspace, from_now: Duration, later: TimeDirection) {
     let file = OpenOptions::new()
         .write(true)
@@ -83,22 +65,17 @@ fn memo_time(ws: &Workspace, from_now: Duration, later: TimeDirection) {
         .expect("the memo's time");
 }
 
-/// A round with the memo's own time moved past every file it remembers, so that it is trusted for
-/// each and what the round hashes is what changed ([`memo_time`]).
 fn settled_round(ws: &Workspace, origin: &Path) -> Round {
     memo_time(ws, Duration::from_secs(60), TimeDirection::Later);
     round(ws, origin)
 }
 
-/// Every journal file of the store, by its path there, in the order a link hashes them.
 fn journal_files(ws: &Workspace) -> Vec<String> {
     let mut files = segment_files(ws).expect("the segments");
     files.extend(claim_files(ws).expect("the attempt files").iter().cloned());
     files.iter().map(|file| relative(ws, file)).collect()
 }
 
-/// The round after `with_memo` made with no memo at all: every file is hashed, once, and the tree
-/// is the one `with_memo` published.
 fn same_tree_without_memo(ws: &Workspace, origin: &Path, with_memo: &Round) {
     std::fs::remove_file(memo_path(ws)).expect("a memo to remove");
     let full = round(ws, origin);
@@ -109,8 +86,6 @@ fn same_tree_without_memo(ws: &Workspace, origin: &Path, with_memo: &Round) {
     );
 }
 
-/// A comment on `key`, written as `machine`'s local write on `ws`: appended to its journal as the
-/// settings of `ws` rotate it, and not published.
 fn comment(ws: &Workspace, machine: &Machine, key: &str, text: &str) {
     writing(ws, &actor(machine), |tx| -> Result<(), Error> {
         let issue = tx
@@ -125,8 +100,6 @@ fn comment(ws: &Workspace, machine: &Machine, key: &str, text: &str) {
     .expect("a comment");
 }
 
-/// Machine a's tracker with issue x, published, and machine b's issue beside it: a's store holds
-/// a journal of its own and b's. a, its store opened here, x's key, and b.
 fn set_up(sandbox: &Sandbox) -> (Machine, Workspace, String, Machine) {
     let a = Machine::new(sandbox, "a");
     a.bead(["init", "--prefix", "ex"]);
@@ -136,12 +109,10 @@ fn set_up(sandbox: &Sandbox) -> (Machine, Workspace, String, Machine) {
     b.bead(["sync"]);
     b.bead(["create", "from b"]);
     let ws = workspace(&a, sandbox.origin(), &[]);
-    // a first round brings b's journal in
     round(&ws, sandbox.origin());
     (a, ws, key, b)
 }
 
-/// This machine's segment `n`, by its path in the store.
 fn own_segment(ws: &Workspace, n: u32) -> String {
     let me = replica_id(&ws.settings)
         .expect("an identity")
@@ -149,10 +120,6 @@ fn own_segment(ws: &Workspace, n: u32) -> String {
     format!("events/{me}/{n:06}.jsonl")
 }
 
-/// A publish hashes the active segment once, not in its merge and again for its tree; after a
-/// rotation, only the new segment; a full segment whose torn tail was repaired, since its length
-/// changed; and a new claim's attempt file, once. Another machine's segment that a merge extends is
-/// the published blob, and is not hashed. The tree is each time the one hashing every file makes.
 #[test]
 fn a_publish_hashes_only_what_changed_across_a_rotation_a_repaired_tail_and_a_claim() {
     let sandbox = sandbox();
@@ -208,11 +175,6 @@ fn a_publish_hashes_only_what_changed_across_a_rotation_a_repaired_tail_and_a_cl
     assert_eq!(settled_round(&ws, origin).hashed, Vec::<String>::new());
 }
 
-/// A memo that is missing or cannot be read is none: every file is hashed, and a publish goes
-/// through as without one, also when the memo cannot be written. One that names blobs the
-/// published tree does not hold at those paths is not trusted for them, and one whose file was
-/// rewritten in place, its length kept, not for that file: it is hashed and merged as before, the
-/// published copy replacing the damaged one.
 #[test]
 fn a_memo_that_is_missing_stale_or_unreadable_is_not_trusted() {
     let sandbox = sandbox();
@@ -250,7 +212,6 @@ fn a_memo_that_is_missing_stale_or_unreadable_is_not_trusted() {
     std::fs::remove_dir(&memo).expect("the directory");
     round(&ws, origin);
 
-    // two remembered blobs exchanged: neither is what the published tree holds at its path
     let text = String::from_utf8(std::fs::read(&memo).expect("a memo")).expect("text");
     let blobs: Vec<&str> = text
         .lines()
@@ -268,7 +229,6 @@ fn a_memo_that_is_missing_stale_or_unreadable_is_not_trusted() {
     assert_eq!(exchanged.hashed, all[..2].to_vec());
     assert_eq!(exchanged.tree, quiet.tree);
 
-    // b's segment, damaged here in place, its length kept
     let foreign = all
         .iter()
         .find(|path| !path.starts_with(&format!("events/{}", own_machine(&ws))))
@@ -285,10 +245,6 @@ fn a_memo_that_is_missing_stale_or_unreadable_is_not_trusted() {
     assert_eq!(damaged.tree, quiet.tree, "the published copy is back");
 }
 
-/// An attempt file damaged here, its length kept, is replaced by the merge with the published
-/// copy, and the identity the merge's locked phase took of the damaged one is forgotten with it
-/// (roll-lqjj.30): the publish that follows in that phase finds the copy the merge wrote, as the
-/// memo remembers it, and hashes nothing more.
 #[test]
 fn an_attempt_the_merge_replaces_is_known_by_its_new_identity() {
     let sandbox = sandbox();
@@ -311,10 +267,6 @@ fn an_attempt_the_merge_replaces_is_known_by_its_new_identity() {
     assert_eq!(settled_round(&ws, origin).hashed, Vec::<String>::new());
 }
 
-/// A memo vouches for a file only once the file was settled when the memo was written: a rewrite
-/// in place that keeps a file's length can keep every part of its identity, while the times it
-/// sets are the ones the file already has. A memo written before a file says nothing of it: the
-/// file is hashed again, and the tree published is the one hashing every file makes.
 #[test]
 fn a_memo_written_before_a_file_says_nothing_of_it() {
     let sandbox = sandbox();
@@ -335,16 +287,12 @@ fn a_memo_written_before_a_file_says_nothing_of_it() {
     );
 }
 
-/// This machine's identity.
 fn own_machine(ws: &Workspace) -> String {
     replica_id(&ws.settings)
         .expect("an identity")
         .expect("this machine's identity")
 }
 
-/// A blob the memo remembers that `sync.git` no longer holds (a merge hashed the file, nothing
-/// published it, and a gc dropped it) is hashed again rather than named in a tree: no ref reaches
-/// it, so the published tree is not there to vouch for it.
 #[test]
 fn a_remembered_blob_sync_git_lost_is_hashed_again() {
     let sandbox = sandbox();
@@ -352,7 +300,6 @@ fn a_remembered_blob_sync_git_lost_is_hashed_again() {
     let (a, ws, key, _b) = set_up(&sandbox);
     comment(&ws, &a, &key, "unpublished");
     let first = own_segment(&ws, 1);
-    // the memo trusted for every file but the one just appended to, which grew
     memo_time(&ws, Duration::from_secs(60), TimeDirection::Later);
     let mut link = Link::new(&ws, &Endpoint::at(origin)).expect("a link");
     let tip = link.fetch().expect("a fetch");
@@ -388,9 +335,6 @@ fn a_remembered_blob_sync_git_lost_is_hashed_again() {
     assert!(has(blob));
 }
 
-/// A blob the published tree names that `sync.git` lost (its loose object deleted, as damage
-/// would) is made again: the publish whose tree could not name it hashes every file once more, as
-/// one did before the memo, instead of failing every command after.
 #[test]
 fn a_published_blob_sync_git_lost_is_made_again() {
     let sandbox = sandbox();

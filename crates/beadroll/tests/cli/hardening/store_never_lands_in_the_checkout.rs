@@ -1,13 +1,7 @@
-//! G35: `BEAD_HOME` is used verbatim: an unexpanded `~/...` or a relative path puts the store
-//! inside the current directory, that is inside the checkout, and each subdirectory gets a
-//! different store.
-
 use std::path::Path;
 
 use beadroll_test_support::{Machine, Sandbox, code, parse_json};
 
-/// Lines listed by `git status --porcelain --untracked-files=all` in `checkout`. The helper does
-/// not check exit status and returns empty output if git fails silently.
 fn untracked(checkout: &Path) -> Vec<String> {
     let output = beadroll_test_support::git_command()
         .args(["status", "--porcelain", "--untracked-files=all"])
@@ -18,16 +12,12 @@ fn untracked(checkout: &Path) -> Vec<String> {
     stdout.lines().map(str::to_owned).collect()
 }
 
-/// Machine g35, whose checkout has a subdirectory `src`.
 fn setup(sandbox: &Sandbox) -> Machine {
     let m = Machine::new(sandbox, "g35");
     std::fs::create_dir(m.checkout().join("src")).unwrap();
     m
 }
 
-/// G35: `BEAD_HOME=~/beads` (as settings files and service definitions pass it) creates a
-/// directory named `~` in the checkout holding the journal and the machine identity; from
-/// `src/` the tracker is missing.
 #[test]
 fn tilde_bead_home_means_the_users_home() {
     let sandbox = crate::sandbox();
@@ -76,8 +66,6 @@ fn tilde_bead_home_means_the_users_home() {
     );
 }
 
-/// G35: `BEAD_HOME=state/beads` writes the store (journal, lock, meta, machine identity) under
-/// the current directory of each command.
 #[test]
 fn relative_bead_home_never_writes_into_the_checkout() {
     let sandbox = crate::sandbox();

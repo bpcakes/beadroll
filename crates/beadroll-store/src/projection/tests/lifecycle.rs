@@ -1,5 +1,3 @@
-//! Failed cache writes cannot acknowledge prepared locations; the same state can retry.
-
 use super::*;
 use crate::projection::{extend_projection, save, texts_path};
 use beadroll_core::projection::{Extended, Record};
@@ -47,7 +45,6 @@ fn failed_projection_writes_leave_new_texts_unacknowledged_for_retry() {
         };
         projected = *next;
         append_events(&ws, HERE, &[update]).unwrap();
-        // Keep the identities of the exact journal used by this projection's writeback.
         let mut made = file::read(&projection_path(&ws)).unwrap().made;
         let bytes = std::fs::read(segment(&ws)).unwrap();
         for held in &mut made.files {

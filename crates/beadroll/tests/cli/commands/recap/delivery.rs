@@ -1,8 +1,3 @@
-//! When a recap marks what it showed as seen: once its answer is written, and only where a person
-//! reads it, a terminal, unless `--advance` asks; never for a reader that went away, nor before a
-//! failed save it reports. Two recaps at once lose neither's mark, the cursor keeps no more of
-//! them than the next recap needs, and one waiting on its reader holds no other up.
-
 use std::io::Read as _;
 use std::process::Stdio;
 use std::time::Duration;
@@ -14,8 +9,6 @@ use beadroll_test_support::{
 use super::{create, each, events, recap};
 use crate::hardening::help_is_plain_text::run_on_terminal;
 
-/// The frontier the cursor keeps of `machine`'s one tracker, and the time of the last recap that
-/// marked anything seen.
 fn cursor(machine: &Machine) -> (Vec<Json>, Json) {
     let text = std::fs::read_to_string(machine.home().join(".recap.json")).unwrap();
     let cursor = parse_json(&text).unwrap();
@@ -26,7 +19,6 @@ fn cursor(machine: &Machine) -> (Vec<Json>, Json) {
     (frontier, cursor["at"].clone())
 }
 
-/// An advancing `--json` recap on `machine` that stops at `gate` before it saves.
 fn held(machine: &Machine, gate: &Gate) -> Run {
     machine
         .cmd(["recap", "--advance", "--json"])
@@ -44,7 +36,6 @@ fn only_output_to_a_terminal_marks_activity_seen_unless_advance_asks() {
     a.bead(["init", "--prefix", "ex"]);
     create(&a, "One");
     let cursor = a.home().join(".recap.json");
-    // a pipe, --json (an agent's run) and --no-advance on a terminal only show it
     assert!(a.run(["recap"]).stdout.contains("One"));
     assert_eq!(each(&a.bead(["recap"]).unwrap(), "title"), ["One"]);
     for args in [&["recap", "--no-advance"][..], &["recap", "--json"]] {
@@ -53,12 +44,10 @@ fn only_output_to_a_terminal_marks_activity_seen_unless_advance_asks() {
         assert!(shown.contains("One"), "{shown}");
     }
     assert!(!cursor.exists());
-    // a terminal marks what it showed
     let (status, shown) = run_on_terminal(a.cmd(["recap"]).command());
     assert_eq!(status, 0, "{shown}");
     assert!(shown.contains("One"), "{shown}");
     assert!(events(&a.bead(["recap"]).unwrap()).is_empty());
-    // and --advance what a pipe takes in
     create(&a, "Two");
     assert!(a.run(["recap", "--advance"]).stdout.contains("Two"));
     assert!(events(&a.bead(["recap"]).unwrap()).is_empty());
@@ -139,7 +128,6 @@ fn two_recaps_at_once_lose_neither_ones_mark() {
     let (first, second) = beside(
         || held(&a, &gate),
         |finished| {
-            // the first has written its answer and has yet to save it
             gate.meet(finished, || {
                 a.bead(["comments", "add", &key, "While the first was saving"]);
                 a.cmd(["recap", "--advance", "--json"]).run()
@@ -155,12 +143,8 @@ fn two_recaps_at_once_lose_neither_ones_mark() {
     assert_eq!(second.returncode(), 0, "{}", second.stderr);
     let saw = parse_json(&second.stdout).unwrap();
     assert_eq!(each(&saw, "op"), ["create", "comment"]);
-    // the first saved last, and kept the second's mark, which saw more: its read never placed
-    // the comment, so the cursor keeps both frontiers
     let (frontier, at) = cursor(&a);
     assert_eq!(frontier.len(), 2, "{frontier:?}");
-    // the next recap shows nothing, and keeps its own frontier alone without moving the time of
-    // the last recap that marked anything seen
     assert!(events(&recap(&a)).is_empty());
     let (compacted, unmoved) = cursor(&a);
     assert_eq!(compacted.len(), 1, "{compacted:?}");
@@ -190,7 +174,6 @@ fn recaps_that_overlap_one_after_another_keep_one_frontier() {
                 beside(
                     || held(&a, &two),
                     |second_done| {
-                        // both have read the cursor and the store; the first saves first
                         two.meet(second_done, || {
                             one.open();
                             wait_until(
@@ -211,7 +194,6 @@ fn recaps_that_overlap_one_after_another_keep_one_frontier() {
     assert_eq!(second.returncode(), 0, "{}", second.stderr);
     let saw = parse_json(&second.stdout).unwrap();
     assert_eq!(each(&saw, "op"), ["create", "comment"]);
-    // the second's read placed what the first's frontier names: the cursor keeps its own alone
     let (frontier, _) = cursor(&a);
     assert_eq!(frontier.len(), 1, "{frontier:?}");
     assert_eq!(frontier[0], saw["workspaces"][0]["events"][1]["event"]);
@@ -228,14 +210,12 @@ fn a_recap_waiting_on_its_reader_holds_no_other_up() {
     a.cmd(["comments", "add", &key, "-f", "-"])
         .stdin(long)
         .json();
-    // full: the comment's text in its summary
     let mut slow = (a.cmd(["recap", "--advance", "--format", "full"]).command())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    // it is writing its answer, which no pipe holds whole, and waits for its reader
     let mut output = slow.stdout.take().unwrap();
     let mut first = [0u8; 1];
     output.read_exact(&mut first).unwrap();

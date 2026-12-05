@@ -1,54 +1,27 @@
-//! What bead holds on its heap, counted as `cargo xtask bead` counts it: the most it held at once
-//! (`heap peak:`) and what it still held when it returned (`heap held:`), run through this build's
-//! xtask on a tracker of a few thousand issues, in the scratch sandbox every black-box test uses
-//! (roll-lqjj.42, X17). Two things only a heap can show, neither of which any output does:
-//!
-//! - no command holds two: a command that hands its transaction (or its state) to the command line
-//!   to be kept until the process exits frees it before it publishes or reads a state of its own, so
-//!   it peaks where a command that never kept one does;
-//! - the libraries never leak: whatever `run_with` made is freed when it returns, a command that
-//!   fails as well as one that answers, since a process that does not end with its command (a test
-//!   in process, xtask) would otherwise pile one run on another.
-//!
-//! `cargo xtask bead` runs bead in xtask's process (`run_with`), so these say what a command holds
-//! and let go of, not what the process keeps: that is the command line's, tested in the
-//! `beadroll` crate (`cli::ending`).
 #![cfg(test)]
 
 use beadroll_test_support::{Machine, Run, Sandbox};
 
-/// This build's xtask, which runs bead in its own process, whose allocator counts the heap.
 const XTASK: &str = env!("CARGO_BIN_EXE_xtask");
 
-/// How many issues the tracker holds: enough for its projection to outweigh everything else a
-/// command holds, so that a second one held beside it is plain.
 const ISSUES: usize = 1500;
 
-/// Most a command may still hold when it returns: nothing of the tracker (megabytes), only what
-/// the process had before it, bytes.
 const LEFT: u64 = 64 * 1024;
 
-/// A peak is the same to within this share when the commands held the same, a whole projection more
-/// when one held two.
 const SLACK: f64 = 1.05;
 
-/// What a run said of its heap.
 #[derive(Clone, Copy, Debug)]
 struct Heap {
-    /// The most it held at once, in bytes.
     peak: u64,
-    /// What it still held when bead returned, in bytes.
     held: u64,
 }
 
-/// The number after `label` on a line of `said`.
 fn counted(said: &str, label: &str) -> u64 {
     said.lines()
         .find_map(|line| line.strip_prefix(label)?.trim().parse().ok())
         .unwrap_or_else(|| panic!("xtask said no `{label}`: {said}"))
 }
 
-/// An export of `count` issues, `ex-1` on, as a tracker's own.
 fn export(count: usize) -> String {
     let description = "Some words about the issue, for its text to weigh something. ".repeat(6);
     (1..=count)
@@ -63,8 +36,6 @@ fn export(count: usize) -> String {
         .collect()
 }
 
-/// A sandbox whose machine runs `bead` through xtask, and its tracker of `ISSUES` issues, made
-/// by importing an export and published; with what the import held.
 fn tracker() -> (Sandbox, Machine, Heap) {
     let sandbox = Sandbox::new(XTASK);
     let machine = Machine::new(&sandbox, "a").with_bead(XTASK);
@@ -75,14 +46,12 @@ fn tracker() -> (Sandbox, Machine, Heap) {
     (sandbox, machine, heap)
 }
 
-/// `bead ARGS` through xtask, which must answer, and what it held.
 fn bead(machine: &Machine, args: &[&str]) -> (Run, Heap) {
     let (run, heap) = attempt(machine, args);
     assert!(run.status.success(), "bead {args:?} failed: {}", run.stderr);
     (run, heap)
 }
 
-/// `bead ARGS` through xtask, whatever it came to, and what it held.
 fn attempt(machine: &Machine, args: &[&str]) -> (Run, Heap) {
     let run = machine.run([&["bead"][..], args].concat());
     let heap = Heap {
@@ -92,22 +61,15 @@ fn attempt(machine: &Machine, args: &[&str]) -> (Run, Heap) {
     (run, heap)
 }
 
-/// A read, so that the stored projection is current and the command measured next starts from the
-/// same store as any other would.
 fn settled(machine: &Machine) {
     bead(machine, &["list"]);
 }
 
-/// The heap of `bead ARGS` on a settled store.
 fn measured(machine: &Machine, args: &[&str]) -> Heap {
     settled(machine);
     bead(machine, args).1
 }
 
-/// Every command lets go of what it made by the time `run_with` returns, whatever it was: a read,
-/// a write that is not published and one that is, an import, a claim, and a command that fails
-/// after it has made its transaction, as a write to an issue that is not there does. A transaction
-/// leaked on any of these paths would be the tracker's projection, megabytes held to the end.
 #[test]
 fn bead_returns_holding_nothing_of_what_it_made() {
     let (_sandbox, machine, import) = tracker();
@@ -156,13 +118,6 @@ fn bead_returns_holding_nothing_of_what_it_made() {
     }
 }
 
-/// No command holds two projections at once. A write that is published at once frees its
-/// transaction before the publish makes the state it needs, so it peaks where the same write
-/// not published does. A child, which `create` publishes itself and reads the store for after,
-/// and a close or delete that ends a claim, which publish inside the command and read the store
-/// after, as a claim does, free the transaction they wrote in before either and peak where the
-/// claim did, not a whole projection above it; a child not published reads nothing more, so it
-/// peaks where any write not published does, not where that read would take it (roll-e3pu).
 #[test]
 fn no_command_holds_its_transaction_beside_the_state_it_goes_on_to_read() {
     let (_sandbox, machine, _) = tracker();
@@ -195,7 +150,6 @@ fn no_command_holds_its_transaction_beside_the_state_it_goes_on_to_read() {
     }
 }
 
-/// Whether `peak` is no more than `other` and a few bytes in a hundred.
 fn within(peak: u64, other: u64) -> bool {
     peak as f64 <= other as f64 * SLACK
 }

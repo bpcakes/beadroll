@@ -1,5 +1,3 @@
-//! Commands that work anywhere, with or without a repository: help, prime and onboard.
-
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 
@@ -17,8 +15,6 @@ use super::texts::{ONBOARD, OVERVIEW, PRIME, PRIME_TITLE};
 use crate::cli::paint::Color;
 use crate::commands::{Failure, Line, Outcome, Tone};
 
-/// Runs `help`, `prime` or `onboard`; `ws` is the workspace when there is one. A help page is
-/// coloured as `color_mode` says.
 pub(crate) fn run(
     ns: &Namespace,
     ws: Option<&Workspace>,
@@ -33,7 +29,6 @@ pub(crate) fn run(
     }
 }
 
-/// The text as `{name: text}`, and as its lines.
 fn text_outcome(name: &str, text: &str) -> Outcome {
     let lines = text
         .trim_end_matches('\n')
@@ -43,15 +38,12 @@ fn text_outcome(name: &str, text: &str) -> Outcome {
     outcome_of(name, text, lines)
 }
 
-/// The outcome `{name: text}`, with `shown` as its lines. Help and prime pass `text` laid out for
-/// no width, so that the reader wraps it, and `shown` laid out for this terminal.
 fn outcome_of(name: &str, text: &str, shown: Vec<Line>) -> Outcome {
     let mut result = Object::new();
     result.insert(name.into(), Value::from(text));
     Outcome::new(result, shown)
 }
 
-/// The overview, or one command's help page.
 fn help_page(
     name: Option<&OsStr>,
     settings: &Settings,
@@ -75,7 +67,6 @@ fn help_page(
         ));
     };
     let width = layout::width(settings.var("COLUMNS"));
-    // clap's page, painted already
     let shown = help::page(spec, width, color_mode);
     let shown = Line::toned(Tone::Verbatim, shown.trim_end_matches('\n'));
     Ok(outcome_of(
@@ -85,11 +76,6 @@ fn help_page(
     ))
 }
 
-/// The workflow, with where this agent stands: who it is, and in a repository with a tracker how
-/// many issues are ready, which it holds, when this machine last synced, what other threads of its
-/// agent hold here and which open issues have their work in the default branch already
-/// ([`standing`]). `--json` lists those last two in full, as `held_by_other_threads` and
-/// `merged_not_closed`, wherever there is a tracker.
 fn prime(ws: Option<&Workspace>, actor: &Actor, settings: &Settings) -> Result<Outcome, Failure> {
     let replica = replica_id(settings)?;
     let me = actor.label(replica.as_deref().unwrap_or("?"));
@@ -107,7 +93,6 @@ fn prime(ws: Option<&Workspace>, actor: &Actor, settings: &Settings) -> Result<O
                 context.append(&mut found.lines);
                 stands = Some(found);
             }
-            // the system's errors are not an answer here; bead's are
             Err(failure) if failure.code == Code::Io => return Err(failure),
             Err(failure) => context.push(format!(
                 "No tracker here yet ({}): run `bead sync` to fetch this repository's tracker, or \
@@ -121,7 +106,6 @@ fn prime(ws: Option<&Workspace>, actor: &Actor, settings: &Settings) -> Result<O
                 .to_owned(),
         ),
     }
-    // a tracked configuration the other checkouts do not see splits the tracker: said first
     let warning = ws.and_then(|ws| tracked_config_warning(ws).ok().flatten());
     if let Some(warning) = warning {
         context.insert(0, format!("Warning: {warning}."));
@@ -143,7 +127,6 @@ fn prime(ws: Option<&Workspace>, actor: &Actor, settings: &Settings) -> Result<O
         return Ok(outcome);
     };
     result.insert("actor".into(), Value::from(me.shown()));
-    // without a tracker here nothing is held or merged: the lists are there, empty
     let (elsewhere, merged, state) = match stands {
         Some(Standing {
             elsewhere,

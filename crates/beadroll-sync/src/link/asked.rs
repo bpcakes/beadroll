@@ -1,5 +1,3 @@
-//! What `init` asks the remote before it starts a tracker: whether it publishes one already.
-
 use std::ffi::OsStr;
 
 use beadroll_store::{Endpoint, Workspace, hex_token};
@@ -9,11 +7,6 @@ use crate::error::Error;
 use crate::link::PushUrl;
 
 impl Link<'_> {
-    /// Whether `remote` publishes a tracker at `ws`'s coordination ref, asked with `git ls-remote`
-    /// as a link asks the remote, through a remote defined for the question ([`defining_remote`]),
-    /// in the link's environment but in the checkout, without `sync.git`, which it does not need:
-    /// nothing is written in the store, not even `ws`'s directory. `None` when the remote cannot
-    /// be asked.
     pub fn publishes(ws: &Workspace, remote: &Endpoint) -> Result<Option<bool>, Error> {
         let ref_name = ws.ref_name()?;
         let settings = &ws.settings;

@@ -1,6 +1,3 @@
-//! bead reaches its remote as the user's git would: through the user's ssh command, through a
-//! global pushInsteadOf, and through an origin given as a relative path.
-
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -9,12 +6,6 @@ use beadroll_test_support::{Machine, code, executable, git, parse_json, shell_qu
 
 use super::{Env, git_env, has_ref, scratch_git_config, sh};
 
-/// Verified (V9): bead's sync honours a GIT_SSH_COMMAND already in the environment (bead only sets
-/// its own default when none is present). No real ssh runs: the origin is
-/// ssh://fakehost/<sandbox origin>, a fake `ssh` first on PATH and a global core.sshCommand both
-/// refuse and log, and the user's wrapper runs the remote git command locally. The review measured
-/// the user's git fetch rc 0 and bead sync rc 0, with the wrapper invoked for both fetch
-/// (git-upload-pack) and push (git-receive-pack).
 #[test]
 fn git_ssh_command_in_the_environment_is_honoured() {
     let sandbox = crate::sandbox();
@@ -109,11 +100,6 @@ fn git_ssh_command_in_the_environment_is_honoured() {
     assert!(has_ref(sandbox.origin(), "refs/beads/journal"));
 }
 
-/// V9: a global url.<primary>.pushInsteadOf that sends pushes to origin, a read-only mirror whose
-/// pre-receive refuses, towards the primary splits fetch from push: bead reads back what it
-/// publishes, and the mirror holds it only once it catches up, so that every later sync ended
-/// `SYNC_CONFLICT` after its rounds. The maintainer's decision (2026-11-19): `CONFIG` at once,
-/// naming both places, nothing pushed to either.
 #[test]
 fn global_push_instead_of_is_honoured() {
     let sandbox = crate::sandbox();
@@ -138,7 +124,6 @@ fn global_push_instead_of_is_honoured() {
         ["remote", "set-url", "origin", &ro.display().to_string()],
         Some(a.checkout()),
     );
-    // one publish: the mirror fetched from never learns of it, a second could not fast-forward
     a.bead(["init", "--offline"]);
     a.bead(["create", "x", "--offline"]);
     let started = Instant::now();
@@ -151,7 +136,6 @@ fn global_push_instead_of_is_honoured() {
     assert!(!has_ref(&ro, "refs/beads/journal"));
 }
 
-/// `fetch_rc`: the status of `git fetch -q origin` in `dir`, under `env`.
 fn fetch_rc(dir: &Path, env: &Env) -> i32 {
     let status = Command::new("git")
         .args(["fetch", "-q", "origin"])
@@ -166,7 +150,6 @@ fn fetch_rc(dir: &Path, env: &Env) -> i32 {
     status.code().expect("git exited")
 }
 
-/// `workspace`: the workspace `bead info` resolves in `dir`.
 fn workspace(machine: &Machine, dir: &Path) -> String {
     let run = machine.cmd(["info", "--json"]).cwd(dir).run();
     assert_eq!(run.returncode(), 0, "{}", run.stderr);
@@ -174,12 +157,6 @@ fn workspace(machine: &Machine, dir: &Path) -> String {
     info["workspace"].as_str().expect("a workspace").to_owned()
 }
 
-/// Verified (V9): a relative origin path (../origin.git) resolves to the same workspace from the
-/// top of the checkout and from a subdirectory, even when the subdirectory holds an unrelated
-/// directory named origin.git. A linked worktree at another directory depth breaks the relative
-/// URL for git itself (git fetch rc 128), and bead does not resolve it to the checkout's workspace
-/// there either. The review measured top and src/ both 8b1be9c24d984347, worktrees one level
-/// deeper 19a8e93ad3f52888, and git fetch rc 128 there.
 #[test]
 fn relative_origin_resolves_like_git() {
     let sandbox = crate::sandbox();

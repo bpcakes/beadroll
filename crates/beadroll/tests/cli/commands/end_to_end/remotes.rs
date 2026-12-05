@@ -1,12 +1,8 @@
-//! What reaches the remote: full segments are published once and never rewritten, and a tracked
-//! workspace id can coordinate through a remote of its own, which holds nothing but the journal.
-
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use beadroll_test_support::{Machine, code, git};
 
-/// Each path the journal ref of the bare repository `remote` holds, with its blob's id.
 fn published(remote: &Path) -> BTreeMap<String, String> {
     let remote = remote.to_str().unwrap();
     let ls_tree = ["--git-dir", remote, "ls-tree", "-r", "refs/beads/journal"];
@@ -19,8 +15,6 @@ fn published(remote: &Path) -> BTreeMap<String, String> {
     rows.lines().map(entry).collect()
 }
 
-/// A segment that is full is never rewritten: after more is written and synced, every segment
-/// but the last is published with the blob it had, and a new machine reads everything.
 #[test]
 fn full_segments_are_never_rewritten() {
     let sandbox = crate::sandbox();
@@ -34,7 +28,6 @@ fn full_segments_are_never_rewritten() {
     }
     a.bead(["sync"]);
     let before = published(sandbox.origin());
-    // the keys of a BTreeMap are sorted
     let segments: Vec<&String> = before.keys().filter(|p| p.starts_with("events/")).collect();
     assert!(segments.len() > 3, "{segments:?}");
     a.bead(["create", "one more"]);
@@ -49,10 +42,6 @@ fn full_segments_are_never_rewritten() {
     assert_eq!(listed["total"].as_i64(), Some(13));
 }
 
-/// A workspace id tracked in `.beadroll.json`, with a coordination remote apart from the code's:
-/// a repository with another origin joins the tracker by carrying the file; nothing reaches the
-/// code remote, and the coordination remote holds the journal and nothing else; a different
-/// workspace refuses to adopt its ref.
 #[test]
 fn tracked_workspace_id_and_a_separate_coordination_remote() {
     let sandbox = crate::sandbox();
@@ -70,8 +59,6 @@ fn tracked_workspace_id_and_a_separate_coordination_remote() {
     a.bead(init);
     a.bead(["create", "shared"]);
     a.bead(["sync"]);
-    // A repository with a different origin joins the same tracker by carrying the same
-    // .beadroll.json.
     let another = sandbox.bare("another-origin.git");
     let elsewhere = sandbox.clone("elsewhere", Some(&another));
     let config = ".beadroll.json";
@@ -85,7 +72,6 @@ fn tracked_workspace_id_and_a_separate_coordination_remote() {
         info["workspace_source"].as_str(),
         Some("tracked .beadroll.json")
     );
-    // Nothing reached the code remote, and the coordination history holds no code.
     let origin = sandbox.origin().to_str().unwrap();
     assert_eq!(git(["ls-remote", origin, "refs/beads/*"], None), "");
     let names = ["ls-tree", "-r", "--name-only", "refs/beads/journal"];
@@ -99,7 +85,6 @@ fn tracked_workspace_id_and_a_separate_coordination_remote() {
         git(args, None).trim().to_owned()
     };
     assert_eq!(count("--all"), count("refs/beads/journal"));
-    // A different workspace refuses to adopt this ref.
     let c = Machine::new(&sandbox, "c");
     c.bead(["init", "--prefix", "zz"]);
     let refused = c.run(["sync", "--remote", coordination, "--json"]);

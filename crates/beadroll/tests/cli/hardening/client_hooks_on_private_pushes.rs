@@ -1,12 +1,3 @@
-//! G19: the user's client hooks never run on bead's private pushes; the remote's hooks still apply.
-//!
-//! G19: bead's private journal pushes run the user's client hooks: `git init` copies
-//! init.templateDir's hooks into $BEAD_HOME/<ws>/sync.git (where they stay), and a global
-//! core.hooksPath or a config-based hook applies to the push. A hook that fails there makes every
-//! push 'uncertain', so every claim ends UNRESOLVED and every sync REMOTE_UNREACHABLE ('the push got
-//! no answer'), the hook's message is never shown, and nothing changes until the hook is found in a
-//! directory the user does not know about.
-
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -15,8 +6,6 @@ use std::process::Command;
 use beadroll_store::glob_ending;
 use beadroll_test_support::{Json, Machine, Sandbox, executable};
 
-/// Git ARGS as user `t`, in `cwd`, with exactly the environment `env`; its output,
-/// trimmed. A failure fails the test with git's standard error.
 fn git(args: &[&str], cwd: &Path, env: &BTreeMap<OsString, OsString>) -> String {
     let output = Command::new("git")
         .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
@@ -36,9 +25,6 @@ fn git(args: &[&str], cwd: &Path, env: &BTreeMap<OsString, OsString>) -> String 
     stdout.trim().to_owned()
 }
 
-/// A sandbox, the log every hook writes to (`hook.log`), a scratch global
-/// git config (`global.gitconfig`, never the developer's), and machine a, which reads it as
-/// its global config and reads no system one.
 struct Hooks {
     sandbox: Sandbox,
     log: PathBuf,
@@ -47,7 +33,6 @@ struct Hooks {
 }
 
 impl Hooks {
-    /// Builds the test fixture.
     fn set_up() -> Hooks {
         let sandbox = crate::sandbox();
         let log = sandbox.root().join("hook.log");
@@ -65,8 +50,6 @@ impl Hooks {
         }
     }
 
-    /// `hook`: an executable script at `path` that notes in the log that it ran, and where,
-    /// then runs `body`; its path.
     fn hook(&self, path: &Path, body: &str) -> PathBuf {
         std::fs::create_dir_all(path.parent().expect("the hook's folder")).unwrap();
         let log = self.log.to_str().expect("a UTF-8 path");
@@ -75,7 +58,6 @@ impl Hooks {
         path.to_path_buf()
     }
 
-    /// `ran`: what the hooks noted, nothing when none has run.
     fn ran(&self) -> String {
         if self.log.exists() {
             std::fs::read_to_string(&self.log).unwrap()
@@ -84,13 +66,10 @@ impl Hooks {
         }
     }
 
-    /// The global git config now says `text`.
     fn configure(&self, text: &str) {
         std::fs::write(&self.config, text).unwrap();
     }
 
-    /// `assert_claim_and_sync_work`: claiming `issue` and syncing both succeed, settle every
-    /// attempt, and run no hook.
     fn assert_claim_and_sync_work(&self, issue: &str) {
         let claim = self.a.run(["claim", issue, "--json"]);
         assert_eq!(
@@ -116,7 +95,6 @@ impl Hooks {
         assert_eq!(self.ran(), "", "a client hook ran on bead's private push");
     }
 
-    /// Machine a initialises tracker `hk` and creates an issue: its key.
     fn tracker(&self) -> String {
         self.a.bead(["init", "--prefix", "hk"]);
         let created = self.a.bead(["create", "one"]).expect("the new issue");
@@ -125,8 +103,6 @@ impl Hooks {
     }
 }
 
-/// G19: a pre-push hook from init.templateDir lands in sync.git at first contact and keeps
-/// blocking every push after the user has dropped the setting.
 #[test]
 fn template_hook_is_not_copied_into_sync_git() {
     let h = Hooks::set_up();
@@ -136,9 +112,7 @@ fn template_hook_is_not_copied_into_sync_git() {
     let template = template.to_str().expect("a UTF-8 path");
     h.configure(&format!("[init]\n\ttemplateDir = {template}\n"));
     let issue = h.tracker();
-    // the first contact creates sync.git under the user's config
     h.a.run(["sync", "--json"]);
-    // the user drops the template; a copy in sync.git would stay behind
     h.configure("");
     let copied = h.a.store().join("sync.git").join("hooks").join("pre-push");
     assert!(
@@ -149,8 +123,6 @@ fn template_hook_is_not_copied_into_sync_git() {
     h.assert_claim_and_sync_work(&issue);
 }
 
-/// G19: a global core.hooksPath pre-push hook that passes for the user's own pushes fails on
-/// bead's (it runs against the bare sync.git), and every claim then ends UNRESOLVED.
 #[test]
 fn global_hook_written_for_code_pushes_does_not_block_claims() {
     let h = Hooks::set_up();
@@ -164,7 +136,6 @@ fn global_hook_written_for_code_pushes_does_not_block_claims() {
     let env = h.a.env(None, "codex");
     let commit = ["commit", "-q", "--allow-empty", "-m", "work"];
     git(&commit, h.a.checkout(), &env);
-    // passes the hook
     let push = ["push", "-q", "origin", "HEAD:refs/heads/topic"];
     git(&push, h.a.checkout(), &env);
     assert!(
@@ -175,7 +146,6 @@ fn global_hook_written_for_code_pushes_does_not_block_claims() {
     h.assert_claim_and_sync_work(&issue);
 }
 
-/// G19: a pre-push hook an earlier bead copied into the store blocks every later push.
 #[test]
 fn hook_already_in_an_existing_sync_git_is_not_run() {
     let h = Hooks::set_up();
@@ -186,8 +156,6 @@ fn hook_already_in_an_existing_sync_git_is_not_run() {
     h.assert_claim_and_sync_work(&issue);
 }
 
-/// G19: config-based pre-push hooks in git >= 2.54 are not governed by `core.hooksPath`. Skip
-/// if `git hook list` does not support such a hook.
 #[test]
 fn config_based_global_hook_does_not_block_claims() {
     let h = Hooks::set_up();

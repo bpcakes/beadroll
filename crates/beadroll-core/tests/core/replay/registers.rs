@@ -1,13 +1,9 @@
-//! Clearing a register leaves every query usable: a required one cannot be cleared, an optional one
-//! can.
-
 use beadroll_core::event::Field;
 use beadroll_core::replay::replay;
 use beadroll_test_support::{Json, json};
 
 use super::builders::{id_of, numbered, serial, uid};
 
-/// Q09: required-field clears must be rejected or leave every query usable.
 #[test]
 fn required_register_clears_remain_queryable() {
     for (offset, field) in (10..).zip([Field::Title, Field::Priority, Field::IssueType]) {
@@ -35,7 +31,6 @@ fn required_register_clears_remain_queryable() {
         );
         let state = replay(numbered::journal(&[&init, &create, &clear])).unwrap();
         let issue = state.issue(uid(&create)).unwrap();
-        // The clear of a required field is refused, with its row, and the field keeps its value.
         assert!(
             state
                 .integrity()
@@ -48,14 +43,12 @@ fn required_register_clears_remain_queryable() {
             fields.get(field.name()),
             "{field:?}"
         );
-        // The issue stays query-safe.
         state.brief(issue);
         state.line(issue);
         state.hydrated().unwrap().export_records();
     }
 }
 
-/// Clearing optional registers is valid, and leaves every query and the export working.
 #[test]
 fn optional_register_clears_remain_queryable() {
     let mut f = serial::Fixture::new();

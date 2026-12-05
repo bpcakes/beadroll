@@ -1,18 +1,8 @@
-//! G15: a key minted by `create --parent`, or one the merge renames a twin to, never takes a key
-//! an imported dependency is still waiting for.
-//!
-//! mint_key (create --parent) and State.free_key (the rename of a key two machines minted
-//! concurrently) avoid only keys that are issues, not keys an imported dependency is still waiting
-//! for. A new or renamed issue can take such a key; the imported dependency then binds to that
-//! unrelated issue, and the genuine record imported later is skipped as already known.
-
 use std::collections::BTreeSet;
 use std::path::Path;
 
 use beadroll_test_support::{Json, Machine, json, json_line, printed_id};
 
-/// A Beads JSON record with `key`, `title`, `kind` and a dependency for each `(key, type)` in
-/// `deps`.
 fn record(key: &str, title: &str, deps: &[(&str, &str)], kind: &str) -> String {
     let dependencies: Vec<Json> = deps
         .iter()
@@ -32,7 +22,6 @@ fn record(key: &str, title: &str, deps: &[(&str, &str)], kind: &str) -> String {
     json_line(&record)
 }
 
-/// The titles of the dependencies `show` lists for `key` on `machine`.
 fn titles(machine: &Machine, key: &str) -> Vec<String> {
     let shown = machine.show(key);
     let dependencies = shown.get("dependencies").and_then(Json::as_array);
@@ -45,13 +34,10 @@ fn titles(machine: &Machine, key: &str) -> Vec<String> {
     dependencies.iter().map(title).collect()
 }
 
-/// `path` as the text of a command-line argument.
 fn utf8(path: &Path) -> &str {
     path.to_str().expect("a UTF-8 path")
 }
 
-/// G15: `create --parent ex-p` does not mint ex-p.2 while an imported dependency waits for
-/// ex-p.2; the genuine ex-p.2 imported next is imported and is what ex-r depends on.
 #[test]
 fn local_child_key_does_not_capture_an_imported_dependency() {
     let sandbox = crate::sandbox();
@@ -100,9 +86,6 @@ fn local_child_key_does_not_capture_an_imported_dependency() {
     assert!(!ready.contains("ex-r"), "ex-r is in {ready:?}");
 }
 
-/// G15: when two machines both mint ex-p.1 and replay renames one of them, the rename skips
-/// ex-p.2, which an imported dependency (already applied in replay order) is waiting for, and the
-/// renamed child's online create answers the key it was renamed to.
 #[test]
 fn merge_rename_does_not_capture_an_imported_dependency() {
     let sandbox = crate::sandbox();
@@ -118,14 +101,11 @@ fn merge_rename_does_not_capture_an_imported_dependency() {
     let waits = sandbox.root().join("waits.jsonl");
     let waiting = record("ex-r", "waits for ex-p.2", &[("ex-p.2", "blocks")], "task");
     std::fs::write(&waits, waiting + "\n").unwrap();
-    // first by clock: applied before both children in replay order
     m3.bead(["import", utf8(&waits)]);
     assert_eq!(
         printed_id(m1.bead(["create", "machine 1 child", "--parent", "ex-p"])),
         "ex-p.1"
     );
-    // published at once, m2's child meets m1's ex-p.1 in its own publish, and answers the key it
-    // is renamed to: past ex-p.2, which ex-r waits for
     assert_eq!(
         printed_id(m2.bead(["create", "machine 2 child", "--parent", "ex-p"])),
         "ex-p.3"

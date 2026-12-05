@@ -1,8 +1,3 @@
-//! Persistent git writers: hash-object for blobs, mktree for trees and update-ref transactions
-//! for ref bookkeeping. Results match standalone commands. An unrepresentable request, such as a
-//! newline in a line-based name, returns [`NoAnswer`] before sending anything; invalid responses
-//! do likewise, allowing the caller to use the standalone command.
-
 use std::io::Write as _;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
@@ -10,22 +5,14 @@ use std::path::Path;
 use crate::runner::Env;
 use crate::session::{NoAnswer, Session};
 
-/// Paths asked of `hash-object` at a time: their answers (one name a line) always fit in a pipe's
-/// buffer, so git never waits for bead to read while bead waits for git to read.
 const PATHS_AT_A_TIME: usize = 32;
 
-/// `git hash-object -w --no-filters --stdin-paths`: each file named becomes a blob, written into
-/// the repository unless it is there already, as the one-shot command writes it. A `hash-object`
-/// sees the packs present when it first looks for an object; one kept across a fetch would write
-/// loose copies of what the fetch brought, which a fresh one does not, so a caller keeps one only
-/// between fetches.
 #[derive(Debug)]
 pub struct Hasher {
     session: Session,
 }
 
 impl Hasher {
-    /// A `hash-object` in the repository `env` runs git in.
     pub fn start(env: &Env) -> Result<Hasher, NoAnswer> {
         let args = ["hash-object", "-w", "--no-filters", "--stdin-paths"];
         Ok(Hasher {
@@ -33,13 +20,9 @@ impl Hasher {
         })
     }
 
-    /// The blob names of the files at `paths`, in order: what `hash-object -w --no-filters
-    /// --stdin-paths` prints for them, one a line. Pre-send validation leaves the session usable;
-    /// any post-send failure poisons and reaps it so unread answers cannot shift a later call.
     pub fn hash(&mut self, paths: &[&Path]) -> Result<Vec<String>, NoAnswer> {
         for path in paths {
             let bytes = path.as_os_str().as_bytes();
-            // a newline ends the line early, a leading quote is unquoted: not the same question
             if bytes.is_empty() || bytes.contains(&b'\n') || bytes.starts_with(b"\"") {
                 return Err(NoAnswer);
             }
@@ -59,8 +42,6 @@ impl Hasher {
         Ok(names)
     }
 
-    /// The blob name of `data`, written as `hash-object -w --stdin` writes it: through a file of its
-    /// own in `tmp`, removed once git has read it.
     pub fn hash_data(&mut self, data: &[u8], tmp: &Path) -> Result<String, NoAnswer> {
         let mut file = tempfile::NamedTempFile::new_in(tmp).map_err(|_| NoAnswer)?;
         file.write_all(data)
@@ -71,26 +52,19 @@ impl Hasher {
     }
 }
 
-/// `git mktree --batch`: the trees of one publish, each written as one-shot `mktree` writes it. A
-/// `mktree` looks objects up without looking for packs again, so one is started after the fetch
-/// whose packs its trees name.
 #[derive(Debug)]
 pub struct Trees {
     session: Session,
 }
 
 impl Trees {
-    /// A `mktree --batch` in the repository `env` runs git in.
     pub fn start(env: &Env) -> Result<Trees, NoAnswer> {
         Ok(Trees {
             session: Session::start(env, ["mktree", "--batch"])?,
         })
     }
 
-    /// The name of the tree `entries` make (`mktree`'s input: one entry a line, each ending in a
-    /// newline; none for the empty tree), written.
     pub fn make(&mut self, entries: &[u8]) -> Result<String, NoAnswer> {
-        // a blank line ends a tree in batch mode, where one-shot mktree refuses it
         let blank = entries.starts_with(b"\n") || entries.windows(2).any(|w| w == b"\n\n");
         if blank || !(entries.is_empty() || entries.ends_with(b"\n")) {
             return Err(NoAnswer);
@@ -102,24 +76,18 @@ impl Trees {
     }
 }
 
-/// `git update-ref --stdin`: ref updates made as transactions, one after another in one git, each
-/// confirmed before the next.
 #[derive(Debug)]
 pub struct Refs {
     session: Session,
 }
 
 impl Refs {
-    /// An `update-ref --stdin` in the repository `env` runs git in.
     pub fn start(env: &Env) -> Result<Refs, NoAnswer> {
         Ok(Refs {
             session: Session::start(env, ["update-ref", "--stdin"])?,
         })
     }
 
-    /// Applies `commands` (`update-ref --stdin` lines such as `update REF NEW` and `delete REF`) as
-    /// one transaction: all of them, or none and no answer. git ends at a transaction it could not
-    /// commit; this one cannot be used again.
     pub fn apply(&mut self, commands: &[String]) -> Result<(), NoAnswer> {
         let mut request = String::from("start\n");
         for command in commands {
@@ -141,8 +109,6 @@ impl Refs {
     }
 }
 
-/// The next object name from a writer. Once Git has answered outside the protocol, no
-/// later request may read another line from this session.
 fn read_object_name(session: &mut Session) -> Result<String, NoAnswer> {
     let line = session.line()?;
     if let Ok(name) = String::from_utf8(line)
@@ -159,12 +125,10 @@ fn read_object_name(session: &mut Session) -> Result<String, NoAnswer> {
 mod tests {
     use super::*;
 
-    /// A bare repository in a temporary directory, and the environment git runs in there.
     fn repository() -> (tempfile::TempDir, Env) {
         crate::testing::bare("sha1")
     }
 
-    /// A live helper that echoes each input line and waits for the next one.
     fn echo_lines(env: &Env) -> Session {
         Session::start(env, ["-c", "alias.echo-lines=!cat", "echo-lines"]).unwrap()
     }
@@ -214,7 +178,6 @@ mod tests {
             .string()
             .unwrap();
         assert_eq!(tip, commit);
-        // a transaction git cannot commit ends that git: no answer, and none after it
         refs.apply(&[format!("update refs/beads/remote {blob} {blob}")])
             .unwrap_err();
         assert_eq!(
@@ -223,8 +186,6 @@ mod tests {
         );
     }
 
-    /// AW18. An unrepresentable path in a later chunk rejects the whole request before Git
-    /// writes any blob. The same helper can still accept a valid request.
     #[test]
     fn an_invalid_path_after_a_full_chunk_leaves_its_blob_unwritten() {
         let (dir, env) = repository();
@@ -250,8 +211,6 @@ mod tests {
         assert_eq!(hasher.hash(&[&file]).unwrap(), [oid]);
     }
 
-    /// AW17. A bad start or commit acknowledgement reaps the live ref writer immediately.
-    /// A later transaction cannot use the complete acknowledgement pair queued behind it.
     #[test]
     fn a_malformed_acknowledgement_reaps_the_ref_writer_before_retry() {
         let (_dir, env) = crate::testing::scratch();
@@ -271,8 +230,6 @@ mod tests {
         }
     }
 
-    /// A malformed complete answer reaps the helper before returning, even if nobody retries.
-    /// A later hash cannot consume the valid answer queued behind it (AW11, AW13).
     #[test]
     fn a_malformed_batch_reply_cannot_answer_a_later_hash() {
         let (_dir, env) = crate::testing::scratch();

@@ -1,7 +1,3 @@
-//! Checks the ancestry index against a bitset reference on hostile histories: attempts based on
-//! arbitrary earlier events, copied identities breaking journal chains, quarantined ids and
-//! missing causes.
-
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::id::EventId;
@@ -32,8 +28,6 @@ fn event(id: &str, replica: &str, deps: &[String], text: &str) -> Value {
     Value::from(event)
 }
 
-/// A hostile history of `count` events on four machines, about half of them in attempt files; and
-/// ids nobody wrote, which some events name.
 fn history(rng: &mut Rng, count: usize) -> (Journal, Vec<EventId>) {
     let mut ids: Vec<String> = Vec::new();
     let mut last: Vec<Option<usize>> = vec![None; REPLICAS.len()];
@@ -44,7 +38,6 @@ fn history(rng: &mut Rng, count: usize) -> (Journal, Vec<EventId>) {
         let replica = rng.below(REPLICAS.len());
         let attempt = rng.chance(50);
         let mut deps = Vec::new();
-        // Usually the writer's own latest event; an attempt often builds on nothing of its own.
         if let Some(previous) = last.get(replica).copied().flatten()
             && rng.chance(if attempt { 40 } else { 95 })
         {
@@ -68,7 +61,6 @@ fn history(rng: &mut Rng, count: usize) -> (Journal, Vec<EventId>) {
             segments[replica].push(value);
         }
         if rng.chance(2) {
-            // The same id with other contents: quarantined.
             attempts.push((replica, event(&name, REPLICAS[replica], &deps, "y")));
         }
         ids.push(name);
@@ -87,8 +79,6 @@ fn history(rng: &mut Rng, count: usize) -> (Journal, Vec<EventId>) {
     (journal, missing)
 }
 
-/// `saw` as the bitsets answered it: every event's furthest position in each machine's journal, and
-/// the set of unsequenced events in its past, built in causal order as the old replay did.
 fn bitset_saw(journal: &Journal) -> impl Fn(EventId, EventId) -> bool + '_ {
     let (ordered, _) = causal_order(journal.settled().unwrap());
     let mut seq: HashMap<EventId, (usize, usize)> = HashMap::new();
@@ -180,7 +170,6 @@ fn every_answer_is_the_bitsets_answer_on_hostile_histories() {
             wider += 1;
         }
     }
-    // Most histories need more chains than machines: the index is not leaning on their shape.
     assert!(
         wider > 12,
         "{wider} of 24 histories needed more chains than machines"
@@ -189,7 +178,6 @@ fn every_answer_is_the_bitsets_answer_on_hostile_histories() {
 
 #[test]
 fn a_valid_history_needs_a_chain_per_machine_that_writes_attempts() {
-    // Every event builds on everything its writer holds, as `Tx.emit` writes them.
     let mut journal = Journal::new();
     let mut heads: Vec<String> = Vec::new();
     for n in 0..600 {

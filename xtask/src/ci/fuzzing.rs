@@ -1,11 +1,5 @@
-//! The fuzz targets (roll-k2wy.14.4): every target fuzz/Cargo.toml declares runs nightly, in a step
-//! of its own after the corpus is seeded, for a budget the job's timeout leaves room for, on the
-//! nightly fuzz/ pins for itself alone; the input of a crash is kept, and so is the corpus; and
-//! every push checks, lints and runs cargo-deny on the targets.
-
 use super::{job, read, step_with, workflow};
 
-/// What `name: ...` gives in `lines`.
 fn field<'w>(lines: &[&'w str], name: &str) -> &'w str {
     let prefix = format!("{name}: ");
     (lines.iter())
@@ -13,7 +7,6 @@ fn field<'w>(lines: &[&'w str], name: &str) -> &'w str {
         .unwrap_or_else(|| panic!("no {name} in {lines:?}"))
 }
 
-/// The number `name: N` gives in `lines`.
 fn number(lines: &[&str], name: &str) -> u64 {
     (field(lines, name).trim_matches('"').parse()).unwrap_or_else(|error| panic!("{name}: {error}"))
 }
@@ -35,8 +28,6 @@ fn the_nightly_fuzzes_every_target_for_a_budget_and_keeps_what_crashed() {
     let (head, steps) = job(&nightly, "fuzz");
     let timeout = number(&head, "timeout-minutes");
     let seconds = number(&head, "FUZZ_SECONDS");
-    // libFuzzer takes a budget of 0 for none: the job would run to its timeout and be
-    // cancelled, which keeps nothing. Building, seeding and minimizing get ten minutes.
     assert!(
         seconds > 0,
         "FUZZ_SECONDS is 0, which libFuzzer reads as no limit"
@@ -75,7 +66,6 @@ fn the_nightly_fuzzes_every_target_for_a_budget_and_keeps_what_crashed() {
         }
         runs.push(at);
     }
-    // A crash in one target leaves the others to run; each runs whatever the one before did.
     let first = runs.iter().min().copied().unwrap_or_default();
     for at in runs.iter().filter(|at| **at != first) {
         assert!(steps[*at].contains(&"        if: ${{ !cancelled() }}"));
@@ -87,7 +77,6 @@ fn the_nightly_fuzzes_every_target_for_a_budget_and_keeps_what_crashed() {
             .iter()
             .any(|line| line.contains("actions/upload-artifact@"))
     );
-    // The nightly is pinned for fuzz/ alone: the main workspace keeps its own toolchain.
     let pinned = read("fuzz/rust-toolchain.toml");
     assert!(
         pinned.contains("channel = \"nightly-20"),
@@ -105,12 +94,8 @@ fn the_nightly_keeps_the_corpus_it_grew_and_what_failed() {
     let runs: Vec<usize> = (0..steps.len())
         .filter(|at| (steps[*at].iter()).any(|line| line.contains("-max_total_time=")))
         .collect();
-    // Only a target that ran clean is merged: the merge passes over an input that crashes,
-    // which the corpus keeps, with what failed, until a fix makes it pass.
     let merged = step_with(&steps, &["cargo fuzz run \"$target\"", "-merge=1"]);
     let minimizing = steps[merged].join("\n");
-    // every target fuzz/Cargo.toml declares, as it has a run step of its own: one the loop missed
-    // would be fuzzed each night and its corpus never minimized, nor what failed kept in it
     let manifest = read("fuzz/Cargo.toml");
     let looped = format!("for target in {}; do", targets(&manifest).join(" "));
     assert!(
@@ -126,8 +111,6 @@ fn the_nightly_keeps_the_corpus_it_grew_and_what_failed() {
         "the corpus is kept before it grows, or minimized after it is kept"
     );
     assert!(steps[saved].contains(&"        if: ${{ !cancelled() }}"));
-    // Each night's corpus under a key of its own, the newest of them restored: a constant key
-    // would be saved once and never again, and the corpus would stop growing.
     let key = field(&steps[saved], "key");
     assert_eq!(field(&steps[restored], "key"), key);
     assert_eq!(
@@ -144,7 +127,6 @@ fn the_nightly_keeps_the_corpus_it_grew_and_what_failed() {
     );
 }
 
-/// The `[[package]]` entry `lock` holds for `name`.
 fn locked<'l>(lock: &'l str, name: &str) -> &'l str {
     let head = format!("[[package]]\nname = \"{name}\"\n");
     let at = lock
@@ -156,9 +138,6 @@ fn locked<'l>(lock: &'l str, name: &str) -> &'l str {
 
 #[test]
 fn the_fuzz_lock_holds_beadroll_core_as_the_root_lock_does() {
-    // CI checks fuzz/ --locked: a release's version bump, or a dependency beadroll-core gains,
-    // that only the root's lock took would turn every push red. fuzz/ builds none of
-    // beadroll-core's dev-dependencies.
     let manifest = read("crates/beadroll-core/Cargo.toml");
     let dev: Vec<&str> = (manifest
         .split("[dev-dependencies]\n")
@@ -207,8 +186,6 @@ fn every_push_checks_lints_and_denies_the_fuzz_targets() {
     step_with(&fmt, &["run: rustfmt --check", "fuzz/fuzz_targets/"]);
 }
 
-/// The lints a fuzz target breaks by design, which fuzz/ leaves out of the main workspace's: it
-/// fails by panicking, for libFuzzer to keep the input, and prints what it found.
 const LEFT_OUT: [&str; 5] = [
     "unwrap_used",
     "expect_used",
@@ -217,8 +194,6 @@ const LEFT_OUT: [&str; 5] = [
     "print_stderr",
 ];
 
-/// The lint lines of `manifest`'s tables whose headers `tables` name, as `group: name = level`,
-/// comments left out, in their order.
 fn lint_lines(manifest: &str, tables: [&str; 2]) -> Vec<String> {
     let mut found = Vec::new();
     let mut group = None;
@@ -237,10 +212,6 @@ fn lint_lines(manifest: &str, tables: [&str; 2]) -> Vec<String> {
     found
 }
 
-/// fuzz/ is its own workspace and cannot inherit the main one's lints, so it keeps a copy: every
-/// one of them, at the same level, but those a fuzz target breaks by design. A lint added to the
-/// workspace and not to fuzz/ fails here, as fuzz/ took only one of them for as long as nothing
-/// compared the two.
 #[test]
 fn the_fuzz_targets_keep_the_workspaces_lints() {
     let workspace = lint_lines(

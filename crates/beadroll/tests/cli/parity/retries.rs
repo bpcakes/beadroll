@@ -1,14 +1,9 @@
-//! An accepted request is never applied twice when retried by the same actor on the same home,
-//! including after sync, a later failure, takeover or a stop after confirmation. Changed request
-//! content is a new request. `parity::receipts` separately pins the signature bytes.
-
 use std::process::Output;
 
 use beadroll_test_support::{Json, Machine, parse_json};
 
 use super::receipts::{CRASH_AFTER, call, ok, receipts, tracker};
 
-/// The claiming update whose acknowledgement is lost, its description on standard input.
 const RETRIED: [&str; 7] = [
     "update",
     "ex-a",
@@ -19,7 +14,6 @@ const RETRIED: [&str; 7] = [
     "-",
 ];
 
-/// The code of a failed `bead ... --json`.
 fn code(out: &Output) -> String {
     assert_eq!(
         out.status.code(),
@@ -31,7 +25,6 @@ fn code(out: &Output) -> String {
     error["error"]["code"].as_str().expect("a code").to_owned()
 }
 
-/// The ops machine a's actor wrote on ex-a, as `log` lists them.
 fn ops_by_a(a: &Machine) -> Vec<String> {
     let log = ok(a, &["log", "ex-a", "--limit", "0"]);
     log.as_array()
@@ -42,20 +35,12 @@ fn ops_by_a(a: &Machine) -> Vec<String> {
         .collect()
 }
 
-/// How the first run leaves the store when the retry comes.
 #[derive(Clone, Copy, Debug)]
 enum Switch {
-    /// It syncs first: no ownership is pending, and the accepted attempt's receipt is kept.
     AfterSync,
-    /// It stops with the accepted attempt still pending, for the retry to settle.
     Outstanding,
 }
 
-/// Machine a leaves an accepted claiming update whose acknowledgement was lost; machine b edits the
-/// issue after it; a syncs (or, `Outstanding`, leaves the attempt pending). Then a runs again as
-/// the same actor: another actor's identical command is refused, and the retry is recognised and
-/// retired without applying anything again, so the newer edit stands, the claim stays the actor's,
-/// and nothing is left pending or damaged.
 fn retried(switch: Switch) {
     let sandbox = crate::sandbox();
     let (a, b) = (Machine::new(&sandbox, "a"), Machine::new(&sandbox, "b"));
@@ -86,7 +71,6 @@ fn retried(switch: Switch) {
     let elsewhere = [("BEAD_THREAD", "other-thread")];
     let refused = call(&a, &other, "from stdin\n", &elsewhere);
     assert_eq!(code(&refused), "ALREADY_CLAIMED");
-    // a later command of the actor that fails leaves the receipt in place
     let failed = call(&a, &["claim", "ex-zzz", "--json"], "", &[]);
     assert_eq!(code(&failed), "ISSUE_NOT_FOUND");
     assert_eq!(receipts(&a).len(), 1);
@@ -118,8 +102,6 @@ fn an_outstanding_request_is_settled_and_recognised() {
     retried(Switch::Outstanding);
 }
 
-/// The same command with other content on standard input is another request: it is applied, and
-/// the receipt the first run left is dropped as stale once it has gone through, as is its own.
 #[test]
 fn changed_content_is_a_new_request() {
     let sandbox = crate::sandbox();
@@ -135,13 +117,9 @@ fn changed_content_is_a_new_request() {
     let shown = &ok(&a, &["show", "ex-a"])[0];
     assert_eq!(shown["description"].as_str(), Some("changed\n"));
     assert_eq!(ops_by_a(&a), ["create", "claim", "set", "set"]);
-    // the stale receipt is dropped, and the new request's goes with its attempt once it counts
     assert!(receipts(&a).is_empty(), "a receipt was kept");
 }
 
-/// Machine a leaves an accepted claim whose acknowledgement was lost, and machine b takes the
-/// issue over before a runs again: a's retry is recognised, applies nothing, and says the claim it
-/// answers for has moved on.
 #[test]
 fn a_retry_answers_for_a_claim_that_moved_on() {
     let sandbox = crate::sandbox();
@@ -164,8 +142,6 @@ fn a_retry_answers_for_a_claim_that_moved_on() {
     assert!(receipts(&a).is_empty(), "{retired}");
 }
 
-/// Stop after confirmation but before pending-twin removal, then retry as the same actor. The
-/// request must be recognised. This requires a failpoint from the current build.
 #[test]
 fn a_request_confirmed_before_a_stop_is_recognised() {
     let sandbox = crate::sandbox();

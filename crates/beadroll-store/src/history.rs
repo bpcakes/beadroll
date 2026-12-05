@@ -1,6 +1,3 @@
-//! A disposable cache of settled history metadata in causal order. A hit checks every journal
-//! file's identity; a miss reads and settles the journal exactly as `load_journal` does.
-
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
@@ -16,10 +13,6 @@ use crate::{
 
 const MAGIC: &[u8] = b"bead history 2\n";
 
-/// Settled events in causal order, keeping only the metadata `log` prints. The journal remains
-/// the source: a changed, missing or unreadable file, another build, a damaged cache or an
-/// unsettled filesystem timestamp makes this read the journal again. Cache writes are optional
-/// and never fail the read. Pending attempts are never included.
 pub fn history(ws: &Workspace) -> Result<Vec<HistoryEntry>, Error> {
     let segments = segment_files(ws)?;
     ws.settings.failpoints.hit("journal.after-enumerate");
@@ -57,8 +50,6 @@ fn cached(
     let (bytes, file) = read_keyed(path).ok()?;
     let mut stamp = Stamp::new(ws)?;
     let written = file?.written();
-    // Take segment identities before the fresh attempt listing: an attempt is placed before
-    // a writer appends anything that depends on it, as in the journal reader.
     for path in segments {
         stamp.settled(path, FileKey::of(path)?, written)?;
     }
@@ -79,8 +70,6 @@ fn cached(
 #[cfg(test)]
 mod tests;
 
-/// Fingerprint the files actually read, never a later stat of them: a concurrent replacement
-/// must not label old rows with the replacement's identity.
 fn loaded_stamp(
     ws: &Workspace,
     segments: &[std::path::PathBuf],

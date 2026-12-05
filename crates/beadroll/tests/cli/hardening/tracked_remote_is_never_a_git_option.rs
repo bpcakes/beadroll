@@ -1,10 +1,5 @@
-//! G01: a tracked `remote` starting with `-` reached git as an option, so
-//! `--upload-pack=<cmd>` ran a command.
-
 use beadroll_test_support::{Machine, git, json, json_line, printed_id};
 
-/// G01: a committed .beadroll.json `remote` beginning with `--upload-pack=` reaches `git fetch`
-/// as an option, so `bead claim` and `bead sync` run the command it names.
 #[test]
 fn tracked_remote_that_looks_like_an_option_runs_nothing() {
     let sandbox = crate::sandbox();
@@ -40,7 +35,6 @@ fn tracked_remote_that_looks_like_an_option_runs_nothing() {
         "an option-shaped remote cannot be a successful coordination remote"
     );
 
-    // The fix must keep honest remotes working, including a relative path that begins with '-'.
     let b = Machine::new(&sandbox, "g01c");
     let bare = b.checkout().join("-coord.git");
     let bare_text = bare.to_str().expect("a UTF-8 path");

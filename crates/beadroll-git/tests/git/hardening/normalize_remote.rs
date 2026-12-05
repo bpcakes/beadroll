@@ -1,5 +1,3 @@
-//! V7: spellings of one remote share an id; ports stay distinct.
-
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
@@ -14,9 +12,6 @@ fn distinct(urls: &[&str]) -> usize {
     set.len()
 }
 
-/// normalize_remote reduces one repository's usual spellings (scp, ssh://, https with .git and a
-/// trailing slash, an https user part, host case, git://, git+ssh://) to one string, and keeps
-/// distinct ports apart.
 #[test]
 fn spellings_of_one_remote_share_an_id_and_ports_separate() {
     let same = [

@@ -1,13 +1,3 @@
-//! What a write-back may copy, and what it must write again (roll-lqjj.44, step 4 of X17): every
-//! issue whose record changed since the projection was read back is one the projection marked,
-//! every issue it read back keeps its position, and every event it read back keeps its record. A
-//! write-back that copied the bytes of an issue it did not mark would copy them stale, and the next
-//! command would read them as current; [`check`] finds such an issue at the extension that changed
-//! it, on every history the differential tests extend, and [`Exercised`] keeps the generator
-//! drawing every path by which an extension changes an issue. The marks are kept tight too: an
-//! extension marks only issues its records are about and issues waiting for a key a create among
-//! them brings ([`Projection::about`]), or the write-back would gain nothing.
-
 use std::collections::{BTreeMap, HashMap};
 
 use super::super::codec::Writer;
@@ -20,26 +10,18 @@ use crate::json::Value;
 use crate::projection::tests::HistoryKind;
 use crate::state::{Issue, Knowledge, TextPlace, Texts};
 
-/// The place a record gives texts written nowhere yet: no texts written have it, so an issue whose
-/// texts are to be placed anew always has a record of its own.
 const ANEW: TextPlace = TextPlace {
     at: u64::MAX,
     len: u32::MAX,
     sum: [0xff; 16],
 };
 
-/// An issue's record as a write-back writes it, alone: with a writer of its own, so that its names
-/// and values are written in it, and the record says what the issue is, where its texts are and who
-/// wrote the events behind its registers with several entries, as `knowledge` knows them, whatever
-/// the issues before it hold.
 pub(super) fn record_of(issue: &Issue, knowledge: &Knowledge) -> Vec<u8> {
     let mut w = Writer::default();
     write_issue(&mut w, issue, ANEW, knowledge);
     w.finish()
 }
 
-/// What a projection holds, record by record: each issue's id and record and whether it is marked
-/// ([`marked`]), each event's record, by position, and how many copies were renamed.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Records {
     issues: Vec<(EventId, Vec<u8>)>,
@@ -67,9 +49,6 @@ impl Records {
     }
 }
 
-/// What changed of the records `read` in `now`: the positions of the issues whose record differs,
-/// the first position that holds another issue or none, and the first event whose record differs or
-/// is gone.
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct Changed {
     pub(super) issues: Vec<usize>,
@@ -97,19 +76,10 @@ pub(super) fn changed(read: &Records, now: &Records) -> Changed {
     out
 }
 
-/// Whether the issue at position `at` of `projection` is one a write-back writes again rather than
-/// copies ([`crate::state::Issues::changed`]).
 pub(super) fn marked(projection: &Projection, at: usize) -> bool {
     projection.state.issues.changed(at)
 }
 
-/// What the extensions the differential tests checked changed: of the issues read back, those a
-/// record about them changed, by what the record does, and those no record is about, which a
-/// create of a key they waited for bound; the issues created and the copies renamed; the issues
-/// whose texts are to be placed anew; the issues read back whose texts were read in and whose record
-/// stayed as read; the events taken in after a read back; and of the issues read back, how many
-/// each extension marked and how many it changed, and how many were marked at a check while their
-/// record was still the one read back.
 #[derive(Debug, Default)]
 pub(in super::super) struct Exercised {
     pub(super) checked: usize,
@@ -126,7 +96,6 @@ pub(in super::super) struct Exercised {
 }
 
 impl Exercised {
-    /// Adds `other`'s counts.
     pub(super) fn add(&mut self, other: &Exercised) {
         self.checked += other.checked;
         self.marks += other.marks;
@@ -143,8 +112,6 @@ impl Exercised {
         self.appended += other.appended;
     }
 
-    /// Whether the clean differential histories drew every path, about half as often as they do, and
-    /// marked hardly an issue whose record had not changed (none, as they are drawn now).
     pub(super) fn enough(&self) {
         let by = |what: &str| self.by.get(what).copied().unwrap_or(0);
         assert!(
@@ -168,7 +135,6 @@ impl Exercised {
     }
 }
 
-/// What a record does, as [`Exercised`] counts it.
 fn kind(op: &str) -> &'static str {
     match op {
         "set" => "set",
@@ -182,12 +148,6 @@ fn kind(op: &str) -> &'static str {
     }
 }
 
-/// Checks `after`, a projection read back as `read` and extended by `records` from `before`: every
-/// issue whose record changed since it was read back is marked, every issue read back is where it
-/// was, and every event read back has its record still; an issue changed that no record is about
-/// is one that waited for the key a create among them brings (`about`, [`Projection::about`]), and
-/// so is every issue read back that the extension marked and no record is about. Counts what the
-/// extension changed and marked.
 pub(super) fn check(
     read: &Records,
     before: &Records,
@@ -234,7 +194,7 @@ pub(super) fn check(
         .count();
     for at in this.issues {
         let Some((uid, _)) = read.issues.get(at) else {
-            continue; // created since it was read back: written whole whatever happens
+            continue;
         };
         match ops.get(uid) {
             Some(kinds) => {
@@ -260,10 +220,6 @@ pub(super) fn check(
     tally.appended += now.events.len() - before.events.len();
 }
 
-/// Reads in, now and then, the texts of a few issues of `projection` besides those a batch is
-/// about, as a command that prints them reads them in, from `file`: so that the tests see issues
-/// whose texts were read in and that nothing else changed. Draws from a `coin` of its own, so that
-/// the world's draws stay as they were.
 pub(super) fn read_more(projection: &mut Projection, file: &[u8], coin: &mut super::Rng) {
     if !coin.chance(30) {
         return;
@@ -276,8 +232,6 @@ pub(super) fn read_more(projection: &mut Projection, file: &[u8], coin: &mut sup
     super::read_in(projection.state_mut(), file, Some(picked));
 }
 
-/// What a track's projection holds before an extension, once a few more texts are read in
-/// ([`read_more`]), when it was read back as `read`: what [`checked`] compares with.
 pub(super) fn ahead(
     projection: &mut Projection,
     file: &[u8],
@@ -288,7 +242,6 @@ pub(super) fn ahead(
     read.map(|_| Records::of(projection))
 }
 
-/// [`check`], when the projection extended was read back as `read` and held `ahead` before.
 pub(super) fn checked(
     read: Option<&Records>,
     ahead: Option<Records>,
@@ -302,7 +255,6 @@ pub(super) fn checked(
     }
 }
 
-/// A projection of the clean history of `seed`, read back.
 fn read_back(seed: u64) -> Projection {
     let journal = super::super::journal_of(history(seed, 30, HistoryKind::Valid));
     let (encoded, _) = project(journal).unwrap().encode(0);
@@ -314,27 +266,22 @@ fn an_issue_changed_moved_or_an_event_changed_is_seen() {
     let mut projection = read_back(7);
     let read = Records::of(&projection);
     assert_eq!(changed(&read, &read), Changed::default());
-    // one field of the third issue
     let uid = *projection.state.issues.get_index(2).unwrap().0;
     let issue = projection.state.issues.get_mut(&uid).unwrap();
     issue.stamps.updated_at = Value::from("2026-10-17T00:00:00Z");
     let now = Records::of(&projection);
     assert_eq!(changed(&read, &now).issues, [2]);
-    // its texts to be placed anew
     let mut placed = read_back(7);
     placed.state.issues.get_mut(&uid).unwrap().texts = Texts::Here;
     assert_eq!(changed(&read, &Records::of(&placed)).issues, [2]);
-    // the first two issues in each other's places
     let mut moved = read.clone();
     moved.issues.swap(0, 1);
     assert_eq!(changed(&read, &moved).moved, Some(0));
-    // the fifth event's machine
     let knowledge = &mut projection.state.knowledge;
     let (id, event) = knowledge.events.get_index_mut(4).unwrap();
     let deps = event.deps().into();
     *event = Event::applied(*id, deps, "elsewhere".into(), event.shared_actor().cloned());
     assert_eq!(changed(&read, &Records::of(&projection)).event, Some(4));
-    // an event gone
     let mut fewer = read.clone();
     fewer.events.pop();
     assert_eq!(changed(&read, &fewer).event, Some(read.events.len() - 1));

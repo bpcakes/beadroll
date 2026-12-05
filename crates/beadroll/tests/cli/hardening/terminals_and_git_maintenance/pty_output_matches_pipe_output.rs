@@ -1,6 +1,3 @@
-//! What bead prints on a terminal is what it prints into a pipe, and hostile text reaches neither
-//! raw.
-
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
@@ -15,30 +12,22 @@ use rustix::process::{Pid, Signal, kill_process};
 
 use super::script;
 
-/// Which terminal output style the test requests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ColorMode {
-    /// Colour off (`NO_COLOR`): a terminal shows what a pipe does.
     Plain,
-    /// Colour on: the same output once bead's own colour codes are taken out.
     Colored,
 }
 
-/// A pseudo-terminal not controlled by bead. `script` owns the master and a placeholder sleep is
-/// session leader; bead runs on the slave outside that session. A thread drains script's stdout.
-/// Keep script's stdin pipe open to avoid an echoed end-of-file on the terminal.
 struct Terminal {
     script: Child,
     input: Option<ChildStdin>,
     output: Option<Drained>,
     errors: Option<Drained>,
-    /// The placeholder, until `close` ends it.
     holder: Option<Pid>,
     slave: PathBuf,
 }
 
 impl Terminal {
-    /// A new terminal. The placeholder writes its pid and the slave's path to `ready`.
     fn open(ready: &Path) -> Terminal {
         let staged = ready.with_extension("staged");
         let line = format!(
@@ -84,7 +73,6 @@ impl Terminal {
         terminal
     }
 
-    /// The slave, for reading and writing, never as the test's controlling terminal.
     fn slave(&self) -> File {
         OpenOptions::new()
             .read(true)
@@ -94,8 +82,6 @@ impl Terminal {
             .unwrap_or_else(|error| panic!("{}: {error}", self.slave.display()))
     }
 
-    /// Everything written to the terminal. The placeholder ends, and with it the last hold on the
-    /// slave once bead has ended too: script copies what is left and exits.
     fn close(mut self) -> Vec<u8> {
         let holder = self.holder.take().expect("an open terminal");
         kill_process(holder, Signal::KILL).expect("the placeholder ends");
@@ -110,7 +96,6 @@ impl Terminal {
 }
 
 impl Drop for Terminal {
-    /// A test that failed half way leaves neither script nor its placeholder behind.
     fn drop(&mut self) {
         if let Ok(None) = self.script.try_wait() {
             if let Some(holder) = self.holder.take() {
@@ -122,7 +107,6 @@ impl Drop for Terminal {
     }
 }
 
-/// The exit code, or the negated signal number.
 fn returncode(status: ExitStatus) -> i32 {
     status
         .code()
@@ -130,7 +114,6 @@ fn returncode(status: ExitStatus) -> i32 {
         .expect("an exit code or a signal")
 }
 
-/// `bytes` with every CRLF made LF: `bytes.replace(b"\r\n", b"\n")`.
 fn lf(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
     let mut rest = bytes;
@@ -146,8 +129,6 @@ fn lf(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
-/// A character the terminal must never receive raw: the test's `raw` pattern, C0 but LF, DEL and
-/// C1, LS and PS, the directional marks, embeddings, overrides and isolates.
 fn raw(c: char) -> bool {
     matches!(
         u32::from(c),
@@ -163,8 +144,6 @@ fn raw(c: char) -> bool {
     )
 }
 
-/// Runs `bead ARGS` from `machine` with `env`, null input, piped output and a 60-second timeout:
-/// returns how it ended and what it printed.
 fn piped(
     machine: &Machine,
     args: &[String],
@@ -193,9 +172,6 @@ fn piped(
     (status, stdout, stderr)
 }
 
-/// `bead ARGS` from `machine` with `env`, its standard input and output on one new terminal and
-/// its standard error on another (`ready` names their placeholders' notes): how it ended and what
-/// each terminal showed.
 fn on_terminals(
     machine: &Machine,
     args: &[String],
@@ -215,7 +191,6 @@ fn on_terminals(
         .stdout(out_slave)
         .stderr(err_terminal.slave());
     let mut child = command.spawn().expect("bead starts");
-    // The test keeps no hold on the slaves: only bead and the placeholders have them open.
     drop(command);
     let Some(status) = exited_within(&mut child, Duration::from_secs(60)) else {
         let _ = child.kill();
@@ -225,14 +200,6 @@ fn on_terminals(
     (status, out_terminal.close(), err_terminal.close())
 }
 
-/// Verified (V8): under a PTY (stdout and stderr on two separate PTYs) human output equals the
-/// pipe output modulo CRLF, no raw C0/C1/bidi/LS/PS character reaches the terminal, errors go only
-/// to stderr and exit codes match. The review ran 25 commands under 3 locales (75 runs) over
-/// hostile titles, descriptions, labels, comments and a claim thread: exit codes equal 75/75,
-/// stderr equal 75/75, stdout equal 69/75 (the 6 differences are `help create` / `create --help`,
-/// finding ENV-2, not exercised here); only U+061C (ENV-3, not in this fixture) reached the PTY
-/// raw; 0 tracebacks; all 15 error runs had empty stdout; the 5000-char and wide/combining titles
-/// were byte-identical.
 #[test]
 fn pty_output_matches_pipe_output_and_escapes_hostile_text() {
     let sandbox = crate::sandbox();
@@ -277,8 +244,6 @@ fn pty_output_matches_pipe_output_and_escapes_hostile_text() {
         words(&["show", "ex-nope\x1b[31m"]),
         words(&["bogus\x1b]0;x\x07"]),
     ];
-    // with colour off a terminal shows what a pipe does, byte for byte; with it on, the same once
-    // bead's own colour codes are taken out, and nothing else raw (roll-dih8.23)
     let modes = [ColorMode::Plain, ColorMode::Colored];
     let runs = commands
         .iter()
@@ -338,7 +303,6 @@ fn pty_output_matches_pipe_output_and_escapes_hostile_text() {
     }
 }
 
-/// `machine`'s environment on a colour terminal, with colour on or turned off (`NO_COLOR`).
 fn environment(machine: &Machine, coloured: ColorMode) -> BTreeMap<OsString, OsString> {
     let mut env = machine.env(None, "codex");
     for colour in ["NO_COLOR", "CLICOLOR", "CLICOLOR_FORCE", "TERM"] {
@@ -351,7 +315,6 @@ fn environment(machine: &Machine, coloured: ColorMode) -> BTreeMap<OsString, OsS
     env
 }
 
-/// `bytes` without bead's colour codes (`ESC [`, digits and semicolons, `m`).
 fn uncoloured(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
     let mut at = 0;

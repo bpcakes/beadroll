@@ -1,5 +1,3 @@
-//! `bead show`: issues in full, and how a human reads them.
-
 use std::ffi::OsString;
 
 use beadroll_core::event::status;
@@ -12,14 +10,9 @@ use beadroll_store::merged_into_default;
 
 use super::{Context, Failure, Line, Outcome, Tone, need_tracker, resolve_arg, view_of, written};
 
-/// The issues `ids` name in full, each with whether the commit that closed it is on the default
-/// branch.
 pub(crate) fn show(ctx: &Context<'_>, ids: &[OsString]) -> Result<Outcome, Failure> {
     let st = view_of(ctx.ws, ids)?;
     need_tracker(&st)?;
-    // Every key is resolved first, so that what their details share (the issues that depend on
-    // them, roll-lqjj.20, and readiness, roll-lqjj.24) is found once for all of them; a key that
-    // names no issue still fails where it stands, after the issues before it.
     let issues: Vec<_> = ids.iter().map(|key| resolve_arg(&st, key)).collect();
     let details = st.details_of(
         issues
@@ -27,9 +20,6 @@ pub(crate) fn show(ctx: &Context<'_>, ids: &[OsString]) -> Result<Outcome, Failu
             .filter_map(|issue| issue.as_ref().ok())
             .copied(),
     );
-    // Whether each closing commit is on the default branch is asked of git once for all of them
-    // (roll-lqjj.26): the commits of the issues before the first key that names none, where the
-    // command stops.
     let closing: Vec<Option<String>> = (issues.iter())
         .map_while(|issue| issue.as_ref().ok())
         .map(|issue| closing_commit(issue))
@@ -56,8 +46,6 @@ pub(crate) fn show(ctx: &Context<'_>, ids: &[OsString]) -> Result<Outcome, Failu
     Ok(Outcome::new(result, lines).answered_from(st))
 }
 
-/// The commit a closed issue's detail shows under `closed_on`, empty when it names none; `None` for
-/// an issue that is not closed or shows no `closed_on`.
 fn closing_commit(issue: &Issue) -> Option<String> {
     let place = issue.closed_on().filter(|place| place.truthy())?;
     let commit = (place.get("commit"))
@@ -66,29 +54,24 @@ fn closing_commit(issue: &Issue) -> Option<String> {
     (issue.status() == status::CLOSED).then(|| commit.unwrap_or_default())
 }
 
-/// The member `key` rendered as text, or an empty string when absent.
 fn field(item: &Object, key: &str) -> String {
     item.get(key).map(str_of).unwrap_or_default()
 }
 
-/// The member `key` of an object value.
 fn member<'v>(value: Option<&'v Value>, key: &str) -> Option<&'v Value> {
     value.and_then(|v| v.get(key))
 }
 
-/// The first `n` Unicode scalar values of `text`.
 fn head(text: &str, n: usize) -> String {
     text.chars().take(n).collect()
 }
 
-/// The value as text, substituting `default` when it is falsy.
 fn or(value: Option<&Value>, default: &str) -> String {
     value
         .filter(|v| v.truthy())
         .map_or_else(|| default.to_owned(), str_of)
 }
 
-/// An issue's lines, as `show` prints it for a human.
 pub(super) fn lines_of(item: &Object) -> Vec<Line> {
     let (first, rest) = summary(item);
     let mut lines = vec![first];
@@ -100,11 +83,8 @@ pub(super) fn lines_of(item: &Object) -> Vec<Line> {
     lines
 }
 
-/// What starts each line of an issue after its first.
 const INDENT: &str = "  ";
 
-/// The fields that are texts someone wrote for a reader: a line break in one is a line break when
-/// it is shown ([`written`]). Every other value is one line, whatever it holds.
 const WRITTEN: [&str; 5] = [
     "description",
     "acceptance_criteria",
@@ -113,7 +93,6 @@ const WRITTEN: [&str; 5] = [
     "close_reason",
 ];
 
-/// The issue's first lines: what it is, where it was worked on and closed, and who holds it.
 fn summary(item: &Object) -> (Line, Vec<String>) {
     let mut lines = Vec::new();
     let status = field(item, "status");
@@ -193,7 +172,6 @@ fn summary(item: &Object) -> (Line, Vec<String>) {
     (first, lines)
 }
 
-/// The issue's texts and other fields, each under its name, and its labels.
 fn texts(item: &Object) -> Vec<Line> {
     let mut lines = Vec::new();
     for name in [
@@ -222,7 +200,6 @@ fn texts(item: &Object) -> Vec<Line> {
     lines
 }
 
-/// The issue's dependencies, both ways.
 fn dependencies(item: &Object) -> Vec<String> {
     let mut lines = Vec::new();
     for dep in list(item, "dependencies") {
@@ -253,7 +230,6 @@ fn dependencies(item: &Object) -> Vec<String> {
     lines
 }
 
-/// The issue's comments: when each was made and by whom, and what it says.
 fn comments(item: &Object) -> Vec<Line> {
     let mut lines = Vec::new();
     for comment in list(item, "comments") {
@@ -267,7 +243,6 @@ fn comments(item: &Object) -> Vec<Line> {
     lines
 }
 
-/// The issue's conflicts, and the claims and ends that lost.
 fn losses(item: &Object) -> Vec<String> {
     let mut lines = Vec::new();
     if let Some(Value::Object(conflicts)) = item.get("conflicts") {
@@ -277,11 +252,9 @@ fn losses(item: &Object) -> Vec<String> {
                 .unwrap_or_default()
                 .iter()
                 .map(|o| {
-                    // each value as JSON
                     let value = o.get("value").unwrap_or(&Value::Null);
                     let shown = json::write(value, Format::COMPACT)
                         .unwrap_or_else(|_| format!("{value:?}"));
-                    // a close's reason, which is what two closes are told apart by
                     let reason = match o.get("close_reason") {
                         Some(reason) => format!(" ({})", str_of(reason)),
                         None => String::new(),
@@ -312,12 +285,10 @@ fn losses(item: &Object) -> Vec<String> {
     lines
 }
 
-/// The items of the list member `key`, none when it is not there.
 fn list<'i>(item: &'i Object, key: &str) -> &'i [Value] {
     item.get(key).and_then(Value::as_array).unwrap_or_default()
 }
 
-/// A member of a value rendered as text, or the empty string when absent.
 fn text_of(value: &Value, key: &str) -> String {
     value.get(key).map(str_of).unwrap_or_default()
 }

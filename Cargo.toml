@@ -1,7 +1,6 @@
-# Cargo.toml (workspace root)
 [workspace]
 resolver = "3"
-members = ["crates/*", "xtask"]           # fuzz/ is its own workspace (cargo-fuzz)
+members = ["crates/*", "xtask"] # fuzz/ is its own workspace
 
 [workspace.package]
 version = "0.2.0"
@@ -9,47 +8,46 @@ edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/bpcakes/beadroll"
-publish = false                             # nothing goes to crates.io: machines build from source
+publish = false
 
 [workspace.dependencies]
-beadroll-core  = { path = "crates/beadroll-core" }    # one version for every crate, above
-beadroll-git   = { path = "crates/beadroll-git" }
+beadroll-core = { path = "crates/beadroll-core" }
+beadroll-git = { path = "crates/beadroll-git" }
 beadroll-store = { path = "crates/beadroll-store" }
-beadroll-sync  = { path = "crates/beadroll-sync" }
-beadroll       = { path = "crates/beadroll" }         # xtask runs bead to count its heap
+beadroll-sync = { path = "crates/beadroll-sync" }
+beadroll = { path = "crates/beadroll" }
 beadroll-test-support = { path = "crates/beadroll-test-support" }
-clap = { version = "4.6", default-features = false, features = ["std", "color", "help", "usage", "error-context", "suggestions", "string", "wrap_help"] }  # the command line, built from cli/spec.rs
+clap = { version = "4.6", default-features = false, features = ["std", "color", "help", "usage", "error-context", "suggestions", "string", "wrap_help"] }
 fastrand = "2"
-hashbrown = { version = "0.17", default-features = false }  # an issue's many edges indexed by their places (roll-lqjj.21): the table indexmap is built on
+hashbrown = { version = "0.17", default-features = false }
 indexmap = "2"
 libc = "0.2"
-nix = { version = "0.31", default-features = false, features = ["user"] }  # ~NAME in BEAD_HOME: getpwnam_r without unsafe code
-regex-lite = "0.1"                          # git message classifiers
-serde = { version = "1", default-features = false, features = ["std"] }  # the Deserialize core's Value implements
-serde_json = { version = "1", features = ["float_roundtrip"] }  # the JSON reader (roll-lqjj.53): floats exact, as the writer prints them; core's writer stays its own
-rustix = { version = "1.1.6", features = ["fs", "process", "system", "termios"] }  # termios: the terminal width help pages wrap at
-sha2 = "0.10"                               # the version pancake-studio, which links beadroll-core, already builds
+nix = { version = "0.31", default-features = false, features = ["user"] }
+regex-lite = "0.1"
+serde = { version = "1", default-features = false, features = ["std"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+rustix = { version = "1.1.6", features = ["fs", "process", "system", "termios"] }
+sha2 = "0.10"
 tempfile = "3"
-textwrap = { version = "0.16", default-features = false, features = ["unicode-width"] }  # bead's own texts, wrapped by display width
+textwrap = { version = "0.16", default-features = false, features = ["unicode-width"] }
 thiserror = "2"
-uuid = { version = "1", features = ["v4"] }  # the random bits of an event id and a machine id; the UUIDv7 layout is identity.rs's own
+uuid = { version = "1", features = ["v4"] }
 
 [workspace.lints.rust]
-unsafe_code = "deny"                        # three documented exceptions, AGENTS.md
-missing_docs = "warn"
+unsafe_code = "deny"
 unreachable_pub = "warn"
 rust_2018_idioms = { level = "warn", priority = -1 }
-unknown_lints = { level = "deny", priority = -10 }              # -D warnings does not catch a stale
-renamed_and_removed_lints = { level = "deny", priority = -10 }  # name in these tables; these do
+unknown_lints = { level = "deny", priority = -10 }
+renamed_and_removed_lints = { level = "deny", priority = -10 }
 
 [workspace.lints.rustdoc]
 broken_intra_doc_links = "deny"
-private_intra_doc_links = "allow"   # docs are for maintainers: a public item names the private one it rests on
+private_intra_doc_links = "allow"
 
 [workspace.lints.clippy]
 fn_params_excessive_bools = "deny"
 cognitive_complexity = "warn"
-mod_module_files = "warn"                   # CI adds -D clippy::mod_module_files
+mod_module_files = "warn"
 too_many_lines = "warn"
 redundant_clone = "deny"
 large_stack_arrays = "deny"
@@ -59,14 +57,14 @@ panic = "deny"
 todo = "deny"
 unimplemented = "deny"
 dbg_macro = "deny"
-print_stdout = "deny"                       # EPIPE-safe output only, AGENTS.md
+print_stdout = "deny"
 print_stderr = "deny"
 allow_attributes_without_reason = "deny"
 undocumented_unsafe_blocks = "deny"
 
 [profile.dev]
-debug = "line-tables-only"                  # test builds are dominated by linking (pancake-studio's note)
+debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 [profile.dev.package.beadroll-core]
-opt-level = 2                               # replay-heavy tests run in-process; keeps the debug suite fast
+opt-level = 2

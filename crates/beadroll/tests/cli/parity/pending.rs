@@ -1,6 +1,3 @@
-//! State retained between commands: pending attempts and receipts settled by sync, invalid
-//! pending files and published counts in `meta.json` (`AGENTS.md`).
-
 use beadroll_test_support::{Machine, code, json_id, parse_json};
 
 mod publication;
@@ -18,17 +15,12 @@ use beadroll_sync::{Link, PublishMode, PushOutcome, Tx, locked};
 use super::json;
 use crate::commands::fixtures::machine_settings;
 
-/// Whether the pending attempt is also published by its fixture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PendingSetup {
-    /// Only written here: the remote never heard of it.
     Local,
-    /// Pushed with the journal too, its answer lost, so it stays pending.
     Published,
 }
 
-/// What settling left of a store's pending attempts: the files in `pending/` by suffix, and whether
-/// the issue is claimed.
 fn settled(machine: &Machine, key: &str) -> (usize, usize, bool) {
     let pending = machine.store().join("pending");
     let names: Vec<String> = std::fs::read_dir(&pending)
@@ -47,8 +39,6 @@ fn settled(machine: &Machine, key: &str) -> (usize, usize, bool) {
     )
 }
 
-/// Sync settles a stopped claim's pending attempt: confirm it if accepted, otherwise fence and
-/// drop it. The pending file is removed; an accepted attempt's receipt remains.
 #[test]
 fn pending_attempts_a_stopped_claim_left_are_settled_by_sync() {
     let cases = [
@@ -69,9 +59,6 @@ fn pending_attempts_a_stopped_claim_left_are_settled_by_sync() {
     }
 }
 
-/// A claim of `issue` by `ws`'s actor written as an ownership command writes it, in-process: the
-/// receipt first, then the pending attempt; with `publish`, pushed with the journal, its answer
-/// lost (the attempt stays pending).
 fn leave_pending(ws: &Workspace, actor: &Value, issue: &str, publish: PendingSetup) {
     let remote = ws.endpoint(None).unwrap().unwrap();
     let mut link = Link::new(ws, &remote).unwrap();
@@ -110,8 +97,6 @@ fn leave_pending(ws: &Workspace, actor: &Value, issue: &str, publish: PendingSet
     .unwrap();
 }
 
-/// Sync settles an attempt and receipt written through the in-process ownership APIs, both after
-/// a lost push acknowledgement and when no push occurred.
 #[test]
 fn pending_attempts_left_in_process_are_settled_by_sync() {
     for (publish, expected) in [(true, (0, 1, true)), (false, (0, 0, false))] {
@@ -141,8 +126,6 @@ fn pending_attempts_left_in_process_are_settled_by_sync() {
     }
 }
 
-/// A pending file that is not an attempt is swept by the store lock's holder; one that cannot be
-/// removed is an IO error naming it, never a silent success, and stays until it can be removed.
 #[test]
 fn an_unremovable_invalid_pending_file_is_an_io_error() {
     let sandbox = crate::sandbox();
@@ -170,16 +153,9 @@ fn an_unremovable_invalid_pending_file_is_an_io_error() {
     assert!(junk.exists(), "the file stays until it can be removed");
 }
 
-/// Expected unpublished counts for a three-event segment with unusual published counts. Falsy
-/// values read as zero; integer arithmetic is exact within an `i128`, an integer beyond a `u64`
-/// or an `i64` reads as a float (roll-lqjj.53; exact to 4,300 digits before) and one beyond an
-/// `i128` is refused (roll-lqjj.53.2); floats truncate and strings parse as whole numbers. A large
-/// negative published count therefore produces a large unpublished count. Omit the count when
-/// nothing is unpublished.
 const COUNTS: [(&str, Option<&str>); 10] = [
     ("-9223372036854775808", Some("9223372036854775811")),
     (
-        // the float -1e30, whole: -1000000000000000019884624838656
         "-999999999999999999999999999999",
         Some("1000000000000000019884624838659"),
     ),
@@ -193,8 +169,6 @@ const COUNTS: [(&str, Option<&str>); 10] = [
     ("[]", Some("3")),
 ];
 
-/// A store of `machine` with one segment of three events, published: its `meta.json`, what that
-/// file held, the segment's path in the store, and the text that records its count.
 fn published_three(machine: &Machine) -> (std::path::PathBuf, String, String, String) {
     json(machine, &["init", "--prefix", "ex"]);
     json(machine, &["create", "one"]);
@@ -210,8 +184,6 @@ fn published_three(machine: &Machine) -> (std::path::PathBuf, String, String, St
     (meta, original, segment, published)
 }
 
-/// Hand-edited published counts in `meta.json` must be interpreted consistently and produce the
-/// expected unpublished warning in both output modes.
 #[test]
 fn unpublished_counts_handle_metadata_json_shapes() {
     let sandbox = crate::sandbox();
@@ -220,7 +192,6 @@ fn unpublished_counts_handle_metadata_json_shapes() {
     for (count, unpublished) in COUNTS {
         let edited = original.replacen(&published, &format!("\"{segment}\": {count}"), 1);
         std::fs::write(&meta, edited).unwrap();
-        // the text itself: a count beyond a u64 is written whole, which no reader keeps exact
         let listed = r.run(["list", "--json"]);
         assert_eq!(listed.returncode(), 0, "{count}: {}", listed.stderr);
         let said = listed.stdout.split("\"unpublished\": ").nth(1);
@@ -238,10 +209,6 @@ fn unpublished_counts_handle_metadata_json_shapes() {
     }
 }
 
-/// A nonnumeric published count returns IO naming the value: text that is not a whole number
-/// (`" 1_0 "`, which read as 10 until roll-lqjj.53.2), or a number beyond what bead counts (the
-/// 44-digit integer reads as the float -1e44, beyond an `i128`). This build-specific error check
-/// uses the package's binary regardless of BEAD_UNDER_TEST.
 #[test]
 fn a_published_count_that_is_not_a_number_is_an_io_error() {
     let sandbox = crate::sandbox();
@@ -267,8 +234,6 @@ fn a_published_count_that_is_not_a_number_is_an_io_error() {
     }
 }
 
-/// AD03: valid i128 inputs can still overflow the caller's subtraction, aggregate or final
-/// attempt increment. None may turn into a default count, panic or partial durable write.
 #[test]
 fn unpublished_count_arithmetic_overflow_is_an_unchanged_store_error() {
     for boundary in ["subtraction", "aggregate", "attempt"] {
@@ -289,7 +254,6 @@ fn unpublished_count_arithmetic_overflow_is_an_unchanged_store_error() {
                 let listed = json(&r, &["list"]);
                 let key = listed["issues"][0]["id"].as_str().unwrap();
                 json(&r, &["claim", key]);
-                // The real accepted attempt is now absent from the edited published map.
                 assert!(
                     durable_inputs(&r.store().join("events"))
                         .iter()
@@ -299,7 +263,6 @@ fn unpublished_count_arithmetic_overflow_is_an_unchanged_store_error() {
             }
             _ => unreachable!(),
         };
-        // Strings preserve the exact i128 values through the JSON reader and typed metadata.
         counts.insert(segment, Value::from(known.to_string()));
         edited.insert("published".into(), Value::from(counts));
         let bytes = write(&Value::from(edited), Format::INDENTED).unwrap();
@@ -329,8 +292,6 @@ fn unpublished_count_arithmetic_overflow_is_an_unchanged_store_error() {
     }
 }
 
-/// AF01: the count is valid before the write and overflows only after its event is committed.
-/// A warning preserves the success and result shape, so a caller has no false failure to retry.
 #[test]
 fn a_committed_write_keeps_its_result_when_the_unpublished_count_overflows() {
     for shape in ["object", "array", "silent", "human", "init"] {
@@ -378,7 +339,6 @@ fn a_committed_write_keeps_its_result_when_the_unpublished_count_overflows() {
         let after = std::fs::read_to_string(&path).unwrap();
         assert!(after.starts_with(&before));
         assert_eq!(after.lines().count(), before.lines().count() + 1, "{shape}");
-        // Merely reading the new state still reports the count error and writes no event.
         let refused = r.run(["list", "--json"]);
         assert_eq!(code(&refused), "IO");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), after);
@@ -392,7 +352,6 @@ fn a_committed_write_keeps_its_result_when_the_unpublished_count_overflows() {
     }
 }
 
-/// A committed write's usual result and a separate, actionable count warning.
 fn assert_count_warning(shape: &str, stdout: &str, stderr: &str) {
     if shape == "human" {
         assert!(stdout.contains("Comment added"));

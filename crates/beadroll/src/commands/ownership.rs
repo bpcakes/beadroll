@@ -1,7 +1,3 @@
-//! `bead claim`, `bead takeover` and `bead release`: ownership, coordinated with the remote
-//! (`beadroll_sync::coordinated`): a claim is exclusive once the remote accepts it, and lasts until
-//! a release, a close or a takeover.
-
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt as _;
@@ -20,20 +16,16 @@ use super::{
     resolve_arg, view_of,
 };
 
-/// The most blockers a claim's note names ([`blocked_notes`]); `bead blocked` lists the rest.
 const BLOCKERS_NAMED: usize = 5;
 
-/// The arguments the coordinated commands share.
 pub(crate) struct OwnershipArgs {
     pub(crate) ids: Vec<OsString>,
     pub(crate) reason: Option<OsString>,
     pub(crate) network: NetworkMode,
     pub(crate) remote: Option<OsString>,
-    /// The parsed command line as the receipt names it (`Namespace::asked`).
     pub(crate) asked: String,
 }
 
-/// The note describing how a claim was made.
 pub(crate) fn claim_note(mode: Mode) -> &'static str {
     match mode {
         Mode::Online => "confirmed",
@@ -42,9 +34,6 @@ pub(crate) fn claim_note(mode: Mode) -> &'static str {
     }
 }
 
-/// A coordinated command's receipt signature: actor, args and request as spaced JSON with sorted
-/// keys. The exact bytes are a compatibility contract so a retry recognises a receipt written by
-/// another version.
 pub(crate) fn command_signature(actor: &Actor, asked: &str, request: Option<&Value>) -> String {
     let json = |value: &Value| write(value, Format::SORTED_ASCII).unwrap_or_default();
     let request = request.map_or_else(|| "null".to_owned(), json);
@@ -54,8 +43,6 @@ pub(crate) fn command_signature(actor: &Actor, asked: &str, request: Option<&Val
     )
 }
 
-/// The claim step `claim`, `takeover` and `update --claim` share: the actor, the issues it names,
-/// and the takeover's reason, if it is one.
 pub(crate) struct ClaimStep<'a> {
     pub(crate) actor: &'a Actor,
     pub(crate) keys: &'a [OsString],
@@ -63,17 +50,10 @@ pub(crate) struct ClaimStep<'a> {
 }
 
 impl ClaimStep<'_> {
-    /// Claims each issue in `keys` for the actor, with generation one greater than its last, and
-    /// leaves one the actor already holds as it is; a takeover replaces the owner. A done issue, a
-    /// disputed status or another owner's claim without a takeover refuses the whole transaction.
-    /// A takeover's reason goes into every claim it writes, of an issue another owner held or
-    /// nobody did, so that the reason its answer echoes is in the journal, where `recap` reads it.
     pub(crate) fn run(&self, tx: &mut Tx<'_>, mode: Mode) -> Result<Mode, Failure> {
         let me = self.actor.label(tx.replica());
-        // read as it was before anything is emitted, without a copy (roll-lqjj.29)
         let (st, mut tx) = tx.lend()?;
         need_tracker(st)?;
-        // an issue named twice is claimed once: the state lent is the one before this step wrote
         let mut seen = std::collections::HashSet::new();
         for key in self.keys {
             let issue = resolve_arg(st, key)?;
@@ -126,9 +106,6 @@ impl ClaimStep<'_> {
             })?;
             (data.values).insert("generation".into(), Value::Int(generation));
             if let Some(reason) = self.takeover {
-                // of an issue nobody held, the claim names none it takes over and keeps the reason
-                // all the same: Format 1 reads a claim's reason with or without one, and `recap`
-                // shows it ("claim: REASON")
                 if let Some(held) = held {
                     (data.values).insert("takeover".into(), Value::from(held.id.to_string()));
                 }
@@ -146,22 +123,17 @@ impl ClaimStep<'_> {
     }
 }
 
-/// A retry recognised from its receipt may refer to a claim that has since changed hands. Report
-/// that change rather than reporting a claim the actor no longer holds.
 pub(crate) fn still_held(ctx: &Context<'_>, st: &State, keys: &[OsString]) -> Result<(), Failure> {
     let me = ctx.actor.label(&ensure_replica_id(&ctx.ws.settings)?);
     keys.iter()
         .try_for_each(|key| holds(&me, resolve_arg(st, key)?))
 }
 
-/// [`still_held`], of one issue: ALREADY_CLAIMED when another owner holds it now, NOT_OWNER when
-/// the claim has ended.
 pub(crate) fn still_holds(ctx: &Context<'_>, issue: &Issue) -> Result<(), Failure> {
     let me = ctx.actor.label(&ensure_replica_id(&ctx.ws.settings)?);
     holds(&me, issue)
 }
 
-/// That `me` holds `issue` still, or why not: [`still_holds`].
 fn holds(me: &Label, issue: &Issue) -> Result<(), Failure> {
     match issue.claim() {
         Some(held) if me.is(&held.owner) => Ok(()),
@@ -184,9 +156,6 @@ fn holds(me: &Label, issue: &Issue) -> Result<(), Failure> {
     }
 }
 
-/// Each issue's detail, as `claim`, `takeover` and `update` answer with it, in the order given:
-/// the issues that depend on them (roll-lqjj.20) and readiness (roll-lqjj.24) found once for all of
-/// them, rather than by reading every issue's edges and walking its ancestors again for each.
 pub(crate) fn details(st: &State, keys: &[OsString]) -> Result<Vec<Object>, Failure> {
     let issues = (keys.iter())
         .map(|key| resolve_arg(st, key))
@@ -194,7 +163,6 @@ pub(crate) fn details(st: &State, keys: &[OsString]) -> Result<Vec<Object>, Fail
     details_of(st, &issues)
 }
 
-/// [`details`], of issues already found.
 pub(crate) fn details_of(st: &State, issues: &[&Issue]) -> Result<Vec<Object>, Failure> {
     let details = st.details_of(issues.iter().copied());
     (issues.iter())
@@ -202,7 +170,6 @@ pub(crate) fn details_of(st: &State, issues: &[&Issue]) -> Result<Vec<Object>, F
         .collect()
 }
 
-/// A named blocker and its confirmed holder, provisional claimants, or status.
 fn named_blocker(blocker: &Issue) -> String {
     let mut claims = Vec::new();
     if let Some(held) = blocker.claim() {
@@ -219,7 +186,6 @@ fn named_blocker(blocker: &Issue) -> String {
     format!("{} ({})", blocker.key(), claims.join(", "))
 }
 
-/// Describe up to [`BLOCKERS_NAMED`] blockers per claimed issue, in first-occurrence order.
 pub(crate) fn blocked_notes(st: &State, details: &[Object]) -> Vec<String> {
     let mut seen = HashSet::new();
     let targets: Vec<_> = details
@@ -255,8 +221,6 @@ pub(crate) fn blocked_notes(st: &State, details: &[Object]) -> Vec<String> {
     notes
 }
 
-/// `bead claim`: takes ownership of each issue; one that something blocks is claimed all the same,
-/// and a note says what blocks it ([`blocked_notes`]).
 pub(crate) fn claim(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Outcome, Failure> {
     let step = ClaimStep {
         actor: ctx.actor,
@@ -289,9 +253,6 @@ pub(crate) fn claim(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Outcome, 
     Ok(Outcome::new(result, lines).answered_from(st))
 }
 
-/// `bead takeover`: replaces the current owner of each issue, after investigating; it must be
-/// coordinated online and give its reason. An issue nobody held is claimed, with the reason in its
-/// claim all the same.
 pub(crate) fn takeover(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Outcome, Failure> {
     if args.network == NetworkMode::Offline {
         return Err(Failure::new(
@@ -308,7 +269,6 @@ pub(crate) fn takeover(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Outcom
         takeover: Some(reason),
     };
     let signature = command_signature(ctx.actor, &args.asked, None);
-    // Online only: an offline takeover was refused above.
     coordinated(
         ctx.ws,
         ctx.actor,
@@ -337,7 +297,6 @@ pub(crate) fn takeover(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Outcom
     Ok(Outcome::new(result, lines).answered_from(st))
 }
 
-/// `bead release`: gives up the actor's claim on each issue, or its offline claim.
 pub(crate) fn release(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Outcome, Failure> {
     let signature = command_signature(ctx.actor, &args.asked, None);
     coordinated(
@@ -348,10 +307,8 @@ pub(crate) fn release(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Outcome
         &signature,
         |tx, mode| -> Result<Mode, Failure> {
             let me = ctx.actor.label(tx.replica());
-            // read as it was before anything is emitted, without a copy (roll-lqjj.29)
             let (st, mut tx) = tx.lend()?;
             need_tracker(st)?;
-            // an issue named twice is released once, as `close X X` closes it once
             let mut seen = std::collections::HashSet::new();
             for key in &args.ids {
                 let issue = resolve_arg(st, key)?;
@@ -360,8 +317,6 @@ pub(crate) fn release(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Outcome
                 }
                 let uid = issue.uid().to_string();
                 let held = issue.claim();
-                // the reason given, for a confirmed claim and a provisional one alike: what `recap`
-                // shows of the release
                 let mut data = Payload::new();
                 if let Some(reason) = args.reason.as_deref().filter(|r| !r.is_empty()) {
                     data.set_text("reason", reason);
@@ -374,7 +329,6 @@ pub(crate) fn release(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Outcome
                     tx.emit(OpName::Release, Some(&uid), data.values, None)?;
                     encodable(data.valid)?;
                 } else {
-                    // Keep the label's original bytes for the error message.
                     let mut message = format!("{} is not claimed by ", issue.key()).into_bytes();
                     message.extend_from_slice(me.as_bytes());
                     if let Some(held) = held {

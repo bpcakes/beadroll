@@ -1,7 +1,3 @@
-//! Fences and confirmation, in process: an attempt is one file, confirmed by one write; a fence
-//! beats a push still in flight; an acknowledgement lost after the remote took an update is
-//! recovered, never applied twice.
-
 use beadroll_store::{Endpoint, Workspace, write_attempt_file};
 use beadroll_sync::{Error, Link, Mode, PublishMode, PushOutcome, Tx, locked, synchronise};
 use beadroll_test_support::{
@@ -13,7 +9,6 @@ use crate::support::{
     sandbox, text, workspace,
 };
 
-/// Machine a's tracker with one issue, "before", synced to machine b.
 struct TwoMachines {
     sandbox: Sandbox,
     a: Machine,
@@ -33,7 +28,6 @@ fn setup() -> TwoMachines {
 }
 
 impl TwoMachines {
-    /// Machine a's store in this process, with these failpoints.
     fn ws(&self, failpoints: &str) -> Workspace {
         workspace(
             &self.a,
@@ -42,7 +36,6 @@ impl TwoMachines {
         )
     }
 
-    /// The commit the remote's coordination ref holds.
     fn remote_tip(&self) -> String {
         let origin = self.sandbox.origin().as_os_str();
         let args = [
@@ -55,7 +48,6 @@ impl TwoMachines {
     }
 }
 
-/// Whether the issue shows a claim, its title and its labels.
 fn seen(issue: &Json) -> (bool, String, Vec<String>) {
     let labels = issue["labels"].as_array().unwrap_or_default();
     (
@@ -65,7 +57,6 @@ fn seen(issue: &Json) -> (bool, String, Vec<String>) {
     )
 }
 
-/// The first actual receive-pack stalls; the fence commit that follows is accepted first.
 #[test]
 fn fence_wins_against_a_real_push_still_running_after_timeout() {
     let s = setup();
@@ -87,9 +78,6 @@ fn fence_wins_against_a_real_push_still_running_after_timeout() {
     let _release = Open(gate.clone());
     let origin = s.sandbox.origin().as_os_str();
     let ws = workspace(&s.a, s.sandbox.origin(), &[]);
-    // The per-Link timeout of this one publish. It has to outlast the push's way to the hook, which
-    // a loaded machine stretches past a quarter of a second, and the hook holds the push until the
-    // test releases it, however long the timeout.
     let short = workspace(&s.a, s.sandbox.origin(), &[("BEAD_NET_TIMEOUT", "2")]);
     let actor = actor(&s.a);
     let outcome = locked(&ws, || -> Result<PushOutcome, Error> {
@@ -136,8 +124,6 @@ fn fence_wins_against_a_real_push_still_running_after_timeout() {
     );
 }
 
-/// A real reader runs around the local confirmation write of an accepted attempt: an attempt is
-/// one file, so the reader sees nothing of it or all of it.
 #[test]
 fn reader_sees_all_or_none_of_accepted_claim_and_bundled_edits() {
     let s = setup();
@@ -184,8 +170,6 @@ fn reader_sees_all_or_none_of_accepted_claim_and_bundled_edits() {
 #[test]
 fn recovered_atomic_update_is_not_applied_again_after_a_later_observed_edit() {
     let s = setup();
-    // the remote takes the update, the answer is lost; between the rounds this machine syncs,
-    // sees the update, and edits the issue again
     let gate = Gate::new(&s.sandbox, "backoff");
     let ws = s.ws(&format!("push.reply=fail-reply;backoff={}", gate.action()));
     let actor = actor(&s.a);
@@ -224,7 +208,6 @@ fn release_recovers_a_successful_push_with_lost_acknowledgement() {
     s.a.bead(["claim", &s.key]);
     let ws = s.ws("push.reply=fail-reply;backoff@always=skip");
     let result = release_command(&ws, &actor(&s.a), &s.key);
-    // one push, its answer lost, and one more round, which finds it accepted
     assert_eq!(ws.settings.failpoints.hits("push.reply"), 1);
     assert_eq!(ws.settings.failpoints.hits("backoff"), 1);
     s.b.bead(["sync"]);

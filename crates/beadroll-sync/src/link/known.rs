@@ -1,6 +1,3 @@
-//! Evidence that a memoized object is present in this repository. File identity is checked by
-//! the memo separately; a remembered name alone does not prove that git still holds its bytes.
-
 use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Default)]
@@ -31,14 +28,11 @@ impl KnownObjects {
         self.trees.get(path)
     }
 
-    /// Each merge supplies its own reachability evidence, even when it merges no head.
     pub(super) fn before_merge(&mut self) {
         self.listed.clear();
         self.forget_trees();
     }
 
-    /// A repack may prune objects made here unless a published tree reaches them. Rehashing also
-    /// discards this evidence before making the blobs again.
     pub(super) fn forget_made(&mut self) {
         self.made.clear();
     }
@@ -47,7 +41,6 @@ impl KnownObjects {
         self.trees.clear();
     }
 
-    /// No evidence from the repository being set aside applies to its replacement.
     pub(super) fn before_replacement(&mut self) {
         self.forget_made();
         self.before_merge();

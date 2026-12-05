@@ -1,5 +1,3 @@
-//! Journal exchange, published-tracker adoption, immediate publication and unpublished counts.
-
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
@@ -25,36 +23,23 @@ use self::round::{AfterError, BaselineSource, Outcome, sync_round};
 mod renamed;
 mod round;
 
-/// Whether a command may reach its coordination remote.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum NetworkMode {
-    /// The remote is reached: fetched from and published to; the default, unless `--offline`.
     #[default]
     Online,
-    /// `--offline`: nothing is fetched or published, and a claim is provisional.
     Offline,
 }
 
-/// Whether a synchronization collects counts for its report.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SyncReport {
-    /// No counts: a sync nobody reports on.
     Skip,
-    /// The counts a sync's report gives: events pulled and issues renamed.
     Collect,
 }
 
-/// Maximum sync or ownership rounds before giving up, allowing retries under concurrent writers
-/// (roll-lqjj.7).
 pub const ROUNDS: u32 = 24;
 
-/// The longest wait between two rounds, in seconds.
 const LONGEST_PAUSE: f64 = 2.0;
 
-/// Random backoff outside the store lock, from zero up to `0.1 × 2^(attempt - 1)` seconds, capped
-/// at [`LONGEST_PAUSE`]. Jitter separates competing writers. The backoff failpoint can skip the
-/// wait. Nothing follows the last round, so nothing is waited for after it: the command reports
-/// its conflict at once.
 pub fn pause(attempt: u32, failpoints: &Failpoints) {
     if attempt >= ROUNDS {
         return;
@@ -66,7 +51,6 @@ pub fn pause(attempt: u32, failpoints: &Failpoints) {
     std::thread::sleep(Duration::from_secs_f64(seconds));
 }
 
-/// The bound is separate from sampling and sleeping so its schedule can be checked without waits.
 fn longest_pause(attempt: u32) -> f64 {
     let doubled = f64::from(1u32 << attempt.saturating_sub(1).min(8));
     (0.1 * doubled).min(LONGEST_PAUSE)
@@ -75,7 +59,6 @@ fn longest_pause(attempt: u32) -> f64 {
 #[cfg(test)]
 mod tests;
 
-/// What the remote last answered, when it was not the plain race the message names.
 pub(crate) fn conflict_detail(link: &Link<'_>) -> String {
     if link.last_error.contains("[remote rejected]") {
         format!(" (the remote last answered: {})", link.last_error)
@@ -84,7 +67,6 @@ pub(crate) fn conflict_detail(link: &Link<'_>) -> String {
     }
 }
 
-/// The remote refuses bead's update of its ref: retrying will not help.
 pub fn refused(link: &Link<'_>) -> Error {
     Error::RemoteRefused(format!(
         "the remote refuses bead's update of {}; nothing was lost, and retrying will not help \
@@ -93,9 +75,6 @@ pub fn refused(link: &Link<'_>) -> Error {
     ))
 }
 
-/// The remote refused a coordinated command's own attempt: its claim, release or takeover, and
-/// the edits made with it, which land together or not at all, were not recorded. Where `refused`
-/// says nothing was lost, of a sync's local writes that stay, this says what the command must do.
 pub(crate) fn refused_attempt(link: &Link<'_>) -> Error {
     Error::RemoteRefused(format!(
         "the remote refuses bead's update of {}, so this command was not recorded, nor the edits \
@@ -104,39 +83,24 @@ pub(crate) fn refused_attempt(link: &Link<'_>) -> Error {
     ))
 }
 
-/// What a sync did, in the order `bead sync --json` reports it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Synced {
-    /// Events that came in.
     pub pulled: i64,
-    /// Events the remote lacked before the push.
     pub pushed: i64,
-    /// Rounds it took.
     pub attempts: u32,
-    /// The commit the remote holds now.
     pub tip: Option<String>,
-    /// The remote.
     pub remote: OsString,
-    /// Where a damaged `sync.git` was set aside.
     pub sync_repo_rebuilt: Option<String>,
-    /// Whether `sync.git` was repacked.
     pub repacked: bool,
-    /// Issues now.
     pub issues: usize,
-    /// Keys renamed since the sync began.
     pub renamed: Vec<Value>,
-    /// Journal files whose local copy differed from the published one.
     pub forked_journals: Vec<String>,
-    /// This machine's pending attempts found accepted.
     pub confirmed: Vec<String>,
-    /// Events waiting for a cause.
     pub waiting_events: usize,
-    /// Integrity problems.
     pub integrity: usize,
 }
 
 impl Synced {
-    /// The result as `bead sync --json` prints it.
     pub fn to_value(&self) -> Value {
         let mut out = Object::new();
         out.insert("pulled".into(), Value::from(self.pulled));
@@ -169,21 +133,11 @@ impl Synced {
     }
 }
 
-/// Exchanges journals with `remote`: fetch, merge, publish, in up to [`ROUNDS`] rounds while the
-/// remote keeps moving. Pending attempts of this machine are settled on the way: a merge confirms
-/// any the remote holds, and a fence commit on the head makes sure the rest can no longer land
-/// before they are dropped. A damaged `sync.git` is rebuilt once. A URL-derived workspace that finds
-/// this checkout's origin holding a tracker under another id adopts it (`moved.json`).
 pub fn synchronise(ws: &Workspace, remote: &Endpoint) -> Result<Synced, Error> {
     exchange(ws, remote, SyncReport::Collect)?
         .ok_or_else(|| Error::Validation("no report".to_owned()))
 }
 
-/// [`synchronise`], and what it did when `sync_report` asks for it: a write published at once is
-/// not told. The store's state is read once per round, by its merge, and the report is made of the
-/// state the last merge left (roll-lqjj.29); the keys renamed before the sync are counted by the
-/// first merge, from the projection it reads before it merges, which is the one it goes on with
-/// when nothing comes in.
 fn exchange(
     ws: &Workspace,
     remote: &Endpoint,
@@ -258,11 +212,6 @@ fn exchange(
     }))
 }
 
-/// `NOT_INITIALIZED` when neither this store nor `remote` has a tracker: `bead init` starts one, and
-/// a repository that moved without its tracker gets it back from a machine that has it, published
-/// under its own id to `remote` given on the command line as it was chosen ([`Endpoint::chosen`]),
-/// where that tracker would not otherwise go: this machine, when it holds a workspace of the same
-/// name.
 fn nothing_published(ws: &Workspace, remote: &Endpoint) -> Error {
     let shown = remote.url.to_string_lossy();
     let sync = format!(
@@ -292,10 +241,6 @@ fn nothing_published(ws: &Workspace, remote: &Endpoint) -> Error {
     Error::NotInitialized(message)
 }
 
-/// A URL-derived id that finds this checkout's own origin already holding a tracker under another
-/// id (the repository was renamed, or its URL is spelled differently here) adopts that tracker,
-/// once, while nothing has been written under the derived id. A remote named any other way is
-/// never adopted.
 pub fn adopt_published(
     ws: &Workspace,
     remote: &Endpoint,
@@ -314,7 +259,6 @@ pub fn adopt_published(
     if ws.id != *derived {
         return Ok(None);
     }
-    // this checkout's origin, chosen by its name or given as its very URL
     let origin = match &remote.name {
         Some(name) => name == "origin",
         None => ws.is_origin_url(&remote.url, RemoteSource::Remembered),
@@ -351,10 +295,6 @@ pub fn adopt_published(
     Ok(Some(adopted))
 }
 
-/// Events not covered by the last successful publication. Returns None without a remote or
-/// without saved counts after publication; before the first publication, all events are
-/// unpublished. Arithmetic is checked: nonnumeric counts or subtraction, addition or increment
-/// beyond an i128 return IO. Memoized line counts avoid rereading unchanged segments on each command.
 pub fn unpublished_count(ws: &Workspace) -> Result<Option<Int>, Error> {
     let endpoint = match ws.endpoint(None) {
         Ok(Some(endpoint)) if !endpoint.url.is_empty() => endpoint,
@@ -362,8 +302,6 @@ pub fn unpublished_count(ws: &Workspace) -> Result<Option<Int>, Error> {
     };
     let meta = ws.metadata(MetadataRead::Lenient)?;
     let none = Counts::default();
-    // counts published to another remote than the one chosen now say nothing of it: everything is
-    // unpublished there until a sync, as before a first publication (a count that errs high)
     let elsewhere = meta
         .value("published_to")
         .is_some_and(|to| *to != published_to(ws, &endpoint));
@@ -387,8 +325,6 @@ pub fn unpublished_count(ws: &Workspace) -> Result<Option<Int>, Error> {
             (path, name)
         })
         .collect();
-    // the segments' lines alone: what the memo says of each attempt file is not needed here, and
-    // a segment's name ends as no attempt file's does, so that the lookup is for those alone
     let names: HashSet<&str> = segments.iter().map(|(_, name)| name.as_str()).collect();
     let mut memo = Memo::load_only(ws, &|name| name.ends_with(".jsonl") && names.contains(name));
     for (path, name) in &segments {
@@ -407,7 +343,6 @@ pub fn unpublished_count(ws: &Workspace) -> Result<Option<Int>, Error> {
             .ok_or_else(beyond)?;
     }
     for path in claim_files(ws)?.iter() {
-        // its path in the store, as `relative` gives it, without a copy of each
         if !published.contains_key(&relative_name(ws, path)) {
             count = count.add(&Int::from(1)).ok_or_else(|| {
                 unreadable(
@@ -420,8 +355,6 @@ pub fn unpublished_count(ws: &Workspace) -> Result<Option<Int>, Error> {
     Ok(Some(count))
 }
 
-/// Ownership ended or a local write happened: tell the other machines now rather than at the next
-/// routine sync. A failure leaves the local write standing, and says so.
 pub fn publish_soon(
     ws: &Workspace,
     network_mode: NetworkMode,
@@ -430,13 +363,6 @@ pub fn publish_soon(
     publish_soon_at(ws, destination(ws, network_mode, remote))
 }
 
-/// Where [`publish_soon`] would publish: nowhere (`None`) when `network` is offline, or when the
-/// tracker has no remote to publish to; else the remote, or why it could not be chosen. A command
-/// line chooses it before it lets go of what a write held, so that a write with nowhere to go keeps
-/// that to the end of the process as an offline write does (roll-lqjj.50). Choosing asks git what
-/// choosing asked it when the publish chose: a remote's URL by its name, the rules that rewrite a
-/// local path, the top of the checkout for a relative one, how an older version saved a remembered
-/// remote; nothing more.
 pub fn destination(
     ws: &Workspace,
     network: NetworkMode,
@@ -452,7 +378,6 @@ pub fn destination(
     }
 }
 
-/// [`publish_soon`] to the [`destination`] chosen already.
 pub fn publish_soon_at(
     ws: &Workspace,
     destination: Option<Result<Endpoint, Error>>,
@@ -465,12 +390,10 @@ pub fn publish_soon_at(
     not_yet_published(outcome)
 }
 
-/// [`publish_soon`] to `remote`, chosen already.
 pub fn publish_soon_to(ws: &Workspace, remote: &Endpoint) -> Option<String> {
     not_yet_published(publish_to(ws, remote))
 }
 
-/// A sync with `remote`, when there is one to publish to.
 fn publish_to(ws: &Workspace, remote: &Endpoint) -> Result<(), Error> {
     if remote.url.is_empty() {
         return Ok(());
@@ -478,7 +401,6 @@ fn publish_to(ws: &Workspace, remote: &Endpoint) -> Result<(), Error> {
     exchange(ws, remote, SyncReport::Skip).map(drop)
 }
 
-/// What a failed publish says: the local write stands, not yet published.
 fn not_yet_published(outcome: Result<(), Error>) -> Option<String> {
     let error = outcome.err()?;
     Some(match error.os_error() {

@@ -1,7 +1,3 @@
-//! Expected handling of paths: command-line paths normalised in both output modes, file names
-//! that are not UTF-8, and an unavailable TMPDIR. Fixed outputs substitute `{key}` for the issue
-//! created by the test.
-
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 
@@ -10,7 +6,6 @@ use beadroll_test_support::{Machine, json_id};
 use super::inputs::{Case, answer, ask, said};
 use super::json;
 
-/// Paths named in errors. Test `bad\xff.jsonl` separately because some systems cannot create it.
 const PATHS: [Case; 3] = [
     (
         &[b"create", b"t", b"--description-file", b"missing//x/."],
@@ -45,8 +40,6 @@ const PATHS: [Case; 3] = [
     ),
 ];
 
-/// Command-line paths are normalised (`dump.jsonl/.` becomes `dump.jsonl`). Errors use the
-/// normalised path or original argument according to the operation, in both output modes.
 #[test]
 fn paths_are_normalized_consistently_for_reads_and_writes() {
     let sandbox = crate::sandbox();
@@ -56,7 +49,6 @@ fn paths_are_normalized_consistently_for_reads_and_writes() {
     let dir = m.checkout();
     std::fs::write(dir.join("note.txt"), "from a file\n").unwrap();
     std::fs::write(dir.join("bad.jsonl"), "{not json\n").unwrap();
-    // a name that is not UTF-8: Linux takes it; macOS refuses it, and the import fails to open it
     let odd = dir.join(OsStr::from_bytes(b"bad\xff.jsonl"));
     let made = std::fs::write(&odd, "{not json\n").is_ok();
     for target in ["dump.jsonl/", "dump.jsonl/.", "./sub//..//dump.jsonl"] {
@@ -72,7 +64,6 @@ fn paths_are_normalized_consistently_for_reads_and_writes() {
     }
     let imported = answer(&m, None, &key, &[b"import", b"bad\xff.jsonl", b"--json"]);
     if made {
-        // On systems accepting this filename, the file must be readable.
         assert_eq!(imported.0, 1, "{imported:?}");
         assert!(imported.2.contains("is not valid JSONL"), "{imported:?}");
     } else {
@@ -91,7 +82,6 @@ fn paths_are_normalized_consistently_for_reads_and_writes() {
     assert_eq!(comments.as_array().unwrap().len(), 1, "{comments:?}");
 }
 
-/// An unavailable TMPDIR falls back to `/tmp` for git's captured output.
 #[test]
 fn init_succeeds_when_tmpdir_does_not_exist() {
     let sandbox = crate::sandbox();
@@ -104,9 +94,6 @@ fn init_succeeds_when_tmpdir_does_not_exist() {
     assert_eq!(init.returncode(), 0, "{}", init.stderr);
 }
 
-/// `init --import` of a file whose name is not UTF-8 names it in a message about one of its
-/// records, as `import` does: the prefix it reads them for read them under no name at all, so that
-/// the message began `:1:`. Only where the file system takes such a name (Linux; macOS refuses it).
 #[test]
 fn init_import_names_a_file_whose_name_is_not_utf8() {
     let sandbox = crate::sandbox();

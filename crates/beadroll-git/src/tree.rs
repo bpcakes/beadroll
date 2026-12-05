@@ -1,11 +1,5 @@
-//! Names of ordinary blob-only trees, to compare a desired tree with a reachable one without
-//! sending its unchanged entries to mktree. This computes a name, never establishes reachability.
-
 use crate::hash::object_id;
 
-/// The name `mktree` gives `100644 blob OID\tNAME` entries in the object format of `hex_len`
-/// (40 or 64). Entries must be in strictly increasing filename order. Unusual names or object
-/// names return `None`: let mktree interpret or refuse them instead.
 pub fn blob_tree_id(entries: &[(&str, &str)], hex_len: usize) -> Option<String> {
     if !matches!(hex_len, 40 | 64) {
         return None;

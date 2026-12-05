@@ -1,18 +1,3 @@
-//! `timing --ready N`: what judging readiness (roll-lqjj.19) and listing blockers (roll-lqjj.24)
-//! take on a state of N issues in four shapes — a chain, each issue the child of the one before,
-//! whose first waits for a prerequisite, so that every issue is held through its ancestors; the
-//! same chain with nothing waiting, so that every issue is ready and the answer is sorted; a
-//! lattice, rows of [`WIDTH`] issues each the child of two in the row above, the first row waiting
-//! for a prerequisite, so that the issues of a row share every ancestor; and the same lattice
-//! beneath [`GATES`] gates, each issue of its first [`GATED_ROWS`] rows waiting for one of its own,
-//! so that every list is long — judged five ways: for every issue at once (`State::readiness`, the
-//! analysis alone, and `State::ready`, with its filter and its sort), issue by issue by the first
-//! thing found (`State::is_blocked`, the question a detail of one issue asks), by the complete
-//! blocker lists made issue by issue (`State::open_blockers`, what `bead blocked` made for every
-//! issue held before) and by every list made at once (`State::blocker_lists`, what it makes now).
-//! How many blockers the lists hold in all is recorded too. Replay is not measured. The fastest of
-//! [`RUNS`] runs counts. Evidence, never a gate.
-
 use beadroll_core::journal::{Journal, JournalOrder};
 use beadroll_core::json::{Object, Value};
 use beadroll_core::query::ReadyScope;
@@ -23,35 +8,21 @@ use super::history::id;
 use super::world::profile;
 use crate::workspace::{Failure, json_string};
 
-/// How many times each question is asked; the fastest run counts.
 pub(super) const RUNS: usize = 3;
 
-/// How many issues a row of the lattice holds.
 const WIDTH: usize = 4;
 
-/// How many rows of the gated lattice wait for a gate of their own each, every issue below them
-/// inheriting all their gates: so many gates, every issue's list as long.
 const GATED_ROWS: usize = 16;
 
-/// The gated lattice's gates, issues 1 to this.
 const GATES: usize = GATED_ROWS * WIDTH;
 
-/// The machine whose journal the probe's events are in.
 pub(super) const MACHINE: &str = "a";
 
-/// How the issues are linked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Shape {
-    /// Issue 1 the prerequisite of issue 2, and each later issue the child of the one before.
     ChainHeld,
-    /// The same chain, waiting for nothing.
     ChainFree,
-    /// Issue 1 the prerequisite of the first row, and each later issue the child of two in the row
-    /// above it.
     LatticeHeld,
-    /// [`GATES`] gates, then the same lattice, each issue of its first [`GATED_ROWS`] rows waiting
-    /// for a gate of its own: every issue below them lists every gate, so the lists are long and
-    /// the answer is mostly what is listed.
     LatticeGated,
 }
 
@@ -63,7 +34,6 @@ impl Shape {
         Shape::LatticeGated,
     ];
 
-    /// The name its figures are recorded under.
     fn name(self) -> &'static str {
         match self {
             Shape::ChainHeld => "chain_held",
@@ -73,8 +43,6 @@ impl Shape {
         }
     }
 
-    /// The dependencies issue `n` of `issues` is made with, the issues numbered from one: the key
-    /// each names, which has its issue already, and the type.
     fn linked(self, n: usize) -> Vec<(String, &'static str)> {
         match self {
             Shape::ChainHeld if n == 2 => vec![(key(1), "blocks")],
@@ -82,7 +50,6 @@ impl Shape {
             Shape::ChainHeld | Shape::ChainFree => Vec::new(),
             Shape::LatticeHeld if n == 1 => Vec::new(),
             Shape::LatticeHeld => {
-                // issue n is at (row, column) counting from issue 2
                 let (row, column) = ((n - 2) / WIDTH, (n - 2) % WIDTH);
                 if row == 0 {
                     return vec![(key(1), "blocks")];
@@ -111,22 +78,16 @@ impl Shape {
     }
 }
 
-/// The key of issue `n`.
 pub(super) fn key(n: usize) -> String {
     format!("ex-{n}")
 }
 
-/// An event as `Tx.emit` writes it: numbered `n`, doing `op` on itself, built on the event before
-/// it, as the events of one machine's journal are.
 pub(super) fn event(n: u64, op: &str, data: Object) -> Value {
-    // built on the event before it, as one machine's journal is
     let after = n.checked_sub(1).filter(|earlier| *earlier > 0);
     let deps = after.map(id).into_iter().collect();
     super::history::event(id(n), MACHINE, deps, op, &id(n), Value::from(data))
 }
 
-/// The create of issue `n`, imported, with a dependency of each type on each key in `linked`,
-/// which become edges at once since every key named has its issue.
 pub(super) fn create(n: usize, linked: &[(String, &str)]) -> Object {
     let mut fields = Object::new();
     fields.insert("title".into(), Value::from(format!("issue {n}")));
@@ -148,7 +109,6 @@ pub(super) fn create(n: usize, linked: &[(String, &str)]) -> Object {
     data
 }
 
-/// The state of `issues` creates of `shape`, after an `init`.
 fn state(shape: Shape, issues: usize) -> Result<State, Failure> {
     let mut data = Object::new();
     data.insert("prefix".into(), Value::from("ex"));
@@ -166,17 +126,13 @@ fn state(shape: Shape, issues: usize) -> Result<State, Failure> {
     replay(journal).map_err(|_| Failure::Failed("the probe needs a key".into()))
 }
 
-/// The fastest of [`RUNS`] runs of `ask`, and its answer.
 pub(super) fn fastest(ask: impl Fn() -> usize) -> (f64, usize) {
     let Ok(timed) = super::fastest_of(RUNS, || (), |()| Ok::<_, std::convert::Infallible>(ask()));
     timed
 }
 
-/// One way of asking: the name its figure is recorded under, and how many issues it counts (held,
-/// or ready).
 type Question<'s> = (&'static str, Box<dyn Fn() -> usize + 's>);
 
-/// The five ways of asking, each on `state` as a whole.
 fn questions(state: &State) -> [Question<'_>; 5] {
     [
         (
@@ -209,13 +165,11 @@ fn questions(state: &State) -> [Question<'_>; 5] {
     ]
 }
 
-/// How many blockers every issue's list holds in all: what the lists print.
 fn listed(state: &State) -> usize {
     let lists = state.blocker_lists();
     state.issues().map(|issue| lists.of(issue).len()).sum()
 }
 
-/// Measures; returns the beginning of the line to record.
 pub(crate) fn measure(issues: usize, label: Option<&str>) -> Result<String, Failure> {
     let mut figures = String::new();
     for shape in Shape::ALL {
@@ -245,7 +199,6 @@ pub(crate) fn measure(issues: usize, label: Option<&str>) -> Result<String, Fail
 mod tests {
     use super::*;
 
-    /// What each question answers at `issues` issues of `shape`, in the order of `questions`.
     fn answers(shape: Shape, issues: usize) -> Vec<usize> {
         let state = state(shape, issues).unwrap();
         assert_eq!(state.issues().count(), issues);
@@ -254,7 +207,6 @@ mod tests {
 
     #[test]
     fn the_held_chain_holds_every_issue_but_the_prerequisite() {
-        // held by analysis, ready, held issue by issue, held by the lists, and by every list at once
         assert_eq!(answers(Shape::ChainHeld, 10), [9, 1, 9, 9, 9]);
         assert_eq!(listed(&state(Shape::ChainHeld, 10).unwrap()), 9);
     }
@@ -286,7 +238,6 @@ mod tests {
 
     #[test]
     fn the_gated_lattice_lists_every_gate_beneath_its_gated_rows() {
-        // the gates are ready, every issue of the lattice held
         let issues = GATES + (GATED_ROWS + 4) * WIDTH;
         assert_eq!(
             answers(Shape::LatticeGated, issues),

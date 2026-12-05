@@ -1,10 +1,3 @@
-//! Imports that wait for a key (roll-lqjj.18): every way a state is made agrees on what becomes of
-//! them — replay of the whole journal, a projection extended a record at a time (read back from its
-//! bytes between records, whose index of what waits is then built again from the issues' lists, or
-//! never read back, whose index is kept), and one extended by everything in one batch. What each
-//! scenario expects, and the digest of the seeded histories, are what replay made of them before
-//! the index, at cdf311f: the index changes the work and nothing it makes.
-
 use super::super::{Extended, Record, project};
 use super::hostile::{HERE, event, id, journal, record};
 use super::shown::replayed;
@@ -19,10 +12,8 @@ use crate::time::event_time;
 mod histories;
 mod removals;
 
-/// Another machine.
 pub(super) const THERE: &str = "0000bb02";
 
-/// An imported dependency on `key`, of `kind` when given, with the members `extra` adds.
 pub(super) fn on(key: &str, kind: Option<&str>, extra: &[(&str, &str)]) -> Value {
     let mut dep = Object::new();
     dep.insert("depends_on_id".into(), Value::from(key));
@@ -35,7 +26,6 @@ pub(super) fn on(key: &str, kind: Option<&str>, extra: &[(&str, &str)]) -> Value
     Value::from(dep)
 }
 
-/// The create of an issue under `key`, imported, with the dependencies `named`.
 pub(super) fn creating(key: &str, named: Vec<Value>) -> Object {
     let mut fields = Object::new();
     fields.insert("title".into(), Value::from(key));
@@ -49,7 +39,6 @@ pub(super) fn creating(key: &str, named: Vec<Value>) -> Object {
     data
 }
 
-/// A removal of what an issue's import named of `key`, of `kind` or of any type.
 pub(super) fn by_key(key: &str, kind: Option<&str>) -> Object {
     let mut data = Object::new();
     data.insert("key".into(), Value::from(key));
@@ -57,7 +46,6 @@ pub(super) fn by_key(key: &str, kind: Option<&str>) -> Object {
     data
 }
 
-/// A removal of the edges to the issue numbered `to`, of `kind` or of any type.
 fn by_target(to: u128, kind: Option<&str>) -> Object {
     let mut data = Object::new();
     data.insert("to".into(), Value::from(id(to)));
@@ -65,7 +53,6 @@ fn by_target(to: u128, kind: Option<&str>) -> Object {
     data
 }
 
-/// Event `n` of `replica`, built on `deps`, as a record of that machine's journal.
 pub(super) fn at(
     n: u128,
     replica: &str,
@@ -81,8 +68,6 @@ pub(super) fn at(
     )
 }
 
-/// What every scenario starts from: an `init`, and an issue the other machine made after it, so that
-/// a projection knows both machines' journals. Its records build on event 2.
 pub(super) fn base() -> Vec<Record> {
     let mut data = Object::new();
     data.insert("prefix".into(), Value::from("pr"));
@@ -92,8 +77,6 @@ pub(super) fn base() -> Vec<Record> {
     ]
 }
 
-/// The metadata an edge an import of issue `n` brought is stamped with: its create's time and
-/// writer, then what the import carried.
 fn stamp(n: u128, extra: &[(&str, &str)]) -> Value {
     let uid = EventId::parse(&id(n)).unwrap();
     let mut meta = Object::new();
@@ -105,12 +88,10 @@ fn stamp(n: u128, extra: &[(&str, &str)]) -> Value {
     Value::from(meta)
 }
 
-/// The issue numbered `n`.
 fn issue(state: &State, n: u128) -> &crate::state::Issue {
     state.issue(EventId::parse(&id(n)).unwrap()).unwrap()
 }
 
-/// Issue `n`'s edges, in their order: the key of each target, its type, and its metadata.
 fn edges(state: &State, n: u128) -> Vec<(String, String, Value)> {
     (issue(state, n).deps().iter())
         .map(|(edge, meta)| {
@@ -120,29 +101,20 @@ fn edges(state: &State, n: u128) -> Vec<(String, String, Value)> {
         .collect()
 }
 
-/// Issue `n`'s imported dependencies still waiting for their keys, in their order.
 fn waiting(state: &State, n: u128) -> Vec<Value> {
     issue(state, n).dangling().to_vec()
 }
 
-/// An edge to `key` of `kind`, with `meta`.
 fn edge(key: &str, kind: &str, meta: Value) -> (String, String, Value) {
     (key.to_owned(), kind.to_owned(), meta)
 }
 
-/// How a scenario's records were taken in besides replay.
 #[derive(Debug, PartialEq)]
 pub(super) struct Taken {
-    /// Whether a projection of `base` took them all in one batch.
     pub(super) in_one_batch: bool,
-    /// How many a projection taking them one at a time declined, replaying instead.
     pub(super) declined: usize,
 }
 
-/// What replay makes of `base` and then `rest`, once every way a projection can take `rest` in
-/// agrees with replay of what it holds after each record: one at a time, never read back and read
-/// back from its bytes before each, and in one batch. A projection declines a record it cannot
-/// apply after everything it holds, as a merge of concurrent events is, and is then made again.
 pub(super) fn every_way(base: &[Record], rest: &[Record]) -> (State, Taken) {
     let mut all = base.to_vec();
     all.extend_from_slice(rest);
@@ -156,7 +128,6 @@ pub(super) fn every_way(base: &[Record], rest: &[Record]) -> (State, Taken) {
         Err(error) => panic!("{error}"),
     };
     let mut declined = 0;
-    // never read back, and read back each way it can be written back (roll-lqjj.43)
     for reading_back in [None].into_iter().chain(WriteBack::EVERY.map(Some)) {
         let (mut file, mut held) = (TextFile::new(), base.to_vec());
         let mut projection = project(journal(base)).unwrap();
@@ -180,7 +151,6 @@ pub(super) fn every_way(base: &[Record], rest: &[Record]) -> (State, Taken) {
                 n + 1
             );
         }
-        // which holds the bytes to the same state
         read_back(
             &projection,
             &mut file,
@@ -194,8 +164,6 @@ pub(super) fn every_way(base: &[Record], rest: &[Record]) -> (State, Taken) {
     (full, taken)
 }
 
-/// One machine's records, each built on the one before it, the first on `base`'s `init`: what a
-/// projection takes in one at a time.
 pub(super) const CHAINED: Taken = Taken {
     in_one_batch: true,
     declined: 0,
@@ -219,13 +187,11 @@ fn imports_naming_keys_made_later_get_their_edges_as_each_arrives() {
     let rest = vec![
         at(3, HERE, &[2], "create", 3, x),
         at(4, HERE, &[3], "create", 4, creating("pr-b", vec![])),
-        // a key nobody waits for, from an import that waits for one that never comes
         at(5, HERE, &[4], "create", 5, gone),
         at(6, HERE, &[5], "create", 6, creating("pr-a", vec![])),
     ];
     let (state, taken) = every_way(&base(), &rest);
     assert_eq!(taken, CHAINED);
-    // in the order the keys came, the last entry, whose key never came, still waiting
     let imported = stamp(3, &[("created_by", "alice"), ("metadata", "m1")]);
     assert_eq!(
         edges(&state, 3),
@@ -258,7 +224,6 @@ fn a_key_named_again_and_in_several_types_gives_each_type_one_edge_and_waits_for
     ];
     let (state, taken) = every_way(&base(), &rest);
     assert_eq!(taken, CHAINED);
-    // the first entry of a type gives its metadata; a falsy type is a block
     assert_eq!(
         edges(&state, 3),
         [
@@ -292,7 +257,6 @@ fn what_an_import_names_of_its_own_key_waits_until_it_is_taken_back() {
     ];
     let (state, taken) = every_way(&base(), &rest[..3]);
     assert_eq!(taken, CHAINED);
-    // Its own key settles the other issue's entry and not its own.
     assert_eq!(edges(&state, 3), [edge("pr-s", "related", stamp(3, &[]))]);
     assert_eq!(edges(&state, 4), [edge("pr-t", "blocks", stamp(4, &[]))]);
     assert_eq!(waiting(&state, 4), [on("pr-s", Some("blocks"), &[])]);
@@ -312,8 +276,6 @@ fn a_copy_renamed_for_a_key_two_machines_made_takes_a_key_nothing_waits_for() {
             on("pr-k.3", Some("related"), &[]),
         ],
     );
-    // The other machine's copy of pr-k.1 applies after this one's: it gives way under the first
-    // key that is neither an issue's nor waited for.
     let copy = at(6, THERE, &[2], "create", 6, creating("pr-k.1", vec![]));
     let rest = vec![
         at(3, HERE, &[2], "create", 3, v.clone()),
@@ -337,8 +299,6 @@ fn a_copy_renamed_for_a_key_two_machines_made_takes_a_key_nothing_waits_for() {
             on("pr-k.3", Some("related"), &[])
         ]
     );
-    // Taken back in the same batch before the copy comes, pr-k.2 is waited for no longer, so the
-    // copy takes it, and no edge comes of it.
     let rest = vec![
         at(3, HERE, &[2], "create", 3, v),
         at(4, HERE, &[3], "dep_remove", 3, by_key("pr-k.2", None)),
@@ -352,9 +312,6 @@ fn a_copy_renamed_for_a_key_two_machines_made_takes_a_key_nothing_waits_for() {
     assert_eq!(waiting(&state, 3), [on("pr-k.3", Some("related"), &[])]);
 }
 
-/// The asks of [`State::claims_key`] made while `make` makes a state, each as its key, whether it is
-/// claimed, by a dependency that waits alone, and while an entry taken out holds its place. Every
-/// ask answered as collecting every key would, or the hook that keeps them fails.
 pub(super) fn asks_making(make: impl FnOnce() -> State) -> Vec<(String, bool, bool, bool)> {
     asked::taken();
     make();
@@ -391,9 +348,6 @@ fn a_renamed_copy_asks_of_each_key_it_tries_whether_an_issue_has_it_or_an_import
         replayed
     };
     let ask = |key: &str, claimed, awaited| (key.to_owned(), claimed, awaited, true);
-    // The copy counts up from its own key. pr-k.1's issue took out the entry that waited for it,
-    // and its list is made whole once the batch is applied: the copy asks while it holds its
-    // place, and finds the two keys still waited for claimed though no issue has them.
     let creates = at(4, HERE, &[3], "create", 4, creating("pr-k.1", vec![]));
     let rest = [
         at(3, HERE, &[2], "create", 3, v.clone()),
@@ -409,7 +363,6 @@ fn a_renamed_copy_asks_of_each_key_it_tries_whether_an_issue_has_it_or_an_import
             ask("pr-k.4", false, false)
         ]
     );
-    // Taken back by key in the same batch, pr-k.2 is no longer waited for: the copy takes it.
     let rest = [
         at(3, HERE, &[2], "create", 3, v),
         removal,
@@ -420,7 +373,6 @@ fn a_renamed_copy_asks_of_each_key_it_tries_whether_an_issue_has_it_or_an_import
         made(&rest),
         [ask("pr-k.1", true, false), ask("pr-k.2", false, false)]
     );
-    // With nothing waiting, an issue's key alone is claimed.
     let rest = [
         at(3, HERE, &[2], "create", 3, creating("pr-k.2", vec![])),
         at(4, HERE, &[3], "create", 4, creating("pr-k.1", vec![])),
@@ -439,10 +391,6 @@ fn a_renamed_copy_asks_of_each_key_it_tries_whether_an_issue_has_it_or_an_import
 
 #[test]
 fn an_entry_keeps_its_number_however_many_before_it_go_batch_after_batch() {
-    // One issue waits for five keys. A removal by key takes the second, and then the others come in
-    // the order it names them, one create a batch, each taking the first entry left: every batch
-    // makes the list whole again, and the entries left stay listed as they were, never listed
-    // again (F1), while each state answers as replay does.
     let keys = ["pr-k1", "pr-k2", "pr-k3", "pr-k4", "pr-k5"];
     let named = (keys.iter())
         .map(|key| on(key, Some("blocks"), &[]))
@@ -490,8 +438,6 @@ fn an_entry_keeps_its_number_however_many_before_it_go_batch_after_batch() {
     assert_eq!(edges(projection.state(), 3).len(), 4);
 }
 
-/// What replay makes of imports that wait, in its order: each issue's key, its edges with their
-/// metadata and its entries still waiting, and every rename, as text.
 pub(super) fn rendered(state: &State) -> String {
     let text = |value: &Value| write(value, Format::COMPACT).unwrap_or_default();
     let mut out = String::new();
@@ -511,7 +457,6 @@ pub(super) fn rendered(state: &State) -> String {
     out
 }
 
-/// FNV-1a over `bytes`, from `hash`.
 pub(crate) fn fnv(mut hash: u64, bytes: &[u8]) -> u64 {
     for byte in bytes {
         hash = (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3);

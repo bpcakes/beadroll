@@ -1,16 +1,9 @@
-//! A remote's URL as git rewrites it (`url.<base>.insteadOf`, `url.<base>.pushInsteadOf`) and its own
-//! push URL: bead hands git the URL as configured, so that git rewrites it as it would for `git
-//! fetch NAME` and `git push NAME`, a remote's own push URL left as it is, an alias never taken for
-//! a remote of the same name, and the advice it gives naming the remote as it was chosen.
-
 use std::path::Path;
 
 use beadroll_test_support::{Json, Machine, code, git, parse_json, path_text};
 
 use super::{alias_both_ways, commit, json, mirror, set_origin, titles, tracked_file, workspace};
 
-/// Discovery and sync see the same numbered Git settings (AW06). A count that cannot
-/// name settings is CONFIG, and a padded count still routes a push to the rewritten URL.
 #[test]
 fn sync_checks_the_git_config_count_before_discovering_the_workspace() {
     let sandbox = crate::sandbox();
@@ -50,9 +43,6 @@ fn sync_checks_the_git_config_count_before_discovering_the_workspace() {
     assert_eq!(titles(&reader), ["waiting to publish"]);
 }
 
-/// A remote's name means its URL as configured, as discovery reads origin's: with a
-/// `pushInsteadOf` that spells origin's push URL another way, `sync --remote origin` still names
-/// this checkout's origin, and adopts the tracker a moved repository published under its old id.
 #[test]
 fn a_named_origin_is_the_configured_url_whatever_git_rewrites() {
     let sandbox = crate::sandbox();
@@ -71,9 +61,6 @@ fn a_named_origin_is_the_configured_url_whatever_git_rewrites() {
     assert_eq!(workspace(&b), workspace(&a));
 }
 
-/// A remote whose URL reads as a relative path that git rewrites (`url.<base>.insteadOf`): bead
-/// leaves it to git, rather than make a path of it from the top of the checkout, which git could
-/// no longer rewrite.
 #[test]
 fn a_remote_git_rewrites_is_not_read_as_a_path() {
     let sandbox = crate::sandbox();
@@ -101,9 +88,6 @@ fn a_remote_git_rewrites_is_not_read_as_a_path() {
     assert_eq!(result.get("unpublished"), None, "{result:?}");
 }
 
-/// A remote whose URL git rewrites to a relative path (`url."../".insteadOf`), with bead run in a
-/// subdirectory: the path is read from the top of the checkout, as bead reads every relative remote
-/// path, not from where bead runs.
 #[test]
 fn a_rewrite_to_a_relative_path_is_read_from_the_top() {
     let sandbox = crate::sandbox();
@@ -113,7 +97,6 @@ fn a_rewrite_to_a_relative_path_is_read_from_the_top() {
     commit(&a, &["remote", "add", "tracker", "company:tracker.git"]);
     let below = a.checkout().join("src");
     std::fs::create_dir(&below).expect("a subdirectory");
-    // the checkout is the sandbox's `a-main`, beside tracker.git
     let init = [
         "init",
         "--tracked",
@@ -140,9 +123,6 @@ fn a_rewrite_to_a_relative_path_is_read_from_the_top() {
     assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
 }
 
-/// A remote with a push URL of its own that a `pushInsteadOf` rule would rewrite: `git push NAME`
-/// leaves such a URL as it is, and so does bead, which publishes where it fetches from rather than
-/// where the rule sends other URLs; so do the commands after, which go by the remote it saved.
 #[test]
 fn a_remotes_own_push_url_is_pushed_to_as_git_pushes_to_it() {
     let sandbox = crate::sandbox();
@@ -183,9 +163,6 @@ fn a_remotes_own_push_url_is_pushed_to_as_git_pushes_to_it() {
     );
 }
 
-/// The remote bead defines for a push to a remote's own push URL is named for that push: one of a
-/// fixed name that the configuration it inherits defines already (here through `GIT_CONFIG_COUNT`)
-/// adds nothing to where it pushes.
 #[test]
 fn the_remote_defined_for_a_push_inherits_no_urls() {
     let sandbox = crate::sandbox();
@@ -217,10 +194,6 @@ fn the_remote_defined_for_a_push_inherits_no_urls() {
     assert_eq!(refs(&other), "", "the push went to an inherited URL too");
 }
 
-/// Origin by default, with no push URL of its own and `insteadOf` and `pushInsteadOf` rules for
-/// its URL naming one repository: bead publishes where `git push origin` goes, the rule applied,
-/// even though another remote has that URL as its own push URL, which only a push to that remote
-/// leaves as it is. (Rules that fetch from one repository and push to another are `CONFIG`.)
 #[test]
 fn origin_is_pushed_to_as_git_pushes_to_it_whatever_other_remotes_say() {
     let sandbox = crate::sandbox();
@@ -253,9 +226,6 @@ fn origin_is_pushed_to_as_git_pushes_to_it_whatever_other_remotes_say() {
     );
 }
 
-/// The same alias seen by `init`: the URL it is rewritten to publishes a tracker, the remote of the
-/// same name does not; `init` asks the first, as every exchange with the remote reaches it, and
-/// joins its tracker.
 #[test]
 fn init_asks_a_url_that_names_another_remote_as_the_url_it_is() {
     let sandbox = crate::sandbox();
@@ -271,16 +241,12 @@ fn init_asks_a_url_that_names_another_remote_as_the_url_it_is() {
     assert_eq!(titles(&b), ["shared"]);
 }
 
-/// The advice to bring a moved repository's tracker along gives the remote as it was chosen: by its
-/// name, where the URL it leads to is an alias spelled like another remote's name, which
-/// `--remote` would take for that remote.
 #[test]
 fn the_advice_gives_a_remote_chosen_by_name_by_its_name() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a");
     json(&a, &["init", "--prefix", "ex"]);
     let old = workspace(&a);
-    // the same name at another place, with nothing there
     let elsewhere = sandbox.root().join("elsewhere");
     std::fs::create_dir(&elsewhere).expect("a directory");
     let moved = elsewhere.join("origin.git");
@@ -297,9 +263,6 @@ fn the_advice_gives_a_remote_chosen_by_name_by_its_name() {
     assert!(synced.stderr.contains(&command), "{}", synced.stderr);
 }
 
-/// `init --tracked --remote` given origin's own push URL, which a `pushInsteadOf` rule would
-/// rewrite: stored as `origin`, and reached as origin is, its own push URL as configured, from the
-/// first publish on, as every command after reaches it.
 #[test]
 fn init_given_origins_own_push_url_reaches_it_as_origin() {
     let sandbox = crate::sandbox();
@@ -328,8 +291,6 @@ fn init_given_origins_own_push_url_reaches_it_as_origin() {
     assert_eq!(refs(&pushed), "", "the first publish took it for any URL");
 }
 
-/// `machine`'s origin moved to a place of the same name (`origin.git` beside the sandbox's), with
-/// nothing there: its tracker stayed behind.
 fn moved_without_its_tracker(sandbox: &beadroll_test_support::Sandbox, machine: &Machine) {
     let elsewhere = sandbox.root().join("elsewhere");
     std::fs::create_dir(&elsewhere).expect("a directory");
@@ -341,9 +302,6 @@ fn moved_without_its_tracker(sandbox: &beadroll_test_support::Sandbox, machine: 
     set_origin(machine, &moved);
 }
 
-/// The advice to bring a moved repository's tracker along gives a remote chosen by name that has a
-/// push URL of its own by that name: as a URL alone it would be pushed to with the `pushInsteadOf`
-/// rule that sends it elsewhere.
 #[test]
 fn the_advice_gives_a_remote_with_its_own_push_url_by_its_name() {
     let sandbox = crate::sandbox();
@@ -364,10 +322,6 @@ fn the_advice_gives_a_remote_with_its_own_push_url_by_its_name() {
     assert!(synced.stderr.contains(&command), "{}", synced.stderr);
 }
 
-/// A remote whose URL is an alias git rewrites, and a remote of the alias's name that only the
-/// configuration bead inherits defines (here through `GIT_CONFIG_COUNT`), which `sync.git` sees
-/// too: bead gives git the URL as a remote's URL, never as an argument git would take for that
-/// remote, and reaches what the alias is rewritten to.
 #[test]
 fn an_inherited_remote_never_takes_an_alias_for_its_name() {
     let sandbox = crate::sandbox();
@@ -402,8 +356,6 @@ fn an_inherited_remote_never_takes_an_alias_for_its_name() {
     );
 }
 
-/// A remote whose URL is a path through a symbolic link, which an `insteadOf` rule rewrites: git
-/// rewrites the path as written, which bead hands it, not the path the link resolves to.
 #[test]
 fn a_rewritten_path_through_a_link_is_left_to_git() {
     let sandbox = crate::sandbox();
@@ -435,9 +387,6 @@ fn a_rewritten_path_through_a_link_is_left_to_git() {
     );
 }
 
-/// `init --tracked --remote` given a relative path through a symbolic link whose full spelling an
-/// `insteadOf` rule rewrites: stored as written, from the top of the checkout, so that the
-/// commands after reach it as `init` did.
 #[test]
 fn init_tracked_stores_a_rewritten_path_as_written() {
     let sandbox = crate::sandbox();
@@ -479,9 +428,6 @@ fn init_tracked_stores_a_rewritten_path_as_written() {
     );
 }
 
-/// A repository moved to a place this checkout's origin reaches through a symbolic link that an
-/// `insteadOf` rule rewrites: the tracker published there under the old id is adopted, origin
-/// compared as a sync reaches it.
 #[test]
 fn a_moved_tracker_is_adopted_through_a_rewritten_origin() {
     let sandbox = crate::sandbox();
@@ -502,9 +448,6 @@ fn a_moved_tracker_is_adopted_through_a_rewritten_origin() {
     assert_eq!(workspace(&b), workspace(&a));
 }
 
-/// `init --tracked --remote ./tracker.git` where an `insteadOf` rule rewrites the path's full
-/// spelling, `./` included: stored so that it reads back as that very spelling, which the rule
-/// still matches.
 #[test]
 fn init_tracked_stores_a_rewritten_path_as_it_reads_back() {
     let sandbox = crate::sandbox();
@@ -540,9 +483,6 @@ fn init_tracked_stores_a_rewritten_path_as_it_reads_back() {
     );
 }
 
-/// An alias that `insteadOf` sends to one repository and `pushInsteadOf` to another fetches and
-/// pushes apart: bead reads back what it publishes, so it is `CONFIG` at once, naming both and how
-/// to make them one, where every sync ended `SYNC_CONFLICT` after its rounds.
 #[test]
 fn rules_that_fetch_and_push_at_two_repositories_are_refused() {
     let sandbox = crate::sandbox();

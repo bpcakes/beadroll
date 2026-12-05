@@ -1,5 +1,3 @@
-//! `dep tree` over a deep valid chain does not overflow (Q08).
-
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::process::Command;
@@ -9,7 +7,6 @@ use beadroll_core::json::Object;
 use beadroll_store::{Settings, Workspace, append_events};
 use beadroll_test_support::{Json, Run, json, parse_json};
 
-/// One machine's journal as the test writes it: each event caused by the one before.
 #[derive(Default)]
 struct Chain {
     events: Vec<Json>,
@@ -18,15 +15,12 @@ struct Chain {
 }
 
 impl Chain {
-    /// The next event id: a UUIDv7 whose time and random bits both count the events, rendered
-    /// as lowercase hexadecimal with the standard UUID hyphens.
     fn next_id(&mut self) -> String {
         self.serial += 1;
         let n = u64::try_from(self.serial).expect("a small event number");
         beadroll_test_support::events::id_at(1_790_000_000_000 + n, n)
     }
 
-    /// Appends an event doing `op` to `issue` (to itself when `None`) with payload `data`; its id.
     fn emit(&mut self, op: &str, issue: Option<&str>, data: Json) -> String {
         let event_id = self.next_id();
         let deps: Vec<Json> = self
@@ -45,11 +39,6 @@ impl Chain {
     }
 }
 
-/// Q08: a dependency tree over a valid 1,100-node chain must not crash through recursion.
-///
-/// Write the journal through the store's `append_events`, then run bead against the test's own
-/// `BEAD_HOME` and `BEAD_WORKSPACE`, outside any repository. The sandbox removes the developer's
-/// harness, store and repository variables.
 #[test]
 fn deep_valid_dependency_tree_does_not_overflow() {
     let sandbox = crate::sandbox();

@@ -1,8 +1,5 @@
-//! Texts laid out at a width: columns, hanging indents, stacking, and none at all.
-
 use super::*;
 
-/// The lines' texts.
 fn texts(lines: Vec<Line>) -> Vec<String> {
     lines.iter().map(Line::text).collect()
 }
@@ -90,7 +87,6 @@ fn a_long_term_has_its_line_and_brackets_and_hyphens_hold() {
             "       a long one",
         ]
     );
-    // no break after a hyphen, inside a word or inside brackets
     assert_eq!(
         paragraph("parent-child [-l LABEL] supercalifragilistic", Some(12)),
         "parent-child\n[-l LABEL]\nsupercalifragilistic"

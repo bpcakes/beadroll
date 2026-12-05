@@ -101,15 +101,12 @@ fn the_text_shape_is_mostly_text() {
         })
         .sum();
     let issues = st.issues().count();
-    // a create's description alone is 1.2 KB at least
     assert!(
         text > issues * 2400,
         "{text} bytes of text on {issues} issues"
     );
 }
 
-/// The plain history is the one measured before the ownership shape was added, byte for byte
-/// (its digest is pinned), so earlier records stay comparable.
 #[test]
 fn the_plain_history_is_the_one_always_measured() {
     use sha2::{Digest as _, Sha256};
@@ -130,8 +127,6 @@ fn the_plain_history_is_the_one_always_measured() {
     );
 }
 
-/// The histories rotate their segments where bead does when `BEAD_ROTATE_BYTES` is unset: a change
-/// to the store's default fails here, not as a timing of another shape.
 #[test]
 fn segments_rotate_at_the_stores_default_size() {
     assert_eq!(

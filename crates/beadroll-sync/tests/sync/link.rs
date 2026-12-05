@@ -1,6 +1,3 @@
-//! What a link keeps of git: the long-lived gits it asks end with
-//! it, killed and reaped, on every path out, an error's included.
-
 use beadroll_store::{Endpoint, REMOTE_REF, Workspace};
 use beadroll_sync::{Error, Link, PublishMode, PushOutcome, locked, synchronise};
 use beadroll_test_support::{Machine, executable, git, git_on_path, shell_quoted};
@@ -9,24 +6,18 @@ use rustix::process::{WaitOptions, wait};
 
 use crate::support::{actor, claim_command, sandbox, text, workspace};
 
-/// How many descriptors this process has open; a `/dev/fd` that cannot be listed fails the test,
-/// rather than comparing nothing with nothing.
 fn open_descriptors() -> usize {
     std::fs::read_dir("/dev/fd")
         .expect("/dev/fd lists this process's descriptors")
         .count()
 }
 
-/// A live child gives Ok(None), a waitable exit Ok(Some(_)). Only ECHILD proves
-/// every helper was reaped; its pipes and capture files must be closed as well.
 fn assert_helpers_gone(before: usize) {
     let children = wait(WaitOptions::NOHANG);
     assert!(matches!(children, Err(Errno::CHILD)), "{children:?}");
     assert_eq!(open_descriptors(), before);
 }
 
-/// Syncs through links that went through, and through one an unreachable remote ended, leave this
-/// process no child, live or zombie, and no descriptor more than before.
 #[test]
 fn the_gits_a_link_keeps_end_with_it() {
     let sandbox = sandbox();
@@ -47,9 +38,6 @@ fn the_gits_a_link_keeps_end_with_it() {
     assert_helpers_gone(before);
 }
 
-/// A link keeps each fetched head reachable, removes its temporary ref, and can use the same
-/// ref writer for the next fetch. A failed bookkeeping transaction still has the established
-/// best-effort fallback: a locked remote ref does not turn a successful fetch into a failure.
 #[test]
 fn fetched_heads_are_kept_temporary_refs_removed_and_failed_bookkeeping_fails_no_fetch() {
     let sandbox = sandbox();
@@ -87,8 +75,6 @@ fn fetched_heads_are_kept_temporary_refs_removed_and_failed_bookkeeping_fails_no
     assert!(link.fetch().expect("a fresh ref writer").is_some());
 }
 
-/// Replacing the repository must end every old helper even while the Link remains alive. The
-/// same Link can then fetch and publish through new helpers without retaining children or FDs.
 #[test]
 fn rebuilding_a_live_link_ends_its_helpers_and_it_can_publish_again() {
     let sandbox = sandbox();
@@ -99,17 +85,12 @@ fn rebuilding_a_live_link_ends_its_helpers_and_it_can_publish_again() {
     check_helper_lifetimes(&ws, &Endpoint::at(sandbox.origin()), |link| link.rebuild());
 }
 
-/// Repacking `sync.git` through `Link::maintain` must stop every persistent helper before
-/// rewriting packs so none keeps open handles to removed packs or stale pack lists, while leaving
-/// the live `Link` able to fetch and publish again through fresh helpers (AW12).
 #[test]
 fn maintaining_a_live_link_ends_its_helpers_and_it_can_publish_again() {
     let sandbox = sandbox();
     let a = Machine::new(&sandbox, "a");
     a.bead(["init", "--prefix", "ex"]);
     a.bead(["create", "x"]);
-    // Observe the kernel's child list inside the repack invocation, before execing Git.
-    // The observer itself must appear, so a missing wrapper or failed ps cannot pass.
     let log = sandbox.root().join("repack-children");
     let script = r#"#!/bin/sh
 if [ "$1" = repack ]; then
@@ -141,7 +122,6 @@ exec @git@ "$@"
     });
 }
 
-/// Checks a repository change with live helpers, then fetches and publishes on the same link.
 fn check_helper_lifetimes(
     ws: &Workspace,
     origin: &Endpoint,
@@ -159,7 +139,6 @@ fn check_helper_lifetimes(
         Ok(())
     })
     .unwrap();
-    // Warm the next tree batch as well as the reader, hasher and reused ref writer.
     let published = link.fetch().unwrap();
     assert!(matches!(wait(WaitOptions::NOHANG), Ok(None)));
     locked(ws, || change(&mut link)).unwrap();
@@ -176,10 +155,6 @@ fn check_helper_lifetimes(
     assert_helpers_gone(before);
 }
 
-/// Failing to update `refs/beads/remote` in `sync.git` (as when a concurrent unlocked fetch holds
-/// the ref lock, under either the `files` or `reftable` backend) must never turn an
-/// already-accepted claim push into an error: `keep_published` is best-effort cache bookkeeping,
-/// so local confirmation and metadata still complete.
 #[test]
 fn a_failed_remote_ref_update_does_not_fail_an_accepted_publish() {
     let sandbox = sandbox();

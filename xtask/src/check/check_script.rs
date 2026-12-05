@@ -1,10 +1,5 @@
-//! The baseline fails if a selected step fails. Fake cargo and python3 executables produce
-//! synthetic statuses, round-trip details and summaries, and failure diagnostics on stderr.
-
 use super::*;
 
-/// A check with `--real` whose test steps exit with `module_status` and whose round trip exits
-/// with `real_status`: whether it passed, and what it printed on each stream.
 fn check(module_status: i32, real_status: i32) -> (bool, String, String) {
     let dir = tempfile::tempdir().expect("a scratch directory");
     let verdict = if module_status == 0 { "OK" } else { "FAILED" };

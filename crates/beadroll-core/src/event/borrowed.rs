@@ -1,10 +1,7 @@
-//! The envelope rules over borrowed members, shared by typed lines and values built in memory.
-
 use crate::id::EventId;
 use crate::json::{Object, Value};
 use crate::time::MAX_MILLIS;
 
-/// Only what validation inspects. Unrelated values never need cloning or ownership here.
 pub(super) struct Borrowed<'a> {
     pub(super) object: bool,
     pub(super) id: Option<EventId>,
@@ -21,7 +18,6 @@ pub(super) struct Borrowed<'a> {
 }
 
 impl<'a> Borrowed<'a> {
-    /// Views the original members, without walking a payload or an unknown member.
     pub(super) fn of(event: &'a Value) -> Self {
         Self {
             object: matches!(event, Value::Object(_)),
@@ -48,7 +44,6 @@ impl<'a> Borrowed<'a> {
         }
     }
 
-    /// The readable id of a valid envelope, or its first problem in diagnostic order.
     pub(super) fn checked_id(&self) -> Result<EventId, String> {
         if !self.object {
             return Err("event is not an object".into());
@@ -97,7 +92,6 @@ impl<'a> Borrowed<'a> {
         Ok(id)
     }
 
-    /// An attempt admits an event only once its envelope and its payload pass.
     pub(super) fn attempt_id(&self) -> Result<EventId, String> {
         if !self.object {
             return Err("attempt line is not an event".into());
@@ -109,7 +103,6 @@ impl<'a> Borrowed<'a> {
         }
     }
 
-    /// The payload rules inspect the same borrowed fields for either input route.
     pub(super) fn payload_problem(&self) -> Option<String> {
         super::payload_problem_of(self.op.unwrap_or_default(), self.data, self.id, self.issue)
     }

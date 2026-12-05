@@ -1,13 +1,5 @@
-//! G46: an import whose record depends on itself fails whole.
-//!
-//! A record whose dependencies name its own id is imported as a self-edge: the issue is blocked by
-//! itself and never ready, `dep cycles` reports it, while `dep add X X` refuses the same edge
-//! (CYCLE) and br refuses the file ('Issue cannot depend on itself').
-
 use beadroll_test_support::{Json, Machine, code, json, json_line};
 
-/// The Beads record `key`, titled `key` in capitals, with a dependency on each
-/// `(target, type)` of `depends_on`.
 fn record(key: &str, depends_on: &[(&str, &str)]) -> Json {
     let title = key.to_uppercase();
     let mut record = json!({
@@ -30,8 +22,6 @@ fn record(key: &str, depends_on: &[(&str, &str)]) -> Json {
     record
 }
 
-/// G46: an import whose record depends on itself fails whole with VALIDATION and writes
-/// nothing, whatever the dependency type, as `dep add X X` and br refuse it.
 #[test]
 fn import_refuses_a_self_dependency_whole() {
     let sandbox = crate::sandbox();

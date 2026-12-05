@@ -1,27 +1,18 @@
-//! Every byte bead writes to its standard streams (`AGENTS.md`). A reader that went
-//! away (a closed pipe, `EPIPE`, or a terminal that hung up, `EIO` on a character device) is not
-//! an error: nobody is reading, so bead stops writing and keeps its exit status.
-
 use std::io::{self, Write as _};
 use std::os::fd::AsFd;
 
-/// One of bead's two output streams.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Stream {
     Stdout,
     Stderr,
 }
 
-/// Why a block could not be written.
 #[derive(Debug)]
 pub(crate) enum Unwritten {
-    /// Nobody is reading.
     Gone,
-    /// The write failed (a full volume, say).
     Failed(io::Error),
 }
 
-/// Writes `text` and a newline to `stream` and flushes it; `None` only flushes.
 pub(crate) fn emit(text: Option<&str>, stream: Stream) -> Result<(), Unwritten> {
     let written = match stream {
         Stream::Stdout => write_to(&mut io::stdout().lock(), text),
@@ -38,7 +29,6 @@ fn write_to(out: &mut impl io::Write, text: Option<&str>) -> io::Result<()> {
     out.flush()
 }
 
-/// Writes `data` as it is to standard output and flushes it.
 pub(crate) fn emit_raw(data: &[u8]) -> Result<(), Unwritten> {
     let mut out = io::stdout().lock();
     out.write_all(data)
@@ -46,8 +36,6 @@ pub(crate) fn emit_raw(data: &[u8]) -> Result<(), Unwritten> {
         .map_err(|error| hung_up(error, Stream::Stdout))
 }
 
-/// A terminal that hung up fails with `EIO` where a closed pipe fails with `EPIPE`: both mean
-/// nobody is reading. `EIO` from a file is a failed write and stays one.
 fn hung_up(error: io::Error, stream: Stream) -> Unwritten {
     if error.kind() == io::ErrorKind::BrokenPipe {
         return Unwritten::Gone;
@@ -72,9 +60,6 @@ fn is_character_device(stream: Stream) -> bool {
     })
 }
 
-/// Escapes control characters in human output. Titles, comments and names come from journals and
-/// imports, and must never be interpreted by the terminal. C0, DEL, C1, U+061C, U+200E/F,
-/// U+202A-202E, U+2028/9 and U+2066-2069 become `\xNN` or `\uNNNN`.
 pub(crate) fn visible(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {

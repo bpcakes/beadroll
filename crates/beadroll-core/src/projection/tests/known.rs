@@ -1,8 +1,3 @@
-//! What a projection's parts know of its events (roll-lqjj.35): its state part, read alone as a
-//! command that only reads reads it, only who wrote the events behind a register with several
-//! entries, the only ones its conflicts name, and none of their causes; its index every event the
-//! state names, with its causes, machine and actor, which applying more events reads.
-
 use std::collections::HashSet;
 
 use super::super::{Extended, Projection, asked, decode_state, project, retained};
@@ -16,13 +11,8 @@ use crate::json::{Object, Value};
 use crate::projection::parts::Compaction;
 use crate::state::State;
 
-/// The machine that writes beside this one in the tests below.
 const THERE: &str = "0000bb02";
 
-/// Whether `decoded`, read back from what `projection` encoded, knows every event the state names,
-/// the frontier and each journal's last record, in the journal's order, each with its causes, machine and actor as
-/// `projection` has them: those alone when what every event had seen was `compacted`, and every
-/// event `projection` knows otherwise (roll-lqjj.43).
 pub(super) fn knows_alike(
     decoded: &Projection,
     projection: &Projection,
@@ -44,9 +34,6 @@ pub(super) fn knows_alike(
         })
 }
 
-/// Whether `state`, read alone from what `projection` encoded, knows of its events exactly those
-/// behind a register with several entries, each written by whom `projection` says and without
-/// its causes.
 pub(super) fn knows_writers_alone(state: &State, projection: &Projection) -> bool {
     let writers: HashSet<EventId> = (asked(projection.state()).into_iter())
         .filter(|id| projection.state().holds(*id))
@@ -59,7 +46,6 @@ pub(super) fn knows_writers_alone(state: &State, projection: &Projection) -> boo
 
 #[test]
 fn a_state_read_alone_knows_who_wrote_what_its_conflicts_name_and_the_index_every_cause() {
-    // two machines retitle issue 2, neither seeing the other: its title register holds both
     let mut records = base();
     let (theirs, ours) = (fields("theirs"), fields("ours"));
     records.push(record(
@@ -96,7 +82,6 @@ fn a_state_read_alone_knows_who_wrote_what_its_conflicts_name_and_the_index_ever
         format!("{conflicts:?}"),
         format!("{:?}", issue(projection.state()).unwrap())
     );
-    // the index holds what the state names, the create and the two titles, with their causes
     let decoded = Projection::decode(encoded).unwrap();
     assert!(knows_alike(&decoded, &projection, Compaction::Compact));
     assert_eq!(decoded.state.knowledge.events.len(), 3);
@@ -108,9 +93,6 @@ fn a_state_read_alone_knows_who_wrote_what_its_conflicts_name_and_the_index_ever
 
 #[test]
 fn a_state_read_alone_knows_who_wrote_a_long_field_whose_texts_were_not_read_in() {
-    // two machines set issue 2's design, neither seeing the other; read back, the projection is
-    // extended by a title set, which needs no texts, so the design's writers are named from the
-    // texts not read in when it is encoded again
     let mut records = base();
     for (n, folder, design) in [(4, THERE, "theirs"), (5, HERE, "ours")] {
         let mut set = Object::new();

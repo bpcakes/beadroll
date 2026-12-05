@@ -1,5 +1,3 @@
-//! Commands: typed arguments in, a result and its human-readable lines out.
-
 mod args;
 mod claims;
 mod comments;
@@ -44,21 +42,15 @@ use beadroll_store::{
 };
 use beadroll_sync::{Emitter, Spent, unpublished_count};
 
-/// Which issues a search considers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SearchScope {
-    /// Open issues only, the default.
     Open,
-    /// Closed and deleted issues too (`--all`).
     All,
 }
 
-/// Whether an import is applied or previewed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ImportMode {
-    /// The records are imported.
     Apply,
-    /// `--dry-run`: what would be imported is reported, and nothing is written.
     DryRun,
 }
 
@@ -91,51 +83,27 @@ pub(crate) use sync::sync;
 pub(crate) use transition::{Transition, TransitionArgs, transition};
 pub(crate) use update::{UpdateArgs, update};
 
-/// The version this binary reports, in `--version` and in `info`.
 pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// What a command answers: the result `--json` prints, and the lines a human reads; or, for a
-/// command that writes its own output (`export`), that output as it is.
 #[derive(Debug)]
 pub(crate) struct Outcome {
     pub(crate) result: Option<Value>,
     pub(crate) lines: Option<Vec<Line>>,
     pub(crate) raw: Option<String>,
-    /// The command published and counted what it left unpublished itself
-    /// ([`Outcome::published_itself`]), as `init` does, and a command whose own publish of a claim
-    /// it ended did not go through.
     pub(crate) settled: bool,
-    /// A failed count after a committed write: the result stands, and CLI reports this on stderr.
     pub(crate) count_warning: Option<Failure>,
-    /// What the command made and is done with ([`Outcome::answered_from`], [`Outcome::wrote_in`]):
-    /// one thing. That limits what the outcome carries, not what the command holds on the way to
-    /// it. A publish of its own lets go of it first, given it by value (`publish::publish_first`,
-    /// as `cli::finish` gives `ended_with` it before `publish_soon_at`); a state read of its own
-    /// before it answers has nothing in the types to make it, only the order of its code and the
-    /// tests that pin it: `cli::ending` the order, `xtask/tests/heap` the heap.
     pub(crate) held: Option<Box<dyn Held>>,
-    /// Where the lines after the answer's first go when a human reads it ([`Outcome::first_line_alone`]).
     pub(crate) notes: Notes,
-    /// What follows once the answer is on standard output ([`Outcome::once_delivered`]).
     pub(crate) delivered: Option<Delivered>,
 }
 
-/// Where an outcome's lines after its first go in human output: with it on standard output, or,
-/// for an answer that is that line alone (`create --silent`, captured as `ID=$(…)`), to standard
-/// error, as warnings are. `--json` is one document either way.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Notes {
-    /// On standard output, after the answer.
     #[default]
     WithAnswer,
-    /// On standard error: standard output holds the first line alone.
     OnStderr,
 }
 
-/// What a command leaves for the command line to keep until the process exits, or to free first
-/// when the run goes on to publish (`cli::ended_with`, roll-lqjj.32): the state it answered from,
-/// or the transaction a write was made in. Freeing either takes about as long as reading it did,
-/// work nobody waits for once the answer is written.
 pub(crate) trait Held: std::fmt::Debug {}
 
 impl Held for State {}
@@ -156,13 +124,10 @@ impl Outcome {
         }
     }
 
-    /// This outcome, with `delivered` to do once the answer is on standard output, and only then.
     pub(crate) fn once_delivered(self, delivered: Option<Delivered>) -> Outcome {
         Outcome { delivered, ..self }
     }
 
-    /// This outcome, whose first line is the whole answer, as `--silent` promises: what is said
-    /// after it (that a write is not yet published) goes to standard error.
     pub(crate) fn first_line_alone(self) -> Outcome {
         Outcome {
             notes: Notes::OnStderr,
@@ -170,7 +135,6 @@ impl Outcome {
         }
     }
 
-    /// Output written as it is, whatever `--json` says, with no result or lines after it.
     pub(crate) fn raw(text: String) -> Outcome {
         Outcome {
             result: None,
@@ -184,19 +148,12 @@ impl Outcome {
         }
     }
 
-    /// This outcome, of a command that has tried to publish what it wrote in `ws` itself: it counts
-    /// what is left unpublished and is settled, so that the command line neither tries the remote
-    /// that has just answered once more nor says twice that it did not ([`note_unpublished`]).
     pub(crate) fn published_itself(mut self, ws: &Workspace) -> Result<Outcome, Failure> {
         self.count_warning = note_unpublished(ws, &mut self.result, &mut self.lines)?;
         self.settled = true;
         Ok(self)
     }
 
-    /// This outcome, of a command whose own publish of what it wrote in `ws` failed with `warning`,
-    /// or did not fail. Only whether it failed matters here, its words being in the answer's lines
-    /// already: a failed one has [`Outcome::published_itself`], so that the command line neither
-    /// tries the remote again nor says twice that the write is not yet published.
     pub(crate) fn after_its_publish(
         self,
         ws: &Workspace,
@@ -208,10 +165,6 @@ impl Outcome {
         }
     }
 
-    /// This outcome, made from `state`, which the command line keeps until the process exits
-    /// rather than freeing it, unless it has what the command wrote to publish first
-    /// (`cli::ended_with`, roll-lqjj.32). Only the state a command answers from is given, the last
-    /// it makes; one it made and does not answer from is freed where the command is done with it.
     pub(crate) fn answered_from(self, state: State) -> Outcome {
         Outcome {
             held: Some(Box::new(state)),
@@ -219,10 +172,6 @@ impl Outcome {
         }
     }
 
-    /// This outcome, of a write made in the transaction `spent` came from, which the command line
-    /// keeps as it keeps a state answered from (roll-lqjj.42). A command that goes on to read a
-    /// state before it answers drops `spent` first, so that it is not held beside the state it
-    /// reads: this method cannot see that, the command's order does.
     pub(crate) fn wrote_in(self, spent: Spent) -> Outcome {
         Outcome {
             held: Some(Box::new(spent)),
@@ -231,9 +180,6 @@ impl Outcome {
     }
 }
 
-/// What `ws` has not published, said in `result` (`unpublished`) and `lines`, when there is any:
-/// after `--offline`, a remote that did not answer, or on a store that has never published.
-/// A count failure after a write is a warning, not a failed command: the write already committed.
 pub(crate) fn note_unpublished(
     ws: &Workspace,
     result: &mut Option<Value>,
@@ -267,7 +213,6 @@ pub(crate) fn note_unpublished(
     Ok(None)
 }
 
-/// An argument as text: text that is not valid UTF-8 cannot be written to an event.
 pub(crate) fn text(value: &OsStr) -> Result<String, Failure> {
     value
         .to_str()
@@ -275,16 +220,10 @@ pub(crate) fn text(value: &OsStr) -> Result<String, Failure> {
         .ok_or_else(|| Failure::new(Code::Validation, "text is not valid UTF-8"))
 }
 
-/// The state as `view` gives it, with the texts of the issues `keys` name read in: what a command
-/// that prints those issues whole needs, where its others' texts would only be read in vain
-/// (roll-lqjj.6). Every text, when theirs cannot be read.
 pub(crate) fn view_of(ws: &Workspace, keys: &[impl AsRef<OsStr>]) -> Result<State, Failure> {
     texts_of(ws, view_outline(ws)?, keys)
 }
 
-/// [`view_of`], from `st`, the state a write left the store's journal in
-/// ([`beadroll_sync::writing_state`]), which the command has already: this machine's pending
-/// attempts are listed on it as `view` lists them, and the store is not read again (roll-lqjj.29).
 pub(crate) fn view_of_written(
     ws: &Workspace,
     st: State,
@@ -293,8 +232,6 @@ pub(crate) fn view_of_written(
     texts_of(ws, pending_listed(ws, st)?, keys)
 }
 
-/// `st` with the texts of the issues `keys` name read in; the store's state with every text, when
-/// theirs cannot be.
 fn texts_of(ws: &Workspace, st: State, keys: &[impl AsRef<OsStr>]) -> Result<State, Failure> {
     let uids: Vec<_> = (keys.iter())
         .filter_map(|key| resolve_arg(&st, key.as_ref()).ok().map(Issue::uid))
@@ -302,8 +239,6 @@ fn texts_of(ws: &Workspace, st: State, keys: &[impl AsRef<OsStr>]) -> Result<Sta
     texts_in(ws, st, uids)
 }
 
-/// `st` with the texts of the issues `uids` names read in; the store's state with every text, when
-/// theirs cannot be.
 pub(crate) fn texts_in(
     ws: &Workspace,
     mut st: State,
@@ -315,23 +250,16 @@ pub(crate) fn texts_in(
     Ok(view(ws)?)
 }
 
-/// A tracker's name, as `info` and `recap` both give it: the one its last sync recorded in
-/// `meta.json`, which follows the repository through a move, else the one its journal's init gave
-/// it; `None` when it has neither.
 pub(crate) fn tracker_name(meta: &beadroll_core::metadata::Metadata, st: &State) -> Option<Value> {
     (meta.value("name").filter(|name| name.truthy()))
         .or_else(|| st.name().filter(|name| name.truthy()))
         .cloned()
 }
 
-/// Whether `text` holds nothing: empty, or Unicode spaces alone, as Python's `strip()` reads them.
-/// A title, a type, a parent, a status, an author or a prefix that holds nothing is none, and
-/// refused, never read as not given.
 pub(crate) fn holds_nothing(text: impl AsRef<OsStr>) -> bool {
     beadroll_core::text::strip(&text.as_ref().to_string_lossy()).is_empty()
 }
 
-/// There must be a tracker here.
 pub(crate) fn need_tracker(st: &State) -> Result<(), Failure> {
     if st.prefix().is_none() {
         return Err(Failure::new(
@@ -343,21 +271,17 @@ pub(crate) fn need_tracker(st: &State) -> Result<(), Failure> {
     Ok(())
 }
 
-/// The issue a key (or a bare suffix) names.
 pub(crate) fn resolve<'s>(st: &'s State, key: &str) -> Result<&'s Issue, Failure> {
     st.resolve(key)
         .ok_or_else(|| issue_not_found(key.as_bytes()))
 }
 
-/// `ISSUE_NOT_FOUND` for `key` as it was given, bytes that may not all be UTF-8: the one message
-/// every lookup of an issue fails with.
 pub(crate) fn issue_not_found(key: &[u8]) -> Failure {
     let mut message = b"Issue not found: ".to_vec();
     message.extend_from_slice(key);
     Failure::bytes(Code::IssueNotFound, message)
 }
 
-/// A priority given as `0`-`4` or `P0`-`P4`.
 pub(crate) fn parse_priority(value: &str) -> Result<i64, Failure> {
     let digits = value.strip_prefix(['P', 'p']).unwrap_or(value);
     match digits.as_bytes() {
@@ -366,7 +290,6 @@ pub(crate) fn parse_priority(value: &str) -> Result<i64, Failure> {
     }
 }
 
-/// `VALIDATION` for a priority that is not one of `0`-`4`, `shown` as an error shows the value.
 pub(crate) fn priority_out_of_range(shown: &str) -> Failure {
     Failure::new(
         Code::Validation,
@@ -374,7 +297,6 @@ pub(crate) fn priority_out_of_range(shown: &str) -> Failure {
     )
 }
 
-/// Comma-separated lists, flattened, each item stripped, empty ones dropped.
 pub(crate) fn split_list(values: &[String]) -> Vec<String> {
     values
         .iter()
@@ -385,9 +307,6 @@ pub(crate) fn split_list(values: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// A text argument from a file, or standard input for `-`, decoded as UTF-8 regardless of locale.
-/// The path is normalised (`dir//name/.` becomes `dir/name`); `what` names it in the error as
-/// given.
 pub(crate) fn read_utf8(path: &OsStr, what: &OsStr) -> Result<String, Failure> {
     if path == "-" && crate::sys::stdin_closed() {
         return Err(Failure::new(
@@ -413,8 +332,6 @@ pub(crate) fn read_utf8(path: &OsStr, what: &OsStr) -> Result<String, Failure> {
     })
 }
 
-/// Refuses to change `issue` while someone other than `me` holds its claim: the error every write
-/// that a claim guards gives, which `--force` lets the caller skip.
 pub(crate) fn refuse_foreign_claim(issue: &Issue, me: &Label) -> Result<(), Failure> {
     match issue.claim() {
         Some(held) if !me.is(&held.owner) => Err(Failure::new(
@@ -429,17 +346,11 @@ pub(crate) fn refuse_foreign_claim(issue: &Issue, me: &Label) -> Result<(), Fail
     }
 }
 
-/// Whether `me` ended the issue's last claim by closing or deleting it. That run may have died
-/// before publishing, so a retry publishes as promptly as the first run. Asked of issues whose
-/// texts, which hold their ownership history, are not read in (roll-lqjj.40).
 pub(crate) fn ended_by(issue: &Issue, me: &Label) -> bool {
     (issue.last_ended())
         .is_some_and(|last| me.is(&last.by) && matches!(last.how, "close" | "delete"))
 }
 
-/// `VERB ID: TITLE`, the line a write answers with for each issue it acted on, read from that
-/// issue's `item` in its answer: what `claim`, `release`, `update` and the transitions print,
-/// each with its own mark or note around it.
 pub(crate) fn issue_line(verb: &str, item: &Object) -> String {
     let field = |name: &str| {
         (item.get(name))
@@ -449,9 +360,6 @@ pub(crate) fn issue_line(verb: &str, item: &Object) -> String {
     format!("{verb} {}: {}", field("id"), field("title"))
 }
 
-/// The data of a `dep_add` of an edge of kind `kind` to `to`, an issue's id or a key no issue has
-/// yet: what `create`, `update` and `dep add` emit for an edge they add, from a transaction or what
-/// it lends. An import emits its plan's own payload instead.
 pub(crate) fn edge_data(to: &str, kind: &str) -> Object {
     let mut data = Object::new();
     data.insert("to".into(), Value::from(to));
@@ -459,10 +367,6 @@ pub(crate) fn edge_data(to: &str, kind: &str) -> Object {
     data
 }
 
-/// Removes edges from `issue` to `to` that this writer has seen; `kind` set to `None` selects
-/// every kind. For an imported dependency tagged with the issue's create, its key is removed too:
-/// a concurrent import sorting first keeps that key, and the dependency binds to that copy after
-/// merging.
 pub(crate) fn remove_edge(
     tx: &mut Emitter<'_>,
     st: &State,

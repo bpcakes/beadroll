@@ -1,6 +1,3 @@
-//! The overview, one command's help, `prime` and `onboard`, with and without a
-//! tracker.
-
 mod standing;
 
 use std::path::Path;
@@ -8,7 +5,6 @@ use std::process::Command;
 
 use beadroll_test_support::{Machine, Run, Sandbox, code, parse_json};
 
-/// A sandbox and one machine, `help-a`.
 fn set_up() -> (Sandbox, Machine) {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "help-a");
@@ -45,22 +41,17 @@ fn help_command_shows_one_commands_usage() {
         result.stdout
     );
     assert!(result.stdout.contains("--offline"), "{}", result.stdout);
-    // Multi-line texts are lines, not one escaped line.
     assert!(!result.stdout.contains("\\x0a"), "{}", result.stdout);
     assert!(a.run(["prime"]).stdout.contains("\n1. Find work"));
     assert_eq!(code(&a.run(["help", "nonsense", "--json"])), "USAGE");
 }
 
-/// The commands, in help display order.
 const COMMANDS: [&str; 28] = [
     "init", "import", "export", "create", "update", "claim", "release", "takeover", "claims",
     "close", "reopen", "delete", "show", "list", "ready", "blocked", "search", "dep", "comments",
     "lint", "sync", "log", "info", "machines", "recap", "help", "prime", "onboard",
 ];
 
-/// Each command answers both `NAME --help` and `help NAME` with its usage, and a name
-/// that is no command is a usage error that suggests the one meant. The unit test in
-/// `src/cli/spec.rs` checks the command table itself.
 #[test]
 fn every_command_has_help() {
     let (_sandbox, a) = set_up();
@@ -79,8 +70,6 @@ fn every_command_has_help() {
     assert!(message.contains("'list'"), "{message}");
 }
 
-/// `bead prime` names every error code bead can answer with, as the onboarding text promises: a
-/// code added later fails this until prime says what it means.
 #[test]
 fn prime_names_every_error_code() {
     let (_sandbox, a) = set_up();
@@ -113,7 +102,6 @@ fn prime_and_onboard_work_with_and_without_a_tracker() {
         "{}",
         before.stdout
     );
-    // onboard too, before there is a tracker, as its name says
     let onboard = a.run(["onboard"]);
     assert_eq!(onboard.returncode(), 0, "{}", onboard.stderr);
     assert!(!onboard.stdout.trim().is_empty(), "onboard printed nothing");
@@ -132,7 +120,6 @@ fn prime_and_onboard_work_with_and_without_a_tracker() {
     assert_eq!(onboard.returncode(), 0, "{}", onboard.stderr);
     assert!(onboard.stdout.contains("bead prime"), "{}", onboard.stdout);
     assert!(onboard.stdout.contains("bead ready"), "{}", onboard.stdout);
-    // This repository dogfoods it: its AGENTS.md, found from the source tree, not from the binary.
     let agents = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../AGENTS.md");
     let agents = std::fs::read_to_string(agents).unwrap();
     assert!(
@@ -141,11 +128,8 @@ fn prime_and_onboard_work_with_and_without_a_tracker() {
     );
 }
 
-/// V02: top-level and subcommand help are local, side-effect free operations.
 #[test]
 fn help_needs_no_repository_and_creates_no_state() {
-    // The sandbox names the bead under test; the help runs in a new directory of its own, in no
-    // repository, with the test's whole environment and a home that does not exist.
     let sandbox = crate::sandbox();
     let root = sandbox.root().join("help-outside-a-repository");
     std::fs::create_dir(&root).unwrap();
@@ -172,8 +156,6 @@ fn help_needs_no_repository_and_creates_no_state() {
     }
 }
 
-/// `prime` says what the reader holds provisionally and what is not yet published, as `claims` and
-/// every other command say it: after an offline claim it said `0 held by you` and nothing more.
 #[test]
 fn prime_says_what_is_held_provisionally_and_not_yet_published() {
     let sandbox = crate::sandbox();
@@ -196,7 +178,6 @@ fn prime_says_what_is_held_provisionally_and_not_yet_published() {
         "{text}"
     );
     a.bead(["sync"]);
-    // the workflow below names "not yet published" always: the count is what must have gone
     let primed = a.run(["prime"]);
     assert!(
         !primed.stdout.contains("published: bead sync"),

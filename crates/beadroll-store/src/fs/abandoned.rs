@@ -1,11 +1,3 @@
-//! The temporary files a cache's writers left beside it when they died (roll-lqjj.52):
-//! `.NAME.PID.tmp` beside NAME, with the id of a process that is gone. A bead killed between the
-//! write of one and its rename into place (a crash, a SIGKILL) leaves it, as large as the file,
-//! and nothing else would ever remove it, since its name is that process's own: the next
-//! write-back of the projection does, both caches' at once, before it writes either
-//! (`projection::save`), since the text file is appended to in place and started again only now
-//! and then, where the projection is written whole every time.
-
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
@@ -13,11 +5,6 @@ use std::path::Path;
 use rustix::io::Errno;
 use rustix::process::{Pid, test_kill_process};
 
-/// Tries to remove the temporary files beside each of `paths` whose process id no longer exists,
-/// a directory several of them share listed once. A process id still present, including one
-/// reused by another process, keeps its file at this check. This assumes the store's writers
-/// share one host and PID namespace. A directory that cannot be listed, or a file that cannot be
-/// removed, is left as it is: what a cache's writers left is no failure of this one.
 pub(crate) fn remove(paths: &[&Path]) {
     let mut listed: Vec<&Path> = Vec::new();
     for dir in paths.iter().map(|path| parent(path)) {
@@ -43,39 +30,30 @@ pub(crate) fn remove(paths: &[&Path]) {
     }
 }
 
-/// The directory `path` is in.
 fn parent(path: &Path) -> &Path {
     path.parent().unwrap_or(Path::new("."))
 }
 
-/// The process whose temporary file for `target` is named `name`: `.TARGET.PID.tmp`, the id
-/// written as [`super::temporary`] writes it, and nothing else (another target's, a name that is
-/// not a process's, one a person made up).
 fn writer_of(name: &OsStr, target: &OsStr) -> Option<Pid> {
     let digits = (name.as_bytes().strip_prefix(b".")?)
         .strip_prefix(target.as_bytes())?
         .strip_prefix(b".")?
         .strip_suffix(b".tmp")?;
     let pid: u32 = std::str::from_utf8(digits).ok()?.parse().ok()?;
-    // as bead writes it: no sign, no leading zero
     if pid.to_string().as_bytes() != digits {
         return None;
     }
     Pid::from_raw(i32::try_from(pid).ok()?)
 }
 
-/// Whether a process with `pid` is running: one that is takes a signal of 0, or refuses it as
-/// another user's, and none has it (ESRCH).
 fn running(pid: Pid) -> bool {
     test_kill_process(pid) != Err(Errno::SRCH)
 }
 
-/// Processes for the tests to name temporary files after: one running, one ended.
 #[cfg(test)]
 pub(crate) mod testing {
     use std::process::{Child, Command, Stdio};
 
-    /// A process that runs until its standard input is closed.
     pub(crate) fn process() -> Child {
         Command::new("cat")
             .stdin(Stdio::piped())
@@ -84,8 +62,6 @@ pub(crate) mod testing {
             .unwrap()
     }
 
-    /// Ends `child`: its standard input closed, and the process waited for, so that its id is no
-    /// running process's.
     pub(crate) fn ended(mut child: Child) -> u32 {
         drop(child.stdin.take());
         child.wait().unwrap();
@@ -99,16 +75,12 @@ mod tests {
     use super::*;
     use crate::fs::dir_entries;
 
-    /// The names in `dir`.
     fn names(dir: &Path) -> Vec<String> {
         (dir_entries(dir).unwrap().iter())
             .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
             .collect()
     }
 
-    /// A sweep of the two caches removes the temporary files of either whose writer is gone, and
-    /// nothing else: not one of a writer still running, not another file's, not one bead would
-    /// not have named.
     #[test]
     fn a_sweep_removes_what_writers_that_died_left_and_nothing_else() {
         let dir = tempfile::tempdir().unwrap();
@@ -144,18 +116,14 @@ mod tests {
         let mut expected: Vec<String> = kept.to_vec();
         expected.sort();
         assert_eq!(names(dir.path()), expected);
-        // the writer still running ends: the next sweep removes its files
         let live = ended(running);
         remove(&[&caches[0], &caches[1]]);
         expected.retain(|name| !name.contains(&format!(".{live}.tmp")));
         assert_eq!(names(dir.path()), expected);
-        // a directory that is not there, or a path without a name, is nothing to sweep
         remove(&[&dir.path().join("gone/projection"), Path::new("/")]);
         assert_eq!(names(dir.path()), expected);
     }
 
-    /// Which names are a process's temporary file for a target: the id as bead writes it, and
-    /// a name taken as its bytes, whether or not they are UTF-8.
     #[test]
     fn a_writer_is_read_from_the_name_bead_gives_its_temporary_file() {
         let of = |name: &[u8], target: &[u8]| {

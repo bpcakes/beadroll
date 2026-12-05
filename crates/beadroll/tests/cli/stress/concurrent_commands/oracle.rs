@@ -1,13 +1,9 @@
-//! What a wave is checked against besides convergence: the claims the receipts lead to, blockers
-//! and readiness worked out from the details alone, and each machine settled.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use beadroll_test_support::{Json, Machine, json_id, parse_json};
 
 use crate::stress::{json_file, status_disputed};
 
-/// The ids of the issues `export` holds, sorted.
 pub(super) fn exported_keys(export: &str) -> Vec<String> {
     let mut keys: Vec<String> = (export.lines())
         .map(|line| json_id(&parse_json(line).expect("an exported record")))
@@ -16,7 +12,6 @@ pub(super) fn exported_keys(export: &str) -> Vec<String> {
     keys
 }
 
-/// Each owned issue in `details` has the claim the receipts lead to, or none.
 pub(super) fn check_claims(
     wave: usize,
     details: &Json,
@@ -37,10 +32,6 @@ pub(super) fn check_claims(
     }
 }
 
-/// An independent blocker oracle over `details` (every generated issue is a task): an issue that is
-/// not done is blocked by an issue it depends on with `blocks` that is not done, and done means
-/// closed or a tombstone, with its status undisputed. Ready are the open issues that are not blocked, not
-/// claimed and whose status is undisputed.
 pub(super) fn expected_ready(wave: usize, details: &Json) -> BTreeSet<String> {
     let issues = details.as_array().expect("bead show prints a list");
     let by_id: BTreeMap<String, &Json> =
@@ -55,7 +46,6 @@ pub(super) fn expected_ready(wave: usize, details: &Json) -> BTreeSet<String> {
     let mut ready = BTreeSet::new();
     for (key, issue) in &by_id {
         let edges = issue["dependencies"].as_array().unwrap_or_default();
-        // a done issue is held by nothing, whatever it depends on, as `bead blocked` judges it
         let blocked = !done(issue) && edges.iter().any(blocks);
         let shown = issue["blocked"].as_bool();
         let mismatch = format!("wave {wave}: {key} blocker oracle mismatch");
@@ -68,8 +58,6 @@ pub(super) fn expected_ready(wave: usize, details: &Json) -> BTreeSet<String> {
     ready
 }
 
-/// One machine after a wave: it offers exactly `ready`, reports no integrity problem and no event
-/// waiting, and holds no unconfirmed marker; the number of events it has.
 pub(super) fn settled(wave: usize, machine: &Machine, ready: &BTreeSet<String>) -> i64 {
     let name = machine.name();
     let offered = machine.ready();

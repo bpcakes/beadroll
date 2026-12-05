@@ -1,13 +1,3 @@
-//! What every issue answers of who held it (roll-lqjj.40): its claim and generation, the claims
-//! that ended, its offline claims, the claims that lost and the ends that came too late, with its
-//! detail (what `show --json` prints of it) and the export, as replay answered them while an issue
-//! kept its ownership history in the projection's state part. Written on that code (9cbd60a, its
-//! digests made again on fd5ae9b once restacked onto it) and green there, so that keeping the history with the texts changes none of it: answer by answer on
-//! the journals of three stores bead built ([`ANSWERED`]), and by a digest of the answers on every
-//! history the differential tests and the delivery-order property replay and on a world of its own
-//! whose machines do little but claim, release, take over, close and reopen ([`next_batch`]); each
-//! as replay makes it and as a projection read back from its bytes, its texts read in, makes it.
-
 use super::super::{Extended, Projection, project};
 use super::awaiting::fnv;
 use super::hostile::{HERE, base, event, id, journal, record};
@@ -23,9 +13,6 @@ use crate::projection::Appended;
 use crate::replay::replay;
 use crate::state::{Ended, EndedClaim, LostClaim, Provisional, Stale, State, Texts};
 
-/// What `state` answers of each issue's ownership, a line each: its claim, its generation, the
-/// claims that ended, its offline claims, the claims that lost, the ends that came too late and its
-/// detail; then each export record.
 pub(crate) fn answers(state: &State) -> String {
     let json = |value: Value| write(&value, Format::COMPACT).unwrap_or_default();
     let all = |items: Vec<Object>| json(Value::from(items));
@@ -60,10 +47,6 @@ pub(crate) fn answers(state: &State) -> String {
     out
 }
 
-/// Asserts that every issue of `state`, read back with the texts of the issues `read` names read
-/// in, answers of who holds it what it does in `original`: its claim, generation and offline
-/// claims, and who ended its last claim that ended and how; and those read in their whole
-/// ownership history, which those not read in hold none of (roll-lqjj.40).
 pub(super) fn read_alike(state: &State, original: &State, read: &[EventId]) {
     for was in original.issues() {
         let issue = state.issue(was.uid()).unwrap();
@@ -88,51 +71,14 @@ pub(super) fn read_alike(state: &State, original: &State, read: &[EventId]) {
     }
 }
 
-/// Where FNV-1a starts.
 pub(crate) const BASIS: u64 = 0xcbf2_9ce4_8422_2325;
 
-/// The digest of [`answers`], from [`BASIS`], of the final state of each seed's history, as replay
-/// made them on the code that kept the ownership history in the state part (fd5ae9b, with the
-/// generator drawing [`World::own`] and [`World::race`]): of the differential tests' histories
-/// (`taken::differential`), plain and flawed, and of the delivery-order property's
-/// (`replay::tests`), plain and flawed. A change to the generator changes them, the failure
-/// printing each: they are then made again on the commit that changes the generator alone
-/// (2d44707, made from 5a2e6c7 when restacked onto fd5ae9b, or what a later restack makes
-/// of it), never on a later one, whose code would be compared with itself. All five were made
-/// again, with the `edges/answers` they pin, where an export stopped giving a reopened issue its
-/// deletion's members and began writing a legacy boolean or out-of-range integer as Beads reads it
-/// (`export::beads_readable`): the export's answers alone changed. The four of the histories were
-/// made again, with the `edges/answers` they pin, where a done issue's detail stopped saying it
-/// is `blocked` and an export began giving a dependency waiting for its key br's six members: those
-/// answers alone changed, as each changed line of the fixtures' pinned answers shows. All five were
-/// made again where two closes with different reasons became a status conflict (`query::split`),
-/// whose alternatives give each `close_reason`: the histories' concurrent closes now dispute the
-/// status, and the fixtures' pinned answers changed only by an existing conflict's reasons. All
-/// five were made again where the end of a claim by a release or a reopen began giving back the
-/// assignee from before the claim (`Claim::assignee_before`): the histories' releases and reopens
-/// of a hand-assigned issue, and their reopens of a claimed one; no fixture's pinned answer moved.
-/// Made again where two deletes with different reasons stopped disputing the status, which only a
-/// close's reason does (`query::given_reason`): the histories' concurrent deletes are one tombstone
-/// again; no fixture's pinned answer moved.
 pub(crate) const DIFFERENTIAL: u64 = 0xe2dd_0812_0521_a2c3;
-/// See [`DIFFERENTIAL`].
 pub(crate) const FLAWED: u64 = 0x9cbd_b173_9726_1d4b;
-/// See [`DIFFERENTIAL`].
 pub(crate) const DELIVERED: u64 = 0xf395_d657_1b6c_b20a;
-/// See [`DIFFERENTIAL`].
 pub(crate) const DELIVERED_FLAWED: u64 = 0xd7c2_0fbc_e09a_9e49;
-/// See [`DIFFERENTIAL`]: of the world of [`next_batch`].
 const OWNED: u64 = 0x798a_97b0_590f_e356;
 
-/// What replay answered at 9cbd60a of the issues of the journals of three stores bead built: the
-/// golden tracker and the fleet of two machines `shown` pins the fields of ([`FIXTURES`]), and two
-/// machines that claim and release with a reason, take over with one while the old owner closes
-/// (a close superseded, so ignored), close their own claim, claim offline while another holds the
-/// issue and have that owner's close end both, claim offline and then online, take over while the
-/// old owner releases offline (a release too late), reopen and close through `update` while
-/// claimed, an online claim another machine wrote without seeing the owner's (planted in the store
-/// as a third machine's journal: no remote accepts both, so it lost), and an offline claim left
-/// as it is.
 const ANSWERED: [(&str, &str, &str); 3] = [
     (
         "golden",
@@ -147,7 +93,6 @@ const ANSWERED: [(&str, &str, &str); 3] = [
     ),
 ];
 
-/// Asserts that `got` is `expected`, naming the first line that is not.
 fn alike(name: &str, got: &str, expected: &str) {
     if got == expected {
         return;
@@ -163,7 +108,6 @@ fn alike(name: &str, got: &str, expected: &str) {
     );
 }
 
-/// `journal`'s state as a projection of it read back from its bytes, its texts read in.
 fn read_whole(journal: Journal) -> State {
     let mut file = TextFile::new();
     let read = read_back(&project(journal).unwrap(), &mut file, WriteBack::Encoded);
@@ -177,7 +121,6 @@ fn every_issue_of_the_stores_bead_built_answers_of_its_ownership_what_it_did() {
         alike(name, &answers(&state), expected);
         alike(name, &answers(&read_whole(fixture(journal))), expected);
     }
-    // the ownership store holds every kind of record the answers pin
     let state = replay(fixture(ANSWERED[2].1)).unwrap();
     let mut ended: Vec<&str> = state
         .issues()
@@ -211,7 +154,6 @@ fn every_issue_of_the_stores_bead_built_answers_of_its_ownership_what_it_did() {
 
 #[test]
 fn an_event_that_can_add_to_an_issues_history_waits_for_its_texts_and_has_them_written_again() {
-    // issue 2 claimed and the claim released: a claim that ended, in its history
     let mut records = base();
     let mut online = Object::new();
     online.insert("mode".into(), Value::from("online"));
@@ -230,15 +172,12 @@ fn an_event_that_can_add_to_an_issues_history_waits_for_its_texts_and_has_them_w
     let (encoded, _) = project(journal(&records)).unwrap().encode(0);
     let read = Projection::decode(encoded.clone()).unwrap();
     let uid = EventId::parse(&id(2)).unwrap();
-    // read back, its history is with its texts, and who ended the claim and how is not
     let issue = read.state().issue(uid).unwrap();
     assert!(issue.claim_history().is_empty());
     let ended = issue.last_ended().map(|ended| ended.how);
     assert_eq!(ended, Some("release"));
     let mut closing = naming.clone();
     closing.insert("reason".into(), Value::from("done"));
-    // whether each adds to the history: a claim and a reopen of no claim do not, a release and a
-    // close naming the claim that ended come too late, and a delete changes the extras too
     for (op, data, adds) in [
         ("claim", online, false),
         ("reopen", Object::new(), false),
@@ -267,17 +206,12 @@ fn an_event_that_can_add_to_an_issues_history_waits_for_its_texts_and_has_them_w
         assert!(same(extended.state(), &replayed(&all)), "{op}");
         let issue = extended.state().issue(uid).unwrap();
         assert_eq!(matches!(issue.texts(), Texts::Here), adds, "{op}");
-        // the history added to is written again with the texts, and read back as replay made it,
-        // whichever way it is written back
         for back in WriteBack::EVERY {
             read_back(&extended, &mut file.clone(), back);
         }
     }
 }
 
-/// Texts whose last ended claim is not the one the state part names, which only a state changed
-/// while its texts were not read in can meet, are refused whole and replayed: another ended it,
-/// it ended another way, or the state part names none.
 #[test]
 fn texts_ending_another_claim_than_the_issues_are_never_read_in() {
     let mut records = base();
@@ -326,11 +260,6 @@ fn texts_ending_another_claim_than_the_issues_are_never_read_in() {
     assert_eq!(whole.issue(uid).unwrap().claim_history().len(), 1);
 }
 
-/// What histories hold of who held each issue, counted in what replay made of them: the claims
-/// that ended, by how, and the takeovers among them that gave a reason; the claims that lost and
-/// the ends that came too late, by what they were; the offline claims still standing, and those
-/// their owner settled later, by claiming online or releasing; and the batches a projection read
-/// back took in that added to the history of an issue it had read in.
 #[derive(Debug, Default)]
 pub(super) struct Seen {
     ended: std::collections::BTreeMap<String, usize>,
@@ -343,7 +272,6 @@ pub(super) struct Seen {
 }
 
 impl Seen {
-    /// Whether more than `n` of each were seen.
     pub(super) fn more_than(&self, n: usize) -> bool {
         let every = |counts: &std::collections::BTreeMap<_, usize>, kinds: &[&str]| {
             (kinds.iter()).all(|kind| counts.iter().any(|(k, c)| k == kind && *c > n))
@@ -363,7 +291,6 @@ impl Seen {
             .all(|count| *count > n)
     }
 
-    /// Counts what `state`, replayed from `world`'s events, holds.
     pub(super) fn count(&mut self, world: &World, state: &State) {
         for issue in state.issues() {
             for ended in issue.claim_history() {
@@ -376,7 +303,6 @@ impl Seen {
             }
             self.offline += issue.provisional_claims().len();
         }
-        // an offline claim, then a claim online or a release by the same writer on its issue
         let writer = |value: &Value| {
             let thread = value.get("actor").and_then(|actor| actor.get("thread"));
             (
@@ -406,8 +332,6 @@ impl Seen {
     }
 }
 
-/// How long each issue's history is (its ended claims, lost claims and late ends), of those `uids`
-/// names.
 pub(super) fn histories(state: &State, uids: &[EventId]) -> Vec<(EventId, usize)> {
     (uids.iter())
         .filter_map(|uid| state.issue(*uid))
@@ -419,14 +343,12 @@ pub(super) fn histories(state: &State, uids: &[EventId]) -> Vec<(EventId, usize)
         .collect()
 }
 
-/// Whether an issue of `before` whose history was not empty has a longer one in `after`.
 pub(super) fn added(before: &[(EventId, usize)], after: &State) -> bool {
     let uids: Vec<EventId> = before.iter().map(|(uid, _)| *uid).collect();
     let after = histories(after, &uids);
     (before.iter().zip(&after)).any(|((_, was), (_, now))| *was > 0 && now > was)
 }
 
-/// Seeds of the world of [`next_batch`], and the batches machine 0's store takes in of each.
 const SEEDS: u64 = 24;
 const BATCHES: usize = 50;
 
@@ -440,8 +362,6 @@ fn a_world_heavy_in_ownership_answers_what_it_did_replayed_extended_and_read_bac
         world.write(0, "init", None, data);
         let mut held: Vec<usize> = vec![0];
         let first = project(load(&world, &held)).unwrap();
-        // each way of writing back (roll-lqjj.43): its projection, its text file, and whether the
-        // projection was read back since replay last made it
         let mut tracks = WriteBack::EVERY.map(|back| (first.clone(), TextFile::new(), back, false));
         for _ in 0..BATCHES {
             let batch = next_batch(&mut world);
@@ -463,7 +383,6 @@ fn a_world_heavy_in_ownership_answers_what_it_did_replayed_extended_and_read_bac
                             equal(&whole(&extended, file), &full),
                             "seed {seed}, {back:?}"
                         );
-                        // the figures are the store's
                         let counted = *back == WriteBack::Encoded;
                         let added = added(&before, extended.state());
                         seen.appended += usize::from(counted && *read && added);
@@ -493,9 +412,6 @@ fn a_world_heavy_in_ownership_answers_what_it_did_replayed_extended_and_read_bac
     assert_eq!(digest, OWNED, "{digest:#x}");
 }
 
-/// What machine 0's store of a world heavy in ownership takes in next, a local write's events or
-/// a merge's, after the other machines have done what they do meanwhile, two of them now and then
-/// claiming one issue at once.
 fn next_batch(world: &mut World) -> Vec<usize> {
     loop {
         let m = world.rng.below(MACHINES.len());
@@ -523,8 +439,6 @@ fn next_batch(world: &mut World) -> Vec<usize> {
     }
 }
 
-/// One thing machine `m` of a world heavy in ownership does: now and then a create, or a comment or
-/// a description, which change an issue's texts; mostly something about who holds an issue.
 fn act(world: &mut World, m: usize) {
     let (issues, _) = world.issues(m);
     let roll = world.rng.below(100);
@@ -556,7 +470,6 @@ fn act(world: &mut World, m: usize) {
     }
 }
 
-/// A claim a machine knows of: its id, and the machine and thread that made it.
 struct Known {
     id: String,
     machine: usize,
@@ -564,7 +477,6 @@ struct Known {
 }
 
 impl World {
-    /// The claims machine `m` knows of on `issue`, in the order it learnt of them.
     fn claims_on(&self, m: usize, issue: &str) -> Vec<Known> {
         (self.machines[m].known.iter())
             .filter_map(|at| {
@@ -580,11 +492,6 @@ impl World {
             .collect()
     }
 
-    /// One thing machine `m` does about who holds `issue`: a claim online or offline; a takeover of
-    /// a claim it knows of, with a reason; a release, close or delete naming a claim of its own by
-    /// the thread that made it (its owner's, when that claim is still current, and an end too late
-    /// when a takeover superseded it), or naming none (a release of an offline claim, a close or
-    /// delete that ends whatever claim its writer had seen); or a reopen.
     pub(super) fn own(&mut self, m: usize, issue: String) {
         let known = self.claims_on(m, &issue);
         let mine: Vec<&Known> = known.iter().filter(|known| known.machine == m).collect();
@@ -637,8 +544,6 @@ impl World {
         self.write_as(m, thread.as_deref(), op, Some(issue), data);
     }
 
-    /// Machines 1 and 2 each claim an issue both know of, online, neither having seen the other's
-    /// claim, and publish: the one replay applies second loses to the first.
     pub(super) fn race(&mut self) {
         let (one, _) = self.issues(1);
         let (two, _) = self.issues(2);

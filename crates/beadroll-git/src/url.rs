@@ -1,7 +1,3 @@
-//! Remote URL rules over OS bytes. ASCII patterns identify schemes and other structural
-//! components. Trimming and lowercase mapping operate on Unicode text while retaining invalid
-//! UTF-8 bytes unchanged (U06).
-
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::Path;
@@ -9,19 +5,13 @@ use std::path::Path;
 use crate::path::{exists, realpath};
 use crate::text::is_space;
 
-/// `url` without any password in its user-info part, and whether one was there. bead never stores
-/// or uses an embedded password: git's credential helpers are the place for it. Over http(s) the
-/// whole user-info goes, because the user part may be the token (`TOKEN@`, `TOKEN:x-oauth-basic@`);
-/// elsewhere a user stays (`ssh://user@host` names a login, not a secret).
 pub fn without_password(url: &OsStr) -> (OsString, bool) {
     let bytes = url.as_bytes();
     let unchanged = || (url.to_owned(), false);
-    // git's `<transport>::<address>` form hands the address, password included, to the remote helper.
     let Some((prefix_end, scheme)) = scheme_prefix(bytes) else {
         return unchanged();
     };
     let (prefix, rest) = bytes.split_at(prefix_end);
-    // As git reads a URL, user-info is only in the authority.
     let end = rest
         .iter()
         .position(|b| matches!(b, b'/' | b'?' | b'#'))
@@ -31,11 +21,10 @@ pub fn without_password(url: &OsStr) -> (OsString, bool) {
         let (authority, host) = (&head[..at], &head[at + 1..]);
         (authority, [host, after].concat())
     } else if after.contains(&b'@') && !host_and_port(head) {
-        // No host[:port] git could use: `user:pass/word@host`.
         let at = rest.iter().position(|b| *b == b'@').unwrap_or_default();
         (&rest[..at], rest[at + 1..].to_vec())
     } else {
-        return unchanged(); // an '@' in the path, query or fragment is not user-info
+        return unchanged();
     };
     let scheme = scheme.to_ascii_lowercase();
     if scheme == b"http" || scheme == b"https" {
@@ -53,8 +42,6 @@ pub fn without_password(url: &OsStr) -> (OsString, bool) {
     unchanged()
 }
 
-/// `^((?:[a-z][a-z0-9+.-]*::)?([a-z][a-z0-9+.-]*)://)`, case-insensitive and ASCII: where the prefix
-/// ends, and the scheme (the part before `://`).
 fn scheme_prefix(bytes: &[u8]) -> Option<(usize, &[u8])> {
     let word = |from: usize| -> usize {
         let Some(first) = bytes.get(from) else {
@@ -83,7 +70,6 @@ fn scheme_prefix(bytes: &[u8]) -> Option<(usize, &[u8])> {
     scheme_at(0)
 }
 
-/// `(\[[^\]]*\]|[^:]*)(:[0-9]*)?`, matched whole: a host and an optional numeric port.
 fn host_and_port(text: &[u8]) -> bool {
     let port = |rest: &[u8]| {
         rest.is_empty() || (rest.first() == Some(&b':') && rest[1..].iter().all(u8::is_ascii_digit))
@@ -104,15 +90,8 @@ fn rposition(bytes: &[u8], wanted: u8) -> Option<usize> {
     bytes.iter().rposition(|b| *b == wanted)
 }
 
-/// Normalises equivalent remote spellings: SSH, scp-like and HTTPS forms, a `file://` URL of a path
-/// and the path, .git suffixes, trailing slashes and host case. Existing local paths resolve relative to cwd, and an absolute path
-/// resolves whether it exists or not, as `os.path.realpath` resolves one: a local origin moved
-/// away for a while keeps the id it derived while it was there (origin's relative path reaches
-/// here anchored at the top of the checkout). Trimming and lowercase mapping use Unicode
-/// characters.
 pub fn normalize_remote(url: &OsStr, cwd: &Path) -> OsString {
     let u = strip_text_bytes(url.as_bytes());
-    // `file:///path` is the repository at `/path`, as git reads it: the same place, so the same id
     let u = match u.strip_prefix(b"file://") {
         Some(path) if path.starts_with(b"/") => path,
         _ => u,
@@ -124,18 +103,15 @@ pub fn normalize_remote(url: &OsStr, cwd: &Path) -> OsString {
         )));
     }
     let mut u: Vec<u8> = u.to_vec();
-    // An ASCII scheme, as in without_password.
     if let Some(end) = plain_scheme(&u) {
         u.drain(..end);
     }
-    // ^[^@/]+@
     if let Some(at) = u.iter().position(|b| matches!(b, b'@' | b'/'))
         && at > 0
         && u[at] == b'@'
     {
         u.drain(..=at);
     }
-    // ^[^/:]+:[^/0-9] : scp-like `host:path`, made `host/path`.
     if let Some(colon) = u.iter().position(|b| matches!(b, b'/' | b':'))
         && colon > 0
         && u[colon] == b':'
@@ -151,7 +127,6 @@ pub fn normalize_remote(url: &OsStr, cwd: &Path) -> OsString {
     OsString::from_vec(lowercase_text_bytes(&out))
 }
 
-/// `^[a-z][a-z0-9+.-]*://`, case-insensitive and ASCII: where it ends.
 fn plain_scheme(bytes: &[u8]) -> Option<usize> {
     if !bytes.first()?.is_ascii_alphabetic() {
         return None;
@@ -163,7 +138,6 @@ fn plain_scheme(bytes: &[u8]) -> Option<usize> {
     bytes[end..].starts_with(b"://").then_some(end + 3)
 }
 
-/// `re.sub(r"\.git/?$", "", text)`: `.git` or `.git/` at the end, or just before a final newline.
 fn without_dot_git(text: &[u8]) -> Vec<u8> {
     let (body, newline) = match text.strip_suffix(b"\n") {
         Some(body) => (body, &b"\n"[..]),
@@ -176,11 +150,8 @@ fn without_dot_git(text: &[u8]) -> Vec<u8> {
     [body, newline].concat()
 }
 
-/// Whether `url` is a repository path rather than a URL, told apart as git does: no `scheme://` or
-/// `transport::` prefix, and no ':' before the first '/' (`host:path` is scp-like ssh).
 pub fn is_local_path(url: &OsStr) -> bool {
     let bytes = url.as_bytes();
-    // ^[A-Za-z][A-Za-z0-9+.-]*(://|::)
     if bytes.first().is_some_and(u8::is_ascii_alphabetic) {
         let end = 1 + bytes[1..]
             .iter()
@@ -199,7 +170,6 @@ pub fn is_local_path(url: &OsStr) -> bool {
     }
 }
 
-/// One decoded OS-text unit: valid UTF-8 text or an invalid byte retained unchanged.
 enum Unit<'a> {
     Text(&'a str),
     Byte(u8),
@@ -216,8 +186,6 @@ fn units(bytes: &[u8]) -> Vec<Unit<'_>> {
     out
 }
 
-/// OS bytes without Unicode whitespace or separators U+001C to U+001F at either end.
-/// A byte that is not UTF-8 is never whitespace.
 pub fn strip_text_bytes(bytes: &[u8]) -> &[u8] {
     let mut start = 0;
     for chunk in bytes.utf8_chunks() {
@@ -229,7 +197,6 @@ pub fn strip_text_bytes(bytes: &[u8]) -> &[u8] {
         }
     }
     let rest = &bytes[start..];
-    // From the end: the last chunk's valid text, if nothing invalid follows it.
     let mut end = rest.len();
     let chunks: Vec<_> = rest.utf8_chunks().collect();
     for chunk in chunks.iter().rev() {
@@ -246,8 +213,6 @@ pub fn strip_text_bytes(bytes: &[u8]) -> &[u8] {
     &rest[..end]
 }
 
-/// OS bytes with each run of UTF-8 lowercased (final sigma included).
-/// Bytes that are not UTF-8 stay as they are.
 pub(crate) fn lowercase_text_bytes(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
     for unit in units(bytes) {
@@ -274,7 +239,6 @@ mod tests {
             .unwrap()
     }
 
-    /// A `file://` URL of an absolute path is that path, as git reads it: one repository, one id.
     #[test]
     fn a_file_url_normalises_as_its_path() {
         assert_eq!(
@@ -284,8 +248,6 @@ mod tests {
         assert_eq!(norm("file:///nonexistent-root/x/"), "/nonexistent-root/x");
     }
 
-    /// A missing absolute path normalises as it would existing, its `..` taken back and `.git`
-    /// dropped, so a local origin moved away for a while derives the id it had.
     #[test]
     fn a_missing_absolute_path_resolves_as_an_existing_one() {
         assert_eq!(

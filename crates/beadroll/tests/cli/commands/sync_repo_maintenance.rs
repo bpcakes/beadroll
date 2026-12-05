@@ -1,14 +1,9 @@
-//! Git's own maintenance is off in sync.git, fetches stay packed, and bead
-//! repacks under the store lock when objects pile up.
-
 use super::fixtures::machine_settings;
 use beadroll_git::SYNC_REPO_CONFIG;
 use beadroll_store::{Endpoint, find_workspace};
 use beadroll_sync::Link;
 use beadroll_test_support::{Json, Machine, Sandbox, git, parse_json};
 
-/// Machine a's tracker holds issue x (its key returned) and is published; machine b has
-/// synced it.
 fn set_up(sandbox: &Sandbox) -> (Machine, String, Machine) {
     let a = Machine::new(sandbox, "a");
     a.bead(["init", "--prefix", "ex"]);
@@ -20,7 +15,6 @@ fn set_up(sandbox: &Sandbox) -> (Machine, String, Machine) {
     (a, key, b)
 }
 
-/// The loose objects and packs of a machine's sync.git.
 fn counts(machine: &Machine) -> (usize, usize) {
     let objects = machine.store().join("sync.git").join("objects");
     let mut loose = 0;
@@ -47,7 +41,6 @@ fn no_git_maintenance_in_sync_git_and_fetches_stay_packed() {
     let sandbox = crate::sandbox();
     let (a, _, b) = set_up(&sandbox);
 
-    // The link machine a's bead builds, in its checkout and environment.
     let settings = machine_settings(&a);
     let ws = find_workspace(&settings).unwrap();
     let link = Link::new(&ws, &Endpoint::at(sandbox.origin())).unwrap();
@@ -67,8 +60,6 @@ fn no_git_maintenance_in_sync_git_and_fetches_stay_packed() {
     );
 }
 
-/// Maintenance comes after the publication took effect: a repack git refuses (here, a pack directory
-/// it cannot write) is reported as no repack, and the sync still succeeds, its push published.
 #[test]
 fn a_repack_git_refuses_fails_neither_the_sync_nor_its_answer() {
     use std::os::unix::fs::PermissionsExt as _;
@@ -77,7 +68,6 @@ fn a_repack_git_refuses_fails_neither_the_sync_nor_its_answer() {
     }
     let sandbox = crate::sandbox();
     let (a, _, b) = set_up(&sandbox);
-    // offline, so that the sync below is its publication
     a.bead(["create", "after a refused repack", "--offline"]);
     let pack = a.store().join("sync.git").join("objects").join("pack");
     let mode = |m: u32| std::fs::set_permissions(&pack, std::fs::Permissions::from_mode(m));
@@ -91,7 +81,6 @@ fn a_repack_git_refuses_fails_neither_the_sync_nor_its_answer() {
     assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
     let result = parse_json(&synced.stdout).unwrap();
     assert_eq!(result["pushed"].as_i64(), Some(1), "{result:?}");
-    // `repacked` is in the answer only when it repacked
     assert!(
         !result.get("repacked").is_some_and(Json::truthy),
         "{result:?}"
@@ -104,8 +93,6 @@ fn a_repack_git_refuses_fails_neither_the_sync_nor_its_answer() {
     );
 }
 
-/// Packs piling up repack too, whatever the loose objects: with `BEAD_REPACK_PACKS` reached and
-/// `BEAD_REPACK_LOOSE` far off, a sync packs the sync repository into one.
 #[test]
 fn repacks_when_packs_pile_up() {
     let sandbox = crate::sandbox();
@@ -164,7 +151,6 @@ fn repacks_under_the_lock_when_loose_objects_pile_up() {
         None,
     );
     assert_eq!(fsck.trim(), "");
-    // nothing piled up since
     let again = parse_json(&a.run(["sync", "--json"]).stdout).unwrap();
     assert!(again.get("repacked").is_none(), "{again:?}");
     a.bead(["claim", &key]);

@@ -1,15 +1,3 @@
-//! JSON round-trips in every dialect bead writes (roll-k2wy.14.4): a value written by
-//! `json::write` in any `Format` (the six bead names, `COMPACT` for journal lines, attempt files
-//! and export, `SPACED` for `--json`, `ASCII` for errors, `INDENTED` for the store's small files,
-//! `CANONICAL` for quarantine and `SORTED_ASCII` for the manifest and receipts, and the other six
-//! combinations of layout, escaping and key order) reads back as the same value, member for member
-//! and float for float, and writes again as the same text; every finite float is written in the
-//! fewest digits that read back as it; and what bead builds on the writer reads back too: export's
-//! records through the
-//! importer's reader, the views `--json` prints and the error envelope. The journal's own lines are
-//! the store's (`beadroll-store`'s `storage::journal_lines`). The values are drawn by
-//! `beadroll_test_support::values`, seeded: a failure names its seed.
-
 use beadroll_core::import::{Step, Target, plan_import, read_records};
 use beadroll_core::json::{self, Format, MAX_DEPTH, Object, Style, Value, float_repr};
 use beadroll_core::state::State;
@@ -17,7 +5,6 @@ use beadroll_test_support::events::{Event, id, state};
 use beadroll_test_support::json;
 use beadroll_test_support::values::{Rng, identical, sorted};
 
-/// Every format: three layouts, raw or ASCII-escaped, in insertion or key order.
 fn dialects() -> Vec<Format> {
     let mut all = Vec::new();
     for style in [Style::Compact, Style::Spaced, Style::Indented] {
@@ -34,9 +21,6 @@ fn dialects() -> Vec<Format> {
     all
 }
 
-/// `value` written in `format`, checked: it reads back as `value` (with its keys sorted, for a
-/// format that sorts them), writes again as itself, holds nothing but printable ASCII when
-/// escaped, and is one line unless indented.
 fn round_trip(value: &Value, format: Format) -> Result<String, String> {
     let text = json::write(value, format).map_err(|error| format!("not written: {error}"))?;
     if format.ascii
@@ -103,15 +87,12 @@ fn values_nested_as_deep_as_a_reader_takes_read_back() {
     for format in dialects() {
         round_trip(&deepest, format).unwrap();
     }
-    // One level deeper is written, as a value read and wrapped may be, but never read.
     let deeper = Value::Array(vec![deepest]);
     let text = json::write(&deeper, Format::COMPACT).unwrap();
     let error = json::parse(text.as_bytes()).unwrap_err().to_string();
     assert!(error.starts_with("recursion limit exceeded"), "{error}");
 }
 
-/// The significant digits of a float's text: its mantissa's digits, without the zeros that lead
-/// or trail them.
 fn significant(text: &str) -> String {
     let mantissa = text.split(['e', 'E']).next().unwrap_or_default();
     let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
@@ -133,8 +114,6 @@ fn every_finite_float_is_written_in_the_fewest_digits_that_read_back_as_it() {
             float.to_bits(),
             "{float:e} written as {text}"
         );
-        // Rust's own shortest form has as many digits; the two may differ in the last of them,
-        // where bead breaks a tie toward the even digit as Python does.
         let shortest = significant(&format!("{float:e}"));
         assert_eq!(
             significant(&text).len(),
@@ -155,9 +134,6 @@ const STATUSES: [&str; 7] = [
 ];
 const KINDS: [&str; 4] = ["blocks", "parent-child", "related", "discovered-from"];
 
-/// A Beads export of `count` records, drawn: every field bead knows with a value of its type,
-/// labels, comments, dependencies on each other and on keys nobody has, and members bead does not
-/// know, of any value.
 fn export_of(rng: &mut Rng, count: usize) -> Vec<Value> {
     (0..count)
         .map(|n| {
@@ -207,7 +183,6 @@ fn export_of(rng: &mut Rng, count: usize) -> Vec<Value> {
         .collect()
 }
 
-/// The tracker `records` imported into a fresh one make, its events as an import emits them.
 fn imported(records: &[Value]) -> State {
     let mut events = vec![
         Event::new(&id(1), "init")
@@ -249,7 +224,6 @@ fn exports_views_and_errors_read_back_as_bead_wrote_them() {
         let count = 1 + rng.below(12);
         let records = export_of(&mut rng, count);
         let st = imported(&records);
-        // `bead export`: a compact line a record, which the importer's reader takes back whole.
         let export = st.hydrated().unwrap().export_records();
         let mut text = String::new();
         for record in &export {
@@ -264,7 +238,6 @@ fn exports_views_and_errors_read_back_as_bead_wrote_them() {
                 "seed {seed}: {text}"
             );
         }
-        // what the importer did not know travels through the journal and out again as it came
         for record in &records {
             let exported = (back.iter())
                 .find(|exported| exported.get("id") == record.get("id"))
@@ -277,7 +250,6 @@ fn exports_views_and_errors_read_back_as_bead_wrote_them() {
             }
         }
         assert_eq!(plan_import(&st, &back).unwrap().imported, 0, "seed {seed}");
-        // `--json`: the views, spaced and raw, and the error envelope, ASCII-escaped
         for issue in st.issues() {
             for view in [st.brief(issue), st.detail(issue.hydrated().unwrap())] {
                 round_trip(&Value::from(view), Format::SPACED).unwrap();

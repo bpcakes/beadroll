@@ -1,5 +1,3 @@
-//! Beads JSONL records exported from state for bv and other Beads readers.
-
 use std::collections::{BTreeMap, HashSet};
 
 use sha2::{Digest, Sha256};
@@ -10,11 +8,8 @@ use crate::json::{Int, Object, Value};
 use crate::op::IntegerField;
 use crate::state::{Comment, Issue, State};
 
-/// Where the ids of comments made here start: 2^47, clear of the small ids Beads hands out.
 pub(crate) const COMMENT_ID_BASE: u64 = 1 << 47;
 
-/// The members of a record that are bead's own: an extra field never overwrites one on export, and
-/// an import keeps none of them among a create's extras.
 pub(crate) fn reserved(name: &str) -> bool {
     EXPORT_FIELDS.iter().any(|field| field.name() == name)
         || matches!(
@@ -23,10 +18,6 @@ pub(crate) fn reserved(name: &str) -> bool {
         )
 }
 
-/// `value` of `field` as a Beads reader takes it, and bead's own import, which refuses what
-/// `event::write_problem` refuses: a boolean priority or estimate as its number (`true` is 1, as
-/// `list` and `show` print it), and an estimate outside 0..=2147483647 left out. Histories written
-/// before those writes were refused hold them, and replay keeps them as they were.
 fn beads_readable(field: Field, value: &Value) -> Option<Value> {
     let integer = || IntegerField::read(value).map(|integer| Value::Int(integer.number()));
     match field {
@@ -40,12 +31,8 @@ fn beads_readable(field: Field, value: &Value) -> Option<Value> {
     }
 }
 
-/// The members a delete writes among an issue's extras: a record exports them only while the issue
-/// is a tombstone, never after a reopen or another status left it alive.
 const DELETION: [&str; 3] = ["deleted_at", "deleted_by", "delete_reason"];
 
-/// The id a comment made here exports: derived from its event id, so every machine and every later
-/// export agree on it.
 pub(crate) fn comment_id(uid: EventId) -> u64 {
     let digest = Sha256::digest(uid.to_string().as_bytes());
     let number = digest
@@ -55,9 +42,6 @@ pub(crate) fn comment_id(uid: EventId) -> u64 {
     COMMENT_ID_BASE + number % COMMENT_ID_BASE
 }
 
-/// An imported comment keeps its id, unless it collides with one already handed out, a derived one
-/// of ours or another imported comment's: it counts on to the next free, and the id it gets is then
-/// taken, so that no two comments export one id.
 fn exported_legacy_id(comment: &Object, taken: &mut HashSet<u64>) -> Value {
     let number = comment.get("legacy_id").cloned().unwrap_or(Value::Null);
     let Value::Int(mut id) = number else {
@@ -69,7 +53,6 @@ fn exported_legacy_id(comment: &Object, taken: &mut HashSet<u64>) -> Value {
             .is_some_and(|id| taken.contains(&id))
     };
     while collides(&id) {
-        // Only an id within an i64 collides, so counting on from one never runs out.
         let Some(next) = id.plus_one() else {
             break;
         };
@@ -82,13 +65,7 @@ fn exported_legacy_id(comment: &Object, taken: &mut HashSet<u64>) -> Value {
 }
 
 impl State {
-    /// Beads-compatible records, one per issue, by key.
     pub(crate) fn export_records(&self) -> Vec<Object> {
-        // A comment made here exports an integer derived from its event id. The range (2^47 upwards,
-        // 48 bits) makes two comments sharing a number a one-in-10^14 event; should it happen, the tie
-        // is broken by the ids alone, never by arrival order. An imported id is kept as it came unless
-        // it collides with one of these or with an imported one handed out before it, in key and
-        // then comment order, so every machine moves the same one.
         let mut ours: Vec<EventId> = self
             .issues()
             .flat_map(|i| i.comments().iter().filter_map(Comment::uid))
@@ -110,9 +87,7 @@ impl State {
             .collect()
     }
 
-    /// One issue's record.
     fn record(&self, issue: &Issue, ids: &mut CommentIds) -> Object {
-        // Extras first, never over the record.
         let deleted = issue.status() == status::TOMBSTONE;
         let mut rec: Object = issue
             .extra()
@@ -165,12 +140,8 @@ impl State {
         rec
     }
 
-    /// A record's dependencies, by target then type: its edges, and the imported dependencies on
-    /// keys that are still unknown, which travel on as they were imported under this record's
-    /// (possibly renamed) id.
     fn dependencies(&self, issue: &Issue) -> Vec<Value> {
         let deps = issue.deps().iter().map(|(edge, meta)| {
-            // read in with the issue's texts, as an export reads every issue's
             let member = |name: &str, default: Value| {
                 (meta.members())
                     .and_then(|members| members.get(name).cloned())
@@ -192,8 +163,6 @@ impl State {
         let dangling = issue.dangling().iter().map(|dep| {
             let mut dep = dep.as_object().cloned().unwrap_or_default();
             dep.insert("issue_id".into(), Value::from(issue.key()));
-            // br's six members, as an edge's are written: what the import gave kept, what it left
-            // out given the edge's defaults
             for (name, default) in [
                 ("created_at", Value::Null),
                 ("created_by", Value::Null),
@@ -220,7 +189,6 @@ impl State {
     }
 }
 
-/// The ids comments made here export, and every id they take.
 struct CommentIds {
     ids: BTreeMap<EventId, u64>,
     taken: HashSet<u64>,

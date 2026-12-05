@@ -1,17 +1,9 @@
-//! G53: `replica_id` mapped every failure to read `replica.json`, a permission error included, to
-//! `IDENTITY` "... is unreadable; restore it, or move it aside to mint a new machine identity".
-//! Following that advice for what is only a mode problem changes every actor label on the machine,
-//! so its agents can no longer close or release the claims they hold. These tests skip as root,
-//! who reads a mode-0 file; its tests then return at once.
-
 use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 
 use beadroll_test_support::{Machine, Run, Sandbox, parse_json, skipped_as_root};
 
-/// A failed JSON call's code and message; a crash returns `TRACEBACK` with stderr, and no
-/// structured error returns `None` with stderr.
 fn failed_call(run: &Run) -> (Option<String>, String) {
     if run.crashed() {
         return (Some("TRACEBACK".to_owned()), run.stderr.clone());
@@ -25,8 +17,6 @@ fn failed_call(run: &Run) -> (Option<String>, String) {
     (None, run.stderr.clone())
 }
 
-/// Machine `a` with a tracker (prefix `gi`) and one issue, which it has claimed; the
-/// issue's key and the path of the machine's `replica.json`.
 fn set_up(sandbox: &Sandbox) -> (Machine, String, PathBuf) {
     let a = Machine::new(sandbox, "a");
     a.bead(["init", "--prefix", "gi"]);
@@ -37,8 +27,6 @@ fn set_up(sandbox: &Sandbox) -> (Machine, String, PathBuf) {
     (a, key, replica)
 }
 
-/// G53: a permission error on `replica.json` is `IO`, and the advice is not to mint a new
-/// identity (which would orphan this machine's claims): fixing the mode is the whole cure.
 #[test]
 fn unreadable_identity_is_io_and_does_not_advise_a_new_identity() {
     if skipped_as_root("root reads a mode-000 file") {
@@ -48,7 +36,6 @@ fn unreadable_identity_is_io_and_does_not_advise_a_new_identity() {
     let (a, key, replica) = set_up(&sandbox);
     std::fs::set_permissions(&replica, Permissions::from_mode(0o000)).unwrap();
     let closed = a.run(["close", &key, "--json"]);
-    // The `finally`: should starting bead panic, the sandbox goes with the file all the same.
     std::fs::set_permissions(&replica, Permissions::from_mode(0o600)).unwrap();
     assert_eq!(closed.returncode(), 1, "{}", closed.stderr);
     let (code, message) = failed_call(&closed);
@@ -63,8 +50,6 @@ fn unreadable_identity_is_io_and_does_not_advise_a_new_identity() {
     assert_eq!(a.show(&key)["status"].as_str(), Some("closed"));
 }
 
-/// G53: guard for the fix (it passed before it too): a `replica.json` that is not UTF-8 is
-/// still a damaged identity (F13), a structured `IDENTITY` error, not a crash.
 #[test]
 fn guard_undecodable_identity_stays_a_structured_identity_error() {
     if skipped_as_root("root reads a mode-000 file") {

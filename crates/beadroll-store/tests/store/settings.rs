@@ -1,12 +1,9 @@
-//! Settings explicitly select the checkout in which git runs (`AGENTS.md`).
-
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::sync::Arc;
 
 use beadroll_store::{Settings, find_workspace};
 
-/// AS08: the fixture's init and remote configuration cannot target the invoking repository.
 #[test]
 fn fixture_git_writes_ignore_inherited_repository_and_object_routing() {
     beadroll_test_support::assert_git_isolation(&[
@@ -14,8 +11,6 @@ fn fixture_git_writes_ignore_inherited_repository_and_object_routing() {
     ]);
 }
 
-/// A caller selecting a different checkout resolves that checkout's tracker. Git uses the
-/// directory in settings, independent of the process's current directory.
 #[test]
 fn discovery_runs_git_in_the_checkout_the_settings_name() {
     let root = tempfile::tempdir().unwrap();

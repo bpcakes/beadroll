@@ -1,12 +1,3 @@
-//! `timing --plan N`: what an import's core calls take on the dependency shape that scanning the
-//! batch was worst for (roll-lqjj.15) — N lean records, each depending on a key at the end of the
-//! batch, so a forward reference is found as late as it can be. It measures planning the import
-//! into a tracker that holds none of them ([`plan_import`]), validating the same file for a dry
-//! run ([`problems`], which reads the file itself, so its figure includes parsing), and planning a
-//! re-import of one known issue whose N unresolved dependencies the record still lists, so that
-//! every one of them is looked up and none is taken back. The fastest of [`RUNS`] runs counts.
-//! Evidence, never a gate.
-
 use std::fmt::Write as _;
 
 use beadroll_core::import::dry_run::problems;
@@ -20,18 +11,14 @@ use super::history::id;
 use super::world::profile;
 use crate::workspace::{Failure, json_string};
 
-/// How many times each call is measured; the fastest run counts.
 const RUNS: usize = 5;
 
-/// The file the import reads.
 pub(super) const PATH: &str = "issues.jsonl";
 
-/// An event as `Tx.emit` writes it.
 fn event(n: u64, op: &str, issue: &str, data: Value) -> Value {
     super::history::event(id(n), "a", (1..n).map(id).collect(), op, issue, data)
 }
 
-/// A dependency on `key`, as a record lists one and a create carries an unresolved one.
 fn dependency(key: &str) -> Value {
     let mut dep = Object::new();
     dep.insert("depends_on_id".into(), Value::from(key));
@@ -39,11 +26,8 @@ fn dependency(key: &str) -> Value {
     Value::from(dep)
 }
 
-/// The key of the issue a re-import's record is.
 const KNOWN: &str = "ex-known";
 
-/// The tracker the probe imports into: one issue, `dangling` dependencies on `waiting` keys that
-/// no issue has, as an import of records naming keys out of order leaves them.
 pub(super) fn tracker(waiting: usize) -> Result<State, Failure> {
     let mut data = Object::new();
     data.insert("prefix".into(), Value::from("ex"));
@@ -69,9 +53,6 @@ pub(super) fn tracker(waiting: usize) -> Result<State, Failure> {
     replay(journal).map_err(|_| Failure::Failed("the probe's own tracker does not replay".into()))
 }
 
-/// An export of `records` records, each depending on the key of the last one: the forward
-/// reference a scan of the batch finds last. The last record depends on the first instead, as no
-/// record may depend on itself.
 pub(super) fn export(records: usize) -> String {
     let mut out = String::new();
     for n in 0..records {
@@ -92,8 +73,6 @@ pub(super) fn export(records: usize) -> String {
     out
 }
 
-/// A re-import of the known issue: one record listing every key the tracker still waits for, so
-/// planning looks each unresolved dependency up and takes none back.
 pub(super) fn reimport(waiting: usize) -> String {
     let mut record = Object::new();
     record.insert("id".into(), Value::from(KNOWN));
@@ -106,12 +85,10 @@ pub(super) fn reimport(waiting: usize) -> String {
     format!("{line}\n")
 }
 
-/// The fastest of [`RUNS`] runs of `call`, and what its last run answered.
 fn fastest<T>(mut call: impl FnMut() -> Result<T, Failure>) -> Result<(f64, T), Failure> {
     super::fastest_of(RUNS, || (), |()| call())
 }
 
-/// Measures; returns the beginning of the line to record.
 pub(crate) fn measure(records: usize, label: Option<&str>) -> Result<String, Failure> {
     let state = tracker(0)?;
     let text = export(records);
@@ -125,7 +102,6 @@ pub(crate) fn measure(records: usize, label: Option<&str>) -> Result<String, Fai
     let (validation, found) = fastest(|| Ok(problems(&state, &text, PATH).len()))?;
     drop(text);
     drop(parsed);
-    // The same number of dependencies again, all of them unresolved and all still listed.
     let waiting = tracker(records)?;
     let again = read_records(&reimport(records), PATH)
         .map_err(|error| Failure::Failed(format!("the probe's own re-import: {error}")))?;
@@ -198,7 +174,6 @@ mod tests {
         let plan = plan_import(&waiting, &read_records(&text, PATH).unwrap()).unwrap();
         assert_eq!(plan.imported, 0);
         assert!(plan.steps.is_empty(), "every key is still listed: {plan:?}");
-        // One the record no longer lists is taken back: that the lookup answers both ways.
         let fewer = reimport(5);
         let plan = plan_import(&waiting, &read_records(&fewer, PATH).unwrap()).unwrap();
         assert_eq!(plan.steps.len(), 1, "{plan:?}");

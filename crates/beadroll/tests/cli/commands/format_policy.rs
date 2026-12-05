@@ -1,6 +1,3 @@
-//! Format 1 is frozen and changes are additive, so what a newer bead writes
-//! travels untouched through one that cannot apply it.
-
 use std::collections::BTreeSet;
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -9,7 +6,6 @@ use beadroll_core::json::Value;
 use beadroll_store::{Clock, glob_ending, uuid7};
 use beadroll_test_support::{Machine, json, json_line, json_lines, parse_json};
 
-/// The first segment under the store's `events/`: of its first replica by name, the first by name.
 fn first_segment(machine: &Machine) -> PathBuf {
     let replicas = glob_ending(&machine.store().join("events"), "");
     (replicas.into_iter().filter(|path| path.is_dir()))
@@ -18,7 +14,6 @@ fn first_segment(machine: &Machine) -> PathBuf {
         .expect("a segment in the store")
 }
 
-/// AF02: legacy booleans keep their JSON type, but both human views use numeric priorities.
 #[test]
 fn list_and_show_print_legacy_boolean_priorities_as_numbers() {
     for (flag, number) in [(true, "1"), (false, "0")] {
@@ -69,9 +64,6 @@ fn list_and_show_print_legacy_boolean_priorities_as_numbers() {
     }
 }
 
-/// An event this bead cannot apply (an unknown operation, a newer format: what a newer bead would
-/// write) is set aside and reported on every machine, carried through sync byte for byte, and
-/// holds up nothing else; so machines upgrade in any order and a mixed fleet is safe.
 #[test]
 fn unapplicable_events_travel_untouched_and_hold_nothing_up() {
     let sandbox = crate::sandbox();
@@ -85,7 +77,6 @@ fn unapplicable_events_travel_untouched_and_hold_nothing_up() {
     b.bead(["sync"]);
     let segment = first_segment(&a);
     let text = std::fs::read_to_string(&segment).unwrap();
-    // x's create: its id is the issue's uid
     let last = parse_json(text.lines().last().unwrap()).unwrap();
     let (uid, replica) = (&last["id"], &last["replica"]);
     let clock = Clock::system();
@@ -105,7 +96,6 @@ fn unapplicable_events_travel_untouched_and_hold_nothing_up() {
         .unwrap();
     file.write_all(foreign.as_bytes()).unwrap();
     drop(file);
-    // a normal write on top of events this bead does not understand
     a.bead(["update", &x, "--title", "after"]);
     a.bead(["sync"]);
     b.bead(["sync"]);
@@ -132,7 +122,6 @@ fn unapplicable_events_travel_untouched_and_hold_nothing_up() {
         .join("events")
         .join(replica.as_str().unwrap())
         .join(segment.file_name().unwrap());
-    // carried untouched, to be applied by a bead that knows them
     assert!(std::fs::read_to_string(copy).unwrap().contains(&foreign));
     assert_eq!(a.export(), b.export());
 }

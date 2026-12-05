@@ -1,13 +1,7 @@
-//! The checkout's own hooks are the user's pushes' business, never bead's.
-
 use beadroll_test_support::{Machine, executable, git};
 
 use super::scratch_git_config;
 
-/// Verified (V9): per-repository hooks do not leak into bead's push. A refusing
-/// .git/hooks/pre-push in the checkout and a refusing husky hook (per-repository
-/// core.hooksPath=.husky) never run, and sync and claim succeed. The review measured 0 hook runs
-/// out of the 2 refusing per-repository hooks, on both sync and claim.
 #[test]
 fn checkout_and_husky_pre_push_hooks_never_run() {
     let sandbox = crate::sandbox();

@@ -1,5 +1,3 @@
-//! The `protocol` subject's test of the core: ancestry across ownership files and journals.
-
 mod ancestry {
     use beadroll_core::journal::Journal;
     use beadroll_core::json::{Format, Value, write};
@@ -7,12 +5,8 @@ mod ancestry {
     use beadroll_test_support::events::{Event, id_at};
     use beadroll_test_support::json;
 
-    // the property holds for any order, so any seeded stream will do
     use beadroll_test_support::values::Rng as Stream;
 
-    /// 2,000 events on six machines, one chain through all of them, claims and releases in
-    /// attempt files and the rest in journals: whichever order the machines are read in, nothing is
-    /// flagged or pending, every event saw exactly the events before it, and the issue reads the same.
     #[test]
     fn mixed_ownership_file_and_journal_ancestry_across_six_machines() {
         let mut events: Vec<Value> = Vec::new();

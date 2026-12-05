@@ -1,16 +1,9 @@
-//! G52: a store directory bead cannot read, or a store path that is not a directory, is an `IO`
-//! error. Reading it as "no journal here" made readers say `NOT_INITIALIZED` ("run bead init"),
-//! `info` exit 0 with no issues, and an unreadable `claims/` turn a claimed issue ready. These tests
-//! skip as root, whom directory modes do not stop, by returning at once.
-
 use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use beadroll_test_support::{Json, Machine, Run, parse_json, printed_id, skipped_as_root};
 
-/// A failed JSON call's code and message; success returns `None` and stdout. A crash returns
-/// `TRACEBACK`; an unstructured failure returns `UNSTRUCTURED`, both with stderr.
 fn failed_call(run: &Run) -> (Option<String>, String) {
     if run.returncode() == 0 {
         return (None, run.stdout.clone());
@@ -29,7 +22,6 @@ fn failed_call(run: &Run) -> (Option<String>, String) {
     (Some(label.to_owned()), run.stderr.clone())
 }
 
-/// This machine's own journal directory, `events/<the id in replica.json>`.
 fn own_journal(machine: &Machine) -> PathBuf {
     let replica = std::fs::read_to_string(machine.home().join("replica.json")).unwrap();
     let replica = parse_json(&replica).unwrap();
@@ -37,8 +29,6 @@ fn own_journal(machine: &Machine) -> PathBuf {
     machine.store().join("events").join(id)
 }
 
-/// Gives `path` the requested mode until the guard drops, then restores its old mode before
-/// the sandbox is removed.
 struct Unreadable {
     path: PathBuf,
     old: u32,
@@ -61,8 +51,6 @@ impl Drop for Unreadable {
     }
 }
 
-/// G52: an unreadable journal directory makes `show` report IO naming the directory, not a
-/// missing tracker.
 #[test]
 fn unlistable_own_journal_is_io_not_no_tracker() {
     if skipped_as_root("root ignores directory modes") {
@@ -80,8 +68,6 @@ fn unlistable_own_journal_is_io_not_no_tracker() {
     assert!(message.contains(journal), "{journal} not in {message}");
 }
 
-/// G52: with `claims/` unreadable, `ready` answers `IO`, instead of showing the claimed issue
-/// open and listing it (exit 0).
 #[test]
 fn unlistable_claims_do_not_turn_a_claimed_issue_ready() {
     if skipped_as_root("root ignores directory modes") {
@@ -102,9 +88,6 @@ fn unlistable_claims_do_not_turn_a_claimed_issue_ready() {
     );
 }
 
-/// G52: a create while the own journal cannot be listed is refused with `IO`, not acknowledged
-/// and then missing afterwards (it started a second chain, reported as a copied machine
-/// identity).
 #[test]
 fn create_into_an_unlistable_journal_is_refused_not_lost() {
     if skipped_as_root("root ignores directory modes") {
@@ -119,11 +102,9 @@ fn create_into_an_unlistable_journal_is_refused_not_lost() {
     a.bead(["sync"]);
     b.bead(["sync"]);
     b.bead(["create", "first"]);
-    // writable and searchable, not listable
     let _mode = Unreadable::new(&own_journal(&b), 0o300);
     let (code, message) = failed_call(&b.run(["create", "second", "--json"]));
     if code.is_none() {
-        // acknowledged: it must then exist
         let key = parse_json(&message).unwrap()["id"]
             .as_str()
             .expect("an id")
@@ -140,8 +121,6 @@ fn create_into_an_unlistable_journal_is_refused_not_lost() {
     assert_eq!(code.as_deref(), Some("IO"), "{message}");
 }
 
-/// G52: `BEAD_HOME` naming a regular file is `IO` for `show` and `info`, as it is for `create`
-/// on the same store, not `NOT_INITIALIZED` for `show` and exit 0 with no issues for `info`.
 #[test]
 fn store_that_is_not_a_directory_is_io() {
     if skipped_as_root("root ignores directory modes") {
@@ -161,9 +140,6 @@ fn store_that_is_not_a_directory_is_io() {
     }
 }
 
-/// G52: an inaccessible workspace store makes both `show` and `info` report IO. Neither may
-/// treat EACCES as an absent tracker. Skip under root, where chmod does not enforce this
-/// denial.
 #[test]
 fn unenterable_store_is_io_not_no_tracker() {
     if skipped_as_root("root ignores directory modes") {
@@ -173,7 +149,6 @@ fn unenterable_store_is_io_not_no_tracker() {
     let a = Machine::new(&sandbox, "g52-a");
     a.bead(["init", "--prefix", "ex"]);
     let key = printed_id(a.bead(["create", "x"]));
-    // its mode comes back before the sandbox goes, which could not remove it otherwise
     let _mode = Unreadable::new(&a.store(), 0o000);
     for args in [vec!["show", key.as_str()], vec!["info"]] {
         let (code, message) = failed_call(&a.run(args.iter().chain(&["--json"])));

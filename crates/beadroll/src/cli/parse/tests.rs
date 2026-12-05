@@ -1,5 +1,3 @@
-//! What clap makes of command lines: the values commands read, their defaults, and the errors.
-
 use std::os::unix::ffi::OsStringExt as _;
 
 use super::*;
@@ -146,7 +144,6 @@ fn an_options_value_may_start_with_a_dash_and_a_positionals_after_a_double_dash(
         parsed(&["log", "--limit", "-2"]).int("limit"),
         Some(&Int::from(-2))
     );
-    // an issue id is not free text: a mistyped option is an error, with a suggestion
     let mistyped = usage(&["update", "A", "--stauts", "open"]);
     assert!(mistyped.contains("'--status'"), "{mistyped}");
 }
@@ -231,7 +228,6 @@ fn a_receipt_signs_every_destination_with_its_value_or_default() {
         parsed(&["claim", "A", "B"]).asked(),
         "{\"command\": \"claim\", \"ids\": [\"A\", \"B\"], \"offline\": false, \"remote\": null}"
     );
-    // close writes no receipt; its namespace shows a flag's default as well as a given value
     assert_eq!(
         parsed(&["close", "A", "-r", "done", "--force"]).asked(),
         "{\"command\": \"close\", \"force\": true, \"ids\": [\"A\"], \"offline\": false, \
@@ -239,9 +235,6 @@ fn a_receipt_signs_every_destination_with_its_value_or_default() {
     );
 }
 
-/// `claim` gained `--next` after its receipts were first signed: a claim by id signs to the bytes
-/// it did (above), and one with `--next` signs the flag and its scope, so neither answers for the
-/// other.
 #[test]
 fn a_receipt_signs_an_argument_its_command_gained_later_only_when_given() {
     assert_eq!(
@@ -266,7 +259,6 @@ fn a_flag_that_makes_a_positional_a_scope_takes_one_value_of_it_at_most() {
     let several = "the argument '--next' cannot be used with more than one <ID>";
     assert_eq!(usage(&["claim", "--next", "A", "B"]), several);
     assert_eq!(usage(&["claim", "A", "--next", "B"]), several);
-    // without the flag the positional is what it was: required, and any number
     let ns = parsed(&["claim", "A", "B"]);
     assert!(!ns.flag("next"));
     assert_eq!(texts(&ns, "ids"), ["A", "B"]);

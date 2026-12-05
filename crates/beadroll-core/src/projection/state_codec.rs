@@ -1,26 +1,3 @@
-//! A state's issues, and what replay keeps beside them, as bytes ([`super::codec`]). What replay
-//! derives once it has applied every event (each issue's labels, the parent-child index) is not
-//! written: it is derived again as the state is read, and so is where each imported dependency
-//! that waits for a key is (roll-lqjj.18), from the issues' lists.
-//!
-//! An issue's texts (its long fields, the values their registers hold, its comments, its extras,
-//! the metadata of its edges' additions and its ownership history) are written apart, each issue's
-//! as bytes of their own ([`super::text_codec`]), which a projection keeps in its text file
-//! (roll-lqjj.6, roll-lqjj.39, roll-lqjj.40); the issue is written with where they are and what a
-//! list, a later event and a command's decisions need of them unread ([`Stored`]), with its edges
-//! typed and the events that added each (roll-lqjj.39), and with its current claim, its generation
-//! and its offline claims, which every ownership decision reads. An issue read back has its texts
-//! there until they are read in.
-//!
-//! Each issue's record holds all a state read alone knows of its events too: who wrote the events
-//! behind its registers with several entries, each its own (roll-lqjj.35). The records refer to
-//! the names and values they share by number in the part's table ([`super::codec::Table`]), so
-//! that a record does not change unless its issue does, and a write-back copies it as it was read
-//! (roll-lqjj.44). Where each record begins is not written, but found as the part is read. Each
-//! key's issue is written after the issues, though it is their own keys in their order: made from
-//! the issues, it took a decode longer than read (a key a visit to its issue); only a create adds
-//! one, after the others, so a write-back copies those it read.
-
 use std::collections::HashMap;
 
 use super::codec::{Reader, Unreadable, Writer};
@@ -34,18 +11,14 @@ use crate::state::{
     Provisional, Rename, Stamps, State, Stored, Target, TextPlace, Texts, VecMap, is_text,
 };
 
-/// The place of texts written nowhere: no texts' sum, so never read as an issue's.
 const NOWHERE: TextPlace = TextPlace {
     at: 0,
     len: 0,
     sum: [0; 16],
 };
 
-/// How a claim can end, as [`crate::state::EndedClaim::how`] names it.
 const ENDINGS: [&str; 5] = ["takeover", "release", "close", "reopen", "delete"];
 
-/// Records as a state part read back holds them: the part's bytes, where each issue's record
-/// begins in them and where the last ends, and where its keys' entries are and how many.
 #[derive(Clone, Copy)]
 pub(crate) struct Records<'a> {
     pub(crate) bytes: &'a [u8],
@@ -54,19 +27,12 @@ pub(crate) struct Records<'a> {
 }
 
 impl<'a> Records<'a> {
-    /// The bytes of the record of the issue at `at`.
     fn of(self, at: usize) -> Option<&'a [u8]> {
         let (start, end) = (*self.starts.get(at)?, *self.starts.get(at + 1)?);
         self.bytes.get(start as usize..end as usize)
     }
 }
 
-/// The state, each issue with where its texts are (where they were read from or are, or for texts
-/// written nowhere yet, the place `given` gives them) and the writers of its registers with several
-/// entries, as `knowledge` knows them: every issue's record written, or, for an issue that has not
-/// changed since it was read back ([`crate::state::Issues::changed`]), copied from `stored`; and
-/// each issue's key, those read back copied, since only a create adds one, after the others. Where
-/// each record begins is not written: a reader finds it.
 pub(crate) fn write_state(
     w: &mut Writer,
     st: &State,
@@ -133,10 +99,6 @@ pub(crate) fn write_state(
     }
 }
 
-/// A state as [`write_state`] wrote it, its issues held as read back; of its events, it knows who
-/// wrote those behind its registers with several entries and where machines' journals broke. With
-/// `starts`, where each issue's record begins, and where the last ends, and then where its keys'
-/// entries are.
 pub(crate) fn read_state(
     r: &mut Reader<'_>,
     mut starts: Option<&mut Vec<u32>>,
@@ -156,7 +118,6 @@ pub(crate) fn read_state(
         let issue = read_issue(r, &mut st.knowledge)?;
         st.issues.insert(issue.uid, Box::new(issue));
     }
-    // each issue once, as each record is: a write-back copies the records by position
     if st.issues.len() != n {
         return Err(Unreadable("an issue twice"));
     }
@@ -211,9 +172,6 @@ pub(crate) fn read_state(
     Ok((st, keys))
 }
 
-/// The events behind `issue`'s registers with several entries, ascending: those
-/// [`State::conflicts`] can name, and asks who wrote, a long field's among them when the issue's
-/// texts are not read in. A register of one entry is never a conflict.
 pub(super) fn asked(issue: &Issue) -> Vec<EventId> {
     let mut out = Vec::new();
     for tags in issue.reg.values().filter(|tags| tags.len() > 1) {
@@ -229,9 +187,6 @@ pub(super) fn asked(issue: &Issue) -> Vec<EventId> {
     out
 }
 
-/// An issue without its texts, and where they are (`place`, for texts written nowhere yet), and
-/// who wrote the events behind its registers with several entries, as `knowledge` knows them: each
-/// is an event of the issue's own, which only a change to the issue changes.
 pub(super) fn write_issue(w: &mut Writer, issue: &Issue, place: TextPlace, knowledge: &Knowledge) {
     w.id(issue.uid);
     w.text(&issue.key);
@@ -302,7 +257,6 @@ pub(super) fn write_issue(w: &mut Writer, issue: &Issue, place: TextPlace, knowl
     }
 }
 
-/// An issue [`write_issue`] wrote, the writers it names taken into `knowledge`.
 fn read_issue(r: &mut Reader<'_>, knowledge: &mut Knowledge) -> Result<Issue, Unreadable> {
     let uid = r.id()?;
     let key = r.text()?;
@@ -392,9 +346,6 @@ fn read_issue(r: &mut Reader<'_>, knowledge: &mut Knowledge) -> Result<Issue, Un
     })
 }
 
-/// An issue's edges (roll-lqjj.39): each one's target, an id as its 16 bytes or text, its kind
-/// through the name table, so that each kind is written once, and the events that added it. Their
-/// metadata is with the issue's texts ([`super::text_codec`]).
 fn write_edges(w: &mut Writer, edges: &DepTags) {
     w.count(edges.len());
     for (edge, tags) in edges {
@@ -413,12 +364,6 @@ fn write_edges(w: &mut Writer, edges: &DepTags) {
     }
 }
 
-/// The edges [`write_edges`] wrote, each addition's metadata not read: an issue read back has its
-/// texts there. Marked `#[inline]`, though it stays a call of its own: without the mark, the
-/// ownership-heavy history at 200,000 events, which has no edges, decoded 0.8 and 1.45 ms slower
-/// (median of 33) in two alternated sets of 8 and 10 rounds, and alike in a review's set, the code
-/// read per issue being the same; what the mark changes is how the code around it is compiled,
-/// which another change may undo.
 #[inline]
 fn read_edges(r: &mut Reader<'_>) -> Result<DepTags, Unreadable> {
     let n = r.count()?;
@@ -440,8 +385,6 @@ fn read_edges(r: &mut Reader<'_>) -> Result<DepTags, Unreadable> {
     Ok(DepTags::from_entries(edges))
 }
 
-/// Who holds an issue and how many times it was claimed, as [`Issue`] records it: what every
-/// ownership decision reads, which its ownership history, kept with its texts, is not.
 struct Ownership {
     claim: Option<Box<Claim>>,
     claim_generation: Int,
@@ -474,7 +417,6 @@ fn read_ownership(r: &mut Reader<'_>) -> Result<Ownership, Unreadable> {
     })
 }
 
-/// How a claim ended, as one of [`ENDINGS`].
 pub(super) fn write_how(w: &mut Writer, how: &str) {
     let at = ENDINGS.iter().position(|known| *known == how);
     w.count(at.unwrap_or(ENDINGS.len()));

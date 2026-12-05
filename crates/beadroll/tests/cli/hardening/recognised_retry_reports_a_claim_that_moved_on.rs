@@ -1,24 +1,11 @@
-//! G10: a recognised retry reported "Claimed (confirmed)" or "Updated" while
-//! another agent held the issue, and a takeover retry crashed with `KeyError`. The first attempt
-//! stops on the crash hook `BEAD_TEST_CRASH_AFTER_PUSH`, which any bead under test implements: exit
-//! status 99 once the remote has taken the push.
-//!
-//! A recognised retry (settle_commands -> done) returns the original mode without looking at the
-//! claim as it is now: `claim X` answers "Claimed X (confirmed)", exit 0, while another agent holds
-//! X; `update X --claim` answers "Updated"; `takeover X` crashes with KeyError when the claim has
-//! since ended.
-
 use beadroll_test_support::{Invocation, Json, Machine, printed_id, reported_code};
 
 use crate::hardening::{TrackerSetup, tracker_machine};
 
-/// `bead ARGS` from `machine`, stopped by the crash hook right after its push was accepted.
 fn crashing_after_push<'m>(machine: &'m Machine, args: &[&str]) -> Invocation<'m> {
     machine.cmd(args).env("BEAD_TEST_CRASH_AFTER_PUSH", "1")
 }
 
-/// Who holds the claim on `issue`, as `show` prints it: `issue["claim"]["owner"]`, which must
-/// be there.
 fn owner(issue: &Json) -> String {
     let claim = issue
         .get("claim")
@@ -29,8 +16,6 @@ fn owner(issue: &Json) -> String {
     owner.as_str().expect("an owner").to_owned()
 }
 
-/// G10: a retried `claim X` whose accepted claim was since taken over by B does not answer
-/// "Claimed X (confirmed)" with exit 0.
 #[test]
 fn claim_retry_after_a_takeover_does_not_say_claimed() {
     let sandbox = crate::sandbox();
@@ -54,8 +39,6 @@ fn claim_retry_after_a_takeover_does_not_say_claimed() {
     );
 }
 
-/// G10: a retried `update X --claim --add-label mine` whose claim was since taken over by B
-/// does not exit 0 as if A held X.
 #[test]
 fn claiming_update_retry_after_a_takeover_does_not_succeed() {
     let sandbox = crate::sandbox();
@@ -79,8 +62,6 @@ fn claiming_update_retry_after_a_takeover_does_not_succeed() {
     );
 }
 
-/// G10: a retried `takeover X` whose accepted takeover has since ended (B closed X with
-/// --force) answers with an error, not a KeyError traceback.
 #[test]
 fn takeover_retry_after_the_claim_ended_is_not_a_traceback() {
     let sandbox = crate::sandbox();
@@ -98,6 +79,5 @@ fn takeover_retry_after_the_claim_ended_is_not_a_traceback() {
     let retry = a.run(["takeover", &x, "--reason", "idle", "--json"]);
     assert!(!retry.crashed(), "{}", retry.stderr);
     assert_ne!(retry.returncode(), 0, "{}", retry.stdout);
-    // refused with a code of bead's, not any failure that happens not to be a crash
     assert!(reported_code(&retry).is_some(), "{}", retry.stderr);
 }

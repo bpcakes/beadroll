@@ -1,7 +1,3 @@
-//! Each issue's texts, kept apart from the projection's state (roll-lqjj.6): read in only where a
-//! command needs them, a write adding its own to the text file, and a text file damaged, cut, gone
-//! or another's never trusted, while what a list shows needs none of it.
-
 use super::*;
 
 use crate::projection::{SLACK, outline, state, texts_path};
@@ -20,7 +16,6 @@ fn comment(n: u128, deps: &[u128], issue: u128, text: &str) -> Value {
     event(n, deps, "comment", issue, data)
 }
 
-/// [`begun`], its first issue described and commented on: the frontier is event 6.
 fn written(ws: &Workspace) {
     begun(ws);
     let events = [
@@ -30,7 +25,6 @@ fn written(ws: &Workspace) {
     append_events(ws, HERE, &events).unwrap();
 }
 
-/// What a list shows of each issue of `state`, by key.
 fn listed(state: &State) -> Vec<String> {
     (state.issues_by_key().iter())
         .map(|issue| format!("{:?}", state.brief(issue)))
@@ -53,7 +47,6 @@ fn texts_are_read_in_only_where_a_command_needs_them() {
     let whole = state(&ws).unwrap();
     assert!(whole.issues().all(|issue| issue.texts().here()));
     assert_eq!(listed(&outlined), listed(&whole));
-    // one issue's read in, and the other's still there
     let mut one = outline(&ws).unwrap();
     assert!(read_texts(&ws, &mut one, [uid(2)]));
     let first = one.issue(uid(2)).unwrap();
@@ -90,7 +83,6 @@ fn a_text_file_damaged_cut_gone_or_anothers_is_never_trusted() {
     let replayed = listed(&replay(load_journal(&ws).unwrap()).unwrap());
     let path = texts_path(&ws);
     let good = std::fs::read(&path).unwrap();
-    // every cut, and a byte changed anywhere: its generation changed is another's file
     let mut damaged: Vec<Vec<u8>> = (0..good.len()).map(|cut| good[..cut].to_vec()).collect();
     for at in 0..good.len() {
         let mut flipped = good.clone();
@@ -99,12 +91,9 @@ fn a_text_file_damaged_cut_gone_or_anothers_is_never_trusted() {
     }
     for bytes in damaged {
         std::fs::write(&path, &bytes).unwrap();
-        // what a list shows needs none of it
         assert_eq!(listed(&outline(&ws).unwrap()), replayed);
-        // texts that cannot be read in are no texts: a write about them would replay
         let mut projected = projection(&ws).unwrap().into_state();
         assert!(!read_texts(&ws, &mut projected, [uid(2), uid(3)]));
-        // a command that reads them all replays, and writes both files again
         assert_eq!(listed(&view(&ws).unwrap()), replayed);
         assert_eq!(std::fs::read(&path).unwrap(), good);
         assert!(replays(&ws));
@@ -121,7 +110,6 @@ fn a_text_file_mostly_no_longer_read_is_started_again() {
     let ws = store(home.path(), Some("this build"));
     written(&ws);
     assert!(replays(&ws));
-    // the first issue described again and again, at length, each time caught up alone
     let long = "x".repeat(64 * 1024);
     let rewrites = 2 * SLACK / (64 * 1024) + 4;
     for n in 0..rewrites {
@@ -137,10 +125,6 @@ fn a_text_file_mostly_no_longer_read_is_started_again() {
     assert!(replays(&ws));
 }
 
-/// Neither file is flushed (X05), so a crash can lose the texts appended before a projection that
-/// places them and keep the projection: the text file is then shorter than what it places, and the
-/// next texts appended go where the lost ones were. Read there, they are another issue's, and fail
-/// the sum kept of the lost ones: never read as theirs, and the journal is replayed.
 #[test]
 fn texts_lost_behind_a_projection_are_never_read_as_its_own() {
     let home = tempfile::tempdir().unwrap();
@@ -150,17 +134,14 @@ fn texts_lost_behind_a_projection_are_never_read_as_its_own() {
     let before = std::fs::read(texts_path(&ws)).unwrap();
     append_events(&ws, HERE, &[comment(7, &[6], 3, "another")]).unwrap();
     assert!(replays(&ws));
-    // the comment's texts lost, the projection placing them kept
     std::fs::write(texts_path(&ws), &before).unwrap();
     let mut short = outline(&ws).unwrap();
     assert!(
         !read_texts(&ws, &mut short, [uid(3)]),
         "placed past its end"
     );
-    // the first issue described again: its texts are appended where the comment's were
     let again = "why it matters, said again at greater length";
     append_events(&ws, HERE, &[described(8, &[7], 2, again)]).unwrap();
-    // a read takes it in, and writes back the projection with the texts it appended
     let mut extended = outline(&ws).unwrap();
     let wanted = extended.wanted_texts([uid(3)]);
     let [(_, place)] = wanted[..] else {
@@ -178,12 +159,6 @@ fn texts_lost_behind_a_projection_are_never_read_as_its_own() {
     assert!(replays(&ws));
 }
 
-/// Neither file is flushed, so a crash can leave each of them lost, cut, zeroed, as it was before
-/// the last write or after it, whatever became of the other: a projection newer than its text
-/// file, older, or of another generation. Every pair is read as replay answers, or not at all and
-/// the journal replayed, by each kind of command: one that lists, one that shows some issues, one
-/// that shows them all, and one that writes. A projection of the journal as it is reads texts in
-/// from its own text file alone.
 #[test]
 fn whatever_a_crash_leaves_of_the_two_files_answers_as_replay() {
     let home = tempfile::tempdir().unwrap();
@@ -195,12 +170,10 @@ fn whatever_a_crash_leaves_of_the_two_files_answers_as_replay() {
     written(&ws);
     assert!(replays(&ws));
     let (first, first_texts) = both();
-    // a comment's texts appended to the text file, and the projection written after them
     append_events(&ws, HERE, &[comment(7, &[6], 3, "another")]).unwrap();
     assert!(replays(&ws));
     let (appended, appended_texts) = both();
     assert!(appended_texts.starts_with(&first_texts));
-    // the projection made whole, and its texts written to a text file of another generation
     append_events(&ws, HERE, &[comment(8, &[7], 2, "and more")]).unwrap();
     std::fs::remove_file(projection_path(&ws)).unwrap();
     assert!(replays(&ws));
@@ -261,21 +234,15 @@ fn whatever_a_crash_leaves_of_the_two_files_answers_as_replay() {
             if read_texts(&ws, &mut writing, uids.iter().copied()) {
                 assert_eq!(answers(&writing), answers(&replayed), "{case}");
             }
-            // the first command that needs texts it cannot read replays, and writes both again
             assert_eq!(answers(&view(&ws).unwrap()), answers(&replayed), "{case}");
             assert!(replays(&ws), "{case}");
         }
     }
 }
 
-/// Both files are written past the failpoints of an atomic write, before and after the rename:
-/// the text file when it is started, the projection each time; texts appended pass
-/// `projection.texts-appended` instead. A text file that cannot be started has no projection
-/// written to place texts in it.
 #[test]
 fn both_files_pass_the_failpoints_of_an_atomic_write() {
     let home = tempfile::tempdir().unwrap();
-    // the text file's points first: the projection's part names it too
     let points = [
         "atomic-write:/projection-texts",
         "atomic-written:/projection-texts",
@@ -302,7 +269,6 @@ fn both_files_pass_the_failpoints_of_an_atomic_write() {
         [1, 1, 2, 2, 1],
         "appended to, and the projection written"
     );
-    // the volume full as the text file is started
     let home = tempfile::tempdir().unwrap();
     let full = failing(
         home.path(),
@@ -323,9 +289,6 @@ fn both_files_pass_the_failpoints_of_an_atomic_write() {
     );
 }
 
-/// roll-lqjj.52: a write-back removes what a bead killed writing either cache left beside it,
-/// both caches' at once, whether it appends to the text file or starts it again; what a writer
-/// still running has is kept.
 #[test]
 fn a_write_back_removes_what_killed_writers_of_either_cache_left() {
     use std::os::unix::fs::MetadataExt as _;
@@ -355,8 +318,6 @@ fn a_write_back_removes_what_killed_writers_of_either_cache_left() {
         names.sort();
         names
     };
-    // a comment appended: the next read takes it in, appends its text to the text file, and writes
-    // the projection back; the dead writer's files go, the running one's stay
     append_events(&ws, HERE, &[comment(7, &[6], 2, "another")]).unwrap();
     let before = std::fs::metadata(texts_path(&ws)).unwrap();
     assert!(replays(&ws));
@@ -365,7 +326,6 @@ fn a_write_back_removes_what_killed_writers_of_either_cache_left() {
     let mut kept = left(live);
     kept.sort();
     assert_eq!(temporaries(), kept);
-    // that writer ends, and the text file is started again: nothing stays
     ended(running);
     std::fs::remove_file(projection_path(&ws)).unwrap();
     assert!(replays(&ws));

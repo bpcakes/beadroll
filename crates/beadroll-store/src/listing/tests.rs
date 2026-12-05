@@ -1,7 +1,3 @@
-//! Cached names have readdir's answers after every directory change, while a file rewritten in
-//! place keeps the names: what its bytes are is for the FileKey that projection and blob reuse
-//! check, and for the sums those caches keep, to say.
-
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -12,16 +8,10 @@ use crate::LockState;
 use crate::memo::FileKey;
 use crate::testing::set_modified;
 
-/// Puts `dir`'s modification time back where the listing it was taken for cannot have seen it,
-/// so that a change made here is seen whatever the clock an inode's times come from has done: a
-/// directory that gains or loses a file within one of that clock's ticks keeps its identity, and
-/// what bead writes itself is listed again because the write forgets the names (Y01).
 fn aged(dir: &Path) {
     aged_by(dir, 60);
 }
 
-/// [`aged`] by `seconds`: a directory aged by a different number of seconds each time has a new
-/// identity each time, whatever granularity its clock has.
 fn aged_by(dir: &Path, seconds: u64) {
     set_modified(dir, SystemTime::now() - Duration::from_secs(seconds));
 }
@@ -70,10 +60,6 @@ fn names_are_shared_until_added_removed_or_replaced() {
     assert_eq!(&*claims.files(&events).unwrap(), &[a.join("5.json")]);
 }
 
-/// The stamp of a listing is the identity each claims directory had when it was listed, and moves
-/// with a directory whoever wrote in it: a file renamed over keeps the names and not the
-/// directory's identity, as one added or removed does, and a claims directory that was not there
-/// and is, with or without the phase being told (roll-lqjj.37).
 #[test]
 fn a_stamp_follows_each_claims_directory_whatever_wrote_in_it() {
     let home = tempfile::tempdir().unwrap();
@@ -91,11 +77,9 @@ fn a_stamp_follows_each_claims_directory_whatever_wrote_in_it() {
         .map(|(path, key)| (path, key.is_some()))
         .collect();
     assert_eq!(identities, [(&a, true), (&b.join("claims"), false)]);
-    // the names are shared, and so is the stamp
     claims.files(&events).unwrap();
     assert_eq!(claims.stamp(), Some(Arc::clone(&first)));
 
-    // a file renamed over, the phase not told: the names are the same, the directory is not
     let names = claims.files(&events).unwrap();
     std::fs::write(a.join("1.json.new"), b"one").unwrap();
     std::fs::rename(a.join("1.json.new"), a.join("1.json")).unwrap();
@@ -104,7 +88,6 @@ fn a_stamp_follows_each_claims_directory_whatever_wrote_in_it() {
     let second = claims.stamp().unwrap();
     assert_ne!(second, first);
 
-    // a file added and one removed, the phase not told, then told of another write
     std::fs::write(a.join("2.json"), b"two").unwrap();
     aged(&a);
     claims.files(&events).unwrap();
@@ -117,18 +100,12 @@ fn a_stamp_follows_each_claims_directory_whatever_wrote_in_it() {
     claims.files(&events).unwrap();
     assert_ne!(claims.stamp().unwrap(), third);
 
-    // a claims directory that was not there
     let before = claims.stamp().unwrap();
     std::fs::create_dir(b.join("claims")).unwrap();
     claims.files(&events).unwrap();
     assert_ne!(claims.stamp().unwrap(), before);
 }
 
-/// A rewrite in place keeps a directory's identity, so the names are reused; it changes the
-/// file's, as long as the times it sets are not the ones the file already has. A kernel stamps an
-/// inode from a clock of its own granularity, so a same-length rewrite within one of its ticks
-/// keeps every part of the identity: a file of a moment's own tick is not settled before it
-/// ([`FileKey::settled_before`]), and no cache may trust what it remembers of such a file.
 #[test]
 fn in_place_rewrites_reuse_names_and_a_file_key_never_vouches_for_bytes() {
     let home = tempfile::tempdir().unwrap();
@@ -139,14 +116,12 @@ fn in_place_rewrites_reuse_names_and_a_file_key_never_vouches_for_bytes() {
     let mut claims = Claims::default();
     let files = claims.files(home.path()).unwrap();
     let directory = DirectoryKey::of(&folder).unwrap();
-    // written long enough ago for any clock an inode's times come from
     set_modified(&path, SystemTime::now() - Duration::from_secs(60));
     let file = FileKey::of(&path).unwrap();
     std::fs::write(&path, b"AFTER!").unwrap();
     assert_eq!(DirectoryKey::of(&folder), Some(directory));
     assert_ne!(FileKey::of(&path), Some(file), "a write of its own moment");
     assert!(Arc::ptr_eq(&files, &claims.files(home.path()).unwrap()));
-    // the key of a write is never settled before that write's own moment
     let now = FileKey::of(&path).unwrap();
     assert!(!now.settled_before(now.written()), "of that moment's tick");
     assert!(now.settled_before(now.written() + 1_000_000_000));
@@ -161,7 +136,6 @@ fn an_unreadable_or_non_directory_is_not_hidden_by_cached_names() {
     let mut claims = Claims::default();
     assert_eq!(claims.files(home.path()).unwrap().len(), 1);
     std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o0)).unwrap();
-    // Root can still read the directory; other users must get the same error as read_dir.
     if std::fs::read_dir(&folder).is_err() {
         assert!(claims.files(home.path()).is_err());
     }
@@ -173,9 +147,6 @@ fn an_unreadable_or_non_directory_is_not_hidden_by_cached_names() {
     assert!(claims.files(home.path()).unwrap().is_empty());
 }
 
-/// Under the store lock a file's identity is taken once a phase: a new listing carries over what
-/// the last one took, file by file, but for a file bead wrote since, which is stat-ed again, and a
-/// new file, stat-ed for the first time. Outside the lock each is stat-ed every time.
 #[test]
 fn identities_are_kept_across_listings_but_for_what_bead_writes() {
     let home = tempfile::tempdir().unwrap();
@@ -192,7 +163,6 @@ fn identities_are_kept_across_listings_but_for_what_bead_writes() {
     let files = claims.files(home.path()).unwrap();
     let first = claims.keys(&files, LockState::Locked);
     assert_eq!(&*first, &[FileKey::of(&one), FileKey::of(&two)]);
-    // something other than bead moves both files' times: kept, the identities taken stand
     for path in [&one, &two] {
         set_modified(path, SystemTime::now() - Duration::from_secs(60));
     }
@@ -202,7 +172,6 @@ fn identities_are_kept_across_listings_but_for_what_bead_writes() {
         first[0],
         "stat-ed outside the lock"
     );
-    // bead replaces one and adds another: listed again, those two stat-ed, the other carried over
     std::fs::write(&one, b"ONE").unwrap();
     claims.forget(&one);
     std::fs::write(&three, b"three").unwrap();
@@ -217,10 +186,6 @@ fn identities_are_kept_across_listings_but_for_what_bead_writes() {
     assert_ne!(keys[1], FileKey::of(&two));
 }
 
-/// A machine whose claims directory is not there (this one, until it first claims) does not make
-/// the combined listing again at every call: its names are the one empty listing, so that the
-/// listing kept is the sources' for as long as they stay (roll-lqjj.47, where 92,000 paths were
-/// copied at each call), and the directory is seen the moment it has a file.
 #[test]
 fn a_claims_directory_that_is_not_there_keeps_the_listing() {
     let home = tempfile::tempdir().unwrap();
@@ -238,25 +203,20 @@ fn a_claims_directory_that_is_not_there_keeps_the_listing() {
             "b has no claims directory, and nothing changed"
         );
     }
-    // afresh reads every directory again, and the listing it makes is the same names
     let again = claims.files_afresh(&events).unwrap();
     assert_eq!(&*again, &*first);
     assert!(Arc::ptr_eq(&again, &claims.files(&events).unwrap()));
 
-    // b's directory comes, with a file: seen at once, and kept in its turn
     std::fs::create_dir(b.join("claims")).unwrap();
     std::fs::write(b.join("claims/2.json"), b"two").unwrap();
     let grown = claims.files(&events).unwrap();
     assert_eq!(&*grown, &[a.join("1.json"), b.join("claims/2.json")]);
     assert!(Arc::ptr_eq(&grown, &claims.files(&events).unwrap()));
 
-    // and gone again: the names are those of the directories that are there
     std::fs::remove_dir_all(b.join("claims")).unwrap();
     assert_eq!(&*claims.files(&events).unwrap(), &[a.join("1.json")]);
 }
 
-/// The claims files of the tree under `events` as a walk of it gives them: each machine's in the
-/// order of its names, the machines in the order of theirs.
 fn walked(events: &Path) -> Vec<PathBuf> {
     let sorted = |dir: &Path| -> Vec<PathBuf> {
         let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
@@ -279,18 +239,12 @@ fn walked(events: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// A random walk over the claims directories of five machines, whose directories are made, filled,
-/// emptied, removed and made again, with the listing asked for after every step: it is the names
-/// the tree holds however the walk got there, and it is kept, the very listing, when nothing
-/// changed since it was made (roll-lqjj.47: a machine with no claims directory is one empty
-/// listing, not a new one at every call).
 #[test]
 fn a_random_walk_over_claims_directories_lists_what_the_tree_holds() {
     let home = tempfile::tempdir().unwrap();
     let events = home.path().join("events");
     std::fs::create_dir_all(&events).unwrap();
     let mut claims = Claims::default();
-    // a seeded generator: the same walk on every run
     let mut rng = beadroll_test_support::values::Rng::new(0x1234_5678_9abc_def1);
     let machines = ["a", "a-b", "b", "c", "d"];
     let mut listed_files = 0;
@@ -306,7 +260,6 @@ fn a_random_walk_over_claims_directories_lists_what_the_tree_holds() {
                 let file = folder.join(format!("{}.json", rng.below(12)));
                 std::fs::write(&file, b"x").unwrap();
                 changed = true;
-                // half of what is written is a write bead made and tells the listing of
                 if rng.below(2) == 0 {
                     claims.forget(&file);
                 }
@@ -346,8 +299,6 @@ fn a_random_walk_over_claims_directories_lists_what_the_tree_holds() {
     assert!(listed_files > 400, "the walk lists files: {listed_files}");
 }
 
-/// An error listing the second directory leaves the last complete listing intact, including
-/// the first directory's cached names even when new names were read there (AW14).
 #[test]
 fn a_failed_scan_preserves_the_last_complete_listing() {
     let home = tempfile::tempdir().unwrap();
@@ -384,8 +335,6 @@ fn a_failed_scan_preserves_the_last_complete_listing() {
     );
 }
 
-/// During bootstrap the locked listing has no identities to invalidate. Writes before the
-/// next listing must not accumulate paths just because the empty listing was cached (AW03).
 #[test]
 fn bootstrap_writes_keep_no_invalidations_for_an_empty_locked_listing() {
     let events = tempfile::tempdir().unwrap();
@@ -407,9 +356,6 @@ fn bootstrap_writes_keep_no_invalidations_for_an_empty_locked_listing() {
     assert!(keys.iter().all(Option::is_some));
 }
 
-/// Reusing an older listing `Arc` after `forget(path)` must still re-stat `path` instead of
-/// hitting the `Arc::ptr_eq` cache with stale pre-write metadata, and repeated `forget` calls for
-/// the same path must not double-count `written`.
 #[test]
 fn keys_re_stats_forgotten_file_for_a_retained_listing_arc() {
     let home = tempfile::tempdir().unwrap();
@@ -440,8 +386,6 @@ fn keys_re_stats_forgotten_file_for_a_retained_listing_arc() {
     assert_eq!(after[1], before[1], "unwritten file kept its locked key");
 }
 
-/// A claims directory that did not exist before enumeration and appeared during it (empty or with
-/// files) is classified as unstable so `stamp()` never vouches it as stably absent.
 #[test]
 fn directory_created_during_enumeration_is_unstable() {
     let home = tempfile::tempdir().unwrap();

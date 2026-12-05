@@ -1,12 +1,8 @@
-//! G38: an imported record whose `comments` is not a list of objects fails the import whole with
-//! VALIDATION, from `import` and from `init --import` alike.
-
 use beadroll_core::json::Object;
 use beadroll_test_support::{Json, Machine, code, json, json_lines, last_line};
 
 use crate::commands::fixtures::record;
 
-/// `comments` values that are not a list of objects, each with its name.
 fn shapes() -> [(&'static str, Json); 6] {
     [
         ("list of strings", json!(["text"])),
@@ -18,16 +14,12 @@ fn shapes() -> [(&'static str, Json); 6] {
     ]
 }
 
-/// `record` with a `comments` member holding `comments`.
 fn with_comments(key: &str, title: &str, comments: Json) -> Json {
     let mut more = Object::new();
     more.insert("comments".into(), comments);
     record(key, title, Json::from(more))
 }
 
-/// G38: an imported record whose `comments` is not a list of objects crashes `import_records`
-/// with AttributeError/TypeError before validation runs, instead of failing whole with
-/// VALIDATION.
 #[test]
 fn wrong_comment_shapes_fail_the_import_with_validation() {
     let sandbox = crate::sandbox();
@@ -49,7 +41,6 @@ fn wrong_comment_shapes_fail_the_import_with_validation() {
         assert_eq!(proc.returncode(), 1, "{name}: {}", proc.stdout);
         assert_eq!(code(&proc), "VALIDATION", "{name}");
     }
-    // failed whole: not even ex-good
     let listed = m.bead(["list", "--all", "--limit", "0"]).unwrap();
     assert_eq!(listed["total"].as_i64(), Some(0), "{listed:?}");
     let ok = sandbox.root().join("ok.jsonl");
@@ -72,7 +63,6 @@ fn wrong_comment_shapes_fail_the_import_with_validation() {
     assert_eq!(texts, ["kept"]);
 }
 
-/// G38: `init --import` of such a record also tracebacks instead of a VALIDATION error.
 #[test]
 fn init_import_with_wrong_comment_shape_is_validation() {
     let sandbox = crate::sandbox();

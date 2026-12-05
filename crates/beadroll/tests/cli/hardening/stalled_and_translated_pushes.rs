@@ -1,8 +1,3 @@
-//! V1: push-rejection tokens stay English under translated git, allowing races to be retried. A
-//! stalled receiver cannot exceed BEAD_NET_TIMEOUT, and an uncertain outcome settles later.
-//! Runner timeout hygiene is tested in beadroll-git; shared helpers for the command tests live
-//! here.
-
 use crate::hardening::contains_bytes;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -12,15 +7,10 @@ use std::process::{Command, Stdio};
 mod push_side_translation;
 mod stalled_receive_timeouts;
 
-/// Environment variables for a child process.
 type Env = BTreeMap<OsString, OsString>;
 
-/// A locale setting: the variables it sets, a later one winning over an earlier one of its name.
 type Setting = Vec<(&'static str, &'static str)>;
 
-/// The translated settings the review ran, plus the C control. Each blanks the
-/// ambient LC_ALL, LC_MESSAGES and LANGUAGE first (an empty value counts as unset), so that only
-/// the named variables decide git's language.
 fn locales() -> Vec<(&'static str, Setting)> {
     let blank = [("LC_ALL", ""), ("LC_MESSAGES", ""), ("LANGUAGE", "")];
     let setting = |named: &[(&'static str, &'static str)]| -> Setting {
@@ -42,7 +32,6 @@ fn locales() -> Vec<(&'static str, Setting)> {
     ]
 }
 
-/// `env` with each variable of `setting` set, over any value `env` gave it.
 fn applied(env: &Env, setting: &Setting) -> Env {
     let mut env = env.clone();
     for (key, value) in setting {
@@ -51,8 +40,6 @@ fn applied(env: &Env, setting: &Setting) -> Env {
     env
 }
 
-/// Whether git answers in another language than English under `env`: a
-/// message from outside any repository, which every git translation covers.
 fn git_is_translated(env: &Env, place: &Path) -> bool {
     let outside = place.join("not-a-repo");
     if !outside.is_dir() {
@@ -70,8 +57,6 @@ fn git_is_translated(env: &Env, place: &Path) -> bool {
     !probe.status.success() && !contains_bytes(&probe.stderr, b"not a git repository")
 }
 
-/// Shell lines giving a hook's own commit an identity, whatever the user's
-/// git config holds.
 const WINNER_IDENTITY: &str = concat!(
     "export GIT_AUTHOR_NAME=winner GIT_AUTHOR_EMAIL=w@example.invalid ",
     "GIT_COMMITTER_NAME=winner GIT_COMMITTER_EMAIL=w@example.invalid\n"

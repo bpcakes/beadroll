@@ -1,27 +1,12 @@
-//! Reads a private repository's object format from plain git-init configuration, where git would
-//! read it so, instead of asking `rev-parse --show-object-format`. Accept only standalone section
-//! headers and unquoted `key = value` lines without trailing comments or escapes. Interpret
-//! extensions only under repository format version 1; version 0 without an object format is
-//! SHA-1. Without core.repositoryformatversion, git ignores extensions.
-//!
-//! Return [`StoredFormat::Unsure`] for syntax this reader does not follow; the caller asks git
-//! then, and when the format named differs from the one it wants. A matching format can be used
-//! directly: if git later refuses the repository for another reason, bead leaves it alone.
-
 use std::path::Path;
 
-/// What a repository's `config` says of the object format it stores.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StoredFormat {
-    /// Nothing is there: git refuses to run in it.
     Absent,
-    /// The format git reads from its plain config.
     Named(String),
-    /// A config this reader does not follow to the letter, or none: ask git.
     Unsure,
 }
 
-/// The object format the repository at `git_dir` stores, as its config file says it.
 pub fn stored_format(git_dir: &Path) -> StoredFormat {
     match std::fs::symlink_metadata(git_dir) {
         Ok(_) => {}
@@ -36,12 +21,6 @@ pub fn stored_format(git_dir: &Path) -> StoredFormat {
     }
 }
 
-/// The format git reads from a plain config: the last `objectformat` of a section `[extensions]`,
-/// `sha1` when there is none, where the last `repositoryformatversion` of a section `[core]` is 1;
-/// `sha1` where it is 0 and no format is named (names read without regard to case, as git reads
-/// them). `None` for anything else: no version, which makes git pass over the extensions; version 0
-/// with a format named, or another version, which git refuses; anything this reader does not
-/// follow to the letter.
 fn named_format(text: &[u8]) -> Option<String> {
     #[derive(PartialEq)]
     enum Section {
@@ -70,8 +49,6 @@ fn named_format(text: &[u8]) -> Option<String> {
                         Section::Other
                     }
                 }
-                // `[name "subsection"]`: never extensions.objectformat or
-                // core.repositoryformatversion
                 Some(at) if plain_name(&name[..at]) && plain_subsection(&name[at + 1..]) => {
                     Section::Other
                 }
@@ -118,12 +95,10 @@ fn named_format(text: &[u8]) -> Option<String> {
     }
 }
 
-/// A section name as git writes one: letters, digits and dashes.
 fn plain_name(name: &[u8]) -> bool {
     !name.is_empty() && name.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'-')
 }
 
-/// `"subsection"` with nothing git would unescape in it.
 fn plain_subsection(text: &[u8]) -> bool {
     text.len() >= 2
         && text.starts_with(b"\"")
@@ -133,7 +108,6 @@ fn plain_subsection(text: &[u8]) -> bool {
             .any(|b| matches!(b, b'"' | b'\\'))
 }
 
-/// `line` without spaces, tabs and carriage returns at either end.
 fn trim(line: &[u8]) -> &[u8] {
     let blank = |b: &u8| matches!(b, b' ' | b'\t' | b'\r');
     let start = line.iter().position(|b| !blank(b)).unwrap_or(line.len());
@@ -165,8 +139,6 @@ mod tests {
 
     #[test]
     fn anything_else_is_left_to_git() {
-        // each with a version that would let git read its format, so that what is left to git is
-        // the rest of it
         let v1 = b"[core]\n\trepositoryformatversion = 1\n";
         for text in [
             &b"[extensions] objectformat = sha256\n"[..],
@@ -182,8 +154,6 @@ mod tests {
             let text = [text, v1].concat();
             assert_eq!(named_format(&text), None, "{text:?}");
         }
-        // what the version leaves to git: none (git passes over the extensions), 0 with a format
-        // named (git refuses it), any other, or one in another form
         let sha256 = "[extensions]\n\tobjectformat = sha256\n";
         for core in [
             "[core]\n\tbare = true\n",
@@ -217,9 +187,6 @@ mod tests {
         }
     }
 
-    /// Repositories git made, their configs given each format version a config can carry: the
-    /// reader names a format only where git reads that one, and leaves the rest to git. A SHA-256
-    /// repository whose config lost its version is SHA-1 to git, which passes over its extensions.
     #[test]
     fn a_format_is_named_only_where_git_reads_it() {
         for format in ["sha1", "sha256"] {
@@ -254,7 +221,6 @@ mod tests {
                 assert_eq!(stored_format(&git_dir), expected, "{case}");
             }
         }
-        // the case that made it matter: git reads SHA-1 where the config names SHA-256
         let (dir, env) = crate::testing::bare("sha256");
         let config = dir.path().join("r.git").join("config");
         let text = std::fs::read_to_string(&config).unwrap();

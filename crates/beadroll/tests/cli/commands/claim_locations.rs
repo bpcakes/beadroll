@@ -1,5 +1,3 @@
-//! Where a claim was made, and the activity that followed it, as `claims` and `log` report them.
-
 use beadroll_test_support::{Machine, git, json};
 
 #[test]
@@ -64,9 +62,6 @@ fn claims_and_log_report_claim_location_and_later_activity() {
     );
 }
 
-/// A bare repository without a commit records no place, as a checkout without one records none:
-/// `git rev-parse HEAD` answers it with `HEAD`, and success, which was recorded as the commit, so
-/// that `show` said `closed on detached HEAD at HEAD`.
 #[test]
 fn a_bare_repository_without_a_commit_records_no_place() {
     let sandbox = crate::sandbox();

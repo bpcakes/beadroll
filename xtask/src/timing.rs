@@ -1,23 +1,3 @@
-//! `cargo xtask timing`: runs a command and records what it took as one JSON line. With `--replay N` it times
-//! beadroll-core's replay of N events in-process instead ([`replay`]), and measures the peak memory
-//! of a process that loads them from disk and replays them ([`memory`], `--load DIR`); with `--sync
-//! N`, a publishing `bead sync` on a store of N events ([`sync`]); with `--read N`, the reading
-//! commands there ([`read`]); with `--merge N`, a sync that merges what another machine wrote
-//! after it ([`merge`]); with `--contend M`, M machines writing at once ([`contend`]); with
-//! `--import N`, importing a generated export of N records ([`import`]); with `--plan N`, the
-//! core calls an import of N records makes, on the dependency shape scanning the batch was worst
-//! for ([`plan`]); with `--extend N`, events applied to a projection of N issues one at a time
-//! and in one batch ([`extend`]); with `--dangling N`, replay of N creates whose imports name keys
-//! no issue has yet ([`dangling`]); with `--ready N`, readiness judged on N issues in chains and a
-//! lattice, for every issue at once and issue by issue ([`ready`]); with `--details N`, every issue
-//! of N shown in full, its dependents found once for all and for each alone ([`details`]); with
-//! `--renames N`, replay of N copies renamed, against the same creates renamed by nobody
-//! ([`renames`]); with `--decode N`, a projection of N events decoded, its state part alone and
-//! whole, and read back, extended by comments and encoded: after one, at the worst point between
-//! two compactions and one comment past it ([`decode`]); with `--parse N`, core's JSON reader on
-//! `meta.json` of N files and on a history of N events ([`parse`](mod@parse)). A timing never decides
-//! whether anything passes.
-
 mod contend;
 mod dangling;
 mod decode;
@@ -51,53 +31,31 @@ use crate::timing::memory::LoadMode;
 use crate::timing::merge::MergeHistory;
 use crate::workspace::{self, Failure, json_string};
 
-/// A measurement `timing` makes in place of a command, with the count it is made at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
-    /// Replay of this many events.
     Replay(usize),
-    /// A publishing sync on a store of this many events.
     Sync(usize),
-    /// The reading commands on a store of this many events.
     Read(usize),
-    /// A sync that merges another machine's events into a store of this many.
     Merge(usize),
-    /// This many machines writing one tracker at once.
     Contend(usize),
-    /// Importing a generated export of this many records.
     Import(usize),
-    /// The core calls an import of this many records makes.
     Plan(usize),
-    /// Events applied to a projection of this many issues.
     Extend(usize),
-    /// Replay of this many creates naming keys no issue has yet.
     Dangling(usize),
-    /// Readiness judged on this many issues.
     Ready(usize),
-    /// The details of this many issues.
     Details(usize),
-    /// Replay renaming this many copies.
     Renames(usize),
-    /// Decoding a projection of this many events.
     Decode(usize),
-    /// Core's JSON reader on `meta.json` of this many files, and on the lines of a history of as
-    /// many events, parsed as values and read into a journal.
     Parse(usize),
 }
 
-/// How the arguments name one measurement.
 struct Measurement {
-    /// Its flag.
     flag: &'static str,
-    /// What its usage calls its count.
     count: &'static str,
-    /// What the count counts, for a count that is not a number.
     unit: &'static str,
-    /// The mode it makes of its count.
     mode: fn(usize) -> Mode,
 }
 
-/// Every measurement: the one place a new one is named for the arguments.
 const MODES: [Measurement; 14] = [
     Measurement {
         flag: "--replay",
@@ -185,7 +143,6 @@ const MODES: [Measurement; 14] = [
     },
 ];
 
-/// The measurements' flags with their counts, as usage lists them.
 fn modes_listed() -> Vec<String> {
     MODES
         .iter()
@@ -193,7 +150,6 @@ fn modes_listed() -> Vec<String> {
         .collect()
 }
 
-/// The usage mistake of naming two measurements.
 fn one_mode() -> Failure {
     let mut listed = modes_listed();
     let last = listed.pop().unwrap_or_default();
@@ -204,25 +160,14 @@ struct Options {
     label: Option<String>,
     out: Option<PathBuf>,
     command: Vec<OsString>,
-    /// The measurement to time instead of a command, if one: one at most.
     mode: Option<Mode>,
-    /// How many events each `--merge` brings.
     batch: Option<usize>,
-    /// With `--merge`, the store writes too before each merge, so that what it merges was
-    /// written concurrently with its own.
     concurrent: bool,
-    /// How many writes each `--contend` machine makes.
     writes: Option<usize>,
-    /// How many milliseconds each fetch and push of `--contend` waits.
     latency: Option<usize>,
-    /// Where `--sync` rotates the journals it writes.
     rotate: Option<usize>,
-    /// Which history a measurement that generates one generates (`--ownership`, `--churn`, `--text`).
     shape: history::Shape,
-    /// Load the journal written in this directory and replay it once: the process whose peak
-    /// memory `--replay` measures.
     load: Option<PathBuf>,
-    /// With `--load`, stop once the journal is loaded.
     no_replay: bool,
 }
 
@@ -250,7 +195,6 @@ fn parse(args: Vec<OsString>) -> Result<Options, Failure> {
         };
         if let Some(named) = MODES.iter().find(|named| named.flag == text) {
             let mode = (named.mode)(number(&value(named.flag)?, named.flag, named.unit)?);
-            // the same flag again counts once, as every other option does
             if options
                 .mode
                 .is_some_and(|set| std::mem::discriminant(&set) != std::mem::discriminant(&mode))
@@ -290,7 +234,6 @@ fn parse(args: Vec<OsString>) -> Result<Options, Failure> {
     Ok(options)
 }
 
-/// Why `options` do not go together, if they do not.
 fn check(options: &Options) -> Result<(), Failure> {
     let measured = options.mode.is_some();
     if options.command.is_empty() && !measured && options.load.is_none() {
@@ -416,8 +359,6 @@ pub(crate) fn main(args: Vec<OsString>) -> Result<ExitCode, Failure> {
     })
 }
 
-/// `name` under the target's `timing/` directory, emptied of whatever an earlier run left there and
-/// not yet made: where a timing writes its stores and histories.
 pub(crate) fn scratch(name: &str) -> Result<std::path::PathBuf, Failure> {
     let dir = workspace::output_dir("timing")?.join(name);
     if dir.exists() {
@@ -427,9 +368,6 @@ pub(crate) fn scratch(name: &str) -> Result<std::path::PathBuf, Failure> {
     Ok(dir)
 }
 
-/// The fastest of `runs` runs (one at least) of `run` on what `given` makes for each, made before the
-/// clock starts, and what the last run made: the shape every in-process timing takes. What a run
-/// made is let go of after its clock stops, never while it runs.
 pub(crate) fn fastest_of<G, T, E>(
     runs: usize,
     mut given: impl FnMut() -> G,
@@ -450,14 +388,12 @@ pub(crate) fn fastest_of<G, T, E>(
     Ok((best, last))
 }
 
-/// A count given to `option`, of `what`.
 fn number(text: &std::ffi::OsStr, option: &str, what: &str) -> Result<usize, Failure> {
     let text = text.to_string_lossy();
     text.parse()
         .map_err(|_| Failure::Usage(format!("{option} takes a number of {what}, not {text}")))
 }
 
-/// git's output in the repository, or `None` if git did not answer.
 fn git(args: &[&str]) -> Option<String> {
     let output = Command::new("git")
         .args(args)
@@ -479,7 +415,6 @@ fn append(path: &Path, line: &str) -> Result<(), Failure> {
     writeln!(file, "{line}").map_err(|error| Failure::io("cannot write", path, &error))
 }
 
-/// What one timed run leaves as evidence: no host name or user, only what the machine is.
 struct Record<'a> {
     label: Option<&'a str>,
     command: &'a [OsString],
@@ -520,7 +455,6 @@ impl Record<'_> {
     }
 }
 
-/// The rest of a record: when, at which commit, and on what machine, closing the object.
 fn context(started: SystemTime) -> String {
     let commit = git(&["rev-parse", "HEAD"]).map(|out| out.trim().to_owned());
     let dirty = git(&["status", "--porcelain"]).map(|out| !out.trim().is_empty());
@@ -537,7 +471,6 @@ fn context(started: SystemTime) -> String {
     )
 }
 
-/// `2026-10-09T15:04:05Z`, in UTC, to the second, as beadroll-core stamps a sync.
 fn utc(time: SystemTime) -> String {
     let secs = time.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     beadroll_core::time::utc_stamp(secs)

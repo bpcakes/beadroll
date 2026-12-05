@@ -1,7 +1,3 @@
-//! The journal's segments: the torn tail an interrupted append leaves, an append killed midway or
-//! cut short by the file-size limit, rotation under parallel writers, and a segment deleted from
-//! the store.
-
 use std::fs::OpenOptions;
 use std::io::Write as _;
 use std::path::Path;
@@ -14,28 +10,22 @@ use beadroll_test_support::{
 
 use super::{own_segment, setup, setup_with};
 
-/// The unterminated fragment an append interrupted mid-line leaves at the end of a segment.
 const TORN: &[u8] = br#"{"v":1,"id":"interrupted"#;
 
-/// Appends `bytes` to the file `path`.
 fn append(path: &Path, bytes: &[u8]) {
     let mut file = OpenOptions::new().append(true).open(path).unwrap();
     file.write_all(bytes).unwrap();
 }
 
-/// The size of the file `path`, in bytes.
 fn size(path: &Path) -> u64 {
     std::fs::metadata(path).unwrap().len()
 }
 
-/// Every line of the segment `path`, read as JSON.
 fn events(path: &Path) -> Vec<Json> {
     let text = std::fs::read_to_string(path).unwrap();
     text.lines().map(|line| parse_json(line).unwrap()).collect()
 }
 
-/// A reader skips only the unterminated fragment an interrupted append leaves at the end of a
-/// segment: the issue reads as it was, and both events before the fragment still count.
 #[test]
 fn torn_tail_reader_ignores_only_unterminated_fragment() {
     let sandbox = crate::sandbox();
@@ -46,8 +36,6 @@ fn torn_tail_reader_ignores_only_unterminated_fragment() {
     assert_eq!(a.bead(["info"]).unwrap()["events"].as_i64(), Some(2));
 }
 
-/// An append after a torn tail does not poison the journal: the write succeeds, and a listing
-/// reads both issues, the one written before the interruption and the one after it.
 #[test]
 fn bug_torn_tail_followed_by_successful_append_must_stay_readable() {
     let sandbox = crate::sandbox();
@@ -67,10 +55,6 @@ fn bug_torn_tail_followed_by_successful_append_must_stay_readable() {
     assert_eq!(parse_json(&read.stdout).unwrap()["total"].as_i64(), Some(2));
 }
 
-/// A file-size limit cuts an append short, leaving a partial line while the previous issue
-/// remains readable. The next write repairs it and subsequent reads succeed. A shell sets `ulimit
-/// -f` before execing bead; measure its block units and choose the first whole-block limit at
-/// least 100 bytes past the segment, well below the 100,000-byte description.
 #[test]
 fn bug_file_size_limit_partial_append_must_not_poison_next_write() {
     let sandbox = crate::sandbox();
@@ -115,10 +99,6 @@ fn bug_file_size_limit_partial_append_must_not_poison_next_write() {
     );
 }
 
-/// Killing a writer during append must leave the journal readable and allow the next write and
-/// sync. Pause every append at `append.mid`, after half the line is written and flushed, then
-/// kill the process group. The paused writer still holds the store lock while a reader checks the
-/// prior issue state.
 #[test]
 fn bug_kill_mid_append_then_successful_write_must_stay_readable() {
     let sandbox = crate::sandbox();
@@ -153,9 +133,6 @@ fn bug_kill_mid_append_then_successful_write_must_stay_readable() {
     );
 }
 
-/// Fifty creates from twelve writers at once, with a segment rotated every 600 bytes, lose no event
-/// and keep one causal chain across the segments' boundaries: every event names the one before it
-/// among its dependencies. Nothing waits, and a new machine reads the same tracker.
 #[test]
 fn parallel_rotation_preserves_causal_predecessor_and_all_events() {
     let sandbox = crate::sandbox();
@@ -192,9 +169,6 @@ fn parallel_rotation_preserves_causal_predecessor_and_all_events() {
     assert_eq!(a.export(), b.export());
 }
 
-/// A segment deleted from the store after the journal was published leaves the events after it
-/// waiting for their causes; the next sync restores it from the remote, and the tracker reads as
-/// it did, with nothing waiting.
 #[test]
 fn deleted_local_segment_is_restored_from_remote() {
     let sandbox = crate::sandbox();

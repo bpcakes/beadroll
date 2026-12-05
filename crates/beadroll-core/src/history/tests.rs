@@ -1,10 +1,6 @@
-//! History entries round-trip and the decoder checks the structure and bounds of its input.
-
 use super::*;
 use crate::json::Object;
 
-/// Entries with every kind of field: null and written actors, an object branch, changed fields,
-/// a takeover, and none of them.
 fn entries() -> Vec<HistoryEntry> {
     let mut branch = Object::new();
     branch.insert("name".into(), Value::from("main"));
@@ -48,7 +44,6 @@ fn a_cache_reads_back_as_the_entries_written() {
     assert_eq!(from_cached(&cached(&[]).unwrap()), Some(Vec::new()));
 }
 
-/// The public single-row JSON representation remains readable alongside the binary batch codec (AU16).
 #[test]
 fn individual_rows_round_trip_through_their_json_arrays() {
     for row in entries() {
@@ -60,14 +55,12 @@ fn individual_rows_round_trip_through_their_json_arrays() {
     assert_eq!(HistoryEntry::from_cached(&Value::Array(Vec::new())), None);
 }
 
-/// The decoder accepts structurally equivalent count encodings (AU12).
 #[test]
 fn an_empty_history_can_have_a_redundant_count_byte() {
     assert_eq!(cached(&[]).unwrap(), [0]);
     assert_eq!(from_cached(&[0x80, 0]), Some(Vec::new()));
 }
 
-/// The reader enforces its limit on bytes supplied independently of the writer (AU13).
 #[test]
 fn a_field_one_container_too_deep_is_no_cache() {
     use crate::projection::codec::NESTING;
@@ -78,7 +71,7 @@ fn a_field_one_container_too_deep_is_no_cache() {
     assert_eq!(r.count(), Ok(1));
     r.id().unwrap();
     r.text().unwrap();
-    let agent = r.at(); // The null leaf stays in place after all the single-child containers.
+    let agent = r.at();
     for prefix in [&[7, 1][..], &[8, 1, 1, b'k'][..]] {
         let mut bytes = base.clone();
         bytes.splice(agent..agent, prefix.repeat(NESTING));
@@ -89,7 +82,6 @@ fn a_field_one_container_too_deep_is_no_cache() {
     }
 }
 
-/// All four caller-built values share the reader's nesting limit (AU09).
 #[test]
 fn only_readable_nesting_can_be_written_to_a_history_cache() {
     use crate::projection::codec::NESTING;
@@ -132,14 +124,11 @@ fn bytes_cut_short_or_running_on_are_no_cache() {
     assert_eq!(from_cached(&longer), None);
 }
 
-/// Even when the generic count fits, the decoder rejects a count that exceeds the space for
-/// whole rows before reserving them (AU02). The count prefix takes space of its own.
 #[test]
 fn a_count_beyond_what_the_bytes_hold_is_no_cache() {
     let mut w = Writer::default();
     w.count(2);
     let mut bytes = w.finish();
-    // Two minimal rows, with the final byte of the second row missing.
     bytes.resize(bytes.len() + 2 * 25 - 1, 0);
     assert_eq!(Reader::new(&bytes).count(), Ok(2));
     assert_eq!(read_cache(&bytes), Err(Unreadable("a history entry count")));
@@ -149,7 +138,6 @@ fn a_count_beyond_what_the_bytes_hold_is_no_cache() {
     assert_eq!(from_cached(&bytes).unwrap().len(), 2);
 }
 
-/// A count of 2⁶⁴ must fail in the varint reader before it can wrap to an empty history (AU04).
 #[test]
 fn an_overflowing_count_is_no_cache() {
     let mut bytes = [0x80; 10];
@@ -162,8 +150,6 @@ fn an_overflowing_count_is_no_cache() {
     assert_eq!(Reader::new(&w.finish()).number(), Ok(u64::MAX));
 }
 
-/// The agent field's array and its first object's members each fit the remaining byte count
-/// alone. Their combined reservation must be refused before the object's keys are read (AU06).
 #[test]
 fn nested_containers_cannot_reserve_the_same_history_bytes_twice() {
     let members: Object = (0..64).map(|n| (n.to_string(), Value::Null)).collect();
@@ -174,7 +160,6 @@ fn nested_containers_cannot_reserve_the_same_history_bytes_twice() {
     let bytes = cached(std::slice::from_ref(&row)).unwrap();
     assert_eq!(from_cached(&bytes), Some(vec![row]));
 
-    // Both counts fit separately, but even one value tag per slot needs 164 bytes.
     let cut = &bytes[..160];
     assert_eq!(from_cached(cut), None);
     assert_eq!(read_cache(cut), Err(Unreadable("value container counts")));

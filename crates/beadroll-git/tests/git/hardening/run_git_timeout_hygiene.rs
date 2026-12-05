@@ -1,5 +1,3 @@
-//! V1: in-process runner timeouts leak no descriptor and no zombie, and reap as documented (F15).
-
 use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt as _;
 use std::process::Command;
@@ -38,12 +36,10 @@ fn zombies() -> Vec<String> {
         .collect()
 }
 
-/// Timed-out runs report a timeout, leak no file descriptor and leave no zombie; reap (a fetch) kills
-/// the helpers git started, no reap (a push) leaves them running, as F15 documents.
 #[test]
 fn timeouts_leak_nothing_and_reap_as_documented() {
     if !std::path::Path::new("/dev/fd").is_dir() {
-        return; // no /dev/fd to count this process's descriptors
+        return;
     }
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
@@ -67,9 +63,6 @@ fn timeouts_leak_nothing_and_reap_as_documented() {
     for (reap, expect_left) in [(true, false), (false, true)] {
         std::fs::write(&log, "").unwrap();
         let before = open_descriptors();
-        // The timeout starts after spawning git. An aggregate wall-clock limit would also
-        // measure process startup, which is slow on macOS CI. Check each timeout result and
-        // the helper lifetimes below; nextest's slow-timeout still bounds a hung test.
         for _ in 0..20 {
             let error = env
                 .git(&args)
@@ -84,7 +77,6 @@ fn timeouts_leak_nothing_and_reap_as_documented() {
             assert!(matches!(error, Error::Timeout { .. }), "{error:?}");
             assert_eq!(error.to_string(), "git -C gave no answer within 0.2s");
         }
-        // what the killed gits held is let go once the system has reaped them
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while (open_descriptors() != before || !zombies().is_empty())
             && std::time::Instant::now() < deadline

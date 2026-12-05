@@ -14,11 +14,13 @@ Only three markdown documents exist in this repository (`xtask` enforces this):
   testing, and release workflow.
 - `CHANGELOG.md` — release notes, populated from `git log` only when cutting a release.
 
-Crate internals, module responsibilities, and Rust APIs live in source `//!` and `///` rustdoc
-comments verified by `cargo doc`, never in per-crate markdown files. **Do not touch markdown files
-on internal refactors, bug fixes, or performance work.** Update `README.md` or `AGENTS.md` only
-when user-facing CLI behavior, configuration, contributor rules, or Format 1 changes, and do not
-append per-PR `[Unreleased]` entries to `CHANGELOG.md`.
+Keep comments minimal: rely on readable code and types, keeping `// SAFETY:` blocks,
+`compile_fail` doctests, and short plain-English notes only where a non-obvious invariant would
+otherwise be hidden. Never cite external tracker IDs (`roll-XXXX`) or unexplained private codes
+(`X03`, `G55`, etc.) in source (`xtask` enforces this), and never add per-crate markdown files.
+**Do not touch markdown files on internal refactors, bug fixes, or performance work.** Update
+`README.md` or `AGENTS.md` only when user-facing CLI behavior, configuration, contributor rules,
+or Format 1 changes, and do not append per-PR `[Unreleased]` entries to `CHANGELOG.md`.
 
 ## Layout
 
@@ -97,9 +99,9 @@ and apply them once upgraded.
   `sweep::sweep` (`module_inception`), enforced by `xtask`. Workspace `unsafe` is limited to three
   documented `// SAFETY:` blocks: `beadroll::sys`, `beadroll_git::runner`, and
   `xtask::timing::heap`.
-- **Module and file hygiene.** Every crate and integration-test root (`#![cfg(test)]` in
-  `tests/<name>/main.rs`) has `//!` docs; intra-doc links are verified by `cargo doc`; no `mod.rs`
-  files; keep Rust files under 500 lines and split by subject well before the 800-line hard cap.
+- **Module and file hygiene.** Any remaining intra-doc links are verified by `cargo doc`; no
+  `mod.rs` files; keep Rust files under 500 lines and split by subject well before the 800-line hard
+  cap.
 
 ## Testing and verification
 

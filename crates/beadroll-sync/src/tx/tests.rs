@@ -1,6 +1,3 @@
-//! Observe the real store lock when a failed write destroys its materialized view. A probe is
-//! attached after the body's final state read, and follows that view through preparation.
-
 use std::fs::{File, TryLockError};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -15,7 +12,6 @@ use super::materialized::Materialized;
 use super::{Spent, Tx, locked, writing};
 use crate::{Error, Mode, NetworkMode, coordinated};
 
-/// The enum drops the view before this field, so this records its actual destruction boundary.
 #[derive(Debug)]
 pub(crate) struct DropProbe {
     lock: PathBuf,
@@ -57,7 +53,6 @@ impl Drop for DropProbe {
 }
 
 impl Spent {
-    /// Observe this retained view's real destruction, for compatibility merge tests too.
     pub(crate) fn observe_drop(&mut self, lock: PathBuf) -> Arc<Mutex<Vec<LockState>>> {
         let observed = Arc::new(Mutex::new(Vec::new()));
         let slot = match &mut self.materialized {
@@ -151,8 +146,6 @@ impl Fixture {
     }
 }
 
-/// When the projection waits for a cause, `ensure` visits emitted records only for full
-/// replay. Preparing even a temporary copy before loading the journal fails this test (AU03, AU07).
 #[test]
 fn a_projection_waiting_for_a_cause_is_set_aside_before_batch_preparation() {
     use beadroll_core::projection::Record;
@@ -191,7 +184,6 @@ fn a_projection_waiting_for_a_cause_is_set_aside_before_batch_preparation() {
     assert!(view.state().unwrap().resolve("ex-waiting").is_some());
 }
 
-/// After an unreadable record, only full replay visits later records and applies them (AU27).
 #[test]
 fn replay_recovers_the_suffix_that_batch_preparation_leaves_unread() {
     use beadroll_core::projection::Record;
@@ -222,7 +214,6 @@ fn replay_recovers_the_suffix_that_batch_preparation_leaves_unread() {
     assert!(view.state().unwrap().resolve("ex-after").is_some());
 }
 
-/// Attach only after the last application: replacement during application is a different lifetime.
 fn observe(tx: &mut Tx<'_>, view: View, observed: &Arc<Mutex<Vec<LockState>>>) {
     if matches!(view, View::Replay) {
         tx.materialized = Materialized::ReplayNeeded;
@@ -295,9 +286,6 @@ fn failed_persistence_destroys_the_view_after_unlocking() {
     }
 }
 
-/// An event is written only within the 100 levels every reader takes back: its object, its data,
-/// then what the data holds. A member 98 arrays deep is written; one 99 deep is `Validation`, and
-/// nothing is recorded for it.
 #[test]
 fn an_event_nested_past_a_hundred_levels_is_refused() {
     let fixture = Fixture::new("");
@@ -329,9 +317,6 @@ fn an_event_nested_past_a_hundred_levels_is_refused() {
     .unwrap();
 }
 
-/// Payload diagnostics that happen to mention `timestamp` keep their own text rather than being
-/// mistaken for an event id minted past the year 2100, while a clock past 2100 still reports the
-/// clock diagnostic.
 #[test]
 fn validation_mentioning_timestamp_is_not_mistaken_for_a_clock_past_2100() {
     let fixture = Fixture::new("");
@@ -369,7 +354,6 @@ fn validation_mentioning_timestamp_is_not_mistaken_for_a_clock_past_2100() {
     .unwrap();
 }
 
-/// An attempt scope routes ordinary edits with the claim and never changes later emission.
 #[test]
 fn attempt_emission_is_scoped_even_after_an_error() {
     let fixture = Fixture::new("");
@@ -382,7 +366,6 @@ fn attempt_emission_is_scoped_even_after_an_error() {
             attempt.emit(OpName::Comment, Some(&uid), comment(), None)?;
             let (_, mut emitter) = attempt.lend()?;
             emitter.emit(OpName::Comment, Some(&uid), comment(), None)?;
-            // a refused event records nothing: a comment whose text is not text
             let mut malformed = Object::new();
             malformed.insert("text".into(), Value::from(1));
             assert!(
@@ -391,7 +374,6 @@ fn attempt_emission_is_scoped_even_after_an_error() {
                     .is_err()
             );
         }
-        // emitted as before the scope, by the journal's route, which the attempt begun refuses
         let after = tx.emit(OpName::Comment, Some(&uid), comment(), None);
         assert!(matches!(after, Err(Error::Validation(_))), "{after:?}");
         assert_eq!(
@@ -410,9 +392,6 @@ fn attempt_emission_is_scoped_even_after_an_error() {
     .unwrap();
 }
 
-/// A create the transaction emitted is a parent by its record only while the state applies fewer
-/// events than make it: once it does, the state alone says, and a create replay set aside (a
-/// broken chain under a foreign pending cycle) is no parent (AT100).
 #[test]
 fn a_create_the_state_applies_is_a_parent_only_if_replay_made_it() {
     use std::collections::HashMap;
@@ -434,9 +413,7 @@ fn a_create_the_state_applies_is_a_parent_only_if_replay_made_it() {
         };
         parent_problem(made, &created, OpName::Create, &data)
     };
-    // the fourth event emitted, not yet in the state: by the transaction's record
     assert!(judged(3).is_ok());
-    // applied, and no issue of the state: replay set it aside
     assert!(matches!(judged(4), Err(Error::Validation(_))));
     let none = Made {
         state: None,
@@ -445,12 +422,6 @@ fn a_create_the_state_applies_is_a_parent_only_if_replay_made_it() {
     assert!(parent_problem(none, &created, OpName::Create, &data).is_ok());
 }
 
-/// Every record of the journal comes before the attempt's first event, which builds on them: the
-/// journal is appended before the attempt is published, and a record after it, built on its events,
-/// waited for them when the remote refused the attempt, or, built beside them, could replay before
-/// the claim, edit or create of the attempt it relied on, its effect lost though both landed. Any
-/// record of the journal after the attempt began is refused, whether or not the state was read
-/// between, and goes through the attempt instead (AT104).
 #[test]
 fn a_record_of_the_journal_after_the_attempt_began_is_refused() {
     let fixture = Fixture::new("");
@@ -478,7 +449,6 @@ fn a_record_of_the_journal_after_the_attempt_began_is_refused() {
             if read_between {
                 tx.state()?;
             }
-            // undoing what the attempt did, on an issue the attempt is not about, or a claim
             let undone = tx.emit(OpName::LabelRemove, Some(&uid), labels(), None);
             assert!(refused(undone), "read between: {read_between}");
             let elsewhere = tx.emit(OpName::Comment, None, comment(), None);
@@ -497,7 +467,6 @@ fn a_record_of_the_journal_after_the_attempt_began_is_refused() {
     .unwrap();
 }
 
-/// The data of a comment.
 fn comment() -> Object {
     let mut data = Object::new();
     data.insert("text".into(), Value::from("comment"));

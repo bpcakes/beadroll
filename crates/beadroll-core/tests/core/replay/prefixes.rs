@@ -1,13 +1,9 @@
-//! A tracker's prefix in its keys: rendered as `str_of` renders it, and `None` for a tracker no
-//! `init` named, as Python's f-string made those keys; a bare suffix resolves under it.
-
 use beadroll_core::json::Value;
 use beadroll_core::replay::replay;
 use beadroll_core::state::State;
 use beadroll_test_support::events::{Event, id, journal};
 use beadroll_test_support::json;
 
-/// The tracker an `init` with `init` as its data (none without) and one issue keyed `key` make.
 fn tracker(init: Option<Value>, key: &str) -> State {
     let mut events = Vec::new();
     if let Some(data) = init {

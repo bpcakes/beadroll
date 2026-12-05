@@ -1,8 +1,3 @@
-//! A release the remote accepted while bead heard nothing back (its push still running when bead
-//! stopped waiting, or its acknowledgement lost) is found accepted and reported as a success, never
-//! built again; one whose push had not landed when bead's next round began is fenced by that round
-//! and built again, once.
-
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -11,8 +6,6 @@ use beadroll_test_support::{
     Gate, Machine, Run, Sandbox, beside, executable, git, shell_quoted, within,
 };
 
-/// Machine `NAME-a`'s tracker with one issue, "release target", synced to machine `NAME-b`, and
-/// then claimed by machine a: both machines (made by `make`) and the issue's key.
 fn claimed_target(
     sandbox: &Sandbox,
     name: &str,
@@ -32,12 +25,10 @@ fn claimed_target(
     (a, b, key)
 }
 
-/// The attempt files `machine` has pending.
 fn pending(machine: &Machine) -> Vec<PathBuf> {
     glob_ending(&machine.store().join("pending"), ".json")
 }
 
-/// The kind of each commit on the remote's journal, oldest first ("claim", "fence", "sync").
 fn remote_kinds(sandbox: &Sandbox) -> Vec<String> {
     let args = ["log", "--reverse", "--format=%s", "refs/beads/journal"];
     let subjects = git(args, Some(sandbox.origin()));
@@ -46,8 +37,6 @@ fn remote_kinds(sandbox: &Sandbox) -> Vec<String> {
     kinds.map(str::to_owned).collect()
 }
 
-/// Has the remote's pre-receive hook hold the first push it sees until the file it returns exists
-/// (a minute at most), and let every later push through at once.
 fn hold_first_push(sandbox: &Sandbox, name: &str) -> PathBuf {
     let first = sandbox.root().join(format!("{name}-first-push"));
     let go = sandbox.root().join(format!("{name}-go"));
@@ -62,8 +51,6 @@ fn hold_first_push(sandbox: &Sandbox, name: &str) -> PathBuf {
     go
 }
 
-/// Machine `a`'s release of `key`, giving up on each fetch and push after
-/// [`crate::GIVE_UP_ON_A_HELD_PUSH`], every wait between rounds stopped at `between` until it opens.
 fn release(a: &Machine, key: &str, between: &Gate) -> Run {
     let failpoints = format!("backoff@always={}", between.action());
     let release = a.cmd(["release", key, "--json"]);
@@ -71,16 +58,6 @@ fn release(a: &Machine, key: &str, between: &Gate) -> Run {
     release.env("BEAD_FAILPOINTS", &failpoints).run()
 }
 
-/// Actual receive-pack timeout, the push landing while bead waits: a remotely accepted release must
-/// not be rebuilt. The release's push is held in the remote's pre-receive hook past bead's
-/// patience; once bead has given up on it and waits between rounds (a gate on `backoff`), the push
-/// is let go and lands, and bead's next round finds the release accepted: one claim more on the
-/// remote and no fence. The rounds' order is the gate's and the hook's, and the command's other
-/// fetches and pushes have [`crate::GIVE_UP_ON_A_HELD_PUSH`] each, far more than they take. With
-/// a 0.1 s timeout on every one of them and a random wait between rounds deciding the order, a
-/// fetch or the fence sometimes missed its tenth of a second on a macOS runner (roll-dih8.28), and
-/// with a second, the fenced order's fence once missed it under a full suite (roll-t7ws). The
-/// fenced order is `timed_out_release_fenced_by_its_own_next_round_is_built_again`.
 #[test]
 fn timed_out_accepted_release_returns_success() {
     let sandbox = crate::sandbox();
@@ -91,7 +68,6 @@ fn timed_out_accepted_release_returns_success() {
     let (result, landed) = beside(
         || release(&a, &key, &between),
         |finished| {
-            // bead gave up on the push and waits between rounds: the push lands now
             between.meet(finished, || {
                 std::fs::write(&go, b"").unwrap();
                 within(Duration::from_secs(60), || {
@@ -100,7 +76,6 @@ fn timed_out_accepted_release_returns_success() {
             })
         },
     );
-    // the hook never waits out its minute, whatever came of the gate
     std::fs::write(&go, b"").unwrap();
     assert_eq!(
         landed,
@@ -121,11 +96,6 @@ fn timed_out_accepted_release_returns_success() {
     assert_eq!(pending(&a), Vec::<PathBuf>::new());
 }
 
-/// Actual receive-pack timeout, the push still held when bead's next round begins: that round
-/// fences it and builds the release again, once. The gate opens with the push still in the
-/// remote's hook; the round's fence lands, the release is built and published again, and the held
-/// push, let go once bead is done, can no longer land on the head that moved: a fence and one claim
-/// more on the remote, and the claim gone on both machines.
 #[test]
 fn timed_out_release_fenced_by_its_own_next_round_is_built_again() {
     let sandbox = crate::sandbox();
@@ -135,10 +105,8 @@ fn timed_out_release_fenced_by_its_own_next_round_is_built_again() {
     let between = Gate::new(&sandbox, "fenced-between-rounds");
     let (result, met) = beside(
         || release(&a, &key, &between),
-        // the gate opens with the push still held
         |finished| between.meet(finished, || ()),
     );
-    // bead is done: the held push goes on, on a head that has moved
     std::fs::write(&go, b"").unwrap();
     assert_eq!(
         met,
@@ -154,9 +122,6 @@ fn timed_out_release_fenced_by_its_own_next_round_is_built_again() {
     assert_eq!(pending(&a), Vec::<PathBuf>::new());
 }
 
-/// A release the remote accepted whose acknowledgement was lost (`BEAD_TEST_CRASH_AFTER_PUSH`) is
-/// recognised when the command runs again: the retry succeeds, no machine shows the claim, and
-/// nothing is left pending.
 #[test]
 fn crash_after_accepted_release_can_be_retried_idempotently() {
     let sandbox = crate::sandbox();

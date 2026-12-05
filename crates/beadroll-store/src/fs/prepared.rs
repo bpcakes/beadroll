@@ -1,6 +1,3 @@
-//! A whole file prepared before its atomic installation. Keeping preparation apart lets a merge
-//! flush several independent new files concurrently, then install them in journal order.
-
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write as _};
 use std::os::unix::fs::OpenOptionsExt as _;
@@ -14,22 +11,14 @@ use super::{
 use crate::Error;
 use crate::failpoint::{Failpoints, Fired};
 
-/// A complete temporary file awaiting atomic installation. Dropping it removes the temporary
-/// file without replacing the target. Preparation and installation must share the writer's
-/// exclusion of other writes to the same path, as [`super::write_atomic`] requires.
 #[must_use = "install the prepared file, or drop it to discard it"]
 pub struct PreparedAtomic {
     target: PathBuf,
     temporary: PathBuf,
     file: Option<File>,
-    /// How much of it is flushed: whether its directory is, once it is installed.
     durability: Durability,
 }
 
-/// Writes and fsyncs a private file beside `path`, without replacing `path` yet; its directory is
-/// flushed once it is installed. The returned value can be moved between threads, and can be
-/// installed only once. Every preparation for one target must finish or be dropped before another
-/// begins for that target.
 pub fn prepare_atomic(
     path: &Path,
     data: &[u8],
@@ -54,7 +43,6 @@ pub(super) fn parts(
     let parent = path.parent().unwrap_or(Path::new("."));
     match mode {
         FileMode::Private => private_dirs(parent, failpoints)?,
-        // as `mkdir -p` makes them, under the caller's umask, and flushed as the store's are
         FileMode::Checkout => super::directory::made_dirs(parent, 0o777, failpoints)?,
     }
     let temporary = temporary(path);
@@ -89,14 +77,10 @@ pub(super) fn parts(
 }
 
 impl PreparedAtomic {
-    /// Installs the complete file and flushes its directory, with the same failpoints after the
-    /// flush of the file as `write_atomic`.
     pub fn install(self, failpoints: &Failpoints) -> Result<(), Error> {
         self.install_file(Naming::Now, failpoints).map(drop)
     }
 
-    /// [`PreparedAtomic::install`], leaving the flush of its directory to `unflushed`, which
-    /// flushes each directory once however many files were installed in it.
     pub fn install_unflushed(
         self,
         unflushed: &mut Unflushed,
@@ -106,16 +90,12 @@ impl PreparedAtomic {
             .map(drop)
     }
 
-    /// Renames the file into place, then, when it is durable, flushes its directory as `naming`
-    /// says. A flush that fails leaves the file installed, reported as the IO error naming its
-    /// directory.
     pub(super) fn install_file(
         mut self,
         naming: Naming<'_>,
         failpoints: &Failpoints,
     ) -> Result<File, Error> {
         if let Some(Fired::Errno(errno)) = failpoints.hit_path("atomic-write", &self.target) {
-            // as the rename it stands in for would fail: naming its target
             return Err(IoError::at(&io::Error::from_raw_os_error(errno), &self.target).into());
         }
         std::fs::rename(&self.temporary, &self.target)
@@ -191,8 +171,6 @@ mod tests {
         assert!(!temporary.exists());
     }
 
-    /// AP01: durable preparation reaches the successful-fsync boundary before any rename;
-    /// cache preparation uses the same writer without flushing.
     #[test]
     fn durable_preparation_flushes_before_installation_and_caches_do_not() {
         let dir = tempfile::tempdir().unwrap();
@@ -226,8 +204,6 @@ mod tests {
         assert_eq!(std::fs::read(&target).unwrap(), b"cache");
     }
 
-    /// AP02: a flush error is a preparation error, so no install is possible and the partial
-    /// preparation is discarded while the old target survives.
     #[test]
     fn failed_preparation_flush_preserves_the_target_and_discards_the_temporary() {
         let dir = tempfile::tempdir().unwrap();

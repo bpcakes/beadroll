@@ -1,5 +1,3 @@
-//! Observe unused internal merge projections on real production exits, after their state drops.
-
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -23,11 +21,9 @@ struct Observation {
 }
 
 thread_local! {
-    // Only the test's thread and selected workspace are observed; no production state or hooks.
     static OBSERVATION: RefCell<Option<Observation>> = const { RefCell::new(None) };
 }
 
-/// Attach only for tests whose merge stays unused: a state moved into Tx has a separate probe.
 pub(super) fn probe(ws: &Workspace) -> Option<DropProbe> {
     OBSERVATION.with_borrow(|slot| {
         slot.as_ref()
@@ -132,8 +128,6 @@ fn accepted_receipt_destroys_its_unused_merge_after_unlocking() {
 fn failed_reporting_merge_destroys_its_starting_projection_after_unlocking() {
     let (sandbox, ws) = fixture("");
     let own = replica_id(&ws.settings).unwrap().expect("own replica");
-    // Rewrite our own published segment with an incompatible event so merge_listing fails with
-    // a non-SyncRepoDamaged error (JournalFork) after reading the starting projection.
     let forked = events::Event::new(&events::id(8), "create")
         .replica(&own)
         .data(json!({"key": "ex-forked", "fields": {}}))
@@ -171,8 +165,6 @@ fn merge_with_own_chain_break_destroys_its_projection_after_unlocking() {
 
 #[test]
 fn coordinated_stale_merge_and_failed_tx_start_destroy_merged_views_after_unlocking() {
-    // 1. A journal write during the merge-to-tx window makes `merged` stale; `Tx::on_merged`
-    // defers the stale merge past unlock and completes from a fresh projection.
     let gate_sandbox = Sandbox::new(built_bead());
     let gate = Gate::new(&gate_sandbox, "stale-window");
     let (sandbox, ws) = fixture(&format!("ownership.before-transaction={}", gate.action()));
@@ -222,8 +214,6 @@ fn coordinated_stale_merge_and_failed_tx_start_destroy_merged_views_after_unlock
     assert_eq!(states, [LockState::Unlocked]);
     drop(sandbox);
 
-    // 2. Corrupting `replica.json` at `ownership.before-transaction` makes `Tx::on_merged` fail
-    // after the merge already succeeded; the unused merge must still drop after unlocking.
     let fail_gate = Gate::new(&gate_sandbox, "tx-start-fail");
     let (_sandbox, ws) = fixture(&format!(
         "ownership.before-transaction={}",

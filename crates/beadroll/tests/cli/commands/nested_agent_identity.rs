@@ -1,7 +1,3 @@
-//! Who the caller is when an agent was started from inside another agent's session, so that more
-//! than one harness's session variables are in the environment. Tests of `detect_actor` as a
-//! function of the environment are the store's (`crates/beadroll-store/tests/store/commands.rs`).
-
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStringExt as _;
@@ -11,7 +7,6 @@ use std::process::Command;
 
 use beadroll_test_support::{Run, Sandbox, executable, json, parse_json};
 
-/// The test's environment less every `BEAD_*`, `CLAUDE*`, `CODEX*`, `CURSOR*` and `GIT_*` variable.
 fn scrubbed() -> BTreeMap<OsString, OsString> {
     std::env::vars_os()
         .filter(|(key, _)| {
@@ -23,8 +18,6 @@ fn scrubbed() -> BTreeMap<OsString, OsString> {
         .collect()
 }
 
-/// The executable path of `python3` on the test's PATH, or `None` if unavailable. An alternate
-/// `BEAD_UNDER_TEST` may use an interpreter launcher.
 fn python() -> Option<PathBuf> {
     let output = Command::new("python3")
         .args(["-I", "-c", "import sys; print(sys.executable)"])
@@ -38,7 +31,6 @@ fn python() -> Option<PathBuf> {
     Some(PathBuf::from(OsString::from_vec(executable)))
 }
 
-/// The executable `name` on the test's own PATH.
 fn which(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
@@ -50,8 +42,6 @@ fn which(name: &str) -> Option<PathBuf> {
         })
 }
 
-/// `bead info --json` run in `root`, which is no repository, on workspace `audit-identity` with its
-/// store in `root/home`, `path` as PATH, and `sessions` in the environment.
 fn info_with_sessions(
     sandbox: &Sandbox,
     root: &Path,
@@ -78,7 +68,6 @@ fn info_with_sessions(
     }
 }
 
-/// `bead info --json` with Claude, Codex and Cursor sessions all in the environment.
 fn nested_info(sandbox: &Sandbox, root: &Path, path: &OsStr) -> Run {
     info_with_sessions(
         sandbox,
@@ -92,8 +81,6 @@ fn nested_info(sandbox: &Sandbox, root: &Path, path: &OsStr) -> Run {
     )
 }
 
-/// The process-tree walk selects the nearest ancestor harness and its session. A fake `ps` first
-/// on PATH answers each lookup with that harness as a child of init.
 #[test]
 fn nearest_harness_mocked_process_tree() {
     let sandbox = crate::sandbox();
@@ -150,7 +137,6 @@ fn missing_ps_does_not_crash_nested_actor_detection() {
     let root = sandbox.root().join("identity-nops");
     let bin_dir = root.join("bin");
     std::fs::create_dir_all(&bin_dir).unwrap();
-    // git, and python3 for a launcher under test, but no `ps` to walk the process tree with
     if let Some(python) = python() {
         std::os::unix::fs::symlink(python, bin_dir.join("python3")).unwrap();
     }

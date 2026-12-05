@@ -1,5 +1,3 @@
-//! A claim whose publish never reached the remote, and the fences that settle it.
-
 use beadroll_core::code::Code;
 use beadroll_store::{Endpoint, Workspace};
 use beadroll_sync::synchronise;
@@ -10,10 +8,8 @@ use crate::support::{
     workspace,
 };
 
-/// Every publish fails as if the remote never answered.
 const UNREACHABLE: &str = "publish.result@always=error(REMOTE_UNREACHABLE)";
 
-/// Machine a's tracker with one issue, synced to machine b.
 struct Reaudit {
     sandbox: Sandbox,
     a: Machine,
@@ -33,7 +29,6 @@ fn setup() -> Reaudit {
 }
 
 impl Reaudit {
-    /// Machine a's store in this process, with these failpoints.
     fn ws(&self, failpoints: &str) -> Workspace {
         workspace(
             &self.a,
@@ -42,9 +37,6 @@ impl Reaudit {
         )
     }
 
-    /// A claim, or with `title` a claiming update that also sets the title and adds `label`, whose
-    /// publish never reaches the remote: it fails, and stays pending, unconfirmed. A claim that
-    /// failed before it wrote its attempt would leave nothing for the tests built on it to void.
     fn interrupted_claim(&self, update: Option<(&str, &str)>) {
         let ws = self.ws(UNREACHABLE);
         let actor = actor(&self.a);
@@ -60,14 +52,12 @@ impl Reaudit {
         );
     }
 
-    /// A sync of machine a in this process, its every publish failing as unreachable.
     fn failed_sync(&self) {
         let ws = self.ws(UNREACHABLE);
         let error = synchronise(&ws, &Endpoint::at(self.sandbox.origin())).unwrap_err();
         assert_eq!(error.code(), Code::RemoteUnreachable, "{error}");
     }
 
-    /// Both machines sync twice; then they agree, and the issue is what they agree on.
     fn settle(&self) -> Json {
         for machine in [&self.a, &self.b, &self.a, &self.b] {
             machine.bead(["sync"]);
@@ -84,7 +74,6 @@ fn refused_void_publish_must_not_activate_unaccepted_claim() {
     s.interrupted_claim(None);
     let note = "local work after failed claim";
     s.a.bead(["comments", "add", &s.key, note, "--offline"]);
-    // b claims online while a's sync is about to publish on the head it fetched
     let gate = Gate::new(&s.sandbox, "publish");
     let ws = s.ws(&format!(
         "publish.before={};backoff@always=skip",
@@ -171,7 +160,6 @@ fn quiet_reconcile_of_unaccepted_claim_preserves_independent_work() {
 #[test]
 fn nonzero_applied_push_with_interleaved_writer_must_not_fork() {
     let s = setup();
-    // the remote takes the claim, the answer is lost; a writer takes the lock between the rounds
     let gate = Gate::new(&s.sandbox, "backoff");
     let ws = s.ws(&format!("push.reply=fail-reply;backoff={}", gate.action()));
     let actor = actor(&s.a);
@@ -196,7 +184,6 @@ fn nonzero_applied_push_with_interleaved_writer_must_not_fork() {
         "accepted claim was rolled back on ambiguous git failure; local writer now forks the \
          journal: {result:?}"
     );
-    // and no fork: both machines converge on one journal, neither reporting a fork of it
     s.a.bead(["sync"]);
     s.b.bead(["sync"]);
     assert_eq!(

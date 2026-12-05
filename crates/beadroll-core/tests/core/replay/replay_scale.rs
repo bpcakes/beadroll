@@ -1,5 +1,3 @@
-//! Replay stays fast and small where ownership history is long.
-
 use std::time::{Duration, Instant};
 
 use beadroll_core::id::EventId;
@@ -8,9 +6,6 @@ use beadroll_core::replay::replay;
 use beadroll_test_support::events::id_at;
 use beadroll_test_support::{Json, json};
 
-/// P01: ancestry over 3,000 alternating claim/release events remains efficient. Check `saw` in
-/// both directions across the history and bound replay time; the ancestry representation is
-/// private to core.
 #[test]
 fn ownership_ancestry_replays_within_a_second_on_a_long_claim_release_history() {
     let mut events: Vec<Json> = Vec::new();
@@ -84,5 +79,5 @@ fn ownership_ancestry_replays_within_a_second_on_a_long_claim_release_history() 
             .saw(at(2), at(events.len() - 1))
     );
     let issue = state.issue(EventId::parse(&uid).unwrap()).unwrap();
-    assert!(issue.claim().is_none()); // the history ends on a release
+    assert!(issue.claim().is_none());
 }

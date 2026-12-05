@@ -1,5 +1,3 @@
-//! `bead info`: where the tracker lives, who you are, and how its journal stands.
-
 use std::os::unix::ffi::OsStrExt as _;
 
 use beadroll_core::json::{Object, Value};
@@ -13,9 +11,6 @@ use beadroll_store::{
 use super::history::machines_seen;
 use super::{Context, Failure, Outcome, VERSION, tracker_name};
 
-/// The tracker's identity and place, the remote, this machine and actor, and the journal's
-/// numbers: issues, events, segments, the frontier, attempts awaiting the remote, integrity
-/// problems and renamed keys; with any `sync.git` set aside as damaged.
 pub(crate) fn info(ctx: &Context<'_>) -> Result<Outcome, Failure> {
     let ws = ctx.ws;
     let projection = projection(ws)?;
@@ -24,7 +19,6 @@ pub(crate) fn info(ctx: &Context<'_>) -> Result<Outcome, Failure> {
     let remote = match ws.remote(None) {
         Ok(Some(remote)) => Value::from(printed_text(remote.as_bytes())),
         Ok(None) => Value::Null,
-        // info is where a damaged meta.json is diagnosed, not where it stops
         Err(error) => Value::from(format!("unknown ({}: {error})", error.code().as_str())),
     };
     let source = if ws.settings.var("BEAD_WORKSPACE").is_some() {
@@ -36,7 +30,6 @@ pub(crate) fn info(ctx: &Context<'_>) -> Result<Outcome, Failure> {
     } else {
         "local path"
     };
-    // as `recap` names it, and before any sync or init the repository's own name
     let meta = ws.metadata(MetadataRead::Lenient).unwrap_or_default();
     let name = match tracker_name(&meta, st) {
         Some(name) => name,
@@ -49,7 +42,6 @@ pub(crate) fn info(ctx: &Context<'_>) -> Result<Outcome, Failure> {
     result.insert("version".into(), Value::from(VERSION));
     result.insert("workspace".into(), Value::from(ws.id.as_str()));
     result.insert("workspace_source".into(), Value::from(source));
-    // only when there is one: a tracked configuration the other checkouts do not see
     if let Some(warning) = tracked_config_warning(ws)? {
         result.insert("tracked_config_warning".into(), Value::from(warning));
     }
@@ -70,7 +62,6 @@ pub(crate) fn info(ctx: &Context<'_>) -> Result<Outcome, Failure> {
         "last_sync".into(),
         meta.value("last_sync").cloned().unwrap_or(Value::Null),
     );
-    // set aside by a rebuild; nothing in them is the only copy of anything, delete at leisure
     let damaged: Vec<Value> = dir_entries(&ws.dir)?
         .iter()
         .filter_map(|path| path.file_name())
@@ -87,21 +78,11 @@ pub(crate) fn info(ctx: &Context<'_>) -> Result<Outcome, Failure> {
     Ok(Outcome::new(result, lines).answered_from(projection.into_state()))
 }
 
-/// The journal's numbers, in `info`'s order: issues, events in all and by machine, segments, the
-/// frontier, this machine's attempts awaiting the remote, events waiting for what they build on,
-/// integrity problems and renamed keys.
-///
-/// None of them reads the journal (roll-lqjj.31): the issues, the waiting events, the integrity
-/// problems and the renamed keys are the store's projection's state; the events, each machine's
-/// and the frontier its index (every event id, each machine's journal length, the heads); the
-/// segments the files' listing; the attempts awaiting the remote this machine's pending files.
-/// The journal is read only when the projection is not the journal's, to make it.
 fn numbers(ws: &Workspace, projection: &Projection, result: &mut Object) -> Result<(), Failure> {
     let st = projection.state();
     result.insert("issues".into(), Value::from(st.issues().count() as i64));
     let events = projection.event_count();
     result.insert("events".into(), Value::from(events as i64));
-    // every machine's, a machine whose only writes are claims among them, as `machines` counts
     let mut by_machine = Object::new();
     for (replica, (events, _)) in machines_seen(ws, projection)? {
         by_machine.insert(replica, Value::from(events));

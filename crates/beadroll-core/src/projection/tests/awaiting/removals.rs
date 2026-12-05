@@ -1,6 +1,3 @@
-//! Taking back what waits for a key: a removal by key or by target, before or beside the create
-//! that makes the key, and a compaction before it arrives, each leaves what replay leaves.
-
 use super::super::hostile::{HERE, fields};
 use super::{
     CHAINED, THERE, at, base, by_key, by_target, creating, edge, edges, every_way, on, stamp,
@@ -62,7 +59,6 @@ fn a_removal_by_target_before_the_target_exists_takes_back_only_an_import_it_had
             ],
         )
     };
-    // It names the create to come, of its type: it had seen the import, so that edge never forms.
     let rest = vec![
         at(3, HERE, &[2], "create", 3, x()),
         at(4, HERE, &[3], "dep_remove", 3, by_target(5, Some("blocks"))),
@@ -72,7 +68,6 @@ fn a_removal_by_target_before_the_target_exists_takes_back_only_an_import_it_had
     assert_eq!(taken, CHAINED);
     assert_eq!(edges(&state, 3), [edge("pr-k", "related", stamp(3, &[]))]);
     assert!(waiting(&state, 3).is_empty());
-    // Of any type, by a machine that had not seen the import: both edges form.
     let rest = vec![
         at(3, HERE, &[2], "create", 3, x()),
         at(4, THERE, &[2], "dep_remove", 3, by_target(5, None)),
@@ -89,13 +84,8 @@ fn a_removal_by_target_before_the_target_exists_takes_back_only_an_import_it_had
     );
 }
 
-/// What `named` keeps of an issue that its registers no longer name: a knowledge
-/// compacted between an import and its key's arrival, with the frontier past the import, still
-/// knows its create, whose writer the edge is stamped with (roll-lqjj.43). Only the track compacted
-/// at every write-back meets it.
 #[test]
 fn a_compaction_before_the_key_arrives_keeps_the_create_of_an_import_no_register_names() {
-    // the create's title and status written since: no register names it
     let mut status = Object::new();
     status.insert("status".into(), Value::from("in_progress"));
     let mut set_status = Object::new();
@@ -112,10 +102,6 @@ fn a_compaction_before_the_key_arrives_keeps_the_create_of_an_import_no_register
     assert_eq!(edges(&state, 3), [edge("pr-k", "blocks", stamp(3, &[]))]);
 }
 
-/// As `a_removal_by_target_before_the_target_exists_takes_back_only_an_import_it_had_seen`, with a
-/// write elsewhere between the removal and the target's create: a knowledge compacted before the
-/// create has the removal off its frontier, and still knows it from what the issue has taken back
-/// (roll-lqjj.43).
 #[test]
 fn a_compaction_before_the_target_exists_keeps_a_removal_off_the_frontier() {
     let x = creating(

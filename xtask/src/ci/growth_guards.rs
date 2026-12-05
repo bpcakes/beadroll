@@ -1,7 +1,3 @@
-//! The growth guards only time can keep (X15): ignored by every other run, they run nightly, in
-//! release and one at a time, or not at all; and core's differential tests over many seeds,
-//! ignored too, which run nightly in release across matrix shards as well.
-
 use std::collections::BTreeSet;
 
 use regex_lite::Regex;
@@ -28,7 +24,6 @@ fn the_nightly_times_the_growth_guards_in_release_one_at_a_time() {
     }
 }
 
-/// The shard test names declared in `crates/beadroll-core/src/projection/tests/flawed.rs`.
 fn flawed_seed_shards(source: &str) -> Vec<&str> {
     source
         .lines()
@@ -40,7 +35,6 @@ fn flawed_seed_shards(source: &str) -> Vec<&str> {
         .collect()
 }
 
-/// Active `[[profile.default.overrides]]` sections of a nextest config, comments removed.
 fn default_overrides(nextest: &str) -> Vec<String> {
     let text = uncommented(nextest);
     let mut sections = Vec::new();
@@ -66,7 +60,6 @@ fn default_overrides(nextest: &str) -> Vec<String> {
     sections
 }
 
-/// Result of checking whether a nextest override `filter` matches a concrete test name.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FilterMatch {
     Matched,
@@ -74,14 +67,12 @@ enum FilterMatch {
     Unknown,
 }
 
-/// Parsed fields of one active `[[profile.default.overrides]]` section.
 struct Override {
     filter: Option<String>,
     timeout: Option<String>,
     has_platform: bool,
 }
 
-/// Extracts `filter`, `slow-timeout`, and `platform` from one override section.
 fn parse_override(section: &str) -> Override {
     let mut filter: Option<String> = None;
     let mut in_multiline = false;
@@ -128,8 +119,6 @@ fn parse_override(section: &str) -> Override {
     }
 }
 
-/// Splits a nextest filter expression on top-level `|` operators, ignoring `|` inside `(...)` or
-/// `/.../` regex literals.
 fn split_union(filter: &str) -> Vec<&str> {
     let (mut parts, mut start, mut depth, mut in_regex, mut escaped) =
         (Vec::new(), 0, 0usize, false, false);
@@ -159,8 +148,6 @@ fn split_union(filter: &str) -> Vec<&str> {
     parts
 }
 
-/// Evaluates one `|`-separated nextest filter atom against `test_name` (in `beadroll-core`),
-/// preserving literal whitespace inside exact matchers.
 fn atom_matches(atom: &str, test_name: &str) -> FilterMatch {
     let atom = atom.trim();
     if atom == "all()" {
@@ -196,9 +183,6 @@ fn atom_matches(atom: &str, test_name: &str) -> FilterMatch {
     FilterMatch::Unknown
 }
 
-/// Whether `test_name`'s effective `slow-timeout` in `nextest` — the first active
-/// `[[profile.default.overrides]]` matching `test_name` that sets `slow-timeout` — keeps an
-/// unconditional 60-minute ceiling (`period = "60s"`, `terminate-after = 60`).
 fn effective_seed_timeout_is_sixty_minutes(nextest: &str, test_name: &str) -> bool {
     let period = Regex::new(r#"\bperiod\s*=\s*"60s""#).expect("a valid pattern");
     let count = Regex::new(r"\bterminate-after\s*=\s*60\b").expect("a valid pattern");
@@ -244,9 +228,6 @@ fn effective_seed_timeout_is_sixty_minutes(nextest: &str, test_name: &str) -> bo
     false
 }
 
-/// The projection's differential tests over 10,000 flawed seeds (sharded across matrix jobs) and
-/// over histories whose journals the frontier leaves are ignored by every run but the nightly's:
-/// in release, each shard on its own runner under nextest's 60-minute hang ceiling.
 #[test]
 fn the_nightly_runs_cores_many_seeds_in_release() {
     let flawed = read("crates/beadroll-core/src/projection/tests/flawed.rs");

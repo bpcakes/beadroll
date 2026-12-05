@@ -1,12 +1,5 @@
-//! The texts bead prints: the overview (`OVERVIEW`) for `bead`, `bead -h` and `bead --help`; the
-//! workflow (`PRIME_TITLE` and `PRIME`, with where the caller stands between them) for `bead
-//! prime`; the ends of the pages of `create`, `recap`, `dep` and `comments`; all laid out for the
-//! reader's width when printed (`layout`). And the agent instructions snippet (`ONBOARD`) for
-//! `bead onboard`, verbatim: it is also this repository's `AGENTS.md`.
-
 use super::layout::{BLANK, Block, Row, row};
 
-/// The overview of every command.
 pub(crate) const OVERVIEW: &[Block] = &[
     Block::Text("Usage: bead [--json] [--actor NAME] [--color WHEN] COMMAND [ARGS...]"),
     Block::Text(
@@ -18,7 +11,6 @@ pub(crate) const OVERVIEW: &[Block] = &[
     Block::Rows(COMMANDS),
 ];
 
-/// The overview's commands, with the flags every command takes.
 const COMMANDS: &[Row] = &[
     row(
         "Find work",
@@ -117,13 +109,10 @@ const COMMANDS: &[Row] = &[
     row("", "--version", "this bead's version"),
 ];
 
-/// The first line of `bead prime`; where the caller stands follows it.
 pub(crate) const PRIME_TITLE: &str = "beadroll workflow: read once per session, then act.";
 
-/// The workflow an agent loads at the start of a session, after where it stands.
 pub(crate) const PRIME: &[Block] = &[Block::Rows(STEPS), Block::Rows(RULES)];
 
-/// The workflow's steps.
 const STEPS: &[Row] = &[
     row(
         "1. Find work",
@@ -180,7 +169,6 @@ const STEPS: &[Row] = &[
     ),
 ];
 
-/// The rules the steps keep, and the error codes.
 const RULES: &[Row] = &[
     row(
         "Rules",
@@ -220,7 +208,6 @@ const RULES: &[Row] = &[
     ),
 ];
 
-/// A snippet for an agent instructions file (`CLAUDE.md`, `AGENTS.md`).
 pub(crate) const ONBOARD: &str = r#"## Work tracking (bead)
 
 This repository tracks its work with `bead` (beadroll): one tracker shared by every worktree,
@@ -244,7 +231,6 @@ clone and machine of this repository, stored outside the working tree, never on 
      (tests, docs, merged where), and the branch or PR conventions a close reason should name. -->
 "#;
 
-/// The end of `bead create --help`: what a new issue is, and what `--deps` means.
 pub(crate) const CREATE_EPILOG: &[Block] = &[
     Block::Text("A new issue is an open task at priority 2 unless -s, -t or -p say otherwise."),
     Block::Text(
@@ -254,8 +240,6 @@ pub(crate) const CREATE_EPILOG: &[Block] = &[
     ),
 ];
 
-/// The end of `bead recap --help`: what it reads, what it shows and when it marks it seen, and its
-/// layouts.
 pub(crate) const RECAP_EPILOG: &[Block] = &[
     Block::Text(
         "It reads every tracker under BEAD_HOME, from any directory, without git or the network: \
@@ -287,7 +271,6 @@ pub(crate) const RECAP_EPILOG: &[Block] = &[
     Block::Text("--json always lists every event in full."),
 ];
 
-/// The end of `bead dep --help`: its forms, and what each type of dependency does.
 pub(crate) const DEP_EPILOG: &[Block] = &[
     Block::Rows(&[
         row(
@@ -323,7 +306,6 @@ pub(crate) const DEP_EPILOG: &[Block] = &[
     ),
 ];
 
-/// The end of `bead comments --help`: its forms.
 pub(crate) const COMMENTS_EPILOG: &[Block] = &[Block::Rows(&[
     row("forms:", "comments [list] ISSUE", "its comments"),
     row(

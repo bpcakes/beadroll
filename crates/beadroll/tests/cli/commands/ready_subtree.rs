@@ -1,22 +1,13 @@
-//! `bead ready ID`, and `--epic ID` as in br, is the frontier inside ID's subtree
-//! (J01): every issue beneath ID through parent-child edges, at any depth and whatever lies in
-//! between, with readiness judged on the whole tracker. `--parent ID` stays ID's direct children.
-//! A scope is resolved before anything is filtered (J02), and one scope is taken at a time (J03).
-
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use beadroll_core::json::Object;
 use beadroll_test_support::{Json, Machine, Sandbox, code, json, json_ids};
 
-/// When a record was made and last changed, unless it says otherwise, as in `record_fields`.
 const CREATED: &str = "2026-01-01T00:00:00Z";
 
-/// ex-e's ready descendants, in ready's order.
 const SUBTREE: [&str; 6] = ["ex-d1", "ex-t", "ex-f", "ex-s", "ex-c1", "ex-f1"];
 
-/// A Beads record as [`tree`] builds it: a child of each of its parents, waiting for each of
-/// its blockers, its own fields over the common ones.
 struct Record {
     key: String,
     fields: Object,
@@ -25,7 +16,6 @@ struct Record {
 }
 
 impl Record {
-    /// Record `key`, titled `title`, a child of each of `parents`.
     fn new(key: &str, title: &str, parents: &[&str]) -> Record {
         let common = [
             ("status", Json::from("open")),
@@ -47,19 +37,16 @@ impl Record {
         }
     }
 
-    /// Waiting for each of `targets`.
     fn blocked_by(mut self, targets: &[&str]) -> Record {
         self.blocked_by = targets.iter().map(|t| (*t).to_owned()).collect();
         self
     }
 
-    /// With field `name` set to `value`: in the place of a common field of that name, else last.
     fn with(mut self, name: &str, value: impl Into<Json>) -> Record {
         self.fields.insert(name.to_owned(), value.into());
         self
     }
 
-    /// The record as JSON, its dependencies last when it has any.
     fn json(self) -> Json {
         let key = self.key.as_str();
         let links = [
@@ -83,7 +70,6 @@ impl Record {
     }
 }
 
-/// The tracker every test starts from (`TREE`).
 fn tree() -> Vec<Json> {
     [
         Record::new("ex-e", "epic", &[]).with("issue_type", "epic"),
@@ -119,12 +105,10 @@ fn tree() -> Vec<Json> {
     .collect()
 }
 
-/// `rows` as JSON lines in `records-N.jsonl` at the sandbox's root, N the number of rows.
 fn records(sandbox: &Sandbox, rows: &[Json]) -> PathBuf {
     sandbox.records(&format!("records-{}.jsonl", rows.len()), rows)
 }
 
-/// Machine a's tracker `ex`, made by importing the tree.
 fn set_up() -> (Sandbox, Machine) {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a");
@@ -133,18 +117,14 @@ fn set_up() -> (Sandbox, Machine) {
     (sandbox, a)
 }
 
-/// The ids `bead ready ARGS` offers on `machine`, in its order.
 fn ids(machine: &Machine, args: &[&str]) -> Vec<String> {
     json_ids(&machine.bead(["ready"].iter().chain(args)).unwrap())
 }
 
-/// `ids` as a set.
 fn set(ids: &[&str]) -> BTreeSet<String> {
     ids.iter().map(|id| (*id).to_owned()).collect()
 }
 
-/// J01: `ready --epic E` matched E's direct children only, so with E -> nested epic N -> task T
-/// the global frontier held T and the scoped one was empty; br's --epic is recursive.
 #[test]
 fn the_subtree_at_any_depth_judged_on_the_whole_tracker() {
     let (_sandbox, a) = set_up();
@@ -165,37 +145,27 @@ fn the_subtree_at_any_depth_judged_on_the_whole_tracker() {
         .filter(|i| SUBTREE.contains(&i["id"].as_str().unwrap()))
         .cloned()
         .collect();
-    // same records, same order, once each
     assert_eq!(scoped, Json::Array(inside));
-    // as br's --epic
     assert_eq!(a.bead(["ready", "--epic", "ex-e"]).unwrap(), scoped);
-    // the prefix may be left out, as everywhere
     assert_eq!(a.bead(["ready", "e"]).unwrap(), scoped);
     let roots: [(&str, &[&str]); 6] = [
         ("ex-n", &["ex-t", "ex-s"]),
-        // a ready parent and its ready children
         ("ex-f", &["ex-s", "ex-f1"]),
-        // every parent link counts
         ("ex-x", &["ex-s"]),
-        // a closed root still has a subtree
         ("ex-c", &["ex-c1"]),
-        // its prerequisite holds what is beneath it, and is not beneath it
         ("ex-h", &[]),
-        // a leaf
         ("ex-t", &[]),
     ];
     for (root, wanted) in roots {
         assert_eq!(ids(&a, &[root]), wanted, "ready {root}");
     }
     assert_eq!(a.run(["ready", "ex-t"]).stdout.trim(), "Nothing is ready");
-    // --parent stays the direct children, here and in list
     assert_eq!(ids(&a, &["--parent", "ex-e"]), ["ex-f"]);
     let children = a
         .bead(["list", "--parent", "ex-e", "--all", "--limit", "0"])
         .unwrap();
     let children: BTreeSet<String> = json_ids(&children["issues"]).into_iter().collect();
     assert_eq!(children, set(&["ex-n", "ex-c", "ex-d", "ex-f", "ex-q"]));
-    // filters, order and limit apply within the subtree as they do everywhere
     let filtered: [(&[&str], &[&str]); 5] = [
         (
             &["ex-e", "--type", "task"],
@@ -218,8 +188,6 @@ fn the_subtree_at_any_depth_judged_on_the_whole_tracker() {
     assert_eq!(a.export(), before);
 }
 
-/// J01: inside the subtree an owner, a provisional claim or a disputed status takes an issue off
-/// the frontier as it does everywhere, and the walk goes on beneath a claimed issue.
 #[test]
 fn claims_and_disputed_statuses_count_inside_as_everywhere() {
     let (sandbox, a) = set_up();
@@ -230,7 +198,6 @@ fn claims_and_disputed_statuses_count_inside_as_everywhere() {
     let b = Machine::new(&sandbox, "b");
     b.bead(["sync"]);
     a.bead(["update", "ex-c1", "--status", "deferred", "--offline"]);
-    // the later write, so open is the value shown
     b.bead(["update", "ex-c1", "--status", "open", "--offline"]);
     for machine in [&a, &b, &a] {
         machine.bead(["sync"]);
@@ -252,8 +219,6 @@ fn claims_and_disputed_statuses_count_inside_as_everywhere() {
     }
 }
 
-/// J01: the walk ends on a merged or imported parent loop, never counts the root as its own
-/// descendant, and has no depth limit: 1,100 levels, everything in between closed.
 #[test]
 fn a_loop_through_the_root_and_a_chain_deeper_than_the_recursion_limit() {
     let (sandbox, a) = set_up();
@@ -280,9 +245,6 @@ fn a_loop_through_the_root_and_a_chain_deeper_than_the_recursion_limit() {
     assert_eq!(ids(&a, &["ex-0"]), ["ex-1099"]);
 }
 
-/// J02: the scope was resolved inside the candidate loop, so on an empty tracker, or once another
-/// filter had left no candidate, `ready --epic missing` answered [] and a typo passed for an
-/// exhausted queue.
 #[test]
 fn a_scope_that_names_no_issue_is_an_error_whatever_else_filters() {
     let (_sandbox, a) = set_up();
@@ -314,8 +276,6 @@ fn a_scope_that_names_no_issue_is_an_error_whatever_else_filters() {
     }
 }
 
-/// AS05: a priority that is none is an error on a tracker where no issue reaches the filter, as it
-/// is where one does: `list -s blocked -p 9` answered "No issues" with nothing blocked.
 #[test]
 fn a_priority_that_is_none_is_an_error_whatever_else_filters() {
     let (_sandbox, a) = set_up();
@@ -344,8 +304,6 @@ fn a_priority_that_is_none_is_an_error_whatever_else_filters() {
     }
 }
 
-/// J03: `ready --parent A --epic B` silently ignored B. Two scopes are refused, as br refuses
-/// --epic with --parent and either one given twice, and `help ready` says what each one means.
 #[test]
 fn one_scope_at_a_time() {
     let (_sandbox, a) = set_up();

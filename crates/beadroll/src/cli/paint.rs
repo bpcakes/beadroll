@@ -1,9 +1,3 @@
-//! Colour on a terminal (roll-dih8.23): whether each stream shows it, and how each tone looks.
-//! `--color always` or `never` decides; with `auto`, the default, `NO_COLOR` turns colour off,
-//! `CLICOLOR_FORCE` on, `CLICOLOR=0` or `TERM=dumb` off, and otherwise a stream shows colour when
-//! it is a terminal. `--json` never does. Every part of a line is escaped ([`visible`]) before it
-//! is painted, so the only escape sequences bead writes are its own.
-
 use std::ffi::{OsStr, OsString};
 use std::os::fd::AsFd;
 
@@ -12,17 +6,13 @@ use clap::builder::styling::{AnsiColor, Style};
 use super::output::visible;
 use crate::commands::{Line, Tone};
 
-/// Resolved colour output for one stream.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Color {
     #[default]
-    /// No escape codes: a pipe, a file, `NO_COLOR` or `--color never`.
     Plain,
-    /// ANSI colours, for a terminal or `--color always`.
     Ansi,
 }
 
-/// What `--color` asks for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum When {
     #[default]
@@ -32,7 +22,6 @@ pub(crate) enum When {
 }
 
 impl When {
-    /// The choice `text` names, or `None`.
     pub(crate) fn named(text: &OsStr) -> Option<When> {
         match text.to_str()? {
             "auto" => Some(When::Auto),
@@ -43,14 +32,12 @@ impl When {
     }
 }
 
-/// Whether standard output and standard error show colour.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Colors {
     pub(crate) stdout: Color,
     pub(crate) stderr: Color,
 }
 
-/// Which streams show colour for `when`, the environment read through `var`.
 pub(crate) fn colors(when: When, var: &dyn Fn(&str) -> Option<OsString>) -> Colors {
     Colors {
         stdout: shows(when, var, std::io::stdout()),
@@ -58,7 +45,6 @@ pub(crate) fn colors(when: When, var: &dyn Fn(&str) -> Option<OsString>) -> Colo
     }
 }
 
-/// Whether `stream` shows colour.
 fn shows(when: When, var: &dyn Fn(&str) -> Option<OsString>, stream: impl AsFd) -> Color {
     let set = |key: &str| var(key).filter(|value| !value.is_empty());
     let colored = match when {
@@ -73,7 +59,6 @@ fn shows(when: When, var: &dyn Fn(&str) -> Option<OsString>, stream: impl AsFd) 
     if colored { Color::Ansi } else { Color::Plain }
 }
 
-/// How `tone` looks.
 fn style(tone: Tone) -> Style {
     let colour = |colour: AnsiColor| Style::new().fg_color(Some(colour.into()));
     match tone {
@@ -91,8 +76,6 @@ fn style(tone: Tone) -> Style {
     }
 }
 
-/// `line` for a reader: each part escaped, and painted when `color` is `Color::Ansi`. A plain line that starts
-/// with a check mark (`✓ Closed …`) has the mark painted as done.
 pub(crate) fn render(line: &Line, color: Color) -> String {
     let marked;
     let parts = match line.parts() {
@@ -107,7 +90,6 @@ pub(crate) fn render(line: &Line, color: Color) -> String {
     };
     let mut out = String::new();
     for (tone, text) in parts {
-        // bead's own text, painted already: a help page clap rendered
         let text = if *tone == Tone::Verbatim {
             text.clone()
         } else {
@@ -123,7 +105,6 @@ pub(crate) fn render(line: &Line, color: Color) -> String {
     out
 }
 
-/// `lines` for a reader, one to a line.
 pub(crate) fn render_all(lines: &[Line], color_mode: Color) -> String {
     let rendered: Vec<String> = lines.iter().map(|line| render(line, color_mode)).collect();
     rendered.join("\n")

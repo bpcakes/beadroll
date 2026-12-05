@@ -1,6 +1,3 @@
-//! Replay at scale: thousands of seeded events across six machines, delivered in different
-//! orders. Assertions hold for every generated history.
-
 use std::collections::BTreeMap;
 
 use beadroll_core::event::{Field, REGISTERS};
@@ -13,7 +10,6 @@ use beadroll_test_support::{Json, json, json_id};
 
 use super::{Fixture, projection};
 
-/// The draws the scale checks make, from the shared seeded generator: the same on every run.
 struct Rng(beadroll_test_support::values::Rng);
 
 impl Rng {
@@ -21,23 +17,18 @@ impl Rng {
         self.0.bits()
     }
 
-    /// A number below `n`.
     fn below(&mut self, n: usize) -> usize {
         usize::try_from(self.next() % n as u64).unwrap()
     }
 
-    /// True with probability `p`.
     fn chance(&mut self, p: f64) -> bool {
         (self.next() >> 11) as f64 / (1u64 << 53) as f64 <= p
     }
 
-    /// One of `items`.
     fn choice<'a, T>(&mut self, items: &'a [T]) -> &'a T {
         &items[self.below(items.len())]
     }
 
-    /// `count` distinct orders of the six machines, drawn without repeats from all of them in their
-    /// lexicographic order.
     fn orders(&mut self, count: usize) -> Vec<Vec<&'static str>> {
         let mut all: Vec<Vec<&'static str>> = vec![Vec::new()];
         for _ in 0..MACHINES.len() {
@@ -62,7 +53,6 @@ impl Rng {
 
 const MACHINES: [&str; 6] = ["a", "b", "c", "d", "e", "f"];
 
-/// The events of `rows`, machine by machine in `order`, each machine's in its own order.
 fn build(rows: &[(Json, &str)], order: &[&str]) -> Journal {
     let mut j = Journal::new();
     for machine in order {
@@ -73,8 +63,6 @@ fn build(rows: &[(Json, &str)], order: &[&str]) -> Journal {
     j
 }
 
-/// The 3,600 events of the mixed-envelope test: on every machine, five of each six invalid one way
-/// or another, the sixth a valid comment. Also the number of valid comments.
 fn mixed_envelope_rows(f: &mut Fixture, rng: &mut Rng) -> (Vec<(Json, &'static str)>, usize) {
     let (init, create) = f.fixture();
     let uid = json_id(&create);
@@ -189,8 +177,6 @@ fn deep_valid_dependency_graph_does_not_overflow_cycle_scan() {
     assert!(st.cycles(Edges::WaitsFor).is_empty());
 }
 
-/// The payload of event `n` of the convergence test: a register written, a label added or removed,
-/// or a comment.
 fn valid_payload(rng: &mut Rng, n: usize) -> (&'static str, Json) {
     let op = *rng.choice(&["set", "label_add", "label_remove", "comment"]);
     let data = match op {
@@ -214,7 +200,6 @@ fn valid_payload(rng: &mut Rng, n: usize) -> (&'static str, Json) {
     (op, data)
 }
 
-/// Each event's ancestors, as a set of positions in the list of events.
 #[derive(Clone, Default)]
 struct Bits(Vec<u64>);
 
@@ -242,7 +227,6 @@ impl Bits {
     }
 }
 
-/// The 6,000 valid events of the convergence test, and the exact ancestors of each.
 fn converging_events(f: &mut Fixture, rng: &mut Rng) -> (Vec<Json>, Vec<Bits>) {
     let (init, create) = f.fixture();
     let uid = json_id(&create);
@@ -304,7 +288,6 @@ fn valid_six_machine_6000_events_converge_and_ancestry_is_exact() {
             "{later} saw {earlier}"
         );
     }
-    // Arbitrary interleaving of complete machine journals, preserving each journal's bytes.
     let written: std::collections::HashMap<EventId, &Json> = (events.iter())
         .map(|event| (EventId::parse(&json_id(event)).unwrap(), event))
         .collect();

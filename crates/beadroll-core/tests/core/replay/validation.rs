@@ -1,6 +1,3 @@
-//! What replay accepts (U01–U04 and U06–U10): journal interpretation must be
-//! deterministic, and no accepted create payload may break a query.
-
 mod lines;
 
 use beadroll_core::event::payload_problem;
@@ -12,8 +9,6 @@ use beadroll_core::state::{Integrity, Issue, Rename, State};
 use beadroll_test_support::events::Event;
 use beadroll_test_support::{Json, json};
 
-/// Event `number`: id `019a5555-5555-7000-8000-<number>`, about `issue` (itself when
-/// `None`).
 fn event(
     number: u64,
     op: &str,
@@ -38,14 +33,12 @@ fn uid(event: &Json) -> EventId {
     EventId::parse(id_of(event)).unwrap()
 }
 
-/// `event` with its member `name` set to `value`, in its place.
 fn with(event: &Json, name: &str, value: Json) -> Json {
     let mut members = event.as_object().unwrap().clone();
     members.insert(name.to_owned(), value);
     Json::from(members)
 }
 
-/// `base`'s members, then `extra`'s, which replace any of the same name.
 fn merged(base: &Json, extra: &Json) -> Json {
     let mut members = base.as_object().unwrap().clone();
     members.extend(extra.as_object().unwrap().clone());
@@ -60,8 +53,6 @@ fn problems(state: &State) -> Vec<&str> {
         .collect()
 }
 
-/// U06: \d matched any Unicode digit, so a renamed copy of `x.٣` became `x.3` and a child of a parent
-/// with child `p.١` counted on from 1; a key's number is ASCII digits only.
 #[test]
 fn key_numbers_are_ascii_digits() {
     let init = event(1, "init", "seed", &[], None, json!({"prefix": "ex"}));
@@ -119,8 +110,6 @@ fn key_numbers_are_ascii_digits() {
     assert_eq!(state.mint_key("seed", Some(parent)).unwrap(), "ex-p.1");
 }
 
-/// U07: three malformed payloads must fail validation with stable diagnostics rather than fail
-/// during replay.
 #[test]
 fn payloads_that_reached_the_last_resort_are_refused_by_name() {
     let init = event(1, "init", "seed", &[], None, json!({"prefix": "ex"}));
@@ -158,7 +147,6 @@ fn payloads_that_reached_the_last_resort_are_refused_by_name() {
     let mut previous = id_of(&taken).to_owned();
     for (number, (problem, data)) in (4..).zip(&rows) {
         let op = problem.split_whitespace().next().unwrap();
-        // One chain: each builds on the last.
         let event = event(
             number,
             op,
@@ -182,7 +170,6 @@ fn payloads_that_reached_the_last_resort_are_refused_by_name() {
             .iter()
             .any(|problem| problem.contains("could not be applied"))
     );
-    // The original admission limit leaves a digit for a duplicate's carry.
     let nines = format!("x.{}", "9".repeat(4300));
     let refused = event(
         9,
@@ -219,9 +206,6 @@ fn payloads_that_reached_the_last_resort_are_refused_by_name() {
     assert!(state.integrity().is_empty());
 }
 
-/// U08: a create's comments are imported ones. One naming a uid or a where, which only a comment made
-/// here has, broke `show` or `export` (a where that is not an object, a uid that is not a string) or
-/// exported as a comment made here; it is refused.
 #[test]
 fn imported_comments_carry_neither_a_uid_nor_a_where() {
     let comment = json!({"text": "hi", "author": null, "created_at": null});
@@ -294,8 +278,6 @@ fn imported_comments_carry_neither_a_uid_nor_a_where() {
     assert_eq!(exported, [&Json::Null, &json!(7)]);
 }
 
-/// U10: the stand-in for an id with several contents named the issue of the copy placed first; when no
-/// copy was valid that could be a list or an object, and replay failed hashing it.
 #[test]
 fn a_quarantined_id_names_its_issue_only_by_a_string() {
     let cases = [
@@ -325,8 +307,6 @@ fn a_quarantined_id_names_its_issue_only_by_a_string() {
     }
 }
 
-/// U09: an issue created with `created_at: null` (an import of such a record) made `list` and `ready`
-/// fail comparing its time with the others'; a create cannot clear it, as it cannot clear a title.
 #[test]
 fn a_create_cannot_clear_created_at() {
     let create = event(

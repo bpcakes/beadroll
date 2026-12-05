@@ -1,11 +1,3 @@
-//! V8: terminal output matches pipe output, transport cannot prompt, and hangup ends bead
-//! quietly. Remote and local git maintenance, including repair of a lost remote tip, must
-//! preserve convergence.
-//!
-//! External tools create terminals without unsafe test code. `script` makes its child session
-//! leader and copies terminal output to stdout; the hangup tests document the additional setup
-//! they need. Platform coverage is checked by xtask's CI tests.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::Path;
@@ -21,10 +13,8 @@ mod recovery_from_a_pruned_remote;
 mod remote_maintenance;
 mod sync_under_a_controlling_terminal_cannot_prompt;
 
-/// The claims a machine lists, as (id, owner, state), sorted.
 type Claims = Vec<(String, String, String)>;
 
-/// The claims `machine` lists, as sorted tuples of id, owner and state.
 fn claims_of(machine: &Machine) -> Claims {
     let listed = machine
         .bead(["claims"])
@@ -39,8 +29,6 @@ fn claims_of(machine: &Machine) -> Claims {
     claims
 }
 
-/// Two full sync rounds, then identical exports and claims, a clean
-/// `info` and a clean remote fsck; the claims each machine lists, by machine name.
 fn converge_and_compare(machines: &[&Machine], remote: &Path) -> BTreeMap<String, Claims> {
     for _ in 0..2 {
         for machine in machines {
@@ -82,8 +70,6 @@ fn converge_and_compare(machines: &[&Machine], remote: &Path) -> BTreeMap<String
     claims
 }
 
-/// A small deterministic generator in [0, 1) (a 64-bit LCG), so the operation mix is
-/// reproducible.
 struct Rng(u64);
 
 impl Rng {
@@ -95,29 +81,22 @@ impl Rng {
         (self.0 >> 11) as f64 / (1u64 << 53) as f64
     }
 
-    /// One of `items`.
     fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
         let index = (self.next() * items.len() as f64) as usize;
         &items[index.min(items.len() - 1)]
     }
 }
 
-/// The last `count` Unicode scalar values of `text`.
 fn tail(text: &str, count: usize) -> String {
     let chars: Vec<char> = text.chars().collect();
     chars[chars.len().saturating_sub(count)..].iter().collect()
 }
 
-/// What `mixed_ops` saw: the owner model built from claims accepted online (key → machine), and
-/// every failure whose code is not an expected refusal, as (step, machine, arguments, code).
 type Outcome = (
     BTreeMap<String, String>,
     Vec<(usize, String, Vec<String>, String)>,
 );
 
-/// `steps` random claims, releases, edits and syncs on `machines` over `keys`,
-/// drawn from `seed`; `after_remote_op` runs after each operation that reaches the remote (all but
-/// the edits).
 fn mixed_ops(
     machines: &[&Machine],
     keys: &[String],
@@ -171,12 +150,6 @@ fn mixed_ops(
     (owner, unexpected)
 }
 
-/// `script(1)` running the shell command `line` with exactly `env`, on a new pseudo-terminal: its
-/// `/bin/sh` is the session leader there, with the terminal as its controlling terminal and as its
-/// standard input, output and error, and what the terminal shows is copied to script's standard
-/// output. An `exec` in `line` makes the command it runs that session leader. BSD's script (macOS)
-/// takes the command as arguments; util-linux's runs one line with `$SHELL`, which is `/bin/sh`
-/// for it, and exits with the command's status (`-e`), as BSD's always does.
 fn script(line: &str, env: &BTreeMap<OsString, OsString>) -> Command {
     let mut command = Command::new("script");
     command.env_clear().envs(env);

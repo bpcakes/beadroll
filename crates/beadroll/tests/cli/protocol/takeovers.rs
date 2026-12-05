@@ -1,10 +1,7 @@
-//! A takeover against the owner's concurrent writes: it fences what the owner did offline.
-
 use beadroll_test_support::{Machine, printed_id};
 
 use crate::commands::fixtures::machine;
 
-/// E03: a takeover must fence the prior owner's stale terminal transition.
 #[test]
 fn takeover_fences_an_owners_concurrent_offline_delete() {
     let sandbox = crate::sandbox();
@@ -22,7 +19,6 @@ fn takeover_fences_an_owners_concurrent_offline_delete() {
 
     let shown = successor.show(&key);
     assert_eq!(shown["status"].as_str(), Some("in_progress"), "{shown:?}");
-    // No conflicts at all, or none about the status.
     let conflicts = shown
         .get("conflicts")
         .map(|c| c.as_object().expect("conflicts by field"));

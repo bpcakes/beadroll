@@ -1,6 +1,3 @@
-//! The sync repository's git environment: remove caller repository-location variables, set bead's
-//! identity, carry checkout transport settings and apply sync maintenance settings last.
-
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt as _;
@@ -12,12 +9,9 @@ use regex_lite::Regex;
 use crate::error::Error;
 use crate::runner::{Env, Output};
 
-/// The keys that say how git reaches remotes from the checkout (`git config --get-regexp`).
 pub const TRANSPORT_KEYS: &str =
     r"^(core\.sshcommand|ssh\.variant|http\..+|credential\..+|url\..+\.(insteadof|pushinsteadof))$";
 
-/// Where the caller's repository is (`git rev-parse --local-env-vars`, less the `-c` settings, which
-/// stay the caller's): none of it may reach `sync.git`.
 pub const REPO_LOCATION_ENV: [&str; 14] = [
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_OBJECT_DIRECTORY",
@@ -35,9 +29,6 @@ pub const REPO_LOCATION_ENV: [&str; 14] = [
     "GIT_QUARANTINE_PATH",
 ];
 
-/// `sync.git` is bead's own: no detached git maintenance racing the next command (bead repacks it
-/// itself, under the store lock), and what a fetch brings stays in the pack index-pack verified and
-/// wrote whole, never exploded into loose files.
 pub const SYNC_REPO_CONFIG: [(&str, &str); 4] = [
     ("gc.auto", "0"),
     ("gc.autoDetach", "false"),
@@ -45,17 +36,12 @@ pub const SYNC_REPO_CONFIG: [(&str, &str); 4] = [
     ("fetch.unpackLimit", "1"),
 ];
 
-/// The ssh command bead sets when the caller has none: a dead remote must fail, not hang.
 pub(crate) const DEFAULT_SSH_COMMAND: &str =
     "ssh -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=2";
 
-/// Lists that an empty value clears (`credential.helper`, `http.extraHeader`, also per URL).
 static RESETTABLE: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"^(credential\.(.+\.)?helper|http\.(.+\.)?extraheader)$").ok());
 
-/// `env`, a link's ([`sync_env`]), with `settings` given after its `GIT_CONFIG_COUNT` settings: at
-/// command-line precedence, as `git -c KEY=VALUE` gives them, but in the environment, so that
-/// git's command stays its first argument, where the tests' wrappers and accounts look for it.
 pub fn with_settings(env: &Env, settings: &[(String, OsString)]) -> Result<Env, Error> {
     let entries = settings
         .iter()
@@ -63,18 +49,11 @@ pub fn with_settings(env: &Env, settings: &[(String, OsString)]) -> Result<Env, 
     env.with_vars(append_config(env.vars().clone(), entries)?)
 }
 
-/// Reads TRANSPORT_KEYS with git config when each link is created, so changes made while waiting
-/// for the store lock are observed.
 pub fn transport_settings(env: &Env) -> Result<Output, Error> {
     env.git(["config", "--null", "--get-regexp", TRANSPORT_KEYS])
         .run()
 }
 
-/// Checkout transport configuration, including repository, conditional-include and global
-/// settings. The private sync repository cannot see all of these itself. Apply them at
-/// command-line precedence in order, clearing resettable lists first to avoid duplicate
-/// transmission. A valueless key means true. Keys and values are carried as git gave them, bytes and
-/// all: a path or URL that is not UTF-8 reaches the sync repository as it is, never guessed at.
 pub fn transport_config(proc: &Output) -> Vec<(OsString, OsString)> {
     let mut rows = Vec::new();
     if proc.success() {
@@ -101,7 +80,6 @@ pub fn transport_config(proc: &Output) -> Vec<(OsString, OsString)> {
     resets
 }
 
-/// Git numbers environment settings from zero and reads a count up to INT_MAX.
 #[derive(Clone, Copy)]
 pub(crate) struct ConfigCount(u32);
 
@@ -118,7 +96,6 @@ impl ConfigCount {
             .ok_or_else(|| Error::ConfigCount(value.to_string_lossy().into_owned()))
     }
 
-    /// Keep an unset count unset. Every supplied count reaches Git in decimal.
     pub(crate) fn normalize(vars: &mut BTreeMap<OsString, OsString>) -> Result<(), Error> {
         if let Some(value) = vars.get_mut(OsStr::new("GIT_CONFIG_COUNT")) {
             *value = Self::parse(value)?.0.to_string().into();
@@ -127,8 +104,6 @@ impl ConfigCount {
     }
 }
 
-/// Appends entries to an owned environment. Git numbers them from zero and reads at most
-/// `INT_MAX` entries. Only the complete environment is returned to the caller.
 fn append_config<'a>(
     mut vars: BTreeMap<OsString, OsString>,
     entries: impl IntoIterator<Item = (&'a OsStr, &'a OsStr)>,
@@ -149,12 +124,6 @@ fn append_config<'a>(
     Ok(vars)
 }
 
-/// Builds the sync environment from the checkout's: remove repository-location variables; set
-/// GIT_DIR, disabled prompting, C locale and bead identity; append carried transport settings
-/// after the caller's GIT_CONFIG_COUNT entries; set default SSH only when absent; apply
-/// SYNC_REPO_CONFIG last.
-///
-/// Returns [`Error::ConfigCount`] if the carried and private settings together exceed Git’s limit.
 pub fn sync_env(
     checkout: &Env,
     git_dir: &Path,
@@ -202,9 +171,6 @@ pub fn sync_env(
 mod tests {
     use super::*;
 
-    /// A transport setting that is not UTF-8 (a cookie file's path, a URL's subsection) is carried
-    /// as git gave it, bytes and all, never with U+FFFD in place of what it could not decode; a
-    /// valueless key is true.
     #[test]
     fn transport_settings_are_carried_as_bytes() {
         let answered = Output {
@@ -272,8 +238,6 @@ mod tests {
         assert_eq!(get(&env, "GIT_SSH_COMMAND"), Some(DEFAULT_SSH_COMMAND));
     }
 
-    /// The pattern is held as an `Option`, since a library may not panic; a pattern that did not
-    /// compile would answer "not resettable" of every key, so this is where it fails.
     #[test]
     fn the_resettable_lists_pattern_compiles_and_matches_them() {
         let re = RESETTABLE.as_ref().expect("RESETTABLE compiles");
@@ -326,8 +290,6 @@ mod tests {
         );
     }
 
-    /// A count with no room for bead's own settings after it is refused, not wrapped or written
-    /// past what git can read.
     #[test]
     fn a_count_without_room_for_beads_settings_is_refused() {
         let full = (i32::MAX - 3).to_string();
@@ -387,9 +349,6 @@ mod tests {
         }
     }
 
-    /// Git reads the scratch repository's value before the carried setting (AW16).
-    /// The caller's numbered settings precede the carried and private settings.
-    /// Both batches and any later remote settings must fit in its count.
     #[test]
     fn carried_settings_share_single_pass_config_count_rules() {
         let carried = [(OsString::from("http.sslverify"), OsString::from("false"))];

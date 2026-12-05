@@ -1,16 +1,9 @@
-//! Preparation for applying an exact batch to a projection or requesting replay.
-
 use crate::id::EventId;
 use crate::state::{KeySpace, TextPlace};
 
 use super::appended::{OwnedRecords, ReadableAppended};
 use super::{Appended, Extended, Projection, Record, Unreadable};
 
-/// An owned projection with the exact batch and text locations it can try to apply.
-/// A projection that already requires replay discards a nonempty batch before conversion.
-/// Obtain this from [`Projection::prepare_extension`] or [`Projection::prepare_appended`],
-/// load [`Self::wanted_texts`], then consume it with [`Self::apply`].
-///
 /// ```compile_fail,E0382
 /// use beadroll_core::projection::{Projection, Record};
 /// fn change_batch(projection: Projection, mut records: Vec<Record>) {
@@ -54,13 +47,10 @@ impl Plan {
 }
 
 impl Projection {
-    /// Prepares these records alone for application to this projection. Missing texts or an
-    /// unsafe batch make [`Extension::apply`] request replay; preparation never invents data.
     pub fn prepare_extension(self, records: Vec<Record>) -> Extension {
         self.prepare((!records.is_empty()).then(|| OwnedRecords::from(records)))
     }
 
-    /// Prepares an already-read journal batch for the same text loading and application.
     pub fn prepare_appended(self, records: Appended) -> Extension {
         self.prepare((!records.is_empty()).then_some(records))
     }
@@ -77,13 +67,10 @@ impl Projection {
 }
 
 impl Extension {
-    /// The text-file generation these locations belong to, if they came from a store.
     pub fn texts_file(&self) -> Option<[u8; 16]> {
         self.projection.state.texts_file()
     }
 
-    /// The texts this batch needs, each issue once, in location order. An empty batch
-    /// or a batch already known to require replay requests none.
     pub fn wanted_texts(&self) -> &[(EventId, TextPlace)] {
         match &self.plan {
             Plan::Unchanged | Plan::Replay => &[],
@@ -91,8 +78,6 @@ impl Extension {
         }
     }
 
-    /// Loads one requested issue from its exact location. A different issue or location is
-    /// refused, as are damaged bytes. Successful earlier loads remain usable after a failure.
     pub fn read_texts(
         &mut self,
         uid: EventId,
@@ -110,8 +95,6 @@ impl Extension {
         self.projection.state.read_texts(uid, place, bytes)
     }
 
-    /// Applies the prepared batch after its texts are loaded, or requests full replay. An
-    /// incomplete load cannot turn an unavailable text into an empty one during application.
     pub fn apply(self) -> Result<Extended, KeySpace> {
         let (batch, wanted) = match self.plan {
             Plan::Unchanged => return Ok(Extended::Applied(Box::new(self.projection))),

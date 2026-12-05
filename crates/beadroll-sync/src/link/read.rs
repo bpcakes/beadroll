@@ -1,16 +1,3 @@
-//! Reads the remote journal through the link's persistent cat-file.
-//! Resolves the fetch ref, manifest, file listing, blobs and
-//! commit tree with the same results as the corresponding git commands. Missing, damaged or
-//! unusual answers return NoAnswer and fall back to standalone git with the same error
-//! classification. Tree contents are also checked against their names: neither cat-file nor
-//! ls-tree verifies subtrees, so a successful listing alone cannot rule out damage.
-//!
-//! What a fetch brought can be gone from `sync.git` by the time it is read: a prune that began
-//! before the fetch's ref existed removes it (roll-dih8.30). A read of the fetched tip that fails
-//! asks what of the tip is missing or damaged here ([`Link::lost`]), and that is local damage,
-//! which making `sync.git` again repairs, never a remote without a manifest or a failed git. A git
-//! a signal ended says nothing either way, and is never taken as damage.
-
 use std::ffi::OsStr;
 
 use beadroll_core::text::strip;
@@ -20,7 +7,6 @@ use super::Link;
 use crate::error::Error;
 
 impl Link<'_> {
-    /// The commit named by fetch ref `mine`. A failed rev-parse may indicate local damage.
     pub(super) fn fetched_tip(&mut self, mine: &str) -> Result<String, Error> {
         match self.helpers.objects.name(mine) {
             Ok(tip) => Ok(tip),
@@ -28,10 +14,6 @@ impl Link<'_> {
         }
     }
 
-    /// The manifest.json bytes at `tip`, or `None` if git cannot read them while every object the
-    /// tip reaches is in `sync.git` and the blob, if the tree names one, reads: its tree holds no
-    /// manifest.json blob. An object of it missing here, or the blob here but unreadable, is local
-    /// damage ([`Link::lost`]).
     pub(super) fn manifest(&mut self, tip: &str) -> Result<Option<Vec<u8>>, Error> {
         let name = format!("{tip}:manifest.json");
         if let Ok(object) = self.helpers.objects.get(&name)
@@ -49,15 +31,6 @@ impl Link<'_> {
         }
     }
 
-    /// What of the fetched `tip` is missing from `sync.git` or damaged there, `read` having failed
-    /// on it, a read of the blob `object` names if there is one: local damage git named, that blob
-    /// here but unreadable ([`Link::unreadable`]), the tip's root holding another tree's content,
-    /// the tip's commit missing, or the trees and blobs it reaches that are missing or that git
-    /// cannot walk (`rev-list --missing=print`, which
-    /// passes over a gitlink as a fetch does; [`walk_failed`], which takes a walk that a full disk
-    /// or a memory limit ended for damage too). `None` when everything the tip reaches is here and
-    /// walks, and `object` is not a blob here: the read failed for what the remote holds, or for no
-    /// reason that is `sync.git`'s, as when a signal ended it.
     pub(super) fn lost(
         &self,
         tip: &str,
@@ -105,10 +78,6 @@ impl Link<'_> {
         )))
     }
 
-    /// A readable root under the wrong name can hide the manifest or make ls-tree fail, while
-    /// rev-list still walks it successfully. Ask only after a failed read. `tip:` resolves the
-    /// root's name without checking its content, unlike `tip^{tree}`, which rejects the mismatch
-    /// before giving its name. Standalone git also works when the persistent reader cannot answer.
     fn mismatched_root(&self, tip: &str) -> Result<Option<String>, Error> {
         let root = format!("{tip}:");
         let name = self.run(&[OsStr::new("rev-parse"), "--verify".as_ref(), root.as_ref()])?;
@@ -129,10 +98,6 @@ impl Link<'_> {
             .then(|| format!("root tree {} does not hash to its name", object.oid)))
     }
 
-    /// `object`, whose read as a blob failed as `read`, as damage here when [`blob_unreadable`]
-    /// says so. A tree or a commit by that name (manifest.json as a tree or a gitlink, a gitlink
-    /// where a segment goes) is the remote's, and so is a name `sync.git` lacks, which
-    /// [`Link::lost`] asks about.
     fn unreadable(&self, object: &str, read: &Output) -> Result<Option<String>, Error> {
         let present = self.run(&[OsStr::new("cat-file"), "-e".as_ref(), object.as_ref()])?;
         if !present.success() {
@@ -149,9 +114,6 @@ impl Link<'_> {
         )))
     }
 
-    /// `read`, the failed `git ARGS` that read what the fetched `tip` holds, the blob `object`
-    /// names if there is one: local damage when that is what it was ([`Link::lost`]), else the
-    /// GIT_ERROR it is.
     fn read_failed(
         &self,
         tip: &str,
@@ -165,8 +127,6 @@ impl Link<'_> {
         })
     }
 
-    /// Nontree entries under `tip`, with path and object name in git's ls-tree order. Failure
-    /// returns GIT_ERROR, or local damage when a tree of the tip is missing or damaged here.
     pub(super) fn listing(&mut self, tip: &str) -> Result<Vec<(Vec<u8>, String)>, Error> {
         if let Ok(commit) = self.helpers.objects.get(tip)
             && let Ok(listing) = list_tree_with_subtrees(&mut self.helpers.objects, &commit)
@@ -174,8 +134,6 @@ impl Link<'_> {
             self.known.listed_trees(listing.subtrees);
             return Ok(listing.files);
         }
-        // Include trees, even empty ones: ls-tree accepts a subtree holding another tree's bytes.
-        // The in-process walk checks those bytes; every fallback must check them too.
         let args = ["ls-tree", "-r", "-t", "-z", tip].map(OsStr::new);
         let listing = self.run(&args)?;
         if !listing.success() {
@@ -184,9 +142,8 @@ impl Link<'_> {
         let listing = listing.stdout;
         let mut rows = Vec::new();
         for row in listing.split(|b| *b == 0) {
-            // `<mode> <type> <object>\t<path>`; -z: the same names whatever core.quotePath says
             let Some(tab) = row.iter().position(|b| *b == b'\t') else {
-                continue; // the empty tail
+                continue;
             };
             let meta = String::from_utf8_lossy(&row[..tab]);
             let mut fields = meta.split_whitespace();
@@ -203,9 +160,6 @@ impl Link<'_> {
         Ok(rows)
     }
 
-    /// Verifies a subtree from the standalone listing before the merge can trust it as empty or
-    /// complete. This runs only when the in-process listing could not answer; healthy syncs hash
-    /// the bytes they already read without starting any extra git.
     fn verify_tree(&mut self, tip: &str, sha: &str) -> Result<(), Error> {
         let object = match self.helpers.objects.get(sha) {
             Ok(object) => object,
@@ -228,8 +182,6 @@ impl Link<'_> {
         Ok(())
     }
 
-    /// The blob named by `sha`, which the fetched `tip` holds; failure returns GIT_ERROR, or local
-    /// damage when it is unreadable here or an object of the tip is missing or damaged here.
     pub(super) fn blob(&mut self, tip: &str, sha: &str) -> Result<Vec<u8>, Error> {
         if let Ok(object) = self.helpers.objects.get(sha)
             && object.kind == "blob"
@@ -244,7 +196,6 @@ impl Link<'_> {
         Ok(blob.stdout)
     }
 
-    /// The tree of commit `tip`. A failed lookup may indicate local damage.
     pub(super) fn tip_tree(&mut self, tip: &str) -> Result<String, Error> {
         if let Ok(commit) = self.helpers.objects.get(tip)
             && let Ok(tree) = root_tree(&mut self.helpers.objects, &commit)
@@ -256,27 +207,14 @@ impl Link<'_> {
     }
 }
 
-/// Whether `cat-file -e` of a fetched tip, which answered `present`, says `sync.git` lacks it: git
-/// ended failing by its own exit, not by a signal.
 fn tip_missing(present: &Output) -> bool {
     !present.success() && !present.killed()
 }
 
-/// Whether a blob's read that failed as `read`, of an object `sync.git` holds and to which
-/// `cat-file -t` answered `kind`, says the blob is damaged here: git ended the read by its own exit
-/// and gave the object's type as blob. index-pack verified every object a fetch brought, and bead
-/// wrote whole every object it made, so a blob there that git cannot read was damaged here. A
-/// read or a `-t` a signal ended, or a `-t` that failed, says nothing; damage git names in either
-/// is already its own words.
 fn blob_unreadable(read: &Output, kind: &Output) -> bool {
     !read.killed() && kind.success() && kind.stdout_text() == "blob"
 }
 
-/// What a `rev-list` of a fetched tip `sync.git` holds that failed as `listed` says: local damage
-/// when git ended by its own exit, since no fetch lets in what makes the walk fail (a fetch's own
-/// connectivity check walks every object it brings, and refuses a malformed tree); nothing when a
-/// signal ended it. A walk git ends by its own exit for a reason that is not the objects', a full
-/// disk or a memory limit, is taken as damage too, at the cost of one needless rebuild.
 fn walk_failed(listed: &Output) -> Option<String> {
     if listed.killed() {
         return None;
@@ -296,7 +234,6 @@ mod tests {
 
     use super::*;
 
-    /// A git's output: how it ended and what it printed.
     fn ended(ended: Ended, stdout: &str, stderr: &str) -> Output {
         Output {
             ended,
@@ -312,7 +249,7 @@ mod tests {
             "",
             "fatal: unable to stream 02f5 to stdout",
         );
-        let killed = ended(Ended::Signal(9), "", ""); // SIGKILL
+        let killed = ended(Ended::Signal(9), "", "");
         let blob = ended(Ended::Exit(0), "blob\n", "");
         assert!(blob_unreadable(&stream, &blob));
         assert!(!blob_unreadable(&killed, &blob));
@@ -335,7 +272,7 @@ mod tests {
     fn a_tip_is_missing_when_git_says_so_by_its_own_exit() {
         assert!(tip_missing(&ended(Ended::Exit(1), "", "")));
         assert!(!tip_missing(&ended(Ended::Exit(0), "", "")));
-        assert!(!tip_missing(&ended(Ended::Signal(9), "", ""))); // SIGKILL
+        assert!(!tip_missing(&ended(Ended::Signal(9), "", "")));
     }
 
     #[test]
@@ -347,6 +284,6 @@ mod tests {
         );
         let silent = walk_failed(&ended(Ended::Exit(1), "", ""));
         assert_eq!(silent.as_deref(), Some("git rev-list ended with 1"));
-        assert_eq!(walk_failed(&ended(Ended::Signal(9), "", "")), None); // SIGKILL
+        assert_eq!(walk_failed(&ended(Ended::Signal(9), "", "")), None);
     }
 }

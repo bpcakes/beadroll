@@ -1,11 +1,3 @@
-//! G47: everything under BEAD_HOME, including files beside segments, is owner-only regardless of
-//! umask. The torn-fragment collision test uses the `clock` failpoint.
-//!
-//! G47: the store is not 'private by its own modes (0700/0600)': events/, events/<m>/, claims/,
-//! pending/, lock, *.torn-*, *.fork-* and all of sync.git (FETCH_HEAD with the remote URL, the
-//! loose objects holding every event) follow the umask; only BEAD_HOME and <ws> are chmodded
-//! 0700.
-
 use std::fs::OpenOptions;
 use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
@@ -15,8 +7,6 @@ use beadroll_test_support::{
     Json, Machine, Sandbox, descendants, executable, parse_json, shell_quoted,
 };
 
-/// A machine whose bead commands run under umask 022. Set it in a shell that execs bead,
-/// avoiding changes to the test process's shared umask.
 fn machine(sandbox: &Sandbox, name: &str) -> Machine {
     let wrapper = sandbox.root().join("bead-umask-022");
     if !wrapper.exists() {
@@ -29,8 +19,6 @@ fn machine(sandbox: &Sandbox, name: &str) -> Machine {
     Machine::new(sandbox, name).with_bead(wrapper)
 }
 
-/// Every path under `root` (`root` included) that group or others can read,
-/// write or enter, with its mode.
 fn loose(root: &Path) -> Vec<String> {
     let mut paths = vec![root.to_path_buf()];
     paths.extend(descendants(root));
@@ -48,7 +36,6 @@ fn loose(root: &Path) -> Vec<String> {
     out
 }
 
-/// The id in `machine`'s `replica.json`.
 fn replica(machine: &Machine) -> String {
     let text = std::fs::read_to_string(machine.home().join("replica.json")).unwrap();
     let identity = parse_json(&text).unwrap_or_else(|error| panic!("{error}: {text}"));
@@ -56,7 +43,6 @@ fn replica(machine: &Machine) -> String {
     id.unwrap_or_else(|| panic!("no id in {text}")).to_owned()
 }
 
-/// The names of the entries of `dir`.
 fn names(dir: &Path) -> Vec<(PathBuf, String)> {
     let entries = std::fs::read_dir(dir).expect("a directory");
     entries
@@ -68,7 +54,6 @@ fn names(dir: &Path) -> Vec<(PathBuf, String)> {
         .collect()
 }
 
-/// The last segment of the journal in `dir`, ordered by path.
 fn last_segment(dir: &Path) -> PathBuf {
     let mut segments: Vec<PathBuf> = names(dir)
         .into_iter()
@@ -79,8 +64,6 @@ fn last_segment(dir: &Path) -> PathBuf {
     segments.pop().expect("a segment")
 }
 
-/// The files beside every journal's segments whose names hold
-/// `mark`.
 fn beside_segments(store: &Path, mark: &str) -> Vec<PathBuf> {
     let mut found = Vec::new();
     for (journal, _) in names(&store.join("events")) {
@@ -94,9 +77,6 @@ fn beside_segments(store: &Path, mark: &str) -> Vec<PathBuf> {
     found
 }
 
-/// G47: after init, create, an online claim, syncs with a second machine, a torn tail and a
-/// damaged foreign segment, every path under BEAD_HOME is owner-only (0700 directories,
-/// 0600/0400 files).
 #[test]
 fn every_store_path_is_owner_only_under_umask_022() {
     let sandbox = crate::sandbox();
@@ -105,7 +85,7 @@ fn every_store_path_is_owner_only_under_umask_022() {
     a.bead(["init", "--prefix", "ex", "--remote", origin]);
     let created = a.bead(["create", "one"]).expect("create prints the issue");
     let key = created["id"].as_str().expect("the issue's id").to_owned();
-    a.bead(["claim", &key]); // online: sync.git, claims/, pending/
+    a.bead(["claim", &key]);
     b.bead(["sync"]);
     b.bead(["create", "from b"]);
     b.bead(["sync"]);
@@ -116,11 +96,11 @@ fn every_store_path_is_owner_only_under_umask_022() {
     let mut file = OpenOptions::new().append(true).open(&segment).unwrap();
     file.write_all(br#"{"torn"#).unwrap();
     drop(file);
-    a.bead(["create", "after torn"]); // *.torn-*
+    a.bead(["create", "after torn"]);
     let theirs = last_segment(&events.join(&foreign));
     let text = std::fs::read_to_string(&theirs).unwrap();
     std::fs::write(&theirs, text.replace("from b", "FROM B")).unwrap();
-    a.bead(["sync"]); // *.fork-*
+    a.bead(["sync"]);
     let store = a.store();
     assert!(
         !beside_segments(&store, ".torn-").is_empty(),
@@ -138,10 +118,6 @@ fn every_store_path_is_owner_only_under_umask_022() {
     );
 }
 
-/// G47: `machines --name` as the first command in a fresh BEAD_HOME created it 0755. There is no
-/// tracker then, and no machine it could name, so as the first command it is refused
-/// (`NOT_INITIALIZED`) before it makes a home at all; the name a machine gives itself once it has
-/// written leaves the home private.
 #[test]
 fn machines_name_as_first_command_makes_a_private_home() {
     let sandbox = crate::sandbox();
@@ -168,11 +144,6 @@ fn machines_name_as_first_command_makes_a_private_home() {
     assert_eq!(loose(m.home()), Vec::<String>::new());
 }
 
-/// G47: two torn fragments within one second must both survive. Run two syncs with
-/// clock@always=at(NS), one nanosecond apart within second 1791394588.25, the same floating-point
-/// second, which named copies alike once. A copy is named by the real clock, which the failpoint
-/// does not move, so even an event clock held still cannot make two names alike. This
-/// build-specific clock test does not depend on umask.
 #[test]
 fn two_torn_fragments_in_one_second_are_both_kept() {
     let sandbox = crate::sandbox();
@@ -181,7 +152,6 @@ fn two_torn_fragments_in_one_second_are_both_kept() {
     m.bead(["create", "one"]);
     let folder = m.store().join("events").join(replica(&m));
     let segment = last_segment(&folder);
-    // each fragment, and the moment the sync that cuts it off reads
     let cuts: [(&[u8], i128); 2] = [
         (br#"{"first"#, 1_791_394_588_250_000_000),
         (br#"{"second"#, 1_791_394_588_250_000_001),
@@ -210,7 +180,6 @@ fn two_torn_fragments_in_one_second_are_both_kept() {
         [br#"{"first"#.to_vec(), br#"{"second"#.to_vec()],
         "a torn fragment was overwritten by a later one"
     );
-    // named by the real clock, in nanoseconds, each its own
     let stamps: Vec<&str> = (stamped.iter()).map(|name| &name[torn.len()..]).collect();
     assert!(
         (stamps.iter()).all(|stamp| !stamp.is_empty() && stamp.bytes().all(|b| b.is_ascii_digit())),

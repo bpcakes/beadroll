@@ -1,15 +1,9 @@
-//! A projection's finishing pass (roll-lqjj.17): a batch relabels the issues it changes the labels
-//! of, each once, and builds the parent-child index only when it changes an edge.
-
 use crate::json::{Object, Value};
 use crate::projection::{Projection, Record};
 
 use super::super::Work;
 use super::{History, SMALL, applied, counted, grows_linearly, key, one_at_a_time};
 
-/// A tracker of `issues` issues, each with two labels and, unless it is the first of its ten, a
-/// parent in that first, which is the shape `timing --extend` measures: its history, and the
-/// number of the event that created each issue, in order.
 fn labelled(issues: usize) -> (History, Vec<u64>) {
     let mut history = History::new();
     let created = (1..=issues)
@@ -25,7 +19,6 @@ fn labelled(issues: usize) -> (History, Vec<u64>) {
     (history, created)
 }
 
-/// The labels `labels` name.
 fn labels(labels: &[&str]) -> Object {
     let mut data = Object::new();
     let labels = labels.iter().map(|label| Value::from(*label)).collect();
@@ -33,8 +26,6 @@ fn labels(labels: &[&str]) -> Object {
     data
 }
 
-/// What [`labelled`] makes of `issues`, as a projection, and the records of one event doing `op`
-/// with `data` made from its number on each issue, after it.
 fn each_issue(
     issues: usize,
     op: &str,
@@ -57,8 +48,6 @@ fn closes_applied_one_at_a_time_derive_no_labels_and_no_index() {
         |issues| each_issue(issues, "close", |_| Object::new()),
         |(projection, closes)| drop(one_at_a_time(projection, closes)),
     );
-    // and none at all, which a bound on growth alone would let through: a close that relabelled
-    // its own issue each time grows linearly
     let (projection, closes) = each_issue(SMALL, "close", |_| Object::new());
     let ((), done) = counted(|| drop(one_at_a_time(projection, closes)));
     for work in [Work::Relabel, Work::Index] {

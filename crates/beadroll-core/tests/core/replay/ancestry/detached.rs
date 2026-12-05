@@ -1,6 +1,3 @@
-//! The ancestry of a long mixed history: events in journals and in attempt
-//! files, on six machines.
-
 use std::collections::BTreeSet;
 
 use beadroll_core::replay::replay;
@@ -9,7 +6,6 @@ use beadroll_test_support::{Json, json};
 use super::super::builders::serial::{Fixture, journal};
 use super::super::builders::{id_of, uid};
 
-/// The draws the ancestry property checks make, from the shared seeded generator.
 struct Rng(beadroll_test_support::values::Rng);
 
 impl Rng {
@@ -21,15 +17,11 @@ impl Rng {
         usize::try_from(self.next() % u64::try_from(n).unwrap()).unwrap()
     }
 
-    /// True with probability `tenths` in ten.
     fn chance(&mut self, tenths: u64) -> bool {
         self.next() % 10 < tenths
     }
 }
 
-/// 1,500 comments on six machines, every third in an attempt file (unsequenced, as a conditional edit
-/// made with a claim is): `saw` answers exactly the graph's ancestry, and the export does not depend
-/// on the order the machines' journals are read in.
 #[test]
 fn mixed_detached_ownership_ancestry_matches_exact_graph() {
     let mut rng = Rng(beadroll_test_support::values::Rng::new(71029));
@@ -62,7 +54,7 @@ fn mixed_detached_ownership_ancestry_matches_exact_graph() {
             json!({"text": (text.as_str())}),
         );
         if n % 3 == 0 {
-            detached.insert(id_of(&event).to_owned()); // a conditional edit shares ownership-file placement
+            detached.insert(id_of(&event).to_owned());
         }
         let mut past: BTreeSet<usize> = deps.iter().copied().collect();
         for d in &deps {

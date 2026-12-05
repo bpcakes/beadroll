@@ -1,21 +1,8 @@
-//! G29: an error saving local state after remote acceptance must retain the receipt needed to
-//! recognise a retry. These `rust_only` tests inject `atomic-write:<part>@always=errno(ENOSPC)`
-//! for metadata or another machine's segment. `BEAD_TEST_CRASH_AFTER_PUSH` (exit 99) supplies the
-//! lost acknowledgement before retry.
-//!
-//! G29: coordinated() drops the attempt and its receipt, then writes meta.json; publish_soon
-//! catches BeadError only. So an OSError (a full volume) after the remote accepted a command is
-//! reported as IO, which `bead prime` documents as "nothing half-done": the release or close has
-//! happened, and the receipt that would let a retry recognise it is already gone.
-
 use crate::hardening::status_and_owner;
 use beadroll_test_support::{Machine, Run, Sandbox, parse_json, printed_id};
 
-/// The failpoint path part of the workspace's `meta.json` (the driver's `G29_FULL=meta`).
 const META: &str = "/meta.json";
 
-/// Machine a, which initialised the tracker (prefix `gf`), and machine
-/// `obs`, which observes the remote.
 fn set_up(sandbox: &Sandbox) -> (Machine, Machine) {
     let (a, obs) = (
         crate::rust_only(sandbox, "a"),
@@ -25,40 +12,30 @@ fn set_up(sandbox: &Sandbox) -> (Machine, Machine) {
     (a, obs)
 }
 
-/// `full`: `bead ARGV` on a, every write of a target whose path holds `part` failing with
-/// ENOSPC, as a full volume fails it.
 fn full(a: &Machine, part: &str, argv: &[&str]) -> Run {
     let failpoints = format!("atomic-write:{part}@always=errno(ENOSPC)");
     a.cmd(argv).env("BEAD_FAILPOINTS", failpoints).run()
 }
 
-/// `remote`: the issue `key` as the remote has it, which `obs` syncs to see.
 fn remote(obs: &Machine, key: &str) -> (String, Option<String>) {
     obs.bead(["sync"]);
     status_and_owner(obs, key)
 }
 
-/// The bytes of a's `meta.json`. While the failpoint holds, no write of it goes through: a
-/// command the remote accepted leaves it as it was, where the counts of what was published
-/// would otherwise have moved.
 fn meta(a: &Machine) -> Vec<u8> {
     std::fs::read(a.store().join("meta.json")).expect("a's meta.json")
 }
 
-/// What a run answered: its exit status and its error, for a message.
 fn answered(run: &Run) -> (i32, String) {
     (run.returncode(), run.stderr.trim().to_owned())
 }
 
-/// The id machine `m` has in its home's `replica.json`.
 fn replica(m: &Machine) -> String {
     let text = std::fs::read_to_string(m.home().join("replica.json")).expect("replica.json");
     let identity = parse_json(&text).unwrap_or_else(|error| panic!("{error}: {text}"));
     identity["id"].as_str().expect("a replica id").to_owned()
 }
 
-/// G29: failure to save metadata after remote acceptance must not report the accepted release
-/// or claiming close as an IO failure. Inject ENOSPC on every META write.
 #[test]
 fn accepted_command_is_not_reported_as_io_when_meta_cannot_be_written() {
     let sandbox = crate::sandbox();
@@ -98,8 +75,6 @@ fn accepted_command_is_not_reported_as_io_when_meta_cannot_be_written() {
     }
 }
 
-/// G29: a retry recognised from its receipt must still succeed if every subsequent META write
-/// fails with ENOSPC.
 #[test]
 fn recognised_retry_is_not_reported_as_io_when_meta_cannot_be_written() {
     let sandbox = crate::sandbox();
@@ -126,9 +101,6 @@ fn recognised_retry_is_not_reported_as_io_when_meta_cannot_be_written() {
     assert!(kept, "a write of meta.json went through");
 }
 
-/// G29: an owner's recorded close whose publication fails while pulling another machine's
-/// segment reports recorded-but-unpublished rather than an IO command failure. Inject ENOSPC
-/// for every write in machine b's journal folder.
 #[test]
 fn owner_close_whose_publish_hits_a_full_volume_is_recorded_not_failed() {
     let sandbox = crate::sandbox();
@@ -160,7 +132,6 @@ fn owner_close_whose_publish_hits_a_full_volume_is_recorded_not_failed() {
         (0, true),
         "the close was recorded, yet bead answered: {shown}"
     );
-    // every write of b's journal failed: nothing of it reached a's store
     let pulled = a.store().join(&foreign[1..]);
     assert!(
         !pulled.exists() || std::fs::read_dir(&pulled).unwrap().next().is_none(),

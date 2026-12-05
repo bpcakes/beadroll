@@ -1,7 +1,3 @@
-//! Store filesystem rules: private permissions regardless of umask, atomic whole-file writes whose
-//! names are flushed into their directories, and directory listings that distinguish absence from
-//! unreadability.
-
 pub(crate) mod abandoned;
 mod directory;
 mod locked;
@@ -28,41 +24,25 @@ use crate::error::Error;
 use crate::failpoint::Failpoints;
 use crate::memo::FileKey;
 
-/// How much of an atomic write is flushed to disk before it returns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Durability {
-    /// Nothing: a cache that a crash may lose, cut or zero, and that is made again.
     Cache,
-    /// The file before the rename, so that a crash leaves the old file or the new one whole, but
-    /// not its name after it, so that a power loss may leave the old one: the journal memo, which
-    /// no sum guards against a torn file but which nothing depends on.
     Whole,
-    /// The file before the rename and its directory after it ([`flush_parent`]), so that a crash
-    /// leaves the old file or the new one and, once the write has returned, a power loss leaves
-    /// the new one, as far as `fsync(2)` reaches: every Format 1 file.
     Durable,
 }
 
-/// When a durable installation flushes its directory.
 pub(crate) enum Naming<'a> {
-    /// Before the installation returns.
     Now,
-    /// When this batch is flushed, once for every file installed in the directory.
     Batch(&'a mut Unflushed),
 }
 
-/// Permissions for an atomic write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileMode {
-    /// The caller's umask, like any other file in the checkout.
     Checkout,
-    /// 0600, as every store file is.
     Private,
 }
 
 impl FileMode {
-    /// The permission bits a file of this mode is created with, before the umask: 0666 for a
-    /// checkout's file, 0600 for the store's.
     pub const fn bits(self) -> u32 {
         match self {
             FileMode::Checkout => 0o666,
@@ -71,34 +51,16 @@ impl FileMode {
     }
 }
 
-/// `path` and any missing parents made as 0700 (less the umask, as `mkdir` gives it), each flushed
-/// into the directory above it so that a power loss does not take it back with the files later
-/// installed in it ([`flush_parent`], the failpoint `dir-flush:<part>` naming the directory made).
-/// A race loser is fine and flushes the winner's directory too; a file in the way is an error.
 pub fn private_dirs(path: &Path, failpoints: &Failpoints) -> Result<(), Error> {
     directory::made_dirs(path, 0o700, failpoints)
 }
 
-/// A directory only its owner can enter: the store and everything beneath it, made as
-/// [`private_dirs`] makes it.
 pub fn private_dir(path: &Path, failpoints: &Failpoints) -> Result<(), Error> {
     private_dirs(path, failpoints)?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
         .map_err(|e| IoError::at(&e, path).into())
 }
 
-/// `data` written whole to a temporary file beside `path` (`.NAME.PID.tmp`), fsynced, renamed into
-/// place, and its directory fsynced, so that once it returns a power loss leaves the new file, as
-/// far as `fsync(2)` reaches (on macOS a drive's cache may still lose it; see [`flush_parent`]).
-/// Store files are 0600; a file written with [`FileMode::Checkout`] follows the caller's umask like
-/// any other file there, as do the directories made for it, each flushed into its parent. A
-/// directory its user can write in but not read is not flushed. A write that fails before its
-/// rename leaves nothing behind; one whose
-/// directory cannot be flushed after it leaves the new file in place, reported as the IO error
-/// naming the directory. The failpoints `atomic-flush:<part>` (before the fsync),
-/// `atomic-flushed:<part>` (after it), `atomic-write:<part>` (before the rename),
-/// `atomic-written:<part>` (after it) and `dir-flush:<part>` (before the directory's fsync) fire
-/// for a target whose path holds `<part>`.
 pub fn write_atomic(
     path: &Path,
     data: &[u8],
@@ -108,8 +70,6 @@ pub fn write_atomic(
     write_atomic_parts(path, &[data], file_mode, failpoints)
 }
 
-/// [`write_atomic`] of `parts`, one after the other, as one file: a large file made of a few parts
-/// is written without first being joined in memory.
 pub(crate) fn write_atomic_parts(
     path: &Path,
     parts: &[&[u8]],
@@ -127,9 +87,6 @@ pub(crate) fn write_atomic_parts(
     .map(drop)
 }
 
-/// [`write_atomic`] of a store file whose directory's flush is left to `unflushed`, which flushes
-/// each directory once however many files were written in it: what a merge writes of the files it
-/// brings in, flushing their directories at its end.
 pub fn write_atomic_unflushed(
     path: &Path,
     data: &[u8],
@@ -147,8 +104,6 @@ pub fn write_atomic_unflushed(
     .map(drop)
 }
 
-/// [`write_atomic`] of a store file, with the identity of the file written, taken from its own
-/// descriptor once it is in place.
 pub(crate) fn write_atomic_keyed(
     path: &Path,
     data: &[u8],
@@ -165,24 +120,12 @@ pub(crate) fn write_atomic_keyed(
     Ok(file.metadata().ok().as_ref().and_then(FileKey::of_meta))
 }
 
-/// [`write_atomic_parts`] of a store cache, without the fsync: the projection and its text file,
-/// whose every part a reader checks against a sum kept of it and which bead makes again from the
-/// journal whenever it is missing, cut, damaged or out of step with the other. Renamed into place
-/// whole, so that no reader sees it half-written; a crash may leave it lost, cut, zeroed or as it
-/// was before, and each costs a replay, where flushing it cost the
-/// command after every write as much again as the write (X05). The rename's failpoints
-/// (`atomic-write:`, `atomic-written:`) fire as for [`write_atomic`]; the flushes', with no fsync
-/// of the file or of its directory, do not. A bead killed between its write and its rename leaves
-/// the temporary file, which the projection's write-back removes, both caches' at once, before it
-/// writes either
-/// ([`abandoned`], roll-lqjj.52). Journal temporaries are not swept. An interrupted first sync
-/// can leave up to eight prepared files, with a batch reaching four MiB plus the last file's
-/// overshoot. Readers ignore these files, but later processes can leave them on disk indefinitely.
 pub(crate) fn write_cache_parts(
     path: &Path,
     parts: &[&[u8]],
     failpoints: &Failpoints,
 ) -> Result<(), Error> {
+    // Un-fsynced atomic rename: caches are checksummed and rebuilt from journals on mismatch.
     written_whole(
         path,
         parts,
@@ -194,11 +137,6 @@ pub(crate) fn write_cache_parts(
     .map(drop)
 }
 
-/// [`write_atomic`] of a store cache with no sum to find a torn file by, the journal memo: its
-/// file fsynced before the rename, so that a crash leaves the old memo or the new one whole, but
-/// not its directory after it, so that a power loss may leave the old one, which costs the next
-/// command a hash or a read of the files it no longer remembers. The failpoints fire as for
-/// [`write_atomic`] but for `dir-flush:`.
 pub(crate) fn write_cache_whole(
     path: &Path,
     data: &[u8],
@@ -215,9 +153,6 @@ pub(crate) fn write_cache_whole(
     .map(drop)
 }
 
-/// `parts` written to a temporary file beside `path`, flushed as `durable` says, and renamed into
-/// place, the file written still open: [`write_atomic_parts`], [`write_atomic_unflushed`],
-/// [`write_atomic_keyed`], [`write_cache_parts`] and [`write_cache_whole`].
 fn written_whole(
     path: &Path,
     parts: &[&[u8]],
@@ -229,7 +164,6 @@ fn written_whole(
     prepared::parts(path, parts, private, durable, failpoints)?.install_file(naming, failpoints)
 }
 
-/// `.NAME.PID.tmp` beside `path`, its name's bytes kept as they are.
 fn temporary(path: &Path) -> PathBuf {
     let name = path.file_name().unwrap_or_default();
     let mut raw = b".".to_vec();
@@ -238,13 +172,11 @@ fn temporary(path: &Path) -> PathBuf {
     path.with_file_name(OsStr::from_bytes(&raw))
 }
 
-/// Flushes `file`, open on `path`, which a failure names. Uses fsync(2), never F_FULLFSYNC.
 pub fn fsync(file: &File, path: &Path) -> Result<(), IoError> {
+    // Uses fsync(2), not F_FULLFSYNC.
     rustix::fs::fsync(file).map_err(|e| IoError::at(&io::Error::from(e), path))
 }
 
-/// A directory's entries, sorted by name. Absent is empty; one that cannot be read, or is not a
-/// directory, is an IO error, never an empty journal.
 pub fn dir_entries(folder: &Path) -> Result<Vec<PathBuf>, Error> {
     let entries = match std::fs::read_dir(folder) {
         Ok(entries) => entries,
@@ -256,14 +188,10 @@ pub fn dir_entries(folder: &Path) -> Result<Vec<PathBuf>, Error> {
         let entry = entry.map_err(|e| Error::Io(IoError::at(&e, folder)))?;
         paths.push(entry.path());
     }
-    // by name: every path is `folder` and a separator followed by one, so their bytes sort as the
-    // names do, without taking each path apart at every comparison (roll-lqjj.30)
     paths.sort_unstable_by(|a, b| a.as_os_str().cmp(b.as_os_str()));
     Ok(paths)
 }
 
-/// Sorted entries of folder whose names end with ending, including hidden names and directories.
-/// Return empty if folder is not a directory or cannot be read.
 pub fn glob_ending(folder: &Path, ending: &str) -> Vec<PathBuf> {
     if !folder.is_dir() {
         return Vec::new();
@@ -279,13 +207,10 @@ pub fn glob_ending(folder: &Path, ending: &str) -> Vec<PathBuf> {
                 .is_some_and(|name| name.as_bytes().ends_with(ending.as_bytes()))
         })
         .collect();
-    // by name, as `dir_entries` sorts
     paths.sort_unstable_by(|a, b| a.as_os_str().cmp(b.as_os_str()));
     paths
 }
 
-/// Whether the path's file name ends with `suffix` and is longer than it, so that a file named
-/// `.jsonl` alone is not a `.jsonl` file. It looks for no dot: `a.b.json` ends with `.b.json`.
 pub fn has_suffix(path: &Path, suffix: &str) -> bool {
     let Some(name) = path.file_name() else {
         return false;
@@ -294,14 +219,10 @@ pub fn has_suffix(path: &Path, suffix: &str) -> bool {
     name.len() > suffix.len() && name.ends_with(suffix.as_bytes())
 }
 
-/// The bytes of `path`, or the IO error naming it.
 pub fn read(path: &Path) -> Result<Vec<u8>, IoError> {
     std::fs::read(path).map_err(|e| IoError::at(&e, path))
 }
 
-/// The bytes of `path` up to its length when it was opened, and the identity of what was read:
-/// the open file's, up to those bytes, so that a file replaced or appended to while it was read
-/// is never taken for what was read (roll-lqjj.2).
 pub(crate) fn read_keyed(path: &Path) -> io::Result<(Vec<u8>, Option<FileKey>)> {
     let file = File::open(path)?;
     let meta = file.metadata()?;
@@ -310,9 +231,6 @@ pub(crate) fn read_keyed(path: &Path) -> io::Result<(Vec<u8>, Option<FileKey>)> 
     Ok((data, key))
 }
 
-/// At most `len` bytes of `from`, into a buffer of that length made at once: a file of 15 MB is not
-/// copied again at each doubling of its buffer. Room that cannot be had is an error to report
-/// (`OutOfMemory`), never an abort.
 fn read_up_to(from: impl Read, len: u64) -> io::Result<Vec<u8>> {
     let mut data = Vec::new();
     usize::try_from(len)
@@ -323,23 +241,16 @@ fn read_up_to(from: impl Read, len: u64) -> io::Result<Vec<u8>> {
     Ok(data)
 }
 
-/// A 128-bit sum of `bytes`, the projection's ([`beadroll_core::projection::sum`]): it finds damage
-/// and change, not forgery; the store is private.
 pub(crate) fn content_sum(bytes: &[u8]) -> [u8; 16] {
     beadroll_core::projection::sum(bytes)
 }
 
-/// A file-read, UTF-8 decode or JSON parse failure, formatted with the established diagnostic for
-/// that operation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unreadable {
-    /// The file is not there.
     Missing,
-    /// The diagnostic for an unreadable file or invalid JSON.
     Other(String),
 }
 
-/// Reads a JSON file as strict UTF-8, rejecting raw encoded surrogates, then parses its JSON.
 pub fn read_json_text(path: &Path) -> Result<Value, Unreadable> {
     let data = match std::fs::read(path) {
         Ok(data) => data,
@@ -349,14 +260,10 @@ pub fn read_json_text(path: &Path) -> Result<Value, Unreadable> {
     json_text(&data).map_err(Unreadable::Other)
 }
 
-/// [`read_json_text`], with the identity of the file read, from the descriptor it was read
-/// through: a file renamed over it meanwhile is never taken for the one read.
 pub(crate) fn read_json_keyed<T>(
     path: &Path,
     parse: impl FnOnce(&[u8]) -> Result<T, String>,
 ) -> (Result<T, Unreadable>, Option<FileKey>) {
-    // up to its length when it was opened, as `read_keyed` reads: bytes appended after are not
-    // what the identity measured
     match read_keyed(path) {
         Ok((data, key)) => {
             let read = match std::str::from_utf8(&data) {
@@ -370,7 +277,6 @@ pub(crate) fn read_json_keyed<T>(
     }
 }
 
-/// Decodes strict UTF-8 and parses JSON, returning the value or its diagnostic.
 pub fn json_text(data: &[u8]) -> Result<Value, String> {
     if let Err(error) = std::str::from_utf8(data) {
         return Err(utf8_error(data, &error));
@@ -380,12 +286,10 @@ pub fn json_text(data: &[u8]) -> Result<Value, String> {
         .map_err(|error| error.to_string())
 }
 
-/// An operating-system error about `path`, formatted as every one is: `{strerror}: {path}`.
 pub fn os_error_str(error: &io::Error, path: &Path) -> String {
     format!("{}: {}", beadroll_git::strerror(error), path.display())
 }
 
-/// The established diagnostic for invalid UTF-8 bytes.
 pub fn utf8_error(data: &[u8], error: &std::str::Utf8Error) -> String {
     let start = error.valid_up_to();
     let (end, reason) = match error.error_len() {
@@ -416,7 +320,6 @@ pub fn utf8_error(data: &[u8], error: &std::str::Utf8Error) -> String {
 mod tests {
     use super::*;
 
-    /// An unreadable file's error reads as every OS error does, `{strerror}: {path}`.
     #[test]
     fn an_unreadable_files_error_names_its_path_after_the_strerror() {
         let error = io::Error::from_raw_os_error(rustix::io::Errno::ACCESS.raw_os_error());
@@ -426,9 +329,6 @@ mod tests {
         );
     }
 
-    /// A listing is in the order of its names' bytes, which whole paths under one folder sort in
-    /// too: a name that is a prefix of another, punctuation that sorts before the folder's
-    /// separator, upper case, and bytes that are not UTF-8 where the file system takes such a name.
     #[test]
     fn a_listing_is_in_the_order_of_its_names() {
         let dir = tempfile::tempdir().unwrap();
@@ -447,8 +347,6 @@ mod tests {
         for name in names {
             match std::fs::write(dir.path().join(OsStr::from_bytes(name)), b"") {
                 Ok(()) => sorted.push(name),
-                // A file system that keeps names as UTF-8 (APFS) refuses one that is not: there
-                // the order of such names is nothing a listing can be asked for.
                 Err(error)
                     if error.raw_os_error() == Some(rustix::io::Errno::ILSEQ.raw_os_error())
                         && std::str::from_utf8(name).is_err() => {}
@@ -468,8 +366,6 @@ mod tests {
         assert_eq!(globbed, sorted);
     }
 
-    /// What a file read is taken to be is what was read: the file opened, up to the bytes read,
-    /// whatever its path names by the time anyone looks again (roll-lqjj.2, P03).
     #[test]
     fn a_file_read_is_known_by_the_file_its_bytes_came_from() {
         let dir = tempfile::tempdir().unwrap();
@@ -479,7 +375,6 @@ mod tests {
         let key = key.unwrap();
         assert_eq!(data, b"first\n");
         assert_eq!(Some(key), FileKey::of(&path));
-        // replaced whole, as a merge replaces an attempt file that differs
         let other = dir.path().join(".attempt.json.tmp");
         std::fs::write(&other, b"second\n").unwrap();
         std::fs::rename(&other, &path).unwrap();
@@ -488,8 +383,6 @@ mod tests {
         assert_eq!(read_keyed(&path).unwrap().1, Some(now));
     }
 
-    /// A file is read up to its length when opened, into room made for that length at once; a
-    /// length there is no room for is reported as an error to act on, never an abort.
     #[test]
     fn a_read_with_no_room_for_its_length_is_an_error_not_an_abort() {
         assert_eq!(read_up_to(&b"first\nmore"[..], 6).unwrap(), b"first\n");
@@ -544,8 +437,6 @@ mod tests {
         assert_eq!(error.code().as_str(), "IO");
     }
 
-    /// A file written from parts holds their bytes one after the other, an empty one among them,
-    /// as the write of them joined would (roll-lqjj.9: the text file, its header and its texts).
     #[test]
     fn a_file_written_from_parts_is_their_bytes_in_order() {
         let dir = tempfile::tempdir().unwrap();
@@ -557,8 +448,6 @@ mod tests {
         assert_eq!(names, std::slice::from_ref(&target));
     }
 
-    /// A cache is written as any store file is but for the fsync: whole, 0600, in place of the
-    /// one there or not at all, nothing left behind, and past both failpoints of an atomic write.
     #[test]
     fn a_cache_is_written_whole_or_not_at_all_and_passes_the_failpoints() {
         let dir = tempfile::tempdir().unwrap();
@@ -568,7 +457,6 @@ mod tests {
         assert_eq!(std::fs::read(&target).unwrap(), b"headtexts\n");
         let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
-        // the volume full as it is written again: the one there stays, and nothing else
         let spec = "atomic-write:-texts=errno(ENOSPC);atomic-written:-texts@always=sleep(0)";
         let failpoints = Failpoints::from_env(
             Some(OsStr::new(spec)),

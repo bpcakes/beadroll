@@ -1,5 +1,3 @@
-//! A rejected publication contributes incoming progress but not its round's confirmations.
-
 use std::path::{Path, PathBuf};
 
 use beadroll_core::json::Value;
@@ -10,7 +8,6 @@ use beadroll_test_support::{Machine, git, json, json_line};
 use super::damage_tip;
 use crate::support::{Gate, actor, alongside, sandbox, text, workspace};
 
-/// A pending twin of an already published attempt models a lost confirmation before recovery.
 fn pending_twin(store: &Path, accepted: &Path) -> PathBuf {
     let pending = store.join("pending");
     std::fs::create_dir_all(&pending).unwrap();
@@ -29,7 +26,6 @@ fn a_retry_reports_only_its_final_confirmations_and_all_incoming_events() {
     a.bead(["claim", &key]);
     a.bead(["release", &key]);
     b.bead(["sync"]);
-    // Each round receives a new sequential event; a's edit requires an actual push.
     a.bead(["create", "local edit", "--offline"]);
     b.bead(["create", "before the first merge"]);
 
@@ -63,13 +59,9 @@ fn a_retry_reports_only_its_final_confirmations_and_all_incoming_events() {
                     !first_pending.exists(),
                     "the first merge confirmed its twin"
                 );
-                // Advance the remote while a holds its old head, so its push is rejected.
                 b.bead(["create", "after the first merge"]);
             });
-            let retried = backoff.meet(done, || {
-                // The store is unlocked here; the next merge will confirm a different twin.
-                pending_twin(&ws.dir, last)
-            });
+            let retried = backoff.meet(done, || pending_twin(&ws.dir, last));
             (published, retried)
         },
     );
@@ -90,10 +82,6 @@ fn a_retry_reports_only_its_final_confirmations_and_all_incoming_events() {
     assert_eq!(a.export(), b.export());
 }
 
-/// A merge that renames a copy, then finds `sync.git` damaged reading a later file, still reports
-/// the rename once the rebuilt round succeeds: the keys a sync reports against are kept before
-/// the merge's first write. Kept as that merge ended, they were taken in the next round, after the
-/// rename, which the report then left out. (AT101)
 #[test]
 fn a_rebuilt_round_reports_the_rename_its_first_merge_made() {
     let sandbox = sandbox();
@@ -108,7 +96,6 @@ fn a_rebuilt_round_reports_the_rename_its_first_merge_made() {
     let path = sandbox.root().join("ext.jsonl");
     std::fs::write(&path, json_line(&record) + "\n").unwrap();
     let path = path.to_str().expect("a UTF-8 path");
-    // m1's import and a later create, each in a segment of its own, in that order
     m1.bead(["import", path]);
     m1.bead(["create", "later"]);
     m2.bead(["import", path, "--offline"]);
@@ -142,7 +129,6 @@ fn a_rebuilt_round_reports_the_rename_its_first_merge_made() {
         ],
         None,
     );
-    // the import's segment, the one before the last, whose create of `ex-a` renames m2's copy
     let import = (listed.lines())
         .filter(|path| path.ends_with(".jsonl") && !path.contains("/claims/") && *path != last)
         .find(|path| {
@@ -159,8 +145,6 @@ fn a_rebuilt_round_reports_the_rename_its_first_merge_made() {
         })
         .expect("m1's import segment")
         .to_owned();
-    // the last segment's blob damaged in m2's sync.git before the sync: the merge writes the
-    // import's segment, then fails reading it
     let ws = workspace(&m2, sandbox.origin(), &[]);
     let sync_git = ws.dir.join("sync.git");
     let fetch = [
@@ -181,7 +165,6 @@ fn a_rebuilt_round_reports_the_rename_its_first_merge_made() {
     let ws = workspace(&m2, sandbox.origin(), &[("BEAD_FAILPOINTS", &faults)]);
     let (result, met) = alongside(
         || synchronise(&ws, &Endpoint::at(sandbox.origin())),
-        // the first merge wrote the import's segment and failed at the last
         |done| {
             retry.meet(done, || {
                 (ws.dir.join(&import).exists(), ws.dir.join(&last).exists())
@@ -201,10 +184,6 @@ fn a_rebuilt_round_reports_the_rename_its_first_merge_made() {
     reports_the_copy_that_gave_way(&m2, sandbox.origin(), &synced.renamed);
 }
 
-/// A round that wrote nothing and was contended keeps the keys it began with: another process's
-/// sync during the backoff renames m2's copy, the retry then writes nothing, and the report says the
-/// copy moved from the key m2 had when its sync began. The keys kept only by a merge that wrote,
-/// the retry kept none and reported nothing. (AT101)
 #[test]
 fn a_retried_round_reports_against_the_keys_the_sync_began_with() {
     let sandbox = sandbox();
@@ -223,7 +202,6 @@ fn a_retried_round_reports_against_the_keys_the_sync_began_with() {
     let path = sandbox.root().join("ext.jsonl");
     std::fs::write(&path, json_line(&record) + "\n").unwrap();
     let path = path.to_str().expect("a UTF-8 path");
-    // m3's copy is made first, so m2's gives way once both are merged
     m3.bead(["import", path, "--offline"]);
     m2.bead(["import", path, "--offline"]);
     let publishing = Gate::new(&sandbox, "publishing");
@@ -237,9 +215,7 @@ fn a_retried_round_reports_against_the_keys_the_sync_began_with() {
     let (result, met) = alongside(
         || synchronise(&ws, &Endpoint::at(sandbox.origin())),
         |done| {
-            // m3 publishes while m2 holds its old head, so m2's push is rejected
             let published = publishing.meet(done, || m3.bead(["sync"]));
-            // the store is unlocked: another process's sync merges m3's copy, renaming m2's
             let retried = backoff.meet(done, || m2.bead(["sync"]));
             (published, retried)
         },
@@ -252,10 +228,6 @@ fn a_retried_round_reports_against_the_keys_the_sync_began_with() {
     reports_the_copy_that_gave_way(&m2, sandbox.origin(), &synced.renamed);
 }
 
-/// A merge that fails before it writes (`sync.git` damaged at the first blob it reads) keeps the
-/// keys the sync began with for the round the rebuild retries: another process's sync before that
-/// round renames m2's copy, the retry then writes nothing, and the report says the copy moved.
-/// Kept only by a write or by a contended round, the keys were none, and the report empty. (AT101)
 #[test]
 fn a_merge_that_fails_before_writing_keeps_the_keys_the_sync_began_with() {
     let sandbox = sandbox();
@@ -274,7 +246,6 @@ fn a_merge_that_fails_before_writing_keeps_the_keys_the_sync_began_with() {
     let path = sandbox.root().join("ext.jsonl");
     std::fs::write(&path, json_line(&record) + "\n").unwrap();
     let path = path.to_str().expect("a UTF-8 path");
-    // m3's copy is made first and published; m2's gives way once both are merged
     m3.bead(["import", path]);
     m2.bead(["import", path, "--offline"]);
     let origin = sandbox.origin().to_str().unwrap();
@@ -308,7 +279,6 @@ fn a_merge_that_fails_before_writing_keeps_the_keys_the_sync_began_with() {
         ],
         None,
     );
-    // the blob of the segment m2 has not merged, m3's import, damaged before the merge reads it
     let m3_segment = (segments.iter())
         .find(|path| !ws.dir.join(path).exists())
         .expect("a segment m2 lacks");
@@ -330,7 +300,6 @@ fn a_merge_that_fails_before_writing_keeps_the_keys_the_sync_began_with() {
     let ws = workspace(&m2, sandbox.origin(), &[("BEAD_FAILPOINTS", &faults)]);
     let (result, met) = alongside(
         || synchronise(&ws, &Endpoint::at(sandbox.origin())),
-        // between the rebuild and the retry's merge, another process syncs the store
         |done| retry.meet(done, || m2.bead(["sync"])),
     );
     assert!(met.is_some(), "the rebuilt round fetched");
@@ -342,11 +311,6 @@ fn a_merge_that_fails_before_writing_keeps_the_keys_the_sync_began_with() {
     reports_the_copy_that_gave_way(&m2, sandbox.origin(), &synced.renamed);
 }
 
-/// A key another process restores between a sync's rounds, with no rename on either side, is
-/// reported: b's copy of a's journal gives an issue a rewritten key, b's merge finds the published
-/// copy damaged before it puts it back, and another sync of b's store puts it back before the
-/// rebuilt round, which writes nothing. With no rename before or after, the report compared no key
-/// unless the round that gave way had marked it (AT101).
 #[test]
 fn a_key_restored_between_rounds_without_a_rename_is_reported() {
     let sandbox = sandbox();
@@ -371,7 +335,6 @@ fn a_key_restored_between_rounds_without_a_rename_is_reported() {
         None,
     );
     let ws = workspace(&b, sandbox.origin(), &[]);
-    // a's segment, as b holds it, with the create's key rewritten
     let segment = (listed.lines())
         .filter(|path| path.ends_with(".jsonl") && !path.contains("/claims/"))
         .find(|path| std::fs::read_to_string(ws.dir.join(path)).is_ok_and(|t| t.contains(&key)))
@@ -386,7 +349,6 @@ fn a_key_restored_between_rounds_without_a_rename_is_reported() {
     assert_ne!(rewritten, held, "the create names the key");
     std::fs::write(ws.dir.join(&segment), rewritten).unwrap();
     assert_eq!(text(&b.show(&forged)["title"]), "the issue");
-    // the published copy, damaged in b's sync.git before the merge reads it
     let sync_git = ws.dir.join("sync.git");
     let fetch = [
         "--git-dir",
@@ -430,7 +392,6 @@ fn a_key_restored_between_rounds_without_a_rename_is_reported() {
     assert!(synced.renamed.iter().any(back), "{:?}", synced.renamed);
 }
 
-/// The id of the issue `key` names in `machine`'s store now, if one does.
 fn uid_of(machine: &Machine, origin: &Path, key: &str) -> Option<String> {
     let ws = workspace(machine, origin, &[]);
     let actor = actor(machine);
@@ -444,9 +405,6 @@ fn uid_of(machine: &Machine, origin: &Path, key: &str) -> Option<String> {
     .expect("the store, read")
 }
 
-/// That `renamed` reports the copy of `ex-a` that gave way, and only it: one row moves `ex-a`, the
-/// copy it names by id is the one its new key names in `machine`'s store now, and `ex-a` names the
-/// other copy. A row naming either copy, or any key, passed before.
 fn reports_the_copy_that_gave_way(machine: &Machine, origin: &Path, renamed: &[Value]) {
     let moved: Vec<&Value> = (renamed.iter())
         .filter(|row| row.get("from").and_then(Value::as_str) == Some("ex-a"))

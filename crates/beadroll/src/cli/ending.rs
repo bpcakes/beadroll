@@ -1,8 +1,3 @@
-//! What a run does with what its command held when it answered: the state it answered from, or the
-//! transaction a write was made in. Kept until the process exits, so that nobody waits for it to
-//! be freed (roll-lqjj.32, roll-lqjj.42); freed first when the run goes on to publish, which reads
-//! a state of its own, so that no command holds two.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -15,7 +10,6 @@ use super::{Answer, Failure, Held, Line, Outcome, Tone, ended_with, finish};
 use crate::cli::{AfterCommand, RunLifetime};
 use crate::testing::{probe, tracker, tracker_without_remote, without_origin, workspace};
 
-/// An outcome that holds a probe, and the count of its being freed.
 fn holding_a_probe() -> (Outcome, Arc<AtomicUsize>) {
     let (probe, freed) = probe();
     let mut outcome = Outcome::new(Value::Null, Vec::<String>::new());
@@ -23,16 +17,12 @@ fn holding_a_probe() -> (Outcome, Arc<AtomicUsize>) {
     (outcome, freed)
 }
 
-/// How often the probe was freed by the time `ended_with` returned, and whether it said it kept it.
 fn ending(after_command: AfterCommand, run_lifetime: RunLifetime) -> (bool, usize) {
     let (outcome, freed) = holding_a_probe();
     let kept = ended_with(outcome.held, after_command, run_lifetime);
     (kept, freed.load(Ordering::SeqCst))
 }
 
-/// Kept for good (never freed, so the count stays at nought) only by a process that ends with the
-/// run and publishes nothing; freed by the time the call returns in every other case, so before
-/// whatever the run does next.
 #[test]
 fn what_a_command_held_is_kept_only_by_a_process_that_ends_with_it_and_publishes_nothing() {
     assert_eq!(
@@ -56,7 +46,6 @@ fn what_a_command_held_is_kept_only_by_a_process_that_ends_with_it_and_publishes
         crate::cli::AfterCommand::Return,
         crate::cli::RunLifetime::Process
     ));
-    // a transaction is held as a state is
     let spent: Option<Box<dyn Held>> = Some(Box::new(Spent::default()));
     assert!(ended_with(
         spent,
@@ -65,9 +54,6 @@ fn what_a_command_held_is_kept_only_by_a_process_that_ends_with_it_and_publishes
     ));
 }
 
-/// Runs `finish` on an outcome holding a probe, for a command that wrote or did not
-/// (`publication_state`), as the process ends with it or not (`run_lifetime`): what it answered,
-/// and how often the probe was freed.
 fn finishing(
     ws: &Workspace,
     publication_state: PublicationState,
@@ -82,8 +68,6 @@ fn finishing(
     )
 }
 
-/// A write that is not published (`--offline`) keeps what it held past `finish`, to the end of the
-/// process; one that goes on in its process lets go of it, and it is at the same place.
 #[test]
 fn a_write_that_is_not_published_keeps_what_it_held_when_the_process_ends_with_it() {
     let (sandbox, machine) = tracker();
@@ -110,10 +94,6 @@ fn a_write_that_is_not_published_keeps_what_it_held_when_the_process_ends_with_i
     );
 }
 
-/// What a run publishes is what its command wrote, not whatever is not `--offline`: a read, which
-/// wrote nothing and is not `--offline` either, publishes nothing, so it keeps the state it
-/// answered from to the end of the process (roll-lqjj.32). Were the flag alone to decide, every read
-/// would free its state first, and the gain of keeping it would be lost.
 #[test]
 fn a_command_that_wrote_nothing_keeps_what_it_held_though_it_is_not_offline() {
     let (sandbox, machine) = tracker();
@@ -140,10 +120,6 @@ fn a_command_that_wrote_nothing_keeps_what_it_held_though_it_is_not_offline() {
     );
 }
 
-/// A write on a tracker with no remote publishes nothing, as an offline write publishes nothing,
-/// so it keeps what it held to the end of the process as that write does, and says nothing of
-/// publishing (roll-lqjj.50). Were `--offline` alone to decide, it would free its transaction
-/// first for a publish with nowhere to go: about 83 ms at 200,000 events.
 #[test]
 fn a_write_on_a_tracker_with_no_remote_keeps_what_it_held_when_the_process_ends_with_it() {
     let (_sandbox, machine) = tracker_without_remote();
@@ -175,9 +151,6 @@ fn a_write_on_a_tracker_with_no_remote_keeps_what_it_held_when_the_process_ends_
     );
 }
 
-/// A write whose remote cannot be chosen publishes nothing either, so it keeps what it held; and
-/// it says why where a publish that failed says it, in the same words: here `.beadroll.json`
-/// names one remote where the store already coordinates through another.
 #[test]
 fn a_write_whose_remote_cannot_be_chosen_keeps_what_it_held_and_says_why() {
     let (sandbox, machine) = tracker();
@@ -208,9 +181,6 @@ fn a_write_whose_remote_cannot_be_chosen_keeps_what_it_held_and_says_why() {
     assert_eq!(lines, Some(vec![said]));
 }
 
-/// A write given `--remote` is published there, not to the tracker's own remote, and that choice
-/// decides the free as well: the transaction is let go of first, and a remote that does not answer
-/// leaves the write unpublished and says so, on a tracker with a remote and on one with none.
 #[test]
 fn a_write_given_an_unreachable_remote_tries_it_and_lets_go_of_what_it_held() {
     let (sandbox, machine) = tracker();
@@ -241,10 +211,6 @@ fn a_write_given_an_unreachable_remote_tries_it_and_lets_go_of_what_it_held() {
     }
 }
 
-/// A write that is published at once lets go of what it held before the publish begins to read the
-/// store's state, which is what the publish needs a projection of: at the failpoint where that
-/// read starts, the run is stopped and the probe has been freed already, once. Were it kept to the
-/// end of the process, this publish would hold the write's transaction beside its own.
 #[test]
 fn a_write_that_publishes_lets_go_of_what_it_held_before_the_publish_reads_a_state() {
     let (sandbox, machine) = tracker();

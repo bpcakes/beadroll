@@ -1,12 +1,6 @@
-//! `bead close --recursive ID...` closes each named issue and every issue beneath it through
-//! parent-child edges in one command, children first. Issues beneath that are deleted, or already
-//! closed with nothing to end, are left as they are; another owner's claim anywhere refuses the
-//! whole command unless `--force`. Only `close` takes the flag.
-
 use super::fixtures::ok;
 use beadroll_test_support::{Json, Machine, Sandbox, code, json_ids};
 
-/// Creates an issue titled `title` on `machine`, beneath `parent` when given: its key.
 fn create(machine: &Machine, title: &str, parent: Option<&str>) -> String {
     let mut args = vec!["create", title];
     args.extend(
@@ -19,13 +13,10 @@ fn create(machine: &Machine, title: &str, parent: Option<&str>) -> String {
     made["id"].as_str().unwrap().to_owned()
 }
 
-/// Machine a with tracker `ex` and the tree epic E, its children A and B (in that order), and A's
-/// child G: the keys E, A, B, G.
 fn tree(sandbox: &Sandbox) -> (Machine, [String; 4]) {
     tree_on(Machine::new(sandbox, "a"))
 }
 
-/// `tree` on `a`.
 fn tree_on(a: Machine) -> (Machine, [String; 4]) {
     a.bead(["init", "--prefix", "ex"]);
     let e = create(&a, "epic", None);
@@ -36,7 +27,6 @@ fn tree_on(a: Machine) -> (Machine, [String; 4]) {
     (a, [e, child_a, child_b, g])
 }
 
-/// The issue and operation of every `close` in `bead log`, in its order.
 fn closes(machine: &Machine) -> Vec<String> {
     let log = machine.bead(["log"]).unwrap();
     let rows = log.as_array().unwrap();
@@ -46,7 +36,6 @@ fn closes(machine: &Machine) -> Vec<String> {
         .collect()
 }
 
-/// The status `machine` shows for `key`.
 fn status(machine: &Machine, key: &str) -> String {
     machine.show(key)["status"].as_str().unwrap().to_owned()
 }
@@ -72,7 +61,6 @@ fn closes_the_subtree_children_first_in_one_command_and_publishes_it() {
     for key in [&e, &child_a, &child_b, &g] {
         assert_eq!(a.show(key)["close_reason"].as_str(), Some("all done"));
     }
-    // published as one local write: another machine sees all four after one sync
     let b = Machine::new(&sandbox, "b");
     b.bead(["sync"]);
     for key in [&e, &child_a, &child_b, &g] {
@@ -89,7 +77,6 @@ fn without_the_flag_close_closes_only_what_it_names() {
     for key in [&child_a, &child_b, &g] {
         assert_eq!(status(&a, key), "open", "{key}");
     }
-    // each id is still checked in turn: a claim refuses before a later id that names nothing
     ok(&a, &["claim", &child_b, "--actor", "other"]);
     let refused = a.run(["close", &child_a, &child_b, "ex-missing", "--json"]);
     assert_eq!(code(&refused), "CLAIMED_BY_OTHER", "{}", refused.stderr);
@@ -115,7 +102,6 @@ fn issues_beneath_already_closed_or_deleted_are_left_as_they_are() {
             "2 issues beneath were already closed or deleted: left as they are".to_owned(),
         ]
     );
-    // closing a deleted issue by name brings it back; beneath, it stays deleted
     assert_eq!(status(&a, &gone), "tombstone");
     assert_eq!(a.show(&g)["close_reason"].as_str(), Some("earlier"));
     assert_eq!(
@@ -123,7 +109,6 @@ fn issues_beneath_already_closed_or_deleted_are_left_as_they_are() {
         [g.as_str(), child_a.as_str(), child_b.as_str(), e.as_str()]
     );
 
-    // again: the named one answers as a plain close does, and nothing is written
     let again = a.bead(["close", "--recursive", &e]).unwrap();
     assert_eq!(json_ids(&again), [e.as_str()]);
     assert_eq!(again[0]["unchanged"].as_str(), Some("already closed"));
@@ -157,7 +142,6 @@ fn another_owners_claim_beneath_refuses_all_and_names_each_until_forced() {
             refused.stderr
         );
     }
-    // nothing written
     assert_eq!(a.bead(["log"]).unwrap().as_array().unwrap().len(), events);
     for key in [&e, &child_a] {
         assert_eq!(status(&a, key), "open", "{key}");
@@ -180,8 +164,6 @@ fn another_owners_claim_on_a_deleted_issue_beneath_refuses_too() {
     let (a, [e, child_a, _, g]) = tree(&sandbox);
     let b = Machine::new(&sandbox, "b");
     b.bead(["sync"]);
-    // b deletes g without having seen the claim other holds on it: merged, g is deleted and
-    // still claimed
     ok(&a, &["claim", &g, "--actor", "other"]);
     ok(&b, &["delete", &g, "--offline"]);
     b.bead(["sync"]);
@@ -196,7 +178,6 @@ fn another_owners_claim_on_a_deleted_issue_beneath_refuses_too() {
         refused.stderr
     );
     assert_eq!(status(&a, &child_a), "open");
-    // forced, the rest is closed and the deleted one left as it is
     let forced = a.bead(["close", "--recursive", &e, "--force"]).unwrap();
     assert!(!json_ids(&forced).contains(&g), "{forced:?}");
     assert_eq!(status(&a, &child_a), "closed");
@@ -230,7 +211,6 @@ fn a_retry_of_an_unpublished_recursive_close_publishes_the_claim_it_ended() {
     let (a, [e, child_a, child_b, g]) = tree_on(crate::rust_only(&sandbox, "a"));
     ok(&a, &["claim", &child_a]);
     let b = Machine::new(&sandbox, "b");
-    // written here, then stopped before its push
     let stopped = a
         .cmd(["close", "--recursive", &e])
         .env("BEAD_FAILPOINTS", "push.before=exit(98)")
@@ -238,8 +218,6 @@ fn a_retry_of_an_unpublished_recursive_close_publishes_the_claim_it_ended() {
     assert_eq!(stopped.returncode(), 98, "{}", stopped.stderr);
     b.bead(["sync"]);
     assert_eq!(status(&b, &child_a), "in_progress");
-    // everything is closed here now, so the retry writes nothing; it still publishes the claim
-    // it ended
     let again = ok(&a, &["close", "--recursive", &e]);
     assert!(
         again.contains("3 issues beneath were already closed or deleted"),
@@ -298,7 +276,6 @@ fn a_parent_loop_merged_from_two_machines_ends() {
     let z = create(&a, "beneath m", Some(&m));
     let b = Machine::new(&sandbox, "b");
     b.bead(["sync"]);
-    // each makes one the other's parent, unheard: merged, the two are each other's child
     ok(
         &a,
         &["dep", "add", &m, &k, "--type", "parent-child", "--offline"],

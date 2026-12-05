@@ -1,7 +1,3 @@
-//! A remote kept as it was chosen: by its name, which every command looks up again, as it looks up
-//! origin; as a URL; or as origin's own URL, which is origin. Origin is never remembered, also in
-//! another spelling of its repository an older bead saved (G25).
-
 use std::path::{Path, PathBuf};
 
 use beadroll_test_support::{Json, Machine, code, git, parse_json, path_text};
@@ -9,20 +5,16 @@ use beadroll_test_support::{Json, Machine, code, git, parse_json, path_text};
 use super::remotes::save_remote;
 use super::{commit, json, tracked_file};
 
-/// The `meta.json` of the store at `path`, as `init` printed it.
 fn meta(path: &str) -> Json {
     let body = std::fs::read_to_string(Path::new(path).join("meta.json")).expect("a meta.json");
     parse_json(&body).expect("valid JSON")
 }
 
-/// Whether the repository at `remote` holds a tracker.
 fn holds_tracker(remote: &Path) -> bool {
     let refs = ["--git-dir", path_text(remote), "for-each-ref", "refs/beads"];
     !git(refs, None).is_empty()
 }
 
-/// A remote chosen by its name is remembered by it, and the commands after look its URL up again,
-/// as they look origin's up: `git remote set-url` takes the tracker's remote with it.
 #[test]
 fn a_remote_chosen_by_its_name_follows_its_url() {
     let sandbox = crate::sandbox();
@@ -38,9 +30,6 @@ fn a_remote_chosen_by_its_name_follows_its_url() {
     assert!(holds_tracker(&second), "a write did not follow the name");
 }
 
-/// `sync --remote` given origin's own push URL, which a `pushInsteadOf` rule rewrites when it is
-/// given alone: it is origin, pushed to as `git push origin` pushes there, without the rule, and
-/// forgotten as origin is, so the writes after go there too.
 #[test]
 fn origins_own_url_given_is_reached_as_origin() {
     let sandbox = crate::sandbox();
@@ -62,9 +51,6 @@ fn origins_own_url_given_is_reached_as_origin() {
     assert_eq!(meta(&store)["remote"], Json::Null, "origin was remembered");
 }
 
-/// A remote given as origin's repository spelled otherwise (https where origin is ssh), as an
-/// older bead saved it before origin changed spelling: it is origin, never remembered, unless a
-/// rule rewrites that spelling, which can send it elsewhere.
 #[test]
 fn origin_spelled_otherwise_is_origin_unless_a_rule_rewrites_it() {
     let sandbox = crate::sandbox();
@@ -84,9 +70,6 @@ fn origin_spelled_otherwise_is_origin_unless_a_rule_rewrites_it() {
     assert_eq!(remembered(&b), Json::Str(https.into()));
 }
 
-/// `init --tracked --remote` given origin's repository spelled otherwise (`file://` before its
-/// path), which a rule rewrites to another repository: a URL of its own, stored as typed and
-/// reached where git takes it, never taken for origin by its spelling.
 #[test]
 fn origins_path_spelled_as_a_url_is_a_url_of_its_own() {
     let sandbox = crate::sandbox();
@@ -108,9 +91,6 @@ fn origins_path_spelled_as_a_url_is_a_url_of_its_own() {
     );
 }
 
-/// A store that goes through a repository, whose `.beadroll.json` is changed to another whose path
-/// differs only by `.git`, which the URL-derived id's spellings would take for the same: another
-/// repository, another choice; refused (`CONFIG`).
 #[test]
 fn a_tracked_path_one_dot_git_apart_is_a_change() {
     let sandbox = crate::sandbox();
@@ -139,15 +119,10 @@ fn a_tracked_path_one_dot_git_apart_is_a_change() {
     );
 }
 
-/// A tracked remote's name that git rewrites to a relative path (`url."../".insteadOf`), in a store
-/// an older bead left with the path it led to saved, run in a subdirectory: git's answers for the
-/// name are read from the top of the checkout, where git reaches the remote, so the saved path is
-/// still that remote.
 #[test]
 fn a_name_rewritten_to_a_relative_path_is_compared_from_the_top() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a");
-    // the checkout is the sandbox's `a-main`, beside tracker.git
     let tracker = sandbox.bare("tracker.git");
     commit(&a, &["config", "url.../.insteadOf", "company:"]);
     commit(&a, &["remote", "add", "tracker", "company:tracker.git"]);
@@ -160,9 +135,6 @@ fn a_name_rewritten_to_a_relative_path_is_compared_from_the_top() {
     assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
 }
 
-/// Origin configured as a relative path that a rule rewrites (`url.<base>.insteadOf`): bead
-/// reaches it as `git push origin` does, by the spelling configured, which git rewrites, whether
-/// origin is named or nothing is, so a write after `init --remote origin` goes where it went.
 #[test]
 fn origin_is_reached_as_configured_where_a_rule_rewrites_it() {
     let sandbox = crate::sandbox();
@@ -190,14 +162,10 @@ fn origin_is_reached_as_configured_where_a_rule_rewrites_it() {
     );
 }
 
-/// Origin configured as a relative path, and `--remote` given that path made absolute, which a rule
-/// rewrites to another repository: not origin's spelling, so a URL of its own, reached where git
-/// takes it, never at origin.
 #[test]
 fn origins_relative_path_made_absolute_is_a_url_of_its_own() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a");
-    // the checkout is the sandbox's `a-main`, beside coord.git
     let coord = sandbox.bare("coord.git");
     commit(&a, &["remote", "set-url", "origin", "../coord.git"]);
     json(&a, &["init", "--prefix", "ex"]);
@@ -211,9 +179,6 @@ fn origins_relative_path_made_absolute_is_a_url_of_its_own() {
     );
 }
 
-/// A tracked remote's name configured with a password in its URL, in a store an older bead left
-/// with the URL it led to saved without the password, as it saved every URL: git's answers for the
-/// name are read without it too, so the saved URL is still that remote.
 #[test]
 fn a_saved_url_for_a_name_with_a_password_is_still_that_remote() {
     let sandbox = crate::sandbox();

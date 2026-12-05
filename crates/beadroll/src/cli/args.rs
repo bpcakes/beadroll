@@ -1,5 +1,3 @@
-//! The arguments each command takes, built from what the command line parsed.
-
 use std::ffi::{OsStr, OsString};
 
 use beadroll_core::json::Int;
@@ -8,7 +6,6 @@ use beadroll_sync::NetworkMode;
 use super::parse::Namespace;
 use crate::commands;
 
-/// `list`'s arguments.
 pub(super) fn list_args(ns: &Namespace) -> commands::ListArgs {
     commands::ListArgs {
         status: ns.texts("status").to_vec(),
@@ -21,7 +18,6 @@ pub(super) fn list_args(ns: &Namespace) -> commands::ListArgs {
     }
 }
 
-/// `create`'s arguments.
 pub(super) fn create_args(ns: &Namespace) -> commands::CreateArgs {
     commands::CreateArgs {
         title_pos: owned(ns, "title_pos"),
@@ -35,7 +31,6 @@ pub(super) fn create_args(ns: &Namespace) -> commands::CreateArgs {
     }
 }
 
-/// The arguments `close`, `reopen` and `delete` share, the network and remote among them.
 pub(super) fn transition_args(ns: &Namespace) -> commands::TransitionArgs {
     commands::TransitionArgs {
         ids: ns.texts("ids").to_vec(),
@@ -47,7 +42,6 @@ pub(super) fn transition_args(ns: &Namespace) -> commands::TransitionArgs {
     }
 }
 
-/// `update`'s arguments, with the command line as its receipt names it.
 pub(super) fn update_args(ns: &Namespace) -> commands::UpdateArgs {
     commands::UpdateArgs {
         ids: ns.texts("ids").to_vec(),
@@ -64,12 +58,10 @@ pub(super) fn update_args(ns: &Namespace) -> commands::UpdateArgs {
     }
 }
 
-/// The coordination remote `--remote` names, when the command was given one.
 pub(super) fn remote(ns: &Namespace) -> Option<OsString> {
     owned(ns, "remote")
 }
 
-/// Whether `--dry-run` previews an import (`init --import` or `import`) rather than applying it.
 pub(super) fn import_mode(ns: &Namespace) -> commands::ImportMode {
     if ns.flag("dry_run") {
         commands::ImportMode::DryRun
@@ -78,7 +70,6 @@ pub(super) fn import_mode(ns: &Namespace) -> commands::ImportMode {
     }
 }
 
-/// `init`'s arguments.
 pub(super) fn init_args(ns: &Namespace) -> commands::InitArgs {
     commands::InitArgs {
         prefix: owned(ns, "prefix"),
@@ -90,7 +81,6 @@ pub(super) fn init_args(ns: &Namespace) -> commands::InitArgs {
     }
 }
 
-/// `ready`'s arguments: one scope at most, which the parser has seen to.
 pub(super) fn ready_args(ns: &Namespace) -> commands::ReadyArgs {
     commands::ReadyArgs {
         root: owned(ns, "root"),
@@ -100,7 +90,6 @@ pub(super) fn ready_args(ns: &Namespace) -> commands::ReadyArgs {
     }
 }
 
-/// `comments`' arguments: its words, and what `add` writes.
 pub(super) fn comment_args(ns: &Namespace) -> commands::CommentArgs {
     commands::CommentArgs {
         words: ns.texts("words").to_vec(),
@@ -110,8 +99,6 @@ pub(super) fn comment_args(ns: &Namespace) -> commands::CommentArgs {
     }
 }
 
-/// The arguments `claim`, `takeover` and `release` share, with the command line as its receipt
-/// names it.
 pub(super) fn ownership_args(ns: &Namespace) -> commands::OwnershipArgs {
     commands::OwnershipArgs {
         ids: ns.texts("ids").to_vec(),
@@ -122,7 +109,6 @@ pub(super) fn ownership_args(ns: &Namespace) -> commands::OwnershipArgs {
     }
 }
 
-/// Whether the command may reach its coordination remote: not with `--offline`.
 pub(super) fn network(ns: &Namespace) -> NetworkMode {
     if ns.flag("offline") {
         NetworkMode::Offline
@@ -131,12 +117,10 @@ pub(super) fn network(ns: &Namespace) -> NetworkMode {
     }
 }
 
-/// A text argument, owned.
 pub(super) fn owned(ns: &Namespace, dest: &str) -> Option<OsString> {
     ns.text(dest).map(OsStr::to_os_string)
 }
 
-/// The fields `create` and `update` both set.
 pub(super) fn content(ns: &Namespace) -> commands::ContentArgs {
     commands::ContentArgs {
         description: owned(ns, "description"),
@@ -154,7 +138,6 @@ pub(super) fn content(ns: &Namespace) -> commands::ContentArgs {
     }
 }
 
-/// The filters `list` and `ready` share.
 pub(super) fn filters(ns: &Namespace) -> commands::FilterArgs {
     commands::FilterArgs {
         issue_type: ns.texts("type").to_vec(),

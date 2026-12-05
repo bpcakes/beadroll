@@ -1,5 +1,3 @@
-//! Public projection preparation, loading, writeback and retry against full replay.
-
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Format, Value, write};
 use beadroll_core::projection::{
@@ -62,7 +60,6 @@ fn load(state: &mut State, file: &[u8]) {
     }
 }
 
-/// A lazy producer yields the first unreadable record and keeps its remaining suffix (AU27).
 #[test]
 fn collecting_a_batch_stops_the_producer_at_the_first_unreadable_record() {
     let valid = history();
@@ -91,8 +88,6 @@ fn collecting_a_batch_stops_the_producer_at_the_first_unreadable_record() {
     }
 }
 
-/// Both forms of an attempt must reject the same record before pulling the next one
-/// or requesting texts for a readable prefix (AU28).
 #[test]
 fn attempt_admission_agrees_for_file_bytes_and_in_memory_records() {
     let mut original = project(journal(&history())).unwrap();
@@ -173,8 +168,6 @@ fn attempt_admission_agrees_for_file_bytes_and_in_memory_records() {
     }
 }
 
-/// Segments retain malformed records with readable ids for settlement. A future format
-/// with a valid payload also passes attempt admission and is judged during replay.
 #[test]
 fn admission_preserves_segment_and_format_rules_for_both_sources() {
     let set = Event::new(&id(3), "set").deps(&[&id(2)]).issue(&id(1));
@@ -230,8 +223,6 @@ fn admission_preserves_segment_and_format_rules_for_both_sources() {
     }
 }
 
-/// Values outside the wire representation require replay. The reader keeps signed and
-/// unsigned 64-bit integers exact and allows MAX_DEPTH levels including the event object.
 #[test]
 fn a_caller_built_record_must_round_trip_through_journal_json() {
     use beadroll_core::json::{Int, MAX_DEPTH};
@@ -249,7 +240,6 @@ fn a_caller_built_record_must_round_trip_through_journal_json() {
             .data(json!({"fields": {}}))
             .with("extra", extra)
             .json();
-        // Check the fixture against the actual writer and reader.
         let round_trip = write(&event, Format::COMPACT)
             .ok()
             .and_then(|line| beadroll_core::json::parse(line.as_bytes()).ok());
@@ -268,8 +258,6 @@ fn a_caller_built_record_must_round_trip_through_journal_json() {
     }
 }
 
-/// Rejecting a caller-built value must also dispose of the input the API owns, even when
-/// the batch or the projection had already been rejected (AU29).
 #[test]
 fn rejected_records_are_safe_to_discard_at_any_depth() {
     let deep = || {
@@ -320,8 +308,6 @@ fn rejected_records_are_safe_to_discard_at_any_depth() {
     ));
 }
 
-/// A complete update needs the issue's saved text. A trailing partial line or an in-memory
-/// record without an id commits the batch to replay before any text is requested (AU24).
 #[test]
 fn an_unreadable_batch_requests_no_texts_for_its_valid_prefix() {
     let mut original = project(journal(&history())).unwrap();
@@ -393,7 +379,6 @@ fn preparation_loads_only_its_batch_and_a_written_extension_reloads_as_replay() 
     assert!(next.state().issue(uid(1)).unwrap().hydrated().is_ok());
     assert!(next.state().issue(uid(2)).unwrap().hydrated().is_err());
 
-    // An append writes only the changed issue and keeps the other issue's old location.
     let write = next.prepare_append(file.len() as u64).unwrap();
     let after = write.encoded().clone();
     assert_eq!(write.generation(), generation);

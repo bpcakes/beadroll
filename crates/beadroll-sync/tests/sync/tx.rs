@@ -1,8 +1,3 @@
-//! A transaction's state while it emits ([`Tx::lend`], roll-lqjj.29): what is lent is the state
-//! before, and the next state asked for has every event emitted since, from the projection or
-//! from the journal replayed; and what a write does with its transaction once it is done
-//! ([`writing`] lets go of it, [`writing_spent`] hands it over, roll-lqjj.42).
-
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Object, Value};
 use beadroll_core::op::OpName;
@@ -13,9 +8,6 @@ use beadroll_test_support::Machine;
 
 use crate::support::{actor, comments, sandbox, text, workspace};
 
-/// Preparation preserves both destinations, including events emitted after the last cached
-/// state read. The returned state and the persisted journal must contain the same whole write.
-/// Every record of the journal comes before the attempt's first event: one after it is refused.
 #[test]
 fn preparing_a_write_keeps_sequential_and_conditional_events_together() {
     let sandbox = sandbox();
@@ -50,7 +42,6 @@ fn preparing_a_write_keeps_sequential_and_conditional_events_together() {
     assert!(shown["claim"].as_object().is_some());
 }
 
-/// `{"fields": {"title": title}}`.
 fn titled(title: &str) -> Object {
     let mut fields = Object::new();
     fields.insert("title".into(), Value::from(title));
@@ -59,15 +50,11 @@ fn titled(title: &str) -> Object {
     data
 }
 
-/// The title of the issue `uid` in the transaction's state now.
 fn title(tx: &mut Tx<'_>, uid: EventId) -> String {
     let st = tx.state().expect("the state");
     st.issue(uid).expect("the issue").title().to_owned()
 }
 
-/// On a machine's first record, which the projection cannot take, the state is the journal
-/// replayed; each later emit is in the next state asked for, as on the projection, and what is
-/// lent while emitting is the state before.
 #[test]
 fn a_lent_state_is_the_one_before_and_the_next_has_every_event() {
     let sandbox = sandbox();
@@ -102,7 +89,6 @@ fn a_lent_state_is_the_one_before_and_the_next_has_every_event() {
     }
 }
 
-/// Emits a comment on the issue `key` names and says its text.
 fn comment_on(key: &str, text: &str) -> impl FnOnce(&mut Tx<'_>) -> Result<String, Error> {
     let (key, text) = (key.to_owned(), text.to_owned());
     move |tx| {
@@ -116,9 +102,6 @@ fn comment_on(key: &str, text: &str) -> impl FnOnce(&mut Tx<'_>) -> Result<Strin
     }
 }
 
-/// A write that keeps its transaction hands over what it held, and writes exactly what `writing`
-/// does: the comment is appended to the journal, the store's lock is let go of, and a body that
-/// fails writes nothing and hands over nothing (roll-lqjj.42).
 #[test]
 fn a_write_hands_over_its_transaction_where_it_is_asked_to() {
     let sandbox = sandbox();
@@ -138,13 +121,11 @@ fn a_write_hands_over_its_transaction_where_it_is_asked_to() {
     assert!(ws.wrote(), "the write is on record");
     assert_eq!(comments(&a.show(&key)), ["kept"]);
 
-    // the lock is not held while the transaction is: another write goes through
     let said = writing(&ws, &actor, comment_on(&key, "freed")).expect("a write that frees");
     assert_eq!(said, "freed");
     assert_eq!(comments(&a.show(&key)), ["kept", "freed"]);
     drop(spent);
 
-    // a body that fails writes nothing, whichever way the write was asked
     let failing = |tx: &mut Tx<'_>| -> Result<String, Error> {
         comment_on(&key, "lost")(tx)?;
         Err(Error::Validation("refused".to_owned()))
@@ -154,8 +135,6 @@ fn a_write_hands_over_its_transaction_where_it_is_asked_to() {
     assert_eq!(comments(&a.show(&key)), ["kept", "freed"]);
 }
 
-/// Returning the state happens after the write drains the emitted records. Both incremental
-/// application and first-record replay must retain the final view through that handoff.
 #[test]
 fn a_written_state_survives_draining_and_publication_preserves_commitment() {
     let sandbox = sandbox();
@@ -199,9 +178,6 @@ fn a_written_state_survives_draining_and_publication_preserves_commitment() {
     }
 }
 
-/// A create's parent is named among that create's causes alone: a child refused (a priority of the
-/// wrong type), the comment after it builds on the heads as they were, where it named the
-/// refused create's parent too (AT100).
 #[test]
 fn a_refused_create_leaves_its_parent_out_of_the_next_events_causes() {
     let sandbox = sandbox();
@@ -246,9 +222,6 @@ fn a_refused_create_leaves_its_parent_out_of_the_next_events_causes() {
     assert!(!deps.contains(&named), "{deps:?}");
 }
 
-/// A create's parent must be an issue the transaction holds, whichever way it is emitted: a
-/// comment's event, though seen, is refused as a parent by `Tx::emit` and by a lent emitter, where
-/// it was written and replay found no parent to follow, keeping the minted key (AT100).
 #[test]
 fn a_create_whose_parent_is_no_issue_is_refused() {
     let sandbox = sandbox();
@@ -278,10 +251,6 @@ fn a_create_whose_parent_is_no_issue_is_refused() {
     .expect("a transaction");
 }
 
-/// A create under a parent is judged for its structure, as every path emits it: a key with no
-/// number after a parent part refused, where replay had no key to give its number; a child of a
-/// parent the same lent emitter made just before, and siblings of one parent, taken. Its key is
-/// the caller's to mint from the parent's (AT100).
 #[test]
 fn a_create_under_a_parent_is_judged_for_its_structure() {
     let sandbox = sandbox();
@@ -321,8 +290,6 @@ fn a_create_under_a_parent_is_judged_for_its_structure() {
     .expect("a transaction");
 }
 
-/// The data of a create of `key`, naming `parent` as its parent where one is given: an id, or any
-/// text a test needs refused.
 fn create_of(key: &str, parent: Option<&str>) -> Object {
     let mut fields = Object::new();
     fields.insert("title".into(), Value::from(key));
@@ -336,16 +303,12 @@ fn create_of(key: &str, parent: Option<&str>) -> Object {
     data
 }
 
-/// A create built on a cause that waits for one of its own makes no issue until it comes, and is
-/// no parent of a create after it in the transaction whether or not the state was read between
-/// them, where the transaction took it for one until a read applied it (AT102).
 #[test]
 fn a_create_built_on_a_waiting_cause_is_no_parent_however_the_transaction_is_read() {
     let sandbox = sandbox();
     let a = Machine::new(&sandbox, "a");
     a.bead(["init", "--prefix", "ex"]);
     let ws = workspace(&a, sandbox.origin(), &[]);
-    // a foreign event waiting for a cause no journal holds: a head no write applies beside
     let waiting = beadroll_test_support::events::id_at(1_790_000_000_001, 1);
     let missing = beadroll_test_support::events::id_at(1_790_000_000_002, 2);
     let event = beadroll_test_support::json!({
@@ -375,12 +338,6 @@ fn a_create_built_on_a_waiting_cause_is_no_parent_however_the_transaction_is_rea
     }
 }
 
-/// A transaction on a journal whose chain is broken already, every record of it set aside by
-/// replay, takes none of the creates it records there for a parent, and takes those of an attempt,
-/// in no journal's chain and applied, for a parent of the attempt's own creates (not of the
-/// journal's, appended before the attempt is published), whether or not the state was read
-/// between, as the state says once read; `writing` refuses such a journal before its body runs
-/// (AT102).
 #[test]
 fn a_create_on_a_broken_chain_is_no_parent_however_the_transaction_is_read() {
     let sandbox = sandbox();
@@ -389,7 +346,6 @@ fn a_create_on_a_broken_chain_is_no_parent_however_the_transaction_is_read() {
     a.bead(["create", "x"]);
     let replica = a.id();
     let ws = workspace(&a, sandbox.origin(), &[]);
-    // a record of this machine's built on nothing: it does not build on the one before it
     let stray = beadroll_test_support::events::id_at(1_790_000_000_001, 1);
     let event = beadroll_test_support::json!({
         "v": 1, "id": (stray.as_str()), "replica": (replica.as_str()), "deps": [],
@@ -415,7 +371,6 @@ fn a_create_on_a_broken_chain_is_no_parent_however_the_transaction_is_read() {
             Ok(())
         })
         .expect("a transaction");
-        // an attempt's create is in no journal's chain, and applies: its child is taken
         locked(&ws, || -> Result<(), Error> {
             let mut tx = Tx::new(&ws, &actor)?;
             let parent = tx
@@ -433,10 +388,6 @@ fn a_create_on_a_broken_chain_is_no_parent_however_the_transaction_is_read() {
     }
 }
 
-/// A placeholder that broke this machine's journal chain, malformed and built on nothing, is no
-/// predecessor: a create after it builds on the valid record before it and applies, and is a
-/// parent whether or not the state was read between, where every break was taken for one that
-/// sets aside each record after it (AT102).
 #[test]
 fn a_create_after_a_placeholder_that_broke_the_chain_is_a_parent() {
     let sandbox = sandbox();

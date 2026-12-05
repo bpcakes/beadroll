@@ -1,22 +1,15 @@
-//! Count bookkeeping after a successful publication must preserve a committed command's answer.
-
 use beadroll_core::json::Value;
 use beadroll_test_support::{code, json_id, parse_json};
 
 use super::super::on_remote;
 use super::{durable_inputs, json, published_three};
 
-/// How a lost ownership acknowledgement is recovered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Recovery {
-    /// The next round's merge confirms the accepted push whose reply was lost.
     RetryRound,
-    /// The command run again recognises the stopped invocation's matching receipt.
     Restart,
 }
 
-/// AG01: publication clears the pending-write flag even when saving its counts fails. Local
-/// appends, init's own publication and coordinated ownership must all retain committed success.
 #[test]
 fn a_published_write_keeps_its_result_when_saving_counts_fails() {
     for command in ["comment", "init", "claim"] {
@@ -41,7 +34,6 @@ fn a_published_write_keeps_its_result_when_saving_counts_fails() {
         let import = sandbox.root().join("extra.jsonl");
         std::fs::write(&import, "{\"id\":\"ex-imported\",\"title\":\"imported\"}\n").unwrap();
         let (mut args, fault) = match command {
-            // init first saves its chosen remote successfully; its publication saves next.
             "init" => (
                 vec![
                     "init",
@@ -71,8 +63,6 @@ fn a_published_write_keeps_its_result_when_saving_counts_fails() {
                 .unwrap()
                 .contains("write recorded locally;")
         );
-        // The remote has the new event, but the old counts remain: the save fault fired after
-        // successful publication. The command did not merely fall back to an offline write.
         let after = durable_inputs(&r.store().join("events"));
         assert_ne!(after, before, "{command}");
         for (path, bytes) in &after {
@@ -107,14 +97,11 @@ fn assert_result(command: &str, result: &Value, key: &str) {
     }
 }
 
-/// AH01: an accepted push with a lost reply is confirmed by the next round's merge, not the
-/// direct confirmation path. Its successful result survives a failed count save too.
 #[test]
 fn a_claim_recovered_after_a_lost_reply_keeps_its_result() {
     recovered_claim_keeps_result(Recovery::RetryRound);
 }
 
-/// AH01: The matching receipt of a stopped invocation is the other accepted recovery path.
 #[test]
 fn an_earlier_invocations_accepted_receipt_keeps_its_result() {
     recovered_claim_keeps_result(Recovery::Restart);
@@ -146,11 +133,8 @@ fn recovered_claim_keeps_result(restart: Recovery) {
             .env("BEAD_FAILPOINTS", "ownership.after-publish-ok=exit(97)")
             .run();
         assert_eq!(stopped.returncode(), 97, "{}", stopped.stderr);
-        // A matching accepted receipt must answer without building a new transaction.
         "ownership.before-transaction=exit(96);atomic-write:meta.json=errno(ENOSPC)"
     } else {
-        // A direct success would hit exit(95). Reaching the answer therefore proves that the
-        // accepted push lost its reply and was recovered through the next round's receipt.
         "push.reply=fail-reply;ownership.after-publish-ok=exit(95);atomic-write:meta.json=errno(ENOSPC);backoff@always=skip"
     };
     let recovered = r.cmd(args).env("BEAD_FAILPOINTS", fault).run();
@@ -184,7 +168,6 @@ fn recovered_claim_keeps_result(restart: Recovery) {
         bytes
     );
     let saved = parse_json(&std::fs::read_to_string(&meta).unwrap()).unwrap();
-    // Publication succeeded, but its metadata save did not: the second fault fired as well.
     assert_eq!(
         saved["published"],
         parse_json(&edited).unwrap()["published"]

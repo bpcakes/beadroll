@@ -1,7 +1,3 @@
-//! What bead prints, read as the tests read it.
-
-/// `text` without bead's colour codes (`ESC [`, digits and semicolons, `m`); anything else after
-/// an `ESC [` fails the test, naming where.
 pub fn uncoloured(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;

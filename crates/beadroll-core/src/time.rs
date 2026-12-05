@@ -1,18 +1,10 @@
-//! UTC timestamps derived from event ids.
-
-/// The year 2100 in milliseconds: event envelopes reject later timestamps, and timestamp
-/// rendering clamps to this ceiling.
 pub const MAX_MILLIS: u64 = 4_102_444_800_000;
 
-/// Milliseconds since 1970 formatted in UTC as `2026-10-09T15:04:05.123Z`, clamped to
-/// [`MAX_MILLIS`].
 pub fn event_time(millis: u64) -> String {
     let millis = millis.min(MAX_MILLIS);
     let (seconds, fraction) = (millis / 1000, millis % 1000);
     let (days, rest) = (seconds / 86_400, seconds % 86_400);
     let (year, month, day) = civil(days);
-    // Replay writes one for every event it applies, so it is put together digit by digit rather
-    // than through `format!`: the same text, at a fraction of the cost.
     let mut out = String::with_capacity(24);
     let parts = [
         (year, 4, '-'),
@@ -30,7 +22,6 @@ pub fn event_time(millis: u64) -> String {
     out
 }
 
-/// Appends `value` in decimal, zero-padded to `width` digits (`{value:0width$}`).
 fn padded(out: &mut String, value: u64, width: usize) {
     let mut digits = [0u8; 20];
     let (mut rest, mut count) = (value, 0);
@@ -50,7 +41,6 @@ fn padded(out: &mut String, value: u64, width: usize) {
     }
 }
 
-/// UTC seconds since the epoch formatted to whole seconds for last_sync, without a ceiling.
 pub fn utc_stamp(seconds: u64) -> String {
     let (days, rest) = (seconds / 86_400, seconds % 86_400);
     let (year, month, day) = civil(days);
@@ -62,7 +52,6 @@ pub fn utc_stamp(seconds: u64) -> String {
     )
 }
 
-/// The proleptic Gregorian date `days` after 1970-01-01 (Howard Hinnant's `civil_from_days`).
 fn civil(days: u64) -> (u64, u64, u64) {
     let z = days + 719_468;
     let era = z / 146_097;
@@ -81,7 +70,6 @@ mod tests {
 
     #[test]
     fn stamps_are_seconds_in_utc() {
-        // The UTC representation of 1760047200 seconds since the epoch.
         assert_eq!(utc_stamp(1_760_047_200), "2025-10-09T22:00:00Z");
         assert_eq!(utc_stamp(0), "1970-01-01T00:00:00Z");
         assert_eq!(utc_stamp(4_102_444_801), "2100-01-01T00:00:01Z");

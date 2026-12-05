@@ -1,9 +1,3 @@
-//! An empty store's first download. At most eight independent files are written and flushed
-//! concurrently. Installation and bookkeeping keep the ordinary merge's order, and every worker
-//! is joined before returning, including on an error; the directories installed in are flushed
-//! once each at the merge's end, as the ordinary merge's are. No existing journal or pending
-//! attempt takes this path.
-
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -40,8 +34,6 @@ impl Merging<'_, '_, '_> {
         while listing.peek().is_some() {
             let mut downloads = Vec::new();
             let mut bytes = 0;
-            // One large file may exceed the budget, as in the serial merge, but eight large
-            // files cannot multiply that peak: stop once this batch reaches four MiB.
             while downloads.len() < WIDTH && bytes < BUFFER_BYTES {
                 let Some((path, sha)) = listing.next() else {
                     break;
@@ -100,9 +92,6 @@ impl Merging<'_, '_, '_> {
     }
 }
 
-/// No target or parent may alias another target. Canonical machine names exclude dot components
-/// and case aliases on case-insensitive Unix filesystems; duplicate tree entries are refused too.
-/// The store lock creates an empty events directory, which is allowed when it is no symlink.
 fn independent_targets(events: &Path, listing: &[(Vec<u8>, String)]) -> bool {
     if !unaliased_directory(events) {
         return false;
@@ -129,14 +118,11 @@ fn independent_targets(events: &Path, listing: &[(Vec<u8>, String)]) -> bool {
 
 fn unaliased_directory(path: &Path) -> bool {
     match std::fs::symlink_metadata(path) {
-        Ok(metadata) => metadata.is_dir(), // symlink_metadata never follows a symlink
+        Ok(metadata) => metadata.is_dir(),
         Err(error) => error.kind() == std::io::ErrorKind::NotFound,
     }
 }
 
-/// Each worker prepares one distinct target. A failure remains in its slot: earlier files are
-/// installed first, later prepared files are discarded, as a sequential merge would stop there.
-/// Empty segments are not created, matching merge_segment's empty-prefix case.
 fn prepare(
     downloads: &[Download],
     failpoints: &Failpoints,

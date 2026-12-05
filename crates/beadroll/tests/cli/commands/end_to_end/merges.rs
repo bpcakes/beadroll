@@ -1,13 +1,9 @@
-//! Several machines' ordinary edits, merged: what converges, what is flagged as a conflict, and
-//! what settles it.
-
 use std::collections::BTreeSet;
 
 use beadroll_test_support::{Json, Machine, code, git, json, json_id, pool_map};
 
 use super::{column, settle, two_machines};
 
-/// The text of every value in `values`.
 fn texts(values: &[Json]) -> BTreeSet<String> {
     let text = |value: &Json| {
         value
@@ -18,16 +14,11 @@ fn texts(values: &[Json]) -> BTreeSet<String> {
     values.iter().map(text).collect()
 }
 
-/// Two machines that changed the same issues converge: a field only one of them changed takes its
-/// value, labels and comments from both are kept, and a field both changed shows the newer value,
-/// flagged with both, until a write that has seen both settles it. Checkouts stay clean, and the
-/// journal is not a branch.
 #[test]
 fn two_machines_converge_and_flag_what_both_changed() {
     let sandbox = crate::sandbox();
     let (a, b, x, y) = two_machines(&sandbox);
     assert_eq!(b.show(&x)["description"].as_str(), Some("original"));
-    // Both work offline on the same issues.
     a.bead([
         "update",
         &x,
@@ -55,12 +46,12 @@ fn two_machines_converge_and_flag_what_both_changed() {
     settle(&[&a, &b]);
     for machine in [&a, &b] {
         let issue = machine.show(&x);
-        assert_eq!(issue["title"].as_str(), Some("title from a")); // only a touched it
-        assert_eq!(issue["description"].as_str(), Some("body from b")); // only b touched it
-        assert_eq!(issue["priority"].as_i64(), Some(3)); // shown: the newer of the two
+        assert_eq!(issue["title"].as_str(), Some("title from a"));
+        assert_eq!(issue["description"].as_str(), Some("body from b"));
+        assert_eq!(issue["priority"].as_i64(), Some(3));
         let flagged = issue["conflicts"].as_object().unwrap();
         let flagged: BTreeSet<&str> = flagged.keys().map(String::as_str).collect();
-        assert_eq!(flagged, BTreeSet::from(["priority"])); // and flagged, with both values
+        assert_eq!(flagged, BTreeSet::from(["priority"]));
         let values = column(&issue["conflicts"]["priority"], "value");
         assert_eq!(values, [0, 3].map(Json::from));
         assert_eq!(issue["labels"], json!(["from-a", "from-b"]));
@@ -73,7 +64,7 @@ fn two_machines_converge_and_flag_what_both_changed() {
         let listed = machine.bead(["list"]).unwrap();
         assert_eq!(listed["issues"][0]["conflicted"], json!(["priority"]));
     }
-    a.bead(["update", &x, "--priority", "1"]); // a write that has seen both settles it
+    a.bead(["update", &x, "--priority", "1"]);
     settle(&[&a, &b]);
     for machine in [&a, &b] {
         assert_eq!(machine.show(&x)["priority"].as_i64(), Some(1));
@@ -82,13 +73,10 @@ fn two_machines_converge_and_flag_what_both_changed() {
     for cwd in [a.checkout(), b.checkout()] {
         assert_eq!(git(["status", "--porcelain"], Some(cwd)), "");
         let branches = git(["branch", "-a"], Some(cwd));
-        // the journal is not a branch
         assert_eq!(branches.matches("beads").count(), 0, "{branches}");
     }
 }
 
-/// An edit made after syncing another machine's edit of the same field replaces it, with no
-/// conflict.
 #[test]
 fn an_edit_made_after_seeing_another_is_not_a_conflict() {
     let sandbox = crate::sandbox();
@@ -104,26 +92,21 @@ fn an_edit_made_after_seeing_another_is_not_a_conflict() {
     }
 }
 
-/// Removing a label removes only the additions the remover has seen: the label another machine
-/// added again meanwhile stays, until a removal that has seen that addition too.
 #[test]
 fn removing_a_label_only_removes_what_the_remover_saw() {
     let sandbox = crate::sandbox();
     let (a, b, x, _) = two_machines(&sandbox);
     a.bead(["update", &x, "--add-label", "urgent"]);
     settle(&[&a, &b]);
-    b.bead(["update", &x, "--add-label", "urgent"]); // b re-asserts it
-    a.bead(["update", &x, "--remove-label", "urgent"]); // a removes the one addition it has seen
+    b.bead(["update", &x, "--add-label", "urgent"]);
+    a.bead(["update", &x, "--remove-label", "urgent"]);
     settle(&[&a, &b]);
     assert_eq!(a.show(&x)["labels"], json!(["urgent"]));
-    a.bead(["update", &x, "--remove-label", "urgent"]); // now a has seen every addition
+    a.bead(["update", &x, "--remove-label", "urgent"]);
     settle(&[&a, &b]);
     assert!(b.show(&x).get("labels").is_none());
 }
 
-/// Machines that set an issue's status differently flag it with both values; until a write that
-/// has seen both settles it, neither the issue nor what waits for it is ready, and it cannot be
-/// claimed.
 #[test]
 fn status_disagreement_holds_dependents_until_settled() {
     let sandbox = crate::sandbox();
@@ -137,7 +120,7 @@ fn status_disagreement_holds_dependents_until_settled() {
         let values = column(&machine.show(&x)["conflicts"]["status"], "value");
         let expected = BTreeSet::from(["closed", "deferred"].map(String::from));
         assert_eq!(texts(&values), expected);
-        assert_eq!(machine.ready(), BTreeSet::new()); // x is disputed, and y still waits for it
+        assert_eq!(machine.ready(), BTreeSet::new());
     }
     assert_eq!(code(&a.run(["claim", &x, "--json"])), "STATUS_CONFLICT");
     a.bead(["close", &x, "--reason", "confirmed done"]);
@@ -148,8 +131,6 @@ fn status_disagreement_holds_dependents_until_settled() {
     }
 }
 
-/// Two machines that give their offline children of one parent the same number: the sync that
-/// brings them together renumbers one, and every machine agrees which child is which.
 #[test]
 fn same_child_number_on_two_machines_is_renumbered_identically() {
     let sandbox = crate::sandbox();
@@ -179,9 +160,6 @@ fn same_child_number_on_two_machines_is_renumbered_identically() {
     }
 }
 
-/// An online child's create answers the key it has once its own publish has merged: another
-/// machine's child of that number published first, the create's key is the next one, never the
-/// one that now names the other machine's child, in text, `--json` and `--silent` alike.
 #[test]
 fn an_online_child_answers_the_key_its_publish_settled() {
     let sandbox = crate::sandbox();
@@ -205,9 +183,6 @@ fn an_online_child_answers_the_key_its_publish_settled() {
     );
 }
 
-/// Two machines that close one issue with different reasons, neither seeing the other's, dispute
-/// its status as two different statuses do: `show` lists each close with its reason, what depends
-/// on it is not ready, and a close made after seeing both settles it on every machine.
 #[test]
 fn closes_with_different_reasons_are_a_conflict_a_new_close_settles() {
     let sandbox = crate::sandbox();
@@ -241,9 +216,6 @@ fn closes_with_different_reasons_are_a_conflict_a_new_close_settles() {
     }
 }
 
-/// Two deletes with different reasons are one tombstone, each reason kept as the delete's own: no
-/// dispute, and what depends on the issue is ready. Comparing a done status by its reason, as two
-/// closes are, held a dependent up behind a deleted issue.
 #[test]
 fn deletes_with_different_reasons_are_one_tombstone() {
     let sandbox = crate::sandbox();
@@ -261,7 +233,6 @@ fn deletes_with_different_reasons_are_one_tombstone() {
     );
 }
 
-/// Two closes with the same reason agree: nothing is disputed.
 #[test]
 fn closes_with_the_same_reason_agree() {
     let sandbox = crate::sandbox();
@@ -273,7 +244,6 @@ fn closes_with_the_same_reason_agree() {
     assert!(shown.get("conflicts").is_none(), "{shown:?}");
 }
 
-/// Three machines syncing at the same moment all succeed, and converge on everything they made.
 #[test]
 fn concurrent_sync_from_three_machines_all_succeed() {
     let sandbox = crate::sandbox();

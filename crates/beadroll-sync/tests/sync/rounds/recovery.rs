@@ -1,7 +1,3 @@
-//! Lost-acknowledgement and accepted-receipt recovery record commitment, clear the unpublished
-//! flag and persist the completed merge's remote counts before unlinking confirmed pending twins
-//! or retiring receipts.
-
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 
@@ -14,7 +10,6 @@ use beadroll_test_support::{Machine, json, skipped_as_root};
 
 use crate::support::{Gate, actor, alongside, claim_command, sandbox, text, workspace};
 
-/// Restores a directory's permissions on drop so temporary test cleanup always succeeds.
 struct RestoreMode(PathBuf, u32);
 
 impl Drop for RestoreMode {
@@ -23,7 +18,6 @@ impl Drop for RestoreMode {
     }
 }
 
-/// Writes a lexically older settled unaccepted receipt for `actor` in `ws`'s `pending/`.
 fn write_older_receipt(ws: &Workspace, actor: &Actor) -> PathBuf {
     let pending = ws.dir.join("pending");
     std::fs::create_dir_all(&pending).unwrap();
@@ -37,7 +31,6 @@ fn write_older_receipt(ws: &Workspace, actor: &Actor) -> PathBuf {
     older
 }
 
-/// Runs a coordinated mixed transaction (`Set` title to `"after"` + `Claim`) on `key`.
 fn mixed_set_and_claim(
     ws: &Workspace,
     actor: &Actor,
@@ -67,9 +60,6 @@ fn mixed_set_and_claim(
     )
 }
 
-/// When a mixed write's lost acknowledgement is recovered by the next round's merge, the
-/// unpublished flag is cleared and merged remote counts are saved before retiring older deferred
-/// receipts; if that retirement fails, the attempt's own receipt stays on disk for retry.
 #[test]
 fn a_recovered_mixed_write_clears_unpublished_before_receipt_cleanup_fails() {
     let sandbox = sandbox();
@@ -99,8 +89,6 @@ fn a_recovered_mixed_write_clears_unpublished_before_receipt_cleanup_fails() {
     let (result, met) = alongside(
         || mixed_set_and_claim(&ws, &actor, &signature, &key),
         |done| {
-            // Replace the older receipt with a directory between rounds so retiring it fails
-            // portably (even as root) during Recovery::check.
             gate.meet(done, || {
                 std::fs::remove_file(&older).unwrap();
                 std::fs::create_dir(&older).unwrap();
@@ -149,9 +137,6 @@ fn a_recovered_mixed_write_clears_unpublished_before_receipt_cleanup_fails() {
     assert!(b.show(&key).get("claim").is_some());
 }
 
-/// Making `pending/` read-only during backoff after a lost push reply prevents unlinking the
-/// confirmed pending `.json` twin, yet recovery must still record commitment and save the
-/// completed merge's remote counts before returning `IO`.
 #[test]
 fn a_recovered_lost_acknowledgement_records_confirmation_when_pending_is_read_only() {
     if skipped_as_root("chmod 0500 on pending/ does not block unlink as root") {
@@ -213,8 +198,6 @@ fn a_recovered_lost_acknowledgement_records_confirmation_when_pending_is_read_on
     assert_eq!(pending_files(&ws).len(), 1);
     assert_eq!(glob_ending(&pending, ".command").len(), 1);
 
-    // Restoring `pending/` permissions lets a fresh retry recognise the accepted receipt and clean
-    // up both the leftover pending `.json` twin and the `.command` receipt.
     let retry = workspace(
         &a,
         sandbox.origin(),
@@ -239,9 +222,6 @@ fn a_recovered_lost_acknowledgement_records_confirmation_when_pending_is_read_on
     assert!(b.show(&key).get("claim").is_some());
 }
 
-/// For a mixed write whose push reply was lost, making `pending/` read-only during backoff must
-/// still clear `ws.wrote()` and save the merged remote counts before failing on pending-twin
-/// cleanup.
 #[test]
 fn a_recovered_mixed_write_clears_unpublished_when_pending_is_read_only() {
     if skipped_as_root("chmod 0500 on pending/ does not block unlink as root") {
@@ -322,9 +302,6 @@ fn a_recovered_mixed_write_clears_unpublished_when_pending_is_read_only() {
     assert!(b.show(&key).get("claim").is_some());
 }
 
-/// A fresh retry of an accepted claim whose confirmed pending `.json` twin, older receipt and a
-/// malformed receipt are still in a read-only `pending/` must still record commitment and save the
-/// completed merge's remote counts before returning `IO`, and finish cleanly once writable again.
 #[test]
 fn a_recognised_retry_records_confirmation_when_pending_is_read_only_with_twin_and_stale_receipts()
 {
@@ -398,10 +375,6 @@ fn a_recognised_retry_records_confirmation_when_pending_is_read_only_with_twin_a
     assert!(glob_ending(&pending, ".command").is_empty());
 }
 
-/// If receipt classification fails on an unrelated unreadable `.command` file after the merge
-/// verified a confirmed attempt, the verified pending `.json` twin is still removed so `bead show`
-/// and `bead info` do not report a confirmed claim as unconfirmed, while both the original `IO`
-/// error and the accepted `.command` receipt are preserved for retry.
 #[test]
 fn an_unreadable_receipt_still_drops_confirmed_pending_twins() {
     if skipped_as_root("chmod 0000 on a receipt does not block reads as root") {
@@ -473,7 +446,6 @@ fn an_unreadable_receipt_still_drops_confirmed_pending_twins() {
         "unreadable receipt must not be deleted"
     );
 
-    // Once the unrelated unreadable receipt is cleared, retrying recognises the accepted receipt.
     std::fs::remove_file(&unreadable).unwrap();
     let clean = workspace(
         &a,
