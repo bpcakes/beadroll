@@ -294,3 +294,58 @@ fn non_utf8_remote_reported_by_info_and_snapshot_cannot_match_a_question_mark_pa
         unchanged.stderr
     );
 }
+
+#[test]
+fn malformed_credential_bearing_remote_expectations_never_leak_secrets() {
+    let sandbox = crate::sandbox();
+    let a = Machine::new(&sandbox, "a");
+    a.bead(["init", "--prefix", "ex"]);
+    let cases = [
+        (
+            " https://user:leadingsecret@example.com/org/repo.git",
+            "leadingsecret",
+        ),
+        (
+            "bad https://user:prefixedsecret@example.com/org/repo.git",
+            "prefixedsecret",
+        ),
+        (
+            "a::b::c://user:triplesecret@example.com/org/repo.git",
+            "triplesecret",
+        ),
+        ("user:baresecret@example.com/org/repo.git", "baresecret"),
+        (
+            "example.com/org/repo.git?access_token=barequery",
+            "barequery",
+        ),
+    ];
+
+    for (expected, secret) in cases {
+        for args in [
+            &["sync", "--json", "--expect-remote", expected][..],
+            &["sync", "--expect-remote", expected][..],
+        ] {
+            let refused = a.run(args);
+            assert_eq!(refused.returncode(), 1, "{}", refused.stderr);
+            if args.contains(&"--json") {
+                assert_eq!(code(&refused), "EXPECTATION_MISMATCH", "{}", refused.stderr);
+            }
+            assert!(
+                !refused.stderr.contains(secret),
+                "leaked {secret:?} in {}",
+                refused.stderr
+            );
+        }
+    }
+
+    git(["remote", "remove", "origin"], Some(a.checkout()));
+    for (expected, secret) in cases {
+        let refused = a.run(["sync", "--json", "--expect-remote", expected]);
+        assert_eq!(code(&refused), "EXPECTATION_MISMATCH", "{}", refused.stderr);
+        assert!(
+            !refused.stderr.contains(secret),
+            "leaked {secret:?} with no remote in {}",
+            refused.stderr
+        );
+    }
+}

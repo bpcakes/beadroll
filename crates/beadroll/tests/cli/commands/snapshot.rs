@@ -48,6 +48,7 @@ fn snapshot_says_what_info_says_and_details_every_issue_as_show_does() {
         "frontier",
         "pending_ownership",
         "waiting_events",
+        "integrity",
     ] {
         assert_eq!(snapshot[member], info[member], "{member}");
     }
@@ -580,4 +581,64 @@ fn snapshot_counts_unpublished_events_from_the_same_state_as_issues() {
     assert_eq!(snapshot["events"], json!(2), "{snapshot:?}");
     assert_eq!(snapshot["unpublished"], json!(2), "{snapshot:?}");
     assert_eq!(issues(&snapshot).len(), 1, "{snapshot:?}");
+}
+
+#[test]
+fn snapshot_reports_quarantined_events_under_integrity_as_info_does() {
+    let sandbox = crate::sandbox();
+    let a = Machine::new(&sandbox, "a");
+    a.bead(["init", "--prefix", "ex"]);
+    let first = key(a.bead(["create", "First"]));
+    let before = a.bead(["snapshot"]).unwrap();
+    let replica = before["machine"].as_str().unwrap().to_owned();
+    let head = before["frontier"][0].as_str().unwrap().to_owned();
+    let uid = issues(&before)[0]["uid"].as_str().unwrap().to_owned();
+    let segment = a.store().join("events").join(&replica).join("000001.jsonl");
+    let unknown = json!({
+        "v": 1,
+        "id": "019fffff-ffff-7fff-8000-000000000001",
+        "replica": replica,
+        "deps": [head],
+        "actor": {"name": "future"},
+        "op": "future_op",
+        "issue": uid,
+        "data": {}
+    });
+    let mut contents = std::fs::read_to_string(&segment).unwrap();
+    contents.push_str(&json_line(&unknown));
+    contents.push('\n');
+    std::fs::write(&segment, contents).unwrap();
+
+    let snapshot = a.bead(["snapshot"]).unwrap();
+    let info = a.bead(["info"]).unwrap();
+    assert_eq!(snapshot["integrity"], info["integrity"]);
+    assert_eq!(
+        snapshot["integrity"].as_array().map(<[Json]>::len),
+        Some(1),
+        "{snapshot:?}"
+    );
+    assert_eq!(snapshot["waiting_events"], json!(0));
+    assert_eq!(issues(&snapshot)[0]["id"], Json::from(first.as_str()));
+}
+
+#[test]
+fn human_snapshot_reports_summary_without_reading_text_cache() {
+    let sandbox = crate::sandbox();
+    let a = Machine::new(&sandbox, "a");
+    a.bead(["init", "--prefix", "ex"]);
+    a.bead(["create", "First", "--description", "a body"]);
+    a.bead(["snapshot"]).unwrap();
+
+    let texts = a.store().join("projection-texts");
+    assert!(texts.exists(), "{}", texts.display());
+    std::fs::remove_file(&texts).unwrap();
+
+    let human = a.run(["snapshot"]);
+    assert_eq!(human.returncode(), 0, "{}", human.stderr);
+    assert!(human.stdout.contains("issues: 1"), "{}", human.stdout);
+    assert!(
+        !texts.exists(),
+        "human snapshot should not need or rebuild {}",
+        texts.display()
+    );
 }

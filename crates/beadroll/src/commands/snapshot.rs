@@ -7,13 +7,13 @@ use beadroll_core::projection::Projection;
 use beadroll_core::state::State;
 use beadroll_core::text::{printed_text, str_of};
 use beadroll_store::{
-    FileKey, MetadataRead, Workspace, layout, load_pending_files, pending_files_strict,
-    projection_hydrated, replica_id,
+    FileKey, MetadataRead, PendingLoaded, Sourced, Workspace, layout, load_pending_files,
+    pending_files_strict, projection_hydrated, projection_sourced, replica_id,
 };
 use beadroll_sync::unpublished_count_from;
 
 use super::info::{name_shown, pending_ids, remote_value};
-use super::{Context, Failure, Outcome, need_tracker};
+use super::{Context, Failure, Outcome, OutputMode, need_tracker};
 
 const CONSISTENT_READS: usize = 4;
 
@@ -39,7 +39,7 @@ pub(crate) fn snapshot(ctx: &Context<'_>) -> Result<Outcome, Failure> {
         meta,
         remote,
         unpublished,
-    } = consistent_state(ws)?;
+    } = consistent_state(ws, ctx.output)?;
     let mut result = Object::new();
     result.insert("workspace".into(), Value::from(ws.id.as_str()));
     result.insert(
@@ -59,21 +59,49 @@ pub(crate) fn snapshot(ctx: &Context<'_>) -> Result<Outcome, Failure> {
     result.insert("frontier".into(), Value::Array(frontier));
     result.insert("pending_ownership".into(), pending_ids(&pending));
     result.insert("waiting_events".into(), Value::from(waiting_events));
-    let mut lines: Vec<String> = (result.iter())
-        .map(|(key, value)| format!("{key}: {}", str_of(value)))
-        .collect();
-    let issues = issues(&st)?;
-    lines.push(format!("issues: {}", issues.len()));
-    result.insert("issues".into(), Value::Array(issues));
-    Ok(Outcome::new(result, lines)
-        .with_unpublished(unpublished)
-        .answered_from(st))
+    let integrity: Vec<Value> = st.integrity().iter().map(Value::from).collect();
+    result.insert("integrity".into(), Value::Array(integrity));
+    match ctx.output {
+        OutputMode::Json => {
+            let issues = issues(&st)?;
+            result.insert("issues".into(), Value::Array(issues));
+            Ok(Outcome::new(result, Vec::<String>::new())
+                .with_unpublished(unpublished)
+                .answered_from(st))
+        }
+        OutputMode::Human => {
+            let mut lines: Vec<String> = (result.iter())
+                .map(|(key, value)| format!("{key}: {}", str_of(value)))
+                .collect();
+            lines.push(format!("issues: {}", st.issues().count()));
+            Ok(Outcome::new(Value::Null, lines)
+                .with_unpublished(unpublished)
+                .answered_from(st))
+        }
+    }
 }
 
 struct ReadMeta {
     meta: Arc<Metadata>,
     remote: Value,
     unpublished: Option<Int>,
+}
+
+enum LockedRead {
+    Ready(PendingLoaded, Sourced, ReadMeta),
+    Failed {
+        error: Failure,
+        _loaded: Option<PendingLoaded>,
+        _sourced: Option<Sourced>,
+    },
+}
+
+fn load_projection(ws: &Workspace, output: OutputMode) -> Result<Sourced, Failure> {
+    let sourced = match output {
+        OutputMode::Json => projection_hydrated(ws)?,
+        OutputMode::Human => projection_sourced(ws)?,
+    };
+    Ok(sourced)
 }
 
 fn read_meta(ws: &Workspace) -> Result<ReadMeta, Failure> {
@@ -94,12 +122,50 @@ fn read_meta(ws: &Workspace) -> Result<ReadMeta, Failure> {
     })
 }
 
-fn consistent_state(ws: &Workspace) -> Result<SnapshotState, Failure> {
+fn locked_read(ws: &Workspace, output: OutputMode) -> LockedRead {
+    let loaded = match load_pending_files(ws) {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            return LockedRead::Failed {
+                error: error.into(),
+                _loaded: None,
+                _sourced: None,
+            };
+        }
+    };
+    let sourced = match load_projection(ws, output) {
+        Ok(sourced) => sourced,
+        Err(error) => {
+            return LockedRead::Failed {
+                error,
+                _loaded: Some(loaded),
+                _sourced: None,
+            };
+        }
+    };
+    if let Err(error) = need_tracker(sourced.state()) {
+        return LockedRead::Failed {
+            error,
+            _loaded: Some(loaded),
+            _sourced: Some(sourced),
+        };
+    }
+    match read_meta(ws) {
+        Ok(read) => LockedRead::Ready(loaded, sourced, read),
+        Err(error) => LockedRead::Failed {
+            error,
+            _loaded: Some(loaded),
+            _sourced: Some(sourced),
+        },
+    }
+}
+
+fn consistent_state(ws: &Workspace, output: OutputMode) -> Result<SnapshotState, Failure> {
     let meta_path = ws.dir.join(layout::META);
     for _ in 0..CONSISTENT_READS {
         let meta_before = FileKey::of(&meta_path);
         let loaded = load_pending_files(ws)?;
-        let sourced = projection_hydrated(ws)?;
+        let sourced = load_projection(ws, output)?;
         need_tracker(sourced.state())?;
         let read = read_meta(ws)?;
         if sourced.is_current(ws)
@@ -113,15 +179,19 @@ fn consistent_state(ws: &Workspace) -> Result<SnapshotState, Failure> {
             ));
         }
     }
-    let (projected, attempts, read) = {
+    let locked = {
         let _guard = ws.lock()?;
-        let loaded = load_pending_files(ws)?;
-        let sourced = projection_hydrated(ws)?;
-        need_tracker(sourced.state())?;
-        let read = read_meta(ws)?;
-        (sourced.into_projection(), loaded.attempts, read)
+        locked_read(ws, output)
     };
-    Ok(finish_snapshot(projected, attempts, read))
+    let (loaded, sourced, read) = match locked {
+        LockedRead::Ready(loaded, sourced, read) => (loaded, sourced, read),
+        LockedRead::Failed { error, .. } => return Err(error),
+    };
+    Ok(finish_snapshot(
+        sourced.into_projection(),
+        loaded.attempts,
+        read,
+    ))
 }
 
 fn finish_snapshot(

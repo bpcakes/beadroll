@@ -3,7 +3,7 @@ use std::os::unix::ffi::OsStrExt as _;
 
 use beadroll_core::code::Code;
 use beadroll_core::text::repr_bytes;
-use beadroll_git::without_password;
+use beadroll_git::{strip_text_bytes, without_password};
 use beadroll_sync::synchronise;
 
 use super::{Context, Failure, Outcome};
@@ -103,13 +103,77 @@ fn expect(kind: Kind, actual: &OsStr, expected: Option<&OsStr>) -> Result<(), Fa
     ))
 }
 
+enum Redaction<'a> {
+    Plain(&'a [u8]),
+    Cleaned(Vec<u8>),
+    Omitted,
+}
+
 fn shown_remote(raw: &OsStr) -> String {
-    let (clean, dropped_authority) = without_password(raw);
-    let (shown, dropped_query) = strip_url_query(clean.as_bytes());
-    if dropped_authority || dropped_query {
-        format!("{} (credentials omitted)", repr_bytes(shown))
-    } else {
-        repr_bytes(shown)
+    match redact_remote(raw) {
+        Redaction::Plain(bytes) => repr_bytes(bytes),
+        Redaction::Cleaned(bytes) => format!("{} (credentials omitted)", repr_bytes(&bytes)),
+        Redaction::Omitted => "the given remote (redacted)".to_owned(),
+    }
+}
+
+fn redact_remote(raw: &OsStr) -> Redaction<'_> {
+    let raw_bytes = raw.as_bytes();
+    let trimmed = strip_text_bytes(raw_bytes);
+    let (without_auth, dropped_auth) = without_password(OsStr::from_bytes(trimmed));
+    let (cleaned, dropped_query) = strip_url_query(without_auth.as_bytes());
+    if looks_credential_bearing(cleaned) {
+        return Redaction::Omitted;
+    }
+    if dropped_auth || dropped_query {
+        return Redaction::Cleaned(cleaned.to_vec());
+    }
+    Redaction::Plain(raw_bytes)
+}
+
+fn looks_credential_bearing(bytes: &[u8]) -> bool {
+    if let Some(scheme_end) = bytes.windows(3).position(|w| w == b"://") {
+        let prefix = &bytes[..scheme_end];
+        let rest = &bytes[scheme_end + 3..];
+        let authority_end = rest.iter().position(|b| *b == b'/').unwrap_or(rest.len());
+        let authority = &rest[..authority_end];
+        if !valid_scheme_prefix(prefix) && rest.contains(&b'@') {
+            return true;
+        }
+        if let Some(at) = authority.iter().rposition(|b| *b == b'@') {
+            let scheme = prefix
+                .windows(2)
+                .position(|w| w == b"::")
+                .map_or(prefix, |sep| &prefix[sep + 2..]);
+            if scheme.eq_ignore_ascii_case(b"http")
+                || scheme.eq_ignore_ascii_case(b"https")
+                || authority[..at].contains(&b':')
+            {
+                return true;
+            }
+        }
+    } else if let Some(at) = bytes.iter().position(|b| *b == b'@') {
+        let before_at = &bytes[..at];
+        if before_at.contains(&b':') && !before_at.contains(&b'/') {
+            return true;
+        }
+    }
+    bytes
+        .iter()
+        .position(|b| *b == b'?')
+        .is_some_and(|query| bytes[query + 1..].contains(&b'='))
+}
+
+fn valid_scheme_prefix(prefix: &[u8]) -> bool {
+    let is_word = |word: &[u8]| {
+        word.first().is_some_and(u8::is_ascii_alphabetic)
+            && word[1..]
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-'))
+    };
+    match prefix.windows(2).position(|w| w == b"::") {
+        Some(sep) => is_word(&prefix[..sep]) && is_word(&prefix[sep + 2..]),
+        None => is_word(prefix),
     }
 }
 
