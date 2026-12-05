@@ -2,44 +2,60 @@ use beadroll_core::json::Value;
 use beadroll_core::projection::Record;
 use beadroll_store::{Workspace, append_events};
 
+use super::deferred::{Deferred, DeferredGuard};
 use super::{Spent, Tx};
 use crate::Error;
 
-pub(crate) struct PreparedWrite {
+pub(crate) struct PreparedWrite<'d> {
     replica: String,
     pub(crate) ownership: Vec<Value>,
-    emitted: Vec<Record>,
+    pub(super) emitted: std::vec::IntoIter<Record>,
+    deferred: &'d Deferred,
 }
 
 impl Tx<'_> {
-    pub(crate) fn prepare(self) -> (PreparedWrite, Spent) {
+    pub(crate) fn prepare<'d>(
+        mut self,
+        deferred: &'d Deferred,
+    ) -> (PreparedWrite<'d>, DeferredGuard<'d, Spent>) {
+        self.deferred = None;
+        deferred.defer_created(std::mem::take(&mut self.created));
         (
             PreparedWrite {
-                replica: self.replica,
-                ownership: self.ownership,
-                emitted: self.emitted,
+                replica: std::mem::take(&mut self.replica),
+                ownership: std::mem::take(&mut self.ownership),
+                emitted: std::mem::take(&mut self.emitted).into_iter(),
+                deferred,
             },
-            Spent {
-                materialized: self.materialized,
-            },
+            deferred.hold_spent(Spent {
+                materialized: std::mem::take(&mut self.materialized),
+            }),
         )
     }
 }
 
-impl PreparedWrite {
+impl PreparedWrite<'_> {
     pub(crate) fn append(&mut self, ws: &Workspace) -> Result<bool, Error> {
-        let sequenced = self.emitted.iter().any(|record| record.sequenced);
-        let pending = self.take_pending();
+        let sequenced = self
+            .emitted
+            .as_slice()
+            .iter()
+            .any(|record| record.sequenced);
         if sequenced {
+            let pending = (&mut self.emitted)
+                .filter(|record| record.sequenced)
+                .map(|record| record.value);
             append_events(ws, &self.replica, pending)?;
         }
         Ok(sequenced)
     }
+}
 
-    fn take_pending(&mut self) -> impl Iterator<Item = Value> + use<> {
-        std::mem::take(&mut self.emitted)
-            .into_iter()
-            .filter(|record| record.sequenced)
-            .map(|record| record.value)
+impl Drop for PreparedWrite<'_> {
+    fn drop(&mut self) {
+        self.deferred
+            .defer_records(std::mem::take(&mut self.emitted));
+        self.deferred
+            .defer_values(std::mem::take(&mut self.ownership));
     }
 }

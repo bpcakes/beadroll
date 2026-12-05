@@ -123,36 +123,29 @@ fn coordinate<E: From<Error>>(
         let round = with_lock_deferred(ws, |lock, deferred| -> Answered<E> {
             let tip = link.fetch()?;
             let mut merged = link.merge_from(tip.as_deref(), deferred)?;
-            let before = settle_before_build(
+            let stale = match settle_before_build(
                 lock,
                 &mut link,
                 &request,
                 tip.as_deref(),
                 &merged.facts,
                 &mut recovery,
-            );
-            let stale = match before {
-                Ok(BeforeBuild::Build(stale)) => stale,
-                Ok(BeforeBuild::Done(answer)) => {
-                    deferred.push_merged(merged);
-                    return Ok(answer);
-                }
-                Err(error) => {
-                    deferred.push_merged(merged);
-                    return Err(error.into());
-                }
+            )? {
+                BeforeBuild::Build(stale) => stale,
+                BeforeBuild::Done(answer) => return Ok(answer),
             };
-            let remote_counts = std::mem::take(&mut merged.facts.remote_counts);
+            let remote_counts =
+                deferred.hold_owned(std::mem::take(&mut merged.facts.remote_counts));
             ws.settings.failpoints.hit("ownership.before-transaction");
             let mut tx = Tx::on_merged(ws, actor, merged, deferred)?;
-            let built = build(&mut tx, Mode::Online).map_err(Round::Build);
-            let (prepared, retained) = tx.prepare();
-            deferred.push_spent(retained);
-            let prepared = deferred.push_prepared(prepared);
-            if built.is_err() {
-                note_fetched(ws, &remote, named, &remote_counts);
-            }
-            let answer = built?;
+            let answer = match build(&mut tx, Mode::Online) {
+                Ok(answer) => answer,
+                Err(error) => {
+                    note_fetched(ws, &remote, named, &remote_counts);
+                    return Err(Round::Build(error));
+                }
+            };
+            let (mut prepared, _retained) = tx.prepare(deferred);
             if prepared.append(ws)? {
                 ws.set_wrote(PublicationState::Unpublished);
             }

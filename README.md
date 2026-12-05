@@ -136,11 +136,13 @@ in the project specifics at the end of the generated block. Each agent then
 starts a session with `bead prime`, which reports its identity, held issues,
 workflow, and error codes.
 
-bead detects Claude Code, Codex, and Cursor session identities from their
-environments. A claim belongs to the agent thread that made it, so a new
-session holds nothing. `bead prime` names the issues other threads of the same
-agent hold on this machine, with their branch and how long each thread has been
-idle. To continue your own work in a new session:
+bead detects Claude Code, Codex, Cursor, and Antigravity CLI (`agy`) session
+identities from their environments. A claim belongs to the agent thread that
+made it, so a new session holds nothing. An Antigravity subagent acts as its
+parent conversation's thread, as a Claude Code subagent does. `bead prime`
+names the issues other threads of the same agent hold on this machine, with
+their branch and how long each thread has been idle. To continue your own work
+in a new session:
 
 ```sh
 bead takeover ID -r "same task, new session"
@@ -169,6 +171,36 @@ nothing it shows has changed. To sync what it showed and nothing
 else, it passes `bead sync --expect-remote URL --expect-ref REF` with the values
 it read: if the checkout names another remote or ref by then, the sync is
 refused with `EXPECTATION_MISMATCH` and nothing is exchanged.
+
+### Under Antigravity's sandbox
+
+`agy` runs an agent's commands in a sandbox in auto mode, its default, and with
+`--sandbox`. Tried with agy 1.5.23 and 1.5.25 in print mode on Linux:
+
+- Inside the sandbox `~` is read-only, so bead cannot write its default store
+  and fails with `Read-only file system` and the store's path (an `IO` error).
+  A `write_file` allow rule naming the store's absolute path, passed for one
+  session with `agy --settings`, makes it writable there; Antigravity's docs
+  keep rules for every session in `~/.gemini/antigravity-cli/settings.json`:
+
+  ```json
+  {"permissions": {"allow": ["write_file(/home/<name>/.local/state/beadroll)"]}}
+  ```
+
+- The sandbox has no network and no SSH agent, so a remote over SSH cannot be
+  reached from it. A write such as `bead create` or `bead comments add` is
+  recorded locally and reported as not yet published (`REMOTE_UNREACHABLE`);
+  run `bead sync` outside the sandbox to publish it. A command that changes who
+  holds an issue (`claim`, `claim --next`, `takeover`, `release`, or an
+  `update` that claims) needs the remote: it fails with `REMOTE_UNREACHABLE`
+  and records nothing, and an `--offline` claim is provisional, never
+  exclusive. Take and hand back issues from outside the sandbox.
+
+Taken from the Sandbox and Permissions pages of
+[Antigravity's docs](https://antigravity.google/docs), not tried: a
+`command(bead)` allow rule lets bead run without an approval prompt, inside or
+outside the sandbox, and business and enterprise accounts use an
+`unsandboxed(bead)` rule to run it outside instead.
 
 ## Coming from Beads
 
@@ -272,7 +304,8 @@ and SSH configuration. All environment variables are optional:
 | `BEAD_WORKSPACE` | Override the derived workspace ID and its check. |
 | `BEAD_REMOTE` | Coordination remote for this call: a remote name, URL, or path. |
 | `BEAD_AGENT`, `BEAD_THREAD`, `BEAD_ACTOR` | Override detected identity. `--actor` takes precedence. |
-| `CLAUDE_CODE_SESSION_ID`, `CLAUDECODE`, `CODEX_THREAD_ID`, `CODEX_SESSION_ID`, `CURSOR_CONVERSATION_ID`, `CURSOR_AGENT` | Agent harness and session detection. |
+| `CLAUDE_CODE_SESSION_ID`, `CLAUDECODE`, `CODEX_THREAD_ID`, `CODEX_SESSION_ID`, `CURSOR_CONVERSATION_ID`, `CURSOR_AGENT`, `ANTIGRAVITY_CONVERSATION_ID`, `ANTIGRAVITY_AGENT` | Agent harness and session detection. |
+| `ANTIGRAVITY_SOURCE_METADATA` | Its `rootConversationId` is an Antigravity session's thread, so a subagent acts as its parent conversation. |
 | `BEAD_NET_TIMEOUT` | Fetch or push timeout in seconds, including decimals. Default: 45. |
 | `BEAD_ROTATE_BYTES` | Journal segment rotation size. Default: 262,144 bytes. |
 | `BEAD_REPACK_LOOSE`, `BEAD_REPACK_PACKS` | Repack thresholds for loose objects and packs. Defaults: 1,000 and 40. |

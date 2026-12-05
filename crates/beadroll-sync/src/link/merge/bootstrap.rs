@@ -19,7 +19,7 @@ struct Download {
     count: usize,
 }
 
-impl Merging<'_, '_, '_> {
+impl Merging<'_, '_, '_, '_> {
     pub(super) fn can_bootstrap(&self, listing: &[(Vec<u8>, String)]) -> bool {
         independent_targets(&self.link.ws.events_dir, listing)
     }

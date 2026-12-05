@@ -391,7 +391,7 @@ impl<'a> Link<'a> {
         count_unpublished(ws, memo, &self.remote_counts)
     }
 
-    pub(crate) fn unpublished_after(&mut self, merged: &Merged) -> Result<i64, Error> {
+    pub(crate) fn unpublished_after(&mut self, merged: &Merged<'_>) -> Result<i64, Error> {
         let ws = self.ws;
         count_unpublished(ws, self.memo(), &merged.facts.remote_counts)
     }

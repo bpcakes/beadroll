@@ -7,8 +7,16 @@ use std::process::{Command, ExitStatus, Stdio};
 
 use crate::{Json, Sandbox};
 
-const SCRUBBED: [&str; 8] = [
-    "CLAUDE", "CODEX", "CURSOR", "BEAD_", "GIT_", "NO_COLOR", "CLICOLOR", "COLUMNS",
+const SCRUBBED: [&str; 9] = [
+    "CLAUDE",
+    "CODEX",
+    "CURSOR",
+    "ANTIGRAVITY",
+    "BEAD_",
+    "GIT_",
+    "NO_COLOR",
+    "CLICOLOR",
+    "COLUMNS",
 ];
 
 pub const UNPROFILED: (&str, &str) = ("LLVM_PROFILE_FILE", "/dev/null");
@@ -313,6 +321,9 @@ mod tests {
             "CODEX_THREAD_ID",
             "CURSOR_CONVERSATION_ID",
             "CURSOR_AGENT",
+            "ANTIGRAVITY_AGENT",
+            "ANTIGRAVITY_CONVERSATION_ID",
+            "ANTIGRAVITY_SOURCE_METADATA",
             "BEAD_UNDER_TEST",
             "BEAD_HOME",
             "GIT_DIR",

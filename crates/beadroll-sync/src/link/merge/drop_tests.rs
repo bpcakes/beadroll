@@ -12,7 +12,7 @@ use beadroll_test_support::{Gate, Sandbox, built_bead, events, json};
 
 use super::Link;
 use super::tests::fixture;
-use crate::tx::{DropProbe, with_lock_deferred};
+use crate::tx::{DropProbe, with_lock_deferred, with_lock_keeping};
 use crate::{Error, Mode, NetworkMode, coordinated, synchronise};
 
 struct Observation {
@@ -58,7 +58,21 @@ fn observe<T>(ws: &Workspace, body: impl FnOnce() -> T) -> (T, Vec<LockState>) {
 }
 
 #[test]
-fn unused_merge_probe_detects_destruction_while_locked() {
+fn merge_drop_probe_detects_destruction_while_locked() {
+    let (_sandbox, ws) = fixture("");
+    let (result, states) = observe(&ws, || {
+        with_lock_deferred(&ws, |_, _| -> Result<(), Error> {
+            let probe = probe(&ws).expect("active observation probe");
+            drop(probe);
+            Ok(())
+        })
+    });
+    result.unwrap();
+    assert_eq!(states, [LockState::Locked]);
+}
+
+#[test]
+fn dropping_a_locked_merge_defers_its_destruction_until_unlocked() {
     let (sandbox, ws) = fixture("");
     let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin())).unwrap();
     let (result, states) = observe(&ws, || {
@@ -70,7 +84,78 @@ fn unused_merge_probe_detects_destruction_while_locked() {
         })
     });
     result.unwrap();
-    assert_eq!(states, [LockState::Locked]);
+    assert_eq!(states, [LockState::Unlocked]);
+}
+
+#[test]
+fn replacing_a_kept_merge_defers_the_prior_view_until_unlocked() {
+    let (sandbox, ws) = fixture("");
+    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin())).unwrap();
+    let second_issue = events::Event::new(&events::id(11), "create")
+        .replica("bbbb0002")
+        .data(json!({"key": "ex-second", "fields": {}}))
+        .json();
+    let ((result, kept), states) = observe(&ws, || {
+        with_lock_keeping(&ws, |_, deferred, out| -> Result<(), Error> {
+            let tip = link.fetch()?;
+            let first = link.merge_from(tip.as_deref(), deferred)?;
+            assert_eq!(first.state.as_ref().unwrap().state().issues().count(), 1);
+            append_events(&ws, "bbbb0002", [second_issue.clone()])?;
+            let second = link.merge_from(tip.as_deref(), deferred)?;
+            assert_eq!(second.state.as_ref().unwrap().state().issues().count(), 2);
+            out.keep(first.state);
+            out.keep(second.state);
+            Ok(())
+        })
+    });
+    result.unwrap();
+    let kept = kept.expect("the second merge stays alive");
+    assert_eq!(kept.state().issues().count(), 2);
+    assert_eq!(states, [LockState::Unlocked]);
+    drop(kept);
+
+    let third_issue = events::Event::new(&events::id(12), "create")
+        .replica("bbbb0003")
+        .data(json!({"key": "ex-third", "fields": {}}))
+        .json();
+    let (result, states) = observe(&ws, || -> Result<(), Error> {
+        let (result, kept) = with_lock_keeping(&ws, |_, deferred, out| -> Result<(), Error> {
+            let tip = link.fetch()?;
+            let first = link.merge_from(tip.as_deref(), deferred)?;
+            assert_eq!(first.state.as_ref().unwrap().state().issues().count(), 2);
+            append_events(&ws, "bbbb0003", [third_issue.clone()])?;
+            let second = link.merge_from(tip.as_deref(), deferred)?;
+            assert_eq!(second.state.as_ref().unwrap().state().issues().count(), 3);
+            out.keep(first.state);
+            out.keep(second.state);
+            Ok(())
+        });
+        result?;
+        let kept = kept.expect("the second merge");
+        assert_eq!(kept.state().issues().count(), 3);
+        drop(kept);
+        Ok(())
+    });
+    result.unwrap();
+    assert_eq!(states, [LockState::Unlocked, LockState::Unlocked]);
+}
+
+#[test]
+fn dropping_a_locked_merge_defers_its_facts_until_unlocked() {
+    let (sandbox, ws) = fixture("");
+    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin())).unwrap();
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    with_lock_deferred(&ws, |_, deferred| -> Result<(), Error> {
+        let tip = link.fetch()?;
+        let mut merged = link.merge_from(tip.as_deref(), deferred)?;
+        merged.facts.drop_probe = Some(DropProbe::new(ws.dir.join("lock"), Arc::clone(&observed)));
+        let _forks = std::mem::take(&mut merged.facts.forks);
+        let _confirmed = std::mem::take(&mut merged.facts.confirmed);
+        drop(merged);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(*observed.lock().unwrap(), [LockState::Unlocked]);
 }
 
 #[test]
