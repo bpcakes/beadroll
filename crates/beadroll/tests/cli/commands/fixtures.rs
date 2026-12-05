@@ -102,12 +102,7 @@ pub(crate) fn record_text(head: Json, tail: Json) -> String {
 pub(crate) const STAND_IN: char = '\u{E000}';
 
 pub(crate) fn published_issue(sandbox: &Sandbox) -> (Machine, String) {
-    let a = Machine::new(sandbox, "root2-a");
-    a.bead(["init", "--prefix", "re"]);
-    let created = a.bead(["create", "root re-audit"]).expect("the issue");
-    let key = created["id"].as_str().expect("an id").to_owned();
-    a.bead(["sync"]);
-    (a, key)
+    crate::fixtures::published_issue(sandbox, Machine::new, "root2-a", "re", "root re-audit")
 }
 
 pub(crate) fn set_stamps(machine: &Machine, key: &str) -> Vec<i64> {

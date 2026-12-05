@@ -76,6 +76,20 @@ impl Env {
         }
     }
 
+    pub(crate) fn command<I, S>(&self, args: I) -> Command
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let mut command = Command::new("git");
+        command.args(args).env_clear().envs(&self.vars);
+        if let Some(dir) = &self.dir {
+            command.current_dir(dir);
+        }
+        detach(&mut command);
+        command
+    }
+
     pub fn git<I, S>(&self, args: I) -> Git<'_>
     where
         I: IntoIterator<Item = S>,
@@ -179,18 +193,11 @@ impl Git<'_> {
             None => Stdio::null(),
         };
         let clone = |file: &File| file.try_clone().map_err(|e| Error::Io(IoError::bare(&e)));
-        let mut command = Command::new("git");
+        let mut command = self.env.command(&self.args);
         command
-            .args(&self.args)
-            .env_clear()
-            .envs(&self.env.vars)
             .stdin(stdin)
             .stdout(clone(&stdout)?)
             .stderr(clone(&stderr)?);
-        if let Some(dir) = &self.env.dir {
-            command.current_dir(dir);
-        }
-        detach(&mut command);
         Ok(PreparedCommand {
             command,
             stdout,

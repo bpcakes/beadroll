@@ -2,10 +2,10 @@ use std::path::Path;
 use std::process::Stdio;
 
 use beadroll_core::json::{Format, write};
-use beadroll_store::glob_ending;
 use beadroll_test_support::events::{Event, id_at};
 use beadroll_test_support::{Gate, Json, Machine, beside, git, json, json_id};
 
+use crate::fixtures::{crashing_after_push, pending_receipts as receipts};
 use crate::golden::Transcript;
 
 const ISSUES: &str = r#"{"id":"ow-1","title":"Released","description":"A long text","notes":"kept with the texts","status":"open","priority":1,"issue_type":"task","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","created_by":"seed"}
@@ -289,7 +289,7 @@ fn a_takeover_recognised_after_a_rejected_round_answers_for_the_attempt_it_recog
             // before round two: mine becomes a's, and another run's takeover of theirs is accepted
             let recognised = waiting.meet(finished, || {
                 a.bead(["takeover", &mine, "-r", "another reason"]);
-                let died = a.cmd(takeover).env("BEAD_TEST_CRASH_AFTER_PUSH", "1").run();
+                let died = crashing_after_push(&a, &takeover).run();
                 assert_eq!(died.returncode(), 99, "{}", died.stderr);
             });
             rejected.is_some() && recognised.is_some()
@@ -314,10 +314,6 @@ fn a_takeover_recognised_after_a_rejected_round_answers_for_the_attempt_it_recog
         ["claim", "takeover: another reason"]
     );
     assert!(receipts(&a).is_empty(), "the answered receipt was kept");
-}
-
-fn receipts(machine: &Machine) -> Vec<std::path::PathBuf> {
-    glob_ending(&machine.store().join("pending"), ".command")
 }
 
 #[test]

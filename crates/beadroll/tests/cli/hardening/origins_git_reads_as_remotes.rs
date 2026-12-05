@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::path::Path;
-use std::process::Command;
 
-use beadroll_test_support::{Json, Machine, Sandbox, git, json_member, parse_json};
+use beadroll_test_support::{Json, Machine, Sandbox, git, git_command, json_member};
+
+use crate::fixtures::info_in as info;
 
 fn git_env(sandbox: &Sandbox, text: &str) -> BTreeMap<OsString, OsString> {
     let entries = std::fs::read_dir(sandbox.root()).unwrap();
@@ -19,16 +19,6 @@ fn git_env(sandbox: &Sandbox, text: &str) -> BTreeMap<OsString, OsString> {
         ("GIT_CONFIG_GLOBAL".into(), path.into_os_string()),
         ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
     ])
-}
-
-fn info(machine: &Machine, cwd: Option<&Path>) -> Json {
-    let mut invocation = machine.cmd(["info", "--json"]);
-    if let Some(cwd) = cwd {
-        invocation = invocation.cwd(cwd);
-    }
-    let run = invocation.run();
-    assert_eq!(run.returncode(), 0, "{}", run.stderr);
-    parse_json(&run.stdout).unwrap_or_else(|error| panic!("{error}: {}", run.stdout))
 }
 
 #[test]
@@ -136,13 +126,9 @@ fn scp_and_shorthand_origins_sync() {
             );
             machine.extra.extend(env.clone());
         }
-        let inherited =
-            std::env::vars_os().filter(|(key, _)| !key.as_encoded_bytes().starts_with(b"GIT_"));
-        let reached = Command::new("git")
+        let reached = git_command()
             .args(["ls-remote", "origin"])
             .current_dir(a.checkout())
-            .env_clear()
-            .envs(inherited)
             .envs(&env)
             .output()
             .expect("git starts");

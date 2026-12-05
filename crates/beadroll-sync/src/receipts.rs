@@ -227,33 +227,18 @@ pub(crate) fn forget_receipts(ws: &Workspace, actor: &Value) -> Result<(), Error
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-    use std::ffi::OsString;
-    use std::sync::Arc;
-
     use beadroll_core::code::Code;
-    use beadroll_core::json::{Format, Object, write};
-    use beadroll_store::{Actor, Settings, Workspace, layout};
+    use beadroll_core::json::{Format, write};
+    use beadroll_store::{Actor, layout};
     use beadroll_test_support::{Sandbox, built_bead, json};
 
     use super::{Receipts, Settlement, settle};
+    use crate::testing::store;
 
     #[test]
     fn a_recognised_retry_keeps_its_accepted_receipt_when_retiring_newer_receipts_fails() {
         let sandbox = Sandbox::new(built_bead());
-        let home = sandbox.root().join("home");
-        let vars = BTreeMap::from([(OsString::from("BEAD_HOME"), home.into_os_string())]);
-        let settings = Arc::new(
-            Settings::from_process(
-                vars,
-                None,
-                sandbox.root().as_os_str().to_owned(),
-                sandbox.root().to_path_buf(),
-                &|_| None,
-            )
-            .unwrap(),
-        );
-        let ws = Workspace::new(settings, "receipt-order", None, None, Object::new()).unwrap();
+        let ws = store(&sandbox, "receipt-order");
         let replica = "aaaa0001";
         let actor = Actor::writable(json!({"agent": "codex", "thread": "retry-order"}));
         let signature = write(

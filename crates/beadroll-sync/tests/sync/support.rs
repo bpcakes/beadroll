@@ -2,13 +2,12 @@ use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use beadroll_core::json::{Format, Object, Value, write};
 use beadroll_core::op::OpName;
 use beadroll_store::{Actor, Settings, Workspace, pending_files, read_attempt};
 use beadroll_sync::{Error, Mode, NetworkMode, Tx, coordinated};
-pub(crate) use beadroll_test_support::Gate;
+pub(crate) use beadroll_test_support::{Gate, Open, RestoreMode, alongside};
 use beadroll_test_support::{Json, Machine, Sandbox, built_bead, json};
 
 pub(crate) fn sandbox() -> Sandbox {
@@ -170,36 +169,15 @@ pub(crate) fn release_command(ws: &Workspace, actor: &Actor, key: &str) -> Resul
     )
 }
 
-pub(crate) struct Open(pub(crate) PathBuf);
-
-impl Drop for Open {
-    fn drop(&mut self) {
-        let _ = std::fs::write(&self.0, b"");
-    }
-}
-
-struct Done<'a>(&'a AtomicBool);
-
-impl Drop for Done<'_> {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::SeqCst);
-    }
-}
-
-pub(crate) fn alongside<M, H: Send>(
-    main: impl FnOnce() -> M,
-    helper: impl FnOnce(&dyn Fn() -> bool) -> H + Send,
-) -> (M, H) {
-    let done = AtomicBool::new(false);
-    std::thread::scope(|scope| {
-        let helper = scope.spawn(|| helper(&|| done.load(Ordering::SeqCst)));
-        let out = {
-            let _done = Done(&done);
-            main()
-        };
-        let met = helper
-            .join()
-            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-        (out, met)
-    })
+pub(crate) fn write_older_receipt(ws: &Workspace, actor: &Actor) -> PathBuf {
+    let pending = ws.dir.join("pending");
+    std::fs::create_dir_all(&pending).unwrap();
+    let older = pending.join("00000000-0000-7000-8000-000000000001.command");
+    let sig = write(
+        &json!({"actor": (actor.value.clone()), "args": {"command": "older"}, "request": null}),
+        Format::SORTED_ASCII,
+    )
+    .unwrap();
+    std::fs::write(&older, sig.as_bytes()).unwrap();
+    older
 }

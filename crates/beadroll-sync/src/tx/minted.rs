@@ -1,3 +1,5 @@
+use beadroll_store::{Workspace, uuid7};
+
 /// ```no_run
 /// # use beadroll_core::{json::Object, op::OpName};
 /// fn made(tx: &mut beadroll_sync::Tx<'_>, data: Object) -> Result<(), beadroll_sync::Error> {
@@ -23,6 +25,14 @@
 pub struct Minted(pub(super) String);
 
 impl Minted {
+    pub(super) fn new(ws: &Workspace) -> Minted {
+        Minted(uuid7(&ws.settings.clock))
+    }
+
+    pub(super) fn into_id(self) -> String {
+        self.0
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }

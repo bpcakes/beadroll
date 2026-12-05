@@ -1,10 +1,11 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use beadroll_store::glob_ending;
 use beadroll_test_support::{
     Gate, Machine, Run, Sandbox, beside, executable, git, shell_quoted, within,
 };
+
+use crate::fixtures::{pending_attempts as pending, published_issue};
 
 struct ClaimedTarget {
     a: Machine,
@@ -17,22 +18,11 @@ fn claimed_target(
     name: &str,
     make: fn(&Sandbox, &str) -> Machine,
 ) -> ClaimedTarget {
-    let a = make(sandbox, &format!("{name}-a"));
-    a.bead(["init", "--prefix", "ex"]);
-    let created = a.bead(["create", "release target"]).unwrap();
-    let key = created["id"]
-        .as_str()
-        .expect("the new issue's id")
-        .to_owned();
-    a.bead(["sync"]);
+    let (a, key) = published_issue(sandbox, make, &format!("{name}-a"), "ex", "release target");
     let b = make(sandbox, &format!("{name}-b"));
     b.bead(["sync"]);
     a.bead(["claim", &key]);
     ClaimedTarget { a, b, key }
-}
-
-fn pending(machine: &Machine) -> Vec<PathBuf> {
-    glob_ending(&machine.store().join("pending"), ".json")
 }
 
 fn remote_kinds(sandbox: &Sandbox) -> Vec<String> {

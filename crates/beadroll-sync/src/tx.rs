@@ -19,7 +19,7 @@ use beadroll_core::json::{Object, Value};
 use beadroll_core::op::OpName;
 use beadroll_core::projection::{Projection, Record};
 use beadroll_core::state::State;
-use beadroll_store::{Actor, Sourced, Workspace, capture_where, ensure_replica_id, uuid7};
+use beadroll_store::{Actor, Sourced, Workspace, capture_where, ensure_replica_id};
 
 use crate::error::Error;
 use crate::link::Merged;
@@ -175,7 +175,7 @@ impl<'a> Tx<'a> {
     }
 
     pub fn mint(&self) -> Minted {
-        Minted(uuid7(&self.ws.settings.clock))
+        Minted::new(self.ws)
     }
 
     pub fn emit(

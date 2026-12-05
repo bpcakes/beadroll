@@ -1,10 +1,10 @@
-use beadroll_store::glob_ending;
 use beadroll_test_support::{
     Gate, Json, Machine, Run, Sandbox, beside, code, json_ids, parse_json,
 };
 
 use crate::commands::claim_next::{holder, issue, joined, next, published, ready};
 use crate::commands::fixtures::{count, ops};
+use crate::fixtures::{crashing_after_push, pending_receipts as receipts};
 
 const BETWEEN_FETCH_AND_PUSH: [&str; 5] = [
     "ownership.before-transaction",
@@ -113,13 +113,8 @@ fn claim_next_stops_once_it_has_lost_as_many_issues_as_it_goes_for() {
     assert_eq!(next(&a, &[]), ["ex-6"]);
 }
 
-fn receipts(machine: &Machine) -> Vec<std::path::PathBuf> {
-    glob_ending(&machine.store().join("pending"), ".command")
-}
-
 fn stopped_after_the_push(machine: &Machine) -> String {
-    let crashed = machine.cmd(["claim", "--next"]);
-    let crashed = crashed.env("BEAD_TEST_CRASH_AFTER_PUSH", "1").run();
+    let crashed = crashing_after_push(machine, &["claim", "--next"]).run();
     assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
     let left = receipts(machine);
     assert_eq!(left.len(), 1, "{left:?}");

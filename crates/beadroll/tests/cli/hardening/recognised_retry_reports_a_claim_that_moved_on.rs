@@ -1,10 +1,7 @@
-use beadroll_test_support::{Invocation, Json, Machine, printed_id, reported_code};
+use beadroll_test_support::{Json, printed_id, reported_code};
 
+use crate::fixtures::crashing_after_push;
 use crate::hardening::{TrackerSetup, tracker_machine};
-
-fn crashing_after_push<'m>(machine: &'m Machine, args: &[&str]) -> Invocation<'m> {
-    machine.cmd(args).env("BEAD_TEST_CRASH_AFTER_PUSH", "1")
-}
 
 fn owner(issue: &Json) -> String {
     let claim = issue

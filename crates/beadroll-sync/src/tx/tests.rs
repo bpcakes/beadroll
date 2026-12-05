@@ -6,12 +6,13 @@ use std::sync::{Arc, Mutex};
 
 use beadroll_core::json::{Object, Value};
 use beadroll_core::op::OpName;
-use beadroll_store::{Actor, LockState, Settings, Workspace};
+use beadroll_store::{Actor, LockState, Workspace};
 use beadroll_test_support::{Machine, Sandbox, built_bead, json};
 
 use super::materialized::Materialized;
 use super::{Spent, Tx, locked};
 use crate::Error;
+use crate::testing::machine_workspace;
 
 #[derive(Debug)]
 pub(crate) struct DropProbe {
@@ -82,29 +83,7 @@ impl Fixture {
             .as_str()
             .expect("an issue key")
             .to_owned();
-        let mut env = machine.env(None, "codex");
-        env.insert("BEAD_FAILPOINTS".into(), fault.into());
-        let settings = Settings::from_process(
-            env,
-            Some(machine.checkout().to_path_buf()),
-            std::env::var_os("HOME").unwrap_or_default(),
-            std::env::temp_dir(),
-            &|_| None,
-        )
-        .expect("the machine's settings");
-        let store = machine.store();
-        let id = store
-            .file_name()
-            .and_then(|s| s.to_str())
-            .expect("store id");
-        let ws = Workspace::new(
-            Arc::new(settings),
-            id,
-            None,
-            Some(sandbox.origin().as_os_str().to_owned()),
-            Object::new(),
-        )
-        .expect("the machine's workspace");
+        let ws = machine_workspace(&sandbox, &machine, fault);
         Self {
             ws,
             actor: Actor::writable(json!({"agent": "codex", "thread": "drop-order"})),

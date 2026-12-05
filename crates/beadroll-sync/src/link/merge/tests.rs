@@ -1,39 +1,20 @@
-use std::sync::Arc;
+use std::path::Path;
 
-use beadroll_core::json::Object;
-use beadroll_store::{Endpoint, LockState, Settings, Workspace};
+use beadroll_store::{Endpoint, LockState, Workspace};
 use beadroll_test_support::{Machine, Sandbox, built_bead};
 
 use super::{Link, attempt_shaped, segment_shaped, stem};
 use crate::synchronise::RenameBaseline;
+use crate::testing::machine_workspace;
 use crate::tx::{with_lock_deferred, with_lock_keeping};
 use crate::{Error, locked};
-use std::path::Path;
 
 pub(super) fn fixture(faults: &str) -> (Sandbox, Workspace) {
     let sandbox = Sandbox::new(built_bead());
     let a = Machine::new(&sandbox, "a");
     a.bead(["init", "--prefix", "ex"]);
     a.bead(["create", "first"]);
-    let mut env = a.env(None, "codex");
-    env.insert("BEAD_FAILPOINTS".into(), faults.into());
-    let settings = Settings::from_process(
-        env,
-        Some(a.checkout().to_path_buf()),
-        std::env::var_os("HOME").unwrap_or_default(),
-        std::env::temp_dir(),
-        &|_| None,
-    )
-    .unwrap();
-    let store = a.store();
-    let ws = Workspace::new(
-        Arc::new(settings),
-        store.file_name().unwrap().to_str().unwrap(),
-        None,
-        Some(sandbox.origin().as_os_str().to_owned()),
-        Object::new(),
-    )
-    .unwrap();
+    let ws = machine_workspace(&sandbox, &a, faults);
     (sandbox, ws)
 }
 

@@ -1,10 +1,11 @@
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use beadroll_core::json::{Object, Value};
 use beadroll_core::op::OpName;
 use beadroll_store::{Endpoint, Workspace, glob_ending, json_text, read_attempt, replica_id};
 use beadroll_sync::{publish_soon, synchronise, writing};
-use beadroll_test_support::{Machine, Sandbox, json, json_line};
+use beadroll_test_support::{Machine, Sandbox, backdate, json, json_line};
 
 use crate::support::{Gate, actor, alongside, claim_command, sandbox, text, workspace};
 
@@ -237,10 +238,7 @@ impl Window {
 }
 
 fn aged(dir: &Path) {
-    let earlier = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-    let opened = std::fs::File::open(dir).expect("a directory");
-    let times = std::fs::FileTimes::new().set_modified(earlier);
-    opened.set_times(times).expect("a time");
+    backdate(dir, Duration::from_secs(60));
 }
 
 fn last_id(file: &Path) -> String {

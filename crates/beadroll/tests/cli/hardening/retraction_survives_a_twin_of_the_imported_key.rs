@@ -1,21 +1,13 @@
-use beadroll_test_support::{Json, Machine, Sandbox, converge, json, json_line, printed_id};
+use beadroll_test_support::{Json, Machine, Sandbox, converge, json_line, printed_id};
+
+use crate::fixtures::beads_record;
 
 fn record(key: &str, title: &str, depends_on: Option<&str>, kind: &str) -> Json {
-    let mut record = json!({
-        "id": key,
-        "title": title,
-        "status": "open",
-        "priority": 2,
-        "issue_type": "task",
-        "created_at": "2026-01-01T00:00:00Z",
-        "updated_at": "2026-01-01T00:00:00Z",
-        "created_by": "seed",
-    });
-    if let (Some(depends_on), Json::Object(members)) = (depends_on, &mut record) {
-        let dependency = json!({"issue_id": key, "depends_on_id": depends_on, "type": kind});
-        members.insert("dependencies".into(), Json::Array(vec![dependency]));
-    }
-    record
+    let deps: Vec<(&str, &str)> = depends_on
+        .into_iter()
+        .map(|target| (target, kind))
+        .collect();
+    beads_record(key, title, &deps)
 }
 
 fn line(record: &Json) -> String {

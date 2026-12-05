@@ -1,5 +1,6 @@
+use crate::fixtures::crashing_after_push;
 use crate::hardening::status_and_owner;
-use beadroll_test_support::{Machine, Run, Sandbox, parse_json, printed_id};
+use beadroll_test_support::{Machine, Run, Sandbox, printed_id};
 
 const META: &str = "/meta.json";
 
@@ -28,12 +29,6 @@ fn meta(a: &Machine) -> Vec<u8> {
 
 fn answered(run: &Run) -> (i32, String) {
     (run.returncode(), run.stderr.trim().to_owned())
-}
-
-fn replica(m: &Machine) -> String {
-    let text = std::fs::read_to_string(m.home().join("replica.json")).expect("replica.json");
-    let identity = parse_json(&text).unwrap_or_else(|error| panic!("{error}: {text}"));
-    identity["id"].as_str().expect("a replica id").to_owned()
 }
 
 #[test]
@@ -82,10 +77,7 @@ fn recognised_retry_is_not_reported_as_io_when_meta_cannot_be_written() {
     let key = printed_id(a.bead(["create", "x"]));
     a.bead(["sync"]);
     a.bead(["claim", &key]);
-    let lost = a
-        .cmd(["release", &key, "--json"])
-        .env("BEAD_TEST_CRASH_AFTER_PUSH", "1")
-        .run();
+    let lost = crashing_after_push(&a, &["release", &key, "--json"]).run();
     assert_eq!(lost.returncode(), 99, "{}", lost.stderr);
     let before = meta(&a);
     let retry = full(&a, META, &["release", &key, "--json"]);
@@ -112,7 +104,7 @@ fn owner_close_whose_publish_hits_a_full_volume_is_recorded_not_failed() {
     b.bead(["sync"]);
     b.bead(["create", "growth on b"]);
     b.bead(["sync"]);
-    let foreign = format!("/events/{}/", replica(&b));
+    let foreign = format!("/events/{}/", b.replica_id());
     let closed = full(&a, &foreign, &["close", &key, "--reason", "done"]);
     assert_eq!(
         status_and_owner(&a, &key),

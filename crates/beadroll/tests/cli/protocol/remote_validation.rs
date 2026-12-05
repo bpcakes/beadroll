@@ -4,11 +4,7 @@ use std::path::{Path, PathBuf};
 use beadroll_test_support::{Json, Machine, Sandbox, code, json, json_line};
 
 fn set_up(sandbox: &Sandbox) -> Machine {
-    let a = Machine::new(sandbox, "u05-a");
-    a.bead(["init", "--prefix", "ex"]);
-    a.bead(["create", "published"]);
-    a.bead(["sync"]);
-    a
+    crate::fixtures::published_issue(sandbox, Machine::new, "u05-a", "ex", "published").0
 }
 
 fn publish_manifest(sandbox: &Sandbox, manifest: &[u8]) -> String {

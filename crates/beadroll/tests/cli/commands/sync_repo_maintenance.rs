@@ -1,25 +1,9 @@
 use super::fixtures::machine_settings;
+use crate::fixtures::{SyncedPair, synced_pair};
 use beadroll_git::SYNC_REPO_CONFIG;
 use beadroll_store::{Endpoint, find_workspace};
 use beadroll_sync::Link;
-use beadroll_test_support::{Json, Machine, Sandbox, git, parse_json};
-
-struct Setup {
-    a: Machine,
-    key: String,
-    b: Machine,
-}
-
-fn set_up(sandbox: &Sandbox) -> Setup {
-    let a = Machine::new(sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let created = a.bead(["create", "x"]).unwrap();
-    let key = created["id"].as_str().unwrap().to_owned();
-    a.bead(["sync"]);
-    let b = Machine::new(sandbox, "b");
-    b.bead(["sync"]);
-    Setup { a, key, b }
-}
+use beadroll_test_support::{Json, Machine, git, parse_json};
 
 fn counts(machine: &Machine) -> (usize, usize) {
     let objects = machine.store().join("sync.git").join("objects");
@@ -45,7 +29,7 @@ fn counts(machine: &Machine) -> (usize, usize) {
 #[test]
 fn no_git_maintenance_in_sync_git_and_fetches_stay_packed() {
     let sandbox = crate::sandbox();
-    let Setup { a, b, .. } = set_up(&sandbox);
+    let SyncedPair { a, b, .. } = synced_pair(&sandbox);
 
     let settings = machine_settings(&a);
     let ws = find_workspace(&settings).unwrap();
@@ -73,7 +57,7 @@ fn a_repack_git_refuses_fails_neither_the_sync_nor_its_answer() {
         return;
     }
     let sandbox = crate::sandbox();
-    let Setup { a, b, .. } = set_up(&sandbox);
+    let SyncedPair { a, b, .. } = synced_pair(&sandbox);
     a.bead(["create", "after a refused repack", "--offline"]);
     let pack = a.store().join("sync.git").join("objects").join("pack");
     let mode = |m: u32| std::fs::set_permissions(&pack, std::fs::Permissions::from_mode(m));
@@ -102,7 +86,7 @@ fn a_repack_git_refuses_fails_neither_the_sync_nor_its_answer() {
 #[test]
 fn repacks_when_packs_pile_up() {
     let sandbox = crate::sandbox();
-    let Setup { a, b, .. } = set_up(&sandbox);
+    let SyncedPair { a, b, .. } = synced_pair(&sandbox);
     for n in 0..3 {
         b.bead(["create", &format!("from b {n}")]);
         b.bead(["sync"]);
@@ -126,7 +110,7 @@ fn repacks_when_packs_pile_up() {
 #[test]
 fn repacks_under_the_lock_when_loose_objects_pile_up() {
     let sandbox = crate::sandbox();
-    let Setup { a, key, b } = set_up(&sandbox);
+    let SyncedPair { a, key, b } = synced_pair(&sandbox);
     for n in 0..3 {
         a.bead(["create", &format!("t{n}")]);
         a.bead(["sync"]);

@@ -1,5 +1,4 @@
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::PathBuf;
 
 use beadroll_core::code::Code;
 use beadroll_core::json::{Int, Value};
@@ -8,16 +7,9 @@ use beadroll_sync::{Mode, NetworkMode, coordinated, synchronise, unpublished_cou
 use beadroll_test_support::{Json, Machine, git, parse_json, skipped_as_root};
 
 use crate::support::{
-    Gate, actor, alongside, claim, claim_command, release_command, sandbox, text, workspace,
+    Gate, RestoreMode, actor, alongside, claim, claim_command, release_command, sandbox, text,
+    workspace,
 };
-
-struct RestoreMode(PathBuf, u32);
-
-impl Drop for RestoreMode {
-    fn drop(&mut self) {
-        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(self.1));
-    }
-}
 
 #[test]
 fn a_recognised_retry_preserves_intervening_offline_writes_as_unpublished() {

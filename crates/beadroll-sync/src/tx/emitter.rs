@@ -7,7 +7,7 @@ use beadroll_core::op::OpName;
 use beadroll_core::projection::Record;
 use beadroll_core::state::State;
 use beadroll_core::time::MAX_MILLIS;
-use beadroll_store::{Workspace, encode_events, uuid7};
+use beadroll_store::{Workspace, encode_events};
 
 use super::attempt::Route;
 use super::heads::Heads;
@@ -71,7 +71,7 @@ pub(crate) fn parent_problem(
 
 impl Emitter<'_> {
     pub fn mint(&self) -> Minted {
-        Minted(uuid7(&self.ws.settings.clock))
+        Minted::new(self.ws)
     }
 
     pub fn emit(
@@ -110,7 +110,7 @@ impl Emitter<'_> {
         let parent = parent.filter(|parent| !heads.contains(parent));
         let predecessor =
             (*self.predecessor).filter(|predecessor| sequenced && parent != Some(*predecessor));
-        let id = event_id.map_or_else(|| uuid7(&self.ws.settings.clock), |minted| minted.0);
+        let id = event_id.unwrap_or_else(|| self.mint()).into_id();
         let emitted =
             EventId::parse(&id).ok_or_else(|| Error::Validation("id is not a UUID".to_owned()))?;
         if emitted.millis() > MAX_MILLIS {

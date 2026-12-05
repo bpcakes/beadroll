@@ -3,16 +3,12 @@ use std::time::Instant;
 
 use beadroll_core::json::{Format, write};
 use beadroll_test_support::{
-    Json, Machine, REMOTE_SETTLES, Sandbox, code, executable, json_member, parse_json, printed_id,
+    Json, Machine, REMOTE_SETTLES, Sandbox, code, executable, json_member, parse_json,
     shell_quoted, wait_until,
 };
 
 fn set_up(sandbox: &Sandbox) -> (Machine, String) {
-    let a = Machine::new(sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = printed_id(a.bead(["create", "one"]));
-    a.bead(["sync"]);
-    (a, key)
+    crate::fixtures::published_issue(sandbox, Machine::new, "a", "ex", "one")
 }
 
 fn wait_for(done: &Path) {

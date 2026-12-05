@@ -1,16 +1,9 @@
 use beadroll_test_support::{Json, Machine, json, json_id, json_line};
 
-use super::{TwoMachines, settle};
+use super::{TwoMachines, settle, two_machines_with};
 
 fn two_machines(sandbox: &beadroll_test_support::Sandbox) -> TwoMachines {
-    let a = crate::rust_only(sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let x = json_id(&a.bead(["create", "Issue X", "-d", "original"]).unwrap());
-    let y = json_id(&a.bead(["create", "Issue Y"]).unwrap());
-    a.bead(["sync"]);
-    let b = crate::rust_only(sandbox, "b");
-    b.bead(["sync"]);
-    TwoMachines { a, b, x, y }
+    two_machines_with(sandbox, crate::rust_only)
 }
 
 fn keys(machine: &Machine) -> std::collections::BTreeMap<String, String> {

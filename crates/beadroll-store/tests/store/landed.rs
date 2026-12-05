@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::ffi::OsString;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -7,6 +6,8 @@ use std::sync::Arc;
 
 use beadroll_store::{DefaultBranch, Settings};
 use beadroll_test_support::{git, git_command};
+
+use crate::settings_in;
 
 #[derive(Default)]
 struct History {
@@ -61,29 +62,6 @@ impl History {
             .collect();
         (settings_in(dir, repo), names)
     }
-}
-
-fn settings_in(home: &Path, cwd: PathBuf) -> Arc<Settings> {
-    let mut vars: BTreeMap<OsString, OsString> = std::env::vars_os()
-        .filter(|(name, _)| {
-            let name = name.to_string_lossy();
-            !["BEAD_", "CLAUDE", "CODEX", "CURSOR", "ANTIGRAVITY", "GIT_"]
-                .iter()
-                .any(|prefix| name.starts_with(prefix))
-        })
-        .collect();
-    let config = home.join("gitconfig");
-    std::fs::write(&config, "").unwrap();
-    vars.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
-    vars.insert("GIT_CONFIG_GLOBAL".into(), config.into());
-    let settings = Settings::from_process(
-        vars,
-        Some(cwd),
-        home.as_os_str().to_owned(),
-        std::env::temp_dir(),
-        &|_| None,
-    );
-    Arc::new(settings.unwrap())
 }
 
 fn merged(settings: &Settings, names: &BTreeMap<usize, String>, numbers: &[usize]) -> Vec<bool> {

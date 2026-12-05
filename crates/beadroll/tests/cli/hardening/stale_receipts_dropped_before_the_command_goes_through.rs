@@ -1,11 +1,8 @@
 use beadroll_test_support::{Invocation, Json, Machine, code, executable, printed_id};
 
 use crate::commands::fixtures::{count, ops};
+use crate::fixtures::crashing_after_push;
 use crate::hardening::{TrackerSetup, tracker_machine};
-
-fn crashing_after_push<'m>(machine: &'m Machine, args: &[&str]) -> Invocation<'m> {
-    machine.cmd(args).env("BEAD_TEST_CRASH_AFTER_PUSH", "1")
-}
 
 fn crashing_before_push<'m>(machine: &'m Machine, args: &[&str]) -> Invocation<'m> {
     machine.cmd(args).env("BEAD_TEST_CRASH_BEFORE_PUSH", "1")

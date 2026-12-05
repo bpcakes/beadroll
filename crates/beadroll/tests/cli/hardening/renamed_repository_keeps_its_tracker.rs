@@ -1,14 +1,11 @@
 use std::path::PathBuf;
 
+use crate::fixtures::published_issue;
 use crate::hardening::reclone;
-use beadroll_test_support::{Machine, Sandbox, code, git, parse_json, path_text, printed_id};
+use beadroll_test_support::{Machine, Sandbox, code, git, parse_json, path_text};
 
 fn set_up(sandbox: &Sandbox) -> (Machine, String) {
-    let a = Machine::new(sandbox, "a");
-    a.bead(["init", "--prefix", "rn"]);
-    let issue = printed_id(a.bead(["create", "one"]));
-    a.bead(["sync"]);
-    (a, issue)
+    published_issue(sandbox, Machine::new, "a", "rn", "one")
 }
 
 fn move_repository(sandbox: &Sandbox) -> PathBuf {

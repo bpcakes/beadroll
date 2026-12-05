@@ -27,13 +27,16 @@ pub(crate) struct TwoMachines {
     pub(crate) y: String,
 }
 
-pub(crate) fn two_machines(sandbox: &Sandbox) -> TwoMachines {
-    let a = Machine::new(sandbox, "a");
+pub(crate) fn two_machines_with(
+    sandbox: &Sandbox,
+    make: fn(&Sandbox, &str) -> Machine,
+) -> TwoMachines {
+    let a = make(sandbox, "a");
     a.bead(["init", "--prefix", "ex"]);
     let x = a.bead(["create", "Issue X", "-d", "original"]).unwrap()["id"].clone();
     let y = a.bead(["create", "Issue Y"]).unwrap()["id"].clone();
     a.bead(["sync"]);
-    let b = Machine::new(sandbox, "b");
+    let b = make(sandbox, "b");
     b.bead(["sync"]);
     let text = |v: Json| v.as_str().unwrap().to_owned();
     TwoMachines {
@@ -42,6 +45,10 @@ pub(crate) fn two_machines(sandbox: &Sandbox) -> TwoMachines {
         x: text(x),
         y: text(y),
     }
+}
+
+pub(crate) fn two_machines(sandbox: &Sandbox) -> TwoMachines {
+    two_machines_with(sandbox, Machine::new)
 }
 
 pub(crate) fn settle(machines: &[&Machine]) {

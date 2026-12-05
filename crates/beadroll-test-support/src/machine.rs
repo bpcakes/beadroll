@@ -5,7 +5,7 @@ use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 
-use crate::{Json, NO_GLOBAL_GIT_CONFIG, Sandbox};
+use crate::{Json, NO_GLOBAL_GIT_CONFIG, Sandbox, parse_json};
 
 const SCRUBBED: [&str; 9] = [
     "CLAUDE",
@@ -124,6 +124,12 @@ impl Machine {
     pub fn id(&self) -> String {
         let info = self.bead(["info"]).expect("bead info prints a document");
         info["machine"].as_str().expect("a machine id").to_owned()
+    }
+
+    pub fn replica_id(&self) -> String {
+        let bytes = std::fs::read_to_string(self.home.join("replica.json")).expect("replica.json");
+        let parsed = parse_json(&bytes).expect("replica.json is JSON");
+        parsed["id"].as_str().expect("a replica id").to_owned()
     }
 
     pub fn ready(&self) -> BTreeSet<String> {

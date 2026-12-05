@@ -1,49 +1,6 @@
-use beadroll_test_support::{Json, Machine, Sandbox, converge, json, path_text};
+use beadroll_test_support::{Json, Machine, Sandbox, converge, path_text};
 
-fn record(key: &str, depends_on: &[&str]) -> Json {
-    let mut record = json!({
-        "id": key,
-        "title": (key.to_uppercase()),
-        "status": "open",
-        "priority": 2,
-        "issue_type": "task",
-        "created_at": "2026-01-01T00:00:00Z",
-        "updated_at": "2026-01-01T00:00:00Z",
-        "created_by": "seed",
-    });
-    if !depends_on.is_empty() {
-        let dependencies: Vec<Json> = depends_on
-            .iter()
-            .map(|d| json!({"issue_id": key, "depends_on_id": (*d), "type": "blocks"}))
-            .collect();
-        match &mut record {
-            Json::Object(members) => members.insert("dependencies".into(), dependencies.into()),
-            other => panic!("{other:?} is not an object"),
-        };
-    }
-    record
-}
-
-fn edges(machine: &Machine, key: &str) -> Vec<(String, String)> {
-    let shown = machine.show(key);
-    let Some(dependencies) = shown.get("dependencies") else {
-        return Vec::new();
-    };
-    let dependencies = dependencies
-        .as_array()
-        .unwrap_or_else(|| panic!("dependencies that are not a list: {shown:?}"));
-    let member = |dependency: &Json, name: &str| {
-        let value = dependency.get(name).and_then(Json::as_str);
-        let value = value.unwrap_or_else(|| panic!("no {name} in {dependency:?}"));
-        value.to_owned()
-    };
-    let mut edges: Vec<(String, String)> = dependencies
-        .iter()
-        .map(|d| (member(d, "id"), member(d, "dependency_type")))
-        .collect();
-    edges.sort();
-    edges
-}
+use crate::fixtures::{blocking_record as record, edges};
 
 fn pair(sandbox: &Sandbox) -> (Machine, Machine) {
     let m1 = Machine::new(sandbox, "m1");

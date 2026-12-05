@@ -1,25 +1,9 @@
-use beadroll_test_support::{Json, Machine, code, json, json_line};
+use beadroll_test_support::{Json, Machine, code, json_line};
+
+use crate::fixtures::beads_record;
 
 fn record(key: &str, depends_on: &[(&str, &str)]) -> Json {
-    let title = key.to_uppercase();
-    let mut record = json!({
-        "id": key,
-        "title": title,
-        "status": "open",
-        "priority": 2,
-        "issue_type": "task",
-        "created_at": "2026-01-01T00:00:00Z",
-        "updated_at": "2026-01-01T00:00:00Z",
-        "created_by": "seed",
-    });
-    if let (false, Json::Object(members)) = (depends_on.is_empty(), &mut record) {
-        let dependencies = depends_on
-            .iter()
-            .map(|&(target, kind)| json!({"issue_id": key, "depends_on_id": target, "type": kind}))
-            .collect();
-        members.insert("dependencies".into(), Json::Array(dependencies));
-    }
-    record
+    beads_record(key, &key.to_uppercase(), depends_on)
 }
 
 #[test]

@@ -1,28 +1,8 @@
 use std::path::PathBuf;
 
-use beadroll_test_support::{Json, Machine, Sandbox, converge, json, json_line, parse_json};
+use beadroll_test_support::{Json, Machine, Sandbox, converge, json_line, parse_json};
 
-fn record(key: &str, depends_on: &[&str]) -> Json {
-    let title = key.to_uppercase();
-    let mut record = json!({
-        "id": key,
-        "title": title,
-        "status": "open",
-        "priority": 2,
-        "issue_type": "task",
-        "created_at": "2026-01-01T00:00:00Z",
-        "updated_at": "2026-01-01T00:00:00Z",
-        "created_by": "seed",
-    });
-    if let (false, Json::Object(members)) = (depends_on.is_empty(), &mut record) {
-        let dependencies = depends_on
-            .iter()
-            .map(|&target| json!({"issue_id": key, "depends_on_id": target, "type": "blocks"}))
-            .collect();
-        members.insert("dependencies".into(), Json::Array(dependencies));
-    }
-    record
-}
+use crate::fixtures::blocking_record as record;
 
 fn path(sandbox: &Sandbox, name: &str) -> PathBuf {
     sandbox.root().join(format!("{name}.jsonl"))
