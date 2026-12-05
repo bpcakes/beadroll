@@ -7,6 +7,17 @@
 //! blob at that path (the manifest's included), is checked to be in `sync.git`. The same object
 //! elsewhere in the head is no evidence, as git's sparse walk of it passes over a directory left
 //! as it was, nor is a gitlink, which every walk of it passes over.
+//!
+//! The presence check is for a blob `sync.git` lost before the command, to damage or to a program
+//! outside bead: it ends the command in `SYNC_REPO_DAMAGED`, which making `sync.git` again
+//! repairs. Nothing of bead's removes a blob while the command runs: objects leave `sync.git` only
+//! under the store lock, which a publish holds through its push ([`Link::maintain`],
+//! [`Link::rebuild`]), and a fetch outside it only adds them (it makes `sync.git` again only when
+//! that was made in another object format, which the fetch of the head published onto settled
+//! first). A blob the check passes over, the head's own or one a program outside bead removes
+//! meanwhile, fails the push if git needs it, and leaves the remote as it was: git moves the
+//! remote's ref only once the remote holds every object the new head reaches. The command then
+//! ends in that failure rather than making `sync.git` again, and the next one checks again.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
@@ -77,10 +88,10 @@ impl Link<'_> {
 
     /// Checks that each blob of `oids`, which a push would send, is in `sync.git` as a blob, without
     /// reading any: asked of the link's persistent reader, and what no persistent git answers of a
-    /// standalone `cat-file --batch-check`, so that a command starts no git for it. A prune racing
-    /// the publish can take one after the tree was made, and the push would then fail as a push.
-    /// One missing, or of another type, is `SYNC_REPO_DAMAGED`, which the command recovers from by
-    /// making `sync.git` again.
+    /// standalone `cat-file --batch-check`, so that a command starts no git for it. One missing, or
+    /// of another type, as damage or a program outside bead leaves between commands, would only
+    /// fail the push; here it is `SYNC_REPO_DAMAGED`, which the command recovers from by making
+    /// `sync.git` again.
     pub(super) fn outgoing_present<'a>(
         &mut self,
         oids: impl Iterator<Item = &'a str>,
@@ -143,9 +154,9 @@ impl Link<'_> {
 
     /// A blob of the tree to publish, `oid`, read as [`Link::verified_blob`] reads it. A failed
     /// read is diagnosed against `commit`, which does not reach the blobs made for that tree: a
-    /// blob `sync.git` lacks, as a prune racing the publish leaves, or holds as an object of
-    /// another type, is `SYNC_REPO_DAMAGED` too, since bead made it as a blob. The head's own
-    /// entries keep their diagnosis: a gitlink names a commit no fetch brings.
+    /// blob `sync.git` lacks, or holds as an object of another type, is `SYNC_REPO_DAMAGED` too,
+    /// since bead made it as a blob. The head's own entries keep their diagnosis: a gitlink names
+    /// a commit no fetch brings.
     fn outgoing_blob(&mut self, commit: &str, oid: &str) -> Result<Vec<u8>, Error> {
         match self.verified_blob(commit, oid) {
             Err(error)
