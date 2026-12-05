@@ -18,6 +18,11 @@ impl<T> Published<T> {
     }
 }
 
+pub(crate) fn after_releasing<T, R>(held: T, next: impl FnOnce() -> R) -> R {
+    drop(held);
+    next()
+}
+
 pub(crate) fn publish_first<T>(
     ws: &Workspace,
     network: NetworkMode,

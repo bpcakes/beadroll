@@ -1,4 +1,5 @@
 mod attempt;
+mod deferred;
 mod emitter;
 mod heads;
 mod materialized;
@@ -18,21 +19,23 @@ use beadroll_core::json::{Object, Value};
 use beadroll_core::op::OpName;
 use beadroll_core::projection::{Projection, Record};
 use beadroll_core::state::State;
-use beadroll_store::{
-    Actor, Sourced, Workspace, capture_where, ensure_replica_id, projection, uuid7,
-};
+use beadroll_store::{Actor, Sourced, Workspace, capture_where, ensure_replica_id, uuid7};
 
 use crate::error::Error;
 use crate::link::Merged;
 pub use attempt::Attempt;
 use attempt::Route;
+use deferred::unlocked_projection;
+pub(crate) use deferred::{
+    Deferrable, Deferred, DeferredGuard, DeferredOwned, Kept, with_lock_deferred, with_lock_keeping,
+};
 pub use emitter::Emitter;
 pub(crate) use emitter::{Made, names_parent, parent_problem};
 use heads::Heads;
 use materialized::Materialized;
 pub use minted::Minted;
 
-pub(crate) use writes::{Deferred, SweptPending, confirm_ownership, with_lock_deferred};
+pub(crate) use writes::{SweptPending, confirm_ownership};
 pub use writes::{locked, writing, writing_spent, writing_state};
 
 pub(crate) const OWNERSHIP: [OpName; 2] = [OpName::Claim, OpName::Release];
@@ -40,6 +43,7 @@ pub(crate) const OWNERSHIP: [OpName; 2] = [OpName::Claim, OpName::Release];
 #[derive(Debug)]
 pub struct Tx<'a> {
     ws: &'a Workspace,
+    deferred: Option<&'a Deferred>,
     actor: Value,
     replica: String,
     materialized: Materialized,
@@ -57,72 +61,51 @@ pub struct Tx<'a> {
 
 impl<'a> Tx<'a> {
     pub fn new(ws: &'a Workspace, actor: &Actor) -> Result<Tx<'a>, Error> {
-        let loaded = projection(ws)?;
+        let loaded = unlocked_projection(ws)?;
         let replica = ensure_replica_id(&ws.settings)?;
         let place = capture_where(ws)?;
-        Ok(Tx::from_parts(ws, actor, replica, place, loaded))
+        Ok(Tx::from_parts(ws, actor, replica, place, loaded, None))
     }
 
     pub(crate) fn new_deferred(
         ws: &'a Workspace,
         actor: &Actor,
-        deferred: &mut Deferred,
+        deferred: &'a Deferred,
     ) -> Result<Tx<'a>, Error> {
-        let loaded = projection(ws)?;
-        let replica = match ensure_replica_id(&ws.settings) {
-            Ok(replica) => replica,
-            Err(error) => {
-                deferred.push_projection(loaded);
-                return Err(error.into());
-            }
-        };
-        let place = match capture_where(ws) {
-            Ok(place) => place,
-            Err(error) => {
-                deferred.push_projection(loaded);
-                return Err(error.into());
-            }
-        };
-        Ok(Tx::from_parts(ws, actor, replica, place, loaded))
-    }
-
-    pub fn on(ws: &'a Workspace, actor: &Actor, read: Sourced) -> Result<Tx<'a>, Error> {
-        match read.into_current(ws) {
-            Some(projection) => {
-                let replica = ensure_replica_id(&ws.settings)?;
-                let place = capture_where(ws)?;
-                Ok(Tx::from_parts(ws, actor, replica, place, projection))
-            }
-            None => Tx::new(ws, actor),
-        }
+        let loaded = deferred.projection(ws)?;
+        Tx::from_deferred(ws, actor, loaded, deferred, |projection| projection)
     }
 
     pub(crate) fn on_merged(
         ws: &'a Workspace,
         actor: &Actor,
-        merged: Merged,
-        deferred: &mut Deferred,
+        merged: Merged<'a>,
+        deferred: &'a Deferred,
     ) -> Result<Tx<'a>, Error> {
-        if !merged.state.is_current(ws) {
-            deferred.push_merged(merged);
+        if !merged.is_current(ws) {
             return Tx::new_deferred(ws, actor, deferred);
         }
-        let replica = match ensure_replica_id(&ws.settings) {
-            Ok(replica) => replica,
-            Err(error) => {
-                deferred.push_merged(merged);
-                return Err(error.into());
-            }
-        };
-        let place = match capture_where(ws) {
-            Ok(place) => place,
-            Err(error) => {
-                deferred.push_merged(merged);
-                return Err(error.into());
-            }
-        };
-        let projection = merged.into_used_projection();
-        Ok(Tx::from_parts(ws, actor, replica, place, projection))
+        Tx::from_deferred(ws, actor, merged.state, deferred, Sourced::into_projection)
+    }
+
+    fn from_deferred<T: Deferrable>(
+        ws: &'a Workspace,
+        actor: &Actor,
+        held: DeferredGuard<'a, T>,
+        deferred: &'a Deferred,
+        into_projection: impl FnOnce(T) -> Projection,
+    ) -> Result<Tx<'a>, Error> {
+        let replica = ensure_replica_id(&ws.settings)?;
+        let place = capture_where(ws)?;
+        let projection = held.into_tx_projection(into_projection)?;
+        Ok(Tx::from_parts(
+            ws,
+            actor,
+            replica,
+            place,
+            projection,
+            Some(deferred),
+        ))
     }
 
     fn from_parts(
@@ -131,10 +114,12 @@ impl<'a> Tx<'a> {
         replica: String,
         place: Option<Value>,
         projection: Projection,
+        deferred: Option<&'a Deferred>,
     ) -> Tx<'a> {
         let causes = projection.causes_for(&replica);
         Tx {
             ws,
+            deferred,
             actor: actor.value.clone(),
             replica,
             heads: Heads::new(causes.ids),
@@ -272,7 +257,18 @@ impl<'a> Tx<'a> {
 
     pub fn into_state(mut self) -> Result<State, Error> {
         self.state()?;
-        self.materialized.into_state()
+        std::mem::take(&mut self.materialized).into_state()
+    }
+}
+
+impl Drop for Tx<'_> {
+    fn drop(&mut self) {
+        if let Some(deferred) = self.deferred {
+            deferred.defer_materialized(std::mem::take(&mut self.materialized));
+            deferred.defer_records(std::mem::take(&mut self.emitted).into_iter());
+            deferred.defer_values(std::mem::take(&mut self.ownership));
+            deferred.defer_created(std::mem::take(&mut self.created));
+        }
     }
 }
 

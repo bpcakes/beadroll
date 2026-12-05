@@ -11,7 +11,7 @@ use beadroll_core::text::str_of;
 use beadroll_store::{Label, view_outline};
 use beadroll_sync::{NetworkMode, writing_spent};
 
-use super::publish::{Published, publish_first};
+use super::publish::{Published, after_releasing, publish_first};
 use super::{
     Context, Failure, Line, Outcome, Payload, Tone, encodable, ended_by, issue_line,
     issue_not_found, need_tracker, refuse_foreign_claim, resolve_arg, texts_in,
@@ -125,7 +125,7 @@ pub(crate) fn transition(
         Ok::<_, Failure>((result, ended, named, unchanged, plan))
     })?;
     let ((mut result, ended, named, unchanged, plan), spent) = written;
-    let (mut spent, warning) = if ended {
+    let (spent, warning) = if ended {
         match publish_first(ctx.ws, args.network, args.remote.as_deref(), spent) {
             Published::Unsent { held, warning } => (Some(held), warning),
             Published::Exchanged { warning } => (None, warning),
@@ -134,15 +134,20 @@ pub(crate) fn transition(
         (Some(spent), None)
     };
     let mut notes = Vec::new();
-    if let Some(warning) = &warning {
+    let spent = if let Some(warning) = &warning {
         notes.push(warning.clone());
         for item in &mut result {
             item.insert("unpublished".into(), Value::from(warning.as_str()));
         }
+        spent
     } else if !named.is_empty() {
-        spent = None;
-        superseded(ctx, op, &plan.issues, &named, &mut result, &mut notes)?;
-    }
+        after_releasing(spent, || {
+            superseded(ctx, op, &plan.issues, &named, &mut result, &mut notes)
+        })?;
+        None
+    } else {
+        spent
+    };
     let mut lines = answer(
         &mut result,
         &unchanged,

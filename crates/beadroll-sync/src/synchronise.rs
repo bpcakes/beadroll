@@ -18,7 +18,7 @@ use crate::tx::locked;
 
 pub(crate) use self::renamed::RenameBaseline;
 pub(crate) use self::round::Rebuild;
-use self::round::{AfterError, BaselineSource, Outcome, sync_round};
+use self::round::{AfterError, Outcome, sync_round};
 
 mod renamed;
 mod round;
@@ -159,9 +159,9 @@ fn exchange(
         pulled += round.pulled;
         match round.outcome {
             Ok(Outcome::Published(published)) => break (attempt, published),
-            Ok(Outcome::Contended(merged)) => {
+            Ok(Outcome::Contended(state)) => {
                 if attempt < ROUNDS {
-                    baseline.on_retry(ws, Some(merged.state));
+                    baseline.on_retry(ws, Some(state.into_value()));
                     pause(attempt, &ws.settings.failpoints);
                 }
             }
@@ -169,7 +169,7 @@ fn exchange(
                 AfterError::Rebuild => {
                     locked(ws, || link.rebuild())?;
                     if attempt < ROUNDS {
-                        baseline.on_retry(ws, round.unwritten.map(BaselineSource::into_sourced));
+                        baseline.on_retry(ws, round.unwritten.map(|kept| kept.into_value()));
                     }
                 }
                 AfterError::ConsiderAdoption => {
@@ -194,7 +194,7 @@ fn exchange(
     if sync_report == SyncReport::Skip {
         return Ok(None);
     }
-    let state = published.merged.state.state();
+    let state = published.state.state();
     Ok(Some(Synced {
         pulled,
         pushed: published.pushed,
@@ -205,8 +205,8 @@ fn exchange(
         repacked: published.repacked,
         issues: state.issues().count(),
         renamed: baseline.renamed(state),
-        forked_journals: published.merged.facts.forks,
-        confirmed: published.merged.facts.confirmed,
+        forked_journals: published.forks,
+        confirmed: published.confirmed,
         waiting_events: state.pending().len(),
         integrity: state.integrity().len(),
     }))
