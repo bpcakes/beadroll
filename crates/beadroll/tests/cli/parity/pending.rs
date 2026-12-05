@@ -1,4 +1,4 @@
-use beadroll_test_support::{Machine, code, json_id, parse_json};
+use beadroll_test_support::{Machine, code, json_id, parse_json, skipped_as_root};
 
 mod publication;
 
@@ -128,6 +128,9 @@ fn pending_attempts_left_in_process_are_settled_by_sync() {
 
 #[test]
 fn an_unremovable_invalid_pending_file_is_an_io_error() {
+    if skipped_as_root("root removes a file from a read-only directory") {
+        return;
+    }
     let sandbox = crate::sandbox();
     let r = Machine::new(&sandbox, "r");
     json(&r, &["init", "--prefix", "ex"]);

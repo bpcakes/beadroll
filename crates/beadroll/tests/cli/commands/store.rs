@@ -2,7 +2,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use beadroll_store::glob_ending;
-use beadroll_test_support::{Machine, Run, Sandbox, code, git, parse_json, printed_id};
+use beadroll_test_support::{
+    Machine, Run, Sandbox, code, git, parse_json, printed_id, skipped_as_root,
+};
 
 use super::fixtures::machine;
 
@@ -211,6 +213,9 @@ fn local_state_files_are_strict_json() {
 
 #[test]
 fn read_only_store_write_is_a_structured_error() {
+    if skipped_as_root("root writes a read-only store") {
+        return;
+    }
     let sandbox = crate::sandbox();
     let machine = machine(&sandbox, "f16");
     let key = printed_id(machine.bead(["create", "kept"]));

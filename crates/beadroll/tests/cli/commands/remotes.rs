@@ -4,6 +4,11 @@ use beadroll_test_support::{Machine, git, parse_json};
 
 use super::fixtures::metas;
 
+// Offline: the remote is recorded but never asked, so no test here needs the network.
+fn offline_init(url: &str) -> [&str; 6] {
+    ["init", "--prefix", "ex", "--offline", "--remote", url]
+}
+
 fn meta(machine: &Machine) -> String {
     let first = metas(machine).into_iter().next();
     std::fs::read_to_string(first.expect("a store with a meta.json")).unwrap()
@@ -22,15 +27,7 @@ fn credential_urls_are_not_stored() {
     ];
     for (name, url) in cases {
         let machine = Machine::new(&sandbox, name);
-        let made = machine.run([
-            "init",
-            "--prefix",
-            "ex",
-            "--tracked",
-            "--remote",
-            url,
-            "--json",
-        ]);
+        let made = machine.run(offline_init(url).iter().chain(&["--tracked", "--json"]));
         assert_eq!(made.returncode(), 0, "{name}: {}", made.stderr);
         let config = std::fs::read_to_string(machine.checkout().join(".beadroll.json")).unwrap();
         let info = machine.run(["info", "--json"]);
@@ -51,14 +48,8 @@ fn credential_urls_are_not_stored() {
 fn remote_url_shapes_that_are_already_safe() {
     let sandbox = crate::sandbox();
     let encoded = Machine::new(&sandbox, "encoded");
-    let made = encoded.run([
-        "init",
-        "--prefix",
-        "ex",
-        "--remote",
-        "https://alice:s%65cret@example.invalid/private.git",
-        "--json",
-    ]);
+    let url = "https://alice:s%65cret@example.invalid/private.git";
+    let made = encoded.run(offline_init(url).iter().chain(&["--json"]));
     assert_eq!(made.returncode(), 0, "{}", made.stderr);
     let stored = meta(&encoded);
     assert!(!stored.contains("s%65cret"), "{stored}");
@@ -69,7 +60,7 @@ fn remote_url_shapes_that_are_already_safe() {
 
     let ssh = Machine::new(&sandbox, "ssh");
     let url = "ssh://alice:supersecret@example.invalid/private.git";
-    let made = ssh.run(["init", "--prefix", "ex", "--remote", url]);
+    let made = ssh.run(offline_init(url));
     assert_eq!(made.returncode(), 0, "{}", made.stderr);
     let stored = meta(&ssh);
     assert!(!stored.contains("supersecret"), "{stored}");
@@ -79,12 +70,12 @@ fn remote_url_shapes_that_are_already_safe() {
     );
     let plain = Machine::new(&sandbox, "ssh-user");
     let url = "ssh://alice@example.invalid/private.git";
-    plain.run(["init", "--prefix", "ex", "--remote", url]);
+    plain.run(offline_init(url));
     let stored = meta(&plain);
     assert!(stored.contains(url), "{stored}");
     let scp = Machine::new(&sandbox, "scp");
     let url = "git@example.invalid:org/private.git";
-    scp.run(["init", "--prefix", "ex", "--remote", url]);
+    scp.run(offline_init(url));
     let stored = meta(&scp);
     assert!(stored.contains(url), "{stored}");
 
@@ -119,7 +110,7 @@ fn remote_credentials_are_not_disclosed_or_world_readable() {
     let secret = "supersecret";
     let remote = format!("https://alice:{secret}@example.invalid/private.git");
     let machine = Machine::new(&sandbox, "e02-secret");
-    let initialized = machine.run(["init", "--prefix", "ex", "--remote", &remote, "--json"]);
+    let initialized = machine.run(offline_init(&remote).iter().chain(&["--json"]));
     assert_eq!(initialized.returncode(), 0, "{}", initialized.stderr);
     let info = machine.run(["info", "--json"]);
     assert_eq!(info.returncode(), 0, "{}", info.stderr);
