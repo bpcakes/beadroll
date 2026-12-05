@@ -10,7 +10,8 @@
 //! after its first run died once the remote had accepted it answers with the issue whole, a
 //! takeover records its reason in every claim it writes, and one of an issue already the actor's
 //! says so rather than echo a reason no claim records, also when it answers for an earlier run's
-//! attempt recognised by its receipt after a round of its own the remote rejected.
+//! attempt recognised by its receipt after a round of its own the remote rejected, or for a run
+//! stopped before it answered.
 
 use std::path::Path;
 
@@ -291,6 +292,12 @@ fn a_takeover_of_an_issue_already_yours_says_so_rather_than_echo_its_reason() {
             a.name()
         );
         assert_eq!(claim_summaries(a, &mine), ["claim"], "{}", a.name());
+        // answered, before any other command could retire it as stale
+        assert!(
+            receipts(a).is_empty(),
+            "{}: the answered receipt was kept",
+            a.name()
+        );
         // all three are the actor's now: a takeover of two of them writes nothing and marks each
         let again = a.bead(["takeover", &free, &theirs, "-r", "again"]);
         let again = again.expect("an answer");
@@ -304,8 +311,6 @@ fn a_takeover_of_an_issue_already_yours_says_so_rather_than_echo_its_reason() {
             "{}",
             a.name()
         );
-        let receipts = glob_ending(&a.store().join("pending"), ".command");
-        assert!(receipts.is_empty(), "{}: {receipts:?}", a.name());
     }
 }
 
@@ -370,9 +375,44 @@ fn a_takeover_recognised_after_a_rejected_round_answers_for_the_attempt_it_recog
         claim_summaries(&a, &mine),
         ["claim", "takeover: another reason"]
     );
-    let receipts = glob_ending(&a.store().join("pending"), ".command");
-    assert!(
-        receipts.is_empty(),
-        "the answered receipt was kept: {receipts:?}"
+    assert!(receipts(&a).is_empty(), "the answered receipt was kept");
+}
+
+/// The receipts in `machine`'s store.
+fn receipts(machine: &Machine) -> Vec<std::path::PathBuf> {
+    glob_ending(&machine.store().join("pending"), ".command")
+}
+
+/// A takeover stopped once its claim counts here, as it reads the state it answers from and before
+/// its answer is written, keeps its receipt: the next run of the same command line recognises the
+/// attempt and answers it as taken over, with the reason its claim records, rather than as an
+/// issue already the actor's whose reason is not recorded. It writes no second claim, and the
+/// receipt goes once that answer is written.
+#[test]
+fn a_takeover_stopped_before_it_answers_is_answered_for_by_the_next_run() {
+    let sandbox = crate::sandbox();
+    let a = crate::rust_only(&sandbox, "own-a");
+    a.bead(["init", "--prefix", "ex"]);
+    let theirs = json_id(&a.bead(["create", "theirs"]).expect("an issue"));
+    let claimed = a.cmd(["claim", &theirs]).thread("other-thread").run();
+    assert_eq!(claimed.returncode(), 0, "{}", claimed.stderr);
+    let reason = "other-thread went quiet";
+    let takeover = ["takeover", theirs.as_str(), "-r", reason];
+    let stop = "view.before-load-pending=exit(97)";
+    let stopped = a.cmd(takeover).env("BEAD_FAILPOINTS", stop).run();
+    assert_eq!(stopped.returncode(), 97, "{}", stopped.stderr);
+    assert_eq!(stopped.stdout, "");
+    let taken = ["claim".to_owned(), format!("takeover: {reason}")];
+    assert_eq!(
+        claim_summaries(&a, &theirs),
+        taken,
+        "stopped before its claim"
     );
+    assert_eq!(receipts(&a).len(), 1, "the receipt went before the answer");
+    let again = a.run(takeover);
+    assert_eq!(again.returncode(), 0, "{}", again.stderr);
+    let line = format!("Took over {theirs} (generation 2): {reason}\n");
+    assert_eq!(again.stdout, line);
+    assert_eq!(claim_summaries(&a, &theirs), taken, "claimed again");
+    assert!(receipts(&a).is_empty(), "the answered receipt was kept");
 }
