@@ -50,6 +50,44 @@ fn summaries_are_read_from_each_runners_output() {
     );
 }
 
+/// The real-export test passes where `br`, `bv` or the exports are missing, saying it skipped:
+/// its step reads as skipped, and why, never as the test it passed; a run that did compare, or
+/// failed, reads as nextest sums it up.
+#[test]
+fn an_optional_test_that_skipped_reads_as_skipped_not_passed() {
+    use std::os::unix::process::ExitStatusExt as _;
+    let ended = |raw: i32, stderr: &str| Output {
+        status: std::process::ExitStatus::from_raw(raw),
+        stdout: Vec::new(),
+        stderr: stderr.as_bytes().to_vec(),
+    };
+    let summed = "     Summary [   0.2s] 1 test run: 1 passed, 1700 skipped\n";
+    let skipped = format!(
+        "        PASS [   0.1s] (1/1) beadroll::cli compat::real_exports::x\n\
+         \x20   STDERR:             beadroll::cli compat::real_exports::x\n\
+         \x20   skipped: br, bv unavailable on this machine\n{summed}"
+    );
+    assert_eq!(
+        summary(Kind::Optional, &ended(0, &skipped)).as_deref(),
+        Some("skipped: br, bv unavailable on this machine")
+    );
+    assert_eq!(
+        summary(Kind::Nextest, &ended(0, &skipped)).as_deref(),
+        Some("1 test run: 1 passed, 1700 skipped")
+    );
+    let compared = "        PASS [   9.1s] (1/1) x\n    trackers: 4 compared\n";
+    assert_eq!(
+        summary(Kind::Optional, &ended(0, &format!("{compared}{summed}"))).as_deref(),
+        Some("1 test run: 1 passed, 1700 skipped")
+    );
+    let failed =
+        "    skipped: br unavailable\n     Summary [   0.2s] 1 test run: 0 passed, 1 failed\n";
+    assert_eq!(
+        summary(Kind::Optional, &ended(1 << 8, failed)).as_deref(),
+        Some("1 test run: 0 passed, 1 failed")
+    );
+}
+
 #[test]
 fn a_step_with_nothing_to_sum_up_is_done_only_when_it_succeeded() {
     use std::os::unix::process::ExitStatusExt as _;

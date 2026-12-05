@@ -9,8 +9,10 @@
 //! - with `--stress`, `stress`: the ignored stress models;
 //! - with `--real`, `compat real` and then `roundtrip`: the real-export compatibility test, and
 //!   `infra/roundtrip.py` over this machine's Beads exports, against `BEAD_UNDER_TEST` or else the
-//!   bead Cargo builds. A round trip that passes shows only its summary, the last line; one that
-//!   fails shows everything it printed.
+//!   bead Cargo builds. Where `br`, `bv` or the exports are missing the compatibility test has
+//!   nothing to compare and says so: its line reads `skipped` and why, never a pass. A round trip
+//!   that passes shows only its summary, the last line; one that fails shows everything it
+//!   printed.
 //!
 //! A failed step shows what it printed but nextest's progress lines; `target/check/` keeps each
 //! step's whole output.
@@ -163,6 +165,10 @@ pub(crate) struct Setup {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
     Nextest,
+    /// A nextest run of a test that may find what it needs missing on this machine, and then says
+    /// so on standard error, `skipped: WHY`, and passes: its output is shown (`--success-output
+    /// final`) so that the step is reported as `skipped: WHY` rather than as the test it passed.
+    Optional,
     Doctests,
     Unittest,
     /// `infra/roundtrip.py`, reported by its own summary line ([`report_roundtrip`]).
@@ -250,11 +256,12 @@ fn steps(setup: &Setup, options: Options) -> Vec<Step> {
     if let (true, Some(bead)) = (options.real, &setup.bead) {
         let compat = ["nextest", "run", "--package", "beadroll", "--locked"];
         let ignored = ["--run-ignored", "only", "-E", COMPAT_REAL];
+        let shown = ["--success-output", "final"];
         let mut compat = Step::new(
             "compat real",
-            Kind::Nextest,
+            Kind::Optional,
             cargo,
-            compat.into_iter().chain(ignored),
+            compat.into_iter().chain(ignored).chain(shown),
         );
         compat
             .env
@@ -343,18 +350,30 @@ fn report_roundtrip(output: &Output, out: &mut dyn Write, err: &mut dyn Write) -
     err.write_all(&output.stderr)
 }
 
-/// The line that sums up a step's run, when its output has one: nextest's `Summary`, the test
-/// counts of every doctest binary, unittest's `Ran` and verdict.
+/// The line that sums up a step's run, when its output has one: nextest's `Summary`, or for an
+/// optional test that passed saying it was skipped, that it was and why; the test counts of every
+/// doctest binary, unittest's `Ran` and verdict.
 fn summary(kind: Kind, output: &Output) -> Option<String> {
     let text = [&output.stdout[..], &output.stderr[..]].concat();
     let text = String::from_utf8_lossy(&text);
-    match kind {
-        Kind::Nextest => text
-            .lines()
+    let nextest = || {
+        text.lines()
             .rev()
             .find_map(|line| line.trim().strip_prefix("Summary ["))
             .and_then(|rest| rest.split_once("] "))
-            .map(|(_, counts)| counts.to_owned()),
+            .map(|(_, counts)| counts.to_owned())
+    };
+    match kind {
+        Kind::Nextest => nextest(),
+        Kind::Optional => {
+            let skipped = (text.lines())
+                .map(str::trim)
+                .find(|line| line.starts_with("skipped: "));
+            match skipped {
+                Some(line) if output.status.success() => Some(line.to_owned()),
+                _ => nextest(),
+            }
+        }
         Kind::Doctests => {
             let results: Vec<&str> = text
                 .lines()
@@ -417,7 +436,8 @@ fn diagnostics(kind: Kind, output: &Output) -> Vec<String> {
     String::from_utf8_lossy(&text)
         .lines()
         .filter(|line| {
-            kind != Kind::Nextest || !progress.iter().any(|p| line.trim_start().starts_with(p))
+            !matches!(kind, Kind::Nextest | Kind::Optional)
+                || !progress.iter().any(|p| line.trim_start().starts_with(p))
         })
         .map(str::to_owned)
         .collect()

@@ -6,13 +6,19 @@ use super::*;
 /// A check with `--real` whose test steps exit with `module_status` and whose round trip exits
 /// with `real_status`: whether it passed, and what it printed on each stream.
 fn check(module_status: i32, real_status: i32) -> (bool, String, String) {
+    check_saying("", module_status, real_status)
+}
+
+/// [`check`], cargo's test steps first printing `said` on standard error.
+fn check_saying(said: &str, module_status: i32, real_status: i32) -> (bool, String, String) {
     let dir = tempfile::tempdir().expect("a scratch directory");
     let verdict = if module_status == 0 { "OK" } else { "FAILED" };
     let cargo = workspace::fake_tool(
         dir.path(),
         "cargo",
         &format!(
-            "echo '     Summary [   0.001s] 1 test run: 1 passed'\n\
+            "printf '%s' '{said}' >&2\n\
+             echo '     Summary [   0.001s] 1 test run: 1 passed'\n\
              echo 'test result: ok. 1 passed; 0 failed'\n\
              exit {module_status}\n"
         ),
@@ -67,4 +73,27 @@ fn successful_roundtrip_does_not_hide_a_failed_module() {
     let (passed, out, _) = check(19, 0);
     assert!(!passed, "{out}");
     assert!(out.contains("roundtrip summary"), "{out}");
+}
+
+/// Where `br`, `bv` or the exports are missing, the real-export step reads as skipped, and why,
+/// rather than as a pass; the test suite's step, which runs other tests, still reads as nextest
+/// sums it up.
+#[test]
+fn a_real_export_test_with_nothing_to_compare_reads_as_skipped() {
+    let said = "    skipped: br, bv unavailable on this machine\n";
+    let (passed, out, err) = check_saying(said, 0, 0);
+    assert!(passed, "{out}{err}");
+    let line = |name: &str| {
+        (out.lines())
+            .find(|line| line.starts_with(name))
+            .unwrap_or_else(|| panic!("no {name} line in {out}"))
+            .to_owned()
+    };
+    let compat = line("compat real");
+    assert!(
+        compat.contains("skipped: br, bv unavailable on this machine"),
+        "{compat}"
+    );
+    assert!(!compat.contains("passed"), "{compat}");
+    assert!(line("tests").contains("1 test run: 1 passed"), "{out}");
 }
