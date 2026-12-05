@@ -11,8 +11,8 @@
 //! Actions. Every point but `clock` takes `exit(N)`, `sigkill` (a real SIGKILL), `sleep(MS)` and
 //! `pause-until(PATH)`, which touches `PATH.ready` and waits up to 300 seconds for `PATH.go`.
 //! `torn-sigkill` (`append.mid`) writes half a line, fsyncs it and dies; `errno(NAME)`
-//! (`atomic-write:`, `atomic-flush:`, `journal.read-attempt`) fails the operation with ENOSPC,
-//! EFBIG, EIO, EACCES, EPERM, EROFS, EDQUOT, EMFILE, ENFILE, ENOMEM, ENOENT or EINTR;
+//! (`atomic-write:`, `atomic-flush:`, `dir-flush:`, `journal.read-attempt`) fails the operation
+//! with ENOSPC, EFBIG, EIO, EACCES, EPERM, EROFS, EDQUOT, EMFILE, ENFILE, ENOMEM, ENOENT or EINTR;
 //! `fail-reply` (`push.reply`) reports a push that succeeded as
 //! failed and drops git's status line with it, the lost acknowledgement; `error(CODE)` fails
 //! `publish.result` or `fetch.result` with that code, and the command at
@@ -56,8 +56,13 @@
 //! `atomic-write:<path part>` and `atomic-written:<path part>`, before and after the rename of an
 //! atomic write whose target contains that part; `atomic-flush:<path part>` after writing a
 //! durable temporary file and before its fsync, and `atomic-flushed:<path part>` only after that
-//! fsync succeeds, before installation. Cache writes reach neither flush point. In-crate tests pass
-//! the registry in `Settings` and read [`Failpoints::hits`] to see that a fault was reached.
+//! fsync succeeds, before installation. Cache writes reach neither flush point. `dir-flush:<path
+//! part>`, before the fsync of the directory holding an entry whose path contains that part: a
+//! durable atomic write's target once it is renamed into place (a merge flushes each directory it
+//! wrote in once, at its end, for the first file it wrote there), a segment begun by an append,
+//! `replica.json` once linked, and a store directory once made. Cache writes and the journal memo
+//! never reach it. In-crate tests pass the registry in `Settings` and read [`Failpoints::hits`] to
+//! see that a fault was reached.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -270,8 +275,8 @@ impl Failpoints {
     }
 
     /// Passes a path-qualified point of `target`: `atomic-flush`/`atomic-flushed` around its
-    /// durable flush, or `atomic-write`/`atomic-written` around its rename. Uses the first spec
-    /// whose path part `target` holds.
+    /// durable flush, `atomic-write`/`atomic-written` around its rename, or `dir-flush` before the
+    /// flush of the directory holding it. Uses the first spec whose path part `target` holds.
     pub fn hit_path(&self, kind: &str, target: &Path) -> Option<Fired> {
         let shown = target.to_string_lossy();
         let index = self.specs.iter().position(|s| {
@@ -383,6 +388,7 @@ fn known(point: &str) -> Result<(), String> {
         "atomic-written:",
         "atomic-flush:",
         "atomic-flushed:",
+        "dir-flush:",
     ]
     .iter()
     .any(|kind| {
@@ -407,6 +413,7 @@ fn allowed(point: &str, action: &Action) -> Result<(), String> {
         Action::Errno(_) => {
             point.starts_with("atomic-write:")
                 || point.starts_with("atomic-flush:")
+                || point.starts_with("dir-flush:")
                 || point == "journal.read-attempt"
         }
         Action::FailReply => point == "push.reply",

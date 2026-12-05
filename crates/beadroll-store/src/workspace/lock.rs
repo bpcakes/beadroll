@@ -41,9 +41,10 @@ impl Workspace {
                 lock_path.display()
             )));
         }
-        private_dir(&self.settings.home()?)?;
-        private_dir(&self.dir)?;
-        private_dirs(&self.events_dir)?;
+        let failpoints = &self.settings.failpoints;
+        private_dir(&self.settings.home()?, failpoints)?;
+        private_dir(&self.dir, failpoints)?;
+        private_dirs(&self.events_dir, failpoints)?;
         let file = LockedFile::open(&lock_path)?;
         self.enter_guarded_lock();
         Ok(WorkspaceLock {

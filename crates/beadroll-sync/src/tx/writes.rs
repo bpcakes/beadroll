@@ -7,8 +7,8 @@ use beadroll_core::json::Value;
 use beadroll_core::projection::Projection;
 use beadroll_core::state::State;
 use beadroll_store::{
-    Actor, PublicationState, Sourced, Workspace, WorkspaceLock, attempt_path, pending_paths,
-    remove, write_attempt_file,
+    Actor, PublicationState, Sourced, Workspace, WorkspaceLock, attempt_path, drop_unlanded,
+    pending_paths, write_attempt_file,
 };
 
 use super::prepared::PreparedWrite;
@@ -230,43 +230,80 @@ fn written<T, E: From<Error>>(
     })
 }
 
-/// Swept pending attempts reduced to their fence need and `(attempt, receipt)` paths, freeing the
-/// decoded event payloads before tree construction or network pushes.
+/// Swept pending attempts reduced to their fence need and pending file paths, freeing the decoded
+/// event payloads before tree construction or network pushes.
 pub(crate) struct SweptPending {
     pub(crate) any: bool,
-    paths: Vec<(PathBuf, PathBuf)>,
+    paths: Vec<PathBuf>,
 }
 
 impl SweptPending {
-    /// Consumes swept pending attempts, keeping only whether any were present and their removable
-    /// `(attempt, receipt)` paths.
+    /// Consumes swept pending attempts, keeping only whether any were present and their pending
+    /// files' paths.
     pub(crate) fn from_swept(ws: &Workspace, attempts: Vec<Vec<Value>>) -> Self {
         let any = !attempts.is_empty();
         let paths = attempts
             .iter()
-            .filter_map(|events| pending_paths(ws, events))
+            .filter_map(|events| pending_paths(ws, events).map(|(pending, _)| pending))
             .collect();
         Self { any, paths }
     }
 
-    /// Removes each swept attempt's pending file and receipt.
+    /// Removes each swept attempt, which a fence has kept from ever landing: its receipt first,
+    /// then its pending file ([`drop_unlanded`]).
     pub(crate) fn drop_files(&self) -> Result<(), Error> {
-        for (attempt, receipt) in &self.paths {
-            remove(attempt)?;
-            remove(receipt)?;
+        for pending in &self.paths {
+            drop_unlanded(pending)?;
         }
         Ok(())
     }
 }
 
-/// Removes these attempts' pending files and their receipts.
-pub fn drop_pending(ws: &Workspace, attempts: &[Vec<Value>]) -> Result<(), Error> {
-    for events in attempts {
-        // an attempt with no id was never written as a pending file
-        if let Some((attempt, receipt)) = pending_paths(ws, events) {
-            remove(&attempt)?;
-            remove(&receipt)?;
-        }
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::ffi::OsString;
+    use std::sync::Arc;
+
+    use beadroll_core::code::Code;
+    use beadroll_core::json::Object;
+    use beadroll_store::{
+        Settings, Workspace, pending_dir, pending_paths, private_dirs, sweep_pending,
+        write_attempt_file,
+    };
+    use beadroll_test_support::events::{Event, id};
+    use beadroll_test_support::{Sandbox, built_bead};
+
+    use super::SweptPending;
+
+    /// Attempts a fence kept from landing go with their receipts first: when that removal fails,
+    /// each is still there for the next sweep to settle, never a receipt left without it.
+    #[test]
+    fn a_fenced_attempt_whose_receipt_cannot_be_removed_is_left_for_the_next_sweep() {
+        let sandbox = Sandbox::new(built_bead());
+        let home = sandbox.root().join("home");
+        let vars = BTreeMap::from([(OsString::from("BEAD_HOME"), home.into_os_string())]);
+        let root = sandbox.root();
+        let settings =
+            Settings::from_process(vars, None, root.as_os_str().into(), root.into(), &|_| None)
+                .unwrap();
+        let ws = Workspace::new(Arc::new(settings), "fenced", None, None, Object::new()).unwrap();
+        let events = [Event::new(&id(1), "claim").json()];
+        let (pending, receipt) = pending_paths(&ws, &events).unwrap();
+        private_dirs(&pending_dir(&ws), &ws.settings.failpoints).unwrap();
+        write_attempt_file(&ws, &pending, &events).unwrap();
+        // A directory at the receipt path makes `remove_file` fail portably, even as root.
+        std::fs::create_dir(&receipt).unwrap();
+        let lock = ws.lock().unwrap();
+        let swept = SweptPending::from_swept(&ws, sweep_pending(&lock).unwrap());
+        assert!(swept.any);
+
+        assert_eq!(swept.drop_files().unwrap_err().code(), Code::Io);
+        assert_eq!(sweep_pending(&lock).unwrap(), [events]);
+
+        std::fs::remove_dir(&receipt).unwrap();
+        swept.drop_files().unwrap();
+        assert!(sweep_pending(&lock).unwrap().is_empty());
+        assert!(!pending.exists() && !receipt.exists());
     }
-    Ok(())
 }

@@ -153,7 +153,7 @@ impl RecapCursor {
     ) -> Result<(), Error> {
         settings.failpoints.hit("recap.before-save");
         let home = settings.home()?;
-        private_dir(&home)?;
+        private_dir(&home, &settings.failpoints)?;
         let lock = LockedFile::open(&home.join(LOCK))?;
         let path = home.join(CURSOR);
         let mut now = read_cursor(&path)?;

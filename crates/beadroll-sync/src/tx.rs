@@ -38,7 +38,7 @@ use materialized::Materialized;
 pub use minted::Minted;
 
 pub(crate) use writes::{Deferred, SweptPending, confirm_ownership, with_lock_deferred};
-pub use writes::{drop_pending, locked, writing, writing_spent, writing_state};
+pub use writes::{locked, writing, writing_spent, writing_state};
 
 /// Ownership events: settled with the remote, and kept one attempt per file.
 pub(crate) const OWNERSHIP: [OpName; 2] = [OpName::Claim, OpName::Release];

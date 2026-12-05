@@ -87,7 +87,8 @@ fn a_close_replay_ignores_is_superseded_with_nothing_published() {
     };
     let lines = [said(&one, vec![&claim, &two]), said(&two, vec![&one])];
     let folder = a.store().join("events").join("0000000f");
-    beadroll_store::private_dir(&folder).expect("the foreign journal's folder");
+    beadroll_store::private_dir(&folder, &beadroll_store::Failpoints::none())
+        .expect("the foreign journal's folder");
     let text = beadroll_store::encode_events(&lines).expect("journal lines");
     std::fs::write(folder.join("000001.jsonl"), text).expect("the foreign journal");
     let closed = (a.cmd(["close", &key, "--json"]))

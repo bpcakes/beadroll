@@ -38,7 +38,8 @@ fn plant_cycle(machine: &Machine, on: &str) {
         said(&two, vec![&one], "two"),
     ];
     let folder = machine.store().join("events").join("0000000f");
-    beadroll_store::private_dir(&folder).expect("the foreign journal's folder");
+    beadroll_store::private_dir(&folder, &beadroll_store::Failpoints::none())
+        .expect("the foreign journal's folder");
     let text = beadroll_store::encode_events(&lines).expect("journal lines");
     std::fs::write(folder.join("000001.jsonl"), text).expect("the foreign journal");
 }
@@ -135,7 +136,8 @@ fn a_release_beside_a_waiting_last_event_builds_on_the_frontier_alone() {
         })
     };
     let folder = a.store().join("events").join("0000000f");
-    beadroll_store::private_dir(&folder).expect("the foreign journal's folder");
+    beadroll_store::private_dir(&folder, &beadroll_store::Failpoints::none())
+        .expect("the foreign journal's folder");
     let lines = [said("one content"), said("another")];
     let text = beadroll_store::encode_events(&lines).expect("journal lines");
     std::fs::write(folder.join("000001.jsonl"), text).expect("the foreign journal");

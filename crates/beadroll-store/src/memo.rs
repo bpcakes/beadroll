@@ -23,9 +23,9 @@ use beadroll_core::text::newlines;
 use beadroll_git::is_object_name;
 
 use crate::error::Error;
-use crate::fs::{read, read_keyed, write_atomic};
+use crate::fs::{read, read_keyed, write_cache_whole};
+use crate::layout;
 use crate::workspace::Workspace;
-use crate::{FileMode, layout};
 
 /// Which entries are kept when reading the journal memo.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -301,14 +301,7 @@ impl Memo {
             return;
         }
         let failpoints = &ws.settings.failpoints;
-        if write_atomic(
-            &memo_path(ws),
-            &self.render(),
-            FileMode::Private,
-            failpoints,
-        )
-        .is_ok()
-        {
+        if write_cache_whole(&memo_path(ws), &self.render(), failpoints).is_ok() {
             self.changed = false;
         }
     }

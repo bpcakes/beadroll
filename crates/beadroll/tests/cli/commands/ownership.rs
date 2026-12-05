@@ -7,13 +7,14 @@
 //! issue already held, a takeover, updates that close). Ids, keys, machines, commits,
 //! times and paths are normalised as the goldens' are (`golden/normal.rs`); a change of output
 //! edits `ownership/transcript.txt` by hand in the same change. Beside it, a takeover run again
-//! after its first run died once the remote had accepted it answers with the issue whole.
+//! after its first run died once the remote had accepted it answers with the issue whole, and a
+//! takeover records its reason in every claim it writes.
 
 use std::path::Path;
 
 use beadroll_core::json::{Format, write};
 use beadroll_test_support::events::{Event, id_at};
-use beadroll_test_support::{Json, Machine, json};
+use beadroll_test_support::{Json, Machine, json, json_id};
 
 use crate::golden::Transcript;
 
@@ -209,4 +210,47 @@ fn a_retried_takeover_answers_with_the_issue_whole() {
     );
     let comments = item["comments"].as_array().map(|comments| comments.len());
     assert_eq!(comments, Some(1), "{item:?}");
+}
+
+/// What `recap --all` sums up of each claim of `key` on `machine`, oldest first.
+fn claim_summaries(machine: &Machine, key: &str) -> Vec<String> {
+    let recap = machine.bead(["recap", "--all"]).expect("a recap");
+    let workspaces = recap["workspaces"].as_array().expect("its trackers");
+    (workspaces.iter())
+        .flat_map(|workspace| workspace["events"].as_array().expect("its events"))
+        .filter(|event| event["issue"] == json!(key) && event["op"] == json!("claim"))
+        .map(|event| event["summary"].as_str().expect("a summary").to_owned())
+        .collect()
+}
+
+/// A takeover records its reason in every claim it writes, which is where `recap` reads it: of an
+/// issue another owner holds, its claim names theirs; of one nobody holds, it names none and keeps
+/// the reason all the same (it kept none, so the reason its answer echoed was nowhere).
+#[test]
+fn a_takeover_records_its_reason_in_every_claim_it_writes() {
+    let sandbox = crate::sandbox();
+    let a = crate::rust_only(&sandbox, "own-a");
+    a.bead(["init", "--prefix", "ex"]);
+    let create = |title: &str| json_id(&a.bead(["create", title]).expect("an issue"));
+    let (theirs, free) = (create("theirs"), create("free"));
+    let claimed = a.cmd(["claim", &theirs]).thread("other-thread").run();
+    assert_eq!(claimed.returncode(), 0, "{}", claimed.stderr);
+    let reason = "same task, new session";
+    let took = a.run(["takeover", &theirs, &free, "-r", reason]);
+    assert_eq!(took.returncode(), 0, "{}", took.stderr);
+    let lines: Vec<&str> = took.stdout.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            format!("Took over {theirs} (generation 2): {reason}"),
+            format!("Took over {free} (generation 1): {reason}"),
+        ],
+        "{}",
+        took.stdout
+    );
+    assert_eq!(
+        claim_summaries(&a, &theirs),
+        ["claim".to_owned(), format!("takeover: {reason}")]
+    );
+    assert_eq!(claim_summaries(&a, &free), [format!("claim: {reason}")]);
 }

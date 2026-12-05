@@ -26,7 +26,4 @@ pub use synchronise::{
     NetworkMode, ROUNDS, Synced, adopt_published, destination, pause, publish_soon,
     publish_soon_at, publish_soon_to, refused, synchronise, unpublished_count,
 };
-pub use tx::{
-    Attempt, Emitter, Minted, Spent, Tx, drop_pending, locked, writing, writing_spent,
-    writing_state,
-};
+pub use tx::{Attempt, Emitter, Minted, Spent, Tx, locked, writing, writing_spent, writing_state};

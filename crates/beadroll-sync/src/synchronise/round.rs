@@ -129,8 +129,10 @@ pub(super) fn sync_round(
         let mut tip = link.fetch()?;
         with_lock_deferred(ws, |lock, deferred| {
             if !sweep_pending(lock)?.is_empty() {
-                // Also sweeps pending files that are not attempts; settling our own attempts
-                // needs the current head, not a snapshot.
+                // Also sweeps pending files that are not attempts. Our own attempts are settled
+                // against the head as it is now: one accepted since the fetch above is confirmed
+                // in this round, where the earlier head would only push a fence the remote
+                // refuses, the attempt already on it, and leave the attempt to the next round.
                 tip = link.fetch()?;
             }
             let merged = match link.merge_for_sync(lock, &tip, baseline, deferred) {

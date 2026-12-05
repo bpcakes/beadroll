@@ -6,8 +6,9 @@ use std::path::PathBuf;
 use beadroll_core::code::Code;
 use beadroll_core::json::Value;
 use beadroll_store::{
-    FileMode, Fired, PublicationState, Workspace, WorkspaceLock, attempt_path, pending_dir,
-    pending_paths, private_dirs, remove, write_atomic, write_attempt_file,
+    Fired, PublicationState, Unflushed, Workspace, WorkspaceLock, attempt_path, drop_unlanded,
+    pending_dir, pending_paths, private_dirs, remove, write_atomic_unflushed,
+    write_attempt_file_unflushed,
 };
 
 use super::Mode;
@@ -47,12 +48,9 @@ pub(super) struct AttemptFiles {
 }
 
 impl AttemptFiles {
-    /// Drops an attempt no remote took, its receipt first, as the store's sweep of pending files
-    /// does: a removal that fails, or an exit between the two, leaves the attempt (which a later
-    /// fence settles) rather than a `.command` receipt no sweep reads.
+    /// Removes an attempt that will never land, its receipt first ([`drop_unlanded`]).
     fn drop_pending(&self) -> Result<(), Error> {
-        remove(&self.receipt)?;
-        remove(&self.pending)?;
+        drop_unlanded(&self.pending)?;
         Ok(())
     }
 
@@ -174,9 +172,12 @@ pub(super) struct PendingAttempt<'a> {
 }
 
 impl<'a> PendingAttempt<'a> {
-    /// The receipt is durable before the pending attempt, as required by retry recognition.
-    /// Borrows `events` from the lock's deferred storage so the payload is always freed after
-    /// unlocking.
+    /// The receipt is in place before the pending attempt, as required by retry recognition: a
+    /// process that dies between them leaves no attempt without its receipt. Both are flushed into
+    /// `pending/` at once, after the attempt and before it can be published, so that a power loss
+    /// keeps both once either could have reached the remote; before that flush it may keep either,
+    /// as nothing has been published yet. Borrows `events` from the lock's deferred storage so the
+    /// payload is always freed after unlocking.
     pub(super) fn prepare(
         ws: &Workspace,
         events: &'a [Value],
@@ -187,14 +188,12 @@ impl<'a> PendingAttempt<'a> {
             Error::Validation("an attempt whose first event has no id".to_owned())
         })?;
         let confirmed = attempt_path(ws, events);
-        private_dirs(&pending_dir(ws))?;
-        write_atomic(
-            &receipt,
-            signature.as_bytes(),
-            FileMode::Private,
-            &ws.settings.failpoints,
-        )?;
-        write_attempt_file(ws, &pending, events)?;
+        let failpoints = &ws.settings.failpoints;
+        private_dirs(&pending_dir(ws), failpoints)?;
+        let mut unflushed = Unflushed::new();
+        write_atomic_unflushed(&receipt, signature.as_bytes(), &mut unflushed, failpoints)?;
+        write_attempt_file_unflushed(ws, &pending, events, &mut unflushed)?;
+        unflushed.flush(failpoints)?;
         Ok(Self {
             events,
             files: AttemptFiles {
@@ -224,9 +223,10 @@ impl<'a> PendingAttempt<'a> {
             Ok(outcome) => Some(outcome),
             Err(PublishError::Unsent(error)) => {
                 // Nothing was sent (a tree or a check of it that failed, local cache damage, or a
-                // push git never started), so retiring the never-pushed pending files avoids a spurious fence commit
-                // on the next round or command and leaves no orphan if the rebuild allowance is
-                // spent. Best-effort: if cleanup itself fails, a later fence settles them.
+                // push git never started), so retiring the never-pushed pending files avoids a
+                // spurious fence commit on the next round or command and leaves no orphan if the
+                // rebuild allowance is spent. Best-effort: if cleanup itself fails, the pending
+                // file is what is left, and a later fence settles it.
                 let _ = self.files.drop_pending();
                 return Err(error);
             }
@@ -243,10 +243,7 @@ impl<'a> PendingAttempt<'a> {
                 failpoints.hit("ownership.after-publish-ok");
                 // the remote holds it now: a failure here is no `IO` that left nothing half-done
                 if let Err(error) = confirm_ownership(ws, self.events) {
-                    return Err(Error::Store(beadroll_store::Error::io_message(format!(
-                        "the remote accepted this, so it stands, but recording it here failed \
-                         ({error}): run `bead sync` to record it here"
-                    ))));
+                    return Err(accepted_unrecorded(error));
                 }
                 if let Some(Fired::Error(code)) = failpoints.hit("ownership.after-confirm") {
                     return Err(Error::injected(code, "ownership.after-confirm"));
@@ -284,6 +281,31 @@ impl<'a> PendingAttempt<'a> {
             },
             detail,
         }
+    }
+}
+
+/// What a claim whose confirmation fails after the remote accepted it reports, with `IO`: that it
+/// stands and `bead sync` records it here, where a bare `IO`, which leaves nothing half-done, would
+/// tell its agent nothing was held. An operating-system error stays the source, with its error
+/// number and the path it names.
+const ACCEPTED: &str = "the remote accepted this, so it stands (`bead sync` records it here), but \
+                        recording it here failed";
+
+/// The error of a confirmation that failed, `error`, once the remote accepted the attempt.
+fn accepted_unrecorded(error: Error) -> Error {
+    let source = match &error {
+        Error::IoContext { source, .. }
+        | Error::Store(beadroll_store::Error::Io(source))
+        | Error::Store(beadroll_store::Error::Git(beadroll_git::Error::Io(source))) => {
+            Some(source.clone())
+        }
+        _ => None,
+    };
+    match source {
+        Some(source) => Error::io_context(ACCEPTED, source),
+        None => Error::Store(beadroll_store::Error::io_message(format!(
+            "{ACCEPTED} ({error})"
+        ))),
     }
 }
 

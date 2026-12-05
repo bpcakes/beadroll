@@ -330,7 +330,7 @@ impl<'a> Link<'a> {
     /// queried afresh at link creation, and that git fetches and pushes it at one repository.
     pub fn new(ws: &'a Workspace, remote: &Endpoint) -> Result<Link<'a>, Error> {
         let ref_name = ws.ref_name()?;
-        private_dir(&ws.dir)?;
+        private_dir(&ws.dir, &ws.settings.failpoints)?;
         let git_dir = ws.dir.join(layout::SYNC_GIT);
         let env = link_env(ws)?;
         one_repository(ws, &env, remote)?;
