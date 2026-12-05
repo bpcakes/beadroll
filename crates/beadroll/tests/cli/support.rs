@@ -65,6 +65,7 @@ fn a_machine_runs_in_its_checkout_with_its_own_identity_and_nothing_inherited() 
             || v.starts_with("CLAUDE")
             || v.starts_with("CODEX")
             || v.starts_with("CURSOR")
+            || v.starts_with("ANTIGRAVITY")
     }));
 }
 

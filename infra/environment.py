@@ -2,8 +2,9 @@
 import os
 
 # Variables that would route bead to another store or tracker (BEAD_), point git at another repository or
-# configuration (GIT_), or make bead take the caller's agent session for its own actor (CLAUDE, CODEX, CURSOR).
-INHERITED = ("BEAD_", "GIT_", "CLAUDE", "CODEX", "CURSOR")
+# configuration (GIT_), or make bead take the caller's agent session for its own actor (CLAUDE, CODEX, CURSOR,
+# ANTIGRAVITY).
+INHERITED = ("BEAD_", "GIT_", "CLAUDE", "CODEX", "CURSOR", "ANTIGRAVITY")
 
 
 def scrubbed(*more):
