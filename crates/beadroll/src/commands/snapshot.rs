@@ -1,17 +1,18 @@
 use std::os::unix::ffi::OsStrExt as _;
 use std::sync::Arc;
 
-use beadroll_core::json::{Object, Value};
+use beadroll_core::json::{Int, Object, Value};
 use beadroll_core::metadata::Metadata;
 use beadroll_core::projection::Projection;
 use beadroll_core::state::State;
 use beadroll_core::text::{printed_text, str_of};
 use beadroll_store::{
-    FileKey, MetadataRead, Workspace, layout, load_pending_files, pending_files,
+    FileKey, MetadataRead, Workspace, layout, load_pending_files, pending_files_strict,
     projection_hydrated, replica_id,
 };
+use beadroll_sync::unpublished_count_from;
 
-use super::info::{name_shown, pending_ids, remote_shown};
+use super::info::{name_shown, pending_ids, remote_value};
 use super::{Context, Failure, Outcome, need_tracker};
 
 const CONSISTENT_READS: usize = 4;
@@ -24,6 +25,7 @@ struct SnapshotState {
     pending: Vec<Vec<Value>>,
     meta: Arc<Metadata>,
     remote: Value,
+    unpublished: Option<Int>,
 }
 
 pub(crate) fn snapshot(ctx: &Context<'_>) -> Result<Outcome, Failure> {
@@ -36,6 +38,7 @@ pub(crate) fn snapshot(ctx: &Context<'_>) -> Result<Outcome, Failure> {
         pending,
         meta,
         remote,
+        unpublished,
     } = consistent_state(ws)?;
     let mut result = Object::new();
     result.insert("workspace".into(), Value::from(ws.id.as_str()));
@@ -62,7 +65,33 @@ pub(crate) fn snapshot(ctx: &Context<'_>) -> Result<Outcome, Failure> {
     let issues = issues(&st)?;
     lines.push(format!("issues: {}", issues.len()));
     result.insert("issues".into(), Value::Array(issues));
-    Ok(Outcome::new(result, lines).answered_from(st))
+    Ok(Outcome::new(result, lines)
+        .with_unpublished(unpublished)
+        .answered_from(st))
+}
+
+struct ReadMeta {
+    meta: Arc<Metadata>,
+    remote: Value,
+    unpublished: Option<Int>,
+}
+
+fn read_meta(ws: &Workspace) -> Result<ReadMeta, Failure> {
+    let meta_strict = ws.metadata(MetadataRead::Strict);
+    let meta = match &meta_strict {
+        Ok(meta) => Arc::clone(meta),
+        Err(_) => Arc::default(),
+    };
+    let endpoint = ws.endpoint_from_meta(meta_strict);
+    let unpublished = match &endpoint {
+        Ok(Some(ep)) if !ep.url.is_empty() => unpublished_count_from(ws, ep, &meta)?,
+        _ => None,
+    };
+    Ok(ReadMeta {
+        meta,
+        remote: remote_value(endpoint),
+        unpublished,
+    })
 }
 
 fn consistent_state(ws: &Workspace) -> Result<SnapshotState, Failure> {
@@ -72,37 +101,33 @@ fn consistent_state(ws: &Workspace) -> Result<SnapshotState, Failure> {
         let loaded = load_pending_files(ws)?;
         let sourced = projection_hydrated(ws)?;
         need_tracker(sourced.state())?;
-        let meta = ws.metadata(MetadataRead::Lenient).unwrap_or_default();
-        let remote = remote_shown(ws);
+        let read = read_meta(ws)?;
         if sourced.is_current(ws)
-            && pending_files(ws) == loaded.listed
+            && pending_files_strict(ws)? == loaded.listed
             && FileKey::of(&meta_path) == meta_before
         {
             return Ok(finish_snapshot(
                 sourced.into_projection(),
                 loaded.attempts,
-                meta,
-                remote,
+                read,
             ));
         }
     }
-    let (projected, attempts, meta, remote) = {
+    let (projected, attempts, read) = {
         let _guard = ws.lock()?;
         let loaded = load_pending_files(ws)?;
         let sourced = projection_hydrated(ws)?;
         need_tracker(sourced.state())?;
-        let meta = ws.metadata(MetadataRead::Lenient).unwrap_or_default();
-        let remote = remote_shown(ws);
-        (sourced.into_projection(), loaded.attempts, meta, remote)
+        let read = read_meta(ws)?;
+        (sourced.into_projection(), loaded.attempts, read)
     };
-    Ok(finish_snapshot(projected, attempts, meta, remote))
+    Ok(finish_snapshot(projected, attempts, read))
 }
 
 fn finish_snapshot(
     projected: Projection,
     pending: Vec<Vec<Value>>,
-    meta: Arc<Metadata>,
-    remote: Value,
+    read: ReadMeta,
 ) -> SnapshotState {
     let events = projected.event_count() as i64;
     let frontier = frontier_of(&projected);
@@ -119,8 +144,9 @@ fn finish_snapshot(
         frontier,
         state,
         pending,
-        meta,
-        remote,
+        meta: read.meta,
+        remote: read.remote,
+        unpublished: read.unpublished,
     }
 }
 

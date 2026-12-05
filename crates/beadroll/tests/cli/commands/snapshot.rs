@@ -522,3 +522,62 @@ fn snapshot_reports_unreadable_pending_file_as_io_error() {
     let info = a.run(["info", "--json"]);
     assert_eq!(info.returncode(), 0, "{}", info.stderr);
 }
+
+#[test]
+fn snapshot_reports_unreadable_pending_directory_as_io_error() {
+    let sandbox = crate::sandbox();
+    let a = Machine::new(&sandbox, "a");
+    a.bead(["init", "--prefix", "ex"]);
+    a.bead(["create", "First"]);
+
+    let pending = a.store().join("pending");
+    if pending.is_dir() {
+        std::fs::remove_dir_all(&pending).unwrap();
+    }
+    std::fs::write(&pending, b"not a directory").unwrap();
+
+    let failed = a.run(["snapshot", "--json"]);
+    assert_eq!(failed.returncode(), 1, "{}", failed.stderr);
+    assert_eq!(code(&failed), "IO", "{}", failed.stderr);
+    assert!(failed.stderr.contains("pending"), "{}", failed.stderr);
+
+    let info = a.run(["info", "--json"]);
+    assert_eq!(info.returncode(), 0, "{}", info.stderr);
+}
+
+#[test]
+fn snapshot_counts_unpublished_events_from_the_same_state_as_issues() {
+    let sandbox = crate::sandbox();
+    let a = crate::rust_only(&sandbox, "a");
+    a.bead(["init", "--prefix", "ex", "--offline"]);
+
+    // Warm the projection cache so projection.read-index fires.
+    let before = a.bead(["snapshot"]).unwrap();
+    assert_eq!(before["events"], json!(1));
+    assert_eq!(before["unpublished"], json!(1));
+    assert!(issues(&before).is_empty());
+
+    let gate = Gate::new(&sandbox, "offline-create-during-snapshot");
+    let failpoints = gate.at("projection.read-index");
+    let (run, met) = beside(
+        || {
+            a.cmd(["snapshot", "--json"])
+                .env("BEAD_FAILPOINTS", &failpoints)
+                .run()
+        },
+        |finished| {
+            gate.meet(finished, || {
+                a.bead(["create", "Made offline", "--offline"]);
+            })
+        },
+    );
+    assert!(
+        met.is_some(),
+        "snapshot never reached projection.read-index"
+    );
+    assert_eq!(run.returncode(), 0, "{}", run.stderr);
+    let snapshot = parse_json(&run.stdout).unwrap();
+    assert_eq!(snapshot["events"], json!(2), "{snapshot:?}");
+    assert_eq!(snapshot["unpublished"], json!(2), "{snapshot:?}");
+    assert_eq!(issues(&snapshot).len(), 1, "{snapshot:?}");
+}

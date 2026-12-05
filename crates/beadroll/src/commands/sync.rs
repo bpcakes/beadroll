@@ -27,7 +27,7 @@ pub(crate) fn sync(
                 format!(
                     "the tracker has no coordination remote, not the expected {}: nothing was \
                      exchanged",
-                    shown_expected_remote(expected_remote),
+                    shown_remote(expected_remote),
                 ),
             ));
         }
@@ -86,22 +86,46 @@ fn expect(kind: Kind, actual: &OsStr, expected: Option<&OsStr>) -> Result<(), Fa
     if expected.as_bytes() == actual.as_bytes() {
         return Ok(());
     }
-    let (what, expected_shown) = match kind {
-        Kind::Remote => ("coordination remote", shown_expected_remote(expected)),
-        Kind::Ref => ("coordination ref", repr_bytes(expected.as_bytes())),
+    let (what, actual_shown, expected_shown) = match kind {
+        Kind::Remote => (
+            "coordination remote",
+            shown_remote(actual),
+            shown_remote(expected),
+        ),
+        Kind::Ref => (
+            "coordination ref",
+            repr_bytes(actual.as_bytes()),
+            repr_bytes(expected.as_bytes()),
+        ),
     };
     Err(Failure::new(
         Code::ExpectationMismatch,
         format!(
-            "the {what} is {}, not the expected {expected_shown}: nothing was exchanged",
-            repr_bytes(actual.as_bytes()),
+            "the {what} is {actual_shown}, not the expected {expected_shown}: nothing was exchanged"
         ),
     ))
 }
 
-fn shown_expected_remote(expected: &OsStr) -> String {
-    match without_password(expected) {
-        (clean, true) => format!("{} (credentials omitted)", repr_bytes(clean.as_bytes())),
-        (clean, false) => repr_bytes(clean.as_bytes()),
+fn shown_remote(raw: &OsStr) -> String {
+    let (clean, dropped_authority) = without_password(raw);
+    let (shown, dropped_query) = strip_url_query(clean.as_bytes());
+    if dropped_authority || dropped_query {
+        format!("{} (credentials omitted)", repr_bytes(shown))
+    } else {
+        repr_bytes(shown)
     }
+}
+
+fn strip_url_query(bytes: &[u8]) -> (&[u8], bool) {
+    let Some(scheme_end) = bytes.windows(3).position(|w| w == b"://") else {
+        return (bytes, false);
+    };
+    let after_scheme = scheme_end + 3;
+    let Some(cut) = bytes[after_scheme..]
+        .iter()
+        .position(|b| matches!(b, b'?' | b'#'))
+    else {
+        return (bytes, false);
+    };
+    (&bytes[..after_scheme + cut], true)
 }

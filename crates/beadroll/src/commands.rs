@@ -156,6 +156,12 @@ impl Outcome {
         Ok(self)
     }
 
+    pub(crate) fn with_unpublished(mut self, counted: Option<Int>) -> Outcome {
+        apply_unpublished(counted, &mut self.result, &mut self.lines);
+        self.settled = true;
+        self
+    }
+
     pub(crate) fn after_its_publish(
         self,
         ws: &Workspace,
@@ -199,8 +205,17 @@ pub(crate) fn note_unpublished(
             return Ok(Some(Failure::bytes(failure.code, raw)));
         }
     };
+    apply_unpublished(counted, result, lines);
+    Ok(None)
+}
+
+fn apply_unpublished(
+    counted: Option<Int>,
+    result: &mut Option<Value>,
+    lines: &mut Option<Vec<Line>>,
+) {
     let Some(behind) = counted.filter(|n| *n != Int::from(0)) else {
-        return Ok(None);
+        return;
     };
     if let Some(Value::Object(result)) = result {
         result.insert("unpublished".into(), Value::Int(behind.clone()));
@@ -212,7 +227,6 @@ pub(crate) fn note_unpublished(
             format!("{behind} event{plural} not yet published: bead sync"),
         ));
     }
-    Ok(None)
 }
 
 pub(crate) fn text(value: &OsStr) -> Result<String, Failure> {

@@ -1,7 +1,9 @@
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+use std::sync::Arc;
 
 use beadroll_core::json::Value;
+use beadroll_core::metadata::Metadata;
 use beadroll_git::{is_local_path, normalize_remote, realpath, without_password};
 
 use super::Workspace;
@@ -38,6 +40,10 @@ impl Endpoint {
 impl Workspace {
     pub fn remembered_remote(&self) -> Result<Option<OsString>, Error> {
         let meta = self.metadata(MetadataRead::Strict)?;
+        self.remembered_remote_in(&meta)
+    }
+
+    fn remembered_remote_in(&self, meta: &Metadata) -> Result<Option<OsString>, Error> {
         Ok(match meta.value("remote") {
             Some(Value::Str(remote)) if !self.is_origin_chosen(OsStr::new(remote))? => {
                 Some(OsString::from(remote))
@@ -144,11 +150,29 @@ impl Workspace {
         if let Some(typed) = typed {
             return self.resolve_endpoint(typed, RemoteSource::Typed).map(Some);
         }
+        self.endpoint_with_remembered(self.remembered_remote())
+    }
+
+    pub fn endpoint_from_meta(
+        &self,
+        meta: Result<Arc<Metadata>, Error>,
+    ) -> Result<Option<Endpoint>, Error> {
+        if let Some(typed) = self.settings.var("BEAD_REMOTE") {
+            return self.resolve_endpoint(typed, RemoteSource::Typed).map(Some);
+        }
+        let remembered = meta.and_then(|meta| self.remembered_remote_in(&meta));
+        self.endpoint_with_remembered(remembered)
+    }
+
+    fn endpoint_with_remembered(
+        &self,
+        remembered: Result<Option<OsString>, Error>,
+    ) -> Result<Option<Endpoint>, Error> {
         let tracked = self
             .config_str("remote")
             .filter(|tracked| !tracked.is_empty())
             .map(OsString::from);
-        let used = match self.remembered_remote() {
+        let used = match remembered {
             Ok(used) => used.filter(|used| !used.is_empty()),
             Err(error) if tracked.is_none() => return Err(error),
             Err(_) => None,

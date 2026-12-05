@@ -6,8 +6,8 @@ use beadroll_core::projection::Projection;
 use beadroll_core::state::State;
 use beadroll_core::text::{printed_text, repr_bytes, str_of};
 use beadroll_store::{
-    MetadataRead, Workspace, dir_entries, load_pending, projection, replica_id, segment_files,
-    tracked_config_warning,
+    Endpoint, Error as StoreError, MetadataRead, Workspace, dir_entries, load_pending, projection,
+    replica_id, segment_files, tracked_config_warning,
 };
 
 use super::history::machines_seen;
@@ -71,12 +71,16 @@ pub(crate) fn info(ctx: &Context<'_>) -> Result<Outcome, Failure> {
 }
 
 pub(super) fn remote_shown(ws: &Workspace) -> Value {
-    match ws.remote(None) {
-        Ok(Some(remote)) => match remote.to_str() {
+    remote_value(ws.endpoint(None))
+}
+
+pub(super) fn remote_value(endpoint: Result<Option<Endpoint>, StoreError>) -> Value {
+    match endpoint {
+        Ok(Some(remote)) => match remote.url.to_str() {
             Some(text) => Value::from(text),
             None => Value::from(format!(
                 "unknown (non-utf8: {})",
-                repr_bytes(remote.as_bytes())
+                repr_bytes(remote.url.as_bytes())
             )),
         },
         Ok(None) => Value::Null,

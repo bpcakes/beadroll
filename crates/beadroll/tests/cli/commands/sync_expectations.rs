@@ -79,6 +79,10 @@ fn remote_expectation_mismatch_redacts_credentials_from_stderr() {
         ),
         ("https://token-only@example.com/org/repo.git", "token-only"),
         ("ssh://git:topsecret@example.com/org/repo.git", "topsecret"),
+        (
+            "https://example.com/org/repo.git?access_token=querysecret",
+            "querysecret",
+        ),
     ] {
         for args in [
             &["sync", "--json", "--expect-remote", expected][..],
@@ -125,6 +129,33 @@ fn remote_expectation_mismatch_redacts_credentials_from_stderr() {
         same_host.stderr.contains("(credentials omitted)"),
         "{}",
         same_host.stderr
+    );
+
+    let query_both = a.run([
+        "sync",
+        "--json",
+        "--remote",
+        "https://example.com/org/repo.git?access_token=actualquery",
+        "--expect-remote",
+        "https://example.com/org/repo.git?access_token=expectedquery",
+    ]);
+    assert_eq!(
+        code(&query_both),
+        "EXPECTATION_MISMATCH",
+        "{}",
+        query_both.stderr
+    );
+    for secret in ["actualquery", "expectedquery"] {
+        assert!(
+            !query_both.stderr.contains(secret),
+            "leaked {secret:?} in {}",
+            query_both.stderr
+        );
+    }
+    assert!(
+        query_both.stderr.contains("(credentials omitted)"),
+        "{}",
+        query_both.stderr
     );
 }
 
@@ -188,6 +219,29 @@ fn removing_an_expected_remote_is_an_expectation_mismatch() {
         secret_guarded.stderr.contains("(credentials omitted)"),
         "{}",
         secret_guarded.stderr
+    );
+
+    let query_removed = a.run([
+        "sync",
+        "--json",
+        "--expect-remote",
+        "https://example.com/org/repo.git?access_token=removedquery",
+    ]);
+    assert_eq!(
+        code(&query_removed),
+        "EXPECTATION_MISMATCH",
+        "{}",
+        query_removed.stderr
+    );
+    assert!(
+        !query_removed.stderr.contains("removedquery"),
+        "leaked query token in {}",
+        query_removed.stderr
+    );
+    assert!(
+        query_removed.stderr.contains("(credentials omitted)"),
+        "{}",
+        query_removed.stderr
     );
 
     let unguarded = a.run(["sync", "--json"]);

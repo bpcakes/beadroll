@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use beadroll_core::json::{self, Format, Int, Object, Value};
-use beadroll_core::metadata::Counts;
+use beadroll_core::metadata::{Counts, Metadata};
 use beadroll_core::text::shell_quote;
 use beadroll_store::{
     Endpoint, Failpoints, FileMode, Fired, Memo, MetadataRead, PublicationState, RemoteSource,
@@ -304,10 +304,18 @@ pub fn unpublished_count(ws: &Workspace) -> Result<Option<Int>, Error> {
         _ => return Ok(None),
     };
     let meta = ws.metadata(MetadataRead::Lenient)?;
+    unpublished_count_from(ws, &endpoint, &meta)
+}
+
+pub fn unpublished_count_from(
+    ws: &Workspace,
+    endpoint: &Endpoint,
+    meta: &Metadata,
+) -> Result<Option<Int>, Error> {
     let none = Counts::default();
     let elsewhere = meta
         .value("published_to")
-        .is_some_and(|to| *to != published_to(ws, &endpoint));
+        .is_some_and(|to| *to != published_to(ws, endpoint));
     let published = match meta.published() {
         Some(_) if elsewhere => &none,
         Some(published) => published,

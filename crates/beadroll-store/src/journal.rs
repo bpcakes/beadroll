@@ -72,6 +72,13 @@ pub fn pending_files(ws: &Workspace) -> Vec<PathBuf> {
     glob_ending(&pending_dir(ws), ".json")
 }
 
+pub fn pending_files_strict(ws: &Workspace) -> Result<Vec<PathBuf>, Error> {
+    Ok(dir_entries(&pending_dir(ws))?
+        .into_iter()
+        .filter(|path| has_suffix(path, ".json"))
+        .collect())
+}
+
 pub fn receipt_files(ws: &Workspace) -> Vec<PathBuf> {
     glob_ending(&pending_dir(ws), ".command")
 }
@@ -443,7 +450,7 @@ pub fn load_pending(ws: &Workspace) -> Result<Vec<Vec<Value>>, Error> {
 
 pub fn load_pending_files(ws: &Workspace) -> Result<PendingLoaded, Error> {
     let mut attempts = Vec::new();
-    let listed = pending_files(ws);
+    let listed = pending_files_strict(ws)?;
     ws.settings.failpoints.hit("pending.after-list");
     for path in &listed {
         let data = match std::fs::read(path) {
