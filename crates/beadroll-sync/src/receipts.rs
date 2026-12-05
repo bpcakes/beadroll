@@ -101,7 +101,8 @@ pub(crate) enum Receipts {
     /// Retire it at once: a repeat of the command finds what it asked for done already.
     Retire,
     /// Keep it until the caller has answered ([`Accepted::retire`]): a repeat of the command would
-    /// choose again (`claim --next`), so until the answer is out it has to recognise the attempt.
+    /// choose again (`claim --next`) or answer that nothing changed (`takeover`), so until the
+    /// answer is out it has to recognise the attempt.
     UntilAnswered,
 }
 
