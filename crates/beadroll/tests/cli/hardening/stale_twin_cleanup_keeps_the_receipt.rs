@@ -1,9 +1,9 @@
 //! G54: cleaning up a stale twin must retain the accepted attempt's receipt. This `rust_only`
 //! test injects `ownership.after-confirm=exit(97)` between confirmation and cleanup.
 //!
-//! Link.merge's stale-twin rule (F11) calls drop_pending, which also deletes the receipt of the
-//! attempt the remote accepted; the retry of that accepted command is then not recognised. Needs a
-//! twin that differs from the accepted copy, which only local damage produces.
+//! Link.merge's stale-twin rule (F11) removes only the pending twin: were it to delete the receipt
+//! of the attempt the remote accepted too, the retry of that accepted command would not be
+//! recognised. Needs a twin that differs from the accepted copy, which only local damage produces.
 
 use std::fs::OpenOptions;
 use std::io::Write as _;

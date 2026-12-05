@@ -543,9 +543,7 @@ pub fn load_pending(ws: &Workspace) -> Result<Vec<Vec<Value>>, Error> {
 
 /// This machine's unconfirmed attempts while holding the store lock. A pending file that cannot be
 /// read is an IO error rather than junk (it may be an accepted attempt whose receipt a retry
-/// needs); one that reads as no attempt is swept with its receipt, removing the receipt before the
-/// pending file so a crash or failure between removals never leaves an orphaned `.command` receipt
-/// mimicking a confirmed attempt.
+/// needs); one that reads as no attempt is swept with its receipt ([`drop_unlanded`]).
 pub fn sweep_pending(lock: &WorkspaceLock<'_>) -> Result<Vec<Vec<Value>>, Error> {
     let ws = lock.workspace();
     let mut out = Vec::new();
@@ -561,11 +559,21 @@ pub fn sweep_pending(lock: &WorkspaceLock<'_>) -> Result<Vec<Vec<Value>>, Error>
         if !events.is_empty() {
             out.push(events);
         } else {
-            remove(&path.with_extension("command"))?;
-            remove(&path)?;
+            drop_unlanded(&path)?;
         }
     }
     Ok(out)
+}
+
+/// Removes an attempt that will never land (refused, fenced off, never pushed, or no attempt at
+/// all): its receipt, then its pending file at `pending`. The pending file is what
+/// [`sweep_pending`] finds whoever runs it, so a crash or failure between the two leaves an attempt
+/// the next sweep settles again, never a receipt with no pending file, which no sweep sees and only
+/// its own actor's next command retires. An attempt the remote accepted is cleaned up the other
+/// way round: its receipt goes last, so that a retry still recognises it.
+pub fn drop_unlanded(pending: &Path) -> Result<(), Error> {
+    remove(&pending.with_extension("command"))?;
+    remove(pending)
 }
 
 /// Removes `path`; absence succeeds and any other failure returns IO naming the path.

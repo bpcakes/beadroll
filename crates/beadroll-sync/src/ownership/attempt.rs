@@ -7,8 +7,8 @@ use beadroll_core::code::Code;
 use beadroll_core::json::Value;
 use beadroll_git::PushOutcome;
 use beadroll_store::{
-    Fired, PublicationState, Unflushed, Workspace, attempt_path, pending_dir, pending_paths,
-    private_dirs, remove, write_atomic_unflushed, write_attempt_file_unflushed,
+    Fired, PublicationState, Unflushed, Workspace, attempt_path, drop_unlanded, pending_dir,
+    pending_paths, private_dirs, remove, write_atomic_unflushed, write_attempt_file_unflushed,
 };
 
 use super::Mode;
@@ -48,9 +48,9 @@ pub(super) struct AttemptFiles {
 }
 
 impl AttemptFiles {
+    /// Removes an attempt that will never land, its receipt first ([`drop_unlanded`]).
     fn drop_pending(&self) -> Result<(), Error> {
-        remove(&self.pending)?;
-        remove(&self.receipt)?;
+        drop_unlanded(&self.pending)?;
         Ok(())
     }
 
@@ -218,7 +218,7 @@ impl<'a> PendingAttempt<'a> {
                 // starts (post-push ref bookkeeping is best-effort), so retiring the never-pushed
                 // pending files avoids a spurious fence commit on the rebuilt round and leaves no
                 // orphan if the rebuild allowance is spent. Best-effort: if cleanup itself fails,
-                // the rebuilt round's fence will settle them.
+                // the pending file is what is left, and the rebuilt round's fence settles it.
                 let _ = self.files.drop_pending();
                 return Err(error);
             }
@@ -286,11 +286,17 @@ fn accepted_unrecorded(error: Error) -> Error {
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsStr;
+    use std::collections::BTreeMap;
+    use std::ffi::{OsStr, OsString};
     use std::os::unix::ffi::OsStrExt as _;
     use std::path::Path;
+    use std::sync::Arc;
 
+    use beadroll_core::json::Object;
     use beadroll_git::IoError;
+    use beadroll_store::{Settings, sweep_pending};
+    use beadroll_test_support::events::{Event, id};
+    use beadroll_test_support::{Sandbox, built_bead};
 
     use super::*;
 
@@ -329,5 +335,33 @@ mod tests {
         let error = accepted_unrecorded(Error::Validation("not this".to_owned()));
         assert_eq!(error.code(), Code::Io);
         assert!(error.to_string().ends_with("(not this)"), "{error}");
+    }
+
+    /// A refused or rejected attempt goes with its receipt first: when that removal fails, the
+    /// attempt is still there for the next sweep to settle, never a receipt left without it.
+    #[test]
+    fn a_refused_attempt_whose_receipt_cannot_be_removed_is_left_for_the_next_sweep() {
+        let sandbox = Sandbox::new(built_bead());
+        let home = sandbox.root().join("home");
+        let vars = BTreeMap::from([(OsString::from("BEAD_HOME"), home.into_os_string())]);
+        let root = sandbox.root();
+        let settings =
+            Settings::from_process(vars, None, root.as_os_str().into(), root.into(), &|_| None)
+                .unwrap();
+        let ws = Workspace::new(Arc::new(settings), "refused", None, None, Object::new()).unwrap();
+        let events = [Event::new(&id(1), "claim").json()];
+        let attempt = PendingAttempt::prepare(&ws, &events, "{}", Mode::Online).unwrap();
+        let receipt = &attempt.files.receipt;
+        // A directory at the receipt path makes `remove_file` fail portably, even as root.
+        std::fs::remove_file(receipt).unwrap();
+        std::fs::create_dir(receipt).unwrap();
+
+        assert_eq!(attempt.files.drop_pending().unwrap_err().code(), Code::Io);
+        let lock = ws.lock().unwrap();
+        assert_eq!(sweep_pending(&lock).unwrap(), std::slice::from_ref(&events));
+
+        std::fs::remove_dir(receipt).unwrap();
+        attempt.files.drop_pending().unwrap();
+        assert!(sweep_pending(&lock).unwrap().is_empty());
     }
 }
