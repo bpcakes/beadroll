@@ -78,6 +78,15 @@ pub(super) fn remote_shown(ws: &Workspace) -> Value {
     }
 }
 
+pub(super) fn pending_shown(ws: &Workspace) -> Result<Value, Failure> {
+    let pending = load_pending(ws)?
+        .iter()
+        .flatten()
+        .map(|event| event.get("id").cloned().unwrap_or(Value::Null))
+        .collect();
+    Ok(Value::Array(pending))
+}
+
 pub(super) fn name_shown(ws: &Workspace, meta: &Metadata, st: &State) -> Value {
     match tracker_name(meta, st) {
         Some(name) => name,
@@ -106,12 +115,7 @@ fn numbers(ws: &Workspace, projection: &Projection, result: &mut Object) -> Resu
         .map(|id| Value::from(id.to_string()))
         .collect();
     result.insert("frontier".into(), Value::Array(frontier));
-    let pending = load_pending(ws)?
-        .iter()
-        .flatten()
-        .map(|event| event.get("id").cloned().unwrap_or(Value::Null))
-        .collect();
-    result.insert("pending_ownership".into(), Value::Array(pending));
+    result.insert("pending_ownership".into(), pending_shown(ws)?);
     result.insert(
         "waiting_events".into(),
         Value::from(st.pending().len() as i64),

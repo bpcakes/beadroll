@@ -9,7 +9,7 @@ use beadroll_store::{
     replica_id,
 };
 
-use super::info::{name_shown, remote_shown};
+use super::info::{name_shown, pending_shown, remote_shown};
 use super::{Context, Failure, Outcome, need_tracker};
 
 pub(crate) fn snapshot(ctx: &Context<'_>) -> Result<Outcome, Failure> {
@@ -34,6 +34,7 @@ pub(crate) fn snapshot(ctx: &Context<'_>) -> Result<Outcome, Failure> {
         meta.value("last_sync").cloned().unwrap_or(Value::Null),
     );
     result.insert("frontier".into(), Value::Array(frontier));
+    result.insert("pending_ownership".into(), pending_shown(ws)?);
     let mut lines: Vec<String> = (result.iter())
         .map(|(key, value)| format!("{key}: {}", str_of(value)))
         .collect();

@@ -39,6 +39,7 @@ fn snapshot_says_what_info_says_and_details_every_issue_as_show_does() {
         "machine",
         "last_sync",
         "frontier",
+        "pending_ownership",
     ] {
         assert_eq!(snapshot[member], info[member], "{member}");
     }
@@ -143,4 +144,28 @@ fn snapshot_reads_the_journal_when_its_text_file_is_gone() {
     let after = a.bead(["snapshot"]).unwrap();
     assert_eq!(after, before);
     assert_eq!(issues(&after)[0]["description"], json!("a body"));
+}
+
+#[test]
+fn snapshot_lists_the_attempts_awaiting_the_remote_as_info_does() {
+    let sandbox = crate::sandbox();
+    let a = Machine::new(&sandbox, "a");
+    a.bead(["init", "--prefix", "ex"]);
+    a.bead(["sync"]);
+    let first = key(a.bead(["create", "First"]));
+    assert_eq!(
+        a.bead(["snapshot"]).unwrap()["pending_ownership"],
+        json!([])
+    );
+    let stopped = (a.cmd(["claim", &first]))
+        .env("BEAD_TEST_CRASH_AFTER_PUSH", "1")
+        .run();
+    assert_eq!(stopped.returncode(), 99, "{}", stopped.stderr);
+    let snapshot = a.bead(["snapshot"]).unwrap();
+    let info = a.bead(["info"]).unwrap();
+    assert_eq!(snapshot["pending_ownership"], info["pending_ownership"]);
+    assert_eq!(
+        (snapshot["pending_ownership"].as_array()).map(<[Json]>::len),
+        Some(1)
+    );
 }
