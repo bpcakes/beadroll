@@ -130,6 +130,7 @@ pub(crate) struct Setup {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
     Nextest,
+    Optional,
     Doctests,
     Unittest,
     Roundtrip,
@@ -211,11 +212,12 @@ fn steps(setup: &Setup, options: Options) -> Vec<Step> {
     if let (true, Some(bead)) = (options.real, &setup.bead) {
         let compat = ["nextest", "run", "--package", "beadroll", "--locked"];
         let ignored = ["--run-ignored", "only", "-E", COMPAT_REAL];
+        let shown = ["--success-output", "final"];
         let mut compat = Step::new(
             "compat real",
-            Kind::Nextest,
+            Kind::Optional,
             cargo,
-            compat.into_iter().chain(ignored),
+            compat.into_iter().chain(ignored).chain(shown),
         );
         compat
             .env
@@ -302,13 +304,24 @@ fn report_roundtrip(output: &Output, out: &mut dyn Write, err: &mut dyn Write) -
 fn summary(kind: Kind, output: &Output) -> Option<String> {
     let text = [&output.stdout[..], &output.stderr[..]].concat();
     let text = String::from_utf8_lossy(&text);
-    match kind {
-        Kind::Nextest => text
-            .lines()
+    let nextest = || {
+        text.lines()
             .rev()
             .find_map(|line| line.trim().strip_prefix("Summary ["))
             .and_then(|rest| rest.split_once("] "))
-            .map(|(_, counts)| counts.to_owned()),
+            .map(|(_, counts)| counts.to_owned())
+    };
+    match kind {
+        Kind::Nextest => nextest(),
+        Kind::Optional => {
+            let skipped = (text.lines())
+                .map(str::trim)
+                .find(|line| line.starts_with("skipped: "));
+            match skipped {
+                Some(line) if output.status.success() => Some(line.to_owned()),
+                _ => nextest(),
+            }
+        }
         Kind::Doctests => {
             let results: Vec<&str> = text
                 .lines()
@@ -367,7 +380,8 @@ fn diagnostics(kind: Kind, output: &Output) -> Vec<String> {
     String::from_utf8_lossy(&text)
         .lines()
         .filter(|line| {
-            kind != Kind::Nextest || !progress.iter().any(|p| line.trim_start().starts_with(p))
+            !matches!(kind, Kind::Nextest | Kind::Optional)
+                || !progress.iter().any(|p| line.trim_start().starts_with(p))
         })
         .map(str::to_owned)
         .collect()

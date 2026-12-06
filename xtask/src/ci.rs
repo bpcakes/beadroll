@@ -57,4 +57,5 @@ mod coverage_report;
 mod documentation;
 mod fuzzing;
 mod growth_guards;
+mod locale_tests;
 mod supported_environments;
