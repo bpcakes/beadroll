@@ -4,11 +4,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use beadroll_core::json::Value;
-use beadroll_core::projection::Projection;
 use beadroll_core::text::newlines;
 use beadroll_store::{
-    FileMode, Memo, Sourced, Unflushed, complete_prefix, extend_segment, layout, pending_files,
-    projection_sourced, read, read_attempt, repair_tail, replica_id, segment_files, write_atomic,
+    FileMode, Memo, Sourced, Unflushed, Workspace, complete_prefix, extend_segment, layout,
+    pending_files, read, read_attempt, repair_tail, replica_id, segment_files, write_atomic,
     write_atomic_unflushed,
 };
 
@@ -16,7 +15,7 @@ use super::Link;
 use crate::error::{Error, OWN_CHAIN};
 use crate::link::write::BlobUse;
 use crate::synchronise::RenameBaseline;
-use crate::tx::{Deferred, Spent};
+use crate::tx::{Deferred, DeferredGuard, DeferredOwned, Spent};
 
 #[cfg(test)]
 pub(crate) fn drop_probe(ws: &beadroll_store::Workspace) -> Option<crate::tx::DropProbe> {
@@ -70,30 +69,23 @@ fn stem(path: &Path) -> String {
     }
 }
 
-pub(crate) struct Merged {
-    pub state: Sourced,
+pub(crate) struct Merged<'d> {
+    pub state: DeferredGuard<'d, Sourced>,
     pub pulled: i64,
-    pub facts: MergeFacts,
-    #[cfg(test)]
-    _drop_probe: Option<crate::tx::DropProbe>,
+    pub facts: DeferredOwned<'d, MergeFacts>,
 }
 
-impl Merged {
-    pub(crate) fn into_used_projection(self) -> Projection {
-        #[cfg(test)]
-        {
-            let mut probe = self._drop_probe;
-            if let Some(probe) = &mut probe {
-                probe.disarm();
-            }
-        }
-        self.state.into_projection()
+impl Merged<'_> {
+    pub(crate) fn is_current(&self, ws: &Workspace) -> bool {
+        self.state
+            .as_ref()
+            .is_some_and(|sourced| sourced.is_current(ws))
     }
 }
 
-pub(crate) struct MergeError {
+pub(crate) struct MergeError<'d> {
     pub error: Error,
-    pub unwritten: Option<Box<Sourced>>,
+    pub unwritten: Option<Box<DeferredGuard<'d, Sourced>>>,
 }
 
 #[derive(Default)]
@@ -103,6 +95,21 @@ pub(crate) struct MergeFacts {
     pub confirmed: Vec<String>,
     pub confirmed_events: Vec<Value>,
     pub confirmed_pending: Vec<PathBuf>,
+    #[cfg(test)]
+    pub(crate) drop_probe: Option<crate::tx::DropProbe>,
+}
+
+impl MergeFacts {
+    pub(crate) fn is_empty(&self) -> bool {
+        let empty = self.remote_counts.is_empty()
+            && self.forks.is_empty()
+            && self.confirmed.is_empty()
+            && self.confirmed_events.is_empty()
+            && self.confirmed_pending.is_empty();
+        #[cfg(test)]
+        let empty = empty && self.drop_probe.is_none();
+        empty
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -111,77 +118,70 @@ enum PendingCleanup {
     Deferred,
 }
 
-struct Merging<'l, 'w, 'b> {
+struct Merging<'l, 'w, 'b, 'd> {
     link: &'l mut Link<'w>,
     baseline: &'b mut RenameBaseline,
     pending_cleanup: PendingCleanup,
-    facts: MergeFacts,
+    deferred: &'d Deferred,
+    facts: DeferredOwned<'d, MergeFacts>,
     wrote: bool,
     unflushed: Unflushed,
-    found: Option<Sourced>,
+    found: Option<DeferredGuard<'d, Sourced>>,
 }
 
 impl Link<'_> {
     pub fn merge(&mut self, tip: Option<&str>) -> Result<i64, Error> {
         self.retained = Spent::default();
         let mut baseline = RenameBaseline::Skip;
-        let mut deferred = Deferred::default();
-        let mut merging = Merging::new(self, &mut baseline, PendingCleanup::Immediate);
-        let result = merging.run(tip, &mut deferred);
-        let facts = merging.facts;
+        let mut deferred = Deferred::detached();
+        let (result, facts) = {
+            let mut merging =
+                Merging::new(self, &mut baseline, PendingCleanup::Immediate, &deferred);
+            let outcome = match merging.run(tip) {
+                Ok((_state, pulled)) => Ok(pulled),
+                Err(failed) => Err(failed.error),
+            };
+            let facts = std::mem::take(&mut *merging.facts);
+            (outcome, facts)
+        };
         self.remote_counts = facts.remote_counts;
         self.forks = facts.forks;
         self.confirmed = facts.confirmed;
         self.confirmed_events = facts.confirmed_events;
-        match result {
-            Ok((state, pulled)) => {
-                self.retained = Spent::from_projection(state.into_projection());
-                Ok(pulled)
-            }
-            Err(failed) => {
-                if let Some(sourced) = deferred.take_sourced() {
-                    self.retained = Spent::from_projection(sourced.into_projection());
-                }
-                Err(failed.error)
-            }
+        if let Some(sourced) = deferred.take_sourced() {
+            self.retained = Spent::from_projection(sourced.into_projection());
         }
+        result
     }
 
-    pub(crate) fn merge_for_sync(
+    pub(crate) fn merge_for_sync<'d>(
         &mut self,
         tip: Option<&str>,
         baseline: &mut RenameBaseline,
-        deferred: &mut Deferred,
-    ) -> Result<Merged, MergeError> {
+        deferred: &'d Deferred,
+    ) -> Result<Merged<'d>, MergeError<'d>> {
         self.merge_internal(tip, baseline, PendingCleanup::Immediate, deferred)
     }
 
-    pub(crate) fn merge_from(
+    pub(crate) fn merge_from<'d>(
         &mut self,
         tip: Option<&str>,
-        deferred: &mut Deferred,
-    ) -> Result<Merged, Error> {
+        deferred: &'d Deferred,
+    ) -> Result<Merged<'d>, Error> {
         let mut baseline = RenameBaseline::Skip;
-        match self.merge_internal(tip, &mut baseline, PendingCleanup::Deferred, deferred) {
-            Ok(merged) => Ok(merged),
-            Err(failed) => {
-                if let Some(unwritten) = failed.unwritten {
-                    deferred.push_sourced(self.ws, *unwritten);
-                }
-                Err(failed.error)
-            }
-        }
+        self.merge_internal(tip, &mut baseline, PendingCleanup::Deferred, deferred)
+            .map_err(|failed| failed.error)
     }
 
-    fn merge_internal(
+    fn merge_internal<'d>(
         &mut self,
         tip: Option<&str>,
         baseline: &mut RenameBaseline,
         pending_cleanup: PendingCleanup,
-        deferred: &mut Deferred,
-    ) -> Result<Merged, MergeError> {
-        let mut merging = Merging::new(self, baseline, pending_cleanup);
-        let (state, pulled) = match merging.run(tip, deferred) {
+        deferred: &'d Deferred,
+    ) -> Result<Merged<'d>, MergeError<'d>> {
+        let mut merging = Merging::new(self, baseline, pending_cleanup, deferred);
+        let (state, pulled) = match merging.run(tip) {
             Ok(done) => done,
             Err(failed) => {
                 for path in &merging.facts.confirmed_pending {
@@ -194,23 +194,23 @@ impl Link<'_> {
             state,
             pulled,
             facts: merging.facts,
-            #[cfg(test)]
-            _drop_probe: drop_tests::probe(self.ws),
         })
     }
 }
 
-impl<'l, 'w, 'b> Merging<'l, 'w, 'b> {
+impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
     fn new(
         link: &'l mut Link<'w>,
         baseline: &'b mut RenameBaseline,
         pending_cleanup: PendingCleanup,
+        deferred: &'d Deferred,
     ) -> Self {
         Self {
             link,
             baseline,
             pending_cleanup,
-            facts: MergeFacts::default(),
+            deferred,
+            facts: deferred.hold_owned(MergeFacts::default()),
             wrote: false,
             unflushed: Unflushed::new(),
             found: None,
@@ -220,8 +220,7 @@ impl<'l, 'w, 'b> Merging<'l, 'w, 'b> {
     fn run(
         &mut self,
         tip: Option<&str>,
-        deferred: &mut Deferred,
-    ) -> Result<(Sourced, i64), MergeError> {
+    ) -> Result<(DeferredGuard<'d, Sourced>, i64), MergeError<'d>> {
         let plain = |error: Error| MergeError {
             error,
             unwritten: None,
@@ -233,19 +232,15 @@ impl<'l, 'w, 'b> Merging<'l, 'w, 'b> {
             repair_tail(self.link.ws, &path).map_err(|e| plain(e.into()))?;
         }
         self.found = if self.baseline.needs_initial_projection() {
-            Some(projection_sourced(self.link.ws).map_err(|e| plain(e.into()))?)
+            Some(
+                self.deferred
+                    .projection_sourced(self.link.ws)
+                    .map_err(plain)?,
+            )
         } else {
             None
         };
-        let own = match replica_id(&self.link.ws.settings) {
-            Ok(own) => own,
-            Err(error) => {
-                if let Some(found) = self.found.take() {
-                    deferred.push_sourced(self.link.ws, found);
-                }
-                return Err(plain(error.into()));
-            }
-        };
+        let own = replica_id(&self.link.ws.settings).map_err(|e| plain(e.into()))?;
         let pending: HashMap<String, PathBuf> = pending_files(self.link.ws)
             .into_iter()
             .map(|path| (stem(&path), path))
@@ -253,26 +248,25 @@ impl<'l, 'w, 'b> Merging<'l, 'w, 'b> {
         pulled += match self.merge_listing(tip, &pending, own.as_deref()) {
             Ok(merged) => merged,
             Err(error) => {
-                let unwritten = if matches!(error, Error::SyncRepoDamaged(_)) {
-                    self.found.take().map(Box::new)
-                } else {
-                    if let Some(found) = self.found.take() {
-                        deferred.push_sourced(self.link.ws, found);
-                    }
-                    None
-                };
+                let unwritten = matches!(error, Error::SyncRepoDamaged(_))
+                    .then(|| self.found.take().map(Box::new))
+                    .flatten();
                 return Err(MergeError { error, unwritten });
             }
         };
         self.link.save_memo();
         let merged = match self.found.take() {
             Some(found) if !self.wrote => found,
-            _ => projection_sourced(self.link.ws).map_err(|e| plain(e.into()))?,
+            _ => self
+                .deferred
+                .projection_sourced(self.link.ws)
+                .map_err(plain)?,
         };
         if let Some(own) = &own
-            && merged.state().chain_breaks().contains_key(own)
+            && merged
+                .as_ref()
+                .is_some_and(|sourced| sourced.state().chain_breaks().contains_key(own))
         {
-            deferred.push_sourced(self.link.ws, merged);
             return Err(plain(Error::JournalFork(OWN_CHAIN.to_owned())));
         }
         Ok((merged, pulled))
@@ -337,7 +331,13 @@ impl<'l, 'w, 'b> Merging<'l, 'w, 'b> {
         if self.wrote || !self.baseline.needs_initial_projection() {
             return;
         }
-        if let Some(found) = self.found.take() {
+        if let Some(found) = self
+            .found
+            .take()
+            .and_then(DeferredGuard::release_for_replacement)
+        {
+            // Release the pre-merge projection before loading the post-merge projection so a
+            // reporting sync does not hold two projections on the heap at once.
             self.baseline.capture_before_write(self.link.ws, found);
         }
     }

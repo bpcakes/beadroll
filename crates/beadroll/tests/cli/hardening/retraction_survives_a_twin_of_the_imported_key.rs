@@ -1,21 +1,13 @@
-use beadroll_test_support::{Json, Machine, Sandbox, converge, json, json_line, printed_id};
+use beadroll_test_support::{Json, Machine, Sandbox, converge, json_line, printed_id};
+
+use crate::fixtures::beads_record;
 
 fn record(key: &str, title: &str, depends_on: Option<&str>, kind: &str) -> Json {
-    let mut record = json!({
-        "id": key,
-        "title": title,
-        "status": "open",
-        "priority": 2,
-        "issue_type": "task",
-        "created_at": "2026-01-01T00:00:00Z",
-        "updated_at": "2026-01-01T00:00:00Z",
-        "created_by": "seed",
-    });
-    if let (Some(depends_on), Json::Object(members)) = (depends_on, &mut record) {
-        let dependency = json!({"issue_id": key, "depends_on_id": depends_on, "type": kind});
-        members.insert("dependencies".into(), Json::Array(vec![dependency]));
-    }
-    record
+    let deps: Vec<(&str, &str)> = depends_on
+        .into_iter()
+        .map(|target| (target, kind))
+        .collect();
+    beads_record(key, title, &deps)
 }
 
 fn line(record: &Json) -> String {
@@ -43,7 +35,14 @@ fn dependency_ids(issue: &Json) -> Vec<String> {
     listed(issue).iter().map(|d| text(d, "id")).collect()
 }
 
-fn machines(sandbox: &Sandbox, kind: &str) -> (Machine, Machine, Machine, String) {
+struct Machines {
+    m1: Machine,
+    m2: Machine,
+    m3: Machine,
+    q: String,
+}
+
+fn machines(sandbox: &Sandbox, kind: &str) -> Machines {
     let (a, b) = (
         sandbox.root().join("a.jsonl"),
         sandbox.root().join("b.jsonl"),
@@ -65,13 +64,13 @@ fn machines(sandbox: &Sandbox, kind: &str) -> (Machine, Machine, Machine, String
         dependencies(&m2.show("ex-a")),
         [("ex-b".to_owned(), kind.to_owned())]
     );
-    (m1, m2, m3, q)
+    Machines { m1, m2, m3, q }
 }
 
 #[test]
 fn dep_remove_of_an_imported_dependency_survives_the_merge() {
     let sandbox = crate::sandbox();
-    let (m1, m2, m3, _) = machines(&sandbox, "blocks");
+    let Machines { m1, m2, m3, .. } = machines(&sandbox, "blocks");
     m2.bead(["dep", "remove", "ex-a", "ex-b"]);
     let none = Json::Array(Vec::new());
     assert_eq!(m2.show("ex-a").get("dependencies"), Some(&none));
@@ -92,7 +91,7 @@ fn dep_remove_of_an_imported_dependency_survives_the_merge() {
 #[test]
 fn reparenting_away_from_an_imported_parent_survives_the_merge() {
     let sandbox = crate::sandbox();
-    let (m1, m2, m3, q) = machines(&sandbox, "parent-child");
+    let Machines { m1, m2, m3, q } = machines(&sandbox, "parent-child");
     m2.bead(["update", "ex-a", "--parent", &q]);
     assert_eq!(dependency_ids(&m2.show("ex-a")), std::slice::from_ref(&q));
     converge(&[&m1, &m2, &m3]);

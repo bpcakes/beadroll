@@ -1,39 +1,20 @@
-use std::sync::Arc;
+use std::path::Path;
 
-use beadroll_core::json::Object;
-use beadroll_store::{Endpoint, LockState, Settings, Workspace};
+use beadroll_store::{Endpoint, LockState, Workspace};
 use beadroll_test_support::{Machine, Sandbox, built_bead};
 
 use super::{Link, attempt_shaped, segment_shaped, stem};
 use crate::synchronise::RenameBaseline;
-use crate::tx::with_lock_deferred;
+use crate::testing::machine_workspace;
+use crate::tx::{with_lock_deferred, with_lock_keeping};
 use crate::{Error, locked};
-use std::path::Path;
 
 pub(super) fn fixture(faults: &str) -> (Sandbox, Workspace) {
     let sandbox = Sandbox::new(built_bead());
     let a = Machine::new(&sandbox, "a");
     a.bead(["init", "--prefix", "ex"]);
     a.bead(["create", "first"]);
-    let mut env = a.env(None, "codex");
-    env.insert("BEAD_FAILPOINTS".into(), faults.into());
-    let settings = Settings::from_process(
-        env,
-        Some(a.checkout().to_path_buf()),
-        std::env::var_os("HOME").unwrap_or_default(),
-        std::env::temp_dir(),
-        &|_| None,
-    )
-    .unwrap();
-    let store = a.store();
-    let ws = Workspace::new(
-        Arc::new(settings),
-        store.file_name().unwrap().to_str().unwrap(),
-        None,
-        Some(sandbox.origin().as_os_str().to_owned()),
-        Object::new(),
-    )
-    .unwrap();
+    let ws = machine_workspace(&sandbox, &a, faults);
     (sandbox, ws)
 }
 
@@ -42,15 +23,19 @@ fn completed_merges_keep_their_state_and_counts_across_failed_rounds() {
     let (sandbox, ws) = fixture("");
     let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin())).unwrap();
     let mut baseline = RenameBaseline::Pending;
-    let first = with_lock_deferred(&ws, |_, deferred| -> Result<_, Error> {
+    let (first, first_state) = with_lock_keeping(&ws, |_, deferred, out| -> Result<_, Error> {
         let tip = link.fetch()?;
-        link.merge_for_sync(tip.as_deref(), &mut baseline, deferred)
-            .map_err(|failed| failed.error)
-    })
-    .unwrap();
-    assert_eq!(first.state.state().issues().count(), 1);
-    assert_eq!(first.pulled, 0);
-    let original_counts = first.facts.remote_counts.clone();
+        let mut merged = link
+            .merge_for_sync(tip.as_deref(), &mut baseline, deferred)
+            .map_err(|failed| failed.error)?;
+        out.keep(merged.state);
+        Ok((merged.pulled, std::mem::take(&mut *merged.facts)))
+    });
+    let (first_pulled, first_facts) = first.unwrap();
+    let first_state = first_state.unwrap();
+    assert_eq!(first_state.state().issues().count(), 1);
+    assert_eq!(first_pulled, 0);
+    let original_counts = first_facts.remote_counts.clone();
 
     let b = Machine::new(&sandbox, "b");
     b.bead(["sync"]);
@@ -65,13 +50,16 @@ fn completed_merges_keep_their_state_and_counts_across_failed_rounds() {
             .merge_for_sync(tip.as_deref(), &mut baseline, deferred)
             .map_err(|failed| failed.error)?;
         assert_eq!(
-            (second.pulled, second.state.state().issues().count()),
+            (
+                second.pulled,
+                second.state.as_ref().unwrap().state().issues().count()
+            ),
             (1, 2)
         );
         assert_eq!(link.unpublished_after(&second)?, 0);
         assert_ne!(second.facts.remote_counts, original_counts);
-        assert_eq!(first.state.state().issues().count(), 1);
-        assert_eq!(first.facts.remote_counts, original_counts);
+        assert_eq!(first_state.state().issues().count(), 1);
+        assert_eq!(first_facts.remote_counts, original_counts);
         assert_eq!(link.merge(tip.as_deref())?, 0);
         assert_eq!(link.remote_counts, second.facts.remote_counts);
         assert_eq!(link.unpublished()?, 0);

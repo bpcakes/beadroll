@@ -1,14 +1,12 @@
 use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
-use beadroll_store::glob_ending;
 use beadroll_test_support::{
-    Json, Machine, Sandbox, code, executable, git, git_on_path, parse_json, shell_quoted,
-    wait_until,
+    Json, Machine, Open, Sandbox, code, executable, git, git_on_path, shell_quoted, wait_until,
 };
 
-const CRASH_AFTER_PUSH: &str = "BEAD_TEST_CRASH_AFTER_PUSH";
+use crate::fixtures::{crashing_after_push, pending_attempts, pending_ids, published_issue};
 
 struct Reaudit {
     sandbox: Sandbox,
@@ -21,14 +19,7 @@ const GIVE_UP: &str = "2";
 
 fn setup() -> Reaudit {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let created = a.bead(["create", "ownership target"]).unwrap();
-    let key = created["id"]
-        .as_str()
-        .expect("the new issue's id")
-        .to_owned();
-    a.bead(["sync"]);
+    let (a, key) = published_issue(&sandbox, Machine::new, "a", "ex", "ownership target");
     let b = Machine::new(&sandbox, "b");
     b.bead(["sync"]);
     Reaudit { sandbox, a, b, key }
@@ -36,15 +27,7 @@ fn setup() -> Reaudit {
 
 impl Reaudit {
     fn pending_ids(&self) -> Vec<String> {
-        let mut ids = Vec::new();
-        for path in glob_ending(&self.a.store().join("pending"), ".json") {
-            let text = std::fs::read_to_string(&path).unwrap();
-            for line in text.lines().filter(|line| !line.trim().is_empty()) {
-                let event = parse_json(line).unwrap();
-                ids.push(event["id"].as_str().expect("an event id").to_owned());
-            }
-        }
-        ids
+        pending_ids(&self.a)
     }
 
     fn settle(&self) -> Json {
@@ -113,19 +96,12 @@ fn comments(issue: &Json) -> Vec<&str> {
         .collect()
 }
 
-struct Touch(PathBuf);
-
-impl Drop for Touch {
-    fn drop(&mut self) {
-        let _ = std::fs::write(&self.0, b"");
-    }
-}
-
 #[test]
 fn multievent_update_lost_ack_applies_whole_transaction() {
     let s = setup();
-    let crashed =
-        s.a.cmd([
+    let crashed = crashing_after_push(
+        &s.a,
+        &[
             "update",
             &s.key,
             "--claim",
@@ -133,9 +109,9 @@ fn multievent_update_lost_ack_applies_whole_transaction() {
             "accepted title",
             "--add-label",
             "accepted",
-        ])
-        .env(CRASH_AFTER_PUSH, "1")
-        .run();
+        ],
+    )
+    .run();
     assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
     let before = s.a.show(&s.key);
     assert_eq!(before["title"].as_str(), Some("ownership target"));
@@ -167,7 +143,7 @@ fn delayed_push_after_timeout_and_absent_fetch_must_not_fork() {
     );
     executable(&hook, &script);
     let previous_tip = s.remote_tip();
-    let released = Touch(release);
+    let released = Open(release);
     s.stalled_claim_stays_pending(&started, &finished);
     drop(released);
     let landed = || s.remote_tip() != previous_tip;
@@ -179,6 +155,11 @@ fn delayed_push_after_timeout_and_absent_fetch_must_not_fork() {
         0,
         "late remote acceptance collided with new local tail: {}",
         recovered.stderr
+    );
+    assert!(
+        pending_attempts(&s.a).is_empty(),
+        "the attempt file is removed once settled: {:?}",
+        pending_attempts(&s.a)
     );
     assert_eq!(
         s.pending_ids(),

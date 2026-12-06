@@ -7,7 +7,6 @@ use beadroll_test_support::{Json, json, json_id};
 
 use super::builders::{actors, event_id, id_of, numbered, serial, uid};
 use super::properties::fixture::{Fixture, MISSING, conflict, issue, snapshot};
-use super::scoped_damage::row;
 
 mod detached;
 
@@ -260,7 +259,7 @@ fn identical_misplaced_duplicate_does_not_change_broken_chain_result() {
             json!({
                 "title": (issue.title()),
                 "conflicts": (Json::Object(Box::new(conflicts.collect()))),
-                "integrity": (Json::Array(state.integrity().iter().map(row).collect())),
+                "integrity": (Json::Array(state.integrity().iter().map(Json::from).collect())),
                 "chain_breaks": (Json::Object(Box::new(breaks.collect())))
             })
         };

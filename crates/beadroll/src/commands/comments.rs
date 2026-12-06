@@ -2,7 +2,7 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 
 use beadroll_core::code::Code;
-use beadroll_core::json::{Object, Value};
+use beadroll_core::json::{Fields, Value};
 use beadroll_core::op::OpName;
 use beadroll_core::text::{str_of, strip};
 use beadroll_sync::writing_spent;
@@ -46,28 +46,45 @@ pub(crate) fn comments(ctx: &Context<'_>, args: &CommentArgs) -> Result<Outcome,
     }
     let st = view_of(ctx.ws, &[key])?;
     need_tracker(&st)?;
-    let detail = st.detail(resolve_arg(&st, key)?.hydrated()?);
-    let comments = match detail.get("comments") {
-        Some(Value::Array(items)) => items.clone(),
-        _ => Vec::new(),
-    };
-    let mut lines: Vec<Line> = comments
-        .iter()
-        .flat_map(|c| {
-            let or = |key: &str| {
-                c.get(key)
-                    .filter(|v| v.truthy())
-                    .map_or_else(|| "?".to_owned(), str_of)
-            };
-            let created: String = or("created_at").chars().take(16).collect();
-            let text = c.get("text").map(str_of).unwrap_or_default();
-            written("", &format!("[{created}] {}:", or("author")), &text)
-        })
-        .collect();
+    let comments = st.comments(resolve_arg(&st, key)?.hydrated()?);
+    let mut lines: Vec<Line> = Vec::new();
+    let mut result = Vec::with_capacity(comments.len());
+    for comment in comments {
+        let or = |value: &Value| {
+            if value.truthy() {
+                str_of(value)
+            } else {
+                "?".to_owned()
+            }
+        };
+        let created: String = or(&comment.created_at).chars().take(16).collect();
+        lines.extend(written(
+            "",
+            &format!("[{created}] {}:", or(&comment.author)),
+            &str_of(&comment.text),
+        ));
+        result.push(Value::from(comment));
+    }
     if lines.is_empty() {
         lines.push("No comments".into());
     }
-    Ok(Outcome::new(Value::Array(comments), lines).answered_from(st))
+    Ok(Outcome::new(Value::Array(result), lines).answered_from(st))
+}
+
+struct CommentAdded {
+    id: String,
+    issue_id: String,
+    text: String,
+}
+
+impl From<CommentAdded> for Value {
+    fn from(added: CommentAdded) -> Value {
+        Fields::new()
+            .with("id", added.id)
+            .with("issue_id", added.issue_id)
+            .with("text", added.text)
+            .into_value()
+    }
 }
 
 fn add(
@@ -116,11 +133,10 @@ fn add(
             let issue = resolve_arg(st, key)?;
             (issue.uid().to_string(), issue.key().to_owned())
         };
-        let mut data = Object::new();
-        data.insert("text".into(), Value::from(text.as_str()));
-        if let Some((author, _)) = &author {
-            data.insert("author".into(), Value::from(author.as_str()));
-        }
+        let data = Fields::new()
+            .with("text", text.as_str())
+            .with_some("author", author.as_ref().map(|(author, _)| author.as_str()))
+            .into_object();
         let id = tx
             .emit(OpName::Comment, Some(&uid), data, None)?
             .to_string();
@@ -128,9 +144,11 @@ fn add(
         encodable(valid.and(author_valid))?;
         Ok::<_, Failure>((id, issue_key))
     })?;
-    let mut result = Object::new();
-    result.insert("id".into(), Value::from(id));
-    result.insert("issue_id".into(), Value::from(issue_key.as_str()));
-    result.insert("text".into(), Value::from(text));
-    Ok(Outcome::new(result, vec![format!("Comment added to {issue_key}")]).wrote_in(spent))
+    let line = format!("Comment added to {issue_key}");
+    let result = CommentAdded {
+        id,
+        issue_id: issue_key,
+        text,
+    };
+    Ok(Outcome::new(result, vec![line]).wrote_in(spent))
 }

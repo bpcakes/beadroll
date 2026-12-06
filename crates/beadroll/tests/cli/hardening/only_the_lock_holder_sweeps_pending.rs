@@ -3,19 +3,14 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use beadroll_store::glob_ending;
 use beadroll_test_support::{
     Gate, Machine, Run, Sandbox, beside, code, printed_id, skipped_as_root,
 };
 
-const CRASH_AFTER_PUSH: &str = "BEAD_TEST_CRASH_AFTER_PUSH";
+use crate::fixtures::{crashing_after_push, pending_attempts, published_issue};
 
 fn set_up(sandbox: &Sandbox, make: fn(&Sandbox, &str) -> Machine) -> (Machine, String) {
-    let a = make(sandbox, "a");
-    a.bead(["init", "--prefix", "gp"]);
-    let key = printed_id(a.bead(["create", "x"]));
-    a.bead(["sync"]);
-    (a, key)
+    published_issue(sandbox, make, "a", "gp", "x")
 }
 
 fn with_json(argv: &[String]) -> Vec<&str> {
@@ -23,9 +18,9 @@ fn with_json(argv: &[String]) -> Vec<&str> {
 }
 
 fn lose_ack(a: &Machine, argv: &[String]) -> PathBuf {
-    let crashed = a.cmd(with_json(argv)).env(CRASH_AFTER_PUSH, "1").run();
+    let crashed = crashing_after_push(a, &with_json(argv)).run();
     assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
-    let attempts = glob_ending(&a.store().join("pending"), ".json");
+    let attempts = pending_attempts(a);
     assert_eq!(attempts.len(), 1);
     assert!(attempts[0].with_extension("command").exists());
     attempts[0].clone()

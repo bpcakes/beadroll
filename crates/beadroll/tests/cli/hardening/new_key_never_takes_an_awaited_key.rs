@@ -1,25 +1,11 @@
 use std::collections::BTreeSet;
-use std::path::Path;
 
-use beadroll_test_support::{Json, Machine, json, json_line, printed_id};
+use beadroll_test_support::{Json, Machine, json_line, path_text as utf8, printed_id};
+
+use crate::fixtures::beads_record_of;
 
 fn record(key: &str, title: &str, deps: &[(&str, &str)], kind: &str) -> String {
-    let dependencies: Vec<Json> = deps
-        .iter()
-        .map(|(d, t)| json!({"issue_id": key, "depends_on_id": (*d), "type": (*t)}))
-        .collect();
-    let record = json!({
-        "id": key,
-        "title": title,
-        "status": "open",
-        "priority": 2,
-        "issue_type": kind,
-        "created_at": "2026-01-01T00:00:00Z",
-        "updated_at": "2026-01-01T00:00:00Z",
-        "created_by": "seed",
-        "dependencies": dependencies,
-    });
-    json_line(&record)
+    json_line(&beads_record_of(key, title, kind, deps))
 }
 
 fn titles(machine: &Machine, key: &str) -> Vec<String> {
@@ -32,10 +18,6 @@ fn titles(machine: &Machine, key: &str) -> Vec<String> {
         title.to_owned()
     };
     dependencies.iter().map(title).collect()
-}
-
-fn utf8(path: &Path) -> &str {
-    path.to_str().expect("a UTF-8 path")
 }
 
 #[test]

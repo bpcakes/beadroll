@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use beadroll_store::glob_ending;
-use beadroll_test_support::{Json, Machine, Sandbox, executable};
+use beadroll_test_support::{Json, Machine, Sandbox, executable, git_command};
 
 fn git(args: &[&str], cwd: &Path, env: &BTreeMap<OsString, OsString>) -> String {
     let output = Command::new("git")
@@ -165,16 +165,12 @@ fn config_based_global_hook_does_not_block_claims() {
     let text = format!("[hook \"policy\"]\n\tevent = pre-push\n\tcommand = {script}\n");
     let probe_config = h.sandbox.root().join("probe.gitconfig");
     std::fs::write(&probe_config, &text).unwrap();
-    let inherited = std::env::vars_os().filter(|(k, _)| !k.as_encoded_bytes().starts_with(b"GIT_"));
-    let listed = Command::new("git")
+    let listed = git_command()
         .arg("--git-dir")
         .arg(h.sandbox.origin())
         .args(["hook", "list", "pre-push"])
         .current_dir(h.sandbox.root())
-        .env_clear()
-        .envs(inherited)
         .env("GIT_CONFIG_GLOBAL", &probe_config)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
         .output()
         .expect("git starts");
     if !String::from_utf8_lossy(&listed.stdout).contains("policy") {

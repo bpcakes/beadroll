@@ -102,8 +102,8 @@ fn agree(st: &State) -> Vec<String> {
         );
         let shown = listed && !st.is_done(issue);
         assert_eq!(
-            details.of(issue.hydrated().unwrap()).get("blocked"),
-            Some(&shown.into()),
+            details.of(issue.hydrated().unwrap()).blocked,
+            shown,
             "{} shown with every issue",
             issue.key()
         );
@@ -201,10 +201,7 @@ fn a_chain_far_deeper_than_a_thread_stack_takes_is_judged_without_recursion() {
     assert!(lists.of(issue(&st, &gate)).is_empty());
     let details = st.details_of(st.issues());
     assert!(
-        (chain.iter()).all(|uid| details
-            .of(issue(&st, uid).hydrated().unwrap())
-            .get("blocked")
-            == Some(&true.into())),
+        (chain.iter()).all(|uid| details.of(issue(&st, uid).hydrated().unwrap()).blocked),
         "every detail of the chain is blocked"
     );
 }

@@ -21,12 +21,7 @@ fn install_post_receive(sandbox: &Sandbox, gate: &Path) {
 }
 
 fn set_up(sandbox: &Sandbox, make: fn(&Sandbox, &str) -> Machine) -> (Machine, String) {
-    let a = make(sandbox, "g11");
-    a.bead(["init", "--prefix", "ex"]);
-    let created = a.bead(["create", "one"]).expect("the new issue");
-    let key = created["id"].as_str().expect("the issue's id").to_owned();
-    a.bead(["sync"]);
-    (a, key)
+    crate::fixtures::published_issue(sandbox, make, "g11", "ex", "one")
 }
 
 #[test]

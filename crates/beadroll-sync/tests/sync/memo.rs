@@ -100,7 +100,14 @@ fn comment(ws: &Workspace, machine: &Machine, key: &str, text: &str) {
     .expect("a comment");
 }
 
-fn set_up(sandbox: &Sandbox) -> (Machine, Workspace, String, Machine) {
+struct Setup {
+    a: Machine,
+    ws: Workspace,
+    key: String,
+    b: Machine,
+}
+
+fn set_up(sandbox: &Sandbox) -> Setup {
     let a = Machine::new(sandbox, "a");
     a.bead(["init", "--prefix", "ex"]);
     let created = a.bead(["create", "x"]).expect("a create");
@@ -110,7 +117,7 @@ fn set_up(sandbox: &Sandbox) -> (Machine, Workspace, String, Machine) {
     b.bead(["create", "from b"]);
     let ws = workspace(&a, sandbox.origin(), &[]);
     round(&ws, sandbox.origin());
-    (a, ws, key, b)
+    Setup { a, ws, key, b }
 }
 
 fn own_segment(ws: &Workspace, n: u32) -> String {
@@ -124,7 +131,7 @@ fn own_segment(ws: &Workspace, n: u32) -> String {
 fn a_publish_hashes_only_what_changed_across_a_rotation_a_repaired_tail_and_a_claim() {
     let sandbox = sandbox();
     let origin = sandbox.origin();
-    let (a, ws, key, b) = set_up(&sandbox);
+    let Setup { a, ws, key, b } = set_up(&sandbox);
     let rotating = workspace(&a, origin, &[("BEAD_ROTATE_BYTES", "1")]);
     let (first, second) = (own_segment(&ws, 1), own_segment(&ws, 2));
     assert_eq!(settled_round(&ws, origin).hashed, Vec::<String>::new());
@@ -179,7 +186,7 @@ fn a_publish_hashes_only_what_changed_across_a_rotation_a_repaired_tail_and_a_cl
 fn a_memo_that_is_missing_stale_or_unreadable_is_not_trusted() {
     let sandbox = sandbox();
     let origin = sandbox.origin();
-    let (_a, ws, _, _b) = set_up(&sandbox);
+    let Setup { ws, .. } = set_up(&sandbox);
     let quiet = settled_round(&ws, origin);
     assert_eq!(quiet.hashed, Vec::<String>::new());
     let all = journal_files(&ws);
@@ -249,7 +256,7 @@ fn a_memo_that_is_missing_stale_or_unreadable_is_not_trusted() {
 fn an_attempt_the_merge_replaces_is_known_by_its_new_identity() {
     let sandbox = sandbox();
     let origin = sandbox.origin();
-    let (a, ws, key, _b) = set_up(&sandbox);
+    let Setup { a, ws, key, .. } = set_up(&sandbox);
     claim_command(&ws, &actor(&a), &key).expect("a claim");
     let attempt = relative(&ws, &claim_files(&ws).expect("the attempt files")[0]);
     let quiet = settled_round(&ws, origin);
@@ -271,7 +278,7 @@ fn an_attempt_the_merge_replaces_is_known_by_its_new_identity() {
 fn a_memo_written_before_a_file_says_nothing_of_it() {
     let sandbox = sandbox();
     let origin = sandbox.origin();
-    let (_a, ws, _, _b) = set_up(&sandbox);
+    let Setup { ws, .. } = set_up(&sandbox);
     let all = journal_files(&ws);
     let quiet = settled_round(&ws, origin);
     assert_eq!(quiet.hashed, Vec::<String>::new(), "every file settled");
@@ -297,7 +304,7 @@ fn own_machine(ws: &Workspace) -> String {
 fn a_remembered_blob_sync_git_lost_is_hashed_again() {
     let sandbox = sandbox();
     let origin = sandbox.origin();
-    let (a, ws, key, _b) = set_up(&sandbox);
+    let Setup { a, ws, key, .. } = set_up(&sandbox);
     comment(&ws, &a, &key, "unpublished");
     let first = own_segment(&ws, 1);
     memo_time(&ws, Duration::from_secs(60), TimeDirection::Later);
@@ -339,7 +346,7 @@ fn a_remembered_blob_sync_git_lost_is_hashed_again() {
 fn a_published_blob_sync_git_lost_is_made_again() {
     let sandbox = sandbox();
     let origin = sandbox.origin();
-    let (_a, ws, _, _b) = set_up(&sandbox);
+    let Setup { ws, .. } = set_up(&sandbox);
     let quiet = round(&ws, origin);
     let first = own_segment(&ws, 1);
     let blob = git(

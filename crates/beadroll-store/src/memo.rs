@@ -24,6 +24,15 @@ pub fn memo_path(ws: &Workspace) -> PathBuf {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileKeyParts {
+    pub len: u64,
+    pub modified: i128,
+    pub changed: i128,
+    pub inode: u64,
+    pub device: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FileKey {
     len: u64,
     modified: i128,
@@ -72,14 +81,14 @@ impl FileKey {
         FileKey { len, ..self }
     }
 
-    pub fn parts(&self) -> (u64, i128, i128, u64, u64) {
-        (
-            self.len,
-            self.modified,
-            self.changed,
-            self.inode,
-            self.device,
-        )
+    pub fn parts(&self) -> FileKeyParts {
+        FileKeyParts {
+            len: self.len,
+            modified: self.modified,
+            changed: self.changed,
+            inode: self.inode,
+            device: self.device,
+        }
     }
 
     pub const BYTES: usize = 56;
@@ -114,15 +123,13 @@ impl FileKey {
         }
     }
 
-    pub fn from_parts(
-        (len, modified, changed, inode, device): (u64, i128, i128, u64, u64),
-    ) -> FileKey {
+    pub fn from_parts(parts: FileKeyParts) -> FileKey {
         FileKey {
-            len,
-            modified,
-            changed,
-            inode,
-            device,
+            len: parts.len,
+            modified: parts.modified,
+            changed: parts.changed,
+            inode: parts.inode,
+            device: parts.device,
         }
     }
 }
@@ -279,15 +286,7 @@ fn parse(data: &[u8], wanted: &dyn Fn(&str) -> bool) -> Option<BTreeMap<String, 
         let end = after.find('\n')?;
         let fields = after.get(..end)?;
         if wanted(path) {
-            let (key, lines, blob) = fields_of(fields)?;
-            files.insert(
-                path.to_owned(),
-                Remembered {
-                    key,
-                    lines,
-                    blob: blob.map(str::to_owned),
-                },
-            );
+            files.insert(path.to_owned(), fields_of(fields)?);
         } else if !fields_are_written(fields) {
             return None;
         }
@@ -296,7 +295,7 @@ fn parse(data: &[u8], wanted: &dyn Fn(&str) -> bool) -> Option<BTreeMap<String, 
     Some(files)
 }
 
-fn fields_of(fields: &str) -> Option<(FileKey, Option<usize>, Option<&str>)> {
+fn fields_of(fields: &str) -> Option<Remembered> {
     let mut fields = fields.split(' ');
     let [len, modified, changed, inode, device, lines, blob] = [(); 7].map(|()| fields.next());
     if fields.next().is_some() {
@@ -315,10 +314,10 @@ fn fields_of(fields: &str) -> Option<(FileKey, Option<usize>, Option<&str>)> {
     };
     let blob = match blob? {
         "-" => None,
-        blob if is_object_name(blob.as_bytes()) => Some(blob),
+        blob if is_object_name(blob.as_bytes()) => Some(blob.to_owned()),
         _ => return None,
     };
-    Some((key, lines, blob))
+    Some(Remembered { key, lines, blob })
 }
 
 fn fields_are_written(fields: &str) -> bool {

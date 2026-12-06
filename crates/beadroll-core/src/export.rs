@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 
 use crate::event::{EXPORT_FIELDS, Field, status};
 use crate::id::EventId;
-use crate::json::{Int, Object, Value};
+use crate::json::{Fields, Int, Object, Value};
 use crate::op::IntegerField;
 use crate::state::{Comment, Issue, State};
 
@@ -89,55 +89,45 @@ impl State {
 
     fn record(&self, issue: &Issue, ids: &mut CommentIds) -> Object {
         let deleted = issue.status() == status::TOMBSTONE;
-        let mut rec: Object = issue
-            .extra()
-            .iter()
-            .filter(|(name, _)| !reserved(name))
-            .filter(|(name, _)| deleted || !DELETION.contains(&name.as_str()))
-            .map(|(n, v)| (n.clone(), v.clone()))
-            .collect();
-        rec.insert("id".into(), Value::from(issue.key()));
-        for field in EXPORT_FIELDS {
-            if let Some(value) = issue
-                .get(field)
-                .and_then(|value| beads_readable(field, value))
-            {
-                rec.insert(field.name().into(), value);
-            }
-        }
-        if !issue.labels().is_empty() {
-            let labels: Vec<Value> = issue
-                .labels()
+        let mut rec = Fields::from_object(
+            issue
+                .extra()
                 .iter()
-                .map(|l| Value::from(l.as_str()))
-                .collect();
-            rec.insert("labels".into(), labels.into());
+                .filter(|(name, _)| !reserved(name))
+                .filter(|(name, _)| deleted || !DELETION.contains(&name.as_str()))
+                .map(|(n, v)| (n.clone(), v.clone()))
+                .collect(),
+        )
+        .with("id", issue.key());
+        for field in EXPORT_FIELDS {
+            rec.set_some(
+                field.name(),
+                issue
+                    .get(field)
+                    .and_then(|value| beads_readable(field, value)),
+            );
         }
-        let dependencies = self.dependencies(issue);
-        if !dependencies.is_empty() {
-            rec.insert("dependencies".into(), dependencies.into());
-        }
-        if !issue.comments().is_empty() {
-            let comments = issue.comments().iter().map(|comment| {
+        let labels: Vec<&str> = issue.labels().iter().map(String::as_str).collect();
+        rec.set_non_empty("labels", labels);
+        rec.set_non_empty("dependencies", self.dependencies(issue));
+        let comments: Vec<Value> = issue
+            .comments()
+            .iter()
+            .map(|comment| {
                 let members = comment.to_value();
                 let id = match comment.uid().and_then(|uid| ids.ids.get(&uid)) {
                     Some(number) => Value::Int(Int::from_u64(*number)),
                     None => exported_legacy_id(&members, &mut ids.taken),
                 };
-                let mut out = Object::new();
-                out.insert("id".into(), id);
-                out.insert("issue_id".into(), Value::from(issue.key()));
+                let mut out = Fields::new().with("id", id).with("issue_id", issue.key());
                 for name in ["author", "text", "created_at"] {
-                    out.insert(
-                        name.into(),
-                        members.get(name).cloned().unwrap_or(Value::Null),
-                    );
+                    out.set(name, members.get(name).cloned().unwrap_or(Value::Null));
                 }
-                Value::from(out)
-            });
-            rec.insert("comments".into(), comments.collect::<Vec<_>>().into());
-        }
-        rec
+                out.into_value()
+            })
+            .collect();
+        rec.set_non_empty("comments", comments);
+        rec.into_object()
     }
 
     fn dependencies(&self, issue: &Issue) -> Vec<Value> {
@@ -147,18 +137,15 @@ impl State {
                     .and_then(|members| members.get(name).cloned())
                     .unwrap_or(default)
             };
-            let mut dep = Object::new();
-            dep.insert("issue_id".into(), Value::from(issue.key()));
-            dep.insert(
-                "depends_on_id".into(),
-                Value::from(&*self.target_key(edge.to())),
-            );
-            dep.insert("type".into(), Value::from(edge.kind()));
-            dep.insert("created_at".into(), member("created_at", Value::Null));
-            dep.insert("created_by".into(), member("created_by", Value::Null));
-            dep.insert("metadata".into(), member("metadata", Value::from("{}")));
-            dep.insert("thread_id".into(), member("thread_id", Value::from("")));
-            dep
+            Fields::new()
+                .with("issue_id", issue.key())
+                .with("depends_on_id", &*self.target_key(edge.to()))
+                .with("type", edge.kind())
+                .with("created_at", member("created_at", Value::Null))
+                .with("created_by", member("created_by", Value::Null))
+                .with("metadata", member("metadata", Value::from("{}")))
+                .with("thread_id", member("thread_id", Value::from("")))
+                .into_object()
         });
         let dangling = issue.dangling().iter().map(|dep| {
             let mut dep = dep.as_object().cloned().unwrap_or_default();

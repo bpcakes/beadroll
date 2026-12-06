@@ -11,7 +11,7 @@ fn scrubbed() -> BTreeMap<OsString, OsString> {
     std::env::vars_os()
         .filter(|(key, _)| {
             let key = key.as_encoded_bytes();
-            !["BEAD_", "CLAUDE", "CODEX", "CURSOR", "GIT_"]
+            !["BEAD_", "CLAUDE", "CODEX", "CURSOR", "ANTIGRAVITY", "GIT_"]
                 .iter()
                 .any(|prefix| key.starts_with(prefix.as_bytes()))
         })
@@ -77,8 +77,15 @@ fn nested_info(sandbox: &Sandbox, root: &Path, path: &OsStr) -> Run {
             ("CLAUDE_CODE_SESSION_ID", "claude"),
             ("CODEX_THREAD_ID", "codex"),
             ("CURSOR_CONVERSATION_ID", "cursor"),
+            ("ANTIGRAVITY_CONVERSATION_ID", "antigravity"),
         ],
     )
+}
+
+fn path_with(dir: &Path) -> OsString {
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let dirs = std::iter::once(dir.to_owned()).chain(std::env::split_paths(&inherited));
+    std::env::join_paths(dirs).unwrap()
 }
 
 #[test]
@@ -87,15 +94,14 @@ fn nearest_harness_mocked_process_tree() {
     let root = sandbox.root().join("identity-nearest");
     let fake = root.join("bin");
     std::fs::create_dir_all(&fake).unwrap();
-    let inherited = std::env::var_os("PATH").unwrap_or_default();
-    let dirs = std::iter::once(fake.clone()).chain(std::env::split_paths(&inherited));
-    let path = std::env::join_paths(dirs).unwrap();
+    let path = path_with(&fake);
     for (proc, want) in [
         ("/opt/bin/claude --worker", "claude"),
         ("/opt/bin/codex --worker", "codex"),
         ("node /opt/claude/cli.js", "claude"),
         ("/opt/bin/cursor-agent --worker", "cursor"),
         ("/Applications/Cursor.app/Contents/MacOS/Cursor", "cursor"),
+        ("/opt/bin/agy", "antigravity"),
     ] {
         let ps = fake.join("ps");
         executable(&ps, format!("#!/bin/sh\nprintf '%s\\n' '1 {proc}'\n"));
@@ -129,6 +135,57 @@ fn cursor_session_is_detected_from_environment() {
         parse_json(&p.stdout).unwrap()["actor"],
         json!({"agent": "cursor", "thread": "agent-1234"})
     );
+}
+
+#[test]
+fn agy_at_pid_1_of_its_sandbox_is_the_nearest_harness() {
+    let sandbox = crate::sandbox();
+    let root = sandbox.root().join("identity-pid-1");
+    let fake = root.join("bin");
+    std::fs::create_dir_all(&fake).unwrap();
+    executable(
+        fake.join("ps"),
+        "#!/bin/sh\ncase \"$4\" in\n1) printf '%s\\n' '0 /opt/bin/agy' ;;\n\
+         *) printf '%s\\n' '1 /bin/bash -c bead' ;;\nesac\n",
+    );
+    let p = nested_info(&sandbox, &root, &path_with(&fake));
+    assert_eq!(p.returncode(), 0, "{}", p.stderr);
+    assert_eq!(
+        parse_json(&p.stdout).unwrap()["actor"],
+        json!({"agent": "antigravity", "thread": "antigravity"})
+    );
+}
+
+#[test]
+fn antigravity_session_is_detected_from_environment() {
+    let sandbox = crate::sandbox();
+    let root = sandbox.root().join("identity-antigravity");
+    std::fs::create_dir_all(&root).unwrap();
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let parent = [
+        ("ANTIGRAVITY_AGENT", "1"),
+        ("ANTIGRAVITY_CONVERSATION_ID", "parent-1234"),
+        (
+            "ANTIGRAVITY_SOURCE_METADATA",
+            r#"{"rootConversationId": "parent-1234"}"#,
+        ),
+    ];
+    let subagent = [
+        ("ANTIGRAVITY_AGENT", "1"),
+        ("ANTIGRAVITY_CONVERSATION_ID", "subagent-5678"),
+        (
+            "ANTIGRAVITY_SOURCE_METADATA",
+            r#"{"rootConversationId": "parent-1234"}"#,
+        ),
+    ];
+    for sessions in [&parent, &subagent] {
+        let p = info_with_sessions(&sandbox, &root, &path, sessions);
+        assert_eq!(p.returncode(), 0, "{}", p.stderr);
+        assert_eq!(
+            parse_json(&p.stdout).unwrap()["actor"],
+            json!({"agent": "antigravity", "thread": "parent-1234"})
+        );
+    }
 }
 
 #[test]

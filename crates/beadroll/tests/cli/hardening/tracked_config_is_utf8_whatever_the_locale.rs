@@ -59,7 +59,13 @@ fn coordination_refs(sandbox: &Sandbox) -> Vec<String> {
     refs.split_whitespace().map(str::to_owned).collect()
 }
 
-fn set_up(sandbox: &Sandbox) -> (Machine, Machine, String) {
+struct Setup {
+    a: Machine,
+    b: Machine,
+    key: String,
+}
+
+fn set_up(sandbox: &Sandbox) -> Setup {
     let config = format!(r#"{{"workspace": "ws-g13-0001", "ref": "{REF}"}}"#);
     let (a, b) = (
         Machine::new(sandbox, "g13-a"),
@@ -73,13 +79,13 @@ fn set_up(sandbox: &Sandbox) -> (Machine, Machine, String) {
     let key = created["id"].as_str().expect("an id").to_owned();
     a.bead(["sync"]);
     b.bead(["sync"]);
-    (a, b, key)
+    Setup { a, b, key }
 }
 
 fn reads_a_valid_utf8_config(wanted: &str) {
     let locale = installed(wanted);
     let sandbox = crate::sandbox();
-    let (_a, b, _key) = set_up(&sandbox);
+    let Setup { b, .. } = set_up(&sandbox);
     if legacy_launcher_hands_git_the_locales_codeset(&b) {
         return;
     }
@@ -99,7 +105,7 @@ fn reads_a_valid_utf8_config(wanted: &str) {
 fn latin1_session_resolves_the_committed_ref() {
     let latin1 = installed("en_US.ISO8859-1");
     let sandbox = crate::sandbox();
-    let (_a, b, _key) = set_up(&sandbox);
+    let Setup { b, .. } = set_up(&sandbox);
     let info = under(b.cmd(["info", "--json"]), &latin1).run();
     assert_eq!(info.returncode(), 0, "{}", info.stderr);
     let info = parse_json(&info.stdout).unwrap();
@@ -115,7 +121,7 @@ fn latin1_session_resolves_the_committed_ref() {
 fn latin1_claim_excludes_a_utf8_claim() {
     let latin1 = installed("en_US.ISO8859-1");
     let sandbox = crate::sandbox();
-    let (a, b, key) = set_up(&sandbox);
+    let Setup { a, b, key } = set_up(&sandbox);
     if legacy_launcher_hands_git_the_locales_codeset(&b) {
         return;
     }

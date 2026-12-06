@@ -6,7 +6,7 @@ use beadroll_core::code::Code;
 use beadroll_core::history::HistoryEntry;
 use beadroll_core::id::EventId;
 use beadroll_core::journal::Event;
-use beadroll_core::json::{self, Format, Int, Object, Value};
+use beadroll_core::json::{self, Fields, Format, Int, Object, Value};
 use beadroll_core::projection::Projection;
 use beadroll_core::state::State;
 use beadroll_core::text::{printed_text, repr_str, str_of};
@@ -19,6 +19,70 @@ use beadroll_store::{
 use super::{
     Context, Failure, Line, Outcome, Tone, need_tracker, resolve_arg, say_not_shown, text,
 };
+
+pub(crate) struct LogEntry {
+    pub(crate) at: String,
+    pub(crate) machine: String,
+    pub(crate) agent: Value,
+    pub(crate) thread: Value,
+    pub(crate) name: Value,
+    pub(crate) op: String,
+    pub(crate) issue: Value,
+    pub(crate) event: String,
+    pub(crate) branch: Value,
+    pub(crate) takeover: Option<String>,
+}
+
+impl LogEntry {
+    pub(crate) fn into_fields(self) -> Fields {
+        Fields::new()
+            .with("at", self.at)
+            .with("machine", self.machine)
+            .with("agent", self.agent)
+            .with("thread", self.thread)
+            .with("name", self.name)
+            .with("op", self.op)
+            .with("issue", self.issue)
+            .with("event", self.event)
+            .with("branch", self.branch)
+            .with_some("takeover", self.takeover)
+    }
+}
+
+impl From<LogEntry> for Value {
+    fn from(entry: LogEntry) -> Value {
+        entry.into_fields().into_value()
+    }
+}
+
+pub(crate) struct Logged {
+    pub(crate) entry: LogEntry,
+    pub(crate) line: Line,
+}
+
+struct MachineEntry {
+    machine: String,
+    alias: Option<String>,
+    events: i64,
+    last_event: String,
+}
+
+impl From<MachineEntry> for Value {
+    fn from(entry: MachineEntry) -> Value {
+        Fields::new()
+            .with("machine", entry.machine)
+            .with("alias", entry.alias)
+            .with("events", entry.events)
+            .with("last_event", entry.last_event)
+            .into_value()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct MachineStats {
+    pub(crate) events: i64,
+    pub(crate) last: Option<EventId>,
+}
 
 pub(crate) fn log(
     ctx: &Context<'_>,
@@ -56,13 +120,13 @@ pub(crate) fn log(
         earlier = usize::try_from(start).unwrap_or(0);
         rows.drain(..earlier);
     }
-    let mut result = Vec::new();
-    let mut lines = Vec::new();
+    let mut result = Vec::with_capacity(rows.len());
+    let mut lines = Vec::with_capacity(rows.len());
     let shown = rows.len();
     for event in rows {
-        let (row, line) = logged_summary(event, &st, &aliases, None);
-        lines.push(line);
-        result.push(Value::from(row));
+        let logged = logged_summary(event, &st, &aliases, None);
+        lines.push(logged.line);
+        result.push(Value::from(logged.entry));
     }
     if lines.is_empty() {
         lines.push("No events".into());
@@ -81,7 +145,7 @@ pub(crate) fn logged(
     st: &State,
     aliases: &BTreeMap<String, String>,
     title: Option<&str>,
-) -> (Object, Line) {
+) -> Logged {
     logged_summary(&HistoryEntry::from(event), st, aliases, title)
 }
 
@@ -90,13 +154,7 @@ fn logged_summary(
     st: &State,
     aliases: &BTreeMap<String, String>,
     title: Option<&str>,
-) -> (Object, Line) {
-    let actor = |key: &str| match key {
-        "agent" => event.agent.clone(),
-        "thread" => event.thread.clone(),
-        "name" => event.name.clone(),
-        _ => Value::Null,
-    };
+) -> Logged {
     let at = event_time(event.id.millis());
     let replica = event.machine.as_str();
     let machine =
@@ -106,31 +164,18 @@ fn logged_summary(
         None => Value::Null,
     };
     let branch = event.branch.clone();
-    let mut row = Object::new();
-    row.insert("at".into(), Value::from(at.as_str()));
-    row.insert("machine".into(), Value::from(machine));
-    row.insert("agent".into(), actor("agent"));
-    row.insert("thread".into(), actor("thread"));
-    row.insert("name".into(), actor("name"));
-    row.insert("op".into(), Value::from(event.operation.as_str()));
-    row.insert("issue".into(), issue.clone());
-    row.insert("event".into(), Value::from(event.id.to_string()));
-    row.insert("branch".into(), branch.clone());
-    if let Some(taken) = &event.takeover_of {
-        row.insert("takeover".into(), Value::from(taken.as_str()));
-    }
-    let or = |value: Value, default: &str| {
+    let or = |value: &Value, default: &str| {
         if value.truthy() {
-            str_of(&value)
+            str_of(value)
         } else {
             default.to_owned()
         }
     };
-    let who = if actor("name").truthy() {
-        str_of(&actor("name"))
+    let who = if event.name.truthy() {
+        str_of(&event.name)
     } else {
-        let thread: String = or(actor("thread"), "-").chars().take(8).collect();
-        format!("{:<6} {thread:<8}", or(actor("agent"), "?"))
+        let thread: String = or(&event.thread, "-").chars().take(8).collect();
+        format!("{:<6} {thread:<8}", or(&event.agent, "?"))
     };
     let op = if event.operation == "set" && !event.changed_fields.is_empty() {
         format!("set {}", event.changed_fields.join(","))
@@ -151,7 +196,19 @@ fn logged_summary(
     if branch.truthy() {
         line.push(Tone::Dim, format!("  ({})", str_of(&branch)));
     }
-    (row, line)
+    let entry = LogEntry {
+        at,
+        machine: machine.to_owned(),
+        agent: event.agent.clone(),
+        thread: event.thread.clone(),
+        name: event.name.clone(),
+        op: event.operation.clone(),
+        issue,
+        event: event.id.to_string(),
+        branch,
+        takeover: event.takeover_of.clone(),
+    };
+    Logged { entry, line }
 }
 
 pub(crate) fn machines(ctx: &Context<'_>, name: Option<&OsStr>) -> Result<Outcome, Failure> {
@@ -165,36 +222,46 @@ pub(crate) fn machines(ctx: &Context<'_>, name: Option<&OsStr>) -> Result<Outcom
     let aliases = machine_aliases(&ctx.ws.settings);
     let mut rows = Vec::new();
     let mut lines = Vec::new();
-    for (replica, &(events, last)) in &seen {
+    for (replica, stats) in &seen {
         let replica = replica.as_str();
-        let last = event_time(last.map_or(0, |id| id.millis()));
-        let alias = aliases.get(replica);
-        let mut row = Object::new();
-        row.insert("machine".into(), Value::from(replica));
-        row.insert("alias".into(), Value::from(alias.cloned()));
-        row.insert("events".into(), Value::from(events));
-        row.insert("last_event".into(), Value::from(last.as_str()));
+        let last = event_time(stats.last.map_or(0, EventId::millis));
+        let alias = aliases.get(replica).cloned();
         let shown = alias
+            .as_deref()
             .filter(|a| !a.is_empty())
-            .map_or("(unnamed)", String::as_str);
+            .unwrap_or("(unnamed)");
         lines.push(format!(
-            "{replica}  {shown:<14} {events:>6} events  last {}",
+            "{replica}  {shown:<14} {:>6} events  last {}",
+            stats.events,
             last.chars().take(19).collect::<String>()
         ));
-        rows.push(Value::from(row));
+        rows.push(MachineEntry {
+            machine: replica.to_owned(),
+            alias,
+            events: stats.events,
+            last_event: last,
+        });
     }
     if lines.is_empty() {
         lines.push("No machines yet".to_owned());
     }
-    Ok(Outcome::new(Value::Array(rows), lines).answered_from(projection.into_state()))
+    Ok(Outcome::new(rows, lines).answered_from(projection.into_state()))
 }
 
 pub(crate) fn machines_seen(
     ws: &beadroll_store::Workspace,
     projection: &Projection,
-) -> Result<BTreeMap<String, (i64, Option<EventId>)>, Failure> {
-    let mut seen: BTreeMap<String, (i64, Option<EventId>)> = (projection.journals().into_iter())
-        .map(|(machine, events, last)| (machine.to_owned(), (i64::from(events), last)))
+) -> Result<BTreeMap<String, MachineStats>, Failure> {
+    let mut seen: BTreeMap<String, MachineStats> = (projection.journals().into_iter())
+        .map(|summary| {
+            (
+                summary.machine.to_owned(),
+                MachineStats {
+                    events: i64::from(summary.events),
+                    last: summary.last,
+                },
+            )
+        })
         .collect();
     for path in claim_files(ws)?.iter() {
         let machine = (path.strip_prefix(&ws.events_dir).ok())
@@ -202,16 +269,19 @@ pub(crate) fn machines_seen(
             .and_then(|first| first.as_os_str().to_str());
         let Some(machine) = machine else { continue };
         let id = (path.file_stem().and_then(OsStr::to_str)).and_then(EventId::parse);
-        let (events, last) = seen.entry(machine.to_owned()).or_insert((0, None));
-        *events += 1;
-        *last = (*last).max(id);
+        let stats = seen.entry(machine.to_owned()).or_insert(MachineStats {
+            events: 0,
+            last: None,
+        });
+        stats.events += 1;
+        stats.last = stats.last.max(id);
     }
     Ok(seen)
 }
 
 fn seen_machine<'s>(
     ident: &str,
-    seen: &'s BTreeMap<String, (i64, Option<EventId>)>,
+    seen: &'s BTreeMap<String, MachineStats>,
 ) -> Result<&'s str, Failure> {
     if let Some((id, _)) = seen.get_key_value(ident) {
         return Ok(id);
@@ -267,7 +337,7 @@ fn record_alias(
     ctx: &Context<'_>,
     ident: &str,
     alias: &str,
-    seen: &BTreeMap<String, (i64, Option<EventId>)>,
+    seen: &BTreeMap<String, MachineStats>,
 ) -> Result<(), Failure> {
     let path = ctx.ws.settings.home()?.join(layout::ALIASES);
     let shown = printed_text(path.as_os_str().as_bytes());

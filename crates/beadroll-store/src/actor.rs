@@ -1,7 +1,7 @@
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 
-use beadroll_core::json::{Object, Value};
+use beadroll_core::json::{Fields, Value};
 use beadroll_core::state::actor_label;
 use beadroll_core::text::{printed_text, repr_str, strip};
 
@@ -38,12 +38,16 @@ pub fn nearest_harness(parent: u32, ps: &Ps<'_>) -> Option<&'static str> {
         {
             return Some("cursor");
         }
+        if command == "agy" {
+            return Some("antigravity");
+        }
         let parent = parent.trim_matches(beadroll_core::text::is_space);
         if parent.is_empty() || !parent.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
+        // pid 1 too: in a PID namespace, such as agy's sandbox, pid 1 is the harness itself
         match parent.parse::<u32>() {
-            Ok(next) if next > 1 => pid = next,
+            Ok(next) if next > 0 => pid = next,
             _ => return None,
         }
     }
@@ -224,6 +228,9 @@ impl Label {
     }
 }
 
+/// With more than one harness's variables set, the nearest harness in the process tree decides
+/// when it is one of them; otherwise the first in the fallback order Codex, Claude, Cursor,
+/// Antigravity does. A harness learned later goes last, so every earlier pair keeps its answer.
 pub fn detect_actor(
     settings: &Settings,
     name: Option<&OsStr>,
@@ -238,6 +245,7 @@ pub fn detect_actor(
     let claude_thread = raw("CLAUDE_CODE_SESSION_ID");
     let codex_thread = raw("CODEX_THREAD_ID").or_else(|| raw("CODEX_SESSION_ID"));
     let cursor_thread = raw("CURSOR_CONVERSATION_ID");
+    let antigravity_conversation = raw("ANTIGRAVITY_CONVERSATION_ID");
     let (agent, thread): (OsString, Option<OsString>) = if let Some(agent) = raw("BEAD_AGENT") {
         (agent, raw("BEAD_THREAD"))
     } else {
@@ -250,6 +258,10 @@ pub fn detect_actor(
         }
         if cursor_thread.is_some() || raw("CURSOR_AGENT").is_some() {
             detected.push(("cursor", cursor_thread));
+        }
+        if antigravity_conversation.is_some() || raw("ANTIGRAVITY_AGENT").is_some() {
+            let root = raw("ANTIGRAVITY_SOURCE_METADATA").and_then(|m| root_conversation(&m));
+            detected.push(("antigravity", root.or(antigravity_conversation)));
         }
         let chosen = match detected.len() {
             0 => ("human", None),
@@ -264,20 +276,17 @@ pub fn detect_actor(
         (OsString::from(chosen.0), chosen.1)
     };
     let thread = raw("BEAD_THREAD").or(thread);
-    let mut actor = Object::new();
-    actor.insert("agent".into(), Value::from(text(&agent)));
-    if let Some(thread) = &thread {
-        actor.insert("thread".into(), Value::from(text(thread)));
-    }
     let name = name
         .filter(|n| !n.is_empty())
         .map(OsStr::to_os_string)
         .or_else(|| raw("BEAD_ACTOR"));
-    if let Some(name) = &name {
-        actor.insert("name".into(), Value::from(text(name)));
-    }
+    let actor = Fields::new()
+        .with("agent", text(&agent))
+        .with_some("thread", thread.as_deref().map(&mut text))
+        .with_some("name", name.as_deref().map(&mut text))
+        .into_value();
     Actor {
-        value: Value::from(actor),
+        value: actor,
         writable,
         given: Some(Given {
             agent,
@@ -285,6 +294,13 @@ pub fn detect_actor(
             name,
         }),
     }
+}
+
+/// A subagent's metadata names its parent's conversation as the root, so it acts as that thread.
+fn root_conversation(metadata: &OsStr) -> Option<OsString> {
+    let parsed = beadroll_core::json::parse(metadata.as_bytes()).ok()?;
+    let root = parsed.value.get("rootConversationId")?.as_str()?;
+    (!strip(root).is_empty()).then(|| OsString::from(root))
 }
 
 #[cfg(test)]
@@ -319,9 +335,33 @@ mod tests {
         assert_eq!(nearest_harness(10, &ps), Some("cursor"));
         let ps = table(&[(10, "20 node /opt/cursor/cli.js")]);
         assert_eq!(nearest_harness(10, &ps), Some("cursor"));
+        let ps = table(&[(10, "20 /opt/bin/agy -p prompt")]);
+        assert_eq!(nearest_harness(10, &ps), Some("antigravity"));
         let ps = table(&[(10, "1 /bin/sh")]);
         assert_eq!(nearest_harness(10, &ps), None);
         assert_eq!(nearest_harness(10, &|_| None), None);
+    }
+
+    #[test]
+    fn the_walk_looks_at_pid_1_and_stops_there() {
+        let ps = table(&[
+            (10, "7 /bin/bash -c bead info"),
+            (7, "1 /bin/bash"),
+            (1, "0 /opt/bin/agy"),
+        ]);
+        assert_eq!(nearest_harness(10, &ps), Some("antigravity"));
+        let asked = std::cell::RefCell::new(Vec::new());
+        let rows = table(&[
+            (10, "1 /bin/sh"),
+            (1, "0 /sbin/init splash"),
+            (0, "0 claude"),
+        ]);
+        let ps = |pid| {
+            asked.borrow_mut().push(pid);
+            rows(pid)
+        };
+        assert_eq!(nearest_harness(10, &ps), None);
+        assert_eq!(*asked.borrow(), [10, 1]);
     }
 
     #[test]

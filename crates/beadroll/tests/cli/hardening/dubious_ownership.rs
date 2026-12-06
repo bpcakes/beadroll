@@ -1,6 +1,6 @@
 use std::process::{Command, Stdio};
 
-use beadroll_test_support::{Machine, Run, Sandbox, parse_json};
+use beadroll_test_support::{Machine, Run, Sandbox, git_command, parse_json};
 
 fn refused_checkout(locale: &str) -> Option<(Sandbox, Machine)> {
     let sandbox = crate::sandbox();
@@ -38,22 +38,10 @@ fn refused_checkout(locale: &str) -> Option<(Sandbox, Machine)> {
 }
 
 fn translates(locale: &str) -> bool {
-    let inherited = std::env::vars_os().filter(|(key, _)| {
-        let key = key.as_encoded_bytes();
-        !key.starts_with(b"GIT_")
-    });
-    let probe = Command::new("git")
+    let probe = git_command()
         .args(["--git-dir", "/dev/null", "rev-parse"])
         .current_dir("/")
-        .env_clear()
-        .envs(inherited)
-        .envs([
-            ("LANG", locale),
-            ("LC_ALL", locale),
-            ("LANGUAGE", ""),
-            ("GIT_CONFIG_GLOBAL", "/dev/null"),
-            ("GIT_CONFIG_NOSYSTEM", "1"),
-        ])
+        .envs([("LANG", locale), ("LC_ALL", locale), ("LANGUAGE", "")])
         .stdin(Stdio::null())
         .output()
         .unwrap();

@@ -1,3 +1,4 @@
+mod deferred;
 mod markdown;
 
 pub(crate) fn tracked(pathspecs: &[&str], expected: &str) -> Vec<String> {

@@ -251,7 +251,10 @@ fn exports_views_and_errors_read_back_as_bead_wrote_them() {
         }
         assert_eq!(plan_import(&st, &back).unwrap().imported, 0, "seed {seed}");
         for issue in st.issues() {
-            for view in [st.brief(issue), st.detail(issue.hydrated().unwrap())] {
+            for view in [
+                st.brief(issue).into_object(),
+                st.detail(issue.hydrated().unwrap()).into_object(),
+            ] {
                 round_trip(&Value::from(view), Format::SPACED).unwrap();
             }
         }

@@ -1,27 +1,15 @@
-use std::process::Command;
-
-use beadroll_test_support::{Json, Machine, Sandbox, parse_json};
+use beadroll_test_support::{Json, Machine, Sandbox, git_command, parse_json};
 
 fn translated_locale(sandbox: &Sandbox) -> Option<&'static str> {
     ["de_DE.UTF-8", "fr_FR.UTF-8"].into_iter().find(|locale| {
-        let inherited =
-            std::env::vars_os().filter(|(k, _)| !k.as_encoded_bytes().starts_with(b"GIT_"));
-        let probe = Command::new("git")
+        let probe = git_command()
             .arg("--git-dir")
             .arg(sandbox.origin())
             .arg("fetch")
             .arg(sandbox.origin())
             .arg("refs/beads/none")
             .current_dir(sandbox.root())
-            .env_clear()
-            .envs(inherited)
-            .envs([
-                ("LANG", *locale),
-                ("LC_ALL", *locale),
-                ("LANGUAGE", ""),
-                ("GIT_CONFIG_NOSYSTEM", "1"),
-                ("GIT_CONFIG_GLOBAL", "/dev/null"),
-            ])
+            .envs([("LANG", *locale), ("LC_ALL", *locale), ("LANGUAGE", "")])
             .output()
             .expect("git starts");
         let stderr = String::from_utf8_lossy(&probe.stderr);

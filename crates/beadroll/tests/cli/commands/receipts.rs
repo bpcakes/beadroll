@@ -1,14 +1,10 @@
-use beadroll_store::glob_ending;
-use beadroll_test_support::{Invocation, Machine, printed_id};
+use beadroll_test_support::printed_id;
 
 use super::fixtures::{count, machine, ops};
+use crate::fixtures::{crashing_after_push, pending_receipts};
 
-fn crashing_after_push<'m>(machine: &'m Machine, args: &[&str]) -> Invocation<'m> {
-    machine.cmd(args).env("BEAD_TEST_CRASH_AFTER_PUSH", "1")
-}
-
-fn receipts(machine: &Machine) -> usize {
-    glob_ending(&machine.store().join("pending"), ".command").len()
+fn receipts(machine: &beadroll_test_support::Machine) -> usize {
+    pending_receipts(machine).len()
 }
 
 #[test]
@@ -218,10 +214,7 @@ fn receipt_identity_includes_resolved_file_content() {
         &file,
         "--json",
     ];
-    let first = machine
-        .cmd(update)
-        .env("BEAD_TEST_CRASH_AFTER_PUSH", "1")
-        .run();
+    let first = crashing_after_push(&machine, &update).run();
     assert_eq!(first.returncode(), 99, "{}", first.stderr);
     std::fs::write(&body, "second body").unwrap();
     let retry = machine.run(update);
@@ -250,10 +243,7 @@ fn an_unreadable_receipt_is_kept_and_reported() {
         .env("BEAD_FAILPOINTS", "ownership.after-publish-ok=exit(99)")
         .run();
     assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
-    let pending = owner.store().join("pending");
-    let receipt = glob_ending(&pending, ".command")
-        .pop()
-        .expect("the claim's receipt");
+    let receipt = pending_receipts(&owner).pop().expect("the claim's receipt");
     let mode = |m: u32| std::fs::set_permissions(&receipt, std::fs::Permissions::from_mode(m));
     mode(0o000).expect("an unreadable receipt");
     let refused = owner.run(["claim", other.as_str(), "--json"]);

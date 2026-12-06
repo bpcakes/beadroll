@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use beadroll_core::event::BLOCKS;
 use beadroll_core::id::EventId;
-use beadroll_core::json::{self, Format, Object, Value};
+use beadroll_core::journal::Event;
+use beadroll_core::json::{self, Fields, Format, Value};
 use beadroll_core::op::Op;
 use beadroll_core::recap::{Window, joined, unseen};
 use beadroll_core::state::{Integrity, Issue, State};
@@ -17,7 +18,7 @@ use beadroll_store::{
 };
 
 use self::layout::{activity, time};
-use super::history::logged;
+use super::history::{LogEntry, logged};
 use super::{Delivered, Failure, Line, Outcome, Tone, counted, tracker_name};
 
 pub(crate) use self::layout::Layout;
@@ -31,14 +32,112 @@ pub(crate) struct RecapArgs {
     pub(crate) now: u64,
 }
 
-pub(crate) fn recap(
-    settings: &Arc<Settings>,
-    args: &RecapArgs,
-) -> Result<(Outcome, Option<Delivered>), Failure> {
+pub(crate) struct RecapOutcome {
+    pub(crate) outcome: Outcome,
+    pub(crate) delivered: Option<Delivered>,
+}
+
+pub(super) struct RecapEvent {
+    pub(super) base: LogEntry,
+    pub(super) machine_id: String,
+    pub(super) title: Option<String>,
+    pub(super) summary: String,
+    pub(super) commit: Value,
+}
+
+impl From<RecapEvent> for Value {
+    fn from(event: RecapEvent) -> Value {
+        event
+            .base
+            .into_fields()
+            .with("machine_id", event.machine_id)
+            .with("title", event.title)
+            .with("summary", event.summary)
+            .with("commit", event.commit)
+            .into_value()
+    }
+}
+
+pub(super) struct RecapRow<'a> {
+    pub(super) event: &'a Event,
+    pub(super) entry: RecapEvent,
+    pub(super) line: Line,
+}
+
+struct ReadableWorkspace {
+    workspace: String,
+    name: String,
+    last_sync: Value,
+    since: Option<String>,
+    earlier: u64,
+    events: Vec<RecapEvent>,
+    pending: u64,
+    integrity: Vec<Integrity>,
+}
+
+struct UnusableWorkspace {
+    workspace: String,
+    name: Value,
+    last_sync: Value,
+    error_code: &'static str,
+    error_message: String,
+}
+
+enum WorkspaceRecap {
+    Readable(ReadableWorkspace),
+    Unusable(UnusableWorkspace),
+}
+
+impl From<WorkspaceRecap> for Value {
+    fn from(recap: WorkspaceRecap) -> Value {
+        match recap {
+            WorkspaceRecap::Readable(ws) => Fields::new()
+                .with("workspace", ws.workspace)
+                .with("name", ws.name)
+                .with("last_sync", ws.last_sync)
+                .with("since", ws.since)
+                .with("earlier", number(ws.earlier))
+                .with("events", ws.events)
+                .with("pending", number(ws.pending))
+                .with("integrity", ws.integrity)
+                .into_value(),
+            WorkspaceRecap::Unusable(ws) => {
+                let error = Fields::new()
+                    .with("code", ws.error_code)
+                    .with("message", ws.error_message)
+                    .into_value();
+                Fields::new()
+                    .with("workspace", ws.workspace)
+                    .with("name", ws.name)
+                    .with("last_sync", ws.last_sync)
+                    .with("error", error)
+                    .into_value()
+            }
+        }
+    }
+}
+
+struct RecapResult {
+    workspaces: Vec<WorkspaceRecap>,
+    advance: bool,
+}
+
+impl From<RecapResult> for Value {
+    fn from(result: RecapResult) -> Value {
+        Fields::new()
+            .with("workspaces", result.workspaces)
+            .with("advance", result.advance)
+            .into_value()
+    }
+}
+
+pub(crate) fn recap(settings: &Arc<Settings>, args: &RecapArgs) -> Result<RecapOutcome, Failure> {
     let cursor = RecapCursor::read(settings)?;
     let aliases = machine_aliases(settings);
     let first = cursor.at.unwrap_or(args.now.saturating_sub(FIRST));
-    let (mut trackers, mut lines, mut marks) = (Vec::new(), Vec::new(), BTreeMap::new());
+    let mut trackers = Vec::new();
+    let mut lines = Vec::new();
+    let mut marks = BTreeMap::new();
     let mut seen = false;
     for found in home_stores(settings)? {
         let part = match found {
@@ -67,7 +166,7 @@ pub(crate) fn recap(
                 Part::unusable(&unusable.name, None, Value::Null, &failure, mark)
             }
         };
-        trackers.push(Value::from(part.value));
+        trackers.push(part.workspace);
         lines.extend(part.lines);
         seen |= part.seen;
         if let Some((id, mark)) = part.mark
@@ -79,14 +178,18 @@ pub(crate) fn recap(
     if trackers.is_empty() {
         lines.push("No local trackers".into());
     }
-    let mut result = Object::new();
-    result.insert("workspaces".into(), Value::Array(trackers));
-    result.insert("advance".into(), Value::from(args.advance));
+    let result = RecapResult {
+        workspaces: trackers,
+        advance: args.advance,
+    };
     let delivered = (args.advance && (seen || !marks.is_empty())).then(|| {
         let (settings, at) = (Arc::clone(settings), seen.then_some(args.now));
         Delivered::new(move || Ok(cursor.save(&settings, marks, at)?))
     });
-    Ok((Outcome::new(result, lines), delivered))
+    Ok(RecapOutcome {
+        outcome: Outcome::new(result, lines),
+        delivered,
+    })
 }
 
 fn owed(mark: Option<&Mark>, first: u64) -> Option<u64> {
@@ -98,7 +201,7 @@ fn owed(mark: Option<&Mark>, first: u64) -> Option<u64> {
 }
 
 struct Part {
-    value: Object,
+    workspace: WorkspaceRecap,
     lines: Vec<Line>,
     mark: Option<(String, Mark)>,
     placed: Vec<EventId>,
@@ -114,14 +217,6 @@ impl Part {
         mark: Option<(String, Mark)>,
     ) -> Part {
         let shown = name.as_ref().map(str_of);
-        let mut error = Object::new();
-        error.insert("code".into(), Value::from(failure.code.as_str()));
-        error.insert("message".into(), Value::from(failure.message.as_str()));
-        let mut value = Object::new();
-        value.insert("workspace".into(), Value::from(workspace));
-        value.insert("name".into(), name.unwrap_or(Value::Null));
-        value.insert("last_sync".into(), synced);
-        value.insert("error".into(), Value::from(error));
         let lines = vec![
             heading(shown.as_deref(), workspace),
             Line::toned(
@@ -130,7 +225,13 @@ impl Part {
             ),
         ];
         Part {
-            value,
+            workspace: WorkspaceRecap::Unusable(UnusableWorkspace {
+                workspace: workspace.to_owned(),
+                name: name.unwrap_or(Value::Null),
+                last_sync: synced,
+                error_code: failure.code.as_str(),
+                error_message: failure.message.clone(),
+            }),
             lines,
             mark,
             placed: Vec::new(),
@@ -175,40 +276,46 @@ fn tracker(
         let title = (event.issue().and_then(|uid| st.issue_named(uid)))
             .map(Issue::title)
             .filter(|title| !title.is_empty());
-        let (mut row, line) = logged(event, &st, aliases, title);
-        row.insert("machine_id".into(), Value::from(event.replica()));
-        row.insert("title".into(), title.map_or(Value::Null, Value::from));
-        row.insert("summary".into(), Value::from(summary(event.op(), &st)));
+        let logged = logged(event, &st, aliases, title);
         let commit = (event.place().filter(|place| place.truthy()))
             .and_then(|place| place.get("commit"))
-            .cloned();
-        row.insert("commit".into(), commit.unwrap_or(Value::Null));
-        rows.push((event, row, line));
+            .cloned()
+            .unwrap_or(Value::Null);
+        rows.push(RecapRow {
+            event,
+            entry: RecapEvent {
+                base: logged.entry,
+                machine_id: event.replica().to_owned(),
+                title: title.map(str::to_owned),
+                summary: summary(event.op(), &st),
+                commit,
+            },
+            line: logged.line,
+        });
     }
     let mut lines = opening(&name, &ws.id, &synced, window, shown.earlier, &st);
     lines.extend(activity(layout, &rows, &st));
-    let mut value = Object::new();
-    value.insert("workspace".into(), Value::from(ws.id.as_str()));
-    value.insert("name".into(), Value::from(name));
-    value.insert("last_sync".into(), synced);
     let since = match window {
-        Window::Since(millis) => Value::from(event_time(millis)),
-        Window::After(_) | Window::All => Value::Null,
+        Window::Since(millis) => Some(event_time(millis)),
+        Window::After(_) | Window::All => None,
     };
-    value.insert("since".into(), since);
-    value.insert("earlier".into(), number(shown.earlier));
-    let events = rows.into_iter().map(|(_, row, _)| Value::from(row));
-    value.insert("events".into(), Value::Array(events.collect()));
-    value.insert("pending".into(), number(st.pending().len() as u64));
-    let integrity = st.integrity().iter().map(|row| Value::from(row.to_value()));
-    value.insert("integrity".into(), Value::Array(integrity.collect()));
+    let events: Vec<RecapEvent> = rows.into_iter().map(|row| row.entry).collect();
     let seen = !shown.events.is_empty() || shown.earlier > 0;
     let mark = match owed {
         Some(since) if !seen => Mark::Owed(since),
         _ => Mark::Shown(joined(&shown.frontier, &shown.placed, kept)),
     };
     Part {
-        value,
+        workspace: WorkspaceRecap::Readable(ReadableWorkspace {
+            workspace: ws.id.clone(),
+            name,
+            last_sync: synced,
+            since,
+            earlier: shown.earlier,
+            events,
+            pending: st.pending().len() as u64,
+            integrity: st.integrity().to_vec(),
+        }),
         lines,
         mark: Some((ws.id.clone(), mark)),
         placed: shown.placed,

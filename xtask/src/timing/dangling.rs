@@ -253,14 +253,24 @@ pub(crate) fn measure(issues: usize, label: Option<&str>) -> Result<String, Fail
 mod tests {
     use super::*;
 
-    fn shape_of(shape: Shape, issues: usize) -> Vec<(String, Vec<String>, usize)> {
+    struct IssueShape {
+        key: String,
+        to: Vec<String>,
+        waiting: usize,
+    }
+
+    fn shape_of(shape: Shape, issues: usize) -> Vec<IssueShape> {
         let state = replay(journal(shape, issues)).unwrap();
         (state.issues())
             .map(|issue| {
                 let to: Vec<String> = (issue.deps().keys())
                     .map(|edge| state.target_key(edge.to()).into_owned())
                     .collect();
-                (issue.key().to_owned(), to, issue.dangling().len())
+                IssueShape {
+                    key: issue.key().to_owned(),
+                    to,
+                    waiting: issue.dangling().len(),
+                }
             })
             .collect()
     }
@@ -286,9 +296,16 @@ mod tests {
     fn the_first_half_waits_for_the_second_and_each_gets_its_edge() {
         let shape = shape_of(Shape::Arriving, 6);
         let edges: Vec<(&str, Vec<&str>)> = (shape.iter())
-            .map(|(key, to, waiting)| {
-                assert_eq!(*waiting, 0, "{key} waits for nothing once all are made");
-                (key.as_str(), to.iter().map(String::as_str).collect())
+            .map(|issue| {
+                assert_eq!(
+                    issue.waiting, 0,
+                    "{} waits for nothing once all are made",
+                    issue.key
+                );
+                (
+                    issue.key.as_str(),
+                    issue.to.iter().map(String::as_str).collect(),
+                )
             })
             .collect();
         assert_eq!(
@@ -307,14 +324,14 @@ mod tests {
     #[test]
     fn one_issue_waits_for_every_other_and_ends_with_an_edge_to_each() {
         let shape = shape_of(Shape::OneAwaitsMany, 6);
-        let (key, to, waiting) = &shape[0];
-        assert_eq!(key, "ex-1");
-        assert_eq!(to, &["ex-2", "ex-3", "ex-4", "ex-5", "ex-6"]);
-        assert_eq!(*waiting, 0);
+        let first = &shape[0];
+        assert_eq!(first.key, "ex-1");
+        assert_eq!(first.to, ["ex-2", "ex-3", "ex-4", "ex-5", "ex-6"]);
+        assert_eq!(first.waiting, 0);
         assert!(
             shape[1..]
                 .iter()
-                .all(|(_, to, waiting)| to.is_empty() && *waiting == 0)
+                .all(|issue| issue.to.is_empty() && issue.waiting == 0)
         );
         let mut data = Object::new();
         data.insert("prefix".into(), Value::from("ex"));
@@ -391,14 +408,14 @@ mod tests {
     #[test]
     fn its_control_gets_the_same_edges_from_keys_that_have_their_issues() {
         let shape = shape_of(Shape::OneHasMany, 6);
-        let (key, to, waiting) = &shape[5];
-        assert_eq!(key, "ex-6");
-        assert_eq!(to, &["ex-1", "ex-2", "ex-3", "ex-4", "ex-5"]);
-        assert_eq!(*waiting, 0);
+        let last = &shape[5];
+        assert_eq!(last.key, "ex-6");
+        assert_eq!(last.to, ["ex-1", "ex-2", "ex-3", "ex-4", "ex-5"]);
+        assert_eq!(last.waiting, 0);
         assert!(
             shape[..5]
                 .iter()
-                .all(|(_, to, waiting)| to.is_empty() && *waiting == 0)
+                .all(|issue| issue.to.is_empty() && issue.waiting == 0)
         );
     }
 }

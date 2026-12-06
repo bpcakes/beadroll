@@ -20,16 +20,35 @@ use beadroll_store::{
 };
 use beadroll_test_support::{Json, Machine, Run, Sandbox, converge, json_ids};
 
-pub(crate) fn two_machines(sandbox: &Sandbox) -> (Machine, Machine, String, String) {
-    let a = Machine::new(sandbox, "a");
+pub(crate) struct TwoMachines {
+    pub(crate) a: Machine,
+    pub(crate) b: Machine,
+    pub(crate) x: String,
+    pub(crate) y: String,
+}
+
+pub(crate) fn two_machines_with(
+    sandbox: &Sandbox,
+    make: fn(&Sandbox, &str) -> Machine,
+) -> TwoMachines {
+    let a = make(sandbox, "a");
     a.bead(["init", "--prefix", "ex"]);
     let x = a.bead(["create", "Issue X", "-d", "original"]).unwrap()["id"].clone();
     let y = a.bead(["create", "Issue Y"]).unwrap()["id"].clone();
     a.bead(["sync"]);
-    let b = Machine::new(sandbox, "b");
+    let b = make(sandbox, "b");
     b.bead(["sync"]);
     let text = |v: Json| v.as_str().unwrap().to_owned();
-    (a, b, text(x), text(y))
+    TwoMachines {
+        a,
+        b,
+        x: text(x),
+        y: text(y),
+    }
+}
+
+pub(crate) fn two_machines(sandbox: &Sandbox) -> TwoMachines {
+    two_machines_with(sandbox, Machine::new)
 }
 
 pub(crate) fn settle(machines: &[&Machine]) {
@@ -100,7 +119,7 @@ fn view(journal: Journal) -> String {
 #[test]
 fn replay_does_not_depend_on_delivery_order() {
     let sandbox = crate::sandbox();
-    let (a, b, x, y) = two_machines(&sandbox);
+    let TwoMachines { a, b, x, y } = two_machines(&sandbox);
     let c = Machine::new(&sandbox, "c");
     c.bead(["sync"]);
     a.bead(["update", &x, "--priority", "0", "--add-label", "one"]);

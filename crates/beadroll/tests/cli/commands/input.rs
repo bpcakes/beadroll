@@ -8,6 +8,7 @@ use beadroll_test_support::{
 };
 
 use super::fixtures::{STAND_IN, machine, published_issue, record, record_text, strict_json};
+use crate::fixtures::edges;
 
 mod init_import;
 
@@ -104,19 +105,6 @@ fn import_probes_dependencies_before_writing() {
     assert_eq!(listed.unwrap()["total"].as_i64(), Some(0));
 }
 
-fn edges(machine: &Machine, key: &str) -> Vec<(String, String)> {
-    let shown = machine.show(key);
-    let text = |value: &Json| value.as_str().unwrap().to_owned();
-    let mut edges: Vec<_> = shown["dependencies"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|item| (text(&item["id"]), text(&item["dependency_type"])))
-        .collect();
-    edges.sort();
-    edges
-}
-
 fn blocked_by(key: &str, blocker: &str) -> Json {
     let dependency = json!({"issue_id": key, "depends_on_id": blocker, "type": "blocks"});
     json!({"dependencies": [dependency]})
@@ -146,8 +134,11 @@ fn incremental_mutual_import_matches_one_shot() {
     let one = machine(&sandbox, "mutual-one");
     one.bead(["import", &path("both.jsonl")]);
 
-    assert_eq!(edges(&split, "ex-a"), edges(&one, "ex-a"));
-    assert_eq!(edges(&split, "ex-b"), edges(&one, "ex-b"));
+    let blocks = |id: &str| vec![(id.to_owned(), "blocks".to_owned())];
+    assert_eq!(edges(&split, "ex-a"), blocks("ex-b"));
+    assert_eq!(edges(&one, "ex-a"), blocks("ex-b"));
+    assert_eq!(edges(&split, "ex-b"), blocks("ex-a"));
+    assert_eq!(edges(&one, "ex-b"), blocks("ex-a"));
     assert_eq!(split.ready(), one.ready());
     assert_eq!(split.ready(), BTreeSet::new());
 }

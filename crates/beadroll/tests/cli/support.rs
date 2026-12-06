@@ -60,11 +60,21 @@ fn a_machine_runs_in_its_checkout_with_its_own_identity_and_nothing_inherited() 
     }
     let bead_vars: Vec<&&str> = vars.iter().filter(|v| v.starts_with("BEAD_")).collect();
     assert_eq!(bead_vars.len(), 4, "{bead_vars:?}");
+    let mut git_vars: Vec<&str> = vars
+        .iter()
+        .copied()
+        .filter(|v| v.starts_with("GIT_"))
+        .collect();
+    git_vars.sort_unstable();
+    assert_eq!(
+        git_vars,
+        ["GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"]
+    );
     assert!(!vars.iter().any(|v| {
-        v.starts_with("GIT_")
-            || v.starts_with("CLAUDE")
+        v.starts_with("CLAUDE")
             || v.starts_with("CODEX")
             || v.starts_with("CURSOR")
+            || v.starts_with("ANTIGRAVITY")
     }));
 }
 

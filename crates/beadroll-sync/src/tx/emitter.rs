@@ -2,12 +2,12 @@ use std::collections::HashMap;
 
 use beadroll_core::event::{FORMAT, MAX_NESTING, event_problem, payload_problem, write_problem};
 use beadroll_core::id::EventId;
-use beadroll_core::json::{Object, Value};
+use beadroll_core::json::{Fields, Object, Value};
 use beadroll_core::op::OpName;
 use beadroll_core::projection::Record;
 use beadroll_core::state::State;
 use beadroll_core::time::MAX_MILLIS;
-use beadroll_store::{Workspace, encode_events, uuid7};
+use beadroll_store::{Workspace, encode_events};
 
 use super::attempt::Route;
 use super::heads::Heads;
@@ -71,7 +71,7 @@ pub(crate) fn parent_problem(
 
 impl Emitter<'_> {
     pub fn mint(&self) -> Minted {
-        Minted(uuid7(&self.ws.settings.clock))
+        Minted::new(self.ws)
     }
 
     pub fn emit(
@@ -110,7 +110,7 @@ impl Emitter<'_> {
         let parent = parent.filter(|parent| !heads.contains(parent));
         let predecessor =
             (*self.predecessor).filter(|predecessor| sequenced && parent != Some(*predecessor));
-        let id = event_id.map_or_else(|| uuid7(&self.ws.settings.clock), |minted| minted.0);
+        let id = event_id.unwrap_or_else(|| self.mint()).into_id();
         let emitted =
             EventId::parse(&id).ok_or_else(|| Error::Validation("id is not a UUID".to_owned()))?;
         if emitted.millis() > MAX_MILLIS {
@@ -119,22 +119,20 @@ impl Emitter<'_> {
             ));
         }
         let deps: Vec<Value> = (heads.iter().chain(&predecessor).chain(&parent))
-            .map(|dep| Value::from(dep.to_string()))
+            .map(|id| Value::from(id.to_string()))
             .collect();
-        let mut event = Object::new();
-        event.insert("v".into(), Value::from(FORMAT));
-        event.insert("id".into(), Value::from(id.as_str()));
-        event.insert("replica".into(), Value::from(self.replica));
-        event.insert("deps".into(), Value::Array(deps));
-        event.insert("actor".into(), self.actor.clone());
-        event.insert("op".into(), Value::from(op.as_str()));
         let issue = issue.filter(|issue| !issue.is_empty()).unwrap_or(&id);
-        event.insert("issue".into(), Value::from(issue));
-        event.insert("data".into(), Value::from(data));
-        if let Some(place) = self.place {
-            event.insert("where".into(), place.clone());
-        }
-        let event = Value::from(event);
+        let event = Fields::new()
+            .with("v", FORMAT)
+            .with("id", id.as_str())
+            .with("replica", self.replica)
+            .with("deps", Value::Array(deps))
+            .with("actor", self.actor.clone())
+            .with("op", op.as_str())
+            .with("issue", issue)
+            .with("data", data)
+            .with_some("where", self.place.clone())
+            .into_value();
         if let Some(problem) = event_problem(&event)
             .or_else(|| payload_problem(&event))
             .or_else(|| write_problem(&event))

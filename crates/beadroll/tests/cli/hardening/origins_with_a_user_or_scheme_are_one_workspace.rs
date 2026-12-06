@@ -5,8 +5,10 @@ use std::process::{Command, ExitStatus};
 use std::time::Duration;
 
 use beadroll_test_support::{
-    Json, Machine, ProcessGroup, Spawned, git, json_member, parse_json, shell_quoted,
+    Machine, ProcessGroup, Spawned, git, json_member, parse_json, shell_quoted,
 };
+
+use crate::fixtures::info_in as info;
 
 type Env = BTreeMap<OsString, OsString>;
 
@@ -49,16 +51,6 @@ fn git_env(root: &Path, more: &[(&str, &str)]) -> Env {
         env.insert(key.into(), value.into());
     }
     env
-}
-
-fn info(machine: &Machine, cwd: Option<&Path>) -> Json {
-    let mut invocation = machine.cmd(["info", "--json"]);
-    if let Some(cwd) = cwd {
-        invocation = invocation.cwd(cwd);
-    }
-    let proc = invocation.run();
-    assert_eq!(proc.returncode(), 0, "{}", proc.stderr);
-    parse_json(&proc.stdout).unwrap()
 }
 
 fn run_within(command: Command, timeout: Duration) -> (ExitStatus, String) {

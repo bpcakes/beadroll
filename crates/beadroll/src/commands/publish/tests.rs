@@ -4,7 +4,7 @@ use beadroll_core::json::{Object, Value};
 use beadroll_sync::NetworkMode;
 use beadroll_test_support::Gate;
 
-use super::{Published, publish_first};
+use super::{Published, after_releasing, publish_first};
 use crate::testing::{probe, tracker, tracker_without_remote, without_origin, workspace};
 
 #[test]
@@ -91,4 +91,12 @@ fn an_exchange_lets_go_of_what_the_write_held_before_it_reads_a_state() {
         "published"
     );
     assert_eq!(freed.load(Ordering::SeqCst), 1, "and not again");
+}
+
+#[test]
+fn after_releasing_frees_what_was_held_before_running_the_next_step() {
+    let (held, freed) = probe();
+    let seen = after_releasing(held, || freed.load(Ordering::SeqCst));
+    assert_eq!(seen, 1);
+    assert_eq!(freed.load(Ordering::SeqCst), 1);
 }

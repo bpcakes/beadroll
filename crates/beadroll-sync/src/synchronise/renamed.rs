@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 
 use beadroll_core::id::EventId;
-use beadroll_core::json::Value;
 use beadroll_core::state::{Keys, Rename, State};
 use beadroll_store::{Sourced, Workspace};
 
@@ -60,7 +59,7 @@ impl RenameBaseline {
         }
     }
 
-    pub(super) fn renamed(&self, state: &State) -> Vec<Value> {
+    pub(super) fn renamed(&self, state: &State) -> Vec<Rename> {
         match self {
             Self::Captured(before) => renamed_by_merge(state, Some(before)),
             Self::Skip | Self::Pending => Vec::new(),
@@ -90,14 +89,12 @@ impl KeysBefore {
     }
 }
 
-pub(super) fn renamed_by_merge(state: &State, before: Option<&KeysBefore>) -> Vec<Value> {
+pub(super) fn renamed_by_merge(state: &State, before: Option<&KeysBefore>) -> Vec<Rename> {
     let Some(before) = before else {
         return Vec::new();
     };
     if !before.unsettled && state.renames().starts_with(&before.renames) {
-        return (state.renames()[before.renames.len()..].iter())
-            .map(|rename| Value::from(rename.to_value()))
-            .collect();
+        return state.renames()[before.renames.len()..].to_vec();
     }
     let moved: HashMap<EventId, &str> = (before.keys.iter())
         .filter(|(key, uid)| {
@@ -110,7 +107,7 @@ pub(super) fn renamed_by_merge(state: &State, before: Option<&KeysBefore>) -> Ve
     if moved.is_empty() {
         return (state.renames().iter())
             .filter(|rename| before.keys.get(&rename.to) != Some(&rename.uid))
-            .map(|rename| Value::from(rename.to_value()))
+            .cloned()
             .collect();
     }
     let mut renames = state.renames().iter().peekable();
@@ -131,7 +128,7 @@ pub(super) fn renamed_by_merge(state: &State, before: Option<&KeysBefore>) -> Ve
                 None => continue,
             },
         };
-        changed.push(Value::from(rename.to_value()));
+        changed.push(rename);
     }
     changed
 }

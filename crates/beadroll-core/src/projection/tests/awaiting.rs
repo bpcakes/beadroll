@@ -92,11 +92,19 @@ fn issue(state: &State, n: u128) -> &crate::state::Issue {
     state.issue(EventId::parse(&id(n)).unwrap()).unwrap()
 }
 
-fn edges(state: &State, n: u128) -> Vec<(String, String, Value)> {
+#[derive(Debug, PartialEq)]
+struct EdgeSummary {
+    to: String,
+    kind: String,
+    meta: Value,
+}
+
+fn edges(state: &State, n: u128) -> Vec<EdgeSummary> {
     (issue(state, n).deps().iter())
-        .map(|(edge, meta)| {
-            let to = state.target_key(edge.to()).into_owned();
-            (to, edge.kind().to_owned(), edges::shown(meta))
+        .map(|(edge, meta)| EdgeSummary {
+            to: state.target_key(edge.to()).into_owned(),
+            kind: edge.kind().to_owned(),
+            meta: edges::shown(meta),
         })
         .collect()
 }
@@ -105,8 +113,12 @@ fn waiting(state: &State, n: u128) -> Vec<Value> {
     issue(state, n).dangling().to_vec()
 }
 
-fn edge(key: &str, kind: &str, meta: Value) -> (String, String, Value) {
-    (key.to_owned(), kind.to_owned(), meta)
+fn edge(key: &str, kind: &str, meta: Value) -> EdgeSummary {
+    EdgeSummary {
+        to: key.to_owned(),
+        kind: kind.to_owned(),
+        meta,
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -312,12 +324,10 @@ fn a_copy_renamed_for_a_key_two_machines_made_takes_a_key_nothing_waits_for() {
     assert_eq!(waiting(&state, 3), [on("pr-k.3", Some("related"), &[])]);
 }
 
-pub(super) fn asks_making(make: impl FnOnce() -> State) -> Vec<(String, bool, bool, bool)> {
+pub(super) fn asks_making(make: impl FnOnce() -> State) -> Vec<asked::Ask> {
     asked::taken();
     make();
-    (asked::taken().into_iter())
-        .map(|ask| (ask.key, ask.claimed, ask.awaited, ask.mid_batch))
-        .collect()
+    asked::taken()
 }
 
 #[test]
@@ -347,7 +357,12 @@ fn a_renamed_copy_asks_of_each_key_it_tries_whether_an_issue_has_it_or_an_import
         assert_eq!(replayed, in_one_batch);
         replayed
     };
-    let ask = |key: &str, claimed, awaited| (key.to_owned(), claimed, awaited, true);
+    let ask = |key: &str, claimed, awaited| asked::Ask {
+        key: key.to_owned(),
+        claimed,
+        awaited,
+        mid_batch: true,
+    };
     let creates = at(4, HERE, &[3], "create", 4, creating("pr-k.1", vec![]));
     let rest = [
         at(3, HERE, &[2], "create", 3, v.clone()),
@@ -378,7 +393,12 @@ fn a_renamed_copy_asks_of_each_key_it_tries_whether_an_issue_has_it_or_an_import
         at(4, HERE, &[3], "create", 4, creating("pr-k.1", vec![])),
         copy,
     ];
-    let settled = |key: &str, claimed| (key.to_owned(), claimed, false, false);
+    let settled = |key: &str, claimed| asked::Ask {
+        key: key.to_owned(),
+        claimed,
+        awaited: false,
+        mid_batch: false,
+    };
     assert_eq!(
         made(&rest),
         [
@@ -399,8 +419,12 @@ fn an_entry_keeps_its_number_however_many_before_it_go_batch_after_batch() {
     held.push(at(3, HERE, &[2], "create", 3, creating("pr-x", named)));
     let mut projection = project(journal(&held)).unwrap();
     let uid = EventId::parse(&id(3)).unwrap();
-    let mut listed: Vec<(String, EventId, usize)> = (keys.iter().enumerate())
-        .map(|(number, key)| ((*key).to_owned(), uid, number))
+    let mut listed: Vec<crate::state::AwaitedEntry> = (keys.iter().enumerate())
+        .map(|(number, key)| crate::state::AwaitedEntry {
+            key: (*key).to_owned(),
+            uid,
+            number,
+        })
         .collect();
     assert_eq!(projection.state().awaiting.numbered(), listed);
     let mut batches = vec![("pr-k2", by_key("pr-k2", None), "dep_remove", 3)];
@@ -414,7 +438,7 @@ fn an_entry_keeps_its_number_however_many_before_it_go_batch_after_batch() {
             Extended::Applied(extended) => *extended,
             Extended::Replay => panic!("a projection applies {key}'s batch"),
         };
-        listed.retain(|(named, ..)| named != key);
+        listed.retain(|entry| entry.key != key);
         let replayed = replayed(&held);
         for state in [projection.state(), &replayed] {
             let issue = state.issue(uid).expect("the waiting issue");

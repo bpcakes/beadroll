@@ -5,10 +5,18 @@ use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 
-use crate::{Json, Sandbox};
+use crate::{Json, NO_GLOBAL_GIT_CONFIG, Sandbox, parse_json};
 
-const SCRUBBED: [&str; 8] = [
-    "CLAUDE", "CODEX", "CURSOR", "BEAD_", "GIT_", "NO_COLOR", "CLICOLOR", "COLUMNS",
+const SCRUBBED: [&str; 9] = [
+    "CLAUDE",
+    "CODEX",
+    "CURSOR",
+    "ANTIGRAVITY",
+    "BEAD_",
+    "GIT_",
+    "NO_COLOR",
+    "CLICOLOR",
+    "COLUMNS",
 ];
 
 pub const UNPROFILED: (&str, &str) = ("LLVM_PROFILE_FILE", "/dev/null");
@@ -61,6 +69,7 @@ impl Machine {
 
     pub fn env(&self, thread: Option<&str>, agent: &str) -> BTreeMap<OsString, OsString> {
         let mut env = scrubbed(std::env::vars_os());
+        env.extend(NO_GLOBAL_GIT_CONFIG.map(|(name, value)| (name.into(), value.into())));
         let thread = thread.map_or_else(|| format!("{}-thread-0001", self.name), str::to_owned);
         env.insert("BEAD_HOME".into(), self.home.clone().into_os_string());
         env.insert("BEAD_AGENT".into(), agent.into());
@@ -115,6 +124,12 @@ impl Machine {
     pub fn id(&self) -> String {
         let info = self.bead(["info"]).expect("bead info prints a document");
         info["machine"].as_str().expect("a machine id").to_owned()
+    }
+
+    pub fn replica_id(&self) -> String {
+        let bytes = std::fs::read_to_string(self.home.join("replica.json")).expect("replica.json");
+        let parsed = parse_json(&bytes).expect("replica.json is JSON");
+        parsed["id"].as_str().expect("a replica id").to_owned()
     }
 
     pub fn ready(&self) -> BTreeSet<String> {
@@ -313,6 +328,9 @@ mod tests {
             "CODEX_THREAD_ID",
             "CURSOR_CONVERSATION_ID",
             "CURSOR_AGENT",
+            "ANTIGRAVITY_AGENT",
+            "ANTIGRAVITY_CONVERSATION_ID",
+            "ANTIGRAVITY_SOURCE_METADATA",
             "BEAD_UNDER_TEST",
             "BEAD_HOME",
             "GIT_DIR",
@@ -330,5 +348,36 @@ mod tests {
             names,
             ["BEADROLL_ORACLE_REFUSALS", "HOME", "LC_ALL", "PATH"]
         );
+    }
+
+    #[test]
+    fn a_machine_reads_no_git_configuration_but_the_one_its_test_gives() {
+        let sandbox = Sandbox::selecting("/bin/sh", None);
+        let mut machine = Machine::new(&sandbox, "m");
+        let configured = |env: BTreeMap<OsString, OsString>| {
+            let get = |name: &str| {
+                env.get(OsStr::new(name))
+                    .and_then(|v| v.to_str())
+                    .map(str::to_owned)
+            };
+            (get("GIT_CONFIG_GLOBAL"), get("GIT_CONFIG_NOSYSTEM"))
+        };
+        let none = (Some("/dev/null".to_owned()), Some("1".to_owned()));
+        assert_eq!(configured(machine.env(None, "codex")), none);
+        machine
+            .extra
+            .insert("GIT_CONFIG_GLOBAL".into(), "/scratch/extra".into());
+        let extra = (Some("/scratch/extra".to_owned()), Some("1".to_owned()));
+        assert_eq!(configured(machine.env(None, "codex")), extra);
+        let command = machine
+            .cmd(["x"])
+            .env("GIT_CONFIG_GLOBAL", "/scratch/run")
+            .command();
+        let run: BTreeMap<OsString, OsString> = command
+            .get_envs()
+            .filter_map(|(name, value)| Some((name.to_owned(), value?.to_owned())))
+            .collect();
+        let once = (Some("/scratch/run".to_owned()), Some("1".to_owned()));
+        assert_eq!(configured(run), once);
     }
 }

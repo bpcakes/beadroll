@@ -9,14 +9,22 @@ fn generation(machine: &Machine) -> Vec<u8> {
     std::fs::read(texts(machine)).unwrap()[16..32].to_vec()
 }
 
-fn files(machine: &Machine) -> (Vec<u8>, Vec<u8>, u64, u64) {
+#[derive(Debug, PartialEq, Eq)]
+struct ProjectionFiles {
+    projection: Vec<u8>,
+    texts: Vec<u8>,
+    projection_inode: u64,
+    texts_inode: u64,
+}
+
+fn files(machine: &Machine) -> ProjectionFiles {
     let inode = |path| std::fs::metadata(path).unwrap().ino();
-    (
-        std::fs::read(projection(machine)).unwrap(),
-        std::fs::read(texts(machine)).unwrap(),
-        inode(projection(machine)),
-        inode(texts(machine)),
-    )
+    ProjectionFiles {
+        projection: std::fs::read(projection(machine)).unwrap(),
+        texts: std::fs::read(texts(machine)).unwrap(),
+        projection_inode: inode(projection(machine)),
+        texts_inode: inode(texts(machine)),
+    }
 }
 
 fn overtaken(
@@ -24,7 +32,7 @@ fn overtaken(
     machine: &Machine,
     key: &str,
     gate: &str,
-) -> (Run, (Vec<u8>, Vec<u8>, u64, u64)) {
+) -> (Run, ProjectionFiles) {
     let _ = machine.run(["list", "--json"]);
     machine.bead(["comments", "add", key, "taken in by the list", "--offline"]);
     let read = generation(machine);
@@ -68,7 +76,14 @@ fn a_write_back_overtaken_by_a_text_file_started_again_writes_nothing_or_every_t
     let only = vec![only["id"].as_str().expect("its key").to_owned()];
     let (list, left) = overtaken(&sandbox, &b, &only[0], "raced-b");
     let now = files(&b);
-    assert_ne!((now.2, now.3), (left.2, left.3), "both files written again");
+    assert_ne!(
+        now.projection_inode, left.projection_inode,
+        "projection file written again"
+    );
+    assert_ne!(
+        now.texts_inode, left.texts_inode,
+        "texts file written again"
+    );
     let replayed = answers(&b, &only, ReadPath::Replay);
     assert_eq!(list.stdout, replayed[0]);
     assert_eq!(answers(&b, &only, ReadPath::Projection), replayed);
@@ -110,12 +125,12 @@ fn a_write_back_whose_text_file_grew_under_it_writes_every_record_anew() {
     assert_eq!(list.returncode(), 0, "{}", list.stderr);
     assert!(grown > 1 << 20, "the text file grew to {grown} bytes");
     let started = files(&c);
-    assert!(started.1.len() < 1 << 20, "a text file of its own");
+    assert!(started.texts.len() < 1 << 20, "a text file of its own");
     let shown = c.run(["show", &keys[2], "--json"]);
     assert_eq!(shown.returncode(), 0, "{}", shown.stderr);
     assert_eq!(
-        files(&c).3,
-        started.3,
+        files(&c).texts_inode,
+        started.texts_inode,
         "the texts read where the write-back placed them"
     );
     let replayed = answers(&c, &keys, ReadPath::Replay);

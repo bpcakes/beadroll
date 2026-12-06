@@ -3,6 +3,7 @@
 mod children;
 mod commands;
 mod compat;
+mod fixtures;
 mod golden;
 mod hardening;
 mod parity;

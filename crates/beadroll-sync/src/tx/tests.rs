@@ -1,16 +1,18 @@
+mod drops;
+
 use std::fs::{File, TryLockError};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use beadroll_core::code::Code;
 use beadroll_core::json::{Object, Value};
 use beadroll_core::op::OpName;
-use beadroll_store::{Actor, LockState, Settings, Workspace};
+use beadroll_store::{Actor, LockState, Workspace};
 use beadroll_test_support::{Machine, Sandbox, built_bead, json};
 
 use super::materialized::Materialized;
-use super::{Spent, Tx, locked, writing};
-use crate::{Error, Mode, NetworkMode, coordinated};
+use super::{Spent, Tx, locked};
+use crate::Error;
+use crate::testing::machine_workspace;
 
 #[derive(Debug)]
 pub(crate) struct DropProbe {
@@ -65,18 +67,6 @@ impl Spent {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-enum View {
-    Projection,
-    Replay,
-}
-
-#[derive(Clone, Copy, Debug)]
-enum Write {
-    Local,
-    Coordinated,
-}
-
 struct Fixture {
     ws: Workspace,
     actor: Actor,
@@ -93,55 +83,12 @@ impl Fixture {
             .as_str()
             .expect("an issue key")
             .to_owned();
-        let mut env = machine.env(None, "codex");
-        env.insert("BEAD_FAILPOINTS".into(), fault.into());
-        let settings = Settings::from_process(
-            env,
-            Some(machine.checkout().to_path_buf()),
-            std::env::var_os("HOME").unwrap_or_default(),
-            std::env::temp_dir(),
-            &|_| None,
-        )
-        .expect("the machine's settings");
-        let store = machine.store();
-        let id = store
-            .file_name()
-            .and_then(|s| s.to_str())
-            .expect("store id");
-        let ws = Workspace::new(
-            Arc::new(settings),
-            id,
-            None,
-            Some(sandbox.origin().as_os_str().to_owned()),
-            Object::new(),
-        )
-        .expect("the machine's workspace");
+        let ws = machine_workspace(&sandbox, &machine, fault);
         Self {
             ws,
             actor: Actor::writable(json!({"agent": "codex", "thread": "drop-order"})),
             key,
             _sandbox: sandbox,
-        }
-    }
-
-    fn write(
-        &self,
-        write: Write,
-        mut body: impl FnMut(&mut Tx<'_>, Mode) -> Result<Mode, Error>,
-    ) -> Result<Mode, Error> {
-        match write {
-            Write::Local => writing(&self.ws, &self.actor, |tx| body(tx, Mode::Local)),
-            Write::Coordinated => coordinated(
-                &self.ws,
-                &self.actor,
-                NetworkMode::Online,
-                None,
-                "drop-order",
-                |tx, mode| {
-                    assert_eq!(mode, Mode::Online, "exercise the coordinated lock");
-                    body(tx, mode)
-                },
-            ),
         }
     }
 }
@@ -212,78 +159,6 @@ fn replay_recovers_the_suffix_that_batch_preparation_leaves_unread() {
     assert_eq!(visits.map(std::cell::Cell::into_inner), [2, 1]);
     assert!(matches!(view, Materialized::Replayed { applied: 2, .. }));
     assert!(view.state().unwrap().resolve("ex-after").is_some());
-}
-
-fn observe(tx: &mut Tx<'_>, view: View, observed: &Arc<Mutex<Vec<LockState>>>) {
-    if matches!(view, View::Replay) {
-        tx.materialized = Materialized::ReplayNeeded;
-    }
-    tx.state().expect("a materialized view");
-    let slot = match (&mut tx.materialized, view) {
-        (Materialized::Projected { drop_probe, .. }, View::Projection)
-        | (Materialized::Replayed { drop_probe, .. }, View::Replay) => drop_probe,
-        _ => panic!("the requested view was not materialized"),
-    };
-    *slot = Some(DropProbe::new(tx.ws.dir.join("lock"), Arc::clone(observed)));
-}
-
-#[test]
-fn a_drop_probe_detects_a_view_destroyed_while_locked() {
-    let fixture = Fixture::new("");
-    for view in [View::Projection, View::Replay] {
-        let observed = Arc::new(Mutex::new(Vec::new()));
-        locked(&fixture.ws, || -> Result<(), Error> {
-            let mut tx = Tx::new(&fixture.ws, &fixture.actor)?;
-            observe(&mut tx, view, &observed);
-            drop(tx);
-            Ok(())
-        })
-        .expect("the locked control");
-        assert_eq!(*observed.lock().unwrap(), [LockState::Locked]);
-    }
-}
-
-#[test]
-fn failed_builds_destroy_the_view_after_unlocking() {
-    for write in [Write::Local, Write::Coordinated] {
-        let fixture = Fixture::new("");
-        for view in [View::Projection, View::Replay] {
-            let observed = Arc::new(Mutex::new(Vec::new()));
-            let result = fixture.write(write, |tx, _| {
-                observe(tx, view, &observed);
-                Err(Error::Validation("body refused".to_owned()))
-            });
-            assert_eq!(result, Err(Error::Validation("body refused".to_owned())));
-            assert_eq!(*observed.lock().unwrap(), [LockState::Unlocked]);
-        }
-    }
-}
-
-#[test]
-fn failed_persistence_destroys_the_view_after_unlocking() {
-    for write in [Write::Local, Write::Coordinated] {
-        let point = match write {
-            Write::Local => "atomic-write:claims/",
-            Write::Coordinated => "atomic-write:pending/",
-        };
-        for view in [View::Projection, View::Replay] {
-            let fixture = Fixture::new(&format!("{point}=errno(ENOSPC)"));
-            let observed = Arc::new(Mutex::new(Vec::new()));
-            let result = fixture.write(write, |tx, mode| {
-                let issue = tx.state()?.resolve(&fixture.key).expect("the issue");
-                let uid = issue.uid().to_string();
-                let mut data = Object::new();
-                data.insert("mode".into(), Value::from(mode.as_str()));
-                data.insert("generation".into(), Value::Int(1.into()));
-                tx.emit(OpName::Claim, Some(&uid), data, None)?;
-                observe(tx, view, &observed);
-                Ok(mode)
-            });
-            assert_eq!(result.expect_err("persistence failed").code(), Code::Io);
-            assert_eq!(fixture.ws.settings.failpoints.hits(point), 1);
-            assert_eq!(*observed.lock().unwrap(), [LockState::Unlocked]);
-        }
-    }
 }
 
 #[test]

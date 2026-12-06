@@ -114,20 +114,30 @@ pub(crate) fn first<T>(items: Vec<T>, limit: &Int) -> (Vec<T>, usize) {
     (items.into_iter().take(keep).collect(), len - keep)
 }
 
-pub(crate) fn listed(st: &State, issues: &[&Issue], empty: &str) -> (Value, Vec<Line>) {
-    let briefs = Value::Array(issues.iter().map(|i| Value::from(st.brief(i))).collect());
+pub(crate) struct Listed {
+    pub(crate) issues: Vec<Value>,
+    pub(crate) lines: Vec<Line>,
+}
+
+pub(crate) fn listed(st: &State, issues: &[&Issue], empty: &str) -> Listed {
+    let briefs: Vec<Value> = issues.iter().map(|i| Value::from(st.brief(i))).collect();
     let mut lines: Vec<Line> = issues.iter().map(|i| row(st, i)).collect();
     if lines.is_empty() {
         lines.push(empty.into());
     }
-    (briefs, lines)
+    Listed {
+        issues: briefs,
+        lines,
+    }
 }
 
 pub(crate) fn nothing_ready<'a>(
     held: &Readiness<'_>,
     open: impl Iterator<Item = &'a Issue>,
 ) -> String {
-    let (mut blocked, mut claimed, mut neither) = (0_usize, 0_usize, 0_usize);
+    let mut blocked = 0_usize;
+    let mut claimed = 0_usize;
+    let mut neither = 0_usize;
     for issue in open {
         let waits = held.is_blocked(issue);
         let owned = issue.claim().is_some() || !issue.provisional_claims().is_empty();

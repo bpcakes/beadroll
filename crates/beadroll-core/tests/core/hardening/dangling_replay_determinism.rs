@@ -72,7 +72,13 @@ fn replayed(events: &[Value]) -> State {
 
 type Projection = BTreeMap<String, (Vec<(String, String)>, Vec<String>)>;
 
-fn projection(events: &[Value]) -> (Projection, usize, usize) {
+struct Projected {
+    issues: Projection,
+    pending: usize,
+    integrity: usize,
+}
+
+fn projection(events: &[Value]) -> Projected {
     let st = replayed(events);
     let issues = st
         .issues()
@@ -97,7 +103,11 @@ fn projection(events: &[Value]) -> (Projection, usize, usize) {
             (issue.key().to_owned(), (edges, dangling))
         })
         .collect();
-    (issues, st.pending().len(), st.integrity().len())
+    Projected {
+        issues,
+        pending: st.pending().len(),
+        integrity: st.integrity().len(),
+    }
 }
 
 struct History<'s> {
@@ -288,7 +298,11 @@ fn check(identities: Identities) {
             .collect();
         let distinct: BTreeSet<&str> = keys.iter().copied().collect();
         stats.twin_seeds += usize::from(keys.len() != distinct.len());
-        let (base, pending, integrity) = projection(&events);
+        let Projected {
+            issues: base,
+            pending,
+            integrity,
+        } = projection(&events);
         assert_eq!(
             (pending, integrity),
             (0, 0),
@@ -310,7 +324,7 @@ fn check(identities: Identities) {
                 .flat_map(|r| per_replica[*r].1.clone())
                 .collect();
             assert_eq!(
-                projection(&order).0,
+                projection(&order).issues,
                 base,
                 "seed {seed}: delivery order {replicas:?}"
             );

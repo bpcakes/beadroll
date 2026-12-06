@@ -24,12 +24,6 @@ fn names(message: &str, dir: &Path) -> bool {
     })
 }
 
-fn replica(m: &Machine) -> String {
-    let text = std::fs::read_to_string(m.home().join("replica.json")).expect("replica.json");
-    let identity = parse_json(&text).unwrap_or_else(|error| panic!("{error}: {text}"));
-    identity["id"].as_str().expect("a replica id").to_owned()
-}
-
 fn ending(dir: &Path, suffix: &str) -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
         .unwrap_or_else(|error| panic!("{dir:?}: {error}"))
@@ -51,7 +45,7 @@ fn each_format_one_install_fails_its_command_when_its_directory_cannot_be_flushe
 
     let segment = crate::rust_only(&sandbox, "segment");
     let run = under(&segment, "dir-flush:000001.jsonl=errno(EIO)", &["init"]);
-    let journal = segment.store().join("events").join(replica(&segment));
+    let journal = segment.store().join("events").join(segment.replica_id());
     assert!(names(&io_message(&run), &journal), "{}", run.stderr);
     assert_eq!(std::fs::read(journal.join("000001.jsonl")).unwrap(), b"");
 

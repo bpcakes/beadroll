@@ -1,7 +1,8 @@
 use std::path::Path;
+use std::time::Duration;
 
 use beadroll_store::{glob_ending, json_text, read_attempt};
-use beadroll_test_support::{Gate, Json, Machine, Sandbox, beside};
+use beadroll_test_support::{Gate, Json, Machine, Sandbox, backdate, beside};
 
 struct Pair {
     sandbox: Sandbox,
@@ -52,7 +53,7 @@ impl Pair {
             let folder = to.parent().expect("a folder");
             std::fs::create_dir_all(folder).expect("a folder");
             std::fs::copy(&from, &to).expect("a copy");
-            aged(folder);
+            backdate(folder, Duration::from_secs(60));
         })
     }
 
@@ -75,13 +76,6 @@ impl Pair {
         let events = read_attempt(&attempts[0], None);
         events[0]["deps"].as_array().expect("causes").to_vec()
     }
-}
-
-fn aged(dir: &Path) {
-    let earlier = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-    let opened = std::fs::File::open(dir).expect("a directory");
-    let times = std::fs::FileTimes::new().set_modified(earlier);
-    opened.set_times(times).expect("a time");
 }
 
 fn folders(machine: &Machine) -> Vec<String> {

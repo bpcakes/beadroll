@@ -201,16 +201,30 @@ impl Journal {
         for record in &raw {
             by_id.entry(record.id()).or_default().push(record);
         }
-        let mut placed: Vec<(&Vec<&Event>, bool, &Event)> = Vec::new();
+        struct Placed<'a> {
+            records: &'a [&'a Event],
+            own: bool,
+            placement: &'a Event,
+        }
+        let mut placed: Vec<Placed<'_>> = Vec::new();
         for records in by_id.values() {
             let own = records.iter().find(|record| record.own()).copied();
             let placement = own.or_else(|| records.first().copied());
             if let Some(placement) = placement {
-                placed.push((records, own.is_some(), placement));
+                placed.push(Placed {
+                    records: records.as_slice(),
+                    own: own.is_some(),
+                    placement,
+                });
             }
         }
-        placed.sort_by_key(|(_, _, placement)| placement.counter());
-        for (records, own, placement) in placed {
+        placed.sort_by_key(|entry| entry.placement.counter());
+        for Placed {
+            records,
+            own,
+            placement,
+        } in placed
+        {
             let id = placement.id();
             let mut distinct: Vec<&Event> = Vec::new();
             for record in records {

@@ -76,6 +76,20 @@ impl Env {
         }
     }
 
+    pub(crate) fn command<I, S>(&self, args: I) -> Command
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let mut command = Command::new("git");
+        command.args(args).env_clear().envs(&self.vars);
+        if let Some(dir) = &self.dir {
+            command.current_dir(dir);
+        }
+        detach(&mut command);
+        command
+    }
+
     pub fn git<I, S>(&self, args: I) -> Git<'_>
     where
         I: IntoIterator<Item = S>,
@@ -147,8 +161,8 @@ impl Git<'_> {
     }
 
     fn execute(self) -> Result<(Output, Vec<OsString>), Error> {
-        let (command, out, err) = self.prepare()?;
-        let waited = wait_for(command, self.timeout, self.kill_scope)?;
+        let prepared = self.prepare()?;
+        let waited = wait_for(prepared.command, self.timeout, self.kill_scope)?;
         let Some(status) = waited else {
             let first = self.args.first().map(|a| a.to_string_lossy());
             return Err(Error::Timeout {
@@ -156,14 +170,17 @@ impl Git<'_> {
                 seconds: seconds(self.timeout.unwrap_or_default()),
             });
         };
-        Ok((finished(status, &out, &err, &self.env.tmp)?, self.args))
+        Ok((
+            finished(status, &prepared.stdout, &prepared.stderr, &self.env.tmp)?,
+            self.args,
+        ))
     }
 
-    pub(crate) fn prepare(&self) -> Result<(Command, File, File), Error> {
+    pub(crate) fn prepare(&self) -> Result<PreparedCommand, Error> {
         let tmp = &self.env.tmp;
         let unlinked = || tempfile::tempfile_in(tmp).map_err(|e| Error::Io(IoError::at(&e, tmp)));
-        let out = unlinked()?;
-        let err = unlinked()?;
+        let stdout = unlinked()?;
+        let stderr = unlinked()?;
         let stdin = match &self.input {
             Some(data) => {
                 let mut file = unlinked()?;
@@ -176,20 +193,23 @@ impl Git<'_> {
             None => Stdio::null(),
         };
         let clone = |file: &File| file.try_clone().map_err(|e| Error::Io(IoError::bare(&e)));
-        let mut command = Command::new("git");
+        let mut command = self.env.command(&self.args);
         command
-            .args(&self.args)
-            .env_clear()
-            .envs(&self.env.vars)
             .stdin(stdin)
-            .stdout(clone(&out)?)
-            .stderr(clone(&err)?);
-        if let Some(dir) = &self.env.dir {
-            command.current_dir(dir);
-        }
-        detach(&mut command);
-        Ok((command, out, err))
+            .stdout(clone(&stdout)?)
+            .stderr(clone(&stderr)?);
+        Ok(PreparedCommand {
+            command,
+            stdout,
+            stderr,
+        })
     }
+}
+
+pub(crate) struct PreparedCommand {
+    pub(crate) command: Command,
+    pub(crate) stdout: File,
+    pub(crate) stderr: File,
 }
 
 fn seconds(timeout: Duration) -> String {

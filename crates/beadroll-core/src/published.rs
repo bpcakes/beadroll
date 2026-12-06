@@ -28,35 +28,52 @@ impl TreeError {
     }
 }
 
-fn journal_file(path: &str) -> Option<(&str, bool)> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum FileKind {
+    Segment,
+    Attempt,
+}
+
+fn journal_file(path: &str) -> Option<(&str, FileKind)> {
     let rest = path.strip_prefix("events/")?;
     let (replica, name) = rest.split_once('/')?;
     if replica.is_empty() {
         return None;
     }
-    let (claims, file) = match name.split_once('/') {
-        Some(("claims", file)) => (true, file),
+    let (kind, file) = match name.split_once('/') {
+        Some(("claims", file)) => (FileKind::Attempt, file),
         Some(_) => return None,
-        None => (false, name),
+        None => (FileKind::Segment, name),
     };
-    let (stem, matches) = if claims {
-        let stem = file.strip_suffix(".json")?;
-        (
-            stem,
-            stem.bytes()
-                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase() || b == b'-'),
-        )
-    } else {
-        let stem = file.strip_suffix(".jsonl")?;
-        (stem, stem.bytes().all(|b| b.is_ascii_digit()))
+    let (stem, matches) = match kind {
+        FileKind::Attempt => {
+            let stem = file.strip_suffix(".json")?;
+            (
+                stem,
+                stem.bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase() || b == b'-'),
+            )
+        }
+        FileKind::Segment => {
+            let stem = file.strip_suffix(".jsonl")?;
+            (stem, stem.bytes().all(|b| b.is_ascii_digit()))
+        }
     };
-    (!stem.is_empty() && matches).then_some((replica, claims))
+    (!stem.is_empty() && matches).then_some((replica, kind))
+}
+
+#[derive(Clone, Debug)]
+struct JournalFile {
+    path: String,
+    replica: String,
+    kind: FileKind,
+    bytes: Vec<u8>,
 }
 
 #[derive(Clone, Debug)]
 pub struct Tree {
     workspace: String,
-    files: Vec<(String, String, bool, Vec<u8>)>,
+    files: Vec<JournalFile>,
 }
 
 impl Tree {
@@ -69,9 +86,14 @@ impl Tree {
         for (path, bytes) in entries {
             if path == "manifest.json" {
                 manifest = Some(bytes);
-            } else if let Some((replica, attempt)) = journal_file(&path) {
+            } else if let Some((replica, kind)) = journal_file(&path) {
                 let replica = replica.to_owned();
-                files.push((path, replica, attempt, bytes));
+                files.push(JournalFile {
+                    path,
+                    replica,
+                    kind,
+                    bytes,
+                });
             }
         }
         let manifest = manifest.ok_or(TreeError::NoManifest)?;
@@ -92,7 +114,7 @@ impl Tree {
         if !matches!(&format, Value::Int(n) if n.as_i64() == Some(FORMAT)) {
             return Err(TreeError::Format(repr(&format)));
         }
-        files.sort_by(|a, b| (a.2, &a.1, &a.0).cmp(&(b.2, &b.1, &b.0)));
+        files.sort_by(|a, b| (a.kind, &a.replica, &a.path).cmp(&(b.kind, &b.replica, &b.path)));
         Ok(Tree {
             workspace: expected.to_owned(),
             files,
@@ -109,11 +131,10 @@ impl Tree {
 
     pub fn journal(&self) -> Journal {
         let mut journal = Journal::new();
-        for (path, replica, attempt, bytes) in &self.files {
-            if *attempt {
-                journal.add_attempt(bytes, replica, path);
-            } else {
-                journal.add_segment(bytes, replica, path);
+        for file in &self.files {
+            match file.kind {
+                FileKind::Attempt => journal.add_attempt(&file.bytes, &file.replica, &file.path),
+                FileKind::Segment => journal.add_segment(&file.bytes, &file.replica, &file.path),
             }
         }
         journal.settle();

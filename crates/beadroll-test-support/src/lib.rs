@@ -20,15 +20,15 @@ pub mod values;
 mod wait;
 
 pub use beadroll_core::json::Value as Json;
-pub use files::{copy_tree, descendants, segments, segments_in};
-pub use gate::{Gate, beside};
+pub use files::{RestoreMode, backdate, copy_tree, descendants, segments, segments_in};
+pub use gate::{Gate, Open, alongside, beside};
 pub use isolation::assert_git_isolation;
 pub use machine::{
     Invocation, Machine, Run, UNPROFILED, code, converge, failure_code, reported_code,
 };
 pub use output::uncoloured;
 pub use pool::pool_map;
-pub use sandbox::{Sandbox, UNDER_TEST, built_bead, git, git_command};
+pub use sandbox::{NO_GLOBAL_GIT_CONFIG, Sandbox, UNDER_TEST, built_bead, git, git_command};
 pub use shell::{git_on_path, shell_quoted, ulimit_block};
 pub use spawned::{Drained, ProcessGroup, Spawned, drain};
 pub use wait::{REMOTE_SETTLES, exited_within, wait_until, within};

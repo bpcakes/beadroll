@@ -10,6 +10,7 @@ use beadroll_test_support::{Sandbox, built_bead};
 
 use super::{Mode, note_fetched, note_remote_published};
 use crate::Link;
+use crate::testing::{settings_in, store};
 
 fn fetched_from(sandbox: &Sandbox) -> Endpoint {
     Endpoint::at(sandbox.origin())
@@ -29,23 +30,9 @@ fn an_offline_claim_is_written_with_the_provisional_mode() {
 #[test]
 fn note_fetched_writes_published_entries_in_deterministic_order() {
     let sandbox = Sandbox::new(built_bead());
-    let home = sandbox.root().join("home");
-    let vars = BTreeMap::from([
-        (OsString::from("BEAD_HOME"), home.into_os_string()),
-        (
-            OsString::from("BEAD_FAILPOINTS"),
-            OsString::from("atomic-write:meta.json@always=sleep(0)"),
-        ),
-    ]);
-    let settings = Arc::new(
-        Settings::from_process(
-            vars,
-            None,
-            sandbox.root().as_os_str().to_owned(),
-            sandbox.root().to_path_buf(),
-            &|_| None,
-        )
-        .unwrap(),
+    let settings = settings_in(
+        &sandbox,
+        &[("BEAD_FAILPOINTS", "atomic-write:meta.json@always=sleep(0)")],
     );
     for round in 0..8 {
         let ws = Workspace::new(
@@ -111,23 +98,9 @@ fn note_fetched_writes_published_entries_in_deterministic_order() {
 #[test]
 fn note_fetched_cleans_up_legacy_remembered_origin_when_counts_are_unchanged() {
     let sandbox = Sandbox::new(built_bead());
-    let home = sandbox.root().join("home");
-    let vars = BTreeMap::from([
-        (OsString::from("BEAD_HOME"), home.into_os_string()),
-        (
-            OsString::from("BEAD_FAILPOINTS"),
-            OsString::from("atomic-write:meta.json@always=sleep(0)"),
-        ),
-    ]);
-    let settings = Arc::new(
-        Settings::from_process(
-            vars,
-            None,
-            sandbox.root().as_os_str().to_owned(),
-            sandbox.root().to_path_buf(),
-            &|_| None,
-        )
-        .unwrap(),
+    let settings = settings_in(
+        &sandbox,
+        &[("BEAD_FAILPOINTS", "atomic-write:meta.json@always=sleep(0)")],
     );
     let origin_a = OsString::from("https://forge.example/o/a.git");
     let origin_b = OsString::from("https://forge.example/o/b.git");
@@ -171,22 +144,6 @@ fn note_fetched_cleans_up_legacy_remembered_origin_when_counts_are_unchanged() {
 
     note_fetched(&ws_b, &fetched_from(&sandbox), None, &remote);
     assert_eq!(settings.failpoints.hits("atomic-write:meta.json"), 1);
-}
-
-fn store(sandbox: &Sandbox, name: &str) -> Workspace {
-    let home = sandbox.root().join("home");
-    let vars = BTreeMap::from([(OsString::from("BEAD_HOME"), home.into_os_string())]);
-    let settings = Arc::new(
-        Settings::from_process(
-            vars,
-            None,
-            sandbox.root().as_os_str().to_owned(),
-            sandbox.root().to_path_buf(),
-            &|_| None,
-        )
-        .unwrap(),
-    );
-    Workspace::new(settings, name, None, None, Object::new()).unwrap()
 }
 
 const SEGMENT: &str = "events/aaaa0001/000001.jsonl";
@@ -353,18 +310,7 @@ fn note_fetched_checks_rewrite_rules_once_when_cleaning_up_legacy_ssh_origin() {
 #[test]
 fn note_remote_published_matches_published_counts_key_order() {
     let sandbox = Sandbox::new(built_bead());
-    let home = sandbox.root().join("home");
-    let vars = BTreeMap::from([(OsString::from("BEAD_HOME"), home.into_os_string())]);
-    let settings = Arc::new(
-        Settings::from_process(
-            vars,
-            None,
-            sandbox.root().as_os_str().to_owned(),
-            sandbox.root().to_path_buf(),
-            &|_| None,
-        )
-        .unwrap(),
-    );
+    let settings = settings_in(&sandbox, &[]);
     let remote = Endpoint::at(sandbox.origin());
     for round in 0..8 {
         let ws = Workspace::new(

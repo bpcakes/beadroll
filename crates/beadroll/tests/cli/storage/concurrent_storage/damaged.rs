@@ -203,7 +203,7 @@ fn rewritten_confirmed_attempt_is_replaced_by_the_remote_copy_and_kept_beside_it
     let b = two(&sandbox, &a, Machine::new);
     a.bead(["claim", &key]);
     b.bead(["sync"]);
-    let claims = a.store().join("events").join(super::own(&a)).join("claims");
+    let claims = a.store().join("events").join(a.id()).join("claims");
     let accepted = (std::fs::read_dir(&claims).expect("a's attempts"))
         .map(|entry| entry.expect("an entry").path())
         .find(|path| path.extension().is_some_and(|ext| ext == "json"))

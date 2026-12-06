@@ -1,19 +1,99 @@
+use std::collections::BTreeMap;
 use std::os::unix::ffi::OsStrExt as _;
 
-use beadroll_core::json::{Object, Value};
+use beadroll_core::json::{Fields, Object, Value};
 use beadroll_core::projection::Projection;
+use beadroll_core::state::{Integrity, Rename};
 use beadroll_core::text::{printed_text, str_of};
 use beadroll_store::{
-    MetadataRead, Workspace, dir_entries, load_pending, projection, replica_id, segment_files,
+    MetadataRead, dir_entries, load_pending, projection, replica_id, segment_files,
     tracked_config_warning,
 };
 
 use super::history::machines_seen;
 use super::{Context, Failure, Outcome, VERSION, tracker_name};
 
+struct Info<'a> {
+    version: &'static str,
+    workspace: String,
+    workspace_source: &'static str,
+    tracked_config_warning: Option<String>,
+    name: Value,
+    prefix: Value,
+    path: String,
+    remote: Value,
+    ref_name: String,
+    machine: Option<String>,
+    actor: Value,
+    actor_label: String,
+    issues: usize,
+    events: usize,
+    events_by_machine: BTreeMap<String, i64>,
+    segments: usize,
+    frontier: Vec<String>,
+    pending_ownership: Vec<Value>,
+    waiting_events: usize,
+    integrity: &'a [Integrity],
+    renamed_keys: &'a [Rename],
+    last_sync: Value,
+    damaged_sync_repos: Vec<String>,
+}
+
+impl Info<'_> {
+    fn into_object(self) -> Object {
+        let by_machine: Object = (self.events_by_machine.into_iter())
+            .map(|(replica, events)| (replica, Value::from(events)))
+            .collect();
+        Fields::new()
+            .with("version", self.version)
+            .with("workspace", self.workspace)
+            .with("workspace_source", self.workspace_source)
+            .with_some("tracked_config_warning", self.tracked_config_warning)
+            .with("name", self.name)
+            .with("prefix", self.prefix)
+            .with("path", self.path)
+            .with("remote", self.remote)
+            .with("ref", self.ref_name)
+            .with("machine", self.machine)
+            .with("actor", self.actor)
+            .with("actor_label", self.actor_label)
+            .with("issues", self.issues as i64)
+            .with("events", self.events as i64)
+            .with("events_by_machine", by_machine)
+            .with("segments", self.segments as i64)
+            .with("frontier", self.frontier)
+            .with("pending_ownership", self.pending_ownership)
+            .with("waiting_events", self.waiting_events as i64)
+            .with(
+                "integrity",
+                self.integrity.iter().map(Value::from).collect::<Vec<_>>(),
+            )
+            .with(
+                "renamed_keys",
+                self.renamed_keys
+                    .iter()
+                    .map(Value::from)
+                    .collect::<Vec<_>>(),
+            )
+            .with("last_sync", self.last_sync)
+            .with_non_empty("damaged_sync_repos", self.damaged_sync_repos)
+            .into_object()
+    }
+}
+
 pub(crate) fn info(ctx: &Context<'_>) -> Result<Outcome, Failure> {
     let ws = ctx.ws;
     let projection = projection(ws)?;
+    let result = collect(ctx, &projection)?.into_object();
+    let lines = result
+        .iter()
+        .map(|(key, value)| format!("{key}: {}", str_of(value)))
+        .collect();
+    Ok(Outcome::new(result, lines).answered_from(projection.into_state()))
+}
+
+fn collect<'a>(ctx: &Context<'_>, projection: &'a Projection) -> Result<Info<'a>, Failure> {
+    let ws = ctx.ws;
     let st = projection.state();
     let replica = replica_id(&ws.settings)?;
     let remote = match ws.remote(None) {
@@ -21,7 +101,7 @@ pub(crate) fn info(ctx: &Context<'_>) -> Result<Outcome, Failure> {
         Ok(None) => Value::Null,
         Err(error) => Value::from(format!("unknown ({}: {error})", error.code().as_str())),
     };
-    let source = if ws.settings.var("BEAD_WORKSPACE").is_some() {
+    let workspace_source = if ws.settings.var("BEAD_WORKSPACE").is_some() {
         "BEAD_WORKSPACE"
     } else if ws.config.get("workspace").is_some_and(Value::truthy) {
         "tracked .beadroll.json"
@@ -38,85 +118,48 @@ pub(crate) fn info(ctx: &Context<'_>) -> Result<Outcome, Failure> {
             .as_ref()
             .map_or(Value::Null, |n| Value::from(printed_text(n.as_bytes()))),
     };
-    let mut result = Object::new();
-    result.insert("version".into(), Value::from(VERSION));
-    result.insert("workspace".into(), Value::from(ws.id.as_str()));
-    result.insert("workspace_source".into(), Value::from(source));
-    if let Some(warning) = tracked_config_warning(ws)? {
-        result.insert("tracked_config_warning".into(), Value::from(warning));
-    }
-    result.insert("name".into(), name);
-    result.insert("prefix".into(), st.prefix().cloned().unwrap_or(Value::Null));
-    result.insert(
-        "path".into(),
-        Value::from(printed_text(ws.dir.as_os_str().as_bytes())),
-    );
-    result.insert("remote".into(), remote);
-    result.insert("ref".into(), Value::from(ws.ref_name()?));
-    result.insert("machine".into(), Value::from(replica.clone()));
-    result.insert("actor".into(), ctx.actor.value.clone());
     let label = ctx.actor.label(replica.as_deref().unwrap_or("?"));
-    result.insert("actor_label".into(), Value::from(label.shown()));
-    numbers(ws, &projection, &mut result)?;
-    result.insert(
-        "last_sync".into(),
-        meta.value("last_sync").cloned().unwrap_or(Value::Null),
-    );
-    let damaged: Vec<Value> = dir_entries(&ws.dir)?
-        .iter()
-        .filter_map(|path| path.file_name())
-        .filter(|name| name.as_bytes().starts_with(b"sync.git.damaged-"))
-        .map(|name| Value::from(printed_text(name.as_bytes())))
+    let events_by_machine = machines_seen(ws, projection)?
+        .into_iter()
+        .map(|(replica, stats)| (replica, stats.events))
         .collect();
-    if !damaged.is_empty() {
-        result.insert("damaged_sync_repos".into(), Value::Array(damaged));
-    }
-    let lines = result
-        .iter()
-        .map(|(key, value)| format!("{key}: {}", str_of(value)))
-        .collect();
-    Ok(Outcome::new(result, lines).answered_from(projection.into_state()))
-}
-
-fn numbers(ws: &Workspace, projection: &Projection, result: &mut Object) -> Result<(), Failure> {
-    let st = projection.state();
-    result.insert("issues".into(), Value::from(st.issues().count() as i64));
-    let events = projection.event_count();
-    result.insert("events".into(), Value::from(events as i64));
-    let mut by_machine = Object::new();
-    for (replica, (events, _)) in machines_seen(ws, projection)? {
-        by_machine.insert(replica, Value::from(events));
-    }
-    result.insert("events_by_machine".into(), Value::from(by_machine));
-    result.insert(
-        "segments".into(),
-        Value::from(segment_files(ws)?.len() as i64),
-    );
     let frontier = (projection.heads().iter())
-        .map(|id| Value::from(id.to_string()))
+        .map(ToString::to_string)
         .collect();
-    result.insert("frontier".into(), Value::Array(frontier));
-    let pending = load_pending(ws)?
+    let pending_ownership = load_pending(ws)?
         .iter()
         .flatten()
         .map(|event| event.get("id").cloned().unwrap_or(Value::Null))
         .collect();
-    result.insert("pending_ownership".into(), Value::Array(pending));
-    result.insert(
-        "waiting_events".into(),
-        Value::from(st.pending().len() as i64),
-    );
-    let integrity = st
-        .integrity()
+    let damaged_sync_repos = dir_entries(&ws.dir)?
         .iter()
-        .map(|row| Value::from(row.to_value()))
+        .filter_map(|path| path.file_name())
+        .filter(|name| name.as_bytes().starts_with(b"sync.git.damaged-"))
+        .map(|name| printed_text(name.as_bytes()))
         .collect();
-    result.insert("integrity".into(), Value::Array(integrity));
-    let renames = st
-        .renames()
-        .iter()
-        .map(|rename| Value::from(rename.to_value()))
-        .collect();
-    result.insert("renamed_keys".into(), Value::Array(renames));
-    Ok(())
+    Ok(Info {
+        version: VERSION,
+        workspace: ws.id.clone(),
+        workspace_source,
+        tracked_config_warning: tracked_config_warning(ws)?,
+        name,
+        prefix: st.prefix().cloned().unwrap_or(Value::Null),
+        path: printed_text(ws.dir.as_os_str().as_bytes()),
+        remote,
+        ref_name: ws.ref_name()?,
+        machine: replica,
+        actor: ctx.actor.value.clone(),
+        actor_label: label.shown(),
+        issues: st.issues().count(),
+        events: projection.event_count(),
+        events_by_machine,
+        segments: segment_files(ws)?.len(),
+        frontier,
+        pending_ownership,
+        waiting_events: st.pending().len(),
+        integrity: st.integrity(),
+        renamed_keys: st.renames(),
+        last_sync: meta.value("last_sync").cloned().unwrap_or(Value::Null),
+        damaged_sync_repos,
+    })
 }

@@ -1,5 +1,24 @@
+use std::fs::{File, FileTimes, Permissions};
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, SystemTime};
+
+pub struct RestoreMode(pub PathBuf, pub u32);
+
+impl Drop for RestoreMode {
+    fn drop(&mut self) {
+        let _ = std::fs::set_permissions(&self.0, Permissions::from_mode(self.1));
+    }
+}
+
+pub fn backdate(path: &Path, ago: Duration) {
+    let past = SystemTime::now() - ago;
+    File::open(path)
+        .expect("a path to backdate")
+        .set_times(FileTimes::new().set_modified(past))
+        .expect("the path's time");
+}
 
 pub fn segments_in(dir: &Path) -> Vec<PathBuf> {
     let entries = std::fs::read_dir(dir)

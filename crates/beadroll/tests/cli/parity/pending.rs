@@ -1,4 +1,4 @@
-use beadroll_test_support::{Machine, code, json_id, parse_json};
+use beadroll_test_support::{Machine, code, json_id, parse_json, skipped_as_root};
 
 mod publication;
 
@@ -21,7 +21,14 @@ pub(crate) enum PendingSetup {
     Published,
 }
 
-fn settled(machine: &Machine, key: &str) -> (usize, usize, bool) {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SettledState {
+    pending_json: usize,
+    pending_command: usize,
+    claimed: bool,
+}
+
+fn settled(machine: &Machine, key: &str) -> SettledState {
     let pending = machine.store().join("pending");
     let names: Vec<String> = std::fs::read_dir(&pending)
         .map(|entries| {
@@ -32,18 +39,34 @@ fn settled(machine: &Machine, key: &str) -> (usize, usize, bool) {
         .unwrap_or_default();
     let count = |suffix: &str| names.iter().filter(|n| n.ends_with(suffix)).count();
     let shown = json(machine, &["show", key]);
-    (
-        count(".json"),
-        count(".command"),
-        shown[0].get("claim").is_some(),
-    )
+    SettledState {
+        pending_json: count(".json"),
+        pending_command: count(".command"),
+        claimed: shown[0].get("claim").is_some(),
+    }
 }
 
 #[test]
 fn pending_attempts_a_stopped_claim_left_are_settled_by_sync() {
     let cases = [
-        ("BEAD_TEST_CRASH_AFTER_PUSH", 99, (0, 1, true)),
-        ("BEAD_TEST_CRASH_BEFORE_PUSH", 98, (0, 0, false)),
+        (
+            "BEAD_TEST_CRASH_AFTER_PUSH",
+            99,
+            SettledState {
+                pending_json: 0,
+                pending_command: 1,
+                claimed: true,
+            },
+        ),
+        (
+            "BEAD_TEST_CRASH_BEFORE_PUSH",
+            98,
+            SettledState {
+                pending_json: 0,
+                pending_command: 0,
+                claimed: false,
+            },
+        ),
     ];
     for (hook, status, expected) in cases {
         let sandbox = crate::sandbox();
@@ -53,7 +76,15 @@ fn pending_attempts_a_stopped_claim_left_are_settled_by_sync() {
         json(&m, &["sync"]);
         let stopped = m.cmd(["claim", &x]).env(hook, "1").run();
         assert_eq!(stopped.returncode(), status, "{hook}: {}", stopped.stderr);
-        assert_eq!(settled(&m, &x), (1, 1, false), "{hook}: before settling");
+        assert_eq!(
+            settled(&m, &x),
+            SettledState {
+                pending_json: 1,
+                pending_command: 1,
+                claimed: false,
+            },
+            "{hook}: before settling"
+        );
         json(&m, &["sync"]);
         assert_eq!(settled(&m, &x), expected, "{hook}, settled");
     }
@@ -99,7 +130,24 @@ fn leave_pending(ws: &Workspace, actor: &Value, issue: &str, publish: PendingSet
 
 #[test]
 fn pending_attempts_left_in_process_are_settled_by_sync() {
-    for (publish, expected) in [(true, (0, 1, true)), (false, (0, 0, false))] {
+    for (publish, expected) in [
+        (
+            true,
+            SettledState {
+                pending_json: 0,
+                pending_command: 1,
+                claimed: true,
+            },
+        ),
+        (
+            false,
+            SettledState {
+                pending_json: 0,
+                pending_command: 0,
+                claimed: false,
+            },
+        ),
+    ] {
         let sandbox = crate::sandbox();
         let r = crate::rust_only(&sandbox, "r");
         json(&r, &["init", "--prefix", "ex"]);
@@ -120,7 +168,15 @@ fn pending_attempts_left_in_process_are_settled_by_sync() {
                 PendingSetup::Local
             },
         );
-        assert_eq!(settled(&r, &x), (1, 1, false), "before settling");
+        assert_eq!(
+            settled(&r, &x),
+            SettledState {
+                pending_json: 1,
+                pending_command: 1,
+                claimed: false,
+            },
+            "before settling"
+        );
         json(&r, &["sync"]);
         assert_eq!(settled(&r, &x), expected, "published={publish}, settled");
     }
@@ -128,6 +184,9 @@ fn pending_attempts_left_in_process_are_settled_by_sync() {
 
 #[test]
 fn an_unremovable_invalid_pending_file_is_an_io_error() {
+    if skipped_as_root("root removes a file from a read-only directory") {
+        return;
+    }
     let sandbox = crate::sandbox();
     let r = Machine::new(&sandbox, "r");
     json(&r, &["init", "--prefix", "ex"]);
@@ -169,7 +228,14 @@ const COUNTS: [(&str, Option<&str>); 10] = [
     ("[]", Some("3")),
 ];
 
-fn published_three(machine: &Machine) -> (std::path::PathBuf, String, String, String) {
+struct PublishedThree {
+    meta: std::path::PathBuf,
+    original: String,
+    segment: String,
+    published: String,
+}
+
+fn published_three(machine: &Machine) -> PublishedThree {
     json(machine, &["init", "--prefix", "ex"]);
     json(machine, &["create", "one"]);
     json(machine, &["create", "two"]);
@@ -181,14 +247,24 @@ fn published_three(machine: &Machine) -> (std::path::PathBuf, String, String, St
     let segment = format!("events/{replica}/000001.jsonl");
     let published = format!("\"{segment}\": 3");
     assert!(original.contains(&published), "{original}");
-    (meta, original, segment, published)
+    PublishedThree {
+        meta,
+        original,
+        segment,
+        published,
+    }
 }
 
 #[test]
 fn unpublished_counts_handle_metadata_json_shapes() {
     let sandbox = crate::sandbox();
     let r = Machine::new(&sandbox, "r");
-    let (meta, original, segment, published) = published_three(&r);
+    let PublishedThree {
+        meta,
+        original,
+        segment,
+        published,
+    } = published_three(&r);
     for (count, unpublished) in COUNTS {
         let edited = original.replacen(&published, &format!("\"{segment}\": {count}"), 1);
         std::fs::write(&meta, edited).unwrap();
@@ -213,7 +289,12 @@ fn unpublished_counts_handle_metadata_json_shapes() {
 fn a_published_count_that_is_not_a_number_is_an_io_error() {
     let sandbox = crate::sandbox();
     let r = crate::rust_only(&sandbox, "r");
-    let (meta, original, segment, published) = published_three(&r);
+    let PublishedThree {
+        meta,
+        original,
+        segment,
+        published,
+    } = published_three(&r);
     for count in [
         "\"x\"",
         "\" 1_0 \"",
@@ -239,7 +320,12 @@ fn unpublished_count_arithmetic_overflow_is_an_unchanged_store_error() {
     for boundary in ["subtraction", "aggregate", "attempt"] {
         let sandbox = crate::sandbox();
         let r = crate::rust_only(&sandbox, "r");
-        let (meta, original, segment, _) = published_three(&r);
+        let PublishedThree {
+            meta,
+            original,
+            segment,
+            ..
+        } = published_three(&r);
         let mut edited = parse_json(&original).unwrap().as_object().unwrap().clone();
         let mut counts = Object::new();
         let known = match boundary {
@@ -297,7 +383,12 @@ fn a_committed_write_keeps_its_result_when_the_unpublished_count_overflows() {
     for shape in ["object", "array", "silent", "human", "init"] {
         let sandbox = crate::sandbox();
         let r = crate::rust_only(&sandbox, "r");
-        let (meta, original, segment, published) = published_three(&r);
+        let PublishedThree {
+            meta,
+            original,
+            segment,
+            published,
+        } = published_three(&r);
         let listed = json(&r, &["list"]);
         let key = json_id(&listed["issues"][0]);
         let edited = original.replacen(

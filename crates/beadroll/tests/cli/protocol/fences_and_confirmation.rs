@@ -1,5 +1,6 @@
-use beadroll_store::{glob_ending, read_attempt};
 use beadroll_test_support::{Json, Machine, Sandbox, code, executable, json_member};
+
+use crate::fixtures::{pending_attempts, pending_ids, published_issue};
 
 struct TwoMachines {
     sandbox: Sandbox,
@@ -14,39 +15,34 @@ fn setup() -> TwoMachines {
 
 fn setup_with(make: fn(&Sandbox, &str) -> Machine) -> TwoMachines {
     let sandbox = crate::sandbox();
-    let a = make(&sandbox, "fences-a");
-    a.bead(["init", "--prefix", "ex"]);
-    let created = a.bead(["create", "before"]).unwrap();
-    let key = created["id"]
-        .as_str()
-        .expect("the new issue's id")
-        .to_owned();
-    a.bead(["sync"]);
+    let (a, key) = published_issue(&sandbox, make, "fences-a", "ex", "before");
     let b = make(&sandbox, "fences-b");
     b.bead(["sync"]);
     TwoMachines { sandbox, a, b, key }
 }
 
-fn seen(issue: &Json) -> (bool, String, Vec<String>) {
+#[derive(Debug, PartialEq, Eq)]
+struct ObservedIssue {
+    claimed: bool,
+    title: String,
+    labels: Vec<String>,
+}
+
+fn seen(issue: &Json) -> ObservedIssue {
     let title = json_member(issue, "title").as_str().expect("a title");
     let labels = issue.get("labels").and_then(Json::as_array);
     let labels = labels.unwrap_or_default().iter();
     let labels = labels.map(|label| label.as_str().expect("a label").to_owned());
-    (
-        issue.get("claim").is_some(),
-        title.to_owned(),
-        labels.collect(),
-    )
+    ObservedIssue {
+        claimed: issue.get("claim").is_some(),
+        title: title.to_owned(),
+        labels: labels.collect(),
+    }
 }
 
 impl TwoMachines {
     fn pending_ids(&self) -> Vec<String> {
-        let attempts = glob_ending(&self.a.store().join("pending"), ".json");
-        attempts
-            .iter()
-            .flat_map(|path| read_attempt(path, None))
-            .map(|event| event["id"].as_str().expect("an event id").to_owned())
-            .collect()
+        pending_ids(&self.a)
     }
 }
 
@@ -70,6 +66,11 @@ fn rejected_fences_leave_attempt_pending_and_excluded() {
     assert_eq!(s.a.show(&s.key)["title"].as_str(), Some("before"));
     std::fs::remove_file(&hook).unwrap();
     s.a.bead(["sync"]);
+    assert!(
+        pending_attempts(&s.a).is_empty(),
+        "the attempt file is removed once settled: {:?}",
+        pending_attempts(&s.a)
+    );
     assert_eq!(s.pending_ids(), Vec::<String>::new());
     assert!(s.a.show(&s.key).get("claim").is_none());
 }
@@ -111,8 +112,16 @@ fn kill_during_local_confirmation_does_not_leave_partial_atomic_update() {
         json_member(&recovered, "claim"),
         json_member(&remote, "claim")
     );
-    let none = (false, "before".to_owned(), Vec::new());
-    let all = (true, "after".to_owned(), vec!["accepted".to_owned()]);
+    let none = ObservedIssue {
+        claimed: false,
+        title: "before".to_owned(),
+        labels: Vec::new(),
+    };
+    let all = ObservedIssue {
+        claimed: true,
+        title: "after".to_owned(),
+        labels: vec!["accepted".to_owned()],
+    };
     let partial = seen(&partial);
     assert!(
         partial == none || partial == all,

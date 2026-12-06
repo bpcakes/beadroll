@@ -1,5 +1,4 @@
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::PathBuf;
 
 use beadroll_core::code::Code;
 use beadroll_core::json::{Int, Object, Value};
@@ -9,7 +8,9 @@ use beadroll_sync::{Error, Mode, NetworkMode, Tx, coordinated, synchronise, unpu
 use beadroll_test_support::{Machine, git, skipped_as_root};
 
 use super::damage_tip;
-use crate::support::{Gate, actor, alongside, claim_command, sandbox, text, workspace};
+use crate::support::{
+    Gate, RestoreMode, actor, alongside, claim_command, sandbox, text, workspace,
+};
 
 fn set_title_and_claim_if_needed(tx: &mut Tx<'_>, mode: Mode, key: &str) -> Result<Mode, Error> {
     let (st, mut emitter) = tx.lend()?;
@@ -121,14 +122,6 @@ fn a_mixed_write_published_by_a_fence_clears_unpublished_before_a_noop_rebuild()
     );
     b.bead(["sync"]);
     assert_eq!(text(&b.show(&key)["title"]), "after");
-}
-
-struct RestoreMode(PathBuf, u32);
-
-impl Drop for RestoreMode {
-    fn drop(&mut self) {
-        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(self.1));
-    }
 }
 
 #[test]

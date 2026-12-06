@@ -77,9 +77,22 @@ fn same(a: &State, b: &State) -> bool {
         && awaiting(a).is_some_and(|listed| Some(listed) == awaiting(b))
 }
 
-fn awaiting(state: &State) -> Option<Vec<(String, EventId, usize)>> {
+#[derive(PartialEq, Eq)]
+struct AwaitedAt {
+    key: String,
+    uid: EventId,
+    at: usize,
+}
+
+fn awaiting(state: &State) -> Option<Vec<AwaitedAt>> {
     (state.awaiting.listed(&state.issues).into_iter())
-        .map(|(key, uid, at)| Some((key, uid, at?)))
+        .map(|entry| {
+            Some(AwaitedAt {
+                key: entry.key,
+                uid: entry.uid,
+                at: entry.at?,
+            })
+        })
         .collect()
 }
 
@@ -259,4 +272,81 @@ fn every_extension_is_replays_answer_or_declined() {
     assert!(tally.seen.more_than(5), "{:?}", tally.seen);
     assert_eq!(tally.owned, owned::DIFFERENTIAL, "{:#x}", tally.owned);
     tally.marked.enough();
+}
+
+#[test]
+fn unconfirmed_entries_round_trip_through_projection_codec() {
+    use crate::json::{Fields, Value};
+    use crate::state::Unconfirmed;
+
+    let mut projection = super::project(hostile::journal(&hostile::base())).unwrap();
+    let uid = EventId::parse(&hostile::id(2)).unwrap();
+    let with_where = Fields::new()
+        .with("id", hostile::id(10))
+        .with("replica", "aa000001")
+        .with(
+            "actor",
+            Fields::new()
+                .with("agent", "codex")
+                .with("thread", "thr-one"),
+        )
+        .with("op", "claim")
+        .with("issue", hostile::id(2))
+        .with(
+            "where",
+            Fields::new()
+                .with("branch", "feat/check")
+                .with("commit", "0123456789abcdef"),
+        )
+        .into_value();
+    let without_where = Fields::new()
+        .with("id", hostile::id(11))
+        .with("replica", "bb000002")
+        .with(
+            "actor",
+            Fields::new()
+                .with("agent", "claude")
+                .with("thread", "thr-two"),
+        )
+        .with("op", "release")
+        .with("issue", hostile::id(2))
+        .into_value();
+    assert!(projection.state_mut().add_unconfirmed(&with_where));
+    assert!(projection.state_mut().add_unconfirmed(&without_where));
+
+    let expected = vec![
+        Unconfirmed {
+            event: hostile::id(10),
+            op: Value::from("claim"),
+            by: "codex:thr-one@aa000001".to_owned(),
+            at: crate::time::event_time(EventId::parse(&hostile::id(10)).unwrap().millis()),
+            where_: Some(
+                Fields::new()
+                    .with("branch", "feat/check")
+                    .with("commit", "0123456789abcdef")
+                    .into_value(),
+            ),
+        },
+        Unconfirmed {
+            event: hostile::id(11),
+            op: Value::from("release"),
+            by: "claude:thr-two@bb000002".to_owned(),
+            at: crate::time::event_time(EventId::parse(&hostile::id(11)).unwrap().millis()),
+            where_: None,
+        },
+    ];
+    assert_eq!(
+        projection.state().issue(uid).unwrap().unconfirmed(),
+        expected
+    );
+
+    let (encoded, _) = projection.encode(0);
+    let decoded = Projection::decode(encoded.clone()).unwrap();
+    assert_eq!(decoded.state().issue(uid).unwrap().unconfirmed(), expected);
+    let outline = decode_state(&encoded.state).unwrap();
+    assert_eq!(outline.issue(uid).unwrap().unconfirmed(), expected);
+
+    let mut file = TextFile::new();
+    let back = read_back(&projection, &mut file, WriteBack::Encoded);
+    assert_eq!(back.state().issue(uid).unwrap().unconfirmed(), expected);
 }

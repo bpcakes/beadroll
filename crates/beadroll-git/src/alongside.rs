@@ -32,12 +32,15 @@ struct Running {
 
 impl Running {
     fn start(git: &Git<'_>) -> Result<Running, Error> {
-        let (mut command, out, err) = git.prepare()?;
-        let child = command.spawn().map_err(|e| spawn_error(&command, &e))?;
+        let mut prepared = git.prepare()?;
+        let child = prepared
+            .command
+            .spawn()
+            .map_err(|e| spawn_error(&prepared.command, &e))?;
         Ok(Running {
             child: Some(child),
-            out,
-            err,
+            out: prepared.stdout,
+            err: prepared.stderr,
             tmp: git.tmp().to_path_buf(),
         })
     }

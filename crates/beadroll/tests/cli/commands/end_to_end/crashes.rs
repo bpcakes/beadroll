@@ -4,14 +4,14 @@ use std::io::Write as _;
 use beadroll_store::glob_ending;
 use beadroll_test_support::{Gate, Json, Machine, beside, parse_json, segments};
 
-use super::{column, owner, settle, two_machines};
+use super::{TwoMachines, column, owner, settle, two_machines};
 
 const CRASH_AFTER_PUSH: &str = "BEAD_TEST_CRASH_AFTER_PUSH";
 
 #[test]
 fn lost_acknowledgement_is_recovered_on_retry() {
     let sandbox = crate::sandbox();
-    let (a, b, x, _) = two_machines(&sandbox);
+    let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
     let crashed = a.cmd(["claim", &x]).env(CRASH_AFTER_PUSH, "1").run();
     assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
     assert!(a.show(&x).get("claim").is_none());
@@ -27,7 +27,7 @@ fn lost_acknowledgement_is_recovered_on_retry() {
 #[test]
 fn local_work_after_a_lost_acknowledgement_does_not_fork_the_journal() {
     let sandbox = crate::sandbox();
-    let (a, b, x, _) = two_machines(&sandbox);
+    let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
     let crashed = a.cmd(["claim", &x]).env(CRASH_AFTER_PUSH, "1").run();
     assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
     assert!(a.show(&x).get("claim").is_none());
@@ -49,7 +49,7 @@ fn local_work_after_a_lost_acknowledgement_does_not_fork_the_journal() {
 #[test]
 fn an_update_answers_with_the_unconfirmed_claim_as_show_does() {
     let sandbox = crate::sandbox();
-    let (a, _, x, _) = two_machines(&sandbox);
+    let TwoMachines { a, x, .. } = two_machines(&sandbox);
     let crashed = a.cmd(["claim", &x]).env(CRASH_AFTER_PUSH, "1").run();
     assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
     let updated = a.bead(["update", &x, "--title", "Retitled", "--offline"]);
@@ -62,7 +62,7 @@ fn an_update_answers_with_the_unconfirmed_claim_as_show_does() {
 #[test]
 fn a_claim_stopped_before_its_push_leaves_no_false_owner() {
     let sandbox = crate::sandbox();
-    let (a, b, x, _) = two_machines(&sandbox);
+    let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
     let crashed = a
         .cmd(["claim", &x])
         .env("BEAD_TEST_CRASH_BEFORE_PUSH", "1")

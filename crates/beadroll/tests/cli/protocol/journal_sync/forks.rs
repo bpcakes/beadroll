@@ -9,7 +9,13 @@ const DUMPS_COMPACT: Format = Format {
     sorted: false,
 };
 
-fn copied_identity_retitles(sandbox: &Sandbox) -> (Machine, String, Run) {
+struct CopiedIdentity {
+    twin: Machine,
+    key: String,
+    result: Run,
+}
+
+fn copied_identity_retitles(sandbox: &Sandbox) -> CopiedIdentity {
     let (mut a, key) = setup(sandbox);
     two(sandbox, &a);
     let mut twin = Machine::new(sandbox, "twin");
@@ -23,7 +29,7 @@ fn copied_identity_retitles(sandbox: &Sandbox) -> (Machine, String, Run) {
     a.bead(["update", &key].into_iter().chain(title));
     a.bead(["sync"]);
     let result = twin.run(["sync", "--json"]);
-    (twin, key, result)
+    CopiedIdentity { twin, key, result }
 }
 
 #[test]
@@ -120,7 +126,7 @@ fn retitle(row: &mut Json, title: &str) {
 #[test]
 fn bug_copied_machine_id_fork_across_segments_is_detected() {
     let sandbox = crate::sandbox();
-    let (_, _, result) = copied_identity_retitles(&sandbox);
+    let CopiedIdentity { result, .. } = copied_identity_retitles(&sandbox);
     assert_ne!(
         result.returncode(),
         0,
@@ -133,7 +139,7 @@ fn bug_copied_machine_id_fork_across_segments_is_detected() {
 #[test]
 fn bug_segment_boundary_fork_must_not_erase_concurrent_title() {
     let sandbox = crate::sandbox();
-    let (twin, key, result) = copied_identity_retitles(&sandbox);
+    let CopiedIdentity { twin, key, result } = copied_identity_retitles(&sandbox);
     if result.returncode() != 0 {
         assert_eq!(code(&result), "JOURNAL_FORK");
         return;

@@ -6,8 +6,10 @@ use beadroll_core::event::{Field, FieldType, REGISTERS, REQUIRED_FIELDS};
 use beadroll_core::journal::{Journal, JournalOrder};
 use beadroll_core::json::{Format, Int, write};
 use beadroll_core::replay::replay;
-use beadroll_core::state::{Integrity, State};
-use beadroll_test_support::events::{Event, journal};
+use beadroll_core::state::State;
+use beadroll_test_support::events::{Event, journal, state as replayed};
+
+use super::builders::serial;
 
 pub(crate) struct Fixture {
     serial: u64,
@@ -50,22 +52,6 @@ impl Fixture {
     }
 }
 
-fn replayed(events: &[Json]) -> State {
-    replay(journal(events)).unwrap()
-}
-
-pub(crate) fn row(row: &Integrity) -> Json {
-    let mut members = json!({
-        "event": (row.event.clone()),
-        "issue": (row.issue.clone()),
-        "problem": (row.problem.as_str())
-    });
-    if let (Json::Object(members), Some(origin)) = (&mut members, &row.origin) {
-        members.insert("origin".into(), Json::from(origin.as_str()));
-    }
-    members
-}
-
 pub(crate) fn projection(journal: Journal) -> String {
     let st = replay(journal).unwrap();
     let canonical = |value: &Json| write(value, Format::CANONICAL).unwrap();
@@ -82,7 +68,7 @@ pub(crate) fn projection(journal: Journal) -> String {
             .map(|issue| Json::from(st.detail(issue.hydrated().unwrap())))
             .collect(),
     );
-    let mut integrity: Vec<Json> = st.integrity().iter().map(row).collect();
+    let mut integrity: Vec<Json> = st.integrity().iter().map(Json::from).collect();
     integrity.sort_by_key(|row| canonical(row));
     let mut pending: Vec<String> = st.pending().iter().map(ToString::to_string).collect();
     pending.sort();
@@ -99,11 +85,7 @@ fn issue<'a>(st: &'a State, event: &Json) -> &'a beadroll_core::state::Issue {
 }
 
 fn with(event: &Json, name: &str, value: Json) -> Json {
-    let mut copy = event.clone();
-    if let Json::Object(members) = &mut copy {
-        members.insert(name.into(), value);
-    }
-    copy
+    serial::with(event, &[name], value)
 }
 
 #[test]

@@ -18,16 +18,18 @@ use indexmap::IndexMap;
 use crate::event::PARENT_CHILD;
 use crate::id::EventId;
 use crate::journal::{Event, Journal};
-use crate::json::Value;
+use crate::json::{Fields, Object, Value};
 use crate::key;
 #[cfg(test)]
 use crate::state::asked::KeyClaim;
 use crate::text::str_of;
 use crate::work::{Work, tally};
 
+#[cfg(test)]
+pub(crate) use awaiting::AwaitedEntry;
 pub(crate) use awaiting::{Awaiting, named as awaited};
 pub use capabilities::{FullKnowledge, HydratedState, KnowledgeScope, MissingTexts};
-pub use claim::{Claim, Ended, EndedClaim, LostClaim, Provisional, Stale};
+pub use claim::{Claim, Ended, EndedClaim, LostClaim, Provisional, Stale, Unconfirmed};
 pub use edges::{DepTags, Deps, Edge, Meta, Target};
 pub use hydrated::HydratedIssue;
 pub use issue::{Comment, Issue};
@@ -58,26 +60,66 @@ pub struct Rename {
 }
 
 impl Integrity {
-    pub fn to_value(&self) -> crate::json::Object {
-        let mut members = crate::json::Object::new();
-        members.insert("event".into(), self.event.clone().into());
-        members.insert("issue".into(), self.issue.clone().into());
-        members.insert("problem".into(), Value::from(self.problem.as_str()));
-        if let Some(origin) = &self.origin {
-            members.insert("origin".into(), Value::from(origin.as_str()));
-        }
-        members
+    pub fn to_value(&self) -> Object {
+        Fields::new()
+            .with("event", self.event.as_deref())
+            .with("issue", self.issue.as_deref())
+            .with("problem", self.problem.as_str())
+            .with_some("origin", self.origin.as_deref())
+            .into_object()
+    }
+
+    pub fn into_value(self) -> Object {
+        Fields::new()
+            .with("event", self.event)
+            .with("issue", self.issue)
+            .with("problem", self.problem)
+            .with_some("origin", self.origin)
+            .into_object()
+    }
+}
+
+impl From<&Integrity> for Value {
+    fn from(integrity: &Integrity) -> Value {
+        Value::from(integrity.to_value())
+    }
+}
+
+impl From<Integrity> for Value {
+    fn from(integrity: Integrity) -> Value {
+        Value::from(integrity.into_value())
     }
 }
 
 impl Rename {
-    pub fn to_value(&self) -> crate::json::Object {
-        let mut members = crate::json::Object::new();
-        members.insert("from".into(), Value::from(self.from.as_str()));
-        members.insert("to".into(), Value::from(self.to.as_str()));
-        members.insert("replica".into(), Value::from(self.replica.as_str()));
-        members.insert("uid".into(), Value::from(self.uid.to_string()));
-        members
+    pub fn to_value(&self) -> Object {
+        Fields::new()
+            .with("from", self.from.as_str())
+            .with("to", self.to.as_str())
+            .with("replica", self.replica.as_str())
+            .with("uid", self.uid.to_string())
+            .into_object()
+    }
+
+    pub fn into_value(self) -> Object {
+        Fields::new()
+            .with("from", self.from)
+            .with("to", self.to)
+            .with("replica", self.replica)
+            .with("uid", self.uid.to_string())
+            .into_object()
+    }
+}
+
+impl From<&Rename> for Value {
+    fn from(rename: &Rename) -> Value {
+        Value::from(rename.to_value())
+    }
+}
+
+impl From<Rename> for Value {
+    fn from(rename: Rename) -> Value {
+        Value::from(rename.into_value())
     }
 }
 
@@ -89,7 +131,12 @@ pub struct KeySpace {
 
 pub type Keys = IndexMap<String, EventId>;
 
-pub type ThreadKey = (String, Option<String>, Option<String>);
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ThreadKey {
+    pub machine: String,
+    pub agent: Option<String>,
+    pub thread: Option<String>,
+}
 
 #[derive(Clone, Debug)]
 pub struct State {
@@ -317,16 +364,14 @@ impl State {
             .and_then(Value::as_str)
             .unwrap_or_default();
         let millis = EventId::parse(id).map_or(0, EventId::millis);
-        let mut entry = crate::json::Object::new();
-        entry.insert("event".into(), Value::from(id));
-        entry.insert("op".into(), event.get("op").cloned().unwrap_or(Value::Null));
         let actor = event.get("actor");
-        entry.insert("by".into(), Value::from(actor_label(actor, replica)));
-        entry.insert("at".into(), Value::from(crate::time::event_time(millis)));
-        if let Some(place) = event.get("where").filter(|place| place.truthy()) {
-            entry.insert("where".into(), place.clone());
-        }
-        issue.unconfirmed.push(Value::from(entry));
+        issue.unconfirmed.push(Unconfirmed {
+            event: id.to_owned(),
+            op: event.get("op").cloned().unwrap_or(Value::Null),
+            by: actor_label(actor, replica),
+            at: crate::time::event_time(millis),
+            where_: event.get("where").filter(|place| place.truthy()).cloned(),
+        });
         true
     }
 

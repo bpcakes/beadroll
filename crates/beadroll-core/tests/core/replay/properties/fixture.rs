@@ -3,7 +3,7 @@ use beadroll_core::journal::Journal;
 use beadroll_core::json::{Format, Object, write};
 use beadroll_core::query::Alternative;
 use beadroll_core::replay::replay;
-use beadroll_core::state::{Integrity, Issue, State};
+use beadroll_core::state::{Issue, State};
 use beadroll_test_support::events::journal;
 use beadroll_test_support::{Json, json};
 
@@ -114,14 +114,6 @@ pub(crate) fn conflict(st: &State, issue: &Issue, field: Field) -> Option<Vec<Al
         .map(|(_, alternatives)| alternatives)
 }
 
-fn integrity_row(row: &Integrity) -> Json {
-    let mut out = json!({"event": (row.event.clone()), "issue": (row.issue.clone()), "problem": (row.problem.as_str())});
-    if let (Json::Object(members), Some(origin)) = (&mut out, &row.origin) {
-        members.insert("origin".into(), Json::from(origin.as_str()));
-    }
-    out
-}
-
 pub(crate) fn snapshot(journal: Journal) -> String {
     let st = replay(journal).unwrap();
     let issues = st.issues_by_key();
@@ -141,7 +133,7 @@ pub(crate) fn snapshot(journal: Journal) -> String {
         .filter(|i| i.status() == "open" && !st.is_blocked(i) && !st.disputed(i, Field::Status))
         .map(|i| Json::from(i.key()))
         .collect();
-    let integrity: Vec<Json> = st.integrity().iter().map(integrity_row).collect();
+    let integrity: Vec<Json> = st.integrity().iter().map(Json::from).collect();
     let mut pending: Vec<String> = st.pending().iter().map(ToString::to_string).collect();
     pending.sort();
     let snapshot = json!({

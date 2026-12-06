@@ -2,10 +2,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use beadroll_store::glob_ending;
 use beadroll_test_support::{
     Gate, Json, Machine, ProcessGroup, Run, Sandbox, code, json_member, parse_json, segments_in,
 };
+
+use crate::fixtures::pending_attempts as pending;
 
 mod damaged;
 
@@ -19,14 +20,6 @@ fn set_up(sandbox: &Sandbox, make: Make) -> (Machine, String) {
     (a, key)
 }
 
-fn own(machine: &Machine) -> String {
-    let info = machine.bead(["info"]).expect("bead info prints a record");
-    info["machine"]
-        .as_str()
-        .expect("the machine's id")
-        .to_owned()
-}
-
 fn two(sandbox: &Sandbox, a: &Machine, make: Make) -> Machine {
     a.bead(["sync"]);
     let b = make(sandbox, "storage-b");
@@ -35,7 +28,7 @@ fn two(sandbox: &Sandbox, a: &Machine, make: Make) -> Machine {
 }
 
 fn segments(machine: &Machine) -> Vec<PathBuf> {
-    let folder = machine.store().join("events").join(own(machine));
+    let folder = machine.store().join("events").join(machine.id());
     segments_in(&folder)
 }
 
@@ -47,10 +40,6 @@ fn journal(machine: &Machine) -> BTreeMap<PathBuf, Vec<u8>> {
             (path, bytes)
         })
         .collect()
-}
-
-fn pending(machine: &Machine) -> Vec<PathBuf> {
-    glob_ending(&machine.store().join("pending"), ".json")
 }
 
 fn events(path: &Path) -> Vec<Json> {

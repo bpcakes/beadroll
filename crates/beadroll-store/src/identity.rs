@@ -5,7 +5,7 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 
 use crate::layout;
-use beadroll_core::json::{self, Format, Object, Value};
+use beadroll_core::json::{self, Fields, Format, Value};
 use beadroll_git::IoError;
 
 use crate::error::Error;
@@ -80,10 +80,11 @@ fn read_replica_id(path: &Path) -> Result<String, Error> {
 
 fn mint(path: &Path, settings: &Settings) -> Result<(), Error> {
     let tmp = path.with_file_name(format!(".replica.{}.tmp", std::process::id()));
-    let mut body = Object::new();
-    body.insert("id".into(), Value::from(hex_token(8)));
-    body.insert("alias".into(), Value::from(short_hostname()));
-    let text = json::write(&Value::from(body), Format::ASCII)?;
+    let body = Fields::new()
+        .with("id", hex_token(8))
+        .with("alias", short_hostname())
+        .into_value();
+    let text = json::write(&body, Format::ASCII)?;
     let written = OpenOptions::new()
         .write(true)
         .create(true)

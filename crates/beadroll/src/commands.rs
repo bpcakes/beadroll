@@ -33,7 +33,7 @@ use std::os::unix::ffi::OsStrExt as _;
 
 use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
-use beadroll_core::json::{Int, Object, Value};
+use beadroll_core::json::{Fields, Int, Object, Value};
 use beadroll_core::op::OpName;
 use beadroll_core::state::{Issue, State, Target};
 use beadroll_core::text::{repr_str, strip};
@@ -351,20 +351,15 @@ pub(crate) fn ended_by(issue: &Issue, me: &Label) -> bool {
         .is_some_and(|last| me.is(&last.by) && matches!(last.how, "close" | "delete"))
 }
 
-pub(crate) fn issue_line(verb: &str, item: &Object) -> String {
-    let field = |name: &str| {
-        (item.get(name))
-            .map(beadroll_core::text::str_of)
-            .unwrap_or_default()
-    };
-    format!("{verb} {}: {}", field("id"), field("title"))
+pub(crate) fn issue_line(verb: &str, id: &str, title: &str) -> String {
+    format!("{verb} {id}: {title}")
 }
 
 pub(crate) fn edge_data(to: &str, kind: &str) -> Object {
-    let mut data = Object::new();
-    data.insert("to".into(), Value::from(to));
-    data.insert("type".into(), Value::from(kind));
-    data
+    Fields::new()
+        .with("to", to)
+        .with("type", kind)
+        .into_object()
 }
 
 pub(crate) fn remove_edge(
@@ -379,14 +374,16 @@ pub(crate) fn remove_edge(
         edge.to() == to && kind.is_none_or(|kind| kind == edge.kind()) && tags.contains_key(&uid)
     });
     let kind = kind.map_or(Value::Null, Value::from);
-    let mut data = Object::new();
-    data.insert("to".into(), Value::from(to.to_string()));
-    data.insert("type".into(), kind.clone());
+    let data = Fields::new()
+        .with("to", to.to_string())
+        .with("type", kind.clone())
+        .into_object();
     tx.emit(OpName::DepRemove, Some(&uid.to_string()), data, None)?;
     if imported {
-        let mut data = Object::new();
-        data.insert("key".into(), Value::from(&*st.target_key(to)));
-        data.insert("type".into(), kind);
+        let data = Fields::new()
+            .with("key", &*st.target_key(to))
+            .with("type", kind)
+            .into_object();
         tx.emit(OpName::DepRemove, Some(&uid.to_string()), data, None)?;
     }
     Ok(())

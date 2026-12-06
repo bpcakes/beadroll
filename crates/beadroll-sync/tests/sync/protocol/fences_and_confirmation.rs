@@ -48,13 +48,20 @@ impl TwoMachines {
     }
 }
 
-fn seen(issue: &Json) -> (bool, String, Vec<String>) {
+#[derive(Debug, PartialEq, Eq)]
+struct ObservedIssue {
+    claimed: bool,
+    title: String,
+    labels: Vec<String>,
+}
+
+fn seen(issue: &Json) -> ObservedIssue {
     let labels = issue["labels"].as_array().unwrap_or_default();
-    (
-        issue.get("claim").is_some(),
-        text(&issue["title"]),
-        labels.iter().map(text).collect(),
-    )
+    ObservedIssue {
+        claimed: issue.get("claim").is_some(),
+        title: text(&issue["title"]),
+        labels: labels.iter().map(text).collect(),
+    }
 }
 
 #[test]
@@ -153,8 +160,16 @@ fn reader_sees_all_or_none_of_accepted_claim_and_bundled_edits() {
     );
     let observed: Vec<Json> = observed.into_iter().flatten().collect();
     assert_eq!(observed.len(), 2, "the reader did not run around the write");
-    let none = (false, "before".to_owned(), Vec::new());
-    let all = (true, "after".to_owned(), vec!["accepted".to_owned()]);
+    let none = ObservedIssue {
+        claimed: false,
+        title: "before".to_owned(),
+        labels: Vec::new(),
+    };
+    let all = ObservedIssue {
+        claimed: true,
+        title: "after".to_owned(),
+        labels: vec!["accepted".to_owned()],
+    };
     for current in &observed {
         let current = seen(current);
         assert!(
@@ -164,7 +179,7 @@ fn reader_sees_all_or_none_of_accepted_claim_and_bundled_edits() {
         );
     }
     let last = seen(&observed[1]);
-    assert_eq!((last.1, last.2), (all.1, all.2));
+    assert_eq!((last.title, last.labels), (all.title, all.labels));
 }
 
 #[test]

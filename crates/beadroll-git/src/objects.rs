@@ -78,22 +78,28 @@ fn ask(session: &mut Session, command: &str, name: &str) -> Result<Option<Object
     {
         return Ok(None);
     }
-    let (oid, kind, size) = header_fields(&header).ok_or(NoAnswer)?;
+    let header = header_fields(&header).ok_or(NoAnswer)?;
     let mut data = Vec::new();
     if command == "contents" {
-        data = session.exact(u64::try_from(size).map_err(|_| NoAnswer)?)?;
+        data = session.exact(u64::try_from(header.size).map_err(|_| NoAnswer)?)?;
         if session.exact(1)? != b"\n" {
             return Err(NoAnswer);
         }
     }
     Ok(Some(Object {
-        oid: oid.to_owned(),
-        kind: kind.to_owned(),
+        oid: header.oid.to_owned(),
+        kind: header.kind.to_owned(),
         data,
     }))
 }
 
-fn header_fields(header: &str) -> Option<(&str, &str, usize)> {
+struct Header<'a> {
+    oid: &'a str,
+    kind: &'a str,
+    size: usize,
+}
+
+fn header_fields(header: &str) -> Option<Header<'_>> {
     let fields: Vec<&str> = header.split(' ').collect();
     let [oid, kind, size] = fields.as_slice() else {
         return None;
@@ -102,7 +108,11 @@ fn header_fields(header: &str) -> Option<(&str, &str, usize)> {
     if !known || !is_object_name(oid.as_bytes()) || !digits(size) {
         return None;
     }
-    Some((oid, kind, size.parse().ok()?))
+    Some(Header {
+        oid,
+        kind,
+        size: size.parse().ok()?,
+    })
 }
 
 pub fn batch_answers(mut out: &[u8], count: usize) -> Vec<Option<Object>> {
@@ -117,15 +127,15 @@ pub fn batch_answers(mut out: &[u8], count: usize) -> Vec<Option<Object>> {
             if header.ends_with(" missing") {
                 return Some(None);
             }
-            let (oid, kind, size) = header_fields(header)?;
-            let data = out.get(..size)?.to_vec();
-            if out.get(size) != Some(&b'\n') {
+            let header = header_fields(header)?;
+            let data = out.get(..header.size)?.to_vec();
+            if out.get(header.size) != Some(&b'\n') {
                 return None;
             }
-            out = out.get(size + 1..)?;
+            out = out.get(header.size + 1..)?;
             Some(Some(Object {
-                oid: oid.to_owned(),
-                kind: kind.to_owned(),
+                oid: header.oid.to_owned(),
+                kind: header.kind.to_owned(),
                 data,
             }))
         };

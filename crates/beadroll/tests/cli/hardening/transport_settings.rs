@@ -7,37 +7,10 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::hardening::scratch_git_config;
-use beadroll_test_support::{Json, Machine, Sandbox, executable};
+use crate::hardening::{git_with_env as git, scratch_git_config};
+use beadroll_test_support::{Json, Machine, Sandbox, executable, path_text as utf8};
 
 type Env = BTreeMap<OsString, OsString>;
-
-fn git(args: &[&str], cwd: Option<&Path>, env: &Env) -> String {
-    let inherited = std::env::vars_os().filter(|(k, _)| !k.as_encoded_bytes().starts_with(b"GIT_"));
-    let mut command = Command::new("git");
-    command
-        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
-        .args(args)
-        .env_clear()
-        .envs(inherited)
-        .envs(env);
-    if let Some(cwd) = cwd {
-        command.current_dir(cwd);
-    }
-    let output = command.output().expect("git starts");
-    assert!(
-        output.status.success(),
-        "git {}: {}",
-        args.join(" "),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let stdout = String::from_utf8(output.stdout).expect("git's output is UTF-8");
-    stdout.trim().to_owned()
-}
-
-fn utf8(path: &Path) -> &str {
-    path.to_str().expect("a UTF-8 path")
-}
 
 struct Server {
     address: SocketAddr,

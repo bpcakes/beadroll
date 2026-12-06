@@ -79,8 +79,8 @@ fn loaded_stamp(
     for (path, (key, _)) in segments.iter().zip(&loaded.segments) {
         stamp.add(path, (*key)?);
     }
-    for (path, key, _) in &loaded.attempts {
-        stamp.add(path, (*key)?);
+    for attempt in &loaded.attempts {
+        stamp.add(&attempt.path, attempt.key?);
     }
     Some(stamp.finish())
 }
