@@ -8,7 +8,8 @@ use beadroll_core::state::State;
 use beadroll_core::text::{printed_text, str_of};
 use beadroll_store::{
     FileKey, MetadataRead, Sourced, Workspace, layout, load_pending_files, load_pending_files_into,
-    pending_files_strict, projection_hydrated, projection_sourced, replica_id,
+    pending_files_strict, projection_hydrated, projection_hydrated_deferring, projection_sourced,
+    replica_id,
 };
 use beadroll_sync::unpublished_count_from;
 
@@ -24,6 +25,7 @@ struct SnapshotState {
     state: State,
     pending: Vec<Vec<Value>>,
     meta: Arc<Metadata>,
+    machine: Option<String>,
     remote: Value,
     remote_id: Value,
     unpublished: Option<Int>,
@@ -38,6 +40,7 @@ pub(crate) fn snapshot(ctx: &Context<'_>) -> Result<Outcome, Failure> {
         state: st,
         pending,
         meta,
+        machine,
         remote,
         remote_id,
         unpublished,
@@ -53,7 +56,7 @@ pub(crate) fn snapshot(ctx: &Context<'_>) -> Result<Outcome, Failure> {
     result.insert("remote".into(), remote);
     result.insert("remote_id".into(), remote_id);
     result.insert("ref".into(), Value::from(ws.ref_name()?));
-    result.insert("machine".into(), Value::from(replica_id(&ws.settings)?));
+    result.insert("machine".into(), Value::from(machine));
     result.insert(
         "last_sync".into(),
         meta.value("last_sync").cloned().unwrap_or(Value::Null),
@@ -86,6 +89,7 @@ pub(crate) fn snapshot(ctx: &Context<'_>) -> Result<Outcome, Failure> {
 
 struct ReadMeta {
     meta: Arc<Metadata>,
+    machine: Option<String>,
     remote: Value,
     remote_id: Value,
     unpublished: Option<Int>,
@@ -107,8 +111,21 @@ fn load_projection(ws: &Workspace, output: OutputMode) -> Result<Sourced, Failur
     Ok(sourced)
 }
 
+fn load_projection_locked(
+    ws: &Workspace,
+    output: OutputMode,
+    discarded: &mut Vec<Projection>,
+) -> Result<Sourced, Failure> {
+    let sourced = match output {
+        OutputMode::Json => projection_hydrated_deferring(ws, discarded)?,
+        OutputMode::Human => projection_sourced(ws)?,
+    };
+    Ok(sourced)
+}
+
 fn read_meta(ws: &Workspace) -> Result<ReadMeta, Failure> {
     let meta = ws.metadata(MetadataRead::Strict)?;
+    let machine = replica_id(&ws.settings)?;
     let endpoint = ws.endpoint_from_meta(&meta);
     let unpublished = match &endpoint {
         Ok(Some(ep)) if !ep.url.is_empty() => unpublished_count_from(ws, ep, &meta)?,
@@ -117,20 +134,26 @@ fn read_meta(ws: &Workspace) -> Result<ReadMeta, Failure> {
     let remote_id = remote_id_value(ws, &endpoint)?;
     Ok(ReadMeta {
         meta,
+        machine,
         remote: snapshot_remote_value(&endpoint),
         remote_id,
         unpublished,
     })
 }
 
-fn locked_read(ws: &Workspace, output: OutputMode, attempts: &mut Vec<Vec<Value>>) -> LockedRead {
+fn locked_read(
+    ws: &Workspace,
+    output: OutputMode,
+    attempts: &mut Vec<Vec<Value>>,
+    discarded: &mut Vec<Projection>,
+) -> LockedRead {
     if let Err(error) = load_pending_files_into(ws, attempts) {
         return LockedRead::Failed {
             error: error.into(),
             _sourced: None,
         };
     }
-    let sourced = match load_projection(ws, output) {
+    let sourced = match load_projection_locked(ws, output, discarded) {
         Ok(sourced) => sourced,
         Err(error) => {
             return LockedRead::Failed {
@@ -156,15 +179,18 @@ fn locked_read(ws: &Workspace, output: OutputMode, attempts: &mut Vec<Vec<Value>
 
 fn consistent_state(ws: &Workspace, output: OutputMode) -> Result<SnapshotState, Failure> {
     let meta_path = ws.dir.join(layout::META);
+    let replica_path = ws.settings.home()?.join(layout::REPLICA);
     for _ in 0..CONSISTENT_READS {
         let meta_before = FileKey::of(&meta_path);
-        let loaded = load_pending_files(ws)?;
+        let replica_before = FileKey::of(&replica_path);
         let sourced = load_projection(ws, output)?;
         need_tracker(sourced.state())?;
+        let loaded = load_pending_files(ws)?;
         let read = read_meta(ws)?;
         if sourced.is_current(ws)
             && pending_files_strict(ws)? == loaded.listed
             && FileKey::of(&meta_path) == meta_before
+            && FileKey::of(&replica_path) == replica_before
         {
             return Ok(finish_snapshot(
                 sourced.into_projection(),
@@ -174,10 +200,12 @@ fn consistent_state(ws: &Workspace, output: OutputMode) -> Result<SnapshotState,
         }
     }
     let mut attempts = Vec::new();
+    let mut discarded = Vec::new();
     let locked = {
         let _guard = ws.lock()?;
-        locked_read(ws, output, &mut attempts)
+        locked_read(ws, output, &mut attempts, &mut discarded)
     };
+    drop(discarded);
     let (sourced, read) = match locked {
         LockedRead::Ready(sourced, read) => (sourced, read),
         LockedRead::Failed { error, .. } => return Err(error),
@@ -206,6 +234,7 @@ fn finish_snapshot(
         state,
         pending,
         meta: read.meta,
+        machine: read.machine,
         remote: read.remote,
         remote_id: read.remote_id,
         unpublished: read.unpublished,

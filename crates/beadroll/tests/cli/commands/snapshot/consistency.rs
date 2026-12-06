@@ -225,14 +225,14 @@ fn snapshot_propagates_lock_error_after_retries_are_exhausted() {
         std::fs::remove_file(&lock).unwrap();
     }
     std::fs::create_dir(&lock).unwrap();
-    let pending = a.store().join("pending");
-    std::fs::create_dir_all(&pending).unwrap();
+    let meta = a.store().join("meta.json");
+    let meta_bytes = std::fs::read(&meta).unwrap();
 
     let points = [
-        "pending.after-list",
         "projection.read",
         "journal.after-enumerate",
         "projection.read-index",
+        "pending.after-list",
     ];
     let gates: Vec<Gate> = (0..points.len())
         .map(|n| Gate::new(&sandbox, &format!("retry-{n}")))
@@ -257,7 +257,9 @@ fn snapshot_propagates_lock_error_after_retries_are_exhausted() {
                 .enumerate()
                 .filter_map(|(i, gate)| {
                     gate.meet(finished, || {
-                        std::fs::write(pending.join(format!("churn-{i}.json")), b"").unwrap();
+                        let tmp = a.store().join(format!("meta.tmp-{i}"));
+                        std::fs::write(&tmp, &meta_bytes).unwrap();
+                        std::fs::rename(&tmp, &meta).unwrap();
                     })
                 })
                 .count()

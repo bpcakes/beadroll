@@ -249,6 +249,9 @@ fn non_utf8_remote_reported_by_info_and_snapshot_cannot_match_a_question_mark_pa
     let info = a.bead(["info"]).unwrap();
     let snapshot = a.bead(["snapshot"]).unwrap();
     assert_eq!(info["remote"], snapshot["remote"]);
+    assert_eq!(info["remote_id"], snapshot["remote_id"]);
+    let remote_id = snapshot["remote_id"].as_str().unwrap();
+    assert!(remote_id.starts_with("sha256:"), "{remote_id:?}");
     let shown = snapshot["remote"].as_str().unwrap();
     assert!(shown.starts_with("unknown (non-utf8: "), "{shown:?}");
     assert_ne!(shown, "/nonexistent/repo-?.git");
@@ -275,6 +278,57 @@ fn non_utf8_remote_reported_by_info_and_snapshot_cannot_match_a_question_mark_pa
         "{}",
         unchanged.stderr
     );
+
+    let other_invalid = a
+        .cmd([
+            OsStr::new("sync"),
+            OsStr::new("--json"),
+            OsStr::new("--remote"),
+            OsStr::from_bytes(b"/nonexistent/repo-\xfe.git"),
+            OsStr::new("--expect-remote"),
+            OsStr::new(remote_id),
+        ])
+        .run();
+    assert_eq!(
+        code(&other_invalid),
+        "EXPECTATION_MISMATCH",
+        "{}",
+        other_invalid.stderr
+    );
+
+    let guarded_unchanged = a.run(["sync", "--json", "--expect-remote", remote_id]);
+    assert_eq!(
+        code(&guarded_unchanged),
+        "REMOTE_UNREACHABLE",
+        "matching non-UTF-8 remote_id should pass the guard: {}",
+        guarded_unchanged.stderr
+    );
+
+    let mut bare_bytes = sandbox.root().as_os_str().as_bytes().to_vec();
+    bare_bytes.extend_from_slice(b"/remote-\xff.git");
+    let bare = std::path::PathBuf::from(OsStr::from_bytes(&bare_bytes));
+    if std::fs::create_dir(&bare).is_ok() {
+        let init_bare = git_command()
+            .args([OsStr::new("init"), OsStr::new("--bare"), OsStr::new("-q")])
+            .arg(&bare)
+            .status()
+            .unwrap();
+        assert!(init_bare.success());
+        let set_bare = git_command()
+            .args([OsStr::new("config"), OsStr::new("remote.origin.url")])
+            .arg(&bare)
+            .current_dir(a.checkout())
+            .status()
+            .unwrap();
+        assert!(set_bare.success());
+        a.bead(["init", "--prefix", "ex", "--offline"]);
+        let live_info = a.bead(["info"]).unwrap();
+        let live_snap = a.bead(["snapshot"]).unwrap();
+        assert_eq!(live_info["remote_id"], live_snap["remote_id"]);
+        let live_id = live_snap["remote_id"].as_str().unwrap();
+        let synced = a.bead(["sync", "--expect-remote", live_id]).unwrap();
+        assert_eq!(synced["pushed"].as_i64(), Some(1));
+    }
 }
 
 #[test]

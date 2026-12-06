@@ -54,10 +54,7 @@ fn has_unparsed_credentials(bytes: &[u8]) -> bool {
         if bytes.windows(3).any(|w| w == b"://") && bytes.contains(&b'@') {
             return true;
         }
-        if !bytes.starts_with(b"/")
-            && let Some(at) = bytes.iter().rposition(|b| *b == b'@')
-            && bytes[..at].contains(&b':')
-        {
+        if has_scp_or_malformed_credentials(bytes) {
             return true;
         }
         if !is_local_path(OsStr::from_bytes(bytes)) && bytes.contains(&b'?') {
@@ -68,6 +65,27 @@ fn has_unparsed_credentials(bytes: &[u8]) -> bool {
         .iter()
         .position(|b| *b == b'?')
         .is_some_and(|query| bytes[query + 1..].contains(&b'='))
+}
+
+fn has_scp_or_malformed_credentials(bytes: &[u8]) -> bool {
+    if bytes.starts_with(b"/") {
+        return false;
+    }
+    if let Some(colon) = bytes.iter().position(|b| *b == b':')
+        && colon > 0
+        && bytes[..colon]
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-'))
+        && bytes[colon + 1..].starts_with(b"/")
+        && bytes[colon + 1..].contains(&b'@')
+    {
+        return true;
+    }
+    let head_end = bytes.iter().position(|b| *b == b'/').unwrap_or(bytes.len());
+    let head = &bytes[..head_end];
+    head.iter()
+        .position(|b| *b == b'@')
+        .is_some_and(|at| head[..at].contains(&b':'))
 }
 
 pub fn without_query(bytes: &[u8]) -> (&[u8], bool) {
