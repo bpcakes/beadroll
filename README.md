@@ -179,8 +179,10 @@ sync renames its key. It is one read of the journal. A program polling
 (treating its appearance, change, or disappearance as a change). To guard against
 the checkout switching to another configured remote or ref before syncing, it
 passes `bead sync --expect-remote REMOTE_ID --expect-ref REF` using the
-snapshot's opaque `remote_id` (which omits query credentials and works for
-non-UTF-8 paths, though plain URLs are also accepted) and `ref`: if the
+snapshot's opaque `remote_id` (which omits query credentials, works for
+non-UTF-8 paths, and binds relative local paths to the checkout's resolved
+destination; plain URLs are also accepted for literal byte comparison, so use
+`remote_id` to guard a relative remote across checkouts) and `ref`: if the
 checkout's configured remote URL or ref has changed (or the remote was removed),
 the sync is refused with `EXPECTATION_MISMATCH` and nothing is exchanged
 (configuration errors such as a conflicting `.beadroll.json` still report

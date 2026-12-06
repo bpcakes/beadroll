@@ -1,4 +1,5 @@
 use std::os::unix::ffi::OsStrExt as _;
+use std::path::Path;
 use std::sync::Arc;
 
 use beadroll_core::json::{Int, Object, Value};
@@ -8,8 +9,7 @@ use beadroll_core::state::State;
 use beadroll_core::text::{printed_text, str_of};
 use beadroll_store::{
     FileKey, MetadataRead, Sourced, Workspace, layout, load_pending_files, load_pending_files_into,
-    pending_files_strict, projection_hydrated, projection_hydrated_deferring, projection_sourced,
-    replica_id,
+    pending_files_strict, projection_hydrated, projection_replayed, projection_sourced, replica_id,
 };
 use beadroll_sync::unpublished_count_from;
 
@@ -111,18 +111,6 @@ fn load_projection(ws: &Workspace, output: OutputMode) -> Result<Sourced, Failur
     Ok(sourced)
 }
 
-fn load_projection_locked(
-    ws: &Workspace,
-    output: OutputMode,
-    discarded: &mut Vec<Projection>,
-) -> Result<Sourced, Failure> {
-    let sourced = match output {
-        OutputMode::Json => projection_hydrated_deferring(ws, discarded)?,
-        OutputMode::Human => projection_sourced(ws)?,
-    };
-    Ok(sourced)
-}
-
 fn read_meta(ws: &Workspace) -> Result<ReadMeta, Failure> {
     let meta = ws.metadata(MetadataRead::Strict)?;
     let machine = replica_id(&ws.settings)?;
@@ -141,11 +129,27 @@ fn read_meta(ws: &Workspace) -> Result<ReadMeta, Failure> {
     })
 }
 
+fn read_meta_consistent(
+    ws: &Workspace,
+    meta_path: &Path,
+    replica_path: &Path,
+) -> Result<ReadMeta, Failure> {
+    for _ in 0..CONSISTENT_READS {
+        let meta_before = FileKey::of(meta_path);
+        let replica_before = FileKey::of(replica_path);
+        let read = read_meta(ws)?;
+        if FileKey::of(meta_path) == meta_before && FileKey::of(replica_path) == replica_before {
+            return Ok(read);
+        }
+    }
+    read_meta(ws)
+}
+
 fn locked_read(
     ws: &Workspace,
-    output: OutputMode,
+    meta_path: &Path,
+    replica_path: &Path,
     attempts: &mut Vec<Vec<Value>>,
-    discarded: &mut Vec<Projection>,
 ) -> LockedRead {
     if let Err(error) = load_pending_files_into(ws, attempts) {
         return LockedRead::Failed {
@@ -153,11 +157,11 @@ fn locked_read(
             _sourced: None,
         };
     }
-    let sourced = match load_projection_locked(ws, output, discarded) {
+    let sourced = match projection_replayed(ws) {
         Ok(sourced) => sourced,
         Err(error) => {
             return LockedRead::Failed {
-                error,
+                error: error.into(),
                 _sourced: None,
             };
         }
@@ -168,7 +172,7 @@ fn locked_read(
             _sourced: Some(sourced),
         };
     }
-    match read_meta(ws) {
+    match read_meta_consistent(ws, meta_path, replica_path) {
         Ok(read) => LockedRead::Ready(sourced, read),
         Err(error) => LockedRead::Failed {
             error,
@@ -200,12 +204,10 @@ fn consistent_state(ws: &Workspace, output: OutputMode) -> Result<SnapshotState,
         }
     }
     let mut attempts = Vec::new();
-    let mut discarded = Vec::new();
     let locked = {
         let _guard = ws.lock()?;
-        locked_read(ws, output, &mut attempts, &mut discarded)
+        locked_read(ws, &meta_path, &replica_path, &mut attempts)
     };
-    drop(discarded);
     let (sourced, read) = match locked {
         LockedRead::Ready(sourced, read) => (sourced, read),
         LockedRead::Failed { error, .. } => return Err(error),

@@ -303,32 +303,38 @@ fn non_utf8_remote_reported_by_info_and_snapshot_cannot_match_a_question_mark_pa
         "matching non-UTF-8 remote_id should pass the guard: {}",
         guarded_unchanged.stderr
     );
+}
 
+#[test]
+#[cfg_attr(target_os = "macos", ignore = "APFS rejects non-UTF-8 filenames")]
+fn guarded_sync_succeeds_through_non_utf8_remote_id() {
+    let sandbox = crate::sandbox();
+    let a = Machine::new(&sandbox, "a");
     let mut bare_bytes = sandbox.root().as_os_str().as_bytes().to_vec();
     bare_bytes.extend_from_slice(b"/remote-\xff.git");
     let bare = std::path::PathBuf::from(OsStr::from_bytes(&bare_bytes));
-    if std::fs::create_dir(&bare).is_ok() {
-        let init_bare = git_command()
-            .args([OsStr::new("init"), OsStr::new("--bare"), OsStr::new("-q")])
-            .arg(&bare)
-            .status()
-            .unwrap();
-        assert!(init_bare.success());
-        let set_bare = git_command()
-            .args([OsStr::new("config"), OsStr::new("remote.origin.url")])
-            .arg(&bare)
-            .current_dir(a.checkout())
-            .status()
-            .unwrap();
-        assert!(set_bare.success());
-        a.bead(["init", "--prefix", "ex", "--offline"]);
-        let live_info = a.bead(["info"]).unwrap();
-        let live_snap = a.bead(["snapshot"]).unwrap();
-        assert_eq!(live_info["remote_id"], live_snap["remote_id"]);
-        let live_id = live_snap["remote_id"].as_str().unwrap();
-        let synced = a.bead(["sync", "--expect-remote", live_id]).unwrap();
-        assert_eq!(synced["pushed"].as_i64(), Some(1));
-    }
+    std::fs::create_dir(&bare).unwrap();
+    let init_bare = git_command()
+        .args([OsStr::new("init"), OsStr::new("--bare"), OsStr::new("-q")])
+        .arg(&bare)
+        .status()
+        .unwrap();
+    assert!(init_bare.success());
+    let set_bare = git_command()
+        .args([OsStr::new("config"), OsStr::new("remote.origin.url")])
+        .arg(&bare)
+        .current_dir(a.checkout())
+        .status()
+        .unwrap();
+    assert!(set_bare.success());
+    a.bead(["init", "--prefix", "ex", "--offline"]);
+
+    let info = a.bead(["info"]).unwrap();
+    let snapshot = a.bead(["snapshot"]).unwrap();
+    assert_eq!(info["remote_id"], snapshot["remote_id"]);
+    let remote_id = snapshot["remote_id"].as_str().unwrap();
+    let synced = a.bead(["sync", "--expect-remote", remote_id]).unwrap();
+    assert_eq!(synced["pushed"].as_i64(), Some(1));
 }
 
 #[test]

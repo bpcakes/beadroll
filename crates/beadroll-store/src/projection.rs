@@ -50,38 +50,35 @@ pub fn projection(ws: &Workspace) -> Result<Projection, ViewError> {
 }
 
 pub fn projection_sourced(ws: &Workspace) -> Result<Sourced, ViewError> {
-    match current(ws, Want::Projection, None)? {
+    match current(ws, Want::Projection)? {
         Now::Projection(projection, sources) => Ok(Sourced::new(*projection, sources)),
         Now::State(_) => Ok(Sourced::new(project(load_journal(ws)?)?, None)),
     }
 }
 
 pub fn projection_hydrated(ws: &Workspace) -> Result<Sourced, ViewError> {
-    match current(ws, Want::Full, None)? {
+    match current(ws, Want::Full)? {
         Now::Projection(projection, sources) => Ok(Sourced::new(*projection, sources)),
         Now::State(_) => Ok(Sourced::new(project(load_journal(ws)?)?, None)),
     }
 }
 
-pub fn projection_hydrated_deferring(
-    ws: &Workspace,
-    discarded: &mut Vec<Projection>,
-) -> Result<Sourced, ViewError> {
-    match current(ws, Want::Full, Some(discarded))? {
-        Now::Projection(projection, sources) => Ok(Sourced::new(*projection, sources)),
-        Now::State(_) => Ok(Sourced::new(project(load_journal(ws)?)?, None)),
-    }
+pub fn projection_replayed(ws: &Workspace) -> Result<Sourced, ViewError> {
+    let segments = segment_files(ws)?;
+    let loaded = load_listed(ws, &segments, ContentSums::Skip)?;
+    let sources = Sources::read(ws, &segments, &loaded);
+    Ok(Sourced::new(project(loaded.journal)?, sources))
 }
 
 pub(crate) fn state(ws: &Workspace) -> Result<State, ViewError> {
-    Ok(match current(ws, Want::Texts, None)? {
+    Ok(match current(ws, Want::Texts)? {
         Now::State(state) => *state,
         Now::Projection(projection, _) => projection.into_state(),
     })
 }
 
 pub(crate) fn outline(ws: &Workspace) -> Result<State, ViewError> {
-    Ok(match current(ws, Want::Outline, None)? {
+    Ok(match current(ws, Want::Outline)? {
         Now::State(state) => *state,
         Now::Projection(projection, _) => projection.into_state(),
     })
@@ -128,11 +125,7 @@ enum Now {
     Projection(Box<Projection>, Option<Sources>),
 }
 
-fn current(
-    ws: &Workspace,
-    want: Want,
-    discarded: Option<&mut Vec<Projection>>,
-) -> Result<Now, ViewError> {
+fn current(ws: &Workspace, want: Want) -> Result<Now, ViewError> {
     ws.settings.failpoints.hit("projection.read");
     let segments = segment_files(ws)?;
     ws.settings.failpoints.hit("journal.after-enumerate");
@@ -148,7 +141,7 @@ fn current(
     let stored = file::read(&projection_path(ws)).filter(|stored| stored.made.build == build);
     if let (Some(stored), Some(seen)) = (stored, held(ws, &segments, JournalFile::Segment))
         && let Some(tails) = grown(&stored.made, &seen, stored.written)
-        && let Some(now) = from_stored(ws, stored, seen, &tails, want, discarded)?
+        && let Some(now) = from_stored(ws, stored, seen, &tails, want)?
     {
         return Ok(now);
     }
@@ -189,7 +182,6 @@ fn from_stored(
     seen: Vec<Held>,
     tails: &[Tail],
     want: Want,
-    discarded: Option<&mut Vec<Projection>>,
 ) -> Result<Option<Now>, ViewError> {
     let file = Some(stored.made.texts);
     let settled = stored.written;
@@ -199,7 +191,7 @@ fn from_stored(
             return Ok(None);
         };
         if same(&stored.made, &seen, &listed.held, settled) {
-            return Ok(unchanged(ws, stored, seen, listed, want, discarded));
+            return Ok(unchanged(ws, stored, seen, listed, want));
         }
         Some(listed)
     } else {
@@ -239,13 +231,10 @@ fn from_stored(
         save(ws, now, &mut projection);
     }
     projection.let_go();
-    if !matches!(want, Want::Projection | Want::Outline) && !read_all(ws, projection.state_mut()) {
-        if let Some(discarded) = discarded {
-            discarded.push(*projection);
-        }
-        return Ok(None);
-    }
-    Ok(Some(Now::Projection(projection, sources)))
+    Ok(
+        (matches!(want, Want::Projection | Want::Outline) || read_all(ws, projection.state_mut()))
+            .then_some(Now::Projection(projection, sources)),
+    )
 }
 
 fn unchanged(
@@ -254,7 +243,6 @@ fn unchanged(
     seen: Vec<Held>,
     listed: Listed,
     want: Want,
-    discarded: Option<&mut Vec<Projection>>,
 ) -> Option<Now> {
     let file = Some(stored.made.texts);
     if matches!(want, Want::Texts | Want::Outline) {
@@ -267,9 +255,6 @@ fn unchanged(
     projection.state_mut().set_texts_file(file);
     projection.let_go();
     if want == Want::Full && !read_all(ws, projection.state_mut()) {
-        if let Some(discarded) = discarded {
-            discarded.push(projection);
-        }
         return None;
     }
     let seen = seen.into_iter().map(|held| (held.path, held.key)).collect();

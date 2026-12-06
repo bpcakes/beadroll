@@ -122,10 +122,23 @@ fn safe_display_remote_redacts_urls_and_withholds_unparsed_credentials() {
             Redaction::Clean
         ))
     );
+    assert_eq!(
+        show("host.example:/team/@scope/project.git"),
+        Some((
+            "host.example:/team/@scope/project.git".into(),
+            Redaction::Clean
+        ))
+    );
+    assert_eq!(
+        show("host.example:/@scope/project.git"),
+        Some(("host.example:/@scope/project.git".into(), Redaction::Clean))
+    );
     for unsafe_url in [
         " https://user:secret@example.invalid/org/repo.git",
         "https://user:secret@example.invalid/org/repo.git ",
         "https:/demo:secret@example.invalid/org/repo.git",
+        "http:/token@example.invalid/project.git",
+        "ssh:/user:pass@example.invalid/project.git",
         "bad https://user:pass/word@example.invalid/org/repo.git",
         "a::b::https://token@example.invalid/org/repo.git",
         "user:secret@host.example:org/repo.git",

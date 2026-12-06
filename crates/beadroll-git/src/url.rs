@@ -73,13 +73,24 @@ fn has_scp_or_malformed_credentials(bytes: &[u8]) -> bool {
     }
     if let Some(colon) = bytes.iter().position(|b| *b == b':')
         && colon > 0
-        && bytes[..colon]
+        && let scheme = &bytes[..colon]
+        && scheme
             .iter()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-'))
-        && bytes[colon + 1..].starts_with(b"/")
-        && bytes[colon + 1..].contains(&b'@')
+        && let Some(after_slash) = bytes[colon + 1..].strip_prefix(b"/")
     {
-        return true;
+        let authority_end = after_slash
+            .iter()
+            .position(|b| *b == b'/')
+            .unwrap_or(after_slash.len());
+        let authority = &after_slash[..authority_end];
+        if let Some(at) = authority.iter().rposition(|b| *b == b'@')
+            && (scheme.eq_ignore_ascii_case(b"http")
+                || scheme.eq_ignore_ascii_case(b"https")
+                || authority[..at].contains(&b':'))
+        {
+            return true;
+        }
     }
     let head_end = bytes.iter().position(|b| *b == b'/').unwrap_or(bytes.len());
     let head = &bytes[..head_end];

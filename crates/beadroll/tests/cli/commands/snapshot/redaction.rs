@@ -115,15 +115,19 @@ fn snapshot_keeps_safe_local_tracker_readable_from_another_checkout() {
 #[test]
 fn snapshot_keeps_scp_remote_with_at_sign_in_repository_path() {
     let sandbox = crate::sandbox();
-    let m = Machine::new(&sandbox, "scp-scope");
-    let scp = "git@host.example:team/@scope/project.git";
-    git(["remote", "set-url", "origin", scp], Some(m.checkout()));
-    m.bead(["init", "--offline"]);
+    for (name, scp) in [
+        ("scp-scope", "git@host.example:team/@scope/project.git"),
+        ("scp-abs-scope", "host.example:/team/@scope/project.git"),
+    ] {
+        let m = Machine::new(&sandbox, name);
+        git(["remote", "set-url", "origin", scp], Some(m.checkout()));
+        m.bead(["init", "--offline"]);
 
-    let snapshot = m.bead(["snapshot"]).unwrap();
-    assert_eq!(snapshot["remote"], json!(scp));
-    assert_eq!(snapshot["name"], json!("project"));
-    assert_eq!(snapshot["prefix"], json!("project"));
+        let snapshot = m.bead(["snapshot"]).unwrap();
+        assert_eq!(snapshot["remote"], json!(scp), "{scp}");
+        assert_eq!(snapshot["name"], json!("project"), "{scp}");
+        assert_eq!(snapshot["prefix"], json!("project"), "{scp}");
+    }
 }
 
 #[test]
