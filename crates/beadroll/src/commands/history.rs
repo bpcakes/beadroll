@@ -16,9 +16,7 @@ use beadroll_store::{
     read_json_text, view_outline, write_atomic,
 };
 
-use super::{
-    Context, Failure, Line, Outcome, Tone, need_tracker, resolve_arg, say_not_shown, text,
-};
+use super::{Context, Failure, Line, Lookup, Outcome, Tone, need_tracker, say_not_shown, text};
 
 pub(crate) struct LogEntry {
     pub(crate) at: String,
@@ -88,19 +86,24 @@ pub(crate) fn log(
     ctx: &Context<'_>,
     key: Option<&OsStr>,
     limit: Option<&Int>,
+    lookup: Lookup,
 ) -> Result<Outcome, Failure> {
-    let history = history(ctx.ws)?;
-    let st = view_outline(ctx.ws)?;
-    need_tracker(&st)?;
-    let aliases = machine_aliases(&ctx.ws.settings);
-    let wanted = match key {
-        Some(key) if key.is_empty() => {
+    let target = match key {
+        Some(key) if lookup == Lookup::Key && key.is_empty() => {
             return Err(Failure::new(
                 Code::Validation,
                 "log takes an issue's key, or none for every event",
             ));
         }
-        Some(key) => Some(resolve_arg(&st, key)?.uid().to_string()),
+        Some(key) => Some(lookup.parse(key)?),
+        None => None,
+    };
+    let history = history(ctx.ws)?;
+    let st = view_outline(ctx.ws)?;
+    need_tracker(&st)?;
+    let aliases = machine_aliases(&ctx.ws.settings);
+    let wanted = match &target {
+        Some(target) => Some(target.resolve(&st)?.uid().to_string()),
         None => None,
     };
     let mut rows: Vec<_> = history

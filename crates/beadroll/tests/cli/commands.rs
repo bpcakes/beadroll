@@ -1,3 +1,4 @@
+mod by_uid;
 mod claim_endings;
 mod claim_locations;
 pub(crate) mod claim_next;

@@ -8,7 +8,7 @@ use beadroll_core::code::Code;
 
 use crate::error::Error;
 
-pub const POINTS: [&str; 29] = [
+pub const POINTS: [&str; 30] = [
     "ownership.before-publish",
     "ownership.before-transaction",
     "ownership.after-publish-ok",
@@ -37,6 +37,7 @@ pub const POINTS: [&str; 29] = [
     "view.before-load-pending",
     "identity.before-link",
     "recap.before-save",
+    "lock.wait",
     "clock",
 ];
 

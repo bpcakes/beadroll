@@ -217,9 +217,7 @@ fn issues(st: &State) -> Result<Vec<Value>, Failure> {
     let details = st.details_of(issues.iter().copied());
     let mut shown = Vec::with_capacity(issues.len());
     for issue in issues {
-        let mut detail = details.of(issue.hydrated()?).into_fields().into_object();
-        detail.shift_insert(1, "uid".into(), Value::from(issue.uid().to_string()));
-        shown.push(Value::from(detail));
+        shown.push(Value::from(details.of(issue.hydrated()?).into_object()));
     }
     Ok(shown)
 }

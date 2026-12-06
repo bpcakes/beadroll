@@ -157,10 +157,15 @@ Use `--actor NAME` or `BEAD_ACTOR` for an explicit identity. Verify who owns a
 task before taking it over; claims never expire automatically.
 
 For automation, use `--json` and inspect structured error codes such as
-`ALREADY_CLAIMED`. If a write succeeds but bead cannot count unpublished
-events, the result stays on stdout and a warning goes to stderr (`{"warning":
-{"code", "message"}}` under `--json`). Do not repeat a successful write because
-of that warning; follow its repair instructions.
+`ALREADY_CLAIMED`. Issue objects returned by commands such as `create`, `show`,
+`list`, and `ready` include both the display key (`id`) and the permanent `uid`
+(`create --silent --json` omits `uid`, and non-issue rows such as
+`dep list --json` have no `uid`); pass `--by-uid` to resolve every issue
+argument on a command strictly by UID rather than key, even if a key is
+renumbered after sync. If a write succeeds but bead cannot count unpublished
+events, the result stays on stdout and a warning goes to stderr
+(`{"warning": {"code", "message"}}` under `--json`). Do not repeat a successful
+write because of that warning; follow its repair instructions.
 
 A program that shows a tracker reads it with `bead snapshot --json`: what
 `bead info` says of where it lives and syncs, the journal's `frontier`, and
@@ -283,7 +288,9 @@ events under `integrity` without losing them and apply them once upgraded.
 
 An edit made after seeing another is not a conflict, regardless of clock
 differences. Child keys can change after concurrent creation; a key copied
-into a commit message before sync may then refer to another issue.
+into a commit message before sync may then refer to another issue. Automation
+that stores an issue reference should keep its `uid` from `--json` output and
+pass `--by-uid`.
 
 ## Configuration
 

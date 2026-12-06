@@ -340,3 +340,70 @@ fn a_copy_written_otherwise_is_another_content() {
     assert_eq!(journal.events().len(), 1);
     assert_eq!(journal.events()[0].op_name(), "quarantined");
 }
+
+#[test]
+fn causal_past_of_excludes_concurrent_and_later_events_and_rejects_missing_deps() {
+    let eid = |n: u64| EventId::parse(&id(n)).unwrap();
+    let e1 = eid(1);
+    let e2 = eid(2);
+    let e3 = eid(3);
+    let mut journal = Journal::new();
+    let make = |n: u64, deps: &[EventId], replica: &str| {
+        let deps: Vec<String> = deps.iter().map(|d| format!("\"{d}\"")).collect();
+        let text = format!(
+            "{{\"v\":1,\"id\":\"{}\",\"replica\":\"{replica}\",\"deps\":[{}],\
+             \"actor\":{{\"agent\":\"test\",\"thread\":\"t\"}},\"op\":\"init\",\"data\":{{}}}}",
+            id(n),
+            deps.join(",")
+        );
+        parse(text.as_bytes()).unwrap().value
+    };
+    let add = |journal: &mut Journal, n: u64, deps: &[EventId], replica: &str| {
+        journal.add(
+            make(n, deps, replica),
+            replica,
+            &format!("events/{replica}/000001.jsonl"),
+            JournalOrder::Sequenced,
+        );
+    };
+    add(&mut journal, 1, &[], "a");
+    add(&mut journal, 2, &[e1], "a"); // ancestor of e3
+    add(&mut journal, 6, &[e1], "b"); // concurrent with e3
+    add(&mut journal, 3, &[e2], "a"); // target event
+    add(&mut journal, 4, &[e3], "a"); // after target
+
+    let mut past = journal.clone().causal_past_of(e3).expect("causal past");
+    assert_eq!(past.events().keys().copied().collect::<Vec<_>>(), [e1, e2]);
+    // Re-adding a duplicate of one retained event and resettling must preserve all ancestors.
+    past.add(
+        make(2, &[e1], "a"),
+        "a",
+        "events/a/000002.jsonl",
+        JournalOrder::Sequenced,
+    );
+    past.settle();
+    assert_eq!(past.events().keys().copied().collect::<Vec<_>>(), [e1, e2]);
+    assert!(journal.clone().causal_past_of(eid(99)).is_none());
+
+    // Event depending on a missing ancestor cannot produce a complete causal past.
+    add(&mut journal, 5, &[eid(88)], "a");
+    assert!(journal.clone().causal_past_of(eid(5)).is_none());
+
+    // Diamond DAGs are acyclic and include every ancestor once.
+    add(&mut journal, 7, &[e1], "c");
+    add(&mut journal, 8, &[e2, eid(7)], "c");
+    let diamond = journal.clone().causal_past_of(eid(8)).expect("diamond DAG");
+    let mut kept: Vec<_> = diamond.events().keys().copied().collect();
+    kept.sort();
+    assert_eq!(kept, [e1, e2, eid(7)]);
+
+    // Direct self-dependency and transitive cycles must be rejected as invalid history.
+    add(&mut journal, 9, &[eid(9)], "d");
+    assert!(journal.clone().causal_past_of(eid(9)).is_none());
+
+    add(&mut journal, 10, &[eid(11)], "e");
+    add(&mut journal, 11, &[eid(10)], "e");
+    add(&mut journal, 12, &[eid(10)], "e");
+    assert!(journal.clone().causal_past_of(eid(10)).is_none());
+    assert!(journal.causal_past_of(eid(12)).is_none());
+}

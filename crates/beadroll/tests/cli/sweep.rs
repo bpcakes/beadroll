@@ -218,19 +218,23 @@ fn fault_fired(fault: &str, rc: Rc, stalled: FaultProgress) -> bool {
 }
 
 const STALL_FENCED: &str = "#!/bin/sh
-# The first push stalls past the client's timeout, then lets receive-pack try its update; every
+# The first push stalls until the test releases it, then lets receive-pack try its update; every
 # later push (the fence) goes straight through, so the fence lands first and the stalled one loses.
 if mkdir {root}/hook-first 2>/dev/null; then
-  touch {root}/hook-started; sleep {stall}; touch {root}/hook-finished
+  touch {root}/hook-started
+  n=0; while [ ! -f {root}/hook-release ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1)); done
+  touch {root}/hook-finished
 fi
 exit 0
 ";
 
 const STALL_LANDED: &str = "#!/bin/sh
-# The first push stalls past the client's timeout and then lands; every later push (the fence)
+# The first push stalls until the test releases it and then lands; every later push (the fence)
 # waits behind it, so the first one wins and the fence's ref update fails.
 if mkdir {root}/hook-first 2>/dev/null; then
-  touch {root}/hook-started; sleep {stall}; touch {root}/hook-finished; exit 0
+  touch {root}/hook-started
+  n=0; while [ ! -f {root}/hook-release ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1)); done
+  touch {root}/hook-finished; exit 0
 fi
 n=0; while [ ! -f {root}/hook-finished ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1)); done
 sleep 0.3
@@ -238,6 +242,5 @@ exit 0
 ";
 
 const NET_TIMEOUT: &str = "1.0";
-const STALL: &str = "3.5";
 
 const UNCERTAIN: [&str; 3] = ["UNRESOLVED", "REMOTE_UNREACHABLE", "SYNC_CONFLICT"];

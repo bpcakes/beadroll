@@ -13,9 +13,10 @@ pub use counts::{unpublished_count, unpublished_count_from};
 pub use error::Error;
 pub use link::{Link, PublishMode};
 pub use ownership::{
-    Coordinated, Mode, Settled, coordinated, coordinated_until_answered, settle_pending,
+    Coordinated, CoordinatedOrigin, Mode, Settled, coordinated, coordinated_for_answer,
+    coordinated_until_answered, settle_pending,
 };
-pub use receipts::Accepted;
+pub use receipts::{Accepted, AttemptEvent};
 pub use synchronise::{
     NetworkMode, ROUNDS, Synced, adopt_published, destination, pause, publish_soon,
     publish_soon_at, publish_soon_to, refused, synchronise,

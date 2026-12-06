@@ -81,9 +81,9 @@ fn snapshot_says_what_info_says_and_details_every_issue_as_show_does() {
         if issue["id"] == Json::from(done.as_str()) {
             assert!(shown.get("merged").is_some(), "{shown:?}");
             assert!(issue.get("merged").is_none(), "{issue:?}");
-            assert_eq!(without_key(issue, "uid"), without_key(&shown, "merged"));
+            assert_eq!(issue, &without_key(&shown, "merged"));
         } else {
-            assert_eq!(without_key(issue, "uid"), shown);
+            assert_eq!(issue, &shown);
         }
     }
 }

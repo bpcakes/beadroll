@@ -39,6 +39,7 @@ pub(crate) enum Signed {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ArgSpec {
     pub(crate) flags: &'static [&'static str],
+    pub(crate) aliases: &'static [&'static str],
     pub(crate) dest: &'static str,
     pub(crate) metavar: Option<&'static str>,
     pub(crate) nargs: Nargs,
@@ -70,6 +71,7 @@ pub(crate) enum Scope {
 const fn opt(flags: &'static [&'static str], dest: &'static str) -> ArgSpec {
     ArgSpec {
         flags,
+        aliases: &[],
         dest,
         metavar: None,
         nargs: Nargs::One,
@@ -99,6 +101,11 @@ const fn positional(dest: &'static str, nargs: Nargs) -> ArgSpec {
 }
 
 impl ArgSpec {
+    const fn aliases(mut self, names: &'static [&'static str]) -> ArgSpec {
+        self.aliases = names;
+        self
+    }
+
     const fn help(mut self, text: &'static str) -> ArgSpec {
         self.help = Some(text);
         self

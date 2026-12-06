@@ -35,6 +35,11 @@ impl Facts<'_> {
         self.held
             .is_some_and(|held| held["owner"].as_str() != Some(&self.me))
     }
+
+    fn seen_held_by_other(&self) -> bool {
+        let local = &self.seen["claim"];
+        local.truthy() && local["owner"].as_str() != Some(&self.me)
+    }
 }
 
 fn text(value: &Json) -> String {
@@ -73,9 +78,7 @@ impl Run {
             self.judge_claimed(&facts);
         } else if claims && code == Some("ALREADY_CLAIMED") {
             let mine = facts.held.is_none() || !facts.held_by_other();
-            let local = &facts.seen["claim"];
-            let local_other = local.truthy() && local["owner"].as_str() != Some(&facts.me);
-            if mine && !local_other {
+            if mine && !facts.seen_held_by_other() {
                 let why = format!(
                     "refused as already claimed but the remote owner is {}",
                     facts.holder()
@@ -96,6 +99,10 @@ impl Run {
             }
         } else if matches!(verb, "close" | "delete") && succeeded {
             self.judge_ended(&facts, verb);
+        } else if matches!(verb, "close" | "delete") {
+            if let Some(why) = refused_end(&facts) {
+                self.bad(&facts, &why);
+            }
         } else if verb == "sync" && succeeded {
             self.judge_synced(&facts, earlier);
         } else if !succeeded && !code.is_some_and(|code| REFUSALS.contains(&code)) {
@@ -219,6 +226,17 @@ impl Run {
     }
 }
 
+fn refused_end(facts: &Facts<'_>) -> Option<String> {
+    match facts.step.code.as_deref() {
+        Some("CLAIMED_BY_OTHER") if facts.held_by_other() || facts.seen_held_by_other() => None,
+        Some("CLAIMED_BY_OTHER") => Some(format!(
+            "refused as claimed by another but the remote owner is {}",
+            facts.holder()
+        )),
+        _ => Some("unexpected failure".to_owned()),
+    }
+}
+
 fn before_both(facts: &Facts<'_>, earlier: &Earlier) -> Json {
     let mut seen = facts.seen.clone();
     let before = facts.key.and_then(|key| earlier.remote.get(&key));
@@ -239,4 +257,53 @@ fn before_both(facts: &Facts<'_>, earlier: &Earlier) -> Json {
         members.insert("status".to_owned(), status.clone());
     }
     seen
+}
+
+#[test]
+fn a_refused_close_is_checked_against_the_remote() {
+    use beadroll_test_support::json;
+
+    let me = "codex:m1-a1@aaaa0001";
+    let step = |code: &str| Step {
+        step: "R".to_owned(),
+        machine: "m1".to_owned(),
+        thread: "m1-a1".to_owned(),
+        argv: ["close", "sw-x", "--reason", "done"]
+            .map(str::to_owned)
+            .to_vec(),
+        rc: Rc::Exit(1),
+        code: Some(code.to_owned()),
+        ms: 1,
+        out: None,
+        raw: String::new(),
+        err: String::new(),
+    };
+    let other = json!({"owner": "codex:m1-a2@aaaa0001"});
+    let mine = json!({"owner": (me)});
+    let free = json!({});
+    let judged = |step: &Step, held: Option<&Json>, seen: &Json| {
+        refused_end(&Facts {
+            step,
+            me: me.to_owned(),
+            key: Some('X'),
+            issue: None,
+            held,
+            status: Some("open"),
+            seen: json!({"claim": (seen.clone())}),
+        })
+    };
+    let refused = step("CLAIMED_BY_OTHER");
+    assert_eq!(judged(&refused, Some(&other), &free), None);
+    assert_eq!(judged(&refused, None, &other), None, "the actor's own view");
+    let lie = judged(&refused, None, &free).expect("no one else holds it");
+    assert!(lie.contains("remote owner is None"), "{lie}");
+    let own = judged(&refused, Some(&mine), &mine).expect("the actor holds it");
+    assert!(own.contains(me), "{own}");
+    for code in ["NOT_OWNER", "ALREADY_CLAIMED", "VALIDATION"] {
+        assert_eq!(
+            judged(&step(code), Some(&other), &other).as_deref(),
+            Some("unexpected failure"),
+            "{code}"
+        );
+    }
 }

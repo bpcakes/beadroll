@@ -25,6 +25,7 @@ mod show;
 mod snapshot;
 mod statuses;
 mod sync;
+mod targets;
 mod transition;
 mod update;
 
@@ -57,7 +58,7 @@ pub(crate) enum ImportMode {
 
 pub(crate) use args::{
     ContentArgs, Payload, TextValidity, arg_text, arg_texts, encodable, field_args, resolve_arg,
-    rpartition, split_args,
+    rpartition, split_args, split_comma_operands,
 };
 pub(crate) use claims::claims;
 pub(crate) use comments::{CommentArgs, comments};
@@ -82,6 +83,10 @@ pub(crate) use show::show;
 pub(crate) use snapshot::snapshot;
 pub(crate) use statuses::StatusOf;
 pub(crate) use sync::{Expected, sync};
+pub(crate) use targets::{
+    AnswerPolicy, IssueRef, Lookup, coordinated_targets, coordinated_view, parse_uid_arg,
+    parse_uid_os,
+};
 pub(crate) use transition::{Transition, TransitionArgs, transition};
 pub(crate) use update::{UpdateArgs, update};
 
@@ -236,21 +241,21 @@ pub(crate) fn text(value: &OsStr) -> Result<String, Failure> {
         .ok_or_else(|| Failure::new(Code::Validation, "text is not valid UTF-8"))
 }
 
-pub(crate) fn view_of(ws: &Workspace, keys: &[impl AsRef<OsStr>]) -> Result<State, Failure> {
-    texts_of(ws, view_outline(ws)?, keys)
+pub(crate) fn view_of(ws: &Workspace, targets: &[IssueRef]) -> Result<State, Failure> {
+    texts_of(ws, view_outline(ws)?, targets)
 }
 
 pub(crate) fn view_of_written(
     ws: &Workspace,
     st: State,
-    keys: &[impl AsRef<OsStr>],
+    targets: &[IssueRef],
 ) -> Result<State, Failure> {
-    texts_of(ws, pending_listed(ws, st)?, keys)
+    texts_of(ws, pending_listed(ws, st)?, targets)
 }
 
-fn texts_of(ws: &Workspace, st: State, keys: &[impl AsRef<OsStr>]) -> Result<State, Failure> {
-    let uids: Vec<_> = (keys.iter())
-        .filter_map(|key| resolve_arg(&st, key.as_ref()).ok().map(Issue::uid))
+fn texts_of(ws: &Workspace, st: State, targets: &[IssueRef]) -> Result<State, Failure> {
+    let uids: Vec<_> = (targets.iter())
+        .filter_map(|target| target.resolve(&st).ok().map(Issue::uid))
         .collect();
     texts_in(ws, st, uids)
 }

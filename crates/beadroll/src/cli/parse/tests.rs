@@ -265,3 +265,110 @@ fn a_flag_that_makes_a_positional_a_scope_takes_one_value_of_it_at_most() {
     assert!(usage(&["claim"]).contains("<ID>"));
     assert!(usage(&["claim", "--offline"]).contains("<ID>"));
 }
+
+#[test]
+fn by_uid_is_accepted_on_every_issue_command_and_refused_elsewhere() {
+    let uid = "01a11621-e285-7398-ab1c-b9af4864eaa2";
+    for argv in [
+        &["create", "Title", "--by-uid", "--parent", uid][..],
+        &["update", "--by-uid", uid, "--parent", uid],
+        &["claim", "--by-uid", uid],
+        &["claim", "--next", "--by-uid", uid],
+        &["release", "--by-uid", uid],
+        &["takeover", "--by-uid", uid, "-r", "why"],
+        &["close", "--by-uid", uid],
+        &["reopen", "--by-uid", uid],
+        &["delete", "--by-uid", uid],
+        &["show", "--by-uid", uid],
+        &["list", "--by-uid", "--id", uid, "--parent", uid],
+        &["ready", "--by-uid", uid],
+        &["dep", "--by-uid", "add", uid, uid],
+        &["comments", "--by-uid", "add", "--", uid, "decision"],
+        &["log", "--by-uid", uid],
+    ] {
+        let ns = parsed(argv);
+        assert!(ns.flag("by_uid"), "{argv:?}");
+    }
+    let comments = parsed(&["comments", "--by-uid", "add", "--", uid, "decision"]);
+    assert_eq!(texts(&comments, "words"), ["add", uid, "decision"]);
+    for non_issue in [
+        "init", "import", "export", "claims", "blocked", "search", "lint", "sync", "info",
+        "machines", "recap", "help", "prime", "onboard",
+    ] {
+        assert!(
+            usage(&[non_issue, "--by-uid"]).contains("--by-uid"),
+            "{non_issue} unexpectedly accepted --by-uid"
+        );
+    }
+}
+
+#[test]
+fn by_uid_receipts_sign_flag_and_normalize_uid_case() {
+    let lower = "01a11621-e285-7398-ab1c-b9af4864eaa2";
+    let upper = "01A11621-E285-7398-AB1C-B9AF4864EAA2";
+    let parent_upper = "01B22732-F396-7409-BC2D-C0BF5975FBB3";
+    let parent_lower = "01b22732-f396-7409-bc2d-c0bf5975fbb3";
+
+    assert_eq!(
+        parsed(&["claim", "--by-uid", upper]).asked(),
+        parsed(&["claim", "--by-uid", lower]).asked()
+    );
+    assert_eq!(
+        parsed(&["claim", "--by-uid", upper]).asked(),
+        format!(
+            "{{\"by_uid\": true, \"command\": \"claim\", \"ids\": [\"{lower}\"], \
+             \"offline\": false, \"remote\": null}}"
+        )
+    );
+    assert_ne!(
+        parsed(&["claim", "--by-uid", lower]).asked(),
+        parsed(&["claim", lower]).asked()
+    );
+    assert_eq!(
+        parsed(&["claim", "--next"]).asked(),
+        parsed(&["claim", "--next", "--by-uid"]).asked()
+    );
+    assert_ne!(
+        parsed(&["claim", "--next", lower]).asked(),
+        parsed(&["claim", "--next", "--by-uid", lower]).asked()
+    );
+    assert_eq!(
+        parsed(&["claim", "--next", "--by-uid", upper]).asked(),
+        parsed(&["claim", "--next", "--by-uid", lower]).asked()
+    );
+    assert_eq!(
+        parsed(&[
+            "update",
+            "--by-uid",
+            upper,
+            "--parent",
+            parent_upper,
+            "--claim"
+        ])
+        .asked(),
+        parsed(&[
+            "update",
+            "--by-uid",
+            lower,
+            "--parent",
+            parent_lower,
+            "--claim"
+        ])
+        .asked()
+    );
+}
+
+#[test]
+fn dep_cycles_keeps_double_dash_b_abbreviation_alongside_by_uid() {
+    let short = parsed(&["dep", "cycles", "--b"]);
+    assert!(short.flag("blocking_only"));
+    assert!(!short.flag("by_uid"));
+
+    let prefix = parsed(&["dep", "cycles", "--bl"]);
+    assert!(prefix.flag("blocking_only"));
+    assert!(!prefix.flag("by_uid"));
+
+    let by = parsed(&["dep", "--by", "add", "ex-1", "ex-2"]);
+    assert!(by.flag("by_uid"));
+    assert!(!by.flag("blocking_only"));
+}

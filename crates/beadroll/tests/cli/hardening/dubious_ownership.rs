@@ -46,7 +46,7 @@ fn translates(locale: &str) -> bool {
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&probe.stderr);
-    !stderr.trim().is_empty() && !stderr.contains("fatal:")
+    !stderr.trim().is_empty() && !stderr.contains("not a git repository")
 }
 
 fn error(run: &Run) -> (String, String) {
@@ -101,14 +101,13 @@ fn human_error_shows_the_fix_command_readably() {
 }
 
 #[test]
+#[ignore = "needs locales and git's translations: nextest's locales profile runs it"]
 fn reason_survives_a_translated_git() {
     let found = ["de_DE.UTF-8", "fr_FR.UTF-8"]
         .into_iter()
         .find(|name| translates(name));
-    let Some(locale) = found else {
-        eprintln!("skipped: this git has no German or French messages");
-        return;
-    };
+    let locale =
+        found.expect("this git has no German or French messages, or no de_DE.UTF-8 or fr_FR.UTF-8");
     let Some((_sandbox, a)) = refused_checkout(locale) else {
         return;
     };

@@ -8,7 +8,7 @@ use beadroll_test_support::{
     Machine, Sandbox, executable, json_member, parse_json, printed_id, shell_quoted,
 };
 
-use super::{Env, WINNER_IDENTITY, applied, git_is_translated, locales};
+use super::{Env, Setting, WINNER_IDENTITY, applied, git_is_translated, locales};
 use crate::hardening::contains_bytes;
 
 fn lossy(bytes: &[u8]) -> String {
@@ -201,8 +201,7 @@ impl Tokens {
     }
 }
 
-#[test]
-fn git_keeps_the_rejection_tokens_bead_reads_untranslated() {
+fn rejection_tokens(settings: &[(&'static str, Setting)]) {
     let sandbox = crate::sandbox();
     let tokens = Tokens::new(&sandbox);
     let hook = tokens.remote.join("hooks").join("pre-receive");
@@ -215,12 +214,12 @@ fn git_keeps_the_rejection_tokens_bead_reads_untranslated() {
          GIT_DIR={r} git update-ref refs/beads/journal $N $W\nexit 0\n",
         r = shell_quoted(&tokens.remote)
     );
-    for (name, setting) in locales() {
-        let env = applied(&tokens.base, &setting);
-        if name != "C" && !git_is_translated(&env, sandbox.root()) {
-            eprintln!("skipped {name}: git has no translation for {name} on this machine");
-            continue;
-        }
+    for (name, setting) in settings {
+        let env = applied(&tokens.base, setting);
+        assert!(
+            *name == "C" || git_is_translated(&env, sandbox.root()),
+            "git has no translation for {name} on this machine"
+        );
         if let Err(error) = std::fs::remove_file(&hook) {
             assert_eq!(error.kind(), std::io::ErrorKind::NotFound, "{error}");
         }
@@ -234,25 +233,56 @@ fn git_keeps_the_rejection_tokens_bead_reads_untranslated() {
 }
 
 #[test]
+fn git_words_the_rejections_bead_reads_in_the_c_locale() {
+    let control: Vec<_> = locales()
+        .into_iter()
+        .filter(|(name, _)| *name == "C")
+        .collect();
+    assert_eq!(control.len(), 1, "locales() lists the C control");
+    rejection_tokens(&control);
+}
+
+#[test]
+#[ignore = "needs locales and git's translations: nextest's locales profile runs it"]
+fn git_keeps_the_rejection_tokens_bead_reads_untranslated() {
+    let translated: Vec<_> = locales()
+        .into_iter()
+        .filter(|(name, _)| *name != "C")
+        .collect();
+    assert_eq!(
+        translated.len(),
+        5,
+        "the five translated settings the review ran"
+    );
+    rejection_tokens(&translated);
+}
+
+#[test]
+#[ignore = "needs locales and git's translations: nextest's locales profile runs it"]
 fn lost_races_are_recognised_and_retried_under_translated_git() {
     let measured = [
         "LANG=de_DE.UTF-8",
         "LANG=fr_FR.UTF-8",
         "LANGUAGE=de LANG=en_US.UTF-8",
     ];
-    let chosen = locales()
-        .into_iter()
-        .filter(|(name, _)| measured.contains(name));
+    let chosen: Vec<_> = (locales().into_iter())
+        .filter(|(name, _)| measured.contains(name))
+        .collect();
+    assert_eq!(
+        chosen.len(),
+        measured.len(),
+        "locales() lists every one measured"
+    );
     for (name, setting) in chosen {
         let sandbox = crate::sandbox();
         let mut m = Machine::new(&sandbox, "x");
         for (key, value) in &setting {
             m.extra.insert(key.into(), value.into());
         }
-        if !git_is_translated(&m.env(None, "codex"), sandbox.root()) {
-            eprintln!("skipped {name}: git has no translation for {name} on this machine");
-            continue;
-        }
+        assert!(
+            git_is_translated(&m.env(None, "codex"), sandbox.root()),
+            "git has no translation for {name} on this machine"
+        );
         m.bead(["init", "--prefix", "ex"]);
         let key = printed_id(m.bead(["create", "one"]));
         let first = m.cmd(["sync", "--json"]).env("LC_ALL", "C").run();

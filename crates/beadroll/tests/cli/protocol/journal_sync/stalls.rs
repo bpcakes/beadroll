@@ -1,15 +1,15 @@
 use std::time::Duration;
 
-use super::{git_wrapper, setup, two};
+use super::{git_wrapper, setup_with, two};
 use crate::protocol::journal_sync::HookPosition;
-use beadroll_test_support::ProcessGroup;
+use beadroll_test_support::{Gate, ProcessGroup};
 
 const FIVE_SECONDS: Duration = Duration::from_secs(5);
 
 #[test]
 fn slow_push_holds_lock_then_local_writer_completes_without_loss() {
     let sandbox = crate::sandbox();
-    let (a, _) = setup(&sandbox);
+    let (a, _) = setup_with(&sandbox, crate::rust_only);
     two(&sandbox, &a);
     let marker = sandbox.root().join("slow-push");
     a.bead(["create", "before slow push", "--offline"]);
@@ -19,13 +19,13 @@ fn slow_push_holds_lock_then_local_writer_completes_without_loss() {
         .env("PATH", path)
         .spawn(ProcessGroup::Own);
     sync.wait_for(&marker, Duration::from_secs(15));
+    let gate = Gate::new(&sandbox, "lock-wait");
     let writing = a.cmd(["create", "during push", "--offline", "--json"]);
+    let writing = writing.env("BEAD_FAILPOINTS", gate.at("lock.wait"));
     let mut writer = writing.spawn(ProcessGroup::Inherited);
-    std::thread::sleep(Duration::from_millis(300));
-    assert!(
-        writer.poll().is_none(),
-        "writer should wait for the store lock"
-    );
+    // a writer that took the lock without waiting ends first, and fails wait_for
+    writer.wait_for(&gate.ready(), Duration::from_secs(15));
+    gate.open();
     sync.kill().expect("the sync's process group");
     sync.communicate(FIVE_SECONDS);
     let written = writer.communicate(FIVE_SECONDS);
@@ -41,7 +41,7 @@ fn slow_push_holds_lock_then_local_writer_completes_without_loss() {
 #[test]
 fn killed_slow_fetch_does_not_block_local_writer() {
     let sandbox = crate::sandbox();
-    let (a, _) = setup(&sandbox);
+    let (a, _) = setup_with(&sandbox, crate::rust_only);
     two(&sandbox, &a);
     let marker = sandbox.root().join("fetching");
     let path = git_wrapper(&sandbox, "fetch", &marker, HookPosition::Before);
@@ -51,6 +51,7 @@ fn killed_slow_fetch_does_not_block_local_writer() {
         .spawn(ProcessGroup::Own);
     worker.wait_for(&marker, Duration::from_secs(15));
     let writing = a.cmd(["create", "during stalled fetch", "--json"]);
+    let writing = writing.env("BEAD_FAILPOINTS", "lock.wait=exit(97)");
     let result = writing
         .spawn(ProcessGroup::Inherited)
         .communicate(FIVE_SECONDS);

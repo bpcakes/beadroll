@@ -18,12 +18,11 @@ fn translated_locale(sandbox: &Sandbox) -> Option<&'static str> {
 }
 
 #[test]
+#[ignore = "needs locales and git's translations: nextest's locales profile runs it"]
 fn first_sync_and_claim_work_under_a_translated_git() {
     let sandbox = crate::sandbox();
-    let Some(locale) = translated_locale(&sandbox) else {
-        eprintln!("skipped: this git has no German or French messages");
-        return;
-    };
+    let locale = translated_locale(&sandbox)
+        .expect("this git has no German or French messages, or no de_DE.UTF-8 or fr_FR.UTF-8");
     let mut a = Machine::new(&sandbox, "a");
     for (name, value) in [("LANG", locale), ("LC_ALL", locale), ("LANGUAGE", "")] {
         a.extra.insert(name.into(), value.into());

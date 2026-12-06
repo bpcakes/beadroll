@@ -8,12 +8,17 @@ use beadroll_core::text::str_of;
 use beadroll_core::view::{Detail, Merged, icon};
 use beadroll_store::merged_into_default;
 
-use super::{Context, Failure, Line, Outcome, Tone, need_tracker, resolve_arg, view_of, written};
+use super::{Context, Failure, Line, Lookup, Outcome, Tone, need_tracker, view_of, written};
 
-pub(crate) fn show(ctx: &Context<'_>, ids: &[OsString]) -> Result<Outcome, Failure> {
-    let st = view_of(ctx.ws, ids)?;
+pub(crate) fn show(
+    ctx: &Context<'_>,
+    ids: &[OsString],
+    lookup: Lookup,
+) -> Result<Outcome, Failure> {
+    let targets = lookup.parse_all(ids)?;
+    let st = view_of(ctx.ws, &targets)?;
     need_tracker(&st)?;
-    let issues: Vec<_> = ids.iter().map(|key| resolve_arg(&st, key)).collect();
+    let issues: Vec<_> = targets.iter().map(|target| target.resolve(&st)).collect();
     let details = st.details_of(
         issues
             .iter()

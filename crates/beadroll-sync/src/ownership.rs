@@ -11,14 +11,14 @@ use beadroll_store::{
 
 use crate::error::Error;
 use crate::link::{Link, MergeFacts};
-use crate::receipts::{Receipts, RetireAfterSuccess, Settlement, settle};
+use crate::receipts::{Receipts, RecognizedRetry, RetireAfterSuccess, Settlement, settle};
 use crate::synchronise::{ROUNDS, Rebuild, conflict_detail, pause, refused, refused_attempt};
 use crate::tx::{SweptPending, Tx, locked, with_lock_deferred, writing};
 use crate::{NetworkMode, PublishMode};
 
 mod attempt;
-pub use attempt::Coordinated;
-use attempt::{AttemptOutcome, PendingAttempt, Recovery, RecoveryCheck};
+use attempt::{AttemptOutcome, PendingAttempt, RecoveredAttempt, Recovery, RecoveryCheck};
+pub use attempt::{Coordinated, CoordinatedOrigin};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -81,6 +81,18 @@ pub fn coordinated<E: From<Error>>(
     coordinate(ws, actor, network_mode, remote, signature, receipts, build).map(|done| done.mode)
 }
 
+pub fn coordinated_for_answer<E: From<Error>>(
+    ws: &Workspace,
+    actor: &Actor,
+    network_mode: NetworkMode,
+    remote: Option<&OsStr>,
+    signature: &str,
+    build: impl FnMut(&mut Tx<'_>, Mode) -> Result<Mode, E>,
+) -> Result<Coordinated, E> {
+    let receipts = Receipts::KeepRecognized;
+    coordinate(ws, actor, network_mode, remote, signature, receipts, build)
+}
+
 pub fn coordinated_until_answered<E: From<Error>>(
     ws: &Workspace,
     actor: &Actor,
@@ -115,7 +127,6 @@ fn coordinate<E: From<Error>>(
         replica: &replica,
         actor,
         signature,
-        receipts,
     };
     let mut recovery = Recovery::Ready;
     let mut rebuild = Rebuild::Available;
@@ -127,12 +138,13 @@ fn coordinate<E: From<Error>>(
                 lock,
                 &mut link,
                 &request,
+                receipts,
                 tip.as_deref(),
                 &merged.facts,
                 &mut recovery,
             )? {
                 BeforeBuild::Build(stale) => stale,
-                BeforeBuild::Done(answer) => return Ok(answer),
+                BeforeBuild::Done(outcome) => return Ok(outcome),
             };
             let remote_counts =
                 deferred.hold_owned(std::mem::take(&mut merged.facts.remote_counts));
@@ -152,7 +164,7 @@ fn coordinate<E: From<Error>>(
             if prepared.ownership.is_empty() {
                 note_fetched(ws, &remote, named, &remote_counts);
                 stale.retire()?;
-                return Ok(Some(Coordinated::unpushed(answer)));
+                return Ok(RoundOutcome::Done(Coordinated::unpushed(answer)));
             }
             let pending = PendingAttempt::prepare(ws, &prepared.ownership, signature, answer)?;
             let outcome = pending.publish(ws, &mut link, tip.as_deref())?;
@@ -160,22 +172,32 @@ fn coordinate<E: From<Error>>(
                 AttemptOutcome::Confirmed(confirmed) => {
                     let answer = confirmed.finish(stale, receipts)?;
                     published(ws, &mut link, &remote)?;
-                    Ok(Some(answer))
+                    Ok(RoundOutcome::Done(answer))
                 }
                 AttemptOutcome::Refused => Err(refused_attempt(&link).into()),
-                AttemptOutcome::Rejected => Ok(None),
+                AttemptOutcome::Rejected => Ok(RoundOutcome::Retry),
                 AttemptOutcome::Uncertain(attempt) => {
                     recovery = Recovery::Awaiting {
                         attempt,
                         retire: stale,
                     };
-                    Ok(None)
+                    Ok(RoundOutcome::Retry)
                 }
             }
         });
         match round {
-            Ok(Some(answer)) => return Ok(answer),
-            Ok(None) => {}
+            Ok(RoundOutcome::Done(answer)) => return Ok(answer),
+            Ok(RoundOutcome::Recognized(recognized)) => {
+                let validated = recognized.validate().map_err(E::from)?;
+                return locked(ws, || validated.retire(receipts))
+                    .map(Coordinated::recognized)
+                    .map_err(E::from);
+            }
+            Ok(RoundOutcome::Recovered(recovered)) => {
+                let validated = recovered.validate().map_err(E::from)?;
+                return locked(ws, || validated.retire(receipts)).map_err(E::from);
+            }
+            Ok(RoundOutcome::Retry) => {}
             Err(Round::Sync(error)) if rebuild.consume_for_damage(&error) => {
                 locked(ws, || link.rebuild()).map_err(E::from)?;
                 continue;
@@ -193,13 +215,13 @@ struct RequestContext<'a> {
     replica: &'a str,
     actor: &'a Actor,
     signature: &'a str,
-    receipts: Receipts,
 }
 
 fn settle_before_build(
     lock: &WorkspaceLock<'_>,
     link: &mut Link<'_>,
     request: &RequestContext<'_>,
+    receipts: Receipts,
     tip: Option<&str>,
     facts: &MergeFacts,
     recovery: &mut Recovery,
@@ -211,8 +233,13 @@ fn settle_before_build(
             ws.record_commit();
             note_remote_published(ws, request.remote, &facts.remote_counts);
             drop_confirmed_pending(&facts.confirmed_pending)?;
-            let answer = recovered.finish(request.receipts)?;
-            return Ok(BeforeBuild::Done(Some(answer)));
+            let outcome = match receipts {
+                Receipts::Retire | Receipts::KeepRecognized => {
+                    RoundOutcome::Done(recovered.retire_without_events(receipts)?)
+                }
+                Receipts::UntilAnswered => RoundOutcome::Recovered(recovered),
+            };
+            return Ok(BeforeBuild::Done(outcome));
         }
         RecoveryCheck::Unconfirmed(still) => *recovery = still,
     }
@@ -227,11 +254,7 @@ fn settle_before_build(
             ws.record_commit();
             note_remote_published(ws, request.remote, &facts.remote_counts);
             drop_confirmed_pending(&facts.confirmed_pending)?;
-            let accepted = recognized.finish(request.receipts)?;
-            return Ok(BeforeBuild::Done(Some(Coordinated {
-                mode: Mode::Online,
-                accepted,
-            })));
+            return Ok(BeforeBuild::Done(RoundOutcome::Recognized(recognized)));
         }
         Ok(Settlement::New(new)) => {
             drop_confirmed_pending(&facts.confirmed_pending)?;
@@ -244,7 +267,7 @@ fn settle_before_build(
     };
     match settle_pending(lock, link, tip)? {
         Settled::Unresolved => return Err(unresolved(link)),
-        Settled::Moved => return Ok(BeforeBuild::Done(None)),
+        Settled::Moved => return Ok(BeforeBuild::Done(RoundOutcome::Retry)),
         Settled::Clear => {}
     }
     *recovery = Recovery::Ready;
@@ -266,7 +289,7 @@ fn drop_confirmed_pending(paths: &[PathBuf]) -> Result<(), Error> {
     }
 }
 
-type Answered<E> = Result<Option<Coordinated>, Round<E>>;
+type Answered<E> = Result<RoundOutcome, Round<E>>;
 
 enum Round<E> {
     Sync(Error),
@@ -355,9 +378,16 @@ fn note_fetched(
     let _ = ws.save_meta(&[("published", Value::from(published)), place]);
 }
 
+enum RoundOutcome {
+    Done(Coordinated),
+    Recognized(RecognizedRetry),
+    Recovered(RecoveredAttempt),
+    Retry,
+}
+
 enum BeforeBuild {
     Build(RetireAfterSuccess),
-    Done(Option<Coordinated>),
+    Done(RoundOutcome),
 }
 
 enum Connection {

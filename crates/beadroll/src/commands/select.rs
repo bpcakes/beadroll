@@ -1,15 +1,25 @@
+use std::collections::HashSet;
+use std::ffi::OsString;
+
 use beadroll_core::code::Code;
 use beadroll_core::event::{DONE, Field, PARENT_CHILD, status};
+use beadroll_core::id::EventId;
 use beadroll_core::json::{Int, Value};
 use beadroll_core::op::IntegerField;
 use beadroll_core::query::Readiness;
 use beadroll_core::state::{Issue, State, Target};
 
-use std::ffi::OsString;
-
-use super::args::{parse_priority_arg, resolve_arg};
+use super::args::parse_priority_arg;
 use super::statuses::EVERY_STATUS;
-use super::{Failure, Line, Tone, holds_nothing, split_list};
+use super::{Failure, IssueRef, Line, Tone, holds_nothing, issue_not_found, split_list};
+
+#[derive(Default)]
+pub(crate) enum IdFilter {
+    #[default]
+    Any,
+    Keys(Vec<String>),
+    Uids(Vec<EventId>),
+}
 
 #[derive(Default)]
 pub(crate) struct Filters {
@@ -21,8 +31,8 @@ pub(crate) struct Filters {
     pub(crate) priority: Option<OsString>,
     pub(crate) assignee: Option<String>,
     pub(crate) title_contains: Option<String>,
-    pub(crate) id: Vec<String>,
-    pub(crate) parent: Option<OsString>,
+    pub(crate) id: IdFilter,
+    pub(crate) parent: Option<IssueRef>,
     pub(crate) unmatched: bool,
 }
 
@@ -32,6 +42,77 @@ pub(crate) fn select<'s>(st: &'s State, filters: &Filters) -> Result<Vec<&'s Iss
     Ok(items)
 }
 
+struct Criteria<'a> {
+    statuses: Vec<String>,
+    every_status: bool,
+    all: bool,
+    deferred: bool,
+    types: Option<Vec<String>>,
+    labels: Option<Vec<String>>,
+    priority: Option<IntegerField>,
+    assignee: Option<&'a str>,
+    title_needle: Option<String>,
+    keys: Option<HashSet<String>>,
+    parent: Option<Target>,
+}
+
+impl Criteria<'_> {
+    fn matches(&self, issue: &Issue) -> Result<bool, Failure> {
+        let status = issue.status();
+        if !self.statuses.is_empty() && !self.every_status {
+            if !self.statuses.iter().any(|s| s == status) {
+                return Ok(false);
+            }
+        } else if !self.every_status
+            && !self.all
+            && (DONE.contains(&status) || (status == status::DEFERRED && !self.deferred))
+        {
+            return Ok(false);
+        }
+        if let Some(types) = &self.types
+            && !types.iter().any(|t| t == issue.issue_type())
+        {
+            return Ok(false);
+        }
+        if let Some(labels) = &self.labels
+            && !labels.iter().all(|l| issue.labels().contains(l))
+        {
+            return Ok(false);
+        }
+        if self
+            .priority
+            .as_ref()
+            .is_some_and(|priority| issue.priority() != *priority)
+        {
+            return Ok(false);
+        }
+        if let Some(assignee) = self.assignee {
+            let held = issue
+                .read_field(Field::Assignee)?
+                .filter(|value| **value != Value::Null);
+            if held != Some(&Value::from(assignee)) {
+                return Ok(false);
+            }
+        }
+        if let Some(needle) = &self.title_needle
+            && !issue.title().to_lowercase().contains(needle)
+        {
+            return Ok(false);
+        }
+        if let Some(keys) = &self.keys
+            && !keys.contains(issue.key())
+        {
+            return Ok(false);
+        }
+        if let Some(parent) = &self.parent
+            && !issue.deps().contains(parent, PARENT_CHILD)
+        {
+            return Ok(false);
+        }
+        Ok(true)
+    }
+}
+
 pub(super) fn matching<'s>(st: &'s State, filters: &Filters) -> Result<Vec<&'s Issue>, Failure> {
     if filters.assignee.as_deref().is_some_and(holds_nothing) {
         return Err(Failure::new(Code::Validation, "--assignee needs a name"));
@@ -39,12 +120,31 @@ pub(super) fn matching<'s>(st: &'s State, filters: &Filters) -> Result<Vec<&'s I
     let statuses = split_list(&filters.status);
     let every_status = statuses.iter().any(|s| s == EVERY_STATUS);
     let parent = match &filters.parent {
-        Some(key) => Some(Target::Id(resolve_arg(st, key)?.uid())),
+        Some(parent) => Some(Target::Id(parent.resolve(st)?.uid())),
         None => None,
     };
-    let types = split_list(&filters.issue_type);
-    let labels = split_list(&filters.label);
-    let ids = split_list(&filters.id);
+    let by_uid = match &filters.id {
+        IdFilter::Uids(uids) => {
+            let mut seen = HashSet::with_capacity(uids.len());
+            let mut found = Vec::with_capacity(uids.len());
+            for &uid in uids {
+                let issue = st
+                    .issue(uid)
+                    .ok_or_else(|| issue_not_found(uid.to_string().as_bytes()))?;
+                if seen.insert(uid) {
+                    found.push(issue);
+                }
+            }
+            Some(found)
+        }
+        IdFilter::Any | IdFilter::Keys(_) => None,
+    };
+    let types = (!filters.issue_type.is_empty()).then(|| split_list(&filters.issue_type));
+    let labels = (!filters.label.is_empty()).then(|| split_list(&filters.label));
+    let keys = match &filters.id {
+        IdFilter::Keys(keys) => Some(split_list(keys).into_iter().collect()),
+        IdFilter::Any | IdFilter::Uids(_) => None,
+    };
     let priority = match &filters.priority {
         Some(priority) => Some(IntegerField::from(parse_priority_arg(priority)?)),
         None => None,
@@ -52,53 +152,40 @@ pub(super) fn matching<'s>(st: &'s State, filters: &Filters) -> Result<Vec<&'s I
     if filters.unmatched {
         return Ok(Vec::new());
     }
+    let title_needle = filters
+        .title_contains
+        .as_ref()
+        .filter(|needle| !needle.is_empty())
+        .map(|needle| needle.to_lowercase());
+    let criteria = Criteria {
+        statuses,
+        every_status,
+        all: filters.all,
+        deferred: filters.deferred,
+        types,
+        labels,
+        priority,
+        assignee: filters.assignee.as_deref(),
+        title_needle,
+        keys,
+        parent,
+    };
     let mut items = Vec::new();
-    for issue in st.issues() {
-        let status = issue.status();
-        if !statuses.is_empty() && !every_status {
-            if !statuses.iter().any(|s| s == status) {
-                continue;
-            }
-        } else if !every_status
-            && !filters.all
-            && (DONE.contains(&status) || (status == status::DEFERRED && !filters.deferred))
-        {
-            continue;
-        }
-        if !filters.issue_type.is_empty() && !types.iter().any(|t| t == issue.issue_type()) {
-            continue;
-        }
-        if !filters.label.is_empty() && !labels.iter().all(|l| issue.labels().contains(l)) {
-            continue;
-        }
-        if (priority.as_ref()).is_some_and(|priority| issue.priority() != *priority) {
-            continue;
-        }
-        if let Some(assignee) = filters.assignee.as_ref() {
-            let held = issue
-                .read_field(Field::Assignee)?
-                .filter(|value| **value != Value::Null);
-            if held != Some(&Value::from(assignee.as_str())) {
-                continue;
+    match by_uid {
+        Some(found) => {
+            for issue in found {
+                if criteria.matches(issue)? {
+                    items.push(issue);
+                }
             }
         }
-        if let Some(needle) = filters.title_contains.as_ref().filter(|n| !n.is_empty())
-            && !issue
-                .title()
-                .to_lowercase()
-                .contains(&needle.to_lowercase())
-        {
-            continue;
+        None => {
+            for issue in st.issues() {
+                if criteria.matches(issue)? {
+                    items.push(issue);
+                }
+            }
         }
-        if !filters.id.is_empty() && !ids.iter().any(|id| id == issue.key()) {
-            continue;
-        }
-        if let Some(parent) = &parent
-            && !issue.deps().contains(parent, PARENT_CHILD)
-        {
-            continue;
-        }
-        items.push(issue);
     }
     Ok(items)
 }

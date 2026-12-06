@@ -1,12 +1,19 @@
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+use beadroll_core::id::EventId;
 use beadroll_core::json::Value;
+use beadroll_core::op::OpName;
 use beadroll_git::IoError;
-use beadroll_store::{
-    Actor, Workspace, json_text, layout, read, read_attempt, receipt_files, remove,
-};
+use beadroll_store::{Actor, Workspace, json_text, layout, receipt_files, remove};
 
 use crate::error::Error;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SignatureMatch {
+    Matches,
+    Other,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Receipt {
@@ -14,11 +21,16 @@ enum Receipt {
     Malformed,
     Foreign,
     Pending,
-    Settled,
+    Settled(SignatureMatch),
 }
 
 impl Receipt {
-    fn read(actor: &Actor, path: &Path, confirmed_pending: &[PathBuf]) -> Result<Self, Error> {
+    fn read(
+        actor: &Actor,
+        path: &Path,
+        signature: &str,
+        confirmed_pending: &[PathBuf],
+    ) -> Result<Self, Error> {
         let data = match std::fs::read(path) {
             Ok(data) => data,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Self::Gone),
@@ -34,7 +46,12 @@ impl Receipt {
         if twin.exists() && !confirmed_pending.iter().any(|confirmed| confirmed == &twin) {
             return Ok(Self::Pending);
         }
-        Ok(Self::Settled)
+        let matched = if data == signature.as_bytes() {
+            SignatureMatch::Matches
+        } else {
+            SignatureMatch::Other
+        };
+        Ok(Self::Settled(matched))
     }
 }
 
@@ -54,18 +71,13 @@ impl Acceptance {
         }
     }
 
-    fn retirement(
-        self,
-        path: &Path,
-        latest: Option<&Path>,
-        signature: &str,
-    ) -> Result<Retirement, Error> {
+    fn retirement(self, path: &Path, matched: SignatureMatch, latest: Option<&Path>) -> Retirement {
         if latest.is_some_and(|latest| path.file_name() < latest.file_name()) {
-            Ok(Retirement::Now)
-        } else if self == Self::Accepted && read(path)? == signature.as_bytes() {
-            Ok(Retirement::Recognized)
+            Retirement::Now
+        } else if self == Self::Accepted && matched == SignatureMatch::Matches {
+            Retirement::Recognized
         } else {
-            Ok(Retirement::AfterSuccess)
+            Retirement::AfterSuccess
         }
     }
 }
@@ -88,22 +100,30 @@ impl RetireAfterSuccess {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Receipts {
     Retire,
+    KeepRecognized,
     UntilAnswered,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AttemptEvent {
+    pub id: EventId,
+    pub op: OpName,
+    pub issue: EventId,
 }
 
 #[derive(Debug)]
 pub struct Accepted {
-    attempt: PathBuf,
+    events: Vec<AttemptEvent>,
     receipt: PathBuf,
 }
 
 impl Accepted {
-    pub(crate) fn new(attempt: PathBuf, receipt: PathBuf) -> Accepted {
-        Accepted { attempt, receipt }
+    pub(crate) fn new(events: Vec<AttemptEvent>, receipt: PathBuf) -> Accepted {
+        Accepted { events, receipt }
     }
 
-    pub fn events(&self) -> Vec<Value> {
-        read_attempt(&self.attempt, None)
+    pub fn events(&self) -> &[AttemptEvent] {
+        &self.events
     }
 
     pub fn retire(self) -> Result<(), Error> {
@@ -112,21 +132,121 @@ impl Accepted {
     }
 }
 
+pub(crate) fn summarize_events(events: &[Value], origin: &str) -> Result<Vec<AttemptEvent>, Error> {
+    if events.is_empty() {
+        return Err(Error::Unresolved(format!(
+            "the accepted attempt is empty ({origin})"
+        )));
+    }
+    let mut summary = Vec::with_capacity(events.len());
+    for event in events {
+        let Some(id) = event
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(EventId::parse)
+        else {
+            return Err(Error::Unresolved(format!(
+                "the accepted attempt has an event without a valid id ({origin})"
+            )));
+        };
+        let Some(op) = event
+            .get("op")
+            .and_then(Value::as_str)
+            .and_then(OpName::from_name)
+        else {
+            return Err(Error::Unresolved(format!(
+                "the accepted attempt has an unknown operation ({origin})"
+            )));
+        };
+        if op == OpName::Init {
+            continue;
+        }
+        let Some(issue) = event
+            .get("issue")
+            .and_then(Value::as_str)
+            .and_then(EventId::parse)
+        else {
+            return Err(Error::Unresolved(format!(
+                "the accepted attempt has an event without a valid issue UID ({origin})"
+            )));
+        };
+        summary.push(AttemptEvent { id, op, issue });
+    }
+    if summary.is_empty() {
+        return Err(Error::Unresolved(format!(
+            "the accepted attempt names no issue ({origin})"
+        )));
+    }
+    Ok(summary)
+}
+
+pub(crate) fn read_validated_attempt(path: &Path) -> Result<Vec<AttemptEvent>, Error> {
+    let data = std::fs::read(path).map_err(|error| IoError::at(&error, path))?;
+    let origin = path.display().to_string();
+    let mut problems = Vec::new();
+    let events = beadroll_core::journal::read_attempt(&data, &origin, Some(&mut problems));
+    if let Some(problem) = problems.first() {
+        return Err(Error::Unresolved(format!(
+            "the accepted attempt could not be read ({}: {})",
+            problem.origin, problem.problem
+        )));
+    }
+    let expected_id = path
+        .file_stem()
+        .and_then(OsStr::to_str)
+        .and_then(EventId::parse);
+    let first_id = events
+        .first()
+        .and_then(|event| event.get("id"))
+        .and_then(Value::as_str)
+        .and_then(EventId::parse);
+    if expected_id.is_none() || first_id != expected_id {
+        return Err(Error::Unresolved(format!(
+            "the accepted attempt does not match its receipt filename ({origin})"
+        )));
+    }
+    summarize_events(&events, &origin)
+}
+
 pub(crate) struct RecognizedRetry {
     accepted: PathBuf,
     attempt: PathBuf,
     retire: Vec<PathBuf>,
 }
 
+pub(crate) struct ValidatedRetry {
+    accepted: PathBuf,
+    events: Vec<AttemptEvent>,
+    retire: Vec<PathBuf>,
+}
+
 impl RecognizedRetry {
+    pub(crate) fn validate(self) -> Result<ValidatedRetry, Error> {
+        let events = read_validated_attempt(&self.attempt)?;
+        Ok(ValidatedRetry {
+            accepted: self.accepted,
+            events,
+            retire: self.retire,
+        })
+    }
+
+    #[cfg(test)]
     pub(crate) fn finish(self, receipts: Receipts) -> Result<Option<Accepted>, Error> {
+        self.validate()?.retire(receipts)
+    }
+}
+
+impl ValidatedRetry {
+    pub(crate) fn retire(self, receipts: Receipts) -> Result<Option<Accepted>, Error> {
         forget(&self.retire)?;
         match receipts {
             Receipts::Retire => {
                 remove(&self.accepted)?;
                 Ok(None)
             }
-            Receipts::UntilAnswered => Ok(Some(Accepted::new(self.attempt, self.accepted))),
+            Receipts::KeepRecognized | Receipts::UntilAnswered => {
+                Ok(Some(Accepted::new(self.events, self.accepted)))
+            }
         }
     }
 }
@@ -158,30 +278,30 @@ pub(crate) fn settle(
     let mut retire_now = Vec::new();
     let mut settled = Vec::new();
     for path in receipt_files(ws) {
-        let receipt = Receipt::read(actor, &path, confirmed_pending)?;
+        let receipt = Receipt::read(actor, &path, signature, confirmed_pending)?;
         match receipt {
             Receipt::Malformed => retire_now.push(path),
             Receipt::Gone | Receipt::Foreign | Receipt::Pending => {}
-            Receipt::Settled => settled.push(path),
+            Receipt::Settled(matched) => settled.push((path, matched)),
         }
     }
     let claims = ws.events_dir.join(replica).join(layout::CLAIMS);
     let settled: Vec<_> = settled
         .into_iter()
-        .map(|path| {
+        .map(|(path, matched)| {
             let acceptance = Acceptance::read(&claims, &path);
-            (path, acceptance)
+            (path, matched, acceptance)
         })
         .collect();
     let latest = settled
         .iter()
         .rev()
-        .find(|(_, receipt)| *receipt == Acceptance::Accepted)
-        .map(|(path, _)| path.as_path());
+        .find(|(_, _, receipt)| *receipt == Acceptance::Accepted)
+        .map(|(path, _, _)| path.as_path());
     let mut recognized = None;
     let mut retire_after = RetireAfterSuccess::default();
-    for (path, receipt) in &settled {
-        match receipt.retirement(path, latest, signature)? {
+    for (path, matched, receipt) in &settled {
+        match receipt.retirement(path, *matched, latest) {
             Retirement::Now => retire_now.push(path.clone()),
             Retirement::Recognized => recognized = Some(path.clone()),
             Retirement::AfterSuccess => retire_after.0.push(path.clone()),
@@ -226,66 +346,4 @@ pub(crate) fn forget_receipts(ws: &Workspace, actor: &Value) -> Result<(), Error
 }
 
 #[cfg(test)]
-mod tests {
-    use beadroll_core::code::Code;
-    use beadroll_core::json::{Format, write};
-    use beadroll_store::{Actor, layout};
-    use beadroll_test_support::{Sandbox, built_bead, json};
-
-    use super::{Receipts, Settlement, settle};
-    use crate::testing::store;
-
-    #[test]
-    fn a_recognised_retry_keeps_its_accepted_receipt_when_retiring_newer_receipts_fails() {
-        let sandbox = Sandbox::new(built_bead());
-        let ws = store(&sandbox, "receipt-order");
-        let replica = "aaaa0001";
-        let actor = Actor::writable(json!({"agent": "codex", "thread": "retry-order"}));
-        let signature = write(
-            &json!({"actor": (actor.value.clone()), "args": {"command": "claim"}, "request": null}),
-            Format::SORTED_ASCII,
-        )
-        .unwrap();
-        let accepted_id = "0190a8a2-5e9a-7000-8000-000000000001";
-        let newer_id = "ffffffff-ffff-7fff-8fff-ffffffffffff";
-        let claims = ws.events_dir.join(replica).join(layout::CLAIMS);
-        let pending = ws.dir.join("pending");
-        std::fs::create_dir_all(&claims).unwrap();
-        std::fs::create_dir_all(&pending).unwrap();
-        std::fs::write(claims.join(format!("{accepted_id}.json")), b"{}\n").unwrap();
-        let accepted = pending.join(format!("{accepted_id}.command"));
-        let newer = pending.join(format!("{newer_id}.command"));
-        std::fs::write(&accepted, signature.as_bytes()).unwrap();
-        std::fs::write(&newer, signature.as_bytes()).unwrap();
-
-        let Settlement::Accepted(recognized) = settle(&ws, replica, &actor, &signature, &[])
-            .expect("settle recognises accepted receipt")
-        else {
-            panic!("expected Settlement::Accepted");
-        };
-        assert!(
-            accepted.exists(),
-            "settle must keep the matching accepted receipt on disk until cleanup finishes"
-        );
-
-        std::fs::remove_file(&newer).unwrap();
-        std::fs::create_dir(&newer).unwrap();
-        let error = recognized
-            .finish(Receipts::Retire)
-            .expect_err("failing to retire newer receipt returns IO");
-        assert_eq!(error.code(), Code::Io);
-        assert!(
-            accepted.exists(),
-            "matching accepted receipt must survive a failed cleanup of newer receipts"
-        );
-
-        std::fs::remove_dir(&newer).unwrap();
-        let Settlement::Accepted(recognized_again) =
-            settle(&ws, replica, &actor, &signature, &[]).expect("retry still recognises receipt")
-        else {
-            panic!("expected Settlement::Accepted on retry");
-        };
-        (recognized_again.finish(Receipts::Retire)).expect("cleanup succeeds");
-        assert!(!accepted.exists());
-    }
-}
+mod tests;

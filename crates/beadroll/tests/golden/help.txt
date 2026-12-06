@@ -42,6 +42,8 @@ Flags       --json                 anywhere, for machine output; errors are
                                    NO_COLOR), always or never
             --offline              record locally only; a claim made so is
                                    provisional
+            --by-uid               resolve every issue argument by UID rather
+                                   than key
             --                     ends options
 Help        help COMMAND           one command's page, as bead COMMAND --help
                                    shows it
@@ -131,6 +133,9 @@ Flags
   --offline
     record locally only; a claim made so
     is provisional
+  --by-uid
+    resolve every issue argument by UID
+    rather than key
   --
     ends options
 Help
@@ -170,6 +175,7 @@ Flags       --json                 anywhere, for machine output; errors are {"er
             --actor NAME           to name yourself
             --color WHEN           auto (the default: on a terminal, unless NO_COLOR), always or never
             --offline              record locally only; a claim made so is provisional
+            --by-uid               resolve every issue argument by UID rather than key
             --                     ends options
 Help        help COMMAND           one command's page, as bead COMMAND --help shows it
             --version              this bead's version
@@ -307,6 +313,8 @@ Flags       --json                 anywhere, for machine output; errors are
                                    NO_COLOR), always or never
             --offline              record locally only; a claim made so is
                                    provisional
+            --by-uid               resolve every issue argument by UID rather
+                                   than key
             --                     ends options
 Help        help COMMAND           one command's page, as bead COMMAND --help
                                    shows it
@@ -357,6 +365,8 @@ Flags       --json                 anywhere, for machine output; errors are
                                    NO_COLOR), always or never
             --offline              record locally only; a claim made so is
                                    provisional
+            --by-uid               resolve every issue argument by UID rather
+                                   than key
             --                     ends options
 Help        help COMMAND           one command's page, as bead COMMAND --help
                                    shows it
@@ -543,6 +553,8 @@ Options:
           issues it depends on, comma-separated (below)
       --silent
           print only the new id
+      --by-uid
+          resolve every issue argument by UID rather than key
       --offline
           record locally only; the next sync or online command publishes it
   -h, --help
@@ -604,6 +616,8 @@ Options:
           issues it depends on, comma-separated (below)
       --silent
           print only the new id
+      --by-uid
+          resolve every issue argument by UID rather than key
       --offline
           record locally only; the next sync or online command publishes it
   -h, --help
@@ -669,6 +683,8 @@ Options:
           a label to remove (repeat it or use commas)
       --set-labels <LABELS>
           replace every label with these, comma-separated
+      --by-uid
+          resolve every issue argument by UID rather than key
       --offline
           do not contact the remote; a claim made this way is provisional
       --remote <REMOTE>
@@ -730,6 +746,8 @@ Options:
           a label to remove (repeat it or use commas)
       --set-labels <LABELS>
           replace every label with these, comma-separated
+      --by-uid
+          resolve every issue argument by UID rather than key
       --offline
           do not contact the remote; a claim made this way is provisional
       --remote <REMOTE>
@@ -757,6 +775,7 @@ Arguments:
 Options:
       --next             claim the first issue `bead ready [ID]` would list,
                          judged on what the remote has now, and print it in full
+      --by-uid           resolve every issue argument by UID rather than key
       --offline          do not contact the remote; a claim made this way is
                          provisional
       --remote <REMOTE>  coordination remote (name or URL) for this call
@@ -782,6 +801,7 @@ Arguments:
 Options:
       --next             claim the first issue `bead ready [ID]` would list,
                          judged on what the remote has now, and print it in full
+      --by-uid           resolve every issue argument by UID rather than key
       --offline          do not contact the remote; a claim made this way is
                          provisional
       --remote <REMOTE>  coordination remote (name or URL) for this call
@@ -805,6 +825,7 @@ Arguments:
 
 Options:
   -r, --reason <REASON>  why, for whoever takes it next
+      --by-uid           resolve every issue argument by UID rather than key
       --offline          do not contact the remote; a claim made this way is
                          provisional
       --remote <REMOTE>  coordination remote (name or URL) for this call
@@ -828,6 +849,7 @@ Arguments:
 
 Options:
   -r, --reason <REASON>  why, for whoever takes it next
+      --by-uid           resolve every issue argument by UID rather than key
       --offline          do not contact the remote; a claim made this way is
                          provisional
       --remote <REMOTE>  coordination remote (name or URL) for this call
@@ -851,6 +873,7 @@ Arguments:
 
 Options:
   -r, --reason <REASON>  required: why, and what you checked first
+      --by-uid           resolve every issue argument by UID rather than key
       --offline          refused: a takeover is only ever coordinated online
       --remote <REMOTE>  coordination remote (name or URL) for this call
   -h, --help             Print help
@@ -873,6 +896,7 @@ Arguments:
 
 Options:
   -r, --reason <REASON>  required: why, and what you checked first
+      --by-uid           resolve every issue argument by UID rather than key
       --offline          refused: a takeover is only ever coordinated online
       --remote <REMOTE>  coordination remote (name or URL) for this call
   -h, --help             Print help
@@ -929,6 +953,7 @@ Options:
   -r, --reason <REASON>  recorded with it: what was done, or why
       --recursive        close everything beneath each ID too, children first
       --force            act on an issue someone else has claimed
+      --by-uid           resolve every issue argument by UID rather than key
       --offline          do not contact the remote; a claim made this way is
                          provisional
       --remote <REMOTE>  coordination remote (name or URL) for this call
@@ -954,6 +979,7 @@ Options:
   -r, --reason <REASON>  recorded with it: what was done, or why
       --recursive        close everything beneath each ID too, children first
       --force            act on an issue someone else has claimed
+      --by-uid           resolve every issue argument by UID rather than key
       --offline          do not contact the remote; a claim made this way is
                          provisional
       --remote <REMOTE>  coordination remote (name or URL) for this call
@@ -978,6 +1004,7 @@ Arguments:
 Options:
   -r, --reason <REASON>  recorded with it: what was done, or why
       --force            act on an issue someone else has claimed
+      --by-uid           resolve every issue argument by UID rather than key
       --offline          do not contact the remote; a claim made this way is
                          provisional
       --remote <REMOTE>  coordination remote (name or URL) for this call
@@ -1002,6 +1029,7 @@ Arguments:
 Options:
   -r, --reason <REASON>  recorded with it: what was done, or why
       --force            act on an issue someone else has claimed
+      --by-uid           resolve every issue argument by UID rather than key
       --offline          do not contact the remote; a claim made this way is
                          provisional
       --remote <REMOTE>  coordination remote (name or URL) for this call
@@ -1026,6 +1054,7 @@ Arguments:
 Options:
   -r, --reason <REASON>  recorded with it: what was done, or why
       --force            act on an issue someone else has claimed
+      --by-uid           resolve every issue argument by UID rather than key
       --offline          do not contact the remote; a claim made this way is
                          provisional
       --remote <REMOTE>  coordination remote (name or URL) for this call
@@ -1050,6 +1079,7 @@ Arguments:
 Options:
   -r, --reason <REASON>  recorded with it: what was done, or why
       --force            act on an issue someone else has claimed
+      --by-uid           resolve every issue argument by UID rather than key
       --offline          do not contact the remote; a claim made this way is
                          provisional
       --remote <REMOTE>  coordination remote (name or URL) for this call
@@ -1072,7 +1102,8 @@ Arguments:
   <ID>...  issue ids, in full or without the prefix
 
 Options:
-  -h, --help  Print help
+      --by-uid  resolve every issue argument by UID rather than key
+  -h, --help    Print help
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
@@ -1091,7 +1122,8 @@ Arguments:
   <ID>...  issue ids, in full or without the prefix
 
 Options:
-  -h, --help  Print help
+      --by-uid  resolve every issue argument by UID rather than key
+  -h, --help    Print help
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
@@ -1120,6 +1152,8 @@ Options:
   -p, --priority <PRIORITY>    only this priority, 0 to 4
       --assignee <ASSIGNEE>    only issues assigned to ASSIGNEE
       --limit <N>              at most N issues (default 50; 0 lists all)
+      --by-uid                 resolve every issue argument by UID rather than
+                               key
   -h, --help                   Print help
 
 Global options:
@@ -1149,6 +1183,8 @@ Options:
   -p, --priority <PRIORITY>    only this priority, 0 to 4
       --assignee <ASSIGNEE>    only issues assigned to ASSIGNEE
       --limit <N>              at most N issues (default 50; 0 lists all)
+      --by-uid                 resolve every issue argument by UID rather than
+                               key
   -h, --help                   Print help
 
 Global options:
@@ -1176,6 +1212,7 @@ Options:
   -p, --priority <PRIORITY>  only this priority, 0 to 4
       --assignee <ASSIGNEE>  only issues assigned to ASSIGNEE
       --limit <N>            at most N issues (default: all)
+      --by-uid               resolve every issue argument by UID rather than key
   -h, --help                 Print help
 
 Global options:
@@ -1203,6 +1240,7 @@ Options:
   -p, --priority <PRIORITY>  only this priority, 0 to 4
       --assignee <ASSIGNEE>  only issues assigned to ASSIGNEE
       --limit <N>            at most N issues (default: all)
+      --by-uid               resolve every issue argument by UID rather than key
   -h, --help                 Print help
 
 Global options:
@@ -1296,6 +1334,7 @@ Arguments:
 Options:
       --type <TYPE>    the dependency's type, for add and remove (below)
       --blocking-only  cycles: blocks dependencies only
+      --by-uid         resolve every issue argument by UID rather than key
       --offline        record locally only; the next sync or online command
                        publishes it
   -h, --help           Print help
@@ -1329,6 +1368,7 @@ Arguments:
 Options:
       --type <TYPE>    the dependency's type, for add and remove (below)
       --blocking-only  cycles: blocks dependencies only
+      --by-uid         resolve every issue argument by UID rather than key
       --offline        record locally only; the next sync or online command
                        publishes it
   -h, --help           Print help
@@ -1364,6 +1404,7 @@ Options:
   -f, --file <FILE>      the comment's text, read from FILE (- for standard
                          input)
       --author <AUTHOR>  the author recorded, when it is not you
+      --by-uid           resolve every issue argument by UID rather than key
       --offline          record locally only; the next sync or online command
                          publishes it
   -h, --help             Print help
@@ -1392,6 +1433,7 @@ Options:
   -f, --file <FILE>      the comment's text, read from FILE (- for standard
                          input)
       --author <AUTHOR>  the author recorded, when it is not you
+      --by-uid           resolve every issue argument by UID rather than key
       --offline          record locally only; the next sync or online command
                          publishes it
   -h, --help             Print help
@@ -1492,6 +1534,7 @@ Arguments:
 Options:
       --limit <N>  the last N events (default 30; 0: all; -N: all but the first
                    N)
+      --by-uid     resolve every issue argument by UID rather than key
   -h, --help       Print help
 
 Global options:
@@ -1513,6 +1556,7 @@ Arguments:
 Options:
       --limit <N>  the last N events (default 30; 0: all; -N: all but the first
                    N)
+      --by-uid     resolve every issue argument by UID rather than key
   -h, --help       Print help
 
 Global options:
@@ -1852,6 +1896,9 @@ Options:
           comma-separated (below)
       --silent
           print only the new id
+      --by-uid
+          resolve every issue argument
+          by UID rather than key
       --offline
           record locally only; the next
           sync or online command
@@ -1914,6 +1961,9 @@ Options:
       --limit <N>
           at most N issues (default:
           all)
+      --by-uid
+          resolve every issue argument
+          by UID rather than key
   -h, --help
           Print help
 
@@ -2015,6 +2065,9 @@ Flags
   --offline
     record locally only; a claim made so
     is provisional
+  --by-uid
+    resolve every issue argument by UID
+    rather than key
   --
     ends options
 Help

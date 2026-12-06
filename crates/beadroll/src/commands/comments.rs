@@ -8,8 +8,8 @@ use beadroll_core::text::{str_of, strip};
 use beadroll_sync::writing_spent;
 
 use super::{
-    Context, Failure, Line, Outcome, arg_text, encodable, holds_nothing, need_tracker, read_utf8,
-    resolve_arg, view_of, written,
+    Context, Failure, Line, Lookup, Outcome, arg_text, encodable, holds_nothing, need_tracker,
+    read_utf8, view_of, written,
 };
 use crate::commands::args::TextValidity;
 
@@ -21,6 +21,7 @@ pub(crate) struct CommentArgs {
     pub(crate) message: Option<OsString>,
     pub(crate) file: Option<OsString>,
     pub(crate) author: Option<OsString>,
+    pub(crate) lookup: Lookup,
 }
 
 pub(crate) fn comments(ctx: &Context<'_>, args: &CommentArgs) -> Result<Outcome, Failure> {
@@ -44,9 +45,10 @@ pub(crate) fn comments(ctx: &Context<'_>, args: &CommentArgs) -> Result<Outcome,
     if words.len() != 1 || args.message.is_some() || args.file.is_some() || args.author.is_some() {
         return Err(Failure::new(Code::Validation, USAGE));
     }
-    let st = view_of(ctx.ws, &[key])?;
+    let target = args.lookup.parse(key)?;
+    let st = view_of(ctx.ws, std::slice::from_ref(&target))?;
     need_tracker(&st)?;
-    let comments = st.comments(resolve_arg(&st, key)?.hydrated()?);
+    let comments = st.comments(target.resolve(&st)?.hydrated()?);
     let mut lines: Vec<Line> = Vec::new();
     let mut result = Vec::with_capacity(comments.len());
     for comment in comments {
@@ -104,6 +106,7 @@ fn add(
             "",
         ));
     }
+    let target = args.lookup.parse(key)?;
     let (text, valid) = match (&args.message, &args.file) {
         (Some(message), _) if !message.is_empty() => arg_text(message),
         (_, Some(file)) if !file.is_empty() => (
@@ -130,7 +133,7 @@ fn add(
         let (uid, issue_key) = {
             let st = tx.state()?;
             need_tracker(st)?;
-            let issue = resolve_arg(st, key)?;
+            let issue = target.resolve(st)?;
             (issue.uid().to_string(), issue.key().to_owned())
         };
         let data = Fields::new()
