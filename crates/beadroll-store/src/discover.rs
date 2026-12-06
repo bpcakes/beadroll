@@ -7,8 +7,8 @@ use crate::layout;
 use beadroll_core::json::{Object, Value};
 use beadroll_core::text::repr_str;
 use beadroll_git::{
-    Fact, Git, IoError, Object as GitObject, Output, batch_answers, is_local_path,
-    normalize_remote, realpath,
+    Fact, Git, IoError, Object as GitObject, Output, batch_answers, exists, is_local_path,
+    normalize_remote, realpath, safe_display_remote, strip_text_bytes,
 };
 use sha2::{Digest as _, Sha256};
 
@@ -303,19 +303,15 @@ pub fn find_workspace(settings: &Arc<Settings>) -> Result<Workspace, Error> {
     let cwd = &settings.cwd;
     let normalized =
         (!origin.is_empty()).then(|| normalize_remote(&anchored(&origin, root.as_deref()), cwd));
-    let name: Option<OsString> = match &normalized {
-        Some(normalized) => {
-            let bytes = normalized.as_bytes();
-            let last = bytes
-                .iter()
-                .rposition(|b| *b == b'/')
-                .map_or(bytes, |at| &bytes[at + 1..]);
-            Some(OsString::from(String::from_utf8_lossy(last).into_owned()))
-        }
-        None => root
-            .as_ref()
+    let checkout_name = || {
+        root.as_ref()
             .and_then(|root| root.file_name())
-            .map(OsStr::to_owned),
+            .map(OsStr::to_owned)
+    };
+    let name: Option<OsString> = if origin.is_empty() {
+        checkout_name()
+    } else {
+        origin_name(&origin, root.as_deref(), cwd).or_else(checkout_name)
     };
     let derived = normalized
         .as_ref()
@@ -360,6 +356,28 @@ pub fn find_workspace(settings: &Arc<Settings>) -> Result<Workspace, Error> {
         None
     };
     Ok(ws)
+}
+
+fn origin_name(origin: &OsStr, root: Option<&Path>, cwd: &Path) -> Option<OsString> {
+    let anchored = anchored(origin, root);
+    let trimmed = strip_text_bytes(anchored.as_bytes());
+    let local = trimmed.starts_with(b"/")
+        || (trimmed.len() >= 8
+            && trimmed[..7].eq_ignore_ascii_case(b"file://")
+            && trimmed[7] == b'/')
+        || exists(OsStr::from_bytes(trimmed), cwd);
+    let normalized = if local {
+        normalize_remote(&anchored, cwd)
+    } else {
+        let safe = safe_display_remote(OsStr::from_bytes(trimmed))?;
+        normalize_remote(OsStr::from_bytes(&safe.bytes), cwd)
+    };
+    let bytes = normalized.as_bytes();
+    let last = bytes
+        .iter()
+        .rposition(|b| *b == b'/')
+        .map_or(bytes, |at| &bytes[at + 1..]);
+    (!last.is_empty()).then(|| OsString::from(String::from_utf8_lossy(last).into_owned()))
 }
 
 fn local_id(settings: &Settings) -> Result<String, Error> {
@@ -417,5 +435,35 @@ mod tests {
     fn derived_ids_are_known_by_their_shape() {
         assert!(derived_shaped("0123456789abcdef") && derived_shaped("local-0123456789ab"));
         assert!(!derived_shaped("0123456789ABCDEF") && !derived_shaped("local-x"));
+    }
+
+    #[test]
+    fn origin_name_strips_url_queries_and_keeps_local_names() {
+        let cwd = Path::new("/nonexistent-cwd");
+        let name = |url: &str| {
+            origin_name(OsStr::new(url), None, cwd).map(|name| name.into_string().unwrap())
+        };
+        assert_eq!(
+            name("https://example.invalid/org/repo.git?token=base64/partofsecret"),
+            Some("repo".into())
+        );
+        assert_eq!(
+            name("https://example.invalid/org/repo.git?token=sample"),
+            Some("repo".into())
+        );
+        assert_eq!(
+            name("https://example.invalid/org/repo.git#frag/ment"),
+            Some("repo".into())
+        );
+        assert_eq!(
+            name("https://user:pass/word@example.invalid/org/repo.git?token=a/b"),
+            Some("repo".into())
+        );
+        assert_eq!(name("/nonexistent/repo#7"), Some("repo#7".into()));
+        assert_eq!(name("file:///nonexistent/repo#7"), Some("repo#7".into()));
+        assert_eq!(
+            name("https:/demo:secret@example.invalid/org/repo.git"),
+            None
+        );
     }
 }

@@ -3,7 +3,7 @@ use std::os::unix::ffi::OsStrExt as _;
 
 use beadroll_core::code::Code;
 use beadroll_core::text::repr_bytes;
-use beadroll_git::{remote_digest, strip_text_bytes, without_password, without_query};
+use beadroll_git::{Redaction, remote_digest, safe_display_remote};
 use beadroll_sync::synchronise;
 
 use super::{Context, Failure, Outcome};
@@ -111,48 +111,9 @@ fn expect_ref(actual: &str, expected: Option<&OsStr>) -> Result<(), Failure> {
 }
 
 fn shown_actual_remote(raw: &OsStr) -> Option<String> {
-    let bytes = raw.as_bytes();
-    if bytes != strip_text_bytes(bytes) {
-        return None;
-    }
-    let (clean, dropped_authority) = without_password(raw);
-    let (shown, dropped_query) = without_query(clean.as_bytes());
-    if has_unparsed_credentials(shown) {
-        return None;
-    }
-    Some(if dropped_authority || dropped_query {
-        format!("{} (credentials omitted)", repr_bytes(shown))
-    } else {
-        repr_bytes(shown)
+    let safe = safe_display_remote(raw)?;
+    Some(match safe.redaction {
+        Redaction::Omitted => format!("{} (credentials omitted)", repr_bytes(&safe.bytes)),
+        Redaction::Clean => repr_bytes(&safe.bytes),
     })
-}
-
-fn has_unparsed_credentials(bytes: &[u8]) -> bool {
-    if let Some(scheme_end) = bytes.windows(3).position(|w| w == b"://") {
-        let prefix = &bytes[..scheme_end];
-        let rest = &bytes[scheme_end + 3..];
-        let authority_end = rest.iter().position(|b| *b == b'/').unwrap_or(rest.len());
-        let authority = &rest[..authority_end];
-        if let Some(at) = authority.iter().rposition(|b| *b == b'@') {
-            let scheme = prefix
-                .windows(2)
-                .position(|w| w == b"::")
-                .map_or(prefix, |sep| &prefix[sep + 2..]);
-            if scheme.eq_ignore_ascii_case(b"http")
-                || scheme.eq_ignore_ascii_case(b"https")
-                || authority[..at].contains(&b':')
-            {
-                return true;
-            }
-        }
-    } else if !bytes.starts_with(b"/")
-        && let Some(at) = bytes.iter().rposition(|b| *b == b'@')
-        && bytes[..at].contains(&b':')
-    {
-        return true;
-    }
-    bytes
-        .iter()
-        .position(|b| *b == b'?')
-        .is_some_and(|query| bytes[query + 1..].contains(&b'='))
 }

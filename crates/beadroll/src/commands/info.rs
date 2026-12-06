@@ -6,7 +6,7 @@ use beadroll_core::metadata::Metadata;
 use beadroll_core::projection::Projection;
 use beadroll_core::state::{Integrity, Rename, State};
 use beadroll_core::text::{printed_text, repr_bytes, str_of};
-use beadroll_git::{remote_digest, without_query};
+use beadroll_git::{remote_digest, safe_display_remote};
 use beadroll_store::{
     Endpoint, Error as StoreError, MetadataRead, Workspace, dir_entries, load_pending, projection,
     replica_id, segment_files, tracked_config_warning,
@@ -112,14 +112,14 @@ fn remote_value(endpoint: &Result<Option<Endpoint>, StoreError>) -> Value {
 
 pub(super) fn snapshot_remote_value(endpoint: &Result<Option<Endpoint>, StoreError>) -> Value {
     match endpoint {
-        Ok(Some(remote)) => {
-            let (shown, _) = without_query(remote.url.as_bytes());
-            match std::str::from_utf8(shown) {
+        Ok(Some(remote)) if !remote.url.is_empty() => match safe_display_remote(&remote.url) {
+            Some(safe) => match std::str::from_utf8(&safe.bytes) {
                 Ok(text) => Value::from(text),
-                Err(_) => Value::from(format!("unknown (non-utf8: {})", repr_bytes(shown))),
-            }
-        }
-        Ok(None) => Value::Null,
+                Err(_) => Value::from(format!("unknown (non-utf8: {})", repr_bytes(&safe.bytes))),
+            },
+            None => Value::Null,
+        },
+        Ok(_) => Value::Null,
         Err(error) => Value::from(format!("unknown ({})", error.code().as_str())),
     }
 }
@@ -147,23 +147,6 @@ pub(super) fn name_shown(ws: &Workspace, meta: &Metadata, st: &State) -> Value {
             .name
             .as_ref()
             .map_or(Value::Null, |n| Value::from(printed_text(n.as_bytes()))),
-    }
-}
-
-pub(super) fn snapshot_name_shown(ws: &Workspace, meta: &Metadata, st: &State) -> Value {
-    match name_shown(ws, meta, st) {
-        Value::Str(name) => {
-            let trimmed = match name.find(['?', '#']) {
-                Some(cut) => name[..cut].strip_suffix(".git").unwrap_or(&name[..cut]),
-                None => &name,
-            };
-            if trimmed.is_empty() {
-                Value::Null
-            } else {
-                Value::from(trimmed)
-            }
-        }
-        other => other,
     }
 }
 

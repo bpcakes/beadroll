@@ -1,10 +1,11 @@
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
-use std::sync::Arc;
 
 use beadroll_core::json::Value;
 use beadroll_core::metadata::Metadata;
-use beadroll_git::{is_local_path, normalize_remote, realpath, without_password, without_query};
+use beadroll_git::{
+    is_local_path, normalize_remote, realpath, safe_display_remote, without_password,
+};
 
 use super::Workspace;
 use crate::MetadataRead;
@@ -153,15 +154,11 @@ impl Workspace {
         self.endpoint_with_remembered(self.remembered_remote())
     }
 
-    pub fn endpoint_from_meta(
-        &self,
-        meta: Result<Arc<Metadata>, Error>,
-    ) -> Result<Option<Endpoint>, Error> {
+    pub fn endpoint_from_meta(&self, meta: &Metadata) -> Result<Option<Endpoint>, Error> {
         if let Some(typed) = self.settings.var("BEAD_REMOTE") {
             return self.resolve_endpoint(typed, RemoteSource::Typed).map(Some);
         }
-        let remembered = meta.and_then(|meta| self.remembered_remote_in(&meta));
-        self.endpoint_with_remembered(remembered)
+        self.endpoint_with_remembered(self.remembered_remote_in(meta))
     }
 
     fn endpoint_with_remembered(
@@ -180,15 +177,22 @@ impl Workspace {
         if let (Some(tracked), Some(used)) = (&tracked, &used)
             && !self.same_choice(tracked, used)?
         {
-            let tracked_clean = without_password(tracked).0;
-            let (tracked_shown, _) = without_query(tracked_clean.as_bytes());
-            let (used_shown, _) = without_query(used.as_bytes());
+            let tracked_shown = safe_display_remote(tracked)
+                .map(|safe| String::from_utf8_lossy(&safe.bytes).into_owned());
+            let used_shown = safe_display_remote(used)
+                .map(|safe| String::from_utf8_lossy(&safe.bytes).into_owned());
+            let detail = match (tracked_shown, used_shown) {
+                (Some(tracked), Some(used)) => format!(
+                    ".beadroll.json names coordination remote {tracked}, but this tracker already \
+                     coordinates through {used}"
+                ),
+                _ => ".beadroll.json names a different coordination remote than this tracker \
+                      already coordinates through"
+                    .to_owned(),
+            };
             return Err(Error::Config(format!(
-                ".beadroll.json names coordination remote {}, but this tracker already coordinates \
-                 through {}; change it deliberately with `bead sync --remote` or `bead init \
-                 --tracked --remote`",
-                String::from_utf8_lossy(tracked_shown),
-                String::from_utf8_lossy(used_shown),
+                "{detail}; change it deliberately with `bead sync --remote` or `bead init \
+                 --tracked --remote`"
             )));
         }
         match tracked.or(used) {

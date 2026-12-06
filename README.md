@@ -167,9 +167,11 @@ A program that shows a tracker reads it with `bead snapshot --json`: what
 every issue as `bead show` details it (without the checkout-derived `merged`
 status on closed issues), each with a `uid` that stays with the issue when a
 sync renames its key. It is one read of the journal. A program polling
-`bead info --json` between snapshots should check both the journal state
-(`frontier`, `events`, `waiting_events`, `pending_ownership`, `integrity`) and
-the tracker metadata (`remote_id`, `ref`, `name`, `last_sync`). To guard against
+`bead info --json` between snapshots should check the journal state
+(`frontier`, `events`, `waiting_events`, `pending_ownership`, `integrity`), the
+tracker metadata (`remote_id`, `ref`, `name`, `last_sync`), and the optional
+`unpublished` count (treating its appearance, change, or disappearance as a
+change). To guard against
 the checkout switching to another configured remote or ref before syncing, it
 passes `bead sync --expect-remote REMOTE_ID --expect-ref REF` using the
 snapshot's opaque `remote_id` (which omits query credentials and works for

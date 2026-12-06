@@ -12,7 +12,7 @@ use beadroll_store::{
 };
 use beadroll_sync::unpublished_count_from;
 
-use super::info::{pending_ids, remote_id_value, snapshot_name_shown, snapshot_remote_value};
+use super::info::{name_shown, pending_ids, remote_id_value, snapshot_remote_value};
 use super::{Context, Failure, Outcome, OutputMode, need_tracker};
 
 const CONSISTENT_READS: usize = 4;
@@ -48,7 +48,7 @@ pub(crate) fn snapshot(ctx: &Context<'_>) -> Result<Outcome, Failure> {
         "path".into(),
         Value::from(printed_text(ws.dir.as_os_str().as_bytes())),
     );
-    result.insert("name".into(), snapshot_name_shown(ws, &meta, &st));
+    result.insert("name".into(), name_shown(ws, &meta, &st));
     result.insert("prefix".into(), st.prefix().cloned().unwrap_or(Value::Null));
     result.insert("remote".into(), remote);
     result.insert("remote_id".into(), remote_id);
@@ -108,12 +108,8 @@ fn load_projection(ws: &Workspace, output: OutputMode) -> Result<Sourced, Failur
 }
 
 fn read_meta(ws: &Workspace) -> Result<ReadMeta, Failure> {
-    let meta_strict = ws.metadata(MetadataRead::Strict);
-    let meta = match &meta_strict {
-        Ok(meta) => Arc::clone(meta),
-        Err(_) => Arc::default(),
-    };
-    let endpoint = ws.endpoint_from_meta(meta_strict);
+    let meta = ws.metadata(MetadataRead::Strict)?;
+    let endpoint = ws.endpoint_from_meta(&meta);
     let unpublished = match &endpoint {
         Ok(Some(ep)) if !ep.url.is_empty() => unpublished_count_from(ws, ep, &meta)?,
         _ => None,

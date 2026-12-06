@@ -5,11 +5,80 @@ use std::path::Path;
 use crate::path::{exists, realpath};
 use crate::text::is_space;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Redaction {
+    Clean,
+    Omitted,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SafeRemote {
+    pub bytes: Vec<u8>,
+    pub redaction: Redaction,
+}
+
+pub fn safe_display_remote(raw: &OsStr) -> Option<SafeRemote> {
+    let bytes = raw.as_bytes();
+    if bytes != strip_text_bytes(bytes) {
+        return None;
+    }
+    let (clean, dropped_authority) = without_password(raw);
+    let (shown, dropped_query) = without_query(clean.as_bytes());
+    if has_unparsed_credentials(shown) {
+        return None;
+    }
+    let redaction = if dropped_authority || dropped_query {
+        Redaction::Omitted
+    } else {
+        Redaction::Clean
+    };
+    Some(SafeRemote {
+        bytes: shown.to_vec(),
+        redaction,
+    })
+}
+
+fn has_unparsed_credentials(bytes: &[u8]) -> bool {
+    if let Some((prefix_end, scheme)) = scheme_prefix(bytes) {
+        let rest = &bytes[prefix_end..];
+        let authority_end = rest.iter().position(|b| *b == b'/').unwrap_or(rest.len());
+        let authority = &rest[..authority_end];
+        if let Some(at) = authority.iter().rposition(|b| *b == b'@')
+            && (scheme.eq_ignore_ascii_case(b"http")
+                || scheme.eq_ignore_ascii_case(b"https")
+                || authority[..at].contains(&b':'))
+        {
+            return true;
+        }
+    } else {
+        if bytes.windows(3).any(|w| w == b"://") && bytes.contains(&b'@') {
+            return true;
+        }
+        if !bytes.starts_with(b"/")
+            && let Some(at) = bytes.iter().rposition(|b| *b == b'@')
+            && bytes[..at].contains(&b':')
+        {
+            return true;
+        }
+        if !is_local_path(OsStr::from_bytes(bytes)) && bytes.contains(&b'?') {
+            return true;
+        }
+    }
+    bytes
+        .iter()
+        .position(|b| *b == b'?')
+        .is_some_and(|query| bytes[query + 1..].contains(&b'='))
+}
+
 pub fn without_query(bytes: &[u8]) -> (&[u8], bool) {
     let Some(scheme_end) = bytes.windows(3).position(|w| w == b"://") else {
         return (bytes, false);
     };
     let after_scheme = scheme_end + 3;
+    if bytes[..scheme_end].eq_ignore_ascii_case(b"file") && bytes[after_scheme..].starts_with(b"/")
+    {
+        return (bytes, false);
+    }
     let Some(cut) = bytes[after_scheme..]
         .iter()
         .position(|b| matches!(b, b'?' | b'#'))
@@ -309,5 +378,58 @@ mod tests {
     fn bytes_that_are_not_text_survive_strip_and_lower() {
         assert_eq!(strip_text_bytes(b" \xff A \xfe "), b"\xff A \xfe");
         assert_eq!(lowercase_text_bytes(b"A\xffB\xce\xa3"), b"a\xffb\xcf\x82");
+    }
+
+    #[test]
+    fn safe_display_remote_redacts_urls_and_withholds_unparsed_credentials() {
+        let show = |url: &str| {
+            safe_display_remote(OsStr::new(url))
+                .map(|safe| (String::from_utf8(safe.bytes).unwrap(), safe.redaction))
+        };
+        assert_eq!(
+            show("https://example.invalid/org/repo.git?token=base64/secret"),
+            Some((
+                "https://example.invalid/org/repo.git".into(),
+                Redaction::Omitted
+            ))
+        );
+        assert_eq!(
+            show("https://user:pass@example.invalid/org/repo.git"),
+            Some((
+                "https://example.invalid/org/repo.git".into(),
+                Redaction::Omitted
+            ))
+        );
+        assert_eq!(
+            show("ssh://git:pass@example.invalid/org/repo.git"),
+            Some((
+                "ssh://git@example.invalid/org/repo.git".into(),
+                Redaction::Omitted
+            ))
+        );
+        assert_eq!(
+            show("file:///tmp/repo#7"),
+            Some(("file:///tmp/repo#7".into(), Redaction::Clean))
+        );
+        assert_eq!(
+            show("/tmp/repo#7"),
+            Some(("/tmp/repo#7".into(), Redaction::Clean))
+        );
+        assert_eq!(
+            show("git@host.example:org/repo.git"),
+            Some(("git@host.example:org/repo.git".into(), Redaction::Clean))
+        );
+        for unsafe_url in [
+            " https://user:secret@example.invalid/org/repo.git",
+            "https://user:secret@example.invalid/org/repo.git ",
+            "https:/demo:secret@example.invalid/org/repo.git",
+            "bad https://user:pass/word@example.invalid/org/repo.git",
+            "a::b::https://token@example.invalid/org/repo.git",
+            "user:secret@host.example:org/repo.git",
+            "example.invalid/org/repo.git?access_token=secret",
+            "https:/example.invalid/org/repo.git?bare_secret",
+        ] {
+            assert_eq!(show(unsafe_url), None, "{unsafe_url}");
+        }
     }
 }
