@@ -61,7 +61,8 @@ impl ExactEntryCache {
             Lookup::Present => Ok(EntryPresence::Present),
             Lookup::Conflict(other) => Err(case_conflict_error(parent, expected, other)),
             Lookup::Absent => {
-                if std::fs::symlink_metadata(parent.join(expected)).is_err() {
+                let target = parent.join(expected);
+                if !target_exists(&target)? {
                     return Ok(EntryPresence::Absent);
                 }
                 let refreshed = read_dir_names(parent)?;
@@ -73,7 +74,7 @@ impl ExactEntryCache {
                     Lookup::Present => Ok(EntryPresence::Present),
                     Lookup::Conflict(other) => Err(case_conflict_error(parent, expected, other)),
                     Lookup::Absent => {
-                        if std::fs::symlink_metadata(parent.join(expected)).is_ok() {
+                        if target_exists(&target)? {
                             Err(alias_error(parent, expected))
                         } else {
                             Ok(EntryPresence::Absent)
@@ -90,14 +91,15 @@ pub fn check_exact_entry(parent: &Path, expected: &str) -> Result<EntryPresence,
         ScanOutcome::Present => Ok(EntryPresence::Present),
         ScanOutcome::Conflict(other) => Err(case_conflict_error(parent, expected, &other)),
         ScanOutcome::Absent => {
-            if std::fs::symlink_metadata(parent.join(expected)).is_err() {
+            let target = parent.join(expected);
+            if !target_exists(&target)? {
                 return Ok(EntryPresence::Absent);
             }
             match scan_dir_for_entry(parent, expected)? {
                 ScanOutcome::Present => Ok(EntryPresence::Present),
                 ScanOutcome::Conflict(other) => Err(case_conflict_error(parent, expected, &other)),
                 ScanOutcome::Absent => {
-                    if std::fs::symlink_metadata(parent.join(expected)).is_ok() {
+                    if target_exists(&target)? {
                         Err(alias_error(parent, expected))
                     } else {
                         Ok(EntryPresence::Absent)
@@ -110,10 +112,17 @@ pub fn check_exact_entry(parent: &Path, expected: &str) -> Result<EntryPresence,
 
 pub fn check_exact_leaf(parent: &Path, expected: &str) -> Result<EntryPresence, Error> {
     let target = parent.join(expected);
-    match std::fs::symlink_metadata(&target) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(EntryPresence::Absent),
-        Err(error) => Err(IoError::at(&error, &target).into()),
-        Ok(_) => check_exact_entry(parent, expected),
+    if !target_exists(&target)? {
+        return Ok(EntryPresence::Absent);
+    }
+    check_exact_entry(parent, expected)
+}
+
+pub(crate) fn target_exists(path: &Path) -> Result<bool, Error> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(IoError::at(&error, path).into()),
     }
 }
 
@@ -207,5 +216,30 @@ mod tests {
             cache.check(dir.path(), "claims").unwrap(),
             EntryPresence::Present
         );
+    }
+
+    #[test]
+    fn non_searchable_directory_propagates_permission_denied_instead_of_absent() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("0000aa01");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o400)).unwrap();
+        let probe = std::fs::symlink_metadata(folder.join("claims"));
+        if probe
+            .as_ref()
+            .is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied)
+        {
+            let err = check_exact_entry(&folder, "claims").unwrap_err();
+            assert_eq!(err.code().as_str(), "IO");
+            assert!(err.to_string().contains("claims"), "{err}");
+
+            let mut cache = ExactEntryCache::default();
+            let err = cache.check(&folder, "claims").unwrap_err();
+            assert_eq!(err.code().as_str(), "IO");
+            assert!(err.to_string().contains("claims"), "{err}");
+        }
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
 }

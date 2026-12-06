@@ -208,7 +208,7 @@ pub fn list_tree(
 pub struct TreeListing {
     pub files: Vec<TreeEntry>,
     pub subtrees: HashMap<Vec<u8>, String>,
-    pub has_duplicates: bool,
+    pub non_canonical: bool,
 }
 
 pub fn list_tree_with_subtrees(
@@ -248,13 +248,13 @@ fn walk_tree_with_limit<E>(
         trees: HashMap::new(),
         rows: Vec::new(),
         subtrees: HashMap::new(),
-        has_duplicates: false,
+        non_canonical: false,
     };
     listing.walk(&root.data, max_depth)?;
     Ok(TreeListing {
         files: listing.rows,
         subtrees: listing.subtrees,
-        has_duplicates: listing.has_duplicates,
+        non_canonical: listing.non_canonical,
     })
 }
 
@@ -276,7 +276,7 @@ struct Listing<F> {
     trees: HashMap<String, Vec<u8>>,
     rows: Vec<TreeEntry>,
     subtrees: HashMap<Vec<u8>, String>,
-    has_duplicates: bool,
+    non_canonical: bool,
 }
 
 impl<E, F: FnMut(&str) -> Result<Object, E>> Listing<F> {
@@ -290,13 +290,18 @@ impl<E, F: FnMut(&str) -> Result<Object, E>> Listing<F> {
         };
         let mut seen = HashSet::with_capacity(entries.len());
         let mut owned = Vec::with_capacity(entries.len());
-        for entry in entries {
+        let mut previous: Option<&Entry<'_>> = None;
+        for entry in &entries {
             if entry.mode > 0o177777 {
                 return Err(WalkError::Malformed);
             }
-            if !seen.insert(entry.name) {
-                self.has_duplicates = true;
+            if !seen.insert(entry.name)
+                || previous
+                    .is_some_and(|prev| git_entry_cmp(prev, entry) != std::cmp::Ordering::Less)
+            {
+                self.non_canonical = true;
             }
+            previous = Some(entry);
             owned.push(OwnedEntry {
                 mode: entry.mode,
                 name: entry.name.to_vec(),
@@ -330,7 +335,7 @@ impl<E, F: FnMut(&str) -> Result<Object, E>> Listing<F> {
                 return Err(WalkError::TooDeep);
             }
             if self.subtrees.insert(path.clone(), oid.clone()).is_some() {
-                self.has_duplicates = true;
+                self.non_canonical = true;
             }
             let entries = if let Some(cached) = self.trees.get(&oid).cloned() {
                 self.parse_entries(&cached)?
@@ -359,6 +364,24 @@ struct Entry<'a> {
     mode: u32,
     name: &'a [u8],
     oid: &'a [u8],
+}
+
+fn git_entry_cmp(a: &Entry<'_>, b: &Entry<'_>) -> std::cmp::Ordering {
+    let len = a.name.len().min(b.name.len());
+    a.name[..len].cmp(&b.name[..len]).then_with(|| {
+        let next = |entry: &Entry<'_>| {
+            entry
+                .name
+                .get(len)
+                .copied()
+                .unwrap_or(if entry.mode & 0o170000 == 0o040000 {
+                    b'/'
+                } else {
+                    0
+                })
+        };
+        next(a).cmp(&next(b))
+    })
 }
 
 fn is_safe_entry_name(name: &[u8]) -> bool {

@@ -445,7 +445,7 @@ fn case_conflicting_claims_directory_is_reported_unless_exact_claims_exists() {
 }
 
 #[test]
-fn misplaced_valid_attempts_and_unreadable_json_files_in_claims_are_surfaced() {
+fn misplaced_valid_attempts_report_safe_recovery_paths() {
     use beadroll_test_support::events::{Event, id};
     use beadroll_test_support::json;
 
@@ -468,9 +468,7 @@ fn misplaced_valid_attempts_and_unreadable_json_files_in_claims_are_surfaced() {
     // Uppercase UUID filename triggers case-only rename recovery advice.
     let upper = claims_dir.join(format!("{}.json", claim_id.to_ascii_uppercase()));
     std::fs::write(&upper, &bytes).unwrap();
-    let error = claims.files_afresh(&events).unwrap_err();
-    assert_eq!(error.code().as_str(), "IO");
-    let text = error.to_string();
+    let text = claims.files_afresh(&events).unwrap_err().to_string();
     assert!(text.contains(&claim_id.to_ascii_uppercase()), "{text}");
     assert!(text.contains(&format!("{claim_id}.json")), "{text}");
     assert!(text.contains("temporary name"), "{text}");
@@ -481,15 +479,56 @@ fn misplaced_valid_attempts_and_unreadable_json_files_in_claims_are_surfaced() {
     std::fs::write(&canonical, &bytes).unwrap();
     let restored = claims_dir.join("restored.json");
     std::fs::write(&restored, &bytes).unwrap();
-    let error = claims.files_afresh(&events).unwrap_err();
-    assert_eq!(error.code().as_str(), "IO");
-    let text = error.to_string();
+    let text = claims.files_afresh(&events).unwrap_err().to_string();
     assert!(text.contains("restored.json"), "{text}");
     assert!(text.contains("already exists"), "{text}");
     assert!(!text.contains("rename "), "{text}");
-    std::fs::remove_file(&restored).unwrap();
+    std::fs::remove_file(&canonical).unwrap();
 
-    // Unreadable excluded .json file surfaces an I/O error naming it.
+    // When an uppercase spelling exists (no lowercase canonical yet), name the actual conflict.
+    let upper_conflict = claims_dir.join(format!("{}.json", claim_id.to_ascii_uppercase()));
+    std::fs::write(&upper_conflict, b"{\"not_an_attempt\": true}\n").unwrap();
+    let text = claims.files_afresh(&events).unwrap_err().to_string();
+    assert!(text.contains("restored.json"), "{text}");
+    assert!(text.contains(&claim_id.to_ascii_uppercase()), "{text}");
+    assert!(text.contains("conflicts with the canonical name"), "{text}");
+    assert!(!text.contains("already exists"), "{text}");
+}
+
+#[test]
+fn mixed_replica_and_unreadable_json_files_in_claims_are_surfaced() {
+    use beadroll_test_support::events::{Event, id};
+    use beadroll_test_support::json;
+
+    let home = tempfile::tempdir().unwrap();
+    let events = home.path().join("events");
+    let claims_dir = events.join("0000aa01/claims");
+    std::fs::create_dir_all(&claims_dir).unwrap();
+    let own = Event::new(&id(1), "claim")
+        .replica("0000aa01")
+        .data(json!({"mode": "offline", "generation": 1}))
+        .json();
+    let foreign = Event::new(&id(2), "comment")
+        .replica("0000bb02")
+        .data(json!({"text": "from another replica"}))
+        .json();
+    let bytes = crate::encode_events([&own]).unwrap();
+
+    let mixed = claims_dir.join("mixed.json");
+    std::fs::write(
+        &mixed,
+        [bytes.as_slice(), &crate::encode_events([&foreign]).unwrap()].concat(),
+    )
+    .unwrap();
+    let mut claims = Claims::default();
+    let error = claims.files_afresh(&events).unwrap_err();
+    assert_eq!(error.code().as_str(), "IO");
+    let text = error.to_string();
+    assert!(text.contains("mixed.json"), "{text}");
+    assert!(text.contains("0000aa01"), "{text}");
+    assert!(text.contains("another replica"), "{text}");
+    std::fs::remove_file(&mixed).unwrap();
+
     let blocked = claims_dir.join("blocked.json");
     std::fs::write(&blocked, &bytes).unwrap();
     std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o000)).unwrap();

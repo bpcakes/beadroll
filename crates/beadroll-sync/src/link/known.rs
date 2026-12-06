@@ -15,7 +15,7 @@ pub(super) struct KnownObjects {
     listed: HashMap<String, ListedEntry>,
     manifest_seen: bool,
     manifest_regular: bool,
-    duplicate_listed: bool,
+    non_canonical_listed: bool,
     trees: HashMap<Vec<u8>, String>,
 }
 
@@ -34,7 +34,7 @@ impl KnownObjects {
 
     pub(super) fn listed_manifest(&mut self, mode: u32) {
         if self.manifest_seen {
-            self.duplicate_listed = true;
+            self.non_canonical_listed = true;
         }
         self.manifest_seen = true;
         self.manifest_regular = mode == REGULAR_BLOB;
@@ -46,12 +46,12 @@ impl KnownObjects {
             .insert(path, ListedEntry { oid, mode })
             .is_some()
         {
-            self.duplicate_listed = true;
+            self.non_canonical_listed = true;
         }
     }
 
-    pub(super) fn mark_duplicate_listed(&mut self) {
-        self.duplicate_listed = true;
+    pub(super) fn mark_non_canonical(&mut self) {
+        self.non_canonical_listed = true;
     }
 
     pub(super) fn finish_listing(&mut self, tip: &str) {
@@ -60,7 +60,7 @@ impl KnownObjects {
 
     pub(super) fn matches_listed(&self, tip: &str, blobs: &BTreeMap<String, String>) -> bool {
         self.manifest_regular
-            && !self.duplicate_listed
+            && !self.non_canonical_listed
             && self.listed_tip.as_deref() == Some(tip)
             && self.listed.len() == blobs.len()
             && blobs.iter().all(|(path, sha)| {
@@ -83,7 +83,7 @@ impl KnownObjects {
         self.listed.clear();
         self.manifest_seen = false;
         self.manifest_regular = false;
-        self.duplicate_listed = false;
+        self.non_canonical_listed = false;
         self.forget_trees();
     }
 

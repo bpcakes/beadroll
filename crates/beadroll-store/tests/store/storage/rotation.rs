@@ -260,29 +260,84 @@ fn misplaced_events_in_an_unnumbered_jsonl_file_are_surfaced_with_recovery_targe
         assert!(text.contains("1 journal event"), "{text}");
     }
 
-    // When 999999.jsonl is last, no fresh higher-sorting segment exists: advise append-only, never rename.
+    // When 999999.jsonl is last with a whole tail, advise append-only, never rename.
     std::fs::write(folder.join("999999.jsonl"), b"").unwrap();
     let append_only = segment_files(&ws).unwrap_err().to_string();
     assert!(append_only.contains("999999.jsonl"), "{append_only}");
     assert!(append_only.contains("do not overwrite"), "{append_only}");
     assert!(!append_only.contains("rename"), "{append_only}");
 
-    // When 000001.JSONL itself case-aliases the only unused slot 000001.jsonl, advise case-only rename without removal.
-    std::fs::remove_file(folder.join("000001.jsonl")).unwrap();
-    std::fs::remove_file(folder.join("999999.jsonl")).unwrap();
-    std::fs::remove_file(&notes).unwrap();
+    // When 999999.jsonl has a torn or unterminated tail, advise preserving both files until repaired.
+    std::fs::write(folder.join("999999.jsonl"), b"{\"torn").unwrap();
+    let torn_dest = segment_files(&ws).unwrap_err().to_string();
+    assert!(torn_dest.contains("999999.jsonl"), "{torn_dest}");
+    assert!(torn_dest.contains("preserve both files"), "{torn_dest}");
+    assert!(torn_dest.contains("tail is repaired"), "{torn_dest}");
+}
+
+#[test]
+fn misplaced_segment_recovery_preserves_order_and_surfaces_unreadable_files() {
+    let root = tempfile::tempdir().unwrap();
+    let ws = Workspace::new(
+        crate::settings(root.path(), &[]),
+        "rotation",
+        None,
+        None,
+        Object::new(),
+    )
+    .unwrap();
+    let replica = "0000aa01";
+    let folder = ws.events_dir.join(replica);
+    std::fs::create_dir_all(&folder).unwrap();
+    let created = Event::new(&id(2), "create")
+        .replica(replica)
+        .deps(&[&id(1)])
+        .data(json!({"key": "ex-1", "fields": {"title": "trapped"}}))
+        .json();
+    let bytes = encode_events([&created]).unwrap();
+
+    // Case-misnamed 000001.JSONL beside 000002.jsonl restores to 000001.jsonl (not 000003.jsonl).
+    std::fs::write(folder.join("000002.jsonl"), b"").unwrap();
     let upper = folder.join("000001.JSONL");
-    std::fs::write(&upper, encode_events([&created]).unwrap()).unwrap();
+    std::fs::write(&upper, &bytes).unwrap();
     let case_only = segment_files(&ws).unwrap_err().to_string();
     assert!(case_only.contains("000001.JSONL"), "{case_only}");
     assert!(case_only.contains("000001.jsonl"), "{case_only}");
+    assert!(!case_only.contains("000003.jsonl"), "{case_only}");
     assert!(case_only.contains("temporary name"), "{case_only}");
     assert!(!case_only.contains("remove"), "{case_only}");
 
-    // Unreadable excluded .jsonl files must surface an I/O error naming the file instead of being silently skipped.
+    // When both 000001.jsonl and 000001.JSONL coexist (case-sensitive FS), do not suggest end-append.
+    let canonical_first = folder.join("000001.jsonl");
+    if std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&canonical_first)
+        .is_ok()
+    {
+        let ambiguous = segment_files(&ws).unwrap_err().to_string();
+        assert!(ambiguous.contains("000001.jsonl"), "{ambiguous}");
+        assert!(ambiguous.contains("preserve both files"), "{ambiguous}");
+        assert!(!ambiguous.contains("000003.jsonl"), "{ambiguous}");
+        std::fs::remove_file(&canonical_first).unwrap();
+    }
+
+    // Non-case-variant sorting before existing segments must not suggest appending at the end.
     std::fs::remove_file(&upper).unwrap();
+    let early = folder.join("000001a.jsonl");
+    std::fs::write(&early, &bytes).unwrap();
+    let manual_order = segment_files(&ws).unwrap_err().to_string();
+    assert!(manual_order.contains("000001a.jsonl"), "{manual_order}");
+    assert!(
+        manual_order.contains("do not append it at the end"),
+        "{manual_order}"
+    );
+    std::fs::remove_file(&early).unwrap();
+    std::fs::remove_file(folder.join("000002.jsonl")).unwrap();
+
+    // Unreadable excluded .jsonl files must surface an I/O error naming the file instead of being silently skipped.
     let blocked = folder.join("notes.jsonl");
-    std::fs::write(&blocked, encode_events([&created]).unwrap()).unwrap();
+    std::fs::write(&blocked, &bytes).unwrap();
     std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o000)).unwrap();
     if std::fs::File::open(&blocked).is_err() {
         let error = segment_files(&ws).unwrap_err();

@@ -135,8 +135,8 @@ impl Link<'_> {
             match list_tree_with_subtrees(&mut self.helpers.objects, &commit) {
                 Ok(listing) => {
                     self.known.listed_trees(listing.subtrees);
-                    if listing.has_duplicates {
-                        self.known.mark_duplicate_listed();
+                    if listing.non_canonical {
+                        self.known.mark_non_canonical();
                     }
                     return Ok(listing.files);
                 }
@@ -160,8 +160,8 @@ impl Link<'_> {
         match walk_tree_with_subtrees(&root_object, |oid| self.read_tree_object(tip, oid)) {
             Ok(listing) => {
                 self.known.listed_trees(listing.subtrees);
-                if listing.has_duplicates {
-                    self.known.mark_duplicate_listed();
+                if listing.non_canonical {
+                    self.known.mark_non_canonical();
                 }
                 Ok(listing.files)
             }

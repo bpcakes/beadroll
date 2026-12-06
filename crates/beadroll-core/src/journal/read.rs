@@ -81,7 +81,7 @@ pub fn is_valid_segment_event_line(line: &[u8], replica: &str) -> bool {
     if !trimmed.starts_with(b"{") {
         return false;
     }
-    json::deserialize::<Envelope>(trimmed).is_ok_and(|envelope| {
+    json::deserialize::<Envelope>(line).is_ok_and(|envelope| {
         envelope.problem().is_none() && envelope.replica.as_deref() == Some(replica)
     })
 }
@@ -101,7 +101,7 @@ pub fn classify_attempt_line(line: &[u8]) -> AttemptLine {
     if !trimmed.starts_with(b"{") {
         return AttemptLine::Invalid;
     }
-    let Ok(envelope) = json::deserialize::<Envelope>(trimmed) else {
+    let Ok(envelope) = json::deserialize::<Envelope>(line) else {
         return AttemptLine::Invalid;
     };
     let Ok(id) = envelope.attempt_id() else {

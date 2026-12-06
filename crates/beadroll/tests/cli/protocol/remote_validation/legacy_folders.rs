@@ -565,4 +565,45 @@ fn duplicate_replica_directories_in_remote_tree_are_repaired_on_sync() {
         issue_titles(&fresh),
         BTreeSet::from(["published".to_owned(), "second".to_owned()])
     );
+
+    // Unsorted replica tree (000002.jsonl before 000001.jsonl) must also be repaired on sync.
+    let raw_unsorted = [
+        raw_tree_entry("100644", b"000002.jsonl", &blob_two),
+        raw_tree_entry("100644", b"000001.jsonl", &blob_one),
+    ]
+    .concat();
+    let unsorted_machine = sandbox.origin_plumbing(
+        &["hash-object", "-t", "tree", "--literally", "-w", "--stdin"],
+        Some(&raw_unsorted),
+    );
+    let unsorted_events = sandbox.origin_plumbing(
+        &["mktree"],
+        Some(format!("040000 tree {unsorted_machine}\t{own}\n").as_bytes()),
+    );
+    let current_tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let unsorted_tip = publish_events_tree_on(
+        &sandbox,
+        "refs/beads/journal",
+        &current_tip,
+        &unsorted_events,
+    );
+    a.bead(["sync"]);
+    let sorted_tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    assert_ne!(
+        sorted_tip, unsorted_tip,
+        "sync must repair unsorted tree entries"
+    );
+    let machine_entries: Vec<String> = sandbox
+        .origin_plumbing(
+            &[
+                "ls-tree",
+                "--name-only",
+                &format!("refs/beads/journal:events/{own}"),
+            ],
+            None,
+        )
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(machine_entries, ["000001.jsonl", "000002.jsonl"]);
 }

@@ -431,8 +431,91 @@ fn duplicate_directory_entries_are_flagged_by_tree_listing() {
     let mut objects = Objects::new(&env);
     let tip = objects.get(&commit).unwrap();
     let kept = list_tree_with_subtrees(&mut objects, &tip).unwrap();
-    assert!(kept.has_duplicates);
+    assert!(kept.non_canonical);
     let root_obj = root_tree(&mut objects, &tip).unwrap();
     let walked = walk_tree_with_subtrees(&root_obj, |oid| objects.get(oid)).unwrap();
-    assert!(walked.has_duplicates);
+    assert!(walked.non_canonical);
+}
+
+#[test]
+fn unsorted_tree_entries_are_flagged_as_non_canonical_using_git_ordering() {
+    let (_dir, env) = crate::testing::bare("sha1");
+    let blob = env
+        .git(["hash-object", "-w", "--stdin"])
+        .input(b"x\n".to_vec())
+        .string()
+        .unwrap();
+    let make_tree = |body: Vec<u8>| {
+        env.git(["hash-object", "-t", "tree", "--literally", "-w", "--stdin"])
+            .input(body)
+            .string()
+            .unwrap()
+    };
+    let sub = make_tree(entry("100644", "leaf", &blob));
+    // Valid Git order: blob "foo-bar" sorts before tree "foo" (treated as "foo/").
+    let sorted = make_tree(
+        [
+            entry("100644", "foo-bar", &blob),
+            entry("40000", "foo", &sub),
+        ]
+        .concat(),
+    );
+    let commit = env
+        .git(
+            crate::testing::IDENTITY
+                .into_iter()
+                .chain(["commit-tree", &sorted, "-m", "sorted"]),
+        )
+        .string()
+        .unwrap();
+    let mut objects = Objects::new(&env);
+    let tip = objects.get(&commit).unwrap();
+    assert!(
+        !list_tree_with_subtrees(&mut objects, &tip)
+            .unwrap()
+            .non_canonical
+    );
+
+    for (label, raw) in [
+        (
+            "reversed-blobs",
+            [
+                entry("100644", "000002.jsonl", &blob),
+                entry("100644", "000001.jsonl", &blob),
+            ]
+            .concat(),
+        ),
+        (
+            "tree-before-hyphen-blob",
+            [
+                entry("40000", "foo", &sub),
+                entry("100644", "foo-bar", &blob),
+            ]
+            .concat(),
+        ),
+    ] {
+        let bad = make_tree(raw);
+        let commit = env
+            .git(
+                crate::testing::IDENTITY
+                    .into_iter()
+                    .chain(["commit-tree", &bad, "-m", label]),
+            )
+            .string()
+            .unwrap();
+        let tip = objects.get(&commit).unwrap();
+        assert!(
+            list_tree_with_subtrees(&mut objects, &tip)
+                .unwrap()
+                .non_canonical,
+            "{label} (kept)"
+        );
+        let root_obj = root_tree(&mut objects, &tip).unwrap();
+        assert!(
+            walk_tree_with_subtrees(&root_obj, |oid| objects.get(oid))
+                .unwrap()
+                .non_canonical,
+            "{label} (walked)"
+        );
+    }
 }
