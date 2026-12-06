@@ -26,7 +26,6 @@ fn tree_entries_are_read_as_git_reads_them() {
     assert_eq!(entries[1].name, b"claims");
     assert_eq!(hex(entries[1].oid), BLOB);
     assert_eq!(parse_tree_entries(b"", 20), Ok(Vec::new()));
-    assert_eq!(check_tree_entries(&data, 20), Ok(()));
     for malformed in [
         entry(" 100644", "a", BLOB),
         entry("100648", "a", BLOB),
@@ -37,11 +36,6 @@ fn tree_entries_are_read_as_git_reads_them() {
     ] {
         assert_eq!(
             parse_tree_entries(&malformed, 20),
-            Err(TreeListError::NoAnswer),
-            "{malformed:?}"
-        );
-        assert_eq!(
-            check_tree_entries(&malformed, 20),
             Err(TreeListError::NoAnswer),
             "{malformed:?}"
         );
@@ -57,11 +51,6 @@ fn tree_entries_are_read_as_git_reads_them() {
     ] {
         assert_eq!(
             parse_tree_entries(&unsafe_entry, 20),
-            Err(TreeListError::UnsafeEntry),
-            "{unsafe_entry:?}"
-        );
-        assert_eq!(
-            check_tree_entries(&unsafe_entry, 20),
             Err(TreeListError::UnsafeEntry),
             "{unsafe_entry:?}"
         );
@@ -299,6 +288,11 @@ fn trees_with_dot_parent_or_slash_entry_names_are_refused() {
             make_tree(entry(
                 "40000",
                 "events",
+                &make_tree(entry("100644", "", &blob)),
+            )),
+            make_tree(entry(
+                "40000",
+                "events",
                 &make_tree(entry("40000", ".", &sub)),
             )),
             make_tree(entry(
@@ -330,6 +324,11 @@ fn trees_with_dot_parent_or_slash_entry_names_are_refused() {
             assert_eq!(
                 list_tree_with_subtrees(&mut objects, &tip).unwrap_err(),
                 TreeListError::UnsafeEntry
+            );
+            let root_obj = root_tree(&mut objects, &tip).unwrap();
+            assert_eq!(
+                walk_tree_with_subtrees(&root_obj, |oid| objects.get(oid)).unwrap_err(),
+                WalkError::UnsafeEntry
             );
         }
     }

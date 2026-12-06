@@ -3,13 +3,10 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::{
-    LockState,
-    error::Error,
-    fs::{dir_entries, has_suffix},
-    layout,
-    memo::FileKey,
-};
+use beadroll_core::id::is_replica_id;
+use beadroll_core::published::is_attempt_file;
+
+use crate::{LockState, error::Error, fs::dir_entries, layout, memo::FileKey};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DirectoryKey {
@@ -91,7 +88,11 @@ impl Claims {
         let mut present = Vec::new();
         let mut unstable = false;
         for folder in dir_entries(events)? {
-            if folder.is_dir() {
+            let canonical = folder
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(is_replica_id);
+            if canonical && folder.is_dir() {
                 let path = folder.join(layout::CLAIMS);
                 let existing = match mode {
                     ListingMode::Cached => self.directories.get(&path),
@@ -218,7 +219,11 @@ fn read_directory(
     }
     let files: Arc<[PathBuf]> = dir_entries(path)?
         .into_iter()
-        .filter(|file| has_suffix(file, ".json"))
+        .filter(|file| {
+            file.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(is_attempt_file)
+        })
         .collect();
     let after = DirectoryKey::of(path);
     let stability = directory_stability(before, after, &files);

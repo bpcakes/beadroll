@@ -35,32 +35,32 @@ pub enum JournalKind {
     Attempt,
 }
 
+pub fn is_segment_file(name: &str) -> bool {
+    name.strip_suffix(".jsonl")
+        .is_some_and(|stem| !stem.is_empty() && stem.bytes().all(|b| b.is_ascii_digit()))
+}
+
+pub fn is_attempt_file(name: &str) -> bool {
+    name.strip_suffix(".json").is_some_and(|stem| {
+        !stem.is_empty()
+            && stem
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f' | b'-'))
+    })
+}
+
 pub fn journal_file(path: &str) -> Option<(&str, JournalKind)> {
     let rest = path.strip_prefix("events/")?;
     let (replica, name) = rest.split_once('/')?;
     if !is_replica_id(replica) {
         return None;
     }
-    let (kind, file) = match name.split_once('/') {
-        Some(("claims", file)) => (JournalKind::Attempt, file),
-        Some(_) => return None,
-        None => (JournalKind::Segment, name),
-    };
-    let (stem, matches) = match kind {
-        JournalKind::Attempt => {
-            let stem = file.strip_suffix(".json")?;
-            (
-                stem,
-                stem.bytes()
-                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f' | b'-')),
-            )
-        }
-        JournalKind::Segment => {
-            let stem = file.strip_suffix(".jsonl")?;
-            (stem, stem.bytes().all(|b| b.is_ascii_digit()))
-        }
-    };
-    (!stem.is_empty() && matches).then_some((replica, kind))
+    match name.split_once('/') {
+        Some(("claims", file)) if is_attempt_file(file) => Some((replica, JournalKind::Attempt)),
+        Some(_) => None,
+        None if is_segment_file(name) => Some((replica, JournalKind::Segment)),
+        None => None,
+    }
 }
 
 #[derive(Clone, Debug)]

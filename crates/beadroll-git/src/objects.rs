@@ -175,6 +175,14 @@ impl From<NoAnswer> for TreeListError {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WalkError<E> {
+    Read(E),
+    Malformed,
+    Mismatched { oid: String },
+    UnsafeEntry,
+}
+
 pub fn list_tree(
     objects: &mut Objects,
     commit: &Object,
@@ -193,8 +201,25 @@ pub fn list_tree_with_subtrees(
     commit: &Object,
 ) -> Result<TreeListing, TreeListError> {
     let root = root_tree(objects, commit)?;
+    walk_tree_with_subtrees(&root, |oid| objects.get(oid)).map_err(|error| match error {
+        WalkError::UnsafeEntry => TreeListError::UnsafeEntry,
+        WalkError::Read(_) | WalkError::Malformed | WalkError::Mismatched { .. } => {
+            TreeListError::NoAnswer
+        }
+    })
+}
+
+pub fn walk_tree_with_subtrees<E>(
+    root: &Object,
+    read_tree: impl FnMut(&str) -> Result<Object, E>,
+) -> Result<TreeListing, WalkError<E>> {
+    if root.kind != "tree" || !root.matches_name() {
+        return Err(WalkError::Mismatched {
+            oid: root.oid.clone(),
+        });
+    }
     let mut listing = Listing {
-        objects,
+        read_tree,
         raw_len: root.oid.len() / 2,
         trees: HashMap::new(),
         rows: Vec::new(),
@@ -207,26 +232,27 @@ pub fn list_tree_with_subtrees(
     })
 }
 
-pub fn check_tree_entries(data: &[u8], raw_len: usize) -> Result<(), TreeListError> {
-    parse_tree_entries(data, raw_len).map(drop)
-}
-
-struct Listing<'a> {
-    objects: &'a mut Objects,
+struct Listing<F> {
+    read_tree: F,
     raw_len: usize,
     trees: HashMap<String, Vec<u8>>,
     rows: Vec<(Vec<u8>, String)>,
     subtrees: HashMap<Vec<u8>, String>,
 }
 
-impl Listing<'_> {
-    fn walk(&mut self, data: &[u8], prefix: &[u8], depth: usize) -> Result<(), TreeListError> {
+impl<E, F: FnMut(&str) -> Result<Object, E>> Listing<F> {
+    fn walk(&mut self, data: &[u8], prefix: &[u8], depth: usize) -> Result<(), WalkError<E>> {
         if depth > MAX_DEPTH {
-            return Err(TreeListError::NoAnswer);
+            return Err(WalkError::Malformed);
         }
-        for entry in parse_tree_entries(data, self.raw_len)? {
+        let entries = match parse_tree_entries(data, self.raw_len) {
+            Ok(entries) => entries,
+            Err(TreeListError::UnsafeEntry) => return Err(WalkError::UnsafeEntry),
+            Err(TreeListError::NoAnswer) => return Err(WalkError::Malformed),
+        };
+        for entry in entries {
             if entry.mode > 0o177777 {
-                return Err(TreeListError::NoAnswer);
+                return Err(WalkError::Malformed);
             }
             let mut path = prefix.to_vec();
             path.extend_from_slice(entry.name);
@@ -239,9 +265,9 @@ impl Listing<'_> {
             let tree = match self.trees.get(&oid) {
                 Some(tree) => tree.clone(),
                 None => {
-                    let object = self.objects.get(&oid)?;
+                    let object = (self.read_tree)(&oid).map_err(WalkError::Read)?;
                     if object.kind != "tree" || object.oid != oid || !object.matches_name() {
-                        return Err(TreeListError::NoAnswer);
+                        return Err(WalkError::Mismatched { oid });
                     }
                     self.trees.insert(oid, object.data.clone());
                     object.data

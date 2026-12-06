@@ -6,8 +6,10 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use beadroll_core::id::is_replica_id;
 use beadroll_core::journal::{self, Journal, Problem};
 use beadroll_core::json::{self, Format, Value};
+use beadroll_core::published::is_segment_file;
 use beadroll_core::state::{KeySpace, State};
 use beadroll_core::text::parse_integer;
 use beadroll_git::IoError;
@@ -18,7 +20,7 @@ use crate::{
     failpoint::{Fired, kill_self},
     fs::{
         Unflushed, content_sum, dir_entries, flush_parent, flush_up_to, fsync, glob_ending,
-        has_suffix, private_dirs, read, read_keyed, write_atomic, write_atomic_unflushed,
+        private_dirs, read, read_keyed, write_atomic, write_atomic_unflushed,
     },
     layout,
     listing::Stamp,
@@ -32,14 +34,24 @@ pub(crate) enum ContentSums {
     Compute,
 }
 
+fn has_segment_name(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(is_segment_file)
+}
+
 pub fn segment_files(ws: &Workspace) -> Result<Vec<PathBuf>, Error> {
     let mut out = Vec::new();
     for folder in dir_entries(&ws.events_dir)? {
-        if folder.is_dir() {
+        let canonical = folder
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(is_replica_id);
+        if canonical && folder.is_dir() {
             out.extend(
                 dir_entries(&folder)?
                     .into_iter()
-                    .filter(|p| has_suffix(p, ".jsonl")),
+                    .filter(|p| has_segment_name(p)),
             );
         }
     }
@@ -174,7 +186,7 @@ fn ends_whole(path: &Path) -> Result<bool, Error> {
 pub fn active_segment(ws: &Workspace, replica: &str) -> Result<PathBuf, Error> {
     let folder = ws.events_dir.join(replica);
     let segments: Vec<PathBuf> = (glob_ending(&folder, ".jsonl").into_iter())
-        .filter(|path| has_suffix(path, ".jsonl"))
+        .filter(|path| has_segment_name(path))
         .collect();
     let Some(last) = segments.last() else {
         return Ok(folder.join("000001.jsonl"));
@@ -215,7 +227,9 @@ pub fn append_events(
     events: impl IntoIterator<Item = impl Borrow<Value>>,
 ) -> Result<(), Error> {
     let folder = ws.events_dir.join(replica);
-    let segments = glob_ending(&folder, ".jsonl");
+    let segments: Vec<PathBuf> = (glob_ending(&folder, ".jsonl").into_iter())
+        .filter(|path| has_segment_name(path))
+        .collect();
     for segment in &segments {
         repair_tail(ws, segment)?;
     }

@@ -38,12 +38,12 @@ mod workspace_isolation {
         let id = |n: u64| beadroll_test_support::events::id_at(1_790_000_000_000 + n, n);
         let actor = json!({"agent": "codex", "thread": "seed-thread"});
         let init = Event::new(&id(1), "init")
-            .replica("seed")
+            .replica("00005eed")
             .actor(actor.clone())
             .data(json!({"prefix": "au", "name": "audit"}))
             .json();
         let create = Event::new(&id(2), "create")
-            .replica("seed")
+            .replica("00005eed")
             .actor(actor)
             .deps(&[&id(1)])
             .data(json!({"key": "au-one", "fields": {"title": "au-one"}}))
@@ -68,8 +68,8 @@ mod workspace_isolation {
         let settings = crate::settings(home.path(), &[("BEAD_WORKSPACE", "audit-explicit")]);
         let one = Workspace::new(settings.clone(), "one", None, None, Object::new()).unwrap();
         let two = Workspace::new(settings, "two", None, None, Object::new()).unwrap();
-        append_events(&one, "seed", &events).unwrap();
-        append_events(&two, "seed", &other).unwrap();
+        append_events(&one, "00005eed", &events).unwrap();
+        append_events(&two, "00005eed", &other).unwrap();
         let states: Vec<_> = [&one, &two]
             .iter()
             .map(|ws| replay(load_journal(ws).unwrap()).unwrap())

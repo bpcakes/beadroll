@@ -304,7 +304,8 @@ fn with_no_kept_git_every_question_uses_a_separate_git_call() {
     let log = sandbox.root().join("gits.log");
     let script = format!(
         "#!/bin/sh\nif [ -p /dev/stdin ]; then echo \"refused $1\" >> {log}; exit 1; fi\n\
-         echo \"$1\" >> {log}\nexec {git} \"$@\"\n",
+         if [ \"$1\" = cat-file ]; then echo \"$1 $2\" >> {log}; else echo \"$1\" >> {log}; fi\n\
+         exec {git} \"$@\"\n",
         log = shell_quoted(&log),
         git = shell_quoted(git_on_path()),
     );
@@ -334,7 +335,7 @@ fn with_no_kept_git_every_question_uses_a_separate_git_call() {
         "refused hash-object",
         "refused mktree",
         "refused update-ref",
-        "ls-tree",
+        "cat-file tree",
     ] {
         assert!(gits.lines().any(|line| line == asked), "{asked}: {gits}");
     }

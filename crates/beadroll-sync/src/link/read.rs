@@ -1,9 +1,9 @@
 use std::ffi::OsStr;
 
-use beadroll_core::text::strip;
+use beadroll_core::text::{shell_quote, strip};
 use beadroll_git::{
-    Object, Output, TreeListError, check_tree_entries, list_tree_with_subtrees, local_damage,
-    root_tree,
+    Object, Output, TreeListError, WalkError, list_tree_with_subtrees, local_damage, root_tree,
+    walk_tree_with_subtrees,
 };
 
 use super::Link;
@@ -137,14 +137,9 @@ impl Link<'_> {
                     self.known.listed_trees(listing.subtrees);
                     return Ok(listing.files);
                 }
-                Err(TreeListError::UnsafeEntry) => return Err(self.unsafe_remote_tree()),
+                Err(TreeListError::UnsafeEntry) => return Err(self.unsafe_remote_tree(tip)),
                 Err(TreeListError::NoAnswer) => {}
             }
-        }
-        let args = ["ls-tree", "-r", "-t", "-z", tip].map(OsStr::new);
-        let listing = self.run(&args)?;
-        if !listing.success() {
-            return Err(self.read_failed(tip, None, &args, &listing)?);
         }
         let root_spec = format!("{tip}:");
         let root_args = [
@@ -156,61 +151,52 @@ impl Link<'_> {
         if !root.success() {
             return Err(self.read_failed(tip, None, &root_args, &root)?);
         }
-        self.verify_tree(tip, &root.stdout_text())?;
-        let listing = listing.stdout;
-        let mut rows = Vec::new();
-        for row in listing.split(|b| *b == 0) {
-            let Some(tab) = row.iter().position(|b| *b == b'\t') else {
-                continue;
-            };
-            let meta = String::from_utf8_lossy(&row[..tab]);
-            let mut fields = meta.split_whitespace();
-            let kind = fields.nth(1);
-            let Some(sha) = fields.next() else {
-                continue;
-            };
-            if kind == Some("tree") {
-                self.verify_tree(tip, sha)?;
-                continue;
+        let root_oid = root.stdout_text();
+        let root_object = self.read_tree_object(tip, &root_oid)?;
+        match walk_tree_with_subtrees(&root_object, |oid| self.read_tree_object(tip, oid)) {
+            Ok(listing) => {
+                self.known.listed_trees(listing.subtrees);
+                Ok(listing.files)
             }
-            rows.push((row[tab + 1..].to_vec(), sha.to_owned()));
+            Err(WalkError::Read(error)) => Err(error),
+            Err(WalkError::Mismatched { oid }) => {
+                Err(self.damage(&format!("tree {oid} does not hash to its name")))
+            }
+            Err(WalkError::UnsafeEntry | WalkError::Malformed) => Err(self.unsafe_remote_tree(tip)),
         }
-        Ok(rows)
     }
 
-    fn unsafe_remote_tree(&self) -> Error {
+    fn unsafe_remote_tree(&self, tip: &str) -> Error {
         let (shown_ref, url) = (&self.ref_name, self.url_text());
+        let quoted_ref = shell_quote(shown_ref);
+        let quoted_tip = shell_quote(tip);
         Error::RemoteDamaged(format!(
-            "{shown_ref} on {url} contains a malformed tree with an unsafe entry name; retrying \
-             will not help. Every machine keeps its own journal: delete the ref there (`git \
-             update-ref -d {shown_ref}` in that repository), then run `bead sync` on every machine \
-             to publish again"
+            "{shown_ref} on {url} at {tip} contains a malformed tree with an unsafe entry name; \
+             retrying will not help. Inspect and preserve {tip} in that repository before \
+             replacing {shown_ref} with a verified clean commit (`git update-ref {quoted_ref} \
+             <clean-commit> {quoted_tip}`), or conditionally delete that tip once every \
+             contributing machine's journal is accounted for (`git update-ref -d {quoted_ref} \
+             {quoted_tip}`)"
         ))
     }
 
-    fn verify_tree(&mut self, tip: &str, sha: &str) -> Result<(), Error> {
-        let object = match self.helpers.objects.get(sha) {
-            Ok(object) => object,
-            Err(_) => {
-                let args = ["cat-file", "tree", sha].map(OsStr::new);
-                let tree = self.run(&args)?;
-                if !tree.success() {
-                    return Err(self.read_failed(tip, None, &args, &tree)?);
-                }
-                Object {
-                    oid: sha.to_owned(),
-                    kind: "tree".to_owned(),
-                    data: tree.stdout,
-                }
-            }
-        };
-        if object.kind != "tree" || object.oid != sha || !object.matches_name() {
-            return Err(self.damage(&format!("tree {sha} does not hash to its name")));
+    fn read_tree_object(&mut self, tip: &str, sha: &str) -> Result<Object, Error> {
+        if let Ok(object) = self.helpers.objects.get(sha)
+            && object.kind == "tree"
+            && object.oid == sha
+        {
+            return Ok(object);
         }
-        if check_tree_entries(&object.data, sha.len() / 2).is_err() {
-            return Err(self.unsafe_remote_tree());
+        let args = ["cat-file", "tree", sha].map(OsStr::new);
+        let tree = self.run(&args)?;
+        if !tree.success() {
+            return Err(self.read_failed(tip, None, &args, &tree)?);
         }
-        Ok(())
+        Ok(Object {
+            oid: sha.to_owned(),
+            kind: "tree".to_owned(),
+            data: tree.stdout,
+        })
     }
 
     pub(super) fn blob(&mut self, tip: &str, sha: &str) -> Result<Vec<u8>, Error> {

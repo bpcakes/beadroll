@@ -1,9 +1,11 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Debug, Default)]
 pub(super) struct KnownObjects {
     made: HashSet<String>,
+    listed_tip: Option<String>,
     listed: HashMap<String, String>,
+    duplicate_listed: bool,
     trees: HashMap<Vec<u8>, String>,
 }
 
@@ -17,7 +19,22 @@ impl KnownObjects {
     }
 
     pub(super) fn listed_blob(&mut self, path: String, blob: String) {
-        self.listed.insert(path, blob);
+        if self.listed.insert(path, blob).is_some() {
+            self.duplicate_listed = true;
+        }
+    }
+
+    pub(super) fn finish_listing(&mut self, tip: &str) {
+        self.listed_tip = Some(tip.to_owned());
+    }
+
+    pub(super) fn matches_listed(&self, tip: &str, blobs: &BTreeMap<String, String>) -> bool {
+        !self.duplicate_listed
+            && self.listed_tip.as_deref() == Some(tip)
+            && self.listed.len() == blobs.len()
+            && blobs
+                .iter()
+                .all(|(path, sha)| self.listed.get(path) == Some(sha))
     }
 
     pub(super) fn listed_trees(&mut self, trees: HashMap<Vec<u8>, String>) {
@@ -29,7 +46,9 @@ impl KnownObjects {
     }
 
     pub(super) fn before_merge(&mut self) {
+        self.listed_tip = None;
         self.listed.clear();
+        self.duplicate_listed = false;
         self.forget_trees();
     }
 

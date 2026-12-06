@@ -1,5 +1,5 @@
 use beadroll_core::json::Object;
-use beadroll_store::{Workspace, active_segment, append_events, encode_events};
+use beadroll_store::{Workspace, active_segment, append_events, encode_events, segment_files};
 use beadroll_test_support::events::{Event, id};
 use beadroll_test_support::json;
 
@@ -116,4 +116,46 @@ fn a_bare_jsonl_file_is_never_appended_to() {
         encode_events(&[init]).unwrap()
     );
     assert_eq!(std::fs::read(folder.join(".jsonl")).unwrap(), b"");
+}
+
+#[test]
+fn an_unnumbered_jsonl_file_after_segments_is_never_appended_to() {
+    let root = tempfile::tempdir().unwrap();
+    let ws = Workspace::new(
+        crate::settings(root.path(), &[]),
+        "rotation",
+        None,
+        None,
+        Object::new(),
+    )
+    .unwrap();
+    let replica = "0000aa01";
+    let folder = ws.events_dir.join(replica);
+    std::fs::create_dir_all(&folder).unwrap();
+    let first = folder.join("000001.jsonl");
+    let init = Event::new(&id(1), "init")
+        .replica(replica)
+        .data(json!({"prefix": "ex"}))
+        .json();
+    let initial = encode_events(&[init]).unwrap();
+    std::fs::write(&first, &initial).unwrap();
+    let notes = folder.join("notes.jsonl");
+    std::fs::write(&notes, b"stray\n").unwrap();
+    let legacy = ws.events_dir.join("arbitrary-name").join("000001.jsonl");
+    std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+    std::fs::write(&legacy, b"legacy\n").unwrap();
+
+    assert_eq!(segment_files(&ws).unwrap(), std::slice::from_ref(&first));
+    assert_eq!(active_segment(&ws, replica).unwrap(), first);
+    let created = Event::new(&id(2), "create")
+        .replica(replica)
+        .deps(&[&id(1)])
+        .data(json!({"key": "ex-1", "fields": {"title": "after"}}))
+        .json();
+    append_events(&ws, replica, [&created]).unwrap();
+    let mut expected = initial;
+    expected.extend(encode_events(&[created]).unwrap());
+    assert_eq!(std::fs::read(&first).unwrap(), expected);
+    assert_eq!(std::fs::read(&notes).unwrap(), b"stray\n");
+    assert_eq!(std::fs::read(&legacy).unwrap(), b"legacy\n");
 }

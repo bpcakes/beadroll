@@ -22,14 +22,14 @@ pub enum PublishMode {
 type BlobEntries<'a> = Vec<(&'a str, &'a str)>;
 
 impl Link<'_> {
-    fn tree(&mut self, pending: &[Value]) -> Result<String, Error> {
+    fn tree(&mut self, pending: &[Value]) -> Result<(String, BTreeMap<String, String>), Error> {
         let mut trees = self.helpers.trees(&self.env);
         for path in segment_files(self.ws)? {
             if segment_shaped(&relative(self.ws, &path)) {
                 repair_tail(self.ws, &path)?;
             }
         }
-        let (blobs, remembered) = self.blobs(pending)?;
+        let (mut blobs, remembered) = self.blobs(pending)?;
         let reused = self.reused_trees.len();
         let events = match self.events_tree(&mut trees, &blobs) {
             Err(error)
@@ -38,7 +38,8 @@ impl Link<'_> {
             {
                 self.forget_blobs();
                 self.known.forget_trees();
-                let (blobs, _) = self.blobs(pending)?;
+                let (refreshed, _) = self.blobs(pending)?;
+                blobs = refreshed;
                 trees.retry(&self.env);
                 self.events_tree(&mut trees, &blobs)?
             }
@@ -53,7 +54,8 @@ impl Link<'_> {
         let manifest_sha = self.blob_of(manifest.into_bytes())?;
         let top =
             format!("040000 tree {events}\tevents\n100644 blob {manifest_sha}\tmanifest.json\n");
-        self.make_tree(&mut trees, top)
+        let tree = self.make_tree(&mut trees, top)?;
+        Ok((tree, blobs))
     }
 
     fn blobs(&mut self, pending: &[Value]) -> Result<(BTreeMap<String, String>, bool), Error> {
@@ -127,10 +129,10 @@ impl Link<'_> {
         if let Some(Fired::Error(code)) = failpoints.hit("publish.result") {
             return Err(Error::injected(code, "publish.result"));
         }
-        let tree = self.tree(pending)?;
+        let (tree, blobs) = self.tree(pending)?;
         if let Some(tip) = tip
             && fence == PublishMode::IfChanged
-            && self.tip_tree(tip)? == tree
+            && (self.tip_tree(tip)? == tree || self.known.matches_listed(tip, &blobs))
         {
             self.last_commit = Some(tip.to_owned());
             return Ok(PushOutcome::Ok);

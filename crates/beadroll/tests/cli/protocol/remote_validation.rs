@@ -1,3 +1,4 @@
+mod legacy_folders;
 mod tree_entries;
 
 use std::collections::BTreeSet;

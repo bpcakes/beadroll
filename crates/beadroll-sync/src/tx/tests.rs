@@ -101,20 +101,20 @@ fn a_projection_waiting_for_a_cause_is_set_aside_before_batch_preparation() {
     let fixture = Fixture::new("journal.after-enumerate@always=sleep(0)");
     let ws = &fixture.ws;
     let waiting = Event::new(&id(2), "create")
-        .replica("b")
+        .replica("0000bb02")
         .deps(&[&id(1)])
         .data(json!({"key": "ex-waiting", "fields": {}}))
         .json();
-    beadroll_store::append_events(ws, "b", [waiting]).unwrap();
+    beadroll_store::append_events(ws, "0000bb02", [waiting]).unwrap();
     let projection = beadroll_store::projection(ws).unwrap();
     assert!(!projection.extendable());
     let mut view = Materialized::projected(projection);
     let cause = Record {
         value: Event::new(&id(1), "create")
-            .replica("a")
+            .replica("0000aa01")
             .data(json!({"key": "ex-cause", "fields": {}}))
             .json(),
-        replica: "a".into(),
+        replica: "0000aa01".into(),
         origin: String::new(),
         sequenced: true,
     };
@@ -125,7 +125,7 @@ fn a_projection_waiting_for_a_cause_is_set_aside_before_batch_preparation() {
         assert_eq!(reads(), before + 1, "record visited before full replay");
         visits.set(visits.get() + 1);
     });
-    view.ensure(ws, "a", emitted).unwrap();
+    view.ensure(ws, "0000aa01", emitted).unwrap();
     assert_eq!(visits.get(), 1);
     assert!(matches!(view, Materialized::Replayed { applied: 1, .. }));
     assert!(view.state().unwrap().resolve("ex-waiting").is_some());

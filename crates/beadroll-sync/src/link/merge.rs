@@ -1,3 +1,4 @@
+mod aliases;
 mod bootstrap;
 
 use std::collections::{BTreeMap, HashMap};
@@ -262,6 +263,7 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
         if let Some(tip) = tip {
             let local = self.link.local_blobs(BlobUse::Comparison)?;
             let listing = self.link.listing(tip)?;
+            aliases::CaseChecked::default().check_listing(&self.link.ws.events_dir, &listing)?;
             if local.is_empty() && pending.is_empty() && self.can_bootstrap(&listing) {
                 pulled += self.bootstrap(tip, &listing)?;
             } else {
@@ -282,6 +284,7 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
                     }
                 }
             }
+            self.link.known.finish_listing(tip);
         }
         std::mem::take(&mut self.unflushed).flush(&self.link.ws.settings.failpoints)?;
         Ok(pulled)
