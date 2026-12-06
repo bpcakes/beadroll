@@ -65,7 +65,6 @@ fn same(a: &State, b: &State) -> bool {
         && a.chain_breaks() == b.chain_breaks()
         && a.prefix == b.prefix
         && a.name == b.name
-        && a.name_origin == b.name_origin
         && a.issues.iter().eq(b.issues.iter())
         && a.by_key.iter().eq(b.by_key.iter())
         && a.renames == b.renames

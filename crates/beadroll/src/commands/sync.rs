@@ -34,10 +34,9 @@ pub(crate) fn sync(
             "no coordination remote known for this tracker: pass --remote",
         ));
     };
-    let exchange = expect_remote(ctx.ws, &remote, expected.remote)?;
+    expect_remote(ctx.ws, &remote, expected.remote)?;
     expect_ref(&ctx.ws.ref_name()?, expected.ref_name)?;
-    let mut synced = synchronise(ctx.ws, &exchange)?;
-    synced.remote = remote.url.clone();
+    let synced = synchronise(ctx.ws, &remote)?;
     let mut lines = vec![format!(
         "Synced with {}: pulled {}, pushed {} event(s)",
         remote.url.to_string_lossy(),
@@ -69,46 +68,28 @@ fn expect_remote(
     ws: &Workspace,
     actual: &Endpoint,
     expected: Option<&OsStr>,
-) -> Result<Endpoint, Failure> {
+) -> Result<(), Failure> {
     let Some(expected) = expected else {
-        return Ok(actual.clone());
+        return Ok(());
     };
     let expected_bytes = expected.as_bytes();
-    let (matched, checked_local) = if is_remote_id(expected_bytes) {
-        let checked = ws.checked_remote(actual)?;
-        (expected_bytes == checked.id.as_bytes(), checked.resolved)
+    let matched = if is_remote_id(expected_bytes) {
+        expected_bytes == ws.remote_id(actual)?.as_bytes()
     } else {
-        (expected_bytes == actual.url.as_bytes(), None)
+        expected_bytes == actual.url.as_bytes()
     };
-    if !matched {
-        let message = match shown_actual_remote(&actual.url) {
-            Some(shown) => format!(
-                "the coordination remote is {shown}, not what --expect-remote named: nothing was \
-                 exchanged"
-            ),
-            None => "the coordination remote does not match --expect-remote: nothing was exchanged"
-                .to_owned(),
-        };
-        return Err(Failure::new(Code::ExpectationMismatch, message));
+    if matched {
+        return Ok(());
     }
-    if let Some(resolved) = checked_local
-        && !ws.rewrites(&actual.url)?
-    {
-        if resolved != actual.url && ws.rewrites(&resolved)? {
-            return Err(Failure::new(
-                Code::Config,
-                "a git url.*.insteadOf or pushInsteadOf rule matches the resolved local path for \
-                 this remote, so guarded sync cannot pin its destination without changing where \
-                 git connects: nothing was exchanged",
-            ));
-        }
-        return Ok(Endpoint {
-            url: resolved,
-            own_push_url: actual.own_push_url,
-            name: actual.name.clone(),
-        });
-    }
-    Ok(actual.clone())
+    let message = match shown_actual_remote(&actual.url) {
+        Some(shown) => format!(
+            "the coordination remote is {shown}, not what --expect-remote named: nothing was \
+             exchanged"
+        ),
+        None => "the coordination remote does not match --expect-remote: nothing was exchanged"
+            .to_owned(),
+    };
+    Err(Failure::new(Code::ExpectationMismatch, message))
 }
 
 fn is_remote_id(bytes: &[u8]) -> bool {

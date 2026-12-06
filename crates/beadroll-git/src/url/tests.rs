@@ -121,22 +121,3 @@ fn safe_display_remote_redacts_urls_and_withholds_unparsed_credentials() {
         assert_eq!(show(unsafe_url), None, "{unsafe_url}");
     }
 }
-
-#[test]
-fn file_url_paths_follow_git_percent_decoding_and_round_trip_percent() {
-    assert_eq!(
-        file_url_path(OsStr::new("file:///tmp/a%20b.git")),
-        Some(OsString::from("/tmp/a b.git"))
-    );
-    assert_eq!(
-        file_url_path(OsStr::new("file://localhost/tmp/a%2520b.git")),
-        Some(OsString::from("/tmp/a%20b.git"))
-    );
-    assert_eq!(
-        as_file_url(OsStr::new("/tmp/a%20b.git")),
-        OsString::from("file:///tmp/a%2520b.git")
-    );
-    assert_eq!(file_url_path(OsStr::new("FILE:///tmp/a.git")), None);
-    assert_eq!(file_url_path(OsStr::new("file:///tmp/a%00b.git")), None);
-    assert_eq!(file_url_path(OsStr::new("https://example.com/a.git")), None);
-}

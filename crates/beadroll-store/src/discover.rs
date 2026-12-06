@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 use crate::layout;
 use beadroll_core::json::{Object, Value};
-use beadroll_core::op::NameOrigin;
 use beadroll_core::text::repr_str;
 use beadroll_git::{
     Fact, Git, IoError, Object as GitObject, Output, batch_answers, exists, is_local_path,
@@ -307,25 +306,13 @@ pub fn find_workspace(settings: &Arc<Settings>) -> Result<Workspace, Error> {
     let checkout_name = || {
         root.as_ref()
             .and_then(|root| root.file_name())
-            .map(|name| (name.to_owned(), NameOrigin::Local))
+            .map(OsStr::to_owned)
     };
-    let (name, name_origin) = match if origin.is_empty() {
+    let name: Option<OsString> = if origin.is_empty() {
         checkout_name()
     } else {
         origin_name(&origin, root.as_deref(), cwd).or_else(checkout_name)
-    } {
-        Some((name, origin)) => (Some(name), origin),
-        None => (None, NameOrigin::Unspecified),
     };
-    let legacy_name = normalized.as_ref().and_then(|normalized| {
-        let bytes = normalized.as_bytes();
-        let last = bytes
-            .iter()
-            .rposition(|b| *b == b'/')
-            .map_or(bytes, |at| &bytes[at + 1..]);
-        let legacy = OsString::from(String::from_utf8_lossy(last).into_owned());
-        (Some(&legacy) != name.as_ref()).then_some(legacy)
-    });
     let derived = normalized
         .as_ref()
         .map(|normalized| hex16(&Sha256::digest(normalized.as_bytes())));
@@ -362,8 +349,6 @@ pub fn find_workspace(settings: &Arc<Settings>) -> Result<Workspace, Error> {
         None => local_id(settings)?,
     };
     let mut ws = Workspace::new(Arc::clone(settings), &id, name, Some(origin), config)?;
-    ws.name_origin = name_origin;
-    ws.legacy_name = legacy_name;
     ws.origin_push = origin_push;
     ws.derived = if overridden.is_none() && tracked_id.is_none() {
         derived
@@ -373,30 +358,21 @@ pub fn find_workspace(settings: &Arc<Settings>) -> Result<Workspace, Error> {
     Ok(ws)
 }
 
-fn origin_name(origin: &OsStr, root: Option<&Path>, cwd: &Path) -> Option<(OsString, NameOrigin)> {
+fn origin_name(origin: &OsStr, root: Option<&Path>, cwd: &Path) -> Option<OsString> {
     let raw = strip_text_bytes(origin.as_bytes());
     let anchored_origin = anchored(origin, root);
-    let (normalized, name_origin) =
-        if exists(OsStr::from_bytes(raw), cwd) || exists(&anchored_origin, cwd) {
-            (normalize_remote(&anchored_origin, cwd), NameOrigin::Local)
-        } else {
-            let safe = safe_display_remote(OsStr::from_bytes(raw))?;
-            (
-                normalize_remote(&anchored(OsStr::from_bytes(&safe.bytes), root), cwd),
-                NameOrigin::Unspecified,
-            )
-        };
+    let normalized = if exists(OsStr::from_bytes(raw), cwd) || exists(&anchored_origin, cwd) {
+        normalize_remote(&anchored_origin, cwd)
+    } else {
+        let safe = safe_display_remote(OsStr::from_bytes(raw))?;
+        normalize_remote(&anchored(OsStr::from_bytes(&safe.bytes), root), cwd)
+    };
     let bytes = normalized.as_bytes();
     let last = bytes
         .iter()
         .rposition(|b| *b == b'/')
         .map_or(bytes, |at| &bytes[at + 1..]);
-    (!last.is_empty()).then(|| {
-        (
-            OsString::from(String::from_utf8_lossy(last).into_owned()),
-            name_origin,
-        )
-    })
+    (!last.is_empty()).then(|| OsString::from(String::from_utf8_lossy(last).into_owned()))
 }
 
 fn local_id(settings: &Settings) -> Result<String, Error> {
@@ -422,13 +398,9 @@ fn local_id(settings: &Settings) -> Result<String, Error> {
     Ok(format!("local-{}", &hex16(&digest)[..12]))
 }
 
-pub fn local_workspace_id(id: &str) -> bool {
-    id.strip_prefix("local-")
-        .is_some_and(|rest| rest.len() == 12 && beadroll_core::text::is_lower_hex(rest.as_bytes()))
-}
-
 pub fn derived_shaped(id: &str) -> bool {
-    (id.len() == 16 && beadroll_core::text::is_lower_hex(id.as_bytes())) || local_workspace_id(id)
+    let hex = |s: &str, n: usize| s.len() == n && beadroll_core::text::is_lower_hex(s.as_bytes());
+    hex(id, 16) || id.strip_prefix("local-").is_some_and(|rest| hex(rest, 12))
 }
 
 fn hex16(digest: &[u8]) -> String {
@@ -469,7 +441,7 @@ mod tests {
                 Some(Path::new("/nonexistent/checkout")),
                 cwd,
             )
-            .map(|(name, _)| name.into_string().unwrap())
+            .map(|name| name.into_string().unwrap())
         };
         for (url, expected) in [
             (

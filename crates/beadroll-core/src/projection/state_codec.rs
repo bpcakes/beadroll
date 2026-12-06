@@ -5,7 +5,6 @@ use super::text_codec::{read_offline, summary, write_offline};
 use crate::event::Field;
 use crate::id::EventId;
 use crate::json::{Int, Value};
-use crate::op::NameOrigin;
 use crate::replay::Batch;
 use crate::state::{
     Awaiting, Claim, DepTags, Edge, Ended, IdMap, IdSet, Integrity, Issue, Knowledge, Meta, Origin,
@@ -43,7 +42,6 @@ pub(crate) fn write_state(
 ) {
     w.optional_value(st.prefix.as_ref());
     w.optional_value(st.name.as_ref());
-    w.byte(u8::from(st.name_origin == NameOrigin::Local));
     w.count(st.issues.len());
     for (at, issue) in st.issues.values().enumerate() {
         let copied = stored
@@ -109,11 +107,6 @@ pub(crate) fn read_state(
     let mut st = State::new(Knowledge::default());
     st.prefix = r.optional_value()?;
     st.name = r.optional_value()?;
-    st.name_origin = if r.flag()? {
-        NameOrigin::Local
-    } else {
-        NameOrigin::Unspecified
-    };
     let n = r.count()?;
     st.issues.reserve(n);
     if let Some(starts) = starts.as_deref_mut() {

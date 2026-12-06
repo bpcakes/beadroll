@@ -53,15 +53,10 @@ pub(super) fn apply_event(
     superseded: &HashSet<EventId>,
 ) -> Result<bool, KeySpace> {
     let op = match &event.what.op {
-        Op::Init {
-            prefix,
-            name,
-            name_origin,
-        } => {
+        Op::Init { prefix, name } => {
             if st.prefix.is_none() {
                 st.prefix = prefix.as_deref().cloned();
                 st.name = name.as_deref().cloned();
-                st.name_origin = *name_origin;
             }
             return Ok(false);
         }

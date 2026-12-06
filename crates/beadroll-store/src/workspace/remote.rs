@@ -4,8 +4,8 @@ use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use beadroll_core::json::Value;
 use beadroll_core::metadata::Metadata;
 use beadroll_git::{
-    as_file_url, file_url_path, is_local_path, local_remote_digest, normalize_remote, realpath,
-    remote_digest, safe_display_remote, without_password,
+    is_local_path, local_remote_digest, normalize_remote, realpath, remote_digest,
+    safe_display_remote, without_password,
 };
 
 use super::Workspace;
@@ -16,12 +16,6 @@ use crate::error::Error;
 pub enum RemoteSource {
     Remembered,
     Typed,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CheckedRemote {
-    pub id: String,
-    pub resolved: Option<OsString>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -256,30 +250,12 @@ impl Workspace {
         Ok(places.windows(2).all(|pair| pair[0] == pair[1]))
     }
 
-    pub fn checked_remote(&self, remote: &Endpoint) -> Result<CheckedRemote, Error> {
-        if is_local_path(&remote.url) {
-            let resolved = self.place(&remote.url)?;
-            return Ok(CheckedRemote {
-                id: local_remote_digest(&remote.url, &resolved),
-                resolved: Some(resolved),
-            });
-        }
-        if let Some(path) = file_url_path(&remote.url) {
-            let real = realpath(&path, &self.settings.cwd).into_os_string();
-            let resolved = as_file_url(&real);
-            return Ok(CheckedRemote {
-                id: local_remote_digest(&remote.url, &resolved),
-                resolved: Some(resolved),
-            });
-        }
-        Ok(CheckedRemote {
-            id: remote_digest(&remote.url),
-            resolved: None,
-        })
-    }
-
     pub fn remote_id(&self, remote: &Endpoint) -> Result<String, Error> {
-        Ok(self.checked_remote(remote)?.id)
+        if !is_local_path(&remote.url) {
+            return Ok(remote_digest(&remote.url));
+        }
+        let resolved = self.place(&remote.url)?;
+        Ok(local_remote_digest(&remote.url, &resolved))
     }
 
     fn place(&self, url: &OsStr) -> Result<OsString, Error> {

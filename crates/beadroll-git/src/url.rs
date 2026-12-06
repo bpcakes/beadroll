@@ -70,58 +70,6 @@ fn has_unparsed_credentials(bytes: &[u8]) -> bool {
         .is_some_and(|query| bytes[query + 1..].contains(&b'='))
 }
 
-pub fn file_url_path(url: &OsStr) -> Option<OsString> {
-    let rest = url.as_bytes().strip_prefix(b"file://")?;
-    let slash = rest.iter().position(|b| *b == b'/')?;
-    let decoded = percent_decode(&rest[slash..])?;
-    Some(OsString::from_vec(decoded))
-}
-
-pub fn as_file_url(path: &OsStr) -> OsString {
-    let bytes = path.as_bytes();
-    let mut out = Vec::with_capacity(7 + bytes.len());
-    out.extend_from_slice(b"file://");
-    for &b in bytes {
-        if b == b'%' {
-            out.extend_from_slice(b"%25");
-        } else {
-            out.push(b);
-        }
-    }
-    OsString::from_vec(out)
-}
-
-fn percent_decode(bytes: &[u8]) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2]))
-        {
-            let decoded = (hi << 4) | lo;
-            if decoded == 0 {
-                return None;
-            }
-            out.push(decoded);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    Some(out)
-}
-
-fn hex_nibble(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
-}
-
 pub fn without_query(bytes: &[u8]) -> (&[u8], bool) {
     let Some(scheme_end) = bytes.windows(3).position(|w| w == b"://") else {
         return (bytes, false);

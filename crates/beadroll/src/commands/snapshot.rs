@@ -12,9 +12,7 @@ use beadroll_store::{
 };
 use beadroll_sync::unpublished_count_from;
 
-use super::info::{
-    check_snapshot_prefix, pending_ids, remote_id_value, snapshot_name_shown, snapshot_remote_value,
-};
+use super::info::{name_shown, pending_ids, remote_id_value, snapshot_remote_value};
 use super::{Context, Failure, Outcome, OutputMode, need_tracker};
 
 const CONSISTENT_READS: usize = 4;
@@ -44,14 +42,13 @@ pub(crate) fn snapshot(ctx: &Context<'_>) -> Result<Outcome, Failure> {
         remote_id,
         unpublished,
     } = consistent_state(ws, ctx.output)?;
-    check_snapshot_prefix(ws, &meta, &st)?;
     let mut result = Object::new();
     result.insert("workspace".into(), Value::from(ws.id.as_str()));
     result.insert(
         "path".into(),
         Value::from(printed_text(ws.dir.as_os_str().as_bytes())),
     );
-    result.insert("name".into(), snapshot_name_shown(ws, &meta, &st));
+    result.insert("name".into(), name_shown(ws, &meta, &st));
     result.insert("prefix".into(), st.prefix().cloned().unwrap_or(Value::Null));
     result.insert("remote".into(), remote);
     result.insert("remote_id".into(), remote_id);
