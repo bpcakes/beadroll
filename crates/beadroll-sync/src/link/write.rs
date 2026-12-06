@@ -1,13 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use beadroll_git::NoAnswer;
 use beadroll_store::{FileKey, Memo, REMOTE_REF, claim_files, claim_keys, relative, segment_files};
 
-use super::Link;
 use super::helpers::TreeBatch;
+use super::{Link, attempt_shaped, segment_shaped};
 use crate::error::Error;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,28 +24,40 @@ impl Link<'_> {
         let ws = self.ws;
         let segments = segment_files(ws)?;
         let attempts = claim_files(ws)?;
-        let keys = (segments.iter().map(|file| FileKey::of(file)))
-            .chain(claim_keys(ws, &attempts).iter().copied())
-            .collect::<Vec<_>>();
-        let files: Vec<&PathBuf> = segments.iter().chain(attempts.iter()).collect();
-        let names: Vec<String> = files.iter().map(|file| relative(ws, file)).collect();
-        let present: BTreeSet<&str> = names.iter().map(String::as_str).collect();
+        let attempt_keys = claim_keys(ws, &attempts);
+        let entries: Vec<(&Path, String, Option<FileKey>)> = segments
+            .iter()
+            .filter_map(|file| {
+                let name = relative(ws, file);
+                segment_shaped(&name).then(|| (file.as_path(), name, FileKey::of(file)))
+            })
+            .chain(
+                attempts
+                    .iter()
+                    .zip(attempt_keys.iter().copied())
+                    .filter_map(|(file, key)| {
+                        let name = relative(ws, file);
+                        attempt_shaped(&name).then_some((file.as_path(), name, key))
+                    }),
+            )
+            .collect();
+        let present: BTreeSet<&str> = entries.iter().map(|(_, name, _)| name.as_str()).collect();
         let memo = self.memo.get_or_insert_with(|| Memo::load(ws));
         memo.retain(|name| present.contains(name));
         let mut blobs = BTreeMap::new();
         let mut unknown = Vec::new();
-        for ((file, name), key) in files.iter().zip(&names).zip(keys) {
+        for (file, name, key) in entries {
             let remembered = key
                 .as_ref()
-                .and_then(|key| memo.blob(name, key))
+                .and_then(|key| memo.blob(&name, key))
                 .filter(|blob| {
-                    for_tree == BlobUse::Comparison || self.known.contains_blob(name, blob)
+                    for_tree == BlobUse::Comparison || self.known.contains_blob(&name, blob)
                 });
             match remembered {
                 Some(blob) => {
-                    blobs.insert(name.clone(), blob.to_owned());
+                    blobs.insert(name, blob.to_owned());
                 }
-                None => unknown.push((file.as_path(), name, key)),
+                None => unknown.push((file, name, key)),
             }
         }
         if unknown.is_empty() {
@@ -56,10 +68,10 @@ impl Link<'_> {
         for ((_, name, key), sha) in unknown.into_iter().zip(shas) {
             self.hashed.push(name.clone());
             if let Some(key) = key {
-                self.memo().hashed(name, key, &sha);
+                self.memo().hashed(&name, key, &sha);
             }
             self.known.made_blob(sha.clone());
-            blobs.insert(name.clone(), sha);
+            blobs.insert(name, sha);
         }
         Ok(blobs)
     }

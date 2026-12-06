@@ -184,7 +184,13 @@ fn projections_never_claim_full_history_even_when_hydrated_or_extended() {
 fn tree(events: &[Value]) -> Tree {
     let lines: String = events
         .iter()
-        .map(|event| format!("{}\n", json::write(event, Format::COMPACT).unwrap()))
+        .map(|event| {
+            let mut event = event.clone();
+            if let Value::Object(members) = &mut event {
+                members.insert("replica".into(), Value::from("aaaa0001"));
+            }
+            format!("{}\n", json::write(&event, Format::COMPACT).unwrap())
+        })
         .collect();
     Tree::read(
         [
@@ -192,7 +198,7 @@ fn tree(events: &[Value]) -> Tree {
                 "manifest.json".into(),
                 b"{\"format\":1,\"workspace\":\"workspace\"}".to_vec(),
             ),
-            ("events/a/000001.jsonl".into(), lines.into_bytes()),
+            ("events/aaaa0001/000001.jsonl".into(), lines.into_bytes()),
         ],
         "workspace",
     )

@@ -4,10 +4,11 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use beadroll_core::json::Value;
+use beadroll_core::published::{JournalKind, journal_file};
 use beadroll_core::text::newlines;
 use beadroll_store::{
-    FileMode, Memo, Sourced, Unflushed, Workspace, complete_prefix, extend_segment, layout,
-    pending_files, read, read_attempt, repair_tail, replica_id, segment_files, write_atomic,
+    FileMode, Memo, Sourced, Unflushed, Workspace, complete_prefix, extend_segment, pending_files,
+    read, read_attempt, relative, repair_tail, replica_id, segment_files, write_atomic,
     write_atomic_unflushed,
 };
 
@@ -25,35 +26,12 @@ pub(crate) fn drop_probe(ws: &beadroll_store::Workspace) -> Option<crate::tx::Dr
 const OWN_FORK: &str = "this machine's journal differs from the published one: the same machine \
                         identity is being used from two places. Give one of them a new identity.";
 
-fn attempt_shaped(path: &str) -> bool {
-    let parts: Vec<&str> = path.split('/').collect();
-    let [events, machine, claims, file] = parts.as_slice() else {
-        return false;
-    };
-    let Some(id) = file.strip_suffix(".json") else {
-        return false;
-    };
-    *events == layout::EVENTS
-        && !machine.is_empty()
-        && *claims == layout::CLAIMS
-        && !id.is_empty()
-        && id
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f' | b'-'))
+pub(crate) fn attempt_shaped(path: &str) -> bool {
+    matches!(journal_file(path), Some((_, JournalKind::Attempt)))
 }
 
-fn segment_shaped(path: &str) -> bool {
-    let parts: Vec<&str> = path.split('/').collect();
-    let [events, machine, file] = parts.as_slice() else {
-        return false;
-    };
-    let Some(number) = file.strip_suffix(".jsonl") else {
-        return false;
-    };
-    *events == layout::EVENTS
-        && !machine.is_empty()
-        && !number.is_empty()
-        && number.bytes().all(|b| b.is_ascii_digit())
+pub(crate) fn segment_shaped(path: &str) -> bool {
+    matches!(journal_file(path), Some((_, JournalKind::Segment)))
 }
 
 fn fork_path(link: &Link<'_>, target: &Path) -> PathBuf {
@@ -229,7 +207,9 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
         self.link.known.before_merge();
         let mut pulled: i64 = 0;
         for path in segment_files(self.link.ws).map_err(|e| plain(e.into()))? {
-            repair_tail(self.link.ws, &path).map_err(|e| plain(e.into()))?;
+            if segment_shaped(&relative(self.link.ws, &path)) {
+                repair_tail(self.link.ws, &path).map_err(|e| plain(e.into()))?;
+            }
         }
         self.found = if self.baseline.needs_initial_projection() {
             Some(
@@ -289,14 +269,15 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
                     let Ok(path) = String::from_utf8(path) else {
                         continue;
                     };
-                    self.link.known.listed_blob(path.clone(), sha.clone());
                     if attempt_shaped(&path) {
+                        self.link.known.listed_blob(path.clone(), sha.clone());
                         if self.merge_attempt(tip, &path, &sha, &local, pending)? {
                             pulled += 1;
                         }
                         continue;
                     }
                     if segment_shaped(&path) {
+                        self.link.known.listed_blob(path.clone(), sha.clone());
                         pulled += self.merge_segment(tip, &path, &sha, &local, own)?;
                     }
                 }

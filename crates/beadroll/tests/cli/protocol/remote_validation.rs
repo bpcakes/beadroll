@@ -1,3 +1,5 @@
+mod tree_entries;
+
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 

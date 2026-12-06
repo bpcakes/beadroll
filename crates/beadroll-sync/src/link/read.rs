@@ -1,7 +1,10 @@
 use std::ffi::OsStr;
 
 use beadroll_core::text::strip;
-use beadroll_git::{Object, Output, list_tree_with_subtrees, local_damage, root_tree};
+use beadroll_git::{
+    Object, Output, TreeListError, check_tree_entries, list_tree_with_subtrees, local_damage,
+    root_tree,
+};
 
 use super::Link;
 use crate::error::Error;
@@ -128,17 +131,32 @@ impl Link<'_> {
     }
 
     pub(super) fn listing(&mut self, tip: &str) -> Result<Vec<(Vec<u8>, String)>, Error> {
-        if let Ok(commit) = self.helpers.objects.get(tip)
-            && let Ok(listing) = list_tree_with_subtrees(&mut self.helpers.objects, &commit)
-        {
-            self.known.listed_trees(listing.subtrees);
-            return Ok(listing.files);
+        if let Ok(commit) = self.helpers.objects.get(tip) {
+            match list_tree_with_subtrees(&mut self.helpers.objects, &commit) {
+                Ok(listing) => {
+                    self.known.listed_trees(listing.subtrees);
+                    return Ok(listing.files);
+                }
+                Err(TreeListError::UnsafeEntry) => return Err(self.unsafe_remote_tree()),
+                Err(TreeListError::NoAnswer) => {}
+            }
         }
         let args = ["ls-tree", "-r", "-t", "-z", tip].map(OsStr::new);
         let listing = self.run(&args)?;
         if !listing.success() {
             return Err(self.read_failed(tip, None, &args, &listing)?);
         }
+        let root_spec = format!("{tip}:");
+        let root_args = [
+            OsStr::new("rev-parse"),
+            "--verify".as_ref(),
+            root_spec.as_ref(),
+        ];
+        let root = self.run(&root_args)?;
+        if !root.success() {
+            return Err(self.read_failed(tip, None, &root_args, &root)?);
+        }
+        self.verify_tree(tip, &root.stdout_text())?;
         let listing = listing.stdout;
         let mut rows = Vec::new();
         for row in listing.split(|b| *b == 0) {
@@ -160,6 +178,16 @@ impl Link<'_> {
         Ok(rows)
     }
 
+    fn unsafe_remote_tree(&self) -> Error {
+        let (shown_ref, url) = (&self.ref_name, self.url_text());
+        Error::RemoteDamaged(format!(
+            "{shown_ref} on {url} contains a malformed tree with an unsafe entry name; retrying \
+             will not help. Every machine keeps its own journal: delete the ref there (`git \
+             update-ref -d {shown_ref}` in that repository), then run `bead sync` on every machine \
+             to publish again"
+        ))
+    }
+
     fn verify_tree(&mut self, tip: &str, sha: &str) -> Result<(), Error> {
         let object = match self.helpers.objects.get(sha) {
             Ok(object) => object,
@@ -178,6 +206,9 @@ impl Link<'_> {
         };
         if object.kind != "tree" || object.oid != sha || !object.matches_name() {
             return Err(self.damage(&format!("tree {sha} does not hash to its name")));
+        }
+        if check_tree_entries(&object.data, sha.len() / 2).is_err() {
+            return Err(self.unsafe_remote_tree());
         }
         Ok(())
     }

@@ -1,11 +1,11 @@
 use beadroll_core::json::Object;
 use beadroll_git::PushOutcome;
-use beadroll_store::{Sourced, Workspace, WorkspaceLock, segment_files, sweep_pending};
+use beadroll_store::{Sourced, Workspace, WorkspaceLock, relative, segment_files, sweep_pending};
 
 use super::{RenameBaseline, nothing_published, refused};
 use crate::PublishMode;
 use crate::error::Error;
-use crate::link::{Link, Merged};
+use crate::link::{Link, Merged, segment_shaped};
 use crate::tx::{Kept, SweptPending, with_lock_keeping};
 
 pub(super) struct Round {
@@ -176,7 +176,11 @@ fn publish_merged(
     merged: &Merged<'_>,
 ) -> Result<Option<PublishedMerge>, Error> {
     let ws = lock.workspace();
-    if tip.is_none() && segment_files(ws)?.is_empty() {
+    if tip.is_none()
+        && !segment_files(ws)?
+            .iter()
+            .any(|path| segment_shaped(&relative(ws, path)))
+    {
         return Err(nothing_published(ws, &link.endpoint()));
     }
     let pushed = link.unpublished_after(merged)?;

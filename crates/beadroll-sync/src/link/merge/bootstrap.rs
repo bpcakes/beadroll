@@ -2,7 +2,9 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use beadroll_git::IoError;
-use beadroll_store::{Failpoints, PreparedAtomic, complete_prefix, layout, prepare_atomic};
+use beadroll_store::{
+    Failpoints, PreparedAtomic, complete_prefix, is_replica_id, layout, prepare_atomic,
+};
 
 use super::{Merging, attempt_shaped, newlines, segment_shaped};
 use crate::Error;
@@ -41,11 +43,11 @@ impl Merging<'_, '_, '_, '_> {
                 let Ok(path) = std::str::from_utf8(path) else {
                     continue;
                 };
-                self.link.known.listed_blob(path.to_owned(), sha.clone());
                 let attempt = attempt_shaped(path);
                 if !attempt && !segment_shaped(path) {
                     continue;
                 }
+                self.link.known.listed_blob(path.to_owned(), sha.clone());
                 let blob = self.link.blob(tip, sha)?;
                 let (data, written) = if attempt {
                     (blob, Some(sha.clone()))
@@ -107,8 +109,7 @@ fn independent_targets(events: &Path, listing: &[(Vec<u8>, String)]) -> bool {
         let machine = path.split('/').nth(1).unwrap_or_default();
         let folder = events.join(machine);
         let target = events.join(path.strip_prefix("events/").unwrap_or(path));
-        machine.len() == 8
-            && beadroll_core::text::is_lower_hex(machine.as_bytes())
+        is_replica_id(machine)
             && paths.insert(path)
             && unaliased_directory(&folder)
             && (!attempt_shaped(path) || unaliased_directory(&folder.join(layout::CLAIMS)))
@@ -189,7 +190,11 @@ mod tests {
         let duplicate = [canonical.clone(), canonical.clone()].concat();
         assert!(!independent_targets(&events, &duplicate));
         for machine in [".", "..", "0000AB01", "arbitrary-name"] {
-            assert!(!independent_targets(&events, &listing(machine)));
+            assert!(!segment_shaped(&format!("events/{machine}/000001.jsonl")));
+            assert!(!attempt_shaped(&format!(
+                "events/{machine}/claims/abc.json"
+            )));
+            assert!(independent_targets(&events, &listing(machine)));
         }
         std::fs::create_dir(&events).unwrap();
         assert!(independent_targets(&events, &canonical));
