@@ -168,15 +168,17 @@ every issue as `bead show` details it (without the checkout-derived `merged`
 status on closed issues), each with a `uid` that stays with the issue when a
 sync renames its key. It is one read of the journal. A program polling
 `bead info --json` between snapshots should check both the journal state
-(`frontier`, `events`, `waiting_events`, `pending_ownership`) and the tracker
-metadata it displays (`remote`, `ref`, `name`, `last_sync`). To guard against
-the checkout switching to another configured remote or ref before syncing, it
-passes `bead sync --expect-remote URL --expect-ref REF` with the values it
-read: if the checkout's configured remote URL or ref has changed (or the remote
-was removed), the sync is refused with `EXPECTATION_MISMATCH` and nothing is
-exchanged (configuration errors such as a conflicting `.beadroll.json` still
-report `CONFIG` first). (Git transport rewrites such as `url.*.insteadOf` still
-apply when Git connects.)
+(`frontier`, `events`, `waiting_events`, `pending_ownership`, `integrity`) and
+the tracker metadata it displays (`remote`, `ref`, `name`, `last_sync`). To
+guard against the checkout switching to another configured remote or ref before
+syncing, it passes `bead sync --expect-remote REMOTE_ID --expect-ref REF` using
+the snapshot's opaque `remote_id` (which omits query credentials and works for
+non-UTF-8 paths, though plain URLs are also accepted) and `ref`: if the
+checkout's configured remote URL or ref has changed (or the remote was removed),
+the sync is refused with `EXPECTATION_MISMATCH` and nothing is exchanged
+(configuration errors such as a conflicting `.beadroll.json` still report
+`CONFIG` first). (Git transport rewrites such as `url.*.insteadOf` still apply
+when Git connects.)
 
 ### Under Antigravity's sandbox
 

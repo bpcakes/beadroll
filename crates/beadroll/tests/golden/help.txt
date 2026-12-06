@@ -1446,8 +1446,8 @@ Usage: bead sync [OPTIONS]
 
 Options:
       --remote <REMOTE>      coordination remote (name or URL) for this sync
-      --expect-remote <URL>  sync only if the coordination remote is this URL,
-                             as `bead info` prints it
+      --expect-remote <URL>  sync only if the coordination remote matches this
+                             URL or `bead snapshot` remote_id
       --expect-ref <REF>     sync only if the coordination ref is this one, as
                              `bead info` prints it
   -h, --help                 Print help
@@ -1467,8 +1467,8 @@ Usage: bead sync [OPTIONS]
 
 Options:
       --remote <REMOTE>      coordination remote (name or URL) for this sync
-      --expect-remote <URL>  sync only if the coordination remote is this URL,
-                             as `bead info` prints it
+      --expect-remote <URL>  sync only if the coordination remote matches this
+                             URL or `bead snapshot` remote_id
       --expect-ref <REF>     sync only if the coordination ref is this one, as
                              `bead info` prints it
   -h, --help                 Print help

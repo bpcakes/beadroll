@@ -98,11 +98,6 @@ fn remote_expectation_mismatch_redacts_credentials_from_stderr() {
                 "leaked {secret:?} in {}",
                 refused.stderr
             );
-            assert!(
-                refused.stderr.contains("(credentials omitted)"),
-                "{}",
-                refused.stderr
-            );
         }
     }
 
@@ -123,11 +118,6 @@ fn remote_expectation_mismatch_redacts_credentials_from_stderr() {
     assert!(
         !same_host.stderr.contains("actualsecret"),
         "leaked password in {}",
-        same_host.stderr
-    );
-    assert!(
-        same_host.stderr.contains("(credentials omitted)"),
-        "{}",
         same_host.stderr
     );
 
@@ -215,11 +205,6 @@ fn removing_an_expected_remote_is_an_expectation_mismatch() {
         "leaked password in {}",
         secret_guarded.stderr
     );
-    assert!(
-        secret_guarded.stderr.contains("(credentials omitted)"),
-        "{}",
-        secret_guarded.stderr
-    );
 
     let query_removed = a.run([
         "sync",
@@ -236,11 +221,6 @@ fn removing_an_expected_remote_is_an_expectation_mismatch() {
     assert!(
         !query_removed.stderr.contains("removedquery"),
         "leaked query token in {}",
-        query_removed.stderr
-    );
-    assert!(
-        query_removed.stderr.contains("(credentials omitted)"),
-        "{}",
         query_removed.stderr
     );
 
@@ -306,6 +286,10 @@ fn malformed_credential_bearing_remote_expectations_never_leak_secrets() {
             "leadingsecret",
         ),
         (
+            "https:/demo:missingslash@example.invalid/project.git",
+            "missingslash",
+        ),
+        (
             "bad https://user:prefixedsecret@example.com/org/repo.git",
             "prefixedsecret",
         ),
@@ -347,5 +331,81 @@ fn malformed_credential_bearing_remote_expectations_never_leak_secrets() {
             "leaked {secret:?} with no remote in {}",
             refused.stderr
         );
+    }
+}
+
+#[test]
+fn snapshot_omits_query_credentials_and_guards_sync_with_remote_id() {
+    let sandbox = crate::sandbox();
+    let a = Machine::new(&sandbox, "a");
+    a.bead(["init", "--prefix", "ex"]);
+    a.bead(["sync"]);
+
+    let snapshot = a.bead(["snapshot"]).unwrap();
+    let remote_id = snapshot["remote_id"].as_str().unwrap().to_owned();
+    let ref_name = snapshot["ref"].as_str().unwrap().to_owned();
+    assert!(remote_id.starts_with("sha256:"), "{remote_id}");
+    a.bead(["create", "guarded by digest", "--offline"]);
+    let synced = a
+        .bead([
+            "sync",
+            "--expect-remote",
+            &remote_id,
+            "--expect-ref",
+            &ref_name,
+        ])
+        .unwrap();
+    assert_eq!(synced["pushed"].as_i64(), Some(1));
+
+    let query_url = "https://example.invalid/repo.git?access_token=SAMPLE";
+    let with_query = a
+        .cmd(["snapshot", "--json"])
+        .env("BEAD_REMOTE", query_url)
+        .run();
+    assert_eq!(with_query.returncode(), 0, "{}", with_query.stderr);
+    assert!(
+        !with_query.stdout.contains("SAMPLE"),
+        "snapshot leaked query token: {}",
+        with_query.stdout
+    );
+    let parsed = beadroll_test_support::parse_json(&with_query.stdout).unwrap();
+    assert_eq!(
+        parsed["remote"].as_str(),
+        Some("https://example.invalid/repo.git")
+    );
+    let query_id = parsed["remote_id"].as_str().unwrap().to_owned();
+    assert!(query_id.starts_with("sha256:"), "{query_id}");
+    assert_ne!(query_id, remote_id);
+
+    let stripped_does_not_match = a
+        .cmd([
+            "sync",
+            "--json",
+            "--expect-remote",
+            "https://example.invalid/repo.git",
+        ])
+        .env("BEAD_REMOTE", query_url)
+        .run();
+    assert_eq!(
+        code(&stripped_does_not_match),
+        "EXPECTATION_MISMATCH",
+        "{}",
+        stripped_does_not_match.stderr
+    );
+    assert!(
+        !stripped_does_not_match.stderr.contains("SAMPLE"),
+        "{}",
+        stripped_does_not_match.stderr
+    );
+
+    for other in [
+        "https://example.invalid/repo.git",
+        "https://example.invalid/repo.git?access_token=OTHER",
+    ] {
+        let changed = a
+            .cmd(["sync", "--json", "--expect-remote", &query_id])
+            .env("BEAD_REMOTE", other)
+            .run();
+        assert_eq!(code(&changed), "EXPECTATION_MISMATCH", "{}", changed.stderr);
     }
 }

@@ -460,6 +460,14 @@ pub fn load_pending(ws: &Workspace) -> Result<Vec<Vec<Value>>, Error> {
 
 pub fn load_pending_files(ws: &Workspace) -> Result<PendingLoaded, Error> {
     let mut attempts = Vec::new();
+    let listed = load_pending_files_into(ws, &mut attempts)?;
+    Ok(PendingLoaded { listed, attempts })
+}
+
+pub fn load_pending_files_into(
+    ws: &Workspace,
+    attempts: &mut Vec<Vec<Value>>,
+) -> Result<Vec<PathBuf>, Error> {
     let listed = pending_files_strict(ws)?;
     ws.settings.failpoints.hit("pending.after-list");
     for path in &listed {
@@ -473,7 +481,7 @@ pub fn load_pending_files(ws: &Workspace) -> Result<PendingLoaded, Error> {
             attempts.push(events);
         }
     }
-    Ok(PendingLoaded { listed, attempts })
+    Ok(listed)
 }
 
 pub fn sweep_pending(lock: &WorkspaceLock<'_>) -> Result<Vec<Vec<Value>>, Error> {

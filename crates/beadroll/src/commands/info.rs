@@ -6,6 +6,7 @@ use beadroll_core::metadata::Metadata;
 use beadroll_core::projection::Projection;
 use beadroll_core::state::{Integrity, Rename, State};
 use beadroll_core::text::{printed_text, repr_bytes, str_of};
+use beadroll_git::{remote_digest, without_query};
 use beadroll_store::{
     Endpoint, Error as StoreError, MetadataRead, Workspace, dir_entries, load_pending, projection,
     replica_id, segment_files, tracked_config_warning,
@@ -94,10 +95,10 @@ pub(crate) fn info(ctx: &Context<'_>) -> Result<Outcome, Failure> {
 }
 
 pub(super) fn remote_shown(ws: &Workspace) -> Value {
-    remote_value(ws.endpoint(None))
+    remote_value(&ws.endpoint(None))
 }
 
-pub(super) fn remote_value(endpoint: Result<Option<Endpoint>, StoreError>) -> Value {
+pub(super) fn remote_value(endpoint: &Result<Option<Endpoint>, StoreError>) -> Value {
     match endpoint {
         Ok(Some(remote)) => match remote.url.to_str() {
             Some(text) => Value::from(text),
@@ -108,6 +109,27 @@ pub(super) fn remote_value(endpoint: Result<Option<Endpoint>, StoreError>) -> Va
         },
         Ok(None) => Value::Null,
         Err(error) => Value::from(format!("unknown ({}: {error})", error.code().as_str())),
+    }
+}
+
+pub(super) fn snapshot_remote_value(endpoint: &Result<Option<Endpoint>, StoreError>) -> Value {
+    match endpoint {
+        Ok(Some(remote)) => {
+            let (shown, _) = without_query(remote.url.as_bytes());
+            match std::str::from_utf8(shown) {
+                Ok(text) => Value::from(text),
+                Err(_) => Value::from(format!("unknown (non-utf8: {})", repr_bytes(shown))),
+            }
+        }
+        Ok(None) => Value::Null,
+        Err(error) => Value::from(format!("unknown ({}: {error})", error.code().as_str())),
+    }
+}
+
+pub(super) fn remote_id_value(endpoint: &Result<Option<Endpoint>, StoreError>) -> Value {
+    match endpoint {
+        Ok(Some(remote)) if !remote.url.is_empty() => Value::from(remote_digest(&remote.url)),
+        Ok(_) | Err(_) => Value::Null,
     }
 }
 

@@ -1,4 +1,11 @@
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt as _;
+
 use sha2::{Digest as _, Sha256};
+
+pub fn remote_digest(url: &OsStr) -> String {
+    format!("sha256:{}", hex(&Sha256::digest(url.as_bytes())))
+}
 
 pub(crate) fn object_id(kind: &str, data: &[u8], hex_len: usize) -> Option<String> {
     let header = format!("{kind} {}\0", data.len());

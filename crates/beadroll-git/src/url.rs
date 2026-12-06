@@ -5,6 +5,20 @@ use std::path::Path;
 use crate::path::{exists, realpath};
 use crate::text::is_space;
 
+pub fn without_query(bytes: &[u8]) -> (&[u8], bool) {
+    let Some(scheme_end) = bytes.windows(3).position(|w| w == b"://") else {
+        return (bytes, false);
+    };
+    let after_scheme = scheme_end + 3;
+    let Some(cut) = bytes[after_scheme..]
+        .iter()
+        .position(|b| matches!(b, b'?' | b'#'))
+    else {
+        return (bytes, false);
+    };
+    (&bytes[..after_scheme + cut], true)
+}
+
 pub fn without_password(url: &OsStr) -> (OsString, bool) {
     let bytes = url.as_bytes();
     let unchanged = || (url.to_owned(), false);

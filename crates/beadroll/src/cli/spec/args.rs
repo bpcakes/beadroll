@@ -280,7 +280,7 @@ pub(super) const SYNC: &[ArgSpec] = &[
     opt(&["--remote"], "remote").help("coordination remote (name or URL) for this sync"),
     opt(&["--expect-remote"], "expect_remote")
         .metavar("URL")
-        .help("sync only if the coordination remote is this URL, as `bead info` prints it"),
+        .help("sync only if the coordination remote matches this URL or `bead snapshot` remote_id"),
     opt(&["--expect-ref"], "expect_ref")
         .metavar("REF")
         .help("sync only if the coordination ref is this one, as `bead info` prints it"),

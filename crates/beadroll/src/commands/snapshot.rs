@@ -7,12 +7,12 @@ use beadroll_core::projection::Projection;
 use beadroll_core::state::State;
 use beadroll_core::text::{printed_text, str_of};
 use beadroll_store::{
-    FileKey, MetadataRead, PendingLoaded, Sourced, Workspace, layout, load_pending_files,
+    FileKey, MetadataRead, Sourced, Workspace, layout, load_pending_files, load_pending_files_into,
     pending_files_strict, projection_hydrated, projection_sourced, replica_id,
 };
 use beadroll_sync::unpublished_count_from;
 
-use super::info::{name_shown, pending_ids, remote_value};
+use super::info::{name_shown, pending_ids, remote_id_value, snapshot_remote_value};
 use super::{Context, Failure, Outcome, OutputMode, need_tracker};
 
 const CONSISTENT_READS: usize = 4;
@@ -25,6 +25,7 @@ struct SnapshotState {
     pending: Vec<Vec<Value>>,
     meta: Arc<Metadata>,
     remote: Value,
+    remote_id: Value,
     unpublished: Option<Int>,
 }
 
@@ -38,6 +39,7 @@ pub(crate) fn snapshot(ctx: &Context<'_>) -> Result<Outcome, Failure> {
         pending,
         meta,
         remote,
+        remote_id,
         unpublished,
     } = consistent_state(ws, ctx.output)?;
     let mut result = Object::new();
@@ -49,6 +51,7 @@ pub(crate) fn snapshot(ctx: &Context<'_>) -> Result<Outcome, Failure> {
     result.insert("name".into(), name_shown(ws, &meta, &st));
     result.insert("prefix".into(), st.prefix().cloned().unwrap_or(Value::Null));
     result.insert("remote".into(), remote);
+    result.insert("remote_id".into(), remote_id);
     result.insert("ref".into(), Value::from(ws.ref_name()?));
     result.insert("machine".into(), Value::from(replica_id(&ws.settings)?));
     result.insert(
@@ -84,14 +87,14 @@ pub(crate) fn snapshot(ctx: &Context<'_>) -> Result<Outcome, Failure> {
 struct ReadMeta {
     meta: Arc<Metadata>,
     remote: Value,
+    remote_id: Value,
     unpublished: Option<Int>,
 }
 
 enum LockedRead {
-    Ready(PendingLoaded, Sourced, ReadMeta),
+    Ready(Sourced, ReadMeta),
     Failed {
         error: Failure,
-        _loaded: Option<PendingLoaded>,
         _sourced: Option<Sourced>,
     },
 }
@@ -117,28 +120,24 @@ fn read_meta(ws: &Workspace) -> Result<ReadMeta, Failure> {
     };
     Ok(ReadMeta {
         meta,
-        remote: remote_value(endpoint),
+        remote: snapshot_remote_value(&endpoint),
+        remote_id: remote_id_value(&endpoint),
         unpublished,
     })
 }
 
-fn locked_read(ws: &Workspace, output: OutputMode) -> LockedRead {
-    let loaded = match load_pending_files(ws) {
-        Ok(loaded) => loaded,
-        Err(error) => {
-            return LockedRead::Failed {
-                error: error.into(),
-                _loaded: None,
-                _sourced: None,
-            };
-        }
-    };
+fn locked_read(ws: &Workspace, output: OutputMode, attempts: &mut Vec<Vec<Value>>) -> LockedRead {
+    if let Err(error) = load_pending_files_into(ws, attempts) {
+        return LockedRead::Failed {
+            error: error.into(),
+            _sourced: None,
+        };
+    }
     let sourced = match load_projection(ws, output) {
         Ok(sourced) => sourced,
         Err(error) => {
             return LockedRead::Failed {
                 error,
-                _loaded: Some(loaded),
                 _sourced: None,
             };
         }
@@ -146,15 +145,13 @@ fn locked_read(ws: &Workspace, output: OutputMode) -> LockedRead {
     if let Err(error) = need_tracker(sourced.state()) {
         return LockedRead::Failed {
             error,
-            _loaded: Some(loaded),
             _sourced: Some(sourced),
         };
     }
     match read_meta(ws) {
-        Ok(read) => LockedRead::Ready(loaded, sourced, read),
+        Ok(read) => LockedRead::Ready(sourced, read),
         Err(error) => LockedRead::Failed {
             error,
-            _loaded: Some(loaded),
             _sourced: Some(sourced),
         },
     }
@@ -179,19 +176,16 @@ fn consistent_state(ws: &Workspace, output: OutputMode) -> Result<SnapshotState,
             ));
         }
     }
+    let mut attempts = Vec::new();
     let locked = {
         let _guard = ws.lock()?;
-        locked_read(ws, output)
+        locked_read(ws, output, &mut attempts)
     };
-    let (loaded, sourced, read) = match locked {
-        LockedRead::Ready(loaded, sourced, read) => (loaded, sourced, read),
+    let (sourced, read) = match locked {
+        LockedRead::Ready(sourced, read) => (sourced, read),
         LockedRead::Failed { error, .. } => return Err(error),
     };
-    Ok(finish_snapshot(
-        sourced.into_projection(),
-        loaded.attempts,
-        read,
-    ))
+    Ok(finish_snapshot(sourced.into_projection(), attempts, read))
 }
 
 fn finish_snapshot(
@@ -216,6 +210,7 @@ fn finish_snapshot(
         pending,
         meta: read.meta,
         remote: read.remote,
+        remote_id: read.remote_id,
         unpublished: read.unpublished,
     }
 }
