@@ -33,7 +33,9 @@ pub use fs::{
     read_json_text, utf8_error, write_atomic, write_atomic_unflushed,
 };
 pub use history::history;
-pub use identity::{ensure_replica_id, hex_token, machine_aliases, replica_id, uuid7};
+pub use identity::{
+    ensure_replica_id, hex_token, is_replica_id, machine_aliases, replica_id, uuid7,
+};
 pub use journal::{
     ViewError, active_segment, append_events, attempt_path, claim_files, claim_keys,
     complete_prefix, drop_unlanded, encode_events, extend_segment, load_journal, load_pending,

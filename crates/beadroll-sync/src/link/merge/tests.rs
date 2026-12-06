@@ -94,10 +94,34 @@ fn published_paths_are_told_apart_by_their_shape() {
     assert!(attempt_shaped("events/ab12cd34/claims/0190-ab.json"));
     assert!(!attempt_shaped("events/ab12cd34/claims/0190-AB.json"));
     assert!(!attempt_shaped("events/ab12cd34/claims/.json"));
+    assert!(!attempt_shaped("events/ab12cd34/claims/..json"));
     assert!(!attempt_shaped("events//claims/x.json"));
     assert!(segment_shaped("events/ab12cd34/000001.jsonl"));
     assert!(!segment_shaped("events/ab12cd34/00a001.jsonl"));
     assert!(!segment_shaped("events/ab12cd34/claims/000001.jsonl"));
+    assert!(!segment_shaped("events/ab12cd34/../000001.jsonl"));
+    for machine in [
+        "",
+        ".",
+        "..",
+        "0000AB01",
+        "ab12cd3",
+        "ab12cd345",
+        "arbitrary-name",
+        "ab12\ncd3",
+        "ab12\tcd3",
+        "\"ab12cd\"",
+        "ab12 cd3",
+        "ab12\x01cd3",
+        "ab12cd3\0",
+        "caf\u{e9}0001",
+        "line\u{2028}sep",
+    ] {
+        let segment = format!("events/{machine}/000001.jsonl");
+        let attempt = format!("events/{machine}/claims/0190-ab.json");
+        assert!(!segment_shaped(&segment), "{segment:?}");
+        assert!(!attempt_shaped(&attempt), "{attempt:?}");
+    }
     assert_eq!(stem(Path::new("a/0190-ab.json")), "0190-ab");
     assert_eq!(stem(Path::new("a/.json")), ".json");
 }

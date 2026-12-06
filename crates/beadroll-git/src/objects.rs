@@ -262,15 +262,12 @@ fn tree_entries(data: &[u8], raw_len: usize) -> Option<Vec<Entry<'_>>> {
         });
         let named = rest.get(digits + 1..)?;
         let end = named.iter().position(|b| *b == 0)?;
-        if end == 0 {
+        let name = &named[..end];
+        if name.is_empty() || matches!(name, b"." | b"..") || name.contains(&b'/') {
             return None;
         }
         let oid = named.get(end + 1..end + 1 + raw_len)?;
-        entries.push(Entry {
-            mode,
-            name: &named[..end],
-            oid,
-        });
+        entries.push(Entry { mode, name, oid });
         rest = named.get(end + 1 + raw_len..)?;
     }
     Some(entries)

@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use beadroll_core::json::Value;
 use beadroll_core::text::newlines;
 use beadroll_store::{
-    FileMode, Memo, Sourced, Unflushed, Workspace, complete_prefix, extend_segment, layout,
-    pending_files, read, read_attempt, repair_tail, replica_id, segment_files, write_atomic,
-    write_atomic_unflushed,
+    FileMode, Memo, Sourced, Unflushed, Workspace, complete_prefix, extend_segment, is_replica_id,
+    layout, pending_files, read, read_attempt, repair_tail, replica_id, segment_files,
+    write_atomic, write_atomic_unflushed,
 };
 
 use super::Link;
@@ -34,7 +34,7 @@ fn attempt_shaped(path: &str) -> bool {
         return false;
     };
     *events == layout::EVENTS
-        && !machine.is_empty()
+        && is_replica_id(machine)
         && *claims == layout::CLAIMS
         && !id.is_empty()
         && id
@@ -51,7 +51,7 @@ fn segment_shaped(path: &str) -> bool {
         return false;
     };
     *events == layout::EVENTS
-        && !machine.is_empty()
+        && is_replica_id(machine)
         && !number.is_empty()
         && number.bytes().all(|b| b.is_ascii_digit())
 }
@@ -289,14 +289,15 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
                     let Ok(path) = String::from_utf8(path) else {
                         continue;
                     };
-                    self.link.known.listed_blob(path.clone(), sha.clone());
                     if attempt_shaped(&path) {
+                        self.link.known.listed_blob(path.clone(), sha.clone());
                         if self.merge_attempt(tip, &path, &sha, &local, pending)? {
                             pulled += 1;
                         }
                         continue;
                     }
                     if segment_shaped(&path) {
+                        self.link.known.listed_blob(path.clone(), sha.clone());
                         pulled += self.merge_segment(tip, &path, &sha, &local, own)?;
                     }
                 }

@@ -31,6 +31,12 @@ fn tree_entries_are_read_as_git_reads_them() {
         entry("100648", "a", BLOB),
         entry("", "a", BLOB),
         entry("100644", "", BLOB),
+        entry("40000", ".", BLOB),
+        entry("40000", "..", BLOB),
+        entry("100644", "a/b", BLOB),
+        entry("100644", "/a", BLOB),
+        entry("100644", "a/", BLOB),
+        entry("100644", "../000001.jsonl", BLOB),
         entry("100644", "a", BLOB)[..20].to_vec(),
         [entry("100644", "a", BLOB), b"1".to_vec()].concat(),
     ] {
@@ -247,4 +253,54 @@ fn an_unreadable_batch_answer_ends_the_reading() {
         assert_eq!(batch_answers(out.as_bytes(), 2), [None, None], "{out:?}");
     }
     assert_eq!(batch_answers(b"", 2), [None, None]);
+}
+
+#[test]
+fn trees_with_dot_parent_or_slash_entry_names_are_refused() {
+    for format in ["sha1", "sha256"] {
+        let (_dir, env) = crate::testing::bare(format);
+        let blob = env
+            .git(["hash-object", "-w", "--stdin"])
+            .input(b"a\n".to_vec())
+            .string()
+            .unwrap();
+        let make_tree = |body: Vec<u8>| {
+            env.git(["hash-object", "-t", "tree", "--literally", "-w", "--stdin"])
+                .input(body)
+                .string()
+                .unwrap()
+        };
+        let sub = make_tree(entry("100644", "000001.jsonl", &blob));
+        let cases = [
+            make_tree(entry(
+                "40000",
+                "events",
+                &make_tree(entry("40000", ".", &sub)),
+            )),
+            make_tree(entry(
+                "40000",
+                "events",
+                &make_tree(entry("40000", "..", &sub)),
+            )),
+            make_tree(entry(
+                "40000",
+                "events",
+                &make_tree(entry("100644", "../000001.jsonl", &blob)),
+            )),
+            make_tree(entry("100644", "events/0000ab01/000001.jsonl", &blob)),
+        ];
+        let mut objects = Objects::new(&env);
+        for root in cases {
+            let args = crate::testing::IDENTITY.into_iter().chain([
+                "commit-tree",
+                &root,
+                "-m",
+                "bad tree",
+            ]);
+            let commit = env.git(args).string().unwrap();
+            let tip = objects.get(&commit).unwrap();
+            assert_eq!(list_tree(&mut objects, &tip), Err(NoAnswer));
+            assert!(list_tree_with_subtrees(&mut objects, &tip).is_err());
+        }
+    }
 }
