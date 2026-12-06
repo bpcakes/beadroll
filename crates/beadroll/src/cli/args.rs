@@ -15,6 +15,7 @@ pub(super) fn list_args(ns: &Namespace) -> commands::ListArgs {
         id: ns.texts("id").to_vec(),
         parent: owned(ns, "parent"),
         filters: filters(ns),
+        lookup: lookup(ns),
     }
 }
 
@@ -28,6 +29,7 @@ pub(super) fn create_args(ns: &Namespace) -> commands::CreateArgs {
         silent: ns.flag("silent"),
         network: network(ns),
         remote: remote(ns),
+        lookup: lookup(ns),
     }
 }
 
@@ -39,6 +41,7 @@ pub(super) fn transition_args(ns: &Namespace) -> commands::TransitionArgs {
         force: ns.flag("force"),
         network: network(ns),
         remote: remote(ns),
+        lookup: lookup(ns),
     }
 }
 
@@ -55,6 +58,7 @@ pub(super) fn update_args(ns: &Namespace) -> commands::UpdateArgs {
         network: network(ns),
         remote: remote(ns),
         asked: ns.asked(),
+        lookup: lookup(ns),
     }
 }
 
@@ -87,6 +91,7 @@ pub(super) fn ready_args(ns: &Namespace) -> commands::ReadyArgs {
         epic: owned(ns, "epic"),
         parent: owned(ns, "parent"),
         filters: filters(ns),
+        lookup: lookup(ns),
     }
 }
 
@@ -96,6 +101,7 @@ pub(super) fn comment_args(ns: &Namespace) -> commands::CommentArgs {
         message: owned(ns, "message"),
         file: owned(ns, "file"),
         author: owned(ns, "author"),
+        lookup: lookup(ns),
     }
 }
 
@@ -106,6 +112,15 @@ pub(super) fn ownership_args(ns: &Namespace) -> commands::OwnershipArgs {
         network: network(ns),
         remote: remote(ns),
         asked: ns.asked(),
+        lookup: lookup(ns),
+    }
+}
+
+pub(super) fn lookup(ns: &Namespace) -> commands::Lookup {
+    if ns.flag("by_uid") {
+        commands::Lookup::Uid
+    } else {
+        commands::Lookup::Key
     }
 }
 

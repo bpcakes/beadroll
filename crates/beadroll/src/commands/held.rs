@@ -5,8 +5,9 @@ use beadroll_sync::NetworkMode;
 use beadroll_test_support::Machine;
 
 use super::{
-    CommentArgs, Context, CreateArgs, Failure, Outcome, OwnershipArgs, Transition, TransitionArgs,
-    UpdateArgs, claim, comments, create, dep, history, import, info, transition, update,
+    CommentArgs, Context, CreateArgs, Failure, Lookup, Outcome, OwnershipArgs, Transition,
+    TransitionArgs, UpdateArgs, claim, comments, create, dep, history, import, info, transition,
+    update,
 };
 use crate::testing::{actor, tracker, workspace};
 
@@ -32,6 +33,7 @@ fn transit(
         force: false,
         network,
         remote: None,
+        lookup: Lookup::Key,
     };
     transition(ctx, op, &args)
 }
@@ -60,6 +62,7 @@ fn a_write_hands_the_command_line_its_transaction_to_keep() {
         message: None,
         file: None,
         author: None,
+        lookup: Lookup::Key,
     };
     assert!(holds(comments(&ctx, &said)), "comments add");
     for action in ["add", "remove"] {
@@ -69,7 +72,8 @@ fn a_write_hands_the_command_line_its_transaction_to_keep() {
                 &ctx,
                 &edge,
                 None,
-                beadroll_core::query::Edges::WaitsFor
+                beadroll_core::query::Edges::WaitsFor,
+                Lookup::Key,
             )),
             "dep {action}"
         );
@@ -106,6 +110,7 @@ fn a_write_hands_the_command_line_its_transaction_to_keep() {
         network: NetworkMode::Offline,
         remote: None,
         asked: "{}".to_owned(),
+        lookup: Lookup::Key,
     };
     assert!(holds(update(&ctx, &retitle)), "update");
 }
@@ -123,6 +128,7 @@ fn a_write_that_publishes_or_fails_hands_over_nothing() {
         network: NetworkMode::Online,
         remote: None,
         asked: "{}".to_owned(),
+        lookup: Lookup::Key,
     };
     claim(&ctx, &taking).expect("a claim");
     let ended = transit(&ctx, Transition::Close, &key, NetworkMode::Online)
@@ -137,6 +143,7 @@ fn a_write_that_publishes_or_fails_hands_over_nothing() {
         message: None,
         file: None,
         author: None,
+        lookup: Lookup::Key,
     };
     assert!(comments(&ctx, &unknown).is_err(), "no such issue");
     drop(sandbox);
@@ -168,6 +175,7 @@ fn closing_update(key: &OsString, network: NetworkMode) -> UpdateArgs {
         network,
         remote: None,
         asked: "{}".to_owned(),
+        lookup: Lookup::Key,
     }
 }
 
@@ -260,7 +268,7 @@ fn info_log_and_machines_hand_over_their_state_and_info_tolerates_bad_meta() {
     let actor = actor(&machine);
     let ctx = Context::new(&ws, &actor, super::OutputMode::Human);
     assert!(holds(info::info(&ctx)), "info");
-    assert!(holds(history::log(&ctx, None, None)), "log");
+    assert!(holds(history::log(&ctx, None, None, Lookup::Key)), "log");
     assert!(holds(history::machines(&ctx, None)), "machines");
 
     std::fs::write(ws.dir.join(beadroll_store::layout::META), b"not json").expect("corrupt meta");

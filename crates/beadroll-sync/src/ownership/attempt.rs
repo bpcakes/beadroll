@@ -11,12 +11,21 @@ use beadroll_store::{
 use super::Mode;
 use crate::error::Error;
 use crate::link::{Link, PublishMode};
-use crate::receipts::{Accepted, Receipts, RetireAfterSuccess};
+use crate::receipts::{
+    Accepted, AttemptEvent, Receipts, RetireAfterSuccess, read_validated_attempt, summarize_events,
+};
 use crate::tx::confirm_ownership;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CoordinatedOrigin {
+    Built,
+    Recognized,
+}
 
 #[derive(Debug)]
 pub struct Coordinated {
     pub mode: Mode,
+    pub origin: CoordinatedOrigin,
     pub accepted: Option<Accepted>,
 }
 
@@ -24,8 +33,21 @@ impl Coordinated {
     pub(super) fn unpushed(mode: Mode) -> Coordinated {
         Coordinated {
             mode,
+            origin: CoordinatedOrigin::Built,
             accepted: None,
         }
+    }
+
+    pub(super) fn recognized(accepted: Option<Accepted>) -> Coordinated {
+        Coordinated {
+            mode: Mode::Online,
+            origin: CoordinatedOrigin::Recognized,
+            accepted,
+        }
+    }
+
+    pub fn accepted_events(&self) -> &[AttemptEvent] {
+        self.accepted.as_ref().map_or(&[], Accepted::events)
     }
 }
 
@@ -43,6 +65,7 @@ impl AttemptFiles {
 
     fn retire_confirmed(
         self,
+        events: Vec<AttemptEvent>,
         stale: RetireAfterSuccess,
         receipts: Receipts,
         answer: Mode,
@@ -50,14 +73,15 @@ impl AttemptFiles {
         remove(&self.pending)?;
         stale.retire()?;
         let accepted = match receipts {
-            Receipts::Retire => {
+            Receipts::Retire | Receipts::KeepRecognized => {
                 remove(&self.receipt)?;
                 None
             }
-            Receipts::UntilAnswered => Some(Accepted::new(self.confirmed, self.receipt)),
+            Receipts::UntilAnswered => Some(Accepted::new(events, self.receipt)),
         };
         Ok(Coordinated {
             mode: answer,
+            origin: CoordinatedOrigin::Built,
             accepted,
         })
     }
@@ -86,10 +110,35 @@ pub(super) struct RecoveredAttempt {
     retire: RetireAfterSuccess,
 }
 
+pub(super) struct ValidatedRecovery {
+    files: AttemptFiles,
+    events: Vec<AttemptEvent>,
+    retire: RetireAfterSuccess,
+    answer: Mode,
+}
+
 impl RecoveredAttempt {
-    pub(super) fn finish(self, receipts: Receipts) -> Result<Coordinated, Error> {
+    pub(super) fn retire_without_events(self, receipts: Receipts) -> Result<Coordinated, Error> {
         let UncertainAttempt { files, answer } = self.attempt;
-        files.retire_confirmed(self.retire, receipts, answer)
+        files.retire_confirmed(Vec::new(), self.retire, receipts, answer)
+    }
+
+    pub(super) fn validate(self) -> Result<ValidatedRecovery, Error> {
+        let UncertainAttempt { files, answer } = self.attempt;
+        let events = read_validated_attempt(&files.confirmed)?;
+        Ok(ValidatedRecovery {
+            files,
+            events,
+            retire: self.retire,
+            answer,
+        })
+    }
+}
+
+impl ValidatedRecovery {
+    pub(super) fn retire(self, receipts: Receipts) -> Result<Coordinated, Error> {
+        self.files
+            .retire_confirmed(self.events, self.retire, receipts, self.answer)
     }
 }
 
@@ -104,25 +153,33 @@ impl Recovery {
     }
 }
 
-pub(super) enum AttemptOutcome {
-    Confirmed(ConfirmedAttempt),
+pub(super) enum AttemptOutcome<'a> {
+    Confirmed(ConfirmedAttempt<'a>),
     Rejected,
     Refused,
     Uncertain(UncertainAttempt),
 }
 
-pub(super) struct ConfirmedAttempt {
+pub(super) struct ConfirmedAttempt<'a> {
     files: AttemptFiles,
+    events: &'a [Value],
     answer: Mode,
 }
 
-impl ConfirmedAttempt {
+impl ConfirmedAttempt<'_> {
     pub(super) fn finish(
         self,
         stale: RetireAfterSuccess,
         receipts: Receipts,
     ) -> Result<Coordinated, Error> {
-        self.files.retire_confirmed(stale, receipts, self.answer)
+        let events = match receipts {
+            Receipts::Retire | Receipts::KeepRecognized => Vec::new(),
+            Receipts::UntilAnswered => {
+                summarize_events(self.events, &self.files.confirmed.display().to_string())?
+            }
+        };
+        self.files
+            .retire_confirmed(events, stale, receipts, self.answer)
     }
 }
 
@@ -165,7 +222,7 @@ impl<'a> PendingAttempt<'a> {
         ws: &Workspace,
         link: &mut Link<'_>,
         tip: Option<&str>,
-    ) -> Result<AttemptOutcome, Error> {
+    ) -> Result<AttemptOutcome<'a>, Error> {
         let failpoints = &ws.settings.failpoints;
         failpoints.hit("ownership.before-publish");
         failpoints.hit("claim.before-push");
@@ -190,6 +247,7 @@ impl<'a> PendingAttempt<'a> {
                 }
                 Ok(AttemptOutcome::Confirmed(ConfirmedAttempt {
                     files: self.files,
+                    events: self.events,
                     answer: self.answer,
                 }))
             }

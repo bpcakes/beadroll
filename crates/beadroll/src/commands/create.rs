@@ -13,9 +13,9 @@ use beadroll_sync::{NetworkMode, Tx, writing_spent};
 
 use super::publish::{Published, publish_first};
 use super::{
-    ContentArgs, Context, Failure, Line, Outcome, Payload, StatusOf, TextValidity, Tone, arg_text,
-    arg_texts, edge_data, encodable, field_args, holds_nothing, need_tracker, resolve_arg,
-    rpartition, split_args, texts_in,
+    ContentArgs, Context, Failure, IssueRef, Line, Lookup, Outcome, Payload, StatusOf,
+    TextValidity, Tone, arg_text, arg_texts, edge_data, encodable, field_args, holds_nothing,
+    need_tracker, rpartition, split_args, split_comma_operands, texts_in,
 };
 
 #[derive(Default)]
@@ -28,6 +28,7 @@ pub(crate) struct CreateArgs {
     pub(crate) silent: bool,
     pub(crate) network: NetworkMode,
     pub(crate) remote: Option<OsString>,
+    pub(crate) lookup: Lookup,
 }
 
 struct CreatedDetail {
@@ -39,6 +40,17 @@ struct CreatedDetail {
 struct WrittenIssue {
     shown: CreatedDetail,
     uid: String,
+}
+
+struct ParsedDep {
+    target: IssueRef,
+    kind: String,
+    valid: TextValidity,
+}
+
+struct CreateRefs {
+    parent: Option<IssueRef>,
+    deps: Vec<ParsedDep>,
 }
 
 struct PlannedDep {
@@ -100,9 +112,11 @@ pub(crate) fn create(ctx: &Context<'_>, args: &CreateArgs) -> Result<Outcome, Fa
             "create the issue, then claim it: in_progress is reached only through a claim",
         ));
     }
-    let (written, spent) = writing_spent(ctx.ws, ctx.actor, |tx| write_issue(tx, args, &fields))?;
-    let child = args.fields.parent.as_deref().is_some_and(|p| !p.is_empty());
-    if !child {
+    let refs = parse_refs(args)?;
+    let (written, spent) = writing_spent(ctx.ws, ctx.actor, |tx| {
+        write_issue(tx, args, &refs, &fields)
+    })?;
+    if refs.parent.is_none() {
         return Ok(answer(args, written.shown, None).wrote_in(spent));
     }
     let published = publish_first(ctx.ws, args.network, args.remote.as_deref(), spent);
@@ -149,14 +163,14 @@ fn shown(st: &State, uid: &str) -> Result<CreatedDetail, Failure> {
     })
 }
 
-fn plan_issue(st: &State, uid: &str, args: &CreateArgs) -> Result<PlannedIssue, Failure> {
-    need_tracker(st)?;
-    let parent = match args.fields.parent.as_deref().filter(|p| !p.is_empty()) {
-        Some(key) => Some(resolve_arg(st, key)?),
-        None => None,
+fn parse_refs(args: &CreateArgs) -> Result<CreateRefs, Failure> {
+    let parent = args.lookup.parse_non_empty(args.fields.parent.as_deref())?;
+    let specs = match args.lookup {
+        Lookup::Key => split_args(&args.deps),
+        Lookup::Uid => split_comma_operands(&args.deps),
     };
-    let mut deps = Vec::new();
-    for spec in split_args(&args.deps) {
+    let mut deps = Vec::with_capacity(specs.len());
+    for spec in specs {
         let (kind, target) = rpartition(&spec, b':');
         let (kind, valid) = arg_text(kind);
         let kind = if kind.is_empty() {
@@ -164,10 +178,28 @@ fn plan_issue(st: &State, uid: &str, args: &CreateArgs) -> Result<PlannedIssue, 
         } else {
             kind
         };
-        deps.push(PlannedDep {
-            target: resolve_arg(st, target)?.uid(),
+        deps.push(ParsedDep {
+            target: args.lookup.parse(target)?,
             kind,
             valid,
+        });
+    }
+    Ok(CreateRefs { parent, deps })
+}
+
+fn plan_issue(st: &State, uid: &str, refs: &CreateRefs) -> Result<PlannedIssue, Failure> {
+    need_tracker(st)?;
+    let parent = refs
+        .parent
+        .as_ref()
+        .map(|parent| parent.resolve(st))
+        .transpose()?;
+    let mut deps = Vec::with_capacity(refs.deps.len());
+    for dep in &refs.deps {
+        deps.push(PlannedDep {
+            target: dep.target.resolve(st)?.uid(),
+            kind: dep.kind.clone(),
+            valid: dep.valid,
         });
     }
     let parents: Vec<EventId> = (parent.map(Issue::uid).into_iter())
@@ -217,11 +249,12 @@ fn plan_issue(st: &State, uid: &str, args: &CreateArgs) -> Result<PlannedIssue, 
 fn write_issue(
     tx: &mut Tx<'_>,
     args: &CreateArgs,
+    refs: &CreateRefs,
     fields: &Payload,
 ) -> Result<WrittenIssue, Failure> {
     let minted = tx.mint();
     let uid = minted.as_str().to_owned();
-    let planned = plan_issue(tx.state()?, &uid, args)?;
+    let planned = plan_issue(tx.state()?, &uid, refs)?;
     let (labels, labels_valid) = arg_texts(&split_args(&args.labels));
     let data = Fields::new()
         .with("key", planned.key)

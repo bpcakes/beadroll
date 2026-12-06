@@ -48,6 +48,7 @@ impl State {
     pub fn brief(&self, issue: &Issue) -> Brief {
         Brief {
             id: issue.key().to_owned(),
+            uid: issue.uid(),
             title: field(issue, Field::Title),
             status: field(issue, Field::Status),
             priority: field(issue, Field::Priority),
@@ -107,6 +108,7 @@ impl State {
         let blocked = !self.is_done(issue) && blocked == BlockedState::Blocked;
         Detail {
             id: issue.key().to_owned(),
+            uid: issue.uid(),
             fields,
             labels: issue.labels().iter().cloned().collect(),
             parents,

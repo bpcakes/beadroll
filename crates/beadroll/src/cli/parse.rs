@@ -13,6 +13,7 @@ use super::layout::lay_out_lines;
 use super::paint::render_all;
 use super::spec::{Action, ArgSpec, COMMANDS, CommandSpec, DESCRIPTION, Kind, Nargs, Signed, find};
 use crate::cli::paint::Color;
+use crate::commands::{Lookup, parse_uid_os};
 
 const GLOBAL: [(&str, Option<&str>, &str); 3] = [
     (
@@ -101,16 +102,26 @@ impl Namespace {
     }
 
     pub(crate) fn asked(&self) -> String {
+        let lookup = if self.flag("by_uid") {
+            Lookup::Uid
+        } else {
+            Lookup::Key
+        };
+        let unscoped_claim_next =
+            self.spec.name == "claim" && self.flag("next") && self.texts("ids").is_empty();
         let mut entries: Vec<(&str, String)> =
             vec![("command", json_ascii_bytes(self.spec.name.as_bytes()))];
         let unsigned = |dest: &str, value: &Value| {
+            if dest == "by_uid" && unscoped_claim_next {
+                return true;
+            }
             let spec = self.spec.args.iter().find(|arg| arg.dest == dest);
             spec.is_some_and(|arg| arg.signed == Signed::Given && *value == default(arg))
         };
         entries.extend(
             (self.values.iter())
                 .filter(|(dest, value)| !unsigned(dest, value))
-                .map(|(dest, value)| (*dest, json_of(value))),
+                .map(|(dest, value)| (*dest, asked_json(dest, value, lookup))),
         );
         entries.sort_by(|a, b| a.0.cmp(b.0));
         let members: Vec<String> = entries
@@ -119,6 +130,24 @@ impl Namespace {
             .collect();
         format!("{{{}}}", members.join(", "))
     }
+}
+
+fn asked_json(dest: &str, value: &Value, lookup: Lookup) -> String {
+    if lookup == Lookup::Uid && matches!(dest, "ids" | "parent" | "root" | "epic" | "key") {
+        let normalized = |raw: &OsStr| match parse_uid_os(raw) {
+            Some(uid) => json_ascii_bytes(uid.to_string().as_bytes()),
+            None => json_ascii_bytes(raw.as_bytes()),
+        };
+        return match value {
+            Value::Text(text) => normalized(text),
+            Value::List(items) => {
+                let items: Vec<String> = items.iter().map(|i| normalized(i)).collect();
+                format!("[{}]", items.join(", "))
+            }
+            _ => json_of(value),
+        };
+    }
+    json_of(value)
 }
 
 fn json_of(value: &Value) -> String {
@@ -215,6 +244,9 @@ fn argument(spec: &ArgSpec) -> Arg {
         .collect();
     if let Some((first, others)) = longs.split_first() {
         arg = arg.long(*first).visible_aliases(others.to_vec());
+    }
+    if !spec.aliases.is_empty() {
+        arg = arg.aliases(spec.aliases.to_vec());
     }
     if let Some((first, others)) = shorts.split_first() {
         arg = arg.short(*first).visible_short_aliases(others.to_vec());

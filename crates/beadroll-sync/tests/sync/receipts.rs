@@ -1,11 +1,14 @@
 use std::os::unix::fs::PermissionsExt as _;
 
 use beadroll_core::code::Code;
-use beadroll_core::json::{Int, Object, Value};
+use beadroll_core::json::{Format, Int, Object, Value, write};
 use beadroll_core::op::OpName;
 use beadroll_store::{Endpoint, glob_ending, pending_files};
-use beadroll_sync::{Mode, NetworkMode, coordinated, synchronise, unpublished_count};
-use beadroll_test_support::{Machine, skipped_as_root};
+use beadroll_sync::{
+    CoordinatedOrigin, Mode, NetworkMode, coordinated, coordinated_until_answered, synchronise,
+    unpublished_count,
+};
+use beadroll_test_support::{Machine, json, skipped_as_root};
 
 use crate::support::{
     Gate, RestoreMode, actor, alongside, claim_command, sandbox, text, workspace,
@@ -376,5 +379,65 @@ fn a_confirmed_claim_drops_its_pending_twin_before_retiring_older_receipts() {
             .hits("ownership.before-transaction"),
         0
     );
+    assert!(glob_ending(&pending, ".command").is_empty());
+}
+
+#[test]
+fn a_recovered_until_answered_attempt_validates_events_and_keeps_receipt_until_retired() {
+    let sandbox = sandbox();
+    let a = Machine::new(&sandbox, "a");
+    a.bead(["init", "--prefix", "ex"]);
+    let created = a.bead(["create", "claimable"]).expect("an issue");
+    let key = text(&created["id"]);
+    let uid = text(&created["uid"]);
+    let actor = actor(&a);
+    let signature = write(
+        &json!({"actor": (actor.value.clone()), "args": {"command": "takeover"}, "request": null}),
+        Format::SORTED_ASCII,
+    )
+    .unwrap();
+    let ws = workspace(
+        &a,
+        sandbox.origin(),
+        &[(
+            "BEAD_FAILPOINTS",
+            "push.reply=fail-reply;backoff@always=skip",
+        )],
+    );
+    let pending = ws.dir.join("pending");
+    let older = write_older_receipt(&ws, &actor);
+
+    let done = coordinated_until_answered(
+        &ws,
+        &actor,
+        None,
+        &signature,
+        |tx, mode| -> Result<Mode, beadroll_sync::Error> {
+            let issue = tx.state()?.resolve(&key).expect("issue").uid().to_string();
+            let mut data = Object::new();
+            data.insert("mode".into(), Value::from(mode.as_str()));
+            data.insert("generation".into(), Value::from(1));
+            tx.emit(OpName::Claim, Some(&issue), data, None)?;
+            Ok(mode)
+        },
+    )
+    .expect("lost-ack recovery returns accepted attempt");
+
+    assert_eq!(done.mode, Mode::Online);
+    assert_eq!(done.origin, CoordinatedOrigin::Built);
+    assert_eq!(done.accepted_events().len(), 1);
+    assert_eq!(done.accepted_events()[0].op, OpName::Claim);
+    assert_eq!(done.accepted_events()[0].issue.to_string(), uid);
+    assert!(!older.exists(), "older receipt must be retired under lock");
+    assert!(pending_files(&ws).is_empty());
+    assert_eq!(
+        glob_ending(&pending, ".command").len(),
+        1,
+        "matching receipt must stay on disk until the caller retires it"
+    );
+    done.accepted
+        .expect("kept receipt")
+        .retire()
+        .expect("caller retires receipt");
     assert!(glob_ending(&pending, ".command").is_empty());
 }

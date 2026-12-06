@@ -11,6 +11,9 @@ const REMOTE_COORDINATED: ArgSpec =
 const IDS: ArgSpec = positional("ids", Nargs::OneOrMore)
     .metavar("ID")
     .help("issue ids, in full or without the prefix");
+const BY_UID: ArgSpec = flag(&["--by-uid"], "by_uid")
+    .help("resolve every issue argument by UID rather than key")
+    .signed_when_given();
 const REASON: ArgSpec = opt(&["-r", "--reason"], "reason");
 
 macro_rules! content_flags {
@@ -119,6 +122,7 @@ pub(super) const CREATE: &[ArgSpec] = &[
         .metavar("[TYPE:]ISSUE")
         .help("issues it depends on, comma-separated (below)"),
     flag(&["--silent"], "silent").help("print only the new id"),
+    BY_UID,
     OFFLINE_LOCAL,
 ];
 
@@ -150,6 +154,7 @@ pub(super) const UPDATE: &[ArgSpec] = &[
     opt(&["--set-labels"], "set_labels")
         .metavar("LABELS")
         .help("replace every label with these, comma-separated"),
+    BY_UID,
     OFFLINE_COORDINATED,
     REMOTE_COORDINATED,
 ];
@@ -164,6 +169,7 @@ pub(super) const CLAIM: &[ArgSpec] = &[
     flag(&["--next"], "next")
         .help("claim the first issue `bead ready [ID]` would list, judged on what the remote has now, and print it in full")
         .signed_when_given(),
+    BY_UID,
     OFFLINE_COORDINATED,
     REMOTE_COORDINATED,
 ];
@@ -171,6 +177,7 @@ pub(super) const CLAIM: &[ArgSpec] = &[
 pub(super) const RELEASE: &[ArgSpec] = &[
     IDS,
     REASON.help("why, for whoever takes it next"),
+    BY_UID,
     OFFLINE_COORDINATED,
     REMOTE_COORDINATED,
 ];
@@ -178,6 +185,7 @@ pub(super) const RELEASE: &[ArgSpec] = &[
 pub(super) const TAKEOVER: &[ArgSpec] = &[
     IDS,
     REASON.help("required: why, and what you checked first"),
+    BY_UID,
     OFFLINE_REFUSED,
     REMOTE_COORDINATED,
 ];
@@ -186,6 +194,7 @@ pub(super) const TRANSITION: &[ArgSpec] = &[
     IDS,
     REASON.help("recorded with it: what was done, or why"),
     flag(&["--force"], "force").help("act on an issue someone else has claimed"),
+    BY_UID,
     OFFLINE_COORDINATED,
     REMOTE_COORDINATED,
 ];
@@ -198,9 +207,10 @@ pub(super) const CLOSE: &[ArgSpec] = &[
     TRANSITION[2],
     TRANSITION[3],
     TRANSITION[4],
+    TRANSITION[5],
 ];
 
-pub(super) const SHOW: &[ArgSpec] = &[IDS];
+pub(super) const SHOW: &[ArgSpec] = &[IDS, BY_UID];
 
 pub(super) const LIST: &[ArgSpec] = &[
     opt(&["-s", "--status"], "status")
@@ -223,6 +233,7 @@ pub(super) const LIST: &[ArgSpec] = &[
     LIST_FILTERS[2],
     LIST_FILTERS[3],
     LIST_FILTERS[4],
+    BY_UID,
 ];
 
 pub(super) const READY: &[ArgSpec] = &[
@@ -245,6 +256,7 @@ pub(super) const READY: &[ArgSpec] = &[
     READY_FILTERS[2],
     READY_FILTERS[3],
     READY_FILTERS[4],
+    BY_UID,
 ];
 
 pub(super) const SEARCH: &[ArgSpec] = &[
@@ -259,7 +271,10 @@ pub(super) const DEP: &[ArgSpec] = &[
         .metavar("ARGS")
         .help("a form and its issues (below)"),
     opt(&["--type"], "type").help("the dependency's type, for add and remove (below)"),
-    flag(&["--blocking-only"], "blocking_only").help("cycles: blocks dependencies only"),
+    flag(&["--blocking-only"], "blocking_only")
+        .aliases(&["b"])
+        .help("cycles: blocks dependencies only"),
+    BY_UID,
     OFFLINE_LOCAL,
 ];
 
@@ -273,6 +288,7 @@ pub(super) const COMMENTS: &[ArgSpec] = &[
     opt(&["-f", "--file"], "file")
         .help("the comment's text, read from FILE (- for standard input)"),
     opt(&["--author"], "author").help("the author recorded, when it is not you"),
+    BY_UID,
     OFFLINE_LOCAL,
 ];
 
@@ -287,6 +303,7 @@ pub(super) const LOG: &[ArgSpec] = &[
         .int(Some("30"))
         .metavar("N")
         .help("the last N events (default 30; 0: all; -N: all but the first N)"),
+    BY_UID,
 ];
 
 pub(super) const MACHINES: &[ArgSpec] = &[opt(&["--name"], "name")

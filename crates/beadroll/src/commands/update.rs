@@ -1,3 +1,5 @@
+mod write;
+
 use std::ffi::{OsStr, OsString};
 
 use beadroll_core::code::Code;
@@ -10,17 +12,17 @@ use beadroll_core::state::{Issue, State};
 use beadroll_core::text::str_of;
 use beadroll_core::view::Detail;
 use beadroll_store::Label;
-use beadroll_sync::{Emitter, Mode, NetworkMode, coordinated, writing_state};
+use beadroll_sync::{Accepted, CoordinatedOrigin, Emitter, NetworkMode};
 
-use super::ownership::{
-    ClaimStep, blocked_notes, claim_note, command_signature, map_details, still_held,
-};
+use super::ownership::{blocked_notes, map_details, retire_on_delivery, still_held_or_retire};
 use super::publish::{Published, publish_first};
 use super::{
-    ContentArgs, Context, Failure, Line, Outcome, Payload, StatusOf, Tone, arg_texts, edge_data,
-    encodable, ended_by, field_args, holds_nothing, issue_line, need_tracker, refuse_foreign_claim,
-    remove_edge, resolve_arg, split_args, view_of, view_of_written,
+    AnswerPolicy, ContentArgs, Context, Failure, IssueRef, Line, Lookup, Outcome, Payload,
+    StatusOf, Tone, arg_texts, coordinated_view, edge_data, encodable, ended_by, field_args,
+    holds_nothing, issue_line, need_tracker, refuse_foreign_claim, remove_edge, split_args,
+    view_of, view_of_written,
 };
+use write::{ClaimIntent, WrittenTargets, write_update};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum UpdateKind {
@@ -40,6 +42,7 @@ pub(crate) struct UpdateArgs {
     pub(crate) network: NetworkMode,
     pub(crate) remote: Option<OsString>,
     pub(crate) asked: String,
+    pub(crate) lookup: Lookup,
 }
 
 struct UpdatedItem<'a> {
@@ -58,10 +61,31 @@ impl From<UpdatedItem<'_>> for Value {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ClaimIntent {
-    Claiming,
-    Plain,
+fn mandatory_update_ops(
+    args: &UpdateArgs,
+    fields: &Payload,
+    status: Option<&str>,
+    parent: Option<&IssueRef>,
+) -> Vec<OpName> {
+    let mut ops = Vec::new();
+    if !fields.values.is_empty() {
+        ops.push(OpName::Set);
+    }
+    match status {
+        Some(status::CLOSED) => ops.push(OpName::Close),
+        Some(status::OPEN) | None => {}
+        Some(_) => ops.push(OpName::Set),
+    }
+    if !split_args(&args.add_label).is_empty() {
+        ops.push(OpName::LabelAdd);
+    }
+    if args.set_labels.is_some() {
+        ops.push(OpName::LabelSet);
+    }
+    if parent.is_some() {
+        ops.push(OpName::DepAdd);
+    }
+    ops
 }
 
 fn update_kind(
@@ -103,69 +127,51 @@ pub(crate) fn update(ctx: &Context<'_>, args: &UpdateArgs) -> Result<Outcome, Fa
     };
     let status = status.filter(|named| named != status::IN_PROGRESS);
     refuse_undoing_itself(args, status.as_deref())?;
+    let targets = args.lookup.parse_all(&args.ids)?;
+    let parent = args.lookup.parse_non_empty(args.fields.parent.as_deref())?;
     let kind = update_kind(args, &fields, status.as_deref(), intent);
-    let mut notes = Vec::new();
-    let mut written = None;
-    let mut check_held = false;
-    let ended = if intent == ClaimIntent::Claiming {
-        let step = ClaimStep {
-            actor: ctx.actor,
-            keys: &args.ids,
-            takeover: None,
-        };
-        let request = Fields::new()
-            .with("fields", fields.values.clone())
-            .with("status", status.clone())
-            .into_value();
-        let signature = command_signature(ctx.actor, &args.asked, Some(&request));
-        let mut ended = Vec::new();
-        let mode = coordinated(
-            ctx.ws,
-            ctx.actor,
-            args.network,
-            args.remote.as_deref(),
-            &signature,
-            |tx, mode| -> Result<Mode, Failure> {
-                let mode = step.run(tx, mode)?;
-                let me = ctx.actor.label(tx.replica());
-                let mut attempt = tx.attempt();
-                ended.extend(edits(
-                    attempt.lend()?,
-                    &me,
-                    args,
-                    &fields,
-                    status.as_deref(),
-                )?);
-                Ok(mode)
-            },
-        )?;
-        if mode == Mode::Offline {
-            notes.push(format!("claim is {}", claim_note(Mode::Offline)));
-        }
-        check_held = mode != Mode::Offline && status.as_deref() != Some(status::CLOSED);
-        ended
+    let wrote = write_update(
+        ctx,
+        args,
+        &targets,
+        parent.as_ref(),
+        &fields,
+        status.as_deref(),
+        intent,
+    )?;
+    let (written, warning) = if wrote.ended.is_empty() {
+        (wrote.written, None)
     } else {
-        let (ended, state) = writing_state(ctx.ws, ctx.actor, |tx| {
-            let me = ctx.actor.label(tx.replica());
-            edits(tx.lend()?, &me, args, &fields, status.as_deref())
-        })?;
-        written = state;
-        ended
-    };
-    let (written, warning) = if ended.is_empty() {
-        (written, None)
-    } else {
-        match publish_first(ctx.ws, args.network, args.remote.as_deref(), written) {
+        match publish_first(ctx.ws, args.network, args.remote.as_deref(), wrote.written) {
             Published::Unsent { held, warning } => (held, warning),
             Published::Exchanged { warning } => (None, warning),
         }
     };
-    let st = match written {
-        Some(written) => view_of_written(ctx.ws, written, &args.ids)?,
-        None => view_of(ctx.ws, &args.ids)?,
+    let (after, st, mut accepted) = match wrote.targets {
+        WrittenTargets::Built(resolved) => {
+            let after = IssueRef::from_uids(&resolved);
+            let st = match written {
+                Some(written) => view_of_written(ctx.ws, written, &after)?,
+                None => view_of(ctx.ws, &after)?,
+            };
+            (after, st, None)
+        }
+        WrittenTargets::Recognized(accepted) => {
+            let events = accepted.as_ref().map_or(&[][..], Accepted::events);
+            let required = mandatory_update_ops(args, &fields, status.as_deref(), parent.as_ref());
+            let (after, st) = coordinated_view(
+                ctx.ws,
+                CoordinatedOrigin::Recognized,
+                &[],
+                events,
+                &targets,
+                AnswerPolicy::Update(&required),
+            )?;
+            (after, st, accepted)
+        }
     };
-    if check_held {
-        still_held(ctx, &st, &args.ids)?;
+    if wrote.check_held {
+        still_held_or_retire(ctx, &st, &after, &mut accepted)?;
     }
     let show_blocked = match (intent, ctx.output) {
         (ClaimIntent::Claiming, super::OutputMode::Human) => BlockedNotes::Show,
@@ -173,16 +179,17 @@ pub(crate) fn update(ctx: &Context<'_>, args: &UpdateArgs) -> Result<Outcome, Fa
     };
     let outcome = answer(
         &st,
-        &args.ids,
+        &after,
         Answer {
             kind,
             show_blocked,
-            notes,
+            notes: wrote.notes,
             warning: warning.as_deref(),
         },
     )?;
     outcome
         .answered_from(st)
+        .once_delivered(retire_on_delivery(accepted))
         .after_its_publish(ctx.ws, warning.as_deref())
 }
 
@@ -215,15 +222,15 @@ struct Answer<'a> {
     warning: Option<&'a str>,
 }
 
-fn answer(st: &State, ids: &[OsString], mut options: Answer<'_>) -> Result<Outcome, Failure> {
+fn answer(st: &State, targets: &[IssueRef], mut options: Answer<'_>) -> Result<Outcome, Failure> {
     let done = match options.kind {
         UpdateKind::Empty => "Unchanged",
         UpdateKind::Changed => "Updated",
     };
     let unchanged = (options.kind == UpdateKind::Empty).then_some("nothing to update was given");
-    let mut lines = Vec::with_capacity(ids.len());
+    let mut lines = Vec::with_capacity(targets.len());
     let mut blocked = Vec::new();
-    let result = map_details(st, ids, |detail| {
+    let result = map_details(st, targets, |detail| {
         lines.push(Line::from(issue_line(
             done,
             &detail.id,
@@ -260,22 +267,22 @@ fn answer(st: &State, ids: &[OsString], mut options: Answer<'_>) -> Result<Outco
     Ok(Outcome::new(Value::Array(result), lines))
 }
 
-fn edits(
+pub(super) fn edits(
     (st, mut tx): (&State, Emitter<'_>),
     me: &Label,
     args: &UpdateArgs,
+    targets: &[IssueRef],
+    parent: Option<&IssueRef>,
     fields: &Payload,
     status: Option<&str>,
-) -> Result<Vec<String>, Failure> {
+) -> Result<(Vec<String>, Vec<EventId>), Failure> {
     need_tracker(st)?;
-    let targets = args
-        .ids
+    let issues = targets
         .iter()
-        .map(|key| resolve_arg(st, key))
+        .map(|target| target.resolve(st))
         .collect::<Result<Vec<_>, Failure>>()?;
-    let new_parent: Option<EventId> = match args.fields.parent.as_deref().filter(|p| !p.is_empty())
-    {
-        Some(key) => Some(resolve_arg(st, key)?.uid()),
+    let new_parent: Option<EventId> = match parent {
+        Some(parent) => Some(parent.resolve(st)?.uid()),
         None => None,
     };
     let change = Change {
@@ -286,7 +293,7 @@ fn edits(
         me,
     };
     let mut ended = Vec::new();
-    for issue in &targets {
+    for issue in &issues {
         check(st, issue, &change)?;
         let ends = match status {
             Some(status::CLOSED) => issue.claim().is_some() || ended_by(issue, me),
@@ -297,10 +304,11 @@ fn edits(
             ended.push(issue.key().to_owned());
         }
     }
-    for issue in &targets {
+    let resolved: Vec<EventId> = issues.iter().map(|issue| issue.uid()).collect();
+    for issue in &issues {
         edit(&mut tx, st, issue, &change)?;
     }
-    Ok(ended)
+    Ok((ended, resolved))
 }
 
 struct Change<'a> {

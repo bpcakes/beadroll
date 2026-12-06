@@ -11,6 +11,7 @@ use crate::time::event_time;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Brief {
     pub id: String,
+    pub uid: EventId,
     pub title: Value,
     pub status: Value,
     pub priority: Value,
@@ -31,6 +32,7 @@ impl Brief {
     pub fn into_fields(self) -> Fields {
         Fields::new()
             .with("id", self.id)
+            .with("uid", self.uid.to_string())
             .with("title", self.title)
             .with("status", self.status)
             .with("priority", self.priority)
@@ -234,6 +236,7 @@ impl From<ClaimView> for Value {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Detail {
     pub id: String,
+    pub uid: EventId,
     pub fields: Vec<(Field, Value)>,
     pub labels: Vec<String>,
     pub parents: Vec<String>,
@@ -267,7 +270,9 @@ impl Detail {
     }
 
     pub fn into_fields(self) -> Fields {
-        let mut out = Fields::new().with("id", self.id);
+        let mut out = Fields::new()
+            .with("id", self.id)
+            .with("uid", self.uid.to_string());
         for (name, value) in self.fields {
             out.set(name.name(), value);
         }
@@ -340,5 +345,63 @@ mod tests {
         let shown = ClaimView::from_claim(&claim).into_object();
         assert_eq!(shown, claim.to_value());
         assert!(!shown.contains_key("assignee_before"));
+    }
+
+    #[test]
+    fn brief_and_detail_serialize_canonical_lowercase_uid_alongside_id() {
+        let uid = EventId::parse("01950000-0001-7000-8000-0000000000ab").unwrap();
+        let brief = Brief {
+            id: "ex-1".to_owned(),
+            uid,
+            title: Value::from("Title"),
+            status: Value::from("open"),
+            priority: Value::from(2),
+            issue_type: Value::from("task"),
+            assignee: None,
+            labels: Vec::new(),
+            branch: None,
+            conflicted: Vec::new(),
+            created_at: Value::from("2026-01-01T00:00:00Z"),
+            updated_at: Value::from("2026-01-01T00:00:00Z"),
+        }
+        .into_object();
+        let brief_keys: Vec<&str> = brief.keys().map(String::as_str).collect();
+        assert_eq!(&brief_keys[..2], ["id", "uid"]);
+        assert_eq!(brief.get("id"), Some(&Value::from("ex-1")));
+        assert_eq!(
+            brief.get("uid"),
+            Some(&Value::from("01950000-0001-7000-8000-0000000000ab"))
+        );
+
+        let detail = Detail {
+            id: "ex-1".to_owned(),
+            uid,
+            fields: vec![(Field::Title, Value::from("Title"))],
+            labels: Vec::new(),
+            parents: Vec::new(),
+            dependencies: Vec::new(),
+            unresolved_dependencies: Vec::new(),
+            dependents: Vec::new(),
+            comments: Vec::new(),
+            blocked: false,
+            origin: Object::new(),
+            where_: None,
+            closed_on: None,
+            merged: None,
+            claim: None,
+            provisional_claims: Vec::new(),
+            lost_claims: Vec::new(),
+            stale: Vec::new(),
+            unconfirmed: Vec::new(),
+            conflicts: Vec::new(),
+        }
+        .into_object();
+        let detail_keys: Vec<&str> = detail.keys().map(String::as_str).collect();
+        assert_eq!(&detail_keys[..2], ["id", "uid"]);
+        assert_eq!(detail.get("id"), Some(&Value::from("ex-1")));
+        assert_eq!(
+            detail.get("uid"),
+            Some(&Value::from("01950000-0001-7000-8000-0000000000ab"))
+        );
     }
 }

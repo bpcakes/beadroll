@@ -100,6 +100,11 @@ const COMMANDS: &[Row] = &[
         "--offline",
         "record locally only; a claim made so is provisional",
     ),
+    row(
+        "",
+        "--by-uid",
+        "resolve every issue argument by UID rather than key",
+    ),
     row("", "--", "ends options"),
     row(
         "Help",

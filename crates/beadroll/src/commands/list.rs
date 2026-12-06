@@ -8,12 +8,12 @@ use beadroll_core::query::Readiness;
 use beadroll_core::state::{Issue, State};
 use beadroll_store::view_outline;
 
-use super::args::{TextValidity, resolve_arg};
-use super::select::{matching, nothing_ready};
+use super::args::TextValidity;
+use super::select::{IdFilter, matching, nothing_ready};
 use super::statuses::filterable;
 use super::{
-    Context, Failure, Filters, Outcome, OutputMode, first, listed, need_tracker, say_not_shown,
-    select, split_args,
+    Context, Failure, Filters, IssueRef, Lookup, Outcome, OutputMode, first, listed, need_tracker,
+    parse_uid_arg, say_not_shown, select, split_args, split_comma_operands,
 };
 
 pub(crate) struct FilterArgs {
@@ -24,6 +24,18 @@ pub(crate) struct FilterArgs {
     pub(crate) limit: Int,
 }
 
+impl Default for FilterArgs {
+    fn default() -> FilterArgs {
+        FilterArgs {
+            issue_type: Vec::new(),
+            label: Vec::new(),
+            priority: None,
+            assignee: None,
+            limit: Int::from(0),
+        }
+    }
+}
+
 pub(crate) struct ListArgs {
     pub(crate) status: Vec<OsString>,
     pub(crate) all: bool,
@@ -32,6 +44,7 @@ pub(crate) struct ListArgs {
     pub(crate) id: Vec<OsString>,
     pub(crate) parent: Option<OsString>,
     pub(crate) filters: FilterArgs,
+    pub(crate) lookup: Lookup,
 }
 
 pub(crate) struct ReadyArgs {
@@ -39,22 +52,25 @@ pub(crate) struct ReadyArgs {
     pub(crate) epic: Option<OsString>,
     pub(crate) parent: Option<OsString>,
     pub(crate) filters: FilterArgs,
+    pub(crate) lookup: Lookup,
 }
 
-impl ReadyArgs {
-    pub(crate) fn beneath(root: Option<OsString>) -> ReadyArgs {
-        ReadyArgs {
-            root,
-            epic: None,
-            parent: None,
-            filters: FilterArgs {
-                issue_type: Vec::new(),
-                label: Vec::new(),
-                priority: None,
-                assignee: None,
-                limit: Int::from(0),
-            },
-        }
+pub(crate) struct ReadyScope {
+    pub(crate) root: Option<IssueRef>,
+    pub(crate) parent: Option<IssueRef>,
+}
+
+impl ReadyScope {
+    pub(crate) fn beneath(root: Option<IssueRef>) -> ReadyScope {
+        ReadyScope { root, parent: None }
+    }
+
+    fn parse(args: &ReadyArgs) -> Result<ReadyScope, Failure> {
+        let root = args.root.as_deref().or(args.epic.as_deref());
+        Ok(ReadyScope {
+            root: args.lookup.parse_optional(root)?,
+            parent: args.lookup.parse_optional(args.parent.as_deref())?,
+        })
     }
 }
 
@@ -105,7 +121,8 @@ fn filters(
     args: &FilterArgs,
     title_contains: Option<&OsString>,
     id: &[OsString],
-) -> Filters {
+    lookup: Lookup,
+) -> Result<Filters, Failure> {
     let any_of = |given: &[OsString]| {
         let (kept, valid) = values(given);
         let unmatched = valid == TextValidity::Invalid && kept.is_empty();
@@ -113,7 +130,25 @@ fn filters(
     };
     let (status, no_status) = any_of(status);
     let (issue_type, no_type) = any_of(&args.issue_type);
-    let (id, no_id) = any_of(id);
+    let (id, no_id) = match lookup {
+        Lookup::Key => {
+            let (kept, unmatched) = any_of(id);
+            let filter = if kept.is_empty() {
+                IdFilter::Any
+            } else {
+                IdFilter::Keys(kept)
+            };
+            (filter, unmatched)
+        }
+        Lookup::Uid if id.is_empty() => (IdFilter::Any, false),
+        Lookup::Uid => {
+            let uids = split_comma_operands(id)
+                .iter()
+                .map(|raw| parse_uid_arg(raw))
+                .collect::<Result<Vec<EventId>, Failure>>()?;
+            (IdFilter::Uids(uids), false)
+        }
+    };
     let (label, labels_valid) = values(&args.label);
     let single = |value: Option<&OsString>| match value.map(|v| v.to_str()) {
         None => (None, false),
@@ -122,7 +157,7 @@ fn filters(
     };
     let (assignee, no_assignee) = single(args.assignee.as_ref());
     let (title_contains, no_title) = single(title_contains);
-    Filters {
+    Ok(Filters {
         status,
         issue_type,
         label,
@@ -137,7 +172,7 @@ fn filters(
             || no_assignee
             || no_title,
         ..Filters::default()
-    }
+    })
 }
 
 struct ListResult {
@@ -161,19 +196,21 @@ impl From<ListResult> for Value {
 }
 
 pub(crate) fn list(ctx: &Context<'_>, args: &ListArgs) -> Result<Outcome, Failure> {
-    let st = view_outline(ctx.ws)?;
-    need_tracker(&st)?;
+    let parent = args.lookup.parse_optional(args.parent.as_deref())?;
     let filters = Filters {
         all: args.all,
         deferred: args.deferred,
-        parent: args.parent.clone(),
+        parent,
         ..filters(
             &args.status,
             &args.filters,
             args.title_contains.as_ref(),
             &args.id,
-        )
+            args.lookup,
+        )?
     };
+    let st = view_outline(ctx.ws)?;
+    need_tracker(&st)?;
     filterable(&st, &filters.status)?;
     let items = select(&st, &filters)?;
     let total = items.len();
@@ -192,10 +229,11 @@ pub(crate) fn list(ctx: &Context<'_>, args: &ListArgs) -> Result<Outcome, Failur
 }
 
 pub(crate) fn ready(ctx: &Context<'_>, args: &ReadyArgs) -> Result<Outcome, Failure> {
+    let scope = ReadyScope::parse(args)?;
     let st = view_outline(ctx.ws)?;
     need_tracker(&st)?;
     let listed = {
-        let Ready { items, otherwise } = ready_in(&st, args)?;
+        let Ready { items, otherwise } = ready_in(&st, &scope, &args.filters)?;
         let nothing = if items.is_empty() {
             otherwise.line(ctx.output)?
         } else {
@@ -209,16 +247,19 @@ pub(crate) fn ready(ctx: &Context<'_>, args: &ReadyArgs) -> Result<Outcome, Fail
     Ok(Outcome::new(Value::Array(listed.issues), listed.lines).answered_from(st))
 }
 
-pub(crate) fn ready_in<'s>(st: &'s State, args: &ReadyArgs) -> Result<Ready<'s>, Failure> {
-    let root = args.root.as_ref().or(args.epic.as_ref());
-    let beneath = match root {
-        Some(root) => Some(st.descendants(resolve_arg(st, root)?.uid())),
+pub(crate) fn ready_in<'s>(
+    st: &'s State,
+    scope: &ReadyScope,
+    args: &FilterArgs,
+) -> Result<Ready<'s>, Failure> {
+    let beneath = match &scope.root {
+        Some(root) => Some(st.descendants(root.resolve(st)?.uid())),
         None => None,
     };
     let filters = Filters {
         status: vec![status::OPEN.to_owned()],
-        parent: args.parent.clone(),
-        ..filters(&[], &args.filters, None, &[])
+        parent: scope.parent.clone(),
+        ..filters(&[], args, None, &[], Lookup::Key)?
     };
     let held = st.readiness();
     let items: Vec<_> = {

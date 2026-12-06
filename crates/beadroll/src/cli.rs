@@ -21,7 +21,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use args::{
-    comment_args, create_args, import_mode, init_args, list_args, network, ownership_args,
+    comment_args, create_args, import_mode, init_args, list_args, lookup, network, ownership_args,
     ready_args, remote, transition_args, update_args,
 };
 use beadroll_core::code::Code;
@@ -436,7 +436,7 @@ fn dispatch(ctx: &Context<'_>, ns: &Namespace) -> Result<Dispatched, Failure> {
         "close" => commands::transition(ctx, Transition::Close, &transition_args(ns))?,
         "reopen" => commands::transition(ctx, Transition::Reopen, &transition_args(ns))?,
         "delete" => commands::transition(ctx, Transition::Delete, &transition_args(ns))?,
-        "show" => commands::show(ctx, ns.texts("ids"))?,
+        "show" => commands::show(ctx, ns.texts("ids"), lookup(ns))?,
         "list" => commands::list(ctx, &list_args(ns))?,
         "ready" => commands::ready(ctx, &ready_args(ns))?,
         "blocked" => commands::blocked(ctx)?,
@@ -458,11 +458,12 @@ fn dispatch(ctx: &Context<'_>, ns: &Namespace) -> Result<Dispatched, Failure> {
             } else {
                 Edges::WaitsFor
             },
+            lookup(ns),
         )?,
         "comments" => commands::comments(ctx, &comment_args(ns))?,
         "lint" => commands::lint(ctx)?,
         "sync" => commands::sync(ctx, remote.as_ref())?,
-        "log" => commands::log(ctx, ns.text("key"), ns.int("limit"))?,
+        "log" => commands::log(ctx, ns.text("key"), ns.int("limit"), lookup(ns))?,
         "info" => commands::info(ctx)?,
         "machines" => commands::machines(ctx, ns.text("name"))?,
         "claims" => commands::claims(ctx, real_seconds(&ctx.ws.settings.clock))?,

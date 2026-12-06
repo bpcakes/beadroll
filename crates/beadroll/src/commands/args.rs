@@ -88,6 +88,15 @@ pub(crate) fn split_args(values: &[OsString]) -> Vec<OsString> {
         .collect()
 }
 
+pub(crate) fn split_comma_operands(values: &[OsString]) -> Vec<OsString> {
+    values
+        .iter()
+        .flat_map(|value| value.as_bytes().split(|b| *b == b','))
+        .map(strip_arg)
+        .map(|item| OsStr::from_bytes(item).to_os_string())
+        .collect()
+}
+
 struct ByteUnit {
     start: usize,
     end: usize,

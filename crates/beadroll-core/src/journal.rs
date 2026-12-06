@@ -5,7 +5,7 @@ mod settled;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use content::Digest;
@@ -286,6 +286,60 @@ impl Journal {
             quarantined: self.quarantined.into_keys().collect(),
             invalid: self.invalid,
         }
+    }
+
+    pub fn causal_past_of(mut self, target: EventId) -> Option<Journal> {
+        #[derive(Clone, Copy)]
+        enum Visit {
+            Visiting,
+            Done,
+        }
+
+        let keep = {
+            let settled = self.settled_view();
+            let mut state = HashMap::new();
+            state.insert(target, Visit::Visiting);
+            let mut stack: Vec<(EventId, Visit)> = crate::order::effective_deps(settled, target)?
+                .into_iter()
+                .map(|id| (id, Visit::Visiting))
+                .collect();
+            while let Some((id, phase)) = stack.pop() {
+                match phase {
+                    Visit::Visiting => match state.get(&id).copied() {
+                        Some(Visit::Visiting) => return None,
+                        Some(Visit::Done) => continue,
+                        None => {
+                            state.insert(id, Visit::Visiting);
+                            stack.push((id, Visit::Done));
+                            for dep in crate::order::effective_deps(settled, id)? {
+                                stack.push((dep, Visit::Visiting));
+                            }
+                        }
+                    },
+                    Visit::Done => {
+                        state.insert(id, Visit::Done);
+                    }
+                }
+            }
+            state.remove(&target);
+            state
+        };
+        self.events.retain(|id, _| keep.contains_key(id));
+        for chain in self.order.values_mut() {
+            chain.retain(|id| keep.contains_key(id));
+        }
+        self.order.retain(|_, chain| !chain.is_empty());
+        self.quarantined.retain(|id, _| keep.contains_key(id));
+        self.unplaced.retain(|id| keep.contains_key(id));
+        self.invalid.retain(|entry| {
+            entry
+                .event
+                .as_deref()
+                .and_then(EventId::parse)
+                .is_some_and(|id| keep.contains_key(&id))
+        });
+        self.raw.retain(|event| keep.contains_key(&event.id()));
+        Some(self)
     }
 
     pub fn heads(&mut self) -> Vec<EventId> {

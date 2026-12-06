@@ -13,8 +13,8 @@ use beadroll_sync::{NetworkMode, Tx, writing_spent};
 
 use super::publish::{Published, after_releasing, publish_first};
 use super::{
-    Context, Failure, Line, Outcome, Payload, Tone, encodable, ended_by, issue_line,
-    issue_not_found, need_tracker, refuse_foreign_claim, resolve_arg, texts_in,
+    Context, Failure, IssueRef, Line, Lookup, Outcome, Payload, Tone, encodable, ended_by,
+    issue_line, issue_not_found, need_tracker, refuse_foreign_claim, texts_in,
 };
 
 pub(crate) struct TransitionArgs {
@@ -24,6 +24,7 @@ pub(crate) struct TransitionArgs {
     pub(crate) force: bool,
     pub(crate) network: NetworkMode,
     pub(crate) remote: Option<OsString>,
+    pub(crate) lookup: Lookup,
 }
 
 struct Plan {
@@ -120,9 +121,10 @@ pub(crate) fn transition(
     op: Transition,
     args: &TransitionArgs,
 ) -> Result<Outcome, Failure> {
+    let targets = args.lookup.parse_all(&args.ids)?;
     let words = op.words();
     let (mut written, spent) = writing_spent(ctx.ws, ctx.actor, |tx| {
-        write_transition(tx, ctx, op, words, args)
+        write_transition(tx, ctx, op, words, args, &targets)
     })?;
     let (spent, warning) = if written.ended {
         match publish_first(ctx.ws, args.network, args.remote.as_deref(), spent) {
@@ -181,12 +183,13 @@ fn write_transition(
     op: Transition,
     words: TransitionWords,
     args: &TransitionArgs,
+    targets: &[IssueRef],
 ) -> Result<WrittenTransition, Failure> {
     let kind = op.op();
     let me = ctx.actor.label(tx.replica());
     let st = tx.state()?;
     need_tracker(st)?;
-    let mut plan = plan(st, args)?;
+    let mut plan = plan(st, targets, args)?;
     if args.recursive && !args.force {
         let subtree: Vec<EventId> = plan.issues.iter().chain(&plan.left).copied().collect();
         refuse_claimed(st, &subtree, &me)?;
@@ -283,15 +286,15 @@ fn decide(
     Ok(Some(data.values))
 }
 
-fn plan(st: &State, args: &TransitionArgs) -> Result<Plan, Failure> {
+fn plan(st: &State, targets: &[IssueRef], args: &TransitionArgs) -> Result<Plan, Failure> {
     let mut plan = Plan {
         issues: Vec::new(),
         left: Vec::new(),
         unknown: None,
     };
     if !args.recursive {
-        for key in &args.ids {
-            match resolve_arg(st, key) {
+        for target in targets {
+            match target.resolve(st) {
                 Ok(issue) => plan.issues.push(issue.uid()),
                 Err(unknown) => {
                     plan.unknown = Some(unknown);
@@ -301,10 +304,9 @@ fn plan(st: &State, args: &TransitionArgs) -> Result<Plan, Failure> {
         }
         return Ok(plan);
     }
-    let named = args
-        .ids
+    let named = targets
         .iter()
-        .map(|key| resolve_arg(st, key).map(Issue::uid))
+        .map(|target| target.resolve(st).map(Issue::uid))
         .collect::<Result<Vec<EventId>, Failure>>()?;
     for uid in st.subtrees_leaf_up(&named) {
         let beneath = !named.contains(&uid);

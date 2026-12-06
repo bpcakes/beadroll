@@ -14,8 +14,8 @@ use beadroll_store::view_outline;
 use beadroll_sync::writing_spent;
 
 use super::{
-    Context, Failure, Line, Outcome, TextValidity, Tone, arg_text, edge_data, encodable,
-    need_tracker, remove_edge, resolve_arg, row,
+    Context, Failure, IssueRef, Line, Lookup, Outcome, TextValidity, Tone, arg_text, edge_data,
+    encodable, need_tracker, remove_edge, row,
 };
 
 struct CyclesResult {
@@ -124,6 +124,7 @@ pub(crate) fn dep(
     words: &[OsString],
     kind: Option<&OsStr>,
     edges: Edges,
+    lookup: Lookup,
 ) -> Result<Outcome, Failure> {
     let (action, words) = match words.split_first() {
         Some((first, rest)) if let Some(action) = Action::named(first) => (action, rest),
@@ -136,7 +137,7 @@ pub(crate) fn dep(
         ));
     }
     if matches!(action, Action::Add | Action::Remove | Action::Rm) {
-        return change(ctx, action, words, kind);
+        return change(ctx, action, words, kind, lookup);
     }
     if kind.is_some() {
         return Err(Failure::new(
@@ -155,6 +156,11 @@ pub(crate) fn dep(
         };
         return Err(Failure::new(Code::Validation, usage));
     }
+    let target = (action != Action::Cycles)
+        .then(|| words.first())
+        .flatten()
+        .map(|key| lookup.parse(key))
+        .transpose()?;
     let st = view_outline(ctx.ws)?;
     need_tracker(&st)?;
     if action == Action::Cycles {
@@ -172,13 +178,13 @@ pub(crate) fn dep(
         }
         return Ok(Outcome::new(CyclesResult { cycles }, lines).answered_from(st));
     }
-    let Some(key) = words.first() else {
+    let Some(target) = target else {
         return Err(Failure::new(
             Code::Validation,
             format!("usage: bead dep {} ISSUE", action.word()),
         ));
     };
-    let issue = resolve_arg(&st, key)?;
+    let issue = target.resolve(&st)?;
     if action == Action::Tree {
         let built = tree(&st, issue);
         let result = TreeResult {
@@ -256,6 +262,7 @@ fn change(
     action: Action,
     words: &[OsString],
     kind: Option<&OsStr>,
+    lookup: Lookup,
 ) -> Result<Outcome, Failure> {
     let [issue_key, target_key] = words else {
         return Err(Failure::new(
@@ -263,6 +270,8 @@ fn change(
             format!("usage: bead dep {} ISSUE DEPENDS_ON", action.word()),
         ));
     };
+    let issue_target = lookup.parse(issue_key)?;
+    let dep_target = lookup.parse(target_key)?;
     let (kind, validity) = match kind.filter(|kind| !kind.is_empty()) {
         Some(kind) => {
             let (text, valid) = arg_text(kind);
@@ -273,17 +282,9 @@ fn change(
     let ((issue_key, shown), spent) = writing_spent(ctx.ws, ctx.actor, |tx| {
         let (st, mut tx) = tx.lend()?;
         need_tracker(st)?;
-        let issue = resolve_arg(st, issue_key)?;
+        let issue = issue_target.resolve(st)?;
         let uid = issue.uid().to_string();
-        let target = match resolve_arg(st, target_key) {
-            Ok(target) => Some(target),
-            Err(failure) => {
-                if action == Action::Add || dangling_key(st, issue, target_key).is_none() {
-                    return Err(failure);
-                }
-                None
-            }
-        };
+        let target = resolve_dep_target(st, issue, &dep_target, action)?;
         let shown = match (action, target) {
             (Action::Add, Some(target)) => {
                 let kind = kind.as_deref().unwrap_or(BLOCKS);
@@ -304,7 +305,12 @@ fn change(
                 target.key().to_owned()
             }
             (_, None) => {
-                let key = dangling_key(st, issue, target_key).unwrap_or_default();
+                let key = match &dep_target {
+                    IssueRef::Key(target_key) => {
+                        dangling_key(st, issue, target_key).unwrap_or_default()
+                    }
+                    IssueRef::Uid(_) => String::new(),
+                };
                 let data = Fields::new()
                     .with("key", key.as_str())
                     .with("type", kind.clone().map_or(Value::Null, Value::from))
@@ -350,6 +356,25 @@ fn change(
         action: action.word(),
     };
     Ok(Outcome::new(result, vec![line]).wrote_in(spent))
+}
+
+fn resolve_dep_target<'s>(
+    st: &'s State,
+    issue: &Issue,
+    dep_target: &IssueRef,
+    action: Action,
+) -> Result<Option<&'s Issue>, Failure> {
+    match dep_target.resolve(st) {
+        Ok(target) => Ok(Some(target)),
+        Err(failure) => match (dep_target, action) {
+            (IssueRef::Key(target_key), Action::Remove | Action::Rm)
+                if dangling_key(st, issue, target_key).is_some() =>
+            {
+                Ok(None)
+            }
+            _ => Err(failure),
+        },
+    }
 }
 
 fn dangling_key(st: &State, issue: &Issue, given: &OsStr) -> Option<String> {

@@ -73,11 +73,11 @@ pub(super) fn read_alike(state: &State, original: &State, read: &[EventId]) {
 
 pub(crate) const BASIS: u64 = 0xcbf2_9ce4_8422_2325;
 
-pub(crate) const DIFFERENTIAL: u64 = 0xe2dd_0812_0521_a2c3;
-pub(crate) const FLAWED: u64 = 0x9cbd_b173_9726_1d4b;
-pub(crate) const DELIVERED: u64 = 0xf395_d657_1b6c_b20a;
-pub(crate) const DELIVERED_FLAWED: u64 = 0xd7c2_0fbc_e09a_9e49;
-const OWNED: u64 = 0x798a_97b0_590f_e356;
+pub(crate) const DIFFERENTIAL: u64 = 0x04e7_bb7e_2519_2d96;
+pub(crate) const FLAWED: u64 = 0xee94_d002_93ad_0530;
+pub(crate) const DELIVERED: u64 = 0x1d90_aaf5_04f4_cbdf;
+pub(crate) const DELIVERED_FLAWED: u64 = 0x63da_b424_ce7d_476d;
+const OWNED: u64 = 0xc744_fa01_2559_2e24;
 
 const ANSWERED: [(&str, &str, &str); 3] = [
     (
