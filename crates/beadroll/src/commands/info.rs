@@ -24,6 +24,7 @@ struct Info<'a> {
     prefix: Value,
     path: String,
     remote: Value,
+    remote_id: Value,
     ref_name: String,
     machine: Option<String>,
     actor: Value,
@@ -55,6 +56,7 @@ impl Info<'_> {
             .with("prefix", self.prefix)
             .with("path", self.path)
             .with("remote", self.remote)
+            .with("remote_id", self.remote_id)
             .with("ref", self.ref_name)
             .with("machine", self.machine)
             .with("actor", self.actor)
@@ -94,11 +96,7 @@ pub(crate) fn info(ctx: &Context<'_>) -> Result<Outcome, Failure> {
     Ok(Outcome::new(result, lines).answered_from(projection.into_state()))
 }
 
-pub(super) fn remote_shown(ws: &Workspace) -> Value {
-    remote_value(&ws.endpoint(None))
-}
-
-pub(super) fn remote_value(endpoint: &Result<Option<Endpoint>, StoreError>) -> Value {
+fn remote_value(endpoint: &Result<Option<Endpoint>, StoreError>) -> Value {
     match endpoint {
         Ok(Some(remote)) => match remote.url.to_str() {
             Some(text) => Value::from(text),
@@ -122,7 +120,7 @@ pub(super) fn snapshot_remote_value(endpoint: &Result<Option<Endpoint>, StoreErr
             }
         }
         Ok(None) => Value::Null,
-        Err(error) => Value::from(format!("unknown ({}: {error})", error.code().as_str())),
+        Err(error) => Value::from(format!("unknown ({})", error.code().as_str())),
     }
 }
 
@@ -152,11 +150,30 @@ pub(super) fn name_shown(ws: &Workspace, meta: &Metadata, st: &State) -> Value {
     }
 }
 
+pub(super) fn snapshot_name_shown(ws: &Workspace, meta: &Metadata, st: &State) -> Value {
+    match name_shown(ws, meta, st) {
+        Value::Str(name) => {
+            let trimmed = match name.find(['?', '#']) {
+                Some(cut) => name[..cut].strip_suffix(".git").unwrap_or(&name[..cut]),
+                None => &name,
+            };
+            if trimmed.is_empty() {
+                Value::Null
+            } else {
+                Value::from(trimmed)
+            }
+        }
+        other => other,
+    }
+}
+
 fn collect<'a>(ctx: &Context<'_>, projection: &'a Projection) -> Result<Info<'a>, Failure> {
     let ws = ctx.ws;
     let st = projection.state();
     let replica = replica_id(&ws.settings)?;
-    let remote = remote_shown(ws);
+    let endpoint = ws.endpoint(None);
+    let remote = remote_value(&endpoint);
+    let remote_id = remote_id_value(&endpoint);
     let workspace_source = if ws.settings.var("BEAD_WORKSPACE").is_some() {
         "BEAD_WORKSPACE"
     } else if ws.config.get("workspace").is_some_and(Value::truthy) {
@@ -192,6 +209,7 @@ fn collect<'a>(ctx: &Context<'_>, projection: &'a Projection) -> Result<Info<'a>
         prefix: st.prefix().cloned().unwrap_or(Value::Null),
         path: printed_text(ws.dir.as_os_str().as_bytes()),
         remote,
+        remote_id,
         ref_name: ws.ref_name()?,
         machine: replica,
         actor: ctx.actor.value.clone(),

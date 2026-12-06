@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use beadroll_core::json::Value;
 use beadroll_core::metadata::Metadata;
-use beadroll_git::{is_local_path, normalize_remote, realpath, without_password};
+use beadroll_git::{is_local_path, normalize_remote, realpath, without_password, without_query};
 
 use super::Workspace;
 use crate::MetadataRead;
@@ -180,12 +180,15 @@ impl Workspace {
         if let (Some(tracked), Some(used)) = (&tracked, &used)
             && !self.same_choice(tracked, used)?
         {
+            let tracked_clean = without_password(tracked).0;
+            let (tracked_shown, _) = without_query(tracked_clean.as_bytes());
+            let (used_shown, _) = without_query(used.as_bytes());
             return Err(Error::Config(format!(
                 ".beadroll.json names coordination remote {}, but this tracker already coordinates \
                  through {}; change it deliberately with `bead sync --remote` or `bead init \
                  --tracked --remote`",
-                without_password(tracked).0.to_string_lossy(),
-                used.to_string_lossy()
+                String::from_utf8_lossy(tracked_shown),
+                String::from_utf8_lossy(used_shown),
             )));
         }
         match tracked.or(used) {

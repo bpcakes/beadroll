@@ -376,6 +376,18 @@ fn snapshot_omits_query_credentials_and_guards_sync_with_remote_id() {
     let query_id = parsed["remote_id"].as_str().unwrap().to_owned();
     assert!(query_id.starts_with("sha256:"), "{query_id}");
     assert_ne!(query_id, remote_id);
+    let info_with_query = a
+        .cmd(["info", "--json"])
+        .env("BEAD_REMOTE", query_url)
+        .run();
+    assert_eq!(
+        info_with_query.returncode(),
+        0,
+        "{}",
+        info_with_query.stderr
+    );
+    let info_parsed = beadroll_test_support::parse_json(&info_with_query.stdout).unwrap();
+    assert_eq!(info_parsed["remote_id"], parsed["remote_id"]);
 
     let stripped_does_not_match = a
         .cmd([
@@ -407,5 +419,45 @@ fn snapshot_omits_query_credentials_and_guards_sync_with_remote_id() {
             .env("BEAD_REMOTE", other)
             .run();
         assert_eq!(code(&changed), "EXPECTATION_MISMATCH", "{}", changed.stderr);
+    }
+
+    let literal_id_as_url = a
+        .cmd(["sync", "--json", "--expect-remote", &query_id])
+        .env("BEAD_REMOTE", &query_id)
+        .run();
+    assert_eq!(
+        code(&literal_id_as_url),
+        "EXPECTATION_MISMATCH",
+        "{}",
+        literal_id_as_url.stderr
+    );
+}
+
+#[test]
+fn malformed_actual_remote_is_not_echoed_on_mismatch() {
+    let sandbox = crate::sandbox();
+    let a = Machine::new(&sandbox, "a");
+    a.bead(["init", "--prefix", "ex"]);
+
+    for (actual, secret) in [
+        (
+            " https://user:actualleading@example.com/org/repo.git",
+            "actualleading",
+        ),
+        (
+            "https:/demo:actualmissing@example.com/org/repo.git",
+            "actualmissing",
+        ),
+    ] {
+        let refused = a
+            .cmd(["sync", "--json", "--expect-remote", "/other.git"])
+            .env("BEAD_REMOTE", actual)
+            .run();
+        assert_eq!(code(&refused), "EXPECTATION_MISMATCH", "{}", refused.stderr);
+        assert!(
+            !refused.stderr.contains(secret),
+            "leaked {secret:?} in {}",
+            refused.stderr
+        );
     }
 }
