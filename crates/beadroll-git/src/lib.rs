@@ -28,8 +28,9 @@ pub use env::{
 pub use error::{Error, IoError, strerror};
 pub use format::{StoredFormat, stored_format};
 pub use objects::{
-    Object, Objects, TreeListError, TreeListing, WalkError, batch_answers, is_object_name,
-    list_tree, list_tree_with_subtrees, root_tree, walk_tree_with_subtrees,
+    MAX_TREE_DEPTH, Object, Objects, REGULAR_BLOB, TreeEntry, TreeListError, TreeListing,
+    WalkError, batch_answers, is_object_name, list_tree, list_tree_with_subtrees, root_tree,
+    walk_tree_with_subtrees,
 };
 pub use path::{exists, realpath};
 pub use runner::{Ended, Env, Git, KillScope, Output};

@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use beadroll_git::IoError;
+use beadroll_git::{IoError, TreeEntry};
 use beadroll_store::{
     Failpoints, PreparedAtomic, complete_prefix, is_replica_id, layout, prepare_atomic,
 };
@@ -22,32 +22,31 @@ struct Download {
 }
 
 impl Merging<'_, '_, '_, '_> {
-    pub(super) fn can_bootstrap(&self, listing: &[(Vec<u8>, String)]) -> bool {
+    pub(super) fn can_bootstrap(&self, listing: &[TreeEntry]) -> bool {
         independent_targets(&self.link.ws.events_dir, listing)
     }
 
-    pub(super) fn bootstrap(
-        &mut self,
-        tip: &str,
-        listing: &[(Vec<u8>, String)],
-    ) -> Result<i64, Error> {
+    pub(super) fn bootstrap(&mut self, tip: &str, listing: &[TreeEntry]) -> Result<i64, Error> {
         let mut pulled = 0;
         let mut listing = listing.iter().peekable();
         while listing.peek().is_some() {
             let mut downloads = Vec::new();
             let mut bytes = 0;
             while downloads.len() < WIDTH && bytes < BUFFER_BYTES {
-                let Some((path, sha)) = listing.next() else {
+                let Some(entry) = listing.next() else {
                     break;
                 };
-                let Ok(path) = std::str::from_utf8(path) else {
+                let Ok(path) = std::str::from_utf8(&entry.path) else {
                     continue;
                 };
                 let attempt = attempt_shaped(path);
                 if !attempt && !segment_shaped(path) {
                     continue;
                 }
-                self.link.known.listed_blob(path.to_owned(), sha.clone());
+                let sha = &entry.oid;
+                self.link
+                    .known
+                    .listed_blob(path.to_owned(), sha.clone(), entry.mode);
                 let blob = self.link.blob(tip, sha)?;
                 let (data, written) = if attempt {
                     (blob, Some(sha.clone()))
@@ -94,13 +93,13 @@ impl Merging<'_, '_, '_, '_> {
     }
 }
 
-fn independent_targets(events: &Path, listing: &[(Vec<u8>, String)]) -> bool {
+fn independent_targets(events: &Path, listing: &[TreeEntry]) -> bool {
     if !unaliased_directory(events) {
         return false;
     }
     let mut paths = HashSet::new();
-    listing.iter().all(|(path, _)| {
-        let Ok(path) = std::str::from_utf8(path) else {
+    listing.iter().all(|entry| {
+        let Ok(path) = std::str::from_utf8(&entry.path) else {
             return true;
         };
         if !attempt_shaped(path) && !segment_shaped(path) {
@@ -180,10 +179,11 @@ mod tests {
         let sandbox = beadroll_test_support::Sandbox::new(beadroll_test_support::built_bead());
         let events = sandbox.root().join("events");
         let listing = |machine: &str| {
-            vec![(
-                format!("events/{machine}/000001.jsonl").into_bytes(),
-                String::new(),
-            )]
+            vec![TreeEntry {
+                mode: beadroll_git::REGULAR_BLOB,
+                path: format!("events/{machine}/000001.jsonl").into_bytes(),
+                oid: String::new(),
+            }]
         };
         let canonical = listing("0000ab01");
         assert!(independent_targets(&events, &canonical));
@@ -208,7 +208,11 @@ mod tests {
         std::fs::write(&file, b"existing").unwrap();
         assert!(!independent_targets(&events, &canonical));
         std::fs::remove_file(file).unwrap();
-        let claim = vec![(b"events/0000ab01/claims/abc.json".to_vec(), String::new())];
+        let claim = vec![TreeEntry {
+            mode: beadroll_git::REGULAR_BLOB,
+            path: b"events/0000ab01/claims/abc.json".to_vec(),
+            oid: String::new(),
+        }];
         std::os::unix::fs::symlink(sandbox.root().join("absent"), machine.join("claims")).unwrap();
         assert!(!independent_targets(&events, &claim));
         std::fs::remove_file(machine.join("claims")).unwrap();

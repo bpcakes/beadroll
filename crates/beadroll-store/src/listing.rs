@@ -6,7 +6,13 @@ use std::sync::Arc;
 use beadroll_core::id::is_replica_id;
 use beadroll_core::published::is_attempt_file;
 
-use crate::{LockState, error::Error, fs::dir_entries, layout, memo::FileKey};
+use crate::{
+    LockState,
+    error::Error,
+    fs::{EntryPresence, check_exact_entry, dir_entries},
+    layout,
+    memo::FileKey,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DirectoryKey {
@@ -94,11 +100,16 @@ impl Claims {
                 .is_some_and(is_replica_id);
             if canonical && folder.is_dir() {
                 let path = folder.join(layout::CLAIMS);
-                let existing = match mode {
-                    ListingMode::Cached => self.directories.get(&path),
-                    ListingMode::Afresh => None,
+                let (files, stability) = match check_exact_entry(&folder, layout::CLAIMS)? {
+                    EntryPresence::Absent => (Arc::clone(&self.absent), DirectoryStability::Absent),
+                    EntryPresence::Present => {
+                        let existing = match mode {
+                            ListingMode::Cached => self.directories.get(&path),
+                            ListingMode::Afresh => None,
+                        };
+                        read_directory(existing, &self.absent, &path)?
+                    }
                 };
-                let (files, stability) = read_directory(existing, &self.absent, &path)?;
                 match stability {
                     DirectoryStability::Present(key) => {
                         next_dirs.insert(path.clone(), (key, Arc::clone(&files)));

@@ -4,7 +4,8 @@ use crate::hash::{hex, object_id};
 use crate::runner::Env;
 use crate::session::{NoAnswer, Session};
 
-const MAX_DEPTH: usize = 256;
+pub const MAX_TREE_DEPTH: usize = 2048;
+pub const REGULAR_BLOB: u32 = 0o100644;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Object {
@@ -163,10 +164,18 @@ pub fn root_tree(objects: &mut Objects, commit: &Object) -> Result<Object, NoAns
     Ok(tree)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TreeEntry {
+    pub mode: u32,
+    pub path: Vec<u8>,
+    pub oid: String,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TreeListError {
     NoAnswer,
     UnsafeEntry,
+    TooDeep,
 }
 
 impl From<NoAnswer> for TreeListError {
@@ -181,18 +190,23 @@ pub enum WalkError<E> {
     Malformed,
     Mismatched { oid: String },
     UnsafeEntry,
+    TooDeep,
 }
 
 pub fn list_tree(
     objects: &mut Objects,
     commit: &Object,
 ) -> Result<Vec<(Vec<u8>, String)>, TreeListError> {
-    Ok(list_tree_with_subtrees(objects, commit)?.files)
+    Ok(list_tree_with_subtrees(objects, commit)?
+        .files
+        .into_iter()
+        .map(|entry| (entry.path, entry.oid))
+        .collect())
 }
 
 #[derive(Debug)]
 pub struct TreeListing {
-    pub files: Vec<(Vec<u8>, String)>,
+    pub files: Vec<TreeEntry>,
     pub subtrees: HashMap<Vec<u8>, String>,
 }
 
@@ -203,6 +217,7 @@ pub fn list_tree_with_subtrees(
     let root = root_tree(objects, commit)?;
     walk_tree_with_subtrees(&root, |oid| objects.get(oid)).map_err(|error| match error {
         WalkError::UnsafeEntry => TreeListError::UnsafeEntry,
+        WalkError::TooDeep => TreeListError::TooDeep,
         WalkError::Read(_) | WalkError::Malformed | WalkError::Mismatched { .. } => {
             TreeListError::NoAnswer
         }
@@ -211,6 +226,14 @@ pub fn list_tree_with_subtrees(
 
 pub fn walk_tree_with_subtrees<E>(
     root: &Object,
+    read_tree: impl FnMut(&str) -> Result<Object, E>,
+) -> Result<TreeListing, WalkError<E>> {
+    walk_tree_with_limit(root, MAX_TREE_DEPTH, read_tree)
+}
+
+fn walk_tree_with_limit<E>(
+    root: &Object,
+    max_depth: usize,
     read_tree: impl FnMut(&str) -> Result<Object, E>,
 ) -> Result<TreeListing, WalkError<E>> {
     if root.kind != "tree" || !root.matches_name() {
@@ -225,56 +248,98 @@ pub fn walk_tree_with_subtrees<E>(
         rows: Vec::new(),
         subtrees: HashMap::new(),
     };
-    listing.walk(&root.data, &[], 0)?;
+    listing.walk(&root.data, max_depth)?;
     Ok(TreeListing {
         files: listing.rows,
         subtrees: listing.subtrees,
     })
 }
 
+struct OwnedEntry {
+    mode: u32,
+    name: Vec<u8>,
+    oid: String,
+}
+
+struct Frame {
+    prefix: Vec<u8>,
+    entries: Vec<OwnedEntry>,
+    next: usize,
+}
+
 struct Listing<F> {
     read_tree: F,
     raw_len: usize,
     trees: HashMap<String, Vec<u8>>,
-    rows: Vec<(Vec<u8>, String)>,
+    rows: Vec<TreeEntry>,
     subtrees: HashMap<Vec<u8>, String>,
 }
 
 impl<E, F: FnMut(&str) -> Result<Object, E>> Listing<F> {
-    fn walk(&mut self, data: &[u8], prefix: &[u8], depth: usize) -> Result<(), WalkError<E>> {
-        if depth > MAX_DEPTH {
-            return Err(WalkError::Malformed);
-        }
+    fn parse_entries(&self, data: &[u8]) -> Result<Vec<OwnedEntry>, WalkError<E>> {
         let entries = match parse_tree_entries(data, self.raw_len) {
             Ok(entries) => entries,
             Err(TreeListError::UnsafeEntry) => return Err(WalkError::UnsafeEntry),
-            Err(TreeListError::NoAnswer) => return Err(WalkError::Malformed),
-        };
-        for entry in entries {
-            if entry.mode > 0o177777 {
+            Err(TreeListError::NoAnswer | TreeListError::TooDeep) => {
                 return Err(WalkError::Malformed);
             }
-            let mut path = prefix.to_vec();
-            path.extend_from_slice(entry.name);
-            let oid = hex(entry.oid);
-            if entry.mode & 0o170000 != 0o040000 {
-                self.rows.push((path, oid));
+        };
+        entries
+            .into_iter()
+            .map(|entry| {
+                if entry.mode > 0o177777 {
+                    return Err(WalkError::Malformed);
+                }
+                Ok(OwnedEntry {
+                    mode: entry.mode,
+                    name: entry.name.to_vec(),
+                    oid: hex(entry.oid),
+                })
+            })
+            .collect()
+    }
+
+    fn walk(&mut self, root_data: &[u8], max_depth: usize) -> Result<(), WalkError<E>> {
+        let mut stack = vec![Frame {
+            prefix: Vec::new(),
+            entries: self.parse_entries(root_data)?,
+            next: 0,
+        }];
+        while let Some(frame) = stack.last_mut() {
+            let Some(entry) = frame.entries.get(frame.next) else {
+                stack.pop();
+                continue;
+            };
+            frame.next += 1;
+            let mode = entry.mode;
+            let oid = entry.oid.clone();
+            let mut path = frame.prefix.clone();
+            path.extend_from_slice(&entry.name);
+            if mode & 0o170000 != 0o040000 {
+                self.rows.push(TreeEntry { mode, path, oid });
                 continue;
             }
+            if stack.len() > max_depth {
+                return Err(WalkError::TooDeep);
+            }
             self.subtrees.insert(path.clone(), oid.clone());
-            let tree = match self.trees.get(&oid) {
-                Some(tree) => tree.clone(),
-                None => {
-                    let object = (self.read_tree)(&oid).map_err(WalkError::Read)?;
-                    if object.kind != "tree" || object.oid != oid || !object.matches_name() {
-                        return Err(WalkError::Mismatched { oid });
-                    }
-                    self.trees.insert(oid, object.data.clone());
-                    object.data
+            let entries = if let Some(cached) = self.trees.get(&oid) {
+                self.parse_entries(cached)?
+            } else {
+                let object = (self.read_tree)(&oid).map_err(WalkError::Read)?;
+                if object.kind != "tree" || object.oid != oid || !object.matches_name() {
+                    return Err(WalkError::Mismatched { oid });
                 }
+                let parsed = self.parse_entries(&object.data)?;
+                self.trees.insert(oid, object.data);
+                parsed
             };
             path.push(b'/');
-            self.walk(&tree, &path, depth + 1)?;
+            stack.push(Frame {
+                prefix: path,
+                entries,
+                next: 0,
+            });
         }
         Ok(())
     }

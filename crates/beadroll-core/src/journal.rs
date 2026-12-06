@@ -25,7 +25,7 @@ pub enum JournalOrder {
 
 pub use event::Event;
 pub(crate) use event::Rest;
-pub use read::{read_attempt, read_segment};
+pub use read::{read_attempt, read_segment, valid_segment_event_count};
 pub use settled::SettledJournal;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

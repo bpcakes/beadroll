@@ -263,24 +263,33 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
         if let Some(tip) = tip {
             let local = self.link.local_blobs(BlobUse::Comparison)?;
             let listing = self.link.listing(tip)?;
-            aliases::CaseChecked::default().check_listing(&self.link.ws.events_dir, &listing)?;
+            aliases::check_listing(&self.link.ws.events_dir, &listing)?;
+            for entry in &listing {
+                if entry.path == b"manifest.json" {
+                    self.link.known.listed_manifest(entry.mode);
+                }
+            }
             if local.is_empty() && pending.is_empty() && self.can_bootstrap(&listing) {
                 pulled += self.bootstrap(tip, &listing)?;
             } else {
-                for (path, sha) in listing {
-                    let Ok(path) = String::from_utf8(path) else {
+                for entry in listing {
+                    let Ok(path) = String::from_utf8(entry.path) else {
                         continue;
                     };
                     if attempt_shaped(&path) {
-                        self.link.known.listed_blob(path.clone(), sha.clone());
-                        if self.merge_attempt(tip, &path, &sha, &local, pending)? {
+                        self.link
+                            .known
+                            .listed_blob(path.clone(), entry.oid.clone(), entry.mode);
+                        if self.merge_attempt(tip, &path, &entry.oid, &local, pending)? {
                             pulled += 1;
                         }
                         continue;
                     }
                     if segment_shaped(&path) {
-                        self.link.known.listed_blob(path.clone(), sha.clone());
-                        pulled += self.merge_segment(tip, &path, &sha, &local, own)?;
+                        self.link
+                            .known
+                            .listed_blob(path.clone(), entry.oid.clone(), entry.mode);
+                        pulled += self.merge_segment(tip, &path, &entry.oid, &local, own)?;
                     }
                 }
             }

@@ -1,4 +1,5 @@
 use std::borrow::Borrow;
+use std::ffi::OsStr;
 use std::fs::OpenOptions;
 use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
 use std::os::unix::ffi::OsStrExt as _;
@@ -7,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use beadroll_core::id::is_replica_id;
-use beadroll_core::journal::{self, Journal, Problem};
+use beadroll_core::journal::{self, Journal, Problem, valid_segment_event_count};
 use beadroll_core::json::{self, Format, Value};
 use beadroll_core::published::is_segment_file;
 use beadroll_core::state::{KeySpace, State};
@@ -19,8 +20,9 @@ use crate::{
     error::Error,
     failpoint::{Fired, kill_self},
     fs::{
-        Unflushed, content_sum, dir_entries, flush_parent, flush_up_to, fsync, glob_ending,
-        private_dirs, read, read_keyed, write_atomic, write_atomic_unflushed,
+        EntryPresence, Unflushed, check_exact_entry, content_sum, dir_entries, flush_parent,
+        flush_up_to, fsync, glob_ending, private_dirs, read, read_keyed, write_atomic,
+        write_atomic_unflushed,
     },
     layout,
     listing::Stamp,
@@ -40,19 +42,103 @@ fn has_segment_name(path: &Path) -> bool {
         .is_some_and(is_segment_file)
 }
 
+fn is_jsonl_name(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| {
+        let bytes = name.as_bytes();
+        bytes.len() >= 6 && bytes[bytes.len() - 6..].eq_ignore_ascii_case(b".jsonl")
+    })
+}
+
+fn next_recovery_segment(folder: &Path, numbered: &[PathBuf]) -> PathBuf {
+    let Some(last) = numbered.last() else {
+        return folder.join("000001.jsonl");
+    };
+    let name = last.file_name().unwrap_or_default().to_string_lossy();
+    let stem = name.strip_suffix(".jsonl").unwrap_or(&name);
+    parse_integer(stem)
+        .and_then(|number| number.plus_one())
+        .map(|next| folder.join(format!("{}.jsonl", next.zero_padded(6))))
+        .filter(|next| next.file_name() > last.file_name())
+        .unwrap_or_else(|| last.clone())
+}
+
+fn replica_segments(folder: &Path, replica: &str) -> Result<Vec<PathBuf>, Error> {
+    let mut numbered = Vec::new();
+    let mut excluded = Vec::new();
+    for path in dir_entries(folder)? {
+        if has_segment_name(&path) {
+            numbered.push(path);
+        } else if is_jsonl_name(&path) {
+            excluded.push(path);
+        }
+    }
+    for path in excluded {
+        if !path.is_file() {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        let count = valid_segment_event_count(&bytes, replica);
+        if count > 0 {
+            let events_word = if count == 1 { "event" } else { "events" };
+            let destination = next_recovery_segment(folder, &numbered);
+            return Err(Error::io_message(format!(
+                "{} is not a numbered journal segment, but holds {count} journal {events_word} \
+                 that will not be replayed or published; append its JSONL event lines to {} (or \
+                 rename it there if it holds only journal events) and remove {} before running \
+                 bead again",
+                path.display(),
+                destination.display(),
+                path.display(),
+            )));
+        }
+    }
+    Ok(numbered)
+}
+
+fn validated_replica_folder(ws: &Workspace, replica: &str) -> Result<PathBuf, Error> {
+    if !is_replica_id(replica) {
+        return Err(Error::Identity(format!(
+            "replica id {replica:?} is not eight lowercase hex digits"
+        )));
+    }
+    let _ = check_exact_entry(&ws.events_dir, replica)?;
+    Ok(ws.events_dir.join(replica))
+}
+
+fn check_attempt_target(ws: &Workspace, path: &Path) -> Result<(), Error> {
+    let Ok(rel) = path.strip_prefix(&ws.events_dir) else {
+        return Ok(());
+    };
+    let mut parts = rel.iter();
+    let Some(machine) = parts.next().and_then(OsStr::to_str) else {
+        return Ok(());
+    };
+    if check_exact_entry(&ws.events_dir, machine)? == EntryPresence::Absent {
+        return Ok(());
+    }
+    let machine_dir = ws.events_dir.join(machine);
+    let Some(claims) = parts.next().and_then(OsStr::to_str) else {
+        return Ok(());
+    };
+    if check_exact_entry(&machine_dir, claims)? == EntryPresence::Absent {
+        return Ok(());
+    }
+    if let Some(file) = parts.next().and_then(OsStr::to_str) {
+        let _ = check_exact_entry(&machine_dir.join(claims), file)?;
+    }
+    Ok(())
+}
+
 pub fn segment_files(ws: &Workspace) -> Result<Vec<PathBuf>, Error> {
     let mut out = Vec::new();
     for folder in dir_entries(&ws.events_dir)? {
-        let canonical = folder
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(is_replica_id);
-        if canonical && folder.is_dir() {
-            out.extend(
-                dir_entries(&folder)?
-                    .into_iter()
-                    .filter(|p| has_segment_name(p)),
-            );
+        let Some(replica) = folder.file_name().and_then(OsStr::to_str) else {
+            continue;
+        };
+        if is_replica_id(replica) && folder.is_dir() {
+            out.extend(replica_segments(&folder, replica)?);
         }
     }
     Ok(out)
@@ -184,11 +270,18 @@ fn ends_whole(path: &Path) -> Result<bool, Error> {
 }
 
 pub fn active_segment(ws: &Workspace, replica: &str) -> Result<PathBuf, Error> {
-    let folder = ws.events_dir.join(replica);
-    let segments: Vec<PathBuf> = (glob_ending(&folder, ".jsonl").into_iter())
-        .filter(|path| has_segment_name(path))
-        .collect();
+    let folder = validated_replica_folder(ws, replica)?;
+    let segments = replica_segments(&folder, replica)?;
+    active_segment_in(ws, &folder, &segments)
+}
+
+fn active_segment_in(
+    ws: &Workspace,
+    folder: &Path,
+    segments: &[PathBuf],
+) -> Result<PathBuf, Error> {
     let Some(last) = segments.last() else {
+        let _ = check_exact_entry(folder, "000001.jsonl")?;
         return Ok(folder.join("000001.jsonl"));
     };
     let size = std::fs::metadata(last)
@@ -209,7 +302,8 @@ pub fn active_segment(ws: &Workspace, replica: &str) -> Result<PathBuf, Error> {
     let next = parse_integer(stem)
         .and_then(|number| number.plus_one())
         .ok_or_else(unnumbered)?;
-    let next = folder.join(format!("{}.jsonl", next.zero_padded(6)));
+    let next_name = format!("{}.jsonl", next.zero_padded(6));
+    let next = folder.join(&next_name);
     if next.file_name() <= last.file_name() {
         return Err(Error::io_message(format!(
             "{} would sort before {}, this journal's last segment, and be read before it: set \
@@ -218,6 +312,7 @@ pub fn active_segment(ws: &Workspace, replica: &str) -> Result<PathBuf, Error> {
             last.display()
         )));
     }
+    let _ = check_exact_entry(folder, &next_name)?;
     Ok(next)
 }
 
@@ -226,14 +321,12 @@ pub fn append_events(
     replica: &str,
     events: impl IntoIterator<Item = impl Borrow<Value>>,
 ) -> Result<(), Error> {
-    let folder = ws.events_dir.join(replica);
-    let segments: Vec<PathBuf> = (glob_ending(&folder, ".jsonl").into_iter())
-        .filter(|path| has_segment_name(path))
-        .collect();
+    let folder = validated_replica_folder(ws, replica)?;
+    let segments = replica_segments(&folder, replica)?;
     for segment in &segments {
         repair_tail(ws, segment)?;
     }
-    let path = active_segment(ws, replica)?;
+    let path = active_segment_in(ws, &folder, &segments)?;
     let failpoints = &ws.settings.failpoints;
     if let Some(parent) = path.parent() {
         private_dirs(parent, failpoints)?;
@@ -285,6 +378,7 @@ pub fn extend_segment(path: &Path, more: &[u8]) -> Result<(), Error> {
 }
 
 pub fn write_attempt_file(ws: &Workspace, path: &Path, events: &[Value]) -> Result<(), Error> {
+    check_attempt_target(ws, path)?;
     let data = encode_events(events)?;
     let failpoints = &ws.settings.failpoints;
     let claims = path.parent();
@@ -314,6 +408,7 @@ pub fn write_attempt_file_unflushed(
     events: &[Value],
     unflushed: &mut Unflushed,
 ) -> Result<(), Error> {
+    check_attempt_target(ws, path)?;
     let data = encode_events(events)?;
     write_atomic_unflushed(path, &data, unflushed, &ws.settings.failpoints)?;
     ws.forget_claims(path);

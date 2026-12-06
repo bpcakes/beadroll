@@ -76,6 +76,15 @@ pub fn read_segment(data: &[u8], origin: &str, problems: Option<&mut Vec<Problem
     segment_lines(data, origin, problems, loads_line)
 }
 
+pub fn valid_segment_event_count(data: &[u8], replica: &str) -> usize {
+    segment_lines(data, "", None, |line| json::deserialize::<Envelope>(line))
+        .into_iter()
+        .filter(|envelope| {
+            envelope.problem().is_none() && envelope.replica.as_deref() == Some(replica)
+        })
+        .count()
+}
+
 pub fn read_attempt(data: &[u8], origin: &str, problems: Option<&mut Vec<Problem>>) -> Vec<Value> {
     match attempt_lines(data, |line| {
         checked_attempt(loads_line(line).map_err(invalid_json)?)

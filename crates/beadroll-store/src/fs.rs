@@ -1,11 +1,13 @@
 pub(crate) mod abandoned;
 mod directory;
 mod locked;
+mod names;
 mod prepared;
 
 pub(crate) use directory::flush_up_to;
 pub use directory::{Unflushed, flush_parent};
 pub(crate) use locked::LockedFile;
+pub use names::{EntryPresence, ExactEntryCache, check_exact_entry};
 pub use prepared::{PreparedAtomic, prepare_atomic};
 
 use std::ffi::OsStr;

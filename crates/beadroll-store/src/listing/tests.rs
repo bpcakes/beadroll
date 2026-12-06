@@ -421,3 +421,25 @@ fn directory_created_during_enumeration_is_unstable() {
         DirectoryStability::Unstable
     );
 }
+
+#[test]
+fn case_conflicting_claims_directory_is_reported_unless_exact_claims_exists() {
+    let home = tempfile::tempdir().unwrap();
+    let events = home.path().join("events");
+    let machine = events.join("0000aa01");
+    let uppercase = machine.join("CLAIMS");
+    std::fs::create_dir_all(&uppercase).unwrap();
+    std::fs::write(uppercase.join("1.json"), b"one").unwrap();
+
+    let mut claims = Claims::default();
+    let error = claims.files(&events).unwrap_err();
+    assert_eq!(error.code().as_str(), "IO");
+    assert!(error.to_string().contains("CLAIMS"), "{error}");
+
+    let exact = machine.join("claims");
+    if std::fs::create_dir(&exact).is_ok() {
+        std::fs::write(exact.join("2.json"), b"two").unwrap();
+        let listed = claims.files(&events).unwrap();
+        assert_eq!(&*listed, &[exact.join("2.json")]);
+    }
+}

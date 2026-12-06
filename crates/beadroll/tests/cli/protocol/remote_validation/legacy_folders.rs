@@ -5,7 +5,8 @@ use beadroll_test_support::{Json, Machine, code, parse_json};
 use super::set_up;
 use super::tree_entries::{
     PLANTED_ATTEMPT_ID, assert_clean_sync, folder_names, issue_titles, plant_named_machine_folder,
-    planted_blobs_for, planted_lines_for, planted_machine_tree,
+    planted_blobs_for, planted_lines_for, planted_machine_tree, publish_events_tree_on,
+    raw_tree_entry,
 };
 
 #[test]
@@ -257,4 +258,142 @@ fn case_conflicting_local_folder_stops_merge_before_publication() {
         issue_titles(&a),
         BTreeSet::from(["published".to_owned(), "from-canonical".to_owned()])
     );
+
+    let coexisting_upper = a.store().join("events").join("0000AB01");
+    if std::fs::create_dir(&coexisting_upper).is_ok() {
+        let marker = coexisting_upper.join("keep.txt");
+        std::fs::write(&marker, "legacy").unwrap();
+        let synced = a.run(["sync", "--json"]);
+        assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "legacy");
+        std::fs::remove_dir_all(&coexisting_upper).unwrap();
+    }
+
+    let own_claims_upper = a.store().join("events").join(a.replica_id()).join("CLAIMS");
+    std::fs::create_dir_all(&own_claims_upper).unwrap();
+    std::fs::write(own_claims_upper.join("1.json"), "{}\n").unwrap();
+    for args in [&["info", "--json"][..], &["sync", "--json"][..]] {
+        let failed = a.run(args);
+        assert_eq!(code(&failed), "IO", "{args:?}: {}", failed.stderr);
+        let message = parse_json(&failed.stderr).expect("a JSON error")["error"]["message"]
+            .as_str()
+            .expect("an error message")
+            .to_owned();
+        assert!(message.contains("CLAIMS"), "{args:?}: {message}");
+    }
+    assert_eq!(
+        sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
+        tip_with_canonical,
+        "local CLAIMS conflict must stop before publication"
+    );
+}
+
+#[test]
+fn misplaced_events_in_unnumbered_segment_are_surfaced_and_recoverable() {
+    let sandbox = crate::sandbox();
+    let a = set_up(&sandbox);
+    let b = Machine::new(&sandbox, "recover-b");
+    b.bead(["sync"]);
+
+    a.bead(["create", "trapped-in-notes", "--offline"]);
+    let own_dir = a.store().join("events").join(a.replica_id());
+    let first = own_dir.join("000001.jsonl");
+    let full = std::fs::read_to_string(&first).unwrap();
+    let mut lines: Vec<&str> = full.lines().collect();
+    let trapped_line = format!("{}\n", lines.pop().expect("the offline create line"));
+    std::fs::write(&first, format!("{}\n", lines.join("\n"))).unwrap();
+    let notes = own_dir.join("notes.jsonl");
+    std::fs::write(&notes, format!("stray header\n{trapped_line}")).unwrap();
+
+    let export_out = sandbox.root().join("export.jsonl");
+    let export_str = export_out.to_string_lossy().into_owned();
+    let commands: Vec<Vec<&str>> = vec![
+        vec!["list", "--json"],
+        vec!["export", "-o", &export_str, "--json"],
+        vec!["info", "--json"],
+        vec!["sync", "--json"],
+        vec!["create", "after", "--json"],
+    ];
+    for args in commands {
+        let failed = a.run(&args);
+        assert_eq!(code(&failed), "IO", "{args:?}: {}", failed.stderr);
+        let message = parse_json(&failed.stderr).expect("a JSON error")["error"]["message"]
+            .as_str()
+            .expect("an error message")
+            .to_owned();
+        assert!(message.contains("notes.jsonl"), "{args:?}: {message}");
+        assert!(message.contains("000002.jsonl"), "{args:?}: {message}");
+    }
+
+    std::fs::write(own_dir.join("000002.jsonl"), &trapped_line).unwrap();
+    std::fs::remove_file(&notes).unwrap();
+    let info = a.bead(["info"]).unwrap();
+    assert_eq!(info["unpublished"].as_i64(), Some(1), "{info:?}");
+    assert_eq!(info["integrity"], Json::Array(Vec::new()), "{info:?}");
+    assert_eq!(
+        issue_titles(&a),
+        BTreeSet::from(["published".to_owned(), "trapped-in-notes".to_owned()])
+    );
+    a.bead(["sync"]);
+    b.bead(["sync"]);
+    assert_eq!(
+        issue_titles(&b),
+        BTreeSet::from(["published".to_owned(), "trapped-in-notes".to_owned()])
+    );
+}
+
+#[test]
+fn non_regular_mode_on_canonical_journal_path_is_repaired_even_with_legacy_folder() {
+    let sandbox = crate::sandbox();
+    let a = set_up(&sandbox);
+    let own = a.replica_id();
+    let (legacy_seg, legacy_att) =
+        planted_blobs_for(&sandbox, "legacy-box", "ex-legacy", "legacy-only");
+    let legacy_folder = planted_machine_tree(&sandbox, &legacy_seg, &legacy_att);
+    let blob_sha = sandbox.origin_plumbing(
+        &[
+            "rev-parse",
+            &format!("refs/beads/journal:events/{own}/000001.jsonl"),
+        ],
+        None,
+    );
+
+    for (label, mode) in [
+        ("executable", "100755"),
+        ("symlink", "120000"),
+        ("gitlink", "160000"),
+    ] {
+        let tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+        let raw_machine = raw_tree_entry(mode, b"000001.jsonl", &blob_sha);
+        let machine_tree = sandbox.origin_plumbing(
+            &["hash-object", "-t", "tree", "--literally", "-w", "--stdin"],
+            Some(&raw_machine),
+        );
+        let events_rows =
+            format!("040000 tree {machine_tree}\t{own}\n040000 tree {legacy_folder}\tlegacy-box\n");
+        let events_tree = sandbox.origin_plumbing(&["mktree"], Some(events_rows.as_bytes()));
+        let bad_tip = publish_events_tree_on(&sandbox, "refs/beads/journal", &tip, &events_tree);
+
+        let synced = a.bead(["sync"]).unwrap();
+        let repaired_tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+        assert_ne!(
+            repaired_tip, bad_tip,
+            "{label}: sync must repair non-100644 journal entry ({synced:?})"
+        );
+        let listed = sandbox.origin_plumbing(
+            &["ls-tree", &format!("refs/beads/journal:events/{own}")],
+            None,
+        );
+        assert!(
+            listed.starts_with(&format!("100644 blob {blob_sha}\t000001.jsonl")),
+            "{label}: {listed}"
+        );
+        let fresh = Machine::new(&sandbox, &format!("fresh-{label}"));
+        fresh.bead(["sync"]);
+        assert_eq!(
+            issue_titles(&fresh),
+            BTreeSet::from(["published".to_owned()]),
+            "{label}"
+        );
+    }
 }

@@ -2,8 +2,8 @@ use std::ffi::OsStr;
 
 use beadroll_core::text::{shell_quote, strip};
 use beadroll_git::{
-    Object, Output, TreeListError, WalkError, list_tree_with_subtrees, local_damage, root_tree,
-    walk_tree_with_subtrees,
+    MAX_TREE_DEPTH, Object, Output, TreeEntry, TreeListError, WalkError, list_tree_with_subtrees,
+    local_damage, root_tree, walk_tree_with_subtrees,
 };
 
 use super::Link;
@@ -130,7 +130,7 @@ impl Link<'_> {
         })
     }
 
-    pub(super) fn listing(&mut self, tip: &str) -> Result<Vec<(Vec<u8>, String)>, Error> {
+    pub(super) fn listing(&mut self, tip: &str) -> Result<Vec<TreeEntry>, Error> {
         if let Ok(commit) = self.helpers.objects.get(tip) {
             match list_tree_with_subtrees(&mut self.helpers.objects, &commit) {
                 Ok(listing) => {
@@ -138,6 +138,7 @@ impl Link<'_> {
                     return Ok(listing.files);
                 }
                 Err(TreeListError::UnsafeEntry) => return Err(self.unsafe_remote_tree(tip)),
+                Err(TreeListError::TooDeep) => return Err(self.remote_tree_too_deep(tip)),
                 Err(TreeListError::NoAnswer) => {}
             }
         }
@@ -162,8 +163,17 @@ impl Link<'_> {
             Err(WalkError::Mismatched { oid }) => {
                 Err(self.damage(&format!("tree {oid} does not hash to its name")))
             }
+            Err(WalkError::TooDeep) => Err(self.remote_tree_too_deep(tip)),
             Err(WalkError::UnsafeEntry | WalkError::Malformed) => Err(self.unsafe_remote_tree(tip)),
         }
+    }
+
+    fn remote_tree_too_deep(&self, tip: &str) -> Error {
+        Error::GitError(format!(
+            "{} on {} at {tip} exceeds the maximum tree depth ({MAX_TREE_DEPTH})",
+            self.ref_name,
+            self.url_text()
+        ))
     }
 
     fn unsafe_remote_tree(&self, tip: &str) -> Error {

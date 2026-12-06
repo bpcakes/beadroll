@@ -15,20 +15,23 @@ fn rotation_accepts_the_last_number_and_refuses_exhaustion_without_writing() {
             Object::new(),
         )
         .unwrap();
-        let folder = ws.events_dir.join("a");
+        let replica = "0000aa01";
+        let folder = ws.events_dir.join(replica);
         std::fs::create_dir_all(&folder).unwrap();
         let original = Event::new(&id(1), "init")
+            .replica(replica)
             .data(json!({"prefix": "ex"}))
             .json();
         let bytes = encode_events(&[original]).unwrap();
         let path = folder.join(format!("{last}.jsonl"));
         std::fs::write(&path, &bytes).unwrap();
         let next = Event::new(&id(2), "create")
+            .replica(replica)
             .deps(&[&id(1)])
             .data(json!({"key": "ex-1"}))
             .json();
         if last == i128::MAX {
-            let error = append_events(&ws, "a", [&next]).unwrap_err();
+            let error = append_events(&ws, replica, [&next]).unwrap_err();
             assert_eq!(error.code().as_str(), "IO");
             assert!(
                 error
@@ -38,8 +41,8 @@ fn rotation_accepts_the_last_number_and_refuses_exhaustion_without_writing() {
             assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
         } else {
             let target = folder.join(format!("{}.jsonl", i128::MAX));
-            assert_eq!(active_segment(&ws, "a").unwrap(), target);
-            append_events(&ws, "a", [&next]).unwrap();
+            assert_eq!(active_segment(&ws, replica).unwrap(), target);
+            append_events(&ws, replica, [&next]).unwrap();
             assert_eq!(
                 std::fs::read(target).unwrap(),
                 encode_events(&[next]).unwrap()
@@ -64,19 +67,22 @@ fn a_rotation_whose_name_would_sort_before_the_last_is_refused_without_writing()
         .unwrap()
     };
     let ws = settings("1");
-    let folder = ws.events_dir.join("a");
+    let replica = "0000aa01";
+    let folder = ws.events_dir.join(replica);
     std::fs::create_dir_all(&folder).unwrap();
     let original = Event::new(&id(1), "init")
+        .replica(replica)
         .data(json!({"prefix": "ex"}))
         .json();
     let bytes = encode_events(&[original]).unwrap();
     let path = folder.join("999999.jsonl");
     std::fs::write(&path, &bytes).unwrap();
     let next = Event::new(&id(2), "create")
+        .replica(replica)
         .deps(&[&id(1)])
         .data(json!({"key": "ex-1"}))
         .json();
-    let error = append_events(&ws, "a", [&next]).unwrap_err();
+    let error = append_events(&ws, replica, [&next]).unwrap_err();
     assert_eq!(error.code().as_str(), "IO");
     let said = error.to_string();
     assert!(said.contains("1000000.jsonl would sort before"), "{said}");
@@ -84,8 +90,8 @@ fn a_rotation_whose_name_would_sort_before_the_last_is_refused_without_writing()
     assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
     let roomy = settings("1000000");
-    assert_eq!(active_segment(&roomy, "a").unwrap(), path);
-    append_events(&roomy, "a", [&next]).unwrap();
+    assert_eq!(active_segment(&roomy, replica).unwrap(), path);
+    append_events(&roomy, replica, [&next]).unwrap();
     let mut both = bytes;
     both.extend(encode_events(&[next]).unwrap());
     assert_eq!(std::fs::read(&path).unwrap(), both);
@@ -102,15 +108,17 @@ fn a_bare_jsonl_file_is_never_appended_to() {
         Object::new(),
     )
     .unwrap();
-    let folder = ws.events_dir.join("a");
+    let replica = "0000aa01";
+    let folder = ws.events_dir.join(replica);
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join(".jsonl"), b"").unwrap();
     let first = folder.join("000001.jsonl");
-    assert_eq!(active_segment(&ws, "a").unwrap(), first);
+    assert_eq!(active_segment(&ws, replica).unwrap(), first);
     let init = Event::new(&id(1), "init")
+        .replica(replica)
         .data(json!({"prefix": "ex"}))
         .json();
-    append_events(&ws, "a", [&init]).unwrap();
+    append_events(&ws, replica, [&init]).unwrap();
     assert_eq!(
         std::fs::read(&first).unwrap(),
         encode_events(&[init]).unwrap()
@@ -158,4 +166,92 @@ fn an_unnumbered_jsonl_file_after_segments_is_never_appended_to() {
     assert_eq!(std::fs::read(&first).unwrap(), expected);
     assert_eq!(std::fs::read(&notes).unwrap(), b"stray\n");
     assert_eq!(std::fs::read(&legacy).unwrap(), b"legacy\n");
+}
+
+#[test]
+fn append_rejects_non_canonical_or_case_conflicting_replica_destinations() {
+    let root = tempfile::tempdir().unwrap();
+    let ws = Workspace::new(
+        crate::settings(root.path(), &[]),
+        "rotation",
+        None,
+        None,
+        Object::new(),
+    )
+    .unwrap();
+    let init = Event::new(&id(1), "init")
+        .replica("0000aa01")
+        .data(json!({"prefix": "ex"}))
+        .json();
+    for bad in ["a", "0000AA01", "..", "arbitrary-name"] {
+        assert_eq!(
+            active_segment(&ws, bad).unwrap_err().code().as_str(),
+            "IDENTITY"
+        );
+        assert_eq!(
+            append_events(&ws, bad, [&init])
+                .unwrap_err()
+                .code()
+                .as_str(),
+            "IDENTITY"
+        );
+        assert!(!ws.events_dir.join(bad).exists());
+    }
+    let uppercase = ws.events_dir.join("0000AA01");
+    std::fs::create_dir_all(&uppercase).unwrap();
+    let error = append_events(&ws, "0000aa01", [&init]).unwrap_err();
+    assert_eq!(error.code().as_str(), "IO");
+    assert!(error.to_string().contains("0000AA01"), "{error}");
+    assert!(!uppercase.join("000001.jsonl").exists());
+
+    std::fs::remove_dir_all(&uppercase).unwrap();
+    let folder = ws.events_dir.join("0000aa01");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("000001.JSONL"), b"stray\n").unwrap();
+    let error = append_events(&ws, "0000aa01", [&init]).unwrap_err();
+    assert_eq!(error.code().as_str(), "IO");
+    assert!(error.to_string().contains("000001.JSONL"), "{error}");
+}
+
+#[test]
+fn misplaced_events_in_an_unnumbered_jsonl_file_are_surfaced_with_recovery_target() {
+    let root = tempfile::tempdir().unwrap();
+    let ws = Workspace::new(
+        crate::settings(root.path(), &[]),
+        "rotation",
+        None,
+        None,
+        Object::new(),
+    )
+    .unwrap();
+    let replica = "0000aa01";
+    let folder = ws.events_dir.join(replica);
+    std::fs::create_dir_all(&folder).unwrap();
+    let init = Event::new(&id(1), "init")
+        .replica(replica)
+        .data(json!({"prefix": "ex"}))
+        .json();
+    append_events(&ws, replica, [&init]).unwrap();
+
+    let created = Event::new(&id(2), "create")
+        .replica(replica)
+        .deps(&[&id(1)])
+        .data(json!({"key": "ex-1", "fields": {"title": "trapped"}}))
+        .json();
+    let mut mixed = b"unrelated header\n".to_vec();
+    mixed.extend(encode_events([&created]).unwrap());
+    let notes = folder.join("notes.jsonl");
+    std::fs::write(&notes, &mixed).unwrap();
+
+    for error in [
+        segment_files(&ws).unwrap_err(),
+        active_segment(&ws, replica).unwrap_err(),
+        append_events(&ws, replica, [&created]).unwrap_err(),
+    ] {
+        assert_eq!(error.code().as_str(), "IO");
+        let text = error.to_string();
+        assert!(text.contains("notes.jsonl"), "{text}");
+        assert!(text.contains("000002.jsonl"), "{text}");
+        assert!(text.contains("1 journal event"), "{text}");
+    }
 }

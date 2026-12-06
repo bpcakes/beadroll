@@ -128,6 +128,27 @@ fn listings_trees_and_names_are_the_ones_git_gives() {
             ls_tree(&env, &commit)
         );
         let listed = list_tree_with_subtrees(&mut objects, &tip).unwrap();
+        assert!(listed.files.iter().any(|entry| {
+            entry.path == b"events/m1/000001.jsonl" && entry.mode == REGULAR_BLOB
+        }));
+        assert!(
+            listed
+                .files
+                .iter()
+                .any(|entry| { entry.path == b"events/m1/run" && entry.mode == 0o100755 })
+        );
+        assert!(
+            listed
+                .files
+                .iter()
+                .any(|entry| { entry.path == b"events/m1/link" && entry.mode == 0o120000 })
+        );
+        assert!(
+            listed
+                .files
+                .iter()
+                .any(|entry| { entry.path == b"events/m1/module" && entry.mode == 0o160000 })
+        );
         for (path, oid) in listed.subtrees {
             let path = String::from_utf8(path).unwrap();
             assert_eq!(
@@ -332,4 +353,44 @@ fn trees_with_dot_parent_or_slash_entry_names_are_refused() {
             );
         }
     }
+}
+
+#[test]
+fn deep_valid_trees_walk_iteratively_and_depth_limit_is_distinct_from_unsafe_entry() {
+    let (_dir, env) = crate::testing::bare("sha1");
+    let blob = env
+        .git(["hash-object", "-w", "--stdin"])
+        .input(b"leaf\n".to_vec())
+        .string()
+        .unwrap();
+    let mut tree = env
+        .git(["mktree"])
+        .input(format!("100644 blob {blob}\tleaf.txt\n"))
+        .string()
+        .unwrap();
+    for _ in 0..300 {
+        tree = env
+            .git(["mktree"])
+            .input(format!("040000 tree {tree}\td\n"))
+            .string()
+            .unwrap();
+    }
+    let args = crate::testing::IDENTITY
+        .into_iter()
+        .chain(["commit-tree", &tree, "-m", "deep"]);
+    let commit = env.git(args).string().unwrap();
+    let mut objects = Objects::new(&env);
+    let tip = objects.get(&commit).unwrap();
+    let listed = list_tree_with_subtrees(&mut objects, &tip).unwrap();
+    assert_eq!(listed.files.len(), 1);
+    assert_eq!(listed.files[0].mode, REGULAR_BLOB);
+    assert_eq!(listed.files[0].oid, blob);
+    assert!(listed.files[0].path.ends_with(b"/leaf.txt"));
+
+    let root_obj = root_tree(&mut objects, &tip).unwrap();
+    assert_eq!(
+        walk_tree_with_limit(&root_obj, 299, |oid| objects.get(oid)).unwrap_err(),
+        WalkError::TooDeep
+    );
+    assert!(walk_tree_with_limit(&root_obj, 300, |oid| objects.get(oid)).is_ok());
 }

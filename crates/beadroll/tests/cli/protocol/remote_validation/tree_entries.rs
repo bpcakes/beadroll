@@ -101,7 +101,7 @@ fn raw_oid(hex: &str) -> Vec<u8> {
         .collect()
 }
 
-fn raw_tree_entry(mode: &str, name: &[u8], oid: &str) -> Vec<u8> {
+pub(super) fn raw_tree_entry(mode: &str, name: &[u8], oid: &str) -> Vec<u8> {
     let mode = mode.trim_start_matches('0');
     [mode.as_bytes(), b" ", name, b"\0", &raw_oid(oid)].concat()
 }
@@ -514,5 +514,63 @@ fn unsafe_remote_tree_recovery_advice_shell_quotes_custom_ref() {
     assert!(
         message.contains(&format!("git update-ref -d '{custom_ref}' {damaged_tip}")),
         "{message}"
+    );
+}
+
+#[test]
+fn deep_valid_unrelated_subtree_syncs_in_both_readers() {
+    let sandbox = crate::sandbox();
+    let existing = set_up(&sandbox);
+    let tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let leaf = sandbox.origin_plumbing(&["hash-object", "-w", "--stdin"], Some(b"deep\n"));
+    let mut nested = sandbox.origin_plumbing(
+        &["mktree"],
+        Some(format!("100644 blob {leaf}\tleaf.txt\n").as_bytes()),
+    );
+    for _ in 0..300 {
+        nested = sandbox.origin_plumbing(
+            &["mktree"],
+            Some(format!("040000 tree {nested}\td\n").as_bytes()),
+        );
+    }
+    let events = sandbox.origin_plumbing(&["rev-parse", &format!("{tip}:events")], None);
+    let manifest = sandbox.origin_plumbing(&["rev-parse", &format!("{tip}:manifest.json")], None);
+    let root_rows = format!(
+        "040000 tree {events}\tevents\n040000 tree {nested}\textra\n100644 blob {manifest}\tmanifest.json\n"
+    );
+    let root = sandbox.origin_plumbing(&["mktree"], Some(root_rows.as_bytes()));
+    let deep_tip = publish_root_tree_on(&sandbox, "refs/beads/journal", &tip, &root);
+
+    let expected_folders = folder_names(&existing.store().join("events"));
+    let expected_titles = BTreeSet::from(["published".to_owned()]);
+    for reader in [Reader::Kept, Reader::Fallback] {
+        let suffix = match reader {
+            Reader::Kept => "kept",
+            Reader::Fallback => "fallback",
+        };
+        let log = sandbox.root().join(format!("reader-deep-{suffix}.log"));
+        let shim_path = (matches!(reader, Reader::Fallback))
+            .then(|| refuse_kept_reader(&sandbox, &format!("deep-{suffix}"), &log));
+        let fresh = Machine::new(&sandbox, &format!("fresh-deep-{suffix}"));
+        for machine in [&fresh, &existing] {
+            let mut cmd = machine.cmd(["sync", "--json"]);
+            if let Some(path) = &shim_path {
+                cmd = cmd.env("PATH", path);
+            }
+            let run = cmd.run();
+            assert_eq!(run.returncode(), 0, "deep ({suffix}): {}", run.stderr);
+            assert_eq!(
+                folder_names(&machine.store().join("events")),
+                expected_folders
+            );
+            assert_eq!(issue_titles(machine), expected_titles);
+        }
+        if matches!(reader, Reader::Fallback) {
+            assert_fallback_ran(&log, "deep");
+        }
+    }
+    assert_eq!(
+        sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
+        deep_tip
     );
 }
