@@ -90,6 +90,7 @@ pub const REMOTE_REF: &str = "refs/beads/remote";
 pub struct Workspace {
     pub id: String,
     pub name: Option<OsString>,
+    pub legacy_name: Option<OsString>,
     pub origin: Option<OsString>,
     pub origin_push: bool,
     pub config: Object,
@@ -123,6 +124,7 @@ impl Workspace {
         Ok(Workspace {
             id: id.to_owned(),
             name,
+            legacy_name: None,
             origin: origin.filter(|origin| !origin.is_empty()),
             origin_push: false,
             config,

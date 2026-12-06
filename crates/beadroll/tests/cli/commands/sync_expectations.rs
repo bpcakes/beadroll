@@ -1,3 +1,5 @@
+mod remote_id;
+
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 
@@ -332,105 +334,6 @@ fn malformed_credential_bearing_remote_expectations_never_leak_secrets() {
             refused.stderr
         );
     }
-}
-
-#[test]
-fn snapshot_omits_query_credentials_and_guards_sync_with_remote_id() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    a.bead(["sync"]);
-
-    let snapshot = a.bead(["snapshot"]).unwrap();
-    let remote_id = snapshot["remote_id"].as_str().unwrap().to_owned();
-    let ref_name = snapshot["ref"].as_str().unwrap().to_owned();
-    assert!(remote_id.starts_with("sha256:"), "{remote_id}");
-    a.bead(["create", "guarded by digest", "--offline"]);
-    let synced = a
-        .bead([
-            "sync",
-            "--expect-remote",
-            &remote_id,
-            "--expect-ref",
-            &ref_name,
-        ])
-        .unwrap();
-    assert_eq!(synced["pushed"].as_i64(), Some(1));
-
-    let query_url = "https://example.invalid/repo.git?access_token=SAMPLE";
-    let with_query = a
-        .cmd(["snapshot", "--json"])
-        .env("BEAD_REMOTE", query_url)
-        .run();
-    assert_eq!(with_query.returncode(), 0, "{}", with_query.stderr);
-    assert!(
-        !with_query.stdout.contains("SAMPLE"),
-        "snapshot leaked query token: {}",
-        with_query.stdout
-    );
-    let parsed = beadroll_test_support::parse_json(&with_query.stdout).unwrap();
-    assert_eq!(
-        parsed["remote"].as_str(),
-        Some("https://example.invalid/repo.git")
-    );
-    let query_id = parsed["remote_id"].as_str().unwrap().to_owned();
-    assert!(query_id.starts_with("sha256:"), "{query_id}");
-    assert_ne!(query_id, remote_id);
-    let info_with_query = a
-        .cmd(["info", "--json"])
-        .env("BEAD_REMOTE", query_url)
-        .run();
-    assert_eq!(
-        info_with_query.returncode(),
-        0,
-        "{}",
-        info_with_query.stderr
-    );
-    let info_parsed = beadroll_test_support::parse_json(&info_with_query.stdout).unwrap();
-    assert_eq!(info_parsed["remote_id"], parsed["remote_id"]);
-
-    let stripped_does_not_match = a
-        .cmd([
-            "sync",
-            "--json",
-            "--expect-remote",
-            "https://example.invalid/repo.git",
-        ])
-        .env("BEAD_REMOTE", query_url)
-        .run();
-    assert_eq!(
-        code(&stripped_does_not_match),
-        "EXPECTATION_MISMATCH",
-        "{}",
-        stripped_does_not_match.stderr
-    );
-    assert!(
-        !stripped_does_not_match.stderr.contains("SAMPLE"),
-        "{}",
-        stripped_does_not_match.stderr
-    );
-
-    for other in [
-        "https://example.invalid/repo.git",
-        "https://example.invalid/repo.git?access_token=OTHER",
-    ] {
-        let changed = a
-            .cmd(["sync", "--json", "--expect-remote", &query_id])
-            .env("BEAD_REMOTE", other)
-            .run();
-        assert_eq!(code(&changed), "EXPECTATION_MISMATCH", "{}", changed.stderr);
-    }
-
-    let literal_id_as_url = a
-        .cmd(["sync", "--json", "--expect-remote", &query_id])
-        .env("BEAD_REMOTE", &query_id)
-        .run();
-    assert_eq!(
-        code(&literal_id_as_url),
-        "EXPECTATION_MISMATCH",
-        "{}",
-        literal_id_as_url.stderr
-    );
 }
 
 #[test]

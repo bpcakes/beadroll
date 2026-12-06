@@ -27,7 +27,7 @@ pub use env::{
 };
 pub use error::{Error, IoError, strerror};
 pub use format::{StoredFormat, stored_format};
-pub use hash::remote_digest;
+pub use hash::{local_remote_digest, remote_digest};
 pub use objects::{
     Object, Objects, TreeListing, batch_answers, is_object_name, list_tree,
     list_tree_with_subtrees, root_tree,

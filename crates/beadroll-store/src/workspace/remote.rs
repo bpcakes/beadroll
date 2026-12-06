@@ -4,7 +4,8 @@ use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use beadroll_core::json::Value;
 use beadroll_core::metadata::Metadata;
 use beadroll_git::{
-    is_local_path, normalize_remote, realpath, safe_display_remote, without_password,
+    is_local_path, local_remote_digest, normalize_remote, realpath, remote_digest,
+    safe_display_remote, without_password,
 };
 
 use super::Workspace;
@@ -247,6 +248,14 @@ impl Workspace {
             places.push(self.place(&without_password(&url).0)?);
         }
         Ok(places.windows(2).all(|pair| pair[0] == pair[1]))
+    }
+
+    pub fn remote_id(&self, remote: &Endpoint) -> Result<String, Error> {
+        if !is_local_path(&remote.url) {
+            return Ok(remote_digest(&remote.url));
+        }
+        let resolved = self.place(&remote.url)?;
+        Ok(local_remote_digest(&remote.url, &resolved))
     }
 
     fn place(&self, url: &OsStr) -> Result<OsString, Error> {

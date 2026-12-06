@@ -1,6 +1,7 @@
 mod consistency;
+mod redaction;
 
-use beadroll_test_support::{Json, Machine, code, git, json, json_line, parse_json};
+use beadroll_test_support::{Json, Machine, code, json, json_line};
 
 pub(super) fn key(answer: Option<Json>) -> String {
     answer.unwrap()["id"].as_str().unwrap().to_owned()
@@ -246,110 +247,6 @@ fn human_snapshot_reports_summary_without_reading_text_cache() {
 }
 
 #[test]
-fn snapshot_strips_origin_queries_from_name_and_prefix_but_keeps_local_names() {
-    let sandbox = crate::sandbox();
-    let slash_query = Machine::new(&sandbox, "slash-query");
-    git(
-        [
-            "remote",
-            "set-url",
-            "origin",
-            "https://example.invalid/org/repo.git?token=base64/partofsecret",
-        ],
-        Some(slash_query.checkout()),
-    );
-    slash_query.bead(["init", "--prefix", "ex", "--offline"]);
-    let run = slash_query.run(["snapshot", "--json"]);
-    assert_eq!(run.returncode(), 0, "{}", run.stderr);
-    for secret in ["base64", "partofsecret", "token="] {
-        assert!(
-            !run.stdout.contains(secret),
-            "snapshot leaked {secret:?}: {}",
-            run.stdout
-        );
-    }
-    let snapshot = parse_json(&run.stdout).unwrap();
-    assert_eq!(snapshot["name"], json!("repo"));
-    assert_eq!(snapshot["prefix"], json!("ex"));
-    assert_eq!(
-        snapshot["remote"],
-        json!("https://example.invalid/org/repo.git")
-    );
-
-    let default_prefix = Machine::new(&sandbox, "default-prefix");
-    git(
-        [
-            "remote",
-            "set-url",
-            "origin",
-            "https://example.invalid/org/repo.git?token=sample",
-        ],
-        Some(default_prefix.checkout()),
-    );
-    default_prefix.bead(["init", "--offline"]);
-    let run = default_prefix.run(["snapshot", "--json"]);
-    assert_eq!(run.returncode(), 0, "{}", run.stderr);
-    assert!(
-        !run.stdout.contains("sample"),
-        "snapshot leaked query token in default prefix: {}",
-        run.stdout
-    );
-    let snapshot = parse_json(&run.stdout).unwrap();
-    assert_eq!(snapshot["name"], json!("repo"));
-    assert_eq!(snapshot["prefix"], json!("repo"));
-
-    let local_dir = sandbox.root().join("repo#7");
-    std::fs::create_dir(&local_dir).unwrap();
-    git(["init", "-q"], Some(&local_dir));
-    let local = Machine::new(&sandbox, "local-hash");
-    local
-        .cmd(["init", "--prefix", "ex", "--offline"])
-        .cwd(&local_dir)
-        .json();
-    let snapshot = local.cmd(["snapshot"]).cwd(&local_dir).json().unwrap();
-    let info = local.cmd(["info"]).cwd(&local_dir).json().unwrap();
-    assert_eq!(snapshot["name"], json!("repo#7"));
-    assert_eq!(info["name"], json!("repo#7"));
-}
-
-#[test]
-fn snapshot_omits_malformed_credential_bearing_remote_but_keeps_remote_id() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex", "--offline"]);
-
-    for (raw, secret) in [
-        (
-            " https://user:leadingsecret@example.invalid/org/repo.git",
-            "leadingsecret",
-        ),
-        (
-            "https:/demo:missingslash@example.invalid/org/repo.git",
-            "missingslash",
-        ),
-        (
-            "bad https://user:pass/word@example.invalid/org/repo.git",
-            "word",
-        ),
-    ] {
-        let run = a.cmd(["snapshot", "--json"]).env("BEAD_REMOTE", raw).run();
-        assert_eq!(run.returncode(), 0, "{}", run.stderr);
-        assert!(
-            !run.stdout.contains(secret),
-            "snapshot leaked {secret:?}: {}",
-            run.stdout
-        );
-        let snapshot = parse_json(&run.stdout).unwrap();
-        assert_eq!(snapshot["remote"], Json::Null, "{raw}: {snapshot:?}");
-        let remote_id = snapshot["remote_id"].as_str().unwrap_or_default();
-        assert!(
-            remote_id.starts_with("sha256:"),
-            "{raw}: expected remote_id in {snapshot:?}"
-        );
-    }
-}
-
-#[test]
 fn snapshot_fails_with_path_when_meta_json_is_corrupt() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a");
@@ -387,47 +284,4 @@ fn snapshot_fails_with_path_when_meta_json_is_corrupt() {
         "{}",
         with_tracked.stderr
     );
-}
-
-#[test]
-fn snapshot_redacts_conflicting_remote_config_errors() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead([
-        "init",
-        "--prefix",
-        "ex",
-        "--offline",
-        "--remote",
-        "https://example.invalid/remembered.git?access_token=REMEMBEREDSECRET",
-    ]);
-    let config = a.checkout().join(".beadroll.json");
-    std::fs::write(
-        &config,
-        "{\n \"remote\": \"https://example.invalid/tracked.git?access_token=TRACKEDSECRET\"\n}\n",
-    )
-    .unwrap();
-
-    let run = a.run(["snapshot", "--json"]);
-    assert_eq!(run.returncode(), 0, "{}", run.stderr);
-    for secret in ["REMEMBEREDSECRET", "TRACKEDSECRET"] {
-        assert!(
-            !run.stdout.contains(secret),
-            "snapshot leaked {secret:?}: {}",
-            run.stdout
-        );
-    }
-    let snapshot = parse_json(&run.stdout).unwrap();
-    assert_eq!(snapshot["remote"], json!("unknown (CONFIG)"));
-    assert_eq!(snapshot["remote_id"], Json::Null);
-
-    let sync_err = a.run(["sync", "--json"]);
-    assert_eq!(code(&sync_err), "CONFIG", "{}", sync_err.stderr);
-    for secret in ["REMEMBEREDSECRET", "TRACKEDSECRET"] {
-        assert!(
-            !sync_err.stderr.contains(secret),
-            "sync CONFIG leaked {secret:?}: {}",
-            sync_err.stderr
-        );
-    }
 }

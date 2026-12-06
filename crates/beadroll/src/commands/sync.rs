@@ -3,7 +3,8 @@ use std::os::unix::ffi::OsStrExt as _;
 
 use beadroll_core::code::Code;
 use beadroll_core::text::repr_bytes;
-use beadroll_git::{Redaction, remote_digest, safe_display_remote};
+use beadroll_git::{Redaction, safe_display_remote};
+use beadroll_store::{Endpoint, Workspace};
 use beadroll_sync::synchronise;
 
 use super::{Context, Failure, Outcome};
@@ -33,7 +34,7 @@ pub(crate) fn sync(
             "no coordination remote known for this tracker: pass --remote",
         ));
     };
-    expect_remote(&remote.url, expected.remote)?;
+    expect_remote(ctx.ws, &remote, expected.remote)?;
     expect_ref(&ctx.ws.ref_name()?, expected.ref_name)?;
     let synced = synchronise(ctx.ws, &remote)?;
     let mut lines = vec![format!(
@@ -63,20 +64,24 @@ pub(crate) fn sync(
     Ok(Outcome::new(synced, lines))
 }
 
-fn expect_remote(actual: &OsStr, expected: Option<&OsStr>) -> Result<(), Failure> {
+fn expect_remote(
+    ws: &Workspace,
+    actual: &Endpoint,
+    expected: Option<&OsStr>,
+) -> Result<(), Failure> {
     let Some(expected) = expected else {
         return Ok(());
     };
     let expected_bytes = expected.as_bytes();
     let matched = if is_remote_id(expected_bytes) {
-        expected_bytes == remote_digest(actual).as_bytes()
+        expected_bytes == ws.remote_id(actual)?.as_bytes()
     } else {
-        expected_bytes == actual.as_bytes()
+        expected_bytes == actual.url.as_bytes()
     };
     if matched {
         return Ok(());
     }
-    let message = match shown_actual_remote(actual) {
+    let message = match shown_actual_remote(&actual.url) {
         Some(shown) => format!(
             "the coordination remote is {shown}, not what --expect-remote named: nothing was \
              exchanged"

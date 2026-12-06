@@ -313,6 +313,15 @@ pub fn find_workspace(settings: &Arc<Settings>) -> Result<Workspace, Error> {
     } else {
         origin_name(&origin, root.as_deref(), cwd).or_else(checkout_name)
     };
+    let legacy_name = normalized.as_ref().and_then(|normalized| {
+        let bytes = normalized.as_bytes();
+        let last = bytes
+            .iter()
+            .rposition(|b| *b == b'/')
+            .map_or(bytes, |at| &bytes[at + 1..]);
+        let legacy = OsString::from(String::from_utf8_lossy(last).into_owned());
+        (Some(&legacy) != name.as_ref()).then_some(legacy)
+    });
     let derived = normalized
         .as_ref()
         .map(|normalized| hex16(&Sha256::digest(normalized.as_bytes())));
@@ -349,6 +358,7 @@ pub fn find_workspace(settings: &Arc<Settings>) -> Result<Workspace, Error> {
         None => local_id(settings)?,
     };
     let mut ws = Workspace::new(Arc::clone(settings), &id, name, Some(origin), config)?;
+    ws.legacy_name = legacy_name;
     ws.origin_push = origin_push;
     ws.derived = if overridden.is_none() && tracked_id.is_none() {
         derived
@@ -359,18 +369,13 @@ pub fn find_workspace(settings: &Arc<Settings>) -> Result<Workspace, Error> {
 }
 
 fn origin_name(origin: &OsStr, root: Option<&Path>, cwd: &Path) -> Option<OsString> {
-    let anchored = anchored(origin, root);
-    let trimmed = strip_text_bytes(anchored.as_bytes());
-    let local = trimmed.starts_with(b"/")
-        || (trimmed.len() >= 8
-            && trimmed[..7].eq_ignore_ascii_case(b"file://")
-            && trimmed[7] == b'/')
-        || exists(OsStr::from_bytes(trimmed), cwd);
-    let normalized = if local {
-        normalize_remote(&anchored, cwd)
+    let raw = strip_text_bytes(origin.as_bytes());
+    let anchored_origin = anchored(origin, root);
+    let normalized = if exists(OsStr::from_bytes(raw), cwd) || exists(&anchored_origin, cwd) {
+        normalize_remote(&anchored_origin, cwd)
     } else {
-        let safe = safe_display_remote(OsStr::from_bytes(trimmed))?;
-        normalize_remote(OsStr::from_bytes(&safe.bytes), cwd)
+        let safe = safe_display_remote(OsStr::from_bytes(raw))?;
+        normalize_remote(&anchored(OsStr::from_bytes(&safe.bytes), root), cwd)
     };
     let bytes = normalized.as_bytes();
     let last = bytes
@@ -463,6 +468,14 @@ mod tests {
         assert_eq!(name("file:///nonexistent/repo#7"), Some("repo#7".into()));
         assert_eq!(
             name("https:/demo:secret@example.invalid/org/repo.git"),
+            None
+        );
+        assert_eq!(
+            origin_name(
+                OsStr::new("example.invalid/team/project.git?token=sample"),
+                Some(Path::new("/nonexistent/checkout")),
+                cwd
+            ),
             None
         );
     }

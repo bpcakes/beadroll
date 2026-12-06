@@ -12,7 +12,7 @@ use beadroll_store::{
 };
 use beadroll_sync::unpublished_count_from;
 
-use super::info::{name_shown, pending_ids, remote_id_value, snapshot_remote_value};
+use super::info::{pending_ids, remote_id_value, snapshot_name_shown, snapshot_remote_value};
 use super::{Context, Failure, Outcome, OutputMode, need_tracker};
 
 const CONSISTENT_READS: usize = 4;
@@ -48,7 +48,7 @@ pub(crate) fn snapshot(ctx: &Context<'_>) -> Result<Outcome, Failure> {
         "path".into(),
         Value::from(printed_text(ws.dir.as_os_str().as_bytes())),
     );
-    result.insert("name".into(), name_shown(ws, &meta, &st));
+    result.insert("name".into(), snapshot_name_shown(ws, &meta, &st));
     result.insert("prefix".into(), st.prefix().cloned().unwrap_or(Value::Null));
     result.insert("remote".into(), remote);
     result.insert("remote_id".into(), remote_id);
@@ -114,10 +114,11 @@ fn read_meta(ws: &Workspace) -> Result<ReadMeta, Failure> {
         Ok(Some(ep)) if !ep.url.is_empty() => unpublished_count_from(ws, ep, &meta)?,
         _ => None,
     };
+    let remote_id = remote_id_value(ws, &endpoint)?;
     Ok(ReadMeta {
         meta,
         remote: snapshot_remote_value(&endpoint),
-        remote_id: remote_id_value(&endpoint),
+        remote_id,
         unpublished,
     })
 }

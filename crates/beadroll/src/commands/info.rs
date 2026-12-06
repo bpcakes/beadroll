@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 
 use beadroll_core::json::{Fields, Object, Value};
@@ -6,7 +7,7 @@ use beadroll_core::metadata::Metadata;
 use beadroll_core::projection::Projection;
 use beadroll_core::state::{Integrity, Rename, State};
 use beadroll_core::text::{printed_text, repr_bytes, str_of};
-use beadroll_git::{remote_digest, safe_display_remote};
+use beadroll_git::safe_display_remote;
 use beadroll_store::{
     Endpoint, Error as StoreError, MetadataRead, Workspace, dir_entries, load_pending, projection,
     replica_id, segment_files, tracked_config_warning,
@@ -124,10 +125,13 @@ pub(super) fn snapshot_remote_value(endpoint: &Result<Option<Endpoint>, StoreErr
     }
 }
 
-pub(super) fn remote_id_value(endpoint: &Result<Option<Endpoint>, StoreError>) -> Value {
+pub(super) fn remote_id_value(
+    ws: &Workspace,
+    endpoint: &Result<Option<Endpoint>, StoreError>,
+) -> Result<Value, StoreError> {
     match endpoint {
-        Ok(Some(remote)) if !remote.url.is_empty() => Value::from(remote_digest(&remote.url)),
-        Ok(_) | Err(_) => Value::Null,
+        Ok(Some(remote)) if !remote.url.is_empty() => Ok(Value::from(ws.remote_id(remote)?)),
+        Ok(_) | Err(_) => Ok(Value::Null),
     }
 }
 
@@ -150,13 +154,56 @@ pub(super) fn name_shown(ws: &Workspace, meta: &Metadata, st: &State) -> Value {
     }
 }
 
+pub(super) fn snapshot_name_shown(ws: &Workspace, meta: &Metadata, st: &State) -> Value {
+    let fallback = || {
+        ws.name
+            .as_ref()
+            .map_or(Value::Null, |n| Value::from(printed_text(n.as_bytes())))
+    };
+    let name = match tracker_name(meta, st) {
+        Some(Value::Str(name)) => name,
+        Some(other) => return other,
+        None => return fallback(),
+    };
+    if ws.legacy_name.as_deref() == Some(OsStr::new(&name)) {
+        return fallback();
+    }
+    redact_legacy_name(&name).unwrap_or_else(fallback)
+}
+
+fn redact_legacy_name(name: &str) -> Option<Value> {
+    let bytes = name.as_bytes();
+    let has_query_param = bytes
+        .iter()
+        .position(|b| *b == b'?')
+        .is_some_and(|query| bytes[query + 1..].contains(&b'='));
+    let has_git_query = name.contains(".git?") || name.contains(".git#");
+    let trimmed = if has_query_param || has_git_query {
+        let cut = name.find(['?', '#']).unwrap_or(name.len());
+        let base = name[..cut].strip_suffix(".git").unwrap_or(&name[..cut]);
+        if base.is_empty() {
+            return None;
+        }
+        base
+    } else {
+        name
+    };
+    let trimmed_bytes = trimmed.as_bytes();
+    if let Some(at) = trimmed_bytes.iter().rposition(|b| *b == b'@')
+        && trimmed_bytes[..at].contains(&b':')
+    {
+        return None;
+    }
+    Some(Value::from(trimmed))
+}
+
 fn collect<'a>(ctx: &Context<'_>, projection: &'a Projection) -> Result<Info<'a>, Failure> {
     let ws = ctx.ws;
     let st = projection.state();
     let replica = replica_id(&ws.settings)?;
     let endpoint = ws.endpoint(None);
     let remote = remote_value(&endpoint);
-    let remote_id = remote_id_value(&endpoint);
+    let remote_id = remote_id_value(ws, &endpoint)?;
     let workspace_source = if ws.settings.var("BEAD_WORKSPACE").is_some() {
         "BEAD_WORKSPACE"
     } else if ws.config.get("workspace").is_some_and(Value::truthy) {
