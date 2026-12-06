@@ -51,6 +51,6 @@ pub use projection::{
 pub use recap::{Found, Mark, RecapCursor, Unusable, home_stores};
 pub use settings::{Clock, NET_TIMEOUT, ROTATE_BYTES, Settings, join_path, normalize_path};
 pub use workspace::{
-    Endpoint, LockState, MetadataRead, PublicationState, REMOTE_REF, RemoteSource, Workspace,
-    WorkspaceLock, published_to, relative, relative_name, remembered,
+    CheckedRemote, Endpoint, LockState, MetadataRead, PublicationState, REMOTE_REF, RemoteSource,
+    Workspace, WorkspaceLock, published_to, relative, relative_name, remembered,
 };

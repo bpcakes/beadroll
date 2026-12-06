@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 
+use beadroll_core::code::Code;
 use beadroll_core::json::{Fields, Object, Value};
 use beadroll_core::metadata::Metadata;
 use beadroll_core::projection::Projection;
@@ -14,6 +15,7 @@ use beadroll_store::{
 };
 
 use super::history::machines_seen;
+use super::init::default_prefix;
 use super::{Context, Failure, Outcome, VERSION, tracker_name};
 
 struct Info<'a> {
@@ -165,10 +167,67 @@ pub(super) fn snapshot_name_shown(ws: &Workspace, meta: &Metadata, st: &State) -
         Some(other) => return other,
         None => return fallback(),
     };
+    if ws.name.as_deref() == Some(OsStr::new(&name)) {
+        return Value::from(name);
+    }
     if ws.legacy_name.as_deref() == Some(OsStr::new(&name)) {
         return fallback();
     }
     redact_legacy_name(&name).unwrap_or_else(fallback)
+}
+
+pub(super) fn check_snapshot_prefix(
+    ws: &Workspace,
+    meta: &Metadata,
+    st: &State,
+) -> Result<(), Failure> {
+    let Some(Value::Str(prefix)) = st.prefix() else {
+        return Ok(());
+    };
+    if is_credential_derived_prefix(ws, meta, st, prefix) {
+        return Err(Failure::new(
+            Code::Config,
+            "this tracker's issue prefix was derived from a credential-bearing URL, so `bead \
+             snapshot` will not emit it; rotate that credential, export the tracker with `bead \
+             export`, and start a new tracker with `bead init --tracked --prefix NAME` (updating \
+             issue keys before importing)",
+        ));
+    }
+    Ok(())
+}
+
+fn is_credential_derived_prefix(ws: &Workspace, meta: &Metadata, st: &State, prefix: &str) -> bool {
+    let clean_ws_prefix = ws
+        .name
+        .as_deref()
+        .map(|name| default_prefix(&name.to_string_lossy()));
+    if let Some(legacy) = &ws.legacy_name {
+        let legacy_prefix = default_prefix(&legacy.to_string_lossy());
+        if prefix == legacy_prefix && Some(&legacy_prefix) != clean_ws_prefix.as_ref() {
+            return true;
+        }
+    }
+    for stored in [st.name(), meta.value("name")].into_iter().flatten() {
+        let Value::Str(name) = stored else {
+            continue;
+        };
+        if ws.name.as_deref() == Some(OsStr::new(name)) {
+            continue;
+        }
+        let redacted = redact_legacy_name(name);
+        if redacted.as_ref().and_then(Value::as_str) == Some(name.as_str()) {
+            continue;
+        }
+        let stored_prefix = default_prefix(name);
+        let clean_prefix = redacted
+            .as_ref()
+            .and_then(Value::as_str)
+            .map(default_prefix);
+        if prefix == stored_prefix && Some(&stored_prefix) != clean_prefix.as_ref() {
+            return true;
+        }
+    }
+    false
 }
 
 fn redact_legacy_name(name: &str) -> Option<Value> {

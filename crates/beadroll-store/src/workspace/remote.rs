@@ -19,6 +19,12 @@ pub enum RemoteSource {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckedRemote {
+    pub id: String,
+    pub resolved: Option<OsString>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Endpoint {
     pub url: OsString,
     pub own_push_url: bool,
@@ -250,12 +256,22 @@ impl Workspace {
         Ok(places.windows(2).all(|pair| pair[0] == pair[1]))
     }
 
-    pub fn remote_id(&self, remote: &Endpoint) -> Result<String, Error> {
+    pub fn checked_remote(&self, remote: &Endpoint) -> Result<CheckedRemote, Error> {
         if !is_local_path(&remote.url) {
-            return Ok(remote_digest(&remote.url));
+            return Ok(CheckedRemote {
+                id: remote_digest(&remote.url),
+                resolved: None,
+            });
         }
         let resolved = self.place(&remote.url)?;
-        Ok(local_remote_digest(&remote.url, &resolved))
+        Ok(CheckedRemote {
+            id: local_remote_digest(&remote.url, &resolved),
+            resolved: Some(resolved),
+        })
+    }
+
+    pub fn remote_id(&self, remote: &Endpoint) -> Result<String, Error> {
+        Ok(self.checked_remote(remote)?.id)
     }
 
     fn place(&self, url: &OsStr) -> Result<OsString, Error> {

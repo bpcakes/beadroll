@@ -90,7 +90,7 @@ fn relpath(path: &Path, start: &Path) -> PathBuf {
     PathBuf::from(OsString::from_vec(out.join(&b'/')))
 }
 
-fn default_prefix(name: &str) -> String {
+pub(super) fn default_prefix(name: &str) -> String {
     let lowered = name.to_lowercase();
     let mut out = String::new();
     let mut in_run = false;

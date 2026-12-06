@@ -1,4 +1,6 @@
-use beadroll_test_support::{Machine, code, git, parse_json};
+use std::os::unix::fs::symlink;
+
+use beadroll_test_support::{Gate, Machine, beside, code, git, parse_json};
 
 #[test]
 fn snapshot_omits_query_credentials_and_guards_sync_with_remote_id() {
@@ -171,4 +173,74 @@ fn relative_remote_id_binds_to_the_checkout_destination() {
     assert_eq!(right_checkout["pushed"].as_i64(), Some(1));
     let refs_a = git(["for-each-ref", "refs/beads"], Some(&upstream_a));
     assert!(refs_a.contains("refs/beads/journal"), "{refs_a}");
+}
+
+#[test]
+fn guarded_sync_uses_checked_destination_when_symlink_retargets_before_fetch() {
+    let sandbox = crate::sandbox();
+    let machine = crate::rust_only(&sandbox, "sym");
+    let parent = sandbox.root().join("sym-parent");
+    std::fs::create_dir(&parent).unwrap();
+    let target_a = parent.join("target-a.git");
+    let target_b = parent.join("target-b.git");
+    for target in [&target_a, &target_b] {
+        git(["init", "--bare", "-q", target.to_str().unwrap()], None);
+    }
+    let link = parent.join("current.git");
+    symlink(&target_a, &link).unwrap();
+    let repo = parent.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    git(["init", "-q"], Some(&repo));
+    git(["remote", "add", "origin", "../current.git"], Some(&repo));
+
+    machine
+        .cmd(["init", "--prefix", "ex", "--offline"])
+        .cwd(&repo)
+        .json();
+    machine
+        .cmd(["create", "Guarded", "--offline"])
+        .cwd(&repo)
+        .json();
+    let snap = machine.cmd(["snapshot"]).cwd(&repo).json().unwrap();
+    let id_a = snap["remote_id"].as_str().unwrap().to_owned();
+
+    let gate = Gate::new(&sandbox, "retarget-symlink");
+    let failpoints = gate.at("fetch.result");
+    let (run, met) = beside(
+        || {
+            machine
+                .cmd(["sync", "--json", "--expect-remote", &id_a])
+                .cwd(&repo)
+                .env("BEAD_FAILPOINTS", &failpoints)
+                .run()
+        },
+        |finished| {
+            gate.meet(finished, || {
+                let replacement = parent.join("current.git.new");
+                symlink(&target_b, &replacement).unwrap();
+                std::fs::rename(&replacement, &link).unwrap();
+            })
+        },
+    );
+    assert!(met.is_some(), "sync never reached fetch.result");
+    assert_eq!(run.returncode(), 0, "{}", run.stderr);
+    let synced = parse_json(&run.stdout).unwrap();
+    assert_eq!(synced["remote"].as_str(), Some("../current.git"));
+    assert_eq!(synced["pushed"].as_i64(), Some(2));
+
+    let refs_a = git(["for-each-ref", "refs/beads"], Some(&target_a));
+    assert!(refs_a.contains("refs/beads/journal"), "{refs_a}");
+    let refs_b = git(["for-each-ref", "refs/beads"], Some(&target_b));
+    assert!(
+        refs_b.trim().is_empty(),
+        "retargeted symlink received journal: {refs_b}"
+    );
+
+    let after = machine
+        .cmd(["sync", "--json", "--expect-remote", &id_a])
+        .cwd(&repo)
+        .run();
+    assert_eq!(code(&after), "EXPECTATION_MISMATCH", "{}", after.stderr);
+    let refs_b_after = git(["for-each-ref", "refs/beads"], Some(&target_b));
+    assert!(refs_b_after.trim().is_empty(), "{refs_b_after}");
 }

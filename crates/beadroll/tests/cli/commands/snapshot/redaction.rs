@@ -75,18 +75,102 @@ fn snapshot_strips_origin_queries_from_name_and_prefix_but_keeps_local_names() {
     assert_eq!(snapshot["remote"], Json::Null);
     assert_eq!(snapshot["name"], json!("schemeless-main"));
 
-    let local_dir = sandbox.root().join("repo#7");
-    std::fs::create_dir(&local_dir).unwrap();
-    git(["init", "-q"], Some(&local_dir));
-    let local = Machine::new(&sandbox, "local-hash");
-    local
-        .cmd(["init", "--prefix", "ex", "--offline"])
-        .cwd(&local_dir)
-        .json();
-    let snapshot = local.cmd(["snapshot"]).cwd(&local_dir).json().unwrap();
-    let info = local.cmd(["info"]).cwd(&local_dir).json().unwrap();
-    assert_eq!(snapshot["name"], json!("repo#7"));
-    assert_eq!(info["name"], json!("repo#7"));
+    for dir_name in ["repo#7", "docs.git#7"] {
+        let local_dir = sandbox.root().join(dir_name);
+        std::fs::create_dir(&local_dir).unwrap();
+        git(["init", "-q"], Some(&local_dir));
+        let local = Machine::new(&sandbox, &format!("local-{dir_name}"));
+        local.cmd(["init", "--offline"]).cwd(&local_dir).json();
+        let snapshot = local.cmd(["snapshot"]).cwd(&local_dir).json().unwrap();
+        let info = local.cmd(["info"]).cwd(&local_dir).json().unwrap();
+        assert_eq!(snapshot["name"], json!(dir_name), "{dir_name}");
+        assert_eq!(info["name"], json!(dir_name), "{dir_name}");
+        assert_eq!(snapshot["prefix"], info["prefix"], "{dir_name}");
+    }
+}
+
+#[test]
+fn snapshot_refuses_legacy_credential_derived_prefix_without_echoing_it() {
+    let sandbox = crate::sandbox();
+    let cases = [
+        (
+            "legacy-prefix-query",
+            "https://example.invalid/org/demo.git?token=sampletest",
+            "demo.git?token=sampletest",
+            "demo-git-token-sampletest",
+            "sampletest",
+        ),
+        (
+            "legacy-prefix-slash",
+            "https://example.invalid/org/demo.git?token=base64/partofsecret",
+            "partofsecret",
+            "partofsecret",
+            "partofsecret",
+        ),
+        (
+            "synced-prefix-query",
+            "https://example.invalid/org/demo.git",
+            "demo.git?token=syncedsecret",
+            "demo-git-token-syncedsecret",
+            "syncedsecret",
+        ),
+    ];
+
+    for (label, origin, stored_name, stored_prefix, secret) in cases {
+        let m = Machine::new(&sandbox, label);
+        git(["remote", "set-url", "origin", origin], Some(m.checkout()));
+        m.bead(["init", "--offline"]);
+        let before = m.bead(["info"]).unwrap();
+        let replica = before["machine"].as_str().unwrap().to_owned();
+        let segment = m.store().join("events").join(&replica).join("000001.jsonl");
+        let meta_path = m.store().join("meta.json");
+
+        let original_segment = std::fs::read_to_string(&segment).unwrap();
+        let legacy_segment = original_segment
+            .replace(
+                "\"prefix\":\"demo\"",
+                &format!("\"prefix\":\"{stored_prefix}\""),
+            )
+            .replace("\"name\":\"demo\"", &format!("\"name\":\"{stored_name}\""));
+        assert_ne!(legacy_segment, original_segment, "{label}");
+        std::fs::write(&segment, &legacy_segment).unwrap();
+
+        let original_meta = std::fs::read_to_string(&meta_path).unwrap();
+        let legacy_meta = original_meta.replace(
+            "\"name\": \"demo\"",
+            &format!("\"name\": \"{stored_name}\""),
+        );
+        std::fs::write(&meta_path, &legacy_meta).unwrap();
+        let _ = std::fs::remove_file(m.store().join("projection"));
+        m.bead(["create", "Issue under legacy prefix", "--offline"]);
+        let segment_with_issue = std::fs::read_to_string(&segment).unwrap();
+
+        for args in [&["snapshot", "--json"][..], &["snapshot"][..]] {
+            let run = m.run(args);
+            assert_eq!(run.returncode(), 1, "{label} {args:?}: {}", run.stdout);
+            if args.contains(&"--json") {
+                assert_eq!(code(&run), "CONFIG", "{label}: {}", run.stderr);
+            }
+            for forbidden in [secret, stored_prefix] {
+                assert!(
+                    !run.stdout.contains(forbidden) && !run.stderr.contains(forbidden),
+                    "{label} {args:?}: leaked {forbidden:?} in stdout={} stderr={}",
+                    run.stdout,
+                    run.stderr
+                );
+            }
+            assert!(
+                run.stderr.contains("bead export") && run.stderr.contains("--prefix"),
+                "{label} {args:?}: missing recovery guidance in {}",
+                run.stderr
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(&segment).unwrap(),
+            segment_with_issue,
+            "{label}: journal was rewritten"
+        );
+    }
 }
 
 #[test]
