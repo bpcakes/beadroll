@@ -50,6 +50,10 @@ impl KnownObjects {
         }
     }
 
+    pub(super) fn mark_duplicate_listed(&mut self) {
+        self.duplicate_listed = true;
+    }
+
     pub(super) fn finish_listing(&mut self, tip: &str) {
         self.listed_tip = Some(tip.to_owned());
     }

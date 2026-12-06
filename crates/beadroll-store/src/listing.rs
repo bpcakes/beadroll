@@ -10,6 +10,7 @@ use crate::{
     LockState,
     error::Error,
     fs::{EntryPresence, check_exact_entry, dir_entries},
+    journal::paths::check_excluded_attempt,
     layout,
     memo::FileKey,
 };
@@ -94,11 +95,10 @@ impl Claims {
         let mut present = Vec::new();
         let mut unstable = false;
         for folder in dir_entries(events)? {
-            let canonical = folder
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(is_replica_id);
-            if canonical && folder.is_dir() {
+            let Some(replica) = folder.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            if is_replica_id(replica) && folder.is_dir() {
                 let path = folder.join(layout::CLAIMS);
                 let (files, stability) = match check_exact_entry(&folder, layout::CLAIMS)? {
                     EntryPresence::Absent => (Arc::clone(&self.absent), DirectoryStability::Absent),
@@ -107,7 +107,7 @@ impl Claims {
                             ListingMode::Cached => self.directories.get(&path),
                             ListingMode::Afresh => None,
                         };
-                        read_directory(existing, &self.absent, &path)?
+                        read_directory(existing, &self.absent, &path, replica)?
                     }
                 };
                 match stability {
@@ -179,6 +179,18 @@ impl Claims {
         keys
     }
 
+    pub(crate) fn has_exact_file(&self, claims_dir: &Path, target: &Path) -> bool {
+        let Some((cached_key, files)) = self.directories.get(claims_dir) else {
+            return false;
+        };
+        if DirectoryKey::of(claims_dir).as_ref() != Some(cached_key) {
+            return false;
+        }
+        files
+            .binary_search_by(|entry| entry.as_os_str().cmp(target.as_os_str()))
+            .is_ok()
+    }
+
     pub(crate) fn forget(&mut self, written: &Path) {
         self.directories.clear();
         self.stamp = None;
@@ -221,6 +233,7 @@ fn read_directory(
     existing: Option<&(DirectoryKey, Arc<[PathBuf]>)>,
     absent: &Arc<[PathBuf]>,
     path: &Path,
+    replica: &str,
 ) -> Result<(Arc<[PathBuf]>, DirectoryStability), Error> {
     let before = DirectoryKey::of(path);
     if let Some((key, files)) = existing
@@ -228,14 +241,20 @@ fn read_directory(
     {
         return Ok((Arc::clone(files), DirectoryStability::Present(key.clone())));
     }
-    let files: Arc<[PathBuf]> = dir_entries(path)?
-        .into_iter()
-        .filter(|file| {
-            file.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(is_attempt_file)
-        })
-        .collect();
+    let entries = dir_entries(path)?;
+    let mut accepted = Vec::new();
+    for file in &entries {
+        if file
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(is_attempt_file)
+        {
+            accepted.push(file.clone());
+        } else {
+            check_excluded_attempt(path, replica, file, &entries)?;
+        }
+    }
+    let files: Arc<[PathBuf]> = accepted.into();
     let after = DirectoryKey::of(path);
     let stability = directory_stability(before, after, &files);
     let files = match stability {

@@ -7,7 +7,7 @@ mod prepared;
 pub(crate) use directory::flush_up_to;
 pub use directory::{Unflushed, flush_parent};
 pub(crate) use locked::LockedFile;
-pub use names::{EntryPresence, ExactEntryCache, check_exact_entry};
+pub use names::{EntryPresence, ExactEntryCache, check_exact_entry, check_exact_leaf};
 pub use prepared::{PreparedAtomic, prepare_atomic};
 
 use std::ffi::OsStr;

@@ -13,35 +13,33 @@ pub enum EntryPresence {
     Absent,
 }
 
+enum Lookup<'a> {
+    Present,
+    Conflict(&'a str),
+    Absent,
+}
+
+enum ScanOutcome {
+    Present,
+    Conflict(String),
+    Absent,
+}
+
 struct DirNames {
     exact: HashSet<OsString>,
     folded: HashMap<String, String>,
 }
 
 impl DirNames {
-    fn check(&self, parent: &Path, expected: &str) -> Result<EntryPresence, Error> {
+    fn lookup(&self, expected: &str) -> Lookup<'_> {
         if self.exact.contains(OsStr::new(expected)) {
-            return Ok(EntryPresence::Present);
+            return Lookup::Present;
         }
         let folded_key = expected.to_ascii_lowercase();
         if let Some(other) = self.folded.get(&folded_key) {
-            return Err(Error::io_message(format!(
-                "cannot use {}: {} already holds a case-conflicting entry {}; move or rename it \
-                 and try again",
-                parent.join(expected).display(),
-                parent.display(),
-                other
-            )));
+            return Lookup::Conflict(other.as_str());
         }
-        if std::fs::symlink_metadata(parent.join(expected)).is_ok() {
-            return Err(Error::io_message(format!(
-                "cannot use {}: {} already holds an aliasing entry under another spelling; move \
-                 or rename it and try again",
-                parent.join(expected).display(),
-                parent.display()
-            )));
-        }
-        Ok(EntryPresence::Absent)
+        Lookup::Absent
     }
 }
 
@@ -52,26 +50,98 @@ pub struct ExactEntryCache {
 
 impl ExactEntryCache {
     pub fn check(&mut self, parent: &Path, expected: &str) -> Result<EntryPresence, Error> {
-        let dir = match self.dirs.get(parent) {
-            Some(cached) => cached.as_ref(),
-            None => {
-                let loaded = read_dir_names(parent)?;
-                self.dirs.insert(parent.to_path_buf(), loaded);
-                self.dirs.get(parent).and_then(Option::as_ref)
-            }
-        };
-        let Some(dir) = dir else {
+        if !self.dirs.contains_key(parent) {
+            let loaded = read_dir_names(parent)?;
+            self.dirs.insert(parent.to_path_buf(), loaded);
+        }
+        let Some(dir) = self.dirs.get(parent).and_then(Option::as_ref) else {
             return Ok(EntryPresence::Absent);
         };
-        dir.check(parent, expected)
+        match dir.lookup(expected) {
+            Lookup::Present => Ok(EntryPresence::Present),
+            Lookup::Conflict(other) => Err(case_conflict_error(parent, expected, other)),
+            Lookup::Absent => {
+                if std::fs::symlink_metadata(parent.join(expected)).is_err() {
+                    return Ok(EntryPresence::Absent);
+                }
+                let refreshed = read_dir_names(parent)?;
+                self.dirs.insert(parent.to_path_buf(), refreshed);
+                let Some(dir) = self.dirs.get(parent).and_then(Option::as_ref) else {
+                    return Ok(EntryPresence::Absent);
+                };
+                match dir.lookup(expected) {
+                    Lookup::Present => Ok(EntryPresence::Present),
+                    Lookup::Conflict(other) => Err(case_conflict_error(parent, expected, other)),
+                    Lookup::Absent => {
+                        if std::fs::symlink_metadata(parent.join(expected)).is_ok() {
+                            Err(alias_error(parent, expected))
+                        } else {
+                            Ok(EntryPresence::Absent)
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
 pub fn check_exact_entry(parent: &Path, expected: &str) -> Result<EntryPresence, Error> {
-    let Some(dir) = read_dir_names(parent)? else {
-        return Ok(EntryPresence::Absent);
+    match scan_dir_for_entry(parent, expected)? {
+        ScanOutcome::Present => Ok(EntryPresence::Present),
+        ScanOutcome::Conflict(other) => Err(case_conflict_error(parent, expected, &other)),
+        ScanOutcome::Absent => {
+            if std::fs::symlink_metadata(parent.join(expected)).is_err() {
+                return Ok(EntryPresence::Absent);
+            }
+            match scan_dir_for_entry(parent, expected)? {
+                ScanOutcome::Present => Ok(EntryPresence::Present),
+                ScanOutcome::Conflict(other) => Err(case_conflict_error(parent, expected, &other)),
+                ScanOutcome::Absent => {
+                    if std::fs::symlink_metadata(parent.join(expected)).is_ok() {
+                        Err(alias_error(parent, expected))
+                    } else {
+                        Ok(EntryPresence::Absent)
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn check_exact_leaf(parent: &Path, expected: &str) -> Result<EntryPresence, Error> {
+    let target = parent.join(expected);
+    match std::fs::symlink_metadata(&target) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(EntryPresence::Absent),
+        Err(error) => Err(IoError::at(&error, &target).into()),
+        Ok(_) => check_exact_entry(parent, expected),
+    }
+}
+
+fn scan_dir_for_entry(parent: &Path, expected: &str) -> Result<ScanOutcome, Error> {
+    let entries = match std::fs::read_dir(parent) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(ScanOutcome::Absent),
+        Err(error) => return Err(IoError::at(&error, parent).into()),
     };
-    dir.check(parent, expected)
+    let expected_os = OsStr::new(expected);
+    let mut conflict: Option<String> = None;
+    for entry in entries {
+        let entry = entry.map_err(|error| IoError::at(&error, parent))?;
+        let name = entry.file_name();
+        if name == expected_os {
+            return Ok(ScanOutcome::Present);
+        }
+        if let Some(text) = name.to_str()
+            && text.eq_ignore_ascii_case(expected)
+            && conflict.as_deref().is_none_or(|current| text < current)
+        {
+            conflict = Some(text.to_owned());
+        }
+    }
+    Ok(match conflict {
+        Some(other) => ScanOutcome::Conflict(other),
+        None => ScanOutcome::Absent,
+    })
 }
 
 fn read_dir_names(parent: &Path) -> Result<Option<DirNames>, Error> {
@@ -99,4 +169,43 @@ fn read_dir_names(parent: &Path) -> Result<Option<DirNames>, Error> {
         exact.insert(name);
     }
     Ok(Some(DirNames { exact, folded }))
+}
+
+fn case_conflict_error(parent: &Path, expected: &str, other: &str) -> Error {
+    Error::io_message(format!(
+        "cannot use {}: {} already holds a case-conflicting entry {}; move or rename it and try \
+         again",
+        parent.join(expected).display(),
+        parent.display(),
+        other
+    ))
+}
+
+fn alias_error(parent: &Path, expected: &str) -> Error {
+    Error::io_message(format!(
+        "cannot use {}: {} already holds an aliasing entry under another spelling; move or rename \
+         it and try again",
+        parent.join(expected).display(),
+        parent.display()
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_entry_cache_refreshes_when_expected_entry_appears_concurrently() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cache = ExactEntryCache::default();
+        assert_eq!(
+            cache.check(dir.path(), "claims").unwrap(),
+            EntryPresence::Absent
+        );
+        std::fs::create_dir(dir.path().join("claims")).unwrap();
+        assert_eq!(
+            cache.check(dir.path(), "claims").unwrap(),
+            EntryPresence::Present
+        );
+    }
 }

@@ -30,18 +30,18 @@ pub use error::{Error, git_code};
 pub use failpoint::{Action, CrashHooks, Failpoints, Fired, POINTS, kill_self};
 pub use fs::{
     EntryPresence, ExactEntryCache, FileMode, PreparedAtomic, Unflushed, Unreadable,
-    check_exact_entry, dir_entries, flush_parent, fsync, glob_ending, has_suffix, json_text,
-    os_error_str, prepare_atomic, private_dir, private_dirs, read, read_json_text, utf8_error,
-    write_atomic, write_atomic_unflushed,
+    check_exact_entry, check_exact_leaf, dir_entries, flush_parent, fsync, glob_ending, has_suffix,
+    json_text, os_error_str, prepare_atomic, private_dir, private_dirs, read, read_json_text,
+    utf8_error, write_atomic, write_atomic_unflushed,
 };
 pub use history::history;
 pub use identity::{ensure_replica_id, hex_token, machine_aliases, replica_id, uuid7};
 pub use journal::{
-    ViewError, active_segment, append_events, attempt_path, claim_files, claim_keys,
-    complete_prefix, drop_unlanded, encode_events, extend_segment, load_journal, load_pending,
-    pending_dir, pending_files, pending_listed, pending_paths, read_attempt, receipt_files, remove,
-    repair_tail, segment_files, sweep_pending, view, view_outline, write_attempt_file,
-    write_attempt_file_unflushed,
+    ViewError, active_segment, append_events, attempt_path, check_attempt_target, claim_files,
+    claim_keys, complete_prefix, drop_unlanded, encode_events, extend_segment, load_journal,
+    load_pending, pending_dir, pending_files, pending_listed, pending_paths, read_attempt,
+    receipt_files, remove, repair_tail, segment_files, sweep_pending, view, view_outline,
+    write_attempt_file, write_attempt_file_unflushed,
 };
 pub use landed::DefaultBranch;
 pub use memo::{FileKey, FileKeyParts, Memo, memo_path};

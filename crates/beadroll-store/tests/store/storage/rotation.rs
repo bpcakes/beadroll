@@ -1,5 +1,10 @@
+use std::os::unix::fs::PermissionsExt as _;
+
 use beadroll_core::json::Object;
-use beadroll_store::{Workspace, active_segment, append_events, encode_events, segment_files};
+use beadroll_store::{
+    Workspace, active_segment, append_events, encode_events, pending_dir, segment_files,
+    write_attempt_file,
+};
 use beadroll_test_support::events::{Event, id};
 use beadroll_test_support::json;
 
@@ -254,4 +259,64 @@ fn misplaced_events_in_an_unnumbered_jsonl_file_are_surfaced_with_recovery_targe
         assert!(text.contains("000002.jsonl"), "{text}");
         assert!(text.contains("1 journal event"), "{text}");
     }
+
+    // When 999999.jsonl is last, no fresh higher-sorting segment exists: advise append-only, never rename.
+    std::fs::write(folder.join("999999.jsonl"), b"").unwrap();
+    let append_only = segment_files(&ws).unwrap_err().to_string();
+    assert!(append_only.contains("999999.jsonl"), "{append_only}");
+    assert!(append_only.contains("do not overwrite"), "{append_only}");
+    assert!(!append_only.contains("rename"), "{append_only}");
+
+    // When 000001.JSONL itself case-aliases the only unused slot 000001.jsonl, advise case-only rename without removal.
+    std::fs::remove_file(folder.join("000001.jsonl")).unwrap();
+    std::fs::remove_file(folder.join("999999.jsonl")).unwrap();
+    std::fs::remove_file(&notes).unwrap();
+    let upper = folder.join("000001.JSONL");
+    std::fs::write(&upper, encode_events([&created]).unwrap()).unwrap();
+    let case_only = segment_files(&ws).unwrap_err().to_string();
+    assert!(case_only.contains("000001.JSONL"), "{case_only}");
+    assert!(case_only.contains("000001.jsonl"), "{case_only}");
+    assert!(case_only.contains("temporary name"), "{case_only}");
+    assert!(!case_only.contains("remove"), "{case_only}");
+
+    // Unreadable excluded .jsonl files must surface an I/O error naming the file instead of being silently skipped.
+    std::fs::remove_file(&upper).unwrap();
+    let blocked = folder.join("notes.jsonl");
+    std::fs::write(&blocked, encode_events([&created]).unwrap()).unwrap();
+    std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::File::open(&blocked).is_err() {
+        let error = segment_files(&ws).unwrap_err();
+        assert_eq!(error.code().as_str(), "IO");
+        assert!(error.to_string().contains("notes.jsonl"), "{error}");
+    }
+    std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+#[test]
+fn write_attempt_file_rejects_noncanonical_paths_under_events_while_allowing_pending() {
+    let root = tempfile::tempdir().unwrap();
+    let ws = Workspace::new(
+        crate::settings(root.path(), &[]),
+        "rotation",
+        None,
+        None,
+        Object::new(),
+    )
+    .unwrap();
+    let claim = [Event::new(&id(1), "claim").replica("0000aa01").json()];
+    for (rel, expected_code) in [
+        ("a/claims/0190-ab.json", "IDENTITY"),
+        ("0000AA01/claims/0190-ab.json", "IDENTITY"),
+        ("0000aa01/other/0190-ab.json", "VALIDATION"),
+        ("0000aa01/claims/UPPER.json", "VALIDATION"),
+        ("0000aa01/claims/sub/0190-ab.json", "VALIDATION"),
+    ] {
+        let bad = ws.events_dir.join(rel);
+        let error = write_attempt_file(&ws, &bad, &claim).unwrap_err();
+        assert_eq!(error.code().as_str(), expected_code, "{rel}: {error}");
+        assert!(!bad.exists(), "{rel} must not be created");
+    }
+    let pending = pending_dir(&ws).join(format!("{}.json", id(1)));
+    write_attempt_file(&ws, &pending, &claim).unwrap();
+    assert!(pending.exists());
 }

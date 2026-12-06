@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::hash::{hex, object_id};
 use crate::runner::Env;
@@ -208,6 +208,7 @@ pub fn list_tree(
 pub struct TreeListing {
     pub files: Vec<TreeEntry>,
     pub subtrees: HashMap<Vec<u8>, String>,
+    pub has_duplicates: bool,
 }
 
 pub fn list_tree_with_subtrees(
@@ -247,11 +248,13 @@ fn walk_tree_with_limit<E>(
         trees: HashMap::new(),
         rows: Vec::new(),
         subtrees: HashMap::new(),
+        has_duplicates: false,
     };
     listing.walk(&root.data, max_depth)?;
     Ok(TreeListing {
         files: listing.rows,
         subtrees: listing.subtrees,
+        has_duplicates: listing.has_duplicates,
     })
 }
 
@@ -273,10 +276,11 @@ struct Listing<F> {
     trees: HashMap<String, Vec<u8>>,
     rows: Vec<TreeEntry>,
     subtrees: HashMap<Vec<u8>, String>,
+    has_duplicates: bool,
 }
 
 impl<E, F: FnMut(&str) -> Result<Object, E>> Listing<F> {
-    fn parse_entries(&self, data: &[u8]) -> Result<Vec<OwnedEntry>, WalkError<E>> {
+    fn parse_entries(&mut self, data: &[u8]) -> Result<Vec<OwnedEntry>, WalkError<E>> {
         let entries = match parse_tree_entries(data, self.raw_len) {
             Ok(entries) => entries,
             Err(TreeListError::UnsafeEntry) => return Err(WalkError::UnsafeEntry),
@@ -284,19 +288,22 @@ impl<E, F: FnMut(&str) -> Result<Object, E>> Listing<F> {
                 return Err(WalkError::Malformed);
             }
         };
-        entries
-            .into_iter()
-            .map(|entry| {
-                if entry.mode > 0o177777 {
-                    return Err(WalkError::Malformed);
-                }
-                Ok(OwnedEntry {
-                    mode: entry.mode,
-                    name: entry.name.to_vec(),
-                    oid: hex(entry.oid),
-                })
-            })
-            .collect()
+        let mut seen = HashSet::with_capacity(entries.len());
+        let mut owned = Vec::with_capacity(entries.len());
+        for entry in entries {
+            if entry.mode > 0o177777 {
+                return Err(WalkError::Malformed);
+            }
+            if !seen.insert(entry.name) {
+                self.has_duplicates = true;
+            }
+            owned.push(OwnedEntry {
+                mode: entry.mode,
+                name: entry.name.to_vec(),
+                oid: hex(entry.oid),
+            });
+        }
+        Ok(owned)
     }
 
     fn walk(&mut self, root_data: &[u8], max_depth: usize) -> Result<(), WalkError<E>> {
@@ -322,9 +329,11 @@ impl<E, F: FnMut(&str) -> Result<Object, E>> Listing<F> {
             if stack.len() > max_depth {
                 return Err(WalkError::TooDeep);
             }
-            self.subtrees.insert(path.clone(), oid.clone());
-            let entries = if let Some(cached) = self.trees.get(&oid) {
-                self.parse_entries(cached)?
+            if self.subtrees.insert(path.clone(), oid.clone()).is_some() {
+                self.has_duplicates = true;
+            }
+            let entries = if let Some(cached) = self.trees.get(&oid).cloned() {
+                self.parse_entries(&cached)?
             } else {
                 let object = (self.read_tree)(&oid).map_err(WalkError::Read)?;
                 if object.kind != "tree" || object.oid != oid || !object.matches_name() {

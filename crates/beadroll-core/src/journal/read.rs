@@ -76,13 +76,44 @@ pub fn read_segment(data: &[u8], origin: &str, problems: Option<&mut Vec<Problem
     segment_lines(data, origin, problems, loads_line)
 }
 
-pub fn valid_segment_event_count(data: &[u8], replica: &str) -> usize {
-    segment_lines(data, "", None, |line| json::deserialize::<Envelope>(line))
-        .into_iter()
-        .filter(|envelope| {
-            envelope.problem().is_none() && envelope.replica.as_deref() == Some(replica)
-        })
-        .count()
+pub fn is_valid_segment_event_line(line: &[u8], replica: &str) -> bool {
+    let trimmed = strip_bytes(line);
+    if !trimmed.starts_with(b"{") {
+        return false;
+    }
+    json::deserialize::<Envelope>(trimmed).is_ok_and(|envelope| {
+        envelope.problem().is_none() && envelope.replica.as_deref() == Some(replica)
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AttemptLine {
+    Empty,
+    Valid { id: String, replica: String },
+    Invalid,
+}
+
+pub fn classify_attempt_line(line: &[u8]) -> AttemptLine {
+    let trimmed = strip_bytes(line);
+    if trimmed.is_empty() {
+        return AttemptLine::Empty;
+    }
+    if !trimmed.starts_with(b"{") {
+        return AttemptLine::Invalid;
+    }
+    let Ok(envelope) = json::deserialize::<Envelope>(trimmed) else {
+        return AttemptLine::Invalid;
+    };
+    let Ok(id) = envelope.attempt_id() else {
+        return AttemptLine::Invalid;
+    };
+    let Some(replica) = envelope.replica else {
+        return AttemptLine::Invalid;
+    };
+    AttemptLine::Valid {
+        id: id.to_string(),
+        replica,
+    }
 }
 
 pub fn read_attempt(data: &[u8], origin: &str, problems: Option<&mut Vec<Problem>>) -> Vec<Value> {

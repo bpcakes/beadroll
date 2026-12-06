@@ -1,3 +1,5 @@
+pub(crate) mod paths;
+
 use std::borrow::Borrow;
 use std::ffi::OsStr;
 use std::fs::OpenOptions;
@@ -8,21 +10,21 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use beadroll_core::id::is_replica_id;
-use beadroll_core::journal::{self, Journal, Problem, valid_segment_event_count};
+use beadroll_core::journal::{self, Journal, Problem};
 use beadroll_core::json::{self, Format, Value};
-use beadroll_core::published::is_segment_file;
 use beadroll_core::state::{KeySpace, State};
 use beadroll_core::text::parse_integer;
 use beadroll_git::IoError;
+
+pub use paths::check_attempt_target;
 
 use crate::{
     FileMode,
     error::Error,
     failpoint::{Fired, kill_self},
     fs::{
-        EntryPresence, Unflushed, check_exact_entry, content_sum, dir_entries, flush_parent,
-        flush_up_to, fsync, glob_ending, private_dirs, read, read_keyed, write_atomic,
-        write_atomic_unflushed,
+        Unflushed, check_exact_entry, content_sum, dir_entries, flush_parent, flush_up_to, fsync,
+        glob_ending, private_dirs, read, read_keyed, write_atomic, write_atomic_unflushed,
     },
     layout,
     listing::Stamp,
@@ -36,101 +38,6 @@ pub(crate) enum ContentSums {
     Compute,
 }
 
-fn has_segment_name(path: &Path) -> bool {
-    path.file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(is_segment_file)
-}
-
-fn is_jsonl_name(path: &Path) -> bool {
-    path.file_name().is_some_and(|name| {
-        let bytes = name.as_bytes();
-        bytes.len() >= 6 && bytes[bytes.len() - 6..].eq_ignore_ascii_case(b".jsonl")
-    })
-}
-
-fn next_recovery_segment(folder: &Path, numbered: &[PathBuf]) -> PathBuf {
-    let Some(last) = numbered.last() else {
-        return folder.join("000001.jsonl");
-    };
-    let name = last.file_name().unwrap_or_default().to_string_lossy();
-    let stem = name.strip_suffix(".jsonl").unwrap_or(&name);
-    parse_integer(stem)
-        .and_then(|number| number.plus_one())
-        .map(|next| folder.join(format!("{}.jsonl", next.zero_padded(6))))
-        .filter(|next| next.file_name() > last.file_name())
-        .unwrap_or_else(|| last.clone())
-}
-
-fn replica_segments(folder: &Path, replica: &str) -> Result<Vec<PathBuf>, Error> {
-    let mut numbered = Vec::new();
-    let mut excluded = Vec::new();
-    for path in dir_entries(folder)? {
-        if has_segment_name(&path) {
-            numbered.push(path);
-        } else if is_jsonl_name(&path) {
-            excluded.push(path);
-        }
-    }
-    for path in excluded {
-        if !path.is_file() {
-            continue;
-        }
-        let Ok(bytes) = std::fs::read(&path) else {
-            continue;
-        };
-        let count = valid_segment_event_count(&bytes, replica);
-        if count > 0 {
-            let events_word = if count == 1 { "event" } else { "events" };
-            let destination = next_recovery_segment(folder, &numbered);
-            return Err(Error::io_message(format!(
-                "{} is not a numbered journal segment, but holds {count} journal {events_word} \
-                 that will not be replayed or published; append its JSONL event lines to {} (or \
-                 rename it there if it holds only journal events) and remove {} before running \
-                 bead again",
-                path.display(),
-                destination.display(),
-                path.display(),
-            )));
-        }
-    }
-    Ok(numbered)
-}
-
-fn validated_replica_folder(ws: &Workspace, replica: &str) -> Result<PathBuf, Error> {
-    if !is_replica_id(replica) {
-        return Err(Error::Identity(format!(
-            "replica id {replica:?} is not eight lowercase hex digits"
-        )));
-    }
-    let _ = check_exact_entry(&ws.events_dir, replica)?;
-    Ok(ws.events_dir.join(replica))
-}
-
-fn check_attempt_target(ws: &Workspace, path: &Path) -> Result<(), Error> {
-    let Ok(rel) = path.strip_prefix(&ws.events_dir) else {
-        return Ok(());
-    };
-    let mut parts = rel.iter();
-    let Some(machine) = parts.next().and_then(OsStr::to_str) else {
-        return Ok(());
-    };
-    if check_exact_entry(&ws.events_dir, machine)? == EntryPresence::Absent {
-        return Ok(());
-    }
-    let machine_dir = ws.events_dir.join(machine);
-    let Some(claims) = parts.next().and_then(OsStr::to_str) else {
-        return Ok(());
-    };
-    if check_exact_entry(&machine_dir, claims)? == EntryPresence::Absent {
-        return Ok(());
-    }
-    if let Some(file) = parts.next().and_then(OsStr::to_str) {
-        let _ = check_exact_entry(&machine_dir.join(claims), file)?;
-    }
-    Ok(())
-}
-
 pub fn segment_files(ws: &Workspace) -> Result<Vec<PathBuf>, Error> {
     let mut out = Vec::new();
     for folder in dir_entries(&ws.events_dir)? {
@@ -138,7 +45,7 @@ pub fn segment_files(ws: &Workspace) -> Result<Vec<PathBuf>, Error> {
             continue;
         };
         if is_replica_id(replica) && folder.is_dir() {
-            out.extend(replica_segments(&folder, replica)?);
+            out.extend(paths::replica_segments(&folder, replica)?);
         }
     }
     Ok(out)
@@ -270,8 +177,8 @@ fn ends_whole(path: &Path) -> Result<bool, Error> {
 }
 
 pub fn active_segment(ws: &Workspace, replica: &str) -> Result<PathBuf, Error> {
-    let folder = validated_replica_folder(ws, replica)?;
-    let segments = replica_segments(&folder, replica)?;
+    let folder = paths::validated_replica_folder(ws, replica)?;
+    let segments = paths::replica_segments(&folder, replica)?;
     active_segment_in(ws, &folder, &segments)
 }
 
@@ -321,8 +228,8 @@ pub fn append_events(
     replica: &str,
     events: impl IntoIterator<Item = impl Borrow<Value>>,
 ) -> Result<(), Error> {
-    let folder = validated_replica_folder(ws, replica)?;
-    let segments = replica_segments(&folder, replica)?;
+    let folder = paths::validated_replica_folder(ws, replica)?;
+    let segments = paths::replica_segments(&folder, replica)?;
     for segment in &segments {
         repair_tail(ws, segment)?;
     }

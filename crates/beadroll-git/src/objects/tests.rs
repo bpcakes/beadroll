@@ -394,3 +394,45 @@ fn deep_valid_trees_walk_iteratively_and_depth_limit_is_distinct_from_unsafe_ent
     );
     assert!(walk_tree_with_limit(&root_obj, 300, |oid| objects.get(oid)).is_ok());
 }
+
+#[test]
+fn duplicate_directory_entries_are_flagged_by_tree_listing() {
+    let (_dir, env) = crate::testing::bare("sha1");
+    let make_blob = |data: &[u8]| {
+        env.git(["hash-object", "-w", "--stdin"])
+            .input(data.to_vec())
+            .string()
+            .unwrap()
+    };
+    let make_tree = |body: Vec<u8>| {
+        env.git(["hash-object", "-t", "tree", "--literally", "-w", "--stdin"])
+            .input(body)
+            .string()
+            .unwrap()
+    };
+    let first = make_tree(entry("100644", "000001.jsonl", &make_blob(b"one\n")));
+    let second = make_tree(entry("100644", "000002.jsonl", &make_blob(b"two\n")));
+    let events = make_tree(
+        [
+            entry("40000", "0000aa01", &first),
+            entry("40000", "0000aa01", &second),
+        ]
+        .concat(),
+    );
+    let root = make_tree(entry("40000", "events", &events));
+    let commit = env
+        .git(
+            crate::testing::IDENTITY
+                .into_iter()
+                .chain(["commit-tree", &root, "-m", "dup"]),
+        )
+        .string()
+        .unwrap();
+    let mut objects = Objects::new(&env);
+    let tip = objects.get(&commit).unwrap();
+    let kept = list_tree_with_subtrees(&mut objects, &tip).unwrap();
+    assert!(kept.has_duplicates);
+    let root_obj = root_tree(&mut objects, &tip).unwrap();
+    let walked = walk_tree_with_subtrees(&root_obj, |oid| objects.get(oid)).unwrap();
+    assert!(walked.has_duplicates);
+}

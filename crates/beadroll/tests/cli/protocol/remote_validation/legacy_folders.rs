@@ -397,3 +397,172 @@ fn non_regular_mode_on_canonical_journal_path_is_repaired_even_with_legacy_folde
         );
     }
 }
+
+#[test]
+fn claim_preflights_confirmed_destination_before_publishing() {
+    let sandbox = crate::sandbox();
+    let a = set_up(&sandbox);
+    let key = a.bead(["list", "--all"]).unwrap()["issues"][0]["id"]
+        .as_str()
+        .expect("an issue key")
+        .to_owned();
+    let b = Machine::new(&sandbox, "claim-b");
+    std::fs::create_dir_all(b.home()).unwrap();
+    std::fs::write(
+        b.home().join("replica.json"),
+        "{\"id\": \"0000bb02\", \"alias\": \"claim-b\"}",
+    )
+    .unwrap();
+    b.bead(["sync"]);
+    let b_upper = "0000BB02";
+    let tip_before = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let upper_dir = b.store().join("events").join(b_upper);
+    std::fs::create_dir_all(&upper_dir).unwrap();
+
+    let failed = b.run(["claim", &key, "--json"]);
+    assert_eq!(code(&failed), "IO", "{}", failed.stderr);
+    let message = parse_json(&failed.stderr).expect("a JSON error")["error"]["message"]
+        .as_str()
+        .expect("an error message")
+        .to_owned();
+    assert!(message.contains(b_upper), "{message}");
+    assert_eq!(
+        sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
+        tip_before,
+        "claim must fail before pushing to the remote"
+    );
+    let pending = b.store().join("pending");
+    let left = std::fs::read_dir(&pending)
+        .map(|entries| entries.count())
+        .unwrap_or(0);
+    assert_eq!(left, 0, "no pending attempt files left behind");
+    a.bead(["sync"]);
+    assert!(a.show(&key).get("claim").is_none());
+}
+
+#[test]
+fn misplaced_attempt_filename_is_surfaced_and_recoverable() {
+    let sandbox = crate::sandbox();
+    let a = set_up(&sandbox);
+    let b = Machine::new(&sandbox, "claim-recover-b");
+    b.bead(["sync"]);
+    let key = a.bead(["list", "--all"]).unwrap()["issues"][0]["id"]
+        .as_str()
+        .expect("an issue key")
+        .to_owned();
+    let claimed = a
+        .cmd(["claim", &key, "--offline", "--json"])
+        .env("BEAD_FAILPOINTS", "clock@always=at(1850000000000000000)")
+        .run();
+    assert_eq!(claimed.returncode(), 0, "{}", claimed.stderr);
+    let claims_dir = a.store().join("events").join(a.replica_id()).join("claims");
+    let canonical = std::fs::read_dir(&claims_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .expect("an offline claim file");
+    let file_name = canonical.file_name().unwrap().to_str().unwrap().to_owned();
+    let stem = file_name.strip_suffix(".json").unwrap();
+    let upper = claims_dir.join(format!("{}.json", stem.to_ascii_uppercase()));
+    let temp = claims_dir.join("claim-case-temp.tmp");
+    std::fs::rename(&canonical, &temp).unwrap();
+    std::fs::rename(&temp, &upper).unwrap();
+
+    for args in [
+        &["list", "--json"][..],
+        &["info", "--json"][..],
+        &["sync", "--json"][..],
+    ] {
+        let failed = a.run(args);
+        assert_eq!(code(&failed), "IO", "{args:?}: {}", failed.stderr);
+        let message = parse_json(&failed.stderr).expect("a JSON error")["error"]["message"]
+            .as_str()
+            .expect("an error message")
+            .to_owned();
+        assert!(
+            message.contains(&stem.to_ascii_uppercase()),
+            "{args:?}: {message}"
+        );
+        assert!(message.contains(&file_name), "{args:?}: {message}");
+    }
+
+    std::fs::rename(&upper, &temp).unwrap();
+    std::fs::rename(&temp, &canonical).unwrap();
+    assert_eq!(
+        a.show(&key)["provisional_claims"]
+            .as_array()
+            .map(<[Json]>::len),
+        Some(1)
+    );
+    a.bead(["sync"]);
+    b.bead(["sync"]);
+    assert_eq!(
+        b.show(&key)["provisional_claims"]
+            .as_array()
+            .map(<[Json]>::len),
+        Some(1)
+    );
+}
+
+#[test]
+fn duplicate_replica_directories_in_remote_tree_are_repaired_on_sync() {
+    let sandbox = crate::sandbox();
+    let a = set_up(&sandbox);
+    a.bead(["create", "second", "--offline"]);
+    let own = a.replica_id();
+    let own_dir = a.store().join("events").join(&own);
+    let first = own_dir.join("000001.jsonl");
+    let full = std::fs::read_to_string(&first).unwrap();
+    let mut lines: Vec<&str> = full.lines().collect();
+    let second_line = format!("{}\n", lines.pop().expect("second create"));
+    let first_bytes = format!("{}\n", lines.join("\n"));
+    std::fs::write(&first, &first_bytes).unwrap();
+    std::fs::write(own_dir.join("000002.jsonl"), &second_line).unwrap();
+    a.bead(["sync"]);
+
+    let tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let blob_one = sandbox.origin_plumbing(
+        &["rev-parse", &format!("{tip}:events/{own}/000001.jsonl")],
+        None,
+    );
+    let blob_two = sandbox.origin_plumbing(
+        &["rev-parse", &format!("{tip}:events/{own}/000002.jsonl")],
+        None,
+    );
+    let tree_one = sandbox.origin_plumbing(
+        &["mktree"],
+        Some(format!("100644 blob {blob_one}\t000001.jsonl\n").as_bytes()),
+    );
+    let tree_two = sandbox.origin_plumbing(
+        &["mktree"],
+        Some(format!("100644 blob {blob_two}\t000002.jsonl\n").as_bytes()),
+    );
+    let raw_events = [
+        raw_tree_entry("40000", own.as_bytes(), &tree_one),
+        raw_tree_entry("40000", own.as_bytes(), &tree_two),
+    ]
+    .concat();
+    let dup_events = sandbox.origin_plumbing(
+        &["hash-object", "-t", "tree", "--literally", "-w", "--stdin"],
+        Some(&raw_events),
+    );
+    let dup_tip = publish_events_tree_on(&sandbox, "refs/beads/journal", &tip, &dup_events);
+
+    a.bead(["sync"]);
+    let repaired_tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    assert_ne!(
+        repaired_tip, dup_tip,
+        "sync must repair duplicate replica directories"
+    );
+    let events_listing = sandbox.origin_plumbing(
+        &["ls-tree", "--name-only", "refs/beads/journal:events"],
+        None,
+    );
+    assert_eq!(events_listing.lines().collect::<Vec<_>>(), [own.as_str()]);
+    let fresh = Machine::new(&sandbox, "fresh-after-dup");
+    fresh.bead(["sync"]);
+    assert_eq!(
+        issue_titles(&fresh),
+        BTreeSet::from(["published".to_owned(), "second".to_owned()])
+    );
+}
