@@ -94,6 +94,14 @@ fn expect_remote(
     if let Some(resolved) = checked_local
         && !ws.rewrites(&actual.url)?
     {
+        if resolved != actual.url && ws.rewrites(&resolved)? {
+            return Err(Failure::new(
+                Code::Config,
+                "a git url.*.insteadOf or pushInsteadOf rule matches the resolved local path for \
+                 this remote, so guarded sync cannot pin its destination without changing where \
+                 git connects: nothing was exchanged",
+            ));
+        }
         return Ok(Endpoint {
             url: resolved,
             own_push_url: actual.own_push_url,

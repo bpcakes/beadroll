@@ -11,6 +11,7 @@ use std::sync::Arc;
 use crate::layout;
 use beadroll_core::json::{self, Format, Object, Value};
 use beadroll_core::metadata::Metadata;
+use beadroll_core::op::NameOrigin;
 use beadroll_core::text::repr_str;
 use beadroll_git::normalize_remote;
 
@@ -90,6 +91,7 @@ pub const REMOTE_REF: &str = "refs/beads/remote";
 pub struct Workspace {
     pub id: String,
     pub name: Option<OsString>,
+    pub name_origin: NameOrigin,
     pub legacy_name: Option<OsString>,
     pub origin: Option<OsString>,
     pub origin_push: bool,
@@ -124,6 +126,7 @@ impl Workspace {
         Ok(Workspace {
             id: id.to_owned(),
             name,
+            name_origin: NameOrigin::Unspecified,
             legacy_name: None,
             origin: origin.filter(|origin| !origin.is_empty()),
             origin_push: false,

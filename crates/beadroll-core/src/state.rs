@@ -20,6 +20,7 @@ use crate::id::EventId;
 use crate::journal::{Event, Journal};
 use crate::json::{Fields, Object, Value};
 use crate::key;
+use crate::op::NameOrigin;
 #[cfg(test)]
 use crate::state::asked::KeyClaim;
 use crate::text::str_of;
@@ -144,6 +145,7 @@ pub struct State {
     pub(crate) knowledge_scope: KnowledgeScope,
     pub(crate) prefix: Option<Value>,
     pub(crate) name: Option<Value>,
+    pub(crate) name_origin: NameOrigin,
     pub(crate) issues: Issues,
     pub(crate) by_key: IndexMap<String, EventId>,
     pub(crate) renames: Vec<Rename>,
@@ -165,6 +167,7 @@ impl State {
             knowledge_scope: KnowledgeScope::Summary,
             prefix: None,
             name: None,
+            name_origin: NameOrigin::Unspecified,
             issues: Issues::default(),
             by_key: IndexMap::new(),
             renames: Vec::new(),
@@ -206,6 +209,10 @@ impl State {
 
     pub fn name(&self) -> Option<&Value> {
         self.name.as_ref()
+    }
+
+    pub fn name_origin(&self) -> NameOrigin {
+        self.name_origin
     }
 
     pub fn issues(&self) -> impl Iterator<Item = &Issue> {

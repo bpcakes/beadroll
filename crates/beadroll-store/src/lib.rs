@@ -21,8 +21,8 @@ mod workspace;
 
 pub use actor::{Actor, Holder, Label, OtherThreads, detect_actor, nearest_harness};
 pub use discover::{
-    checked_config, derived_shaped, find_workspace, moved_workspaces, tracked_config_warning,
-    workspaces_named,
+    checked_config, derived_shaped, find_workspace, local_workspace_id, moved_workspaces,
+    tracked_config_warning, workspaces_named,
 };
 pub use elsewhere::{Elsewhere, elsewhere};
 pub use error::{Error, git_code};

@@ -4,8 +4,8 @@ use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use beadroll_core::json::Value;
 use beadroll_core::metadata::Metadata;
 use beadroll_git::{
-    is_local_path, local_remote_digest, normalize_remote, realpath, remote_digest,
-    safe_display_remote, without_password,
+    as_file_url, file_url_path, is_local_path, local_remote_digest, normalize_remote, realpath,
+    remote_digest, safe_display_remote, without_password,
 };
 
 use super::Workspace;
@@ -257,16 +257,24 @@ impl Workspace {
     }
 
     pub fn checked_remote(&self, remote: &Endpoint) -> Result<CheckedRemote, Error> {
-        if !is_local_path(&remote.url) {
+        if is_local_path(&remote.url) {
+            let resolved = self.place(&remote.url)?;
             return Ok(CheckedRemote {
-                id: remote_digest(&remote.url),
-                resolved: None,
+                id: local_remote_digest(&remote.url, &resolved),
+                resolved: Some(resolved),
             });
         }
-        let resolved = self.place(&remote.url)?;
+        if let Some(path) = file_url_path(&remote.url) {
+            let real = realpath(&path, &self.settings.cwd).into_os_string();
+            let resolved = as_file_url(&real);
+            return Ok(CheckedRemote {
+                id: local_remote_digest(&remote.url, &resolved),
+                resolved: Some(resolved),
+            });
+        }
         Ok(CheckedRemote {
-            id: local_remote_digest(&remote.url, &resolved),
-            resolved: Some(resolved),
+            id: remote_digest(&remote.url),
+            resolved: None,
         })
     }
 

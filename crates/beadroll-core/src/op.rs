@@ -109,11 +109,19 @@ pub struct Ending {
     pub reason: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NameOrigin {
+    #[default]
+    Unspecified,
+    Local,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Op {
     Init {
         prefix: Option<Box<Value>>,
         name: Option<Box<Value>>,
+        name_origin: NameOrigin,
     },
     Create(Box<Create>),
     Set(Vec<(Field, Value)>),
@@ -297,6 +305,10 @@ impl Op {
             OpName::Init => Op::Init {
                 prefix: present(data, "prefix"),
                 name: present(data, "name"),
+                name_origin: match text(data, "name_source").as_deref() {
+                    Some("local") => NameOrigin::Local,
+                    _ => NameOrigin::Unspecified,
+                },
             },
             OpName::Create => Op::Create(Box::new(Create {
                 key: text(data, "key").unwrap_or_default(),

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use beadroll_core::code::Code;
 use beadroll_core::json::{self, Fields, Format, Value};
-use beadroll_core::op::OpName;
+use beadroll_core::op::{NameOrigin, OpName};
 use beadroll_core::text::repr;
 use beadroll_git::{Fact, is_local_path, realpath, without_password};
 use beadroll_store::{
@@ -392,9 +392,12 @@ pub(crate) fn init(ctx: &Context<'_>, args: InitArgs) -> Result<Outcome, Failure
                     imported.unwrap_or_else(|| default_prefix(name.as_deref().unwrap_or("bead")))
                 }
             };
+            let local_name =
+                (ws.name_origin == NameOrigin::Local && name.is_some()).then_some("local");
             let data = Fields::new()
                 .with("prefix", prefix.as_str())
                 .with("name", name.unwrap_or(prefix))
+                .with_some("name_source", local_name)
                 .into_object();
             tx.emit(OpName::Init, None, data, None)?;
         }

@@ -70,6 +70,58 @@ fn has_unparsed_credentials(bytes: &[u8]) -> bool {
         .is_some_and(|query| bytes[query + 1..].contains(&b'='))
 }
 
+pub fn file_url_path(url: &OsStr) -> Option<OsString> {
+    let rest = url.as_bytes().strip_prefix(b"file://")?;
+    let slash = rest.iter().position(|b| *b == b'/')?;
+    let decoded = percent_decode(&rest[slash..])?;
+    Some(OsString::from_vec(decoded))
+}
+
+pub fn as_file_url(path: &OsStr) -> OsString {
+    let bytes = path.as_bytes();
+    let mut out = Vec::with_capacity(7 + bytes.len());
+    out.extend_from_slice(b"file://");
+    for &b in bytes {
+        if b == b'%' {
+            out.extend_from_slice(b"%25");
+        } else {
+            out.push(b);
+        }
+    }
+    OsString::from_vec(out)
+}
+
+fn percent_decode(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2]))
+        {
+            let decoded = (hi << 4) | lo;
+            if decoded == 0 {
+                return None;
+            }
+            out.push(decoded);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    Some(out)
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
 pub fn without_query(bytes: &[u8]) -> (&[u8], bool) {
     let Some(scheme_end) = bytes.windows(3).position(|w| w == b"://") else {
         return (bytes, false);
@@ -308,128 +360,4 @@ pub(crate) fn lowercase_text_bytes(bytes: &[u8]) -> Vec<u8> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn wp(url: &str) -> (String, bool) {
-        let (out, dropped) = without_password(OsStr::new(url));
-        (out.into_string().unwrap(), dropped)
-    }
-
-    fn norm(url: &str) -> String {
-        normalize_remote(OsStr::new(url), Path::new("/nonexistent-cwd"))
-            .into_string()
-            .unwrap()
-    }
-
-    #[test]
-    fn a_file_url_normalises_as_its_path() {
-        assert_eq!(
-            norm("file:///nonexistent-root/w/Origin.git"),
-            norm("/nonexistent-root/w/Origin.git")
-        );
-        assert_eq!(norm("file:///nonexistent-root/x/"), "/nonexistent-root/x");
-    }
-
-    #[test]
-    fn a_missing_absolute_path_resolves_as_an_existing_one() {
-        assert_eq!(
-            norm("/nonexistent-root/w/../Origin.git"),
-            "/nonexistent-root/origin"
-        );
-        assert_eq!(norm("/nonexistent-root/./x.git/"), "/nonexistent-root/x");
-    }
-
-    #[test]
-    fn passwords_go_and_users_stay_as_git_reads_them() {
-        assert_eq!(
-            wp("ext::ssh://git:secret@host/x"),
-            ("ext::ssh://git@host/x".into(), true)
-        );
-        assert_eq!(wp("a::b::c://u:p@h/x"), ("a::b::c://u:p@h/x".into(), false));
-        assert_eq!(
-            wp("ssh://user:pass/word@host/x"),
-            ("ssh://user@host/x".into(), true)
-        );
-        assert_eq!(wp("ssh://u@h/a@b"), ("ssh://u@h/a@b".into(), false));
-        assert_eq!(wp("https://h/a@b"), ("https://h/a@b".into(), false));
-        assert_eq!(wp("https://[::1]x/a@b"), ("https://b".into(), true));
-    }
-
-    #[test]
-    fn normalising_strips_lowers_and_reads_scp() {
-        assert_eq!(norm("  Host:Org/Repo.git/ \n"), "host/org/repo");
-        assert_eq!(norm("host:2222/x"), "host:2222/x");
-        assert_eq!(norm("x.git\n"), "x");
-        assert_eq!(norm("ΑΣ"), "ας");
-    }
-
-    #[test]
-    fn local_paths_are_told_apart_from_urls() {
-        for local in ["/srv/x", "x", "./a:b", "a/b:c"] {
-            assert!(is_local_path(OsStr::new(local)), "{local}");
-        }
-        for url in ["ssh://h/x", "ext::x", "host:path", "u@host:path", "a:"] {
-            assert!(!is_local_path(OsStr::new(url)), "{url}");
-        }
-    }
-
-    #[test]
-    fn bytes_that_are_not_text_survive_strip_and_lower() {
-        assert_eq!(strip_text_bytes(b" \xff A \xfe "), b"\xff A \xfe");
-        assert_eq!(lowercase_text_bytes(b"A\xffB\xce\xa3"), b"a\xffb\xcf\x82");
-    }
-
-    #[test]
-    fn safe_display_remote_redacts_urls_and_withholds_unparsed_credentials() {
-        let show = |url: &str| {
-            safe_display_remote(OsStr::new(url))
-                .map(|safe| (String::from_utf8(safe.bytes).unwrap(), safe.redaction))
-        };
-        assert_eq!(
-            show("https://example.invalid/org/repo.git?token=base64/secret"),
-            Some((
-                "https://example.invalid/org/repo.git".into(),
-                Redaction::Omitted
-            ))
-        );
-        assert_eq!(
-            show("https://user:pass@example.invalid/org/repo.git"),
-            Some((
-                "https://example.invalid/org/repo.git".into(),
-                Redaction::Omitted
-            ))
-        );
-        assert_eq!(
-            show("ssh://git:pass@example.invalid/org/repo.git"),
-            Some((
-                "ssh://git@example.invalid/org/repo.git".into(),
-                Redaction::Omitted
-            ))
-        );
-        assert_eq!(
-            show("file:///tmp/repo#7"),
-            Some(("file:///tmp/repo#7".into(), Redaction::Clean))
-        );
-        assert_eq!(
-            show("/tmp/repo#7"),
-            Some(("/tmp/repo#7".into(), Redaction::Clean))
-        );
-        assert_eq!(
-            show("git@host.example:org/repo.git"),
-            Some(("git@host.example:org/repo.git".into(), Redaction::Clean))
-        );
-        for unsafe_url in [
-            " https://user:secret@example.invalid/org/repo.git",
-            "https://user:secret@example.invalid/org/repo.git ",
-            "https:/demo:secret@example.invalid/org/repo.git",
-            "bad https://user:pass/word@example.invalid/org/repo.git",
-            "a::b::https://token@example.invalid/org/repo.git",
-            "user:secret@host.example:org/repo.git",
-            "example.invalid/org/repo.git?access_token=secret",
-            "https:/example.invalid/org/repo.git?bare_secret",
-        ] {
-            assert_eq!(show(unsafe_url), None, "{unsafe_url}");
-        }
-    }
-}
+mod tests;

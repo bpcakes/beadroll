@@ -114,6 +114,13 @@ fn snapshot_refuses_legacy_credential_derived_prefix_without_echoing_it() {
             "demo-git-token-syncedsecret",
             "syncedsecret",
         ),
+        (
+            "synced-prefix-bare-query",
+            "https://example.invalid/org/demo",
+            "demo?baresecret",
+            "demo-baresecret",
+            "baresecret",
+        ),
     ];
 
     for (label, origin, stored_name, stored_prefix, secret) in cases {
@@ -196,6 +203,13 @@ fn snapshot_redacts_legacy_url_derived_names_without_rewriting_the_journal() {
             "https://example.invalid/org/project.git",
             "project.git?token=synced_only",
             "synced_only",
+            "project",
+        ),
+        (
+            "synced-bare-query",
+            "https://example.invalid/org/project",
+            "project?bare_token",
+            "bare_token",
             "project",
         ),
     ];
@@ -317,4 +331,57 @@ fn snapshot_redacts_conflicting_remote_config_errors() {
             sync_err.stderr
         );
     }
+}
+
+#[test]
+fn snapshot_keeps_safe_local_tracker_readable_from_another_checkout() {
+    let sandbox = crate::sandbox();
+    let local_dir = sandbox.root().join("docs.git#7");
+    std::fs::create_dir(&local_dir).unwrap();
+    git(["init", "-q"], Some(&local_dir));
+    let other_dir = sandbox.root().join("other-checkout");
+    std::fs::create_dir(&other_dir).unwrap();
+    git(["init", "-q"], Some(&other_dir));
+
+    let m = Machine::new(&sandbox, "local-cross");
+    let init = m.cmd(["init", "--offline"]).cwd(&local_dir).json().unwrap();
+    let local_ws = init["workspace"].as_str().unwrap().to_owned();
+    let from_other = m
+        .cmd(["snapshot"])
+        .cwd(&other_dir)
+        .env("BEAD_WORKSPACE", &local_ws)
+        .json()
+        .unwrap();
+    assert_eq!(from_other["name"], json!("docs.git#7"));
+    assert_eq!(from_other["prefix"], json!("docs-git-7"));
+
+    let replica = from_other["machine"].as_str().unwrap().to_owned();
+    let store = m.home().join(&local_ws);
+    let segment = store.join("events").join(&replica).join("000001.jsonl");
+    let raw = std::fs::read_to_string(&segment).unwrap();
+    let without_provenance = raw.replace(",\"name_source\":\"local\"", "");
+    assert_ne!(without_provenance, raw);
+    std::fs::write(&segment, &without_provenance).unwrap();
+    let _ = std::fs::remove_file(store.join("projection"));
+    let legacy_local = m
+        .cmd(["snapshot"])
+        .cwd(&other_dir)
+        .env("BEAD_WORKSPACE", &local_ws)
+        .json()
+        .unwrap();
+    assert_eq!(legacy_local["name"], json!("docs.git#7"));
+    assert_eq!(legacy_local["prefix"], json!("docs-git-7"));
+
+    m.cmd(["init", "--offline"])
+        .cwd(&local_dir)
+        .env("BEAD_WORKSPACE", "custom-docs")
+        .json();
+    let tracked_from_other = m
+        .cmd(["snapshot"])
+        .cwd(&other_dir)
+        .env("BEAD_WORKSPACE", "custom-docs")
+        .json()
+        .unwrap();
+    assert_eq!(tracked_from_other["name"], json!("docs.git#7"));
+    assert_eq!(tracked_from_other["prefix"], json!("docs-git-7"));
 }

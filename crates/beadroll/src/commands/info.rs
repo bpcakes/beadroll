@@ -5,13 +5,14 @@ use std::os::unix::ffi::OsStrExt as _;
 use beadroll_core::code::Code;
 use beadroll_core::json::{Fields, Object, Value};
 use beadroll_core::metadata::Metadata;
+use beadroll_core::op::NameOrigin;
 use beadroll_core::projection::Projection;
 use beadroll_core::state::{Integrity, Rename, State};
 use beadroll_core::text::{printed_text, repr_bytes, str_of};
 use beadroll_git::safe_display_remote;
 use beadroll_store::{
-    Endpoint, Error as StoreError, MetadataRead, Workspace, dir_entries, load_pending, projection,
-    replica_id, segment_files, tracked_config_warning,
+    Endpoint, Error as StoreError, MetadataRead, Workspace, dir_entries, load_pending,
+    local_workspace_id, projection, replica_id, segment_files, tracked_config_warning,
 };
 
 use super::history::machines_seen;
@@ -167,13 +168,26 @@ pub(super) fn snapshot_name_shown(ws: &Workspace, meta: &Metadata, st: &State) -
         Some(other) => return other,
         None => return fallback(),
     };
-    if ws.name.as_deref() == Some(OsStr::new(&name)) {
+    if is_known_safe_name(ws, st, &name) {
         return Value::from(name);
     }
     if ws.legacy_name.as_deref() == Some(OsStr::new(&name)) {
         return fallback();
     }
     redact_legacy_name(&name).unwrap_or_else(fallback)
+}
+
+fn is_known_safe_name(ws: &Workspace, st: &State, name: &str) -> bool {
+    if ws.name.as_deref() == Some(OsStr::new(name)) {
+        return true;
+    }
+    if ws.legacy_name.as_deref() == Some(OsStr::new(name)) {
+        return false;
+    }
+    if st.name_origin() == NameOrigin::Local && st.name().and_then(Value::as_str) == Some(name) {
+        return true;
+    }
+    local_workspace_id(&ws.id) && ws.legacy_name.is_none()
 }
 
 pub(super) fn check_snapshot_prefix(
@@ -211,7 +225,7 @@ fn is_credential_derived_prefix(ws: &Workspace, meta: &Metadata, st: &State, pre
         let Value::Str(name) = stored else {
             continue;
         };
-        if ws.name.as_deref() == Some(OsStr::new(name)) {
+        if is_known_safe_name(ws, st, name) {
             continue;
         }
         let redacted = redact_legacy_name(name);
@@ -231,13 +245,7 @@ fn is_credential_derived_prefix(ws: &Workspace, meta: &Metadata, st: &State, pre
 }
 
 fn redact_legacy_name(name: &str) -> Option<Value> {
-    let bytes = name.as_bytes();
-    let has_query_param = bytes
-        .iter()
-        .position(|b| *b == b'?')
-        .is_some_and(|query| bytes[query + 1..].contains(&b'='));
-    let has_git_query = name.contains(".git?") || name.contains(".git#");
-    let trimmed = if has_query_param || has_git_query {
+    let trimmed = if name.contains('?') || name.contains(".git#") {
         let cut = name.find(['?', '#']).unwrap_or(name.len());
         let base = name[..cut].strip_suffix(".git").unwrap_or(&name[..cut]);
         if base.is_empty() {
