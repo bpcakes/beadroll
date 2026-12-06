@@ -22,6 +22,7 @@ mod queries;
 mod recap;
 mod select;
 mod show;
+mod snapshot;
 mod statuses;
 mod sync;
 mod targets;
@@ -79,8 +80,9 @@ pub(crate) use queries::{blocked, lint, search};
 pub(crate) use recap::{Layout, RecapArgs, recap};
 pub(crate) use select::{Filters, first, listed, row, select};
 pub(crate) use show::show;
+pub(crate) use snapshot::snapshot;
 pub(crate) use statuses::StatusOf;
-pub(crate) use sync::sync;
+pub(crate) use sync::{Expected, sync};
 pub(crate) use targets::{
     AnswerPolicy, IssueRef, Lookup, coordinated_targets, coordinated_view, parse_uid_arg,
     parse_uid_os,
@@ -159,6 +161,12 @@ impl Outcome {
         Ok(self)
     }
 
+    pub(crate) fn with_unpublished(mut self, counted: Option<Int>) -> Outcome {
+        apply_unpublished(counted, &mut self.result, &mut self.lines);
+        self.settled = true;
+        self
+    }
+
     pub(crate) fn after_its_publish(
         self,
         ws: &Workspace,
@@ -202,8 +210,17 @@ pub(crate) fn note_unpublished(
             return Ok(Some(Failure::bytes(failure.code, raw)));
         }
     };
+    apply_unpublished(counted, result, lines);
+    Ok(None)
+}
+
+fn apply_unpublished(
+    counted: Option<Int>,
+    result: &mut Option<Value>,
+    lines: &mut Option<Vec<Line>>,
+) {
     let Some(behind) = counted.filter(|n| *n != Int::from(0)) else {
-        return Ok(None);
+        return;
     };
     if let Some(Value::Object(result)) = result {
         result.insert("unpublished".into(), Value::Int(behind.clone()));
@@ -215,7 +232,6 @@ pub(crate) fn note_unpublished(
             format!("{behind} event{plural} not yet published: bead sync"),
         ));
     }
-    Ok(None)
 }
 
 pub(crate) fn text(value: &OsStr) -> Result<String, Failure> {

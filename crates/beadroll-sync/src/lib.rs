@@ -9,7 +9,7 @@ mod testing;
 mod tx;
 
 pub use beadroll_git::PushOutcome;
-pub use counts::unpublished_count;
+pub use counts::{unpublished_count, unpublished_count_from};
 pub use error::Error;
 pub use link::{Link, PublishMode};
 pub use ownership::{

@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use args::{
     comment_args, create_args, import_mode, init_args, list_args, lookup, network, ownership_args,
-    ready_args, remote, transition_args, update_args,
+    ready_args, remote, sync_expected, transition_args, update_args,
 };
 use beadroll_core::code::Code;
 use beadroll_core::json::{self, Format, Value};
@@ -462,9 +462,10 @@ fn dispatch(ctx: &Context<'_>, ns: &Namespace) -> Result<Dispatched, Failure> {
         )?,
         "comments" => commands::comments(ctx, &comment_args(ns))?,
         "lint" => commands::lint(ctx)?,
-        "sync" => commands::sync(ctx, remote.as_ref())?,
+        "sync" => commands::sync(ctx, remote.as_ref(), &sync_expected(ns))?,
         "log" => commands::log(ctx, ns.text("key"), ns.int("limit"), lookup(ns))?,
         "info" => commands::info(ctx)?,
+        "snapshot" => commands::snapshot(ctx)?,
         "machines" => commands::machines(ctx, ns.text("name"))?,
         "claims" => commands::claims(ctx, real_seconds(&ctx.ws.settings.clock))?,
         "claim" if ns.flag("next") => commands::claim_next(ctx, &ownership_args(ns))?,

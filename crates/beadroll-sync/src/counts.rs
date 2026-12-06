@@ -2,10 +2,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use beadroll_core::json::{Int, Object, Value};
-use beadroll_core::metadata::Counts;
+use beadroll_core::metadata::{Counts, Metadata};
 use beadroll_store::{
-    Memo, MetadataRead, Workspace, claim_files, layout, published_to, relative, relative_name,
-    segment_files,
+    Endpoint, Memo, MetadataRead, Workspace, claim_files, layout, published_to, relative,
+    relative_name, segment_files,
 };
 
 use crate::error::Error;
@@ -155,10 +155,18 @@ pub fn unpublished_count(ws: &Workspace) -> Result<Option<Int>, Error> {
         _ => return Ok(None),
     };
     let meta = ws.metadata(MetadataRead::Lenient)?;
+    unpublished_count_from(ws, &endpoint, &meta)
+}
+
+pub fn unpublished_count_from(
+    ws: &Workspace,
+    endpoint: &Endpoint,
+    meta: &Metadata,
+) -> Result<Option<Int>, Error> {
     let none = Counts::default();
     let elsewhere = meta
         .value("published_to")
-        .is_some_and(|to| *to != published_to(ws, &endpoint));
+        .is_some_and(|to| *to != published_to(ws, endpoint));
     let published = match meta.published() {
         Some(_) if elsewhere => &none,
         Some(published) => published,

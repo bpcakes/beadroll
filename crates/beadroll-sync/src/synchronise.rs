@@ -87,6 +87,7 @@ pub struct Synced {
     pub attempts: u32,
     pub tip: Option<String>,
     pub remote: OsString,
+    pub ref_name: String,
     pub sync_repo_rebuilt: Option<String>,
     pub repacked: bool,
     pub issues: usize,
@@ -105,6 +106,7 @@ impl Synced {
             .with("attempts", i64::from(self.attempts))
             .with("tip", self.tip)
             .with("remote", self.remote.to_string_lossy().into_owned())
+            .with("ref", self.ref_name)
             .with_some("sync_repo_rebuilt", self.sync_repo_rebuilt)
             .with_some("repacked", self.repacked.then_some(true))
             .with("issues", self.issues as i64)
@@ -191,6 +193,7 @@ fn exchange(
         attempts,
         tip: link.last_commit.clone(),
         remote: remote.url.clone(),
+        ref_name: link.ref_name.clone(),
         sync_repo_rebuilt: link.rebuilt.clone(),
         repacked: published.repacked,
         issues: state.issues().count(),

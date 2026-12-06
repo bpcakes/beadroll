@@ -109,6 +109,7 @@ sync first when you need the latest changes.
 | Inspect blockers | `bead blocked`, `bead dep tree ID` |
 | Review activity across local trackers | `bead recap` |
 | Inspect the store and remote | `bead info`, `bead machines` |
+| Read the whole tracker at once, for a program | `bead snapshot --json` |
 
 Run `bead` for the command overview and `bead help COMMAND` for usage and
 options. Add `--json` for machine-readable output.
@@ -165,6 +166,28 @@ renumbered after sync. If a write succeeds but bead cannot count unpublished
 events, the result stays on stdout and a warning goes to stderr
 (`{"warning": {"code", "message"}}` under `--json`). Do not repeat a successful
 write because of that warning; follow its repair instructions.
+
+A program that shows a tracker reads it with `bead snapshot --json`: what
+`bead info` says of where it lives and syncs, the journal's `frontier`, and
+every issue as `bead show` details it (without the checkout-derived `merged`
+status on closed issues), each with a `uid` that stays with the issue when a
+sync renames its key. It is one read of the journal. A program polling
+`bead info --json` between snapshots should check the store identity
+(`workspace`, `path`, `machine`), the journal state (`frontier`, `events`,
+`waiting_events`, `pending_ownership`, `integrity`), the tracker metadata
+(`remote_id`, `ref`, `name`, `last_sync`), and the optional `unpublished` count
+(treating its appearance, change, or disappearance as a change). To guard against
+the checkout switching to another configured remote or ref before syncing, it
+passes `bead sync --expect-remote REMOTE_ID --expect-ref REF` using the
+snapshot's opaque `remote_id` (which omits query credentials, works for
+non-UTF-8 paths, and binds relative local paths to the checkout's resolved
+destination; plain URLs are also accepted for literal byte comparison, so use
+`remote_id` to guard a relative remote across checkouts) and `ref`: if the
+checkout's configured remote URL or ref has changed (or the remote was removed),
+the sync is refused with `EXPECTATION_MISMATCH` and nothing is exchanged
+(configuration errors such as a conflicting `.beadroll.json` still report
+`CONFIG` first). (Git transport rewrites such as `url.*.insteadOf` still apply
+when Git connects.)
 
 ### Under Antigravity's sandbox
 

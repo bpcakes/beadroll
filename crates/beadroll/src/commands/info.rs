@@ -2,12 +2,14 @@ use std::collections::BTreeMap;
 use std::os::unix::ffi::OsStrExt as _;
 
 use beadroll_core::json::{Fields, Object, Value};
+use beadroll_core::metadata::Metadata;
 use beadroll_core::projection::Projection;
-use beadroll_core::state::{Integrity, Rename};
-use beadroll_core::text::{printed_text, str_of};
+use beadroll_core::state::{Integrity, Rename, State};
+use beadroll_core::text::{printed_text, repr_bytes, str_of};
+use beadroll_git::safe_display_remote;
 use beadroll_store::{
-    MetadataRead, dir_entries, load_pending, projection, replica_id, segment_files,
-    tracked_config_warning,
+    Endpoint, Error as StoreError, MetadataRead, Workspace, dir_entries, load_pending, projection,
+    replica_id, segment_files, tracked_config_warning,
 };
 
 use super::history::machines_seen;
@@ -22,6 +24,7 @@ struct Info<'a> {
     prefix: Value,
     path: String,
     remote: Value,
+    remote_id: Value,
     ref_name: String,
     machine: Option<String>,
     actor: Value,
@@ -31,7 +34,7 @@ struct Info<'a> {
     events_by_machine: BTreeMap<String, i64>,
     segments: usize,
     frontier: Vec<String>,
-    pending_ownership: Vec<Value>,
+    pending_ownership: Value,
     waiting_events: usize,
     integrity: &'a [Integrity],
     renamed_keys: &'a [Rename],
@@ -53,6 +56,7 @@ impl Info<'_> {
             .with("prefix", self.prefix)
             .with("path", self.path)
             .with("remote", self.remote)
+            .with("remote_id", self.remote_id)
             .with("ref", self.ref_name)
             .with("machine", self.machine)
             .with("actor", self.actor)
@@ -92,15 +96,70 @@ pub(crate) fn info(ctx: &Context<'_>) -> Result<Outcome, Failure> {
     Ok(Outcome::new(result, lines).answered_from(projection.into_state()))
 }
 
+fn remote_value(endpoint: &Result<Option<Endpoint>, StoreError>) -> Value {
+    match endpoint {
+        Ok(Some(remote)) => match remote.url.to_str() {
+            Some(text) => Value::from(text),
+            None => Value::from(format!(
+                "unknown (non-utf8: {})",
+                repr_bytes(remote.url.as_bytes())
+            )),
+        },
+        Ok(None) => Value::Null,
+        Err(error) => Value::from(format!("unknown ({}: {error})", error.code().as_str())),
+    }
+}
+
+pub(super) fn snapshot_remote_value(endpoint: &Result<Option<Endpoint>, StoreError>) -> Value {
+    match endpoint {
+        Ok(Some(remote)) if !remote.url.is_empty() => match safe_display_remote(&remote.url) {
+            Some(safe) => match std::str::from_utf8(&safe.bytes) {
+                Ok(text) => Value::from(text),
+                Err(_) => Value::from(format!("unknown (non-utf8: {})", repr_bytes(&safe.bytes))),
+            },
+            None => Value::Null,
+        },
+        Ok(_) => Value::Null,
+        Err(error) => Value::from(format!("unknown ({})", error.code().as_str())),
+    }
+}
+
+pub(super) fn remote_id_value(
+    ws: &Workspace,
+    endpoint: &Result<Option<Endpoint>, StoreError>,
+) -> Result<Value, StoreError> {
+    match endpoint {
+        Ok(Some(remote)) if !remote.url.is_empty() => Ok(Value::from(ws.remote_id(remote)?)),
+        Ok(_) | Err(_) => Ok(Value::Null),
+    }
+}
+
+pub(super) fn pending_ids(attempts: &[Vec<Value>]) -> Value {
+    let pending = attempts
+        .iter()
+        .flatten()
+        .map(|event| event.get("id").cloned().unwrap_or(Value::Null))
+        .collect();
+    Value::Array(pending)
+}
+
+pub(super) fn name_shown(ws: &Workspace, meta: &Metadata, st: &State) -> Value {
+    match tracker_name(meta, st) {
+        Some(name) => name,
+        None => ws
+            .name
+            .as_ref()
+            .map_or(Value::Null, |n| Value::from(printed_text(n.as_bytes()))),
+    }
+}
+
 fn collect<'a>(ctx: &Context<'_>, projection: &'a Projection) -> Result<Info<'a>, Failure> {
     let ws = ctx.ws;
     let st = projection.state();
     let replica = replica_id(&ws.settings)?;
-    let remote = match ws.remote(None) {
-        Ok(Some(remote)) => Value::from(printed_text(remote.as_bytes())),
-        Ok(None) => Value::Null,
-        Err(error) => Value::from(format!("unknown ({}: {error})", error.code().as_str())),
-    };
+    let endpoint = ws.endpoint(None);
+    let remote = remote_value(&endpoint);
+    let remote_id = remote_id_value(ws, &endpoint)?;
     let workspace_source = if ws.settings.var("BEAD_WORKSPACE").is_some() {
         "BEAD_WORKSPACE"
     } else if ws.config.get("workspace").is_some_and(Value::truthy) {
@@ -111,13 +170,7 @@ fn collect<'a>(ctx: &Context<'_>, projection: &'a Projection) -> Result<Info<'a>
         "local path"
     };
     let meta = ws.metadata(MetadataRead::Lenient).unwrap_or_default();
-    let name = match tracker_name(&meta, st) {
-        Some(name) => name,
-        None => ws
-            .name
-            .as_ref()
-            .map_or(Value::Null, |n| Value::from(printed_text(n.as_bytes()))),
-    };
+    let name = name_shown(ws, &meta, st);
     let label = ctx.actor.label(replica.as_deref().unwrap_or("?"));
     let events_by_machine = machines_seen(ws, projection)?
         .into_iter()
@@ -126,11 +179,7 @@ fn collect<'a>(ctx: &Context<'_>, projection: &'a Projection) -> Result<Info<'a>
     let frontier = (projection.heads().iter())
         .map(ToString::to_string)
         .collect();
-    let pending_ownership = load_pending(ws)?
-        .iter()
-        .flatten()
-        .map(|event| event.get("id").cloned().unwrap_or(Value::Null))
-        .collect();
+    let pending_ownership = pending_ids(&load_pending(ws)?);
     let damaged_sync_repos = dir_entries(&ws.dir)?
         .iter()
         .filter_map(|path| path.file_name())
@@ -146,6 +195,7 @@ fn collect<'a>(ctx: &Context<'_>, projection: &'a Projection) -> Result<Info<'a>
         prefix: st.prefix().cloned().unwrap_or(Value::Null),
         path: printed_text(ws.dir.as_os_str().as_bytes()),
         remote,
+        remote_id,
         ref_name: ws.ref_name()?,
         machine: replica,
         actor: ctx.actor.value.clone(),

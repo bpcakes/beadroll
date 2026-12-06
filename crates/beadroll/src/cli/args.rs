@@ -162,3 +162,10 @@ pub(super) fn filters(ns: &Namespace) -> commands::FilterArgs {
         limit: ns.int("limit").cloned().unwrap_or_else(|| Int::from(0)),
     }
 }
+
+pub(super) fn sync_expected(ns: &Namespace) -> commands::Expected<'_> {
+    commands::Expected {
+        remote: ns.text("expect_remote"),
+        ref_name: ns.text("expect_ref"),
+    }
+}

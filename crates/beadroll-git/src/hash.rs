@@ -1,4 +1,22 @@
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt as _;
+
 use sha2::{Digest as _, Sha256};
+
+pub fn remote_digest(url: &OsStr) -> String {
+    format!("sha256:{}", hex(&Sha256::digest(url.as_bytes())))
+}
+
+pub fn local_remote_digest(url: &OsStr, resolved: &OsStr) -> String {
+    if url == resolved {
+        return remote_digest(url);
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(url.as_bytes());
+    hasher.update([0]);
+    hasher.update(resolved.as_bytes());
+    format!("sha256:{}", hex(&hasher.finalize()))
+}
 
 pub(crate) fn object_id(kind: &str, data: &[u8], hex_len: usize) -> Option<String> {
     let header = format!("{kind} {}\0", data.len());
@@ -136,5 +154,18 @@ mod tests {
             "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"
         );
         assert_eq!(object_id("blob", b"", 41), None);
+    }
+
+    #[test]
+    fn local_remote_digest_distinguishes_same_relative_url_at_different_destinations() {
+        let relative = OsStr::new("../upstream.git");
+        let a = local_remote_digest(relative, OsStr::new("/a/upstream.git"));
+        let b = local_remote_digest(relative, OsStr::new("/b/upstream.git"));
+        assert_ne!(a, b);
+        assert_ne!(a, remote_digest(relative));
+        assert_eq!(
+            local_remote_digest(OsStr::new("/a/upstream.git"), OsStr::new("/a/upstream.git")),
+            remote_digest(OsStr::new("/a/upstream.git"))
+        );
     }
 }
