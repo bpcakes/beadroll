@@ -1,5 +1,9 @@
 use std::fmt;
 
+pub fn is_replica_id(id: &str) -> bool {
+    id.len() == 8 && crate::text::is_lower_hex(id.as_bytes())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct EventId(u128);
 
@@ -64,6 +68,32 @@ impl fmt::Display for EventId {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replica_ids_are_eight_lowercase_hex_digits() {
+        for good in ["00000000", "0123abcd", "deadbeef", "ffffffff"] {
+            assert!(is_replica_id(good), "{good:?}");
+        }
+        for bad in [
+            "",
+            ".",
+            "..",
+            "0000ab0",
+            "0000ab012",
+            "0000AB01",
+            "0000ab0g",
+            "0000ab0\n",
+            "0000ab0\t",
+            "\"0000ab\"",
+            "0000ab0 ",
+            "0000/b01",
+            "0000ab0\0",
+            "0000ab0\x01",
+            "café0001",
+        ] {
+            assert!(!is_replica_id(bad), "{bad:?}");
+        }
+    }
 
     #[test]
     fn ids_have_the_uuid_shape_exactly() {

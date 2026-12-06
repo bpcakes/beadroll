@@ -8,8 +8,8 @@ use beadroll_store::{
     Fired, attempt_path, encode_events, hex_token, layout, relative, repair_tail, segment_files,
 };
 
-use super::Link;
 use super::helpers::TreeBatch;
+use super::{Link, segment_shaped};
 use crate::error::Error;
 use crate::link::write::BlobUse;
 
@@ -25,7 +25,9 @@ impl Link<'_> {
     fn tree(&mut self, pending: &[Value]) -> Result<String, Error> {
         let mut trees = self.helpers.trees(&self.env);
         for path in segment_files(self.ws)? {
-            repair_tail(self.ws, &path)?;
+            if segment_shaped(&relative(self.ws, &path)) {
+                repair_tail(self.ws, &path)?;
+            }
         }
         let (blobs, remembered) = self.blobs(pending)?;
         let reused = self.reused_trees.len();

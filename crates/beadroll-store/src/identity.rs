@@ -5,6 +5,7 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 
 use crate::layout;
+use beadroll_core::id::is_replica_id;
 use beadroll_core::json::{self, Fields, Format, Value};
 use beadroll_git::IoError;
 
@@ -30,10 +31,6 @@ pub fn hex_token(n: usize) -> String {
     }
     out.truncate(n);
     out
-}
-
-pub fn is_replica_id(id: &str) -> bool {
-    id.len() == 8 && beadroll_core::text::is_lower_hex(id.as_bytes())
 }
 
 pub fn replica_id(settings: &Settings) -> Result<Option<String>, Error> {
@@ -146,32 +143,6 @@ pub fn machine_aliases(settings: &Settings) -> BTreeMap<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn replica_ids_are_eight_lowercase_hex_digits() {
-        for good in ["00000000", "0123abcd", "deadbeef", "ffffffff"] {
-            assert!(is_replica_id(good), "{good:?}");
-        }
-        for bad in [
-            "",
-            ".",
-            "..",
-            "0000ab0",
-            "0000ab012",
-            "0000AB01",
-            "0000ab0g",
-            "0000ab0\n",
-            "0000ab0\t",
-            "\"0000ab\"",
-            "0000ab0 ",
-            "0000/b01",
-            "0000ab0\0",
-            "0000ab0\x01",
-            "café0001",
-        ] {
-            assert!(!is_replica_id(bad), "{bad:?}");
-        }
-    }
 
     #[test]
     fn event_ids_are_uuid7_with_the_clock_in_front() {

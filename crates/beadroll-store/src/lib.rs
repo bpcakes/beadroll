@@ -20,6 +20,7 @@ mod testing;
 mod workspace;
 
 pub use actor::{Actor, Holder, Label, OtherThreads, detect_actor, nearest_harness};
+pub use beadroll_core::id::is_replica_id;
 pub use discover::{
     checked_config, derived_shaped, find_workspace, moved_workspaces, tracked_config_warning,
     workspaces_named,
@@ -33,9 +34,7 @@ pub use fs::{
     read_json_text, utf8_error, write_atomic, write_atomic_unflushed,
 };
 pub use history::history;
-pub use identity::{
-    ensure_replica_id, hex_token, is_replica_id, machine_aliases, replica_id, uuid7,
-};
+pub use identity::{ensure_replica_id, hex_token, machine_aliases, replica_id, uuid7};
 pub use journal::{
     ViewError, active_segment, append_events, attempt_path, claim_files, claim_keys,
     complete_prefix, drop_unlanded, encode_events, extend_segment, load_journal, load_pending,

@@ -163,10 +163,22 @@ pub fn root_tree(objects: &mut Objects, commit: &Object) -> Result<Object, NoAns
     Ok(tree)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TreeListError {
+    NoAnswer,
+    UnsafeEntry,
+}
+
+impl From<NoAnswer> for TreeListError {
+    fn from(_: NoAnswer) -> Self {
+        TreeListError::NoAnswer
+    }
+}
+
 pub fn list_tree(
     objects: &mut Objects,
     commit: &Object,
-) -> Result<Vec<(Vec<u8>, String)>, NoAnswer> {
+) -> Result<Vec<(Vec<u8>, String)>, TreeListError> {
     Ok(list_tree_with_subtrees(objects, commit)?.files)
 }
 
@@ -179,7 +191,7 @@ pub struct TreeListing {
 pub fn list_tree_with_subtrees(
     objects: &mut Objects,
     commit: &Object,
-) -> Result<TreeListing, NoAnswer> {
+) -> Result<TreeListing, TreeListError> {
     let root = root_tree(objects, commit)?;
     let mut listing = Listing {
         objects,
@@ -195,6 +207,10 @@ pub fn list_tree_with_subtrees(
     })
 }
 
+pub fn check_tree_entries(data: &[u8], raw_len: usize) -> Result<(), TreeListError> {
+    parse_tree_entries(data, raw_len).map(drop)
+}
+
 struct Listing<'a> {
     objects: &'a mut Objects,
     raw_len: usize,
@@ -204,13 +220,13 @@ struct Listing<'a> {
 }
 
 impl Listing<'_> {
-    fn walk(&mut self, data: &[u8], prefix: &[u8], depth: usize) -> Result<(), NoAnswer> {
+    fn walk(&mut self, data: &[u8], prefix: &[u8], depth: usize) -> Result<(), TreeListError> {
         if depth > MAX_DEPTH {
-            return Err(NoAnswer);
+            return Err(TreeListError::NoAnswer);
         }
-        for entry in tree_entries(data, self.raw_len).ok_or(NoAnswer)? {
+        for entry in parse_tree_entries(data, self.raw_len)? {
             if entry.mode > 0o177777 {
-                return Err(NoAnswer);
+                return Err(TreeListError::NoAnswer);
             }
             let mut path = prefix.to_vec();
             path.extend_from_slice(entry.name);
@@ -225,7 +241,7 @@ impl Listing<'_> {
                 None => {
                     let object = self.objects.get(&oid)?;
                     if object.kind != "tree" || object.oid != oid || !object.matches_name() {
-                        return Err(NoAnswer);
+                        return Err(TreeListError::NoAnswer);
                     }
                     self.trees.insert(oid, object.data.clone());
                     object.data
@@ -245,32 +261,53 @@ struct Entry<'a> {
     oid: &'a [u8],
 }
 
-fn tree_entries(data: &[u8], raw_len: usize) -> Option<Vec<Entry<'_>>> {
+fn is_safe_entry_name(name: &[u8]) -> bool {
+    !name.is_empty() && !matches!(name, b"." | b"..") && !name.contains(&b'/')
+}
+
+fn parse_tree_entries(data: &[u8], raw_len: usize) -> Result<Vec<Entry<'_>>, TreeListError> {
     let mut entries = Vec::new();
+    let mut unsafe_entry = false;
     let mut rest = data;
     while !rest.is_empty() {
-        let last_nul = rest.len().checked_sub(raw_len + 1)?;
+        let last_nul = rest
+            .len()
+            .checked_sub(raw_len + 1)
+            .ok_or(TreeListError::NoAnswer)?;
         if rest.len() < raw_len + 3 || rest.get(last_nul) != Some(&0) {
-            return None;
+            return Err(TreeListError::NoAnswer);
         }
-        let digits = rest.iter().position(|b| !(b'0'..=b'7').contains(b))?;
+        let digits = rest
+            .iter()
+            .position(|b| !(b'0'..=b'7').contains(b))
+            .ok_or(TreeListError::NoAnswer)?;
         if digits == 0 || rest.get(digits) != Some(&b' ') {
-            return None;
+            return Err(TreeListError::NoAnswer);
         }
         let mode = rest[..digits].iter().fold(0u32, |mode, d| {
             (mode << 3).wrapping_add(u32::from(d - b'0'))
         });
-        let named = rest.get(digits + 1..)?;
-        let end = named.iter().position(|b| *b == 0)?;
+        let named = rest.get(digits + 1..).ok_or(TreeListError::NoAnswer)?;
+        let end = named
+            .iter()
+            .position(|b| *b == 0)
+            .ok_or(TreeListError::NoAnswer)?;
         let name = &named[..end];
-        if name.is_empty() || matches!(name, b"." | b"..") || name.contains(&b'/') {
-            return None;
+        let oid = named
+            .get(end + 1..end + 1 + raw_len)
+            .ok_or(TreeListError::NoAnswer)?;
+        if !is_safe_entry_name(name) {
+            unsafe_entry = true;
         }
-        let oid = named.get(end + 1..end + 1 + raw_len)?;
         entries.push(Entry { mode, name, oid });
-        rest = named.get(end + 1 + raw_len..)?;
+        rest = named
+            .get(end + 1 + raw_len..)
+            .ok_or(TreeListError::NoAnswer)?;
     }
-    Some(entries)
+    if unsafe_entry {
+        return Err(TreeListError::UnsafeEntry);
+    }
+    Ok(entries)
 }
 
 fn commit_tree(data: &[u8], hex_len: usize) -> Option<String> {

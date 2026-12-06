@@ -1,5 +1,6 @@
 use crate::code::Code;
 use crate::event::FORMAT;
+use crate::id::is_replica_id;
 use crate::journal::Journal;
 use crate::json::{self, Value};
 use crate::text::{repr, str_of};
@@ -29,32 +30,32 @@ impl TreeError {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum FileKind {
+pub enum JournalKind {
     Segment,
     Attempt,
 }
 
-fn journal_file(path: &str) -> Option<(&str, FileKind)> {
+pub fn journal_file(path: &str) -> Option<(&str, JournalKind)> {
     let rest = path.strip_prefix("events/")?;
     let (replica, name) = rest.split_once('/')?;
-    if replica.is_empty() {
+    if !is_replica_id(replica) {
         return None;
     }
     let (kind, file) = match name.split_once('/') {
-        Some(("claims", file)) => (FileKind::Attempt, file),
+        Some(("claims", file)) => (JournalKind::Attempt, file),
         Some(_) => return None,
-        None => (FileKind::Segment, name),
+        None => (JournalKind::Segment, name),
     };
     let (stem, matches) = match kind {
-        FileKind::Attempt => {
+        JournalKind::Attempt => {
             let stem = file.strip_suffix(".json")?;
             (
                 stem,
                 stem.bytes()
-                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase() || b == b'-'),
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f' | b'-')),
             )
         }
-        FileKind::Segment => {
+        JournalKind::Segment => {
             let stem = file.strip_suffix(".jsonl")?;
             (stem, stem.bytes().all(|b| b.is_ascii_digit()))
         }
@@ -66,7 +67,7 @@ fn journal_file(path: &str) -> Option<(&str, FileKind)> {
 struct JournalFile {
     path: String,
     replica: String,
-    kind: FileKind,
+    kind: JournalKind,
     bytes: Vec<u8>,
 }
 
@@ -133,8 +134,8 @@ impl Tree {
         let mut journal = Journal::new();
         for file in &self.files {
             match file.kind {
-                FileKind::Attempt => journal.add_attempt(&file.bytes, &file.replica, &file.path),
-                FileKind::Segment => journal.add_segment(&file.bytes, &file.replica, &file.path),
+                JournalKind::Attempt => journal.add_attempt(&file.bytes, &file.replica, &file.path),
+                JournalKind::Segment => journal.add_segment(&file.bytes, &file.replica, &file.path),
             }
         }
         journal.settle();
@@ -213,35 +214,41 @@ mod tests {
                 "{{\"format\": 1, \"workspace\": \"{WORKSPACE}\"}}"
             )),
             (
-                "events/b/000001.jsonl".into(),
-                line(3, "b", "").into_bytes(),
+                "events/bbbb0002/000001.jsonl".into(),
+                line(3, "bbbb0002", "").into_bytes(),
             ),
             (
-                "events/a/000002.jsonl".into(),
-                format!("{}{{\"torn", line(2, "a", &format!("\"{}\"", id(1)))).into_bytes(),
+                "events/aaaa0001/000002.jsonl".into(),
+                format!("{}{{\"torn", line(2, "aaaa0001", &format!("\"{}\"", id(1)))).into_bytes(),
             ),
             (
-                "events/a/000001.jsonl".into(),
-                line(1, "a", "").into_bytes(),
+                "events/aaaa0001/000001.jsonl".into(),
+                line(1, "aaaa0001", "").into_bytes(),
             ),
             (
-                "events/a/claims/019a5555-5555-7000-8000-000000000009.json".into(),
-                line(9, "a", "").into_bytes(),
+                "events/aaaa0001/claims/019a5555-5555-7000-8000-000000000009.json".into(),
+                line(9, "aaaa0001", "").into_bytes(),
             ),
         ];
         for path in [
-            "events/a/\u{661}.jsonl",
-            "events/a/claims/ABC.json",
-            "events/a/x/1.jsonl",
+            "events/aaaa0001/\u{661}.jsonl",
+            "events/aaaa0001/claims/ABC.json",
+            "events/aaaa0001/x/1.jsonl",
+            "events/a/000001.jsonl",
+            "events/../000001.jsonl",
+            "events/./000001.jsonl",
+            "events/AAAA0001/000001.jsonl",
+            "events/bad\nname/000001.jsonl",
+            "events/arbitrary/claims/019a5555-5555-7000-8000-000000000007.json",
             "notes.jsonl",
         ] {
-            files.push((path.into(), line(7, "a", "").into_bytes()));
+            files.push((path.into(), line(7, "aaaa0001", "").into_bytes()));
         }
         let tree = Tree::read(files, WORKSPACE).unwrap();
         let journal = tree.journal();
         let order: Vec<String> = journal
             .order()
-            .get("a")
+            .get("aaaa0001")
             .unwrap()
             .iter()
             .map(ToString::to_string)
