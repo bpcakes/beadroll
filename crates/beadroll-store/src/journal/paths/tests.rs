@@ -303,6 +303,7 @@ fn negative_inspection_cache_reuses_settled_files_and_invalidates_on_change() {
     let dir = tempfile::tempdir().unwrap();
     let notes = dir.path().join("notes.jsonl");
     std::fs::write(&notes, "unrelated log\n").unwrap();
+    std::fs::set_permissions(&notes, std::fs::Permissions::from_mode(0o600)).unwrap();
     crate::testing::set_modified(&notes, SystemTime::now() - Duration::from_secs(60));
     let settled = FileStamp::of_meta(&std::fs::metadata(&notes).unwrap())
         .unwrap()
