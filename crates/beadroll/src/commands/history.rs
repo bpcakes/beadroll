@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt as _;
 
@@ -153,7 +153,7 @@ fn log_compact(
     let history = history(ctx.ws)?;
     let st = view_outline(ctx.ws)?;
     need_tracker(&st)?;
-    let (result, lines) = build_log_output(&history, &st, aliases, args, filters, None, None)?;
+    let (result, lines) = build_log_output(&history, &st, aliases, args, filters, None)?;
     Ok(Outcome::new(Value::Array(result), lines).answered_from(st))
 }
 
@@ -168,30 +168,16 @@ fn log_from_snapshot(
         let st = snapshot.state();
         need_tracker(&st)?;
         let settled = snapshot.journal();
-        let (order, _) = causal_order(settled);
+        let order: Vec<EventId> = match &filters.since {
+            LogSince::Cursor(frontier) => unseen(settled, Window::After(frontier)).events,
+            LogSince::None | LogSince::AfterNanos(_) => causal_order(settled).0,
+        };
         let entries: Vec<HistoryEntry> = order
             .iter()
             .filter_map(|id| settled.event(*id))
             .map(HistoryEntry::from)
             .collect();
-        let after_ids = match &filters.since {
-            LogSince::Cursor(frontier) => Some(
-                unseen(settled, Window::After(frontier))
-                    .events
-                    .into_iter()
-                    .collect::<HashSet<EventId>>(),
-            ),
-            LogSince::None | LogSince::AfterNanos(_) => None,
-        };
-        build_log_output(
-            &entries,
-            &st,
-            aliases,
-            args,
-            filters,
-            after_ids.as_ref(),
-            Some(settled),
-        )?
+        build_log_output(&entries, &st, aliases, args, filters, Some(settled))?
     };
     Ok(Outcome::new(Value::Array(result), lines).answered_from_snapshot(snapshot))
 }
@@ -202,7 +188,6 @@ fn build_log_output(
     aliases: &BTreeMap<String, String>,
     args: &LogArgs,
     filters: &LogFilters,
-    after_ids: Option<&HashSet<EventId>>,
     settled: Option<SettledJournal<'_>>,
 ) -> Result<(Vec<Value>, Vec<Line>), Failure> {
     let wanted = filters
@@ -218,7 +203,6 @@ fn build_log_output(
         .iter()
         .filter(|e| e.operation != "init")
         .filter(|e| wanted.is_none() || e.issue.as_deref() == wanted.as_deref())
-        .filter(|e| after_ids.is_none_or(|ids| ids.contains(&e.id)))
         .filter(|e| since_nanos.is_none_or(|cut| i128::from(e.id.millis()) * 1_000_000 >= cut))
         .filter(|e| op_matches(e, &filters.ops))
         .filter(|e| actor_matches(e, aliases, filters.actor.as_deref()))

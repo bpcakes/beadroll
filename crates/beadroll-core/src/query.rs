@@ -118,8 +118,9 @@ impl State {
             .collect()
     }
 
-    pub fn status_event_reason(&self, issue: &Issue, event: EventId) -> Option<String> {
-        if let Some(reason) = issue
+    pub fn status_event_reason(&self, issue: HydratedIssue<'_>, event: EventId) -> Option<String> {
+        let raw = issue.as_issue();
+        if let Some(reason) = raw
             .registers()
             .get(&Field::Status)
             .and_then(|reg| reg.iter().find(|(id, _)| **id == event))
@@ -129,7 +130,7 @@ impl State {
         {
             return Some(reason);
         }
-        issue.reopen_note_for(event).map(|note| note.reason.clone())
+        raw.reopen_note_for(event).map(|note| note.reason.clone())
     }
 
     pub fn disputed_fields(&self, issue: &Issue) -> Vec<Field> {

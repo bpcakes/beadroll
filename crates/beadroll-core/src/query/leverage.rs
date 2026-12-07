@@ -1,3 +1,4 @@
+mod epics;
 mod graph;
 
 use std::cmp::Reverse;
@@ -11,9 +12,8 @@ use crate::state::{Issue, State};
 use crate::time::parse_timestamp_nanos;
 
 use super::Readiness;
-use graph::{
-    CondensedReach, build_relay_graph, compute_dag_metrics, compute_epic_remaining, compute_epics,
-};
+use epics::{compute_epic_remaining, compute_epics};
+use graph::{CondensedReach, build_relay_graph, compute_dag_metrics};
 
 const BITSET_NODE_CAP: usize = 4096;
 
@@ -189,7 +189,15 @@ impl<'a> Leverage<'a> {
         }
     }
 
-    fn metrics_for(&self, items: &[&Issue]) -> HashMap<EventId, IssueLeverage> {
+    pub fn effective_priority(&self, issue: &Issue) -> IntegerField {
+        self.active_by_uid
+            .get(&issue.uid())
+            .and_then(|&at| self.effective_priority.get(at))
+            .cloned()
+            .unwrap_or_else(|| issue.priority())
+    }
+
+    pub fn metrics_for(&self, items: &[&Issue]) -> HashMap<EventId, IssueLeverage> {
         let batched = self.fallback.as_ref().map(|reach| {
             let nodes: Vec<usize> = items
                 .iter()
@@ -231,12 +239,27 @@ impl<'a> Leverage<'a> {
     }
 
     pub fn sort(&self, items: &mut [&Issue], order: SortOrder) {
+        let _ = self.sort_with_metrics(items, order);
+    }
+
+    pub fn sort_with_metrics(
+        &self,
+        items: &mut [&Issue],
+        order: SortOrder,
+    ) -> HashMap<EventId, IssueLeverage> {
         match order {
-            SortOrder::Priority => super::sort_for_listing(items),
-            SortOrder::Recent => sort_recent(items),
+            SortOrder::Priority => {
+                super::sort_for_listing(items);
+                HashMap::new()
+            }
+            SortOrder::Recent => {
+                sort_recent(items);
+                HashMap::new()
+            }
             SortOrder::Leverage => {
                 let metrics = self.metrics_for(items);
                 items.sort_by(|a, b| compare_leverage(a, b, &metrics));
+                metrics
             }
             SortOrder::EpicFinish => {
                 let metrics = self.metrics_for(items);
@@ -249,6 +272,7 @@ impl<'a> Leverage<'a> {
                         .cmp(&rem_b)
                         .then_with(|| compare_leverage(a, b, &metrics))
                 });
+                metrics
             }
         }
     }

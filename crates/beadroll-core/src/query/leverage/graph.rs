@@ -1,11 +1,11 @@
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 
 use crate::id::EventId;
 use crate::op::IntegerField;
 use crate::state::{Issue, State};
 
-use super::super::{Readiness, blocking, strongly_connected};
-use super::{BITSET_NODE_CAP, EpicProgress};
+use super::super::{blocking, strongly_connected};
+use super::BITSET_NODE_CAP;
 
 const STRIPE_BITS: usize = 2048;
 const STRIPE_WORDS: usize = STRIPE_BITS / 64;
@@ -186,37 +186,41 @@ impl CondensedReach {
 
     pub(super) fn counts_for_nodes(&self, nodes: &[usize]) -> HashMap<usize, usize> {
         let mut scc_totals: HashMap<usize, usize> = HashMap::new();
-        let mut chains: Vec<(Vec<usize>, usize)> = Vec::new();
+        let mut chain_next: HashMap<usize, usize> = HashMap::new();
+        let mut chain_order: Vec<usize> = Vec::new();
         let mut roots: Vec<usize> = Vec::new();
         let mut seen_roots: HashSet<usize> = HashSet::new();
         for &node in nodes {
             let Some(&scc) = self.assigned.get(node) else {
                 continue;
             };
-            if scc_totals.contains_key(&scc) {
+            if scc_totals.contains_key(&scc) || chain_next.contains_key(&scc) {
                 continue;
             }
             if let Some(known) = self.single_reach[scc] {
                 scc_totals.insert(scc, known);
                 continue;
             }
-            let mut chain = Vec::new();
+            let mut path = Vec::new();
             let mut cur = scc;
-            while self.single_reach[cur].is_none() && self.scc_edges[cur].len() == 1 {
-                chain.push(cur);
-                cur = self.scc_edges[cur][0];
+            while !scc_totals.contains_key(&cur)
+                && !chain_next.contains_key(&cur)
+                && self.single_reach[cur].is_none()
+                && self.scc_edges[cur].len() == 1
+            {
+                let next = self.scc_edges[cur][0];
+                chain_next.insert(cur, next);
+                path.push(cur);
+                cur = next;
             }
-            if let Some(mut acc) = self.single_reach[cur] {
-                for &member in chain.iter().rev() {
-                    acc += self.scc_real_counts[member];
-                    scc_totals.insert(member, acc);
-                }
-            } else {
-                if seen_roots.insert(cur) {
+            if !scc_totals.contains_key(&cur) && !chain_next.contains_key(&cur) {
+                if let Some(known) = self.single_reach[cur] {
+                    scc_totals.insert(cur, known);
+                } else if seen_roots.insert(cur) {
                     roots.push(cur);
                 }
-                chains.push((chain, cur));
             }
+            chain_order.extend(path.into_iter().rev());
         }
         if roots.len() <= 2 {
             for &root in &roots {
@@ -225,11 +229,10 @@ impl CondensedReach {
         } else {
             self.striped_reach(&roots, &mut scc_totals);
         }
-        for (chain, tail) in chains {
-            let mut acc = scc_totals.get(&tail).copied().unwrap_or(0);
-            for &member in chain.iter().rev() {
-                acc += self.scc_real_counts[member];
-                scc_totals.insert(member, acc);
+        for member in chain_order {
+            if let Some(&next) = chain_next.get(&member) {
+                let tail = scc_totals.get(&next).copied().unwrap_or(0);
+                scc_totals.insert(member, self.scc_real_counts[member] + tail);
             }
         }
         nodes
@@ -536,144 +539,4 @@ fn topo_bottom_up(count: usize, edges: &[Vec<(usize, usize)>]) -> Vec<usize> {
         }
     }
     order
-}
-
-#[derive(Clone, Copy, Default)]
-struct SubtreeTally {
-    done: usize,
-    total: usize,
-    ready: usize,
-    held: usize,
-}
-
-impl SubtreeTally {
-    fn add_assign(&mut self, other: SubtreeTally) {
-        self.done += other.done;
-        self.total += other.total;
-        self.ready += other.ready;
-        self.held += other.held;
-    }
-}
-
-pub(super) fn compute_epics(
-    state: &State,
-    active: &[&Issue],
-    readiness: &Readiness<'_>,
-    scope: Option<&BTreeSet<EventId>>,
-) -> Vec<EpicProgress> {
-    let active_epics: Vec<&Issue> = active
-        .iter()
-        .copied()
-        .filter(|issue| {
-            issue.issue_type() == "epic"
-                && scope.is_none_or(|allowed| allowed.contains(&issue.uid()))
-        })
-        .collect();
-    if active_epics.is_empty() {
-        return Vec::new();
-    }
-    let all: Vec<&Issue> = state.issues().collect();
-    let count = all.len();
-    let by_uid: HashMap<EventId, usize> = all
-        .iter()
-        .enumerate()
-        .map(|(at, issue)| (issue.uid(), at))
-        .collect();
-    let mut parents = vec![Vec::new(); count];
-    let mut out_deg = vec![0usize; count];
-    for (p_at, issue) in all.iter().enumerate() {
-        let children = state.children(issue.uid());
-        for child_uid in children {
-            if let Some(&c_at) = by_uid.get(child_uid) {
-                parents[c_at].push(p_at);
-                out_deg[p_at] += 1;
-            }
-        }
-    }
-    let mut tree_pure = vec![true; count];
-    let mut processed = vec![false; count];
-    let mut tallies = vec![SubtreeTally::default(); count];
-    let mut queue: VecDeque<usize> = (0..count).filter(|&at| out_deg[at] == 0).collect();
-    while let Some(v) = queue.pop_front() {
-        processed[v] = true;
-        let issue = all[v];
-        let mut own = tallies[v];
-        own.total += 1;
-        if state.is_done(issue) {
-            own.done += 1;
-        } else if issue.claim().is_some() || !issue.provisional_claims().is_empty() {
-            own.held += 1;
-        } else if state.is_ready(readiness, issue) {
-            own.ready += 1;
-        }
-        let unique_parent = parents[v].len() == 1;
-        for &p in &parents[v] {
-            if unique_parent && tree_pure[v] {
-                tallies[p].add_assign(own);
-            } else {
-                tree_pure[p] = false;
-            }
-            out_deg[p] -= 1;
-            if out_deg[p] == 0 {
-                queue.push_back(p);
-            }
-        }
-    }
-    let mut epics: Vec<EpicProgress> = active_epics
-        .into_iter()
-        .filter_map(|epic| {
-            let at = by_uid.get(&epic.uid()).copied()?;
-            if tree_pure[at] && processed[at] {
-                let t = tallies[at];
-                Some(EpicProgress {
-                    id: epic.key().to_owned(),
-                    uid: epic.uid(),
-                    title: epic.title().to_owned(),
-                    priority: epic.priority(),
-                    done: t.done,
-                    total: t.total,
-                    ready: t.ready,
-                    held: t.held,
-                    blocked: readiness.is_blocked(epic),
-                    closed: false,
-                })
-            } else {
-                state.epic_progress_of(epic.uid(), readiness)
-            }
-        })
-        .collect();
-    epics.sort_by(|a, b| a.priority.cmp(&b.priority).then_with(|| a.id.cmp(&b.id)));
-    epics
-}
-
-pub(super) fn compute_epic_remaining(
-    state: &State,
-    epics: &[EpicProgress],
-    graph: &RelayGraph<'_>,
-) -> Vec<Option<usize>> {
-    let mut out = vec![None; graph.active.len()];
-    if epics.is_empty() {
-        return out;
-    }
-    let mut ordered: Vec<(EventId, usize)> = epics.iter().map(|e| (e.uid, e.remaining())).collect();
-    ordered.sort_by_key(|&(_, rem)| rem);
-    let mut done_visited: HashSet<EventId> = HashSet::new();
-    for (epic_uid, rem) in ordered {
-        let mut stack: Vec<EventId> = state.children(epic_uid).to_vec();
-        while let Some(child_uid) = stack.pop() {
-            if child_uid == epic_uid {
-                continue;
-            }
-            if let Some(&at) = graph.active_by_uid.get(&child_uid) {
-                if out[at].is_some() {
-                    continue;
-                }
-                out[at] = Some(rem);
-                stack.extend(state.children(child_uid).iter().copied());
-            } else if done_visited.insert(child_uid) {
-                stack.extend(state.children(child_uid).iter().copied());
-            }
-        }
-    }
-    out
 }

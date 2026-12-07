@@ -143,8 +143,9 @@ pub(crate) fn sync_for_read(
             None,
         ));
     };
-    match synchronise_into(ws, &endpoint) {
-        Ok((synced, adopted)) => Ok((
+    let (outcome, adopted) = synchronise_into(ws, &endpoint);
+    match outcome {
+        Ok(synced) => Ok((
             format!(
                 "Synced: pulled {}, pushed {} event(s)",
                 synced.pulled, synced.pushed
@@ -156,7 +157,7 @@ pub(crate) fn sync_for_read(
                 "Sync skipped ({}): {error}; showing local state",
                 error.code().as_str()
             ),
-            None,
+            adopted,
         )),
         Err(error) => Err(error.into()),
     }

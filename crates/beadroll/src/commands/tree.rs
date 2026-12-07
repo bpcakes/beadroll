@@ -493,17 +493,24 @@ impl<'a> ProgressCache<'a> {
     }
 
     fn compute(&mut self, uid: EventId) -> (usize, usize) {
-        let mut seen = HashSet::from([uid]);
+        let mut visit: HashMap<EventId, u8> = HashMap::from([(uid, 1)]);
         let mut in_seen: HashMap<EventId, usize> = HashMap::new();
+        let mut post_order: Vec<EventId> = Vec::new();
         let mut has_revisit = false;
-        let mut local: HashMap<EventId, (usize, usize)> = HashMap::new();
+        let mut has_cycle = false;
         let mut stack = vec![CountStep::Finish(uid)];
         for &child in self.st.children(uid) {
             *in_seen.entry(child).or_insert(0) += 1;
-            if seen.insert(child) {
-                stack.push(CountStep::Enter(child));
-            } else {
-                has_revisit = true;
+            match visit.get(&child).copied() {
+                None => {
+                    visit.insert(child, 1);
+                    stack.push(CountStep::Enter(child));
+                }
+                Some(1) => {
+                    has_revisit = true;
+                    has_cycle = true;
+                }
+                Some(_) => has_revisit = true,
             }
         }
         while let Some(step) = stack.pop() {
@@ -512,34 +519,110 @@ impl<'a> ProgressCache<'a> {
                     stack.push(CountStep::Finish(node));
                     for &child in self.st.children(node) {
                         *in_seen.entry(child).or_insert(0) += 1;
-                        if seen.insert(child) {
-                            stack.push(CountStep::Enter(child));
-                        } else {
-                            has_revisit = true;
+                        match visit.get(&child).copied() {
+                            None => {
+                                visit.insert(child, 1);
+                                stack.push(CountStep::Enter(child));
+                            }
+                            Some(1) => {
+                                has_revisit = true;
+                                has_cycle = true;
+                            }
+                            Some(_) => has_revisit = true,
                         }
                     }
                 }
-                CountStep::Finish(node) if !has_revisit => {
-                    let counts = self.sum_children(node, &local);
-                    local.insert(node, counts);
+                CountStep::Finish(node) => {
+                    visit.insert(node, 2);
+                    post_order.push(node);
                 }
-                CountStep::Finish(_) => {}
             }
         }
         if !has_revisit {
+            let mut local: HashMap<EventId, (usize, usize)> =
+                HashMap::with_capacity(post_order.len());
+            for node in post_order {
+                let counts = self.sum_children(node, &local);
+                local.insert(node, counts);
+            }
             let answer = local.get(&uid).copied().unwrap_or((0, 0));
             self.memo.extend(local);
             return answer;
         }
-        seen.remove(&uid);
-        let done = seen
-            .iter()
+        visit.remove(&uid);
+        let done = visit
+            .keys()
             .filter(|&&d| self.st.issue(d).is_some_and(|i| self.st.is_done(i)))
             .count();
-        let answer = (done, seen.len());
+        let answer = (done, visit.len());
         self.memo.insert(uid, answer);
-        self.memoize_leading_chain(uid, answer, &in_seen);
+        if !has_cycle {
+            self.memoize_dag_reusable(uid, answer, &post_order, &in_seen);
+        } else {
+            self.memoize_leading_chain(uid, answer, &in_seen);
+        }
         answer
+    }
+
+    fn memoize_dag_reusable(
+        &mut self,
+        start: EventId,
+        start_counts: (usize, usize),
+        post_order: &[EventId],
+        in_seen: &HashMap<EventId, usize>,
+    ) {
+        let mut pure: HashMap<EventId, (usize, usize)> = HashMap::new();
+        for &node in post_order {
+            let children = self.st.children(node);
+            if children
+                .iter()
+                .all(|c| in_seen.get(c).copied() == Some(1) && pure.contains_key(c))
+            {
+                let counts = self.sum_children(node, &pure);
+                pure.insert(node, counts);
+                if !children.is_empty() {
+                    self.memo.insert(node, counts);
+                }
+            }
+        }
+        if in_seen.get(&start).copied().unwrap_or(0) != 0 {
+            return;
+        }
+        let (mut cur, mut cur_done, mut cur_total) = (start, start_counts.0, start_counts.1);
+        loop {
+            let mut heavy: Option<EventId> = None;
+            let mut side_done = 0usize;
+            let mut side_total = 0usize;
+            let mut reusable = true;
+            for &child in self.st.children(cur) {
+                if in_seen.get(&child).copied() != Some(1) {
+                    reusable = false;
+                    break;
+                }
+                if let Some(&(cd, ct)) = pure.get(&child) {
+                    let child_done =
+                        usize::from(self.st.issue(child).is_some_and(|i| self.st.is_done(i)));
+                    side_done += child_done + cd;
+                    side_total += 1 + ct;
+                } else if heavy.is_none() {
+                    heavy = Some(child);
+                } else {
+                    reusable = false;
+                    break;
+                }
+            }
+            let Some(next) = heavy.filter(|_| reusable) else {
+                break;
+            };
+            let next_done_self =
+                usize::from(self.st.issue(next).is_some_and(|i| self.st.is_done(i)));
+            cur_done = cur_done.saturating_sub(side_done + next_done_self);
+            cur_total = cur_total.saturating_sub(side_total + 1);
+            if self.memo.insert(next, (cur_done, cur_total)).is_some() {
+                break;
+            }
+            cur = next;
+        }
     }
 
     fn memoize_leading_chain(

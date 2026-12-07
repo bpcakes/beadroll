@@ -271,22 +271,29 @@ pub(crate) fn listed(st: &State, issues: &[&Issue], empty: &str) -> Listed {
 }
 
 pub(crate) fn nothing_ready<'a>(
+    st: &State,
     held: &Readiness<'_>,
+    contested: &HashSet<EventId>,
     open: impl Iterator<Item = &'a Issue>,
 ) -> String {
     let mut blocked = 0_usize;
     let mut claimed = 0_usize;
+    let mut in_contested = 0_usize;
     let mut neither = 0_usize;
     for issue in open {
         let waits = held.is_blocked(issue);
         let owned = issue.claim().is_some() || !issue.provisional_claims().is_empty();
+        let excluded =
+            !waits && !owned && contested.contains(&issue.uid()) && st.is_ready(held, issue);
         blocked += usize::from(waits);
         claimed += usize::from(owned);
-        neither += usize::from(!waits && !owned);
+        in_contested += usize::from(excluded);
+        neither += usize::from(!waits && !owned && !excluded);
     }
     let reasons = [
         (blocked, "blocked (bead blocked)"),
         (claimed, "held (bead claims)"),
+        (in_contested, "in contested epics (--uncontested)"),
         (neither, "not open or disputed (bead list)"),
     ];
     let reasons: Vec<String> = (reasons.iter())

@@ -127,34 +127,41 @@ impl From<Synced> for Value {
 }
 
 pub fn synchronise(ws: &Workspace, remote: &Endpoint) -> Result<Synced, Error> {
-    synchronise_into(ws, remote).map(|(synced, _)| synced)
+    synchronise_into(ws, remote).0
 }
 
 pub fn synchronise_into(
     ws: &Workspace,
     remote: &Endpoint,
-) -> Result<(Synced, Option<Workspace>), Error> {
-    let (synced, adopted) = exchange(ws, remote, SyncReport::Collect)?;
-    let synced = synced.ok_or_else(|| Error::Validation("no report".to_owned()))?;
-    Ok((synced, adopted))
+) -> (Result<Synced, Error>, Option<Workspace>) {
+    let (outcome, adopted) = exchange(ws, remote, SyncReport::Collect);
+    let result =
+        outcome.and_then(|synced| synced.ok_or_else(|| Error::Validation("no report".to_owned())));
+    (result, adopted)
 }
 
 fn exchange(
     ws: &Workspace,
     remote: &Endpoint,
     sync_report: SyncReport,
-) -> Result<(Option<Synced>, Option<Workspace>), Error> {
-    let mut link = Link::new(ws, remote)?;
+) -> (Result<Option<Synced>, Error>, Option<Workspace>) {
+    let mut link = match Link::new(ws, remote) {
+        Ok(link) => link,
+        Err(error) => return (Err(error), None),
+    };
     let mut baseline = RenameBaseline::for_report(sync_report);
     let mut pulled = 0;
     let mut rebuild = Rebuild::Available;
     let mut rounds = 1..=ROUNDS;
     let (attempts, published) = loop {
         let Some(attempt) = rounds.next() else {
-            return Err(Error::SyncConflict(format!(
-                "the remote journal kept moving; run sync again{}",
-                conflict_detail(&link)
-            )));
+            return (
+                Err(Error::SyncConflict(format!(
+                    "the remote journal kept moving; run sync again{}",
+                    conflict_detail(&link)
+                ))),
+                None,
+            );
         };
         let round = sync_round(ws, &mut link, &mut baseline);
         pulled += round.pulled;
@@ -168,20 +175,24 @@ fn exchange(
             }
             Err(error) => match rebuild.after_error(attempt, &error) {
                 AfterError::Rebuild => {
-                    locked(ws, || link.rebuild())?;
+                    if let Err(rebuild_err) = locked(ws, || link.rebuild()) {
+                        return (Err(rebuild_err), None);
+                    }
                     if attempt < ROUNDS {
                         baseline.on_retry(ws, round.unwritten.map(|kept| kept.into_value()));
                     }
                 }
                 AfterError::ConsiderAdoption => {
                     drop(round.unwritten);
-                    let Some(adopted) = adopt_published(ws, remote, &error)? else {
-                        return Err(error);
+                    let adopted = match adopt_published(ws, remote, &error) {
+                        Ok(Some(adopted)) => adopted,
+                        Ok(None) => return (Err(error), None),
+                        Err(adopt_err) => return (Err(adopt_err), None),
                     };
-                    let (synced, inner) = exchange(&adopted, remote, sync_report)?;
-                    return Ok((synced, inner.or(Some(adopted))));
+                    let (outcome, inner) = exchange(&adopted, remote, sync_report);
+                    return (outcome, inner.or(Some(adopted)));
                 }
-                AfterError::Stop => return Err(error),
+                AfterError::Stop => return (Err(error), None),
             },
         }
     };
@@ -194,11 +205,11 @@ fn exchange(
     ws.note_sync(remote, &values);
     ws.set_wrote(PublicationState::Published);
     if sync_report == SyncReport::Skip {
-        return Ok((None, None));
+        return (Ok(None), None);
     }
     let state = published.state.state();
-    Ok((
-        Some(Synced {
+    (
+        Ok(Some(Synced {
             pulled,
             pushed: published.pushed,
             attempts,
@@ -213,9 +224,9 @@ fn exchange(
             waiting_events: state.pending().len(),
             integrity: state.integrity().len(),
             cursor: encode_cursor(published.state.projection().placed_heads()),
-        }),
+        })),
         None,
-    ))
+    )
 }
 
 fn nothing_published(ws: &Workspace, remote: &Endpoint) -> Error {
@@ -344,7 +355,7 @@ fn publish_to(ws: &Workspace, remote: &Endpoint) -> Result<(), Error> {
     if remote.url.is_empty() {
         return Ok(());
     }
-    exchange(ws, remote, SyncReport::Skip).map(drop)
+    exchange(ws, remote, SyncReport::Skip).0.map(drop)
 }
 
 fn not_yet_published(outcome: Result<(), Error>) -> Option<String> {

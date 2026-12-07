@@ -1,11 +1,11 @@
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 
 use beadroll_core::code::Code;
 use beadroll_core::event::status;
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Int, Value};
-use beadroll_core::query::{IssueLeverage, Leverage, Readiness, SortOrder};
+use beadroll_core::query::{IssueLeverage, Readiness, SortOrder};
 use beadroll_core::state::{Issue, State};
 use beadroll_store::{Label, replica_id, view_outline};
 
@@ -115,20 +115,26 @@ impl ReadyScope {
 pub(crate) struct Ready<'s> {
     pub(crate) items: Vec<&'s Issue>,
     pub(crate) otherwise: NothingReady<'s>,
-    pub(crate) leverage: Option<Leverage<'s>>,
+    pub(crate) metrics: Option<HashMap<EventId, IssueLeverage>>,
 }
 
 pub(crate) struct NothingReady<'s> {
     st: &'s State,
     held: Readiness<'s>,
     beneath: Option<BTreeSet<EventId>>,
+    contested: HashSet<EventId>,
     filters: Filters,
 }
 
 impl NothingReady<'_> {
     pub(crate) fn line(self, output: OutputMode) -> Result<String, Failure> {
         if output == OutputMode::Json {
-            return Ok(nothing_ready(&self.held, std::iter::empty()));
+            return Ok(nothing_ready(
+                self.st,
+                &self.held,
+                &self.contested,
+                std::iter::empty(),
+            ));
         }
         let unasked = Filters {
             status: Vec::new(),
@@ -136,7 +142,12 @@ impl NothingReady<'_> {
         };
         let within = |uid| self.beneath.as_ref().is_none_or(|b| b.contains(&uid));
         let open = matching(self.st, &unasked)?.into_iter();
-        Ok(nothing_ready(&self.held, open.filter(|i| within(i.uid()))))
+        Ok(nothing_ready(
+            self.st,
+            &self.held,
+            &self.contested,
+            open.filter(|i| within(i.uid())),
+        ))
     }
 }
 
@@ -316,7 +327,7 @@ pub(crate) fn ready(ctx: &Context<'_>, args: &ReadyArgs) -> Result<Outcome, Fail
     let Ready {
         items,
         otherwise,
-        leverage,
+        metrics,
     } = ready_in(&st, &scope, &args.filters, me.as_ref())?;
     let nothing = if items.is_empty() {
         otherwise.line(ctx.output)?
@@ -324,7 +335,7 @@ pub(crate) fn ready(ctx: &Context<'_>, args: &ReadyArgs) -> Result<Outcome, Fail
         String::new()
     };
     let (items, left_out) = first(items, &args.filters.limit);
-    let (issues, mut lines) = format_ready(&st, &items, leverage.as_ref(), &nothing);
+    let (issues, mut lines) = format_ready(&st, &items, metrics.as_ref(), &nothing);
     say_not_shown(&mut lines, items.len(), left_out, "issue", "issues");
     let value = match projected.as_deref() {
         Some(fields) => project_value(Value::Array(issues), fields),
@@ -336,17 +347,23 @@ pub(crate) fn ready(ctx: &Context<'_>, args: &ReadyArgs) -> Result<Outcome, Fail
 fn format_ready(
     st: &State,
     items: &[&Issue],
-    leverage: Option<&Leverage<'_>>,
+    metrics: Option<&HashMap<EventId, IssueLeverage>>,
     empty: &str,
 ) -> (Vec<Value>, Vec<Line>) {
-    let Some(leverage) = leverage else {
+    let Some(metrics) = metrics else {
         let listed = listed(st, items, empty);
         return (listed.issues, listed.lines);
     };
     let mut values = Vec::with_capacity(items.len());
     let mut lines = Vec::with_capacity(items.len());
     for issue in items {
-        let info = leverage.of(issue);
+        let info = metrics.get(&issue.uid()).cloned().unwrap_or(IssueLeverage {
+            effective_priority: issue.priority(),
+            unblocks_now: 0,
+            unblocks_transitive: 0,
+            downstream_depth: 0,
+            epic_remaining: None,
+        });
         let mut line = row(st, issue);
         if let Some(tag) = leverage_tag(issue, &info) {
             line.push(Tone::Dim, format!("  [{tag}]"));
@@ -398,7 +415,7 @@ pub(crate) fn ready_in<'s>(
         ..build_filters(&[], args, None, &[], Lookup::Key)?
     };
     let contested = if args.uncontested == UncontestedMode::Uncontested {
-        contested_epics(st, me)
+        contested_members(st, me)
     } else {
         HashSet::new()
     };
@@ -409,31 +426,29 @@ pub(crate) fn ready_in<'s>(
             .into_iter()
             .filter(|i| within(i.uid()))
             .filter(|i| st.is_ready(&held, i))
-            .filter(|i| {
-                contested.is_empty()
-                    || (!contested.contains(&i.uid())
-                        && !st
-                            .ancestor_epics(i.uid())
-                            .iter()
-                            .any(|epic| contested.contains(&epic.uid())))
-            })
+            .filter(|i| !contested.contains(&i.uid()))
             .collect()
     };
-    let leverage = sort_items(st, &mut items, sort);
+    let metrics = sort_items(st, &mut items, sort);
     let otherwise = NothingReady {
         st,
         held,
         beneath,
+        contested,
         filters,
     };
     Ok(Ready {
         items,
         otherwise,
-        leverage,
+        metrics,
     })
 }
 
-fn sort_items<'s>(st: &'s State, items: &mut [&Issue], sort: SortOrder) -> Option<Leverage<'s>> {
+fn sort_items(
+    st: &State,
+    items: &mut [&Issue],
+    sort: SortOrder,
+) -> Option<HashMap<EventId, IssueLeverage>> {
     match sort {
         SortOrder::Priority => {
             beadroll_core::query::sort_for_listing(items);
@@ -448,30 +463,45 @@ fn sort_items<'s>(st: &'s State, items: &mut [&Issue], sort: SortOrder) -> Optio
                 return None;
             }
             let leverage = st.leverage();
-            leverage.sort(items, sort);
-            Some(leverage)
+            Some(leverage.sort_with_metrics(items, sort))
         }
     }
 }
 
-fn contested_epics(st: &State, me: Option<&Label>) -> HashSet<EventId> {
-    let mut contested = HashSet::new();
-    for issue in st.issues().filter(|i| !st.is_done(i)) {
-        let held_by_other = issue
-            .claim()
-            .is_some_and(|c| me.is_none_or(|own| !own.is(&c.owner)))
-            || issue
-                .provisional_claims()
-                .iter()
-                .any(|p| me.is_none_or(|own| !own.is(&p.owner)));
-        if held_by_other {
-            if issue.issue_type() == "epic" {
-                contested.insert(issue.uid());
-            }
-            for epic in st.ancestor_epics(issue.uid()) {
-                contested.insert(epic.uid());
-            }
-        }
+fn contested_members(st: &State, me: Option<&Label>) -> HashSet<EventId> {
+    let foreign_held: Vec<EventId> = st
+        .issues()
+        .filter(|i| !st.is_done(i))
+        .filter(|issue| {
+            issue
+                .claim()
+                .is_some_and(|c| me.is_none_or(|own| !own.is(&c.owner)))
+                || issue
+                    .provisional_claims()
+                    .iter()
+                    .any(|p| me.is_none_or(|own| !own.is(&p.owner)))
+        })
+        .map(Issue::uid)
+        .collect();
+    if foreign_held.is_empty() {
+        return HashSet::new();
     }
-    contested
+    let mut stack: Vec<EventId> = foreign_held
+        .iter()
+        .copied()
+        .filter(|uid| st.issue(*uid).is_some_and(|i| i.issue_type() == "epic"))
+        .chain(
+            st.ancestor_epics_of(&foreign_held)
+                .into_iter()
+                .map(Issue::uid),
+        )
+        .collect();
+    let mut excluded = HashSet::new();
+    while let Some(uid) = stack.pop() {
+        if !excluded.insert(uid) {
+            continue;
+        }
+        stack.extend(st.children(uid).iter().copied());
+    }
+    excluded
 }

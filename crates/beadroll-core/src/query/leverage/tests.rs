@@ -375,15 +375,14 @@ fn recent_sort_orders_by_parsed_instant_and_reopen_note_follows_winning_status()
 
     let target = st.resolve("ex-whole").unwrap();
     assert_eq!(target.status(), "open");
-    let note = target
-        .hydrated()
-        .unwrap()
+    let hydrated = target.hydrated().unwrap();
+    let note = hydrated
         .reopen_reason()
         .expect("winning reopen note survives later losing close");
     assert_eq!(note.reason, "keep this note");
     let reopen_id = EventId::parse("01900009-0000-7000-8000-000000000009").unwrap();
     assert_eq!(
-        st.status_event_reason(target, reopen_id).as_deref(),
+        st.status_event_reason(hydrated, reopen_id).as_deref(),
         Some("keep this note")
     );
 }
@@ -513,6 +512,99 @@ fn condensed_reach_matches_exact_bitset_across_fanout_chains_and_cycles() {
             exact_counts[idx],
             "single mismatch for {}",
             graph.active[idx].key()
+        );
+    }
+}
+
+#[test]
+fn condensed_reach_deduplicates_chain_into_fork_and_epic_spine_reuses_diamond() {
+    use super::graph::{build_relay_graph, compute_dag_metrics_with_cap};
+
+    let mut b = Builder::new();
+    let sink = b.create("ex-sink", "task", 0);
+    let fork_a = b.create("ex-fa", "task", 1);
+    let fork_b = b.create("ex-fb", "task", 1);
+    let fork = b.create("ex-fork", "task", 1);
+    b.blocks(&sink, &fork_a);
+    b.blocks(&sink, &fork_b);
+    b.blocks(&fork_a, &fork);
+    b.blocks(&fork_b, &fork);
+
+    let mut prev = fork;
+    for idx in 0..80 {
+        let key = format!("ex-c-{idx}");
+        let cur = b.create(&key, "task", 2);
+        b.blocks(&prev, &cur);
+        prev = cur;
+    }
+
+    let d_bot = b.create("ex-db", "task", 2);
+    b.close(&d_bot);
+    let d_left = b.create("ex-dl", "task", 1);
+    let d_right = b.create("ex-dr", "task", 2);
+    b.close(&d_left);
+    let d_top = b.create("ex-dt", "task", 1);
+    b.parent(&d_bot, &d_left);
+    b.parent(&d_bot, &d_right);
+    b.parent(&d_left, &d_top);
+    b.parent(&d_right, &d_top);
+
+    let mut spine_parent = d_top;
+    let mut epic_keys = Vec::new();
+    for idx in 0..16 {
+        let ekey = format!("ex-sp-{idx:02}");
+        let epic = b.create(&ekey, "epic", 1);
+        let side = b.create(&format!("ex-sd-{idx:02}"), "task", 2);
+        if idx % 2 == 0 {
+            b.close(&side);
+        }
+        b.parent(&spine_parent, &epic);
+        b.parent(&side, &epic);
+        epic_keys.push(ekey);
+        spine_parent = epic;
+    }
+
+    let st = b.build();
+    let graph = build_relay_graph(&st);
+    let exact = compute_dag_metrics_with_cap(&graph.active, &graph.edges, usize::MAX);
+    let fallback = compute_dag_metrics_with_cap(&graph.active, &graph.edges, 0);
+    let exact_counts = exact.unblocks_transitive.expect("bitset active");
+    let reach = fallback.fallback.expect("fallback active");
+
+    let forward: Vec<usize> = (0..graph.active.len()).collect();
+    let reverse: Vec<usize> = (0..graph.active.len()).rev().collect();
+    let mut interleaved = Vec::with_capacity(graph.active.len());
+    for idx in 0..graph.active.len() {
+        interleaved.push((idx * 17) % graph.active.len());
+    }
+    for order in [forward, reverse, interleaved] {
+        let batched = reach.counts_for_nodes(&order);
+        for &idx in &order {
+            assert_eq!(
+                batched.get(&idx).copied(),
+                Some(exact_counts[idx]),
+                "chain-to-fork mismatch for {}",
+                graph.active[idx].key()
+            );
+        }
+    }
+
+    let readiness = st.readiness();
+    let epics = st.epic_progress(&readiness, None);
+    assert_eq!(epics.len(), epic_keys.len());
+    for epic in &epics {
+        let direct = st.epic_progress_of(epic.uid, &readiness).unwrap();
+        assert_eq!(epic, &direct, "spine tally mismatch for {}", epic.id);
+    }
+
+    let lev = st.leverage();
+    let mut items: Vec<_> = st.issues().filter(|i| !st.is_done(i)).collect();
+    let metrics = lev.sort_with_metrics(&mut items, SortOrder::Leverage);
+    for issue in &items {
+        assert_eq!(metrics.get(&issue.uid()), Some(&lev.of(issue)));
+        assert_eq!(
+            lev.effective_priority(issue),
+            lev.of(issue).effective_priority
         );
     }
 }

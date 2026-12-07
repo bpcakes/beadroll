@@ -195,13 +195,16 @@ pub(crate) fn standing(ws: &Workspace, reader: &Reader<'_>) -> Result<Standing, 
     let readiness = leverage.readiness();
     let mut ready_issues: Vec<&Issue> = st.issues().filter(|i| st.is_ready(readiness, i)).collect();
     let ready_count = ready_issues.len();
-    leverage.sort(&mut ready_issues, SortOrder::Leverage);
+    let metrics = leverage.sort_with_metrics(&mut ready_issues, SortOrder::Leverage);
     let top_ready: Vec<ReadyPreview> = ready_issues
         .iter()
         .take(TOP_READY)
         .map(|issue| ReadyPreview {
             brief: st.brief(issue),
-            leverage: leverage.of(issue),
+            leverage: metrics
+                .get(&issue.uid())
+                .cloned()
+                .unwrap_or_else(|| leverage.of(issue)),
         })
         .collect();
     let epics: Vec<EpicProgress> = leverage.epics().to_vec();

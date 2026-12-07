@@ -119,23 +119,38 @@ impl From<beadroll_sync::Error> for Failure {
             error => {
                 let code = error.code();
                 let mut failure = Failure::new(code, error.to_string());
-                match code {
-                    Code::RemoteUnreachable => {
-                        failure = failure.with_retryable(Retryability::Retryable).with_hint(
-                            "retry when the remote is reachable, or use --offline for local writes",
-                        );
-                    }
-                    Code::SyncConflict => {
+                match &error {
+                    beadroll_sync::Error::InvalidAcceptedAttempt(_) => {
                         failure = failure
-                            .with_retryable(Retryability::Retryable)
-                            .with_hint("the remote ref moved concurrently; retry the command");
+                            .with_retryable(Retryability::NotRetryable)
+                            .with_hint(
+                                "inspect the damaged or incompatible accepted attempt file; \
+                                 retrying `bead sync` will not repair it",
+                            );
                     }
-                    Code::Unresolved => {
+                    beadroll_sync::Error::Unresolved(_)
+                    | beadroll_sync::Error::Injected {
+                        code: Code::Unresolved,
+                        ..
+                    } => {
                         failure = failure
                             .with_retryable(Retryability::Retryable)
                             .with_hint("run `bead sync` to settle pending ownership attempts");
                     }
-                    _ => {}
+                    _ => match code {
+                        Code::RemoteUnreachable => {
+                            failure = failure.with_retryable(Retryability::Retryable).with_hint(
+                                "retry when the remote is reachable, or use --offline for local \
+                                 writes",
+                            );
+                        }
+                        Code::SyncConflict => {
+                            failure = failure
+                                .with_retryable(Retryability::Retryable)
+                                .with_hint("the remote ref moved concurrently; retry the command");
+                        }
+                        _ => {}
+                    },
                 }
                 failure
             }

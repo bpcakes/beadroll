@@ -43,6 +43,8 @@ pub enum Error {
     GitError(String),
     #[error("{0}")]
     Unresolved(String),
+    #[error("{0}")]
+    InvalidAcceptedAttempt(String),
     #[error("{} injected by the {point} failpoint", .code.as_str())]
     Injected { code: Code, point: &'static str },
 }
@@ -69,7 +71,7 @@ impl Error {
             Error::SyncRepoDamaged(_) => Code::SyncRepoDamaged,
             Error::SyncConflict(_) => Code::SyncConflict,
             Error::GitError(_) => Code::GitError,
-            Error::Unresolved(_) => Code::Unresolved,
+            Error::Unresolved(_) | Error::InvalidAcceptedAttempt(_) => Code::Unresolved,
             Error::Injected { code, .. } => *code,
         }
     }

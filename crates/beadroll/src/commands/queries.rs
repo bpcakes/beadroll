@@ -154,7 +154,7 @@ fn bottlenecks(st: beadroll_core::state::State, scope: Option<&BTreeSet<EventId>
             );
             result.push(Value::from(BottleneckItem {
                 brief: st.brief(entry.blocker),
-                effective_priority: leverage.of(entry.blocker).effective_priority.to_value(),
+                effective_priority: leverage.effective_priority(entry.blocker).to_value(),
                 blocks_count: count,
                 blocked_ids,
             }));

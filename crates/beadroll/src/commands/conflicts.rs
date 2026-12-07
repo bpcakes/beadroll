@@ -133,7 +133,6 @@ struct AppliedResolution {
     uid: EventId,
     emitted: EventId,
     field: Field,
-    value: Value,
     named: Option<(OpName, EventId)>,
 }
 
@@ -209,8 +208,8 @@ pub(crate) fn resolve(ctx: &Context<'_>, args: &ResolveArgs) -> Result<Outcome, 
             ),
         ));
     } else {
-        let shown_val =
-            json::write(&applied.value, Format::COMPACT).unwrap_or_else(|_| str_of(&applied.value));
+        let observed = hydrated.get(applied.field).unwrap_or(&Value::Null);
+        let shown_val = json::write(observed, Format::COMPACT).unwrap_or_else(|_| str_of(observed));
         lines.push(Line::from(format!(
             "✓ Resolved {shown_key} ({} = {shown_val})",
             applied.field.name()
@@ -307,13 +306,11 @@ fn choose_resolution(
     }
     let alts = load_alternatives(st, issue, field)?;
     let picked = pick_alternative(&alts, req.take_prefix.as_deref())?;
-    let reason = req.explicit_reason.clone().or_else(|| {
-        if field == Field::Status {
-            st.status_event_reason(issue, picked.event)
-        } else {
-            picked.close_reason.as_ref().map(str_of)
-        }
-    });
+    let reason = match req.explicit_reason.clone() {
+        Some(reason) => Some(reason),
+        None if field == Field::Status => st.status_event_reason(issue.hydrated()?, picked.event),
+        None => picked.close_reason.as_ref().map(str_of),
+    };
     if field == Field::Status {
         validate_adopted_status(picked.value.as_str().unwrap_or_default())?;
     }
@@ -475,20 +472,16 @@ fn apply_resolution(
             uid,
             emitted,
             field,
-            value,
             named,
         });
     }
-    let changed = Fields::new()
-        .with(field.name(), value.clone())
-        .into_object();
+    let changed = Fields::new().with(field.name(), value).into_object();
     let data = Fields::new().with("fields", changed).into_object();
     let emitted = tx.emit(OpName::Set, Some(&uid_str), data, None)?;
     Ok(AppliedResolution {
         uid,
         emitted,
         field,
-        value,
         named: None,
     })
 }
