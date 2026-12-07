@@ -136,7 +136,6 @@ pub(super) fn close(c: &Ctx<'_>, issue: &mut Issue, ending: &Ending, kind: Endin
     let supersede: Vec<EventId> = named_id.into_iter().collect();
     let reason = ending.reason.as_deref();
     c.write_status(issue, kind.status(), reason, &supersede);
-    issue.reopened(None);
     if kind == EndingKind::Delete {
         let extra = issue.extra_mut();
         extra.insert("deleted_at".into(), Value::from(c.when));
@@ -167,14 +166,13 @@ pub(super) fn close(c: &Ctx<'_>, issue: &mut Issue, ending: &Ending, kind: Endin
 pub(super) fn reopen(c: &Ctx<'_>, issue: &mut Issue, reason: Option<&str>) -> bool {
     c.write_status(issue, "open", None, &[]);
     issue.closed_on = None;
-    let note = reason
-        .filter(|text| !text.is_empty())
-        .map(|text| ReopenNote {
+    if let Some(text) = reason.filter(|text| !text.is_empty()) {
+        issue.note_reopen(ReopenNote {
             event: c.eid,
             by: c.name(c.who),
             reason: text.to_owned(),
         });
-    issue.reopened(note);
+    }
     if let Some(held) = c.claim.filter(|held| c.k.saw_at(c.at, held.id)) {
         let before = assignee_before(issue);
         end_claim(c, issue, "reopen", reason);

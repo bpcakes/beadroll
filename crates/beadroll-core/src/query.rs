@@ -119,15 +119,17 @@ impl State {
     }
 
     pub fn status_event_reason(&self, issue: &Issue, event: EventId) -> Option<String> {
-        issue
+        if let Some(reason) = issue
             .registers()
-            .get(&Field::Status)?
-            .iter()
-            .find(|(id, _)| **id == event)?
-            .1
-            .get("close_reason")
+            .get(&Field::Status)
+            .and_then(|reg| reg.iter().find(|(id, _)| **id == event))
+            .and_then(|(_, val)| val.get("close_reason"))
             .filter(|reason| reason.truthy())
             .map(crate::text::str_of)
+        {
+            return Some(reason);
+        }
+        issue.reopen_note_for(event).map(|note| note.reason.clone())
     }
 
     pub fn disputed_fields(&self, issue: &Issue) -> Vec<Field> {

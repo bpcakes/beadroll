@@ -7,8 +7,9 @@ use beadroll_core::query::EpicProgress;
 use beadroll_core::text::repr_bytes;
 use beadroll_core::view::Brief;
 use beadroll_store::{Actor, Settings, Workspace, replica_id, tracked_config_warning};
-use beadroll_sync::synchronise;
+use beadroll_sync::synchronise_into;
 
+use super::help;
 use super::layout::{self, lay_out, lay_out_lines, paragraph, paragraph_lines};
 use super::parse::Namespace;
 use super::spec::find;
@@ -17,7 +18,6 @@ use super::standing::{
     standing,
 };
 use super::texts::{ONBOARD, OVERVIEW, PRIME, PRIME_TITLE};
-use super::{help, schema};
 use crate::cli::paint::Color;
 use crate::commands::{Failure, Line, Outcome, Tone};
 
@@ -92,7 +92,6 @@ pub(crate) fn run(
 ) -> Result<Outcome, Failure> {
     match ns.spec.name {
         "help" => help_page(ns.text("command_name"), settings, color_mode),
-        "schema" => schema::run(ns.text("command_name")),
         "prime" => prime(ns, ws, actor, settings),
         _ => Ok(text_outcome("onboard", ONBOARD)),
     }
@@ -149,14 +148,15 @@ fn prime(
     actor: &Actor,
     settings: &Settings,
 ) -> Result<Outcome, Failure> {
-    let sync_note = if ns.flag("sync") {
+    let (sync_note, adopted) = if ns.flag("sync") {
         match ws {
             Some(ws) => sync_before_prime(ws, ns.text("remote"))?,
-            None => None,
+            None => (None, None),
         }
     } else {
-        None
+        (None, None)
     };
+    let active_ws = adopted.as_ref().or(ws);
     let replica = replica_id(settings)?;
     let me = actor.label(replica.as_deref().unwrap_or("?"));
     let mut context = vec![format!("You are {} (machine, agent, thread).", me.shown())];
@@ -170,7 +170,7 @@ fn prime(
         replica: replica.as_deref(),
         now: super::real_seconds(&settings.clock),
     };
-    match ws {
+    match active_ws {
         Some(ws) => match standing(ws, &reader) {
             Ok(mut found) => {
                 context.append(&mut found.lines);
@@ -189,7 +189,7 @@ fn prime(
                 .to_owned(),
         ),
     }
-    let warning = ws.and_then(|ws| tracked_config_warning(ws).ok().flatten());
+    let warning = active_ws.and_then(|ws| tracked_config_warning(ws).ok().flatten());
     if let Some(warning) = warning {
         context.insert(0, format!("Warning: {warning}."));
     }
@@ -278,22 +278,34 @@ fn prime_result(
     }
 }
 
-fn sync_before_prime(ws: &Workspace, remote: Option<&OsStr>) -> Result<Option<String>, Failure> {
+fn sync_before_prime(
+    ws: &Workspace,
+    remote: Option<&OsStr>,
+) -> Result<(Option<String>, Option<Workspace>), Failure> {
     let endpoint = ws.endpoint(remote)?;
     let Some(endpoint) = endpoint.filter(|ep| !ep.url.is_empty()) else {
-        return Ok(Some(
-            "Sync skipped (NO_REMOTE): no coordination remote configured; showing local state."
-                .to_owned(),
+        return Ok((
+            Some(
+                "Sync skipped (NO_REMOTE): no coordination remote configured; showing local state."
+                    .to_owned(),
+            ),
+            None,
         ));
     };
-    Ok(match synchronise(ws, &endpoint) {
-        Ok(synced) => Some(format!(
-            "Synced: pulled {}, pushed {} event(s).",
-            synced.pulled, synced.pushed
-        )),
-        Err(error) => Some(format!(
-            "Sync skipped ({}): showing local state.",
-            error.code().as_str()
-        )),
+    Ok(match synchronise_into(ws, &endpoint) {
+        Ok((synced, adopted)) => (
+            Some(format!(
+                "Synced: pulled {}, pushed {} event(s).",
+                synced.pulled, synced.pushed
+            )),
+            adopted,
+        ),
+        Err(error) => (
+            Some(format!(
+                "Sync skipped ({}): showing local state.",
+                error.code().as_str()
+            )),
+            None,
+        ),
     })
 }

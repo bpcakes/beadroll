@@ -10,6 +10,7 @@ mod close_recursive;
 mod colour;
 mod deep_tree;
 mod end_to_end;
+mod ergonomics_edge_cases;
 pub(crate) mod fixtures;
 mod format_policy;
 mod git_helper;

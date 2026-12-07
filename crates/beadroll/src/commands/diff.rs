@@ -7,8 +7,8 @@ use beadroll_core::json::{Fields, Int, Value};
 use beadroll_core::recap::{Window, decode_cursor, encode_cursor};
 use beadroll_core::snapshot::Snapshot;
 use beadroll_core::state::Issue;
-use beadroll_store::{ViewError, load_journal, machine_aliases};
-use beadroll_sync::synchronise;
+use beadroll_store::{ViewError, Workspace, load_journal, machine_aliases};
+use beadroll_sync::synchronise_into;
 
 use super::history::logged;
 use super::recap::summary as event_summary;
@@ -39,12 +39,20 @@ pub(crate) fn diff(ctx: &Context<'_>, args: &DiffArgs) -> Result<Outcome, Failur
         .map(|raw| decode_cursor(raw).map_err(|e| Failure::new(Code::Validation, e.to_string())))
         .transpose()?;
     let epic_ref = args.lookup.parse_optional(args.epic.as_deref())?;
-    let sync_note = if args.sync == SyncBefore::Sync {
+    let limit = match args.limit.as_ref() {
+        Some(n) if n.as_i128() < 0 => {
+            return Err(Failure::new(Code::Validation, "--limit cannot be negative"));
+        }
+        Some(n) => Some(usize::try_from(n.as_i128()).unwrap_or(usize::MAX)),
+        None => None,
+    };
+    let (sync_note, adopted) = if args.sync == SyncBefore::Sync {
         sync_first(ctx, args.remote.as_ref())?
     } else {
-        None
+        (None, None)
     };
-    let snapshot = Snapshot::from_journal(load_journal(ctx.ws)?).map_err(ViewError::KeySpace)?;
+    let active_ws = adopted.as_ref().unwrap_or(ctx.ws);
+    let snapshot = Snapshot::from_journal(load_journal(active_ws)?).map_err(ViewError::KeySpace)?;
     let (result, lines) = {
         let st = snapshot.state();
         need_tracker(&st)?;
@@ -78,7 +86,7 @@ pub(crate) fn diff(ctx: &Context<'_>, args: &DiffArgs) -> Result<Outcome, Failur
         } else {
             DiffWindow::Bootstrap
         };
-        let omitted = apply_diff_limit(&mut matched, limit_mode, args.limit.as_ref());
+        let omitted = apply_diff_limit(&mut matched, limit_mode, limit);
         let (events, touched, mut lines) = build_diff_output(&matched, &st, &aliases);
         if let Some(note) = &sync_note {
             lines.insert(0, Line::toned(Tone::Dim, note.clone()));
@@ -122,23 +130,35 @@ pub(crate) fn diff(ctx: &Context<'_>, args: &DiffArgs) -> Result<Outcome, Failur
     Ok(Outcome::new(result, lines).answered_from_snapshot(snapshot))
 }
 
-fn sync_first(ctx: &Context<'_>, remote: Option<&OsString>) -> Result<Option<String>, Failure> {
+fn sync_first(
+    ctx: &Context<'_>,
+    remote: Option<&OsString>,
+) -> Result<(Option<String>, Option<Workspace>), Failure> {
     let endpoint = ctx.ws.endpoint(remote.map(OsString::as_os_str))?;
     let Some(endpoint) = endpoint.filter(|ep| !ep.url.is_empty()) else {
-        return Ok(Some(
-            "Sync skipped (NO_REMOTE): no coordination remote configured; showing local state"
-                .to_owned(),
+        return Ok((
+            Some(
+                "Sync skipped (NO_REMOTE): no coordination remote configured; showing local state"
+                    .to_owned(),
+            ),
+            None,
         ));
     };
-    Ok(match synchronise(ctx.ws, &endpoint) {
-        Ok(synced) => Some(format!(
-            "Synced: pulled {}, pushed {} event(s)",
-            synced.pulled, synced.pushed
-        )),
-        Err(error) => Some(format!(
-            "Sync skipped ({}): showing local state",
-            error.code().as_str()
-        )),
+    Ok(match synchronise_into(ctx.ws, &endpoint) {
+        Ok((synced, adopted)) => (
+            Some(format!(
+                "Synced: pulled {}, pushed {} event(s)",
+                synced.pulled, synced.pushed
+            )),
+            adopted,
+        ),
+        Err(error) => (
+            Some(format!(
+                "Sync skipped ({}): showing local state",
+                error.code().as_str()
+            )),
+            None,
+        ),
     })
 }
 
@@ -158,10 +178,10 @@ enum DiffWindow {
     Bootstrap,
 }
 
-fn apply_diff_limit<T>(items: &mut Vec<T>, mode: DiffWindow, limit: Option<&Int>) -> usize {
+fn apply_diff_limit<T>(items: &mut Vec<T>, mode: DiffWindow, limit: Option<usize>) -> usize {
     let cap = match limit {
-        Some(n) if n.as_i128() <= 0 => return 0,
-        Some(n) => usize::try_from(n.as_i128()).unwrap_or(usize::MAX),
+        Some(0) => return 0,
+        Some(n) => n,
         None if mode == DiffWindow::Bounded => return 0,
         None => DEFAULT_BOOTSTRAP_LIMIT,
     };

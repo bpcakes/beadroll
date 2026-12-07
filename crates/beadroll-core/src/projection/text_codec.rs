@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use super::codec::{Reader, Unreadable, Writer};
 use super::state_codec::{read_claim, read_how, read_tags, write_claim, write_how, write_tags};
 use crate::event::Field;
@@ -130,8 +132,8 @@ fn write_history(w: &mut Writer, issue: &Issue) {
         w.text(&stale.at);
         w.optional_text(stale.claim.as_deref());
     }
-    w.byte(u8::from(issue.reopen_reason.is_some()));
-    if let Some(note) = &issue.reopen_reason {
+    w.count(issue.reopen_notes.len());
+    for note in issue.reopen_notes.values() {
         w.id(note.event);
         w.name(&note.by);
         w.text(&note.reason);
@@ -143,7 +145,7 @@ struct History {
     released: Vec<Provisional>,
     lost: Vec<LostClaim>,
     stale: Vec<Stale>,
-    reopen_reason: Option<ReopenNote>,
+    reopen_notes: BTreeMap<EventId, ReopenNote>,
 }
 
 fn read_history(r: &mut Reader<'_>) -> Result<History, Unreadable> {
@@ -178,22 +180,22 @@ fn read_history(r: &mut Reader<'_>) -> Result<History, Unreadable> {
             claim: r.optional_text()?,
         });
     }
-    let reopen_reason = r
-        .flag()?
-        .then(|| -> Result<ReopenNote, Unreadable> {
-            Ok(ReopenNote {
-                event: r.id()?,
-                by: r.name()?,
-                reason: r.text()?,
-            })
-        })
-        .transpose()?;
+    let mut reopen_notes = BTreeMap::new();
+    for _ in 0..r.count()? {
+        let event = r.id()?;
+        let note = ReopenNote {
+            event,
+            by: r.name()?,
+            reason: r.text()?,
+        };
+        reopen_notes.insert(event, note);
+    }
     Ok(History {
         ended,
         released,
         lost,
         stale,
-        reopen_reason,
+        reopen_notes,
     })
 }
 
@@ -272,7 +274,7 @@ pub(crate) fn read_texts(
         }
     }
     issue.claim_history = history.ended;
-    issue.reopen_reason = history.reopen_reason;
+    issue.reopen_notes = history.reopen_notes;
     issue.released_offline = history.released;
     issue.lost_claims = history.lost;
     issue.stale = history.stale;

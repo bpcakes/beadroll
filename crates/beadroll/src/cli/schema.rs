@@ -3,6 +3,7 @@ use std::ffi::OsStr;
 use beadroll_core::code::Code;
 use beadroll_core::event::FORMAT;
 use beadroll_core::json::{Fields, Value};
+use beadroll_core::text::parse_integer;
 
 use super::parse::GLOBAL;
 use super::spec::{Action, ArgSpec, COMMANDS, CommandSpec, Kind, Nargs, Scope, find};
@@ -95,9 +96,16 @@ fn arg_schema(arg: &ArgSpec) -> Value {
         Action::Append => "append",
         Action::Once => "once",
     };
-    let kind = match arg.kind {
-        Kind::Text => "string",
-        Kind::Int => "integer",
+    let kind = match (arg.action, arg.kind) {
+        (Action::StoreTrue, _) => "boolean",
+        (_, Kind::Text) => "string",
+        (_, Kind::Int) => "integer",
+    };
+    let default = match (arg.action, arg.kind, arg.default) {
+        (Action::StoreTrue, _, _) => Some(Value::Bool(false)),
+        (_, Kind::Int, Some(number)) => parse_integer(number).map(Value::Int),
+        (_, _, Some(text)) => Some(Value::from(text)),
+        _ => None,
     };
     let flags: Vec<&str> = arg.flags.to_vec();
     let aliases: Vec<&str> = arg.aliases.to_vec();
@@ -110,7 +118,7 @@ fn arg_schema(arg: &ArgSpec) -> Value {
         .with("nargs", nargs)
         .with("action", action)
         .with("type", kind)
-        .with_some("default", arg.default)
+        .with_some("default", default)
         .with_some("help", arg.help)
         .with("exclusive", arg.exclusive)
         .with_some("scope_with", arg.scope_with)
@@ -196,8 +204,8 @@ const CODE_GUIDANCE: [CodeGuidance; 27] = [
         code: Code::Io,
         retryable: false,
         human_required: false,
-        description: "the store or a file could not be read or written; nothing was left half-done",
-        recovery: "check path permissions or sandbox write rules for the named path",
+        description: "the store or a file could not be read or written",
+        recovery: "check path permissions or sandbox write rules for the named path, and inspect state before retrying",
     },
     CodeGuidance {
         code: Code::IssueNotFound,

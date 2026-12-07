@@ -13,7 +13,7 @@ use beadroll_store::{
 use beadroll_sync::unpublished_count;
 
 use super::output::visible;
-use crate::commands::{Failure, leverage_tag, need_tracker, texts_in};
+use crate::commands::{Failure, leverage_tag, need_tracker};
 
 const NAMED: usize = 5;
 const TOP_READY: usize = 3;
@@ -163,13 +163,23 @@ pub(crate) struct Standing {
 }
 
 pub(crate) fn standing(ws: &Workspace, reader: &Reader<'_>) -> Result<Standing, Failure> {
-    let proj = projection(ws)?;
-    let cursor = encode_cursor(proj.placed_heads());
-    let st = beadroll_store::pending_listed(ws, proj.into_state())?;
-    need_tracker(&st)?;
+    let mut proj = projection(ws)?;
+    need_tracker(proj.state())?;
     let others = (reader.replica).and_then(|replica| reader.actor.other_threads(replica));
-    let examined = candidates(&st, reader.me, others.as_ref());
-    let st = texts_in(ws, st, examined.iter().copied())?;
+    let examined = candidates(proj.state(), reader.me, others.as_ref());
+    let (cursor, st) = if beadroll_store::read_texts(ws, proj.state_mut(), examined.iter().copied())
+    {
+        let cursor = encode_cursor(proj.placed_heads());
+        (cursor, proj.into_state())
+    } else {
+        let journal = beadroll_store::load_journal(ws)?;
+        let fresh = beadroll_core::projection::project(journal)
+            .map_err(beadroll_store::ViewError::KeySpace)?;
+        let cursor = encode_cursor(fresh.placed_heads());
+        (cursor, fresh.into_state())
+    };
+    let st = beadroll_store::pending_listed(ws, st)?;
+    need_tracker(&st)?;
     let examined = candidates(&st, reader.me, others.as_ref());
     let default_branch = DefaultBranch::find(&ws.settings).ok().flatten();
     let merged = merged_work(&st, &examined, default_branch.as_ref());

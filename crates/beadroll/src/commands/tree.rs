@@ -10,7 +10,8 @@ use beadroll_core::view::icon;
 use beadroll_store::view_outline;
 
 use super::{
-    Context, Failure, Line, Lookup, Outcome, Tone, need_tracker, parse_fields, project_value,
+    Context, Failure, Line, Lookup, Outcome, OutputMode, Tone, need_tracker, parse_fields,
+    project_value,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -106,8 +107,9 @@ pub(crate) fn tree(ctx: &Context<'_>, args: &TreeArgs) -> Result<Outcome, Failur
         lists: &lists,
         progress: ProgressCache::new(&st),
         scope: args.scope,
+        output: ctx.output,
         max_depth,
-        expanded: HashSet::new(),
+        expanded: HashMap::new(),
         lines: &mut lines,
         nodes: &mut nodes,
     };
@@ -115,7 +117,7 @@ pub(crate) fn tree(ctx: &Context<'_>, args: &TreeArgs) -> Result<Outcome, Failur
         root_ids.push(root.key().to_owned());
         walker.walk_root(root);
     }
-    if lines.is_empty() {
+    if ctx.output == OutputMode::Human && lines.is_empty() {
         lines.push("No issues".into());
     }
     let nodes_val = match projected.as_deref() {
@@ -165,8 +167,9 @@ struct Walker<'a> {
     lists: &'a BlockerLists<'a>,
     progress: ProgressCache<'a>,
     scope: TreeScope,
+    output: OutputMode,
     max_depth: Option<usize>,
-    expanded: HashSet<EventId>,
+    expanded: HashMap<EventId, usize>,
     lines: &'a mut Vec<Line>,
     nodes: &'a mut Vec<Value>,
 }
@@ -194,32 +197,42 @@ impl<'a> Walker<'a> {
                     position,
                 } => {
                     let uid = issue.uid();
+                    let remaining = self
+                        .max_depth
+                        .map_or(usize::MAX, |cap| cap.saturating_sub(depth));
                     let marker = if trail.contains(&uid) {
                         NodeMarker::Cycle
-                    } else if self.expanded.contains(&uid) {
+                    } else if self
+                        .expanded
+                        .get(&uid)
+                        .is_some_and(|&prev| prev >= remaining)
+                    {
                         NodeMarker::Shared
                     } else {
                         NodeMarker::Normal
                     };
                     self.emit(issue, parent, depth, &guides, position, marker);
-                    if marker != NodeMarker::Normal
-                        || self.max_depth.is_some_and(|cap| depth >= cap)
-                    {
+                    if marker != NodeMarker::Normal || remaining == 0 {
                         continue;
                     }
                     let children = visible_children(self.st, uid, self.scope);
                     if children.is_empty() {
                         continue;
                     }
-                    self.expanded.insert(uid);
+                    self.expanded.insert(uid, remaining);
                     trail.insert(uid);
                     stack.push(WalkStep::Exit(uid));
-                    let mut next_guides = guides;
-                    match position {
-                        Position::Root => {}
-                        Position::Middle => next_guides.push(Guide::Vertical),
-                        Position::Last => next_guides.push(Guide::Blank),
-                    }
+                    let next_guides = if self.output == OutputMode::Human {
+                        let mut next = guides;
+                        match position {
+                            Position::Root => {}
+                            Position::Middle => next.push(Guide::Vertical),
+                            Position::Last => next.push(Guide::Blank),
+                        }
+                        next
+                    } else {
+                        Vec::new()
+                    };
                     let last = children.len().saturating_sub(1);
                     for (index, child) in children.into_iter().enumerate().rev() {
                         let pos = if index == last {
@@ -231,7 +244,11 @@ impl<'a> Walker<'a> {
                             issue: child,
                             parent: Some(issue.key()),
                             depth: depth + 1,
-                            guides: next_guides.clone(),
+                            guides: if self.output == OutputMode::Human {
+                                next_guides.clone()
+                            } else {
+                                Vec::new()
+                            },
                             position: pos,
                         });
                     }
@@ -265,16 +282,18 @@ impl<'a> Walker<'a> {
             .and_then(|p| p.get("branch"))
             .filter(|b| b.truthy())
             .map(beadroll_core::text::str_of);
-        let prefix = branch_prefix(guides, position);
-        self.lines.push(render_line(
-            &prefix,
-            issue,
-            (done, total),
-            claim_owner.as_deref(),
-            branch.as_deref(),
-            &blockers,
-            marker,
-        ));
+        if self.output == OutputMode::Human {
+            let prefix = branch_prefix(guides, position);
+            self.lines.push(render_line(
+                &prefix,
+                issue,
+                (done, total),
+                claim_owner.as_deref(),
+                branch.as_deref(),
+                &blockers,
+                marker,
+            ));
+        }
         self.nodes.push(Value::from(TreeNode {
             id: issue.key().to_owned(),
             uid: issue.uid(),

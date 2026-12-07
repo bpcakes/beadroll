@@ -228,7 +228,7 @@ pub(crate) fn fields_problem(fields: &Value, scope: FieldScope) -> Option<String
     None
 }
 
-pub(crate) fn status_shaped(status: &str) -> bool {
+pub fn status_shaped(status: &str) -> bool {
     let mut chars = status.chars();
     chars.next().is_some_and(|c| c.is_ascii_lowercase())
         && status.chars().count() <= 40

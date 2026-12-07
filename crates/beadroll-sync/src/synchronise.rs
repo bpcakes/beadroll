@@ -127,15 +127,23 @@ impl From<Synced> for Value {
 }
 
 pub fn synchronise(ws: &Workspace, remote: &Endpoint) -> Result<Synced, Error> {
-    exchange(ws, remote, SyncReport::Collect)?
-        .ok_or_else(|| Error::Validation("no report".to_owned()))
+    synchronise_into(ws, remote).map(|(synced, _)| synced)
+}
+
+pub fn synchronise_into(
+    ws: &Workspace,
+    remote: &Endpoint,
+) -> Result<(Synced, Option<Workspace>), Error> {
+    let (synced, adopted) = exchange(ws, remote, SyncReport::Collect)?;
+    let synced = synced.ok_or_else(|| Error::Validation("no report".to_owned()))?;
+    Ok((synced, adopted))
 }
 
 fn exchange(
     ws: &Workspace,
     remote: &Endpoint,
     sync_report: SyncReport,
-) -> Result<Option<Synced>, Error> {
+) -> Result<(Option<Synced>, Option<Workspace>), Error> {
     let mut link = Link::new(ws, remote)?;
     let mut baseline = RenameBaseline::for_report(sync_report);
     let mut pulled = 0;
@@ -170,7 +178,8 @@ fn exchange(
                     let Some(adopted) = adopt_published(ws, remote, &error)? else {
                         return Err(error);
                     };
-                    return exchange(&adopted, remote, sync_report);
+                    let (synced, inner) = exchange(&adopted, remote, sync_report)?;
+                    return Ok((synced, inner.or(Some(adopted))));
                 }
                 AfterError::Stop => return Err(error),
             },
@@ -185,25 +194,28 @@ fn exchange(
     ws.note_sync(remote, &values);
     ws.set_wrote(PublicationState::Published);
     if sync_report == SyncReport::Skip {
-        return Ok(None);
+        return Ok((None, None));
     }
     let state = published.state.state();
-    Ok(Some(Synced {
-        pulled,
-        pushed: published.pushed,
-        attempts,
-        tip: link.last_commit.clone(),
-        remote: remote.url.clone(),
-        sync_repo_rebuilt: link.rebuilt.clone(),
-        repacked: published.repacked,
-        issues: state.issues().count(),
-        renamed: baseline.renamed(state),
-        forked_journals: published.forks,
-        confirmed: published.confirmed,
-        waiting_events: state.pending().len(),
-        integrity: state.integrity().len(),
-        cursor: encode_cursor(published.state.projection().placed_heads()),
-    }))
+    Ok((
+        Some(Synced {
+            pulled,
+            pushed: published.pushed,
+            attempts,
+            tip: link.last_commit.clone(),
+            remote: remote.url.clone(),
+            sync_repo_rebuilt: link.rebuilt.clone(),
+            repacked: published.repacked,
+            issues: state.issues().count(),
+            renamed: baseline.renamed(state),
+            forked_journals: published.forks,
+            confirmed: published.confirmed,
+            waiting_events: state.pending().len(),
+            integrity: state.integrity().len(),
+            cursor: encode_cursor(published.state.projection().placed_heads()),
+        }),
+        None,
+    ))
 }
 
 fn nothing_published(ws: &Workspace, remote: &Endpoint) -> Error {

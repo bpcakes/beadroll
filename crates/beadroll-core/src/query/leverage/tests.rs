@@ -284,3 +284,106 @@ fn cycle_witness_and_scoped_cycles_reflect_planned_and_restricted_graphs() {
     assert!(st.cycles_in(Edges::Blocking, Some(&clean_scope)).is_empty());
     assert_eq!(st.cycles_in(Edges::Blocking, None).len(), 1);
 }
+
+#[test]
+fn inherited_blockers_nested_epics_external_epic_blockers_and_recent_sort() {
+    let mut b = Builder::new();
+    let gate = b.create("ex-gate", "task", 3);
+    let gate2 = b.create("ex-gate2", "task", 3);
+    let top_epic = b.create("ex-top", "epic", 2);
+    let sub_epic = b.create("ex-sub", "epic", 2);
+    let child_a = b.create("ex-ca", "task", 0);
+    let child_b = b.create("ex-cb", "task", 1);
+    b.parent(&sub_epic, &top_epic);
+    b.parent(&child_a, &sub_epic);
+    b.parent(&child_b, &sub_epic);
+    b.blocks(&top_epic, &gate);
+    b.blocks(&top_epic, &gate2);
+
+    let done_epic = b.create("ex-done-epic", "epic", 1);
+    let done_child = b.create("ex-done-child", "task", 1);
+    let ext_blocker = b.create("ex-ext", "task", 2);
+    b.parent(&done_child, &done_epic);
+    b.close(&done_child);
+    b.blocks(&done_epic, &ext_blocker);
+
+    let st = b.build();
+    let lev = st.leverage();
+    let lg = lev.of(st.resolve("ex-gate").unwrap());
+    assert_eq!(lg.effective_priority, IntegerField::from(0));
+    assert_eq!(lg.unblocks_now, 0);
+    assert_eq!(lg.unblocks_transitive, 4);
+    assert_eq!(lg.downstream_depth, 3);
+
+    let top_prog = lev.epics().iter().find(|e| e.id == "ex-top").unwrap();
+    assert_eq!((top_prog.done, top_prog.total), (0, 3));
+    let sub_prog = lev.epics().iter().find(|e| e.id == "ex-sub").unwrap();
+    assert_eq!((sub_prog.done, sub_prog.total), (0, 2));
+
+    let blocked_epic = lev.epics().iter().find(|e| e.id == "ex-done-epic").unwrap();
+    assert_eq!((blocked_epic.done, blocked_epic.total), (1, 1));
+    assert!(
+        !blocked_epic.ready_to_close(),
+        "externally blocked epic must not report ready_to_close"
+    );
+
+    let bn = lev.bottlenecks(None);
+    let gate_bn = bn
+        .iter()
+        .find(|row| row.blocker.key() == "ex-gate")
+        .unwrap();
+    assert_eq!(gate_bn.blocked.len(), 4);
+}
+
+#[test]
+fn recent_sort_orders_by_parsed_instant_and_reopen_note_follows_winning_status() {
+    use super::sort_recent;
+
+    let mut j = Journal::new();
+    let raw = concat!(
+        r#"{"v":1,"id":"01900001-0000-7000-8000-000000000001","replica":"a1b2c3d4","deps":[],"actor":{"agent":"test"},"op":"init","issue":null,"data":{"prefix":"ex"}}"#,
+        "\n",
+        r#"{"v":1,"id":"01900002-0000-7000-8000-000000000002","replica":"a1b2c3d4","deps":["01900001-0000-7000-8000-000000000001"],"actor":{"agent":"test"},"op":"create","issue":"01900002-0000-7000-8000-000000000002","data":{"key":"ex-whole","fields":{"title":"Whole","issue_type":"task","priority":2,"status":"open","updated_at":"2026-10-09T12:00:00Z"},"imported":true}}"#,
+        "\n",
+        r#"{"v":1,"id":"01900003-0000-7000-8000-000000000003","replica":"a1b2c3d4","deps":["01900002-0000-7000-8000-000000000002"],"actor":{"agent":"test"},"op":"create","issue":"01900003-0000-7000-8000-000000000003","data":{"key":"ex-half","fields":{"title":"Half","issue_type":"task","priority":2,"status":"open","updated_at":"2026-10-09T12:00:00.500Z"},"imported":true}}"#,
+        "\n",
+        r#"{"v":1,"id":"01900004-0000-7000-8000-000000000004","replica":"a1b2c3d4","deps":["01900003-0000-7000-8000-000000000003"],"actor":{"agent":"test"},"op":"create","issue":"01900004-0000-7000-8000-000000000004","data":{"key":"ex-offset","fields":{"title":"Offset","issue_type":"task","priority":2,"status":"open","updated_at":"2026-10-09T14:01:00+02:00"},"imported":true}}"#,
+        "\n",
+        r#"{"v":1,"id":"01900005-0000-7000-8000-000000000005","replica":"a1b2c3d4","deps":["01900004-0000-7000-8000-000000000004"],"actor":{"agent":"test"},"op":"close","issue":"01900002-0000-7000-8000-000000000002","data":{"reason":"first"}}"#,
+        "\n",
+        r#"{"v":1,"id":"01900009-0000-7000-8000-000000000009","replica":"a1b2c3d4","deps":["01900005-0000-7000-8000-000000000005"],"actor":{"agent":"test"},"op":"reopen","issue":"01900002-0000-7000-8000-000000000002","data":{"reason":"keep this note"}}"#,
+        "\n",
+        r#"{"v":1,"id":"0190000a-0000-7000-8000-00000000000a","replica":"b1b2c3d4","deps":["01900005-0000-7000-8000-000000000005"],"actor":{"agent":"test"},"op":"comment","issue":"01900003-0000-7000-8000-000000000003","data":{"text":"delay"}}"#,
+        "\n",
+        r#"{"v":1,"id":"01900006-0000-7000-8000-000000000006","replica":"b1b2c3d4","deps":["0190000a-0000-7000-8000-00000000000a"],"actor":{"agent":"test"},"op":"close","issue":"01900002-0000-7000-8000-000000000002","data":{"reason":"skewed losing close"}}"#,
+        "\n"
+    );
+    j.add_segment(raw.as_bytes(), "a1b2c3d4", "test");
+    assert!(j.invalid.is_empty(), "{:?}", j.invalid);
+    let st = replay(j).expect("replays");
+
+    let mut items = vec![
+        st.resolve("ex-whole").unwrap(),
+        st.resolve("ex-half").unwrap(),
+        st.resolve("ex-offset").unwrap(),
+    ];
+    sort_recent(&mut items);
+    assert_eq!(
+        items.iter().map(|i| i.key()).collect::<Vec<_>>(),
+        ["ex-offset", "ex-half", "ex-whole"]
+    );
+
+    let target = st.resolve("ex-whole").unwrap();
+    assert_eq!(target.status(), "open");
+    let note = target
+        .hydrated()
+        .unwrap()
+        .reopen_reason()
+        .expect("winning reopen note survives later losing close");
+    assert_eq!(note.reason, "keep this note");
+    let reopen_id = EventId::parse("01900009-0000-7000-8000-000000000009").unwrap();
+    assert_eq!(
+        st.status_event_reason(target, reopen_id).as_deref(),
+        Some("keep this note")
+    );
+}

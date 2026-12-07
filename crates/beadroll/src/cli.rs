@@ -262,18 +262,8 @@ fn execute(
         }
         Parsed::Usage(usage) => return Err(Failure::usage(usage.message, usage.usage)),
     };
-    if ns.spec.scope == Scope::Home {
-        let args = recap::args(&ns, output_mode, &settings.clock)?;
-        let recapped = commands::recap(&Arc::new(settings), &args)?;
-        let answer = Answer {
-            result: recapped.outcome.result,
-            lines: recapped.outcome.lines,
-        };
-        let text = rendered(answer, output_mode, colors)?;
-        return Ok(text.map(|text| Printed {
-            text,
-            delivered: recapped.delivered,
-        }));
+    if ns.spec.name == "schema" || ns.spec.scope == Scope::Home {
+        return run_home_or_schema(&ns, settings, output_mode, colors);
     }
     if ns.spec.name == "export"
         && output_mode == OutputMode::Json
@@ -330,6 +320,33 @@ fn execute(
     said_after_the_answer(notes, output_mode, colors, &mut answer);
     let text = rendered(answer, output_mode, colors)?;
     Ok(text.map(|text| Printed { text, delivered }))
+}
+
+fn run_home_or_schema(
+    ns: &Namespace,
+    settings: Settings,
+    output_mode: OutputMode,
+    colors: Colors,
+) -> Result<Option<Printed>, Failure> {
+    if ns.spec.name == "schema" {
+        let outcome = schema::run(ns.text("command_name"))?;
+        let answer = Answer {
+            result: outcome.result,
+            lines: outcome.lines,
+        };
+        return Ok(rendered(answer, output_mode, colors)?.map(Printed::from));
+    }
+    let args = recap::args(ns, output_mode, &settings.clock)?;
+    let recapped = commands::recap(&Arc::new(settings), &args)?;
+    let answer = Answer {
+        result: recapped.outcome.result,
+        lines: recapped.outcome.lines,
+    };
+    let text = rendered(answer, output_mode, colors)?;
+    Ok(text.map(|text| Printed {
+        text,
+        delivered: recapped.delivered,
+    }))
 }
 
 fn said_after_the_answer(

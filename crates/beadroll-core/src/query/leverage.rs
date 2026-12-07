@@ -1,3 +1,5 @@
+mod graph;
+
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -6,8 +8,10 @@ use crate::id::EventId;
 use crate::json::{Fields, Value};
 use crate::op::IntegerField;
 use crate::state::{Issue, State};
+use crate::time::parse_timestamp_nanos;
 
-use super::{BlockerLists, Readiness, strongly_connected};
+use super::Readiness;
+use graph::{build_relay_graph, compute_dag_metrics, compute_epic_remaining, compute_epics};
 
 const BITSET_NODE_CAP: usize = 4096;
 
@@ -58,6 +62,7 @@ pub struct EpicProgress {
     pub total: usize,
     pub ready: usize,
     pub held: usize,
+    pub blocked: bool,
 }
 
 impl EpicProgress {
@@ -66,7 +71,7 @@ impl EpicProgress {
     }
 
     pub fn ready_to_close(&self) -> bool {
-        self.total > 0 && self.done == self.total
+        self.total > 0 && self.done == self.total && !self.blocked
     }
 
     pub fn to_value(&self) -> Value {
@@ -138,7 +143,7 @@ pub struct Leverage<'a> {
     readiness: Readiness<'a>,
     active: Vec<&'a Issue>,
     active_by_uid: HashMap<EventId, usize>,
-    waiters: Vec<Vec<usize>>,
+    edges: Vec<Vec<usize>>,
     effective_priority: Vec<IntegerField>,
     unblocks_now: Vec<usize>,
     unblocks_transitive: Option<Vec<usize>>,
@@ -213,64 +218,77 @@ impl<'a> Leverage<'a> {
     }
 
     pub fn bottlenecks(&self, scope: Option<&BTreeSet<EventId>>) -> Vec<Bottleneck<'a>> {
-        let mut out: Vec<Bottleneck<'a>> = Vec::new();
+        let real_count = self.active.len();
+        let mut out: Vec<(usize, Bottleneck<'a>)> = Vec::new();
         for (root_at, &blocker) in self.active.iter().enumerate() {
-            if self.readiness.is_blocked(blocker) || self.waiters[root_at].is_empty() {
+            if self.readiness.is_blocked(blocker) || self.edges[root_at].is_empty() {
                 continue;
             }
             let mut seen = HashSet::from([root_at]);
-            let mut stack = self.waiters[root_at].clone();
+            let mut stack = self.edges[root_at].clone();
             let mut blocked: Vec<&'a Issue> = Vec::new();
             while let Some(node) = stack.pop() {
                 if !seen.insert(node) {
                     continue;
                 }
-                let issue = self.active[node];
-                if !self.readiness.is_blocked(issue) {
-                    continue;
+                if node < real_count {
+                    let issue = self.active[node];
+                    if !self.readiness.is_blocked(issue) {
+                        continue;
+                    }
+                    if scope.is_none_or(|allowed| allowed.contains(&issue.uid())) {
+                        blocked.push(issue);
+                    }
                 }
-                if scope.is_none_or(|allowed| allowed.contains(&issue.uid())) {
-                    blocked.push(issue);
-                }
-                stack.extend(self.waiters[node].iter().copied());
+                stack.extend(self.edges[node].iter().copied());
             }
             if !blocked.is_empty() {
                 blocked.sort_by(|a, b| a.key().cmp(b.key()));
-                out.push(Bottleneck { blocker, blocked });
+                out.push((root_at, Bottleneck { blocker, blocked }));
             }
         }
-        out.sort_by(|a, b| {
+        out.sort_by(|(ia, a), (ib, b)| {
             (Reverse(a.blocked.len()).cmp(&Reverse(b.blocked.len())))
-                .then_with(|| {
-                    self.of(a.blocker)
-                        .effective_priority
-                        .cmp(&self.of(b.blocker).effective_priority)
-                })
+                .then_with(|| self.effective_priority[*ia].cmp(&self.effective_priority[*ib]))
                 .then_with(|| a.blocker.key().cmp(b.blocker.key()))
         });
-        out
+        out.into_iter().map(|(_, b)| b).collect()
     }
 
     fn bfs_reachable(&self, start: usize) -> usize {
+        let real_count = self.active.len();
         let mut seen = HashSet::from([start]);
-        let mut stack = self.waiters.get(start).cloned().unwrap_or_default();
+        let mut stack = self.edges.get(start).cloned().unwrap_or_default();
+        let mut reached = 0usize;
         while let Some(node) = stack.pop() {
-            if seen.insert(node)
-                && let Some(next) = self.waiters.get(node)
-            {
-                stack.extend(next.iter().copied());
+            if seen.insert(node) {
+                if node < real_count {
+                    reached += 1;
+                }
+                if let Some(next) = self.edges.get(node) {
+                    stack.extend(next.iter().copied());
+                }
             }
         }
-        seen.len().saturating_sub(1)
+        reached
     }
 }
 
 pub fn sort_recent(items: &mut [&Issue]) {
-    items.sort_by(|a, b| {
-        (Reverse(a.updated_at()).cmp(&Reverse(b.updated_at())))
+    let mut keyed: Vec<(Option<i128>, &Issue)> = items
+        .iter()
+        .map(|&issue| (parse_timestamp_nanos(issue.updated_at()), issue))
+        .collect();
+    keyed.sort_by(|(ta, a), (tb, b)| {
+        Reverse(*ta)
+            .cmp(&Reverse(*tb))
+            .then_with(|| Reverse(a.updated_at()).cmp(&Reverse(b.updated_at())))
             .then_with(|| a.priority().cmp(&b.priority()))
             .then_with(|| a.key().cmp(b.key()))
     });
+    for (slot, (_, issue)) in items.iter_mut().zip(keyed) {
+        *slot = issue;
+    }
 }
 
 fn compare_leverage(
@@ -304,246 +322,18 @@ fn created(issue: &Issue) -> &str {
         .unwrap_or_default()
 }
 
-struct GraphBuild<'a> {
-    active: Vec<&'a Issue>,
-    active_by_uid: HashMap<EventId, usize>,
-    waiters: Vec<Vec<usize>>,
-    unblocks_now: Vec<usize>,
-}
-
-fn build_waiter_graph<'a>(state: &'a State, lists: &BlockerLists<'a>) -> GraphBuild<'a> {
-    let active: Vec<&Issue> = state.issues().filter(|i| !state.is_done(i)).collect();
-    let active_by_uid: HashMap<EventId, usize> = active
-        .iter()
-        .enumerate()
-        .map(|(at, issue)| (issue.uid(), at))
-        .collect();
-    let mut waiters = vec![Vec::new(); active.len()];
-    let mut unblocks_now = vec![0usize; active.len()];
-    for (v_at, issue) in active.iter().enumerate() {
-        let blockers = lists.of(issue);
-        let active_blockers: Vec<usize> = blockers
-            .iter()
-            .filter_map(|b| active_by_uid.get(&b.uid()).copied())
-            .filter(|&u_at| u_at != v_at)
-            .collect();
-        if active_blockers.len() == 1
-            && blockers.len() == 1
-            && let Some(count) = unblocks_now.get_mut(active_blockers[0])
-        {
-            *count += 1;
-        }
-        for u_at in active_blockers {
-            if let Some(row) = waiters.get_mut(u_at) {
-                row.push(v_at);
-            }
-        }
-    }
-    for row in &mut waiters {
-        row.sort_unstable();
-        row.dedup();
-    }
-    GraphBuild {
-        active,
-        active_by_uid,
-        waiters,
-        unblocks_now,
-    }
-}
-
-struct DagMetrics {
-    effective_priority: Vec<IntegerField>,
-    unblocks_transitive: Option<Vec<usize>>,
-    downstream_depth: Vec<usize>,
-}
-
-struct Condensed {
-    sccs: Vec<Vec<usize>>,
-    assigned: Vec<usize>,
-    edges: Vec<Vec<usize>>,
-}
-
-fn condense_sccs(count: usize, waiters: &[Vec<usize>]) -> Condensed {
-    let nodes: Vec<usize> = (0..count).collect();
-    let mut sccs = strongly_connected(&nodes, &|&at| waiters.get(at).cloned().unwrap_or_default());
-    let mut assigned = vec![usize::MAX; count];
-    for (scc_id, members) in sccs.iter().enumerate() {
-        for &node in members {
-            if let Some(slot) = assigned.get_mut(node) {
-                *slot = scc_id;
-            }
-        }
-    }
-    for (node, slot) in assigned.iter_mut().enumerate() {
-        if *slot == usize::MAX {
-            *slot = sccs.len();
-            sccs.push(vec![node]);
-        }
-    }
-    let mut edges: Vec<Vec<usize>> = vec![Vec::new(); sccs.len()];
-    for (u, targets) in waiters.iter().enumerate() {
-        let from = assigned[u];
-        for &v in targets {
-            let to = assigned[v];
-            if from != to {
-                edges[from].push(to);
-            }
-        }
-    }
-    for row in &mut edges {
-        row.sort_unstable();
-        row.dedup();
-    }
-    Condensed {
-        sccs,
-        assigned,
-        edges,
-    }
-}
-
-fn compute_dag_metrics(active: &[&Issue], waiters: &[Vec<usize>]) -> DagMetrics {
-    let count = active.len();
-    let Condensed {
-        sccs,
-        assigned,
-        edges,
-    } = condense_sccs(count, waiters);
-    let scc_count = sccs.len();
-    let order = topo_bottom_up(scc_count, &edges);
-    let mut scc_prio: Vec<IntegerField> = sccs
-        .iter()
-        .map(|members| {
-            members
-                .iter()
-                .map(|&n| active[n].priority())
-                .min()
-                .unwrap_or_else(|| IntegerField::from(2))
-        })
-        .collect();
-    let mut scc_depth = vec![0usize; scc_count];
-    let words = if count <= BITSET_NODE_CAP {
-        count.div_ceil(64)
-    } else {
-        0
-    };
-    let mut bits: Vec<Vec<u64>> = vec![vec![0u64; words]; if words > 0 { scc_count } else { 0 }];
-    for &scc in &order {
-        if words > 0 {
-            for &node in &sccs[scc] {
-                bits[scc][node / 64] |= 1u64 << (node % 64);
-            }
-        }
-        for &down in &edges[scc] {
-            if scc_prio[down] < scc_prio[scc] {
-                scc_prio[scc] = scc_prio[down].clone();
-            }
-            scc_depth[scc] = scc_depth[scc].max(scc_depth[down].saturating_add(1));
-            if words > 0 {
-                let down_bits = bits[down].clone();
-                for (dst, src) in bits[scc].iter_mut().zip(down_bits) {
-                    *dst |= src;
-                }
-            }
-        }
-    }
-    let effective_priority = (0..count).map(|n| scc_prio[assigned[n]].clone()).collect();
-    let downstream_depth = (0..count).map(|n| scc_depth[assigned[n]]).collect();
-    let unblocks_transitive = (words > 0).then(|| {
-        (0..count)
-            .map(|n| {
-                let reached: usize = bits[assigned[n]]
-                    .iter()
-                    .map(|w| w.count_ones() as usize)
-                    .sum();
-                reached.saturating_sub(1)
-            })
-            .collect()
-    });
-    DagMetrics {
-        effective_priority,
-        unblocks_transitive,
-        downstream_depth,
-    }
-}
-
-fn topo_bottom_up(count: usize, edges: &[Vec<usize>]) -> Vec<usize> {
-    let mut state = vec![0u8; count];
-    let mut order = Vec::with_capacity(count);
-    for start in 0..count {
-        if state[start] != 0 {
-            continue;
-        }
-        let mut stack = vec![(start, 0usize)];
-        state[start] = 1;
-        while let Some((node, next)) = stack.last_mut() {
-            let current = *node;
-            if let Some(&child) = edges[current].get(*next) {
-                *next += 1;
-                if state[child] == 0 {
-                    state[child] = 1;
-                    stack.push((child, 0));
-                }
-            } else {
-                state[current] = 2;
-                order.push(current);
-                stack.pop();
-            }
-        }
-    }
-    order
-}
-
-fn compute_epic_remaining(
-    state: &State,
-    epics: &[EpicProgress],
-    graph: &GraphBuild<'_>,
-) -> Vec<Option<usize>> {
-    let mut out = vec![None; graph.active.len()];
-    if epics.is_empty() {
-        return out;
-    }
-    let mut ordered: Vec<(EventId, usize)> = epics.iter().map(|e| (e.uid, e.remaining())).collect();
-    ordered.sort_by_key(|&(_, rem)| rem);
-    let mut done_visited: HashSet<EventId> = HashSet::new();
-    for (epic_uid, rem) in ordered {
-        let mut stack: Vec<EventId> = state.children(epic_uid).to_vec();
-        while let Some(child_uid) = stack.pop() {
-            if child_uid == epic_uid {
-                continue;
-            }
-            if let Some(&at) = graph.active_by_uid.get(&child_uid) {
-                if out[at].is_some() {
-                    continue;
-                }
-                out[at] = Some(rem);
-                stack.extend(state.children(child_uid).iter().copied());
-            } else if done_visited.insert(child_uid) {
-                stack.extend(state.children(child_uid).iter().copied());
-            }
-        }
-    }
-    out
-}
-
 impl State {
     pub fn leverage(&self) -> Leverage<'_> {
         let readiness = self.readiness();
-        let lists = self.blocker_lists();
-        let graph = build_waiter_graph(self, &lists);
-        let dag = compute_dag_metrics(&graph.active, &graph.waiters);
-        let mut epics: Vec<EpicProgress> = graph
-            .active
-            .iter()
-            .filter(|issue| issue.issue_type() == "epic")
-            .filter_map(|issue| self.epic_progress_of(issue.uid(), &readiness))
-            .collect();
-        epics.sort_by(|a, b| a.priority.cmp(&b.priority).then_with(|| a.id.cmp(&b.id)));
+        let graph = build_relay_graph(self);
+        let dag = compute_dag_metrics(&graph.active, &graph.edges);
+        let epics = compute_epics(self, &graph.active, &readiness);
         let epic_remaining = compute_epic_remaining(self, &epics, &graph);
         Leverage {
             readiness,
             active: graph.active,
             active_by_uid: graph.active_by_uid,
-            waiters: graph.waiters,
+            edges: graph.edges,
             effective_priority: dag.effective_priority,
             unblocks_now: graph.unblocks_now,
             unblocks_transitive: dag.unblocks_transitive,
@@ -584,6 +374,7 @@ impl State {
             total: descendants.len(),
             ready,
             held,
+            blocked: readiness.is_blocked(epic),
         })
     }
 

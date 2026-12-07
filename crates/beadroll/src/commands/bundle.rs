@@ -7,7 +7,7 @@ use beadroll_core::json::{Fields, Value};
 use beadroll_core::query::blocking;
 use beadroll_core::state::{Issue, State};
 use beadroll_core::text::str_of;
-use beadroll_store::{current_branch, view_outline};
+use beadroll_store::{current_branch, recent_commits, view_outline};
 
 use super::show::{ShownItem, lines_of_shown};
 use super::{
@@ -72,6 +72,9 @@ pub(crate) fn context_uids(st: &State, uid: EventId) -> Vec<EventId> {
         if let Some(pred) = st.target(edge.to()) {
             add(pred.uid());
         }
+    }
+    for blocker in st.blocker_lists_for(&[issue]).of(issue) {
+        add(blocker.uid());
     }
     let dependents = st.dependents_of([issue]);
     for (dep, _) in dependents.of(issue).unwrap_or_default() {
@@ -217,6 +220,7 @@ fn build_predecessors(st: &State, issue: &Issue) -> Result<Vec<SectionRow>, Fail
         .filter(|e| blocking(e.kind()))
         .filter_map(|e| st.target(e.to()))
         .collect();
+    preds.extend(st.blocker_lists_for(&[issue]).of(issue));
     preds.sort_by(|a, b| a.key().cmp(b.key()));
     preds.dedup_by_key(|i| i.uid());
     let mut rows = Vec::new();
@@ -367,32 +371,10 @@ struct GitInfo {
 fn local_git_context(ctx: &Context<'_>, issue: &Issue) -> Option<GitInfo> {
     let branch = current_branch(&ctx.ws.settings);
     let tip = issue.last_tip();
-    let mut commits: Vec<String> = Vec::new();
-    if let Some(tip) = tip {
-        let out = ctx
-            .ws
-            .settings
-            .git
-            .git([
-                "log",
-                "--oneline",
-                "-n",
-                "5",
-                "--end-of-options",
-                tip.commit,
-            ])
-            .run()
-            .ok();
-        if let Some(out) = out.filter(|o| o.success()) {
-            commits = out
-                .stdout_text()
-                .lines()
-                .map(str::trim)
-                .filter(|l| !l.is_empty())
-                .map(str::to_owned)
-                .collect();
-        }
-    }
+    let commits = match tip {
+        Some(tip) => recent_commits(&ctx.ws.settings, tip.commit, 5),
+        None => Vec::new(),
+    };
     if branch.is_none() && commits.is_empty() {
         return None;
     }

@@ -22,8 +22,38 @@ pub struct Unseen {
 }
 
 pub fn placed_frontier(journal: SettledJournal<'_>) -> Vec<EventId> {
-    let (ordered, _) = causal_order(journal);
-    frontier(journal, &ordered)
+    let order = crate::order::Order::of(journal);
+    frontier_indices(journal, &order.ordered)
+}
+
+pub(crate) fn frontier_indices(journal: SettledJournal<'_>, ordered: &[usize]) -> Vec<EventId> {
+    let events = journal.events();
+    let mut built_on = vec![false; events.len()];
+    for &at in ordered {
+        let Some((id, event)) = events.get_index(at) else {
+            continue;
+        };
+        if journal.quarantined().contains_key(id) {
+            continue;
+        }
+        for dep_at in event
+            .deps()
+            .iter()
+            .filter_map(|dep| events.get_index_of(dep))
+        {
+            if let Some(flag) = built_on.get_mut(dep_at) {
+                *flag = true;
+            }
+        }
+    }
+    let mut heads: Vec<EventId> = ordered
+        .iter()
+        .copied()
+        .filter(|&at| !built_on.get(at).copied().unwrap_or(true))
+        .filter_map(|at| events.get_index(at).map(|(id, _)| *id))
+        .collect();
+    heads.sort_unstable();
+    heads
 }
 
 pub fn unseen(journal: SettledJournal<'_>, window: Window<'_>) -> Unseen {

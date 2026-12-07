@@ -139,7 +139,7 @@ fn new_issue(event: &Doing<'_>, create: &Create, key: String, who: &str, when: &
         claim: None,
         claim_generation: Int::from(0),
         claim_history: Vec::new(),
-        reopen_reason: None,
+        reopen_notes: BTreeMap::new(),
         provisional_claims: Vec::new(),
         released_offline: Vec::new(),
         lost_claims: Vec::new(),

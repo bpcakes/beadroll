@@ -30,7 +30,7 @@ pub struct Issue {
     pub(crate) claim: Option<Box<Claim>>,
     pub(crate) claim_generation: Int,
     pub(crate) claim_history: Vec<EndedClaim>,
-    pub(crate) reopen_reason: Option<ReopenNote>,
+    pub(crate) reopen_notes: BTreeMap<EventId, ReopenNote>,
     pub(crate) provisional_claims: Vec<Provisional>,
     pub(crate) released_offline: Vec<Provisional>,
     pub(crate) lost_claims: Vec<LostClaim>,
@@ -212,7 +212,12 @@ impl Issue {
     }
 
     pub(crate) fn reopen_reason(&self) -> Option<&ReopenNote> {
-        self.reopen_reason.as_ref()
+        let (win_id, _) = self.reg.get(&Field::Status)?.last()?;
+        self.reopen_notes.get(win_id)
+    }
+
+    pub(crate) fn reopen_note_for(&self, event: EventId) -> Option<&ReopenNote> {
+        self.reopen_notes.get(&event)
     }
 
     pub fn last_ended(&self) -> Option<Ended> {
@@ -239,9 +244,9 @@ impl Issue {
         self.texts_changed();
     }
 
-    pub(crate) fn reopened(&mut self, note: Option<ReopenNote>) {
-        if self.reopen_reason != note {
-            self.reopen_reason = note;
+    pub(crate) fn note_reopen(&mut self, note: ReopenNote) {
+        if self.reopen_notes.get(&note.event) != Some(&note) {
+            self.reopen_notes.insert(note.event, note);
             self.texts_changed();
         }
     }

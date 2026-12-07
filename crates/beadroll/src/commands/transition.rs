@@ -72,13 +72,25 @@ impl From<TransitionItem> for Value {
     }
 }
 
+struct CloseCandidates {
+    closed: Vec<EventId>,
+    unblocked: Vec<EventId>,
+    epics: BTreeSet<EventId>,
+}
+
+impl CloseCandidates {
+    fn has_any(&self) -> bool {
+        !self.unblocked.is_empty() || !self.epics.is_empty()
+    }
+}
+
 struct WrittenTransition {
     items: Vec<TransitionItem>,
     ended: bool,
     named: Vec<NamedClaim>,
     unchanged: Vec<bool>,
     plan: Plan,
-    before_ready: Option<HashSet<EventId>>,
+    close_candidates: Option<CloseCandidates>,
     unblocked: Vec<Brief>,
     epic_progress: Vec<EpicProgress>,
 }
@@ -137,13 +149,13 @@ pub(crate) fn transition(
     let (mut written, spent) = writing_spent(ctx.ws, ctx.actor, |tx| {
         write_transition(tx, ctx, op, words, args, &targets)
     })?;
-    let (spent, warning) = if written.ended {
+    let (spent, warning, exchanged) = if written.ended {
         match publish_first(ctx.ws, args.network, args.remote.as_deref(), spent) {
-            Published::Unsent { held, warning } => (Some(held), warning),
-            Published::Exchanged { warning } => (None, warning),
+            Published::Unsent { held, warning } => (Some(held), warning, false),
+            Published::Exchanged { warning } => (None, warning, true),
         }
     } else {
-        (Some(spent), None)
+        (Some(spent), None, false)
     };
     let mut notes = Vec::new();
     let spent = if let Some(warning) = &warning {
@@ -151,11 +163,23 @@ pub(crate) fn transition(
         for item in &mut written.items {
             item.unpublished = Some(warning.clone());
         }
+        finalize_close_feedback(
+            ctx,
+            &mut written,
+            spent.as_ref().and_then(|s| s.state()),
+            &[],
+        )?;
         spent
-    } else if !written.named.is_empty() {
-        after_releasing(spent, || superseded(ctx, op, &mut written, &mut notes))?;
+    } else if !written.named.is_empty() || (exchanged && has_close_candidates(&written)) {
+        after_releasing(spent, || post_exchange(ctx, op, &mut written, &mut notes))?;
         None
     } else {
+        finalize_close_feedback(
+            ctx,
+            &mut written,
+            spent.as_ref().and_then(|s| s.state()),
+            &[],
+        )?;
         spent
     };
     let mut lines = answer(
@@ -194,8 +218,13 @@ fn write_transition(
     let me = ctx.actor.label(tx.replica());
     let st = tx.state()?;
     need_tracker(st)?;
-    let before_ready = (op == Transition::Close).then(|| st.ready_uids());
     let mut plan = plan(st, targets, args)?;
+    let will_close = op == Transition::Close
+        && plan
+            .issues
+            .iter()
+            .any(|&uid| st.issue(uid).is_some_and(|i| !already(st, i, words.status)));
+    let before_ready = will_close.then(|| st.ready_uids());
     if args.recursive && !args.force {
         let subtree: Vec<EventId> = plan.issues.iter().chain(&plan.left).copied().collect();
         refuse_claimed(st, &subtree, &me)?;
@@ -237,24 +266,27 @@ fn write_transition(
         return Err(failure);
     }
     let after_st = tx.state()?;
-    let (unblocked, epic_progress) = match &before_ready {
-        Some(before) => close_effects(after_st, before, &plan.issues),
-        None => (Vec::new(), Vec::new()),
-    };
-    let mut items = items_of(after_st, &plan.issues)?;
-    if let Some(last) = items.last_mut() {
-        last.unblocked = unblocked.clone();
-        last.epic_progress = epic_progress.clone();
-    }
+    let close_candidates = before_ready.and_then(|before| {
+        let actually_closed: Vec<EventId> = plan
+            .issues
+            .iter()
+            .copied()
+            .zip(&decided.unchanged)
+            .filter_map(|(uid, &was_unchanged)| (!was_unchanged).then_some(uid))
+            .collect();
+        (!actually_closed.is_empty())
+            .then(|| collect_close_candidates(after_st, &before, actually_closed))
+    });
+    let items = items_of(after_st, &plan.issues)?;
     Ok(WrittenTransition {
         items,
         ended: decided.ended,
         named: decided.named,
         unchanged: decided.unchanged,
         plan,
-        before_ready,
-        unblocked,
-        epic_progress,
+        close_candidates,
+        unblocked: Vec::new(),
+        epic_progress: Vec::new(),
     })
 }
 
@@ -433,14 +465,56 @@ fn answer(
     lines
 }
 
-fn superseded(
+fn has_close_candidates(written: &WrittenTransition) -> bool {
+    written
+        .close_candidates
+        .as_ref()
+        .is_some_and(CloseCandidates::has_any)
+}
+
+fn collect_close_candidates(
+    st: &State,
+    before_ready: &HashSet<EventId>,
+    closed: Vec<EventId>,
+) -> CloseCandidates {
+    let closed_set: HashSet<EventId> = closed.iter().copied().collect();
+    let readiness = st.readiness();
+    let unblocked: Vec<EventId> = st
+        .issues()
+        .filter(|issue| {
+            !closed_set.contains(&issue.uid())
+                && !before_ready.contains(&issue.uid())
+                && st.is_ready(&readiness, issue)
+        })
+        .map(Issue::uid)
+        .collect();
+    let mut epics: BTreeSet<EventId> = BTreeSet::new();
+    for &uid in &closed {
+        for epic in st.ancestor_epics(uid) {
+            if !closed_set.contains(&epic.uid()) && !st.is_done(epic) {
+                epics.insert(epic.uid());
+            }
+        }
+    }
+    CloseCandidates {
+        closed,
+        unblocked,
+        epics,
+    }
+}
+
+fn post_exchange(
     ctx: &Context<'_>,
     op: Transition,
     written: &mut WrittenTransition,
     notes: &mut Vec<String>,
 ) -> Result<(), Failure> {
-    let uids = written.named.iter().map(|entry| entry.issue);
-    let st = texts_in(ctx.ws, view_outline(ctx.ws)?, uids)?;
+    let st = if written.named.is_empty() {
+        view_outline(ctx.ws)?
+    } else {
+        let uids = written.named.iter().map(|entry| entry.issue);
+        texts_in(ctx.ws, view_outline(ctx.ws)?, uids)?
+    };
     let mut lost = Vec::new();
     for entry in &written.named {
         if let Some(issue) = st.issue(entry.issue)
@@ -452,77 +526,91 @@ fn superseded(
             lost.push(entry.issue);
         }
     }
-    if lost.is_empty() {
-        return Ok(());
-    }
-    written.items = items_of(&st, &written.plan.issues)?;
-    for (item, uid) in written.items.iter_mut().zip(&written.plan.issues) {
-        if lost.contains(uid) {
-            let text = format!(
-                "another owner took over before this {} reached the remote; it is ignored",
-                op.op().as_str()
-            );
-            notes.push(format!(
-                "! {}: {text} (see `bead show`, under stale)",
-                item.brief.id
-            ));
-            item.superseded = Some(text);
+    if !lost.is_empty() {
+        written.items = items_of(&st, &written.plan.issues)?;
+        for (item, uid) in written.items.iter_mut().zip(&written.plan.issues) {
+            if lost.contains(uid) {
+                let text = format!(
+                    "another owner took over before this {} reached the remote; it is ignored",
+                    op.op().as_str()
+                );
+                notes.push(format!(
+                    "! {}: {text} (see `bead show`, under stale)",
+                    item.brief.id
+                ));
+                item.superseded = Some(text);
+            }
         }
     }
     if op == Transition::Close {
-        let kept: Vec<EventId> = written
-            .plan
-            .issues
-            .iter()
-            .copied()
-            .filter(|uid| !lost.contains(uid))
-            .collect();
-        let (unblocked, epic_progress) = match (&written.before_ready, kept.is_empty()) {
-            (Some(before), false) => close_effects(&st, before, &kept),
-            _ => (Vec::new(), Vec::new()),
-        };
-        if let Some(last) = written.items.last_mut() {
-            last.unblocked = unblocked.clone();
-            last.epic_progress = epic_progress.clone();
-        }
-        written.unblocked = unblocked;
-        written.epic_progress = epic_progress;
+        apply_close_feedback(&st, written, &lost);
     }
     Ok(())
 }
 
-fn close_effects(
-    st: &State,
-    before_ready: &HashSet<EventId>,
-    closed: &[EventId],
-) -> (Vec<Brief>, Vec<EpicProgress>) {
-    let closed_set: HashSet<EventId> = closed.iter().copied().collect();
-    let leverage = st.leverage();
-    let readiness = leverage.readiness();
-    let mut newly_ready: Vec<&Issue> = st
-        .issues()
-        .filter(|issue| {
-            !closed_set.contains(&issue.uid())
-                && !before_ready.contains(&issue.uid())
-                && st.is_ready(readiness, issue)
-        })
+fn finalize_close_feedback(
+    ctx: &Context<'_>,
+    written: &mut WrittenTransition,
+    cached_state: Option<&State>,
+    lost: &[EventId],
+) -> Result<(), Failure> {
+    if !has_close_candidates(written) {
+        return Ok(());
+    }
+    match cached_state {
+        Some(st) => apply_close_feedback(st, written, lost),
+        None => {
+            let st = view_outline(ctx.ws)?;
+            apply_close_feedback(&st, written, lost);
+        }
+    }
+    Ok(())
+}
+
+fn apply_close_feedback(st: &State, written: &mut WrittenTransition, lost: &[EventId]) {
+    let Some(candidates) = &written.close_candidates else {
+        return;
+    };
+    let kept_closed: Vec<EventId> = candidates
+        .closed
+        .iter()
+        .copied()
+        .filter(|uid| !lost.contains(uid))
         .collect();
-    leverage.sort(&mut newly_ready, SortOrder::Leverage);
+    if kept_closed.is_empty() {
+        return;
+    }
+    let kept_set: HashSet<EventId> = kept_closed.iter().copied().collect();
+    let readiness = st.readiness();
+    let mut newly_ready: Vec<&Issue> = candidates
+        .unblocked
+        .iter()
+        .filter_map(|uid| st.issue(*uid))
+        .filter(|issue| !kept_set.contains(&issue.uid()) && st.is_ready(&readiness, issue))
+        .collect();
+    if newly_ready.len() > 1 {
+        st.leverage().sort(&mut newly_ready, SortOrder::Leverage);
+    }
     let unblocked: Vec<Brief> = newly_ready.into_iter().map(|i| st.brief(i)).collect();
     let mut epic_uids: BTreeSet<EventId> = BTreeSet::new();
-    for &uid in closed {
+    for &uid in &kept_closed {
         for epic in st.ancestor_epics(uid) {
-            if !closed_set.contains(&epic.uid()) && !st.is_done(epic) {
+            if !kept_set.contains(&epic.uid()) && !st.is_done(epic) {
                 epic_uids.insert(epic.uid());
             }
         }
     }
     let mut epics: Vec<EpicProgress> = epic_uids
         .into_iter()
-        .filter_map(|uid| st.epic_progress_of(uid, readiness))
+        .filter_map(|uid| st.epic_progress_of(uid, &readiness))
         .collect();
     epics.sort_by(|a, b| a.id.cmp(&b.id));
-    (unblocked, epics)
+    if let Some(last) = written.items.last_mut() {
+        last.unblocked = unblocked.clone();
+        last.epic_progress = epics.clone();
+    }
+    written.unblocked = unblocked;
+    written.epic_progress = epics;
 }
 
 fn append_close_feedback(

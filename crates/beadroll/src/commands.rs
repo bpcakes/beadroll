@@ -189,6 +189,13 @@ impl Outcome {
         }
     }
 
+    pub(crate) fn settled(self) -> Outcome {
+        Outcome {
+            settled: true,
+            ..self
+        }
+    }
+
     pub(crate) fn answered_from(self, state: State) -> Outcome {
         Outcome {
             held: Some(Box::new(state)),

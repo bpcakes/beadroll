@@ -310,14 +310,21 @@ fn actor_matches(
     } else {
         String::new()
     };
+    let present = |v: &Value| match v {
+        Value::Null => String::new(),
+        other => str_of(other),
+    };
+    let agent = present(&event.agent);
+    let thread = present(&event.thread);
+    let name = present(&event.name);
     [
         canonical.as_str(),
         aliased.as_str(),
         event.machine.as_str(),
         alias,
-        &str_of(&event.agent),
-        &str_of(&event.thread),
-        &str_of(&event.name),
+        agent.as_str(),
+        thread.as_str(),
+        name.as_str(),
     ]
     .iter()
     .any(|part| !part.is_empty() && part.to_lowercase().contains(needle))

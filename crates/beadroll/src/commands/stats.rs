@@ -88,7 +88,7 @@ pub(crate) fn stats(ctx: &Context<'_>, args: &StatsArgs) -> Result<Outcome, Fail
         pub_info,
         st.integrity().len(),
     );
-    Ok(Outcome::new(result, lines).answered_from(st))
+    Ok(Outcome::new(result, lines).answered_from(st).settled())
 }
 
 fn tally_stats(st: &State, allowed: Option<&BTreeSet<EventId>>) -> Result<StatsCounts, Failure> {
