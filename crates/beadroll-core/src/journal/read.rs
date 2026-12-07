@@ -76,14 +76,18 @@ pub fn read_segment(data: &[u8], origin: &str, problems: Option<&mut Vec<Problem
     segment_lines(data, origin, problems, loads_line)
 }
 
-pub fn is_valid_segment_event_line(line: &[u8], replica: &str) -> bool {
+pub fn is_retained_segment_line(line: &[u8], replica: &str) -> bool {
     let trimmed = strip_bytes(line);
     if !trimmed.starts_with(b"{") {
         return false;
     }
-    json::deserialize::<Envelope>(line).is_ok_and(|envelope| {
-        envelope.problem().is_none() && envelope.replica.as_deref() == Some(replica)
-    })
+    let Ok(envelope) = json::deserialize::<Envelope>(line) else {
+        return false;
+    };
+    if envelope.id.is_none() {
+        return false;
+    }
+    envelope.problem().is_some() || envelope.replica.as_deref() == Some(replica)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

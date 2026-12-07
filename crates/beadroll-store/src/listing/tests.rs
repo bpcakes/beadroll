@@ -527,6 +527,14 @@ fn mixed_replica_and_unreadable_json_files_in_claims_are_surfaced() {
     assert!(text.contains("mixed.json"), "{text}");
     assert!(text.contains("0000aa01"), "{text}");
     assert!(text.contains("another replica"), "{text}");
+    assert!(
+        text.contains("do not move records into another replica's claims directory"),
+        "{text}"
+    );
+    assert!(
+        text.contains("whole verified attempts from a trusted journal or published commit"),
+        "{text}"
+    );
     std::fs::remove_file(&mixed).unwrap();
 
     let blocked = claims_dir.join("blocked.json");

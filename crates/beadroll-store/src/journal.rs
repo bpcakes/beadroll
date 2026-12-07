@@ -45,7 +45,7 @@ pub fn segment_files(ws: &Workspace) -> Result<Vec<PathBuf>, Error> {
             continue;
         };
         if is_replica_id(replica) && folder.is_dir() {
-            out.extend(paths::replica_segments(&folder, replica)?);
+            out.extend(paths::replica_segments(ws, &folder, replica)?);
         }
     }
     Ok(out)
@@ -178,7 +178,7 @@ pub(super) fn ends_whole(path: &Path) -> Result<bool, Error> {
 
 pub fn active_segment(ws: &Workspace, replica: &str) -> Result<PathBuf, Error> {
     let folder = paths::validated_replica_folder(ws, replica)?;
-    let segments = paths::replica_segments(&folder, replica)?;
+    let segments = paths::replica_segments(ws, &folder, replica)?;
     active_segment_in(ws, &folder, &segments)
 }
 
@@ -229,7 +229,7 @@ pub fn append_events(
     events: impl IntoIterator<Item = impl Borrow<Value>>,
 ) -> Result<(), Error> {
     let folder = paths::validated_replica_folder(ws, replica)?;
-    let segments = paths::replica_segments(&folder, replica)?;
+    let segments = paths::replica_segments(ws, &folder, replica)?;
     for segment in &segments {
         repair_tail(ws, segment)?;
     }

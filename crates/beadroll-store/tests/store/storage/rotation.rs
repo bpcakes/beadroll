@@ -276,7 +276,7 @@ fn misplaced_events_in_an_unnumbered_jsonl_file_are_surfaced_with_recovery_targe
 }
 
 #[test]
-fn misplaced_segment_recovery_preserves_order_and_surfaces_unreadable_files() {
+fn misplaced_segment_recovery_preserves_order_and_published_prefixes() {
     let root = tempfile::tempdir().unwrap();
     let ws = Workspace::new(
         crate::settings(root.path(), &[]),
@@ -318,6 +318,12 @@ fn misplaced_segment_recovery_preserves_order_and_surfaces_unreadable_files() {
         let ambiguous = segment_files(&ws).unwrap_err().to_string();
         assert!(ambiguous.contains("000001.jsonl"), "{ambiguous}");
         assert!(ambiguous.contains("preserve both files"), "{ambiguous}");
+        assert!(ambiguous.contains("published tip"), "{ambiguous}");
+        assert!(ambiguous.contains("JOURNAL_FORK"), "{ambiguous}");
+        assert!(
+            ambiguous.contains("unused ordered numbered segment"),
+            "{ambiguous}"
+        );
         assert!(!ambiguous.contains("000003.jsonl"), "{ambiguous}");
         std::fs::remove_file(&canonical_first).unwrap();
     }
@@ -332,10 +338,34 @@ fn misplaced_segment_recovery_preserves_order_and_surfaces_unreadable_files() {
         manual_order.contains("do not append it at the end"),
         "{manual_order}"
     );
-    std::fs::remove_file(&early).unwrap();
-    std::fs::remove_file(folder.join("000002.jsonl")).unwrap();
+    assert!(manual_order.contains("published tip"), "{manual_order}");
+    assert!(manual_order.contains("JOURNAL_FORK"), "{manual_order}");
+    assert!(
+        manual_order.contains("unused ordered numbered segment"),
+        "{manual_order}"
+    );
+}
 
-    // Unreadable excluded .jsonl files must surface an I/O error naming the file instead of being silently skipped.
+#[test]
+fn unreadable_excluded_jsonl_file_surfaces_io_error() {
+    let root = tempfile::tempdir().unwrap();
+    let ws = Workspace::new(
+        crate::settings(root.path(), &[]),
+        "rotation",
+        None,
+        None,
+        Object::new(),
+    )
+    .unwrap();
+    let replica = "0000aa01";
+    let folder = ws.events_dir.join(replica);
+    std::fs::create_dir_all(&folder).unwrap();
+    let created = Event::new(&id(2), "create")
+        .replica(replica)
+        .deps(&[&id(1)])
+        .data(json!({"key": "ex-1", "fields": {"title": "trapped"}}))
+        .json();
+    let bytes = encode_events([&created]).unwrap();
     let blocked = folder.join("notes.jsonl");
     std::fs::write(&blocked, &bytes).unwrap();
     std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o000)).unwrap();

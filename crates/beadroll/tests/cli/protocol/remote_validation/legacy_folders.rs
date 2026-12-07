@@ -607,3 +607,31 @@ fn duplicate_replica_directories_in_remote_tree_are_repaired_on_sync() {
         .collect();
     assert_eq!(machine_entries, ["000001.jsonl", "000002.jsonl"]);
 }
+
+#[test]
+fn non_canonical_directory_mode_in_remote_tree_is_repaired_on_sync() {
+    let sandbox = crate::sandbox();
+    let a = set_up(&sandbox);
+    let own = a.replica_id();
+    let tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let good_machine =
+        sandbox.origin_plumbing(&["rev-parse", &format!("{tip}:events/{own}")], None);
+    let raw_mode_events = raw_tree_entry("40755", own.as_bytes(), &good_machine);
+    let bad_mode_events = sandbox.origin_plumbing(
+        &["hash-object", "-t", "tree", "--literally", "-w", "--stdin"],
+        Some(&raw_mode_events),
+    );
+    let bad_mode_tip =
+        publish_events_tree_on(&sandbox, "refs/beads/journal", &tip, &bad_mode_events);
+    a.bead(["sync"]);
+    let fixed_mode_tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    assert_ne!(
+        fixed_mode_tip, bad_mode_tip,
+        "sync must repair non-040000 directory mode"
+    );
+    let events_mode = sandbox.origin_plumbing(&["ls-tree", "refs/beads/journal:events"], None);
+    assert!(
+        events_mode.starts_with(&format!("040000 tree {good_machine}\t{own}")),
+        "{events_mode}"
+    );
+}

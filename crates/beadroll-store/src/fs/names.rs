@@ -50,6 +50,15 @@ pub struct ExactEntryCache {
 
 impl ExactEntryCache {
     pub fn check(&mut self, parent: &Path, expected: &str) -> Result<EntryPresence, Error> {
+        self.check_with(parent, expected, target_exists)
+    }
+
+    fn check_with(
+        &mut self,
+        parent: &Path,
+        expected: &str,
+        mut probe: impl FnMut(&Path) -> Result<bool, Error>,
+    ) -> Result<EntryPresence, Error> {
         if !self.dirs.contains_key(parent) {
             let loaded = read_dir_names(parent)?;
             self.dirs.insert(parent.to_path_buf(), loaded);
@@ -62,7 +71,7 @@ impl ExactEntryCache {
             Lookup::Conflict(other) => Err(case_conflict_error(parent, expected, other)),
             Lookup::Absent => {
                 let target = parent.join(expected);
-                if !target_exists(&target)? {
+                if !probe(&target)? {
                     return Ok(EntryPresence::Absent);
                 }
                 let refreshed = read_dir_names(parent)?;
@@ -74,7 +83,7 @@ impl ExactEntryCache {
                     Lookup::Present => Ok(EntryPresence::Present),
                     Lookup::Conflict(other) => Err(case_conflict_error(parent, expected, other)),
                     Lookup::Absent => {
-                        if target_exists(&target)? {
+                        if probe(&target)? {
                             Err(alias_error(parent, expected))
                         } else {
                             Ok(EntryPresence::Absent)
@@ -87,19 +96,27 @@ impl ExactEntryCache {
 }
 
 pub fn check_exact_entry(parent: &Path, expected: &str) -> Result<EntryPresence, Error> {
+    check_exact_entry_with(parent, expected, target_exists)
+}
+
+fn check_exact_entry_with(
+    parent: &Path,
+    expected: &str,
+    mut probe: impl FnMut(&Path) -> Result<bool, Error>,
+) -> Result<EntryPresence, Error> {
     match scan_dir_for_entry(parent, expected)? {
         ScanOutcome::Present => Ok(EntryPresence::Present),
         ScanOutcome::Conflict(other) => Err(case_conflict_error(parent, expected, &other)),
         ScanOutcome::Absent => {
             let target = parent.join(expected);
-            if !target_exists(&target)? {
+            if !probe(&target)? {
                 return Ok(EntryPresence::Absent);
             }
             match scan_dir_for_entry(parent, expected)? {
                 ScanOutcome::Present => Ok(EntryPresence::Present),
                 ScanOutcome::Conflict(other) => Err(case_conflict_error(parent, expected, &other)),
                 ScanOutcome::Absent => {
-                    if target_exists(&target)? {
+                    if probe(&target)? {
                         Err(alias_error(parent, expected))
                     } else {
                         Ok(EntryPresence::Absent)
@@ -111,11 +128,19 @@ pub fn check_exact_entry(parent: &Path, expected: &str) -> Result<EntryPresence,
 }
 
 pub fn check_exact_leaf(parent: &Path, expected: &str) -> Result<EntryPresence, Error> {
+    check_exact_leaf_with(parent, expected, target_exists)
+}
+
+fn check_exact_leaf_with(
+    parent: &Path,
+    expected: &str,
+    mut probe: impl FnMut(&Path) -> Result<bool, Error>,
+) -> Result<EntryPresence, Error> {
     let target = parent.join(expected);
-    if !target_exists(&target)? {
+    if !probe(&target)? {
         return Ok(EntryPresence::Absent);
     }
-    check_exact_entry(parent, expected)
+    check_exact_entry_with(parent, expected, probe)
 }
 
 pub(crate) fn target_exists(path: &Path) -> Result<bool, Error> {
@@ -219,27 +244,63 @@ mod tests {
     }
 
     #[test]
-    fn non_searchable_directory_propagates_permission_denied_instead_of_absent() {
-        use std::os::unix::fs::PermissionsExt as _;
-
+    fn probe_errors_propagate_through_exact_entry_and_cache_instead_of_absent() {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("0000aa01");
         std::fs::create_dir(&folder).unwrap();
-        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o400)).unwrap();
-        let probe = std::fs::symlink_metadata(folder.join("claims"));
-        if probe
-            .as_ref()
-            .is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied)
-        {
-            let err = check_exact_entry(&folder, "claims").unwrap_err();
-            assert_eq!(err.code().as_str(), "IO");
-            assert!(err.to_string().contains("claims"), "{err}");
+        let target = folder.join("claims");
+        let deny = |path: &Path| {
+            Err(Error::Io(IoError::at(
+                &io::Error::from(io::ErrorKind::PermissionDenied),
+                path,
+            )))
+        };
 
-            let mut cache = ExactEntryCache::default();
-            let err = cache.check(&folder, "claims").unwrap_err();
-            assert_eq!(err.code().as_str(), "IO");
-            assert!(err.to_string().contains("claims"), "{err}");
-        }
-        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let err = check_exact_entry_with(&folder, "claims", deny).unwrap_err();
+        assert!(
+            matches!(&err, Error::Io(io) if io.path.as_ref() == Some(&target)),
+            "{err}"
+        );
+
+        let mut cache = ExactEntryCache::default();
+        let err = cache.check_with(&folder, "claims", deny).unwrap_err();
+        assert!(
+            matches!(&err, Error::Io(io) if io.path.as_ref() == Some(&target)),
+            "{err}"
+        );
+
+        let mut calls = 0;
+        let err = cache
+            .check_with(&folder, "claims", |path| {
+                calls += 1;
+                if calls == 1 { Ok(true) } else { deny(path) }
+            })
+            .unwrap_err();
+        assert_eq!(calls, 2);
+        assert!(
+            matches!(&err, Error::Io(io) if io.path.as_ref() == Some(&target)),
+            "{err}"
+        );
+
+        let err = check_exact_leaf_with(&folder, "claims", deny).unwrap_err();
+        assert!(
+            matches!(&err, Error::Io(io) if io.path.as_ref() == Some(&target)),
+            "{err}"
+        );
+
+        // Real OS non-NotFound error (ENOTDIR) propagates unconditionally, even as root.
+        let regular_file = dir.path().join("not-a-dir");
+        std::fs::write(&regular_file, b"").unwrap();
+        let nested = regular_file.join("claims");
+        let err = target_exists(&nested).unwrap_err();
+        assert!(
+            matches!(&err, Error::Io(io) if io.path.as_ref() == Some(&nested)),
+            "{err}"
+        );
+        let err = check_exact_leaf(&regular_file, "claims").unwrap_err();
+        assert!(
+            matches!(&err, Error::Io(io) if io.path.as_ref() == Some(&nested)),
+            "{err}"
+        );
     }
 }

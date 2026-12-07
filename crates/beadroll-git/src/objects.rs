@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use crate::hash::{hex, object_id};
 use crate::runner::Env;
@@ -250,7 +251,7 @@ fn walk_tree_with_limit<E>(
         subtrees: HashMap::new(),
         non_canonical: false,
     };
-    listing.walk(&root.data, max_depth)?;
+    listing.walk(Rc::new(root.data.clone()), max_depth)?;
     Ok(TreeListing {
         files: listing.rows,
         subtrees: listing.subtrees,
@@ -258,29 +259,23 @@ fn walk_tree_with_limit<E>(
     })
 }
 
-struct OwnedEntry {
-    mode: u32,
-    name: Vec<u8>,
-    oid: String,
-}
-
 struct Frame {
     prefix: Vec<u8>,
-    entries: Vec<OwnedEntry>,
-    next: usize,
+    data: Rc<Vec<u8>>,
+    offset: usize,
 }
 
 struct Listing<F> {
     read_tree: F,
     raw_len: usize,
-    trees: HashMap<String, Vec<u8>>,
+    trees: HashMap<String, Rc<Vec<u8>>>,
     rows: Vec<TreeEntry>,
     subtrees: HashMap<Vec<u8>, String>,
     non_canonical: bool,
 }
 
 impl<E, F: FnMut(&str) -> Result<Object, E>> Listing<F> {
-    fn parse_entries(&mut self, data: &[u8]) -> Result<Vec<OwnedEntry>, WalkError<E>> {
+    fn validate_entries(&mut self, data: &[u8]) -> Result<(), WalkError<E>> {
         let entries = match parse_tree_entries(data, self.raw_len) {
             Ok(entries) => entries,
             Err(TreeListError::UnsafeEntry) => return Err(WalkError::UnsafeEntry),
@@ -289,7 +284,6 @@ impl<E, F: FnMut(&str) -> Result<Object, E>> Listing<F> {
             }
         };
         let mut seen = HashSet::with_capacity(entries.len());
-        let mut owned = Vec::with_capacity(entries.len());
         let mut previous: Option<&Entry<'_>> = None;
         for entry in &entries {
             if entry.mode > 0o177777 {
@@ -302,34 +296,32 @@ impl<E, F: FnMut(&str) -> Result<Object, E>> Listing<F> {
                 self.non_canonical = true;
             }
             previous = Some(entry);
-            owned.push(OwnedEntry {
-                mode: entry.mode,
-                name: entry.name.to_vec(),
-                oid: hex(entry.oid),
-            });
         }
-        Ok(owned)
+        Ok(())
     }
 
-    fn walk(&mut self, root_data: &[u8], max_depth: usize) -> Result<(), WalkError<E>> {
+    fn walk(&mut self, root_data: Rc<Vec<u8>>, max_depth: usize) -> Result<(), WalkError<E>> {
+        self.validate_entries(&root_data)?;
         let mut stack = vec![Frame {
             prefix: Vec::new(),
-            entries: self.parse_entries(root_data)?,
-            next: 0,
+            data: root_data,
+            offset: 0,
         }];
         while let Some(frame) = stack.last_mut() {
-            let Some(entry) = frame.entries.get(frame.next) else {
+            let Some(entry) = next_entry(&frame.data, &mut frame.offset, self.raw_len) else {
                 stack.pop();
                 continue;
             };
-            frame.next += 1;
             let mode = entry.mode;
-            let oid = entry.oid.clone();
+            let oid = hex(entry.oid);
             let mut path = frame.prefix.clone();
-            path.extend_from_slice(&entry.name);
+            path.extend_from_slice(entry.name);
             if mode & 0o170000 != 0o040000 {
                 self.rows.push(TreeEntry { mode, path, oid });
                 continue;
+            }
+            if mode != 0o040000 {
+                self.non_canonical = true;
             }
             if stack.len() > max_depth {
                 return Err(WalkError::TooDeep);
@@ -337,26 +329,44 @@ impl<E, F: FnMut(&str) -> Result<Object, E>> Listing<F> {
             if self.subtrees.insert(path.clone(), oid.clone()).is_some() {
                 self.non_canonical = true;
             }
-            let entries = if let Some(cached) = self.trees.get(&oid).cloned() {
-                self.parse_entries(&cached)?
+            let data = if let Some(cached) = self.trees.get(&oid) {
+                Rc::clone(cached)
             } else {
                 let object = (self.read_tree)(&oid).map_err(WalkError::Read)?;
                 if object.kind != "tree" || object.oid != oid || !object.matches_name() {
                     return Err(WalkError::Mismatched { oid });
                 }
-                let parsed = self.parse_entries(&object.data)?;
-                self.trees.insert(oid, object.data);
-                parsed
+                self.validate_entries(&object.data)?;
+                let shared = Rc::new(object.data);
+                self.trees.insert(oid, Rc::clone(&shared));
+                shared
             };
             path.push(b'/');
             stack.push(Frame {
                 prefix: path,
-                entries,
-                next: 0,
+                data,
+                offset: 0,
             });
         }
         Ok(())
     }
+}
+
+fn next_entry<'a>(data: &'a [u8], offset: &mut usize, raw_len: usize) -> Option<Entry<'a>> {
+    let rest = data.get(*offset..)?;
+    if rest.is_empty() {
+        return None;
+    }
+    let digits = rest.iter().position(|b| *b == b' ')?;
+    let mode = rest[..digits].iter().fold(0u32, |mode, d| {
+        (mode << 3).wrapping_add(u32::from(d - b'0'))
+    });
+    let named = rest.get(digits + 1..)?;
+    let end = named.iter().position(|b| *b == 0)?;
+    let name = &named[..end];
+    let oid = named.get(end + 1..end + 1 + raw_len)?;
+    *offset += digits + 1 + end + 1 + raw_len;
+    Some(Entry { mode, name, oid })
 }
 
 #[derive(Debug, PartialEq, Eq)]

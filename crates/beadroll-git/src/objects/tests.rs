@@ -519,3 +519,43 @@ fn unsorted_tree_entries_are_flagged_as_non_canonical_using_git_ordering() {
         );
     }
 }
+
+#[test]
+fn non_canonical_directory_mode_is_flagged_as_non_canonical() {
+    let (_dir, env) = crate::testing::bare("sha1");
+    let blob = env
+        .git(["hash-object", "-w", "--stdin"])
+        .input(b"x\n".to_vec())
+        .string()
+        .unwrap();
+    let make_tree = |body: Vec<u8>| {
+        env.git(["hash-object", "-t", "tree", "--literally", "-w", "--stdin"])
+            .input(body)
+            .string()
+            .unwrap()
+    };
+    let leaf = make_tree(entry("100644", "000001.jsonl", &blob));
+    let events = make_tree(entry("40755", "0000aa01", &leaf));
+    let root = make_tree(entry("40000", "events", &events));
+    let commit = env
+        .git(
+            crate::testing::IDENTITY
+                .into_iter()
+                .chain(["commit-tree", &root, "-m", "dirmode"]),
+        )
+        .string()
+        .unwrap();
+    let mut objects = Objects::new(&env);
+    let tip = objects.get(&commit).unwrap();
+    assert!(
+        list_tree_with_subtrees(&mut objects, &tip)
+            .unwrap()
+            .non_canonical
+    );
+    let root_obj = root_tree(&mut objects, &tip).unwrap();
+    assert!(
+        walk_tree_with_subtrees(&root_obj, |oid| objects.get(oid))
+            .unwrap()
+            .non_canonical
+    );
+}

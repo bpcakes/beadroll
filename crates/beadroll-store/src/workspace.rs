@@ -3,6 +3,7 @@ mod remote;
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
@@ -17,6 +18,7 @@ use beadroll_git::normalize_remote;
 use crate::discover::anchored;
 use crate::error::Error;
 use crate::fs::{Unreadable, read_json_keyed, write_atomic_keyed};
+use crate::journal::paths::FileStamp;
 use crate::listing::Claims;
 use crate::memo::FileKey;
 use crate::settings::{Clock, Settings, normalize_path};
@@ -100,6 +102,7 @@ pub struct Workspace {
     holding: Cell<LockPhase>,
     command: Cell<CommandState>,
     pub(crate) claims: RefCell<Claims>,
+    pub(crate) unrelated_segments: RefCell<HashMap<PathBuf, FileStamp>>,
     meta_read: RefCell<Option<(FileKey, MetaRead)>>,
 }
 
@@ -133,6 +136,7 @@ impl Workspace {
             holding: Cell::new(LockPhase::Unlocked),
             command: Cell::new(CommandState::NEW),
             claims: RefCell::new(Claims::default()),
+            unrelated_segments: RefCell::new(HashMap::new()),
             meta_read: RefCell::new(None),
         })
     }
@@ -155,11 +159,13 @@ impl Workspace {
     pub(crate) fn enter_guarded_lock(&self) {
         self.holding.set(LockPhase::Guarded);
         *self.claims.borrow_mut() = Claims::default();
+        self.unrelated_segments.borrow_mut().clear();
     }
 
     pub(crate) fn leave_guarded_lock(&self) {
         self.holding.set(LockPhase::Unlocked);
         *self.claims.borrow_mut() = Claims::default();
+        self.unrelated_segments.borrow_mut().clear();
     }
 
     pub fn set_holding(&self, holding: LockState) {
@@ -168,10 +174,12 @@ impl Workspace {
             (_, LockState::Locked) => {
                 self.holding.set(LockPhase::External);
                 *self.claims.borrow_mut() = Claims::default();
+                self.unrelated_segments.borrow_mut().clear();
             }
             (LockPhase::External, LockState::Unlocked) => {
                 self.holding.set(LockPhase::Unlocked);
                 *self.claims.borrow_mut() = Claims::default();
+                self.unrelated_segments.borrow_mut().clear();
             }
             (LockPhase::Unlocked, LockState::Unlocked) => {}
         }

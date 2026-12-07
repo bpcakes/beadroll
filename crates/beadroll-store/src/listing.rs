@@ -10,7 +10,7 @@ use crate::{
     LockState,
     error::Error,
     fs::{EntryPresence, check_exact_entry, dir_entries},
-    journal::paths::check_excluded_attempt,
+    journal::paths::{FileStamp, check_excluded_attempt, prune_unrelated},
     layout,
     memo::FileKey,
 };
@@ -77,6 +77,7 @@ pub(crate) struct Claims {
     files: Arc<[PathBuf]>,
     keys: Option<(Arc<[PathBuf]>, Keys)>,
     written: HashSet<PathBuf>,
+    unrelated: HashMap<PathBuf, FileStamp>,
 }
 
 impl Claims {
@@ -107,7 +108,7 @@ impl Claims {
                             ListingMode::Cached => self.directories.get(&path),
                             ListingMode::Afresh => None,
                         };
-                        read_directory(existing, &self.absent, &path, replica)?
+                        read_directory(existing, &self.absent, &path, replica, &mut self.unrelated)?
                     }
                 };
                 match stability {
@@ -234,6 +235,7 @@ fn read_directory(
     absent: &Arc<[PathBuf]>,
     path: &Path,
     replica: &str,
+    unrelated: &mut HashMap<PathBuf, FileStamp>,
 ) -> Result<(Arc<[PathBuf]>, DirectoryStability), Error> {
     let before = DirectoryKey::of(path);
     if let Some((key, files)) = existing
@@ -243,6 +245,7 @@ fn read_directory(
     }
     let entries = dir_entries(path)?;
     let mut accepted = Vec::new();
+    let mut excluded = Vec::new();
     for file in &entries {
         if file
             .file_name()
@@ -251,8 +254,12 @@ fn read_directory(
         {
             accepted.push(file.clone());
         } else {
-            check_excluded_attempt(path, replica, file, &entries)?;
+            excluded.push(file);
         }
+    }
+    prune_unrelated(unrelated, path, &excluded);
+    for file in excluded {
+        check_excluded_attempt(path, replica, file, &entries, unrelated)?;
     }
     let files: Arc<[PathBuf]> = accepted.into();
     let after = DirectoryKey::of(path);
