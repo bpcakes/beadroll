@@ -219,7 +219,7 @@ fn append_rejects_non_canonical_or_case_conflicting_replica_destinations() {
 }
 
 #[test]
-fn misplaced_events_in_an_unnumbered_jsonl_file_are_surfaced_with_recovery_target() {
+fn misplaced_events_in_excluded_jsonl_files_fail_closed_with_safe_guidance() {
     let root = tempfile::tempdir().unwrap();
     let ws = Workspace::new(
         crate::settings(root.path(), &[]),
@@ -245,123 +245,28 @@ fn misplaced_events_in_an_unnumbered_jsonl_file_are_surfaced_with_recovery_targe
         .json();
     let mut mixed = b"unrelated header\n".to_vec();
     mixed.extend(encode_events([&created]).unwrap());
-    let notes = folder.join("notes.jsonl");
-    std::fs::write(&notes, &mixed).unwrap();
-
-    for error in [
-        segment_files(&ws).unwrap_err(),
-        active_segment(&ws, replica).unwrap_err(),
-        append_events(&ws, replica, [&created]).unwrap_err(),
-    ] {
-        assert_eq!(error.code().as_str(), "IO");
-        let text = error.to_string();
-        assert!(text.contains("notes.jsonl"), "{text}");
-        assert!(text.contains("000002.jsonl"), "{text}");
-        assert!(text.contains("1 journal event"), "{text}");
-        assert!(text.contains("0600"), "{text}");
-    }
-
-    // When 999999.jsonl is last with a whole tail, advise append-only, never rename.
-    std::fs::write(folder.join("999999.jsonl"), b"").unwrap();
-    let append_only = segment_files(&ws).unwrap_err().to_string();
-    assert!(append_only.contains("999999.jsonl"), "{append_only}");
-    assert!(append_only.contains("do not overwrite"), "{append_only}");
-    assert!(append_only.contains("0600"), "{append_only}");
-    assert!(!append_only.contains("rename"), "{append_only}");
-
-    // When 999999.jsonl has a torn or unterminated tail, advise preserving both files until repaired.
-    std::fs::write(folder.join("999999.jsonl"), b"{\"torn").unwrap();
-    let torn_dest = segment_files(&ws).unwrap_err().to_string();
-    assert!(torn_dest.contains("999999.jsonl"), "{torn_dest}");
-    assert!(torn_dest.contains("preserve both files"), "{torn_dest}");
-    assert!(torn_dest.contains("tail is repaired"), "{torn_dest}");
-    assert!(torn_dest.contains("0600"), "{torn_dest}");
-}
-
-#[test]
-fn misplaced_segment_recovery_preserves_order_and_published_prefixes() {
-    let assert_all = |text: &str, needles: &[&str]| {
-        for needle in needles {
-            assert!(text.contains(needle), "missing {needle:?} in {text}");
+    for name in ["notes.jsonl", "000002.JSONL", "000001a.jsonl"] {
+        let excluded = folder.join(name);
+        std::fs::write(&excluded, &mixed).unwrap();
+        for error in [
+            segment_files(&ws).unwrap_err(),
+            active_segment(&ws, replica).unwrap_err(),
+            append_events(&ws, replica, [&created]).unwrap_err(),
+        ] {
+            assert_eq!(error.code().as_str(), "IO");
+            let text = error.to_string();
+            assert!(text.contains(name), "{text}");
+            assert!(text.contains("1 journal event"), "{text}");
+            assert!(text.contains("published tip"), "{text}");
+            assert!(
+                text.contains("without altering already-published bytes"),
+                "{text}"
+            );
+            assert!(text.contains("0600"), "{text}");
+            assert!(!text.contains("rename"), "{text}");
         }
-    };
-    let root = tempfile::tempdir().unwrap();
-    let ws = Workspace::new(
-        crate::settings(root.path(), &[]),
-        "rotation",
-        None,
-        None,
-        Object::new(),
-    )
-    .unwrap();
-    let replica = "0000aa01";
-    let folder = ws.events_dir.join(replica);
-    std::fs::create_dir_all(&folder).unwrap();
-    let created = Event::new(&id(2), "create")
-        .replica(replica)
-        .deps(&[&id(1)])
-        .data(json!({"key": "ex-1", "fields": {"title": "trapped"}}))
-        .json();
-    let bytes = encode_events([&created]).unwrap();
-
-    // Case-misnamed 000001.JSONL beside 000002.jsonl restores to 000001.jsonl (not 000003.jsonl).
-    std::fs::write(folder.join("000002.jsonl"), b"").unwrap();
-    let upper = folder.join("000001.JSONL");
-    std::fs::write(&upper, &bytes).unwrap();
-    let case_only = segment_files(&ws).unwrap_err().to_string();
-    assert_all(
-        &case_only,
-        &[
-            "000001.JSONL",
-            "000001.jsonl",
-            "temporary name",
-            "original bytes",
-            "published tip",
-            "JOURNAL_FORK",
-            "0600",
-        ],
-    );
-    assert!(!case_only.contains("000003.jsonl"), "{case_only}");
-    assert!(!case_only.contains("remove"), "{case_only}");
-
-    // When both 000001.jsonl and 000001.JSONL coexist (case-sensitive FS), do not suggest end-append.
-    let canonical_first = folder.join("000001.jsonl");
-    if std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&canonical_first)
-        .is_ok()
-    {
-        let ambiguous = segment_files(&ws).unwrap_err().to_string();
-        assert_all(
-            &ambiguous,
-            &[
-                "000001.jsonl",
-                "preserve both files",
-                "published tip",
-                "JOURNAL_FORK",
-                "unused ordered numbered segment",
-            ],
-        );
-        assert!(!ambiguous.contains("000003.jsonl"), "{ambiguous}");
-        std::fs::remove_file(&canonical_first).unwrap();
+        std::fs::remove_file(&excluded).unwrap();
     }
-
-    // Non-case-variant sorting before existing segments must not suggest appending at the end.
-    std::fs::remove_file(&upper).unwrap();
-    let early = folder.join("000001a.jsonl");
-    std::fs::write(&early, &bytes).unwrap();
-    let manual_order = segment_files(&ws).unwrap_err().to_string();
-    assert_all(
-        &manual_order,
-        &[
-            "000001a.jsonl",
-            "do not append it at the end",
-            "published tip",
-            "JOURNAL_FORK",
-            "unused ordered numbered segment",
-        ],
-    );
 }
 
 #[test]

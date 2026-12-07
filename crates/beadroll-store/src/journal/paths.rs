@@ -1,6 +1,4 @@
-mod attempt_recovery;
 mod inspect;
-mod recovery;
 
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
@@ -16,14 +14,9 @@ use crate::workspace::Workspace;
 
 pub(crate) use inspect::UnrelatedFiles;
 
-use attempt_recovery::{
-    attempt_too_large_message, canonical_attempt_message, classify_attempt_destination,
-    damaged_attempt_message, mixed_replica_attempt_message, multi_event_attempt_message,
-};
 use inspect::{
     AttemptOutcome, MAX_INSPECT_LINE_BYTES, SegmentOutcome, inspect_attempt, inspect_segment,
 };
-use recovery::{segment_recovery_message, segment_recovery_target, segment_too_large_message};
 
 pub(super) fn has_segment_name(path: &Path) -> bool {
     path.file_name()
@@ -78,19 +71,30 @@ pub(super) fn replica_segments(
                 .borrow_mut()
                 .update(folder, path, cached, next_stamp);
         }
-        let (count, kind) = match outcome {
+        let shown = path.display();
+        match outcome {
             SegmentOutcome::Unrelated => continue,
-            SegmentOutcome::Events { count, kind } => (count, kind),
-            SegmentOutcome::TooLarge { kind } => {
-                return Err(Error::io_message(segment_too_large_message(
-                    path, folder, kind,
+            SegmentOutcome::Events(count) => {
+                let events_word = if count == 1 { "event" } else { "events" };
+                return Err(Error::io_message(format!(
+                    "{shown} is not a canonical numbered journal segment, but holds {count} \
+                     journal {events_word} that bead will not replay or publish; move {shown} out \
+                     of {} (without modifying any symlink target), compare it against the \
+                     published tip, and recover any missing events into private (0600) canonical \
+                     numbered regular files without altering already-published bytes",
+                    folder.display(),
                 )));
             }
-        };
-        let recovery = segment_recovery_target(folder, path, &all_entries, &numbered)?;
-        return Err(Error::io_message(segment_recovery_message(
-            path, count, kind, recovery,
-        )));
+            SegmentOutcome::TooLarge => {
+                return Err(Error::io_message(format!(
+                    "{shown} is not a canonical numbered journal segment and holds a JSON object \
+                     line larger than {MAX_INSPECT_LINE_BYTES} bytes, so bead cannot classify \
+                     whether it contains journal events; move {shown} out of {} (without \
+                     modifying any symlink target) to inspect it before running bead again",
+                    folder.display(),
+                )));
+            }
+        }
     }
     Ok(numbered)
 }
@@ -99,7 +103,6 @@ pub(crate) fn check_excluded_attempt(
     claims_dir: &Path,
     replica: &str,
     path: &Path,
-    all_entries: Option<&[PathBuf]>,
     unrelated: &mut UnrelatedFiles,
 ) -> Result<(), Error> {
     if !is_excluded_attempt_name(path) {
@@ -117,53 +120,33 @@ pub(crate) fn check_excluded_attempt(
         }
     };
     unrelated.update(claims_dir, path, cached, next_stamp);
-    let (id, kind) = match outcome {
+    let shown = path.display();
+    let dir = claims_dir.display();
+    let message = match outcome {
         AttemptOutcome::Unrelated => return Ok(()),
-        AttemptOutcome::TooLarge { kind } => {
-            return Err(Error::io_message(attempt_too_large_message(
-                path, claims_dir, kind,
-            )));
-        }
-        AttemptOutcome::Damaged { own_count, kind } => {
-            return Err(Error::io_message(damaged_attempt_message(
-                path, claims_dir, replica, own_count, kind,
-            )));
-        }
-        AttemptOutcome::MixedReplica { own_count, kind } => {
-            return Err(Error::io_message(mixed_replica_attempt_message(
-                path, claims_dir, replica, own_count, kind,
-            )));
-        }
-        AttemptOutcome::MultiEvent {
-            first_id,
-            count,
-            kind,
-        } => {
-            return Err(Error::io_message(multi_event_attempt_message(
-                path, claims_dir, replica, &first_id, count, kind,
-            )));
-        }
-        AttemptOutcome::Canonical { id, kind } => (id, kind),
+        AttemptOutcome::Candidate => format!(
+            "{shown} is not a canonical attempt filename, but holds ownership records for \
+             {replica} that bead will not replay or publish; move {shown} out of {dir} (without \
+             modifying any symlink target), verify whole attempts against a trusted journal or \
+             published commit (do not move records into another replica's claims directory by \
+             their replica field), and install any verified canonical claims/<event-id>.json \
+             files as private (0600) regular files without overwriting existing attempts"
+        ),
+        AttemptOutcome::Damaged => format!(
+            "{shown} is not a canonical attempt filename and holds damaged or incomplete \
+             ownership records that bead will not apply; move {shown} out of {dir} (without \
+             modifying any symlink target), compare it against a trusted journal or published \
+             commit, and restore only verified whole attempts as private (0600) regular files at \
+             their canonical claims/<event-id>.json paths without overwriting existing attempts"
+        ),
+        AttemptOutcome::TooLarge => format!(
+            "{shown} is not a canonical attempt filename and holds a JSON object line larger than \
+             {MAX_INSPECT_LINE_BYTES} bytes, so bead cannot classify whether it contains \
+             ownership records; move {shown} out of {dir} (without modifying any symlink target) \
+             to inspect it before running bead again"
+        ),
     };
-    let loaded;
-    let entries = match all_entries {
-        Some(entries) => entries,
-        None => {
-            loaded = dir_entries(claims_dir)?;
-            &loaded
-        }
-    };
-    let expected_name = format!("{id}.json");
-    let (destination, target) =
-        classify_attempt_destination(claims_dir, path, entries, &expected_name)?;
-    Err(Error::io_message(canonical_attempt_message(
-        path,
-        claims_dir,
-        &id,
-        &destination,
-        kind,
-        target,
-    )))
+    Err(Error::io_message(message))
 }
 
 pub(super) fn validated_replica_folder(ws: &Workspace, replica: &str) -> Result<PathBuf, Error> {

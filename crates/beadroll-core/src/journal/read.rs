@@ -90,15 +90,16 @@ pub fn is_retained_segment_line(line: &[u8], replica: &str) -> bool {
     envelope.problem().is_some() || envelope.replica.as_deref() == Some(replica)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AttemptLine {
     Empty,
-    Valid { id: String, replica: String },
+    Own,
+    Foreign,
     Damaged,
     Other,
 }
 
-pub fn classify_attempt_line(line: &[u8]) -> AttemptLine {
+pub fn classify_attempt_line(line: &[u8], replica: &str) -> AttemptLine {
     let trimmed = strip_bytes(line);
     if trimmed.is_empty() {
         return AttemptLine::Empty;
@@ -109,19 +110,17 @@ pub fn classify_attempt_line(line: &[u8]) -> AttemptLine {
     let Ok(envelope) = json::deserialize::<Envelope>(line) else {
         return AttemptLine::Other;
     };
-    let Ok(id) = envelope.attempt_id() else {
+    if envelope.attempt_id().is_err() {
         return if envelope.id.is_some() {
             AttemptLine::Damaged
         } else {
             AttemptLine::Other
         };
-    };
-    let Some(replica) = envelope.replica else {
-        return AttemptLine::Damaged;
-    };
-    AttemptLine::Valid {
-        id: id.to_string(),
-        replica,
+    }
+    match envelope.replica.as_deref() {
+        Some(line_replica) if line_replica == replica => AttemptLine::Own,
+        Some(_) => AttemptLine::Foreign,
+        None => AttemptLine::Damaged,
     }
 }
 

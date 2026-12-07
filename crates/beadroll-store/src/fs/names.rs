@@ -143,7 +143,7 @@ fn check_exact_leaf_with(
     check_exact_entry_with(parent, expected, probe)
 }
 
-pub(crate) fn target_exists(path: &Path) -> Result<bool, Error> {
+fn target_exists(path: &Path) -> Result<bool, Error> {
     match std::fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),

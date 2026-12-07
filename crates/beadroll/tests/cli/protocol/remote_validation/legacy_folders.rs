@@ -322,7 +322,8 @@ fn misplaced_events_in_unnumbered_segment_are_surfaced_and_recoverable() {
             .expect("an error message")
             .to_owned();
         assert!(message.contains("notes.jsonl"), "{args:?}: {message}");
-        assert!(message.contains("000002.jsonl"), "{args:?}: {message}");
+        assert!(message.contains("published tip"), "{args:?}: {message}");
+        assert!(message.contains("0600"), "{args:?}: {message}");
     }
 
     std::fs::write(own_dir.join("000002.jsonl"), &trapped_line).unwrap();
@@ -483,7 +484,11 @@ fn misplaced_attempt_filename_is_surfaced_and_recoverable() {
             message.contains(&stem.to_ascii_uppercase()),
             "{args:?}: {message}"
         );
-        assert!(message.contains(&file_name), "{args:?}: {message}");
+        assert!(
+            message.contains("claims/<event-id>.json"),
+            "{args:?}: {message}"
+        );
+        assert!(message.contains("0600"), "{args:?}: {message}");
     }
 
     std::fs::rename(&upper, &temp).unwrap();

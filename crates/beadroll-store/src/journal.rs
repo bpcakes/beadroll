@@ -164,7 +164,7 @@ pub fn repair_tail(ws: &Workspace, path: &Path) -> Result<(), Error> {
     write_atomic(path, &fixed, FileMode::Private, &ws.settings.failpoints)
 }
 
-pub(super) fn ends_whole(path: &Path) -> Result<bool, Error> {
+fn ends_whole(path: &Path) -> Result<bool, Error> {
     let mut file = std::fs::File::open(path).map_err(|e| IoError::at(&e, path))?;
     let meta = file.metadata().map_err(|e| IoError::at(&e, path))?;
     if !meta.is_file() {

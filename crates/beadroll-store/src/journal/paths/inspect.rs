@@ -122,41 +122,18 @@ impl UnrelatedFiles {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum SourceKind {
-    RegularFile,
-    Symlink,
-}
-
-#[derive(Debug, PartialEq, Eq)]
 pub(super) enum SegmentOutcome {
     Unrelated,
-    Events { count: usize, kind: SourceKind },
-    TooLarge { kind: SourceKind },
+    Events(usize),
+    TooLarge,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum AttemptOutcome {
     Unrelated,
-    Canonical {
-        id: String,
-        kind: SourceKind,
-    },
-    MultiEvent {
-        first_id: String,
-        count: usize,
-        kind: SourceKind,
-    },
-    MixedReplica {
-        own_count: usize,
-        kind: SourceKind,
-    },
-    Damaged {
-        own_count: usize,
-        kind: SourceKind,
-    },
-    TooLarge {
-        kind: SourceKind,
-    },
+    Candidate,
+    Damaged,
+    TooLarge,
 }
 
 enum OpenedSource {
@@ -164,7 +141,6 @@ enum OpenedSource {
     CachedUnrelated,
     Open {
         file: File,
-        kind: SourceKind,
         before: Option<FileStamp>,
     },
 }
@@ -190,11 +166,7 @@ fn open_symlink_target(
         return Ok(OpenedSource::Skip);
     }
     match open(path) {
-        Ok(file) => Ok(OpenedSource::Open {
-            file,
-            kind: SourceKind::Symlink,
-            before: None,
-        }),
+        Ok(file) => Ok(OpenedSource::Open { file, before: None }),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(OpenedSource::Skip),
         Err(error) => Err(IoError::at(&error, path).into()),
     }
@@ -229,19 +201,9 @@ fn open_for_inspection_with(
     if !fmeta.is_file() {
         return Ok(OpenedSource::Skip);
     }
-    let opened = FileStamp::of_meta(&fmeta);
-    let kind = if opened == before {
-        SourceKind::RegularFile
-    } else if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
-        SourceKind::Symlink
-    } else {
-        SourceKind::RegularFile
-    };
-    let cacheable =
-        before.filter(|stamp| kind == SourceKind::RegularFile && opened == Some(*stamp));
+    let cacheable = before.filter(|stamp| FileStamp::of_meta(&fmeta) == Some(*stamp));
     Ok(OpenedSource::Open {
         file,
-        kind,
         before: cacheable,
     })
 }
@@ -379,10 +341,10 @@ pub(super) fn inspect_segment_with(
     cached: Option<FileStamp>,
     open: impl FnOnce(&Path) -> io::Result<File>,
 ) -> Result<(SegmentOutcome, Option<FileStamp>), Error> {
-    let (file, kind, before) = match open_for_inspection_with(path, cached, open)? {
+    let (file, before) = match open_for_inspection_with(path, cached, open)? {
         OpenedSource::CachedUnrelated => return Ok((SegmentOutcome::Unrelated, cached)),
         OpenedSource::Skip => return Ok((SegmentOutcome::Unrelated, None)),
-        OpenedSource::Open { file, kind, before } => (file, kind, before),
+        OpenedSource::Open { file, before } => (file, before),
     };
     let mut reader = BufReader::new(file);
     let mut line = Vec::new();
@@ -391,7 +353,7 @@ pub(super) fn inspect_segment_with(
         match read_candidate_line(&mut reader, path, &mut line, max_bytes)? {
             CandidateLine::Eof => break,
             CandidateLine::Empty | CandidateLine::NotJsonObject => {}
-            CandidateLine::TooLarge => return Ok((SegmentOutcome::TooLarge { kind }, None)),
+            CandidateLine::TooLarge => return Ok((SegmentOutcome::TooLarge, None)),
             CandidateLine::Object => {
                 if is_retained_segment_line(&line, replica) {
                     count += 1;
@@ -403,7 +365,7 @@ pub(super) fn inspect_segment_with(
         let stable = before.filter(|stamp| current_regular_stamp(path) == Some(*stamp));
         return Ok((SegmentOutcome::Unrelated, stable));
     }
-    Ok((SegmentOutcome::Events { count, kind }, None))
+    Ok((SegmentOutcome::Events(count), None))
 }
 
 pub(super) fn inspect_attempt(
@@ -422,67 +384,38 @@ pub(super) fn inspect_attempt_with(
     cached: Option<FileStamp>,
     open: impl FnOnce(&Path) -> io::Result<File>,
 ) -> Result<(AttemptOutcome, Option<FileStamp>), Error> {
-    let (file, kind, before) = match open_for_inspection_with(path, cached, open)? {
+    let (file, before) = match open_for_inspection_with(path, cached, open)? {
         OpenedSource::CachedUnrelated => return Ok((AttemptOutcome::Unrelated, cached)),
         OpenedSource::Skip => return Ok((AttemptOutcome::Unrelated, None)),
-        OpenedSource::Open { file, kind, before } => (file, kind, before),
+        OpenedSource::Open { file, before } => (file, before),
     };
     let mut reader = BufReader::new(file);
     let mut line = Vec::new();
-    let mut first_own_id = None;
-    let mut own_count = 0;
-    let mut saw_other_replica = false;
-    let mut saw_damaged_record = false;
-    let mut saw_non_attempt_line = false;
+    let mut saw_own = false;
+    let mut saw_foreign = false;
+    let mut saw_damaged = false;
+    let mut saw_other = false;
     loop {
         match read_candidate_line(&mut reader, path, &mut line, max_bytes)? {
             CandidateLine::Eof => break,
             CandidateLine::Empty => {}
-            CandidateLine::NotJsonObject => saw_non_attempt_line = true,
-            CandidateLine::TooLarge => return Ok((AttemptOutcome::TooLarge { kind }, None)),
-            CandidateLine::Object => match classify_attempt_line(&line) {
+            CandidateLine::NotJsonObject => saw_other = true,
+            CandidateLine::TooLarge => return Ok((AttemptOutcome::TooLarge, None)),
+            CandidateLine::Object => match classify_attempt_line(&line, replica) {
                 AttemptLine::Empty => {}
-                AttemptLine::Other => saw_non_attempt_line = true,
-                AttemptLine::Damaged => saw_damaged_record = true,
-                AttemptLine::Valid {
-                    id,
-                    replica: line_replica,
-                } => {
-                    if line_replica == replica {
-                        own_count += 1;
-                        if first_own_id.is_none() {
-                            first_own_id = Some(id);
-                        }
-                    } else {
-                        saw_other_replica = true;
-                    }
-                }
+                AttemptLine::Own => saw_own = true,
+                AttemptLine::Foreign => saw_foreign = true,
+                AttemptLine::Damaged => saw_damaged = true,
+                AttemptLine::Other => saw_other = true,
             },
         }
     }
-    if saw_damaged_record || ((own_count > 0 || saw_other_replica) && saw_non_attempt_line) {
-        return Ok((AttemptOutcome::Damaged { own_count, kind }, None));
+    if saw_damaged || ((saw_own || saw_foreign) && saw_other) {
+        return Ok((AttemptOutcome::Damaged, None));
     }
-    if own_count == 0 {
-        let stable = before.filter(|stamp| current_regular_stamp(path) == Some(*stamp));
-        return Ok((AttemptOutcome::Unrelated, stable));
+    if saw_own {
+        return Ok((AttemptOutcome::Candidate, None));
     }
-    if saw_other_replica {
-        return Ok((AttemptOutcome::MixedReplica { own_count, kind }, None));
-    }
-    match first_own_id {
-        Some(first_id) if own_count > 1 => Ok((
-            AttemptOutcome::MultiEvent {
-                first_id,
-                count: own_count,
-                kind,
-            },
-            None,
-        )),
-        Some(id) => Ok((AttemptOutcome::Canonical { id, kind }, None)),
-        None => {
-            let stable = before.filter(|stamp| current_regular_stamp(path) == Some(*stamp));
-            Ok((AttemptOutcome::Unrelated, stable))
-        }
-    }
+    let stable = before.filter(|stamp| current_regular_stamp(path) == Some(*stamp));
+    Ok((AttemptOutcome::Unrelated, stable))
 }

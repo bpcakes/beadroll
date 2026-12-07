@@ -278,7 +278,7 @@ fn read_directory(
         && before.as_ref() == Some(&cached.key)
     {
         for file in cached.excluded_json.iter() {
-            check_excluded_attempt(path, replica, file, None, unrelated)?;
+            check_excluded_attempt(path, replica, file, unrelated)?;
         }
         return Ok(DirectoryRead {
             files: Arc::clone(&cached.files),
@@ -302,7 +302,7 @@ fn read_directory(
     }
     unrelated.prune_dir(path, &excluded_json);
     for file in &excluded_json {
-        check_excluded_attempt(path, replica, file, Some(&entries), unrelated)?;
+        check_excluded_attempt(path, replica, file, unrelated)?;
     }
     let files: Arc<[PathBuf]> = accepted.into();
     let excluded: Arc<[PathBuf]> = if excluded_json.is_empty() {

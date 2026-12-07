@@ -445,7 +445,7 @@ fn case_conflicting_claims_directory_is_reported_unless_exact_claims_exists() {
 }
 
 #[test]
-fn misplaced_valid_attempts_report_safe_recovery_paths() {
+fn misplaced_valid_attempts_fail_closed_with_safe_guidance() {
     use beadroll_test_support::events::{Event, id};
     use beadroll_test_support::json;
 
@@ -465,34 +465,24 @@ fn misplaced_valid_attempts_report_safe_recovery_paths() {
     let mut claims = Claims::default();
     assert!(claims.files(&events).unwrap().is_empty());
 
-    // Uppercase UUID filename triggers case-only rename recovery advice.
-    let upper = claims_dir.join(format!("{}.json", claim_id.to_ascii_uppercase()));
-    std::fs::write(&upper, &bytes).unwrap();
-    let text = claims.files_afresh(&events).unwrap_err().to_string();
-    assert!(text.contains(&claim_id.to_ascii_uppercase()), "{text}");
-    assert!(text.contains(&format!("{claim_id}.json")), "{text}");
-    assert!(text.contains("temporary name"), "{text}");
-    std::fs::remove_file(&upper).unwrap();
-
-    // Misplaced attempt when canonical target already exists must not advise overwriting.
-    let canonical = claims_dir.join(format!("{claim_id}.json"));
-    std::fs::write(&canonical, &bytes).unwrap();
-    let restored = claims_dir.join("restored.json");
-    std::fs::write(&restored, &bytes).unwrap();
-    let text = claims.files_afresh(&events).unwrap_err().to_string();
-    assert!(text.contains("restored.json"), "{text}");
-    assert!(text.contains("already exists"), "{text}");
-    assert!(!text.contains("rename "), "{text}");
-    std::fs::remove_file(&canonical).unwrap();
-
-    // When an uppercase spelling exists (no lowercase canonical yet), name the actual conflict.
-    let upper_conflict = claims_dir.join(format!("{}.json", claim_id.to_ascii_uppercase()));
-    std::fs::write(&upper_conflict, b"{\"not_an_attempt\": true}\n").unwrap();
-    let text = claims.files_afresh(&events).unwrap_err().to_string();
-    assert!(text.contains("restored.json"), "{text}");
-    assert!(text.contains(&claim_id.to_ascii_uppercase()), "{text}");
-    assert!(text.contains("conflicts with the canonical name"), "{text}");
-    assert!(!text.contains("already exists"), "{text}");
+    // Both uppercase UUID and arbitrary excluded .json files fail closed with safe guidance.
+    for name in [
+        format!("{}.json", claim_id.to_ascii_uppercase()),
+        "restored.json".to_owned(),
+    ] {
+        let excluded = claims_dir.join(&name);
+        std::fs::write(&excluded, &bytes).unwrap();
+        let text = claims.files_afresh(&events).unwrap_err().to_string();
+        assert!(text.contains(&name), "{text}");
+        assert!(text.contains("claims/<event-id>.json"), "{text}");
+        assert!(
+            text.contains("trusted journal or published commit"),
+            "{text}"
+        );
+        assert!(text.contains("0600"), "{text}");
+        assert!(!text.contains("rename"), "{text}");
+        std::fs::remove_file(&excluded).unwrap();
+    }
 }
 
 #[test]
@@ -526,13 +516,12 @@ fn mixed_replica_and_unreadable_json_files_in_claims_are_surfaced() {
     let text = error.to_string();
     assert!(text.contains("mixed.json"), "{text}");
     assert!(text.contains("0000aa01"), "{text}");
-    assert!(text.contains("another replica"), "{text}");
     assert!(
         text.contains("do not move records into another replica's claims directory"),
         "{text}"
     );
     assert!(
-        text.contains("whole verified attempts from a trusted journal or published commit"),
+        text.contains("trusted journal or published commit"),
         "{text}"
     );
     std::fs::remove_file(&mixed).unwrap();
@@ -571,7 +560,7 @@ fn cached_claims_listing_rechecks_excluded_files_overwritten_in_place_and_symlin
     assert_eq!(DirectoryKey::of(&claims_dir), Some(dir_key));
     let err = claims.files(&events).unwrap_err().to_string();
     assert!(err.contains("notes.json"), "{err}");
-    assert!(err.contains(&format!("{claim_id}.json")), "{err}");
+    assert!(err.contains("claims/<event-id>.json"), "{err}");
     std::fs::remove_file(&notes).unwrap();
 
     // Modifying a symlink target in place does not change the directory key either.
@@ -586,5 +575,8 @@ fn cached_claims_listing_rechecks_excluded_files_overwritten_in_place_and_symlin
     assert_eq!(DirectoryKey::of(&claims_dir), Some(dir_key));
     let err = claims.files(&events).unwrap_err().to_string();
     assert!(err.contains("link.json"), "{err}");
-    assert!(err.contains("symlink"), "{err}");
+    assert!(
+        err.contains("without modifying any symlink target"),
+        "{err}"
+    );
 }

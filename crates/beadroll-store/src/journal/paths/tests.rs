@@ -9,10 +9,9 @@ use beadroll_core::replay::replay;
 use beadroll_test_support::events::{Event, id};
 use beadroll_test_support::json;
 
-use super::attempt_recovery::{AttemptDestination, canonical_attempt_message};
 use super::inspect::{
-    AttemptOutcome, SegmentOutcome, SourceKind, inspect_attempt, inspect_attempt_with,
-    inspect_segment, inspect_segment_with,
+    AttemptOutcome, SegmentOutcome, inspect_attempt, inspect_attempt_with, inspect_segment,
+    inspect_segment_with,
 };
 use super::*;
 
@@ -34,15 +33,11 @@ fn bounded_line_reader_skips_oversized_non_json_lines_and_caps_json_objects() {
     std::fs::write(&huge_json, format!("{{\"big\":\"{}\"}}\n", "a".repeat(256))).unwrap();
     assert_eq!(
         inspect_segment(&huge_json, "0000aa01", 64, None).unwrap().0,
-        SegmentOutcome::TooLarge {
-            kind: SourceKind::RegularFile
-        }
+        SegmentOutcome::TooLarge
     );
     assert_eq!(
         inspect_attempt(&huge_json, "0000aa01", 64, None).unwrap().0,
-        AttemptOutcome::TooLarge {
-            kind: SourceKind::RegularFile
-        }
+        AttemptOutcome::TooLarge
     );
 }
 
@@ -95,10 +90,7 @@ fn segment_inspection_detects_retained_invalid_placeholders_and_ignores_unrelate
         inspect_segment(&malformed_path, "0000aa01", 4096, None)
             .unwrap()
             .0,
-        SegmentOutcome::Events {
-            count: 1,
-            kind: SourceKind::RegularFile
-        }
+        SegmentOutcome::Events(1)
     );
 
     // Confirm replay retains that ID as a dependency target so dependents do not wait.
@@ -145,7 +137,7 @@ fn segment_inspection_detects_retained_invalid_placeholders_and_ignores_unrelate
 }
 
 #[test]
-fn damaged_and_multi_event_misplaced_attempts_are_surfaced_without_unsafe_renames() {
+fn damaged_and_multi_event_misplaced_attempts_fail_closed_without_caching_as_unrelated() {
     let dir = tempfile::tempdir().unwrap();
     let claims_dir = dir.path().join("claims");
     std::fs::create_dir_all(&claims_dir).unwrap();
@@ -160,7 +152,6 @@ fn damaged_and_multi_event_misplaced_attempts_are_surfaced_without_unsafe_rename
     let first_bytes = crate::encode_events([&first]).unwrap();
     let second_bytes = crate::encode_events([&second]).unwrap();
 
-    // Valid claim followed by truncated line, or truncated line first, is Damaged (never Unrelated).
     for (label, bytes) in [
         (
             "tail-truncated.json",
@@ -178,26 +169,18 @@ fn damaged_and_multi_event_misplaced_attempts_are_surfaced_without_unsafe_rename
         let path = claims_dir.join(label);
         std::fs::write(&path, &bytes).unwrap();
         let (outcome, stamp) = inspect_attempt(&path, "0000aa01", 4096, None).unwrap();
-        assert_eq!(
-            outcome,
-            AttemptOutcome::Damaged {
-                own_count: 1,
-                kind: SourceKind::RegularFile
-            },
-            "{label}"
-        );
+        assert_eq!(outcome, AttemptOutcome::Damaged, "{label}");
         assert_eq!(stamp, None, "{label}");
         let mut unrelated = UnrelatedFiles::default();
-        let err = check_excluded_attempt(&claims_dir, "0000aa01", &path, None, &mut unrelated)
+        let err = check_excluded_attempt(&claims_dir, "0000aa01", &path, &mut unrelated)
             .unwrap_err()
             .to_string();
         assert!(err.contains("damaged or incomplete"), "{label}: {err}");
         assert!(err.contains("0600"), "{label}: {err}");
-        assert!(!err.contains("rename "), "{label}: {err}");
+        assert!(!err.contains("rename"), "{label}: {err}");
         assert!(!unrelated.contains(&claims_dir, &path), "{label}");
     }
 
-    // Single malformed-actor record with valid UUID is also classified as Damaged.
     let malformed = claims_dir.join("malformed-actor.json");
     std::fs::write(
         &malformed,
@@ -212,58 +195,21 @@ fn damaged_and_multi_event_misplaced_attempts_are_surfaced_without_unsafe_rename
         inspect_attempt(&malformed, "0000aa01", 4096, None)
             .unwrap()
             .0,
-        AttemptOutcome::Damaged {
-            own_count: 0,
-            kind: SourceKind::RegularFile
-        }
+        AttemptOutcome::Damaged
     );
 
-    // Two concatenated same-replica attempts must not advise blindly renaming to first ID.
     let combined = claims_dir.join("combined.json");
     std::fs::write(&combined, [first_bytes, second_bytes].concat()).unwrap();
     let (outcome, stamp) = inspect_attempt(&combined, "0000aa01", 4096, None).unwrap();
-    assert_eq!(
-        outcome,
-        AttemptOutcome::MultiEvent {
-            first_id: id(1),
-            count: 2,
-            kind: SourceKind::RegularFile
-        }
-    );
+    assert_eq!(outcome, AttemptOutcome::Candidate);
     assert_eq!(stamp, None);
     let mut unrelated = UnrelatedFiles::default();
-    let err = check_excluded_attempt(&claims_dir, "0000aa01", &combined, None, &mut unrelated)
+    let err = check_excluded_attempt(&claims_dir, "0000aa01", &combined, &mut unrelated)
         .unwrap_err()
         .to_string();
-    assert!(err.contains("attempt boundaries"), "{err}");
     assert!(err.contains("trusted journal or published commit"), "{err}");
     assert!(err.contains("0600"), "{err}");
-    assert!(!err.contains("rename "), "{err}");
-}
-
-#[test]
-fn aliased_attempt_advice_moves_old_name_aside_before_installing_canonical_file() {
-    let dir = Path::new("/tmp/events/0000aa01/claims");
-    let source = dir.join("alias.json");
-    let dest = dir.join(format!("{}.json", id(1)));
-    for kind in [SourceKind::RegularFile, SourceKind::Symlink] {
-        let msg = canonical_attempt_message(
-            &source,
-            dir,
-            &id(1),
-            &dest,
-            kind,
-            AttemptDestination::Aliased,
-        );
-        let move_pos = msg
-            .find("to a distinct temporary name first")
-            .unwrap_or_else(|| panic!("missing temp-name step: {msg}"));
-        let install_pos = msg
-            .find("0600")
-            .unwrap_or_else(|| panic!("missing 0600 mode: {msg}"));
-        assert!(move_pos < install_pos, "{msg}");
-        assert!(msg.contains("only the temporary"), "{msg}");
-    }
+    assert!(!err.contains("rename"), "{err}");
 }
 
 #[test]
@@ -292,7 +238,6 @@ fn negative_inspection_cache_reuses_unchanged_files_and_invalidates_on_change() 
     assert_eq!(cached_stamp, Some(stamp));
     assert_eq!(opens, 1, "unchanged file must not be opened again");
 
-    // Mode change alone invalidates the cached stamp even when content is unchanged.
     std::fs::set_permissions(&notes, std::fs::Permissions::from_mode(0o644)).unwrap();
     let (outcome, chmod_stamp) =
         inspect_segment_with(&notes, "0000aa01", 4096, Some(stamp), |path| {
@@ -304,7 +249,6 @@ fn negative_inspection_cache_reuses_unchanged_files_and_invalidates_on_change() 
     assert_eq!(opens, 2);
     assert_ne!(chmod_stamp, Some(stamp));
 
-    // Content change invalidates the cached stamp and surfaces the new event.
     let ev = Event::new(&id(1), "init")
         .replica("0000aa01")
         .data(json!({"prefix": "ex"}))
@@ -316,13 +260,7 @@ fn negative_inspection_cache_reuses_unchanged_files_and_invalidates_on_change() 
             File::open(path)
         })
         .unwrap();
-    assert_eq!(
-        outcome,
-        SegmentOutcome::Events {
-            count: 1,
-            kind: SourceKind::RegularFile
-        }
-    );
+    assert_eq!(outcome, SegmentOutcome::Events(1));
     assert_eq!(next_stamp, None);
     assert_eq!(opens, 3);
 
@@ -371,7 +309,7 @@ fn unrelated_file_cache_prunes_per_directory_and_drops_removed_replica_folders()
 }
 
 #[test]
-fn symlinked_misplaced_files_and_aliased_destinations_advise_separate_private_regular_files() {
+fn symlinked_excluded_files_are_surfaced_without_caching_or_renaming() {
     let home = tempfile::tempdir().unwrap();
     let settings = Arc::new(crate::Settings::at_home(home.path(), None));
     let ws = Workspace::new(settings, "symlink-ws", None, None, Object::new()).unwrap();
@@ -387,49 +325,19 @@ fn symlinked_misplaced_files_and_aliased_destinations_advise_separate_private_re
     let backup_seg = backup_dir.path().join("backup-seg.jsonl");
     std::fs::write(&backup_seg, crate::encode_events([&seg_event]).unwrap()).unwrap();
 
-    // Symlinked fresh and case-misnamed segments advise copying into a private regular file.
-    for name in ["notes.jsonl", "000001.JSONL"] {
-        let seg_link = folder.join(name);
-        symlink(&backup_seg, &seg_link).unwrap();
-        let err = replica_segments(&ws, &folder, "0000aa01")
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("symlink"), "{name}: {err}");
-        assert!(err.contains("private (0600) regular file"), "{name}: {err}");
-        assert!(err.contains("000001.jsonl"), "{name}: {err}");
-        assert!(!err.contains("rename"), "{name}: {err}");
-        std::fs::remove_file(&seg_link).unwrap();
-    }
-
-    // When 999999.jsonl is a symlink (or aliased by source), never advise appending directly to it.
-    let last_link = folder.join("999999.jsonl");
-    symlink(&backup_seg, &last_link).unwrap();
-    let misplaced = folder.join("notes.jsonl");
-    std::fs::write(&misplaced, crate::encode_events([&seg_event]).unwrap()).unwrap();
+    let seg_link = folder.join("notes.jsonl");
+    symlink(&backup_seg, &seg_link).unwrap();
     let err = replica_segments(&ws, &folder, "0000aa01")
         .unwrap_err()
         .to_string();
-    assert!(err.contains("do not append directly"), "{err}");
+    assert!(err.contains("notes.jsonl"), "{err}");
     assert!(
-        err.contains("separate new private (0600) regular file"),
+        err.contains("without modifying any symlink target"),
         "{err}"
     );
-    std::fs::remove_file(&last_link).unwrap();
-    std::fs::remove_file(&misplaced).unwrap();
-
-    let last_regular = folder.join("999999.jsonl");
-    std::fs::write(&last_regular, crate::encode_events([&seg_event]).unwrap()).unwrap();
-    symlink(&last_regular, &misplaced).unwrap();
-    let err = replica_segments(&ws, &folder, "0000aa01")
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("do not append directly"), "{err}");
-    assert!(
-        err.contains("separate new private (0600) regular file"),
-        "{err}"
-    );
-    std::fs::remove_file(&misplaced).unwrap();
-    std::fs::remove_file(&last_regular).unwrap();
+    assert!(err.contains("0600"), "{err}");
+    assert!(!err.contains("rename"), "{err}");
+    std::fs::remove_file(&seg_link).unwrap();
 
     // Dangling symlink is skipped; symlink loop surfaces an IO error unconditionally.
     let dangling = folder.join("dangling.jsonl");
@@ -448,7 +356,6 @@ fn symlinked_misplaced_files_and_aliased_destinations_advise_separate_private_re
     assert!(err.to_string().contains("loop.jsonl"), "{err}");
     std::fs::remove_file(&looping).unwrap();
 
-    // Symlinked attempt (fresh and case-only) never recommends renaming the symlink.
     let claim_id = id(2);
     let att_event = Event::new(&claim_id, "claim")
         .replica("0000aa01")
@@ -458,25 +365,16 @@ fn symlinked_misplaced_files_and_aliased_destinations_advise_separate_private_re
     std::fs::write(&backup_att, crate::encode_events([&att_event]).unwrap()).unwrap();
 
     let mut unrelated = UnrelatedFiles::default();
-    for name in [
-        "restored.json".to_owned(),
-        format!("{}.json", claim_id.to_ascii_uppercase()),
-    ] {
-        let link = claims_dir.join(&name);
-        symlink(&backup_att, &link).unwrap();
-        let err = check_excluded_attempt(
-            &claims_dir,
-            "0000aa01",
-            &link,
-            Some(std::slice::from_ref(&link)),
-            &mut unrelated,
-        )
+    let link = claims_dir.join("restored.json");
+    symlink(&backup_att, &link).unwrap();
+    let err = check_excluded_attempt(&claims_dir, "0000aa01", &link, &mut unrelated)
         .unwrap_err()
         .to_string();
-        assert!(err.contains("symlink"), "{name}: {err}");
-        assert!(err.contains("private (0600) regular file"), "{name}: {err}");
-        assert!(err.contains(&format!("{claim_id}.json")), "{name}: {err}");
-        assert!(!err.contains("rename"), "{name}: {err}");
-        std::fs::remove_file(&link).unwrap();
-    }
+    assert!(err.contains("restored.json"), "{err}");
+    assert!(
+        err.contains("without modifying any symlink target"),
+        "{err}"
+    );
+    assert!(err.contains("0600"), "{err}");
+    assert!(!err.contains("rename"), "{err}");
 }
