@@ -387,3 +387,132 @@ fn recent_sort_orders_by_parsed_instant_and_reopen_note_follows_winning_status()
         Some("keep this note")
     );
 }
+
+#[test]
+fn closed_epic_is_not_ready_to_close_and_scoped_progress_and_ancestors_deduplicate() {
+    use std::collections::BTreeSet;
+
+    use crate::state::Issue;
+
+    let mut b = Builder::new();
+    let closed_epic = b.create("ex-ce", "epic", 1);
+    let done_child = b.create("ex-dc", "task", 1);
+    b.parent(&done_child, &closed_epic);
+    b.close(&done_child);
+    b.close(&closed_epic);
+
+    let root_epic = b.create("ex-re", "epic", 1);
+    let sub_epic = b.create("ex-se", "epic", 1);
+    let leaf_a = b.create("ex-la", "task", 2);
+    let leaf_b = b.create("ex-lb", "task", 2);
+    b.parent(&sub_epic, &root_epic);
+    b.parent(&leaf_a, &sub_epic);
+    b.parent(&leaf_b, &sub_epic);
+    b.close(&leaf_a);
+
+    let other_epic = b.create("ex-oe", "epic", 2);
+    let other_leaf = b.create("ex-ol", "task", 2);
+    b.parent(&other_leaf, &other_epic);
+
+    let st = b.build();
+    let readiness = st.readiness();
+    let closed_uid = st.resolve("ex-ce").unwrap().uid();
+    let closed_prog = st.epic_progress_of(closed_uid, &readiness).unwrap();
+    assert!(closed_prog.closed);
+    assert_eq!((closed_prog.done, closed_prog.total), (1, 1));
+    assert!(!closed_prog.ready_to_close());
+
+    let all_direct = st.epic_progress(&readiness, None);
+    let all_leverage = st.leverage().epics().to_vec();
+    assert_eq!(all_direct, all_leverage);
+
+    let scope = BTreeSet::from([st.resolve("ex-se").unwrap().uid()]);
+    let scoped = st.epic_progress(&readiness, Some(&scope));
+    assert_eq!(scoped.len(), 1);
+    assert_eq!(scoped[0].id, "ex-se");
+    assert_eq!((scoped[0].done, scoped[0].total), (1, 2));
+
+    let batch = [
+        st.resolve("ex-la").unwrap().uid(),
+        st.resolve("ex-lb").unwrap().uid(),
+    ];
+    let mut ancestors: Vec<&str> = st
+        .ancestor_epics_of(&batch)
+        .into_iter()
+        .map(Issue::key)
+        .collect();
+    ancestors.sort_unstable();
+    assert_eq!(ancestors, ["ex-re", "ex-se"]);
+}
+
+#[test]
+fn condensed_reach_matches_exact_bitset_across_fanout_chains_and_cycles() {
+    use super::graph::{build_relay_graph, compute_dag_metrics_with_cap};
+
+    let mut b = Builder::new();
+    let mut keys = Vec::new();
+    let stage = b.create("ex-stage", "task", 1);
+    keys.push(stage.clone());
+
+    let mut roots = Vec::new();
+    for idx in 0..8 {
+        let key = format!("ex-pre-{idx}");
+        let uid = b.create(&key, "task", 1);
+        b.blocks(&stage, &uid);
+        roots.push(uid);
+        keys.push(key);
+    }
+
+    let chain_head = b.create("ex-ch-0", "task", 1);
+    b.blocks(&chain_head, &stage);
+    let mut prev = chain_head;
+    for idx in 1..6 {
+        let key = format!("ex-ch-{idx}");
+        let cur = b.create(&key, "task", 1);
+        b.blocks(&cur, &prev);
+        prev = cur;
+    }
+
+    let cyc_a = b.create("ex-cyc-a", "task", 1);
+    let cyc_b = b.create("ex-cyc-b", "task", 1);
+    b.blocks(&cyc_a, &stage);
+    b.blocks(&cyc_b, &cyc_a);
+    b.blocks(&cyc_a, &cyc_b);
+
+    let fan_sink = b.create("ex-sink", "task", 0);
+    b.blocks(&fan_sink, &prev);
+    b.blocks(&fan_sink, &cyc_b);
+    for idx in 0..70 {
+        let key = format!("ex-leaf-{idx}");
+        let leaf = b.create(&key, "task", 2);
+        b.blocks(&leaf, &stage);
+        if idx % 2 == 0 {
+            b.blocks(&fan_sink, &leaf);
+        }
+    }
+
+    let st = b.build();
+    let graph = build_relay_graph(&st);
+
+    let exact = compute_dag_metrics_with_cap(&graph.active, &graph.edges, usize::MAX);
+    let fallback = compute_dag_metrics_with_cap(&graph.active, &graph.edges, 0);
+    let exact_counts = exact.unblocks_transitive.expect("bitset active");
+    let reach = fallback.fallback.expect("fallback active");
+
+    let all_nodes: Vec<usize> = (0..graph.active.len()).collect();
+    let batched = reach.counts_for_nodes(&all_nodes);
+    for idx in 0..graph.active.len() {
+        assert_eq!(
+            batched.get(&idx).copied(),
+            Some(exact_counts[idx]),
+            "batched mismatch for {}",
+            graph.active[idx].key()
+        );
+        assert_eq!(
+            reach.of_node(idx),
+            exact_counts[idx],
+            "single mismatch for {}",
+            graph.active[idx].key()
+        );
+    }
+}

@@ -451,9 +451,11 @@ pub(super) const RESOLVE: &[ArgSpec] = &[
         .metavar("FIELD")
         .help("which disputed field to settle (optional when only one is disputed)"),
     opt(&["--take"], "take")
+        .exclusive()
         .metavar("EVENT")
         .help("adopt the value from this conflicting event id (or unique prefix)"),
     opt(&["--value"], "value")
+        .exclusive()
         .metavar("VALUE")
         .help("settle the field to an explicit value"),
     REASON.help("close or reopen reason when settling status"),

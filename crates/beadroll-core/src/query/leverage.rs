@@ -11,7 +11,9 @@ use crate::state::{Issue, State};
 use crate::time::parse_timestamp_nanos;
 
 use super::Readiness;
-use graph::{build_relay_graph, compute_dag_metrics, compute_epic_remaining, compute_epics};
+use graph::{
+    CondensedReach, build_relay_graph, compute_dag_metrics, compute_epic_remaining, compute_epics,
+};
 
 const BITSET_NODE_CAP: usize = 4096;
 
@@ -63,6 +65,7 @@ pub struct EpicProgress {
     pub ready: usize,
     pub held: usize,
     pub blocked: bool,
+    pub closed: bool,
 }
 
 impl EpicProgress {
@@ -71,7 +74,7 @@ impl EpicProgress {
     }
 
     pub fn ready_to_close(&self) -> bool {
-        self.total > 0 && self.done == self.total && !self.blocked
+        !self.closed && self.total > 0 && self.done == self.total && !self.blocked
     }
 
     pub fn to_value(&self) -> Value {
@@ -147,6 +150,7 @@ pub struct Leverage<'a> {
     effective_priority: Vec<IntegerField>,
     unblocks_now: Vec<usize>,
     unblocks_transitive: Option<Vec<usize>>,
+    fallback: Option<Box<CondensedReach>>,
     downstream_depth: Vec<usize>,
     epic_remaining: Vec<Option<usize>>,
     epics: Vec<EpicProgress>,
@@ -163,10 +167,15 @@ impl<'a> Leverage<'a> {
                 epic_remaining: None,
             };
         };
-        let unblocks_transitive = match &self.unblocks_transitive {
-            Some(counts) => counts.get(at).copied().unwrap_or(0),
-            None => self.bfs_reachable(at),
+        let unblocks_transitive = match (&self.unblocks_transitive, &self.fallback) {
+            (Some(counts), _) => counts.get(at).copied().unwrap_or(0),
+            (None, Some(reach)) => reach.of_node(at),
+            (None, None) => 0,
         };
+        self.leverage_at(issue, at, unblocks_transitive)
+    }
+
+    fn leverage_at(&self, issue: &Issue, at: usize, unblocks_transitive: usize) -> IssueLeverage {
         IssueLeverage {
             effective_priority: self
                 .effective_priority
@@ -178,6 +187,39 @@ impl<'a> Leverage<'a> {
             downstream_depth: self.downstream_depth.get(at).copied().unwrap_or(0),
             epic_remaining: self.epic_remaining.get(at).copied().flatten(),
         }
+    }
+
+    fn metrics_for(&self, items: &[&Issue]) -> HashMap<EventId, IssueLeverage> {
+        let batched = self.fallback.as_ref().map(|reach| {
+            let nodes: Vec<usize> = items
+                .iter()
+                .filter_map(|issue| self.active_by_uid.get(&issue.uid()).copied())
+                .collect();
+            reach.counts_for_nodes(&nodes)
+        });
+        items
+            .iter()
+            .map(|issue| {
+                let info = match self.active_by_uid.get(&issue.uid()).copied() {
+                    None => IssueLeverage {
+                        effective_priority: issue.priority(),
+                        unblocks_now: 0,
+                        unblocks_transitive: 0,
+                        downstream_depth: 0,
+                        epic_remaining: None,
+                    },
+                    Some(at) => {
+                        let trans = match (&self.unblocks_transitive, &batched) {
+                            (Some(counts), _) => counts.get(at).copied().unwrap_or(0),
+                            (None, Some(counts)) => counts.get(&at).copied().unwrap_or(0),
+                            (None, None) => 0,
+                        };
+                        self.leverage_at(issue, at, trans)
+                    }
+                };
+                (issue.uid(), info)
+            })
+            .collect()
     }
 
     pub fn readiness(&self) -> &Readiness<'a> {
@@ -193,17 +235,11 @@ impl<'a> Leverage<'a> {
             SortOrder::Priority => super::sort_for_listing(items),
             SortOrder::Recent => sort_recent(items),
             SortOrder::Leverage => {
-                let metrics: HashMap<EventId, IssueLeverage> = items
-                    .iter()
-                    .map(|issue| (issue.uid(), self.of(issue)))
-                    .collect();
+                let metrics = self.metrics_for(items);
                 items.sort_by(|a, b| compare_leverage(a, b, &metrics));
             }
             SortOrder::EpicFinish => {
-                let metrics: HashMap<EventId, IssueLeverage> = items
-                    .iter()
-                    .map(|issue| (issue.uid(), self.of(issue)))
-                    .collect();
+                let metrics = self.metrics_for(items);
                 items.sort_by(|a, b| {
                     let la = metrics.get(&a.uid());
                     let lb = metrics.get(&b.uid());
@@ -253,24 +289,6 @@ impl<'a> Leverage<'a> {
                 .then_with(|| a.blocker.key().cmp(b.blocker.key()))
         });
         out.into_iter().map(|(_, b)| b).collect()
-    }
-
-    fn bfs_reachable(&self, start: usize) -> usize {
-        let real_count = self.active.len();
-        let mut seen = HashSet::from([start]);
-        let mut stack = self.edges.get(start).cloned().unwrap_or_default();
-        let mut reached = 0usize;
-        while let Some(node) = stack.pop() {
-            if seen.insert(node) {
-                if node < real_count {
-                    reached += 1;
-                }
-                if let Some(next) = self.edges.get(node) {
-                    stack.extend(next.iter().copied());
-                }
-            }
-        }
-        reached
     }
 }
 
@@ -327,7 +345,7 @@ impl State {
         let readiness = self.readiness();
         let graph = build_relay_graph(self);
         let dag = compute_dag_metrics(&graph.active, &graph.edges);
-        let epics = compute_epics(self, &graph.active, &readiness);
+        let epics = compute_epics(self, &graph.active, &readiness, None);
         let epic_remaining = compute_epic_remaining(self, &epics, &graph);
         Leverage {
             readiness,
@@ -337,10 +355,20 @@ impl State {
             effective_priority: dag.effective_priority,
             unblocks_now: graph.unblocks_now,
             unblocks_transitive: dag.unblocks_transitive,
+            fallback: dag.fallback,
             downstream_depth: dag.downstream_depth,
             epic_remaining,
             epics,
         }
+    }
+
+    pub fn epic_progress(
+        &self,
+        readiness: &Readiness<'_>,
+        scope: Option<&BTreeSet<EventId>>,
+    ) -> Vec<EpicProgress> {
+        let active: Vec<&Issue> = self.issues().filter(|i| !self.is_done(i)).collect();
+        compute_epics(self, &active, readiness, scope)
     }
 
     pub fn epic_progress_of(
@@ -375,15 +403,21 @@ impl State {
             ready,
             held,
             blocked: readiness.is_blocked(epic),
+            closed: self.is_done(epic),
         })
     }
 
     pub fn ancestor_epics(&self, uid: EventId) -> Vec<&Issue> {
-        let Some(start) = self.issue(uid) else {
-            return Vec::new();
-        };
-        let mut seen = HashSet::from([uid]);
-        let mut stack = self.parents_of(start);
+        self.ancestor_epics_of(&[uid])
+    }
+
+    pub fn ancestor_epics_of(&self, uids: &[EventId]) -> Vec<&Issue> {
+        let mut seen: HashSet<EventId> = uids.iter().copied().collect();
+        let mut stack: Vec<&Issue> = uids
+            .iter()
+            .filter_map(|uid| self.issue(*uid))
+            .flat_map(|issue| self.parents_of(issue))
+            .collect();
         let mut epics = Vec::new();
         while let Some(parent) = stack.pop() {
             if !seen.insert(parent.uid()) {

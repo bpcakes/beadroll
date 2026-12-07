@@ -494,10 +494,12 @@ impl<'a> ProgressCache<'a> {
 
     fn compute(&mut self, uid: EventId) -> (usize, usize) {
         let mut seen = HashSet::from([uid]);
+        let mut in_seen: HashMap<EventId, usize> = HashMap::new();
         let mut has_revisit = false;
         let mut local: HashMap<EventId, (usize, usize)> = HashMap::new();
         let mut stack = vec![CountStep::Finish(uid)];
         for &child in self.st.children(uid) {
+            *in_seen.entry(child).or_insert(0) += 1;
             if seen.insert(child) {
                 stack.push(CountStep::Enter(child));
             } else {
@@ -509,6 +511,7 @@ impl<'a> ProgressCache<'a> {
                 CountStep::Enter(node) => {
                     stack.push(CountStep::Finish(node));
                     for &child in self.st.children(node) {
+                        *in_seen.entry(child).or_insert(0) += 1;
                         if seen.insert(child) {
                             stack.push(CountStep::Enter(child));
                         } else {
@@ -535,7 +538,32 @@ impl<'a> ProgressCache<'a> {
             .count();
         let answer = (done, seen.len());
         self.memo.insert(uid, answer);
+        self.memoize_leading_chain(uid, answer, &in_seen);
         answer
+    }
+
+    fn memoize_leading_chain(
+        &mut self,
+        start: EventId,
+        start_counts: (usize, usize),
+        in_seen: &HashMap<EventId, usize>,
+    ) {
+        if in_seen.get(&start).copied().unwrap_or(0) != 0 {
+            return;
+        }
+        let (mut cur, mut cur_done, mut cur_total) = (start, start_counts.0, start_counts.1);
+        while let [child] = self.st.children(cur) {
+            if in_seen.get(child).copied() != Some(1) {
+                break;
+            }
+            let child_done = usize::from(self.st.issue(*child).is_some_and(|i| self.st.is_done(i)));
+            cur_done = cur_done.saturating_sub(child_done);
+            cur_total = cur_total.saturating_sub(1);
+            if self.memo.insert(*child, (cur_done, cur_total)).is_some() {
+                break;
+            }
+            cur = *child;
+        }
     }
 
     fn sum_children(

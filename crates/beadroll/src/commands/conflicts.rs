@@ -131,7 +131,7 @@ struct ResolveRequest {
 
 struct AppliedResolution {
     uid: EventId,
-    key: String,
+    emitted: EventId,
     field: Field,
     value: Value,
     named: Option<(OpName, EventId)>,
@@ -172,6 +172,13 @@ pub(crate) fn resolve(ctx: &Context<'_>, args: &ResolveArgs) -> Result<Outcome, 
         .then_some(applied.named)
         .flatten()
         .and_then(|(op, claim_id)| {
+            let ended_by_us = hydrated
+                .claim_history()
+                .iter()
+                .any(|ended| ended.ending == applied.emitted);
+            if ended_by_us {
+                return None;
+            }
             let claim_text = claim_id.to_string();
             hydrated
                 .stale()
@@ -184,20 +191,20 @@ pub(crate) fn resolve(ctx: &Context<'_>, args: &ResolveArgs) -> Result<Outcome, 
                     )
                 })
         });
+    let shown_key = resolved_issue.key().to_owned();
     let still_conflicted = superseded.is_none() && st.disputed(resolved_issue, applied.field);
     let shown = ShownItem::from_hydrated(st.detail(hydrated), hydrated);
     let mut lines = Vec::new();
     if let Some(reason) = &superseded {
         lines.push(Line::toned(
             Tone::Warning,
-            format!("! {}: {reason} (see `bead show`, under stale)", applied.key),
+            format!("! {shown_key}: {reason} (see `bead show`, under stale)"),
         ));
     } else if still_conflicted {
         lines.push(Line::toned(
             Tone::Warning,
             format!(
-                "! {} ({}) still has a concurrent conflict after sync; run `bead conflicts`",
-                applied.key,
+                "! {shown_key} ({}) still has a concurrent conflict after sync; run `bead conflicts`",
                 applied.field.name()
             ),
         ));
@@ -205,8 +212,7 @@ pub(crate) fn resolve(ctx: &Context<'_>, args: &ResolveArgs) -> Result<Outcome, 
         let shown_val =
             json::write(&applied.value, Format::COMPACT).unwrap_or_else(|_| str_of(&applied.value));
         lines.push(Line::from(format!(
-            "✓ Resolved {} ({} = {shown_val})",
-            applied.key,
+            "✓ Resolved {shown_key} ({} = {shown_val})",
             applied.field.name()
         )));
     }
@@ -436,7 +442,7 @@ fn apply_resolution(
         }
         let target = value.as_str().unwrap_or_default();
         let mut named = None;
-        match target {
+        let emitted = match target {
             status::CLOSED | status::TOMBSTONE => {
                 let op = if target == status::TOMBSTONE {
                     OpName::Delete
@@ -451,23 +457,23 @@ fn apply_resolution(
                     .with_some("claim", claim_id.map(|id| id.to_string()))
                     .with_some("reason", reason.as_deref().filter(|r| !r.is_empty()))
                     .into_object();
-                tx.emit(op, Some(&uid_str), data, None)?;
+                tx.emit(op, Some(&uid_str), data, None)?
             }
             status::OPEN => {
                 let data = Fields::new()
                     .with_some("reason", reason.as_deref().filter(|r| !r.is_empty()))
                     .into_object();
-                tx.emit(OpName::Reopen, Some(&uid_str), data, None)?;
+                tx.emit(OpName::Reopen, Some(&uid_str), data, None)?
             }
             other => {
                 let changed = Fields::new().with("status", other).into_object();
                 let data = Fields::new().with("fields", changed).into_object();
-                tx.emit(OpName::Set, Some(&uid_str), data, None)?;
+                tx.emit(OpName::Set, Some(&uid_str), data, None)?
             }
-        }
+        };
         return Ok(AppliedResolution {
             uid,
-            key,
+            emitted,
             field,
             value,
             named,
@@ -477,10 +483,10 @@ fn apply_resolution(
         .with(field.name(), value.clone())
         .into_object();
     let data = Fields::new().with("fields", changed).into_object();
-    tx.emit(OpName::Set, Some(&uid_str), data, None)?;
+    let emitted = tx.emit(OpName::Set, Some(&uid_str), data, None)?;
     Ok(AppliedResolution {
         uid,
-        key,
+        emitted,
         field,
         value,
         named: None,

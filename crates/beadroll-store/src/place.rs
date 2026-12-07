@@ -8,13 +8,17 @@ use crate::settings::Settings;
 use crate::workspace::Workspace;
 
 pub fn current_branch(settings: &Settings) -> Option<String> {
-    let HeadAnswers { head, branch } = head_and_branch(&settings.git).ok()?;
-    let (true, Some(branch)) = (head.success(), branch) else {
+    let out = settings
+        .git
+        .git(["symbolic-ref", "--short", "-q", "HEAD"])
+        .run()
+        .ok()?;
+    if !out.success() {
         return None;
-    };
-    let text = std::str::from_utf8(&branch.stdout).ok()?;
+    }
+    let text = std::str::from_utf8(&out.stdout).ok()?;
     let name = beadroll_core::text::strip(text);
-    (!name.is_empty() && name != "HEAD").then(|| name.to_owned())
+    (!name.is_empty()).then(|| name.to_owned())
 }
 
 pub fn capture_where(ws: &Workspace) -> Result<Option<Value>, Error> {

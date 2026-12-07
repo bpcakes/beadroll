@@ -7,7 +7,6 @@ use beadroll_core::query::EpicProgress;
 use beadroll_core::text::repr_bytes;
 use beadroll_core::view::Brief;
 use beadroll_store::{Actor, Settings, Workspace, replica_id, tracked_config_warning};
-use beadroll_sync::synchronise_into;
 
 use super::help;
 use super::layout::{self, lay_out, lay_out_lines, paragraph, paragraph_lines};
@@ -19,7 +18,7 @@ use super::standing::{
 };
 use super::texts::{ONBOARD, OVERVIEW, PRIME, PRIME_TITLE};
 use crate::cli::paint::Color;
-use crate::commands::{Failure, Line, Outcome, Tone};
+use crate::commands::{Failure, Line, Outcome, Tone, sync_for_read};
 
 struct TextResult {
     key: &'static str,
@@ -282,30 +281,6 @@ fn sync_before_prime(
     ws: &Workspace,
     remote: Option<&OsStr>,
 ) -> Result<(Option<String>, Option<Workspace>), Failure> {
-    let endpoint = ws.endpoint(remote)?;
-    let Some(endpoint) = endpoint.filter(|ep| !ep.url.is_empty()) else {
-        return Ok((
-            Some(
-                "Sync skipped (NO_REMOTE): no coordination remote configured; showing local state."
-                    .to_owned(),
-            ),
-            None,
-        ));
-    };
-    Ok(match synchronise_into(ws, &endpoint) {
-        Ok((synced, adopted)) => (
-            Some(format!(
-                "Synced: pulled {}, pushed {} event(s).",
-                synced.pulled, synced.pushed
-            )),
-            adopted,
-        ),
-        Err(error) => (
-            Some(format!(
-                "Sync skipped ({}): showing local state.",
-                error.code().as_str()
-            )),
-            None,
-        ),
-    })
+    let (note, adopted) = sync_for_read(ws, remote)?;
+    Ok((Some(format!("{note}.")), adopted))
 }

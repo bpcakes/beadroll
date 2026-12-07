@@ -73,7 +73,7 @@ pub(crate) use context::{Context, OutputMode};
 pub(crate) use create::{CreateArgs, create};
 pub(crate) use delivered::Delivered;
 pub(crate) use dep::dep;
-pub(crate) use diff::{DiffArgs, SyncBefore, diff};
+pub(crate) use diff::{DiffArgs, SyncBefore, diff, sync_for_read};
 pub(crate) use export::export;
 pub(crate) use failure::{Failure, Retryability};
 pub(crate) use fields::{parse_fields, parse_sort, project_value};

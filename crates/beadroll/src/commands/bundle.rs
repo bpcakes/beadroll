@@ -1,10 +1,10 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 
 use beadroll_core::event::{Field, PARENT_CHILD};
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Value};
-use beadroll_core::query::blocking;
+use beadroll_core::query::{EpicProgress, blocking};
 use beadroll_core::state::{Issue, State};
 use beadroll_core::text::str_of;
 use beadroll_store::{current_branch, recent_commits, view_outline};
@@ -95,7 +95,7 @@ pub(crate) fn build_context(
     let leverage = st.leverage();
     let issue_leverage = leverage.of(issue);
     let readiness = leverage.readiness();
-    let ancestors = build_ancestors(st, issue, readiness)?;
+    let ancestors = build_ancestors(st, issue, readiness, leverage.epics())?;
     let predecessors = build_predecessors(st, issue)?;
     let dependents = build_dependents(st, issue)?;
     let siblings = build_active_siblings(st, issue);
@@ -163,12 +163,21 @@ fn build_ancestors(
     st: &State,
     issue: &Issue,
     readiness: &beadroll_core::query::Readiness<'_>,
+    open_epics: &[EpicProgress],
 ) -> Result<Vec<SectionRow>, Failure> {
+    let by_uid: HashMap<EventId, &EpicProgress> =
+        open_epics.iter().map(|epic| (epic.uid, epic)).collect();
     let mut rows = Vec::new();
     for ancestor in ancestor_chain(st, issue) {
         let hydrated = ancestor.hydrated()?;
         let progress = (ancestor.issue_type() == "epic")
-            .then(|| st.epic_progress_of(ancestor.uid(), readiness))
+            .then(|| {
+                by_uid
+                    .get(&ancestor.uid())
+                    .copied()
+                    .cloned()
+                    .or_else(|| st.epic_progress_of(ancestor.uid(), readiness))
+            })
             .flatten();
         let design = hydrated
             .get(Field::Design)
@@ -370,9 +379,13 @@ struct GitInfo {
 
 fn local_git_context(ctx: &Context<'_>, issue: &Issue) -> Option<GitInfo> {
     let branch = current_branch(&ctx.ws.settings);
-    let tip = issue.last_tip();
-    let commits = match tip {
-        Some(tip) => recent_commits(&ctx.ws.settings, tip.commit, 5),
+    let commit = issue
+        .where_()
+        .and_then(|place| place.get("commit"))
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty());
+    let commits = match commit {
+        Some(commit) => recent_commits(&ctx.ws.settings, commit, 5),
         None => Vec::new(),
     };
     if branch.is_none() && commits.is_empty() {

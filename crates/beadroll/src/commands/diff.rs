@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 
 use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
@@ -47,7 +47,8 @@ pub(crate) fn diff(ctx: &Context<'_>, args: &DiffArgs) -> Result<Outcome, Failur
         None => None,
     };
     let (sync_note, adopted) = if args.sync == SyncBefore::Sync {
-        sync_first(ctx, args.remote.as_ref())?
+        let (note, adopted) = sync_for_read(ctx.ws, args.remote.as_deref())?;
+        (Some(note), adopted)
     } else {
         (None, None)
     };
@@ -130,36 +131,42 @@ pub(crate) fn diff(ctx: &Context<'_>, args: &DiffArgs) -> Result<Outcome, Failur
     Ok(Outcome::new(result, lines).answered_from_snapshot(snapshot))
 }
 
-fn sync_first(
-    ctx: &Context<'_>,
-    remote: Option<&OsString>,
-) -> Result<(Option<String>, Option<Workspace>), Failure> {
-    let endpoint = ctx.ws.endpoint(remote.map(OsString::as_os_str))?;
+pub(crate) fn sync_for_read(
+    ws: &Workspace,
+    remote: Option<&OsStr>,
+) -> Result<(String, Option<Workspace>), Failure> {
+    let endpoint = ws.endpoint(remote)?;
     let Some(endpoint) = endpoint.filter(|ep| !ep.url.is_empty()) else {
         return Ok((
-            Some(
-                "Sync skipped (NO_REMOTE): no coordination remote configured; showing local state"
-                    .to_owned(),
-            ),
+            "Sync skipped (NO_REMOTE): no coordination remote configured; showing local state"
+                .to_owned(),
             None,
         ));
     };
-    Ok(match synchronise_into(ctx.ws, &endpoint) {
-        Ok((synced, adopted)) => (
-            Some(format!(
+    match synchronise_into(ws, &endpoint) {
+        Ok((synced, adopted)) => Ok((
+            format!(
                 "Synced: pulled {}, pushed {} event(s)",
                 synced.pulled, synced.pushed
-            )),
+            ),
             adopted,
-        ),
-        Err(error) => (
-            Some(format!(
-                "Sync skipped ({}): showing local state",
+        )),
+        Err(error) if is_fallback_sync_error(error.code()) => Ok((
+            format!(
+                "Sync skipped ({}): {error}; showing local state",
                 error.code().as_str()
-            )),
+            ),
             None,
-        ),
-    })
+        )),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn is_fallback_sync_error(code: Code) -> bool {
+    matches!(
+        code,
+        Code::NoRemote | Code::RemoteUnreachable | Code::SyncConflict
+    )
 }
 
 fn in_scope(event: &beadroll_core::journal::Event, scope: Option<&BTreeSet<EventId>>) -> bool {

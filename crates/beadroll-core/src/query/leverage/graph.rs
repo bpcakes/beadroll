@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use crate::id::EventId;
 use crate::op::IntegerField;
@@ -6,6 +6,9 @@ use crate::state::{Issue, State};
 
 use super::super::{Readiness, blocking, strongly_connected};
 use super::{BITSET_NODE_CAP, EpicProgress};
+
+const STRIPE_BITS: usize = 2048;
+const STRIPE_WORDS: usize = STRIPE_BITS / 64;
 
 pub(super) struct RelayGraph<'a> {
     pub(super) active: Vec<&'a Issue>,
@@ -155,7 +158,190 @@ fn compute_unblocks_now(
 pub(super) struct DagMetrics {
     pub(super) effective_priority: Vec<IntegerField>,
     pub(super) unblocks_transitive: Option<Vec<usize>>,
+    pub(super) fallback: Option<Box<CondensedReach>>,
     pub(super) downstream_depth: Vec<usize>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct CondensedReach {
+    assigned: Vec<usize>,
+    scc_real_counts: Vec<usize>,
+    scc_edges: Vec<Vec<usize>>,
+    single_reach: Vec<Option<usize>>,
+}
+
+impl CondensedReach {
+    pub(super) fn of_node(&self, node: usize) -> usize {
+        let Some(&scc) = self.assigned.get(node) else {
+            return 0;
+        };
+        let total = self
+            .single_reach
+            .get(scc)
+            .copied()
+            .flatten()
+            .unwrap_or_else(|| self.bfs_scc_reach(scc));
+        total.saturating_sub(1)
+    }
+
+    pub(super) fn counts_for_nodes(&self, nodes: &[usize]) -> HashMap<usize, usize> {
+        let mut scc_totals: HashMap<usize, usize> = HashMap::new();
+        let mut chains: Vec<(Vec<usize>, usize)> = Vec::new();
+        let mut roots: Vec<usize> = Vec::new();
+        let mut seen_roots: HashSet<usize> = HashSet::new();
+        for &node in nodes {
+            let Some(&scc) = self.assigned.get(node) else {
+                continue;
+            };
+            if scc_totals.contains_key(&scc) {
+                continue;
+            }
+            if let Some(known) = self.single_reach[scc] {
+                scc_totals.insert(scc, known);
+                continue;
+            }
+            let mut chain = Vec::new();
+            let mut cur = scc;
+            while self.single_reach[cur].is_none() && self.scc_edges[cur].len() == 1 {
+                chain.push(cur);
+                cur = self.scc_edges[cur][0];
+            }
+            if let Some(mut acc) = self.single_reach[cur] {
+                for &member in chain.iter().rev() {
+                    acc += self.scc_real_counts[member];
+                    scc_totals.insert(member, acc);
+                }
+            } else {
+                if seen_roots.insert(cur) {
+                    roots.push(cur);
+                }
+                chains.push((chain, cur));
+            }
+        }
+        if roots.len() <= 2 {
+            for &root in &roots {
+                scc_totals.insert(root, self.bfs_scc_reach(root));
+            }
+        } else {
+            self.striped_reach(&roots, &mut scc_totals);
+        }
+        for (chain, tail) in chains {
+            let mut acc = scc_totals.get(&tail).copied().unwrap_or(0);
+            for &member in chain.iter().rev() {
+                acc += self.scc_real_counts[member];
+                scc_totals.insert(member, acc);
+            }
+        }
+        nodes
+            .iter()
+            .filter_map(|&node| {
+                let scc = *self.assigned.get(node)?;
+                let total = scc_totals.get(&scc).copied().unwrap_or(0);
+                Some((node, total.saturating_sub(1)))
+            })
+            .collect()
+    }
+
+    fn bfs_scc_reach(&self, start: usize) -> usize {
+        let mut seen = HashSet::from([start]);
+        let mut stack = vec![start];
+        let mut total = 0usize;
+        while let Some(scc) = stack.pop() {
+            total += self.scc_real_counts.get(scc).copied().unwrap_or(0);
+            if let Some(next) = self.scc_edges.get(scc) {
+                for &child in next {
+                    if seen.insert(child) {
+                        stack.push(child);
+                    }
+                }
+            }
+        }
+        total
+    }
+
+    fn striped_reach(&self, roots: &[usize], out: &mut HashMap<usize, usize>) {
+        let (sub_order, local_of) = self.reachable_topo(roots);
+        let sub_len = sub_order.len();
+        let nonzero: Vec<(usize, usize)> = sub_order
+            .iter()
+            .enumerate()
+            .filter_map(|(local, &scc)| {
+                let count = self.scc_real_counts[scc];
+                (count > 0).then_some((local, count))
+            })
+            .collect();
+        let mut totals = vec![0usize; roots.len()];
+        let mut bits = vec![0u64; sub_len * STRIPE_WORDS];
+        for chunk in nonzero.chunks(STRIPE_BITS) {
+            let words = chunk.len().div_ceil(64);
+            bits[..sub_len * words].fill(0);
+            for (bit, &(local, _)) in chunk.iter().enumerate() {
+                bits[local * words + bit / 64] |= 1u64 << (bit % 64);
+            }
+            for (local, &scc) in sub_order.iter().enumerate() {
+                let dst_start = local * words;
+                for &child in &self.scc_edges[scc] {
+                    if let Some(&child_local) = local_of.get(&child) {
+                        let src_start = child_local * words;
+                        for w in 0..words {
+                            bits[dst_start + w] |= bits[src_start + w];
+                        }
+                    }
+                }
+            }
+            let all_ones = chunk.iter().all(|&(_, count)| count == 1);
+            for (slot, &root) in totals.iter_mut().zip(roots) {
+                let Some(&root_local) = local_of.get(&root) else {
+                    continue;
+                };
+                let slice = &bits[root_local * words..(root_local + 1) * words];
+                if all_ones {
+                    *slot += slice.iter().map(|w| w.count_ones() as usize).sum::<usize>();
+                } else {
+                    for (word_idx, &word) in slice.iter().enumerate() {
+                        let mut rem = word;
+                        while rem != 0 {
+                            let bit = rem.trailing_zeros() as usize;
+                            *slot += chunk[word_idx * 64 + bit].1;
+                            rem &= rem - 1;
+                        }
+                    }
+                }
+            }
+        }
+        for (&root, total) in roots.iter().zip(totals) {
+            out.insert(root, total);
+        }
+    }
+
+    fn reachable_topo(&self, roots: &[usize]) -> (Vec<usize>, HashMap<usize, usize>) {
+        let mut seen: HashSet<usize> = HashSet::new();
+        let mut order = Vec::new();
+        for &start in roots {
+            if !seen.insert(start) {
+                continue;
+            }
+            let mut stack = vec![(start, 0usize)];
+            while let Some((node, next)) = stack.last_mut() {
+                let cur = *node;
+                if let Some(&child) = self.scc_edges[cur].get(*next) {
+                    *next += 1;
+                    if seen.insert(child) {
+                        stack.push((child, 0));
+                    }
+                } else {
+                    order.push(cur);
+                    stack.pop();
+                }
+            }
+        }
+        let local_of: HashMap<usize, usize> = order
+            .iter()
+            .enumerate()
+            .map(|(local, &scc)| (scc, local))
+            .collect();
+        (order, local_of)
+    }
 }
 
 struct Condensed {
@@ -207,6 +393,14 @@ fn condense_sccs(real_count: usize, adjacency: &[Vec<usize>]) -> Condensed {
 }
 
 pub(super) fn compute_dag_metrics(active: &[&Issue], edges: &[Vec<usize>]) -> DagMetrics {
+    compute_dag_metrics_with_cap(active, edges, BITSET_NODE_CAP)
+}
+
+pub(super) fn compute_dag_metrics_with_cap(
+    active: &[&Issue],
+    edges: &[Vec<usize>],
+    bitset_cap: usize,
+) -> DagMetrics {
     let real_count = active.len();
     let Condensed {
         sccs,
@@ -226,7 +420,7 @@ pub(super) fn compute_dag_metrics(active: &[&Issue], edges: &[Vec<usize>]) -> Da
         })
         .collect();
     let mut scc_depth = vec![0usize; scc_count];
-    let words = if real_count <= BITSET_NODE_CAP {
+    let words = if real_count <= bitset_cap {
         real_count.div_ceil(64)
     } else {
         0
@@ -274,11 +468,47 @@ pub(super) fn compute_dag_metrics(active: &[&Issue], edges: &[Vec<usize>]) -> Da
             })
             .collect()
     });
+    let fallback = (words == 0)
+        .then(|| build_condensed_reach(real_count, &sccs, &assigned, &scc_edges, &order));
     DagMetrics {
         effective_priority,
         unblocks_transitive,
+        fallback,
         downstream_depth,
     }
+}
+
+fn build_condensed_reach(
+    real_count: usize,
+    sccs: &[Vec<usize>],
+    assigned: &[usize],
+    scc_edges: &[Vec<(usize, usize)>],
+    order: &[usize],
+) -> Box<CondensedReach> {
+    let scc_count = sccs.len();
+    let scc_real_counts: Vec<usize> = sccs
+        .iter()
+        .map(|members| members.iter().filter(|&&n| n < real_count).count())
+        .collect();
+    let plain_edges: Vec<Vec<usize>> = scc_edges
+        .iter()
+        .map(|row| row.iter().map(|&(to, _)| to).collect())
+        .collect();
+    let mut single_reach = vec![None; scc_count];
+    for &scc in order {
+        let own = scc_real_counts[scc];
+        single_reach[scc] = match plain_edges[scc].as_slice() {
+            [] => Some(own),
+            [only] => single_reach[*only].map(|child| own + child),
+            _ => None,
+        };
+    }
+    Box::new(CondensedReach {
+        assigned: assigned[..real_count].to_vec(),
+        scc_real_counts,
+        scc_edges: plain_edges,
+        single_reach,
+    })
 }
 
 fn topo_bottom_up(count: usize, edges: &[Vec<(usize, usize)>]) -> Vec<usize> {
@@ -329,11 +559,15 @@ pub(super) fn compute_epics(
     state: &State,
     active: &[&Issue],
     readiness: &Readiness<'_>,
+    scope: Option<&BTreeSet<EventId>>,
 ) -> Vec<EpicProgress> {
     let active_epics: Vec<&Issue> = active
         .iter()
         .copied()
-        .filter(|issue| issue.issue_type() == "epic")
+        .filter(|issue| {
+            issue.issue_type() == "epic"
+                && scope.is_none_or(|allowed| allowed.contains(&issue.uid()))
+        })
         .collect();
     if active_epics.is_empty() {
         return Vec::new();
@@ -401,6 +635,7 @@ pub(super) fn compute_epics(
                     ready: t.ready,
                     held: t.held,
                     blocked: readiness.is_blocked(epic),
+                    closed: false,
                 })
             } else {
                 state.epic_progress_of(epic.uid(), readiness)

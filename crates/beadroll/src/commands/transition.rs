@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 
 use beadroll_core::code::Code;
@@ -6,7 +6,7 @@ use beadroll_core::event::{Field, status};
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Object, Value};
 use beadroll_core::op::OpName;
-use beadroll_core::query::{EpicProgress, SortOrder};
+use beadroll_core::query::{EpicProgress, SortOrder, blocking};
 use beadroll_core::state::{Issue, State};
 use beadroll_core::text::str_of;
 use beadroll_core::view::Brief;
@@ -149,7 +149,9 @@ pub(crate) fn transition(
     let (mut written, spent) = writing_spent(ctx.ws, ctx.actor, |tx| {
         write_transition(tx, ctx, op, words, args, &targets)
     })?;
-    let (spent, warning, exchanged) = if written.ended {
+    let should_publish =
+        written.ended || (op == Transition::Close && has_close_candidates(&written));
+    let (spent, warning, exchanged) = if should_publish {
         match publish_first(ctx.ws, args.network, args.remote.as_deref(), spent) {
             Published::Unsent { held, warning } => (Some(held), warning, false),
             Published::Exchanged { warning } => (None, warning, true),
@@ -488,14 +490,12 @@ fn collect_close_candidates(
         })
         .map(Issue::uid)
         .collect();
-    let mut epics: BTreeSet<EventId> = BTreeSet::new();
-    for &uid in &closed {
-        for epic in st.ancestor_epics(uid) {
-            if !closed_set.contains(&epic.uid()) && !st.is_done(epic) {
-                epics.insert(epic.uid());
-            }
-        }
-    }
+    let epics: BTreeSet<EventId> = st
+        .ancestor_epics_of(&closed)
+        .into_iter()
+        .filter(|epic| !closed_set.contains(&epic.uid()) && !st.is_done(epic))
+        .map(Issue::uid)
+        .collect();
     CloseCandidates {
         closed,
         unblocked,
@@ -591,26 +591,127 @@ fn apply_close_feedback(st: &State, written: &mut WrittenTransition, lost: &[Eve
     if newly_ready.len() > 1 {
         st.leverage().sort(&mut newly_ready, SortOrder::Leverage);
     }
-    let unblocked: Vec<Brief> = newly_ready.into_iter().map(|i| st.brief(i)).collect();
-    let mut epic_uids: BTreeSet<EventId> = BTreeSet::new();
-    for &uid in &kept_closed {
-        for epic in st.ancestor_epics(uid) {
-            if !kept_set.contains(&epic.uid()) && !st.is_done(epic) {
-                epic_uids.insert(epic.uid());
+    let unblocked: Vec<Brief> = newly_ready.iter().map(|i| st.brief(i)).collect();
+    let epic_uids: BTreeSet<EventId> = st
+        .ancestor_epics_of(&kept_closed)
+        .into_iter()
+        .filter(|epic| !kept_set.contains(&epic.uid()) && !st.is_done(epic))
+        .map(Issue::uid)
+        .collect();
+    let mut epics: Vec<EpicProgress> = if epic_uids.len() <= 1 {
+        epic_uids
+            .into_iter()
+            .filter_map(|uid| st.epic_progress_of(uid, &readiness))
+            .collect()
+    } else {
+        st.epic_progress(&readiness, Some(&epic_uids))
+    };
+    epics.sort_by(|a, b| a.id.cmp(&b.id));
+    attach_close_feedback(st, written, &kept_set, &newly_ready, &unblocked, &epics);
+    written.unblocked = unblocked;
+    written.epic_progress = epics;
+}
+
+fn attach_close_feedback(
+    st: &State,
+    written: &mut WrittenTransition,
+    kept_set: &HashSet<EventId>,
+    newly_ready: &[&Issue],
+    unblocked: &[Brief],
+    epics: &[EpicProgress],
+) {
+    let closed_positions: Vec<(usize, EventId)> = written
+        .plan
+        .issues
+        .iter()
+        .copied()
+        .zip(&written.unchanged)
+        .enumerate()
+        .filter_map(|(pos, (uid, &was_unchanged))| {
+            (!was_unchanged && kept_set.contains(&uid)).then_some((pos, uid))
+        })
+        .collect();
+    let Some(&(fallback_pos, _)) = closed_positions.last() else {
+        return;
+    };
+    if closed_positions.len() == 1 {
+        if let Some(slot) = written.items.get_mut(fallback_pos) {
+            slot.unblocked = unblocked.to_vec();
+            slot.epic_progress = epics.to_vec();
+        }
+        return;
+    }
+    for (issue, brief) in newly_ready.iter().zip(unblocked) {
+        let causes = closed_causes_of(st, issue, kept_set);
+        let target = closed_positions
+            .iter()
+            .rev()
+            .find(|(_, uid)| causes.contains(uid))
+            .map_or(fallback_pos, |(pos, _)| *pos);
+        if let Some(slot) = written.items.get_mut(target) {
+            slot.unblocked.push(brief.clone());
+        }
+    }
+    let epic_owner = latest_closed_under_epics(st, &closed_positions);
+    for epic in epics {
+        let target = epic_owner.get(&epic.uid).copied().unwrap_or(fallback_pos);
+        if let Some(slot) = written.items.get_mut(target) {
+            slot.epic_progress.push(epic.clone());
+        }
+    }
+}
+
+fn latest_closed_under_epics(
+    st: &State,
+    closed_positions: &[(usize, EventId)],
+) -> HashMap<EventId, usize> {
+    let mut owners = HashMap::new();
+    let mut visited = HashSet::new();
+    for &(pos, uid) in closed_positions.iter().rev() {
+        let mut stack = vec![uid];
+        while let Some(cur) = stack.pop() {
+            let Some(issue) = st.issue(cur) else {
+                continue;
+            };
+            for parent in st.parents_of(issue) {
+                if visited.insert(parent.uid()) {
+                    if parent.issue_type() == "epic" {
+                        owners.insert(parent.uid(), pos);
+                    }
+                    stack.push(parent.uid());
+                }
             }
         }
     }
-    let mut epics: Vec<EpicProgress> = epic_uids
-        .into_iter()
-        .filter_map(|uid| st.epic_progress_of(uid, &readiness))
-        .collect();
-    epics.sort_by(|a, b| a.id.cmp(&b.id));
-    if let Some(last) = written.items.last_mut() {
-        last.unblocked = unblocked.clone();
-        last.epic_progress = epics.clone();
+    owners
+}
+
+fn closed_causes_of(st: &State, issue: &Issue, closed: &HashSet<EventId>) -> HashSet<EventId> {
+    let mut found = HashSet::new();
+    let mut visited = HashSet::from([issue.uid()]);
+    let mut stack = vec![issue];
+    while let Some(cur) = stack.pop() {
+        for edge in cur.deps().keys().filter(|e| blocking(e.kind())) {
+            if let Some(target) = st.target(edge.to())
+                && closed.contains(&target.uid())
+            {
+                found.insert(target.uid());
+            }
+        }
+        for parent in st.parents_of(cur) {
+            if !st.is_done(parent) && visited.insert(parent.uid()) {
+                stack.push(parent);
+            }
+        }
     }
-    written.unblocked = unblocked;
-    written.epic_progress = epics;
+    if issue.issue_type() == "epic" {
+        for &child in st.children(issue.uid()) {
+            if closed.contains(&child) {
+                found.insert(child);
+            }
+        }
+    }
+    found
 }
 
 fn append_close_feedback(

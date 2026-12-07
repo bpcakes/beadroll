@@ -5,16 +5,18 @@ use std::os::unix::ffi::OsStrExt as _;
 use beadroll_core::code::Code;
 use beadroll_core::history::HistoryEntry;
 use beadroll_core::id::EventId;
-use beadroll_core::journal::{Event, Journal};
+use beadroll_core::journal::{Event, SettledJournal};
 use beadroll_core::json::{self, Fields, Format, Int, Object, Value};
+use beadroll_core::order::causal_order;
 use beadroll_core::projection::Projection;
 use beadroll_core::recap::{Window, decode_cursor, unseen};
+use beadroll_core::snapshot::Snapshot;
 use beadroll_core::state::State;
 use beadroll_core::text::{printed_text, repr_str, str_of};
 use beadroll_core::time::{event_time, parse_timestamp_nanos};
 use beadroll_store::{
-    FileMode, Unreadable, claim_files, history, layout, load_journal, machine_aliases, projection,
-    read_json_text, view_outline, write_atomic,
+    FileMode, Unreadable, ViewError, claim_files, history, layout, load_journal, machine_aliases,
+    projection, read_json_text, view_outline, write_atomic,
 };
 
 use super::recap::summary as event_summary;
@@ -113,54 +115,117 @@ enum LogSince {
     AfterNanos(i128),
 }
 
+struct LogFilters {
+    target: Option<super::IssueRef>,
+    since: LogSince,
+    actor: Option<String>,
+    ops: Vec<String>,
+}
+
 pub(crate) fn log(ctx: &Context<'_>, args: &LogArgs) -> Result<Outcome, Failure> {
-    let target = parse_log_target(args)?;
-    let since = parse_log_since(args.since.as_deref())?;
-    let actor_filter = args
-        .actor
-        .as_deref()
-        .map(text)
-        .transpose()?
-        .map(|s| s.to_lowercase());
-    let op_filter: Vec<String> = split_args(&args.op)
-        .iter()
-        .map(|item| text(item))
-        .collect::<Result<Vec<_>, _>>()?;
+    let filters = LogFilters {
+        target: parse_log_target(args)?,
+        since: parse_log_since(args.since.as_deref())?,
+        actor: args
+            .actor
+            .as_deref()
+            .map(text)
+            .transpose()?
+            .map(|s| s.to_lowercase()),
+        ops: split_args(&args.op)
+            .iter()
+            .map(|item| text(item))
+            .collect::<Result<Vec<_>, _>>()?,
+    };
+    let aliases = machine_aliases(&ctx.ws.settings);
+    if args.detail == LogDetail::Compact && !matches!(filters.since, LogSince::Cursor(_)) {
+        return log_compact(ctx, args, &filters, &aliases);
+    }
+    log_from_snapshot(ctx, args, &filters, &aliases)
+}
+
+fn log_compact(
+    ctx: &Context<'_>,
+    args: &LogArgs,
+    filters: &LogFilters,
+    aliases: &BTreeMap<String, String>,
+) -> Result<Outcome, Failure> {
     let history = history(ctx.ws)?;
     let st = view_outline(ctx.ws)?;
     need_tracker(&st)?;
-    let aliases = machine_aliases(&ctx.ws.settings);
-    let wanted = target
-        .as_ref()
-        .map(|t| t.resolve(&st).map(|i| i.uid().to_string()))
-        .transpose()?;
-    let (mut journal, after_ids) = match &since {
-        LogSince::Cursor(frontier) => {
-            let mut journal = load_journal(ctx.ws)?;
-            let ids: HashSet<EventId> = unseen(journal.settled_view(), Window::After(frontier))
-                .events
-                .into_iter()
-                .collect();
-            (Some(journal), Some(ids))
-        }
-        LogSince::None | LogSince::AfterNanos(_) => (None, None),
+    let (result, lines) = build_log_output(&history, &st, aliases, args, filters, None, None)?;
+    Ok(Outcome::new(Value::Array(result), lines).answered_from(st))
+}
+
+fn log_from_snapshot(
+    ctx: &Context<'_>,
+    args: &LogArgs,
+    filters: &LogFilters,
+    aliases: &BTreeMap<String, String>,
+) -> Result<Outcome, Failure> {
+    let snapshot = Snapshot::from_journal(load_journal(ctx.ws)?).map_err(ViewError::KeySpace)?;
+    let (result, lines) = {
+        let st = snapshot.state();
+        need_tracker(&st)?;
+        let settled = snapshot.journal();
+        let (order, _) = causal_order(settled);
+        let entries: Vec<HistoryEntry> = order
+            .iter()
+            .filter_map(|id| settled.event(*id))
+            .map(HistoryEntry::from)
+            .collect();
+        let after_ids = match &filters.since {
+            LogSince::Cursor(frontier) => Some(
+                unseen(settled, Window::After(frontier))
+                    .events
+                    .into_iter()
+                    .collect::<HashSet<EventId>>(),
+            ),
+            LogSince::None | LogSince::AfterNanos(_) => None,
+        };
+        build_log_output(
+            &entries,
+            &st,
+            aliases,
+            args,
+            filters,
+            after_ids.as_ref(),
+            Some(settled),
+        )?
     };
-    let since_nanos = match since {
+    Ok(Outcome::new(Value::Array(result), lines).answered_from_snapshot(snapshot))
+}
+
+fn build_log_output(
+    entries: &[HistoryEntry],
+    st: &State,
+    aliases: &BTreeMap<String, String>,
+    args: &LogArgs,
+    filters: &LogFilters,
+    after_ids: Option<&HashSet<EventId>>,
+    settled: Option<SettledJournal<'_>>,
+) -> Result<(Vec<Value>, Vec<Line>), Failure> {
+    let wanted = filters
+        .target
+        .as_ref()
+        .map(|t| t.resolve(st).map(|i| i.uid().to_string()))
+        .transpose()?;
+    let since_nanos = match filters.since {
         LogSince::AfterNanos(nanos) => Some(nanos),
         LogSince::None | LogSince::Cursor(_) => None,
     };
-    let mut rows: Vec<_> = history
+    let mut rows: Vec<_> = entries
         .iter()
         .filter(|e| e.operation != "init")
         .filter(|e| wanted.is_none() || e.issue.as_deref() == wanted.as_deref())
-        .filter(|e| after_ids.as_ref().is_none_or(|ids| ids.contains(&e.id)))
+        .filter(|e| after_ids.is_none_or(|ids| ids.contains(&e.id)))
         .filter(|e| since_nanos.is_none_or(|cut| i128::from(e.id.millis()) * 1_000_000 >= cut))
-        .filter(|e| op_matches(e, &op_filter))
-        .filter(|e| actor_matches(e, &aliases, actor_filter.as_deref()))
+        .filter(|e| op_matches(e, &filters.ops))
+        .filter(|e| actor_matches(e, aliases, filters.actor.as_deref()))
         .collect();
     let earlier = trim_log_rows(&mut rows, args.limit.as_ref());
-    let extras = load_verbose_extras(ctx, &st, args.detail, &mut journal, &rows)?;
-    let (result, mut lines) = render_log_rows(&rows, &st, &aliases, args.detail, &extras);
+    let extras = collect_verbose_extras(st, args.detail, settled, &rows);
+    let (result, mut lines) = render_log_rows(&rows, st, aliases, args.detail, &extras);
     let shown = rows.len();
     let (one, many) = if shown == 0 {
         ("event", "events")
@@ -168,7 +233,7 @@ pub(crate) fn log(ctx: &Context<'_>, args: &LogArgs) -> Result<Outcome, Failure>
         ("earlier event", "earlier events")
     };
     say_not_shown(&mut lines, shown, earlier, one, many);
-    Ok(Outcome::new(Value::Array(result), lines).answered_from(st))
+    Ok((result, lines))
 }
 
 fn parse_log_since(raw: Option<&OsStr>) -> Result<LogSince, Failure> {
@@ -205,25 +270,21 @@ fn parse_log_target(args: &LogArgs) -> Result<Option<super::IssueRef>, Failure> 
     }
 }
 
-fn load_verbose_extras(
-    ctx: &Context<'_>,
+fn collect_verbose_extras(
     st: &State,
     detail: LogDetail,
-    loaded: &mut Option<Journal>,
+    settled: Option<SettledJournal<'_>>,
     rows: &[&HistoryEntry],
-) -> Result<HashMap<EventId, (String, Value)>, Failure> {
-    if detail != LogDetail::Verbose || rows.is_empty() {
-        return Ok(HashMap::new());
-    }
-    let journal = match loaded {
-        Some(journal) => journal,
-        None => loaded.insert(load_journal(ctx.ws)?),
+) -> HashMap<EventId, (String, Value)> {
+    let Some(settled) = settled else {
+        return HashMap::new();
     };
-    let settled = journal.settled_view();
-    let events = settled.events();
+    if detail != LogDetail::Verbose || rows.is_empty() {
+        return HashMap::new();
+    }
     let mut extras = HashMap::with_capacity(rows.len());
     for row in rows {
-        if let Some(event) = events.get(&row.id) {
+        if let Some(event) = settled.event(row.id) {
             let commit = event
                 .place()
                 .filter(|p| p.truthy())
@@ -233,7 +294,7 @@ fn load_verbose_extras(
             extras.insert(row.id, (event_summary(event.op(), st), commit));
         }
     }
-    Ok(extras)
+    extras
 }
 
 fn trim_log_rows(rows: &mut Vec<&HistoryEntry>, limit: Option<&Int>) -> usize {

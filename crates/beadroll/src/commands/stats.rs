@@ -4,7 +4,7 @@ use std::ffi::OsString;
 use beadroll_core::event::{DONE, Field, STATUSES};
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Int, Object, Value};
-use beadroll_core::query::{Edges, EpicProgress};
+use beadroll_core::query::{Edges, EpicProgress, Readiness};
 use beadroll_core::state::{Issue, State};
 use beadroll_store::{MetadataRead, view};
 use beadroll_sync::unpublished_count;
@@ -48,15 +48,10 @@ pub(crate) fn stats(ctx: &Context<'_>, args: &StatsArgs) -> Result<Outcome, Fail
         }
         None => (None, None),
     };
-    let counts = tally_stats(&st, allowed.as_ref())?;
+    let readiness = st.readiness();
+    let counts = tally_stats(&st, &readiness, allowed.as_ref())?;
     let cycles = st.cycles_in(Edges::Blocking, allowed.as_ref()).len();
-    let leverage = st.leverage();
-    let epics: Vec<EpicProgress> = leverage
-        .epics()
-        .iter()
-        .filter(|epic| allowed.as_ref().is_none_or(|set| set.contains(&epic.uid)))
-        .cloned()
-        .collect();
+    let epics = st.epic_progress(&readiness, allowed.as_ref());
     let (unpublished, error) = match unpublished_count(ctx.ws) {
         Ok(counted) => (counted, None),
         Err(err) => (None, Some(err.to_string())),
@@ -91,8 +86,11 @@ pub(crate) fn stats(ctx: &Context<'_>, args: &StatsArgs) -> Result<Outcome, Fail
     Ok(Outcome::new(result, lines).answered_from(st).settled())
 }
 
-fn tally_stats(st: &State, allowed: Option<&BTreeSet<EventId>>) -> Result<StatsCounts, Failure> {
-    let readiness = st.readiness();
+fn tally_stats(
+    st: &State,
+    readiness: &Readiness<'_>,
+    allowed: Option<&BTreeSet<EventId>>,
+) -> Result<StatsCounts, Failure> {
     let mut by_status: BTreeMap<String, usize> =
         STATUSES.iter().map(|s| ((*s).to_owned(), 0)).collect();
     let mut by_priority: BTreeMap<String, usize> = (0..=4).map(|p| (format!("P{p}"), 0)).collect();
@@ -115,7 +113,7 @@ fn tally_stats(st: &State, allowed: Option<&BTreeSet<EventId>>) -> Result<StatsC
             *by_priority
                 .entry(format!("P{}", issue.priority()))
                 .or_default() += 1;
-            if st.is_ready(&readiness, issue) {
+            if st.is_ready(readiness, issue) {
                 ready += 1;
             } else if readiness.is_blocked(issue) {
                 blocked += 1;
