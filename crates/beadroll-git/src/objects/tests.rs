@@ -535,27 +535,44 @@ fn non_canonical_directory_mode_is_flagged_as_non_canonical() {
             .unwrap()
     };
     let leaf = make_tree(entry("100644", "000001.jsonl", &blob));
-    let events = make_tree(entry("40755", "0000aa01", &leaf));
-    let root = make_tree(entry("40000", "events", &events));
-    let commit = env
-        .git(
-            crate::testing::IDENTITY
-                .into_iter()
-                .chain(["commit-tree", &root, "-m", "dirmode"]),
-        )
-        .string()
-        .unwrap();
+    let zero_padded_leaf = make_tree(entry("0100644", "000001.jsonl", &blob));
     let mut objects = Objects::new(&env);
-    let tip = objects.get(&commit).unwrap();
-    assert!(
-        list_tree_with_subtrees(&mut objects, &tip)
-            .unwrap()
-            .non_canonical
-    );
-    let root_obj = root_tree(&mut objects, &tip).unwrap();
-    assert!(
-        walk_tree_with_subtrees(&root_obj, |oid| objects.get(oid))
-            .unwrap()
-            .non_canonical
-    );
+    for (label, events) in [
+        (
+            "dir-mode-40755",
+            make_tree(entry("40755", "0000aa01", &leaf)),
+        ),
+        (
+            "zero-padded-dir-040000",
+            make_tree(entry("040000", "0000aa01", &leaf)),
+        ),
+        (
+            "zero-padded-file-0100644",
+            make_tree(entry("40000", "0000aa01", &zero_padded_leaf)),
+        ),
+    ] {
+        let root = make_tree(entry("40000", "events", &events));
+        let commit = env
+            .git(
+                crate::testing::IDENTITY
+                    .into_iter()
+                    .chain(["commit-tree", &root, "-m", label]),
+            )
+            .string()
+            .unwrap();
+        let tip = objects.get(&commit).unwrap();
+        assert!(
+            list_tree_with_subtrees(&mut objects, &tip)
+                .unwrap()
+                .non_canonical,
+            "{label} (kept)"
+        );
+        let root_obj = root_tree(&mut objects, &tip).unwrap();
+        assert!(
+            walk_tree_with_subtrees(&root_obj, |oid| objects.get(oid))
+                .unwrap()
+                .non_canonical,
+            "{label} (walked)"
+        );
+    }
 }

@@ -102,7 +102,10 @@ fn raw_oid(hex: &str) -> Vec<u8> {
 }
 
 pub(super) fn raw_tree_entry(mode: &str, name: &[u8], oid: &str) -> Vec<u8> {
-    let mode = mode.trim_start_matches('0');
+    raw_tree_entry_literal(mode.trim_start_matches('0'), name, oid)
+}
+
+pub(super) fn raw_tree_entry_literal(mode: &str, name: &[u8], oid: &str) -> Vec<u8> {
     [mode.as_bytes(), b" ", name, b"\0", &raw_oid(oid)].concat()
 }
 

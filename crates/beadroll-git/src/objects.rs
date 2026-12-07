@@ -289,7 +289,8 @@ impl<E, F: FnMut(&str) -> Result<Object, E>> Listing<F> {
             if entry.mode > 0o177777 {
                 return Err(WalkError::Malformed);
             }
-            if !seen.insert(entry.name)
+            if entry.zero_padded
+                || !seen.insert(entry.name)
                 || previous
                     .is_some_and(|prev| git_entry_cmp(prev, entry) != std::cmp::Ordering::Less)
             {
@@ -358,6 +359,7 @@ fn next_entry<'a>(data: &'a [u8], offset: &mut usize, raw_len: usize) -> Option<
         return None;
     }
     let digits = rest.iter().position(|b| *b == b' ')?;
+    let zero_padded = rest.starts_with(b"0");
     let mode = rest[..digits].iter().fold(0u32, |mode, d| {
         (mode << 3).wrapping_add(u32::from(d - b'0'))
     });
@@ -366,12 +368,18 @@ fn next_entry<'a>(data: &'a [u8], offset: &mut usize, raw_len: usize) -> Option<
     let name = &named[..end];
     let oid = named.get(end + 1..end + 1 + raw_len)?;
     *offset += digits + 1 + end + 1 + raw_len;
-    Some(Entry { mode, name, oid })
+    Some(Entry {
+        mode,
+        zero_padded,
+        name,
+        oid,
+    })
 }
 
 #[derive(Debug, PartialEq, Eq)]
 struct Entry<'a> {
     mode: u32,
+    zero_padded: bool,
     name: &'a [u8],
     oid: &'a [u8],
 }
@@ -417,6 +425,7 @@ fn parse_tree_entries(data: &[u8], raw_len: usize) -> Result<Vec<Entry<'_>>, Tre
         if digits == 0 || rest.get(digits) != Some(&b' ') {
             return Err(TreeListError::NoAnswer);
         }
+        let zero_padded = rest.starts_with(b"0");
         let mode = rest[..digits].iter().fold(0u32, |mode, d| {
             (mode << 3).wrapping_add(u32::from(d - b'0'))
         });
@@ -432,7 +441,12 @@ fn parse_tree_entries(data: &[u8], raw_len: usize) -> Result<Vec<Entry<'_>>, Tre
         if !is_safe_entry_name(name) {
             unsafe_entry = true;
         }
-        entries.push(Entry { mode, name, oid });
+        entries.push(Entry {
+            mode,
+            zero_padded,
+            name,
+            oid,
+        });
         rest = named
             .get(end + 1 + raw_len..)
             .ok_or(TreeListError::NoAnswer)?;

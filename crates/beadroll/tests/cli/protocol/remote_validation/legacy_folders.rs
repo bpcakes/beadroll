@@ -6,7 +6,7 @@ use super::set_up;
 use super::tree_entries::{
     PLANTED_ATTEMPT_ID, assert_clean_sync, folder_names, issue_titles, plant_named_machine_folder,
     planted_blobs_for, planted_lines_for, planted_machine_tree, publish_events_tree_on,
-    raw_tree_entry,
+    raw_tree_entry, raw_tree_entry_literal,
 };
 
 #[test]
@@ -609,29 +609,85 @@ fn duplicate_replica_directories_in_remote_tree_are_repaired_on_sync() {
 }
 
 #[test]
-fn non_canonical_directory_mode_in_remote_tree_is_repaired_on_sync() {
+fn non_canonical_directory_mode_and_manifest_in_remote_tree_are_repaired_on_sync() {
     let sandbox = crate::sandbox();
     let a = set_up(&sandbox);
     let own = a.replica_id();
     let tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
     let good_machine =
         sandbox.origin_plumbing(&["rev-parse", &format!("{tip}:events/{own}")], None);
-    let raw_mode_events = raw_tree_entry("40755", own.as_bytes(), &good_machine);
-    let bad_mode_events = sandbox.origin_plumbing(
-        &["hash-object", "-t", "tree", "--literally", "-w", "--stdin"],
-        Some(&raw_mode_events),
+    let (legacy_seg, legacy_att) =
+        planted_blobs_for(&sandbox, "legacy-box", "ex-legacy", "legacy-only");
+    let legacy_folder = planted_machine_tree(&sandbox, &legacy_seg, &legacy_att);
+    for (label, mode) in [("dir-40755", "40755"), ("zero-padded-040000", "040000")] {
+        let current_tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+        let raw_mode_events = [
+            raw_tree_entry_literal(mode, own.as_bytes(), &good_machine),
+            raw_tree_entry("40000", b"legacy-box", &legacy_folder),
+        ]
+        .concat();
+        let bad_mode_events = sandbox.origin_plumbing(
+            &["hash-object", "-t", "tree", "--literally", "-w", "--stdin"],
+            Some(&raw_mode_events),
+        );
+        let bad_mode_tip = publish_events_tree_on(
+            &sandbox,
+            "refs/beads/journal",
+            &current_tip,
+            &bad_mode_events,
+        );
+        a.bead(["sync"]);
+        let fixed_mode_tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+        assert_ne!(
+            fixed_mode_tip, bad_mode_tip,
+            "{label}: sync must repair non-canonical directory mode"
+        );
+        let events_mode = sandbox.origin_plumbing(&["ls-tree", "refs/beads/journal:events"], None);
+        assert!(
+            events_mode.starts_with(&format!("040000 tree {good_machine}\t{own}")),
+            "{label}: {events_mode}"
+        );
+    }
+
+    // A differently serialized manifest (missing trailing newline) alongside a legacy folder must be repaired.
+    let events_rows =
+        format!("040000 tree {good_machine}\t{own}\n040000 tree {legacy_folder}\tlegacy-box\n");
+    let events_tree = sandbox.origin_plumbing(&["mktree"], Some(events_rows.as_bytes()));
+    let manifest_text = sandbox.origin_plumbing(
+        &["cat-file", "blob", "refs/beads/journal:manifest.json"],
+        None,
     );
-    let bad_mode_tip =
-        publish_events_tree_on(&sandbox, "refs/beads/journal", &tip, &bad_mode_events);
+    let uncanonical_manifest = sandbox.origin_plumbing(
+        &["hash-object", "-w", "--stdin"],
+        Some(manifest_text.trim_end().as_bytes()),
+    );
+    let top_rows = format!(
+        "040000 tree {events_tree}\tevents\n100644 blob {uncanonical_manifest}\tmanifest.json\n"
+    );
+    let top_tree = sandbox.origin_plumbing(&["mktree"], Some(top_rows.as_bytes()));
+    let current_tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let bad_manifest_tip = sandbox.origin_plumbing(
+        &[
+            "commit-tree",
+            &top_tree,
+            "-p",
+            &current_tip,
+            "-m",
+            "bad manifest",
+        ],
+        None,
+    );
+    sandbox.origin_plumbing(
+        &["update-ref", "refs/beads/journal", &bad_manifest_tip],
+        None,
+    );
     a.bead(["sync"]);
-    let fixed_mode_tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let fixed_manifest_tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
     assert_ne!(
-        fixed_mode_tip, bad_mode_tip,
-        "sync must repair non-040000 directory mode"
+        fixed_manifest_tip, bad_manifest_tip,
+        "sync must repair non-canonical manifest bytes"
     );
-    let events_mode = sandbox.origin_plumbing(&["ls-tree", "refs/beads/journal:events"], None);
-    assert!(
-        events_mode.starts_with(&format!("040000 tree {good_machine}\t{own}")),
-        "{events_mode}"
-    );
+    let repaired_manifest =
+        sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal:manifest.json"], None);
+    assert_ne!(repaired_manifest, uncanonical_manifest);
 }

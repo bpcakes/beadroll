@@ -21,8 +21,14 @@ pub enum PublishMode {
 
 type BlobEntries<'a> = Vec<(&'a str, &'a str)>;
 
+struct BuiltTree {
+    tree: String,
+    manifest: String,
+    blobs: BTreeMap<String, String>,
+}
+
 impl Link<'_> {
-    fn tree(&mut self, pending: &[Value]) -> Result<(String, BTreeMap<String, String>), Error> {
+    fn tree(&mut self, pending: &[Value]) -> Result<BuiltTree, Error> {
         let mut trees = self.helpers.trees(&self.env);
         for path in segment_files(self.ws)? {
             if segment_shaped(&relative(self.ws, &path)) {
@@ -55,7 +61,11 @@ impl Link<'_> {
         let top =
             format!("040000 tree {events}\tevents\n100644 blob {manifest_sha}\tmanifest.json\n");
         let tree = self.make_tree(&mut trees, top)?;
-        Ok((tree, blobs))
+        Ok(BuiltTree {
+            tree,
+            manifest: manifest_sha,
+            blobs,
+        })
     }
 
     fn blobs(&mut self, pending: &[Value]) -> Result<(BTreeMap<String, String>, bool), Error> {
@@ -129,10 +139,14 @@ impl Link<'_> {
         if let Some(Fired::Error(code)) = failpoints.hit("publish.result") {
             return Err(Error::injected(code, "publish.result"));
         }
-        let (tree, blobs) = self.tree(pending)?;
+        let BuiltTree {
+            tree,
+            manifest,
+            blobs,
+        } = self.tree(pending)?;
         if let Some(tip) = tip
             && fence == PublishMode::IfChanged
-            && (self.tip_tree(tip)? == tree || self.known.matches_listed(tip, &blobs))
+            && (self.tip_tree(tip)? == tree || self.known.matches_listed(tip, &manifest, &blobs))
         {
             self.last_commit = Some(tip.to_owned());
             return Ok(PushOutcome::Ok);

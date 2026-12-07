@@ -13,8 +13,7 @@ pub(super) struct KnownObjects {
     made: HashSet<String>,
     listed_tip: Option<String>,
     listed: HashMap<String, ListedEntry>,
-    manifest_seen: bool,
-    manifest_regular: bool,
+    manifest: Option<ListedEntry>,
     non_canonical_listed: bool,
     trees: HashMap<Vec<u8>, String>,
 }
@@ -32,12 +31,10 @@ impl KnownObjects {
         self.made.insert(blob);
     }
 
-    pub(super) fn listed_manifest(&mut self, mode: u32) {
-        if self.manifest_seen {
+    pub(super) fn listed_manifest(&mut self, oid: String, mode: u32) {
+        if self.manifest.replace(ListedEntry { oid, mode }).is_some() {
             self.non_canonical_listed = true;
         }
-        self.manifest_seen = true;
-        self.manifest_regular = mode == REGULAR_BLOB;
     }
 
     pub(super) fn listed_blob(&mut self, path: String, oid: String, mode: u32) {
@@ -58,8 +55,15 @@ impl KnownObjects {
         self.listed_tip = Some(tip.to_owned());
     }
 
-    pub(super) fn matches_listed(&self, tip: &str, blobs: &BTreeMap<String, String>) -> bool {
-        self.manifest_regular
+    pub(super) fn matches_listed(
+        &self,
+        tip: &str,
+        manifest_sha: &str,
+        blobs: &BTreeMap<String, String>,
+    ) -> bool {
+        self.manifest
+            .as_ref()
+            .is_some_and(|manifest| manifest.oid == manifest_sha && manifest.mode == REGULAR_BLOB)
             && !self.non_canonical_listed
             && self.listed_tip.as_deref() == Some(tip)
             && self.listed.len() == blobs.len()
@@ -81,8 +85,7 @@ impl KnownObjects {
     pub(super) fn before_merge(&mut self) {
         self.listed_tip = None;
         self.listed.clear();
-        self.manifest_seen = false;
-        self.manifest_regular = false;
+        self.manifest = None;
         self.non_canonical_listed = false;
         self.forget_trees();
     }

@@ -1,7 +1,7 @@
+mod attempt_recovery;
 mod inspect;
 mod recovery;
 
-use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
@@ -14,17 +14,16 @@ use crate::fs::{EntryPresence, check_exact_entry, check_exact_leaf, dir_entries}
 use crate::layout;
 use crate::workspace::Workspace;
 
-pub(crate) use inspect::{FileStamp, prune_unrelated};
+pub(crate) use inspect::UnrelatedFiles;
 
-use inspect::{
-    AttemptOutcome, MAX_INSPECT_LINE_BYTES, SegmentOutcome, inspect_attempt_with,
-    inspect_segment_with,
-};
-use recovery::{
+use attempt_recovery::{
     attempt_too_large_message, canonical_attempt_message, classify_attempt_destination,
-    mixed_replica_attempt_message, segment_recovery_message, segment_recovery_target,
-    segment_too_large_message,
+    damaged_attempt_message, mixed_replica_attempt_message, multi_event_attempt_message,
 };
+use inspect::{
+    AttemptOutcome, MAX_INSPECT_LINE_BYTES, SegmentOutcome, inspect_attempt, inspect_segment,
+};
+use recovery::{segment_recovery_message, segment_recovery_target, segment_too_large_message};
 
 pub(super) fn has_segment_name(path: &Path) -> bool {
     path.file_name()
@@ -40,23 +39,8 @@ fn ends_with_ascii_ci(path: &Path, suffix: &[u8]) -> bool {
     })
 }
 
-fn update_unrelated_cache(
-    cache: &mut HashMap<PathBuf, FileStamp>,
-    path: &Path,
-    previous: Option<FileStamp>,
-    next: Option<FileStamp>,
-) {
-    if previous == next {
-        return;
-    }
-    match next {
-        Some(stamp) => {
-            cache.insert(path.to_path_buf(), stamp);
-        }
-        None => {
-            cache.remove(path);
-        }
-    }
+pub(crate) fn is_excluded_attempt_name(path: &Path) -> bool {
+    ends_with_ascii_ci(path, b".json")
 }
 
 pub(super) fn replica_segments(
@@ -74,28 +58,25 @@ pub(super) fn replica_segments(
             excluded.push(path);
         }
     }
-    if !ws.unrelated_segments.borrow().is_empty() {
-        prune_unrelated(&mut ws.unrelated_segments.borrow_mut(), folder, &excluded);
-    }
+    ws.unrelated_segments
+        .borrow_mut()
+        .prune_dir(folder, &excluded);
     for path in excluded {
-        let cached = ws.unrelated_segments.borrow().get(path).copied();
-        let inspected = inspect_segment_with(path, replica, MAX_INSPECT_LINE_BYTES, cached, || {});
-        let (outcome, next_stamp) = match inspected {
-            Ok(result) => result,
-            Err(error) => {
-                if cached.is_some() {
-                    ws.unrelated_segments.borrow_mut().remove(path);
+        let cached = ws.unrelated_segments.borrow().get(folder, path);
+        let (outcome, next_stamp) =
+            match inspect_segment(path, replica, MAX_INSPECT_LINE_BYTES, cached) {
+                Ok(result) => result,
+                Err(error) => {
+                    if cached.is_some() {
+                        ws.unrelated_segments.borrow_mut().remove(folder, path);
+                    }
+                    return Err(error);
                 }
-                return Err(error);
-            }
-        };
+            };
         if next_stamp != cached {
-            update_unrelated_cache(
-                &mut ws.unrelated_segments.borrow_mut(),
-                path,
-                cached,
-                next_stamp,
-            );
+            ws.unrelated_segments
+                .borrow_mut()
+                .update(folder, path, cached, next_stamp);
         }
         let (count, kind) = match outcome {
             SegmentOutcome::Unrelated => continue,
@@ -118,24 +99,24 @@ pub(crate) fn check_excluded_attempt(
     claims_dir: &Path,
     replica: &str,
     path: &Path,
-    all_entries: &[PathBuf],
-    unrelated: &mut HashMap<PathBuf, FileStamp>,
+    all_entries: Option<&[PathBuf]>,
+    unrelated: &mut UnrelatedFiles,
 ) -> Result<(), Error> {
-    if !ends_with_ascii_ci(path, b".json") {
+    if !is_excluded_attempt_name(path) {
         return Ok(());
     }
-    let cached = unrelated.get(path).copied();
-    let (outcome, next_stamp) =
-        match inspect_attempt_with(path, replica, MAX_INSPECT_LINE_BYTES, cached, || {}) {
-            Ok(result) => result,
-            Err(error) => {
-                if cached.is_some() {
-                    unrelated.remove(path);
-                }
-                return Err(error);
+    let cached = unrelated.get(claims_dir, path);
+    let (outcome, next_stamp) = match inspect_attempt(path, replica, MAX_INSPECT_LINE_BYTES, cached)
+    {
+        Ok(result) => result,
+        Err(error) => {
+            if cached.is_some() {
+                unrelated.remove(claims_dir, path);
             }
-        };
-    update_unrelated_cache(unrelated, path, cached, next_stamp);
+            return Err(error);
+        }
+    };
+    unrelated.update(claims_dir, path, cached, next_stamp);
     let (id, kind) = match outcome {
         AttemptOutcome::Unrelated => return Ok(()),
         AttemptOutcome::TooLarge { kind } => {
@@ -143,16 +124,38 @@ pub(crate) fn check_excluded_attempt(
                 path, claims_dir, kind,
             )));
         }
+        AttemptOutcome::Damaged { own_count, kind } => {
+            return Err(Error::io_message(damaged_attempt_message(
+                path, claims_dir, replica, own_count, kind,
+            )));
+        }
         AttemptOutcome::MixedReplica { own_count, kind } => {
             return Err(Error::io_message(mixed_replica_attempt_message(
                 path, claims_dir, replica, own_count, kind,
             )));
         }
+        AttemptOutcome::MultiEvent {
+            first_id,
+            count,
+            kind,
+        } => {
+            return Err(Error::io_message(multi_event_attempt_message(
+                path, claims_dir, replica, &first_id, count, kind,
+            )));
+        }
         AttemptOutcome::Canonical { id, kind } => (id, kind),
+    };
+    let loaded;
+    let entries = match all_entries {
+        Some(entries) => entries,
+        None => {
+            loaded = dir_entries(claims_dir)?;
+            &loaded
+        }
     };
     let expected_name = format!("{id}.json");
     let (destination, target) =
-        classify_attempt_destination(claims_dir, path, all_entries, &expected_name)?;
+        classify_attempt_destination(claims_dir, path, entries, &expected_name)?;
     Err(Error::io_message(canonical_attempt_message(
         path,
         claims_dir,

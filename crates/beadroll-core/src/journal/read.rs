@@ -94,7 +94,8 @@ pub fn is_retained_segment_line(line: &[u8], replica: &str) -> bool {
 pub enum AttemptLine {
     Empty,
     Valid { id: String, replica: String },
-    Invalid,
+    Damaged,
+    Other,
 }
 
 pub fn classify_attempt_line(line: &[u8]) -> AttemptLine {
@@ -103,16 +104,20 @@ pub fn classify_attempt_line(line: &[u8]) -> AttemptLine {
         return AttemptLine::Empty;
     }
     if !trimmed.starts_with(b"{") {
-        return AttemptLine::Invalid;
+        return AttemptLine::Other;
     }
     let Ok(envelope) = json::deserialize::<Envelope>(line) else {
-        return AttemptLine::Invalid;
+        return AttemptLine::Other;
     };
     let Ok(id) = envelope.attempt_id() else {
-        return AttemptLine::Invalid;
+        return if envelope.id.is_some() {
+            AttemptLine::Damaged
+        } else {
+            AttemptLine::Other
+        };
     };
     let Some(replica) = envelope.replica else {
-        return AttemptLine::Invalid;
+        return AttemptLine::Damaged;
     };
     AttemptLine::Valid {
         id: id.to_string(),

@@ -1,4 +1,4 @@
-use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -35,7 +35,7 @@ fn names_are_shared_until_added_removed_or_replaced() {
         &[a.join("1.json"), a.join("2.json"), b.join("3.json")]
     );
     assert!(Arc::ptr_eq(&first, &claims.files(&events).unwrap()));
-    let unchanged = Arc::clone(&claims.directories[&b].1);
+    let unchanged = Arc::clone(&claims.directories[&b].files);
 
     std::fs::remove_file(a.join("2.json")).unwrap();
     std::fs::write(a.join("4.json"), b"four").unwrap();
@@ -46,7 +46,7 @@ fn names_are_shared_until_added_removed_or_replaced() {
         &*changed,
         &[a.join("1.json"), a.join("4.json"), b.join("3.json")]
     );
-    assert!(Arc::ptr_eq(&unchanged, &claims.directories[&b].1));
+    assert!(Arc::ptr_eq(&unchanged, &claims.directories[&b].files));
     assert!(!Arc::ptr_eq(&first, &changed));
 
     std::fs::rename(&a, home.path().join("old-claims")).unwrap();
@@ -318,7 +318,7 @@ fn a_failed_scan_preserves_the_last_complete_listing() {
     let files = claims.files(&events).unwrap();
     let stamp = claims.stamp().expect("stable stamp after files");
     let directories = claims.directories.clone();
-    assert_eq!(directories[&a].1.as_ref(), [a.join("1.json")]);
+    assert_eq!(directories[&a].files.as_ref(), [a.join("1.json")]);
 
     std::fs::write(a.join("3.json"), b"three").unwrap();
     aged(&a);
@@ -538,12 +538,53 @@ fn mixed_replica_and_unreadable_json_files_in_claims_are_surfaced() {
     std::fs::remove_file(&mixed).unwrap();
 
     let blocked = claims_dir.join("blocked.json");
-    std::fs::write(&blocked, &bytes).unwrap();
-    std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o000)).unwrap();
-    if std::fs::File::open(&blocked).is_err() {
-        let error = claims.files_afresh(&events).unwrap_err();
-        assert_eq!(error.code().as_str(), "IO");
-        assert!(error.to_string().contains("blocked.json"), "{error}");
-    }
-    std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o600)).unwrap();
+    symlink(&blocked, &blocked).unwrap();
+    let error = claims.files_afresh(&events).unwrap_err();
+    assert_eq!(error.code().as_str(), "IO");
+    assert!(error.to_string().contains("blocked.json"), "{error}");
+}
+
+#[test]
+fn cached_claims_listing_rechecks_excluded_files_overwritten_in_place_and_symlinks() {
+    use beadroll_test_support::events::{Event, id};
+    use beadroll_test_support::json;
+
+    let home = tempfile::tempdir().unwrap();
+    let events = home.path().join("events");
+    let claims_dir = events.join("0000aa01/claims");
+    std::fs::create_dir_all(&claims_dir).unwrap();
+    let claim_id = id(1);
+    let claim = [Event::new(&claim_id, "claim")
+        .replica("0000aa01")
+        .data(json!({"mode": "offline", "generation": 1}))
+        .json()];
+    let claim_bytes = crate::encode_events(&claim).unwrap();
+
+    // Overwriting an excluded regular file in place does not change the directory key.
+    let notes = claims_dir.join("notes.json");
+    std::fs::write(&notes, b"{\"note\": 1}\n").unwrap();
+    aged(&claims_dir);
+    let mut claims = Claims::default();
+    assert!(claims.files(&events).unwrap().is_empty());
+    let dir_key = DirectoryKey::of(&claims_dir).unwrap();
+    std::fs::write(&notes, &claim_bytes).unwrap();
+    assert_eq!(DirectoryKey::of(&claims_dir), Some(dir_key));
+    let err = claims.files(&events).unwrap_err().to_string();
+    assert!(err.contains("notes.json"), "{err}");
+    assert!(err.contains(&format!("{claim_id}.json")), "{err}");
+    std::fs::remove_file(&notes).unwrap();
+
+    // Modifying a symlink target in place does not change the directory key either.
+    let backup = home.path().join("backup.json");
+    std::fs::write(&backup, b"{\"note\": 1}\n").unwrap();
+    let link = claims_dir.join("link.json");
+    symlink(&backup, &link).unwrap();
+    aged(&claims_dir);
+    assert!(claims.files(&events).unwrap().is_empty());
+    let dir_key = DirectoryKey::of(&claims_dir).unwrap();
+    std::fs::write(&backup, &claim_bytes).unwrap();
+    assert_eq!(DirectoryKey::of(&claims_dir), Some(dir_key));
+    let err = claims.files(&events).unwrap_err().to_string();
+    assert!(err.contains("link.json"), "{err}");
+    assert!(err.contains("symlink"), "{err}");
 }

@@ -266,7 +266,9 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
             aliases::check_listing(&self.link.ws.events_dir, &listing)?;
             for entry in &listing {
                 if entry.path == b"manifest.json" {
-                    self.link.known.listed_manifest(entry.mode);
+                    self.link
+                        .known
+                        .listed_manifest(entry.oid.clone(), entry.mode);
                 }
             }
             if local.is_empty() && pending.is_empty() && self.can_bootstrap(&listing) {

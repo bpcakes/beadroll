@@ -40,14 +40,19 @@ pub(crate) enum ContentSums {
 
 pub fn segment_files(ws: &Workspace) -> Result<Vec<PathBuf>, Error> {
     let mut out = Vec::new();
+    let mut seen_folders = Vec::new();
     for folder in dir_entries(&ws.events_dir)? {
         let Some(replica) = folder.file_name().and_then(OsStr::to_str) else {
             continue;
         };
         if is_replica_id(replica) && folder.is_dir() {
             out.extend(paths::replica_segments(ws, &folder, replica)?);
+            seen_folders.push(folder);
         }
     }
+    ws.unrelated_segments
+        .borrow_mut()
+        .retain_dirs(&seen_folders);
     Ok(out)
 }
 

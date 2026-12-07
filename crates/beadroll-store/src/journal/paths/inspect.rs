@@ -31,6 +31,96 @@ impl FileStamp {
     }
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct UnrelatedFiles {
+    by_dir: HashMap<PathBuf, HashMap<PathBuf, FileStamp>>,
+}
+
+impl UnrelatedFiles {
+    pub(crate) fn get(&self, dir: &Path, path: &Path) -> Option<FileStamp> {
+        self.by_dir
+            .get(dir)
+            .and_then(|entries| entries.get(path))
+            .copied()
+    }
+
+    pub(crate) fn update(
+        &mut self,
+        dir: &Path,
+        path: &Path,
+        previous: Option<FileStamp>,
+        next: Option<FileStamp>,
+    ) {
+        if previous == next {
+            return;
+        }
+        match next {
+            Some(stamp) => {
+                self.by_dir
+                    .entry(dir.to_path_buf())
+                    .or_default()
+                    .insert(path.to_path_buf(), stamp);
+            }
+            None => self.remove(dir, path),
+        }
+    }
+
+    pub(crate) fn remove(&mut self, dir: &Path, path: &Path) {
+        let empty = if let Some(entries) = self.by_dir.get_mut(dir) {
+            entries.remove(path);
+            entries.is_empty()
+        } else {
+            false
+        };
+        if empty {
+            self.by_dir.remove(dir);
+        }
+    }
+
+    pub(crate) fn prune_dir(&mut self, dir: &Path, present_paths: &[&PathBuf]) {
+        let Some(entries) = self.by_dir.get_mut(dir) else {
+            return;
+        };
+        if present_paths.is_empty() {
+            self.by_dir.remove(dir);
+            return;
+        }
+        let present: HashSet<&Path> = present_paths.iter().map(|path| path.as_path()).collect();
+        entries.retain(|cached, _| present.contains(cached.as_path()));
+        if entries.is_empty() {
+            self.by_dir.remove(dir);
+        }
+    }
+
+    pub(crate) fn retain_dirs(&mut self, present_dirs: &[PathBuf]) {
+        if self.by_dir.is_empty() {
+            return;
+        }
+        if present_dirs.is_empty() {
+            self.by_dir.clear();
+            return;
+        }
+        let present: HashSet<&Path> = present_dirs.iter().map(PathBuf::as_path).collect();
+        self.by_dir.retain(|dir, _| present.contains(dir.as_path()));
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.by_dir.clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn contains(&self, dir: &Path, path: &Path) -> bool {
+        self.by_dir
+            .get(dir)
+            .is_some_and(|entries| entries.contains_key(path))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn dir_count(&self) -> usize {
+        self.by_dir.len()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SourceKind {
     RegularFile,
@@ -47,25 +137,26 @@ pub(super) enum SegmentOutcome {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum AttemptOutcome {
     Unrelated,
-    Canonical { id: String, kind: SourceKind },
-    MixedReplica { own_count: usize, kind: SourceKind },
-    TooLarge { kind: SourceKind },
-}
-
-pub(crate) fn prune_unrelated(
-    cache: &mut HashMap<PathBuf, FileStamp>,
-    folder: &Path,
-    present_paths: &[&PathBuf],
-) {
-    if cache.is_empty() {
-        return;
-    }
-    if present_paths.is_empty() {
-        cache.retain(|cached, _| cached.parent() != Some(folder));
-        return;
-    }
-    let present: HashSet<&Path> = present_paths.iter().map(|path| path.as_path()).collect();
-    cache.retain(|cached, _| cached.parent() != Some(folder) || present.contains(cached.as_path()));
+    Canonical {
+        id: String,
+        kind: SourceKind,
+    },
+    MultiEvent {
+        first_id: String,
+        count: usize,
+        kind: SourceKind,
+    },
+    MixedReplica {
+        own_count: usize,
+        kind: SourceKind,
+    },
+    Damaged {
+        own_count: usize,
+        kind: SourceKind,
+    },
+    TooLarge {
+        kind: SourceKind,
+    },
 }
 
 enum OpenedSource {
@@ -86,7 +177,10 @@ fn current_regular_stamp(path: &Path) -> Option<FileStamp> {
         .flatten()
 }
 
-fn open_symlink_target(path: &Path) -> Result<OpenedSource, Error> {
+fn open_symlink_target(
+    path: &Path,
+    open: impl FnOnce(&Path) -> io::Result<File>,
+) -> Result<OpenedSource, Error> {
     let target = match std::fs::metadata(path) {
         Ok(meta) => meta,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(OpenedSource::Skip),
@@ -95,7 +189,7 @@ fn open_symlink_target(path: &Path) -> Result<OpenedSource, Error> {
     if !target.is_file() {
         return Ok(OpenedSource::Skip);
     }
-    match File::open(path) {
+    match open(path) {
         Ok(file) => Ok(OpenedSource::Open {
             file,
             kind: SourceKind::Symlink,
@@ -106,14 +200,18 @@ fn open_symlink_target(path: &Path) -> Result<OpenedSource, Error> {
     }
 }
 
-fn open_for_inspection(path: &Path, cached: Option<FileStamp>) -> Result<OpenedSource, Error> {
+fn open_for_inspection_with(
+    path: &Path,
+    cached: Option<FileStamp>,
+    open: impl FnOnce(&Path) -> io::Result<File>,
+) -> Result<OpenedSource, Error> {
     let lmeta = match std::fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(OpenedSource::Skip),
         Err(error) => return Err(IoError::at(&error, path).into()),
     };
     if lmeta.file_type().is_symlink() {
-        return open_symlink_target(path);
+        return open_symlink_target(path, open);
     }
     if !lmeta.file_type().is_file() {
         return Ok(OpenedSource::Skip);
@@ -122,7 +220,7 @@ fn open_for_inspection(path: &Path, cached: Option<FileStamp>) -> Result<OpenedS
     if before.is_some() && cached == before {
         return Ok(OpenedSource::CachedUnrelated);
     }
-    let file = match File::open(path) {
+    let file = match open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(OpenedSource::Skip),
         Err(error) => return Err(IoError::at(&error, path).into()),
@@ -265,19 +363,27 @@ fn read_candidate_line(
     }
 }
 
+pub(super) fn inspect_segment(
+    path: &Path,
+    replica: &str,
+    max_bytes: usize,
+    cached: Option<FileStamp>,
+) -> Result<(SegmentOutcome, Option<FileStamp>), Error> {
+    inspect_segment_with(path, replica, max_bytes, cached, |p| File::open(p))
+}
+
 pub(super) fn inspect_segment_with(
     path: &Path,
     replica: &str,
     max_bytes: usize,
     cached: Option<FileStamp>,
-    mut on_open: impl FnMut(),
+    open: impl FnOnce(&Path) -> io::Result<File>,
 ) -> Result<(SegmentOutcome, Option<FileStamp>), Error> {
-    let (file, kind, before) = match open_for_inspection(path, cached)? {
+    let (file, kind, before) = match open_for_inspection_with(path, cached, open)? {
         OpenedSource::CachedUnrelated => return Ok((SegmentOutcome::Unrelated, cached)),
         OpenedSource::Skip => return Ok((SegmentOutcome::Unrelated, None)),
         OpenedSource::Open { file, kind, before } => (file, kind, before),
     };
-    on_open();
     let mut reader = BufReader::new(file);
     let mut line = Vec::new();
     let mut count = 0;
@@ -300,39 +406,44 @@ pub(super) fn inspect_segment_with(
     Ok((SegmentOutcome::Events { count, kind }, None))
 }
 
+pub(super) fn inspect_attempt(
+    path: &Path,
+    replica: &str,
+    max_bytes: usize,
+    cached: Option<FileStamp>,
+) -> Result<(AttemptOutcome, Option<FileStamp>), Error> {
+    inspect_attempt_with(path, replica, max_bytes, cached, |p| File::open(p))
+}
+
 pub(super) fn inspect_attempt_with(
     path: &Path,
     replica: &str,
     max_bytes: usize,
     cached: Option<FileStamp>,
-    mut on_open: impl FnMut(),
+    open: impl FnOnce(&Path) -> io::Result<File>,
 ) -> Result<(AttemptOutcome, Option<FileStamp>), Error> {
-    let (file, kind, before) = match open_for_inspection(path, cached)? {
+    let (file, kind, before) = match open_for_inspection_with(path, cached, open)? {
         OpenedSource::CachedUnrelated => return Ok((AttemptOutcome::Unrelated, cached)),
         OpenedSource::Skip => return Ok((AttemptOutcome::Unrelated, None)),
         OpenedSource::Open { file, kind, before } => (file, kind, before),
     };
-    on_open();
     let mut reader = BufReader::new(file);
     let mut line = Vec::new();
     let mut first_own_id = None;
     let mut own_count = 0;
     let mut saw_other_replica = false;
+    let mut saw_damaged_record = false;
+    let mut saw_non_attempt_line = false;
     loop {
         match read_candidate_line(&mut reader, path, &mut line, max_bytes)? {
             CandidateLine::Eof => break,
             CandidateLine::Empty => {}
-            CandidateLine::NotJsonObject => {
-                let stable = before.filter(|stamp| current_regular_stamp(path) == Some(*stamp));
-                return Ok((AttemptOutcome::Unrelated, stable));
-            }
+            CandidateLine::NotJsonObject => saw_non_attempt_line = true,
             CandidateLine::TooLarge => return Ok((AttemptOutcome::TooLarge { kind }, None)),
             CandidateLine::Object => match classify_attempt_line(&line) {
                 AttemptLine::Empty => {}
-                AttemptLine::Invalid => {
-                    let stable = before.filter(|stamp| current_regular_stamp(path) == Some(*stamp));
-                    return Ok((AttemptOutcome::Unrelated, stable));
-                }
+                AttemptLine::Other => saw_non_attempt_line = true,
+                AttemptLine::Damaged => saw_damaged_record = true,
                 AttemptLine::Valid {
                     id,
                     replica: line_replica,
@@ -349,6 +460,9 @@ pub(super) fn inspect_attempt_with(
             },
         }
     }
+    if saw_damaged_record || ((own_count > 0 || saw_other_replica) && saw_non_attempt_line) {
+        return Ok((AttemptOutcome::Damaged { own_count, kind }, None));
+    }
     if own_count == 0 {
         let stable = before.filter(|stamp| current_regular_stamp(path) == Some(*stamp));
         return Ok((AttemptOutcome::Unrelated, stable));
@@ -357,6 +471,14 @@ pub(super) fn inspect_attempt_with(
         return Ok((AttemptOutcome::MixedReplica { own_count, kind }, None));
     }
     match first_own_id {
+        Some(first_id) if own_count > 1 => Ok((
+            AttemptOutcome::MultiEvent {
+                first_id,
+                count: own_count,
+                kind,
+            },
+            None,
+        )),
         Some(id) => Ok((AttemptOutcome::Canonical { id, kind }, None)),
         None => {
             let stable = before.filter(|stamp| current_regular_stamp(path) == Some(*stamp));

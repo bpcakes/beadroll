@@ -3,7 +3,6 @@ mod remote;
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
@@ -18,7 +17,7 @@ use beadroll_git::normalize_remote;
 use crate::discover::anchored;
 use crate::error::Error;
 use crate::fs::{Unreadable, read_json_keyed, write_atomic_keyed};
-use crate::journal::paths::FileStamp;
+use crate::journal::paths::UnrelatedFiles;
 use crate::listing::Claims;
 use crate::memo::FileKey;
 use crate::settings::{Clock, Settings, normalize_path};
@@ -102,7 +101,7 @@ pub struct Workspace {
     holding: Cell<LockPhase>,
     command: Cell<CommandState>,
     pub(crate) claims: RefCell<Claims>,
-    pub(crate) unrelated_segments: RefCell<HashMap<PathBuf, FileStamp>>,
+    pub(crate) unrelated_segments: RefCell<UnrelatedFiles>,
     meta_read: RefCell<Option<(FileKey, MetaRead)>>,
 }
 
@@ -136,7 +135,7 @@ impl Workspace {
             holding: Cell::new(LockPhase::Unlocked),
             command: Cell::new(CommandState::NEW),
             claims: RefCell::new(Claims::default()),
-            unrelated_segments: RefCell::new(HashMap::new()),
+            unrelated_segments: RefCell::new(UnrelatedFiles::default()),
             meta_read: RefCell::new(None),
         })
     }

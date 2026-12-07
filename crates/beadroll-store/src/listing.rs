@@ -10,7 +10,7 @@ use crate::{
     LockState,
     error::Error,
     fs::{EntryPresence, check_exact_entry, dir_entries},
-    journal::paths::{FileStamp, check_excluded_attempt, prune_unrelated},
+    journal::paths::{UnrelatedFiles, check_excluded_attempt, is_excluded_attempt_name},
     layout,
     memo::FileKey,
 };
@@ -68,16 +68,23 @@ fn directory_stability(
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CachedDirectory {
+    key: DirectoryKey,
+    files: Arc<[PathBuf]>,
+    excluded_json: Arc<[PathBuf]>,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Claims {
-    directories: HashMap<PathBuf, (DirectoryKey, Arc<[PathBuf]>)>,
+    directories: HashMap<PathBuf, CachedDirectory>,
     stamp: Option<Stamp>,
     sources: Vec<Arc<[PathBuf]>>,
     absent: Arc<[PathBuf]>,
     files: Arc<[PathBuf]>,
     keys: Option<(Arc<[PathBuf]>, Keys)>,
     written: HashSet<PathBuf>,
-    unrelated: HashMap<PathBuf, FileStamp>,
+    unrelated: UnrelatedFiles,
 }
 
 impl Claims {
@@ -101,8 +108,16 @@ impl Claims {
             };
             if is_replica_id(replica) && folder.is_dir() {
                 let path = folder.join(layout::CLAIMS);
-                let (files, stability) = match check_exact_entry(&folder, layout::CLAIMS)? {
-                    EntryPresence::Absent => (Arc::clone(&self.absent), DirectoryStability::Absent),
+                let DirectoryRead {
+                    files,
+                    excluded_json,
+                    stability,
+                } = match check_exact_entry(&folder, layout::CLAIMS)? {
+                    EntryPresence::Absent => DirectoryRead {
+                        files: Arc::clone(&self.absent),
+                        excluded_json: Arc::clone(&self.absent),
+                        stability: DirectoryStability::Absent,
+                    },
                     EntryPresence::Present => {
                         let existing = match mode {
                             ListingMode::Cached => self.directories.get(&path),
@@ -113,7 +128,14 @@ impl Claims {
                 };
                 match stability {
                     DirectoryStability::Present(key) => {
-                        next_dirs.insert(path.clone(), (key, Arc::clone(&files)));
+                        next_dirs.insert(
+                            path.clone(),
+                            CachedDirectory {
+                                key,
+                                files: Arc::clone(&files),
+                                excluded_json,
+                            },
+                        );
                     }
                     DirectoryStability::Absent => {}
                     DirectoryStability::Unstable => unstable = true,
@@ -126,12 +148,13 @@ impl Claims {
             present
                 .iter()
                 .map(|path| {
-                    let key = next_dirs.get(path).map(|(key, _)| key.clone());
+                    let key = next_dirs.get(path).map(|entry| entry.key.clone());
                     (path.clone(), key)
                 })
                 .collect::<Vec<_>>()
                 .into()
         });
+        self.unrelated.retain_dirs(&present);
         self.directories = next_dirs;
         self.stamp = stamp;
         if sources.len() != self.sources.len()
@@ -181,13 +204,14 @@ impl Claims {
     }
 
     pub(crate) fn has_exact_file(&self, claims_dir: &Path, target: &Path) -> bool {
-        let Some((cached_key, files)) = self.directories.get(claims_dir) else {
+        let Some(cached) = self.directories.get(claims_dir) else {
             return false;
         };
-        if DirectoryKey::of(claims_dir).as_ref() != Some(cached_key) {
+        if DirectoryKey::of(claims_dir).as_ref() != Some(&cached.key) {
             return false;
         }
-        files
+        cached
+            .files
             .binary_search_by(|entry| entry.as_os_str().cmp(target.as_os_str()))
             .is_ok()
     }
@@ -224,28 +248,47 @@ impl Claims {
     #[cfg(test)]
     pub(crate) fn seed_same_tick(&mut self, path: &Path, files: Vec<PathBuf>) {
         if let Some(key) = DirectoryKey::of(path) {
-            self.directories
-                .insert(path.to_path_buf(), (key, files.into()));
+            self.directories.insert(
+                path.to_path_buf(),
+                CachedDirectory {
+                    key,
+                    files: files.into(),
+                    excluded_json: Arc::clone(&self.absent),
+                },
+            );
         }
     }
 }
 
+struct DirectoryRead {
+    files: Arc<[PathBuf]>,
+    excluded_json: Arc<[PathBuf]>,
+    stability: DirectoryStability,
+}
+
 fn read_directory(
-    existing: Option<&(DirectoryKey, Arc<[PathBuf]>)>,
+    existing: Option<&CachedDirectory>,
     absent: &Arc<[PathBuf]>,
     path: &Path,
     replica: &str,
-    unrelated: &mut HashMap<PathBuf, FileStamp>,
-) -> Result<(Arc<[PathBuf]>, DirectoryStability), Error> {
+    unrelated: &mut UnrelatedFiles,
+) -> Result<DirectoryRead, Error> {
     let before = DirectoryKey::of(path);
-    if let Some((key, files)) = existing
-        && before.as_ref() == Some(key)
+    if let Some(cached) = existing
+        && before.as_ref() == Some(&cached.key)
     {
-        return Ok((Arc::clone(files), DirectoryStability::Present(key.clone())));
+        for file in cached.excluded_json.iter() {
+            check_excluded_attempt(path, replica, file, None, unrelated)?;
+        }
+        return Ok(DirectoryRead {
+            files: Arc::clone(&cached.files),
+            excluded_json: Arc::clone(&cached.excluded_json),
+            stability: DirectoryStability::Present(cached.key.clone()),
+        });
     }
     let entries = dir_entries(path)?;
     let mut accepted = Vec::new();
-    let mut excluded = Vec::new();
+    let mut excluded_json = Vec::new();
     for file in &entries {
         if file
             .file_name()
@@ -253,22 +296,31 @@ fn read_directory(
             .is_some_and(is_attempt_file)
         {
             accepted.push(file.clone());
-        } else {
-            excluded.push(file);
+        } else if is_excluded_attempt_name(file) {
+            excluded_json.push(file);
         }
     }
-    prune_unrelated(unrelated, path, &excluded);
-    for file in excluded {
-        check_excluded_attempt(path, replica, file, &entries, unrelated)?;
+    unrelated.prune_dir(path, &excluded_json);
+    for file in &excluded_json {
+        check_excluded_attempt(path, replica, file, Some(&entries), unrelated)?;
     }
     let files: Arc<[PathBuf]> = accepted.into();
+    let excluded: Arc<[PathBuf]> = if excluded_json.is_empty() {
+        Arc::clone(absent)
+    } else {
+        excluded_json.into_iter().cloned().collect()
+    };
     let after = DirectoryKey::of(path);
     let stability = directory_stability(before, after, &files);
     let files = match stability {
         DirectoryStability::Absent => Arc::clone(absent),
         DirectoryStability::Present(_) | DirectoryStability::Unstable => files,
     };
-    Ok((files, stability))
+    Ok(DirectoryRead {
+        files,
+        excluded_json: excluded,
+        stability,
+    })
 }
 
 #[cfg(test)]
