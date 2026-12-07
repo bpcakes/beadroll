@@ -115,7 +115,7 @@ impl ReadyScope {
 pub(crate) struct Ready<'s> {
     pub(crate) items: Vec<&'s Issue>,
     pub(crate) otherwise: NothingReady<'s>,
-    pub(crate) sort: SortOrder,
+    pub(crate) leverage: Option<Leverage<'s>>,
 }
 
 pub(crate) struct NothingReady<'s> {
@@ -305,22 +305,26 @@ pub(crate) fn list(ctx: &Context<'_>, args: &ListArgs) -> Result<Outcome, Failur
 pub(crate) fn ready(ctx: &Context<'_>, args: &ReadyArgs) -> Result<Outcome, Failure> {
     let projected = parse_fields(&args.filters.fields)?;
     let scope = ReadyScope::parse(args)?;
-    let replica = replica_id(&ctx.ws.settings)?;
-    let me = ctx.actor.label(replica.as_deref().unwrap_or("?"));
+    let me = if args.filters.uncontested == UncontestedMode::Uncontested {
+        let replica = replica_id(&ctx.ws.settings)?;
+        Some(ctx.actor.label(replica.as_deref().unwrap_or("?")))
+    } else {
+        None
+    };
     let st = view_outline(ctx.ws)?;
     need_tracker(&st)?;
     let Ready {
         items,
         otherwise,
-        sort,
-    } = ready_in(&st, &scope, &args.filters, Some(&me))?;
+        leverage,
+    } = ready_in(&st, &scope, &args.filters, me.as_ref())?;
     let nothing = if items.is_empty() {
         otherwise.line(ctx.output)?
     } else {
         String::new()
     };
     let (items, left_out) = first(items, &args.filters.limit);
-    let (issues, mut lines) = format_ready(&st, &items, sort, &nothing);
+    let (issues, mut lines) = format_ready(&st, &items, leverage.as_ref(), &nothing);
     say_not_shown(&mut lines, items.len(), left_out, "issue", "issues");
     let value = match projected.as_deref() {
         Some(fields) => project_value(Value::Array(issues), fields),
@@ -332,14 +336,13 @@ pub(crate) fn ready(ctx: &Context<'_>, args: &ReadyArgs) -> Result<Outcome, Fail
 fn format_ready(
     st: &State,
     items: &[&Issue],
-    sort: SortOrder,
+    leverage: Option<&Leverage<'_>>,
     empty: &str,
 ) -> (Vec<Value>, Vec<Line>) {
-    if !matches!(sort, SortOrder::Leverage | SortOrder::EpicFinish) {
+    let Some(leverage) = leverage else {
         let listed = listed(st, items, empty);
         return (listed.issues, listed.lines);
-    }
-    let leverage = st.leverage();
+    };
     let mut values = Vec::with_capacity(items.len());
     let mut lines = Vec::with_capacity(items.len());
     for issue in items {
@@ -408,14 +411,15 @@ pub(crate) fn ready_in<'s>(
             .filter(|i| st.is_ready(&held, i))
             .filter(|i| {
                 contested.is_empty()
-                    || !st
-                        .ancestor_epics(i.uid())
-                        .iter()
-                        .any(|epic| contested.contains(&epic.uid()))
+                    || (!contested.contains(&i.uid())
+                        && !st
+                            .ancestor_epics(i.uid())
+                            .iter()
+                            .any(|epic| contested.contains(&epic.uid())))
             })
             .collect()
     };
-    sort_items(st, &mut items, sort);
+    let leverage = sort_items(st, &mut items, sort);
     let otherwise = NothingReady {
         st,
         held,
@@ -425,16 +429,27 @@ pub(crate) fn ready_in<'s>(
     Ok(Ready {
         items,
         otherwise,
-        sort,
+        leverage,
     })
 }
 
-fn sort_items(st: &State, items: &mut [&Issue], sort: SortOrder) {
+fn sort_items<'s>(st: &'s State, items: &mut [&Issue], sort: SortOrder) -> Option<Leverage<'s>> {
     match sort {
-        SortOrder::Priority => beadroll_core::query::sort_for_listing(items),
-        _ => {
-            let leverage: Leverage<'_> = st.leverage();
+        SortOrder::Priority => {
+            beadroll_core::query::sort_for_listing(items);
+            None
+        }
+        SortOrder::Recent => {
+            beadroll_core::query::sort_recent(items);
+            None
+        }
+        SortOrder::Leverage | SortOrder::EpicFinish => {
+            if items.is_empty() {
+                return None;
+            }
+            let leverage = st.leverage();
             leverage.sort(items, sort);
+            Some(leverage)
         }
     }
 }
@@ -450,6 +465,9 @@ fn contested_epics(st: &State, me: Option<&Label>) -> HashSet<EventId> {
                 .iter()
                 .any(|p| me.is_none_or(|own| !own.is(&p.owner)));
         if held_by_other {
+            if issue.issue_type() == "epic" {
+                contested.insert(issue.uid());
+            }
             for epic in st.ancestor_epics(issue.uid()) {
                 contested.insert(epic.uid());
             }

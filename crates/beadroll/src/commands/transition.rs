@@ -78,6 +78,7 @@ struct WrittenTransition {
     named: Vec<NamedClaim>,
     unchanged: Vec<bool>,
     plan: Plan,
+    before_ready: Option<HashSet<EventId>>,
     unblocked: Vec<Brief>,
     epic_progress: Vec<EpicProgress>,
 }
@@ -152,16 +153,7 @@ pub(crate) fn transition(
         }
         spent
     } else if !written.named.is_empty() {
-        after_releasing(spent, || {
-            superseded(
-                ctx,
-                op,
-                &written.plan.issues,
-                &written.named,
-                &mut written.items,
-                &mut notes,
-            )
-        })?;
+        after_releasing(spent, || superseded(ctx, op, &mut written, &mut notes))?;
         None
     } else {
         spent
@@ -245,8 +237,8 @@ fn write_transition(
         return Err(failure);
     }
     let after_st = tx.state()?;
-    let (unblocked, epic_progress) = match before_ready {
-        Some(before) => close_effects(after_st, &before, &plan.issues),
+    let (unblocked, epic_progress) = match &before_ready {
+        Some(before) => close_effects(after_st, before, &plan.issues),
         None => (Vec::new(), Vec::new()),
     };
     let mut items = items_of(after_st, &plan.issues)?;
@@ -260,6 +252,7 @@ fn write_transition(
         named: decided.named,
         unchanged: decided.unchanged,
         plan,
+        before_ready,
         unblocked,
         epic_progress,
     })
@@ -443,15 +436,13 @@ fn answer(
 fn superseded(
     ctx: &Context<'_>,
     op: Transition,
-    issues: &[EventId],
-    named: &[NamedClaim],
-    items: &mut Vec<TransitionItem>,
+    written: &mut WrittenTransition,
     notes: &mut Vec<String>,
 ) -> Result<(), Failure> {
-    let uids = named.iter().map(|entry| entry.issue);
+    let uids = written.named.iter().map(|entry| entry.issue);
     let st = texts_in(ctx.ws, view_outline(ctx.ws)?, uids)?;
     let mut lost = Vec::new();
-    for entry in named {
+    for entry in &written.named {
         if let Some(issue) = st.issue(entry.issue)
             && issue.hydrated()?.stale().iter().any(|stale| {
                 stale.op == op.op().as_str()
@@ -464,8 +455,8 @@ fn superseded(
     if lost.is_empty() {
         return Ok(());
     }
-    *items = items_of(&st, issues)?;
-    for (item, uid) in items.iter_mut().zip(issues) {
+    written.items = items_of(&st, &written.plan.issues)?;
+    for (item, uid) in written.items.iter_mut().zip(&written.plan.issues) {
         if lost.contains(uid) {
             let text = format!(
                 "another owner took over before this {} reached the remote; it is ignored",
@@ -477,6 +468,25 @@ fn superseded(
             ));
             item.superseded = Some(text);
         }
+    }
+    if op == Transition::Close {
+        let kept: Vec<EventId> = written
+            .plan
+            .issues
+            .iter()
+            .copied()
+            .filter(|uid| !lost.contains(uid))
+            .collect();
+        let (unblocked, epic_progress) = match (&written.before_ready, kept.is_empty()) {
+            (Some(before), false) => close_effects(&st, before, &kept),
+            _ => (Vec::new(), Vec::new()),
+        };
+        if let Some(last) = written.items.last_mut() {
+            last.unblocked = unblocked.clone();
+            last.epic_progress = epic_progress.clone();
+        }
+        written.unblocked = unblocked;
+        written.epic_progress = epic_progress;
     }
     Ok(())
 }

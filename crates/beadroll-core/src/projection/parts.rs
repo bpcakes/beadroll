@@ -200,6 +200,7 @@ impl Projection {
         knowledge.write_chains(w);
         w.count(compacted);
         w.ids(self.heads.iter());
+        w.ids(self.placed_heads.iter());
         match copied.filter(|kept| self.ids.len() == kept.ids.1 + self.added.len()) {
             Some(kept) => self.merged_ids(w, kept),
             None => w.ids(self.ids.iter()),
@@ -307,6 +308,7 @@ impl Projection {
         if !(heads.iter()).all(|head| knowledge.events.contains_key(head)) {
             return Err(Unreadable("the frontier"));
         }
+        let placed_heads = r.ids()?;
         let count = r.count()?;
         let from = r.at();
         let ids: Vec<EventId> = (0..count).map(|_| r.id()).collect::<Result<_, _>>()?;
@@ -318,7 +320,7 @@ impl Projection {
         let lasts = by_machine(r, Reader::id)?;
         let tails = by_machine(r, Reader::id)?;
         let superseded: HashSet<EventId> = r.ids()?.into_iter().collect();
-        held(&ids, &knowledge, &read, &lasts, &superseded)?;
+        held(&ids, &knowledge, &read, &lasts, &superseded, &placed_heads)?;
         let open = r.flag()?;
         tabled.records.done()?;
         let (sets, positions) = knowledge.read_arena(&mut tabled.trailer)?;
@@ -347,6 +349,7 @@ impl Projection {
         Ok(Projection {
             state: read,
             heads,
+            placed_heads,
             ids: ids.into_iter().collect(),
             lengths,
             lasts,
@@ -397,11 +400,12 @@ fn held(
     state: &State,
     lasts: &HashMap<String, EventId>,
     superseded: &HashSet<EventId>,
+    placed_heads: &[EventId],
 ) -> Result<(), Unreadable> {
     let applied = names(state).all(|id| knowledge.observed(id));
     let among = (ids.iter()).filter(|id| knowledge.events.contains_key(*id));
     let kept = among.count() == knowledge.events.len();
-    let mut named = lasts.values().chain(superseded);
+    let mut named = lasts.values().chain(superseded).chain(placed_heads);
     if applied && kept && named.all(|id| ids.binary_search(id).is_ok()) {
         Ok(())
     } else {

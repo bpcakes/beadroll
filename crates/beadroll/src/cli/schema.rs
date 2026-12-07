@@ -113,6 +113,17 @@ fn arg_schema(arg: &ArgSpec) -> Value {
         .with_some("default", arg.default)
         .with_some("help", arg.help)
         .with("exclusive", arg.exclusive)
+        .with_some("scope_with", arg.scope_with)
+        .with_some(
+            "scoped_cardinality",
+            arg.scope_with.map(|flag| {
+                Fields::new()
+                    .with("flag", format!("--{flag}"))
+                    .with("min", 0_i64)
+                    .with("max", 1_i64)
+                    .into_value()
+            }),
+        )
         .into_value()
 }
 

@@ -214,3 +214,73 @@ fn epic_progress_and_epic_finish_sort_favor_nearly_finished_epics() {
     assert_eq!(items[0].key(), "ex-a2");
     assert_eq!(items[1].key(), "ex-f1");
 }
+
+#[test]
+fn epic_remaining_picks_nearest_ancestor_across_nested_epics_diamonds_and_closed_parents() {
+    let mut b = Builder::new();
+    let outer = b.create("ex-outer", "epic", 1);
+    let inner = b.create("ex-inner", "epic", 2);
+    let closed_mid = b.create("ex-mid", "task", 2);
+    let leaf = b.create("ex-leaf", "task", 2);
+    let other = b.create("ex-other", "task", 2);
+    b.parent(&inner, &outer);
+    b.parent(&closed_mid, &inner);
+    b.parent(&leaf, &closed_mid);
+    b.parent(&leaf, &outer);
+    b.parent(&other, &outer);
+    b.close(&closed_mid);
+
+    let st = b.build();
+    let lev = st.leverage();
+    assert_eq!(
+        lev.of(st.resolve("ex-leaf").unwrap()).epic_remaining,
+        Some(1)
+    );
+    assert_eq!(
+        lev.of(st.resolve("ex-inner").unwrap()).epic_remaining,
+        Some(3)
+    );
+    assert_eq!(
+        lev.of(st.resolve("ex-other").unwrap()).epic_remaining,
+        Some(3)
+    );
+}
+
+#[test]
+fn cycle_witness_and_scoped_cycles_reflect_planned_and_restricted_graphs() {
+    use crate::query::{Edges, GraphChange, OtherParents};
+
+    let mut b = Builder::new();
+    let a = b.create("ex-a", "task", 2);
+    let mid = b.create("ex-b", "task", 2);
+    let c = b.create("ex-c", "task", 2);
+    b.parent(&mid, &a);
+    b.parent(&c, &mid);
+
+    let x = b.create("ex-x", "task", 2);
+    let y = b.create("ex-y", "task", 2);
+    b.blocks(&x, &y);
+    b.blocks(&y, &x);
+
+    let st = b.build();
+    let a_uid = EventId::parse(&a).unwrap();
+    let c_uid = EventId::parse(&c).unwrap();
+    let witness = st
+        .cycle_witness(GraphChange::Parent {
+            child: a_uid,
+            parent: c_uid,
+            others: OtherParents::Kept,
+        })
+        .expect("three-node parent loop");
+    assert_eq!(witness.first(), witness.last());
+    assert_eq!(witness.len(), 4, "{witness:?}");
+    for key in ["ex-a", "ex-b", "ex-c"] {
+        assert!(witness.iter().any(|k| k == key), "{witness:?}");
+    }
+
+    let clean_scope: BTreeSet<EventId> = [a_uid, EventId::parse(&mid).unwrap(), c_uid]
+        .into_iter()
+        .collect();
+    assert!(st.cycles_in(Edges::Blocking, Some(&clean_scope)).is_empty());
+    assert_eq!(st.cycles_in(Edges::Blocking, None).len(), 1);
+}

@@ -2,10 +2,11 @@ use std::ffi::{OsStr, OsString};
 
 use beadroll_core::code::Code;
 use beadroll_core::event::{Field, FieldType, STATUSES, status};
+use beadroll_core::id::EventId;
 use beadroll_core::json::{self, Fields, Format, Object, Value};
 use beadroll_core::op::OpName;
 use beadroll_core::query::Alternative;
-use beadroll_core::state::Issue;
+use beadroll_core::state::{Issue, State};
 use beadroll_core::text::{parse_integer, repr_str, str_of};
 use beadroll_store::{Label, view_outline};
 use beadroll_sync::{NetworkMode, Tx, writing_spent};
@@ -13,8 +14,8 @@ use beadroll_sync::{NetworkMode, Tx, writing_spent};
 use super::publish::{Published, publish_first};
 use super::show::ShownItem;
 use super::{
-    Context, Failure, Line, Lookup, Outcome, Tone, need_tracker, parse_priority,
-    refuse_foreign_claim, text, texts_in, view_of,
+    Context, Failure, IssueRef, Line, Lookup, Outcome, Tone, holds_nothing, need_tracker,
+    parse_priority, refuse_foreign_claim, text, texts_in, view_of,
 };
 
 pub(crate) struct ResolveArgs {
@@ -114,6 +115,24 @@ fn format_alt(alt: &Alternative) -> String {
     format!("{shown}{reason} by {} [{}]", alt.by, alt.event)
 }
 
+struct ResolveRequest {
+    target: IssueRef,
+    chosen_field: Option<Field>,
+    take_prefix: Option<String>,
+    explicit_value: Option<String>,
+    explicit_reason: Option<String>,
+    force: ForceMode,
+}
+
+struct AppliedResolution {
+    uid: EventId,
+    key: String,
+    field: Field,
+    value: Value,
+    ended_claim: bool,
+    named: Option<(OpName, EventId)>,
+}
+
 pub(crate) fn resolve(ctx: &Context<'_>, args: &ResolveArgs) -> Result<Outcome, Failure> {
     if args.take.is_some() && args.value.is_some() {
         return Err(Failure::usage(
@@ -121,47 +140,20 @@ pub(crate) fn resolve(ctx: &Context<'_>, args: &ResolveArgs) -> Result<Outcome, 
             "",
         ));
     }
-    let target = args.lookup.parse(&args.id)?;
-    let chosen_field = args.field.as_deref().map(parse_field_name).transpose()?;
-    let take_prefix = args.take.as_deref().map(text).transpose()?;
-    let explicit_value = args.value.as_deref().map(text).transpose()?;
-    let explicit_reason = args.reason.as_deref().map(text).transpose()?;
-    let pre = view_of(ctx.ws, std::slice::from_ref(&target))?;
-    need_tracker(&pre)?;
-    let issue = target.resolve(&pre)?;
-    let conflicts = pre.conflicts(issue.hydrated()?);
-    if conflicts.is_empty() {
-        return Err(Failure::new(
-            Code::Validation,
-            format!("{} has no conflicts to settle", issue.key()),
-        ));
-    }
-    let (field, alts) = pick_conflict(issue.key(), &conflicts, chosen_field)?;
-    let (chosen_value, chosen_reason) = choose_resolution(
-        field,
-        alts,
-        take_prefix.as_deref(),
-        explicit_value.as_deref(),
-        explicit_reason.as_deref(),
-    )?;
-    let uid = issue.uid();
-    let force = if args.force {
-        ForceMode::AllowForeign
-    } else {
-        ForceMode::RefuseForeign
+    let req = ResolveRequest {
+        target: args.lookup.parse(&args.id)?,
+        chosen_field: args.field.as_deref().map(parse_field_name).transpose()?,
+        take_prefix: args.take.as_deref().map(text).transpose()?,
+        explicit_value: args.value.as_deref().map(text).transpose()?,
+        explicit_reason: args.reason.as_deref().map(text).transpose()?,
+        force: if args.force {
+            ForceMode::AllowForeign
+        } else {
+            ForceMode::RefuseForeign
+        },
     };
-    let ((settled_key, ended_claim), spent) = writing_spent(ctx.ws, ctx.actor, |tx| {
-        apply_resolution(
-            tx,
-            ctx,
-            uid,
-            field,
-            &chosen_value,
-            chosen_reason.as_deref(),
-            force,
-        )
-    })?;
-    let (spent, warning) = if ended_claim {
+    let (applied, spent) = writing_spent(ctx.ws, ctx.actor, |tx| apply_resolution(tx, ctx, &req))?;
+    let (spent, warning) = if applied.ended_claim {
         match publish_first(ctx.ws, args.network, args.remote.as_deref(), spent) {
             Published::Unsent { held, warning } => (Some(held), warning),
             Published::Exchanged { warning } => (None, warning),
@@ -169,22 +161,63 @@ pub(crate) fn resolve(ctx: &Context<'_>, args: &ResolveArgs) -> Result<Outcome, 
     } else {
         (Some(spent), None)
     };
-    let st = texts_in(ctx.ws, view_outline(ctx.ws)?, [uid])?;
+    let st = texts_in(ctx.ws, view_outline(ctx.ws)?, [applied.uid])?;
     let resolved_issue = st
-        .issue(uid)
-        .ok_or_else(|| Failure::new(Code::IssueNotFound, format!("{uid} not found")))?;
+        .issue(applied.uid)
+        .ok_or_else(|| Failure::new(Code::IssueNotFound, format!("{} not found", applied.uid)))?;
     let hydrated = resolved_issue.hydrated()?;
+    let superseded = warning
+        .is_none()
+        .then_some(applied.named)
+        .flatten()
+        .and_then(|(op, claim_id)| {
+            let claim_text = claim_id.to_string();
+            hydrated
+                .stale()
+                .iter()
+                .any(|stale| stale.op == op.as_str() && stale.claim.as_deref() == Some(&claim_text))
+                .then(|| {
+                    format!(
+                        "another owner took over before this {} reached the remote; it is ignored",
+                        op.as_str()
+                    )
+                })
+        });
     let shown = ShownItem::from_hydrated(st.detail(hydrated), hydrated);
-    let shown_val =
-        json::write(&chosen_value, Format::COMPACT).unwrap_or_else(|_| str_of(&chosen_value));
-    let mut lines = vec![Line::from(format!(
-        "✓ Resolved {settled_key} ({} = {shown_val})",
-        field.name()
-    ))];
+    let mut lines = Vec::new();
+    if let Some(reason) = &superseded {
+        lines.push(Line::toned(
+            Tone::Warning,
+            format!("! {}: {reason} (see `bead show`, under stale)", applied.key),
+        ));
+    } else {
+        let shown_val =
+            json::write(&applied.value, Format::COMPACT).unwrap_or_else(|_| str_of(&applied.value));
+        lines.push(Line::from(format!(
+            "✓ Resolved {} ({} = {shown_val})",
+            applied.key,
+            applied.field.name()
+        )));
+        if st.disputed(resolved_issue, applied.field) {
+            lines.push(Line::toned(
+                Tone::Warning,
+                format!(
+                    "{} ({}) still has a concurrent conflict after sync; run `bead conflicts`",
+                    applied.key,
+                    applied.field.name()
+                ),
+            ));
+        }
+    }
     if let Some(warning) = &warning {
         lines.push(Line::toned(Tone::Warning, warning.clone()));
     }
-    let outcome = Outcome::new(shown.into_value(), lines);
+    let value = shown
+        .into_fields()
+        .with_some("superseded", superseded)
+        .with_some("unpublished", warning.as_deref())
+        .into_value();
+    let outcome = Outcome::new(value, lines);
     let outcome = match spent {
         Some(spent) => outcome.wrote_in(spent),
         None => outcome.answered_from(st),
@@ -210,27 +243,29 @@ fn parse_field_name(raw: &OsStr) -> Result<Field, Failure> {
         })
 }
 
-fn pick_conflict<'a>(
+fn pick_disputed_field(
     key: &str,
-    conflicts: &'a [(Field, Vec<Alternative>)],
+    disputed: &[Field],
     wanted: Option<Field>,
-) -> Result<(Field, &'a [Alternative]), Failure> {
-    if let Some(field) = wanted {
-        return conflicts
-            .iter()
-            .find(|(f, _)| *f == field)
-            .map(|(f, alts)| (*f, alts.as_slice()))
-            .ok_or_else(|| {
-                Failure::new(
-                    Code::Validation,
-                    format!("{key} has no conflict on field {}", field.name()),
-                )
-            });
+) -> Result<Field, Failure> {
+    if disputed.is_empty() {
+        return Err(Failure::new(
+            Code::Validation,
+            format!("{key} has no conflicts to settle"),
+        ));
     }
-    match conflicts {
-        [(field, alts)] => Ok((*field, alts.as_slice())),
+    if let Some(field) = wanted {
+        return disputed.contains(&field).then_some(field).ok_or_else(|| {
+            Failure::new(
+                Code::Validation,
+                format!("{key} has no conflict on field {}", field.name()),
+            )
+        });
+    }
+    match disputed {
+        [only] => Ok(*only),
         many => {
-            let names: Vec<&str> = many.iter().map(|(f, _)| f.name()).collect();
+            let names: Vec<&str> = many.iter().map(|f| f.name()).collect();
             Err(Failure::new(
                 Code::Validation,
                 format!("{key} has conflicts on {}; pass --field", names.join(", ")),
@@ -239,13 +274,64 @@ fn pick_conflict<'a>(
     }
 }
 
-fn choose_resolution(
+fn load_alternatives(
+    ctx: &Context<'_>,
+    st: &State,
+    issue: &Issue,
     field: Field,
-    alts: &[Alternative],
-    take: Option<&str>,
-    value: Option<&str>,
-    reason: Option<&str>,
+) -> Result<Vec<Alternative>, Failure> {
+    if field == Field::Status {
+        return Ok(st.status_conflicts(issue));
+    }
+    if let Ok(hydrated) = issue.hydrated() {
+        return Ok(st
+            .conflicts(hydrated)
+            .into_iter()
+            .find(|(f, _)| *f == field)
+            .map_or_else(Vec::new, |(_, alts)| alts));
+    }
+    let full = view_of(ctx.ws, &[IssueRef::Uid(issue.uid())])?;
+    let loaded = full
+        .issue(issue.uid())
+        .ok_or_else(|| Failure::new(Code::IssueNotFound, format!("{} not found", issue.uid())))?;
+    Ok(full
+        .conflicts(loaded.hydrated()?)
+        .into_iter()
+        .find(|(f, _)| *f == field)
+        .map_or_else(Vec::new, |(_, alts)| alts))
+}
+
+fn choose_resolution(
+    ctx: &Context<'_>,
+    st: &State,
+    issue: &Issue,
+    field: Field,
+    req: &ResolveRequest,
 ) -> Result<(Value, Option<String>), Failure> {
+    let (chosen_value, chosen_reason) = if let Some(raw) = req.explicit_value.as_deref() {
+        (parse_value(field, raw)?, req.explicit_reason.clone())
+    } else {
+        let alts = load_alternatives(ctx, st, issue, field)?;
+        let picked = pick_alternative(&alts, req.take_prefix.as_deref())?;
+        let reason = req.explicit_reason.clone().or_else(|| {
+            if field == Field::Status {
+                st.status_event_reason(issue, picked.event)
+            } else {
+                picked.close_reason.as_ref().map(str_of)
+            }
+        });
+        (picked.value.clone(), reason)
+    };
+    if field == Field::Status {
+        validate_status_target(chosen_value.as_str().unwrap_or_default())?;
+    }
+    Ok((chosen_value, chosen_reason))
+}
+
+fn pick_alternative<'a>(
+    alts: &'a [Alternative],
+    take: Option<&str>,
+) -> Result<&'a Alternative, Failure> {
     if let Some(prefix) = take {
         let lower = prefix.to_ascii_lowercase();
         let matched: Vec<&Alternative> = alts
@@ -256,12 +342,7 @@ fn choose_resolution(
             })
             .collect();
         return match matched.as_slice() {
-            [only] => {
-                let close_reason = reason
-                    .map(str::to_owned)
-                    .or_else(|| only.close_reason.as_ref().map(str_of));
-                Ok((only.value.clone(), close_reason))
-            }
+            [only] => Ok(*only),
             [] => Err(Failure::new(
                 Code::Validation,
                 format!("no conflicting event matching {}", repr_str(prefix)),
@@ -275,33 +356,32 @@ fn choose_resolution(
             )),
         };
     }
-    if let Some(raw) = value {
-        let parsed = parse_value(field, raw)?;
-        return Ok((parsed, reason.map(str::to_owned)));
+    alts.last()
+        .ok_or_else(|| Failure::new(Code::Validation, "no conflicting values"))
+}
+
+fn validate_status_target(raw: &str) -> Result<(), Failure> {
+    if !STATUSES.contains(&raw) || raw == status::IN_PROGRESS {
+        return Err(Failure::new(
+            Code::Validation,
+            format!(
+                "cannot settle status to {}: choose open, blocked, deferred, closed or tombstone",
+                repr_str(raw)
+            ),
+        ));
     }
-    let Some(latest) = alts.last() else {
-        return Err(Failure::new(Code::Validation, "no conflicting values"));
-    };
-    let close_reason = reason
-        .map(str::to_owned)
-        .or_else(|| latest.close_reason.as_ref().map(str_of));
-    Ok((latest.value.clone(), close_reason))
+    Ok(())
 }
 
 fn parse_value(field: Field, raw: &str) -> Result<Value, Failure> {
+    if field == Field::Title && holds_nothing(raw) {
+        return Err(Failure::new(Code::Validation, "a title cannot be empty"));
+    }
     if field == Field::Priority {
         return Ok(Value::from(parse_priority(raw)?));
     }
     if field == Field::Status {
-        if !STATUSES.contains(&raw) || raw == status::IN_PROGRESS {
-            return Err(Failure::new(
-                Code::Validation,
-                format!(
-                    "cannot settle status to {}: choose open, blocked, deferred, closed or tombstone",
-                    repr_str(raw)
-                ),
-            ));
-        }
+        validate_status_target(raw)?;
         return Ok(Value::from(raw));
     }
     match field.kind() {
@@ -325,26 +405,25 @@ fn parse_value(field: Field, raw: &str) -> Result<Value, Failure> {
 fn apply_resolution(
     tx: &mut Tx<'_>,
     ctx: &Context<'_>,
-    uid: beadroll_core::id::EventId,
-    field: Field,
-    value: &Value,
-    reason: Option<&str>,
-    force: ForceMode,
-) -> Result<(String, bool), Failure> {
+    req: &ResolveRequest,
+) -> Result<AppliedResolution, Failure> {
     let me: Label = ctx.actor.label(tx.replica());
     let (st, mut tx) = tx.lend()?;
     need_tracker(st)?;
-    let issue = st
-        .issue(uid)
-        .ok_or_else(|| Failure::new(Code::IssueNotFound, format!("{uid} not found")))?;
+    let issue = req.target.resolve(st)?;
+    let uid = issue.uid();
     let key = issue.key().to_owned();
+    let disputed = st.disputed_fields(issue);
+    let field = pick_disputed_field(&key, &disputed, req.chosen_field)?;
+    let (value, reason) = choose_resolution(ctx, st, issue, field, req)?;
     let uid_str = uid.to_string();
     if field == Field::Status {
-        if force == ForceMode::RefuseForeign {
+        if req.force == ForceMode::RefuseForeign {
             refuse_foreign_claim(issue, &me)?;
         }
         let target = value.as_str().unwrap_or_default();
-        let ended = issue.claim().is_some();
+        let ended_claim = issue.claim().is_some();
+        let mut named = None;
         match target {
             status::CLOSED | status::TOMBSTONE => {
                 let op = if target == status::TOMBSTONE {
@@ -352,19 +431,19 @@ fn apply_resolution(
                 } else {
                     OpName::Close
                 };
-                let claim = issue
-                    .claim()
-                    .filter(|c| me.is(&c.owner))
-                    .map(|c| c.id.to_string());
+                let claim_id = issue.claim().filter(|c| me.is(&c.owner)).map(|c| c.id);
+                if let Some(id) = claim_id {
+                    named = Some((op, id));
+                }
                 let data = Fields::new()
-                    .with_some("claim", claim)
-                    .with_some("reason", reason.filter(|r| !r.is_empty()))
+                    .with_some("claim", claim_id.map(|id| id.to_string()))
+                    .with_some("reason", reason.as_deref().filter(|r| !r.is_empty()))
                     .into_object();
                 tx.emit(op, Some(&uid_str), data, None)?;
             }
             status::OPEN => {
                 let data = Fields::new()
-                    .with_some("reason", reason.filter(|r| !r.is_empty()))
+                    .with_some("reason", reason.as_deref().filter(|r| !r.is_empty()))
                     .into_object();
                 tx.emit(OpName::Reopen, Some(&uid_str), data, None)?;
             }
@@ -374,12 +453,26 @@ fn apply_resolution(
                 tx.emit(OpName::Set, Some(&uid_str), data, None)?;
             }
         }
-        return Ok((key, ended));
+        return Ok(AppliedResolution {
+            uid,
+            key,
+            field,
+            value,
+            ended_claim,
+            named,
+        });
     }
     let changed = Fields::new()
         .with(field.name(), value.clone())
         .into_object();
     let data = Fields::new().with("fields", changed).into_object();
     tx.emit(OpName::Set, Some(&uid_str), data, None)?;
-    Ok((key, false))
+    Ok(AppliedResolution {
+        uid,
+        key,
+        field,
+        value,
+        ended_claim: false,
+        named: None,
+    })
 }

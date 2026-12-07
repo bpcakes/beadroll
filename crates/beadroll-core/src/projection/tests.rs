@@ -191,6 +191,7 @@ fn read_back(projection: &Projection, file: &mut TextFile, back: WriteBack) -> P
     let original = whole(projection, file);
     let read = whole(&decoded, file);
     assert!(same(read.state(), original.state()));
+    assert_eq!(decoded.placed_heads(), projection.placed_heads());
     assert_eq!(
         edges::metadata(read.state()),
         edges::metadata(original.state())
@@ -222,6 +223,7 @@ fn equal(extended: &Projection, full: &Projection) -> bool {
         && answers_alike(extended, full.state())
         && (MACHINES.iter()).all(|machine| extended.causes_for(machine) == full.causes_for(machine))
         && extended.heads == full.heads
+        && extended.placed_heads == full.placed_heads
         && extended.ids == full.ids
         && extended.lengths == full.lengths
         && extended.lasts == full.lasts

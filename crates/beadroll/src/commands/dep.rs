@@ -240,33 +240,30 @@ fn tree(st: &State, issue: &Issue) -> DepTree {
     DepTree { lines, nodes }
 }
 
-fn closes_a_loop(st: &State, issue: &Issue, target: &Issue, kind: &str) -> bool {
+fn planned_edge(issue: &Issue, target: &Issue, kind: &str) -> GraphChange {
     if blocking(kind) {
-        st.would_wait_for_itself(GraphChange::Prerequisite {
+        GraphChange::Prerequisite {
             issue: issue.uid(),
             target: target.uid(),
-        })
+        }
     } else if kind == PARENT_CHILD {
-        st.would_wait_for_itself(GraphChange::Parent {
+        GraphChange::Parent {
             child: issue.uid(),
             parent: target.uid(),
             others: OtherParents::Kept,
-        })
+        }
     } else {
-        false
+        GraphChange::Unchanged
     }
 }
 
-fn cycle_failure(st: &State, issue: &Issue, target: &Issue) -> Failure {
-    let mut cycle = vec![issue.key().to_owned()];
-    if let Some(path) = st.wait_path(target.uid(), issue.uid()) {
-        cycle.extend(path);
+fn cycle_failure(st: &State, issue: &Issue, target: &Issue, planned: GraphChange) -> Failure {
+    let witness = if issue.uid() == target.uid() {
+        Some(vec![issue.key().to_owned(), issue.key().to_owned()])
     } else {
-        cycle.push(target.key().to_owned());
-        cycle.push(issue.key().to_owned());
-    }
-    let details = Fields::new().with("cycle", cycle).into_value();
-    Failure::new(
+        st.cycle_witness(planned)
+    };
+    let mut failure = Failure::new(
         Code::Cycle,
         format!(
             "{} -> {} would create a dependency cycle",
@@ -274,8 +271,11 @@ fn cycle_failure(st: &State, issue: &Issue, target: &Issue) -> Failure {
             target.key()
         ),
     )
-    .with_details(details)
-    .with_retryable(Retryability::NotRetryable)
+    .with_retryable(Retryability::NotRetryable);
+    if let Some(cycle) = witness {
+        failure = failure.with_details(Fields::new().with("cycle", cycle).into_value());
+    }
+    failure
 }
 
 fn change(
@@ -309,9 +309,9 @@ fn change(
         let shown = match (action, target) {
             (Action::Add, Some(target)) => {
                 let kind = kind.as_deref().unwrap_or(BLOCKS);
-                let looped = closes_a_loop(st, issue, target, kind);
-                if issue.uid() == target.uid() || looped {
-                    return Err(cycle_failure(st, issue, target));
+                let planned = planned_edge(issue, target, kind);
+                if issue.uid() == target.uid() || st.would_wait_for_itself(planned) {
+                    return Err(cycle_failure(st, issue, target, planned));
                 }
                 let edge = edge_data(&target.uid().to_string(), kind);
                 tx.emit(OpName::DepAdd, Some(&uid), edge, None)?;

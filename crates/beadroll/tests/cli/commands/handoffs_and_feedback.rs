@@ -71,6 +71,12 @@ fn show_surfaces_claim_history_and_reopen_reason_and_filters_comments() {
     assert_eq!(comments.len(), 1);
     assert_eq!(comments[0]["text"].as_str(), Some("third note"));
 
+    let zero_comments = a.bead(["show", &key, "--last-comments", "0"]).unwrap();
+    assert!(zero_comments[0]["comments"].as_array().unwrap().is_empty());
+
+    let neg_comments = a.run(["show", &key, "--last-comments", "-1", "--json"]);
+    assert_eq!(code(&neg_comments), "VALIDATION");
+
     let no_comments = a.bead(["show", &key, "--no-comments"]).unwrap();
     assert!(no_comments[0]["comments"].as_array().unwrap().is_empty());
 
@@ -127,6 +133,33 @@ fn close_reports_newly_unblocked_issues_and_completed_ancestor_epics() {
     let human = a.run(["close", &extra, "-r", "done"]);
     assert_eq!(human.returncode(), 0, "{}", human.stderr);
     assert!(human.stdout.contains("ready to close"), "{}", human.stdout);
+}
+
+#[test]
+fn superseded_close_omits_unblocked_and_epic_progress_feedback() {
+    let sandbox = crate::sandbox();
+    let a = init_machine(&sandbox, "a");
+    let b = Machine::new(&sandbox, "b");
+    let blocker = create(&a, &["Held blocker"]);
+    let waiter = create(&a, &["Waiting task"]);
+    a.bead(["dep", "add", &waiter, &blocker]);
+    a.bead(["claim", &blocker]);
+    b.bead(["sync"]);
+
+    b.bead(["takeover", &blocker, "-r", "taking over"]);
+
+    let stale = a.run(["close", &blocker, "-r", "late close"]);
+    assert_eq!(stale.returncode(), 0, "{}", stale.stderr);
+    assert!(
+        stale.stdout.contains("ignored"),
+        "expected superseded warning: {}",
+        stale.stdout
+    );
+    assert!(
+        !stale.stdout.contains("Unblocked (now ready):"),
+        "superseded close must not report unblocked work: {}",
+        stale.stdout
+    );
 }
 
 #[test]
@@ -280,4 +313,28 @@ fn renamed_key_error_names_the_new_key_and_status_conflict_lists_alternatives() 
 
 fn error_json(stderr: &str) -> Json {
     parse_json(stderr).expect("error JSON")["error"].clone()
+}
+
+#[test]
+fn parent_child_cycle_error_reports_full_planned_witness() {
+    let sandbox = crate::sandbox();
+    let a = init_machine(&sandbox, "a");
+    let pa = create(&a, &["Parent A"]);
+    let pb = create(&a, &["Parent B", "--parent", &pa]);
+    let pc = create(&a, &["Parent C", "--parent", &pb]);
+
+    let parent_cycle = a.run(["dep", "add", &pa, &pc, "--type", "parent-child", "--json"]);
+    assert_eq!(code(&parent_cycle), "CYCLE");
+    let perr = error_json(&parent_cycle.stderr);
+    let ppath: Vec<&str> = perr["details"]["cycle"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Json::as_str)
+        .collect();
+    assert_eq!(ppath.len(), 4, "{ppath:?}");
+    assert_eq!(ppath.first(), ppath.last());
+    for node in [&pa, &pb, &pc] {
+        assert!(ppath.iter().any(|p| p == node), "{ppath:?}");
+    }
 }

@@ -142,6 +142,14 @@ fn schema_describes_all_commands_and_error_codes_without_creating_state() {
     let single = parse_json(&String::from_utf8(one.stdout).unwrap()).unwrap();
     assert_eq!(single["commands"].as_array().unwrap().len(), 1);
     assert_eq!(single["commands"][0]["name"].as_str(), Some("claim"));
+    let ids_arg = &single["commands"][0]["args"][0];
+    assert_eq!(ids_arg["scope_with"].as_str(), Some("next"));
+    assert_eq!(
+        ids_arg["scoped_cardinality"]["flag"].as_str(),
+        Some("--next")
+    );
+    assert_eq!(ids_arg["scoped_cardinality"]["min"].as_i64(), Some(0));
+    assert_eq!(ids_arg["scoped_cardinality"]["max"].as_i64(), Some(1));
 }
 
 #[test]
@@ -256,6 +264,63 @@ fn diff_returns_causal_delta_since_cursor_and_scopes_by_epic() {
 
     let bad = a.run(["diff", "--since", "not-a-cursor", "--json"]);
     assert_eq!(code(&bad), "VALIDATION");
+
+    let peer_only = create(&b, &["Must not sync on bad args"]);
+    b.bead(["sync"]);
+    let bad_sync = a.run(["diff", "--sync", "--since", "not-a-cursor", "--json"]);
+    assert_eq!(code(&bad_sync), "VALIDATION");
+    let unseen_locally = a.run(["show", &peer_only, "--json"]);
+    assert_eq!(code(&unseen_locally), "ISSUE_NOT_FOUND");
+}
+
+#[test]
+fn diff_preserves_unseen_foreign_cursor_heads_across_later_sync() {
+    let sandbox = crate::sandbox();
+    let a = init_machine(&sandbox, "a");
+    let b = Machine::new(&sandbox, "b");
+    let key = create(&a, &["Shared"]);
+    a.bead(["sync"]);
+    b.bead(["sync"]);
+
+    b.bead(["comments", "add", &key, "seen on b only"]);
+    let cursor_b = b.bead(["prime"]).unwrap()["cursor"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let before_sync = a.bead(["diff", "--since", &cursor_b]).unwrap();
+    let carried = before_sync["cursor"].as_str().unwrap().to_owned();
+
+    b.bead(["sync"]);
+    let after_sync = a.bead(["diff", "--sync", "--since", &carried]).unwrap();
+    assert_eq!(after_sync["count"].as_i64(), Some(0), "{after_sync:?}");
+}
+
+#[test]
+fn local_only_prime_and_stats_report_unknown_publication_and_no_remote_sync_note() {
+    let sandbox = crate::sandbox();
+    let local = Machine::new(&sandbox, "local");
+    git_in(&local, &["remote", "remove", "origin"]);
+    local.bead(["init", "--prefix", "ex"]);
+    create(&local, &["Local item"]);
+
+    let prime = local.bead(["prime", "--sync"]).unwrap();
+    assert_eq!(prime["unpublished"], Json::Null, "{prime:?}");
+    assert!(
+        prime["sync_note"]
+            .as_str()
+            .is_some_and(|n| n.contains("NO_REMOTE")),
+        "{prime:?}"
+    );
+    let stats = local.bead(["stats"]).unwrap();
+    assert_eq!(stats["unpublished"], Json::Null, "{stats:?}");
+    let diff = local.bead(["diff", "--sync"]).unwrap();
+    assert!(
+        diff["sync_note"]
+            .as_str()
+            .is_some_and(|n| n.contains("NO_REMOTE")),
+        "{diff:?}"
+    );
 }
 
 #[test]
@@ -346,4 +411,35 @@ fn list_search_and_log_support_pagination_filters_snippets_and_verbose_summaries
     assert!(entries[0]["summary"].as_str().is_some());
     assert!(entries[0].get("commit").is_some());
     let _ = Json::Null;
+}
+
+#[test]
+fn log_parses_timestamp_cutoffs_and_matches_canonical_actor_labels() {
+    let sandbox = crate::sandbox();
+    let a = init_machine(&sandbox, "a");
+    let key = create(&a, &["Log target"]);
+    a.bead(["comments", "add", &key, "noted"]);
+
+    let actor = a.bead(["prime"]).unwrap()["actor"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let by_canonical = a.bead(["log", &key, "--by", &actor]).unwrap();
+    let rows = by_canonical.as_array().unwrap();
+    assert!(!rows.is_empty(), "canonical actor {actor} should match");
+
+    let last = rows.last().unwrap();
+    let at = last["at"].as_str().unwrap();
+    let whole_second = format!("{}Z", &at[..19]);
+    let at_whole = a.bead(["log", &key, "--since", &whole_second]).unwrap();
+    assert!(
+        at_whole
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["event"] == last["event"]),
+        "whole-second cutoff {whole_second} must include subsecond event {at}"
+    );
+    let bad_since = a.run(["log", "--since", "not-a-timestamp", "--json"]);
+    assert_eq!(code(&bad_since), "VALIDATION");
 }

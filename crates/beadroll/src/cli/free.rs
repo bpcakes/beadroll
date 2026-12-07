@@ -44,7 +44,8 @@ struct PrimeResult {
     active_peers: Vec<PeerClaim>,
     merged_not_closed: Vec<MergedIssue>,
     ready_count: usize,
-    unpublished: Int,
+    unpublished: Option<Int>,
+    unpublished_error: Option<String>,
     last_sync: Value,
     cursor: Option<String>,
     anomalies: Anomalies,
@@ -67,7 +68,11 @@ impl From<PrimeResult> for Value {
             .with("active_peers", result.active_peers)
             .with("merged_not_closed", result.merged_not_closed)
             .with("ready_count", result.ready_count as i64)
-            .with("unpublished", result.unpublished)
+            .with(
+                "unpublished",
+                result.unpublished.map_or(Value::Null, Value::Int),
+            )
+            .with_some("unpublished_error", result.unpublished_error)
             .with("last_sync", result.last_sync)
             .with_some("cursor", result.cursor)
             .with("anomalies", result.anomalies)
@@ -145,7 +150,10 @@ fn prime(
     settings: &Settings,
 ) -> Result<Outcome, Failure> {
     let sync_note = if ns.flag("sync") {
-        ws.and_then(|ws| sync_before_prime(ws, ns.text("remote")))
+        match ws {
+            Some(ws) => sync_before_prime(ws, ns.text("remote"))?,
+            None => None,
+        }
     } else {
         None
     };
@@ -233,6 +241,7 @@ fn prime_result(
                 merged_not_closed: found.merged,
                 ready_count: found.ready_count,
                 unpublished: found.unpublished,
+                unpublished_error: found.unpublished_error,
                 last_sync: found.last_sync,
                 cursor: Some(found.cursor),
                 anomalies: found.anomalies,
@@ -255,7 +264,8 @@ fn prime_result(
                 active_peers: Vec::new(),
                 merged_not_closed: Vec::new(),
                 ready_count: 0,
-                unpublished: Int::from(0),
+                unpublished: None,
+                unpublished_error: None,
                 last_sync: Value::Null,
                 cursor: None,
                 anomalies: Anomalies::default(),
@@ -268,12 +278,15 @@ fn prime_result(
     }
 }
 
-fn sync_before_prime(ws: &Workspace, remote: Option<&OsStr>) -> Option<String> {
-    let endpoint = match ws.endpoint(remote) {
-        Ok(Some(ep)) if !ep.url.is_empty() => ep,
-        _ => return None,
+fn sync_before_prime(ws: &Workspace, remote: Option<&OsStr>) -> Result<Option<String>, Failure> {
+    let endpoint = ws.endpoint(remote)?;
+    let Some(endpoint) = endpoint.filter(|ep| !ep.url.is_empty()) else {
+        return Ok(Some(
+            "Sync skipped (NO_REMOTE): no coordination remote configured; showing local state."
+                .to_owned(),
+        ));
     };
-    match synchronise(ws, &endpoint) {
+    Ok(match synchronise(ws, &endpoint) {
         Ok(synced) => Some(format!(
             "Synced: pulled {}, pushed {} event(s).",
             synced.pulled, synced.pushed
@@ -282,5 +295,5 @@ fn sync_before_prime(ws: &Workspace, remote: Option<&OsStr>) -> Option<String> {
             "Sync skipped ({}): showing local state.",
             error.code().as_str()
         )),
-    }
+    })
 }

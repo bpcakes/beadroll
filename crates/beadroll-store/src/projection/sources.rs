@@ -30,6 +30,10 @@ impl Sourced {
         self.projection.state()
     }
 
+    pub fn projection(&self) -> &Projection {
+        &self.projection
+    }
+
     pub fn into_projection(self) -> Projection {
         self.projection
     }

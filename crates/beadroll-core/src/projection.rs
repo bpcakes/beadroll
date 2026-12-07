@@ -27,7 +27,7 @@ pub use extension::Extension;
 pub use parts::decode_state;
 pub use writeback::Writeback;
 
-pub const ENCODING: u32 = 19;
+pub const ENCODING: u32 = 20;
 
 pub const COMPACTED: usize = 8;
 
@@ -64,6 +64,7 @@ pub fn sum(bytes: &[u8]) -> [u8; 16] {
 pub struct Projection {
     pub(crate) state: State,
     pub(crate) heads: Vec<EventId>,
+    pub(crate) placed_heads: Vec<EventId>,
     pub(crate) ids: BTreeSet<EventId>,
     pub(crate) lengths: HashMap<String, u32>,
     pub(crate) lasts: HashMap<String, EventId>,
@@ -87,6 +88,7 @@ pub struct Causes {
 pub fn project(mut journal: Journal) -> Result<Projection, KeySpace> {
     let settled = journal.settled_view();
     let heads = settled.frontier();
+    let placed_heads = crate::recap::placed_frontier(settled);
     let ids: BTreeSet<EventId> = settled.events().keys().copied().collect();
     let lengths = (settled.order().iter())
         .map(|(machine, ids)| (machine.clone(), position(ids.len())))
@@ -103,6 +105,7 @@ pub fn project(mut journal: Journal) -> Result<Projection, KeySpace> {
     Ok(Projection {
         state,
         heads,
+        placed_heads,
         ids,
         lengths,
         lasts,
@@ -126,6 +129,10 @@ impl Projection {
 
     pub fn heads(&self) -> &[EventId] {
         &self.heads
+    }
+
+    pub fn placed_heads(&self) -> &[EventId] {
+        &self.placed_heads
     }
 
     pub fn causes_for(&self, machine: &str) -> Causes {

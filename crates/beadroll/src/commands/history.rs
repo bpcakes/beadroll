@@ -1,17 +1,17 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt as _;
 
 use beadroll_core::code::Code;
 use beadroll_core::history::HistoryEntry;
 use beadroll_core::id::EventId;
-use beadroll_core::journal::Event;
+use beadroll_core::journal::{Event, Journal};
 use beadroll_core::json::{self, Fields, Format, Int, Object, Value};
 use beadroll_core::projection::Projection;
 use beadroll_core::recap::{Window, decode_cursor, unseen};
 use beadroll_core::state::State;
 use beadroll_core::text::{printed_text, repr_str, str_of};
-use beadroll_core::time::event_time;
+use beadroll_core::time::{event_time, parse_timestamp_nanos};
 use beadroll_store::{
     FileMode, Unreadable, claim_files, history, layout, load_journal, machine_aliases, projection,
     read_json_text, view_outline, write_atomic,
@@ -107,9 +107,15 @@ pub(crate) struct MachineStats {
     pub(crate) last: Option<EventId>,
 }
 
+enum LogSince {
+    None,
+    Cursor(Vec<EventId>),
+    AfterNanos(i128),
+}
+
 pub(crate) fn log(ctx: &Context<'_>, args: &LogArgs) -> Result<Outcome, Failure> {
     let target = parse_log_target(args)?;
-    let since = args.since.as_deref().map(text).transpose()?;
+    let since = parse_log_since(args.since.as_deref())?;
     let actor_filter = args
         .actor
         .as_deref()
@@ -120,11 +126,6 @@ pub(crate) fn log(ctx: &Context<'_>, args: &LogArgs) -> Result<Outcome, Failure>
         .iter()
         .map(|item| text(item))
         .collect::<Result<Vec<_>, _>>()?;
-    let cursor = since
-        .as_deref()
-        .filter(|s| s.starts_with("v1:"))
-        .map(|s| decode_cursor(s).map_err(|e| Failure::new(Code::Validation, e.to_string())))
-        .transpose()?;
     let history = history(ctx.ws)?;
     let st = view_outline(ctx.ws)?;
     need_tracker(&st)?;
@@ -133,18 +134,32 @@ pub(crate) fn log(ctx: &Context<'_>, args: &LogArgs) -> Result<Outcome, Failure>
         .as_ref()
         .map(|t| t.resolve(&st).map(|i| i.uid().to_string()))
         .transpose()?;
-    let (after_ids, extras) = load_log_extras(ctx, &st, args.detail, cursor.as_deref())?;
-    let since_time = since.as_deref().filter(|_| cursor.is_none());
+    let (mut journal, after_ids) = match &since {
+        LogSince::Cursor(frontier) => {
+            let mut journal = load_journal(ctx.ws)?;
+            let ids: HashSet<EventId> = unseen(journal.settled_view(), Window::After(frontier))
+                .events
+                .into_iter()
+                .collect();
+            (Some(journal), Some(ids))
+        }
+        LogSince::None | LogSince::AfterNanos(_) => (None, None),
+    };
+    let since_nanos = match since {
+        LogSince::AfterNanos(nanos) => Some(nanos),
+        LogSince::None | LogSince::Cursor(_) => None,
+    };
     let mut rows: Vec<_> = history
         .iter()
         .filter(|e| e.operation != "init")
         .filter(|e| wanted.is_none() || e.issue.as_deref() == wanted.as_deref())
         .filter(|e| after_ids.as_ref().is_none_or(|ids| ids.contains(&e.id)))
-        .filter(|e| since_time.is_none_or(|cut| event_time(e.id.millis()).as_str() >= cut))
+        .filter(|e| since_nanos.is_none_or(|cut| i128::from(e.id.millis()) * 1_000_000 >= cut))
         .filter(|e| op_matches(e, &op_filter))
         .filter(|e| actor_matches(e, &aliases, actor_filter.as_deref()))
         .collect();
     let earlier = trim_log_rows(&mut rows, args.limit.as_ref());
+    let extras = load_verbose_extras(ctx, &st, args.detail, &mut journal, &rows)?;
     let (result, mut lines) = render_log_rows(&rows, &st, &aliases, args.detail, &extras);
     let shown = rows.len();
     let (one, many) = if shown == 0 {
@@ -154,6 +169,29 @@ pub(crate) fn log(ctx: &Context<'_>, args: &LogArgs) -> Result<Outcome, Failure>
     };
     say_not_shown(&mut lines, shown, earlier, one, many);
     Ok(Outcome::new(Value::Array(result), lines).answered_from(st))
+}
+
+fn parse_log_since(raw: Option<&OsStr>) -> Result<LogSince, Failure> {
+    let Some(raw) = raw else {
+        return Ok(LogSince::None);
+    };
+    let value = text(raw)?;
+    if value.starts_with("v1:") {
+        let frontier =
+            decode_cursor(&value).map_err(|e| Failure::new(Code::Validation, e.to_string()))?;
+        return Ok(LogSince::Cursor(frontier));
+    }
+    let nanos = parse_timestamp_nanos(&value).ok_or_else(|| {
+        Failure::new(
+            Code::Validation,
+            format!(
+                "--since takes an ISO-8601 timestamp (e.g. 2026-10-09 or 2026-10-09T12:00:00Z) \
+                 or a v1: cursor, not {}",
+                repr_str(&value)
+            ),
+        )
+    })?;
+    Ok(LogSince::AfterNanos(nanos))
 }
 
 fn parse_log_target(args: &LogArgs) -> Result<Option<super::IssueRef>, Failure> {
@@ -167,41 +205,35 @@ fn parse_log_target(args: &LogArgs) -> Result<Option<super::IssueRef>, Failure> 
     }
 }
 
-type LogExtras = (
-    Option<std::collections::HashSet<EventId>>,
-    HashMap<EventId, (String, Value)>,
-);
-
-fn load_log_extras(
+fn load_verbose_extras(
     ctx: &Context<'_>,
     st: &State,
     detail: LogDetail,
-    cursor: Option<&[EventId]>,
-) -> Result<LogExtras, Failure> {
-    if detail != LogDetail::Verbose && cursor.is_none() {
-        return Ok((None, HashMap::new()));
+    loaded: &mut Option<Journal>,
+    rows: &[&HistoryEntry],
+) -> Result<HashMap<EventId, (String, Value)>, Failure> {
+    if detail != LogDetail::Verbose || rows.is_empty() {
+        return Ok(HashMap::new());
     }
-    let mut journal = load_journal(ctx.ws)?;
+    let journal = match loaded {
+        Some(journal) => journal,
+        None => loaded.insert(load_journal(ctx.ws)?),
+    };
     let settled = journal.settled_view();
-    let after = cursor.map(|frontier| {
-        unseen(settled, Window::After(frontier))
-            .events
-            .into_iter()
-            .collect()
-    });
-    let mut extras = HashMap::new();
-    if detail == LogDetail::Verbose {
-        for (&id, event) in settled.events() {
+    let events = settled.events();
+    let mut extras = HashMap::with_capacity(rows.len());
+    for row in rows {
+        if let Some(event) = events.get(&row.id) {
             let commit = event
                 .place()
                 .filter(|p| p.truthy())
                 .and_then(|p| p.get("commit"))
                 .cloned()
                 .unwrap_or(Value::Null);
-            extras.insert(id, (event_summary(event.op(), st), commit));
+            extras.insert(row.id, (event_summary(event.op(), st), commit));
         }
     }
-    Ok((after, extras))
+    Ok(extras)
 }
 
 fn trim_log_rows(rows: &mut Vec<&HistoryEntry>, limit: Option<&Int>) -> usize {
@@ -272,7 +304,15 @@ fn actor_matches(
         .get(&event.machine)
         .map(String::as_str)
         .unwrap_or_default();
+    let canonical = canonical_actor_label(event, &event.machine);
+    let aliased = if !alias.is_empty() && !event.name.truthy() {
+        canonical_actor_label(event, alias)
+    } else {
+        String::new()
+    };
     [
+        canonical.as_str(),
+        aliased.as_str(),
         event.machine.as_str(),
         alias,
         &str_of(&event.agent),
@@ -281,6 +321,25 @@ fn actor_matches(
     ]
     .iter()
     .any(|part| !part.is_empty() && part.to_lowercase().contains(needle))
+}
+
+fn canonical_actor_label(event: &HistoryEntry, replica: &str) -> String {
+    if event.name.truthy() {
+        return str_of(&event.name);
+    }
+    let agent = match &event.agent {
+        Value::Null => "human".to_owned(),
+        other => str_of(other),
+    };
+    let mut label = String::with_capacity(agent.len() + replica.len() + 16);
+    label.push_str(&agent);
+    if event.thread.truthy() {
+        label.push(':');
+        label.push_str(&str_of(&event.thread));
+    }
+    label.push('@');
+    label.push_str(replica);
+    label
 }
 
 pub(crate) fn logged(

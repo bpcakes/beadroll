@@ -1,5 +1,6 @@
 use std::ffi::OsString;
 
+use beadroll_core::code::Code;
 use beadroll_core::event::{Field, status};
 use beadroll_core::json::{self, Format, Int, Value};
 use beadroll_core::op::IntegerField;
@@ -58,6 +59,16 @@ impl ShownItem {
 }
 
 pub(crate) fn show(ctx: &Context<'_>, args: &ShowArgs) -> Result<Outcome, Failure> {
+    let last_comments = match args.last_comments.as_ref() {
+        Some(n) if n.as_i128() < 0 => {
+            return Err(Failure::new(
+                Code::Validation,
+                "--last-comments cannot be negative",
+            ));
+        }
+        Some(n) => Some(usize::try_from(n.as_i128()).unwrap_or(usize::MAX)),
+        None => None,
+    };
     let projected = parse_fields(&args.fields)?;
     let targets = args.lookup.parse_all(&args.ids)?;
     let st = view_of(ctx.ws, &targets)?;
@@ -81,7 +92,7 @@ pub(crate) fn show(ctx: &Context<'_>, args: &ShowArgs) -> Result<Outcome, Failur
         let issue = issue?;
         let hydrated = issue.hydrated()?;
         let mut detail = details.of(hydrated);
-        trim_comments(&mut detail, args.comments, args.last_comments.as_ref());
+        trim_comments(&mut detail, args.comments, last_comments);
         if closing[at].is_some() && detail.closed_on.is_some() {
             detail.merged = Some(match merged.next().flatten() {
                 Some(true) => Merged::Yes,
@@ -100,15 +111,14 @@ pub(crate) fn show(ctx: &Context<'_>, args: &ShowArgs) -> Result<Outcome, Failur
     Ok(Outcome::new(value, lines).answered_from(st))
 }
 
-fn trim_comments(detail: &mut Detail, mode: CommentsView, last: Option<&Int>) {
+fn trim_comments(detail: &mut Detail, mode: CommentsView, last: Option<usize>) {
     if mode == CommentsView::None {
         detail.comments.clear();
         return;
     }
-    let Some(limit) = last.map(Int::as_i128).filter(|&n| n > 0) else {
+    let Some(keep) = last else {
         return;
     };
-    let keep = usize::try_from(limit).unwrap_or(usize::MAX);
     if detail.comments.len() > keep {
         let drop = detail.comments.len() - keep;
         detail.comments.drain(..drop);

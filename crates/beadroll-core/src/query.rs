@@ -13,7 +13,7 @@ use crate::state::{Edge, HydratedIssue, IdMap, Issue, State, Texts};
 use crate::time::event_time;
 
 pub use blockers::BlockerLists;
-pub use leverage::{Bottleneck, EpicProgress, IssueLeverage, Leverage, SortOrder};
+pub use leverage::{Bottleneck, EpicProgress, IssueLeverage, Leverage, SortOrder, sort_recent};
 pub use loops::{GraphChange, OtherParents};
 pub use readiness::Readiness;
 
@@ -116,6 +116,18 @@ impl State {
                 event: *event,
             })
             .collect()
+    }
+
+    pub fn status_event_reason(&self, issue: &Issue, event: EventId) -> Option<String> {
+        issue
+            .registers()
+            .get(&Field::Status)?
+            .iter()
+            .find(|(id, _)| **id == event)?
+            .1
+            .get("close_reason")
+            .filter(|reason| reason.truthy())
+            .map(crate::text::str_of)
     }
 
     pub fn disputed_fields(&self, issue: &Issue) -> Vec<Field> {
@@ -303,9 +315,14 @@ impl State {
     }
 
     pub fn cycles(&self, edges: Edges) -> Vec<Vec<String>> {
+        self.cycles_in(edges, None)
+    }
+
+    pub fn cycles_in(&self, edges: Edges, scope: Option<&BTreeSet<EventId>>) -> Vec<Vec<String>> {
+        let within = |uid: &EventId| scope.is_none_or(|allowed| allowed.contains(uid));
         let follow = |uid: &EventId| -> Vec<EventId> {
             match edges {
-                Edges::WaitsFor => self.waits_for(*uid),
+                Edges::WaitsFor => self.waits_for(*uid).into_iter().filter(within).collect(),
                 Edges::Blocking => {
                     let Some(issue) = self.issue(*uid) else {
                         return Vec::new();
@@ -315,12 +332,16 @@ impl State {
                     targets
                         .into_iter()
                         .filter(|edge| blocking(edge.kind()))
-                        .filter_map(|edge| edge.to().id().filter(|to| self.issues.contains_key(to)))
+                        .filter_map(|edge| {
+                            edge.to()
+                                .id()
+                                .filter(|to| self.issues.contains_key(to) && within(to))
+                        })
                         .collect()
                 }
             }
         };
-        let mut nodes: Vec<EventId> = self.issues.keys().copied().collect();
+        let mut nodes: Vec<EventId> = self.issues.keys().copied().filter(within).collect();
         nodes.sort_unstable();
         find_cycles(&nodes, &follow)
             .into_iter()

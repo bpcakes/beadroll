@@ -120,6 +120,30 @@ fn ready_and_claim_next_support_leverage_sorting_filters_uncontested_context_and
 }
 
 #[test]
+fn ready_uncontested_excludes_directly_claimed_epics_and_plain_ready_ignores_replica() {
+    let sandbox = crate::sandbox();
+    let a = init_machine(&sandbox, "a");
+    let held_epic = create(&a, &["Directly claimed epic", "-t", "epic", "-p", "1"]);
+    let held_epic_child = create(
+        &a,
+        &["Child of claimed epic", "--parent", &held_epic, "-p", "1"],
+    );
+    let free = create(&a, &["Free task", "-p", "2"]);
+    a.cmd(["claim", &held_epic]).thread("peer").json().unwrap();
+    let unc_after_epic = a.bead(["ready", "--uncontested"]).unwrap();
+    let ids = json_ids(&unc_after_epic);
+    assert!(!ids.contains(&held_epic_child), "{ids:?}");
+    assert!(ids.contains(&free), "{ids:?}");
+
+    let replica_path = a.home().join("replica.json");
+    let saved_replica = std::fs::read(&replica_path).unwrap();
+    std::fs::write(&replica_path, b"not valid json").unwrap();
+    let plain_ready = a.bead(["ready"]).unwrap();
+    assert!(!plain_ready.as_array().unwrap().is_empty());
+    std::fs::write(&replica_path, saved_replica).unwrap();
+}
+
+#[test]
 fn tree_renders_hierarchy_progress_blockers_and_depth_limit() {
     let sandbox = crate::sandbox();
     let a = init_machine(&sandbox, "a");
@@ -155,6 +179,88 @@ fn tree_renders_hierarchy_progress_blockers_and_depth_limit() {
     let epic_uid = a.show(&epic)["uid"].as_str().unwrap().to_owned();
     let by_uid = a.bead(["tree", &epic_uid, "--by-uid"]).unwrap();
     assert_eq!(by_uid["roots"][0].as_str(), Some(epic.as_str()));
+
+    let roots_only = a.bead(["tree", &epic, "--depth", "0"]).unwrap();
+    let root_nodes = roots_only["nodes"].as_array().unwrap();
+    assert_eq!(root_nodes.len(), 1, "{root_nodes:?}");
+    assert_eq!(root_nodes[0]["id"].as_str(), Some(epic.as_str()));
+}
+
+#[test]
+fn tree_handles_multi_parent_diamonds_depth_caps_and_rootless_parent_cycles() {
+    let sandbox = crate::sandbox();
+    let a = init_machine(&sandbox, "a");
+    let b = Machine::new(&sandbox, "b");
+    let root = create(&a, &["Diamond root", "-t", "epic"]);
+    let left = create(&a, &["Left branch", "--parent", &root]);
+    let right = create(&a, &["Right branch", "--parent", &root]);
+    let shared = create(&a, &["Shared node", "--parent", &left]);
+    let leaf = create(&a, &["Shared leaf", "--parent", &shared]);
+    a.bead(["dep", "add", &shared, &right, "--type", "parent-child"]);
+
+    let full = a.bead(["tree", &root]).unwrap();
+    let full_nodes = full["nodes"].as_array().unwrap();
+    assert_eq!(
+        full_nodes
+            .iter()
+            .filter(|n| n["id"].as_str() == Some(leaf.as_str()))
+            .count(),
+        1,
+        "shared subtree must not expand twice: {full_nodes:?}"
+    );
+    assert!(
+        full_nodes
+            .iter()
+            .any(|n| n["id"].as_str() == Some(shared.as_str())
+                && n["shared"].as_bool() == Some(true)),
+        "second occurrence should be marked shared: {full_nodes:?}"
+    );
+
+    let capped = a.bead(["tree", &root, "--depth", "2"]).unwrap();
+    let capped_nodes = capped["nodes"].as_array().unwrap();
+    assert!(
+        capped_nodes
+            .iter()
+            .all(|n| n["cycle"].as_bool() != Some(true)),
+        "depth-capped diamond must not report a cycle: {capped_nodes:?}"
+    );
+
+    let cyc_a = create(&a, &["Cycle A"]);
+    let cyc_b = create(&a, &["Cycle B"]);
+    a.bead(["sync"]);
+    b.bead(["sync"]);
+    a.bead([
+        "dep",
+        "add",
+        &cyc_a,
+        &cyc_b,
+        "--type",
+        "parent-child",
+        "--offline",
+    ]);
+    b.bead([
+        "dep",
+        "add",
+        &cyc_b,
+        &cyc_a,
+        "--type",
+        "parent-child",
+        "--offline",
+    ]);
+    a.bead(["sync"]);
+    b.bead(["sync"]);
+    a.bead(["sync"]);
+
+    let with_cycle = a.bead(["tree"]).unwrap();
+    let cycle_nodes = with_cycle["nodes"].as_array().unwrap();
+    assert!(
+        cycle_nodes
+            .iter()
+            .any(|n| (n["id"].as_str() == Some(cyc_a.as_str())
+                || n["id"].as_str() == Some(cyc_b.as_str()))
+                && n["cycle"].as_bool() == Some(true)),
+        "isolated parent cycle should surface in default tree: {cycle_nodes:?}"
+    );
 }
 
 #[test]
@@ -190,6 +296,22 @@ fn stats_and_blocked_bottlenecks_report_health_and_subtree_scopes() {
     let scoped_blocked = a.bead(["blocked", &epic]).unwrap();
     let blocked_ids = json_ids(&scoped_blocked);
     assert!(blocked_ids.contains(&mid) && blocked_ids.contains(&leaf));
+
+    let b = Machine::new(&sandbox, "b");
+    let cyc_1 = create(&a, &["Unrelated loop 1"]);
+    let cyc_2 = create(&a, &["Unrelated loop 2"]);
+    a.bead(["sync"]);
+    b.bead(["sync"]);
+    a.bead(["dep", "add", &cyc_1, &cyc_2, "--offline"]);
+    b.bead(["dep", "add", &cyc_2, &cyc_1, "--offline"]);
+    a.bead(["sync"]);
+    b.bead(["sync"]);
+    a.bead(["sync"]);
+    assert_eq!(a.bead(["stats"]).unwrap()["cycles"].as_i64(), Some(1));
+    assert_eq!(
+        a.bead(["stats", &epic]).unwrap()["cycles"].as_i64(),
+        Some(0)
+    );
 }
 
 #[test]
@@ -234,6 +356,11 @@ fn conflicts_and_resolve_list_and_settle_concurrent_field_and_status_disputes() 
     let ambiguous = a.run(["resolve", &key, "--json"]);
     assert_eq!(code(&ambiguous), "VALIDATION");
 
+    let blank_title = a.run([
+        "resolve", &key, "--field", "title", "--value", "   ", "--json",
+    ]);
+    assert_eq!(code(&blank_title), "VALIDATION");
+
     let title_alts = fields["title"].as_array().unwrap();
     let pick_a = title_alts
         .iter()
@@ -252,7 +379,122 @@ fn conflicts_and_resolve_list_and_settle_concurrent_field_and_status_disputes() 
     assert_eq!(resolved_status["status"].as_str(), Some("closed"));
     assert_eq!(resolved_status["close_reason"].as_str(), Some("settled"));
 
+    let already_settled = a.run([
+        "resolve", &key, "--field", "status", "--value", "open", "--json",
+    ]);
+    assert_eq!(code(&already_settled), "VALIDATION");
+
     let after = a.bead(["conflicts"]).unwrap();
     assert_eq!(after["count"].as_i64(), Some(0));
     let _ = Json::Null;
+}
+
+#[test]
+fn resolve_preserves_tombstone_reason_and_reports_superseded_named_close() {
+    let sandbox = crate::sandbox();
+    let a = init_machine(&sandbox, "a");
+    let b = Machine::new(&sandbox, "b");
+    let deleted = create(&a, &["Delete target"]);
+    let raced = create(&a, &["Raced target"]);
+    a.bead(["sync"]);
+    b.bead(["sync"]);
+
+    a.bead([
+        "delete",
+        &deleted,
+        "-r",
+        "duplicate of another task",
+        "--offline",
+    ]);
+    b.bead(["update", &deleted, "--status", "deferred", "--offline"]);
+    a.bead(["sync"]);
+    b.bead(["sync"]);
+    a.bead(["sync"]);
+
+    let listed = a.bead(["conflicts"]).unwrap();
+    let alts = listed["conflicts"][0]["fields"]["status"]
+        .as_array()
+        .unwrap();
+    let tomb = alts
+        .iter()
+        .find(|alt| alt["value"].as_str() == Some("tombstone"))
+        .expect("tombstone alt");
+    let resolved = a
+        .bead([
+            "resolve",
+            &deleted,
+            "--take",
+            tomb["event"].as_str().unwrap(),
+        ])
+        .unwrap();
+    assert_eq!(resolved["status"].as_str(), Some("tombstone"));
+    assert_eq!(
+        resolved["close_reason"].as_str(),
+        Some("duplicate of another task")
+    );
+    let exported = a.run(["export"]);
+    assert_eq!(exported.returncode(), 0, "{}", exported.stderr);
+    assert!(
+        exported
+            .stdout
+            .contains("\"delete_reason\":\"duplicate of another task\""),
+        "{}",
+        exported.stdout
+    );
+
+    b.bead(["update", &raced, "--status", "blocked", "--offline"]);
+    a.bead(["claim", &raced]);
+    b.bead(["sync"]);
+    a.bead(["sync"]);
+
+    b.bead(["resolve", &raced, "--value", "open", "--force"]);
+    b.bead(["takeover", &raced, "-r", "mine now"]);
+
+    let stale = a.run([
+        "resolve", &raced, "--value", "closed", "-r", "late", "--json",
+    ]);
+    assert_eq!(stale.returncode(), 0, "{}", stale.stderr);
+    let body = beadroll_test_support::parse_json(&stale.stdout).unwrap();
+    assert!(
+        body["superseded"]
+            .as_str()
+            .is_some_and(|s| s.contains("ignored")),
+        "{body:?}"
+    );
+    assert_eq!(body["status"].as_str(), Some("in_progress"), "{body:?}");
+}
+
+#[test]
+fn resolve_refuses_in_progress_via_take_and_default_selection() {
+    let sandbox = crate::sandbox();
+    let a = init_machine(&sandbox, "a");
+    let b = Machine::new(&sandbox, "b");
+    let wip = create(&a, &["Disputed WIP"]);
+    a.bead(["sync"]);
+    b.bead(["sync"]);
+
+    b.bead(["update", &wip, "--status", "blocked", "--offline"]);
+    a.bead(["claim", &wip]);
+    b.bead(["sync"]);
+    a.bead(["sync"]);
+
+    let conflicts = a.bead(["conflicts"]).unwrap();
+    let status_alts = conflicts["conflicts"][0]["fields"]["status"]
+        .as_array()
+        .expect("status conflict");
+    let in_prog = status_alts
+        .iter()
+        .find(|alt| alt["value"].as_str() == Some("in_progress"))
+        .expect("in_progress alt");
+    let by_take = a.run([
+        "resolve",
+        &wip,
+        "--take",
+        in_prog["event"].as_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(code(&by_take), "VALIDATION");
+
+    let by_default = a.run(["resolve", &wip, "--json"]);
+    assert_eq!(code(&by_default), "VALIDATION");
 }

@@ -152,7 +152,8 @@ pub(crate) struct Standing {
     pub(crate) active_peers: Vec<PeerClaim>,
     pub(crate) merged: Vec<MergedIssue>,
     pub(crate) ready_count: usize,
-    pub(crate) unpublished: Int,
+    pub(crate) unpublished: Option<Int>,
+    pub(crate) unpublished_error: Option<String>,
     pub(crate) last_sync: Value,
     pub(crate) cursor: String,
     pub(crate) anomalies: Anomalies,
@@ -163,7 +164,7 @@ pub(crate) struct Standing {
 
 pub(crate) fn standing(ws: &Workspace, reader: &Reader<'_>) -> Result<Standing, Failure> {
     let proj = projection(ws)?;
-    let cursor = encode_cursor(proj.heads());
+    let cursor = encode_cursor(proj.placed_heads());
     let st = beadroll_store::pending_listed(ws, proj.into_state())?;
     need_tracker(&st)?;
     let others = (reader.replica).and_then(|replica| reader.actor.other_threads(replica));
@@ -240,6 +241,7 @@ pub(crate) fn standing(ws: &Workspace, reader: &Reader<'_>) -> Result<Standing, 
         merged,
         ready_count,
         unpublished: summary.unpublished,
+        unpublished_error: summary.unpublished_error,
         last_sync: summary.last_sync,
         cursor,
         anomalies,
@@ -253,7 +255,8 @@ struct TrackerSummary {
     line: String,
     held_by_me: Vec<Brief>,
     provisional_by_me: Vec<Brief>,
-    unpublished: Int,
+    unpublished: Option<Int>,
+    unpublished_error: Option<String>,
     last_sync: Value,
 }
 
@@ -302,15 +305,17 @@ fn tracker_summary(
     } else {
         "never".to_owned()
     };
-    let unpublished = unpublished_count(ws)
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| Int::from(0));
-    if unpublished > Int::from(0) {
-        let plural = if unpublished == Int::from(1) { "" } else { "s" };
+    let (unpublished, unpublished_error) = match unpublished_count(ws) {
+        Ok(counted) => (counted, None),
+        Err(error) => (None, Some(error.to_string())),
+    };
+    if let Some(behind) = unpublished.as_ref().filter(|n| **n > Int::from(0)) {
+        let plural = if *behind == Int::from(1) { "" } else { "s" };
         line.push_str(&format!(
-            ", {unpublished} event{plural} not yet published: bead sync"
+            ", {behind} event{plural} not yet published: bead sync"
         ));
+    } else if let Some(problem) = &unpublished_error {
+        line.push_str(&format!(", unpublished count unavailable ({problem})"));
     }
     line.push_str(&format!(". Last sync: {synced}."));
     Ok(TrackerSummary {
@@ -318,6 +323,7 @@ fn tracker_summary(
         held_by_me,
         provisional_by_me,
         unpublished,
+        unpublished_error,
         last_sync,
     })
 }

@@ -2,6 +2,7 @@ use std::ffi::{OsStr, OsString};
 use std::time::Duration;
 
 use beadroll_core::json::{self, Fields, Format, Value};
+use beadroll_core::recap::encode_cursor;
 use beadroll_core::state::Rename;
 use beadroll_core::text::shell_quote;
 use beadroll_store::{
@@ -95,6 +96,7 @@ pub struct Synced {
     pub confirmed: Vec<String>,
     pub waiting_events: usize,
     pub integrity: usize,
+    pub cursor: String,
 }
 
 impl Synced {
@@ -113,6 +115,7 @@ impl Synced {
             .with("confirmed", self.confirmed)
             .with("waiting_events", self.waiting_events as i64)
             .with("integrity", self.integrity as i64)
+            .with("cursor", self.cursor)
             .into_value()
     }
 }
@@ -199,6 +202,7 @@ fn exchange(
         confirmed: published.confirmed,
         waiting_events: state.pending().len(),
         integrity: state.integrity().len(),
+        cursor: encode_cursor(published.state.projection().placed_heads()),
     }))
 }
 

@@ -132,6 +132,8 @@ impl Held for State {}
 
 impl Held for Spent {}
 
+impl Held for beadroll_core::snapshot::Snapshot {}
+
 impl Outcome {
     pub(crate) fn new<L: Into<Line>>(result: impl Into<Value>, lines: Vec<L>) -> Outcome {
         Outcome {
@@ -190,6 +192,16 @@ impl Outcome {
     pub(crate) fn answered_from(self, state: State) -> Outcome {
         Outcome {
             held: Some(Box::new(state)),
+            ..self
+        }
+    }
+
+    pub(crate) fn answered_from_snapshot(
+        self,
+        snapshot: beadroll_core::snapshot::Snapshot,
+    ) -> Outcome {
+        Outcome {
+            held: Some(Box::new(snapshot)),
             ..self
         }
     }

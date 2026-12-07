@@ -4,9 +4,10 @@ use std::ffi::OsString;
 use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Int, Value};
-use beadroll_core::recap::{Window, decode_cursor, encode_cursor, unseen};
+use beadroll_core::recap::{Window, decode_cursor, encode_cursor};
+use beadroll_core::snapshot::Snapshot;
 use beadroll_core::state::Issue;
-use beadroll_store::{load_journal, machine_aliases, view_outline};
+use beadroll_store::{ViewError, load_journal, machine_aliases};
 use beadroll_sync::synchronise;
 
 use super::history::logged;
@@ -32,96 +33,104 @@ pub(crate) struct DiffArgs {
 }
 
 pub(crate) fn diff(ctx: &Context<'_>, args: &DiffArgs) -> Result<Outcome, Failure> {
-    let sync_note = if args.sync == SyncBefore::Sync {
-        sync_first(ctx, args.remote.as_ref())
-    } else {
-        None
-    };
     let since_str = args.since.as_deref().map(text).transpose()?;
     let frontier = since_str
         .as_deref()
         .map(|raw| decode_cursor(raw).map_err(|e| Failure::new(Code::Validation, e.to_string())))
         .transpose()?;
     let epic_ref = args.lookup.parse_optional(args.epic.as_deref())?;
-    let st = view_outline(ctx.ws)?;
-    need_tracker(&st)?;
-    let scope: Option<BTreeSet<EventId>> = match epic_ref {
-        Some(target) => {
-            let uid = target.resolve(&st)?.uid();
-            let mut set = st.descendants(uid);
-            set.insert(uid);
-            Some(set)
-        }
-        None => None,
-    };
-    let mut journal = load_journal(ctx.ws)?;
-    let settled = journal.settled_view();
-    let window = match frontier.as_deref() {
-        Some(ids) => Window::After(ids),
-        None => Window::All,
-    };
-    let shown = unseen(settled, window);
-    let next_cursor = encode_cursor(&shown.frontier);
-    let aliases = machine_aliases(&ctx.ws.settings);
-    let mut matched: Vec<&beadroll_core::journal::Event> = shown
-        .events
-        .iter()
-        .filter_map(|id| settled.event(*id))
-        .filter(|event| in_scope(event, scope.as_ref()))
-        .collect();
-    let limit_mode = if frontier.is_some() {
-        DiffWindow::Bounded
+    let sync_note = if args.sync == SyncBefore::Sync {
+        sync_first(ctx, args.remote.as_ref())?
     } else {
-        DiffWindow::Bootstrap
+        None
     };
-    let omitted = apply_diff_limit(&mut matched, limit_mode, args.limit.as_ref());
-    let (events, touched, mut lines) = build_diff_output(&matched, &st, &aliases);
-    if let Some(note) = &sync_note {
-        lines.insert(0, Line::toned(Tone::Dim, note.clone()));
-    }
-    if omitted > 0 {
-        lines.push(Line::toned(
-            Tone::Dim,
-            format!("{omitted} earlier event(s) omitted (--limit 0 shows all)"),
-        ));
-    }
-    lines.push(Line::toned(Tone::Dim, format!("Cursor: {next_cursor}")));
-    let new_conflicts: Vec<String> = touched
-        .keys()
-        .filter_map(|key| st.resolve(key))
-        .filter(|issue| !st.disputed_fields(issue).is_empty())
-        .map(|issue| issue.key().to_owned())
-        .collect();
-    let touched_rows: Vec<Value> = touched
-        .into_iter()
-        .map(|(id, (title, status, changes))| {
-            Fields::new()
-                .with("id", id)
-                .with("title", title)
-                .with("status", status)
-                .with("changes", changes)
-                .into_value()
-        })
-        .collect();
-    let result = Fields::new()
-        .with_some("since", since_str)
-        .with("cursor", next_cursor)
-        .with("count", events.len() as i64)
-        .with("omitted", omitted as i64)
-        .with("events", events)
-        .with("issues_touched", touched_rows)
-        .with_non_empty("conflicts", new_conflicts)
-        .with_some("sync_note", sync_note)
-        .into_value();
-    Ok(Outcome::new(result, lines).answered_from(st))
+    let snapshot = Snapshot::from_journal(load_journal(ctx.ws)?).map_err(ViewError::KeySpace)?;
+    let (result, lines) = {
+        let st = snapshot.state();
+        need_tracker(&st)?;
+        let scope: Option<BTreeSet<EventId>> = match &epic_ref {
+            Some(target) => {
+                let uid = target.resolve(&st)?.uid();
+                let mut set = st.descendants(uid);
+                set.insert(uid);
+                Some(set)
+            }
+            None => None,
+        };
+        let window = match frontier.as_deref() {
+            Some(ids) => Window::After(ids),
+            None => Window::All,
+        };
+        let recap = snapshot.recap(window);
+        let next_frontier = match frontier.as_deref() {
+            Some(incoming) => recap.joined(incoming),
+            None => recap.frontier().to_vec(),
+        };
+        let next_cursor = encode_cursor(&next_frontier);
+        let aliases = machine_aliases(&ctx.ws.settings);
+        let mut matched: Vec<&beadroll_core::journal::Event> = recap
+            .events()
+            .map(|se| se.event())
+            .filter(|event| in_scope(event, scope.as_ref()))
+            .collect();
+        let limit_mode = if frontier.is_some() {
+            DiffWindow::Bounded
+        } else {
+            DiffWindow::Bootstrap
+        };
+        let omitted = apply_diff_limit(&mut matched, limit_mode, args.limit.as_ref());
+        let (events, touched, mut lines) = build_diff_output(&matched, &st, &aliases);
+        if let Some(note) = &sync_note {
+            lines.insert(0, Line::toned(Tone::Dim, note.clone()));
+        }
+        if omitted > 0 {
+            lines.push(Line::toned(
+                Tone::Dim,
+                format!("{omitted} earlier event(s) omitted (--limit 0 shows all)"),
+            ));
+        }
+        lines.push(Line::toned(Tone::Dim, format!("Cursor: {next_cursor}")));
+        let new_conflicts: Vec<String> = touched
+            .keys()
+            .filter_map(|key| st.resolve(key))
+            .filter(|issue| !st.disputed_fields(issue).is_empty())
+            .map(|issue| issue.key().to_owned())
+            .collect();
+        let touched_rows: Vec<Value> = touched
+            .into_iter()
+            .map(|(id, (title, status, changes))| {
+                Fields::new()
+                    .with("id", id)
+                    .with("title", title)
+                    .with("status", status)
+                    .with("changes", changes)
+                    .into_value()
+            })
+            .collect();
+        let result = Fields::new()
+            .with_some("since", since_str)
+            .with("cursor", next_cursor)
+            .with("count", events.len() as i64)
+            .with("omitted", omitted as i64)
+            .with("events", events)
+            .with("issues_touched", touched_rows)
+            .with_non_empty("conflicts", new_conflicts)
+            .with_some("sync_note", sync_note)
+            .into_value();
+        (result, lines)
+    };
+    Ok(Outcome::new(result, lines).answered_from_snapshot(snapshot))
 }
 
-fn sync_first(ctx: &Context<'_>, remote: Option<&OsString>) -> Option<String> {
-    let endpoint = match ctx.ws.endpoint(remote.map(OsString::as_os_str)) {
-        Ok(Some(ep)) if !ep.url.is_empty() => ep,
-        _ => return None,
+fn sync_first(ctx: &Context<'_>, remote: Option<&OsString>) -> Result<Option<String>, Failure> {
+    let endpoint = ctx.ws.endpoint(remote.map(OsString::as_os_str))?;
+    let Some(endpoint) = endpoint.filter(|ep| !ep.url.is_empty()) else {
+        return Ok(Some(
+            "Sync skipped (NO_REMOTE): no coordination remote configured; showing local state"
+                .to_owned(),
+        ));
     };
-    match synchronise(ctx.ws, &endpoint) {
+    Ok(match synchronise(ctx.ws, &endpoint) {
         Ok(synced) => Some(format!(
             "Synced: pulled {}, pushed {} event(s)",
             synced.pulled, synced.pushed
@@ -130,7 +139,7 @@ fn sync_first(ctx: &Context<'_>, remote: Option<&OsString>) -> Option<String> {
             "Sync skipped ({}): showing local state",
             error.code().as_str()
         )),
-    }
+    })
 }
 
 fn in_scope(event: &beadroll_core::journal::Event, scope: Option<&BTreeSet<EventId>>) -> bool {

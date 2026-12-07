@@ -373,6 +373,13 @@ pub(crate) fn claim(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Outcome, 
     let (events, policy) = (done.accepted_events(), AnswerPolicy::Claim);
     let (after, mut st) =
         coordinated_view(ctx.ws, done.origin, &resolved, events, &targets, policy)?;
+    if args.bundle == ContextBundle::WithContext
+        && let Some(first) = after.first()
+    {
+        let uid = first.resolve(&st)?.uid();
+        let needed = context_uids(&st, uid);
+        st = texts_in(ctx.ws, st, needed)?;
+    }
     if done.mode != Mode::Offline {
         still_held_or_retire(ctx, &st, &after, &mut done.accepted)?;
     }
@@ -380,12 +387,7 @@ pub(crate) fn claim(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Outcome, 
     if args.bundle == ContextBundle::WithContext
         && let Some(first) = after.first()
     {
-        let uid = first.resolve(&st)?.uid();
-        let needed = context_uids(&st, uid);
-        st = texts_in(ctx.ws, st, needed)?;
-        let issue = st
-            .issue(uid)
-            .ok_or_else(|| super::issue_not_found(uid.to_string().as_bytes()))?;
+        let issue = first.resolve(&st)?;
         let built = build_context(ctx, &st, issue, GitContextMode::Include)?;
         let mut lines: Vec<Line> = vec![
             format!(

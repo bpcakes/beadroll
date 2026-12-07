@@ -135,9 +135,8 @@ pub struct Bottleneck<'a> {
 
 #[derive(Clone, Debug)]
 pub struct Leverage<'a> {
-    state: &'a State,
     readiness: Readiness<'a>,
-    lists: BlockerLists<'a>,
+    active: Vec<&'a Issue>,
     active_by_uid: HashMap<EventId, usize>,
     waiters: Vec<Vec<usize>>,
     effective_priority: Vec<IntegerField>,
@@ -187,11 +186,7 @@ impl<'a> Leverage<'a> {
     pub fn sort(&self, items: &mut [&Issue], order: SortOrder) {
         match order {
             SortOrder::Priority => super::sort_for_listing(items),
-            SortOrder::Recent => items.sort_by(|a, b| {
-                (Reverse(a.updated_at()).cmp(&Reverse(b.updated_at())))
-                    .then_with(|| a.priority().cmp(&b.priority()))
-                    .then_with(|| a.key().cmp(b.key()))
-            }),
+            SortOrder::Recent => sort_recent(items),
             SortOrder::Leverage => {
                 let metrics: HashMap<EventId, IssueLeverage> = items
                     .iter()
@@ -218,29 +213,32 @@ impl<'a> Leverage<'a> {
     }
 
     pub fn bottlenecks(&self, scope: Option<&BTreeSet<EventId>>) -> Vec<Bottleneck<'a>> {
-        let mut by_root: HashMap<EventId, Vec<&'a Issue>> = HashMap::new();
-        for issue in self.state.issues() {
-            if self.state.is_done(issue) {
+        let mut out: Vec<Bottleneck<'a>> = Vec::new();
+        for (root_at, &blocker) in self.active.iter().enumerate() {
+            if self.readiness.is_blocked(blocker) || self.waiters[root_at].is_empty() {
                 continue;
             }
-            if scope.is_some_and(|allowed| !allowed.contains(&issue.uid())) {
-                continue;
+            let mut seen = HashSet::from([root_at]);
+            let mut stack = self.waiters[root_at].clone();
+            let mut blocked: Vec<&'a Issue> = Vec::new();
+            while let Some(node) = stack.pop() {
+                if !seen.insert(node) {
+                    continue;
+                }
+                let issue = self.active[node];
+                if !self.readiness.is_blocked(issue) {
+                    continue;
+                }
+                if scope.is_none_or(|allowed| allowed.contains(&issue.uid())) {
+                    blocked.push(issue);
+                }
+                stack.extend(self.waiters[node].iter().copied());
             }
-            if !self.readiness.is_blocked(issue) {
-                continue;
-            }
-            for root in self.root_blockers_of(issue) {
-                by_root.entry(root.uid()).or_default().push(issue);
+            if !blocked.is_empty() {
+                blocked.sort_by(|a, b| a.key().cmp(b.key()));
+                out.push(Bottleneck { blocker, blocked });
             }
         }
-        let mut out: Vec<Bottleneck<'a>> = by_root
-            .into_iter()
-            .filter_map(|(uid, mut blocked)| {
-                let blocker = self.state.issue(uid)?;
-                blocked.sort_by(|a, b| a.key().cmp(b.key()));
-                Some(Bottleneck { blocker, blocked })
-            })
-            .collect();
         out.sort_by(|a, b| {
             (Reverse(a.blocked.len()).cmp(&Reverse(b.blocked.len())))
                 .then_with(|| {
@@ -251,23 +249,6 @@ impl<'a> Leverage<'a> {
                 .then_with(|| a.blocker.key().cmp(b.blocker.key()))
         });
         out
-    }
-
-    fn root_blockers_of(&self, start: &'a Issue) -> Vec<&'a Issue> {
-        let mut seen = HashSet::from([start.uid()]);
-        let mut stack = self.lists.of(start);
-        let mut roots = Vec::new();
-        while let Some(candidate) = stack.pop() {
-            if !seen.insert(candidate.uid()) || self.state.is_done(candidate) {
-                continue;
-            }
-            if !self.readiness.is_blocked(candidate) {
-                roots.push(candidate);
-            } else {
-                stack.extend(self.lists.of(candidate));
-            }
-        }
-        roots
     }
 
     fn bfs_reachable(&self, start: usize) -> usize {
@@ -282,6 +263,14 @@ impl<'a> Leverage<'a> {
         }
         seen.len().saturating_sub(1)
     }
+}
+
+pub fn sort_recent(items: &mut [&Issue]) {
+    items.sort_by(|a, b| {
+        (Reverse(a.updated_at()).cmp(&Reverse(b.updated_at())))
+            .then_with(|| a.priority().cmp(&b.priority()))
+            .then_with(|| a.key().cmp(b.key()))
+    });
 }
 
 fn compare_leverage(
@@ -504,6 +493,38 @@ fn topo_bottom_up(count: usize, edges: &[Vec<usize>]) -> Vec<usize> {
     order
 }
 
+fn compute_epic_remaining(
+    state: &State,
+    epics: &[EpicProgress],
+    graph: &GraphBuild<'_>,
+) -> Vec<Option<usize>> {
+    let mut out = vec![None; graph.active.len()];
+    if epics.is_empty() {
+        return out;
+    }
+    let mut ordered: Vec<(EventId, usize)> = epics.iter().map(|e| (e.uid, e.remaining())).collect();
+    ordered.sort_by_key(|&(_, rem)| rem);
+    let mut done_visited: HashSet<EventId> = HashSet::new();
+    for (epic_uid, rem) in ordered {
+        let mut stack: Vec<EventId> = state.children(epic_uid).to_vec();
+        while let Some(child_uid) = stack.pop() {
+            if child_uid == epic_uid {
+                continue;
+            }
+            if let Some(&at) = graph.active_by_uid.get(&child_uid) {
+                if out[at].is_some() {
+                    continue;
+                }
+                out[at] = Some(rem);
+                stack.extend(state.children(child_uid).iter().copied());
+            } else if done_visited.insert(child_uid) {
+                stack.extend(state.children(child_uid).iter().copied());
+            }
+        }
+    }
+    out
+}
+
 impl State {
     pub fn leverage(&self) -> Leverage<'_> {
         let readiness = self.readiness();
@@ -517,22 +538,10 @@ impl State {
             .filter_map(|issue| self.epic_progress_of(issue.uid(), &readiness))
             .collect();
         epics.sort_by(|a, b| a.priority.cmp(&b.priority).then_with(|| a.id.cmp(&b.id)));
-        let epic_rem_by_uid: HashMap<EventId, usize> =
-            epics.iter().map(|e| (e.uid, e.remaining())).collect();
-        let epic_remaining = graph
-            .active
-            .iter()
-            .map(|issue| {
-                self.ancestor_epics(issue.uid())
-                    .into_iter()
-                    .filter_map(|epic| epic_rem_by_uid.get(&epic.uid()).copied())
-                    .min()
-            })
-            .collect();
+        let epic_remaining = compute_epic_remaining(self, &epics, &graph);
         Leverage {
-            state: self,
             readiness,
-            lists,
+            active: graph.active,
             active_by_uid: graph.active_by_uid,
             waiters: graph.waiters,
             effective_priority: dag.effective_priority,

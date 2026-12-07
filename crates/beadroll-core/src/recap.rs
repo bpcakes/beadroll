@@ -21,6 +21,11 @@ pub struct Unseen {
     pub placed: Vec<EventId>,
 }
 
+pub fn placed_frontier(journal: SettledJournal<'_>) -> Vec<EventId> {
+    let (ordered, _) = causal_order(journal);
+    frontier(journal, &ordered)
+}
+
 pub fn unseen(journal: SettledJournal<'_>, window: Window<'_>) -> Unseen {
     let (ordered, _) = causal_order(journal);
     let seen = match window {

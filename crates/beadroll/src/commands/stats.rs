@@ -29,6 +29,12 @@ struct StatsCounts {
     missing_acceptance: usize,
 }
 
+struct PublicationInfo {
+    unpublished: Option<Int>,
+    error: Option<String>,
+    last_sync: Value,
+}
+
 pub(crate) fn stats(ctx: &Context<'_>, args: &StatsArgs) -> Result<Outcome, Failure> {
     let root_ref = args.lookup.parse_optional(args.root.as_deref())?;
     let st = view(ctx.ws)?;
@@ -43,7 +49,7 @@ pub(crate) fn stats(ctx: &Context<'_>, args: &StatsArgs) -> Result<Outcome, Fail
         None => (None, None),
     };
     let counts = tally_stats(&st, allowed.as_ref())?;
-    let cycles = st.cycles(Edges::Blocking).len();
+    let cycles = st.cycles_in(Edges::Blocking, allowed.as_ref()).len();
     let leverage = st.leverage();
     let epics: Vec<EpicProgress> = leverage
         .epics()
@@ -51,22 +57,27 @@ pub(crate) fn stats(ctx: &Context<'_>, args: &StatsArgs) -> Result<Outcome, Fail
         .filter(|epic| allowed.as_ref().is_none_or(|set| set.contains(&epic.uid)))
         .cloned()
         .collect();
-    let unpublished = unpublished_count(ctx.ws)
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| Int::from(0));
+    let (unpublished, error) = match unpublished_count(ctx.ws) {
+        Ok(counted) => (counted, None),
+        Err(err) => (None, Some(err.to_string())),
+    };
     let last_sync = ctx
         .ws
         .metadata(MetadataRead::Lenient)
         .ok()
         .and_then(|meta| meta.value("last_sync").cloned())
         .unwrap_or(Value::Null);
+    let pub_info = PublicationInfo {
+        unpublished,
+        error,
+        last_sync,
+    };
     let lines = render_stats(
         scope_key.as_deref(),
         &counts,
         cycles,
         &epics,
-        &unpublished,
+        &pub_info,
         st.integrity().len(),
     );
     let result = build_json(
@@ -74,8 +85,7 @@ pub(crate) fn stats(ctx: &Context<'_>, args: &StatsArgs) -> Result<Outcome, Fail
         &counts,
         cycles,
         epics,
-        unpublished,
-        last_sync,
+        pub_info,
         st.integrity().len(),
     );
     Ok(Outcome::new(result, lines).answered_from(st))
@@ -157,8 +167,7 @@ fn build_json(
     counts: &StatsCounts,
     cycles: usize,
     epics: Vec<EpicProgress>,
-    unpublished: Int,
-    last_sync: Value,
+    pub_info: PublicationInfo,
     integrity: usize,
 ) -> Value {
     Fields::new()
@@ -175,8 +184,12 @@ fn build_json(
             counts.missing_acceptance as i64,
         )
         .with("integrity", integrity as i64)
-        .with("unpublished", unpublished)
-        .with("last_sync", last_sync)
+        .with(
+            "unpublished",
+            pub_info.unpublished.map_or(Value::Null, Value::Int),
+        )
+        .with_some("unpublished_error", pub_info.error)
+        .with("last_sync", pub_info.last_sync)
         .with("by_status", count_object(&counts.by_status))
         .with("by_priority_open", count_object(&counts.by_priority))
         .with("by_type", count_object(&counts.by_type))
@@ -189,7 +202,7 @@ fn render_stats(
     counts: &StatsCounts,
     cycles: usize,
     epics: &[EpicProgress],
-    unpublished: &Int,
+    pub_info: &PublicationInfo,
     integrity: usize,
 ) -> Vec<Line> {
     let heading = match scope {
@@ -243,8 +256,10 @@ fn render_stats(
     if integrity > 0 {
         health.push(format!("{integrity} integrity problem(s)"));
     }
-    if *unpublished > Int::from(0) {
-        health.push(format!("{unpublished} unpublished event(s)"));
+    if let Some(behind) = pub_info.unpublished.as_ref().filter(|n| **n > Int::from(0)) {
+        health.push(format!("{behind} unpublished event(s)"));
+    } else if let Some(problem) = pub_info.error.as_deref() {
+        health.push(format!("unpublished count unavailable ({problem})"));
     }
     if !health.is_empty() {
         lines.push(Line::toned(

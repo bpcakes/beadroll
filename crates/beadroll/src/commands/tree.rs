@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 
 use beadroll_core::code::Code;
@@ -43,7 +43,7 @@ struct TreeNode {
     branch: Option<String>,
     children_done: usize,
     children_total: usize,
-    cycle: bool,
+    marker: NodeMarker,
 }
 
 impl From<TreeNode> for Value {
@@ -69,7 +69,14 @@ impl From<TreeNode> for Value {
                 "children_total",
                 (node.children_total > 0).then_some(Value::from(node.children_total as i64)),
             )
-            .with_some("cycle", node.cycle.then_some(Value::Bool(true)))
+            .with_some(
+                "cycle",
+                (node.marker == NodeMarker::Cycle).then_some(Value::Bool(true)),
+            )
+            .with_some(
+                "shared",
+                (node.marker == NodeMarker::Shared).then_some(Value::Bool(true)),
+            )
             .into_value()
     }
 }
@@ -80,8 +87,8 @@ pub(crate) fn tree(ctx: &Context<'_>, args: &TreeArgs) -> Result<Outcome, Failur
         Some(n) if n.as_i128() < 0 => {
             return Err(Failure::new(Code::Validation, "--depth cannot be negative"));
         }
-        Some(n) if n.as_i128() > 0 => Some(usize::try_from(n.as_i128()).unwrap_or(usize::MAX)),
-        _ => None,
+        Some(n) => Some(usize::try_from(n.as_i128()).unwrap_or(usize::MAX)),
+        None => None,
     };
     let root_ref = args.lookup.parse_optional(args.root.as_deref())?;
     let st = view_outline(ctx.ws)?;
@@ -91,23 +98,22 @@ pub(crate) fn tree(ctx: &Context<'_>, args: &TreeArgs) -> Result<Outcome, Failur
         None => root_issues(&st, args.scope),
     };
     let lists = st.blocker_lists();
-    let progress = descendant_counts(&st);
     let mut lines = Vec::new();
     let mut nodes = Vec::new();
     let mut root_ids = Vec::with_capacity(roots.len());
+    let mut walker = Walker {
+        st: &st,
+        lists: &lists,
+        progress: ProgressCache::new(&st),
+        scope: args.scope,
+        max_depth,
+        expanded: HashSet::new(),
+        lines: &mut lines,
+        nodes: &mut nodes,
+    };
     for root in roots {
         root_ids.push(root.key().to_owned());
-        let mut walker = Walker {
-            st: &st,
-            lists: &lists,
-            progress: &progress,
-            scope: args.scope,
-            max_depth,
-            lines: &mut lines,
-            nodes: &mut nodes,
-        };
-        let mut trail = HashSet::new();
-        walker.visit(root, None, 0, &[], Position::Root, &mut trail);
+        walker.walk_root(root);
     }
     if lines.is_empty() {
         lines.push("No issues".into());
@@ -130,27 +136,119 @@ enum Position {
     Last,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Guide {
+    Blank,
+    Vertical,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NodeMarker {
+    Normal,
+    Cycle,
+    Shared,
+}
+
+enum WalkStep<'a> {
+    Enter {
+        issue: &'a Issue,
+        parent: Option<&'a str>,
+        depth: usize,
+        guides: Vec<Guide>,
+        position: Position,
+    },
+    Exit(EventId),
+}
+
 struct Walker<'a> {
     st: &'a State,
     lists: &'a BlockerLists<'a>,
-    progress: &'a HashMap<EventId, (usize, usize)>,
+    progress: ProgressCache<'a>,
     scope: TreeScope,
     max_depth: Option<usize>,
+    expanded: HashSet<EventId>,
     lines: &'a mut Vec<Line>,
     nodes: &'a mut Vec<Value>,
 }
 
 impl<'a> Walker<'a> {
-    fn visit(
+    fn walk_root(&mut self, root: &'a Issue) {
+        let mut trail = HashSet::new();
+        let mut stack = vec![WalkStep::Enter {
+            issue: root,
+            parent: None,
+            depth: 0,
+            guides: Vec::new(),
+            position: Position::Root,
+        }];
+        while let Some(step) = stack.pop() {
+            match step {
+                WalkStep::Exit(uid) => {
+                    trail.remove(&uid);
+                }
+                WalkStep::Enter {
+                    issue,
+                    parent,
+                    depth,
+                    guides,
+                    position,
+                } => {
+                    let uid = issue.uid();
+                    let marker = if trail.contains(&uid) {
+                        NodeMarker::Cycle
+                    } else if self.expanded.contains(&uid) {
+                        NodeMarker::Shared
+                    } else {
+                        NodeMarker::Normal
+                    };
+                    self.emit(issue, parent, depth, &guides, position, marker);
+                    if marker != NodeMarker::Normal
+                        || self.max_depth.is_some_and(|cap| depth >= cap)
+                    {
+                        continue;
+                    }
+                    let children = visible_children(self.st, uid, self.scope);
+                    if children.is_empty() {
+                        continue;
+                    }
+                    self.expanded.insert(uid);
+                    trail.insert(uid);
+                    stack.push(WalkStep::Exit(uid));
+                    let mut next_guides = guides;
+                    match position {
+                        Position::Root => {}
+                        Position::Middle => next_guides.push(Guide::Vertical),
+                        Position::Last => next_guides.push(Guide::Blank),
+                    }
+                    let last = children.len().saturating_sub(1);
+                    for (index, child) in children.into_iter().enumerate().rev() {
+                        let pos = if index == last {
+                            Position::Last
+                        } else {
+                            Position::Middle
+                        };
+                        stack.push(WalkStep::Enter {
+                            issue: child,
+                            parent: Some(issue.key()),
+                            depth: depth + 1,
+                            guides: next_guides.clone(),
+                            position: pos,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    fn emit(
         &mut self,
         issue: &'a Issue,
         parent: Option<&str>,
         depth: usize,
-        guides: &[bool],
+        guides: &[Guide],
         position: Position,
-        trail: &mut HashSet<EventId>,
+        marker: NodeMarker,
     ) {
-        let cycle = !trail.insert(issue.uid());
         let blockers: Vec<String> = if self.st.is_done(issue) {
             Vec::new()
         } else {
@@ -160,7 +258,7 @@ impl<'a> Walker<'a> {
                 .map(|b| b.key().to_owned())
                 .collect()
         };
-        let (done, total) = self.progress.get(&issue.uid()).copied().unwrap_or((0, 0));
+        let (done, total) = self.progress.of(issue.uid());
         let claim_owner = issue.claim().map(|c| c.owner.to_string());
         let branch = issue
             .where_()
@@ -168,11 +266,6 @@ impl<'a> Walker<'a> {
             .filter(|b| b.truthy())
             .map(beadroll_core::text::str_of);
         let prefix = branch_prefix(guides, position);
-        let marker = if cycle {
-            CycleMarker::Cycle
-        } else {
-            CycleMarker::Normal
-        };
         self.lines.push(render_line(
             &prefix,
             issue,
@@ -197,46 +290,18 @@ impl<'a> Walker<'a> {
             branch,
             children_done: done,
             children_total: total,
-            cycle,
+            marker,
         }));
-        if cycle || self.max_depth.is_some_and(|cap| depth >= cap) {
-            return;
-        }
-        let children = visible_children(self.st, issue.uid(), self.scope);
-        let mut next_guides = guides.to_vec();
-        if position != Position::Root {
-            next_guides.push(position == Position::Middle);
-        }
-        let last = children.len().saturating_sub(1);
-        for (index, child) in children.into_iter().enumerate() {
-            let pos = if index == last {
-                Position::Last
-            } else {
-                Position::Middle
-            };
-            self.visit(
-                child,
-                Some(issue.key()),
-                depth + 1,
-                &next_guides,
-                pos,
-                trail,
-            );
-        }
-        trail.remove(&issue.uid());
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CycleMarker {
-    Normal,
-    Cycle,
-}
-
-fn branch_prefix(guides: &[bool], position: Position) -> String {
+fn branch_prefix(guides: &[Guide], position: Position) -> String {
     let mut prefix = String::new();
-    for &continues in guides {
-        prefix.push_str(if continues { "│   " } else { "    " });
+    for &guide in guides {
+        prefix.push_str(match guide {
+            Guide::Vertical => "│   ",
+            Guide::Blank => "    ",
+        });
     }
     match position {
         Position::Root => {}
@@ -253,7 +318,7 @@ fn render_line(
     owner: Option<&str>,
     branch: Option<&str>,
     blockers: &[String],
-    marker: CycleMarker,
+    marker: NodeMarker,
 ) -> Line {
     let status = issue.status();
     let priority = issue.priority().to_string();
@@ -278,25 +343,94 @@ fn render_line(
     if !blockers.is_empty() && issue.issue_type() != "epic" {
         line.push(Tone::Warning, format!("  ⟵ {}", blockers.join(", ")));
     }
-    if marker == CycleMarker::Cycle {
-        line.push(Tone::Warning, "  ↻ cycle");
+    match marker {
+        NodeMarker::Normal => {}
+        NodeMarker::Cycle => {
+            line.push(Tone::Warning, "  ↻ cycle");
+        }
+        NodeMarker::Shared => {
+            line.push(Tone::Dim, "  ↳ (see above)");
+        }
     }
     line
 }
 
 fn root_issues(st: &State, scope: TreeScope) -> Vec<&Issue> {
-    let visible: BTreeSet<EventId> = st
+    let mut visible: Vec<&Issue> = st
         .issues()
         .filter(|i| scope == TreeScope::All || !st.is_done(i))
-        .map(Issue::uid)
         .collect();
-    let mut roots: Vec<&Issue> = st
-        .issues()
-        .filter(|i| visible.contains(&i.uid()))
-        .filter(|i| !st.parents_of(i).iter().any(|p| visible.contains(&p.uid())))
+    beadroll_core::query::sort_for_listing(&mut visible);
+    let rank: HashMap<EventId, usize> = visible
+        .iter()
+        .enumerate()
+        .map(|(at, issue)| (issue.uid(), at))
         .collect();
-    beadroll_core::query::sort_for_listing(&mut roots);
+    let mut roots: Vec<&Issue> = visible
+        .iter()
+        .copied()
+        .filter(|i| !st.parents_of(i).iter().any(|p| rank.contains_key(&p.uid())))
+        .collect();
+    let mut covered = HashSet::new();
+    for &root in &roots {
+        mark_reachable(st, root.uid(), &rank, &mut covered);
+    }
+    if covered.len() < visible.len() {
+        for &issue in &visible {
+            if covered.contains(&issue.uid()) {
+                continue;
+            }
+            let start = cycle_entry(st, issue, &rank);
+            roots.push(start);
+            mark_reachable(st, start.uid(), &rank, &mut covered);
+        }
+    }
     roots
+}
+
+fn mark_reachable(
+    st: &State,
+    start: EventId,
+    visible: &HashMap<EventId, usize>,
+    covered: &mut HashSet<EventId>,
+) {
+    if !covered.insert(start) {
+        return;
+    }
+    let mut queue = VecDeque::from([start]);
+    while let Some(uid) = queue.pop_front() {
+        for &child in st.children(uid) {
+            if visible.contains_key(&child) && covered.insert(child) {
+                queue.push_back(child);
+            }
+        }
+    }
+}
+
+fn cycle_entry<'a>(st: &'a State, start: &'a Issue, rank: &HashMap<EventId, usize>) -> &'a Issue {
+    let mut path: Vec<&'a Issue> = Vec::new();
+    let mut seen_at: HashMap<EventId, usize> = HashMap::new();
+    let mut cur = start;
+    loop {
+        if let Some(&loop_start) = seen_at.get(&cur.uid()) {
+            return path[loop_start..]
+                .iter()
+                .copied()
+                .min_by_key(|issue| rank.get(&issue.uid()).copied().unwrap_or(usize::MAX))
+                .unwrap_or(cur);
+        }
+        seen_at.insert(cur.uid(), path.len());
+        path.push(cur);
+        let Some(parent) = st
+            .parents_of(cur)
+            .into_iter()
+            .filter(|p| rank.contains_key(&p.uid()))
+            .min_by_key(|p| rank.get(&p.uid()).copied().unwrap_or(usize::MAX))
+        else {
+            return cur;
+        };
+        cur = parent;
+    }
 }
 
 fn visible_children(st: &State, uid: EventId, scope: TreeScope) -> Vec<&Issue> {
@@ -310,19 +444,94 @@ fn visible_children(st: &State, uid: EventId, scope: TreeScope) -> Vec<&Issue> {
     children
 }
 
-fn descendant_counts(st: &State) -> HashMap<EventId, (usize, usize)> {
-    let mut out = HashMap::new();
-    for issue in st.issues() {
-        if st.children(issue.uid()).is_empty() {
-            continue;
+enum CountStep {
+    Enter(EventId),
+    Finish(EventId),
+}
+
+struct ProgressCache<'a> {
+    st: &'a State,
+    memo: HashMap<EventId, (usize, usize)>,
+}
+
+impl<'a> ProgressCache<'a> {
+    fn new(st: &'a State) -> ProgressCache<'a> {
+        ProgressCache {
+            st,
+            memo: HashMap::new(),
         }
-        let descendants = st.descendants(issue.uid());
-        let done = descendants
-            .iter()
-            .filter_map(|uid| st.issue(*uid))
-            .filter(|child| st.is_done(child))
-            .count();
-        out.insert(issue.uid(), (done, descendants.len()));
     }
-    out
+
+    fn of(&mut self, uid: EventId) -> (usize, usize) {
+        if self.st.children(uid).is_empty() {
+            return (0, 0);
+        }
+        if let Some(&cached) = self.memo.get(&uid) {
+            return cached;
+        }
+        let (done, total) = self.compute(uid);
+        (done, total)
+    }
+
+    fn compute(&mut self, uid: EventId) -> (usize, usize) {
+        let mut seen = HashSet::from([uid]);
+        let mut has_revisit = false;
+        let mut local: HashMap<EventId, (usize, usize)> = HashMap::new();
+        let mut stack = vec![CountStep::Finish(uid)];
+        for &child in self.st.children(uid) {
+            if seen.insert(child) {
+                stack.push(CountStep::Enter(child));
+            } else {
+                has_revisit = true;
+            }
+        }
+        while let Some(step) = stack.pop() {
+            match step {
+                CountStep::Enter(node) => {
+                    stack.push(CountStep::Finish(node));
+                    for &child in self.st.children(node) {
+                        if seen.insert(child) {
+                            stack.push(CountStep::Enter(child));
+                        } else {
+                            has_revisit = true;
+                        }
+                    }
+                }
+                CountStep::Finish(node) if !has_revisit => {
+                    let counts = self.sum_children(node, &local);
+                    local.insert(node, counts);
+                }
+                CountStep::Finish(_) => {}
+            }
+        }
+        if !has_revisit {
+            let answer = local.get(&uid).copied().unwrap_or((0, 0));
+            self.memo.extend(local);
+            return answer;
+        }
+        seen.remove(&uid);
+        let done = seen
+            .iter()
+            .filter(|&&d| self.st.issue(d).is_some_and(|i| self.st.is_done(i)))
+            .count();
+        let answer = (done, seen.len());
+        self.memo.insert(uid, answer);
+        answer
+    }
+
+    fn sum_children(
+        &self,
+        node: EventId,
+        local: &HashMap<EventId, (usize, usize)>,
+    ) -> (usize, usize) {
+        let mut done = 0usize;
+        let mut total = 0usize;
+        for &child in self.st.children(node) {
+            let (cd, ct) = local.get(&child).copied().unwrap_or((0, 0));
+            let child_done = usize::from(self.st.issue(child).is_some_and(|i| self.st.is_done(i)));
+            done += child_done + cd;
+            total += 1 + ct;
+        }
+        (done, total)
+    }
 }
