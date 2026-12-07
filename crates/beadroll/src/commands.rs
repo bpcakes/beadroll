@@ -112,6 +112,7 @@ pub(crate) struct Outcome {
     pub(crate) result: Option<Value>,
     pub(crate) lines: Option<Vec<Line>>,
     pub(crate) raw: Option<String>,
+    pub(crate) fields: Option<Vec<String>>,
     pub(crate) settled: bool,
     pub(crate) count_warning: Option<Failure>,
     pub(crate) held: Option<Box<dyn Held>>,
@@ -140,12 +141,17 @@ impl Outcome {
             result: Some(result.into()),
             lines: Some(lines.into_iter().map(Into::into).collect()),
             raw: None,
+            fields: None,
             settled: false,
             count_warning: None,
             held: None,
             notes: Notes::WithAnswer,
             delivered: None,
         }
+    }
+
+    pub(crate) fn projected(self, fields: Option<Vec<String>>) -> Outcome {
+        Outcome { fields, ..self }
     }
 
     pub(crate) fn once_delivered(self, delivered: Option<Delivered>) -> Outcome {
@@ -164,6 +170,7 @@ impl Outcome {
             result: None,
             lines: None,
             raw: Some(text),
+            fields: None,
             settled: false,
             count_warning: None,
             held: None,

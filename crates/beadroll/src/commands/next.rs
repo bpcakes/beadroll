@@ -13,7 +13,7 @@ use super::ownership::{ClaimStep, claim_note, command_signature, still_holds};
 use super::show::{ShownItem, lines_of_shown};
 use super::{
     Context, Delivered, Failure, IssueRef, Line, Outcome, OwnershipArgs, issue_line, listed,
-    need_tracker, parse_fields, project_value, texts_in,
+    need_tracker, parse_fields, texts_in,
 };
 
 pub(crate) const NEXT_ATTEMPTS: usize = 5;
@@ -125,9 +125,11 @@ pub(crate) fn claim_next(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Outc
         return Err(gone);
     }
     let note = claim_note(done.mode);
-    let (value, lines) = render_claimed(ctx, &st, issue, note, args.bundle, projected.as_deref())?;
+    let (value, lines) = render_claimed(ctx, &st, issue, note, args.bundle)?;
     let retire = (done.accepted).map(|accepted| Delivered::new(move || Ok(accepted.retire()?)));
-    let outcome = Outcome::new(value, lines).answered_from(st);
+    let outcome = Outcome::new(value, lines)
+        .projected(projected)
+        .answered_from(st);
     Ok(outcome.once_delivered(retire))
 }
 
@@ -137,7 +139,6 @@ fn render_claimed(
     issue: &Issue,
     note: &str,
     bundle: ContextBundle,
-    projected: Option<&[String]>,
 ) -> Result<(Value, Vec<Line>), Failure> {
     let mut lines: Vec<Line> = vec![
         format!(
@@ -146,7 +147,7 @@ fn render_claimed(
         )
         .into(),
     ];
-    let raw = if bundle == ContextBundle::WithContext {
+    let value = if bundle == ContextBundle::WithContext {
         let built = build_context(ctx, st, issue, GitContextMode::Include)?;
         lines.extend(built.lines);
         built.value
@@ -155,10 +156,6 @@ fn render_claimed(
         let shown = ShownItem::from_hydrated(st.detail(hydrated), hydrated);
         lines.extend(lines_of_shown(&shown));
         Value::Array(vec![shown.into_value()])
-    };
-    let value = match projected {
-        Some(fields) => project_value(raw, fields),
-        None => raw,
     };
     Ok((value, lines))
 }

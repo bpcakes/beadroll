@@ -14,7 +14,7 @@ use super::select::{Filters, matching};
 use super::statuses::filterable;
 use super::{
     Context, Failure, Line, Lookup, Outcome, SearchScope, Tone, first, need_tracker, parse_fields,
-    project_value, row, say_not_shown,
+    row, say_not_shown,
 };
 
 const MAX_SNIPPETS: usize = 3;
@@ -264,11 +264,9 @@ pub(crate) fn search(ctx: &Context<'_>, args: &SearchArgs) -> Result<Outcome, Fa
         lines.push("No matches".into());
     }
     say_not_shown(&mut lines, items.len(), left_out, "match", "matches");
-    let value = match projected.as_deref() {
-        Some(fields) => project_value(Value::Array(items), fields),
-        None => Value::Array(items),
-    };
-    Ok(Outcome::new(value, lines).answered_from(st))
+    Ok(Outcome::new(Value::Array(items), lines)
+        .projected(projected)
+        .answered_from(st))
 }
 
 fn collect_matches(issue: &Issue, needle: &str) -> Result<Vec<MatchSnippet>, Failure> {

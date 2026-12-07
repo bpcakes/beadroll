@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use beadroll_core::event::{Field, status};
 use beadroll_core::id::EventId;
-use beadroll_core::query::{EpicProgress, SortOrder, blocking};
+use beadroll_core::query::{EpicProgress, Readiness, SortOrder, blocking};
 use beadroll_core::state::{Issue, State};
 use beadroll_core::text::str_of;
 use beadroll_core::view::Brief;
@@ -38,19 +38,22 @@ pub(super) fn prepare_close_candidates(st: &State, closing: &[EventId]) -> Optio
         .map(Issue::uid)
         .collect();
     let mut potential: HashSet<EventId> = HashSet::new();
+    let mut queued: HashSet<EventId> = HashSet::new();
     let mut expand: Vec<EventId> = Vec::new();
+    let mut surviving_parents: Vec<&Issue> = Vec::new();
     for &uid in closing {
         for &dep in st.blocking_dependents(uid) {
-            if !closing_set.contains(&dep) && potential.insert(dep) {
-                expand.push(dep);
+            if !closing_set.contains(&dep) {
+                enqueue(dep, &mut potential, &mut queued, &mut expand);
             }
         }
-        if !st.children(uid).is_empty() && st.issue(uid).is_some_and(|issue| st.is_blocked(issue)) {
-            for &child in st.children(uid) {
-                if !closing_set.contains(&child) && potential.insert(child) {
-                    expand.push(child);
-                }
-            }
+        if st
+            .children(uid)
+            .iter()
+            .any(|child| !closing_set.contains(child))
+            && let Some(issue) = st.issue(uid)
+        {
+            surviving_parents.push(issue);
         }
         if let Some(issue) = st.issue(uid) {
             for parent in st.parents_of(issue) {
@@ -63,6 +66,20 @@ pub(super) fn prepare_close_candidates(st: &State, closing: &[EventId]) -> Optio
             }
         }
     }
+    let readiness = (surviving_parents.len() > POINT_QUERY_CAP).then(|| st.readiness());
+    for parent in surviving_parents {
+        let blocked = match &readiness {
+            Some(ready) => ready.is_blocked(parent),
+            None => st.is_blocked(parent),
+        };
+        if blocked {
+            for &child in st.children(parent.uid()) {
+                if !closing_set.contains(&child) {
+                    enqueue(child, &mut potential, &mut queued, &mut expand);
+                }
+            }
+        }
+    }
     while let Some(uid) = expand.pop() {
         let Some(issue) = st.issue(uid) else {
             continue;
@@ -71,15 +88,20 @@ pub(super) fn prepare_close_candidates(st: &State, closing: &[EventId]) -> Optio
             continue;
         }
         for &child in st.children(uid) {
-            if !closing_set.contains(&child) && potential.insert(child) {
-                expand.push(child);
+            if !closing_set.contains(&child) {
+                enqueue(child, &mut potential, &mut queued, &mut expand);
             }
         }
     }
     if potential.is_empty() && epics.is_empty() {
         return None;
     }
-    let before_unready = filter_ready_state(st, potential.into_iter(), BlockedWant::Blocked);
+    let before_unready = filter_ready_state(
+        st,
+        readiness.as_ref(),
+        potential.into_iter(),
+        BlockedWant::Blocked,
+    );
     if before_unready.is_empty() && epics.is_empty() {
         return None;
     }
@@ -87,6 +109,18 @@ pub(super) fn prepare_close_candidates(st: &State, closing: &[EventId]) -> Optio
         before_unready,
         epics,
     })
+}
+
+fn enqueue(
+    uid: EventId,
+    potential: &mut HashSet<EventId>,
+    queued: &mut HashSet<EventId>,
+    expand: &mut Vec<EventId>,
+) {
+    potential.insert(uid);
+    if queued.insert(uid) {
+        expand.push(uid);
+    }
 }
 
 pub(super) fn finish_close_candidates(
@@ -99,7 +133,7 @@ pub(super) fn finish_close_candidates(
         .before_unready
         .into_iter()
         .filter(|uid| !closed_set.contains(uid));
-    let unblocked = filter_ready_state(after_st, remaining, BlockedWant::Unblocked);
+    let unblocked = filter_ready_state(after_st, None, remaining, BlockedWant::Unblocked);
     let epics: BTreeSet<EventId> = if prepared.epics.is_empty() {
         BTreeSet::new()
     } else {
@@ -125,6 +159,7 @@ enum BlockedWant {
 
 fn filter_ready_state(
     st: &State,
+    cached: Option<&Readiness<'_>>,
     uids: impl Iterator<Item = EventId>,
     want: BlockedWant,
 ) -> Vec<EventId> {
@@ -140,7 +175,13 @@ fn filter_ready_state(
         return Vec::new();
     }
     let want_blocked = want == BlockedWant::Blocked;
-    if eligible.len() <= POINT_QUERY_CAP {
+    if let Some(readiness) = cached {
+        eligible
+            .into_iter()
+            .filter(|issue| readiness.is_blocked(issue) == want_blocked)
+            .map(Issue::uid)
+            .collect()
+    } else if eligible.len() <= POINT_QUERY_CAP {
         eligible
             .into_iter()
             .filter(|issue| st.is_blocked(issue) == want_blocked)

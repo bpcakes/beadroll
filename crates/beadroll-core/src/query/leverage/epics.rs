@@ -101,7 +101,9 @@ impl EpicSubgraph {
                     pure_tallies[p].add_assign(own_plus_desc);
                 } else {
                     tree_pure[p] = false;
-                    if unique_parent && heavy_usable[p] && heavy_child[p].is_none() {
+                    let sole_child = children_of[p].len() == 1;
+                    if (unique_parent || sole_child) && heavy_usable[p] && heavy_child[p].is_none()
+                    {
                         heavy_child[p] = Some(v);
                     } else {
                         heavy_usable[p] = false;

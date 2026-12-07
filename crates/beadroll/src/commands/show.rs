@@ -10,8 +10,7 @@ use beadroll_core::view::{Detail, Merged, icon};
 use beadroll_store::merged_into_default;
 
 use super::{
-    Context, Failure, Line, Lookup, Outcome, Tone, need_tracker, parse_fields, project_value,
-    view_of, written,
+    Context, Failure, Line, Lookup, Outcome, Tone, need_tracker, parse_fields, view_of, written,
 };
 
 const HISTORY_SHOWN: usize = 5;
@@ -104,11 +103,9 @@ pub(crate) fn show(ctx: &Context<'_>, args: &ShowArgs) -> Result<Outcome, Failur
         lines.extend(lines_of_shown(&shown));
         result.push(shown.into_value());
     }
-    let value = match projected.as_deref() {
-        Some(fields) => project_value(Value::Array(result), fields),
-        None => Value::Array(result),
-    };
-    Ok(Outcome::new(value, lines).answered_from(st))
+    Ok(Outcome::new(Value::Array(result), lines)
+        .projected(projected)
+        .answered_from(st))
 }
 
 fn trim_comments(detail: &mut Detail, mode: CommentsView, last: Option<usize>) {

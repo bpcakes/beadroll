@@ -243,8 +243,10 @@ Rules  Ownership belongs to your agent thread; a new session is a new owner.
        and recovery hints (details/retryable/hint). Run bead schema --json for
        full machine schemas.
 
-Errors  Retryable    REMOTE_UNREACHABLE, SYNC_CONFLICT, UNRESOLVED: nothing is
-                     lost; retry or run `bead sync`.
+Errors  Retryable    REMOTE_UNREACHABLE, SYNC_CONFLICT: nothing is lost; retry
+                     or run `bead sync`.
+        Unresolved   UNRESOLVED: check retryable and hint (run `bead sync` when
+                     retryable; inspect the damaged attempt file when not).
         Ownership    ALREADY_CLAIMED, CLAIMED_BY_OTHER, NOT_OWNER,
                      STATUS_CONFLICT: pick another issue, check `bead claims`,
                      or settle with `bead resolve ID`.
@@ -285,7 +287,8 @@ Rules  Ownership belongs to your agent thread; a new session is a new owner. Con
        Inspect concurrent conflicts with bead conflicts and settle them with bead resolve ID. --offline claims are provisional, never exclusive.
        Use --json for machine output; errors include structured code, message, and recovery hints (details/retryable/hint). Run bead schema --json for full machine schemas.
 
-Errors  Retryable    REMOTE_UNREACHABLE, SYNC_CONFLICT, UNRESOLVED: nothing is lost; retry or run `bead sync`.
+Errors  Retryable    REMOTE_UNREACHABLE, SYNC_CONFLICT: nothing is lost; retry or run `bead sync`.
+        Unresolved   UNRESOLVED: check retryable and hint (run `bead sync` when retryable; inspect the damaged attempt file when not).
         Ownership    ALREADY_CLAIMED, CLAIMED_BY_OTHER, NOT_OWNER, STATUS_CONFLICT: pick another issue, check `bead claims`, or settle with `bead resolve ID`.
         Input & env  USAGE, VALIDATION, ISSUE_NOT_FOUND, CYCLE, NO_WORKSPACE, NOT_INITIALIZED, NO_REMOTE, WORKSPACE_MISMATCH, GIT_ERROR, IO, SYNC_REPO_DAMAGED: follow the message and hint (for SYNC_REPO_DAMAGED, delete sync.git and retry).
         Stop & ask   CONFIG, IDENTITY, KEY_SPACE, MANIFEST_MISSING, FORMAT_UNSUPPORTED, ATTEMPT_FORK, JOURNAL_FORK, REMOTE_DAMAGED, REMOTE_REFUSED: report to a human; retrying will not help.

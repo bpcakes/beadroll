@@ -14,8 +14,8 @@ use super::select::{ClaimFilter, IdFilter, matching, nothing_ready, slice_window
 use super::statuses::filterable;
 use super::{
     Context, Failure, Filters, IssueRef, Line, Lookup, Outcome, OutputMode, Tone, first, listed,
-    need_tracker, parse_fields, parse_sort, parse_uid_arg, project_value, row, say_not_shown,
-    split_args, split_comma_operands,
+    need_tracker, parse_fields, parse_sort, parse_uid_arg, row, say_not_shown, split_args,
+    split_comma_operands,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -306,11 +306,9 @@ pub(crate) fn list(ctx: &Context<'_>, args: &ListArgs) -> Result<Outcome, Failur
         offset,
         has_more,
     });
-    let value = match projected.as_deref() {
-        Some(fields) => project_value(result, fields),
-        None => result,
-    };
-    Ok(Outcome::new(value, listed.lines).answered_from(st))
+    Ok(Outcome::new(result, listed.lines)
+        .projected(projected)
+        .answered_from(st))
 }
 
 pub(crate) fn ready(ctx: &Context<'_>, args: &ReadyArgs) -> Result<Outcome, Failure> {
@@ -337,11 +335,9 @@ pub(crate) fn ready(ctx: &Context<'_>, args: &ReadyArgs) -> Result<Outcome, Fail
     let (items, left_out) = first(items, &args.filters.limit);
     let (issues, mut lines) = format_ready(&st, &items, metrics.as_ref(), &nothing);
     say_not_shown(&mut lines, items.len(), left_out, "issue", "issues");
-    let value = match projected.as_deref() {
-        Some(fields) => project_value(Value::Array(issues), fields),
-        None => Value::Array(issues),
-    };
-    Ok(Outcome::new(value, lines).answered_from(st))
+    Ok(Outcome::new(Value::Array(issues), lines)
+        .projected(projected)
+        .answered_from(st))
 }
 
 fn format_ready(

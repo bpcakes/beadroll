@@ -353,3 +353,277 @@ fn prime_active_peers_tracks_owner_activity_and_schema_and_git_commits_stay_clea
         "recent_commits must exclude signature output: {commits:?}"
     );
 }
+
+#[test]
+fn tree_keeps_independent_parent_cycles_with_leaves_and_caches_cycle_progress() {
+    let sandbox = crate::sandbox();
+    let m = init_machine(&sandbox, "cyc");
+    let a1 = create(&m, &["Cycle 1 A", "-p", "1"]);
+    let a2 = create(&m, &["Cycle 1 B", "-p", "1"]);
+    let leaf1 = create(&m, &["Cycle 1 leaf", "-p", "2"]);
+    let b1 = create(&m, &["Cycle 2 A", "-p", "1"]);
+    let b2 = create(&m, &["Cycle 2 B", "-p", "1"]);
+    let b3 = create(&m, &["Cycle 2 C", "-p", "1"]);
+    let leaf2 = create(&m, &["Cycle 2 leaf", "-p", "2"]);
+    m.bead(["close", &leaf1, "-r", "done"]).unwrap();
+    m.bead(["close", &b2, "-r", "done"]).unwrap();
+
+    let info = m.bead(["info"]).unwrap();
+    let ws = PathBuf::from(info["path"].as_str().unwrap());
+    let uid_of = |key: &str| m.show(key)["uid"].as_str().unwrap().to_owned();
+    let (ua1, ua2, ul1) = (uid_of(&a1), uid_of(&a2), uid_of(&leaf1));
+    let (ub1, ub2, ub3, ul2) = (uid_of(&b1), uid_of(&b2), uid_of(&b3), uid_of(&leaf2));
+
+    let synth = ws.join("events").join("c1c2c3c4");
+    std::fs::create_dir_all(&synth).unwrap();
+    let id_of = |seq: u8| format!("01fe0000-0000-7000-8000-0000000000{seq:02x}");
+    let dep_line = |seq: u8, prev: Option<u8>, child: &str, parent: &str| {
+        let deps = match prev {
+            Some(p) => format!(r#"["{}","{child}","{parent}"]"#, id_of(p)),
+            None => format!(r#"["{child}","{parent}"]"#),
+        };
+        format!(
+            r#"{{"v":1,"id":"{}","replica":"c1c2c3c4","deps":{deps},"actor":{{"agent":"codex"}},"op":"dep_add","issue":"{child}","data":{{"to":"{parent}","type":"parent-child"}}}}"#,
+            id_of(seq)
+        )
+    };
+    let segment = [
+        dep_line(1, None, &ua2, &ua1),
+        dep_line(2, Some(1), &ua1, &ua2),
+        dep_line(3, Some(2), &ul1, &ua2),
+        dep_line(4, Some(3), &ub2, &ub1),
+        dep_line(5, Some(4), &ub3, &ub2),
+        dep_line(6, Some(5), &ub1, &ub3),
+        dep_line(7, Some(6), &ul2, &ub3),
+    ]
+    .join("\n");
+    std::fs::write(synth.join("000001.jsonl"), format!("{segment}\n")).unwrap();
+
+    let tree = m.bead(["tree", "--all"]).unwrap();
+    let roots: Vec<&str> = tree["roots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Json::as_str)
+        .collect();
+    assert_eq!(
+        roots.len(),
+        2,
+        "both independent cycles with leaves must remain roots: {tree:?}"
+    );
+    assert!(
+        roots.iter().any(|&r| r == a1 || r == a2)
+            && roots.iter().any(|&r| r == b1 || r == b2 || r == b3),
+        "each independent cycle must contribute a root: {roots:?}"
+    );
+
+    let nodes = tree["nodes"].as_array().unwrap();
+    for (key, expected) in [
+        (a1.as_str(), (1, 2)),
+        (a2.as_str(), (1, 2)),
+        (b1.as_str(), (1, 3)),
+        (b2.as_str(), (0, 3)),
+        (b3.as_str(), (1, 3)),
+    ] {
+        let node = nodes
+            .iter()
+            .find(|n| n["id"].as_str() == Some(key) && n.get("cycle").is_none())
+            .unwrap_or_else(|| panic!("missing primary node {key} in {nodes:?}"));
+        assert_eq!(progress_of(node), Some(expected), "{key}: {node:?}");
+    }
+}
+
+#[test]
+fn close_feedback_is_order_independent_for_blocked_epic_and_recursive_chains() {
+    let sandbox = crate::sandbox();
+    let m = init_machine(&sandbox, "fb");
+
+    let e1 = create(&m, &["Epic one", "-t", "epic"]);
+    let a1 = create(&m, &["Child A1", "--parent", &e1]);
+    let c1 = create(&m, &["Child C1", "--parent", &e1]);
+    let b1 = create(&m, &["Blocker B1"]);
+    m.bead(["dep", "add", &e1, &b1]).unwrap();
+    let closed_ab = m.bead(["close", &a1, &b1, "-r", "done"]).unwrap();
+    let ab_rows = closed_ab.as_array().unwrap();
+    let unblocked_ab = json_ids(&ab_rows[1]["unblocked"]);
+    assert!(
+        unblocked_ab.contains(&c1),
+        "closing child before epic blocker must report unblocked sibling: {closed_ab:?}"
+    );
+
+    let e2 = create(&m, &["Epic two", "-t", "epic"]);
+    let a2 = create(&m, &["Child A2", "--parent", &e2]);
+    let c2 = create(&m, &["Child C2", "--parent", &e2]);
+    let b2 = create(&m, &["Blocker B2"]);
+    m.bead(["dep", "add", &e2, &b2]).unwrap();
+    let closed_ba = m.bead(["close", &b2, &a2, "-r", "done"]).unwrap();
+    let ba_rows = closed_ba.as_array().unwrap();
+    let unblocked_ba = json_ids(&ba_rows[0]["unblocked"]);
+    assert!(
+        unblocked_ba.contains(&c2),
+        "closing epic blocker before child must report unblocked sibling: {closed_ba:?}"
+    );
+
+    let head = create(&m, &["Chain 0"]);
+    let mut prev = head.clone();
+    for idx in 1..6 {
+        prev = create(&m, &[&format!("Chain {idx}"), "--parent", &prev]);
+    }
+    let rec = m
+        .bead(["close", &head, "--recursive", "-r", "done"])
+        .unwrap();
+    let rec_rows = rec.as_array().unwrap();
+    assert_eq!(rec_rows.len(), 6, "{rec:?}");
+    assert!(
+        rec_rows.iter().all(|row| row.get("unblocked").is_none()),
+        "closed chain with no surviving children unblocks nothing: {rec:?}"
+    );
+
+    let blocker = create(&m, &["Parent blocker"]);
+    let parent = create(&m, &["Blocked parent"]);
+    let surviving = create(&m, &["Surviving child", "--parent", &parent]);
+    m.bead(["dep", "add", &parent, &blocker]).unwrap();
+    let closed_parent = m.bead(["close", &parent, "-r", "done"]).unwrap();
+    assert!(
+        json_ids(&closed_parent[0]["unblocked"]).contains(&surviving),
+        "closing a blocked parent must still report its surviving child as unblocked: {closed_parent:?}"
+    );
+}
+
+#[test]
+fn fields_projection_excludes_unrequested_unpublished_metadata() {
+    let sandbox = crate::sandbox();
+    let m = init_machine(&sandbox, "proj");
+    let next_task = create(&m, &["Published ready task", "-p", "0"]);
+    let crashed = crashing_after_push(&m, &["claim", "--next", "--json"]).run();
+    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
+    let peer_offline = create(&m, &["Peer offline task", "--offline", "--actor", "peer"]);
+    let next_ctx = m
+        .bead(["claim", "--next", "--context", "--fields", "issue"])
+        .unwrap();
+    fn keys_of(doc: &Json) -> Vec<&str> {
+        doc.as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect()
+    }
+    assert_eq!(
+        keys_of(&next_ctx),
+        ["issue"],
+        "unpublished must not leak into projected claim --next --context: {next_ctx:?}"
+    );
+    assert_eq!(
+        next_ctx["issue"]["id"].as_str(),
+        Some(next_task.as_str()),
+        "retry should recognize the accepted claim: {next_ctx:?}"
+    );
+    assert!(
+        m.bead(["context", &peer_offline]).unwrap()["unpublished"]
+            .as_i64()
+            .unwrap_or(0)
+            >= 1,
+        "peer offline write remains unpublished across recognized claim --next retry"
+    );
+
+    let target = create(&m, &["Primary task", "--offline"]);
+    let full_ctx = m.bead(["context", &target]).unwrap();
+    assert!(
+        full_ctx["unpublished"].as_i64().unwrap_or(0) >= 1,
+        "test setup must have unpublished local events: {full_ctx:?}"
+    );
+    let proj_ctx = m.bead(["context", &target, "--fields", "issue"]).unwrap();
+    assert_eq!(
+        keys_of(&proj_ctx),
+        ["issue"],
+        "unpublished must not leak into projected context: {proj_ctx:?}"
+    );
+    let opt_in_ctx = m
+        .bead(["context", &target, "--fields", "issue,unpublished"])
+        .unwrap();
+    assert!(
+        opt_in_ctx["unpublished"].as_i64().unwrap_or(0) >= 1,
+        "explicitly requested unpublished must remain available: {opt_in_ctx:?}"
+    );
+    let claim_ctx = m
+        .bead([
+            "claim",
+            &target,
+            "--offline",
+            "--context",
+            "--fields",
+            "issue",
+        ])
+        .unwrap();
+    assert_eq!(
+        keys_of(&claim_ctx),
+        ["issue"],
+        "unpublished must not leak into projected claim --context: {claim_ctx:?}"
+    );
+}
+
+#[test]
+fn scoped_stats_hydrates_only_open_in_scope_and_prime_guides_unresolved() {
+    let sandbox = crate::sandbox();
+    let m = init_machine(&sandbox, "stats");
+    let epic = create(&m, &["Scoped epic", "-t", "epic"]);
+    let scoped_open = create(&m, &["Scoped open without ac", "--parent", &epic]);
+    let scoped_ac = create(
+        &m,
+        &[
+            "Scoped open with ac",
+            "--parent",
+            &epic,
+            "--acceptance",
+            "tests pass",
+        ],
+    );
+    let scoped_closed = create(&m, &["Scoped closed without ac", "--parent", &epic]);
+    m.bead(["close", &scoped_closed, "-r", "done"]).unwrap();
+    let _ = (&scoped_open, &scoped_ac);
+
+    let scoped = m.bead(["stats", &epic]).unwrap();
+    assert_eq!(scoped["scope"].as_str(), Some(epic.as_str()));
+    assert_eq!(scoped["total"].as_i64(), Some(4), "{scoped:?}");
+    assert_eq!(
+        scoped["missing_acceptance_criteria"].as_i64(),
+        Some(1),
+        "only open non-epic in-scope tasks missing acceptance should count: {scoped:?}"
+    );
+
+    let info = m.bead(["info"]).unwrap();
+    let texts_cache = PathBuf::from(info["path"].as_str().unwrap()).join("projection-texts");
+    assert!(texts_cache.exists(), "stats built projection-texts cache");
+    std::fs::remove_file(&texts_cache).unwrap();
+
+    let closed_only = m.bead(["stats", &scoped_closed]).unwrap();
+    assert_eq!(closed_only["total"].as_i64(), Some(1), "{closed_only:?}");
+    assert_eq!(
+        closed_only["missing_acceptance_criteria"].as_i64(),
+        Some(0),
+        "{closed_only:?}"
+    );
+    assert!(
+        !texts_cache.exists(),
+        "scoped stats with no open task/bug/feature issues must not hydrate texts"
+    );
+
+    let prime_out = m.cmd(["prime"]).run();
+    assert_eq!(prime_out.returncode(), 0, "{}", prime_out.stderr);
+    let retryable_line = prime_out
+        .stdout
+        .lines()
+        .find(|line| line.contains("Retryable"))
+        .expect("prime prints Retryable row");
+    assert!(
+        !retryable_line.contains("UNRESOLVED"),
+        "UNRESOLVED must not be grouped as unconditionally Retryable: {retryable_line}"
+    );
+    assert!(
+        prime_out
+            .stdout
+            .contains("UNRESOLVED: check retryable and hint"),
+        "prime must direct readers to check retryable and hint for UNRESOLVED: {}",
+        prime_out.stdout
+    );
+}

@@ -671,3 +671,68 @@ fn condensed_reach_partitions_disconnected_forks_and_blocking_dependents_index_m
     }
     let _ = fork_roots;
 }
+
+#[test]
+fn epics_sharing_sole_child_chain_match_direct_epic_progress() {
+    let mut b = Builder::new();
+    let shared = b.create("ex-shared", "task", 1);
+    let mut prev = shared.clone();
+    let mut chain = Vec::new();
+    for idx in 0..8 {
+        let task = b.create(&format!("ex-ch-{idx:02}"), "task", 2);
+        b.parent(&task, &prev);
+        chain.push(task.clone());
+        prev = task;
+    }
+    b.close(&chain[0]);
+    b.close(&chain[7]);
+    let gate = b.create("ex-gate", "task", 1);
+    b.blocks(&chain[3], &gate);
+
+    for idx in 0..8 {
+        let epic = b.create(&format!("ex-se-{idx:02}"), "epic", 1);
+        b.parent(&shared, &epic);
+    }
+
+    let d_hub = b.create("ex-dhub", "task", 1);
+    let d_left = b.create("ex-dl", "task", 2);
+    let d_right = b.create("ex-dr", "task", 2);
+    let d_leaf = b.create("ex-dleaf", "task", 2);
+    b.parent(&d_left, &d_hub);
+    b.parent(&d_right, &d_hub);
+    b.parent(&d_leaf, &d_left);
+    b.parent(&d_leaf, &d_right);
+    b.close(&d_leaf);
+    for idx in 0..4 {
+        let epic = b.create(&format!("ex-de-{idx:02}"), "epic", 2);
+        b.parent(&d_hub, &epic);
+    }
+
+    let st = b.build();
+    let lev = st.leverage();
+    let readiness = st.readiness();
+    assert_eq!(lev.epics().len(), 12);
+    for epic in lev.epics() {
+        let direct = st
+            .epic_progress_of(epic.uid, &readiness)
+            .expect("open epic progress exists");
+        assert_eq!(
+            (
+                epic.done,
+                epic.total,
+                epic.ready,
+                epic.held,
+                epic.ready_to_close(),
+            ),
+            (
+                direct.done,
+                direct.total,
+                direct.ready,
+                direct.held,
+                direct.ready_to_close(),
+            ),
+            "batched epic progress mismatch for {}",
+            epic.id
+        );
+    }
+}

@@ -20,7 +20,7 @@ use super::show::ShownItem;
 use super::{
     AnswerPolicy, Context, Delivered, Failure, IssueRef, Line, Lookup, Outcome, Payload,
     Retryability, Tone, UncontestedMode, coordinated_targets, coordinated_view, encodable,
-    issue_line, need_tracker, parse_fields, project_value, texts_in,
+    issue_line, need_tracker, parse_fields, texts_in,
 };
 
 const BLOCKERS_NAMED: usize = 5;
@@ -397,11 +397,9 @@ pub(crate) fn claim(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Outcome, 
             .into(),
         ];
         lines.extend(built.lines);
-        let value = match projected.as_deref() {
-            Some(fields) => project_value(built.value, fields),
-            None => built.value,
-        };
-        let outcome = Outcome::new(value, lines).answered_from(st);
+        let outcome = Outcome::new(built.value, lines)
+            .projected(projected)
+            .answered_from(st);
         return Ok(outcome.once_delivered(retire_on_delivery(done.accepted)));
     }
     let issues = (after.iter())
@@ -430,11 +428,9 @@ pub(crate) fn claim(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Outcome, 
         let notes = blocked_notes(&st, &blocked).into_iter();
         lines.extend(notes.map(|note| Line::toned(Tone::Warning, note)));
     }
-    let value = match projected.as_deref() {
-        Some(fields) => project_value(Value::Array(result), fields),
-        None => Value::Array(result),
-    };
-    let outcome = Outcome::new(value, lines).answered_from(st);
+    let outcome = Outcome::new(Value::Array(result), lines)
+        .projected(projected)
+        .answered_from(st);
     Ok(outcome.once_delivered(retire_on_delivery(done.accepted)))
 }
 

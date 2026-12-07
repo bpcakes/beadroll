@@ -425,11 +425,17 @@ fn source_cycle_roots<'a>(
         })
         .collect();
     let indices: Vec<usize> = (0..uncovered.len()).collect();
-    let sccs = beadroll_core::query::strongly_connected(&indices, &|&at| edges[at].clone());
-    let mut comp = vec![0usize; uncovered.len()];
+    let mut sccs = beadroll_core::query::strongly_connected(&indices, &|&at| edges[at].clone());
+    let mut comp = vec![usize::MAX; uncovered.len()];
     for (scc_idx, members) in sccs.iter().enumerate() {
         for &node in members {
             comp[node] = scc_idx;
+        }
+    }
+    for (node, slot) in comp.iter_mut().enumerate() {
+        if *slot == usize::MAX {
+            *slot = sccs.len();
+            sccs.push(vec![node]);
         }
     }
     let mut has_incoming = vec![false; sccs.len()];
@@ -560,6 +566,7 @@ impl<'a> ProgressCache<'a> {
         if !has_cycle {
             self.memoize_dag_reusable(uid, answer, &post_order, &in_seen);
         } else {
+            self.memoize_cycle_scc(uid, answer, &post_order, &in_seen);
             self.memoize_leading_chain(uid, answer, &in_seen);
         }
         answer
@@ -623,6 +630,49 @@ impl<'a> ProgressCache<'a> {
                 break;
             }
             cur = next;
+        }
+    }
+
+    fn memoize_cycle_scc(
+        &mut self,
+        start: EventId,
+        start_counts: (usize, usize),
+        post_order: &[EventId],
+        in_seen: &HashMap<EventId, usize>,
+    ) {
+        if in_seen.get(&start).copied().unwrap_or(0) == 0 {
+            return;
+        }
+        let start_done = usize::from(self.st.issue(start).is_some_and(|i| self.st.is_done(i)));
+        let all_done = start_counts.0 + start_done;
+        let all_total = start_counts.1 + 1;
+        let mut rev: HashMap<EventId, Vec<EventId>> = HashMap::with_capacity(post_order.len());
+        for &node in post_order {
+            for &child in self.st.children(node) {
+                rev.entry(child).or_default().push(node);
+            }
+        }
+        let mut scc = HashSet::from([start]);
+        let mut queue = VecDeque::from([start]);
+        while let Some(cur) = queue.pop_front() {
+            if let Some(parents) = rev.get(&cur) {
+                for &parent in parents {
+                    if scc.insert(parent) {
+                        queue.push_back(parent);
+                    }
+                }
+            }
+        }
+        for member in scc {
+            let member_done =
+                usize::from(self.st.issue(member).is_some_and(|i| self.st.is_done(i)));
+            self.memo.insert(
+                member,
+                (
+                    all_done.saturating_sub(member_done),
+                    all_total.saturating_sub(1),
+                ),
+            );
         }
     }
 

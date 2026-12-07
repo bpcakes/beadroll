@@ -217,7 +217,13 @@ const ERRORS: &[Row] = &[
     row(
         "Errors",
         "Retryable",
-        "REMOTE_UNREACHABLE, SYNC_CONFLICT, UNRESOLVED: nothing is lost; retry or run `bead sync`.",
+        "REMOTE_UNREACHABLE, SYNC_CONFLICT: nothing is lost; retry or run `bead sync`.",
+    ),
+    row(
+        "",
+        "Unresolved",
+        "UNRESOLVED: check retryable and hint (run `bead sync` when retryable; inspect the \
+         damaged attempt file when not).",
     ),
     row(
         "",

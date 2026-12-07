@@ -6,10 +6,10 @@ use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Int, Object, Value};
 use beadroll_core::query::{Edges, EpicProgress, Readiness};
 use beadroll_core::state::{Issue, State};
-use beadroll_store::{MetadataRead, view};
+use beadroll_store::{MetadataRead, view_outline};
 use beadroll_sync::unpublished_count;
 
-use super::{Context, Failure, Line, Lookup, Outcome, Tone, need_tracker};
+use super::{Context, Failure, Line, Lookup, Outcome, Tone, need_tracker, texts_in};
 
 pub(crate) struct StatsArgs {
     pub(crate) root: Option<OsString>,
@@ -37,17 +37,28 @@ struct PublicationInfo {
 
 pub(crate) fn stats(ctx: &Context<'_>, args: &StatsArgs) -> Result<Outcome, Failure> {
     let root_ref = args.lookup.parse_optional(args.root.as_deref())?;
-    let st = view(ctx.ws)?;
-    need_tracker(&st)?;
+    let outline = view_outline(ctx.ws)?;
+    need_tracker(&outline)?;
     let (scope_key, allowed): (Option<String>, Option<BTreeSet<EventId>>) = match root_ref {
         Some(target) => {
-            let issue = target.resolve(&st)?;
-            let mut set = st.descendants(issue.uid());
+            let issue = target.resolve(&outline)?;
+            let mut set = outline.descendants(issue.uid());
             set.insert(issue.uid());
             (Some(issue.key().to_owned()), Some(set))
         }
         None => (None, None),
     };
+    let need_texts: Vec<EventId> = outline
+        .issues()
+        .filter(|issue| {
+            allowed
+                .as_ref()
+                .is_none_or(|set| set.contains(&issue.uid()))
+                && checks_acceptance(&outline, issue)
+        })
+        .map(Issue::uid)
+        .collect();
+    let st = texts_in(ctx.ws, outline, need_texts)?;
     let readiness = st.readiness();
     let counts = tally_stats(&st, &readiness, allowed.as_ref())?;
     let cycles = st.cycles_in(Edges::Blocking, allowed.as_ref()).len();
@@ -122,7 +133,7 @@ fn tally_stats(
                 claimed += 1;
             }
             provisional_claims += issue.provisional_claims().len();
-            if missing_ac(issue)? {
+            if missing_ac(st, issue)? {
                 missing_acceptance += 1;
             }
         }
@@ -144,8 +155,14 @@ fn tally_stats(
     })
 }
 
-fn missing_ac(issue: &Issue) -> Result<bool, Failure> {
-    if DONE.contains(&issue.status()) || !matches!(issue.issue_type(), "task" | "bug" | "feature") {
+fn checks_acceptance(st: &State, issue: &Issue) -> bool {
+    !st.is_done(issue)
+        && !DONE.contains(&issue.status())
+        && matches!(issue.issue_type(), "task" | "bug" | "feature")
+}
+
+fn missing_ac(st: &State, issue: &Issue) -> Result<bool, Failure> {
+    if !checks_acceptance(st, issue) {
         return Ok(false);
     }
     let hydrated = issue.hydrated()?;

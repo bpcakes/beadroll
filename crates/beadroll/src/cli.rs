@@ -397,6 +397,7 @@ fn finish(
         mut result,
         mut lines,
         raw,
+        fields,
         settled,
         held,
         count_warning,
@@ -428,16 +429,18 @@ fn finish(
             }
         }
     }
-    let Some(ws) = ws else {
-        return Ok(Some(Answer { result, lines }));
-    };
-    if let Some(warning) = publish_soon_at(ws, destination)
-        && let Some(lines) = &mut lines
-    {
-        lines.push(Line::toned(Tone::Warning, warning));
+    if let Some(ws) = ws {
+        if let Some(warning) = publish_soon_at(ws, destination)
+            && let Some(lines) = &mut lines
+        {
+            lines.push(Line::toned(Tone::Warning, warning));
+        }
+        if let Some(count_warning) = commands::note_unpublished(ws, &mut result, &mut lines)? {
+            warning(count_warning);
+        }
     }
-    if let Some(count_warning) = commands::note_unpublished(ws, &mut result, &mut lines)? {
-        warning(count_warning);
+    if let Some(fields) = fields {
+        result = result.map(|value| commands::project_value(value, &fields));
     }
     Ok(Some(Answer { result, lines }))
 }

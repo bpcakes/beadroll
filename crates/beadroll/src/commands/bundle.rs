@@ -10,10 +10,7 @@ use beadroll_core::text::str_of;
 use beadroll_store::{current_branch, recent_commits, view_outline};
 
 use super::show::{ShownItem, lines_of_shown};
-use super::{
-    Context, Failure, Line, Lookup, Outcome, Tone, need_tracker, parse_fields, project_value,
-    texts_in,
-};
+use super::{Context, Failure, Line, Lookup, Outcome, Tone, need_tracker, parse_fields, texts_in};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum GitContextMode {
@@ -46,11 +43,9 @@ pub(crate) fn context(ctx: &Context<'_>, args: &ContextArgs) -> Result<Outcome, 
         .issue(uid)
         .ok_or_else(|| super::issue_not_found(uid.to_string().as_bytes()))?;
     let built = build_context(ctx, &st, issue, args.git)?;
-    let value = match projected.as_deref() {
-        Some(fields) => project_value(built.value, fields),
-        None => built.value,
-    };
-    Ok(Outcome::new(value, built.lines).answered_from(st))
+    Ok(Outcome::new(built.value, built.lines)
+        .projected(projected)
+        .answered_from(st))
 }
 
 pub(crate) fn context_uids(st: &State, uid: EventId) -> Vec<EventId> {
