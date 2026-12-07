@@ -1,7 +1,8 @@
 use std::fs::File;
-use std::io;
+use std::io::{self, BufReader, Read as _, Write as _};
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use beadroll_core::journal::Journal;
 use beadroll_core::json::Object;
@@ -10,8 +11,8 @@ use beadroll_test_support::events::{Event, id};
 use beadroll_test_support::json;
 
 use super::inspect::{
-    AttemptOutcome, SegmentOutcome, inspect_attempt, inspect_attempt_with, inspect_segment,
-    inspect_segment_with,
+    AttemptOutcome, FileStamp, SegmentOutcome, inspect_attempt, inspect_attempt_reader,
+    inspect_attempt_with, inspect_segment, inspect_segment_reader, inspect_segment_with,
 };
 use super::*;
 
@@ -21,22 +22,22 @@ fn bounded_line_reader_skips_oversized_non_json_lines_and_caps_json_objects() {
     let plain = dir.path().join("plain.jsonl");
     std::fs::write(&plain, "x".repeat(2048)).unwrap();
     assert_eq!(
-        inspect_segment(&plain, "0000aa01", 64, None).unwrap().0,
+        inspect_segment(&plain, 64, None, 0).unwrap().0,
         SegmentOutcome::Unrelated
     );
     assert_eq!(
-        inspect_attempt(&plain, "0000aa01", 64, None).unwrap().0,
+        inspect_attempt(&plain, 64, None, 0).unwrap().0,
         AttemptOutcome::Unrelated
     );
 
     let huge_json = dir.path().join("huge.jsonl");
     std::fs::write(&huge_json, format!("{{\"big\":\"{}\"}}\n", "a".repeat(256))).unwrap();
     assert_eq!(
-        inspect_segment(&huge_json, "0000aa01", 64, None).unwrap().0,
+        inspect_segment(&huge_json, 64, None, 0).unwrap().0,
         SegmentOutcome::TooLarge
     );
     assert_eq!(
-        inspect_attempt(&huge_json, "0000aa01", 64, None).unwrap().0,
+        inspect_attempt(&huge_json, 64, None, 0).unwrap().0,
         AttemptOutcome::TooLarge
     );
 }
@@ -64,12 +65,12 @@ fn non_json_whitespace_around_records_is_rejected_as_replay_rejects_it() {
         let path = dir.path().join(format!("{label}.jsonl"));
         std::fs::write(&path, &wrapped).unwrap();
         assert_eq!(
-            inspect_segment(&path, "0000aa01", 4096, None).unwrap().0,
+            inspect_segment(&path, 4096, None, 0).unwrap().0,
             SegmentOutcome::Unrelated,
             "{label}"
         );
         assert_eq!(
-            inspect_attempt(&path, "0000aa01", 4096, None).unwrap().0,
+            inspect_attempt(&path, 4096, None, 0).unwrap().0,
             AttemptOutcome::Unrelated,
             "{label}"
         );
@@ -77,7 +78,7 @@ fn non_json_whitespace_around_records_is_rejected_as_replay_rejects_it() {
 }
 
 #[test]
-fn segment_inspection_detects_retained_invalid_placeholders_and_ignores_unrelated_records() {
+fn segment_and_attempt_inspection_surface_placeholders_and_foreign_quarantine_conflicts() {
     let dir = tempfile::tempdir().unwrap();
     let malformed_actor = format!(
         "{{\"v\":1,\"id\":\"{}\",\"replica\":\"0000aa01\",\"deps\":[],\"actor\":123,\
@@ -87,9 +88,7 @@ fn segment_inspection_detects_retained_invalid_placeholders_and_ignores_unrelate
     let malformed_path = dir.path().join("malformed.jsonl");
     std::fs::write(&malformed_path, &malformed_actor).unwrap();
     assert_eq!(
-        inspect_segment(&malformed_path, "0000aa01", 4096, None)
-            .unwrap()
-            .0,
+        inspect_segment(&malformed_path, 4096, None, 0).unwrap().0,
         SegmentOutcome::Events(1)
     );
 
@@ -113,26 +112,51 @@ fn segment_inspection_detects_retained_invalid_placeholders_and_ignores_unrelate
     assert_eq!(state.pending().len(), 1);
     assert!(state.prefix().is_none());
 
+    // Non-UUID JSON stays ignored.
     let non_uuid = dir.path().join("non-uuid.jsonl");
     std::fs::write(&non_uuid, "{\"id\":\"ex-1\",\"title\":\"note\"}\n").unwrap();
     assert_eq!(
-        inspect_segment(&non_uuid, "0000aa01", 4096, None)
-            .unwrap()
-            .0,
+        inspect_segment(&non_uuid, 4096, None, 0).unwrap().0,
         SegmentOutcome::Unrelated
     );
 
-    let foreign = Event::new(&id(2), "init")
+    // A conflicting foreign-replica record quarantined the canonical copy during replay,
+    // so excluded segments and claim files holding foreign records must also be surfaced.
+    let canonical = Event::new(&id(3), "init")
         .replica("0000bb02")
         .data(json!({"prefix": "ex"}))
         .json();
-    let foreign_path = dir.path().join("foreign.jsonl");
-    std::fs::write(&foreign_path, crate::encode_events([&foreign]).unwrap()).unwrap();
+    let conflicting = Event::new(&id(3), "init")
+        .replica("0000bb02")
+        .data(json!({"prefix": "other"}))
+        .json();
+    let canonical_bytes = crate::encode_events([&canonical]).unwrap();
+    let conflicting_bytes = crate::encode_events([&conflicting]).unwrap();
+    let mut quarantined = Journal::new();
+    quarantined.add_segment(&canonical_bytes, "0000bb02", "000001.jsonl");
+    quarantined.add_segment(&conflicting_bytes, "0000aa01", "notes.jsonl");
+    assert!(replay(quarantined).unwrap().prefix().is_none());
+
+    let foreign_seg = dir.path().join("foreign.jsonl");
+    std::fs::write(&foreign_seg, &conflicting_bytes).unwrap();
     assert_eq!(
-        inspect_segment(&foreign_path, "0000aa01", 4096, None)
-            .unwrap()
-            .0,
-        SegmentOutcome::Unrelated
+        inspect_segment(&foreign_seg, 4096, None, 0).unwrap().0,
+        SegmentOutcome::Events(1)
+    );
+
+    let foreign_claim = Event::new(&id(4), "claim")
+        .replica("0000bb02")
+        .data(json!({"mode": "offline", "generation": 1}))
+        .json();
+    let foreign_att = dir.path().join("foreign.json");
+    std::fs::write(
+        &foreign_att,
+        crate::encode_events([&foreign_claim]).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        inspect_attempt(&foreign_att, 4096, None, 0).unwrap().0,
+        AttemptOutcome::Candidate
     );
 }
 
@@ -168,11 +192,11 @@ fn damaged_and_multi_event_misplaced_attempts_fail_closed_without_caching_as_unr
     ] {
         let path = claims_dir.join(label);
         std::fs::write(&path, &bytes).unwrap();
-        let (outcome, stamp) = inspect_attempt(&path, "0000aa01", 4096, None).unwrap();
+        let (outcome, stamp) = inspect_attempt(&path, 4096, None, 0).unwrap();
         assert_eq!(outcome, AttemptOutcome::Damaged, "{label}");
         assert_eq!(stamp, None, "{label}");
         let mut unrelated = UnrelatedFiles::default();
-        let err = check_excluded_attempt(&claims_dir, "0000aa01", &path, &mut unrelated)
+        let err = check_excluded_attempt(&claims_dir, "0000aa01", &path, 0, &mut unrelated)
             .unwrap_err()
             .to_string();
         assert!(err.contains("damaged or incomplete"), "{label}: {err}");
@@ -192,19 +216,17 @@ fn damaged_and_multi_event_misplaced_attempts_fail_closed_without_caching_as_unr
     )
     .unwrap();
     assert_eq!(
-        inspect_attempt(&malformed, "0000aa01", 4096, None)
-            .unwrap()
-            .0,
+        inspect_attempt(&malformed, 4096, None, 0).unwrap().0,
         AttemptOutcome::Damaged
     );
 
     let combined = claims_dir.join("combined.json");
     std::fs::write(&combined, [first_bytes, second_bytes].concat()).unwrap();
-    let (outcome, stamp) = inspect_attempt(&combined, "0000aa01", 4096, None).unwrap();
+    let (outcome, stamp) = inspect_attempt(&combined, 4096, None, 0).unwrap();
     assert_eq!(outcome, AttemptOutcome::Candidate);
     assert_eq!(stamp, None);
     let mut unrelated = UnrelatedFiles::default();
-    let err = check_excluded_attempt(&claims_dir, "0000aa01", &combined, &mut unrelated)
+    let err = check_excluded_attempt(&claims_dir, "0000aa01", &combined, 0, &mut unrelated)
         .unwrap_err()
         .to_string();
     assert!(err.contains("trusted journal or published commit"), "{err}");
@@ -213,34 +235,105 @@ fn damaged_and_multi_event_misplaced_attempts_fail_closed_without_caching_as_unr
 }
 
 #[test]
-fn negative_inspection_cache_reuses_unchanged_files_and_invalidates_on_change() {
+fn inspection_bounds_reads_to_open_size_and_does_not_cache_growing_or_unsettled_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let growing = dir.path().join("growing.jsonl");
+    std::fs::write(&growing, "short\n").unwrap();
+    let initial_len = std::fs::metadata(&growing).unwrap().len();
+
+    // Appending after the open-size bound must not keep the reader running past `initial_len`.
+    let reader_file = File::open(&growing).unwrap();
+    let mut appender = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&growing)
+        .unwrap();
+    let ev = Event::new(&id(1), "init")
+        .replica("0000aa01")
+        .data(json!({"prefix": "ex"}))
+        .json();
+    appender
+        .write_all(&crate::encode_events([&ev]).unwrap())
+        .unwrap();
+    let mut seg_reader = BufReader::new(reader_file.take(initial_len));
+    assert_eq!(
+        inspect_segment_reader(&mut seg_reader, &growing, 4096).unwrap(),
+        SegmentOutcome::Unrelated
+    );
+    let mut att_reader = BufReader::new(File::open(&growing).unwrap().take(initial_len));
+    assert_eq!(
+        inspect_attempt_reader(&mut att_reader, &growing, 4096).unwrap(),
+        AttemptOutcome::Unrelated
+    );
+
+    // An unsettled file (within the coarse-clock margin) is never cached so a same-tick
+    // same-length rewrite cannot be hidden.
+    let fresh = dir.path().join("fresh.jsonl");
+    std::fs::write(&fresh, "unrelated\n").unwrap();
+    let fresh_stamp = FileStamp::of_meta(&std::fs::metadata(&fresh).unwrap()).unwrap();
+    let mut opens = 0usize;
+    let (outcome, cached) =
+        inspect_segment_with(&fresh, 4096, None, fresh_stamp.written(), |path| {
+            opens += 1;
+            File::open(path)
+        })
+        .unwrap();
+    assert_eq!(outcome, SegmentOutcome::Unrelated);
+    assert_eq!(cached, None, "unsettled file must not be cached");
+    assert_eq!(opens, 1);
+
+    let (outcome, _) = inspect_segment_with(
+        &fresh,
+        4096,
+        Some(fresh_stamp),
+        fresh_stamp.written(),
+        |path| {
+            opens += 1;
+            File::open(path)
+        },
+    )
+    .unwrap();
+    assert_eq!(outcome, SegmentOutcome::Unrelated);
+    assert_eq!(opens, 2, "unsettled cached stamp must trigger reinspection");
+}
+
+#[test]
+fn negative_inspection_cache_reuses_settled_files_and_invalidates_on_change() {
     let dir = tempfile::tempdir().unwrap();
     let notes = dir.path().join("notes.jsonl");
     std::fs::write(&notes, "unrelated log\n").unwrap();
+    crate::testing::set_modified(&notes, SystemTime::now() - Duration::from_secs(60));
+    let settled = FileStamp::of_meta(&std::fs::metadata(&notes).unwrap())
+        .unwrap()
+        .written()
+        + 120_000_000_000;
 
     let mut opens = 0usize;
-    let (outcome, stamp) = inspect_segment_with(&notes, "0000aa01", 4096, None, |path| {
+    let (outcome, stamp) = inspect_segment_with(&notes, 4096, None, settled, |path| {
         opens += 1;
         File::open(path)
     })
     .unwrap();
     assert_eq!(outcome, SegmentOutcome::Unrelated);
-    let stamp = stamp.expect("regular unrelated file yields a cache stamp");
+    let stamp = stamp.expect("settled regular unrelated file yields a cache stamp");
     assert_eq!(opens, 1);
 
     let (outcome, cached_stamp) =
-        inspect_segment_with(&notes, "0000aa01", 4096, Some(stamp), |path| {
+        inspect_segment_with(&notes, 4096, Some(stamp), settled, |path| {
             opens += 1;
             File::open(path)
         })
         .unwrap();
     assert_eq!(outcome, SegmentOutcome::Unrelated);
     assert_eq!(cached_stamp, Some(stamp));
-    assert_eq!(opens, 1, "unchanged file must not be opened again");
+    assert_eq!(opens, 1, "unchanged settled file must not be opened again");
 
     std::fs::set_permissions(&notes, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let after_chmod_settled = FileStamp::of_meta(&std::fs::metadata(&notes).unwrap())
+        .unwrap()
+        .written()
+        + 120_000_000_000;
     let (outcome, chmod_stamp) =
-        inspect_segment_with(&notes, "0000aa01", 4096, Some(stamp), |path| {
+        inspect_segment_with(&notes, 4096, Some(stamp), after_chmod_settled, |path| {
             opens += 1;
             File::open(path)
         })
@@ -255,7 +348,7 @@ fn negative_inspection_cache_reuses_unchanged_files_and_invalidates_on_change() 
         .json();
     std::fs::write(&notes, crate::encode_events([&ev]).unwrap()).unwrap();
     let (outcome, next_stamp) =
-        inspect_segment_with(&notes, "0000aa01", 4096, chmod_stamp, |path| {
+        inspect_segment_with(&notes, 4096, chmod_stamp, after_chmod_settled, |path| {
             opens += 1;
             File::open(path)
         })
@@ -266,12 +359,12 @@ fn negative_inspection_cache_reuses_unchanged_files_and_invalidates_on_change() 
 
     // Deterministic PermissionDenied on open propagates with the file path even as root.
     let deny = |_: &Path| Err(io::Error::from(io::ErrorKind::PermissionDenied));
-    let seg_err = inspect_segment_with(&notes, "0000aa01", 4096, None, deny).unwrap_err();
+    let seg_err = inspect_segment_with(&notes, 4096, None, settled, deny).unwrap_err();
     assert!(
         matches!(&seg_err, Error::Io(io_err) if io_err.path.as_ref() == Some(&notes)),
         "{seg_err}"
     );
-    let att_err = inspect_attempt_with(&notes, "0000aa01", 4096, None, deny).unwrap_err();
+    let att_err = inspect_attempt_with(&notes, 4096, None, settled, deny).unwrap_err();
     assert!(
         matches!(&att_err, Error::Io(io_err) if io_err.path.as_ref() == Some(&notes)),
         "{att_err}"
@@ -291,17 +384,19 @@ fn unrelated_file_cache_prunes_per_directory_and_drops_removed_replica_folders()
     let stray_b = dir_b.join("stray.jsonl");
     std::fs::write(&stray_a, "not events\n").unwrap();
     std::fs::write(&stray_b, "not events\n").unwrap();
-
-    assert!(crate::segment_files(&ws).unwrap().is_empty());
+    let stamp_a = FileStamp::of_meta(&std::fs::metadata(&stray_a).unwrap()).unwrap();
+    let stamp_b = FileStamp::of_meta(&std::fs::metadata(&stray_b).unwrap()).unwrap();
+    ws.unrelated_segments
+        .borrow_mut()
+        .update(&dir_a, &stray_a, None, Some(stamp_a));
+    ws.unrelated_segments
+        .borrow_mut()
+        .update(&dir_b, &stray_b, None, Some(stamp_b));
     assert_eq!(ws.unrelated_segments.borrow().dir_count(), 2);
-    assert!(ws.unrelated_segments.borrow().contains(&dir_a, &stray_a));
-    assert!(ws.unrelated_segments.borrow().contains(&dir_b, &stray_b));
 
     std::fs::remove_file(&stray_a).unwrap();
     assert!(crate::segment_files(&ws).unwrap().is_empty());
-    assert_eq!(ws.unrelated_segments.borrow().dir_count(), 1);
     assert!(!ws.unrelated_segments.borrow().contains(&dir_a, &stray_a));
-    assert!(ws.unrelated_segments.borrow().contains(&dir_b, &stray_b));
 
     std::fs::remove_dir_all(&dir_b).unwrap();
     assert!(crate::segment_files(&ws).unwrap().is_empty());
@@ -327,9 +422,7 @@ fn symlinked_excluded_files_are_surfaced_without_caching_or_renaming() {
 
     let seg_link = folder.join("notes.jsonl");
     symlink(&backup_seg, &seg_link).unwrap();
-    let err = replica_segments(&ws, &folder, "0000aa01")
-        .unwrap_err()
-        .to_string();
+    let err = replica_segments(&ws, &folder).unwrap_err().to_string();
     assert!(err.contains("notes.jsonl"), "{err}");
     assert!(
         err.contains("without modifying any symlink target"),
@@ -342,16 +435,12 @@ fn symlinked_excluded_files_are_surfaced_without_caching_or_renaming() {
     // Dangling symlink is skipped; symlink loop surfaces an IO error unconditionally.
     let dangling = folder.join("dangling.jsonl");
     symlink(backup_dir.path().join("missing.jsonl"), &dangling).unwrap();
-    assert!(
-        replica_segments(&ws, &folder, "0000aa01")
-            .unwrap()
-            .is_empty()
-    );
+    assert!(replica_segments(&ws, &folder).unwrap().is_empty());
     std::fs::remove_file(&dangling).unwrap();
 
     let looping = folder.join("loop.jsonl");
     symlink(&looping, &looping).unwrap();
-    let err = replica_segments(&ws, &folder, "0000aa01").unwrap_err();
+    let err = replica_segments(&ws, &folder).unwrap_err();
     assert_eq!(err.code().as_str(), "IO");
     assert!(err.to_string().contains("loop.jsonl"), "{err}");
     std::fs::remove_file(&looping).unwrap();
@@ -367,7 +456,7 @@ fn symlinked_excluded_files_are_surfaced_without_caching_or_renaming() {
     let mut unrelated = UnrelatedFiles::default();
     let link = claims_dir.join("restored.json");
     symlink(&backup_att, &link).unwrap();
-    let err = check_excluded_attempt(&claims_dir, "0000aa01", &link, &mut unrelated)
+    let err = check_excluded_attempt(&claims_dir, "0000aa01", &link, 0, &mut unrelated)
         .unwrap_err()
         .to_string();
     assert!(err.contains("restored.json"), "{err}");

@@ -29,6 +29,7 @@ fn tree_entries_are_read_as_git_reads_them() {
     for malformed in [
         entry(" 100644", "a", BLOB),
         entry("100648", "a", BLOB),
+        entry("4000000000040000", "a", BLOB),
         entry("", "a", BLOB),
         entry("100644", "a", BLOB)[..20].to_vec(),
         [entry("100644", "a", BLOB), b"1".to_vec()].concat(),

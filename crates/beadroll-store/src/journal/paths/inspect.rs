@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{self, BufRead as _, BufReader};
+use std::io::{self, BufRead, BufReader, Read as _};
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
@@ -11,6 +11,8 @@ use crate::error::Error;
 use crate::memo::FileKey;
 
 pub(super) const MAX_INSPECT_LINE_BYTES: usize = 8 * 1024 * 1024;
+
+pub(super) const SETTLE_MARGIN_NS: i128 = 2_000_000_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FileStamp {
@@ -28,6 +30,15 @@ impl FileStamp {
             uid: meta.uid(),
             gid: meta.gid(),
         })
+    }
+
+    pub(crate) fn settled_before(&self, moment: i128) -> bool {
+        self.key.settled_before(moment)
+    }
+
+    #[cfg(test)]
+    pub(super) fn written(&self) -> i128 {
+        self.key.written()
     }
 }
 
@@ -141,6 +152,7 @@ enum OpenedSource {
     CachedUnrelated,
     Open {
         file: File,
+        limit: u64,
         before: Option<FileStamp>,
     },
 }
@@ -165,16 +177,26 @@ fn open_symlink_target(
     if !target.is_file() {
         return Ok(OpenedSource::Skip);
     }
-    match open(path) {
-        Ok(file) => Ok(OpenedSource::Open { file, before: None }),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(OpenedSource::Skip),
-        Err(error) => Err(IoError::at(&error, path).into()),
+    let file = match open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(OpenedSource::Skip),
+        Err(error) => return Err(IoError::at(&error, path).into()),
+    };
+    let fmeta = file.metadata().map_err(|error| IoError::at(&error, path))?;
+    if !fmeta.is_file() {
+        return Ok(OpenedSource::Skip);
     }
+    Ok(OpenedSource::Open {
+        file,
+        limit: fmeta.len(),
+        before: None,
+    })
 }
 
 fn open_for_inspection_with(
     path: &Path,
     cached: Option<FileStamp>,
+    settled_before: i128,
     open: impl FnOnce(&Path) -> io::Result<File>,
 ) -> Result<OpenedSource, Error> {
     let lmeta = match std::fs::symlink_metadata(path) {
@@ -189,7 +211,7 @@ fn open_for_inspection_with(
         return Ok(OpenedSource::Skip);
     }
     let before = FileStamp::of_meta(&lmeta);
-    if before.is_some() && cached == before {
+    if before.is_some_and(|stamp| cached == Some(stamp) && stamp.settled_before(settled_before)) {
         return Ok(OpenedSource::CachedUnrelated);
     }
     let file = match open(path) {
@@ -201,9 +223,12 @@ fn open_for_inspection_with(
     if !fmeta.is_file() {
         return Ok(OpenedSource::Skip);
     }
-    let cacheable = before.filter(|stamp| FileStamp::of_meta(&fmeta) == Some(*stamp));
+    let cacheable = before.filter(|stamp| {
+        FileStamp::of_meta(&fmeta) == Some(*stamp) && stamp.settled_before(settled_before)
+    });
     Ok(OpenedSource::Open {
         file,
+        limit: fmeta.len(),
         before: cacheable,
     })
 }
@@ -216,7 +241,7 @@ enum CandidateLine {
     TooLarge,
 }
 
-fn skip_to_newline(reader: &mut BufReader<File>, path: &Path) -> Result<(), Error> {
+fn skip_to_newline(reader: &mut impl BufRead, path: &Path) -> Result<(), Error> {
     loop {
         let buf = reader
             .fill_buf()
@@ -233,7 +258,7 @@ fn skip_to_newline(reader: &mut BufReader<File>, path: &Path) -> Result<(), Erro
     }
 }
 
-fn scan_leading_bytes(reader: &mut BufReader<File>, path: &Path) -> Result<CandidateLine, Error> {
+fn scan_leading_bytes(reader: &mut impl BufRead, path: &Path) -> Result<CandidateLine, Error> {
     let mut saw_any = false;
     let mut saw_non_json_ws = false;
     loop {
@@ -291,7 +316,7 @@ fn scan_leading_bytes(reader: &mut BufReader<File>, path: &Path) -> Result<Candi
 }
 
 fn read_candidate_line(
-    reader: &mut BufReader<File>,
+    reader: &mut impl BufRead,
     path: &Path,
     out: &mut Vec<u8>,
     max_bytes: usize,
@@ -327,95 +352,128 @@ fn read_candidate_line(
 
 pub(super) fn inspect_segment(
     path: &Path,
-    replica: &str,
     max_bytes: usize,
     cached: Option<FileStamp>,
+    settled_before: i128,
 ) -> Result<(SegmentOutcome, Option<FileStamp>), Error> {
-    inspect_segment_with(path, replica, max_bytes, cached, |p| File::open(p))
+    inspect_segment_with(path, max_bytes, cached, settled_before, |p| File::open(p))
 }
 
 pub(super) fn inspect_segment_with(
     path: &Path,
-    replica: &str,
     max_bytes: usize,
     cached: Option<FileStamp>,
+    settled_before: i128,
     open: impl FnOnce(&Path) -> io::Result<File>,
 ) -> Result<(SegmentOutcome, Option<FileStamp>), Error> {
-    let (file, before) = match open_for_inspection_with(path, cached, open)? {
+    let (file, limit, before) = match open_for_inspection_with(path, cached, settled_before, open)?
+    {
         OpenedSource::CachedUnrelated => return Ok((SegmentOutcome::Unrelated, cached)),
         OpenedSource::Skip => return Ok((SegmentOutcome::Unrelated, None)),
-        OpenedSource::Open { file, before } => (file, before),
+        OpenedSource::Open {
+            file,
+            limit,
+            before,
+        } => (file, limit, before),
     };
-    let mut reader = BufReader::new(file);
+    let mut reader = BufReader::new(file.take(limit));
+    let outcome = inspect_segment_reader(&mut reader, path, max_bytes)?;
+    if outcome == SegmentOutcome::Unrelated {
+        let stable = before.filter(|stamp| current_regular_stamp(path) == Some(*stamp));
+        return Ok((SegmentOutcome::Unrelated, stable));
+    }
+    Ok((outcome, None))
+}
+
+pub(super) fn inspect_segment_reader(
+    reader: &mut impl BufRead,
+    path: &Path,
+    max_bytes: usize,
+) -> Result<SegmentOutcome, Error> {
     let mut line = Vec::new();
     let mut count = 0;
     loop {
-        match read_candidate_line(&mut reader, path, &mut line, max_bytes)? {
+        match read_candidate_line(reader, path, &mut line, max_bytes)? {
             CandidateLine::Eof => break,
             CandidateLine::Empty | CandidateLine::NotJsonObject => {}
-            CandidateLine::TooLarge => return Ok((SegmentOutcome::TooLarge, None)),
+            CandidateLine::TooLarge => return Ok(SegmentOutcome::TooLarge),
             CandidateLine::Object => {
-                if is_retained_segment_line(&line, replica) {
+                if is_retained_segment_line(&line) {
                     count += 1;
                 }
             }
         }
     }
-    if count == 0 {
-        let stable = before.filter(|stamp| current_regular_stamp(path) == Some(*stamp));
-        return Ok((SegmentOutcome::Unrelated, stable));
-    }
-    Ok((SegmentOutcome::Events(count), None))
+    Ok(if count == 0 {
+        SegmentOutcome::Unrelated
+    } else {
+        SegmentOutcome::Events(count)
+    })
 }
 
 pub(super) fn inspect_attempt(
     path: &Path,
-    replica: &str,
     max_bytes: usize,
     cached: Option<FileStamp>,
+    settled_before: i128,
 ) -> Result<(AttemptOutcome, Option<FileStamp>), Error> {
-    inspect_attempt_with(path, replica, max_bytes, cached, |p| File::open(p))
+    inspect_attempt_with(path, max_bytes, cached, settled_before, |p| File::open(p))
 }
 
 pub(super) fn inspect_attempt_with(
     path: &Path,
-    replica: &str,
     max_bytes: usize,
     cached: Option<FileStamp>,
+    settled_before: i128,
     open: impl FnOnce(&Path) -> io::Result<File>,
 ) -> Result<(AttemptOutcome, Option<FileStamp>), Error> {
-    let (file, before) = match open_for_inspection_with(path, cached, open)? {
+    let (file, limit, before) = match open_for_inspection_with(path, cached, settled_before, open)?
+    {
         OpenedSource::CachedUnrelated => return Ok((AttemptOutcome::Unrelated, cached)),
         OpenedSource::Skip => return Ok((AttemptOutcome::Unrelated, None)),
-        OpenedSource::Open { file, before } => (file, before),
+        OpenedSource::Open {
+            file,
+            limit,
+            before,
+        } => (file, limit, before),
     };
-    let mut reader = BufReader::new(file);
+    let mut reader = BufReader::new(file.take(limit));
+    let outcome = inspect_attempt_reader(&mut reader, path, max_bytes)?;
+    if outcome == AttemptOutcome::Unrelated {
+        let stable = before.filter(|stamp| current_regular_stamp(path) == Some(*stamp));
+        return Ok((AttemptOutcome::Unrelated, stable));
+    }
+    Ok((outcome, None))
+}
+
+pub(super) fn inspect_attempt_reader(
+    reader: &mut impl BufRead,
+    path: &Path,
+    max_bytes: usize,
+) -> Result<AttemptOutcome, Error> {
     let mut line = Vec::new();
-    let mut saw_own = false;
-    let mut saw_foreign = false;
+    let mut saw_valid = false;
     let mut saw_damaged = false;
     let mut saw_other = false;
     loop {
-        match read_candidate_line(&mut reader, path, &mut line, max_bytes)? {
+        match read_candidate_line(reader, path, &mut line, max_bytes)? {
             CandidateLine::Eof => break,
             CandidateLine::Empty => {}
             CandidateLine::NotJsonObject => saw_other = true,
-            CandidateLine::TooLarge => return Ok((AttemptOutcome::TooLarge, None)),
-            CandidateLine::Object => match classify_attempt_line(&line, replica) {
+            CandidateLine::TooLarge => return Ok(AttemptOutcome::TooLarge),
+            CandidateLine::Object => match classify_attempt_line(&line) {
                 AttemptLine::Empty => {}
-                AttemptLine::Own => saw_own = true,
-                AttemptLine::Foreign => saw_foreign = true,
+                AttemptLine::Valid => saw_valid = true,
                 AttemptLine::Damaged => saw_damaged = true,
                 AttemptLine::Other => saw_other = true,
             },
         }
     }
-    if saw_damaged || ((saw_own || saw_foreign) && saw_other) {
-        return Ok((AttemptOutcome::Damaged, None));
+    if saw_damaged || (saw_valid && saw_other) {
+        return Ok(AttemptOutcome::Damaged);
     }
-    if saw_own {
-        return Ok((AttemptOutcome::Candidate, None));
+    if saw_valid {
+        return Ok(AttemptOutcome::Candidate);
     }
-    let stable = before.filter(|stamp| current_regular_stamp(path) == Some(*stamp));
-    Ok((AttemptOutcome::Unrelated, stable))
+    Ok(AttemptOutcome::Unrelated)
 }

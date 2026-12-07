@@ -46,7 +46,7 @@ pub fn segment_files(ws: &Workspace) -> Result<Vec<PathBuf>, Error> {
             continue;
         };
         if is_replica_id(replica) && folder.is_dir() {
-            out.extend(paths::replica_segments(ws, &folder, replica)?);
+            out.extend(paths::replica_segments(ws, &folder)?);
             seen_folders.push(folder);
         }
     }
@@ -57,15 +57,18 @@ pub fn segment_files(ws: &Workspace) -> Result<Vec<PathBuf>, Error> {
 }
 
 pub fn claim_files(ws: &Workspace) -> Result<Arc<[PathBuf]>, Error> {
-    ws.claims.borrow_mut().files(&ws.events_dir)
+    ws.claims
+        .borrow_mut()
+        .files_at(&ws.events_dir, ws.settings.clock.real_ns())
 }
 
 pub(crate) fn claim_files_afresh(ws: &Workspace) -> Result<(Arc<[PathBuf]>, Option<Stamp>), Error> {
+    let now_ns = ws.settings.clock.real_ns();
     let mut claims = ws.claims.borrow_mut();
     let files = if ws.holding() {
-        claims.files(&ws.events_dir)?
+        claims.files_at(&ws.events_dir, now_ns)?
     } else {
-        claims.files_afresh(&ws.events_dir)?
+        claims.files_afresh_at(&ws.events_dir, now_ns)?
     };
     Ok((files, claims.stamp()))
 }
@@ -183,7 +186,7 @@ fn ends_whole(path: &Path) -> Result<bool, Error> {
 
 pub fn active_segment(ws: &Workspace, replica: &str) -> Result<PathBuf, Error> {
     let folder = paths::validated_replica_folder(ws, replica)?;
-    let segments = paths::replica_segments(ws, &folder, replica)?;
+    let segments = paths::replica_segments(ws, &folder)?;
     active_segment_in(ws, &folder, &segments)
 }
 
@@ -234,7 +237,7 @@ pub fn append_events(
     events: impl IntoIterator<Item = impl Borrow<Value>>,
 ) -> Result<(), Error> {
     let folder = paths::validated_replica_folder(ws, replica)?;
-    let segments = paths::replica_segments(ws, &folder, replica)?;
+    let segments = paths::replica_segments(ws, &folder)?;
     for segment in &segments {
         repair_tail(ws, segment)?;
     }

@@ -696,3 +696,65 @@ fn non_canonical_directory_mode_and_manifest_in_remote_tree_are_repaired_on_sync
         sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal:manifest.json"], None);
     assert_ne!(repaired_manifest, uncanonical_manifest);
 }
+
+#[test]
+fn directory_occupying_segment_path_is_repaired_on_sync() {
+    let sandbox = crate::sandbox();
+    let a = set_up(&sandbox);
+    let own = a.replica_id();
+    let (legacy_seg, legacy_att) =
+        planted_blobs_for(&sandbox, "legacy-box", "ex-legacy", "legacy-only");
+    let legacy_folder = planted_machine_tree(&sandbox, &legacy_seg, &legacy_att);
+    let empty_tree = sandbox.origin_plumbing(&["mktree"], Some(b""));
+    let first_blob = sandbox.origin_plumbing(
+        &[
+            "rev-parse",
+            &format!("refs/beads/journal:events/{own}/000001.jsonl"),
+        ],
+        None,
+    );
+    let dir_segment_machine = sandbox.origin_plumbing(
+        &["mktree"],
+        Some(
+            format!(
+                "100644 blob {first_blob}\t000001.jsonl\n040000 tree {empty_tree}\t000002.jsonl\n"
+            )
+            .as_bytes(),
+        ),
+    );
+    let dir_segment_events = sandbox.origin_plumbing(
+        &["mktree"],
+        Some(
+            format!(
+                "040000 tree {dir_segment_machine}\t{own}\n040000 tree {legacy_folder}\tlegacy-box\n"
+            )
+            .as_bytes(),
+        ),
+    );
+    let current_tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let dir_segment_tip = publish_events_tree_on(
+        &sandbox,
+        "refs/beads/journal",
+        &current_tip,
+        &dir_segment_events,
+    );
+    a.bead(["sync"]);
+    let fixed_dir_tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    assert_ne!(
+        fixed_dir_tip, dir_segment_tip,
+        "sync must repair a directory occupying a segment path"
+    );
+    let own_entries: Vec<String> = sandbox
+        .origin_plumbing(
+            &[
+                "ls-tree",
+                "--name-only",
+                &format!("refs/beads/journal:events/{own}"),
+            ],
+            None,
+        )
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(own_entries, ["000001.jsonl"]);
+}

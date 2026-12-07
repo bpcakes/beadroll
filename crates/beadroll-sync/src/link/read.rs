@@ -2,11 +2,12 @@ use std::ffi::OsStr;
 
 use beadroll_core::text::{shell_quote, strip};
 use beadroll_git::{
-    MAX_TREE_DEPTH, Object, Output, TreeEntry, TreeListError, WalkError, list_tree_with_subtrees,
-    local_damage, root_tree, walk_tree_with_subtrees,
+    MAX_TREE_DEPTH, Object, Output, TreeEntry, TreeListError, TreeListing, WalkError,
+    list_tree_with_subtrees, local_damage, root_tree, walk_tree_with_subtrees,
 };
+use beadroll_store::layout;
 
-use super::Link;
+use super::{Link, attempt_shaped, segment_shaped};
 use crate::error::Error;
 
 impl Link<'_> {
@@ -130,16 +131,24 @@ impl Link<'_> {
         })
     }
 
+    fn record_listing(&mut self, listing: TreeListing) -> Vec<TreeEntry> {
+        let missing_events = !listing.subtrees.contains_key(layout::EVENTS.as_bytes());
+        let collides_with_journal_file = listing.subtrees.keys().any(|path| {
+            std::str::from_utf8(path).is_ok_and(|path| {
+                path == "manifest.json" || segment_shaped(path) || attempt_shaped(path)
+            })
+        });
+        self.known.listed_trees(listing.subtrees);
+        if listing.non_canonical || missing_events || collides_with_journal_file {
+            self.known.mark_non_canonical();
+        }
+        listing.files
+    }
+
     pub(super) fn listing(&mut self, tip: &str) -> Result<Vec<TreeEntry>, Error> {
         if let Ok(commit) = self.helpers.objects.get(tip) {
             match list_tree_with_subtrees(&mut self.helpers.objects, &commit) {
-                Ok(listing) => {
-                    self.known.listed_trees(listing.subtrees);
-                    if listing.non_canonical {
-                        self.known.mark_non_canonical();
-                    }
-                    return Ok(listing.files);
-                }
+                Ok(listing) => return Ok(self.record_listing(listing)),
                 Err(TreeListError::UnsafeEntry) => return Err(self.unsafe_remote_tree(tip)),
                 Err(TreeListError::TooDeep) => return Err(self.remote_tree_too_deep(tip)),
                 Err(TreeListError::NoAnswer) => {}
@@ -158,19 +167,14 @@ impl Link<'_> {
         let root_oid = root.stdout_text();
         let root_object = self.read_tree_object(tip, &root_oid)?;
         match walk_tree_with_subtrees(&root_object, |oid| self.read_tree_object(tip, oid)) {
-            Ok(listing) => {
-                self.known.listed_trees(listing.subtrees);
-                if listing.non_canonical {
-                    self.known.mark_non_canonical();
-                }
-                Ok(listing.files)
-            }
+            Ok(listing) => Ok(self.record_listing(listing)),
             Err(WalkError::Read(error)) => Err(error),
             Err(WalkError::Mismatched { oid }) => {
                 Err(self.damage(&format!("tree {oid} does not hash to its name")))
             }
             Err(WalkError::TooDeep) => Err(self.remote_tree_too_deep(tip)),
-            Err(WalkError::UnsafeEntry | WalkError::Malformed) => Err(self.unsafe_remote_tree(tip)),
+            Err(WalkError::UnsafeEntry) => Err(self.unsafe_remote_tree(tip)),
+            Err(WalkError::Malformed) => Err(self.malformed_remote_tree(tip)),
         }
     }
 
@@ -183,16 +187,26 @@ impl Link<'_> {
     }
 
     fn unsafe_remote_tree(&self, tip: &str) -> Error {
+        self.remote_tree_damaged(tip, "contains a malformed tree with an unsafe entry name")
+    }
+
+    fn malformed_remote_tree(&self, tip: &str) -> Error {
+        self.remote_tree_damaged(
+            tip,
+            "contains a tree with malformed encoding that cannot be parsed",
+        )
+    }
+
+    fn remote_tree_damaged(&self, tip: &str, reason: &str) -> Error {
         let (shown_ref, url) = (&self.ref_name, self.url_text());
         let quoted_ref = shell_quote(shown_ref);
         let quoted_tip = shell_quote(tip);
         Error::RemoteDamaged(format!(
-            "{shown_ref} on {url} at {tip} contains a malformed tree with an unsafe entry name; \
-             retrying will not help. Inspect and preserve {tip} in that repository before \
-             replacing {shown_ref} with a verified clean commit (`git update-ref {quoted_ref} \
-             <clean-commit> {quoted_tip}`), or conditionally delete that tip once every \
-             contributing machine's journal is accounted for (`git update-ref -d {quoted_ref} \
-             {quoted_tip}`)"
+            "{shown_ref} on {url} at {tip} {reason}; retrying will not help. Inspect and preserve \
+             {tip} in that repository before replacing {shown_ref} with a verified clean commit \
+             (`git update-ref {quoted_ref} <clean-commit> {quoted_tip}`), or conditionally delete \
+             that tip once every contributing machine's journal is accounted for (`git update-ref \
+             -d {quoted_ref} {quoted_tip}`)"
         ))
     }
 

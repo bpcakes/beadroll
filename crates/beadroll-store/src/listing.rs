@@ -88,16 +88,39 @@ pub(crate) struct Claims {
 }
 
 impl Claims {
+    #[cfg(test)]
     pub(crate) fn files(&mut self, events: &Path) -> Result<Arc<[PathBuf]>, Error> {
-        self.list(events, ListingMode::Cached)
+        self.files_at(events, 0)
     }
 
+    pub(crate) fn files_at(
+        &mut self,
+        events: &Path,
+        now_ns: i128,
+    ) -> Result<Arc<[PathBuf]>, Error> {
+        self.list(events, ListingMode::Cached, now_ns)
+    }
+
+    #[cfg(test)]
     pub(crate) fn files_afresh(&mut self, events: &Path) -> Result<Arc<[PathBuf]>, Error> {
-        // Bypass directory mtime caching: a coarse filesystem clock can keep the same mtime within one tick.
-        self.list(events, ListingMode::Afresh)
+        self.files_afresh_at(events, 0)
     }
 
-    fn list(&mut self, events: &Path, mode: ListingMode) -> Result<Arc<[PathBuf]>, Error> {
+    pub(crate) fn files_afresh_at(
+        &mut self,
+        events: &Path,
+        now_ns: i128,
+    ) -> Result<Arc<[PathBuf]>, Error> {
+        // Bypass directory mtime caching: a coarse filesystem clock can keep the same mtime within one tick.
+        self.list(events, ListingMode::Afresh, now_ns)
+    }
+
+    fn list(
+        &mut self,
+        events: &Path,
+        mode: ListingMode,
+        now_ns: i128,
+    ) -> Result<Arc<[PathBuf]>, Error> {
         let mut next_dirs = HashMap::new();
         let mut sources = Vec::new();
         let mut present = Vec::new();
@@ -123,7 +146,14 @@ impl Claims {
                             ListingMode::Cached => self.directories.get(&path),
                             ListingMode::Afresh => None,
                         };
-                        read_directory(existing, &self.absent, &path, replica, &mut self.unrelated)?
+                        read_directory(
+                            existing,
+                            &self.absent,
+                            &path,
+                            replica,
+                            now_ns,
+                            &mut self.unrelated,
+                        )?
                     }
                 };
                 match stability {
@@ -271,6 +301,7 @@ fn read_directory(
     absent: &Arc<[PathBuf]>,
     path: &Path,
     replica: &str,
+    now_ns: i128,
     unrelated: &mut UnrelatedFiles,
 ) -> Result<DirectoryRead, Error> {
     let before = DirectoryKey::of(path);
@@ -278,7 +309,7 @@ fn read_directory(
         && before.as_ref() == Some(&cached.key)
     {
         for file in cached.excluded_json.iter() {
-            check_excluded_attempt(path, replica, file, unrelated)?;
+            check_excluded_attempt(path, replica, file, now_ns, unrelated)?;
         }
         return Ok(DirectoryRead {
             files: Arc::clone(&cached.files),
@@ -302,7 +333,7 @@ fn read_directory(
     }
     unrelated.prune_dir(path, &excluded_json);
     for file in &excluded_json {
-        check_excluded_attempt(path, replica, file, unrelated)?;
+        check_excluded_attempt(path, replica, file, now_ns, unrelated)?;
     }
     let files: Arc<[PathBuf]> = accepted.into();
     let excluded: Arc<[PathBuf]> = if excluded_json.is_empty() {

@@ -15,7 +15,8 @@ use crate::workspace::Workspace;
 pub(crate) use inspect::UnrelatedFiles;
 
 use inspect::{
-    AttemptOutcome, MAX_INSPECT_LINE_BYTES, SegmentOutcome, inspect_attempt, inspect_segment,
+    AttemptOutcome, MAX_INSPECT_LINE_BYTES, SETTLE_MARGIN_NS, SegmentOutcome, inspect_attempt,
+    inspect_segment,
 };
 
 pub(super) fn has_segment_name(path: &Path) -> bool {
@@ -36,11 +37,8 @@ pub(crate) fn is_excluded_attempt_name(path: &Path) -> bool {
     ends_with_ascii_ci(path, b".json")
 }
 
-pub(super) fn replica_segments(
-    ws: &Workspace,
-    folder: &Path,
-    replica: &str,
-) -> Result<Vec<PathBuf>, Error> {
+pub(super) fn replica_segments(ws: &Workspace, folder: &Path) -> Result<Vec<PathBuf>, Error> {
+    let settled_before = ws.settings.clock.real_ns().saturating_sub(SETTLE_MARGIN_NS);
     let all_entries = dir_entries(folder)?;
     let mut numbered = Vec::new();
     let mut excluded = Vec::new();
@@ -57,7 +55,7 @@ pub(super) fn replica_segments(
     for path in excluded {
         let cached = ws.unrelated_segments.borrow().get(folder, path);
         let (outcome, next_stamp) =
-            match inspect_segment(path, replica, MAX_INSPECT_LINE_BYTES, cached) {
+            match inspect_segment(path, MAX_INSPECT_LINE_BYTES, cached, settled_before) {
                 Ok(result) => result,
                 Err(error) => {
                     if cached.is_some() {
@@ -103,34 +101,37 @@ pub(crate) fn check_excluded_attempt(
     claims_dir: &Path,
     replica: &str,
     path: &Path,
+    now_ns: i128,
     unrelated: &mut UnrelatedFiles,
 ) -> Result<(), Error> {
     if !is_excluded_attempt_name(path) {
         return Ok(());
     }
+    let settled_before = now_ns.saturating_sub(SETTLE_MARGIN_NS);
     let cached = unrelated.get(claims_dir, path);
-    let (outcome, next_stamp) = match inspect_attempt(path, replica, MAX_INSPECT_LINE_BYTES, cached)
-    {
-        Ok(result) => result,
-        Err(error) => {
-            if cached.is_some() {
-                unrelated.remove(claims_dir, path);
+    let (outcome, next_stamp) =
+        match inspect_attempt(path, MAX_INSPECT_LINE_BYTES, cached, settled_before) {
+            Ok(result) => result,
+            Err(error) => {
+                if cached.is_some() {
+                    unrelated.remove(claims_dir, path);
+                }
+                return Err(error);
             }
-            return Err(error);
-        }
-    };
+        };
     unrelated.update(claims_dir, path, cached, next_stamp);
     let shown = path.display();
     let dir = claims_dir.display();
     let message = match outcome {
         AttemptOutcome::Unrelated => return Ok(()),
         AttemptOutcome::Candidate => format!(
-            "{shown} is not a canonical attempt filename, but holds ownership records for \
-             {replica} that bead will not replay or publish; move {shown} out of {dir} (without \
-             modifying any symlink target), verify whole attempts against a trusted journal or \
-             published commit (do not move records into another replica's claims directory by \
-             their replica field), and install any verified canonical claims/<event-id>.json \
-             files as private (0600) regular files without overwriting existing attempts"
+            "{shown} is not a canonical attempt filename, but holds ownership records in \
+             {replica}'s claims directory that bead will not replay or publish; move {shown} out \
+             of {dir} (without modifying any symlink target), verify whole attempts against a \
+             trusted journal or published commit (do not move records into another replica's \
+             claims directory by their replica field), and install any verified canonical \
+             claims/<event-id>.json files as private (0600) regular files without overwriting \
+             existing attempts"
         ),
         AttemptOutcome::Damaged => format!(
             "{shown} is not a canonical attempt filename and holds damaged or incomplete \

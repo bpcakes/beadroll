@@ -76,30 +76,23 @@ pub fn read_segment(data: &[u8], origin: &str, problems: Option<&mut Vec<Problem
     segment_lines(data, origin, problems, loads_line)
 }
 
-pub fn is_retained_segment_line(line: &[u8], replica: &str) -> bool {
+pub fn is_retained_segment_line(line: &[u8]) -> bool {
     let trimmed = strip_bytes(line);
     if !trimmed.starts_with(b"{") {
         return false;
     }
-    let Ok(envelope) = json::deserialize::<Envelope>(line) else {
-        return false;
-    };
-    if envelope.id.is_none() {
-        return false;
-    }
-    envelope.problem().is_some() || envelope.replica.as_deref() == Some(replica)
+    json::deserialize::<Envelope>(line).is_ok_and(|envelope| envelope.id.is_some())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AttemptLine {
     Empty,
-    Own,
-    Foreign,
+    Valid,
     Damaged,
     Other,
 }
 
-pub fn classify_attempt_line(line: &[u8], replica: &str) -> AttemptLine {
+pub fn classify_attempt_line(line: &[u8]) -> AttemptLine {
     let trimmed = strip_bytes(line);
     if trimmed.is_empty() {
         return AttemptLine::Empty;
@@ -117,10 +110,10 @@ pub fn classify_attempt_line(line: &[u8], replica: &str) -> AttemptLine {
             AttemptLine::Other
         };
     }
-    match envelope.replica.as_deref() {
-        Some(line_replica) if line_replica == replica => AttemptLine::Own,
-        Some(_) => AttemptLine::Foreign,
-        None => AttemptLine::Damaged,
+    if envelope.replica.is_some() {
+        AttemptLine::Valid
+    } else {
+        AttemptLine::Damaged
     }
 }
 

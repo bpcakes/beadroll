@@ -577,3 +577,33 @@ fn deep_valid_unrelated_subtree_syncs_in_both_readers() {
         deep_tip
     );
 }
+
+#[test]
+fn malformed_remote_tree_encoding_is_reported_distinctly_from_unsafe_entry_name() {
+    let sandbox = crate::sandbox();
+    let existing = set_up(&sandbox);
+    let tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let blob = sandbox.origin_plumbing(&["hash-object", "-w", "--stdin"], Some(b"x\n"));
+    let raw_bad_mode = raw_tree_entry_literal("200000", b"000001.jsonl", &blob);
+    let bad_machine = sandbox.origin_plumbing(
+        &["hash-object", "-t", "tree", "--literally", "-w", "--stdin"],
+        Some(&raw_bad_mode),
+    );
+    let bad_events = sandbox.origin_plumbing(
+        &["mktree"],
+        Some(format!("040000 tree {bad_machine}\t0000ab01\n").as_bytes()),
+    );
+    let _ = publish_events_tree_on(&sandbox, "refs/beads/journal", &tip, &bad_events);
+
+    let failed = existing.run(["sync", "--json"]);
+    assert_eq!(code(&failed), "REMOTE_DAMAGED", "{}", failed.stderr);
+    let message = parse_json(&failed.stderr).expect("a JSON error")["error"]["message"]
+        .as_str()
+        .expect("an error message")
+        .to_owned();
+    assert!(
+        message.contains("malformed encoding that cannot be parsed"),
+        "{message}"
+    );
+    assert!(!message.contains("unsafe entry name"), "{message}");
+}

@@ -353,6 +353,14 @@ impl<E, F: FnMut(&str) -> Result<Object, E>> Listing<F> {
     }
 }
 
+fn parse_octal_mode(digits: &[u8]) -> Option<u32> {
+    let mut mode = 0u32;
+    for &d in digits {
+        mode = mode.checked_mul(8)?.checked_add(u32::from(d - b'0'))?;
+    }
+    Some(mode)
+}
+
 fn next_entry<'a>(data: &'a [u8], offset: &mut usize, raw_len: usize) -> Option<Entry<'a>> {
     let rest = data.get(*offset..)?;
     if rest.is_empty() {
@@ -360,9 +368,7 @@ fn next_entry<'a>(data: &'a [u8], offset: &mut usize, raw_len: usize) -> Option<
     }
     let digits = rest.iter().position(|b| *b == b' ')?;
     let zero_padded = rest.starts_with(b"0");
-    let mode = rest[..digits].iter().fold(0u32, |mode, d| {
-        (mode << 3).wrapping_add(u32::from(d - b'0'))
-    });
+    let mode = parse_octal_mode(&rest[..digits])?;
     let named = rest.get(digits + 1..)?;
     let end = named.iter().position(|b| *b == 0)?;
     let name = &named[..end];
@@ -426,9 +432,7 @@ fn parse_tree_entries(data: &[u8], raw_len: usize) -> Result<Vec<Entry<'_>>, Tre
             return Err(TreeListError::NoAnswer);
         }
         let zero_padded = rest.starts_with(b"0");
-        let mode = rest[..digits].iter().fold(0u32, |mode, d| {
-            (mode << 3).wrapping_add(u32::from(d - b'0'))
-        });
+        let mode = parse_octal_mode(&rest[..digits]).ok_or(TreeListError::NoAnswer)?;
         let named = rest.get(digits + 1..).ok_or(TreeListError::NoAnswer)?;
         let end = named
             .iter()
