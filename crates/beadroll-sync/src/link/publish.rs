@@ -9,7 +9,7 @@ use beadroll_store::{
 };
 
 use super::helpers::TreeBatch;
-use super::{Link, segment_shaped};
+use super::{Link, attempt_shaped, segment_shaped};
 use crate::error::Error;
 use crate::link::write::BlobUse;
 
@@ -74,7 +74,13 @@ impl Link<'_> {
         self.save_memo();
         let remembered = self.hashed.len() - hashed < blobs.len();
         if !pending.is_empty() {
-            let place = relative(self.ws, &attempt_path(self.ws, pending));
+            let target = attempt_path(self.ws, pending);
+            let place = relative(self.ws, &target);
+            if !target.starts_with(&self.ws.events_dir) || !attempt_shaped(&place) {
+                return Err(Error::Validation(format!(
+                    "{place} is not a canonical journal attempt path"
+                )));
+            }
             blobs.insert(place, self.blob_of(encode_events(pending)?)?);
         }
         Ok((blobs, remembered))

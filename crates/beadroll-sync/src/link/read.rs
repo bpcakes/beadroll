@@ -1,5 +1,6 @@
 use std::ffi::OsStr;
 
+use beadroll_core::id::is_replica_id;
 use beadroll_core::text::{shell_quote, strip};
 use beadroll_git::{
     MAX_TREE_DEPTH, Object, Output, TreeEntry, TreeListError, TreeListing, WalkError,
@@ -138,8 +139,16 @@ impl Link<'_> {
                 path == "manifest.json" || segment_shaped(path) || attempt_shaped(path)
             })
         });
+        let collides_with_journal_dir = listing
+            .files
+            .iter()
+            .any(|entry| std::str::from_utf8(&entry.path).is_ok_and(is_reserved_journal_dir));
         self.known.listed_trees(listing.subtrees);
-        if listing.non_canonical || missing_events || collides_with_journal_file {
+        if listing.non_canonical
+            || missing_events
+            || collides_with_journal_file
+            || collides_with_journal_dir
+        {
             self.known.mark_non_canonical();
         }
         listing.files
@@ -153,6 +162,19 @@ impl Link<'_> {
                 Err(TreeListError::TooDeep) => return Err(self.remote_tree_too_deep(tip)),
                 Err(TreeListError::NoAnswer) => {}
             }
+        }
+        let commit_args = ["cat-file", "commit", tip].map(OsStr::new);
+        let commit = self.run(&commit_args)?;
+        if !commit.success() {
+            return Err(self.read_failed(tip, None, &commit_args, &commit)?);
+        }
+        let commit_object = Object {
+            oid: tip.to_owned(),
+            kind: "commit".to_owned(),
+            data: commit.stdout,
+        };
+        if !commit_object.matches_name() {
+            return Err(self.damage(&format!("commit {tip} does not hash to its name")));
         }
         let root_spec = format!("{tip}:");
         let root_args = [
@@ -251,6 +273,18 @@ impl Link<'_> {
         }
         let current = format!("{tip}^{{tree}}");
         self.git(&[OsStr::new("rev-parse"), current.as_ref()], None)
+    }
+}
+
+fn is_reserved_journal_dir(path: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    match parts.as_slice() {
+        [events] => *events == layout::EVENTS,
+        [events, replica] => *events == layout::EVENTS && is_replica_id(replica),
+        [events, replica, claims] => {
+            *events == layout::EVENTS && is_replica_id(replica) && *claims == layout::CLAIMS
+        }
+        _ => false,
     }
 }
 

@@ -1,6 +1,9 @@
+use std::path::Path;
+use std::process::Stdio;
+
 use beadroll_store::{Endpoint, REMOTE_REF, Workspace};
 use beadroll_sync::{Error, Link, PublishMode, PushOutcome, locked, synchronise};
-use beadroll_test_support::{Machine, executable, git, git_on_path, shell_quoted};
+use beadroll_test_support::{Machine, executable, git, git_command, git_on_path, shell_quoted};
 use rustix::io::Errno;
 use rustix::process::{WaitOptions, wait};
 
@@ -222,4 +225,130 @@ exec @git@ "$@"
         None,
     );
     assert_eq!(kept.trim(), published_tip);
+}
+
+#[test]
+fn publish_rejects_pending_attempts_with_non_canonical_or_escaping_replica_paths() {
+    use beadroll_test_support::events::{Event, id};
+    use beadroll_test_support::json;
+
+    let sandbox = sandbox();
+    let a = Machine::new(&sandbox, "a");
+    a.bead(["init", "--prefix", "ex"]);
+    let tip_before = git(
+        [
+            "--git-dir",
+            sandbox.origin().to_str().unwrap(),
+            "rev-parse",
+            "refs/beads/journal",
+        ],
+        None,
+    );
+    let ws = workspace(&a, sandbox.origin(), &[]);
+    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin())).unwrap();
+    let escaped = sandbox.root().join("escaped");
+    for bad_replica in [
+        "legacy-box",
+        "0000AA01",
+        "../escape",
+        escaped.to_str().unwrap(),
+    ] {
+        let forged = [Event::new(&id(1), "claim")
+            .replica(bad_replica)
+            .data(json!({"mode": "online", "generation": 1}))
+            .json()];
+        let err = locked(&ws, || {
+            let tip = link.fetch()?;
+            link.merge(tip.as_deref())?;
+            link.publish(tip.as_deref(), "claim", &forged, PublishMode::IfChanged)
+        })
+        .unwrap_err();
+        assert_eq!(err.code().as_str(), "VALIDATION", "{bad_replica}: {err}");
+    }
+    let tip_after = git(
+        [
+            "--git-dir",
+            sandbox.origin().to_str().unwrap(),
+            "rev-parse",
+            "refs/beads/journal",
+        ],
+        None,
+    );
+    assert_eq!(tip_after, tip_before);
+}
+
+fn plumbing_in(git_dir: &Path, args: &[&str], input: Option<&[u8]>) -> String {
+    let mut command = git_command();
+    command
+        .args(args)
+        .env("GIT_DIR", git_dir)
+        .env("GIT_AUTHOR_NAME", "bead")
+        .env("GIT_AUTHOR_EMAIL", "bead@localhost")
+        .env("GIT_COMMITTER_NAME", "bead")
+        .env("GIT_COMMITTER_EMAIL", "bead@localhost")
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().expect("git starts");
+    let pipe = child.stdin.take();
+    let output = std::thread::scope(|scope| {
+        if let (Some(mut pipe), Some(input)) = (pipe, input) {
+            scope.spawn(move || std::io::Write::write_all(&mut pipe, input));
+        }
+        child.wait_with_output().expect("git output")
+    });
+    assert!(
+        output.status.success(),
+        "git {}: {}",
+        args.join(" "),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .expect("utf-8 git output")
+        .trim()
+        .to_owned()
+}
+
+#[test]
+fn corrupted_local_commit_pointing_to_unsafe_tree_reports_sync_repo_damaged() {
+    let sandbox = sandbox();
+    let a = Machine::new(&sandbox, "a");
+    a.bead(["init", "--prefix", "ex"]);
+    let ws = workspace(&a, sandbox.origin(), &[]);
+    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin())).unwrap();
+    let tip = locked(&ws, || link.fetch()).unwrap().expect("fetched tip");
+
+    let sync_git = ws.dir.join("sync.git");
+    let blob = plumbing_in(&sync_git, &["hash-object", "-w", "--stdin"], Some(b"x\n"));
+    let raw_oid: Vec<u8> = (0..blob.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&blob[at..at + 2], 16).unwrap())
+        .collect();
+    let unsafe_raw = [b"100644 ../escape.jsonl\0".as_slice(), &raw_oid].concat();
+    let unsafe_tree = plumbing_in(
+        &sync_git,
+        &["hash-object", "-t", "tree", "--literally", "-w", "--stdin"],
+        Some(&unsafe_raw),
+    );
+    let forged_commit = plumbing_in(
+        &sync_git,
+        &["commit-tree", &unsafe_tree, "-m", "forged"],
+        None,
+    );
+    let loose = |sha: &str| sync_git.join("objects").join(&sha[..2]).join(&sha[2..]);
+    std::fs::remove_file(loose(&tip)).unwrap();
+    std::fs::copy(loose(&forged_commit), loose(&tip)).unwrap();
+
+    // Kept reader rejects mismatched commit and falls back; fallback must verify the commit
+    // bytes and report SYNC_REPO_DAMAGED instead of blaming the healthy remote.
+    let err = locked(&ws, || link.merge(Some(&tip))).unwrap_err();
+    assert_eq!(err.code().as_str(), "SYNC_REPO_DAMAGED", "{err}");
+    assert!(
+        err.to_string().contains("does not hash to its name"),
+        "{err}"
+    );
 }

@@ -2,8 +2,8 @@ use std::os::unix::fs::symlink;
 
 use beadroll_core::json::Object;
 use beadroll_store::{
-    Workspace, active_segment, append_events, encode_events, pending_dir, segment_files,
-    write_attempt_file,
+    Workspace, active_segment, append_events, attempt_path, encode_events, pending_dir,
+    segment_files, write_attempt_file,
 };
 use beadroll_test_support::events::{Event, id};
 use beadroll_test_support::json;
@@ -313,6 +313,26 @@ fn write_attempt_file_rejects_noncanonical_paths_under_events_while_allowing_pen
         let error = write_attempt_file(&ws, &bad, &claim).unwrap_err();
         assert_eq!(error.code().as_str(), expected_code, "{rel}: {error}");
         assert!(!bad.exists(), "{rel} must not be created");
+    }
+    let escaped_dir = root.path().join("outside");
+    let escaped_event = [Event::new(&id(1), "claim")
+        .replica(&escaped_dir.to_string_lossy())
+        .json()];
+    for bad in [
+        attempt_path(&ws, &escaped_event),
+        escaped_dir.join(format!("{}.json", id(1))),
+        ws.dir.join("other").join(format!("{}.json", id(1))),
+        pending_dir(&ws).join("sub").join(format!("{}.json", id(1))),
+        pending_dir(&ws).join("UPPER.json"),
+    ] {
+        let error = write_attempt_file(&ws, &bad, &claim).unwrap_err();
+        assert_eq!(
+            error.code().as_str(),
+            "VALIDATION",
+            "{}: {error}",
+            bad.display()
+        );
+        assert!(!bad.exists(), "{} must not be created", bad.display());
     }
     let pending = pending_dir(&ws).join(format!("{}.json", id(1)));
     write_attempt_file(&ws, &pending, &claim).unwrap();

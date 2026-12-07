@@ -2,7 +2,7 @@ mod inspect;
 
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use beadroll_core::id::is_replica_id;
 use beadroll_core::published::{is_attempt_file, is_segment_file};
@@ -161,24 +161,35 @@ pub(super) fn validated_replica_folder(ws: &Workspace, replica: &str) -> Result<
 }
 
 pub fn check_attempt_target(ws: &Workspace, path: &Path) -> Result<(), Error> {
-    let Ok(rel) = path.strip_prefix(&ws.events_dir) else {
-        return Ok(());
-    };
-    let components: Vec<&str> = rel
-        .iter()
-        .map(OsStr::to_str)
-        .collect::<Option<Vec<_>>>()
-        .ok_or_else(|| {
-            Error::Validation(format!(
-                "{} is not a canonical attempt path",
-                path.display()
-            ))
-        })?;
-    let [machine, claims, file] = components.as_slice() else {
-        return Err(Error::Validation(format!(
+    let invalid = || {
+        Error::Validation(format!(
             "{} is not a canonical attempt path",
             path.display()
-        )));
+        ))
+    };
+    if let Ok(rel) = path.strip_prefix(super::pending_dir(ws)) {
+        let mut parts = rel.components();
+        let Some(Component::Normal(file)) = parts.next() else {
+            return Err(invalid());
+        };
+        if parts.next().is_some() || !file.to_str().is_some_and(is_attempt_file) {
+            return Err(invalid());
+        }
+        return Ok(());
+    }
+    let Ok(rel) = path.strip_prefix(&ws.events_dir) else {
+        return Err(invalid());
+    };
+    let components: Vec<&str> = rel
+        .components()
+        .map(|part| match part {
+            Component::Normal(name) => name.to_str(),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(invalid)?;
+    let [machine, claims, file] = components.as_slice() else {
+        return Err(invalid());
     };
     if !is_replica_id(machine) {
         return Err(Error::Identity(format!(
@@ -186,10 +197,7 @@ pub fn check_attempt_target(ws: &Workspace, path: &Path) -> Result<(), Error> {
         )));
     }
     if *claims != layout::CLAIMS || !is_attempt_file(file) {
-        return Err(Error::Validation(format!(
-            "{} is not a canonical attempt path",
-            path.display()
-        )));
+        return Err(invalid());
     }
     if check_exact_entry(&ws.events_dir, machine)? == EntryPresence::Absent {
         return Ok(());
