@@ -1,15 +1,30 @@
 use std::os::unix::ffi::OsStrExt as _;
 
 use beadroll_core::code::Code;
+use beadroll_core::json::Value;
 use beadroll_core::text::printed_text;
 use beadroll_store::ViewError;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Retryability {
+    Retryable,
+    NotRetryable,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct FailureMeta {
+    pub(crate) details: Option<Value>,
+    pub(crate) retryable: Option<Retryability>,
+    pub(crate) hint: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Failure {
     pub(crate) code: Code,
     pub(crate) message: String,
     pub(crate) raw: Option<Vec<u8>>,
     pub(crate) after: Option<String>,
+    pub(crate) meta: Option<Box<FailureMeta>>,
 }
 
 impl Failure {
@@ -19,7 +34,35 @@ impl Failure {
             message: message.into(),
             raw: None,
             after: None,
+            meta: None,
         }
+    }
+
+    pub(crate) fn with_details(mut self, details: Value) -> Failure {
+        self.meta.get_or_insert_with(Default::default).details = Some(details);
+        self
+    }
+
+    pub(crate) fn with_hint(mut self, hint: impl Into<String>) -> Failure {
+        self.meta.get_or_insert_with(Default::default).hint = Some(hint.into());
+        self
+    }
+
+    pub(crate) fn with_retryable(mut self, retryable: Retryability) -> Failure {
+        self.meta.get_or_insert_with(Default::default).retryable = Some(retryable);
+        self
+    }
+
+    pub(crate) fn details(&self) -> Option<&Value> {
+        self.meta.as_deref().and_then(|m| m.details.as_ref())
+    }
+
+    pub(crate) fn retryable(&self) -> Option<Retryability> {
+        self.meta.as_deref().and_then(|m| m.retryable)
+    }
+
+    pub(crate) fn hint(&self) -> Option<&str> {
+        self.meta.as_deref().and_then(|m| m.hint.as_deref())
     }
 
     pub(crate) fn usage(message: impl Into<Vec<u8>>, after: impl Into<String>) -> Failure {
@@ -38,6 +81,7 @@ impl Failure {
                 message: String::from_utf8_lossy(error.as_bytes()).into_owned(),
                 raw: Some(error.into_bytes()),
                 after: None,
+                meta: None,
             },
         }
     }
@@ -72,7 +116,29 @@ impl From<beadroll_sync::Error> for Failure {
             beadroll_sync::Error::IoContext { context, source } => {
                 os_failure(Some(context), &source)
             }
-            error => Failure::new(error.code(), error.to_string()),
+            error => {
+                let code = error.code();
+                let mut failure = Failure::new(code, error.to_string());
+                match code {
+                    Code::RemoteUnreachable => {
+                        failure = failure.with_retryable(Retryability::Retryable).with_hint(
+                            "retry when the remote is reachable, or use --offline for local writes",
+                        );
+                    }
+                    Code::SyncConflict => {
+                        failure = failure
+                            .with_retryable(Retryability::Retryable)
+                            .with_hint("the remote ref moved concurrently; retry the command");
+                    }
+                    Code::Unresolved => {
+                        failure = failure
+                            .with_retryable(Retryability::Retryable)
+                            .with_hint("run `bead sync` to settle pending ownership attempts");
+                    }
+                    _ => {}
+                }
+                failure
+            }
         }
     }
 }

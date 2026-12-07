@@ -14,8 +14,8 @@ use beadroll_store::view_outline;
 use beadroll_sync::writing_spent;
 
 use super::{
-    Context, Failure, IssueRef, Line, Lookup, Outcome, TextValidity, Tone, arg_text, edge_data,
-    encodable, need_tracker, remove_edge, row,
+    Context, Failure, IssueRef, Line, Lookup, Outcome, Retryability, TextValidity, Tone, arg_text,
+    edge_data, encodable, need_tracker, remove_edge, row,
 };
 
 struct CyclesResult {
@@ -257,6 +257,27 @@ fn closes_a_loop(st: &State, issue: &Issue, target: &Issue, kind: &str) -> bool 
     }
 }
 
+fn cycle_failure(st: &State, issue: &Issue, target: &Issue) -> Failure {
+    let mut cycle = vec![issue.key().to_owned()];
+    if let Some(path) = st.wait_path(target.uid(), issue.uid()) {
+        cycle.extend(path);
+    } else {
+        cycle.push(target.key().to_owned());
+        cycle.push(issue.key().to_owned());
+    }
+    let details = Fields::new().with("cycle", cycle).into_value();
+    Failure::new(
+        Code::Cycle,
+        format!(
+            "{} -> {} would create a dependency cycle",
+            issue.key(),
+            target.key()
+        ),
+    )
+    .with_details(details)
+    .with_retryable(Retryability::NotRetryable)
+}
+
 fn change(
     ctx: &Context<'_>,
     action: Action,
@@ -290,14 +311,7 @@ fn change(
                 let kind = kind.as_deref().unwrap_or(BLOCKS);
                 let looped = closes_a_loop(st, issue, target, kind);
                 if issue.uid() == target.uid() || looped {
-                    return Err(Failure::new(
-                        Code::Cycle,
-                        format!(
-                            "{} -> {} would create a dependency cycle",
-                            issue.key(),
-                            target.key()
-                        ),
-                    ));
+                    return Err(cycle_failure(st, issue, target));
                 }
                 let edge = edge_data(&target.uid().to_string(), kind);
                 tx.emit(OpName::DepAdd, Some(&uid), edge, None)?;

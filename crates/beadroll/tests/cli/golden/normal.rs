@@ -35,6 +35,7 @@ impl Normaliser {
             text = text.replace(&root, "<ROOT>");
         }
         text = minutes_replaced(&text);
+        text = idle_replaced(&text);
         let bytes = text.as_bytes();
         let mut out = String::with_capacity(text.len());
         let mut at = 0;
@@ -74,6 +75,25 @@ fn minutes_replaced(text: &str) -> String {
         let digits = after.bytes().take_while(u8::is_ascii_digit).count();
         out.push_str(if digits > 0 { "<MINUTES>" } else { "" });
         rest = &after[digits..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn idle_replaced(text: &str) -> String {
+    const PREFIX: &str = "idle ";
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(PREFIX) {
+        let (before, after) = rest.split_at(at + PREFIX.len());
+        out.push_str(before);
+        let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+        if digits > 0 && after.as_bytes().get(digits) == Some(&b'm') {
+            out.push_str("<MINUTES>m");
+            rest = &after[digits + 1..];
+        } else {
+            rest = after;
+        }
     }
     out.push_str(rest);
     out
@@ -179,6 +199,11 @@ fn idle_minutes_become_a_placeholder() {
         assert_eq!(
             minutes_replaced(&line),
             "{\"id\": \"ex-1\", \"idle_minutes\": <MINUTES>}"
+        );
+        let peer = format!("ow-2 (codex:a@m, main, idle {minutes}m)");
+        assert_eq!(
+            idle_replaced(&peer),
+            "ow-2 (codex:a@m, main, idle <MINUTES>m)"
         );
     }
 }

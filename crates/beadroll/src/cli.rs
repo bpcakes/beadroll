@@ -9,6 +9,7 @@ mod paint;
 mod parse;
 mod recap;
 mod report;
+mod schema;
 mod spec;
 mod standing;
 mod tempdir;
@@ -21,8 +22,9 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use args::{
-    comment_args, create_args, import_mode, init_args, list_args, lookup, network, ownership_args,
-    ready_args, remote, transition_args, update_args,
+    blocked_args, claim_args, comment_args, context_args, create_args, diff_args, import_mode,
+    init_args, list_args, log_args, lookup, network, ownership_args, ready_args, remote,
+    resolve_args, search_args, show_args, stats_args, transition_args, tree_args, update_args,
 };
 use beadroll_core::code::Code;
 use beadroll_core::json::{self, Format, Value};
@@ -37,8 +39,7 @@ use spec::Scope;
 
 use crate::cli::paint::Color;
 use crate::commands::{
-    self, Context, Delivered, Failure, Held, Line, Outcome, OutputMode, SearchScope, Tone,
-    Transition, VERSION,
+    self, Context, Delivered, Failure, Held, Line, Outcome, OutputMode, Tone, Transition, VERSION,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -299,7 +300,10 @@ fn execute(
     let actor = detect_actor(&settings, request.name.as_deref(), &|| {
         nearest_harness(std::os::unix::process::parent_id(), &run_ps)
     });
-    if let Some(problem) = actor.problem().filter(|_| ns.spec.name != "help") {
+    if let Some(problem) = actor
+        .problem()
+        .filter(|_| !matches!(ns.spec.name, "help" | "schema"))
+    {
         return Err(Failure::new(Code::Validation, problem));
     }
     let mut dispatched = match &ws {
@@ -436,19 +440,14 @@ fn dispatch(ctx: &Context<'_>, ns: &Namespace) -> Result<Dispatched, Failure> {
         "close" => commands::transition(ctx, Transition::Close, &transition_args(ns))?,
         "reopen" => commands::transition(ctx, Transition::Reopen, &transition_args(ns))?,
         "delete" => commands::transition(ctx, Transition::Delete, &transition_args(ns))?,
-        "show" => commands::show(ctx, ns.texts("ids"), lookup(ns))?,
+        "show" => commands::show(ctx, &show_args(ns))?,
+        "context" => commands::context(ctx, &context_args(ns))?,
         "list" => commands::list(ctx, &list_args(ns))?,
         "ready" => commands::ready(ctx, &ready_args(ns))?,
-        "blocked" => commands::blocked(ctx)?,
-        "search" => commands::search(
-            ctx,
-            ns.text("query").unwrap_or_default(),
-            if ns.flag("all") {
-                SearchScope::All
-            } else {
-                SearchScope::Open
-            },
-        )?,
+        "blocked" => commands::blocked(ctx, &blocked_args(ns))?,
+        "tree" => commands::tree(ctx, &tree_args(ns))?,
+        "stats" => commands::stats(ctx, &stats_args(ns))?,
+        "search" => commands::search(ctx, &search_args(ns))?,
         "dep" => commands::dep(
             ctx,
             ns.texts("words"),
@@ -461,14 +460,17 @@ fn dispatch(ctx: &Context<'_>, ns: &Namespace) -> Result<Dispatched, Failure> {
             lookup(ns),
         )?,
         "comments" => commands::comments(ctx, &comment_args(ns))?,
+        "conflicts" => commands::conflicts(ctx)?,
+        "resolve" => commands::resolve_conflict(ctx, &resolve_args(ns))?,
         "lint" => commands::lint(ctx)?,
         "sync" => commands::sync(ctx, remote.as_ref())?,
-        "log" => commands::log(ctx, ns.text("key"), ns.int("limit"), lookup(ns))?,
+        "diff" => commands::diff(ctx, &diff_args(ns))?,
+        "log" => commands::log(ctx, &log_args(ns))?,
         "info" => commands::info(ctx)?,
         "machines" => commands::machines(ctx, ns.text("name"))?,
         "claims" => commands::claims(ctx, real_seconds(&ctx.ws.settings.clock))?,
-        "claim" if ns.flag("next") => commands::claim_next(ctx, &ownership_args(ns))?,
-        "claim" => commands::claim(ctx, &ownership_args(ns))?,
+        "claim" if ns.flag("next") => commands::claim_next(ctx, &claim_args(ns))?,
+        "claim" => commands::claim(ctx, &claim_args(ns))?,
         "takeover" => commands::takeover(ctx, &ownership_args(ns))?,
         "release" => commands::release(ctx, &ownership_args(ns))?,
         other => return Err(Failure::new(Code::Usage, format!("no command {other}"))),

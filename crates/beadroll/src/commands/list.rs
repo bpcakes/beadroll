@@ -1,27 +1,56 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsString;
 
+use beadroll_core::code::Code;
 use beadroll_core::event::status;
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Int, Value};
-use beadroll_core::query::Readiness;
+use beadroll_core::query::{IssueLeverage, Leverage, Readiness, SortOrder};
 use beadroll_core::state::{Issue, State};
-use beadroll_store::view_outline;
+use beadroll_store::{Label, replica_id, view_outline};
 
 use super::args::TextValidity;
-use super::select::{IdFilter, matching, nothing_ready};
+use super::select::{ClaimFilter, IdFilter, matching, nothing_ready, slice_window};
 use super::statuses::filterable;
 use super::{
-    Context, Failure, Filters, IssueRef, Lookup, Outcome, OutputMode, first, listed, need_tracker,
-    parse_uid_arg, say_not_shown, select, split_args, split_comma_operands,
+    Context, Failure, Filters, IssueRef, Line, Lookup, Outcome, OutputMode, Tone, first, listed,
+    need_tracker, parse_fields, parse_sort, parse_uid_arg, project_value, row, say_not_shown,
+    split_args, split_comma_operands,
 };
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum UncontestedMode {
+    #[default]
+    All,
+    Uncontested,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ClaimScope {
+    #[default]
+    Any,
+    Mine,
+    Unclaimed,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ConflictedMode {
+    #[default]
+    Any,
+    Only,
+}
 
 pub(crate) struct FilterArgs {
     pub(crate) issue_type: Vec<OsString>,
     pub(crate) label: Vec<OsString>,
+    pub(crate) exclude_label: Vec<OsString>,
     pub(crate) priority: Option<OsString>,
+    pub(crate) max_priority: Option<OsString>,
     pub(crate) assignee: Option<OsString>,
     pub(crate) limit: Int,
+    pub(crate) sort: Option<OsString>,
+    pub(crate) uncontested: UncontestedMode,
+    pub(crate) fields: Vec<OsString>,
 }
 
 impl Default for FilterArgs {
@@ -29,9 +58,14 @@ impl Default for FilterArgs {
         FilterArgs {
             issue_type: Vec::new(),
             label: Vec::new(),
+            exclude_label: Vec::new(),
             priority: None,
+            max_priority: None,
             assignee: None,
             limit: Int::from(0),
+            sort: None,
+            uncontested: UncontestedMode::All,
+            fields: Vec::new(),
         }
     }
 }
@@ -43,6 +77,10 @@ pub(crate) struct ListArgs {
     pub(crate) title_contains: Option<OsString>,
     pub(crate) id: Vec<OsString>,
     pub(crate) parent: Option<OsString>,
+    pub(crate) subtree: Option<OsString>,
+    pub(crate) claim: ClaimScope,
+    pub(crate) conflicted: ConflictedMode,
+    pub(crate) offset: Int,
     pub(crate) filters: FilterArgs,
     pub(crate) lookup: Lookup,
 }
@@ -61,8 +99,8 @@ pub(crate) struct ReadyScope {
 }
 
 impl ReadyScope {
-    pub(crate) fn beneath(root: Option<IssueRef>) -> ReadyScope {
-        ReadyScope { root, parent: None }
+    pub(crate) fn beneath(root: Option<IssueRef>, parent: Option<IssueRef>) -> ReadyScope {
+        ReadyScope { root, parent }
     }
 
     fn parse(args: &ReadyArgs) -> Result<ReadyScope, Failure> {
@@ -77,6 +115,7 @@ impl ReadyScope {
 pub(crate) struct Ready<'s> {
     pub(crate) items: Vec<&'s Issue>,
     pub(crate) otherwise: NothingReady<'s>,
+    pub(crate) sort: SortOrder,
 }
 
 pub(crate) struct NothingReady<'s> {
@@ -116,7 +155,7 @@ fn values(given: &[OsString]) -> (Vec<String>, TextValidity) {
     (kept, valid)
 }
 
-fn filters(
+pub(crate) fn build_filters(
     status: &[OsString],
     args: &FilterArgs,
     title_contains: Option<&OsString>,
@@ -150,6 +189,7 @@ fn filters(
         }
     };
     let (label, labels_valid) = values(&args.label);
+    let (exclude_label, _) = values(&args.exclude_label);
     let single = |value: Option<&OsString>| match value.map(|v| v.to_str()) {
         None => (None, false),
         Some(Some(text)) => (Some(text.to_owned()), false),
@@ -161,7 +201,9 @@ fn filters(
         status,
         issue_type,
         label,
+        exclude_label,
         priority: args.priority.clone(),
+        max_priority: args.max_priority.clone(),
         assignee,
         title_contains,
         id,
@@ -196,12 +238,30 @@ impl From<ListResult> for Value {
 }
 
 pub(crate) fn list(ctx: &Context<'_>, args: &ListArgs) -> Result<Outcome, Failure> {
+    if args.offset.as_i128() < 0 {
+        return Err(Failure::new(
+            Code::Validation,
+            "--offset cannot be negative",
+        ));
+    }
+    let sort = parse_sort(args.filters.sort.as_deref())?;
+    let projected = parse_fields(&args.filters.fields)?;
     let parent = args.lookup.parse_optional(args.parent.as_deref())?;
+    let subtree = args.lookup.parse_optional(args.subtree.as_deref())?;
+    let claim = match args.claim {
+        ClaimScope::Any => ClaimFilter::Any,
+        ClaimScope::Unclaimed => ClaimFilter::Unclaimed,
+        ClaimScope::Mine => {
+            let replica = replica_id(&ctx.ws.settings)?;
+            ClaimFilter::Mine(ctx.actor.label(replica.as_deref().unwrap_or("?")))
+        }
+    };
     let filters = Filters {
         all: args.all,
         deferred: args.deferred,
         parent,
-        ..filters(
+        claim,
+        ..build_filters(
             &args.status,
             &args.filters,
             args.title_contains.as_ref(),
@@ -212,46 +272,119 @@ pub(crate) fn list(ctx: &Context<'_>, args: &ListArgs) -> Result<Outcome, Failur
     let st = view_outline(ctx.ws)?;
     need_tracker(&st)?;
     filterable(&st, &filters.status)?;
-    let items = select(&st, &filters)?;
+    let beneath = match &subtree {
+        Some(root) => Some(st.descendants(root.resolve(&st)?.uid())),
+        None => None,
+    };
+    let mut items: Vec<&Issue> = matching(&st, &filters)?
+        .into_iter()
+        .filter(|i| beneath.as_ref().is_none_or(|set| set.contains(&i.uid())))
+        .filter(|i| args.conflicted == ConflictedMode::Any || !st.disputed_fields(i).is_empty())
+        .collect();
+    sort_items(&st, &mut items, sort);
     let total = items.len();
     let limit = &args.filters.limit;
-    let (shown, left_out) = first(items, limit);
+    let (shown, left_out, offset) = slice_window(items, &args.offset, limit);
     let mut listed = listed(&st, &shown, "No issues");
     say_not_shown(&mut listed.lines, shown.len(), left_out, "issue", "issues");
-    let result = ListResult {
+    let has_more = (offset as usize).saturating_add(shown.len()) < total;
+    let result = Value::from(ListResult {
         issues: listed.issues,
         total,
         limit: limit.clone(),
-        offset: 0,
-        has_more: shown.len() < total,
+        offset,
+        has_more,
+    });
+    let value = match projected.as_deref() {
+        Some(fields) => project_value(result, fields),
+        None => result,
     };
-    Ok(Outcome::new(result, listed.lines).answered_from(st))
+    Ok(Outcome::new(value, listed.lines).answered_from(st))
 }
 
 pub(crate) fn ready(ctx: &Context<'_>, args: &ReadyArgs) -> Result<Outcome, Failure> {
+    let projected = parse_fields(&args.filters.fields)?;
     let scope = ReadyScope::parse(args)?;
+    let replica = replica_id(&ctx.ws.settings)?;
+    let me = ctx.actor.label(replica.as_deref().unwrap_or("?"));
     let st = view_outline(ctx.ws)?;
     need_tracker(&st)?;
-    let listed = {
-        let Ready { items, otherwise } = ready_in(&st, &scope, &args.filters)?;
-        let nothing = if items.is_empty() {
-            otherwise.line(ctx.output)?
-        } else {
-            String::new()
-        };
-        let (items, left_out) = first(items, &args.filters.limit);
-        let mut listed = listed(&st, &items, &nothing);
-        say_not_shown(&mut listed.lines, items.len(), left_out, "issue", "issues");
-        listed
+    let Ready {
+        items,
+        otherwise,
+        sort,
+    } = ready_in(&st, &scope, &args.filters, Some(&me))?;
+    let nothing = if items.is_empty() {
+        otherwise.line(ctx.output)?
+    } else {
+        String::new()
     };
-    Ok(Outcome::new(Value::Array(listed.issues), listed.lines).answered_from(st))
+    let (items, left_out) = first(items, &args.filters.limit);
+    let (issues, mut lines) = format_ready(&st, &items, sort, &nothing);
+    say_not_shown(&mut lines, items.len(), left_out, "issue", "issues");
+    let value = match projected.as_deref() {
+        Some(fields) => project_value(Value::Array(issues), fields),
+        None => Value::Array(issues),
+    };
+    Ok(Outcome::new(value, lines).answered_from(st))
+}
+
+fn format_ready(
+    st: &State,
+    items: &[&Issue],
+    sort: SortOrder,
+    empty: &str,
+) -> (Vec<Value>, Vec<Line>) {
+    if !matches!(sort, SortOrder::Leverage | SortOrder::EpicFinish) {
+        let listed = listed(st, items, empty);
+        return (listed.issues, listed.lines);
+    }
+    let leverage = st.leverage();
+    let mut values = Vec::with_capacity(items.len());
+    let mut lines = Vec::with_capacity(items.len());
+    for issue in items {
+        let info = leverage.of(issue);
+        let mut line = row(st, issue);
+        if let Some(tag) = leverage_tag(issue, &info) {
+            line.push(Tone::Dim, format!("  [{tag}]"));
+        }
+        lines.push(line);
+        values.push(
+            st.brief(issue)
+                .into_fields()
+                .with("leverage", Value::from(&info))
+                .into_value(),
+        );
+    }
+    if lines.is_empty() {
+        lines.push(empty.into());
+    }
+    (values, lines)
+}
+
+pub(crate) fn leverage_tag(issue: &Issue, info: &IssueLeverage) -> Option<String> {
+    let mut parts = Vec::new();
+    if info.effective_priority < issue.priority() {
+        parts.push(format!("eff P{}", info.effective_priority));
+    }
+    if info.unblocks_now > 0 {
+        parts.push(format!("unblocks {}", info.unblocks_now));
+    } else if info.unblocks_transitive > 0 {
+        parts.push(format!("downstream {}", info.unblocks_transitive));
+    }
+    if let Some(remaining) = info.epic_remaining {
+        parts.push(format!("{remaining} left in epic"));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 pub(crate) fn ready_in<'s>(
     st: &'s State,
     scope: &ReadyScope,
     args: &FilterArgs,
+    me: Option<&Label>,
 ) -> Result<Ready<'s>, Failure> {
+    let sort = parse_sort(args.sort.as_deref())?;
     let beneath = match &scope.root {
         Some(root) => Some(st.descendants(root.resolve(st)?.uid())),
         None => None,
@@ -259,22 +392,68 @@ pub(crate) fn ready_in<'s>(
     let filters = Filters {
         status: vec![status::OPEN.to_owned()],
         parent: scope.parent.clone(),
-        ..filters(&[], args, None, &[], Lookup::Key)?
+        ..build_filters(&[], args, None, &[], Lookup::Key)?
+    };
+    let contested = if args.uncontested == UncontestedMode::Uncontested {
+        contested_epics(st, me)
+    } else {
+        HashSet::new()
     };
     let held = st.readiness();
-    let items: Vec<_> = {
+    let mut items: Vec<&Issue> = {
         let within = |uid| beneath.as_ref().is_none_or(|b| b.contains(&uid));
-        select(st, &filters)?
+        matching(st, &filters)?
             .into_iter()
             .filter(|i| within(i.uid()))
             .filter(|i| st.is_ready(&held, i))
+            .filter(|i| {
+                contested.is_empty()
+                    || !st
+                        .ancestor_epics(i.uid())
+                        .iter()
+                        .any(|epic| contested.contains(&epic.uid()))
+            })
             .collect()
     };
+    sort_items(st, &mut items, sort);
     let otherwise = NothingReady {
         st,
         held,
         beneath,
         filters,
     };
-    Ok(Ready { items, otherwise })
+    Ok(Ready {
+        items,
+        otherwise,
+        sort,
+    })
+}
+
+fn sort_items(st: &State, items: &mut [&Issue], sort: SortOrder) {
+    match sort {
+        SortOrder::Priority => beadroll_core::query::sort_for_listing(items),
+        _ => {
+            let leverage: Leverage<'_> = st.leverage();
+            leverage.sort(items, sort);
+        }
+    }
+}
+
+fn contested_epics(st: &State, me: Option<&Label>) -> HashSet<EventId> {
+    let mut contested = HashSet::new();
+    for issue in st.issues().filter(|i| !st.is_done(i)) {
+        let held_by_other = issue
+            .claim()
+            .is_some_and(|c| me.is_none_or(|own| !own.is(&c.owner)))
+            || issue
+                .provisional_claims()
+                .iter()
+                .any(|p| me.is_none_or(|own| !own.is(&p.owner)));
+        if held_by_other {
+            for epic in st.ancestor_epics(issue.uid()) {
+                contested.insert(epic.uid());
+            }
+        }
+    }
+    contested
 }

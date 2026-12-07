@@ -10,12 +10,12 @@ use beadroll_core::op::OpName;
 use beadroll_core::query::{GraphChange, OtherParents};
 use beadroll_core::state::{Issue, State};
 use beadroll_core::text::str_of;
-use beadroll_core::view::Detail;
 use beadroll_store::Label;
 use beadroll_sync::{Accepted, CoordinatedOrigin, Emitter, NetworkMode};
 
 use super::ownership::{blocked_notes, map_details, retire_on_delivery, still_held_or_retire};
 use super::publish::{Published, publish_first};
+use super::show::ShownItem;
 use super::{
     AnswerPolicy, ContentArgs, Context, Failure, IssueRef, Line, Lookup, Outcome, Payload,
     StatusOf, Tone, arg_texts, coordinated_view, edge_data, encodable, ended_by, field_args,
@@ -46,14 +46,14 @@ pub(crate) struct UpdateArgs {
 }
 
 struct UpdatedItem<'a> {
-    detail: Detail,
+    shown: ShownItem,
     unchanged: Option<&'static str>,
     unpublished: Option<&'a str>,
 }
 
 impl From<UpdatedItem<'_>> for Value {
     fn from(item: UpdatedItem<'_>) -> Value {
-        item.detail
+        item.shown
             .into_fields()
             .with_some("unchanged", item.unchanged)
             .with_some("unpublished", item.unpublished)
@@ -230,17 +230,17 @@ fn answer(st: &State, targets: &[IssueRef], mut options: Answer<'_>) -> Result<O
     let unchanged = (options.kind == UpdateKind::Empty).then_some("nothing to update was given");
     let mut lines = Vec::with_capacity(targets.len());
     let mut blocked = Vec::new();
-    let result = map_details(st, targets, |detail| {
+    let result = map_details(st, targets, |shown| {
         lines.push(Line::from(issue_line(
             done,
-            &detail.id,
-            &detail.title_text(),
+            &shown.detail.id,
+            &shown.detail.title_text(),
         )));
-        if options.show_blocked == BlockedNotes::Show && detail.blocked {
-            blocked.push(detail.id.clone());
+        if options.show_blocked == BlockedNotes::Show && shown.detail.blocked {
+            blocked.push(shown.detail.id.clone());
         }
         Value::from(UpdatedItem {
-            detail,
+            shown,
             unchanged,
             unpublished: options.warning,
         })

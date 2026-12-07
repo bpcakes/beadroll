@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ffi::{OsStr, OsString};
 
 use beadroll_core::code::Code;
@@ -6,7 +6,9 @@ use beadroll_core::event::{Field, status};
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Object, Value};
 use beadroll_core::op::OpName;
+use beadroll_core::query::{EpicProgress, SortOrder};
 use beadroll_core::state::{Issue, State};
+use beadroll_core::text::str_of;
 use beadroll_core::view::Brief;
 use beadroll_store::{Label, view_outline};
 use beadroll_sync::{NetworkMode, Tx, writing_spent};
@@ -16,6 +18,8 @@ use super::{
     Context, Failure, IssueRef, Line, Lookup, Outcome, Payload, Tone, encodable, ended_by,
     issue_line, issue_not_found, need_tracker, refuse_foreign_claim, texts_in,
 };
+
+const UNBLOCKED_NAMED: usize = 5;
 
 pub(crate) struct TransitionArgs {
     pub(crate) ids: Vec<OsString>,
@@ -51,6 +55,8 @@ struct TransitionItem {
     unpublished: Option<String>,
     superseded: Option<String>,
     unchanged: Option<String>,
+    unblocked: Vec<Brief>,
+    epic_progress: Vec<EpicProgress>,
 }
 
 impl From<TransitionItem> for Value {
@@ -60,6 +66,8 @@ impl From<TransitionItem> for Value {
             .with_some("unpublished", item.unpublished)
             .with_some("superseded", item.superseded)
             .with_some("unchanged", item.unchanged)
+            .with_non_empty("unblocked", item.unblocked)
+            .with_non_empty("epic_progress", item.epic_progress)
             .into_value()
     }
 }
@@ -70,6 +78,8 @@ struct WrittenTransition {
     named: Vec<NamedClaim>,
     unchanged: Vec<bool>,
     plan: Plan,
+    unblocked: Vec<Brief>,
+    epic_progress: Vec<EpicProgress>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -169,6 +179,9 @@ pub(crate) fn transition(
             Line::from(left_as_they_are(written.plan.left.len())),
         );
     }
+    if op == Transition::Close {
+        append_close_feedback(&mut lines, &written.unblocked, &written.epic_progress);
+    }
     let outcome = Outcome::new(written.items, lines);
     let outcome = match spent {
         Some(spent) => outcome.wrote_in(spent),
@@ -189,6 +202,7 @@ fn write_transition(
     let me = ctx.actor.label(tx.replica());
     let st = tx.state()?;
     need_tracker(st)?;
+    let before_ready = (op == Transition::Close).then(|| st.ready_uids());
     let mut plan = plan(st, targets, args)?;
     if args.recursive && !args.force {
         let subtree: Vec<EventId> = plan.issues.iter().chain(&plan.left).copied().collect();
@@ -230,13 +244,24 @@ fn write_transition(
     if let Some(failure) = failure.or_else(|| plan.unknown.take()) {
         return Err(failure);
     }
-    let items = items_of(tx.state()?, &plan.issues)?;
+    let after_st = tx.state()?;
+    let (unblocked, epic_progress) = match before_ready {
+        Some(before) => close_effects(after_st, &before, &plan.issues),
+        None => (Vec::new(), Vec::new()),
+    };
+    let mut items = items_of(after_st, &plan.issues)?;
+    if let Some(last) = items.last_mut() {
+        last.unblocked = unblocked.clone();
+        last.epic_progress = epic_progress.clone();
+    }
     Ok(WrittenTransition {
         items,
         ended: decided.ended,
         named: decided.named,
         unchanged: decided.unchanged,
         plan,
+        unblocked,
+        epic_progress,
     })
 }
 
@@ -357,6 +382,8 @@ fn items_of(st: &State, issues: &[EventId]) -> Result<Vec<TransitionItem>, Failu
                 unpublished: None,
                 superseded: None,
                 unchanged: None,
+                unblocked: Vec::new(),
+                epic_progress: Vec::new(),
             })
         })
         .collect()
@@ -452,4 +479,66 @@ fn superseded(
         }
     }
     Ok(())
+}
+
+fn close_effects(
+    st: &State,
+    before_ready: &HashSet<EventId>,
+    closed: &[EventId],
+) -> (Vec<Brief>, Vec<EpicProgress>) {
+    let closed_set: HashSet<EventId> = closed.iter().copied().collect();
+    let leverage = st.leverage();
+    let readiness = leverage.readiness();
+    let mut newly_ready: Vec<&Issue> = st
+        .issues()
+        .filter(|issue| {
+            !closed_set.contains(&issue.uid())
+                && !before_ready.contains(&issue.uid())
+                && st.is_ready(readiness, issue)
+        })
+        .collect();
+    leverage.sort(&mut newly_ready, SortOrder::Leverage);
+    let unblocked: Vec<Brief> = newly_ready.into_iter().map(|i| st.brief(i)).collect();
+    let mut epic_uids: BTreeSet<EventId> = BTreeSet::new();
+    for &uid in closed {
+        for epic in st.ancestor_epics(uid) {
+            if !closed_set.contains(&epic.uid()) && !st.is_done(epic) {
+                epic_uids.insert(epic.uid());
+            }
+        }
+    }
+    let mut epics: Vec<EpicProgress> = epic_uids
+        .into_iter()
+        .filter_map(|uid| st.epic_progress_of(uid, readiness))
+        .collect();
+    epics.sort_by(|a, b| a.id.cmp(&b.id));
+    (unblocked, epics)
+}
+
+fn append_close_feedback(
+    lines: &mut Vec<Line>,
+    unblocked: &[Brief],
+    epic_progress: &[EpicProgress],
+) {
+    if !unblocked.is_empty() {
+        let mut names: Vec<String> = unblocked
+            .iter()
+            .take(UNBLOCKED_NAMED)
+            .map(|b| format!("{} [P{}] {}", b.id, str_of(&b.priority), b.title_text()))
+            .collect();
+        let extra = unblocked.len().saturating_sub(UNBLOCKED_NAMED);
+        if extra > 0 {
+            names.push(format!("and {extra} more"));
+        }
+        lines.push(Line::from(format!(
+            "Unblocked (now ready): {}",
+            names.join(", ")
+        )));
+    }
+    for epic in epic_progress.iter().filter(|e| e.ready_to_close()) {
+        lines.push(Line::from(format!(
+            "Epic {}: all {} children done — ready to close ({})",
+            epic.id, epic.total, epic.title
+        )));
+    }
 }

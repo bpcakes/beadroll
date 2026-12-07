@@ -1,0 +1,349 @@
+use std::process::Command;
+
+use beadroll_test_support::{Json, Machine, Sandbox, code, git, json_id, json_ids, parse_json};
+
+fn init_machine(sandbox: &Sandbox, name: &str) -> Machine {
+    let m = Machine::new(sandbox, name);
+    m.bead(["init", "--prefix", "ex"]);
+    m
+}
+
+fn create(m: &Machine, args: &[&str]) -> String {
+    let mut full = vec!["create"];
+    full.extend_from_slice(args);
+    json_id(&m.bead(full).expect("create succeeds"))
+}
+
+fn git_in(m: &Machine, args: &[&str]) -> String {
+    let id = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+    git(id.iter().chain(args), Some(m.checkout()))
+        .trim()
+        .to_owned()
+}
+
+#[test]
+fn prime_reports_branch_match_active_peers_anomalies_epics_top_ready_cursor_compact_and_sync() {
+    let sandbox = crate::sandbox();
+    let a = init_machine(&sandbox, "a");
+    let b = Machine::new(&sandbox, "b");
+    let epic = create(&a, &["Core epic", "-t", "epic", "-p", "1"]);
+    let branch_task = create(&a, &["Work on feature", "--parent", &epic, "-p", "1"]);
+    let peer_task = create(&a, &["Peer work", "--parent", &epic, "-p", "2"]);
+    let ready_task = create(&a, &["Ready work", "--parent", &epic, "-p", "1"]);
+    a.bead(["sync"]);
+    b.bead(["sync"]);
+
+    git_in(&a, &["checkout", "-q", "-b", "feat/work"]);
+    a.bead(["claim", &branch_task]);
+    a.bead(["release", &branch_task, "-r", "pausing"]);
+
+    b.bead(["claim", &peer_task]);
+    let peer_only = create(&b, &["Created on B"]);
+    b.bead(["sync"]);
+
+    let before_sync = a.bead(["prime"]).unwrap();
+    assert_eq!(before_sync["current_branch"].as_str(), Some("feat/work"));
+    assert_eq!(
+        json_ids(&before_sync["branch_matches"]),
+        [branch_task.as_str()]
+    );
+    assert!(
+        before_sync["cursor"]
+            .as_str()
+            .is_some_and(|c| c.starts_with("v1:"))
+    );
+    assert!(!before_sync["epics"].as_array().unwrap().is_empty());
+    assert!(!before_sync["top_ready"].as_array().unwrap().is_empty());
+    assert!(before_sync["active_peers"].as_array().unwrap().is_empty());
+
+    let after_sync = a.bead(["prime", "--sync"]).unwrap();
+    assert!(after_sync["sync_note"].as_str().is_some());
+    assert_eq!(json_ids(&after_sync["active_peers"]), [peer_task.as_str()]);
+    assert!(a.show(&peer_only)["id"].as_str() == Some(peer_only.as_str()));
+
+    let compact = a.run(["prime", "--compact"]);
+    assert_eq!(compact.returncode(), 0, "{}", compact.stderr);
+    assert!(
+        compact.stdout.contains("Active peers:"),
+        "{}",
+        compact.stdout
+    );
+    assert!(
+        compact.stdout.contains("On branch feat/work:"),
+        "{}",
+        compact.stdout
+    );
+    assert!(
+        !compact.stdout.contains("1. Find work"),
+        "{}",
+        compact.stdout
+    );
+    let _ = ready_task;
+}
+
+#[test]
+fn schema_describes_all_commands_and_error_codes_without_creating_state() {
+    let sandbox = crate::sandbox();
+    let root = sandbox.root().join("schema-outside");
+    std::fs::create_dir(&root).unwrap();
+    let state = root.join("state");
+
+    let out = Command::new(sandbox.bead())
+        .args(["schema", "--json"])
+        .current_dir(&root)
+        .env("BEAD_HOME", &state)
+        .env("BEAD_ACTOR", "")
+        .output()
+        .expect("schema runs");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!state.exists(), "schema must not create BEAD_HOME");
+
+    let doc = parse_json(&String::from_utf8(out.stdout).unwrap()).unwrap();
+    assert_eq!(doc["format"].as_i64(), Some(1));
+    let cmd_names: Vec<&str> = doc["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["name"].as_str())
+        .collect();
+    for expected in [
+        "claim",
+        "context",
+        "diff",
+        "tree",
+        "stats",
+        "conflicts",
+        "resolve",
+        "schema",
+    ] {
+        assert!(cmd_names.contains(&expected), "missing {expected}");
+    }
+    let error_codes: Vec<&str> = doc["error_codes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["code"].as_str())
+        .collect();
+    for code in beadroll_core::code::Code::ALL {
+        assert!(error_codes.contains(&code.as_str()), "missing {code:?}");
+    }
+
+    let one = Command::new(sandbox.bead())
+        .args(["schema", "claim", "--json"])
+        .current_dir(&root)
+        .env("BEAD_HOME", &state)
+        .output()
+        .expect("schema claim runs");
+    assert!(one.status.success());
+    let single = parse_json(&String::from_utf8(one.stdout).unwrap()).unwrap();
+    assert_eq!(single["commands"].as_array().unwrap().len(), 1);
+    assert_eq!(single["commands"][0]["name"].as_str(), Some("claim"));
+}
+
+#[test]
+fn context_bundles_issue_ancestors_predecessors_dependents_siblings_and_git() {
+    let sandbox = crate::sandbox();
+    let a = init_machine(&sandbox, "a");
+    let epic = create(
+        &a,
+        &[
+            "Storage overhaul",
+            "-t",
+            "epic",
+            "--design",
+            "Use append-only logs",
+        ],
+    );
+    let pred = create(&a, &["Design schema", "--parent", &epic]);
+    a.bead(["comments", "add", &pred, "decided on v1 layout"]);
+    a.bead(["close", &pred, "-r", "schema finalized"]);
+
+    let target = create(&a, &["Implement reader", "--parent", &epic]);
+    a.bead(["dep", "add", &target, &pred]);
+    let dependent = create(
+        &a,
+        &[
+            "Wire CLI",
+            "--parent",
+            &epic,
+            "--acceptance",
+            "all flags work",
+        ],
+    );
+    a.bead(["dep", "add", &dependent, &target]);
+    let sibling = create(&a, &["Write docs", "--parent", &epic]);
+    a.cmd(["claim", &sibling]).thread("sib").json().unwrap();
+
+    let bundle = a.bead(["context", &target]).unwrap();
+    assert_eq!(bundle["issue"]["id"].as_str(), Some(target.as_str()));
+    assert_eq!(bundle["ancestors"][0]["id"].as_str(), Some(epic.as_str()));
+    assert_eq!(
+        bundle["ancestors"][0]["design"].as_str(),
+        Some("Use append-only logs")
+    );
+    assert_eq!(
+        bundle["predecessors"][0]["id"].as_str(),
+        Some(pred.as_str())
+    );
+    assert_eq!(
+        bundle["predecessors"][0]["close_reason"].as_str(),
+        Some("schema finalized")
+    );
+    assert_eq!(
+        bundle["predecessors"][0]["last_comment"].as_str(),
+        Some("decided on v1 layout")
+    );
+    assert_eq!(
+        bundle["dependents"][0]["id"].as_str(),
+        Some(dependent.as_str())
+    );
+    assert_eq!(
+        bundle["dependents"][0]["acceptance_criteria"].as_str(),
+        Some("all flags work")
+    );
+    assert_eq!(
+        bundle["active_siblings"][0]["id"].as_str(),
+        Some(sibling.as_str())
+    );
+    assert!(bundle["git"]["current_branch"].as_str().is_some());
+
+    let no_git = a
+        .bead([
+            "context",
+            &target,
+            "--no-git",
+            "--fields",
+            "issue,ancestors",
+        ])
+        .unwrap();
+    assert!(no_git.get("git").is_none());
+    assert!(no_git.get("issue").is_some() && no_git.get("ancestors").is_some());
+    assert!(no_git.get("dependents").is_none());
+}
+
+#[test]
+fn diff_returns_causal_delta_since_cursor_and_scopes_by_epic() {
+    let sandbox = crate::sandbox();
+    let a = init_machine(&sandbox, "a");
+    let b = Machine::new(&sandbox, "b");
+    let epic = create(&a, &["Tracked epic", "-t", "epic"]);
+    let child = create(&a, &["Child task", "--parent", &epic]);
+    let unrelated = create(&a, &["Unrelated"]);
+    let synced = a.bead(["sync"]).unwrap();
+    let cursor = synced["cursor"].as_str().expect("sync cursor").to_owned();
+    assert!(cursor.starts_with("v1:"));
+    b.bead(["sync"]);
+
+    b.bead(["comments", "add", &child, "progress on child"]);
+    b.bead(["comments", "add", &unrelated, "progress elsewhere"]);
+    b.bead(["sync"]);
+
+    let delta = a
+        .bead(["diff", "--since", &cursor, "--epic", &epic, "--sync"])
+        .unwrap();
+    assert_eq!(delta["count"].as_i64(), Some(1));
+    assert_eq!(
+        delta["issues_touched"][0]["id"].as_str(),
+        Some(child.as_str())
+    );
+    let next_cursor = delta["cursor"].as_str().unwrap().to_owned();
+    let empty = a.bead(["diff", "--since", &next_cursor]).unwrap();
+    assert_eq!(empty["count"].as_i64(), Some(0));
+
+    let bad = a.run(["diff", "--since", "not-a-cursor", "--json"]);
+    assert_eq!(code(&bad), "VALIDATION");
+}
+
+#[test]
+fn list_search_and_log_support_pagination_filters_snippets_and_verbose_summaries() {
+    let sandbox = crate::sandbox();
+    let a = init_machine(&sandbox, "a");
+    let epic = create(&a, &["Search epic", "-t", "epic", "-p", "2"]);
+    let i1 = create(
+        &a,
+        &[
+            "Alpha parser",
+            "--parent",
+            &epic,
+            "-t",
+            "bug",
+            "-p",
+            "1",
+            "-l",
+            "core",
+            "-d",
+            "Fails when parsing quantum flux tokens",
+        ],
+    );
+    let i2 = create(
+        &a,
+        &[
+            "Beta handler",
+            "--parent",
+            &epic,
+            "-t",
+            "task",
+            "-p",
+            "3",
+            "-l",
+            "core,skip",
+        ],
+    );
+    a.bead(["claim", &i1]);
+    let cursor = a.bead(["prime"]).unwrap()["cursor"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    a.bead(["comments", "add", &i1, "verified quantum fix"]);
+
+    let page = a
+        .bead([
+            "list",
+            "--subtree",
+            &epic,
+            "--limit",
+            "1",
+            "--offset",
+            "1",
+            "--fields",
+            "issues,total,offset,has_more",
+        ])
+        .unwrap();
+    assert_eq!(page["total"].as_i64(), Some(2));
+    assert_eq!(page["offset"].as_i64(), Some(1));
+    assert_eq!(page["has_more"].as_bool(), Some(false));
+    assert_eq!(page["issues"].as_array().unwrap().len(), 1);
+
+    let mine = a.bead(["list", "--mine"]).unwrap();
+    assert_eq!(json_ids(&mine["issues"]), [i1.as_str()]);
+    let unclaimed = a.bead(["list", "--unclaimed", "--subtree", &epic]).unwrap();
+    assert_eq!(json_ids(&unclaimed["issues"]), [i2.as_str()]);
+
+    let hits = a
+        .bead(["search", "quantum", "-t", "bug", "--epic", &epic])
+        .unwrap();
+    assert_eq!(json_ids(&hits), [i1.as_str()]);
+    let matches = hits[0]["matches"].as_array().unwrap();
+    assert!(!matches.is_empty(), "{hits:?}");
+    let human_snippets = a.run(["search", "quantum", "--snippets"]);
+    assert!(
+        human_snippets.stdout.contains("↳ description:"),
+        "{}",
+        human_snippets.stdout
+    );
+
+    let vlog = a
+        .bead([
+            "log", &i1, "-v", "--since", &cursor, "--op", "comment", "--by", "codex",
+        ])
+        .unwrap();
+    let entries = vlog.as_array().unwrap();
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert!(entries[0]["summary"].as_str().is_some());
+    assert!(entries[0].get("commit").is_some());
+    let _ = Json::Null;
+}

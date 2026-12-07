@@ -1,4 +1,5 @@
 mod blockers;
+mod leverage;
 mod loops;
 mod readiness;
 
@@ -12,6 +13,7 @@ use crate::state::{Edge, HydratedIssue, IdMap, Issue, State, Texts};
 use crate::time::event_time;
 
 pub use blockers::BlockerLists;
+pub use leverage::{Bottleneck, EpicProgress, IssueLeverage, Leverage, SortOrder};
 pub use loops::{GraphChange, OtherParents};
 pub use readiness::Readiness;
 
@@ -97,6 +99,25 @@ impl State {
         out
     }
 
+    pub fn status_conflicts(&self, issue: &Issue) -> Vec<Alternative> {
+        let Some(register) = issue.registers().get(&Field::Status) else {
+            return Vec::new();
+        };
+        if !split(Field::Status, register) {
+            return Vec::new();
+        }
+        register
+            .iter()
+            .map(|(event, value)| Alternative {
+                value: shown(Field::Status, value),
+                close_reason: given_reason(Field::Status, value),
+                by: self.who(*event),
+                at: event_time(event.millis()),
+                event: *event,
+            })
+            .collect()
+    }
+
     pub fn disputed_fields(&self, issue: &Issue) -> Vec<Field> {
         let mut out: Vec<Field> = (issue.registers().iter())
             .filter(|(field, register)| split(**field, register))
@@ -128,6 +149,40 @@ impl State {
             stack.extend(self.waits_for(uid));
         }
         false
+    }
+
+    pub fn wait_path(&self, start: EventId, goal: EventId) -> Option<Vec<String>> {
+        if start == goal {
+            return Some(vec![self.key_of(&start.to_string()).to_owned()]);
+        }
+        let mut prev: HashMap<EventId, EventId> = HashMap::new();
+        let mut seen = HashSet::from([start]);
+        let mut queue = std::collections::VecDeque::from([start]);
+        while let Some(current) = queue.pop_front() {
+            for next in self.waits_for(current) {
+                if !seen.insert(next) {
+                    continue;
+                }
+                prev.insert(next, current);
+                if next == goal {
+                    let mut chain = vec![goal];
+                    let mut at = goal;
+                    while let Some(&parent) = prev.get(&at) {
+                        chain.push(parent);
+                        at = parent;
+                    }
+                    chain.reverse();
+                    return Some(
+                        chain
+                            .into_iter()
+                            .map(|uid| self.key_of(&uid.to_string()).to_owned())
+                            .collect(),
+                    );
+                }
+                queue.push_back(next);
+            }
+        }
+        None
     }
 
     pub fn parents_of(&self, issue: &Issue) -> Vec<&Issue> {

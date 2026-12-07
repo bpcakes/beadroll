@@ -99,19 +99,20 @@ sync first when you need the latest changes.
 
 | Task | Command |
 |---|---|
-| Find available work | `bead ready`, or `bead ready EPIC` for an epic's subtree |
-| Take the next available issue | `bead claim --next`, or `bead claim --next EPIC` within an epic's subtree |
-| Inspect an issue and its history | `bead show ID`, `bead log ID` |
-| List or search issues | `bead list`, `bead search "query"` |
+| Find available work | `bead ready`, `bead ready EPIC --sort leverage`, `--uncontested` |
+| Take the next available issue | `bead claim --next [EPIC]`, with `--sort leverage`, `--context`, or filters (`-t`, `-l`, `--exclude-label`, `-p`, `--max-priority`) |
+| Inspect an issue and its context | `bead show ID`, `bead context ID`, `bead log ID [-v]` |
+| View hierarchy, health, and blockers | `bead tree [ID]`, `bead stats [ID]`, `bead blocked [ID] [--bottlenecks]`, `bead dep tree ID` |
+| List or search issues | `bead list` (`--mine`, `--unclaimed`, `--subtree`, `--conflicted`, `--offset`, `--sort`), `bead search "query" [--snippets]` |
 | See who is working on what | `bead claims` |
-| Hand back unfinished work | `bead release ID`, `bead close --recursive ID` |
+| Hand back or settle conflicts | `bead release ID -r "why"`, `bead conflicts`, `bead resolve ID`, `bead close --recursive ID` |
 | Create a child task | `bead create "Title" --parent ID` |
-| Inspect blockers | `bead blocked`, `bead dep tree ID` |
-| Review activity across local trackers | `bead recap` |
-| Inspect the store and remote | `bead info`, `bead machines` |
+| Catch up on changes | `bead sync`, `bead diff --since CURSOR`, `bead recap` |
+| Inspect the store, schema, and machines | `bead info`, `bead machines`, `bead schema --json` |
 
-Run `bead` for the command overview and `bead help COMMAND` for usage and
-options. Add `--json` for machine-readable output.
+Run `bead` for the command overview, `bead help COMMAND` for usage and options,
+and `bead schema --json` for machine-readable command and error schemas. Add
+`--json` for machine-readable output and `--fields a,b` to project JSON fields.
 
 `bead comments ID` and `bead dep ID` list what is recorded. To write, use
 `bead comments add ID "a note"` or `bead dep add A B` (A depends on B).
@@ -155,16 +156,21 @@ which it cannot tell apart from the default branch's own commits.
 Use `--actor NAME` or `BEAD_ACTOR` for an explicit identity. Verify who owns a
 task before taking it over; claims never expire automatically.
 
-For automation, use `--json` and inspect structured error codes such as
-`ALREADY_CLAIMED`. Issue objects returned by commands such as `create`, `show`,
-`list`, and `ready` include both the display key (`id`) and the permanent `uid`
-(`create --silent --json` omits `uid`, and non-issue rows such as
-`dep list --json` have no `uid`); pass `--by-uid` to resolve every issue
-argument on a command strictly by UID rather than key, even if a key is
-renumbered after sync. If a write succeeds but bead cannot count unpublished
-events, the result stays on stdout and a warning goes to stderr
-(`{"warning": {"code", "message"}}` under `--json`). Do not repeat a successful
-write because of that warning; follow its repair instructions.
+For automation, use `--json` (with optional `--fields` projection) and inspect
+structured errors, which include `code`, `message`, and additive `details`,
+`retryable`, and `hint` fields. `bead prime [--sync] [--compact] --json` returns
+the full session briefing (current branch matches, active peers, anomalies,
+epics, top ready items, and a causal `cursor` for `bead diff --since CURSOR`),
+and `bead schema --json` describes every command, flag, and error code. Issue
+objects returned by commands such as `create`, `show`, `list`, and `ready`
+include both the display key (`id`) and the permanent `uid` (`create --silent
+--json` omits `uid`, and non-issue rows such as `dep list --json` have no
+`uid`); pass `--by-uid` to resolve every issue argument on a command strictly by
+UID rather than key, even if a key is renumbered after sync. If a write succeeds
+but bead cannot count unpublished events, the result stays on stdout and a
+warning goes to stderr (`{"warning": {"code", "message"}}` under `--json`). Do
+not repeat a successful write because of that warning; follow its repair
+instructions.
 
 ### Under Antigravity's sandbox
 
@@ -229,8 +235,8 @@ br sync --import-only
 ```
 
 Imports containing memory records (`_type: memory`) are rejected. Unimplemented
-Beads features include `stats`, `count`, `epic status`, `graph`, saved queries,
-templates, external-project dependencies, and `bv`-style ranking.
+Beads features include `count`, `epic status`, `graph`, saved queries,
+templates, and external-project dependencies.
 
 ## How it works
 

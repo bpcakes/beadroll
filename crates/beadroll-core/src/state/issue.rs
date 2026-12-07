@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock};
 
-use super::claim::{Claim, Ended, EndedClaim, LostClaim, Provisional, Stale, Unconfirmed};
+use super::claim::{
+    Claim, Ended, EndedClaim, LostClaim, Provisional, ReopenNote, Stale, Unconfirmed,
+};
 use super::edges::{DepTags, Deps};
 use super::small::{IdMap, IdSet, VecMap};
 use super::texts::{Texts, is_text};
@@ -28,6 +30,7 @@ pub struct Issue {
     pub(crate) claim: Option<Box<Claim>>,
     pub(crate) claim_generation: Int,
     pub(crate) claim_history: Vec<EndedClaim>,
+    pub(crate) reopen_reason: Option<ReopenNote>,
     pub(crate) provisional_claims: Vec<Provisional>,
     pub(crate) released_offline: Vec<Provisional>,
     pub(crate) lost_claims: Vec<LostClaim>,
@@ -208,6 +211,10 @@ impl Issue {
         &self.claim_history
     }
 
+    pub(crate) fn reopen_reason(&self) -> Option<&ReopenNote> {
+        self.reopen_reason.as_ref()
+    }
+
     pub fn last_ended(&self) -> Option<Ended> {
         match &self.texts {
             Texts::There(stored) => stored.ended.clone(),
@@ -230,6 +237,13 @@ impl Issue {
     pub(crate) fn ended(&mut self, ended: EndedClaim) {
         self.claim_history.push(ended);
         self.texts_changed();
+    }
+
+    pub(crate) fn reopened(&mut self, note: Option<ReopenNote>) {
+        if self.reopen_reason != note {
+            self.reopen_reason = note;
+            self.texts_changed();
+        }
     }
 
     pub(crate) fn released(&mut self, released: Provisional) {

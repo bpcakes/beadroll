@@ -282,6 +282,13 @@ fn by_uid_is_accepted_on_every_issue_command_and_refused_elsewhere() {
         &["show", "--by-uid", uid],
         &["list", "--by-uid", "--id", uid, "--parent", uid],
         &["ready", "--by-uid", uid],
+        &["blocked", "--by-uid", uid],
+        &["search", "--by-uid", "needle", "--epic", uid],
+        &["tree", "--by-uid", uid],
+        &["stats", "--by-uid", uid],
+        &["resolve", "--by-uid", uid],
+        &["context", "--by-uid", uid],
+        &["diff", "--by-uid", "--epic", uid],
         &["dep", "--by-uid", "add", uid, uid],
         &["comments", "--by-uid", "add", "--", uid, "decision"],
         &["log", "--by-uid", uid],
@@ -292,8 +299,20 @@ fn by_uid_is_accepted_on_every_issue_command_and_refused_elsewhere() {
     let comments = parsed(&["comments", "--by-uid", "add", "--", uid, "decision"]);
     assert_eq!(texts(&comments, "words"), ["add", uid, "decision"]);
     for non_issue in [
-        "init", "import", "export", "claims", "blocked", "search", "lint", "sync", "info",
-        "machines", "recap", "help", "prime", "onboard",
+        "init",
+        "import",
+        "export",
+        "claims",
+        "conflicts",
+        "lint",
+        "sync",
+        "info",
+        "machines",
+        "recap",
+        "help",
+        "prime",
+        "onboard",
+        "schema",
     ] {
         assert!(
             usage(&[non_issue, "--by-uid"]).contains("--by-uid"),
@@ -371,4 +390,44 @@ fn dep_cycles_keeps_double_dash_b_abbreviation_alongside_by_uid() {
     let by = parsed(&["dep", "--by", "add", "ex-1", "ex-2"]);
     assert!(by.flag("by_uid"));
     assert!(!by.flag("blocking_only"));
+}
+
+#[test]
+fn claim_next_filter_flags_are_signed_only_when_given() {
+    let base = parsed(&["claim", "--next"]).asked();
+    assert_eq!(
+        base,
+        "{\"command\": \"claim\", \"ids\": null, \"next\": true, \"offline\": false, \
+         \"remote\": null}"
+    );
+    let filtered = parsed(&[
+        "claim",
+        "--next",
+        "-t",
+        "bug",
+        "--sort",
+        "leverage",
+        "--uncontested",
+        "--context",
+        "--fields",
+        "id,title",
+    ])
+    .asked();
+    for part in [
+        "\"type\": [\"bug\"]",
+        "\"sort\": \"leverage\"",
+        "\"uncontested\": true",
+        "\"context\": true",
+        "\"fields\": [\"id,title\"]",
+    ] {
+        assert!(filtered.contains(part), "missing {part} in {filtered}");
+    }
+    let upper = "01B22732-F396-7409-BC2D-C0BF5975FBB3";
+    let lower = "01b22732-f396-7409-bc2d-c0bf5975fbb3";
+    let with_parent = parsed(&["claim", "--next", "--parent", upper, "--by-uid"]).asked();
+    assert!(with_parent.contains("\"by_uid\": true"), "{with_parent}");
+    assert!(
+        with_parent.contains(&format!("\"parent\": \"{lower}\"")),
+        "{with_parent}"
+    );
 }

@@ -1,5 +1,5 @@
-use std::collections::BTreeMap;
-use std::ffi::OsStr;
+use std::collections::{BTreeMap, HashMap};
+use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt as _;
 
 use beadroll_core::code::Code;
@@ -8,15 +8,36 @@ use beadroll_core::id::EventId;
 use beadroll_core::journal::Event;
 use beadroll_core::json::{self, Fields, Format, Int, Object, Value};
 use beadroll_core::projection::Projection;
+use beadroll_core::recap::{Window, decode_cursor, unseen};
 use beadroll_core::state::State;
 use beadroll_core::text::{printed_text, repr_str, str_of};
 use beadroll_core::time::event_time;
 use beadroll_store::{
-    FileMode, Unreadable, claim_files, history, layout, machine_aliases, projection,
+    FileMode, Unreadable, claim_files, history, layout, load_journal, machine_aliases, projection,
     read_json_text, view_outline, write_atomic,
 };
 
-use super::{Context, Failure, Line, Lookup, Outcome, Tone, need_tracker, say_not_shown, text};
+use super::recap::summary as event_summary;
+use super::{
+    Context, Failure, Line, Lookup, Outcome, Tone, need_tracker, say_not_shown, split_args, text,
+};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum LogDetail {
+    #[default]
+    Compact,
+    Verbose,
+}
+
+pub(crate) struct LogArgs {
+    pub(crate) key: Option<OsString>,
+    pub(crate) limit: Option<Int>,
+    pub(crate) detail: LogDetail,
+    pub(crate) since: Option<OsString>,
+    pub(crate) actor: Option<OsString>,
+    pub(crate) op: Vec<OsString>,
+    pub(crate) lookup: Lookup,
+}
 
 pub(crate) struct LogEntry {
     pub(crate) at: String,
@@ -29,6 +50,8 @@ pub(crate) struct LogEntry {
     pub(crate) event: String,
     pub(crate) branch: Value,
     pub(crate) takeover: Option<String>,
+    pub(crate) summary: Option<String>,
+    pub(crate) commit: Option<Value>,
 }
 
 impl LogEntry {
@@ -44,6 +67,8 @@ impl LogEntry {
             .with("event", self.event)
             .with("branch", self.branch)
             .with_some("takeover", self.takeover)
+            .with_some("summary", self.summary)
+            .with_some("commit", self.commit)
     }
 }
 
@@ -82,58 +107,46 @@ pub(crate) struct MachineStats {
     pub(crate) last: Option<EventId>,
 }
 
-pub(crate) fn log(
-    ctx: &Context<'_>,
-    key: Option<&OsStr>,
-    limit: Option<&Int>,
-    lookup: Lookup,
-) -> Result<Outcome, Failure> {
-    let target = match key {
-        Some(key) if lookup == Lookup::Key && key.is_empty() => {
-            return Err(Failure::new(
-                Code::Validation,
-                "log takes an issue's key, or none for every event",
-            ));
-        }
-        Some(key) => Some(lookup.parse(key)?),
-        None => None,
-    };
+pub(crate) fn log(ctx: &Context<'_>, args: &LogArgs) -> Result<Outcome, Failure> {
+    let target = parse_log_target(args)?;
+    let since = args.since.as_deref().map(text).transpose()?;
+    let actor_filter = args
+        .actor
+        .as_deref()
+        .map(text)
+        .transpose()?
+        .map(|s| s.to_lowercase());
+    let op_filter: Vec<String> = split_args(&args.op)
+        .iter()
+        .map(|item| text(item))
+        .collect::<Result<Vec<_>, _>>()?;
+    let cursor = since
+        .as_deref()
+        .filter(|s| s.starts_with("v1:"))
+        .map(|s| decode_cursor(s).map_err(|e| Failure::new(Code::Validation, e.to_string())))
+        .transpose()?;
     let history = history(ctx.ws)?;
     let st = view_outline(ctx.ws)?;
     need_tracker(&st)?;
     let aliases = machine_aliases(&ctx.ws.settings);
-    let wanted = match &target {
-        Some(target) => Some(target.resolve(&st)?.uid().to_string()),
-        None => None,
-    };
+    let wanted = target
+        .as_ref()
+        .map(|t| t.resolve(&st).map(|i| i.uid().to_string()))
+        .transpose()?;
+    let (after_ids, extras) = load_log_extras(ctx, &st, args.detail, cursor.as_deref())?;
+    let since_time = since.as_deref().filter(|_| cursor.is_none());
     let mut rows: Vec<_> = history
         .iter()
         .filter(|e| e.operation != "init")
         .filter(|e| wanted.is_none() || e.issue.as_deref() == wanted.as_deref())
+        .filter(|e| after_ids.as_ref().is_none_or(|ids| ids.contains(&e.id)))
+        .filter(|e| since_time.is_none_or(|cut| event_time(e.id.millis()).as_str() >= cut))
+        .filter(|e| op_matches(e, &op_filter))
+        .filter(|e| actor_matches(e, &aliases, actor_filter.as_deref()))
         .collect();
-    let limit = limit.map_or(0, Int::as_i128);
-    let mut earlier = 0;
-    if limit != 0 {
-        let len = rows.len() as i128;
-        let start = if limit > 0 {
-            (len - limit).max(0)
-        } else {
-            limit.saturating_neg().min(len)
-        };
-        earlier = usize::try_from(start).unwrap_or(0);
-        rows.drain(..earlier);
-    }
-    let mut result = Vec::with_capacity(rows.len());
-    let mut lines = Vec::with_capacity(rows.len());
+    let earlier = trim_log_rows(&mut rows, args.limit.as_ref());
+    let (result, mut lines) = render_log_rows(&rows, &st, &aliases, args.detail, &extras);
     let shown = rows.len();
-    for event in rows {
-        let logged = logged_summary(event, &st, &aliases, None);
-        lines.push(logged.line);
-        result.push(Value::from(logged.entry));
-    }
-    if lines.is_empty() {
-        lines.push("No events".into());
-    }
     let (one, many) = if shown == 0 {
         ("event", "events")
     } else {
@@ -141,6 +154,133 @@ pub(crate) fn log(
     };
     say_not_shown(&mut lines, shown, earlier, one, many);
     Ok(Outcome::new(Value::Array(result), lines).answered_from(st))
+}
+
+fn parse_log_target(args: &LogArgs) -> Result<Option<super::IssueRef>, Failure> {
+    match args.key.as_deref() {
+        Some(key) if args.lookup == Lookup::Key && key.is_empty() => Err(Failure::new(
+            Code::Validation,
+            "log takes an issue's key, or none for every event",
+        )),
+        Some(key) => Ok(Some(args.lookup.parse(key)?)),
+        None => Ok(None),
+    }
+}
+
+type LogExtras = (
+    Option<std::collections::HashSet<EventId>>,
+    HashMap<EventId, (String, Value)>,
+);
+
+fn load_log_extras(
+    ctx: &Context<'_>,
+    st: &State,
+    detail: LogDetail,
+    cursor: Option<&[EventId]>,
+) -> Result<LogExtras, Failure> {
+    if detail != LogDetail::Verbose && cursor.is_none() {
+        return Ok((None, HashMap::new()));
+    }
+    let mut journal = load_journal(ctx.ws)?;
+    let settled = journal.settled_view();
+    let after = cursor.map(|frontier| {
+        unseen(settled, Window::After(frontier))
+            .events
+            .into_iter()
+            .collect()
+    });
+    let mut extras = HashMap::new();
+    if detail == LogDetail::Verbose {
+        for (&id, event) in settled.events() {
+            let commit = event
+                .place()
+                .filter(|p| p.truthy())
+                .and_then(|p| p.get("commit"))
+                .cloned()
+                .unwrap_or(Value::Null);
+            extras.insert(id, (event_summary(event.op(), st), commit));
+        }
+    }
+    Ok((after, extras))
+}
+
+fn trim_log_rows(rows: &mut Vec<&HistoryEntry>, limit: Option<&Int>) -> usize {
+    let limit = limit.map_or(0, Int::as_i128);
+    if limit == 0 {
+        return 0;
+    }
+    let len = rows.len() as i128;
+    let start = if limit > 0 {
+        (len - limit).max(0)
+    } else {
+        limit.saturating_neg().min(len)
+    };
+    let earlier = usize::try_from(start).unwrap_or(0);
+    rows.drain(..earlier);
+    earlier
+}
+
+fn render_log_rows(
+    rows: &[&HistoryEntry],
+    st: &State,
+    aliases: &BTreeMap<String, String>,
+    detail: LogDetail,
+    extras: &HashMap<EventId, (String, Value)>,
+) -> (Vec<Value>, Vec<Line>) {
+    let mut result = Vec::with_capacity(rows.len());
+    let mut lines = Vec::with_capacity(rows.len());
+    for event in rows {
+        let mut logged = logged_summary(event, st, aliases, None);
+        if detail == LogDetail::Verbose
+            && let Some((summary, commit)) = extras.get(&event.id)
+        {
+            logged.entry.summary = Some(summary.clone());
+            logged.entry.commit = Some(commit.clone());
+            if commit.truthy() {
+                let short: String = str_of(commit).chars().take(12).collect();
+                logged.line.push(Tone::Dim, format!("  {short}"));
+            }
+            logged.line.push(Tone::Plain, format!("  {summary}"));
+        }
+        lines.push(logged.line);
+        result.push(Value::from(logged.entry));
+    }
+    if lines.is_empty() {
+        lines.push("No events".into());
+    }
+    (result, lines)
+}
+
+fn op_matches(event: &HistoryEntry, wanted: &[String]) -> bool {
+    if wanted.is_empty() {
+        return true;
+    }
+    wanted
+        .iter()
+        .any(|op| op == &event.operation || (op == "takeover" && event.takeover_of.is_some()))
+}
+
+fn actor_matches(
+    event: &HistoryEntry,
+    aliases: &BTreeMap<String, String>,
+    needle: Option<&str>,
+) -> bool {
+    let Some(needle) = needle else {
+        return true;
+    };
+    let alias = aliases
+        .get(&event.machine)
+        .map(String::as_str)
+        .unwrap_or_default();
+    [
+        event.machine.as_str(),
+        alias,
+        &str_of(&event.agent),
+        &str_of(&event.thread),
+        &str_of(&event.name),
+    ]
+    .iter()
+    .any(|part| !part.is_empty() && part.to_lowercase().contains(needle))
 }
 
 pub(crate) fn logged(
@@ -210,6 +350,8 @@ fn logged_summary(
         event: event.id.to_string(),
         branch,
         takeover: event.takeover_of.clone(),
+        summary: None,
+        commit: None,
     };
     Logged { entry, line }
 }

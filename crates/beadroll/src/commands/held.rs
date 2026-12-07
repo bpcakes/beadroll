@@ -5,9 +5,9 @@ use beadroll_sync::NetworkMode;
 use beadroll_test_support::Machine;
 
 use super::{
-    CommentArgs, Context, CreateArgs, Failure, Lookup, Outcome, OwnershipArgs, Transition,
-    TransitionArgs, UpdateArgs, claim, comments, create, dep, history, import, info, transition,
-    update,
+    ClaimNextArgs, CommentArgs, Context, ContextBundle, CreateArgs, Failure, FilterArgs, LogArgs,
+    LogDetail, Lookup, Outcome, OwnershipArgs, Transition, TransitionArgs, UpdateArgs, claim,
+    comments, create, dep, history, import, info, transition, update,
 };
 use crate::testing::{actor, tracker, workspace};
 
@@ -122,13 +122,18 @@ fn a_write_that_publishes_or_fails_hands_over_nothing() {
     let ws = workspace(&machine, sandbox.origin(), &[]);
     let actor = actor(&machine);
     let ctx = Context::new(&ws, &actor, super::OutputMode::Human);
-    let taking = OwnershipArgs {
-        ids: vec![key.clone()],
-        reason: None,
-        network: NetworkMode::Online,
-        remote: None,
-        asked: "{}".to_owned(),
-        lookup: Lookup::Key,
+    let taking = ClaimNextArgs {
+        ownership: OwnershipArgs {
+            ids: vec![key.clone()],
+            reason: None,
+            network: NetworkMode::Online,
+            remote: None,
+            asked: "{}".to_owned(),
+            lookup: Lookup::Key,
+        },
+        parent: None,
+        filters: FilterArgs::default(),
+        bundle: ContextBundle::IssueOnly,
     };
     claim(&ctx, &taking).expect("a claim");
     let ended = transit(&ctx, Transition::Close, &key, NetworkMode::Online)
@@ -268,7 +273,16 @@ fn info_log_and_machines_hand_over_their_state_and_info_tolerates_bad_meta() {
     let actor = actor(&machine);
     let ctx = Context::new(&ws, &actor, super::OutputMode::Human);
     assert!(holds(info::info(&ctx)), "info");
-    assert!(holds(history::log(&ctx, None, None, Lookup::Key)), "log");
+    let log_args = LogArgs {
+        key: None,
+        limit: None,
+        detail: LogDetail::Compact,
+        since: None,
+        actor: None,
+        op: Vec::new(),
+        lookup: Lookup::Key,
+    };
+    assert!(holds(history::log(&ctx, &log_args)), "log");
     assert!(holds(history::machines(&ctx, None)), "machines");
 
     std::fs::write(ws.dir.join(beadroll_store::layout::META), b"not json").expect("corrupt meta");

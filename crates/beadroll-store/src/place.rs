@@ -7,6 +7,16 @@ use crate::error::Error;
 use crate::settings::Settings;
 use crate::workspace::Workspace;
 
+pub fn current_branch(settings: &Settings) -> Option<String> {
+    let HeadAnswers { head, branch } = head_and_branch(&settings.git).ok()?;
+    let (true, Some(branch)) = (head.success(), branch) else {
+        return None;
+    };
+    let text = std::str::from_utf8(&branch.stdout).ok()?;
+    let name = beadroll_core::text::strip(text);
+    (!name.is_empty() && name != "HEAD").then(|| name.to_owned())
+}
+
 pub fn capture_where(ws: &Workspace) -> Result<Option<Value>, Error> {
     if ws.config.get("where") == Some(&Value::Bool(false)) {
         return Ok(None);

@@ -5,11 +5,14 @@ use beadroll_core::text::json_ascii_bytes;
 use super::OutputMode;
 use super::output::{Stream, emit};
 use super::paint::{self, Color};
-use crate::commands::{Failure, Line, Tone};
+use crate::commands::{Failure, Line, Retryability, Tone};
 
 struct ErrorEnvelope<'a> {
     code: &'a str,
     message: &'a str,
+    details: Option<&'a Value>,
+    retryable: Option<bool>,
+    hint: Option<&'a str>,
 }
 
 impl From<ErrorEnvelope<'_>> for Value {
@@ -17,6 +20,9 @@ impl From<ErrorEnvelope<'_>> for Value {
         let error = Fields::new()
             .with("code", envelope.code)
             .with("message", envelope.message)
+            .with_some("details", envelope.details.cloned())
+            .with_some("retryable", envelope.retryable)
+            .with_some("hint", envelope.hint)
             .into_value();
         Fields::new().with("error", error).into_value()
     }
@@ -50,6 +56,11 @@ pub(super) fn report(failure: &Failure, output: OutputMode, color_mode: Color) -
             let body = Value::from(ErrorEnvelope {
                 code: failure.code.as_str(),
                 message: failure.message.as_str(),
+                details: failure.details(),
+                retryable: failure
+                    .retryable()
+                    .map(|kind| kind == Retryability::Retryable),
+                hint: failure.hint(),
             });
             json::write(&body, Format::ASCII).unwrap_or_default()
         }

@@ -1,18 +1,22 @@
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Int, Value};
+use beadroll_core::query::{Edges, EpicProgress, IssueLeverage, SortOrder};
+use beadroll_core::recap::encode_cursor;
 use beadroll_core::state::{Claim, HydratedIssue, Issue, Provisional, State, ThreadKey, Tip};
 use beadroll_core::text::{repr, str_of};
 use beadroll_core::time::event_time;
+use beadroll_core::view::Brief;
 use beadroll_store::{
-    Actor, DefaultBranch, Holder, Label, MetadataRead, OtherThreads, Workspace, view_outline,
+    Actor, DefaultBranch, Holder, Label, MetadataRead, OtherThreads, Workspace, current_branch,
+    machine_aliases, projection,
 };
 use beadroll_sync::unpublished_count;
 
 use super::output::visible;
-use crate::commands::{Failure, need_tracker, texts_in};
+use crate::commands::{Failure, leverage_tag, need_tracker, texts_in};
 
 const NAMED: usize = 5;
-
+const TOP_READY: usize = 3;
 const EXAMINED: usize = 50;
 
 pub(crate) struct Reader<'a> {
@@ -46,6 +50,48 @@ impl From<ElsewhereClaim> for Value {
     }
 }
 
+pub(crate) struct PeerClaim {
+    pub(crate) id: String,
+    pub(crate) title: String,
+    pub(crate) owner: String,
+    pub(crate) machine: String,
+    pub(crate) branch: Option<String>,
+    pub(crate) last_activity: String,
+    pub(crate) idle_minutes: Option<Int>,
+}
+
+impl From<PeerClaim> for Value {
+    fn from(peer: PeerClaim) -> Value {
+        Fields::new()
+            .with("id", peer.id)
+            .with("title", peer.title)
+            .with("owner", peer.owner)
+            .with("machine", peer.machine)
+            .with("branch", peer.branch)
+            .with("last_activity", peer.last_activity)
+            .with("idle_minutes", peer.idle_minutes)
+            .into_value()
+    }
+}
+
+pub(crate) struct BranchMatch {
+    pub(crate) id: String,
+    pub(crate) title: String,
+    pub(crate) status: String,
+    pub(crate) owner: Option<String>,
+}
+
+impl From<BranchMatch> for Value {
+    fn from(item: BranchMatch) -> Value {
+        Fields::new()
+            .with("id", item.id)
+            .with("title", item.title)
+            .with("status", item.status)
+            .with_some("owner", item.owner)
+            .into_value()
+    }
+}
+
 pub(crate) struct MergedIssue {
     pub(crate) id: String,
     pub(crate) branch: Option<String>,
@@ -62,28 +108,105 @@ impl From<MergedIssue> for Value {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct Anomalies {
+    pub(crate) conflicts: Vec<String>,
+    pub(crate) cycles: usize,
+    pub(crate) integrity: usize,
+    pub(crate) waiting_attempts: usize,
+}
+
+impl From<Anomalies> for Value {
+    fn from(anomalies: Anomalies) -> Value {
+        Fields::new()
+            .with("conflicts", anomalies.conflicts)
+            .with("cycles", anomalies.cycles as i64)
+            .with("integrity", anomalies.integrity as i64)
+            .with("waiting_attempts", anomalies.waiting_attempts as i64)
+            .into_value()
+    }
+}
+
+pub(crate) struct ReadyPreview {
+    pub(crate) brief: Brief,
+    pub(crate) leverage: IssueLeverage,
+}
+
+impl From<ReadyPreview> for Value {
+    fn from(item: ReadyPreview) -> Value {
+        item.brief
+            .into_fields()
+            .with("leverage", Value::from(&item.leverage))
+            .into_value()
+    }
+}
+
 pub(crate) struct Standing {
     pub(crate) lines: Vec<String>,
+    pub(crate) prefix: Option<String>,
+    pub(crate) current_branch: Option<String>,
+    pub(crate) branch_matches: Vec<BranchMatch>,
+    pub(crate) held_by_me: Vec<Brief>,
+    pub(crate) provisional_by_me: Vec<Brief>,
     pub(crate) elsewhere: Vec<ElsewhereClaim>,
+    pub(crate) active_peers: Vec<PeerClaim>,
     pub(crate) merged: Vec<MergedIssue>,
+    pub(crate) ready_count: usize,
+    pub(crate) unpublished: Int,
+    pub(crate) last_sync: Value,
+    pub(crate) cursor: String,
+    pub(crate) anomalies: Anomalies,
+    pub(crate) epics: Vec<EpicProgress>,
+    pub(crate) top_ready: Vec<ReadyPreview>,
     pub(crate) state: State,
 }
 
 pub(crate) fn standing(ws: &Workspace, reader: &Reader<'_>) -> Result<Standing, Failure> {
-    let st = view_outline(ws)?;
+    let proj = projection(ws)?;
+    let cursor = encode_cursor(proj.heads());
+    let st = beadroll_store::pending_listed(ws, proj.into_state())?;
     need_tracker(&st)?;
     let others = (reader.replica).and_then(|replica| reader.actor.other_threads(replica));
     let examined = candidates(&st, reader.me, others.as_ref());
     let st = texts_in(ws, st, examined.iter().copied())?;
     let examined = candidates(&st, reader.me, others.as_ref());
-    let merged = merged_work(ws, &st, &examined);
+    let default_branch = DefaultBranch::find(&ws.settings).ok().flatten();
+    let merged = merged_work(&st, &examined, default_branch.as_ref());
     let elsewhere = match &others {
         Some(others) => held_elsewhere(&st, others),
         None => Vec::new(),
     };
-    let mut lines = vec![tracker_line(ws, &st, reader.me)?];
+    let branch_now = current_branch(&ws.settings);
+    let branch_matches = matching_branch(&st, branch_now.as_deref(), default_branch.as_ref());
+    let aliases = machine_aliases(&ws.settings);
+    let active_peers = peer_claims(&st, reader.me, others.as_ref(), &aliases, reader.now);
+    let leverage = st.leverage();
+    let readiness = leverage.readiness();
+    let mut ready_issues: Vec<&Issue> = st.issues().filter(|i| st.is_ready(readiness, i)).collect();
+    let ready_count = ready_issues.len();
+    leverage.sort(&mut ready_issues, SortOrder::Leverage);
+    let top_ready: Vec<ReadyPreview> = ready_issues
+        .iter()
+        .take(TOP_READY)
+        .map(|issue| ReadyPreview {
+            brief: st.brief(issue),
+            leverage: leverage.of(issue),
+        })
+        .collect();
+    let epics: Vec<EpicProgress> = leverage.epics().to_vec();
+    let anomalies = collect_anomalies(&st);
+    let summary = tracker_summary(ws, &st, reader.me, ready_count)?;
+    let mut lines = vec![summary.line];
+    if let Some(branch) = branch_now.as_deref()
+        && !branch_matches.is_empty()
+    {
+        lines.push(branch_match_line(branch, &branch_matches));
+    }
     if let Some(others) = others.as_ref().filter(|_| !elsewhere.is_empty()) {
         lines.push(elsewhere_line(others, &elsewhere, &merged, reader.now));
+    }
+    if !active_peers.is_empty() {
+        lines.push(peers_line(&active_peers));
     }
     let unsaid: Vec<&Issue> = (merged.iter().copied())
         .filter(|issue| elsewhere.iter().all(|held| held.issue.uid() != issue.uid()))
@@ -91,44 +214,80 @@ pub(crate) fn standing(ws: &Workspace, reader: &Reader<'_>) -> Result<Standing, 
     if !unsaid.is_empty() {
         lines.push(merged_line(&unsaid));
     }
+    if let Some(note) = anomalies_line(&anomalies) {
+        lines.push(note);
+    }
+    if !epics.is_empty() {
+        lines.push(epics_line(&epics));
+    }
+    if !top_ready.is_empty() {
+        lines.push(top_ready_line(&ready_issues, &top_ready));
+    }
     let elsewhere = (elsewhere.iter())
         .map(|held| held.to_claim(&merged, reader.now))
         .collect();
     let merged = merged.iter().map(|issue| merged_issue(issue)).collect();
+    let prefix = st.prefix().filter(|v| v.truthy()).map(str_of);
     Ok(Standing {
         lines,
+        prefix,
+        current_branch: branch_now,
+        branch_matches,
+        held_by_me: summary.held_by_me,
+        provisional_by_me: summary.provisional_by_me,
         elsewhere,
+        active_peers,
         merged,
+        ready_count,
+        unpublished: summary.unpublished,
+        last_sync: summary.last_sync,
+        cursor,
+        anomalies,
+        epics,
+        top_ready,
         state: st,
     })
 }
 
-fn tracker_line(ws: &Workspace, st: &State, me: &Label) -> Result<String, Failure> {
-    let held: Vec<&str> = st
+struct TrackerSummary {
+    line: String,
+    held_by_me: Vec<Brief>,
+    provisional_by_me: Vec<Brief>,
+    unpublished: Int,
+    last_sync: Value,
+}
+
+fn tracker_summary(
+    ws: &Workspace,
+    st: &State,
+    me: &Label,
+    ready: usize,
+) -> Result<TrackerSummary, Failure> {
+    let held_issues: Vec<&Issue> = st
         .issues()
         .filter(|i| i.claim().is_some_and(|c| me.is(&c.owner)))
-        .map(|i| i.key())
         .collect();
-    let readiness = st.readiness();
-    let ready = st.issues().filter(|i| st.is_ready(&readiness, i)).count();
+    let held_keys: Vec<&str> = held_issues.iter().map(|i| i.key()).collect();
+    let held_by_me: Vec<Brief> = held_issues.iter().map(|i| st.brief(i)).collect();
     let waiting: usize = st.issues().map(|i| i.unconfirmed().len()).sum();
     let prefix = repr(st.prefix().unwrap_or(&Value::Null));
     let mut line = format!(
         "Tracker {prefix}: {ready} ready, {} held by you",
-        held.len()
+        held_keys.len()
     );
-    if !held.is_empty() {
-        line.push_str(&format!(" ({})", held.join(", ")));
+    if !held_keys.is_empty() {
+        line.push_str(&format!(" ({})", held_keys.join(", ")));
     }
-    let provisional: Vec<&str> = (st.issues())
+    let prov_issues: Vec<&Issue> = (st.issues())
         .filter(|i| (i.provisional_claims().iter()).any(|p| me.is(&p.owner)))
-        .map(|i| i.key())
         .collect();
-    if !provisional.is_empty() {
+    let prov_keys: Vec<&str> = prov_issues.iter().map(|i| i.key()).collect();
+    let provisional_by_me: Vec<Brief> = prov_issues.iter().map(|i| st.brief(i)).collect();
+    if !prov_keys.is_empty() {
         line.push_str(&format!(
             ", {} claimed provisionally by you, offline and not exclusive ({})",
-            provisional.len(),
-            provisional.join(", ")
+            prov_keys.len(),
+            prov_keys.join(", ")
         ));
     }
     if waiting > 0 {
@@ -137,20 +296,215 @@ fn tracker_line(ws: &Workspace, st: &State, me: &Label) -> Result<String, Failur
         ));
     }
     let meta = ws.metadata(MetadataRead::Lenient)?;
-    let synced = meta
-        .value("last_sync")
-        .filter(|v| v.truthy())
-        .map_or_else(|| "never".to_owned(), str_of);
-    if let Ok(Some(behind)) = unpublished_count(ws)
-        && behind > Int::from(0)
-    {
-        let plural = if behind == Int::from(1) { "" } else { "s" };
+    let last_sync = meta.value("last_sync").cloned().unwrap_or(Value::Null);
+    let synced = if last_sync.truthy() {
+        str_of(&last_sync)
+    } else {
+        "never".to_owned()
+    };
+    let unpublished = unpublished_count(ws)
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| Int::from(0));
+    if unpublished > Int::from(0) {
+        let plural = if unpublished == Int::from(1) { "" } else { "s" };
         line.push_str(&format!(
-            ", {behind} event{plural} not yet published: bead sync"
+            ", {unpublished} event{plural} not yet published: bead sync"
         ));
     }
     line.push_str(&format!(". Last sync: {synced}."));
-    Ok(line)
+    Ok(TrackerSummary {
+        line,
+        held_by_me,
+        provisional_by_me,
+        unpublished,
+        last_sync,
+    })
+}
+
+fn matching_branch(
+    st: &State,
+    branch: Option<&str>,
+    default_branch: Option<&DefaultBranch>,
+) -> Vec<BranchMatch> {
+    let Some(branch) = branch else {
+        return Vec::new();
+    };
+    if default_branch.is_some_and(|d| d.name() == branch) || matches!(branch, "main" | "master") {
+        return Vec::new();
+    }
+    let mut found: Vec<BranchMatch> = st
+        .issues_by_key()
+        .into_iter()
+        .filter(|i| !st.is_done(i))
+        .filter(|i| i.last_tip().is_some_and(|tip| tip.branch == branch))
+        .map(|i| BranchMatch {
+            id: i.key().to_owned(),
+            title: i.title().to_owned(),
+            status: i.status().to_owned(),
+            owner: i.claim().map(|c| c.owner.to_string()),
+        })
+        .collect();
+    found.sort_by(|a, b| a.id.cmp(&b.id));
+    found
+}
+
+fn peer_claims(
+    st: &State,
+    me: &Label,
+    others: Option<&OtherThreads>,
+    aliases: &std::collections::BTreeMap<String, String>,
+    now: f64,
+) -> Vec<PeerClaim> {
+    let mut peers = Vec::new();
+    for issue in st.issues_by_key() {
+        if st.is_done(issue) {
+            continue;
+        }
+        let Some(held) = issue.claim() else {
+            continue;
+        };
+        if me.is(&held.owner) {
+            continue;
+        }
+        if others.is_some_and(|o| o.thread_of(&holder_of(held)).is_some()) {
+            continue;
+        }
+        let key = ThreadKey {
+            machine: held.machine.to_string(),
+            agent: held.agent.as_deref().map(str::to_owned),
+            thread: held.thread.as_deref().map(str::to_owned),
+        };
+        let last = st.last_by_thread().get(&key).copied().unwrap_or(held.id);
+        let idle = ((now - last.millis() as f64 / 1000.0) / 60.0)
+            .trunc()
+            .max(0.0);
+        let machine = aliases
+            .get(&*held.machine)
+            .filter(|a| !a.is_empty())
+            .map_or(&*held.machine, String::as_str);
+        let branch = held
+            .where_
+            .as_deref()
+            .and_then(|p| p.get("branch"))
+            .filter(|b| b.truthy())
+            .map(str_of);
+        peers.push(PeerClaim {
+            id: issue.key().to_owned(),
+            title: issue.title().to_owned(),
+            owner: held.owner.to_string(),
+            machine: machine.to_owned(),
+            branch,
+            last_activity: event_time(last.millis()),
+            idle_minutes: Int::from_f64(idle),
+        });
+    }
+    peers
+}
+
+fn collect_anomalies(st: &State) -> Anomalies {
+    let conflicts: Vec<String> = st
+        .issues_by_key()
+        .into_iter()
+        .filter(|i| !st.disputed_fields(i).is_empty())
+        .map(|i| i.key().to_owned())
+        .collect();
+    let cycles = st.cycles(Edges::Blocking).len();
+    let integrity = st.integrity().len();
+    let waiting_attempts = st.issues().map(|i| i.unconfirmed().len()).sum();
+    Anomalies {
+        conflicts,
+        cycles,
+        integrity,
+        waiting_attempts,
+    }
+}
+
+fn branch_match_line(branch: &str, matches: &[BranchMatch]) -> String {
+    let names: Vec<String> = matches
+        .iter()
+        .map(|m| match &m.owner {
+            Some(owner) => format!("{} ({owner})", m.id),
+            None => format!("{} ({})", m.id, m.status),
+        })
+        .collect();
+    format!(
+        "On branch {}: matches {}.",
+        visible(branch),
+        listed(names, "bead show")
+    )
+}
+
+fn peers_line(peers: &[PeerClaim]) -> String {
+    let names: Vec<String> = peers
+        .iter()
+        .map(|p| {
+            let mut parts = vec![p.owner.clone()];
+            if let Some(b) = &p.branch {
+                parts.push(visible(b));
+            }
+            if let Some(idle) = &p.idle_minutes {
+                parts.push(format!("idle {}", span(idle.as_i128() as f64)));
+            }
+            format!("{} ({})", p.id, parts.join(", "))
+        })
+        .collect();
+    format!("Active peers: {}.", listed(names, "bead claims"))
+}
+
+fn anomalies_line(anomalies: &Anomalies) -> Option<String> {
+    let mut parts = Vec::new();
+    if !anomalies.conflicts.is_empty() {
+        parts.push(format!(
+            "{} conflicted (bead conflicts)",
+            anomalies.conflicts.len()
+        ));
+    }
+    if anomalies.cycles > 0 {
+        parts.push(format!(
+            "{} blocking cycle(s) (bead dep cycles)",
+            anomalies.cycles
+        ));
+    }
+    if anomalies.integrity > 0 {
+        parts.push(format!(
+            "{} integrity problem(s) (bead info)",
+            anomalies.integrity
+        ));
+    }
+    (!parts.is_empty()).then(|| format!("Attention: {}.", parts.join(", ")))
+}
+
+fn epics_line(epics: &[EpicProgress]) -> String {
+    let names: Vec<String> = epics
+        .iter()
+        .map(|e| {
+            format!(
+                "{} [P{}] {}/{} done ({} ready, {} held)",
+                e.id, e.priority, e.done, e.total, e.ready, e.held
+            )
+        })
+        .collect();
+    format!("Epics: {}.", listed(names, "bead tree"))
+}
+
+fn top_ready_line(issues: &[&Issue], previews: &[ReadyPreview]) -> String {
+    let names: Vec<String> = issues
+        .iter()
+        .zip(previews)
+        .map(|(issue, preview)| {
+            let tag = leverage_tag(issue, &preview.leverage)
+                .map(|t| format!(" [{t}]"))
+                .unwrap_or_default();
+            format!(
+                "{} [P{}] {}{tag}",
+                preview.brief.id,
+                issue.priority(),
+                preview.brief.title_text()
+            )
+        })
+        .collect();
+    format!("Top ready: {}.", names.join(", "))
 }
 
 struct Elsewhere<'s> {
@@ -345,7 +699,14 @@ fn candidates(st: &State, me: &Label, others: Option<&OtherThreads>) -> Vec<Even
     found.into_iter().map(Issue::uid).collect()
 }
 
-fn merged_work<'s>(ws: &Workspace, st: &'s State, examined: &[EventId]) -> Vec<&'s Issue> {
+fn merged_work<'s>(
+    st: &'s State,
+    examined: &[EventId],
+    default: Option<&DefaultBranch>,
+) -> Vec<&'s Issue> {
+    let Some(default) = default else {
+        return Vec::new();
+    };
     let worked: Vec<(&Issue, Tip<'_>)> = (examined.iter())
         .filter_map(|uid| st.issue(*uid))
         .filter(|issue| {
@@ -354,16 +715,11 @@ fn merged_work<'s>(ws: &Workspace, st: &'s State, examined: &[EventId]) -> Vec<&
                 .is_ok_and(HydratedIssue::held_on_last_branch)
         })
         .filter_map(|issue| Some((issue, issue.last_tip()?)))
+        .filter(|(_, tip)| tip.branch != default.name())
         .collect();
     if worked.is_empty() {
         return Vec::new();
     }
-    let Ok(Some(default)) = DefaultBranch::find(&ws.settings) else {
-        return Vec::new();
-    };
-    let worked: Vec<(&Issue, Tip<'_>)> = (worked.into_iter())
-        .filter(|(_, tip)| tip.branch != default.name())
-        .collect();
     let commits: Vec<&str> = worked.iter().map(|(_, tip)| tip.commit).collect();
     let Ok(merged) = default.merged(&commits) else {
         return Vec::new();

@@ -334,6 +334,7 @@ fn read_issue(r: &mut Reader<'_>, knowledge: &mut Knowledge) -> Result<Issue, Un
         claim: held.claim,
         claim_generation: held.claim_generation,
         claim_history: Vec::new(),
+        reopen_reason: None,
         provisional_claims: held.provisional_claims,
         released_offline: Vec::new(),
         lost_claims: Vec::new(),

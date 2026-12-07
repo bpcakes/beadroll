@@ -15,7 +15,7 @@ use super::spec::{Action, ArgSpec, COMMANDS, CommandSpec, DESCRIPTION, Kind, Nar
 use crate::cli::paint::Color;
 use crate::commands::{Lookup, parse_uid_os};
 
-const GLOBAL: [(&str, Option<&str>, &str); 3] = [
+pub(super) const GLOBAL: [(&str, Option<&str>, &str); 3] = [
     (
         "json",
         None,
@@ -107,8 +107,10 @@ impl Namespace {
         } else {
             Lookup::Key
         };
-        let unscoped_claim_next =
-            self.spec.name == "claim" && self.flag("next") && self.texts("ids").is_empty();
+        let unscoped_claim_next = self.spec.name == "claim"
+            && self.flag("next")
+            && self.texts("ids").is_empty()
+            && self.text("parent").is_none();
         let mut entries: Vec<(&str, String)> =
             vec![("command", json_ascii_bytes(self.spec.name.as_bytes()))];
         let unsigned = |dest: &str, value: &Value| {

@@ -5,8 +5,8 @@ use crate::id::EventId;
 use crate::json::Object;
 use crate::query::split;
 use crate::state::{
-    Comment, DepTags, EndedClaim, Issue, LostClaim, Meta, Provisional, Stale, Stored, TextPlace,
-    Texts, VecMap, is_text,
+    Comment, DepTags, EndedClaim, Issue, LostClaim, Meta, Provisional, ReopenNote, Stale, Stored,
+    TextPlace, Texts, VecMap, is_text,
 };
 
 static NO_MEMBERS: std::sync::LazyLock<Object> = std::sync::LazyLock::new(Object::new);
@@ -130,6 +130,12 @@ fn write_history(w: &mut Writer, issue: &Issue) {
         w.text(&stale.at);
         w.optional_text(stale.claim.as_deref());
     }
+    w.byte(u8::from(issue.reopen_reason.is_some()));
+    if let Some(note) = &issue.reopen_reason {
+        w.id(note.event);
+        w.name(&note.by);
+        w.text(&note.reason);
+    }
 }
 
 struct History {
@@ -137,6 +143,7 @@ struct History {
     released: Vec<Provisional>,
     lost: Vec<LostClaim>,
     stale: Vec<Stale>,
+    reopen_reason: Option<ReopenNote>,
 }
 
 fn read_history(r: &mut Reader<'_>) -> Result<History, Unreadable> {
@@ -171,11 +178,22 @@ fn read_history(r: &mut Reader<'_>) -> Result<History, Unreadable> {
             claim: r.optional_text()?,
         });
     }
+    let reopen_reason = r
+        .flag()?
+        .then(|| -> Result<ReopenNote, Unreadable> {
+            Ok(ReopenNote {
+                event: r.id()?,
+                by: r.name()?,
+                reason: r.text()?,
+            })
+        })
+        .transpose()?;
     Ok(History {
         ended,
         released,
         lost,
         stale,
+        reopen_reason,
     })
 }
 
@@ -254,6 +272,7 @@ pub(crate) fn read_texts(
         }
     }
     issue.claim_history = history.ended;
+    issue.reopen_reason = history.reopen_reason;
     issue.released_offline = history.released;
     issue.lost_claims = history.lost;
     issue.stale = history.stale;

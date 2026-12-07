@@ -212,8 +212,21 @@ fn each_list_names_five_and_counts_the_rest() {
     let wanted = [
         "prime",
         "actor",
+        "prefix",
+        "current_branch",
+        "branch_matches",
+        "held_by_me",
+        "provisional_by_me",
         "held_by_other_threads",
+        "active_peers",
         "merged_not_closed",
+        "ready_count",
+        "unpublished",
+        "last_sync",
+        "cursor",
+        "anomalies",
+        "epics",
+        "top_ready",
     ];
     assert_eq!(members, wanted);
     assert_eq!(ids(&document, "held_by_other_threads"), keys);

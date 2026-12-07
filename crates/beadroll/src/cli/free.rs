@@ -2,16 +2,22 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 
 use beadroll_core::code::Code;
-use beadroll_core::json::{Fields, Value};
+use beadroll_core::json::{Fields, Int, Value};
+use beadroll_core::query::EpicProgress;
 use beadroll_core::text::repr_bytes;
+use beadroll_core::view::Brief;
 use beadroll_store::{Actor, Settings, Workspace, replica_id, tracked_config_warning};
+use beadroll_sync::synchronise;
 
-use super::help;
 use super::layout::{self, lay_out, lay_out_lines, paragraph, paragraph_lines};
 use super::parse::Namespace;
 use super::spec::find;
-use super::standing::{ElsewhereClaim, MergedIssue, Reader, Standing, standing};
+use super::standing::{
+    Anomalies, BranchMatch, ElsewhereClaim, MergedIssue, PeerClaim, Reader, ReadyPreview, Standing,
+    standing,
+};
 use super::texts::{ONBOARD, OVERVIEW, PRIME, PRIME_TITLE};
+use super::{help, schema};
 use crate::cli::paint::Color;
 use crate::commands::{Failure, Line, Outcome, Tone};
 
@@ -29,8 +35,22 @@ impl From<TextResult> for Value {
 struct PrimeResult {
     prime: String,
     actor: String,
+    prefix: Option<String>,
+    current_branch: Option<String>,
+    branch_matches: Vec<BranchMatch>,
+    held_by_me: Vec<Brief>,
+    provisional_by_me: Vec<Brief>,
     held_by_other_threads: Vec<ElsewhereClaim>,
+    active_peers: Vec<PeerClaim>,
     merged_not_closed: Vec<MergedIssue>,
+    ready_count: usize,
+    unpublished: Int,
+    last_sync: Value,
+    cursor: Option<String>,
+    anomalies: Anomalies,
+    epics: Vec<EpicProgress>,
+    top_ready: Vec<ReadyPreview>,
+    sync_note: Option<String>,
 }
 
 impl From<PrimeResult> for Value {
@@ -38,8 +58,22 @@ impl From<PrimeResult> for Value {
         Fields::new()
             .with("prime", result.prime)
             .with("actor", result.actor)
+            .with_some("prefix", result.prefix)
+            .with_some("current_branch", result.current_branch)
+            .with("branch_matches", result.branch_matches)
+            .with("held_by_me", result.held_by_me)
+            .with("provisional_by_me", result.provisional_by_me)
             .with("held_by_other_threads", result.held_by_other_threads)
+            .with("active_peers", result.active_peers)
             .with("merged_not_closed", result.merged_not_closed)
+            .with("ready_count", result.ready_count as i64)
+            .with("unpublished", result.unpublished)
+            .with("last_sync", result.last_sync)
+            .with_some("cursor", result.cursor)
+            .with("anomalies", result.anomalies)
+            .with("epics", result.epics)
+            .with("top_ready", result.top_ready)
+            .with_some("sync_note", result.sync_note)
             .into_value()
     }
 }
@@ -53,7 +87,8 @@ pub(crate) fn run(
 ) -> Result<Outcome, Failure> {
     match ns.spec.name {
         "help" => help_page(ns.text("command_name"), settings, color_mode),
-        "prime" => prime(ws, actor, settings),
+        "schema" => schema::run(ns.text("command_name")),
+        "prime" => prime(ns, ws, actor, settings),
         _ => Ok(text_outcome("onboard", ONBOARD)),
     }
 }
@@ -103,10 +138,23 @@ fn help_page(
     ))
 }
 
-fn prime(ws: Option<&Workspace>, actor: &Actor, settings: &Settings) -> Result<Outcome, Failure> {
+fn prime(
+    ns: &Namespace,
+    ws: Option<&Workspace>,
+    actor: &Actor,
+    settings: &Settings,
+) -> Result<Outcome, Failure> {
+    let sync_note = if ns.flag("sync") {
+        ws.and_then(|ws| sync_before_prime(ws, ns.text("remote")))
+    } else {
+        None
+    };
     let replica = replica_id(settings)?;
     let me = actor.label(replica.as_deref().unwrap_or("?"));
     let mut context = vec![format!("You are {} (machine, agent, thread).", me.shown())];
+    if let Some(note) = &sync_note {
+        context.push(note.clone());
+    }
     let mut stands = None;
     let reader = Reader {
         actor,
@@ -137,46 +185,102 @@ fn prime(ws: Option<&Workspace>, actor: &Actor, settings: &Settings) -> Result<O
     if let Some(warning) = warning {
         context.insert(0, format!("Warning: {warning}."));
     }
+    let compact = ns.flag("compact");
     let head: Vec<String> = std::iter::once(PRIME_TITLE)
         .chain(context.iter().map(String::as_str))
         .map(|line| paragraph(line, None))
         .collect();
-    let text = format!("{}\n\n{}", head.join("\n"), lay_out(PRIME, None));
+    let text = if compact {
+        head.join("\n")
+    } else {
+        format!("{}\n\n{}", head.join("\n"), lay_out(PRIME, None))
+    };
     let width = layout::width(settings.var("COLUMNS"));
     let mut shown = vec![Line::toned(Tone::Strong, PRIME_TITLE)];
     for line in &context {
         shown.extend(paragraph_lines(line, width));
     }
-    shown.push(Line::new());
-    shown.extend(lay_out_lines(PRIME, width));
-    let (result, state) = match stands {
-        Some(Standing {
-            elsewhere,
-            merged,
-            state,
-            ..
-        }) => (
-            PrimeResult {
-                prime: text,
-                actor: me.shown(),
-                held_by_other_threads: elsewhere,
-                merged_not_closed: merged,
-            },
-            Some(state),
-        ),
-        None => (
-            PrimeResult {
-                prime: text,
-                actor: me.shown(),
-                held_by_other_threads: Vec::new(),
-                merged_not_closed: Vec::new(),
-            },
-            None,
-        ),
-    };
+    if !compact {
+        shown.push(Line::new());
+        shown.extend(lay_out_lines(PRIME, width));
+    }
+    let (result, state) = prime_result(text, me.shown(), stands, sync_note);
     let outcome = Outcome::new(result, shown);
     Ok(match state {
         Some(state) => outcome.answered_from(state),
         None => outcome,
     })
+}
+
+fn prime_result(
+    prime: String,
+    actor: String,
+    stands: Option<Standing>,
+    sync_note: Option<String>,
+) -> (PrimeResult, Option<beadroll_core::state::State>) {
+    match stands {
+        Some(found) => (
+            PrimeResult {
+                prime,
+                actor,
+                prefix: found.prefix,
+                current_branch: found.current_branch,
+                branch_matches: found.branch_matches,
+                held_by_me: found.held_by_me,
+                provisional_by_me: found.provisional_by_me,
+                held_by_other_threads: found.elsewhere,
+                active_peers: found.active_peers,
+                merged_not_closed: found.merged,
+                ready_count: found.ready_count,
+                unpublished: found.unpublished,
+                last_sync: found.last_sync,
+                cursor: Some(found.cursor),
+                anomalies: found.anomalies,
+                epics: found.epics,
+                top_ready: found.top_ready,
+                sync_note,
+            },
+            Some(found.state),
+        ),
+        None => (
+            PrimeResult {
+                prime,
+                actor,
+                prefix: None,
+                current_branch: None,
+                branch_matches: Vec::new(),
+                held_by_me: Vec::new(),
+                provisional_by_me: Vec::new(),
+                held_by_other_threads: Vec::new(),
+                active_peers: Vec::new(),
+                merged_not_closed: Vec::new(),
+                ready_count: 0,
+                unpublished: Int::from(0),
+                last_sync: Value::Null,
+                cursor: None,
+                anomalies: Anomalies::default(),
+                epics: Vec::new(),
+                top_ready: Vec::new(),
+                sync_note,
+            },
+            None,
+        ),
+    }
+}
+
+fn sync_before_prime(ws: &Workspace, remote: Option<&OsStr>) -> Option<String> {
+    let endpoint = match ws.endpoint(remote) {
+        Ok(Some(ep)) if !ep.url.is_empty() => ep,
+        _ => return None,
+    };
+    match synchronise(ws, &endpoint) {
+        Ok(synced) => Some(format!(
+            "Synced: pulled {}, pushed {} event(s).",
+            synced.pulled, synced.pushed
+        )),
+        Err(error) => Some(format!(
+            "Sync skipped ({}): showing local state.",
+            error.code().as_str()
+        )),
+    }
 }

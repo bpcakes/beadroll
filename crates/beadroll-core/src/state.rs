@@ -29,7 +29,7 @@ use crate::work::{Work, tally};
 pub(crate) use awaiting::AwaitedEntry;
 pub(crate) use awaiting::{Awaiting, named as awaited};
 pub use capabilities::{FullKnowledge, HydratedState, KnowledgeScope, MissingTexts};
-pub use claim::{Claim, Ended, EndedClaim, LostClaim, Provisional, Stale, Unconfirmed};
+pub use claim::{Claim, Ended, EndedClaim, LostClaim, Provisional, ReopenNote, Stale, Unconfirmed};
 pub use edges::{DepTags, Deps, Edge, Meta, Target};
 pub use hydrated::HydratedIssue;
 pub use issue::{Comment, Issue};

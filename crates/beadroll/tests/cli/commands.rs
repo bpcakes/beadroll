@@ -1,3 +1,4 @@
+mod briefing_and_queries;
 mod by_uid;
 mod claim_endings;
 mod claim_locations;
@@ -12,6 +13,8 @@ mod end_to_end;
 pub(crate) mod fixtures;
 mod format_policy;
 mod git_helper;
+mod graph_and_conflicts;
+mod handoffs_and_feedback;
 mod help_and_prime;
 mod history;
 mod input;

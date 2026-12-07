@@ -43,7 +43,7 @@ pub use journal::{
 };
 pub use landed::DefaultBranch;
 pub use memo::{FileKey, FileKeyParts, Memo, memo_path};
-pub use place::{capture_where, merged_into_default, object_format};
+pub use place::{capture_where, current_branch, merged_into_default, object_format};
 pub use projection::{
     Sourced, extend_appended, extend_projection, projection, projection_sourced, read_texts,
 };

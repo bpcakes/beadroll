@@ -84,6 +84,38 @@ impl EndedClaim {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReopenNote {
+    pub event: EventId,
+    pub by: Arc<str>,
+    pub reason: String,
+}
+
+impl ReopenNote {
+    pub fn at(&self) -> String {
+        event_time(self.event.millis())
+    }
+
+    pub fn to_value(&self) -> Object {
+        Fields::new()
+            .with("reason", self.reason.as_str())
+            .with("by", &*self.by)
+            .with("at", self.at())
+            .with("event", self.event.to_string())
+            .into_object()
+    }
+
+    pub fn into_value(self) -> Object {
+        let at = self.at();
+        Fields::new()
+            .with("reason", self.reason)
+            .with("by", &*self.by)
+            .with("at", at)
+            .with("event", self.event.to_string())
+            .into_object()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ended {
     pub by: Arc<str>,
     pub how: &'static str,
@@ -202,6 +234,30 @@ impl Unconfirmed {
             .with("at", self.at)
             .with_some("where", self.where_)
             .into_object()
+    }
+}
+
+impl From<&EndedClaim> for Value {
+    fn from(ended: &EndedClaim) -> Value {
+        Value::from(ended.to_value())
+    }
+}
+
+impl From<EndedClaim> for Value {
+    fn from(ended: EndedClaim) -> Value {
+        Value::from(ended.to_value())
+    }
+}
+
+impl From<&ReopenNote> for Value {
+    fn from(note: &ReopenNote) -> Value {
+        Value::from(note.to_value())
+    }
+}
+
+impl From<ReopenNote> for Value {
+    fn from(note: ReopenNote) -> Value {
+        Value::from(note.into_value())
     }
 }
 

@@ -3,7 +3,9 @@ use std::ops::Deref;
 use crate::event::Field;
 use crate::json::{Object, Value};
 
-use super::{Comment, EndedClaim, IdMap, Issue, LostClaim, MissingTexts, Stale, VecMap, is_text};
+use super::{
+    Comment, EndedClaim, IdMap, Issue, LostClaim, MissingTexts, ReopenNote, Stale, VecMap, is_text,
+};
 
 /// ```compile_fail,E0624
 /// use beadroll_core::state::Issue;
@@ -43,6 +45,10 @@ impl<'a> HydratedIssue<'a> {
 
     pub fn claim_history(self) -> &'a [EndedClaim] {
         self.0.claim_history()
+    }
+
+    pub fn reopen_reason(self) -> Option<&'a ReopenNote> {
+        self.0.reopen_reason()
     }
 
     pub fn lost_claims(self) -> &'a [LostClaim] {

@@ -1,6 +1,10 @@
+mod cursor;
+
 use crate::id::EventId;
 use crate::journal::SettledJournal;
 use crate::order::causal_order;
+
+pub use cursor::{CursorError, decode_cursor, encode_cursor};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Window<'a> {

@@ -1,6 +1,9 @@
 use std::ffi::OsString;
 
 use beadroll_core::code::Code;
+use beadroll_core::json::Value;
+use beadroll_core::recap::encode_cursor;
+use beadroll_store::projection;
 use beadroll_sync::synchronise;
 
 use super::{Context, Failure, Outcome};
@@ -38,5 +41,11 @@ pub(crate) fn sync(ctx: &Context<'_>, remote: Option<&OsString>) -> Result<Outco
             synced.integrity
         ));
     }
-    Ok(Outcome::new(synced, lines))
+    let mut value = Value::from(synced);
+    if let Value::Object(members) = &mut value
+        && let Ok(proj) = projection(ctx.ws)
+    {
+        members.insert("cursor".into(), Value::from(encode_cursor(proj.heads())));
+    }
+    Ok(Outcome::new(value, lines))
 }

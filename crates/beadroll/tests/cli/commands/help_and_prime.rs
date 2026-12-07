@@ -46,10 +46,42 @@ fn help_command_shows_one_commands_usage() {
     assert_eq!(code(&a.run(["help", "nonsense", "--json"])), "USAGE");
 }
 
-const COMMANDS: [&str; 28] = [
-    "init", "import", "export", "create", "update", "claim", "release", "takeover", "claims",
-    "close", "reopen", "delete", "show", "list", "ready", "blocked", "search", "dep", "comments",
-    "lint", "sync", "log", "info", "machines", "recap", "help", "prime", "onboard",
+const COMMANDS: [&str; 35] = [
+    "init",
+    "import",
+    "export",
+    "create",
+    "update",
+    "claim",
+    "release",
+    "takeover",
+    "claims",
+    "close",
+    "reopen",
+    "delete",
+    "show",
+    "context",
+    "list",
+    "ready",
+    "blocked",
+    "tree",
+    "stats",
+    "search",
+    "dep",
+    "comments",
+    "conflicts",
+    "resolve",
+    "lint",
+    "sync",
+    "diff",
+    "log",
+    "info",
+    "machines",
+    "recap",
+    "help",
+    "prime",
+    "onboard",
+    "schema",
 ];
 
 #[test]

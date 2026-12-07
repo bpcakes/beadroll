@@ -1,8 +1,9 @@
 use super::layout::Block;
 use super::texts;
 use args::{
-    CLAIM, CLOSE, COMMENTS, CREATE, DEP, EXPORT, HELP, IMPORT, INIT, LIST, LOG, MACHINES, READY,
-    RECAP, RELEASE, SEARCH, SHOW, SYNC, TAKEOVER, TRANSITION, UPDATE,
+    BLOCKED, CLAIM, CLOSE, COMMENTS, CONTEXT, CREATE, DEP, DIFF, EXPORT, HELP, IMPORT, INIT, LIST,
+    LOG, MACHINES, PRIME, READY, RECAP, RELEASE, RESOLVE, SCHEMA, SEARCH, SHOW, STATS, SYNC,
+    TAKEOVER, TRANSITION, TREE, UPDATE,
 };
 
 mod args;
@@ -187,7 +188,7 @@ impl CommandSpec {
     }
 }
 
-pub(crate) const COMMANDS: [CommandSpec; 28] = [
+pub(crate) const COMMANDS: [CommandSpec; 35] = [
     command("init", "create the tracker for this repository", INIT),
     command("import", "import a Beads JSONL export", IMPORT),
     command("export", "write Beads-compatible JSONL", EXPORT),
@@ -217,9 +218,28 @@ pub(crate) const COMMANDS: [CommandSpec; 28] = [
     command("reopen", "reopen issues", TRANSITION),
     command("delete", "delete issues", TRANSITION),
     command("show", "full detail for one or more issues", SHOW),
+    command(
+        "context",
+        "one-shot briefing: issue, ancestors, predecessors, dependents, git",
+        CONTEXT,
+    ),
     command("list", "list issues (open ones by default)", LIST),
     command("ready", "open issues with nothing blocking them", READY),
-    command("blocked", "issues waiting on something", &[]),
+    command(
+        "blocked",
+        "issues waiting on something (or --bottlenecks)",
+        BLOCKED,
+    ),
+    command(
+        "tree",
+        "top-down parent-child hierarchy with progress",
+        TREE,
+    ),
+    command(
+        "stats",
+        "tracker or subtree counts, priorities and health",
+        STATS,
+    ),
     command(
         "search",
         "text search over ids, titles, bodies and comments",
@@ -237,11 +257,22 @@ pub(crate) const COMMANDS: [CommandSpec; 28] = [
         COMMENTS,
     )
     .epilog(texts::COMMENTS_EPILOG),
+    command(
+        "conflicts",
+        "list unresolved concurrent field conflicts",
+        &[],
+    ),
+    command("resolve", "settle a concurrent field conflict", RESOLVE),
     command("lint", "open work items without acceptance criteria", &[]),
     command(
         "sync",
         "exchange the journal with other machines through the coordination ref",
         SYNC,
+    ),
+    command(
+        "diff",
+        "events and touched issues since a causal cursor",
+        DIFF,
     ),
     command(
         "log",
@@ -258,10 +289,15 @@ pub(crate) const COMMANDS: [CommandSpec; 28] = [
     ),
     free(
         "prime",
-        "the workflow an agent should load at the start of a session",
-        &[],
+        "the workflow and live standing an agent should load at session start",
+        PRIME,
     ),
     free("onboard", "a snippet for CLAUDE.md / AGENTS.md", &[]),
+    free(
+        "schema",
+        "machine-readable CLI commands, flags, and error codes",
+        SCHEMA,
+    ),
 ];
 
 pub(crate) fn find(name: &str) -> Option<&'static CommandSpec> {

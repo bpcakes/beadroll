@@ -1,14 +1,55 @@
-use std::ffi::OsStr;
+use std::collections::BTreeSet;
+use std::ffi::OsString;
 
 use beadroll_core::event::{DONE, Field};
+use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Value};
 use beadroll_core::state::Issue;
 use beadroll_core::text::str_of;
 use beadroll_core::view::Brief;
 use beadroll_store::{view, view_outline};
 
-use super::{Context, Failure, Line, Outcome, Tone, listed, need_tracker, row};
-use crate::commands::SearchScope;
+use super::list::{FilterArgs, build_filters};
+use super::select::{Filters, matching};
+use super::statuses::filterable;
+use super::{
+    Context, Failure, Line, Lookup, Outcome, SearchScope, Tone, first, need_tracker, parse_fields,
+    project_value, row, say_not_shown,
+};
+
+const MAX_SNIPPETS: usize = 3;
+const SNIPPET_RADIUS: usize = 50;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum BlockedView {
+    #[default]
+    Issues,
+    Bottlenecks,
+}
+
+pub(crate) struct BlockedArgs {
+    pub(crate) root: Option<OsString>,
+    pub(crate) view: BlockedView,
+    pub(crate) lookup: Lookup,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SnippetMode {
+    #[default]
+    Hide,
+    Show,
+}
+
+pub(crate) struct SearchArgs {
+    pub(crate) query: OsString,
+    pub(crate) scope: SearchScope,
+    pub(crate) status: Vec<OsString>,
+    pub(crate) filters: FilterArgs,
+    pub(crate) epic: Option<OsString>,
+    pub(crate) parent: Option<OsString>,
+    pub(crate) snippets: SnippetMode,
+    pub(crate) lookup: Lookup,
+}
 
 struct BlockedIssue {
     brief: Brief,
@@ -24,12 +65,48 @@ impl From<BlockedIssue> for Value {
     }
 }
 
-pub(crate) fn blocked(ctx: &Context<'_>) -> Result<Outcome, Failure> {
+struct BottleneckItem {
+    brief: Brief,
+    effective_priority: Value,
+    blocks_count: usize,
+    blocked_ids: Vec<String>,
+}
+
+impl From<BottleneckItem> for Value {
+    fn from(item: BottleneckItem) -> Value {
+        item.brief
+            .into_fields()
+            .with("effective_priority", item.effective_priority)
+            .with("blocks_count", item.blocks_count as i64)
+            .with("blocked_ids", item.blocked_ids)
+            .into_value()
+    }
+}
+
+pub(crate) fn blocked(ctx: &Context<'_>, args: &BlockedArgs) -> Result<Outcome, Failure> {
+    let root = args.lookup.parse_optional(args.root.as_deref())?;
     let st = view_outline(ctx.ws)?;
     need_tracker(&st)?;
+    let scope: Option<BTreeSet<EventId>> = match root {
+        Some(target) => {
+            let uid = target.resolve(&st)?.uid();
+            let mut set = st.descendants(uid);
+            set.insert(uid);
+            Some(set)
+        }
+        None => None,
+    };
+    if args.view == BlockedView::Bottlenecks {
+        return Ok(bottlenecks(st, scope.as_ref()));
+    }
     let lists = st.blocker_lists();
     let mut items: Vec<(&Issue, Vec<&Issue>)> = (st.issues())
         .filter(|i| !st.is_done(i))
+        .filter(|i| {
+            scope
+                .as_ref()
+                .is_none_or(|allowed| allowed.contains(&i.uid()))
+        })
         .map(|i| (i, lists.of(i)))
         .filter(|(_, blockers)| !blockers.is_empty())
         .collect();
@@ -54,55 +131,212 @@ pub(crate) fn blocked(ctx: &Context<'_>) -> Result<Outcome, Failure> {
     Ok(Outcome::new(Value::Array(result), lines).answered_from(st))
 }
 
-pub(crate) fn search(
-    ctx: &Context<'_>,
-    query: &OsStr,
-    scope: SearchScope,
-) -> Result<Outcome, Failure> {
+fn bottlenecks(st: beadroll_core::state::State, scope: Option<&BTreeSet<EventId>>) -> Outcome {
+    let (result, lines) = {
+        let leverage = st.leverage();
+        let found = leverage.bottlenecks(scope);
+        let mut result = Vec::with_capacity(found.len());
+        let mut lines = Vec::with_capacity(found.len());
+        for entry in found {
+            let blocked_ids: Vec<String> =
+                entry.blocked.iter().map(|i| i.key().to_owned()).collect();
+            let count = blocked_ids.len();
+            let shown: Vec<&str> = blocked_ids.iter().take(5).map(String::as_str).collect();
+            let suffix = if count > 5 {
+                format!(", +{}", count - 5)
+            } else {
+                String::new()
+            };
+            lines.push(
+                row(&st, entry.blocker)
+                    .with(Tone::Plain, format!("  ⟶ blocks {count}: "))
+                    .with(Tone::Id, format!("{}{suffix}", shown.join(", "))),
+            );
+            result.push(Value::from(BottleneckItem {
+                brief: st.brief(entry.blocker),
+                effective_priority: leverage.of(entry.blocker).effective_priority.to_value(),
+                blocks_count: count,
+                blocked_ids,
+            }));
+        }
+        if lines.is_empty() {
+            lines.push("No bottlenecks".into());
+        }
+        (result, lines)
+    };
+    Outcome::new(Value::Array(result), lines).answered_from(st)
+}
+
+struct MatchSnippet {
+    field: String,
+    snippet: String,
+}
+
+impl From<MatchSnippet> for Value {
+    fn from(m: MatchSnippet) -> Value {
+        Fields::new()
+            .with("field", m.field)
+            .with("snippet", m.snippet)
+            .into_value()
+    }
+}
+
+struct SearchHit {
+    brief: Brief,
+    matches: Vec<MatchSnippet>,
+}
+
+impl From<SearchHit> for Value {
+    fn from(hit: SearchHit) -> Value {
+        hit.brief
+            .into_fields()
+            .with_non_empty("matches", hit.matches)
+            .into_value()
+    }
+}
+
+pub(crate) fn search(ctx: &Context<'_>, args: &SearchArgs) -> Result<Outcome, Failure> {
+    let projected = parse_fields(&args.filters.fields)?;
+    let epic = args.lookup.parse_optional(args.epic.as_deref())?;
+    let parent = args.lookup.parse_optional(args.parent.as_deref())?;
+    let filters = Filters {
+        all: args.scope == SearchScope::All,
+        deferred: true,
+        parent,
+        ..build_filters(&args.status, &args.filters, None, &[], args.lookup)?
+    };
     let st = view(ctx.ws)?;
     need_tracker(&st)?;
-    let needle = query.to_str().map(str::to_lowercase);
-    let mut hits: Vec<&Issue> = Vec::new();
-    for issue in st.issues() {
-        if DONE.contains(&issue.status()) && scope == SearchScope::Open {
+    filterable(&st, &filters.status)?;
+    let beneath = match &epic {
+        Some(root) => Some(st.descendants(root.resolve(&st)?.uid())),
+        None => None,
+    };
+    let candidates: Vec<&Issue> = matching(&st, &filters)?
+        .into_iter()
+        .filter(|issue| {
+            beneath
+                .as_ref()
+                .is_none_or(|set| set.contains(&issue.uid()))
+        })
+        .collect();
+    let needle = args.query.to_str().map(str::to_lowercase);
+    let mut hits: Vec<(&Issue, Vec<MatchSnippet>)> = Vec::new();
+    for issue in candidates {
+        if args.status.is_empty()
+            && args.scope == SearchScope::Open
+            && DONE.contains(&issue.status())
+        {
             continue;
         }
         let Some(needle) = &needle else {
             continue;
         };
-        let hydrated = issue.hydrated()?;
-        let mut haystack: Vec<String> = vec![issue.key().to_owned(), issue.title().to_owned()];
-        for field in [
-            Field::Description,
-            Field::AcceptanceCriteria,
-            Field::Notes,
-            Field::Design,
-            Field::ExternalRef,
-        ] {
-            let text = hydrated
-                .get(field)
-                .filter(|v| v.truthy())
-                .map(str_of)
-                .unwrap_or_default();
-            haystack.push(text);
-        }
-        for comment in hydrated.comments() {
-            haystack.push(comment.get("text").map(|t| str_of(&t)).unwrap_or_default());
-        }
-        if haystack
-            .iter()
-            .any(|text| text.to_lowercase().contains(needle.as_str()))
-        {
-            hits.push(issue);
+        let matches = collect_matches(issue, needle)?;
+        if !matches.is_empty() {
+            hits.push((issue, matches));
         }
     }
-    hits.sort_by(|a, b| {
+    hits.sort_by(|(a, _), (b, _)| {
         a.priority()
             .cmp(&b.priority())
             .then_with(|| a.key().cmp(b.key()))
     });
-    let listed = listed(&st, &hits, "No matches");
-    Ok(Outcome::new(listed.issues, listed.lines).answered_from(st))
+    let (hits, left_out) = first(hits, &args.filters.limit);
+    let mut lines: Vec<Line> = Vec::new();
+    let mut items: Vec<Value> = Vec::with_capacity(hits.len());
+    for (issue, matches) in hits {
+        lines.push(row(&st, issue));
+        if args.snippets == SnippetMode::Show {
+            for m in &matches {
+                lines.push(Line::toned(
+                    Tone::Dim,
+                    format!("  ↳ {}: {}", m.field, m.snippet),
+                ));
+            }
+        }
+        items.push(Value::from(SearchHit {
+            brief: st.brief(issue),
+            matches,
+        }));
+    }
+    if lines.is_empty() {
+        lines.push("No matches".into());
+    }
+    say_not_shown(&mut lines, items.len(), left_out, "match", "matches");
+    let value = match projected.as_deref() {
+        Some(fields) => project_value(Value::Array(items), fields),
+        None => Value::Array(items),
+    };
+    Ok(Outcome::new(value, lines).answered_from(st))
+}
+
+fn collect_matches(issue: &Issue, needle: &str) -> Result<Vec<MatchSnippet>, Failure> {
+    let hydrated = issue.hydrated()?;
+    let mut matches = Vec::new();
+    let mut check = |field: String, text: &str| {
+        if matches.len() >= MAX_SNIPPETS {
+            return;
+        }
+        if let Some(snippet) = snippet_around(text, needle) {
+            matches.push(MatchSnippet { field, snippet });
+        }
+    };
+    check("id".to_owned(), issue.key());
+    check("title".to_owned(), issue.title());
+    for field in [
+        Field::Description,
+        Field::AcceptanceCriteria,
+        Field::Notes,
+        Field::Design,
+        Field::ExternalRef,
+    ] {
+        let text = hydrated
+            .get(field)
+            .filter(|v| v.truthy())
+            .map(str_of)
+            .unwrap_or_default();
+        if !text.is_empty() {
+            check(field.name().to_owned(), &text);
+        }
+    }
+    for (index, comment) in hydrated.comments().iter().enumerate() {
+        let text = comment.get("text").map(|t| str_of(&t)).unwrap_or_default();
+        if !text.is_empty() {
+            check(format!("comment[{index}]"), &text);
+        }
+    }
+    Ok(matches)
+}
+
+fn snippet_around(text: &str, needle_lower: &str) -> Option<String> {
+    if needle_lower.is_empty() {
+        return Some(collapse_snippet(text, 0, SNIPPET_RADIUS * 2));
+    }
+    let lower = text.to_lowercase();
+    let byte_pos = lower.find(needle_lower)?;
+    let char_pos = lower[..byte_pos].chars().count();
+    let needle_chars = needle_lower.chars().count();
+    let chars: Vec<char> = text.chars().collect();
+    let start = char_pos.saturating_sub(SNIPPET_RADIUS);
+    let end = (char_pos + needle_chars + SNIPPET_RADIUS).min(chars.len());
+    let mut body = collapse_snippet(text, start, end);
+    if start > 0 {
+        body.insert_str(0, "...");
+    }
+    if end < chars.len() {
+        body.push_str("...");
+    }
+    Some(body)
+}
+
+fn collapse_snippet(text: &str, start: usize, end: usize) -> String {
+    let slice: String = text
+        .chars()
+        .skip(start)
+        .take(end.saturating_sub(start))
+        .collect();
+    slice.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 struct LintFinding {
