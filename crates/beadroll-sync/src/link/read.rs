@@ -1,7 +1,7 @@
 use std::ffi::OsStr;
 
 use beadroll_core::id::is_replica_id;
-use beadroll_core::text::{shell_quote, strip};
+use beadroll_core::text::{is_lower_hex, shell_quote, strip};
 use beadroll_git::{
     MAX_TREE_DEPTH, Object, Output, TreeEntry, TreeListError, TreeListing, WalkError,
     list_tree_with_subtrees, local_damage, root_tree, walk_tree_with_subtrees,
@@ -163,20 +163,8 @@ impl Link<'_> {
                 Err(TreeListError::NoAnswer) => {}
             }
         }
-        let commit_args = ["cat-file", "commit", tip].map(OsStr::new);
-        let commit = self.run(&commit_args)?;
-        if !commit.success() {
-            return Err(self.read_failed(tip, None, &commit_args, &commit)?);
-        }
-        let commit_object = Object {
-            oid: tip.to_owned(),
-            kind: "commit".to_owned(),
-            data: commit.stdout,
-        };
-        if !commit_object.matches_name() {
-            return Err(self.damage(&format!("commit {tip} does not hash to its name")));
-        }
-        let root_spec = format!("{tip}:");
+        let commit_oid = self.verify_tip_commit(tip)?;
+        let root_spec = format!("{commit_oid}:");
         let root_args = [
             OsStr::new("rev-parse"),
             "--verify".as_ref(),
@@ -198,6 +186,52 @@ impl Link<'_> {
             Err(WalkError::UnsafeEntry) => Err(self.unsafe_remote_tree(tip)),
             Err(WalkError::Malformed) => Err(self.malformed_remote_tree(tip)),
         }
+    }
+
+    fn verify_tip_commit(&self, tip: &str) -> Result<String, Error> {
+        let mut current = tip.to_owned();
+        for _ in 0..16 {
+            let kind_args = [OsStr::new("cat-file"), OsStr::new("-t"), current.as_ref()];
+            let kind_out = self.run(&kind_args)?;
+            if !kind_out.success() {
+                return Err(self.read_failed(tip, Some(&current), &kind_args, &kind_out)?);
+            }
+            let kind = kind_out.stdout_text();
+            let read_args = [OsStr::new("cat-file"), kind.as_ref(), current.as_ref()];
+            let raw = self.run(&read_args)?;
+            if !raw.success() {
+                return Err(self.read_failed(tip, Some(&current), &read_args, &raw)?);
+            }
+            let object = Object {
+                oid: current.clone(),
+                kind,
+                data: raw.stdout,
+            };
+            if !object.matches_name() {
+                return Err(self.damage(&format!(
+                    "{} {current} does not hash to its name",
+                    object.kind
+                )));
+            }
+            match object.kind.as_str() {
+                "commit" => return Ok(current),
+                "tag" => {
+                    let Some(next) = tag_target(&object.data, current.len()) else {
+                        return Err(
+                            self.remote_tree_damaged(tip, "points to a malformed tag object")
+                        );
+                    };
+                    current = next;
+                }
+                other => {
+                    return Err(self.remote_tree_damaged(
+                        tip,
+                        &format!("points to a {other} object instead of a commit"),
+                    ));
+                }
+            }
+        }
+        Err(self.remote_tree_damaged(tip, "has too many chained tag objects"))
     }
 
     fn remote_tree_too_deep(&self, tip: &str) -> Error {
@@ -274,6 +308,12 @@ impl Link<'_> {
         let current = format!("{tip}^{{tree}}");
         self.git(&[OsStr::new("rev-parse"), current.as_ref()], None)
     }
+}
+
+fn tag_target(data: &[u8], hex_len: usize) -> Option<String> {
+    let line = data.split(|b| *b == b'\n').next()?;
+    let target = std::str::from_utf8(line).ok()?.strip_prefix("object ")?;
+    (target.len() == hex_len && is_lower_hex(target.as_bytes())).then(|| target.to_owned())
 }
 
 fn is_reserved_journal_dir(path: &str) -> bool {

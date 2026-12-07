@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use beadroll_core::json::Value;
 use beadroll_core::state::State;
 use beadroll_store::{
-    Actor, PublicationState, Workspace, attempt_path, drop_unlanded, pending_paths,
+    Actor, PublicationState, Workspace, drop_unlanded, pending_paths, validated_attempt_path,
     write_attempt_file,
 };
 
@@ -28,7 +28,8 @@ pub fn locked<T, E: From<Error>>(
 
 pub(crate) fn confirm_ownership(ws: &Workspace, events: &[Value]) -> Result<(), Error> {
     if !events.is_empty() {
-        write_attempt_file(ws, &attempt_path(ws, events), events)?;
+        let target = validated_attempt_path(ws, events)?;
+        write_attempt_file(ws, &target, events)?;
         ws.record_commit();
     }
     Ok(())

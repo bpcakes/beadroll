@@ -4,9 +4,9 @@ use beadroll_core::code::Code;
 use beadroll_core::json::Value;
 use beadroll_git::PushOutcome;
 use beadroll_store::{
-    Fired, PublicationState, Unflushed, Workspace, attempt_path, check_attempt_target,
-    drop_unlanded, pending_dir, pending_paths, private_dirs, remove, write_atomic_unflushed,
-    write_attempt_file_unflushed,
+    Fired, PublicationState, Unflushed, Workspace, check_attempt_target, drop_unlanded,
+    pending_dir, pending_paths, private_dirs, remove, validated_attempt_path,
+    write_atomic_unflushed, write_attempt_file_unflushed,
 };
 
 use super::Mode;
@@ -200,7 +200,7 @@ impl<'a> PendingAttempt<'a> {
         let (pending, receipt) = pending_paths(ws, events).ok_or_else(|| {
             Error::Validation("an attempt whose first event has no id".to_owned())
         })?;
-        let confirmed = attempt_path(ws, events);
+        let confirmed = validated_attempt_path(ws, events)?;
         check_attempt_target(ws, &confirmed)?;
         let failpoints = &ws.settings.failpoints;
         private_dirs(&pending_dir(ws), failpoints)?;

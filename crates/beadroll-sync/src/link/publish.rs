@@ -5,11 +5,12 @@ use beadroll_core::event::FORMAT;
 use beadroll_core::json::{self, Fields, Format, Value};
 use beadroll_git::{Ended, KillScope, PushOutcome, blob_tree_id, push_outcome};
 use beadroll_store::{
-    Fired, attempt_path, encode_events, hex_token, layout, relative, repair_tail, segment_files,
+    Fired, encode_events, hex_token, layout, relative, repair_tail, segment_files,
+    validated_attempt_path,
 };
 
 use super::helpers::TreeBatch;
-use super::{Link, attempt_shaped, segment_shaped};
+use super::{Link, segment_shaped};
 use crate::error::Error;
 use crate::link::write::BlobUse;
 
@@ -74,14 +75,15 @@ impl Link<'_> {
         self.save_memo();
         let remembered = self.hashed.len() - hashed < blobs.len();
         if !pending.is_empty() {
-            let target = attempt_path(self.ws, pending);
+            let target = validated_attempt_path(self.ws, pending)?;
             let place = relative(self.ws, &target);
-            if !target.starts_with(&self.ws.events_dir) || !attempt_shaped(&place) {
+            let blob = self.blob_of(encode_events(pending)?)?;
+            if blobs.get(&place).is_some_and(|existing| existing != &blob) {
                 return Err(Error::Validation(format!(
-                    "{place} is not a canonical journal attempt path"
+                    "{place} already exists as an accepted attempt with different contents"
                 )));
             }
-            blobs.insert(place, self.blob_of(encode_events(pending)?)?);
+            blobs.insert(place, blob);
         }
         Ok((blobs, remembered))
     }

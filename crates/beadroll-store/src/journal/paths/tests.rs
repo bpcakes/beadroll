@@ -1,6 +1,7 @@
 use std::fs::File;
 use std::io::{self, BufReader, Read as _, Write as _};
 use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -13,6 +14,7 @@ use beadroll_test_support::json;
 use super::inspect::{
     AttemptOutcome, FileStamp, SegmentOutcome, inspect_attempt, inspect_attempt_reader,
     inspect_attempt_with, inspect_segment, inspect_segment_reader, inspect_segment_with,
+    open_nonblocking,
 };
 use super::*;
 
@@ -466,4 +468,41 @@ fn symlinked_excluded_files_are_surfaced_without_caching_or_renaming() {
     );
     assert!(err.contains("0600"), "{err}");
     assert!(!err.contains("rename"), "{err}");
+}
+
+#[test]
+fn excluded_file_swapped_for_fifo_before_open_does_not_block() {
+    let dir = tempfile::tempdir().unwrap();
+    let swap_to_fifo = |path: &Path| {
+        std::fs::remove_file(path).unwrap();
+        let status = Command::new("mkfifo").arg(path).status().unwrap();
+        assert!(status.success(), "mkfifo failed for {}", path.display());
+        open_nonblocking(path)
+    };
+
+    let seg = dir.path().join("notes.jsonl");
+    std::fs::write(&seg, "not json\n").unwrap();
+    let (outcome, stamp) = inspect_segment_with(&seg, 1024, None, 0, swap_to_fifo).unwrap();
+    assert_eq!(outcome, SegmentOutcome::Unrelated);
+    assert_eq!(stamp, None);
+
+    let att = dir.path().join("restored.json");
+    std::fs::write(&att, "not json\n").unwrap();
+    let (outcome, stamp) = inspect_attempt_with(&att, 1024, None, 0, swap_to_fifo).unwrap();
+    assert_eq!(outcome, AttemptOutcome::Unrelated);
+    assert_eq!(stamp, None);
+
+    let target = dir.path().join("target.jsonl");
+    std::fs::write(&target, "not json\n").unwrap();
+    let link = dir.path().join("linked.jsonl");
+    symlink(&target, &link).unwrap();
+    let (outcome, stamp) = inspect_segment_with(&link, 1024, None, 0, |path| {
+        std::fs::remove_file(&target).unwrap();
+        let status = Command::new("mkfifo").arg(&target).status().unwrap();
+        assert!(status.success(), "mkfifo failed for {}", target.display());
+        open_nonblocking(path)
+    })
+    .unwrap();
+    assert_eq!(outcome, SegmentOutcome::Unrelated);
+    assert_eq!(stamp, None);
 }

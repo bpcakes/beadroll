@@ -40,8 +40,8 @@ pub use journal::{
     ViewError, active_segment, append_events, attempt_path, check_attempt_target, claim_files,
     claim_keys, complete_prefix, drop_unlanded, encode_events, extend_segment, load_journal,
     load_pending, pending_dir, pending_files, pending_listed, pending_paths, read_attempt,
-    receipt_files, remove, repair_tail, segment_files, sweep_pending, view, view_outline,
-    write_attempt_file, write_attempt_file_unflushed,
+    receipt_files, remove, repair_tail, segment_files, sweep_pending, validated_attempt_path, view,
+    view_outline, write_attempt_file, write_attempt_file_unflushed,
 };
 pub use landed::DefaultBranch;
 pub use memo::{FileKey, FileKeyParts, Memo, memo_path};

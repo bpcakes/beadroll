@@ -12,6 +12,7 @@ use std::sync::Arc;
 use beadroll_core::id::is_replica_id;
 use beadroll_core::journal::{self, Journal, Problem};
 use beadroll_core::json::{self, Format, Value};
+use beadroll_core::published::is_attempt_file;
 use beadroll_core::state::{KeySpace, State};
 use beadroll_core::text::parse_integer;
 use beadroll_git::IoError;
@@ -114,6 +115,37 @@ pub fn attempt_path(ws: &Workspace, events: &[Value]) -> PathBuf {
         .join(member("replica"))
         .join(layout::CLAIMS)
         .join(format!("{}.json", member("id")))
+}
+
+pub fn validated_attempt_path(ws: &Workspace, events: &[Value]) -> Result<PathBuf, Error> {
+    let first = events.first().ok_or_else(|| {
+        Error::Validation("an attempt must contain at least one event".to_owned())
+    })?;
+    let replica = first
+        .get("replica")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if !is_replica_id(replica) {
+        return Err(Error::Identity(format!(
+            "replica id {replica:?} is not eight lowercase hex digits"
+        )));
+    }
+    let id = first.get("id").and_then(Value::as_str).unwrap_or_default();
+    let file = format!("{id}.json");
+    if !is_attempt_file(&file) {
+        return Err(Error::Validation(format!(
+            "attempt id {id:?} is not a canonical attempt identifier"
+        )));
+    }
+    if !events
+        .iter()
+        .all(|event| event.get("replica").and_then(Value::as_str) == Some(replica))
+    {
+        return Err(Error::Validation(format!(
+            "attempt events must all belong to replica {replica}"
+        )));
+    }
+    Ok(ws.events_dir.join(replica).join(layout::CLAIMS).join(file))
 }
 
 pub fn encode_events(

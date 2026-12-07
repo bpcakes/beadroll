@@ -3,7 +3,7 @@ use std::os::unix::fs::symlink;
 use beadroll_core::json::Object;
 use beadroll_store::{
     Workspace, active_segment, append_events, attempt_path, encode_events, pending_dir,
-    segment_files, write_attempt_file,
+    segment_files, validated_attempt_path, write_attempt_file,
 };
 use beadroll_test_support::events::{Event, id};
 use beadroll_test_support::json;
@@ -337,4 +337,47 @@ fn write_attempt_file_rejects_noncanonical_paths_under_events_while_allowing_pen
     let pending = pending_dir(&ws).join(format!("{}.json", id(1)));
     write_attempt_file(&ws, &pending, &claim).unwrap();
     assert!(pending.exists());
+}
+
+#[test]
+fn validated_attempt_path_checks_raw_fields_before_joining() {
+    let root = tempfile::tempdir().unwrap();
+    let ws = Workspace::new(
+        crate::settings(root.path(), &[]),
+        "rotation",
+        None,
+        None,
+        Object::new(),
+    )
+    .unwrap();
+    let other_dir = ws.events_dir.join("0000aa01");
+    std::fs::create_dir_all(other_dir.join("claims")).unwrap();
+
+    // An absolute replica naming an existing canonical replica folder must be rejected
+    // before Path::join discards ws.events_dir.
+    let abs_replica = [Event::new(&id(1), "claim")
+        .replica(&other_dir.to_string_lossy())
+        .json()];
+    let err = validated_attempt_path(&ws, &abs_replica).unwrap_err();
+    assert_eq!(err.code().as_str(), "IDENTITY", "{err}");
+
+    let forged_id = other_dir.join("claims").join(id(1));
+    let abs_id = [Event::new(&forged_id.to_string_lossy(), "claim")
+        .replica("0000bb02")
+        .json()];
+    let err = validated_attempt_path(&ws, &abs_id).unwrap_err();
+    assert_eq!(err.code().as_str(), "VALIDATION", "{err}");
+
+    let mixed = [
+        Event::new(&id(1), "claim").replica("0000aa01").json(),
+        Event::new(&id(2), "update").replica("0000bb02").json(),
+    ];
+    let err = validated_attempt_path(&ws, &mixed).unwrap_err();
+    assert_eq!(err.code().as_str(), "VALIDATION", "{err}");
+
+    let ok = [Event::new(&id(1), "claim").replica("0000aa01").json()];
+    assert_eq!(
+        validated_attempt_path(&ws, &ok).unwrap(),
+        other_dir.join("claims").join(format!("{}.json", id(1)))
+    );
 }

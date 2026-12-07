@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use beadroll_core::journal::{AttemptLine, classify_attempt_line, is_retained_segment_line};
 use beadroll_git::IoError;
+use rustix::fs::{Mode, OFlags};
 
 use crate::error::Error;
 use crate::memo::FileKey;
@@ -350,13 +351,23 @@ fn read_candidate_line(
     }
 }
 
+pub(super) fn open_nonblocking(path: &Path) -> io::Result<File> {
+    let fd = rustix::fs::open(
+        path,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
+        Mode::empty(),
+    )
+    .map_err(io::Error::from)?;
+    Ok(File::from(fd))
+}
+
 pub(super) fn inspect_segment(
     path: &Path,
     max_bytes: usize,
     cached: Option<FileStamp>,
     settled_before: i128,
 ) -> Result<(SegmentOutcome, Option<FileStamp>), Error> {
-    inspect_segment_with(path, max_bytes, cached, settled_before, |p| File::open(p))
+    inspect_segment_with(path, max_bytes, cached, settled_before, open_nonblocking)
 }
 
 pub(super) fn inspect_segment_with(
@@ -417,7 +428,7 @@ pub(super) fn inspect_attempt(
     cached: Option<FileStamp>,
     settled_before: i128,
 ) -> Result<(AttemptOutcome, Option<FileStamp>), Error> {
-    inspect_attempt_with(path, max_bytes, cached, settled_before, |p| File::open(p))
+    inspect_attempt_with(path, max_bytes, cached, settled_before, open_nonblocking)
 }
 
 pub(super) fn inspect_attempt_with(
