@@ -2,7 +2,11 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 
 use beadroll_core::json::Value;
-use beadroll_git::{is_local_path, normalize_remote, realpath, without_password};
+use beadroll_core::metadata::Metadata;
+use beadroll_git::{
+    is_local_path, local_remote_digest, normalize_remote, realpath, remote_digest,
+    safe_display_remote, without_password,
+};
 
 use super::Workspace;
 use crate::MetadataRead;
@@ -38,6 +42,10 @@ impl Endpoint {
 impl Workspace {
     pub fn remembered_remote(&self) -> Result<Option<OsString>, Error> {
         let meta = self.metadata(MetadataRead::Strict)?;
+        self.remembered_remote_in(&meta)
+    }
+
+    fn remembered_remote_in(&self, meta: &Metadata) -> Result<Option<OsString>, Error> {
         Ok(match meta.value("remote") {
             Some(Value::Str(remote)) if !self.is_origin_chosen(OsStr::new(remote))? => {
                 Some(OsString::from(remote))
@@ -144,11 +152,25 @@ impl Workspace {
         if let Some(typed) = typed {
             return self.resolve_endpoint(typed, RemoteSource::Typed).map(Some);
         }
+        self.endpoint_with_remembered(self.remembered_remote())
+    }
+
+    pub fn endpoint_from_meta(&self, meta: &Metadata) -> Result<Option<Endpoint>, Error> {
+        if let Some(typed) = self.settings.var("BEAD_REMOTE") {
+            return self.resolve_endpoint(typed, RemoteSource::Typed).map(Some);
+        }
+        self.endpoint_with_remembered(self.remembered_remote_in(meta))
+    }
+
+    fn endpoint_with_remembered(
+        &self,
+        remembered: Result<Option<OsString>, Error>,
+    ) -> Result<Option<Endpoint>, Error> {
         let tracked = self
             .config_str("remote")
             .filter(|tracked| !tracked.is_empty())
             .map(OsString::from);
-        let used = match self.remembered_remote() {
+        let used = match remembered {
             Ok(used) => used.filter(|used| !used.is_empty()),
             Err(error) if tracked.is_none() => return Err(error),
             Err(_) => None,
@@ -156,12 +178,22 @@ impl Workspace {
         if let (Some(tracked), Some(used)) = (&tracked, &used)
             && !self.same_choice(tracked, used)?
         {
+            let tracked_shown = safe_display_remote(tracked)
+                .map(|safe| String::from_utf8_lossy(&safe.bytes).into_owned());
+            let used_shown = safe_display_remote(used)
+                .map(|safe| String::from_utf8_lossy(&safe.bytes).into_owned());
+            let detail = match (tracked_shown, used_shown) {
+                (Some(tracked), Some(used)) => format!(
+                    ".beadroll.json names coordination remote {tracked}, but this tracker already \
+                     coordinates through {used}"
+                ),
+                _ => ".beadroll.json names a different coordination remote than this tracker \
+                      already coordinates through"
+                    .to_owned(),
+            };
             return Err(Error::Config(format!(
-                ".beadroll.json names coordination remote {}, but this tracker already coordinates \
-                 through {}; change it deliberately with `bead sync --remote` or `bead init \
-                 --tracked --remote`",
-                without_password(tracked).0.to_string_lossy(),
-                used.to_string_lossy()
+                "{detail}; change it deliberately with `bead sync --remote` or `bead init \
+                 --tracked --remote`"
             )));
         }
         match tracked.or(used) {
@@ -216,6 +248,14 @@ impl Workspace {
             places.push(self.place(&without_password(&url).0)?);
         }
         Ok(places.windows(2).all(|pair| pair[0] == pair[1]))
+    }
+
+    pub fn remote_id(&self, remote: &Endpoint) -> Result<String, Error> {
+        if !is_local_path(&remote.url) {
+            return Ok(remote_digest(&remote.url));
+        }
+        let resolved = self.place(&remote.url)?;
+        Ok(local_remote_digest(&remote.url, &resolved))
     }
 
     fn place(&self, url: &OsStr) -> Result<OsString, Error> {

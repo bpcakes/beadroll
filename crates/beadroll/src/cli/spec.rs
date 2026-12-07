@@ -187,7 +187,7 @@ impl CommandSpec {
     }
 }
 
-pub(crate) const COMMANDS: [CommandSpec; 28] = [
+pub(crate) const COMMANDS: [CommandSpec; 29] = [
     command("init", "create the tracker for this repository", INIT),
     command("import", "import a Beads JSONL export", IMPORT),
     command("export", "write Beads-compatible JSONL", EXPORT),
@@ -249,6 +249,11 @@ pub(crate) const COMMANDS: [CommandSpec; 28] = [
         LOG,
     ),
     command("info", "where the tracker lives and who you are", &[]),
+    command(
+        "snapshot",
+        "the whole tracker at once, for programs: info, the journal's frontier, every issue in full",
+        &[],
+    ),
     command("machines", "machines seen in the journal", MACHINES),
     home("recap", "new activity across every local tracker", RECAP).epilog(texts::RECAP_EPILOG),
     free(

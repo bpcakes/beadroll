@@ -5,6 +5,118 @@ use std::path::Path;
 use crate::path::{exists, realpath};
 use crate::text::is_space;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Redaction {
+    Clean,
+    Omitted,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SafeRemote {
+    pub bytes: Vec<u8>,
+    pub redaction: Redaction,
+}
+
+pub fn safe_display_remote(raw: &OsStr) -> Option<SafeRemote> {
+    let bytes = raw.as_bytes();
+    if bytes != strip_text_bytes(bytes) {
+        return None;
+    }
+    let (clean, dropped_authority) = without_password(raw);
+    let (shown, dropped_query) = without_query(clean.as_bytes());
+    if has_unparsed_credentials(shown) {
+        return None;
+    }
+    let redaction = if dropped_authority || dropped_query {
+        Redaction::Omitted
+    } else {
+        Redaction::Clean
+    };
+    Some(SafeRemote {
+        bytes: shown.to_vec(),
+        redaction,
+    })
+}
+
+fn has_unparsed_credentials(bytes: &[u8]) -> bool {
+    if let Some((prefix_end, scheme)) = scheme_prefix(bytes) {
+        let rest = &bytes[prefix_end..];
+        let authority_end = rest.iter().position(|b| *b == b'/').unwrap_or(rest.len());
+        let authority = &rest[..authority_end];
+        if let Some(at) = authority.iter().rposition(|b| *b == b'@')
+            && (scheme.eq_ignore_ascii_case(b"http")
+                || scheme.eq_ignore_ascii_case(b"https")
+                || authority[..at].contains(&b':'))
+        {
+            return true;
+        }
+    } else {
+        if bytes.windows(3).any(|w| w == b"://") && bytes.contains(&b'@') {
+            return true;
+        }
+        if has_scp_or_malformed_credentials(bytes) {
+            return true;
+        }
+        if !is_local_path(OsStr::from_bytes(bytes)) && bytes.contains(&b'?') {
+            return true;
+        }
+    }
+    bytes
+        .iter()
+        .position(|b| *b == b'?')
+        .is_some_and(|query| bytes[query + 1..].contains(&b'='))
+}
+
+fn has_scp_or_malformed_credentials(bytes: &[u8]) -> bool {
+    if bytes.starts_with(b"/") {
+        return false;
+    }
+    if let Some(colon) = bytes.iter().position(|b| *b == b':')
+        && colon > 0
+        && let scheme = &bytes[..colon]
+        && scheme
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-'))
+        && let Some(after_slash) = bytes[colon + 1..].strip_prefix(b"/")
+    {
+        let authority_end = after_slash
+            .iter()
+            .position(|b| *b == b'/')
+            .unwrap_or(after_slash.len());
+        let authority = &after_slash[..authority_end];
+        if let Some(at) = authority.iter().rposition(|b| *b == b'@')
+            && (scheme.eq_ignore_ascii_case(b"http")
+                || scheme.eq_ignore_ascii_case(b"https")
+                || authority[..at].contains(&b':'))
+        {
+            return true;
+        }
+    }
+    let head_end = bytes.iter().position(|b| *b == b'/').unwrap_or(bytes.len());
+    let head = &bytes[..head_end];
+    head.iter()
+        .position(|b| *b == b'@')
+        .is_some_and(|at| head[..at].contains(&b':'))
+}
+
+pub fn without_query(bytes: &[u8]) -> (&[u8], bool) {
+    let Some(scheme_end) = bytes.windows(3).position(|w| w == b"://") else {
+        return (bytes, false);
+    };
+    let after_scheme = scheme_end + 3;
+    if bytes[..scheme_end].eq_ignore_ascii_case(b"file") && bytes[after_scheme..].starts_with(b"/")
+    {
+        return (bytes, false);
+    }
+    let Some(cut) = bytes[after_scheme..]
+        .iter()
+        .position(|b| matches!(b, b'?' | b'#'))
+    else {
+        return (bytes, false);
+    };
+    (&bytes[..after_scheme + cut], true)
+}
+
 pub fn without_password(url: &OsStr) -> (OsString, bool) {
     let bytes = url.as_bytes();
     let unchanged = || (url.to_owned(), false);
@@ -225,75 +337,4 @@ pub(crate) fn lowercase_text_bytes(bytes: &[u8]) -> Vec<u8> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn wp(url: &str) -> (String, bool) {
-        let (out, dropped) = without_password(OsStr::new(url));
-        (out.into_string().unwrap(), dropped)
-    }
-
-    fn norm(url: &str) -> String {
-        normalize_remote(OsStr::new(url), Path::new("/nonexistent-cwd"))
-            .into_string()
-            .unwrap()
-    }
-
-    #[test]
-    fn a_file_url_normalises_as_its_path() {
-        assert_eq!(
-            norm("file:///nonexistent-root/w/Origin.git"),
-            norm("/nonexistent-root/w/Origin.git")
-        );
-        assert_eq!(norm("file:///nonexistent-root/x/"), "/nonexistent-root/x");
-    }
-
-    #[test]
-    fn a_missing_absolute_path_resolves_as_an_existing_one() {
-        assert_eq!(
-            norm("/nonexistent-root/w/../Origin.git"),
-            "/nonexistent-root/origin"
-        );
-        assert_eq!(norm("/nonexistent-root/./x.git/"), "/nonexistent-root/x");
-    }
-
-    #[test]
-    fn passwords_go_and_users_stay_as_git_reads_them() {
-        assert_eq!(
-            wp("ext::ssh://git:secret@host/x"),
-            ("ext::ssh://git@host/x".into(), true)
-        );
-        assert_eq!(wp("a::b::c://u:p@h/x"), ("a::b::c://u:p@h/x".into(), false));
-        assert_eq!(
-            wp("ssh://user:pass/word@host/x"),
-            ("ssh://user@host/x".into(), true)
-        );
-        assert_eq!(wp("ssh://u@h/a@b"), ("ssh://u@h/a@b".into(), false));
-        assert_eq!(wp("https://h/a@b"), ("https://h/a@b".into(), false));
-        assert_eq!(wp("https://[::1]x/a@b"), ("https://b".into(), true));
-    }
-
-    #[test]
-    fn normalising_strips_lowers_and_reads_scp() {
-        assert_eq!(norm("  Host:Org/Repo.git/ \n"), "host/org/repo");
-        assert_eq!(norm("host:2222/x"), "host:2222/x");
-        assert_eq!(norm("x.git\n"), "x");
-        assert_eq!(norm("ΑΣ"), "ας");
-    }
-
-    #[test]
-    fn local_paths_are_told_apart_from_urls() {
-        for local in ["/srv/x", "x", "./a:b", "a/b:c"] {
-            assert!(is_local_path(OsStr::new(local)), "{local}");
-        }
-        for url in ["ssh://h/x", "ext::x", "host:path", "u@host:path", "a:"] {
-            assert!(!is_local_path(OsStr::new(url)), "{url}");
-        }
-    }
-
-    #[test]
-    fn bytes_that_are_not_text_survive_strip_and_lower() {
-        assert_eq!(strip_text_bytes(b" \xff A \xfe "), b"\xff A \xfe");
-        assert_eq!(lowercase_text_bytes(b"A\xffB\xce\xa3"), b"a\xffb\xcf\x82");
-    }
-}
+mod tests;

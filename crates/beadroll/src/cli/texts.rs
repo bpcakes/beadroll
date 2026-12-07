@@ -70,7 +70,7 @@ const COMMANDS: &[Row] = &[
         "exchange journals with the other machines",
     ),
     row("", "claims", "who holds what, on which branch, since when"),
-    row("", "log ID   info   machines", ""),
+    row("", "log ID   info   snapshot   machines", ""),
     row("", "recap", "new activity across every local tracker"),
     row(
         "Agents",
@@ -203,7 +203,9 @@ const RULES: &[Row] = &[
          tracker here yet: bead sync joins a published one, bead init starts one), NO_WORKSPACE \
          (not in a git checkout: run bead from one, or set BEAD_WORKSPACE), WORKSPACE_MISMATCH \
          (the published tracker is another workspace's: the message names what to set), \
-         NO_REMOTE (this tracker has no remote, so it cannot sync), CONFIG (a setting or \
+         NO_REMOTE (this tracker has no remote, so it cannot sync), EXPECTATION_MISMATCH (the \
+         remote or ref is not the one --expect-remote or --expect-ref named; nothing was \
+         exchanged: read the tracker again), CONFIG (a setting or \
          .beadroll.json is unusable: the message names it), GIT_ERROR (git failed; the message \
          quotes it), FORMAT_UNSUPPORTED (the published tracker is newer than this bead: upgrade \
          bead), and, for each of these, tell a human, as retrying will not help: \
