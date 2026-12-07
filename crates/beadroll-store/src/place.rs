@@ -242,7 +242,15 @@ pub fn recent_commits(settings: &Settings, commit: &str, limit: usize) -> Vec<St
     };
     let count = limit.to_string();
     let Ok(out) = git
-        .git(["log", "--oneline", "-n", &count, "--end-of-options", commit])
+        .git([
+            "log",
+            "--no-show-signature",
+            "--format=%h %s",
+            "-n",
+            &count,
+            "--end-of-options",
+            commit,
+        ])
         .run()
     else {
         return Vec::new();

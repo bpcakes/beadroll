@@ -370,6 +370,10 @@ fn apply_one(
         thread: named("thread"),
     };
     st.last_by_thread.insert(key, id);
+    st.last_by_owner
+        .entry(who.clone())
+        .and_modify(|prev| *prev = (*prev).max(id))
+        .or_insert(id);
     let doing = apply::Doing {
         at,
         id,

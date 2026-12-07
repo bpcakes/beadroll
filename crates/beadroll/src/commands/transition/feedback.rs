@@ -1,5 +1,6 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use beadroll_core::event::{Field, status};
 use beadroll_core::id::EventId;
 use beadroll_core::query::{EpicProgress, SortOrder, blocking};
 use beadroll_core::state::{Issue, State};
@@ -11,6 +12,12 @@ use super::{CloseCandidates, WrittenTransition};
 use crate::commands::{Context, Failure, Line};
 
 const UNBLOCKED_NAMED: usize = 5;
+const POINT_QUERY_CAP: usize = 64;
+
+pub(super) struct PreparedClose {
+    before_unready: Vec<EventId>,
+    epics: BTreeSet<EventId>,
+}
 
 pub(super) fn has_close_candidates(written: &WrittenTransition) -> bool {
     written
@@ -19,32 +26,133 @@ pub(super) fn has_close_candidates(written: &WrittenTransition) -> bool {
         .is_some_and(CloseCandidates::has_any)
 }
 
-pub(super) fn collect_close_candidates(
-    st: &State,
-    before_ready: &HashSet<EventId>,
+pub(super) fn prepare_close_candidates(st: &State, closing: &[EventId]) -> Option<PreparedClose> {
+    if closing.is_empty() {
+        return None;
+    }
+    let closing_set: HashSet<EventId> = closing.iter().copied().collect();
+    let epics: BTreeSet<EventId> = st
+        .ancestor_epics_of(closing)
+        .into_iter()
+        .filter(|epic| !closing_set.contains(&epic.uid()) && !st.is_done(epic))
+        .map(Issue::uid)
+        .collect();
+    let mut potential: HashSet<EventId> = HashSet::new();
+    let mut expand: Vec<EventId> = Vec::new();
+    for &uid in closing {
+        for &dep in st.blocking_dependents(uid) {
+            if !closing_set.contains(&dep) && potential.insert(dep) {
+                expand.push(dep);
+            }
+        }
+        if !st.children(uid).is_empty() && st.issue(uid).is_some_and(|issue| st.is_blocked(issue)) {
+            for &child in st.children(uid) {
+                if !closing_set.contains(&child) && potential.insert(child) {
+                    expand.push(child);
+                }
+            }
+        }
+        if let Some(issue) = st.issue(uid) {
+            for parent in st.parents_of(issue) {
+                if parent.issue_type() == "epic"
+                    && !closing_set.contains(&parent.uid())
+                    && !st.is_done(parent)
+                {
+                    potential.insert(parent.uid());
+                }
+            }
+        }
+    }
+    while let Some(uid) = expand.pop() {
+        let Some(issue) = st.issue(uid) else {
+            continue;
+        };
+        if st.is_done(issue) {
+            continue;
+        }
+        for &child in st.children(uid) {
+            if !closing_set.contains(&child) && potential.insert(child) {
+                expand.push(child);
+            }
+        }
+    }
+    if potential.is_empty() && epics.is_empty() {
+        return None;
+    }
+    let before_unready = filter_ready_state(st, potential.into_iter(), BlockedWant::Blocked);
+    if before_unready.is_empty() && epics.is_empty() {
+        return None;
+    }
+    Some(PreparedClose {
+        before_unready,
+        epics,
+    })
+}
+
+pub(super) fn finish_close_candidates(
+    after_st: &State,
+    prepared: PreparedClose,
     closed: Vec<EventId>,
 ) -> CloseCandidates {
     let closed_set: HashSet<EventId> = closed.iter().copied().collect();
-    let readiness = st.readiness();
-    let unblocked: Vec<EventId> = st
-        .issues()
-        .filter(|issue| {
-            !closed_set.contains(&issue.uid())
-                && !before_ready.contains(&issue.uid())
-                && st.is_ready(&readiness, issue)
-        })
-        .map(Issue::uid)
-        .collect();
-    let epics: BTreeSet<EventId> = st
-        .ancestor_epics_of(&closed)
+    let remaining = prepared
+        .before_unready
         .into_iter()
-        .filter(|epic| !closed_set.contains(&epic.uid()) && !st.is_done(epic))
-        .map(Issue::uid)
-        .collect();
+        .filter(|uid| !closed_set.contains(uid));
+    let unblocked = filter_ready_state(after_st, remaining, BlockedWant::Unblocked);
+    let epics: BTreeSet<EventId> = if prepared.epics.is_empty() {
+        BTreeSet::new()
+    } else {
+        after_st
+            .ancestor_epics_of(&closed)
+            .into_iter()
+            .filter(|epic| !closed_set.contains(&epic.uid()) && !after_st.is_done(epic))
+            .map(Issue::uid)
+            .collect()
+    };
     CloseCandidates {
         closed,
         unblocked,
         epics,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BlockedWant {
+    Blocked,
+    Unblocked,
+}
+
+fn filter_ready_state(
+    st: &State,
+    uids: impl Iterator<Item = EventId>,
+    want: BlockedWant,
+) -> Vec<EventId> {
+    let eligible: Vec<&Issue> = uids
+        .filter_map(|uid| st.issue(uid))
+        .filter(|issue| {
+            issue.status() == status::OPEN
+                && issue.claim().is_none()
+                && !st.disputed(issue, Field::Status)
+        })
+        .collect();
+    if eligible.is_empty() {
+        return Vec::new();
+    }
+    let want_blocked = want == BlockedWant::Blocked;
+    if eligible.len() <= POINT_QUERY_CAP {
+        eligible
+            .into_iter()
+            .filter(|issue| st.is_blocked(issue) == want_blocked)
+            .map(Issue::uid)
+            .collect()
+    } else {
+        let readiness = st.readiness();
+        eligible
+            .into_iter()
+            .filter(|issue| readiness.is_blocked(issue) == want_blocked)
+            .map(Issue::uid)
+            .collect()
     }
 }
 
@@ -75,7 +183,7 @@ pub(super) fn apply_close_feedback(st: &State, written: &mut WrittenTransition, 
         .closed
         .iter()
         .copied()
-        .filter(|uid| !lost.contains(uid))
+        .filter(|uid| !lost.contains(uid) && st.issue(*uid).is_some_and(|issue| st.is_done(issue)))
         .collect();
     if kept_closed.is_empty() {
         return;
@@ -141,17 +249,9 @@ fn attach_close_feedback(
         }
         return;
     }
-    let pos_by_uid: HashMap<EventId, usize> = closed_positions
-        .iter()
-        .map(|&(pos, uid)| (uid, pos))
-        .collect();
+    let mut lookup = CauseLookup::new(st, kept_set, &closed_positions);
     for (issue, brief) in newly_ready.iter().zip(unblocked) {
-        let causes = closed_causes_of(st, issue, kept_set);
-        let target = causes
-            .into_iter()
-            .filter_map(|uid| pos_by_uid.get(&uid).copied())
-            .max()
-            .unwrap_or(fallback_pos);
+        let target = lookup.latest_cause(issue).unwrap_or(fallback_pos);
         if let Some(slot) = written.items.get_mut(target) {
             slot.unblocked.push(brief.clone());
         }
@@ -190,58 +290,188 @@ fn latest_closed_under_epics(
     owners
 }
 
-fn closed_causes_of(st: &State, issue: &Issue, closed: &HashSet<EventId>) -> HashSet<EventId> {
-    let mut found = HashSet::new();
-    let mut visited = HashSet::from([issue.uid()]);
-    let mut stack = vec![issue];
-    while let Some(cur) = stack.pop() {
-        for edge in cur.deps().keys().filter(|e| blocking(e.kind())) {
-            if let Some(target) = st.target(edge.to())
-                && closed.contains(&target.uid())
-            {
-                found.insert(target.uid());
-            }
-        }
-        for parent in st.parents_of(cur) {
-            if closed.contains(&parent.uid()) {
-                if had_blocker_before_close(st, parent, closed) {
-                    found.insert(parent.uid());
-                }
-            } else if !st.is_done(parent) && visited.insert(parent.uid()) {
-                stack.push(parent);
-            }
-        }
-    }
-    if issue.issue_type() == "epic" {
-        for &child in st.children(issue.uid()) {
-            if closed.contains(&child) {
-                found.insert(child);
-            }
-        }
-    }
-    found
+struct CauseLookup<'a> {
+    st: &'a State,
+    closed: &'a HashSet<EventId>,
+    pos_by_uid: HashMap<EventId, usize>,
+    had_blocker: HashMap<EventId, bool>,
+    open_cause: HashMap<EventId, Option<usize>>,
 }
 
-fn had_blocker_before_close(st: &State, root: &Issue, closed: &HashSet<EventId>) -> bool {
-    let mut visited = HashSet::from([root.uid()]);
-    let mut stack = vec![root];
-    while let Some(cur) = stack.pop() {
-        for edge in cur.deps().keys().filter(|e| blocking(e.kind())) {
-            if let Some(target) = st.target(edge.to())
-                && (!st.is_done(target) || closed.contains(&target.uid()))
-            {
-                return true;
-            }
-        }
-        for parent in st.parents_of(cur) {
-            if (!st.is_done(parent) || closed.contains(&parent.uid()))
-                && visited.insert(parent.uid())
-            {
-                stack.push(parent);
-            }
+impl<'a> CauseLookup<'a> {
+    fn new(
+        st: &'a State,
+        closed: &'a HashSet<EventId>,
+        closed_positions: &[(usize, EventId)],
+    ) -> Self {
+        let pos_by_uid = closed_positions
+            .iter()
+            .map(|&(pos, uid)| (uid, pos))
+            .collect();
+        Self {
+            st,
+            closed,
+            pos_by_uid,
+            had_blocker: HashMap::new(),
+            open_cause: HashMap::new(),
         }
     }
-    false
+
+    fn latest_cause(&mut self, issue: &Issue) -> Option<usize> {
+        let mut best = self.inherited_cause(issue.uid());
+        if issue.issue_type() == "epic" {
+            for &child in self.st.children(issue.uid()) {
+                if let Some(&pos) = self.pos_by_uid.get(&child) {
+                    best = best.max(Some(pos));
+                }
+            }
+        }
+        best
+    }
+
+    fn inherited_cause(&mut self, start: EventId) -> Option<usize> {
+        if let Some(&cached) = self.open_cause.get(&start) {
+            return cached;
+        }
+        let mut on_path: HashSet<EventId> = HashSet::new();
+        let mut has_cycle = false;
+        let mut order: Vec<EventId> = Vec::new();
+        let mut discovered: HashSet<EventId> = HashSet::from([start]);
+        let open_parents = |uid: EventId| -> Vec<EventId> {
+            self.st
+                .issue(uid)
+                .map(|issue| {
+                    self.st
+                        .parents_of(issue)
+                        .into_iter()
+                        .filter(|p| !self.closed.contains(&p.uid()) && !self.st.is_done(p))
+                        .map(Issue::uid)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let mut stack: Vec<(EventId, Vec<EventId>, usize)> = vec![(start, open_parents(start), 0)];
+        on_path.insert(start);
+        while let Some((uid, parents, next)) = stack.last_mut() {
+            let cur = *uid;
+            if let Some(&parent) = parents.get(*next) {
+                *next += 1;
+                if self.open_cause.contains_key(&parent) {
+                    continue;
+                }
+                if on_path.contains(&parent) {
+                    has_cycle = true;
+                } else if discovered.insert(parent) {
+                    on_path.insert(parent);
+                    stack.push((parent, open_parents(parent), 0));
+                }
+            } else {
+                on_path.remove(&cur);
+                order.push(cur);
+                stack.pop();
+            }
+        }
+        if has_cycle {
+            let mut best = None;
+            for uid in discovered {
+                best = best.max(self.direct_and_closed_parent_cause(uid));
+                if let Some(issue) = self.st.issue(uid) {
+                    for parent in self.st.parents_of(issue) {
+                        if let Some(&cached) = self.open_cause.get(&parent.uid()) {
+                            best = best.max(cached);
+                        }
+                    }
+                }
+            }
+            self.open_cause.insert(start, best);
+            return best;
+        }
+        for uid in order {
+            let mut best = self.direct_and_closed_parent_cause(uid);
+            if let Some(issue) = self.st.issue(uid) {
+                for parent in self.st.parents_of(issue) {
+                    if !self.closed.contains(&parent.uid())
+                        && !self.st.is_done(parent)
+                        && let Some(&cached) = self.open_cause.get(&parent.uid())
+                    {
+                        best = best.max(cached);
+                    }
+                }
+            }
+            self.open_cause.insert(uid, best);
+        }
+        self.open_cause.get(&start).copied().flatten()
+    }
+
+    fn direct_and_closed_parent_cause(&mut self, uid: EventId) -> Option<usize> {
+        let issue = self.st.issue(uid)?;
+        let mut best: Option<usize> = None;
+        for edge in issue.deps().keys().filter(|e| blocking(e.kind())) {
+            if let Some(target) = self.st.target(edge.to())
+                && let Some(&pos) = self.pos_by_uid.get(&target.uid())
+            {
+                best = best.max(Some(pos));
+            }
+        }
+        let closed_parents: Vec<EventId> = self
+            .st
+            .parents_of(issue)
+            .into_iter()
+            .filter(|p| self.closed.contains(&p.uid()))
+            .map(Issue::uid)
+            .collect();
+        for parent_uid in closed_parents {
+            if self.had_blocker_before_close(parent_uid)
+                && let Some(&pos) = self.pos_by_uid.get(&parent_uid)
+            {
+                best = best.max(Some(pos));
+            }
+        }
+        best
+    }
+
+    fn had_blocker_before_close(&mut self, root: EventId) -> bool {
+        if let Some(&cached) = self.had_blocker.get(&root) {
+            return cached;
+        }
+        let mut visited = HashSet::from([root]);
+        let mut stack = vec![root];
+        let mut found = false;
+        while let Some(uid) = stack.pop() {
+            if let Some(&cached) = self.had_blocker.get(&uid) {
+                if cached {
+                    found = true;
+                    break;
+                }
+                continue;
+            }
+            let Some(cur) = self.st.issue(uid) else {
+                continue;
+            };
+            if cur
+                .deps()
+                .keys()
+                .filter(|e| blocking(e.kind()))
+                .any(|edge| {
+                    self.st
+                        .target(edge.to())
+                        .is_some_and(|t| !self.st.is_done(t) || self.closed.contains(&t.uid()))
+                })
+            {
+                found = true;
+                break;
+            }
+            for parent in self.st.parents_of(cur) {
+                if (!self.st.is_done(parent) || self.closed.contains(&parent.uid()))
+                    && visited.insert(parent.uid())
+                {
+                    stack.push(parent.uid());
+                }
+            }
+        }
+        self.had_blocker.insert(root, found);
+        found
+    }
 }
 
 pub(super) fn append_close_feedback(

@@ -18,7 +18,8 @@ const REASON: ArgSpec = opt(&["-r", "--reason"], "reason");
 const FIELDS: ArgSpec = opt(&["--fields"], "fields")
     .append()
     .metavar("FIELDS")
-    .help("keep only these JSON fields (repeat or use commas)");
+    .help("keep only these JSON fields (repeat or use commas)")
+    .unsigned();
 const SORT: ArgSpec = opt(&["--sort"], "sort")
     .metavar("ORDER")
     .help("priority (default), leverage, epic-finish, or recent");
@@ -210,8 +211,8 @@ pub(super) const CLAIM: &[ArgSpec] = &[
     UNCONTESTED.signed_when_given(),
     flag(&["--context"], "context")
         .help("return the full context bundle (ancestors, predecessors, dependents, git)")
-        .signed_when_given(),
-    FIELDS.signed_when_given(),
+        .unsigned(),
+    FIELDS,
     BY_UID,
     OFFLINE_COORDINATED,
     REMOTE_COORDINATED,

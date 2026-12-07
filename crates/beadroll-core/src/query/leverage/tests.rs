@@ -608,3 +608,66 @@ fn condensed_reach_deduplicates_chain_into_fork_and_epic_spine_reuses_diamond() 
         );
     }
 }
+
+#[test]
+fn condensed_reach_partitions_disconnected_forks_and_blocking_dependents_index_matches() {
+    use super::graph::{build_relay_graph, compute_dag_metrics_with_cap};
+
+    let mut b = Builder::new();
+    let mut fork_roots = Vec::new();
+    for idx in 0..12 {
+        let root = b.create(&format!("ex-fr-{idx:02}"), "task", 1);
+        let left = b.create(&format!("ex-fl-{idx:02}"), "task", 2);
+        let right = b.create(&format!("ex-frr-{idx:02}"), "task", 2);
+        b.blocks(&left, &root);
+        b.blocks(&right, &root);
+        fork_roots.push(root);
+    }
+
+    let hub = b.create("ex-hub", "task", 1);
+    let dl = b.create("ex-dl", "task", 1);
+    let dr = b.create("ex-dr", "task", 1);
+    let sink = b.create("ex-sink", "task", 0);
+    b.blocks(&dl, &hub);
+    b.blocks(&dr, &hub);
+    b.blocks(&sink, &dl);
+    b.blocks(&sink, &dr);
+    for idx in 0..4 {
+        let r = b.create(&format!("ex-sr-{idx}"), "task", 2);
+        b.blocks(&hub, &r);
+        let side = b.create(&format!("ex-ss-{idx}"), "task", 2);
+        b.blocks(&side, &r);
+    }
+
+    let st = b.build();
+    let hub_uid = st.resolve("ex-hub").unwrap().uid();
+    let mut hub_deps: Vec<&str> = st
+        .blocking_dependents(hub_uid)
+        .iter()
+        .filter_map(|uid| st.issue(*uid).map(crate::state::Issue::key))
+        .collect();
+    hub_deps.sort_unstable();
+    assert_eq!(hub_deps, ["ex-dl", "ex-dr"]);
+    assert!(
+        st.blocking_dependents(st.resolve("ex-sink").unwrap().uid())
+            .is_empty()
+    );
+
+    let graph = build_relay_graph(&st);
+    let exact = compute_dag_metrics_with_cap(&graph.active, &graph.edges, usize::MAX);
+    let fallback = compute_dag_metrics_with_cap(&graph.active, &graph.edges, 0);
+    let exact_counts = exact.unblocks_transitive.expect("bitset active");
+    let reach = fallback.fallback.expect("fallback active");
+
+    let all_nodes: Vec<usize> = (0..graph.active.len()).collect();
+    let batched = reach.counts_for_nodes(&all_nodes);
+    for idx in 0..graph.active.len() {
+        assert_eq!(
+            batched.get(&idx).copied(),
+            Some(exact_counts[idx]),
+            "component partition mismatch for {}",
+            graph.active[idx].key()
+        );
+    }
+    let _ = fork_roots;
+}

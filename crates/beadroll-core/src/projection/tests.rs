@@ -73,7 +73,9 @@ fn same(a: &State, b: &State) -> bool {
         && a.orphans == b.orphans
         && a.comment_count == b.comment_count
         && a.last_by_thread.iter().eq(b.last_by_thread.iter())
+        && a.last_by_owner.iter().eq(b.last_by_owner.iter())
         && a.children == b.children
+        && a.blocking_dependents == b.blocking_dependents
         && awaiting(a).is_some_and(|listed| Some(listed) == awaiting(b))
 }
 

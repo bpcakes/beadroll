@@ -395,16 +395,59 @@ fn root_issues(st: &State, scope: TreeScope) -> Vec<&Issue> {
         mark_reachable(st, root.uid(), &rank, &mut covered);
     }
     if covered.len() < visible.len() {
-        for &issue in &visible {
-            if covered.contains(&issue.uid()) {
-                continue;
-            }
-            let start = cycle_entry(st, issue, &rank);
-            roots.push(start);
-            mark_reachable(st, start.uid(), &rank, &mut covered);
-        }
+        roots.extend(source_cycle_roots(st, &visible, &covered));
     }
     roots
+}
+
+fn source_cycle_roots<'a>(
+    st: &'a State,
+    visible: &[&'a Issue],
+    covered: &HashSet<EventId>,
+) -> Vec<&'a Issue> {
+    let uncovered: Vec<&'a Issue> = visible
+        .iter()
+        .copied()
+        .filter(|issue| !covered.contains(&issue.uid()))
+        .collect();
+    let local: HashMap<EventId, usize> = uncovered
+        .iter()
+        .enumerate()
+        .map(|(at, issue)| (issue.uid(), at))
+        .collect();
+    let edges: Vec<Vec<usize>> = uncovered
+        .iter()
+        .map(|issue| {
+            st.children(issue.uid())
+                .iter()
+                .filter_map(|child| local.get(child).copied())
+                .collect()
+        })
+        .collect();
+    let indices: Vec<usize> = (0..uncovered.len()).collect();
+    let sccs = beadroll_core::query::strongly_connected(&indices, &|&at| edges[at].clone());
+    let mut comp = vec![0usize; uncovered.len()];
+    for (scc_idx, members) in sccs.iter().enumerate() {
+        for &node in members {
+            comp[node] = scc_idx;
+        }
+    }
+    let mut has_incoming = vec![false; sccs.len()];
+    for (from, targets) in edges.iter().enumerate() {
+        for &to in targets {
+            if comp[from] != comp[to] {
+                has_incoming[comp[to]] = true;
+            }
+        }
+    }
+    let mut chosen: Vec<usize> = sccs
+        .iter()
+        .enumerate()
+        .filter(|&(idx, _)| !has_incoming[idx])
+        .filter_map(|(_, members)| members.iter().copied().min())
+        .collect();
+    chosen.sort_unstable();
+    chosen.into_iter().map(|idx| uncovered[idx]).collect()
 }
 
 fn mark_reachable(
@@ -426,32 +469,6 @@ fn mark_reachable(
     }
 }
 
-fn cycle_entry<'a>(st: &'a State, start: &'a Issue, rank: &HashMap<EventId, usize>) -> &'a Issue {
-    let mut path: Vec<&'a Issue> = Vec::new();
-    let mut seen_at: HashMap<EventId, usize> = HashMap::new();
-    let mut cur = start;
-    loop {
-        if let Some(&loop_start) = seen_at.get(&cur.uid()) {
-            return path[loop_start..]
-                .iter()
-                .copied()
-                .min_by_key(|issue| rank.get(&issue.uid()).copied().unwrap_or(usize::MAX))
-                .unwrap_or(cur);
-        }
-        seen_at.insert(cur.uid(), path.len());
-        path.push(cur);
-        let Some(parent) = st
-            .parents_of(cur)
-            .into_iter()
-            .filter(|p| rank.contains_key(&p.uid()))
-            .min_by_key(|p| rank.get(&p.uid()).copied().unwrap_or(usize::MAX))
-        else {
-            return cur;
-        };
-        cur = parent;
-    }
-}
-
 fn visible_children(st: &State, uid: EventId, scope: TreeScope) -> Vec<&Issue> {
     let mut children: Vec<&Issue> = st
         .children(uid)
@@ -463,9 +480,10 @@ fn visible_children(st: &State, uid: EventId, scope: TreeScope) -> Vec<&Issue> {
     children
 }
 
-enum CountStep {
-    Enter(EventId),
-    Finish(EventId),
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Visit {
+    Active,
+    Done,
 }
 
 struct ProgressCache<'a> {
@@ -493,49 +511,32 @@ impl<'a> ProgressCache<'a> {
     }
 
     fn compute(&mut self, uid: EventId) -> (usize, usize) {
-        let mut visit: HashMap<EventId, u8> = HashMap::from([(uid, 1)]);
+        let mut visit: HashMap<EventId, Visit> = HashMap::from([(uid, Visit::Active)]);
         let mut in_seen: HashMap<EventId, usize> = HashMap::new();
         let mut post_order: Vec<EventId> = Vec::new();
         let mut has_revisit = false;
         let mut has_cycle = false;
-        let mut stack = vec![CountStep::Finish(uid)];
-        for &child in self.st.children(uid) {
-            *in_seen.entry(child).or_insert(0) += 1;
-            match visit.get(&child).copied() {
-                None => {
-                    visit.insert(child, 1);
-                    stack.push(CountStep::Enter(child));
-                }
-                Some(1) => {
-                    has_revisit = true;
-                    has_cycle = true;
-                }
-                Some(_) => has_revisit = true,
-            }
-        }
-        while let Some(step) = stack.pop() {
-            match step {
-                CountStep::Enter(node) => {
-                    stack.push(CountStep::Finish(node));
-                    for &child in self.st.children(node) {
-                        *in_seen.entry(child).or_insert(0) += 1;
-                        match visit.get(&child).copied() {
-                            None => {
-                                visit.insert(child, 1);
-                                stack.push(CountStep::Enter(child));
-                            }
-                            Some(1) => {
-                                has_revisit = true;
-                                has_cycle = true;
-                            }
-                            Some(_) => has_revisit = true,
-                        }
+        let mut stack = vec![(uid, 0usize)];
+        while let Some((node, next)) = stack.last_mut() {
+            let cur = *node;
+            if let Some(&child) = self.st.children(cur).get(*next) {
+                *next += 1;
+                *in_seen.entry(child).or_insert(0) += 1;
+                match visit.get(&child).copied() {
+                    None => {
+                        visit.insert(child, Visit::Active);
+                        stack.push((child, 0));
                     }
+                    Some(Visit::Active) => {
+                        has_revisit = true;
+                        has_cycle = true;
+                    }
+                    Some(Visit::Done) => has_revisit = true,
                 }
-                CountStep::Finish(node) => {
-                    visit.insert(node, 2);
-                    post_order.push(node);
-                }
+            } else {
+                visit.insert(cur, Visit::Done);
+                post_order.push(cur);
+                stack.pop();
             }
         }
         if !has_revisit {

@@ -417,10 +417,14 @@ fn claim_next_filter_flags_are_signed_only_when_given() {
         "\"type\": [\"bug\"]",
         "\"sort\": \"leverage\"",
         "\"uncontested\": true",
-        "\"context\": true",
-        "\"fields\": [\"id,title\"]",
     ] {
         assert!(filtered.contains(part), "missing {part} in {filtered}");
+    }
+    for omitted in ["\"context\"", "\"fields\""] {
+        assert!(
+            !filtered.contains(omitted),
+            "output flag {omitted} must stay unsigned in {filtered}"
+        );
     }
     let upper = "01B22732-F396-7409-BC2D-C0BF5975FBB3";
     let lower = "01b22732-f396-7409-bc2d-c0bf5975fbb3";

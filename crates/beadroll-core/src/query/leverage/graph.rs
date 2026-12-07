@@ -227,7 +227,7 @@ impl CondensedReach {
                 scc_totals.insert(root, self.bfs_scc_reach(root));
             }
         } else {
-            self.striped_reach(&roots, &mut scc_totals);
+            self.resolve_roots_by_component(&roots, &mut scc_totals);
         }
         for member in chain_order {
             if let Some(&next) = chain_next.get(&member) {
@@ -243,6 +243,42 @@ impl CondensedReach {
                 Some((node, total.saturating_sub(1)))
             })
             .collect()
+    }
+
+    fn resolve_roots_by_component(&self, roots: &[usize], out: &mut HashMap<usize, usize>) {
+        let (sub_order, local_of) = self.reachable_topo(roots);
+        let sub_len = sub_order.len();
+        let mut parent: Vec<usize> = (0..sub_len).collect();
+        for (local, &scc) in sub_order.iter().enumerate() {
+            for &child in &self.scc_edges[scc] {
+                if let Some(&child_local) = local_of.get(&child) {
+                    uf_union(&mut parent, local, child_local);
+                }
+            }
+        }
+        let mut comp_roots: HashMap<usize, Vec<usize>> = HashMap::new();
+        for &root in roots {
+            if let Some(&root_local) = local_of.get(&root) {
+                let rep = uf_find(&mut parent, root_local);
+                comp_roots.entry(rep).or_default().push(root);
+            }
+        }
+        let mut comp_nodes: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (local, &scc) in sub_order.iter().enumerate() {
+            let rep = uf_find(&mut parent, local);
+            if comp_roots.get(&rep).is_some_and(|list| list.len() > 2) {
+                comp_nodes.entry(rep).or_default().push(scc);
+            }
+        }
+        for (rep, c_roots) in comp_roots {
+            if c_roots.len() <= 2 {
+                for root in c_roots {
+                    out.insert(root, self.bfs_scc_reach(root));
+                }
+            } else if let Some(nodes) = comp_nodes.get(&rep) {
+                self.striped_reach_component(&c_roots, nodes, out);
+            }
+        }
     }
 
     fn bfs_scc_reach(&self, start: usize) -> usize {
@@ -262,9 +298,18 @@ impl CondensedReach {
         total
     }
 
-    fn striped_reach(&self, roots: &[usize], out: &mut HashMap<usize, usize>) {
-        let (sub_order, local_of) = self.reachable_topo(roots);
+    fn striped_reach_component(
+        &self,
+        roots: &[usize],
+        sub_order: &[usize],
+        out: &mut HashMap<usize, usize>,
+    ) {
         let sub_len = sub_order.len();
+        let local_of: HashMap<usize, usize> = sub_order
+            .iter()
+            .enumerate()
+            .map(|(local, &scc)| (scc, local))
+            .collect();
         let nonzero: Vec<(usize, usize)> = sub_order
             .iter()
             .enumerate()
@@ -539,4 +584,20 @@ fn topo_bottom_up(count: usize, edges: &[Vec<(usize, usize)>]) -> Vec<usize> {
         }
     }
     order
+}
+
+fn uf_find(parent: &mut [usize], mut x: usize) -> usize {
+    while parent[x] != x {
+        parent[x] = parent[parent[x]];
+        x = parent[x];
+    }
+    x
+}
+
+fn uf_union(parent: &mut [usize], a: usize, b: usize) {
+    let ra = uf_find(parent, a);
+    let rb = uf_find(parent, b);
+    if ra != rb {
+        parent[rb] = ra;
+    }
 }

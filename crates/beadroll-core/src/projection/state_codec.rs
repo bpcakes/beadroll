@@ -89,6 +89,11 @@ pub(crate) fn write_state(
         w.optional_text(thread.thread.as_deref());
         w.id(*id);
     }
+    w.count(st.last_by_owner.len());
+    for (owner, id) in &st.last_by_owner {
+        w.text(owner);
+        w.id(*id);
+    }
     let breaks = &st.knowledge.chain_breaks;
     w.count(breaks.len());
     for (replica, positions) in breaks {
@@ -162,6 +167,10 @@ pub(crate) fn read_state(
             thread: r.optional_text()?,
         };
         st.last_by_thread.insert(thread, r.id()?);
+    }
+    for _ in 0..r.count()? {
+        let owner = r.text()?;
+        st.last_by_owner.insert(owner, r.id()?);
     }
     for _ in 0..r.count()? {
         let replica = r.text()?;

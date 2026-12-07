@@ -152,7 +152,9 @@ pub struct State {
     pub(crate) orphans: u64,
     pub(crate) comment_count: u64,
     pub(crate) last_by_thread: IndexMap<ThreadKey, EventId>,
+    pub(crate) last_by_owner: IndexMap<String, EventId>,
     pub(crate) children: std::collections::HashMap<EventId, Vec<EventId>>,
+    pub(crate) blocking_dependents: std::collections::HashMap<EventId, Vec<EventId>>,
     pub(crate) awaiting: Awaiting,
     pub(crate) runs: Runs,
     pub(crate) texts_file: Option<[u8; 16]>,
@@ -173,7 +175,9 @@ impl State {
             orphans: 0,
             comment_count: 0,
             last_by_thread: IndexMap::new(),
+            last_by_owner: IndexMap::new(),
             children: std::collections::HashMap::new(),
+            blocking_dependents: std::collections::HashMap::new(),
             awaiting: Awaiting::default(),
             runs: Runs::default(),
             texts_file: None,
@@ -260,6 +264,10 @@ impl State {
 
     pub fn last_by_thread(&self) -> &IndexMap<ThreadKey, EventId> {
         &self.last_by_thread
+    }
+
+    pub fn last_by_owner(&self) -> &IndexMap<String, EventId> {
+        &self.last_by_owner
     }
 
     pub fn chain_breaks(&self) -> &IndexMap<String, Vec<usize>> {
@@ -350,6 +358,13 @@ impl State {
         children
     }
 
+    pub fn blocking_dependents(&self, uid: EventId) -> &[EventId] {
+        self.blocking_dependents
+            .get(&uid)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
     pub fn add_unconfirmed(&mut self, event: &Value) -> bool {
         let uid = event
             .get("issue")
@@ -382,15 +397,25 @@ impl State {
     pub(crate) fn index_children(&mut self) {
         let mut children: std::collections::HashMap<EventId, Vec<EventId>> =
             std::collections::HashMap::new();
+        let mut blocking_dependents: std::collections::HashMap<EventId, Vec<EventId>> =
+            std::collections::HashMap::new();
         tally(Work::Index, self.issues.len());
         for child in self.issues.values() {
             for edge in child.deps().keys() {
-                if let (Some(parent), PARENT_CHILD) = (edge.to().id(), edge.kind()) {
-                    children.entry(parent).or_default().push(child.uid);
+                if let Some(target) = edge.to().id() {
+                    if edge.kind() == PARENT_CHILD {
+                        children.entry(target).or_default().push(child.uid);
+                    } else if crate::query::blocking(edge.kind()) {
+                        blocking_dependents
+                            .entry(target)
+                            .or_default()
+                            .push(child.uid);
+                    }
                 }
             }
         }
         self.children = children;
+        self.blocking_dependents = blocking_dependents;
     }
 
     pub fn waits_for(&self, uid: EventId) -> Vec<EventId> {

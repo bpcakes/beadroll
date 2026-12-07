@@ -128,7 +128,11 @@ pub(crate) fn diff(ctx: &Context<'_>, args: &DiffArgs) -> Result<Outcome, Failur
             .into_value();
         (result, lines)
     };
-    Ok(Outcome::new(result, lines).answered_from_snapshot(snapshot))
+    let outcome = Outcome::new(result, lines).answered_from_snapshot(snapshot);
+    match &adopted {
+        Some(adopted) => outcome.published_itself(adopted),
+        None => Ok(outcome),
+    }
 }
 
 pub(crate) fn sync_for_read(

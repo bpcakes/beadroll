@@ -411,7 +411,7 @@ fn dumps(value: &Value) -> String {
     json::write(value, Format::SORTED_ASCII).unwrap_or_else(|_| format!("{value:?}"))
 }
 
-pub(crate) fn strongly_connected<N, F>(nodes: &[N], edges: &F) -> Vec<Vec<N>>
+pub fn strongly_connected<N, F>(nodes: &[N], edges: &F) -> Vec<Vec<N>>
 where
     N: Clone + Ord + Hash,
     F: Fn(&N) -> Vec<N>,

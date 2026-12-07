@@ -35,6 +35,7 @@ pub(crate) enum Kind {
 pub(crate) enum Signed {
     Always,
     Given,
+    Never,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -145,6 +146,11 @@ impl ArgSpec {
 
     const fn signed_when_given(mut self) -> ArgSpec {
         self.signed = Signed::Given;
+        self
+    }
+
+    const fn unsigned(mut self) -> ArgSpec {
+        self.signed = Signed::Never;
         self
     }
 

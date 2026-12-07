@@ -4,7 +4,7 @@ use beadroll_core::code::Code;
 use beadroll_core::event::{Field, FieldType, STATUSES, status, status_shaped};
 use beadroll_core::id::EventId;
 use beadroll_core::json::{self, Fields, Format, Object, Value};
-use beadroll_core::op::OpName;
+use beadroll_core::op::{IntegerField, OpName};
 use beadroll_core::query::Alternative;
 use beadroll_core::state::{Issue, State};
 use beadroll_core::text::{parse_integer, repr_str, str_of};
@@ -314,7 +314,12 @@ fn choose_resolution(
     if field == Field::Status {
         validate_adopted_status(picked.value.as_str().unwrap_or_default())?;
     }
-    Ok((picked.value.clone(), reason))
+    let value = match field.kind() {
+        FieldType::Int => IntegerField::read(&picked.value)
+            .map_or_else(|| picked.value.clone(), |int| Value::Int(int.number())),
+        FieldType::Str => picked.value.clone(),
+    };
+    Ok((value, reason))
 }
 
 fn pick_alternative<'a>(

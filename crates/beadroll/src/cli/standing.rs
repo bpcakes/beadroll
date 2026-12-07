@@ -389,12 +389,11 @@ fn peer_claims(
         if others.is_some_and(|o| o.thread_of(&holder_of(held)).is_some()) {
             continue;
         }
-        let key = ThreadKey {
-            machine: held.machine.to_string(),
-            agent: held.agent.as_deref().map(str::to_owned),
-            thread: held.thread.as_deref().map(str::to_owned),
-        };
-        let last = st.last_by_thread().get(&key).copied().unwrap_or(held.id);
+        let last = st
+            .last_by_owner()
+            .get(&*held.owner)
+            .copied()
+            .unwrap_or(held.id);
         let idle = ((now - last.millis() as f64 / 1000.0) / 60.0)
             .trunc()
             .max(0.0);

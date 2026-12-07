@@ -118,7 +118,10 @@ impl Namespace {
                 return true;
             }
             let spec = self.spec.args.iter().find(|arg| arg.dest == dest);
-            spec.is_some_and(|arg| arg.signed == Signed::Given && *value == default(arg))
+            spec.is_some_and(|arg| {
+                arg.signed == Signed::Never
+                    || (arg.signed == Signed::Given && *value == default(arg))
+            })
         };
         entries.extend(
             (self.values.iter())

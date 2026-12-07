@@ -97,6 +97,7 @@ fn answers(state: &State, flawed: HistoryKind) -> Vec<(String, String)> {
     say("orphans".into(), state.orphans().to_string());
     say("comments".into(), state.comment_count().to_string());
     say("by thread".into(), format!("{:?}", state.last_by_thread()));
+    say("by owner".into(), format!("{:?}", state.last_by_owner()));
     say("chain breaks".into(), format!("{:?}", state.chain_breaks()));
     let events: Vec<EventId> = state
         .events()

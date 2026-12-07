@@ -276,12 +276,19 @@ fn execute(
         ));
     }
     let free = ns.spec.scope == Scope::Free;
+    let require_workspace = ns.spec.name == "prime" && ns.flag("sync");
     let tmp = tempdir::temporary_directory(settings.git.vars(), Some(settings.cwd.as_path()))?;
     settings.git = settings.git.with_tmp(tmp);
     let settings = Arc::new(settings);
     let ws = match find_workspace(&settings) {
         Ok(ws) => Some(ws),
-        Err(error) if free && error.code() != Code::Io => None,
+        Err(error)
+            if free
+                && error.code() != Code::Io
+                && (!require_workspace || error.code() == Code::NoWorkspace) =>
+        {
+            None
+        }
         Err(error) => return Err(error.into()),
     };
     if request.name.as_ref().is_some_and(|name| name.is_empty()) {
