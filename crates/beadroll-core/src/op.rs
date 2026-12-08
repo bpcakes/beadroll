@@ -278,7 +278,7 @@ impl Op {
         })
     }
 
-    pub(crate) fn read(name: &str, mut data: Object) -> Op {
+    pub fn read(name: &str, mut data: Object) -> Op {
         let data = &mut data;
         let present = |data: &mut Object, key: &str| {
             take(data, key).filter(|v| *v != Value::Null).map(Box::new)

@@ -37,7 +37,7 @@ impl EventId {
         EventId(value)
     }
 
-    pub(crate) fn as_u128(self) -> u128 {
+    pub fn as_u128(self) -> u128 {
         self.0
     }
 
