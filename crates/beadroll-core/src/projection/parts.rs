@@ -268,17 +268,10 @@ impl Projection {
 
     pub fn decode(encoded: Encoded) -> Result<Projection, Unreadable> {
         let Encoded { state, index, .. } = encoded;
-        let mut tabled = Reader::tabled(&state)?;
         let mut starts = Vec::new();
-        let (mut read, keys) = read_state(&mut tabled.records, Some(&mut starts))?;
+        let (mut read, keys, state_table, fresh) =
+            decode_state_part(&state, Some(&mut starts), |table| table)?;
         let keys = (keys, read.by_key.len());
-        tabled.records.done()?;
-        let fresh = usize::try_from(tabled.trailer.number()?).map_err(|_| Unreadable("a count"))?;
-        tabled.trailer.done()?;
-        let state_table = tabled.table;
-        if fresh > state_table.names.len() + state_table.values.len() {
-            return Err(Unreadable("the entries made anew"));
-        }
         let mut tabled = Reader::tabled(&index)?;
         let index_table = tabled.table;
         let r = &mut tabled.records;
@@ -366,17 +359,30 @@ impl Projection {
 }
 
 pub fn decode_state(bytes: &[u8]) -> Result<State, Unreadable> {
+    let (state, _, (), _) = decode_state_part(bytes, None, drop)?;
+    Ok(state)
+}
+
+fn decode_state_part<T>(
+    bytes: &[u8],
+    starts: Option<&mut Vec<u32>>,
+    keep: impl FnOnce(Table) -> T,
+) -> Result<(State, Range<usize>, T, usize), Unreadable> {
     let Tabled {
         mut records,
         mut trailer,
         table,
     } = Reader::tabled(bytes)?;
-    drop(table);
-    let (state, _) = read_state(&mut records, None)?;
+    let entries = table.names.len() + table.values.len();
+    let kept = keep(table);
+    let (state, keys) = read_state(&mut records, starts)?;
     records.done()?;
-    trailer.number()?;
+    let fresh = usize::try_from(trailer.number()?).map_err(|_| Unreadable("a count"))?;
     trailer.done()?;
-    Ok(state)
+    if fresh > entries {
+        return Err(Unreadable("the entries made anew"));
+    }
+    Ok((state, keys, kept, fresh))
 }
 
 fn by_machine<'a, T>(

@@ -5,20 +5,13 @@ use std::path::Path;
 use rustix::io::Errno;
 use rustix::process::{Pid, test_kill_process};
 
+use super::directory::parent_of;
+
 pub(crate) fn remove(paths: &[&Path]) {
-    let mut listed: Vec<&Path> = Vec::new();
-    for dir in paths.iter().map(|path| parent(path)) {
-        if listed.contains(&dir) {
-            continue;
-        }
-        listed.push(dir);
+    for (dir, targets) in targets_by_dir(paths) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             continue;
         };
-        let targets: Vec<&OsStr> = (paths.iter())
-            .filter(|path| parent(path) == dir)
-            .filter_map(|path| path.file_name())
-            .collect();
         for entry in entries.flatten() {
             let name = entry.file_name();
             let abandoned = (targets.iter())
@@ -30,8 +23,20 @@ pub(crate) fn remove(paths: &[&Path]) {
     }
 }
 
-fn parent(path: &Path) -> &Path {
-    path.parent().unwrap_or(Path::new("."))
+fn targets_by_dir<'a>(paths: &[&'a Path]) -> Vec<(&'a Path, Vec<&'a OsStr>)> {
+    let mut groups: Vec<(&'a Path, Vec<&'a OsStr>)> = Vec::new();
+    for path in paths {
+        let Some(target) = path.file_name() else {
+            continue;
+        };
+        let dir = parent_of(path);
+        if let Some((_, targets)) = groups.iter_mut().find(|(listed, _)| *listed == dir) {
+            targets.push(target);
+        } else {
+            groups.push((dir, vec![target]));
+        }
+    }
+    groups
 }
 
 fn writer_of(name: &OsStr, target: &OsStr) -> Option<Pid> {
@@ -152,5 +157,25 @@ mod tests {
             assert_eq!(of(name, b"projection"), None, "{name:?}");
         }
         assert_eq!(of(b".a\xffb.3.tmp", b"a\xffb").map(i32::from), Some(3));
+    }
+
+    #[test]
+    fn bare_relative_targets_group_under_the_current_directory() {
+        let groups = targets_by_dir(&[
+            Path::new("projection"),
+            Path::new("./projection-texts"),
+            Path::new("/"),
+            Path::new("sub/history"),
+        ]);
+        assert_eq!(
+            groups,
+            vec![
+                (
+                    Path::new("."),
+                    vec![OsStr::new("projection"), OsStr::new("projection-texts")],
+                ),
+                (Path::new("sub"), vec![OsStr::new("history")]),
+            ]
+        );
     }
 }

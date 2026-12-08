@@ -320,3 +320,12 @@ fn a_directory_that_cannot_be_read_is_written_into_unflushed() {
     flushed.unwrap();
     assert_eq!(std::fs::read(&target).unwrap(), b"x\n");
 }
+
+#[test]
+fn parent_of_uses_the_current_directory_only_for_relative_names() {
+    assert_eq!(parent_of(Path::new("projection")), Path::new("."));
+    assert_eq!(parent_of(Path::new("./projection")), Path::new("."));
+    assert_eq!(parent_of(Path::new("a/b")), Path::new("a"));
+    assert_eq!(parent_of(Path::new("/a")), Path::new("/"));
+    assert_eq!(parent_of(Path::new("/")), Path::new("/"));
+}

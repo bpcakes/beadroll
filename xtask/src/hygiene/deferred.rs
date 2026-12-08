@@ -1,5 +1,7 @@
 use regex_lite::Regex;
 
+use super::scan::{TokenKind, scan};
+
 const SYNC_SRC: &str = "crates/beadroll-sync/src/";
 const ALLOWED: &str = "crates/beadroll-sync/src/tx/deferred.rs";
 
@@ -31,68 +33,28 @@ fn without_inline_test_modules(text: &str) -> String {
 }
 
 fn inline_module_end(text: &str, open: usize) -> usize {
-    let bytes = text.as_bytes();
     let mut depth = 0usize;
-    let mut index = open;
-    while index < bytes.len() {
-        match bytes[index] {
-            b'/' if bytes.get(index + 1) == Some(&b'/') => {
-                while index < bytes.len() && bytes[index] != b'\n' {
-                    index += 1;
-                }
-            }
-            b'/' if bytes.get(index + 1) == Some(&b'*') => {
-                index += 2;
-                let mut comment = 1usize;
-                while index < bytes.len() && comment > 0 {
-                    if bytes[index] == b'/' && bytes.get(index + 1) == Some(&b'*') {
-                        comment += 1;
-                        index += 2;
-                    } else if bytes[index] == b'*' && bytes.get(index + 1) == Some(&b'/') {
-                        comment -= 1;
-                        index += 2;
-                    } else {
-                        index += 1;
+    for token in scan(&text[open..]) {
+        if token.kind != TokenKind::Code {
+            continue;
+        }
+        for (offset, byte) in text[open + token.range.start..open + token.range.end]
+            .bytes()
+            .enumerate()
+        {
+            match byte {
+                b'{' => depth += 1,
+                b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return open + token.range.start + offset + 1;
                     }
                 }
+                _ => {}
             }
-            b'"' => {
-                index += 1;
-                while index < bytes.len() {
-                    if bytes[index] == b'\\' {
-                        index += 2;
-                        continue;
-                    }
-                    let done = bytes[index] == b'"';
-                    index += 1;
-                    if done {
-                        break;
-                    }
-                }
-            }
-            b'\'' if bytes.get(index + 2) == Some(&b'\'') => {
-                index += 3;
-            }
-            b'\''
-                if bytes.get(index + 1) == Some(&b'\\') && bytes.get(index + 3) == Some(&b'\'') =>
-            {
-                index += 4;
-            }
-            b'{' => {
-                depth += 1;
-                index += 1;
-            }
-            b'}' => {
-                depth -= 1;
-                index += 1;
-                if depth == 0 {
-                    return index;
-                }
-            }
-            _ => index += 1,
         }
     }
-    bytes.len()
+    text.len()
 }
 
 fn direct_projection_reads(name: &str, text: &str) -> Vec<String> {
@@ -185,11 +147,13 @@ fn direct_projection_reads_are_caught_outside_deferred() {
                         mod tests {\n\
                             use beadroll_store::projection;\n\
                             /* { /* { */ */\n\
-                            fn t() { let _ = \"{\"; }\n\
+                            fn t() {\n\
+                                let _ = (\"{\", r#\"a \"{\" b\"#, r##\"c \"# \"{\" d\"##, '\\u{7b}', '\\x7b', 'é');\n\
+                            }\n\
                         }\n\
                         fn prod(ws: &Workspace) { let _ = beadroll_store::projection(ws); }\n";
     assert_eq!(
         direct_projection_reads("crates/beadroll-sync/src/tx/writes.rs", after_inline),
-        ["crates/beadroll-sync/src/tx/writes.rs:7: beadroll_store::projection"]
+        ["crates/beadroll-sync/src/tx/writes.rs:9: beadroll_store::projection"]
     );
 }

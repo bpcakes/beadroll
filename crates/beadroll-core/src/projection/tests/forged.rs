@@ -106,15 +106,12 @@ fn a_count_of_entries_made_anew_beyond_the_table_is_refused() {
             n >>= 7;
         }
         forged.push(n as u8);
-        let whole = Encoded {
-            state: forged,
-            index: encoded.index.clone(),
-            texts: Vec::new(),
-        };
-        assert!(Projection::decode(whole).is_err(), "{fresh} entries");
+        assert!(refused(forged, &encoded.index), "{fresh} entries");
     }
+    let good = [&state[..], &[last]].concat();
+    assert!(decode_state(&good).is_ok(), "state as written");
     let whole = Encoded {
-        state: [&state[..], &[last]].concat(),
+        state: good,
         index: encoded.index,
         texts: Vec::new(),
     };

@@ -1,15 +1,14 @@
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Int, Value};
-use beadroll_core::state::{Claim, HydratedIssue, Issue, Provisional, State, ThreadKey, Tip};
+use beadroll_core::state::{Claim, HydratedIssue, Issue, Provisional, State, Tip};
 use beadroll_core::text::{repr, str_of};
-use beadroll_core::time::event_time;
 use beadroll_store::{
     Actor, DefaultBranch, Holder, Label, MetadataRead, OtherThreads, Workspace, view_outline,
 };
 use beadroll_sync::unpublished_count;
 
 use super::output::visible;
-use crate::commands::{Failure, need_tracker, texts_in};
+use crate::commands::{Failure, ThreadActivity, need_tracker, texts_in};
 
 const NAMED: usize = 5;
 
@@ -157,7 +156,7 @@ struct Elsewhere<'s> {
     issue: &'s Issue,
     owner: &'s str,
     state: &'static str,
-    last: EventId,
+    activity: ThreadActivity,
 }
 
 fn holder_of(claim: &Claim) -> Holder<'_> {
@@ -206,32 +205,28 @@ fn held_elsewhere<'s>(st: &'s State, others: &OtherThreads) -> Vec<Elsewhere<'s>
         let Some(thread) = others.thread_of(&found_claim.holder) else {
             continue;
         };
-        let key = ThreadKey {
-            machine: found_claim.holder.machine.to_owned(),
-            agent: found_claim.holder.agent.map(str::to_owned),
-            thread: (!thread.is_empty()).then(|| thread.to_owned()),
-        };
-        let last = st.last_by_thread().get(&key);
+        let activity = ThreadActivity::of(
+            st,
+            found_claim.holder.machine,
+            found_claim.holder.agent,
+            (!thread.is_empty()).then_some(thread),
+            found_claim.claimed,
+        );
         found.push(Elsewhere {
             issue,
             owner: found_claim.holder.owner,
             state: found_claim.state,
-            last: last.copied().unwrap_or(found_claim.claimed),
+            activity,
         });
     }
     found.sort_by(|a, b| {
-        (b.last.millis().cmp(&a.last.millis())).then_with(|| a.issue.key().cmp(b.issue.key()))
+        (b.activity.millis().cmp(&a.activity.millis()))
+            .then_with(|| a.issue.key().cmp(b.issue.key()))
     });
     found
 }
 
 impl Elsewhere<'_> {
-    fn idle_minutes(&self, now: f64) -> f64 {
-        ((now - self.last.millis() as f64 / 1000.0) / 60.0)
-            .trunc()
-            .max(0.0)
-    }
-
     fn merged(&self, merged: &[&Issue]) -> bool {
         (merged.iter()).any(|issue| issue.uid() == self.issue.uid())
     }
@@ -247,7 +242,7 @@ impl Elsewhere<'_> {
         if self.merged(merged) {
             parts.push("merged".to_owned());
         }
-        parts.push(format!("idle {}", span(self.idle_minutes(now))));
+        parts.push(format!("idle {}", span(self.activity.idle_minutes(now))));
         format!("{} ({})", self.issue.key(), parts.join(", "))
     }
 
@@ -257,8 +252,8 @@ impl Elsewhere<'_> {
             owner: self.owner.to_owned(),
             state: self.state,
             branch: self.issue.last_tip().map(|tip| tip.branch.to_owned()),
-            last_activity: event_time(self.last.millis()),
-            idle_minutes: Int::from_f64(self.idle_minutes(now)),
+            last_activity: self.activity.time(),
+            idle_minutes: self.activity.idle_int(now),
             merged: self.merged(merged),
         }
     }
