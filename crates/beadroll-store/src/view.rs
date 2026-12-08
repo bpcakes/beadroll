@@ -1,9 +1,10 @@
 use beadroll_core::id::EventId;
+use beadroll_core::projection::project;
 use beadroll_core::state::{KeySpace, State};
 
 use crate::error::Error;
-use crate::journal::load_pending;
-use crate::projection::{outline, read_texts, state as full_state};
+use crate::journal::{load_journal, load_pending};
+use crate::projection::{outline, projection, read_texts, state as full_state};
 use crate::workspace::Workspace;
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -12,6 +13,13 @@ pub enum ViewError {
     Store(#[from] Error),
     #[error("{0}")]
     KeySpace(#[from] KeySpace),
+}
+
+#[derive(Debug)]
+pub struct StoreView {
+    pub state: State,
+    pub placed_heads: Vec<EventId>,
+    pub pending_attempts: usize,
 }
 
 pub fn view(ws: &Workspace) -> Result<State, ViewError> {
@@ -55,6 +63,42 @@ pub fn view_written_selecting<T, E: From<ViewError>>(
     Ok((state, selected))
 }
 
+pub fn projection_selecting<T, E: From<ViewError>>(
+    ws: &Workspace,
+    mut select: impl FnMut(&State) -> Result<(T, Vec<EventId>), E>,
+) -> Result<(StoreView, T), E> {
+    let mut proj = projection(ws).map_err(E::from)?;
+    let pending_attempts = pending_listed(ws, proj.state_mut()).map_err(E::from)?;
+    let (selected, uids) = select(proj.state())?;
+    if read_texts(ws, proj.state_mut(), uids) {
+        let placed_heads = proj.placed_heads().to_vec();
+        return Ok((
+            StoreView {
+                state: proj.into_state(),
+                placed_heads,
+                pending_attempts,
+            },
+            selected,
+        ));
+    }
+    let journal = load_journal(ws).map_err(ViewError::from).map_err(E::from)?;
+    let mut fresh = project(journal)
+        .map_err(ViewError::KeySpace)
+        .map_err(E::from)?;
+    let pending_attempts = pending_listed(ws, fresh.state_mut()).map_err(E::from)?;
+    let placed_heads = fresh.placed_heads().to_vec();
+    let state = fresh.into_state();
+    let (selected, _) = select(&state)?;
+    Ok((
+        StoreView {
+            state,
+            placed_heads,
+            pending_attempts,
+        },
+        selected,
+    ))
+}
+
 pub(crate) fn pending_listed(ws: &Workspace, state: &mut State) -> Result<usize, ViewError> {
     ws.settings.failpoints.hit("view.before-load-pending");
     state.clear_unconfirmed();
@@ -76,7 +120,7 @@ mod tests {
     use beadroll_core::json::Fields;
     use beadroll_test_support::events::{Event, id};
 
-    use super::{pending_listed, view_outline, view_selecting};
+    use super::{pending_listed, projection_selecting, view_outline, view_selecting};
     use crate::journal::{append_events, encode_events, pending_dir, pending_paths};
     use crate::projection::texts_path;
     use crate::{Configuration, Settings, Workspace};
@@ -179,5 +223,21 @@ mod tests {
         assert_eq!(calls, 2);
         assert_eq!(selected_uid, uid);
         assert!(st.issue(uid).unwrap().hydrated().is_ok());
+
+        // Populate again, then delete texts cache and check projection_selecting.
+        let _ = view_outline(&ws).unwrap();
+        let _ = std::fs::remove_file(texts_path(&ws));
+        let mut proj_calls = 0usize;
+        let (store_view, key) = projection_selecting::<_, super::ViewError>(&ws, |st| {
+            proj_calls += 1;
+            let issue = st.resolve("ex-1").unwrap();
+            Ok((issue.key().to_owned(), vec![issue.uid()]))
+        })
+        .unwrap();
+        assert_eq!(proj_calls, 2);
+        assert_eq!(key, "ex-1");
+        assert_eq!(store_view.pending_attempts, 0);
+        assert_eq!(store_view.placed_heads, [uid]);
+        assert!(store_view.state.issue(uid).unwrap().hydrated().is_ok());
     }
 }

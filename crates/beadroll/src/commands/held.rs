@@ -6,8 +6,9 @@ use beadroll_test_support::Machine;
 
 use super::{
     ClaimNextArgs, CommentArgs, CommentsView, Context, ContextBundle, CreateArgs, Failure,
-    FilterArgs, Lookup, Outcome, OwnershipArgs, ShowArgs, Transition, TransitionArgs, UpdateArgs,
-    claim, comments, create, dep, history, import, info, show, transition, update,
+    FilterArgs, LogArgs, LogDetail, Lookup, Outcome, OwnershipArgs, ShowArgs, Transition,
+    TransitionArgs, UpdateArgs, claim, comments, create, dep, history, import, info, show,
+    transition, update,
 };
 use crate::testing::{actor, tracker, workspace};
 
@@ -321,7 +322,16 @@ fn info_log_and_machines_hand_over_their_state_and_info_tolerates_bad_meta() {
     let actor = actor(&machine);
     let ctx = Context::new(&ws, &actor, super::OutputMode::Human);
     assert!(holds(info::info(&ctx)), "info");
-    assert!(holds(history::log(&ctx, None, None, Lookup::Key)), "log");
+    let log_args = LogArgs {
+        key: None,
+        limit: None,
+        detail: LogDetail::Compact,
+        since: None,
+        actor: None,
+        op: Vec::new(),
+        lookup: Lookup::Key,
+    };
+    assert!(holds(history::log(&ctx, &log_args)), "log");
     assert!(holds(history::machines(&ctx, None)), "machines");
 
     std::fs::write(ws.dir.join(beadroll_store::layout::META), b"not json").expect("corrupt meta");

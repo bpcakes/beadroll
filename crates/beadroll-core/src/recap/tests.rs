@@ -290,3 +290,18 @@ fn a_first_window_shows_what_is_recent_and_counts_the_rest() {
         "init is never shown"
     );
 }
+
+#[test]
+fn placed_frontier_omits_events_waiting_for_a_missing_cause() {
+    let (a, ea) = event(1, T, "0000aa", &[], "a");
+    let (b, eb) = event(2, T + 1, "0000bb", &[a], "cause");
+    let (c, ec) = event(3, T + 2, "0000bb", &[a, b], "effect");
+    let partial = journal(&[(&ea, false), (&ec, false)]);
+    let settled = partial.settled().unwrap();
+    assert_eq!(settled.frontier(), vec![c]);
+    let placed = super::placed_frontier(settled);
+    assert_eq!(placed, vec![a]);
+    let complete = journal(&[(&ea, false), (&eb, false), (&ec, false)]);
+    let after = unseen(complete.settled().unwrap(), Window::After(&placed));
+    assert_eq!((after.events, after.frontier), (vec![b, c], vec![c]));
+}

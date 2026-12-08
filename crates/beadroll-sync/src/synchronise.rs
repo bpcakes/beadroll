@@ -2,6 +2,7 @@ use std::ffi::{OsStr, OsString};
 use std::time::Duration;
 
 use beadroll_core::json::{self, Fields, Format, Value};
+use beadroll_core::recap::encode_cursor;
 use beadroll_core::state::Rename;
 use beadroll_core::text::shell_quote;
 use beadroll_store::{
@@ -96,6 +97,7 @@ pub struct Synced {
     pub confirmed: Vec<String>,
     pub waiting_events: usize,
     pub integrity: usize,
+    pub cursor: String,
 }
 
 impl From<Synced> for Value {
@@ -115,8 +117,15 @@ impl From<Synced> for Value {
             .with("confirmed", synced.confirmed)
             .with("waiting_events", synced.waiting_events as i64)
             .with("integrity", synced.integrity as i64)
+            .with("cursor", synced.cursor)
             .into_value()
     }
+}
+
+#[derive(Debug)]
+pub struct SyncAttempt {
+    pub outcome: Result<Synced, Error>,
+    pub adopted: Option<Workspace>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -151,6 +160,7 @@ impl ExchangeOutcome {
 
 struct ExchangeResult {
     outcome: Result<Option<Synced>, Error>,
+    adopted: Option<Workspace>,
     progress: MergeProgress,
 }
 
@@ -158,15 +168,25 @@ impl ExchangeResult {
     fn err(error: Error, progress: MergeProgress) -> Self {
         Self {
             outcome: Err(error),
+            adopted: None,
             progress,
         }
     }
 }
 
 pub fn synchronise(ws: &Workspace, remote: &Endpoint) -> Result<Synced, Error> {
-    exchange(ws, remote, SyncReport::Collect)
-        .outcome?
-        .ok_or_else(|| Error::Validation("no report".to_owned()))
+    synchronise_into(ws, remote).outcome
+}
+
+pub fn synchronise_into(ws: &Workspace, remote: &Endpoint) -> SyncAttempt {
+    let result = exchange(ws, remote, SyncReport::Collect);
+    let outcome = result
+        .outcome
+        .and_then(|synced| synced.ok_or_else(|| Error::Validation("no report".to_owned())));
+    SyncAttempt {
+        outcome,
+        adopted: result.adopted,
+    }
 }
 
 fn exchange(ws: &Workspace, remote: &Endpoint, sync_report: SyncReport) -> ExchangeResult {
@@ -219,6 +239,7 @@ fn exchange(ws: &Workspace, remote: &Endpoint, sync_report: SyncReport) -> Excha
                     let inner = exchange(&adopted, remote, sync_report);
                     return ExchangeResult {
                         outcome: inner.outcome,
+                        adopted: inner.adopted.or(Some(adopted)),
                         progress: progress.merge(inner.progress),
                     };
                 }
@@ -271,6 +292,7 @@ fn finish_exchange(
     if sync_report == SyncReport::Skip {
         return ExchangeResult {
             outcome: Ok(None),
+            adopted: None,
             progress: MergeProgress::Merged,
         };
     }
@@ -291,7 +313,9 @@ fn finish_exchange(
             confirmed: published.confirmed,
             waiting_events: state.pending().len(),
             integrity: state.integrity().len(),
+            cursor: encode_cursor(published.state.projection().placed_heads()),
         })),
+        adopted: None,
         progress: MergeProgress::Merged,
     }
 }

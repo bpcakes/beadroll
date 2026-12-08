@@ -5,8 +5,8 @@ use beadroll_core::query::SortOrder;
 
 use super::{ArgSpec, Nargs, flag, opt, positional};
 pub(super) use queries::{
-    BLOCKED, COMMENTS, CONTEXT, DEP, HELP, LIST, LOG, MACHINES, READY, RECAP, SCHEMA, SEARCH, SHOW,
-    STATS, SYNC, TREE,
+    BLOCKED, COMMENTS, CONTEXT, DEP, DIFF, HELP, LIST, LOG, MACHINES, PRIME, READY, RECAP, SCHEMA,
+    SEARCH, SHOW, STATS, SYNC, TREE,
 };
 
 const OFFLINE_LOCAL: ArgSpec = flag(&["--offline"], "offline")

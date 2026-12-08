@@ -86,6 +86,23 @@ pub(super) fn search_args(ns: &Namespace) -> commands::SearchArgs {
     }
 }
 
+pub(super) fn log_args(ns: &Namespace) -> commands::LogArgs {
+    let detail = if ns.flag("verbose") {
+        commands::LogDetail::Verbose
+    } else {
+        commands::LogDetail::Compact
+    };
+    commands::LogArgs {
+        key: owned(ns, "key"),
+        limit: ns.int("limit").cloned(),
+        detail,
+        since: owned(ns, "since"),
+        actor: owned(ns, "by"),
+        op: ns.texts("op").to_vec(),
+        lookup: lookup(ns),
+    }
+}
+
 pub(super) fn claim_args(ns: &Namespace) -> commands::ClaimNextArgs {
     let bundle = if ns.flag("context") {
         commands::ContextBundle::WithContext
@@ -146,6 +163,22 @@ pub(super) fn context_args(ns: &Namespace) -> commands::ContextArgs {
         id: owned(ns, "id").unwrap_or_default(),
         git,
         fields: ns.texts("fields").to_vec(),
+        lookup: lookup(ns),
+    }
+}
+
+pub(super) fn diff_args(ns: &Namespace) -> commands::DiffArgs {
+    let sync = if ns.flag("sync") {
+        commands::SyncBefore::Sync
+    } else {
+        commands::SyncBefore::Local
+    };
+    commands::DiffArgs {
+        since: owned(ns, "since"),
+        epic: owned(ns, "epic"),
+        sync,
+        remote: remote(ns),
+        limit: ns.int("limit").cloned(),
         lookup: lookup(ns),
     }
 }

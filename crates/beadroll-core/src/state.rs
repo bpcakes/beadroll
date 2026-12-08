@@ -161,6 +161,7 @@ pub struct State {
     pub(crate) orphans: u64,
     pub(crate) comment_count: u64,
     pub(crate) last_by_thread: IndexMap<ThreadKey, EventId>,
+    pub(crate) last_by_owner: IndexMap<String, EventId>,
     pub(crate) children: std::collections::HashMap<EventId, Vec<EventId>>,
     pub(crate) awaiting: Awaiting,
     pub(crate) runs: Runs,
@@ -183,6 +184,7 @@ impl State {
             orphans: 0,
             comment_count: 0,
             last_by_thread: IndexMap::new(),
+            last_by_owner: IndexMap::new(),
             children: std::collections::HashMap::new(),
             awaiting: Awaiting::default(),
             runs: Runs::default(),
@@ -273,6 +275,10 @@ impl State {
 
     pub fn last_by_thread(&self) -> &IndexMap<ThreadKey, EventId> {
         &self.last_by_thread
+    }
+
+    pub fn last_by_owner(&self) -> &IndexMap<String, EventId> {
+        &self.last_by_owner
     }
 
     pub fn chain_breaks(&self) -> &IndexMap<String, Vec<usize>> {

@@ -147,6 +147,7 @@ fn help_pages() {
         "resolve",
         "lint",
         "sync",
+        "diff",
         "log",
         "info",
         "snapshot",

@@ -24,17 +24,29 @@ pub(crate) enum Contents {
     Doubled,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlacedHeadsMode {
+    Skip,
+    Compute,
+}
+
 pub fn replay(journal: Journal) -> Result<State, KeySpace> {
-    Ok(replayed(journal)?.0)
+    Ok(replay_with(journal, Event::take_rest, PlacedHeadsMode::Skip)?.0)
 }
 
 pub(crate) fn replay_snapshot(journal: &Journal) -> Result<State, KeySpace> {
-    Ok(replay_with(journal.clone(), |event| Box::new(event.rest().clone()))?.0)
+    Ok(replay_with(
+        journal.clone(),
+        |event| Box::new(event.rest().clone()),
+        PlacedHeadsMode::Skip,
+    )?
+    .0)
 }
 
 pub(crate) struct Replayed {
     pub(crate) superseded: HashSet<EventId>,
     pub(crate) unsettled: bool,
+    pub(crate) placed_heads: Vec<EventId>,
 }
 
 struct Takeovers {
@@ -43,14 +55,21 @@ struct Takeovers {
 }
 
 pub(crate) fn replayed(journal: Journal) -> Result<(State, Replayed), KeySpace> {
-    replay_with(journal, Event::take_rest)
+    replay_with(journal, Event::take_rest, PlacedHeadsMode::Compute)
 }
 
 fn replay_with(
     mut journal: Journal,
     operation: fn(&mut Event) -> Box<Rest>,
+    placed_mode: PlacedHeadsMode,
 ) -> Result<(State, Replayed), KeySpace> {
     let mut order = Order::of(journal.settled_view());
+    let placed_heads = match placed_mode {
+        PlacedHeadsMode::Compute => {
+            crate::recap::frontier_indices(journal.settled_view(), &order.ordered)
+        }
+        PlacedHeadsMode::Skip => Vec::new(),
+    };
     let Parts {
         mut events,
         order: chains,
@@ -134,6 +153,7 @@ fn replay_with(
     let replayed = Replayed {
         superseded: takeovers.superseded,
         unsettled: awaiting || order.loose,
+        placed_heads,
     };
     Ok((st, replayed))
 }
@@ -353,6 +373,10 @@ fn apply_one(
         thread: named("thread"),
     };
     st.last_by_thread.insert(key, id);
+    st.last_by_owner
+        .entry(who.clone())
+        .and_modify(|prev| *prev = (*prev).max(id))
+        .or_insert(id);
     let doing = apply::Doing {
         at,
         id,
