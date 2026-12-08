@@ -503,25 +503,19 @@ fn collect_shown<'a>(
     max_depth: Option<usize>,
 ) -> Vec<&'a Issue> {
     let mut shown: Vec<&'a Issue> = Vec::new();
-    let mut best_remaining: HashMap<EventId, usize> = HashMap::new();
-    let mut stack: Vec<(&'a Issue, usize)> = Vec::new();
-    let start_remaining = max_depth.unwrap_or(usize::MAX);
+    let mut seen: HashSet<EventId> = HashSet::new();
+    let mut queue: VecDeque<(&'a Issue, usize)> = VecDeque::new();
     for &root in roots {
-        if best_remaining
-            .get(&root.uid())
-            .is_none_or(|&prev| prev < start_remaining)
-        {
-            if !best_remaining.contains_key(&root.uid()) {
-                shown.push(root);
-            }
-            best_remaining.insert(root.uid(), start_remaining);
-            if start_remaining > 0 {
-                stack.push((root, start_remaining));
+        if seen.insert(root.uid()) {
+            shown.push(root);
+            if max_depth != Some(0) {
+                queue.push_back((root, 0));
             }
         }
     }
-    while let Some((issue, remaining)) = stack.pop() {
-        let next_rem = remaining - 1;
+    while let Some((issue, depth)) = queue.pop_front() {
+        let next_depth = depth + 1;
+        let expand_more = max_depth.is_none_or(|cap| next_depth < cap);
         for &child_uid in st.children(issue.uid()) {
             let Some(child) = st.issue(child_uid) else {
                 continue;
@@ -529,18 +523,10 @@ fn collect_shown<'a>(
             if scope != TreeScope::All && st.is_done(child) {
                 continue;
             }
-            let first_seen = !best_remaining.contains_key(&child_uid);
-            if first_seen {
+            if seen.insert(child_uid) {
                 shown.push(child);
-            }
-            if best_remaining
-                .get(&child_uid)
-                .is_none_or(|&prev| prev < next_rem)
-                || first_seen
-            {
-                best_remaining.insert(child_uid, next_rem);
-                if next_rem > 0 {
-                    stack.push((child, next_rem));
+                if expand_more {
+                    queue.push_back((child, next_depth));
                 }
             }
         }

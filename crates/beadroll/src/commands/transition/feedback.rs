@@ -312,13 +312,25 @@ pub(super) fn apply_close_feedback(st: &State, written: &mut WrittenTransition, 
         candidates.causes.surviving_causes(&closed_positions)
     };
     let readiness = st.readiness();
-    let mut newly_ready: Vec<&Issue> = candidates
-        .unblocked
-        .iter()
-        .filter(|uid| surviving_causes.contains_key(uid))
-        .filter_map(|uid| st.issue(*uid))
-        .filter(|issue| !kept_set.contains(&issue.uid()) && st.is_ready(&readiness, issue))
-        .collect();
+    let mut lookup = CauseLookup::new(st, &kept_set, &closed_positions);
+    let mut target_by_uid: HashMap<EventId, usize> = HashMap::new();
+    let mut newly_ready: Vec<&Issue> = Vec::new();
+    for uid in &candidates.unblocked {
+        if !surviving_causes.contains_key(uid) {
+            continue;
+        }
+        let Some(issue) = st.issue(*uid) else {
+            continue;
+        };
+        if kept_set.contains(&issue.uid()) || !st.is_ready(&readiness, issue) {
+            continue;
+        }
+        let Some(target) = lookup.latest_cause(issue) else {
+            continue;
+        };
+        target_by_uid.insert(issue.uid(), target);
+        newly_ready.push(issue);
+    }
     if newly_ready.len() > 1 {
         st.leverage().sort(&mut newly_ready, SortOrder::Leverage);
     }
@@ -342,9 +354,8 @@ pub(super) fn apply_close_feedback(st: &State, written: &mut WrittenTransition, 
         st,
         written,
         &FeedbackAttach {
-            kept_set: &kept_set,
             closed_positions: &closed_positions,
-            surviving_causes: &surviving_causes,
+            target_by_uid: &target_by_uid,
             newly_ready: &newly_ready,
             unblocked: &unblocked,
             epics: &epics,
@@ -355,9 +366,8 @@ pub(super) fn apply_close_feedback(st: &State, written: &mut WrittenTransition, 
 }
 
 struct FeedbackAttach<'a> {
-    kept_set: &'a HashSet<EventId>,
     closed_positions: &'a [(usize, EventId)],
-    surviving_causes: &'a HashMap<EventId, usize>,
+    target_by_uid: &'a HashMap<EventId, usize>,
     newly_ready: &'a [&'a Issue],
     unblocked: &'a [Brief],
     epics: &'a [EpicProgress],
@@ -367,24 +377,19 @@ fn attach_close_feedback(st: &State, written: &mut WrittenTransition, attach: &F
     let Some(&(fallback_pos, _)) = attach.closed_positions.last() else {
         return;
     };
-    if attach.closed_positions.len() == 1 {
-        if let Some(slot) = written.items.get_mut(fallback_pos) {
-            slot.unblocked = attach.unblocked.to_vec();
-            slot.epic_progress = attach.epics.to_vec();
-        }
-        return;
-    }
-    let mut lookup = CauseLookup::new(st, attach.kept_set, attach.closed_positions);
     for (issue, brief) in attach.newly_ready.iter().zip(attach.unblocked) {
-        let Some(target) = lookup
-            .latest_cause(issue)
-            .or_else(|| attach.surviving_causes.get(&issue.uid()).copied())
-        else {
+        let Some(&target) = attach.target_by_uid.get(&issue.uid()) else {
             continue;
         };
         if let Some(slot) = written.items.get_mut(target) {
             slot.unblocked.push(brief.clone());
         }
+    }
+    if attach.closed_positions.len() == 1 {
+        if let Some(slot) = written.items.get_mut(fallback_pos) {
+            slot.epic_progress = attach.epics.to_vec();
+        }
+        return;
     }
     let epic_owner = latest_closed_under_epics(st, attach.closed_positions);
     for epic in attach.epics {

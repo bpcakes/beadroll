@@ -165,19 +165,10 @@ pub(crate) fn transition(
         (Some(spent), None, false)
     };
     let mut notes = Vec::new();
-    let spent = if let Some(warning) = &warning {
-        notes.push(warning.clone());
-        for item in &mut written.items {
-            item.unpublished = Some(warning.clone());
-        }
-        finalize_close_feedback(
-            ctx,
-            &mut written,
-            spent.as_ref().and_then(|s| s.state()),
-            &[],
-        )?;
-        spent
-    } else if !written.named.is_empty() || (exchanged && has_close_candidates(&written)) {
+    let check_after_exchange = (exchanged
+        && (!written.named.is_empty() || has_close_candidates(&written)))
+        || (warning.is_none() && !written.named.is_empty());
+    let spent = if check_after_exchange {
         after_releasing(spent, || post_exchange(ctx, op, &mut written, &mut notes))?;
         None
     } else {
@@ -189,6 +180,12 @@ pub(crate) fn transition(
         )?;
         spent
     };
+    if let Some(warning) = &warning {
+        notes.push(warning.clone());
+        for item in &mut written.items {
+            item.unpublished = Some(warning.clone());
+        }
+    }
     let mut lines = answer(
         &mut written.items,
         &written.unchanged,

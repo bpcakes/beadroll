@@ -501,6 +501,7 @@ pub fn view_outline(ws: &Workspace) -> Result<State, ViewError> {
 pub fn pending_listed(ws: &Workspace, mut state: State) -> Result<State, ViewError> {
     ws.settings.failpoints.hit("view.before-load-pending");
     for attempt in load_pending(ws)? {
+        state.note_pending_attempt();
         for event in &attempt {
             state.add_unconfirmed(event);
         }

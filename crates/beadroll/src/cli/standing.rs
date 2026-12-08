@@ -429,7 +429,7 @@ fn collect_anomalies(st: &State) -> Anomalies {
         .collect();
     let cycles = st.cycles(Edges::Blocking).len();
     let integrity = st.integrity().len();
-    let waiting_attempts = st.issues().map(|i| i.unconfirmed().len()).sum();
+    let waiting_attempts = st.pending_attempts();
     Anomalies {
         conflicts,
         cycles,

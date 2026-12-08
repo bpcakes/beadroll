@@ -250,3 +250,155 @@ fn tree_reuses_shared_sole_child_progress_across_roots_and_scopes_blockers() {
         .collect();
     assert_eq!(blockers, [blocker.as_str()]);
 }
+
+#[test]
+fn close_checks_supersession_on_push_warning_and_rechecks_merged_blockers() {
+    let sandbox = crate::sandbox();
+    let a = init_machine(&sandbox, "a");
+    let b = Machine::new(&sandbox, "b");
+    let taken = create(&a, &["Taken issue"]);
+    let waiter_taken = create(&a, &["Waiter on taken"]);
+    a.bead(["dep", "add", &waiter_taken, &taken]).unwrap();
+    a.bead(["claim", &taken]).unwrap();
+    b.bead(["sync"]).unwrap();
+
+    b.bead(["takeover", &taken, "-r", "peer owns it"]).unwrap();
+    b.bead(["close", &taken, "-r", "peer closed it"]).unwrap();
+
+    let push_failed = a
+        .cmd(["close", &taken, "-r", "local stale close", "--json"])
+        .env(
+            "BEAD_FAILPOINTS",
+            "publish.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip",
+        )
+        .run();
+    assert_eq!(push_failed.returncode(), 0, "{}", push_failed.stderr);
+    let rows = parse_json(&push_failed.stdout).unwrap();
+    assert!(
+        rows[0]["superseded"].as_str().is_some(),
+        "fetched peer takeover/close must mark local close superseded on push warning: {rows:?}"
+    );
+    assert!(
+        rows[0]["unpublished"].as_str().is_some(),
+        "push warning must still be attached: {rows:?}"
+    );
+    assert!(
+        rows[0].get("unblocked").is_none(),
+        "superseded close must not be credited with unblocked work: {rows:?}"
+    );
+
+    let solo = create(&a, &["Solo blocker"]);
+    let solo_waiter = create(&a, &["Solo waiter"]);
+    a.bead(["dep", "add", &solo_waiter, &solo]).unwrap();
+    b.bead(["sync"]).unwrap();
+    b.bead(["dep", "remove", &solo_waiter, &solo]).unwrap();
+
+    let closed = a.bead(["close", &solo, "-r", "done"]).unwrap();
+    assert!(
+        closed[0].get("unblocked").is_none(),
+        "candidate whose dependency was already removed by peer must not appear in unblocked: {closed:?}"
+    );
+}
+
+#[test]
+fn search_matches_greek_final_sigma_and_defers_snippets_for_limited_hits() {
+    let sandbox = crate::sandbox();
+    let m = init_machine(&sandbox, "srch");
+    let greek = create(&m, &["ΟΣ"]);
+    let c1 = create(&m, &["Common alpha", "-p", "0", "-d", "common_term alpha"]);
+    let _c2 = create(&m, &["Common beta", "-p", "1", "-d", "common_term beta"]);
+    let _c3 = create(&m, &["Common gamma", "-p", "2", "-d", "common_term gamma"]);
+
+    let greek_hits = m.bead(["search", "ΟΣ", "--snippets"]).unwrap();
+    let arr = greek_hits.as_array().unwrap();
+    assert_eq!(arr.len(), 1, "{greek_hits:?}");
+    assert_eq!(arr[0]["id"].as_str(), Some(greek.as_str()));
+    assert_eq!(arr[0]["matches"][0]["snippet"].as_str(), Some("ΟΣ"));
+
+    let human = m.cmd(["search", "common_term", "--limit", "1"]).run();
+    assert_eq!(human.returncode(), 0, "{}", human.stderr);
+    assert!(human.stdout.contains(&c1), "{}", human.stdout);
+    assert!(
+        human.stdout.contains("2 matches not shown"),
+        "{}",
+        human.stdout
+    );
+
+    let limited = m.bead(["search", "common_term", "--limit", "1"]).unwrap();
+    let limited_arr = limited.as_array().unwrap();
+    assert_eq!(limited_arr.len(), 1, "{limited:?}");
+    assert_eq!(limited_arr[0]["id"].as_str(), Some(c1.as_str()));
+    assert!(
+        !limited_arr[0]["matches"].as_array().unwrap().is_empty(),
+        "retained JSON hit must still carry matches: {limited:?}"
+    );
+}
+
+#[test]
+fn prime_counts_batch_pending_attempt_once_and_tree_handles_diamond_chains() {
+    let sandbox = crate::sandbox();
+    let m = init_machine(&sandbox, "batch");
+    let p1 = create(&m, &["Pending one"]);
+    let p2 = create(&m, &["Pending two"]);
+    m.bead(["sync"]).unwrap();
+
+    let stopped = m
+        .cmd(["claim", &p1, &p2, "--json"])
+        .env("BEAD_FAILPOINTS", "ownership.before-publish=exit(98)")
+        .run();
+    assert_eq!(stopped.returncode(), 98, "{}", stopped.stderr);
+
+    let prime = m.bead(["prime"]).unwrap();
+    assert_eq!(
+        prime["anomalies"]["waiting_attempts"].as_i64(),
+        Some(1),
+        "one multi-issue pending attempt file must count as 1 waiting attempt: {prime:?}"
+    );
+
+    let m2 = init_machine(&sandbox, "diam");
+    let d0 = create(&m2, &["Diamond 0"]);
+    let l0 = create(&m2, &["Left 0", "--parent", &d0]);
+    let r0 = create(&m2, &["Right 0", "--parent", &d0]);
+    let d1 = create(&m2, &["Diamond 1", "--parent", &l0]);
+    m2.bead(["dep", "add", &d1, &r0, "--type", "parent-child"])
+        .unwrap();
+    m2.bead(["dep", "add", &d1, &d0, "--type", "parent-child"])
+        .unwrap();
+    let l1 = create(&m2, &["Left 1", "--parent", &d1]);
+    let r1 = create(&m2, &["Right 1", "--parent", &d1]);
+    let d2 = create(&m2, &["Diamond 2", "--parent", &l1]);
+    m2.bead(["dep", "add", &d2, &r1, "--type", "parent-child"])
+        .unwrap();
+    m2.bead(["close", &r0, &d2, "-r", "done"]).unwrap();
+
+    let tree = m2.bead(["tree", &d0, "--all"]).unwrap();
+    let nodes = tree["nodes"].as_array().unwrap();
+    for (id, expected) in [
+        (d0.as_str(), (2, 6)),
+        (l0.as_str(), (1, 4)),
+        (r0.as_str(), (1, 4)),
+        (d1.as_str(), (1, 3)),
+        (l1.as_str(), (1, 1)),
+        (r1.as_str(), (1, 1)),
+    ] {
+        let node = nodes
+            .iter()
+            .find(|n| n["id"].as_str() == Some(id) && n.get("shared").is_none())
+            .unwrap_or_else(|| panic!("missing primary node {id} in {nodes:?}"));
+        assert_eq!(progress_of(node), Some(expected), "{id}: {node:?}");
+    }
+
+    let blk = create(&m2, &["Subtree blocker"]);
+    let sub_root = create(&m2, &["Scoped root"]);
+    let sub_child = create(&m2, &["Scoped child", "--parent", &sub_root]);
+    m2.bead(["dep", "add", &sub_root, &blk]).unwrap();
+    let other_blk = create(&m2, &["Other blocker"]);
+    let other_task = create(&m2, &["Other blocked"]);
+    m2.bead(["dep", "add", &other_task, &other_blk]).unwrap();
+
+    let blocked = m2.bead(["blocked", &sub_root]).unwrap();
+    let blocked_ids = json_ids(&blocked);
+    assert_eq!(blocked_ids.len(), 2, "{blocked:?}");
+    assert!(blocked_ids.contains(&sub_root) && blocked_ids.contains(&sub_child));
+    assert!(!blocked_ids.contains(&other_task));
+}

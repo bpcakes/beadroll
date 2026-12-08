@@ -13,8 +13,8 @@ use super::list::{FilterArgs, build_filters};
 use super::select::{Filters, matching};
 use super::statuses::filterable;
 use super::{
-    Context, Failure, Line, Lookup, Outcome, SearchScope, Tone, first, need_tracker, parse_fields,
-    row, say_not_shown,
+    Context, Failure, Line, Lookup, Outcome, OutputMode, SearchScope, Tone, first, need_tracker,
+    parse_fields, row, say_not_shown,
 };
 
 const MAX_SNIPPETS: usize = 3;
@@ -99,14 +99,21 @@ pub(crate) fn blocked(ctx: &Context<'_>, args: &BlockedArgs) -> Result<Outcome, 
     if args.view == BlockedView::Bottlenecks {
         return Ok(bottlenecks(st, scope.as_ref()));
     }
-    let lists = st.blocker_lists();
-    let mut items: Vec<(&Issue, Vec<&Issue>)> = (st.issues())
-        .filter(|i| !st.is_done(i))
-        .filter(|i| {
-            scope
-                .as_ref()
-                .is_none_or(|allowed| allowed.contains(&i.uid()))
-        })
+    let candidates: Vec<&Issue> = match &scope {
+        Some(allowed) => allowed
+            .iter()
+            .filter_map(|uid| st.issue(*uid))
+            .filter(|i| !st.is_done(i))
+            .collect(),
+        None => st.issues().filter(|i| !st.is_done(i)).collect(),
+    };
+    let lists = if scope.is_some() {
+        st.blocker_lists_for(&candidates)
+    } else {
+        st.blocker_lists()
+    };
+    let mut items: Vec<(&Issue, Vec<&Issue>)> = candidates
+        .into_iter()
         .map(|i| (i, lists.of(i)))
         .filter(|(_, blockers)| !blockers.is_empty())
         .collect();
@@ -221,7 +228,7 @@ pub(crate) fn search(ctx: &Context<'_>, args: &SearchArgs) -> Result<Outcome, Fa
         })
         .collect();
     let needle = args.query.to_str().map(str::to_lowercase);
-    let mut hits: Vec<(&Issue, Vec<MatchSnippet>)> = Vec::new();
+    let mut hits: Vec<&Issue> = Vec::new();
     for issue in candidates {
         if args.status.is_empty()
             && args.scope == SearchScope::Open
@@ -232,20 +239,24 @@ pub(crate) fn search(ctx: &Context<'_>, args: &SearchArgs) -> Result<Outcome, Fa
         let Some(needle) = &needle else {
             continue;
         };
-        let matches = collect_matches(issue, needle)?;
-        if !matches.is_empty() {
-            hits.push((issue, matches));
+        if has_match(issue, needle)? {
+            hits.push(issue);
         }
     }
-    hits.sort_by(|(a, _), (b, _)| {
+    hits.sort_by(|a, b| {
         a.priority()
             .cmp(&b.priority())
             .then_with(|| a.key().cmp(b.key()))
     });
     let (hits, left_out) = first(hits, &args.filters.limit);
+    let want_snippets = ctx.output == OutputMode::Json || args.snippets == SnippetMode::Show;
     let mut lines: Vec<Line> = Vec::new();
     let mut items: Vec<Value> = Vec::with_capacity(hits.len());
-    for (issue, matches) in hits {
+    for issue in hits {
+        let matches = match (want_snippets, &needle) {
+            (true, Some(needle)) => collect_matches(issue, needle)?,
+            _ => Vec::new(),
+        };
         lines.push(row(&st, issue));
         if args.snippets == SnippetMode::Show {
             for m in &matches {
@@ -269,6 +280,49 @@ pub(crate) fn search(ctx: &Context<'_>, args: &SearchArgs) -> Result<Outcome, Fa
         .answered_from(st))
 }
 
+const SEARCH_FIELDS: [Field; 5] = [
+    Field::Description,
+    Field::AcceptanceCriteria,
+    Field::Notes,
+    Field::Design,
+    Field::ExternalRef,
+];
+
+fn text_matches(text: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if text.is_ascii() {
+        text.to_ascii_lowercase().contains(needle_lower)
+    } else {
+        text.to_lowercase().contains(needle_lower)
+    }
+}
+
+fn has_match(issue: &Issue, needle: &str) -> Result<bool, Failure> {
+    let hydrated = issue.hydrated()?;
+    if text_matches(issue.key(), needle) || text_matches(issue.title(), needle) {
+        return Ok(true);
+    }
+    for field in SEARCH_FIELDS {
+        let text = hydrated
+            .get(field)
+            .filter(|v| v.truthy())
+            .map(str_of)
+            .unwrap_or_default();
+        if !text.is_empty() && text_matches(&text, needle) {
+            return Ok(true);
+        }
+    }
+    for comment in hydrated.comments() {
+        let text = comment.get("text").map(|t| str_of(&t)).unwrap_or_default();
+        if !text.is_empty() && text_matches(&text, needle) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn collect_matches(issue: &Issue, needle: &str) -> Result<Vec<MatchSnippet>, Failure> {
     let hydrated = issue.hydrated()?;
     let mut matches = Vec::new();
@@ -282,13 +336,7 @@ fn collect_matches(issue: &Issue, needle: &str) -> Result<Vec<MatchSnippet>, Fai
     };
     check("id".to_owned(), issue.key());
     check("title".to_owned(), issue.title());
-    for field in [
-        Field::Description,
-        Field::AcceptanceCriteria,
-        Field::Notes,
-        Field::Design,
-        Field::ExternalRef,
-    ] {
+    for field in SEARCH_FIELDS {
         let text = hydrated
             .get(field)
             .filter(|v| v.truthy())
@@ -307,34 +355,43 @@ fn collect_matches(issue: &Issue, needle: &str) -> Result<Vec<MatchSnippet>, Fai
     Ok(matches)
 }
 
+fn match_range_in_source(text: &str, needle_lower: &str) -> Option<(usize, usize, usize)> {
+    if text.is_ascii() {
+        let lower = text.to_ascii_lowercase();
+        let byte_pos = lower.find(needle_lower)?;
+        return Some((byte_pos, byte_pos + needle_lower.len(), text.len()));
+    }
+    let lower = text.to_lowercase();
+    let byte_pos = lower.find(needle_lower)?;
+    let lower_start = lower[..byte_pos].chars().count();
+    let lower_end = lower_start + needle_lower.chars().count();
+    let mut start_char = None;
+    let mut end_char = None;
+    let mut lower_pos = 0usize;
+    let mut total_chars = 0usize;
+    for (idx, ch) in text.chars().enumerate() {
+        total_chars = idx + 1;
+        let next_pos = lower_pos + ch.to_lowercase().count();
+        if start_char.is_none() && next_pos > lower_start {
+            start_char = Some(idx);
+        }
+        if end_char.is_none() && next_pos >= lower_end {
+            end_char = Some(idx + 1);
+        }
+        lower_pos = next_pos;
+    }
+    Some((
+        start_char.unwrap_or(0),
+        end_char.unwrap_or(total_chars),
+        total_chars,
+    ))
+}
+
 fn snippet_around(text: &str, needle_lower: &str) -> Option<String> {
     if needle_lower.is_empty() {
         return Some(collapse_snippet(text, 0, SNIPPET_RADIUS * 2));
     }
-    let (start_char, end_char, total_chars) = if text.is_ascii() {
-        let lower = text.to_ascii_lowercase();
-        let byte_pos = lower.find(needle_lower)?;
-        (byte_pos, byte_pos + needle_lower.len(), text.len())
-    } else {
-        let mut lower = String::with_capacity(text.len());
-        let mut src_char_for_byte: Vec<usize> = Vec::with_capacity(text.len());
-        let mut count = 0usize;
-        for (char_idx, ch) in text.chars().enumerate() {
-            count = char_idx + 1;
-            for lc in ch.to_lowercase() {
-                lower.push(lc);
-                src_char_for_byte.resize(lower.len(), char_idx);
-            }
-        }
-        let byte_pos = lower.find(needle_lower)?;
-        let end_byte = byte_pos + needle_lower.len();
-        let start_char = src_char_for_byte.get(byte_pos).copied().unwrap_or(0);
-        let end_char = src_char_for_byte
-            .get(end_byte.saturating_sub(1))
-            .copied()
-            .map_or(count, |idx| idx + 1);
-        (start_char, end_char, count)
-    };
+    let (start_char, end_char, total_chars) = match_range_in_source(text, needle_lower)?;
     let start = start_char.saturating_sub(SNIPPET_RADIUS);
     let end = (end_char + SNIPPET_RADIUS).min(total_chars);
     let mut body = collapse_snippet(text, start, end);

@@ -9,6 +9,17 @@ enum Visit {
     Done,
 }
 
+#[derive(Clone, Copy)]
+enum DagDecomp {
+    Pure(usize, usize),
+    Join {
+        local_done: usize,
+        local_total: usize,
+        target: EventId,
+    },
+    Complex,
+}
+
 pub(super) struct ProgressCache<'a> {
     st: &'a State,
     memo: HashMap<EventId, (usize, usize)>,
@@ -123,57 +134,167 @@ impl<'a> ProgressCache<'a> {
         post_order: &[EventId],
         in_seen: &HashMap<EventId, usize>,
     ) {
-        let mut pure: HashMap<EventId, (usize, usize)> = HashMap::new();
+        let mut decomp: HashMap<EventId, DagDecomp> = HashMap::with_capacity(post_order.len());
+        let mut exact: HashMap<EventId, (usize, usize)> = HashMap::with_capacity(post_order.len());
         for &node in post_order {
-            let children = self.st.children(node);
-            if children
-                .iter()
-                .all(|c| in_seen.get(c).copied() == Some(1) && pure.contains_key(c))
-            {
-                let counts = self.sum_children(node, &pure);
-                pure.insert(node, counts);
-                if !children.is_empty() {
-                    self.memo.insert(node, counts);
-                }
-            }
+            let entry = self.classify_dag_node(node, &decomp, in_seen);
+            decomp.insert(node, entry);
+            self.resolve_dag_entry(node, entry, &mut exact);
         }
-        if in_seen.get(&start).copied().unwrap_or(0) != 0 {
+        if in_seen.get(&start).copied().unwrap_or(0) != 0 || exact.contains_key(&start) {
             return;
         }
+        exact.insert(start, start_counts);
         let (mut cur, mut cur_done, mut cur_total) = (start, start_counts.0, start_counts.1);
-        loop {
-            let mut heavy: Option<EventId> = None;
-            let mut side_done = 0usize;
-            let mut side_total = 0usize;
-            let mut reusable = true;
-            for &child in self.st.children(cur) {
-                if in_seen.get(&child).copied() != Some(1) {
-                    reusable = false;
-                    break;
-                }
-                if let Some(&(cd, ct)) = pure.get(&child) {
-                    let child_done =
-                        usize::from(self.st.issue(child).is_some_and(|i| self.st.is_done(i)));
-                    side_done += child_done + cd;
-                    side_total += 1 + ct;
-                } else if heavy.is_none() {
-                    heavy = Some(child);
-                } else {
-                    reusable = false;
-                    break;
+        let mut deduced = false;
+        while let Some(&DagDecomp::Join {
+            local_done,
+            local_total,
+            target,
+        }) = decomp.get(&cur)
+        {
+            if exact.contains_key(&target) {
+                break;
+            }
+            let target_done = self.done_flag(target);
+            cur_done = cur_done.saturating_sub(local_done + target_done);
+            cur_total = cur_total.saturating_sub(local_total + 1);
+            exact.insert(target, (cur_done, cur_total));
+            if !self.st.children(target).is_empty() {
+                self.memo.insert(target, (cur_done, cur_total));
+            }
+            deduced = true;
+            cur = target;
+        }
+        if deduced {
+            for &node in post_order {
+                if !exact.contains_key(&node)
+                    && let Some(&entry) = decomp.get(&node)
+                {
+                    self.resolve_dag_entry(node, entry, &mut exact);
                 }
             }
-            let Some(next) = heavy.filter(|_| reusable) else {
-                break;
+        }
+    }
+
+    fn done_flag(&self, uid: EventId) -> usize {
+        usize::from(self.st.issue(uid).is_some_and(|i| self.st.is_done(i)))
+    }
+
+    fn classify_dag_node(
+        &self,
+        node: EventId,
+        decomp: &HashMap<EventId, DagDecomp>,
+        in_seen: &HashMap<EventId, usize>,
+    ) -> DagDecomp {
+        let children = self.st.children(node);
+        if children.is_empty() {
+            return DagDecomp::Pure(0, 0);
+        }
+        if let [only] = children {
+            let only_done = self.done_flag(*only);
+            if in_seen.get(only).copied() == Some(1) {
+                return match decomp.get(only).copied().unwrap_or(DagDecomp::Complex) {
+                    DagDecomp::Pure(d, t) => DagDecomp::Pure(only_done + d, 1 + t),
+                    DagDecomp::Join {
+                        local_done,
+                        local_total,
+                        target,
+                    } => DagDecomp::Join {
+                        local_done: only_done + local_done,
+                        local_total: 1 + local_total,
+                        target,
+                    },
+                    DagDecomp::Complex => DagDecomp::Join {
+                        local_done: 0,
+                        local_total: 0,
+                        target: *only,
+                    },
+                };
+            }
+            return DagDecomp::Join {
+                local_done: 0,
+                local_total: 0,
+                target: *only,
             };
-            let next_done_self =
-                usize::from(self.st.issue(next).is_some_and(|i| self.st.is_done(i)));
-            cur_done = cur_done.saturating_sub(side_done + next_done_self);
-            cur_total = cur_total.saturating_sub(side_total + 1);
-            if self.memo.insert(next, (cur_done, cur_total)).is_some() {
-                break;
+        }
+        let mut local_done = 0usize;
+        let mut local_total = 0usize;
+        let mut join_target: Option<EventId> = None;
+        for &child in children {
+            if in_seen.get(&child).copied() == Some(1) {
+                let child_done = self.done_flag(child);
+                match decomp.get(&child).copied().unwrap_or(DagDecomp::Complex) {
+                    DagDecomp::Pure(d, t) => {
+                        local_done += child_done + d;
+                        local_total += 1 + t;
+                    }
+                    DagDecomp::Join {
+                        local_done: cd,
+                        local_total: ct,
+                        target,
+                    } => {
+                        if join_target.is_none_or(|t| t == target) {
+                            join_target = Some(target);
+                            local_done += child_done + cd;
+                            local_total += 1 + ct;
+                        } else {
+                            return DagDecomp::Complex;
+                        }
+                    }
+                    DagDecomp::Complex => {
+                        if join_target.is_none_or(|t| t == child) {
+                            join_target = Some(child);
+                        } else {
+                            return DagDecomp::Complex;
+                        }
+                    }
+                }
+            } else if join_target.is_none_or(|t| t == child) {
+                join_target = Some(child);
+            } else {
+                return DagDecomp::Complex;
             }
-            cur = next;
+        }
+        match join_target {
+            Some(target) => DagDecomp::Join {
+                local_done,
+                local_total,
+                target,
+            },
+            None => DagDecomp::Pure(local_done, local_total),
+        }
+    }
+
+    fn resolve_dag_entry(
+        &mut self,
+        node: EventId,
+        entry: DagDecomp,
+        exact: &mut HashMap<EventId, (usize, usize)>,
+    ) {
+        let resolved = match entry {
+            DagDecomp::Pure(d, t) => Some((d, t)),
+            DagDecomp::Join {
+                local_done,
+                local_total,
+                target,
+            } => exact
+                .get(&target)
+                .copied()
+                .or_else(|| self.memo.get(&target).copied())
+                .map(|(td, tt)| {
+                    (
+                        local_done + self.done_flag(target) + td,
+                        local_total + 1 + tt,
+                    )
+                }),
+            DagDecomp::Complex => None,
+        };
+        if let Some(counts) = resolved {
+            exact.insert(node, counts);
+            if !self.st.children(node).is_empty() {
+                self.memo.insert(node, counts);
+            }
         }
     }
 

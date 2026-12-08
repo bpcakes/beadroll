@@ -114,3 +114,58 @@ fn cyclic_open_epics_share_scc_progress_and_batched_closed_epics_match_direct() 
         );
     }
 }
+
+#[test]
+fn diamond_chain_epics_with_chords_match_direct_epic_progress() {
+    let mut b = Builder::new();
+    let mut nodes = Vec::new();
+    for idx in 0..=8 {
+        nodes.push(b.create(&format!("ex-d{idx:02}"), "epic", 1));
+    }
+    for idx in 0..8 {
+        let left = b.create(&format!("ex-l{idx:02}"), "task", 2);
+        let right = b.create(&format!("ex-r{idx:02}"), "task", 2);
+        let side = b.create(&format!("ex-s{idx:02}"), "task", 2);
+        b.parent(&left, &nodes[idx]);
+        b.parent(&right, &nodes[idx]);
+        b.parent(&side, &left);
+        b.parent(&nodes[idx + 1], &left);
+        b.parent(&nodes[idx + 1], &right);
+        if idx % 2 == 0 {
+            b.close(&side);
+        }
+        if idx % 3 == 0 {
+            b.close(&right);
+        }
+    }
+    b.parent(&nodes[1], &nodes[0]);
+    let leaf = b.create("ex-dleaf", "task", 2);
+    b.parent(&leaf, &nodes[8]);
+    b.close(&leaf);
+
+    let st = b.build();
+    let lev = st.leverage();
+    let readiness = st.readiness();
+    assert_eq!(lev.epics().len(), 9);
+    for epic in lev.epics() {
+        let direct = st.epic_progress_of(epic.uid, &readiness).unwrap();
+        assert_eq!(
+            (
+                epic.done,
+                epic.total,
+                epic.ready,
+                epic.held,
+                epic.ready_to_close(),
+            ),
+            (
+                direct.done,
+                direct.total,
+                direct.ready,
+                direct.held,
+                direct.ready_to_close(),
+            ),
+            "diamond-chain epic progress mismatch for {}",
+            epic.id
+        );
+    }
+}

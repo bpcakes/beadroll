@@ -33,14 +33,19 @@ impl SubtreeTally {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Decomp {
+    Pure(SubtreeTally),
+    Join { local: SubtreeTally, target: usize },
+    Complex,
+}
+
 struct EpicSubgraph {
     children_of: Vec<Vec<usize>>,
     parents: Vec<Vec<usize>>,
     node_own: Vec<SubtreeTally>,
     processed: Vec<bool>,
-    pure_tallies: Vec<SubtreeTally>,
-    heavy_child: Vec<Option<usize>>,
-    heavy_usable: Vec<bool>,
+    decomp: Vec<Decomp>,
     exact: Vec<Option<SubtreeTally>>,
 }
 
@@ -95,31 +100,13 @@ impl EpicSubgraph {
                 }
             }
         }
-        let mut tree_pure = vec![true; count];
         let mut processed = vec![false; count];
-        let mut pure_tallies = vec![SubtreeTally::default(); count];
-        let mut heavy_child = vec![None; count];
-        let mut heavy_usable = vec![true; count];
+        let mut decomp = vec![Decomp::Complex; count];
         let mut queue: VecDeque<usize> = (0..count).filter(|&at| out_deg[at] == 0).collect();
         while let Some(v) = queue.pop_front() {
             processed[v] = true;
-            let mut own_plus_desc = pure_tallies[v];
-            own_plus_desc.add_assign(node_own[v]);
-            let unique_parent = parents[v].len() == 1;
+            decomp[v] = classify_node(v, &children_of, &parents, &node_own, &decomp);
             for &p in &parents[v] {
-                if unique_parent && tree_pure[v] {
-                    pure_tallies[p].add_assign(own_plus_desc);
-                } else {
-                    tree_pure[p] = false;
-                    let sole_child = children_of[p].len() == 1;
-                    if (unique_parent || sole_child) && heavy_usable[p] && heavy_child[p].is_none()
-                    {
-                        heavy_child[p] = Some(v);
-                    } else {
-                        heavy_usable[p] = false;
-                        heavy_child[p] = None;
-                    }
-                }
                 out_deg[p] -= 1;
                 if out_deg[p] == 0 {
                     queue.push_back(p);
@@ -127,7 +114,10 @@ impl EpicSubgraph {
             }
         }
         let exact = (0..count)
-            .map(|at| (tree_pure[at] && processed[at]).then_some(pure_tallies[at]))
+            .map(|at| match decomp[at] {
+                Decomp::Pure(tally) if processed[at] => Some(tally),
+                _ => None,
+            })
             .collect();
         (
             Self {
@@ -135,9 +125,7 @@ impl EpicSubgraph {
                 parents,
                 node_own,
                 processed,
-                pure_tallies,
-                heavy_child,
-                heavy_usable,
+                decomp,
                 exact,
             },
             by_uid,
@@ -155,18 +143,17 @@ impl EpicSubgraph {
                 break done;
             }
             if self.processed[cur]
-                && self.heavy_usable[cur]
-                && let Some(heavy) = self.heavy_child[cur]
+                && let Decomp::Join { local, target } = self.decomp[cur]
             {
-                spine.push((cur, heavy));
-                cur = heavy;
+                spine.push((cur, local, target));
+                cur = target;
             } else {
                 break self.scan_descendants(cur);
             }
         };
-        for (parent, heavy) in spine.into_iter().rev() {
-            let mut combined = self.pure_tallies[parent];
-            combined.add_assign(self.node_own[heavy]);
+        for (parent, local, target) in spine.into_iter().rev() {
+            let mut combined = local;
+            combined.add_assign(self.node_own[target]);
             combined.add_assign(tail);
             self.exact[parent] = Some(combined);
             tail = combined;
@@ -205,6 +192,86 @@ impl EpicSubgraph {
             }
         }
         tally
+    }
+}
+
+fn classify_node(
+    node: usize,
+    children_of: &[Vec<usize>],
+    parents: &[Vec<usize>],
+    node_own: &[SubtreeTally],
+    decomp: &[Decomp],
+) -> Decomp {
+    let children = &children_of[node];
+    if children.is_empty() {
+        return Decomp::Pure(SubtreeTally::default());
+    }
+    if let [only] = children.as_slice() {
+        let only = *only;
+        if parents[only].len() == 1 {
+            return match decomp[only] {
+                Decomp::Pure(t) => {
+                    let mut combined = node_own[only];
+                    combined.add_assign(t);
+                    Decomp::Pure(combined)
+                }
+                Decomp::Join { local, target } => {
+                    let mut combined = node_own[only];
+                    combined.add_assign(local);
+                    Decomp::Join {
+                        local: combined,
+                        target,
+                    }
+                }
+                Decomp::Complex => Decomp::Join {
+                    local: SubtreeTally::default(),
+                    target: only,
+                },
+            };
+        }
+        return Decomp::Join {
+            local: SubtreeTally::default(),
+            target: only,
+        };
+    }
+    let mut local = SubtreeTally::default();
+    let mut join_target: Option<usize> = None;
+    for &child in children {
+        if parents[child].len() == 1 {
+            match decomp[child] {
+                Decomp::Pure(t) => {
+                    local.add_assign(node_own[child]);
+                    local.add_assign(t);
+                }
+                Decomp::Join {
+                    local: c_local,
+                    target,
+                } => {
+                    if join_target.is_none_or(|t| t == target) {
+                        join_target = Some(target);
+                        local.add_assign(node_own[child]);
+                        local.add_assign(c_local);
+                    } else {
+                        return Decomp::Complex;
+                    }
+                }
+                Decomp::Complex => {
+                    if join_target.is_none_or(|t| t == child) {
+                        join_target = Some(child);
+                    } else {
+                        return Decomp::Complex;
+                    }
+                }
+            }
+        } else if join_target.is_none_or(|t| t == child) {
+            join_target = Some(child);
+        } else {
+            return Decomp::Complex;
+        }
+    }
+    match join_target {
+        Some(target) => Decomp::Join { local, target },
+        None => Decomp::Pure(local),
     }
 }
 
