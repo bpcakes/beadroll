@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use beadroll_git::IoError;
 
+use super::directory::{made_dirs, parent_of};
 use super::{
     Durability, FileMode, Naming, Unflushed, flush_parent, fsync, private_dirs, temporary,
 };
@@ -40,10 +41,10 @@ pub(super) fn parts(
     durability: Durability,
     failpoints: &Failpoints,
 ) -> Result<PreparedAtomic, Error> {
-    let parent = path.parent().unwrap_or(Path::new("."));
+    let parent = parent_of(path);
     match mode {
         FileMode::Private => private_dirs(parent, failpoints)?,
-        FileMode::Checkout => super::directory::made_dirs(parent, 0o777, failpoints)?,
+        FileMode::Checkout => made_dirs(parent, 0o777, failpoints)?,
     }
     let temporary = temporary(path);
     let file = OpenOptions::new()

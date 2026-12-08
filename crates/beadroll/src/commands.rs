@@ -60,7 +60,7 @@ pub(crate) use args::{
     ContentArgs, Payload, TextValidity, arg_text, arg_texts, encodable, field_args, resolve_arg,
     rpartition, split_args, split_comma_operands,
 };
-pub(crate) use claims::claims;
+pub(crate) use claims::{ThreadActivity, claims};
 pub(crate) use comments::{CommentArgs, comments};
 pub(crate) use context::{Context, OutputMode};
 pub(crate) use create::{CreateArgs, create};

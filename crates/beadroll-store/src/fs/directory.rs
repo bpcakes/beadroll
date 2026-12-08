@@ -13,6 +13,7 @@ use crate::failpoint::{Failpoints, Fired};
 pub(super) fn parent_of(entry: &Path) -> &Path {
     match entry.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
+        None if entry.has_root() => entry,
         _ => Path::new("."),
     }
 }
