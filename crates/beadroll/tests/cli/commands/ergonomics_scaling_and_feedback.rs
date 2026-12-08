@@ -49,10 +49,7 @@ fn diff_and_prime_sync_keep_adopted_workspace_when_retry_exchange_fails() {
     );
     let diff_fallback = b
         .cmd(["diff", "--sync", "--json"])
-        .env(
-            "BEAD_FAILPOINTS",
-            "fetch.result@nth(2)=error(REMOTE_UNREACHABLE);backoff@always=skip",
-        )
+        .failpoints("fetch.result@nth(2)=error(REMOTE_UNREACHABLE);backoff@always=skip")
         .run();
     assert_eq!(diff_fallback.returncode(), 0, "{}", diff_fallback.stderr);
     let diff_body = parse_json(&diff_fallback.stdout).unwrap();
@@ -79,10 +76,7 @@ fn diff_and_prime_sync_keep_adopted_workspace_when_retry_exchange_fails() {
     );
     let prime_fallback = c
         .cmd(["prime", "--sync", "--json"])
-        .env(
-            "BEAD_FAILPOINTS",
-            "fetch.result@nth(2)=error(REMOTE_UNREACHABLE);backoff@always=skip",
-        )
+        .failpoints("fetch.result@nth(2)=error(REMOTE_UNREACHABLE);backoff@always=skip")
         .run();
     assert_eq!(prime_fallback.returncode(), 0, "{}", prime_fallback.stderr);
     let prime_body = parse_json(&prime_fallback.stdout).unwrap();
@@ -219,7 +213,7 @@ fn invalid_accepted_attempt_is_not_retryable_and_uncontested_explains_exclusion(
     let claim = ["claim", &key, "--json"];
     let crashed = a
         .cmd(claim)
-        .env("BEAD_FAILPOINTS", "ownership.before-publish=exit(98)")
+        .failpoints("ownership.before-publish=exit(98)")
         .run();
     assert_eq!(crashed.returncode(), 98, "{}", crashed.stderr);
 
@@ -387,7 +381,7 @@ fn resolve_human_output_reports_observed_value_after_concurrent_local_update() {
     let (resolved, met) = beside(
         || {
             a.cmd(["resolve", &key, "--value", "Settled first", "--offline"])
-                .env("BEAD_FAILPOINTS", &failpoint)
+                .failpoints(&failpoint)
                 .run()
         },
         |finished| {

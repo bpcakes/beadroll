@@ -1,11 +1,10 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::process::Command;
 use std::sync::Arc;
 
 use beadroll_core::json::Object;
 use beadroll_store::{Settings, Workspace, append_events};
-use beadroll_test_support::{Json, Run, json, parse_json};
+use beadroll_test_support::{Json, json, parse_json};
 
 #[derive(Default)]
 struct Chain {
@@ -83,18 +82,13 @@ fn deep_valid_dependency_tree_does_not_overflow() {
     }
     append_events(&workspace, "tree", &chain.events).unwrap();
 
-    let output = Command::new(sandbox.bead())
-        .args(["dep", "tree", "ex-0", "--json"])
-        .current_dir(sandbox.root())
-        .env_clear()
-        .envs(&env)
-        .output()
-        .unwrap();
-    let result = Run {
-        status: output.status,
-        stdout: String::from_utf8(output.stdout).unwrap(),
-        stderr: String::from_utf8(output.stderr).unwrap(),
-    };
+    let result = sandbox
+        .cmd(["dep", "tree", "ex-0", "--json"])
+        .env("BEAD_HOME", sandbox.root().join("home"))
+        .env("BEAD_WORKSPACE", "deep-tree")
+        .env("BEAD_AGENT", "test")
+        .env("BEAD_THREAD", "tree-thread")
+        .run();
     assert_eq!(result.returncode(), 0, "{}", result.stderr);
     let tree = parse_json(&result.stdout).unwrap();
     assert_eq!(tree["tree"].as_array().unwrap().len(), 1100);

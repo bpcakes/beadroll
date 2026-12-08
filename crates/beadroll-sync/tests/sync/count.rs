@@ -131,7 +131,8 @@ fn the_count_is_the_slow_count_on_every_path_and_whatever_the_memo_holds() {
     for text in ["three", "four"] {
         a.cmd(["comments", "add", &key, text, "--offline"])
             .env("BEAD_ROTATE_BYTES", "1")
-            .run();
+            .run()
+            .assert_ok();
     }
     let rotated = counts(&a, &sandbox, "a rotated journal").expect("a count");
     assert_eq!(rotated, "4");

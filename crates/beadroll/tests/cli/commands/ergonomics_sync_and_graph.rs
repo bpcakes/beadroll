@@ -312,10 +312,7 @@ fn diff_and_prime_sync_preserve_fallback_details_and_propagate_fatal_errors() {
 
     let unreachable = a
         .cmd(["diff", "--sync", "--json"])
-        .env(
-            "BEAD_FAILPOINTS",
-            "fetch.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip",
-        )
+        .failpoints("fetch.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip")
         .run();
     assert_eq!(unreachable.returncode(), 0, "{}", unreachable.stderr);
     let diff_body = parse_json(&unreachable.stdout).unwrap();
@@ -327,10 +324,7 @@ fn diff_and_prime_sync_preserve_fallback_details_and_propagate_fatal_errors() {
 
     let prime_unreachable = a
         .cmd(["prime", "--sync", "--json"])
-        .env(
-            "BEAD_FAILPOINTS",
-            "fetch.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip",
-        )
+        .failpoints("fetch.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip")
         .run();
     assert_eq!(
         prime_unreachable.returncode(),
@@ -347,20 +341,14 @@ fn diff_and_prime_sync_preserve_fallback_details_and_propagate_fatal_errors() {
 
     let fatal_diff = a
         .cmd(["diff", "--sync", "--json"])
-        .env(
-            "BEAD_FAILPOINTS",
-            "fetch.result@always=error(FORMAT_UNSUPPORTED)",
-        )
+        .failpoints("fetch.result@always=error(FORMAT_UNSUPPORTED)")
         .run();
     assert_eq!(fatal_diff.returncode(), 1, "{}", fatal_diff.stdout);
     assert_eq!(code(&fatal_diff), "FORMAT_UNSUPPORTED");
 
     let fatal_prime = a
         .cmd(["prime", "--sync", "--json"])
-        .env(
-            "BEAD_FAILPOINTS",
-            "fetch.result@always=error(FORMAT_UNSUPPORTED)",
-        )
+        .failpoints("fetch.result@always=error(FORMAT_UNSUPPORTED)")
         .run();
     assert_eq!(fatal_prime.returncode(), 1, "{}", fatal_prime.stdout);
     assert_eq!(code(&fatal_prime), "FORMAT_UNSUPPORTED");

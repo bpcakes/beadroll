@@ -42,10 +42,7 @@ fn resolve_reports_superseded_even_when_push_fails_after_merge() {
         .unwrap();
     let fetch_only = a
         .cmd(["sync", "--json"])
-        .env(
-            "BEAD_FAILPOINTS",
-            "publish.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip",
-        )
+        .failpoints("publish.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip")
         .run();
     assert_eq!(fetch_only.returncode(), 1, "{}", fetch_only.stdout);
 
@@ -55,10 +52,7 @@ fn resolve_reports_superseded_even_when_push_fails_after_merge() {
         .cmd([
             "resolve", &key, "--field", "status", "--value", "closed", "--json",
         ])
-        .env(
-            "BEAD_FAILPOINTS",
-            "publish.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip",
-        )
+        .failpoints("publish.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip")
         .run();
     assert_eq!(resolved.returncode(), 0, "{}", resolved.stderr);
     let body = parse_json(&resolved.stdout).unwrap();
@@ -295,10 +289,7 @@ fn close_checks_supersession_on_push_warning_and_rechecks_merged_blockers() {
 
     let push_failed = a
         .cmd(["close", &taken, "-r", "local stale close", "--json"])
-        .env(
-            "BEAD_FAILPOINTS",
-            "publish.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip",
-        )
+        .failpoints("publish.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip")
         .run();
     assert_eq!(push_failed.returncode(), 0, "{}", push_failed.stderr);
     let rows = parse_json(&push_failed.stdout).unwrap();
@@ -372,7 +363,7 @@ fn prime_counts_batch_pending_attempt_once_and_tree_handles_diamond_chains() {
 
     let stopped = m
         .cmd(["claim", &p1, &p2, "--json"])
-        .env("BEAD_FAILPOINTS", "ownership.before-publish=exit(98)")
+        .failpoints("ownership.before-publish=exit(98)")
         .run();
     assert_eq!(stopped.returncode(), 98, "{}", stopped.stderr);
 

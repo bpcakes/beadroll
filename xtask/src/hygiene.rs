@@ -1,5 +1,6 @@
 mod deferred;
 mod markdown;
+mod raw_bead_commands;
 
 pub(crate) fn tracked(pathspecs: &[&str], expected: &str) -> Vec<String> {
     let listed = std::process::Command::new("git")

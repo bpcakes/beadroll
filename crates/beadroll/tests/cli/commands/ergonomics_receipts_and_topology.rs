@@ -113,10 +113,7 @@ fn prime_sync_propagates_config_errors_and_diff_sync_notes_adopted_unpublished()
     );
     let diffed = b
         .cmd(["diff", "--sync", "--json"])
-        .env(
-            "BEAD_FAILPOINTS",
-            "fetch.result@nth(2)=error(REMOTE_UNREACHABLE);backoff@always=skip",
-        )
+        .failpoints("fetch.result@nth(2)=error(REMOTE_UNREACHABLE);backoff@always=skip")
         .run();
     assert_eq!(diffed.returncode(), 0, "{}", diffed.stderr);
     let diff_body = parse_json(&diffed.stdout).unwrap();
@@ -302,7 +299,7 @@ fn prime_active_peers_tracks_owner_activity_and_schema_and_git_commits_stay_clea
         .to_owned();
     let bob_claim = a
         .cmd(["claim", &i2, "--actor", "bob", "--json"])
-        .env("BEAD_FAILPOINTS", "clock=offset(120s)")
+        .failpoints("clock=offset(120s)")
         .run();
     assert_eq!(bob_claim.returncode(), 0, "{}", bob_claim.stderr);
     let bob_comment = a
@@ -315,7 +312,7 @@ fn prime_active_peers_tracks_owner_activity_and_schema_and_git_commits_stay_clea
             "bob",
             "--json",
         ])
-        .env("BEAD_FAILPOINTS", "clock=offset(180s)")
+        .failpoints("clock=offset(180s)")
         .run();
     assert_eq!(bob_comment.returncode(), 0, "{}", bob_comment.stderr);
 

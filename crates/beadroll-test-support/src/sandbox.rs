@@ -1,8 +1,12 @@
+mod command;
+
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use tempfile::TempDir;
+
+pub use command::SandboxInvocation;
 
 pub const UNDER_TEST: &str = "BEAD_UNDER_TEST";
 
@@ -187,6 +191,14 @@ impl Sandbox {
 
     pub fn bead(&self) -> &Path {
         &self.bead
+    }
+
+    pub fn cmd<I, S>(&self, args: I) -> SandboxInvocation<'_>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        SandboxInvocation::new(self, args)
     }
 
     pub fn bare(&self, name: &str) -> PathBuf {

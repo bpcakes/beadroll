@@ -105,3 +105,31 @@ fn bead_under_test_names_every_machines_bead_unless_a_machine_has_its_own() {
         assert_eq!(Machine::new(&sandbox, "m").executable(), own);
     }
 }
+
+#[test]
+fn failpoints_accepts_rust_only_machines_and_refuses_sandbox_selected_ones() {
+    let sandbox = crate::sandbox();
+    let rust = crate::rust_only(&sandbox, "rust");
+    let ok = rust.cmd(["--help"]).failpoints("backoff@always=skip").run();
+    ok.assert_ok();
+
+    let unpinned = Machine::new(&sandbox, "unpinned");
+    let rejected = std::panic::catch_unwind(|| {
+        let _ = unpinned.cmd(["--help"]).failpoints("backoff@always=skip");
+    });
+    assert!(
+        rejected.is_err(),
+        "failpoints must panic on a sandbox-selected machine"
+    );
+
+    let own = Path::new(env!("CARGO_BIN_EXE_bead"));
+    let other_sandbox = Sandbox::selecting(own, Some(OsStr::new("/usr/bin/env")));
+    let other = Machine::new(&other_sandbox, "other");
+    let rejected_override = std::panic::catch_unwind(|| {
+        let _ = other.cmd(["--help"]).failpoints("backoff@always=skip");
+    });
+    assert!(
+        rejected_override.is_err(),
+        "failpoints must panic when BEAD_UNDER_TEST overrides the binary"
+    );
+}

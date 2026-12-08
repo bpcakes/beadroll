@@ -1,9 +1,8 @@
 mod standing;
 
 use std::path::Path;
-use std::process::Command;
 
-use beadroll_test_support::{Machine, Run, Sandbox, code, parse_json};
+use beadroll_test_support::{Machine, Sandbox, code, parse_json};
 
 fn set_up() -> (Sandbox, Machine) {
     let sandbox = crate::sandbox();
@@ -167,17 +166,7 @@ fn help_needs_no_repository_and_creates_no_state() {
     std::fs::create_dir(&root).unwrap();
     let state = root.join("state");
     for args in [&["--help"][..], &["create", "--help"]] {
-        let output = Command::new(sandbox.bead())
-            .args(args)
-            .current_dir(&root)
-            .env("BEAD_HOME", &state)
-            .output()
-            .expect("bead runs");
-        let result = Run {
-            status: output.status,
-            stdout: String::from_utf8(output.stdout).expect("UTF-8 output"),
-            stderr: String::from_utf8(output.stderr).expect("UTF-8 errors"),
-        };
+        let result = sandbox.cmd(args).cwd(&root).env("BEAD_HOME", &state).run();
         assert_eq!(result.returncode(), 0, "{args:?}: {}", result.stderr);
         assert!(
             result.stdout.to_lowercase().contains("usage:"),

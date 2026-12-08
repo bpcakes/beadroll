@@ -7,6 +7,12 @@ use std::process::{Command, ExitStatus, Stdio};
 
 use crate::{Json, NO_GLOBAL_GIT_CONFIG, Sandbox, parse_json};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExecutableOrigin {
+    Sandbox,
+    Pinned,
+}
+
 const SCRUBBED: [&str; 9] = [
     "CLAUDE",
     "CODEX",
@@ -26,6 +32,7 @@ pub struct Machine {
     home: PathBuf,
     checkout: PathBuf,
     bead: PathBuf,
+    origin: ExecutableOrigin,
     pub extra: BTreeMap<OsString, OsString>,
 }
 
@@ -36,6 +43,7 @@ impl Machine {
             home: sandbox.root().join(format!("home-{name}")),
             checkout: sandbox.clone(&format!("{name}-main"), None),
             bead: sandbox.bead().to_path_buf(),
+            origin: ExecutableOrigin::Sandbox,
             extra: BTreeMap::new(),
         }
     }
@@ -48,6 +56,7 @@ impl Machine {
             bead.display()
         );
         self.bead = bead;
+        self.origin = ExecutableOrigin::Pinned;
         self
     }
 
@@ -194,6 +203,23 @@ impl Invocation<'_> {
         self
     }
 
+    pub fn failpoints(self, spec: &str) -> Self {
+        assert_eq!(
+            self.machine.origin,
+            ExecutableOrigin::Pinned,
+            "failpoints require a machine pinned via rust_only or Machine::with_bead(built_bead()), \
+             not Machine::new whose binary BEAD_UNDER_TEST can override"
+        );
+        let built = crate::built_bead();
+        assert!(
+            same_path(self.machine.executable(), &built),
+            "failpoints require the built bead at {}, not {}",
+            built.display(),
+            self.machine.executable().display()
+        );
+        self.env("BEAD_FAILPOINTS", spec)
+    }
+
     pub fn stdin(mut self, input: impl Into<Vec<u8>>) -> Self {
         self.stdin = Some(input.into());
         self
@@ -212,52 +238,66 @@ impl Invocation<'_> {
     }
 
     pub fn run(self) -> Run {
-        let mut command = self.command();
-        command
-            .stdin(if self.stdin.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut child = command
-            .spawn()
-            .unwrap_or_else(|error| panic!("cannot start {:?}: {error}", command.get_program()));
-        let feeder = child.stdin.take().zip(self.stdin).map(|(mut pipe, input)| {
-            std::thread::spawn(move || {
-                let _ = pipe.write_all(&input);
-            })
-        });
-        let output = child.wait_with_output().expect("bead's output");
-        if let Some(feeder) = feeder {
-            feeder.join().expect("the stdin writer");
-        }
-        Run {
-            status: output.status,
-            stdout: text(output.stdout, "standard output"),
-            stderr: text(output.stderr, "standard error"),
-        }
+        run_command(self.command(), self.stdin)
     }
 
     pub fn json(mut self) -> Option<Json> {
-        let shown = self
-            .args
-            .iter()
-            .map(|arg| arg.to_string_lossy())
-            .collect::<Vec<_>>()
-            .join(" ");
+        let args = self.args.clone();
         self.args.push("--json".into());
         let run = self.run();
-        assert!(run.status.success(), "bead {shown} failed: {}", run.stderr);
-        if run.stdout.trim().is_empty() {
-            return None;
-        }
-        let document = crate::parse_json(&run.stdout).unwrap_or_else(|error| {
-            panic!("bead {shown} printed no JSON ({error}): {}", run.stdout)
-        });
-        Some(document)
+        parse_json_output(&args, &run)
     }
+}
+
+fn same_path(left: &Path, right: &Path) -> bool {
+    left == right
+        || matches!(
+            (std::fs::canonicalize(left), std::fs::canonicalize(right)),
+            (Ok(a), Ok(b)) if a == b
+        )
+}
+
+pub(crate) fn run_command(mut command: Command, stdin: Option<Vec<u8>>) -> Run {
+    command
+        .stdin(if stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command
+        .spawn()
+        .unwrap_or_else(|error| panic!("cannot start {:?}: {error}", command.get_program()));
+    let feeder = child.stdin.take().zip(stdin).map(|(mut pipe, input)| {
+        std::thread::spawn(move || {
+            let _ = pipe.write_all(&input);
+        })
+    });
+    let output = child.wait_with_output().expect("bead's output");
+    if let Some(feeder) = feeder {
+        feeder.join().expect("the stdin writer");
+    }
+    Run {
+        status: output.status,
+        stdout: text(output.stdout, "standard output"),
+        stderr: text(output.stderr, "standard error"),
+    }
+}
+
+pub(crate) fn parse_json_output(args: &[OsString], run: &Run) -> Option<Json> {
+    let shown = args
+        .iter()
+        .map(|arg| arg.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(run.status.success(), "bead {shown} failed: {}", run.stderr);
+    if run.stdout.trim().is_empty() {
+        return None;
+    }
+    let document = crate::parse_json(&run.stdout)
+        .unwrap_or_else(|error| panic!("bead {shown} printed no JSON ({error}): {}", run.stdout));
+    Some(document)
 }
 
 fn text(bytes: Vec<u8>, stream: &str) -> String {
@@ -265,6 +305,7 @@ fn text(bytes: Vec<u8>, stream: &str) -> String {
 }
 
 #[derive(Debug)]
+#[must_use = "check the command's outcome (for example with assert_ok() or returncode())"]
 pub struct Run {
     pub status: ExitStatus,
     pub stdout: String,
@@ -272,6 +313,17 @@ pub struct Run {
 }
 
 impl Run {
+    pub fn assert_ok(&self) -> &Self {
+        assert!(
+            self.status.success(),
+            "bead exited with {}: stderr={:?} stdout={:?}",
+            self.status,
+            self.stderr,
+            self.stdout
+        );
+        self
+    }
+
     pub fn returncode(&self) -> i32 {
         match (self.status.code(), self.status.signal()) {
             (Some(code), _) => code,
@@ -379,5 +431,56 @@ mod tests {
             .collect();
         let once = (Some("/scratch/run".to_owned()), Some("1".to_owned()));
         assert_eq!(configured(run), once);
+    }
+
+    #[test]
+    #[should_panic(expected = "failpoints require a machine pinned")]
+    fn failpoints_refuses_an_unpinned_machine() {
+        let sandbox = Sandbox::selecting("/bin/sh", None);
+        let machine = Machine::new(&sandbox, "m");
+        let _ = machine.cmd(["x"]).failpoints("backoff@always=skip");
+    }
+
+    #[test]
+    #[should_panic(expected = "failpoints require the built bead")]
+    fn failpoints_refuses_a_machine_pinned_to_another_binary() {
+        let sandbox = Sandbox::selecting("/bin/sh", None);
+        let machine = Machine::new(&sandbox, "m").with_bead("/bin/sh");
+        let _ = machine.cmd(["x"]).failpoints("backoff@always=skip");
+    }
+
+    #[test]
+    fn failpoints_sets_bead_failpoints_when_pinned_to_the_built_bead() {
+        let sandbox = Sandbox::selecting("/bin/sh", None);
+        let machine = Machine::new(&sandbox, "m").with_bead(crate::built_bead());
+        let command = machine
+            .cmd(["x"])
+            .failpoints("backoff@always=skip")
+            .command();
+        let value = command
+            .get_envs()
+            .find(|(key, _)| *key == OsStr::new("BEAD_FAILPOINTS"))
+            .and_then(|(_, val)| val)
+            .and_then(OsStr::to_str);
+        assert_eq!(value, Some("backoff@always=skip"));
+    }
+
+    #[test]
+    fn assert_ok_returns_self_when_zero_and_panics_when_nonzero() {
+        let ok = Run {
+            status: ExitStatus::from_raw(0),
+            stdout: "hello".to_owned(),
+            stderr: String::new(),
+        };
+        assert_eq!(ok.assert_ok().stdout, "hello");
+        let failed = Run {
+            status: ExitStatus::from_raw(2 << 8),
+            stdout: String::new(),
+            stderr: "boom".to_owned(),
+        };
+        let panic = std::panic::catch_unwind(|| {
+            failed.assert_ok();
+        });
+        assert!(panic.is_err());
     }
 }

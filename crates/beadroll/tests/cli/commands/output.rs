@@ -1,7 +1,7 @@
 use std::io::Read as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Stdio};
 
 use beadroll_test_support::{Machine, Run, code, parse_json, printed_id};
 
@@ -9,14 +9,6 @@ use super::fixtures::{machine, metas, strict_json};
 
 fn mode(path: &Path) -> u32 {
     std::fs::metadata(path).unwrap().permissions().mode() & 0o7777
-}
-
-fn finished(output: Output) -> Run {
-    Run {
-        status: output.status,
-        stdout: String::from_utf8(output.stdout).unwrap(),
-        stderr: String::from_utf8(output.stderr).unwrap(),
-    }
 }
 
 fn communicate(mut command: Command) -> Run {
@@ -138,14 +130,6 @@ fn prime_matches_ready_and_help_outside_a_repository_is_silent() {
     let outside = sandbox.root().join("outside");
     std::fs::create_dir(&outside).unwrap();
     let state = sandbox.root().join("outside-state");
-    let env: Vec<_> = std::env::vars_os()
-        .filter(|(key, _)| {
-            let key = key.as_encoded_bytes();
-            !["BEAD_", "GIT_", "CLAUDE", "CODEX", "CURSOR", "ANTIGRAVITY"]
-                .iter()
-                .any(|prefix| key.starts_with(prefix.as_bytes()))
-        })
-        .collect();
     for args in [
         &["help"][..],
         &["help", "claim"],
@@ -153,15 +137,11 @@ fn prime_matches_ready_and_help_outside_a_repository_is_silent() {
         &["onboard"],
         &["--help"],
     ] {
-        let result = Command::new(sandbox.bead())
-            .args(args)
-            .current_dir(&outside)
-            .env_clear()
-            .envs(env.iter().cloned())
+        let result = sandbox
+            .cmd(args)
+            .cwd(&outside)
             .env("BEAD_HOME", &state)
-            .output()
-            .unwrap();
-        let result = finished(result);
+            .run();
         assert_eq!(result.returncode(), 0, "{args:?}: {}", result.stderr);
         assert!(!result.crashed(), "{args:?}: {}", result.stderr);
         assert!(!state.exists(), "{args:?} made {}", state.display());

@@ -72,7 +72,7 @@ fn attempt(machine: &Machine, args: &[&str]) -> (Run, Heap) {
 }
 
 fn settled(machine: &Machine) {
-    bead(machine, &["list"]);
+    let _ = bead(machine, &["list"]);
 }
 
 fn measured(machine: &Machine, args: &[&str]) -> Heap {

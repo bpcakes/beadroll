@@ -70,12 +70,12 @@ fn remote_url_shapes_that_are_already_safe() {
     );
     let plain = Machine::new(&sandbox, "ssh-user");
     let url = "ssh://alice@example.invalid/private.git";
-    plain.run(offline_init(url));
+    plain.run(offline_init(url)).assert_ok();
     let stored = meta(&plain);
     assert!(stored.contains(url), "{stored}");
     let scp = Machine::new(&sandbox, "scp");
     let url = "git@example.invalid:org/private.git";
-    scp.run(offline_init(url));
+    scp.run(offline_init(url)).assert_ok();
     let stored = meta(&scp);
     assert!(stored.contains(url), "{stored}");
 

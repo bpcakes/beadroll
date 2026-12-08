@@ -31,7 +31,8 @@ fn failed_command_does_not_forget_an_accepted_retry() {
     let move_child = ["update", &child, "--claim", "--parent", &second, "--json"];
     let crashed = crashing_after_push(&parent, &move_child).run();
     assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
-    parent.run(["claim", "missing-id", "--json"]);
+    let missed = parent.run(["claim", "missing-id", "--json"]);
+    assert_ne!(missed.returncode(), 0, "{}", missed.stdout);
     let retry = parent.run(move_child);
     assert_eq!(retry.returncode(), 0, "{}", retry.stderr);
     assert_eq!(

@@ -1,5 +1,3 @@
-use std::process::Command;
-
 use beadroll_test_support::{Json, Machine, Sandbox, code, git, json_id, json_ids, parse_json};
 
 fn init_machine(sandbox: &Sandbox, name: &str) -> Machine {
@@ -88,21 +86,15 @@ fn schema_describes_all_commands_and_error_codes_without_creating_state() {
     std::fs::create_dir(&root).unwrap();
     let state = root.join("state");
 
-    let out = Command::new(sandbox.bead())
-        .args(["schema", "--json"])
-        .current_dir(&root)
+    let out = sandbox
+        .cmd(["schema", "--json"])
+        .cwd(&root)
         .env("BEAD_HOME", &state)
-        .env("BEAD_ACTOR", "")
-        .output()
-        .expect("schema runs");
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+        .run();
+    out.assert_ok();
     assert!(!state.exists(), "schema must not create BEAD_HOME");
 
-    let doc = parse_json(&String::from_utf8(out.stdout).unwrap()).unwrap();
+    let doc = parse_json(&out.stdout).unwrap();
     assert_eq!(doc["format"].as_i64(), Some(1));
     let cmd_names: Vec<&str> = doc["commands"]
         .as_array()
@@ -132,14 +124,13 @@ fn schema_describes_all_commands_and_error_codes_without_creating_state() {
         assert!(error_codes.contains(&code.as_str()), "missing {code:?}");
     }
 
-    let one = Command::new(sandbox.bead())
-        .args(["schema", "claim", "--json"])
-        .current_dir(&root)
+    let one = sandbox
+        .cmd(["schema", "claim", "--json"])
+        .cwd(&root)
         .env("BEAD_HOME", &state)
-        .output()
-        .expect("schema claim runs");
-    assert!(one.status.success());
-    let single = parse_json(&String::from_utf8(one.stdout).unwrap()).unwrap();
+        .run();
+    one.assert_ok();
+    let single = parse_json(&one.stdout).unwrap();
     assert_eq!(single["commands"].as_array().unwrap().len(), 1);
     assert_eq!(single["commands"][0]["name"].as_str(), Some("claim"));
     let ids_arg = &single["commands"][0]["args"][0];
