@@ -15,8 +15,8 @@ use beadroll_store::{Label, view_outline};
 use beadroll_sync::{NetworkMode, Tx, writing_spent};
 
 use self::feedback::{
-    append_close_feedback, apply_close_feedback, finalize_close_feedback, finish_close_candidates,
-    has_close_candidates, prepare_close_candidates,
+    CloseCauses, append_close_feedback, apply_close_feedback, finalize_close_feedback,
+    finish_close_candidates, has_close_candidates, prepare_close_candidates,
 };
 use super::publish::{Published, after_releasing, publish_first};
 use super::{
@@ -79,6 +79,7 @@ impl From<TransitionItem> for Value {
 struct CloseCandidates {
     closed: Vec<EventId>,
     unblocked: Vec<EventId>,
+    causes: CloseCauses,
     epics: BTreeSet<EventId>,
 }
 

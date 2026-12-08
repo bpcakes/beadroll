@@ -160,18 +160,37 @@ fn build_ancestors(
     readiness: &beadroll_core::query::Readiness<'_>,
     open_epics: &[EpicProgress],
 ) -> Result<Vec<SectionRow>, Failure> {
-    let by_uid: HashMap<EventId, &EpicProgress> =
+    let chain = ancestor_chain(st, issue);
+    let open_by_uid: HashMap<EventId, &EpicProgress> =
         open_epics.iter().map(|epic| (epic.uid, epic)).collect();
+    let extra_uids: Vec<EventId> = chain
+        .iter()
+        .filter(|a| a.issue_type() == "epic" && !open_by_uid.contains_key(&a.uid()))
+        .map(|a| a.uid())
+        .collect();
+    let extra_by_uid: HashMap<EventId, EpicProgress> = if extra_uids.len() == 1 {
+        st.epic_progress_of(extra_uids[0], readiness)
+            .map(|prog| (prog.uid, prog))
+            .into_iter()
+            .collect()
+    } else if extra_uids.len() > 1 {
+        st.epic_progress_for(&extra_uids, readiness)
+            .into_iter()
+            .map(|prog| (prog.uid, prog))
+            .collect()
+    } else {
+        HashMap::new()
+    };
     let mut rows = Vec::new();
-    for ancestor in ancestor_chain(st, issue) {
+    for ancestor in chain {
         let hydrated = ancestor.hydrated()?;
         let progress = (ancestor.issue_type() == "epic")
             .then(|| {
-                by_uid
+                open_by_uid
                     .get(&ancestor.uid())
                     .copied()
+                    .or_else(|| extra_by_uid.get(&ancestor.uid()))
                     .cloned()
-                    .or_else(|| st.epic_progress_of(ancestor.uid(), readiness))
             })
             .flatten();
         let design = hydrated

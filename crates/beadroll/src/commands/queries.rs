@@ -311,18 +311,37 @@ fn snippet_around(text: &str, needle_lower: &str) -> Option<String> {
     if needle_lower.is_empty() {
         return Some(collapse_snippet(text, 0, SNIPPET_RADIUS * 2));
     }
-    let lower = text.to_lowercase();
-    let byte_pos = lower.find(needle_lower)?;
-    let char_pos = lower[..byte_pos].chars().count();
-    let needle_chars = needle_lower.chars().count();
-    let chars: Vec<char> = text.chars().collect();
-    let start = char_pos.saturating_sub(SNIPPET_RADIUS);
-    let end = (char_pos + needle_chars + SNIPPET_RADIUS).min(chars.len());
+    let (start_char, end_char, total_chars) = if text.is_ascii() {
+        let lower = text.to_ascii_lowercase();
+        let byte_pos = lower.find(needle_lower)?;
+        (byte_pos, byte_pos + needle_lower.len(), text.len())
+    } else {
+        let mut lower = String::with_capacity(text.len());
+        let mut src_char_for_byte: Vec<usize> = Vec::with_capacity(text.len());
+        let mut count = 0usize;
+        for (char_idx, ch) in text.chars().enumerate() {
+            count = char_idx + 1;
+            for lc in ch.to_lowercase() {
+                lower.push(lc);
+                src_char_for_byte.resize(lower.len(), char_idx);
+            }
+        }
+        let byte_pos = lower.find(needle_lower)?;
+        let end_byte = byte_pos + needle_lower.len();
+        let start_char = src_char_for_byte.get(byte_pos).copied().unwrap_or(0);
+        let end_char = src_char_for_byte
+            .get(end_byte.saturating_sub(1))
+            .copied()
+            .map_or(count, |idx| idx + 1);
+        (start_char, end_char, count)
+    };
+    let start = start_char.saturating_sub(SNIPPET_RADIUS);
+    let end = (end_char + SNIPPET_RADIUS).min(total_chars);
     let mut body = collapse_snippet(text, start, end);
     if start > 0 {
         body.insert_str(0, "...");
     }
-    if end < chars.len() {
+    if end < total_chars {
         body.push_str("...");
     }
     Some(body)

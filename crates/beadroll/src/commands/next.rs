@@ -12,8 +12,8 @@ use super::list::{FilterArgs, ReadyScope, ready_in};
 use super::ownership::{ClaimStep, claim_note, command_signature, still_holds};
 use super::show::{ShownItem, lines_of_shown};
 use super::{
-    Context, Delivered, Failure, IssueRef, Line, Outcome, OwnershipArgs, issue_line, listed,
-    need_tracker, parse_fields, texts_in,
+    Context, Delivered, Failure, IssueRef, Line, Outcome, OwnershipArgs, Retryability, issue_line,
+    listed, need_tracker, parse_fields, texts_in,
 };
 
 pub(crate) const NEXT_ATTEMPTS: usize = 5;
@@ -104,6 +104,8 @@ pub(crate) fn claim_next(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Outc
             "claim --next went through, but which issue it claimed cannot be read here; \
              bead claims lists what you hold",
         )
+        .with_retryable(Retryability::NotRetryable)
+        .with_hint("run `bead claims` to see which issue you hold")
     })?;
     let outline = view_outline(ctx.ws)?;
     let needed = if args.bundle == ContextBundle::WithContext {

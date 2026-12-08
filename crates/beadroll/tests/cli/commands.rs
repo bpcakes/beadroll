@@ -10,6 +10,7 @@ mod close_recursive;
 mod colour;
 mod deep_tree;
 mod end_to_end;
+mod ergonomics_concurrency_and_scoping;
 mod ergonomics_edge_cases;
 mod ergonomics_receipts_and_topology;
 mod ergonomics_scaling_and_feedback;

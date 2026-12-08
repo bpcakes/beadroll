@@ -166,30 +166,26 @@ pub(crate) fn resolve(ctx: &Context<'_>, args: &ResolveArgs) -> Result<Outcome, 
         .issue(applied.uid)
         .ok_or_else(|| Failure::new(Code::IssueNotFound, format!("{} not found", applied.uid)))?;
     let hydrated = resolved_issue.hydrated()?;
-    let superseded = warning
-        .is_none()
-        .then_some(applied.named)
-        .flatten()
-        .and_then(|(op, claim_id)| {
-            let ended_by_us = hydrated
-                .claim_history()
-                .iter()
-                .any(|ended| ended.ending == applied.emitted);
-            if ended_by_us {
-                return None;
-            }
-            let claim_text = claim_id.to_string();
-            hydrated
-                .stale()
-                .iter()
-                .any(|stale| stale.op == op.as_str() && stale.claim.as_deref() == Some(&claim_text))
-                .then(|| {
-                    format!(
-                        "another owner took over before this {} reached the remote; it is ignored",
-                        op.as_str()
-                    )
-                })
-        });
+    let superseded = applied.named.and_then(|(op, claim_id)| {
+        let ended_by_us = hydrated
+            .claim_history()
+            .iter()
+            .any(|ended| ended.ending == applied.emitted);
+        if ended_by_us {
+            return None;
+        }
+        let claim_text = claim_id.to_string();
+        hydrated
+            .stale()
+            .iter()
+            .any(|stale| stale.op == op.as_str() && stale.claim.as_deref() == Some(&claim_text))
+            .then(|| {
+                format!(
+                    "another owner took over before this {} reached the remote; it is ignored",
+                    op.as_str()
+                )
+            })
+    });
     let shown_key = resolved_issue.key().to_owned();
     let still_conflicted = superseded.is_none() && st.disputed(resolved_issue, applied.field);
     let shown = ShownItem::from_hydrated(st.detail(hydrated), hydrated);

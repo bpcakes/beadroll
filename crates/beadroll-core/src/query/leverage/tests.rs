@@ -1,3 +1,5 @@
+mod epics_and_fan_in;
+
 use std::collections::BTreeSet;
 
 use super::SortOrder;

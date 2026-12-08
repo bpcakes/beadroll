@@ -22,10 +22,20 @@ impl SubtreeTally {
         self.ready += other.ready;
         self.held += other.held;
     }
+
+    fn sub_saturating(self, other: SubtreeTally) -> SubtreeTally {
+        SubtreeTally {
+            done: self.done.saturating_sub(other.done),
+            total: self.total.saturating_sub(other.total),
+            ready: self.ready.saturating_sub(other.ready),
+            held: self.held.saturating_sub(other.held),
+        }
+    }
 }
 
 struct EpicSubgraph {
     children_of: Vec<Vec<usize>>,
+    parents: Vec<Vec<usize>>,
     node_own: Vec<SubtreeTally>,
     processed: Vec<bool>,
     pure_tallies: Vec<SubtreeTally>,
@@ -122,6 +132,7 @@ impl EpicSubgraph {
         (
             Self {
                 children_of,
+                parents,
                 node_own,
                 processed,
                 pure_tallies,
@@ -150,9 +161,7 @@ impl EpicSubgraph {
                 spine.push((cur, heavy));
                 cur = heavy;
             } else {
-                let computed = self.scan_descendants(cur);
-                self.exact[cur] = Some(computed);
-                break computed;
+                break self.scan_descendants(cur);
             }
         };
         for (parent, heavy) in spine.into_iter().rev() {
@@ -165,7 +174,7 @@ impl EpicSubgraph {
         tail
     }
 
-    fn scan_descendants(&self, root: usize) -> SubtreeTally {
+    fn scan_descendants(&mut self, root: usize) -> SubtreeTally {
         let mut seen = HashSet::from([root]);
         let mut stack = self.children_of[root].clone();
         let mut tally = SubtreeTally::default();
@@ -176,8 +185,58 @@ impl EpicSubgraph {
             tally.add_assign(self.node_own[node]);
             stack.extend(self.children_of[node].iter().copied());
         }
+        self.exact[root] = Some(tally);
+        if !self.processed[root] {
+            let mut all = tally;
+            all.add_assign(self.node_own[root]);
+            let mut scc = HashSet::from([root]);
+            let mut queue = VecDeque::from([root]);
+            while let Some(cur) = queue.pop_front() {
+                for &parent in &self.parents[cur] {
+                    if seen.contains(&parent) && scc.insert(parent) {
+                        queue.push_back(parent);
+                    }
+                }
+            }
+            for member in scc {
+                if member != root {
+                    self.exact[member] = Some(all.sub_saturating(self.node_own[member]));
+                }
+            }
+        }
         tally
     }
+}
+
+pub(super) fn compute_epics_for(
+    state: &State,
+    targets: &[&Issue],
+    readiness: &Readiness<'_>,
+) -> Vec<EpicProgress> {
+    if targets.is_empty() {
+        return Vec::new();
+    }
+    let (mut subgraph, by_uid) = EpicSubgraph::build(state, targets, readiness);
+    targets
+        .iter()
+        .copied()
+        .filter_map(|epic| {
+            let at = by_uid.get(&epic.uid()).copied()?;
+            let t = subgraph.resolve(at);
+            Some(EpicProgress {
+                id: epic.key().to_owned(),
+                uid: epic.uid(),
+                title: epic.title().to_owned(),
+                priority: epic.priority(),
+                done: t.done,
+                total: t.total,
+                ready: t.ready,
+                held: t.held,
+                blocked: readiness.is_blocked(epic),
+                closed: state.is_done(epic),
+            })
+        })
+        .collect()
 }
 
 pub(super) fn compute_epics(
@@ -194,29 +253,7 @@ pub(super) fn compute_epics(
                 && scope.is_none_or(|allowed| allowed.contains(&issue.uid()))
         })
         .collect();
-    if active_epics.is_empty() {
-        return Vec::new();
-    }
-    let (mut subgraph, by_uid) = EpicSubgraph::build(state, &active_epics, readiness);
-    let mut epics: Vec<EpicProgress> = active_epics
-        .into_iter()
-        .filter_map(|epic| {
-            let at = by_uid.get(&epic.uid()).copied()?;
-            let t = subgraph.resolve(at);
-            Some(EpicProgress {
-                id: epic.key().to_owned(),
-                uid: epic.uid(),
-                title: epic.title().to_owned(),
-                priority: epic.priority(),
-                done: t.done,
-                total: t.total,
-                ready: t.ready,
-                held: t.held,
-                blocked: readiness.is_blocked(epic),
-                closed: false,
-            })
-        })
-        .collect();
+    let mut epics = compute_epics_for(state, &active_epics, readiness);
     epics.sort_by(|a, b| a.priority.cmp(&b.priority).then_with(|| a.id.cmp(&b.id)));
     epics
 }

@@ -222,8 +222,8 @@ const ERRORS: &[Row] = &[
     row(
         "",
         "Unresolved",
-        "UNRESOLVED: check retryable and hint (run `bead sync` when retryable; inspect the \
-         damaged attempt file when not).",
+        "UNRESOLVED: check retryable and hint (`bead sync` when retryable; otherwise follow hint, \
+         e.g. `bead claims` or inspect the damaged attempt file).",
     ),
     row(
         "",

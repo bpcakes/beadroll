@@ -12,7 +12,7 @@ use crate::state::{Issue, State};
 use crate::time::parse_timestamp_nanos;
 
 use super::Readiness;
-use epics::{compute_epic_remaining, compute_epics};
+use epics::{compute_epic_remaining, compute_epics, compute_epics_for};
 use graph::{CondensedReach, build_relay_graph, compute_dag_metrics};
 
 const BITSET_NODE_CAP: usize = 4096;
@@ -393,6 +393,15 @@ impl State {
     ) -> Vec<EpicProgress> {
         let active: Vec<&Issue> = self.issues().filter(|i| !self.is_done(i)).collect();
         compute_epics(self, &active, readiness, scope)
+    }
+
+    pub fn epic_progress_for(
+        &self,
+        uids: &[EventId],
+        readiness: &Readiness<'_>,
+    ) -> Vec<EpicProgress> {
+        let targets: Vec<&Issue> = uids.iter().filter_map(|uid| self.issue(*uid)).collect();
+        compute_epics_for(self, &targets, readiness)
     }
 
     pub fn epic_progress_of(

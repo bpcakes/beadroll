@@ -11,7 +11,7 @@ use beadroll_core::text::{repr_bytes, repr_str};
 use beadroll_store::{ViewError, Workspace, load_journal, view_outline};
 use beadroll_sync::{AttemptEvent, Coordinated, CoordinatedOrigin};
 
-use super::{Failure, issue_not_found, resolve_arg, texts_in};
+use super::{Failure, Retryability, issue_not_found, resolve_arg, texts_in};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Lookup {
@@ -207,6 +207,8 @@ fn unresolved_targets() -> Failure {
         "the ownership change went through, but its targets can no longer be matched to those \
          keys after renumbering; `bead claims` lists what you hold",
     )
+    .with_retryable(Retryability::NotRetryable)
+    .with_hint("run `bead claims` to see which issues you hold")
 }
 
 fn unresolved_attempt_targets() -> Failure {
@@ -215,6 +217,8 @@ fn unresolved_attempt_targets() -> Failure {
         "the ownership change went through, but the accepted attempt does not match the \
          requested targets; `bead claims` lists what you hold",
     )
+    .with_retryable(Retryability::NotRetryable)
+    .with_hint("run `bead claims` to see what you hold and inspect the accepted attempt file")
 }
 
 pub(crate) fn coordinated_view(

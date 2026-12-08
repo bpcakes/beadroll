@@ -6,10 +6,10 @@ use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Int, Object, Value};
 use beadroll_core::query::{Edges, EpicProgress, Readiness};
 use beadroll_core::state::{Issue, State};
-use beadroll_store::{MetadataRead, view_outline};
+use beadroll_store::{MetadataRead, read_texts, view, view_outline};
 use beadroll_sync::unpublished_count;
 
-use super::{Context, Failure, Line, Lookup, Outcome, Tone, need_tracker, texts_in};
+use super::{Context, Failure, Line, Lookup, Outcome, Tone, issue_not_found, need_tracker};
 
 pub(crate) struct StatsArgs {
     pub(crate) root: Option<OsString>,
@@ -37,16 +37,21 @@ struct PublicationInfo {
 
 pub(crate) fn stats(ctx: &Context<'_>, args: &StatsArgs) -> Result<Outcome, Failure> {
     let root_ref = args.lookup.parse_optional(args.root.as_deref())?;
-    let outline = view_outline(ctx.ws)?;
+    let mut outline = view_outline(ctx.ws)?;
     need_tracker(&outline)?;
-    let (scope_key, allowed): (Option<String>, Option<BTreeSet<EventId>>) = match root_ref {
+    let (root_uid, mut scope_key, mut allowed): (
+        Option<EventId>,
+        Option<String>,
+        Option<BTreeSet<EventId>>,
+    ) = match root_ref {
         Some(target) => {
             let issue = target.resolve(&outline)?;
-            let mut set = outline.descendants(issue.uid());
-            set.insert(issue.uid());
-            (Some(issue.key().to_owned()), Some(set))
+            let uid = issue.uid();
+            let mut set = outline.descendants(uid);
+            set.insert(uid);
+            (Some(uid), Some(issue.key().to_owned()), Some(set))
         }
-        None => (None, None),
+        None => (None, None, None),
     };
     let need_texts: Vec<EventId> = outline
         .issues()
@@ -58,7 +63,22 @@ pub(crate) fn stats(ctx: &Context<'_>, args: &StatsArgs) -> Result<Outcome, Fail
         })
         .map(Issue::uid)
         .collect();
-    let st = texts_in(ctx.ws, outline, need_texts)?;
+    let st = if read_texts(ctx.ws, &mut outline, need_texts) {
+        outline
+    } else {
+        let fresh = view(ctx.ws)?;
+        need_tracker(&fresh)?;
+        if let Some(uid) = root_uid {
+            let issue = fresh
+                .issue(uid)
+                .ok_or_else(|| issue_not_found(uid.to_string().as_bytes()))?;
+            let mut set = fresh.descendants(uid);
+            set.insert(uid);
+            scope_key = Some(issue.key().to_owned());
+            allowed = Some(set);
+        }
+        fresh
+    };
     let readiness = st.readiness();
     let counts = tally_stats(&st, &readiness, allowed.as_ref())?;
     let cycles = st.cycles_in(Edges::Blocking, allowed.as_ref()).len();

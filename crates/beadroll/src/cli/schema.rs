@@ -309,10 +309,11 @@ const CODE_GUIDANCE: [CodeGuidance; 27] = [
         code: Code::Unresolved,
         retryable: false,
         human_required: false,
-        description: "an ownership attempt awaits remote confirmation, or an accepted attempt \
-                      file is damaged/incompatible",
+        description: "an ownership attempt awaits remote confirmation, its accepted attempt file \
+                      is damaged/incompatible, or its targets cannot be matched after sync",
         recovery: "inspect the error's retryable and hint fields: run `bead sync` when retryable \
-                   is true, or inspect the damaged accepted attempt file when retryable is false",
+                   is true; when retryable is false, follow hint (`bead claims` to see what you \
+                   hold, or inspect the damaged accepted attempt file)",
     },
     CodeGuidance {
         code: Code::Usage,

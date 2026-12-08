@@ -14,8 +14,50 @@ use crate::commands::{Context, Failure, Line};
 const UNBLOCKED_NAMED: usize = 5;
 const POINT_QUERY_CAP: usize = 64;
 
+#[derive(Default)]
+pub(super) struct CloseCauses {
+    expand_seeds: HashMap<EventId, Vec<EventId>>,
+    epic_seeds: HashMap<EventId, Vec<EventId>>,
+    expand_edges: HashMap<EventId, Vec<EventId>>,
+}
+
+impl CloseCauses {
+    fn surviving_causes(&self, closed_positions: &[(usize, EventId)]) -> HashMap<EventId, usize> {
+        let mut latest: HashMap<EventId, usize> = HashMap::new();
+        let mut expanded: HashSet<EventId> = HashSet::new();
+        for &(pos, uid) in closed_positions.iter().rev() {
+            if let Some(epics) = self.epic_seeds.get(&uid) {
+                for &epic in epics {
+                    latest.entry(epic).or_insert(pos);
+                }
+            }
+            if let Some(seeds) = self.expand_seeds.get(&uid) {
+                let mut stack: Vec<EventId> = Vec::new();
+                for &seed in seeds {
+                    latest.entry(seed).or_insert(pos);
+                    if expanded.insert(seed) {
+                        stack.push(seed);
+                    }
+                }
+                while let Some(cur) = stack.pop() {
+                    if let Some(children) = self.expand_edges.get(&cur) {
+                        for &child in children {
+                            latest.entry(child).or_insert(pos);
+                            if expanded.insert(child) {
+                                stack.push(child);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        latest
+    }
+}
+
 pub(super) struct PreparedClose {
     before_unready: Vec<EventId>,
+    causes: CloseCauses,
     epics: BTreeSet<EventId>,
 }
 
@@ -40,10 +82,12 @@ pub(super) fn prepare_close_candidates(st: &State, closing: &[EventId]) -> Optio
     let mut potential: HashSet<EventId> = HashSet::new();
     let mut queued: HashSet<EventId> = HashSet::new();
     let mut expand: Vec<EventId> = Vec::new();
+    let mut causes = CloseCauses::default();
     let mut surviving_parents: Vec<&Issue> = Vec::new();
     for &uid in closing {
         for &dep in st.blocking_dependents(uid) {
             if !closing_set.contains(&dep) {
+                causes.expand_seeds.entry(uid).or_default().push(dep);
                 enqueue(dep, &mut potential, &mut queued, &mut expand);
             }
         }
@@ -61,6 +105,7 @@ pub(super) fn prepare_close_candidates(st: &State, closing: &[EventId]) -> Optio
                     && !closing_set.contains(&parent.uid())
                     && !st.is_done(parent)
                 {
+                    causes.epic_seeds.entry(uid).or_default().push(parent.uid());
                     potential.insert(parent.uid());
                 }
             }
@@ -75,6 +120,11 @@ pub(super) fn prepare_close_candidates(st: &State, closing: &[EventId]) -> Optio
         if blocked {
             for &child in st.children(parent.uid()) {
                 if !closing_set.contains(&child) {
+                    causes
+                        .expand_seeds
+                        .entry(parent.uid())
+                        .or_default()
+                        .push(child);
                     enqueue(child, &mut potential, &mut queued, &mut expand);
                 }
             }
@@ -89,6 +139,7 @@ pub(super) fn prepare_close_candidates(st: &State, closing: &[EventId]) -> Optio
         }
         for &child in st.children(uid) {
             if !closing_set.contains(&child) {
+                causes.expand_edges.entry(uid).or_default().push(child);
                 enqueue(child, &mut potential, &mut queued, &mut expand);
             }
         }
@@ -106,6 +157,11 @@ pub(super) fn prepare_close_candidates(st: &State, closing: &[EventId]) -> Optio
         return None;
     }
     Some(PreparedClose {
+        causes: if before_unready.is_empty() {
+            CloseCauses::default()
+        } else {
+            causes
+        },
         before_unready,
         epics,
     })
@@ -144,9 +200,15 @@ pub(super) fn finish_close_candidates(
             .map(Issue::uid)
             .collect()
     };
+    let causes = if unblocked.is_empty() {
+        CloseCauses::default()
+    } else {
+        prepared.causes
+    };
     CloseCandidates {
         closed,
         unblocked,
+        causes,
         epics,
     }
 }
@@ -230,10 +292,30 @@ pub(super) fn apply_close_feedback(st: &State, written: &mut WrittenTransition, 
         return;
     }
     let kept_set: HashSet<EventId> = kept_closed.iter().copied().collect();
+    let closed_positions: Vec<(usize, EventId)> = written
+        .plan
+        .issues
+        .iter()
+        .copied()
+        .zip(&written.unchanged)
+        .enumerate()
+        .filter_map(|(pos, (uid, &was_unchanged))| {
+            (!was_unchanged && kept_set.contains(&uid)).then_some((pos, uid))
+        })
+        .collect();
+    if closed_positions.is_empty() {
+        return;
+    }
+    let surviving_causes = if candidates.unblocked.is_empty() {
+        HashMap::new()
+    } else {
+        candidates.causes.surviving_causes(&closed_positions)
+    };
     let readiness = st.readiness();
     let mut newly_ready: Vec<&Issue> = candidates
         .unblocked
         .iter()
+        .filter(|uid| surviving_causes.contains_key(uid))
         .filter_map(|uid| st.issue(*uid))
         .filter(|issue| !kept_set.contains(&issue.uid()) && st.is_ready(&readiness, issue))
         .collect();
@@ -256,49 +338,56 @@ pub(super) fn apply_close_feedback(st: &State, written: &mut WrittenTransition, 
         st.epic_progress(&readiness, Some(&epic_uids))
     };
     epics.sort_by(|a, b| a.id.cmp(&b.id));
-    attach_close_feedback(st, written, &kept_set, &newly_ready, &unblocked, &epics);
+    attach_close_feedback(
+        st,
+        written,
+        &FeedbackAttach {
+            kept_set: &kept_set,
+            closed_positions: &closed_positions,
+            surviving_causes: &surviving_causes,
+            newly_ready: &newly_ready,
+            unblocked: &unblocked,
+            epics: &epics,
+        },
+    );
     written.unblocked = unblocked;
     written.epic_progress = epics;
 }
 
-fn attach_close_feedback(
-    st: &State,
-    written: &mut WrittenTransition,
-    kept_set: &HashSet<EventId>,
-    newly_ready: &[&Issue],
-    unblocked: &[Brief],
-    epics: &[EpicProgress],
-) {
-    let closed_positions: Vec<(usize, EventId)> = written
-        .plan
-        .issues
-        .iter()
-        .copied()
-        .zip(&written.unchanged)
-        .enumerate()
-        .filter_map(|(pos, (uid, &was_unchanged))| {
-            (!was_unchanged && kept_set.contains(&uid)).then_some((pos, uid))
-        })
-        .collect();
-    let Some(&(fallback_pos, _)) = closed_positions.last() else {
+struct FeedbackAttach<'a> {
+    kept_set: &'a HashSet<EventId>,
+    closed_positions: &'a [(usize, EventId)],
+    surviving_causes: &'a HashMap<EventId, usize>,
+    newly_ready: &'a [&'a Issue],
+    unblocked: &'a [Brief],
+    epics: &'a [EpicProgress],
+}
+
+fn attach_close_feedback(st: &State, written: &mut WrittenTransition, attach: &FeedbackAttach<'_>) {
+    let Some(&(fallback_pos, _)) = attach.closed_positions.last() else {
         return;
     };
-    if closed_positions.len() == 1 {
+    if attach.closed_positions.len() == 1 {
         if let Some(slot) = written.items.get_mut(fallback_pos) {
-            slot.unblocked = unblocked.to_vec();
-            slot.epic_progress = epics.to_vec();
+            slot.unblocked = attach.unblocked.to_vec();
+            slot.epic_progress = attach.epics.to_vec();
         }
         return;
     }
-    let mut lookup = CauseLookup::new(st, kept_set, &closed_positions);
-    for (issue, brief) in newly_ready.iter().zip(unblocked) {
-        let target = lookup.latest_cause(issue).unwrap_or(fallback_pos);
+    let mut lookup = CauseLookup::new(st, attach.kept_set, attach.closed_positions);
+    for (issue, brief) in attach.newly_ready.iter().zip(attach.unblocked) {
+        let Some(target) = lookup
+            .latest_cause(issue)
+            .or_else(|| attach.surviving_causes.get(&issue.uid()).copied())
+        else {
+            continue;
+        };
         if let Some(slot) = written.items.get_mut(target) {
             slot.unblocked.push(brief.clone());
         }
     }
-    let epic_owner = latest_closed_under_epics(st, &closed_positions);
-    for epic in epics {
+    let epic_owner = latest_closed_under_epics(st, attach.closed_positions);
+    for epic in attach.epics {
         let target = epic_owner.get(&epic.uid).copied().unwrap_or(fallback_pos);
         if let Some(slot) = written.items.get_mut(target) {
             slot.epic_progress.push(epic.clone());

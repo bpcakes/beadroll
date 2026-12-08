@@ -310,48 +310,66 @@ impl CondensedReach {
             .enumerate()
             .map(|(local, &scc)| (scc, local))
             .collect();
+        let mut has_parent = vec![false; sub_len];
+        for &scc in sub_order {
+            for &child in &self.scc_edges[scc] {
+                if let Some(&child_local) = local_of.get(&child) {
+                    has_parent[child_local] = true;
+                }
+            }
+        }
         let nonzero: Vec<(usize, usize)> = sub_order
             .iter()
             .enumerate()
             .filter_map(|(local, &scc)| {
                 let count = self.scc_real_counts[scc];
-                (count > 0).then_some((local, count))
+                (count > 0 && has_parent[local]).then_some((local, count))
             })
             .collect();
-        let mut totals = vec![0usize; roots.len()];
-        let mut bits = vec![0u64; sub_len * STRIPE_WORDS];
-        for chunk in nonzero.chunks(STRIPE_BITS) {
-            let words = chunk.len().div_ceil(64);
-            bits[..sub_len * words].fill(0);
-            for (bit, &(local, _)) in chunk.iter().enumerate() {
-                bits[local * words + bit / 64] |= 1u64 << (bit % 64);
-            }
-            for (local, &scc) in sub_order.iter().enumerate() {
-                let dst_start = local * words;
-                for &child in &self.scc_edges[scc] {
-                    if let Some(&child_local) = local_of.get(&child) {
-                        let src_start = child_local * words;
-                        for w in 0..words {
-                            bits[dst_start + w] |= bits[src_start + w];
+        let mut totals: Vec<usize> = roots
+            .iter()
+            .map(|&root| {
+                local_of
+                    .get(&root)
+                    .filter(|&&local| !has_parent[local])
+                    .map_or(0, |_| self.scc_real_counts[root])
+            })
+            .collect();
+        if !nonzero.is_empty() {
+            let mut bits = vec![0u64; sub_len * STRIPE_WORDS];
+            for chunk in nonzero.chunks(STRIPE_BITS) {
+                let words = chunk.len().div_ceil(64);
+                bits[..sub_len * words].fill(0);
+                for (bit, &(local, _)) in chunk.iter().enumerate() {
+                    bits[local * words + bit / 64] |= 1u64 << (bit % 64);
+                }
+                for (local, &scc) in sub_order.iter().enumerate() {
+                    let dst_start = local * words;
+                    for &child in &self.scc_edges[scc] {
+                        if let Some(&child_local) = local_of.get(&child) {
+                            let src_start = child_local * words;
+                            for w in 0..words {
+                                bits[dst_start + w] |= bits[src_start + w];
+                            }
                         }
                     }
                 }
-            }
-            let all_ones = chunk.iter().all(|&(_, count)| count == 1);
-            for (slot, &root) in totals.iter_mut().zip(roots) {
-                let Some(&root_local) = local_of.get(&root) else {
-                    continue;
-                };
-                let slice = &bits[root_local * words..(root_local + 1) * words];
-                if all_ones {
-                    *slot += slice.iter().map(|w| w.count_ones() as usize).sum::<usize>();
-                } else {
-                    for (word_idx, &word) in slice.iter().enumerate() {
-                        let mut rem = word;
-                        while rem != 0 {
-                            let bit = rem.trailing_zeros() as usize;
-                            *slot += chunk[word_idx * 64 + bit].1;
-                            rem &= rem - 1;
+                let all_ones = chunk.iter().all(|&(_, count)| count == 1);
+                for (slot, &root) in totals.iter_mut().zip(roots) {
+                    let Some(&root_local) = local_of.get(&root) else {
+                        continue;
+                    };
+                    let slice = &bits[root_local * words..(root_local + 1) * words];
+                    if all_ones {
+                        *slot += slice.iter().map(|w| w.count_ones() as usize).sum::<usize>();
+                    } else {
+                        for (word_idx, &word) in slice.iter().enumerate() {
+                            let mut rem = word;
+                            while rem != 0 {
+                                let bit = rem.trailing_zeros() as usize;
+                                *slot += chunk[word_idx * 64 + bit].1;
+                                rem &= rem - 1;
+                            }
                         }
                     }
                 }
