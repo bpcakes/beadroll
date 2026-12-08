@@ -2,9 +2,9 @@ use std::ffi::OsString;
 
 use beadroll_core::event::{Field, status};
 use beadroll_core::id::EventId;
-use beadroll_core::json::{self, Fields, Format, Value};
+use beadroll_core::json::{self, Format, Int, Value};
 use beadroll_core::op::IntegerField;
-use beadroll_core::state::{HydratedIssue, Issue};
+use beadroll_core::state::{EndedClaim, HydratedIssue, Issue, ReopenNote};
 use beadroll_core::text::str_of;
 use beadroll_core::view::{Detail, Merged, icon};
 use beadroll_store::{merged_into_default, view_selecting};
@@ -14,17 +14,43 @@ use super::{
     need_tracker, parse_fields, written,
 };
 
+const HISTORY_SHOWN: usize = 5;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum CommentsView {
+    #[default]
+    All,
+    None,
+}
+
+pub(crate) struct ShowArgs {
+    pub(crate) ids: Vec<OsString>,
+    pub(crate) lookup: Lookup,
+    pub(crate) last_comments: Option<Int>,
+    pub(crate) comments: CommentsView,
+    pub(crate) fields: Vec<OsString>,
+}
+
 pub(crate) struct ShownItem {
     pub(crate) detail: Detail,
+    pub(crate) claim_history: Vec<EndedClaim>,
+    pub(crate) reopen_reason: Option<ReopenNote>,
 }
 
 impl ShownItem {
-    pub(crate) fn from_hydrated(detail: Detail, _hydrated: HydratedIssue<'_>) -> ShownItem {
-        ShownItem { detail }
+    pub(crate) fn from_hydrated(detail: Detail, issue: HydratedIssue<'_>) -> ShownItem {
+        ShownItem {
+            detail,
+            claim_history: issue.claim_history().to_vec(),
+            reopen_reason: issue.reopen_reason().cloned(),
+        }
     }
 
-    pub(crate) fn into_fields(self) -> Fields {
-        self.detail.into_fields()
+    pub(crate) fn into_fields(self) -> beadroll_core::json::Fields {
+        self.detail
+            .into_fields()
+            .with_non_empty("claim_history", self.claim_history)
+            .with_some("reopen_reason", self.reopen_reason)
     }
 
     pub(crate) fn into_value(self) -> Value {
@@ -32,14 +58,13 @@ impl ShownItem {
     }
 }
 
-pub(crate) fn show(
-    ctx: &Context<'_>,
-    ids: &[OsString],
-    fields: &[OsString],
-    lookup: Lookup,
-) -> Result<Outcome, Failure> {
-    let projected = parse_fields(fields, DETAIL_FIELDS)?;
-    let targets = lookup.parse_all(ids)?;
+pub(crate) fn show(ctx: &Context<'_>, args: &ShowArgs) -> Result<Outcome, Failure> {
+    let last_comments = args
+        .last_comments
+        .as_ref()
+        .map(|n| usize::try_from(n.as_i128()).unwrap_or(usize::MAX));
+    let projected = parse_fields(&args.fields, DETAIL_FIELDS)?;
+    let targets = args.lookup.parse_all(&args.ids)?;
     let (st, uids) = view_selecting(ctx.ws, |st| {
         need_tracker(st)?;
         let uids: Vec<EventId> = targets
@@ -64,6 +89,7 @@ pub(crate) fn show(
     for (at, issue) in issues.into_iter().enumerate() {
         let hydrated = issue.hydrated()?;
         let mut detail = details.of(hydrated);
+        trim_comments(&mut detail, args.comments, last_comments);
         if closing[at].is_some() && detail.closed_on.is_some() {
             detail.merged = Some(match merged.next().flatten() {
                 Some(true) => Merged::Yes,
@@ -78,6 +104,20 @@ pub(crate) fn show(
     Ok(Outcome::new(Value::Array(result), lines)
         .projected(projected, ProjectTarget::Root)
         .answered_from(st))
+}
+
+fn trim_comments(detail: &mut Detail, mode: CommentsView, last: Option<usize>) {
+    if mode == CommentsView::None {
+        detail.comments.clear();
+        return;
+    }
+    let Some(keep) = last else {
+        return;
+    };
+    if detail.comments.len() > keep {
+        let drop = detail.comments.len() - keep;
+        detail.comments.drain(..drop);
+    }
 }
 
 fn closing_commit(issue: &Issue) -> Option<String> {
@@ -104,10 +144,56 @@ fn or(value: Option<&Value>, default: &str) -> String {
 
 pub(super) fn lines_of_shown(shown: &ShownItem) -> Vec<Line> {
     let mut lines = summary(&shown.detail);
+    lines.extend(handoffs(shown));
     lines.extend(texts(&shown.detail));
     lines.extend(dependencies(&shown.detail).into_iter().map(Line::from));
     lines.extend(comments(&shown.detail));
     lines.extend(losses(&shown.detail).into_iter().map(Line::from));
+    lines
+}
+
+fn handoffs(shown: &ShownItem) -> Vec<Line> {
+    let mut lines = Vec::new();
+    if let Some(note) = &shown.reopen_reason {
+        let when = head(&note.at(), 16);
+        lines.extend(written(
+            INDENT,
+            &format!("reopened by {} ({when}):", note.by),
+            &note.reason,
+        ));
+    }
+    if shown.claim_history.is_empty() {
+        return lines;
+    }
+    let total = shown.claim_history.len();
+    let skip = total.saturating_sub(HISTORY_SHOWN);
+    if skip > 0 {
+        lines.push(Line::toned(
+            Tone::Dim,
+            format!("  ({skip} earlier claim(s) omitted; `bead show --json` lists all)"),
+        ));
+    }
+    for ended in shown.claim_history.iter().skip(skip) {
+        let when = head(&ended.ended(), 16);
+        let branch = ended
+            .claim
+            .where_
+            .as_deref()
+            .and_then(|place| place.get("branch"))
+            .filter(|b| b.truthy())
+            .map(|b| format!(" on {}", str_of(b)))
+            .unwrap_or_default();
+        let header = format!(
+            "prior claim: {} ({} by {} at {when}{branch})",
+            ended.claim.owner, ended.how, ended.ended_by
+        );
+        match &ended.reason {
+            Some(reason) if !reason.is_empty() => {
+                lines.extend(written(INDENT, &format!("{header}:"), reason));
+            }
+            _ => lines.push(Line::from(format!("{INDENT}{header}"))),
+        }
+    }
     lines
 }
 

@@ -35,6 +35,21 @@ pub(super) fn list_args(ns: &Namespace) -> commands::ListArgs {
     }
 }
 
+pub(super) fn show_args(ns: &Namespace) -> commands::ShowArgs {
+    let comments = if ns.flag("no_comments") {
+        commands::CommentsView::None
+    } else {
+        commands::CommentsView::All
+    };
+    commands::ShowArgs {
+        ids: ns.texts("ids").to_vec(),
+        lookup: lookup(ns),
+        last_comments: ns.int("last_comments").cloned(),
+        comments,
+        fields: ns.texts("fields").to_vec(),
+    }
+}
+
 pub(super) fn blocked_args(ns: &Namespace) -> commands::BlockedArgs {
     let view = if ns.flag("bottlenecks") {
         commands::BlockedView::Bottlenecks
@@ -103,6 +118,20 @@ pub(super) fn tree_args(ns: &Namespace) -> commands::TreeArgs {
 pub(super) fn stats_args(ns: &Namespace) -> commands::StatsArgs {
     commands::StatsArgs {
         root: owned(ns, "root"),
+        lookup: lookup(ns),
+    }
+}
+
+pub(super) fn resolve_args(ns: &Namespace) -> commands::ResolveArgs {
+    commands::ResolveArgs {
+        id: owned(ns, "id").unwrap_or_default(),
+        field: owned(ns, "field"),
+        take: owned(ns, "take"),
+        value: owned(ns, "value"),
+        reason: owned(ns, "reason"),
+        force: ns.flag("force"),
+        network: network(ns),
+        remote: remote(ns),
         lookup: lookup(ns),
     }
 }

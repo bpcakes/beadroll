@@ -7,7 +7,7 @@ use crate::journal::Event;
 use crate::json::Value;
 use crate::op::{Claiming, Ending, IntegerField, OpName};
 use crate::state::{
-    Claim, ClaimEnding, EndedClaim, Issue, LostClaim, Provisional, Target, ValueField,
+    Claim, ClaimEnding, EndedClaim, Issue, LostClaim, Provisional, ReopenNote, Target, ValueField,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,7 +161,7 @@ pub(super) fn close(c: &Ctx<'_>, issue: &mut Issue, ending: &Ending, kind: Endin
             let assignee = issue.get(Field::Assignee).cloned().unwrap_or(Value::Null);
             c.write(issue, ValueField::ASSIGNEE, assignee, &supersede);
         }
-        end_claim(c, issue, kind.ending(), None);
+        end_claim(c, issue, kind.ending(), reason);
     }
     if kind == EndingKind::Close {
         issue.provisional_claims.retain(|p| !c.k.saw_at(c.at, p.id));
@@ -172,12 +172,19 @@ pub(super) fn close(c: &Ctx<'_>, issue: &mut Issue, ending: &Ending, kind: Endin
     true
 }
 
-pub(super) fn reopen(c: &Ctx<'_>, issue: &mut Issue) -> bool {
+pub(super) fn reopen(c: &Ctx<'_>, issue: &mut Issue, reason: Option<&str>) -> bool {
     c.write_status(issue, "open", None, &[]);
     issue.closed_on = None;
+    if let Some(text) = reason.filter(|text| !text.is_empty()) {
+        issue.note_reopen(ReopenNote {
+            event: c.eid,
+            by: c.name(c.who),
+            reason: text.to_owned(),
+        });
+    }
     if let Some(held) = c.claim.filter(|held| c.k.saw_at(c.at, held.id)) {
         let before = assignee_before(issue);
-        end_claim(c, issue, ClaimEnding::Reopen, None);
+        end_claim(c, issue, ClaimEnding::Reopen, reason);
         c.write(issue, ValueField::ASSIGNEE, before, &[held.id]);
     }
     true

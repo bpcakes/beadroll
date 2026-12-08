@@ -22,7 +22,21 @@ const fn filters(limit: &'static str, limit_help: &'static str) -> [ArgSpec; 5] 
 const LIST_FILTERS: [ArgSpec; 5] = filters("50", "at most N issues (default 50; 0 lists all)");
 const READY_FILTERS: [ArgSpec; 5] = filters("0", "at most N issues (default: all)");
 
-pub(in super::super) const SHOW: &[ArgSpec] = &[IDS, FIELDS, BY_UID];
+pub(in super::super) const SHOW: &[ArgSpec] = &[
+    IDS,
+    opt(&["--last-comments"], "last_comments")
+        .non_negative_int(None)
+        .exclusive_group("comments")
+        .metavar("N")
+        .help("keep only the last N comments")
+        .presentation(),
+    flag(&["--no-comments"], "no_comments")
+        .exclusive_group("comments")
+        .help("omit comments")
+        .presentation(),
+    FIELDS,
+    BY_UID,
+];
 
 pub(in super::super) const LIST: &[ArgSpec] = &[
     opt(&["-s", "--status"], "status")

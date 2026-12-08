@@ -1,4 +1,5 @@
 mod blockers;
+mod close_impact;
 mod cycles;
 mod dag;
 mod hierarchy;
@@ -15,6 +16,7 @@ use crate::state::{Edge, HydratedIssue, Issue, Register, State, Texts};
 use crate::time::event_time;
 
 pub use blockers::BlockerLists;
+pub use close_impact::{BeforeClose, CloseImpact};
 pub use cycles::find_cycles;
 pub use hierarchy::{
     HierarchyTree, IssueNeighborhood, NodeMarker, TreeEntry, TreePosition, TreeScope,
@@ -130,6 +132,43 @@ impl State {
             }
         }
         out
+    }
+
+    pub fn status_conflicts(&self, issue: &Issue) -> Vec<Alternative> {
+        let Some(register) = issue.registers().get(Field::Status) else {
+            return Vec::new();
+        };
+        if !split(register) {
+            return Vec::new();
+        }
+        let Some(tags) = register.as_status() else {
+            return Vec::new();
+        };
+        tags.iter()
+            .map(|(event, entry)| {
+                self.alternative(
+                    *event,
+                    entry.status.clone(),
+                    entry.conflict_reason().cloned(),
+                )
+            })
+            .collect()
+    }
+
+    pub fn status_event_reason(&self, issue: HydratedIssue<'_>, event: EventId) -> Option<String> {
+        let raw = issue.as_issue();
+        if let Some(reason) = raw
+            .registers()
+            .get(Field::Status)
+            .and_then(Register::as_status)
+            .and_then(|tags| tags.iter().find(|(id, _)| **id == event))
+            .and_then(|(_, entry)| entry.close_reason.as_ref())
+            .filter(|reason| reason.truthy())
+            .map(crate::text::str_of)
+        {
+            return Some(reason);
+        }
+        raw.reopen_note_for(event).map(|note| note.reason.clone())
     }
 
     pub fn disputed_fields(&self, issue: &Issue) -> Vec<Field> {

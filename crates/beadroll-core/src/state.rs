@@ -33,8 +33,8 @@ pub(crate) use awaiting::AwaitedEntry;
 pub(crate) use awaiting::{Awaiting, named as awaited};
 pub use capabilities::{FullKnowledge, HydratedState, KnowledgeScope, MissingTexts};
 pub use claim::{
-    ActiveHolder, Claim, ClaimEnding, ClaimKind, Ended, EndedClaim, LostClaim, Provisional, Stale,
-    Unconfirmed,
+    ActiveHolder, Claim, ClaimEnding, ClaimKind, Ended, EndedClaim, LostClaim, Provisional,
+    ReopenNote, Stale, Unconfirmed,
 };
 pub use dangling::{Dangling, DanglingIter, DanglingList};
 pub use edges::{DepTags, Deps, Edge, Meta, TagIds, Target, TargetText};

@@ -13,7 +13,7 @@ Find work   ready [ID]               unblocked open issues nobody holds; --sort
             show ID...   context ID  full detail, or full causal bundle
                                      (ancestors, blockers, dependents)
             tree [ID]   stats [ID]   search TEXT   blocked [--bottlenecks]
-            dep tree ID   dep cycles
+            dep tree ID   dep cycles   conflicts   resolve ID
 Do work     claim ID...              take ownership (or: update ID --status
                                      in_progress)
             claim --next [ID]        take the first ready issue and print it in
@@ -80,7 +80,8 @@ Find work
     (ancestors, blockers, dependents)
   tree [ID]   stats [ID]   search TEXT
     blocked [--bottlenecks]
-  dep tree ID   dep cycles
+  dep tree ID   dep cycles   conflicts
+    resolve ID
 Do work
   claim ID...
     take ownership (or: update ID
@@ -166,7 +167,7 @@ Find work   ready [ID]               unblocked open issues nobody holds; --sort 
             list [-s STATUS] [-a]    issues (open ones by default); --parent, --subtree, --mine, -l, -t, -p
             show ID...   context ID  full detail, or full causal bundle (ancestors, blockers, dependents)
             tree [ID]   stats [ID]   search TEXT   blocked [--bottlenecks]
-            dep tree ID   dep cycles
+            dep tree ID   dep cycles   conflicts   resolve ID
 Do work     claim ID...              take ownership (or: update ID --status in_progress)
             claim --next [ID]        take the first ready issue and print it in full; ID: only its subtree
             comments add ID TEXT     record progress and decisions
@@ -219,8 +220,9 @@ repository's tracker, or `bead init` to start one if it has none.
               bead create "title" --parent ID -t task
                                           split off follow-ups
 4. Finish     bead close ID -r "what was done"
-                                          ends your claim and publishes at once
-              bead release ID             hand it back unfinished
+                                          ends your claim, publishes at once,
+                                          and reports what it unblocked
+              bead release ID -r "why"    hand it back unfinished with a note
               bead sync                   catch up: after --offline, after "not
                                           yet published", after a long gap
 
@@ -228,9 +230,8 @@ Rules  Ownership belongs to your agent thread; a new session is a new owner.
        Continue your own earlier work with bead takeover ID -r "same task, new
        session". Never --force or take over someone else's work without a reason
        you have verified.
-       A conflict (two writers, same field) is listed under "conflicts" in show;
-       a write that has seen both sides settles it. --offline claims are
-       provisional, never exclusive.
+       Inspect concurrent conflicts with bead conflicts and settle them with
+       bead resolve ID. --offline claims are provisional, never exclusive.
        Use --json for machine output; errors include structured code, message,
        and recovery hints (details/retryable/hint). Run bead schema --json for
        full machine schemas.
@@ -242,7 +243,7 @@ Errors  Retryable    REMOTE_UNREACHABLE, SYNC_CONFLICT: nothing is lost; retry
                      inspect the damaged attempt file).
         Ownership    ALREADY_CLAIMED, CLAIMED_BY_OTHER, NOT_OWNER,
                      STATUS_CONFLICT: pick another issue, check `bead claims`,
-                     or inspect `bead show ID` and settle disputed status.
+                     or settle with `bead resolve ID`.
         Input & env  USAGE, VALIDATION, ISSUE_NOT_FOUND, CYCLE, NO_WORKSPACE,
                      NOT_INITIALIZED, NO_REMOTE, WORKSPACE_MISMATCH,
                      EXPECTATION_MISMATCH, GIT_ERROR, IO, SYNC_REPO_DAMAGED:
@@ -272,17 +273,17 @@ No tracker here yet (NOT_INITIALIZED): run `bead sync` to fetch this repository'
               bead create "title" --parent ID -t task
                                           split off follow-ups
 4. Finish     bead close ID -r "what was done"
-                                          ends your claim and publishes at once
-              bead release ID             hand it back unfinished
+                                          ends your claim, publishes at once, and reports what it unblocked
+              bead release ID -r "why"    hand it back unfinished with a note
               bead sync                   catch up: after --offline, after "not yet published", after a long gap
 
 Rules  Ownership belongs to your agent thread; a new session is a new owner. Continue your own earlier work with bead takeover ID -r "same task, new session". Never --force or take over someone else's work without a reason you have verified.
-       A conflict (two writers, same field) is listed under "conflicts" in show; a write that has seen both sides settles it. --offline claims are provisional, never exclusive.
+       Inspect concurrent conflicts with bead conflicts and settle them with bead resolve ID. --offline claims are provisional, never exclusive.
        Use --json for machine output; errors include structured code, message, and recovery hints (details/retryable/hint). Run bead schema --json for full machine schemas.
 
 Errors  Retryable    REMOTE_UNREACHABLE, SYNC_CONFLICT: nothing is lost; retry the same command.
         Unresolved   UNRESOLVED: check retryable and hint (`bead sync` when retryable; otherwise follow hint, e.g. `bead claims` or inspect the damaged attempt file).
-        Ownership    ALREADY_CLAIMED, CLAIMED_BY_OTHER, NOT_OWNER, STATUS_CONFLICT: pick another issue, check `bead claims`, or inspect `bead show ID` and settle disputed status.
+        Ownership    ALREADY_CLAIMED, CLAIMED_BY_OTHER, NOT_OWNER, STATUS_CONFLICT: pick another issue, check `bead claims`, or settle with `bead resolve ID`.
         Input & env  USAGE, VALIDATION, ISSUE_NOT_FOUND, CYCLE, NO_WORKSPACE, NOT_INITIALIZED, NO_REMOTE, WORKSPACE_MISMATCH, EXPECTATION_MISMATCH, GIT_ERROR, IO, SYNC_REPO_DAMAGED: follow the message and hint (for SYNC_REPO_DAMAGED, delete sync.git and retry).
         Stop & ask   CONFIG, IDENTITY, KEY_SPACE, MANIFEST_MISSING, FORMAT_UNSUPPORTED, ATTEMPT_FORK, JOURNAL_FORK, REMOTE_DAMAGED, REMOTE_REFUSED: report to a human; retrying will not help.
 exit 0
@@ -302,7 +303,7 @@ Find work   ready [ID]               unblocked open issues nobody holds; --sort
             show ID...   context ID  full detail, or full causal bundle
                                      (ancestors, blockers, dependents)
             tree [ID]   stats [ID]   search TEXT   blocked [--bottlenecks]
-            dep tree ID   dep cycles
+            dep tree ID   dep cycles   conflicts   resolve ID
 Do work     claim ID...              take ownership (or: update ID --status
                                      in_progress)
             claim --next [ID]        take the first ready issue and print it in
@@ -359,7 +360,7 @@ Find work   ready [ID]               unblocked open issues nobody holds; --sort
             show ID...   context ID  full detail, or full causal bundle
                                      (ancestors, blockers, dependents)
             tree [ID]   stats [ID]   search TEXT   blocked [--bottlenecks]
-            dep tree ID   dep cycles
+            dep tree ID   dep cycles   conflicts   resolve ID
 Do work     claim ID...              take ownership (or: update ID --status
                                      in_progress)
             claim --next [ID]        take the first ready issue and print it in
@@ -1170,9 +1171,11 @@ Arguments:
   <ID>...  issue ids, in full or without the prefix
 
 Options:
-      --fields <FIELDS>  keep only these JSON fields (repeat or use commas)
-      --by-uid           resolve every issue argument by UID rather than key
-  -h, --help             Print help
+      --last-comments <N>  keep only the last N comments
+      --no-comments        omit comments
+      --fields <FIELDS>    keep only these JSON fields (repeat or use commas)
+      --by-uid             resolve every issue argument by UID rather than key
+  -h, --help               Print help
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
@@ -1191,9 +1194,11 @@ Arguments:
   <ID>...  issue ids, in full or without the prefix
 
 Options:
-      --fields <FIELDS>  keep only these JSON fields (repeat or use commas)
-      --by-uid           resolve every issue argument by UID rather than key
-  -h, --help             Print help
+      --last-comments <N>  keep only the last N comments
+      --no-comments        omit comments
+      --fields <FIELDS>    keep only these JSON fields (repeat or use commas)
+      --by-uid             resolve every issue argument by UID rather than key
+  -h, --help               Print help
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
@@ -1739,6 +1744,98 @@ Global options:
 
 forms:  comments [list] ISSUE        its comments
         comments add ISSUE TEXT ...  record one; or its text from -m or -f
+exit 0
+
+$ bead conflicts --help
+list unresolved concurrent field conflicts
+
+Usage: bead conflicts [OPTIONS]
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --json          machine output: one JSON document; an error as {"error":
+                      {"code", "message", "retryable", "hint"}} on stderr
+      --actor <NAME>  the name to record and hold claims as
+      --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
+                      or never
+exit 0
+
+$ bead help conflicts
+list unresolved concurrent field conflicts
+
+Usage: bead conflicts [OPTIONS]
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --json          machine output: one JSON document; an error as {"error":
+                      {"code", "message", "retryable", "hint"}} on stderr
+      --actor <NAME>  the name to record and hold claims as
+      --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
+                      or never
+exit 0
+
+$ bead resolve --help
+settle a concurrent field conflict
+
+Usage: bead resolve [OPTIONS] <ID>
+
+Arguments:
+  <ID>  the conflicted issue to settle
+
+Options:
+      --field <FIELD>    which disputed field to settle (optional when only one
+                         is disputed)
+      --take <EVENT>     adopt the value from this conflicting event id (or
+                         unique prefix)
+      --value <VALUE>    settle the field to an explicit value
+  -r, --reason <REASON>  close or reopen reason when settling status
+      --force            settle status even if someone else holds the claim
+      --by-uid           resolve every issue argument by UID rather than key
+      --offline          record locally only; the next sync or online command
+                         publishes it
+      --remote <REMOTE>  coordination remote (name or URL) for this call
+  -h, --help             Print help
+
+Global options:
+      --json          machine output: one JSON document; an error as {"error":
+                      {"code", "message", "retryable", "hint"}} on stderr
+      --actor <NAME>  the name to record and hold claims as
+      --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
+                      or never
+exit 0
+
+$ bead help resolve
+settle a concurrent field conflict
+
+Usage: bead resolve [OPTIONS] <ID>
+
+Arguments:
+  <ID>  the conflicted issue to settle
+
+Options:
+      --field <FIELD>    which disputed field to settle (optional when only one
+                         is disputed)
+      --take <EVENT>     adopt the value from this conflicting event id (or
+                         unique prefix)
+      --value <VALUE>    settle the field to an explicit value
+  -r, --reason <REASON>  close or reopen reason when settling status
+      --force            settle status even if someone else holds the claim
+      --by-uid           resolve every issue argument by UID rather than key
+      --offline          record locally only; the next sync or online command
+                         publishes it
+      --remote <REMOTE>  coordination remote (name or URL) for this call
+  -h, --help             Print help
+
+Global options:
+      --json          machine output: one JSON document; an error as {"error":
+                      {"code", "message", "retryable", "hint"}} on stderr
+      --actor <NAME>  the name to record and hold claims as
+      --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
+                      or never
 exit 0
 
 $ bead lint --help
@@ -2354,7 +2451,8 @@ Find work
     (ancestors, blockers, dependents)
   tree [ID]   stats [ID]   search TEXT
     blocked [--bottlenecks]
-  dep tree ID   dep cycles
+  dep tree ID   dep cycles   conflicts
+    resolve ID
 Do work
   claim ID...
     take ownership (or: update ID

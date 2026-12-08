@@ -22,8 +22,8 @@ use std::sync::Arc;
 
 use args::{
     blocked_args, claim_args, comment_args, context_args, create_args, import_mode, init_args,
-    list_args, lookup, network, ownership_args, ready_args, remote, search_args, stats_args,
-    sync_expected, transition_args, tree_args, update_args,
+    list_args, lookup, network, ownership_args, ready_args, remote, resolve_args, search_args,
+    show_args, stats_args, sync_expected, transition_args, tree_args, update_args,
 };
 use beadroll_core::code::Code;
 use beadroll_core::json::{self, Format, Value};
@@ -356,7 +356,7 @@ fn dispatch(ctx: &Context<'_>, ns: &Namespace) -> Result<Dispatched, Failure> {
         "close" => commands::transition(ctx, Transition::Close, &transition_args(ns))?,
         "reopen" => commands::transition(ctx, Transition::Reopen, &transition_args(ns))?,
         "delete" => commands::transition(ctx, Transition::Delete, &transition_args(ns))?,
-        "show" => commands::show(ctx, ns.texts("ids"), ns.texts("fields"), lookup(ns))?,
+        "show" => commands::show(ctx, &show_args(ns))?,
         "context" => commands::context(ctx, &context_args(ns))?,
         "list" => commands::list(ctx, &list_args(ns))?,
         "ready" => commands::ready(ctx, &ready_args(ns))?,
@@ -376,6 +376,8 @@ fn dispatch(ctx: &Context<'_>, ns: &Namespace) -> Result<Dispatched, Failure> {
             lookup(ns),
         )?,
         "comments" => commands::comments(ctx, &comment_args(ns))?,
+        "conflicts" => commands::conflicts(ctx)?,
+        "resolve" => commands::resolve_conflict(ctx, &resolve_args(ns))?,
         "lint" => commands::lint(ctx)?,
         "sync" => commands::sync(ctx, remote.as_ref(), &sync_expected(ns))?,
         "log" => commands::log(ctx, ns.text("key"), ns.int("limit"), lookup(ns))?,

@@ -53,8 +53,7 @@ impl ErrorGroup {
                  e.g. `bead claims` or inspect the damaged attempt file)."
             }
             ErrorGroup::Ownership => {
-                "pick another issue, check `bead claims`, or inspect `bead show ID` and settle \
-                 disputed status."
+                "pick another issue, check `bead claims`, or settle with `bead resolve ID`."
             }
             ErrorGroup::InputAndEnv => {
                 "follow the message and hint (for SYNC_REPO_DAMAGED, delete sync.git and retry)."
@@ -174,7 +173,7 @@ const STATUS_CONFLICT: CodeSpec = ownership(
     RetryPolicy::Never,
     3,
     "two machines set different statuses concurrently",
-    "inspect with `bead show ID` and write the intended status after seeing both sides",
+    "inspect with `bead conflicts` or `bead show ID` and settle with `bead resolve ID`",
 );
 const REMOTE_UNREACHABLE: CodeSpec = retryable(
     Code::RemoteUnreachable,

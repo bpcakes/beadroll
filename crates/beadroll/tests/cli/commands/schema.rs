@@ -138,17 +138,23 @@ fn schema_unresolved_guides_retryable_hint_and_claims() {
         .iter()
         .filter_map(Json::as_str)
         .collect();
-    assert_eq!(show_fields, beadroll_core::view::Detail::FIELD_NAMES);
+    let expected_show_fields: Vec<&str> = beadroll_core::view::Detail::FIELD_NAMES
+        .iter()
+        .copied()
+        .chain(["claim_history", "reopen_reason"])
+        .collect();
+    assert_eq!(show_fields, expected_show_fields);
 }
 
 #[test]
-fn schema_recap_marks_advance_flags_exclusive_and_cli_rejects_both() {
+fn schema_resolve_marks_take_and_value_exclusive_and_cli_rejects_both() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
+    let key = create(&a, &["Any issue"]);
 
-    let schema = a.bead(["schema", "recap"]).unwrap();
+    let schema = a.bead(["schema", "resolve"]).unwrap();
     let options = schema["commands"][0]["args"].as_array().unwrap();
-    for flag in ["--advance", "--no-advance"] {
+    for flag in ["--take", "--value"] {
         let entry = options
             .iter()
             .find(|opt| {
@@ -156,7 +162,7 @@ fn schema_recap_marks_advance_flags_exclusive_and_cli_rejects_both() {
                     .as_array()
                     .is_some_and(|flags| flags.iter().any(|f| f.as_str() == Some(flag)))
             })
-            .unwrap_or_else(|| panic!("missing {flag} in recap schema: {schema:?}"));
+            .unwrap_or_else(|| panic!("missing {flag} in resolve schema: {schema:?}"));
         assert_eq!(
             entry["exclusive"],
             Json::Bool(true),
@@ -164,7 +170,7 @@ fn schema_recap_marks_advance_flags_exclusive_and_cli_rejects_both() {
         );
     }
 
-    let both = a.run(["recap", "--advance", "--no-advance", "--json"]);
+    let both = a.run(["resolve", &key, "--take", "abc", "--value", "def", "--json"]);
     assert_eq!(both.returncode(), 2, "{}", both.stderr);
     assert_eq!(code(&both), "USAGE");
 }
@@ -200,7 +206,6 @@ fn schema_takeover_marks_reason_required_while_missing_reason_returns_validation
     assert_eq!(missing.returncode(), 1, "{}", missing.stderr);
     assert_eq!(code(&missing), "VALIDATION");
 }
-
 #[test]
 fn fields_projects_list_and_show_json_outputs() {
     let sandbox = crate::sandbox();
@@ -221,7 +226,6 @@ fn fields_projects_list_and_show_json_outputs() {
     let optional = a.bead(["list", "--fields", "id,assignee,branch"]).unwrap();
     assert_eq!(optional["issues"][0]["id"].as_str(), Some(key.as_str()));
 }
-
 fn referenced_bead_commands(text: &str) -> Vec<&str> {
     let mut commands = Vec::new();
     let mut rest = text;

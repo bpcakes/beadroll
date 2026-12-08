@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use beadroll_store::Configuration;
-use beadroll_sync::NetworkMode;
+use beadroll_sync::{ExchangeOutcome, NetworkMode};
 use beadroll_test_support::Gate;
 
 use super::{Published, after_releasing, publish_first};
@@ -85,7 +85,12 @@ fn an_exchange_lets_go_of_what_the_write_held_before_it_reads_a_state() {
     );
     assert_eq!(ws.settings.failpoints.hits("projection.read"), 1);
     assert!(
-        matches!(published, Published::Exchanged { warning: None }),
+        matches!(
+            published,
+            Published::Exchanged {
+                outcome: ExchangeOutcome::Synchronized
+            }
+        ),
         "published"
     );
     assert_eq!(freed.load(Ordering::SeqCst), 1, "and not again");

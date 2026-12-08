@@ -6,8 +6,8 @@ use crate::commands::{
 };
 use args::{
     BLOCKED, CLAIM, CLOSE, COMMENTS, CONTEXT, CREATE, DEP, EXPORT, HELP, IMPORT, INIT, LIST, LOG,
-    MACHINES, READY, RECAP, RELEASE, SCHEMA, SEARCH, SHOW, STATS, SYNC, TAKEOVER, TRANSITION, TREE,
-    UPDATE,
+    MACHINES, READY, RECAP, RELEASE, RESOLVE, SCHEMA, SEARCH, SHOW, STATS, SYNC, TAKEOVER,
+    TRANSITION, TREE, UPDATE,
 };
 
 mod args;
@@ -290,7 +290,7 @@ impl CommandSpec {
     }
 }
 
-pub(crate) const COMMANDS: [CommandSpec; 33] = [
+pub(crate) const COMMANDS: [CommandSpec; 35] = [
     command("init", "create the tracker for this repository", INIT),
     command("import", "import a Beads JSONL export", IMPORT),
     command("export", "write Beads-compatible JSONL", EXPORT),
@@ -369,6 +369,12 @@ pub(crate) const COMMANDS: [CommandSpec; 33] = [
         COMMENTS,
     )
     .epilog(texts::COMMENTS_EPILOG),
+    command(
+        "conflicts",
+        "list unresolved concurrent field conflicts",
+        &[],
+    ),
+    command("resolve", "settle a concurrent field conflict", RESOLVE),
     command("lint", "open work items without acceptance criteria", &[]),
     command(
         "sync",
