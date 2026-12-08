@@ -140,8 +140,8 @@ pub(crate) fn blocked(ctx: &Context<'_>, args: &BlockedArgs) -> Result<Outcome, 
 
 fn bottlenecks(st: beadroll_core::state::State, scope: Option<&BTreeSet<EventId>>) -> Outcome {
     let (result, lines) = {
-        let leverage = st.leverage();
-        let found = leverage.bottlenecks(scope);
+        let readiness = st.readiness();
+        let found = st.bottlenecks(&readiness, scope);
         let mut result = Vec::with_capacity(found.len());
         let mut lines = Vec::with_capacity(found.len());
         for entry in found {
@@ -161,7 +161,7 @@ fn bottlenecks(st: beadroll_core::state::State, scope: Option<&BTreeSet<EventId>
             );
             result.push(Value::from(BottleneckItem {
                 brief: st.brief(entry.blocker),
-                effective_priority: leverage.effective_priority(entry.blocker).to_value(),
+                effective_priority: entry.effective_priority.to_value(),
                 blocks_count: count,
                 blocked_ids,
             }));
@@ -454,9 +454,7 @@ pub(crate) fn lint(ctx: &Context<'_>) -> Result<Outcome, Failure> {
     need_tracker(&st)?;
     let mut missing = Vec::new();
     for issue in st.issues() {
-        if DONE.contains(&issue.status())
-            || !matches!(issue.issue_type(), "task" | "bug" | "feature")
-        {
+        if !st.needs_acceptance_criteria(issue) {
             continue;
         }
         let issue = issue.hydrated()?;

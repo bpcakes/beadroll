@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 
-use beadroll_core::event::{DONE, Field, STATUSES};
+use beadroll_core::event::{Field, STATUSES};
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Int, Object, Value};
 use beadroll_core::query::{Edges, EpicProgress, Readiness};
@@ -59,7 +59,7 @@ pub(crate) fn stats(ctx: &Context<'_>, args: &StatsArgs) -> Result<Outcome, Fail
             allowed
                 .as_ref()
                 .is_none_or(|set| set.contains(&issue.uid()))
-                && checks_acceptance(&outline, issue)
+                && outline.needs_acceptance_criteria(issue)
         })
         .map(Issue::uid)
         .collect();
@@ -175,14 +175,8 @@ fn tally_stats(
     })
 }
 
-fn checks_acceptance(st: &State, issue: &Issue) -> bool {
-    !st.is_done(issue)
-        && !DONE.contains(&issue.status())
-        && matches!(issue.issue_type(), "task" | "bug" | "feature")
-}
-
 fn missing_ac(st: &State, issue: &Issue) -> Result<bool, Failure> {
-    if !checks_acceptance(st, issue) {
+    if !st.needs_acceptance_criteria(issue) {
         return Ok(false);
     }
     let hydrated = issue.hydrated()?;

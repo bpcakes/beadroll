@@ -1,29 +1,18 @@
-mod progress;
-
-use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 
 use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Int, Value};
-use beadroll_core::query::BlockerLists;
+pub(crate) use beadroll_core::query::TreeScope;
+use beadroll_core::query::{NodeMarker, TreeEntry, TreePosition};
 use beadroll_core::state::{Issue, State};
 use beadroll_core::view::icon;
 use beadroll_store::view_outline;
-
-use self::progress::ProgressCache;
 
 use super::{
     Context, Failure, Line, Lookup, Outcome, OutputMode, Tone, need_tracker, parse_fields,
     project_value,
 };
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum TreeScope {
-    #[default]
-    Open,
-    All,
-}
 
 pub(crate) struct TreeArgs {
     pub(crate) root: Option<OsString>,
@@ -86,6 +75,12 @@ impl From<TreeNode> for Value {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Guide {
+    Blank,
+    Vertical,
+}
+
 pub(crate) fn tree(ctx: &Context<'_>, args: &TreeArgs) -> Result<Outcome, Failure> {
     let projected = parse_fields(&args.fields)?;
     let max_depth = match args.depth.as_ref() {
@@ -98,35 +93,17 @@ pub(crate) fn tree(ctx: &Context<'_>, args: &TreeArgs) -> Result<Outcome, Failur
     let root_ref = args.lookup.parse_optional(args.root.as_deref())?;
     let st = view_outline(ctx.ws)?;
     need_tracker(&st)?;
-    let rooted = root_ref.is_some();
-    let roots: Vec<&Issue> = match root_ref {
-        Some(target) => vec![target.resolve(&st)?],
-        None => root_issues(&st, args.scope),
+    let root_uid = match root_ref {
+        Some(target) => Some(target.resolve(&st)?.uid()),
+        None => None,
     };
-    let lists = if rooted || max_depth.is_some() {
-        let shown = collect_shown(&st, &roots, args.scope, max_depth);
-        st.blocker_lists_for(&shown)
-    } else {
-        st.blocker_lists()
-    };
-    let mut lines = Vec::new();
-    let mut nodes = Vec::new();
-    let mut root_ids = Vec::with_capacity(roots.len());
-    let mut walker = Walker {
-        st: &st,
-        lists: &lists,
-        progress: ProgressCache::new(&st),
-        scope: args.scope,
-        output: ctx.output,
-        max_depth,
-        expanded: HashMap::new(),
-        lines: &mut lines,
-        nodes: &mut nodes,
-    };
-    for root in roots {
-        root_ids.push(root.key().to_owned());
-        walker.walk_root(root);
-    }
+    let hierarchy = st.hierarchy_tree(root_uid, args.scope, max_depth);
+    let root_ids: Vec<String> = hierarchy
+        .roots
+        .iter()
+        .map(|issue| issue.key().to_owned())
+        .collect();
+    let (nodes, mut lines) = format_entries(&st, &hierarchy.entries, ctx.output);
     if ctx.output == OutputMode::Human && lines.is_empty() {
         lines.push("No issues".into());
     }
@@ -141,159 +118,40 @@ pub(crate) fn tree(ctx: &Context<'_>, args: &TreeArgs) -> Result<Outcome, Failur
     Ok(Outcome::new(result, lines).answered_from(st))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Position {
-    Root,
-    Middle,
-    Last,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Guide {
-    Blank,
-    Vertical,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum NodeMarker {
-    Normal,
-    Cycle,
-    Shared,
-}
-
-enum WalkStep<'a> {
-    Enter {
-        issue: &'a Issue,
-        parent: Option<&'a str>,
-        depth: usize,
-        guides: Vec<Guide>,
-        position: Position,
-    },
-    Exit(EventId),
-}
-
-struct Walker<'a> {
-    st: &'a State,
-    lists: &'a BlockerLists<'a>,
-    progress: ProgressCache<'a>,
-    scope: TreeScope,
+fn format_entries(
+    st: &State,
+    entries: &[TreeEntry<'_>],
     output: OutputMode,
-    max_depth: Option<usize>,
-    expanded: HashMap<EventId, usize>,
-    lines: &'a mut Vec<Line>,
-    nodes: &'a mut Vec<Value>,
-}
-
-impl<'a> Walker<'a> {
-    fn walk_root(&mut self, root: &'a Issue) {
-        let mut trail = HashSet::new();
-        let mut stack = vec![WalkStep::Enter {
-            issue: root,
-            parent: None,
-            depth: 0,
-            guides: Vec::new(),
-            position: Position::Root,
-        }];
-        while let Some(step) = stack.pop() {
-            match step {
-                WalkStep::Exit(uid) => {
-                    trail.remove(&uid);
-                }
-                WalkStep::Enter {
-                    issue,
-                    parent,
-                    depth,
-                    guides,
-                    position,
-                } => {
-                    let uid = issue.uid();
-                    let remaining = self
-                        .max_depth
-                        .map_or(usize::MAX, |cap| cap.saturating_sub(depth));
-                    let marker = if trail.contains(&uid) {
-                        NodeMarker::Cycle
-                    } else if self
-                        .expanded
-                        .get(&uid)
-                        .is_some_and(|&prev| prev >= remaining)
-                    {
-                        NodeMarker::Shared
-                    } else {
-                        NodeMarker::Normal
-                    };
-                    self.emit(issue, parent, depth, &guides, position, marker);
-                    if marker != NodeMarker::Normal || remaining == 0 {
-                        continue;
-                    }
-                    let children = visible_children(self.st, uid, self.scope);
-                    if children.is_empty() {
-                        continue;
-                    }
-                    self.expanded.insert(uid, remaining);
-                    trail.insert(uid);
-                    stack.push(WalkStep::Exit(uid));
-                    let next_guides = if self.output == OutputMode::Human {
-                        let mut next = guides;
-                        match position {
-                            Position::Root => {}
-                            Position::Middle => next.push(Guide::Vertical),
-                            Position::Last => next.push(Guide::Blank),
-                        }
-                        next
-                    } else {
-                        Vec::new()
-                    };
-                    let last = children.len().saturating_sub(1);
-                    for (index, child) in children.into_iter().enumerate().rev() {
-                        let pos = if index == last {
-                            Position::Last
-                        } else {
-                            Position::Middle
-                        };
-                        stack.push(WalkStep::Enter {
-                            issue: child,
-                            parent: Some(issue.key()),
-                            depth: depth + 1,
-                            guides: if self.output == OutputMode::Human {
-                                next_guides.clone()
-                            } else {
-                                Vec::new()
-                            },
-                            position: pos,
-                        });
-                    }
-                }
-            }
-        }
-    }
-
-    fn emit(
-        &mut self,
-        issue: &'a Issue,
-        parent: Option<&str>,
-        depth: usize,
-        guides: &[Guide],
-        position: Position,
-        marker: NodeMarker,
-    ) {
-        let open_blockers: Vec<&Issue> = if self.st.is_done(issue) {
-            Vec::new()
-        } else {
-            self.lists.of(issue)
-        };
-        let blockers: Vec<String> = open_blockers.iter().map(|b| b.key().to_owned()).collect();
-        let (done, total) = self.progress.of(issue.uid());
+) -> (Vec<Value>, Vec<Line>) {
+    let mut nodes = Vec::with_capacity(entries.len());
+    let mut lines = Vec::new();
+    let mut guides: Vec<Guide> = Vec::new();
+    for entry in entries {
+        let issue = entry.issue;
+        let blockers: Vec<String> = entry
+            .open_blockers
+            .iter()
+            .map(|b| b.key().to_owned())
+            .collect();
         let claim_owner = issue.claim().map(|c| c.owner.to_string());
         let branch = issue
             .where_()
             .and_then(|p| p.get("branch"))
             .filter(|b| b.truthy())
             .map(beadroll_core::text::str_of);
-        if self.output == OutputMode::Human {
+        if output == OutputMode::Human {
+            guides.truncate(entry.depth.saturating_sub(1));
+            let prefix = branch_prefix(&guides, entry.position);
+            match entry.position {
+                TreePosition::Root => {}
+                TreePosition::Middle => guides.push(Guide::Vertical),
+                TreePosition::Last => guides.push(Guide::Blank),
+            }
             let epic_blockers: Vec<String>;
             let shown_blockers: &[String] = if issue.issue_type() == "epic" {
-                let children = self.st.children(issue.uid());
-                epic_blockers = open_blockers
+                let children = st.children(issue.uid());
+                epic_blockers = entry
+                    .open_blockers
                     .iter()
                     .filter(|b| !children.contains(&b.uid()))
                     .map(|b| b.key().to_owned())
@@ -302,38 +160,38 @@ impl<'a> Walker<'a> {
             } else {
                 &blockers
             };
-            let prefix = branch_prefix(guides, position);
-            self.lines.push(render_line(
+            lines.push(render_line(
                 &prefix,
                 issue,
-                (done, total),
+                (entry.children_done, entry.children_total),
                 claim_owner.as_deref(),
                 branch.as_deref(),
                 shown_blockers,
-                marker,
+                entry.marker,
             ));
         }
-        self.nodes.push(Value::from(TreeNode {
+        nodes.push(Value::from(TreeNode {
             id: issue.key().to_owned(),
             uid: issue.uid(),
             title: issue.title().to_owned(),
             status: issue.status().to_owned(),
             priority: issue.priority().to_value(),
             issue_type: issue.issue_type().to_owned(),
-            depth,
-            parent: parent.map(str::to_owned),
+            depth: entry.depth,
+            parent: entry.parent.map(|p| p.key().to_owned()),
             blocked: !blockers.is_empty(),
             blocked_by: blockers,
             claim_owner,
             branch,
-            children_done: done,
-            children_total: total,
-            marker,
+            children_done: entry.children_done,
+            children_total: entry.children_total,
+            marker: entry.marker,
         }));
     }
+    (nodes, lines)
 }
 
-fn branch_prefix(guides: &[Guide], position: Position) -> String {
+fn branch_prefix(guides: &[Guide], position: TreePosition) -> String {
     let mut prefix = String::new();
     for &guide in guides {
         prefix.push_str(match guide {
@@ -342,9 +200,9 @@ fn branch_prefix(guides: &[Guide], position: Position) -> String {
         });
     }
     match position {
-        Position::Root => {}
-        Position::Middle => prefix.push_str("├── "),
-        Position::Last => prefix.push_str("└── "),
+        TreePosition::Root => {}
+        TreePosition::Middle => prefix.push_str("├── "),
+        TreePosition::Last => prefix.push_str("└── "),
     }
     prefix
 }
@@ -391,154 +249,4 @@ fn render_line(
         }
     }
     line
-}
-
-fn root_issues(st: &State, scope: TreeScope) -> Vec<&Issue> {
-    let mut visible: Vec<&Issue> = st
-        .issues()
-        .filter(|i| scope == TreeScope::All || !st.is_done(i))
-        .collect();
-    beadroll_core::query::sort_for_listing(&mut visible);
-    let rank: HashMap<EventId, usize> = visible
-        .iter()
-        .enumerate()
-        .map(|(at, issue)| (issue.uid(), at))
-        .collect();
-    let mut roots: Vec<&Issue> = visible
-        .iter()
-        .copied()
-        .filter(|i| !st.parents_of(i).iter().any(|p| rank.contains_key(&p.uid())))
-        .collect();
-    let mut covered = HashSet::new();
-    for &root in &roots {
-        mark_reachable(st, root.uid(), &rank, &mut covered);
-    }
-    if covered.len() < visible.len() {
-        roots.extend(source_cycle_roots(st, &visible, &covered));
-    }
-    roots
-}
-
-fn source_cycle_roots<'a>(
-    st: &'a State,
-    visible: &[&'a Issue],
-    covered: &HashSet<EventId>,
-) -> Vec<&'a Issue> {
-    let uncovered: Vec<&'a Issue> = visible
-        .iter()
-        .copied()
-        .filter(|issue| !covered.contains(&issue.uid()))
-        .collect();
-    let local: HashMap<EventId, usize> = uncovered
-        .iter()
-        .enumerate()
-        .map(|(at, issue)| (issue.uid(), at))
-        .collect();
-    let edges: Vec<Vec<usize>> = uncovered
-        .iter()
-        .map(|issue| {
-            st.children(issue.uid())
-                .iter()
-                .filter_map(|child| local.get(child).copied())
-                .collect()
-        })
-        .collect();
-    let indices: Vec<usize> = (0..uncovered.len()).collect();
-    let mut sccs = beadroll_core::query::strongly_connected(&indices, &|&at| edges[at].clone());
-    let mut comp = vec![usize::MAX; uncovered.len()];
-    for (scc_idx, members) in sccs.iter().enumerate() {
-        for &node in members {
-            comp[node] = scc_idx;
-        }
-    }
-    for (node, slot) in comp.iter_mut().enumerate() {
-        if *slot == usize::MAX {
-            *slot = sccs.len();
-            sccs.push(vec![node]);
-        }
-    }
-    let mut has_incoming = vec![false; sccs.len()];
-    for (from, targets) in edges.iter().enumerate() {
-        for &to in targets {
-            if comp[from] != comp[to] {
-                has_incoming[comp[to]] = true;
-            }
-        }
-    }
-    let mut chosen: Vec<usize> = sccs
-        .iter()
-        .enumerate()
-        .filter(|&(idx, _)| !has_incoming[idx])
-        .filter_map(|(_, members)| members.iter().copied().min())
-        .collect();
-    chosen.sort_unstable();
-    chosen.into_iter().map(|idx| uncovered[idx]).collect()
-}
-
-fn mark_reachable(
-    st: &State,
-    start: EventId,
-    visible: &HashMap<EventId, usize>,
-    covered: &mut HashSet<EventId>,
-) {
-    if !covered.insert(start) {
-        return;
-    }
-    let mut queue = VecDeque::from([start]);
-    while let Some(uid) = queue.pop_front() {
-        for &child in st.children(uid) {
-            if visible.contains_key(&child) && covered.insert(child) {
-                queue.push_back(child);
-            }
-        }
-    }
-}
-
-fn visible_children(st: &State, uid: EventId, scope: TreeScope) -> Vec<&Issue> {
-    let mut children: Vec<&Issue> = st
-        .children(uid)
-        .iter()
-        .filter_map(|child| st.issue(*child))
-        .filter(|child| scope == TreeScope::All || !st.is_done(child))
-        .collect();
-    beadroll_core::query::sort_for_listing(&mut children);
-    children
-}
-
-fn collect_shown<'a>(
-    st: &'a State,
-    roots: &[&'a Issue],
-    scope: TreeScope,
-    max_depth: Option<usize>,
-) -> Vec<&'a Issue> {
-    let mut shown: Vec<&'a Issue> = Vec::new();
-    let mut seen: HashSet<EventId> = HashSet::new();
-    let mut queue: VecDeque<(&'a Issue, usize)> = VecDeque::new();
-    for &root in roots {
-        if seen.insert(root.uid()) {
-            shown.push(root);
-            if max_depth != Some(0) {
-                queue.push_back((root, 0));
-            }
-        }
-    }
-    while let Some((issue, depth)) = queue.pop_front() {
-        let next_depth = depth + 1;
-        let expand_more = max_depth.is_none_or(|cap| next_depth < cap);
-        for &child_uid in st.children(issue.uid()) {
-            let Some(child) = st.issue(child_uid) else {
-                continue;
-            };
-            if scope != TreeScope::All && st.is_done(child) {
-                continue;
-            }
-            if seen.insert(child_uid) {
-                shown.push(child);
-                if expand_more {
-                    queue.push_back((child, next_depth));
-                }
-            }
-        }
-    }
-    shown
 }

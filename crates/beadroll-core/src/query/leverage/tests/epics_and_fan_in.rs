@@ -1,4 +1,4 @@
-use super::super::graph::{build_relay_graph, compute_dag_metrics_with_cap};
+use super::super::graph::build_relay_graph;
 use super::*;
 
 #[test]
@@ -25,35 +25,24 @@ fn striped_reach_handles_source_only_fan_in_roots_accurately() {
 
     let st = b.build();
     let graph = build_relay_graph(&st);
-    let exact = compute_dag_metrics_with_cap(&graph.active, &graph.edges, usize::MAX);
-    let fallback = compute_dag_metrics_with_cap(&graph.active, &graph.edges, 0);
-    let exact_counts = exact.unblocks_transitive.expect("bitset active");
-    let reach = fallback.fallback.expect("fallback active");
+    let exact_counts = oracle_transitive_counts(graph.active.len(), &graph.edges);
+    let lev = st.leverage();
 
-    let upstream_idx = graph
-        .active
-        .iter()
-        .position(|issue| issue.key() == "ex-up")
-        .expect("upstream present");
-    let first_idx = graph
-        .active
-        .iter()
-        .position(|issue| issue.key() == "ex-src-00")
-        .expect("first source present");
+    let upstream_issue = st.resolve("ex-up").unwrap();
+    let first_issue = st.resolve("ex-src-00").unwrap();
     assert_eq!(
-        exact_counts[upstream_idx],
-        exact_counts[first_idx] + 1,
+        lev.of(upstream_issue).unblocks_transitive,
+        lev.of(first_issue).unblocks_transitive + 1,
         "upstream must reach ex-src-00 and its downstream targets"
     );
 
-    let all_nodes: Vec<usize> = (0..graph.active.len()).collect();
-    let batched = reach.counts_for_nodes(&all_nodes);
-    for idx in 0..graph.active.len() {
+    let batched = lev.metrics_for(&graph.active);
+    for (idx, issue) in graph.active.iter().enumerate() {
         assert_eq!(
-            batched.get(&idx).copied(),
+            batched.get(&issue.uid()).map(|m| m.unblocks_transitive),
             Some(exact_counts[idx]),
             "fan-in mismatch for {}",
-            graph.active[idx].key()
+            issue.key()
         );
     }
 }
@@ -188,5 +177,38 @@ fn diamond_chain_epics_with_chords_match_direct_epic_progress() {
             "diamond-chain epic progress mismatch for {}",
             epic.id
         );
+    }
+}
+
+#[test]
+fn two_wide_diamond_ladder_epics_match_direct_epic_progress() {
+    let mut b = Builder::new();
+    let layers = 20usize;
+    let mut pairs = Vec::new();
+    for layer in 0..layers {
+        let l = b.create(&format!("ex-wl{layer:02}"), "epic", 1);
+        let r = b.create(&format!("ex-wr{layer:02}"), "epic", 1);
+        pairs.push((l, r));
+    }
+    for layer in 0..(layers - 1) {
+        let (l, r) = &pairs[layer];
+        let (nl, nr) = &pairs[layer + 1];
+        b.parent(nl, l);
+        b.parent(nr, l);
+        b.parent(nl, r);
+        b.parent(nr, r);
+    }
+    let leaf = b.create("ex-wleaf", "task", 2);
+    b.parent(&leaf, &pairs[layers - 1].0);
+    b.parent(&leaf, &pairs[layers - 1].1);
+    b.close(&leaf);
+
+    let st = b.build();
+    let readiness = st.readiness();
+    let epics = st.epic_progress(&readiness, None);
+    assert_eq!(epics.len(), layers * 2);
+    for epic in &epics {
+        let direct = st.epic_progress_of(epic.uid, &readiness).unwrap();
+        assert_eq!(epic, &direct, "two-wide ladder mismatch for {}", epic.id);
     }
 }

@@ -292,7 +292,7 @@ pub(crate) fn list(ctx: &Context<'_>, args: &ListArgs) -> Result<Outcome, Failur
         .filter(|i| beneath.as_ref().is_none_or(|set| set.contains(&i.uid())))
         .filter(|i| args.conflicted == ConflictedMode::Any || !st.disputed_fields(i).is_empty())
         .collect();
-    sort_items(&st, &mut items, sort);
+    sort_items(&st, None, &mut items, sort);
     let total = items.len();
     let limit = &args.filters.limit;
     let (shown, left_out, offset) = slice_window(items, &args.offset, limit);
@@ -411,7 +411,7 @@ pub(crate) fn ready_in<'s>(
         ..build_filters(&[], args, None, &[], Lookup::Key)?
     };
     let contested = if args.uncontested == UncontestedMode::Uncontested {
-        contested_members(st, me)
+        st.contested_descendants(|owner| me.is_none_or(|own| !own.is(owner)))
     } else {
         HashSet::new()
     };
@@ -425,7 +425,7 @@ pub(crate) fn ready_in<'s>(
             .filter(|i| !contested.contains(&i.uid()))
             .collect()
     };
-    let metrics = sort_items(st, &mut items, sort);
+    let metrics = sort_items(st, Some(&held), &mut items, sort);
     let otherwise = NothingReady {
         st,
         held,
@@ -442,6 +442,7 @@ pub(crate) fn ready_in<'s>(
 
 fn sort_items(
     st: &State,
+    readiness: Option<&Readiness<'_>>,
     items: &mut [&Issue],
     sort: SortOrder,
 ) -> Option<HashMap<EventId, IssueLeverage>> {
@@ -458,46 +459,13 @@ fn sort_items(
             if items.is_empty() {
                 return None;
             }
-            let leverage = st.leverage();
-            Some(leverage.sort_with_metrics(items, sort))
+            match readiness {
+                Some(held) => Some(st.leverage_with(held).sort_with_metrics(items, sort)),
+                None => {
+                    st.leverage().sort(items, sort);
+                    None
+                }
+            }
         }
     }
-}
-
-fn contested_members(st: &State, me: Option<&Label>) -> HashSet<EventId> {
-    let foreign_held: Vec<EventId> = st
-        .issues()
-        .filter(|i| !st.is_done(i))
-        .filter(|issue| {
-            issue
-                .claim()
-                .is_some_and(|c| me.is_none_or(|own| !own.is(&c.owner)))
-                || issue
-                    .provisional_claims()
-                    .iter()
-                    .any(|p| me.is_none_or(|own| !own.is(&p.owner)))
-        })
-        .map(Issue::uid)
-        .collect();
-    if foreign_held.is_empty() {
-        return HashSet::new();
-    }
-    let mut stack: Vec<EventId> = foreign_held
-        .iter()
-        .copied()
-        .filter(|uid| st.issue(*uid).is_some_and(|i| i.issue_type() == "epic"))
-        .chain(
-            st.ancestor_epics_of(&foreign_held)
-                .into_iter()
-                .map(Issue::uid),
-        )
-        .collect();
-    let mut excluded = HashSet::new();
-    while let Some(uid) = stack.pop() {
-        if !excluded.insert(uid) {
-            continue;
-        }
-        stack.extend(st.children(uid).iter().copied());
-    }
-    excluded
 }

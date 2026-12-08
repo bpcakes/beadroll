@@ -1,10 +1,10 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ffi::OsString;
 
-use beadroll_core::event::{Field, PARENT_CHILD};
+use beadroll_core::event::Field;
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Value};
-use beadroll_core::query::{EpicProgress, blocking};
+use beadroll_core::query::EpicProgress;
 use beadroll_core::state::{Issue, State};
 use beadroll_core::text::str_of;
 use beadroll_store::{current_branch, recent_commits, view_outline};
@@ -49,33 +49,10 @@ pub(crate) fn context(ctx: &Context<'_>, args: &ContextArgs) -> Result<Outcome, 
 }
 
 pub(crate) fn context_uids(st: &State, uid: EventId) -> Vec<EventId> {
-    let mut ids = Vec::new();
-    let mut seen = HashSet::new();
-    let mut add = |id: EventId| {
-        if seen.insert(id) {
-            ids.push(id);
-        }
-    };
-    add(uid);
-    let Some(issue) = st.issue(uid) else {
-        return ids;
-    };
-    for ancestor in ancestor_chain(st, issue) {
-        add(ancestor.uid());
+    match st.issue(uid) {
+        Some(issue) => st.issue_neighborhood(issue).hydration_uids(),
+        None => vec![uid],
     }
-    for edge in issue.deps().keys().filter(|e| blocking(e.kind())) {
-        if let Some(pred) = st.target(edge.to()) {
-            add(pred.uid());
-        }
-    }
-    for blocker in st.blocker_lists_for(&[issue]).of(issue) {
-        add(blocker.uid());
-    }
-    let dependents = st.dependents_of([issue]);
-    for (dep, _) in dependents.of(issue).unwrap_or_default() {
-        add(dep.uid());
-    }
-    ids
 }
 
 pub(crate) fn build_context(
@@ -85,15 +62,37 @@ pub(crate) fn build_context(
     git_mode: GitContextMode,
 ) -> Result<BuiltContext, Failure> {
     let hydrated = issue.hydrated()?;
-    let detail = st.detail(hydrated);
+    let neighborhood = st.issue_neighborhood(issue);
+    let detail = st.detail_with(hydrated, &neighborhood.dependents);
     let shown = ShownItem::from_hydrated(detail, hydrated);
-    let leverage = st.leverage();
-    let issue_leverage = leverage.of(issue);
-    let readiness = leverage.readiness();
-    let ancestors = build_ancestors(st, issue, readiness, leverage.epics())?;
-    let predecessors = build_predecessors(st, issue)?;
-    let dependents = build_dependents(st, issue)?;
-    let siblings = build_active_siblings(st, issue);
+    let readiness = st.readiness();
+    let ancestor_epic_uids: Vec<EventId> = neighborhood
+        .ancestors
+        .iter()
+        .filter(|a| a.issue_type() == "epic")
+        .map(|a| a.uid())
+        .collect();
+    let epic_by_uid: HashMap<EventId, EpicProgress> = st
+        .epic_progress_for(&ancestor_epic_uids, &readiness)
+        .into_iter()
+        .map(|prog| (prog.uid, prog))
+        .collect();
+    let epic_remaining = (!st.is_done(issue))
+        .then(|| {
+            epic_by_uid
+                .values()
+                .filter(|prog| !prog.closed)
+                .map(EpicProgress::remaining)
+                .min()
+        })
+        .flatten();
+    let issue_leverage = st
+        .leverage_with(&readiness)
+        .of_with_epic_remaining(issue, epic_remaining);
+    let ancestors = build_ancestors(&neighborhood.ancestors, &epic_by_uid)?;
+    let predecessors = build_predecessors(&neighborhood.predecessors)?;
+    let dependents = build_dependents(neighborhood.dependents_list())?;
+    let siblings = build_active_siblings(&neighborhood.active_siblings);
     let git_info = if git_mode == GitContextMode::Include {
         local_git_context(ctx, issue)
     } else {
@@ -140,59 +139,14 @@ struct SectionRow {
     value: Value,
 }
 
-fn ancestor_chain<'s>(st: &'s State, start: &'s Issue) -> Vec<&'s Issue> {
-    let mut out = Vec::new();
-    let mut seen = HashSet::from([start.uid()]);
-    let mut queue = st.parents_of(start);
-    while let Some(parent) = queue.pop() {
-        if !seen.insert(parent.uid()) {
-            continue;
-        }
-        out.push(parent);
-        queue.extend(st.parents_of(parent));
-    }
-    out
-}
-
 fn build_ancestors(
-    st: &State,
-    issue: &Issue,
-    readiness: &beadroll_core::query::Readiness<'_>,
-    open_epics: &[EpicProgress],
+    chain: &[&Issue],
+    epic_by_uid: &HashMap<EventId, EpicProgress>,
 ) -> Result<Vec<SectionRow>, Failure> {
-    let chain = ancestor_chain(st, issue);
-    let open_by_uid: HashMap<EventId, &EpicProgress> =
-        open_epics.iter().map(|epic| (epic.uid, epic)).collect();
-    let extra_uids: Vec<EventId> = chain
-        .iter()
-        .filter(|a| a.issue_type() == "epic" && !open_by_uid.contains_key(&a.uid()))
-        .map(|a| a.uid())
-        .collect();
-    let extra_by_uid: HashMap<EventId, EpicProgress> = if extra_uids.len() == 1 {
-        st.epic_progress_of(extra_uids[0], readiness)
-            .map(|prog| (prog.uid, prog))
-            .into_iter()
-            .collect()
-    } else if extra_uids.len() > 1 {
-        st.epic_progress_for(&extra_uids, readiness)
-            .into_iter()
-            .map(|prog| (prog.uid, prog))
-            .collect()
-    } else {
-        HashMap::new()
-    };
-    let mut rows = Vec::new();
-    for ancestor in chain {
+    let mut rows = Vec::with_capacity(chain.len());
+    for &ancestor in chain {
         let hydrated = ancestor.hydrated()?;
-        let progress = (ancestor.issue_type() == "epic")
-            .then(|| {
-                open_by_uid
-                    .get(&ancestor.uid())
-                    .copied()
-                    .or_else(|| extra_by_uid.get(&ancestor.uid()))
-                    .cloned()
-            })
-            .flatten();
+        let progress = epic_by_uid.get(&ancestor.uid()).cloned();
         let design = hydrated
             .get(Field::Design)
             .filter(|v| v.truthy())
@@ -236,18 +190,9 @@ fn build_ancestors(
     Ok(rows)
 }
 
-fn build_predecessors(st: &State, issue: &Issue) -> Result<Vec<SectionRow>, Failure> {
-    let mut preds: Vec<&Issue> = issue
-        .deps()
-        .keys()
-        .filter(|e| blocking(e.kind()))
-        .filter_map(|e| st.target(e.to()))
-        .collect();
-    preds.extend(st.blocker_lists_for(&[issue]).of(issue));
-    preds.sort_by(|a, b| a.key().cmp(b.key()));
-    preds.dedup_by_key(|i| i.uid());
-    let mut rows = Vec::new();
-    for pred in preds {
+fn build_predecessors(preds: &[&Issue]) -> Result<Vec<SectionRow>, Failure> {
+    let mut rows = Vec::with_capacity(preds.len());
+    for &pred in preds {
         let hydrated = pred.hydrated()?;
         let close_reason = hydrated
             .get(Field::CloseReason)
@@ -294,10 +239,9 @@ fn build_predecessors(st: &State, issue: &Issue) -> Result<Vec<SectionRow>, Fail
     Ok(rows)
 }
 
-fn build_dependents(st: &State, issue: &Issue) -> Result<Vec<SectionRow>, Failure> {
-    let dependents = st.dependents_of([issue]);
-    let mut rows = Vec::new();
-    for (dep, kind) in dependents.of(issue).unwrap_or_default() {
+fn build_dependents(dependents: &[(&Issue, &str)]) -> Result<Vec<SectionRow>, Failure> {
+    let mut rows = Vec::with_capacity(dependents.len());
+    for &(dep, kind) in dependents {
         let hydrated = dep.hydrated()?;
         let ac = hydrated
             .get(Field::AcceptanceCriteria)
@@ -319,7 +263,7 @@ fn build_dependents(st: &State, issue: &Issue) -> Result<Vec<SectionRow>, Failur
             .with("status", dep.status())
             .with("priority", dep.priority().to_value())
             .with("issue_type", dep.issue_type())
-            .with("dependency_type", *kind)
+            .with("dependency_type", kind)
             .with_some("acceptance_criteria", ac)
             .into_value();
         rows.push(SectionRow {
@@ -330,37 +274,14 @@ fn build_dependents(st: &State, issue: &Issue) -> Result<Vec<SectionRow>, Failur
     Ok(rows)
 }
 
-fn build_active_siblings(st: &State, issue: &Issue) -> Vec<SectionRow> {
-    let mut seen = HashSet::from([issue.uid()]);
-    let mut siblings = Vec::new();
-    for parent in st.parents_of(issue) {
-        for &child_uid in st.children(parent.uid()) {
-            if !seen.insert(child_uid) {
-                continue;
-            }
-            let Some(child) = st.issue(child_uid) else {
-                continue;
-            };
-            if st.is_done(child) {
-                continue;
-            }
-            let has_parent = child
-                .deps()
-                .keys()
-                .any(|e| e.kind() == PARENT_CHILD && e.to().id() == Some(parent.uid()));
-            if !has_parent {
-                continue;
-            }
-            if let Some(held) = child.claim() {
-                siblings.push((child, held.owner.to_string(), held.where_.clone()));
-            }
-        }
-    }
-    siblings.sort_by(|a, b| a.0.key().cmp(b.0.key()));
+fn build_active_siblings(siblings: &[&Issue]) -> Vec<SectionRow> {
     siblings
-        .into_iter()
-        .map(|(child, owner, place)| {
-            let branch = place
+        .iter()
+        .filter_map(|&child| {
+            let held = child.claim()?;
+            let owner = held.owner.to_string();
+            let branch = held
+                .where_
                 .as_deref()
                 .and_then(|p| p.get("branch"))
                 .filter(|b| b.truthy())
@@ -381,7 +302,7 @@ fn build_active_siblings(st: &State, issue: &Issue) -> Vec<SectionRow> {
                 .with("owner", owner)
                 .with_some("branch", branch)
                 .into_value();
-            SectionRow { line, value }
+            Some(SectionRow { line, value })
         })
         .collect()
 }
