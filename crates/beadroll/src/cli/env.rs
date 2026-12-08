@@ -24,16 +24,16 @@ pub(super) fn read_request(argv: Vec<OsString>) -> Request {
     };
     let mut head: Vec<OsString> = head.iter().filter(|a| *a != "--json").cloned().collect();
     let mut name = None;
-    for index in 0..head.len() {
+    let mut index = 0;
+    while index < head.len() {
         if head[index] == "--actor" && index + 1 < head.len() {
             name = Some(head[index + 1].clone());
             head.drain(index..index + 2);
-            break;
-        }
-        if let Some(value) = head[index].as_bytes().strip_prefix(b"--actor=") {
+        } else if let Some(value) = head[index].as_bytes().strip_prefix(b"--actor=") {
             name = Some(OsString::from(std::ffi::OsStr::from_bytes(value)));
             head.remove(index);
-            break;
+        } else {
+            index += 1;
         }
     }
     let mut color = None;
@@ -121,4 +121,44 @@ pub(super) fn run_ps(pid: u32) -> Option<(i32, String)> {
         .ok()?;
     let status = output.status.code().unwrap_or(-1);
     Some((status, String::from_utf8_lossy(&output.stdout).into_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+
+    use super::read_request;
+    use crate::commands::OutputMode;
+
+    fn argv(items: &[&str]) -> Vec<OsString> {
+        items.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn repeated_actor_and_color_follow_last_wins_and_stop_at_double_dash() {
+        let req = read_request(argv(&[
+            "--actor",
+            "first",
+            "--color=always",
+            "list",
+            "--actor=second",
+            "--color",
+            "never",
+            "--json",
+            "--",
+            "--actor",
+            "literal",
+        ]));
+        assert_eq!(req.output, OutputMode::Json);
+        assert_eq!(req.name, Some(OsString::from("second")));
+        assert_eq!(req.color, Some(Some(OsString::from("never"))));
+        assert_eq!(req.args, argv(&["list", "--", "--actor", "literal"]));
+    }
+
+    #[test]
+    fn trailing_actor_without_value_stays_for_clap_usage_error() {
+        let req = read_request(argv(&["--actor", "first", "info", "--actor"]));
+        assert_eq!(req.name, Some(OsString::from("first")));
+        assert_eq!(req.args, argv(&["info", "--actor"]));
+    }
 }

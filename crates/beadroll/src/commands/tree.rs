@@ -1,6 +1,5 @@
 use std::ffi::OsString;
 
-use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Int, Value};
 pub(crate) use beadroll_core::query::TreeScope;
@@ -10,8 +9,8 @@ use beadroll_core::view::icon;
 use beadroll_store::view_outline;
 
 use super::{
-    Context, Failure, Line, Lookup, Outcome, OutputMode, Tone, need_tracker, parse_fields,
-    project_value,
+    Context, Failure, Line, Lookup, Outcome, OutputMode, ProjectTarget, Tone, need_tracker,
+    parse_fields,
 };
 
 pub(crate) struct TreeArgs {
@@ -83,13 +82,10 @@ enum Guide {
 
 pub(crate) fn tree(ctx: &Context<'_>, args: &TreeArgs) -> Result<Outcome, Failure> {
     let projected = parse_fields(&args.fields)?;
-    let max_depth = match args.depth.as_ref() {
-        Some(n) if n.as_i128() < 0 => {
-            return Err(Failure::new(Code::Validation, "--depth cannot be negative"));
-        }
-        Some(n) => Some(usize::try_from(n.as_i128()).unwrap_or(usize::MAX)),
-        None => None,
-    };
+    let max_depth = args
+        .depth
+        .as_ref()
+        .map(|n| usize::try_from(n.as_i128()).unwrap_or(usize::MAX));
     let root_ref = args.lookup.parse_optional(args.root.as_deref())?;
     let st = view_outline(ctx.ws)?;
     need_tracker(&st)?;
@@ -107,15 +103,13 @@ pub(crate) fn tree(ctx: &Context<'_>, args: &TreeArgs) -> Result<Outcome, Failur
     if ctx.output == OutputMode::Human && lines.is_empty() {
         lines.push("No issues".into());
     }
-    let nodes_val = match projected.as_deref() {
-        Some(fields) => project_value(Value::Array(nodes), fields),
-        None => Value::Array(nodes),
-    };
     let result = Fields::new()
         .with("roots", root_ids)
-        .with("nodes", nodes_val)
+        .with("nodes", Value::Array(nodes))
         .into_value();
-    Ok(Outcome::new(result, lines).answered_from(st))
+    Ok(Outcome::new(result, lines)
+        .projected(projected, ProjectTarget::ArrayKey("nodes"))
+        .answered_from(st))
 }
 
 fn format_entries(

@@ -261,11 +261,14 @@ fn a_record_without_a_creation_time_is_not_imported() {
     std::fs::write(&source, untimed + "\n").unwrap();
     let imported = machine.run(["import", &source.display().to_string(), "--json"]);
     assert_eq!(imported.returncode(), 1, "{}", imported.stdout);
+    let hint = beadroll_core::code::Code::Validation.spec().default_hint;
     assert_eq!(
         strict_json(&imported.stderr)["error"],
         json!({
             "code": "VALIDATION",
-            "message": "record 'ex-untimed' cannot be imported: field 'created_at' cannot be cleared"
+            "message": "record 'ex-untimed' cannot be imported: field 'created_at' cannot be cleared",
+            "retryable": false,
+            "hint": hint
         })
     );
     let listed = machine.bead(["list"]).unwrap();

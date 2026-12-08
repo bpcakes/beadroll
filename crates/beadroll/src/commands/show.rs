@@ -1,6 +1,5 @@
 use std::ffi::OsString;
 
-use beadroll_core::code::Code;
 use beadroll_core::event::{Field, status};
 use beadroll_core::json::{self, Format, Int, Value};
 use beadroll_core::op::IntegerField;
@@ -9,7 +8,10 @@ use beadroll_core::text::str_of;
 use beadroll_core::view::{Detail, Merged, icon};
 use beadroll_store::{merged_into_default, view_selecting};
 
-use super::{Context, Failure, Line, Lookup, Outcome, Tone, need_tracker, parse_fields, written};
+use super::{
+    Context, Failure, Line, Lookup, Outcome, ProjectTarget, Tone, need_tracker, parse_fields,
+    written,
+};
 
 const HISTORY_SHOWN: usize = 5;
 
@@ -56,16 +58,10 @@ impl ShownItem {
 }
 
 pub(crate) fn show(ctx: &Context<'_>, args: &ShowArgs) -> Result<Outcome, Failure> {
-    let last_comments = match args.last_comments.as_ref() {
-        Some(n) if n.as_i128() < 0 => {
-            return Err(Failure::new(
-                Code::Validation,
-                "--last-comments cannot be negative",
-            ));
-        }
-        Some(n) => Some(usize::try_from(n.as_i128()).unwrap_or(usize::MAX)),
-        None => None,
-    };
+    let last_comments = args
+        .last_comments
+        .as_ref()
+        .map(|n| usize::try_from(n.as_i128()).unwrap_or(usize::MAX));
     let projected = parse_fields(&args.fields)?;
     let targets = args.lookup.parse_all(&args.ids)?;
     let (st, ()) = view_selecting(ctx.ws, |st| {
@@ -108,7 +104,7 @@ pub(crate) fn show(ctx: &Context<'_>, args: &ShowArgs) -> Result<Outcome, Failur
         result.push(shown.into_value());
     }
     Ok(Outcome::new(Value::Array(result), lines)
-        .projected(projected)
+        .projected(projected, ProjectTarget::Root)
         .answered_from(st))
 }
 

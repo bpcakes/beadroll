@@ -1,5 +1,6 @@
 use super::layout::Block;
 use super::texts;
+use crate::commands::ProjectTarget;
 use args::{
     BLOCKED, CLAIM, CLOSE, COMMENTS, CONTEXT, CREATE, DEP, DIFF, EXPORT, HELP, IMPORT, INIT, LIST,
     LOG, MACHINES, PRIME, READY, RECAP, RELEASE, RESOLVE, SCHEMA, SEARCH, SHOW, STATS, SYNC,
@@ -26,16 +27,24 @@ pub(crate) enum Action {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Kind {
+pub(crate) enum ArgValue {
+    Flag,
     Text,
-    Int,
+    IssueRef,
+    Int { min: Option<i64> },
+    Choice(&'static [&'static str]),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Signed {
     Always,
     Given,
-    Never,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ArgRole {
+    Semantic(Signed),
+    Presentation,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -46,12 +55,13 @@ pub(crate) struct ArgSpec {
     pub(crate) metavar: Option<&'static str>,
     pub(crate) nargs: Nargs,
     pub(crate) action: Action,
-    pub(crate) kind: Kind,
+    pub(crate) value: ArgValue,
     pub(crate) default: Option<&'static str>,
     pub(crate) help: Option<&'static str>,
-    pub(crate) exclusive: bool,
+    pub(crate) exclusive_group: Option<&'static str>,
+    pub(crate) requires: Option<&'static str>,
     pub(crate) scope_with: Option<&'static str>,
-    pub(crate) signed: Signed,
+    pub(crate) role: ArgRole,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -60,7 +70,8 @@ pub(crate) struct CommandSpec {
     pub(crate) help: &'static str,
     pub(crate) args: &'static [ArgSpec],
     pub(crate) scope: Scope,
-    pub(crate) epilog: Option<&'static [Block]>,
+    pub(crate) epilog: Option<&'static [Block<'static>]>,
+    pub(crate) project_target: Option<ProjectTarget>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,12 +89,13 @@ const fn opt(flags: &'static [&'static str], dest: &'static str) -> ArgSpec {
         metavar: None,
         nargs: Nargs::One,
         action: Action::Store,
-        kind: Kind::Text,
+        value: ArgValue::Text,
         default: None,
         help: None,
-        exclusive: false,
+        exclusive_group: None,
+        requires: None,
         scope_with: None,
-        signed: Signed::Always,
+        role: ArgRole::Semantic(Signed::Always),
     }
 }
 
@@ -91,6 +103,7 @@ const fn flag(flags: &'static [&'static str], dest: &'static str) -> ArgSpec {
     ArgSpec {
         nargs: Nargs::Zero,
         action: Action::StoreTrue,
+        value: ArgValue::Flag,
         ..opt(flags, dest)
     }
 }
@@ -128,14 +141,35 @@ impl ArgSpec {
         self
     }
 
+    const fn issue_ref(mut self) -> ArgSpec {
+        self.value = ArgValue::IssueRef;
+        self
+    }
+
     const fn int(mut self, default: Option<&'static str>) -> ArgSpec {
-        self.kind = Kind::Int;
+        self.value = ArgValue::Int { min: None };
         self.default = default;
         self
     }
 
-    const fn exclusive(mut self) -> ArgSpec {
-        self.exclusive = true;
+    const fn non_negative_int(mut self, default: Option<&'static str>) -> ArgSpec {
+        self.value = ArgValue::Int { min: Some(0) };
+        self.default = default;
+        self
+    }
+
+    const fn choices(mut self, values: &'static [&'static str]) -> ArgSpec {
+        self.value = ArgValue::Choice(values);
+        self
+    }
+
+    const fn exclusive_group(mut self, group: &'static str) -> ArgSpec {
+        self.exclusive_group = Some(group);
+        self
+    }
+
+    const fn requires(mut self, other: &'static str) -> ArgSpec {
+        self.requires = Some(other);
         self
     }
 
@@ -145,17 +179,34 @@ impl ArgSpec {
     }
 
     const fn signed_when_given(mut self) -> ArgSpec {
-        self.signed = Signed::Given;
+        self.role = ArgRole::Semantic(Signed::Given);
         self
     }
 
-    const fn unsigned(mut self) -> ArgSpec {
-        self.signed = Signed::Never;
+    const fn presentation(mut self) -> ArgSpec {
+        self.role = ArgRole::Presentation;
         self
     }
 
-    pub(crate) fn is_positional(&self) -> bool {
+    pub(crate) const fn is_positional(&self) -> bool {
         self.flags.is_empty()
+    }
+
+    pub(crate) const fn is_int(&self) -> bool {
+        matches!(self.value, ArgValue::Int { .. })
+    }
+
+    pub(crate) const fn is_issue_ref(&self) -> bool {
+        matches!(self.value, ArgValue::IssueRef)
+    }
+
+    pub(crate) fn primary_flag(&self) -> &'static str {
+        self.flags
+            .iter()
+            .copied()
+            .find(|flag| flag.starts_with("--"))
+            .or_else(|| self.flags.first().copied())
+            .unwrap_or(self.dest)
     }
 }
 
@@ -170,6 +221,7 @@ const fn command(name: &'static str, help: &'static str, args: &'static [ArgSpec
         args,
         scope: Scope::Workspace,
         epilog: None,
+        project_target: None,
     }
 }
 
@@ -188,8 +240,13 @@ const fn home(name: &'static str, help: &'static str, args: &'static [ArgSpec]) 
 }
 
 impl CommandSpec {
-    const fn epilog(mut self, text: &'static [Block]) -> CommandSpec {
+    const fn epilog(mut self, text: &'static [Block<'static>]) -> CommandSpec {
         self.epilog = Some(text);
+        self
+    }
+
+    const fn project_target(mut self, target: ProjectTarget) -> CommandSpec {
+        self.project_target = Some(target);
         self
     }
 }
@@ -208,7 +265,8 @@ pub(crate) const COMMANDS: [CommandSpec; 35] = [
         "claim",
         "take ownership; it lasts until release, close or takeover",
         CLAIM,
-    ),
+    )
+    .project_target(ProjectTarget::Root),
     command("release", "give up your claim", RELEASE),
     command(
         "takeover",
@@ -223,14 +281,17 @@ pub(crate) const COMMANDS: [CommandSpec; 35] = [
     command("close", "close issues", CLOSE),
     command("reopen", "reopen issues", TRANSITION),
     command("delete", "delete issues", TRANSITION),
-    command("show", "full detail for one or more issues", SHOW),
+    command("show", "full detail for one or more issues", SHOW).project_target(ProjectTarget::Root),
     command(
         "context",
         "one-shot briefing: issue, ancestors, predecessors, dependents, git",
         CONTEXT,
-    ),
-    command("list", "list issues (open ones by default)", LIST),
-    command("ready", "open issues with nothing blocking them", READY),
+    )
+    .project_target(ProjectTarget::Root),
+    command("list", "list issues (open ones by default)", LIST)
+        .project_target(ProjectTarget::ArrayKey("issues")),
+    command("ready", "open issues with nothing blocking them", READY)
+        .project_target(ProjectTarget::Root),
     command(
         "blocked",
         "issues waiting on something (or --bottlenecks)",
@@ -240,7 +301,8 @@ pub(crate) const COMMANDS: [CommandSpec; 35] = [
         "tree",
         "top-down parent-child hierarchy with progress",
         TREE,
-    ),
+    )
+    .project_target(ProjectTarget::ArrayKey("nodes")),
     command(
         "stats",
         "tracker or subtree counts, priorities and health",
@@ -250,7 +312,8 @@ pub(crate) const COMMANDS: [CommandSpec; 35] = [
         "search",
         "text search over ids, titles, bodies and comments",
         SEARCH,
-    ),
+    )
+    .project_target(ProjectTarget::Root),
     command(
         "dep",
         "dependencies between issues: add, remove, list, tree, cycles",

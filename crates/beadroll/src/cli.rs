@@ -291,7 +291,7 @@ fn finish(
         mut result,
         mut lines,
         raw,
-        fields,
+        projection,
         settled,
         held,
         count_warning,
@@ -334,8 +334,9 @@ fn finish(
             warning(count_warning);
         }
     }
-    if let Some(fields) = fields {
-        result = result.map(|value| commands::project_value(value, &fields));
+    if let Some(projection) = projection {
+        result = result
+            .map(|value| commands::project_value(value, &projection.fields, projection.target));
     }
     Ok(Some(Answer { result, lines }))
 }
@@ -351,6 +352,7 @@ fn ended_with(held: Option<Box<dyn Held>>, after: AfterCommand, lifetime: RunLif
 }
 
 fn dispatch(ctx: &Context<'_>, ns: &Namespace) -> Result<Dispatched, Failure> {
+    ns.validate_bounds()?;
     let network = network(ns);
     let remote = remote(ns);
     let outcome = match ns.spec.name {

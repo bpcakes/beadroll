@@ -22,6 +22,8 @@ pub(crate) enum When {
 }
 
 impl When {
+    pub(crate) const NAMES: [&'static str; 3] = ["auto", "always", "never"];
+
     pub(crate) fn named(text: &OsStr) -> Option<When> {
         match text.to_str()? {
             "auto" => Some(When::Auto),

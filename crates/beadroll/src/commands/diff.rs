@@ -39,13 +39,10 @@ pub(crate) fn diff(ctx: &Context<'_>, args: &DiffArgs) -> Result<Outcome, Failur
         .map(|raw| decode_cursor(raw).map_err(|e| Failure::new(Code::Validation, e.to_string())))
         .transpose()?;
     let epic_ref = args.lookup.parse_optional(args.epic.as_deref())?;
-    let limit = match args.limit.as_ref() {
-        Some(n) if n.as_i128() < 0 => {
-            return Err(Failure::new(Code::Validation, "--limit cannot be negative"));
-        }
-        Some(n) => Some(usize::try_from(n.as_i128()).unwrap_or(usize::MAX)),
-        None => None,
-    };
+    let limit = args
+        .limit
+        .as_ref()
+        .map(|n| usize::try_from(n.as_i128()).unwrap_or(usize::MAX));
     let (sync_note, active_ws) = if args.sync == SyncBefore::Sync {
         let synced = sync_for_read(ctx.ws, args.remote.as_deref())?;
         (Some(synced.note), synced.ws)

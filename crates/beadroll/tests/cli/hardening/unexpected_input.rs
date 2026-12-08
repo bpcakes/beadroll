@@ -57,9 +57,15 @@ mod non_utf8_identity_and_text {
             assert!(!run.crashed(), "{label}: {}", run.stderr);
             assert_eq!(run.returncode(), 1, "{label}: {}", run.stderr);
             let error = parse_json(&run.stderr).expect("a JSON error");
+            let hint = beadroll_core::code::Code::Validation.spec().default_hint;
             assert_eq!(
                 error["error"],
-                json!({"code": "VALIDATION", "message": "text is not valid UTF-8"}),
+                json!({
+                    "code": "VALIDATION",
+                    "message": "text is not valid UTF-8",
+                    "retryable": false,
+                    "hint": hint
+                }),
                 "{label}"
             );
         }

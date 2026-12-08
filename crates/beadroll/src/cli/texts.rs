@@ -1,6 +1,9 @@
-use super::layout::{BLANK, Block, Row, row};
+use beadroll_core::code::{Code, ErrorGroup};
 
-pub(crate) const OVERVIEW: &[Block] = &[
+use super::layout::{BLANK, Block, Row, lay_out, lay_out_lines, row};
+use crate::commands::Line;
+
+pub(crate) const OVERVIEW: &[Block<'static>] = &[
     Block::Text("Usage: bead [--json] [--actor NAME] [--color WHEN] COMMAND [ARGS...]"),
     Block::Text(
         "bead: a Beads-compatible issue tracker for agent crews working across worktrees and \
@@ -11,7 +14,7 @@ pub(crate) const OVERVIEW: &[Block] = &[
     Block::Rows(COMMANDS),
 ];
 
-const COMMANDS: &[Row] = &[
+const COMMANDS: &[Row<'static>] = &[
     row(
         "Find work",
         "ready [ID]",
@@ -131,9 +134,50 @@ const COMMANDS: &[Row] = &[
 
 pub(crate) const PRIME_TITLE: &str = "beadroll workflow: read once per session, then act.";
 
-pub(crate) const PRIME: &[Block] = &[Block::Rows(STEPS), Block::Rows(RULES), Block::Rows(ERRORS)];
+pub(crate) fn prime_text() -> String {
+    with_prime_blocks(|blocks| lay_out(blocks, None))
+}
 
-const STEPS: &[Row] = &[
+pub(crate) fn prime_lines(width: Option<usize>) -> Vec<Line> {
+    with_prime_blocks(|blocks| lay_out_lines(blocks, width))
+}
+
+fn with_prime_blocks<T>(render: impl FnOnce(&[Block<'_>]) -> T) -> T {
+    let abouts = prime_error_abouts();
+    let error_rows: Vec<Row<'_>> = ErrorGroup::ALL
+        .iter()
+        .enumerate()
+        .map(|(index, group)| {
+            row(
+                if index == 0 { "Errors" } else { "" },
+                group.label(),
+                &abouts[index],
+            )
+        })
+        .collect();
+    let blocks = [
+        Block::Rows(STEPS),
+        Block::Rows(RULES),
+        Block::Rows(&error_rows),
+    ];
+    render(&blocks)
+}
+
+fn prime_error_abouts() -> [String; 5] {
+    let specs: Vec<_> = Code::ALL.into_iter().map(Code::spec).collect();
+    ErrorGroup::ALL.map(|group| {
+        let mut members: Vec<_> = specs
+            .iter()
+            .filter(|spec| spec.group == group)
+            .copied()
+            .collect();
+        members.sort_by_key(|spec| (spec.prime_order, spec.code.as_str()));
+        let names: Vec<&str> = members.iter().map(|spec| spec.code.as_str()).collect();
+        format!("{}: {}", names.join(", "), group.guidance())
+    })
+}
+
+const STEPS: &[Row<'static>] = &[
     row(
         "1. Find work",
         "bead ready [ID] --sort leverage --json",
@@ -191,7 +235,7 @@ const STEPS: &[Row] = &[
     ),
 ];
 
-const RULES: &[Row] = &[
+const RULES: &[Row<'static>] = &[
     row(
         "Rules",
         "",
@@ -210,39 +254,6 @@ const RULES: &[Row] = &[
         "",
         "Use --json for machine output; errors include structured code, message, and recovery \
          hints (details/retryable/hint). Run bead schema --json for full machine schemas.",
-    ),
-];
-
-const ERRORS: &[Row] = &[
-    row(
-        "Errors",
-        "Retryable",
-        "REMOTE_UNREACHABLE, SYNC_CONFLICT: nothing is lost; retry or run `bead sync`.",
-    ),
-    row(
-        "",
-        "Unresolved",
-        "UNRESOLVED: check retryable and hint (`bead sync` when retryable; otherwise follow hint, \
-         e.g. `bead claims` or inspect the damaged attempt file).",
-    ),
-    row(
-        "",
-        "Ownership",
-        "ALREADY_CLAIMED, CLAIMED_BY_OTHER, NOT_OWNER, STATUS_CONFLICT: pick another issue, check \
-         `bead claims`, or settle with `bead resolve ID`.",
-    ),
-    row(
-        "",
-        "Input & env",
-        "USAGE, VALIDATION, ISSUE_NOT_FOUND, CYCLE, NO_WORKSPACE, NOT_INITIALIZED, NO_REMOTE, \
-         WORKSPACE_MISMATCH, GIT_ERROR, IO, SYNC_REPO_DAMAGED: follow the message and hint (for \
-         SYNC_REPO_DAMAGED, delete sync.git and retry).",
-    ),
-    row(
-        "",
-        "Stop & ask",
-        "CONFIG, IDENTITY, KEY_SPACE, MANIFEST_MISSING, FORMAT_UNSUPPORTED, ATTEMPT_FORK, \
-         JOURNAL_FORK, REMOTE_DAMAGED, REMOTE_REFUSED: report to a human; retrying will not help.",
     ),
 ];
 
@@ -269,7 +280,7 @@ clone and machine of this repository, stored outside the working tree, never on 
      (tests, docs, merged where), and the branch or PR conventions a close reason should name. -->
 "#;
 
-pub(crate) const CREATE_EPILOG: &[Block] = &[
+pub(crate) const CREATE_EPILOG: &[Block<'static>] = &[
     Block::Text("A new issue is an open task at priority 2 unless -s, -t or -p say otherwise."),
     Block::Text(
         "--deps names the issues the new one depends on. ISSUE (or blocks:ISSUE) keeps it from \
@@ -278,7 +289,7 @@ pub(crate) const CREATE_EPILOG: &[Block] = &[
     ),
 ];
 
-pub(crate) const RECAP_EPILOG: &[Block] = &[
+pub(crate) const RECAP_EPILOG: &[Block<'static>] = &[
     Block::Text(
         "It reads every tracker under BEAD_HOME, from any directory, without git or the network: \
          sync a repository first to see the latest from its other machines.",
@@ -309,7 +320,7 @@ pub(crate) const RECAP_EPILOG: &[Block] = &[
     Block::Text("--json always lists every event in full."),
 ];
 
-pub(crate) const DEP_EPILOG: &[Block] = &[
+pub(crate) const DEP_EPILOG: &[Block<'static>] = &[
     Block::Rows(&[
         row(
             "forms:",
@@ -344,7 +355,7 @@ pub(crate) const DEP_EPILOG: &[Block] = &[
     ),
 ];
 
-pub(crate) const COMMENTS_EPILOG: &[Block] = &[Block::Rows(&[
+pub(crate) const COMMENTS_EPILOG: &[Block<'static>] = &[Block::Rows(&[
     row("forms:", "comments [list] ISSUE", "its comments"),
     row(
         "",

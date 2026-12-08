@@ -43,7 +43,11 @@ fn the_table_builds_a_command_line_clap_accepts() {
         for arg in spec.args {
             let list = matches!(arg.nargs, Nargs::ZeroOrMore | Nargs::OneOrMore)
                 || arg.action == Action::Append;
-            assert!(!list || arg.kind == Kind::Text, "{}", arg.dest);
+            assert!(
+                !list || !matches!(arg.value, ArgValue::Flag | ArgValue::Int { .. }),
+                "{}",
+                arg.dest
+            );
         }
     }
 }
@@ -434,4 +438,44 @@ fn claim_next_filter_flags_are_signed_only_when_given() {
         with_parent.contains(&format!("\"parent\": \"{lower}\"")),
         "{with_parent}"
     );
+}
+
+#[test]
+fn declarative_requires_exclusive_groups_and_min_bounds_are_enforced() {
+    assert!(usage(&["claim", "ex-1", "--sort", "leverage"]).contains("--next"));
+    assert!(usage(&["claim", "ex-1", "--uncontested"]).contains("--next"));
+    assert!(
+        usage(&["show", "ex-1", "--no-comments", "--last-comments", "1"])
+            .contains("cannot be used with")
+    );
+    assert!(
+        usage(&["resolve", "ex-1", "--take", "a", "--value", "b"]).contains("cannot be used with")
+    );
+    assert!(usage(&["list", "--mine", "--unclaimed"]).contains("cannot be used with"));
+
+    let neg_offset = parsed(&["list", "--offset", "-1"])
+        .validate_bounds()
+        .expect_err("negative offset must fail validation");
+    assert_eq!(neg_offset.code, Code::Validation);
+    assert_eq!(neg_offset.message, "--offset cannot be negative");
+
+    let neg_depth = parsed(&["tree", "--depth", "-2"])
+        .validate_bounds()
+        .expect_err("negative depth must fail validation");
+    assert_eq!(neg_depth.code, Code::Validation);
+    assert_eq!(neg_depth.message, "--depth cannot be negative");
+
+    let neg_comments = parsed(&["show", "ex-1", "--last-comments", "-1"])
+        .validate_bounds()
+        .expect_err("negative last-comments must fail validation");
+    assert_eq!(neg_comments.code, Code::Validation);
+    assert_eq!(neg_comments.message, "--last-comments cannot be negative");
+
+    let neg_diff_limit = parsed(&["diff", "--limit", "-1"])
+        .validate_bounds()
+        .expect_err("negative diff limit must fail validation");
+    assert_eq!(neg_diff_limit.code, Code::Validation);
+    assert_eq!(neg_diff_limit.message, "--limit cannot be negative");
+
+    assert!(parsed(&["list", "--limit", "-1"]).validate_bounds().is_ok());
 }

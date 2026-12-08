@@ -135,12 +135,59 @@ fn schema_describes_all_commands_and_error_codes_without_creating_state() {
     assert_eq!(single["commands"][0]["name"].as_str(), Some("claim"));
     let ids_arg = &single["commands"][0]["args"][0];
     assert_eq!(ids_arg["scope_with"].as_str(), Some("next"));
+    assert_eq!(ids_arg["format"].as_str(), Some("issue_ref"));
     assert_eq!(
         ids_arg["scoped_cardinality"]["flag"].as_str(),
         Some("--next")
     );
     assert_eq!(ids_arg["scoped_cardinality"]["min"].as_i64(), Some(0));
     assert_eq!(ids_arg["scoped_cardinality"]["max"].as_i64(), Some(1));
+    assert_declarative_schema_metadata(&doc, &single["commands"][0]);
+}
+
+fn schema_entry<'a>(items: &'a Json, field: &str, wanted: &str) -> &'a Json {
+    items
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item[field].as_str() == Some(wanted))
+        .unwrap()
+}
+
+fn assert_declarative_schema_metadata(doc: &Json, claim_cmd: &Json) {
+    assert_eq!(claim_cmd["project_target"]["kind"].as_str(), Some("root"));
+    let sort_arg = schema_entry(&claim_cmd["args"], "name", "sort");
+    assert_eq!(sort_arg["requires"].as_str(), Some("next"));
+    assert_eq!(sort_arg["enum"].as_array().map(<[_]>::len), Some(4));
+    assert_eq!(
+        schema_entry(&claim_cmd["args"], "name", "context")["role"].as_str(),
+        Some("presentation")
+    );
+    let list_cmd = schema_entry(&doc["commands"], "name", "list");
+    assert_eq!(
+        list_cmd["project_target"]["kind"].as_str(),
+        Some("array_key")
+    );
+    assert_eq!(list_cmd["project_target"]["key"].as_str(), Some("issues"));
+    assert_eq!(
+        schema_entry(&list_cmd["args"], "name", "offset")["minimum"].as_i64(),
+        Some(0)
+    );
+    assert_eq!(
+        schema_entry(&doc["commands"], "name", "tree")["project_target"]["key"].as_str(),
+        Some("nodes")
+    );
+    assert!(
+        schema_entry(&doc["commands"], "name", "dep")["epilog"]
+            .as_str()
+            .is_some_and(|e| e.contains("dep add"))
+    );
+    for cond in ["ALREADY_CLAIMED", "UNRESOLVED"] {
+        assert_eq!(
+            schema_entry(&doc["error_codes"], "code", cond)["retryability"].as_str(),
+            Some("conditional")
+        );
+    }
 }
 
 #[test]
@@ -366,13 +413,24 @@ fn list_search_and_log_support_pagination_filters_snippets_and_verbose_summaries
             "--offset",
             "1",
             "--fields",
-            "issues,total,offset,has_more",
+            "id,title",
         ])
         .unwrap();
     assert_eq!(page["total"].as_i64(), Some(2));
+    assert_eq!(page["limit"].as_i64(), Some(1));
     assert_eq!(page["offset"].as_i64(), Some(1));
     assert_eq!(page["has_more"].as_bool(), Some(false));
-    assert_eq!(page["issues"].as_array().unwrap().len(), 1);
+    let page_issues = page["issues"].as_array().unwrap();
+    assert_eq!(page_issues.len(), 1);
+    let projected_keys: Vec<&str> = page_issues[0]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(projected_keys, ["id", "title"]);
+    assert_eq!(page_issues[0]["id"].as_str(), Some(i2.as_str()));
+    assert_eq!(page_issues[0]["title"].as_str(), Some("Beta handler"));
 
     let mine = a.bead(["list", "--mine"]).unwrap();
     assert_eq!(json_ids(&mine["issues"]), [i1.as_str()]);

@@ -10,11 +10,9 @@ use beadroll_core::state::{Claim, Issue, State};
 use beadroll_store::{Actor, Holder, Label, ensure_replica_id};
 use beadroll_sync::{Accepted, Mode, Tx};
 
-use super::super::next::ClaimNextArgs;
 use super::super::show::ShownItem;
 use super::super::{
-    Context, Delivered, Failure, IssueRef, Payload, Retryability, UncontestedMode, encodable,
-    need_tracker,
+    Context, Delivered, Failure, IssueRef, Payload, Retryability, encodable, need_tracker,
 };
 
 const BLOCKERS_NAMED: usize = 5;
@@ -231,7 +229,12 @@ fn holds(me: &Label, issue: &Issue) -> Result<(), Failure> {
                 issue.key(),
                 held.owner
             ),
-        )),
+        )
+        .with_retryable(Retryability::NotRetryable)
+        .with_hint(format!(
+            "inspect `bead show {}` or `bead claims` before taking over",
+            issue.key()
+        ))),
         None => Err(Failure::new(
             Code::NotOwner,
             format!(
@@ -323,36 +326,4 @@ pub(crate) fn blocked_notes(st: &State, blocked_ids: &[String]) -> Vec<String> {
 
 pub(crate) fn retire_on_delivery(accepted: Option<Accepted>) -> Option<Delivered> {
     accepted.map(|accepted| Delivered::new(move || Ok(accepted.retire()?)))
-}
-
-pub(super) fn reject_next_only_flags(args: &ClaimNextArgs) -> Result<(), Failure> {
-    let f = &args.filters;
-    let bad = if !f.issue_type.is_empty() {
-        Some("--type")
-    } else if !f.label.is_empty() {
-        Some("--label")
-    } else if !f.exclude_label.is_empty() {
-        Some("--exclude-label")
-    } else if f.priority.is_some() {
-        Some("--priority")
-    } else if f.max_priority.is_some() {
-        Some("--max-priority")
-    } else if f.assignee.is_some() {
-        Some("--assignee")
-    } else if args.parent.is_some() {
-        Some("--parent")
-    } else if f.sort.is_some() {
-        Some("--sort")
-    } else if f.uncontested == UncontestedMode::Uncontested {
-        Some("--uncontested")
-    } else {
-        None
-    };
-    if let Some(flag) = bad {
-        return Err(Failure::usage(
-            format!("{flag} is only used with `claim --next`"),
-            "",
-        ));
-    }
-    Ok(())
 }

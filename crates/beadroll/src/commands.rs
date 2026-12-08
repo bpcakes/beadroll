@@ -72,8 +72,8 @@ pub(crate) use delivered::Delivered;
 pub(crate) use dep::dep;
 pub(crate) use diff::{DiffArgs, SyncBefore, diff};
 pub(crate) use export::export;
-pub(crate) use failure::{Failure, Retryability};
-pub(crate) use fields::{parse_fields, parse_sort, project_value};
+pub(crate) use failure::{Failure, Retryability, UnresolvedKind};
+pub(crate) use fields::{ProjectTarget, parse_fields, parse_sort, project_value};
 pub(crate) use history::{LogArgs, LogDetail, log, machines};
 pub(crate) use import::import;
 pub(crate) use info::info;
@@ -105,11 +105,17 @@ pub(crate) use update::{UpdateArgs, update};
 pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Debug)]
+pub(crate) struct FieldProjection {
+    pub(crate) fields: Vec<String>,
+    pub(crate) target: ProjectTarget,
+}
+
+#[derive(Debug)]
 pub(crate) struct Outcome {
     pub(crate) result: Option<Value>,
     pub(crate) lines: Option<Vec<Line>>,
     pub(crate) raw: Option<String>,
-    pub(crate) fields: Option<Vec<String>>,
+    pub(crate) projection: Option<FieldProjection>,
     pub(crate) settled: bool,
     pub(crate) count_warning: Option<Failure>,
     pub(crate) held: Option<Box<dyn Held>>,
@@ -139,7 +145,7 @@ impl Outcome {
             result: Some(result.into()),
             lines: Some(lines.into_iter().map(Into::into).collect()),
             raw: None,
-            fields: None,
+            projection: None,
             settled: false,
             count_warning: None,
             held: None,
@@ -156,8 +162,9 @@ impl Outcome {
         }
     }
 
-    pub(crate) fn projected(self, fields: Option<Vec<String>>) -> Outcome {
-        Outcome { fields, ..self }
+    pub(crate) fn projected(self, fields: Option<Vec<String>>, target: ProjectTarget) -> Outcome {
+        let projection = fields.map(|fields| FieldProjection { fields, target });
+        Outcome { projection, ..self }
     }
 
     pub(crate) fn once_delivered(self, delivered: Option<Delivered>) -> Outcome {
@@ -176,7 +183,7 @@ impl Outcome {
             result: None,
             lines: None,
             raw: Some(text),
-            fields: None,
+            projection: None,
             settled: false,
             count_warning: None,
             held: None,

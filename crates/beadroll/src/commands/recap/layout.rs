@@ -18,6 +18,8 @@ pub(crate) enum Layout {
 }
 
 impl Layout {
+    pub(crate) const NAMES: [&'static str; 3] = ["events", "issues", "full"];
+
     pub(crate) fn named(name: &str) -> Option<Layout> {
         match name {
             "events" => Some(Layout::Events),

@@ -13,8 +13,8 @@ use super::args::{TextValidity, parse_priority_arg};
 use super::select::{ClaimFilter, IdFilter, matching, nothing_ready, slice_window};
 use super::statuses::filterable;
 use super::{
-    Context, Failure, Filters, IssueRef, Line, Lookup, Outcome, OutputMode, Tone, first,
-    holds_nothing, listed, need_tracker, parse_fields, parse_sort, parse_uid_arg, row,
+    Context, Failure, Filters, IssueRef, Line, Lookup, Outcome, OutputMode, ProjectTarget, Tone,
+    first, holds_nothing, listed, need_tracker, parse_fields, parse_sort, parse_uid_arg, row,
     say_not_shown, split_args, split_comma_operands,
 };
 
@@ -249,12 +249,6 @@ impl From<ListResult> for Value {
 }
 
 pub(crate) fn list(ctx: &Context<'_>, args: &ListArgs) -> Result<Outcome, Failure> {
-    if args.offset.as_i128() < 0 {
-        return Err(Failure::new(
-            Code::Validation,
-            "--offset cannot be negative",
-        ));
-    }
     let sort = parse_sort(args.filters.sort.as_deref())?;
     let projected = parse_fields(&args.filters.fields)?;
     let parent = args.lookup.parse_optional(args.parent.as_deref())?;
@@ -307,7 +301,7 @@ pub(crate) fn list(ctx: &Context<'_>, args: &ListArgs) -> Result<Outcome, Failur
         has_more,
     });
     Ok(Outcome::new(result, listed.lines)
-        .projected(projected)
+        .projected(projected, ProjectTarget::ArrayKey("issues"))
         .answered_from(st))
 }
 
@@ -336,7 +330,7 @@ pub(crate) fn ready(ctx: &Context<'_>, args: &ReadyArgs) -> Result<Outcome, Fail
     let (issues, mut lines) = format_ready(&st, &items, metrics.as_ref(), &nothing);
     say_not_shown(&mut lines, items.len(), left_out, "issue", "issues");
     Ok(Outcome::new(Value::Array(issues), lines)
-        .projected(projected)
+        .projected(projected, ProjectTarget::Root)
         .answered_from(st))
 }
 

@@ -13,7 +13,6 @@ use beadroll_core::text::printed_text;
 use beadroll_store::view_outline;
 use beadroll_sync::{Mode, NetworkMode, coordinated_for_answer, coordinated_until_answered};
 
-use self::helpers::reject_next_only_flags;
 pub(crate) use self::helpers::{
     ClaimStep, blocked_notes, claim_note, command_signature, map_details, map_details_of,
     retire_on_delivery, still_held_or_retire, still_holds,
@@ -22,8 +21,8 @@ use super::bundle::{GitContextMode, build_context, context_uids};
 use super::next::{ClaimNextArgs, ContextBundle};
 use super::show::ShownItem;
 use super::{
-    AnswerPolicy, Context, Failure, Line, Lookup, Outcome, Payload, Tone, coordinated_targets,
-    coordinated_view, encodable, issue_line, need_tracker, parse_fields,
+    AnswerPolicy, Context, Failure, Line, Lookup, Outcome, Payload, ProjectTarget, Tone,
+    coordinated_targets, coordinated_view, encodable, issue_line, need_tracker, parse_fields,
 };
 
 pub(crate) struct OwnershipArgs {
@@ -36,7 +35,6 @@ pub(crate) struct OwnershipArgs {
 }
 
 pub(crate) fn claim(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Outcome, Failure> {
-    reject_next_only_flags(args)?;
     let projected = parse_fields(&args.filters.fields)?;
     let own = &args.ownership;
     if args.bundle == ContextBundle::WithContext && own.ids.len() > 1 {
@@ -101,7 +99,7 @@ pub(crate) fn claim(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Outcome, 
         ];
         lines.extend(built.lines);
         let outcome = Outcome::new(built.value, lines)
-            .projected(projected)
+            .projected(projected, ProjectTarget::Root)
             .answered_from(st);
         return Ok(outcome.once_delivered(retire_on_delivery(done.accepted)));
     }
@@ -132,7 +130,7 @@ pub(crate) fn claim(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Outcome, 
         lines.extend(notes.map(|note| Line::toned(Tone::Warning, note)));
     }
     let outcome = Outcome::new(Value::Array(result), lines)
-        .projected(projected)
+        .projected(projected, ProjectTarget::Root)
         .answered_from(st);
     Ok(outcome.once_delivered(retire_on_delivery(done.accepted)))
 }

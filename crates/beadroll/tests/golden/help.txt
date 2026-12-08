@@ -2567,7 +2567,7 @@ stderr: Error: unknown command 'nonsense'; try `bead help`
 exit 2
 
 $ bead --json help nonsense
-stderr: {"error": {"code": "USAGE", "message": "unknown command 'nonsense'; try `bead help`"}}
+stderr: {"error": {"code": "USAGE", "message": "unknown command 'nonsense'; try `bead help`", "retryable": false, "hint": "see `bead help COMMAND` or `bead schema --json`"}}
 exit 2
 
 $ bead onboard

@@ -16,7 +16,7 @@ use super::standing::{
     Anomalies, BranchMatch, ElsewhereClaim, MergedIssue, PeerClaim, Reader, ReadyPreview, Standing,
     standing,
 };
-use super::texts::{ONBOARD, OVERVIEW, PRIME, PRIME_TITLE};
+use super::texts::{ONBOARD, OVERVIEW, PRIME_TITLE, prime_lines, prime_text};
 use crate::cli::paint::Color;
 use crate::commands::{Failure, Line, Outcome, Tone, sync_for_read};
 
@@ -200,7 +200,7 @@ fn prime(
     let text = if compact {
         head.join("\n")
     } else {
-        format!("{}\n\n{}", head.join("\n"), lay_out(PRIME, None))
+        format!("{}\n\n{}", head.join("\n"), prime_text())
     };
     let width = layout::width(settings.var("COLUMNS"));
     let mut shown = vec![Line::toned(Tone::Strong, PRIME_TITLE)];
@@ -209,7 +209,7 @@ fn prime(
     }
     if !compact {
         shown.push(Line::new());
-        shown.extend(lay_out_lines(PRIME, width));
+        shown.extend(prime_lines(width));
     }
     let (result, state) = prime_result(text, me.shown(), stands, sync_note);
     let outcome = Outcome::new(result, shown);

@@ -11,6 +11,13 @@ pub(crate) enum Retryability {
     NotRetryable,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UnresolvedKind {
+    PendingSync,
+    CorruptAttempt,
+    TargetsMismatch,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct FailureMeta {
     pub(crate) details: Option<Value>,
@@ -36,6 +43,27 @@ impl Failure {
             after: None,
             meta: None,
         }
+    }
+
+    pub(crate) fn unresolved(kind: UnresolvedKind, message: impl Into<String>) -> Failure {
+        let (retryable, hint) = match kind {
+            UnresolvedKind::PendingSync => (
+                Retryability::Retryable,
+                "run `bead sync` to settle pending ownership attempts",
+            ),
+            UnresolvedKind::CorruptAttempt => (
+                Retryability::NotRetryable,
+                "inspect the damaged or incompatible accepted attempt file; retrying `bead sync` \
+                 will not repair it",
+            ),
+            UnresolvedKind::TargetsMismatch => (
+                Retryability::NotRetryable,
+                "run `bead claims` to see which issues you hold",
+            ),
+        };
+        Failure::new(Code::Unresolved, message)
+            .with_retryable(retryable)
+            .with_hint(hint)
     }
 
     pub(crate) fn with_details(mut self, details: Value) -> Failure {
@@ -118,41 +146,36 @@ impl From<beadroll_sync::Error> for Failure {
             }
             error => {
                 let code = error.code();
-                let mut failure = Failure::new(code, error.to_string());
                 match &error {
                     beadroll_sync::Error::InvalidAcceptedAttempt(_) => {
-                        failure = failure
-                            .with_retryable(Retryability::NotRetryable)
-                            .with_hint(
-                                "inspect the damaged or incompatible accepted attempt file; \
-                                 retrying `bead sync` will not repair it",
-                            );
+                        Failure::unresolved(UnresolvedKind::CorruptAttempt, error.to_string())
                     }
                     beadroll_sync::Error::Unresolved(_)
                     | beadroll_sync::Error::Injected {
                         code: Code::Unresolved,
                         ..
-                    } => {
-                        failure = failure
-                            .with_retryable(Retryability::Retryable)
-                            .with_hint("run `bead sync` to settle pending ownership attempts");
+                    } => Failure::unresolved(UnresolvedKind::PendingSync, error.to_string()),
+                    _ => {
+                        let mut failure = Failure::new(code, error.to_string());
+                        match code {
+                            Code::RemoteUnreachable => {
+                                failure =
+                                    failure.with_retryable(Retryability::Retryable).with_hint(
+                                        "retry when the remote is reachable, or use --offline for \
+                                     local writes",
+                                    );
+                            }
+                            Code::SyncConflict => {
+                                failure =
+                                    failure.with_retryable(Retryability::Retryable).with_hint(
+                                        "the remote ref moved concurrently; retry the command",
+                                    );
+                            }
+                            _ => {}
+                        }
+                        failure
                     }
-                    _ => match code {
-                        Code::RemoteUnreachable => {
-                            failure = failure.with_retryable(Retryability::Retryable).with_hint(
-                                "retry when the remote is reachable, or use --offline for local \
-                                 writes",
-                            );
-                        }
-                        Code::SyncConflict => {
-                            failure = failure
-                                .with_retryable(Retryability::Retryable)
-                                .with_hint("the remote ref moved concurrently; retry the command");
-                        }
-                        _ => {}
-                    },
                 }
-                failure
             }
         }
     }

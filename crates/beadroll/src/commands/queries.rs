@@ -17,8 +17,8 @@ use super::list::{FilterArgs, build_filters};
 use super::select::{Filters, matching};
 use super::statuses::filterable;
 use super::{
-    Context, Failure, Line, Lookup, Outcome, OutputMode, SearchScope, Tone, first, need_tracker,
-    parse_fields, row, say_not_shown,
+    Context, Failure, Line, Lookup, Outcome, OutputMode, ProjectTarget, SearchScope, Tone, first,
+    need_tracker, parse_fields, row, say_not_shown,
 };
 
 const MAX_SNIPPETS: usize = 3;
@@ -287,7 +287,7 @@ pub(crate) fn search(ctx: &Context<'_>, args: &SearchArgs) -> Result<Outcome, Fa
     }
     say_not_shown(&mut lines, items.len(), left_out, "match", "matches");
     Ok(Outcome::new(Value::Array(items), lines)
-        .projected(projected)
+        .projected(projected, ProjectTarget::Root)
         .answered_from(st))
 }
 

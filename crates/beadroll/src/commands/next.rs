@@ -13,8 +13,8 @@ use super::ownership::{ClaimStep, claim_note, command_signature, still_holds};
 use super::show::{ShownItem, lines_of_shown};
 use super::targets::unresolved_claim_next;
 use super::{
-    Context, Delivered, Failure, IssueRef, Line, Outcome, OwnershipArgs, issue_line, listed,
-    need_tracker, parse_fields, recognized_claim_next,
+    Context, Delivered, Failure, IssueRef, Line, Outcome, OwnershipArgs, ProjectTarget,
+    Retryability, issue_line, listed, need_tracker, parse_fields, recognized_claim_next,
 };
 
 pub(crate) const NEXT_ATTEMPTS: usize = 5;
@@ -127,7 +127,7 @@ pub(crate) fn claim_next(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Outc
     let (value, lines) = render_claimed(ctx, &st, issue, note, args.bundle)?;
     let retire = (done.accepted).map(|accepted| Delivered::new(move || Ok(accepted.retire()?)));
     let outcome = Outcome::new(value, lines)
-        .projected(projected)
+        .projected(projected, ProjectTarget::Root)
         .answered_from(st);
     Ok(outcome.once_delivered(retire))
 }
@@ -183,7 +183,9 @@ fn choose(
                  claimed by someone else first ({}); run it again",
                 lost.join(", ")
             ),
-        ));
+        )
+        .with_retryable(Retryability::Retryable)
+        .with_hint("run `bead claim --next` again to pick the next ready issue"));
     }
     let ready = ready_in(st, scope, filters, Some(&me))?;
     *choice = match ready.items.first() {

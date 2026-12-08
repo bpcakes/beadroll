@@ -1,4 +1,12 @@
+mod queries;
+
+use beadroll_core::query::SortOrder;
+
 use super::{ArgSpec, Nargs, flag, opt, positional};
+pub(super) use queries::{
+    BLOCKED, COMMENTS, CONTEXT, DEP, DIFF, HELP, LIST, LOG, MACHINES, PRIME, READY, RECAP, SCHEMA,
+    SEARCH, SHOW, STATS, SYNC, TREE,
+};
 
 const OFFLINE_LOCAL: ArgSpec = flag(&["--offline"], "offline")
     .help("record locally only; the next sync or online command publishes it");
@@ -9,6 +17,7 @@ const OFFLINE_REFUSED: ArgSpec =
 const REMOTE_COORDINATED: ArgSpec =
     opt(&["--remote"], "remote").help("coordination remote (name or URL) for this call");
 const IDS: ArgSpec = positional("ids", Nargs::OneOrMore)
+    .issue_ref()
     .metavar("ID")
     .help("issue ids, in full or without the prefix");
 const BY_UID: ArgSpec = flag(&["--by-uid"], "by_uid")
@@ -19,8 +28,9 @@ const FIELDS: ArgSpec = opt(&["--fields"], "fields")
     .append()
     .metavar("FIELDS")
     .help("keep only these JSON fields (repeat or use commas)")
-    .unsigned();
+    .presentation();
 const SORT: ArgSpec = opt(&["--sort"], "sort")
+    .choices(&SortOrder::NAMES)
     .metavar("ORDER")
     .help("priority (default), leverage, epic-finish, or recent");
 const MAX_PRIORITY: ArgSpec = opt(&["--max-priority"], "max_priority")
@@ -59,32 +69,14 @@ macro_rules! content_flags {
                 .metavar("MINUTES")
                 .help("estimated minutes"),
             opt(&["--external-ref"], "external_ref").help("a reference elsewhere: gh-12, a URL"),
-            opt(&["--parent"], "parent").help("the issue it is a child of"),
+            opt(&["--parent"], "parent")
+                .issue_ref()
+                .help("the issue it is a child of"),
         ]
     };
 }
 
 const CONTENT: [ArgSpec; 12] = content_flags!();
-
-const fn filters(limit: &'static str, limit_help: &'static str) -> [ArgSpec; 5] {
-    [
-        opt(&["-t", "--type"], "type")
-            .append()
-            .help("only these types (repeat it or use commas)"),
-        opt(&["-l", "--label"], "label")
-            .append()
-            .help("only issues with all these labels (repeat it or use commas)"),
-        opt(&["-p", "--priority"], "priority").help("only this priority, 0 to 4"),
-        opt(&["--assignee"], "assignee").help("only issues assigned to ASSIGNEE"),
-        opt(&["--limit"], "limit")
-            .int(Some(limit))
-            .metavar("N")
-            .help(limit_help),
-    ]
-}
-
-const LIST_FILTERS: [ArgSpec; 5] = filters("50", "at most N issues (default 50; 0 lists all)");
-const READY_FILTERS: [ArgSpec; 5] = filters("0", "at most N issues (default: all)");
 
 pub(super) const INIT: &[ArgSpec] = &[
     opt(&["--prefix"], "prefix").help("the issue id prefix (default: from the repository's name)"),
@@ -138,7 +130,9 @@ pub(super) const CREATE: &[ArgSpec] = &[
         .append()
         .metavar("[TYPE:]ISSUE")
         .help("issues it depends on, comma-separated (below)"),
-    flag(&["--silent"], "silent").help("print only the new id"),
+    flag(&["--silent"], "silent")
+        .help("print only the new id")
+        .presentation(),
     BY_UID,
     OFFLINE_LOCAL,
 ];
@@ -177,6 +171,7 @@ pub(super) const UPDATE: &[ArgSpec] = &[
 ];
 
 const CLAIM_IDS: ArgSpec = positional("ids", Nargs::OneOrMore)
+    .issue_ref()
     .metavar("ID")
     .help("issue ids, in full or without the prefix; with --next, one at most: only its subtree")
     .scope_with("next");
@@ -188,30 +183,36 @@ pub(super) const CLAIM: &[ArgSpec] = &[
         .signed_when_given(),
     opt(&["-t", "--type"], "type")
         .append()
+        .requires("next")
         .help("with --next: only these types (repeat it or use commas)")
         .signed_when_given(),
     opt(&["-l", "--label"], "label")
         .append()
+        .requires("next")
         .help("with --next: only issues with all these labels (repeat it or use commas)")
         .signed_when_given(),
-    EXCLUDE_LABEL.signed_when_given(),
+    EXCLUDE_LABEL.requires("next").signed_when_given(),
     opt(&["-p", "--priority"], "priority")
+        .requires("next")
         .help("with --next: only this priority, 0 to 4")
         .signed_when_given(),
-    MAX_PRIORITY.signed_when_given(),
+    MAX_PRIORITY.requires("next").signed_when_given(),
     opt(&["--assignee"], "assignee")
+        .requires("next")
         .help("with --next: only issues assigned to ASSIGNEE")
         .signed_when_given(),
     opt(&["--parent"], "parent")
         .once()
+        .issue_ref()
+        .requires("next")
         .metavar("ID")
         .help("with --next: only ID's direct children")
         .signed_when_given(),
-    SORT.signed_when_given(),
-    UNCONTESTED.signed_when_given(),
+    SORT.requires("next").signed_when_given(),
+    UNCONTESTED.requires("next").signed_when_given(),
     flag(&["--context"], "context")
         .help("return the full context bundle (ancestors, predecessors, dependents, git)")
-        .unsigned(),
+        .presentation(),
     FIELDS,
     BY_UID,
     OFFLINE_COORDINATED,
@@ -254,209 +255,20 @@ pub(super) const CLOSE: &[ArgSpec] = &[
     TRANSITION[5],
 ];
 
-pub(super) const SHOW: &[ArgSpec] = &[
-    IDS,
-    opt(&["--last-comments"], "last_comments")
-        .int(None)
-        .metavar("N")
-        .help("keep only the last N comments"),
-    flag(&["--no-comments"], "no_comments").help("omit comments"),
-    FIELDS,
-    BY_UID,
-];
-
-pub(super) const LIST: &[ArgSpec] = &[
-    opt(&["-s", "--status"], "status")
-        .append()
-        .help("only these statuses (repeat it or use commas); all: any"),
-    flag(&["-a", "--all"], "all").help("every status, closed and deleted included"),
-    flag(&["--deferred"], "deferred").help("deferred issues too"),
-    opt(&["--title-contains"], "title_contains")
-        .metavar("TEXT")
-        .help("only titles containing TEXT, in any case"),
-    opt(&["--id"], "id")
-        .append()
-        .help("only these ids (repeat it or use commas)"),
-    opt(&["--parent"], "parent")
-        .once()
-        .metavar("ID")
-        .help("only ID's direct children"),
-    opt(&["--subtree"], "subtree")
-        .once()
-        .metavar("ID")
-        .help("only issues in ID's subtree"),
-    flag(&["--mine"], "mine")
-        .exclusive()
-        .help("only issues you currently hold"),
-    flag(&["--unclaimed"], "unclaimed")
-        .exclusive()
-        .help("only issues nobody holds"),
-    flag(&["--conflicted"], "conflicted").help("only issues with unresolved field conflicts"),
-    LIST_FILTERS[0],
-    LIST_FILTERS[1],
-    EXCLUDE_LABEL,
-    LIST_FILTERS[2],
-    MAX_PRIORITY,
-    LIST_FILTERS[3],
-    LIST_FILTERS[4],
-    opt(&["--offset"], "offset")
-        .int(Some("0"))
-        .metavar("N")
-        .help("skip the first N matching issues"),
-    SORT,
-    FIELDS,
-    BY_UID,
-];
-
-pub(super) const READY: &[ArgSpec] = &[
-    positional("root", Nargs::Optional)
-        .metavar("ID")
-        .help("only issues in ID's subtree: its children, theirs, and so on")
-        .exclusive(),
-    opt(&["--epic"], "epic")
-        .once()
-        .metavar("ID")
-        .help("the same as ID, as in br")
-        .exclusive(),
-    opt(&["--parent"], "parent")
-        .once()
-        .metavar("ID")
-        .help("only ID's direct children")
-        .exclusive(),
-    READY_FILTERS[0],
-    READY_FILTERS[1],
-    EXCLUDE_LABEL,
-    READY_FILTERS[2],
-    MAX_PRIORITY,
-    READY_FILTERS[3],
-    READY_FILTERS[4],
-    SORT,
-    UNCONTESTED,
-    FIELDS,
-    BY_UID,
-];
-
-pub(super) const BLOCKED: &[ArgSpec] = &[
-    positional("root", Nargs::Optional)
-        .metavar("ID")
-        .help("only issues in ID's subtree"),
-    flag(&["--bottlenecks"], "bottlenecks")
-        .help("rank open blockers by how many issues they hold up"),
-    BY_UID,
-];
-
-pub(super) const SEARCH: &[ArgSpec] = &[
-    positional("query", Nargs::One)
-        .metavar("TEXT")
-        .help("text to find, in any case"),
-    flag(&["-a", "--all"], "all").help("closed and deleted issues too"),
-    opt(&["-s", "--status"], "status")
-        .append()
-        .help("only these statuses (repeat it or use commas)"),
-    READY_FILTERS[0],
-    READY_FILTERS[1],
-    EXCLUDE_LABEL,
-    READY_FILTERS[2],
-    MAX_PRIORITY,
-    READY_FILTERS[3],
-    READY_FILTERS[4],
-    opt(&["--epic"], "epic")
-        .once()
-        .metavar("ID")
-        .help("only issues in ID's subtree"),
-    opt(&["--parent"], "parent")
-        .once()
-        .metavar("ID")
-        .help("only ID's direct children"),
-    flag(&["--snippets"], "snippets").help("print matching text excerpts under each hit"),
-    FIELDS,
-    BY_UID,
-];
-
-pub(super) const DEP: &[ArgSpec] = &[
-    positional("words", Nargs::ZeroOrMore)
-        .metavar("ARGS")
-        .help("a form and its issues (below)"),
-    opt(&["--type"], "type").help("the dependency's type, for add and remove (below)"),
-    flag(&["--blocking-only"], "blocking_only")
-        .aliases(&["b"])
-        .help("cycles: blocks dependencies only"),
-    BY_UID,
-    OFFLINE_LOCAL,
-];
-
-pub(super) const COMMENTS: &[ArgSpec] = &[
-    positional("words", Nargs::ZeroOrMore)
-        .metavar("ARGS")
-        .help("[list] ISSUE or add ISSUE TEXT ... (below)"),
-    opt(&["-m", "--message"], "message")
-        .metavar("TEXT")
-        .help("the comment's text"),
-    opt(&["-f", "--file"], "file")
-        .help("the comment's text, read from FILE (- for standard input)"),
-    opt(&["--author"], "author").help("the author recorded, when it is not you"),
-    BY_UID,
-    OFFLINE_LOCAL,
-];
-
-pub(super) const SYNC: &[ArgSpec] =
-    &[opt(&["--remote"], "remote").help("coordination remote (name or URL) for this sync")];
-
-pub(super) const LOG: &[ArgSpec] = &[
-    positional("key", Nargs::Optional)
-        .metavar("ID")
-        .help("only this issue's events"),
-    opt(&["--limit"], "limit")
-        .int(Some("30"))
-        .metavar("N")
-        .help("the last N events (default 30; 0: all; -N: all but the first N)"),
-    flag(&["-v", "--verbose"], "verbose").help("show change summaries and commit hashes"),
-    opt(&["--since"], "since")
-        .metavar("WHEN")
-        .help("only events at/after an ISO timestamp, or after a cursor (v1:...)"),
-    opt(&["--by"], "by")
-        .metavar("ACTOR")
-        .help("only events by this actor, agent, thread or machine"),
-    opt(&["--op"], "op")
-        .append()
-        .metavar("OP")
-        .help("only these operations (repeat or use commas)"),
-    BY_UID,
-];
-
-pub(super) const TREE: &[ArgSpec] = &[
-    positional("root", Nargs::Optional)
-        .metavar("ID")
-        .help("root issue to expand (default: all top-level issues)"),
-    flag(&["-a", "--all"], "all").help("include closed and deleted issues"),
-    opt(&["--depth"], "depth")
-        .int(None)
-        .metavar("N")
-        .help("maximum depth beneath each root"),
-    FIELDS,
-    BY_UID,
-];
-
-pub(super) const STATS: &[ArgSpec] = &[
-    positional("root", Nargs::Optional)
-        .metavar("ID")
-        .help("limit counts to ID and its subtree"),
-    BY_UID,
-];
-
 pub(super) const RESOLVE: &[ArgSpec] = &[
     positional("id", Nargs::One)
+        .issue_ref()
         .metavar("ID")
         .help("the conflicted issue to settle"),
     opt(&["--field"], "field")
         .metavar("FIELD")
         .help("which disputed field to settle (optional when only one is disputed)"),
     opt(&["--take"], "take")
-        .exclusive()
+        .exclusive_group("resolution")
         .metavar("EVENT")
         .help("adopt the value from this conflicting event id (or unique prefix)"),
     opt(&["--value"], "value")
-        .exclusive()
+        .exclusive_group("resolution")
         .metavar("VALUE")
         .help("settle the field to an explicit value"),
     REASON.help("close or reopen reason when settling status"),
@@ -465,60 +277,3 @@ pub(super) const RESOLVE: &[ArgSpec] = &[
     OFFLINE_LOCAL,
     REMOTE_COORDINATED,
 ];
-
-pub(super) const CONTEXT: &[ArgSpec] = &[
-    positional("id", Nargs::One)
-        .metavar("ID")
-        .help("the issue to gather context for"),
-    flag(&["--no-git"], "no_git").help("omit local git branch and commit history"),
-    FIELDS,
-    BY_UID,
-];
-
-pub(super) const DIFF: &[ArgSpec] = &[
-    opt(&["--since"], "since")
-        .metavar("CURSOR")
-        .help("cursor returned by prime, sync, or an earlier diff"),
-    opt(&["--epic"], "epic")
-        .once()
-        .metavar("ID")
-        .help("only events touching ID or its subtree"),
-    flag(&["--sync"], "sync").help("sync with the remote before computing the diff"),
-    REMOTE_COORDINATED,
-    opt(&["--limit"], "limit")
-        .int(None)
-        .metavar("N")
-        .help("at most N events (0: all; default: all with --since, 20 without)"),
-    BY_UID,
-];
-
-pub(super) const PRIME: &[ArgSpec] = &[
-    flag(&["--sync"], "sync").help("sync with the remote before summarizing standing"),
-    REMOTE_COORDINATED,
-    flag(&["--compact"], "compact").help("print live standing only, omitting the static reference"),
-];
-
-pub(super) const SCHEMA: &[ArgSpec] = &[positional("command_name", Nargs::Optional)
-    .metavar("COMMAND")
-    .help("inspect one command instead of the full CLI")];
-
-pub(super) const MACHINES: &[ArgSpec] = &[opt(&["--name"], "name")
-    .metavar("ID=ALIAS")
-    .help("give a machine a local display name")];
-
-pub(super) const RECAP: &[ArgSpec] = &[
-    opt(&["--format"], "format")
-        .metavar("FORMAT")
-        .help("events (the default), issues or full: how the activity is laid out"),
-    flag(&["--all"], "all").help("every event, seen or not"),
-    flag(&["--advance"], "advance")
-        .exclusive()
-        .help("mark what it shows as seen even when the output is not a terminal"),
-    flag(&["--no-advance"], "no_advance")
-        .exclusive()
-        .help("mark nothing as seen, even on a terminal"),
-];
-
-pub(super) const HELP: &[ArgSpec] = &[positional("command_name", Nargs::Optional)
-    .metavar("COMMAND")
-    .help("the command to explain")];

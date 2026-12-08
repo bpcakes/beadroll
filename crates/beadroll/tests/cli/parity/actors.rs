@@ -128,17 +128,25 @@ fn check_json_refusal(
         want["error"]["message"].as_str().unwrap(),
         "{command:?}"
     );
+    assert_eq!(
+        got["error"]["retryable"].as_bool(),
+        Some(false),
+        "{command:?}"
+    );
+    assert!(got["error"]["hint"].as_str().is_some(), "{command:?}");
     if matches!(
         got["error"]["code"].as_str(),
         Some("ALREADY_CLAIMED" | "CLAIMED_BY_OTHER")
     ) {
-        assert_eq!(got["error"]["retryable"].as_bool(), Some(false));
         assert_eq!(got["error"]["details"]["issue"].as_str(), Some(held));
         assert_eq!(got["error"]["details"]["owner"].as_str(), Some("?"));
-        assert!(got["error"]["hint"].as_str().is_some());
     } else {
         let answer = (run.returncode(), run.stdout.as_str(), untimed(&run.stderr));
-        let wanted = (status, "", format!("{expected}\n"));
+        let wanted = (
+            status,
+            "",
+            format!("{}\n", super::inputs::with_error_defaults(expected)),
+        );
         assert_eq!(answer, wanted, "{command:?}, --json true");
     }
 }

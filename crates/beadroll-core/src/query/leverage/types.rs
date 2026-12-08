@@ -20,6 +20,13 @@ impl SortOrder {
         SortOrder::EpicFinish,
     ];
 
+    pub const NAMES: [&'static str; 4] = [
+        SortOrder::Priority.as_str(),
+        SortOrder::Leverage.as_str(),
+        SortOrder::Recent.as_str(),
+        SortOrder::EpicFinish.as_str(),
+    ];
+
     pub const fn as_str(self) -> &'static str {
         match self {
             SortOrder::Priority => "priority",
