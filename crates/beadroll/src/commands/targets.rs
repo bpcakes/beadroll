@@ -89,6 +89,7 @@ impl IssueRef {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AnswerPolicy<'a> {
     Claim,
+    ClaimNext,
     Release,
     Update(&'a [OpName]),
 }
@@ -96,7 +97,7 @@ pub(crate) enum AnswerPolicy<'a> {
 impl<'a> AnswerPolicy<'a> {
     fn allows(self, op: OpName) -> bool {
         match self {
-            Self::Claim => op == OpName::Claim,
+            Self::Claim | Self::ClaimNext => op == OpName::Claim,
             Self::Release => op == OpName::Release,
             Self::Update(_) => matches!(
                 op,
@@ -116,6 +117,7 @@ impl<'a> AnswerPolicy<'a> {
     fn required_ops(self) -> &'a [OpName] {
         match self {
             Self::Claim => &[],
+            Self::ClaimNext => &[OpName::Claim],
             Self::Release => &[OpName::Release],
             Self::Update(ops) => ops,
         }
@@ -218,6 +220,22 @@ fn unresolved_attempt_targets() -> Failure {
     .with_hint("run `bead claims` to see what you hold and inspect the accepted attempt file")
 }
 
+pub(crate) fn unresolved_claim_next() -> Failure {
+    Failure::unresolved(
+        UnresolvedKind::TargetsMismatch,
+        "claim --next went through, but which issue it claimed cannot be read here; \
+         bead claims lists what you hold",
+    )
+    .with_hint("run `bead claims` to see which issue you hold")
+}
+
+pub(crate) fn recognized_claim_next(events: &[AttemptEvent]) -> Result<EventId, Failure> {
+    match events {
+        [only] if AnswerPolicy::ClaimNext.allows(only.op) => Ok(only.issue),
+        _ => Err(unresolved_claim_next()),
+    }
+}
+
 pub(crate) fn coordinated_view(
     ws: &Workspace,
     origin: CoordinatedOrigin,
@@ -225,6 +243,7 @@ pub(crate) fn coordinated_view(
     events: &[AttemptEvent],
     targets: &[IssueRef],
     policy: AnswerPolicy<'_>,
+    mut extra_uids: impl FnMut(&State, &[EventId]) -> Vec<EventId>,
 ) -> Result<(Vec<IssueRef>, State), Failure> {
     let (st, after) = view_selecting(ws, |outline| {
         let uids = match origin {
@@ -235,7 +254,9 @@ pub(crate) fn coordinated_view(
                 })?
             }
         };
-        Ok::<_, Failure>((IssueRef::from_uids(&uids), uids))
+        let mut hydrate = uids.clone();
+        hydrate.extend(extra_uids(outline, &uids));
+        Ok::<_, Failure>((IssueRef::from_uids(&uids), hydrate))
     })?;
     Ok((after, st))
 }

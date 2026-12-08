@@ -1,9 +1,13 @@
 use super::layout::Block;
 use super::texts;
-use crate::commands::{BRIEF_FIELDS, DETAIL_FIELDS, ProjectionSpec};
+use crate::commands::{
+    BRIEF_FIELDS, CONTEXT_FIELDS, DETAIL_FIELDS, ProjectionSpec, READY_FIELDS, SEARCH_FIELDS,
+    TREE_FIELDS,
+};
 use args::{
-    CLAIM, CLOSE, COMMENTS, CREATE, DEP, EXPORT, HELP, IMPORT, INIT, LIST, LOG, MACHINES, READY,
-    RECAP, RELEASE, SCHEMA, SEARCH, SHOW, SYNC, TAKEOVER, TRANSITION, UPDATE,
+    BLOCKED, CLAIM, CLOSE, COMMENTS, CONTEXT, CREATE, DEP, EXPORT, HELP, IMPORT, INIT, LIST, LOG,
+    MACHINES, READY, RECAP, RELEASE, SCHEMA, SEARCH, SHOW, STATS, SYNC, TAKEOVER, TRANSITION, TREE,
+    UPDATE,
 };
 
 mod args;
@@ -168,6 +172,10 @@ impl ArgSpec {
         self
     }
 
+    const fn non_negative_int(self, default: Option<&'static str>) -> ArgSpec {
+        self.int_range(default, Some(0), None)
+    }
+
     const fn choices(mut self, values: &'static [&'static str]) -> ArgSpec {
         self.value = ArgValue::Choice(values);
         self
@@ -180,6 +188,11 @@ impl ArgSpec {
 
     const fn exclusive_group(mut self, group: &'static str) -> ArgSpec {
         self.exclusive_group = Some(group);
+        self
+    }
+
+    const fn requires(mut self, other: &'static str) -> ArgSpec {
+        self.requires = Some(other);
         self
     }
 
@@ -277,7 +290,7 @@ impl CommandSpec {
     }
 }
 
-pub(crate) const COMMANDS: [CommandSpec; 30] = [
+pub(crate) const COMMANDS: [CommandSpec; 33] = [
     command("init", "create the tracker for this repository", INIT),
     command("import", "import a Beads JSONL export", IMPORT),
     command("export", "write Beads-compatible JSONL", EXPORT),
@@ -309,17 +322,38 @@ pub(crate) const COMMANDS: [CommandSpec; 30] = [
     command("delete", "delete issues", TRANSITION),
     command("show", "full detail for one or more issues", SHOW)
         .project_target(ProjectionSpec::root(DETAIL_FIELDS)),
+    command(
+        "context",
+        "one-shot briefing: issue, ancestors, predecessors, dependents, git",
+        CONTEXT,
+    )
+    .project_target(ProjectionSpec::root(CONTEXT_FIELDS)),
     command("list", "list issues (open ones by default)", LIST)
         .project_target(ProjectionSpec::array_key("issues", BRIEF_FIELDS)),
     command("ready", "open issues with nothing blocking them", READY)
-        .project_target(ProjectionSpec::root(BRIEF_FIELDS)),
-    command("blocked", "issues waiting on something", &[]),
+        .project_target(ProjectionSpec::root(READY_FIELDS)),
+    command(
+        "blocked",
+        "issues waiting on something (or --bottlenecks)",
+        BLOCKED,
+    ),
+    command(
+        "tree",
+        "top-down parent-child hierarchy with progress",
+        TREE,
+    )
+    .project_target(ProjectionSpec::array_key("nodes", TREE_FIELDS)),
+    command(
+        "stats",
+        "tracker or subtree counts, priorities and health",
+        STATS,
+    ),
     command(
         "search",
         "text search over ids, titles, bodies and comments",
         SEARCH,
     )
-    .project_target(ProjectionSpec::root(BRIEF_FIELDS)),
+    .project_target(ProjectionSpec::root(SEARCH_FIELDS)),
     command(
         "dep",
         "dependencies between issues: add, remove, list, tree, cycles",

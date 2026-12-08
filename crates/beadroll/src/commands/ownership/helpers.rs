@@ -7,10 +7,10 @@ use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Format, Value, write};
 use beadroll_core::op::OpName;
 use beadroll_core::state::{Claim, Issue, State};
-use beadroll_core::view::Detail;
 use beadroll_store::{Actor, Holder, Label, ensure_replica_id};
 use beadroll_sync::{Accepted, Mode, Tx};
 
+use super::super::show::ShownItem;
 use super::super::{
     Context, Delivered, Failure, IssueRef, Payload, Retryability, encodable, foreign_claim_details,
     need_tracker,
@@ -242,7 +242,7 @@ fn holds(me: &Label, issue: &Issue) -> Result<(), Failure> {
 pub(crate) fn map_details<T>(
     st: &State,
     targets: &[IssueRef],
-    mut map: impl FnMut(Detail) -> T,
+    mut map: impl FnMut(ShownItem) -> T,
 ) -> Result<Vec<T>, Failure> {
     let issues = (targets.iter())
         .map(|target| target.resolve(st))
@@ -253,12 +253,16 @@ pub(crate) fn map_details<T>(
 pub(crate) fn map_details_of<T>(
     st: &State,
     issues: &[&Issue],
-    mut map: impl FnMut(Detail) -> T,
+    mut map: impl FnMut(ShownItem) -> T,
 ) -> Result<Vec<T>, Failure> {
     let details = st.details_of(issues.iter().copied());
     let mut out = Vec::with_capacity(issues.len());
     for issue in issues {
-        out.push(map(details.of(issue.hydrated()?)));
+        let hydrated = issue.hydrated()?;
+        out.push(map(ShownItem::from_hydrated(
+            details.of(hydrated),
+            hydrated,
+        )));
     }
     Ok(out)
 }

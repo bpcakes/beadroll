@@ -6,51 +6,53 @@ and machines. State lives outside the checkout, sync goes through a git ref, and
 a claim is exclusive once the remote accepts it. Every event records machine,
 agent, thread, branch and commit.
 
-Find work   ready [ID]             unblocked open issues nobody holds; ID: only
-                                   its subtree
-            list [-s STATUS] [-a]  issues (open ones by default); --parent, -l,
-                                   -t, -p filters
-            show ID...             full detail: body, acceptance criteria, deps,
-                                   comments, claim
-            search TEXT   blocked   dep tree ID   dep cycles
-Do work     claim ID...            take ownership (or: update ID --status
-                                   in_progress)
-            claim --next [ID]      take the first ready issue and print it in
-                                   full; ID: only its subtree
-            comments add ID TEXT   record progress and decisions
+Find work   ready [ID]               unblocked open issues nobody holds; --sort
+                                     leverage, ID: subtree
+            list [-s STATUS] [-a]    issues (open ones by default); --parent,
+                                     --subtree, --mine, -l, -t, -p
+            show ID...   context ID  full detail, or full causal bundle
+                                     (ancestors, blockers, dependents)
+            tree [ID]   stats [ID]   search TEXT   blocked [--bottlenecks]
+            dep tree ID   dep cycles
+Do work     claim ID...              take ownership (or: update ID --status
+                                     in_progress)
+            claim --next [ID]        take the first ready issue and print it in
+                                     full; ID: only its subtree
+            comments add ID TEXT     record progress and decisions
             update ID [--title T] [--notes N] [--add-label L] [--parent P]
               [--status S]
-            close ID -r REASON     finish: ends your claim and publishes at once
+            close ID -r REASON       finish: ends your claim and publishes at
+                                     once
             release ID   takeover ID -r REASON   reopen ID   delete ID -r REASON
 Shape work  create TITLE [-t TYPE] [-p 0-4] [--parent P] [--deps blocks:ID]
               [-l LABEL]
             dep add A B [--type blocks|parent-child]   dep remove A B   lint
-Coordinate  sync                   exchange journals with the other machines
-            claims                 who holds what, on which branch, since when
+Coordinate  sync                     exchange journals with the other machines
+            claims                   who holds what, on which branch, since when
             log ID   info   snapshot   machines
-            recap                  new activity across every local tracker
-Agents      prime                  the workflow to load at the start of a
-                                   session
-            schema [COMMAND]       machine-readable CLI commands, flags and
-                                   error codes (--json)
-            onboard                a snippet for CLAUDE.md / AGENTS.md
+            recap                    new activity across every local tracker
+Agents      prime                    the workflow to load at the start of a
+                                     session
+            schema [COMMAND]         machine-readable CLI commands, flags and
+                                     error codes (--json)
+            onboard                  a snippet for CLAUDE.md / AGENTS.md
 Data        init [--prefix P] [--tracked] [--import FILE]   import FILE
               export [-o FILE]
 
-Flags       --json                 anywhere, for machine output; errors are
-                                   {"error":{"code","message","retryable","hint"}}
-                                   on stderr
-            --actor NAME           to name yourself
-            --color WHEN           auto (the default: on a terminal, unless
-                                   NO_COLOR), always or never
-            --offline              record locally only; a claim made so is
-                                   provisional
-            --by-uid               resolve every issue argument by UID rather
-                                   than key
-            --                     ends options
-Help        help COMMAND           one command's page, as bead COMMAND --help
-                                   shows it
-            --version              this bead's version
+Flags       --json                   anywhere, for machine output; errors are
+                                     {"error":{"code","message","retryable","hint"}}
+                                     on stderr
+            --actor NAME             to name yourself
+            --color WHEN             auto (the default: on a terminal, unless
+                                     NO_COLOR), always or never
+            --offline                record locally only; a claim made so is
+                                     provisional
+            --by-uid                 resolve every issue argument by UID rather
+                                     than key
+            --                       ends options
+Help        help COMMAND             one command's page, as bead COMMAND --help
+                                     shows it
+            --version                this bead's version
 exit 0
 
 $ bead 
@@ -68,15 +70,17 @@ agent, thread, branch and commit.
 Find work
   ready [ID]
     unblocked open issues nobody holds;
-    ID: only its subtree
+    --sort leverage, ID: subtree
   list [-s STATUS] [-a]
     issues (open ones by default);
-    --parent, -l, -t, -p filters
-  show ID...
-    full detail: body, acceptance
-    criteria, deps, comments, claim
-  search TEXT   blocked   dep tree ID
-    dep cycles
+    --parent, --subtree, --mine, -l, -t,
+    -p
+  show ID...   context ID
+    full detail, or full causal bundle
+    (ancestors, blockers, dependents)
+  tree [ID]   stats [ID]   search TEXT
+    blocked [--bottlenecks]
+  dep tree ID   dep cycles
 Do work
   claim ID...
     take ownership (or: update ID
@@ -158,35 +162,36 @@ Usage: bead [--json] [--actor NAME] [--color WHEN] COMMAND [ARGS...]
 
 bead: a Beads-compatible issue tracker for agent crews working across worktrees and machines. State lives outside the checkout, sync goes through a git ref, and a claim is exclusive once the remote accepts it. Every event records machine, agent, thread, branch and commit.
 
-Find work   ready [ID]             unblocked open issues nobody holds; ID: only its subtree
-            list [-s STATUS] [-a]  issues (open ones by default); --parent, -l, -t, -p filters
-            show ID...             full detail: body, acceptance criteria, deps, comments, claim
-            search TEXT   blocked   dep tree ID   dep cycles
-Do work     claim ID...            take ownership (or: update ID --status in_progress)
-            claim --next [ID]      take the first ready issue and print it in full; ID: only its subtree
-            comments add ID TEXT   record progress and decisions
+Find work   ready [ID]               unblocked open issues nobody holds; --sort leverage, ID: subtree
+            list [-s STATUS] [-a]    issues (open ones by default); --parent, --subtree, --mine, -l, -t, -p
+            show ID...   context ID  full detail, or full causal bundle (ancestors, blockers, dependents)
+            tree [ID]   stats [ID]   search TEXT   blocked [--bottlenecks]
+            dep tree ID   dep cycles
+Do work     claim ID...              take ownership (or: update ID --status in_progress)
+            claim --next [ID]        take the first ready issue and print it in full; ID: only its subtree
+            comments add ID TEXT     record progress and decisions
             update ID [--title T] [--notes N] [--add-label L] [--parent P] [--status S]
-            close ID -r REASON     finish: ends your claim and publishes at once
+            close ID -r REASON       finish: ends your claim and publishes at once
             release ID   takeover ID -r REASON   reopen ID   delete ID -r REASON
 Shape work  create TITLE [-t TYPE] [-p 0-4] [--parent P] [--deps blocks:ID] [-l LABEL]
             dep add A B [--type blocks|parent-child]   dep remove A B   lint
-Coordinate  sync                   exchange journals with the other machines
-            claims                 who holds what, on which branch, since when
+Coordinate  sync                     exchange journals with the other machines
+            claims                   who holds what, on which branch, since when
             log ID   info   snapshot   machines
-            recap                  new activity across every local tracker
-Agents      prime                  the workflow to load at the start of a session
-            schema [COMMAND]       machine-readable CLI commands, flags and error codes (--json)
-            onboard                a snippet for CLAUDE.md / AGENTS.md
+            recap                    new activity across every local tracker
+Agents      prime                    the workflow to load at the start of a session
+            schema [COMMAND]         machine-readable CLI commands, flags and error codes (--json)
+            onboard                  a snippet for CLAUDE.md / AGENTS.md
 Data        init [--prefix P] [--tracked] [--import FILE]   import FILE   export [-o FILE]
 
-Flags       --json                 anywhere, for machine output; errors are {"error":{"code","message","retryable","hint"}} on stderr
-            --actor NAME           to name yourself
-            --color WHEN           auto (the default: on a terminal, unless NO_COLOR), always or never
-            --offline              record locally only; a claim made so is provisional
-            --by-uid               resolve every issue argument by UID rather than key
-            --                     ends options
-Help        help COMMAND           one command's page, as bead COMMAND --help shows it
-            --version              this bead's version
+Flags       --json                   anywhere, for machine output; errors are {"error":{"code","message","retryable","hint"}} on stderr
+            --actor NAME             to name yourself
+            --color WHEN             auto (the default: on a terminal, unless NO_COLOR), always or never
+            --offline                record locally only; a claim made so is provisional
+            --by-uid                 resolve every issue argument by UID rather than key
+            --                       ends options
+Help        help COMMAND             one command's page, as bead COMMAND --help shows it
+            --version                this bead's version
 exit 0
 
 $ bead prime
@@ -195,20 +200,19 @@ You are codex:gold-help-thread-0001@? (machine, agent, thread).
 No tracker here yet (NOT_INITIALIZED): run `bead sync` to fetch this
 repository's tracker, or `bead init` to start one if it has none.
 
-1. Find work  bead ready [ID] --json      unblocked issues nobody holds (ID:
-                                          only its subtree)
-              bead show ID --json         description, acceptance criteria,
-                                          deps, comments, who holds it
-              bead claims                 what others hold, on which branch,
-                                          since when
-2. Take it    bead claim --next [ID]      the first ready issue (ID: only its
-                                          subtree) as the remote has it now,
-                                          claimed and printed in full: no ready
-                                          or show needed
+1. Find work  bead ready [ID] --sort leverage --json
+                                          unblocked issues ranked by
+                                          critical-path impact
+              bead context ID --json      issue + ancestors, closed blockers,
+                                          dependents, active siblings
+              bead tree [ID]   bead stats [ID]   bead claims
+                                          hierarchy, health counts, and who
+                                          holds what
+2. Take it    bead claim --next [ID] [--sort leverage] [--context]
+                                          claim the first ready issue as the
+                                          remote has it now and print it in full
               bead claim ID               exclusive once the remote accepts it;
-                                          ALREADY_CLAIMED: pick another (bead
-                                          update ID --status in_progress does
-                                          the same)
+                                          ALREADY_CLAIMED: pick another
 3. Work       bead comments add ID "..."  progress and decisions, for the next
                                           session and other agents
               bead update ID --notes "..." | --add-label L | --parent P
@@ -255,11 +259,14 @@ beadroll workflow: read once per session, then act.
 You are codex:gold-help-thread-0001@? (machine, agent, thread).
 No tracker here yet (NOT_INITIALIZED): run `bead sync` to fetch this repository's tracker, or `bead init` to start one if it has none.
 
-1. Find work  bead ready [ID] --json      unblocked issues nobody holds (ID: only its subtree)
-              bead show ID --json         description, acceptance criteria, deps, comments, who holds it
-              bead claims                 what others hold, on which branch, since when
-2. Take it    bead claim --next [ID]      the first ready issue (ID: only its subtree) as the remote has it now, claimed and printed in full: no ready or show needed
-              bead claim ID               exclusive once the remote accepts it; ALREADY_CLAIMED: pick another (bead update ID --status in_progress does the same)
+1. Find work  bead ready [ID] --sort leverage --json
+                                          unblocked issues ranked by critical-path impact
+              bead context ID --json      issue + ancestors, closed blockers, dependents, active siblings
+              bead tree [ID]   bead stats [ID]   bead claims
+                                          hierarchy, health counts, and who holds what
+2. Take it    bead claim --next [ID] [--sort leverage] [--context]
+                                          claim the first ready issue as the remote has it now and print it in full
+              bead claim ID               exclusive once the remote accepts it; ALREADY_CLAIMED: pick another
 3. Work       bead comments add ID "..."  progress and decisions, for the next session and other agents
               bead update ID --notes "..." | --add-label L | --parent P
               bead create "title" --parent ID -t task
@@ -288,51 +295,53 @@ and machines. State lives outside the checkout, sync goes through a git ref, and
 a claim is exclusive once the remote accepts it. Every event records machine,
 agent, thread, branch and commit.
 
-Find work   ready [ID]             unblocked open issues nobody holds; ID: only
-                                   its subtree
-            list [-s STATUS] [-a]  issues (open ones by default); --parent, -l,
-                                   -t, -p filters
-            show ID...             full detail: body, acceptance criteria, deps,
-                                   comments, claim
-            search TEXT   blocked   dep tree ID   dep cycles
-Do work     claim ID...            take ownership (or: update ID --status
-                                   in_progress)
-            claim --next [ID]      take the first ready issue and print it in
-                                   full; ID: only its subtree
-            comments add ID TEXT   record progress and decisions
+Find work   ready [ID]               unblocked open issues nobody holds; --sort
+                                     leverage, ID: subtree
+            list [-s STATUS] [-a]    issues (open ones by default); --parent,
+                                     --subtree, --mine, -l, -t, -p
+            show ID...   context ID  full detail, or full causal bundle
+                                     (ancestors, blockers, dependents)
+            tree [ID]   stats [ID]   search TEXT   blocked [--bottlenecks]
+            dep tree ID   dep cycles
+Do work     claim ID...              take ownership (or: update ID --status
+                                     in_progress)
+            claim --next [ID]        take the first ready issue and print it in
+                                     full; ID: only its subtree
+            comments add ID TEXT     record progress and decisions
             update ID [--title T] [--notes N] [--add-label L] [--parent P]
               [--status S]
-            close ID -r REASON     finish: ends your claim and publishes at once
+            close ID -r REASON       finish: ends your claim and publishes at
+                                     once
             release ID   takeover ID -r REASON   reopen ID   delete ID -r REASON
 Shape work  create TITLE [-t TYPE] [-p 0-4] [--parent P] [--deps blocks:ID]
               [-l LABEL]
             dep add A B [--type blocks|parent-child]   dep remove A B   lint
-Coordinate  sync                   exchange journals with the other machines
-            claims                 who holds what, on which branch, since when
+Coordinate  sync                     exchange journals with the other machines
+            claims                   who holds what, on which branch, since when
             log ID   info   snapshot   machines
-            recap                  new activity across every local tracker
-Agents      prime                  the workflow to load at the start of a
-                                   session
-            schema [COMMAND]       machine-readable CLI commands, flags and
-                                   error codes (--json)
-            onboard                a snippet for CLAUDE.md / AGENTS.md
+            recap                    new activity across every local tracker
+Agents      prime                    the workflow to load at the start of a
+                                     session
+            schema [COMMAND]         machine-readable CLI commands, flags and
+                                     error codes (--json)
+            onboard                  a snippet for CLAUDE.md / AGENTS.md
 Data        init [--prefix P] [--tracked] [--import FILE]   import FILE
               export [-o FILE]
 
-Flags       --json                 anywhere, for machine output; errors are
-                                   {"error":{"code","message","retryable","hint"}}
-                                   on stderr
-            --actor NAME           to name yourself
-            --color WHEN           auto (the default: on a terminal, unless
-                                   NO_COLOR), always or never
-            --offline              record locally only; a claim made so is
-                                   provisional
-            --by-uid               resolve every issue argument by UID rather
-                                   than key
-            --                     ends options
-Help        help COMMAND           one command's page, as bead COMMAND --help
-                                   shows it
-            --version              this bead's version
+Flags       --json                   anywhere, for machine output; errors are
+                                     {"error":{"code","message","retryable","hint"}}
+                                     on stderr
+            --actor NAME             to name yourself
+            --color WHEN             auto (the default: on a terminal, unless
+                                     NO_COLOR), always or never
+            --offline                record locally only; a claim made so is
+                                     provisional
+            --by-uid                 resolve every issue argument by UID rather
+                                     than key
+            --                       ends options
+Help        help COMMAND             one command's page, as bead COMMAND --help
+                                     shows it
+            --version                this bead's version
 exit 0
 
 $ bead -h x
@@ -343,51 +352,53 @@ and machines. State lives outside the checkout, sync goes through a git ref, and
 a claim is exclusive once the remote accepts it. Every event records machine,
 agent, thread, branch and commit.
 
-Find work   ready [ID]             unblocked open issues nobody holds; ID: only
-                                   its subtree
-            list [-s STATUS] [-a]  issues (open ones by default); --parent, -l,
-                                   -t, -p filters
-            show ID...             full detail: body, acceptance criteria, deps,
-                                   comments, claim
-            search TEXT   blocked   dep tree ID   dep cycles
-Do work     claim ID...            take ownership (or: update ID --status
-                                   in_progress)
-            claim --next [ID]      take the first ready issue and print it in
-                                   full; ID: only its subtree
-            comments add ID TEXT   record progress and decisions
+Find work   ready [ID]               unblocked open issues nobody holds; --sort
+                                     leverage, ID: subtree
+            list [-s STATUS] [-a]    issues (open ones by default); --parent,
+                                     --subtree, --mine, -l, -t, -p
+            show ID...   context ID  full detail, or full causal bundle
+                                     (ancestors, blockers, dependents)
+            tree [ID]   stats [ID]   search TEXT   blocked [--bottlenecks]
+            dep tree ID   dep cycles
+Do work     claim ID...              take ownership (or: update ID --status
+                                     in_progress)
+            claim --next [ID]        take the first ready issue and print it in
+                                     full; ID: only its subtree
+            comments add ID TEXT     record progress and decisions
             update ID [--title T] [--notes N] [--add-label L] [--parent P]
               [--status S]
-            close ID -r REASON     finish: ends your claim and publishes at once
+            close ID -r REASON       finish: ends your claim and publishes at
+                                     once
             release ID   takeover ID -r REASON   reopen ID   delete ID -r REASON
 Shape work  create TITLE [-t TYPE] [-p 0-4] [--parent P] [--deps blocks:ID]
               [-l LABEL]
             dep add A B [--type blocks|parent-child]   dep remove A B   lint
-Coordinate  sync                   exchange journals with the other machines
-            claims                 who holds what, on which branch, since when
+Coordinate  sync                     exchange journals with the other machines
+            claims                   who holds what, on which branch, since when
             log ID   info   snapshot   machines
-            recap                  new activity across every local tracker
-Agents      prime                  the workflow to load at the start of a
-                                   session
-            schema [COMMAND]       machine-readable CLI commands, flags and
-                                   error codes (--json)
-            onboard                a snippet for CLAUDE.md / AGENTS.md
+            recap                    new activity across every local tracker
+Agents      prime                    the workflow to load at the start of a
+                                     session
+            schema [COMMAND]         machine-readable CLI commands, flags and
+                                     error codes (--json)
+            onboard                  a snippet for CLAUDE.md / AGENTS.md
 Data        init [--prefix P] [--tracked] [--import FILE]   import FILE
               export [-o FILE]
 
-Flags       --json                 anywhere, for machine output; errors are
-                                   {"error":{"code","message","retryable","hint"}}
-                                   on stderr
-            --actor NAME           to name yourself
-            --color WHEN           auto (the default: on a terminal, unless
-                                   NO_COLOR), always or never
-            --offline              record locally only; a claim made so is
-                                   provisional
-            --by-uid               resolve every issue argument by UID rather
-                                   than key
-            --                     ends options
-Help        help COMMAND           one command's page, as bead COMMAND --help
-                                   shows it
-            --version              this bead's version
+Flags       --json                   anywhere, for machine output; errors are
+                                     {"error":{"code","message","retryable","hint"}}
+                                     on stderr
+            --actor NAME             to name yourself
+            --color WHEN             auto (the default: on a terminal, unless
+                                     NO_COLOR), always or never
+            --offline                record locally only; a claim made so is
+                                     provisional
+            --by-uid                 resolve every issue argument by UID rather
+                                     than key
+            --                       ends options
+Help        help COMMAND             one command's page, as bead COMMAND --help
+                                     shows it
+            --version                this bead's version
 exit 0
 
 $ bead init --help
@@ -790,14 +801,33 @@ Arguments:
            only its subtree
 
 Options:
-      --next             claim the first issue `bead ready [ID]` would list,
-                         judged on what the remote has now, and print it in full
-      --fields <FIELDS>  keep only these JSON fields (repeat or use commas)
-      --by-uid           resolve every issue argument by UID rather than key
-      --offline          do not contact the remote; a claim made this way is
-                         provisional
-      --remote <REMOTE>  coordination remote (name or URL) for this call
-  -h, --help             Print help
+      --next                   claim the first issue `bead ready [ID]` would
+                               list, judged on what the remote has now, and
+                               print it in full
+  -t, --type <TYPE>            with --next: only these types (repeat it or use
+                               commas)
+  -l, --label <LABEL>          with --next: only issues with all these labels
+                               (repeat it or use commas)
+      --exclude-label <LABEL>  skip issues with any of these labels (repeat or
+                               use commas)
+  -p, --priority <PRIORITY>    with --next: only this priority, 0 to 4
+      --max-priority <P>       at most this priority (0 is highest; 2 means
+                               P0-P2)
+      --assignee <ASSIGNEE>    with --next: only issues assigned to ASSIGNEE
+      --parent <ID>            with --next: only ID's direct children
+      --sort <ORDER>           priority (default), leverage, epic-finish, or
+                               recent
+      --uncontested            skip epics where someone else holds an open issue
+      --context                return the full context bundle (ancestors,
+                               predecessors, dependents, git)
+      --fields <FIELDS>        keep only these JSON fields (repeat or use
+                               commas)
+      --by-uid                 resolve every issue argument by UID rather than
+                               key
+      --offline                do not contact the remote; a claim made this way
+                               is provisional
+      --remote <REMOTE>        coordination remote (name or URL) for this call
+  -h, --help                   Print help
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
@@ -817,14 +847,33 @@ Arguments:
            only its subtree
 
 Options:
-      --next             claim the first issue `bead ready [ID]` would list,
-                         judged on what the remote has now, and print it in full
-      --fields <FIELDS>  keep only these JSON fields (repeat or use commas)
-      --by-uid           resolve every issue argument by UID rather than key
-      --offline          do not contact the remote; a claim made this way is
-                         provisional
-      --remote <REMOTE>  coordination remote (name or URL) for this call
-  -h, --help             Print help
+      --next                   claim the first issue `bead ready [ID]` would
+                               list, judged on what the remote has now, and
+                               print it in full
+  -t, --type <TYPE>            with --next: only these types (repeat it or use
+                               commas)
+  -l, --label <LABEL>          with --next: only issues with all these labels
+                               (repeat it or use commas)
+      --exclude-label <LABEL>  skip issues with any of these labels (repeat or
+                               use commas)
+  -p, --priority <PRIORITY>    with --next: only this priority, 0 to 4
+      --max-priority <P>       at most this priority (0 is highest; 2 means
+                               P0-P2)
+      --assignee <ASSIGNEE>    with --next: only issues assigned to ASSIGNEE
+      --parent <ID>            with --next: only ID's direct children
+      --sort <ORDER>           priority (default), leverage, epic-finish, or
+                               recent
+      --uncontested            skip epics where someone else holds an open issue
+      --context                return the full context bundle (ancestors,
+                               predecessors, dependents, git)
+      --fields <FIELDS>        keep only these JSON fields (repeat or use
+                               commas)
+      --by-uid                 resolve every issue argument by UID rather than
+                               key
+      --offline                do not contact the remote; a claim made this way
+                               is provisional
+      --remote <REMOTE>        coordination remote (name or URL) for this call
+  -h, --help                   Print help
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
@@ -1154,6 +1203,50 @@ Global options:
                       or never
 exit 0
 
+$ bead context --help
+one-shot briefing: issue, ancestors, predecessors, dependents, git
+
+Usage: bead context [OPTIONS] <ID>
+
+Arguments:
+  <ID>  the issue to gather context for
+
+Options:
+      --no-git           omit local git branch and commit history
+      --fields <FIELDS>  keep only these JSON fields (repeat or use commas)
+      --by-uid           resolve every issue argument by UID rather than key
+  -h, --help             Print help
+
+Global options:
+      --json          machine output: one JSON document; an error as {"error":
+                      {"code", "message", "retryable", "hint"}} on stderr
+      --actor <NAME>  the name to record and hold claims as
+      --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
+                      or never
+exit 0
+
+$ bead help context
+one-shot briefing: issue, ancestors, predecessors, dependents, git
+
+Usage: bead context [OPTIONS] <ID>
+
+Arguments:
+  <ID>  the issue to gather context for
+
+Options:
+      --no-git           omit local git branch and commit history
+      --fields <FIELDS>  keep only these JSON fields (repeat or use commas)
+      --by-uid           resolve every issue argument by UID rather than key
+  -h, --help             Print help
+
+Global options:
+      --json          machine output: one JSON document; an error as {"error":
+                      {"code", "message", "retryable", "hint"}} on stderr
+      --actor <NAME>  the name to record and hold claims as
+      --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
+                      or never
+exit 0
+
 $ bead list --help
 list issues (open ones by default)
 
@@ -1167,12 +1260,23 @@ Options:
       --title-contains <TEXT>  only titles containing TEXT, in any case
       --id <ID>                only these ids (repeat it or use commas)
       --parent <ID>            only ID's direct children
+      --subtree <ID>           only issues in ID's subtree
+      --mine                   only issues you currently hold
+      --unclaimed              only issues nobody holds
+      --conflicted             only issues with unresolved field conflicts
   -t, --type <TYPE>            only these types (repeat it or use commas)
   -l, --label <LABEL>          only issues with all these labels (repeat it or
                                use commas)
+      --exclude-label <LABEL>  skip issues with any of these labels (repeat or
+                               use commas)
   -p, --priority <PRIORITY>    only this priority, 0 to 4
+      --max-priority <P>       at most this priority (0 is highest; 2 means
+                               P0-P2)
       --assignee <ASSIGNEE>    only issues assigned to ASSIGNEE
       --limit <N>              at most N issues (default 50; 0 lists all)
+      --offset <N>             skip the first N matching issues
+      --sort <ORDER>           priority (default), leverage, epic-finish, or
+                               recent
       --fields <FIELDS>        keep only these JSON fields (repeat or use
                                commas)
       --by-uid                 resolve every issue argument by UID rather than
@@ -1200,12 +1304,23 @@ Options:
       --title-contains <TEXT>  only titles containing TEXT, in any case
       --id <ID>                only these ids (repeat it or use commas)
       --parent <ID>            only ID's direct children
+      --subtree <ID>           only issues in ID's subtree
+      --mine                   only issues you currently hold
+      --unclaimed              only issues nobody holds
+      --conflicted             only issues with unresolved field conflicts
   -t, --type <TYPE>            only these types (repeat it or use commas)
   -l, --label <LABEL>          only issues with all these labels (repeat it or
                                use commas)
+      --exclude-label <LABEL>  skip issues with any of these labels (repeat or
+                               use commas)
   -p, --priority <PRIORITY>    only this priority, 0 to 4
+      --max-priority <P>       at most this priority (0 is highest; 2 means
+                               P0-P2)
       --assignee <ASSIGNEE>    only issues assigned to ASSIGNEE
       --limit <N>              at most N issues (default 50; 0 lists all)
+      --offset <N>             skip the first N matching issues
+      --sort <ORDER>           priority (default), leverage, epic-finish, or
+                               recent
       --fields <FIELDS>        keep only these JSON fields (repeat or use
                                commas)
       --by-uid                 resolve every issue argument by UID rather than
@@ -1229,17 +1344,26 @@ Arguments:
   [ID]  only issues in ID's subtree: its children, theirs, and so on
 
 Options:
-      --epic <ID>            the same as ID, as in br
-      --parent <ID>          only ID's direct children
-  -t, --type <TYPE>          only these types (repeat it or use commas)
-  -l, --label <LABEL>        only issues with all these labels (repeat it or use
-                             commas)
-  -p, --priority <PRIORITY>  only this priority, 0 to 4
-      --assignee <ASSIGNEE>  only issues assigned to ASSIGNEE
-      --limit <N>            at most N issues (default: all)
-      --fields <FIELDS>      keep only these JSON fields (repeat or use commas)
-      --by-uid               resolve every issue argument by UID rather than key
-  -h, --help                 Print help
+      --epic <ID>              the same as ID, as in br
+      --parent <ID>            only ID's direct children
+  -t, --type <TYPE>            only these types (repeat it or use commas)
+  -l, --label <LABEL>          only issues with all these labels (repeat it or
+                               use commas)
+      --exclude-label <LABEL>  skip issues with any of these labels (repeat or
+                               use commas)
+  -p, --priority <PRIORITY>    only this priority, 0 to 4
+      --max-priority <P>       at most this priority (0 is highest; 2 means
+                               P0-P2)
+      --assignee <ASSIGNEE>    only issues assigned to ASSIGNEE
+      --limit <N>              at most N issues (default: all)
+      --sort <ORDER>           priority (default), leverage, epic-finish, or
+                               recent
+      --uncontested            skip epics where someone else holds an open issue
+      --fields <FIELDS>        keep only these JSON fields (repeat or use
+                               commas)
+      --by-uid                 resolve every issue argument by UID rather than
+                               key
+  -h, --help                   Print help
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
@@ -1258,17 +1382,26 @@ Arguments:
   [ID]  only issues in ID's subtree: its children, theirs, and so on
 
 Options:
-      --epic <ID>            the same as ID, as in br
-      --parent <ID>          only ID's direct children
-  -t, --type <TYPE>          only these types (repeat it or use commas)
-  -l, --label <LABEL>        only issues with all these labels (repeat it or use
-                             commas)
-  -p, --priority <PRIORITY>  only this priority, 0 to 4
-      --assignee <ASSIGNEE>  only issues assigned to ASSIGNEE
-      --limit <N>            at most N issues (default: all)
-      --fields <FIELDS>      keep only these JSON fields (repeat or use commas)
-      --by-uid               resolve every issue argument by UID rather than key
-  -h, --help                 Print help
+      --epic <ID>              the same as ID, as in br
+      --parent <ID>            only ID's direct children
+  -t, --type <TYPE>            only these types (repeat it or use commas)
+  -l, --label <LABEL>          only issues with all these labels (repeat it or
+                               use commas)
+      --exclude-label <LABEL>  skip issues with any of these labels (repeat or
+                               use commas)
+  -p, --priority <PRIORITY>    only this priority, 0 to 4
+      --max-priority <P>       at most this priority (0 is highest; 2 means
+                               P0-P2)
+      --assignee <ASSIGNEE>    only issues assigned to ASSIGNEE
+      --limit <N>              at most N issues (default: all)
+      --sort <ORDER>           priority (default), leverage, epic-finish, or
+                               recent
+      --uncontested            skip epics where someone else holds an open issue
+      --fields <FIELDS>        keep only these JSON fields (repeat or use
+                               commas)
+      --by-uid                 resolve every issue argument by UID rather than
+                               key
+  -h, --help                   Print help
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
@@ -1279,12 +1412,17 @@ Global options:
 exit 0
 
 $ bead blocked --help
-issues waiting on something
+issues waiting on something (or --bottlenecks)
 
-Usage: bead blocked [OPTIONS]
+Usage: bead blocked [OPTIONS] [ID]
+
+Arguments:
+  [ID]  only issues in ID's subtree
 
 Options:
-  -h, --help  Print help
+      --bottlenecks  rank open blockers by how many issues they hold up
+      --by-uid       resolve every issue argument by UID rather than key
+  -h, --help         Print help
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
@@ -1295,12 +1433,103 @@ Global options:
 exit 0
 
 $ bead help blocked
-issues waiting on something
+issues waiting on something (or --bottlenecks)
 
-Usage: bead blocked [OPTIONS]
+Usage: bead blocked [OPTIONS] [ID]
+
+Arguments:
+  [ID]  only issues in ID's subtree
 
 Options:
-  -h, --help  Print help
+      --bottlenecks  rank open blockers by how many issues they hold up
+      --by-uid       resolve every issue argument by UID rather than key
+  -h, --help         Print help
+
+Global options:
+      --json          machine output: one JSON document; an error as {"error":
+                      {"code", "message", "retryable", "hint"}} on stderr
+      --actor <NAME>  the name to record and hold claims as
+      --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
+                      or never
+exit 0
+
+$ bead tree --help
+top-down parent-child hierarchy with progress
+
+Usage: bead tree [OPTIONS] [ID]
+
+Arguments:
+  [ID]  root issue to expand (default: all top-level issues)
+
+Options:
+  -a, --all              include closed and deleted issues
+      --depth <N>        maximum depth beneath each root
+      --fields <FIELDS>  keep only these JSON fields (repeat or use commas)
+      --by-uid           resolve every issue argument by UID rather than key
+  -h, --help             Print help
+
+Global options:
+      --json          machine output: one JSON document; an error as {"error":
+                      {"code", "message", "retryable", "hint"}} on stderr
+      --actor <NAME>  the name to record and hold claims as
+      --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
+                      or never
+exit 0
+
+$ bead help tree
+top-down parent-child hierarchy with progress
+
+Usage: bead tree [OPTIONS] [ID]
+
+Arguments:
+  [ID]  root issue to expand (default: all top-level issues)
+
+Options:
+  -a, --all              include closed and deleted issues
+      --depth <N>        maximum depth beneath each root
+      --fields <FIELDS>  keep only these JSON fields (repeat or use commas)
+      --by-uid           resolve every issue argument by UID rather than key
+  -h, --help             Print help
+
+Global options:
+      --json          machine output: one JSON document; an error as {"error":
+                      {"code", "message", "retryable", "hint"}} on stderr
+      --actor <NAME>  the name to record and hold claims as
+      --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
+                      or never
+exit 0
+
+$ bead stats --help
+tracker or subtree counts, priorities and health
+
+Usage: bead stats [OPTIONS] [ID]
+
+Arguments:
+  [ID]  limit counts to ID and its subtree
+
+Options:
+      --by-uid  resolve every issue argument by UID rather than key
+  -h, --help    Print help
+
+Global options:
+      --json          machine output: one JSON document; an error as {"error":
+                      {"code", "message", "retryable", "hint"}} on stderr
+      --actor <NAME>  the name to record and hold claims as
+      --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
+                      or never
+exit 0
+
+$ bead help stats
+tracker or subtree counts, priorities and health
+
+Usage: bead stats [OPTIONS] [ID]
+
+Arguments:
+  [ID]  limit counts to ID and its subtree
+
+Options:
+      --by-uid  resolve every issue argument by UID rather than key
+  -h, --help    Print help
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
@@ -1319,9 +1548,26 @@ Arguments:
   <TEXT>  text to find, in any case
 
 Options:
-  -a, --all              closed and deleted issues too
-      --fields <FIELDS>  keep only these JSON fields (repeat or use commas)
-  -h, --help             Print help
+  -a, --all                    closed and deleted issues too
+  -s, --status <STATUS>        only these statuses (repeat it or use commas)
+  -t, --type <TYPE>            only these types (repeat it or use commas)
+  -l, --label <LABEL>          only issues with all these labels (repeat it or
+                               use commas)
+      --exclude-label <LABEL>  skip issues with any of these labels (repeat or
+                               use commas)
+  -p, --priority <PRIORITY>    only this priority, 0 to 4
+      --max-priority <P>       at most this priority (0 is highest; 2 means
+                               P0-P2)
+      --assignee <ASSIGNEE>    only issues assigned to ASSIGNEE
+      --limit <N>              at most N issues (default: all)
+      --epic <ID>              only issues in ID's subtree
+      --parent <ID>            only ID's direct children
+      --snippets               print matching text excerpts under each hit
+      --fields <FIELDS>        keep only these JSON fields (repeat or use
+                               commas)
+      --by-uid                 resolve every issue argument by UID rather than
+                               key
+  -h, --help                   Print help
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
@@ -1340,9 +1586,26 @@ Arguments:
   <TEXT>  text to find, in any case
 
 Options:
-  -a, --all              closed and deleted issues too
-      --fields <FIELDS>  keep only these JSON fields (repeat or use commas)
-  -h, --help             Print help
+  -a, --all                    closed and deleted issues too
+  -s, --status <STATUS>        only these statuses (repeat it or use commas)
+  -t, --type <TYPE>            only these types (repeat it or use commas)
+  -l, --label <LABEL>          only issues with all these labels (repeat it or
+                               use commas)
+      --exclude-label <LABEL>  skip issues with any of these labels (repeat or
+                               use commas)
+  -p, --priority <PRIORITY>    only this priority, 0 to 4
+      --max-priority <P>       at most this priority (0 is highest; 2 means
+                               P0-P2)
+      --assignee <ASSIGNEE>    only issues assigned to ASSIGNEE
+      --limit <N>              at most N issues (default: all)
+      --epic <ID>              only issues in ID's subtree
+      --parent <ID>            only ID's direct children
+      --snippets               print matching text excerpts under each hit
+      --fields <FIELDS>        keep only these JSON fields (repeat or use
+                               commas)
+      --by-uid                 resolve every issue argument by UID rather than
+                               key
+  -h, --help                   Print help
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
@@ -2021,14 +2284,26 @@ Options:
           only issues with all these
           labels (repeat it or use
           commas)
+      --exclude-label <LABEL>
+          skip issues with any of these
+          labels (repeat or use commas)
   -p, --priority <PRIORITY>
           only this priority, 0 to 4
+      --max-priority <P>
+          at most this priority (0 is
+          highest; 2 means P0-P2)
       --assignee <ASSIGNEE>
           only issues assigned to
           ASSIGNEE
       --limit <N>
           at most N issues (default:
           all)
+      --sort <ORDER>
+          priority (default), leverage,
+          epic-finish, or recent
+      --uncontested
+          skip epics where someone else
+          holds an open issue
       --fields <FIELDS>
           keep only these JSON fields
           (repeat or use commas)
@@ -2069,15 +2344,17 @@ agent, thread, branch and commit.
 Find work
   ready [ID]
     unblocked open issues nobody holds;
-    ID: only its subtree
+    --sort leverage, ID: subtree
   list [-s STATUS] [-a]
     issues (open ones by default);
-    --parent, -l, -t, -p filters
-  show ID...
-    full detail: body, acceptance
-    criteria, deps, comments, claim
-  search TEXT   blocked   dep tree ID
-    dep cycles
+    --parent, --subtree, --mine, -l, -t,
+    -p
+  show ID...   context ID
+    full detail, or full causal bundle
+    (ancestors, blockers, dependents)
+  tree [ID]   stats [ID]   search TEXT
+    blocked [--bottlenecks]
+  dep tree ID   dep cycles
 Do work
   claim ID...
     take ownership (or: update ID

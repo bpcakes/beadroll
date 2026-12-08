@@ -1,0 +1,115 @@
+use beadroll_core::json::{Format, write};
+use beadroll_test_support::{Json, parse_json};
+
+use super::fixtures::{create, machine, workspace_dir};
+
+#[test]
+fn stats_recomputes_scope_on_text_cache_fallback() {
+    let sandbox = crate::sandbox();
+    let m = machine(&sandbox, "stats");
+    let epic = create(&m, &["Root epic", "-t", "epic"]);
+    let _child_missing = create(&m, &["Missing AC", "--parent", &epic]);
+    let _child_with_ac = create(
+        &m,
+        &[
+            "Has AC",
+            "--parent",
+            &epic,
+            "--acceptance",
+            "covered by tests",
+        ],
+    );
+
+    let first = m.bead(["stats", &epic]).unwrap();
+    assert_eq!(first["total"].as_i64(), Some(3), "{first:?}");
+    assert_eq!(first["missing_acceptance_criteria"].as_i64(), Some(1));
+
+    let texts_cache = workspace_dir(&m).join("projection-texts");
+    std::fs::remove_file(&texts_cache).unwrap();
+
+    let after_fallback = m.bead(["stats", &epic]).unwrap();
+    assert_eq!(after_fallback["scope"].as_str(), Some(epic.as_str()));
+    assert_eq!(
+        after_fallback["total"].as_i64(),
+        Some(3),
+        "{after_fallback:?}"
+    );
+    assert_eq!(
+        after_fallback["missing_acceptance_criteria"].as_i64(),
+        Some(1),
+        "{after_fallback:?}"
+    );
+}
+
+#[test]
+fn stats_reports_unpublished_error_on_corrupt_meta() {
+    let sandbox = crate::sandbox();
+    let a = machine(&sandbox, "a");
+    create(&a, &["Any task"]);
+    a.bead(["sync"]);
+
+    let meta_path = workspace_dir(&a).join("meta.json");
+    let raw_meta = std::fs::read_to_string(&meta_path).unwrap();
+    let mut meta = parse_json(&raw_meta).unwrap();
+    if let Json::Object(ref mut map) = meta
+        && let Some(Json::Object(entries)) = map.get_mut("published")
+    {
+        for value in entries.values_mut() {
+            *value = Json::from("not-a-number");
+        }
+    }
+    let broken = write(&meta, Format::INDENTED).unwrap();
+    std::fs::write(&meta_path, broken).unwrap();
+
+    let stats = a.bead(["stats"]).unwrap();
+    assert_eq!(stats["unpublished"], Json::Null, "{stats:?}");
+    assert!(
+        stats["unpublished_error"].as_str().is_some(),
+        "stats must return unpublished_error instead of failing: {stats:?}"
+    );
+}
+
+#[test]
+fn scoped_stats_hydrates_texts_only_for_open_in_scope_issues() {
+    let sandbox = crate::sandbox();
+    let m = machine(&sandbox, "stats");
+    let epic = create(&m, &["Scoped epic", "-t", "epic"]);
+    let _scoped_open = create(&m, &["Scoped open without ac", "--parent", &epic]);
+    let _scoped_ac = create(
+        &m,
+        &[
+            "Scoped open with ac",
+            "--parent",
+            &epic,
+            "--acceptance",
+            "tests pass",
+        ],
+    );
+    let scoped_closed = create(&m, &["Scoped closed without ac", "--parent", &epic]);
+    m.bead(["close", &scoped_closed, "-r", "done"]).unwrap();
+
+    let scoped = m.bead(["stats", &epic]).unwrap();
+    assert_eq!(scoped["scope"].as_str(), Some(epic.as_str()));
+    assert_eq!(scoped["total"].as_i64(), Some(4), "{scoped:?}");
+    assert_eq!(
+        scoped["missing_acceptance_criteria"].as_i64(),
+        Some(1),
+        "only open non-epic in-scope tasks missing acceptance should count: {scoped:?}"
+    );
+
+    let texts_cache = workspace_dir(&m).join("projection-texts");
+    assert!(texts_cache.exists(), "stats built projection-texts cache");
+    std::fs::remove_file(&texts_cache).unwrap();
+
+    let closed_only = m.bead(["stats", &scoped_closed]).unwrap();
+    assert_eq!(closed_only["total"].as_i64(), Some(1), "{closed_only:?}");
+    assert_eq!(
+        closed_only["missing_acceptance_criteria"].as_i64(),
+        Some(0),
+        "{closed_only:?}"
+    );
+    assert!(
+        !texts_cache.exists(),
+        "scoped stats with no open task/bug/feature issues must not hydrate texts"
+    );
+}

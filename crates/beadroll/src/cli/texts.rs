@@ -18,19 +18,24 @@ const COMMANDS: &[Row<'static>] = &[
     row(
         "Find work",
         "ready [ID]",
-        "unblocked open issues nobody holds; ID: only its subtree",
+        "unblocked open issues nobody holds; --sort leverage, ID: subtree",
     ),
     row(
         "",
         "list [-s STATUS] [-a]",
-        "issues (open ones by default); --parent, -l, -t, -p filters",
+        "issues (open ones by default); --parent, --subtree, --mine, -l, -t, -p",
     ),
     row(
         "",
-        "show ID...",
-        "full detail: body, acceptance criteria, deps, comments, claim",
+        "show ID...   context ID",
+        "full detail, or full causal bundle (ancestors, blockers, dependents)",
     ),
-    row("", "search TEXT   blocked   dep tree ID   dep cycles", ""),
+    row(
+        "",
+        "tree [ID]   stats [ID]   search TEXT   blocked [--bottlenecks]",
+        "",
+    ),
+    row("", "dep tree ID   dep cycles", ""),
     row(
         "Do work",
         "claim ID...",
@@ -170,30 +175,28 @@ fn prime_error_abouts() -> [String; 5] {
 const STEPS: &[Row<'static>] = &[
     row(
         "1. Find work",
-        "bead ready [ID] --json",
-        "unblocked issues nobody holds (ID: only its subtree)",
+        "bead ready [ID] --sort leverage --json",
+        "unblocked issues ranked by critical-path impact",
     ),
     row(
         "",
-        "bead show ID --json",
-        "description, acceptance criteria, deps, comments, who holds it",
+        "bead context ID --json",
+        "issue + ancestors, closed blockers, dependents, active siblings",
     ),
     row(
         "",
-        "bead claims",
-        "what others hold, on which branch, since when",
+        "bead tree [ID]   bead stats [ID]   bead claims",
+        "hierarchy, health counts, and who holds what",
     ),
     row(
         "2. Take it",
-        "bead claim --next [ID]",
-        "the first ready issue (ID: only its subtree) as the remote has it now, claimed and \
-         printed in full: no ready or show needed",
+        "bead claim --next [ID] [--sort leverage] [--context]",
+        "claim the first ready issue as the remote has it now and print it in full",
     ),
     row(
         "",
         "bead claim ID",
-        "exclusive once the remote accepts it; ALREADY_CLAIMED: pick another (bead update ID \
-         --status in_progress does the same)",
+        "exclusive once the remote accepts it; ALREADY_CLAIMED: pick another",
     ),
     row(
         "3. Work",

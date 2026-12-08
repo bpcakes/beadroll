@@ -1,5 +1,5 @@
 use super::super::{ArgSpec, Nargs, flag, opt, positional};
-use super::{BY_UID, FIELDS, IDS, OFFLINE_LOCAL};
+use super::{BY_UID, EXCLUDE_LABEL, FIELDS, IDS, MAX_PRIORITY, OFFLINE_LOCAL, SORT, UNCONTESTED};
 use crate::commands::Layout;
 
 const fn filters(limit: &'static str, limit_help: &'static str) -> [ArgSpec; 5] {
@@ -42,11 +42,30 @@ pub(in super::super) const LIST: &[ArgSpec] = &[
         .issue_ref()
         .metavar("ID")
         .help("only ID's direct children"),
+    opt(&["--subtree"], "subtree")
+        .once()
+        .issue_ref()
+        .metavar("ID")
+        .help("only issues in ID's subtree"),
+    flag(&["--mine"], "mine")
+        .exclusive_group("claim_filter")
+        .help("only issues you currently hold"),
+    flag(&["--unclaimed"], "unclaimed")
+        .exclusive_group("claim_filter")
+        .help("only issues nobody holds"),
+    flag(&["--conflicted"], "conflicted").help("only issues with unresolved field conflicts"),
     LIST_FILTERS[0],
     LIST_FILTERS[1],
+    EXCLUDE_LABEL,
     LIST_FILTERS[2],
+    MAX_PRIORITY,
     LIST_FILTERS[3],
     LIST_FILTERS[4],
+    opt(&["--offset"], "offset")
+        .non_negative_int(Some("0"))
+        .metavar("N")
+        .help("skip the first N matching issues"),
+    SORT,
     FIELDS,
     BY_UID,
 ];
@@ -71,10 +90,24 @@ pub(in super::super) const READY: &[ArgSpec] = &[
         .exclusive_group("scope"),
     READY_FILTERS[0],
     READY_FILTERS[1],
+    EXCLUDE_LABEL,
     READY_FILTERS[2],
+    MAX_PRIORITY,
     READY_FILTERS[3],
     READY_FILTERS[4],
+    SORT,
+    UNCONTESTED,
     FIELDS,
+    BY_UID,
+];
+
+pub(in super::super) const BLOCKED: &[ArgSpec] = &[
+    positional("root", Nargs::Optional)
+        .issue_ref()
+        .metavar("ID")
+        .help("only issues in ID's subtree"),
+    flag(&["--bottlenecks"], "bottlenecks")
+        .help("rank open blockers by how many issues they hold up"),
     BY_UID,
 ];
 
@@ -83,7 +116,31 @@ pub(in super::super) const SEARCH: &[ArgSpec] = &[
         .metavar("TEXT")
         .help("text to find, in any case"),
     flag(&["-a", "--all"], "all").help("closed and deleted issues too"),
+    opt(&["-s", "--status"], "status")
+        .append()
+        .help("only these statuses (repeat it or use commas)"),
+    READY_FILTERS[0],
+    READY_FILTERS[1],
+    EXCLUDE_LABEL,
+    READY_FILTERS[2],
+    MAX_PRIORITY,
+    READY_FILTERS[3],
+    READY_FILTERS[4],
+    opt(&["--epic"], "epic")
+        .once()
+        .issue_ref()
+        .metavar("ID")
+        .help("only issues in ID's subtree"),
+    opt(&["--parent"], "parent")
+        .once()
+        .issue_ref()
+        .metavar("ID")
+        .help("only ID's direct children"),
+    flag(&["--snippets"], "snippets")
+        .help("print matching text excerpts under each hit")
+        .presentation(),
     FIELDS,
+    BY_UID,
 ];
 
 pub(in super::super) const DEP: &[ArgSpec] = &[
@@ -131,6 +188,40 @@ pub(in super::super) const LOG: &[ArgSpec] = &[
         .int(Some("30"))
         .metavar("N")
         .help("the last N events (default 30; 0: all; -N: all but the first N)"),
+    BY_UID,
+];
+
+pub(in super::super) const TREE: &[ArgSpec] = &[
+    positional("root", Nargs::Optional)
+        .issue_ref()
+        .metavar("ID")
+        .help("root issue to expand (default: all top-level issues)"),
+    flag(&["-a", "--all"], "all").help("include closed and deleted issues"),
+    opt(&["--depth"], "depth")
+        .non_negative_int(None)
+        .metavar("N")
+        .help("maximum depth beneath each root"),
+    FIELDS,
+    BY_UID,
+];
+
+pub(in super::super) const STATS: &[ArgSpec] = &[
+    positional("root", Nargs::Optional)
+        .issue_ref()
+        .metavar("ID")
+        .help("limit counts to ID and its subtree"),
+    BY_UID,
+];
+
+pub(in super::super) const CONTEXT: &[ArgSpec] = &[
+    positional("id", Nargs::One)
+        .issue_ref()
+        .metavar("ID")
+        .help("the issue to gather context for"),
+    flag(&["--no-git"], "no_git")
+        .help("omit local git branch and commit history")
+        .presentation(),
+    FIELDS,
     BY_UID,
 ];
 

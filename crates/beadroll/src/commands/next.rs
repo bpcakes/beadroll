@@ -5,17 +5,43 @@ use beadroll_core::id::EventId;
 use beadroll_core::json::Value;
 use beadroll_core::state::Issue;
 use beadroll_store::{view_outline, view_selecting};
-use beadroll_sync::{AttemptEvent, CoordinatedOrigin, NetworkMode, Tx, coordinated_until_answered};
+use beadroll_sync::{CoordinatedOrigin, NetworkMode, Tx, coordinated_until_answered};
 
-use super::list::{FilterArgs, ReadyScope, ready_in};
-use super::ownership::{ClaimStep, claim_note, command_signature, map_details_of, still_holds};
-use super::show::lines_of;
+use super::bundle::{GitContextMode, build_context, context_uids};
+use super::list::{FilterArgs, ReadyScope, ready_in, validate_ready_filters};
+use super::ownership::{ClaimStep, claim_note, command_signature, still_holds};
+use super::show::{ShownItem, lines_of_shown};
+use super::targets::unresolved_claim_next;
 use super::{
-    Context, DETAIL_FIELDS, Delivered, Failure, IssueRef, Line, Outcome, OwnershipArgs,
-    ProjectTarget, Retryability, UnresolvedKind, issue_line, listed, need_tracker, parse_fields,
+    CONTEXT_FIELDS, Context, DETAIL_FIELDS, Delivered, Failure, IssueRef, Line, Outcome,
+    OwnershipArgs, ProjectTarget, Retryability, issue_line, listed, need_tracker, parse_fields,
+    recognized_claim_next,
 };
 
 const NEXT_ATTEMPTS: usize = 5;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ContextBundle {
+    #[default]
+    IssueOnly,
+    WithContext,
+}
+
+impl ContextBundle {
+    pub(crate) const fn fields(self) -> &'static [&'static [&'static str]] {
+        match self {
+            ContextBundle::WithContext => CONTEXT_FIELDS,
+            ContextBundle::IssueOnly => DETAIL_FIELDS,
+        }
+    }
+}
+
+pub(crate) struct ClaimNextArgs {
+    pub(crate) ownership: OwnershipArgs,
+    pub(crate) parent: Option<OsString>,
+    pub(crate) filters: FilterArgs,
+    pub(crate) bundle: ContextBundle,
+}
 
 enum Choice {
     Unasked,
@@ -23,13 +49,10 @@ enum Choice {
     Issue(EventId, String),
 }
 
-pub(crate) fn claim_next(
-    ctx: &Context<'_>,
-    args: &OwnershipArgs,
-    fields: &[OsString],
-) -> Result<Outcome, Failure> {
-    let projected = parse_fields(fields, DETAIL_FIELDS)?;
-    let root = match args.ids.as_slice() {
+pub(crate) fn claim_next(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Outcome, Failure> {
+    let projected = parse_fields(&args.filters.fields, args.bundle.fields())?;
+    let own = &args.ownership;
+    let root = match own.ids.as_slice() {
         [] => None,
         [root] => Some(root.as_os_str()),
         _ => {
@@ -39,24 +62,27 @@ pub(crate) fn claim_next(
             ));
         }
     };
-    if args.network == NetworkMode::Offline {
+    if own.network == NetworkMode::Offline {
         return Err(Failure::new(
             Code::Validation,
             "claim --next takes what the remote says is free, so it cannot be --offline; to claim \
              provisionally, name the issue: bead claim ID --offline",
         ));
     }
-    let scope = ReadyScope::beneath(args.lookup.parse_optional(root)?);
-    let filters = FilterArgs::default();
-    let signature = command_signature(ctx.actor, &args.asked, None);
+    validate_ready_filters(&args.filters)?;
+    let scope = ReadyScope::beneath(
+        own.lookup.parse_optional(root)?,
+        own.lookup.parse_optional(args.parent.as_deref())?,
+    );
+    let signature = command_signature(ctx.actor, &own.asked, None);
     let mut choice = Choice::Unasked;
     let mut lost = Vec::new();
     let done = coordinated_until_answered(
         ctx.ws,
         ctx.actor,
-        args.remote.as_deref(),
+        own.remote.as_deref(),
         &signature,
-        |tx, mode| match choose(ctx, tx, &scope, &filters, &mut choice, &mut lost)? {
+        |tx, mode| match choose(ctx, tx, &scope, &args.filters, &mut choice, &mut lost)? {
             Some(uid) => {
                 let target = [IssueRef::Uid(uid)];
                 let step = ClaimStep {
@@ -74,27 +100,27 @@ pub(crate) fn claim_next(
     {
         let st = view_outline(ctx.ws)?;
         let listed = listed(&st, &[], &nothing);
-        return Ok(Outcome::new(listed.issues, listed.lines)
-            .projected(projected, ProjectTarget::Root)
-            .answered_from(st));
+        return Ok(Outcome::new(listed.issues, listed.lines).answered_from(st));
     }
     let chosen = match choice {
         Choice::Issue(uid, _) => Some(uid),
         Choice::Nothing(_) | Choice::Unasked => None,
     };
     let uid = match done.origin {
-        CoordinatedOrigin::Recognized => claimed_in(done.accepted_events()),
-        CoordinatedOrigin::Built => claimed_in(done.accepted_events()).or(chosen),
-    }
-    .ok_or_else(|| {
-        Failure::unresolved(
-            UnresolvedKind::TargetsMismatch,
-            "claim --next went through, but which issue it claimed cannot be read here; \
-             bead claims lists what you hold",
-        )
-        .with_hint("run `bead claims` to see which issue you hold")
+        CoordinatedOrigin::Recognized => recognized_claim_next(done.accepted_events())?,
+        CoordinatedOrigin::Built if !done.accepted_events().is_empty() => {
+            recognized_claim_next(done.accepted_events())?
+        }
+        CoordinatedOrigin::Built => chosen.ok_or_else(unresolved_claim_next)?,
+    };
+    let (st, ()) = view_selecting(ctx.ws, |outline| {
+        let needed = if args.bundle == ContextBundle::WithContext {
+            context_uids(outline, uid)
+        } else {
+            vec![uid]
+        };
+        Ok::<_, Failure>(((), needed))
     })?;
-    let (st, ()) = view_selecting(ctx.ws, |_| Ok::<_, Failure>(((), vec![uid])))?;
     let issue = st.issue(uid).ok_or_else(|| {
         Failure::new(
             Code::IssueNotFound,
@@ -108,23 +134,39 @@ pub(crate) fn claim_next(
         return Err(gone);
     }
     let note = claim_note(done.mode);
-    let mut lines: Vec<Line> = Vec::new();
-    let result = map_details_of(&st, &[issue], |item| {
-        lines.push(
-            format!(
-                "{} ({note})",
-                issue_line("Claimed", &item.id, &item.title_text())
-            )
-            .into(),
-        );
-        lines.extend(lines_of(&item));
-        Value::from(item)
-    })?;
+    let (value, lines) = render_claimed(ctx, &st, issue, note, args.bundle)?;
     let retire = (done.accepted).map(|accepted| Delivered::new(move || Ok(accepted.retire()?)));
-    let outcome = Outcome::new(Value::Array(result), lines)
+    let outcome = Outcome::new(value, lines)
         .projected(projected, ProjectTarget::Root)
         .answered_from(st);
     Ok(outcome.once_delivered(retire))
+}
+
+fn render_claimed(
+    ctx: &Context<'_>,
+    st: &beadroll_core::state::State,
+    issue: &Issue,
+    note: &str,
+    bundle: ContextBundle,
+) -> Result<(Value, Vec<Line>), Failure> {
+    let mut lines: Vec<Line> = vec![
+        format!(
+            "{} ({note})",
+            issue_line("Claimed", issue.key(), issue.title())
+        )
+        .into(),
+    ];
+    let value = if bundle == ContextBundle::WithContext {
+        let built = build_context(ctx, st, issue, GitContextMode::Include)?;
+        lines.extend(built.lines);
+        built.value
+    } else {
+        let hydrated = issue.hydrated()?;
+        let shown = ShownItem::from_hydrated(st.detail(hydrated), hydrated);
+        lines.extend(lines_of_shown(&shown));
+        Value::Array(vec![shown.into_value()])
+    };
+    Ok((value, lines))
 }
 
 fn choose(
@@ -155,7 +197,7 @@ fn choose(
         .with_retryable(Retryability::Retryable)
         .with_hint("retry the same claim --next command to pick the next ready issue"));
     }
-    let ready = ready_in(st, scope, filters)?;
+    let ready = ready_in(st, scope, filters, Some(&me))?;
     match ready.items.first() {
         Some(issue) => {
             let uid = issue.uid();
@@ -169,6 +211,52 @@ fn choose(
     }
 }
 
-fn claimed_in(events: &[AttemptEvent]) -> Option<EventId> {
-    events.first().map(|event| event.issue)
+#[cfg(test)]
+mod tests {
+    use beadroll_core::code::Code;
+    use beadroll_core::id::EventId;
+    use beadroll_core::op::OpName;
+    use beadroll_sync::AttemptEvent;
+    use beadroll_test_support::events::id;
+
+    use super::super::{Retryability, recognized_claim_next};
+
+    fn uid(n: u64) -> EventId {
+        EventId::parse(&id(n)).expect("valid test event id")
+    }
+
+    fn event(event_id: u64, op: OpName, issue: u64) -> AttemptEvent {
+        AttemptEvent {
+            id: uid(event_id),
+            op,
+            issue: uid(issue),
+        }
+    }
+
+    #[test]
+    fn recognized_claim_next_accepts_only_a_single_claim_event() {
+        assert_eq!(
+            recognized_claim_next(&[event(10, OpName::Claim, 2)]).expect("single claim"),
+            uid(2)
+        );
+        let rejected: [&[AttemptEvent]; 4] = [
+            &[],
+            &[event(10, OpName::Release, 2)],
+            &[event(10, OpName::Set, 2)],
+            &[event(10, OpName::Claim, 2), event(11, OpName::Claim, 3)],
+        ];
+        for batch in rejected {
+            let err = recognized_claim_next(batch).expect_err("must reject invalid claim --next");
+            assert_eq!(err.code, Code::Unresolved, "{batch:?}");
+            assert_eq!(
+                err.retryable(),
+                Some(Retryability::NotRetryable),
+                "{batch:?}"
+            );
+            assert!(
+                err.hint().is_some_and(|h| h.contains("bead claims")),
+                "{err:?}"
+            );
+        }
+    }
 }

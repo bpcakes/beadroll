@@ -355,3 +355,121 @@ fn a_claim_by_id_prints_one_line_an_issue() {
         "Claimed ex-3: Issue ex-3 (confirmed)\nClaimed ex-1: Issue ex-1 (confirmed)\n"
     );
 }
+
+#[test]
+fn claim_next_validates_filters_before_contacting_remote() {
+    let sandbox = crate::sandbox();
+    let a = crate::rust_only(&sandbox, "a");
+    a.bead(["init", "--prefix", "ex"]);
+    a.bead(["create", "ready item"]);
+    let missing = sandbox.root().join("missing-remote.git");
+    let missing = missing.to_str().expect("utf8 path");
+
+    let cases: [&[&str]; 4] = [
+        &[
+            "claim", "--next", "--remote", missing, "--sort", "bogus", "--json",
+        ],
+        &[
+            "claim",
+            "--next",
+            "--remote",
+            missing,
+            "--priority",
+            "9",
+            "--json",
+        ],
+        &[
+            "claim",
+            "--next",
+            "--remote",
+            missing,
+            "--max-priority",
+            "P9",
+            "--json",
+        ],
+        &[
+            "claim",
+            "--next",
+            "--remote",
+            missing,
+            "--assignee",
+            "   ",
+            "--json",
+        ],
+    ];
+    for args in cases {
+        let failed = a.cmd(args.iter().copied()).run();
+        assert_eq!(failed.returncode(), 1, "{args:?}: {}", failed.stdout);
+        assert_eq!(
+            code(&failed),
+            "VALIDATION",
+            "{args:?} must fail VALIDATION before contacting remote: {}",
+            failed.stderr
+        );
+    }
+    let pending_dir = a.store().join("pending");
+    let pending_count = std::fs::read_dir(&pending_dir)
+        .map(|entries| entries.count())
+        .unwrap_or(0);
+    assert_eq!(
+        pending_count, 0,
+        "invalid claim --next filters must leave no pending receipts"
+    );
+}
+
+#[test]
+fn claim_next_rejects_non_claim_accepted_attempt_and_keeps_receipt() {
+    let sandbox = crate::sandbox();
+    let a = crate::rust_only(&sandbox, "a");
+    a.bead(["init", "--prefix", "ex"]);
+    let created = a.bead(["create", "target"]).expect("created");
+    let uid = created["uid"].as_str().expect("uid").to_owned();
+    a.bead(["sync"]);
+
+    let cmd_args = ["claim", "--next", "--json"];
+    let crashed = a
+        .cmd(cmd_args)
+        .failpoints("ownership.before-publish=exit(98)")
+        .run();
+    assert_eq!(crashed.returncode(), 98, "{}", crashed.stderr);
+
+    let pending_dir = a.store().join("pending");
+    let receipt = std::fs::read_dir(&pending_dir)
+        .expect("pending dir")
+        .map(|entry| entry.expect("entry").path())
+        .find(|path| path.extension().and_then(|e| e.to_str()) == Some("command"))
+        .expect("pending receipt");
+    let attempt_id = receipt
+        .file_stem()
+        .expect("stem")
+        .to_str()
+        .expect("utf8")
+        .to_owned();
+    let _ = std::fs::remove_file(pending_dir.join(format!("{attempt_id}.json")));
+
+    // Plant a valid-JSON release event under the claim --next receipt's attempt ID.
+    let claims_dir = a.store().join("events").join(a.id()).join("claims");
+    std::fs::create_dir_all(&claims_dir).expect("claims dir");
+    let release_line = format!(
+        "{{\"v\":1,\"id\":\"{attempt_id}\",\"replica\":\"{}\",\"deps\":[\"{uid}\"],\
+         \"actor\":{{\"agent\":\"codex\",\"thread\":\"a-thread-0001\"}},\"op\":\"release\",\
+         \"issue\":\"{uid}\",\"data\":{{}}}}\n",
+        a.id()
+    );
+    std::fs::write(claims_dir.join(format!("{attempt_id}.json")), release_line)
+        .expect("write release attempt");
+
+    let retried = a.cmd(cmd_args).run();
+    assert_eq!(retried.returncode(), 1, "{}", retried.stdout);
+    assert_eq!(code(&retried), "UNRESOLVED", "{}", retried.stderr);
+    let err = parse_json(&retried.stderr).expect("error json");
+    assert_eq!(
+        err["error"]["retryable"],
+        Json::Bool(false),
+        "non-claim accepted attempt must not be retryable: {err:?}"
+    );
+    assert!(
+        receipt.exists(),
+        "receipt must be preserved on UNRESOLVED so retries never claim a second issue"
+    );
+}

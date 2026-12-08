@@ -224,7 +224,7 @@ const CYCLE: CodeSpec = input_and_env(
     Code::Cycle,
     3,
     "the requested dependency would create a cycle",
-    "inspect dependencies with `bead show ID` or `bead dep list ID` and adjust them",
+    "inspect the cycle path in error details or `bead dep cycles` and adjust dependencies",
 );
 const NO_WORKSPACE: CodeSpec = input_and_env(
     Code::NoWorkspace,

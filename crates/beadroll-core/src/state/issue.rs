@@ -286,7 +286,7 @@ impl Issue {
         origin.into_object()
     }
 
-    pub(crate) fn where_(&self) -> Option<&Value> {
+    pub fn where_(&self) -> Option<&Value> {
         self.where_.as_deref()
     }
 

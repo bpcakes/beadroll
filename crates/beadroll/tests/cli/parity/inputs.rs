@@ -181,7 +181,7 @@ const ARGUMENTS: [Case; 18] = [
         (
             1,
             "",
-            r#"{"error": {"code": "CYCLE", "message": "{key} -> {key} would create a dependency cycle"}}"#,
+            r#"{"error": {"code": "CYCLE", "message": "{key} -> {key} would create a dependency cycle", "details": {"cycle": ["{key}", "{key}"]}, "retryable": false}}"#,
         ),
     ),
     (&[b"search", b"\xff"], (0, "No matches", ""), (0, "[]", "")),

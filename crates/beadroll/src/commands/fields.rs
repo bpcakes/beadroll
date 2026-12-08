@@ -1,15 +1,46 @@
 use std::collections::BTreeSet;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 
 use beadroll_core::code::Code;
 use beadroll_core::json::{Object, Value};
+use beadroll_core::query::SortOrder;
 use beadroll_core::text::repr_str;
 use beadroll_core::view::{Brief, Detail};
 
 use super::{Failure, split_args, text};
 
 pub(crate) const BRIEF_FIELDS: &[&[&str]] = &[Brief::FIELD_NAMES];
+pub(crate) const READY_FIELDS: &[&[&str]] = &[Brief::FIELD_NAMES, &["leverage"]];
+pub(crate) const SEARCH_FIELDS: &[&[&str]] = &[Brief::FIELD_NAMES, &["matches"]];
 pub(crate) const DETAIL_FIELDS: &[&[&str]] = &[Detail::FIELD_NAMES];
+pub(crate) const TREE_FIELDS: &[&[&str]] = &[&[
+    "id",
+    "uid",
+    "title",
+    "status",
+    "priority",
+    "issue_type",
+    "depth",
+    "parent",
+    "blocked",
+    "blocked_by",
+    "claim_owner",
+    "branch",
+    "children_done",
+    "children_total",
+    "cycle",
+    "shared",
+]];
+pub(crate) const CONTEXT_FIELDS: &[&[&str]] = &[&[
+    "issue",
+    "leverage",
+    "ancestors",
+    "predecessors",
+    "dependents",
+    "active_siblings",
+    "git",
+    "unpublished",
+]];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ProjectTarget {
@@ -132,6 +163,23 @@ fn project_object(value: Value, fields: &[String]) -> Value {
         }
     }
     Value::from(out)
+}
+
+pub(crate) fn parse_sort(raw: Option<&OsStr>) -> Result<SortOrder, Failure> {
+    let Some(raw) = raw else {
+        return Ok(SortOrder::Priority);
+    };
+    let name = text(raw)?;
+    SortOrder::named(&name).ok_or_else(|| {
+        Failure::new(
+            Code::Validation,
+            format!(
+                "unknown sort {}: --sort takes {}",
+                repr_str(&name),
+                SortOrder::NAMES.join(", ")
+            ),
+        )
+    })
 }
 
 #[cfg(test)]

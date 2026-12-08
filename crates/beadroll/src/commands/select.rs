@@ -8,6 +8,7 @@ use beadroll_core::json::{Int, Value};
 use beadroll_core::op::IntegerField;
 use beadroll_core::query::Readiness;
 use beadroll_core::state::{Issue, State, Target};
+use beadroll_store::Label;
 
 use super::args::parse_priority_arg;
 use super::statuses::EVERY_STATUS;
@@ -22,24 +23,29 @@ pub(crate) enum IdFilter {
 }
 
 #[derive(Default)]
+pub(crate) enum ClaimFilter {
+    #[default]
+    Any,
+    Mine(Label),
+    Unclaimed,
+}
+
+#[derive(Default)]
 pub(crate) struct Filters {
     pub(crate) status: Vec<String>,
     pub(crate) all: bool,
     pub(crate) deferred: bool,
     pub(crate) issue_type: Vec<String>,
     pub(crate) label: Vec<String>,
+    pub(crate) exclude_label: Vec<String>,
     pub(crate) priority: Option<OsString>,
+    pub(crate) max_priority: Option<OsString>,
     pub(crate) assignee: Option<String>,
     pub(crate) title_contains: Option<String>,
     pub(crate) id: IdFilter,
     pub(crate) parent: Option<IssueRef>,
+    pub(crate) claim: ClaimFilter,
     pub(crate) unmatched: bool,
-}
-
-pub(crate) fn select<'s>(st: &'s State, filters: &Filters) -> Result<Vec<&'s Issue>, Failure> {
-    let mut items = matching(st, filters)?;
-    beadroll_core::query::sort_for_listing(&mut items);
-    Ok(items)
 }
 
 struct Criteria<'a> {
@@ -49,11 +55,14 @@ struct Criteria<'a> {
     deferred: bool,
     types: Option<&'a [String]>,
     labels: Option<&'a [String]>,
+    exclude_labels: Option<&'a [String]>,
     priority: Option<IntegerField>,
+    max_priority: Option<IntegerField>,
     assignee: Option<&'a str>,
     title_needle: Option<String>,
     keys: Option<HashSet<&'a str>>,
     parent: Option<Target>,
+    claim: &'a ClaimFilter,
 }
 
 impl Criteria<'_> {
@@ -79,11 +88,26 @@ impl Criteria<'_> {
         {
             return Ok(false);
         }
+        if let Some(excluded) = &self.exclude_labels
+            && excluded.iter().any(|l| issue.labels().contains(l))
+        {
+            return Ok(false);
+        }
         if self
             .priority
             .as_ref()
             .is_some_and(|priority| issue.priority() != *priority)
         {
+            return Ok(false);
+        }
+        if self
+            .max_priority
+            .as_ref()
+            .is_some_and(|max| issue.priority() > *max)
+        {
+            return Ok(false);
+        }
+        if !claim_matches(issue, self.claim) {
             return Ok(false);
         }
         if let Some(assignee) = self.assignee {
@@ -141,11 +165,17 @@ pub(super) fn matching<'s>(st: &'s State, filters: &Filters) -> Result<Vec<&'s I
     };
     let types = (!filters.issue_type.is_empty()).then_some(filters.issue_type.as_slice());
     let labels = (!filters.label.is_empty()).then_some(filters.label.as_slice());
+    let exclude_labels =
+        (!filters.exclude_label.is_empty()).then_some(filters.exclude_label.as_slice());
     let keys = match &filters.id {
         IdFilter::Keys(keys) => Some(keys.iter().map(String::as_str).collect()),
         IdFilter::Any | IdFilter::Uids(_) => None,
     };
     let priority = match &filters.priority {
+        Some(priority) => Some(IntegerField::from(parse_priority_arg(priority)?)),
+        None => None,
+    };
+    let max_priority = match &filters.max_priority {
         Some(priority) => Some(IntegerField::from(parse_priority_arg(priority)?)),
         None => None,
     };
@@ -164,11 +194,14 @@ pub(super) fn matching<'s>(st: &'s State, filters: &Filters) -> Result<Vec<&'s I
         deferred: filters.deferred,
         types,
         labels,
+        exclude_labels,
         priority,
+        max_priority,
         assignee: filters.assignee.as_deref(),
         title_needle,
         keys,
         parent,
+        claim: &filters.claim,
     };
     let mut items = Vec::new();
     match by_uid {
@@ -188,6 +221,25 @@ pub(super) fn matching<'s>(st: &'s State, filters: &Filters) -> Result<Vec<&'s I
         }
     }
     Ok(items)
+}
+
+fn claim_matches(issue: &Issue, filter: &ClaimFilter) -> bool {
+    match filter {
+        ClaimFilter::Any => true,
+        ClaimFilter::Mine(me) => {
+            issue.claim().is_some_and(|c| me.is(&c.owner))
+                || issue.provisional_claims().iter().any(|p| me.is(&p.owner))
+        }
+        ClaimFilter::Unclaimed => issue.claim().is_none() && issue.provisional_claims().is_empty(),
+    }
+}
+
+pub(crate) fn slice_window<T>(items: Vec<T>, offset: &Int, limit: &Int) -> (Vec<T>, usize, i64) {
+    let skip = usize::try_from(offset.as_i128().max(0)).unwrap_or(usize::MAX);
+    let after_skip: Vec<T> = items.into_iter().skip(skip).collect();
+    let (shown, left_out) = first(after_skip, limit);
+    let shown_offset = i64::try_from(skip).unwrap_or(i64::MAX);
+    (shown, left_out, shown_offset)
 }
 
 pub(crate) fn first<T>(items: Vec<T>, limit: &Int) -> (Vec<T>, usize) {
@@ -219,22 +271,29 @@ pub(crate) fn listed(st: &State, issues: &[&Issue], empty: &str) -> Listed {
 }
 
 pub(crate) fn nothing_ready<'a>(
+    st: &State,
     held: &Readiness<'_>,
+    contested: &HashSet<EventId>,
     open: impl Iterator<Item = &'a Issue>,
 ) -> String {
     let mut blocked = 0_usize;
     let mut claimed = 0_usize;
+    let mut in_contested = 0_usize;
     let mut neither = 0_usize;
     for issue in open {
         let waits = held.is_blocked(issue);
         let owned = issue.claim().is_some() || !issue.provisional_claims().is_empty();
+        let excluded =
+            !waits && !owned && contested.contains(&issue.uid()) && st.is_ready(held, issue);
         blocked += usize::from(waits);
         claimed += usize::from(owned);
-        neither += usize::from(!waits && !owned);
+        in_contested += usize::from(excluded);
+        neither += usize::from(!waits && !owned && !excluded);
     }
     let reasons = [
         (blocked, "blocked (bead blocked)"),
         (claimed, "held (bead claims)"),
+        (in_contested, "in contested epics (--uncontested)"),
         (neither, "not open or disputed (bead list)"),
     ];
     let reasons: Vec<String> = (reasons.iter())

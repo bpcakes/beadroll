@@ -334,15 +334,15 @@ mod tests {
             Some(&Value::Bool(true))
         );
 
-        let log = schema_doc(Some("log"));
-        let log_args = log
+        let tree = schema_doc(Some("tree"));
+        let tree_args = tree
             .get("commands")
             .and_then(Value::as_array)
             .expect("commands")[0]
             .get("args")
             .expect("args");
         assert_eq!(
-            find_by(log_args, "name", "key").get("required"),
+            find_by(tree_args, "name", "root").get("required"),
             Some(&Value::Bool(false))
         );
     }

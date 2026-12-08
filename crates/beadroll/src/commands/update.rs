@@ -172,6 +172,7 @@ pub(crate) fn update(ctx: &Context<'_>, args: &UpdateArgs) -> Result<Outcome, Fa
                 events,
                 &targets,
                 AnswerPolicy::Update(&required),
+                |_, _| Vec::new(),
             )?;
             (after, st, accepted)
         }
@@ -236,7 +237,8 @@ fn answer(st: &State, targets: &[IssueRef], mut options: Answer<'_>) -> Result<O
     let unchanged = (options.kind == UpdateKind::Empty).then_some("nothing to update was given");
     let mut lines = Vec::with_capacity(targets.len());
     let mut blocked = Vec::new();
-    let result = map_details(st, targets, |detail| {
+    let result = map_details(st, targets, |shown| {
+        let detail = shown.detail;
         lines.push(Line::from(issue_line(
             done,
             &detail.id,

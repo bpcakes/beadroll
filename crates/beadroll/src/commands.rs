@@ -1,4 +1,5 @@
 mod args;
+mod bundle;
 mod claims;
 mod comments;
 mod context;
@@ -24,10 +25,12 @@ mod recap;
 mod select;
 mod show;
 mod snapshot;
+mod stats;
 mod statuses;
 mod sync;
 mod targets;
 mod transition;
+mod tree;
 mod update;
 
 use std::ffi::OsStr;
@@ -58,6 +61,7 @@ pub(crate) use args::{
     ContentArgs, Payload, TextValidity, arg_text, arg_texts, encodable, field_args, resolve_arg,
     rpartition, split_args, split_comma_operands,
 };
+pub(crate) use bundle::{ContextArgs, GitContextMode, context};
 pub(crate) use claims::{ThreadActivity, claims};
 pub(crate) use comments::{CommentArgs, comments};
 pub(crate) use context::{Context, OutputMode};
@@ -69,28 +73,35 @@ pub(crate) use failure::{
     Failure, Retryability, UnresolvedKind, issue_not_found, issue_not_found_in,
 };
 pub(crate) use fields::{
-    BRIEF_FIELDS, DETAIL_FIELDS, ProjectTarget, ProjectionSpec, parse_fields, project_value,
+    BRIEF_FIELDS, CONTEXT_FIELDS, DETAIL_FIELDS, ProjectTarget, ProjectionSpec, READY_FIELDS,
+    SEARCH_FIELDS, TREE_FIELDS, parse_fields, parse_sort, project_value,
 };
 pub(crate) use history::{log, machines};
 pub(crate) use import::import;
 pub(crate) use info::info;
 pub(crate) use init::{InitArgs, init};
 pub(crate) use line::{Line, Tone, counted, say_not_shown, written};
-pub(crate) use list::{FilterArgs, ListArgs, ReadyArgs, list, ready};
-pub(crate) use next::claim_next;
+pub(crate) use list::{
+    ClaimScope, ConflictedMode, FilterArgs, ListArgs, ReadyArgs, UncontestedMode, list, ready,
+};
+pub(crate) use next::{ClaimNextArgs, ContextBundle, claim_next};
 pub(crate) use ownership::{OwnershipArgs, claim, release, takeover};
-pub(crate) use queries::{blocked, lint, search};
+pub(crate) use queries::{
+    BlockedArgs, BlockedView, SearchArgs, SnippetMode, blocked, lint, search,
+};
 pub(crate) use recap::{Layout, RecapArgs, recap};
-pub(crate) use select::{Filters, first, listed, row, select};
+pub(crate) use select::{Filters, first, listed, row};
 pub(crate) use show::show;
 pub(crate) use snapshot::snapshot;
+pub(crate) use stats::{StatsArgs, stats};
 pub(crate) use statuses::StatusOf;
 pub(crate) use sync::{Expected, sync};
 pub(crate) use targets::{
     AnswerPolicy, IssueRef, Lookup, coordinated_targets, coordinated_view, parse_uid_arg,
-    parse_uid_os,
+    parse_uid_os, recognized_claim_next,
 };
 pub(crate) use transition::{Transition, TransitionArgs, transition};
+pub(crate) use tree::{TreeArgs, TreeScope, tree};
 pub(crate) use update::{UpdateArgs, update};
 
 pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -174,6 +185,11 @@ impl Outcome {
             notes: Notes::WithAnswer,
             delivered: None,
         }
+    }
+
+    pub(crate) fn settled(mut self) -> Outcome {
+        self.settled = true;
+        self
     }
 
     pub(crate) fn published_itself(mut self, ws: &Workspace) -> Result<Outcome, Failure> {
