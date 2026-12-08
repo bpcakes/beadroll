@@ -27,7 +27,6 @@ pub(crate) struct CreateArgs {
     pub(crate) deps: Vec<OsString>,
     pub(crate) silent: bool,
     pub(crate) network: NetworkMode,
-    pub(crate) remote: Option<OsString>,
     pub(crate) lookup: Lookup,
 }
 
@@ -98,8 +97,7 @@ pub(crate) fn create(ctx: &Context<'_>, args: &CreateArgs) -> Result<Outcome, Fa
     let Some(title) = title else {
         return Err(Failure::new(Code::Validation, "a title is required"));
     };
-    let mut fields = field_args(args.title.as_deref(), &args.fields, StatusOf::Create)?;
-    fields.set_text("title", title);
+    let fields = field_args(Some(title), &args.fields, StatusOf::Create)?;
     if fields.values.get("status") == Some(&Value::from(status::TOMBSTONE)) {
         return Err(Failure::new(
             Code::Validation,
@@ -119,7 +117,7 @@ pub(crate) fn create(ctx: &Context<'_>, args: &CreateArgs) -> Result<Outcome, Fa
     if refs.parent.is_none() {
         return Ok(answer(args, written.shown, None).wrote_in(spent));
     }
-    let published = publish_first(ctx.ws, args.network, args.remote.as_deref(), spent);
+    let published = publish_first(ctx.ws, args.network, None, spent);
     let warning = published.warning().map(str::to_owned);
     let mut outcome = match published {
         Published::Unsent { held, .. } => {

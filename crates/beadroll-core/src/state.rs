@@ -39,7 +39,8 @@ pub(crate) use runs::Runs;
 #[cfg(test)]
 pub(crate) use runs::used;
 pub(crate) use seen::{Arena, Knowledge, Place, raise, reached};
-pub use small::{IdMap, IdSet, VecMap};
+pub(crate) use small::IdSet;
+pub use small::{IdMap, VecMap};
 pub use texts::{Stored, TextPlace, Texts, is_text};
 pub use tips::Tip;
 
@@ -250,11 +251,13 @@ impl State {
         &self.pending
     }
 
-    pub fn orphans(&self) -> u64 {
+    #[cfg(test)]
+    pub(crate) fn orphans(&self) -> u64 {
         self.orphans
     }
 
-    pub fn comment_count(&self) -> u64 {
+    #[cfg(test)]
+    pub(crate) fn comment_count(&self) -> u64 {
         self.comment_count
     }
 
@@ -393,7 +396,7 @@ impl State {
         self.children = children;
     }
 
-    pub fn waits_for(&self, uid: EventId) -> Vec<EventId> {
+    pub(crate) fn waits_for(&self, uid: EventId) -> Vec<EventId> {
         let Some(issue) = self.issues.get(&uid) else {
             return Vec::new();
         };

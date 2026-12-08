@@ -30,7 +30,11 @@ pub(crate) fn answers(state: &State) -> String {
         );
         let ended = issue.claim_history().iter().map(EndedClaim::to_value);
         say("ended", all(ended.collect()));
-        let offline = issue.provisional_claims().iter().map(Provisional::to_value);
+        let offline = issue
+            .provisional_claims()
+            .iter()
+            .cloned()
+            .map(Provisional::into_value);
         say("offline", all(offline.collect()));
         let lost = issue.lost_claims().iter().map(LostClaim::to_value);
         say("lost", all(lost.collect()));

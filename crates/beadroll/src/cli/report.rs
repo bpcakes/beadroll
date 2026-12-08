@@ -36,7 +36,7 @@ pub(super) fn warn(failure: &Failure, output: OutputMode, color_mode: Color) {
             .with(Tone::Plain, failure.printed());
         paint::render_all(&[line], color_mode)
     };
-    let _ = emit(Some(&text), Stream::Stderr);
+    let _ = emit(&text, Stream::Stderr);
 }
 
 pub(super) fn report(failure: &Failure, output: OutputMode, color_mode: Color) -> u8 {
@@ -75,6 +75,6 @@ pub(super) fn report(failure: &Failure, output: OutputMode, color_mode: Color) -
             paint::render_all(&lines, color_mode)
         }
     };
-    let _ = emit(Some(&text), Stream::Stderr);
+    let _ = emit(&text, Stream::Stderr);
     if failure.code == Code::Usage { 2 } else { 1 }
 }

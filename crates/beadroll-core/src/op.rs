@@ -27,14 +27,7 @@ impl IntegerField {
         }
     }
 
-    pub fn to_value(&self) -> Value {
-        match self {
-            IntegerField::Bool(flag) => Value::Bool(*flag),
-            IntegerField::Int(int) => Value::Int(int.clone()),
-        }
-    }
-
-    pub fn is_zero(&self) -> bool {
+    pub(crate) fn is_zero(&self) -> bool {
         self.number() == Int::from(0)
     }
 }
@@ -214,7 +207,7 @@ pub enum OpName {
 }
 
 impl OpName {
-    pub const ALL: [OpName; 14] = [
+    const ALL: [OpName; 14] = [
         OpName::Init,
         OpName::Create,
         OpName::Set,
@@ -265,7 +258,7 @@ impl Op {
         }
     }
 
-    pub fn kind(&self) -> Option<OpName> {
+    fn kind(&self) -> Option<OpName> {
         Some(match self {
             Op::Init { .. } => OpName::Init,
             Op::Create(_) => OpName::Create,
@@ -285,7 +278,7 @@ impl Op {
         })
     }
 
-    pub fn read(name: &str, mut data: Object) -> Op {
+    pub(crate) fn read(name: &str, mut data: Object) -> Op {
         let data = &mut data;
         let present = |data: &mut Object, key: &str| {
             take(data, key).filter(|v| *v != Value::Null).map(Box::new)

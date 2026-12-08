@@ -162,10 +162,6 @@ impl Issue {
         &self.labels
     }
 
-    pub fn label_tags(&self) -> &VecMap<String, IdSet> {
-        &self.label_tags
-    }
-
     pub fn deps(&self) -> Deps<'_> {
         tally(Work::Edge, self.dep_tags.len());
         Deps(&self.dep_tags)
@@ -176,7 +172,8 @@ impl Issue {
         &self.dep_tags
     }
 
-    pub fn retracted(&self) -> &BTreeMap<(String, Option<String>), IdSet> {
+    #[cfg(test)]
+    pub(crate) fn retracted(&self) -> &BTreeMap<(String, Option<String>), IdSet> {
         &self.retracted
     }
 
@@ -261,7 +258,7 @@ impl Issue {
         &self.origin.machine
     }
 
-    pub fn origin(&self) -> Object {
+    pub(crate) fn origin(&self) -> Object {
         let Origin {
             machine,
             actor,
@@ -280,7 +277,7 @@ impl Issue {
         origin.into_object()
     }
 
-    pub fn where_(&self) -> Option<&Value> {
+    pub(crate) fn where_(&self) -> Option<&Value> {
         self.where_.as_deref()
     }
 
@@ -326,14 +323,14 @@ impl Comment {
         }
     }
 
-    pub fn writer(&self) -> Option<&Arc<str>> {
+    pub(crate) fn writer(&self) -> Option<&Arc<str>> {
         match self {
             Comment::Native { author, by, .. } => Some(by.as_ref().unwrap_or(author)),
             Comment::Imported(_) => None,
         }
     }
 
-    pub fn uid(&self) -> Option<EventId> {
+    pub(crate) fn uid(&self) -> Option<EventId> {
         match self {
             Comment::Native { uid, .. } => Some(*uid),
             Comment::Imported(_) => None,

@@ -160,7 +160,7 @@ pub(crate) fn export_records(content: &str, path: &OsStr) -> Result<Vec<Value>, 
     })
 }
 
-pub(crate) fn shared_prefix(records: &[Value]) -> Result<Option<String>, Failure> {
+fn shared_prefix(records: &[Value]) -> Result<Option<String>, Failure> {
     let stems: Vec<&str> = (records.iter())
         .filter_map(|record| record.get("id").and_then(Value::as_str))
         .filter_map(|id| id.rsplit_once('-').map(|(stem, _)| stem))

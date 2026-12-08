@@ -5,7 +5,7 @@
 scratch repositories with no remotes. Writes results.json under --out. The bead it runs, and the preflight
 record of it before any data is written, are infra/selected.py's: the one BEAD_UNDER_TEST names (an absolute
 path), else the installed one."""
-import argparse, collections, json, os, pathlib, shutil, subprocess, sys, tempfile
+import argparse, json, os, pathlib, shutil, subprocess, tempfile
 import environment
 import selected
 from records import canonical

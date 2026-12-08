@@ -236,7 +236,7 @@ impl Drop for Sandbox {
 
 /// Keeps the global and system git configuration of whoever runs the tests out of fixtures and of
 /// the git a machine's bead starts; a test that needs one sets its own `GIT_CONFIG_GLOBAL` after.
-pub const NO_GLOBAL_GIT_CONFIG: [(&str, &str); 2] = [
+pub(crate) const NO_GLOBAL_GIT_CONFIG: [(&str, &str); 2] = [
     ("GIT_CONFIG_GLOBAL", "/dev/null"),
     ("GIT_CONFIG_NOSYSTEM", "1"),
 ];

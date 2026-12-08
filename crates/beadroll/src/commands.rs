@@ -38,7 +38,7 @@ use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Int, Object, Value};
 use beadroll_core::op::OpName;
 use beadroll_core::state::{Issue, State, Target};
-use beadroll_core::text::{repr_str, strip};
+use beadroll_core::text::repr_str;
 use beadroll_store::{
     Label, Workspace, normalize_path, pending_listed, read_texts, view, view_outline,
 };
@@ -316,16 +316,6 @@ pub(crate) fn priority_out_of_range(shown: &str) -> Failure {
         Code::Validation,
         format!("priority must be 0-4, got {shown}"),
     )
-}
-
-pub(crate) fn split_list(values: &[String]) -> Vec<String> {
-    values
-        .iter()
-        .flat_map(|value| value.split(','))
-        .map(strip)
-        .filter(|item| !item.is_empty())
-        .map(str::to_owned)
-        .collect()
 }
 
 pub(crate) fn read_utf8(path: &OsStr, what: &OsStr) -> Result<String, Failure> {

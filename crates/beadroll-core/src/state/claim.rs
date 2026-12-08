@@ -22,7 +22,8 @@ impl Claim {
         event_time(self.id.millis())
     }
 
-    pub fn to_value(&self) -> Object {
+    #[cfg(test)]
+    pub(crate) fn to_value(&self) -> Object {
         Fields::new()
             .with("id", self.id.to_string())
             .with("owner", &*self.owner)
@@ -33,21 +34,6 @@ impl Claim {
             .with("since", self.since())
             .with("mode", &*self.mode)
             .with_some("where", self.where_.as_deref().cloned())
-            .into_object()
-    }
-
-    pub fn into_value(self) -> Object {
-        let since = self.since();
-        Fields::new()
-            .with("id", self.id.to_string())
-            .with("owner", &*self.owner)
-            .with("machine", &*self.machine)
-            .with("agent", self.agent.as_deref())
-            .with("thread", self.thread.as_deref())
-            .with("generation", self.generation)
-            .with("since", since)
-            .with("mode", &*self.mode)
-            .with_some("where", self.where_.map(Arc::unwrap_or_clone))
             .into_object()
     }
 }
@@ -62,18 +48,20 @@ pub struct EndedClaim {
 }
 
 impl EndedClaim {
-    pub fn ending(&self) -> Ended {
+    pub(crate) fn ending(&self) -> Ended {
         Ended {
             by: Arc::clone(&self.ended_by),
             how: self.how,
         }
     }
 
-    pub fn ended(&self) -> String {
+    #[cfg(test)]
+    pub(crate) fn ended(&self) -> String {
         event_time(self.ending.millis())
     }
 
-    pub fn to_value(&self) -> Object {
+    #[cfg(test)]
+    pub(crate) fn to_value(&self) -> Object {
         Fields::from_object(self.claim.to_value())
             .with("ended", self.ended())
             .with("ended_by", &*self.ended_by)
@@ -102,15 +90,6 @@ pub struct Provisional {
 impl Provisional {
     pub fn since(&self) -> String {
         event_time(self.id.millis())
-    }
-
-    pub fn to_value(&self) -> Object {
-        Fields::new()
-            .with("id", self.id.to_string())
-            .with("owner", &*self.owner)
-            .with("since", self.since())
-            .with_some("where", self.where_.as_deref().cloned())
-            .into_object()
     }
 
     pub fn into_value(self) -> Object {
@@ -155,7 +134,8 @@ pub struct Stale {
 }
 
 impl Stale {
-    pub fn to_value(&self) -> Object {
+    #[cfg(test)]
+    pub(crate) fn to_value(&self) -> Object {
         Fields::new()
             .with("op", self.op.as_str())
             .with("by", &*self.by)
@@ -184,16 +164,6 @@ pub struct Unconfirmed {
 }
 
 impl Unconfirmed {
-    pub fn to_value(&self) -> Object {
-        Fields::new()
-            .with("event", self.event.as_str())
-            .with("op", self.op.clone())
-            .with("by", self.by.as_str())
-            .with("at", self.at.as_str())
-            .with_some("where", self.where_.clone())
-            .into_object()
-    }
-
     pub fn into_value(self) -> Object {
         Fields::new()
             .with("event", self.event)
@@ -205,33 +175,9 @@ impl Unconfirmed {
     }
 }
 
-impl From<&Claim> for Value {
-    fn from(claim: &Claim) -> Value {
-        Value::from(claim.to_value())
-    }
-}
-
-impl From<Claim> for Value {
-    fn from(claim: Claim) -> Value {
-        Value::from(claim.into_value())
-    }
-}
-
-impl From<&Provisional> for Value {
-    fn from(provisional: &Provisional) -> Value {
-        Value::from(provisional.to_value())
-    }
-}
-
 impl From<Provisional> for Value {
     fn from(provisional: Provisional) -> Value {
         Value::from(provisional.into_value())
-    }
-}
-
-impl From<&LostClaim> for Value {
-    fn from(lost: &LostClaim) -> Value {
-        Value::from(lost.to_value())
     }
 }
 
@@ -241,21 +187,9 @@ impl From<LostClaim> for Value {
     }
 }
 
-impl From<&Stale> for Value {
-    fn from(stale: &Stale) -> Value {
-        Value::from(stale.to_value())
-    }
-}
-
 impl From<Stale> for Value {
     fn from(stale: Stale) -> Value {
         Value::from(stale.into_value())
-    }
-}
-
-impl From<&Unconfirmed> for Value {
-    fn from(unconfirmed: &Unconfirmed) -> Value {
-        Value::from(unconfirmed.to_value())
     }
 }
 

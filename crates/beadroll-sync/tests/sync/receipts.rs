@@ -5,13 +5,13 @@ use beadroll_core::json::{Format, Int, Object, Value, write};
 use beadroll_core::op::OpName;
 use beadroll_store::{Endpoint, glob_ending, pending_files};
 use beadroll_sync::{
-    CoordinatedOrigin, Mode, NetworkMode, coordinated, coordinated_until_answered, synchronise,
+    CoordinatedOrigin, Mode, NetworkMode, coordinated_until_answered, synchronise,
     unpublished_count,
 };
 use beadroll_test_support::{Machine, json, skipped_as_root};
 
 use crate::support::{
-    Gate, RestoreMode, actor, alongside, claim_command, sandbox, text, workspace,
+    Gate, RestoreMode, actor, alongside, claim_command, coordinated, sandbox, text, workspace,
     write_older_receipt,
 };
 

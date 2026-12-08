@@ -16,7 +16,7 @@ use crate::work::{Work, tally};
 
 pub mod dry_run;
 
-pub(crate) const PROBE_ID: &str = "00000000-0000-7000-8000-000000000000";
+const PROBE_ID: &str = "00000000-0000-7000-8000-000000000000";
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]

@@ -40,9 +40,10 @@ fn journal(dir: &Path) -> (Vec<(String, usize)>, Vec<String>) {
 }
 
 fn counted_slowly(ws: &Workspace) -> Option<String> {
-    ws.remote(None)
+    ws.endpoint(None)
         .ok()
         .flatten()
+        .map(|ep| ep.url)
         .filter(|url| !url.is_empty())?;
     let text = std::fs::read(ws.dir.join("meta.json")).unwrap_or_default();
     let meta = match json::parse(&text) {

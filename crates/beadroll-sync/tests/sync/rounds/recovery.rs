@@ -4,11 +4,11 @@ use beadroll_core::code::Code;
 use beadroll_core::json::{Format, Int, Object, Value, write};
 use beadroll_core::op::OpName;
 use beadroll_store::{Actor, Workspace, glob_ending, pending_files};
-use beadroll_sync::{Error, Mode, NetworkMode, coordinated, unpublished_count};
+use beadroll_sync::{Error, Mode, NetworkMode, unpublished_count};
 use beadroll_test_support::{Machine, json, skipped_as_root};
 
 use crate::support::{
-    Gate, RestoreMode, actor, alongside, claim_command, sandbox, text, workspace,
+    Gate, RestoreMode, actor, alongside, claim_command, coordinated, sandbox, text, workspace,
     write_older_receipt,
 };
 

@@ -3,11 +3,10 @@ mod bootstrap;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
-use beadroll_core::json::Value;
 use beadroll_core::text::newlines;
 use beadroll_store::{
     FileMode, Memo, Sourced, Unflushed, Workspace, complete_prefix, extend_segment, layout,
-    pending_files, read, read_attempt, repair_tail, replica_id, segment_files, write_atomic,
+    pending_files, read, repair_tail, replica_id, segment_files, write_atomic,
     write_atomic_unflushed,
 };
 
@@ -93,7 +92,6 @@ pub(crate) struct MergeFacts {
     pub remote_counts: HashMap<String, usize>,
     pub forks: Vec<String>,
     pub confirmed: Vec<String>,
-    pub confirmed_events: Vec<Value>,
     pub confirmed_pending: Vec<PathBuf>,
     #[cfg(test)]
     pub(crate) drop_probe: Option<crate::tx::DropProbe>,
@@ -104,7 +102,6 @@ impl MergeFacts {
         let empty = self.remote_counts.is_empty()
             && self.forks.is_empty()
             && self.confirmed.is_empty()
-            && self.confirmed_events.is_empty()
             && self.confirmed_pending.is_empty();
         #[cfg(test)]
         let empty = empty && self.drop_probe.is_none();
@@ -146,8 +143,6 @@ impl Link<'_> {
         };
         self.remote_counts = facts.remote_counts;
         self.forks = facts.forks;
-        self.confirmed = facts.confirmed;
-        self.confirmed_events = facts.confirmed_events;
         if let Some(sourced) = deferred.take_sourced() {
             self.retained = Spent::from_projection(sourced.into_projection());
         }
@@ -392,9 +387,6 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
             }
             self.retire_pending_twin(pending_path, &target)?;
             self.facts.confirmed.push(attempt_id);
-            self.facts
-                .confirmed_events
-                .extend(read_attempt(&target, None));
             return Ok(false);
         }
         let new = if target.exists() {

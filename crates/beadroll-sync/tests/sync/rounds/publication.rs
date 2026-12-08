@@ -4,12 +4,12 @@ use beadroll_core::code::Code;
 use beadroll_core::json::{Int, Object, Value};
 use beadroll_core::op::OpName;
 use beadroll_store::{Endpoint, pending_files};
-use beadroll_sync::{Error, Mode, NetworkMode, Tx, coordinated, synchronise, unpublished_count};
+use beadroll_sync::{Error, Mode, NetworkMode, Tx, synchronise, unpublished_count};
 use beadroll_test_support::{Machine, git, skipped_as_root};
 
 use super::damage_tip;
 use crate::support::{
-    Gate, RestoreMode, actor, alongside, claim_command, sandbox, text, workspace,
+    Gate, RestoreMode, actor, alongside, claim_command, coordinated, sandbox, text, workspace,
 };
 
 fn set_title_and_claim_if_needed(tx: &mut Tx<'_>, mode: Mode, key: &str) -> Result<Mode, Error> {

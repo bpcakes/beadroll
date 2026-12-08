@@ -6,7 +6,7 @@ use std::sync::Arc;
 use beadroll_core::json::{Format, Object, Value, write};
 use beadroll_core::op::OpName;
 use beadroll_store::{Actor, Settings, Workspace, pending_files, read_attempt};
-use beadroll_sync::{Error, Mode, NetworkMode, Tx, coordinated};
+use beadroll_sync::{Error, Mode, NetworkMode, Tx, coordinated_for_answer};
 pub(crate) use beadroll_test_support::{Gate, Open, RestoreMode, alongside};
 use beadroll_test_support::{Json, Machine, Sandbox, built_bead, json};
 
@@ -80,6 +80,21 @@ pub(crate) fn claim(tx: &mut Tx<'_>, mode: Mode, key: &str) -> Result<Mode, Erro
     data.insert("generation".into(), Value::Int(generation));
     tx.emit(OpName::Claim, Some(&issue.uid().to_string()), data, None)?;
     Ok(mode)
+}
+
+pub(crate) fn coordinated<E: From<Error>>(
+    ws: &Workspace,
+    actor: &Actor,
+    network_mode: NetworkMode,
+    remote: Option<&OsStr>,
+    signature: &str,
+    build: impl FnMut(&mut Tx<'_>, Mode) -> Result<Mode, E>,
+) -> Result<Mode, E> {
+    let done = coordinated_for_answer(ws, actor, network_mode, remote, signature, build)?;
+    if let Some(accepted) = done.accepted {
+        accepted.retire().map_err(E::from)?;
+    }
+    Ok(done.mode)
 }
 
 pub(crate) fn claim_command(ws: &Workspace, actor: &Actor, key: &str) -> Result<Mode, Error> {

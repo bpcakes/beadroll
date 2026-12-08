@@ -7,9 +7,11 @@ use crate::state::State;
 
 impl State {
     pub fn would_wait_for_itself(&self, change: GraphChange) -> bool {
-        let graph = Planned { st: self, change };
+        let graph = Planned {
+            st: self,
+            change: Some(change),
+        };
         let starts: Vec<Waiting> = match change {
-            GraphChange::Unchanged => return false,
             GraphChange::Prerequisite { issue, target } if issue == target => return true,
             GraphChange::Parent { child, parent, .. } if child == parent => return true,
             GraphChange::Prerequisite { issue, .. } => {
@@ -27,7 +29,7 @@ impl State {
     pub fn passes_down_to(&self, parent: EventId, goal: EventId) -> bool {
         let graph = Planned {
             st: self,
-            change: GraphChange::Unchanged,
+            change: None,
         };
         graph.reaches(Waiting::Passed(parent), Waiting::Issue(goal))
     }
@@ -35,7 +37,7 @@ impl State {
     pub fn waits_on(&self, start: EventId, goal: EventId) -> bool {
         let graph = Planned {
             st: self,
-            change: GraphChange::Unchanged,
+            change: None,
         };
         start == goal || graph.reaches(Waiting::Issue(start), Waiting::Issue(goal))
     }
@@ -43,7 +45,6 @@ impl State {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GraphChange {
-    Unchanged,
     Prerequisite {
         issue: EventId,
         target: EventId,
@@ -69,7 +70,7 @@ enum Waiting {
 
 struct Planned<'s> {
     st: &'s State,
-    change: GraphChange,
+    change: Option<GraphChange>,
 }
 
 impl Planned<'_> {
@@ -112,7 +113,7 @@ impl Planned<'_> {
             .filter(|edge| blocking(edge.kind()))
             .filter_map(|edge| edge.to().id().filter(|to| self.st.issues.contains_key(to)))
             .collect();
-        if let GraphChange::Prerequisite { issue, target } = self.change
+        if let Some(GraphChange::Prerequisite { issue, target }) = self.change
             && issue == id
         {
             out.push(target);
@@ -121,7 +122,14 @@ impl Planned<'_> {
     }
 
     fn parents(&self, id: EventId) -> Vec<EventId> {
-        let replaced = matches!(self.change, GraphChange::Parent { child, others: OtherParents::Replaced, .. } if child == id);
+        let replaced = matches!(
+            self.change,
+            Some(GraphChange::Parent {
+                child,
+                others: OtherParents::Replaced,
+                ..
+            }) if child == id
+        );
         let mut out: Vec<EventId> = if replaced {
             Vec::new()
         } else {
@@ -131,7 +139,7 @@ impl Planned<'_> {
                 .filter_map(|edge| edge.to().id().filter(|to| self.st.issues.contains_key(to)))
                 .collect()
         };
-        if let GraphChange::Parent { child, parent, .. } = self.change
+        if let Some(GraphChange::Parent { child, parent, .. }) = self.change
             && child == id
         {
             out.push(parent);
@@ -141,11 +149,11 @@ impl Planned<'_> {
 
     fn children(&self, id: EventId) -> Vec<EventId> {
         let mut out: Vec<EventId> = self.st.children(id).to_vec();
-        if let GraphChange::Parent {
+        if let Some(GraphChange::Parent {
             child,
             parent,
             others,
-        } = self.change
+        }) = self.change
         {
             if others == OtherParents::Replaced && parent != id {
                 out.retain(|c| *c != child);

@@ -13,7 +13,7 @@ pub(crate) enum Unwritten {
     Failed(io::Error),
 }
 
-pub(crate) fn emit(text: Option<&str>, stream: Stream) -> Result<(), Unwritten> {
+pub(crate) fn emit(text: &str, stream: Stream) -> Result<(), Unwritten> {
     let written = match stream {
         Stream::Stdout => write_to(&mut io::stdout().lock(), text),
         Stream::Stderr => write_to(&mut io::stderr().lock(), text),
@@ -21,11 +21,9 @@ pub(crate) fn emit(text: Option<&str>, stream: Stream) -> Result<(), Unwritten> 
     written.map_err(|error| hung_up(error, stream))
 }
 
-fn write_to(out: &mut impl io::Write, text: Option<&str>) -> io::Result<()> {
-    if let Some(text) = text {
-        out.write_all(text.as_bytes())?;
-        out.write_all(b"\n")?;
-    }
+fn write_to(out: &mut impl io::Write, text: &str) -> io::Result<()> {
+    out.write_all(text.as_bytes())?;
+    out.write_all(b"\n")?;
     out.flush()
 }
 

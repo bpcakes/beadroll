@@ -1,10 +1,13 @@
-use beadroll_core::projection::{Appended, Extended, Extension, Projection, Record};
+#[cfg(test)]
+use beadroll_core::projection::Record;
+use beadroll_core::projection::{Appended, Extended, Extension, Projection};
 use beadroll_core::state::KeySpace;
 
 use super::texts::{self, TextFileAccess};
 use crate::workspace::Workspace;
 
-pub fn extend_projection(
+#[cfg(test)]
+pub(crate) fn extend_projection(
     ws: &Workspace,
     projection: Projection,
     records: Vec<Record>,

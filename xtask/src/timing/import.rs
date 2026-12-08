@@ -34,7 +34,7 @@ impl Draws {
     }
 }
 
-pub(crate) fn export(records: usize) -> String {
+fn export(records: usize) -> String {
     let mut draws = Draws(0x1A9);
     let mut out = String::new();
     let at = |n: usize| format!("2026-09-{:02}T{:02}:{:02}:00Z", 1 + n % 28, n % 24, n % 60);

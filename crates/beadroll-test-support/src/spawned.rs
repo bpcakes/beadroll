@@ -50,7 +50,7 @@ impl Spawned {
         }
     }
 
-    pub fn poll(&mut self) -> Option<ExitStatus> {
+    fn poll(&mut self) -> Option<ExitStatus> {
         self.child.try_wait().expect("bead's status")
     }
 

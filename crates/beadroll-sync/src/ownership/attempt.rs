@@ -38,11 +38,11 @@ impl Coordinated {
         }
     }
 
-    pub(super) fn recognized(accepted: Option<Accepted>) -> Coordinated {
+    pub(super) fn recognized(accepted: Accepted) -> Coordinated {
         Coordinated {
             mode: Mode::Online,
             origin: CoordinatedOrigin::Recognized,
-            accepted,
+            accepted: Some(accepted),
         }
     }
 
@@ -73,7 +73,7 @@ impl AttemptFiles {
         remove(&self.pending)?;
         stale.retire()?;
         let accepted = match receipts {
-            Receipts::Retire | Receipts::KeepRecognized => {
+            Receipts::KeepRecognized => {
                 remove(&self.receipt)?;
                 None
             }
@@ -118,9 +118,9 @@ pub(super) struct ValidatedRecovery {
 }
 
 impl RecoveredAttempt {
-    pub(super) fn retire_without_events(self, receipts: Receipts) -> Result<Coordinated, Error> {
+    pub(super) fn retire_without_events(self) -> Result<Coordinated, Error> {
         let UncertainAttempt { files, answer } = self.attempt;
-        files.retire_confirmed(Vec::new(), self.retire, receipts, answer)
+        files.retire_confirmed(Vec::new(), self.retire, Receipts::KeepRecognized, answer)
     }
 
     pub(super) fn validate(self) -> Result<ValidatedRecovery, Error> {
@@ -173,7 +173,7 @@ impl ConfirmedAttempt<'_> {
         receipts: Receipts,
     ) -> Result<Coordinated, Error> {
         let events = match receipts {
-            Receipts::Retire | Receipts::KeepRecognized => Vec::new(),
+            Receipts::KeepRecognized => Vec::new(),
             Receipts::UntilAnswered => {
                 summarize_events(self.events, &self.files.confirmed.display().to_string())?
             }

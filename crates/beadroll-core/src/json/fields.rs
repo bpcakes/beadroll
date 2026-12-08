@@ -39,7 +39,7 @@ impl Fields {
         self
     }
 
-    pub fn set_non_empty<V: Into<Value>>(&mut self, key: &str, items: Vec<V>) -> &mut Self {
+    pub(crate) fn set_non_empty<V: Into<Value>>(&mut self, key: &str, items: Vec<V>) -> &mut Self {
         if !items.is_empty() {
             self.0.insert(key.to_owned(), Value::from(items));
         }

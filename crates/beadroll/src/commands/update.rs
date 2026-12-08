@@ -25,7 +25,7 @@ use super::{
 use write::{ClaimIntent, WrittenTargets, write_update};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum UpdateKind {
+enum UpdateKind {
     Changed,
     Empty,
 }
@@ -139,7 +139,7 @@ pub(crate) fn update(ctx: &Context<'_>, args: &UpdateArgs) -> Result<Outcome, Fa
         status.as_deref(),
         intent,
     )?;
-    let (written, warning) = if wrote.ended.is_empty() {
+    let (written, warning) = if !wrote.ended_claims {
         (wrote.written, None)
     } else {
         match publish_first(ctx.ws, args.network, args.remote.as_deref(), wrote.written) {
@@ -275,7 +275,7 @@ pub(super) fn edits(
     parent: Option<&IssueRef>,
     fields: &Payload,
     status: Option<&str>,
-) -> Result<(Vec<String>, Vec<EventId>), Failure> {
+) -> Result<(bool, Vec<EventId>), Failure> {
     need_tracker(st)?;
     let issues = targets
         .iter()
@@ -292,7 +292,7 @@ pub(super) fn edits(
         new_parent,
         me,
     };
-    let mut ended = Vec::new();
+    let mut ended = false;
     for issue in &issues {
         check(st, issue, &change)?;
         let ends = match status {
@@ -300,9 +300,7 @@ pub(super) fn edits(
             Some(status::OPEN) => issue.claim().is_some(),
             _ => false,
         };
-        if ends {
-            ended.push(issue.key().to_owned());
-        }
+        ended |= ends;
     }
     let resolved: Vec<EventId> = issues.iter().map(|issue| issue.uid()).collect();
     for issue in &issues {

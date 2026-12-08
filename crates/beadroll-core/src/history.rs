@@ -56,69 +56,6 @@ impl From<&Event> for HistoryEntry {
     }
 }
 
-impl HistoryEntry {
-    pub fn cached(&self) -> Value {
-        Value::Array(vec![
-            Value::from(self.id.to_string()),
-            Value::from(self.machine.as_str()),
-            self.agent.clone(),
-            self.thread.clone(),
-            self.name.clone(),
-            Value::from(self.operation.as_str()),
-            Value::from(self.issue.as_deref()),
-            self.branch.clone(),
-            Value::Array(
-                self.changed_fields
-                    .iter()
-                    .map(|field| Value::from(field.as_str()))
-                    .collect(),
-            ),
-            Value::from(self.takeover_of.as_deref()),
-        ])
-    }
-
-    pub fn from_cached(value: &Value) -> Option<Self> {
-        let [
-            id,
-            machine,
-            agent,
-            thread,
-            name,
-            operation,
-            issue,
-            branch,
-            fields,
-            takeover_of,
-        ] = value.as_array()?
-        else {
-            return None;
-        };
-        let text_or_null = |value: &Value| match value {
-            Value::Null => Some(None),
-            Value::Str(text) => Some(Some(text.clone())),
-            _ => None,
-        };
-        let issue = text_or_null(issue)?;
-        let takeover_of = text_or_null(takeover_of)?;
-        Some(Self {
-            id: EventId::parse(id.as_str()?)?,
-            machine: machine.as_str()?.to_owned(),
-            agent: agent.clone(),
-            thread: thread.clone(),
-            name: name.clone(),
-            operation: operation.as_str()?.to_owned(),
-            issue,
-            branch: branch.clone(),
-            changed_fields: fields
-                .as_array()?
-                .iter()
-                .map(|field| field.as_str().map(str::to_owned))
-                .collect::<Option<_>>()?,
-            takeover_of,
-        })
-    }
-}
-
 pub fn cached(entries: &[HistoryEntry]) -> Option<Vec<u8>> {
     let mut w = Writer::default();
     w.count(entries.len());

@@ -14,7 +14,7 @@ use indexmap::IndexMap;
 
 use crate::event::Envelope;
 use crate::id::EventId;
-use crate::json::{self, Format, Value};
+use crate::json::Value;
 use crate::op::Op;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -342,7 +342,8 @@ impl Journal {
         Some(self)
     }
 
-    pub fn heads(&mut self) -> Vec<EventId> {
+    #[cfg(test)]
+    pub(crate) fn heads(&mut self) -> Vec<EventId> {
         self.settle();
         self.frontier()
     }
@@ -388,11 +389,14 @@ impl Journal {
         &self.raw
     }
 
-    pub fn is_settled(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn is_settled(&self) -> bool {
         self.settled
     }
 }
 
-pub fn canonical(event: &Value) -> String {
-    json::write(event, Format::CANONICAL).unwrap_or_else(|_| format!("{event:?}"))
+#[cfg(test)]
+pub(crate) fn canonical(event: &Value) -> String {
+    crate::json::write(event, crate::json::Format::CANONICAL)
+        .unwrap_or_else(|_| format!("{event:?}"))
 }

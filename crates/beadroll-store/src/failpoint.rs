@@ -8,7 +8,7 @@ use beadroll_core::code::Code;
 
 use crate::error::Error;
 
-pub const POINTS: [&str; 30] = [
+pub(crate) const POINTS: [&str; 30] = [
     "ownership.before-publish",
     "ownership.before-transaction",
     "ownership.after-publish-ok",
@@ -51,7 +51,7 @@ pub(crate) enum Selector {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Action {
+pub(crate) enum Action {
     Exit(i32),
     Sigkill,
     TornSigkill,
@@ -84,9 +84,9 @@ struct Spec {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-pub struct CrashHooks {
-    pub before_push: bool,
-    pub after_push: bool,
+pub(crate) struct CrashHooks {
+    pub(crate) before_push: bool,
+    pub(crate) after_push: bool,
 }
 
 #[derive(Debug, Default)]
@@ -100,7 +100,7 @@ impl Failpoints {
         Failpoints::default()
     }
 
-    pub fn from_env(spec: Option<&OsStr>, hooks: CrashHooks) -> Result<Failpoints, Error> {
+    pub(crate) fn from_env(spec: Option<&OsStr>, hooks: CrashHooks) -> Result<Failpoints, Error> {
         let CrashHooks {
             before_push: crash_before,
             after_push: crash_after,
@@ -147,7 +147,7 @@ impl Failpoints {
         })
     }
 
-    pub fn has(&self, point: &str) -> bool {
+    pub(crate) fn has(&self, point: &str) -> bool {
         self.specs.iter().any(|s| s.point == point)
     }
 
@@ -164,7 +164,7 @@ impl Failpoints {
         self.fire(index)
     }
 
-    pub fn hit_path(&self, kind: &str, target: &Path) -> Option<Fired> {
+    pub(crate) fn hit_path(&self, kind: &str, target: &Path) -> Option<Fired> {
         let shown = target.to_string_lossy();
         let index = self.specs.iter().position(|s| {
             s.point
@@ -216,7 +216,7 @@ impl Failpoints {
     }
 }
 
-pub fn kill_self() -> ! {
+pub(crate) fn kill_self() -> ! {
     let _ = rustix::process::kill_process(rustix::process::getpid(), rustix::process::Signal::KILL);
     std::process::exit(137)
 }

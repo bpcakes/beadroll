@@ -26,7 +26,9 @@ use crate::memo::FileKey;
 use crate::projection::texts::TextFileAccess;
 use crate::workspace::Workspace;
 
-pub use extension::{extend_appended, extend_projection};
+pub use extension::extend_appended;
+#[cfg(test)]
+pub(crate) use extension::extend_projection;
 pub use sources::Sourced;
 pub(crate) use texts::texts_path;
 use writeback::save;

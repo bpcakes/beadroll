@@ -10,7 +10,6 @@ use beadroll_test_support::events::Event;
 
 use super::file::{Held, Made};
 use super::{file, grown, kept, projection, projection_path, read_texts, resummed, same};
-use crate::LockState;
 use crate::fs::content_sum;
 use crate::journal::{append_events, load_journal, view, write_attempt_file};
 use crate::memo::FileKey;
@@ -171,7 +170,7 @@ fn a_journal_changed_otherwise_is_replayed() {
 #[test]
 fn an_identity_of_the_projections_own_tick_is_read_against_its_sum() {
     let path = format!("{HERE}/000001.jsonl");
-    let key = FileKey::from_parts(crate::FileKeyParts {
+    let key = FileKey::from_parts(crate::memo::FileKeyParts {
         len: 40,
         modified: 100,
         changed: 90,
@@ -333,7 +332,7 @@ fn an_attempt_written_here_is_listed_whatever_the_times_say() {
     let claims = ws.events_dir.join(HERE).join("claims");
     let attempt = |n: u128| claims.join(format!("{}.json", id(n)));
     write_attempt_file(&ws, &attempt(5), &[title(5, &[4], 2, "before")]).unwrap();
-    ws.set_holding(LockState::Locked);
+    let _guard = ws.lock().unwrap();
     let listed = crate::claim_files(&ws).unwrap();
     assert_eq!(&*listed, &[attempt(5)]);
     assert_eq!(ws.claims.borrow().listed(), 1, "the directory's names");

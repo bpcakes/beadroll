@@ -4,7 +4,7 @@ use std::fmt;
 pub struct Int(i128);
 
 impl Int {
-    pub fn parse(text: &str) -> Option<Int> {
+    pub(crate) fn parse(text: &str) -> Option<Int> {
         let digits = text.strip_prefix('-').unwrap_or(text);
         if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
             return None;

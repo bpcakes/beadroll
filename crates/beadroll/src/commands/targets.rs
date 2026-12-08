@@ -336,7 +336,7 @@ fn resolve_key_targets(
     Ok(pinned)
 }
 
-pub(crate) fn recognized_targets(
+fn recognized_targets(
     st: &State,
     events: &[AttemptEvent],
     targets: &[IssueRef],

@@ -4,7 +4,7 @@ use beadroll_store::{Actor, layout};
 use beadroll_test_support::events::{Event, id};
 use beadroll_test_support::{Sandbox, built_bead, json};
 
-use super::{Acceptance, Receipt, Receipts, Retirement, Settlement, SignatureMatch, settle};
+use super::{Acceptance, Receipt, Retirement, Settlement, SignatureMatch, settle};
 use crate::testing::store;
 
 fn compact_lines(events: &[beadroll_core::json::Value]) -> Vec<u8> {
@@ -63,7 +63,7 @@ fn a_recognised_retry_keeps_its_accepted_receipt_when_retiring_newer_receipts_fa
     std::fs::remove_file(&newer).unwrap();
     std::fs::create_dir(&newer).unwrap();
     let error = recognized
-        .finish(Receipts::Retire)
+        .finish()
         .expect_err("failing to retire newer receipt returns IO");
     assert_eq!(error.code(), Code::Io);
     assert!(
@@ -77,10 +77,9 @@ fn a_recognised_retry_keeps_its_accepted_receipt_when_retiring_newer_receipts_fa
     else {
         panic!("expected Settlement::Accepted on retry");
     };
-    let kept = recognized_again
-        .finish(Receipts::Retire)
-        .expect("cleanup succeeds");
-    assert!(kept.is_none());
+    let kept = recognized_again.finish().expect("cleanup succeeds");
+    assert!(accepted.exists());
+    kept.retire().expect("accepted receipt retires");
     assert!(!accepted.exists());
 }
 
@@ -113,7 +112,7 @@ fn a_recognised_retry_keeps_its_receipt_when_attempt_is_unreadable_or_malformed(
         panic!("expected Settlement::Accepted");
     };
     let io_err = recognized
-        .finish(Receipts::KeepRecognized)
+        .finish()
         .expect_err("unreadable attempt fails with IO");
     assert_eq!(io_err.code(), Code::Io);
     assert!(
@@ -149,7 +148,7 @@ fn a_recognised_retry_keeps_its_receipt_when_attempt_is_unreadable_or_malformed(
             panic!("expected Settlement::Accepted");
         };
         let err = recognized
-            .finish(Receipts::KeepRecognized)
+            .finish()
             .expect_err("invalid attempt fails with Unresolved");
         assert_eq!(err.code(), Code::Unresolved, "{bad:?}: {err}");
         assert!(receipt.exists(), "receipt must remain after {bad:?}");
@@ -162,10 +161,7 @@ fn a_recognised_retry_keeps_its_receipt_when_attempt_is_unreadable_or_malformed(
     else {
         panic!("expected Settlement::Accepted");
     };
-    let kept = recognized
-        .finish(Receipts::KeepRecognized)
-        .expect("valid attempt")
-        .expect("receipt kept for caller");
+    let kept = recognized.finish().expect("valid attempt");
     assert_eq!(kept.events().len(), 1);
     assert_eq!(kept.events()[0].issue.to_string(), id(1));
     assert!(

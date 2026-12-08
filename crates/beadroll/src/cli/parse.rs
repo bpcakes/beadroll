@@ -133,7 +133,7 @@ impl Namespace {
 }
 
 fn asked_json(dest: &str, value: &Value, lookup: Lookup) -> String {
-    if lookup == Lookup::Uid && matches!(dest, "ids" | "parent" | "root" | "epic" | "key") {
+    if lookup == Lookup::Uid && matches!(dest, "ids" | "parent") {
         let normalized = |raw: &OsStr| match parse_uid_os(raw) {
             Some(uid) => json_ascii_bytes(uid.to_string().as_bytes()),
             None => json_ascii_bytes(raw.as_bytes()),
@@ -167,7 +167,7 @@ fn json_of(value: &Value) -> String {
     }
 }
 
-pub(crate) fn styles() -> Styles {
+fn styles() -> Styles {
     Styles::styled()
         .header(AnsiColor::Green.on_default().bold())
         .usage(AnsiColor::Green.on_default().bold())
@@ -311,7 +311,6 @@ fn default(spec: &ArgSpec) -> Value {
     match (spec.action, spec.kind, spec.default) {
         (Action::StoreTrue, _, _) => Value::Bool(false),
         (_, Kind::Int, Some(number)) => parse_integer(number).map_or(Value::None, Value::Int),
-        (_, _, Some(text)) => Value::Text(OsString::from(text)),
         _ => Value::None,
     }
 }

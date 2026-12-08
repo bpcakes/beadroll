@@ -57,9 +57,9 @@ mod metadata {
             Some(Int::from(9))
         );
         assert_eq!(
-            ws.meta(beadroll_store::MetadataRead::Strict)
+            ws.metadata(beadroll_store::MetadataRead::Strict)
                 .unwrap()
-                .get("name"),
+                .value("name"),
             Some(&Value::from("next"))
         );
         assert_eq!(before.value("name"), Some(&Value::from("before")));
@@ -92,7 +92,7 @@ mod metadata {
             };
             assert!(error.contains(&diagnostic), "{error}");
             assert!(
-                ws.meta(beadroll_store::MetadataRead::Lenient)
+                ws.metadata(beadroll_store::MetadataRead::Lenient)
                     .unwrap()
                     .is_empty()
             );

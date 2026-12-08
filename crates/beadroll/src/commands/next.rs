@@ -13,7 +13,7 @@ use super::{
     need_tracker, texts_in,
 };
 
-pub(crate) const NEXT_ATTEMPTS: usize = 5;
+const NEXT_ATTEMPTS: usize = 5;
 
 enum Choice {
     Unasked,
@@ -142,14 +142,17 @@ fn choose(
         ));
     }
     let ready = ready_in(st, scope, filters)?;
-    *choice = match ready.items.first() {
-        Some(issue) => Choice::Issue(issue.uid(), issue.key().to_owned()),
-        None => Choice::Nothing(ready.otherwise.line(ctx.output)?),
-    };
-    Ok(match choice {
-        Choice::Issue(uid, _) => Some(*uid),
-        Choice::Nothing(_) | Choice::Unasked => None,
-    })
+    match ready.items.first() {
+        Some(issue) => {
+            let uid = issue.uid();
+            *choice = Choice::Issue(uid, issue.key().to_owned());
+            Ok(Some(uid))
+        }
+        None => {
+            *choice = Choice::Nothing(ready.otherwise.line(ctx.output)?);
+            Ok(None)
+        }
+    }
 }
 
 fn claimed_in(events: &[AttemptEvent]) -> Option<EventId> {

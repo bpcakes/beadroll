@@ -65,6 +65,10 @@ impl Metadata {
         }
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.members.is_empty()
+    }
+
     pub fn value(&self, name: &str) -> Option<&Value> {
         match self.members.get(name) {
             Some(Member::Ordinary(value)) => Some(value),
