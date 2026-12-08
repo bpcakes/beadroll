@@ -1,16 +1,6 @@
-use beadroll_test_support::{Json, Machine, Sandbox, code, json_id, parse_json};
+use beadroll_test_support::{Json, Machine, code, parse_json};
 
-fn init_machine(sandbox: &Sandbox, name: &str) -> Machine {
-    let m = Machine::new(sandbox, name);
-    m.bead(["init", "--prefix", "ex"]);
-    m
-}
-
-fn create(m: &Machine, args: &[&str]) -> String {
-    let mut full = vec!["create"];
-    full.extend_from_slice(args);
-    json_id(&m.bead(full).expect("create succeeds"))
-}
+use super::fixtures::{create, machine as init_machine};
 
 #[test]
 fn show_surfaces_claim_history_and_reopen_reason_and_filters_comments() {

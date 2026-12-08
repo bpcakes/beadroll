@@ -1,16 +1,6 @@
-use beadroll_test_support::{Json, Machine, Sandbox, code, json_id, json_ids};
+use beadroll_test_support::{Json, Machine, code, json_ids};
 
-fn init_machine(sandbox: &Sandbox, name: &str) -> Machine {
-    let m = Machine::new(sandbox, name);
-    m.bead(["init", "--prefix", "ex"]);
-    m
-}
-
-fn create(m: &Machine, args: &[&str]) -> String {
-    let mut full = vec!["create"];
-    full.extend_from_slice(args);
-    json_id(&m.bead(full).expect("create succeeds"))
-}
+use super::fixtures::{create, machine as init_machine};
 
 #[test]
 fn ready_and_claim_next_support_leverage_sorting_filters_uncontested_context_and_fields() {

@@ -1,16 +1,6 @@
-use beadroll_test_support::{Json, Machine, Sandbox, code, git, json_id, json_ids, parse_json};
+use beadroll_test_support::{Json, Machine, code, git, json_ids, parse_json};
 
-fn init_machine(sandbox: &Sandbox, name: &str) -> Machine {
-    let m = Machine::new(sandbox, name);
-    m.bead(["init", "--prefix", "ex"]);
-    m
-}
-
-fn create(m: &Machine, args: &[&str]) -> String {
-    let mut full = vec!["create"];
-    full.extend_from_slice(args);
-    json_id(&m.bead(full).expect("create succeeds"))
-}
+use super::fixtures::{create, machine as init_machine};
 
 fn git_in(m: &Machine, args: &[&str]) -> String {
     let id = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];

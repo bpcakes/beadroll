@@ -245,3 +245,201 @@ fn issue_neighborhood_and_contested_descendants_cover_all_related_issues() {
     assert!(!chore.needs_acceptance_criteria(chore.resolve("hx-c").unwrap()));
     assert!(!chore.needs_acceptance_criteria(chore.resolve("hx-d").unwrap()));
 }
+
+fn primary_progress(tree: &super::HierarchyTree<'_>, key: &str) -> (usize, usize) {
+    let entry = tree
+        .entries
+        .iter()
+        .find(|e| e.issue.key() == key && e.marker == NodeMarker::Normal)
+        .unwrap_or_else(|| panic!("missing primary node {key}"));
+    (entry.children_done, entry.children_total)
+}
+
+#[test]
+fn hierarchy_tree_reuses_shared_sole_child_progress_across_roots_at_depth_zero() {
+    let mut b = Builder::new();
+    let shared = b.create("hx-shared", "task", 1);
+    let mut prev = shared.clone();
+    let mut chain = Vec::new();
+    for idx in 0..4 {
+        let next = b.create(&format!("hx-ch{idx}"), "task", 1);
+        b.parent(&next, &prev);
+        prev = next.clone();
+        chain.push(next);
+    }
+    b.close(&chain[0]);
+
+    let mut roots = Vec::new();
+    for idx in 0..4 {
+        let key = format!("hx-r{idx}");
+        let root = b.create(&key, "task", 1);
+        b.parent(&shared, &root);
+        roots.push(key);
+    }
+
+    let st = b.build();
+    let shallow = st.hierarchy_tree(None, TreeScope::All, Some(0));
+    for root in &roots {
+        assert_eq!(primary_progress(&shallow, root), (1, 5), "{root}");
+    }
+}
+
+#[test]
+fn hierarchy_tree_progress_matches_diamond_chains_side_leaves_and_cross_edges() {
+    let mut b = Builder::new();
+    let d0 = b.create("hx-d0", "task", 1);
+    let l0 = b.create("hx-l0", "task", 1);
+    let r0 = b.create("hx-r0", "task", 1);
+    let d1 = b.create("hx-d1", "task", 1);
+    let l1 = b.create("hx-l1", "task", 1);
+    let r1 = b.create("hx-r1", "task", 1);
+    let d2 = b.create("hx-d2", "task", 1);
+    b.parent(&l0, &d0);
+    b.parent(&r0, &d0);
+    b.parent(&d1, &l0);
+    b.parent(&d1, &r0);
+    b.parent(&d1, &d0);
+    b.parent(&l1, &d1);
+    b.parent(&r1, &d1);
+    b.parent(&d2, &l1);
+    b.parent(&d2, &r1);
+    b.close(&r0);
+    b.close(&d2);
+    let st = b.build();
+    let tree = st.hierarchy_tree(
+        Some(st.resolve("hx-d0").unwrap().uid()),
+        TreeScope::All,
+        None,
+    );
+    for (key, expected) in [
+        ("hx-d0", (2, 6)),
+        ("hx-l0", (1, 4)),
+        ("hx-r0", (1, 4)),
+        ("hx-d1", (1, 3)),
+        ("hx-l1", (1, 1)),
+        ("hx-r1", (1, 1)),
+    ] {
+        assert_eq!(primary_progress(&tree, key), expected, "{key}");
+    }
+
+    let mut b2 = Builder::new();
+    let u0 = b2.create("hx-u0", "epic", 1);
+    let s0 = b2.create("hx-s0", "task", 1);
+    let u1 = b2.create("hx-u1", "task", 1);
+    let s1 = b2.create("hx-s1", "task", 1);
+    let u2 = b2.create("hx-u2", "task", 1);
+    let s2 = b2.create("hx-s2", "task", 1);
+    let d_top = b2.create("hx-dt", "task", 1);
+    let dl = b2.create("hx-dl", "task", 1);
+    let dr = b2.create("hx-dr", "task", 1);
+    let d_bot = b2.create("hx-db", "task", 1);
+    b2.parent(&s0, &u0);
+    b2.parent(&u1, &u0);
+    b2.parent(&s1, &u1);
+    b2.parent(&u2, &u1);
+    b2.parent(&s2, &u2);
+    b2.parent(&d_top, &u2);
+    b2.parent(&dl, &d_top);
+    b2.parent(&dr, &d_top);
+    b2.parent(&d_bot, &dl);
+    b2.parent(&d_bot, &dr);
+    b2.close(&s0);
+    b2.close(&s2);
+    b2.close(&dl);
+    b2.close(&d_bot);
+    let st2 = b2.build();
+    let tree2 = st2.hierarchy_tree(
+        Some(st2.resolve("hx-u0").unwrap().uid()),
+        TreeScope::All,
+        None,
+    );
+    for (key, expected) in [
+        ("hx-u0", (4, 9)),
+        ("hx-u1", (3, 7)),
+        ("hx-u2", (3, 5)),
+        ("hx-dt", (2, 3)),
+        ("hx-dl", (1, 1)),
+        ("hx-dr", (1, 1)),
+    ] {
+        assert_eq!(primary_progress(&tree2, key), expected, "{key}");
+    }
+
+    let mut b3 = Builder::new();
+    let top = b3.create("hx-top", "epic", 1);
+    let side = b3.create("hx-side", "task", 1);
+    let hub = b3.create("hx-hub", "task", 1);
+    let left = b3.create("hx-left", "task", 1);
+    let right = b3.create("hx-right", "task", 1);
+    b3.parent(&side, &top);
+    b3.parent(&hub, &top);
+    b3.parent(&left, &hub);
+    b3.parent(&right, &hub);
+    b3.parent(&left, &right);
+    b3.close(&side);
+    b3.close(&left);
+    let st3 = b3.build();
+    let tree3 = st3.hierarchy_tree(
+        Some(st3.resolve("hx-top").unwrap().uid()),
+        TreeScope::All,
+        None,
+    );
+    for (key, expected) in [("hx-top", (2, 4)), ("hx-hub", (1, 2)), ("hx-right", (1, 1))] {
+        assert_eq!(primary_progress(&tree3, key), expected, "{key}");
+    }
+}
+
+#[test]
+fn hierarchy_tree_connected_cycles_pick_source_scc_and_independent_cycles_keep_progress() {
+    let mut b = Builder::new();
+    let ca = b.create("hx-a", "task", 2);
+    let cb = b.create("hx-b", "task", 2);
+    let cc = b.create("hx-c", "task", 0);
+    let cd = b.create("hx-d", "task", 0);
+    b.parent(&cb, &ca);
+    b.parent(&ca, &cb);
+    b.parent(&cd, &cc);
+    b.parent(&cc, &cd);
+    b.parent(&cc, &ca);
+    let st = b.build();
+    let tree = st.hierarchy_tree(None, TreeScope::All, None);
+    let roots: Vec<&str> = tree.roots.iter().map(|i| i.key()).collect();
+    assert_eq!(roots.len(), 1, "{roots:?}");
+    assert!(matches!(roots[0], "hx-a" | "hx-b"), "{roots:?}");
+
+    let mut b2 = Builder::new();
+    let a1 = b2.create("hx-a1", "task", 1);
+    let a2 = b2.create("hx-a2", "task", 1);
+    let leaf1 = b2.create("hx-l1", "task", 2);
+    let b1 = b2.create("hx-b1", "task", 1);
+    let b2_node = b2.create("hx-b2", "task", 1);
+    let b3 = b2.create("hx-b3", "task", 1);
+    let leaf2 = b2.create("hx-l2", "task", 2);
+    b2.parent(&a2, &a1);
+    b2.parent(&a1, &a2);
+    b2.parent(&leaf1, &a2);
+    b2.parent(&b2_node, &b1);
+    b2.parent(&b3, &b2_node);
+    b2.parent(&b1, &b3);
+    b2.parent(&leaf2, &b3);
+    b2.close(&leaf1);
+    b2.close(&b2_node);
+    let st2 = b2.build();
+    let tree2 = st2.hierarchy_tree(None, TreeScope::All, None);
+    let roots2: Vec<&str> = tree2.roots.iter().map(|i| i.key()).collect();
+    assert_eq!(roots2.len(), 2, "{roots2:?}");
+    assert!(roots2.iter().any(|&r| r == "hx-a1" || r == "hx-a2"));
+    assert!(
+        roots2
+            .iter()
+            .any(|&r| matches!(r, "hx-b1" | "hx-b2" | "hx-b3"))
+    );
+    for (key, expected) in [
+        ("hx-a1", (1, 2)),
+        ("hx-a2", (1, 2)),
+        ("hx-b1", (1, 3)),
+        ("hx-b2", (0, 3)),
+        ("hx-b3", (1, 3)),
+    ] {
+        assert_eq!(primary_progress(&tree2, key), expected, "{key}");
+    }
+}

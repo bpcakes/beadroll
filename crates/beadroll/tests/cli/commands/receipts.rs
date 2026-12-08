@@ -1,6 +1,6 @@
-use beadroll_test_support::printed_id;
+use beadroll_test_support::{Json, code, parse_json, printed_id};
 
-use super::fixtures::{count, machine, ops};
+use super::fixtures::{count, create, machine, ops, rust_machine, workspace_dir};
 use crate::fixtures::{crashing_after_push, pending_receipts};
 
 fn receipts(machine: &beadroll_test_support::Machine) -> usize {
@@ -241,7 +241,7 @@ fn an_unreadable_receipt_is_kept_and_reported() {
     let claim = ["claim", key.as_str(), "--json"];
     let crashed = owner
         .cmd(claim)
-        .env("BEAD_FAILPOINTS", "ownership.after-publish-ok=exit(99)")
+        .failpoints("ownership.after-publish-ok=exit(99)")
         .run();
     assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
     let receipt = pending_receipts(&owner).pop().expect("the claim's receipt");
@@ -262,5 +262,80 @@ fn an_unreadable_receipt_is_kept_and_reported() {
         count(&ops(&owner, &key), "claim"),
         1,
         "the retry was not recognised"
+    );
+}
+
+#[test]
+fn claim_next_retry_with_context_or_fields_recognizes_accepted_claim() {
+    let sandbox = crate::sandbox();
+    let a = machine(&sandbox, "a");
+    let first = create(&a, &["First ready", "-p", "0"]);
+    let _second = create(&a, &["Second ready", "-p", "1"]);
+    a.bead(["sync"]);
+
+    let crashed = crashing_after_push(&a, &["claim", "--next", "--json"]).run();
+    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
+
+    let retried = a
+        .bead(["claim", "--next", "--context", "--fields", "issue"])
+        .unwrap();
+    assert_eq!(
+        retried["issue"]["id"].as_str(),
+        Some(first.as_str()),
+        "retry with output flags must recognize the accepted claim: {retried:?}"
+    );
+    let claims = a.bead(["claims"]).unwrap();
+    let held = claims["claims"].as_array().unwrap();
+    assert_eq!(
+        held.len(),
+        1,
+        "output flags on retry must not claim a second issue: {held:?}"
+    );
+    assert_eq!(held[0]["id"].as_str(), Some(first.as_str()));
+}
+
+#[test]
+fn corrupt_accepted_attempt_is_unresolved_and_not_retryable() {
+    let sandbox = crate::sandbox();
+    let a = rust_machine(&sandbox, "a");
+
+    let key = create(&a, &["Attempt target"]);
+    a.bead(["sync"]);
+    let claim = ["claim", &key, "--json"];
+    let crashed = a
+        .cmd(claim)
+        .failpoints("ownership.before-publish=exit(98)")
+        .run();
+    assert_eq!(crashed.returncode(), 98, "{}", crashed.stderr);
+
+    let ws_a = workspace_dir(&a);
+    let info_a = a.bead(["info"]).unwrap();
+    let machine_a = info_a["machine"].as_str().unwrap();
+    let pending_dir = ws_a.join("pending");
+    let receipt = std::fs::read_dir(&pending_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().and_then(|e| e.to_str()) == Some("command"))
+        .expect("pending receipt exists");
+    let attempt_id = receipt.file_stem().unwrap().to_str().unwrap().to_owned();
+    let _ = std::fs::remove_file(pending_dir.join(format!("{attempt_id}.json")));
+    let claims_dir = ws_a.join("events").join(machine_a).join("claims");
+    std::fs::create_dir_all(&claims_dir).unwrap();
+    std::fs::write(claims_dir.join(format!("{attempt_id}.json")), "{}\n").unwrap();
+
+    let broken = a.run(claim);
+    assert_eq!(broken.returncode(), 1, "{}", broken.stdout);
+    assert_eq!(code(&broken), "UNRESOLVED");
+    let err_json = parse_json(&broken.stderr).unwrap();
+    assert_eq!(
+        err_json["error"]["retryable"],
+        Json::Bool(false),
+        "corrupt accepted attempt must not be marked retryable: {err_json:?}"
+    );
+    assert!(
+        err_json["error"]["hint"]
+            .as_str()
+            .is_some_and(|h| h.contains("will not repair it")),
+        "corrupt accepted attempt must not prescribe bead sync retry: {err_json:?}"
     );
 }

@@ -154,3 +154,20 @@ fn code_spec_drives_prime_schema_and_report_consistently() {
         );
     }
 }
+
+#[test]
+fn prime_keeps_unresolved_out_of_unconditionally_retryable_group() {
+    let prime = texts::prime_text();
+    let retryable_line = prime
+        .lines()
+        .find(|line| line.contains("Retryable"))
+        .expect("prime prints Retryable row");
+    assert!(
+        !retryable_line.contains("UNRESOLVED"),
+        "UNRESOLVED must not be grouped as unconditionally Retryable: {retryable_line}"
+    );
+    assert!(
+        prime.contains("UNRESOLVED: check retryable and hint"),
+        "prime must direct readers to check retryable and hint for UNRESOLVED: {prime}"
+    );
+}

@@ -172,3 +172,115 @@ pub(super) fn error_schema(code: Code) -> Value {
         .with("recovery", spec.default_hint)
         .into_value()
 }
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+
+    use beadroll_core::json::Value;
+
+    use super::run;
+
+    fn schema_doc(command: Option<&str>) -> Value {
+        run(command.map(OsStr::new))
+            .expect("schema builds")
+            .result
+            .expect("schema result")
+    }
+
+    fn find_by<'a>(items: &'a Value, key: &str, wanted: &str) -> &'a Value {
+        items
+            .as_array()
+            .expect("array")
+            .iter()
+            .find(|item| item.get(key).and_then(Value::as_str) == Some(wanted))
+            .unwrap_or_else(|| panic!("missing {key}={wanted}"))
+    }
+
+    #[test]
+    fn schema_list_exports_boolean_and_int_types_and_defaults() {
+        let doc = schema_doc(Some("list"));
+        let args = &doc
+            .get("commands")
+            .expect("commands")
+            .as_array()
+            .expect("list")[0]
+            .get("args")
+            .expect("args");
+        let all_flag = find_by(args, "name", "all");
+        assert_eq!(
+            all_flag.get("type").and_then(Value::as_str),
+            Some("boolean")
+        );
+        assert_eq!(all_flag.get("default"), Some(&Value::Bool(false)));
+
+        let limit_arg = find_by(args, "name", "limit");
+        assert_eq!(
+            limit_arg.get("type").and_then(Value::as_str),
+            Some("integer")
+        );
+        assert_eq!(limit_arg.get("default").and_then(Value::as_i64), Some(50));
+    }
+
+    #[test]
+    fn schema_error_guidance_matches_io_and_unresolved_contracts() {
+        let doc = schema_doc(None);
+        let errors = doc.get("error_codes").expect("error_codes");
+        let io_entry = find_by(errors, "code", "IO");
+        let io_desc = io_entry
+            .get("description")
+            .and_then(Value::as_str)
+            .expect("IO description");
+        assert!(
+            !io_desc.contains("nothing was left half-done"),
+            "{io_entry:?}"
+        );
+
+        let unresolved = find_by(errors, "code", "UNRESOLVED");
+        assert_eq!(unresolved.get("retryable"), Some(&Value::Bool(false)));
+        assert_eq!(
+            unresolved.get("retryability").and_then(Value::as_str),
+            Some("conditional")
+        );
+        let recovery = unresolved
+            .get("recovery")
+            .and_then(Value::as_str)
+            .expect("UNRESOLVED recovery");
+        assert!(
+            recovery.contains("retryable")
+                && recovery.contains("hint")
+                && recovery.contains("bead claims"),
+            "{unresolved:?}"
+        );
+    }
+
+    #[test]
+    fn schema_resolve_marks_take_and_value_exclusive() {
+        let doc = schema_doc(Some("resolve"));
+        let args = doc
+            .get("commands")
+            .and_then(Value::as_array)
+            .expect("commands")[0]
+            .get("args")
+            .and_then(Value::as_array)
+            .expect("args");
+        for flag in ["--take", "--value"] {
+            let entry = args
+                .iter()
+                .find(|opt| {
+                    opt.get("flags")
+                        .and_then(Value::as_array)
+                        .is_some_and(|flags| flags.iter().any(|f| f.as_str() == Some(flag)))
+                })
+                .unwrap_or_else(|| panic!("missing {flag} in resolve schema"));
+            assert_eq!(entry.get("exclusive"), Some(&Value::Bool(true)));
+            assert!(
+                entry
+                    .get("exclusive_group")
+                    .and_then(Value::as_str)
+                    .is_some(),
+                "{flag} missing exclusive_group: {entry:?}"
+            );
+        }
+    }
+}
