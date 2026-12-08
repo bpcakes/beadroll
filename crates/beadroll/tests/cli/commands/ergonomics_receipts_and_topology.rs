@@ -189,14 +189,14 @@ fn disputed_unclaimed_close_omits_epic_feedback_and_bulk_close_shares_ancestry()
         .bead(["close", &blocker, &unrelated, "-r", "batch"])
         .unwrap();
     let bulk_rows = bulk.as_array().unwrap();
-    let b0_unblocked = json_ids(&bulk_rows[0]["unblocked"]);
     assert!(
-        b0_unblocked.contains(&leaf1) && b0_unblocked.contains(&leaf2),
-        "blocker must own all leaves unblocked through shared ancestor chain: {bulk_rows:?}"
+        bulk_rows[0].get("unblocked").is_none(),
+        "batch unblocked feedback attaches to the last closed item: {bulk_rows:?}"
     );
+    let last_unblocked = json_ids(&bulk_rows[1]["unblocked"]);
     assert!(
-        bulk_rows[1].get("unblocked").is_none(),
-        "unrelated close must not receive shared-chain leaves: {bulk_rows:?}"
+        last_unblocked.contains(&leaf1) && last_unblocked.contains(&leaf2),
+        "batch close must report all leaves unblocked through shared ancestor chain: {bulk_rows:?}"
     );
 }
 
@@ -468,7 +468,11 @@ fn close_feedback_is_order_independent_for_blocked_epic_and_recursive_chains() {
     m.bead(["dep", "add", &e2, &b2]).unwrap();
     let closed_ba = m.bead(["close", &b2, &a2, "-r", "done"]).unwrap();
     let ba_rows = closed_ba.as_array().unwrap();
-    let unblocked_ba = json_ids(&ba_rows[0]["unblocked"]);
+    assert!(
+        ba_rows[0].get("unblocked").is_none(),
+        "batch feedback attaches to the last closed item: {closed_ba:?}"
+    );
+    let unblocked_ba = json_ids(&ba_rows[1]["unblocked"]);
     assert!(
         unblocked_ba.contains(&c2),
         "closing epic blocker before child must report unblocked sibling: {closed_ba:?}"

@@ -1,6 +1,7 @@
 use std::ops::Deref;
 
 use crate::event::Field;
+use crate::id::EventId;
 use crate::json::{Object, Value};
 
 use super::{
@@ -57,6 +58,10 @@ impl<'a> HydratedIssue<'a> {
 
     pub fn stale(self) -> &'a [Stale] {
         self.0.stale()
+    }
+
+    pub fn is_stale(self, event: EventId) -> bool {
+        self.0.stale().iter().any(|stale| stale.event == event)
     }
 }
 

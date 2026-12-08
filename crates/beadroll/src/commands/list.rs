@@ -9,13 +9,13 @@ use beadroll_core::query::{IssueLeverage, Readiness, SortOrder};
 use beadroll_core::state::{Issue, State};
 use beadroll_store::{Label, replica_id, view_outline};
 
-use super::args::TextValidity;
+use super::args::{TextValidity, parse_priority_arg};
 use super::select::{ClaimFilter, IdFilter, matching, nothing_ready, slice_window};
 use super::statuses::filterable;
 use super::{
-    Context, Failure, Filters, IssueRef, Line, Lookup, Outcome, OutputMode, Tone, first, listed,
-    need_tracker, parse_fields, parse_sort, parse_uid_arg, row, say_not_shown, split_args,
-    split_comma_operands,
+    Context, Failure, Filters, IssueRef, Line, Lookup, Outcome, OutputMode, Tone, first,
+    holds_nothing, listed, need_tracker, parse_fields, parse_sort, parse_uid_arg, row,
+    say_not_shown, split_args, split_comma_operands,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -394,6 +394,25 @@ pub(crate) fn leverage_tag(issue: &Issue, info: &IssueLeverage) -> Option<String
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
+pub(crate) fn validate_ready_filters(args: &FilterArgs) -> Result<(), Failure> {
+    parse_sort(args.sort.as_deref())?;
+    if let Some(priority) = &args.priority {
+        parse_priority_arg(priority)?;
+    }
+    if let Some(max_priority) = &args.max_priority {
+        parse_priority_arg(max_priority)?;
+    }
+    if args
+        .assignee
+        .as_deref()
+        .and_then(|value| value.to_str())
+        .is_some_and(holds_nothing)
+    {
+        return Err(Failure::new(Code::Validation, "--assignee needs a name"));
+    }
+    Ok(())
+}
+
 pub(crate) fn ready_in<'s>(
     st: &'s State,
     scope: &ReadyScope,
@@ -462,7 +481,8 @@ fn sort_items(
             match readiness {
                 Some(held) => Some(st.leverage_with(held).sort_with_metrics(items, sort)),
                 None => {
-                    st.leverage().sort(items, sort);
+                    let held = st.readiness();
+                    st.leverage_with(&held).sort(items, sort);
                     None
                 }
             }

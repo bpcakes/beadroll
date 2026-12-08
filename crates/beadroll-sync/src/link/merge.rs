@@ -69,9 +69,26 @@ fn stem(path: &Path) -> String {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum MergeProgress {
+    #[default]
+    Untouched,
+    Merged,
+}
+
+impl MergeProgress {
+    pub(crate) fn merge(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Untouched, Self::Untouched) => Self::Untouched,
+            _ => Self::Merged,
+        }
+    }
+}
+
 pub(crate) struct Merged<'d> {
     pub state: DeferredGuard<'d, Sourced>,
     pub pulled: i64,
+    pub progress: MergeProgress,
     pub facts: DeferredOwned<'d, MergeFacts>,
 }
 
@@ -86,6 +103,7 @@ impl Merged<'_> {
 pub(crate) struct MergeError<'d> {
     pub error: Error,
     pub unwritten: Option<Box<DeferredGuard<'d, Sourced>>>,
+    pub progress: MergeProgress,
 }
 
 #[derive(Default)]
@@ -183,16 +201,25 @@ impl Link<'_> {
         let mut merging = Merging::new(self, baseline, pending_cleanup, deferred);
         let (state, pulled) = match merging.run(tip) {
             Ok(done) => done,
-            Err(failed) => {
+            Err(mut failed) => {
+                if merging.wrote || !merging.facts.confirmed.is_empty() {
+                    failed.progress = MergeProgress::Merged;
+                }
                 for path in &merging.facts.confirmed_pending {
                     let _ = beadroll_store::remove(path);
                 }
                 return Err(failed);
             }
         };
+        let progress = if merging.wrote || pulled > 0 || !merging.facts.confirmed.is_empty() {
+            MergeProgress::Merged
+        } else {
+            MergeProgress::Untouched
+        };
         Ok(Merged {
             state,
             pulled,
+            progress,
             facts: merging.facts,
         })
     }
@@ -224,6 +251,7 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
         let plain = |error: Error| MergeError {
             error,
             unwritten: None,
+            progress: MergeProgress::Untouched,
         };
         self.link.memo = Some(Memo::load(self.link.ws));
         self.link.known.before_merge();
@@ -251,7 +279,11 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
                 let unwritten = matches!(error, Error::SyncRepoDamaged(_))
                     .then(|| self.found.take().map(Box::new))
                     .flatten();
-                return Err(MergeError { error, unwritten });
+                return Err(MergeError {
+                    error,
+                    unwritten,
+                    progress: MergeProgress::Untouched,
+                });
             }
         };
         self.link.save_memo();

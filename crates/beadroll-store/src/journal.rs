@@ -8,7 +8,6 @@ use std::sync::Arc;
 
 use beadroll_core::journal::{self, Journal, Problem};
 use beadroll_core::json::{self, Format, Value};
-use beadroll_core::state::{KeySpace, State};
 use beadroll_core::text::parse_integer;
 use beadroll_git::IoError;
 
@@ -478,35 +477,6 @@ pub fn remove(path: &Path) -> Result<(), Error> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(IoError::at(&error, path).into()),
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum ViewError {
-    #[error("{0}")]
-    Store(#[from] Error),
-    #[error("{0}")]
-    KeySpace(#[from] KeySpace),
-}
-
-pub fn view(ws: &Workspace) -> Result<State, ViewError> {
-    let state = crate::projection::state(ws)?;
-    pending_listed(ws, state)
-}
-
-pub fn view_outline(ws: &Workspace) -> Result<State, ViewError> {
-    let state = crate::projection::outline(ws)?;
-    pending_listed(ws, state)
-}
-
-pub fn pending_listed(ws: &Workspace, mut state: State) -> Result<State, ViewError> {
-    ws.settings.failpoints.hit("view.before-load-pending");
-    for attempt in load_pending(ws)? {
-        state.note_pending_attempt();
-        for event in &attempt {
-            state.add_unconfirmed(event);
-        }
-    }
-    Ok(state)
 }
 
 #[cfg(test)]

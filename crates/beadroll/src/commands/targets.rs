@@ -8,10 +8,10 @@ use beadroll_core::op::OpName;
 use beadroll_core::replay::replay;
 use beadroll_core::state::{Issue, State};
 use beadroll_core::text::{repr_bytes, repr_str};
-use beadroll_store::{ViewError, Workspace, load_journal, view_outline};
+use beadroll_store::{ViewError, Workspace, load_journal, view_selecting};
 use beadroll_sync::{AttemptEvent, Coordinated, CoordinatedOrigin};
 
-use super::{Failure, Retryability, issue_not_found, resolve_arg, texts_in};
+use super::{Failure, Retryability, issue_not_found, resolve_arg};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Lookup {
@@ -89,6 +89,7 @@ impl IssueRef {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AnswerPolicy<'a> {
     Claim,
+    ClaimNext,
     Release,
     Update(&'a [OpName]),
 }
@@ -96,7 +97,7 @@ pub(crate) enum AnswerPolicy<'a> {
 impl<'a> AnswerPolicy<'a> {
     fn allows(self, op: OpName) -> bool {
         match self {
-            Self::Claim => op == OpName::Claim,
+            Self::Claim | Self::ClaimNext => op == OpName::Claim,
             Self::Release => op == OpName::Release,
             Self::Update(_) => matches!(
                 op,
@@ -116,6 +117,7 @@ impl<'a> AnswerPolicy<'a> {
     fn required_ops(self) -> &'a [OpName] {
         match self {
             Self::Claim => &[],
+            Self::ClaimNext => &[OpName::Claim],
             Self::Release => &[OpName::Release],
             Self::Update(ops) => ops,
         }
@@ -221,6 +223,23 @@ fn unresolved_attempt_targets() -> Failure {
     .with_hint("run `bead claims` to see what you hold and inspect the accepted attempt file")
 }
 
+pub(crate) fn unresolved_claim_next() -> Failure {
+    Failure::new(
+        Code::Unresolved,
+        "claim --next went through, but which issue it claimed cannot be read here; \
+         bead claims lists what you hold",
+    )
+    .with_retryable(Retryability::NotRetryable)
+    .with_hint("run `bead claims` to see which issue you hold")
+}
+
+pub(crate) fn recognized_claim_next(events: &[AttemptEvent]) -> Result<EventId, Failure> {
+    match events {
+        [only] if AnswerPolicy::ClaimNext.allows(only.op) => Ok(only.issue),
+        _ => Err(unresolved_claim_next()),
+    }
+}
+
 pub(crate) fn coordinated_view(
     ws: &Workspace,
     origin: CoordinatedOrigin,
@@ -228,18 +247,21 @@ pub(crate) fn coordinated_view(
     events: &[AttemptEvent],
     targets: &[IssueRef],
     policy: AnswerPolicy<'_>,
+    mut extra_uids: impl FnMut(&State, &[EventId]) -> Vec<EventId>,
 ) -> Result<(Vec<IssueRef>, State), Failure> {
-    let outline = view_outline(ws)?;
-    let uids = match origin {
-        CoordinatedOrigin::Built => built.to_vec(),
-        CoordinatedOrigin::Recognized => {
-            recognized_targets(&outline, events, targets, policy, |event| {
-                state_before_attempt(ws, event)
-            })?
-        }
-    };
-    let after = IssueRef::from_uids(&uids);
-    let st = texts_in(ws, outline, uids)?;
+    let (st, after) = view_selecting(ws, |outline| {
+        let uids = match origin {
+            CoordinatedOrigin::Built => built.to_vec(),
+            CoordinatedOrigin::Recognized => {
+                recognized_targets(outline, events, targets, policy, |event| {
+                    state_before_attempt(ws, event)
+                })?
+            }
+        };
+        let mut hydrate = uids.clone();
+        hydrate.extend(extra_uids(outline, &uids));
+        Ok::<_, Failure>((IssueRef::from_uids(&uids), hydrate))
+    })?;
     Ok((after, st))
 }
 

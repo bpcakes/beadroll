@@ -48,7 +48,8 @@ fn condensed_reach_matches_exact_bitset_across_fanout_chains_and_cycles() {
     let st = b.build();
     let graph = build_relay_graph(&st);
     let exact_counts = oracle_transitive_counts(graph.active.len(), &graph.edges);
-    let lev = st.leverage();
+    let readiness = st.readiness();
+    let lev = st.leverage_with(&readiness);
     let batched = lev.metrics_for(&graph.active);
     for (idx, issue) in graph.active.iter().enumerate() {
         assert_eq!(
@@ -115,7 +116,8 @@ fn condensed_reach_deduplicates_chain_into_fork_and_epic_spine_reuses_diamond() 
     let st = b.build();
     let graph = build_relay_graph(&st);
     let exact_counts = oracle_transitive_counts(graph.active.len(), &graph.edges);
-    let lev = st.leverage();
+    let readiness = st.readiness();
+    let lev = st.leverage_with(&readiness);
 
     let forward: Vec<&crate::state::Issue> = graph.active.clone();
     let reverse: Vec<&crate::state::Issue> = graph.active.iter().copied().rev().collect();
@@ -134,11 +136,14 @@ fn condensed_reach_deduplicates_chain_into_fork_and_epic_spine_reuses_diamond() 
         }
     }
 
-    let readiness = st.readiness();
     let epics = st.epic_progress(&readiness, None);
     assert_eq!(epics.len(), epic_keys.len());
     for epic in &epics {
-        let direct = st.epic_progress_of(epic.uid, &readiness).unwrap();
+        let direct = st
+            .epic_progress_for(&[epic.uid], &readiness)
+            .into_iter()
+            .next()
+            .unwrap();
         assert_eq!(epic, &direct, "spine tally mismatch for {}", epic.id);
     }
 
@@ -197,7 +202,8 @@ fn condensed_reach_partitions_disconnected_forks_and_blocking_dependents_index_m
 
     let graph = build_relay_graph(&st);
     let exact_counts = oracle_transitive_counts(graph.active.len(), &graph.edges);
-    let lev = st.leverage();
+    let readiness = st.readiness();
+    let lev = st.leverage_with(&readiness);
     let batched = lev.metrics_for(&graph.active);
     for (idx, issue) in graph.active.iter().enumerate() {
         assert_eq!(
@@ -247,12 +253,14 @@ fn epics_sharing_sole_child_chain_match_direct_epic_progress() {
     }
 
     let st = b.build();
-    let lev = st.leverage();
     let readiness = st.readiness();
+    let lev = st.leverage_with(&readiness);
     assert_eq!(lev.epics().len(), 12);
     for epic in lev.epics() {
         let direct = st
-            .epic_progress_of(epic.uid, &readiness)
+            .epic_progress_for(&[epic.uid], &readiness)
+            .into_iter()
+            .next()
             .expect("open epic progress exists");
         assert_eq!(
             (

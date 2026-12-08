@@ -7,11 +7,9 @@ use beadroll_core::op::IntegerField;
 use beadroll_core::state::{EndedClaim, HydratedIssue, Issue, ReopenNote};
 use beadroll_core::text::str_of;
 use beadroll_core::view::{Detail, Merged, icon};
-use beadroll_store::merged_into_default;
+use beadroll_store::{merged_into_default, view_selecting};
 
-use super::{
-    Context, Failure, Line, Lookup, Outcome, Tone, need_tracker, parse_fields, view_of, written,
-};
+use super::{Context, Failure, Line, Lookup, Outcome, Tone, need_tracker, parse_fields, written};
 
 const HISTORY_SHOWN: usize = 5;
 
@@ -70,8 +68,14 @@ pub(crate) fn show(ctx: &Context<'_>, args: &ShowArgs) -> Result<Outcome, Failur
     };
     let projected = parse_fields(&args.fields)?;
     let targets = args.lookup.parse_all(&args.ids)?;
-    let st = view_of(ctx.ws, &targets)?;
-    need_tracker(&st)?;
+    let (st, ()) = view_selecting(ctx.ws, |st| {
+        need_tracker(st)?;
+        let uids = targets
+            .iter()
+            .filter_map(|target| target.resolve(st).ok().map(Issue::uid))
+            .collect();
+        Ok::<_, Failure>(((), uids))
+    })?;
     let issues: Vec<_> = targets.iter().map(|target| target.resolve(&st)).collect();
     let details = st.details_of(
         issues

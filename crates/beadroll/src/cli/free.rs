@@ -281,6 +281,6 @@ fn sync_before_prime(
     ws: &Workspace,
     remote: Option<&OsStr>,
 ) -> Result<(Option<String>, Option<Workspace>), Failure> {
-    let (note, adopted) = sync_for_read(ws, remote)?;
-    Ok((Some(format!("{note}.")), adopted))
+    let synced = sync_for_read(ws, remote)?;
+    Ok((Some(format!("{}.", synced.note)), synced.ws.into_adopted()))
 }

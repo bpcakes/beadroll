@@ -1,4 +1,4 @@
-use beadroll_test_support::{Json, Machine, Sandbox, json, json_line, parse_json, printed_id};
+use beadroll_test_support::{Json, Machine, Sandbox, git, json, json_line, parse_json, printed_id};
 
 fn set_up(sandbox: &Sandbox) -> (Machine, Machine) {
     let a = Machine::new(sandbox, "a");
@@ -216,4 +216,130 @@ fn init_with_an_import_publishes_the_tracker_at_once() {
     let offline = Machine::new(&fresh, "three");
     let init = offline.run(["init", "--prefix", "im", "--offline", "--json"]);
     assert_eq!(init.returncode(), 0, "{}", init.stderr);
+}
+
+#[test]
+fn create_with_parent_preserves_publish_warning_alongside_unpublished_count() {
+    let sandbox = crate::sandbox();
+    let a = crate::rust_only(&sandbox, "a");
+    a.bead(["init", "--prefix", "ex"]);
+    let parent = printed_id(a.bead(["create", "parent"]));
+    let run = a
+        .cmd(["create", "child", "--parent", &parent, "--json"])
+        .failpoints("publish.result=error(REMOTE_UNREACHABLE)")
+        .run();
+    run.assert_ok();
+    let made = parse_json(&run.stdout).unwrap();
+    assert_eq!(made["unpublished"].as_i64(), Some(2), "{made:?}");
+    assert_eq!(
+        made["publish_warning"].as_str(),
+        Some("recorded locally, not yet published (REMOTE_UNREACHABLE)"),
+        "{made:?}"
+    );
+}
+
+#[test]
+fn update_status_closed_and_claimed_reopen_verify_post_exchange_state() {
+    let sandbox = crate::sandbox();
+    let a = crate::rust_only(&sandbox, "a");
+    let b = crate::rust_only(&sandbox, "b");
+    a.bead(["init", "--prefix", "ex"]);
+    let taken = printed_id(a.bead(["create", "taken over before update close"]));
+    let disputed_update = printed_id(a.bead(["create", "concurrent update close"]));
+    let disputed_reopen = printed_id(a.bead(["create", "concurrent claimed reopen"]));
+    a.bead(["claim", &taken]);
+    a.bead(["claim", &disputed_reopen]);
+    b.bead(["sync"]);
+
+    // Peer takes over `taken`; original owner runs `update --status closed`.
+    b.bead(["takeover", &taken, "-r", "peer took over"]);
+    let superseded_run = a
+        .cmd(["update", &taken, "--status", "closed", "--json"])
+        .run();
+    superseded_run.assert_ok();
+    let superseded = parse_json(&superseded_run.stdout).unwrap();
+    assert_eq!(
+        superseded[0]["status"].as_str(),
+        Some("in_progress"),
+        "superseded update --status closed must report post-sync status: {superseded:?}"
+    );
+    assert!(
+        superseded[0]["superseded"]
+            .as_str()
+            .is_some_and(|s| s.contains("another owner took over")),
+        "superseded update --status closed must report superseded: {superseded:?}"
+    );
+
+    // Concurrent remote status change on an unclaimed issue closed via `update --status closed`.
+    b.bead(["update", &disputed_update, "--status", "blocked"]);
+    let update_human = a
+        .cmd(["update", &disputed_update, "--status", "closed"])
+        .run();
+    update_human.assert_ok();
+    assert!(
+        update_human
+            .stdout
+            .contains("status has a concurrent conflict"),
+        "update --status closed must warn on post-exchange status conflict: {}",
+        update_human.stdout
+    );
+
+    // Concurrent remote forced status change while owner reopens a claimed issue.
+    b.bead(["update", &disputed_reopen, "--status", "blocked", "--force"]);
+    let reopen_human = a.cmd(["reopen", &disputed_reopen]).run();
+    reopen_human.assert_ok();
+    assert!(
+        reopen_human
+            .stdout
+            .contains("status has a concurrent conflict"),
+        "claimed reopen must warn on post-exchange status conflict: {}",
+        reopen_human.stdout
+    );
+}
+
+#[test]
+fn sync_after_remote_move_adopts_workspace_and_finalizes_against_it() {
+    let sandbox = crate::sandbox();
+    let a = crate::rust_only(&sandbox, "a");
+    let b = crate::rust_only(&sandbox, "b");
+    a.bead(["init", "--prefix", "ex"]);
+    let _published = printed_id(a.bead(["create", "published"]));
+    b.bead(["sync"]);
+
+    let moved = sandbox.root().join("moved-sync.git");
+    git(
+        [
+            "clone",
+            "--mirror",
+            sandbox.origin().to_str().unwrap(),
+            moved.to_str().unwrap(),
+        ],
+        None,
+    );
+    let local_id = printed_id(b.bead(["create", "offline before move", "--offline"]));
+    git(
+        ["remote", "set-url", "origin", moved.to_str().unwrap()],
+        Some(b.checkout()),
+    );
+    let synced_run = b.cmd(["sync", "--json"]).run();
+    synced_run.assert_ok();
+    let synced = parse_json(&synced_run.stdout).unwrap();
+    assert_eq!(synced["pushed"].as_i64(), Some(1), "{synced:?}");
+    assert!(
+        synced.get("unpublished").is_none(),
+        "sync must finalize unpublished count on adopted workspace: {synced:?}"
+    );
+    assert!(
+        b.bead(["info"]).unwrap().get("unpublished").is_none(),
+        "adopted workspace must have zero unpublished events"
+    );
+    git(
+        ["remote", "set-url", "origin", moved.to_str().unwrap()],
+        Some(a.checkout()),
+    );
+    a.bead(["sync"]);
+    assert_eq!(
+        a.show(&local_id)["title"].as_str(),
+        Some("offline before move")
+    );
 }

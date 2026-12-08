@@ -22,21 +22,6 @@ use graph::{
 };
 pub use types::{Bottleneck, EpicProgress, IssueLeverage, SortOrder};
 
-#[derive(Clone, Debug)]
-enum ReadinessSlot<'a> {
-    Owned(Readiness<'a>),
-    Borrowed(&'a Readiness<'a>),
-}
-
-impl<'a> ReadinessSlot<'a> {
-    fn as_ref(&self) -> &Readiness<'a> {
-        match self {
-            ReadinessSlot::Owned(r) => r,
-            ReadinessSlot::Borrowed(r) => r,
-        }
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum EpicMetricMode {
     Include,
@@ -46,7 +31,7 @@ enum EpicMetricMode {
 #[derive(Clone, Debug)]
 pub struct Leverage<'a> {
     state: &'a State,
-    readiness: ReadinessSlot<'a>,
+    readiness: &'a Readiness<'a>,
     active: Vec<&'a Issue>,
     active_by_uid: HashMap<EventId, usize>,
     edges: Vec<Vec<usize>>,
@@ -162,12 +147,12 @@ impl<'a> Leverage<'a> {
     }
 
     pub fn readiness(&self) -> &Readiness<'a> {
-        self.readiness.as_ref()
+        self.readiness
     }
 
     pub fn epics(&self) -> &[EpicProgress] {
         self.epics
-            .get_or_init(|| compute_epics(self.state, &self.active, self.readiness.as_ref(), None))
+            .get_or_init(|| compute_epics(self.state, &self.active, self.readiness, None))
     }
 
     fn epic_remaining_vec(&self) -> &[Option<usize>] {
@@ -235,7 +220,7 @@ impl<'a> Leverage<'a> {
             &self.active,
             &self.edges,
             &self.effective_priority,
-            self.readiness.as_ref(),
+            self.readiness,
             scope,
         )
     }
@@ -300,15 +285,7 @@ fn created(issue: &Issue) -> &str {
 }
 
 impl State {
-    pub fn leverage(&self) -> Leverage<'_> {
-        self.build_leverage(ReadinessSlot::Owned(self.readiness()))
-    }
-
     pub fn leverage_with<'a>(&'a self, readiness: &'a Readiness<'a>) -> Leverage<'a> {
-        self.build_leverage(ReadinessSlot::Borrowed(readiness))
-    }
-
-    fn build_leverage<'a>(&'a self, readiness: ReadinessSlot<'a>) -> Leverage<'a> {
         let graph = build_relay_graph(self);
         let dag = compute_dag_metrics(&graph.active, &graph.edges);
         Leverage {
@@ -359,17 +336,6 @@ impl State {
     ) -> Vec<EpicProgress> {
         let targets: Vec<&Issue> = uids.iter().filter_map(|uid| self.issue(*uid)).collect();
         compute_epics_for(self, &targets, readiness)
-    }
-
-    pub fn epic_progress_of(
-        &self,
-        uid: EventId,
-        readiness: &Readiness<'_>,
-    ) -> Option<EpicProgress> {
-        let epic = self.issue(uid)?;
-        compute_epics_for(self, &[epic], readiness)
-            .into_iter()
-            .next()
     }
 
     pub fn ancestor_epics(&self, uid: EventId) -> Vec<&Issue> {

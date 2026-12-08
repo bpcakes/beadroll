@@ -60,6 +60,11 @@ impl Builder {
         self.push("dep_add", Some(waiter), &data);
     }
 
+    fn unblocks(&mut self, waiter: &str, blocker: &str) {
+        let data = format!(r#"{{"to":"{blocker}","type":"blocks"}}"#);
+        self.push("dep_remove", Some(waiter), &data);
+    }
+
     fn close(&mut self, uid: &str) {
         self.push("close", Some(uid), "{}");
     }
@@ -92,16 +97,11 @@ fn close_impact_tracks_direct_inherited_and_epic_unblocks() {
     b.parent(&sub, &waiter);
 
     let before_st = b.build();
-    let before_r = before_st.readiness();
     let leaf_uid = before_st.resolve("ci-leaf").unwrap().uid();
-    assert!(
-        !before_st
-            .before_close(&before_r, &[leaf_uid])
-            .has_candidates()
-    );
+    assert!(!before_st.before_close(&[leaf_uid]).has_candidates());
 
     let blk_uid = before_st.resolve("ci-blk").unwrap().uid();
-    let before = before_st.before_close(&before_r, &[blk_uid]);
+    let before = before_st.before_close(&[blk_uid]);
     assert!(before.has_candidates());
 
     b.close(&blocker);
@@ -133,11 +133,10 @@ fn close_impact_handles_blocked_parent_and_partial_supersession() {
     b.blocks(&other_wait, &other_blk);
 
     let before_st = b.build();
-    let before_r = before_st.readiness();
     let par_uid = before_st.resolve("ci-par").unwrap().uid();
     let ch_uid = before_st.resolve("ci-ch").unwrap().uid();
     let ob_uid = before_st.resolve("ci-ob").unwrap().uid();
-    let before = before_st.before_close(&before_r, &[par_uid, ch_uid, ob_uid]);
+    let before = before_st.before_close(&[par_uid, ch_uid, ob_uid]);
 
     b.close(&parent);
     let after_st = b.build();
@@ -156,14 +155,32 @@ fn closing_unblocked_epic_does_not_credit_unrelated_remote_unblock() {
     b.blocks(&child, &remote_blk);
 
     let before_st = b.build();
-    let before_r = before_st.readiness();
     let epic_uid = before_st.resolve("ci-ep").unwrap().uid();
-    let before = before_st.before_close(&before_r, &[epic_uid]);
+    let before = before_st.before_close(&[epic_uid]);
 
     b.close(&epic);
     b.close(&remote_blk);
     let after_st = b.build();
     let after_r = after_st.readiness();
     let impact = after_st.close_impact(&after_r, &before, &[epic_uid]);
+    assert!(impact.unblocked.is_empty());
+}
+
+#[test]
+fn close_impact_drops_candidate_when_blocking_dep_removed_concurrently() {
+    let mut b = Builder::new();
+    let blocker = b.create("ci-b", "task", 1);
+    let waiter = b.create("ci-w", "task", 2);
+    b.blocks(&waiter, &blocker);
+
+    let before_st = b.build();
+    let blk_uid = before_st.resolve("ci-b").unwrap().uid();
+    let before = before_st.before_close(&[blk_uid]);
+
+    b.unblocks(&waiter, &blocker);
+    b.close(&blocker);
+    let after_st = b.build();
+    let after_r = after_st.readiness();
+    let impact = after_st.close_impact(&after_r, &before, &[blk_uid]);
     assert!(impact.unblocked.is_empty());
 }

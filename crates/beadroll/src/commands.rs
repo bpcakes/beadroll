@@ -39,14 +39,11 @@ use std::io::Read as _;
 use std::os::unix::ffi::OsStrExt as _;
 
 use beadroll_core::code::Code;
-use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Int, Object, Value};
 use beadroll_core::op::OpName;
 use beadroll_core::state::{Issue, State, Target};
 use beadroll_core::text::{repr_str, strip};
-use beadroll_store::{
-    Label, Workspace, normalize_path, pending_listed, read_texts, view, view_outline,
-};
+use beadroll_store::{Label, Workspace, normalize_path};
 use beadroll_sync::{Emitter, Spent, unpublished_count};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,7 +70,7 @@ pub(crate) use context::{Context, OutputMode};
 pub(crate) use create::{CreateArgs, create};
 pub(crate) use delivered::Delivered;
 pub(crate) use dep::dep;
-pub(crate) use diff::{DiffArgs, SyncBefore, diff, sync_for_read};
+pub(crate) use diff::{DiffArgs, SyncBefore, diff};
 pub(crate) use export::export;
 pub(crate) use failure::{Failure, Retryability};
 pub(crate) use fields::{parse_fields, parse_sort, project_value};
@@ -96,10 +93,10 @@ pub(crate) use select::{Filters, first, listed, row};
 pub(crate) use show::{CommentsView, ShowArgs, show};
 pub(crate) use stats::{StatsArgs, stats};
 pub(crate) use statuses::StatusOf;
-pub(crate) use sync::sync;
+pub(crate) use sync::{sync, sync_for_read};
 pub(crate) use targets::{
     AnswerPolicy, IssueRef, Lookup, coordinated_targets, coordinated_view, parse_uid_arg,
-    parse_uid_os,
+    parse_uid_os, recognized_claim_next,
 };
 pub(crate) use transition::{Transition, TransitionArgs, transition};
 pub(crate) use tree::{TreeArgs, TreeScope, tree};
@@ -118,6 +115,7 @@ pub(crate) struct Outcome {
     pub(crate) held: Option<Box<dyn Held>>,
     pub(crate) notes: Notes,
     pub(crate) delivered: Option<Delivered>,
+    pub(crate) active_workspace: Option<Workspace>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -147,6 +145,14 @@ impl Outcome {
             held: None,
             notes: Notes::WithAnswer,
             delivered: None,
+            active_workspace: None,
+        }
+    }
+
+    pub(crate) fn in_workspace(self, active_workspace: Option<Workspace>) -> Outcome {
+        Outcome {
+            active_workspace,
+            ..self
         }
     }
 
@@ -176,6 +182,7 @@ impl Outcome {
             held: None,
             notes: Notes::WithAnswer,
             delivered: None,
+            active_workspace: None,
         }
     }
 
@@ -266,36 +273,6 @@ pub(crate) fn text(value: &OsStr) -> Result<String, Failure> {
         .to_str()
         .map(str::to_owned)
         .ok_or_else(|| Failure::new(Code::Validation, "text is not valid UTF-8"))
-}
-
-pub(crate) fn view_of(ws: &Workspace, targets: &[IssueRef]) -> Result<State, Failure> {
-    texts_of(ws, view_outline(ws)?, targets)
-}
-
-pub(crate) fn view_of_written(
-    ws: &Workspace,
-    st: State,
-    targets: &[IssueRef],
-) -> Result<State, Failure> {
-    texts_of(ws, pending_listed(ws, st)?, targets)
-}
-
-fn texts_of(ws: &Workspace, st: State, targets: &[IssueRef]) -> Result<State, Failure> {
-    let uids: Vec<_> = (targets.iter())
-        .filter_map(|target| target.resolve(&st).ok().map(Issue::uid))
-        .collect();
-    texts_in(ws, st, uids)
-}
-
-pub(crate) fn texts_in(
-    ws: &Workspace,
-    mut st: State,
-    uids: impl IntoIterator<Item = EventId>,
-) -> Result<State, Failure> {
-    if read_texts(ws, &mut st, uids) {
-        return Ok(st);
-    }
-    Ok(view(ws)?)
 }
 
 pub(crate) fn tracker_name(meta: &beadroll_core::metadata::Metadata, st: &State) -> Option<Value> {

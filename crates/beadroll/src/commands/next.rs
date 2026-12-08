@@ -4,16 +4,17 @@ use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
 use beadroll_core::json::Value;
 use beadroll_core::state::Issue;
-use beadroll_store::view_outline;
-use beadroll_sync::{AttemptEvent, CoordinatedOrigin, NetworkMode, Tx, coordinated_until_answered};
+use beadroll_store::{view_outline, view_selecting};
+use beadroll_sync::{CoordinatedOrigin, NetworkMode, Tx, coordinated_until_answered};
 
 use super::bundle::{GitContextMode, build_context, context_uids};
-use super::list::{FilterArgs, ReadyScope, ready_in};
+use super::list::{FilterArgs, ReadyScope, ready_in, validate_ready_filters};
 use super::ownership::{ClaimStep, claim_note, command_signature, still_holds};
 use super::show::{ShownItem, lines_of_shown};
+use super::targets::unresolved_claim_next;
 use super::{
-    Context, Delivered, Failure, IssueRef, Line, Outcome, OwnershipArgs, Retryability, issue_line,
-    listed, need_tracker, parse_fields, texts_in,
+    Context, Delivered, Failure, IssueRef, Line, Outcome, OwnershipArgs, issue_line, listed,
+    need_tracker, parse_fields, recognized_claim_next,
 };
 
 pub(crate) const NEXT_ATTEMPTS: usize = 5;
@@ -58,6 +59,7 @@ pub(crate) fn claim_next(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Outc
              provisionally, name the issue: bead claim ID --offline",
         ));
     }
+    validate_ready_filters(&args.filters)?;
     let scope = ReadyScope::beneath(
         own.lookup.parse_optional(root)?,
         own.lookup.parse_optional(args.parent.as_deref())?,
@@ -95,25 +97,20 @@ pub(crate) fn claim_next(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Outc
         Choice::Nothing(_) | Choice::Unasked => None,
     };
     let uid = match done.origin {
-        CoordinatedOrigin::Recognized => claimed_in(done.accepted_events()),
-        CoordinatedOrigin::Built => claimed_in(done.accepted_events()).or(chosen),
-    }
-    .ok_or_else(|| {
-        Failure::new(
-            Code::Unresolved,
-            "claim --next went through, but which issue it claimed cannot be read here; \
-             bead claims lists what you hold",
-        )
-        .with_retryable(Retryability::NotRetryable)
-        .with_hint("run `bead claims` to see which issue you hold")
-    })?;
-    let outline = view_outline(ctx.ws)?;
-    let needed = if args.bundle == ContextBundle::WithContext {
-        context_uids(&outline, uid)
-    } else {
-        vec![uid]
+        CoordinatedOrigin::Recognized => recognized_claim_next(done.accepted_events())?,
+        CoordinatedOrigin::Built if !done.accepted_events().is_empty() => {
+            recognized_claim_next(done.accepted_events())?
+        }
+        CoordinatedOrigin::Built => chosen.ok_or_else(unresolved_claim_next)?,
     };
-    let st = texts_in(ctx.ws, outline, needed)?;
+    let (st, ()) = view_selecting(ctx.ws, |outline| {
+        let needed = if args.bundle == ContextBundle::WithContext {
+            context_uids(outline, uid)
+        } else {
+            vec![uid]
+        };
+        Ok::<_, Failure>(((), needed))
+    })?;
     let issue = st.issue(uid).ok_or_else(|| {
         Failure::new(
             Code::IssueNotFound,
@@ -199,6 +196,52 @@ fn choose(
     })
 }
 
-fn claimed_in(events: &[AttemptEvent]) -> Option<EventId> {
-    events.first().map(|event| event.issue)
+#[cfg(test)]
+mod tests {
+    use beadroll_core::code::Code;
+    use beadroll_core::id::EventId;
+    use beadroll_core::op::OpName;
+    use beadroll_sync::AttemptEvent;
+    use beadroll_test_support::events::id;
+
+    use super::super::{Retryability, recognized_claim_next};
+
+    fn uid(n: u64) -> EventId {
+        EventId::parse(&id(n)).expect("valid test event id")
+    }
+
+    fn event(event_id: u64, op: OpName, issue: u64) -> AttemptEvent {
+        AttemptEvent {
+            id: uid(event_id),
+            op,
+            issue: uid(issue),
+        }
+    }
+
+    #[test]
+    fn recognized_claim_next_accepts_only_a_single_claim_event() {
+        assert_eq!(
+            recognized_claim_next(&[event(10, OpName::Claim, 2)]).expect("single claim"),
+            uid(2)
+        );
+        let rejected: [&[AttemptEvent]; 4] = [
+            &[],
+            &[event(10, OpName::Release, 2)],
+            &[event(10, OpName::Set, 2)],
+            &[event(10, OpName::Claim, 2), event(11, OpName::Claim, 3)],
+        ];
+        for batch in rejected {
+            let err = recognized_claim_next(batch).expect_err("must reject invalid claim --next");
+            assert_eq!(err.code, Code::Unresolved, "{batch:?}");
+            assert_eq!(
+                err.retryable(),
+                Some(Retryability::NotRetryable),
+                "{batch:?}"
+            );
+            assert!(
+                err.hint().is_some_and(|h| h.contains("bead claims")),
+                "{err:?}"
+            );
+        }
+    }
 }

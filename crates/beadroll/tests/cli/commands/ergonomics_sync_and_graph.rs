@@ -92,17 +92,16 @@ fn batch_close_attributes_feedback_to_closing_items_not_unchanged_siblings() {
 
     let both = a.bead(["close", &task_a, &task_b, "-r", "pair"]).unwrap();
     let pair = both.as_array().unwrap();
-    let p0_unblocked = json_ids(&pair[0]["unblocked"]);
-    let p1_unblocked = json_ids(&pair[1]["unblocked"]);
-    assert!(p0_unblocked.contains(&wait_a) && !p0_unblocked.contains(&wait_b));
-    assert_eq!(
-        pair[0]["epic_progress"][0]["id"].as_str(),
-        Some(epic_a.as_str())
+    assert!(
+        pair[0].get("unblocked").is_none() && pair[0].get("epic_progress").is_none(),
+        "batch feedback attaches to the last closed item: {pair:?}"
     );
-    assert!(p1_unblocked.contains(&wait_b) && !p1_unblocked.contains(&wait_a));
-    assert_eq!(
-        pair[1]["epic_progress"][0]["id"].as_str(),
-        Some(epic_b.as_str())
+    let p1_unblocked = json_ids(&pair[1]["unblocked"]);
+    assert!(p1_unblocked.contains(&wait_a) && p1_unblocked.contains(&wait_b));
+    let p1_epics = json_ids(&pair[1]["epic_progress"]);
+    assert!(
+        p1_epics.contains(&epic_a) && p1_epics.contains(&epic_b),
+        "batch epic progress must include both epics: {pair:?}"
     );
 
     let dup_blocker = create(&a, &["Dup blocker"]);

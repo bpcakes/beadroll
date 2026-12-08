@@ -7,10 +7,10 @@ use beadroll_core::json::{Fields, Value};
 use beadroll_core::query::EpicProgress;
 use beadroll_core::state::{Issue, State};
 use beadroll_core::text::str_of;
-use beadroll_store::{current_branch, recent_commits, view_outline};
+use beadroll_store::{current_branch, recent_commits, view_selecting};
 
 use super::show::{ShownItem, lines_of_shown};
-use super::{Context, Failure, Line, Lookup, Outcome, Tone, need_tracker, parse_fields, texts_in};
+use super::{Context, Failure, Line, Lookup, Outcome, Tone, need_tracker, parse_fields};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum GitContextMode {
@@ -34,11 +34,11 @@ pub(crate) struct BuiltContext {
 pub(crate) fn context(ctx: &Context<'_>, args: &ContextArgs) -> Result<Outcome, Failure> {
     let projected = parse_fields(&args.fields)?;
     let target = args.lookup.parse(&args.id)?;
-    let outline = view_outline(ctx.ws)?;
-    need_tracker(&outline)?;
-    let uid = target.resolve(&outline)?.uid();
-    let needed = context_uids(&outline, uid);
-    let st = texts_in(ctx.ws, outline, needed)?;
+    let (st, uid) = view_selecting(ctx.ws, |outline| {
+        need_tracker(outline)?;
+        let uid = target.resolve(outline)?.uid();
+        Ok::<_, Failure>((uid, context_uids(outline, uid)))
+    })?;
     let issue = st
         .issue(uid)
         .ok_or_else(|| super::issue_not_found(uid.to_string().as_bytes()))?;

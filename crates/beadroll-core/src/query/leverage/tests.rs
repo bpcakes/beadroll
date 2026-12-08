@@ -88,7 +88,8 @@ fn effective_priority_inherits_highest_priority_downstream_waiter() {
     let standalone = b.create("ex-other", "task", 1);
     b.blocks(&urgent, &blocker);
     let st = b.build();
-    let lev = st.leverage();
+    let r = st.readiness();
+    let lev = st.leverage_with(&r);
     let blk_issue = st.resolve("ex-blocker").unwrap();
     let other_issue = st.resolve("ex-other").unwrap();
     assert_eq!(lev.of(blk_issue).effective_priority, IntegerField::from(0));
@@ -121,7 +122,8 @@ fn diamond_counts_sole_unblocks_and_deduplicates_transitive_reach() {
     b.blocks(&d, &left);
     b.blocks(&d, &right);
     let st = b.build();
-    let lev = st.leverage();
+    let r = st.readiness();
+    let lev = st.leverage_with(&r);
 
     let la = lev.of(st.resolve("ex-a").unwrap());
     assert_eq!(la.unblocks_now, 2);
@@ -144,7 +146,8 @@ fn blocking_cycle_condenses_into_scc_without_infinite_recursion() {
     b.blocks(&c, &a);
     b.blocks(&leaf, &c);
     let st = b.build();
-    let lev = st.leverage();
+    let r = st.readiness();
+    let lev = st.leverage_with(&r);
     let la = lev.of(st.resolve("ex-a").unwrap());
     assert_eq!(la.effective_priority, IntegerField::from(0));
     assert_eq!(la.unblocks_transitive, 2);
@@ -162,7 +165,8 @@ fn bottlenecks_attributes_transitive_blockage_to_actionable_root_blockers() {
     b.blocks(&leaf, &mid);
     b.blocks(&other_leaf, &other_root);
     let st = b.build();
-    let lev = st.leverage();
+    let r = st.readiness();
+    let lev = st.leverage_with(&r);
 
     let all = lev.bottlenecks(None);
     assert_eq!(all.len(), 2);
@@ -203,7 +207,8 @@ fn epic_progress_and_epic_finish_sort_favor_nearly_finished_epics() {
     b.parent(&f3, &fresh);
 
     let st = b.build();
-    let lev = st.leverage();
+    let r = st.readiness();
+    let lev = st.leverage_with(&r);
     assert_eq!(lev.epics().len(), 2);
     let almost_prog = lev.epics().iter().find(|e| e.id == "ex-almost").unwrap();
     assert_eq!(
@@ -234,7 +239,8 @@ fn epic_remaining_picks_nearest_ancestor_across_nested_epics_diamonds_and_closed
     b.close(&closed_mid);
 
     let st = b.build();
-    let lev = st.leverage();
+    let r = st.readiness();
+    let lev = st.leverage_with(&r);
     assert_eq!(
         lev.of(st.resolve("ex-leaf").unwrap()).epic_remaining,
         Some(1)
@@ -311,7 +317,8 @@ fn inherited_blockers_nested_epics_external_epic_blockers_and_recent_sort() {
     b.blocks(&done_epic, &ext_blocker);
 
     let st = b.build();
-    let lev = st.leverage();
+    let r = st.readiness();
+    let lev = st.leverage_with(&r);
     let lg = lev.of(st.resolve("ex-gate").unwrap());
     assert_eq!(lg.effective_priority, IntegerField::from(0));
     assert_eq!(lg.unblocks_now, 0);
@@ -419,13 +426,17 @@ fn closed_epic_is_not_ready_to_close_and_scoped_progress_and_ancestors_deduplica
     let st = b.build();
     let readiness = st.readiness();
     let closed_uid = st.resolve("ex-ce").unwrap().uid();
-    let closed_prog = st.epic_progress_of(closed_uid, &readiness).unwrap();
+    let closed_prog = st
+        .epic_progress_for(&[closed_uid], &readiness)
+        .into_iter()
+        .next()
+        .unwrap();
     assert!(closed_prog.closed);
     assert_eq!((closed_prog.done, closed_prog.total), (1, 1));
     assert!(!closed_prog.ready_to_close());
 
     let all_direct = st.epic_progress(&readiness, None);
-    let all_leverage = st.leverage().epics().to_vec();
+    let all_leverage = st.leverage_with(&readiness).epics().to_vec();
     assert_eq!(all_direct, all_leverage);
 
     let scope = BTreeSet::from([st.resolve("ex-se").unwrap().uid()]);

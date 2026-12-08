@@ -26,7 +26,8 @@ fn striped_reach_handles_source_only_fan_in_roots_accurately() {
     let st = b.build();
     let graph = build_relay_graph(&st);
     let exact_counts = oracle_transitive_counts(graph.active.len(), &graph.edges);
-    let lev = st.leverage();
+    let r = st.readiness();
+    let lev = st.leverage_with(&r);
 
     let upstream_issue = st.resolve("ex-up").unwrap();
     let first_issue = st.resolve("ex-src-00").unwrap();
@@ -77,8 +78,8 @@ fn cyclic_open_epics_share_scc_progress_and_batched_closed_epics_match_direct() 
     b.close(&c2);
 
     let st = b.build();
-    let lev = st.leverage();
     let readiness = st.readiness();
+    let lev = st.leverage_with(&readiness);
     for key in ["ex-ce0", "ex-ce1", "ex-ce2"] {
         let uid = st.resolve(key).unwrap().uid();
         let batched = lev
@@ -86,7 +87,11 @@ fn cyclic_open_epics_share_scc_progress_and_batched_closed_epics_match_direct() 
             .iter()
             .find(|epic| epic.uid == uid)
             .expect("cyclic open epic present");
-        let direct = st.epic_progress_of(uid, &readiness).unwrap();
+        let direct = st
+            .epic_progress_for(&[uid], &readiness)
+            .into_iter()
+            .next()
+            .unwrap();
         assert_eq!(
             (batched.done, batched.total, batched.ready, batched.held),
             (direct.done, direct.total, direct.ready, direct.held),
@@ -101,7 +106,11 @@ fn cyclic_open_epics_share_scc_progress_and_batched_closed_epics_match_direct() 
     let batched_closed = st.epic_progress_for(&closed_uids, &readiness);
     assert_eq!(batched_closed.len(), 3);
     for prog in batched_closed {
-        let direct = st.epic_progress_of(prog.uid, &readiness).unwrap();
+        let direct = st
+            .epic_progress_for(&[prog.uid], &readiness)
+            .into_iter()
+            .next()
+            .unwrap();
         assert_eq!(
             (
                 prog.done,
@@ -154,11 +163,15 @@ fn diamond_chain_epics_with_chords_match_direct_epic_progress() {
     b.close(&leaf);
 
     let st = b.build();
-    let lev = st.leverage();
     let readiness = st.readiness();
+    let lev = st.leverage_with(&readiness);
     assert_eq!(lev.epics().len(), 9);
     for epic in lev.epics() {
-        let direct = st.epic_progress_of(epic.uid, &readiness).unwrap();
+        let direct = st
+            .epic_progress_for(&[epic.uid], &readiness)
+            .into_iter()
+            .next()
+            .unwrap();
         assert_eq!(
             (
                 epic.done,
@@ -208,7 +221,11 @@ fn two_wide_diamond_ladder_epics_match_direct_epic_progress() {
     let epics = st.epic_progress(&readiness, None);
     assert_eq!(epics.len(), layers * 2);
     for epic in &epics {
-        let direct = st.epic_progress_of(epic.uid, &readiness).unwrap();
+        let direct = st
+            .epic_progress_for(&[epic.uid], &readiness)
+            .into_iter()
+            .next()
+            .unwrap();
         assert_eq!(epic, &direct, "two-wide ladder mismatch for {}", epic.id);
     }
 }

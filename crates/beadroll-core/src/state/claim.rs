@@ -180,6 +180,7 @@ impl LostClaim {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stale {
+    pub event: EventId,
     pub op: String,
     pub by: Arc<str>,
     pub at: String,

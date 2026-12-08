@@ -216,10 +216,12 @@ fn a_write_with_nowhere_to_publish_itself_reads_no_state_after_it() {
     let made = made.expect("create --parent");
     assert!(made.held.is_some(), "create --parent handed nothing over");
     let shown = {
-        let st = beadroll_store::view_outline(&ws).expect("the store's state");
-        let named = |issue: &&beadroll_core::state::Issue| issue.title() == "child";
-        let uid = st.issues().find(named).expect("the child").uid();
-        let st = super::texts_in(&ws, st, [uid]).expect("its texts");
+        let (st, uid) = beadroll_store::view_selecting(&ws, |st| {
+            let named = |issue: &&beadroll_core::state::Issue| issue.title() == "child";
+            let uid = st.issues().find(named).expect("the child").uid();
+            Ok::<_, Failure>((uid, vec![uid]))
+        })
+        .expect("its texts");
         let issue = st.issue(uid).expect("the child");
         beadroll_core::json::Value::from(st.detail(issue.hydrated().expect("its texts")))
     };
@@ -262,6 +264,52 @@ fn a_write_with_nowhere_to_publish_itself_reads_no_state_after_it() {
     assert_eq!(
         ending, unclaimed,
         "an update that ends a claim read the store again"
+    );
+}
+
+#[test]
+fn an_offline_claimed_close_or_delete_reads_no_state_after_it() {
+    let (sandbox, machine) = tracker();
+    let [claimed_close, claimed_delete] =
+        ["claimed-close", "claimed-delete"].map(|title| issue(&machine, title));
+    for key in [&claimed_close, &claimed_delete] {
+        machine.bead(["claim", key.to_str().expect("a key")]);
+    }
+    let counted = [("BEAD_FAILPOINTS", "projection.read@nth(1000000)=sleep(0)")];
+    let ws = workspace(&machine, sandbox.origin(), &counted);
+    let actor = actor(&machine);
+    let ctx = Context::new(&ws, &actor, super::OutputMode::Human);
+    let (closed_reads, closed) = reads(&ws, || {
+        transit(
+            &ctx,
+            Transition::Close,
+            &claimed_close,
+            NetworkMode::Offline,
+        )
+    });
+    assert!(
+        holds(closed),
+        "an offline claimed close handed nothing over"
+    );
+    assert_eq!(
+        closed_reads, 1,
+        "an offline claimed close read the store again"
+    );
+    let (deleted_reads, deleted) = reads(&ws, || {
+        transit(
+            &ctx,
+            Transition::Delete,
+            &claimed_delete,
+            NetworkMode::Offline,
+        )
+    });
+    assert!(
+        holds(deleted),
+        "an offline claimed delete handed nothing over"
+    );
+    assert_eq!(
+        deleted_reads, 1,
+        "an offline claimed delete read the store again"
     );
 }
 

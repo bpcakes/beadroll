@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 
 use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
@@ -7,11 +7,11 @@ use beadroll_core::json::{Fields, Int, Value};
 use beadroll_core::recap::{Window, decode_cursor, encode_cursor};
 use beadroll_core::snapshot::Snapshot;
 use beadroll_core::state::Issue;
-use beadroll_store::{ViewError, Workspace, load_journal, machine_aliases};
-use beadroll_sync::synchronise_into;
+use beadroll_store::{ViewError, load_journal, machine_aliases};
 
 use super::history::logged;
 use super::recap::summary as event_summary;
+use super::sync::{ActiveWorkspace, sync_for_read};
 use super::{Context, Failure, Line, Lookup, Outcome, Tone, need_tracker, text};
 
 const DEFAULT_BOOTSTRAP_LIMIT: usize = 20;
@@ -46,14 +46,14 @@ pub(crate) fn diff(ctx: &Context<'_>, args: &DiffArgs) -> Result<Outcome, Failur
         Some(n) => Some(usize::try_from(n.as_i128()).unwrap_or(usize::MAX)),
         None => None,
     };
-    let (sync_note, adopted) = if args.sync == SyncBefore::Sync {
-        let (note, adopted) = sync_for_read(ctx.ws, args.remote.as_deref())?;
-        (Some(note), adopted)
+    let (sync_note, active_ws) = if args.sync == SyncBefore::Sync {
+        let synced = sync_for_read(ctx.ws, args.remote.as_deref())?;
+        (Some(synced.note), synced.ws)
     } else {
-        (None, None)
+        (None, ActiveWorkspace::Original(ctx.ws))
     };
-    let active_ws = adopted.as_ref().unwrap_or(ctx.ws);
-    let snapshot = Snapshot::from_journal(load_journal(active_ws)?).map_err(ViewError::KeySpace)?;
+    let snapshot =
+        Snapshot::from_journal(load_journal(active_ws.as_ref())?).map_err(ViewError::KeySpace)?;
     let (result, lines) = {
         let st = snapshot.state();
         need_tracker(&st)?;
@@ -128,50 +128,9 @@ pub(crate) fn diff(ctx: &Context<'_>, args: &DiffArgs) -> Result<Outcome, Failur
             .into_value();
         (result, lines)
     };
-    let outcome = Outcome::new(result, lines).answered_from_snapshot(snapshot);
-    match &adopted {
-        Some(adopted) => outcome.published_itself(adopted),
-        None => Ok(outcome),
-    }
-}
-
-pub(crate) fn sync_for_read(
-    ws: &Workspace,
-    remote: Option<&OsStr>,
-) -> Result<(String, Option<Workspace>), Failure> {
-    let endpoint = ws.endpoint(remote)?;
-    let Some(endpoint) = endpoint.filter(|ep| !ep.url.is_empty()) else {
-        return Ok((
-            "Sync skipped (NO_REMOTE): no coordination remote configured; showing local state"
-                .to_owned(),
-            None,
-        ));
-    };
-    let (outcome, adopted) = synchronise_into(ws, &endpoint);
-    match outcome {
-        Ok(synced) => Ok((
-            format!(
-                "Synced: pulled {}, pushed {} event(s)",
-                synced.pulled, synced.pushed
-            ),
-            adopted,
-        )),
-        Err(error) if is_fallback_sync_error(error.code()) => Ok((
-            format!(
-                "Sync skipped ({}): {error}; showing local state",
-                error.code().as_str()
-            ),
-            adopted,
-        )),
-        Err(error) => Err(error.into()),
-    }
-}
-
-fn is_fallback_sync_error(code: Code) -> bool {
-    matches!(
-        code,
-        Code::NoRemote | Code::RemoteUnreachable | Code::SyncConflict
-    )
+    Ok(Outcome::new(result, lines)
+        .answered_from_snapshot(snapshot)
+        .in_workspace(active_ws.into_adopted()))
 }
 
 fn in_scope(event: &beadroll_core::journal::Event, scope: Option<&BTreeSet<EventId>>) -> bool {

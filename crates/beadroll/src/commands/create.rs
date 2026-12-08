@@ -8,14 +8,13 @@ use beadroll_core::op::OpName;
 use beadroll_core::query::blocking;
 use beadroll_core::state::{Issue, State};
 use beadroll_core::view::Detail;
-use beadroll_store::view_outline;
 use beadroll_sync::{NetworkMode, Tx, writing_spent};
 
-use super::publish::{Published, publish_first};
+use super::publish::{VerifySpec, publish_and_verify};
 use super::{
     ContentArgs, Context, Failure, IssueRef, Line, Lookup, Outcome, Payload, StatusOf,
     TextValidity, Tone, arg_text, arg_texts, edge_data, encodable, field_args, holds_nothing,
-    need_tracker, rpartition, split_args, split_comma_operands, texts_in,
+    need_tracker, rpartition, split_args, split_comma_operands,
 };
 
 #[derive(Default)]
@@ -40,6 +39,7 @@ struct CreatedDetail {
 struct WrittenIssue {
     shown: CreatedDetail,
     uid: String,
+    uid_id: EventId,
 }
 
 struct ParsedDep {
@@ -78,6 +78,7 @@ impl From<SilentCreated> for Value {
 struct CreatedResult {
     detail: Detail,
     unpublished: Option<String>,
+    publish_warning: Option<String>,
 }
 
 impl From<CreatedResult> for Value {
@@ -86,6 +87,7 @@ impl From<CreatedResult> for Value {
             .detail
             .into_fields()
             .with_some("unpublished", result.unpublished)
+            .with_some("publish_warning", result.publish_warning)
             .into_value()
     }
 }
@@ -119,19 +121,19 @@ pub(crate) fn create(ctx: &Context<'_>, args: &CreateArgs) -> Result<Outcome, Fa
     if refs.parent.is_none() {
         return Ok(answer(args, written.shown, None).wrote_in(spent));
     }
-    let published = publish_first(ctx.ws, args.network, args.remote.as_deref(), spent);
-    let warning = published.warning().map(str::to_owned);
-    let mut outcome = match published {
-        Published::Unsent { held, .. } => {
-            answer(args, written.shown, warning.clone()).wrote_in(held)
-        }
-        Published::Exchanged { .. } => {
-            let st = view_outline(ctx.ws)?;
-            let eid = st.issue_named(&written.uid).map(Issue::uid);
-            let st = texts_in(ctx.ws, st, eid)?;
+    let spec = VerifySpec {
+        hydrate: vec![written.uid_id],
+        ..VerifySpec::default()
+    };
+    let verified = publish_and_verify(ctx.ws, args.network, args.remote.as_deref(), spent, &spec)?;
+    let warning = verified.warning().map(str::to_owned);
+    let mut outcome = match (verified.reloaded, verified.held) {
+        (Some(st), _) => {
             let shown = shown(&st, &written.uid)?;
             answer(args, shown, warning.clone()).answered_from(st)
         }
+        (None, Some(held)) => answer(args, written.shown, warning.clone()).wrote_in(held),
+        (None, None) => answer(args, written.shown, warning.clone()),
     };
     if let (Some(warning), Some(lines)) = (&warning, &mut outcome.lines) {
         lines.push(Line::toned(Tone::Warning, warning.clone()));
@@ -139,7 +141,7 @@ pub(crate) fn create(ctx: &Context<'_>, args: &CreateArgs) -> Result<Outcome, Fa
     outcome.after_its_publish(ctx.ws, warning.as_deref())
 }
 
-fn answer(args: &CreateArgs, shown: CreatedDetail, unpublished: Option<String>) -> Outcome {
+fn answer(args: &CreateArgs, shown: CreatedDetail, warning: Option<String>) -> Outcome {
     if args.silent {
         let line = shown.key.clone();
         return Outcome::new(SilentCreated { id: shown.key }, vec![line]).first_line_alone();
@@ -147,7 +149,8 @@ fn answer(args: &CreateArgs, shown: CreatedDetail, unpublished: Option<String>) 
     let line = format!("✓ Created {}: {}", shown.key, shown.title);
     let result = CreatedResult {
         detail: shown.detail,
-        unpublished,
+        unpublished: warning.clone(),
+        publish_warning: warning,
     };
     Outcome::new(result, vec![line])
 }
@@ -278,8 +281,10 @@ fn write_issue(
         encodable(dep.valid)?;
     }
     let st = tx.state()?;
-    Ok(WrittenIssue {
-        shown: shown(st, &uid)?,
-        uid,
-    })
+    let shown = shown(st, &uid)?;
+    let uid_id = st
+        .issue_named(&uid)
+        .map(Issue::uid)
+        .ok_or_else(|| Failure::new(Code::Validation, "the created issue is not there"))?;
+    Ok(WrittenIssue { shown, uid, uid_id })
 }

@@ -162,6 +162,7 @@ impl Ctx<'_> {
 
     fn stale(&self, issue: &mut Issue, named: Option<&str>) -> bool {
         issue.ignored(Stale {
+            event: self.eid,
             op: self.event.what.op.name().to_owned(),
             by: self.name(self.who),
             at: self.when.to_owned(),

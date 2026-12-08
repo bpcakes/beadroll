@@ -149,7 +149,6 @@ pub struct State {
     pub(crate) renames: Vec<Rename>,
     pub(crate) integrity: Vec<Integrity>,
     pub(crate) pending: Vec<EventId>,
-    pub(crate) pending_attempts: usize,
     pub(crate) orphans: u64,
     pub(crate) comment_count: u64,
     pub(crate) last_by_thread: IndexMap<ThreadKey, EventId>,
@@ -173,7 +172,6 @@ impl State {
             renames: Vec::new(),
             integrity: Vec::new(),
             pending: Vec::new(),
-            pending_attempts: 0,
             orphans: 0,
             comment_count: 0,
             last_by_thread: IndexMap::new(),
@@ -367,12 +365,10 @@ impl State {
             .unwrap_or_default()
     }
 
-    pub fn note_pending_attempt(&mut self) {
-        self.pending_attempts += 1;
-    }
-
-    pub fn pending_attempts(&self) -> usize {
-        self.pending_attempts
+    pub fn clear_unconfirmed(&mut self) {
+        for issue in self.issues.values_mut() {
+            issue.unconfirmed.clear();
+        }
     }
 
     pub fn add_unconfirmed(&mut self, event: &Value) -> bool {

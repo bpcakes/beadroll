@@ -1,5 +1,9 @@
+mod lint;
+
 use std::collections::BTreeSet;
 use std::ffi::OsString;
+
+pub(crate) use self::lint::lint;
 
 use beadroll_core::event::{DONE, Field};
 use beadroll_core::id::EventId;
@@ -7,7 +11,7 @@ use beadroll_core::json::{Fields, Value};
 use beadroll_core::state::Issue;
 use beadroll_core::text::str_of;
 use beadroll_core::view::Brief;
-use beadroll_store::{view, view_outline};
+use beadroll_store::{view_outline, view_selecting};
 
 use super::list::{FilterArgs, build_filters};
 use super::select::{Filters, matching};
@@ -212,35 +216,42 @@ pub(crate) fn search(ctx: &Context<'_>, args: &SearchArgs) -> Result<Outcome, Fa
         parent,
         ..build_filters(&args.status, &args.filters, None, &[], args.lookup)?
     };
-    let st = view(ctx.ws)?;
-    need_tracker(&st)?;
-    filterable(&st, &filters.status)?;
-    let beneath = match &epic {
-        Some(root) => Some(st.descendants(root.resolve(&st)?.uid())),
-        None => None,
-    };
-    let candidates: Vec<&Issue> = matching(&st, &filters)?
-        .into_iter()
-        .filter(|issue| {
-            beneath
-                .as_ref()
-                .is_none_or(|set| set.contains(&issue.uid()))
-        })
-        .collect();
     let needle = args.query.to_str().map(str::to_lowercase);
-    let mut hits: Vec<&Issue> = Vec::new();
-    for issue in candidates {
-        if args.status.is_empty()
-            && args.scope == SearchScope::Open
-            && DONE.contains(&issue.status())
-        {
-            continue;
-        }
-        let Some(needle) = &needle else {
-            continue;
+    let (st, candidate_uids) = view_selecting(ctx.ws, |st| {
+        need_tracker(st)?;
+        filterable(st, &filters.status)?;
+        let beneath = match &epic {
+            Some(root) => Some(st.descendants(root.resolve(st)?.uid())),
+            None => None,
         };
-        if has_match(issue, needle)? {
-            hits.push(issue);
+        let candidate_uids: Vec<EventId> = matching(st, &filters)?
+            .into_iter()
+            .filter(|issue| {
+                beneath
+                    .as_ref()
+                    .is_none_or(|set| set.contains(&issue.uid()))
+                    && !(args.status.is_empty()
+                        && args.scope == SearchScope::Open
+                        && DONE.contains(&issue.status()))
+            })
+            .map(Issue::uid)
+            .collect();
+        let hydrate = if needle.is_some() {
+            candidate_uids.clone()
+        } else {
+            Vec::new()
+        };
+        Ok::<_, Failure>((candidate_uids, hydrate))
+    })?;
+    let mut hits: Vec<&Issue> = Vec::new();
+    if let Some(needle) = &needle {
+        for uid in candidate_uids {
+            let Some(issue) = st.issue(uid) else {
+                continue;
+            };
+            if has_match(issue, needle)? {
+                hits.push(issue);
+            }
         }
     }
     hits.sort_by(|a, b| {
@@ -417,70 +428,4 @@ fn collapse_snippet(text: &str, start: usize, end: usize) -> String {
         .take(end.saturating_sub(start))
         .collect();
     slice.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-struct LintFinding {
-    id: String,
-    title: Value,
-    problem: &'static str,
-}
-
-impl From<LintFinding> for Value {
-    fn from(finding: LintFinding) -> Value {
-        Fields::new()
-            .with("id", finding.id)
-            .with("title", finding.title)
-            .with("problem", finding.problem)
-            .into_value()
-    }
-}
-
-struct LintResult {
-    findings: Vec<LintFinding>,
-}
-
-impl From<LintResult> for Value {
-    fn from(result: LintResult) -> Value {
-        let count = result.findings.len() as i64;
-        Fields::new()
-            .with("findings", result.findings)
-            .with("count", count)
-            .into_value()
-    }
-}
-
-pub(crate) fn lint(ctx: &Context<'_>) -> Result<Outcome, Failure> {
-    let st = view(ctx.ws)?;
-    need_tracker(&st)?;
-    let mut missing = Vec::new();
-    for issue in st.issues() {
-        if !st.needs_acceptance_criteria(issue) {
-            continue;
-        }
-        let issue = issue.hydrated()?;
-        if !issue
-            .get(Field::AcceptanceCriteria)
-            .is_some_and(Value::truthy)
-        {
-            missing.push(issue);
-        }
-    }
-    missing.sort_by(|a, b| a.key().cmp(b.key()));
-    let problem = "missing acceptance criteria";
-    let findings: Vec<LintFinding> = missing
-        .iter()
-        .map(|issue| LintFinding {
-            id: issue.key().to_owned(),
-            title: issue.get(Field::Title).cloned().unwrap_or(Value::Null),
-            problem,
-        })
-        .collect();
-    let mut lines: Vec<String> = findings
-        .iter()
-        .map(|finding| format!("{}: {}", finding.id, finding.problem))
-        .collect();
-    if lines.is_empty() {
-        lines.push("Clean".to_owned());
-    }
-    Ok(Outcome::new(LintResult { findings }, lines).answered_from(st))
 }

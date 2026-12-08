@@ -127,6 +127,7 @@ fn write_history(w: &mut Writer, issue: &Issue) {
     }
     w.count(issue.stale.len());
     for stale in &issue.stale {
+        w.id(stale.event);
         w.text(&stale.op);
         w.name(&stale.by);
         w.text(&stale.at);
@@ -174,6 +175,7 @@ fn read_history(r: &mut Reader<'_>) -> Result<History, Unreadable> {
     let mut stale = Vec::new();
     for _ in 0..r.count()? {
         stale.push(Stale {
+            event: r.id()?,
             op: r.text()?,
             by: r.name()?,
             at: r.text()?,

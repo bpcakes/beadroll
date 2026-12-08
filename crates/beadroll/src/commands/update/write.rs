@@ -5,6 +5,7 @@ use beadroll_core::state::State;
 use beadroll_sync::{Accepted, CoordinatedOrigin, Mode, coordinated_for_answer, writing_state};
 
 use super::super::ownership::{ClaimStep, claim_note, command_signature};
+use super::super::publish::TrackedEmit;
 use super::super::{Context, Failure, IssueRef, Payload};
 use super::{UpdateArgs, edits};
 
@@ -21,6 +22,8 @@ pub(super) enum WrittenTargets {
 
 pub(super) struct WrittenUpdate {
     pub(super) ended: Vec<String>,
+    pub(super) tracked: Vec<TrackedEmit>,
+    pub(super) status_changed: Vec<EventId>,
     pub(super) targets: WrittenTargets,
     pub(super) written: Option<State>,
     pub(super) notes: Vec<String>,
@@ -37,6 +40,8 @@ pub(super) fn write_update(
     intent: ClaimIntent,
 ) -> Result<WrittenUpdate, Failure> {
     let mut resolved = Vec::new();
+    let mut tracked = Vec::new();
+    let mut status_changed = Vec::new();
     if intent == ClaimIntent::Claiming {
         let mut notes = Vec::new();
         let step = ClaimStep {
@@ -61,7 +66,7 @@ pub(super) fn write_update(
                 let claimed_refs = IssueRef::from_uids(&claimed.issues);
                 let me = ctx.actor.label(tx.replica());
                 let mut attempt = tx.attempt();
-                let (round_ended, round_resolved) = edits(
+                let round = edits(
                     attempt.lend()?,
                     &me,
                     args,
@@ -70,8 +75,10 @@ pub(super) fn write_update(
                     fields,
                     status,
                 )?;
-                ended = round_ended;
-                resolved = round_resolved;
+                ended = round.ended;
+                resolved = round.resolved;
+                tracked = round.tracked;
+                status_changed = round.status_changed;
                 Ok(claimed.mode)
             },
         )?;
@@ -82,24 +89,30 @@ pub(super) fn write_update(
         let (ended, targets) = match done.origin {
             CoordinatedOrigin::Built => (ended, WrittenTargets::Built(resolved)),
             CoordinatedOrigin::Recognized => {
+                tracked.clear();
+                status_changed.clear();
                 (Vec::new(), WrittenTargets::Recognized(done.accepted))
             }
         };
         return Ok(WrittenUpdate {
             ended,
+            tracked,
+            status_changed,
             targets,
             written: None,
             notes,
             check_held,
         });
     }
-    let ((ended, resolved), written) = writing_state(ctx.ws, ctx.actor, |tx| {
+    let (done, written) = writing_state(ctx.ws, ctx.actor, |tx| {
         let me = ctx.actor.label(tx.replica());
         edits(tx.lend()?, &me, args, targets, parent, fields, status)
     })?;
     Ok(WrittenUpdate {
-        ended,
-        targets: WrittenTargets::Built(resolved),
+        ended: done.ended,
+        tracked: done.tracked,
+        status_changed: done.status_changed,
+        targets: WrittenTargets::Built(done.resolved),
         written,
         notes: Vec::new(),
         check_held: false,

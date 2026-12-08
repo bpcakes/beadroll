@@ -12,10 +12,11 @@ use super::file::{Held, Made};
 use super::{file, grown, kept, projection, projection_path, read_texts, resummed, same};
 use crate::LockState;
 use crate::fs::content_sum;
-use crate::journal::{append_events, load_journal, view, write_attempt_file};
+use crate::journal::{append_events, load_journal, write_attempt_file};
 use crate::memo::FileKey;
 use crate::projection::JournalFile;
 use crate::settings::Settings;
+use crate::view::view;
 use crate::workspace::Workspace;
 
 const HERE: &str = "0000aa01";

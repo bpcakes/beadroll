@@ -5,11 +5,12 @@ use beadroll_core::code::Code;
 use beadroll_core::json::{Fields, Value};
 use beadroll_core::op::OpName;
 use beadroll_core::text::{str_of, strip};
+use beadroll_store::view_selecting;
 use beadroll_sync::writing_spent;
 
 use super::{
     Context, Failure, Line, Lookup, Outcome, arg_text, encodable, holds_nothing, need_tracker,
-    read_utf8, view_of, written,
+    read_utf8, written,
 };
 use crate::commands::args::TextValidity;
 
@@ -46,9 +47,15 @@ pub(crate) fn comments(ctx: &Context<'_>, args: &CommentArgs) -> Result<Outcome,
         return Err(Failure::new(Code::Validation, USAGE));
     }
     let target = args.lookup.parse(key)?;
-    let st = view_of(ctx.ws, std::slice::from_ref(&target))?;
-    need_tracker(&st)?;
-    let comments = st.comments(target.resolve(&st)?.hydrated()?);
+    let (st, uid) = view_selecting(ctx.ws, |st| {
+        need_tracker(st)?;
+        let uid = target.resolve(st)?.uid();
+        Ok::<_, Failure>((uid, vec![uid]))
+    })?;
+    let issue = st
+        .issue(uid)
+        .ok_or_else(|| super::issue_not_found(uid.to_string().as_bytes()))?;
+    let comments = st.comments(issue.hydrated()?);
     let mut lines: Vec<Line> = Vec::new();
     let mut result = Vec::with_capacity(comments.len());
     for comment in comments {

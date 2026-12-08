@@ -176,7 +176,7 @@ fn unclaimed_close_refreshes_post_sync_key_and_same_owner_winning_close_keeps_fe
 }
 
 #[test]
-fn batch_close_attributes_inherited_unblocking_to_closed_parent() {
+fn batch_close_reports_inherited_unblocking_on_last_closed_row() {
     let sandbox = crate::sandbox();
     let a = init_machine(&sandbox, "a");
 
@@ -192,12 +192,12 @@ fn batch_close_attributes_inherited_unblocking_to_closed_parent() {
     let rows = closed.as_array().unwrap();
     assert_eq!(rows.len(), 2);
     assert!(
-        json_ids(&rows[0]["unblocked"]).contains(&child),
-        "closing parent that severed inherited blocker must own child's unblocked row: {rows:?}"
+        rows[0].get("unblocked").is_none(),
+        "batch feedback attaches to the last closed item: {rows:?}"
     );
     assert!(
-        rows[1].get("unblocked").is_none(),
-        "unrelated last close must not steal parent-severed unblocked row: {rows:?}"
+        json_ids(&rows[1]["unblocked"]).contains(&child),
+        "closing parent that severed inherited blocker must report child unblocked: {rows:?}"
     );
 }
 
@@ -377,10 +377,10 @@ fn resolve_human_output_reports_observed_value_after_concurrent_local_update() {
     a.bead(["sync"]);
 
     let gate = Gate::new(&sandbox, "resolve-post-read");
-    let failpoint = format!("projection.read@nth(2)={}", gate.action());
+    let failpoint = format!("projection.read@nth(3)={}", gate.action());
     let (resolved, met) = beside(
         || {
-            a.cmd(["resolve", &key, "--value", "Settled first", "--offline"])
+            a.cmd(["resolve", &key, "--value", "Settled first"])
                 .failpoints(&failpoint)
                 .run()
         },
