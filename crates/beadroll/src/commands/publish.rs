@@ -120,23 +120,28 @@ pub(crate) fn publish_and_verify<T: HeldState>(
     if !outcome.merged_remote() {
         let mut superseded = HashSet::new();
         let mut need_local_check = false;
-        if !spec.tracked.is_empty()
-            && let Some(local) = held.as_ref().and_then(HeldState::local_state)
-        {
-            for entry in &spec.tracked {
-                let Some(issue) = local.issue(entry.issue) else {
-                    continue;
-                };
-                match issue.hydrated() {
-                    Ok(hydrated) => {
-                        if hydrated.is_stale(entry.emitted) {
-                            superseded.insert(entry.issue);
+        if !spec.tracked.is_empty() {
+            match held.as_ref().and_then(HeldState::local_state) {
+                Some(local) => {
+                    for entry in &spec.tracked {
+                        let Some(issue) = local.issue(entry.issue) else {
+                            continue;
+                        };
+                        match issue.hydrated() {
+                            Ok(hydrated) => {
+                                if hydrated.is_stale(entry.emitted) {
+                                    superseded.insert(entry.issue);
+                                }
+                            }
+                            Err(_) if !local.is_done(issue) => {
+                                need_local_check = true;
+                            }
+                            Err(_) => {}
                         }
                     }
-                    Err(_) if !local.is_done(issue) => {
-                        need_local_check = true;
-                    }
-                    Err(_) => {}
+                }
+                None => {
+                    need_local_check = true;
                 }
             }
         }
@@ -149,25 +154,17 @@ pub(crate) fn publish_and_verify<T: HeldState>(
                 disputed: HashSet::new(),
             });
         }
-        let need: Vec<EventId> = spec.tracked.iter().map(|entry| entry.issue).collect();
-        let (st, ()) = after_releasing(held, || {
-            view_selecting(ws, |_| Ok::<_, Failure>(((), need.clone())))
-        })?;
-        for entry in &spec.tracked {
-            if let Some(issue) = st.issue(entry.issue)
-                && issue.hydrated()?.is_stale(entry.emitted)
-            {
-                superseded.insert(entry.issue);
-            }
-        }
-        return Ok(VerifiedPublish {
-            held: None,
-            outcome,
-            reloaded: Some(st),
-            superseded,
-            disputed: HashSet::new(),
-        });
+        return reload_and_verify(ws, held, outcome, spec);
     }
+    reload_and_verify(ws, held, outcome, spec)
+}
+
+fn reload_and_verify<T>(
+    ws: &Workspace,
+    held: Option<T>,
+    outcome: ExchangeOutcome,
+    spec: &VerifySpec,
+) -> Result<VerifiedPublish<T>, Failure> {
     let mut need: Vec<EventId> = Vec::with_capacity(spec.tracked.len() + spec.hydrate.len());
     let mut seen = HashSet::new();
     for uid in spec

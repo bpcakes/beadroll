@@ -364,3 +364,61 @@ fn resolve_human_output_uses_post_sync_key_after_collision() {
         human.stdout
     );
 }
+
+#[test]
+fn resolve_detects_superseded_after_sibling_worktree_merge_and_unexchanged_push() {
+    let sandbox = crate::sandbox();
+    let a = rust_machine(&sandbox, "a");
+    let b = Machine::new(&sandbox, "b");
+    let key = create(&a, &["Shared tracker race"]);
+    a.bead(["claim", &key]).unwrap();
+    b.bead(["sync"]).unwrap();
+
+    b.bead(["update", &key, "--status", "blocked", "--force"])
+        .unwrap();
+    a.bead(["update", &key, "--status", "deferred", "--offline"])
+        .unwrap();
+    let fetch_only = a
+        .cmd(["sync", "--json"])
+        .failpoints("publish.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip")
+        .run();
+    assert_eq!(fetch_only.returncode(), 1, "{}", fetch_only.stdout);
+    b.bead(["takeover", &key, "-r", "peer owns it"]).unwrap();
+
+    let gate = Gate::new(&sandbox, "resolve-sibling-merge");
+    let failpoint = format!(
+        "fetch.fetched@nth(1)={};publish.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip",
+        gate.action()
+    );
+    let (resolved, met) = beside(
+        || {
+            a.cmd([
+                "resolve", &key, "--field", "status", "--value", "closed", "--json",
+            ])
+            .failpoints(&failpoint)
+            .run()
+        },
+        |finished| {
+            gate.meet(finished, || {
+                let pulled = a
+                    .cmd(["sync", "--json"])
+                    .failpoints(
+                        "publish.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip",
+                    )
+                    .run();
+                assert_eq!(pulled.returncode(), 1, "{}", pulled.stdout);
+            })
+        },
+    );
+    assert!(met.is_some(), "resolve never reached fetch.fetched gate");
+    resolved.assert_ok();
+    let body = parse_json(&resolved.stdout).unwrap();
+    assert!(
+        body["superseded"].as_str().is_some(),
+        "sibling worktree merge of takeover must mark resolve superseded even on unexchanged push failure: {body:?}"
+    );
+    assert!(
+        body["publish_warning"].as_str().is_some(),
+        "push failure warning must still accompany superseded: {body:?}"
+    );
+}

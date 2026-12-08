@@ -101,7 +101,9 @@ pub(crate) fn resolve(ctx: &Context<'_>, args: &ResolveArgs) -> Result<Outcome, 
     let hydrated = resolved_issue.hydrated()?;
     let superseded = applied
         .named
-        .filter(|_| verified.superseded.contains(&applied.uid))
+        .filter(|_| {
+            verified.superseded.contains(&applied.uid) || hydrated.is_stale(applied.emitted)
+        })
         .map(|op| {
             format!(
                 "another owner took over before this {} reached the remote; it is ignored",

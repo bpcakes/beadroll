@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 
 use beadroll_core::code::Code;
@@ -44,7 +45,11 @@ pub(super) fn edits(
     };
     let mut ended = Vec::new();
     let mut status_changed = Vec::new();
+    let mut checked = HashSet::new();
     for issue in &issues {
+        if !checked.insert(issue.uid()) {
+            continue;
+        }
         check(st, issue, &change)?;
         let ends = match status {
             Some(status::CLOSED) => issue.claim().is_some() || ended_by(issue, me),
@@ -60,7 +65,11 @@ pub(super) fn edits(
     }
     let resolved: Vec<EventId> = issues.iter().map(|issue| issue.uid()).collect();
     let mut tracked = Vec::new();
+    let mut edited = HashSet::new();
     for issue in &issues {
+        if !edited.insert(issue.uid()) {
+            continue;
+        }
         if let Some(emitted) = edit(&mut tx, st, issue, &change)? {
             tracked.push(TrackedEmit {
                 issue: issue.uid(),

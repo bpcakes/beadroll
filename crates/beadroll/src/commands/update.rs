@@ -282,9 +282,13 @@ fn append_verify_notes(
     superseded_text: &str,
     notes: &mut Vec<String>,
 ) {
+    let mut noted = HashSet::new();
     for target in after {
         if let Ok(issue) = target.resolve(st) {
             let uid = issue.uid();
+            if !noted.insert(uid) {
+                continue;
+            }
             if superseded.contains(&uid) {
                 notes.push(format!(
                     "! {}: {superseded_text} (see `bead show`, under stale)",

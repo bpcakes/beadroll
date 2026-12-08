@@ -99,3 +99,35 @@ fn schema_resolve_marks_take_and_value_exclusive_and_cli_rejects_both() {
     assert_eq!(both.returncode(), 2, "{}", both.stderr);
     assert_eq!(code(&both), "USAGE");
 }
+
+#[test]
+fn schema_takeover_marks_reason_required_while_missing_reason_returns_validation() {
+    let sandbox = crate::sandbox();
+    let a = machine(&sandbox, "a");
+    let key = create(&a, &["Takeover target"]);
+
+    let schema = a.bead(["schema", "takeover"]).unwrap();
+    let args = schema["commands"][0]["args"].as_array().unwrap();
+    let reason = args
+        .iter()
+        .find(|arg| arg["name"].as_str() == Some("reason"))
+        .expect("takeover reason arg present");
+    assert_eq!(reason["required"], Json::Bool(true), "{reason:?}");
+
+    let close_schema = a.bead(["schema", "close"]).unwrap();
+    let close_reason = close_schema["commands"][0]["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|arg| arg["name"].as_str() == Some("reason"))
+        .expect("close reason arg present");
+    assert_eq!(
+        close_reason["required"],
+        Json::Bool(false),
+        "{close_reason:?}"
+    );
+
+    let missing = a.run(["takeover", &key, "--json"]);
+    assert_eq!(missing.returncode(), 1, "{}", missing.stderr);
+    assert_eq!(code(&missing), "VALIDATION");
+}

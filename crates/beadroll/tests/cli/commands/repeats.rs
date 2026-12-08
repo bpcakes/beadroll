@@ -102,3 +102,35 @@ fn a_repeated_close_still_settles_a_disputed_status() {
     assert!(disputed(&a).get("status").is_none(), "{:?}", disputed(&a));
     assert_eq!(ops(&a, &key).iter().filter(|op| *op == "close").count(), 2);
 }
+
+#[test]
+fn repeated_update_close_on_claimed_issue_emits_once_without_false_superseded() {
+    let sandbox = crate::sandbox();
+    let (a, key) = set_up(&sandbox);
+    a.bead(["claim", &key]).unwrap();
+
+    let updated = a
+        .bead(["update", &key, &key, "--status", "closed"])
+        .unwrap();
+    let rows = updated.as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{updated:?}");
+    for row in rows {
+        assert_eq!(row["status"].as_str(), Some("closed"), "{updated:?}");
+        assert!(
+            row.get("superseded").is_none(),
+            "repeating an issue in update --status closed must not falsely report superseded: {updated:?}"
+        );
+    }
+    assert_eq!(
+        ops(&a, &key).iter().filter(|op| *op == "close").count(),
+        1,
+        "repeated target in one update must emit a single close event"
+    );
+    let shown = a.show(&key);
+    assert!(
+        shown
+            .get("stale")
+            .is_none_or(|stale| stale.as_array().is_some_and(<[_]>::is_empty)),
+        "repeated target in one update must not record a stale event: {shown:?}"
+    );
+}

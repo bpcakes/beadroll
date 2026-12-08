@@ -153,18 +153,16 @@ pub(crate) fn transition(
                 ));
             }
         }
-        if op == Transition::Close
-            && warning.is_none()
-            && verified.superseded.is_empty()
-            && verified.disputed.is_empty()
-        {
+        if op == Transition::Close && warning.is_none() {
+            let excluded = feedback::excluded_from(&verified.superseded, &verified.disputed);
             if let Some(st) = &verified.reloaded {
-                apply_close_feedback(st, &mut written);
+                apply_close_feedback(st, &mut written, &excluded);
             } else {
                 finalize_close_feedback(
                     ctx,
                     &mut written,
                     verified.held.as_ref().and_then(|s| s.state()),
+                    &excluded,
                 )?;
             }
         }

@@ -229,7 +229,9 @@ pub(super) const RELEASE: &[ArgSpec] = &[
 
 pub(super) const TAKEOVER: &[ArgSpec] = &[
     IDS,
-    REASON.help("required: why, and what you checked first"),
+    REASON
+        .required()
+        .help("required: why, and what you checked first"),
     BY_UID,
     OFFLINE_REFUSED,
     REMOTE_COORDINATED,

@@ -82,6 +82,18 @@ fn human_tree_shows_external_epic_blockers_and_omits_direct_children() {
         !epic_line.contains(&open_child),
         "human tree must omit direct child blockers already counted in epic progress: {epic_line}"
     );
+
+    let depth_zero = m.cmd(["tree", &epic, "--depth", "0"]).run();
+    depth_zero.assert_ok();
+    let only_line = depth_zero
+        .stdout
+        .lines()
+        .find(|line| line.contains(&epic))
+        .expect("epic line present at depth 0");
+    assert!(
+        only_line.contains(&ext_blocker) && !only_line.contains(&open_child),
+        "depth-0 human tree must still show external blocker and omit child blockers: {only_line}"
+    );
 }
 
 #[test]

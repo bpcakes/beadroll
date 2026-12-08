@@ -1,5 +1,5 @@
 use beadroll_test_support::events::Event;
-use beadroll_test_support::{Json, Machine, json, json_ids, parse_json};
+use beadroll_test_support::{Gate, Json, Machine, beside, json, json_ids, parse_json};
 
 use super::super::fixtures::{create, first_event_id, machine, rust_machine, write_segment};
 
@@ -240,4 +240,135 @@ fn unclaimed_online_close_publishes_before_reporting_unblocked() {
 
     b.bead(["sync"]);
     assert_eq!(b.show(&blocker)["status"].as_str(), Some("closed"));
+}
+
+#[test]
+fn mixed_close_preserves_feedback_for_surviving_issue_when_sibling_is_superseded() {
+    let sandbox = crate::sandbox();
+    let a = machine(&sandbox, "a");
+    let b = Machine::new(&sandbox, "b");
+    let epic_keep = create(&a, &["Surviving epic", "--type", "epic"]);
+    let keep = create(&a, &["Surviving child", "--parent", &epic_keep]);
+    let waiter_keep = create(&a, &["Waiter on surviving"]);
+    a.bead(["dep", "add", &waiter_keep, &keep]).unwrap();
+
+    let epic_taken = create(&a, &["Superseded epic", "--type", "epic"]);
+    let taken = create(&a, &["Superseded child", "--parent", &epic_taken]);
+    let waiter_taken = create(&a, &["Waiter on superseded"]);
+    a.bead(["dep", "add", &waiter_taken, &taken]).unwrap();
+    a.bead(["claim", &taken]).unwrap();
+    b.bead(["sync"]).unwrap();
+
+    b.bead(["takeover", &taken, "-r", "peer owns it"]).unwrap();
+    b.bead(["close", &taken, "-r", "peer finished it"]).unwrap();
+
+    let closed = a.bead(["close", &keep, &taken, "-r", "done"]).unwrap();
+    let rows = closed.as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{closed:?}");
+    assert!(rows[0].get("superseded").is_none(), "{rows:?}");
+    assert!(rows[1]["superseded"].as_str().is_some(), "{rows:?}");
+    let unblocked = json_ids(&rows[0]["unblocked"]);
+    assert!(
+        unblocked.contains(&waiter_keep),
+        "surviving close must keep its unblocked feedback: {rows:?}"
+    );
+    assert!(
+        !unblocked.contains(&waiter_taken),
+        "superseded close must not credit its dependent: {rows:?}"
+    );
+    let epics = json_ids(&rows[0]["epic_progress"]);
+    assert!(
+        epics.contains(&epic_keep),
+        "surviving close must keep its epic_progress feedback: {rows:?}"
+    );
+    assert!(
+        !epics.contains(&epic_taken),
+        "superseded close must not credit its parent epic: {rows:?}"
+    );
+    assert!(rows[1].get("unblocked").is_none(), "{rows:?}");
+    assert!(rows[1].get("epic_progress").is_none(), "{rows:?}");
+}
+
+#[test]
+fn mixed_close_preserves_feedback_for_surviving_issue_when_sibling_status_is_disputed() {
+    let sandbox = crate::sandbox();
+    let a = machine(&sandbox, "a");
+    let b = Machine::new(&sandbox, "b");
+    let epic_keep = create(&a, &["Clean epic", "--type", "epic"]);
+    let keep = create(&a, &["Clean child", "--parent", &epic_keep]);
+    let waiter_keep = create(&a, &["Waiter on clean"]);
+    a.bead(["dep", "add", &waiter_keep, &keep]).unwrap();
+
+    let epic_disputed = create(&a, &["Disputed epic", "--type", "epic"]);
+    let disputed = create(&a, &["Disputed child", "--parent", &epic_disputed]);
+    b.bead(["sync"]).unwrap();
+
+    b.bead(["update", &disputed, "--status", "blocked"])
+        .unwrap();
+
+    let closed = a.bead(["close", &keep, &disputed, "-r", "done"]).unwrap();
+    let rows = closed.as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{closed:?}");
+    assert!(
+        rows[1]["conflicted"]
+            .as_array()
+            .is_some_and(|fields| fields.iter().any(|f| f.as_str() == Some("status"))),
+        "{rows:?}"
+    );
+    assert!(
+        json_ids(&rows[0]["unblocked"]).contains(&waiter_keep),
+        "surviving close must keep its unblocked feedback despite sibling dispute: {rows:?}"
+    );
+    let epics = json_ids(&rows[0]["epic_progress"]);
+    assert!(
+        epics.contains(&epic_keep) && !epics.contains(&epic_disputed),
+        "only the surviving close's epic must appear in epic_progress: {rows:?}"
+    );
+    assert!(rows[1].get("epic_progress").is_none(), "{rows:?}");
+}
+
+#[test]
+fn close_detects_superseded_after_sibling_worktree_merge_and_unexchanged_push() {
+    let sandbox = crate::sandbox();
+    let a = rust_machine(&sandbox, "a");
+    let b = Machine::new(&sandbox, "b");
+    let key = create(&a, &["Shared close race"]);
+    a.bead(["claim", &key]).unwrap();
+    b.bead(["sync"]).unwrap();
+    b.bead(["takeover", &key, "-r", "peer took over"]).unwrap();
+
+    let gate = Gate::new(&sandbox, "close-sibling-merge");
+    let failpoint = format!(
+        "fetch.fetched@nth(1)={};publish.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip",
+        gate.action()
+    );
+    let (closed, met) = beside(
+        || {
+            a.cmd(["close", &key, "-r", "local close", "--json"])
+                .failpoints(&failpoint)
+                .run()
+        },
+        |finished| {
+            gate.meet(finished, || {
+                let pulled = a
+                    .cmd(["sync", "--json"])
+                    .failpoints(
+                        "publish.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip",
+                    )
+                    .run();
+                assert_eq!(pulled.returncode(), 1, "{}", pulled.stdout);
+            })
+        },
+    );
+    assert!(met.is_some(), "close never reached fetch.fetched gate");
+    closed.assert_ok();
+    let rows = parse_json(&closed.stdout).unwrap();
+    assert!(
+        rows[0]["superseded"].as_str().is_some(),
+        "sibling worktree merge of takeover must mark close superseded even on unexchanged push failure: {rows:?}"
+    );
+    assert!(
+        rows[0]["unpublished"].as_str().is_some(),
+        "push failure warning must still accompany superseded: {rows:?}"
+    );
 }

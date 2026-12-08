@@ -131,6 +131,7 @@ fn arg_schema(arg: &ArgSpec) -> Value {
     Fields::new()
         .with("name", arg.dest)
         .with("positional", arg.is_positional())
+        .with("required", arg.is_required())
         .with_non_empty("flags", flags)
         .with_non_empty("aliases", aliases)
         .with_some("metavar", arg.metavar)
@@ -282,5 +283,56 @@ mod tests {
                 "{flag} missing exclusive_group: {entry:?}"
             );
         }
+    }
+
+    #[test]
+    fn schema_marks_required_options_and_positionals() {
+        let takeover = schema_doc(Some("takeover"));
+        let takeover_args = takeover
+            .get("commands")
+            .and_then(Value::as_array)
+            .expect("commands")[0]
+            .get("args")
+            .expect("args");
+        assert_eq!(
+            find_by(takeover_args, "name", "reason").get("required"),
+            Some(&Value::Bool(true))
+        );
+        assert_eq!(
+            find_by(takeover_args, "name", "ids").get("required"),
+            Some(&Value::Bool(true))
+        );
+        assert_eq!(
+            find_by(takeover_args, "name", "offline").get("required"),
+            Some(&Value::Bool(false))
+        );
+
+        let close = schema_doc(Some("close"));
+        let close_args = close
+            .get("commands")
+            .and_then(Value::as_array)
+            .expect("commands")[0]
+            .get("args")
+            .expect("args");
+        assert_eq!(
+            find_by(close_args, "name", "reason").get("required"),
+            Some(&Value::Bool(false))
+        );
+        assert_eq!(
+            find_by(close_args, "name", "ids").get("required"),
+            Some(&Value::Bool(true))
+        );
+
+        let tree = schema_doc(Some("tree"));
+        let tree_args = tree
+            .get("commands")
+            .and_then(Value::as_array)
+            .expect("commands")[0]
+            .get("args")
+            .expect("args");
+        assert_eq!(
+            find_by(tree_args, "name", "root").get("required"),
+            Some(&Value::Bool(false))
+        );
     }
 }

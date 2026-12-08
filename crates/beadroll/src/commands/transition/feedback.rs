@@ -1,3 +1,6 @@
+use std::collections::HashSet;
+
+use beadroll_core::event::Field;
 use beadroll_core::id::EventId;
 use beadroll_core::query::{BeforeClose, EpicProgress, SortOrder};
 use beadroll_core::state::{Issue, State};
@@ -10,6 +13,19 @@ use crate::commands::{Context, Failure, Line};
 
 const UNBLOCKED_NAMED: usize = 5;
 
+pub(super) fn excluded_from(
+    superseded: &HashSet<EventId>,
+    disputed: &HashSet<(EventId, Field)>,
+) -> HashSet<EventId> {
+    let mut excluded = superseded.clone();
+    for &(uid, field) in disputed {
+        if field == Field::Status {
+            excluded.insert(uid);
+        }
+    }
+    excluded
+}
+
 pub(super) fn has_close_candidates(written: &WrittenTransition) -> bool {
     written
         .before_close
@@ -21,23 +37,31 @@ pub(super) fn finalize_close_feedback(
     ctx: &Context<'_>,
     written: &mut WrittenTransition,
     cached_state: Option<&State>,
+    excluded: &HashSet<EventId>,
 ) -> Result<(), Failure> {
     if !has_close_candidates(written) || written.changed.is_empty() {
         return Ok(());
     }
     match cached_state {
-        Some(st) => apply_close_feedback(st, written),
+        Some(st) => apply_close_feedback(st, written, excluded),
         None => {
             let st = view_outline(ctx.ws)?;
-            apply_close_feedback(&st, written);
+            apply_close_feedback(&st, written, excluded);
         }
     }
     Ok(())
 }
 
-pub(super) fn apply_close_feedback(st: &State, written: &mut WrittenTransition) {
+pub(super) fn apply_close_feedback(
+    st: &State,
+    written: &mut WrittenTransition,
+    excluded: &HashSet<EventId>,
+) {
     let Some(before) = &written.before_close else {
         return;
+    };
+    let survived = |uid: EventId| {
+        !excluded.contains(&uid) && st.issue(uid).is_some_and(|issue| st.is_done(issue))
     };
     let Some(last_pos) = written
         .plan
@@ -47,9 +71,7 @@ pub(super) fn apply_close_feedback(st: &State, written: &mut WrittenTransition) 
         .zip(&written.unchanged)
         .enumerate()
         .rev()
-        .find_map(|(pos, (uid, &was_unchanged))| {
-            (!was_unchanged && st.issue(uid).is_some_and(|issue| st.is_done(issue))).then_some(pos)
-        })
+        .find_map(|(pos, (uid, &was_unchanged))| (!was_unchanged && survived(uid)).then_some(pos))
     else {
         return;
     };
@@ -57,7 +79,7 @@ pub(super) fn apply_close_feedback(st: &State, written: &mut WrittenTransition) 
         .changed
         .iter()
         .copied()
-        .filter(|uid| st.issue(*uid).is_some_and(|issue| st.is_done(issue)))
+        .filter(|&uid| survived(uid))
         .collect();
     if kept_closed.is_empty() {
         return;

@@ -61,6 +61,7 @@ pub(crate) struct ArgSpec {
     pub(crate) exclusive_group: Option<&'static str>,
     pub(crate) requires: Option<&'static str>,
     pub(crate) scope_with: Option<&'static str>,
+    pub(crate) required: bool,
     pub(crate) role: ArgRole,
 }
 
@@ -95,6 +96,7 @@ const fn opt(flags: &'static [&'static str], dest: &'static str) -> ArgSpec {
         exclusive_group: None,
         requires: None,
         scope_with: None,
+        required: false,
         role: ArgRole::Semantic(Signed::Always),
     }
 }
@@ -178,6 +180,11 @@ impl ArgSpec {
         self
     }
 
+    const fn required(mut self) -> ArgSpec {
+        self.required = true;
+        self
+    }
+
     const fn signed_when_given(mut self) -> ArgSpec {
         self.role = ArgRole::Semantic(Signed::Given);
         self
@@ -190,6 +197,11 @@ impl ArgSpec {
 
     pub(crate) const fn is_positional(&self) -> bool {
         self.flags.is_empty()
+    }
+
+    pub(crate) const fn is_required(&self) -> bool {
+        self.required
+            || (self.is_positional() && matches!(self.nargs, Nargs::One | Nargs::OneOrMore))
     }
 
     pub(crate) const fn is_int(&self) -> bool {
