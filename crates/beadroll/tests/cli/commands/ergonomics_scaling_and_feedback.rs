@@ -41,7 +41,7 @@ fn diff_and_prime_sync_keep_adopted_workspace_when_retry_exchange_fails() {
         None,
     );
 
-    let b = Machine::new(&sandbox, "b");
+    let b = crate::rust_only(&sandbox, "b");
     b.bead(["sync"]);
     git(
         ["remote", "set-url", "origin", moved.to_str().unwrap()],
@@ -71,7 +71,7 @@ fn diff_and_prime_sync_keep_adopted_workspace_when_retry_exchange_fails() {
         "diff fallback must read the adopted workspace journal: {diff_body:?}"
     );
 
-    let c = Machine::new(&sandbox, "c");
+    let c = crate::rust_only(&sandbox, "c");
     c.bead(["sync"]);
     git(
         ["remote", "set-url", "origin", moved.to_str().unwrap()],
@@ -210,7 +210,8 @@ fn batch_close_attributes_inherited_unblocking_to_closed_parent() {
 #[test]
 fn invalid_accepted_attempt_is_not_retryable_and_uncontested_explains_exclusion() {
     let sandbox = crate::sandbox();
-    let a = init_machine(&sandbox, "a");
+    let a = crate::rust_only(&sandbox, "a");
+    a.bead(["init", "--prefix", "ex"]);
     let b = Machine::new(&sandbox, "b");
 
     let key = create(&a, &["Attempt target"]);
@@ -260,7 +261,7 @@ fn invalid_accepted_attempt_is_not_retryable_and_uncontested_explains_exclusion(
     let grand = create(&b, &["Grandchild task", "--parent", &sib_task]);
     b.bead(["claim", &peer_task]);
 
-    let c = Machine::new(&sandbox, "c");
+    let c = crate::rust_only(&sandbox, "c");
     c.bead(["sync"]);
     let uncontested_json = c.bead(["ready", &epic, "--uncontested"]).unwrap();
     assert!(

@@ -1,5 +1,4 @@
 use std::path::PathBuf;
-use std::process::Command;
 
 use beadroll_test_support::{Json, Machine, Sandbox, code, git, json_id, json_ids, parse_json};
 
@@ -255,29 +254,19 @@ fn context_handles_closed_epic_ancestor_detached_head_and_unborn_branch() {
     std::fs::create_dir_all(&unborn_dir).unwrap();
     git(["init", "-b", "feat/unborn"], Some(&unborn_dir));
     let unborn_home = sandbox.root().join("unborn-home");
-    let init_out = Command::new(sandbox.bead())
-        .args(["init", "--prefix", "ub", "--json"])
-        .current_dir(&unborn_dir)
+    let init_out = a
+        .cmd(["init", "--prefix", "ub", "--offline", "--json"])
+        .cwd(&unborn_dir)
         .env("BEAD_HOME", &unborn_home)
-        .output()
-        .unwrap();
-    assert!(
-        init_out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&init_out.stderr)
-    );
-    let prime_out = Command::new(sandbox.bead())
-        .args(["prime", "--json"])
-        .current_dir(&unborn_dir)
+        .run();
+    assert_eq!(init_out.returncode(), 0, "{}", init_out.stderr);
+    let prime_out = a
+        .cmd(["prime", "--json"])
+        .cwd(&unborn_dir)
         .env("BEAD_HOME", &unborn_home)
-        .output()
-        .unwrap();
-    assert!(
-        prime_out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&prime_out.stderr)
-    );
-    let prime = parse_json(&String::from_utf8_lossy(&prime_out.stdout)).unwrap();
+        .run();
+    assert_eq!(prime_out.returncode(), 0, "{}", prime_out.stderr);
+    let prime = parse_json(&prime_out.stdout).unwrap();
     assert_eq!(
         prime["current_branch"].as_str(),
         Some("feat/unborn"),
@@ -317,7 +306,8 @@ fn schema_resolve_marks_take_and_value_exclusive_and_cli_rejects_both() {
 #[test]
 fn diff_and_prime_sync_preserve_fallback_details_and_propagate_fatal_errors() {
     let sandbox = crate::sandbox();
-    let a = init_machine(&sandbox, "a");
+    let a = crate::rust_only(&sandbox, "a");
+    a.bead(["init", "--prefix", "ex"]);
     create(&a, &["Local issue"]);
 
     let unreachable = a

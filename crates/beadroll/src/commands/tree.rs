@@ -276,15 +276,12 @@ impl<'a> Walker<'a> {
         position: Position,
         marker: NodeMarker,
     ) {
-        let blockers: Vec<String> = if self.st.is_done(issue) {
+        let open_blockers: Vec<&Issue> = if self.st.is_done(issue) {
             Vec::new()
         } else {
-            self.lists
-                .of(issue)
-                .into_iter()
-                .map(|b| b.key().to_owned())
-                .collect()
+            self.lists.of(issue)
         };
+        let blockers: Vec<String> = open_blockers.iter().map(|b| b.key().to_owned()).collect();
         let (done, total) = self.progress.of(issue.uid());
         let claim_owner = issue.claim().map(|c| c.owner.to_string());
         let branch = issue
@@ -293,6 +290,18 @@ impl<'a> Walker<'a> {
             .filter(|b| b.truthy())
             .map(beadroll_core::text::str_of);
         if self.output == OutputMode::Human {
+            let epic_blockers: Vec<String>;
+            let shown_blockers: &[String] = if issue.issue_type() == "epic" {
+                let children = self.st.children(issue.uid());
+                epic_blockers = open_blockers
+                    .iter()
+                    .filter(|b| !children.contains(&b.uid()))
+                    .map(|b| b.key().to_owned())
+                    .collect();
+                &epic_blockers
+            } else {
+                &blockers
+            };
             let prefix = branch_prefix(guides, position);
             self.lines.push(render_line(
                 &prefix,
@@ -300,7 +309,7 @@ impl<'a> Walker<'a> {
                 (done, total),
                 claim_owner.as_deref(),
                 branch.as_deref(),
-                &blockers,
+                shown_blockers,
                 marker,
             ));
         }
@@ -369,7 +378,7 @@ fn render_line(
     if let Some(branch) = branch {
         line.push(Tone::Dim, format!(" ({branch})"));
     }
-    if !blockers.is_empty() && issue.issue_type() != "epic" {
+    if !blockers.is_empty() {
         line.push(Tone::Warning, format!("  ⟵ {}", blockers.join(", ")));
     }
     match marker {

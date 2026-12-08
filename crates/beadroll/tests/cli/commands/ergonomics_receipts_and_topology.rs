@@ -104,7 +104,7 @@ fn prime_sync_propagates_config_errors_and_diff_sync_notes_adopted_unpublished()
         None,
     );
 
-    let b = Machine::new(&sandbox, "b");
+    let b = crate::rust_only(&sandbox, "b");
     b.bead(["sync"]);
     let local = create(&b, &["Local offline work", "--offline"]);
     git(
@@ -290,7 +290,8 @@ fn tree_cross_edge_preserves_counts_and_connected_cycles_pick_source_scc() {
 #[test]
 fn prime_active_peers_tracks_owner_activity_and_schema_and_git_commits_stay_clean() {
     let sandbox = crate::sandbox();
-    let a = init_machine(&sandbox, "a");
+    let a = crate::rust_only(&sandbox, "a");
+    a.bead(["init", "--prefix", "ex"]);
     let i1 = create(&a, &["Alice task"]);
     let i2 = create(&a, &["Bob task"]);
 
@@ -299,20 +300,24 @@ fn prime_active_peers_tracks_owner_activity_and_schema_and_git_commits_stay_clea
         .as_str()
         .unwrap()
         .to_owned();
-    a.cmd(["claim", &i2, "--actor", "bob", "--json"])
-        .env("BEAD_FAILPOINTS", "clock=offset(120000)")
+    let bob_claim = a
+        .cmd(["claim", &i2, "--actor", "bob", "--json"])
+        .env("BEAD_FAILPOINTS", "clock=offset(120s)")
         .run();
-    a.cmd([
-        "comments",
-        "add",
-        &i2,
-        "bob working",
-        "--actor",
-        "bob",
-        "--json",
-    ])
-    .env("BEAD_FAILPOINTS", "clock=offset(180000)")
-    .run();
+    assert_eq!(bob_claim.returncode(), 0, "{}", bob_claim.stderr);
+    let bob_comment = a
+        .cmd([
+            "comments",
+            "add",
+            &i2,
+            "bob working",
+            "--actor",
+            "bob",
+            "--json",
+        ])
+        .env("BEAD_FAILPOINTS", "clock=offset(180s)")
+        .run();
+    assert_eq!(bob_comment.returncode(), 0, "{}", bob_comment.stderr);
 
     let prime = a.bead(["prime", "--actor", "observer"]).unwrap();
     let peers = prime["active_peers"].as_array().unwrap();
@@ -320,6 +325,14 @@ fn prime_active_peers_tracks_owner_activity_and_schema_and_git_commits_stay_clea
         .iter()
         .find(|p| p["owner"].as_str() == Some("alice"))
         .expect("alice listed in active_peers");
+    let bob = peers
+        .iter()
+        .find(|p| p["owner"].as_str() == Some("bob"))
+        .expect("bob listed in active_peers");
+    assert!(
+        bob["last_activity"].as_str() > alice["last_activity"].as_str(),
+        "bob's later comment must advance bob's last_activity beyond alice: {peers:?}"
+    );
     assert_eq!(
         alice["last_activity"].as_str(),
         Some(alice_since.as_str()),

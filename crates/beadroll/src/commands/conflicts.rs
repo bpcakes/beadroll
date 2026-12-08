@@ -324,13 +324,16 @@ fn pick_alternative<'a>(
 ) -> Result<&'a Alternative, Failure> {
     if let Some(prefix) = take {
         let lower = prefix.to_ascii_lowercase();
-        let matched: Vec<&Alternative> = alts
+        let mut matched: Vec<&Alternative> = alts
             .iter()
-            .filter(|alt| {
-                let id = alt.event.to_string();
-                id.starts_with(&lower) || id.ends_with(&lower)
-            })
+            .filter(|alt| alt.event.to_string().starts_with(&lower))
             .collect();
+        if matched.is_empty() {
+            matched = alts
+                .iter()
+                .filter(|alt| alt.event.to_string().ends_with(&lower))
+                .collect();
+        }
         return match matched.as_slice() {
             [only] => Ok(*only),
             [] => Err(Failure::new(
@@ -485,4 +488,36 @@ fn apply_resolution(
         field,
         named: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use beadroll_core::id::EventId;
+    use beadroll_core::json::Value;
+    use beadroll_core::query::Alternative;
+
+    use super::pick_alternative;
+
+    fn alt(id: &str, value: &str) -> Alternative {
+        Alternative {
+            value: Value::from(value),
+            close_reason: None,
+            by: "alice".to_owned(),
+            at: "2026-01-01T00:00:00Z".to_owned(),
+            event: EventId::parse(id).expect("valid test event id"),
+        }
+    }
+
+    #[test]
+    fn unique_prefix_wins_over_suffix_match_on_another_alternative() {
+        let first = alt("0190abcd-0000-7000-8000-000000000001", "first");
+        let second = alt("01909999-0000-7000-8000-00000190abcd", "second");
+        let alts = [first.clone(), second.clone()];
+
+        let by_prefix = pick_alternative(&alts, Some("0190abcd")).map(|a| a.event);
+        assert_eq!(by_prefix.ok(), Some(first.event));
+
+        let by_suffix = pick_alternative(&alts, Some("00000190abcd")).map(|a| a.event);
+        assert_eq!(by_suffix.ok(), Some(second.event));
+    }
 }

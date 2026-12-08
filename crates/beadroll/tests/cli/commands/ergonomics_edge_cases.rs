@@ -1,5 +1,3 @@
-use std::process::Command;
-
 use beadroll_test_support::{Json, Machine, Sandbox, code, git, json_id, json_ids, parse_json};
 
 fn init_machine(sandbox: &Sandbox, name: &str) -> Machine {
@@ -21,19 +19,15 @@ fn schema_exports_boolean_and_int_types_and_runs_without_writable_tmp() {
     std::fs::create_dir(&root).unwrap();
     let missing_tmp = root.join("no-such-tmp");
 
-    let out = Command::new(sandbox.bead())
-        .args(["schema", "list", "--json"])
-        .current_dir(&root)
+    let m = Machine::new(&sandbox, "schema-ro-env");
+    let out = m
+        .cmd(["schema", "list", "--json"])
+        .cwd(&root)
         .env("TMPDIR", &missing_tmp)
         .env("BEAD_HOME", root.join("state"))
-        .output()
-        .expect("schema runs without writable tmp");
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let doc = parse_json(&String::from_utf8(out.stdout).unwrap()).unwrap();
+        .run();
+    assert_eq!(out.returncode(), 0, "{}", out.stderr);
+    let doc = parse_json(&out.stdout).unwrap();
     let args = doc["commands"][0]["args"].as_array().unwrap();
     let all_flag = args
         .iter()

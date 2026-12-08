@@ -285,7 +285,7 @@ fn tracker_summary(
         .collect();
     let held_keys: Vec<&str> = held_issues.iter().map(|i| i.key()).collect();
     let held_by_me: Vec<Brief> = held_issues.iter().map(|i| st.brief(i)).collect();
-    let waiting: usize = st.issues().map(|i| i.unconfirmed().len()).sum();
+    let waiting = st.pending_attempts();
     let prefix = repr(st.prefix().unwrap_or(&Value::Null));
     let mut line = format!(
         "Tracker {prefix}: {ready} ready, {} held by you",

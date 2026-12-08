@@ -10,13 +10,18 @@ fn striped_reach_handles_source_only_fan_in_roots_accurately() {
     b.blocks(&downstream, &target_a);
     b.blocks(&downstream, &target_b);
 
+    let mut first_root = None;
     for idx in 0..40 {
         let root = b.create(&format!("ex-src-{idx:02}"), "task", 2);
         b.blocks(&target_a, &root);
         b.blocks(&target_b, &root);
+        if idx == 0 {
+            first_root = Some(root);
+        }
     }
+    let first_root = first_root.expect("first source created");
     let upstream = b.create("ex-up", "task", 1);
-    b.blocks("ex-src-00", &upstream);
+    b.blocks(&first_root, &upstream);
 
     let st = b.build();
     let graph = build_relay_graph(&st);
@@ -24,6 +29,22 @@ fn striped_reach_handles_source_only_fan_in_roots_accurately() {
     let fallback = compute_dag_metrics_with_cap(&graph.active, &graph.edges, 0);
     let exact_counts = exact.unblocks_transitive.expect("bitset active");
     let reach = fallback.fallback.expect("fallback active");
+
+    let upstream_idx = graph
+        .active
+        .iter()
+        .position(|issue| issue.key() == "ex-up")
+        .expect("upstream present");
+    let first_idx = graph
+        .active
+        .iter()
+        .position(|issue| issue.key() == "ex-src-00")
+        .expect("first source present");
+    assert_eq!(
+        exact_counts[upstream_idx],
+        exact_counts[first_idx] + 1,
+        "upstream must reach ex-src-00 and its downstream targets"
+    );
 
     let all_nodes: Vec<usize> = (0..graph.active.len()).collect();
     let batched = reach.counts_for_nodes(&all_nodes);

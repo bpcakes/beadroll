@@ -323,33 +323,39 @@ fn has_match(issue: &Issue, needle: &str) -> Result<bool, Failure> {
     Ok(false)
 }
 
+fn push_snippet(matches: &mut Vec<MatchSnippet>, field: String, text: &str, needle: &str) {
+    if matches.len() < MAX_SNIPPETS
+        && let Some(snippet) = snippet_around(text, needle)
+    {
+        matches.push(MatchSnippet { field, snippet });
+    }
+}
+
 fn collect_matches(issue: &Issue, needle: &str) -> Result<Vec<MatchSnippet>, Failure> {
     let hydrated = issue.hydrated()?;
     let mut matches = Vec::new();
-    let mut check = |field: String, text: &str| {
-        if matches.len() >= MAX_SNIPPETS {
-            return;
-        }
-        if let Some(snippet) = snippet_around(text, needle) {
-            matches.push(MatchSnippet { field, snippet });
-        }
-    };
-    check("id".to_owned(), issue.key());
-    check("title".to_owned(), issue.title());
+    push_snippet(&mut matches, "id".to_owned(), issue.key(), needle);
+    push_snippet(&mut matches, "title".to_owned(), issue.title(), needle);
     for field in SEARCH_FIELDS {
+        if matches.len() >= MAX_SNIPPETS {
+            break;
+        }
         let text = hydrated
             .get(field)
             .filter(|v| v.truthy())
             .map(str_of)
             .unwrap_or_default();
         if !text.is_empty() {
-            check(field.name().to_owned(), &text);
+            push_snippet(&mut matches, field.name().to_owned(), &text, needle);
         }
     }
     for (index, comment) in hydrated.comments().iter().enumerate() {
+        if matches.len() >= MAX_SNIPPETS {
+            break;
+        }
         let text = comment.get("text").map(|t| str_of(&t)).unwrap_or_default();
         if !text.is_empty() {
-            check(format!("comment[{index}]"), &text);
+            push_snippet(&mut matches, format!("comment[{index}]"), &text, needle);
         }
     }
     Ok(matches)

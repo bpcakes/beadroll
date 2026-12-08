@@ -8,6 +8,12 @@ fn init_machine(sandbox: &Sandbox, name: &str) -> Machine {
     m
 }
 
+fn init_rust_only(sandbox: &Sandbox, name: &str) -> Machine {
+    let m = crate::rust_only(sandbox, name);
+    m.bead(["init", "--prefix", "ex"]);
+    m
+}
+
 fn create(m: &Machine, args: &[&str]) -> String {
     let mut full = vec!["create"];
     full.extend_from_slice(args);
@@ -24,7 +30,7 @@ fn progress_of(node: &Json) -> Option<(i64, i64)> {
 #[test]
 fn resolve_reports_superseded_even_when_push_fails_after_merge() {
     let sandbox = crate::sandbox();
-    let a = init_machine(&sandbox, "a");
+    let a = init_rust_only(&sandbox, "a");
     let b = Machine::new(&sandbox, "b");
     let key = create(&a, &["Disputed task"]);
     a.bead(["claim", &key]).unwrap();
@@ -249,12 +255,34 @@ fn tree_reuses_shared_sole_child_progress_across_roots_and_scopes_blockers() {
         .filter_map(Json::as_str)
         .collect();
     assert_eq!(blockers, [blocker.as_str()]);
+
+    let epic = create(&m, &["Blocked epic", "-t", "epic"]);
+    let done_child = create(&m, &["Done epic child", "--parent", &epic]);
+    let open_child = create(&m, &["Open epic child", "--parent", &epic]);
+    let ext_blocker = create(&m, &["External prerequisite"]);
+    m.bead(["close", &done_child, "-r", "done"]).unwrap();
+    m.bead(["dep", "add", &epic, &ext_blocker]).unwrap();
+    let human_tree = m.cmd(["tree", &epic, "--all"]).run();
+    assert_eq!(human_tree.returncode(), 0, "{}", human_tree.stderr);
+    let epic_line = human_tree
+        .stdout
+        .lines()
+        .find(|line| line.contains(&epic))
+        .expect("epic line present in human tree");
+    assert!(
+        epic_line.contains(&ext_blocker),
+        "human tree must show external blocker on epic: {epic_line}"
+    );
+    assert!(
+        !epic_line.contains(&open_child),
+        "human tree must omit direct child blockers already counted in epic progress: {epic_line}"
+    );
 }
 
 #[test]
 fn close_checks_supersession_on_push_warning_and_rechecks_merged_blockers() {
     let sandbox = crate::sandbox();
-    let a = init_machine(&sandbox, "a");
+    let a = init_rust_only(&sandbox, "a");
     let b = Machine::new(&sandbox, "b");
     let taken = create(&a, &["Taken issue"]);
     let waiter_taken = create(&a, &["Waiter on taken"]);
@@ -337,7 +365,7 @@ fn search_matches_greek_final_sigma_and_defers_snippets_for_limited_hits() {
 #[test]
 fn prime_counts_batch_pending_attempt_once_and_tree_handles_diamond_chains() {
     let sandbox = crate::sandbox();
-    let m = init_machine(&sandbox, "batch");
+    let m = init_rust_only(&sandbox, "batch");
     let p1 = create(&m, &["Pending one"]);
     let p2 = create(&m, &["Pending two"]);
     m.bead(["sync"]).unwrap();
@@ -353,6 +381,15 @@ fn prime_counts_batch_pending_attempt_once_and_tree_handles_diamond_chains() {
         prime["anomalies"]["waiting_attempts"].as_i64(),
         Some(1),
         "one multi-issue pending attempt file must count as 1 waiting attempt: {prime:?}"
+    );
+    let prime_human = m.cmd(["prime"]).run();
+    assert_eq!(prime_human.returncode(), 0, "{}", prime_human.stderr);
+    assert!(
+        prime_human
+            .stdout
+            .contains("1 attempt(s) of this machine awaiting the remote"),
+        "prime summary text must match anomalies.waiting_attempts: {}",
+        prime_human.stdout
     );
 
     let m2 = init_machine(&sandbox, "diam");
