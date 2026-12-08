@@ -145,3 +145,42 @@ fn diff_sync_preserves_fallback_details_and_propagates_fatal_errors() {
     assert_eq!(fatal.returncode(), 1, "{}", fatal.stdout);
     assert_eq!(code(&fatal), "FORMAT_UNSUPPORTED");
 }
+
+#[test]
+fn diff_epic_includes_parent_removal_when_child_leaves_epic() {
+    let sandbox = crate::sandbox();
+    let a = machine(&sandbox, "a");
+    let epic_a = create(&a, &["Epic A", "-t", "epic"]);
+    let epic_b = create(&a, &["Epic B", "-t", "epic"]);
+    let child = create(&a, &["Reparented child", "--parent", &epic_a]);
+    let sub = create(&a, &["Sub-epic", "-t", "epic", "--parent", &epic_a]);
+    let grandchild = create(&a, &["Detached grandchild", "--parent", &sub]);
+
+    let baseline = a.bead(["diff", "--epic", &epic_a]).unwrap();
+    let cursor = baseline["cursor"].as_str().unwrap().to_owned();
+
+    a.bead(["update", &child, "--parent", &epic_b]).unwrap();
+    a.bead(["dep", "remove", &grandchild, &sub, "--type", "parent-child"])
+        .unwrap();
+
+    let delta = a
+        .bead(["diff", "--epic", &epic_a, "--since", &cursor])
+        .unwrap();
+    let events = delta["events"].as_array().unwrap();
+    let removed_issues: Vec<(&str, &str)> = events
+        .iter()
+        .filter_map(|e| Some((e["issue"].as_str()?, e["op"].as_str()?)))
+        .collect();
+    assert!(
+        removed_issues.contains(&(child.as_str(), "dep_remove")),
+        "moving child to another epic must surface its dep_remove in diff --epic A: {delta:?}"
+    );
+    assert!(
+        removed_issues.contains(&(grandchild.as_str(), "dep_remove")),
+        "detaching grandchild from sub-epic under A must surface dep_remove in diff --epic A: {delta:?}"
+    );
+    assert!(
+        !removed_issues.contains(&(child.as_str(), "dep_add")),
+        "reparenting into Epic B must not leak Epic B dep_add into diff --epic A: {delta:?}"
+    );
+}

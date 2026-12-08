@@ -216,13 +216,13 @@ $ bead show ow-3
   last worked on branch main (<COMMIT2>)
   closed on main at <COMMIT2> · merged into the default branch
   type bug · created <TIME> by seed · assignee codex:own-b-thread-0001@<MACHINE2>
-  prior claim: codex:own-b-thread-0001@<MACHINE2> (close by codex:own-b-thread-0001@<MACHINE2> at <TIME> on main)
+  prior claim: codex:own-b-thread-0001@<MACHINE2> (close by codex:own-b-thread-0001@<MACHINE2> at <TIME> on main): finished
   close_reason: finished
 2 events not yet published: bead sync
 exit 0
 
 $ bead show ow-3 --json
-[{"id": "ow-3", "uid": "<ID5>", "title": "Closed by its owner", "status": "closed", "priority": 2, "issue_type": "bug", "assignee": "codex:own-b-thread-0001@<MACHINE2>", "created_at": "<TIME>", "created_by": "seed", "updated_at": "<TIME>", "closed_at": "<TIME>", "close_reason": "finished", "dependencies": [], "dependents": [], "comments": [], "blocked": false, "origin": {"machine": "<MACHINE1>", "agent": "codex", "thread": "own-a-thread-0001", "where": {"branch": "main", "commit": "<COMMIT1>"}}, "where": {"branch": "main", "commit": "<COMMIT1>"}, "closed_on": {"branch": "main", "commit": "<COMMIT1>"}, "merged": true, "claim_history": [{"id": "<ID16>", "owner": "codex:own-b-thread-0001@<MACHINE2>", "machine": "<MACHINE2>", "agent": "codex", "thread": "own-b-thread-0001", "generation": 1, "since": "<TIME>", "mode": "online", "where": {"branch": "main", "commit": "<COMMIT1>"}, "ended": "<TIME>", "ended_by": "codex:own-b-thread-0001@<MACHINE2>", "how": "close"}]}]
+[{"id": "ow-3", "uid": "<ID5>", "title": "Closed by its owner", "status": "closed", "priority": 2, "issue_type": "bug", "assignee": "codex:own-b-thread-0001@<MACHINE2>", "created_at": "<TIME>", "created_by": "seed", "updated_at": "<TIME>", "closed_at": "<TIME>", "close_reason": "finished", "dependencies": [], "dependents": [], "comments": [], "blocked": false, "origin": {"machine": "<MACHINE1>", "agent": "codex", "thread": "own-a-thread-0001", "where": {"branch": "main", "commit": "<COMMIT1>"}}, "where": {"branch": "main", "commit": "<COMMIT1>"}, "closed_on": {"branch": "main", "commit": "<COMMIT1>"}, "merged": true, "claim_history": [{"id": "<ID16>", "owner": "codex:own-b-thread-0001@<MACHINE2>", "machine": "<MACHINE2>", "agent": "codex", "thread": "own-b-thread-0001", "generation": 1, "since": "<TIME>", "mode": "online", "where": {"branch": "main", "commit": "<COMMIT1>"}, "ended": "<TIME>", "ended_by": "codex:own-b-thread-0001@<MACHINE2>", "how": "close", "reason": "finished"}]}]
 exit 0
 
 $ bead show ow-4
@@ -230,13 +230,13 @@ $ bead show ow-4
   last worked on branch main (<COMMIT2>)
   closed on main at <COMMIT2> · merged into the default branch
   type task · created <TIME> by seed · assignee codex:own-a-thread-0001@<MACHINE1>
-  prior claim: codex:own-a-thread-0001@<MACHINE1> (close by codex:own-a-thread-0001@<MACHINE1> at <TIME> on main)
+  prior claim: codex:own-a-thread-0001@<MACHINE1> (close by codex:own-a-thread-0001@<MACHINE1> at <TIME> on main): closed over it
   close_reason: closed over it
 2 events not yet published: bead sync
 exit 0
 
 $ bead show ow-4 --json
-[{"id": "ow-4", "uid": "<ID6>", "title": "Offline claim lost", "status": "closed", "priority": 2, "issue_type": "task", "assignee": "codex:own-a-thread-0001@<MACHINE1>", "created_at": "<TIME>", "created_by": "seed", "updated_at": "<TIME>", "closed_at": "<TIME>", "close_reason": "closed over it", "dependencies": [], "dependents": [], "comments": [], "blocked": false, "origin": {"machine": "<MACHINE1>", "agent": "codex", "thread": "own-a-thread-0001", "where": {"branch": "main", "commit": "<COMMIT1>"}}, "where": {"branch": "main", "commit": "<COMMIT1>"}, "closed_on": {"branch": "main", "commit": "<COMMIT1>"}, "merged": true, "claim_history": [{"id": "<ID17>", "owner": "codex:own-a-thread-0001@<MACHINE1>", "machine": "<MACHINE1>", "agent": "codex", "thread": "own-a-thread-0001", "generation": 1, "since": "<TIME>", "mode": "online", "where": {"branch": "main", "commit": "<COMMIT1>"}, "ended": "<TIME>", "ended_by": "codex:own-a-thread-0001@<MACHINE1>", "how": "close"}]}]
+[{"id": "ow-4", "uid": "<ID6>", "title": "Offline claim lost", "status": "closed", "priority": 2, "issue_type": "task", "assignee": "codex:own-a-thread-0001@<MACHINE1>", "created_at": "<TIME>", "created_by": "seed", "updated_at": "<TIME>", "closed_at": "<TIME>", "close_reason": "closed over it", "dependencies": [], "dependents": [], "comments": [], "blocked": false, "origin": {"machine": "<MACHINE1>", "agent": "codex", "thread": "own-a-thread-0001", "where": {"branch": "main", "commit": "<COMMIT1>"}}, "where": {"branch": "main", "commit": "<COMMIT1>"}, "closed_on": {"branch": "main", "commit": "<COMMIT1>"}, "merged": true, "claim_history": [{"id": "<ID17>", "owner": "codex:own-a-thread-0001@<MACHINE1>", "machine": "<MACHINE1>", "agent": "codex", "thread": "own-a-thread-0001", "generation": 1, "since": "<TIME>", "mode": "online", "where": {"branch": "main", "commit": "<COMMIT1>"}, "ended": "<TIME>", "ended_by": "codex:own-a-thread-0001@<MACHINE1>", "how": "close", "reason": "closed over it"}]}]
 exit 0
 
 $ bead show ow-5
@@ -428,12 +428,12 @@ $ bead show ow-3
   last worked on branch main (<COMMIT2>)
   closed on main at <COMMIT2> · merged into the default branch
   type bug · created <TIME> by seed · assignee codex:own-b-thread-0001@<MACHINE2>
-  prior claim: codex:own-b-thread-0001@<MACHINE2> (close by codex:own-b-thread-0001@<MACHINE2> at <TIME> on main)
+  prior claim: codex:own-b-thread-0001@<MACHINE2> (close by codex:own-b-thread-0001@<MACHINE2> at <TIME> on main): finished
   close_reason: finished
 exit 0
 
 $ bead show ow-3 --json
-[{"id": "ow-3", "uid": "<ID5>", "title": "Closed by its owner", "status": "closed", "priority": 2, "issue_type": "bug", "assignee": "codex:own-b-thread-0001@<MACHINE2>", "created_at": "<TIME>", "created_by": "seed", "updated_at": "<TIME>", "closed_at": "<TIME>", "close_reason": "finished", "dependencies": [], "dependents": [], "comments": [], "blocked": false, "origin": {"machine": "<MACHINE1>", "agent": "codex", "thread": "own-a-thread-0001", "where": {"branch": "main", "commit": "<COMMIT1>"}}, "where": {"branch": "main", "commit": "<COMMIT1>"}, "closed_on": {"branch": "main", "commit": "<COMMIT1>"}, "merged": true, "claim_history": [{"id": "<ID16>", "owner": "codex:own-b-thread-0001@<MACHINE2>", "machine": "<MACHINE2>", "agent": "codex", "thread": "own-b-thread-0001", "generation": 1, "since": "<TIME>", "mode": "online", "where": {"branch": "main", "commit": "<COMMIT1>"}, "ended": "<TIME>", "ended_by": "codex:own-b-thread-0001@<MACHINE2>", "how": "close"}]}]
+[{"id": "ow-3", "uid": "<ID5>", "title": "Closed by its owner", "status": "closed", "priority": 2, "issue_type": "bug", "assignee": "codex:own-b-thread-0001@<MACHINE2>", "created_at": "<TIME>", "created_by": "seed", "updated_at": "<TIME>", "closed_at": "<TIME>", "close_reason": "finished", "dependencies": [], "dependents": [], "comments": [], "blocked": false, "origin": {"machine": "<MACHINE1>", "agent": "codex", "thread": "own-a-thread-0001", "where": {"branch": "main", "commit": "<COMMIT1>"}}, "where": {"branch": "main", "commit": "<COMMIT1>"}, "closed_on": {"branch": "main", "commit": "<COMMIT1>"}, "merged": true, "claim_history": [{"id": "<ID16>", "owner": "codex:own-b-thread-0001@<MACHINE2>", "machine": "<MACHINE2>", "agent": "codex", "thread": "own-b-thread-0001", "generation": 1, "since": "<TIME>", "mode": "online", "where": {"branch": "main", "commit": "<COMMIT1>"}, "ended": "<TIME>", "ended_by": "codex:own-b-thread-0001@<MACHINE2>", "how": "close", "reason": "finished"}]}]
 exit 0
 
 $ bead show ow-4
@@ -441,12 +441,12 @@ $ bead show ow-4
   last worked on branch main (<COMMIT2>)
   closed on main at <COMMIT2> · merged into the default branch
   type task · created <TIME> by seed · assignee codex:own-a-thread-0001@<MACHINE1>
-  prior claim: codex:own-a-thread-0001@<MACHINE1> (close by codex:own-a-thread-0001@<MACHINE1> at <TIME> on main)
+  prior claim: codex:own-a-thread-0001@<MACHINE1> (close by codex:own-a-thread-0001@<MACHINE1> at <TIME> on main): closed over it
   close_reason: closed over it
 exit 0
 
 $ bead show ow-4 --json
-[{"id": "ow-4", "uid": "<ID6>", "title": "Offline claim lost", "status": "closed", "priority": 2, "issue_type": "task", "assignee": "codex:own-a-thread-0001@<MACHINE1>", "created_at": "<TIME>", "created_by": "seed", "updated_at": "<TIME>", "closed_at": "<TIME>", "close_reason": "closed over it", "dependencies": [], "dependents": [], "comments": [], "blocked": false, "origin": {"machine": "<MACHINE1>", "agent": "codex", "thread": "own-a-thread-0001", "where": {"branch": "main", "commit": "<COMMIT1>"}}, "where": {"branch": "main", "commit": "<COMMIT1>"}, "closed_on": {"branch": "main", "commit": "<COMMIT1>"}, "merged": true, "claim_history": [{"id": "<ID17>", "owner": "codex:own-a-thread-0001@<MACHINE1>", "machine": "<MACHINE1>", "agent": "codex", "thread": "own-a-thread-0001", "generation": 1, "since": "<TIME>", "mode": "online", "where": {"branch": "main", "commit": "<COMMIT1>"}, "ended": "<TIME>", "ended_by": "codex:own-a-thread-0001@<MACHINE1>", "how": "close"}]}]
+[{"id": "ow-4", "uid": "<ID6>", "title": "Offline claim lost", "status": "closed", "priority": 2, "issue_type": "task", "assignee": "codex:own-a-thread-0001@<MACHINE1>", "created_at": "<TIME>", "created_by": "seed", "updated_at": "<TIME>", "closed_at": "<TIME>", "close_reason": "closed over it", "dependencies": [], "dependents": [], "comments": [], "blocked": false, "origin": {"machine": "<MACHINE1>", "agent": "codex", "thread": "own-a-thread-0001", "where": {"branch": "main", "commit": "<COMMIT1>"}}, "where": {"branch": "main", "commit": "<COMMIT1>"}, "closed_on": {"branch": "main", "commit": "<COMMIT1>"}, "merged": true, "claim_history": [{"id": "<ID17>", "owner": "codex:own-a-thread-0001@<MACHINE1>", "machine": "<MACHINE1>", "agent": "codex", "thread": "own-a-thread-0001", "generation": 1, "since": "<TIME>", "mode": "online", "where": {"branch": "main", "commit": "<COMMIT1>"}, "ended": "<TIME>", "ended_by": "codex:own-a-thread-0001@<MACHINE1>", "how": "close", "reason": "closed over it"}]}]
 exit 0
 
 $ bead show ow-5

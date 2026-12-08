@@ -119,8 +119,10 @@ pub(crate) fn publish_and_verify<T: HeldState>(
     };
     if !outcome.merged_remote() {
         let mut superseded = HashSet::new();
-        let mut need_local_check = false;
-        if !spec.tracked.is_empty() {
+        let has_work =
+            !spec.tracked.is_empty() || !spec.check_disputed.is_empty() || !spec.hydrate.is_empty();
+        let mut need_local_check = held.is_none() && has_work;
+        if !need_local_check && !spec.tracked.is_empty() {
             match held.as_ref().and_then(HeldState::local_state) {
                 Some(local) => {
                     for entry in &spec.tracked {

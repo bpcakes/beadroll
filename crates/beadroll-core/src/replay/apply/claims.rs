@@ -152,7 +152,7 @@ pub(super) fn close(c: &Ctx<'_>, issue: &mut Issue, ending: &Ending, kind: Endin
             let assignee = issue.get(Field::Assignee).cloned().unwrap_or(Value::Null);
             c.write(issue, Field::Assignee, assignee, &supersede);
         }
-        end_claim(c, issue, kind.op(), None);
+        end_claim(c, issue, kind.op(), reason);
     }
     if kind == EndingKind::Close {
         issue.provisional_claims.retain(|p| !c.k.saw_at(c.at, p.id));

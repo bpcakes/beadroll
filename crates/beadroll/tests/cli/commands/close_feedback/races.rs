@@ -372,3 +372,44 @@ fn close_detects_superseded_after_sibling_worktree_merge_and_unexchanged_push() 
         "push failure warning must still accompany superseded: {rows:?}"
     );
 }
+
+#[test]
+fn unclaimed_close_reports_status_conflict_after_sibling_sync_and_unexchanged_push() {
+    let sandbox = crate::sandbox();
+    let a = rust_machine(&sandbox, "a");
+    let b = Machine::new(&sandbox, "b");
+    let key = create(&a, &["Unclaimed conflict race"]);
+    b.bead(["sync"]).unwrap();
+    b.bead(["update", &key, "--status", "blocked"]).unwrap();
+
+    let gate = Gate::new(&sandbox, "unclaimed-close-sibling-merge");
+    let failpoint = format!(
+        "fetch.fetched@nth(1)={};publish.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip",
+        gate.action()
+    );
+    let (closed, met) = beside(
+        || {
+            a.cmd(["close", &key, "-r", "local close"])
+                .failpoints(&failpoint)
+                .run()
+        },
+        |finished| {
+            gate.meet(finished, || {
+                let pulled = a
+                    .cmd(["sync", "--json"])
+                    .failpoints(
+                        "publish.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip",
+                    )
+                    .run();
+                assert_eq!(pulled.returncode(), 1, "{}", pulled.stdout);
+            })
+        },
+    );
+    assert!(met.is_some(), "close never reached fetch.fetched gate");
+    closed.assert_ok();
+    assert!(
+        closed.stdout.contains("status has a concurrent conflict"),
+        "unclaimed close must report sibling-merged status conflict even on unexchanged push: {}",
+        closed.stdout
+    );
+}

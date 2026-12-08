@@ -32,7 +32,8 @@ fn show_surfaces_claim_history_and_reopen_reason_and_filters_comments() {
     );
     assert!(
         human.stdout.contains("blocked on schema check")
-            && human.stdout.contains("continuing after crash"),
+            && human.stdout.contains("continuing after crash")
+            && human.stdout.contains("initial fix"),
         "{}",
         human.stdout
     );
@@ -51,6 +52,7 @@ fn show_surfaces_claim_history_and_reopen_reason_and_filters_comments() {
         Some("continuing after crash")
     );
     assert_eq!(history[2]["how"].as_str(), Some("close"));
+    assert_eq!(history[2]["reason"].as_str(), Some("initial fix"));
     assert_eq!(
         full["reopen_reason"]["reason"].as_str(),
         Some("regression on empty input")
@@ -84,6 +86,23 @@ fn show_surfaces_claim_history_and_reopen_reason_and_filters_comments() {
     a.bead(["close", &key, "-r", "actually fixed"]);
     let reclosed = a.show(&key);
     assert!(reclosed.get("reopen_reason").is_none(), "{reclosed:?}");
+}
+
+#[test]
+fn show_preserves_delete_reason_in_claim_history() {
+    let sandbox = crate::sandbox();
+    let a = init_machine(&sandbox, "a");
+    let doomed = create(&a, &["Deleted handoff"]);
+    a.bead(["claim", &doomed]);
+    a.bead(["delete", &doomed, "-r", "superseded by redesign"]);
+    let deleted = a.show(&doomed);
+    let del_history = deleted["claim_history"].as_array().expect("claim_history");
+    assert_eq!(del_history.len(), 1, "{del_history:?}");
+    assert_eq!(del_history[0]["how"].as_str(), Some("delete"));
+    assert_eq!(
+        del_history[0]["reason"].as_str(),
+        Some("superseded by redesign")
+    );
 }
 
 #[test]

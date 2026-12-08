@@ -1,4 +1,6 @@
-use beadroll_test_support::{Json, Machine, Sandbox, git, json, json_line, parse_json, printed_id};
+use beadroll_test_support::{
+    Gate, Json, Machine, Sandbox, beside, git, json, json_line, parse_json, printed_id,
+};
 
 fn set_up(sandbox: &Sandbox) -> (Machine, Machine) {
     let a = Machine::new(sandbox, "a");
@@ -342,4 +344,51 @@ fn sync_after_remote_move_adopts_workspace_and_finalizes_against_it() {
         a.show(&local_id)["title"].as_str(),
         Some("offline before move")
     );
+}
+
+#[test]
+fn create_parent_silent_returns_post_collision_key_after_sibling_sync_and_unexchanged_push() {
+    let sandbox = crate::sandbox();
+    let a = crate::rust_only(&sandbox, "a");
+    let b = Machine::new(&sandbox, "b");
+    a.bead(["init", "--prefix", "ex"]);
+    let parent = printed_id(a.bead(["create", "Shared parent"]));
+    b.bead(["sync"]);
+
+    let b_child = printed_id(b.bead(["create", "Child from B", "--parent", &parent]));
+    assert_eq!(b_child, format!("{parent}.1"));
+
+    let gate = Gate::new(&sandbox, "create-parent-sibling-merge");
+    let failpoint = format!(
+        "fetch.fetched@nth(1)={};publish.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip",
+        gate.action()
+    );
+    let (created, met) = beside(
+        || {
+            a.cmd(["create", "Child from A", "--parent", &parent, "--silent"])
+                .failpoints(&failpoint)
+                .run()
+        },
+        |finished| {
+            gate.meet(finished, || {
+                let pulled = a
+                    .cmd(["sync", "--json"])
+                    .failpoints(
+                        "publish.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip",
+                    )
+                    .run();
+                assert_eq!(pulled.returncode(), 1, "{}", pulled.stdout);
+            })
+        },
+    );
+    assert!(met.is_some(), "create never reached fetch.fetched gate");
+    created.assert_ok();
+    let returned_key = created.stdout.lines().next().unwrap_or_default().trim();
+    assert_eq!(
+        returned_key,
+        format!("{parent}.2"),
+        "create --parent --silent must return post-collision key after sibling merge and unexchanged push: {}",
+        created.stdout
+    );
+    assert_eq!(a.show(returned_key)["title"].as_str(), Some("Child from A"));
 }

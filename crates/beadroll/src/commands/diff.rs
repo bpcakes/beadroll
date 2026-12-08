@@ -2,8 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 
 use beadroll_core::code::Code;
+use beadroll_core::event::PARENT_CHILD;
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Int, Value};
+use beadroll_core::op::Op;
 use beadroll_core::recap::{Window, decode_cursor, encode_cursor};
 use beadroll_core::snapshot::Snapshot;
 use beadroll_core::state::Issue;
@@ -77,7 +79,7 @@ pub(crate) fn diff(ctx: &Context<'_>, args: &DiffArgs) -> Result<Outcome, Failur
         let mut matched: Vec<&beadroll_core::journal::Event> = recap
             .events()
             .map(|se| se.event())
-            .filter(|event| in_scope(event, scope.as_ref()))
+            .filter(|event| in_scope(event, &st, scope.as_ref()))
             .collect();
         let limit_mode = if frontier.is_some() {
             DiffWindow::Bounded
@@ -130,14 +132,42 @@ pub(crate) fn diff(ctx: &Context<'_>, args: &DiffArgs) -> Result<Outcome, Failur
         .in_workspace(active_ws.into_adopted()))
 }
 
-fn in_scope(event: &beadroll_core::journal::Event, scope: Option<&BTreeSet<EventId>>) -> bool {
+fn in_scope(
+    event: &beadroll_core::journal::Event,
+    st: &beadroll_core::state::State,
+    scope: Option<&BTreeSet<EventId>>,
+) -> bool {
     let Some(scope) = scope else {
         return true;
     };
-    event
+    if event
         .issue()
         .and_then(EventId::parse)
         .is_some_and(|uid| scope.contains(&uid))
+    {
+        return true;
+    }
+    match event.op() {
+        Op::DepRemove { to, key, kind } if kind.as_deref().is_none_or(|k| k == PARENT_CHILD) => {
+            dep_target_in_scope(to.as_deref(), key.as_deref(), st, scope)
+        }
+        Op::DepAdd { to, kind, .. } if kind.as_deref() == Some(PARENT_CHILD) => {
+            dep_target_in_scope(Some(to.as_str()), None, st, scope)
+        }
+        _ => false,
+    }
+}
+
+fn dep_target_in_scope(
+    to: Option<&str>,
+    key: Option<&str>,
+    st: &beadroll_core::state::State,
+    scope: &BTreeSet<EventId>,
+) -> bool {
+    let target_uid = to
+        .and_then(|raw| EventId::parse(raw).or_else(|| st.resolve(raw).map(Issue::uid)))
+        .or_else(|| key.and_then(|raw| st.resolve(raw).map(Issue::uid)));
+    target_uid.is_some_and(|uid| scope.contains(&uid))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

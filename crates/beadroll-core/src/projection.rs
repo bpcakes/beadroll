@@ -27,7 +27,7 @@ pub use extension::Extension;
 pub use parts::decode_state;
 pub use writeback::Writeback;
 
-pub const ENCODING: u32 = 23;
+pub const ENCODING: u32 = 24;
 
 pub const COMPACTED: usize = 8;
 
