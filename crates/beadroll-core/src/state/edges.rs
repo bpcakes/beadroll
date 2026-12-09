@@ -1,5 +1,7 @@
+use std::borrow::Borrow;
 use std::cmp::Ordering;
 use std::fmt;
+use std::ops::Deref;
 use std::sync::Arc;
 
 use crate::id::EventId;
@@ -11,31 +13,79 @@ mod tags;
 
 pub use tags::DepTags;
 
+/// ```compile_fail,E0423
+/// let _ = beadroll_core::state::TargetText(Box::<str>::from("01a11621-e285-7398-ab1c-b9af4864eaa2"));
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TargetText(Box<str>);
+
+impl TargetText {
+    pub fn new(text: &str) -> Option<TargetText> {
+        EventId::parse(text)
+            .is_none()
+            .then(|| TargetText(text.into()))
+    }
+
+    pub(crate) fn from_string(text: String) -> Option<TargetText> {
+        EventId::parse(&text)
+            .is_none()
+            .then(|| TargetText(text.into_boxed_str()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Deref for TargetText {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for TargetText {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Borrow<str> for TargetText {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for TargetText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Target {
     Id(EventId),
-    Text(Box<str>),
+    Text(TargetText),
 }
 
 impl Target {
     pub fn of(text: &str) -> Target {
         match EventId::parse(text) {
             Some(id) => Target::Id(id),
-            None => Target::Text(text.into()),
+            None => Target::Text(TargetText(text.into())),
         }
     }
 
     pub(crate) fn from_string(text: String) -> Target {
         match EventId::parse(&text) {
             Some(id) => Target::Id(id),
-            None => Target::Text(text.into_boxed_str()),
+            None => Target::Text(TargetText(text.into_boxed_str())),
         }
     }
 
     pub(crate) fn text(text: String) -> Option<Target> {
-        EventId::parse(&text)
-            .is_none()
-            .then(|| Target::Text(text.into()))
+        TargetText::from_string(text).map(Target::Text)
     }
 
     pub fn id(&self) -> Option<EventId> {
@@ -64,8 +114,8 @@ impl Ord for Target {
         match (self, other) {
             (Target::Id(a), Target::Id(b)) => a.cmp(b),
             (Target::Text(a), Target::Text(b)) => a.cmp(b),
-            (Target::Id(a), Target::Text(b)) => a.to_string().as_str().cmp(b),
-            (Target::Text(a), Target::Id(b)) => (**a).cmp(b.to_string().as_str()),
+            (Target::Id(a), Target::Text(b)) => a.to_string().as_str().cmp(b.as_str()),
+            (Target::Text(a), Target::Id(b)) => a.as_str().cmp(b.to_string().as_str()),
         }
     }
 }
@@ -182,6 +232,15 @@ mod tests {
             assert_eq!(target.id().is_some(), typed, "{text:?}");
             assert_eq!(target.to_string(), text);
             assert_eq!(Target::text(text.to_owned()).is_some(), !typed, "{text:?}");
+            match TargetText::new(text) {
+                Some(plain) => {
+                    assert!(!typed, "{text:?}");
+                    assert_eq!(plain.as_str(), text);
+                    assert_eq!(&*plain, text);
+                    assert_eq!(plain.to_string(), text);
+                }
+                None => assert!(typed, "{text:?}"),
+            }
         }
     }
 

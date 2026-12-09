@@ -1,4 +1,6 @@
+use std::borrow::Borrow;
 use std::fmt;
+use std::ops::Deref;
 
 use crate::event::Field;
 use crate::id::EventId;
@@ -9,29 +11,70 @@ use crate::projection::Unreadable;
 use crate::projection::codec::{Reader, Writer};
 use crate::state::Target;
 
+/// ```compile_fail,E0423
+/// let _ = beadroll_core::history::UnknownOp(Box::<str>::from("set"));
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct UnknownOp(Box<str>);
+
+impl UnknownOp {
+    pub fn new(name: &str) -> Option<UnknownOp> {
+        OpName::from_name(name)
+            .is_none()
+            .then(|| UnknownOp(name.into()))
+    }
+
+    fn from_string(name: String) -> Option<UnknownOp> {
+        OpName::from_name(&name)
+            .is_none()
+            .then(|| UnknownOp(name.into_boxed_str()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Deref for UnknownOp {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for UnknownOp {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Borrow<str> for UnknownOp {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for UnknownOp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum HistoryOp {
     Known(OpName),
     Quarantined,
     Invalid,
-    Other(Box<str>),
+    Other(UnknownOp),
 }
 
 impl HistoryOp {
     pub fn of(name: &str) -> HistoryOp {
-        if let Some(op) = OpName::from_name(name) {
-            return HistoryOp::Known(op);
+        match OpName::from_name(name) {
+            Some(op) => HistoryOp::Known(op),
+            None => HistoryOp::Other(UnknownOp(name.into())),
         }
-        match name {
-            "quarantined" => HistoryOp::Quarantined,
-            "invalid" => HistoryOp::Invalid,
-            other => HistoryOp::Other(other.into()),
-        }
-    }
-
-    fn other(name: String) -> Option<HistoryOp> {
-        (OpName::from_name(&name).is_none() && !matches!(name.as_str(), "quarantined" | "invalid"))
-            .then(|| HistoryOp::Other(name.into_boxed_str()))
     }
 
     pub fn as_str(&self) -> &str {
@@ -39,7 +82,7 @@ impl HistoryOp {
             HistoryOp::Known(op) => op.as_str(),
             HistoryOp::Quarantined => "quarantined",
             HistoryOp::Invalid => "invalid",
-            HistoryOp::Other(name) => name,
+            HistoryOp::Other(name) => name.as_str(),
         }
     }
 
@@ -71,7 +114,9 @@ impl HistoryOp {
             at if at < OpName::ALL.len() => Ok(HistoryOp::Known(OpName::ALL[at])),
             Self::QUARANTINED_TAG => Ok(HistoryOp::Quarantined),
             Self::INVALID_TAG => Ok(HistoryOp::Invalid),
-            Self::OTHER_TAG => Self::other(r.text()?).ok_or(Unreadable("an operation")),
+            Self::OTHER_TAG => UnknownOp::from_string(r.text()?)
+                .map(HistoryOp::Other)
+                .ok_or(Unreadable("an operation")),
             _ => Err(Unreadable("an operation")),
         }
     }

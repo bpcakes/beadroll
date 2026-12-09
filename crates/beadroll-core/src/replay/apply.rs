@@ -265,7 +265,7 @@ fn dep_remove(
                 });
         }
     } else {
-        let to = to.cloned().unwrap_or_else(|| Target::Text(Box::from("")));
+        let to = to.cloned().unwrap_or_else(|| Target::of(""));
         issue.dep_tags.for_each_to(&to, |edge, tags| {
             if matches(&edge.kind) {
                 tags.retain(|tag, _| !c.k.saw_at(c.at, *tag));

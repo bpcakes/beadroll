@@ -35,7 +35,7 @@ fn entries() -> Vec<HistoryEntry> {
             agent: Some(String::new()),
             thread: None,
             name: None,
-            operation: HistoryOp::Other("archive".into()),
+            operation: HistoryOp::of("archive"),
             issue: Some(Target::of("ex-legacy")),
             branch: None,
             changed_fields: Vec::new(),
@@ -123,9 +123,76 @@ fn history_entries_preserve_typed_operations_fields_targets_and_actor_strings() 
     assert_eq!(rows[1].issue, Some(Target::of("ex-orphan")));
     assert_eq!(rows[1].takeover_of, Some(Target::Id(eid(1))));
 
-    assert_eq!(rows[2].operation, HistoryOp::Other("archive".into()));
+    assert_eq!(
+        rows[2].operation,
+        HistoryOp::Other(UnknownOp::new("archive").unwrap())
+    );
     assert_eq!(rows[2].operation.as_str(), "archive");
     assert_eq!(rows[2].operation.known(), None);
+    assert_eq!(from_cached(&cached(&rows)), Some(rows));
+}
+
+#[test]
+fn journal_stand_ins_stay_distinct_from_wire_quarantined_and_invalid_operations() {
+    for known in OpName::ALL {
+        assert_eq!(UnknownOp::new(known.as_str()), None);
+    }
+    for name in ["quarantined", "invalid", "archive"] {
+        let unknown = UnknownOp::new(name).unwrap();
+        assert_eq!(unknown.as_str(), name);
+        assert_eq!(&*unknown, name);
+        assert_eq!(unknown.to_string(), name);
+    }
+
+    let id = |n: u64| format!("0190{n:04x}-0000-7000-8000-{n:012x}");
+    let mut journal = Journal::new();
+    let event = |n: u64, deps: Vec<String>, op: &str, data: Value| {
+        Fields::new()
+            .with("v", 1)
+            .with("id", id(n))
+            .with("replica", "aa000001")
+            .with("deps", deps)
+            .with("op", op)
+            .with("data", data)
+            .into_value()
+    };
+    for record in [
+        event(
+            1,
+            Vec::new(),
+            "init",
+            Fields::new().with("prefix", "a").into_value(),
+        ),
+        event(
+            1,
+            Vec::new(),
+            "init",
+            Fields::new().with("prefix", "b").into_value(),
+        ),
+        event(2, vec![id(1)], "set", Value::from(1)),
+        event(3, vec![id(2)], "quarantined", Value::from(Object::new())),
+        event(4, vec![id(3)], "invalid", Value::from(Object::new())),
+    ] {
+        journal.add(record, "aa000001", "seg", JournalOrder::Sequenced);
+    }
+    let settled = journal.settled_view();
+    let rows: Vec<HistoryEntry> = settled.events().values().map(HistoryEntry::from).collect();
+    assert_eq!(rows.len(), 4);
+
+    assert_eq!(rows[0].operation, HistoryOp::Quarantined);
+    assert_eq!(rows[1].operation, HistoryOp::Invalid);
+    assert_eq!(
+        rows[2].operation,
+        HistoryOp::Other(UnknownOp::new("quarantined").unwrap())
+    );
+    assert_eq!(
+        rows[3].operation,
+        HistoryOp::Other(UnknownOp::new("invalid").unwrap())
+    );
+    assert_ne!(rows[2].operation, HistoryOp::Quarantined);
+    assert_ne!(rows[3].operation, HistoryOp::Invalid);
+    assert_eq!(rows[2].operation.as_str(), "quarantined");
+    assert_eq!(rows[3].operation.as_str(), "invalid");
     assert_eq!(from_cached(&cached(&rows)), Some(rows));
 }
 
@@ -190,42 +257,30 @@ fn non_canonical_or_out_of_range_history_tags_are_no_cache() {
         from_cached(&write_raw_entry(HistoryOp::OTHER_TAG + 1, None, None, None)),
         None
     );
-    assert_eq!(
-        from_cached(&write_raw_entry(
-            HistoryOp::OTHER_TAG,
-            Some("set"),
-            None,
+    for known in OpName::ALL {
+        assert_eq!(
+            from_cached(&write_raw_entry(
+                HistoryOp::OTHER_TAG,
+                Some(known.as_str()),
+                None,
+                None
+            )),
             None
-        )),
-        None
-    );
-    assert_eq!(
-        from_cached(&write_raw_entry(
+        );
+    }
+    for unknown in ["quarantined", "invalid", "archive"] {
+        let decoded = from_cached(&write_raw_entry(
             HistoryOp::OTHER_TAG,
-            Some("quarantined"),
+            Some(unknown),
             None,
-            None
-        )),
-        None
-    );
-    assert_eq!(
-        from_cached(&write_raw_entry(
-            HistoryOp::OTHER_TAG,
-            Some("invalid"),
             None,
-            None
-        )),
-        None
-    );
-    assert!(
-        from_cached(&write_raw_entry(
-            HistoryOp::OTHER_TAG,
-            Some("archive"),
-            None,
-            None
         ))
-        .is_some()
-    );
+        .unwrap();
+        assert_eq!(
+            decoded[0].operation,
+            HistoryOp::Other(UnknownOp::new(unknown).unwrap())
+        );
+    }
     assert_eq!(
         from_cached(&write_raw_entry(0, None, Some(Field::ALL.len()), None)),
         None
