@@ -1,14 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Doing, Names, dangling_type};
+use super::{Doing, Names};
 use crate::event::{Field, REGISTERS};
 use crate::id::EventId;
 use crate::json::{Fields, Int, Object, Value};
 use crate::key::child_number;
 use crate::op::Create;
 use crate::state::{
-    Comment, DepTags, Edge, IdMap, IdSet, Issue, KeySpace, Knowledge, Meta, Origin, Rename, Stamps,
-    State, Target, VecMap, awaited,
+    Comment, Dangling, DepTags, Edge, IdMap, IdSet, Issue, KeySpace, Knowledge, Meta, Origin,
+    Register, Rename, Stamps, State, StatusEntry, Target, VecMap, awaited,
 };
 use crate::time::event_time;
 
@@ -43,8 +43,9 @@ pub(super) fn create(
     let mut issue = new_issue(event, create, key.clone(), who, when);
     st.by_key.insert(key.clone(), eid);
     for dep in std::mem::take(&mut issue.dangling) {
-        let target = (awaited(&dep))
-            .and_then(|named| st.by_key.get(named))
+        let target = st
+            .by_key
+            .get(awaited(&dep))
             .filter(|target| **target != eid);
         match target {
             Some(target) => bind(k, names, &mut issue, &dep, *target),
@@ -55,7 +56,7 @@ pub(super) fn create(
         let Some(other) = st.issues.get_mut(&uid) else {
             continue;
         };
-        if let Some(dep) = st.awaiting.take(other, number) {
+        if let Some(dep) = st.awaiting.take(other, number).cloned() {
             bind(k, names, other, &dep, eid);
             other.texts_changed();
         }
@@ -111,15 +112,15 @@ fn new_issue(event: &Doing<'_>, create: &Create, key: String, who: &str, when: &
     let mut reg = VecMap::default();
     for field in REGISTERS {
         if let Some(value) = given(field) {
-            reg.insert(field, IdMap::of(eid, value));
+            reg.insert(field, Register::Value(IdMap::of(eid, value)));
         }
     }
-    let open = Value::from("open");
-    let mut status = Fields::new().with("status", given(Field::Status).unwrap_or(open));
-    for field in [Field::ClosedAt, Field::CloseReason] {
-        status.set_some(field.name(), given(field));
-    }
-    reg.insert(Field::Status, IdMap::of(eid, status.into_value()));
+    let status = StatusEntry {
+        status: given(Field::Status).unwrap_or_else(|| Value::from("open")),
+        closed_at: given(Field::ClosedAt),
+        close_reason: given(Field::CloseReason),
+    };
+    reg.insert(Field::Status, Register::Status(IdMap::of(eid, status)));
     Issue {
         uid: eid,
         key,
@@ -159,11 +160,11 @@ fn imported_comment(comment: &Object) -> Comment {
     Comment::Imported(members.into_object())
 }
 
-fn bind(k: &Knowledge, names: &Names, issue: &mut Issue, dep: &Value, target: EventId) {
+fn bind(k: &Knowledge, names: &Names, issue: &mut Issue, dep: &Dangling, target: EventId) {
     let uid = issue.uid;
-    let kind = dangling_type(dep);
+    let kind = dep.kind();
     let to = Target::Id(target);
-    let removals = [(to.clone(), Some(kind.clone())), (to, None)];
+    let removals = [(to.clone(), Some(kind.to_owned())), (to, None)];
     let taken_back = removals
         .iter()
         .filter_map(|removed| issue.retracted.get(removed))
@@ -176,13 +177,14 @@ fn bind(k: &Knowledge, names: &Names, issue: &mut Issue, dep: &Value, target: Ev
     let mut meta = Fields::new()
         .with("created_at", event_time(uid.millis()))
         .with("created_by", creator);
-    for name in ["created_at", "created_by", "metadata", "thread_id"] {
-        meta.set_some(name, dep.get(name).cloned());
-    }
+    meta.set_some("created_at", dep.created_at().cloned())
+        .set_some("created_by", dep.created_by().cloned())
+        .set_some("metadata", dep.metadata().cloned())
+        .set_some("thread_id", dep.thread_id().cloned());
     let meta = meta.into_object();
     let edge = Edge {
         to: Target::Id(target),
-        kind: names.of(&kind),
+        kind: names.of(kind),
     };
     issue
         .dep_tags

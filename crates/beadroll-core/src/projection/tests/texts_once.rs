@@ -69,7 +69,12 @@ fn a_long_text_is_held_once_and_written_once() {
     let mut records = created(Some(Value::from(text.as_str())));
     let state = replayed(&records);
     let issue = state.issue(EventId::parse(&id(2)).unwrap()).unwrap();
-    let register = issue.registers().get(&Field::Description).unwrap();
+    let register = issue
+        .registers()
+        .get(&Field::Description)
+        .unwrap()
+        .as_values()
+        .unwrap();
     assert_eq!(
         register.last().map(|(_, value)| value),
         issue.field(Field::Description)

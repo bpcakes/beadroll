@@ -147,21 +147,10 @@ impl State {
                 .with("thread_id", member("thread_id", Value::from("")))
                 .into_object()
         });
-        let dangling = issue.dangling().iter().map(|dep| {
-            let mut dep = dep.as_object().cloned().unwrap_or_default();
-            dep.insert("issue_id".into(), Value::from(issue.key()));
-            for (name, default) in [
-                ("created_at", Value::Null),
-                ("created_by", Value::Null),
-                ("metadata", Value::from("{}")),
-                ("thread_id", Value::from("")),
-            ] {
-                if !dep.contains_key(name) {
-                    dep.insert(name.into(), default);
-                }
-            }
-            dep
-        });
+        let dangling = issue
+            .dangling()
+            .iter()
+            .map(|dep| dep.to_exported_object(issue.key()));
         let mut dependencies: Vec<Object> = deps.chain(dangling).collect();
         dependencies.sort_by_key(|dep| {
             let text = |name: &str| {

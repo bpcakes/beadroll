@@ -192,20 +192,27 @@ fn write_tracked(ws: &Workspace, remote: Option<&OsStr>, id: WorkspaceId) -> Res
         let args: Vec<&OsStr> = Fact::Toplevel.args().iter().map(OsStr::new).collect();
         return Err(settings.fact(Fact::Toplevel)?.failed(&args).into());
     };
-    let workspace = match ws.config.get("workspace") {
-        Some(value) if value.truthy() => value.clone(),
-        _ if id == WorkspaceId::Keep => Value::from(ws.id.as_str()),
-        _ if settings.var("BEAD_WORKSPACE").is_some() => Value::from(ws.id.as_str()),
-        _ => Value::from(uuid7(&settings.clock)),
+    let workspace = match ws.config.workspace() {
+        Some(existing) => existing.to_owned(),
+        None if id == WorkspaceId::Keep => ws.id.clone(),
+        None if settings.var("BEAD_WORKSPACE").is_some() => ws.id.clone(),
+        None => uuid7(&settings.clock),
     };
-    let mut config = Fields::from_object(ws.config.clone()).with("workspace", workspace);
+    let mut config = ws.config.clone();
+    config
+        .set_workspace(workspace)
+        .map_err(|error| beadroll_store::Error::Config(error.message(".beadroll.json")))?;
     if let Some(remote) = remote {
-        config.set("remote", text(remote)?);
-    } else if let Some(Value::Str(remote)) = ws.config.get("remote").filter(|r| r.truthy()) {
+        config
+            .set_remote(text(remote)?)
+            .map_err(|error| beadroll_store::Error::Config(error.message(".beadroll.json")))?;
+    } else if let Some(remote) = ws.config.remote() {
         let kept = without_password(OsStr::new(remote)).0;
-        config.set("remote", text(&kept)?);
+        config
+            .set_remote(text(&kept)?)
+            .map_err(|error| beadroll_store::Error::Config(error.message(".beadroll.json")))?;
     }
-    let mut body = json::write(&config.into_value(), Format::INDENTED)?;
+    let mut body = json::write(&Value::from(config), Format::INDENTED)?;
     body.push('\n');
     write_atomic(
         &Path::new(&top).join(".beadroll.json"),

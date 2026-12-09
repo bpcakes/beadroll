@@ -132,6 +132,10 @@ impl<V> IdMap<V> {
         self.0.is_empty()
     }
 
+    pub(crate) fn slice(&self) -> &[(EventId, V)] {
+        &self.0
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (&EventId, &V)> {
         self.0.iter().map(|(k, v)| (k, v))
     }

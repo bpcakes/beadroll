@@ -4,14 +4,13 @@ mod relative_names {
     use std::os::unix::ffi::OsStrExt as _;
     use std::path::{Path, PathBuf};
 
-    use beadroll_core::json::Object;
-    use beadroll_store::{Workspace, relative, relative_name};
+    use beadroll_store::{Configuration, Workspace, relative, relative_name};
 
     #[test]
     fn a_name_is_the_one_relative_gives_however_the_path_is_spelled() {
         let home = tempfile::tempdir().unwrap();
         let settings = crate::settings(home.path(), &[]);
-        let ws = Workspace::new(settings, "names", None, None, Object::new()).unwrap();
+        let ws = Workspace::new(settings, "names", None, None, Configuration::default()).unwrap();
         let dir = ws.dir.clone();
         let text = |path: &Path| path.to_string_lossy().into_owned();
         let cleaned = |path: &Path| text(path.strip_prefix(&ws.dir).unwrap_or(path));

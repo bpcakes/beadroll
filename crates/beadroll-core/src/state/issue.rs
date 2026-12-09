@@ -2,8 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock};
 
 use super::claim::{Claim, Ended, EndedClaim, LostClaim, Provisional, Stale, Unconfirmed};
+use super::dangling::Dangling;
 use super::edges::{DepTags, Deps, Target};
-use super::small::{IdMap, IdSet, VecMap};
+use super::register::{Register, StatusEntry};
+use super::small::{IdSet, VecMap};
 use super::texts::{Texts, is_text};
 use crate::event::Field;
 use crate::id::EventId;
@@ -17,13 +19,13 @@ pub struct Issue {
     pub(crate) uid: EventId,
     pub(crate) key: String,
     pub(crate) stamps: Stamps,
-    pub(crate) reg: VecMap<Field, IdMap<Value>>,
+    pub(crate) reg: VecMap<Field, Register>,
     pub(crate) label_tags: VecMap<String, IdSet>,
     pub(crate) dep_tags: DepTags,
     pub(crate) labels: BTreeSet<String>,
     pub(crate) comments: Vec<Comment>,
     pub(crate) extra: Option<Box<Object>>,
-    pub(crate) dangling: Vec<Value>,
+    pub(crate) dangling: Vec<Dangling>,
     pub(crate) retracted: BTreeMap<(Target, Option<String>), IdSet>,
     pub(crate) claim: Option<Box<Claim>>,
     pub(crate) claim_generation: Int,
@@ -110,13 +112,20 @@ impl Issue {
             Field::CreatedAt => return Some(&self.stamps.created_at),
             Field::CreatedBy => return Some(&self.stamps.created_by),
             Field::UpdatedAt => return Some(&self.stamps.updated_at),
-            Field::Status => return self.status_member("status"),
-            Field::ClosedAt | Field::CloseReason if !self.stamps.own(field) => {
-                return self.status_member(field.name());
+            Field::Status => return self.last_status().map(|entry| &entry.status),
+            Field::ClosedAt if !self.stamps.own(field) => {
+                return self
+                    .last_status()
+                    .and_then(|entry| entry.closed_at.as_ref());
+            }
+            Field::CloseReason if !self.stamps.own(field) => {
+                return self
+                    .last_status()
+                    .and_then(|entry| entry.close_reason.as_ref());
             }
             _ => {}
         }
-        let Some(register) = self.reg.get(&field) else {
+        let Some(Register::Value(register)) = self.reg.get(&field) else {
             return default(field);
         };
         let (id, value) = register.last()?;
@@ -124,8 +133,12 @@ impl Issue {
         (*value != Value::Null || created).then_some(value)
     }
 
-    fn status_member(&self, name: &str) -> Option<&Value> {
-        self.reg.get(&Field::Status)?.last()?.1.get(name)
+    fn last_status(&self) -> Option<&StatusEntry> {
+        self.reg
+            .get(&Field::Status)?
+            .as_status()?
+            .last()
+            .map(|(_, entry)| entry)
     }
 
     pub(crate) fn get(&self, field: Field) -> Option<&Value> {
@@ -154,7 +167,7 @@ impl Issue {
             .unwrap_or_else(|| IntegerField::from(2))
     }
 
-    pub(crate) fn registers(&self) -> &VecMap<Field, IdMap<Value>> {
+    pub(crate) fn registers(&self) -> &VecMap<Field, Register> {
         &self.reg
     }
 
@@ -189,7 +202,7 @@ impl Issue {
         self.extra.get_or_insert_with(Box::default)
     }
 
-    pub fn dangling(&self) -> &[Value] {
+    pub fn dangling(&self) -> &[Dangling] {
         &self.dangling
     }
 

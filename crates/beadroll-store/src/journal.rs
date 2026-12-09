@@ -597,7 +597,14 @@ mod tests {
 
     fn pending_workspace(home: &Path) -> Workspace {
         let settings = Arc::new(crate::Settings::at_home(home, None));
-        let ws = Workspace::new(settings, "store", None, None, Object::new()).unwrap();
+        let ws = Workspace::new(
+            settings,
+            "store",
+            None,
+            None,
+            crate::Configuration::default(),
+        )
+        .unwrap();
         std::fs::create_dir_all(pending_dir(&ws)).unwrap();
         ws
     }

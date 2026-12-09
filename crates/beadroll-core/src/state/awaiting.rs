@@ -1,10 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::id::EventId;
-use crate::json::Value;
 use crate::work::{Work, tally};
 
-use super::Issue;
+use super::{Dangling, Issue};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct AwaitedEntry {
@@ -25,16 +24,12 @@ pub(crate) struct ListedAwaited {
 pub(crate) struct Awaiting {
     entries: BTreeSet<AwaitedEntry>,
     numbers: BTreeMap<EventId, Vec<usize>>,
-    unsettled: Vec<EventId>,
+    unsettled: BTreeMap<EventId, BTreeSet<usize>>,
 }
 
-pub(crate) fn named(dep: &Value) -> Option<&str> {
+pub(crate) fn named(dep: &Dangling) -> &str {
     tally(Work::Waiting, 1);
-    dep.get("depends_on_id").and_then(Value::as_str)
-}
-
-fn taken(dep: &Value) -> bool {
-    matches!(dep, Value::Null)
+    dep.depends_on_id()
 }
 
 fn place(numbers: &BTreeMap<EventId, Vec<usize>>, uid: EventId, number: usize) -> Option<usize> {
@@ -55,13 +50,11 @@ impl Awaiting {
             return;
         }
         for (number, dep) in issue.dangling.iter().enumerate() {
-            if let Some(key) = named(dep) {
-                self.entries.insert(AwaitedEntry {
-                    key: key.to_owned(),
-                    uid: issue.uid,
-                    number,
-                });
-            }
+            self.entries.insert(AwaitedEntry {
+                key: named(dep).to_owned(),
+                uid: issue.uid,
+                number,
+            });
         }
         (self.numbers).insert(issue.uid, (0..issue.dangling.len()).collect());
     }
@@ -112,14 +105,11 @@ impl Awaiting {
         arrived
     }
 
-    pub(crate) fn retract(
-        &mut self,
-        issue: &mut Issue,
-        key: &str,
-        chosen: impl Fn(&Value) -> bool,
-    ) {
+    pub(crate) fn retract(&mut self, issue: &Issue, key: &str, chosen: impl Fn(&Dangling) -> bool) {
         let Awaiting {
-            entries, numbers, ..
+            entries,
+            numbers,
+            unsettled,
         } = self;
         let range = AwaitedEntry {
             key: key.to_owned(),
@@ -133,6 +123,7 @@ impl Awaiting {
         let retracted: Vec<usize> = (entries.extract_if(range, |entry| {
             tally(Work::Waiting, 1);
             (place(numbers, entry.uid, entry.number))
+                .filter(|at| !unsettled.get(&entry.uid).is_some_and(|t| t.contains(at)))
                 .and_then(|at| issue.dangling.get(at))
                 .is_some_and(&chosen)
         }))
@@ -143,18 +134,17 @@ impl Awaiting {
         }
     }
 
-    pub(crate) fn take(&mut self, issue: &mut Issue, number: usize) -> Option<Value> {
+    pub(crate) fn take<'a>(&mut self, issue: &'a Issue, number: usize) -> Option<&'a Dangling> {
         let at = place(&self.numbers, issue.uid, number)?;
-        let slot = issue.dangling.get_mut(at).filter(|dep| !taken(dep))?;
-        self.unsettled.push(issue.uid);
-        Some(std::mem::replace(slot, Value::Null))
+        let dep = issue.dangling.get(at)?;
+        if !self.unsettled.entry(issue.uid).or_default().insert(at) {
+            return None;
+        }
+        Some(dep)
     }
 
     pub(crate) fn settle(&mut self, issues: &mut super::Issues) {
-        let mut unsettled = std::mem::take(&mut self.unsettled);
-        unsettled.sort_unstable();
-        unsettled.dedup();
-        for uid in unsettled {
+        for (uid, taken_slots) in std::mem::take(&mut self.unsettled) {
             let Some(issue) = issues.get_mut(&uid) else {
                 continue;
             };
@@ -162,7 +152,7 @@ impl Awaiting {
             if let Some(numbers) = self.numbers.get_mut(&uid) {
                 let mut at = 0;
                 numbers.retain(|_| {
-                    let kept = issue.dangling.get(at).is_some_and(|dep| !taken(dep));
+                    let kept = !taken_slots.contains(&at);
                     at += 1;
                     kept
                 });
@@ -170,8 +160,25 @@ impl Awaiting {
                     self.numbers.remove(&uid);
                 }
             }
-            issue.dangling.retain(|dep| !taken(dep));
+            let mut at = 0;
+            issue.dangling.retain(|_| {
+                let kept = !taken_slots.contains(&at);
+                at += 1;
+                kept
+            });
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_taken(&self, uid: EventId, at: usize) -> bool {
+        self.unsettled
+            .get(&uid)
+            .is_some_and(|taken| taken.contains(&at))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_unsettled(&self) -> bool {
+        !self.unsettled.is_empty()
     }
 
     #[cfg(test)]
@@ -182,10 +189,13 @@ impl Awaiting {
         let mut listed: Vec<ListedAwaited> = (self.entries.iter())
             .map(|entry| {
                 let at = place(&self.numbers, entry.uid, entry.number).filter(|at| {
+                    if self.is_taken(entry.uid, *at) {
+                        return false;
+                    }
                     let dep = issues
                         .get(&entry.uid)
                         .and_then(|issue| issue.dangling.get(*at));
-                    dep.and_then(named) == Some(entry.key.as_str())
+                    dep.map(named) == Some(entry.key.as_str())
                 });
                 ListedAwaited {
                     key: entry.key.clone(),

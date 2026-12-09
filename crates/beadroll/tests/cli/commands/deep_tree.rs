@@ -3,7 +3,6 @@ use std::ffi::OsString;
 use std::process::Command;
 use std::sync::Arc;
 
-use beadroll_core::json::Object;
 use beadroll_store::{Settings, Workspace, append_events};
 use beadroll_test_support::{Json, Run, json, parse_json};
 
@@ -67,7 +66,14 @@ fn deep_valid_dependency_tree_does_not_overflow() {
     )
     .unwrap();
     let id = "deep-tree";
-    let workspace = Workspace::new(Arc::new(settings), id, None, None, Object::new()).unwrap();
+    let workspace = Workspace::new(
+        Arc::new(settings),
+        id,
+        None,
+        None,
+        beadroll_store::Configuration::default(),
+    )
+    .unwrap();
     let mut chain = Chain::default();
     chain.emit("init", None, json!({"prefix": "ex"}));
     let issue_ids: Vec<String> = (0..1100)

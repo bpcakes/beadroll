@@ -162,7 +162,7 @@ fn collect<'a>(ctx: &Context<'_>, projection: &'a Projection) -> Result<Info<'a>
     let remote_id = remote_id_value(ws, &endpoint)?;
     let workspace_source = if ws.settings.var("BEAD_WORKSPACE").is_some() {
         "BEAD_WORKSPACE"
-    } else if ws.config.get("workspace").is_some_and(Value::truthy) {
+    } else if ws.config.workspace().is_some() {
         "tracked .beadroll.json"
     } else if ws.origin.is_some() {
         "origin url"

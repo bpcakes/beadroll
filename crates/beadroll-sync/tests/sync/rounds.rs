@@ -7,7 +7,6 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use beadroll_core::json::Object;
 use beadroll_store::{Endpoint, PublicationState, Workspace, glob_ending, pending_files};
 use beadroll_sync::{Error, Mode, ROUNDS, synchronise};
 use beadroll_test_support::{Machine, executable, git, git_on_path, shell_quoted};
@@ -203,7 +202,7 @@ fn adoption_is_only_considered_on_the_first_round() {
         "url-derived-id",
         None,
         Some(sandbox.origin().as_os_str().to_owned()),
-        Object::new(),
+        beadroll_store::Configuration::default(),
     )
     .unwrap();
     ws.derived = Some(ws.id.clone());

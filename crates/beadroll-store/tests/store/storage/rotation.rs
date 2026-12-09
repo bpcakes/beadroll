@@ -1,5 +1,4 @@
-use beadroll_core::json::Object;
-use beadroll_store::{Workspace, active_segment, append_events, encode_events};
+use beadroll_store::{Configuration, Workspace, active_segment, append_events, encode_events};
 use beadroll_test_support::events::{Event, id};
 use beadroll_test_support::json;
 
@@ -12,7 +11,7 @@ fn rotation_accepts_the_last_number_and_refuses_exhaustion_without_writing() {
             "rotation",
             None,
             None,
-            Object::new(),
+            Configuration::default(),
         )
         .unwrap();
         let folder = ws.events_dir.join("a");
@@ -59,7 +58,7 @@ fn a_rotation_whose_name_would_sort_before_the_last_is_refused_without_writing()
             "rotation",
             None,
             None,
-            Object::new(),
+            Configuration::default(),
         )
         .unwrap()
     };
@@ -99,7 +98,7 @@ fn a_bare_jsonl_file_is_never_appended_to() {
         "rotation",
         None,
         None,
-        Object::new(),
+        Configuration::default(),
     )
     .unwrap();
     let folder = ws.events_dir.join("a");

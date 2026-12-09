@@ -3,10 +3,12 @@ pub(crate) mod asked;
 mod awaiting;
 mod capabilities;
 mod claim;
+pub(crate) mod dangling;
 mod edges;
 mod hydrated;
 mod issue;
 mod issues;
+mod register;
 mod runs;
 mod seen;
 mod small;
@@ -33,11 +35,13 @@ pub use capabilities::{FullKnowledge, HydratedState, KnowledgeScope, MissingText
 pub use claim::{
     Claim, ClaimEnding, Ended, EndedClaim, LostClaim, Provisional, Stale, Unconfirmed,
 };
+pub use dangling::Dangling;
 pub use edges::{DepTags, Deps, Edge, Meta, Target, TargetText};
 pub use hydrated::HydratedIssue;
 pub use issue::{Comment, Issue};
 pub(crate) use issue::{Origin, Stamps};
 pub(crate) use issues::Issues;
+pub use register::{Register, RegisterIds, StatusEntry};
 pub(crate) use runs::Runs;
 #[cfg(test)]
 pub(crate) use runs::used;
@@ -301,7 +305,7 @@ impl State {
         let mut taken: std::collections::HashSet<&str> =
             self.by_key.keys().map(String::as_str).collect();
         for issue in self.issues.values() {
-            taken.extend(issue.dangling.iter().filter_map(awaited));
+            taken.extend(issue.dangling.iter().map(awaited));
         }
         tally(Work::Key, taken.len());
         taken

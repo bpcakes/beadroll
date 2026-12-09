@@ -2,7 +2,7 @@ mod dependents;
 mod details;
 mod types;
 
-use crate::event::{BLOCKS, EXPORT_FIELDS, Field};
+use crate::event::{EXPORT_FIELDS, Field};
 use crate::json::Value;
 use crate::state::{Comment, Edge, HydratedIssue, Issue, State};
 use crate::text::str_of;
@@ -246,14 +246,7 @@ fn unresolved(issue: &Issue) -> Vec<UnresolvedDependency> {
     let unresolved: std::collections::BTreeSet<(String, String)> = issue
         .dangling()
         .iter()
-        .map(|dep| {
-            let key = dep.get("depends_on_id").map(str_of).unwrap_or_default();
-            let kind = dep
-                .get("type")
-                .filter(|kind| kind.truthy())
-                .map_or_else(|| BLOCKS.to_owned(), str_of);
-            (key, kind)
-        })
+        .map(|dep| (dep.depends_on_id().to_owned(), dep.kind().to_owned()))
         .collect();
     unresolved
         .into_iter()

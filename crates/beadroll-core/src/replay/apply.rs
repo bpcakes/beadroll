@@ -14,10 +14,9 @@ use crate::json::{Fields, Object, Value};
 use crate::op::{Op, OpName};
 use crate::replay::apply::claims::EndingKind;
 use crate::state::{
-    Awaiting, Comment, Edge, IdMap, IdSet, Integrity, Issue, KeySpace, Knowledge, Meta, Runs,
-    Stale, State, Target,
+    Awaiting, Comment, Edge, IdMap, IdSet, Integrity, Issue, KeySpace, Knowledge, Meta, Register,
+    Runs, Stale, State, StatusEntry, Target,
 };
-use crate::text::str_of;
 
 pub(super) const CLAIM_GENERATION_EXHAUSTED: &str = "claim generation is beyond what bead counts";
 
@@ -252,8 +251,7 @@ fn dep_remove(
 ) -> bool {
     let matches = |kind: &str| wanted.is_none_or(|wanted| wanted == kind);
     if let Some(key) = key.filter(|key| !key.is_empty()) {
-        ctx.awaiting
-            .retract(issue, key, |dep| matches(&dangling_type(dep)));
+        ctx.awaiting.retract(issue, key, |dep| matches(dep.kind()));
         ctx.runs.forget(key);
         if let Some(bound) = ctx.by_key.get(key).filter(|_| c.k.saw_at(c.at, c.uid)) {
             issue
@@ -310,54 +308,64 @@ fn label(c: &Ctx<'_>, issue: &mut Issue, labels: &[String], how: Labels) -> bool
     true
 }
 
-fn dangling_type(dep: &Value) -> String {
-    dep.get("type")
-        .filter(|kind| kind.truthy())
-        .map_or_else(|| BLOCKS.to_owned(), str_of)
+fn write_entry<V>(
+    k: &Knowledge,
+    tags: &mut IdMap<V>,
+    (at, eid): (usize, EventId),
+    value: V,
+    supersede: &[EventId],
+) {
+    tags.retain(|old, _| !(supersede.contains(old) || k.saw_at(at, *old)));
+    tags.insert(eid, value);
 }
 
 fn write_register(
     k: &Knowledge,
     issue: &mut Issue,
     field: Field,
-    (at, eid): (usize, EventId),
+    stamp: (usize, EventId),
     value: Value,
     supersede: &[EventId],
 ) {
-    let register = issue.reg.get_or_insert_with(field, IdMap::default);
-    register.retain(|old, _| !(supersede.contains(old) || k.saw_at(at, *old)));
-    register.insert(eid, value);
-    match field {
-        Field::Status => {
-            issue.stamps.wrote(Field::ClosedAt, Field::Status);
-            issue.stamps.wrote(Field::CloseReason, Field::Status);
-        }
-        Field::ClosedAt | Field::CloseReason => issue.stamps.wrote(field, field),
-        _ => {}
+    let register = issue
+        .reg
+        .get_or_insert_with(field, || Register::Value(IdMap::default()));
+    if let Register::Value(tags) = register {
+        write_entry(k, tags, stamp, value, supersede);
+    }
+    if matches!(field, Field::ClosedAt | Field::CloseReason) {
+        issue.stamps.wrote(field, field);
     }
 }
 
 fn write_status(
     k: &Knowledge,
     issue: &mut Issue,
-    (at, eid): (usize, EventId),
+    stamp: (usize, EventId),
     status: &str,
     when: &str,
     reason: Option<&str>,
     supersede: &[EventId],
 ) {
-    let mut value = Fields::new().with("status", status);
-    if DONE.contains(&status) {
-        value
-            .set("closed_at", when)
-            .set("close_reason", reason.unwrap_or_default());
+    let (closed_at, close_reason) = if DONE.contains(&status) {
+        (
+            Some(Value::from(when)),
+            Some(Value::from(reason.unwrap_or_default())),
+        )
+    } else {
+        (None, None)
+    };
+    let entry = StatusEntry {
+        status: Value::from(status),
+        closed_at,
+        close_reason,
+    };
+    let register = issue
+        .reg
+        .get_or_insert_with(Field::Status, || Register::Status(IdMap::default()));
+    if let Register::Status(tags) = register {
+        write_entry(k, tags, stamp, entry, supersede);
     }
-    write_register(
-        k,
-        issue,
-        Field::Status,
-        (at, eid),
-        value.into_value(),
-        supersede,
-    );
+    issue.stamps.wrote(Field::ClosedAt, Field::Status);
+    issue.stamps.wrote(Field::CloseReason, Field::Status);
 }

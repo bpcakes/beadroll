@@ -4,8 +4,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use beadroll_core::json::Object;
-use beadroll_store::{Actor, Settings, Workspace};
+use beadroll_store::{Actor, Configuration, Settings, Workspace};
 use beadroll_test_support::{Machine, Sandbox, built_bead, git, json};
 
 use crate::commands::Held;
@@ -32,10 +31,17 @@ pub(crate) fn workspace(machine: &Machine, origin: &Path, vars: &[(&str, &str)])
         .and_then(OsStr::to_str)
         .expect("a store id");
     let origin = Some(origin.as_os_str().to_owned());
-    Workspace::new(settings(machine, vars), id, None, origin, Object::new()).expect("the store")
+    Workspace::new(
+        settings(machine, vars),
+        id,
+        None,
+        origin,
+        Configuration::default(),
+    )
+    .expect("the store")
 }
 
-pub(crate) fn without_origin(machine: &Machine, config: Object) -> Workspace {
+pub(crate) fn without_origin(machine: &Machine, config: Configuration) -> Workspace {
     let store = machine.store();
     let id = store
         .file_name()

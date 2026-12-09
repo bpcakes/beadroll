@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use beadroll_core::json::{Format, Object, Value, write};
 use beadroll_core::op::OpName;
-use beadroll_store::{Actor, Settings, Workspace, pending_files, read_attempt};
+use beadroll_store::{Actor, Configuration, Settings, Workspace, pending_files, read_attempt};
 use beadroll_sync::{Error, Mode, NetworkMode, Tx, coordinated_for_answer};
 pub(crate) use beadroll_test_support::{Gate, Open, RestoreMode, alongside};
 use beadroll_test_support::{Json, Machine, Sandbox, built_bead, json};
@@ -36,7 +36,14 @@ pub(crate) fn workspace(machine: &Machine, origin: &Path, vars: &[(&str, &str)])
         .and_then(OsStr::to_str)
         .expect("a store id");
     let origin = Some(origin.as_os_str().to_owned());
-    Workspace::new(settings(machine, vars), id, None, origin, Object::new()).expect("the store")
+    Workspace::new(
+        settings(machine, vars),
+        id,
+        None,
+        origin,
+        Configuration::default(),
+    )
+    .expect("the store")
 }
 
 pub(crate) fn actor(machine: &Machine) -> Actor {

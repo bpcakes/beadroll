@@ -97,7 +97,7 @@ fn projection(events: &[Value]) -> Projected {
             let mut dangling: Vec<String> = issue
                 .dangling()
                 .iter()
-                .map(|d| d["depends_on_id"].as_str().unwrap().to_owned())
+                .map(|d| d.depends_on_id().to_owned())
                 .collect();
             dangling.sort();
             (issue.key().to_owned(), (edges, dangling))
@@ -176,7 +176,7 @@ impl History<'_> {
         if roll < 0.7 && !issue.dangling().is_empty() {
             let dep = self.stream.choice(issue.dangling());
             let kind = self.stream.choice(&[Value::Null, Value::from("blocks")]);
-            let data = json!({"key": (dep["depends_on_id"].clone()), "type": kind});
+            let data = json!({"key": (dep.depends_on_id()), "type": kind});
             self.emit(replica, "dep_remove", Some(&uid), data);
         } else if roll < 0.85 && !edges.is_empty() {
             let (to, _) = self.stream.choice(&edges);

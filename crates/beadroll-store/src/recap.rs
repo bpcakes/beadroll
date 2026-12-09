@@ -12,8 +12,8 @@ use beadroll_git::IoError;
 
 use crate::fs::LockedFile;
 use crate::{
-    Error, FileMode, Settings, Unreadable, Workspace, dir_entries, layout, private_dir,
-    read_json_text,
+    Configuration, Error, FileMode, Settings, Unreadable, Workspace, dir_entries, layout,
+    private_dir, read_json_text,
 };
 
 const CURSOR: &str = ".recap.json";
@@ -33,7 +33,14 @@ pub fn home_stores(settings: &Arc<Settings>) -> Result<Vec<Found>, Error> {
     for path in dir_entries(&settings.home()?)? {
         let name = path.file_name().unwrap_or_default();
         let store = (name.to_str()).and_then(|id| {
-            Workspace::new(Arc::clone(settings), id, None, None, Object::new()).ok()
+            Workspace::new(
+                Arc::clone(settings),
+                id,
+                None,
+                None,
+                Configuration::default(),
+            )
+            .ok()
         });
         let (shown, id) = (
             printed_text(name.as_bytes()),
