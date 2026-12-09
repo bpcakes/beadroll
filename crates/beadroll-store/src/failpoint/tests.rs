@@ -1,7 +1,6 @@
 use std::ffi::OsStr;
 
 use super::*;
-use crate::CrashHooks;
 
 fn points(spec: &str) -> Result<Failpoints, Error> {
     Failpoints::from_env(

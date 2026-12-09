@@ -12,14 +12,14 @@ pub const EVENTS: &str = "events";
 
 pub const CLAIMS: &str = "claims";
 
-pub const PENDING: &str = "pending";
+pub(crate) const PENDING: &str = "pending";
 
-pub const LOCK: &str = "lock";
+pub(crate) const LOCK: &str = "lock";
 
-pub const HISTORY: &str = "history";
+pub(crate) const HISTORY: &str = "history";
 
-pub const PROJECTION: &str = "projection";
+pub(crate) const PROJECTION: &str = "projection";
 
-pub const PROJECTION_TEXTS: &str = "projection-texts";
+pub(crate) const PROJECTION_TEXTS: &str = "projection-texts";
 
-pub const JOURNAL_MEMO: &str = "journal-memo";
+pub(crate) const JOURNAL_MEMO: &str = "journal-memo";

@@ -74,7 +74,7 @@ impl Error {
         }
     }
 
-    pub fn injected(code: Code, point: &'static str) -> Error {
+    pub(crate) fn injected(code: Code, point: &'static str) -> Error {
         Error::Injected { code, point }
     }
 
@@ -82,7 +82,7 @@ impl Error {
         Error::IoContext { context, source }
     }
 
-    pub fn os_error(&self) -> Option<&str> {
+    pub(crate) fn os_error(&self) -> Option<&str> {
         let io = match self {
             Error::IoContext { source: io, .. }
             | Error::Store(beadroll_store::Error::Io(io))

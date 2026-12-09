@@ -46,7 +46,7 @@ const CONFIG_KEYS: [(&str, ConfigType); 4] = [
     ("where", ConfigType::Bool),
 ];
 
-pub fn checked_config(config: Value, path: &str) -> Result<Object, Error> {
+fn checked_config(config: Value, path: &str) -> Result<Object, Error> {
     let Value::Object(config) = config else {
         return Err(Error::Config(format!("{path} must hold a JSON object")));
     };

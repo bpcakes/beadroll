@@ -28,7 +28,6 @@ pub(super) fn create_args(ns: &Namespace) -> commands::CreateArgs {
         deps: ns.texts("deps").to_vec(),
         silent: ns.flag("silent"),
         network: network(ns),
-        remote: remote(ns),
         lookup: lookup(ns),
     }
 }

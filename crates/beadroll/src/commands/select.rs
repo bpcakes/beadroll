@@ -11,7 +11,7 @@ use beadroll_core::state::{Issue, State, Target};
 
 use super::args::parse_priority_arg;
 use super::statuses::EVERY_STATUS;
-use super::{Failure, IssueRef, Line, Tone, holds_nothing, issue_not_found, split_list};
+use super::{Failure, IssueRef, Line, Tone, holds_nothing, issue_not_found};
 
 #[derive(Default)]
 pub(crate) enum IdFilter {
@@ -43,16 +43,16 @@ pub(crate) fn select<'s>(st: &'s State, filters: &Filters) -> Result<Vec<&'s Iss
 }
 
 struct Criteria<'a> {
-    statuses: Vec<String>,
+    statuses: &'a [String],
     every_status: bool,
     all: bool,
     deferred: bool,
-    types: Option<Vec<String>>,
-    labels: Option<Vec<String>>,
+    types: Option<&'a [String]>,
+    labels: Option<&'a [String]>,
     priority: Option<IntegerField>,
     assignee: Option<&'a str>,
     title_needle: Option<String>,
-    keys: Option<HashSet<String>>,
+    keys: Option<HashSet<&'a str>>,
     parent: Option<Target>,
 }
 
@@ -117,7 +117,7 @@ pub(super) fn matching<'s>(st: &'s State, filters: &Filters) -> Result<Vec<&'s I
     if filters.assignee.as_deref().is_some_and(holds_nothing) {
         return Err(Failure::new(Code::Validation, "--assignee needs a name"));
     }
-    let statuses = split_list(&filters.status);
+    let statuses = filters.status.as_slice();
     let every_status = statuses.iter().any(|s| s == EVERY_STATUS);
     let parent = match &filters.parent {
         Some(parent) => Some(Target::Id(parent.resolve(st)?.uid())),
@@ -139,10 +139,10 @@ pub(super) fn matching<'s>(st: &'s State, filters: &Filters) -> Result<Vec<&'s I
         }
         IdFilter::Any | IdFilter::Keys(_) => None,
     };
-    let types = (!filters.issue_type.is_empty()).then(|| split_list(&filters.issue_type));
-    let labels = (!filters.label.is_empty()).then(|| split_list(&filters.label));
+    let types = (!filters.issue_type.is_empty()).then_some(filters.issue_type.as_slice());
+    let labels = (!filters.label.is_empty()).then_some(filters.label.as_slice());
     let keys = match &filters.id {
-        IdFilter::Keys(keys) => Some(split_list(keys).into_iter().collect()),
+        IdFilter::Keys(keys) => Some(keys.iter().map(String::as_str).collect()),
         IdFilter::Any | IdFilter::Uids(_) => None,
     };
     let priority = match &filters.priority {

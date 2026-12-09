@@ -286,7 +286,7 @@ fn change(
         let uid = issue.uid().to_string();
         let target = resolve_dep_target(st, issue, &dep_target, action)?;
         let shown = match (action, target) {
-            (Action::Add, Some(target)) => {
+            (Action::Add, DepTarget::Issue(target)) => {
                 let kind = kind.as_deref().unwrap_or(BLOCKS);
                 let looped = closes_a_loop(st, issue, target, kind);
                 if issue.uid() == target.uid() || looped {
@@ -304,13 +304,7 @@ fn change(
                 encodable(validity)?;
                 target.key().to_owned()
             }
-            (_, None) => {
-                let key = match &dep_target {
-                    IssueRef::Key(target_key) => {
-                        dangling_key(st, issue, target_key).unwrap_or_default()
-                    }
-                    IssueRef::Uid(_) => String::new(),
-                };
+            (_, DepTarget::Dangling(key)) => {
                 let data = Fields::new()
                     .with("key", key.as_str())
                     .with("type", kind.clone().map_or(Value::Null, Value::from))
@@ -319,7 +313,7 @@ fn change(
                 encodable(validity)?;
                 key
             }
-            (_, Some(target)) => {
+            (_, DepTarget::Issue(target)) => {
                 let to = Target::Id(target.uid());
                 let depends = (issue.deps().keys()).any(|edge| {
                     *edge.to() == to && kind.as_deref().is_none_or(|k| k == edge.kind())
@@ -358,19 +352,25 @@ fn change(
     Ok(Outcome::new(result, vec![line]).wrote_in(spent))
 }
 
+enum DepTarget<'s> {
+    Issue(&'s Issue),
+    Dangling(String),
+}
+
 fn resolve_dep_target<'s>(
     st: &'s State,
     issue: &Issue,
     dep_target: &IssueRef,
     action: Action,
-) -> Result<Option<&'s Issue>, Failure> {
+) -> Result<DepTarget<'s>, Failure> {
     match dep_target.resolve(st) {
-        Ok(target) => Ok(Some(target)),
+        Ok(target) => Ok(DepTarget::Issue(target)),
         Err(failure) => match (dep_target, action) {
-            (IssueRef::Key(target_key), Action::Remove | Action::Rm)
-                if dangling_key(st, issue, target_key).is_some() =>
-            {
-                Ok(None)
+            (IssueRef::Key(target_key), Action::Remove | Action::Rm) => {
+                match dangling_key(st, issue, target_key) {
+                    Some(key) => Ok(DepTarget::Dangling(key)),
+                    None => Err(failure),
+                }
             }
             _ => Err(failure),
         },

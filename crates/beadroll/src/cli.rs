@@ -184,7 +184,7 @@ fn run(argv: Vec<OsString>, run_lifetime: RunLifetime) -> u8 {
     };
     match execute(&request, colors, run_lifetime) {
         Ok(None) => 0,
-        Ok(Some(printed)) => match emit(Some(&printed.text), Stream::Stdout) {
+        Ok(Some(printed)) => match emit(&printed.text, Stream::Stdout) {
             Ok(()) => match printed.delivered.map_or(Ok(()), Delivered::done) {
                 Ok(()) => 0,
                 Err(failure) => report(&failure, output, colors.stderr),
@@ -265,8 +265,8 @@ fn execute(
         let args = recap::args(&ns, output_mode, &settings.clock)?;
         let recapped = commands::recap(&Arc::new(settings), &args)?;
         let answer = Answer {
-            result: recapped.outcome.result,
-            lines: recapped.outcome.lines,
+            result: recapped.result,
+            lines: recapped.lines,
         };
         let text = rendered(answer, output_mode, colors)?;
         return Ok(text.map(|text| Printed {
@@ -341,7 +341,7 @@ fn said_after_the_answer(
     {
         let said = lines.split_off(1);
         let _ = output::emit(
-            Some(&paint::render_all(&said, colors.stderr)),
+            &paint::render_all(&said, colors.stderr),
             output::Stream::Stderr,
         );
     }

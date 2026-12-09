@@ -270,7 +270,7 @@ impl Event {
         &self.rest().op
     }
 
-    pub fn op_name(&self) -> &str {
+    pub(crate) fn op_name(&self) -> &str {
         self.op().name()
     }
 
@@ -298,7 +298,8 @@ impl Event {
         self.rest().place.as_deref()
     }
 
-    pub fn imported(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn imported(&self) -> bool {
         self.rest().imported
     }
 

@@ -25,7 +25,7 @@ impl Workspace {
     /// ```
     pub fn lock(&self) -> Result<WorkspaceLock<'_>, Error> {
         let lock_path = self.dir.join(layout::LOCK);
-        if self.is_guarded() {
+        if self.holding() {
             return Err(Error::io_message(format!(
                 "store lock is already held by this workspace handle: {}",
                 lock_path.display()

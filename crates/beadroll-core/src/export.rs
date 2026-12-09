@@ -8,7 +8,7 @@ use crate::json::{Fields, Int, Object, Value};
 use crate::op::IntegerField;
 use crate::state::{Comment, Issue, State};
 
-pub(crate) const COMMENT_ID_BASE: u64 = 1 << 47;
+const COMMENT_ID_BASE: u64 = 1 << 47;
 
 pub(crate) fn reserved(name: &str) -> bool {
     EXPORT_FIELDS.iter().any(|field| field.name() == name)
@@ -33,7 +33,7 @@ fn beads_readable(field: Field, value: &Value) -> Option<Value> {
 
 const DELETION: [&str; 3] = ["deleted_at", "deleted_by", "delete_reason"];
 
-pub(crate) fn comment_id(uid: EventId) -> u64 {
+fn comment_id(uid: EventId) -> u64 {
     let digest = Sha256::digest(uid.to_string().as_bytes());
     let number = digest
         .iter()

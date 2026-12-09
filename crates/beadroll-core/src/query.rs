@@ -15,7 +15,7 @@ pub use blockers::BlockerLists;
 pub use loops::{GraphChange, OtherParents};
 pub use readiness::Readiness;
 
-pub(crate) const MAX_CYCLES: usize = 200;
+const MAX_CYCLES: usize = 200;
 
 pub fn blocking(kind: &str) -> bool {
     kind == BLOCKS
@@ -116,7 +116,8 @@ impl State {
         DONE.contains(&issue.status()) && !self.disputed(issue, Field::Status)
     }
 
-    pub fn reaches(&self, start: EventId, goal: EventId) -> bool {
+    #[cfg(test)]
+    pub(crate) fn reaches(&self, start: EventId, goal: EventId) -> bool {
         let (mut stack, mut seen) = (vec![start], HashSet::new());
         while let Some(uid) = stack.pop() {
             if uid == goal {
@@ -178,7 +179,7 @@ impl State {
         listed
     }
 
-    pub fn direct_blockers(&self, issue: &Issue) -> Vec<&Issue> {
+    pub(crate) fn direct_blockers(&self, issue: &Issue) -> Vec<&Issue> {
         let mut edges: Vec<&Edge> = issue.deps().keys().collect();
         edges.sort();
         edges
@@ -332,7 +333,7 @@ fn dumps(value: &Value) -> String {
     json::write(value, Format::SORTED_ASCII).unwrap_or_else(|_| format!("{value:?}"))
 }
 
-pub(crate) fn strongly_connected<N, F>(nodes: &[N], edges: &F) -> Vec<Vec<N>>
+fn strongly_connected<N, F>(nodes: &[N], edges: &F) -> Vec<Vec<N>>
 where
     N: Clone + Ord + Hash,
     F: Fn(&N) -> Vec<N>,

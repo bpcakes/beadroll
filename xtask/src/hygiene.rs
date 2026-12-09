@@ -58,12 +58,7 @@ mod repository_hygiene {
         ),
     ];
 
-    const ALLOWED: [&str; 4] = [
-        "/Users/<name>/",
-        "/home/<name>/",
-        "/home/hostname/",
-        "<hostname>.local",
-    ];
+    const ALLOWED: [&str; 1] = ["/home/hostname/"];
 
     fn findings<'n>(
         root: &Path,

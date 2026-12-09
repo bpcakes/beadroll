@@ -121,11 +121,11 @@ impl Field {
         }
     }
 
-    pub fn index(self) -> usize {
+    pub(crate) fn index(self) -> usize {
         self as usize
     }
 
-    pub fn bookkeeping(self) -> bool {
+    pub(crate) fn bookkeeping(self) -> bool {
         matches!(self, Field::CreatedAt | Field::UpdatedAt | Field::CreatedBy)
     }
 }

@@ -45,17 +45,6 @@ fn a_cache_reads_back_as_the_entries_written() {
 }
 
 #[test]
-fn individual_rows_round_trip_through_their_json_arrays() {
-    for row in entries() {
-        let value = row.cached();
-        assert_eq!(value.as_array().unwrap().len(), 10);
-        assert_eq!(value[0].as_str(), Some(row.id.to_string().as_str()));
-        assert_eq!(HistoryEntry::from_cached(&value), Some(row));
-    }
-    assert_eq!(HistoryEntry::from_cached(&Value::Array(Vec::new())), None);
-}
-
-#[test]
 fn an_empty_history_can_have_a_redundant_count_byte() {
     assert_eq!(cached(&[]).unwrap(), [0]);
     assert_eq!(from_cached(&[0x80, 0]), Some(Vec::new()));

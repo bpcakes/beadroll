@@ -233,7 +233,7 @@ impl World {
     }
 }
 
-pub(super) fn isolated(program: impl AsRef<OsStr>) -> Command {
+fn isolated(program: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new(program);
     for (key, _) in std::env::vars_os() {
         let name = key.to_string_lossy();

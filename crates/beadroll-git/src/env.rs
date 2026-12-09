@@ -9,7 +9,7 @@ use regex_lite::Regex;
 use crate::error::Error;
 use crate::runner::{Env, Output};
 
-pub const TRANSPORT_KEYS: &str =
+pub(crate) const TRANSPORT_KEYS: &str =
     r"^(core\.sshcommand|ssh\.variant|http\..+|credential\..+|url\..+\.(insteadof|pushinsteadof))$";
 
 pub const REPO_LOCATION_ENV: [&str; 14] = [

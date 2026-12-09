@@ -20,7 +20,7 @@ pub(super) enum WrittenTargets {
 }
 
 pub(super) struct WrittenUpdate {
-    pub(super) ended: Vec<String>,
+    pub(super) ended_claims: bool,
     pub(super) targets: WrittenTargets,
     pub(super) written: Option<State>,
     pub(super) notes: Vec<String>,
@@ -49,7 +49,7 @@ pub(super) fn write_update(
             .with("status", status.map(str::to_owned))
             .into_value();
         let signature = command_signature(ctx.actor, &args.asked, Some(&request));
-        let mut ended = Vec::new();
+        let mut ended_claims = false;
         let done = coordinated_for_answer(
             ctx.ws,
             ctx.actor,
@@ -70,7 +70,7 @@ pub(super) fn write_update(
                     fields,
                     status,
                 )?;
-                ended = round_ended;
+                ended_claims = round_ended;
                 resolved = round_resolved;
                 Ok(claimed.mode)
             },
@@ -79,26 +79,24 @@ pub(super) fn write_update(
             notes.push(format!("claim is {}", claim_note(Mode::Offline)));
         }
         let check_held = done.mode != Mode::Offline && status != Some(status::CLOSED);
-        let (ended, targets) = match done.origin {
-            CoordinatedOrigin::Built => (ended, WrittenTargets::Built(resolved)),
-            CoordinatedOrigin::Recognized => {
-                (Vec::new(), WrittenTargets::Recognized(done.accepted))
-            }
+        let (ended_claims, targets) = match done.origin {
+            CoordinatedOrigin::Built => (ended_claims, WrittenTargets::Built(resolved)),
+            CoordinatedOrigin::Recognized => (false, WrittenTargets::Recognized(done.accepted)),
         };
         return Ok(WrittenUpdate {
-            ended,
+            ended_claims,
             targets,
             written: None,
             notes,
             check_held,
         });
     }
-    let ((ended, resolved), written) = writing_state(ctx.ws, ctx.actor, |tx| {
+    let ((ended_claims, resolved), written) = writing_state(ctx.ws, ctx.actor, |tx| {
         let me = ctx.actor.label(tx.replica());
         edits(tx.lend()?, &me, args, targets, parent, fields, status)
     })?;
     Ok(WrittenUpdate {
-        ended,
+        ended_claims,
         targets: WrittenTargets::Built(resolved),
         written,
         notes: Vec::new(),

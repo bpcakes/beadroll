@@ -48,10 +48,6 @@ impl Env {
         &self.vars
     }
 
-    pub fn dir(&self) -> Option<&Path> {
-        self.dir.as_deref()
-    }
-
     pub fn tmp(&self) -> &Path {
         &self.tmp
     }
@@ -143,7 +139,7 @@ impl Git<'_> {
         Err(failure(&args, &output))
     }
 
-    pub fn text(self) -> Result<OsString, Error> {
+    fn text(self) -> Result<OsString, Error> {
         let output = self.check()?;
         Ok(OsString::from_vec(strip_ascii(&output.stdout).to_vec()))
     }
@@ -273,14 +269,6 @@ impl Output {
 
     pub fn stdout_text(&self) -> String {
         String::from_utf8_lossy(strip_ascii(&self.stdout)).into_owned()
-    }
-
-    pub fn checked_text(self, args: &[&str]) -> Result<OsString, Error> {
-        if !self.success() {
-            let args: Vec<OsString> = args.iter().map(OsString::from).collect();
-            return Err(failure(&args, &self));
-        }
-        Ok(OsString::from_vec(strip_ascii(&self.stdout).to_vec()))
     }
 }
 

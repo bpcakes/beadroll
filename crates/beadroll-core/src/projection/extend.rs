@@ -13,7 +13,7 @@ use crate::replay::{Batch, Contents, Names, Room, observe_one};
 use crate::state::{KeySpace, Texts, is_text};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TextAccess {
+enum TextAccess {
     Read,
     Change,
 }

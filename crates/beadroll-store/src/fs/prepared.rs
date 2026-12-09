@@ -78,7 +78,8 @@ pub(super) fn parts(
 }
 
 impl PreparedAtomic {
-    pub fn install(self, failpoints: &Failpoints) -> Result<(), Error> {
+    #[cfg(test)]
+    pub(crate) fn install(self, failpoints: &Failpoints) -> Result<(), Error> {
         self.install_file(Naming::Now, failpoints).map(drop)
     }
 
@@ -129,7 +130,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
 
     use super::*;
-    use crate::CrashHooks;
+    use crate::failpoint::CrashHooks;
 
     #[test]
     fn preparation_keeps_the_old_target_until_installation_and_drop_discards_it() {

@@ -21,16 +21,15 @@ mod workspace;
 
 pub use actor::{Actor, Holder, Label, OtherThreads, detect_actor, nearest_harness};
 pub use discover::{
-    checked_config, derived_shaped, find_workspace, moved_workspaces, tracked_config_warning,
-    workspaces_named,
+    derived_shaped, find_workspace, moved_workspaces, tracked_config_warning, workspaces_named,
 };
 pub use elsewhere::{Elsewhere, elsewhere};
 pub use error::{Error, git_code};
-pub use failpoint::{Action, CrashHooks, Failpoints, Fired, POINTS, kill_self};
+pub use failpoint::{Failpoints, Fired};
 pub use fs::{
-    FileMode, PreparedAtomic, Unflushed, Unreadable, dir_entries, flush_parent, fsync, glob_ending,
-    has_suffix, json_text, os_error_str, prepare_atomic, private_dir, private_dirs, read,
-    read_json_text, utf8_error, write_atomic, write_atomic_unflushed,
+    FileMode, PreparedAtomic, Unflushed, Unreadable, dir_entries, flush_parent, glob_ending,
+    has_suffix, json_text, prepare_atomic, private_dir, private_dirs, read, read_json_text,
+    write_atomic, write_atomic_unflushed,
 };
 pub use history::history;
 pub use identity::{ensure_replica_id, hex_token, machine_aliases, replica_id, uuid7};
@@ -42,14 +41,14 @@ pub use journal::{
     sweep_pending, view, view_outline, write_attempt_file, write_attempt_file_unflushed,
 };
 pub use landed::DefaultBranch;
-pub use memo::{FileKey, FileKeyParts, Memo, memo_path};
+pub use memo::{FileKey, Memo, memo_path};
 pub use place::{capture_where, merged_into_default, object_format};
 pub use projection::{
-    Sourced, extend_appended, extend_projection, projection, projection_hydrated,
-    projection_replayed, projection_sourced, read_texts,
+    Sourced, extend_appended, projection, projection_hydrated, projection_replayed,
+    projection_sourced, read_texts,
 };
 pub use recap::{Found, Mark, RecapCursor, Unusable, home_stores};
-pub use settings::{Clock, NET_TIMEOUT, ROTATE_BYTES, Settings, join_path, normalize_path};
+pub use settings::{Clock, ROTATE_BYTES, Settings, normalize_path};
 pub use workspace::{
     Endpoint, LockState, MetadataRead, PublicationState, REMOTE_REF, RemoteSource, Workspace,
     WorkspaceLock, published_to, relative, relative_name, remembered,

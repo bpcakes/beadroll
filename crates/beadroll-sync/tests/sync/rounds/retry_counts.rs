@@ -3,12 +3,12 @@ use std::os::unix::fs::PermissionsExt as _;
 use beadroll_core::code::Code;
 use beadroll_core::json::{Int, Value};
 use beadroll_store::{Endpoint, glob_ending, layout, pending_files, published_to};
-use beadroll_sync::{Mode, NetworkMode, coordinated, synchronise, unpublished_count};
+use beadroll_sync::{Mode, NetworkMode, synchronise, unpublished_count};
 use beadroll_test_support::{Json, Machine, git, parse_json, skipped_as_root};
 
 use crate::support::{
-    Gate, RestoreMode, actor, alongside, claim, claim_command, release_command, sandbox, text,
-    workspace,
+    Gate, RestoreMode, actor, alongside, claim, claim_command, coordinated, release_command,
+    sandbox, text, workspace,
 };
 
 #[test]

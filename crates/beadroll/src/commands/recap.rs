@@ -32,11 +32,6 @@ pub(crate) struct RecapArgs {
     pub(crate) now: u64,
 }
 
-pub(crate) struct RecapOutcome {
-    pub(crate) outcome: Outcome,
-    pub(crate) delivered: Option<Delivered>,
-}
-
 pub(super) struct RecapEvent {
     pub(super) base: LogEntry,
     pub(super) machine_id: String,
@@ -131,7 +126,7 @@ impl From<RecapResult> for Value {
     }
 }
 
-pub(crate) fn recap(settings: &Arc<Settings>, args: &RecapArgs) -> Result<RecapOutcome, Failure> {
+pub(crate) fn recap(settings: &Arc<Settings>, args: &RecapArgs) -> Result<Outcome, Failure> {
     let cursor = RecapCursor::read(settings)?;
     let aliases = machine_aliases(settings);
     let first = cursor.at.unwrap_or(args.now.saturating_sub(FIRST));
@@ -186,10 +181,7 @@ pub(crate) fn recap(settings: &Arc<Settings>, args: &RecapArgs) -> Result<RecapO
         let (settings, at) = (Arc::clone(settings), seen.then_some(args.now));
         Delivered::new(move || Ok(cursor.save(&settings, marks, at)?))
     });
-    Ok(RecapOutcome {
-        outcome: Outcome::new(result, lines),
-        delivered,
-    })
+    Ok(Outcome::new(result, lines).once_delivered(delivered))
 }
 
 fn owed(mark: Option<&Mark>, first: u64) -> Option<u64> {

@@ -3,7 +3,7 @@ use std::sync::OnceLock;
 use crate::error::Error;
 use crate::runner::{Ended, Env, Git, Output};
 
-pub const ORIGIN_KEYS: &str = r"^remote\.origin\.(push)?url$";
+const ORIGIN_KEYS: &str = r"^remote\.origin\.(push)?url$";
 
 const ORIGIN_ARGS: [&str; 3] = ["config", "--get-regexp", ORIGIN_KEYS];
 
@@ -255,7 +255,12 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         let env = crate::testing::clean_env(Some(&dir), home, &[]);
         git(&env, &["init", "-q"]);
-        let transport = ["config", "--null", "--get-regexp", crate::TRANSPORT_KEYS];
+        let transport = [
+            "config",
+            "--null",
+            "--get-regexp",
+            crate::env::TRANSPORT_KEYS,
+        ];
         let checkout = Checkout::default();
         let committed = || {
             env.git(["cat-file", "--batch"])

@@ -5,7 +5,8 @@ use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 
-use crate::{Json, NO_GLOBAL_GIT_CONFIG, Sandbox, parse_json};
+use crate::sandbox::NO_GLOBAL_GIT_CONFIG;
+use crate::{Json, Sandbox, parse_json};
 
 const SCRUBBED: [&str; 9] = [
     "CLAUDE",

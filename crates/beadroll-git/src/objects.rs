@@ -163,7 +163,8 @@ pub fn root_tree(objects: &mut Objects, commit: &Object) -> Result<Object, NoAns
     Ok(tree)
 }
 
-pub fn list_tree(
+#[cfg(test)]
+pub(crate) fn list_tree(
     objects: &mut Objects,
     commit: &Object,
 ) -> Result<Vec<(Vec<u8>, String)>, NoAnswer> {

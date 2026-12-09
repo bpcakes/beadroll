@@ -57,7 +57,7 @@ struct InitWritten {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum WorkspaceId {
+enum WorkspaceId {
     Mint,
     Keep,
 }

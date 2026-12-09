@@ -5,13 +5,12 @@ use std::sync::Arc;
 use beadroll_core::json::{Object, Value};
 
 use super::*;
+use crate::failpoint::CrashHooks;
 use crate::fs::{
     FileMode, dir_entries, prepare_atomic, private_dirs, write_atomic, write_atomic_keyed,
     write_atomic_unflushed, write_cache_parts, write_cache_whole,
 };
-use crate::{
-    CrashHooks, Settings, Workspace, append_events, ensure_replica_id, layout, write_attempt_file,
-};
+use crate::{Settings, Workspace, append_events, ensure_replica_id, layout, write_attempt_file};
 
 fn failpoints(spec: &str) -> Failpoints {
     Failpoints::from_env(Some(OsStr::new(spec)), CrashHooks::default()).unwrap()

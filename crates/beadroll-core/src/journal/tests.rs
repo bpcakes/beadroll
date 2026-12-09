@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use super::*;
 use crate::journal::JournalOrder;
-use crate::json::parse;
+use crate::json::{self, Format, parse};
 use crate::projection::Record;
 use crate::projection::tests::{HistoryKind, history};
 

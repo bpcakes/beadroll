@@ -58,8 +58,6 @@ def preflight():
 
 preflight()
 mine = []  # issues this session has claimed
-EXPECTED = {"ALREADY_CLAIMED", "CLAIMED_BY_OTHER", "NOT_OWNER", "CYCLE", "STATUS_CONFLICT", "VALIDATION",
-            "ISSUE_NOT_FOUND", "SYNC_CONFLICT", "REMOTE_UNREACHABLE", "UNRESOLVED"}
 
 
 def run(*args):

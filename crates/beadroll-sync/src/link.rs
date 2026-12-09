@@ -17,7 +17,7 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::PathBuf;
 
-use beadroll_core::json::{Object, Value};
+use beadroll_core::json::Object;
 use beadroll_git::{
     Env, IoError, local_damage, normalize_remote, sync_env, transport_config, transport_settings,
     with_settings,
@@ -42,7 +42,7 @@ pub(crate) enum PushUrl {
 #[derive(Debug)]
 pub struct Link<'a> {
     ws: &'a Workspace,
-    pub url: OsString,
+    pub(crate) url: OsString,
     own_push_url: bool,
     remote_name: String,
     name: Option<OsString>,
@@ -50,12 +50,10 @@ pub struct Link<'a> {
     pub git_dir: PathBuf,
     pub env: Env,
     object_format: Option<String>,
-    pub last_error: String,
-    pub remote_counts: HashMap<String, usize>,
+    pub(crate) last_error: String,
+    pub(crate) remote_counts: HashMap<String, usize>,
     pub forks: Vec<String>,
-    pub confirmed: Vec<String>,
-    pub confirmed_events: Vec<Value>,
-    pub rebuilt: Option<String>,
+    pub(crate) rebuilt: Option<String>,
     pub last_commit: Option<String>,
     helpers: Helpers,
     memo: Option<Memo>,
@@ -248,8 +246,6 @@ impl<'a> Link<'a> {
             last_error: String::new(),
             remote_counts: HashMap::new(),
             forks: Vec::new(),
-            confirmed: Vec::new(),
-            confirmed_events: Vec::new(),
             rebuilt: None,
             last_commit: None,
             memo: None,
@@ -260,7 +256,7 @@ impl<'a> Link<'a> {
         })
     }
 
-    pub fn url_text(&self) -> String {
+    pub(crate) fn url_text(&self) -> String {
         self.url.to_string_lossy().into_owned()
     }
 
@@ -277,7 +273,7 @@ impl<'a> Link<'a> {
         )
     }
 
-    pub fn endpoint(&self) -> Endpoint {
+    pub(crate) fn endpoint(&self) -> Endpoint {
         Endpoint {
             url: self.url.clone(),
             own_push_url: self.own_push_url,
@@ -385,7 +381,8 @@ impl<'a> Link<'a> {
         Ok(true)
     }
 
-    pub fn unpublished(&mut self) -> Result<i64, Error> {
+    #[cfg(test)]
+    pub(crate) fn unpublished(&mut self) -> Result<i64, Error> {
         let ws = self.ws;
         let memo = self.memo.get_or_insert_with(|| Memo::load(ws));
         counts::unpublished_with_remote(ws, memo, &self.remote_counts)
@@ -396,7 +393,7 @@ impl<'a> Link<'a> {
         counts::unpublished_with_remote(ws, self.memo(), &merged.facts.remote_counts)
     }
 
-    pub fn published_counts(&mut self) -> Result<Object, Error> {
+    pub(crate) fn published_counts(&mut self) -> Result<Object, Error> {
         let ws = self.ws;
         counts::published_counts(ws, self.memo())
     }

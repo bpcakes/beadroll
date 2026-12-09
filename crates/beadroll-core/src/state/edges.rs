@@ -80,7 +80,7 @@ impl Edge {
         &self.kind
     }
 
-    pub fn is(&self, to: &Target, kind: &str) -> bool {
+    pub(crate) fn is(&self, to: &Target, kind: &str) -> bool {
         self.to == *to && *self.kind == *kind
     }
 }
