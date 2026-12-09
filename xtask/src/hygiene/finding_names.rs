@@ -150,15 +150,9 @@ fn private_codes_are_found_and_ordinary_words_are_not() {
         "# see {tracker}.14.5, ({audit}), {py_code}, \"{g_code}\", \"{v_code}\", \"{zero_code}\"\n\
          let s = \"roll-toolong X1 X123 xroll-abcd g123456789abcdef refs/tags/v1 # v7\";\n"
     );
+    let codes = [&tracker, &audit, &py_code, &g_code, &v_code, &zero_code];
     assert_eq!(
-        private_code_references(".github/workflows/x.yml", &text),
-        [
-            format!(".github/workflows/x.yml:1: {tracker}"),
-            format!(".github/workflows/x.yml:1: {audit}"),
-            format!(".github/workflows/x.yml:1: {py_code}"),
-            format!(".github/workflows/x.yml:1: {g_code}"),
-            format!(".github/workflows/x.yml:1: {v_code}"),
-            format!(".github/workflows/x.yml:1: {zero_code}"),
-        ]
+        private_code_references("ci.yml", &text),
+        codes.map(|code| format!("ci.yml:1: {code}"))
     );
 }
