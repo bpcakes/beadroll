@@ -95,7 +95,7 @@ fn finished(output: Output) -> Run {
     }
 }
 
-fn assert_no_traceback(proc: &Run, what: &str) {
+fn assert_did_not_crash(proc: &Run, what: &str) {
     assert!(
         !proc.crashed(),
         "{what} crashed: {}",
@@ -106,7 +106,7 @@ fn assert_no_traceback(proc: &Run, what: &str) {
 #[test]
 fn create_on_a_branch_whose_name_is_not_utf8() {
     let sandbox = crate::sandbox();
-    let m = Machine::new(&sandbox, "g34a");
+    let m = Machine::new(&sandbox, "latin1-branch");
     m.bead(["init", "--prefix", "ex"]);
     let sha = git_bytes(&[b"rev-parse", b"HEAD"], m.checkout(), None, None);
     add_packed_ref(m.checkout(), b"refs/heads/caf\xe9", &sha);
@@ -115,7 +115,7 @@ fn create_on_a_branch_whose_name_is_not_utf8() {
     let abbrev: &[&[u8]] = &[b"rev-parse", b"--abbrev-ref", b"HEAD"];
     assert_eq!(git_bytes(abbrev, m.checkout(), None, None), b"caf\xe9");
     let proc = m.run(["create", "on a latin-1 branch", "--json"]);
-    assert_no_traceback(&proc, "create on branch caf\\xe9");
+    assert_did_not_crash(&proc, "create on branch caf\\xe9");
     assert_eq!(proc.returncode(), 0, "{}", proc.stderr);
     let created = parse_json(&proc.stdout).unwrap();
     let shown = m.show(created["id"].as_str().expect("the new issue's id"));
@@ -126,7 +126,7 @@ fn create_on_a_branch_whose_name_is_not_utf8() {
 #[test]
 fn every_command_with_an_origin_url_that_is_not_utf8() {
     let sandbox = crate::sandbox();
-    let m = Machine::new(&sandbox, "g34b");
+    let m = Machine::new(&sandbox, "latin1-origin");
     let url: &[&[u8]] = &[
         b"config",
         b"remote.origin.url",
@@ -142,7 +142,7 @@ fn every_command_with_an_origin_url_that_is_not_utf8() {
     ];
     for args in commands {
         let proc = m.run(args.iter().chain(&["--json"]));
-        assert_no_traceback(&proc, &format!("bead {}", args[0]));
+        assert_did_not_crash(&proc, &format!("bead {}", args[0]));
         assert_eq!(proc.returncode(), 0, "bead {}: {}", args[0], proc.stderr);
     }
     let info = m.bead(["info"]).unwrap();
@@ -156,7 +156,7 @@ fn every_command_with_an_origin_url_that_is_not_utf8() {
 #[test]
 fn show_closed_issue_when_origin_head_names_a_latin1_branch() {
     let sandbox = crate::sandbox();
-    let m = Machine::new(&sandbox, "g34c");
+    let m = Machine::new(&sandbox, "latin1-head");
     m.bead(["init", "--prefix", "ex"]);
     let created = m.bead(["create", "x"]).unwrap();
     let key = created["id"].as_str().expect("the new issue's id");
@@ -168,7 +168,7 @@ fn show_closed_issue_when_origin_head_names_a_latin1_branch() {
     ];
     git_bytes(head, m.checkout(), None, None);
     let proc = m.run(["show", key, "--json"]);
-    assert_no_traceback(&proc, "show of a closed issue");
+    assert_did_not_crash(&proc, "show of a closed issue");
     assert_eq!(proc.returncode(), 0, "{}", proc.stderr);
 }
 
@@ -224,7 +224,7 @@ fn plant_foreign_folder(sandbox: &Sandbox) {
 #[test]
 fn sync_with_a_foreign_folder_named_in_latin1_and_quotepath_false() {
     let sandbox = crate::sandbox();
-    let m = Machine::new(&sandbox, "g34d");
+    let m = Machine::new(&sandbox, "foreign-folder");
     m.bead(["init", "--prefix", "ex"]);
     m.bead(["create", "x"]);
     m.bead(["sync"]);
@@ -238,21 +238,21 @@ fn sync_with_a_foreign_folder_named_in_latin1_and_quotepath_false() {
         .env("GIT_CONFIG_GLOBAL", &quote)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .run();
-    assert_no_traceback(&proc, "sync with core.quotePath=false");
+    assert_did_not_crash(&proc, "sync with core.quotePath=false");
     assert_eq!(proc.returncode(), 0, "{}", proc.stderr);
     let control = m
         .cmd(["sync", "--json"])
         .env("GIT_CONFIG_GLOBAL", &empty)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .run();
-    assert_no_traceback(&control, "sync with the default quotePath");
+    assert_did_not_crash(&control, "sync with the default quotePath");
     assert_eq!(control.returncode(), 0, "{}", control.stderr);
 }
 
 #[test]
 fn nested_harness_whose_parent_argv_is_not_utf8() {
     let sandbox = crate::sandbox();
-    let m = Machine::new(&sandbox, "g34e");
+    let m = Machine::new(&sandbox, "parent-argv");
     m.bead(["init", "--prefix", "ex"]);
     let mut env = m.env(None, "codex");
     for name in ["BEAD_AGENT", "BEAD_THREAD"] {
@@ -281,7 +281,7 @@ fn nested_harness_whose_parent_argv_is_not_utf8() {
             "help under a parent whose argv holds {}",
             argument.escape_ascii()
         );
-        assert_no_traceback(&proc, &what);
+        assert_did_not_crash(&proc, &what);
         assert_eq!(proc.returncode(), 0, "{what}: {}", proc.stderr);
     }
 }

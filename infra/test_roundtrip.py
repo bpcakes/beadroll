@@ -73,7 +73,8 @@ class RoundtripFailureReporting(unittest.TestCase):
         self.assertEqual(self.commands[0], [str(self.bead), "--version"])
         self.assertIn("--offline", self.commands[1])
         record = json.loads(output.split("preflight: ", 1)[1].splitlines()[0])
-        self.assertEqual((record["path"], record["version"], record["kind"]), (str(self.bead), "bead 0.2.0", "native"))
+        self.assertEqual((record["path"], record["version"]), (str(self.bead), "bead 0.2.0"))
+        self.assertRegex(record["sha256"], "^[0-9a-f]{16}$")
 
     def test_without_rt_home_every_run_has_a_fresh_store_of_its_own(self):
         homes = []

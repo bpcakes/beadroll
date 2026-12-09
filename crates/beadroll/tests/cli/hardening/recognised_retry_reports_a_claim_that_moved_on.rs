@@ -16,17 +16,17 @@ fn owner(issue: &Json) -> String {
 #[test]
 fn claim_retry_after_a_takeover_does_not_say_claimed() {
     let sandbox = crate::sandbox();
-    let a = tracker_machine(&sandbox, "g10-moved", TrackerSetup::Init);
+    let a = tracker_machine(&sandbox, "moved", TrackerSetup::Init);
     let x = printed_id(a.bead(["create", "X"]));
     a.bead(["sync"]);
-    let b = tracker_machine(&sandbox, "g10-moved-b", TrackerSetup::Sync);
+    let b = tracker_machine(&sandbox, "moved-b", TrackerSetup::Sync);
     let crashed = crashing_after_push(&a, &["claim", &x]).run();
     assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
     let taken = b.run(["takeover", &x, "--reason", "a looked dead"]);
     assert_eq!(taken.returncode(), 0, "{}", taken.stderr);
     let retry = a.run(["claim", &x]);
     let owner = owner(&a.show(&x));
-    assert!(owner.starts_with("codex:g10-moved-b-thread"), "{owner}");
+    assert!(owner.starts_with("codex:moved-b-thread"), "{owner}");
     let said: String = retry.stdout.trim().chars().take(7).collect();
     assert_ne!(
         (retry.returncode(), said.as_str()),
@@ -39,10 +39,10 @@ fn claim_retry_after_a_takeover_does_not_say_claimed() {
 #[test]
 fn claiming_update_retry_after_a_takeover_does_not_succeed() {
     let sandbox = crate::sandbox();
-    let a = tracker_machine(&sandbox, "g10-update", TrackerSetup::Init);
+    let a = tracker_machine(&sandbox, "update", TrackerSetup::Init);
     let x = printed_id(a.bead(["create", "X"]));
     a.bead(["sync"]);
-    let b = tracker_machine(&sandbox, "g10-update-b", TrackerSetup::Sync);
+    let b = tracker_machine(&sandbox, "update-b", TrackerSetup::Sync);
     let label = ["update", &x, "--claim", "--add-label", "mine"];
     let crashed = crashing_after_push(&a, &label).run();
     assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
@@ -50,7 +50,7 @@ fn claiming_update_retry_after_a_takeover_does_not_succeed() {
     assert_eq!(taken.returncode(), 0, "{}", taken.stderr);
     let retry = a.run(label);
     let owner = owner(&a.show(&x));
-    assert!(owner.starts_with("codex:g10-update-b-thread"), "{owner}");
+    assert!(owner.starts_with("codex:update-b-thread"), "{owner}");
     assert_ne!(
         retry.returncode(),
         0,
@@ -60,12 +60,12 @@ fn claiming_update_retry_after_a_takeover_does_not_succeed() {
 }
 
 #[test]
-fn takeover_retry_after_the_claim_ended_is_not_a_traceback() {
+fn takeover_retry_after_the_claim_ended_does_not_crash() {
     let sandbox = crate::sandbox();
-    let a = tracker_machine(&sandbox, "g10-ended", TrackerSetup::Init);
+    let a = tracker_machine(&sandbox, "ended", TrackerSetup::Init);
     let x = printed_id(a.bead(["create", "X"]));
     a.bead(["sync"]);
-    let b = tracker_machine(&sandbox, "g10-ended-b", TrackerSetup::Sync);
+    let b = tracker_machine(&sandbox, "ended-b", TrackerSetup::Sync);
     b.bead(["claim", &x]);
     a.bead(["sync"]);
     let crashed = crashing_after_push(&a, &["takeover", &x, "--reason", "idle"]).run();

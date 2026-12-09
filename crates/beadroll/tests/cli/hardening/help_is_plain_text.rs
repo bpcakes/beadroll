@@ -24,7 +24,6 @@ fn command(machine: &Machine, args: &[&str], (name, value): (&str, &str)) -> Com
         "FORCE_COLOR",
         "CLICOLOR",
         "CLICOLOR_FORCE",
-        "PYTHON_COLORS",
         "TERM",
     ] {
         command.env_remove(colour);

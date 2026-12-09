@@ -21,7 +21,7 @@ fn install_post_receive(sandbox: &Sandbox, gate: &Path) {
 }
 
 fn set_up(sandbox: &Sandbox, make: fn(&Sandbox, &str) -> Machine) -> (Machine, String) {
-    crate::fixtures::published_issue(sandbox, make, "g11", "ex", "one")
+    crate::fixtures::published_issue(sandbox, make, "hook", "ex", "one")
 }
 
 #[test]
@@ -29,7 +29,7 @@ fn applied_release_is_not_reported_not_owner_because_a_hook_printed_rejected() {
     let sandbox = crate::sandbox();
     let (a, key) = set_up(&sandbox, Machine::new);
     a.bead(["claim", &key]);
-    let gate = sandbox.root().join("g11-hook-fired");
+    let gate = sandbox.root().join("hook-fired");
     install_post_receive(&sandbox, &gate);
     let before = sandbox.remote_journal();
     let (path, kept) = keeping_git_stderr(&sandbox);
@@ -94,12 +94,12 @@ fn events_under(dir: &Path, found: &mut Vec<Json>) {
 fn applied_claiming_edit_is_not_rebuilt_over_a_later_observed_edit() {
     let sandbox = crate::sandbox();
     let (a, key) = set_up(&sandbox, crate::rust_only);
-    let b = crate::rust_only(&sandbox, "g11b");
+    let b = crate::rust_only(&sandbox, "peer");
     b.bead(["sync"]);
     let workspace = a.store().file_name().unwrap().to_owned();
-    let fired = sandbox.root().join("g11-hook-fired");
+    let fired = sandbox.root().join("hook-fired");
     install_post_receive(&sandbox, &fired);
-    let between = Gate::new(&sandbox, "g11-between-rounds");
+    let between = Gate::new(&sandbox, "between-rounds");
     let failpoints = format!("backoff@always={}", between.action());
     let argv = ["update", &key, "--claim", "--title", "accepted first"];
     let (updated, later) = beside(

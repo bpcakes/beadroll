@@ -14,7 +14,7 @@ fn succeeds(machine: &Machine, args: &[&str]) {
 #[test]
 fn new_claim_after_close_and_reopen_claims() {
     let sandbox = crate::sandbox();
-    let a = tracker_machine(&sandbox, "g07-again", TrackerSetup::Init);
+    let a = tracker_machine(&sandbox, "again", TrackerSetup::Init);
     let x = printed_id(a.bead(["create", "X"]));
     a.bead(["sync"]);
     let crashed = a
@@ -38,7 +38,7 @@ fn new_claim_after_close_and_reopen_claims() {
 #[test]
 fn new_claiming_close_after_reopen_closes() {
     let sandbox = crate::sandbox();
-    let a = tracker_machine(&sandbox, "g07-again-close", TrackerSetup::Init);
+    let a = tracker_machine(&sandbox, "again-close", TrackerSetup::Init);
     let x = printed_id(a.bead(["create", "X"]));
     a.bead(["sync"]);
     let crashed = a
@@ -61,7 +61,7 @@ fn new_claiming_close_after_reopen_closes() {
 #[test]
 fn write_made_while_the_attempt_was_pending_also_moves_the_actor_on() {
     let sandbox = crate::sandbox();
-    let a = tracker_machine(&sandbox, "g07-pending-write", TrackerSetup::Init);
+    let a = tracker_machine(&sandbox, "pending-write", TrackerSetup::Init);
     let x = printed_id(a.bead(["create", "X"]));
     a.bead(["sync"]);
     let crashed = a
@@ -71,7 +71,7 @@ fn write_made_while_the_attempt_was_pending_also_moves_the_actor_on() {
     assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
     succeeds(&a, &["comments", "add", &x, "work continues"]);
     succeeds(&a, &["sync"]);
-    let b = tracker_machine(&sandbox, "g07-pending-write-b", TrackerSetup::Sync);
+    let b = tracker_machine(&sandbox, "pending-write-b", TrackerSetup::Sync);
     succeeds(&b, &["takeover", &x, "--reason", "a went quiet"]);
     succeeds(&b, &["release", &x]);
     succeeds(&a, &["sync"]);

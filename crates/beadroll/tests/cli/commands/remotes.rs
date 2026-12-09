@@ -109,7 +109,7 @@ fn remote_credentials_are_not_disclosed_or_world_readable() {
     let sandbox = crate::sandbox();
     let secret = "supersecret";
     let remote = format!("https://alice:{secret}@example.invalid/private.git");
-    let machine = Machine::new(&sandbox, "e02-secret");
+    let machine = Machine::new(&sandbox, "secret");
     let initialized = machine.run(offline_init(&remote).iter().chain(&["--json"]));
     assert_eq!(initialized.returncode(), 0, "{}", initialized.stderr);
     let info = machine.run(["info", "--json"]);

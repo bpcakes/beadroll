@@ -60,7 +60,7 @@ fn update(config: &mut Object, members: Json) {
 #[test]
 fn reinit_keeps_where_false_ref_and_unknown_keys() {
     let sandbox = crate::sandbox();
-    let m = Machine::new(&sandbox, "g04");
+    let m = Machine::new(&sandbox, "reinit");
     let made = m.run(["init", "--prefix", "ex", "--tracked", "--json"]);
     assert_eq!(made.returncode(), 0, "{}", made.stderr);
     let config_path = m.checkout().join(".beadroll.json");
@@ -106,8 +106,8 @@ fn reinit_keeps_where_false_ref_and_unknown_keys() {
 #[test]
 fn reinit_does_not_move_the_checkout_to_another_ref() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "g04-a");
-    let b = Machine::new(&sandbox, "g04-b");
+    let a = Machine::new(&sandbox, "reinit-a");
+    let b = Machine::new(&sandbox, "reinit-b");
     let origin = path_text(sandbox.origin());
     let made = a.run([
         "init",
@@ -158,7 +158,7 @@ fn reinit_does_not_move_the_checkout_to_another_ref() {
 #[test]
 fn reinit_does_not_write_back_a_hand_set_password() {
     let sandbox = crate::sandbox();
-    let m = Machine::new(&sandbox, "g04-pw");
+    let m = Machine::new(&sandbox, "reinit-pw");
     let made = m.run(["init", "--prefix", "ex", "--tracked", "--json"]);
     assert_eq!(made.returncode(), 0, "{}", made.stderr);
     let config_path = m.checkout().join(".beadroll.json");

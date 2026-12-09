@@ -5,10 +5,10 @@ use crate::commands::fixtures::machine;
 #[test]
 fn takeover_fences_an_owners_concurrent_offline_delete() {
     let sandbox = crate::sandbox();
-    let owner = machine(&sandbox, "e03-owner");
+    let owner = machine(&sandbox, "owner");
     let key = printed_id(owner.bead(["create", "terminal race"]));
     owner.bead(["sync"]);
-    let successor = Machine::new(&sandbox, "e03-successor");
+    let successor = Machine::new(&sandbox, "successor");
     successor.bead(["sync"]);
     owner.bead(["claim", &key]);
 
@@ -27,5 +27,5 @@ fn takeover_fences_an_owners_concurrent_offline_delete() {
         "{shown:?}"
     );
     let claimant = shown["claim"]["owner"].as_str().expect("a claim's owner");
-    assert!(claimant.contains("e03-successor-thread"), "{claimant}");
+    assert!(claimant.contains("successor-thread"), "{claimant}");
 }

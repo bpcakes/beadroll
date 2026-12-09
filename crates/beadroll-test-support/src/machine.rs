@@ -282,9 +282,7 @@ impl Run {
     }
 
     pub fn crashed(&self) -> bool {
-        self.stderr.contains("Traceback")
-            || self.stderr.contains("panicked at")
-            || matches!(self.returncode(), 101 | -6 | -11)
+        self.stderr.contains("panicked at") || matches!(self.returncode(), 101 | -6 | -11)
     }
 }
 
@@ -306,7 +304,7 @@ pub fn reported_code(run: &Run) -> Option<String> {
 }
 
 pub fn failure_code(run: &Run) -> Option<String> {
-    reported_code(run).or_else(|| run.crashed().then(|| "TRACEBACK".to_owned()))
+    reported_code(run).or_else(|| run.crashed().then(|| "CRASH".to_owned()))
 }
 
 #[cfg(test)]
@@ -341,14 +339,11 @@ mod tests {
             "COLUMNS",
             "PATH",
             "HOME",
-            "BEADROLL_ORACLE_REFUSALS",
+            "TMPDIR",
             "LC_ALL",
         ]));
         let names: Vec<_> = kept.keys().map(|k| k.to_str().unwrap()).collect();
-        assert_eq!(
-            names,
-            ["BEADROLL_ORACLE_REFUSALS", "HOME", "LC_ALL", "PATH"]
-        );
+        assert_eq!(names, ["HOME", "LC_ALL", "PATH", "TMPDIR"]);
     }
 
     #[test]

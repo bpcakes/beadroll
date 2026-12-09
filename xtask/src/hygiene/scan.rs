@@ -28,6 +28,21 @@ pub(crate) fn scan(source: &str) -> Scanner<'_> {
     }
 }
 
+pub(crate) fn code_only(source: &str) -> String {
+    let mut bytes = source.as_bytes().to_vec();
+    for token in scan(source) {
+        if token.kind == TokenKind::Code {
+            continue;
+        }
+        for byte in &mut bytes[token.range] {
+            if *byte != b'\n' {
+                *byte = b' ';
+            }
+        }
+    }
+    String::from_utf8(bytes).expect("masking non-code tokens with spaces preserves UTF-8")
+}
+
 impl Iterator for Scanner<'_> {
     type Item = Token;
 
@@ -255,4 +270,11 @@ fn scanner_separates_code_comments_strings_and_chars() {
     }
     assert!(seen_close);
     assert_eq!(scanner.at, lazy.find('}').unwrap() + 1);
+
+    let masked = code_only(source);
+    assert_eq!(masked.len(), source.len());
+    assert_eq!(masked.matches('\n').count(), source.matches('\n').count());
+    assert!(!masked.contains("ignored"));
+    assert!(!masked.contains("plain"));
+    assert!(!masked.contains("raw {"));
 }

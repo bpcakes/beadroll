@@ -6,7 +6,7 @@ use beadroll_test_support::{Machine, Run, Sandbox, parse_json, skipped_as_root};
 
 fn failed_call(run: &Run) -> (Option<String>, String) {
     if run.crashed() {
-        return (Some("TRACEBACK".to_owned()), run.stderr.clone());
+        return (Some("CRASH".to_owned()), run.stderr.clone());
     }
     if let Ok(document) = parse_json(&run.stderr) {
         let error = &document["error"];

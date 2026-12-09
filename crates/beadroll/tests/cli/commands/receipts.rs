@@ -10,7 +10,7 @@ fn receipts(machine: &beadroll_test_support::Machine) -> usize {
 #[test]
 fn failed_command_does_not_forget_an_accepted_retry() {
     let sandbox = crate::sandbox();
-    let owner = machine(&sandbox, "f01");
+    let owner = machine(&sandbox, "owner");
     let key = printed_id(owner.bead(["create", "close once"]));
     owner.bead(["sync"]);
     let close = ["update", &key, "--claim", "--status", "closed", "--json"];
@@ -23,7 +23,7 @@ fn failed_command_does_not_forget_an_accepted_retry() {
     assert_eq!(retry.returncode(), 0, "{}", retry.stderr);
     assert_eq!(count(&ops(&owner, &key), "close"), 1);
 
-    let parent = machine(&sandbox, "f01-parent");
+    let parent = machine(&sandbox, "parent");
     let first = printed_id(parent.bead(["create", "first"]));
     let second = printed_id(parent.bead(["create", "second"]));
     let child = printed_id(parent.bead(["create", "child", "--parent", &first]));
@@ -47,7 +47,7 @@ fn locale_retry_keeps_the_accepted_description() {
     let body = sandbox.root().join("cafe.txt");
     std::fs::write(&body, "café body\n".as_bytes()).unwrap();
     let body = body.to_str().unwrap();
-    let latin = machine(&sandbox, "f02-latin");
+    let latin = machine(&sandbox, "latin");
     let key = printed_id(latin.bead(["create", "locale"]));
     latin.bead(["sync"]);
     let describe = [
@@ -64,8 +64,6 @@ fn locale_retry_keeps_the_accepted_description() {
         .cmd(describe)
         .env("LC_ALL", "en_US.ISO8859-1")
         .env("LANG", "en_US.ISO8859-1")
-        .env("PYTHONUTF8", "0")
-        .env("PYTHONCOERCECLOCALE", "0")
         .run();
     assert_eq!(retry.returncode(), 0, "{}", retry.stderr);
     assert_eq!(
@@ -74,7 +72,7 @@ fn locale_retry_keeps_the_accepted_description() {
     );
     assert_eq!(count(&ops(&latin, &key), "set"), 1);
 
-    let sea = machine(&sandbox, "f02-c");
+    let sea = machine(&sandbox, "c-locale");
     let key = printed_id(sea.bead(["create", "locale c"]));
     sea.bead(["sync"]);
     let describe = [
@@ -87,13 +85,7 @@ fn locale_retry_keeps_the_accepted_description() {
     ];
     let crashed = crashing_after_push(&sea, &describe).run();
     assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
-    let retry = sea
-        .cmd(describe)
-        .env("LC_ALL", "C")
-        .env("LANG", "C")
-        .env("PYTHONUTF8", "0")
-        .env("PYTHONCOERCECLOCALE", "0")
-        .run();
+    let retry = sea.cmd(describe).env("LC_ALL", "C").env("LANG", "C").run();
     assert_eq!(retry.returncode(), 0, "{}", retry.stderr);
     assert!(!retry.crashed(), "{}", retry.stderr);
     assert_eq!(
@@ -169,13 +161,11 @@ fn receipt_identity_holds_for_actor_sync_stdin_and_json() {
 #[test]
 fn ascii_locale_cannot_turn_a_committed_create_into_failure() {
     let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "e12-ascii");
+    let machine = machine(&sandbox, "ascii");
     let result = machine
         .cmd(["create", "committed but failed"])
         .env("LC_ALL", "C")
         .env("LANG", "C")
-        .env("PYTHONUTF8", "0")
-        .env("PYTHONCOERCECLOCALE", "0")
         .run();
     assert_eq!(result.returncode(), 0, "{}", result.stderr);
     assert!(!result.crashed(), "{}", result.stderr);
@@ -200,7 +190,7 @@ fn ascii_locale_cannot_turn_a_committed_create_into_failure() {
 #[test]
 fn receipt_identity_includes_resolved_file_content() {
     let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "e13-receipt-file");
+    let machine = machine(&sandbox, "receipt-file");
     let key = printed_id(machine.bead(["create", "receipt target"]));
     machine.bead(["sync"]);
     let body = sandbox.root().join("description.txt");

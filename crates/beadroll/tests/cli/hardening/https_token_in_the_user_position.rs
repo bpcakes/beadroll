@@ -4,7 +4,7 @@ use beadroll_test_support::{Machine, git, json_member, parse_json};
 
 use crate::commands::fixtures::metas;
 
-const TOKEN: &str = "ghp_G06TESTTOKEN0123";
+const TOKEN: &str = "ghp_SECRETTOKEN0123";
 
 #[test]
 fn token_user_part_is_not_written_to_tracked_config_or_meta() {

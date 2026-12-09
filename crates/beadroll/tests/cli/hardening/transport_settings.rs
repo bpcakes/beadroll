@@ -33,7 +33,7 @@ impl Server {
                 let (root, token) = (root.clone(), token.clone());
                 std::thread::spawn(move || {
                     if let Err(error) = answer(stream, &root, &token) {
-                        eprintln!("the G20 server failed a request: {error}");
+                        eprintln!("the transport server failed a request: {error}");
                     }
                 });
             }
@@ -65,7 +65,7 @@ fn answer(stream: TcpStream, root: &Path, token: &str) -> io::Result<()> {
     let headers = read_headers(&mut reader)?;
     if all(&headers, "Authorization") != [token] || all(&headers, "X-Guard").len() != 1 {
         writer.write_all(
-            b"HTTP/1.0 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"g20\"\r\n\
+            b"HTTP/1.0 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"transport\"\r\n\
               Content-Length: 0\r\n\r\n",
         )?;
         return writer.shutdown(Shutdown::Write);

@@ -12,11 +12,10 @@ fn hangup_of_the_controlling_terminal_ends_bead_quietly() {
     let shown = String::from_utf8_lossy(&got[got.len().saturating_sub(300)..]).into_owned();
     assert!(got.len() >= 1024, "{shown}");
     assert_eq!(ended, "killed by SIGHUP", "{shown}");
-    let crashed = |needle: &[u8]| got.windows(needle.len()).any(|w| w == needle);
-    assert!(
-        !crashed(b"Traceback") && !crashed(b"panicked at"),
-        "{shown}"
-    );
+    let panicked = got
+        .windows(b"panicked at".len())
+        .any(|w| w == b"panicked at");
+    assert!(!panicked, "{shown}");
 }
 
 #[cfg(not(target_os = "linux"))]

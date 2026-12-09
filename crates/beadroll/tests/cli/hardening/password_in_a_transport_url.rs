@@ -168,7 +168,7 @@ fn password_in_transport_url_is_not_committed() {
 fn password_in_transport_url_is_not_handed_to_git() {
     let mut fixture = Fixture::new();
     let (port, seen) = recording_server();
-    let url = format!("http::http://alice:secret-g39@127.0.0.1:{port}/org/repo.git");
+    let url = format!("http::http://alice:transport-secret@127.0.0.1:{port}/org/repo.git");
     let (machine, _) = fixture.initialised(&url, &["--json"]);
     let synced = machine.run(["sync"]);
     assert_ne!(synced.returncode(), 0, "{}", synced.stdout);
@@ -180,5 +180,5 @@ fn password_in_transport_url_is_not_handed_to_git() {
         "git was handed the password and sent it to the server: {sent:?}"
     );
     let printed = synced.stdout + &synced.stderr;
-    assert!(!printed.contains("secret-g39"), "{printed}");
+    assert!(!printed.contains("transport-secret"), "{printed}");
 }
