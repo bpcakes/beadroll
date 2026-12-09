@@ -1,3 +1,6 @@
+mod globals;
+mod prefixes;
+
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt as _;
 
@@ -8,31 +11,15 @@ use clap::builder::styling::{AnsiColor, Styles};
 use clap::error::ErrorKind;
 use clap::parser::ValueSource;
 use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command};
+pub(crate) use globals::Globals;
+use globals::{GLOBAL, global_arg, globals_from, scan_fallback};
+use prefixes::{LongOwner, command_longs, help_arg, root_longs, unambiguous_prefixes, usage_error};
 
 use super::layout::lay_out_lines;
 use super::paint::render_all;
 use super::spec::{Action, ArgSpec, COMMANDS, CommandSpec, DESCRIPTION, Kind, Nargs, Signed, find};
 use crate::cli::paint::Color;
 use crate::commands::{Lookup, parse_uid_os};
-
-const GLOBAL: [(&str, Option<&str>, &str); 3] = [
-    (
-        "json",
-        None,
-        "machine output: one JSON document; an error as {\"error\": {\"code\", \"message\"}} on \
-         stderr",
-    ),
-    (
-        "actor",
-        Some("NAME"),
-        "the name to record and hold claims as",
-    ),
-    (
-        "color",
-        Some("WHEN"),
-        "auto (the default: on a terminal, unless NO_COLOR), always or never",
-    ),
-];
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Value {
@@ -51,9 +38,21 @@ pub(crate) enum Page {
 
 #[derive(Debug)]
 pub(crate) enum Parsed {
-    Command(Namespace),
-    Help(Page),
-    Usage(Usage),
+    Command(Namespace, Globals),
+    Help(Page, Globals),
+    Version(Globals),
+    Usage(Usage, Globals),
+}
+
+impl Parsed {
+    pub(crate) fn globals(&self) -> &Globals {
+        match self {
+            Parsed::Command(_, globals)
+            | Parsed::Help(_, globals)
+            | Parsed::Version(globals)
+            | Parsed::Usage(_, globals) => globals,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -178,41 +177,64 @@ fn styles() -> Styles {
         .invalid(AnsiColor::Yellow.on_default().bold())
 }
 
-pub(crate) fn command(width: Option<usize>) -> Command {
-    let subcommands = COMMANDS.iter().map(|spec| subcommand(spec, width));
-    let globals = GLOBAL.iter().map(|(name, value, help)| {
-        let arg = Arg::new(*name)
-            .long(*name)
-            .help(*help)
-            .global(true)
-            .help_heading("Global options");
-        match value {
-            Some(value) => arg.value_name(*value).action(ArgAction::Set),
-            None => arg.action(ArgAction::SetTrue),
-        }
-    });
-    settings(Command::new("bead"), width)
-        .about(DESCRIPTION)
-        .args(globals)
-        .disable_help_subcommand(true)
-        .disable_version_flag(true)
-        .subcommand_required(true)
-        .subcommand_value_name("COMMAND")
-        .subcommands(subcommands)
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Matching {
+    Native,
+    ExactGlobals,
 }
 
-fn settings(command: Command, width: Option<usize>) -> Command {
+pub(crate) fn command(width: Option<usize>) -> Command {
+    build_command(width, Matching::Native)
+}
+
+fn strict_command() -> Command {
+    build_command(None, Matching::ExactGlobals)
+}
+
+fn build_command(width: Option<usize>, matching: Matching) -> Command {
+    let subcommands = COMMANDS
+        .iter()
+        .map(|spec| subcommand(spec, width, matching));
+    let globals = GLOBAL.iter().copied().map(global_arg);
+    let mut command = settings(Command::new("bead"), width, matching)
+        .about(DESCRIPTION)
+        .args(globals)
+        .arg(
+            Arg::new("version")
+                .short('V')
+                .long("version")
+                .action(ArgAction::SetTrue)
+                .hide(true),
+        )
+        .disable_help_subcommand(true)
+        .disable_version_flag(true)
+        .subcommand_value_name("COMMAND")
+        .subcommands(subcommands);
+    if matching == Matching::ExactGlobals {
+        command = command.arg(help_arg(&root_longs()));
+    }
     command
-        .infer_long_args(true)
+}
+
+fn settings(command: Command, width: Option<usize>, matching: Matching) -> Command {
+    let command = match matching {
+        Matching::Native => command.infer_long_args(true),
+        Matching::ExactGlobals => command.disable_help_flag(true),
+    };
+    command
         .args_override_self(true)
         .styles(styles())
         .term_width(width.unwrap_or(0))
 }
 
-fn subcommand(spec: &'static CommandSpec, width: Option<usize>) -> Command {
-    let mut command = settings(Command::new(spec.name), width)
+fn subcommand(spec: &'static CommandSpec, width: Option<usize>, matching: Matching) -> Command {
+    let longs = (matching == Matching::ExactGlobals).then(|| command_longs(spec));
+    let mut command = settings(Command::new(spec.name), width, matching)
         .about(spec.help)
-        .args(spec.args.iter().map(argument));
+        .args(spec.args.iter().map(|arg| argument(arg, longs.as_deref())));
+    if let Some(longs) = &longs {
+        command = command.arg(help_arg(longs));
+    }
     let scope: Vec<&str> = spec
         .args
         .iter()
@@ -228,10 +250,10 @@ fn subcommand(spec: &'static CommandSpec, width: Option<usize>) -> Command {
     command
 }
 
-fn argument(spec: &ArgSpec) -> Arg {
+fn argument(spec: &ArgSpec, all_longs: Option<&[(LongOwner, &'static str)]>) -> Arg {
     let positional = spec.is_positional();
     let mut arg = Arg::new(spec.dest);
-    let longs: Vec<&str> = spec
+    let longs: Vec<&'static str> = spec
         .flags
         .iter()
         .filter_map(|flag| flag.strip_prefix("--"))
@@ -245,8 +267,16 @@ fn argument(spec: &ArgSpec) -> Arg {
     if let Some((first, others)) = longs.split_first() {
         arg = arg.long(*first).visible_aliases(others.to_vec());
     }
-    if !spec.aliases.is_empty() {
-        arg = arg.aliases(spec.aliases.to_vec());
+    let mut aliases: Vec<&'static str> = spec.aliases.to_vec();
+    if let Some(all_longs) = all_longs {
+        aliases.extend(unambiguous_prefixes(
+            LongOwner::Arg(spec.dest),
+            &longs,
+            all_longs,
+        ));
+    }
+    if !aliases.is_empty() {
+        arg = arg.aliases(aliases);
     }
     if let Some((first, others)) = shorts.split_first() {
         arg = arg.short(*first).visible_short_aliases(others.to_vec());
@@ -316,49 +346,53 @@ fn default(spec: &ArgSpec) -> Value {
 }
 
 pub(crate) fn parse(args: &[OsString]) -> Parsed {
-    let mut root = command(None);
-    let argv = std::iter::once(OsString::from("bead")).chain(args.iter().cloned());
-    let matches = match root.try_get_matches_from_mut(argv) {
+    let mut root = strict_command();
+    let argv: Vec<OsString> = std::iter::once(OsString::from("bead"))
+        .chain(args.iter().cloned())
+        .collect();
+    let matches = match root.try_get_matches_from_mut(&argv) {
         Ok(matches) => matches,
-        Err(error) if error.kind() == ErrorKind::DisplayHelp => return Parsed::Help(page(args)),
-        Err(error) => return Parsed::Usage(usage(&error, args)),
+        Err(error) if error.kind() == ErrorKind::DisplayHelp => {
+            let (page, globals) = scan_fallback(args);
+            return Parsed::Help(page, globals);
+        }
+        Err(strict_err) => {
+            let (_, globals) = scan_fallback(args);
+            let error = usage_error(strict_err, command(None), &argv);
+            return Parsed::Usage(usage(&error, args), globals);
+        }
     };
-    if let Some((name, _, _)) = GLOBAL.iter().find(|(name, _, _)| {
-        matches
-            .subcommand()
-            .map_or(&matches, |(_, sub)| sub)
-            .value_source(name)
-            == Some(ValueSource::CommandLine)
-    }) {
-        let message = format!("write --{name} in full");
-        return Parsed::Usage(usage(
-            &root.error(ErrorKind::UnknownArgument, message),
-            args,
-        ));
+    let globals = globals_from(&matches);
+    if matches.get_flag("version") {
+        if matches.subcommand().is_some() {
+            let error = root.error(
+                ErrorKind::UnknownArgument,
+                "unexpected argument '--version' found",
+            );
+            return Parsed::Usage(usage(&error, args), globals);
+        }
+        return Parsed::Version(globals);
     }
-    let Some((spec, matches)) = matches
+    let Some((spec, sub)) = matches
         .subcommand()
-        .and_then(|(name, matches)| Some((find(name)?, matches)))
+        .and_then(|(name, sub)| Some((find(name)?, sub)))
     else {
-        return Parsed::Usage(usage(
-            &root.error(ErrorKind::MissingSubcommand, "no command"),
-            args,
-        ));
+        return Parsed::Help(Page::Top, globals);
     };
     let mut values = Vec::with_capacity(spec.args.len());
     for arg in spec.args {
-        match value(arg, matches) {
+        match value(arg, sub) {
             Ok(value) => values.push((arg.dest, value)),
             Err(message) => {
                 let error = match root.find_subcommand_mut(spec.name) {
                     Some(sub) => sub.error(ErrorKind::ArgumentConflict, message),
                     None => root.error(ErrorKind::ArgumentConflict, message),
                 };
-                return Parsed::Usage(usage(&error, args));
+                return Parsed::Usage(usage(&error, args), globals);
             }
         }
     }
-    Parsed::Command(Namespace { spec, values })
+    Parsed::Command(Namespace { spec, values }, globals)
 }
 
 fn value(arg: &ArgSpec, matches: &ArgMatches) -> Result<Value, String> {
@@ -398,16 +432,6 @@ fn value(arg: &ArgSpec, matches: &ArgMatches) -> Result<Value, String> {
         )),
         (Action::Append, _) | (_, Nargs::ZeroOrMore | Nargs::OneOrMore) => Ok(Value::List(given)),
         _ => Ok(given.into_iter().last().map_or(Value::None, Value::Text)),
-    }
-}
-
-fn page(args: &[OsString]) -> Page {
-    match args.first() {
-        Some(first) if !first.as_bytes().starts_with(b"-") => first
-            .to_str()
-            .and_then(find)
-            .map_or(Page::Top, Page::Command),
-        _ => Page::Top,
     }
 }
 

@@ -74,5 +74,12 @@ pub(crate) fn page(spec: &CommandSpec, width: Option<usize>, color: Color) -> St
     }
 }
 
+pub(crate) fn page_json(spec: &CommandSpec) -> Result<String, Failure> {
+    let result = Value::from(HelpResult {
+        help: page(spec, None, Color::Plain),
+    });
+    Ok(json::write(&result, Format::ASCII)?)
+}
+
 #[cfg(test)]
 mod tests;
