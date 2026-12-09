@@ -36,7 +36,7 @@ fn claim_lost_ack_after_real_push_kill_is_recovered() {
         .spawn(ProcessGroup::Own);
     worker.wait_for(&marker, Duration::from_secs(15));
     worker.kill().expect("the claim's process group");
-    worker.communicate(Duration::from_secs(5));
+    let _ = worker.communicate(Duration::from_secs(5));
     assert!(a.show(&key).get("claim").is_none());
     let recovered = claim(&a.bead(["claim", &key]).unwrap()[0]);
     assert_eq!(recovered["generation"].as_i64(), Some(1));

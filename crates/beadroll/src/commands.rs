@@ -7,6 +7,7 @@ mod delivered;
 mod dep;
 mod export;
 mod failure;
+mod fields;
 #[cfg(test)]
 mod held;
 mod history;
@@ -34,14 +35,11 @@ use std::io::Read as _;
 use std::os::unix::ffi::OsStrExt as _;
 
 use beadroll_core::code::Code;
-use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Int, Object, Value};
 use beadroll_core::op::OpName;
 use beadroll_core::state::{ClaimEnding, Issue, State, Target};
 use beadroll_core::text::repr_str;
-use beadroll_store::{
-    Label, Workspace, normalize_path, pending_listed, read_texts, view, view_outline,
-};
+use beadroll_store::{Label, Workspace, normalize_path};
 use beadroll_sync::{Emitter, Spent, unpublished_count};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,7 +65,12 @@ pub(crate) use create::{CreateArgs, create};
 pub(crate) use delivered::Delivered;
 pub(crate) use dep::dep;
 pub(crate) use export::export;
-pub(crate) use failure::Failure;
+pub(crate) use failure::{
+    Failure, Retryability, UnresolvedKind, issue_not_found, issue_not_found_in,
+};
+pub(crate) use fields::{
+    BRIEF_FIELDS, DETAIL_FIELDS, ProjectTarget, ProjectionSpec, parse_fields, project_value,
+};
 pub(crate) use history::{log, machines};
 pub(crate) use import::import;
 pub(crate) use info::info;
@@ -93,10 +96,17 @@ pub(crate) use update::{UpdateArgs, update};
 pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Debug)]
+pub(crate) struct FieldProjection {
+    pub(crate) fields: Vec<String>,
+    pub(crate) target: ProjectTarget,
+}
+
+#[derive(Debug)]
 pub(crate) struct Outcome {
     pub(crate) result: Option<Value>,
     pub(crate) lines: Option<Vec<Line>>,
     pub(crate) raw: Option<String>,
+    pub(crate) projection: Option<FieldProjection>,
     pub(crate) settled: bool,
     pub(crate) count_warning: Option<Failure>,
     pub(crate) held: Option<Box<dyn Held>>,
@@ -123,12 +133,22 @@ impl Outcome {
             result: Some(result.into()),
             lines: Some(lines.into_iter().map(Into::into).collect()),
             raw: None,
+            projection: None,
             settled: false,
             count_warning: None,
             held: None,
             notes: Notes::WithAnswer,
             delivered: None,
         }
+    }
+
+    pub(crate) fn projected(
+        mut self,
+        fields: Option<Vec<String>>,
+        target: ProjectTarget,
+    ) -> Outcome {
+        self.projection = fields.map(|fields| FieldProjection { fields, target });
+        self
     }
 
     pub(crate) fn once_delivered(self, delivered: Option<Delivered>) -> Outcome {
@@ -147,6 +167,7 @@ impl Outcome {
             result: None,
             lines: None,
             raw: Some(text),
+            projection: None,
             settled: false,
             count_warning: None,
             held: None,
@@ -241,36 +262,6 @@ pub(crate) fn text(value: &OsStr) -> Result<String, Failure> {
         .ok_or_else(|| Failure::new(Code::Validation, "text is not valid UTF-8"))
 }
 
-pub(crate) fn view_of(ws: &Workspace, targets: &[IssueRef]) -> Result<State, Failure> {
-    texts_of(ws, view_outline(ws)?, targets)
-}
-
-pub(crate) fn view_of_written(
-    ws: &Workspace,
-    st: State,
-    targets: &[IssueRef],
-) -> Result<State, Failure> {
-    texts_of(ws, pending_listed(ws, st)?, targets)
-}
-
-fn texts_of(ws: &Workspace, st: State, targets: &[IssueRef]) -> Result<State, Failure> {
-    let uids: Vec<_> = (targets.iter())
-        .filter_map(|target| target.resolve(&st).ok().map(Issue::uid))
-        .collect();
-    texts_in(ws, st, uids)
-}
-
-pub(crate) fn texts_in(
-    ws: &Workspace,
-    mut st: State,
-    uids: impl IntoIterator<Item = EventId>,
-) -> Result<State, Failure> {
-    if read_texts(ws, &mut st, uids) {
-        return Ok(st);
-    }
-    Ok(view(ws)?)
-}
-
 pub(crate) fn tracker_name(meta: &beadroll_core::metadata::Metadata, st: &State) -> Option<Value> {
     (meta.value("name").filter(|name| name.truthy()))
         .or_else(|| st.name().filter(|name| name.truthy()))
@@ -293,14 +284,7 @@ pub(crate) fn need_tracker(st: &State) -> Result<(), Failure> {
 }
 
 pub(crate) fn resolve<'s>(st: &'s State, key: &str) -> Result<&'s Issue, Failure> {
-    st.resolve(key)
-        .ok_or_else(|| issue_not_found(key.as_bytes()))
-}
-
-pub(crate) fn issue_not_found(key: &[u8]) -> Failure {
-    let mut message = b"Issue not found: ".to_vec();
-    message.extend_from_slice(key);
-    Failure::bytes(Code::IssueNotFound, message)
+    st.resolve(key).ok_or_else(|| issue_not_found_in(st, key))
 }
 
 pub(crate) fn parse_priority(value: &str) -> Result<i64, Failure> {
@@ -343,16 +327,42 @@ pub(crate) fn read_utf8(path: &OsStr, what: &OsStr) -> Result<String, Failure> {
     })
 }
 
+pub(crate) fn foreign_claim_details(issue: &Issue, held: &beadroll_core::state::Claim) -> Value {
+    let branch = held
+        .where_
+        .as_deref()
+        .and_then(|place| place.get("branch"))
+        .filter(|b| b.truthy())
+        .cloned();
+    Fields::new()
+        .with("issue", issue.key())
+        .with("uid", issue.uid().to_string())
+        .with("owner", &*held.owner)
+        .with("generation", held.generation.clone())
+        .with("since", held.since())
+        .with_some("branch", branch)
+        .into_value()
+}
+
 pub(crate) fn refuse_foreign_claim(issue: &Issue, me: &Label) -> Result<(), Failure> {
     match issue.claim() {
-        Some(held) if !me.is(&held.owner) => Err(Failure::new(
-            Code::ClaimedByOther,
-            format!(
-                "{} is claimed by {}: use `bead takeover` first, or --force",
-                issue.key(),
-                held.owner
-            ),
-        )),
+        Some(held) if !me.is(&held.owner) => {
+            let details = foreign_claim_details(issue, held);
+            Err(Failure::new(
+                Code::ClaimedByOther,
+                format!(
+                    "{} is claimed by {}: use `bead takeover` first, or --force",
+                    issue.key(),
+                    held.owner
+                ),
+            )
+            .with_details(details)
+            .with_retryable(Retryability::NotRetryable)
+            .with_hint(
+                "inspect with `bead claims`, then take over the issue named in `details` (`bead \
+                 takeover` with `-r`) or pass `--force`",
+            ))
+        }
         _ => Ok(()),
     }
 }

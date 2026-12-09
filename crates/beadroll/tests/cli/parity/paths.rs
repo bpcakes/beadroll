@@ -3,7 +3,7 @@ use std::os::unix::ffi::OsStrExt as _;
 
 use beadroll_test_support::{Machine, json_id};
 
-use super::inputs::{Case, answer, ask, said};
+use super::inputs::{Case, answer, ask, said, with_error_defaults};
 use super::json;
 
 const PATHS: [Case; 3] = [
@@ -67,9 +67,10 @@ fn paths_are_normalized_consistently_for_reads_and_writes() {
         assert_eq!(imported.0, 1, "{imported:?}");
         assert!(imported.2.contains("is not valid JSONL"), "{imported:?}");
     } else {
-        let error =
-            r#"{"error": {"code": "IO", "message": "No such file or directory: bad\ufffd.jsonl"}}"#;
-        assert_eq!(imported, said(1, "", error, &key));
+        let error = with_error_defaults(
+            r#"{"error": {"code": "IO", "message": "No such file or directory: bad\ufffd.jsonl"}}"#,
+        );
+        assert_eq!(imported, said(1, "", &error, &key));
     }
     let read = answer(
         &m,

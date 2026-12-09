@@ -124,7 +124,7 @@ fn help_pages() {
         "init", "import", "export", "create", "update", "claim", "release", "takeover", "claims",
         "close", "reopen", "delete", "show", "list", "ready", "blocked", "search", "dep",
         "comments", "lint", "sync", "log", "info", "snapshot", "machines", "recap", "help",
-        "prime", "onboard",
+        "prime", "onboard", "schema",
     ] {
         t.record_with(&a, &[name, "--help"], &wide);
         t.record_with(&a, &["help", name], &wide);

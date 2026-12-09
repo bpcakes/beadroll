@@ -1,15 +1,40 @@
+use std::collections::BTreeMap;
 use std::os::unix::ffi::OsStrExt as _;
 
 use beadroll_core::code::Code;
+use beadroll_core::id::EventId;
+use beadroll_core::json::{Fields, Value};
+use beadroll_core::state::{Rename, State};
 use beadroll_core::text::printed_text;
 use beadroll_store::ViewError;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Retryability {
+    Retryable,
+    NotRetryable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UnresolvedKind {
+    PendingSync,
+    CorruptAttempt,
+    TargetsMismatch,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct FailureMeta {
+    pub(crate) details: Option<Value>,
+    pub(crate) retryable: Option<Retryability>,
+    pub(crate) hint: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Failure {
     pub(crate) code: Code,
     pub(crate) message: String,
     pub(crate) raw: Option<Vec<u8>>,
     pub(crate) after: Option<String>,
+    pub(crate) meta: Option<Box<FailureMeta>>,
 }
 
 impl Failure {
@@ -19,7 +44,57 @@ impl Failure {
             message: message.into(),
             raw: None,
             after: None,
+            meta: None,
         }
+    }
+
+    pub(crate) fn unresolved(kind: UnresolvedKind, message: impl Into<String>) -> Failure {
+        let (retryable, hint) = match kind {
+            UnresolvedKind::PendingSync => (
+                Retryability::Retryable,
+                "run `bead sync` (with the same `--remote` if one was passed) to settle pending \
+                 ownership attempts",
+            ),
+            UnresolvedKind::CorruptAttempt => (
+                Retryability::NotRetryable,
+                "inspect the damaged or incompatible accepted attempt file; retrying `bead sync` \
+                 will not repair it",
+            ),
+            UnresolvedKind::TargetsMismatch => (
+                Retryability::NotRetryable,
+                "run `bead claims` to see which issues you hold",
+            ),
+        };
+        Failure::new(Code::Unresolved, message)
+            .with_retryable(retryable)
+            .with_hint(hint)
+    }
+
+    pub(crate) fn with_details(mut self, details: Value) -> Failure {
+        self.meta.get_or_insert_with(Default::default).details = Some(details);
+        self
+    }
+
+    pub(crate) fn with_hint(mut self, hint: impl Into<String>) -> Failure {
+        self.meta.get_or_insert_with(Default::default).hint = Some(hint.into());
+        self
+    }
+
+    pub(crate) fn with_retryable(mut self, retryable: Retryability) -> Failure {
+        self.meta.get_or_insert_with(Default::default).retryable = Some(retryable);
+        self
+    }
+
+    pub(crate) fn details(&self) -> Option<&Value> {
+        self.meta.as_deref().and_then(|m| m.details.as_ref())
+    }
+
+    pub(crate) fn retryable(&self) -> Option<Retryability> {
+        self.meta.as_deref().and_then(|m| m.retryable)
+    }
+
+    pub(crate) fn hint(&self) -> Option<&str> {
+        self.meta.as_deref().and_then(|m| m.hint.as_deref())
     }
 
     pub(crate) fn usage(message: impl Into<Vec<u8>>, after: impl Into<String>) -> Failure {
@@ -38,6 +113,7 @@ impl Failure {
                 message: String::from_utf8_lossy(error.as_bytes()).into_owned(),
                 raw: Some(error.into_bytes()),
                 after: None,
+                meta: None,
             },
         }
     }
@@ -48,6 +124,96 @@ impl Failure {
             None => self.message.clone(),
         }
     }
+}
+
+pub(crate) fn issue_not_found(key: &[u8]) -> Failure {
+    let mut message = b"Issue not found: ".to_vec();
+    message.extend_from_slice(key);
+    Failure::bytes(Code::IssueNotFound, message)
+}
+
+pub(crate) fn issue_not_found_in(st: &State, key: &str) -> Failure {
+    let failure = issue_not_found(key.as_bytes()).with_retryable(Retryability::NotRetryable);
+    let prefixed = format!("{}-{key}", st.key_prefix());
+    let mut renamed: BTreeMap<EventId, &Rename> = BTreeMap::new();
+    for rename in st.renames() {
+        if rename.from == key || rename.from == prefixed {
+            renamed.insert(rename.uid, rename);
+        }
+    }
+    match renamed.len() {
+        0 => {}
+        1 => {
+            if let Some(rename) = renamed.into_values().next() {
+                let uid_str = rename.uid.to_string();
+                let current = st.key_of(&uid_str);
+                let details = Fields::new()
+                    .with("requested", key)
+                    .with("renamed_to", current)
+                    .with("uid", uid_str.as_str())
+                    .with("replica", rename.replica.as_str())
+                    .into_value();
+                return failure.with_details(details).with_hint(format!(
+                    "key {key} was renumbered to {current} during sync; use {current} or --by-uid \
+                     {uid_str}"
+                ));
+            }
+        }
+        _ => {
+            let mut candidates: Vec<(String, String, &str)> = renamed
+                .into_values()
+                .map(|rename| {
+                    let uid_str = rename.uid.to_string();
+                    let current = st
+                        .issue(rename.uid)
+                        .map_or_else(|| uid_str.clone(), |issue| issue.key().to_owned());
+                    (current, uid_str, rename.replica.as_str())
+                })
+                .collect();
+            candidates.sort();
+            let ids: Vec<&str> = candidates.iter().map(|(id, _, _)| id.as_str()).collect();
+            let hint = format!(
+                "key {key} was renumbered on multiple machines during sync ({}); inspect \
+                 `details.candidates` and use the intended ID or --by-uid",
+                ids.join(", ")
+            );
+            let entries: Vec<Value> = candidates
+                .into_iter()
+                .map(|(id, uid, replica)| {
+                    Fields::new()
+                        .with("id", id)
+                        .with("uid", uid)
+                        .with("replica", replica)
+                        .into_value()
+                })
+                .collect();
+            let details = Fields::new()
+                .with("requested", key)
+                .with("candidates", entries)
+                .into_value();
+            return failure.with_details(details).with_hint(hint);
+        }
+    }
+    let lower = key.to_ascii_lowercase();
+    let mut suggestions: Vec<String> = st
+        .keys()
+        .keys()
+        .filter(|candidate| {
+            let cand = candidate.to_ascii_lowercase();
+            cand.starts_with(&lower) || cand.ends_with(&lower)
+        })
+        .take(3)
+        .cloned()
+        .collect();
+    suggestions.sort();
+    if !suggestions.is_empty() {
+        let details = Fields::new()
+            .with("requested", key)
+            .with("suggestions", suggestions)
+            .into_value();
+        return failure.with_details(details);
+    }
+    failure
 }
 
 fn os_failure(context: Option<&str>, error: &beadroll_git::IoError) -> Failure {
@@ -72,7 +238,20 @@ impl From<beadroll_sync::Error> for Failure {
             beadroll_sync::Error::IoContext { context, source } => {
                 os_failure(Some(context), &source)
             }
-            error => Failure::new(error.code(), error.to_string()),
+            error => {
+                let code = error.code();
+                match &error {
+                    beadroll_sync::Error::InvalidAcceptedAttempt(_) => {
+                        Failure::unresolved(UnresolvedKind::CorruptAttempt, error.to_string())
+                    }
+                    beadroll_sync::Error::Unresolved(_)
+                    | beadroll_sync::Error::Injected {
+                        code: Code::Unresolved,
+                        ..
+                    } => Failure::unresolved(UnresolvedKind::PendingSync, error.to_string()),
+                    _ => Failure::new(code, error.to_string()),
+                }
+            }
         }
     }
 }

@@ -1,4 +1,8 @@
+mod spec;
+
 use std::fmt;
+
+pub use spec::{CodeSpec, ErrorGroup, RetryPolicy};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Code {
@@ -136,5 +140,26 @@ mod tests {
         sorted.sort_unstable();
         sorted.dedup();
         assert_eq!(names, sorted);
+    }
+
+    #[test]
+    fn every_code_spec_is_self_consistent_and_covers_every_error_group() {
+        let mut seen_groups = std::collections::BTreeSet::new();
+        for code in Code::ALL {
+            let spec = code.spec();
+            assert_eq!(spec.code, code);
+            assert!(!spec.description.is_empty(), "{code}");
+            assert!(!spec.default_hint.is_empty(), "{code}");
+            if spec.group == ErrorGroup::Retryable {
+                assert_eq!(spec.retryability, RetryPolicy::Always, "{code}");
+                assert!(!spec.human_required, "{code}");
+            }
+            if spec.group == ErrorGroup::StopAndAsk {
+                assert_eq!(spec.retryability, RetryPolicy::Never, "{code}");
+                assert!(spec.human_required, "{code}");
+            }
+            seen_groups.insert(spec.group);
+        }
+        assert_eq!(seen_groups.len(), ErrorGroup::ALL.len());
     }
 }

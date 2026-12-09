@@ -1,9 +1,10 @@
 mod standing;
 
 use std::path::Path;
-use std::process::Command;
 
-use beadroll_test_support::{Machine, Run, Sandbox, code, parse_json};
+use beadroll_test_support::{Machine, Sandbox, code, parse_json};
+
+use super::fixtures::machine;
 
 fn set_up() -> (Sandbox, Machine) {
     let sandbox = crate::sandbox();
@@ -46,10 +47,11 @@ fn help_command_shows_one_commands_usage() {
     assert_eq!(code(&a.run(["help", "nonsense", "--json"])), "USAGE");
 }
 
-const COMMANDS: [&str; 29] = [
+const COMMANDS: [&str; 30] = [
     "init", "import", "export", "create", "update", "claim", "release", "takeover", "claims",
     "close", "reopen", "delete", "show", "list", "ready", "blocked", "search", "dep", "comments",
     "lint", "sync", "log", "info", "snapshot", "machines", "recap", "help", "prime", "onboard",
+    "schema",
 ];
 
 #[test]
@@ -135,17 +137,7 @@ fn help_needs_no_repository_and_creates_no_state() {
     std::fs::create_dir(&root).unwrap();
     let state = root.join("state");
     for args in [&["--help"][..], &["create", "--help"]] {
-        let output = Command::new(sandbox.bead())
-            .args(args)
-            .current_dir(&root)
-            .env("BEAD_HOME", &state)
-            .output()
-            .expect("bead runs");
-        let result = Run {
-            status: output.status,
-            stdout: String::from_utf8(output.stdout).expect("UTF-8 output"),
-            stderr: String::from_utf8(output.stderr).expect("UTF-8 errors"),
-        };
+        let result = sandbox.cmd(args).cwd(&root).env("BEAD_HOME", &state).run();
         assert_eq!(result.returncode(), 0, "{args:?}: {}", result.stderr);
         assert!(
             result.stdout.to_lowercase().contains("usage:"),
@@ -183,5 +175,29 @@ fn prime_says_what_is_held_provisionally_and_not_yet_published() {
         !primed.stdout.contains("published: bead sync"),
         "{}",
         primed.stdout
+    );
+}
+
+#[test]
+fn prime_guides_unresolved_separately_from_retryable() {
+    let sandbox = crate::sandbox();
+    let m = machine(&sandbox, "guide");
+    let prime_out = m.cmd(["prime"]).run();
+    prime_out.assert_ok();
+    let retryable_line = prime_out
+        .stdout
+        .lines()
+        .find(|line| line.contains("Retryable"))
+        .expect("prime prints Retryable row");
+    assert!(
+        !retryable_line.contains("UNRESOLVED"),
+        "UNRESOLVED must not be grouped as unconditionally Retryable: {retryable_line}"
+    );
+    assert!(
+        prime_out
+            .stdout
+            .contains("UNRESOLVED: check retryable and hint"),
+        "prime must direct readers to check retryable and hint for UNRESOLVED: {}",
+        prime_out.stdout
     );
 }

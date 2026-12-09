@@ -159,6 +159,7 @@ pub(super) fn filters(ns: &Namespace) -> commands::FilterArgs {
         priority: owned(ns, "priority"),
         assignee: owned(ns, "assignee"),
         limit: ns.int("limit").cloned().unwrap_or_else(|| Int::from(0)),
+        fields: ns.texts("fields").to_vec(),
     }
 }
 

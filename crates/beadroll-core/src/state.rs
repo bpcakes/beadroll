@@ -164,6 +164,7 @@ pub struct State {
     pub(crate) awaiting: Awaiting,
     pub(crate) runs: Runs,
     pub(crate) texts_file: Option<TextsGeneration>,
+    pub(crate) unconfirmed_issues: std::collections::BTreeSet<EventId>,
 }
 
 impl State {
@@ -185,6 +186,7 @@ impl State {
             awaiting: Awaiting::default(),
             runs: Runs::default(),
             texts_file: None,
+            unconfirmed_issues: std::collections::BTreeSet::new(),
         }
     }
 
@@ -366,11 +368,22 @@ impl State {
         children
     }
 
+    pub fn clear_unconfirmed(&mut self) {
+        for uid in std::mem::take(&mut self.unconfirmed_issues) {
+            if let Some(issue) = self.issues.get_mut(&uid) {
+                issue.unconfirmed.clear();
+            }
+        }
+    }
+
     pub fn add_unconfirmed(&mut self, event: &Value) -> bool {
-        let uid = event
+        let Some(uid) = event
             .get("issue")
             .and_then(Value::as_str)
-            .and_then(EventId::parse);
+            .and_then(EventId::parse)
+        else {
+            return false;
+        };
         let Some(id) = event
             .get("id")
             .and_then(Value::as_str)
@@ -385,9 +398,10 @@ impl State {
         else {
             return false;
         };
-        let Some(issue) = uid.and_then(|uid| self.issues.get_mut(&uid)) else {
+        let Some(issue) = self.issues.get_mut(&uid) else {
             return false;
         };
+        self.unconfirmed_issues.insert(uid);
         let replica = event
             .get("replica")
             .and_then(Value::as_str)

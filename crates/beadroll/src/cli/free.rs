@@ -11,7 +11,7 @@ use super::layout::{self, lay_out, lay_out_lines, paragraph, paragraph_lines};
 use super::parse::Namespace;
 use super::spec::find;
 use super::standing::{ElsewhereClaim, MergedIssue, Reader, Standing, standing};
-use super::texts::{ONBOARD, OVERVIEW, PRIME, PRIME_TITLE};
+use super::texts::{ONBOARD, OVERVIEW, PRIME_TITLE, prime_lines, prime_text};
 use crate::cli::paint::Color;
 use crate::commands::{Failure, Line, Outcome, Tone};
 
@@ -141,14 +141,14 @@ fn prime(ws: Option<&Workspace>, actor: &Actor, settings: &Settings) -> Result<O
         .chain(context.iter().map(String::as_str))
         .map(|line| paragraph(line, None))
         .collect();
-    let text = format!("{}\n\n{}", head.join("\n"), lay_out(PRIME, None));
+    let text = format!("{}\n\n{}", head.join("\n"), prime_text());
     let width = layout::width(settings.var("COLUMNS"));
     let mut shown = vec![Line::toned(Tone::Strong, PRIME_TITLE)];
     for line in &context {
         shown.extend(paragraph_lines(line, width));
     }
     shown.push(Line::new());
-    shown.extend(lay_out_lines(PRIME, width));
+    shown.extend(prime_lines(width));
     let (result, state) = match stands {
         Some(Standing {
             elsewhere,

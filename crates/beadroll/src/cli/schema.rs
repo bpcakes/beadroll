@@ -1,0 +1,349 @@
+use std::ffi::OsStr;
+
+use beadroll_core::code::Code;
+use beadroll_core::event::FORMAT;
+use beadroll_core::json::{Fields, Value};
+
+use super::layout::lay_out;
+use super::parse::{GLOBAL, default_json};
+use super::spec::{Action, ArgRole, ArgSpec, ArgValue, COMMANDS, CommandSpec, Nargs, Scope, find};
+use crate::commands::{Failure, Line, Outcome, ProjectTarget, ProjectionSpec, Tone, VERSION};
+
+pub(crate) fn run(command_name: Option<&OsStr>) -> Result<Outcome, Failure> {
+    let commands: Vec<&CommandSpec> = match command_name.filter(|n| !n.is_empty()) {
+        Some(name) => {
+            let Some(spec) = name.to_str().and_then(find) else {
+                return Err(Failure::new(
+                    Code::Usage,
+                    format!(
+                        "unknown command {}; try `bead schema --json`",
+                        beadroll_core::text::repr_str(&name.to_string_lossy())
+                    ),
+                ));
+            };
+            vec![spec]
+        }
+        None => COMMANDS.iter().collect(),
+    };
+    let globals: Vec<Value> = GLOBAL
+        .iter()
+        .map(|global| {
+            Fields::new()
+                .with("flag", format!("--{}", global.name))
+                .with_some("metavar", global.metavar)
+                .with("takes_value", global.metavar.is_some())
+                .with_some("enum", global.choices.map(<[_]>::to_vec))
+                .with_some("default", global.default)
+                .with("help", global.help)
+                .into_value()
+        })
+        .collect();
+    let command_values: Vec<Value> = commands.iter().map(|spec| command_schema(spec)).collect();
+    let error_values: Vec<Value> = Code::ALL.into_iter().map(error_schema).collect();
+    let lines = render_human(&commands);
+    let result = Fields::new()
+        .with("version", VERSION)
+        .with("format", FORMAT)
+        .with("global_options", globals)
+        .with("commands", command_values)
+        .with("error_codes", error_values)
+        .into_value();
+    Ok(Outcome::new(result, lines))
+}
+
+fn render_human(commands: &[&CommandSpec]) -> Vec<Line> {
+    let mut lines = vec![Line::toned(
+        Tone::Strong,
+        format!(
+            "bead {VERSION} schema (format {FORMAT}): {} command(s), {} error codes — use --json \
+             for machine-readable output.",
+            commands.len(),
+            Code::ALL.len()
+        ),
+    )];
+    for spec in commands {
+        lines.push(
+            Line::toned(Tone::Id, format!("  {:<12}", spec.name)).with(Tone::Plain, spec.help),
+        );
+    }
+    lines
+}
+
+fn command_schema(spec: &CommandSpec) -> Value {
+    let scope = match spec.scope {
+        Scope::Workspace => "workspace",
+        Scope::Free => "free",
+        Scope::Home => "home",
+    };
+    let args: Vec<Value> = spec.args.iter().map(arg_schema).collect();
+    let epilog = spec
+        .epilog
+        .map(|blocks| lay_out(blocks, None).trim_end().to_owned());
+    Fields::new()
+        .with("name", spec.name)
+        .with("help", spec.help)
+        .with("scope", scope)
+        .with_some(
+            "project_target",
+            spec.project_target.map(project_target_schema),
+        )
+        .with_some("epilog", epilog)
+        .with("args", args)
+        .into_value()
+}
+
+fn project_target_schema(spec: ProjectionSpec) -> Value {
+    let fields: Vec<&str> = spec
+        .fields
+        .iter()
+        .flat_map(|group| group.iter().copied())
+        .collect();
+    match spec.target {
+        ProjectTarget::Root => Fields::new()
+            .with("kind", "root")
+            .with("fields", fields)
+            .into_value(),
+        ProjectTarget::ArrayKey(key) => Fields::new()
+            .with("kind", "array_key")
+            .with("key", key)
+            .with("fields", fields)
+            .into_value(),
+    }
+}
+
+fn arg_schema(arg: &ArgSpec) -> Value {
+    let nargs = match arg.nargs {
+        Nargs::Zero => "zero",
+        Nargs::One => "one",
+        Nargs::Optional => "optional",
+        Nargs::ZeroOrMore => "zero_or_more",
+        Nargs::OneOrMore => "one_or_more",
+    };
+    let action = match arg.action {
+        Action::Store => "store",
+        Action::StoreTrue => "flag",
+        Action::Append => "append",
+        Action::Once => "once",
+    };
+    let (kind, format, minimum, maximum, choices) = match arg.value {
+        ArgValue::Flag => ("boolean", None, None, None, None),
+        ArgValue::Text => ("string", None, None, None, None),
+        ArgValue::IssueRef => ("string", Some("issue_ref"), None, None, None),
+        ArgValue::FieldList => ("string", Some("field_list"), None, None, None),
+        ArgValue::Int { min, max } => ("integer", None, min, max, None),
+        ArgValue::Choice(values) => ("string", None, None, None, Some(values.to_vec())),
+    };
+    let role = match arg.role {
+        ArgRole::Semantic(_) => "semantic",
+        ArgRole::Presentation => "presentation",
+    };
+    let flags: Vec<&str> = arg.flags.to_vec();
+    let aliases: Vec<&str> = arg.aliases.to_vec();
+    Fields::new()
+        .with("name", arg.dest)
+        .with("positional", arg.is_positional())
+        .with("required", arg.is_required())
+        .with_non_empty("flags", flags)
+        .with_non_empty("aliases", aliases)
+        .with_some("metavar", arg.metavar)
+        .with("nargs", nargs)
+        .with("action", action)
+        .with("type", kind)
+        .with_some("format", format)
+        .with_some("minimum", minimum)
+        .with_some("maximum", maximum)
+        .with_some("enum", choices)
+        .with_some("default", default_json(arg))
+        .with("role", role)
+        .with_some("help", arg.help)
+        .with("exclusive", arg.exclusive_group.is_some())
+        .with_some("exclusive_group", arg.exclusive_group)
+        .with_some("requires", arg.requires)
+        .with_some("scope_with", arg.scope_with)
+        .with_some(
+            "scoped_cardinality",
+            arg.scope_with.map(|flag| {
+                Fields::new()
+                    .with("flag", format!("--{flag}"))
+                    .with("min", 0_i64)
+                    .with("max", 1_i64)
+                    .into_value()
+            }),
+        )
+        .into_value()
+}
+
+pub(super) fn error_schema(code: Code) -> Value {
+    let spec = code.spec();
+    Fields::new()
+        .with("code", spec.code.as_str())
+        .with("retryability", spec.retryability.as_str())
+        .with("human_required", spec.human_required)
+        .with("group", spec.group.label())
+        .with("description", spec.description)
+        .with("recovery", spec.default_hint)
+        .into_value()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+
+    use beadroll_core::json::Value;
+
+    use super::run;
+
+    fn schema_doc(command: Option<&str>) -> Value {
+        run(command.map(OsStr::new))
+            .expect("schema builds")
+            .result
+            .expect("schema result")
+    }
+
+    fn find_by<'a>(items: &'a Value, key: &str, wanted: &str) -> &'a Value {
+        items
+            .as_array()
+            .expect("array")
+            .iter()
+            .find(|item| item.get(key).and_then(Value::as_str) == Some(wanted))
+            .unwrap_or_else(|| panic!("missing {key}={wanted}"))
+    }
+
+    #[test]
+    fn schema_list_exports_boolean_and_int_types_and_defaults() {
+        let doc = schema_doc(Some("list"));
+        let args = &doc
+            .get("commands")
+            .expect("commands")
+            .as_array()
+            .expect("list")[0]
+            .get("args")
+            .expect("args");
+        let all_flag = find_by(args, "name", "all");
+        assert_eq!(
+            all_flag.get("type").and_then(Value::as_str),
+            Some("boolean")
+        );
+        assert_eq!(all_flag.get("default"), Some(&Value::Bool(false)));
+
+        let limit_arg = find_by(args, "name", "limit");
+        assert_eq!(
+            limit_arg.get("type").and_then(Value::as_str),
+            Some("integer")
+        );
+        assert_eq!(limit_arg.get("default").and_then(Value::as_i64), Some(50));
+    }
+
+    #[test]
+    fn schema_error_guidance_matches_io_and_unresolved_contracts() {
+        let doc = schema_doc(None);
+        let errors = doc.get("error_codes").expect("error_codes");
+        let io_entry = find_by(errors, "code", "IO");
+        let io_desc = io_entry
+            .get("description")
+            .and_then(Value::as_str)
+            .expect("IO description");
+        assert!(
+            !io_desc.contains("nothing was left half-done"),
+            "{io_entry:?}"
+        );
+
+        let unresolved = find_by(errors, "code", "UNRESOLVED");
+        assert!(unresolved.get("retryable").is_none(), "{unresolved:?}");
+        assert_eq!(
+            unresolved.get("retryability").and_then(Value::as_str),
+            Some("conditional")
+        );
+        let recovery = unresolved
+            .get("recovery")
+            .and_then(Value::as_str)
+            .expect("UNRESOLVED recovery");
+        assert!(
+            recovery.contains("retryable")
+                && recovery.contains("hint")
+                && recovery.contains("bead claims"),
+            "{unresolved:?}"
+        );
+    }
+
+    #[test]
+    fn schema_recap_marks_advance_and_no_advance_exclusive() {
+        let doc = schema_doc(Some("recap"));
+        let args = doc
+            .get("commands")
+            .and_then(Value::as_array)
+            .expect("commands")[0]
+            .get("args")
+            .and_then(Value::as_array)
+            .expect("args");
+        for flag in ["--advance", "--no-advance"] {
+            let entry = args
+                .iter()
+                .find(|opt| {
+                    opt.get("flags")
+                        .and_then(Value::as_array)
+                        .is_some_and(|flags| flags.iter().any(|f| f.as_str() == Some(flag)))
+                })
+                .unwrap_or_else(|| panic!("missing {flag} in recap schema"));
+            assert_eq!(entry.get("exclusive"), Some(&Value::Bool(true)));
+            assert!(
+                entry
+                    .get("exclusive_group")
+                    .and_then(Value::as_str)
+                    .is_some(),
+                "{flag} missing exclusive_group: {entry:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn schema_marks_required_options_and_positionals() {
+        let takeover = schema_doc(Some("takeover"));
+        let takeover_args = takeover
+            .get("commands")
+            .and_then(Value::as_array)
+            .expect("commands")[0]
+            .get("args")
+            .expect("args");
+        assert_eq!(
+            find_by(takeover_args, "name", "reason").get("required"),
+            Some(&Value::Bool(true))
+        );
+        assert_eq!(
+            find_by(takeover_args, "name", "ids").get("required"),
+            Some(&Value::Bool(true))
+        );
+        assert_eq!(
+            find_by(takeover_args, "name", "offline").get("required"),
+            Some(&Value::Bool(false))
+        );
+
+        let close = schema_doc(Some("close"));
+        let close_args = close
+            .get("commands")
+            .and_then(Value::as_array)
+            .expect("commands")[0]
+            .get("args")
+            .expect("args");
+        assert_eq!(
+            find_by(close_args, "name", "reason").get("required"),
+            Some(&Value::Bool(false))
+        );
+        assert_eq!(
+            find_by(close_args, "name", "ids").get("required"),
+            Some(&Value::Bool(true))
+        );
+
+        let log = schema_doc(Some("log"));
+        let log_args = log
+            .get("commands")
+            .and_then(Value::as_array)
+            .expect("commands")[0]
+            .get("args")
+            .expect("args");
+        assert_eq!(
+            find_by(log_args, "name", "key").get("required"),
+            Some(&Value::Bool(false))
+        );
+    }
+}

@@ -13,19 +13,19 @@ const NARROWEST: usize = 20;
 const WIDEST_TERM: usize = 30;
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum Block {
-    Text(&'static str),
-    Rows(&'static [Row]),
+pub(crate) enum Block<'a> {
+    Text(&'a str),
+    Rows(&'a [Row<'a>]),
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Row {
-    pub(crate) heading: &'static str,
-    pub(crate) term: &'static str,
-    pub(crate) about: &'static str,
+pub(crate) struct Row<'a> {
+    pub(crate) heading: &'a str,
+    pub(crate) term: &'a str,
+    pub(crate) about: &'a str,
 }
 
-pub(crate) const fn row(heading: &'static str, term: &'static str, about: &'static str) -> Row {
+pub(crate) const fn row<'a>(heading: &'a str, term: &'a str, about: &'a str) -> Row<'a> {
     Row {
         heading,
         term,
@@ -33,7 +33,7 @@ pub(crate) const fn row(heading: &'static str, term: &'static str, about: &'stat
     }
 }
 
-pub(crate) const BLANK: Row = row("", "", "");
+pub(crate) const BLANK: Row<'static> = row("", "", "");
 
 pub(crate) fn width(variable: Option<&OsStr>) -> Option<usize> {
     let given = variable
@@ -49,7 +49,7 @@ pub(crate) fn width(variable: Option<&OsStr>) -> Option<usize> {
     Some(width.min(READABLE))
 }
 
-pub(crate) fn lay_out(blocks: &[Block], width: Option<usize>) -> String {
+pub(crate) fn lay_out(blocks: &[Block<'_>], width: Option<usize>) -> String {
     let lines: Vec<String> = lay_out_lines(blocks, width)
         .iter()
         .map(Line::text)
@@ -57,7 +57,7 @@ pub(crate) fn lay_out(blocks: &[Block], width: Option<usize>) -> String {
     format!("{}\n", lines.join("\n"))
 }
 
-pub(crate) fn lay_out_lines(blocks: &[Block], width: Option<usize>) -> Vec<Line> {
+pub(crate) fn lay_out_lines(blocks: &[Block<'_>], width: Option<usize>) -> Vec<Line> {
     let mut lines = Vec::new();
     for (index, block) in blocks.iter().enumerate() {
         if index > 0 {
@@ -128,7 +128,7 @@ fn fill(text: &str, width: Option<usize>, first: usize, rest: usize) -> Vec<Stri
         .collect()
 }
 
-fn table(rows: &[Row], width: Option<usize>) -> Vec<Line> {
+fn table(rows: &[Row<'_>], width: Option<usize>) -> Vec<Line> {
     let headings = rows
         .iter()
         .map(|row| length(row.heading))
@@ -207,7 +207,7 @@ fn terms(lines: Vec<String>, at: usize) -> Vec<Line> {
         .collect()
 }
 
-fn stacked(rows: &[Row], width: Option<usize>, indent: usize) -> Vec<Line> {
+fn stacked(rows: &[Row<'_>], width: Option<usize>, indent: usize) -> Vec<Line> {
     let mut lines = Vec::new();
     for row in rows {
         if !row.heading.is_empty() {

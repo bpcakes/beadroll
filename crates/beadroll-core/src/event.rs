@@ -44,6 +44,10 @@ pub const PARENT_CHILD: &str = "parent-child";
 
 pub const MAX_NESTING: usize = 100;
 
+pub const ESTIMATE_MIN: i64 = 0;
+
+pub const ESTIMATE_MAX: i64 = 2_147_483_647;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FieldType {
     Str,
@@ -90,7 +94,7 @@ impl Field {
         Field::CreatedBy,
     ];
 
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             Field::Title => "title",
             Field::Description => "description",
@@ -413,9 +417,12 @@ pub fn write_problem(event: &Value) -> Option<String> {
         }
         if name == "estimated_minutes"
             && let Some(value) = value.filter(|v| **v != Value::Null)
-            && !number(value).is_some_and(|m| Int::from(0) <= m && m <= Int::from(2_147_483_647))
+            && !number(value)
+                .is_some_and(|m| Int::from(ESTIMATE_MIN) <= m && m <= Int::from(ESTIMATE_MAX))
         {
-            return Some("estimated_minutes must be between 0 and 2147483647".into());
+            return Some(format!(
+                "estimated_minutes must be between {ESTIMATE_MIN} and {ESTIMATE_MAX}"
+            ));
         }
     }
     None

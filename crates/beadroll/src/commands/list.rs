@@ -12,8 +12,9 @@ use super::args::TextValidity;
 use super::select::{IdFilter, matching, nothing_ready};
 use super::statuses::filterable;
 use super::{
-    Context, Failure, Filters, IssueRef, Lookup, Outcome, OutputMode, first, listed, need_tracker,
-    parse_uid_arg, say_not_shown, select, split_args, split_comma_operands,
+    BRIEF_FIELDS, Context, Failure, Filters, IssueRef, Lookup, Outcome, OutputMode, ProjectTarget,
+    first, listed, need_tracker, parse_fields, parse_uid_arg, say_not_shown, select, split_args,
+    split_comma_operands,
 };
 
 pub(crate) struct FilterArgs {
@@ -22,6 +23,7 @@ pub(crate) struct FilterArgs {
     pub(crate) priority: Option<OsString>,
     pub(crate) assignee: Option<OsString>,
     pub(crate) limit: Int,
+    pub(crate) fields: Vec<OsString>,
 }
 
 impl Default for FilterArgs {
@@ -32,6 +34,7 @@ impl Default for FilterArgs {
             priority: None,
             assignee: None,
             limit: Int::from(0),
+            fields: Vec::new(),
         }
     }
 }
@@ -196,6 +199,7 @@ impl From<ListResult> for Value {
 }
 
 pub(crate) fn list(ctx: &Context<'_>, args: &ListArgs) -> Result<Outcome, Failure> {
+    let projected = parse_fields(&args.filters.fields, BRIEF_FIELDS)?;
     let parent = args.lookup.parse_optional(args.parent.as_deref())?;
     let filters = Filters {
         all: args.all,
@@ -225,10 +229,13 @@ pub(crate) fn list(ctx: &Context<'_>, args: &ListArgs) -> Result<Outcome, Failur
         offset: 0,
         has_more: shown.len() < total,
     };
-    Ok(Outcome::new(result, listed.lines).answered_from(st))
+    Ok(Outcome::new(result, listed.lines)
+        .projected(projected, ProjectTarget::ArrayKey("issues"))
+        .answered_from(st))
 }
 
 pub(crate) fn ready(ctx: &Context<'_>, args: &ReadyArgs) -> Result<Outcome, Failure> {
+    let projected = parse_fields(&args.filters.fields, BRIEF_FIELDS)?;
     let scope = ReadyScope::parse(args)?;
     let st = view_outline(ctx.ws)?;
     need_tracker(&st)?;
@@ -244,7 +251,9 @@ pub(crate) fn ready(ctx: &Context<'_>, args: &ReadyArgs) -> Result<Outcome, Fail
         say_not_shown(&mut listed.lines, items.len(), left_out, "issue", "issues");
         listed
     };
-    Ok(Outcome::new(Value::Array(listed.issues), listed.lines).answered_from(st))
+    Ok(Outcome::new(Value::Array(listed.issues), listed.lines)
+        .projected(projected, ProjectTarget::Root)
+        .answered_from(st))
 }
 
 pub(crate) fn ready_in<'s>(

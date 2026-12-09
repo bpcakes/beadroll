@@ -3,12 +3,12 @@ use beadroll_core::json::{Fields, Int, Value};
 use beadroll_core::state::{Claim, HydratedIssue, Issue, Provisional, State, Tip};
 use beadroll_core::text::{repr, str_of};
 use beadroll_store::{
-    Actor, DefaultBranch, Holder, Label, MetadataRead, OtherThreads, Workspace, view_outline,
+    Actor, DefaultBranch, Holder, Label, MetadataRead, OtherThreads, Workspace, view_selecting,
 };
 use beadroll_sync::unpublished_count;
 
 use super::output::visible;
-use crate::commands::{Failure, ThreadActivity, need_tracker, texts_in};
+use crate::commands::{Failure, ThreadActivity, need_tracker};
 
 const NAMED: usize = 5;
 
@@ -69,11 +69,12 @@ pub(crate) struct Standing {
 }
 
 pub(crate) fn standing(ws: &Workspace, reader: &Reader<'_>) -> Result<Standing, Failure> {
-    let st = view_outline(ws)?;
-    need_tracker(&st)?;
     let others = (reader.replica).and_then(|replica| reader.actor.other_threads(replica));
-    let examined = candidates(&st, reader.me, others.as_ref());
-    let st = texts_in(ws, st, examined.iter().copied())?;
+    let (st, ()) = view_selecting(ws, |st| {
+        need_tracker(st)?;
+        let examined = candidates(st, reader.me, others.as_ref());
+        Ok::<_, Failure>(((), examined))
+    })?;
     let examined = candidates(&st, reader.me, others.as_ref());
     let merged = merged_work(ws, &st, &examined);
     let elsewhere = match &others {

@@ -3,12 +3,30 @@ use std::sync::Arc;
 
 use beadroll_core::json::{Format, Object, write};
 use beadroll_store::Settings;
-use beadroll_test_support::{Json, Machine, Sandbox, json, parse_json};
+use beadroll_test_support::{Json, Machine, Sandbox, json, json_id, parse_json};
 
 pub(crate) fn machine(sandbox: &Sandbox, name: &str) -> Machine {
     let machine = Machine::new(sandbox, name);
     machine.bead(["init", "--prefix", "ex"]);
     machine
+}
+
+pub(crate) fn rust_machine(sandbox: &Sandbox, name: &str) -> Machine {
+    let machine = crate::rust_only(sandbox, name);
+    machine.bead(["init", "--prefix", "ex"]);
+    machine
+}
+
+pub(crate) fn create(machine: &Machine, args: &[&str]) -> String {
+    let mut full = Vec::with_capacity(args.len() + 1);
+    full.push("create");
+    full.extend_from_slice(args);
+    json_id(&machine.bead(full).expect("create succeeds"))
+}
+
+pub(crate) fn workspace_dir(machine: &Machine) -> PathBuf {
+    let info = machine.bead(["info"]).expect("bead info");
+    PathBuf::from(info["path"].as_str().expect("workspace path"))
 }
 
 pub(crate) fn ok(machine: &Machine, args: &[&str]) -> String {

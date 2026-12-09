@@ -164,7 +164,7 @@ fn ownership_histories_print_alike_with_and_without_the_projection() {
     a.bead(["sync"]);
     b.bead(["sync"]);
     b.bead(["takeover", third, "-r", "a looked dead"]);
-    a.run(["close", third, "-r", "done"]);
+    a.run(["close", third, "-r", "done"]).assert_ok();
     b.bead(["reopen", second]);
     b.bead(["claim", second]);
     b.bead(["claim", first, "--offline"]);

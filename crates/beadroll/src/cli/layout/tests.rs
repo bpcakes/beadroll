@@ -4,7 +4,7 @@ fn texts(lines: Vec<Line>) -> Vec<String> {
     lines.iter().map(Line::text).collect()
 }
 
-const ROWS: &[Row] = &[
+const ROWS: &[Row<'static>] = &[
     row(
         "Find",
         "ready [ID]",
