@@ -62,8 +62,8 @@ fn kinds() -> Vec<Arc<str>> {
 
 fn target_of(n: usize) -> Target {
     match n % 3 {
-        0 => Target::Text(format!("ex-{n}").into()),
-        1 => Target::Text(format!("jira:OPS-{n}").into()),
+        0 => Target::of(&format!("ex-{n}")),
+        1 => Target::of(&format!("jira:OPS-{n}")),
         _ => Target::Id(id(1_000 + n as u64)),
     }
 }
@@ -228,11 +228,11 @@ fn a_few_edges_take_a_vector_and_a_pointer_and_are_indexed_at_the_first_change_p
 #[test]
 fn an_edge_listed_twice_is_found_at_its_first_place_and_removed_at_both() {
     let edge = Edge {
-        to: Target::Text("ex-1".into()),
+        to: Target::of("ex-1"),
         kind: "blocks".into(),
     };
     let other = |n: u64| Edge {
-        to: Target::Text(format!("ex-other-{n}").into()),
+        to: Target::of(&format!("ex-other-{n}")),
         kind: "related".into(),
     };
     let mut entries: Vec<Entry> = (0..2 * LISTED as u64 + 2)
@@ -279,7 +279,7 @@ fn an_edge_is_found_and_added_by_looking_at_the_edges_on_its_target_alone() {
     let edges_of = |n: u64| {
         let mut edges = DepTags::default();
         for at in 0..n {
-            let to = Target::Text(format!("ex-{at}").into());
+            let to = Target::of(&format!("ex-{at}"));
             edges
                 .added(Edge {
                     to,
@@ -297,7 +297,7 @@ fn an_edge_is_found_and_added_by_looking_at_the_edges_on_its_target_alone() {
     );
     let (_, work) = counted(|| {
         for at in 0..4_000 {
-            let to = Target::Text(format!("ex-{at}").into());
+            let to = Target::of(&format!("ex-{at}"));
             assert!(edges.get(&to, "blocks").is_some());
         }
     });

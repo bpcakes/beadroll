@@ -6,7 +6,7 @@ use beadroll_core::event::{Field, status};
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Object, Value};
 use beadroll_core::op::OpName;
-use beadroll_core::state::{Issue, State};
+use beadroll_core::state::{Issue, State, Target};
 use beadroll_core::view::Brief;
 use beadroll_store::{Label, view_outline};
 use beadroll_sync::{NetworkMode, Tx, writing_spent};
@@ -427,8 +427,8 @@ fn superseded(
     for entry in named {
         if let Some(issue) = st.issue(entry.issue)
             && issue.hydrated()?.stale().iter().any(|stale| {
-                stale.op == op.op().as_str()
-                    && stale.claim.as_deref() == Some(&entry.claim.to_string())
+                stale.op == op.op()
+                    && stale.claim.as_ref().and_then(Target::id) == Some(entry.claim)
             })
         {
             lost.push(entry.issue);

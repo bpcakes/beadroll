@@ -162,8 +162,8 @@ fn imported_comment(comment: &Object) -> Comment {
 fn bind(k: &Knowledge, names: &Names, issue: &mut Issue, dep: &Value, target: EventId) {
     let uid = issue.uid;
     let kind = dangling_type(dep);
-    let text = target.to_string();
-    let removals = [(text.clone(), Some(kind.clone())), (text, None)];
+    let to = Target::Id(target);
+    let removals = [(to.clone(), Some(kind.clone())), (to, None)];
     let taken_back = removals
         .iter()
         .filter_map(|removed| issue.retracted.get(removed))

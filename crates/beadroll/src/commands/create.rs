@@ -6,7 +6,7 @@ use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Value};
 use beadroll_core::op::OpName;
 use beadroll_core::query::blocking;
-use beadroll_core::state::{Issue, State};
+use beadroll_core::state::{Issue, State, Target};
 use beadroll_core::view::Detail;
 use beadroll_store::view_outline;
 use beadroll_sync::{NetworkMode, Tx, writing_spent};
@@ -38,7 +38,7 @@ struct CreatedDetail {
 
 struct WrittenIssue {
     shown: CreatedDetail,
-    uid: String,
+    uid: EventId,
 }
 
 struct ParsedDep {
@@ -125,9 +125,9 @@ pub(crate) fn create(ctx: &Context<'_>, args: &CreateArgs) -> Result<Outcome, Fa
         }
         Published::Exchanged { .. } => {
             let st = view_outline(ctx.ws)?;
-            let eid = st.issue_named(&written.uid).map(Issue::uid);
+            let eid = st.issue(written.uid).map(Issue::uid);
             let st = texts_in(ctx.ws, st, eid)?;
-            let shown = shown(&st, &written.uid)?;
+            let shown = shown(&st, written.uid)?;
             answer(args, shown, warning.clone()).answered_from(st)
         }
     };
@@ -150,9 +150,9 @@ fn answer(args: &CreateArgs, shown: CreatedDetail, unpublished: Option<String>) 
     Outcome::new(result, vec![line])
 }
 
-fn shown(st: &State, uid: &str) -> Result<CreatedDetail, Failure> {
+fn shown(st: &State, uid: EventId) -> Result<CreatedDetail, Failure> {
     let issue = st
-        .issue_named(uid)
+        .issue(uid)
         .ok_or_else(|| Failure::new(Code::Validation, "the created issue is not there"))?;
     Ok(CreatedDetail {
         key: issue.key().to_owned(),
@@ -214,8 +214,8 @@ fn plan_issue(st: &State, uid: &str, refs: &CreateRefs) -> Result<PlannedIssue, 
                     Code::Cycle,
                     format!(
                         "depending on {} would make {} wait for itself",
-                        st.key_of(&dep.target.to_string()),
-                        st.key_of(&parent.to_string())
+                        st.target_key(&Target::Id(dep.target)),
+                        st.target_key(&Target::Id(parent))
                     ),
                 ));
             }
@@ -228,9 +228,9 @@ fn plan_issue(st: &State, uid: &str, refs: &CreateRefs) -> Result<PlannedIssue, 
                     Code::Cycle,
                     format!(
                         "an issue under both {} and {} would make {} wait for itself",
-                        st.key_of(&waiting.to_string()),
-                        st.key_of(&passing.to_string()),
-                        st.key_of(&waiting.to_string())
+                        st.target_key(&Target::Id(waiting)),
+                        st.target_key(&Target::Id(passing)),
+                        st.target_key(&Target::Id(waiting))
                     ),
                 ));
             }
@@ -260,7 +260,7 @@ fn write_issue(
         .with("labels", labels)
         .with_some("parent", planned.parent_uid.as_deref())
         .into_object();
-    tx.emit(OpName::Create, None, data, Some(minted))?;
+    let created = tx.emit(OpName::Create, None, data, Some(minted))?;
     encodable(fields.valid.and(labels_valid))?;
     if let Some(parent) = &planned.parent_uid {
         tx.emit(
@@ -277,7 +277,7 @@ fn write_issue(
     }
     let st = tx.state()?;
     Ok(WrittenIssue {
-        shown: shown(st, &uid)?,
-        uid,
+        shown: shown(st, created)?,
+        uid: created,
     })
 }

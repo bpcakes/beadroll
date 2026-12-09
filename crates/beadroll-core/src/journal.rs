@@ -30,13 +30,13 @@ pub use settled::SettledJournal;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Problem {
-    pub event: Option<String>,
+    pub event: Option<EventId>,
     pub origin: String,
     pub problem: String,
 }
 
 impl Problem {
-    fn new(event: Option<String>, origin: String, problem: impl Into<String>) -> Problem {
+    fn new(event: Option<EventId>, origin: String, problem: impl Into<String>) -> Problem {
         Problem {
             event,
             origin,
@@ -241,17 +241,14 @@ impl Journal {
                 } else {
                     Box::default()
                 };
-                let issue = placement.issue().map(|issue| self.shared.text(issue));
+                let issue = placement.issue().cloned();
                 let stand_in = Event::stand_in(placement, Op::Quarantined, trusted, issue);
                 self.install(stand_in);
                 continue;
             }
             if let Some(problem) = placement.problem() {
-                self.invalid.push(Problem::new(
-                    Some(id.to_string()),
-                    origin.to_string(),
-                    problem,
-                ));
+                self.invalid
+                    .push(Problem::new(Some(id), origin.to_string(), problem));
                 let stand_in =
                     Event::stand_in(placement, Op::Invalid, placement.deps().into(), None);
                 self.install(stand_in);
@@ -263,11 +260,8 @@ impl Journal {
                 let problem = format!(
                     "written by machine {writer} but found only in machine {replica}'s journal"
                 );
-                self.invalid.push(Problem::new(
-                    Some(id.to_string()),
-                    origin.to_string(),
-                    problem,
-                ));
+                self.invalid
+                    .push(Problem::new(Some(id), origin.to_string(), problem));
                 self.unplaced.insert(id);
                 continue;
             }
@@ -331,13 +325,8 @@ impl Journal {
         self.order.retain(|_, chain| !chain.is_empty());
         self.quarantined.retain(|id, _| keep.contains_key(id));
         self.unplaced.retain(|id| keep.contains_key(id));
-        self.invalid.retain(|entry| {
-            entry
-                .event
-                .as_deref()
-                .and_then(EventId::parse)
-                .is_some_and(|id| keep.contains_key(&id))
-        });
+        self.invalid
+            .retain(|entry| entry.event.is_some_and(|id| keep.contains_key(&id)));
         self.raw.retain(|event| keep.contains_key(&event.id()));
         Some(self)
     }

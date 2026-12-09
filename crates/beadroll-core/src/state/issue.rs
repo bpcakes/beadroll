@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock};
 
 use super::claim::{Claim, Ended, EndedClaim, LostClaim, Provisional, Stale, Unconfirmed};
-use super::edges::{DepTags, Deps};
+use super::edges::{DepTags, Deps, Target};
 use super::small::{IdMap, IdSet, VecMap};
 use super::texts::{Texts, is_text};
 use crate::event::Field;
@@ -24,7 +24,7 @@ pub struct Issue {
     pub(crate) comments: Vec<Comment>,
     pub(crate) extra: Option<Box<Object>>,
     pub(crate) dangling: Vec<Value>,
-    pub(crate) retracted: BTreeMap<(String, Option<String>), IdSet>,
+    pub(crate) retracted: BTreeMap<(Target, Option<String>), IdSet>,
     pub(crate) claim: Option<Box<Claim>>,
     pub(crate) claim_generation: Int,
     pub(crate) claim_history: Vec<EndedClaim>,
@@ -173,7 +173,7 @@ impl Issue {
     }
 
     #[cfg(test)]
-    pub(crate) fn retracted(&self) -> &BTreeMap<(String, Option<String>), IdSet> {
+    pub(crate) fn retracted(&self) -> &BTreeMap<(Target, Option<String>), IdSet> {
         &self.retracted
     }
 

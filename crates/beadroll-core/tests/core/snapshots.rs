@@ -218,7 +218,10 @@ fn tree_snapshot_binds_activity_export_and_issue_resolution_to_one_read() {
         .events()
         .find(|event| event.event().id() == eid(1))
         .unwrap();
-    assert_eq!(created.event().issue(), Some(id(1).as_str()));
+    assert_eq!(
+        created.event().issue(),
+        Some(&beadroll_core::state::Target::Id(eid(1)))
+    );
     assert_eq!(created.issue().unwrap().title(), "before");
     let later_create = new.event(eid(1)).unwrap();
     assert_eq!(later_create.issue().unwrap().title(), "after");
@@ -351,7 +354,7 @@ fn bound_recap_keeps_pending_and_quarantined_events_in_its_own_read() {
             .state()
             .integrity()
             .iter()
-            .any(|row| row.event.as_deref() == Some(&id(5)))
+            .any(|row| row.event == Some(eid(5)))
     );
     assert_eq!(
         conflicted.recap(Window::After(&[eid(5)])).event_ids(),

@@ -35,7 +35,7 @@ fn required_register_clears_remain_queryable() {
             state
                 .integrity()
                 .iter()
-                .any(|row| row.event.as_deref() == Some(id_of(&clear))),
+                .any(|row| row.event == Some(uid(&clear))),
             "{field:?}"
         );
         assert_eq!(

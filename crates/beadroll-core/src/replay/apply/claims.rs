@@ -5,8 +5,8 @@ use crate::event::{Field, status};
 use crate::id::EventId;
 use crate::journal::Event;
 use crate::json::Value;
-use crate::op::{Claiming, Ending, IntegerField};
-use crate::state::{Claim, EndedClaim, Issue, LostClaim, Provisional};
+use crate::op::{Claiming, Ending, IntegerField, OpName};
+use crate::state::{Claim, EndedClaim, Issue, LostClaim, Provisional, Target};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum EndingKind {
@@ -22,10 +22,10 @@ impl EndingKind {
         }
     }
 
-    fn op(self) -> &'static str {
+    fn op(self) -> OpName {
         match self {
-            EndingKind::Delete => "delete",
-            EndingKind::Close => "close",
+            EndingKind::Delete => OpName::Delete,
+            EndingKind::Close => OpName::Close,
         }
     }
 }
@@ -98,10 +98,10 @@ pub(super) fn claim(
 }
 
 pub(super) fn release(c: &Ctx<'_>, issue: &mut Issue, ending: &Ending) -> bool {
-    let named = ending.claim.as_deref();
-    let named_id = named.and_then(EventId::parse);
+    let named = ending.claim.as_ref();
+    let named_id = named.and_then(Target::id);
     if named_id.is_some_and(|named| c.superseded.contains(&named)) {
-        return c.stale(issue, named);
+        return c.stale(issue, OpName::Release, named.cloned());
     }
     if let Some(held) = c.claim.filter(|held| Some(held.id) == named_id) {
         let before = assignee_before(issue);
@@ -120,18 +120,18 @@ pub(super) fn release(c: &Ctx<'_>, issue: &mut Issue, ending: &Ending) -> bool {
             c.write_status(issue, "open", None, &[]);
         }
     } else {
-        return c.stale(issue, named);
+        return c.stale(issue, OpName::Release, named.cloned());
     }
     true
 }
 
 pub(super) fn close(c: &Ctx<'_>, issue: &mut Issue, ending: &Ending, kind: EndingKind) -> bool {
-    let named = ending.claim.as_deref().filter(|named| !named.is_empty());
-    let named_id = named.and_then(EventId::parse);
+    let named = ending.claim.as_ref().filter(|named| !named.is_empty());
+    let named_id = named.and_then(Target::id);
     let current = c.claim.is_some_and(|held| Some(held.id) == named_id);
     if named.is_some() && (named_id.is_some_and(|named| c.superseded.contains(&named)) || !current)
     {
-        return c.stale(issue, named);
+        return c.stale(issue, kind.op(), named.cloned());
     }
     let supersede: Vec<EventId> = named_id.into_iter().collect();
     let reason = ending.reason.as_deref();
@@ -152,7 +152,7 @@ pub(super) fn close(c: &Ctx<'_>, issue: &mut Issue, ending: &Ending, kind: Endin
             let assignee = issue.get(Field::Assignee).cloned().unwrap_or(Value::Null);
             c.write(issue, Field::Assignee, assignee, &supersede);
         }
-        end_claim(c, issue, kind.op(), None);
+        end_claim(c, issue, kind.op().as_str(), None);
     }
     if kind == EndingKind::Close {
         issue.provisional_claims.retain(|p| !c.k.saw_at(c.at, p.id));
@@ -179,7 +179,7 @@ fn assignee_before(issue: &Issue) -> Value {
 }
 
 fn takes_over(claim: Option<Held>, claiming: &Claiming) -> bool {
-    let named = claiming.takeover_of().and_then(EventId::parse);
+    let named = claiming.takeover_of().and_then(Target::id);
     claim.is_some_and(|held| named == Some(held.id))
 }
 

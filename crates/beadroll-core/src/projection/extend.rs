@@ -10,7 +10,7 @@ use crate::journal::{Event, Parts, Rest};
 use crate::op::Op;
 use crate::order::position;
 use crate::replay::{Batch, Contents, Names, Room, observe_one};
-use crate::state::{KeySpace, Texts, is_text};
+use crate::state::{KeySpace, Target, Texts, is_text};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TextAccess {
@@ -39,7 +39,7 @@ impl Projection {
         let mut journal = records.into_journal();
         let settled = journal.settled_view();
         let reported: HashSet<EventId> = (self.state.integrity.iter())
-            .filter_map(|entry| entry.event.as_deref().and_then(EventId::parse))
+            .filter_map(|entry| entry.event)
             .collect();
         if !settled.invalid().is_empty()
             || !settled.quarantined().is_empty()
@@ -136,7 +136,7 @@ impl Projection {
                 }
                 _ => (false, false),
             };
-            let issue = (what.issue.as_deref()).and_then(EventId::parse);
+            let issue = (what.issue.as_ref()).and_then(Target::id);
             if let Some(uid) = issue.filter(|_| needs)
                 && !self.texts_here(
                     uid,

@@ -3,7 +3,9 @@ use std::sync::Arc;
 
 use crate::id::EventId;
 use crate::json::{Int, Object, Value};
+use crate::op::OpName;
 use crate::order::position;
+use crate::state::Target;
 
 pub(crate) const NESTING: usize = 512 + 8;
 
@@ -223,6 +225,37 @@ impl Writer {
         }
     }
 
+    pub(crate) fn optional_id(&mut self, id: Option<EventId>) {
+        self.byte(u8::from(id.is_some()));
+        if let Some(id) = id {
+            self.id(id);
+        }
+    }
+
+    pub(crate) fn op_name(&mut self, op: OpName) {
+        self.count(op.index());
+    }
+
+    pub(crate) fn target(&mut self, to: &Target) {
+        match to {
+            Target::Id(id) => {
+                self.byte(0);
+                self.id(*id);
+            }
+            Target::Text(text) => {
+                self.byte(1);
+                self.text(text);
+            }
+        }
+    }
+
+    pub(crate) fn optional_target(&mut self, to: Option<&Target>) {
+        self.byte(u8::from(to.is_some()));
+        if let Some(to) = to {
+            self.target(to);
+        }
+    }
+
     pub(crate) fn optional_text(&mut self, text: Option<&str>) {
         self.byte(u8::from(text.is_some()));
         if let Some(text) = text {
@@ -281,14 +314,6 @@ impl Writer {
         if let Some(value) = value {
             self.shared(value);
         }
-    }
-
-    pub(crate) fn checked_value(&mut self, value: &Value) -> Option<()> {
-        if matches!(value, Value::Array(_) | Value::Object(_)) && value.deeper_than(NESTING) {
-            return None;
-        }
-        self.value(value);
-        Some(())
     }
 
     pub(crate) fn value(&mut self, value: &Value) {
@@ -511,6 +536,29 @@ impl<'a, I> Reader<'a, I> {
     pub(crate) fn ids(&mut self) -> Result<Vec<EventId>, Unreadable> {
         let n = self.count()?;
         (0..n).map(|_| self.id()).collect()
+    }
+
+    pub(crate) fn optional_id(&mut self) -> Result<Option<EventId>, Unreadable> {
+        self.flag()?.then(|| self.id()).transpose()
+    }
+
+    pub(crate) fn op_name(&mut self) -> Result<OpName, Unreadable> {
+        OpName::ALL
+            .get(self.index()?)
+            .copied()
+            .ok_or(Unreadable("an operation"))
+    }
+
+    pub(crate) fn target(&mut self) -> Result<Target, Unreadable> {
+        match self.byte()? {
+            0 => Ok(Target::Id(self.id()?)),
+            1 => Target::text(self.text()?).ok_or(Unreadable("a target")),
+            _ => Err(Unreadable("a target")),
+        }
+    }
+
+    pub(crate) fn optional_target(&mut self) -> Result<Option<Target>, Unreadable> {
+        self.flag()?.then(|| self.target()).transpose()
     }
 
     pub(crate) fn optional_text(&mut self) -> Result<Option<String>, Unreadable> {

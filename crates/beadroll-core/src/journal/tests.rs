@@ -407,3 +407,50 @@ fn causal_past_of_excludes_concurrent_and_later_events_and_rejects_missing_deps(
     assert!(journal.clone().causal_past_of(eid(10)).is_none());
     assert!(journal.causal_past_of(eid(12)).is_none());
 }
+
+#[test]
+fn settled_problems_and_causal_past_keep_typed_event_ids_and_targets() {
+    use crate::state::Target;
+
+    let eid = |n: u64| EventId::parse(&id(n)).unwrap();
+    let mut journal = Journal::new();
+    let malformed_ancestor = format!(
+        "{{\"v\":1,\"id\":\"{}\",\"replica\":\"a\",\"deps\":[],\"op\":\"init\",\"data\":\"bad\"}}\n",
+        id(1)
+    );
+    let valid_child = format!(
+        "{{\"v\":1,\"id\":\"{}\",\"replica\":\"a\",\"deps\":[\"{}\"],\"op\":\"comment\",\"issue\":\"{}\",\"data\":{{\"text\":\"ok\"}}}}\n",
+        id(2),
+        id(1),
+        id(9)
+    );
+    let text_target = format!(
+        "{{\"v\":1,\"id\":\"{}\",\"replica\":\"a\",\"deps\":[\"{}\"],\"op\":\"comment\",\"issue\":\"ex-legacy\",\"data\":{{\"text\":\"legacy\"}}}}\n",
+        id(3),
+        id(2)
+    );
+    let concurrent_misplaced = format!(
+        "{{\"v\":1,\"id\":\"{}\",\"replica\":\"b\",\"deps\":[],\"op\":\"init\",\"data\":{{}}}}\n",
+        id(4)
+    );
+    let data =
+        format!("not-json\n{malformed_ancestor}{valid_child}{text_target}{concurrent_misplaced}");
+    journal.add_segment(data.as_bytes(), "a", "events/a/000001.jsonl");
+    let settled = journal.settled_view();
+    assert_eq!(
+        settled.event(eid(2)).unwrap().issue(),
+        Some(&Target::Id(eid(9)))
+    );
+    assert_eq!(
+        settled.event(eid(3)).unwrap().issue(),
+        Some(&Target::of("ex-legacy"))
+    );
+    let events: Vec<Option<EventId>> = settled.invalid().iter().map(|p| p.event).collect();
+    assert_eq!(events, [None, Some(eid(1)), Some(eid(4))]);
+
+    let mut past = journal.causal_past_of(eid(3)).unwrap();
+    let settled_past = past.settled_view();
+    let kept_problems: Vec<Option<EventId>> =
+        settled_past.invalid().iter().map(|p| p.event).collect();
+    assert_eq!(kept_problems, [Some(eid(1))]);
+}

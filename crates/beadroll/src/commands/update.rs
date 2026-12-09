@@ -8,7 +8,7 @@ use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Object, Value};
 use beadroll_core::op::OpName;
 use beadroll_core::query::{GraphChange, OtherParents};
-use beadroll_core::state::{Issue, State};
+use beadroll_core::state::{Issue, State, Target};
 use beadroll_core::text::str_of;
 use beadroll_core::view::Detail;
 use beadroll_store::Label;
@@ -337,7 +337,7 @@ fn check(st: &State, issue: &Issue, change: &Change<'_>) -> Result<(), Failure> 
             format!(
                 "{} cannot become a child of {}: it would wait for itself",
                 issue.key(),
-                st.key_of(&parent.to_string())
+                st.target_key(&Target::Id(parent))
             ),
         ));
     }

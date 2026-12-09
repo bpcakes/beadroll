@@ -11,7 +11,7 @@ use crate::event::{BLOCKS, DONE, Field};
 use crate::id::EventId;
 use crate::journal::{Event, Rest};
 use crate::json::{Fields, Object, Value};
-use crate::op::Op;
+use crate::op::{Op, OpName};
 use crate::replay::apply::claims::EndingKind;
 use crate::state::{
     Awaiting, Comment, Edge, IdMap, IdSet, Integrity, Issue, KeySpace, Knowledge, Meta, Runs,
@@ -66,8 +66,8 @@ pub(super) fn apply_event(
         }
         other => other,
     };
-    let Some(uid) = (event.what.issue.as_deref())
-        .and_then(EventId::parse)
+    let Some(uid) = (event.what.issue.as_ref())
+        .and_then(Target::id)
         .filter(|uid| st.issues.contains_key(uid))
     else {
         st.orphans += 1;
@@ -98,7 +98,7 @@ pub(super) fn apply_event(
             Ok(applied) => applied,
             Err(problem) => {
                 st.integrity.push(Integrity {
-                    event: Some(event.id.to_string()),
+                    event: Some(event.id),
                     issue: Some(issue.key().to_owned()),
                     problem: problem.to_owned(),
                     origin: None,
@@ -123,7 +123,7 @@ pub(super) fn apply_event(
                 awaiting: &mut st.awaiting,
                 runs: &mut st.runs,
             },
-            to.as_deref(),
+            to.as_ref(),
             key.as_deref(),
             kind.as_deref(),
         ),
@@ -160,12 +160,12 @@ impl Ctx<'_> {
         self.names.of(name)
     }
 
-    fn stale(&self, issue: &mut Issue, named: Option<&str>) -> bool {
+    fn stale(&self, issue: &mut Issue, op: OpName, claim: Option<Target>) -> bool {
         issue.ignored(Stale {
-            op: self.event.what.op.name().to_owned(),
+            op,
             by: self.name(self.who),
-            at: self.when.to_owned(),
-            claim: named.map(str::to_owned),
+            event: self.eid,
+            claim,
         });
         false
     }
@@ -217,10 +217,10 @@ fn comment(c: &Ctx<'_>, issue: &mut Issue, seq: u64, text: &str, author: Option<
     true
 }
 
-fn dep_add(c: &Ctx<'_>, issue: &mut Issue, to: &str, kind: Option<&str>, meta: &Object) -> bool {
+fn dep_add(c: &Ctx<'_>, issue: &mut Issue, to: &Target, kind: Option<&str>, meta: &Object) -> bool {
     let kind = kind.filter(|kind| !kind.is_empty()).unwrap_or(BLOCKS);
     let edge = Edge {
-        to: Target::of(to),
+        to: to.clone(),
         kind: c.name(kind),
     };
     let mut stamp = Fields::new()
@@ -246,7 +246,7 @@ fn dep_remove(
     c: &Ctx<'_>,
     issue: &mut Issue,
     ctx: &mut DepRemoveContext<'_>,
-    to: Option<&str>,
+    to: Option<&Target>,
     key: Option<&str>,
     wanted: Option<&str>,
 ) -> bool {
@@ -265,13 +265,13 @@ fn dep_remove(
                 });
         }
     } else {
-        let to = to.unwrap_or_default();
-        issue.dep_tags.for_each_to(&Target::of(to), |edge, tags| {
+        let to = to.cloned().unwrap_or_else(|| Target::of(""));
+        issue.dep_tags.for_each_to(&to, |edge, tags| {
             if matches(&edge.kind) {
                 tags.retain(|tag, _| !c.k.saw_at(c.at, *tag));
             }
         });
-        let removed = (to.to_owned(), wanted.map(str::to_owned));
+        let removed = (to, wanted.map(str::to_owned));
         issue.retracted.entry(removed).or_default().insert(c.eid);
     }
     true

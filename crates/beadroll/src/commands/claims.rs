@@ -179,8 +179,8 @@ pub(crate) fn claims(ctx: &Context<'_>, now: f64) -> Result<Outcome, Failure> {
                 id: issue.key().to_owned(),
                 title: title.clone(),
                 owner: Value::from(pending.by.as_str()),
-                since: Value::from(pending.at.as_str()),
-                state: format!("unconfirmed {}", str_of(&pending.op)),
+                since: Value::from(pending.at()),
+                state: format!("unconfirmed {}", pending.op),
             }));
         }
     }

@@ -7,8 +7,9 @@ use beadroll_core::history::HistoryEntry;
 use beadroll_core::id::EventId;
 use beadroll_core::journal::Event;
 use beadroll_core::json::{self, Fields, Format, Int, Object, Value};
+use beadroll_core::op::OpName;
 use beadroll_core::projection::Projection;
-use beadroll_core::state::State;
+use beadroll_core::state::{State, Target};
 use beadroll_core::text::{printed_text, repr_str, str_of};
 use beadroll_core::time::event_time;
 use beadroll_store::{
@@ -103,13 +104,13 @@ pub(crate) fn log(
     need_tracker(&st)?;
     let aliases = machine_aliases(&ctx.ws.settings);
     let wanted = match &target {
-        Some(target) => Some(target.resolve(&st)?.uid().to_string()),
+        Some(target) => Some(Target::Id(target.resolve(&st)?.uid())),
         None => None,
     };
     let mut rows: Vec<_> = history
         .iter()
-        .filter(|e| e.operation != "init")
-        .filter(|e| wanted.is_none() || e.issue.as_deref() == wanted.as_deref())
+        .filter(|e| e.operation != OpName::Init)
+        .filter(|e| wanted.is_none() || e.issue.as_ref() == wanted.as_ref())
         .collect();
     let limit = limit.map_or(0, Int::as_i128);
     let mut earlier = 0;
@@ -162,30 +163,31 @@ fn logged_summary(
     let replica = event.machine.as_str();
     let machine =
         (aliases.get(replica).filter(|alias| !alias.is_empty())).map_or(replica, String::as_str);
-    let issue = match event.issue.as_deref() {
-        Some(uid) => Value::from(st.key_of(uid)),
+    let issue = match event.issue.as_ref() {
+        Some(to) => Value::from(st.target_key(to).into_owned()),
         None => Value::Null,
     };
-    let branch = event.branch.clone();
-    let or = |value: &Value, default: &str| {
-        if value.truthy() {
-            str_of(value)
-        } else {
-            default.to_owned()
+    fn present(text: &Option<String>) -> Option<&str> {
+        text.as_deref().filter(|s| !s.is_empty())
+    }
+    let who = match present(&event.name) {
+        Some(name) => name.to_owned(),
+        None => {
+            let thread: String = present(&event.thread)
+                .unwrap_or("-")
+                .chars()
+                .take(8)
+                .collect();
+            format!("{:<6} {thread:<8}", present(&event.agent).unwrap_or("?"))
         }
     };
-    let who = if event.name.truthy() {
-        str_of(&event.name)
-    } else {
-        let thread: String = or(&event.thread, "-").chars().take(8).collect();
-        format!("{:<6} {thread:<8}", or(&event.agent, "?"))
-    };
-    let op = if event.operation == "set" && !event.changed_fields.is_empty() {
-        format!("set {}", event.changed_fields.join(","))
+    let op = if event.operation == OpName::Set && !event.changed_fields.is_empty() {
+        let fields: Vec<&str> = event.changed_fields.iter().map(|f| f.name()).collect();
+        format!("set {}", fields.join(","))
     } else if event.takeover_of.is_some() {
         "takeover".to_owned()
     } else {
-        event.operation.clone()
+        event.operation.as_str().to_owned()
     };
     let mut line = Line::new()
         .with(Tone::Dim, at.chars().take(19).collect::<String>())
@@ -196,20 +198,20 @@ fn logged_summary(
     if let Some(title) = title {
         line.push(Tone::Plain, format!("  {title}"));
     }
-    if branch.truthy() {
-        line.push(Tone::Dim, format!("  ({})", str_of(&branch)));
+    if let Some(branch) = present(&event.branch) {
+        line.push(Tone::Dim, format!("  ({branch})"));
     }
     let entry = LogEntry {
         at,
         machine: machine.to_owned(),
-        agent: event.agent.clone(),
-        thread: event.thread.clone(),
-        name: event.name.clone(),
-        op: event.operation.clone(),
+        agent: Value::from(event.agent.as_deref()),
+        thread: Value::from(event.thread.as_deref()),
+        name: Value::from(event.name.as_deref()),
+        op: event.operation.as_str().to_owned(),
         issue,
         event: event.id.to_string(),
-        branch,
-        takeover: event.takeover_of.clone(),
+        branch: Value::from(event.branch.as_deref()),
+        takeover: event.takeover_of.as_ref().map(Target::to_string),
     };
     Logged { entry, line }
 }

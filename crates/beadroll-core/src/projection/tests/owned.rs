@@ -303,7 +303,7 @@ impl Seen {
             }
             self.lost += issue.lost_claims().len();
             for stale in issue.stale() {
-                *self.stale.entry(stale.op.clone()).or_default() += 1;
+                *self.stale.entry(stale.op.as_str().to_owned()).or_default() += 1;
             }
             self.offline += issue.provisional_claims().len();
         }

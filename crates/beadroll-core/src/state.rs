@@ -20,6 +20,7 @@ use crate::id::EventId;
 use crate::journal::{Event, Journal};
 use crate::json::{Fields, Object, Value};
 use crate::key;
+use crate::op::OpName;
 #[cfg(test)]
 use crate::state::asked::KeyClaim;
 use crate::text::str_of;
@@ -30,7 +31,7 @@ pub(crate) use awaiting::AwaitedEntry;
 pub(crate) use awaiting::{Awaiting, named as awaited};
 pub use capabilities::{FullKnowledge, HydratedState, KnowledgeScope, MissingTexts};
 pub use claim::{Claim, Ended, EndedClaim, LostClaim, Provisional, Stale, Unconfirmed};
-pub use edges::{DepTags, Deps, Edge, Meta, Target};
+pub use edges::{DepTags, Deps, Edge, Meta, Target, TargetText};
 pub use hydrated::HydratedIssue;
 pub use issue::{Comment, Issue};
 pub(crate) use issue::{Origin, Stamps};
@@ -46,7 +47,7 @@ pub use tips::Tip;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Integrity {
-    pub event: Option<String>,
+    pub event: Option<EventId>,
     pub issue: Option<String>,
     pub problem: String,
     pub origin: Option<String>,
@@ -63,7 +64,7 @@ pub struct Rename {
 impl Integrity {
     pub fn to_value(&self) -> Object {
         Fields::new()
-            .with("event", self.event.as_deref())
+            .with("event", self.event.map(|id| id.to_string()))
             .with("issue", self.issue.as_deref())
             .with("problem", self.problem.as_str())
             .with_some("origin", self.origin.as_deref())
@@ -72,7 +73,7 @@ impl Integrity {
 
     pub fn into_value(self) -> Object {
         Fields::new()
-            .with("event", self.event)
+            .with("event", self.event.map(|id| id.to_string()))
             .with("issue", self.issue)
             .with("problem", self.problem)
             .with_some("origin", self.origin)
@@ -358,21 +359,32 @@ impl State {
             .get("issue")
             .and_then(Value::as_str)
             .and_then(EventId::parse);
+        let Some(id) = event
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(EventId::parse)
+        else {
+            return false;
+        };
+        let Some(op) = event
+            .get("op")
+            .and_then(Value::as_str)
+            .and_then(OpName::from_name)
+        else {
+            return false;
+        };
         let Some(issue) = uid.and_then(|uid| self.issues.get_mut(&uid)) else {
             return false;
         };
-        let id = event.get("id").and_then(Value::as_str).unwrap_or_default();
         let replica = event
             .get("replica")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        let millis = EventId::parse(id).map_or(0, EventId::millis);
         let actor = event.get("actor");
         issue.unconfirmed.push(Unconfirmed {
-            event: id.to_owned(),
-            op: event.get("op").cloned().unwrap_or(Value::Null),
+            event: id,
+            op,
             by: actor_label(actor, replica),
-            at: crate::time::event_time(millis),
             where_: event.get("where").filter(|place| place.truthy()).cloned(),
         });
         true

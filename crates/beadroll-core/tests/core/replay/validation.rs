@@ -273,7 +273,7 @@ fn a_quarantined_id_names_its_issue_only_by_a_string() {
         }
         let state = replay(journal).unwrap();
         let row = Integrity {
-            event: Some(id_of(&first).to_owned()),
+            event: Some(uid(&first)),
             issue: shown.map(str::to_owned),
             problem: "one event id with different contents".into(),
             origin: None,
