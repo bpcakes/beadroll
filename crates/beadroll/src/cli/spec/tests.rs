@@ -21,7 +21,7 @@ fn every_command_has_help() {
         assert!(find(name).is_some(), "help {name} finds no command");
         assert!(words.contains(name), "overview omits command {name:?}");
         let spec = match parse(&[OsString::from(name), OsString::from("--help")]) {
-            Parsed::Help(Page::Command(spec)) if spec.name == name => spec,
+            Parsed::Help(Page::Command(spec), _) if spec.name == name => spec,
             other => panic!("{name} --help: {other:?}"),
         };
         let text = page(spec, Some(80), Color::Plain);

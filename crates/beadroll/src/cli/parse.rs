@@ -1,3 +1,5 @@
+mod globals;
+
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt as _;
 
@@ -8,31 +10,14 @@ use clap::builder::styling::{AnsiColor, Styles};
 use clap::error::ErrorKind;
 use clap::parser::ValueSource;
 use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command};
+pub(crate) use globals::Globals;
+use globals::{GLOBAL, global_arg, globals_from, scan_fallback};
 
 use super::layout::lay_out_lines;
 use super::paint::render_all;
 use super::spec::{Action, ArgSpec, COMMANDS, CommandSpec, DESCRIPTION, Kind, Nargs, Signed, find};
 use crate::cli::paint::Color;
 use crate::commands::{Lookup, parse_uid_os};
-
-const GLOBAL: [(&str, Option<&str>, &str); 3] = [
-    (
-        "json",
-        None,
-        "machine output: one JSON document; an error as {\"error\": {\"code\", \"message\"}} on \
-         stderr",
-    ),
-    (
-        "actor",
-        Some("NAME"),
-        "the name to record and hold claims as",
-    ),
-    (
-        "color",
-        Some("WHEN"),
-        "auto (the default: on a terminal, unless NO_COLOR), always or never",
-    ),
-];
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Value {
@@ -51,9 +36,21 @@ pub(crate) enum Page {
 
 #[derive(Debug)]
 pub(crate) enum Parsed {
-    Command(Namespace),
-    Help(Page),
-    Usage(Usage),
+    Command(Namespace, Globals),
+    Help(Page, Globals),
+    Version(Globals),
+    Usage(Usage, Globals),
+}
+
+impl Parsed {
+    pub(crate) fn globals(&self) -> &Globals {
+        match self {
+            Parsed::Command(_, globals)
+            | Parsed::Help(_, globals)
+            | Parsed::Version(globals)
+            | Parsed::Usage(_, globals) => globals,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -180,23 +177,19 @@ pub(crate) fn styles() -> Styles {
 
 pub(crate) fn command(width: Option<usize>) -> Command {
     let subcommands = COMMANDS.iter().map(|spec| subcommand(spec, width));
-    let globals = GLOBAL.iter().map(|(name, value, help)| {
-        let arg = Arg::new(*name)
-            .long(*name)
-            .help(*help)
-            .global(true)
-            .help_heading("Global options");
-        match value {
-            Some(value) => arg.value_name(*value).action(ArgAction::Set),
-            None => arg.action(ArgAction::SetTrue),
-        }
-    });
+    let globals = GLOBAL.iter().copied().map(global_arg);
     settings(Command::new("bead"), width)
         .about(DESCRIPTION)
         .args(globals)
+        .arg(
+            Arg::new("version")
+                .short('V')
+                .long("version")
+                .action(ArgAction::SetTrue)
+                .hide(true),
+        )
         .disable_help_subcommand(true)
         .disable_version_flag(true)
-        .subcommand_required(true)
         .subcommand_value_name("COMMAND")
         .subcommands(subcommands)
 }
@@ -321,45 +314,46 @@ pub(crate) fn parse(args: &[OsString]) -> Parsed {
     let argv = std::iter::once(OsString::from("bead")).chain(args.iter().cloned());
     let matches = match root.try_get_matches_from_mut(argv) {
         Ok(matches) => matches,
-        Err(error) if error.kind() == ErrorKind::DisplayHelp => return Parsed::Help(page(args)),
-        Err(error) => return Parsed::Usage(usage(&error, args)),
+        Err(error) if error.kind() == ErrorKind::DisplayHelp => {
+            let (page, globals) = scan_fallback(args);
+            return Parsed::Help(page, globals);
+        }
+        Err(error) => {
+            let (_, globals) = scan_fallback(args);
+            return Parsed::Usage(usage(&error, args), globals);
+        }
     };
-    if let Some((name, _, _)) = GLOBAL.iter().find(|(name, _, _)| {
-        matches
-            .subcommand()
-            .map_or(&matches, |(_, sub)| sub)
-            .value_source(name)
-            == Some(ValueSource::CommandLine)
-    }) {
-        let message = format!("write --{name} in full");
-        return Parsed::Usage(usage(
-            &root.error(ErrorKind::UnknownArgument, message),
-            args,
-        ));
+    let globals = globals_from(&matches);
+    if matches.get_flag("version") {
+        if matches.subcommand().is_some() {
+            let error = root.error(
+                ErrorKind::UnknownArgument,
+                "unexpected argument '--version' found",
+            );
+            return Parsed::Usage(usage(&error, args), globals);
+        }
+        return Parsed::Version(globals);
     }
-    let Some((spec, matches)) = matches
+    let Some((spec, sub)) = matches
         .subcommand()
-        .and_then(|(name, matches)| Some((find(name)?, matches)))
+        .and_then(|(name, sub)| Some((find(name)?, sub)))
     else {
-        return Parsed::Usage(usage(
-            &root.error(ErrorKind::MissingSubcommand, "no command"),
-            args,
-        ));
+        return Parsed::Help(Page::Top, globals);
     };
     let mut values = Vec::with_capacity(spec.args.len());
     for arg in spec.args {
-        match value(arg, matches) {
+        match value(arg, sub) {
             Ok(value) => values.push((arg.dest, value)),
             Err(message) => {
                 let error = match root.find_subcommand_mut(spec.name) {
                     Some(sub) => sub.error(ErrorKind::ArgumentConflict, message),
                     None => root.error(ErrorKind::ArgumentConflict, message),
                 };
-                return Parsed::Usage(usage(&error, args));
+                return Parsed::Usage(usage(&error, args), globals);
             }
         }
     }
-    Parsed::Command(Namespace { spec, values })
+    Parsed::Command(Namespace { spec, values }, globals)
 }
 
 fn value(arg: &ArgSpec, matches: &ArgMatches) -> Result<Value, String> {
@@ -399,16 +393,6 @@ fn value(arg: &ArgSpec, matches: &ArgMatches) -> Result<Value, String> {
         )),
         (Action::Append, _) | (_, Nargs::ZeroOrMore | Nargs::OneOrMore) => Ok(Value::List(given)),
         _ => Ok(given.into_iter().last().map_or(Value::None, Value::Text)),
-    }
-}
-
-fn page(args: &[OsString]) -> Page {
-    match args.first() {
-        Some(first) if !first.as_bytes().starts_with(b"-") => first
-            .to_str()
-            .and_then(find)
-            .map_or(Page::Top, Page::Command),
-        _ => Page::Top,
     }
 }
 

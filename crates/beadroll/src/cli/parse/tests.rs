@@ -9,14 +9,14 @@ fn args(list: &[&str]) -> Vec<OsString> {
 
 fn parsed(list: &[&str]) -> Namespace {
     match parse(&args(list)) {
-        Parsed::Command(namespace) => namespace,
+        Parsed::Command(namespace, _) => namespace,
         other => panic!("{list:?}: {other:?}"),
     }
 }
 
 fn usage(list: &[&str]) -> String {
     match parse(&args(list)) {
-        Parsed::Usage(usage) => String::from_utf8_lossy(&usage.message).into_owned(),
+        Parsed::Usage(usage, _) => String::from_utf8_lossy(&usage.message).into_owned(),
         other => panic!("{list:?}: {other:?}"),
     }
 }
@@ -194,8 +194,8 @@ fn errors_name_what_is_missing_or_unknown_and_suggest() {
 #[test]
 fn help_is_answered_for_the_command_it_follows() {
     let page = |list: &[&str]| match parse(&args(list)) {
-        Parsed::Help(Page::Command(spec)) => spec.name.to_owned(),
-        Parsed::Help(Page::Top) => "bead".to_owned(),
+        Parsed::Help(Page::Command(spec), _) => spec.name.to_owned(),
+        Parsed::Help(Page::Top, _) => "bead".to_owned(),
         other => panic!("{list:?}: {other:?}"),
     };
     assert_eq!(page(&["create", "--help"]), "create");
@@ -203,13 +203,16 @@ fn help_is_answered_for_the_command_it_follows() {
     assert_eq!(page(&["list", "-h"]), "list");
     assert_eq!(page(&["-h", "create"]), "bead");
     assert_eq!(page(&["--he", "create"]), "bead");
+    assert_eq!(page(&["--actor", "alice", "create", "--help"]), "create");
+    assert_eq!(page(&["--json", "--help"]), "bead");
+    assert_eq!(page(&["--color=always", "list", "--help"]), "list");
 }
 
 #[test]
 fn bytes_that_are_not_utf8_stay_as_given() {
     let raw = OsString::from_vec(vec![b'x', 0xff]);
     let ns = match parse(&[OsString::from("create"), raw.clone()]) {
-        Parsed::Command(ns) => ns,
+        Parsed::Command(ns, _) => ns,
         other => panic!("{other:?}"),
     };
     assert_eq!(
@@ -218,7 +221,7 @@ fn bytes_that_are_not_utf8_stay_as_given() {
     );
     assert!(matches!(
         parse(&["list".into(), "--limit".into(), raw]),
-        Parsed::Usage(_)
+        Parsed::Usage(_, _)
     ));
 }
 

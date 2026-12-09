@@ -16,7 +16,6 @@ mod texts;
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::os::unix::ffi::OsStrExt as _;
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -35,7 +34,6 @@ use parse::{Namespace, Page, Parsed};
 use report::{report, warn};
 use spec::Scope;
 
-use crate::cli::paint::Color;
 use crate::commands::{
     self, Context, Delivered, Failure, Held, Line, Outcome, OutputMode, SearchScope, Tone,
     Transition, VERSION,
@@ -67,77 +65,11 @@ pub(crate) fn main_with(argv: Vec<OsString>) -> ExitCode {
     ExitCode::from(run(argv, RunLifetime::Embedded))
 }
 
-struct Request {
-    output: OutputMode,
-    name: Option<OsString>,
-    color: Option<Option<OsString>>,
-    args: Vec<OsString>,
-}
-
-fn read_request(argv: Vec<OsString>) -> Request {
-    let cut = argv.iter().position(|a| a == "--").unwrap_or(argv.len());
-    let (head, tail) = argv.split_at(cut);
-    let output = if head.iter().any(|a| a == "--json") {
-        OutputMode::Json
-    } else {
-        OutputMode::Human
-    };
-    let mut head: Vec<OsString> = head.iter().filter(|a| *a != "--json").cloned().collect();
-    let mut name = None;
-    for index in 0..head.len() {
-        if head[index] == "--actor" && index + 1 < head.len() {
-            name = Some(head[index + 1].clone());
-            head.drain(index..index + 2);
-            break;
-        }
-        if let Some(value) = head[index].as_bytes().strip_prefix(b"--actor=") {
-            name = Some(OsString::from(std::ffi::OsStr::from_bytes(value)));
-            head.remove(index);
-            break;
-        }
+fn colors_for(output: OutputMode, when: When) -> Colors {
+    if output == OutputMode::Json {
+        return Colors::default();
     }
-    let mut color = None;
-    let mut index = 0;
-    while index < head.len() {
-        if head[index] == "--color" {
-            color = Some(head.get(index + 1).cloned());
-            head.drain(index..(index + 2).min(head.len()));
-        } else if let Some(value) = head[index].as_bytes().strip_prefix(b"--color=") {
-            color = Some(Some(OsString::from(std::ffi::OsStr::from_bytes(value))));
-            head.remove(index);
-        } else {
-            index += 1;
-        }
-    }
-    head.extend(tail.iter().cloned());
-    Request {
-        output,
-        name,
-        color,
-        args: head,
-    }
-}
-
-fn colors_for(request: &Request) -> Result<Colors, Failure> {
-    let when = match &request.color {
-        None => When::Auto,
-        Some(given) => given.as_deref().and_then(When::named).ok_or_else(|| {
-            let shown = given
-                .as_deref()
-                .map_or_else(String::new, |g| g.to_string_lossy().into_owned());
-            Failure::usage(
-                format!(
-                    "invalid value '{shown}' for '--color <WHEN>' [possible values: auto, \
-                     always, never]"
-                ),
-                "",
-            )
-        })?,
-    };
-    if request.output == OutputMode::Json {
-        return Ok(Colors::default());
-    }
-    Ok(paint::colors(when, &|key| std::env::var_os(key)))
+    paint::colors(when, &|key| std::env::var_os(key))
 }
 
 fn settings() -> Result<Settings, Failure> {
@@ -174,15 +106,11 @@ fn home_of(name: &std::ffi::OsStr) -> Option<OsString> {
 }
 
 fn run(argv: Vec<OsString>, run_lifetime: RunLifetime) -> u8 {
-    let request = read_request(argv);
-    let output = request.output;
-    let colors = match colors_for(&request) {
-        Ok(colors) => colors,
-        Err(failure) => {
-            return report(&failure, output, Color::Plain);
-        }
-    };
-    match execute(&request, colors, run_lifetime) {
+    let parsed = parse::parse(&argv);
+    let globals = parsed.globals();
+    let output = globals.output;
+    let colors = colors_for(output, globals.color);
+    match execute(parsed, colors, run_lifetime) {
         Ok(None) => 0,
         Ok(Some(printed)) => match emit(Some(&printed.text), Stream::Stdout) {
             Ok(()) => match printed.delivered.map_or(Ok(()), Delivered::done) {
@@ -226,41 +154,36 @@ impl From<String> for Printed {
 }
 
 fn execute(
-    request: &Request,
+    parsed: Parsed,
     colors: Colors,
     run_lifetime: RunLifetime,
 ) -> Result<Option<Printed>, Failure> {
-    let output_mode = request.output;
     let mut settings = settings()?;
-    let args = &request.args;
-    if args.len() == 1 && (args[0] == "--version" || args[0] == "-V") {
-        return Ok(Some(Printed::from(help::version(request.output)?)));
-    }
-    if args.is_empty() || (args.len() == 1 && (args[0] == "-h" || args[0] == "--help")) {
-        return Ok(Some(Printed::from(help::overview(
-            output_mode,
-            &settings,
-            colors,
-        )?)));
-    }
-    let ns = match parse::parse(args) {
-        Parsed::Command(ns) => ns,
-        Parsed::Help(Page::Top) => {
+    let (ns, globals) = match parsed {
+        Parsed::Command(ns, globals) => (ns, globals),
+        Parsed::Version(globals) => {
+            return Ok(Some(Printed::from(help::version(globals.output)?)));
+        }
+        Parsed::Help(Page::Top, globals) => {
             return Ok(Some(Printed::from(help::overview(
-                output_mode,
+                globals.output,
                 &settings,
                 colors,
             )?)));
         }
-        Parsed::Help(Page::Command(spec)) => {
+        Parsed::Help(Page::Command(spec), globals) => {
+            if globals.output == OutputMode::Json {
+                return Ok(Some(Printed::from(help::page_json(spec)?)));
+            }
             let page = help::page(spec, layout::width(settings.var("COLUMNS")), colors.stdout);
             return match output::emit_raw(page.as_bytes()) {
                 Ok(()) | Err(Unwritten::Gone) => Ok(None),
                 Err(Unwritten::Failed(error)) => Err(beadroll_git::IoError::bare(&error).into()),
             };
         }
-        Parsed::Usage(usage) => return Err(Failure::usage(usage.message, usage.usage)),
+        Parsed::Usage(usage, _) => return Err(Failure::usage(usage.message, usage.usage)),
     };
+    let output_mode = globals.output;
     if ns.spec.scope == Scope::Home {
         let args = recap::args(&ns, output_mode, &settings.clock)?;
         let recapped = commands::recap(&Arc::new(settings), &args)?;
@@ -293,10 +216,10 @@ fn execute(
         Err(error) if free && error.code() != Code::Io => None,
         Err(error) => return Err(error.into()),
     };
-    if request.name.as_ref().is_some_and(|name| name.is_empty()) {
+    if globals.actor.as_ref().is_some_and(|name| name.is_empty()) {
         return Err(Failure::new(Code::Validation, "--actor needs a name"));
     }
-    let actor = detect_actor(&settings, request.name.as_deref(), &|| {
+    let actor = detect_actor(&settings, globals.actor.as_deref(), &|| {
         nearest_harness(std::os::unix::process::parent_id(), &run_ps)
     });
     if let Some(problem) = actor.problem().filter(|_| ns.spec.name != "help") {
