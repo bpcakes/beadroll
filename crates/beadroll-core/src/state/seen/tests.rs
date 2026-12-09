@@ -205,9 +205,43 @@ fn a_valid_history_needs_a_chain_per_machine_that_writes_attempts() {
     assert!(!st.saw(first, last));
 }
 
+fn round_trip_projection(
+    projection: &crate::projection::Projection,
+    texts: &mut Vec<u8>,
+) -> crate::projection::Projection {
+    let (encoded, _) = projection.encode(texts.len() as u64);
+    texts.extend_from_slice(&encoded.texts);
+    crate::projection::Projection::decode(encoded).unwrap()
+}
+
+fn extend_with_texts(
+    projection: crate::projection::Projection,
+    texts: &[u8],
+    record: crate::projection::Record,
+) -> crate::projection::Projection {
+    let mut ext = projection.prepare_extension(vec![record]);
+    for (uid, place) in ext.wanted_texts().to_vec() {
+        let slice = &texts[place.at as usize..][..place.len as usize];
+        ext.read_texts(uid, place, slice).unwrap();
+    }
+    let crate::projection::Extended::Applied(applied) = ext.apply().unwrap() else {
+        panic!("sequential extension declined")
+    };
+    *applied
+}
+
+fn event_value(id: &str, replica: &str, deps: &[&str], issue: &str, op: &str, data: &str) -> Value {
+    let deps: Vec<String> = deps.iter().map(|dep| format!("\"{dep}\"")).collect();
+    let line = format!(
+        r#"{{"v":1,"id":"{id}","replica":"{replica}","deps":[{}],"op":"{op}","issue":"{issue}","data":{data}}}"#,
+        deps.join(",")
+    );
+    crate::json::parse(line.as_bytes()).unwrap().value
+}
+
 #[test]
 fn typed_chain_ids_positions_and_cause_indices_round_trip_through_projection_and_extension() {
-    use crate::projection::{Extended, Projection, Record, project};
+    use crate::projection::{Record, project};
     use crate::state::{ChainId, ChainPos, Place, raise, reached};
 
     let mut clock = Vec::new();
@@ -220,27 +254,38 @@ fn typed_chain_ids_positions_and_cause_indices_round_trip_through_projection_and
     assert_eq!(reached(&clock, chain_b), Some(pos_high));
     assert_eq!(reached(&clock, ChainId::from_index(2)), None);
 
-    let e0 = id(0, 1_700_000_000_000);
-    let e1 = id(1, 1_700_000_000_001);
-    let e2 = id(2, 1_700_000_000_002);
+    let [e0, e1, e2, e3] = [0, 1, 2, 3].map(|n| id(n, 1_700_000_000_000 + n as u64));
     let mut journal = Journal::new();
     journal.add(
-        event(&e0, REPLICAS[0], &[], "a"),
+        event_value(
+            &e0,
+            REPLICAS[0],
+            &[],
+            &e0,
+            "create",
+            r#"{"key":"ex-1","fields":{"title":"tracked","status":"open"}}"#,
+        ),
         REPLICAS[0],
         "seg",
         JournalOrder::Sequenced,
     );
     journal.add(
-        event(&e1, REPLICAS[1], std::slice::from_ref(&e0), "b"),
+        event_value(
+            &e1,
+            REPLICAS[1],
+            &[&e0],
+            &e0,
+            "claim",
+            r#"{"mode":"online"}"#,
+        ),
         REPLICAS[1],
         "att",
         JournalOrder::Attempt,
     );
-    let projected = project(journal).unwrap();
-    let (encoded, _) = projected.encode(0);
-    let decoded = Projection::decode(encoded).unwrap();
-    let id0 = EventId::parse(&e0).unwrap();
-    let id1 = EventId::parse(&e1).unwrap();
+
+    let mut texts = Vec::new();
+    let decoded = round_trip_projection(&project(journal).unwrap(), &mut texts);
+    let [id0, id1, id2, id3] = [&e0, &e1, &e2, &e3].map(|raw| EventId::parse(raw).unwrap());
     assert_eq!(
         decoded.state().knowledge.ancestry.place(0),
         Place::Sequenced(ChainId::from_index(0), ChainPos::from_index(0))
@@ -249,21 +294,28 @@ fn typed_chain_ids_positions_and_cause_indices_round_trip_through_projection_and
         decoded.state().knowledge.ancestry.place(1),
         Place::Linked(ChainId::from_index(1), ChainPos::from_index(0))
     );
-    assert!(decoded.state().saw(id1, id0));
+    assert!(decoded.state().saw(id1, id0) && !decoded.state().saw(id0, id1));
 
-    let Extended::Applied(extended) = decoded
-        .prepare_extension(vec![Record {
-            value: event(&e2, REPLICAS[0], std::slice::from_ref(&e1), "c"),
-            replica: REPLICAS[0].to_owned(),
-            origin: "seg".to_owned(),
-            order: JournalOrder::Sequenced,
-        }])
-        .apply()
-        .unwrap()
-    else {
-        panic!("sequential extension after attempt")
+    let set_record = |eid: &str, dep: &str, priority: i64| Record {
+        value: event_value(
+            eid,
+            REPLICAS[0],
+            &[dep],
+            &e0,
+            "set",
+            &format!(r#"{{"fields":{{"priority":{priority}}}}}"#),
+        ),
+        replica: REPLICAS[0].to_owned(),
+        origin: "seg".to_owned(),
+        order: JournalOrder::Sequenced,
     };
-    let id2 = EventId::parse(&e2).unwrap();
-    assert!(extended.state().saw(id2, id0));
-    assert!(extended.state().saw(id2, id1));
+    let extended = extend_with_texts(decoded, &texts, set_record(&e2, &e1, 1));
+    let redecoded = round_trip_projection(&extended, &mut texts);
+    let further = extend_with_texts(redecoded, &texts, set_record(&e3, &e2, 2));
+    let reloaded = round_trip_projection(&further, &mut texts);
+    for state in [further.state(), reloaded.state()] {
+        assert_eq!(state.knowledge.events.get(&id3).unwrap().deps(), &[id2]);
+        assert!(state.saw(id3, id0) && state.saw(id3, id1) && state.saw(id3, id2));
+        assert!(!state.saw(id1, id3) && !state.saw(id2, id3));
+    }
 }
