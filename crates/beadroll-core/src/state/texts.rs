@@ -1,7 +1,84 @@
+use std::hash::{DefaultHasher, Hasher as _};
+
 use crate::event::Field;
 use crate::id::EventId;
 
 use super::claim::Ended;
+
+fn sum_bytes(bytes: &[u8]) -> [u8; 16] {
+    let half = |start: u8| {
+        let mut hasher = DefaultHasher::new();
+        hasher.write_u8(start);
+        hasher.write(bytes);
+        hasher.finish()
+    };
+    let mut out = [0; 16];
+    let halves = (half(0).to_le_bytes().into_iter()).chain(half(1).to_le_bytes());
+    for (slot, byte) in out.iter_mut().zip(halves) {
+        *slot = byte;
+    }
+    out
+}
+
+/// ```compile_fail,E0308
+/// use beadroll_core::state::{TextPlace, TextsGeneration};
+/// let _ = TextPlace {
+///     at: 0,
+///     len: 0,
+///     sum: TextsGeneration::ZERO,
+/// };
+/// ```
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ContentSum([u8; 16]);
+
+impl ContentSum {
+    pub const ZERO: Self = Self([0; 16]);
+
+    pub fn of(bytes: &[u8]) -> Self {
+        Self(sum_bytes(bytes))
+    }
+
+    pub const fn from_bytes(bytes: [u8; 16]) -> Self {
+        Self(bytes)
+    }
+
+    pub const fn as_bytes(&self) -> &[u8; 16] {
+        &self.0
+    }
+
+    pub const fn into_bytes(self) -> [u8; 16] {
+        self.0
+    }
+}
+
+/// ```compile_fail,E0308
+/// use beadroll_core::{projection::sum, state::State};
+/// fn pass_checksum_as_generation(state: &mut State) {
+///     state.set_texts_file(Some(sum(b"texts")));
+/// }
+/// ```
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct TextsGeneration([u8; 16]);
+
+impl TextsGeneration {
+    pub const ZERO: Self = Self([0; 16]);
+
+    pub fn of(texts: &[u8]) -> Self {
+        Self(sum_bytes(texts))
+    }
+
+    pub const fn from_bytes(bytes: [u8; 16]) -> Self {
+        Self(bytes)
+    }
+
+    pub const fn as_bytes(&self) -> &[u8; 16] {
+        &self.0
+    }
+
+    pub const fn into_bytes(self) -> [u8; 16] {
+        self.0
+    }
+}
 
 pub(crate) const TEXT_FIELDS: [Field; 4] = [
     Field::Description,
@@ -18,7 +95,7 @@ pub fn is_text(field: Field) -> bool {
 pub struct TextPlace {
     pub at: u64,
     pub len: u32,
-    pub sum: [u8; 16],
+    pub sum: ContentSum,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

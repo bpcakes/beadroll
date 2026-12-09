@@ -17,7 +17,7 @@ use crate::id::EventId;
 use crate::json::Value;
 use crate::op::Op;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum JournalOrder {
     Attempt,
     Sequenced,
@@ -156,18 +156,17 @@ impl Journal {
     }
 
     fn source(&mut self, replica: &str, origin: &str, order: JournalOrder) -> Arc<Source> {
-        let sequenced = order == JournalOrder::Sequenced;
         if let Some(last) = &self.last_source
             && *last.replica == *replica
             && *last.origin == *origin
-            && last.sequenced == sequenced
+            && last.order == order
         {
             return Arc::clone(last);
         }
         let source = Arc::new(Source {
             replica: self.shared.text(replica),
             origin: self.shared.text(origin),
-            sequenced,
+            order,
         });
         self.last_source = Some(Arc::clone(&source));
         source
@@ -176,7 +175,7 @@ impl Journal {
     fn install(&mut self, event: Event) {
         let id = event.id();
         let source = Arc::clone(event.source());
-        if source.sequenced {
+        if source.order == JournalOrder::Sequenced {
             match self.order.get_mut(&*source.replica) {
                 Some(ids) => ids.push(id),
                 None => {

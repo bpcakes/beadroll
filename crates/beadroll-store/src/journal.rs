@@ -351,13 +351,16 @@ pub fn load_journal(ws: &Workspace) -> Result<Journal, Error> {
 pub(crate) struct AttemptFile {
     pub(crate) path: PathBuf,
     pub(crate) key: Option<FileKey>,
-    pub(crate) sum: Option<[u8; 16]>,
+    pub(crate) sum: Option<beadroll_core::projection::ContentSum>,
 }
 
 pub(crate) struct Loaded {
     pub(crate) journal: Journal,
     pub(crate) whole: bool,
-    pub(crate) segments: Vec<(Option<FileKey>, Option<[u8; 16]>)>,
+    pub(crate) segments: Vec<(
+        Option<FileKey>,
+        Option<beadroll_core::projection::ContentSum>,
+    )>,
     pub(crate) attempts: Vec<AttemptFile>,
     pub(crate) listing: (Arc<[PathBuf]>, Option<Stamp>),
 }

@@ -168,7 +168,7 @@ fn projections_never_claim_full_history_even_when_hydrated_or_extended() {
             value: next,
             replica: "a".into(),
             origin: "next".into(),
-            sequenced: true,
+            order: JournalOrder::Sequenced,
         }])
         .apply()
         .unwrap();

@@ -1,5 +1,5 @@
 use crate::id::EventId;
-use crate::state::{KeySpace, TextPlace};
+use crate::state::{KeySpace, TextPlace, TextsGeneration};
 
 use super::appended::{OwnedRecords, ReadableAppended};
 use super::{Appended, Extended, Projection, Record, Unreadable};
@@ -67,7 +67,7 @@ impl Projection {
 }
 
 impl Extension {
-    pub fn texts_file(&self) -> Option<[u8; 16]> {
+    pub fn texts_file(&self) -> Option<TextsGeneration> {
         self.projection.state.texts_file()
     }
 

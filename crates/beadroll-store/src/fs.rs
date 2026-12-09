@@ -241,7 +241,7 @@ fn read_up_to(from: impl Read, len: u64) -> io::Result<Vec<u8>> {
     Ok(data)
 }
 
-pub(crate) fn content_sum(bytes: &[u8]) -> [u8; 16] {
+pub(crate) fn content_sum(bytes: &[u8]) -> beadroll_core::projection::ContentSum {
     beadroll_core::projection::sum(bytes)
 }
 

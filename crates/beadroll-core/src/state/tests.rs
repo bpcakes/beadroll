@@ -79,3 +79,55 @@ fn stale_unconfirmed_and_integrity_entries_derive_json_fields_from_typed_ids() {
             .into_object()
     );
 }
+
+#[test]
+fn content_sums_and_texts_generations_preserve_bytes_and_ended_claims_render_ending_names() {
+    use crate::json::Int;
+    use crate::state::{Claim, ClaimEnding, ContentSum, Ended, EndedClaim, TextsGeneration};
+
+    let raw = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+    let sum = ContentSum::from_bytes(raw);
+    assert_eq!(*sum.as_bytes(), raw);
+    assert_eq!(sum.into_bytes(), raw);
+    assert_eq!(ContentSum::default(), ContentSum::ZERO);
+    assert_ne!(ContentSum::of(b"alpha"), ContentSum::of(b"beta"));
+
+    let generation = TextsGeneration::from_bytes(raw);
+    assert_eq!(*generation.as_bytes(), raw);
+    assert_eq!(generation.into_bytes(), raw);
+    assert_eq!(TextsGeneration::default(), TextsGeneration::ZERO);
+    assert_ne!(TextsGeneration::of(b"alpha"), TextsGeneration::of(b"beta"));
+
+    let claim_id = EventId::parse("01950000-0001-7000-8000-000000000001").unwrap();
+    let ending_id = EventId::parse("01950000-0002-7000-8000-000000000002").unwrap();
+    for how in ClaimEnding::ALL {
+        let ended = EndedClaim {
+            claim: Claim {
+                id: claim_id,
+                owner: "human@m".into(),
+                machine: "m".into(),
+                agent: None,
+                thread: None,
+                generation: Int::from(1),
+                mode: "online".into(),
+                where_: None,
+                assignee_before: Value::Null,
+            },
+            ending: ending_id,
+            ended_by: "human@m".into(),
+            how,
+            reason: None,
+        };
+        assert_eq!(
+            ended.ending(),
+            Ended {
+                by: "human@m".into(),
+                how,
+            }
+        );
+        assert_eq!(
+            ended.to_value().get("how"),
+            Some(&Value::from(how.as_str()))
+        );
+    }
+}

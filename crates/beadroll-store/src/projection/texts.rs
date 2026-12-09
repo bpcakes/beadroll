@@ -3,7 +3,7 @@ use std::os::unix::fs::FileExt as _;
 use std::path::PathBuf;
 
 use beadroll_core::id::EventId;
-use beadroll_core::state::{State, TextPlace};
+use beadroll_core::state::{State, TextPlace, TextsGeneration};
 
 use crate::fs::write_cache_parts;
 use crate::layout;
@@ -23,7 +23,11 @@ pub(crate) fn texts_path(ws: &Workspace) -> PathBuf {
     ws.dir.join(layout::PROJECTION_TEXTS)
 }
 
-pub(super) fn open(ws: &Workspace, generation: [u8; 16], access: TextFileAccess) -> Option<File> {
+pub(super) fn open(
+    ws: &Workspace,
+    generation: TextsGeneration,
+    access: TextFileAccess,
+) -> Option<File> {
     let file = (OpenOptions::new()
         .read(true)
         .write(access == TextFileAccess::Append))
@@ -31,7 +35,8 @@ pub(super) fn open(ws: &Workspace, generation: [u8; 16], access: TextFileAccess)
     .ok()?;
     let mut head = [0u8; START as usize];
     file.read_exact_at(&mut head, 0).ok()?;
-    (head.get(..16) == Some(&MAGIC[..]) && head.get(16..) == Some(&generation[..])).then_some(file)
+    (head.get(..16) == Some(&MAGIC[..]) && head.get(16..) == Some(&generation.as_bytes()[..]))
+        .then_some(file)
 }
 
 pub(super) fn read_in(file: &File, state: &mut State, wanted: &[(EventId, TextPlace)]) -> bool {
@@ -55,8 +60,8 @@ pub(super) fn read_with(
     true
 }
 
-pub(super) fn start(ws: &Workspace, generation: [u8; 16], texts: &[u8]) -> bool {
-    let parts: [&[u8]; 3] = [MAGIC, &generation, texts];
+pub(super) fn start(ws: &Workspace, generation: TextsGeneration, texts: &[u8]) -> bool {
+    let parts: [&[u8]; 3] = [MAGIC, generation.as_bytes(), texts];
     write_cache_parts(&texts_path(ws), &parts, &ws.settings.failpoints).is_ok()
 }
 

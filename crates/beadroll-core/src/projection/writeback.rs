@@ -1,7 +1,7 @@
 use crate::id::EventId;
-use crate::state::{MissingTexts, TextPlace};
+use crate::state::{MissingTexts, TextPlace, TextsGeneration};
 
-use super::{Encoded, Projection, sum};
+use super::{Encoded, Projection};
 
 /// ```compile_fail,E0499
 /// use beadroll_core::projection::Projection;
@@ -24,7 +24,7 @@ pub struct Writeback<'a> {
     projection: &'a mut Projection,
     encoded: Encoded,
     places: Vec<(EventId, TextPlace)>,
-    generation: [u8; 16],
+    generation: TextsGeneration,
 }
 
 impl Projection {
@@ -37,7 +37,7 @@ impl Projection {
         self.state.hydrated()?;
         self.state.write_texts_anew();
         let (encoded, places) = self.encode(texts_at);
-        let generation = sum(&encoded.texts);
+        let generation = TextsGeneration::of(&encoded.texts);
         Ok(Writeback {
             projection: self,
             encoded,
@@ -46,7 +46,7 @@ impl Projection {
         })
     }
 
-    fn prepare_writeback(&mut self, texts_at: u64, generation: [u8; 16]) -> Writeback<'_> {
+    fn prepare_writeback(&mut self, texts_at: u64, generation: TextsGeneration) -> Writeback<'_> {
         let (encoded, places) = self.encode(texts_at);
         Writeback {
             projection: self,
@@ -62,7 +62,7 @@ impl Writeback<'_> {
         &self.encoded
     }
 
-    pub fn generation(&self) -> [u8; 16] {
+    pub fn generation(&self) -> TextsGeneration {
         self.generation
     }
 

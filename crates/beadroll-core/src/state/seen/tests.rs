@@ -204,3 +204,66 @@ fn a_valid_history_needs_a_chain_per_machine_that_writes_attempts() {
     assert!(st.saw(last, first));
     assert!(!st.saw(first, last));
 }
+
+#[test]
+fn typed_chain_ids_positions_and_cause_indices_round_trip_through_projection_and_extension() {
+    use crate::projection::{Extended, Projection, Record, project};
+    use crate::state::{ChainId, ChainPos, Place, raise, reached};
+
+    let mut clock = Vec::new();
+    let (chain_a, chain_b) = (ChainId::from_index(1), ChainId::from_index(3));
+    let (pos_low, pos_high) = (ChainPos::from_index(2), ChainPos::from_index(7));
+    raise(&mut clock, chain_b, pos_low);
+    raise(&mut clock, chain_a, pos_high);
+    raise(&mut clock, chain_b, pos_high);
+    assert_eq!(reached(&clock, chain_a), Some(pos_high));
+    assert_eq!(reached(&clock, chain_b), Some(pos_high));
+    assert_eq!(reached(&clock, ChainId::from_index(2)), None);
+
+    let e0 = id(0, 1_700_000_000_000);
+    let e1 = id(1, 1_700_000_000_001);
+    let e2 = id(2, 1_700_000_000_002);
+    let mut journal = Journal::new();
+    journal.add(
+        event(&e0, REPLICAS[0], &[], "a"),
+        REPLICAS[0],
+        "seg",
+        JournalOrder::Sequenced,
+    );
+    journal.add(
+        event(&e1, REPLICAS[1], std::slice::from_ref(&e0), "b"),
+        REPLICAS[1],
+        "att",
+        JournalOrder::Attempt,
+    );
+    let projected = project(journal).unwrap();
+    let (encoded, _) = projected.encode(0);
+    let decoded = Projection::decode(encoded).unwrap();
+    let id0 = EventId::parse(&e0).unwrap();
+    let id1 = EventId::parse(&e1).unwrap();
+    assert_eq!(
+        decoded.state().knowledge.ancestry.place(0),
+        Place::Sequenced(ChainId::from_index(0), ChainPos::from_index(0))
+    );
+    assert_eq!(
+        decoded.state().knowledge.ancestry.place(1),
+        Place::Linked(ChainId::from_index(1), ChainPos::from_index(0))
+    );
+    assert!(decoded.state().saw(id1, id0));
+
+    let Extended::Applied(extended) = decoded
+        .prepare_extension(vec![Record {
+            value: event(&e2, REPLICAS[0], std::slice::from_ref(&e1), "c"),
+            replica: REPLICAS[0].to_owned(),
+            origin: "seg".to_owned(),
+            order: JournalOrder::Sequenced,
+        }])
+        .apply()
+        .unwrap()
+    else {
+        panic!("sequential extension after attempt")
+    };
+    let id2 = EventId::parse(&e2).unwrap();
+    assert!(extended.state().saw(id2, id0));
+    assert!(extended.state().saw(id2, id1));
+}

@@ -4,9 +4,8 @@ use indexmap::{IndexMap, IndexSet};
 
 use crate::id::EventId;
 use crate::journal::Event;
-use crate::order::position;
 
-use super::{Ancestry, Clock, Knowledge, Place, UNOBSERVED};
+use super::{Ancestry, ChainId, ChainPos, Clock, Knowledge, Place, SetId, UNOBSERVED};
 
 impl Knowledge {
     pub(crate) fn kept(&self, keep: &HashSet<EventId>) -> Knowledge {
@@ -30,13 +29,13 @@ impl Knowledge {
         }
     }
 
-    pub(crate) fn push(&mut self, event: Event, number: Option<u32>) -> Option<usize> {
+    pub(crate) fn push(&mut self, event: Event, number: Option<ChainPos>) -> Option<usize> {
         let place = match number {
             Some(number) => {
                 let chain = (self.replicas.iter()).position(|name| name == event.replica())?;
                 let positions = self.applicable.get_mut(chain)?;
                 positions.push(number);
-                Place::Sequenced(position(chain), number)
+                Place::Sequenced(ChainId::from_index(chain), number)
             }
             None => Place::Nowhere,
         };
@@ -73,7 +72,7 @@ impl Ancestry {
                 let start = out.positions.len();
                 out.positions.extend_from_slice(seen.positions);
                 Clock {
-                    set: position(set),
+                    set: SetId::from_index(set),
                     start,
                 }
             });

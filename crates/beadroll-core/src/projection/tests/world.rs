@@ -336,7 +336,11 @@ pub(super) fn records(world: &World, batch: &[usize]) -> Vec<Record> {
                 value: written.value.clone(),
                 replica: machine.to_owned(),
                 origin,
-                sequenced: !written.attempt,
+                order: if written.attempt {
+                    JournalOrder::Attempt
+                } else {
+                    JournalOrder::Sequenced
+                },
             }
         })
         .collect()

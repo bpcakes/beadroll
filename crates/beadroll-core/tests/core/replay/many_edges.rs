@@ -62,7 +62,7 @@ impl History {
                 value: value.clone(),
                 replica: "a".into(),
                 origin: String::new(),
-                sequenced: true,
+                order: JournalOrder::Sequenced,
             })
             .collect()
     }

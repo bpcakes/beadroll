@@ -7,18 +7,16 @@ use crate::id::EventId;
 use crate::json::{Int, Value};
 use crate::replay::Batch;
 use crate::state::{
-    Awaiting, Claim, DepTags, Edge, Ended, IdMap, IdSet, Integrity, Issue, Knowledge, Meta, Origin,
-    Provisional, Rename, Stamps, State, Stored, TextPlace, Texts, ThreadKey, Unconfirmed, VecMap,
-    is_text,
+    Awaiting, Claim, ClaimEnding, ContentSum, DepTags, Edge, Ended, IdMap, IdSet, Integrity, Issue,
+    Knowledge, Meta, Origin, Provisional, Rename, Stamps, State, Stored, TextPlace, Texts,
+    ThreadKey, Unconfirmed, VecMap, is_text,
 };
 
 const NOWHERE: TextPlace = TextPlace {
     at: 0,
     len: 0,
-    sum: [0; 16],
+    sum: ContentSum::ZERO,
 };
-
-const ENDINGS: [&str; 5] = ["takeover", "release", "close", "reopen", "delete"];
 
 #[derive(Clone, Copy)]
 pub(crate) struct Records<'a> {
@@ -236,7 +234,7 @@ pub(super) fn write_issue(w: &mut Writer, issue: &Issue, place: TextPlace, knowl
     };
     w.number(stored.place.at);
     w.number(u64::from(stored.place.len));
-    w.sixteen(&stored.place.sum);
+    w.content_sum(stored.place.sum);
     w.count(stored.tags.len());
     for (field, ids) in &stored.tags {
         w.count(field.index());
@@ -300,7 +298,7 @@ fn read_issue(r: &mut Reader<'_>, knowledge: &mut Knowledge) -> Result<Issue, Un
     let place = TextPlace {
         at: r.number()?,
         len: r.small()?,
-        sum: r.sixteen()?,
+        sum: r.content_sum()?,
     };
     let mut tags = Vec::new();
     for _ in 0..r.count()? {
@@ -431,13 +429,15 @@ fn read_unconfirmed(r: &mut Reader<'_>) -> Result<Vec<Unconfirmed>, Unreadable> 
     Ok(entries)
 }
 
-pub(super) fn write_how(w: &mut Writer, how: &str) {
-    let at = ENDINGS.iter().position(|known| *known == how);
-    w.count(at.unwrap_or(ENDINGS.len()));
+pub(super) fn write_how(w: &mut Writer, how: ClaimEnding) {
+    w.count(how.index());
 }
 
-pub(super) fn read_how(r: &mut Reader<'_>) -> Result<&'static str, Unreadable> {
-    (ENDINGS.get(r.index()?).copied()).ok_or(Unreadable("an ending"))
+pub(super) fn read_how(r: &mut Reader<'_>) -> Result<ClaimEnding, Unreadable> {
+    ClaimEnding::ALL
+        .get(r.index()?)
+        .copied()
+        .ok_or(Unreadable("an ending"))
 }
 
 fn read_ended(r: &mut Reader<'_>) -> Result<Ended, Unreadable> {

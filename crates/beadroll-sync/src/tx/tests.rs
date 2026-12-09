@@ -116,7 +116,7 @@ fn a_projection_waiting_for_a_cause_is_set_aside_before_batch_preparation() {
             .json(),
         replica: "a".into(),
         origin: String::new(),
-        sequenced: true,
+        order: beadroll_core::journal::JournalOrder::Sequenced,
     };
     let reads = || ws.settings.failpoints.hits("journal.after-enumerate");
     let before = reads();
@@ -148,7 +148,7 @@ fn replay_recovers_the_suffix_that_batch_preparation_leaves_unread() {
         value,
         replica: "a".into(),
         origin: String::new(),
-        sequenced: true,
+        order: beadroll_core::journal::JournalOrder::Sequenced,
     });
     let visits = [std::cell::Cell::new(0), std::cell::Cell::new(0)];
     let emitted = records.iter().enumerate().map(|(i, record)| {
@@ -254,9 +254,13 @@ fn attempt_emission_is_scoped_even_after_an_error() {
         assert_eq!(
             tx.emitted
                 .iter()
-                .map(|record| record.sequenced)
+                .map(|record| record.order)
                 .collect::<Vec<_>>(),
-            [true, false, false]
+            [
+                beadroll_core::journal::JournalOrder::Sequenced,
+                beadroll_core::journal::JournalOrder::Attempt,
+                beadroll_core::journal::JournalOrder::Attempt,
+            ]
         );
         assert_eq!(
             tx.ownership,

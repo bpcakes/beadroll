@@ -30,7 +30,9 @@ use crate::work::{Work, tally};
 pub(crate) use awaiting::AwaitedEntry;
 pub(crate) use awaiting::{Awaiting, named as awaited};
 pub use capabilities::{FullKnowledge, HydratedState, KnowledgeScope, MissingTexts};
-pub use claim::{Claim, Ended, EndedClaim, LostClaim, Provisional, Stale, Unconfirmed};
+pub use claim::{
+    Claim, ClaimEnding, Ended, EndedClaim, LostClaim, Provisional, Stale, Unconfirmed,
+};
 pub use edges::{DepTags, Deps, Edge, Meta, Target, TargetText};
 pub use hydrated::HydratedIssue;
 pub use issue::{Comment, Issue};
@@ -39,10 +41,10 @@ pub(crate) use issues::Issues;
 pub(crate) use runs::Runs;
 #[cfg(test)]
 pub(crate) use runs::used;
-pub(crate) use seen::{Arena, Knowledge, Place, raise, reached};
+pub(crate) use seen::{Arena, ChainId, ChainPos, EventIndex, Knowledge, Place, raise, reached};
 pub(crate) use small::IdSet;
 pub use small::{IdMap, VecMap};
-pub use texts::{Stored, TextPlace, Texts, is_text};
+pub use texts::{ContentSum, Stored, TextPlace, Texts, TextsGeneration, is_text};
 pub use tips::Tip;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -157,7 +159,7 @@ pub struct State {
     pub(crate) children: std::collections::HashMap<EventId, Vec<EventId>>,
     pub(crate) awaiting: Awaiting,
     pub(crate) runs: Runs,
-    pub(crate) texts_file: Option<[u8; 16]>,
+    pub(crate) texts_file: Option<TextsGeneration>,
 }
 
 impl State {
@@ -182,11 +184,11 @@ impl State {
         }
     }
 
-    pub fn texts_file(&self) -> Option<[u8; 16]> {
+    pub fn texts_file(&self) -> Option<TextsGeneration> {
         self.texts_file
     }
 
-    pub fn set_texts_file(&mut self, file: Option<[u8; 16]>) {
+    pub fn set_texts_file(&mut self, file: Option<TextsGeneration>) {
         self.texts_file = file;
     }
 
