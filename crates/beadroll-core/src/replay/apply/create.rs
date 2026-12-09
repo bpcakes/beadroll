@@ -48,7 +48,7 @@ pub(super) fn create(
             .get(awaited(&dep))
             .filter(|target| **target != eid);
         match target {
-            Some(target) => bind(k, names, &mut issue, &dep, *target),
+            Some(target) => bind(k, names, &mut issue, dep, *target),
             None => issue.dangling.push(dep),
         }
     }
@@ -56,8 +56,8 @@ pub(super) fn create(
         let Some(other) = st.issues.get_mut(&uid) else {
             continue;
         };
-        if let Some(dep) = st.awaiting.take(other, number).cloned() {
-            bind(k, names, other, &dep, eid);
+        if let Some(dep) = st.awaiting.take(other, number) {
+            bind(k, names, other, dep, eid);
             other.texts_changed();
         }
     }
@@ -160,31 +160,34 @@ fn imported_comment(comment: &Object) -> Comment {
     Comment::Imported(members.into_object())
 }
 
-fn bind(k: &Knowledge, names: &Names, issue: &mut Issue, dep: &Dangling, target: EventId) {
+fn bind(k: &Knowledge, names: &Names, issue: &mut Issue, dep: Dangling, target: EventId) {
     let uid = issue.uid;
-    let kind = dep.kind();
-    let to = Target::Id(target);
-    let removals = [(to.clone(), Some(kind.to_owned())), (to, None)];
-    let taken_back = removals
-        .iter()
-        .filter_map(|removed| issue.retracted.get(removed))
-        .flatten()
-        .any(|removal| k.saw(*removal, uid));
-    if taken_back {
-        return;
+    let kind_name = dep.kind();
+    if !issue.retracted.is_empty() {
+        let to = Target::Id(target);
+        let removals = [(to.clone(), Some(kind_name.to_owned())), (to, None)];
+        let taken_back = removals
+            .iter()
+            .filter_map(|removed| issue.retracted.get(removed))
+            .flatten()
+            .any(|removal| k.saw(*removal, uid));
+        if taken_back {
+            return;
+        }
     }
+    let kind = names.of(kind_name);
     let creator = k.who(uid).unwrap_or_default();
     let mut meta = Fields::new()
         .with("created_at", event_time(uid.millis()))
         .with("created_by", creator);
-    meta.set_some("created_at", dep.created_at().cloned())
-        .set_some("created_by", dep.created_by().cloned())
-        .set_some("metadata", dep.metadata().cloned())
-        .set_some("thread_id", dep.thread_id().cloned());
+    meta.set_some("created_at", dep.created_at)
+        .set_some("created_by", dep.created_by)
+        .set_some("metadata", dep.metadata)
+        .set_some("thread_id", dep.thread_id);
     let meta = meta.into_object();
     let edge = Edge {
         to: Target::Id(target),
-        kind: names.of(kind),
+        kind,
     };
     issue
         .dep_tags

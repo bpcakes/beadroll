@@ -24,6 +24,20 @@ pub struct Dangling {
 }
 
 impl Dangling {
+    pub(super) const TAKEN: Self = Self {
+        depends_on_id: String::new(),
+        kind: None,
+        created_at: None,
+        created_by: None,
+        metadata: None,
+        thread_id: None,
+        order: Vec::new(),
+    };
+
+    pub(super) fn is_taken(&self) -> bool {
+        self.order.is_empty()
+    }
+
     pub(crate) fn valid_value(item: &Value) -> bool {
         let Value::Object(dep) = item else {
             return false;

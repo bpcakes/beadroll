@@ -305,7 +305,13 @@ impl State {
         let mut taken: std::collections::HashSet<&str> =
             self.by_key.keys().map(String::as_str).collect();
         for issue in self.issues.values() {
-            taken.extend(issue.dangling.iter().map(awaited));
+            taken.extend(
+                issue
+                    .dangling
+                    .iter()
+                    .filter(|dep| !dep.is_taken())
+                    .map(awaited),
+            );
         }
         tally(Work::Key, taken.len());
         taken

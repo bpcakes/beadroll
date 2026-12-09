@@ -24,7 +24,7 @@ pub(crate) struct ListedAwaited {
 pub(crate) struct Awaiting {
     entries: BTreeSet<AwaitedEntry>,
     numbers: BTreeMap<EventId, Vec<usize>>,
-    unsettled: BTreeMap<EventId, BTreeSet<usize>>,
+    unsettled: Vec<EventId>,
 }
 
 pub(crate) fn named(dep: &Dangling) -> &str {
@@ -105,11 +105,14 @@ impl Awaiting {
         arrived
     }
 
-    pub(crate) fn retract(&mut self, issue: &Issue, key: &str, chosen: impl Fn(&Dangling) -> bool) {
+    pub(crate) fn retract(
+        &mut self,
+        issue: &mut Issue,
+        key: &str,
+        chosen: impl Fn(&Dangling) -> bool,
+    ) {
         let Awaiting {
-            entries,
-            numbers,
-            unsettled,
+            entries, numbers, ..
         } = self;
         let range = AwaitedEntry {
             key: key.to_owned(),
@@ -123,8 +126,8 @@ impl Awaiting {
         let retracted: Vec<usize> = (entries.extract_if(range, |entry| {
             tally(Work::Waiting, 1);
             (place(numbers, entry.uid, entry.number))
-                .filter(|at| !unsettled.get(&entry.uid).is_some_and(|t| t.contains(at)))
                 .and_then(|at| issue.dangling.get(at))
+                .filter(|dep| !dep.is_taken())
                 .is_some_and(&chosen)
         }))
         .map(|entry| entry.number)
@@ -134,17 +137,18 @@ impl Awaiting {
         }
     }
 
-    pub(crate) fn take<'a>(&mut self, issue: &'a Issue, number: usize) -> Option<&'a Dangling> {
+    pub(crate) fn take(&mut self, issue: &mut Issue, number: usize) -> Option<Dangling> {
         let at = place(&self.numbers, issue.uid, number)?;
-        let dep = issue.dangling.get(at)?;
-        if !self.unsettled.entry(issue.uid).or_default().insert(at) {
-            return None;
-        }
-        Some(dep)
+        let slot = issue.dangling.get_mut(at).filter(|dep| !dep.is_taken())?;
+        self.unsettled.push(issue.uid);
+        Some(std::mem::replace(slot, Dangling::TAKEN))
     }
 
     pub(crate) fn settle(&mut self, issues: &mut super::Issues) {
-        for (uid, taken_slots) in std::mem::take(&mut self.unsettled) {
+        let mut unsettled = std::mem::take(&mut self.unsettled);
+        unsettled.sort_unstable();
+        unsettled.dedup();
+        for uid in unsettled {
             let Some(issue) = issues.get_mut(&uid) else {
                 continue;
             };
@@ -152,7 +156,7 @@ impl Awaiting {
             if let Some(numbers) = self.numbers.get_mut(&uid) {
                 let mut at = 0;
                 numbers.retain(|_| {
-                    let kept = !taken_slots.contains(&at);
+                    let kept = issue.dangling.get(at).is_some_and(|dep| !dep.is_taken());
                     at += 1;
                     kept
                 });
@@ -160,25 +164,8 @@ impl Awaiting {
                     self.numbers.remove(&uid);
                 }
             }
-            let mut at = 0;
-            issue.dangling.retain(|_| {
-                let kept = !taken_slots.contains(&at);
-                at += 1;
-                kept
-            });
+            issue.dangling.retain(|dep| !dep.is_taken());
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn is_taken(&self, uid: EventId, at: usize) -> bool {
-        self.unsettled
-            .get(&uid)
-            .is_some_and(|taken| taken.contains(&at))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn has_unsettled(&self) -> bool {
-        !self.unsettled.is_empty()
     }
 
     #[cfg(test)]
@@ -189,12 +176,10 @@ impl Awaiting {
         let mut listed: Vec<ListedAwaited> = (self.entries.iter())
             .map(|entry| {
                 let at = place(&self.numbers, entry.uid, entry.number).filter(|at| {
-                    if self.is_taken(entry.uid, *at) {
-                        return false;
-                    }
                     let dep = issues
                         .get(&entry.uid)
-                        .and_then(|issue| issue.dangling.get(*at));
+                        .and_then(|issue| issue.dangling.get(*at))
+                        .filter(|dep| !dep.is_taken());
                     dep.map(named) == Some(entry.key.as_str())
                 });
                 ListedAwaited {
