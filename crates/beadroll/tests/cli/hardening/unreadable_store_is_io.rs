@@ -15,7 +15,7 @@ fn failed_call(run: &Run) -> (Option<String>, String) {
         }
     }
     let label = if run.crashed() {
-        "TRACEBACK"
+        "CRASH"
     } else {
         "UNSTRUCTURED"
     };
@@ -57,7 +57,7 @@ fn unlistable_own_journal_is_io_not_no_tracker() {
         return;
     }
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "g52-a");
+    let a = Machine::new(&sandbox, "store-a");
     a.bead(["init", "--prefix", "ex"]);
     let key = printed_id(a.bead(["create", "x"]));
     let journal = own_journal(&a);
@@ -74,7 +74,7 @@ fn unlistable_claims_do_not_turn_a_claimed_issue_ready() {
         return;
     }
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "g52-a");
+    let a = Machine::new(&sandbox, "store-a");
     a.bead(["init", "--prefix", "ex"]);
     let key = printed_id(a.bead(["create", "x"]));
     a.bead(["update", &key, "--claim"]);
@@ -95,8 +95,8 @@ fn create_into_an_unlistable_journal_is_refused_not_lost() {
     }
     let sandbox = crate::sandbox();
     let (a, b) = (
-        Machine::new(&sandbox, "g52-a"),
-        Machine::new(&sandbox, "g52-b"),
+        Machine::new(&sandbox, "store-a"),
+        Machine::new(&sandbox, "store-b"),
     );
     a.bead(["init", "--prefix", "ex"]);
     a.bead(["sync"]);
@@ -127,7 +127,7 @@ fn store_that_is_not_a_directory_is_io() {
         return;
     }
     let sandbox = crate::sandbox();
-    let mut a = Machine::new(&sandbox, "g52-a");
+    let mut a = Machine::new(&sandbox, "store-a");
     a.bead(["init", "--prefix", "ex"]);
     let key = printed_id(a.bead(["create", "x"]));
     let not_a_dir = sandbox.root().join("home-file");
@@ -146,7 +146,7 @@ fn unenterable_store_is_io_not_no_tracker() {
         return;
     }
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "g52-a");
+    let a = Machine::new(&sandbox, "store-a");
     a.bead(["init", "--prefix", "ex"]);
     let key = printed_id(a.bead(["create", "x"]));
     let _mode = Unreadable::new(&a.store(), 0o000);

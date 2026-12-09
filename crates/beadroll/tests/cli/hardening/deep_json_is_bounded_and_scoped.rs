@@ -37,7 +37,7 @@ fn last_chars(text: &str, count: usize) -> String {
 }
 
 fn set_up(sandbox: &Sandbox) -> Machine {
-    let m = Machine::new(sandbox, "g30");
+    let m = Machine::new(sandbox, "deep");
     m.bead(["init", "--prefix", "ex"]);
     m.bead(["create", "ordinary work"]);
     m
@@ -102,7 +102,7 @@ fn deep_tracked_config_or_manifest_is_a_structured_error() {
     assert_no_crash(&sync, "sync against a deep manifest");
     assert_eq!(code(&sync), "MANIFEST_MISSING");
 
-    let config = format!("{{\"workspace\": \"ws-g30-0001\", \"x\": {deep}}}");
+    let config = format!("{{\"workspace\": \"ws-deep-0001\", \"x\": {deep}}}");
     std::fs::write(m.checkout().join(".beadroll.json"), config).expect("a deep config");
     let listed = m.run(["list", "--json"]);
     assert_no_crash(&listed, "list beside a deep .beadroll.json");
@@ -186,7 +186,7 @@ fn peer_keeps_working_after_a_deep_import_elsewhere() {
     let sandbox = crate::sandbox();
     let a = set_up(&sandbox);
     a.bead(["sync"]);
-    let b = Machine::new(&sandbox, "g30b");
+    let b = Machine::new(&sandbox, "peer");
     assert_works(&b.run(["sync", "--json"]), "the peer's first sync");
     let path = sandbox.root().join("deep.jsonl");
     std::fs::write(&path, record("ex-deep", 12_000, "x_state")).expect("the record");

@@ -8,7 +8,7 @@ fn titles() -> [&'static str; 3] {
 #[test]
 fn own_export_with_unicode_line_separators_imports_again() {
     let sandbox = crate::sandbox();
-    let src = Machine::new(&sandbox, "g31src");
+    let src = Machine::new(&sandbox, "src");
     src.bead(["init", "--prefix", "ex"]);
     let mut keys = Vec::new();
     for title in titles() {
@@ -26,7 +26,7 @@ fn own_export_with_unicode_line_separators_imports_again() {
     let separator = "\u{2028}".as_bytes();
     let written_raw = raw.windows(separator.len()).any(|w| w == separator);
     assert!(written_raw, "{}", String::from_utf8_lossy(&raw));
-    let dst = Machine::new(&sandbox, "g31dst");
+    let dst = Machine::new(&sandbox, "dst");
     dst.bead(["init", "--prefix", "zz", "--offline"]);
     let proc = dst.run(["import", out, "--offline", "--json"]);
     assert_eq!(
@@ -75,7 +75,7 @@ fn init_import_of_a_br_export_with_a_raw_line_separator() {
     bytes.extend(json_line(&other).into_bytes());
     bytes.extend_from_slice(b"\r\n");
     std::fs::write(&path, bytes).unwrap();
-    let machine = Machine::new(&sandbox, "g31br");
+    let machine = Machine::new(&sandbox, "br-import");
     let path = path.to_str().expect("a UTF-8 path");
     let proc = machine.run(["init", "--prefix", "bx", "--import", path, "--json"]);
     assert_eq!(

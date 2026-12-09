@@ -48,8 +48,8 @@ fn message(run: &Run) -> String {
 #[test]
 fn concurrent_syncs_and_claims_on_one_machine_do_not_fail_on_the_shared_remote_ref() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "g16a");
-    let b = Machine::new(&sandbox, "g16b");
+    let a = Machine::new(&sandbox, "a");
+    let b = Machine::new(&sandbox, "b");
     a.bead(["init", "--prefix", "ex"]);
     let keys: Vec<String> = (0..6)
         .map(|n| {
@@ -71,7 +71,7 @@ fn concurrent_syncs_and_claims_on_one_machine_do_not_fail_on_the_shared_remote_r
             .enumerate()
             .map(|(i, argv)| {
                 let args = argv.iter().copied().chain(["--json"]);
-                Started::start(a.cmd(args).thread(format!("g16-t{i}")))
+                Started::start(a.cmd(args).thread(format!("worker-{i}")))
             })
             .collect();
         for (argv, proc) in argvs.iter().zip(procs) {
@@ -102,10 +102,10 @@ fn broken_fetch_ref(machine: &Machine) -> PathBuf {
 #[test]
 fn a_fetch_that_loses_to_another_fetch_tries_again() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "g16-again");
+    let a = crate::rust_only(&sandbox, "again");
     a.bead(["init", "--prefix", "ex"]);
     let other = broken_fetch_ref(&a);
-    let gate = Gate::new(&sandbox, "g16-fetch-again");
+    let gate = Gate::new(&sandbox, "fetch-again");
     let failpoints = format!("fetch.retry={}", gate.action());
     let (synced, met) = beside(
         || {
@@ -122,7 +122,7 @@ fn a_fetch_that_loses_to_another_fetch_tries_again() {
 #[test]
 fn a_fetch_that_keeps_losing_gives_up_after_five_attempts() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "g16-gives-up");
+    let a = crate::rust_only(&sandbox, "gives-up");
     a.bead(["init", "--prefix", "ex"]);
     broken_fetch_ref(&a);
     let waited = |nth: u32| {

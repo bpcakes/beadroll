@@ -1,3 +1,7 @@
+use std::fs::Permissions;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::Path;
+
 use regex_lite::Regex;
 
 use crate::workspace;
@@ -51,32 +55,47 @@ fn only_the_consolidated_markdown_files_exist() {
     );
 }
 
-#[test]
-fn tracked_files_do_not_cite_retired_markdown_docs() {
-    let root = workspace::root();
+fn retired_in_files<'n>(
+    root: &Path,
+    names: impl IntoIterator<Item = &'n str>,
+) -> Result<Vec<String>, String> {
     let retired = retired_doc_pattern();
     let mut found = Vec::new();
-    for name in super::tracked(&[], "README.md") {
-        let skipped = [".png", ".jsonl"]
-            .iter()
-            .any(|suffix| name.ends_with(suffix));
-        let path = root.join(&name);
-        if !path.is_file() || skipped {
-            continue;
-        }
-        let Ok(bytes) = std::fs::read(&path) else {
-            continue;
-        };
-        let Ok(text) = String::from_utf8(bytes) else {
-            continue;
-        };
-        found.extend(retired_citations(&name, &text, &retired));
+    for (name, text) in super::read_utf8_files(root, names, &[".png", ".jsonl"])? {
+        found.extend(retired_citations(name, &text, &retired));
     }
+    Ok(found)
+}
+
+#[test]
+fn tracked_files_do_not_cite_retired_markdown_docs() {
+    let names = super::tracked(&[], "README.md");
+    let found = retired_in_files(&workspace::root(), names.iter().map(String::as_str))
+        .unwrap_or_else(|error| panic!("{error}"));
     assert!(
         found.is_empty(),
         "stale references to retired markdown files:\n{}",
         found.join("\n")
     );
+}
+
+#[test]
+fn unreadable_files_fail_the_retired_markdown_scan() {
+    let dir = tempfile::tempdir().expect("a scratch directory");
+    let cited = format!("see {}.{}", "REVIEWING", "md");
+    let latin1 = [b"caf\xe9 ".as_slice(), cited.as_bytes()].concat();
+    std::fs::write(dir.path().join("latin1.txt"), latin1).expect("a Latin-1 file");
+    assert_eq!(retired_in_files(dir.path(), ["latin1.txt"]), Ok(Vec::new()));
+
+    let locked = dir.path().join("locked.txt");
+    std::fs::write(&locked, &cited).expect("a text file");
+    std::fs::set_permissions(&locked, Permissions::from_mode(0o000)).expect("its mode");
+    if std::fs::read(&locked).is_ok() {
+        return;
+    }
+    let error = retired_in_files(dir.path(), ["locked.txt"])
+        .expect_err("an unreadable file fails the retired-doc scan");
+    assert!(error.starts_with("locked.txt: "), "{error}");
 }
 
 #[test]

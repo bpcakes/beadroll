@@ -5,7 +5,7 @@ use beadroll_test_support::{Machine, parse_json, shell_quoted};
 #[test]
 fn closed_stdin_for_every_dash_reader_is_a_structured_error() {
     let sandbox = crate::sandbox();
-    let m = Machine::new(&sandbox, "g56");
+    let m = Machine::new(&sandbox, "closed-stdin");
     m.bead(["init", "--prefix", "cs"]);
     let key = m.bead(["create", "seed"]).unwrap()["id"]
         .as_str()
@@ -39,7 +39,7 @@ fn closed_stdin_for_every_dash_reader_is_a_structured_error() {
             .unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
-            !stderr.contains("Traceback") && !stderr.contains("panicked at"),
+            !stderr.contains("panicked at"),
             "{label} with stdin closed crashed: {stderr}"
         );
         assert_eq!(out.status.code(), Some(1), "{label}: {stderr}");

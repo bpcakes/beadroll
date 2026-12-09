@@ -64,7 +64,7 @@ fn work_written_offline_months_ago_still_merges() {
 #[test]
 fn future_clock_create_is_a_structured_error() {
     let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "f14");
+    let machine = machine(&sandbox, "clock-future-create");
     let created = machine
         .cmd(["create", "future", "--json"])
         .env("BEAD_FAILPOINTS", "clock@always=at(4429000000000000000)")

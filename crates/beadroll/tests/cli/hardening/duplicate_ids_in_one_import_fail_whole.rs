@@ -3,7 +3,7 @@ use beadroll_test_support::{Machine, Sandbox, code, json, json_ids, last_line};
 use crate::commands::fixtures::record;
 
 fn setup(sandbox: &Sandbox) -> Machine {
-    let m = Machine::new(sandbox, "g33");
+    let m = Machine::new(sandbox, "dup");
     m.bead(["init", "--prefix", "ex"]);
     m
 }

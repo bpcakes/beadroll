@@ -62,7 +62,7 @@ pub(super) struct Ran {
 impl Ran {
     pub(super) fn crashed(&self, code: Option<&str>) -> bool {
         self.rc == Rc::Hang
-            || code == Some("TRACEBACK")
+            || code == Some("CRASH")
             || self.stderr.contains("panicked at")
             || matches!(self.rc, Rc::Exit(101 | -6 | -11))
     }
@@ -146,8 +146,9 @@ pub(super) fn answer(ran: &Ran) -> (Option<Json>, Option<String>) {
         let reported = parse_json(&ran.stderr).ok();
         let code = reported.and_then(|error| error["error"]["code"].as_str().map(str::to_owned));
         code.or_else(|| {
-            let traceback = ran.stderr.contains("Traceback");
-            traceback.then(|| "TRACEBACK".to_owned())
+            let panicked =
+                ran.stderr.contains("panicked at") || matches!(ran.rc, Rc::Exit(101 | -6 | -11));
+            panicked.then(|| "CRASH".to_owned())
         })
     };
     (out, code)

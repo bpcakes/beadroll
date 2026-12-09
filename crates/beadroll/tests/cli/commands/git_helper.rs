@@ -34,7 +34,7 @@ fn timeout_reaps_the_git_helper() {
         );
         executable(&script, text);
     }
-    let machine = machine(&sandbox, "f15");
+    let machine = machine(&sandbox, "helper-timeout");
     machine.bead(["create", "one"]);
     let proc = machine
         .cmd(["sync", "--json"])

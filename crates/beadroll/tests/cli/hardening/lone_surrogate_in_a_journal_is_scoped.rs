@@ -26,7 +26,7 @@ fn raw_line(event: &Json) -> Vec<u8> {
 #[test]
 fn export_survives_a_lone_surrogate_in_a_journal() {
     let sandbox = crate::sandbox();
-    let m = Machine::new(&sandbox, "g57");
+    let m = Machine::new(&sandbox, "surrogate");
     m.bead(["init", "--prefix", "ex"]);
     m.bead(["create", "ordinary work"]);
     let escaped = create(1, "fffffff0", "ex-esc", &format!("bad{SURROGATE}title"));

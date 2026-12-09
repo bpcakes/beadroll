@@ -23,7 +23,7 @@ fn with_comments(key: &str, title: &str, comments: Json) -> Json {
 #[test]
 fn wrong_comment_shapes_fail_the_import_with_validation() {
     let sandbox = crate::sandbox();
-    let m = Machine::new(&sandbox, "g38");
+    let m = Machine::new(&sandbox, "comments");
     m.bead(["init", "--prefix", "ex"]);
     let good = record("ex-good", "good", json!({}));
     for (name, comments) in shapes() {
@@ -69,7 +69,7 @@ fn init_import_with_wrong_comment_shape_is_validation() {
     let path = sandbox.root().join("init.jsonl");
     let bad = with_comments("bx-bad", "t", json!(["x"]));
     std::fs::write(&path, json_lines(&[bad])).unwrap();
-    let m = Machine::new(&sandbox, "g38init");
+    let m = Machine::new(&sandbox, "comments-init");
     let path = path.to_str().unwrap();
     let proc = m.run(["init", "--prefix", "bx", "--import", path, "--json"]);
     assert!(

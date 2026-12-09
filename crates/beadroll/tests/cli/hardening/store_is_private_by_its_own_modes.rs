@@ -71,7 +71,7 @@ fn beside_segments(store: &Path, mark: &str) -> Vec<PathBuf> {
 #[test]
 fn every_store_path_is_owner_only_under_umask_022() {
     let sandbox = crate::sandbox();
-    let (a, b) = (machine(&sandbox, "g47-a"), machine(&sandbox, "g47-b"));
+    let (a, b) = (machine(&sandbox, "umask-a"), machine(&sandbox, "umask-b"));
     let origin = sandbox.origin().to_str().expect("a UTF-8 path");
     a.bead(["init", "--prefix", "ex", "--remote", origin]);
     let created = a.bead(["create", "one"]).expect("create prints the issue");
@@ -112,7 +112,7 @@ fn every_store_path_is_owner_only_under_umask_022() {
 #[test]
 fn machines_name_as_first_command_makes_a_private_home() {
     let sandbox = crate::sandbox();
-    let m = machine(&sandbox, "g47-first");
+    let m = machine(&sandbox, "first");
     let named = m.run(["machines", "--name", "deadbeef=laptop", "--json"]);
     assert_eq!(
         beadroll_test_support::code(&named),
@@ -138,7 +138,7 @@ fn machines_name_as_first_command_makes_a_private_home() {
 #[test]
 fn two_torn_fragments_in_one_second_are_both_kept() {
     let sandbox = crate::sandbox();
-    let m = crate::rust_only(&sandbox, "g47-torn");
+    let m = crate::rust_only(&sandbox, "torn");
     m.bead(["init", "--prefix", "ex"]);
     m.bead(["create", "one"]);
     let folder = m.store().join("events").join(m.replica_id());

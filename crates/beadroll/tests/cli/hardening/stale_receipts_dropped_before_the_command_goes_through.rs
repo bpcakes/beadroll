@@ -11,7 +11,7 @@ fn crashing_before_push<'m>(machine: &'m Machine, args: &[&str]) -> Invocation<'
 #[test]
 fn crash_before_push_of_a_later_command_keeps_the_accepted_close() {
     let sandbox = crate::sandbox();
-    let a = tracker_machine(&sandbox, "g08-crash", TrackerSetup::Init);
+    let a = tracker_machine(&sandbox, "crash", TrackerSetup::Init);
     let x = printed_id(a.bead(["create", "X"]));
     let y = printed_id(a.bead(["create", "Y"]));
     a.bead(["sync"]);
@@ -34,7 +34,7 @@ fn crash_before_push_of_a_later_command_keeps_the_accepted_close() {
 #[test]
 fn unresolved_later_command_keeps_the_accepted_release() {
     let sandbox = crate::sandbox();
-    let a = tracker_machine(&sandbox, "g08-unresolved", TrackerSetup::Init);
+    let a = tracker_machine(&sandbox, "unresolved", TrackerSetup::Init);
     let x = printed_id(a.bead(["create", "X"]));
     let y = printed_id(a.bead(["create", "Y"]));
     a.bead(["claim", &x]);
@@ -75,11 +75,11 @@ fn unresolved_later_command_keeps_the_accepted_release() {
 #[test]
 fn failed_later_command_does_not_make_the_retry_reapply_edits() {
     let sandbox = crate::sandbox();
-    let a = tracker_machine(&sandbox, "g08-overwrite", TrackerSetup::Init);
+    let a = tracker_machine(&sandbox, "overwrite", TrackerSetup::Init);
     let x = printed_id(a.bead(["create", "X"]));
     let y = printed_id(a.bead(["create", "Y"]));
     a.bead(["sync"]);
-    let b = tracker_machine(&sandbox, "g08-overwrite-b", TrackerSetup::Sync);
+    let b = tracker_machine(&sandbox, "overwrite-b", TrackerSetup::Sync);
     let retitle = ["update", &x, "--claim", "--title", "from-A", "--json"];
     let crashed = crashing_after_push(&a, &retitle).run();
     assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);

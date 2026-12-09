@@ -3,12 +3,12 @@ use beadroll_test_support::{Machine, git, json, json_line, printed_id};
 #[test]
 fn tracked_remote_that_looks_like_an_option_runs_nothing() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "g01");
+    let a = Machine::new(&sandbox, "option-remote");
     let claim_marker = sandbox.root().join("RAN-ON-CLAIM");
     let sync_marker = sandbox.root().join("RAN-ON-SYNC");
     let config = a.checkout().join(".beadroll.json");
     let remote = format!("--upload-pack=touch {} ;", claim_marker.display());
-    let tracked = json!({"workspace": "ws-g01-0001", "remote": remote});
+    let tracked = json!({"workspace": "ws-option-0001", "remote": remote});
     std::fs::write(&config, json_line(&tracked)).unwrap();
     a.bead(["init", "--prefix", "ex"]);
     let key = printed_id(a.bead(["create", "work"]));
@@ -20,7 +20,7 @@ fn tracked_remote_that_looks_like_an_option_runs_nothing() {
         claim.returncode()
     );
     let remote = format!("--upload-pack=touch {} ;", sync_marker.display());
-    let tracked = json!({"workspace": "ws-g01-0001", "remote": remote});
+    let tracked = json!({"workspace": "ws-option-0001", "remote": remote});
     std::fs::write(&config, json_line(&tracked)).unwrap();
     let sync = a.run(["sync", "--json"]);
     assert!(
@@ -35,11 +35,11 @@ fn tracked_remote_that_looks_like_an_option_runs_nothing() {
         "an option-shaped remote cannot be a successful coordination remote"
     );
 
-    let b = Machine::new(&sandbox, "g01c");
+    let b = Machine::new(&sandbox, "dash-remote");
     let bare = b.checkout().join("-coord.git");
     let bare_text = bare.to_str().expect("a UTF-8 path");
     git(["init", "-q", "--bare", bare_text], None);
-    let honest_config = json!({"workspace": "ws-g01-0002", "remote": "-coord.git"});
+    let honest_config = json!({"workspace": "ws-option-0002", "remote": "-coord.git"});
     std::fs::write(
         b.checkout().join(".beadroll.json"),
         json_line(&honest_config),

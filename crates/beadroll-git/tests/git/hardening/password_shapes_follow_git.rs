@@ -14,7 +14,7 @@ fn wp(url: &str) -> (String, bool) {
 }
 
 fn git_env(root: &Path, more: &[(&str, &str)]) -> Vec<(String, String)> {
-    let home = root.join("v7-home");
+    let home = root.join("git-home");
     std::fs::create_dir_all(&home).unwrap();
     let config = home.join("gitconfig");
     std::fs::write(&config, "").unwrap();
@@ -62,10 +62,7 @@ fn ls_remote(root: &Path, url: &str, more: &[(&str, &str)]) -> Output {
 }
 
 fn scratch() -> (tempfile::TempDir, PathBuf) {
-    let dir = tempfile::Builder::new()
-        .prefix("v7-urls-")
-        .tempdir()
-        .unwrap();
+    let dir = tempfile::Builder::new().prefix("urls-").tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     (dir, root)
 }
@@ -118,7 +115,7 @@ fn auth_server() -> (u16, Arc<Mutex<Vec<String>>>) {
             }
             record.lock().unwrap().push(authorization);
             let _ = stream.write_all(
-                b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"v7\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"auth\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
             );
         }
     });
@@ -277,11 +274,11 @@ fn http_secrets_git_sends_are_the_ones_bead_drops() {
 #[test]
 fn ssh_logins_bead_keeps_are_what_git_hands_ssh() {
     let (_dir, root) = scratch();
-    let log = root.join("v7-ssh.log");
-    let script = root.join("v7-ssh-log");
+    let log = root.join("ssh.log");
+    let script = root.join("ssh-log");
     std::fs::write(
         &script,
-        "#!/bin/sh\nfor a in \"$@\"; do printf \"%s\\n\" \"$a\" >> \"$V7_SSH_LOG\"; done\nexit 1\n",
+        "#!/bin/sh\nfor a in \"$@\"; do printf \"%s\\n\" \"$a\" >> \"$SSH_LOG\"; done\nexit 1\n",
     )
     .unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -294,7 +291,7 @@ fn ssh_logins_bead_keeps_are_what_git_hands_ssh() {
             url,
             &[
                 ("GIT_SSH_COMMAND", script.as_str()),
-                ("V7_SSH_LOG", log_path.as_str()),
+                ("SSH_LOG", log_path.as_str()),
             ],
         );
         std::fs::read_to_string(&log)

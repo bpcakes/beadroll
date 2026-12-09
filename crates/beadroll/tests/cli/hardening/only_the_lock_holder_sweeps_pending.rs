@@ -88,7 +88,7 @@ fn reader_racing_a_sync_keeps_the_receipt_the_sync_kept() {
     let (a, _) = set_up(&sandbox, crate::rust_only);
     let (argv, attempt) = release_with_lost_ack(&a);
     let receipt = attempt.with_extension("command");
-    let listed = Gate::new(&sandbox, "g28-pending-listed");
+    let listed = Gate::new(&sandbox, "pending-listed");
     let failpoints = format!("pending.after-list={}", listed.action());
     let (shown, paused) = beside(
         || {

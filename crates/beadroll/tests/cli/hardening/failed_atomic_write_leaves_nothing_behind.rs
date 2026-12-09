@@ -6,7 +6,7 @@ use beadroll_test_support::{
 };
 
 fn setup(sandbox: &Sandbox) -> (Machine, Vec<String>) {
-    let m = Machine::new(sandbox, "g48");
+    let m = Machine::new(sandbox, "atomic");
     m.bead(["init", "--prefix", "ex"]);
     let keys = (0..6)
         .map(|n| {

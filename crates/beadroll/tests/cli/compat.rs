@@ -195,12 +195,12 @@ mod real_exports {
     fn verdict(row: &Json) -> Result<(), String> {
         let zero = json!(0);
         check(
-            if field(row, "bp_import_rc")? == &zero {
+            if field(row, "bead_import_rc")? == &zero {
                 CheckResult::Passed
             } else {
                 CheckResult::Failed
             },
-            "bp_import_rc != 0",
+            "bead_import_rc != 0",
         )?;
         check(
             if field(row, "roundtrip_equal")?.truthy() {
@@ -228,14 +228,14 @@ mod real_exports {
                 "not blocked_equal",
             )?;
         } else {
-            let rc = field(row, "br_bp_export_import_rc")?;
+            let rc = field(row, "br_bead_export_import_rc")?;
             check(
                 if rc != &zero {
                     CheckResult::Passed
                 } else {
                     CheckResult::Failed
                 },
-                "br_bp_export_import_rc == 0",
+                "br_bead_export_import_rc == 0",
             )?;
         }
         let passed = json!({"rc": 0, "valid_json": true});
