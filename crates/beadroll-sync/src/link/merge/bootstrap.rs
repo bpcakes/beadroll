@@ -1,12 +1,11 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+use beadroll_core::published::{JournalKind, JournalPath};
 use beadroll_git::{IoError, TreeEntry};
-use beadroll_store::{
-    Failpoints, PreparedAtomic, complete_prefix, is_replica_id, layout, prepare_atomic,
-};
+use beadroll_store::{Failpoints, PreparedAtomic, complete_prefix, layout, prepare_atomic};
 
-use super::{Merging, attempt_shaped, newlines, segment_shaped};
+use super::{Merging, newlines};
 use crate::Error;
 
 const WIDTH: usize = 8;
@@ -39,14 +38,11 @@ impl Merging<'_, '_, '_, '_> {
                 let Ok(path) = std::str::from_utf8(&entry.path) else {
                     continue;
                 };
-                let attempt = attempt_shaped(path);
-                if !attempt && !segment_shaped(path) {
+                let Some(parsed) = JournalPath::canonical(path) else {
                     continue;
-                }
+                };
+                let attempt = parsed.kind == JournalKind::Attempt;
                 let sha = &entry.oid;
-                self.link
-                    .known
-                    .listed_blob(path.to_owned(), sha.clone(), entry.mode);
                 let blob = self.link.blob(tip, sha)?;
                 let (data, written) = if attempt {
                     (blob, Some(sha.clone()))
@@ -102,16 +98,18 @@ fn independent_targets(events: &Path, listing: &[TreeEntry]) -> bool {
         let Ok(path) = std::str::from_utf8(&entry.path) else {
             return true;
         };
-        if !attempt_shaped(path) && !segment_shaped(path) {
+        let Some(parsed) = JournalPath::canonical(path) else {
             return true;
-        }
-        let machine = path.split('/').nth(1).unwrap_or_default();
-        let folder = events.join(machine);
-        let target = events.join(path.strip_prefix("events/").unwrap_or(path));
-        is_replica_id(machine)
-            && paths.insert(path)
+        };
+        let folder = events.join(parsed.replica);
+        let target = match parsed.kind {
+            JournalKind::Segment => folder.join(parsed.file),
+            JournalKind::Attempt => folder.join(layout::CLAIMS).join(parsed.file),
+        };
+        paths.insert(path)
             && unaliased_directory(&folder)
-            && (!attempt_shaped(path) || unaliased_directory(&folder.join(layout::CLAIMS)))
+            && (parsed.kind != JournalKind::Attempt
+                || unaliased_directory(&folder.join(layout::CLAIMS)))
             && matches!(std::fs::symlink_metadata(target), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
     })
 }
@@ -190,8 +188,10 @@ mod tests {
         let duplicate = [canonical.clone(), canonical.clone()].concat();
         assert!(!independent_targets(&events, &duplicate));
         for machine in [".", "..", "0000AB01", "arbitrary-name"] {
-            assert!(!segment_shaped(&format!("events/{machine}/000001.jsonl")));
-            assert!(!attempt_shaped(&format!(
+            assert!(!JournalPath::is_canonical_segment(&format!(
+                "events/{machine}/000001.jsonl"
+            )));
+            assert!(!JournalPath::is_canonical_attempt(&format!(
                 "events/{machine}/claims/abc.json"
             )));
             assert!(independent_targets(&events, &listing(machine)));

@@ -29,8 +29,9 @@ pub use error::{Error, IoError, strerror};
 pub use format::{StoredFormat, stored_format};
 pub use hash::{local_remote_digest, remote_digest};
 pub use objects::{
-    MAX_TREE_DEPTH, Object, Objects, REGULAR_BLOB, TreeEntry, TreeListError, TreeListing,
-    WalkError, batch_answers, is_object_name, list_tree, list_tree_with_subtrees, root_tree,
+    MAX_TAG_DEPTH, MAX_TREE_DEPTH, MAX_TREE_ENTRIES, MAX_TREE_PATH_BYTES, Object, Objects,
+    REGULAR_BLOB, TreeEntry, TreeListing, WalkError, batch_answers, commit_tree, is_object_name,
+    list_tree, list_tree_with_subtrees, peel_commit, peel_root_tree, root_tree,
     walk_tree_with_subtrees,
 };
 pub use path::{exists, realpath};

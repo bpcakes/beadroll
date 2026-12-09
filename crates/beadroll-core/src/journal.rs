@@ -26,7 +26,8 @@ pub enum JournalOrder {
 pub use event::Event;
 pub(crate) use event::Rest;
 pub use read::{
-    AttemptLine, classify_attempt_line, is_retained_segment_line, read_attempt, read_segment,
+    AttemptEnvelopes, AttemptLine, attempt_envelopes, classify_attempt_line,
+    is_retained_segment_line, read_attempt, read_segment,
 };
 pub use settled::SettledJournal;
 

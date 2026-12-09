@@ -9,7 +9,7 @@ mod write;
 
 #[cfg(test)]
 pub(crate) use merge::drop_probe as merge_drop_probe;
-pub(crate) use merge::{MergeFacts, Merged, attempt_shaped, segment_shaped};
+pub(crate) use merge::{MergeFacts, Merged};
 pub use publish::PublishMode;
 
 use std::collections::HashMap;

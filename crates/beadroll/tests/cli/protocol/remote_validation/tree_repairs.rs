@@ -2,10 +2,9 @@ use std::collections::BTreeSet;
 
 use beadroll_test_support::Machine;
 
-use super::set_up;
-use super::tree_entries::{
+use super::fixture::{
     issue_titles, planted_blobs_for, planted_machine_tree, publish_events_tree_on, raw_tree_entry,
-    raw_tree_entry_literal,
+    raw_tree_entry_literal, set_up,
 };
 
 #[test]

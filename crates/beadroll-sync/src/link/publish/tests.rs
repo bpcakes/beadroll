@@ -1,0 +1,325 @@
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use beadroll_core::journal::Journal;
+use beadroll_core::replay::replay;
+use beadroll_git::PushOutcome;
+use beadroll_store::{Endpoint, Sourced, encode_events, layout};
+use beadroll_test_support::events::{Event, id};
+use beadroll_test_support::{Machine, Sandbox, built_bead, json, json_line};
+
+use super::{
+    BlobEntries, PublishMode, check_publish_tree_budget, pending_deps_resolved, published_tree_size,
+};
+use crate::Error;
+use crate::link::Link;
+use crate::testing::machine_workspace;
+use crate::tx::with_lock_deferred;
+
+fn plant_legacy_commit(sandbox: &Sandbox, dependent: Option<&str>) -> (String, String) {
+    let tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let legacy_ev = Event::new(&id(1), "comment")
+        .replica("legacy-box")
+        .data(json!({"text": "legacy"}))
+        .json();
+    let legacy_blob = sandbox.origin_plumbing(
+        &["hash-object", "-w", "--stdin"],
+        Some(format!("{}\n", json_line(&legacy_ev)).as_bytes()),
+    );
+    let legacy_folder = sandbox.origin_plumbing(
+        &["mktree"],
+        Some(format!("100644 blob {legacy_blob}\t000001.jsonl\n").as_bytes()),
+    );
+    let mut rows = vec![sandbox.origin_plumbing(&["ls-tree", &format!("{tip}:events")], None)];
+    if let Some(dep_blob) = dependent {
+        let dep_folder = sandbox.origin_plumbing(
+            &["mktree"],
+            Some(format!("100644 blob {dep_blob}\t000001.jsonl\n").as_bytes()),
+        );
+        rows.push(format!("040000 tree {dep_folder}\t0000cc03"));
+    }
+    rows.push(format!("040000 tree {legacy_folder}\tlegacy-box"));
+    let events_rows = rows.join("\n") + "\n";
+    let events_tree = sandbox.origin_plumbing(&["mktree"], Some(events_rows.as_bytes()));
+    let manifest = sandbox.origin_plumbing(&["rev-parse", &format!("{tip}:manifest.json")], None);
+    let root_tree = sandbox.origin_plumbing(
+        &["mktree"],
+        Some(
+            format!("040000 tree {events_tree}\tevents\n100644 blob {manifest}\tmanifest.json\n")
+                .as_bytes(),
+        ),
+    );
+    let legacy_tip = sandbox.origin_plumbing(
+        &["commit-tree", &root_tree, "-p", &tip, "-m", "legacy"],
+        None,
+    );
+    sandbox.origin_plumbing(
+        &["update-ref", "refs/beads/journal", &legacy_tip, &tip],
+        None,
+    );
+    (legacy_tip, legacy_blob)
+}
+
+fn unpack_and_corrupt_blob(sync_git: &Path, target_oid: &str) {
+    let pack_dir = sync_git.join("objects").join("pack");
+    if pack_dir.is_dir() {
+        let mut packs = Vec::new();
+        for entry in std::fs::read_dir(&pack_dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|ext| ext.to_str()) == Some("pack") {
+                packs.push(std::fs::read(&path).unwrap());
+            }
+            std::fs::remove_file(&path).unwrap();
+        }
+        for pack in packs {
+            let mut child = beadroll_test_support::git_command()
+                .arg("--git-dir")
+                .arg(sync_git)
+                .arg("unpack-objects")
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            std::io::Write::write_all(child.stdin.as_mut().unwrap(), &pack).unwrap();
+            assert!(child.wait().unwrap().success());
+        }
+    }
+    let decoy = {
+        let mut child = beadroll_test_support::git_command()
+            .arg("--git-dir")
+            .arg(sync_git)
+            .args(["hash-object", "-w", "--stdin"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(child.stdin.as_mut().unwrap(), b"{}\n").unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    let loose = |sha: &str| sync_git.join("objects").join(&sha[..2]).join(&sha[2..]);
+    std::fs::remove_file(loose(target_oid)).unwrap();
+    std::fs::copy(loose(&decoy), loose(target_oid)).unwrap();
+}
+
+#[test]
+fn pending_deps_fast_path_accepts_resolved_attempts_and_rejects_missing_or_duplicate_ids() {
+    let mut journal = Journal::new();
+    let init = Event::new(&id(1), "init")
+        .replica("0000aa01")
+        .data(json!({"prefix": "ex"}))
+        .json();
+    journal.add_segment(&encode_events([&init]).unwrap(), "0000aa01", "seg");
+    let state = replay(journal).unwrap();
+    assert!(state.has_no_unresolved_deps());
+
+    let clean = [
+        Event::new(&id(2), "claim")
+            .replica("0000aa01")
+            .deps(&[&id(1)])
+            .json(),
+        Event::new(&id(3), "comment")
+            .replica("0000aa01")
+            .deps(&[&id(2)])
+            .json(),
+    ];
+    assert!(pending_deps_resolved(&state, &clean));
+
+    let missing = [Event::new(&id(4), "claim")
+        .replica("0000aa01")
+        .deps(&[&id(99)])
+        .json()];
+    assert!(!pending_deps_resolved(&state, &missing));
+
+    let collides = [Event::new(&id(1), "claim").replica("0000aa01").json()];
+    assert!(!pending_deps_resolved(&state, &collides));
+
+    let dup = [
+        Event::new(&id(5), "claim").replica("0000aa01").json(),
+        Event::new(&id(5), "claim").replica("0000aa01").json(),
+    ];
+    assert!(!pending_deps_resolved(&state, &dup));
+}
+
+#[test]
+fn publish_with_clean_state_skips_load_journal_when_remote_has_independent_legacy_folder() {
+    let sandbox = Sandbox::new(built_bead());
+    let a = Machine::new(&sandbox, "a");
+    a.bead(["init", "--prefix", "ex"]);
+    a.bead(["create", "canonical"]);
+    a.bead(["sync"]);
+    plant_legacy_commit(&sandbox, None);
+
+    let ws = machine_workspace(&sandbox, &a, "journal.after-enumerate@always=sleep(0)");
+    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin())).unwrap();
+    with_lock_deferred(&ws, |_, deferred| -> Result<(), Error> {
+        let fetched = link.fetch()?;
+        let merged = link.merge_from(fetched.as_deref(), deferred)?;
+        let before = ws.settings.failpoints.hits("journal.after-enumerate");
+        let state = merged.state.as_ref().map(Sourced::state);
+        let outcome = link.publish_with_state(
+            fetched.as_deref(),
+            "fence",
+            &[],
+            PublishMode::Fence,
+            state,
+            Some(deferred),
+        )?;
+        assert_eq!(outcome, PushOutcome::Ok);
+        assert_eq!(
+            ws.settings.failpoints.hits("journal.after-enumerate"),
+            before,
+            "clean state fast-path must not re-read the whole journal inside the lock"
+        );
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn publish_tree_budget_matches_reader_entry_and_path_byte_accounting() {
+    let sha = "a".repeat(40);
+    let seg_a = "events/0000aa01/000001.jsonl".to_owned();
+    let att_a = format!("events/0000aa01/claims/{}.json", id(1));
+    let seg_b = "events/0000bb02/000001.jsonl".to_owned();
+    let blobs = BTreeMap::from([
+        (seg_a.clone(), sha.clone()),
+        (att_a.clone(), sha.clone()),
+        (seg_b.clone(), sha.clone()),
+    ]);
+    let mut folders: BTreeMap<&str, BTreeMap<&str, BlobEntries<'_>>> = BTreeMap::new();
+    folders
+        .entry("0000aa01")
+        .or_default()
+        .entry("")
+        .or_default()
+        .push(("000001.jsonl", sha.as_str()));
+    folders
+        .entry("0000aa01")
+        .or_default()
+        .entry(layout::CLAIMS)
+        .or_default()
+        .push(("0190-ab.json", sha.as_str()));
+    folders
+        .entry("0000bb02")
+        .or_default()
+        .entry("")
+        .or_default()
+        .push(("000001.jsonl", sha.as_str()));
+
+    let expected_bytes = "events/".len()
+        + "manifest.json".len()
+        + "events/0000aa01/".len()
+        + "events/0000aa01/claims/".len()
+        + "events/0000bb02/".len()
+        + seg_a.len()
+        + att_a.len()
+        + seg_b.len();
+    assert_eq!(
+        published_tree_size(&blobs, &folders),
+        Some((8, expected_bytes))
+    );
+    assert!(check_publish_tree_budget(&blobs, &folders, 8, expected_bytes).is_ok());
+    assert!(matches!(
+        check_publish_tree_budget(&blobs, &folders, 7, expected_bytes),
+        Err(Error::Validation(_))
+    ));
+    assert!(matches!(
+        check_publish_tree_budget(&blobs, &folders, 8, expected_bytes - 1),
+        Err(Error::Validation(_))
+    ));
+}
+
+#[test]
+fn unreadable_accepted_attempt_fails_closed_before_dropping_legacy_folder() {
+    let sandbox = Sandbox::new(built_bead());
+    let a = Machine::new(&sandbox, "a");
+    a.bead(["init", "--prefix", "ex"]);
+    let key = a.bead(["create", "canonical"]).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    a.bead(["claim", &key]);
+    a.bead(["sync"]);
+    let (legacy_tip, _) = plant_legacy_commit(&sandbox, None);
+
+    let ws = machine_workspace(&sandbox, &a, "journal.read-attempt@always=errno(EIO)");
+    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin())).unwrap();
+    let err = with_lock_deferred(&ws, |_, deferred| -> Result<PushOutcome, Error> {
+        let fetched = link.fetch()?;
+        let merged = link.merge_from(fetched.as_deref(), deferred)?;
+        let state = merged.state.as_ref().map(Sourced::state);
+        link.publish_with_state(
+            fetched.as_deref(),
+            "fence",
+            &[],
+            PublishMode::Fence,
+            state,
+            Some(deferred),
+        )
+    })
+    .unwrap_err();
+    assert_eq!(err.code().as_str(), "IO", "{err}");
+    assert_eq!(
+        sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
+        legacy_tip,
+        "unreadable attempt must not authorize dropping legacy history"
+    );
+}
+
+#[test]
+fn corrupted_local_legacy_blob_reports_sync_repo_damaged_instead_of_dropping_remote_history() {
+    let sandbox = Sandbox::new(built_bead());
+    let a = Machine::new(&sandbox, "a");
+    a.bead(["init", "--prefix", "ex"]);
+    a.bead(["create", "canonical"]);
+    a.bead(["sync"]);
+
+    let dependent = Event::new(&id(2), "comment")
+        .replica("0000cc03")
+        .deps(&[&id(1)])
+        .data(json!({"text": "waits on legacy"}))
+        .json();
+    let dependent_blob = sandbox.origin_plumbing(
+        &["hash-object", "-w", "--stdin"],
+        Some(format!("{}\n", json_line(&dependent)).as_bytes()),
+    );
+    let (legacy_tip, legacy_blob) = plant_legacy_commit(&sandbox, Some(&dependent_blob));
+
+    let b = Machine::new(&sandbox, "b");
+    b.bead(["sync"]);
+    let ws = machine_workspace(&sandbox, &b, "");
+    unpack_and_corrupt_blob(&ws.dir.join("sync.git"), &legacy_blob);
+
+    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin())).unwrap();
+    let mut deferred_journals = 0usize;
+    let err = with_lock_deferred(&ws, |_, deferred| -> Result<PushOutcome, Error> {
+        let fetched = link.fetch()?;
+        let merged = link.merge_from(fetched.as_deref(), deferred)?;
+        let state = merged.state.as_ref().map(Sourced::state);
+        let outcome = link.publish_with_state(
+            fetched.as_deref(),
+            "fence",
+            &[],
+            PublishMode::Fence,
+            state,
+            Some(deferred),
+        );
+        deferred_journals = deferred.deferred_journals();
+        outcome
+    })
+    .unwrap_err();
+    assert_eq!(err.code().as_str(), "SYNC_REPO_DAMAGED", "{err}");
+    assert_eq!(
+        deferred_journals, 2,
+        "both canonical and partial legacy journals must be deferred out of the lock on blob error"
+    );
+    assert!(
+        err.to_string().contains("does not hash to its name"),
+        "{err}"
+    );
+    assert_eq!(
+        sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
+        legacy_tip
+    );
+}

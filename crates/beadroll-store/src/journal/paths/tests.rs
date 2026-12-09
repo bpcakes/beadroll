@@ -44,14 +44,26 @@ fn bounded_line_reader_skips_oversized_non_json_lines_and_caps_json_objects() {
     );
 }
 
+fn claim_bytes(n: u64, replica: &str, generation: i64) -> Vec<u8> {
+    let ev = Event::new(&id(n), "claim")
+        .replica(replica)
+        .data(json!({"mode": "offline", "generation": generation}))
+        .json();
+    crate::encode_events([&ev]).unwrap()
+}
+
+fn init_bytes(n: u64, replica: &str, prefix: &str) -> Vec<u8> {
+    let ev = Event::new(&id(n), "init")
+        .replica(replica)
+        .data(json!({"prefix": prefix}))
+        .json();
+    crate::encode_events([&ev]).unwrap()
+}
+
 #[test]
 fn non_json_whitespace_around_records_is_rejected_as_replay_rejects_it() {
     let dir = tempfile::tempdir().unwrap();
-    let ev = Event::new(&id(1), "claim")
-        .replica("0000aa01")
-        .data(json!({"mode": "offline", "generation": 1}))
-        .json();
-    let line = crate::encode_events([&ev]).unwrap();
+    let line = claim_bytes(1, "0000aa01", 1);
     for (label, wrapped) in [
         ("leading-ff", [b"\x0c".as_slice(), &line].concat()),
         ("leading-vt", [b"\x0b".as_slice(), &line].concat()),
@@ -124,16 +136,8 @@ fn segment_and_attempt_inspection_surface_placeholders_and_foreign_quarantine_co
 
     // A conflicting foreign-replica record quarantined the canonical copy during replay,
     // so excluded segments and claim files holding foreign records must also be surfaced.
-    let canonical = Event::new(&id(3), "init")
-        .replica("0000bb02")
-        .data(json!({"prefix": "ex"}))
-        .json();
-    let conflicting = Event::new(&id(3), "init")
-        .replica("0000bb02")
-        .data(json!({"prefix": "other"}))
-        .json();
-    let canonical_bytes = crate::encode_events([&canonical]).unwrap();
-    let conflicting_bytes = crate::encode_events([&conflicting]).unwrap();
+    let canonical_bytes = init_bytes(3, "0000bb02", "ex");
+    let conflicting_bytes = init_bytes(3, "0000bb02", "other");
     let mut quarantined = Journal::new();
     quarantined.add_segment(&canonical_bytes, "0000bb02", "000001.jsonl");
     quarantined.add_segment(&conflicting_bytes, "0000aa01", "notes.jsonl");
@@ -146,16 +150,8 @@ fn segment_and_attempt_inspection_surface_placeholders_and_foreign_quarantine_co
         SegmentOutcome::Events(1)
     );
 
-    let foreign_claim = Event::new(&id(4), "claim")
-        .replica("0000bb02")
-        .data(json!({"mode": "offline", "generation": 1}))
-        .json();
     let foreign_att = dir.path().join("foreign.json");
-    std::fs::write(
-        &foreign_att,
-        crate::encode_events([&foreign_claim]).unwrap(),
-    )
-    .unwrap();
+    std::fs::write(&foreign_att, claim_bytes(4, "0000bb02", 1)).unwrap();
     assert_eq!(
         inspect_attempt(&foreign_att, 4096, None, 0).unwrap().0,
         AttemptOutcome::Candidate
@@ -167,16 +163,8 @@ fn damaged_and_multi_event_misplaced_attempts_fail_closed_without_caching_as_unr
     let dir = tempfile::tempdir().unwrap();
     let claims_dir = dir.path().join("claims");
     std::fs::create_dir_all(&claims_dir).unwrap();
-    let first = Event::new(&id(1), "claim")
-        .replica("0000aa01")
-        .data(json!({"mode": "offline", "generation": 1}))
-        .json();
-    let second = Event::new(&id(2), "claim")
-        .replica("0000aa01")
-        .data(json!({"mode": "offline", "generation": 2}))
-        .json();
-    let first_bytes = crate::encode_events([&first]).unwrap();
-    let second_bytes = crate::encode_events([&second]).unwrap();
+    let first_bytes = claim_bytes(1, "0000aa01", 1);
+    let second_bytes = claim_bytes(2, "0000aa01", 2);
 
     for (label, bytes) in [
         (
@@ -249,12 +237,8 @@ fn inspection_bounds_reads_to_open_size_and_does_not_cache_growing_or_unsettled_
         .append(true)
         .open(&growing)
         .unwrap();
-    let ev = Event::new(&id(1), "init")
-        .replica("0000aa01")
-        .data(json!({"prefix": "ex"}))
-        .json();
     appender
-        .write_all(&crate::encode_events([&ev]).unwrap())
+        .write_all(&init_bytes(1, "0000aa01", "ex"))
         .unwrap();
     let mut seg_reader = BufReader::new(reader_file.take(initial_len));
     assert_eq!(
@@ -345,11 +329,7 @@ fn negative_inspection_cache_reuses_settled_files_and_invalidates_on_change() {
     assert_eq!(opens, 2);
     assert_ne!(chmod_stamp, Some(stamp));
 
-    let ev = Event::new(&id(1), "init")
-        .replica("0000aa01")
-        .data(json!({"prefix": "ex"}))
-        .json();
-    std::fs::write(&notes, crate::encode_events([&ev]).unwrap()).unwrap();
+    std::fs::write(&notes, init_bytes(1, "0000aa01", "ex")).unwrap();
     let (outcome, next_stamp) =
         inspect_segment_with(&notes, 4096, chmod_stamp, after_chmod_settled, |path| {
             opens += 1;
@@ -416,12 +396,8 @@ fn symlinked_excluded_files_are_surfaced_without_caching_or_renaming() {
     std::fs::create_dir_all(&claims_dir).unwrap();
 
     let backup_dir = tempfile::tempdir().unwrap();
-    let seg_event = Event::new(&id(1), "init")
-        .replica("0000aa01")
-        .data(json!({"prefix": "ex"}))
-        .json();
     let backup_seg = backup_dir.path().join("backup-seg.jsonl");
-    std::fs::write(&backup_seg, crate::encode_events([&seg_event]).unwrap()).unwrap();
+    std::fs::write(&backup_seg, init_bytes(1, "0000aa01", "ex")).unwrap();
 
     let seg_link = folder.join("notes.jsonl");
     symlink(&backup_seg, &seg_link).unwrap();
@@ -448,13 +424,8 @@ fn symlinked_excluded_files_are_surfaced_without_caching_or_renaming() {
     assert!(err.to_string().contains("loop.jsonl"), "{err}");
     std::fs::remove_file(&looping).unwrap();
 
-    let claim_id = id(2);
-    let att_event = Event::new(&claim_id, "claim")
-        .replica("0000aa01")
-        .data(json!({"mode": "offline", "generation": 1}))
-        .json();
     let backup_att = backup_dir.path().join("backup-att.json");
-    std::fs::write(&backup_att, crate::encode_events([&att_event]).unwrap()).unwrap();
+    std::fs::write(&backup_att, claim_bytes(2, "0000aa01", 1)).unwrap();
 
     let mut unrelated = UnrelatedFiles::default();
     let link = claims_dir.join("restored.json");

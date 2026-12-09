@@ -49,17 +49,76 @@ pub fn is_attempt_file(name: &str) -> bool {
     })
 }
 
-pub fn journal_file(path: &str) -> Option<(&str, JournalKind)> {
-    let rest = path.strip_prefix("events/")?;
-    let (replica, name) = rest.split_once('/')?;
-    if !is_replica_id(replica) {
-        return None;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JournalEntryPath<'a> {
+    pub replica: &'a str,
+    pub kind: JournalKind,
+    pub file: &'a str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JournalPath<'a> {
+    Canonical(JournalEntryPath<'a>),
+    Legacy(JournalEntryPath<'a>),
+}
+
+impl<'a> JournalPath<'a> {
+    pub fn parse(path: &'a str) -> Option<Self> {
+        let rest = path.strip_prefix("events/")?;
+        let (replica, name) = rest.split_once('/')?;
+        if replica.is_empty() || matches!(replica, "." | "..") {
+            return None;
+        }
+        let (kind, file) = match name.split_once('/') {
+            Some(("claims", file)) if is_attempt_file(file) => (JournalKind::Attempt, file),
+            Some(_) => return None,
+            None if is_segment_file(name) => (JournalKind::Segment, name),
+            None => return None,
+        };
+        let entry = JournalEntryPath {
+            replica,
+            kind,
+            file,
+        };
+        if is_replica_id(replica) {
+            Some(Self::Canonical(entry))
+        } else {
+            Some(Self::Legacy(entry))
+        }
     }
-    match name.split_once('/') {
-        Some(("claims", file)) if is_attempt_file(file) => Some((replica, JournalKind::Attempt)),
-        Some(_) => None,
-        None if is_segment_file(name) => Some((replica, JournalKind::Segment)),
-        None => None,
+
+    pub fn canonical(path: &'a str) -> Option<JournalEntryPath<'a>> {
+        match Self::parse(path)? {
+            Self::Canonical(entry) => Some(entry),
+            Self::Legacy(_) => None,
+        }
+    }
+
+    pub fn legacy(path: &'a str) -> Option<JournalEntryPath<'a>> {
+        match Self::parse(path)? {
+            Self::Legacy(entry) => Some(entry),
+            Self::Canonical(_) => None,
+        }
+    }
+
+    pub fn is_canonical_segment(path: &'a str) -> bool {
+        matches!(
+            Self::canonical(path),
+            Some(JournalEntryPath {
+                kind: JournalKind::Segment,
+                ..
+            })
+        )
+    }
+
+    pub fn is_canonical_attempt(path: &'a str) -> bool {
+        matches!(
+            Self::canonical(path),
+            Some(JournalEntryPath {
+                kind: JournalKind::Attempt,
+                ..
+            })
+        )
     }
 }
 
@@ -87,8 +146,9 @@ impl Tree {
         for (path, bytes) in entries {
             if path == "manifest.json" {
                 manifest = Some(bytes);
-            } else if let Some((replica, kind)) = journal_file(&path) {
-                let replica = replica.to_owned();
+            } else if let Some(entry) = JournalPath::canonical(&path) {
+                let replica = entry.replica.to_owned();
+                let kind = entry.kind;
                 files.push(JournalFile {
                     path,
                     replica,
@@ -257,5 +317,76 @@ mod tests {
         assert!(journal.events().keys().any(|e| e.to_string() == id(9)));
         assert!(!journal.events().keys().any(|e| e.to_string() == id(7)));
         assert!(journal.invalid.is_empty(), "{:?}", journal.invalid);
+    }
+
+    #[test]
+    fn journal_path_parses_canonical_and_legacy_entries_and_rejects_traversal() {
+        assert_eq!(
+            JournalPath::parse("events/aaaa0001/000001.jsonl"),
+            Some(JournalPath::Canonical(JournalEntryPath {
+                replica: "aaaa0001",
+                kind: JournalKind::Segment,
+                file: "000001.jsonl",
+            }))
+        );
+        assert_eq!(
+            JournalPath::parse("events/aaaa0001/claims/019a5555-5555-7000-8000-000000000009.json"),
+            Some(JournalPath::Canonical(JournalEntryPath {
+                replica: "aaaa0001",
+                kind: JournalKind::Attempt,
+                file: "019a5555-5555-7000-8000-000000000009.json",
+            }))
+        );
+        assert_eq!(
+            JournalPath::legacy("events/legacy-box/000001.jsonl"),
+            Some(JournalEntryPath {
+                replica: "legacy-box",
+                kind: JournalKind::Segment,
+                file: "000001.jsonl",
+            })
+        );
+        assert_eq!(
+            JournalPath::legacy("events/0000AB01/claims/019a5555-5555-7000-8000-000000000009.json"),
+            Some(JournalEntryPath {
+                replica: "0000AB01",
+                kind: JournalKind::Attempt,
+                file: "019a5555-5555-7000-8000-000000000009.json",
+            })
+        );
+        for rejected in [
+            "events//000001.jsonl",
+            "events/./000001.jsonl",
+            "events/../000001.jsonl",
+            "events/../claims/019a5555-5555-7000-8000-000000000009.json",
+            "events/legacy-box/notes.jsonl",
+            "events/legacy-box/claims/UPPER.json",
+            "manifest.json",
+        ] {
+            assert_eq!(JournalPath::parse(rejected), None, "{rejected}");
+        }
+        for canonical in [
+            "events/aaaa0001/000001.jsonl",
+            "events/aaaa0001/claims/019a5555-5555-7000-8000-000000000009.json",
+        ] {
+            assert_eq!(JournalPath::legacy(canonical), None, "{canonical}");
+        }
+
+        let missing = "019a5555-5555-7000-8000-000000000001";
+        let present = "019a5555-5555-7000-8000-000000000002";
+        let child = "019a5555-5555-7000-8000-000000000003";
+        let seg = format!(
+            "{{\"v\":1,\"id\":\"{present}\",\"replica\":\"aaaa0001\",\"deps\":[],\"op\":\"comment\",\"data\":{{}}}}\n\
+             {{\"v\":1,\"id\":\"{child}\",\"replica\":\"aaaa0001\",\"deps\":[\"{present}\",\"{missing}\"],\"op\":\"comment\",\"data\":{{}}}}\n"
+        );
+        let mut journal = Journal::new();
+        journal.add_segment(seg.as_bytes(), "aaaa0001", "events/aaaa0001/000001.jsonl");
+        let unresolved = journal.settled_view().unresolved_deps();
+        assert_eq!(
+            unresolved
+                .into_iter()
+                .map(|id| id.to_string())
+                .collect::<Vec<_>>(),
+            [missing]
+        );
     }
 }

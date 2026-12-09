@@ -1,12 +1,19 @@
-use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
+mod walk;
 
-use crate::hash::{hex, object_id};
+#[cfg(test)]
+use crate::hash::hex;
+use crate::hash::object_id;
 use crate::runner::Env;
 use crate::session::{NoAnswer, Session};
 
-pub const MAX_TREE_DEPTH: usize = 2048;
-pub const REGULAR_BLOB: u32 = 0o100644;
+pub use walk::{
+    MAX_TREE_DEPTH, MAX_TREE_ENTRIES, MAX_TREE_PATH_BYTES, REGULAR_BLOB, TreeEntry, TreeListing,
+    WalkError, list_tree, list_tree_with_subtrees, walk_tree_with_subtrees,
+};
+#[cfg(test)]
+use walk::{TreeWalkLimits, parse_tree_entries, walk_tree_with_limits};
+
+pub const MAX_TAG_DEPTH: usize = 16;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Object {
@@ -152,316 +159,68 @@ pub fn batch_answers(mut out: &[u8], count: usize) -> Vec<Option<Object>> {
     answers
 }
 
-pub fn root_tree(objects: &mut Objects, commit: &Object) -> Result<Object, NoAnswer> {
-    let hex_len = commit.oid.len();
-    if commit.kind != "commit" || !commit.matches_name() {
-        return Err(NoAnswer);
+pub fn peel_commit<E>(
+    tip: &str,
+    mut read_object: impl FnMut(&str) -> Result<Object, E>,
+) -> Result<Object, WalkError<E>> {
+    let mut current = tip.to_owned();
+    for _ in 0..MAX_TAG_DEPTH {
+        let object = read_object(&current).map_err(WalkError::Read)?;
+        if object.oid != current || !object.matches_name() {
+            return Err(WalkError::Mismatched {
+                kind: object.kind,
+                oid: current,
+            });
+        }
+        match object.kind.as_str() {
+            "commit" => return Ok(object),
+            "tag" => {
+                current =
+                    tag_target(&object.data, object.oid.len()).ok_or(WalkError::MalformedTag)?;
+            }
+            other => {
+                return Err(WalkError::NotCommit {
+                    kind: other.to_owned(),
+                });
+            }
+        }
     }
-    let tree_oid = commit_tree(&commit.data, hex_len).ok_or(NoAnswer)?;
-    let tree = objects.get(&tree_oid)?;
-    if tree.kind != "tree" || tree.oid != tree_oid || !tree.matches_name() {
-        return Err(NoAnswer);
+    Err(WalkError::TooManyTags)
+}
+
+pub fn peel_root_tree<E>(
+    tip: &str,
+    mut read_object: impl FnMut(&str) -> Result<Object, E>,
+) -> Result<Object, WalkError<E>> {
+    let commit = peel_commit(tip, &mut read_object)?;
+    let tree_oid = commit_tree(&commit.data, commit.oid.len()).ok_or(WalkError::MalformedCommit)?;
+    let tree = read_object(&tree_oid).map_err(WalkError::Read)?;
+    if tree.oid != tree_oid || !tree.matches_name() {
+        return Err(WalkError::Mismatched {
+            kind: tree.kind,
+            oid: tree_oid,
+        });
+    }
+    if tree.kind != "tree" {
+        return Err(WalkError::NotTree {
+            kind: tree.kind,
+            oid: tree_oid,
+        });
     }
     Ok(tree)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TreeEntry {
-    pub mode: u32,
-    pub path: Vec<u8>,
-    pub oid: String,
+pub fn root_tree(objects: &mut Objects, tip: &str) -> Result<Object, WalkError<NoAnswer>> {
+    peel_root_tree(tip, |oid| objects.get(oid))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TreeListError {
-    NoAnswer,
-    UnsafeEntry,
-    TooDeep,
+fn tag_target(data: &[u8], hex_len: usize) -> Option<String> {
+    let line = data.split(|b| *b == b'\n').next()?;
+    let target = std::str::from_utf8(line).ok()?.strip_prefix("object ")?;
+    (target.len() == hex_len && lower_hex(target)).then(|| target.to_owned())
 }
 
-impl From<NoAnswer> for TreeListError {
-    fn from(_: NoAnswer) -> Self {
-        TreeListError::NoAnswer
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum WalkError<E> {
-    Read(E),
-    Malformed,
-    Mismatched { oid: String },
-    UnsafeEntry,
-    TooDeep,
-}
-
-pub fn list_tree(
-    objects: &mut Objects,
-    commit: &Object,
-) -> Result<Vec<(Vec<u8>, String)>, TreeListError> {
-    Ok(list_tree_with_subtrees(objects, commit)?
-        .files
-        .into_iter()
-        .map(|entry| (entry.path, entry.oid))
-        .collect())
-}
-
-#[derive(Debug)]
-pub struct TreeListing {
-    pub files: Vec<TreeEntry>,
-    pub subtrees: HashMap<Vec<u8>, String>,
-    pub non_canonical: bool,
-}
-
-pub fn list_tree_with_subtrees(
-    objects: &mut Objects,
-    commit: &Object,
-) -> Result<TreeListing, TreeListError> {
-    let root = root_tree(objects, commit)?;
-    walk_tree_with_subtrees(&root, |oid| objects.get(oid)).map_err(|error| match error {
-        WalkError::UnsafeEntry => TreeListError::UnsafeEntry,
-        WalkError::TooDeep => TreeListError::TooDeep,
-        WalkError::Read(_) | WalkError::Malformed | WalkError::Mismatched { .. } => {
-            TreeListError::NoAnswer
-        }
-    })
-}
-
-pub fn walk_tree_with_subtrees<E>(
-    root: &Object,
-    read_tree: impl FnMut(&str) -> Result<Object, E>,
-) -> Result<TreeListing, WalkError<E>> {
-    walk_tree_with_limit(root, MAX_TREE_DEPTH, read_tree)
-}
-
-fn walk_tree_with_limit<E>(
-    root: &Object,
-    max_depth: usize,
-    read_tree: impl FnMut(&str) -> Result<Object, E>,
-) -> Result<TreeListing, WalkError<E>> {
-    if root.kind != "tree" || !root.matches_name() {
-        return Err(WalkError::Mismatched {
-            oid: root.oid.clone(),
-        });
-    }
-    let mut listing = Listing {
-        read_tree,
-        raw_len: root.oid.len() / 2,
-        trees: HashMap::new(),
-        rows: Vec::new(),
-        subtrees: HashMap::new(),
-        non_canonical: false,
-    };
-    listing.walk(Rc::new(root.data.clone()), max_depth)?;
-    Ok(TreeListing {
-        files: listing.rows,
-        subtrees: listing.subtrees,
-        non_canonical: listing.non_canonical,
-    })
-}
-
-struct Frame {
-    prefix: Vec<u8>,
-    data: Rc<Vec<u8>>,
-    offset: usize,
-}
-
-struct Listing<F> {
-    read_tree: F,
-    raw_len: usize,
-    trees: HashMap<String, Rc<Vec<u8>>>,
-    rows: Vec<TreeEntry>,
-    subtrees: HashMap<Vec<u8>, String>,
-    non_canonical: bool,
-}
-
-impl<E, F: FnMut(&str) -> Result<Object, E>> Listing<F> {
-    fn validate_entries(&mut self, data: &[u8]) -> Result<(), WalkError<E>> {
-        let entries = match parse_tree_entries(data, self.raw_len) {
-            Ok(entries) => entries,
-            Err(TreeListError::UnsafeEntry) => return Err(WalkError::UnsafeEntry),
-            Err(TreeListError::NoAnswer | TreeListError::TooDeep) => {
-                return Err(WalkError::Malformed);
-            }
-        };
-        let mut seen = HashSet::with_capacity(entries.len());
-        let mut previous: Option<&Entry<'_>> = None;
-        for entry in &entries {
-            if entry.mode > 0o177777 {
-                return Err(WalkError::Malformed);
-            }
-            if entry.zero_padded
-                || !seen.insert(entry.name)
-                || previous
-                    .is_some_and(|prev| git_entry_cmp(prev, entry) != std::cmp::Ordering::Less)
-            {
-                self.non_canonical = true;
-            }
-            previous = Some(entry);
-        }
-        Ok(())
-    }
-
-    fn walk(&mut self, root_data: Rc<Vec<u8>>, max_depth: usize) -> Result<(), WalkError<E>> {
-        self.validate_entries(&root_data)?;
-        let mut stack = vec![Frame {
-            prefix: Vec::new(),
-            data: root_data,
-            offset: 0,
-        }];
-        while let Some(frame) = stack.last_mut() {
-            let Some(entry) = next_entry(&frame.data, &mut frame.offset, self.raw_len) else {
-                stack.pop();
-                continue;
-            };
-            let mode = entry.mode;
-            let oid = hex(entry.oid);
-            let mut path = frame.prefix.clone();
-            path.extend_from_slice(entry.name);
-            if mode & 0o170000 != 0o040000 {
-                self.rows.push(TreeEntry { mode, path, oid });
-                continue;
-            }
-            if mode != 0o040000 {
-                self.non_canonical = true;
-            }
-            if stack.len() > max_depth {
-                return Err(WalkError::TooDeep);
-            }
-            if self.subtrees.insert(path.clone(), oid.clone()).is_some() {
-                self.non_canonical = true;
-            }
-            let data = if let Some(cached) = self.trees.get(&oid) {
-                Rc::clone(cached)
-            } else {
-                let object = (self.read_tree)(&oid).map_err(WalkError::Read)?;
-                if object.kind != "tree" || object.oid != oid || !object.matches_name() {
-                    return Err(WalkError::Mismatched { oid });
-                }
-                self.validate_entries(&object.data)?;
-                let shared = Rc::new(object.data);
-                self.trees.insert(oid, Rc::clone(&shared));
-                shared
-            };
-            path.push(b'/');
-            stack.push(Frame {
-                prefix: path,
-                data,
-                offset: 0,
-            });
-        }
-        Ok(())
-    }
-}
-
-fn parse_octal_mode(digits: &[u8]) -> Option<u32> {
-    let mut mode = 0u32;
-    for &d in digits {
-        mode = mode.checked_mul(8)?.checked_add(u32::from(d - b'0'))?;
-    }
-    Some(mode)
-}
-
-fn next_entry<'a>(data: &'a [u8], offset: &mut usize, raw_len: usize) -> Option<Entry<'a>> {
-    let rest = data.get(*offset..)?;
-    if rest.is_empty() {
-        return None;
-    }
-    let digits = rest.iter().position(|b| *b == b' ')?;
-    let zero_padded = rest.starts_with(b"0");
-    let mode = parse_octal_mode(&rest[..digits])?;
-    let named = rest.get(digits + 1..)?;
-    let end = named.iter().position(|b| *b == 0)?;
-    let name = &named[..end];
-    let oid = named.get(end + 1..end + 1 + raw_len)?;
-    *offset += digits + 1 + end + 1 + raw_len;
-    Some(Entry {
-        mode,
-        zero_padded,
-        name,
-        oid,
-    })
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct Entry<'a> {
-    mode: u32,
-    zero_padded: bool,
-    name: &'a [u8],
-    oid: &'a [u8],
-}
-
-fn git_entry_cmp(a: &Entry<'_>, b: &Entry<'_>) -> std::cmp::Ordering {
-    let len = a.name.len().min(b.name.len());
-    a.name[..len].cmp(&b.name[..len]).then_with(|| {
-        let next = |entry: &Entry<'_>| {
-            entry
-                .name
-                .get(len)
-                .copied()
-                .unwrap_or(if entry.mode & 0o170000 == 0o040000 {
-                    b'/'
-                } else {
-                    0
-                })
-        };
-        next(a).cmp(&next(b))
-    })
-}
-
-fn is_safe_entry_name(name: &[u8]) -> bool {
-    !name.is_empty() && !matches!(name, b"." | b"..") && !name.contains(&b'/')
-}
-
-fn parse_tree_entries(data: &[u8], raw_len: usize) -> Result<Vec<Entry<'_>>, TreeListError> {
-    let mut entries = Vec::new();
-    let mut unsafe_entry = false;
-    let mut rest = data;
-    while !rest.is_empty() {
-        let last_nul = rest
-            .len()
-            .checked_sub(raw_len + 1)
-            .ok_or(TreeListError::NoAnswer)?;
-        if rest.len() < raw_len + 3 || rest.get(last_nul) != Some(&0) {
-            return Err(TreeListError::NoAnswer);
-        }
-        let digits = rest
-            .iter()
-            .position(|b| !(b'0'..=b'7').contains(b))
-            .ok_or(TreeListError::NoAnswer)?;
-        if digits == 0 || rest.get(digits) != Some(&b' ') {
-            return Err(TreeListError::NoAnswer);
-        }
-        let zero_padded = rest.starts_with(b"0");
-        let mode = parse_octal_mode(&rest[..digits]).ok_or(TreeListError::NoAnswer)?;
-        let named = rest.get(digits + 1..).ok_or(TreeListError::NoAnswer)?;
-        let end = named
-            .iter()
-            .position(|b| *b == 0)
-            .ok_or(TreeListError::NoAnswer)?;
-        let name = &named[..end];
-        let oid = named
-            .get(end + 1..end + 1 + raw_len)
-            .ok_or(TreeListError::NoAnswer)?;
-        if !is_safe_entry_name(name) {
-            unsafe_entry = true;
-        }
-        entries.push(Entry {
-            mode,
-            zero_padded,
-            name,
-            oid,
-        });
-        rest = named
-            .get(end + 1 + raw_len..)
-            .ok_or(TreeListError::NoAnswer)?;
-    }
-    if unsafe_entry {
-        return Err(TreeListError::UnsafeEntry);
-    }
-    Ok(entries)
-}
-
-fn commit_tree(data: &[u8], hex_len: usize) -> Option<String> {
+pub fn commit_tree(data: &[u8], hex_len: usize) -> Option<String> {
     let tree_len = hex_len + 5;
     if data.len() <= tree_len + 1 || !data.starts_with(b"tree ") || data[tree_len] != b'\n' {
         return None;

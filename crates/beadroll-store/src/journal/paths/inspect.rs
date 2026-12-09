@@ -361,6 +361,33 @@ pub(super) fn open_nonblocking(path: &Path) -> io::Result<File> {
     Ok(File::from(fd))
 }
 
+fn inspect_with<T: Copy + Eq>(
+    path: &Path,
+    cached: Option<FileStamp>,
+    settled_before: i128,
+    unrelated: T,
+    open: impl FnOnce(&Path) -> io::Result<File>,
+    read: impl FnOnce(&mut BufReader<io::Take<File>>) -> Result<T, Error>,
+) -> Result<(T, Option<FileStamp>), Error> {
+    let (file, limit, before) = match open_for_inspection_with(path, cached, settled_before, open)?
+    {
+        OpenedSource::CachedUnrelated => return Ok((unrelated, cached)),
+        OpenedSource::Skip => return Ok((unrelated, None)),
+        OpenedSource::Open {
+            file,
+            limit,
+            before,
+        } => (file, limit, before),
+    };
+    let mut reader = BufReader::new(file.take(limit));
+    let outcome = read(&mut reader)?;
+    if outcome == unrelated {
+        let stable = before.filter(|stamp| current_regular_stamp(path) == Some(*stamp));
+        return Ok((unrelated, stable));
+    }
+    Ok((outcome, None))
+}
+
 pub(super) fn inspect_segment(
     path: &Path,
     max_bytes: usize,
@@ -377,23 +404,14 @@ pub(super) fn inspect_segment_with(
     settled_before: i128,
     open: impl FnOnce(&Path) -> io::Result<File>,
 ) -> Result<(SegmentOutcome, Option<FileStamp>), Error> {
-    let (file, limit, before) = match open_for_inspection_with(path, cached, settled_before, open)?
-    {
-        OpenedSource::CachedUnrelated => return Ok((SegmentOutcome::Unrelated, cached)),
-        OpenedSource::Skip => return Ok((SegmentOutcome::Unrelated, None)),
-        OpenedSource::Open {
-            file,
-            limit,
-            before,
-        } => (file, limit, before),
-    };
-    let mut reader = BufReader::new(file.take(limit));
-    let outcome = inspect_segment_reader(&mut reader, path, max_bytes)?;
-    if outcome == SegmentOutcome::Unrelated {
-        let stable = before.filter(|stamp| current_regular_stamp(path) == Some(*stamp));
-        return Ok((SegmentOutcome::Unrelated, stable));
-    }
-    Ok((outcome, None))
+    inspect_with(
+        path,
+        cached,
+        settled_before,
+        SegmentOutcome::Unrelated,
+        open,
+        |reader| inspect_segment_reader(reader, path, max_bytes),
+    )
 }
 
 pub(super) fn inspect_segment_reader(
@@ -438,23 +456,14 @@ pub(super) fn inspect_attempt_with(
     settled_before: i128,
     open: impl FnOnce(&Path) -> io::Result<File>,
 ) -> Result<(AttemptOutcome, Option<FileStamp>), Error> {
-    let (file, limit, before) = match open_for_inspection_with(path, cached, settled_before, open)?
-    {
-        OpenedSource::CachedUnrelated => return Ok((AttemptOutcome::Unrelated, cached)),
-        OpenedSource::Skip => return Ok((AttemptOutcome::Unrelated, None)),
-        OpenedSource::Open {
-            file,
-            limit,
-            before,
-        } => (file, limit, before),
-    };
-    let mut reader = BufReader::new(file.take(limit));
-    let outcome = inspect_attempt_reader(&mut reader, path, max_bytes)?;
-    if outcome == AttemptOutcome::Unrelated {
-        let stable = before.filter(|stamp| current_regular_stamp(path) == Some(*stamp));
-        return Ok((AttemptOutcome::Unrelated, stable));
-    }
-    Ok((outcome, None))
+    inspect_with(
+        path,
+        cached,
+        settled_before,
+        AttemptOutcome::Unrelated,
+        open,
+        |reader| inspect_attempt_reader(reader, path, max_bytes),
+    )
 }
 
 pub(super) fn inspect_attempt_reader(

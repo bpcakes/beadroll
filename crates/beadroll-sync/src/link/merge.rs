@@ -1,16 +1,15 @@
-mod aliases;
 mod bootstrap;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use beadroll_core::json::Value;
-use beadroll_core::published::{JournalKind, journal_file};
+use beadroll_core::published::{JournalKind, JournalPath};
 use beadroll_core::text::newlines;
 use beadroll_store::{
-    FileMode, Memo, Sourced, Unflushed, Workspace, complete_prefix, extend_segment, pending_files,
-    read, read_attempt, relative, repair_tail, replica_id, segment_files, write_atomic,
-    write_atomic_unflushed,
+    FileMode, Memo, Sourced, Unflushed, Workspace, check_journal_destinations, complete_prefix,
+    extend_segment, pending_files, read, read_attempt, relative, repair_tail, replica_id,
+    segment_files, write_atomic, write_atomic_unflushed,
 };
 
 use super::Link;
@@ -26,14 +25,6 @@ pub(crate) fn drop_probe(ws: &beadroll_store::Workspace) -> Option<crate::tx::Dr
 
 const OWN_FORK: &str = "this machine's journal differs from the published one: the same machine \
                         identity is being used from two places. Give one of them a new identity.";
-
-pub(crate) fn attempt_shaped(path: &str) -> bool {
-    matches!(journal_file(path), Some((_, JournalKind::Attempt)))
-}
-
-pub(crate) fn segment_shaped(path: &str) -> bool {
-    matches!(journal_file(path), Some((_, JournalKind::Segment)))
-}
 
 fn fork_path(link: &Link<'_>, target: &Path) -> PathBuf {
     let name = target.file_name().unwrap_or_default().to_string_lossy();
@@ -208,7 +199,7 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
         self.link.known.before_merge();
         let mut pulled: i64 = 0;
         for path in segment_files(self.link.ws).map_err(|e| plain(e.into()))? {
-            if segment_shaped(&relative(self.link.ws, &path)) {
+            if JournalPath::is_canonical_segment(&relative(self.link.ws, &path)) {
                 repair_tail(self.link.ws, &path).map_err(|e| plain(e.into()))?;
             }
         }
@@ -263,14 +254,13 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
         if let Some(tip) = tip {
             let local = self.link.local_blobs(BlobUse::Comparison)?;
             let listing = self.link.listing(tip)?;
-            aliases::check_listing(&self.link.ws.events_dir, &listing)?;
-            for entry in &listing {
-                if entry.path == b"manifest.json" {
-                    self.link
-                        .known
-                        .listed_manifest(entry.oid.clone(), entry.mode);
-                }
-            }
+            check_journal_destinations(
+                self.link.ws,
+                listing
+                    .iter()
+                    .filter_map(|entry| std::str::from_utf8(&entry.path).ok())
+                    .filter_map(JournalPath::canonical),
+            )?;
             if local.is_empty() && pending.is_empty() && self.can_bootstrap(&listing) {
                 pulled += self.bootstrap(tip, &listing)?;
             } else {
@@ -278,24 +268,35 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
                     let Ok(path) = String::from_utf8(entry.path) else {
                         continue;
                     };
-                    if attempt_shaped(&path) {
-                        self.link
-                            .known
-                            .listed_blob(path.clone(), entry.oid.clone(), entry.mode);
-                        if self.merge_attempt(tip, &path, &entry.oid, &local, pending)? {
-                            pulled += 1;
-                        }
+                    let Some(parsed) = JournalPath::canonical(&path) else {
                         continue;
-                    }
-                    if segment_shaped(&path) {
-                        self.link
-                            .known
-                            .listed_blob(path.clone(), entry.oid.clone(), entry.mode);
-                        pulled += self.merge_segment(tip, &path, &entry.oid, &local, own)?;
+                    };
+                    match parsed.kind {
+                        JournalKind::Attempt => {
+                            if self.merge_attempt(
+                                tip,
+                                &path,
+                                parsed.file,
+                                &entry.oid,
+                                &local,
+                                pending,
+                            )? {
+                                pulled += 1;
+                            }
+                        }
+                        JournalKind::Segment => {
+                            pulled += self.merge_segment(
+                                tip,
+                                &path,
+                                parsed.replica,
+                                &entry.oid,
+                                &local,
+                                own,
+                            )?;
+                        }
                     }
                 }
             }
-            self.link.known.finish_listing(tip);
         }
         std::mem::take(&mut self.unflushed).flush(&self.link.ws.settings.failpoints)?;
         Ok(pulled)
@@ -358,12 +359,13 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
         &mut self,
         tip: &str,
         path: &str,
+        file: &str,
         sha: &str,
         local: &BTreeMap<String, String>,
         pending: &HashMap<String, PathBuf>,
     ) -> Result<bool, Error> {
         self.facts.remote_counts.insert(path.to_owned(), 1);
-        let attempt_id = stem(Path::new(path));
+        let attempt_id = file.strip_suffix(".json").unwrap_or(file).to_owned();
         let target = self.link.ws.dir.join(path);
         let ours_pending = pending.get(&attempt_id);
         if local.get(path).map(String::as_str) == Some(sha) && ours_pending.is_none() {
@@ -413,11 +415,11 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
         &mut self,
         tip: &str,
         path: &str,
+        replica: &str,
         sha: &str,
         local: &BTreeMap<String, String>,
         own: Option<&str>,
     ) -> Result<i64, Error> {
-        let replica = path.split('/').nth(1).unwrap_or_default();
         let target = self.link.ws.dir.join(path);
         if local.get(path).map(String::as_str) == Some(sha) {
             let lines = self.link.memo().lines(path, &target)?;

@@ -1,14 +1,13 @@
 use std::ffi::OsStr;
 
-use beadroll_core::id::is_replica_id;
-use beadroll_core::text::{is_lower_hex, shell_quote, strip};
+use beadroll_core::text::{shell_quote, strip};
 use beadroll_git::{
-    MAX_TREE_DEPTH, Object, Output, TreeEntry, TreeListError, TreeListing, WalkError,
-    list_tree_with_subtrees, local_damage, root_tree, walk_tree_with_subtrees,
+    MAX_TREE_DEPTH, MAX_TREE_ENTRIES, MAX_TREE_PATH_BYTES, NoAnswer, Object, Output, TreeEntry,
+    TreeListing, WalkError, commit_tree, list_tree_with_subtrees, local_damage, peel_commit,
+    root_tree, walk_tree_with_subtrees,
 };
-use beadroll_store::layout;
 
-use super::{Link, attempt_shaped, segment_shaped};
+use super::Link;
 use crate::error::Error;
 
 impl Link<'_> {
@@ -132,111 +131,105 @@ impl Link<'_> {
         })
     }
 
-    fn record_listing(&mut self, listing: TreeListing) -> Vec<TreeEntry> {
-        let missing_events = !listing.subtrees.contains_key(layout::EVENTS.as_bytes());
-        let collides_with_journal_file = listing.subtrees.keys().any(|path| {
-            std::str::from_utf8(path).is_ok_and(|path| {
-                path == "manifest.json" || segment_shaped(path) || attempt_shaped(path)
-            })
-        });
-        let collides_with_journal_dir = listing
-            .files
-            .iter()
-            .any(|entry| std::str::from_utf8(&entry.path).is_ok_and(is_reserved_journal_dir));
-        self.known.listed_trees(listing.subtrees);
-        if listing.non_canonical
-            || missing_events
-            || collides_with_journal_file
-            || collides_with_journal_dir
-        {
-            self.known.mark_non_canonical();
-        }
-        listing.files
-    }
-
     pub(super) fn listing(&mut self, tip: &str) -> Result<Vec<TreeEntry>, Error> {
-        if let Ok(commit) = self.helpers.objects.get(tip) {
-            match list_tree_with_subtrees(&mut self.helpers.objects, &commit) {
-                Ok(listing) => return Ok(self.record_listing(listing)),
-                Err(TreeListError::UnsafeEntry) => return Err(self.unsafe_remote_tree(tip)),
-                Err(TreeListError::TooDeep) => return Err(self.remote_tree_too_deep(tip)),
-                Err(TreeListError::NoAnswer) => {}
-            }
+        let listing = self.walk_tip(tip)?;
+        Ok(self.known.record_listing(tip, listing))
+    }
+
+    pub(super) fn walk_tip(&mut self, tip: &str) -> Result<TreeListing, Error> {
+        match list_tree_with_subtrees(&mut self.helpers.objects, tip) {
+            Ok(listing) => return Ok(listing),
+            Err(WalkError::Read(NoAnswer) | WalkError::MalformedCommit) => {}
+            Err(error) => return Err(self.kept_walk_error(tip, error)),
         }
-        let commit_oid = self.verify_tip_commit(tip)?;
-        let root_spec = format!("{commit_oid}:");
-        let root_args = [
-            OsStr::new("rev-parse"),
-            "--verify".as_ref(),
-            root_spec.as_ref(),
-        ];
-        let root = self.run(&root_args)?;
-        if !root.success() {
-            return Err(self.read_failed(tip, None, &root_args, &root)?);
-        }
-        let root_oid = root.stdout_text();
-        let root_object = self.read_tree_object(tip, &root_oid)?;
-        match walk_tree_with_subtrees(&root_object, |oid| self.read_tree_object(tip, oid)) {
-            Ok(listing) => Ok(self.record_listing(listing)),
-            Err(WalkError::Read(error)) => Err(error),
-            Err(WalkError::Mismatched { oid }) => {
-                Err(self.damage(&format!("tree {oid} does not hash to its name")))
+        let root = self.fallback_root_tree(tip)?;
+        walk_tree_with_subtrees(&root, |oid| self.read_tree_object(tip, oid))
+            .map_err(|error| self.walk_error(tip, error))
+    }
+
+    fn fallback_root_tree(&self, tip: &str) -> Result<Object, Error> {
+        let commit = peel_commit(tip, |oid| self.read_object(tip, oid))
+            .map_err(|error| self.walk_error(tip, error))?;
+        let root_oid = match commit_tree(&commit.data, commit.oid.len()) {
+            Some(oid) => oid,
+            None => {
+                let root_spec = format!("{}:", commit.oid);
+                let root_args = [
+                    OsStr::new("rev-parse"),
+                    "--verify".as_ref(),
+                    root_spec.as_ref(),
+                ];
+                let root = self.run(&root_args)?;
+                if !root.success() {
+                    return Err(self.read_failed(tip, None, &root_args, &root)?);
+                }
+                root.stdout_text()
             }
-            Err(WalkError::TooDeep) => Err(self.remote_tree_too_deep(tip)),
-            Err(WalkError::UnsafeEntry) => Err(self.unsafe_remote_tree(tip)),
-            Err(WalkError::Malformed) => Err(self.malformed_remote_tree(tip)),
+        };
+        self.read_tree_object(tip, &root_oid)
+    }
+
+    fn kept_walk_error(&self, tip: &str, error: WalkError<NoAnswer>) -> Error {
+        match error {
+            WalkError::Read(NoAnswer) => unreachable_no_answer(tip),
+            WalkError::Mismatched { kind, oid } => {
+                self.walk_error(tip, WalkError::Mismatched { kind, oid })
+            }
+            WalkError::TooDeep => self.walk_error(tip, WalkError::TooDeep),
+            WalkError::TooLarge => self.walk_error(tip, WalkError::TooLarge),
+            WalkError::UnsafeEntry => self.walk_error(tip, WalkError::UnsafeEntry),
+            WalkError::Malformed => self.walk_error(tip, WalkError::Malformed),
+            WalkError::MalformedCommit => self.walk_error(tip, WalkError::MalformedCommit),
+            WalkError::MalformedTag => self.walk_error(tip, WalkError::MalformedTag),
+            WalkError::TooManyTags => self.walk_error(tip, WalkError::TooManyTags),
+            WalkError::NotCommit { kind } => self.walk_error(tip, WalkError::NotCommit { kind }),
+            WalkError::NotTree { kind, oid } => {
+                self.walk_error(tip, WalkError::NotTree { kind, oid })
+            }
         }
     }
 
-    fn verify_tip_commit(&self, tip: &str) -> Result<String, Error> {
-        let mut current = tip.to_owned();
-        for _ in 0..16 {
-            let kind_args = [OsStr::new("cat-file"), OsStr::new("-t"), current.as_ref()];
-            let kind_out = self.run(&kind_args)?;
-            if !kind_out.success() {
-                return Err(self.read_failed(tip, Some(&current), &kind_args, &kind_out)?);
+    fn walk_error(&self, tip: &str, error: WalkError<Error>) -> Error {
+        match error {
+            WalkError::Read(error) => error,
+            WalkError::Mismatched { kind, oid } => {
+                self.damage(&format!("{kind} {oid} does not hash to its name"))
             }
-            let kind = kind_out.stdout_text();
-            let read_args = [OsStr::new("cat-file"), kind.as_ref(), current.as_ref()];
-            let raw = self.run(&read_args)?;
-            if !raw.success() {
-                return Err(self.read_failed(tip, Some(&current), &read_args, &raw)?);
+            WalkError::TooDeep => self.remote_tree_too_deep(tip),
+            WalkError::TooLarge => self.remote_tree_too_large(tip),
+            WalkError::UnsafeEntry => self.unsafe_remote_tree(tip),
+            WalkError::Malformed => self.malformed_remote_tree(tip),
+            WalkError::MalformedCommit => {
+                self.remote_tree_damaged(tip, "points to a malformed commit object")
             }
-            let object = Object {
-                oid: current.clone(),
-                kind,
-                data: raw.stdout,
-            };
-            if !object.matches_name() {
-                return Err(self.damage(&format!(
-                    "{} {current} does not hash to its name",
-                    object.kind
-                )));
+            WalkError::MalformedTag => {
+                self.remote_tree_damaged(tip, "points to a malformed tag object")
             }
-            match object.kind.as_str() {
-                "commit" => return Ok(current),
-                "tag" => {
-                    let Some(next) = tag_target(&object.data, current.len()) else {
-                        return Err(
-                            self.remote_tree_damaged(tip, "points to a malformed tag object")
-                        );
-                    };
-                    current = next;
-                }
-                other => {
-                    return Err(self.remote_tree_damaged(
-                        tip,
-                        &format!("points to a {other} object instead of a commit"),
-                    ));
-                }
+            WalkError::TooManyTags => {
+                self.remote_tree_damaged(tip, "has too many chained tag objects")
+            }
+            WalkError::NotCommit { kind } => self.remote_tree_damaged(
+                tip,
+                &format!("points to a {kind} object instead of a commit"),
+            ),
+            WalkError::NotTree { kind, oid } => {
+                self.remote_tree_damaged(tip, &format!("references {kind} object {oid} as a tree"))
             }
         }
-        Err(self.remote_tree_damaged(tip, "has too many chained tag objects"))
     }
 
     fn remote_tree_too_deep(&self, tip: &str) -> Error {
         Error::GitError(format!(
             "{} on {} at {tip} exceeds the maximum tree depth ({MAX_TREE_DEPTH})",
+            self.ref_name,
+            self.url_text()
+        ))
+    }
+
+    fn remote_tree_too_large(&self, tip: &str) -> Error {
+        Error::GitError(format!(
+            "{} on {} at {tip} exceeds the maximum tree listing size ({MAX_TREE_ENTRIES} entries \
+             or {MAX_TREE_PATH_BYTES} path bytes)",
             self.ref_name,
             self.url_text()
         ))
@@ -266,43 +259,112 @@ impl Link<'_> {
         ))
     }
 
-    fn read_tree_object(&mut self, tip: &str, sha: &str) -> Result<Object, Error> {
-        if let Ok(object) = self.helpers.objects.get(sha)
-            && object.kind == "tree"
-            && object.oid == sha
-        {
-            return Ok(object);
+    fn read_object(&self, tip: &str, oid: &str) -> Result<Object, Error> {
+        let kind_args = [OsStr::new("cat-file"), OsStr::new("-t"), oid.as_ref()];
+        let kind_out = self.run(&kind_args)?;
+        if !kind_out.success() {
+            return Err(self.read_failed(tip, Some(oid), &kind_args, &kind_out)?);
         }
-        let args = ["cat-file", "tree", sha].map(OsStr::new);
-        let tree = self.run(&args)?;
-        if !tree.success() {
-            return Err(self.read_failed(tip, None, &args, &tree)?);
+        let kind = kind_out.stdout_text();
+        let read_args = [OsStr::new("cat-file"), kind.as_ref(), oid.as_ref()];
+        let raw = self.run(&read_args)?;
+        if !raw.success() {
+            return Err(self.read_failed(tip, Some(oid), &read_args, &raw)?);
         }
         Ok(Object {
-            oid: sha.to_owned(),
-            kind: "tree".to_owned(),
-            data: tree.stdout,
+            oid: oid.to_owned(),
+            kind,
+            data: raw.stdout,
         })
     }
 
-    pub(super) fn blob(&mut self, tip: &str, sha: &str) -> Result<Vec<u8>, Error> {
-        if let Ok(object) = self.helpers.objects.get(sha)
-            && object.kind == "blob"
+    fn wrong_kind_object(
+        &self,
+        tip: &str,
+        sha: &str,
+        expected: &str,
+    ) -> Result<Option<Object>, Error> {
+        let kind_out = self.run(&[OsStr::new("cat-file"), OsStr::new("-t"), sha.as_ref()])?;
+        if kind_out.success() && kind_out.stdout_text() != expected {
+            return Ok(Some(self.read_object(tip, sha)?));
+        }
+        Ok(None)
+    }
+
+    fn wrong_kind_blob_error(&self, tip: &str, sha: &str, actual: &Object) -> Error {
+        if actual.oid != sha || !actual.matches_name() {
+            self.damage(&format!("{} {sha} does not hash to its name", actual.kind))
+        } else {
+            self.remote_tree_damaged(
+                tip,
+                &format!("references {} object {sha} as a blob", actual.kind),
+            )
+        }
+    }
+
+    fn read_tree_object(&self, tip: &str, sha: &str) -> Result<Object, Error> {
+        let args = ["cat-file", "tree", sha].map(OsStr::new);
+        let tree = self.run(&args)?;
+        if tree.success() {
+            let object = Object {
+                oid: sha.to_owned(),
+                kind: "tree".to_owned(),
+                data: tree.stdout,
+            };
+            if object.matches_name() {
+                return Ok(object);
+            }
+            if let Some(actual) = self.wrong_kind_object(tip, sha, "tree")? {
+                return Ok(actual);
+            }
+            return Ok(object);
+        }
+        if !tree.killed()
+            && let Some(actual) = self.wrong_kind_object(tip, sha, "tree")?
         {
-            return Ok(object.data);
+            return Ok(actual);
+        }
+        Err(self.read_failed(tip, None, &args, &tree)?)
+    }
+
+    pub(super) fn blob(&mut self, tip: &str, sha: &str) -> Result<Vec<u8>, Error> {
+        if let Ok(object) = self.helpers.objects.get(sha) {
+            if object.oid != sha || !object.matches_name() {
+                return Err(
+                    self.damage(&format!("{} {sha} does not hash to its name", object.kind))
+                );
+            }
+            if object.kind == "blob" {
+                return Ok(object.data);
+            }
+            if object.kind == "tag" {
+                return Err(self.remote_tree_damaged(
+                    tip,
+                    &format!("references {} object {sha} as a blob", object.kind),
+                ));
+            }
         }
         let args = ["cat-file", "blob", sha].map(OsStr::new);
         let blob = self.run(&args)?;
         if !blob.success() {
             return Err(self.read_failed(tip, Some(sha), &args, &blob)?);
         }
-        Ok(blob.stdout)
+        let object = Object {
+            oid: sha.to_owned(),
+            kind: "blob".to_owned(),
+            data: blob.stdout,
+        };
+        if object.matches_name() {
+            return Ok(object.data);
+        }
+        if let Some(actual) = self.wrong_kind_object(tip, sha, "blob")? {
+            return Err(self.wrong_kind_blob_error(tip, sha, &actual));
+        }
+        Err(self.damage(&format!("blob {sha} does not hash to its name")))
     }
 
     pub(super) fn tip_tree(&mut self, tip: &str) -> Result<String, Error> {
-        if let Ok(commit) = self.helpers.objects.get(tip)
-            && let Ok(tree) = root_tree(&mut self.helpers.objects, &commit)
-        {
+        if let Ok(tree) = root_tree(&mut self.helpers.objects, tip) {
             return Ok(tree.oid);
         }
         let current = format!("{tip}^{{tree}}");
@@ -310,22 +372,8 @@ impl Link<'_> {
     }
 }
 
-fn tag_target(data: &[u8], hex_len: usize) -> Option<String> {
-    let line = data.split(|b| *b == b'\n').next()?;
-    let target = std::str::from_utf8(line).ok()?.strip_prefix("object ")?;
-    (target.len() == hex_len && is_lower_hex(target.as_bytes())).then(|| target.to_owned())
-}
-
-fn is_reserved_journal_dir(path: &str) -> bool {
-    let parts: Vec<&str> = path.split('/').collect();
-    match parts.as_slice() {
-        [events] => *events == layout::EVENTS,
-        [events, replica] => *events == layout::EVENTS && is_replica_id(replica),
-        [events, replica, claims] => {
-            *events == layout::EVENTS && is_replica_id(replica) && *claims == layout::CLAIMS
-        }
-        _ => false,
-    }
+fn unreachable_no_answer(tip: &str) -> Error {
+    Error::GitError(format!("git object reader returned no answer for {tip}"))
 }
 
 fn tip_missing(present: &Output) -> bool {

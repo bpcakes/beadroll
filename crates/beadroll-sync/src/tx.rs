@@ -27,7 +27,8 @@ pub use attempt::Attempt;
 use attempt::Route;
 use deferred::unlocked_projection;
 pub(crate) use deferred::{
-    Deferrable, Deferred, DeferredGuard, DeferredOwned, Kept, with_lock_deferred, with_lock_keeping,
+    Deferrable, Deferred, DeferredGuard, DeferredOwned, HeldJournal, Kept, with_lock_deferred,
+    with_lock_keeping,
 };
 pub use emitter::Emitter;
 pub(crate) use emitter::{Made, names_parent, parent_problem};
@@ -286,5 +287,11 @@ impl Spent {
 
     pub fn is_empty(&self) -> bool {
         matches!(self.materialized, Materialized::ReplayNeeded)
+    }
+
+    pub(crate) fn unmodified_state(&self) -> Option<&State> {
+        (self.materialized.applied() == 0)
+            .then(|| self.materialized.state().ok())
+            .flatten()
     }
 }

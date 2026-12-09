@@ -1,252 +1,14 @@
 use std::collections::BTreeSet;
-use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
-use beadroll_test_support::{
-    Json, Machine, Sandbox, code, executable, git_on_path, json, json_line, parse_json,
-    shell_quoted,
+use beadroll_test_support::{Json, Machine, code};
+
+use super::fixture::{
+    Reader, TreePlacement, assert_fallback_ran, assert_remote_damaged_in_both_readers,
+    error_message, folder_names, issue_titles, plant_raw_tree_entry_on, planted_blobs_for,
+    planted_machine_tree, publish_events_tree_on, publish_root_tree_on, raw_tree_entry,
+    raw_tree_entry_literal, refuse_kept_reader, seed_sync_repo_objects, set_up,
 };
-
-use super::set_up;
-
-pub(super) const PLANTED_ATTEMPT_ID: &str = "019a5555-5555-7000-8000-000000000002";
-
-#[derive(Clone, Copy)]
-enum Reader {
-    Kept,
-    Fallback,
-}
-
-#[derive(Clone, Copy)]
-enum TreePlacement {
-    UnderEvents,
-    AtRoot,
-}
-
-pub(super) fn planted_lines_for(replica: &str, key: &str, title: &str) -> (String, String) {
-    let created = json!({
-        "v": 1,
-        "id": "019a5555-5555-7000-8000-000000000001",
-        "replica": replica,
-        "deps": [],
-        "actor": {"agent": "test"},
-        "op": "create",
-        "issue": "019a5555-5555-7000-8000-000000000001",
-        "data": {"key": key, "fields": {"title": title}},
-    });
-    let claimed = json!({
-        "v": 1,
-        "id": PLANTED_ATTEMPT_ID,
-        "replica": replica,
-        "deps": ["019a5555-5555-7000-8000-000000000001"],
-        "actor": {"agent": "test"},
-        "op": "claim",
-        "issue": "019a5555-5555-7000-8000-000000000001",
-        "data": {"mode": "online"},
-    });
-    (json_line(&created) + "\n", json_line(&claimed) + "\n")
-}
-
-pub(super) fn planted_blobs_for(
-    sandbox: &Sandbox,
-    replica: &str,
-    key: &str,
-    title: &str,
-) -> (String, String) {
-    let (segment, attempt) = planted_lines_for(replica, key, title);
-    (
-        sandbox.origin_plumbing(&["hash-object", "-w", "--stdin"], Some(segment.as_bytes())),
-        sandbox.origin_plumbing(&["hash-object", "-w", "--stdin"], Some(attempt.as_bytes())),
-    )
-}
-
-pub(super) fn planted_machine_tree(
-    sandbox: &Sandbox,
-    segment_blob: &str,
-    attempt_blob: &str,
-) -> String {
-    let claim_entry = format!("100644 blob {attempt_blob}\t{PLANTED_ATTEMPT_ID}.json\n");
-    let claims = sandbox.origin_plumbing(&["mktree"], Some(claim_entry.as_bytes()));
-    let machine_entries =
-        format!("100644 blob {segment_blob}\t000001.jsonl\n040000 tree {claims}\tclaims\n");
-    sandbox.origin_plumbing(&["mktree"], Some(machine_entries.as_bytes()))
-}
-
-fn publish_root_tree_on(sandbox: &Sandbox, ref_name: &str, tip: &str, tree: &str) -> String {
-    let commit = sandbox.origin_plumbing(
-        &["commit-tree", tree, "-p", tip, "-m", "planted remote tree"],
-        None,
-    );
-    sandbox.origin_plumbing(&["update-ref", ref_name, &commit, tip], None);
-    commit
-}
-
-pub(super) fn publish_events_tree_on(
-    sandbox: &Sandbox,
-    ref_name: &str,
-    tip: &str,
-    events: &str,
-) -> String {
-    let manifest = sandbox.origin_plumbing(&["rev-parse", &format!("{tip}:manifest.json")], None);
-    let root_entries =
-        format!("040000 tree {events}\tevents\n100644 blob {manifest}\tmanifest.json\n");
-    let tree = sandbox.origin_plumbing(&["mktree"], Some(root_entries.as_bytes()));
-    publish_root_tree_on(sandbox, ref_name, tip, &tree)
-}
-
-fn raw_oid(hex: &str) -> Vec<u8> {
-    (0..hex.len())
-        .step_by(2)
-        .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).expect("a hex object id"))
-        .collect()
-}
-
-pub(super) fn raw_tree_entry(mode: &str, name: &[u8], oid: &str) -> Vec<u8> {
-    raw_tree_entry_literal(mode.trim_start_matches('0'), name, oid)
-}
-
-pub(super) fn raw_tree_entry_literal(mode: &str, name: &[u8], oid: &str) -> Vec<u8> {
-    [mode.as_bytes(), b" ", name, b"\0", &raw_oid(oid)].concat()
-}
-
-fn append_ls_tree_entries(sandbox: &Sandbox, rev: &str, raw: &mut Vec<u8>) {
-    let existing = sandbox.origin_plumbing(&["ls-tree", rev], None);
-    for line in existing.lines() {
-        let (meta, entry_name) = line.split_once('\t').expect("an ls-tree row");
-        let mut fields = meta.split_whitespace();
-        let entry_mode = fields.next().expect("a mode");
-        let _kind = fields.next().expect("a kind");
-        let entry_oid = fields.next().expect("an oid");
-        raw.extend_from_slice(&raw_tree_entry(
-            entry_mode,
-            entry_name.as_bytes(),
-            entry_oid,
-        ));
-    }
-}
-
-fn plant_raw_tree_entry_on(
-    sandbox: &Sandbox,
-    ref_name: &str,
-    base_tip: &str,
-    placement: TreePlacement,
-    mode: &str,
-    name: &[u8],
-    oid: &str,
-) -> String {
-    let tip = sandbox.origin_plumbing(&["rev-parse", ref_name], None);
-    let mut raw = raw_tree_entry(mode, name, oid);
-    match placement {
-        TreePlacement::UnderEvents => {
-            append_ls_tree_entries(sandbox, &format!("{base_tip}:events"), &mut raw);
-            let events = sandbox.origin_plumbing(
-                &["hash-object", "-t", "tree", "--literally", "-w", "--stdin"],
-                Some(&raw),
-            );
-            publish_events_tree_on(sandbox, ref_name, &tip, &events)
-        }
-        TreePlacement::AtRoot => {
-            append_ls_tree_entries(sandbox, &format!("{base_tip}^{{tree}}"), &mut raw);
-            let root = sandbox.origin_plumbing(
-                &["hash-object", "-t", "tree", "--literally", "-w", "--stdin"],
-                Some(&raw),
-            );
-            publish_root_tree_on(sandbox, ref_name, &tip, &root)
-        }
-    }
-}
-
-pub(super) fn plant_named_machine_folder(sandbox: &Sandbox, name: &[u8], folder: &str) -> String {
-    let tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
-    let existing = sandbox.origin_plumbing(&["ls-tree", &format!("{tip}:events")], None);
-    let mut listing = Vec::new();
-    for line in existing.lines() {
-        listing.extend_from_slice(line.as_bytes());
-        listing.push(0);
-    }
-    listing.extend_from_slice(format!("040000 tree {folder}\t").as_bytes());
-    listing.extend_from_slice(name);
-    listing.push(0);
-    let events = sandbox.origin_plumbing(&["mktree", "-z"], Some(&listing));
-    publish_events_tree_on(sandbox, "refs/beads/journal", &tip, &events)
-}
-
-pub(super) fn issue_titles(machine: &Machine) -> BTreeSet<String> {
-    let listed = machine.bead(["list", "--all", "--limit", "0"]).unwrap();
-    listed["issues"]
-        .as_array()
-        .expect("a list of issues")
-        .iter()
-        .map(|issue| issue["title"].as_str().expect("a title").to_owned())
-        .collect()
-}
-
-pub(super) fn folder_names(dir: &Path) -> BTreeSet<Vec<u8>> {
-    if !dir.exists() {
-        return BTreeSet::new();
-    }
-    std::fs::read_dir(dir)
-        .expect("the events folder")
-        .map(|entry| {
-            entry
-                .expect("a directory entry")
-                .file_name()
-                .as_bytes()
-                .to_vec()
-        })
-        .collect()
-}
-
-fn refuse_kept_reader(sandbox: &Sandbox, name: &str, log: &Path) -> std::ffi::OsString {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let git = git_on_path();
-    let shims = sandbox.root().join(format!("refusing-reader-{name}"));
-    std::fs::create_dir(&shims).unwrap();
-    let script = format!(
-        "#!/bin/sh\nif [ \"$1\" = cat-file ] && [ \"$2\" = --batch-command ]; then\n\
-         echo 'refused cat-file --batch-command' >> {log}\nexit 1\nfi\n\
-         exec {git} \"$@\"\n",
-        log = shell_quoted(log),
-        git = shell_quoted(git),
-    );
-    executable(shims.join("git"), script);
-    std::env::join_paths(std::iter::once(shims).chain(std::env::split_paths(&path))).unwrap()
-}
-
-pub(super) fn assert_clean_sync(
-    machine: &Machine,
-    expected_folders: &BTreeSet<Vec<u8>>,
-    expected_titles: &BTreeSet<String>,
-    label: &str,
-) {
-    let run = machine.run(["sync", "--json"]);
-    assert!(!run.crashed(), "{label}: {}", run.stderr);
-    assert_eq!(run.returncode(), 0, "{label}: {}", run.stderr);
-    let synced = parse_json(&run.stdout).expect("a sync record");
-    assert!(
-        synced.get("sync_repo_rebuilt").is_none(),
-        "{label}: {synced:?}"
-    );
-    let store = machine.store();
-    for forbidden in [
-        store.join("000001.jsonl"),
-        store.join("claims"),
-        store.join("events").join("000001.jsonl"),
-        store.join("events").join("claims"),
-    ] {
-        assert!(
-            !forbidden.exists(),
-            "{label}: {} was written",
-            forbidden.display()
-        );
-    }
-    assert_eq!(
-        folder_names(&store.join("events")),
-        *expected_folders,
-        "{label}"
-    );
-    assert_eq!(issue_titles(machine), *expected_titles, "{label}");
-}
 
 fn assert_unsafe_tree_refused(
     machine: &Machine,
@@ -263,10 +25,7 @@ fn assert_unsafe_tree_refused(
     let run = cmd.run();
     assert!(!run.crashed(), "{desc}: {}", run.stderr);
     assert_eq!(code(&run), "REMOTE_DAMAGED", "{desc}: {}", run.stderr);
-    let message = parse_json(&run.stderr).expect("a JSON error")["error"]["message"]
-        .as_str()
-        .expect("an error message")
-        .to_owned();
+    let message = error_message(&run);
     assert!(
         message.contains(&format!(
             "git update-ref refs/beads/journal <clean-commit> {damaged_tip}"
@@ -300,16 +59,6 @@ fn assert_unsafe_tree_refused(
     if let Some(expected) = want_titles {
         assert_eq!(issue_titles(machine), *expected, "{desc}");
     }
-}
-
-fn assert_fallback_ran(log: &Path, label: &str) {
-    let reads = std::fs::read_to_string(log).expect("the shim log");
-    assert!(
-        reads
-            .lines()
-            .any(|line| line == "refused cat-file --batch-command"),
-        "{label}: {reads}"
-    );
 }
 
 #[test]
@@ -504,10 +253,7 @@ fn unsafe_remote_tree_recovery_advice_shell_quotes_custom_ref() {
     );
     let run = a.run(["sync", "--json"]);
     assert_eq!(code(&run), "REMOTE_DAMAGED", "{}", run.stderr);
-    let message = parse_json(&run.stderr).expect("a JSON error")["error"]["message"]
-        .as_str()
-        .expect("an error message")
-        .to_owned();
+    let message = error_message(&run);
     assert!(
         message.contains(&format!(
             "git update-ref '{custom_ref}' <clean-commit> {damaged_tip}"
@@ -579,6 +325,55 @@ fn deep_valid_unrelated_subtree_syncs_in_both_readers() {
 }
 
 #[test]
+fn shared_subtree_dag_hits_tree_size_limit_as_git_error_on_kept_and_fallback_readers() {
+    let sandbox = crate::sandbox();
+    set_up(&sandbox);
+    let tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let events = sandbox.origin_plumbing(&["rev-parse", &format!("{tip}:events")], None);
+    let manifest = sandbox.origin_plumbing(&["rev-parse", &format!("{tip}:manifest.json")], None);
+
+    let blob = sandbox.origin_plumbing(&["hash-object", "-w", "--stdin"], Some(b"leaf\n"));
+    let mut dag = sandbox.origin_plumbing(
+        &["mktree"],
+        Some(format!("100644 blob {blob}\tleaf.txt\n").as_bytes()),
+    );
+    for _ in 0..22 {
+        dag = sandbox.origin_plumbing(
+            &["mktree"],
+            Some(format!("040000 tree {dag}\ta\n040000 tree {dag}\tb\n").as_bytes()),
+        );
+    }
+    let root_entries = format!(
+        "040000 tree {events}\tevents\n040000 tree {dag}\textra\n100644 blob {manifest}\tmanifest.json\n"
+    );
+    let root_tree = sandbox.origin_plumbing(&["mktree"], Some(root_entries.as_bytes()));
+    let _dag_tip = publish_root_tree_on(&sandbox, "refs/beads/journal", &tip, &root_tree);
+
+    let kept = Machine::new(&sandbox, "dag-kept");
+    let run = kept.run(["sync", "--json"]);
+    assert!(!run.crashed(), "{}", run.stderr);
+    assert_eq!(code(&run), "GIT_ERROR", "{}", run.stderr);
+    assert!(
+        run.stderr.contains("maximum tree listing size"),
+        "{}",
+        run.stderr
+    );
+
+    let fallback = Machine::new(&sandbox, "dag-fallback");
+    let log = sandbox.root().join("dag-fallback.log");
+    let path = refuse_kept_reader(&sandbox, "dag", &log);
+    let run = fallback.cmd(["sync", "--json"]).env("PATH", &path).run();
+    assert!(!run.crashed(), "{}", run.stderr);
+    assert_eq!(code(&run), "GIT_ERROR", "{}", run.stderr);
+    assert!(
+        run.stderr.contains("maximum tree listing size"),
+        "{}",
+        run.stderr
+    );
+    assert!(log.exists(), "fallback reader should have been exercised");
+}
+
+#[test]
 fn malformed_remote_tree_encoding_is_reported_distinctly_from_unsafe_entry_name() {
     let sandbox = crate::sandbox();
     let existing = set_up(&sandbox);
@@ -597,13 +392,106 @@ fn malformed_remote_tree_encoding_is_reported_distinctly_from_unsafe_entry_name(
 
     let failed = existing.run(["sync", "--json"]);
     assert_eq!(code(&failed), "REMOTE_DAMAGED", "{}", failed.stderr);
-    let message = parse_json(&failed.stderr).expect("a JSON error")["error"]["message"]
-        .as_str()
-        .expect("an error message")
-        .to_owned();
+    let message = error_message(&failed);
     assert!(
         message.contains("malformed encoding that cannot be parsed"),
         "{message}"
     );
     assert!(!message.contains("unsafe entry name"), "{message}");
+}
+
+#[test]
+fn directory_entry_pointing_to_blob_reports_remote_damaged_in_both_readers() {
+    let sandbox = crate::sandbox();
+    let existing = set_up(&sandbox);
+    let tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let blob = sandbox.origin_plumbing(&["hash-object", "-w", "--stdin"], Some(b"not a tree\n"));
+    let raw_events = raw_tree_entry("40000", b"0000ab01", &blob);
+    let bad_events = sandbox.origin_plumbing(
+        &["hash-object", "-t", "tree", "--literally", "-w", "--stdin"],
+        Some(&raw_events),
+    );
+    let commit = publish_events_tree_on(&sandbox, "refs/beads/journal", &tip, &bad_events);
+    let root_tree = sandbox.origin_plumbing(&["rev-parse", &format!("{commit}^{{tree}}")], None);
+
+    // Pre-seed sync.git with the malformed commit and its loose objects so `git fetch`
+    // sees the tip locally and delivers it to the tree walker rather than failing on
+    // origin's upload-pack.
+    seed_sync_repo_objects(
+        &sandbox,
+        &existing,
+        &[&blob, &bad_events, &root_tree, &commit],
+        &commit,
+    );
+    assert_remote_damaged_in_both_readers(
+        &sandbox,
+        &existing,
+        "wrong-type-blob",
+        &format!("references blob object {blob} as a tree"),
+    );
+}
+
+#[test]
+fn peelable_wrong_kind_objects_report_remote_damaged_in_both_readers() {
+    let sandbox = crate::sandbox();
+    let existing = set_up(&sandbox);
+    let tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+
+    // 1. Directory entry pointing to a commit object (peelable by `git cat-file tree`).
+    let raw_events = raw_tree_entry("40000", b"0000ab01", &tip);
+    let commit_as_dir_events = sandbox.origin_plumbing(
+        &["hash-object", "-t", "tree", "--literally", "-w", "--stdin"],
+        Some(&raw_events),
+    );
+    let dir_commit =
+        publish_events_tree_on(&sandbox, "refs/beads/journal", &tip, &commit_as_dir_events);
+    let dir_root = sandbox.origin_plumbing(&["rev-parse", &format!("{dir_commit}^{{tree}}")], None);
+    seed_sync_repo_objects(
+        &sandbox,
+        &existing,
+        &[&commit_as_dir_events, &dir_root, &dir_commit],
+        &dir_commit,
+    );
+    assert_remote_damaged_in_both_readers(
+        &sandbox,
+        &existing,
+        "wrong-type-commit-dir",
+        &format!("references commit object {tip} as a tree"),
+    );
+
+    // 2. File entry pointing to an annotated tag targeting a blob (peelable by `git cat-file blob`).
+    let blob = sandbox.origin_plumbing(&["hash-object", "-w", "--stdin"], Some(b"{}\n"));
+    let tag_body = format!(
+        "object {blob}\ntype blob\ntag blob-tag\ntagger bead <bead@localhost> 0 +0000\n\npeelable\n"
+    );
+    let tag = sandbox.origin_plumbing(
+        &["hash-object", "-t", "tag", "--literally", "-w", "--stdin"],
+        Some(tag_body.as_bytes()),
+    );
+    let machine_tree = sandbox.origin_plumbing(
+        &["hash-object", "-t", "tree", "--literally", "-w", "--stdin"],
+        Some(&raw_tree_entry("100644", b"000001.jsonl", &tag)),
+    );
+    let tag_events = sandbox.origin_plumbing(
+        &["hash-object", "-t", "tree", "--literally", "-w", "--stdin"],
+        Some(&raw_tree_entry("40000", b"0000ab02", &machine_tree)),
+    );
+    let tag_commit =
+        publish_events_tree_on(&sandbox, "refs/beads/journal", &dir_commit, &tag_events);
+    let tag_root = sandbox.origin_plumbing(&["rev-parse", &format!("{tag_commit}^{{tree}}")], None);
+    let tag_oids = [
+        blob.as_str(),
+        &tag,
+        &machine_tree,
+        &tag_events,
+        &tag_root,
+        &tag_commit,
+    ];
+    seed_sync_repo_objects(&sandbox, &existing, &tag_oids, &tag_commit);
+    assert_remote_damaged_in_both_readers(
+        &sandbox,
+        &existing,
+        "wrong-type-tag-blob",
+        &format!("references tag object {tag} as a blob"),
+    );
 }

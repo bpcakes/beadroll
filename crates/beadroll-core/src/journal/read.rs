@@ -1,6 +1,7 @@
 use super::content::Digest;
 use super::{Admitted, Journal, Problem};
 use crate::event::{Envelope, checked_attempt};
+use crate::id::EventId;
 use crate::journal::JournalOrder;
 use crate::json::{self, ParseError, Value};
 use crate::text::strip_bytes;
@@ -117,6 +118,30 @@ pub fn classify_attempt_line(line: &[u8]) -> AttemptLine {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AttemptEnvelopes {
+    pub ids: Vec<EventId>,
+    pub deps: Vec<EventId>,
+}
+
+pub fn attempt_envelopes(data: &[u8]) -> AttemptEnvelopes {
+    let mut out = AttemptEnvelopes::default();
+    for line in data.split(|b| *b == b'\n') {
+        let trimmed = strip_bytes(line);
+        if trimmed.is_empty() || !trimmed.starts_with(b"{") {
+            continue;
+        }
+        let Ok(envelope) = json::deserialize::<Envelope>(line) else {
+            continue;
+        };
+        if let Some(id) = envelope.id {
+            out.ids.push(id);
+            out.deps.extend(envelope.deps);
+        }
+    }
+    out
+}
+
 pub fn read_attempt(data: &[u8], origin: &str, problems: Option<&mut Vec<Problem>>) -> Vec<Value> {
     match attempt_lines(data, |line| {
         checked_attempt(loads_line(line).map_err(invalid_json)?)
@@ -173,6 +198,21 @@ impl Journal {
     pub fn add_attempt(&mut self, data: &[u8], replica: &str, origin: &str) {
         if let Err(problem) = self.try_add_attempt(data, replica, origin) {
             self.invalid.push(problem.at(origin));
+        }
+    }
+
+    pub fn add_attempt_collecting_unadmitted(
+        &mut self,
+        data: &[u8],
+        replica: &str,
+        origin: &str,
+    ) -> Option<AttemptEnvelopes> {
+        match self.try_add_attempt(data, replica, origin) {
+            Ok(()) => None,
+            Err(problem) => {
+                self.invalid.push(problem.at(origin));
+                Some(attempt_envelopes(data))
+            }
         }
     }
 

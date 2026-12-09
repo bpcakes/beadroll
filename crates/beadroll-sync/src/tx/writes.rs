@@ -4,13 +4,12 @@ use beadroll_core::json::Value;
 use beadroll_core::state::State;
 use beadroll_store::{
     Actor, PublicationState, Workspace, drop_unlanded, pending_paths, validated_attempt_path,
-    write_attempt_file,
 };
 
 use super::deferred::{Kept, with_lock_keeping};
 use super::{Spent, Tx};
 use crate::error::{Error, OWN_CHAIN};
-use crate::receipts::forget_receipts;
+use crate::receipts::{matching_actor_receipts, retire_actor_receipts};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WriteResult {
@@ -28,8 +27,9 @@ pub fn locked<T, E: From<Error>>(
 
 pub(crate) fn confirm_ownership(ws: &Workspace, events: &[Value]) -> Result<(), Error> {
     if !events.is_empty() {
-        let target = validated_attempt_path(ws, events)?;
-        write_attempt_file(ws, &target, events)?;
+        validated_attempt_path(ws, events)?
+            .check(ws)?
+            .write(ws, events)?;
         ws.record_commit();
     }
     Ok(())
@@ -86,13 +86,28 @@ fn written<T, E: From<Error>>(
         let result = body(&mut tx)?;
         let applied = keep == WriteResult::KeepState && tx.state().is_ok();
         let (mut prepared, retained) = tx.prepare(deferred);
+        let receipts = if prepared.has_writes() {
+            matching_actor_receipts(ws, &actor.value)?
+        } else {
+            Vec::new()
+        };
+        let ownership = if !prepared.ownership.is_empty() {
+            Some(
+                validated_attempt_path(ws, &prepared.ownership)
+                    .and_then(|target| target.check(ws))
+                    .map_err(Error::from)?,
+            )
+        } else {
+            None
+        };
         let sequenced = prepared.append(ws)?;
-        if !prepared.ownership.is_empty() {
-            confirm_ownership(ws, &prepared.ownership)?;
+        if let Some(target) = ownership {
+            target.write(ws, &prepared.ownership).map_err(Error::from)?;
+            ws.record_commit();
         }
         if sequenced || !prepared.ownership.is_empty() {
-            forget_receipts(ws, &actor.value)?;
             ws.set_wrote(PublicationState::Unpublished);
+            retire_actor_receipts(&receipts);
         }
         out.keep(retained);
         Ok((result, applied))

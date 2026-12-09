@@ -1,16 +1,20 @@
 use std::collections::{HashMap, HashSet};
+use std::io;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use beadroll_core::id::is_replica_id;
 use beadroll_core::published::is_attempt_file;
+use beadroll_git::IoError;
 
 use crate::{
     LockState,
     error::Error,
-    fs::{EntryPresence, check_exact_entry, dir_entries},
-    journal::paths::{UnrelatedFiles, check_excluded_attempt, is_excluded_attempt_name},
+    fs::{EntryPresence, check_exact_entry, dir_entries, is_real_directory, reject_symlink_dir},
+    journal::paths::{
+        UnrelatedFiles, check_excluded_attempt, is_excluded_attempt_name, symlink_attempt_error,
+    },
     layout,
     memo::FileKey,
 };
@@ -121,6 +125,7 @@ impl Claims {
         mode: ListingMode,
         now_ns: i128,
     ) -> Result<Arc<[PathBuf]>, Error> {
+        reject_symlink_dir(events)?;
         let mut next_dirs = HashMap::new();
         let mut sources = Vec::new();
         let mut present = Vec::new();
@@ -129,7 +134,7 @@ impl Claims {
             let Some(replica) = folder.file_name().and_then(|name| name.to_str()) else {
                 continue;
             };
-            if is_replica_id(replica) && folder.is_dir() {
+            if is_replica_id(replica) && is_real_directory(&folder)? {
                 let path = folder.join(layout::CLAIMS);
                 let DirectoryRead {
                     files,
@@ -142,6 +147,7 @@ impl Claims {
                         stability: DirectoryStability::Absent,
                     },
                     EntryPresence::Present => {
+                        reject_symlink_dir(&path)?;
                         let existing = match mode {
                             ListingMode::Cached => self.directories.get(&path),
                             ListingMode::Afresh => None,
@@ -317,21 +323,32 @@ fn read_directory(
             stability: DirectoryStability::Present(cached.key.clone()),
         });
     }
-    let entries = dir_entries(path)?;
     let mut accepted = Vec::new();
     let mut excluded_json = Vec::new();
-    for file in &entries {
-        if file
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(is_attempt_file)
-        {
-            accepted.push(file.clone());
-        } else if is_excluded_attempt_name(file) {
-            excluded_json.push(file);
+    match std::fs::read_dir(path) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry.map_err(|error| Error::Io(IoError::at(&error, path)))?;
+                let file = entry.path();
+                if entry.file_name().to_str().is_some_and(is_attempt_file) {
+                    match entry.file_type() {
+                        Ok(kind) if kind.is_symlink() => return Err(symlink_attempt_error(&file)),
+                        Ok(_) => accepted.push(file),
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                        Err(error) => return Err(IoError::at(&error, &file).into()),
+                    }
+                } else if is_excluded_attempt_name(&file) {
+                    excluded_json.push(file);
+                }
+            }
         }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(IoError::at(&error, path).into()),
     }
-    unrelated.prune_dir(path, &excluded_json);
+    accepted.sort_unstable_by(|a, b| a.as_os_str().cmp(b.as_os_str()));
+    excluded_json.sort_unstable_by(|a, b| a.as_os_str().cmp(b.as_os_str()));
+    let excluded_refs: Vec<&PathBuf> = excluded_json.iter().collect();
+    unrelated.prune_dir(path, &excluded_refs);
     for file in &excluded_json {
         check_excluded_attempt(path, replica, file, now_ns, unrelated)?;
     }
@@ -339,7 +356,7 @@ fn read_directory(
     let excluded: Arc<[PathBuf]> = if excluded_json.is_empty() {
         Arc::clone(absent)
     } else {
-        excluded_json.into_iter().cloned().collect()
+        excluded_json.into()
     };
     let after = DirectoryKey::of(path);
     let stability = directory_stability(before, after, &files);

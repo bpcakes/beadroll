@@ -2,8 +2,8 @@ use std::os::unix::fs::symlink;
 
 use beadroll_core::json::Object;
 use beadroll_store::{
-    Workspace, active_segment, append_events, attempt_path, encode_events, pending_dir,
-    segment_files, validated_attempt_path, write_attempt_file,
+    Workspace, active_segment, append_events, check_attempt_target, encode_events, extend_segment,
+    pending_dir, repair_tail, segment_files, validated_attempt_path, write_attempt_file,
 };
 use beadroll_test_support::events::{Event, id};
 use beadroll_test_support::json;
@@ -315,11 +315,11 @@ fn write_attempt_file_rejects_noncanonical_paths_under_events_while_allowing_pen
         assert!(!bad.exists(), "{rel} must not be created");
     }
     let escaped_dir = root.path().join("outside");
-    let escaped_event = [Event::new(&id(1), "claim")
-        .replica(&escaped_dir.to_string_lossy())
-        .json()];
     for bad in [
-        attempt_path(&ws, &escaped_event),
+        ws.events_dir
+            .join(&escaped_dir)
+            .join("claims")
+            .join(format!("{}.json", id(1))),
         escaped_dir.join(format!("{}.json", id(1))),
         ws.dir.join("other").join(format!("{}.json", id(1))),
         pending_dir(&ws).join("sub").join(format!("{}.json", id(1))),
@@ -377,7 +377,116 @@ fn validated_attempt_path_checks_raw_fields_before_joining() {
 
     let ok = [Event::new(&id(1), "claim").replica("0000aa01").json()];
     assert_eq!(
-        validated_attempt_path(&ws, &ok).unwrap(),
+        validated_attempt_path(&ws, &ok).unwrap().path(),
         other_dir.join("claims").join(format!("{}.json", id(1)))
     );
+}
+
+#[test]
+fn check_attempt_target_and_writes_reject_symlinked_journal_directories() {
+    let root = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let ws = Workspace::new(
+        crate::settings(root.path(), &[]),
+        "symlink-preflight",
+        None,
+        None,
+        Object::new(),
+    )
+    .unwrap();
+    let machine_dir = ws.events_dir.join("0000aa01");
+    std::fs::create_dir_all(&machine_dir).unwrap();
+    let claims_dir = machine_dir.join("claims");
+    let claim_id = id(1);
+    let claim = [Event::new(&claim_id, "claim").replica("0000aa01").json()];
+    let confirmed = claims_dir.join(format!("{claim_id}.json"));
+
+    symlink(outside.path(), &claims_dir).unwrap();
+    let err = check_attempt_target(&ws, &confirmed).unwrap_err();
+    assert_eq!(err.code().as_str(), "IO", "{err}");
+    assert!(err.to_string().contains("not symbolic links"), "{err}");
+    let err = write_attempt_file(&ws, &confirmed, &claim).unwrap_err();
+    assert_eq!(err.code().as_str(), "IO", "{err}");
+    assert!(!outside.path().join(format!("{claim_id}.json")).exists());
+    std::fs::remove_file(&claims_dir).unwrap();
+
+    symlink(outside.path().join("dangling"), &claims_dir).unwrap();
+    let err = check_attempt_target(&ws, &confirmed).unwrap_err();
+    assert_eq!(err.code().as_str(), "IO", "{err}");
+    assert!(err.to_string().contains("not symbolic links"), "{err}");
+    std::fs::remove_file(&claims_dir).unwrap();
+
+    std::fs::create_dir(&claims_dir).unwrap();
+    std::fs::create_dir(&confirmed).unwrap();
+    let err = check_attempt_target(&ws, &confirmed).unwrap_err();
+    assert_eq!(err.code().as_str(), "IO", "{err}");
+    std::fs::remove_dir(&confirmed).unwrap();
+    symlink(outside.path().join("leaf.json"), &confirmed).unwrap();
+    let err = check_attempt_target(&ws, &confirmed).unwrap_err();
+    assert_eq!(err.code().as_str(), "IO", "{err}");
+    std::fs::remove_file(&confirmed).unwrap();
+
+    std::fs::remove_dir(&claims_dir).unwrap();
+    std::fs::remove_dir(&machine_dir).unwrap();
+    symlink(outside.path(), &machine_dir).unwrap();
+    assert_eq!(
+        check_attempt_target(&ws, &confirmed)
+            .unwrap_err()
+            .code()
+            .as_str(),
+        "IO"
+    );
+    assert_eq!(
+        active_segment(&ws, "0000aa01").unwrap_err().code().as_str(),
+        "IO"
+    );
+    assert_eq!(
+        append_events(&ws, "0000aa01", &claim)
+            .unwrap_err()
+            .code()
+            .as_str(),
+        "IO"
+    );
+    assert!(!outside.path().join("000001.jsonl").exists());
+    std::fs::remove_file(&machine_dir).unwrap();
+
+    std::fs::create_dir(&machine_dir).unwrap();
+    let outside_seg = outside.path().join("outside.jsonl");
+    std::fs::write(&outside_seg, br#"{"external":1}"#).unwrap();
+    let seg_link = machine_dir.join("000001.jsonl");
+    symlink(&outside_seg, &seg_link).unwrap();
+    assert_eq!(
+        repair_tail(&ws, &seg_link).unwrap_err().code().as_str(),
+        "IO"
+    );
+    assert!(
+        std::fs::symlink_metadata(&seg_link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(
+        extend_segment(&seg_link, b"more\n")
+            .unwrap_err()
+            .code()
+            .as_str(),
+        "IO"
+    );
+    assert_eq!(
+        append_events(&ws, "0000aa01", &claim)
+            .unwrap_err()
+            .code()
+            .as_str(),
+        "IO"
+    );
+    assert_eq!(std::fs::read(&outside_seg).unwrap(), br#"{"external":1}"#);
+    std::fs::remove_file(&seg_link).unwrap();
+    std::fs::remove_dir(&machine_dir).unwrap();
+
+    let pending = pending_dir(&ws);
+    symlink(outside.path(), &pending).unwrap();
+    let pending_file = pending.join(format!("{claim_id}.json"));
+    let err = check_attempt_target(&ws, &pending_file).unwrap_err();
+    assert_eq!(err.code().as_str(), "IO", "{err}");
+    assert!(err.to_string().contains("not symbolic links"), "{err}");
 }

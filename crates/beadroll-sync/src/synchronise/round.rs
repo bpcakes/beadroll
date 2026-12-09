@@ -1,12 +1,13 @@
 use beadroll_core::json::Object;
+use beadroll_core::published::JournalPath;
 use beadroll_git::PushOutcome;
 use beadroll_store::{Sourced, Workspace, WorkspaceLock, relative, segment_files, sweep_pending};
 
 use super::{RenameBaseline, nothing_published, refused};
 use crate::PublishMode;
 use crate::error::Error;
-use crate::link::{Link, Merged, segment_shaped};
-use crate::tx::{Kept, SweptPending, with_lock_keeping};
+use crate::link::{Link, Merged};
+use crate::tx::{Deferred, Kept, SweptPending, with_lock_keeping};
 
 pub(super) struct Round {
     pub pulled: i64,
@@ -103,7 +104,7 @@ pub(super) fn sync_round(
             }
         };
         pulled = merged.pulled;
-        match publish_merged(lock, link, tip.as_deref(), &merged) {
+        match publish_merged(lock, link, tip.as_deref(), &merged, deferred) {
             Ok(Some(published)) => {
                 out.keep(merged.state);
                 Ok(LockOutcome::Published {
@@ -174,12 +175,13 @@ fn publish_merged(
     link: &mut Link<'_>,
     tip: Option<&str>,
     merged: &Merged<'_>,
+    deferred: &Deferred,
 ) -> Result<Option<PublishedMerge>, Error> {
     let ws = lock.workspace();
     if tip.is_none()
         && !segment_files(ws)?
             .iter()
-            .any(|path| segment_shaped(&relative(ws, path)))
+            .any(|path| JournalPath::is_canonical_segment(&relative(ws, path)))
     {
         return Err(nothing_published(ws, &link.endpoint()));
     }
@@ -190,7 +192,8 @@ fn publish_merged(
     } else {
         PublishMode::IfChanged
     };
-    match link.publish(tip, "sync", &[], fence)? {
+    let state = merged.state.as_ref().map(Sourced::state);
+    match link.publish_with_state(tip, "sync", &[], fence, state, Some(deferred))? {
         PushOutcome::Ok => {
             remaining.drop_files()?;
             let repacked = link.maintain().unwrap_or(false);

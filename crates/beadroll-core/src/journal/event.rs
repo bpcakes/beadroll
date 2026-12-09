@@ -302,6 +302,10 @@ impl Event {
         self.rest().imported
     }
 
+    pub fn origin(&self) -> &str {
+        &self.rest().source.origin
+    }
+
     pub(crate) fn problem(&self) -> Option<&str> {
         match self.rest().trouble.as_deref() {
             Some(Trouble::Invalid(problem)) => Some(problem),

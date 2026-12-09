@@ -35,6 +35,14 @@ impl Tx<'_> {
 }
 
 impl PreparedWrite<'_> {
+    pub(crate) fn has_writes(&self) -> bool {
+        self.emitted
+            .as_slice()
+            .iter()
+            .any(|record| record.sequenced)
+            || !self.ownership.is_empty()
+    }
+
     pub(crate) fn append(&mut self, ws: &Workspace) -> Result<bool, Error> {
         let sequenced = self
             .emitted

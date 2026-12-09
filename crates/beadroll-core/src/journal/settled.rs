@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use indexmap::IndexMap;
 
 use super::{Event, Journal, Problem};
@@ -33,5 +35,27 @@ impl<'a> SettledJournal<'a> {
 
     pub fn frontier(self) -> Vec<EventId> {
         self.0.frontier()
+    }
+
+    pub fn unresolved_deps(self) -> BTreeSet<EventId> {
+        let events = self.events();
+        let mut missing = BTreeSet::new();
+        for (id, event) in events {
+            for dep in event.deps() {
+                if !events.contains_key(dep) {
+                    missing.insert(*dep);
+                }
+            }
+            if let Some(variants) = self.quarantined().get(id) {
+                for variant in variants {
+                    for dep in variant.deps() {
+                        if !events.contains_key(dep) {
+                            missing.insert(*dep);
+                        }
+                    }
+                }
+            }
+        }
+        missing
     }
 }

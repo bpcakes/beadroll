@@ -1,4 +1,7 @@
+mod fixture;
+mod legacy_dependencies;
 mod legacy_folders;
+mod local_symlinks;
 mod tree_entries;
 mod tree_repairs;
 
@@ -6,10 +9,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use beadroll_test_support::{Json, Machine, Sandbox, code, json, json_line};
-
-fn set_up(sandbox: &Sandbox) -> Machine {
-    crate::fixtures::published_issue(sandbox, Machine::new, "u05-a", "ex", "published").0
-}
+use fixture::set_up;
 
 fn publish_manifest(sandbox: &Sandbox, manifest: &[u8]) -> String {
     let tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);

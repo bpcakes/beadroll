@@ -1,11 +1,10 @@
 use std::collections::BTreeSet;
 
-use beadroll_test_support::{Json, Machine, code, parse_json};
+use beadroll_test_support::{Json, Machine, code};
 
-use super::set_up;
-use super::tree_entries::{
-    PLANTED_ATTEMPT_ID, assert_clean_sync, folder_names, issue_titles, plant_named_machine_folder,
-    planted_blobs_for, planted_lines_for, planted_machine_tree,
+use super::fixture::{
+    PLANTED_ATTEMPT_ID, assert_clean_sync, error_message, folder_names, issue_titles,
+    plant_named_machine_folder, planted_blobs_for, planted_lines_for, planted_machine_tree, set_up,
 };
 
 #[test]
@@ -224,10 +223,7 @@ fn case_conflicting_local_folder_stops_merge_before_publication() {
     std::fs::create_dir_all(&uppercase_dir).unwrap();
     let failed = a.run(["sync", "--json"]);
     assert_eq!(code(&failed), "IO", "{}", failed.stderr);
-    let message = parse_json(&failed.stderr).expect("a JSON error")["error"]["message"]
-        .as_str()
-        .expect("an error message")
-        .to_owned();
+    let message = error_message(&failed);
     assert!(message.contains("0000AB01"), "{message}");
     assert_eq!(
         sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
@@ -241,10 +237,7 @@ fn case_conflicting_local_folder_stops_merge_before_publication() {
     std::fs::create_dir_all(&uppercase_claims).unwrap();
     let failed_claims = a.run(["sync", "--json"]);
     assert_eq!(code(&failed_claims), "IO", "{}", failed_claims.stderr);
-    let message = parse_json(&failed_claims.stderr).expect("a JSON error")["error"]["message"]
-        .as_str()
-        .expect("an error message")
-        .to_owned();
+    let message = error_message(&failed_claims);
     assert!(message.contains("CLAIMS"), "{message}");
     assert_eq!(
         sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
@@ -274,10 +267,7 @@ fn case_conflicting_local_folder_stops_merge_before_publication() {
     for args in [&["info", "--json"][..], &["sync", "--json"][..]] {
         let failed = a.run(args);
         assert_eq!(code(&failed), "IO", "{args:?}: {}", failed.stderr);
-        let message = parse_json(&failed.stderr).expect("a JSON error")["error"]["message"]
-            .as_str()
-            .expect("an error message")
-            .to_owned();
+        let message = error_message(&failed);
         assert!(message.contains("CLAIMS"), "{args:?}: {message}");
     }
     assert_eq!(
@@ -316,10 +306,7 @@ fn misplaced_events_in_unnumbered_segment_are_surfaced_and_recoverable() {
     for args in commands {
         let failed = a.run(&args);
         assert_eq!(code(&failed), "IO", "{args:?}: {}", failed.stderr);
-        let message = parse_json(&failed.stderr).expect("a JSON error")["error"]["message"]
-            .as_str()
-            .expect("an error message")
-            .to_owned();
+        let message = error_message(&failed);
         assert!(message.contains("notes.jsonl"), "{args:?}: {message}");
         assert!(message.contains("published tip"), "{args:?}: {message}");
         assert!(message.contains("0600"), "{args:?}: {message}");
@@ -365,10 +352,7 @@ fn claim_preflights_confirmed_destination_before_publishing() {
 
     let failed = b.run(["claim", &key, "--json"]);
     assert_eq!(code(&failed), "IO", "{}", failed.stderr);
-    let message = parse_json(&failed.stderr).expect("a JSON error")["error"]["message"]
-        .as_str()
-        .expect("an error message")
-        .to_owned();
+    let message = error_message(&failed);
     assert!(message.contains(b_upper), "{message}");
     assert_eq!(
         sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
@@ -419,10 +403,7 @@ fn misplaced_attempt_filename_is_surfaced_and_recoverable() {
     ] {
         let failed = a.run(args);
         assert_eq!(code(&failed), "IO", "{args:?}: {}", failed.stderr);
-        let message = parse_json(&failed.stderr).expect("a JSON error")["error"]["message"]
-            .as_str()
-            .expect("an error message")
-            .to_owned();
+        let message = error_message(&failed);
         assert!(
             message.contains(&stem.to_ascii_uppercase()),
             "{args:?}: {message}"

@@ -3,11 +3,12 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
+use beadroll_core::published::JournalPath;
 use beadroll_git::NoAnswer;
 use beadroll_store::{FileKey, Memo, REMOTE_REF, claim_files, claim_keys, relative, segment_files};
 
+use super::Link;
 use super::helpers::TreeBatch;
-use super::{Link, attempt_shaped, segment_shaped};
 use crate::error::Error;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,7 +30,8 @@ impl Link<'_> {
             .iter()
             .filter_map(|file| {
                 let name = relative(ws, file);
-                segment_shaped(&name).then(|| (file.as_path(), name, FileKey::of(file)))
+                JournalPath::is_canonical_segment(&name)
+                    .then(|| (file.as_path(), name, FileKey::of(file)))
             })
             .chain(
                 attempts
@@ -37,7 +39,11 @@ impl Link<'_> {
                     .zip(attempt_keys.iter().copied())
                     .filter_map(|(file, key)| {
                         let name = relative(ws, file);
-                        attempt_shaped(&name).then_some((file.as_path(), name, key))
+                        JournalPath::is_canonical_attempt(&name).then_some((
+                            file.as_path(),
+                            name,
+                            key,
+                        ))
                     }),
             )
             .collect();

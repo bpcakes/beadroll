@@ -2,11 +2,11 @@ use std::path::PathBuf;
 
 use beadroll_core::code::Code;
 use beadroll_core::json::Value;
+use beadroll_core::state::State;
 use beadroll_git::PushOutcome;
 use beadroll_store::{
-    Fired, PublicationState, Unflushed, Workspace, check_attempt_target, drop_unlanded,
-    pending_dir, pending_paths, private_dirs, remove, validated_attempt_path,
-    write_atomic_unflushed, write_attempt_file_unflushed,
+    AttemptTarget, Fired, PublicationState, Unflushed, Workspace, drop_unlanded, pending_dir,
+    private_dirs, remove, validated_attempt_path, write_atomic_unflushed,
 };
 
 use super::Mode;
@@ -15,7 +15,7 @@ use crate::link::{Link, PublishMode};
 use crate::receipts::{
     Accepted, AttemptEvent, Receipts, RetireAfterSuccess, read_validated_attempt, summarize_events,
 };
-use crate::tx::confirm_ownership;
+use crate::tx::{Deferred, confirm_ownership};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CoordinatedOrigin {
@@ -197,22 +197,20 @@ impl<'a> PendingAttempt<'a> {
         signature: &str,
         answer: Mode,
     ) -> Result<Self, Error> {
-        let (pending, receipt) = pending_paths(ws, events).ok_or_else(|| {
-            Error::Validation("an attempt whose first event has no id".to_owned())
-        })?;
-        let confirmed = validated_attempt_path(ws, events)?;
-        check_attempt_target(ws, &confirmed)?;
+        let (pending, receipt) = AttemptTarget::pending(ws, events)?;
+        let confirmed = validated_attempt_path(ws, events)?.check(ws)?.into_path();
+        let pending = pending.check(ws)?;
         let failpoints = &ws.settings.failpoints;
         private_dirs(&pending_dir(ws), failpoints)?;
         let mut unflushed = Unflushed::new();
         write_atomic_unflushed(&receipt, signature.as_bytes(), &mut unflushed, failpoints)?;
-        write_attempt_file_unflushed(ws, &pending, events, &mut unflushed)?;
+        pending.write_unflushed(ws, events, &mut unflushed)?;
         unflushed.flush(failpoints)?;
         Ok(Self {
             events,
             files: AttemptFiles {
                 confirmed,
-                pending,
+                pending: pending.into_path(),
                 receipt,
             },
             answer,
@@ -224,14 +222,26 @@ impl<'a> PendingAttempt<'a> {
         ws: &Workspace,
         link: &mut Link<'_>,
         tip: Option<&str>,
+        state: Option<&State>,
+        deferred: Option<&Deferred>,
     ) -> Result<AttemptOutcome<'a>, Error> {
         let failpoints = &ws.settings.failpoints;
         failpoints.hit("ownership.before-publish");
         failpoints.hit("claim.before-push");
-        let outcome = match link.publish(tip, "claim", self.events, PublishMode::IfChanged) {
+        let outcome = match link.publish_with_state(
+            tip,
+            "claim",
+            self.events,
+            PublishMode::IfChanged,
+            state,
+            deferred,
+        ) {
             Ok(outcome) => outcome,
             Err(error) if error.code() == Code::RemoteUnreachable => PushOutcome::Uncertain,
-            Err(error @ Error::SyncRepoDamaged(_)) => {
+            Err(
+                error
+                @ (Error::SyncRepoDamaged(_) | Error::RemoteDamaged(_) | Error::Validation(_)),
+            ) => {
                 let _ = self.files.drop_pending();
                 return Err(error);
             }

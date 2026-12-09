@@ -1,14 +1,19 @@
 mod inspect;
 
 use std::ffi::OsStr;
+use std::io;
 use std::os::unix::ffi::OsStrExt as _;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use beadroll_core::id::is_replica_id;
-use beadroll_core::published::{is_attempt_file, is_segment_file};
+use beadroll_core::published::{JournalEntryPath, JournalKind, is_segment_file};
+use beadroll_git::IoError;
 
 use crate::error::Error;
-use crate::fs::{EntryPresence, check_exact_entry, check_exact_leaf, dir_entries};
+use crate::fs::{
+    EntryPresence, ExactEntryCache, check_exact_directory, check_exact_leaf, check_real_directory,
+    dir_entries,
+};
 use crate::layout;
 use crate::workspace::Workspace;
 
@@ -44,6 +49,7 @@ pub(super) fn replica_segments(ws: &Workspace, folder: &Path) -> Result<Vec<Path
     let mut excluded = Vec::new();
     for path in &all_entries {
         if has_segment_name(path) {
+            reject_symlink_segment(path)?;
             numbered.push(path.clone());
         } else if ends_with_ascii_ci(path, b".jsonl") {
             excluded.push(path);
@@ -156,62 +162,118 @@ pub(super) fn validated_replica_folder(ws: &Workspace, replica: &str) -> Result<
             "replica id {replica:?} is not eight lowercase hex digits"
         )));
     }
-    let _ = check_exact_entry(&ws.events_dir, replica)?;
+    if check_real_directory(&ws.events_dir)? == EntryPresence::Present {
+        let _ = check_exact_directory(&ws.events_dir, replica)?;
+    }
     Ok(ws.events_dir.join(replica))
 }
 
-pub fn check_attempt_target(ws: &Workspace, path: &Path) -> Result<(), Error> {
-    let invalid = || {
-        Error::Validation(format!(
-            "{} is not a canonical attempt path",
+pub(super) fn reject_symlink_segment(path: &Path) -> Result<(), Error> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(Error::io_message(format!(
+            "cannot use {}: segment files must be regular files, not symbolic links; remove or \
+             replace it and try again",
             path.display()
-        ))
-    };
-    if let Ok(rel) = path.strip_prefix(super::pending_dir(ws)) {
-        let mut parts = rel.components();
-        let Some(Component::Normal(file)) = parts.next() else {
-            return Err(invalid());
-        };
-        if parts.next().is_some() || !file.to_str().is_some_and(is_attempt_file) {
-            return Err(invalid());
+        ))),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(IoError::at(&error, path).into()),
+    }
+}
+
+pub(crate) fn symlink_attempt_error(path: &Path) -> Error {
+    Error::io_message(format!(
+        "cannot use {}: attempt files must be regular files, not symbolic links; remove or \
+         replace it and try again",
+        path.display()
+    ))
+}
+
+fn check_attempt_leaf_kind(path: &Path) -> Result<(), Error> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_file() => Ok(()),
+        Ok(meta) if meta.file_type().is_symlink() => Err(symlink_attempt_error(path)),
+        Ok(_) => Err(Error::io_message(format!(
+            "cannot use {}: expected a regular attempt file; move or remove it and try again",
+            path.display()
+        ))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(IoError::at(&error, path).into()),
+    }
+}
+
+pub fn check_journal_destinations<'a>(
+    ws: &Workspace,
+    targets: impl IntoIterator<Item = JournalEntryPath<'a>>,
+) -> Result<(), Error> {
+    let mut cache = ExactEntryCache::default();
+    let mut events_checked = false;
+    for target in targets {
+        if !events_checked {
+            if check_real_directory(&ws.events_dir)? == EntryPresence::Absent {
+                return Ok(());
+            }
+            events_checked = true;
         }
+        if cache.check_directory(&ws.events_dir, target.replica)? == EntryPresence::Absent {
+            continue;
+        }
+        let machine_dir = ws.events_dir.join(target.replica);
+        match target.kind {
+            JournalKind::Segment => {
+                if cache.check(&machine_dir, target.file)? == EntryPresence::Present {
+                    reject_symlink_segment(&machine_dir.join(target.file))?;
+                }
+            }
+            JournalKind::Attempt => {
+                if cache.check_directory(&machine_dir, layout::CLAIMS)? == EntryPresence::Present {
+                    let claims_dir = machine_dir.join(layout::CLAIMS);
+                    if cache.check(&claims_dir, target.file)? == EntryPresence::Present {
+                        check_attempt_leaf_kind(&claims_dir.join(target.file))?;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn check_pending_attempt_path(ws: &Workspace, path: &Path) -> Result<(), Error> {
+    if check_real_directory(&super::pending_dir(ws))? == EntryPresence::Present {
+        check_attempt_leaf_kind(path)?;
+    }
+    Ok(())
+}
+
+pub(super) fn check_confirmed_attempt_path(
+    ws: &Workspace,
+    machine: &str,
+    file: &str,
+    path: &Path,
+) -> Result<(), Error> {
+    if check_real_directory(&ws.events_dir)? == EntryPresence::Absent {
         return Ok(());
     }
-    let Ok(rel) = path.strip_prefix(&ws.events_dir) else {
-        return Err(invalid());
-    };
-    let components: Vec<&str> = rel
-        .components()
-        .map(|part| match part {
-            Component::Normal(name) => name.to_str(),
-            _ => None,
-        })
-        .collect::<Option<Vec<_>>>()
-        .ok_or_else(invalid)?;
-    let [machine, claims, file] = components.as_slice() else {
-        return Err(invalid());
-    };
-    if !is_replica_id(machine) {
-        return Err(Error::Identity(format!(
-            "replica id {machine:?} is not eight lowercase hex digits"
-        )));
-    }
-    if *claims != layout::CLAIMS || !is_attempt_file(file) {
-        return Err(invalid());
-    }
-    if check_exact_entry(&ws.events_dir, machine)? == EntryPresence::Absent {
+    if check_exact_directory(&ws.events_dir, machine)? == EntryPresence::Absent {
         return Ok(());
     }
     let machine_dir = ws.events_dir.join(machine);
-    if check_exact_entry(&machine_dir, claims)? == EntryPresence::Absent {
+    if check_exact_directory(&machine_dir, layout::CLAIMS)? == EntryPresence::Absent {
         return Ok(());
     }
-    let claims_dir = machine_dir.join(claims);
+    let claims_dir = machine_dir.join(layout::CLAIMS);
     if ws.holding() && ws.claims.borrow().has_exact_file(&claims_dir, path) {
+        check_attempt_leaf_kind(path)?;
         return Ok(());
     }
-    let _ = check_exact_leaf(&claims_dir, file)?;
+    if check_exact_leaf(&claims_dir, file)? == EntryPresence::Present {
+        check_attempt_leaf_kind(path)?;
+    }
     Ok(())
+}
+
+pub fn check_attempt_target(ws: &Workspace, path: &Path) -> Result<(), Error> {
+    super::AttemptTarget::parse(ws, path)?.check(ws).map(drop)
 }
 
 #[cfg(test)]

@@ -3,13 +3,13 @@ use std::path::PathBuf;
 
 use beadroll_core::json::{Int, Object, Value};
 use beadroll_core::metadata::{Counts, Metadata};
+use beadroll_core::published::JournalPath;
 use beadroll_store::{
     Endpoint, Memo, MetadataRead, Workspace, claim_files, layout, published_to, relative,
     relative_name, segment_files,
 };
 
 use crate::error::Error;
-use crate::link::{attempt_shaped, segment_shaped};
 
 pub(crate) trait Baseline {
     fn segment_count(&self, name: &str) -> Result<Int, Error>;
@@ -81,7 +81,7 @@ impl Baseline for Stored<'_> {
 fn segment_stream(ws: &Workspace) -> Result<impl Iterator<Item = (PathBuf, String)> + '_, Error> {
     Ok(segment_files(ws)?.into_iter().filter_map(|path| {
         let name = relative(ws, &path);
-        segment_shaped(&name).then_some((path, name))
+        JournalPath::is_canonical_segment(&name).then_some((path, name))
     }))
 }
 
@@ -107,7 +107,7 @@ pub(crate) fn unpublished_against(
     }
     for path in claim_files(ws)?.iter() {
         let name = relative_name(ws, path);
-        if attempt_shaped(&name) && !baseline.has_claim(&name) {
+        if JournalPath::is_canonical_attempt(&name) && !baseline.has_claim(&name) {
             count = count
                 .add(&Int::from(1))
                 .ok_or_else(|| baseline.claim_overflow())?;
@@ -133,7 +133,7 @@ pub(crate) fn published_counts(ws: &Workspace, memo: &mut Memo) -> Result<Object
     }
     for path in claim_files(ws)?.iter() {
         let name = relative(ws, path);
-        if attempt_shaped(&name) {
+        if JournalPath::is_canonical_attempt(&name) {
             counts.insert(name, Value::from(1));
         }
     }
