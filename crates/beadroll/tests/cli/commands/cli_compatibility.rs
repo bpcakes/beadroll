@@ -128,6 +128,57 @@ fn option_values_resembling_global_flags_are_not_stolen() {
         .and_then(|row| row["id"].as_str())
         .expect("Task C created");
     assert_eq!(a.show(task_c_id)["description"].as_str(), Some("--json"));
+
+    let abbrev_value = a.run([
+        "--actor",
+        "alice",
+        "create",
+        "Task D",
+        "-d",
+        "--act=bob",
+        "--offline",
+        "--json",
+    ]);
+    assert_eq!(abbrev_value.returncode(), 0, "{}", abbrev_value.stderr);
+    let made_d = parse_json(&abbrev_value.stdout).unwrap();
+    assert_eq!(made_d["description"].as_str(), Some("--act=bob"));
+    assert_eq!(made_d["created_by"].as_str(), Some("alice"));
+}
+
+#[test]
+fn abbreviated_global_flags_are_refused_without_mutating_the_tracker() {
+    let CompatSetup {
+        sandbox: _sandbox,
+        a,
+        ..
+    } = set_up();
+    let before = a.export();
+
+    for argv in [
+        &["--act", "alice", "create", "Refused", "--offline"][..],
+        &["create", "Refused", "--act=alice", "--offline"],
+        &["--js", "--version"],
+        &["--js", "--help"],
+        &["--js", "show"],
+        &["--act", "list", "create", "--help"],
+        &["--col=always", "info"],
+    ] {
+        let result = a.run(argv);
+        assert_eq!(
+            result.returncode(),
+            2,
+            "{argv:?}: stdout={} stderr={}",
+            result.stdout,
+            result.stderr
+        );
+        assert_eq!(result.stdout, "", "{argv:?}");
+    }
+
+    let json_refused = a.run(["--json", "--act", "alice", "info"]);
+    assert_eq!(json_refused.returncode(), 2, "{}", json_refused.stderr);
+    assert_eq!(code(&json_refused), "USAGE");
+
+    assert_eq!(a.export(), before);
 }
 
 #[test]

@@ -1,4 +1,5 @@
 mod globals;
+mod prefixes;
 
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt as _;
@@ -12,6 +13,7 @@ use clap::parser::ValueSource;
 use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command};
 pub(crate) use globals::Globals;
 use globals::{GLOBAL, global_arg, globals_from, scan_fallback};
+use prefixes::{LongOwner, command_longs, help_arg, root_longs, unambiguous_prefixes, usage_error};
 
 use super::layout::lay_out_lines;
 use super::paint::render_all;
@@ -175,10 +177,26 @@ pub(crate) fn styles() -> Styles {
         .invalid(AnsiColor::Yellow.on_default().bold())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Matching {
+    Native,
+    ExactGlobals,
+}
+
 pub(crate) fn command(width: Option<usize>) -> Command {
-    let subcommands = COMMANDS.iter().map(|spec| subcommand(spec, width));
+    build_command(width, Matching::Native)
+}
+
+fn strict_command() -> Command {
+    build_command(None, Matching::ExactGlobals)
+}
+
+fn build_command(width: Option<usize>, matching: Matching) -> Command {
+    let subcommands = COMMANDS
+        .iter()
+        .map(|spec| subcommand(spec, width, matching));
     let globals = GLOBAL.iter().copied().map(global_arg);
-    settings(Command::new("bead"), width)
+    let mut command = settings(Command::new("bead"), width, matching)
         .about(DESCRIPTION)
         .args(globals)
         .arg(
@@ -191,21 +209,32 @@ pub(crate) fn command(width: Option<usize>) -> Command {
         .disable_help_subcommand(true)
         .disable_version_flag(true)
         .subcommand_value_name("COMMAND")
-        .subcommands(subcommands)
+        .subcommands(subcommands);
+    if matching == Matching::ExactGlobals {
+        command = command.arg(help_arg(&root_longs()));
+    }
+    command
 }
 
-fn settings(command: Command, width: Option<usize>) -> Command {
+fn settings(command: Command, width: Option<usize>, matching: Matching) -> Command {
+    let command = match matching {
+        Matching::Native => command.infer_long_args(true),
+        Matching::ExactGlobals => command.disable_help_flag(true),
+    };
     command
-        .infer_long_args(true)
         .args_override_self(true)
         .styles(styles())
         .term_width(width.unwrap_or(0))
 }
 
-fn subcommand(spec: &'static CommandSpec, width: Option<usize>) -> Command {
-    let mut command = settings(Command::new(spec.name), width)
+fn subcommand(spec: &'static CommandSpec, width: Option<usize>, matching: Matching) -> Command {
+    let longs = (matching == Matching::ExactGlobals).then(|| command_longs(spec));
+    let mut command = settings(Command::new(spec.name), width, matching)
         .about(spec.help)
-        .args(spec.args.iter().map(argument));
+        .args(spec.args.iter().map(|arg| argument(arg, longs.as_deref())));
+    if let Some(longs) = &longs {
+        command = command.arg(help_arg(longs));
+    }
     let scope: Vec<&str> = spec
         .args
         .iter()
@@ -221,10 +250,10 @@ fn subcommand(spec: &'static CommandSpec, width: Option<usize>) -> Command {
     command
 }
 
-fn argument(spec: &ArgSpec) -> Arg {
+fn argument(spec: &ArgSpec, all_longs: Option<&[(LongOwner, &'static str)]>) -> Arg {
     let positional = spec.is_positional();
     let mut arg = Arg::new(spec.dest);
-    let longs: Vec<&str> = spec
+    let longs: Vec<&'static str> = spec
         .flags
         .iter()
         .filter_map(|flag| flag.strip_prefix("--"))
@@ -238,8 +267,16 @@ fn argument(spec: &ArgSpec) -> Arg {
     if let Some((first, others)) = longs.split_first() {
         arg = arg.long(*first).visible_aliases(others.to_vec());
     }
-    if !spec.aliases.is_empty() {
-        arg = arg.aliases(spec.aliases.to_vec());
+    let mut aliases: Vec<&'static str> = spec.aliases.to_vec();
+    if let Some(all_longs) = all_longs {
+        aliases.extend(unambiguous_prefixes(
+            LongOwner::Arg(spec.dest),
+            &longs,
+            all_longs,
+        ));
+    }
+    if !aliases.is_empty() {
+        arg = arg.aliases(aliases);
     }
     if let Some((first, others)) = shorts.split_first() {
         arg = arg.short(*first).visible_short_aliases(others.to_vec());
@@ -310,16 +347,19 @@ fn default(spec: &ArgSpec) -> Value {
 }
 
 pub(crate) fn parse(args: &[OsString]) -> Parsed {
-    let mut root = command(None);
-    let argv = std::iter::once(OsString::from("bead")).chain(args.iter().cloned());
-    let matches = match root.try_get_matches_from_mut(argv) {
+    let mut root = strict_command();
+    let argv: Vec<OsString> = std::iter::once(OsString::from("bead"))
+        .chain(args.iter().cloned())
+        .collect();
+    let matches = match root.try_get_matches_from_mut(&argv) {
         Ok(matches) => matches,
         Err(error) if error.kind() == ErrorKind::DisplayHelp => {
             let (page, globals) = scan_fallback(args);
             return Parsed::Help(page, globals);
         }
-        Err(error) => {
+        Err(strict_err) => {
             let (_, globals) = scan_fallback(args);
+            let error = usage_error(strict_err, command(None), &argv);
             return Parsed::Usage(usage(&error, args), globals);
         }
     };

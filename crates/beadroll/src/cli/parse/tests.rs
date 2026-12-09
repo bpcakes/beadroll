@@ -39,6 +39,7 @@ fn texts(namespace: &Namespace, dest: &str) -> Vec<String> {
 fn the_table_builds_a_command_line_clap_accepts() {
     command(None).debug_assert();
     command(Some(40)).debug_assert();
+    strict_command().debug_assert();
     for spec in &COMMANDS {
         for arg in spec.args {
             let list = matches!(arg.nargs, Nargs::ZeroOrMore | Nargs::OneOrMore)
