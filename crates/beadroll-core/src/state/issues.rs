@@ -95,7 +95,7 @@ mod tests {
             issue.texts = Texts::Read(crate::state::TextPlace {
                 at: 0,
                 len: 0,
-                sum: [0; 16],
+                sum: crate::state::ContentSum::ZERO,
             });
         }
         issues.hold_as_read();

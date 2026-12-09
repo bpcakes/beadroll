@@ -1,9 +1,8 @@
 use std::collections::HashMap;
 
 use crate::id::EventId;
-use crate::order::position;
 
-use super::{Knowledge, Place};
+use super::{ChainId, Knowledge, Place};
 
 impl Knowledge {
     pub(crate) fn misses_predecessor(&self, machine: &str, causes: &[EventId]) -> bool {
@@ -13,7 +12,7 @@ impl Knowledge {
         let Some(&predecessor) = self.applicable.get(chain).and_then(|at| at.last()) else {
             return false;
         };
-        let chain = position(chain);
+        let chain = ChainId::from_index(chain);
         let ancestry = &self.ancestry;
         !(causes.iter())
             .filter_map(|cause| self.events.get_index_of(cause))
@@ -32,7 +31,8 @@ impl Knowledge {
                 continue;
             };
             let at = (tails.get(machine)).and_then(|tail| self.events.get_index_of(tail));
-            if at.map(|at| self.ancestry.place(at)) != Some(Place::Sequenced(position(chain), last))
+            if at.map(|at| self.ancestry.place(at))
+                != Some(Place::Sequenced(ChainId::from_index(chain), last))
             {
                 return false;
             }
@@ -48,7 +48,7 @@ impl Knowledge {
         let Some(&last) = self.applicable.get(chain).and_then(|at| at.last()) else {
             return false;
         };
-        (self.chain_breaks.get(machine)).is_some_and(|breaks| breaks.contains(&(last as usize)))
+        (self.chain_breaks.get(machine)).is_some_and(|breaks| breaks.contains(&last.index()))
     }
 
     pub(crate) fn observed(&self, id: EventId) -> bool {
@@ -65,9 +65,9 @@ impl Knowledge {
             let Place::Sequenced(chain, number) = self.ancestry.place(at) else {
                 continue;
             };
-            let last = (self.applicable.get(chain as usize)).and_then(|at| at.last());
+            let last = (self.applicable.get(chain.index())).and_then(|at| at.last());
             if last == Some(&number)
-                && let Some(machine) = self.replicas.get(chain as usize)
+                && let Some(machine) = self.replicas.get(chain.index())
             {
                 found.insert(machine.clone(), *id);
             }

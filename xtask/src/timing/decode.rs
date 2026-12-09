@@ -1,4 +1,5 @@
 use beadroll_core::id::EventId;
+use beadroll_core::journal::JournalOrder;
 use beadroll_core::json::{Object, Value};
 use beadroll_core::projection::{
     COMPACTED, Encoded, Extended, Projection, Record, decode_state, project,
@@ -174,7 +175,7 @@ fn comments(projection: &Projection, count: usize) -> Vec<Record> {
             value: Value::from(event),
             replica: machine.to_owned(),
             origin: format!("events/{machine}/{:06}.jsonl", length),
-            sequenced: true,
+            order: JournalOrder::Sequenced,
         });
         deps = vec![Value::from(id)];
     }

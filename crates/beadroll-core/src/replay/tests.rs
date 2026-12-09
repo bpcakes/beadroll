@@ -177,7 +177,7 @@ pub(crate) fn interleaved(records: &[Record], rng: &mut Rng) -> Vec<usize> {
     let mut queues: Vec<Vec<usize>> = Vec::new();
     let mut folders: Vec<&str> = Vec::new();
     for (at, record) in records.iter().enumerate() {
-        if !record.sequenced {
+        if record.order == crate::journal::JournalOrder::Attempt {
             queues.push(vec![at]);
             folders.push("");
             continue;
@@ -205,12 +205,13 @@ fn stored(records: &[Record]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..records.len()).collect();
     order.sort_by_key(|at| {
         let record = &records[*at];
-        let file = if record.sequenced {
-            String::new()
-        } else {
+        let attempt = record.order == crate::journal::JournalOrder::Attempt;
+        let file = if attempt {
             record.origin.clone()
+        } else {
+            String::new()
         };
-        (!record.sequenced, record.replica.clone(), file)
+        (attempt, record.replica.clone(), file)
     });
     order
 }
@@ -249,7 +250,10 @@ fn delivered_alike(seeds: std::ops::Range<u64>, history_kind: HistoryKind) -> Ta
         tally.records += records.len();
         let machines: BTreeSet<&str> = records.iter().map(|r| r.replica.as_str()).collect();
         tally.machines = tally.machines.max(machines.len());
-        tally.attempts += records.iter().filter(|record| !record.sequenced).count();
+        tally.attempts += records
+            .iter()
+            .filter(|record| record.order == crate::journal::JournalOrder::Attempt)
+            .count();
         let written: Vec<usize> = (0..records.len()).collect();
         let first = delivered(&records, &written);
         tally.renamed += first.renames().len();

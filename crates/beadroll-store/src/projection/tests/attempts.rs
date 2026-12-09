@@ -260,7 +260,9 @@ fn a_waiting_projection_replays_on_an_attempt_checksum_mismatch() {
         .find(|f| f.kind == JournalFile::Attempt)
         .unwrap();
     assert_eq!(FileKey::of(&path), Some(attempt.key));
-    attempt.sum.as_mut().unwrap()[0] ^= 1;
+    let mut corrupted = attempt.sum.unwrap().into_bytes();
+    corrupted[0] ^= 1;
+    attempt.sum = Some(ContentSum::from_bytes(corrupted));
     super::super::save(&ws, made, &mut cached);
     crate::testing::set_modified(&projection_path(&ws), tick);
 

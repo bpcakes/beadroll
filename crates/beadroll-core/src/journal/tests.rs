@@ -47,20 +47,11 @@ fn both_ways(records: &[Record]) -> Parts {
     for origin in origins {
         let of_file: Vec<&Record> = records.iter().filter(|r| r.origin == origin).collect();
         let replica = &of_file[0].replica;
-        let sequenced = of_file[0].sequenced;
+        let order = of_file[0].order;
         let mut text = Vec::new();
         for record in &of_file {
-            assert_eq!(record.sequenced, sequenced);
-            values.add(
-                record.value.clone(),
-                replica,
-                origin,
-                if sequenced {
-                    JournalOrder::Sequenced
-                } else {
-                    JournalOrder::Attempt
-                },
-            );
+            assert_eq!(record.order, order);
+            values.add(record.value.clone(), replica, origin, order);
             text.extend(
                 json::write(&record.value, Format::COMPACT)
                     .unwrap()
@@ -68,10 +59,9 @@ fn both_ways(records: &[Record]) -> Parts {
             );
             text.push(b'\n');
         }
-        if sequenced {
-            lines.add_segment(&text, replica, origin);
-        } else {
-            lines.add_attempt(&text, replica, origin);
+        match order {
+            JournalOrder::Sequenced => lines.add_segment(&text, replica, origin),
+            JournalOrder::Attempt => lines.add_attempt(&text, replica, origin),
         }
     }
     assert_eq!(values.heads(), lines.heads());
@@ -453,4 +443,35 @@ fn settled_problems_and_causal_past_keep_typed_event_ids_and_targets() {
     let kept_problems: Vec<Option<EventId>> =
         settled_past.invalid().iter().map(|p| p.event).collect();
     assert_eq!(kept_problems, [Some(eid(1))]);
+}
+
+#[test]
+fn same_origin_attempt_and_sequenced_records_keep_distinct_journal_orders() {
+    let eid = |n: u64| EventId::parse(&id(n)).unwrap();
+    let value = |n: u64, op: &str| parse(line(n, op, None, "{}").as_bytes()).unwrap().value;
+    let mut journal = Journal::new();
+    journal.add(
+        value(1, "init"),
+        "a",
+        "shared-origin",
+        JournalOrder::Sequenced,
+    );
+    journal.add(
+        value(2, "claim"),
+        "a",
+        "shared-origin",
+        JournalOrder::Attempt,
+    );
+    journal.add(
+        value(3, "comment"),
+        "a",
+        "shared-origin",
+        JournalOrder::Sequenced,
+    );
+    let settled = journal.settled_view();
+    assert_eq!(settled.events().len(), 3);
+    assert_eq!(
+        settled.order().get("a").map(Vec::as_slice),
+        Some(&[eid(1), eid(3)][..])
+    );
 }

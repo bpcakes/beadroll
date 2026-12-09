@@ -16,10 +16,13 @@ fn read_from_lines(records: &[Record]) -> Appended {
             data.extend(write(&record.value, Format::COMPACT).unwrap().into_bytes());
             data.push(b'\n');
         }
-        if first.sequenced {
-            appended.add_segment(&data, &first.replica, &first.origin);
-        } else {
-            appended.add_attempt(&data, &first.replica, &first.origin);
+        match first.order {
+            crate::journal::JournalOrder::Sequenced => {
+                appended.add_segment(&data, &first.replica, &first.origin);
+            }
+            crate::journal::JournalOrder::Attempt => {
+                appended.add_attempt(&data, &first.replica, &first.origin);
+            }
         }
         at += run;
     }

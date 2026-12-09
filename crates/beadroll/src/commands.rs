@@ -37,7 +37,7 @@ use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Int, Object, Value};
 use beadroll_core::op::OpName;
-use beadroll_core::state::{Issue, State, Target};
+use beadroll_core::state::{ClaimEnding, Issue, State, Target};
 use beadroll_core::text::repr_str;
 use beadroll_store::{
     Label, Workspace, normalize_path, pending_listed, read_texts, view, view_outline,
@@ -358,8 +358,9 @@ pub(crate) fn refuse_foreign_claim(issue: &Issue, me: &Label) -> Result<(), Fail
 }
 
 pub(crate) fn ended_by(issue: &Issue, me: &Label) -> bool {
-    (issue.last_ended())
-        .is_some_and(|last| me.is(&last.by) && matches!(last.how, "close" | "delete"))
+    (issue.last_ended()).is_some_and(|last| {
+        me.is(&last.by) && matches!(last.how, ClaimEnding::Close | ClaimEnding::Delete)
+    })
 }
 
 pub(crate) fn issue_line(verb: &str, id: &str, title: &str) -> String {

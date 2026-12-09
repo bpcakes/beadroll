@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::fmt;
 
 use indexmap::{IndexMap, IndexSet};
 
@@ -7,21 +8,119 @@ use crate::journal::Event;
 use crate::order::position;
 use crate::state::actor_of;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct ChainId(u32);
+
+impl ChainId {
+    pub(super) const ZERO: Self = Self(0);
+
+    pub(crate) fn from_index(n: usize) -> Self {
+        Self(position(n))
+    }
+
+    pub(super) const fn from_raw(n: u32) -> Self {
+        Self(n)
+    }
+
+    pub(super) const fn as_u32(self) -> u32 {
+        self.0
+    }
+
+    pub(crate) const fn index(self) -> usize {
+        self.0 as usize
+    }
+
+    fn offset_from(self, base: ChainId) -> Option<usize> {
+        self.0.checked_sub(base.0).map(|n| n as usize)
+    }
+
+    fn plus(self, offset: usize) -> Self {
+        Self(self.0.saturating_add(position(offset)))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct ChainPos(u32);
+
+impl ChainPos {
+    pub(super) const ZERO: Self = Self(0);
+
+    pub(crate) fn from_index(n: usize) -> Self {
+        Self(position(n))
+    }
+
+    pub(crate) const fn from_raw(n: u32) -> Self {
+        Self(n)
+    }
+
+    pub(super) const fn as_u32(self) -> u32 {
+        self.0
+    }
+
+    pub(crate) const fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+impl fmt::Display for ChainPos {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct SetId(u32);
+
+impl SetId {
+    const UNOBSERVED: Self = Self(u32::MAX);
+
+    fn from_index(n: usize) -> Self {
+        Self(position(n))
+    }
+
+    const fn from_raw(n: u32) -> Self {
+        Self(n)
+    }
+
+    const fn as_u32(self) -> u32 {
+        self.0
+    }
+
+    const fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct EventIndex(u32);
+
+impl EventIndex {
+    pub(crate) const ZERO: Self = Self(0);
+
+    pub(crate) fn from_index(n: usize) -> Self {
+        Self(position(n))
+    }
+
+    pub(crate) const fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Place {
     Nowhere,
-    Sequenced(u32, u32),
-    Linked(u32, u32),
+    Sequenced(ChainId, ChainPos),
+    Linked(ChainId, ChainPos),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Clock {
-    set: u32,
+    set: SetId,
     start: usize,
 }
 
 const UNOBSERVED: Clock = Clock {
-    set: u32::MAX,
+    set: SetId::UNOBSERVED,
     start: usize::MAX,
 };
 
@@ -29,17 +128,17 @@ const GROWTH: usize = 1 << 12;
 
 #[derive(Clone, Copy)]
 struct Seen<'a> {
-    chains: &'a [u32],
-    positions: &'a [u32],
+    chains: &'a [ChainId],
+    positions: &'a [ChainPos],
 }
 
 impl Seen<'_> {
-    fn reached(self, chain: u32) -> Option<u32> {
+    fn reached(self, chain: ChainId) -> Option<ChainPos> {
         let at = self.chains.binary_search(&chain).ok()?;
         self.positions.get(at).copied()
     }
 
-    fn entries(self) -> impl Iterator<Item = (u32, u32)> {
+    fn entries(self) -> impl Iterator<Item = (ChainId, ChainPos)> {
         self.chains
             .iter()
             .copied()
@@ -51,11 +150,11 @@ impl Seen<'_> {
 pub(crate) struct Ancestry {
     places: Vec<Place>,
     clocks: Vec<Clock>,
-    sets: IndexSet<Box<[u32]>>,
-    positions: Vec<u32>,
-    sequenced: u32,
+    sets: IndexSet<Box<[ChainId]>>,
+    positions: Vec<ChainPos>,
+    sequenced: ChainId,
     lengths: Vec<u32>,
-    last: HashMap<String, u32>,
+    last: HashMap<String, ChainId>,
 }
 
 impl Ancestry {
@@ -68,7 +167,7 @@ impl Ancestry {
     }
 
     fn read(&self, clock: Clock) -> Seen<'_> {
-        let chains = (self.sets.get_index(clock.set as usize)).map_or(&[][..], |set| &set[..]);
+        let chains = (self.sets.get_index(clock.set.index())).map_or(&[][..], |set| &set[..]);
         let end = clock.start.saturating_add(chains.len());
         match self.positions.get(clock.start..end) {
             Some(positions) => Seen { chains, positions },
@@ -85,7 +184,7 @@ impl Ancestry {
             .is_some_and(|clock| *clock != UNOBSERVED)
     }
 
-    fn reached(&self, at: usize, chain: u32) -> Option<u32> {
+    fn reached(&self, at: usize, chain: ChainId) -> Option<ChainPos> {
         self.clock(at).reached(chain)
     }
 
@@ -100,13 +199,13 @@ impl Ancestry {
 
     pub(crate) fn gather(
         &self,
-        causes: &[u32],
-        out: &mut Vec<(u32, u32)>,
-        spare: &mut Vec<(u32, u32)>,
+        causes: &[EventIndex],
+        out: &mut Vec<(ChainId, ChainPos)>,
+        spare: &mut Vec<(ChainId, ChainPos)>,
     ) {
         out.clear();
         let mut observed = (causes.iter())
-            .map(|cause| *cause as usize)
+            .map(|cause| cause.index())
             .filter(|cause| self.observed(*cause));
         let Some(first) = observed.next() else {
             return;
@@ -126,8 +225,8 @@ impl Ancestry {
     pub(crate) fn record(
         &mut self,
         at: usize,
-        clock: &[(u32, u32)],
-        causes: &[u32],
+        clock: &[(ChainId, ChainPos)],
+        causes: &[EventIndex],
         replica: &str,
     ) {
         let same = self
@@ -161,18 +260,17 @@ impl Ancestry {
             Some(chain) => chain,
             None => {
                 self.lengths.push(0);
-                self.sequenced
-                    .saturating_add(position(self.lengths.len().saturating_sub(1)))
+                self.sequenced.plus(self.lengths.len().saturating_sub(1))
             }
         };
         let Some(length) = chain
-            .checked_sub(self.sequenced)
-            .and_then(|n| self.lengths.get_mut(n as usize))
+            .offset_from(self.sequenced)
+            .and_then(|n| self.lengths.get_mut(n))
         else {
             return;
         };
         if let Some(place) = self.places.get_mut(at) {
-            *place = Place::Linked(chain, *length);
+            *place = Place::Linked(chain, ChainPos::from_raw(*length));
         }
         *length = length.saturating_add(1);
         match self.last.get_mut(replica) {
@@ -183,22 +281,22 @@ impl Ancestry {
         }
     }
 
-    fn recorded(&self, causes: &[u32]) -> impl Iterator<Item = Clock> {
+    fn recorded(&self, causes: &[EventIndex]) -> impl Iterator<Item = Clock> {
         (causes.iter())
-            .filter_map(|cause| self.clocks.get(*cause as usize).copied())
+            .filter_map(|cause| self.clocks.get(cause.index()).copied())
             .filter(|clock| *clock != UNOBSERVED)
     }
 
-    fn set_of(&mut self, clock: &[(u32, u32)], causes: &[u32]) -> u32 {
+    fn set_of(&mut self, clock: &[(ChainId, ChainPos)], causes: &[EventIndex]) -> SetId {
         let chains = clock.iter().map(|(chain, _)| *chain);
         let known = self.recorded(causes).map(|cause| cause.set).find(|set| {
-            (self.sets.get_index(*set as usize))
+            (self.sets.get_index(set.index()))
                 .is_some_and(|set| set.iter().copied().eq(chains.clone()))
         });
-        known.unwrap_or_else(|| position(self.sets.insert_full(chains.collect()).0))
+        known.unwrap_or_else(|| SetId::from_index(self.sets.insert_full(chains.collect()).0))
     }
 
-    fn append(&mut self, clock: &[(u32, u32)]) -> usize {
+    fn append(&mut self, clock: &[(ChainId, ChainPos)]) -> usize {
         let start = self.positions.len();
         if self.positions.capacity() - start < clock.len() {
             let more = clock.len().max(start / 8).max(GROWTH);
@@ -209,17 +307,17 @@ impl Ancestry {
         start
     }
 
-    fn extends(&self, clock: &[(u32, u32)], chain: u32) -> bool {
+    fn extends(&self, clock: &[(ChainId, ChainPos)], chain: ChainId) -> bool {
         let length = chain
-            .checked_sub(self.sequenced)
-            .and_then(|n| self.lengths.get(n as usize))
+            .offset_from(self.sequenced)
+            .and_then(|n| self.lengths.get(n))
             .copied()
             .unwrap_or(0);
-        length > 0 && reached(clock, chain) == Some(length - 1)
+        length > 0 && reached(clock, chain) == Some(ChainPos::from_raw(length - 1))
     }
 }
 
-pub(crate) fn reached(clock: &[(u32, u32)], chain: u32) -> Option<u32> {
+pub(crate) fn reached(clock: &[(ChainId, ChainPos)], chain: ChainId) -> Option<ChainPos> {
     clock
         .binary_search_by_key(&chain, |(c, _)| *c)
         .ok()
@@ -227,7 +325,11 @@ pub(crate) fn reached(clock: &[(u32, u32)], chain: u32) -> Option<u32> {
         .map(|(_, position)| *position)
 }
 
-fn merge(clock: &mut Vec<(u32, u32)>, other: Seen<'_>, spare: &mut Vec<(u32, u32)>) {
+fn merge(
+    clock: &mut Vec<(ChainId, ChainPos)>,
+    other: Seen<'_>,
+    spare: &mut Vec<(ChainId, ChainPos)>,
+) {
     spare.clear();
     let (mut mine, mut theirs) = (clock.iter().copied().peekable(), other.entries().peekable());
     loop {
@@ -260,7 +362,7 @@ fn merge(clock: &mut Vec<(u32, u32)>, other: Seen<'_>, spare: &mut Vec<(u32, u32
     std::mem::swap(clock, spare);
 }
 
-pub(crate) fn raise(clock: &mut Vec<(u32, u32)>, chain: u32, position: u32) {
+pub(crate) fn raise(clock: &mut Vec<(ChainId, ChainPos)>, chain: ChainId, position: ChainPos) {
     match clock.binary_search_by_key(&chain, |(c, _)| *c) {
         Ok(at) => {
             if let Some(entry) = clock.get_mut(at) {
@@ -275,7 +377,7 @@ pub(crate) fn raise(clock: &mut Vec<(u32, u32)>, chain: u32, position: u32) {
 pub(crate) struct Knowledge {
     pub(crate) events: IndexMap<EventId, Event>,
     pub(crate) replicas: Vec<String>,
-    pub(crate) applicable: Vec<Vec<u32>>,
+    pub(crate) applicable: Vec<Vec<ChainPos>>,
     pub(crate) ancestry: Ancestry,
     pub(crate) chain_breaks: IndexMap<String, Vec<usize>>,
 }
@@ -295,11 +397,12 @@ impl Knowledge {
                 let Some(at) = events.get_index_of(id) else {
                     continue;
                 };
+                let position = ChainPos::from_index(number);
                 if let Some(place) = places.get_mut(at) {
-                    *place = Place::Sequenced(position(replica), position(number));
+                    *place = Place::Sequenced(ChainId::from_index(replica), position);
                 }
                 if !placeholder(at) {
-                    positions.push(position(number));
+                    positions.push(position);
                 }
             }
             applicable.push(positions);
@@ -309,7 +412,7 @@ impl Knowledge {
             clocks: vec![UNOBSERVED; events.len()],
             sets: IndexSet::new(),
             positions: Vec::new(),
-            sequenced: position(replicas.len()),
+            sequenced: ChainId::from_index(replicas.len()),
             lengths: Vec::new(),
             last: HashMap::new(),
         };
@@ -349,7 +452,7 @@ impl Knowledge {
     #[cfg(test)]
     pub(crate) fn record_of(&self, at: usize) -> Option<String> {
         let (id, event) = self.events.get_index(at)?;
-        let seen: Vec<(u32, u32)> = self.ancestry.clock(at).entries().collect();
+        let seen: Vec<(ChainId, ChainPos)> = self.ancestry.clock(at).entries().collect();
         Some(format!(
             "{id} {:?} {} {:?} {:?} {seen:?}",
             event.deps(),

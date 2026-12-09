@@ -169,7 +169,7 @@ fn extension(shape: Shape, issues: usize) -> Result<(Projection, Vec<Record>), F
             value,
             replica: MACHINE.to_owned(),
             origin: String::new(),
-            sequenced: true,
+            order: JournalOrder::Sequenced,
         })
         .collect();
     Ok((seed, records))

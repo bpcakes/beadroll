@@ -123,7 +123,7 @@ impl History {
                 value: value.clone(),
                 replica: MACHINE.to_owned(),
                 origin: String::new(),
-                sequenced: true,
+                order: JournalOrder::Sequenced,
             })
             .collect()
     }

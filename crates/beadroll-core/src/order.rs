@@ -3,6 +3,7 @@ use std::collections::{BTreeSet, BinaryHeap};
 
 use crate::id::EventId;
 use crate::journal::{Event, SettledJournal};
+use crate::state::EventIndex;
 
 pub fn effective_deps(journal: SettledJournal<'_>, id: EventId) -> Option<Vec<EventId>> {
     journal.event(id).map(|event| settled_deps(journal, event))
@@ -53,7 +54,7 @@ pub(crate) struct Order {
 
 struct Lists {
     starts: Vec<usize>,
-    items: Vec<u32>,
+    items: Vec<EventIndex>,
 }
 
 pub(crate) fn position(n: usize) -> u32 {
@@ -61,7 +62,7 @@ pub(crate) fn position(n: usize) -> u32 {
 }
 
 impl Lists {
-    fn get(&self, at: usize) -> &[u32] {
+    fn get(&self, at: usize) -> &[EventIndex] {
         let start = self.starts.get(at).copied().unwrap_or(0);
         let end = self.starts.get(at + 1).copied().unwrap_or(start);
         self.items.get(start..end).unwrap_or_default()
@@ -71,7 +72,7 @@ impl Lists {
         let count = self.starts.len().saturating_sub(1);
         let mut starts = vec![0usize; count + 1];
         for item in &self.items {
-            if let Some(slot) = starts.get_mut(*item as usize + 1) {
+            if let Some(slot) = starts.get_mut(item.index() + 1) {
                 *slot += 1;
             }
         }
@@ -81,14 +82,14 @@ impl Lists {
                 *slot += before;
             }
         }
-        let mut items = vec![0u32; self.items.len()];
+        let mut items = vec![EventIndex::ZERO; self.items.len()];
         let mut filled = starts.clone();
         for at in 0..count {
             for item in self.get(at) {
-                if let Some(slot) = filled.get_mut(*item as usize)
+                if let Some(slot) = filled.get_mut(item.index())
                     && let Some(entry) = items.get_mut(*slot)
                 {
-                    *entry = position(at);
+                    *entry = EventIndex::from_index(at);
                     *slot += 1;
                 }
             }
@@ -105,7 +106,7 @@ impl Order {
         };
     }
 
-    pub(crate) fn causes(&self, at: usize) -> &[u32] {
+    pub(crate) fn causes(&self, at: usize) -> &[EventIndex] {
         self.causes.get(at)
     }
 
@@ -144,7 +145,7 @@ impl Order {
                 *count = i64::try_from(deps.len()).unwrap_or(i64::MAX);
             }
             let held = deps.iter().filter_map(|dep| events.get_index_of(dep));
-            causes.items.extend(held.map(position));
+            causes.items.extend(held.map(EventIndex::from_index));
             if deps.is_empty() {
                 ready.push(Reverse((event.id(), index)));
             }
@@ -160,7 +161,7 @@ impl Order {
                     *flag = true;
                 }
                 for &child in dependents.get(index) {
-                    let child = child as usize;
+                    let child = child.index();
                     let Some(count) = waiting.get_mut(child) else {
                         continue;
                     };

@@ -39,7 +39,7 @@ pub(crate) struct Rest {
 pub(crate) struct Source {
     pub(crate) replica: Arc<str>,
     pub(crate) origin: Arc<str>,
-    pub(crate) sequenced: bool,
+    pub(crate) order: JournalOrder,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -58,7 +58,7 @@ static TAKEN: LazyLock<Rest> = LazyLock::new(|| Rest {
     source: Arc::new(Source {
         replica: Arc::from(""),
         origin: Arc::from(""),
-        sequenced: false,
+        order: JournalOrder::Attempt,
     }),
     counter: 0,
 });

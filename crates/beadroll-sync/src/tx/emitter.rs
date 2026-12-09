@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use beadroll_core::event::{FORMAT, MAX_NESTING, event_problem, payload_problem, write_problem};
 use beadroll_core::id::EventId;
+use beadroll_core::journal::JournalOrder;
 use beadroll_core::json::{Fields, Object, Value};
 use beadroll_core::op::OpName;
 use beadroll_core::projection::Record;
@@ -86,7 +87,11 @@ impl Emitter<'_> {
         {
             parent_problem(known, self.created, op, &data)?;
         }
-        let sequenced = !OWNERSHIP.contains(&op) && self.route == Route::Journal;
+        let (order, lane) = if !OWNERSHIP.contains(&op) && self.route == Route::Journal {
+            (JournalOrder::Sequenced, Route::Journal)
+        } else {
+            (JournalOrder::Attempt, Route::Attempt)
+        };
         let parent = (names_parent(op, &data))
             .then(|| {
                 data.get("parent")
@@ -94,11 +99,6 @@ impl Emitter<'_> {
                     .and_then(EventId::parse)
             })
             .flatten();
-        let lane = if sequenced {
-            Route::Journal
-        } else {
-            Route::Attempt
-        };
         if !self.heads.admits(lane) {
             return Err(Error::Validation(
                 "a record of the journal must come before this command's ownership attempt: \
@@ -108,8 +108,8 @@ impl Emitter<'_> {
         }
         let heads = self.heads.ids();
         let parent = parent.filter(|parent| !heads.contains(parent));
-        let predecessor =
-            (*self.predecessor).filter(|predecessor| sequenced && parent != Some(*predecessor));
+        let predecessor = (*self.predecessor)
+            .filter(|predecessor| order == JournalOrder::Sequenced && parent != Some(*predecessor));
         let id = event_id.unwrap_or_else(|| self.mint()).into_id();
         let emitted =
             EventId::parse(&id).ok_or_else(|| Error::Validation("id is not a UUID".to_owned()))?;
@@ -148,7 +148,7 @@ impl Emitter<'_> {
         if !self.writable {
             return Err(Error::Validation("text is not valid UTF-8".to_owned()));
         }
-        if !sequenced {
+        if order == JournalOrder::Attempt {
             self.ownership.push(event.clone());
         }
         self.heads.emitted(emitted, lane);
@@ -156,12 +156,15 @@ impl Emitter<'_> {
             value: event,
             replica: self.replica.to_owned(),
             origin: String::new(),
-            sequenced,
+            order,
         });
-        if sequenced && self.predecessor.take().is_some() {
+        if order == JournalOrder::Sequenced && self.predecessor.take().is_some() {
             *self.waits |= self.predecessor_waits;
         }
-        if op == OpName::Create && !*self.waits && !(self.broken && sequenced) {
+        if op == OpName::Create
+            && !*self.waits
+            && !(self.broken && order == JournalOrder::Sequenced)
+        {
             self.created.insert(emitted, self.emitted.len() - 1);
         }
         Ok(emitted)

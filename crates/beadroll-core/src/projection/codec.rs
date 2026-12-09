@@ -5,7 +5,7 @@ use crate::id::EventId;
 use crate::json::{Int, Object, Value};
 use crate::op::OpName;
 use crate::order::position;
-use crate::state::Target;
+use crate::state::{ContentSum, Target};
 
 pub(crate) const NESTING: usize = 512 + 8;
 
@@ -214,8 +214,8 @@ impl Writer {
         self.out.extend_from_slice(&id.as_u128().to_be_bytes());
     }
 
-    pub(crate) fn sixteen(&mut self, bytes: &[u8; 16]) {
-        self.out.extend_from_slice(bytes);
+    pub(crate) fn content_sum(&mut self, sum: ContentSum) {
+        self.out.extend_from_slice(sum.as_bytes());
     }
 
     pub(crate) fn ids<'a>(&mut self, ids: impl ExactSizeIterator<Item = &'a EventId>) {
@@ -528,9 +528,9 @@ impl<'a, I> Reader<'a, I> {
         Ok(EventId::from_u128(u128::from_be_bytes(bytes)))
     }
 
-    pub(crate) fn sixteen(&mut self) -> Result<[u8; 16], Unreadable> {
-        let bytes = self.take(16)?;
-        <[u8; 16]>::try_from(bytes).map_err(|_| Unreadable("a sum"))
+    pub(crate) fn content_sum(&mut self) -> Result<ContentSum, Unreadable> {
+        let bytes: [u8; 16] = self.take(16)?.try_into().map_err(|_| Unreadable("a sum"))?;
+        Ok(ContentSum::from_bytes(bytes))
     }
 
     pub(crate) fn ids(&mut self) -> Result<Vec<EventId>, Unreadable> {

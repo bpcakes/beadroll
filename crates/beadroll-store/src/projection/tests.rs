@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Object, Value};
+use beadroll_core::projection::{ContentSum, TextsGeneration};
 use beadroll_core::replay::replay;
 use beadroll_core::state::{Issue, State};
 use beadroll_test_support::events::Event;
@@ -186,15 +187,15 @@ fn an_identity_of_the_projections_own_tick_is_read_against_its_sum() {
     let made = |sum| Made {
         build: "this build".to_owned(),
         files: vec![held(sum)],
-        texts: [0; 16],
+        texts: TextsGeneration::ZERO,
     };
     let now = [held(None)];
-    let sum = Some([9; 16]);
+    let sum = Some(ContentSum::from_bytes([9; 16]));
     assert!(same(&made(sum), &now, &[], 101), "settled: nothing to read");
     assert_eq!(grown(&made(sum), &now, 101).unwrap().len(), 0);
     assert!(!same(&made(sum), &now, &[], 100), "of its own tick");
     let tails = grown(&made(sum), &now, 100).unwrap();
-    let read: Vec<(&str, u64, Option<[u8; 16]>)> = (tails.iter())
+    let read: Vec<(&str, u64, Option<ContentSum>)> = (tails.iter())
         .map(|tail| (tail.path.as_str(), tail.from, tail.sum))
         .collect();
     assert_eq!(read, [(path.as_str(), 40, sum)], "read whole, against it");
@@ -216,7 +217,10 @@ fn an_attempt_of_the_projections_own_tick_is_read_against_its_sum() {
     let was = |sum| Held { sum, ..now.clone() };
     let summed = was(Some(content_sum(&bytes)));
     assert_eq!(resummed(&ws, &path, &summed, &now), Some(summed.clone()));
-    assert_eq!(resummed(&ws, &path, &was(Some([0; 16])), &now), None);
+    assert_eq!(
+        resummed(&ws, &path, &was(Some(ContentSum::ZERO)), &now),
+        None
+    );
     assert_eq!(resummed(&ws, &path, &was(None), &now), None);
     let listed = Held {
         key: now.key.up_to(now.key.len() + 1),

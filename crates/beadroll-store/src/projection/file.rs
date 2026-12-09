@@ -2,7 +2,7 @@ use std::fs::File;
 use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::Path;
 
-use beadroll_core::projection::{ENCODING, Encoded, Projection, sum};
+use beadroll_core::projection::{ContentSum, ENCODING, Encoded, Projection, TextsGeneration, sum};
 
 use crate::memo::FileKey;
 use crate::projection::JournalFile;
@@ -18,7 +18,7 @@ pub(super) struct Held {
     pub(super) path: String,
     pub(super) key: FileKey,
     pub(super) kind: JournalFile,
-    pub(super) sum: Option<[u8; 16]>,
+    pub(super) sum: Option<ContentSum>,
 }
 
 impl Held {
@@ -31,7 +31,7 @@ impl Held {
 pub(super) struct Made {
     pub(super) build: String,
     pub(super) files: Vec<Held>,
-    pub(super) texts: [u8; 16],
+    pub(super) texts: TextsGeneration,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -59,7 +59,7 @@ pub(super) struct Stored {
     file: File,
     index_at: u64,
     index_len: usize,
-    index_sum: [u8; 16],
+    index_sum: ContentSum,
 }
 
 impl Stored {
@@ -98,7 +98,11 @@ pub(super) fn read(path: &Path) -> Option<Stored> {
         return None;
     }
     let (made_len, state_len, index_len) = (at.number()?, at.number()?, at.number()?);
-    let [made_sum, state_sum, index_sum]: [[u8; 16]; 3] = [at.take()?, at.take()?, at.take()?];
+    let [made_sum, state_sum, index_sum] = [
+        ContentSum::from_bytes(at.take()?),
+        ContentSum::from_bytes(at.take()?),
+        ContentSum::from_bytes(at.take()?),
+    ];
     let index_at = (HEADER as u64)
         .checked_add(made_len)?
         .checked_add(state_len)?;
@@ -147,7 +151,7 @@ pub(super) fn head(made: &Made, encoded: &Encoded, catch_up: CatchUp) -> Vec<u8>
         out.extend_from_slice(&(part.len() as u64).to_le_bytes());
     }
     for part in [&made, &encoded.state, &encoded.index] {
-        out.extend_from_slice(&sum(part));
+        out.extend_from_slice(sum(part).as_bytes());
     }
     out.extend_from_slice(&made);
     out
@@ -171,13 +175,13 @@ fn made_bytes(made: &Made) -> Vec<u8> {
         match held.sum {
             Some(sum) => {
                 out.push(1);
-                out.extend_from_slice(&sum);
+                out.extend_from_slice(sum.as_bytes());
             }
             None => out.push(0),
         }
         out.extend_from_slice(&held.key.bytes());
     }
-    out.extend_from_slice(&made.texts);
+    out.extend_from_slice(made.texts.as_bytes());
     out
 }
 
@@ -195,7 +199,7 @@ fn unmade(bytes: &[u8]) -> Option<Made> {
         };
         let sum = match at.take::<1>()? {
             [0] => None,
-            [1] => Some(at.take::<16>()?),
+            [1] => Some(ContentSum::from_bytes(at.take::<16>()?)),
             _ => return None,
         };
         let key = FileKey::from_bytes(at.take()?);
@@ -206,7 +210,7 @@ fn unmade(bytes: &[u8]) -> Option<Made> {
             sum,
         });
     }
-    let texts = at.take::<16>()?;
+    let texts = TextsGeneration::from_bytes(at.take::<16>()?);
     (at.1 == bytes.len()).then_some(Made {
         build,
         files,

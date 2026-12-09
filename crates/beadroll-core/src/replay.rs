@@ -11,7 +11,8 @@ use crate::json::Value;
 use crate::op::Op;
 use crate::order::Order;
 use crate::state::{
-    Integrity, KeySpace, Knowledge, Place, State, Target, actor_label, raise, reached,
+    ChainId, ChainPos, EventIndex, Integrity, KeySpace, Knowledge, Place, State, Target,
+    actor_label, raise, reached,
 };
 use crate::time::event_time;
 
@@ -173,14 +174,14 @@ fn observe(
 
 #[derive(Default)]
 pub(crate) struct Room {
-    clock: Vec<(u32, u32)>,
-    spare: Vec<(u32, u32)>,
+    clock: Vec<(ChainId, ChainPos)>,
+    spare: Vec<(ChainId, ChainPos)>,
 }
 
 pub(crate) fn observe_one(
     k: &mut Knowledge,
     at: usize,
-    causes: &[u32],
+    causes: &[EventIndex],
     what: &Rest,
     doubled: Contents,
     room: &mut Room,
@@ -197,19 +198,21 @@ pub(crate) fn observe_one(
     ancestry.gather(causes, clock, spare);
     if let Place::Sequenced(chain, number) = ancestry.place(at) {
         let positions = applicable
-            .get(chain as usize)
+            .get(chain.index())
             .map(Vec::as_slice)
             .unwrap_or_default();
         let before = positions.partition_point(|position| *position < number);
-        let predecessor = (before.checked_sub(1))
+        let broke = (before.checked_sub(1))
             .and_then(|before| positions.get(before))
-            .map_or(-1, |position| i64::from(*position));
-        if reached(clock, chain).map_or(-1, i64::from) < predecessor {
-            let name = replicas.get(chain as usize).cloned().unwrap_or_default();
+            .is_some_and(|&predecessor| {
+                reached(clock, chain).is_none_or(|seen| seen < predecessor)
+            });
+        if broke {
+            let name = replicas.get(chain.index()).cloned().unwrap_or_default();
             chain_breaks
                 .entry(name.clone())
                 .or_default()
-                .push(number as usize);
+                .push(number.index());
             ancestry.record(at, clock, causes, replica);
             return (!matches!(what.op, Op::Quarantined | Op::Invalid)).then(|| {
                 format!(

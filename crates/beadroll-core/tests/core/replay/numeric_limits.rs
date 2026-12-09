@@ -72,7 +72,7 @@ fn exhausted_reclaim_reports_integrity_without_changing_the_issue() {
             value: events[4].clone(),
             replica: "a".into(),
             origin: "native".into(),
-            sequenced: true,
+            order: beadroll_core::journal::JournalOrder::Sequenced,
         }])
         .apply()
         .unwrap()
@@ -132,7 +132,7 @@ fn exhausted_takeover_keeps_the_owner_and_does_not_silence_its_release() {
                 .last()
                 .unwrap()
                 .how,
-            "release"
+            beadroll_core::state::ClaimEnding::Release
         );
         assert_eq!(released.integrity().len(), 1);
     }
@@ -174,7 +174,7 @@ fn exhaustion_retry_keeps_a_missing_takeover_target_unsettled() {
                 value: arrived,
                 replica: "a".into(),
                 origin: "native".into(),
-                sequenced: true,
+                order: beadroll_core::journal::JournalOrder::Sequenced,
             }])
             .apply()
             .unwrap(),

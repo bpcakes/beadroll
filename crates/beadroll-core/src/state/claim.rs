@@ -40,12 +40,51 @@ impl Claim {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ClaimEnding {
+    Takeover,
+    Release,
+    Close,
+    Reopen,
+    Delete,
+}
+
+impl ClaimEnding {
+    pub const ALL: [ClaimEnding; 5] = [
+        ClaimEnding::Takeover,
+        ClaimEnding::Release,
+        ClaimEnding::Close,
+        ClaimEnding::Reopen,
+        ClaimEnding::Delete,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ClaimEnding::Takeover => "takeover",
+            ClaimEnding::Release => "release",
+            ClaimEnding::Close => "close",
+            ClaimEnding::Reopen => "reopen",
+            ClaimEnding::Delete => "delete",
+        }
+    }
+
+    pub(crate) const fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl std::fmt::Display for ClaimEnding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct EndedClaim {
     pub claim: Claim,
     pub ending: EventId,
     pub ended_by: Arc<str>,
-    pub how: &'static str,
+    pub how: ClaimEnding,
     pub reason: Option<String>,
 }
 
@@ -67,7 +106,7 @@ impl EndedClaim {
         Fields::from_object(self.claim.to_value())
             .with("ended", self.ended())
             .with("ended_by", &*self.ended_by)
-            .with("how", self.how)
+            .with("how", self.how.as_str())
             .with_some("reason", self.reason.as_deref())
             .into_object()
     }
@@ -76,7 +115,7 @@ impl EndedClaim {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ended {
     pub by: Arc<str>,
-    pub how: &'static str,
+    pub how: ClaimEnding,
 }
 
 #[derive(Clone, Debug, PartialEq)]
