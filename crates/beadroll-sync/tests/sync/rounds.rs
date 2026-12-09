@@ -305,7 +305,7 @@ fn a_damaged_claim_publish_rebuilds_without_a_spurious_fence_commit() {
     );
     assert!(met.is_some(), "claim reached publish.before");
     assert_eq!(result.expect("rebuilt claim succeeds"), Mode::Online);
-    assert!(pending_files(&ws).is_empty());
+    assert!(pending_files(&ws).unwrap().is_empty());
     assert!(glob_ending(&ws.dir.join("pending"), ".command").is_empty());
     let added = git(
         [
@@ -365,7 +365,10 @@ fn a_second_damaged_claim_leaves_no_orphan_pending_attempt() {
         matches!(result, Err(Error::SyncRepoDamaged(_))),
         "{result:?}"
     );
-    assert!(pending_files(&ws).is_empty(), "no orphan pending attempt");
+    assert!(
+        pending_files(&ws).unwrap().is_empty(),
+        "no orphan pending attempt"
+    );
     assert!(
         glob_ending(&ws.dir.join("pending"), ".command").is_empty(),
         "no orphan receipt"

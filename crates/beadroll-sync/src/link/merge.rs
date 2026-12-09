@@ -214,6 +214,7 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
         };
         let own = replica_id(&self.link.ws.settings).map_err(|e| plain(e.into()))?;
         let pending: HashMap<String, PathBuf> = pending_files(self.link.ws)
+            .map_err(|e| plain(e.into()))?
             .into_iter()
             .map(|path| (stem(&path), path))
             .collect();

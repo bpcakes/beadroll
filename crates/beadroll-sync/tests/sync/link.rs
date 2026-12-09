@@ -189,7 +189,7 @@ exec @git@ "$@"
     assert_eq!(mode, beadroll_sync::Mode::Online);
     assert!(ws.committed(), "accepted claim recorded locally");
     assert!(!ws.wrote(), "accepted claim is already published");
-    assert!(beadroll_store::pending_files(&ws).is_empty());
+    assert!(beadroll_store::pending_files(&ws).unwrap().is_empty());
     assert!(a.show(&key).get("claim").is_some());
     b.bead(["sync"]);
     assert_eq!(a.export(), b.export());

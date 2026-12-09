@@ -107,7 +107,7 @@ fn written<T, E: From<Error>>(
         }
         if sequenced || !prepared.ownership.is_empty() {
             ws.set_wrote(PublicationState::Unpublished);
-            retire_actor_receipts(&receipts);
+            retire_actor_receipts(&receipts)?;
         }
         out.keep(retained);
         Ok((result, applied))

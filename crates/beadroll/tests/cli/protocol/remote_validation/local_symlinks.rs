@@ -1,6 +1,6 @@
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 
-use beadroll_test_support::{Machine, RestoreMode, code, skipped_as_root};
+use beadroll_test_support::{Machine, RestoreMode, code, git, path_text, skipped_as_root};
 
 use super::fixture::{error_message, set_up};
 
@@ -276,5 +276,113 @@ fn symlinked_canonical_segment_is_rejected_before_tail_repair_or_publish() {
     assert_eq!(
         sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
         tip_before
+    );
+}
+
+#[test]
+fn symlinked_pending_directory_blocks_workspace_adoption() {
+    let sandbox = crate::sandbox();
+    let _a = set_up(&sandbox);
+    let moved = sandbox.root().join("moved.git");
+    git(
+        [
+            "clone",
+            "-q",
+            "--mirror",
+            path_text(sandbox.origin()),
+            path_text(&moved),
+        ],
+        None,
+    );
+    let b = Machine::new(&sandbox, "adopt-pending-link");
+    git(
+        ["remote", "set-url", "origin", path_text(&moved)],
+        Some(b.checkout()),
+    );
+    let derived_id = b.bead(["info"]).unwrap()["workspace"]
+        .as_str()
+        .expect("derived workspace id")
+        .to_owned();
+    let derived_dir = b.home().join(&derived_id);
+    std::fs::create_dir_all(&derived_dir).unwrap();
+
+    let outside = sandbox.root().join("outside-adopt-pending");
+    std::fs::create_dir(&outside).unwrap();
+    let keep = outside.join("outstanding.json");
+    std::fs::write(&keep, b"pending attempt\n").unwrap();
+    let pending = derived_dir.join("pending");
+    symlink(&outside, &pending).unwrap();
+
+    let failed = b.run(["sync", "--json"]);
+    assert_eq!(code(&failed), "IO", "{}", failed.stderr);
+    let message = error_message(&failed);
+    assert!(message.contains("not symbolic links"), "{message}");
+    assert!(
+        !b.home().join("moved.json").exists(),
+        "symlinked pending/ must not authorize workspace adoption"
+    );
+    assert_eq!(std::fs::read(&keep).unwrap(), b"pending attempt\n");
+
+    std::fs::remove_file(&pending).unwrap();
+    b.bead(["sync"]);
+    assert!(
+        b.home().join("moved.json").exists(),
+        "removing the symlink allows adoption to proceed"
+    );
+}
+
+#[test]
+fn readonly_pending_directory_refuses_receipt_retirement_before_appending() {
+    if skipped_as_root("chmod 0500 on pending/ does not block unlinking as root") {
+        return;
+    }
+    let sandbox = crate::sandbox();
+    let a = set_up(&sandbox);
+    let key = a.bead(["list", "--all"]).unwrap()["issues"][0]["id"]
+        .as_str()
+        .expect("an issue key")
+        .to_owned();
+
+    let crashed = a
+        .cmd(["claim", &key, "--json"])
+        .env("BEAD_FAILPOINTS", "ownership.after-publish-ok=exit(99)")
+        .run();
+    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
+
+    let pending = a.store().join("pending");
+    let receipts_before: Vec<_> = std::fs::read_dir(&pending)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("command"))
+        .collect();
+    assert!(
+        !receipts_before.is_empty(),
+        "crashed claim must leave a command receipt in pending/"
+    );
+
+    std::fs::set_permissions(&pending, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let _restore = RestoreMode(pending, 0o700);
+    let denied = a.run(["create", "should-not-append", "--offline", "--json"]);
+    assert_eq!(code(&denied), "IO", "{}", denied.stderr);
+    drop(_restore);
+
+    for receipt in &receipts_before {
+        assert!(
+            receipt.exists(),
+            "receipt must remain intact after refused retirement"
+        );
+    }
+    let listed = a.bead(["list", "--all"]).unwrap();
+    let titles: Vec<&str> = listed["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|issue| issue["title"].as_str())
+        .collect();
+    assert_eq!(
+        titles,
+        vec!["published"],
+        "failed create with read-only pending/ must not append to the local journal"
     );
 }

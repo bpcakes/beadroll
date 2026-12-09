@@ -176,7 +176,7 @@ fn a_recovered_lost_acknowledgement_records_confirmation_when_pending_is_read_on
         a.bead(["info"]).expect("info").get("unpublished").is_none(),
         "bead info must not report the confirmed claim as unpublished"
     );
-    assert_eq!(pending_files(&ws).len(), 1);
+    assert_eq!(pending_files(&ws).unwrap().len(), 1);
     assert_eq!(glob_ending(&pending, ".command").len(), 1);
 
     let retry = workspace(
@@ -197,7 +197,7 @@ fn a_recovered_lost_acknowledgement_records_confirmation_when_pending_is_read_on
             .hits("ownership.before-transaction"),
         0
     );
-    assert!(pending_files(&retry).is_empty());
+    assert!(pending_files(&retry).unwrap().is_empty());
     assert!(glob_ending(&pending, ".command").is_empty());
     b.bead(["sync"]);
     assert!(b.show(&key).get("claim").is_some());
@@ -259,7 +259,7 @@ fn a_recovered_mixed_write_clears_unpublished_when_pending_is_read_only() {
         a.bead(["info"]).expect("info").get("unpublished").is_none(),
         "bead info must see zero unpublished events once recovery saved remote counts"
     );
-    assert_eq!(pending_files(&ws).len(), 1);
+    assert_eq!(pending_files(&ws).unwrap().len(), 1);
 
     let retry = workspace(
         &a,
@@ -276,7 +276,7 @@ fn a_recovered_mixed_write_clears_unpublished_when_pending_is_read_only() {
     )
     .expect("retry recognises accepted receipt");
     assert_eq!(mode, Mode::Online);
-    assert!(pending_files(&retry).is_empty());
+    assert!(pending_files(&retry).unwrap().is_empty());
     assert!(glob_ending(&pending, ".command").is_empty());
     b.bead(["sync"]);
     assert_eq!(text(&b.show(&key)["title"]), "after");
@@ -352,7 +352,7 @@ fn a_recognised_retry_records_confirmation_when_pending_is_read_only_with_twin_a
         claim_command(&clean, &actor, &key).expect("retry cleans up once pending/ is writable"),
         Mode::Online
     );
-    assert!(pending_files(&clean).is_empty());
+    assert!(pending_files(&clean).unwrap().is_empty());
     assert!(glob_ending(&pending, ".command").is_empty());
 }
 
@@ -378,7 +378,7 @@ fn an_unreadable_receipt_still_drops_confirmed_pending_twins() {
         Code::Io
     );
     let pending = failed.dir.join("pending");
-    assert_eq!(pending_files(&failed).len(), 1);
+    assert_eq!(pending_files(&failed).unwrap().len(), 1);
     let accepted = glob_ending(&pending, ".command")[0].clone();
 
     let unreadable = pending.join("00000000-0000-7000-8000-000000000001.command");
@@ -403,7 +403,7 @@ fn an_unreadable_receipt_still_drops_confirmed_pending_twins() {
         0
     );
     assert!(
-        pending_files(&retry).is_empty(),
+        pending_files(&retry).unwrap().is_empty(),
         "verified pending .json twin must be removed even when receipt classification fails"
     );
     let shown = a.show(&key);

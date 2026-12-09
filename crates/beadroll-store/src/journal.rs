@@ -16,10 +16,10 @@ use beadroll_core::state::{KeySpace, State};
 use beadroll_git::IoError;
 
 pub use attempts::{
-    AttemptTarget, CheckedAttemptTarget, PendingLoaded, drop_unlanded, load_pending,
-    load_pending_files, load_pending_files_into, pending_dir, pending_files, pending_files_strict,
-    pending_paths, read_attempt, receipt_files, receipt_files_strict, remove, sweep_pending,
-    validated_attempt_path, write_attempt_file,
+    AttemptTarget, CheckedAttemptTarget, PendingLoaded, drop_unlanded, ensure_pending_writable,
+    load_pending, load_pending_files, load_pending_files_into, pending_dir, pending_files,
+    pending_paths, read_attempt, receipt_files, remove, sweep_pending, validated_attempt_path,
+    write_attempt_file,
 };
 pub use paths::{check_attempt_target, check_journal_destinations};
 pub use segments::{active_segment, append_events, extend_segment, repair_tail};
@@ -116,25 +116,34 @@ enum AttemptReads {
     Strict,
 }
 
-pub struct StrictJournal {
-    pub journal: Journal,
-    pub ignored_attempt_deps: BTreeSet<EventId>,
-}
-
 pub fn load_journal(ws: &Workspace) -> Result<Journal, Error> {
     let segments = segment_files(ws)?;
     ws.settings.failpoints.hit("journal.after-enumerate");
-    Ok(load_listed_with(ws, &segments, ContentSums::Skip, AttemptReads::Lenient)?.journal)
+    let mut journal = Journal::new();
+    load_listed_into(
+        ws,
+        &segments,
+        ContentSums::Skip,
+        AttemptReads::Lenient,
+        &mut journal,
+    )?;
+    Ok(journal)
 }
 
-pub fn load_journal_strict(ws: &Workspace) -> Result<StrictJournal, Error> {
+pub fn load_journal_strict_into(
+    ws: &Workspace,
+    journal: &mut Journal,
+) -> Result<BTreeSet<EventId>, Error> {
     let segments = segment_files(ws)?;
     ws.settings.failpoints.hit("journal.after-enumerate");
-    let loaded = load_listed_with(ws, &segments, ContentSums::Skip, AttemptReads::Strict)?;
-    Ok(StrictJournal {
-        journal: loaded.journal,
-        ignored_attempt_deps: loaded.ignored_attempt_deps,
-    })
+    let meta = load_listed_into(
+        ws,
+        &segments,
+        ContentSums::Skip,
+        AttemptReads::Strict,
+        journal,
+    )?;
+    Ok(meta.ignored_attempt_deps)
 }
 
 pub(crate) struct AttemptFile {
@@ -145,11 +154,18 @@ pub(crate) struct AttemptFile {
 
 pub(crate) struct Loaded {
     pub(crate) journal: Journal,
-    pub(crate) ignored_attempt_deps: BTreeSet<EventId>,
     pub(crate) whole: bool,
     pub(crate) segments: Vec<(Option<FileKey>, Option<[u8; 16]>)>,
     pub(crate) attempts: Vec<AttemptFile>,
     pub(crate) listing: (Arc<[PathBuf]>, Option<Stamp>),
+}
+
+struct LoadedMeta {
+    ignored_attempt_deps: BTreeSet<EventId>,
+    whole: bool,
+    segments: Vec<(Option<FileKey>, Option<[u8; 16]>)>,
+    attempts: Vec<AttemptFile>,
+    listing: (Arc<[PathBuf]>, Option<Stamp>),
 }
 
 pub(crate) fn load_listed(
@@ -157,16 +173,24 @@ pub(crate) fn load_listed(
     segments: &[PathBuf],
     summed: ContentSums,
 ) -> Result<Loaded, Error> {
-    load_listed_with(ws, segments, summed, AttemptReads::Lenient)
+    let mut journal = Journal::new();
+    let meta = load_listed_into(ws, segments, summed, AttemptReads::Lenient, &mut journal)?;
+    Ok(Loaded {
+        journal,
+        whole: meta.whole,
+        segments: meta.segments,
+        attempts: meta.attempts,
+        listing: meta.listing,
+    })
 }
 
-fn load_listed_with(
+fn load_listed_into(
     ws: &Workspace,
     segments: &[PathBuf],
     summed: ContentSums,
     reads: AttemptReads,
-) -> Result<Loaded, Error> {
-    let mut journal = Journal::new();
+    journal: &mut Journal,
+) -> Result<LoadedMeta, Error> {
     let mut ignored_attempt_deps = BTreeSet::new();
     let mut whole = true;
     let mut held = Vec::with_capacity(segments.len());
@@ -219,8 +243,7 @@ fn load_listed_with(
         });
     }
     journal.settle();
-    Ok(Loaded {
-        journal,
+    Ok(LoadedMeta {
         ignored_attempt_deps,
         whole,
         segments: held,

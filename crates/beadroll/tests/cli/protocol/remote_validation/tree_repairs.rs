@@ -3,8 +3,8 @@ use std::collections::BTreeSet;
 use beadroll_test_support::Machine;
 
 use super::fixture::{
-    issue_titles, planted_blobs_for, planted_machine_tree, publish_events_tree_on, raw_tree_entry,
-    raw_tree_entry_literal, set_up,
+    assert_remote_damaged_in_both_readers, issue_titles, planted_blobs_for, planted_machine_tree,
+    publish_events_tree_on, raw_tree_entry, raw_tree_entry_literal, seed_sync_repo_objects, set_up,
 };
 
 #[test]
@@ -373,4 +373,40 @@ fn blob_occupying_reserved_journal_directory_is_repaired_on_sync() {
         .map(str::to_owned)
         .collect();
     assert_eq!(own_entries, ["000001.jsonl"]);
+}
+
+#[test]
+fn non_peelable_tag_as_journal_blob_reports_remote_damaged_in_both_readers() {
+    let sandbox = crate::sandbox();
+    let existing = set_up(&sandbox);
+    let tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let tag_body = format!(
+        "object {tip}\ntype commit\ntag commit-tag\ntagger bead <bead@localhost> 0 +0000\n\nnot a blob\n"
+    );
+    let tag = sandbox.origin_plumbing(
+        &["hash-object", "-t", "tag", "--literally", "-w", "--stdin"],
+        Some(tag_body.as_bytes()),
+    );
+    let machine_tree = sandbox.origin_plumbing(
+        &["hash-object", "-t", "tree", "--literally", "-w", "--stdin"],
+        Some(&raw_tree_entry("100644", b"000001.jsonl", &tag)),
+    );
+    let tag_events = sandbox.origin_plumbing(
+        &["hash-object", "-t", "tree", "--literally", "-w", "--stdin"],
+        Some(&raw_tree_entry("40000", b"0000ab03", &machine_tree)),
+    );
+    let tag_commit = publish_events_tree_on(&sandbox, "refs/beads/journal", &tip, &tag_events);
+    let tag_root = sandbox.origin_plumbing(&["rev-parse", &format!("{tag_commit}^{{tree}}")], None);
+    seed_sync_repo_objects(
+        &sandbox,
+        &existing,
+        &[&tag, &machine_tree, &tag_events, &tag_root, &tag_commit],
+        &tag_commit,
+    );
+    assert_remote_damaged_in_both_readers(
+        &sandbox,
+        &existing,
+        "wrong-type-tag-commit-blob",
+        &format!("references tag object {tag} as a blob"),
+    );
 }

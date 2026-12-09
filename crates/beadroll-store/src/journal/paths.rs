@@ -189,14 +189,18 @@ pub(crate) fn symlink_attempt_error(path: &Path) -> Error {
     ))
 }
 
+pub(crate) fn non_regular_attempt_error(path: &Path) -> Error {
+    Error::io_message(format!(
+        "cannot use {}: expected a regular attempt file; move or remove it and try again",
+        path.display()
+    ))
+}
+
 fn check_attempt_leaf_kind(path: &Path) -> Result<(), Error> {
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_file() => Ok(()),
         Ok(meta) if meta.file_type().is_symlink() => Err(symlink_attempt_error(path)),
-        Ok(_) => Err(Error::io_message(format!(
-            "cannot use {}: expected a regular attempt file; move or remove it and try again",
-            path.display()
-        ))),
+        Ok(_) => Err(non_regular_attempt_error(path)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(IoError::at(&error, path).into()),
     }

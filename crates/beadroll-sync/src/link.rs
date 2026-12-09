@@ -307,6 +307,10 @@ impl<'a> Link<'a> {
         Ok(self.env.git(args).run()?)
     }
 
+    fn run_input(&self, args: &[&OsStr], input: Vec<u8>) -> Result<beadroll_git::Output, Error> {
+        Ok(self.env.git(args).input(input).run()?)
+    }
+
     fn damage(&self, said: &str) -> Error {
         Error::SyncRepoDamaged(format!(
             "this machine's sync repository {} is damaged; it holds nothing that is not also in \

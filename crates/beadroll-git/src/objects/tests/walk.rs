@@ -124,7 +124,8 @@ fn trees_with_dot_parent_or_slash_entry_names_are_refused() {
             );
             let root_obj = root_tree(&mut objects, &commit).unwrap();
             assert_eq!(
-                walk_tree_with_subtrees(&root_obj, |oid| objects.get(oid)).unwrap_err(),
+                walk_tree_with_subtrees(root_obj, |oid, max| objects.get_bounded(oid, max))
+                    .unwrap_err(),
                 WalkError::UnsafeEntry
             );
         }
@@ -164,10 +165,18 @@ fn deep_valid_trees_walk_iteratively_and_depth_limit_is_distinct_from_unsafe_ent
         ..TreeWalkLimits::DEFAULT
     };
     assert_eq!(
-        walk_tree_with_limits(&root_obj, depth_limit(299), |oid| objects.get(oid)).unwrap_err(),
+        walk_tree_with_limits(root_obj.clone(), depth_limit(299), |oid, max| {
+            objects.get_bounded(oid, max)
+        })
+        .unwrap_err(),
         WalkError::TooDeep
     );
-    assert!(walk_tree_with_limits(&root_obj, depth_limit(300), |oid| objects.get(oid)).is_ok());
+    assert!(
+        walk_tree_with_limits(root_obj, depth_limit(300), |oid, max| {
+            objects.get_bounded(oid, max)
+        })
+        .is_ok()
+    );
 }
 
 #[test]
@@ -205,7 +214,7 @@ fn shared_subtree_dag_is_bounded_by_entry_and_path_byte_limits() {
     );
     let root_obj = root_tree(&mut objects, &commit).unwrap();
     assert_eq!(
-        walk_tree_with_subtrees(&root_obj, |oid| objects.get(oid)).unwrap_err(),
+        walk_tree_with_subtrees(root_obj, |oid, max| objects.get_bounded(oid, max)).unwrap_err(),
         WalkError::TooLarge
     );
 
@@ -216,39 +225,42 @@ fn shared_subtree_dag_is_bounded_by_entry_and_path_byte_limits() {
         max_entries: 22,
         ..TreeWalkLimits::DEFAULT
     };
-    let listed = walk_tree_with_limits(&small_obj, exact_entries, |oid| objects.get(oid)).unwrap();
+    let listed = walk_tree_with_limits(small_obj.clone(), exact_entries, |oid, max| {
+        objects.get_bounded(oid, max)
+    })
+    .unwrap();
     assert_eq!(listed.files.len(), 8);
     assert_eq!(
         walk_tree_with_limits(
-            &small_obj,
+            small_obj.clone(),
             TreeWalkLimits {
                 max_entries: 21,
                 ..TreeWalkLimits::DEFAULT
             },
-            |oid| objects.get(oid),
+            |oid, max| objects.get_bounded(oid, max),
         )
         .unwrap_err(),
         WalkError::TooLarge
     );
     assert!(
         walk_tree_with_limits(
-            &small_obj,
+            small_obj.clone(),
             TreeWalkLimits {
                 max_path_bytes: 180,
                 ..TreeWalkLimits::DEFAULT
             },
-            |oid| objects.get(oid),
+            |oid, max| objects.get_bounded(oid, max),
         )
         .is_ok()
     );
     assert_eq!(
         walk_tree_with_limits(
-            &small_obj,
+            small_obj,
             TreeWalkLimits {
                 max_path_bytes: 179,
                 ..TreeWalkLimits::DEFAULT
             },
-            |oid| objects.get(oid),
+            |oid, max| objects.get_bounded(oid, max),
         )
         .unwrap_err(),
         WalkError::TooLarge
@@ -280,7 +292,8 @@ fn duplicate_directory_entries_are_flagged_by_tree_listing() {
     let kept = list_tree_with_subtrees(&mut objects, &commit).unwrap();
     assert!(kept.non_canonical);
     let root_obj = root_tree(&mut objects, &commit).unwrap();
-    let walked = walk_tree_with_subtrees(&root_obj, |oid| objects.get(oid)).unwrap();
+    let walked =
+        walk_tree_with_subtrees(root_obj, |oid, max| objects.get_bounded(oid, max)).unwrap();
     assert!(walked.non_canonical);
 }
 
@@ -334,7 +347,7 @@ fn unsorted_tree_entries_are_flagged_as_non_canonical_using_git_ordering() {
         );
         let root_obj = root_tree(&mut objects, &commit).unwrap();
         assert!(
-            walk_tree_with_subtrees(&root_obj, |oid| objects.get(oid))
+            walk_tree_with_subtrees(root_obj, |oid, max| objects.get_bounded(oid, max))
                 .unwrap()
                 .non_canonical,
             "{label} (walked)"
@@ -373,7 +386,7 @@ fn non_canonical_directory_mode_is_flagged_as_non_canonical() {
         );
         let root_obj = root_tree(&mut objects, &commit).unwrap();
         assert!(
-            walk_tree_with_subtrees(&root_obj, |oid| objects.get(oid))
+            walk_tree_with_subtrees(root_obj, |oid, max| objects.get_bounded(oid, max))
                 .unwrap()
                 .non_canonical,
             "{label} (walked)"
@@ -397,36 +410,36 @@ fn wide_single_tree_is_bounded_and_wrong_type_subtree_is_not_mismatched() {
     let wide_obj = objects.get(&wide).unwrap();
     assert!(
         walk_tree_with_limits(
-            &wide_obj,
+            wide_obj.clone(),
             TreeWalkLimits {
                 max_entries: 64,
                 max_path_bytes: total_bytes,
                 ..TreeWalkLimits::DEFAULT
             },
-            |oid| objects.get(oid),
+            |oid, max| objects.get_bounded(oid, max),
         )
         .is_ok()
     );
     assert_eq!(
         walk_tree_with_limits(
-            &wide_obj,
+            wide_obj.clone(),
             TreeWalkLimits {
                 max_entries: 63,
                 ..TreeWalkLimits::DEFAULT
             },
-            |oid| objects.get(oid),
+            |oid, max| objects.get_bounded(oid, max),
         )
         .unwrap_err(),
         WalkError::TooLarge
     );
     assert_eq!(
         walk_tree_with_limits(
-            &wide_obj,
+            wide_obj,
             TreeWalkLimits {
                 max_path_bytes: total_bytes - 1,
                 ..TreeWalkLimits::DEFAULT
             },
-            |oid| objects.get(oid),
+            |oid, max| objects.get_bounded(oid, max),
         )
         .unwrap_err(),
         WalkError::TooLarge
@@ -444,7 +457,7 @@ fn wide_single_tree_is_bounded_and_wrong_type_subtree_is_not_mismatched() {
     );
     let blob_obj = objects.get(&blob).unwrap();
     assert_eq!(
-        walk_tree_with_subtrees(&blob_obj, |oid| objects.get(oid)).unwrap_err(),
+        walk_tree_with_subtrees(blob_obj, |oid, max| objects.get_bounded(oid, max)).unwrap_err(),
         expected
     );
 }
@@ -465,14 +478,14 @@ fn nested_first_entry_directories_account_for_unvisited_siblings_in_budget() {
     let root_obj = objects.get(&subtree).unwrap();
     let mut reads = 0usize;
     let err = walk_tree_with_limits(
-        &root_obj,
+        root_obj,
         TreeWalkLimits {
             max_entries: 45,
             ..TreeWalkLimits::DEFAULT
         },
-        |oid| {
+        |oid, max| {
             reads += 1;
-            objects.get(oid)
+            objects.get_bounded(oid, max)
         },
     )
     .unwrap_err();

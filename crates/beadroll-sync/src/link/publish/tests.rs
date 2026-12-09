@@ -245,6 +245,109 @@ fn unreadable_accepted_attempt_fails_closed_before_dropping_legacy_folder() {
 
     let ws = machine_workspace(&sandbox, &a, "journal.read-attempt@always=errno(EIO)");
     let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin())).unwrap();
+    let mut deferred_journals = 0usize;
+    let err = with_lock_deferred(&ws, |_, deferred| -> Result<PushOutcome, Error> {
+        let fetched = link.fetch()?;
+        let merged = link.merge_from(fetched.as_deref(), deferred)?;
+        let state = merged.state.as_ref().map(Sourced::state);
+        let outcome = link.publish_with_state(
+            fetched.as_deref(),
+            "fence",
+            &[],
+            PublishMode::Fence,
+            state,
+            Some(deferred),
+        );
+        deferred_journals = deferred.deferred_journals();
+        outcome
+    })
+    .unwrap_err();
+    assert_eq!(err.code().as_str(), "IO", "{err}");
+    assert_eq!(
+        deferred_journals, 1,
+        "partially loaded canonical journal must be deferred out of the lock on attempt read error"
+    );
+    assert_eq!(
+        sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
+        legacy_tip,
+        "unreadable attempt must not authorize dropping legacy history"
+    );
+}
+
+#[test]
+fn dual_misplaced_conflicting_uuid_between_canonical_and_legacy_blocks_publish() {
+    let sandbox = Sandbox::new(built_bead());
+    let a = Machine::new(&sandbox, "a");
+    a.bead(["init", "--prefix", "ex"]);
+    a.bead(["create", "canonical"]);
+    a.bead(["sync"]);
+
+    let tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let canonical_misplaced = Event::new(&id(1), "comment")
+        .replica("0000dd04")
+        .data(json!({"text": "canonical-foreign"}))
+        .json();
+    let legacy_misplaced = Event::new(&id(1), "comment")
+        .replica("0000dd04")
+        .data(json!({"text": "legacy-foreign"}))
+        .json();
+    let dependent = Event::new(&id(2), "comment")
+        .replica("0000cc03")
+        .deps(&[&id(1)])
+        .data(json!({"text": "depends on misplaced uuid"}))
+        .json();
+
+    let hash_line = |ev: &beadroll_core::json::Value| {
+        sandbox.origin_plumbing(
+            &["hash-object", "-w", "--stdin"],
+            Some(format!("{}\n", json_line(ev)).as_bytes()),
+        )
+    };
+    let folder_for = |blob: &str| {
+        sandbox.origin_plumbing(
+            &["mktree"],
+            Some(format!("100644 blob {blob}\t000001.jsonl\n").as_bytes()),
+        )
+    };
+    let foreign_folder = folder_for(&hash_line(&canonical_misplaced));
+    let legacy_folder = folder_for(&hash_line(&legacy_misplaced));
+    let dep_folder = folder_for(&hash_line(&dependent));
+    let existing = sandbox.origin_plumbing(&["ls-tree", &format!("{tip}:events")], None);
+    let events_rows = format!(
+        "{existing}\n\
+         040000 tree {foreign_folder}\t0000bb02\n\
+         040000 tree {dep_folder}\t0000cc03\n\
+         040000 tree {legacy_folder}\tlegacy-box\n"
+    );
+    let events_tree = sandbox.origin_plumbing(&["mktree"], Some(events_rows.as_bytes()));
+    let manifest = sandbox.origin_plumbing(&["rev-parse", &format!("{tip}:manifest.json")], None);
+    let root_tree = sandbox.origin_plumbing(
+        &["mktree"],
+        Some(
+            format!("040000 tree {events_tree}\tevents\n100644 blob {manifest}\tmanifest.json\n")
+                .as_bytes(),
+        ),
+    );
+    let planted_tip = sandbox.origin_plumbing(
+        &[
+            "commit-tree",
+            &root_tree,
+            "-p",
+            &tip,
+            "-m",
+            "dual misplaced",
+        ],
+        None,
+    );
+    sandbox.origin_plumbing(
+        &["update-ref", "refs/beads/journal", &planted_tip, &tip],
+        None,
+    );
+
+    let b = Machine::new(&sandbox, "b");
+    b.bead(["sync"]);
+    let ws = machine_workspace(&sandbox, &b, "");
+    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin())).unwrap();
     let err = with_lock_deferred(&ws, |_, deferred| -> Result<PushOutcome, Error> {
         let fetched = link.fetch()?;
         let merged = link.merge_from(fetched.as_deref(), deferred)?;
@@ -259,11 +362,16 @@ fn unreadable_accepted_attempt_fails_closed_before_dropping_legacy_folder() {
         )
     })
     .unwrap_err();
-    assert_eq!(err.code().as_str(), "IO", "{err}");
+    assert_eq!(err.code().as_str(), "REMOTE_DAMAGED", "{err}");
+    let message = err.to_string();
+    assert!(
+        message.contains("events/legacy-box/000001.jsonl"),
+        "{message}"
+    );
+    assert!(message.contains(&id(1)), "{message}");
     assert_eq!(
         sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
-        legacy_tip,
-        "unreadable attempt must not authorize dropping legacy history"
+        planted_tip
     );
 }
 

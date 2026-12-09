@@ -313,6 +313,10 @@ impl Event {
         }
     }
 
+    pub fn content_digest(&self) -> [u64; 2] {
+        *self.digest()
+    }
+
     pub(crate) fn digest(&self) -> &Digest {
         &self.rest().digest
     }
@@ -336,6 +340,15 @@ pub(crate) struct Shared {
     values: HashMap<String, Arc<Value>>,
     recent: VecDeque<Arc<Value>>,
     pub(super) digester: Digester,
+}
+
+impl Shared {
+    pub(super) fn clone_digester(&self) -> Shared {
+        Shared {
+            digester: self.digester.clone(),
+            ..Shared::default()
+        }
+    }
 }
 
 fn scalar(value: &Value) -> bool {

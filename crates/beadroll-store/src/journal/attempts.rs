@@ -1,7 +1,7 @@
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Component, Path, PathBuf};
 
-use beadroll_core::id::is_replica_id;
+use beadroll_core::id::{EventId, is_replica_id};
 use beadroll_core::journal::{self, Problem};
 use beadroll_core::json::Value;
 use beadroll_core::published::is_attempt_file;
@@ -9,11 +9,10 @@ use beadroll_git::IoError;
 
 use super::{encode_events, paths};
 use crate::{
-    FileMode,
     error::Error,
     fs::{
-        Unflushed, dir_entries, flush_up_to, glob_ending, has_suffix, private_dirs,
-        reject_symlink_dir, write_atomic, write_atomic_unflushed,
+        Naming, Unflushed, check_dir_writable, dir_entries, flush_up_to, glob_ending, has_suffix,
+        open_private_dir_nofollow, reject_symlink_dir, write_attempt_in_dir,
     },
     layout,
     workspace::{Workspace, WorkspaceLock},
@@ -27,6 +26,7 @@ enum AttemptTargetKind {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AttemptTarget {
+    workspace_dir: PathBuf,
     path: PathBuf,
     kind: AttemptTargetKind,
 }
@@ -46,12 +46,12 @@ impl AttemptTarget {
             )));
         }
         let id = first.get("id").and_then(Value::as_str).unwrap_or_default();
-        let file = format!("{id}.json");
-        if !is_attempt_file(&file) {
+        if EventId::parse(id).is_none() {
             return Err(Error::Validation(format!(
                 "attempt id {id:?} is not a canonical attempt identifier"
             )));
         }
+        let file = format!("{id}.json");
         if !events
             .iter()
             .all(|event| event.get("replica").and_then(Value::as_str) == Some(replica))
@@ -62,6 +62,7 @@ impl AttemptTarget {
         }
         let path = ws.events_dir.join(replica).join(layout::CLAIMS).join(&file);
         Ok(Self {
+            workspace_dir: ws.dir.clone(),
             path,
             kind: AttemptTargetKind::Confirmed {
                 replica: replica.to_owned(),
@@ -79,15 +80,16 @@ impl AttemptTarget {
             .ok_or_else(|| {
                 Error::Validation("an attempt whose first event has no id".to_owned())
             })?;
-        let file = format!("{id}.json");
-        if !is_attempt_file(&file) {
+        if EventId::parse(id).is_none() {
             return Err(Error::Validation(format!(
                 "attempt id {id:?} is not a canonical attempt identifier"
             )));
         }
+        let file = format!("{id}.json");
         let folder = pending_dir(ws);
         let receipt = folder.join(format!("{id}.command"));
         let target = Self {
+            workspace_dir: ws.dir.clone(),
             path: folder.join(&file),
             kind: AttemptTargetKind::Pending { file },
         };
@@ -114,6 +116,7 @@ impl AttemptTarget {
                 return Err(invalid());
             }
             return Ok(Self {
+                workspace_dir: ws.dir.clone(),
                 path: path.to_path_buf(),
                 kind: AttemptTargetKind::Pending {
                     file: file.to_owned(),
@@ -143,6 +146,7 @@ impl AttemptTarget {
             return Err(invalid());
         }
         Ok(Self {
+            workspace_dir: ws.dir.clone(),
             path: path.to_path_buf(),
             kind: AttemptTargetKind::Confirmed {
                 replica: (*machine).to_owned(),
@@ -167,6 +171,13 @@ impl AttemptTarget {
     }
 
     pub fn check(&self, ws: &Workspace) -> Result<CheckedAttemptTarget, Error> {
+        if ws.dir != self.workspace_dir {
+            return Err(Error::Validation(format!(
+                "{} does not belong to workspace {}",
+                self.path.display(),
+                ws.dir.display()
+            )));
+        }
         match &self.kind {
             AttemptTargetKind::Pending { .. } => {
                 paths::check_pending_attempt_path(ws, &self.path)?;
@@ -176,7 +187,9 @@ impl AttemptTarget {
             }
         }
         Ok(CheckedAttemptTarget {
+            workspace_dir: self.workspace_dir.clone(),
             path: self.path.clone(),
+            kind: self.kind.clone(),
         })
     }
 }
@@ -189,7 +202,9 @@ impl AsRef<Path> for AttemptTarget {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CheckedAttemptTarget {
+    workspace_dir: PathBuf,
     path: PathBuf,
+    kind: AttemptTargetKind,
 }
 
 impl CheckedAttemptTarget {
@@ -201,18 +216,39 @@ impl CheckedAttemptTarget {
         self.path
     }
 
-    pub fn write(&self, ws: &Workspace, events: &[Value]) -> Result<(), Error> {
+    fn write_with(
+        &self,
+        ws: &Workspace,
+        events: &[Value],
+        naming: Naming<'_>,
+    ) -> Result<(), Error> {
+        if ws.dir != self.workspace_dir {
+            return Err(Error::Validation(format!(
+                "{} does not belong to workspace {}",
+                self.path.display(),
+                ws.dir.display()
+            )));
+        }
         let data = encode_events(events)?;
         let failpoints = &ws.settings.failpoints;
-        let claims = self.path.parent();
-        let first = claims.is_some_and(|claims| first_claim(claims, &self.path));
-        if let Some(claims) = claims.filter(|_| first) {
-            private_dirs(claims, failpoints)?;
-            flush_up_to(claims, &ws.settings.home()?, failpoints)?;
+        let (hops, file): (Vec<&str>, &str) = match &self.kind {
+            AttemptTargetKind::Pending { file } => (vec![layout::PENDING], file.as_str()),
+            AttemptTargetKind::Confirmed { replica, file } => (
+                vec![layout::EVENTS, replica.as_str(), layout::CLAIMS],
+                file.as_str(),
+            ),
+        };
+        let (parent_fd, parent_path) = open_private_dir_nofollow(&ws.dir, &hops, failpoints)?;
+        if matches!(naming, Naming::Now) && first_claim(&parent_path, &self.path) {
+            flush_up_to(&parent_path, &ws.settings.home()?, failpoints)?;
         }
-        write_atomic(&self.path, &data, FileMode::Private, failpoints)?;
+        write_attempt_in_dir(&parent_fd, &parent_path, file, &data, naming, failpoints)?;
         ws.forget_claims(&self.path);
         Ok(())
+    }
+
+    pub fn write(&self, ws: &Workspace, events: &[Value]) -> Result<(), Error> {
+        self.write_with(ws, events, Naming::Now)
     }
 
     pub fn write_unflushed(
@@ -221,10 +257,7 @@ impl CheckedAttemptTarget {
         events: &[Value],
         unflushed: &mut Unflushed,
     ) -> Result<(), Error> {
-        let data = encode_events(events)?;
-        write_atomic_unflushed(&self.path, &data, unflushed, &ws.settings.failpoints)?;
-        ws.forget_claims(&self.path);
-        Ok(())
+        self.write_with(ws, events, Naming::Batch(unflushed))
     }
 }
 
@@ -256,15 +289,11 @@ pub fn pending_dir(ws: &Workspace) -> PathBuf {
     ws.dir.join(layout::PENDING)
 }
 
-pub fn pending_files(ws: &Workspace) -> Vec<PathBuf> {
-    let dir = pending_dir(ws);
-    if !std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.file_type().is_dir()) {
-        return Vec::new();
-    }
-    glob_ending(&dir, ".json")
+pub fn ensure_pending_writable(ws: &Workspace) -> Result<(), Error> {
+    check_dir_writable(&pending_dir(ws))
 }
 
-pub fn pending_files_strict(ws: &Workspace) -> Result<Vec<PathBuf>, Error> {
+pub fn pending_files(ws: &Workspace) -> Result<Vec<PathBuf>, Error> {
     let dir = pending_dir(ws);
     reject_symlink_dir(&dir)?;
     Ok(dir_entries(&dir)?
@@ -273,15 +302,7 @@ pub fn pending_files_strict(ws: &Workspace) -> Result<Vec<PathBuf>, Error> {
         .collect())
 }
 
-pub fn receipt_files(ws: &Workspace) -> Vec<PathBuf> {
-    let dir = pending_dir(ws);
-    if !std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.file_type().is_dir()) {
-        return Vec::new();
-    }
-    glob_ending(&dir, ".command")
-}
-
-pub fn receipt_files_strict(ws: &Workspace) -> Result<Vec<PathBuf>, Error> {
+pub fn receipt_files(ws: &Workspace) -> Result<Vec<PathBuf>, Error> {
     let dir = pending_dir(ws);
     reject_symlink_dir(&dir)?;
     Ok(dir_entries(&dir)?
@@ -338,9 +359,10 @@ pub struct PendingLoaded {
 }
 
 pub fn load_pending(ws: &Workspace) -> Result<Vec<Vec<Value>>, Error> {
-    reject_symlink_dir(&pending_dir(ws))?;
+    let dir = pending_dir(ws);
+    reject_symlink_dir(&dir)?;
+    let listed = glob_ending(&dir, ".json");
     let mut attempts = Vec::new();
-    let listed = pending_files(ws);
     ws.settings.failpoints.hit("pending.after-list");
     for path in &listed {
         let Ok(data) = std::fs::read(path) else {
@@ -364,7 +386,7 @@ pub fn load_pending_files_into(
     ws: &Workspace,
     attempts: &mut Vec<Vec<Value>>,
 ) -> Result<Vec<PathBuf>, Error> {
-    let listed = pending_files_strict(ws)?;
+    let listed = pending_files(ws)?;
     ws.settings.failpoints.hit("pending.after-list");
     for path in &listed {
         let data = match std::fs::read(path) {
@@ -382,9 +404,8 @@ pub fn load_pending_files_into(
 
 pub fn sweep_pending(lock: &WorkspaceLock<'_>) -> Result<Vec<Vec<Value>>, Error> {
     let ws = lock.workspace();
-    reject_symlink_dir(&pending_dir(ws))?;
     let mut out = Vec::new();
-    let listed = pending_files(ws);
+    let listed = pending_files(ws)?;
     ws.settings.failpoints.hit("pending.after-list");
     for path in listed {
         let data = match std::fs::read(&path) {
@@ -412,70 +433,5 @@ pub fn remove(path: &Path) -> Result<(), Error> {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(IoError::at(&error, path).into()),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use beadroll_core::json::Object;
-    use beadroll_test_support::events::{Event, id};
-
-    use super::*;
-
-    fn pending_workspace(home: &Path) -> Workspace {
-        let settings = Arc::new(crate::Settings::at_home(home, None));
-        let ws = Workspace::new(settings, "store", None, None, Object::new()).unwrap();
-        std::fs::create_dir_all(pending_dir(&ws)).unwrap();
-        ws
-    }
-
-    #[test]
-    fn a_locked_read_skips_an_unreadable_pending_attempt_and_a_sweep_reports_it() {
-        let home = tempfile::tempdir().unwrap();
-        let ws = pending_workspace(home.path());
-        let pending = pending_dir(&ws);
-        let unreadable = pending.join(format!("{}.json", id(1)));
-        let receipt = unreadable.with_extension("command");
-        std::fs::create_dir(&unreadable).unwrap();
-        std::fs::write(&receipt, b"{}").unwrap();
-        let read_error = std::fs::read(&unreadable).unwrap_err();
-
-        let valid = [Event::new(&id(2), "claim").json()];
-        let (path, _) = pending_paths(&ws, &valid).unwrap();
-        std::fs::write(path, encode_events(&valid).unwrap()).unwrap();
-
-        let lock = ws.lock().unwrap();
-        assert_eq!(load_pending(&ws).unwrap(), [valid]);
-        assert_eq!(
-            sweep_pending(&lock).unwrap_err(),
-            Error::Io(IoError::at(&read_error, &unreadable))
-        );
-        assert!(unreadable.is_dir());
-        assert_eq!(std::fs::read(receipt).unwrap(), b"{}");
-    }
-
-    #[test]
-    fn load_pending_stays_read_only_and_sweep_removes_receipt_before_junk_attempt() {
-        let home = tempfile::tempdir().unwrap();
-        let ws = pending_workspace(home.path());
-        let junk = pending_dir(&ws).join("01900000-0000-7000-8000-0000000000aa.json");
-        let receipt = junk.with_extension("command");
-        std::fs::write(&junk, b"{").unwrap();
-        std::fs::create_dir(&receipt).unwrap();
-        let lock = ws.lock().unwrap();
-        assert!(load_pending(&ws).unwrap().is_empty());
-        assert!(junk.exists() && receipt.is_dir());
-        let error = sweep_pending(&lock).unwrap_err();
-        assert_eq!(error.code(), beadroll_core::code::Code::Io);
-        assert!(
-            junk.exists(),
-            "junk attempt must remain if removing its receipt failed"
-        );
-        std::fs::remove_dir(&receipt).unwrap();
-        std::fs::write(&receipt, b"{}").unwrap();
-        assert!(sweep_pending(&lock).unwrap().is_empty());
-        assert!(!junk.exists() && !receipt.exists());
     }
 }

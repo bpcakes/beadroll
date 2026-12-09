@@ -60,7 +60,7 @@ pub struct Journal {
     quarantined: IndexMap<EventId, Vec<Event>>,
     pub(crate) invalid: Vec<Problem>,
     raw: Vec<Event>,
-    unplaced: HashSet<EventId>,
+    unplaced: HashMap<EventId, Event>,
     counter: u64,
     settled: bool,
     shared: Shared,
@@ -108,10 +108,25 @@ impl Journal {
             quarantined: IndexMap::new(),
             invalid: Vec::new(),
             raw: Vec::new(),
-            unplaced: HashSet::new(),
+            unplaced: HashMap::new(),
             counter: 0,
             settled: true,
             shared: Shared::default(),
+            last_source: None,
+        }
+    }
+
+    pub fn sibling_empty(&self) -> Journal {
+        Journal {
+            events: IndexMap::new(),
+            order: IndexMap::new(),
+            quarantined: IndexMap::new(),
+            invalid: Vec::new(),
+            raw: Vec::new(),
+            unplaced: HashMap::new(),
+            counter: 0,
+            settled: true,
+            shared: self.shared.clone_digester(),
             last_source: None,
         }
     }
@@ -148,7 +163,7 @@ impl Journal {
         let source = self.source(replica, origin, record.order);
         let record = Event::read(record, digest, &source, self.counter, &mut self.shared);
         let id = record.id();
-        let first = !self.events.contains_key(&id) && !self.unplaced.contains(&id);
+        let first = !self.events.contains_key(&id) && !self.unplaced.contains_key(&id);
         let fresh = first && record.own();
         self.raw.push(record.clone());
         if self.settled && fresh {
@@ -271,7 +286,7 @@ impl Journal {
                     origin.to_string(),
                     problem,
                 ));
-                self.unplaced.insert(id);
+                self.unplaced.insert(id, placement.clone());
                 continue;
             }
             self.install(placement.clone());
@@ -333,7 +348,7 @@ impl Journal {
         }
         self.order.retain(|_, chain| !chain.is_empty());
         self.quarantined.retain(|id, _| keep.contains_key(id));
-        self.unplaced.retain(|id| keep.contains_key(id));
+        self.unplaced.retain(|id, _| keep.contains_key(id));
         self.invalid.retain(|entry| {
             entry
                 .event

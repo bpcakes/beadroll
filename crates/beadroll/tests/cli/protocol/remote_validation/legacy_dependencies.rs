@@ -363,3 +363,68 @@ fn publishing_refuses_to_drop_legacy_predecessor_of_unrecognized_canonical_attem
         planted_tip
     );
 }
+
+#[test]
+fn publishing_refuses_to_drop_noncanonical_filename_legacy_predecessors() {
+    let sandbox = crate::sandbox();
+    let a = set_up(&sandbox);
+    let (legacy_segment, _) = planted_blobs_for(&sandbox, "legacy-box", "ex-legacy", "legacy-only");
+    let unnumbered_tree = sandbox.origin_plumbing(
+        &["mktree"],
+        Some(format!("100644 blob {legacy_segment}\textra.jsonl\n").as_bytes()),
+    );
+    let planted_tip = plant_dependent_legacy_history(
+        &sandbox,
+        "legacy-box",
+        &unnumbered_tree,
+        LEGACY_EVENT_ID,
+        DependentMode::Regular,
+    );
+
+    let created = a.run(["create", "after-unnumbered-legacy", "--json"]);
+    assert_eq!(created.returncode(), 0, "{}", created.stderr);
+    let failed = a.run(["sync", "--json"]);
+    assert_eq!(code(&failed), "REMOTE_DAMAGED", "{}", failed.stderr);
+    let message = error_message(&failed);
+    assert!(
+        message.contains("events/legacy-box/extra.jsonl"),
+        "{message}"
+    );
+    assert!(message.contains(LEGACY_EVENT_ID), "{message}");
+    assert_eq!(
+        sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
+        planted_tip
+    );
+
+    // A noncanonical claim filename inside a canonical replica folder is also protected when
+    // canonical history depends on an event it defines.
+    let (_, canonical_replica_attempt) =
+        planted_blobs_for(&sandbox, "0000dd04", "ex-canonical", "canonical-named");
+    let claims_tree = sandbox.origin_plumbing(
+        &["mktree"],
+        Some(format!("100644 blob {canonical_replica_attempt}\tLEGACY.json\n").as_bytes()),
+    );
+    let replica_tree = sandbox.origin_plumbing(
+        &["mktree"],
+        Some(format!("040000 tree {claims_tree}\tclaims\n").as_bytes()),
+    );
+    let second_tip = plant_dependent_legacy_history(
+        &sandbox,
+        "0000dd04",
+        &replica_tree,
+        PLANTED_ATTEMPT_ID,
+        DependentMode::Regular,
+    );
+    let failed = a.run(["sync", "--json"]);
+    assert_eq!(code(&failed), "REMOTE_DAMAGED", "{}", failed.stderr);
+    let message = error_message(&failed);
+    assert!(
+        message.contains("events/0000dd04/claims/LEGACY.json"),
+        "{message}"
+    );
+    assert!(message.contains(PLANTED_ATTEMPT_ID), "{message}");
+    assert_eq!(
+        sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
+        second_tip
+    );
+}

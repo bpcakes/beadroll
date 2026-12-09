@@ -69,18 +69,36 @@ impl<'a> JournalPath<'a> {
         if replica.is_empty() || matches!(replica, "." | "..") {
             return None;
         }
-        let (kind, file) = match name.split_once('/') {
-            Some(("claims", file)) if is_attempt_file(file) => (JournalKind::Attempt, file),
+        let (kind, file, canonical_file) = match name.split_once('/') {
+            Some(("claims", file)) => {
+                if file.contains('/')
+                    || matches!(file, "." | "..")
+                    || !file
+                        .strip_suffix(".json")
+                        .is_some_and(|stem| !stem.is_empty())
+                {
+                    return None;
+                }
+                (JournalKind::Attempt, file, is_attempt_file(file))
+            }
             Some(_) => return None,
-            None if is_segment_file(name) => (JournalKind::Segment, name),
-            None => return None,
+            None => {
+                if matches!(name, "." | "..")
+                    || !name
+                        .strip_suffix(".jsonl")
+                        .is_some_and(|stem| !stem.is_empty())
+                {
+                    return None;
+                }
+                (JournalKind::Segment, name, is_segment_file(name))
+            }
         };
         let entry = JournalEntryPath {
             replica,
             kind,
             file,
         };
-        if is_replica_id(replica) {
+        if is_replica_id(replica) && canonical_file {
             Some(Self::Canonical(entry))
         } else {
             Some(Self::Legacy(entry))
@@ -353,13 +371,39 @@ mod tests {
                 file: "019a5555-5555-7000-8000-000000000009.json",
             })
         );
+        assert_eq!(
+            JournalPath::legacy("events/legacy-box/notes.jsonl"),
+            Some(JournalEntryPath {
+                replica: "legacy-box",
+                kind: JournalKind::Segment,
+                file: "notes.jsonl",
+            })
+        );
+        assert_eq!(
+            JournalPath::legacy("events/legacy-box/claims/UPPER.json"),
+            Some(JournalEntryPath {
+                replica: "legacy-box",
+                kind: JournalKind::Attempt,
+                file: "UPPER.json",
+            })
+        );
+        assert_eq!(
+            JournalPath::legacy("events/aaaa0001/notes.jsonl"),
+            Some(JournalEntryPath {
+                replica: "aaaa0001",
+                kind: JournalKind::Segment,
+                file: "notes.jsonl",
+            })
+        );
         for rejected in [
             "events//000001.jsonl",
             "events/./000001.jsonl",
             "events/../000001.jsonl",
             "events/../claims/019a5555-5555-7000-8000-000000000009.json",
-            "events/legacy-box/notes.jsonl",
-            "events/legacy-box/claims/UPPER.json",
+            "events/legacy-box/.jsonl",
+            "events/legacy-box/claims/.json",
+            "events/legacy-box/claims/sub/a.json",
+            "events/legacy-box/notes.txt",
             "manifest.json",
         ] {
             assert_eq!(JournalPath::parse(rejected), None, "{rejected}");

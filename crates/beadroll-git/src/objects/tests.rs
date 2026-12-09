@@ -271,3 +271,102 @@ fn an_unreadable_batch_answer_ends_the_reading() {
     }
     assert_eq!(batch_answers(b"", 2), [None, None]);
 }
+
+#[test]
+fn peel_commit_accepts_max_tag_depth_and_rejects_one_more() {
+    let (_dir, env) = crate::testing::bare("sha1");
+    let commit = journal_commit(&env);
+    let tree_oid = env
+        .git(["rev-parse", &format!("{commit}^{{tree}}")])
+        .string()
+        .unwrap();
+    let expected = ls_tree(&env, &commit);
+
+    let mut current = commit;
+    let mut target_type = "commit";
+    for depth in 1..=MAX_TAG_DEPTH {
+        let body = format!(
+            "object {current}\ntype {target_type}\ntag t{depth}\ntagger a <a> 1 +0000\n\ndepth {depth}\n"
+        );
+        current = env.git(["mktag"]).input(body).string().unwrap();
+        target_type = "tag";
+    }
+    let mut objects = Objects::new(&env);
+    assert_eq!(root_tree(&mut objects, &current).unwrap().oid, tree_oid);
+    assert_eq!(list_tree(&mut objects, &current).unwrap(), expected);
+
+    let extra_body =
+        format!("object {current}\ntype tag\ntag t_over\ntagger a <a> 1 +0000\n\nover limit\n");
+    let one_too_many = env.git(["mktag"]).input(extra_body).string().unwrap();
+    assert_eq!(
+        root_tree(&mut objects, &one_too_many),
+        Err(WalkError::TooManyTags)
+    );
+    assert_eq!(
+        list_tree(&mut objects, &one_too_many),
+        Err(WalkError::TooManyTags)
+    );
+}
+
+#[test]
+fn raw_tree_byte_budget_rejects_oversized_and_padded_trees_before_reading() {
+    let (_dir, env) = crate::testing::bare("sha1");
+    let commit = journal_commit(&env);
+    let mut objects = Objects::new(&env);
+    let root = root_tree(&mut objects, &commit).unwrap();
+    assert_eq!(
+        objects.get_bounded(&root.oid, root.data.len() - 1),
+        Err(WalkError::TooLarge)
+    );
+    assert_eq!(
+        objects.get(&root.oid).unwrap(),
+        root,
+        "aborting an oversized bounded read must leave Objects usable afterwards"
+    );
+
+    let padded_mode = format!("{}100644", "0".repeat(2048));
+    let padded_raw = entry(&padded_mode, "a", BLOB);
+    let padded_oid = object_id("tree", &padded_raw, 40).unwrap();
+    let padded_tree = Object {
+        oid: padded_oid,
+        kind: "tree".to_owned(),
+        data: padded_raw,
+    };
+    let limits = TreeWalkLimits {
+        max_depth: 10,
+        max_entries: 10,
+        max_path_bytes: 1024,
+        max_raw_bytes: 1024,
+    };
+    assert_eq!(
+        walk_tree_with_limits(padded_tree, limits, |_, _| {
+            Err::<Object, WalkError<()>>(WalkError::Read(()))
+        })
+        .unwrap_err(),
+        WalkError::TooLarge
+    );
+
+    let child_raw = entry("100644", "leaf", BLOB);
+    let child_oid = object_id("tree", &child_raw, 40).unwrap();
+    let parent_raw = entry("40000", "dir", &child_oid);
+    let parent_oid = object_id("tree", &parent_raw, 40).unwrap();
+    let parent = Object {
+        oid: parent_oid,
+        kind: "tree".to_owned(),
+        data: parent_raw.clone(),
+    };
+    let tight = TreeWalkLimits {
+        max_depth: 10,
+        max_entries: 10,
+        max_path_bytes: 1024,
+        max_raw_bytes: parent_raw.len() + child_raw.len() - 1,
+    };
+    let mut seen_limit = None;
+    let err = walk_tree_with_limits(parent, tight, |_, max_bytes| {
+        seen_limit = Some(max_bytes);
+        Err::<Object, WalkError<()>>(WalkError::TooLarge)
+    })
+    .unwrap_err();
+    assert_eq!(err, WalkError::TooLarge);
+    assert_eq!(seen_limit, Some(child_raw.len() - 1));
+}

@@ -21,6 +21,10 @@ impl<'a> SettledJournal<'a> {
         self.0.event(id)
     }
 
+    pub fn unplaced_event(self, id: EventId) -> Option<&'a Event> {
+        self.0.unplaced.get(&id)
+    }
+
     pub fn order(self) -> &'a IndexMap<String, Vec<EventId>> {
         self.0.order()
     }

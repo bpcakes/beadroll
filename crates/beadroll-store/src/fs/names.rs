@@ -137,10 +137,17 @@ fn resolve_entry(
     }
 }
 
-fn symlink_directory_error(path: &Path) -> Error {
+pub(super) fn symlink_directory_error(path: &Path) -> Error {
     Error::io_message(format!(
         "cannot use {}: directories must be real directories, not symbolic links; remove or \
          replace it and try again",
+        path.display()
+    ))
+}
+
+pub(super) fn not_directory_error(path: &Path) -> Error {
+    Error::io_message(format!(
+        "cannot use {}: expected a directory, not a file; move or remove it and try again",
         path.display()
     ))
 }
@@ -149,10 +156,7 @@ pub(crate) fn check_real_directory(path: &Path) -> Result<EntryPresence, Error> 
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_dir() => Ok(EntryPresence::Present),
         Ok(meta) if meta.file_type().is_symlink() => Err(symlink_directory_error(path)),
-        Ok(_) => Err(Error::io_message(format!(
-            "cannot use {}: expected a directory, not a file; move or remove it and try again",
-            path.display()
-        ))),
+        Ok(_) => Err(not_directory_error(path)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(EntryPresence::Absent),
         Err(error) => Err(IoError::at(&error, path).into()),
     }

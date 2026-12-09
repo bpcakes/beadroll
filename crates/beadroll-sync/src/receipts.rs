@@ -5,7 +5,9 @@ use beadroll_core::id::EventId;
 use beadroll_core::json::Value;
 use beadroll_core::op::OpName;
 use beadroll_git::IoError;
-use beadroll_store::{Actor, Workspace, json_text, layout, receipt_files_strict, remove};
+use beadroll_store::{
+    Actor, Workspace, ensure_pending_writable, json_text, layout, receipt_files, remove,
+};
 
 use crate::error::Error;
 
@@ -277,7 +279,7 @@ pub(crate) fn settle(
 ) -> Result<Settlement, Error> {
     let mut retire_now = Vec::new();
     let mut settled = Vec::new();
-    for path in receipt_files_strict(ws)? {
+    for path in receipt_files(ws)? {
         let receipt = Receipt::read(actor, &path, signature, confirmed_pending)?;
         match receipt {
             Receipt::Malformed => retire_now.push(path),
@@ -335,7 +337,7 @@ pub(crate) fn matching_actor_receipts(
     actor: &Value,
 ) -> Result<Vec<PathBuf>, Error> {
     let mut matched = Vec::new();
-    for receipt in receipt_files_strict(ws)? {
+    for receipt in receipt_files(ws)? {
         let Ok(data) = std::fs::read(&receipt) else {
             continue;
         };
@@ -346,13 +348,14 @@ pub(crate) fn matching_actor_receipts(
             matched.push(receipt);
         }
     }
+    if !matched.is_empty() {
+        ensure_pending_writable(ws)?;
+    }
     Ok(matched)
 }
 
-pub(crate) fn retire_actor_receipts(receipts: &[PathBuf]) {
-    for receipt in receipts {
-        let _ = remove(receipt);
-    }
+pub(crate) fn retire_actor_receipts(receipts: &[PathBuf]) -> Result<(), Error> {
+    forget(receipts)
 }
 
 #[cfg(test)]
