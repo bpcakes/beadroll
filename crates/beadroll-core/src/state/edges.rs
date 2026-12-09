@@ -25,6 +25,13 @@ impl Target {
         }
     }
 
+    pub(crate) fn from_string(text: String) -> Target {
+        match EventId::parse(&text) {
+            Some(id) => Target::Id(id),
+            None => Target::Text(text.into_boxed_str()),
+        }
+    }
+
     pub(crate) fn text(text: String) -> Option<Target> {
         EventId::parse(&text)
             .is_none()
@@ -36,6 +43,10 @@ impl Target {
             Target::Id(id) => Some(*id),
             Target::Text(_) => None,
         }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        matches!(self, Target::Text(text) if text.is_empty())
     }
 }
 

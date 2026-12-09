@@ -8,8 +8,8 @@ use crate::json::{Int, Value};
 use crate::replay::Batch;
 use crate::state::{
     Awaiting, Claim, DepTags, Edge, Ended, IdMap, IdSet, Integrity, Issue, Knowledge, Meta, Origin,
-    Provisional, Rename, Stamps, State, Stored, Target, TextPlace, Texts, ThreadKey, Unconfirmed,
-    VecMap, is_text,
+    Provisional, Rename, Stamps, State, Stored, TextPlace, Texts, ThreadKey, Unconfirmed, VecMap,
+    is_text,
 };
 
 const NOWHERE: TextPlace = TextPlace {
@@ -74,7 +74,7 @@ pub(crate) fn write_state(
     }
     w.count(st.integrity.len());
     for entry in &st.integrity {
-        w.optional_text(entry.event.as_deref());
+        w.optional_id(entry.event);
         w.optional_text(entry.issue.as_deref());
         w.text(&entry.problem);
         w.optional_text(entry.origin.as_deref());
@@ -146,7 +146,7 @@ pub(crate) fn read_state(
     }
     for _ in 0..r.count()? {
         st.integrity.push(Integrity {
-            event: r.optional_text()?,
+            event: r.optional_id()?,
             issue: r.optional_text()?,
             problem: r.text()?,
             origin: r.optional_text()?,
@@ -218,7 +218,7 @@ pub(super) fn write_issue(w: &mut Writer, issue: &Issue, place: TextPlace, knowl
     write_values(w, &issue.dangling);
     w.count(issue.retracted.len());
     for ((to, kind), removals) in &issue.retracted {
-        w.text(to);
+        w.target(to);
         w.optional_text(kind.as_deref());
         w.ids(removals.iter());
     }
@@ -285,7 +285,7 @@ fn read_issue(r: &mut Reader<'_>, knowledge: &mut Knowledge) -> Result<Issue, Un
     let dangling = read_values(r)?;
     let mut retracted = std::collections::BTreeMap::new();
     for _ in 0..r.count()? {
-        let removed = (r.text()?, r.optional_text()?);
+        let removed = (r.target()?, r.optional_text()?);
         retracted.insert(removed, read_ids(r)?);
     }
     let held = read_ownership(r)?;
@@ -354,16 +354,7 @@ fn read_issue(r: &mut Reader<'_>, knowledge: &mut Knowledge) -> Result<Issue, Un
 fn write_edges(w: &mut Writer, edges: &DepTags) {
     w.count(edges.len());
     for (edge, tags) in edges {
-        match &edge.to {
-            Target::Id(id) => {
-                w.byte(0);
-                w.id(*id);
-            }
-            Target::Text(text) => {
-                w.byte(1);
-                w.text(text);
-            }
-        }
+        w.target(&edge.to);
         w.name(&edge.kind);
         w.ids(tags.into_iter().map(|(id, _)| id));
     }
@@ -374,13 +365,8 @@ fn read_edges(r: &mut Reader<'_>) -> Result<DepTags, Unreadable> {
     let n = r.count()?;
     let mut edges = Vec::with_capacity(n);
     for _ in 0..n {
-        let to = match r.byte()? {
-            0 => Target::Id(r.id()?),
-            1 => Target::text(r.text()?).ok_or(Unreadable("a target"))?,
-            _ => return Err(Unreadable("a target")),
-        };
         let edge = Edge {
-            to,
+            to: r.target()?,
             kind: r.name()?,
         };
         let tags = r.ids()?.into_iter().map(|id| (id, Meta::default()));
@@ -425,10 +411,9 @@ fn read_ownership(r: &mut Reader<'_>) -> Result<Ownership, Unreadable> {
 fn write_unconfirmed(w: &mut Writer, entries: &[Unconfirmed]) {
     w.count(entries.len());
     for entry in entries {
-        w.text(&entry.event);
-        w.value(&entry.op);
+        w.id(entry.event);
+        w.op_name(entry.op);
         w.text(&entry.by);
-        w.text(&entry.at);
         w.optional_value(entry.where_.as_ref());
     }
 }
@@ -437,10 +422,9 @@ fn read_unconfirmed(r: &mut Reader<'_>) -> Result<Vec<Unconfirmed>, Unreadable> 
     let mut entries = Vec::new();
     for _ in 0..r.count()? {
         entries.push(Unconfirmed {
-            event: r.text()?,
-            op: r.value()?,
+            event: r.id()?,
+            op: r.op_name()?,
             by: r.text()?,
-            at: r.text()?,
             where_: r.optional_value()?,
         });
     }

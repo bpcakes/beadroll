@@ -11,7 +11,7 @@ use crate::{
     layout,
 };
 
-const MAGIC: &[u8] = b"bead history 2\n";
+const MAGIC: &[u8] = b"bead history 3\n";
 
 pub fn history(ws: &Workspace) -> Result<Vec<HistoryEntry>, Error> {
     let segments = segment_files(ws)?;
@@ -31,8 +31,8 @@ pub fn history(ws: &Workspace) -> Result<Vec<HistoryEntry>, Error> {
     if ws.dir.is_dir()
         && loaded.whole
         && let Some(stamp) = loaded_stamp(ws, &segments, &loaded)
-        && let Some(bytes) = entries::cached(&rows)
     {
+        let bytes = entries::cached(&rows);
         let mut header = MAGIC.to_vec();
         header.extend_from_slice(&stamp);
         header.extend_from_slice(&content_sum(&bytes));

@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
+use super::edges::Target;
 use crate::id::EventId;
 use crate::json::{Fields, Int, Object, Value};
+use crate::op::OpName;
 use crate::time::event_time;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -125,51 +127,60 @@ impl LostClaim {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stale {
-    pub op: String,
+    pub op: OpName,
     pub by: Arc<str>,
-    pub at: String,
-    pub claim: Option<String>,
+    pub event: EventId,
+    pub claim: Option<Target>,
 }
 
 impl Stale {
+    pub fn at(&self) -> String {
+        event_time(self.event.millis())
+    }
+
     #[cfg(test)]
     pub(crate) fn to_value(&self) -> Object {
         Fields::new()
             .with("op", self.op.as_str())
             .with("by", &*self.by)
-            .with("at", self.at.as_str())
-            .with("claim", self.claim.clone())
+            .with("at", self.at())
+            .with("claim", self.claim.as_ref().map(Target::to_string))
             .into_object()
     }
 
     pub fn into_value(self) -> Object {
+        let at = self.at();
         Fields::new()
-            .with("op", self.op)
+            .with("op", self.op.as_str())
             .with("by", &*self.by)
-            .with("at", self.at)
-            .with("claim", self.claim)
+            .with("at", at)
+            .with("claim", self.claim.map(|claim| claim.to_string()))
             .into_object()
     }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Unconfirmed {
-    pub event: String,
-    pub op: Value,
+    pub event: EventId,
+    pub op: OpName,
     pub by: String,
-    pub at: String,
     pub where_: Option<Value>,
 }
 
 impl Unconfirmed {
+    pub fn at(&self) -> String {
+        event_time(self.event.millis())
+    }
+
     pub fn into_value(self) -> Object {
+        let at = self.at();
         Fields::new()
-            .with("event", self.event)
-            .with("op", self.op)
+            .with("event", self.event.to_string())
+            .with("op", self.op.as_str())
             .with("by", self.by)
-            .with("at", self.at)
+            .with("at", at)
             .with_some("where", self.where_)
             .into_object()
     }

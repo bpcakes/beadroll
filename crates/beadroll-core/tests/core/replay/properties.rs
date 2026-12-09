@@ -177,7 +177,7 @@ fn every_clearable_register_keeps_concurrent_clear_and_value_then_settle() {
             assert!(
                 st.integrity()
                     .iter()
-                    .any(|row| row.event.as_deref() == Some(bad.as_str())),
+                    .any(|row| row.event == beadroll_core::id::EventId::parse(&bad)),
                 "{field:?}"
             );
             assert_eq!(

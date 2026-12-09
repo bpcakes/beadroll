@@ -168,8 +168,7 @@ fn summary(item: &Detail) -> Vec<Line> {
     for pending in &item.unconfirmed {
         rest.push(format!(
             "  {} by {} awaiting the remote's acknowledgement",
-            str_of(&pending.op),
-            pending.by
+            pending.op, pending.by
         ));
     }
     for attempt in &item.provisional_claims {

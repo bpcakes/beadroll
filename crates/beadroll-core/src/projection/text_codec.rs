@@ -125,10 +125,10 @@ fn write_history(w: &mut Writer, issue: &Issue) {
     }
     w.count(issue.stale.len());
     for stale in &issue.stale {
-        w.text(&stale.op);
+        w.op_name(stale.op);
         w.name(&stale.by);
-        w.text(&stale.at);
-        w.optional_text(stale.claim.as_deref());
+        w.id(stale.event);
+        w.optional_target(stale.claim.as_ref());
     }
 }
 
@@ -165,10 +165,10 @@ fn read_history(r: &mut Reader<'_>) -> Result<History, Unreadable> {
     let mut stale = Vec::new();
     for _ in 0..r.count()? {
         stale.push(Stale {
-            op: r.text()?,
+            op: r.op_name()?,
             by: r.name()?,
-            at: r.text()?,
-            claim: r.optional_text()?,
+            event: r.id()?,
+            claim: r.optional_target()?,
         });
     }
     Ok(History {

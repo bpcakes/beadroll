@@ -4,6 +4,7 @@ use std::fmt;
 use crate::event::Field;
 use crate::id::EventId;
 use crate::json::{Int, Object, Value};
+use crate::state::Target;
 
 #[derive(Clone, Debug)]
 pub enum IntegerField {
@@ -81,7 +82,7 @@ pub const PROVISIONAL: &str = "offline";
 #[derive(Clone, Debug, PartialEq)]
 pub struct Claiming {
     pub mode: Option<String>,
-    pub takeover: Option<String>,
+    pub takeover: Option<Target>,
     pub reason: Option<String>,
     pub generation: Option<IntegerField>,
 }
@@ -91,14 +92,14 @@ impl Claiming {
         self.mode.as_deref() == Some(PROVISIONAL)
     }
 
-    pub fn takeover_of(&self) -> Option<&str> {
-        self.takeover.as_deref().filter(|named| !named.is_empty())
+    pub fn takeover_of(&self) -> Option<&Target> {
+        self.takeover.as_ref().filter(|named| !named.is_empty())
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ending {
-    pub claim: Option<String>,
+    pub claim: Option<Target>,
     pub reason: Option<String>,
 }
 
@@ -122,12 +123,12 @@ pub enum Op {
         author: Option<String>,
     },
     DepAdd {
-        to: String,
+        to: Target,
         kind: Option<String>,
         meta: Box<Object>,
     },
     DepRemove {
-        to: Option<String>,
+        to: Option<Target>,
         key: Option<String>,
         kind: Option<String>,
     },
@@ -183,7 +184,7 @@ fn fields(data: &mut Object) -> Vec<(Field, Value)> {
 
 fn ending(data: &mut Object) -> Ending {
     Ending {
-        claim: text(data, "claim"),
+        claim: text(data, "claim").map(Target::from_string),
         reason: text(data, "reason"),
     }
 }
@@ -207,7 +208,7 @@ pub enum OpName {
 }
 
 impl OpName {
-    const ALL: [OpName; 14] = [
+    pub(crate) const ALL: [OpName; 14] = [
         OpName::Init,
         OpName::Create,
         OpName::Set,
@@ -246,6 +247,16 @@ impl OpName {
     pub fn from_name(name: &str) -> Option<OpName> {
         OpName::ALL.into_iter().find(|op| op.as_str() == name)
     }
+
+    pub(crate) fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl fmt::Display for OpName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 impl Op {
@@ -258,7 +269,7 @@ impl Op {
         }
     }
 
-    fn kind(&self) -> Option<OpName> {
+    pub(crate) fn kind(&self) -> Option<OpName> {
         Some(match self {
             Op::Init { .. } => OpName::Init,
             Op::Create(_) => OpName::Create,
@@ -310,7 +321,7 @@ impl Op {
             OpName::Set => Op::Set(fields(data)),
             OpName::Claim => Op::Claim(Box::new(Claiming {
                 mode: text(data, "mode"),
-                takeover: text(data, "takeover"),
+                takeover: text(data, "takeover").map(Target::from_string),
                 reason: text(data, "reason"),
                 generation: data.get("generation").and_then(IntegerField::read),
             })),
@@ -325,12 +336,12 @@ impl Op {
                 author: text(data, "author"),
             },
             OpName::DepAdd => Op::DepAdd {
-                to: text(data, "to").unwrap_or_default(),
+                to: Target::from_string(text(data, "to").unwrap_or_default()),
                 kind: text(data, "type"),
                 meta: Box::new(object(data, "meta")),
             },
             OpName::DepRemove => Op::DepRemove {
-                to: text(data, "to"),
+                to: text(data, "to").map(Target::from_string),
                 key: text(data, "key"),
                 kind: text(data, "type"),
             },

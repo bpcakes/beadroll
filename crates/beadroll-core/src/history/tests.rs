@@ -1,38 +1,45 @@
 use super::*;
-use crate::json::Object;
+use crate::journal::{Journal, JournalOrder};
+use crate::json::{Fields, Object};
 
 fn entries() -> Vec<HistoryEntry> {
-    let mut branch = Object::new();
-    branch.insert("name".into(), Value::from("main"));
-    branch.insert(
-        "depth".into(),
-        Value::Array(vec![Value::from(1), Value::Null]),
-    );
     let id = |n: u64| EventId::parse(&format!("0190{n:04x}-0000-7000-8000-{n:012x}")).unwrap();
     vec![
         HistoryEntry {
             id: id(1),
             machine: "a".to_owned(),
-            agent: Value::Null,
-            thread: Value::Null,
-            name: Value::Null,
-            operation: "init".to_owned(),
+            agent: None,
+            thread: None,
+            name: None,
+            operation: HistoryOp::Known(OpName::Init),
             issue: None,
-            branch: Value::Null,
+            branch: None,
             changed_fields: Vec::new(),
             takeover_of: None,
         },
         HistoryEntry {
             id: id(2),
             machine: "b".to_owned(),
-            agent: Value::from("claude"),
-            thread: Value::from("t-1"),
-            name: Value::from("ünïcode"),
-            operation: "set".to_owned(),
-            issue: Some(id(1).to_string()),
-            branch: Value::Object(Box::new(branch)),
-            changed_fields: vec!["title".to_owned(), "priority".to_owned()],
-            takeover_of: Some(id(1).to_string()),
+            agent: Some("claude".to_owned()),
+            thread: Some("t-1".to_owned()),
+            name: Some("ünïcode".to_owned()),
+            operation: HistoryOp::Known(OpName::Set),
+            issue: Some(Target::Id(id(1))),
+            branch: Some("main".to_owned()),
+            changed_fields: vec![Field::Title, Field::Priority],
+            takeover_of: Some(Target::Id(id(1))),
+        },
+        HistoryEntry {
+            id: id(3),
+            machine: "c".to_owned(),
+            agent: Some(String::new()),
+            thread: None,
+            name: None,
+            operation: HistoryOp::Other("archive".into()),
+            issue: Some(Target::of("ex-legacy")),
+            branch: None,
+            changed_fields: Vec::new(),
+            takeover_of: Some(Target::of("non-uuid-claim")),
         },
     ]
 }
@@ -40,71 +47,203 @@ fn entries() -> Vec<HistoryEntry> {
 #[test]
 fn a_cache_reads_back_as_the_entries_written() {
     let entries = entries();
-    assert_eq!(from_cached(&cached(&entries).unwrap()), Some(entries));
-    assert_eq!(from_cached(&cached(&[]).unwrap()), Some(Vec::new()));
+    assert_eq!(from_cached(&cached(&entries)), Some(entries));
+    assert_eq!(from_cached(&cached(&[])), Some(Vec::new()));
 }
 
 #[test]
 fn an_empty_history_can_have_a_redundant_count_byte() {
-    assert_eq!(cached(&[]).unwrap(), [0]);
+    assert_eq!(cached(&[]), [0]);
     assert_eq!(from_cached(&[0x80, 0]), Some(Vec::new()));
 }
 
 #[test]
-fn a_field_one_container_too_deep_is_no_cache() {
-    use crate::projection::codec::NESTING;
+fn history_entries_preserve_typed_operations_fields_targets_and_actor_strings() {
+    let id = |n: u64| format!("0190{n:04x}-0000-7000-8000-{n:012x}");
+    let eid = |n: u64| EventId::parse(&id(n)).unwrap();
+    let mut journal = Journal::new();
+    let set_event = Fields::new()
+        .with("v", 1)
+        .with("id", id(1))
+        .with("replica", "aa000001")
+        .with("deps", Vec::<String>::new())
+        .with(
+            "actor",
+            Fields::new()
+                .with("agent", "codex")
+                .with("thread", "thr-1")
+                .with("name", Value::Null),
+        )
+        .with("op", "set")
+        .with("issue", id(9))
+        .with(
+            "data",
+            Fields::new().with(
+                "fields",
+                Fields::new().with("title", "hello").with("priority", 1),
+            ),
+        )
+        .with("where", Fields::new().with("branch", "feat/typed"))
+        .into_value();
+    let takeover_event = Fields::new()
+        .with("v", 1)
+        .with("id", id(2))
+        .with("replica", "aa000001")
+        .with("deps", vec![id(1)])
+        .with("op", "claim")
+        .with("issue", "ex-orphan")
+        .with("data", Fields::new().with("takeover", id(1)))
+        .into_value();
+    let future_event = Fields::new()
+        .with("v", 1)
+        .with("id", id(3))
+        .with("replica", "aa000001")
+        .with("deps", vec![id(2)])
+        .with("op", "archive")
+        .with("issue", id(9))
+        .with("data", Object::new())
+        .into_value();
+    for event in [set_event, takeover_event, future_event] {
+        journal.add(event, "aa000001", "seg", JournalOrder::Sequenced);
+    }
+    let settled = journal.settled_view();
+    let rows: Vec<HistoryEntry> = settled.events().values().map(HistoryEntry::from).collect();
+    assert_eq!(rows.len(), 3);
 
-    let row = entries().remove(0);
-    let base = cached(&[row]).unwrap();
-    let mut r = Reader::new(&base);
-    assert_eq!(r.count(), Ok(1));
-    r.id().unwrap();
-    r.text().unwrap();
-    let agent = r.at();
-    for prefix in [&[7, 1][..], &[8, 1, 1, b'k'][..]] {
-        let mut bytes = base.clone();
-        bytes.splice(agent..agent, prefix.repeat(NESTING));
-        assert!(from_cached(&bytes).is_some());
-        bytes.splice(agent..agent, prefix.iter().copied());
-        assert_eq!(read_cache(&bytes), Err(Unreadable("nesting")));
-        assert!(from_cached(&bytes).is_none());
+    assert_eq!(rows[0].operation, OpName::Set);
+    assert_eq!(rows[0].operation.known(), Some(OpName::Set));
+    assert_eq!(rows[0].agent.as_deref(), Some("codex"));
+    assert_eq!(rows[0].thread.as_deref(), Some("thr-1"));
+    assert_eq!(rows[0].name, None);
+    assert_eq!(rows[0].branch.as_deref(), Some("feat/typed"));
+    assert_eq!(rows[0].issue, Some(Target::Id(eid(9))));
+    assert_eq!(rows[0].changed_fields, [Field::Title, Field::Priority]);
+
+    assert_eq!(rows[1].operation, OpName::Claim);
+    assert_eq!(rows[1].issue, Some(Target::of("ex-orphan")));
+    assert_eq!(rows[1].takeover_of, Some(Target::Id(eid(1))));
+
+    assert_eq!(rows[2].operation, HistoryOp::Other("archive".into()));
+    assert_eq!(rows[2].operation.as_str(), "archive");
+    assert_eq!(rows[2].operation.known(), None);
+    assert_eq!(from_cached(&cached(&rows)), Some(rows));
+}
+
+#[test]
+fn every_known_and_stand_in_operation_round_trips_through_history_cache() {
+    for op in OpName::ALL {
+        let mut row = entries().remove(0);
+        row.operation = HistoryOp::Known(op);
+        assert_eq!(
+            from_cached(&cached(std::slice::from_ref(&row))),
+            Some(vec![row])
+        );
+    }
+    for stand_in in [HistoryOp::Quarantined, HistoryOp::Invalid] {
+        let mut row = entries().remove(0);
+        row.operation = stand_in;
+        assert_eq!(
+            from_cached(&cached(std::slice::from_ref(&row))),
+            Some(vec![row])
+        );
     }
 }
 
 #[test]
-fn only_readable_nesting_can_be_written_to_a_history_cache() {
-    use crate::projection::codec::NESTING;
-
-    let nested = |depth, container: fn(Value) -> Value| {
-        (0..depth).fold(Value::Null, |value, _| container(value))
-    };
-    let containers: [fn(Value) -> Value; 2] = [
-        |value| Value::Array(vec![value]),
-        |value| Value::from(Object::from_iter([("k".to_owned(), value)])),
-    ];
-    let fields: [fn(&mut HistoryEntry) -> &mut Value; 4] = [
-        |row| &mut row.agent,
-        |row| &mut row.thread,
-        |row| &mut row.name,
-        |row| &mut row.branch,
-    ];
-    for container in containers {
-        for field in fields {
-            let mut row = entries().remove(0);
-            *field(&mut row) = nested(NESTING, container);
-            let bytes = cached(std::slice::from_ref(&row)).unwrap();
-            let decoded = from_cached(&bytes).unwrap();
-            assert_eq!(cached(&decoded).unwrap(), bytes);
-            let slot = field(&mut row);
-            *slot = container(std::mem::replace(slot, Value::Null));
-            assert!(cached(&[row]).is_none());
+fn non_canonical_or_out_of_range_history_tags_are_no_cache() {
+    let write_raw_entry = |op_tag: usize,
+                           op_text: Option<&str>,
+                           field_idx: Option<usize>,
+                           bad_target: Option<&str>| {
+        let mut w = Writer::default();
+        w.count(1);
+        w.id(EventId::from_u128(1));
+        w.text("a");
+        w.optional_text(None);
+        w.optional_text(None);
+        w.optional_text(None);
+        w.count(op_tag);
+        if let Some(text) = op_text {
+            w.text(text);
         }
-    }
+        match bad_target {
+            Some(text) => {
+                w.byte(1);
+                w.byte(1);
+                w.text(text);
+            }
+            None => w.optional_target(None),
+        }
+        w.optional_text(None);
+        match field_idx {
+            Some(idx) => {
+                w.count(1);
+                w.count(idx);
+            }
+            None => w.count(0),
+        }
+        w.optional_target(None);
+        w.finish()
+    };
+
+    assert_eq!(
+        from_cached(&write_raw_entry(HistoryOp::OTHER_TAG + 1, None, None, None)),
+        None
+    );
+    assert_eq!(
+        from_cached(&write_raw_entry(
+            HistoryOp::OTHER_TAG,
+            Some("set"),
+            None,
+            None
+        )),
+        None
+    );
+    assert_eq!(
+        from_cached(&write_raw_entry(
+            HistoryOp::OTHER_TAG,
+            Some("quarantined"),
+            None,
+            None
+        )),
+        None
+    );
+    assert_eq!(
+        from_cached(&write_raw_entry(
+            HistoryOp::OTHER_TAG,
+            Some("invalid"),
+            None,
+            None
+        )),
+        None
+    );
+    assert!(
+        from_cached(&write_raw_entry(
+            HistoryOp::OTHER_TAG,
+            Some("archive"),
+            None,
+            None
+        ))
+        .is_some()
+    );
+    assert_eq!(
+        from_cached(&write_raw_entry(0, None, Some(Field::ALL.len()), None)),
+        None
+    );
+    assert_eq!(
+        from_cached(&write_raw_entry(
+            0,
+            None,
+            None,
+            Some("01900001-0000-7000-8000-000000000001")
+        )),
+        None
+    );
 }
 
 #[test]
 fn bytes_cut_short_or_running_on_are_no_cache() {
-    let bytes = cached(&entries()).unwrap();
+    let bytes = cached(&entries());
     for cut in 0..bytes.len() {
         assert_eq!(from_cached(&bytes[..cut]), None, "cut at {cut}");
     }
@@ -137,19 +276,4 @@ fn an_overflowing_count_is_no_cache() {
     let mut w = Writer::default();
     w.number(u64::MAX);
     assert_eq!(Reader::new(&w.finish()).number(), Ok(u64::MAX));
-}
-
-#[test]
-fn nested_containers_cannot_reserve_the_same_history_bytes_twice() {
-    let members: Object = (0..64).map(|n| (n.to_string(), Value::Null)).collect();
-    let mut items = vec![Value::Null; 100];
-    items[0] = Value::from(members);
-    let mut row = entries().remove(0);
-    row.agent = Value::Array(items);
-    let bytes = cached(std::slice::from_ref(&row)).unwrap();
-    assert_eq!(from_cached(&bytes), Some(vec![row]));
-
-    let cut = &bytes[..160];
-    assert_eq!(from_cached(cut), None);
-    assert_eq!(read_cache(cut), Err(Unreadable("value container counts")));
 }

@@ -90,9 +90,9 @@ fn model(journal: &Journal, order: &Order<'_>, issue: &Issue, field: Field) -> S
         Field::UpdatedAt => {
             let created = given(field).unwrap_or_else(|| Value::from(event_time(uid.millis())));
             let mut times = vec![created];
-            let about = uid.to_string();
+            let about = crate::state::Target::Id(uid);
             for event in journal.events().values() {
-                if event.issue() == Some(about.as_str()) && !event.imported() {
+                if event.issue() == Some(&about) && !event.imported() {
                     times.push(Value::from(event_time(event.id().millis())));
                 }
             }

@@ -2,6 +2,7 @@ use crate::id::EventId;
 use crate::journal::{Event, Journal, JournalOrder};
 use crate::json::Value;
 use crate::op::Op;
+use crate::state::Target;
 
 use super::Projection;
 
@@ -43,7 +44,7 @@ impl ReadableAppended {
     pub(super) fn about(&self, projection: &Projection) -> Vec<EventId> {
         let mut about = Vec::new();
         for event in self.records() {
-            about.extend(event.issue().and_then(EventId::parse));
+            about.extend(event.issue().and_then(Target::id));
             if let Op::Create(making) = event.op()
                 && !projection.state.by_key.contains_key(&making.key)
             {
