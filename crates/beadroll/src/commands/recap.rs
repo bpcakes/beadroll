@@ -7,7 +7,7 @@ use beadroll_core::event::BLOCKS;
 use beadroll_core::id::EventId;
 use beadroll_core::journal::Event;
 use beadroll_core::json::{self, Fields, Format, Value};
-use beadroll_core::op::Op;
+use beadroll_core::op::{DepRemoval, Op};
 use beadroll_core::recap::{Window, joined, unseen};
 use beadroll_core::state::{Integrity, Issue, State};
 use beadroll_core::text::str_of;
@@ -419,10 +419,11 @@ fn summary(op: &Op, st: &State) -> String {
             let kind = kind.as_deref().filter(|k| !k.is_empty()).unwrap_or(BLOCKS);
             format!("dep_add {kind} {}", st.target_key(to))
         }
-        Op::DepRemove { to, key, kind } => {
-            let shown = match to {
-                Some(to) => st.target_key(to),
-                None => key.as_deref().map_or("?", |key| st.key_of(key)).into(),
+        Op::DepRemove { target, kind } => {
+            let shown = match target {
+                DepRemoval::Key(key) => key.as_str().into(),
+                DepRemoval::To(to) => st.target_key(to),
+                DepRemoval::MissingTarget => "?".into(),
             };
             let kind = kind.as_deref().unwrap_or("every type");
             format!("dep_remove {kind} {shown}")

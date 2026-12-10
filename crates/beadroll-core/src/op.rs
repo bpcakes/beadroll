@@ -103,6 +103,26 @@ pub struct Ending {
     pub reason: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DepRemoval {
+    Key(String),
+    To(Target),
+    MissingTarget,
+}
+
+impl DepRemoval {
+    fn read(data: &mut Object) -> Self {
+        // Format 1 replay gives a nonempty key precedence even when to is also present.
+        if let Some(key) = text(data, "key").filter(|key| !key.is_empty()) {
+            Self::Key(key)
+        } else if let Some(to) = text(data, "to").filter(|to| !to.is_empty()) {
+            Self::To(Target::from_string(to))
+        } else {
+            Self::MissingTarget
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Op {
     Init {
@@ -128,8 +148,7 @@ pub enum Op {
         meta: Box<Object>,
     },
     DepRemove {
-        to: Option<Target>,
-        key: Option<String>,
+        target: DepRemoval,
         kind: Option<String>,
     },
     LabelAdd(Vec<String>),
@@ -344,8 +363,7 @@ impl Op {
                 meta: Box::new(object(data, "meta")),
             },
             OpName::DepRemove => Op::DepRemove {
-                to: text(data, "to").map(Target::from_string),
-                key: text(data, "key"),
+                target: DepRemoval::read(data),
                 kind: text(data, "type"),
             },
             OpName::LabelAdd => Op::LabelAdd(strings(data, "labels")),
@@ -357,9 +375,56 @@ impl Op {
 
 #[cfg(test)]
 mod tests {
-    use crate::json::Object;
+    use crate::event::payload_problem_of;
+    use crate::json::{Object, parse};
+    use crate::state::Target;
 
-    use super::{Op, OpName};
+    use super::{DepRemoval, Op, OpName};
+
+    #[test]
+    fn admitted_dependency_removals_use_a_nonempty_key_before_to() {
+        let by_key = || DepRemoval::Key("ex-wait".into());
+        let by_to = || DepRemoval::To(Target::of("ex-live"));
+        for (raw, expected) in [
+            (r#"{"key":"ex-wait"}"#, by_key()),
+            (r#"{"to":"ex-live","key":"ex-wait"}"#, by_key()),
+            (r#"{"to":"ex-live"}"#, by_to()),
+            (r#"{"to":"ex-live","key":null}"#, by_to()),
+            (r#"{"to":"ex-live","key":""}"#, by_to()),
+        ] {
+            let value = parse(raw.as_bytes()).unwrap().value;
+            let data = value.as_object().unwrap();
+            assert_eq!(
+                payload_problem_of("dep_remove", Some(data), None, None),
+                None,
+                "{raw}"
+            );
+            assert_eq!(
+                Op::read("dep_remove", data.clone()),
+                Op::DepRemove {
+                    target: expected,
+                    kind: None
+                },
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_valid_removal_key_does_not_excuse_an_invalid_to() {
+        for raw in [
+            r#"{"to":"","key":"ex-wait"}"#,
+            r#"{"to":null,"key":"ex-wait"}"#,
+        ] {
+            let value = parse(raw.as_bytes()).unwrap().value;
+            let problem = payload_problem_of("dep_remove", value.as_object(), None, None);
+            assert_eq!(
+                problem.as_deref(),
+                Some("dep_remove event has no valid target"),
+                "{raw}"
+            );
+        }
+    }
 
     #[test]
     fn every_operation_is_read_back_from_its_name() {
