@@ -1,15 +1,12 @@
 mod refs_and_isolation {
-    use beadroll_core::json::Object;
-    use beadroll_core::json::Value;
-    use beadroll_store::Workspace;
+    use beadroll_store::{Configuration, Workspace};
 
     #[test]
     fn the_coordination_ref_cannot_be_a_branch() {
         let home = tempfile::tempdir().unwrap();
         let settings = crate::settings(home.path(), &[]);
         let workspace = |name: &str| {
-            let mut config = Object::new();
-            config.insert("ref".into(), Value::from(name));
+            let config = Configuration::default().with_ref_name(name).unwrap();
             Workspace::new(settings.clone(), "w", None, None, config).unwrap()
         };
         for name in [
@@ -28,9 +25,8 @@ mod refs_and_isolation {
 }
 
 mod workspace_isolation {
-    use beadroll_core::json::Object;
     use beadroll_core::replay::replay;
-    use beadroll_store::{Workspace, append_events, load_journal};
+    use beadroll_store::{Configuration, Workspace, append_events, load_journal};
     use beadroll_test_support::events::Event;
     use beadroll_test_support::{Json, json};
 
@@ -66,8 +62,15 @@ mod workspace_isolation {
             .tempdir()
             .unwrap();
         let settings = crate::settings(home.path(), &[("BEAD_WORKSPACE", "audit-explicit")]);
-        let one = Workspace::new(settings.clone(), "one", None, None, Object::new()).unwrap();
-        let two = Workspace::new(settings, "two", None, None, Object::new()).unwrap();
+        let one = Workspace::new(
+            settings.clone(),
+            "one",
+            None,
+            None,
+            Configuration::default(),
+        )
+        .unwrap();
+        let two = Workspace::new(settings, "two", None, None, Configuration::default()).unwrap();
         append_events(&one, "seed", &events).unwrap();
         append_events(&two, "seed", &other).unwrap();
         let states: Vec<_> = [&one, &two]

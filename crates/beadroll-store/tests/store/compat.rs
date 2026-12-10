@@ -1,6 +1,5 @@
 mod ref_validation {
-    use beadroll_core::json::{Object, Value};
-    use beadroll_store::Workspace;
+    use beadroll_store::{Configuration, Workspace};
 
     #[test]
     fn ref_names_reject_code_refs_and_traversal_accept_unicode() {
@@ -10,8 +9,7 @@ mod ref_validation {
             .unwrap();
         let settings = crate::settings(home.path(), &[("BEAD_WORKSPACE", "ref-audit")]);
         let workspace = |name: &str| {
-            let mut config = Object::new();
-            config.insert("ref".into(), Value::from(name));
+            let config = Configuration::default().with_ref_name(name).unwrap();
             Workspace::new(settings.clone(), "ref-audit", None, None, config).unwrap()
         };
         for name in [

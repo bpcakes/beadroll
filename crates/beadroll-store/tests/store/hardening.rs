@@ -1,8 +1,8 @@
 mod first_sync_remote_is_frozen {
     use std::ffi::OsString;
 
-    use beadroll_core::json::{Object, Value};
-    use beadroll_store::Workspace;
+    use beadroll_core::json::Value;
+    use beadroll_store::{Configuration, Workspace};
 
     #[test]
     fn origin_remembered_by_an_older_version_is_not_preferred() {
@@ -14,7 +14,7 @@ mod first_sync_remote_is_frozen {
             "legacy-ws",
             Some(OsString::from("repo")),
             Some(OsString::from("git@example.invalid:org/repo.git")),
-            Object::new(),
+            Configuration::default(),
         )
         .unwrap();
         std::fs::create_dir_all(&ws.dir).unwrap();

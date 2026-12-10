@@ -162,10 +162,7 @@ impl Workspace {
         &self,
         remembered: Result<Option<OsString>, Error>,
     ) -> Result<Option<Endpoint>, Error> {
-        let tracked = self
-            .config_str("remote")
-            .filter(|tracked| !tracked.is_empty())
-            .map(OsString::from);
+        let tracked = self.config.remote().map(OsString::from);
         let used = match remembered {
             Ok(used) => used.filter(|used| !used.is_empty()),
             Err(error) if tracked.is_none() => return Err(error),

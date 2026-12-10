@@ -380,11 +380,8 @@ fn resolve_dep_target<'s>(
 fn dangling_key(st: &State, issue: &Issue, given: &OsStr) -> Option<String> {
     let given = given.to_str()?;
     let prefixed = format!("{}-{given}", st.key_prefix());
-    issue
-        .dangling()
-        .iter()
-        .find_map(|d| match d.get("depends_on_id") {
-            Some(Value::Str(key)) if *key == given || *key == prefixed => Some(key.clone()),
-            _ => None,
-        })
+    issue.dangling().iter().find_map(|d| {
+        let key = d.depends_on_id();
+        (key == given || key == prefixed).then(|| key.to_owned())
+    })
 }

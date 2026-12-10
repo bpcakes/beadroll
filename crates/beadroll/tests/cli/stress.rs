@@ -5,7 +5,7 @@ use std::ffi::OsStr;
 use std::path::Path;
 
 use crate::commands::fixtures::machine_settings;
-use beadroll_core::json::{Format, Object, write};
+use beadroll_core::json::{Format, write};
 use beadroll_core::replay::replay;
 use beadroll_core::state::State;
 use beadroll_store::{Workspace, load_journal, view};
@@ -77,7 +77,14 @@ fn workspace(machine: &Machine) -> Workspace {
     let store = machine.store();
     let wid = store.file_name().and_then(OsStr::to_str);
     let wid = wid.unwrap_or_else(|| panic!("{} names no workspace", store.display()));
-    Workspace::new(settings, wid, None, None, Object::new()).expect("the workspace")
+    Workspace::new(
+        settings,
+        wid,
+        None,
+        None,
+        beadroll_store::Configuration::default(),
+    )
+    .expect("the workspace")
 }
 
 pub(crate) fn replayed(machine: &Machine) -> State {

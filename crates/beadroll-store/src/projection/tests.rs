@@ -27,7 +27,14 @@ fn store(home: &Path, build: Option<&str>) -> Workspace {
 fn failing(home: &Path, build: Option<&str>, failpoints: Option<&str>) -> Workspace {
     let mut settings = Settings::at_home(home, failpoints);
     settings.build = build.map(str::to_owned);
-    let ws = Workspace::new(Arc::new(settings), "store", None, None, Object::new()).unwrap();
+    let ws = Workspace::new(
+        Arc::new(settings),
+        "store",
+        None,
+        None,
+        crate::Configuration::default(),
+    )
+    .unwrap();
     std::fs::create_dir_all(ws.events_dir.join(HERE)).unwrap();
     ws
 }

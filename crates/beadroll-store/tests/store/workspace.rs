@@ -1,5 +1,4 @@
-use beadroll_core::json::Object;
-use beadroll_store::Workspace;
+use beadroll_store::{Configuration, Workspace};
 
 #[test]
 fn an_empty_origin_is_none() {
@@ -11,7 +10,7 @@ fn an_empty_origin_is_none() {
             "origins",
             None,
             Some(origin.into()),
-            Object::new(),
+            Configuration::default(),
         )
         .unwrap()
     };

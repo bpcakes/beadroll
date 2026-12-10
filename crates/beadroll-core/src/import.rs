@@ -109,10 +109,14 @@ pub fn plan_import(state: &State, records: &[Value]) -> Result<Plan, ImportError
             .map(|d| (target(d), kind(d)))
             .collect();
         for dep in dangling {
-            if !listed.contains(&(target(dep), kind(dep))) {
+            let dep_target = || {
+                tally(Work::Key, 1);
+                dep.depends_on_id()
+            };
+            if !listed.contains(&(dep_target(), dep.kind())) {
                 let data = members([
-                    ("key", Value::from(target(dep))),
-                    ("type", Value::from(kind(dep))),
+                    ("key", Value::from(dep_target())),
+                    ("type", Value::from(dep.kind())),
                 ]);
                 steps.push(Step::DepRemove { issue: *uid, data });
             }

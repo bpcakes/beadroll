@@ -2,7 +2,7 @@ use beadroll_core::event::Field;
 use beadroll_core::op::IntegerField;
 use beadroll_core::projection::{decode_state, project};
 use beadroll_core::replay::replay;
-use beadroll_core::state::State;
+use beadroll_core::state::{State, StatusEntry};
 use beadroll_core::time::event_time;
 use beadroll_test_support::events::{Event, id, id_at, journal};
 use beadroll_test_support::{Json, json};
@@ -274,10 +274,18 @@ fn a_close_a_reopen_and_a_close_again_show_the_status_registers_members() {
         .registers()
         .get(&Field::Status)
         .unwrap()
+        .as_status()
+        .unwrap()
         .last()
         .unwrap();
-    let members = json!({"status": "tombstone", "closed_at": (time(7)), "close_reason": ""});
-    assert_eq!(*status, members);
+    assert_eq!(
+        *status,
+        StatusEntry {
+            status: json!("tombstone"),
+            closed_at: Some(time(7)),
+            close_reason: Some(json!("")),
+        }
+    );
 }
 
 #[test]

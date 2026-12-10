@@ -1,16 +1,23 @@
+mod dangling;
+mod ownership;
+
 use std::collections::HashMap;
 
 use super::codec::{Reader, Unreadable, Writer};
-use super::text_codec::{read_offline, summary, write_offline};
+use super::text_codec::summary;
 use crate::event::Field;
 use crate::id::EventId;
-use crate::json::{Int, Value};
+use crate::json::Value;
 use crate::replay::Batch;
 use crate::state::{
-    Awaiting, Claim, ClaimEnding, ContentSum, DepTags, Edge, Ended, IdMap, IdSet, Integrity, Issue,
-    Knowledge, Meta, Origin, Provisional, Rename, Stamps, State, Stored, TextPlace, Texts,
-    ThreadKey, Unconfirmed, VecMap, is_text,
+    Awaiting, ContentSum, DepTags, Edge, IdMap, IdSet, Integrity, Issue, Knowledge, Meta, Origin,
+    Register, Rename, Stamps, State, StatusEntry, Stored, TextPlace, Texts, ThreadKey, VecMap,
+    is_text,
 };
+
+use dangling::{read_dangling, write_dangling};
+pub(super) use ownership::{read_claim, read_how, write_claim, write_how};
+use ownership::{read_ended, read_ownership, read_unconfirmed, write_ownership, write_unconfirmed};
 
 const NOWHERE: TextPlace = TextPlace {
     at: 0,
@@ -177,8 +184,8 @@ pub(crate) fn read_state(
 
 pub(super) fn asked(issue: &Issue) -> Vec<EventId> {
     let mut out = Vec::new();
-    for tags in issue.reg.values().filter(|tags| tags.len() > 1) {
-        out.extend(tags.iter().map(|(id, _)| *id));
+    for register in issue.reg.values().filter(|register| register.len() > 1) {
+        out.extend(register.ids());
     }
     if let Texts::There(stored) = &issue.texts {
         for (_, ids) in stored.tags.iter().filter(|(_, ids)| ids.len() > 1) {
@@ -203,9 +210,9 @@ pub(super) fn write_issue(w: &mut Writer, issue: &Issue, place: TextPlace, knowl
         .filter(|(field, _)| !is_text(**field))
         .collect();
     w.count(registers.len());
-    for (field, tags) in registers {
+    for (field, register) in registers {
         w.count(field.index());
-        write_tags(w, tags);
+        write_register(w, register);
     }
     w.count(issue.label_tags.len());
     for (label, tags) in &issue.label_tags {
@@ -213,7 +220,7 @@ pub(super) fn write_issue(w: &mut Writer, issue: &Issue, place: TextPlace, knowl
         w.ids(tags.iter());
     }
     write_edges(w, &issue.dep_tags);
-    write_values(w, &issue.dangling);
+    write_dangling(w, &issue.dangling);
     w.count(issue.retracted.len());
     for ((to, kind), removals) in &issue.retracted {
         w.target(to);
@@ -273,14 +280,18 @@ fn read_issue(r: &mut Reader<'_>, knowledge: &mut Knowledge) -> Result<Issue, Un
     let mut reg = Vec::new();
     for _ in 0..r.count()? {
         let field = Field::ALL.get(r.index()?).copied();
-        reg.push((field.ok_or(Unreadable("a field"))?, read_tags(r)?));
+        let field = field.ok_or(Unreadable("a field"))?;
+        if is_text(field) {
+            return Err(Unreadable("a short field"));
+        }
+        reg.push((field, read_register(r, field)?));
     }
     let mut label_tags = Vec::new();
     for _ in 0..r.count()? {
         label_tags.push((r.text()?, read_ids(r)?));
     }
     let dep_tags = read_edges(r)?;
-    let dangling = read_values(r)?;
+    let dangling = read_dangling(r)?;
     let mut retracted = std::collections::BTreeMap::new();
     for _ in 0..r.count()? {
         let removed = (r.target()?, r.optional_text()?);
@@ -374,109 +385,39 @@ fn read_edges(r: &mut Reader<'_>) -> Result<DepTags, Unreadable> {
     Ok(DepTags::from_entries(edges))
 }
 
-struct Ownership {
-    claim: Option<Box<Claim>>,
-    claim_generation: Int,
-    provisional_claims: Vec<Provisional>,
-}
-
-fn write_ownership(w: &mut Writer, issue: &Issue) {
-    w.byte(u8::from(issue.claim.is_some()));
-    if let Some(claim) = &issue.claim {
-        write_claim(w, claim);
-    }
-    w.value(&Value::Int(issue.claim_generation.clone()));
-    w.count(issue.provisional_claims.len());
-    for offline in &issue.provisional_claims {
-        write_offline(w, offline);
+fn write_register(w: &mut Writer, register: &Register) {
+    match register {
+        Register::Value(tags) => write_tags(w, tags),
+        Register::Status(tags) => {
+            w.count(tags.len());
+            for (id, entry) in tags {
+                w.id(*id);
+                w.value(&entry.status);
+                w.optional_value(entry.closed_at.as_ref());
+                w.optional_value(entry.close_reason.as_ref());
+            }
+        }
     }
 }
 
-fn read_ownership(r: &mut Reader<'_>) -> Result<Ownership, Unreadable> {
-    let claim = r.flag()?.then(|| read_claim(r)).transpose()?.map(Box::new);
-    let claim_generation = read_int(r)?;
-    let mut provisional_claims = Vec::new();
-    for _ in 0..r.count()? {
-        provisional_claims.push(read_offline(r)?);
-    }
-    Ok(Ownership {
-        claim,
-        claim_generation,
-        provisional_claims,
-    })
-}
-
-fn write_unconfirmed(w: &mut Writer, entries: &[Unconfirmed]) {
-    w.count(entries.len());
-    for entry in entries {
-        w.id(entry.event);
-        w.op_name(entry.op);
-        w.text(&entry.by);
-        w.optional_value(entry.where_.as_ref());
-    }
-}
-
-fn read_unconfirmed(r: &mut Reader<'_>) -> Result<Vec<Unconfirmed>, Unreadable> {
-    let mut entries = Vec::new();
-    for _ in 0..r.count()? {
-        entries.push(Unconfirmed {
-            event: r.id()?,
-            op: r.op_name()?,
-            by: r.text()?,
-            where_: r.optional_value()?,
-        });
-    }
-    Ok(entries)
-}
-
-pub(super) fn write_how(w: &mut Writer, how: ClaimEnding) {
-    w.count(how.index());
-}
-
-pub(super) fn read_how(r: &mut Reader<'_>) -> Result<ClaimEnding, Unreadable> {
-    ClaimEnding::ALL
-        .get(r.index()?)
-        .copied()
-        .ok_or(Unreadable("an ending"))
-}
-
-fn read_ended(r: &mut Reader<'_>) -> Result<Ended, Unreadable> {
-    Ok(Ended {
-        by: r.name()?,
-        how: read_how(r)?,
-    })
-}
-
-pub(super) fn write_claim(w: &mut Writer, claim: &Claim) {
-    w.id(claim.id);
-    w.name(&claim.owner);
-    w.name(&claim.machine);
-    w.optional_name(claim.agent.as_ref());
-    w.optional_name(claim.thread.as_ref());
-    w.value(&Value::Int(claim.generation.clone()));
-    w.name(&claim.mode);
-    w.optional_shared(claim.where_.as_ref());
-    w.value(&claim.assignee_before);
-}
-
-pub(super) fn read_claim(r: &mut Reader<'_>) -> Result<Claim, Unreadable> {
-    Ok(Claim {
-        id: r.id()?,
-        owner: r.name()?,
-        machine: r.name()?,
-        agent: r.optional_name()?,
-        thread: r.optional_name()?,
-        generation: read_int(r)?,
-        mode: r.name()?,
-        where_: r.optional_shared()?,
-        assignee_before: r.value()?,
-    })
-}
-
-fn read_int(r: &mut Reader<'_>) -> Result<Int, Unreadable> {
-    match r.value()? {
-        Value::Int(n) => Ok(n),
-        _ => Err(Unreadable("an integer")),
+fn read_register(r: &mut Reader<'_>, field: Field) -> Result<Register, Unreadable> {
+    if field == Field::Status {
+        let n = r.count()?;
+        let mut tags = Vec::with_capacity(n);
+        for _ in 0..n {
+            let id = r.id()?;
+            let entry = StatusEntry {
+                status: r.value()?,
+                closed_at: r.optional_value()?,
+                close_reason: r.optional_value()?,
+            };
+            tags.push((id, entry));
+        }
+        IdMap::from_ascending(tags)
+            .map(Register::Status)
+            .ok_or(Unreadable("tags"))
+    } else {
+        read_tags(r).map(Register::Value)
     }
 }
 
@@ -499,16 +440,4 @@ pub(super) fn read_tags(r: &mut Reader<'_>) -> Result<IdMap<Value>, Unreadable> 
 
 fn read_ids(r: &mut Reader<'_>) -> Result<IdSet, Unreadable> {
     IdSet::from_ascending(r.ids()?).ok_or(Unreadable("ids"))
-}
-
-fn write_values(w: &mut Writer, values: &[Value]) {
-    w.count(values.len());
-    for value in values {
-        w.value(value);
-    }
-}
-
-fn read_values(r: &mut Reader<'_>) -> Result<Vec<Value>, Unreadable> {
-    let n = r.count()?;
-    (0..n).map(|_| r.value()).collect()
 }

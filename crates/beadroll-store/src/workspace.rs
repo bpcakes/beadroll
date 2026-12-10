@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::layout;
+use beadroll_core::configuration::Configuration;
 use beadroll_core::json::{self, Format, Object, Value};
 use beadroll_core::metadata::Metadata;
 use beadroll_core::text::repr_str;
@@ -85,7 +86,7 @@ pub struct Workspace {
     pub name: Option<OsString>,
     pub origin: Option<OsString>,
     pub origin_push: bool,
-    pub config: Object,
+    pub config: Configuration,
     pub derived: Option<String>,
     pub dir: PathBuf,
     pub events_dir: PathBuf,
@@ -104,7 +105,7 @@ impl Workspace {
         id: &str,
         name: Option<OsString>,
         origin: Option<OsString>,
-        config: Object,
+        config: Configuration,
     ) -> Result<Workspace, Error> {
         if !opaque_token(id) {
             return Err(Error::Config(format!(
@@ -166,13 +167,6 @@ impl Workspace {
 
     pub fn record_commit(&self) {
         self.command.set(self.command.get().committed());
-    }
-
-    pub(crate) fn config_str(&self, key: &str) -> Option<&str> {
-        match self.config.get(key) {
-            Some(Value::Str(value)) => Some(value),
-            _ => None,
-        }
     }
 
     pub fn metadata(&self, strict: MetadataRead) -> Result<Arc<Metadata>, Error> {
@@ -280,10 +274,7 @@ impl Workspace {
     }
 
     pub fn ref_name(&self) -> Result<String, Error> {
-        let name = match self.config.get("ref") {
-            Some(value) if value.truthy() => beadroll_core::text::str_of(value),
-            _ => DEFAULT_REF.to_owned(),
-        };
+        let name = self.config.ref_name().unwrap_or(DEFAULT_REF).to_owned();
         let bad = !name.starts_with("refs/")
             || ["refs/heads/", "refs/tags/", "refs/remotes/"]
                 .iter()

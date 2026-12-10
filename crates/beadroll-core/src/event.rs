@@ -5,6 +5,7 @@ use crate::id::EventId;
 use crate::json::{Int, Object, Value, member};
 use crate::key::number_too_long;
 use crate::op::{IntegerField, OpName};
+use crate::state::Dangling;
 use crate::text::repr_str;
 
 pub(crate) use envelope::{Data, Envelope};
@@ -339,13 +340,7 @@ fn create_problem(data: Option<&Object>, strings: &dyn Fn(&str) -> bool) -> Opti
     }
     let dangling_valid = match get("dangling") {
         None => true,
-        Some(Value::Array(items)) => items.iter().all(|item| {
-            let Value::Object(dep) = item else {
-                return false;
-            };
-            matches!(dep.get("depends_on_id"), Some(Value::Str(target)) if !target.is_empty())
-                && str_or_none(dep.get("type"))
-        }),
+        Some(Value::Array(items)) => items.iter().all(Dangling::valid_value),
         Some(_) => false,
     };
     if !dangling_valid {

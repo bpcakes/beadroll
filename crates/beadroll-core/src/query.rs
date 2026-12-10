@@ -8,7 +8,7 @@ use std::hash::Hash;
 use crate::event::{BLOCKS, DONE, Field, PARENT_CHILD, status};
 use crate::id::EventId;
 use crate::json::{self, Fields, Format, Object, Value};
-use crate::state::{Edge, HydratedIssue, IdMap, Issue, State, Texts};
+use crate::state::{Edge, HydratedIssue, Issue, Register, State, Texts};
 use crate::time::event_time;
 
 pub use blockers::BlockerLists;
@@ -77,20 +77,41 @@ pub enum ReadyScope {
 }
 
 impl State {
+    fn alternative(
+        &self,
+        event: EventId,
+        value: Value,
+        close_reason: Option<Value>,
+    ) -> Alternative {
+        Alternative {
+            value,
+            close_reason,
+            by: self.who(event),
+            at: event_time(event.millis()),
+            event,
+        }
+    }
+
     pub fn conflicts(&self, issue: HydratedIssue<'_>) -> Vec<(Field, Vec<Alternative>)> {
         let mut out = Vec::new();
         for (field, register) in issue.registers() {
-            if split(*field, register) {
-                let alternatives = register
-                    .iter()
-                    .map(|(event, value)| Alternative {
-                        value: shown(*field, value),
-                        close_reason: given_reason(*field, value),
-                        by: self.who(*event),
-                        at: event_time(event.millis()),
-                        event: *event,
-                    })
-                    .collect();
+            if split(register) {
+                let alternatives = match register {
+                    Register::Value(tags) => tags
+                        .iter()
+                        .map(|(event, value)| self.alternative(*event, value.clone(), None))
+                        .collect(),
+                    Register::Status(tags) => tags
+                        .iter()
+                        .map(|(event, entry)| {
+                            self.alternative(
+                                *event,
+                                entry.status.clone(),
+                                entry.conflict_reason().cloned(),
+                            )
+                        })
+                        .collect(),
+                };
                 out.push((*field, alternatives));
             }
         }
@@ -99,7 +120,7 @@ impl State {
 
     pub fn disputed_fields(&self, issue: &Issue) -> Vec<Field> {
         let mut out: Vec<Field> = (issue.registers().iter())
-            .filter(|(field, register)| split(**field, register))
+            .filter(|(_, register)| split(register))
             .map(|(field, _)| *field)
             .collect();
         if let Texts::There(stored) = issue.texts() {
@@ -297,35 +318,20 @@ fn created(issue: &Issue) -> &str {
         .unwrap_or_default()
 }
 
-fn shown(field: Field, value: &Value) -> Value {
-    if field == Field::Status {
-        value.get("status").cloned().unwrap_or(Value::Null)
-    } else {
-        value.clone()
-    }
-}
-
-fn given_reason(field: Field, value: &Value) -> Option<Value> {
-    (field == Field::Status && value.get("status") == Some(&Value::from(status::CLOSED)))
-        .then(|| value.get("close_reason"))
-        .flatten()
-        .filter(|reason| reason.truthy())
-        .cloned()
-}
-
-fn compared(field: Field, value: &Value) -> Value {
-    match given_reason(field, value) {
-        Some(reason) => Value::from(vec![shown(field, value), reason]),
-        None => shown(field, value),
-    }
-}
-
-pub(crate) fn split(field: Field, register: &IdMap<Value>) -> bool {
+pub(crate) fn split(register: &Register) -> bool {
     register.len() > 1 && {
-        let distinct: HashSet<String> = (register.values())
-            .map(|value| dumps(&compared(field, value)))
-            .collect();
-        distinct.len() > 1
+        match register {
+            Register::Value(tags) => {
+                let distinct: HashSet<String> = tags.values().map(dumps).collect();
+                distinct.len() > 1
+            }
+            Register::Status(tags) => {
+                let distinct: HashSet<(String, Option<String>)> = (tags.values())
+                    .map(|entry| (dumps(&entry.status), entry.conflict_reason().map(dumps)))
+                    .collect();
+                distinct.len() > 1
+            }
+        }
     }
 }
 

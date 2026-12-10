@@ -110,7 +110,7 @@ fn edges(state: &State, n: u128) -> Vec<EdgeSummary> {
 }
 
 fn waiting(state: &State, n: u128) -> Vec<Value> {
-    issue(state, n).dangling().to_vec()
+    issue(state, n).dangling().iter().map(Value::from).collect()
 }
 
 fn edge(key: &str, kind: &str, meta: Value) -> EdgeSummary {
@@ -446,7 +446,7 @@ fn an_entry_keeps_its_number_however_many_before_it_go_batch_after_batch() {
                 issue
                     .dangling()
                     .iter()
-                    .all(|dep| !matches!(dep, Value::Null)),
+                    .all(|dep| !dep.depends_on_id().is_empty()),
                 "finished batch after {key} must expose no temporary holes"
             );
             assert_eq!(issue.dangling().len(), listed.len());
@@ -472,7 +472,7 @@ pub(super) fn rendered(state: &State) -> String {
             out.push_str(&format!("  {to} {kind} {}\n", text(&edges::shown(meta))));
         }
         for dep in issue.dangling() {
-            out.push_str(&format!("  waits {}\n", text(dep)));
+            out.push_str(&format!("  waits {}\n", text(&Value::from(dep))));
         }
     }
     for rename in state.renames() {

@@ -27,7 +27,7 @@ pub use extension::Extension;
 pub use parts::decode_state;
 pub use writeback::Writeback;
 
-pub const ENCODING: u32 = 20;
+pub const ENCODING: u32 = 21;
 
 pub const COMPACTED: usize = 8;
 
@@ -266,12 +266,7 @@ fn names(state: &State) -> impl Iterator<Item = EventId> + '_ {
         };
         let texts = (texts.into_iter()).flat_map(|stored| stored.tags.iter());
         std::iter::once(issue.uid)
-            .chain(
-                issue
-                    .reg
-                    .values()
-                    .flat_map(|tags| tags.iter().map(|(id, _)| *id)),
-            )
+            .chain(issue.reg.values().flat_map(|register| register.ids()))
             .chain(texts.flat_map(|(_, ids)| ids.iter().copied()))
             .chain(
                 issue

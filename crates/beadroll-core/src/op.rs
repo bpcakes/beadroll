@@ -4,7 +4,7 @@ use std::fmt;
 use crate::event::Field;
 use crate::id::EventId;
 use crate::json::{Int, Object, Value};
-use crate::state::Target;
+use crate::state::{Dangling, Target};
 
 #[derive(Clone, Debug)]
 pub enum IntegerField {
@@ -72,7 +72,7 @@ pub struct Create {
     pub labels: Vec<String>,
     pub extra: Object,
     pub comments: Vec<Object>,
-    pub dangling: Vec<Value>,
+    pub dangling: Vec<Dangling>,
     pub imported: bool,
     pub parent: Option<EventId>,
 }
@@ -314,7 +314,10 @@ impl Op {
                         _ => None,
                     })
                     .collect(),
-                dangling: items(data, "dangling"),
+                dangling: items(data, "dangling")
+                    .into_iter()
+                    .filter_map(Dangling::from_value)
+                    .collect(),
                 imported: data.get("imported").is_some_and(Value::truthy),
                 parent: text(data, "parent").as_deref().and_then(EventId::parse),
             })),

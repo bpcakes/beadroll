@@ -1,8 +1,8 @@
 mod rotation;
 
 mod metadata {
-    use beadroll_core::json::{self, Format, Int, Object, Value};
-    use beadroll_store::Workspace;
+    use beadroll_core::json::{self, Format, Int, Value};
+    use beadroll_store::{Configuration, Workspace};
 
     #[test]
     fn typed_metadata_preserves_rewrites_and_refreshes_after_replacement() {
@@ -12,7 +12,7 @@ mod metadata {
             "typed",
             None,
             None,
-            Object::new(),
+            Configuration::default(),
         )
         .unwrap();
         std::fs::create_dir_all(&ws.dir).unwrap();
@@ -73,7 +73,7 @@ mod metadata {
             "typed",
             None,
             None,
-            Object::new(),
+            Configuration::default(),
         )
         .unwrap();
         std::fs::create_dir_all(&ws.dir).unwrap();

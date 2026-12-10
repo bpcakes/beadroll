@@ -145,7 +145,7 @@ impl Exercised {
             }
             self.waiting += issue.dangling().len();
             self.own += (issue.dangling().iter())
-                .filter(|dep| dep.get("depends_on_id").and_then(Value::as_str) == Some(issue.key()))
+                .filter(|dep| dep.depends_on_id() == issue.key())
                 .count();
         }
         self.renames += state.renames().len();

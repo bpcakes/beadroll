@@ -5,8 +5,8 @@ use crate::id::EventId;
 use crate::json::Object;
 use crate::query::split;
 use crate::state::{
-    Comment, DepTags, EndedClaim, Issue, LostClaim, Meta, Provisional, Stale, Stored, TextPlace,
-    Texts, VecMap, is_text,
+    Comment, DepTags, EndedClaim, Issue, LostClaim, Meta, Provisional, Register, Stale, Stored,
+    TextPlace, Texts, VecMap, is_text,
 };
 
 static NO_MEMBERS: std::sync::LazyLock<Object> = std::sync::LazyLock::new(Object::new);
@@ -14,8 +14,8 @@ static NO_MEMBERS: std::sync::LazyLock<Object> = std::sync::LazyLock::new(Object
 pub(super) fn summary(issue: &Issue, place: TextPlace) -> Stored {
     let (mut tags, mut disputed) = (Vec::new(), Vec::new());
     for (field, register) in issue.reg.iter().filter(|(field, _)| is_text(**field)) {
-        tags.push((*field, register.iter().map(|(id, _)| *id).collect()));
-        if split(*field, register) {
+        tags.push((*field, register.ids().collect()));
+        if split(register) {
             disputed.push(*field);
         }
     }
@@ -30,11 +30,13 @@ pub(super) fn summary(issue: &Issue, place: TextPlace) -> Stored {
 pub(crate) fn write_texts(issue: &Issue) -> Vec<u8> {
     let mut w = Writer::default();
     w.count(issue.reg.len());
-    for (field, tags) in &issue.reg {
+    for (field, register) in &issue.reg {
         w.count(field.index());
-        w.byte(u8::from(is_text(*field)));
-        if is_text(*field) {
+        if let (true, Register::Value(tags)) = (is_text(*field), register) {
+            w.byte(1);
             write_tags(&mut w, tags);
+        } else {
+            w.byte(0);
         }
     }
     w.count(issue.comments.len());
@@ -236,7 +238,7 @@ pub(crate) fn read_texts(
     let mut reg = Vec::with_capacity(order.len() + held.len());
     for (field, tags) in order {
         match tags {
-            Some(tags) => reg.push((field, tags)),
+            Some(tags) => reg.push((field, Register::Value(tags))),
             None => {
                 if let Some(at) = held.iter().position(|(was, _)| *was == field) {
                     reg.push(held.remove(at));

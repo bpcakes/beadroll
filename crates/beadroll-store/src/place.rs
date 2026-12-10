@@ -1,5 +1,6 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use beadroll_core::configuration::WhereCapture;
 use beadroll_core::json::{Fields, Value};
 use beadroll_git::{Ended, Env, Fact, HeadAnswers, head_and_branch, is_object_name};
 
@@ -8,7 +9,7 @@ use crate::settings::Settings;
 use crate::workspace::Workspace;
 
 pub fn capture_where(ws: &Workspace) -> Result<Option<Value>, Error> {
-    if ws.config.get("where") == Some(&Value::Bool(false)) {
+    if ws.config.where_capture() == Some(WhereCapture::Disabled) {
         return Ok(None);
     }
     let HeadAnswers { head, branch } = head_and_branch(&ws.settings.git)?;
