@@ -11,7 +11,7 @@ use crate::event::{BLOCKS, DONE, Field};
 use crate::id::EventId;
 use crate::journal::{Event, Rest};
 use crate::json::{Fields, Object, Value};
-use crate::op::{Op, OpName};
+use crate::op::{DepRemoval, Op, OpName};
 use crate::replay::apply::claims::EndingKind;
 use crate::state::{
     Awaiting, Comment, Edge, IdMap, IdSet, Integrity, Issue, KeySpace, Knowledge, Meta, Runs,
@@ -114,7 +114,7 @@ pub(super) fn apply_event(
             comment(&c, issue, st.comment_count, text, author.as_deref())
         }
         Op::DepAdd { to, kind, meta } => dep_add(&c, issue, to, kind.as_deref(), meta),
-        Op::DepRemove { to, key, kind } => dep_remove(
+        Op::DepRemove { target, kind } => dep_remove(
             &c,
             issue,
             &mut DepRemoveContext {
@@ -122,8 +122,7 @@ pub(super) fn apply_event(
                 awaiting: &mut st.awaiting,
                 runs: &mut st.runs,
             },
-            to.as_ref(),
-            key.as_deref(),
+            target,
             kind.as_deref(),
         ),
         Op::LabelAdd(labels) => label(&c, issue, labels, Labels::Add),
@@ -245,32 +244,34 @@ fn dep_remove(
     c: &Ctx<'_>,
     issue: &mut Issue,
     ctx: &mut DepRemoveContext<'_>,
-    to: Option<&Target>,
-    key: Option<&str>,
+    target: &DepRemoval,
     wanted: Option<&str>,
 ) -> bool {
     let matches = |kind: &str| wanted.is_none_or(|wanted| wanted == kind);
-    if let Some(key) = key.filter(|key| !key.is_empty()) {
-        ctx.awaiting.retract(issue, key, |dep| matches(dep.kind()));
-        ctx.runs.forget(key);
-        if let Some(bound) = ctx.by_key.get(key).filter(|_| c.k.saw_at(c.at, c.uid)) {
-            issue
-                .dep_tags
-                .for_each_to(&Target::Id(*bound), |edge, tags| {
-                    if matches(&edge.kind) {
-                        tags.remove(&c.uid);
-                    }
-                });
-        }
-    } else {
-        let to = to.cloned().unwrap_or_else(|| Target::of(""));
-        issue.dep_tags.for_each_to(&to, |edge, tags| {
-            if matches(&edge.kind) {
-                tags.retain(|tag, _| !c.k.saw_at(c.at, *tag));
+    match target {
+        DepRemoval::Key(key) => {
+            ctx.awaiting.retract(issue, key, |dep| matches(dep.kind()));
+            ctx.runs.forget(key);
+            if let Some(bound) = ctx.by_key.get(key).filter(|_| c.k.saw_at(c.at, c.uid)) {
+                issue
+                    .dep_tags
+                    .for_each_to(&Target::Id(*bound), |edge, tags| {
+                        if matches(&edge.kind) {
+                            tags.remove(&c.uid);
+                        }
+                    });
             }
-        });
-        let removed = (to, wanted.map(str::to_owned));
-        issue.retracted.entry(removed).or_default().insert(c.eid);
+        }
+        DepRemoval::To(to) => {
+            issue.dep_tags.for_each_to(to, |edge, tags| {
+                if matches(&edge.kind) {
+                    tags.retain(|tag, _| !c.k.saw_at(c.at, *tag));
+                }
+            });
+            let removed = (to.clone(), wanted.map(str::to_owned));
+            issue.retracted.entry(removed).or_default().insert(c.eid);
+        }
+        DepRemoval::MissingTarget => return false,
     }
     true
 }
