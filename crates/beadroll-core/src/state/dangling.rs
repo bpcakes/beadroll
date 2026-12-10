@@ -1,10 +1,17 @@
 use crate::event::BLOCKS;
 use crate::json::{Object, Value};
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RawType {
+    Absent,
+    Null,
+    Text(String),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Member {
     DependsOnId,
-    Type(Value),
+    Type,
     CreatedAt,
     CreatedBy,
     Metadata,
@@ -15,7 +22,7 @@ pub(crate) enum Member {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Dangling {
     pub(crate) depends_on_id: String,
-    pub(crate) kind: Option<String>,
+    pub(crate) raw_type: RawType,
     pub(crate) created_at: Option<Value>,
     pub(crate) created_by: Option<Value>,
     pub(crate) metadata: Option<Value>,
@@ -26,7 +33,7 @@ pub struct Dangling {
 impl Dangling {
     pub(super) const TAKEN: Self = Self {
         depends_on_id: String::new(),
-        kind: None,
+        raw_type: RawType::Absent,
         created_at: None,
         created_by: None,
         metadata: None,
@@ -55,7 +62,7 @@ impl Dangling {
 
     pub fn from_object(members: Object) -> Option<Dangling> {
         let mut depends_on_id = None;
-        let mut kind = None;
+        let mut raw_type = RawType::Absent;
         let mut created_at = None;
         let mut created_by = None;
         let mut metadata = None;
@@ -71,12 +78,13 @@ impl Dangling {
                     _ => return None,
                 },
                 "type" => match value {
-                    Value::Null => Member::Type(Value::Null),
-                    Value::Str(raw) => {
-                        if !raw.is_empty() {
-                            kind = Some(raw.clone());
-                        }
-                        Member::Type(Value::Str(raw))
+                    Value::Null => {
+                        raw_type = RawType::Null;
+                        Member::Type
+                    }
+                    Value::Str(text) => {
+                        raw_type = RawType::Text(text);
+                        Member::Type
                     }
                     _ => return None,
                 },
@@ -102,7 +110,7 @@ impl Dangling {
         }
         Some(Dangling {
             depends_on_id: depends_on_id?,
-            kind,
+            raw_type,
             created_at,
             created_by,
             metadata,
@@ -116,7 +124,10 @@ impl Dangling {
     }
 
     pub fn kind(&self) -> &str {
-        self.kind.as_deref().unwrap_or(BLOCKS)
+        match &self.raw_type {
+            RawType::Text(text) if !text.is_empty() => text.as_str(),
+            RawType::Absent | RawType::Null | RawType::Text(_) => BLOCKS,
+        }
     }
 
     pub fn created_at(&self) -> Option<&Value> {
@@ -145,9 +156,15 @@ impl Dangling {
                         Value::from(self.depends_on_id.as_str()),
                     );
                 }
-                Member::Type(raw) => {
-                    out.insert("type".into(), raw.clone());
-                }
+                Member::Type => match &self.raw_type {
+                    RawType::Null => {
+                        out.insert("type".into(), Value::Null);
+                    }
+                    RawType::Text(text) => {
+                        out.insert("type".into(), Value::from(text.as_str()));
+                    }
+                    RawType::Absent => {}
+                },
                 Member::CreatedAt => {
                     if let Some(value) = &self.created_at {
                         out.insert("created_at".into(), value.clone());
@@ -225,14 +242,33 @@ mod tests {
             assert!(!Dangling::valid_value(&value), "{bad}");
             assert!(Dangling::from_value(value).is_none(), "{bad}");
         }
-        for raw_kind in [
-            r#"{"depends_on_id":"ex-1"}"#,
-            r#"{"depends_on_id":"ex-1","type":null}"#,
-            r#"{"depends_on_id":"ex-1","type":""}"#,
+        for (raw_kind, expected_export) in [
+            (
+                r#"{"depends_on_id":"ex-1"}"#,
+                r#"{"depends_on_id":"ex-1","issue_id":"ex-self","created_at":null,"created_by":null,"metadata":"{}","thread_id":""}"#,
+            ),
+            (
+                r#"{"depends_on_id":"ex-1","type":null}"#,
+                r#"{"depends_on_id":"ex-1","type":null,"issue_id":"ex-self","created_at":null,"created_by":null,"metadata":"{}","thread_id":""}"#,
+            ),
+            (
+                r#"{"depends_on_id":"ex-1","type":""}"#,
+                r#"{"depends_on_id":"ex-1","type":"","issue_id":"ex-self","created_at":null,"created_by":null,"metadata":"{}","thread_id":""}"#,
+            ),
         ] {
             let dep = Dangling::from_value(parse(raw_kind.as_bytes()).unwrap().value).unwrap();
             assert_eq!(dep.depends_on_id(), "ex-1");
             assert_eq!(dep.kind(), BLOCKS, "{raw_kind}");
+            assert_eq!(
+                write(&Value::from(&dep), Format::COMPACT).unwrap(),
+                raw_kind
+            );
+            let exported = Value::from(dep.to_exported_object("ex-self"));
+            assert_eq!(
+                write(&exported, Format::COMPACT).unwrap(),
+                expected_export,
+                "{raw_kind}"
+            );
         }
         let raw =
             r#"{"depends_on_id":"ex-2","type":"tracks","note":"extra","metadata":"{\"a\":1}"}"#;
