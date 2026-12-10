@@ -104,7 +104,9 @@ impl Journal {
         let lines = segment_lines(data, origin, Some(&mut problems), |line| {
             self.read_line(line)
         });
-        self.invalid.append(&mut problems);
+        for problem in problems {
+            self.report(problem);
+        }
         for (envelope, digest) in lines {
             self.add_for_replay(envelope, digest, replica, origin, JournalOrder::Sequenced);
         }
@@ -131,7 +133,7 @@ impl Journal {
 
     pub fn add_attempt(&mut self, data: &[u8], replica: &str, origin: &str) {
         if let Err(problem) = self.try_add_attempt(data, replica, origin) {
-            self.invalid.push(problem.at(origin));
+            self.report(problem.at(origin));
         }
     }
 

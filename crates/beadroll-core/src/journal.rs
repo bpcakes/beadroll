@@ -6,6 +6,7 @@ mod settled;
 mod tests;
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::sync::Arc;
 
 use content::Digest;
@@ -55,7 +56,9 @@ pub struct Journal {
     events: IndexMap<EventId, Event>,
     order: IndexMap<String, Vec<EventId>>,
     quarantined: IndexMap<EventId, Vec<Event>>,
-    pub(crate) invalid: Vec<Problem>,
+    invalid: Vec<Problem>,
+    // Settlement appends its findings together. Reports can precede or follow them.
+    settlement_findings: Range<usize>,
     raw: Vec<Event>,
     unplaced: HashSet<EventId>,
     counter: u64,
@@ -104,6 +107,7 @@ impl Journal {
             order: IndexMap::new(),
             quarantined: IndexMap::new(),
             invalid: Vec::new(),
+            settlement_findings: 0..0,
             raw: Vec::new(),
             unplaced: HashSet::new(),
             counter: 0,
@@ -134,9 +138,7 @@ impl Journal {
     ) {
         match Admitted::for_replay(envelope, order) {
             Ok(record) => self.add_read(record, digest, replica, origin),
-            Err(problem) => self
-                .invalid
-                .push(Problem::new(None, origin.to_owned(), problem)),
+            Err(problem) => self.report(Problem::new(None, origin.to_owned(), problem)),
         }
     }
 
@@ -194,7 +196,8 @@ impl Journal {
         self.order.clear();
         self.quarantined.clear();
         self.unplaced.clear();
-        self.invalid.retain(|entry| entry.event.is_none());
+        self.invalid.drain(self.settlement_findings.clone());
+        let first_finding = self.invalid.len();
         let raw = std::mem::take(&mut self.raw);
         let mut by_id: IndexMap<EventId, Vec<&Event>> = IndexMap::new();
         for record in &raw {
@@ -268,6 +271,7 @@ impl Journal {
         }
         drop(by_id);
         self.raw = raw;
+        self.settlement_findings = first_finding..self.invalid.len();
         self.settled = true;
     }
 
@@ -324,10 +328,17 @@ impl Journal {
         self.order.retain(|_, chain| !chain.is_empty());
         self.quarantined.retain(|id, _| keep.contains_key(id));
         self.unplaced.retain(|id| keep.contains_key(id));
-        self.invalid
-            .retain(|entry| entry.event.is_some_and(|id| keep.contains_key(&id)));
+        self.retain_problems(|entry| entry.event.is_some_and(|id| keep.contains_key(&id)));
         self.raw.retain(|event| keep.contains_key(&event.id()));
         Some(self)
+    }
+
+    fn retain_problems(&mut self, keep: impl Fn(&Problem) -> bool) {
+        let retained = |range: Range<usize>| self.invalid[range].iter().filter(|p| keep(p)).count();
+        let start = retained(0..self.settlement_findings.start);
+        let len = retained(self.settlement_findings.clone());
+        self.settlement_findings = start..start + len;
+        self.invalid.retain(keep);
     }
 
     #[cfg(test)]

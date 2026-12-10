@@ -426,6 +426,8 @@ fn settled_problems_and_causal_past_keep_typed_event_ids_and_targets() {
     let data =
         format!("not-json\n{malformed_ancestor}{valid_child}{text_target}{concurrent_misplaced}");
     journal.add_segment(data.as_bytes(), "a", "events/a/000001.jsonl");
+    let report = Problem::new(Some(eid(2)), "reader".into(), "problem with the child");
+    journal.report(report.clone());
     let settled = journal.settled_view();
     assert_eq!(
         settled.event(eid(2)).unwrap().issue(),
@@ -436,13 +438,23 @@ fn settled_problems_and_causal_past_keep_typed_event_ids_and_targets() {
         Some(&Target::of("ex-legacy"))
     );
     let events: Vec<Option<EventId>> = settled.invalid().iter().map(|p| p.event).collect();
-    assert_eq!(events, [None, Some(eid(1)), Some(eid(4))]);
+    assert_eq!(events, [None, Some(eid(2)), Some(eid(1)), Some(eid(4))]);
+    let derived = settled.invalid()[2].clone();
+    let later = Problem::new(Some(eid(1)), "reader".into(), "problem with the ancestor");
+    journal.report(later.clone());
+    journal.report(Problem::new(
+        Some(eid(3)),
+        "reader".into(),
+        "problem with the target",
+    ));
 
     let mut past = journal.causal_past_of(eid(3)).unwrap();
-    let settled_past = past.settled_view();
-    let kept_problems: Vec<Option<EventId>> =
-        settled_past.invalid().iter().map(|p| p.event).collect();
-    assert_eq!(kept_problems, [Some(eid(1))]);
+    assert_eq!(
+        past.settled_view().invalid(),
+        [report.clone(), derived.clone(), later.clone()]
+    );
+    past.add_segment(valid_child.as_bytes(), "a", "child copy");
+    assert_eq!(past.settled_view().invalid(), [report, later, derived]);
 }
 
 #[test]
