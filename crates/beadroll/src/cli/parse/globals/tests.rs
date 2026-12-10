@@ -284,3 +284,48 @@ fn abbreviated_global_flags_are_refused_everywhere() {
     assert_eq!(ns.spec.name, "info");
     assert_eq!(globals.actor, Some(OsString::from("--act")));
 }
+
+#[test]
+fn missing_fields_value_preserves_trailing_json_flag() {
+    for argv in [
+        &["list", "--fields", "--json"][..],
+        &["claim", "--next", "--fields", "--json"][..],
+        &["show", "ex-1", "--fields", "--json"][..],
+    ] {
+        assert!(
+            matches!(
+                parse(&args(argv)),
+                Parsed::Usage(
+                    _,
+                    Globals {
+                        output: OutputMode::Json,
+                        ..
+                    }
+                )
+            ),
+            "{argv:?}"
+        );
+    }
+
+    assert!(matches!(
+        parse(&args(&["list", "--fields", "--", "--json"])),
+        Parsed::Usage(
+            _,
+            Globals {
+                output: OutputMode::Human,
+                ..
+            }
+        )
+    ));
+
+    assert!(matches!(
+        parse(&args(&["create", "--title", "--", "--unknown", "--json"])),
+        Parsed::Usage(
+            _,
+            Globals {
+                output: OutputMode::Json,
+                ..
+            }
+        )
+    ));
+}

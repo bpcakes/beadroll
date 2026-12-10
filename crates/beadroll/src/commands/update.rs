@@ -11,7 +11,7 @@ use beadroll_core::query::{GraphChange, OtherParents};
 use beadroll_core::state::{Issue, State, Target};
 use beadroll_core::text::str_of;
 use beadroll_core::view::Detail;
-use beadroll_store::Label;
+use beadroll_store::{Label, view_selecting, view_written_selecting};
 use beadroll_sync::{Accepted, CoordinatedOrigin, Emitter, NetworkMode};
 
 use super::ownership::{blocked_notes, map_details, retire_on_delivery, still_held_or_retire};
@@ -20,7 +20,6 @@ use super::{
     AnswerPolicy, ContentArgs, Context, Failure, IssueRef, Line, Lookup, Outcome, Payload,
     StatusOf, Tone, arg_texts, coordinated_view, edge_data, encodable, ended_by, field_args,
     holds_nothing, issue_line, need_tracker, refuse_foreign_claim, remove_edge, split_args,
-    view_of, view_of_written,
 };
 use write::{ClaimIntent, WrittenTargets, write_update};
 
@@ -150,9 +149,16 @@ pub(crate) fn update(ctx: &Context<'_>, args: &UpdateArgs) -> Result<Outcome, Fa
     let (after, st, mut accepted) = match wrote.targets {
         WrittenTargets::Built(resolved) => {
             let after = IssueRef::from_uids(&resolved);
-            let st = match written {
-                Some(written) => view_of_written(ctx.ws, written, &after)?,
-                None => view_of(ctx.ws, &after)?,
+            let select = |st: &State| {
+                let uids: Vec<EventId> = after
+                    .iter()
+                    .filter_map(|target| target.resolve(st).ok().map(Issue::uid))
+                    .collect();
+                Ok::<_, Failure>(((), uids))
+            };
+            let (st, ()) = match written {
+                Some(written) => view_written_selecting(ctx.ws, written, select)?,
+                None => view_selecting(ctx.ws, select)?,
             };
             (after, st, None)
         }

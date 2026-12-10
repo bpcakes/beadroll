@@ -25,6 +25,21 @@ pub struct Brief {
 }
 
 impl Brief {
+    pub const FIELD_NAMES: &'static [&'static str] = &[
+        "id",
+        "uid",
+        "title",
+        "status",
+        "priority",
+        "issue_type",
+        "assignee",
+        "labels",
+        "branch",
+        "conflicted",
+        "created_at",
+        "updated_at",
+    ];
+
     pub fn title_text(&self) -> String {
         str_of(&self.title)
     }
@@ -258,6 +273,45 @@ pub struct Detail {
 }
 
 impl Detail {
+    pub const FIELD_NAMES: &'static [&'static str] = &[
+        "id",
+        "uid",
+        Field::Title.name(),
+        Field::Description.name(),
+        Field::Design.name(),
+        Field::AcceptanceCriteria.name(),
+        Field::Notes.name(),
+        Field::Status.name(),
+        Field::Priority.name(),
+        Field::IssueType.name(),
+        Field::Assignee.name(),
+        Field::EstimatedMinutes.name(),
+        Field::CreatedAt.name(),
+        Field::CreatedBy.name(),
+        Field::UpdatedAt.name(),
+        Field::ClosedAt.name(),
+        Field::CloseReason.name(),
+        Field::ExternalRef.name(),
+        "labels",
+        "parent",
+        "parents",
+        "dependencies",
+        "unresolved_dependencies",
+        "dependents",
+        "comments",
+        "blocked",
+        "origin",
+        "where",
+        "closed_on",
+        "merged",
+        "claim",
+        "provisional_claims",
+        "lost_claims",
+        "stale",
+        "unconfirmed",
+        "conflicts",
+    ];
+
     pub fn field(&self, name: Field) -> Option<&Value> {
         self.fields
             .iter()
@@ -326,82 +380,4 @@ impl From<Detail> for Value {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn claim_view_matches_claim_json_without_previous_assignee() {
-        let claim = Claim {
-            id: EventId::from_u128(0x0195_0000_0001_7000_8000_0000_0000_0001),
-            owner: Arc::from("codex:thr@aa000001"),
-            machine: Arc::from("aa000001"),
-            agent: Some(Arc::from("codex")),
-            thread: Some(Arc::from("thr")),
-            generation: Int::from(2_i64),
-            mode: Arc::from("online"),
-            where_: Some(Arc::new(Fields::new().with("branch", "main").into_value())),
-            assignee_before: Value::from("previous-assignee"),
-        };
-        let shown = ClaimView::from_claim(&claim).into_object();
-        assert_eq!(shown, claim.to_value());
-        assert!(!shown.contains_key("assignee_before"));
-    }
-
-    #[test]
-    fn brief_and_detail_serialize_canonical_lowercase_uid_alongside_id() {
-        let uid = EventId::parse("01950000-0001-7000-8000-0000000000ab").unwrap();
-        let brief = Brief {
-            id: "ex-1".to_owned(),
-            uid,
-            title: Value::from("Title"),
-            status: Value::from("open"),
-            priority: Value::from(2),
-            issue_type: Value::from("task"),
-            assignee: None,
-            labels: Vec::new(),
-            branch: None,
-            conflicted: Vec::new(),
-            created_at: Value::from("2026-01-01T00:00:00Z"),
-            updated_at: Value::from("2026-01-01T00:00:00Z"),
-        }
-        .into_object();
-        let brief_keys: Vec<&str> = brief.keys().map(String::as_str).collect();
-        assert_eq!(&brief_keys[..2], ["id", "uid"]);
-        assert_eq!(brief.get("id"), Some(&Value::from("ex-1")));
-        assert_eq!(
-            brief.get("uid"),
-            Some(&Value::from("01950000-0001-7000-8000-0000000000ab"))
-        );
-
-        let detail = Detail {
-            id: "ex-1".to_owned(),
-            uid,
-            fields: vec![(Field::Title, Value::from("Title"))],
-            labels: Vec::new(),
-            parents: Vec::new(),
-            dependencies: Vec::new(),
-            unresolved_dependencies: Vec::new(),
-            dependents: Vec::new(),
-            comments: Vec::new(),
-            blocked: false,
-            origin: Object::new(),
-            where_: None,
-            closed_on: None,
-            merged: None,
-            claim: None,
-            provisional_claims: Vec::new(),
-            lost_claims: Vec::new(),
-            stale: Vec::new(),
-            unconfirmed: Vec::new(),
-            conflicts: Vec::new(),
-        }
-        .into_object();
-        let detail_keys: Vec<&str> = detail.keys().map(String::as_str).collect();
-        assert_eq!(&detail_keys[..2], ["id", "uid"]);
-        assert_eq!(detail.get("id"), Some(&Value::from("ex-1")));
-        assert_eq!(
-            detail.get("uid"),
-            Some(&Value::from("01950000-0001-7000-8000-0000000000ab"))
-        );
-    }
-}
+mod tests;

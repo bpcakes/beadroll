@@ -8,10 +8,10 @@ use beadroll_core::op::OpName;
 use beadroll_core::replay::replay;
 use beadroll_core::state::{Issue, State};
 use beadroll_core::text::{repr_bytes, repr_str};
-use beadroll_store::{ViewError, Workspace, load_journal, view_outline};
+use beadroll_store::{ViewError, Workspace, load_journal, view_selecting};
 use beadroll_sync::{AttemptEvent, Coordinated, CoordinatedOrigin};
 
-use super::{Failure, issue_not_found, resolve_arg, texts_in};
+use super::{Failure, UnresolvedKind, issue_not_found, resolve_arg};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Lookup {
@@ -202,19 +202,20 @@ fn state_before_attempt(ws: &Workspace, event: EventId) -> Result<Option<State>,
 }
 
 fn unresolved_targets() -> Failure {
-    Failure::new(
-        Code::Unresolved,
+    Failure::unresolved(
+        UnresolvedKind::TargetsMismatch,
         "the ownership change went through, but its targets can no longer be matched to those \
          keys after renumbering; `bead claims` lists what you hold",
     )
 }
 
 fn unresolved_attempt_targets() -> Failure {
-    Failure::new(
-        Code::Unresolved,
+    Failure::unresolved(
+        UnresolvedKind::TargetsMismatch,
         "the ownership change went through, but the accepted attempt does not match the \
          requested targets; `bead claims` lists what you hold",
     )
+    .with_hint("run `bead claims` to see what you hold and inspect the accepted attempt file")
 }
 
 pub(crate) fn coordinated_view(
@@ -225,17 +226,17 @@ pub(crate) fn coordinated_view(
     targets: &[IssueRef],
     policy: AnswerPolicy<'_>,
 ) -> Result<(Vec<IssueRef>, State), Failure> {
-    let outline = view_outline(ws)?;
-    let uids = match origin {
-        CoordinatedOrigin::Built => built.to_vec(),
-        CoordinatedOrigin::Recognized => {
-            recognized_targets(&outline, events, targets, policy, |event| {
-                state_before_attempt(ws, event)
-            })?
-        }
-    };
-    let after = IssueRef::from_uids(&uids);
-    let st = texts_in(ws, outline, uids)?;
+    let (st, after) = view_selecting(ws, |outline| {
+        let uids = match origin {
+            CoordinatedOrigin::Built => built.to_vec(),
+            CoordinatedOrigin::Recognized => {
+                recognized_targets(outline, events, targets, policy, |event| {
+                    state_before_attempt(ws, event)
+                })?
+            }
+        };
+        Ok::<_, Failure>((IssueRef::from_uids(&uids), uids))
+    })?;
     Ok((after, st))
 }
 

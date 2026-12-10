@@ -29,6 +29,7 @@ mod recap;
 mod receipts;
 mod remotes;
 mod repeats;
+mod schema;
 mod setup;
 mod shared_dependents;
 mod shared_readiness;

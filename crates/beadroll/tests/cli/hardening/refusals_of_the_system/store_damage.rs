@@ -86,7 +86,7 @@ fn store_damage_is_answered_with_a_structured_code() {
             let repair = damage(name);
             let proc = a.run(argv.iter().chain(&["--json"]));
             repair();
-            a.run(["release", &key]);
+            let _ = a.run(["release", &key]);
             assert!(!proc.crashed(), "{name} {}: {}", argv[0], proc.stderr);
             let writers = ["create", "claim", "sync", "comments"];
             let refused: &[&str] = match name {

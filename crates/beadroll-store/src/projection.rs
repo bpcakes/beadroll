@@ -19,13 +19,14 @@ use sources::Sources;
 
 use crate::fs::{content_sum, read_keyed};
 use crate::journal::{
-    ContentSums, ViewError, claim_files_afresh, claim_keys, folder_name, load_journal, load_listed,
+    ContentSums, claim_files_afresh, claim_keys, folder_name, load_journal, load_listed,
     read_accepted, segment_files,
 };
 use crate::layout;
 use crate::listing::{Keys, Stamp};
 use crate::memo::FileKey;
 use crate::projection::texts::TextFileAccess;
+use crate::view::ViewError;
 use crate::workspace::Workspace;
 
 pub use extension::extend_appended;

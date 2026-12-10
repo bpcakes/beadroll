@@ -44,7 +44,11 @@ fn the_table_builds_a_command_line_clap_accepts() {
         for arg in spec.args {
             let list = matches!(arg.nargs, Nargs::ZeroOrMore | Nargs::OneOrMore)
                 || arg.action == Action::Append;
-            assert!(!list || arg.kind == Kind::Text, "{}", arg.dest);
+            assert!(
+                !list || !matches!(arg.value, ArgValue::Flag | ArgValue::Int { .. }),
+                "{}",
+                arg.dest
+            );
         }
     }
 }
@@ -297,7 +301,7 @@ fn by_uid_is_accepted_on_every_issue_command_and_refused_elsewhere() {
     assert_eq!(texts(&comments, "words"), ["add", uid, "decision"]);
     for non_issue in [
         "init", "import", "export", "claims", "blocked", "search", "lint", "sync", "info",
-        "machines", "recap", "help", "prime", "onboard",
+        "machines", "recap", "help", "prime", "onboard", "schema",
     ] {
         assert!(
             usage(&[non_issue, "--by-uid"]).contains("--by-uid"),
@@ -375,4 +379,27 @@ fn dep_cycles_keeps_double_dash_b_abbreviation_alongside_by_uid() {
     let by = parsed(&["dep", "--by", "add", "ex-1", "ex-2"]);
     assert!(by.flag("by_uid"));
     assert!(!by.flag("blocking_only"));
+}
+
+#[test]
+fn presentation_flags_are_never_signed_in_receipts() {
+    let base = parsed(&["claim", "--next"]).asked();
+    assert_eq!(
+        base,
+        "{\"command\": \"claim\", \"ids\": null, \"next\": true, \"offline\": false, \
+         \"remote\": null}"
+    );
+    let projected = parsed(&["claim", "--next", "--fields", "id,title"]).asked();
+    assert_eq!(projected, base);
+    assert!(
+        !projected.contains("\"fields\""),
+        "output flag must stay unsigned in {projected}"
+    );
+}
+
+#[test]
+fn declarative_exclusive_groups_are_enforced() {
+    assert!(usage(&["recap", "--advance", "--no-advance"]).contains("cannot be used with"));
+    assert!(usage(&["ready", "ex-1", "--epic", "ex-2"]).contains("cannot be used with"));
+    assert!(parsed(&["list", "--limit", "-1"]).validate_bounds().is_ok());
 }

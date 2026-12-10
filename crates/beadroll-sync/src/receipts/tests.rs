@@ -151,6 +151,10 @@ fn a_recognised_retry_keeps_its_receipt_when_attempt_is_unreadable_or_malformed(
             .finish()
             .expect_err("invalid attempt fails with Unresolved");
         assert_eq!(err.code(), Code::Unresolved, "{bad:?}: {err}");
+        assert!(
+            matches!(err, crate::Error::InvalidAcceptedAttempt(_)),
+            "corrupt accepted attempt must not be classified as pending ownership: {err:?}"
+        );
         assert!(receipt.exists(), "receipt must remain after {bad:?}");
     }
 

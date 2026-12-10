@@ -8,14 +8,14 @@ use beadroll_core::op::OpName;
 use beadroll_core::query::blocking;
 use beadroll_core::state::{Issue, State, Target};
 use beadroll_core::view::Detail;
-use beadroll_store::view_outline;
+use beadroll_store::view_selecting;
 use beadroll_sync::{NetworkMode, Tx, writing_spent};
 
 use super::publish::{Published, publish_first};
 use super::{
     ContentArgs, Context, Failure, IssueRef, Line, Lookup, Outcome, Payload, StatusOf,
     TextValidity, Tone, arg_text, arg_texts, edge_data, encodable, field_args, holds_nothing,
-    need_tracker, rpartition, split_args, split_comma_operands, texts_in,
+    need_tracker, rpartition, split_args, split_comma_operands,
 };
 
 #[derive(Default)]
@@ -124,9 +124,10 @@ pub(crate) fn create(ctx: &Context<'_>, args: &CreateArgs) -> Result<Outcome, Fa
             answer(args, written.shown, warning.clone()).wrote_in(held)
         }
         Published::Exchanged { .. } => {
-            let st = view_outline(ctx.ws)?;
-            let eid = st.issue(written.uid).map(Issue::uid);
-            let st = texts_in(ctx.ws, st, eid)?;
+            let (st, ()) = view_selecting(ctx.ws, |st| {
+                let uids = st.issue(written.uid).map(Issue::uid).into_iter().collect();
+                Ok::<_, Failure>(((), uids))
+            })?;
             let shown = shown(&st, written.uid)?;
             answer(args, shown, warning.clone()).answered_from(st)
         }

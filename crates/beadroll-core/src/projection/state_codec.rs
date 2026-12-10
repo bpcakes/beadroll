@@ -122,6 +122,9 @@ pub(crate) fn read_state(
             starts.push(u32::try_from(r.at()).map_err(|_| Unreadable("an issue"))?);
         }
         let issue = read_issue(r, &mut st.knowledge)?;
+        if !issue.unconfirmed.is_empty() {
+            st.unconfirmed_issues.insert(issue.uid);
+        }
         st.issues.insert(issue.uid, Box::new(issue));
     }
     if st.issues.len() != n {

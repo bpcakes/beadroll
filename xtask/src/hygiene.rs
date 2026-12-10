@@ -9,6 +9,7 @@ mod lint_exemptions;
 mod markdown;
 mod modes_read_as_flags;
 mod pathless_errors;
+mod raw_bead_commands;
 mod repository;
 pub(crate) mod scan;
 

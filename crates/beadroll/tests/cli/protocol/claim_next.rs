@@ -102,6 +102,13 @@ fn claim_next_stops_once_it_has_lost_as_many_issues_as_it_goes_for() {
     let said = "claim --next stopped after 5 attempts: each issue it went for was claimed by \
                 someone else first (ex-1, ex-2, ex-3, ex-4, ex-5); run it again";
     assert_eq!(message, said);
+    assert_eq!(error["error"]["retryable"], Json::Bool(true), "{error:?}");
+    assert!(
+        error["error"]["hint"]
+            .as_str()
+            .is_some_and(|hint| hint.contains("claim --next")),
+        "{error:?}"
+    );
     for n in 1..=bound {
         let key = format!("ex-{n}");
         assert_eq!(holder(&a, &key).as_deref(), Some("b-thread-0001"), "{key}");

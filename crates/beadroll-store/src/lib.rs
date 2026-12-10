@@ -17,6 +17,7 @@ mod recap;
 mod settings;
 #[cfg(test)]
 mod testing;
+mod view;
 mod workspace;
 
 pub use actor::{Actor, Holder, Label, OtherThreads, detect_actor, nearest_harness};
@@ -35,11 +36,11 @@ pub use fs::{
 pub use history::history;
 pub use identity::{ensure_replica_id, hex_token, machine_aliases, replica_id, uuid7};
 pub use journal::{
-    PendingLoaded, ViewError, active_segment, append_events, attempt_path, claim_files, claim_keys,
+    PendingLoaded, active_segment, append_events, attempt_path, claim_files, claim_keys,
     complete_prefix, drop_unlanded, encode_events, extend_segment, load_journal, load_pending,
     load_pending_files, load_pending_files_into, pending_dir, pending_files, pending_files_strict,
-    pending_listed, pending_paths, read_attempt, receipt_files, remove, repair_tail, segment_files,
-    sweep_pending, view, view_outline, write_attempt_file, write_attempt_file_unflushed,
+    pending_paths, read_attempt, receipt_files, remove, repair_tail, segment_files, sweep_pending,
+    write_attempt_file, write_attempt_file_unflushed,
 };
 pub use landed::DefaultBranch;
 pub use memo::{FileKey, Memo, memo_path};
@@ -50,6 +51,7 @@ pub use projection::{
 };
 pub use recap::{Found, Mark, RecapCursor, Unusable, home_stores};
 pub use settings::{Clock, ROTATE_BYTES, Settings, normalize_path};
+pub use view::{ViewError, view, view_outline, view_selecting, view_written_selecting};
 pub use workspace::{
     Endpoint, LockState, MetadataRead, PublicationState, REMOTE_REF, RemoteSource, Workspace,
     WorkspaceLock, published_to, relative, relative_name, remembered,

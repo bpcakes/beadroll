@@ -31,12 +31,15 @@ Coordinate  sync                   exchange journals with the other machines
             recap                  new activity across every local tracker
 Agents      prime                  the workflow to load at the start of a
                                    session
+            schema [COMMAND]       machine-readable CLI commands, flags and
+                                   error codes (--json)
             onboard                a snippet for CLAUDE.md / AGENTS.md
 Data        init [--prefix P] [--tracked] [--import FILE]   import FILE
               export [-o FILE]
 
 Flags       --json                 anywhere, for machine output; errors are
-                                   {"error":{"code","message"}} on stderr
+                                   {"error":{"code","message","retryable","hint"}}
+                                   on stderr
             --actor NAME           to name yourself
             --color WHEN           auto (the default: on a terminal, unless
                                    NO_COLOR), always or never
@@ -113,6 +116,9 @@ Agents
   prime
     the workflow to load at the start of
     a session
+  schema [COMMAND]
+    machine-readable CLI commands, flags
+    and error codes (--json)
   onboard
     a snippet for CLAUDE.md / AGENTS.md
 Data
@@ -123,8 +129,9 @@ Data
 Flags
   --json
     anywhere, for machine output; errors
-    are {"error":{"code","message"}} on
-    stderr
+    are
+    {"error":{"code","message","retryable","hint"}}
+    on stderr
   --actor NAME
     to name yourself
   --color WHEN
@@ -168,10 +175,11 @@ Coordinate  sync                   exchange journals with the other machines
             log ID   info   snapshot   machines
             recap                  new activity across every local tracker
 Agents      prime                  the workflow to load at the start of a session
+            schema [COMMAND]       machine-readable CLI commands, flags and error codes (--json)
             onboard                a snippet for CLAUDE.md / AGENTS.md
 Data        init [--prefix P] [--tracked] [--import FILE]   import FILE   export [-o FILE]
 
-Flags       --json                 anywhere, for machine output; errors are {"error":{"code","message"}} on stderr
+Flags       --json                 anywhere, for machine output; errors are {"error":{"code","message","retryable","hint"}} on stderr
             --actor NAME           to name yourself
             --color WHEN           auto (the default: on a terminal, unless NO_COLOR), always or never
             --offline              record locally only; a claim made so is provisional
@@ -219,30 +227,27 @@ Rules  Ownership belongs to your agent thread; a new session is a new owner.
        A conflict (two writers, same field) is listed under "conflicts" in show;
        a write that has seen both sides settles it. --offline claims are
        provisional, never exclusive.
-       Use --json for machine output. Error codes: ALREADY_CLAIMED,
-       CLAIMED_BY_OTHER, NOT_OWNER, STATUS_CONFLICT, CYCLE, VALIDATION,
-       ISSUE_NOT_FOUND, REMOTE_UNREACHABLE (nothing is lost; retry later),
-       REMOTE_REFUSED (the remote refuses bead's ref: tell a human; retrying
-       will not help), REMOTE_DAMAGED (the remote lost objects: tell a human;
-       retrying will not help), SYNC_REPO_DAMAGED (this machine's sync
-       repository is damaged again after a rebuild: delete it, nothing in it is
-       the only copy of anything, and run the command again), UNRESOLVED (an
-       attempt of yours awaits the remote: run bead sync), SYNC_CONFLICT, IO
-       (the store or a file could not be read or written; nothing half-done),
-       USAGE (the command line is wrong: see bead help COMMAND), NOT_INITIALIZED
-       (no tracker here yet: bead sync joins a published one, bead init starts
-       one), NO_WORKSPACE (not in a git checkout: run bead from one, or set
-       BEAD_WORKSPACE), WORKSPACE_MISMATCH (the published tracker is another
-       workspace's: the message names what to set), NO_REMOTE (this tracker has
-       no remote, so it cannot sync), EXPECTATION_MISMATCH (the remote or ref is
-       not the one --expect-remote or --expect-ref named; nothing was exchanged:
-       read the tracker again), CONFIG (a setting or .beadroll.json is unusable:
-       the message names it), GIT_ERROR (git failed; the message quotes it),
-       FORMAT_UNSUPPORTED (the published tracker is newer than this bead:
-       upgrade bead), and, for each of these, tell a human, as retrying will not
-       help: MANIFEST_MISSING (the published tracker has no readable manifest),
-       ATTEMPT_FORK, JOURNAL_FORK and IDENTITY (this machine's identity is in
-       use elsewhere or damaged), KEY_SPACE (no free key is left).
+       Use --json for machine output; errors include structured code, message,
+       and recovery hints (details/retryable/hint). Run bead schema --json for
+       full machine schemas.
+
+Errors  Retryable    REMOTE_UNREACHABLE, SYNC_CONFLICT: nothing is lost; retry
+                     the same command.
+        Unresolved   UNRESOLVED: check retryable and hint (`bead sync` when
+                     retryable; otherwise follow hint, e.g. `bead claims` or
+                     inspect the damaged attempt file).
+        Ownership    ALREADY_CLAIMED, CLAIMED_BY_OTHER, NOT_OWNER,
+                     STATUS_CONFLICT: pick another issue, check `bead claims`,
+                     or inspect `bead show ID` and settle disputed status.
+        Input & env  USAGE, VALIDATION, ISSUE_NOT_FOUND, CYCLE, NO_WORKSPACE,
+                     NOT_INITIALIZED, NO_REMOTE, WORKSPACE_MISMATCH,
+                     EXPECTATION_MISMATCH, GIT_ERROR, IO, SYNC_REPO_DAMAGED:
+                     follow the message and hint (for SYNC_REPO_DAMAGED, delete
+                     sync.git and retry).
+        Stop & ask   CONFIG, IDENTITY, KEY_SPACE, MANIFEST_MISSING,
+                     FORMAT_UNSUPPORTED, ATTEMPT_FORK, JOURNAL_FORK,
+                     REMOTE_DAMAGED, REMOTE_REFUSED: report to a human; retrying
+                     will not help.
 exit 0
 
 $ bead prime
@@ -266,7 +271,13 @@ No tracker here yet (NOT_INITIALIZED): run `bead sync` to fetch this repository'
 
 Rules  Ownership belongs to your agent thread; a new session is a new owner. Continue your own earlier work with bead takeover ID -r "same task, new session". Never --force or take over someone else's work without a reason you have verified.
        A conflict (two writers, same field) is listed under "conflicts" in show; a write that has seen both sides settles it. --offline claims are provisional, never exclusive.
-       Use --json for machine output. Error codes: ALREADY_CLAIMED, CLAIMED_BY_OTHER, NOT_OWNER, STATUS_CONFLICT, CYCLE, VALIDATION, ISSUE_NOT_FOUND, REMOTE_UNREACHABLE (nothing is lost; retry later), REMOTE_REFUSED (the remote refuses bead's ref: tell a human; retrying will not help), REMOTE_DAMAGED (the remote lost objects: tell a human; retrying will not help), SYNC_REPO_DAMAGED (this machine's sync repository is damaged again after a rebuild: delete it, nothing in it is the only copy of anything, and run the command again), UNRESOLVED (an attempt of yours awaits the remote: run bead sync), SYNC_CONFLICT, IO (the store or a file could not be read or written; nothing half-done), USAGE (the command line is wrong: see bead help COMMAND), NOT_INITIALIZED (no tracker here yet: bead sync joins a published one, bead init starts one), NO_WORKSPACE (not in a git checkout: run bead from one, or set BEAD_WORKSPACE), WORKSPACE_MISMATCH (the published tracker is another workspace's: the message names what to set), NO_REMOTE (this tracker has no remote, so it cannot sync), EXPECTATION_MISMATCH (the remote or ref is not the one --expect-remote or --expect-ref named; nothing was exchanged: read the tracker again), CONFIG (a setting or .beadroll.json is unusable: the message names it), GIT_ERROR (git failed; the message quotes it), FORMAT_UNSUPPORTED (the published tracker is newer than this bead: upgrade bead), and, for each of these, tell a human, as retrying will not help: MANIFEST_MISSING (the published tracker has no readable manifest), ATTEMPT_FORK, JOURNAL_FORK and IDENTITY (this machine's identity is in use elsewhere or damaged), KEY_SPACE (no free key is left).
+       Use --json for machine output; errors include structured code, message, and recovery hints (details/retryable/hint). Run bead schema --json for full machine schemas.
+
+Errors  Retryable    REMOTE_UNREACHABLE, SYNC_CONFLICT: nothing is lost; retry the same command.
+        Unresolved   UNRESOLVED: check retryable and hint (`bead sync` when retryable; otherwise follow hint, e.g. `bead claims` or inspect the damaged attempt file).
+        Ownership    ALREADY_CLAIMED, CLAIMED_BY_OTHER, NOT_OWNER, STATUS_CONFLICT: pick another issue, check `bead claims`, or inspect `bead show ID` and settle disputed status.
+        Input & env  USAGE, VALIDATION, ISSUE_NOT_FOUND, CYCLE, NO_WORKSPACE, NOT_INITIALIZED, NO_REMOTE, WORKSPACE_MISMATCH, EXPECTATION_MISMATCH, GIT_ERROR, IO, SYNC_REPO_DAMAGED: follow the message and hint (for SYNC_REPO_DAMAGED, delete sync.git and retry).
+        Stop & ask   CONFIG, IDENTITY, KEY_SPACE, MANIFEST_MISSING, FORMAT_UNSUPPORTED, ATTEMPT_FORK, JOURNAL_FORK, REMOTE_DAMAGED, REMOTE_REFUSED: report to a human; retrying will not help.
 exit 0
 
 $ bead help
@@ -302,12 +313,15 @@ Coordinate  sync                   exchange journals with the other machines
             recap                  new activity across every local tracker
 Agents      prime                  the workflow to load at the start of a
                                    session
+            schema [COMMAND]       machine-readable CLI commands, flags and
+                                   error codes (--json)
             onboard                a snippet for CLAUDE.md / AGENTS.md
 Data        init [--prefix P] [--tracked] [--import FILE]   import FILE
               export [-o FILE]
 
 Flags       --json                 anywhere, for machine output; errors are
-                                   {"error":{"code","message"}} on stderr
+                                   {"error":{"code","message","retryable","hint"}}
+                                   on stderr
             --actor NAME           to name yourself
             --color WHEN           auto (the default: on a terminal, unless
                                    NO_COLOR), always or never
@@ -354,12 +368,15 @@ Coordinate  sync                   exchange journals with the other machines
             recap                  new activity across every local tracker
 Agents      prime                  the workflow to load at the start of a
                                    session
+            schema [COMMAND]       machine-readable CLI commands, flags and
+                                   error codes (--json)
             onboard                a snippet for CLAUDE.md / AGENTS.md
 Data        init [--prefix P] [--tracked] [--import FILE]   import FILE
               export [-o FILE]
 
 Flags       --json                 anywhere, for machine output; errors are
-                                   {"error":{"code","message"}} on stderr
+                                   {"error":{"code","message","retryable","hint"}}
+                                   on stderr
             --actor NAME           to name yourself
             --color WHEN           auto (the default: on a terminal, unless
                                    NO_COLOR), always or never
@@ -396,7 +413,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -425,7 +442,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -448,7 +465,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -471,7 +488,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -488,7 +505,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -505,7 +522,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -562,7 +579,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -625,7 +642,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -694,7 +711,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -757,7 +774,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -775,6 +792,7 @@ Arguments:
 Options:
       --next             claim the first issue `bead ready [ID]` would list,
                          judged on what the remote has now, and print it in full
+      --fields <FIELDS>  keep only these JSON fields (repeat or use commas)
       --by-uid           resolve every issue argument by UID rather than key
       --offline          do not contact the remote; a claim made this way is
                          provisional
@@ -783,7 +801,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -801,6 +819,7 @@ Arguments:
 Options:
       --next             claim the first issue `bead ready [ID]` would list,
                          judged on what the remote has now, and print it in full
+      --fields <FIELDS>  keep only these JSON fields (repeat or use commas)
       --by-uid           resolve every issue argument by UID rather than key
       --offline          do not contact the remote; a claim made this way is
                          provisional
@@ -809,7 +828,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -833,7 +852,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -857,7 +876,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -880,7 +899,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -903,7 +922,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -919,7 +938,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -935,7 +954,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -961,7 +980,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -987,7 +1006,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -1012,7 +1031,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -1037,7 +1056,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -1062,7 +1081,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -1087,7 +1106,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -1102,12 +1121,13 @@ Arguments:
   <ID>...  issue ids, in full or without the prefix
 
 Options:
-      --by-uid  resolve every issue argument by UID rather than key
-  -h, --help    Print help
+      --fields <FIELDS>  keep only these JSON fields (repeat or use commas)
+      --by-uid           resolve every issue argument by UID rather than key
+  -h, --help             Print help
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -1122,12 +1142,13 @@ Arguments:
   <ID>...  issue ids, in full or without the prefix
 
 Options:
-      --by-uid  resolve every issue argument by UID rather than key
-  -h, --help    Print help
+      --fields <FIELDS>  keep only these JSON fields (repeat or use commas)
+      --by-uid           resolve every issue argument by UID rather than key
+  -h, --help             Print help
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -1152,13 +1173,15 @@ Options:
   -p, --priority <PRIORITY>    only this priority, 0 to 4
       --assignee <ASSIGNEE>    only issues assigned to ASSIGNEE
       --limit <N>              at most N issues (default 50; 0 lists all)
+      --fields <FIELDS>        keep only these JSON fields (repeat or use
+                               commas)
       --by-uid                 resolve every issue argument by UID rather than
                                key
   -h, --help                   Print help
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -1183,13 +1206,15 @@ Options:
   -p, --priority <PRIORITY>    only this priority, 0 to 4
       --assignee <ASSIGNEE>    only issues assigned to ASSIGNEE
       --limit <N>              at most N issues (default 50; 0 lists all)
+      --fields <FIELDS>        keep only these JSON fields (repeat or use
+                               commas)
       --by-uid                 resolve every issue argument by UID rather than
                                key
   -h, --help                   Print help
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -1212,12 +1237,13 @@ Options:
   -p, --priority <PRIORITY>  only this priority, 0 to 4
       --assignee <ASSIGNEE>  only issues assigned to ASSIGNEE
       --limit <N>            at most N issues (default: all)
+      --fields <FIELDS>      keep only these JSON fields (repeat or use commas)
       --by-uid               resolve every issue argument by UID rather than key
   -h, --help                 Print help
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -1240,12 +1266,13 @@ Options:
   -p, --priority <PRIORITY>  only this priority, 0 to 4
       --assignee <ASSIGNEE>  only issues assigned to ASSIGNEE
       --limit <N>            at most N issues (default: all)
+      --fields <FIELDS>      keep only these JSON fields (repeat or use commas)
       --by-uid               resolve every issue argument by UID rather than key
   -h, --help                 Print help
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -1261,7 +1288,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -1277,7 +1304,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -1292,12 +1319,13 @@ Arguments:
   <TEXT>  text to find, in any case
 
 Options:
-  -a, --all   closed and deleted issues too
-  -h, --help  Print help
+  -a, --all              closed and deleted issues too
+      --fields <FIELDS>  keep only these JSON fields (repeat or use commas)
+  -h, --help             Print help
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -1312,12 +1340,13 @@ Arguments:
   <TEXT>  text to find, in any case
 
 Options:
-  -a, --all   closed and deleted issues too
-  -h, --help  Print help
+  -a, --all              closed and deleted issues too
+      --fields <FIELDS>  keep only these JSON fields (repeat or use commas)
+  -h, --help             Print help
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -1341,7 +1370,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -1375,7 +1404,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -1411,7 +1440,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -1440,7 +1469,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -1459,7 +1488,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -1475,7 +1504,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -1496,7 +1525,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -1517,7 +1546,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -1539,7 +1568,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -1561,7 +1590,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -1577,7 +1606,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -1593,7 +1622,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -1610,7 +1639,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -1627,7 +1656,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -1644,7 +1673,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -1661,7 +1690,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -1683,7 +1712,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -1721,7 +1750,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -1756,7 +1785,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -1775,7 +1804,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -1791,7 +1820,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -1807,7 +1836,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -1823,7 +1852,7 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -1839,7 +1868,45 @@ Options:
 
 Global options:
       --json          machine output: one JSON document; an error as {"error":
-                      {"code", "message"}} on stderr
+                      {"code", "message", "retryable", "hint"}} on stderr
+      --actor <NAME>  the name to record and hold claims as
+      --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
+                      or never
+exit 0
+
+$ bead schema --help
+machine-readable CLI commands, flags, and error codes
+
+Usage: bead schema [OPTIONS] [COMMAND]
+
+Arguments:
+  [COMMAND]  inspect one command instead of the full CLI
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --json          machine output: one JSON document; an error as {"error":
+                      {"code", "message", "retryable", "hint"}} on stderr
+      --actor <NAME>  the name to record and hold claims as
+      --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
+                      or never
+exit 0
+
+$ bead help schema
+machine-readable CLI commands, flags, and error codes
+
+Usage: bead schema [OPTIONS] [COMMAND]
+
+Arguments:
+  [COMMAND]  inspect one command instead of the full CLI
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --json          machine output: one JSON document; an error as {"error":
+                      {"code", "message", "retryable", "hint"}} on stderr
       --actor <NAME>  the name to record and hold claims as
       --color <WHEN>  auto (the default: on a terminal, unless NO_COLOR), always
                       or never
@@ -1910,8 +1977,9 @@ Global options:
       --json
           machine output: one JSON
           document; an error as
-          {"error": {"code", "message"}}
-          on stderr
+          {"error": {"code", "message",
+          "retryable", "hint"}} on
+          stderr
       --actor <NAME>
           the name to record and hold
           claims as
@@ -1961,6 +2029,9 @@ Options:
       --limit <N>
           at most N issues (default:
           all)
+      --fields <FIELDS>
+          keep only these JSON fields
+          (repeat or use commas)
       --by-uid
           resolve every issue argument
           by UID rather than key
@@ -1971,8 +2042,9 @@ Global options:
       --json
           machine output: one JSON
           document; an error as
-          {"error": {"code", "message"}}
-          on stderr
+          {"error": {"code", "message",
+          "retryable", "hint"}} on
+          stderr
       --actor <NAME>
           the name to record and hold
           claims as
@@ -2045,6 +2117,9 @@ Agents
   prime
     the workflow to load at the start of
     a session
+  schema [COMMAND]
+    machine-readable CLI commands, flags
+    and error codes (--json)
   onboard
     a snippet for CLAUDE.md / AGENTS.md
 Data
@@ -2055,8 +2130,9 @@ Data
 Flags
   --json
     anywhere, for machine output; errors
-    are {"error":{"code","message"}} on
-    stderr
+    are
+    {"error":{"code","message","retryable","hint"}}
+    on stderr
   --actor NAME
     to name yourself
   --color WHEN
@@ -2083,7 +2159,7 @@ stderr: Error: unknown command 'nonsense'; try `bead help`
 exit 2
 
 $ bead --json help nonsense
-stderr: {"error": {"code": "USAGE", "message": "unknown command 'nonsense'; try `bead help`"}}
+stderr: {"error": {"code": "USAGE", "message": "unknown command 'nonsense'; try `bead help`", "retryable": false, "hint": "see `bead help COMMAND` or `bead schema --json`"}}
 exit 2
 
 $ bead onboard

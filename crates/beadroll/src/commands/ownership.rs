@@ -1,26 +1,27 @@
+mod helpers;
+
 use std::collections::HashSet;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt as _;
 
 use beadroll_core::code::Code;
-use beadroll_core::event::Field;
 use beadroll_core::id::EventId;
-use beadroll_core::json::{Format, Value, write};
+use beadroll_core::json::Value;
 use beadroll_core::op::OpName;
 use beadroll_core::state::{Issue, State};
 use beadroll_core::text::printed_text;
 use beadroll_core::view::Detail;
-use beadroll_store::{Actor, Label, ensure_replica_id, view_outline};
-use beadroll_sync::{
-    Accepted, Mode, NetworkMode, Tx, coordinated_for_answer, coordinated_until_answered,
-};
+use beadroll_store::view_outline;
+use beadroll_sync::{Mode, NetworkMode, coordinated_for_answer, coordinated_until_answered};
 
+pub(crate) use self::helpers::{
+    ClaimStep, blocked_notes, claim_note, command_signature, map_details, map_details_of,
+    retire_on_delivery, still_held_or_retire, still_holds,
+};
 use super::{
-    AnswerPolicy, Context, Delivered, Failure, IssueRef, Line, Lookup, Outcome, Payload, Tone,
-    coordinated_targets, coordinated_view, encodable, issue_line, need_tracker,
+    AnswerPolicy, Context, DETAIL_FIELDS, Failure, Line, Lookup, Outcome, Payload, ProjectTarget,
+    Tone, coordinated_targets, coordinated_view, encodable, issue_line, need_tracker, parse_fields,
 };
-
-const BLOCKERS_NAMED: usize = 5;
 
 pub(crate) struct OwnershipArgs {
     pub(crate) ids: Vec<OsString>,
@@ -31,246 +32,12 @@ pub(crate) struct OwnershipArgs {
     pub(crate) lookup: Lookup,
 }
 
-pub(crate) fn claim_note(mode: Mode) -> &'static str {
-    match mode {
-        Mode::Online => "confirmed",
-        Mode::Local => "local tracker, no remote",
-        Mode::Offline => "PROVISIONAL: not exclusive until claimed online",
-    }
-}
-
-pub(crate) fn command_signature(actor: &Actor, asked: &str, request: Option<&Value>) -> String {
-    let json = |value: &Value| write(value, Format::SORTED_ASCII).unwrap_or_default();
-    let request = request.map_or_else(|| "null".to_owned(), json);
-    format!(
-        "{{\"actor\": {}, \"args\": {asked}, \"request\": {request}}}",
-        json(&actor.value)
-    )
-}
-
-pub(crate) struct ClaimStep<'a> {
-    pub(crate) actor: &'a Actor,
-    pub(crate) targets: &'a [IssueRef],
-    pub(crate) takeover: Option<&'a OsStr>,
-}
-
-pub(crate) struct Claimed {
-    pub(crate) mode: Mode,
-    pub(crate) claims: Vec<EventId>,
-    pub(crate) issues: Vec<EventId>,
-}
-
-impl ClaimStep<'_> {
-    pub(crate) fn run(&self, tx: &mut Tx<'_>, mode: Mode) -> Result<Mode, Failure> {
-        self.run_claiming(tx, mode).map(|claimed| claimed.mode)
-    }
-
-    pub(crate) fn run_claiming(&self, tx: &mut Tx<'_>, mode: Mode) -> Result<Claimed, Failure> {
-        let me = self.actor.label(tx.replica());
-        let (st, mut tx) = tx.lend()?;
-        need_tracker(st)?;
-        let mut issues = Vec::with_capacity(self.targets.len());
-        let mut claims = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        for target in self.targets {
-            let issue = target.resolve(st)?;
-            issues.push(issue.uid());
-            if !seen.insert(issue.uid()) {
-                continue;
-            }
-            let held = issue.claim();
-            if st.is_done(issue) {
-                return Err(Failure::new(
-                    Code::Validation,
-                    format!("{} is {}", issue.key(), issue.status()),
-                ));
-            }
-            if st.disputed(issue, Field::Status) {
-                return Err(Failure::new(
-                    Code::StatusConflict,
-                    format!(
-                        "{} has a disputed status; settle it before claiming",
-                        issue.key()
-                    ),
-                ));
-            }
-            if held.is_some_and(|held| me.is(&held.owner)) {
-                continue;
-            }
-            if let Some(held) = held
-                && self.takeover.is_none()
-            {
-                return Err(Failure::new(
-                    Code::AlreadyClaimed,
-                    format!(
-                        "{} is claimed by {} (generation {}, since {})",
-                        issue.key(),
-                        held.owner,
-                        held.generation,
-                        held.since()
-                    ),
-                ));
-            }
-            let mut data = Payload::new();
-            data.set("mode", mode.as_str());
-            let generation = issue.claim_generation().plus_one().ok_or_else(|| {
-                Failure::new(
-                    Code::Validation,
-                    format!(
-                        "{}: claim generation is beyond what bead counts",
-                        issue.key()
-                    ),
-                )
-            })?;
-            data.set("generation", generation);
-            if let Some(reason) = self.takeover {
-                if let Some(held) = held {
-                    data.set("takeover", held.id.to_string());
-                }
-                data.set_text("reason", reason);
-            }
-            let claim = tx.emit(
-                OpName::Claim,
-                Some(&issue.uid().to_string()),
-                data.values,
-                None,
-            )?;
-            encodable(data.valid)?;
-            claims.push(claim);
-        }
-        Ok(Claimed {
-            mode,
-            claims,
-            issues,
-        })
-    }
-}
-
-pub(crate) fn still_held_or_retire(
+pub(crate) fn claim(
     ctx: &Context<'_>,
-    st: &State,
-    targets: &[IssueRef],
-    accepted: &mut Option<Accepted>,
-) -> Result<(), Failure> {
-    let me = ctx.actor.label(&ensure_replica_id(&ctx.ws.settings)?);
-    let check = targets
-        .iter()
-        .try_for_each(|target| holds(&me, target.resolve(st)?));
-    if let Err(gone) = check {
-        if let Some(accepted) = accepted.take() {
-            accepted.retire()?;
-        }
-        return Err(gone);
-    }
-    Ok(())
-}
-
-pub(crate) fn still_holds(ctx: &Context<'_>, issue: &Issue) -> Result<(), Failure> {
-    let me = ctx.actor.label(&ensure_replica_id(&ctx.ws.settings)?);
-    holds(&me, issue)
-}
-
-fn holds(me: &Label, issue: &Issue) -> Result<(), Failure> {
-    match issue.claim() {
-        Some(held) if me.is(&held.owner) => Ok(()),
-        Some(held) => Err(Failure::new(
-            Code::AlreadyClaimed,
-            format!(
-                "{}: your claim was accepted but is now held by {}",
-                issue.key(),
-                held.owner
-            ),
-        )),
-        None => Err(Failure::new(
-            Code::NotOwner,
-            format!(
-                "{}: your claim was accepted but has since ended ({})",
-                issue.key(),
-                issue.status()
-            ),
-        )),
-    }
-}
-
-pub(crate) fn map_details<T>(
-    st: &State,
-    targets: &[IssueRef],
-    mut map: impl FnMut(Detail) -> T,
-) -> Result<Vec<T>, Failure> {
-    let issues = (targets.iter())
-        .map(|target| target.resolve(st))
-        .collect::<Result<Vec<_>, Failure>>()?;
-    map_details_of(st, &issues, &mut map)
-}
-
-pub(crate) fn map_details_of<T>(
-    st: &State,
-    issues: &[&Issue],
-    mut map: impl FnMut(Detail) -> T,
-) -> Result<Vec<T>, Failure> {
-    let details = st.details_of(issues.iter().copied());
-    let mut out = Vec::with_capacity(issues.len());
-    for issue in issues {
-        out.push(map(details.of(issue.hydrated()?)));
-    }
-    Ok(out)
-}
-
-fn named_blocker(blocker: &Issue) -> String {
-    let mut claims = Vec::new();
-    if let Some(held) = blocker.claim() {
-        claims.push(format!("held by {}", held.owner));
-    }
-    let provisional = blocker.provisional_claims();
-    if !provisional.is_empty() {
-        let owners: Vec<&str> = provisional.iter().map(|p| p.owner.as_ref()).collect();
-        claims.push(format!("provisional claim by {}", owners.join(", ")));
-    }
-    if claims.is_empty() {
-        claims.push(blocker.status().to_owned());
-    }
-    format!("{} ({})", blocker.key(), claims.join(", "))
-}
-
-pub(crate) fn blocked_notes(st: &State, blocked_ids: &[String]) -> Vec<String> {
-    let mut seen = HashSet::new();
-    let targets: Vec<_> = blocked_ids
-        .iter()
-        .map(String::as_str)
-        .filter(|key| seen.insert(*key))
-        .filter_map(|key| st.resolve(key))
-        .collect();
-    let shared = (targets.len() > 2).then(|| st.blocker_lists_for(&targets));
-    let mut notes = Vec::new();
-    for issue in targets {
-        let key = issue.key();
-        let blockers = match &shared {
-            Some(lists) => lists.of(issue),
-            None => st.open_blockers(issue),
-        };
-        if blockers.is_empty() {
-            continue;
-        }
-        let count = blockers.len();
-        let shown: Vec<String> = blockers
-            .into_iter()
-            .take(BLOCKERS_NAMED)
-            .map(named_blocker)
-            .collect();
-        let more = match count.saturating_sub(BLOCKERS_NAMED) {
-            0 => String::new(),
-            more => format!(" and {more} more (bead blocked)"),
-        };
-        notes.push(format!("{key} is blocked by {}{more}", shown.join(", ")));
-    }
-    notes
-}
-
-pub(crate) fn retire_on_delivery(accepted: Option<Accepted>) -> Option<Delivered> {
-    accepted.map(|accepted| Delivered::new(move || Ok(accepted.retire()?)))
-}
-
-pub(crate) fn claim(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Outcome, Failure> {
+    args: &OwnershipArgs,
+    fields: &[OsString],
+) -> Result<Outcome, Failure> {
+    let projected = parse_fields(fields, DETAIL_FIELDS)?;
     let targets = args.lookup.parse_all(&args.ids)?;
     let step = ClaimStep {
         actor: ctx.actor,
@@ -316,7 +83,9 @@ pub(crate) fn claim(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Outcome, 
         let notes = blocked_notes(&st, &blocked).into_iter();
         lines.extend(notes.map(|note| Line::toned(Tone::Warning, note)));
     }
-    let outcome = Outcome::new(Value::Array(result), lines).answered_from(st);
+    let outcome = Outcome::new(Value::Array(result), lines)
+        .projected(projected, ProjectTarget::Root)
+        .answered_from(st);
     Ok(outcome.once_delivered(retire_on_delivery(done.accepted)))
 }
 

@@ -1,4 +1,4 @@
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 
 use beadroll_core::event::{DONE, Field};
 use beadroll_core::json::{Fields, Value};
@@ -7,7 +7,10 @@ use beadroll_core::text::str_of;
 use beadroll_core::view::Brief;
 use beadroll_store::{view, view_outline};
 
-use super::{Context, Failure, Line, Outcome, Tone, listed, need_tracker, row};
+use super::{
+    BRIEF_FIELDS, Context, Failure, Line, Outcome, ProjectTarget, Tone, listed, need_tracker,
+    parse_fields, row,
+};
 use crate::commands::SearchScope;
 
 struct BlockedIssue {
@@ -58,7 +61,9 @@ pub(crate) fn search(
     ctx: &Context<'_>,
     query: &OsStr,
     scope: SearchScope,
+    fields: &[OsString],
 ) -> Result<Outcome, Failure> {
+    let projected = parse_fields(fields, BRIEF_FIELDS)?;
     let st = view(ctx.ws)?;
     need_tracker(&st)?;
     let needle = query.to_str().map(str::to_lowercase);
@@ -102,7 +107,9 @@ pub(crate) fn search(
             .then_with(|| a.key().cmp(b.key()))
     });
     let listed = listed(&st, &hits, "No matches");
-    Ok(Outcome::new(listed.issues, listed.lines).answered_from(st))
+    Ok(Outcome::new(listed.issues, listed.lines)
+        .projected(projected, ProjectTarget::Root)
+        .answered_from(st))
 }
 
 struct LintFinding {

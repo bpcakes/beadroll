@@ -362,6 +362,38 @@ fn unconfirmed_entries_round_trip_through_projection_codec() {
     let mut file = TextFile::new();
     let back = read_back(&projection, &mut file, WriteBack::Encoded);
     assert_eq!(back.state().issue(uid).unwrap().unconfirmed(), expected);
+
+    let mut restored = decoded;
+    restored.state_mut().clear_unconfirmed();
+    assert!(
+        restored
+            .state()
+            .issue(uid)
+            .unwrap()
+            .unconfirmed()
+            .is_empty()
+    );
+}
+
+#[test]
+fn clearing_empty_unconfirmed_set_leaves_clean_issues_untouched() {
+    let mut clean = read_back(
+        &super::project(super::journal_of(history(3, 12, HistoryKind::Valid))).unwrap(),
+        &mut TextFile::new(),
+        WriteBack::Encoded,
+    );
+    let clean_before: Vec<bool> = (0..clean.state().issues.len())
+        .map(|at| clean.state().issues.changed(at))
+        .collect();
+    assert!(clean_before.iter().all(|changed| !changed));
+    clean.state_mut().clear_unconfirmed();
+    let clean_after: Vec<bool> = (0..clean.state().issues.len())
+        .map(|at| clean.state().issues.changed(at))
+        .collect();
+    assert_eq!(
+        clean_after, clean_before,
+        "clearing empty unconfirmed set must not mark issues dirty"
+    );
 }
 
 #[test]

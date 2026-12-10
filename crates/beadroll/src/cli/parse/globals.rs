@@ -7,26 +7,40 @@ use clap::{Arg, ArgAction, ArgMatches, Command};
 
 use super::Page;
 use crate::cli::paint::When;
-use crate::cli::spec::{CommandSpec, Nargs, find};
+use crate::cli::spec::{ArgSpec, CommandSpec, Nargs, find};
 use crate::commands::OutputMode;
 
-pub(super) const GLOBAL: [(&str, Option<&str>, &str); 3] = [
-    (
-        "json",
-        None,
-        "machine output: one JSON document; an error as {\"error\": {\"code\", \"message\"}} on \
-         stderr",
-    ),
-    (
-        "actor",
-        Some("NAME"),
-        "the name to record and hold claims as",
-    ),
-    (
-        "color",
-        Some("WHEN"),
-        "auto (the default: on a terminal, unless NO_COLOR), always or never",
-    ),
+pub(in crate::cli) struct GlobalSpec {
+    pub(in crate::cli) name: &'static str,
+    pub(in crate::cli) metavar: Option<&'static str>,
+    pub(in crate::cli) choices: Option<&'static [&'static str]>,
+    pub(in crate::cli) default: Option<&'static str>,
+    pub(in crate::cli) help: &'static str,
+}
+
+pub(in crate::cli) const GLOBAL: [GlobalSpec; 3] = [
+    GlobalSpec {
+        name: "json",
+        metavar: None,
+        choices: None,
+        default: None,
+        help: "machine output: one JSON document; an error as {\"error\": {\"code\", \
+               \"message\", \"retryable\", \"hint\"}} on stderr",
+    },
+    GlobalSpec {
+        name: "actor",
+        metavar: Some("NAME"),
+        choices: None,
+        default: None,
+        help: "the name to record and hold claims as",
+    },
+    GlobalSpec {
+        name: "color",
+        metavar: Some("WHEN"),
+        choices: Some(&When::NAMES),
+        default: Some("auto"),
+        help: "auto (the default: on a terminal, unless NO_COLOR), always or never",
+    },
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,22 +82,20 @@ impl TypedValueParser for ColorWhen {
     }
 }
 
-pub(super) fn global_arg(
-    (name, value, help): (&'static str, Option<&'static str>, &'static str),
-) -> Arg {
-    let arg = Arg::new(name)
-        .long(name)
-        .help(help)
+pub(super) fn global_arg(spec: &GlobalSpec) -> Arg {
+    let arg = Arg::new(spec.name)
+        .long(spec.name)
+        .help(spec.help)
         .global(true)
         .help_heading("Global options");
-    match name {
+    match spec.name {
         "json" => arg.action(ArgAction::SetTrue),
         "actor" => arg
-            .value_name(value.unwrap_or("NAME"))
+            .value_name(spec.metavar.unwrap_or("NAME"))
             .action(ArgAction::Set)
             .value_parser(clap::value_parser!(OsString)),
         "color" => arg
-            .value_name(value.unwrap_or("WHEN"))
+            .value_name(spec.metavar.unwrap_or("WHEN"))
             .action(ArgAction::Set)
             .value_parser(ColorWhen),
         _ => arg.action(ArgAction::SetTrue),
@@ -143,11 +155,11 @@ pub(super) fn scan_fallback(args: &[OsString]) -> (Page, Globals) {
                 }
                 index += 1;
             }
-            Some(active) if takes_value(active, token) => {
-                index += usize::from(index + 1 < args.len()) + 1;
-            }
-            Some(_) => {
-                index += 1;
+            Some(active) => {
+                let consumed = value_arg(active, token).is_some_and(|arg| {
+                    consumes_next(arg, args.get(index + 1).map(OsString::as_os_str))
+                });
+                index += usize::from(consumed) + 1;
             }
         }
     }
@@ -196,14 +208,12 @@ fn is_help_flag(token: &OsStr) -> bool {
         .is_some_and(|text| text == "-h" || (text.len() >= 3 && "--help".starts_with(text)))
 }
 
-fn takes_value(spec: &CommandSpec, token: &OsStr) -> bool {
-    let Some(text) = token.to_str() else {
-        return false;
-    };
+fn value_arg(spec: &CommandSpec, token: &OsStr) -> Option<&'static ArgSpec> {
+    let text = token.to_str()?;
     if text.contains('=') || !text.starts_with('-') || text == "-" {
-        return false;
+        return None;
     }
-    spec.args.iter().any(|arg| {
+    spec.args.iter().find(|arg| {
         arg.nargs != Nargs::Zero
             && (arg.flags.contains(&text)
                 || arg
@@ -211,6 +221,13 @@ fn takes_value(spec: &CommandSpec, token: &OsStr) -> bool {
                     .iter()
                     .any(|alias| text.strip_prefix("--") == Some(*alias)))
     })
+}
+
+fn consumes_next(arg: &ArgSpec, next: Option<&OsStr>) -> bool {
+    let Some(next) = next else {
+        return false;
+    };
+    arg.allows_hyphen_values() || !next.as_bytes().starts_with(b"-")
 }
 
 #[cfg(test)]

@@ -1,40 +1,49 @@
 use std::ffi::OsString;
 
 use beadroll_core::event::{Field, status};
+use beadroll_core::id::EventId;
 use beadroll_core::json::{self, Format, Value};
 use beadroll_core::op::IntegerField;
 use beadroll_core::state::Issue;
 use beadroll_core::text::str_of;
 use beadroll_core::view::{Detail, Merged, icon};
-use beadroll_store::merged_into_default;
+use beadroll_store::{merged_into_default, view_selecting};
 
-use super::{Context, Failure, Line, Lookup, Outcome, Tone, need_tracker, view_of, written};
+use super::{
+    Context, DETAIL_FIELDS, Failure, Line, Lookup, Outcome, ProjectTarget, Tone, issue_not_found,
+    need_tracker, parse_fields, written,
+};
 
 pub(crate) fn show(
     ctx: &Context<'_>,
     ids: &[OsString],
+    fields: &[OsString],
     lookup: Lookup,
 ) -> Result<Outcome, Failure> {
+    let projected = parse_fields(fields, DETAIL_FIELDS)?;
     let targets = lookup.parse_all(ids)?;
-    let st = view_of(ctx.ws, &targets)?;
-    need_tracker(&st)?;
-    let issues: Vec<_> = targets.iter().map(|target| target.resolve(&st)).collect();
-    let details = st.details_of(
-        issues
+    let (st, uids) = view_selecting(ctx.ws, |st| {
+        need_tracker(st)?;
+        let uids: Vec<EventId> = targets
             .iter()
-            .filter_map(|issue| issue.as_ref().ok())
-            .copied(),
-    );
-    let closing: Vec<Option<String>> = (issues.iter())
-        .map_while(|issue| issue.as_ref().ok())
-        .map(|issue| closing_commit(issue))
-        .collect();
+            .map(|target| target.resolve(st).map(Issue::uid))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok::<_, Failure>((uids.clone(), uids))
+    })?;
+    let issues: Vec<&Issue> = uids
+        .iter()
+        .map(|&uid| {
+            st.issue(uid)
+                .ok_or_else(|| issue_not_found(uid.to_string().as_bytes()))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let details = st.details_of(issues.iter().copied());
+    let closing: Vec<Option<String>> = issues.iter().map(|issue| closing_commit(issue)).collect();
     let asked: Vec<&str> = closing.iter().flatten().map(String::as_str).collect();
     let mut merged = merged_into_default(&ctx.ws.settings, &asked)?.into_iter();
     let mut result = Vec::with_capacity(issues.len());
     let mut lines = Vec::new();
     for (at, issue) in issues.into_iter().enumerate() {
-        let issue = issue?;
         let mut detail = details.of(issue.hydrated()?);
         if closing[at].is_some() && detail.closed_on.is_some() {
             detail.merged = Some(match merged.next().flatten() {
@@ -46,7 +55,9 @@ pub(crate) fn show(
         lines.extend(lines_of(&detail));
         result.push(Value::from(detail));
     }
-    Ok(Outcome::new(Value::Array(result), lines).answered_from(st))
+    Ok(Outcome::new(Value::Array(result), lines)
+        .projected(projected, ProjectTarget::Root)
+        .answered_from(st))
 }
 
 fn closing_commit(issue: &Issue) -> Option<String> {

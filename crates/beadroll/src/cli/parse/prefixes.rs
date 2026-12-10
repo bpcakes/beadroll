@@ -18,7 +18,7 @@ pub(super) enum LongOwner {
 pub(super) fn root_longs() -> Vec<(LongOwner, &'static str)> {
     GLOBAL
         .iter()
-        .map(|(name, _, _)| (LongOwner::Global(name), *name))
+        .map(|spec| (LongOwner::Global(spec.name), spec.name))
         .chain([(LongOwner::Version, "version"), (LongOwner::Help, "help")])
         .collect()
 }
@@ -26,7 +26,7 @@ pub(super) fn root_longs() -> Vec<(LongOwner, &'static str)> {
 pub(super) fn command_longs(spec: &'static CommandSpec) -> Vec<(LongOwner, &'static str)> {
     let mut longs: Vec<(LongOwner, &'static str)> = GLOBAL
         .iter()
-        .map(|(name, _, _)| (LongOwner::Global(name), *name))
+        .map(|global| (LongOwner::Global(global.name), global.name))
         .chain(std::iter::once((LongOwner::Help, "help")))
         .collect();
     for arg in spec.args {
