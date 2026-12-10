@@ -67,7 +67,7 @@ fn the_churn_shape_keeps_its_state_the_size_it_is() {
                     .hydrated()
                     .unwrap()
                     .registers()
-                    .values()
+                    .iter()
                     .map(|tags| tags.len())
                     .sum::<usize>()
             })

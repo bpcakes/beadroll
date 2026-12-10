@@ -14,8 +14,8 @@ use crate::json::{Fields, Object, Value};
 use crate::op::{Op, OpName};
 use crate::replay::apply::claims::EndingKind;
 use crate::state::{
-    Awaiting, Comment, Edge, IdMap, IdSet, Integrity, Issue, KeySpace, Knowledge, Meta, Register,
-    Runs, Stale, State, StatusEntry, Target,
+    Awaiting, Comment, Edge, IdMap, IdSet, Integrity, Issue, KeySpace, Knowledge, Meta, Runs,
+    Stale, State, StatusEntry, Target, ValueField,
 };
 
 pub(super) const CLAIM_GENERATION_EXHAUSTED: &str = "claim generation is beyond what bead counts";
@@ -187,17 +187,16 @@ impl Ctx<'_> {
         );
     }
 
-    fn write(&self, issue: &mut Issue, field: Field, value: Value, supersede: &[EventId]) {
+    fn write(&self, issue: &mut Issue, field: ValueField, value: Value, supersede: &[EventId]) {
         write_register(self.k, issue, field, (self.at, self.eid), value, supersede);
     }
 }
 
 fn set(c: &Ctx<'_>, issue: &mut Issue, fields: &[(Field, Value)]) -> bool {
     for (field, value) in fields {
-        if *field == Field::Status {
-            c.write_status(issue, value.as_str().unwrap_or_default(), None, &[]);
-        } else {
-            c.write(issue, *field, value.clone(), &[]);
+        match ValueField::new(*field) {
+            Some(field) => c.write(issue, field, value.clone(), &[]),
+            None => c.write_status(issue, value.as_str().unwrap_or_default(), None, &[]),
         }
     }
     true
@@ -322,19 +321,17 @@ fn write_entry<V>(
 fn write_register(
     k: &Knowledge,
     issue: &mut Issue,
-    field: Field,
+    field: ValueField,
     stamp: (usize, EventId),
     value: Value,
     supersede: &[EventId],
 ) {
-    let register = issue
+    issue
         .reg
-        .get_or_insert_with(field, || Register::Value(IdMap::default()));
-    if let Register::Value(tags) = register {
-        write_entry(k, tags, stamp, value, supersede);
-    }
-    if matches!(field, Field::ClosedAt | Field::CloseReason) {
-        issue.stamps.wrote(field, field);
+        .with_value_mut(field, |tags| write_entry(k, tags, stamp, value, supersede));
+    let raw = field.field();
+    if matches!(raw, Field::ClosedAt | Field::CloseReason) {
+        issue.stamps.wrote(raw, raw);
     }
 }
 
@@ -360,12 +357,9 @@ fn write_status(
         closed_at,
         close_reason,
     };
-    let register = issue
+    issue
         .reg
-        .get_or_insert_with(Field::Status, || Register::Status(IdMap::default()));
-    if let Register::Status(tags) = register {
-        write_entry(k, tags, stamp, entry, supersede);
-    }
+        .with_status_mut(|tags| write_entry(k, tags, stamp, entry, supersede));
     issue.stamps.wrote(Field::ClosedAt, Field::Status);
     issue.stamps.wrote(Field::CloseReason, Field::Status);
 }

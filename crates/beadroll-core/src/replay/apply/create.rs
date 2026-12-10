@@ -1,14 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Doing, Names};
-use crate::event::{Field, REGISTERS};
+use crate::event::Field;
 use crate::id::EventId;
 use crate::json::{Fields, Int, Object, Value};
 use crate::key::child_number;
 use crate::op::Create;
 use crate::state::{
-    Comment, Dangling, DepTags, Edge, IdMap, IdSet, Issue, KeySpace, Knowledge, Meta, Origin,
-    Register, Rename, Stamps, State, StatusEntry, Target, VecMap, awaited,
+    Comment, Dangling, DanglingList, DepTags, Edge, IdMap, IdSet, Issue, KeySpace, Knowledge, Meta,
+    Origin, Registers, Rename, Stamps, State, StatusEntry, Target, ValueField, awaited,
 };
 use crate::time::event_time;
 
@@ -42,7 +42,7 @@ pub(super) fn create(
     }
     let mut issue = new_issue(event, create, key.clone(), who, when);
     st.by_key.insert(key.clone(), eid);
-    for dep in std::mem::take(&mut issue.dangling) {
+    for dep in issue.dangling.take_all() {
         let target = st
             .by_key
             .get(awaited(&dep))
@@ -109,10 +109,10 @@ fn new_issue(event: &Doing<'_>, create: &Create, key: String, who: &str, when: &
         own_closed_at: false,
         own_close_reason: false,
     };
-    let mut reg = VecMap::default();
-    for field in REGISTERS {
-        if let Some(value) = given(field) {
-            reg.insert(field, Register::Value(IdMap::of(eid, value)));
+    let mut reg = Registers::default();
+    for field in ValueField::REGISTERS {
+        if let Some(value) = given(field.field()) {
+            reg.insert_value(field, IdMap::of(eid, value));
         }
     }
     let status = StatusEntry {
@@ -120,7 +120,7 @@ fn new_issue(event: &Doing<'_>, create: &Create, key: String, who: &str, when: &
         closed_at: given(Field::ClosedAt),
         close_reason: given(Field::CloseReason),
     };
-    reg.insert(Field::Status, Register::Status(IdMap::of(eid, status)));
+    reg.insert_status(IdMap::of(eid, status));
     Issue {
         uid: eid,
         key,
@@ -135,7 +135,7 @@ fn new_issue(event: &Doing<'_>, create: &Create, key: String, who: &str, when: &
         labels: BTreeSet::new(),
         comments: create.comments.iter().map(imported_comment).collect(),
         extra: (!create.extra.is_empty()).then(|| Box::new(create.extra.clone())),
-        dangling: create.dangling.clone(),
+        dangling: DanglingList::from(create.dangling.clone()),
         retracted: BTreeMap::new(),
         claim: None,
         claim_generation: Int::from(0),

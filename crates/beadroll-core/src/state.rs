@@ -35,13 +35,13 @@ pub use capabilities::{FullKnowledge, HydratedState, KnowledgeScope, MissingText
 pub use claim::{
     Claim, ClaimEnding, Ended, EndedClaim, LostClaim, Provisional, Stale, Unconfirmed,
 };
-pub use dangling::Dangling;
+pub use dangling::{Dangling, DanglingIter, DanglingList};
 pub use edges::{DepTags, Deps, Edge, Meta, Target, TargetText};
 pub use hydrated::HydratedIssue;
 pub use issue::{Comment, Issue};
 pub(crate) use issue::{Origin, Stamps};
 pub(crate) use issues::Issues;
-pub use register::{Register, RegisterIds, StatusEntry};
+pub use register::{Register, RegisterIds, Registers, StatusEntry, ValueField};
 pub(crate) use runs::Runs;
 #[cfg(test)]
 pub(crate) use runs::used;
@@ -305,13 +305,7 @@ impl State {
         let mut taken: std::collections::HashSet<&str> =
             self.by_key.keys().map(String::as_str).collect();
         for issue in self.issues.values() {
-            taken.extend(
-                issue
-                    .dangling
-                    .iter()
-                    .filter(|dep| !dep.is_taken())
-                    .map(awaited),
-            );
+            taken.extend(issue.dangling.iter().map(awaited));
         }
         tally(Work::Key, taken.len());
         taken

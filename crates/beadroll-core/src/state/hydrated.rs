@@ -3,9 +3,7 @@ use std::ops::Deref;
 use crate::event::Field;
 use crate::json::{Object, Value};
 
-use super::{
-    Comment, EndedClaim, Issue, LostClaim, MissingTexts, Register, Stale, VecMap, is_text,
-};
+use super::{Comment, EndedClaim, Issue, LostClaim, MissingTexts, Registers, Stale, is_text};
 
 /// ```compile_fail,E0624
 /// use beadroll_core::state::Issue;
@@ -31,7 +29,7 @@ impl<'a> HydratedIssue<'a> {
         self.0.get(field)
     }
 
-    pub fn registers(self) -> &'a VecMap<Field, Register> {
+    pub fn registers(self) -> &'a Registers {
         self.0.registers()
     }
 

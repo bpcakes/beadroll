@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use crate::event::BLOCKS;
 use crate::json::{Object, Value};
 
@@ -19,7 +21,7 @@ pub(crate) enum Member {
     Extra(String, Value),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Dangling {
     pub(crate) depends_on_id: String,
     pub(crate) raw_type: RawType,
@@ -30,21 +32,47 @@ pub struct Dangling {
     pub(crate) order: Vec<Member>,
 }
 
-impl Dangling {
-    pub(super) const TAKEN: Self = Self {
-        depends_on_id: String::new(),
-        raw_type: RawType::Absent,
-        created_at: None,
-        created_by: None,
-        metadata: None,
-        thread_id: None,
-        order: Vec::new(),
-    };
+const _: () = assert!(std::mem::size_of::<Option<Dangling>>() == std::mem::size_of::<Dangling>());
 
-    pub(super) fn is_taken(&self) -> bool {
-        self.order.is_empty()
+const EXTRA_SCAN: usize = 12;
+
+fn extra_members(order: &[Member]) -> impl Iterator<Item = (&str, &Value)> {
+    order.iter().filter_map(|member| match member {
+        Member::Extra(name, value) => Some((name.as_str(), value)),
+        Member::DependsOnId
+        | Member::Type
+        | Member::CreatedAt
+        | Member::CreatedBy
+        | Member::Metadata
+        | Member::ThreadId => None,
+    })
+}
+
+impl PartialEq for Dangling {
+    fn eq(&self, other: &Self) -> bool {
+        if self.depends_on_id != other.depends_on_id
+            || self.raw_type != other.raw_type
+            || self.created_at != other.created_at
+            || self.created_by != other.created_by
+            || self.metadata != other.metadata
+            || self.thread_id != other.thread_id
+            || self.order.len() != other.order.len()
+        {
+            return false;
+        }
+        if self.order.len() <= EXTRA_SCAN {
+            extra_members(&self.order).all(|(name, value)| {
+                extra_members(&other.order)
+                    .any(|(other_name, other_value)| other_name == name && other_value == value)
+            })
+        } else {
+            let other_extras: HashMap<&str, &Value> = extra_members(&other.order).collect();
+            extra_members(&self.order).all(|(name, value)| other_extras.get(name) == Some(&value))
+        }
     }
+}
 
+impl Dangling {
     pub(crate) fn valid_value(item: &Value) -> bool {
         let Value::Object(dep) = item else {
             return false;
@@ -224,10 +252,126 @@ impl From<Dangling> for Value {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct DanglingList {
+    slots: Vec<Option<Dangling>>,
+    live: usize,
+}
+
+impl DanglingList {
+    pub const EMPTY: Self = Self {
+        slots: Vec::new(),
+        live: 0,
+    };
+
+    pub fn len(&self) -> usize {
+        self.live
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.live == 0
+    }
+
+    pub fn iter(&self) -> DanglingIter<'_> {
+        DanglingIter {
+            slots: self.slots.iter(),
+            remaining: self.live,
+        }
+    }
+
+    pub(crate) fn push(&mut self, dep: Dangling) {
+        self.slots.push(Some(dep));
+        self.live += 1;
+    }
+
+    pub(crate) fn take_all(&mut self) -> impl Iterator<Item = Dangling> + use<> {
+        self.live = 0;
+        std::mem::take(&mut self.slots).into_iter().flatten()
+    }
+
+    pub(super) fn slot(&self, at: usize) -> Option<&Dangling> {
+        self.slots.get(at)?.as_ref()
+    }
+
+    pub(super) fn take_slot(&mut self, at: usize) -> Option<Dangling> {
+        let dep = self.slots.get_mut(at)?.take()?;
+        self.live -= 1;
+        Some(dep)
+    }
+
+    pub(super) fn slot_count(&self) -> usize {
+        self.slots.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_holes(&self) -> bool {
+        self.live != self.slots.len()
+    }
+
+    pub(super) fn compact(&mut self) {
+        self.slots.retain(Option::is_some);
+    }
+}
+
+impl Default for &DanglingList {
+    fn default() -> Self {
+        static EMPTY: DanglingList = DanglingList::EMPTY;
+        &EMPTY
+    }
+}
+
+impl From<Vec<Dangling>> for DanglingList {
+    fn from(entries: Vec<Dangling>) -> Self {
+        let live = entries.len();
+        let slots = entries.into_iter().map(Some).collect();
+        Self { slots, live }
+    }
+}
+
+impl PartialEq for DanglingList {
+    fn eq(&self, other: &Self) -> bool {
+        self.live == other.live && self.iter().eq(other.iter())
+    }
+}
+
+impl<'a> IntoIterator for &'a DanglingList {
+    type Item = &'a Dangling;
+    type IntoIter = DanglingIter<'a>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+pub struct DanglingIter<'a> {
+    slots: std::slice::Iter<'a, Option<Dangling>>,
+    remaining: usize,
+}
+
+impl<'a> Iterator for DanglingIter<'a> {
+    type Item = &'a Dangling;
+
+    fn next(&mut self) -> Option<&'a Dangling> {
+        let dep = self.slots.by_ref().find_map(Option::as_ref)?;
+        self.remaining -= 1;
+        Some(dep)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.remaining, Some(self.remaining))
+    }
+}
+
+impl ExactSizeIterator for DanglingIter<'_> {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::json::{Format, parse, write};
+
+    fn parse_dangling(raw: &str) -> Dangling {
+        Dangling::from_value(parse(raw.as_bytes()).unwrap().value).unwrap()
+    }
 
     #[test]
     fn dangling_parses_valid_entries_defaults_falsy_types_and_preserves_export_order() {
@@ -256,7 +400,7 @@ mod tests {
                 r#"{"depends_on_id":"ex-1","type":"","issue_id":"ex-self","created_at":null,"created_by":null,"metadata":"{}","thread_id":""}"#,
             ),
         ] {
-            let dep = Dangling::from_value(parse(raw_kind.as_bytes()).unwrap().value).unwrap();
+            let dep = parse_dangling(raw_kind);
             assert_eq!(dep.depends_on_id(), "ex-1");
             assert_eq!(dep.kind(), BLOCKS, "{raw_kind}");
             assert_eq!(
@@ -272,7 +416,7 @@ mod tests {
         }
         let raw =
             r#"{"depends_on_id":"ex-2","type":"tracks","note":"extra","metadata":"{\"a\":1}"}"#;
-        let dep = Dangling::from_value(parse(raw.as_bytes()).unwrap().value).unwrap();
+        let dep = parse_dangling(raw);
         assert_eq!(dep.kind(), "tracks");
         assert_eq!(write(&Value::from(&dep), Format::COMPACT).unwrap(), raw);
         let exported = Value::from(dep.to_exported_object("ex-self"));
@@ -280,5 +424,51 @@ mod tests {
             write(&exported, Format::COMPACT).unwrap(),
             r#"{"depends_on_id":"ex-2","type":"tracks","note":"extra","metadata":"{\"a\":1}","issue_id":"ex-self","created_at":null,"created_by":null,"thread_id":""}"#
         );
+    }
+
+    #[test]
+    fn dangling_equality_is_order_independent_and_list_skips_mid_batch_holes() {
+        let first =
+            parse_dangling(r#"{"depends_on_id":"ex-1","type":"tracks","note":1,"extra":2}"#);
+        let reordered =
+            parse_dangling(r#"{"extra":2,"type":"tracks","note":1,"depends_on_id":"ex-1"}"#);
+        let different =
+            parse_dangling(r#"{"extra":3,"type":"tracks","note":1,"depends_on_id":"ex-1"}"#);
+        assert_eq!(first, reordered);
+        assert_ne!(first, different);
+
+        let mut forward = String::from(r#"{"depends_on_id":"ex-many""#);
+        let mut backward = String::from("{");
+        for index in 0..20 {
+            forward.push_str(&format!(r#","ext_{index}":{index}"#));
+        }
+        forward.push('}');
+        for index in (0..20).rev() {
+            backward.push_str(&format!(r#""ext_{index}":{index},"#));
+        }
+        backward.push_str(r#""depends_on_id":"ex-many"}"#);
+        assert_eq!(parse_dangling(&forward), parse_dangling(&backward));
+
+        let mut list = DanglingList::from(vec![
+            parse_dangling(r#"{"depends_on_id":"ex-a"}"#),
+            parse_dangling(r#"{"depends_on_id":"ex-b"}"#),
+            parse_dangling(r#"{"depends_on_id":"ex-c"}"#),
+        ]);
+        assert!(!list.has_holes());
+        assert_eq!(list.take_slot(1).unwrap().depends_on_id(), "ex-b");
+        assert_eq!(list.take_slot(1), None);
+        assert!(list.has_holes());
+        assert_eq!(list.len(), 2);
+        assert_eq!(list.iter().len(), 2);
+        let remaining: Vec<&str> = list.iter().map(Dangling::depends_on_id).collect();
+        assert_eq!(remaining, ["ex-a", "ex-c"]);
+        let settled = DanglingList::from(vec![
+            parse_dangling(r#"{"depends_on_id":"ex-a"}"#),
+            parse_dangling(r#"{"depends_on_id":"ex-c"}"#),
+        ]);
+        assert_eq!(list, settled);
+        list.compact();
+        assert!(!list.has_holes());
+        assert_eq!(list.slot_count(), 2);
     }
 }

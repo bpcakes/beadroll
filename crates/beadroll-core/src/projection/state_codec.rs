@@ -11,8 +11,8 @@ use crate::json::Value;
 use crate::replay::Batch;
 use crate::state::{
     Awaiting, ContentSum, DepTags, Edge, IdMap, IdSet, Integrity, Issue, Knowledge, Meta, Origin,
-    Register, Rename, Stamps, State, StatusEntry, Stored, TextPlace, Texts, ThreadKey, VecMap,
-    is_text,
+    Register, Registers, Rename, Stamps, State, StatusEntry, Stored, TextPlace, Texts, ThreadKey,
+    ValueField, VecMap, is_text,
 };
 
 use dangling::{read_dangling, write_dangling};
@@ -184,7 +184,7 @@ pub(crate) fn read_state(
 
 pub(super) fn asked(issue: &Issue) -> Vec<EventId> {
     let mut out = Vec::new();
-    for register in issue.reg.values().filter(|register| register.len() > 1) {
+    for register in issue.reg.iter().filter(|register| register.len() > 1) {
         out.extend(register.ids());
     }
     if let Texts::There(stored) = &issue.texts {
@@ -207,11 +207,11 @@ pub(super) fn write_issue(w: &mut Writer, issue: &Issue, place: TextPlace, knowl
     w.byte(u8::from(stamps.own_closed_at));
     w.byte(u8::from(stamps.own_close_reason));
     let registers: Vec<_> = (issue.reg.iter())
-        .filter(|(field, _)| !is_text(**field))
+        .filter(|register| !is_text(register.field()))
         .collect();
     w.count(registers.len());
-    for (field, register) in registers {
-        w.count(field.index());
+    for register in registers {
+        w.count(register.field().index());
         write_register(w, register);
     }
     w.count(issue.label_tags.len());
@@ -284,8 +284,9 @@ fn read_issue(r: &mut Reader<'_>, knowledge: &mut Knowledge) -> Result<Issue, Un
         if is_text(field) {
             return Err(Unreadable("a short field"));
         }
-        reg.push((field, read_register(r, field)?));
+        reg.push(read_register(r, field)?);
     }
+    let reg = Registers::from_distinct(reg).ok_or(Unreadable("a field twice"))?;
     let mut label_tags = Vec::new();
     for _ in 0..r.count()? {
         label_tags.push((r.text()?, read_ids(r)?));
@@ -332,7 +333,7 @@ fn read_issue(r: &mut Reader<'_>, knowledge: &mut Knowledge) -> Result<Issue, Un
         uid,
         key,
         stamps,
-        reg: VecMap::from_distinct(reg),
+        reg,
         label_tags: VecMap::from_distinct(label_tags),
         dep_tags,
         labels: std::collections::BTreeSet::new(),
@@ -387,7 +388,7 @@ fn read_edges(r: &mut Reader<'_>) -> Result<DepTags, Unreadable> {
 
 fn write_register(w: &mut Writer, register: &Register) {
     match register {
-        Register::Value(tags) => write_tags(w, tags),
+        Register::Value(_, tags) => write_tags(w, tags),
         Register::Status(tags) => {
             w.count(tags.len());
             for (id, entry) in tags {
@@ -401,23 +402,24 @@ fn write_register(w: &mut Writer, register: &Register) {
 }
 
 fn read_register(r: &mut Reader<'_>, field: Field) -> Result<Register, Unreadable> {
-    if field == Field::Status {
-        let n = r.count()?;
-        let mut tags = Vec::with_capacity(n);
-        for _ in 0..n {
-            let id = r.id()?;
-            let entry = StatusEntry {
-                status: r.value()?,
-                closed_at: r.optional_value()?,
-                close_reason: r.optional_value()?,
-            };
-            tags.push((id, entry));
+    match ValueField::new(field) {
+        Some(field) => read_tags(r).map(|tags| Register::Value(field, tags)),
+        None => {
+            let n = r.count()?;
+            let mut tags = Vec::with_capacity(n);
+            for _ in 0..n {
+                let id = r.id()?;
+                let entry = StatusEntry {
+                    status: r.value()?,
+                    closed_at: r.optional_value()?,
+                    close_reason: r.optional_value()?,
+                };
+                tags.push((id, entry));
+            }
+            IdMap::from_ascending(tags)
+                .map(Register::Status)
+                .ok_or(Unreadable("tags"))
         }
-        IdMap::from_ascending(tags)
-            .map(Register::Status)
-            .ok_or(Unreadable("tags"))
-    } else {
-        read_tags(r).map(Register::Value)
     }
 }
 

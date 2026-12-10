@@ -126,8 +126,7 @@ impl Awaiting {
         let retracted: Vec<usize> = (entries.extract_if(range, |entry| {
             tally(Work::Waiting, 1);
             (place(numbers, entry.uid, entry.number))
-                .and_then(|at| issue.dangling.get(at))
-                .filter(|dep| !dep.is_taken())
+                .and_then(|at| issue.dangling.slot(at))
                 .is_some_and(&chosen)
         }))
         .map(|entry| entry.number)
@@ -139,9 +138,9 @@ impl Awaiting {
 
     pub(crate) fn take(&mut self, issue: &mut Issue, number: usize) -> Option<Dangling> {
         let at = place(&self.numbers, issue.uid, number)?;
-        let slot = issue.dangling.get_mut(at).filter(|dep| !dep.is_taken())?;
+        let dep = issue.dangling.take_slot(at)?;
         self.unsettled.push(issue.uid);
-        Some(std::mem::replace(slot, Dangling::TAKEN))
+        Some(dep)
     }
 
     pub(crate) fn settle(&mut self, issues: &mut super::Issues) {
@@ -152,11 +151,11 @@ impl Awaiting {
             let Some(issue) = issues.get_mut(&uid) else {
                 continue;
             };
-            tally(Work::Waiting, issue.dangling.len());
+            tally(Work::Waiting, issue.dangling.slot_count());
             if let Some(numbers) = self.numbers.get_mut(&uid) {
                 let mut at = 0;
                 numbers.retain(|_| {
-                    let kept = issue.dangling.get(at).is_some_and(|dep| !dep.is_taken());
+                    let kept = issue.dangling.slot(at).is_some();
                     at += 1;
                     kept
                 });
@@ -164,7 +163,7 @@ impl Awaiting {
                     self.numbers.remove(&uid);
                 }
             }
-            issue.dangling.retain(|dep| !dep.is_taken());
+            issue.dangling.compact();
         }
     }
 
@@ -178,8 +177,7 @@ impl Awaiting {
                 let at = place(&self.numbers, entry.uid, entry.number).filter(|at| {
                     let dep = issues
                         .get(&entry.uid)
-                        .and_then(|issue| issue.dangling.get(*at))
-                        .filter(|dep| !dep.is_taken());
+                        .and_then(|issue| issue.dangling.slot(*at));
                     dep.map(named) == Some(entry.key.as_str())
                 });
                 ListedAwaited {

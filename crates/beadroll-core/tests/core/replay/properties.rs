@@ -204,9 +204,7 @@ fn every_clearable_register_keeps_concurrent_clear_and_value_then_settle() {
             .hydrated()
             .unwrap()
             .registers()
-            .get(&field)
-            .unwrap()
-            .as_values()
+            .values(field)
             .unwrap();
         assert!(register.values().any(|v| *v == Json::Null), "{field:?}");
         f.event("set", Some(&uid), "a", &[&a, &b], fields(field, Json::Null));

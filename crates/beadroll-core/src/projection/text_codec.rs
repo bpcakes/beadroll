@@ -5,18 +5,23 @@ use crate::id::EventId;
 use crate::json::Object;
 use crate::query::split;
 use crate::state::{
-    Comment, DepTags, EndedClaim, Issue, LostClaim, Meta, Provisional, Register, Stale, Stored,
-    TextPlace, Texts, VecMap, is_text,
+    Comment, DepTags, EndedClaim, Issue, LostClaim, Meta, Provisional, Register, Registers, Stale,
+    Stored, TextPlace, Texts, ValueField, is_text,
 };
 
 static NO_MEMBERS: std::sync::LazyLock<Object> = std::sync::LazyLock::new(Object::new);
 
 pub(super) fn summary(issue: &Issue, place: TextPlace) -> Stored {
     let (mut tags, mut disputed) = (Vec::new(), Vec::new());
-    for (field, register) in issue.reg.iter().filter(|(field, _)| is_text(**field)) {
-        tags.push((*field, register.ids().collect()));
+    for register in issue
+        .reg
+        .iter()
+        .filter(|register| is_text(register.field()))
+    {
+        let field = register.field();
+        tags.push((field, register.ids().collect()));
         if split(register) {
-            disputed.push(*field);
+            disputed.push(field);
         }
     }
     Stored {
@@ -30,13 +35,15 @@ pub(super) fn summary(issue: &Issue, place: TextPlace) -> Stored {
 pub(crate) fn write_texts(issue: &Issue) -> Vec<u8> {
     let mut w = Writer::default();
     w.count(issue.reg.len());
-    for (field, register) in &issue.reg {
+    for register in &issue.reg {
+        let field = register.field();
         w.count(field.index());
-        if let (true, Register::Value(tags)) = (is_text(*field), register) {
-            w.byte(1);
-            write_tags(&mut w, tags);
-        } else {
-            w.byte(0);
+        match register {
+            Register::Value(_, tags) if is_text(field) => {
+                w.byte(1);
+                write_tags(&mut w, tags);
+            }
+            Register::Value(..) | Register::Status(_) => w.byte(0),
         }
     }
     w.count(issue.comments.len());
@@ -194,14 +201,26 @@ pub(crate) fn read_texts(
     }
     let mut r = Reader::new(bytes);
     let mut order = Vec::new();
+    let mut seen_order: u32 = 0;
     for _ in 0..r.count()? {
         let field = Field::ALL.get(r.index()?).copied();
         let field = field.ok_or(Unreadable("a field"))?;
+        let bit = 1_u32 << field.index();
+        if seen_order & bit != 0 {
+            return Err(Unreadable("a field twice"));
+        }
+        seen_order |= bit;
         let long = r.flag()?;
         if long != is_text(field) {
             return Err(Unreadable("a long field"));
         }
-        order.push((field, long.then(|| read_tags(&mut r)).transpose()?));
+        let read = if long {
+            let value_field = ValueField::new(field).ok_or(Unreadable("a long field"))?;
+            Some((value_field, read_tags(&mut r)?))
+        } else {
+            None
+        };
+        order.push((field, read));
     }
     let mut comments = Vec::new();
     for _ in 0..r.count()? {
@@ -225,7 +244,7 @@ pub(crate) fn read_texts(
     let tags: Vec<(Field, Vec<EventId>)> = (order.iter())
         .filter_map(|(field, tags)| {
             tags.as_ref()
-                .map(|tags| (*field, tags.iter().map(|(id, _)| *id).collect()))
+                .map(|(_, tags)| (*field, tags.iter().map(|(id, _)| *id).collect()))
         })
         .collect();
     if tags != stored.tags
@@ -234,20 +253,23 @@ pub(crate) fn read_texts(
     {
         return Err(Unreadable("texts of another issue"));
     }
+    if issue.reg.iter().any(|register| is_text(register.field())) {
+        return Err(Unreadable("a field twice"));
+    }
     let mut held = std::mem::take(&mut issue.reg).into_entries();
     let mut reg = Vec::with_capacity(order.len() + held.len());
     for (field, tags) in order {
         match tags {
-            Some(tags) => reg.push((field, Register::Value(tags))),
+            Some((value_field, tags)) => reg.push(Register::Value(value_field, tags)),
             None => {
-                if let Some(at) = held.iter().position(|(was, _)| *was == field) {
+                if let Some(at) = held.iter().position(|was| was.field() == field) {
                     reg.push(held.remove(at));
                 }
             }
         }
     }
     reg.extend(held);
-    issue.reg = VecMap::from_distinct(reg);
+    issue.reg = Registers::from_distinct(reg).ok_or(Unreadable("a field twice"))?;
     issue.comments = comments;
     issue.extra = extra;
     for (tags, read) in issue.dep_tags.values_mut().zip(metadata) {

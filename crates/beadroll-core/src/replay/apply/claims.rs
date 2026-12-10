@@ -6,7 +6,9 @@ use crate::id::EventId;
 use crate::journal::Event;
 use crate::json::Value;
 use crate::op::{Claiming, Ending, IntegerField, OpName};
-use crate::state::{Claim, ClaimEnding, EndedClaim, Issue, LostClaim, Provisional, Target};
+use crate::state::{
+    Claim, ClaimEnding, EndedClaim, Issue, LostClaim, Provisional, Target, ValueField,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum EndingKind {
@@ -90,7 +92,7 @@ pub(super) fn claim(
         }));
         issue.provisional_claims.retain(|p| *p.owner != *who);
         c.write_status(issue, "in_progress", None, &[]);
-        c.write(issue, Field::Assignee, Value::from(who), &[]);
+        c.write(issue, ValueField::ASSIGNEE, Value::from(who), &[]);
     } else if c.claim.is_some_and(|held| !held.mine) {
         let held_by =
             (issue.claim.as_ref()).map_or_else(|| c.name(""), |held| Arc::clone(&held.owner));
@@ -114,7 +116,7 @@ pub(super) fn release(c: &Ctx<'_>, issue: &mut Issue, ending: &Ending) -> bool {
         let before = assignee_before(issue);
         end_claim(c, issue, ClaimEnding::Release, ending.reason.as_deref());
         c.write_status(issue, "open", None, &[held.id]);
-        c.write(issue, Field::Assignee, before, &[held.id]);
+        c.write(issue, ValueField::ASSIGNEE, before, &[held.id]);
     } else if issue.provisional_claims.iter().any(|p| *p.owner == *c.who) {
         let (released, kept) = (std::mem::take(&mut issue.provisional_claims).into_iter())
             .partition(|p| *p.owner == *c.who);
@@ -157,7 +159,7 @@ pub(super) fn close(c: &Ctx<'_>, issue: &mut Issue, ending: &Ending, kind: Endin
     {
         if kind == EndingKind::Close && named.is_some() {
             let assignee = issue.get(Field::Assignee).cloned().unwrap_or(Value::Null);
-            c.write(issue, Field::Assignee, assignee, &supersede);
+            c.write(issue, ValueField::ASSIGNEE, assignee, &supersede);
         }
         end_claim(c, issue, kind.ending(), None);
     }
@@ -176,7 +178,7 @@ pub(super) fn reopen(c: &Ctx<'_>, issue: &mut Issue) -> bool {
     if let Some(held) = c.claim.filter(|held| c.k.saw_at(c.at, held.id)) {
         let before = assignee_before(issue);
         end_claim(c, issue, ClaimEnding::Reopen, None);
-        c.write(issue, Field::Assignee, before, &[held.id]);
+        c.write(issue, ValueField::ASSIGNEE, before, &[held.id]);
     }
     true
 }
