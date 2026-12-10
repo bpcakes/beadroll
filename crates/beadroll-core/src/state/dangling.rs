@@ -304,7 +304,7 @@ impl DanglingList {
     }
 
     #[cfg(test)]
-    pub(super) fn has_holes(&self) -> bool {
+    pub(crate) fn has_holes(&self) -> bool {
         self.live != self.slots.len()
     }
 

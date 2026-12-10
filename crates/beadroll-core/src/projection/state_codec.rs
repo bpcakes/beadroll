@@ -402,24 +402,24 @@ fn write_register(w: &mut Writer, register: &Register) {
 }
 
 fn read_register(r: &mut Reader<'_>, field: Field) -> Result<Register, Unreadable> {
-    match ValueField::new(field) {
-        Some(field) => read_tags(r).map(|tags| Register::Value(field, tags)),
-        None => {
-            let n = r.count()?;
-            let mut tags = Vec::with_capacity(n);
-            for _ in 0..n {
-                let id = r.id()?;
-                let entry = StatusEntry {
-                    status: r.value()?,
-                    closed_at: r.optional_value()?,
-                    close_reason: r.optional_value()?,
-                };
-                tags.push((id, entry));
-            }
-            IdMap::from_ascending(tags)
-                .map(Register::Status)
-                .ok_or(Unreadable("tags"))
+    if field == Field::Status {
+        let n = r.count()?;
+        let mut tags = Vec::with_capacity(n);
+        for _ in 0..n {
+            let id = r.id()?;
+            let entry = StatusEntry {
+                status: r.value()?,
+                closed_at: r.optional_value()?,
+                close_reason: r.optional_value()?,
+            };
+            tags.push((id, entry));
         }
+        IdMap::from_ascending(tags)
+            .map(Register::Status)
+            .ok_or(Unreadable("tags"))
+    } else {
+        let field = ValueField::new(field).ok_or(Unreadable("a register field"))?;
+        read_tags(r).map(|tags| Register::Value(field, tags))
     }
 }
 

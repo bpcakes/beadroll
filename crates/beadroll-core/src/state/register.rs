@@ -26,10 +26,20 @@ impl ValueField {
     ];
 
     pub const fn new(field: Field) -> Option<Self> {
-        if matches!(field, Field::Status) {
-            None
-        } else {
-            Some(Self(field))
+        match field {
+            Field::Status | Field::CreatedAt | Field::UpdatedAt | Field::CreatedBy => None,
+            Field::Title
+            | Field::Description
+            | Field::Design
+            | Field::AcceptanceCriteria
+            | Field::Notes
+            | Field::Priority
+            | Field::IssueType
+            | Field::Assignee
+            | Field::EstimatedMinutes
+            | Field::ExternalRef
+            | Field::ClosedAt
+            | Field::CloseReason => Some(Self(field)),
         }
     }
 
@@ -46,7 +56,12 @@ const _: () = {
         assert!(ValueField::new(REGISTERS[at]).is_some());
         at += 1;
     }
+    assert!(ValueField::new(Field::ClosedAt).is_some());
+    assert!(ValueField::new(Field::CloseReason).is_some());
     assert!(ValueField::new(Field::Status).is_none());
+    assert!(ValueField::new(Field::CreatedAt).is_none());
+    assert!(ValueField::new(Field::UpdatedAt).is_none());
+    assert!(ValueField::new(Field::CreatedBy).is_none());
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -257,7 +272,14 @@ mod tests {
 
     #[test]
     fn registers_preserve_first_seen_order_and_reject_duplicate_fields() {
-        assert_eq!(ValueField::new(Field::Status), None);
+        for excluded in [
+            Field::Status,
+            Field::CreatedAt,
+            Field::UpdatedAt,
+            Field::CreatedBy,
+        ] {
+            assert_eq!(ValueField::new(excluded), None, "{excluded:?}");
+        }
         let title = ValueField::new(Field::Title).unwrap();
         let priority = ValueField::new(Field::Priority).unwrap();
 

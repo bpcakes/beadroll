@@ -205,6 +205,9 @@ pub(crate) fn read_texts(
     for _ in 0..r.count()? {
         let field = Field::ALL.get(r.index()?).copied();
         let field = field.ok_or(Unreadable("a field"))?;
+        if field != Field::Status && ValueField::new(field).is_none() {
+            return Err(Unreadable("a register field"));
+        }
         let bit = 1_u32 << field.index();
         if seen_order & bit != 0 {
             return Err(Unreadable("a field twice"));

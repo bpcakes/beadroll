@@ -311,3 +311,161 @@ fn tabled_records_accept_references_and_refuse_inline_entries() {
     assert_eq!(tabled.records.shared(), Err(Unreadable("a shared value")));
     tabled.trailer.done().unwrap();
 }
+
+#[test]
+fn state_decoder_refuses_duplicate_or_bookkeeping_short_registers() {
+    use super::super::codec::Writer;
+    use crate::event::Field;
+
+    let (encoded, _) = project(journal(&three())).unwrap().encode(0);
+    let state = &encoded.state;
+    let mut entry = Writer::default();
+    entry.count(Field::Title.index());
+    entry.count(1);
+    entry.id(EventId::parse(&id(2)).unwrap());
+    entry.value(&Value::from("issue 2"));
+    let title_bytes = entry.finish();
+    let at = find(state, &title_bytes);
+    assert_eq!(state[at - 1], 2);
+
+    let mut duplicated = state.clone();
+    duplicated[at - 1] = 3;
+    duplicated.splice(at..at, title_bytes.iter().copied());
+    let trailer_at =
+        u64::from_le_bytes(duplicated[..8].try_into().unwrap()) + title_bytes.len() as u64;
+    duplicated[..8].copy_from_slice(&trailer_at.to_le_bytes());
+    assert_eq!(
+        decode_state(&duplicated).err(),
+        Some(Unreadable("a field twice"))
+    );
+    assert_eq!(
+        refusal(Encoded {
+            state: duplicated,
+            index: encoded.index.clone(),
+            texts: Vec::new(),
+        }),
+        Some(Unreadable("a field twice"))
+    );
+
+    for bookkeeping in [Field::CreatedAt, Field::UpdatedAt, Field::CreatedBy] {
+        let mut bad = state.clone();
+        assert_eq!(bad[at], Field::Title.index() as u8);
+        bad[at] = bookkeeping.index() as u8;
+        assert_eq!(
+            decode_state(&bad).err(),
+            Some(Unreadable("a register field")),
+            "{bookkeeping:?}"
+        );
+        assert_eq!(
+            refusal(Encoded {
+                state: bad,
+                index: encoded.index.clone(),
+                texts: Vec::new(),
+            }),
+            Some(Unreadable("a register field")),
+            "{bookkeeping:?}"
+        );
+    }
+}
+
+#[test]
+fn text_decoder_refuses_duplicate_or_bookkeeping_fields_without_mutating_registers() {
+    use super::super::sum;
+    use crate::event::Field;
+    use crate::state::{IdMap, TextPlace, Texts, ValueField};
+
+    let mut create = fields("issue 2");
+    create.insert("key".into(), Value::from("pr-a"));
+    if let Some(Value::Object(f)) = create.get_mut("fields") {
+        f.insert("description".into(), Value::from("long body"));
+    }
+    let records = vec![
+        record(
+            event(1, HERE, &[], "init", 1, Object::new()),
+            HERE,
+            JournalOrder::Sequenced,
+        ),
+        record(
+            event(2, HERE, &[1], "create", 2, create),
+            HERE,
+            JournalOrder::Sequenced,
+        ),
+    ];
+    let (encoded, _) = project(journal(&records)).unwrap().encode(0);
+    let decoded = Projection::decode(encoded.clone()).unwrap();
+    let issue_uid = EventId::parse(&id(2)).unwrap();
+    let [(_, place)] = decoded.state().all_wanted_texts()[..] else {
+        panic!("one issue with texts");
+    };
+    let start = usize::try_from(place.at).unwrap();
+    let valid_texts = &encoded.texts[start..start + place.len as usize];
+    assert_eq!(&valid_texts[..3], &[3, Field::Title.index() as u8, 0]);
+    let before_reg = decoded
+        .state()
+        .issue(issue_uid)
+        .unwrap()
+        .registers()
+        .clone();
+
+    let mut dup_texts = valid_texts.to_vec();
+    dup_texts[0] = 4;
+    dup_texts.splice(3..3, [Field::Title.index() as u8, 0]);
+    let dup_place = TextPlace {
+        at: 0,
+        len: u32::try_from(dup_texts.len()).unwrap(),
+        sum: sum(&dup_texts),
+    };
+    let mut state = decoded.state().clone();
+    if let Texts::There(stored) = &mut state.issues.get_mut(&issue_uid).unwrap().texts {
+        stored.place = dup_place;
+    }
+    assert_eq!(
+        state.read_texts(issue_uid, dup_place, &dup_texts),
+        Err(Unreadable("a field twice"))
+    );
+    assert!(!state.issue(issue_uid).unwrap().texts().here());
+    assert_eq!(state.issue(issue_uid).unwrap().registers(), &before_reg);
+
+    for bookkeeping in [Field::CreatedAt, Field::UpdatedAt, Field::CreatedBy] {
+        let mut bad_texts = valid_texts.to_vec();
+        bad_texts[0] = 4;
+        bad_texts.splice(3..3, [bookkeeping.index() as u8, 0]);
+        let bad_place = TextPlace {
+            at: 0,
+            len: u32::try_from(bad_texts.len()).unwrap(),
+            sum: sum(&bad_texts),
+        };
+        let mut state = decoded.state().clone();
+        if let Texts::There(stored) = &mut state.issues.get_mut(&issue_uid).unwrap().texts {
+            stored.place = bad_place;
+        }
+        assert_eq!(
+            state.read_texts(issue_uid, bad_place, &bad_texts),
+            Err(Unreadable("a register field")),
+            "{bookkeeping:?}"
+        );
+        assert_eq!(state.issue(issue_uid).unwrap().registers(), &before_reg);
+    }
+
+    let mut state = decoded.state().clone();
+    let desc = ValueField::new(Field::Description).unwrap();
+    state
+        .issues
+        .get_mut(&issue_uid)
+        .unwrap()
+        .reg
+        .insert_value(desc, IdMap::of(issue_uid, Value::from("already here")));
+    let before_poisoned = state.issue(issue_uid).unwrap().registers().clone();
+    assert_eq!(
+        state.read_texts(issue_uid, place, valid_texts),
+        Err(Unreadable("a field twice"))
+    );
+    assert!(!state.issue(issue_uid).unwrap().texts().here());
+    assert_eq!(
+        state.issue(issue_uid).unwrap().registers(),
+        &before_poisoned
+    );
+
+    let mut clean = decoded.state().clone();
+    assert!(clean.read_texts(issue_uid, place, valid_texts).is_ok());
+}

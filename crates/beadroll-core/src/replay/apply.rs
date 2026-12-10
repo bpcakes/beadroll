@@ -194,9 +194,10 @@ impl Ctx<'_> {
 
 fn set(c: &Ctx<'_>, issue: &mut Issue, fields: &[(Field, Value)]) -> bool {
     for (field, value) in fields {
-        match ValueField::new(*field) {
-            Some(field) => c.write(issue, field, value.clone(), &[]),
-            None => c.write_status(issue, value.as_str().unwrap_or_default(), None, &[]),
+        if *field == Field::Status {
+            c.write_status(issue, value.as_str().unwrap_or_default(), None, &[]);
+        } else if let Some(field) = ValueField::new(*field) {
+            c.write(issue, field, value.clone(), &[]);
         }
     }
     true
