@@ -59,10 +59,6 @@ impl<K, V> VecMap<K, V> {
         VecMap(entries)
     }
 
-    pub(crate) fn into_entries(self) -> Vec<(K, V)> {
-        self.0
-    }
-
     pub fn len(&self) -> usize {
         self.0.len()
     }

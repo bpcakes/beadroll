@@ -443,10 +443,7 @@ fn an_entry_keeps_its_number_however_many_before_it_go_batch_after_batch() {
         for state in [projection.state(), &replayed] {
             let issue = state.issue(uid).expect("the waiting issue");
             assert!(
-                issue
-                    .dangling()
-                    .iter()
-                    .all(|dep| !dep.depends_on_id().is_empty()),
+                !issue.dangling().has_holes(),
                 "finished batch after {key} must expose no temporary holes"
             );
             assert_eq!(issue.dangling().len(), listed.len());

@@ -2,9 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock};
 
 use super::claim::{Claim, Ended, EndedClaim, LostClaim, Provisional, Stale, Unconfirmed};
-use super::dangling::Dangling;
+use super::dangling::DanglingList;
 use super::edges::{DepTags, Deps, Target};
-use super::register::{Register, StatusEntry};
+use super::register::{Registers, StatusEntry};
 use super::small::{IdSet, VecMap};
 use super::texts::{Texts, is_text};
 use crate::event::Field;
@@ -19,13 +19,13 @@ pub struct Issue {
     pub(crate) uid: EventId,
     pub(crate) key: String,
     pub(crate) stamps: Stamps,
-    pub(crate) reg: VecMap<Field, Register>,
+    pub(crate) reg: Registers,
     pub(crate) label_tags: VecMap<String, IdSet>,
     pub(crate) dep_tags: DepTags,
     pub(crate) labels: BTreeSet<String>,
     pub(crate) comments: Vec<Comment>,
     pub(crate) extra: Option<Box<Object>>,
-    pub(crate) dangling: Vec<Dangling>,
+    pub(crate) dangling: DanglingList,
     pub(crate) retracted: BTreeMap<(Target, Option<String>), IdSet>,
     pub(crate) claim: Option<Box<Claim>>,
     pub(crate) claim_generation: Int,
@@ -125,7 +125,7 @@ impl Issue {
             }
             _ => {}
         }
-        let Some(Register::Value(register)) = self.reg.get(&field) else {
+        let Some(register) = self.reg.values(field) else {
             return default(field);
         };
         let (id, value) = register.last()?;
@@ -134,11 +134,7 @@ impl Issue {
     }
 
     fn last_status(&self) -> Option<&StatusEntry> {
-        self.reg
-            .get(&Field::Status)?
-            .as_status()?
-            .last()
-            .map(|(_, entry)| entry)
+        self.reg.status()?.last().map(|(_, entry)| entry)
     }
 
     pub(crate) fn get(&self, field: Field) -> Option<&Value> {
@@ -167,7 +163,7 @@ impl Issue {
             .unwrap_or_else(|| IntegerField::from(2))
     }
 
-    pub(crate) fn registers(&self) -> &VecMap<Field, Register> {
+    pub(crate) fn registers(&self) -> &Registers {
         &self.reg
     }
 
@@ -202,7 +198,7 @@ impl Issue {
         self.extra.get_or_insert_with(Box::default)
     }
 
-    pub fn dangling(&self) -> &[Dangling] {
+    pub fn dangling(&self) -> &DanglingList {
         &self.dangling
     }
 

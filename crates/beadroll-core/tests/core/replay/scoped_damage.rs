@@ -201,7 +201,7 @@ fn malformed_set_is_atomic_and_cannot_overwrite_internal_state() {
             .hydrated()
             .unwrap()
             .registers()
-            .get(&Field::Title)
+            .get(Field::Title)
             .map(|register| register.len()),
         Some(1)
     );

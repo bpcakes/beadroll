@@ -94,10 +94,10 @@ impl State {
 
     pub fn conflicts(&self, issue: HydratedIssue<'_>) -> Vec<(Field, Vec<Alternative>)> {
         let mut out = Vec::new();
-        for (field, register) in issue.registers() {
+        for register in issue.registers() {
             if split(register) {
                 let alternatives = match register {
-                    Register::Value(tags) => tags
+                    Register::Value(_, tags) => tags
                         .iter()
                         .map(|(event, value)| self.alternative(*event, value.clone(), None))
                         .collect(),
@@ -112,7 +112,7 @@ impl State {
                         })
                         .collect(),
                 };
-                out.push((*field, alternatives));
+                out.push((register.field(), alternatives));
             }
         }
         out
@@ -120,8 +120,8 @@ impl State {
 
     pub fn disputed_fields(&self, issue: &Issue) -> Vec<Field> {
         let mut out: Vec<Field> = (issue.registers().iter())
-            .filter(|(_, register)| split(register))
-            .map(|(field, _)| *field)
+            .filter(|register| split(register))
+            .map(Register::field)
             .collect();
         if let Texts::There(stored) = issue.texts() {
             out.extend(stored.disputed.iter().copied());
@@ -321,7 +321,7 @@ fn created(issue: &Issue) -> &str {
 pub(crate) fn split(register: &Register) -> bool {
     register.len() > 1 && {
         match register {
-            Register::Value(tags) => {
+            Register::Value(_, tags) => {
                 let distinct: HashSet<String> = tags.values().map(dumps).collect();
                 distinct.len() > 1
             }

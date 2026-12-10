@@ -70,16 +70,10 @@ fn model(journal: &Journal, order: &Order<'_>, issue: &Issue, field: Field) -> S
     };
     let registers = issue.registers();
     let latest = |field: Field| {
-        let register = registers.get(&field)?;
+        let register = registers.get(field)?;
         register.ids().map(|id| order.place[&id]).max()
     };
-    let status = || {
-        registers
-            .get(&Field::Status)?
-            .as_status()?
-            .last()
-            .map(|(_, entry)| entry)
-    };
+    let status = || registers.status()?.last().map(|(_, entry)| entry);
     let exactly = match field {
         Field::CreatedAt => given(field).or_else(|| Some(Value::from(event_time(uid.millis())))),
         Field::CreatedBy => given(field).or_else(|| {
@@ -116,8 +110,7 @@ fn model(journal: &Journal, order: &Order<'_>, issue: &Issue, field: Field) -> S
             };
             if own {
                 let (_, value) = registers
-                    .get(&field)
-                    .and_then(|r| r.as_values())
+                    .values(field)
                     .and_then(|r| r.last())
                     .expect("a value");
                 (*value != Value::Null).then(|| value.clone())
@@ -128,14 +121,11 @@ fn model(journal: &Journal, order: &Order<'_>, issue: &Issue, field: Field) -> S
             }
         }
         _ if is_text(field) => {
-            let last = registers
-                .get(&field)
-                .and_then(|r| r.as_values())
-                .and_then(|r| r.last());
+            let last = registers.values(field).and_then(|r| r.last());
             last.filter(|(id, value)| **value != Value::Null || **id == uid)
                 .map(|(_, value)| value.clone())
         }
-        _ => match registers.get(&field).and_then(|r| r.as_values()) {
+        _ => match registers.values(field) {
             Some(register) if register.iter().all(|(id, _)| *id == uid) => {
                 register.last().map(|(_, value)| value.clone())
             }

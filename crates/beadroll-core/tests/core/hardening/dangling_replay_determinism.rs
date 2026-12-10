@@ -174,7 +174,8 @@ impl History<'_> {
             .collect();
         edges.sort();
         if roll < 0.7 && !issue.dangling().is_empty() {
-            let dep = self.stream.choice(issue.dangling());
+            let at = self.stream.index(issue.dangling().len());
+            let dep = issue.dangling().iter().nth(at).unwrap();
             let kind = self.stream.choice(&[Value::Null, Value::from("blocks")]);
             let data = json!({"key": (dep.depends_on_id()), "type": kind});
             self.emit(replica, "dep_remove", Some(&uid), data);

@@ -154,7 +154,7 @@ fn a_creates_null_a_write_that_had_not_seen_it_leaves_largest_shows_nothing() {
                 .hydrated()
                 .unwrap()
                 .registers()
-                .get(&Field::Assignee)
+                .get(Field::Assignee)
                 .unwrap()
                 .len(),
             2
@@ -272,9 +272,7 @@ fn a_close_a_reopen_and_a_close_again_show_the_status_registers_members() {
         .hydrated()
         .unwrap()
         .registers()
-        .get(&Field::Status)
-        .unwrap()
-        .as_status()
+        .status()
         .unwrap()
         .last()
         .unwrap();
@@ -373,7 +371,7 @@ fn a_register_concurrent_writes_left_with_several_entries_shows_the_largest_id()
                     .hydrated()
                     .unwrap()
                     .registers()
-                    .get(&field)
+                    .get(field)
                     .unwrap()
                     .len(),
                 2,

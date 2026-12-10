@@ -2,8 +2,8 @@ use std::collections::HashSet;
 
 use super::super::codec::{Reader, Unreadable, Writer};
 use crate::json::Value;
-use crate::state::Dangling;
 use crate::state::dangling::{Member, RawType};
+use crate::state::{Dangling, DanglingList};
 
 const DEPENDS_ON_ID: u8 = 0;
 const TYPE: u8 = 1;
@@ -22,7 +22,7 @@ const RESERVED: [&str; 6] = [
     "thread_id",
 ];
 
-pub(super) fn write_dangling(w: &mut Writer, entries: &[Dangling]) {
+pub(super) fn write_dangling(w: &mut Writer, entries: &DanglingList) {
     w.count(entries.len());
     for dep in entries {
         w.count(dep.order.len());
@@ -65,13 +65,13 @@ pub(super) fn write_dangling(w: &mut Writer, entries: &[Dangling]) {
     }
 }
 
-pub(super) fn read_dangling(r: &mut Reader<'_>) -> Result<Vec<Dangling>, Unreadable> {
+pub(super) fn read_dangling(r: &mut Reader<'_>) -> Result<DanglingList, Unreadable> {
     let n = r.count()?;
     let mut entries = Vec::with_capacity(n);
     for _ in 0..n {
         entries.push(read_one(r)?);
     }
-    Ok(entries)
+    Ok(DanglingList::from(entries))
 }
 
 const BAD: Unreadable = Unreadable("a dangling dependency");
@@ -177,16 +177,18 @@ mod tests {
             r#"{"depends_on_id":"ex-empty","type":""}"#,
             r#"{"issue_id":"ex-a","depends_on_id":"ex-b","type":"related","created_at":"t","created_by":"u","metadata":"{}","thread_id":"th","note":3}"#,
         ];
-        let entries: Vec<Dangling> = inputs
-            .iter()
-            .map(|raw| Dangling::from_value(parse(raw.as_bytes()).unwrap().value).unwrap())
-            .collect();
+        let entries = DanglingList::from(
+            inputs
+                .iter()
+                .map(|raw| Dangling::from_value(parse(raw.as_bytes()).unwrap().value).unwrap())
+                .collect::<Vec<_>>(),
+        );
         let bytes = encode(|w| write_dangling(w, &entries));
         let mut r = Reader::new(&bytes);
         let decoded = read_dangling(&mut r).unwrap();
         r.done().unwrap();
         assert_eq!(decoded, entries);
-        for (raw, (before, after)) in inputs.iter().zip(entries.iter().zip(&decoded)) {
+        for (raw, (before, after)) in inputs.iter().zip(entries.iter().zip(decoded.iter())) {
             assert_eq!(after.kind(), before.kind(), "{raw}");
             assert_eq!(
                 write(&Value::from(after), Format::COMPACT).unwrap(),

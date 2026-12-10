@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 
-use super::{Dangling, State};
+use super::State;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum KeyClaim {
@@ -22,9 +22,8 @@ thread_local! {
 
 fn holds(state: &State, key: &str) -> bool {
     state.by_key.contains_key(key)
-        || (state.issues.values()).any(|issue| {
-            (issue.dangling.iter()).any(|dep| !dep.is_taken() && dep.depends_on_id() == key)
-        })
+        || (state.issues.values())
+            .any(|issue| (issue.dangling.iter()).any(|dep| dep.depends_on_id() == key))
 }
 
 pub(super) fn agrees(state: &State, key: &str, claim: KeyClaim) {
@@ -34,8 +33,7 @@ pub(super) fn agrees(state: &State, key: &str, claim: KeyClaim) {
         holds(state, key),
         "whether {key:?} is claimed, asked of the key and of every key collected"
     );
-    let mid_batch =
-        (state.issues.values()).any(|issue| issue.dangling.iter().any(Dangling::is_taken));
+    let mid_batch = (state.issues.values()).any(|issue| issue.dangling.has_holes());
     let ask = Ask {
         key: key.to_owned(),
         claimed,
