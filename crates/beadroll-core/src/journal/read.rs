@@ -1,4 +1,6 @@
-use super::content::Digest;
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+use super::content::{Digest, Digester};
 use super::{Admitted, Journal, Problem};
 use crate::event::{Envelope, checked_attempt};
 use crate::id::EventId;
@@ -137,6 +139,153 @@ pub fn attempt_envelopes(data: &[u8]) -> AttemptEnvelopes {
         if let Some(id) = envelope.id {
             out.ids.push(id);
             out.deps.extend(envelope.deps);
+        }
+    }
+    out
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum LegacyRecordKind {
+    Valid { writer: String, digest: [u64; 2] },
+    Invalid { writer: String, digest: [u64; 2] },
+    Unadmitted,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct LegacyRecordMatch {
+    pub id: EventId,
+    pub kind: LegacyRecordKind,
+}
+
+#[derive(Clone, Debug)]
+pub struct LegacyDigester(Digester);
+
+impl LegacyDigester {
+    pub(super) fn new(digester: Digester) -> Self {
+        Self(digester)
+    }
+
+    pub fn scan_segment(&self, data: &[u8], wanted: &BTreeSet<EventId>) -> Vec<LegacyRecordMatch> {
+        let mut out = Vec::new();
+        let mut seen: HashMap<EventId, SeenDigests> = HashMap::new();
+        let mut lines = data.split(|b| *b == b'\n').peekable();
+        while let Some(line) = lines.next() {
+            if strip_bytes(line).is_empty() {
+                continue;
+            }
+            let envelope = match json::deserialize::<Envelope>(line) {
+                Ok(envelope) => envelope,
+                Err(_) if lines.peek().is_none() => break,
+                Err(_) => continue,
+            };
+            let Ok(record) = Admitted::for_replay(envelope, JournalOrder::Sequenced) else {
+                continue;
+            };
+            if wanted.contains(&record.id) {
+                self.record_match(record, line, &mut seen, &mut out);
+            }
+        }
+        out
+    }
+
+    pub fn scan_attempt(&self, data: &[u8], wanted: &BTreeSet<EventId>) -> Vec<LegacyRecordMatch> {
+        let mut out = Vec::new();
+        let mut seen: HashMap<EventId, SeenDigests> = HashMap::new();
+        for line in data.split(|b| *b == b'\n') {
+            if strip_bytes(line).is_empty() {
+                continue;
+            }
+            let admitted = json::deserialize::<Envelope>(line)
+                .ok()
+                .and_then(|envelope| Admitted::for_batch(envelope, JournalOrder::Attempt).ok());
+            let Some(record) = admitted else {
+                return scan_unadmitted_attempt(data, wanted);
+            };
+            if wanted.contains(&record.id) {
+                self.record_match(record, line, &mut seen, &mut out);
+            }
+        }
+        out
+    }
+
+    fn record_match(
+        &self,
+        record: Admitted,
+        line: &[u8],
+        seen: &mut HashMap<EventId, SeenDigests>,
+        out: &mut Vec<LegacyRecordMatch>,
+    ) {
+        let state = seen.entry(record.id).or_default();
+        if state.full() {
+            return;
+        }
+        let digest = self.0.digest(line);
+        if !state.insert(digest) {
+            return;
+        }
+        let kind = if record.is_invalid() {
+            LegacyRecordKind::Invalid {
+                writer: record.replica,
+                digest,
+            }
+        } else {
+            LegacyRecordKind::Valid {
+                writer: record.replica,
+                digest,
+            }
+        };
+        out.push(LegacyRecordMatch {
+            id: record.id,
+            kind,
+        });
+    }
+}
+
+#[derive(Default)]
+struct SeenDigests {
+    first: Option<[u64; 2]>,
+    conflicted: bool,
+}
+
+impl SeenDigests {
+    fn full(&self) -> bool {
+        self.conflicted
+    }
+
+    fn insert(&mut self, digest: [u64; 2]) -> bool {
+        match self.first {
+            None => {
+                self.first = Some(digest);
+                true
+            }
+            Some(first) if first == digest => false,
+            Some(_) => {
+                self.conflicted = true;
+                true
+            }
+        }
+    }
+}
+
+fn scan_unadmitted_attempt(data: &[u8], wanted: &BTreeSet<EventId>) -> Vec<LegacyRecordMatch> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for line in data.split(|b| *b == b'\n') {
+        let trimmed = strip_bytes(line);
+        if trimmed.is_empty() || !trimmed.starts_with(b"{") {
+            continue;
+        }
+        let Ok(envelope) = json::deserialize::<Envelope>(line) else {
+            continue;
+        };
+        if let Some(id) = envelope.id
+            && wanted.contains(&id)
+            && seen.insert(id)
+        {
+            out.push(LegacyRecordMatch {
+                id,
+                kind: LegacyRecordKind::Unadmitted,
+            });
         }
     }
     out

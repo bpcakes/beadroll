@@ -58,6 +58,24 @@ pub enum WalkError<E> {
     TooLarge,
 }
 
+impl<E> WalkError<E> {
+    pub fn map_read<F>(self, map: impl FnOnce(E) -> F) -> WalkError<F> {
+        match self {
+            WalkError::Read(error) => WalkError::Read(map(error)),
+            WalkError::Malformed => WalkError::Malformed,
+            WalkError::MalformedCommit => WalkError::MalformedCommit,
+            WalkError::MalformedTag => WalkError::MalformedTag,
+            WalkError::TooManyTags => WalkError::TooManyTags,
+            WalkError::NotCommit { kind } => WalkError::NotCommit { kind },
+            WalkError::NotTree { kind, oid } => WalkError::NotTree { kind, oid },
+            WalkError::Mismatched { kind, oid } => WalkError::Mismatched { kind, oid },
+            WalkError::UnsafeEntry => WalkError::UnsafeEntry,
+            WalkError::TooDeep => WalkError::TooDeep,
+            WalkError::TooLarge => WalkError::TooLarge,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct TreeListing {
     pub files: Vec<TreeEntry>,

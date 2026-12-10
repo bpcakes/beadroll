@@ -370,3 +370,50 @@ fn raw_tree_byte_budget_rejects_oversized_and_padded_trees_before_reading() {
     assert_eq!(err, WalkError::TooLarge);
     assert_eq!(seen_limit, Some(child_raw.len() - 1));
 }
+
+#[test]
+fn tip_peeling_enforces_object_size_limit_for_commits_and_tags() {
+    let (_dir, env) = crate::testing::bare("sha1");
+    let commit = journal_commit(&env);
+    let tree_oid = env
+        .git(["rev-parse", &format!("{commit}^{{tree}}")])
+        .string()
+        .unwrap();
+    let mut objects = Objects::new(&env);
+    let commit_len = objects.get(&commit).unwrap().data.len();
+
+    assert_eq!(
+        root_tree_with_limits(&mut objects, &commit, commit_len - 1, MAX_TREE_RAW_BYTES),
+        Err(WalkError::TooLarge)
+    );
+    assert_eq!(
+        root_tree_with_limits(&mut objects, &commit, commit_len, MAX_TREE_RAW_BYTES)
+            .unwrap()
+            .oid,
+        tree_oid
+    );
+
+    let big_note = "x".repeat(2048);
+    let tag_body =
+        format!("object {commit}\ntype commit\ntag big-tag\ntagger a <a> 1 +0000\n\n{big_note}\n");
+    let tag = env.git(["mktag"]).input(tag_body).string().unwrap();
+    let tag_len = objects.get(&tag).unwrap().data.len();
+    assert!(tag_len > commit_len);
+
+    assert_eq!(
+        root_tree_with_limits(&mut objects, &tag, tag_len - 1, MAX_TREE_RAW_BYTES),
+        Err(WalkError::TooLarge)
+    );
+    assert_eq!(
+        root_tree_with_limits(&mut objects, &tag, tag_len, MAX_TREE_RAW_BYTES)
+            .unwrap()
+            .oid,
+        tree_oid
+    );
+
+    let huge_header = format!("{BLOB} tree 99999999999999999999999999");
+    let overflow = header_fields(&huge_header).unwrap();
+    assert_eq!(overflow.oid, BLOB);
+    assert_eq!(overflow.kind, "tree");
+    assert_eq!(overflow.size, None);
+}

@@ -419,8 +419,8 @@ fn corrupted_local_legacy_blob_reports_sync_repo_damaged_instead_of_dropping_rem
     .unwrap_err();
     assert_eq!(err.code().as_str(), "SYNC_REPO_DAMAGED", "{err}");
     assert_eq!(
-        deferred_journals, 2,
-        "both canonical and partial legacy journals must be deferred out of the lock on blob error"
+        deferred_journals, 1,
+        "canonical journal must be deferred out of the lock while legacy scanning holds no journal"
     );
     assert!(
         err.to_string().contains("does not hash to its name"),

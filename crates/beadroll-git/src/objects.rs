@@ -14,6 +14,7 @@ pub use walk::{
 use walk::{TreeWalkLimits, parse_tree_entries, walk_tree_with_limits};
 
 pub const MAX_TAG_DEPTH: usize = 16;
+pub const MAX_PEEL_OBJECT_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Object {
@@ -60,7 +61,7 @@ impl Objects {
         self.ask("contents", name)
     }
 
-    pub(crate) fn get_bounded(
+    pub fn get_bounded(
         &mut self,
         name: &str,
         max_bytes: usize,
@@ -123,10 +124,10 @@ fn ask_bounded(
     let header = header_fields(&header).ok_or(WalkError::Read(NoAnswer))?;
     let mut data = Vec::new();
     if command == "contents" {
-        if max_bytes.is_some_and(|limit| header.size > limit) {
+        if max_bytes.is_some_and(|limit| header.size.is_none_or(|size| size > limit as u64)) {
             return Err(WalkError::TooLarge);
         }
-        let len = u64::try_from(header.size).map_err(|_| WalkError::Read(NoAnswer))?;
+        let len = header.size.ok_or(WalkError::Read(NoAnswer))?;
         data = session.exact(len).map_err(WalkError::Read)?;
         if session.exact(1).map_err(WalkError::Read)? != b"\n" {
             return Err(WalkError::Read(NoAnswer));
@@ -142,7 +143,7 @@ fn ask_bounded(
 struct Header<'a> {
     oid: &'a str,
     kind: &'a str,
-    size: usize,
+    size: Option<u64>,
 }
 
 fn header_fields(header: &str) -> Option<Header<'_>> {
@@ -157,7 +158,7 @@ fn header_fields(header: &str) -> Option<Header<'_>> {
     Some(Header {
         oid,
         kind,
-        size: size.parse().ok()?,
+        size: size.parse().ok(),
     })
 }
 
@@ -174,11 +175,12 @@ pub fn batch_answers(mut out: &[u8], count: usize) -> Vec<Option<Object>> {
                 return Some(None);
             }
             let header = header_fields(header)?;
-            let data = out.get(..header.size)?.to_vec();
-            if out.get(header.size) != Some(&b'\n') {
+            let size = header.size.and_then(|size| usize::try_from(size).ok())?;
+            let data = out.get(..size)?.to_vec();
+            if out.get(size) != Some(&b'\n') {
                 return None;
             }
-            out = out.get(header.size + 1..)?;
+            out = out.get(size + 1..)?;
             Some(Some(Object {
                 oid: header.oid.to_owned(),
                 kind: header.kind.to_owned(),
@@ -198,11 +200,22 @@ pub fn batch_answers(mut out: &[u8], count: usize) -> Vec<Option<Object>> {
 
 pub fn peel_commit<E>(
     tip: &str,
-    mut read_object: impl FnMut(&str) -> Result<Object, E>,
+    read_object: impl FnMut(&str, usize) -> Result<Object, WalkError<E>>,
+) -> Result<Object, WalkError<E>> {
+    peel_commit_with_limit(tip, MAX_PEEL_OBJECT_BYTES, read_object)
+}
+
+pub(crate) fn peel_commit_with_limit<E>(
+    tip: &str,
+    max_bytes: usize,
+    mut read_object: impl FnMut(&str, usize) -> Result<Object, WalkError<E>>,
 ) -> Result<Object, WalkError<E>> {
     let mut current = tip.to_owned();
     for _ in 0..=MAX_TAG_DEPTH {
-        let object = read_object(&current).map_err(WalkError::Read)?;
+        let object = read_object(&current, max_bytes)?;
+        if object.data.len() > max_bytes {
+            return Err(WalkError::TooLarge);
+        }
         if object.oid != current || !object.matches_name() {
             return Err(WalkError::Mismatched {
                 kind: object.kind,
@@ -227,11 +240,14 @@ pub fn peel_commit<E>(
 
 pub fn peel_root_tree<E>(
     tip: &str,
-    mut read_object: impl FnMut(&str) -> Result<Object, E>,
+    mut read_object: impl FnMut(&str, usize) -> Result<Object, WalkError<E>>,
 ) -> Result<Object, WalkError<E>> {
     let commit = peel_commit(tip, &mut read_object)?;
     let tree_oid = commit_tree(&commit.data, commit.oid.len()).ok_or(WalkError::MalformedCommit)?;
-    let tree = read_object(&tree_oid).map_err(WalkError::Read)?;
+    let tree = read_object(&tree_oid, MAX_TREE_RAW_BYTES)?;
+    if tree.data.len() > MAX_TREE_RAW_BYTES {
+        return Err(WalkError::TooLarge);
+    }
     if tree.oid != tree_oid || !tree.matches_name() {
         return Err(WalkError::Mismatched {
             kind: tree.kind,
@@ -252,9 +268,20 @@ pub(crate) fn root_tree_bounded(
     tip: &str,
     max_bytes: usize,
 ) -> Result<Object, WalkError<NoAnswer>> {
-    let commit = peel_commit(tip, |oid| objects.get(oid))?;
+    root_tree_with_limits(objects, tip, MAX_PEEL_OBJECT_BYTES, max_bytes)
+}
+
+pub(crate) fn root_tree_with_limits(
+    objects: &mut Objects,
+    tip: &str,
+    max_peel_bytes: usize,
+    max_tree_bytes: usize,
+) -> Result<Object, WalkError<NoAnswer>> {
+    let commit = peel_commit_with_limit(tip, max_peel_bytes, |oid, limit| {
+        objects.get_bounded(oid, limit)
+    })?;
     let tree_oid = commit_tree(&commit.data, commit.oid.len()).ok_or(WalkError::MalformedCommit)?;
-    let tree = objects.get_bounded(&tree_oid, max_bytes)?;
+    let tree = objects.get_bounded(&tree_oid, max_tree_bytes)?;
     if tree.oid != tree_oid || !tree.matches_name() {
         return Err(WalkError::Mismatched {
             kind: tree.kind,

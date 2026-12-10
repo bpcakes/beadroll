@@ -1,18 +1,83 @@
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use beadroll_core::id::EventId;
-use beadroll_core::journal::Journal;
+use beadroll_core::journal::{Journal, LegacyDigester, LegacyRecordKind, LegacyRecordMatch};
 use beadroll_core::json::Value;
 use beadroll_core::published::JournalKind;
 use beadroll_core::state::State;
 use beadroll_core::text::repr_str;
+use beadroll_git::MAX_TREE_RAW_BYTES;
 use beadroll_store::load_journal_strict_into;
 
 use super::PreparedPending;
 use crate::error::Error;
 use crate::link::Link;
 use crate::link::known::{LegacyBlob, collect_legacy_blobs};
+use crate::link::read::BoundedBlob;
 use crate::tx::{Deferred, HeldJournal};
+
+pub(super) const MAX_LEGACY_SCAN_BYTES: usize = MAX_TREE_RAW_BYTES;
+
+#[derive(Default)]
+struct ScannedBlob {
+    by_writer: HashMap<String, Vec<EventId>>,
+}
+
+#[derive(Default)]
+struct DepEvidence {
+    own_path: Option<String>,
+    invalid_path: Option<String>,
+    first_digest: Option<([u64; 2], String)>,
+    conflict_path: Option<String>,
+    unadmitted_path: Option<String>,
+}
+
+impl DepEvidence {
+    fn record_digest(&mut self, digest: [u64; 2], path: &str) {
+        match &self.first_digest {
+            None => self.first_digest = Some((digest, path.to_owned())),
+            Some((first, _)) if *first != digest => {
+                self.conflict_path.get_or_insert_with(|| path.to_owned());
+            }
+            Some(_) => {}
+        }
+    }
+
+    fn collect_required(
+        &self,
+        canonical_digest: Option<[u64; 2]>,
+        paths: &mut BTreeSet<String>,
+    ) -> bool {
+        let mut found = false;
+        if let Some(conflict) = &self.conflict_path {
+            found = true;
+            if let Some(own) = &self.own_path {
+                paths.insert(own.clone());
+            }
+            if let Some((_, first)) = &self.first_digest {
+                paths.insert(first.clone());
+            }
+            paths.insert(conflict.clone());
+        } else if let Some(own) = &self.own_path {
+            found = true;
+            paths.insert(own.clone());
+        } else if let Some(invalid) = &self.invalid_path {
+            found = true;
+            paths.insert(invalid.clone());
+        } else if let Some(canonical_digest) = canonical_digest
+            && let Some((legacy_digest, path)) = &self.first_digest
+            && *legacy_digest != canonical_digest
+        {
+            found = true;
+            paths.insert(path.clone());
+        }
+        if let Some(unadmitted) = &self.unadmitted_path {
+            found = true;
+            paths.insert(unadmitted.clone());
+        }
+        found
+    }
+}
 
 impl Link<'_> {
     fn legacy_entries_at(&mut self, tip: &str) -> Result<Vec<LegacyBlob>, Error> {
@@ -30,6 +95,25 @@ impl Link<'_> {
         prepared_pending: Option<&PreparedPending>,
         state: Option<&State>,
         deferred: Option<&Deferred>,
+    ) -> Result<(), Error> {
+        self.check_legacy_predecessors_with_limit(
+            tip,
+            pending,
+            prepared_pending,
+            state,
+            deferred,
+            MAX_LEGACY_SCAN_BYTES,
+        )
+    }
+
+    pub(super) fn check_legacy_predecessors_with_limit(
+        &mut self,
+        tip: &str,
+        pending: &[Value],
+        prepared_pending: Option<&PreparedPending>,
+        state: Option<&State>,
+        deferred: Option<&Deferred>,
+        max_scan_bytes: usize,
     ) -> Result<(), Error> {
         let legacy_files = self.legacy_entries_at(tip)?;
         if legacy_files.is_empty() {
@@ -68,7 +152,7 @@ impl Link<'_> {
             }
             (missing, unplaced)
         };
-        let legacy_journal = canonical.journal.sibling_empty();
+        let digester = canonical.journal.legacy_digester();
         drop(canonical);
         if unresolved.is_empty() {
             return Ok(());
@@ -78,7 +162,8 @@ impl Link<'_> {
             &legacy_files,
             &unresolved,
             &canonical_unplaced,
-            HeldJournal::new(legacy_journal, deferred),
+            &digester,
+            max_scan_bytes,
         )?;
         if required_ids.is_empty() {
             return Ok(());
@@ -102,65 +187,83 @@ impl Link<'_> {
         legacy_files: &[LegacyBlob],
         unresolved: &BTreeSet<EventId>,
         canonical_unplaced: &BTreeMap<EventId, [u64; 2]>,
-        mut legacy: HeldJournal<'_>,
+        digester: &LegacyDigester,
+        max_scan_bytes: usize,
     ) -> Result<(Vec<String>, BTreeSet<String>), Error> {
-        let mut unadmitted_legacy: BTreeMap<EventId, BTreeSet<String>> = BTreeMap::new();
+        let mut evidence: BTreeMap<EventId, DepEvidence> = BTreeMap::new();
+        let mut scanned: HashMap<(&str, JournalKind), ScannedBlob> = HashMap::new();
+        let mut scanned_bytes = 0usize;
         for entry in legacy_files {
-            let bytes = self.blob(tip, &entry.oid)?;
-            match entry.kind {
-                JournalKind::Segment => {
-                    legacy
-                        .journal
-                        .add_segment(&bytes, &entry.replica, &entry.path);
+            if let Some(cached) = scanned.get_mut(&(entry.oid.as_str(), entry.kind)) {
+                if let Some(ids) = cached.by_writer.remove(&entry.replica) {
+                    for id in ids {
+                        evidence
+                            .entry(id)
+                            .or_default()
+                            .own_path
+                            .get_or_insert_with(|| entry.path.clone());
+                    }
                 }
-                JournalKind::Attempt => {
-                    if let Some(envelopes) = legacy.journal.add_attempt_collecting_unadmitted(
-                        &bytes,
-                        &entry.replica,
-                        &entry.path,
-                    ) {
-                        for id in envelopes.ids {
-                            if unresolved.contains(&id) {
-                                unadmitted_legacy
-                                    .entry(id)
-                                    .or_default()
-                                    .insert(entry.path.clone());
-                            }
+                continue;
+            }
+            let remaining = max_scan_bytes.saturating_sub(scanned_bytes);
+            let bytes = match self.blob_bounded(tip, &entry.oid, remaining)? {
+                BoundedBlob::Bytes(bytes) => bytes,
+                BoundedBlob::TooLarge => {
+                    return Err(self.legacy_scan_too_large(tip, max_scan_bytes));
+                }
+            };
+            scanned_bytes += bytes.len();
+            let matches = match entry.kind {
+                JournalKind::Segment => digester.scan_segment(&bytes, unresolved),
+                JournalKind::Attempt => digester.scan_attempt(&bytes, unresolved),
+            };
+            drop(bytes);
+            let mut cached = ScannedBlob::default();
+            for LegacyRecordMatch { id, kind } in matches {
+                let dep = evidence.entry(id).or_default();
+                match kind {
+                    LegacyRecordKind::Unadmitted => {
+                        dep.unadmitted_path
+                            .get_or_insert_with(|| entry.path.clone());
+                    }
+                    LegacyRecordKind::Invalid { digest, .. } => {
+                        dep.invalid_path.get_or_insert_with(|| entry.path.clone());
+                        dep.record_digest(digest, &entry.path);
+                    }
+                    LegacyRecordKind::Valid { writer, digest } => {
+                        dep.record_digest(digest, &entry.path);
+                        if writer == entry.replica {
+                            dep.own_path.get_or_insert_with(|| entry.path.clone());
+                        } else {
+                            cached.by_writer.entry(writer).or_default().push(id);
                         }
                     }
                 }
             }
+            scanned.insert((entry.oid.as_str(), entry.kind), cached);
         }
-        let settled = legacy.journal.settled_view();
         let mut required_ids = Vec::new();
         let mut legacy_paths = BTreeSet::new();
         for dep in unresolved {
-            let mut found = false;
-            if let Some(event) = settled.event(*dep) {
-                found = true;
-                legacy_paths.insert(event.origin().to_owned());
-                if let Some(variants) = settled.quarantined().get(dep) {
-                    for variant in variants {
-                        legacy_paths.insert(variant.origin().to_owned());
-                    }
-                }
-            }
-            if let Some(canonical_digest) = canonical_unplaced.get(dep)
-                && let Some(event) = settled.unplaced_event(*dep)
-                && event.content_digest() != *canonical_digest
-            {
-                found = true;
-                legacy_paths.insert(event.origin().to_owned());
-            }
-            if let Some(paths) = unadmitted_legacy.get(dep) {
-                found = true;
-                legacy_paths.extend(paths.iter().cloned());
-            }
-            if found {
+            if evidence.get(dep).is_some_and(|item| {
+                item.collect_required(canonical_unplaced.get(dep).copied(), &mut legacy_paths)
+            }) {
                 required_ids.push(dep.to_string());
             }
         }
         Ok((required_ids, legacy_paths))
+    }
+
+    fn legacy_scan_too_large(&self, tip: &str, max_scan_bytes: usize) -> Error {
+        Error::GitError(format!(
+            "refusing to publish {} on {} over {tip}: checking legacy journal files for \
+             unresolved causal predecessors exceeds the legacy scan limit ({max_scan_bytes} \
+             bytes); preserve {tip} and migrate or resolve those legacy dependencies before \
+             publishing again",
+            self.ref_name,
+            self.url_text()
+        ))
     }
 }
 
@@ -200,3 +303,6 @@ fn summarize_items(items: &[String], limit: usize) -> String {
     let more = items.len() - limit;
     format!("{head}, and {more} more")
 }
+
+#[cfg(test)]
+mod tests;

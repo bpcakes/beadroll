@@ -26,8 +26,8 @@ pub enum JournalOrder {
 pub use event::Event;
 pub(crate) use event::Rest;
 pub use read::{
-    AttemptEnvelopes, AttemptLine, attempt_envelopes, classify_attempt_line,
-    is_retained_segment_line, read_attempt, read_segment,
+    AttemptEnvelopes, AttemptLine, LegacyDigester, LegacyRecordKind, LegacyRecordMatch,
+    attempt_envelopes, classify_attempt_line, is_retained_segment_line, read_attempt, read_segment,
 };
 pub use settled::SettledJournal;
 
@@ -116,19 +116,8 @@ impl Journal {
         }
     }
 
-    pub fn sibling_empty(&self) -> Journal {
-        Journal {
-            events: IndexMap::new(),
-            order: IndexMap::new(),
-            quarantined: IndexMap::new(),
-            invalid: Vec::new(),
-            raw: Vec::new(),
-            unplaced: HashMap::new(),
-            counter: 0,
-            settled: true,
-            shared: self.shared.clone_digester(),
-            last_source: None,
-        }
+    pub fn legacy_digester(&self) -> LegacyDigester {
+        LegacyDigester::new(self.shared.digester.clone())
     }
 
     pub fn add(&mut self, event: Value, replica: &str, origin: &str, journal_order: JournalOrder) {

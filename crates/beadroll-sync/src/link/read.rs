@@ -2,13 +2,18 @@ use std::ffi::OsStr;
 
 use beadroll_core::text::{shell_quote, strip};
 use beadroll_git::{
-    MAX_TREE_DEPTH, MAX_TREE_ENTRIES, MAX_TREE_PATH_BYTES, MAX_TREE_RAW_BYTES, NoAnswer, Object,
-    Output, TreeEntry, TreeListing, WalkError, commit_tree, list_tree_with_subtrees, local_damage,
-    peel_commit, root_tree, walk_tree_with_subtrees,
+    MAX_PEEL_OBJECT_BYTES, MAX_TREE_DEPTH, MAX_TREE_ENTRIES, MAX_TREE_PATH_BYTES,
+    MAX_TREE_RAW_BYTES, NoAnswer, Object, Output, TreeEntry, TreeListing, WalkError, commit_tree,
+    list_tree_with_subtrees, local_damage, peel_commit, root_tree, walk_tree_with_subtrees,
 };
 
 use super::Link;
 use crate::error::Error;
+
+pub(super) enum BoundedBlob {
+    Bytes(Vec<u8>),
+    TooLarge,
+}
 
 impl Link<'_> {
     pub(super) fn fetched_tip(&mut self, mine: &str) -> Result<String, Error> {
@@ -152,7 +157,9 @@ impl Link<'_> {
     }
 
     fn fallback_root_tree(&self, tip: &str) -> Result<Object, WalkError<Error>> {
-        let commit = peel_commit(tip, |oid| self.read_object(tip, oid))?;
+        let commit = peel_commit(tip, |oid, max_bytes| {
+            self.read_object_bounded(tip, oid, Some(max_bytes))
+        })?;
         let root_oid = match commit_tree(&commit.data, commit.oid.len()) {
             Some(oid) => oid,
             None => {
@@ -176,23 +183,7 @@ impl Link<'_> {
     }
 
     fn kept_walk_error(&self, tip: &str, error: WalkError<NoAnswer>) -> Error {
-        match error {
-            WalkError::Read(NoAnswer) => unreachable_no_answer(tip),
-            WalkError::Mismatched { kind, oid } => {
-                self.walk_error(tip, WalkError::Mismatched { kind, oid })
-            }
-            WalkError::TooDeep => self.walk_error(tip, WalkError::TooDeep),
-            WalkError::TooLarge => self.walk_error(tip, WalkError::TooLarge),
-            WalkError::UnsafeEntry => self.walk_error(tip, WalkError::UnsafeEntry),
-            WalkError::Malformed => self.walk_error(tip, WalkError::Malformed),
-            WalkError::MalformedCommit => self.walk_error(tip, WalkError::MalformedCommit),
-            WalkError::MalformedTag => self.walk_error(tip, WalkError::MalformedTag),
-            WalkError::TooManyTags => self.walk_error(tip, WalkError::TooManyTags),
-            WalkError::NotCommit { kind } => self.walk_error(tip, WalkError::NotCommit { kind }),
-            WalkError::NotTree { kind, oid } => {
-                self.walk_error(tip, WalkError::NotTree { kind, oid })
-            }
-        }
+        self.walk_error(tip, error.map_read(|NoAnswer| unreachable_no_answer(tip)))
     }
 
     fn walk_error(&self, tip: &str, error: WalkError<Error>) -> Error {
@@ -203,8 +194,13 @@ impl Link<'_> {
             }
             WalkError::TooDeep => self.remote_tree_too_deep(tip),
             WalkError::TooLarge => self.remote_tree_too_large(tip),
-            WalkError::UnsafeEntry => self.unsafe_remote_tree(tip),
-            WalkError::Malformed => self.malformed_remote_tree(tip),
+            WalkError::UnsafeEntry => {
+                self.remote_tree_damaged(tip, "contains a malformed tree with an unsafe entry name")
+            }
+            WalkError::Malformed => self.remote_tree_damaged(
+                tip,
+                "contains a tree with malformed encoding that cannot be parsed",
+            ),
             WalkError::MalformedCommit => {
                 self.remote_tree_damaged(tip, "points to a malformed commit object")
             }
@@ -235,21 +231,11 @@ impl Link<'_> {
     fn remote_tree_too_large(&self, tip: &str) -> Error {
         Error::GitError(format!(
             "{} on {} at {tip} exceeds the maximum tree listing size ({MAX_TREE_ENTRIES} entries, \
-             {MAX_TREE_PATH_BYTES} path bytes, or {MAX_TREE_RAW_BYTES} raw tree bytes)",
+             {MAX_TREE_PATH_BYTES} path bytes, {MAX_TREE_RAW_BYTES} raw tree bytes, or \
+             {MAX_PEEL_OBJECT_BYTES} commit/tag bytes)",
             self.ref_name,
             self.url_text()
         ))
-    }
-
-    fn unsafe_remote_tree(&self, tip: &str) -> Error {
-        self.remote_tree_damaged(tip, "contains a malformed tree with an unsafe entry name")
-    }
-
-    fn malformed_remote_tree(&self, tip: &str) -> Error {
-        self.remote_tree_damaged(
-            tip,
-            "contains a tree with malformed encoding that cannot be parsed",
-        )
     }
 
     fn remote_tree_damaged(&self, tip: &str, reason: &str) -> Error {
@@ -305,13 +291,15 @@ impl Link<'_> {
         let [oid, kind, size_text] = fields.as_slice() else {
             return self.read_object(tip, sha).map_err(WalkError::Read);
         };
-        let Some(size) = size_text.parse::<usize>().ok() else {
-            return self.read_object(tip, sha).map_err(WalkError::Read);
-        };
-        if *oid != sha || !matches!(*kind, "blob" | "tree" | "commit" | "tag") {
+        if *oid != sha
+            || !matches!(*kind, "blob" | "tree" | "commit" | "tag")
+            || size_text.is_empty()
+            || !size_text.bytes().all(|b| b.is_ascii_digit())
+        {
             return self.read_object(tip, sha).map_err(WalkError::Read);
         }
-        if max_bytes.is_some_and(|limit| size > limit) {
+        let size = size_text.parse::<u64>().ok();
+        if max_bytes.is_some_and(|limit| size.is_none_or(|n| n > limit as u64)) {
             return Err(WalkError::TooLarge);
         }
         let read_args = [OsStr::new("cat-file"), OsStr::new(kind), sha.as_ref()];
@@ -354,14 +342,26 @@ impl Link<'_> {
         Ok(None)
     }
 
+    fn accept_blob_object(
+        &self,
+        tip: &str,
+        sha: &str,
+        object: Object,
+    ) -> Result<Option<Vec<u8>>, Error> {
+        if object.kind == "blob" && object.oid == sha && object.matches_name() {
+            return Ok(Some(object.data));
+        }
+        if let Some(error) = self.classify_non_blob(tip, sha, &object) {
+            return Err(error);
+        }
+        Ok(None)
+    }
+
     pub(super) fn blob(&mut self, tip: &str, sha: &str) -> Result<Vec<u8>, Error> {
-        if let Ok(object) = self.helpers.objects.get(sha) {
-            if object.kind == "blob" && object.oid == sha && object.matches_name() {
-                return Ok(object.data);
-            }
-            if let Some(error) = self.classify_non_blob(tip, sha, &object) {
-                return Err(error);
-            }
+        if let Ok(object) = self.helpers.objects.get(sha)
+            && let Some(data) = self.accept_blob_object(tip, sha, object)?
+        {
+            return Ok(data);
         }
         let args = ["cat-file", "blob", sha].map(OsStr::new);
         let blob = self.run(&args)?;
@@ -388,6 +388,38 @@ impl Link<'_> {
             return Err(error);
         }
         Err(self.damage(&format!("blob {sha} does not hash to its name")))
+    }
+
+    pub(super) fn blob_bounded(
+        &mut self,
+        tip: &str,
+        sha: &str,
+        max_bytes: usize,
+    ) -> Result<BoundedBlob, Error> {
+        match self.helpers.objects.get_bounded(sha, max_bytes) {
+            Ok(object) => {
+                if let Some(data) = self.accept_blob_object(tip, sha, object)? {
+                    return Ok(BoundedBlob::Bytes(data));
+                }
+            }
+            Err(WalkError::TooLarge) => return Ok(BoundedBlob::TooLarge),
+            Err(_) => {}
+        }
+        match self.read_object_bounded(tip, sha, Some(max_bytes)) {
+            Ok(object) => {
+                if object.data.len() > max_bytes {
+                    return Ok(BoundedBlob::TooLarge);
+                }
+                if let Some(data) = self.accept_blob_object(tip, sha, object)? {
+                    return Ok(BoundedBlob::Bytes(data));
+                }
+                let args = ["cat-file", "blob", sha].map(OsStr::new);
+                let blob = self.run(&args)?;
+                Err(self.read_failed(tip, Some(sha), &args, &blob)?)
+            }
+            Err(WalkError::TooLarge) => Ok(BoundedBlob::TooLarge),
+            Err(error) => Err(self.walk_error(tip, error)),
+        }
     }
 
     pub(super) fn tip_tree(&mut self, tip: &str) -> Result<String, Error> {
@@ -425,61 +457,4 @@ fn walk_failed(listed: &Output) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use beadroll_git::Ended;
-
-    use super::*;
-
-    fn ended(ended: Ended, stdout: &str, stderr: &str) -> Output {
-        Output {
-            ended,
-            stdout: stdout.into(),
-            stderr: stderr.into(),
-        }
-    }
-
-    #[test]
-    fn a_blob_is_unreadable_only_when_git_failed_reading_it_and_types_it_a_blob() {
-        let stream = ended(
-            Ended::Exit(128),
-            "",
-            "fatal: unable to stream 02f5 to stdout",
-        );
-        let killed = ended(Ended::Signal(9), "", "");
-        let blob = ended(Ended::Exit(0), "blob\n", "");
-        assert!(blob_unreadable(&stream, &blob));
-        assert!(!blob_unreadable(&killed, &blob));
-        assert!(!blob_unreadable(
-            &stream,
-            &ended(Ended::Exit(0), "commit\n", "")
-        ));
-        assert!(!blob_unreadable(
-            &stream,
-            &ended(Ended::Exit(0), "tree\n", "")
-        ));
-        assert!(!blob_unreadable(
-            &stream,
-            &ended(Ended::Exit(128), "", "fatal: bad header")
-        ));
-        assert!(!blob_unreadable(&stream, &killed));
-    }
-
-    #[test]
-    fn a_tip_is_missing_when_git_says_so_by_its_own_exit() {
-        assert!(tip_missing(&ended(Ended::Exit(1), "", "")));
-        assert!(!tip_missing(&ended(Ended::Exit(0), "", "")));
-        assert!(!tip_missing(&ended(Ended::Signal(9), "", "")));
-    }
-
-    #[test]
-    fn a_failed_walk_is_damage_unless_a_signal_ended_it() {
-        let short = ended(Ended::Exit(128), "", "fatal: too-short tree object\n");
-        assert_eq!(
-            walk_failed(&short).as_deref(),
-            Some("fatal: too-short tree object")
-        );
-        let silent = walk_failed(&ended(Ended::Exit(1), "", ""));
-        assert_eq!(silent.as_deref(), Some("git rev-list ended with 1"));
-        assert_eq!(walk_failed(&ended(Ended::Signal(9), "", "")), None);
-    }
-}
+mod tests;

@@ -77,15 +77,24 @@ impl Rest {
 
 pub(super) struct Admitted {
     pub(super) order: JournalOrder,
-    id: EventId,
+    pub(super) id: EventId,
     deps: Vec<EventId>,
     op: String,
-    replica: String,
+    pub(super) replica: String,
     data: Object,
     issue: Option<String>,
     actor: Option<Value>,
     place: Option<Value>,
     trouble: Option<PendingTrouble>,
+}
+
+impl Admitted {
+    pub(super) fn is_invalid(&self) -> bool {
+        matches!(
+            self.trouble,
+            Some(PendingTrouble::Known(Trouble::Invalid(_)))
+        )
+    }
 }
 
 impl Admitted {
@@ -340,15 +349,6 @@ pub(crate) struct Shared {
     values: HashMap<String, Arc<Value>>,
     recent: VecDeque<Arc<Value>>,
     pub(super) digester: Digester,
-}
-
-impl Shared {
-    pub(super) fn clone_digester(&self) -> Shared {
-        Shared {
-            digester: self.digester.clone(),
-            ..Shared::default()
-        }
-    }
 }
 
 fn scalar(value: &Value) -> bool {
