@@ -10,7 +10,7 @@ use beadroll_store::{
 };
 
 use crate::error::Error;
-use crate::link::Link;
+use crate::link::{Link, MergeProgress};
 use crate::tx::locked;
 
 pub(crate) use self::renamed::RenameBaseline;
@@ -119,30 +119,79 @@ impl From<Synced> for Value {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExchangeOutcome {
+    Synchronized,
+    MergedPushFailed { warning: String },
+    Unexchanged { warning: String },
+    Skipped,
+}
+
+impl ExchangeOutcome {
+    pub fn warning(&self) -> Option<&str> {
+        match self {
+            Self::MergedPushFailed { warning } | Self::Unexchanged { warning } => {
+                Some(warning.as_str())
+            }
+            Self::Synchronized | Self::Skipped => None,
+        }
+    }
+
+    pub fn into_warning(self) -> Option<String> {
+        match self {
+            Self::MergedPushFailed { warning } | Self::Unexchanged { warning } => Some(warning),
+            Self::Synchronized | Self::Skipped => None,
+        }
+    }
+
+    pub fn merged_remote(&self) -> bool {
+        matches!(self, Self::Synchronized | Self::MergedPushFailed { .. })
+    }
+}
+
+struct ExchangeResult {
+    outcome: Result<Option<Synced>, Error>,
+    progress: MergeProgress,
+}
+
+impl ExchangeResult {
+    fn err(error: Error, progress: MergeProgress) -> Self {
+        Self {
+            outcome: Err(error),
+            progress,
+        }
+    }
+}
+
 pub fn synchronise(ws: &Workspace, remote: &Endpoint) -> Result<Synced, Error> {
-    exchange(ws, remote, SyncReport::Collect)?
+    exchange(ws, remote, SyncReport::Collect)
+        .outcome?
         .ok_or_else(|| Error::Validation("no report".to_owned()))
 }
 
-fn exchange(
-    ws: &Workspace,
-    remote: &Endpoint,
-    sync_report: SyncReport,
-) -> Result<Option<Synced>, Error> {
-    let mut link = Link::new(ws, remote)?;
+fn exchange(ws: &Workspace, remote: &Endpoint, sync_report: SyncReport) -> ExchangeResult {
+    let mut link = match Link::new(ws, remote) {
+        Ok(link) => link,
+        Err(error) => return ExchangeResult::err(error, MergeProgress::Untouched),
+    };
     let mut baseline = RenameBaseline::for_report(sync_report);
     let mut pulled = 0;
+    let mut progress = MergeProgress::Untouched;
     let mut rebuild = Rebuild::Available;
     let mut rounds = 1..=ROUNDS;
     let (attempts, published) = loop {
         let Some(attempt) = rounds.next() else {
-            return Err(Error::SyncConflict(format!(
-                "the remote journal kept moving; run sync again{}",
-                conflict_detail(&link)
-            )));
+            return ExchangeResult::err(
+                Error::SyncConflict(format!(
+                    "the remote journal kept moving; run sync again{}",
+                    conflict_detail(&link)
+                )),
+                progress,
+            );
         };
         let round = sync_round(ws, &mut link, &mut baseline);
         pulled += round.pulled;
+        progress = progress.merge(round.progress);
         match round.outcome {
             Ok(Outcome::Published(published)) => break (attempt, published),
             Ok(Outcome::Contended(state)) => {
@@ -153,22 +202,64 @@ fn exchange(
             }
             Err(error) => match rebuild.after_error(attempt, &error) {
                 AfterError::Rebuild => {
-                    locked(ws, || link.rebuild())?;
+                    if let Err(rebuild_err) = locked(ws, || link.rebuild()) {
+                        return ExchangeResult::err(rebuild_err, progress);
+                    }
                     if attempt < ROUNDS {
                         baseline.on_retry(ws, round.unwritten.map(|kept| kept.into_value()));
                     }
                 }
                 AfterError::ConsiderAdoption => {
                     drop(round.unwritten);
-                    let Some(adopted) = adopt_published(ws, remote, &error)? else {
-                        return Err(error);
+                    let adopted = match adopt_published(ws, remote, &error) {
+                        Ok(Some(adopted)) => adopted,
+                        Ok(None) => return ExchangeResult::err(error, progress),
+                        Err(adopt_err) => return ExchangeResult::err(adopt_err, progress),
                     };
-                    return exchange(&adopted, remote, sync_report);
+                    let inner = exchange(&adopted, remote, sync_report);
+                    return ExchangeResult {
+                        outcome: inner.outcome,
+                        progress: progress.merge(inner.progress),
+                    };
                 }
-                AfterError::Stop => return Err(error),
+                AfterError::Stop => return ExchangeResult::err(error, progress),
             },
         }
     };
+    finish_exchange(
+        ws,
+        remote,
+        &link,
+        &baseline,
+        CompletedExchange {
+            sync_report,
+            pulled,
+            attempts,
+            published,
+        },
+    )
+}
+
+struct CompletedExchange {
+    sync_report: SyncReport,
+    pulled: i64,
+    attempts: u32,
+    published: round::Published,
+}
+
+fn finish_exchange(
+    ws: &Workspace,
+    remote: &Endpoint,
+    link: &Link<'_>,
+    baseline: &RenameBaseline,
+    done: CompletedExchange,
+) -> ExchangeResult {
+    let CompletedExchange {
+        sync_report,
+        pulled,
+        attempts,
+        published,
+    } = done;
     ws.settings.failpoints.hit("sync.after-round");
     let mut values = Vec::new();
     if let Some(name) = &ws.name {
@@ -178,25 +269,31 @@ fn exchange(
     ws.note_sync(remote, &values);
     ws.set_wrote(PublicationState::Published);
     if sync_report == SyncReport::Skip {
-        return Ok(None);
+        return ExchangeResult {
+            outcome: Ok(None),
+            progress: MergeProgress::Merged,
+        };
     }
     let state = published.state.state();
-    Ok(Some(Synced {
-        pulled,
-        pushed: published.pushed,
-        attempts,
-        tip: link.last_commit.clone(),
-        remote: remote.url.clone(),
-        ref_name: link.ref_name.clone(),
-        sync_repo_rebuilt: link.rebuilt.clone(),
-        repacked: published.repacked,
-        issues: state.issues().count(),
-        renamed: baseline.renamed(state),
-        forked_journals: published.forks,
-        confirmed: published.confirmed,
-        waiting_events: state.pending().len(),
-        integrity: state.integrity().len(),
-    }))
+    ExchangeResult {
+        outcome: Ok(Some(Synced {
+            pulled,
+            pushed: published.pushed,
+            attempts,
+            tip: link.last_commit.clone(),
+            remote: remote.url.clone(),
+            ref_name: link.ref_name.clone(),
+            sync_repo_rebuilt: link.rebuilt.clone(),
+            repacked: published.repacked,
+            issues: state.issues().count(),
+            renamed: baseline.renamed(state),
+            forked_journals: published.forks,
+            confirmed: published.confirmed,
+            waiting_events: state.pending().len(),
+            integrity: state.integrity().len(),
+        })),
+        progress: MergeProgress::Merged,
+    }
 }
 
 fn nothing_published(ws: &Workspace, remote: &Endpoint) -> Error {
@@ -287,7 +384,7 @@ pub fn publish_soon(
     network_mode: NetworkMode,
     remote: Option<&OsStr>,
 ) -> Option<String> {
-    publish_soon_at(ws, destination(ws, network_mode, remote))
+    publish_exchange_at(ws, destination(ws, network_mode, remote)).into_warning()
 }
 
 pub fn destination(
@@ -309,29 +406,47 @@ pub fn publish_soon_at(
     ws: &Workspace,
     destination: Option<Result<Endpoint, Error>>,
 ) -> Option<String> {
-    let outcome = match destination {
-        None => Ok(()),
-        Some(Ok(remote)) => publish_to(ws, &remote),
-        Some(Err(error)) => Err(error),
-    };
-    not_yet_published(outcome)
+    publish_exchange_at(ws, destination).into_warning()
 }
 
 pub fn publish_soon_to(ws: &Workspace, remote: &Endpoint) -> Option<String> {
-    not_yet_published(publish_to(ws, remote))
+    publish_exchange_to(ws, remote).into_warning()
 }
 
-fn publish_to(ws: &Workspace, remote: &Endpoint) -> Result<(), Error> {
-    if remote.url.is_empty() {
-        return Ok(());
+pub fn publish_exchange_at(
+    ws: &Workspace,
+    destination: Option<Result<Endpoint, Error>>,
+) -> ExchangeOutcome {
+    match destination {
+        None => ExchangeOutcome::Skipped,
+        Some(Ok(remote)) => publish_exchange_to(ws, &remote),
+        Some(Err(error)) => ExchangeOutcome::Unexchanged {
+            warning: warning_for(&error),
+        },
     }
-    exchange(ws, remote, SyncReport::Skip).map(drop)
 }
 
-fn not_yet_published(outcome: Result<(), Error>) -> Option<String> {
-    let error = outcome.err()?;
-    Some(match error.os_error() {
+pub fn publish_exchange_to(ws: &Workspace, remote: &Endpoint) -> ExchangeOutcome {
+    if remote.url.is_empty() {
+        return ExchangeOutcome::Skipped;
+    }
+    let result = exchange(ws, remote, SyncReport::Skip);
+    match result.outcome {
+        Ok(_) => ExchangeOutcome::Synchronized,
+        Err(error) => {
+            let warning = warning_for(&error);
+            if result.progress == MergeProgress::Merged {
+                ExchangeOutcome::MergedPushFailed { warning }
+            } else {
+                ExchangeOutcome::Unexchanged { warning }
+            }
+        }
+    }
+}
+
+fn warning_for(error: &Error) -> String {
+    match error.os_error() {
         Some(said) => format!("recorded locally, not yet published (IO: {said})"),
         None => format!("recorded locally, not yet published ({})", error.code()),
-    })
+    }
 }

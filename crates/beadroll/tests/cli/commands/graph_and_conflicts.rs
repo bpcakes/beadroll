@@ -443,3 +443,204 @@ fn update_parent_cycle_reports_witness_and_create_cycle_uses_code_true_hint() {
         "default CYCLE hint must stay true when no details are attached: {hint:?}"
     );
 }
+
+#[test]
+fn conflicts_and_resolve_list_and_settle_concurrent_field_and_status_disputes() {
+    let sandbox = crate::sandbox();
+    let a = init_machine(&sandbox, "a");
+    let b = Machine::new(&sandbox, "b");
+    let key = create(&a, &["Original title"]);
+    a.bead(["sync"]);
+    b.bead(["sync"]);
+
+    a.bead([
+        "update",
+        &key,
+        "--title",
+        "Title from A",
+        "--status",
+        "blocked",
+        "--offline",
+    ]);
+    b.bead([
+        "update",
+        &key,
+        "--title",
+        "Title from B",
+        "--status",
+        "deferred",
+        "--offline",
+    ]);
+    a.bead(["sync"]);
+    b.bead(["sync"]);
+    a.bead(["sync"]);
+
+    let listed = a.bead(["conflicts"]).unwrap();
+    assert_eq!(listed["count"].as_i64(), Some(1));
+    let fields = listed["conflicts"][0]["fields"].as_object().unwrap();
+    assert!(fields.contains_key("title") && fields.contains_key("status"));
+
+    let conflicted_list = a.bead(["list", "--conflicted", "-a"]).unwrap();
+    assert_eq!(json_ids(&conflicted_list["issues"]), [key.as_str()]);
+
+    let ambiguous = a.run(["resolve", &key, "--json"]);
+    assert_eq!(code(&ambiguous), "VALIDATION");
+
+    let blank_title = a.run([
+        "resolve", &key, "--field", "title", "--value", "   ", "--json",
+    ]);
+    assert_eq!(code(&blank_title), "VALIDATION");
+
+    let title_alts = fields["title"].as_array().unwrap();
+    let pick_a = title_alts
+        .iter()
+        .find(|alt| alt["value"].as_str() == Some("Title from A"))
+        .expect("alt A");
+    let other = title_alts
+        .iter()
+        .find(|alt| alt["value"].as_str() != Some("Title from A"))
+        .expect("alt B");
+    let event_id = pick_a["event"].as_str().unwrap();
+    let other_id = other["event"].as_str().unwrap();
+    let suffix = &event_id[event_id.len() - 12..];
+    let suffix_rejected = a.run([
+        "resolve", &key, "--field", "title", "--take", suffix, "--json",
+    ]);
+    assert_eq!(code(&suffix_rejected), "VALIDATION");
+    let unique_len = event_id
+        .bytes()
+        .zip(other_id.bytes())
+        .position(|(a, b)| a != b)
+        .expect("distinct event ids")
+        + 1;
+    let prefix = &event_id[..unique_len];
+    let resolved_title = a
+        .bead(["resolve", &key, "--field", "title", "--take", prefix])
+        .unwrap();
+    assert_eq!(resolved_title["title"].as_str(), Some("Title from A"));
+
+    let resolved_status = a
+        .bead(["resolve", &key, "--value", "closed", "-r", "settled"])
+        .unwrap();
+    assert_eq!(resolved_status["status"].as_str(), Some("closed"));
+    assert_eq!(resolved_status["close_reason"].as_str(), Some("settled"));
+
+    let already_settled = a.run([
+        "resolve", &key, "--field", "status", "--value", "open", "--json",
+    ]);
+    assert_eq!(code(&already_settled), "VALIDATION");
+
+    let after = a.bead(["conflicts"]).unwrap();
+    assert_eq!(after["count"].as_i64(), Some(0));
+    let _ = Json::Null;
+}
+
+#[test]
+fn resolve_preserves_tombstone_reason_and_reports_superseded_named_close() {
+    let sandbox = crate::sandbox();
+    let a = init_machine(&sandbox, "a");
+    let b = Machine::new(&sandbox, "b");
+    let deleted = create(&a, &["Delete target"]);
+    let raced = create(&a, &["Raced target"]);
+    a.bead(["sync"]);
+    b.bead(["sync"]);
+
+    a.bead([
+        "delete",
+        &deleted,
+        "-r",
+        "duplicate of another task",
+        "--offline",
+    ]);
+    b.bead(["update", &deleted, "--status", "deferred", "--offline"]);
+    a.bead(["sync"]);
+    b.bead(["sync"]);
+    a.bead(["sync"]);
+
+    let listed = a.bead(["conflicts"]).unwrap();
+    let alts = listed["conflicts"][0]["fields"]["status"]
+        .as_array()
+        .unwrap();
+    let tomb = alts
+        .iter()
+        .find(|alt| alt["value"].as_str() == Some("tombstone"))
+        .expect("tombstone alt");
+    let resolved = a
+        .bead([
+            "resolve",
+            &deleted,
+            "--take",
+            tomb["event"].as_str().unwrap(),
+        ])
+        .unwrap();
+    assert_eq!(resolved["status"].as_str(), Some("tombstone"));
+    assert_eq!(
+        resolved["close_reason"].as_str(),
+        Some("duplicate of another task")
+    );
+    let exported = a.run(["export"]);
+    assert_eq!(exported.returncode(), 0, "{}", exported.stderr);
+    assert!(
+        exported
+            .stdout
+            .contains("\"delete_reason\":\"duplicate of another task\""),
+        "{}",
+        exported.stdout
+    );
+
+    b.bead(["update", &raced, "--status", "blocked", "--offline"]);
+    a.bead(["claim", &raced]);
+    b.bead(["sync"]);
+    a.bead(["sync"]);
+
+    b.bead(["resolve", &raced, "--value", "open", "--force"]);
+    b.bead(["takeover", &raced, "-r", "mine now"]);
+
+    let stale = a.run([
+        "resolve", &raced, "--value", "closed", "-r", "late", "--json",
+    ]);
+    assert_eq!(stale.returncode(), 0, "{}", stale.stderr);
+    let body = beadroll_test_support::parse_json(&stale.stdout).unwrap();
+    assert!(
+        body["superseded"]
+            .as_str()
+            .is_some_and(|s| s.contains("ignored")),
+        "{body:?}"
+    );
+    assert_eq!(body["status"].as_str(), Some("in_progress"), "{body:?}");
+}
+
+#[test]
+fn resolve_refuses_in_progress_via_take_and_default_selection() {
+    let sandbox = crate::sandbox();
+    let a = init_machine(&sandbox, "a");
+    let b = Machine::new(&sandbox, "b");
+    let wip = create(&a, &["Disputed WIP"]);
+    a.bead(["sync"]);
+    b.bead(["sync"]);
+
+    b.bead(["update", &wip, "--status", "blocked", "--offline"]);
+    a.bead(["claim", &wip]);
+    b.bead(["sync"]);
+    a.bead(["sync"]);
+
+    let conflicts = a.bead(["conflicts"]).unwrap();
+    let status_alts = conflicts["conflicts"][0]["fields"]["status"]
+        .as_array()
+        .expect("status conflict");
+    let in_prog = status_alts
+        .iter()
+        .find(|alt| alt["value"].as_str() == Some("in_progress"))
+        .expect("in_progress alt");
+    let by_take = a.run([
+        "resolve",
+        &wip,
+        "--take",
+        in_prog["event"].as_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(code(&by_take), "VALIDATION");
+
+    let by_default = a.run(["resolve", &wip, "--json"]);
+    assert_eq!(code(&by_default), "VALIDATION");
+}

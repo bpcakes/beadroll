@@ -295,8 +295,8 @@ mod tests {
     }
 
     #[test]
-    fn schema_recap_marks_advance_and_no_advance_exclusive() {
-        let doc = schema_doc(Some("recap"));
+    fn schema_resolve_marks_take_and_value_exclusive() {
+        let doc = schema_doc(Some("resolve"));
         let args = doc
             .get("commands")
             .and_then(Value::as_array)
@@ -304,7 +304,7 @@ mod tests {
             .get("args")
             .and_then(Value::as_array)
             .expect("args");
-        for flag in ["--advance", "--no-advance"] {
+        for flag in ["--take", "--value"] {
             let entry = args
                 .iter()
                 .find(|opt| {
@@ -312,7 +312,7 @@ mod tests {
                         .and_then(Value::as_array)
                         .is_some_and(|flags| flags.iter().any(|f| f.as_str() == Some(flag)))
                 })
-                .unwrap_or_else(|| panic!("missing {flag} in recap schema"));
+                .unwrap_or_else(|| panic!("missing {flag} in resolve schema"));
             assert_eq!(entry.get("exclusive"), Some(&Value::Bool(true)));
             assert!(
                 entry

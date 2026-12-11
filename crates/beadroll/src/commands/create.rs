@@ -8,10 +8,9 @@ use beadroll_core::op::OpName;
 use beadroll_core::query::blocking;
 use beadroll_core::state::{Issue, State, Target};
 use beadroll_core::view::Detail;
-use beadroll_store::view_selecting;
 use beadroll_sync::{NetworkMode, Tx, writing_spent};
 
-use super::publish::{Published, publish_first};
+use super::publish::{VerifySpec, publish_and_verify};
 use super::{
     ContentArgs, Context, Failure, IssueRef, Line, Lookup, Outcome, Payload, StatusOf,
     TextValidity, Tone, arg_text, arg_texts, edge_data, encodable, field_args, holds_nothing,
@@ -77,6 +76,7 @@ impl From<SilentCreated> for Value {
 struct CreatedResult {
     detail: Detail,
     unpublished: Option<String>,
+    publish_warning: Option<String>,
 }
 
 impl From<CreatedResult> for Value {
@@ -85,6 +85,7 @@ impl From<CreatedResult> for Value {
             .detail
             .into_fields()
             .with_some("unpublished", result.unpublished)
+            .with_some("publish_warning", result.publish_warning)
             .into_value()
     }
 }
@@ -117,20 +118,19 @@ pub(crate) fn create(ctx: &Context<'_>, args: &CreateArgs) -> Result<Outcome, Fa
     if refs.parent.is_none() {
         return Ok(answer(args, written.shown, None).wrote_in(spent));
     }
-    let published = publish_first(ctx.ws, args.network, None, spent);
-    let warning = published.warning().map(str::to_owned);
-    let mut outcome = match published {
-        Published::Unsent { held, .. } => {
-            answer(args, written.shown, warning.clone()).wrote_in(held)
-        }
-        Published::Exchanged { .. } => {
-            let (st, ()) = view_selecting(ctx.ws, |st| {
-                let uids = st.issue(written.uid).map(Issue::uid).into_iter().collect();
-                Ok::<_, Failure>(((), uids))
-            })?;
+    let spec = VerifySpec {
+        hydrate: vec![written.uid],
+        ..VerifySpec::default()
+    };
+    let verified = publish_and_verify(ctx.ws, args.network, None, spent, &spec)?;
+    let warning = verified.warning().map(str::to_owned);
+    let mut outcome = match (verified.reloaded, verified.held) {
+        (Some(st), _) => {
             let shown = shown(&st, written.uid)?;
             answer(args, shown, warning.clone()).answered_from(st)
         }
+        (None, Some(held)) => answer(args, written.shown, warning.clone()).wrote_in(held),
+        (None, None) => answer(args, written.shown, warning.clone()),
     };
     if let (Some(warning), Some(lines)) = (&warning, &mut outcome.lines) {
         lines.push(Line::toned(Tone::Warning, warning.clone()));
@@ -138,7 +138,7 @@ pub(crate) fn create(ctx: &Context<'_>, args: &CreateArgs) -> Result<Outcome, Fa
     outcome.after_its_publish(ctx.ws, warning.as_deref())
 }
 
-fn answer(args: &CreateArgs, shown: CreatedDetail, unpublished: Option<String>) -> Outcome {
+fn answer(args: &CreateArgs, shown: CreatedDetail, warning: Option<String>) -> Outcome {
     if args.silent {
         let line = shown.key.clone();
         return Outcome::new(SilentCreated { id: shown.key }, vec![line]).first_line_alone();
@@ -146,7 +146,8 @@ fn answer(args: &CreateArgs, shown: CreatedDetail, unpublished: Option<String>) 
     let line = format!("✓ Created {}: {}", shown.key, shown.title);
     let result = CreatedResult {
         detail: shown.detail,
-        unpublished,
+        unpublished: warning.clone(),
+        publish_warning: warning,
     };
     Outcome::new(result, vec![line])
 }

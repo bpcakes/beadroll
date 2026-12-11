@@ -17,7 +17,7 @@ pub use ownership::{
 };
 pub use receipts::{Accepted, AttemptEvent};
 pub use synchronise::{
-    NetworkMode, ROUNDS, Synced, destination, publish_soon, publish_soon_at, publish_soon_to,
-    synchronise,
+    ExchangeOutcome, NetworkMode, ROUNDS, Synced, destination, publish_exchange_at,
+    publish_exchange_to, publish_soon, publish_soon_at, publish_soon_to, synchronise,
 };
 pub use tx::{Attempt, Emitter, Minted, Spent, Tx, locked, writing, writing_spent, writing_state};

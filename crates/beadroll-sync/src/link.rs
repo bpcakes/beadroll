@@ -9,7 +9,7 @@ mod write;
 
 #[cfg(test)]
 pub(crate) use merge::drop_probe as merge_drop_probe;
-pub(crate) use merge::{MergeFacts, Merged};
+pub(crate) use merge::{MergeFacts, MergeProgress, Merged};
 pub(crate) use publish::PublishFailure;
 pub use publish::PublishMode;
 

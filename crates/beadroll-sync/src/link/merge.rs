@@ -1,4 +1,5 @@
 mod bootstrap;
+mod types;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -6,11 +7,12 @@ use std::path::{Path, PathBuf};
 use beadroll_core::published::{JournalKind, JournalPath};
 use beadroll_core::text::newlines;
 use beadroll_store::{
-    FileMode, Memo, Sourced, Unflushed, Workspace, check_journal_destinations, complete_prefix,
+    FileMode, Memo, Sourced, Unflushed, check_journal_destinations, complete_prefix,
     extend_segment, pending_files, read, relative, repair_tail, replica_id, segment_files,
     write_atomic, write_atomic_unflushed,
 };
 
+pub(crate) use self::types::{MergeError, MergeFacts, MergeProgress, Merged};
 use super::Link;
 use crate::error::{Error, OWN_CHAIN};
 use crate::link::write::BlobUse;
@@ -35,47 +37,6 @@ fn stem(path: &Path) -> String {
     match name.rfind('.') {
         Some(at) if at > 0 => name[..at].to_owned(),
         _ => name.into_owned(),
-    }
-}
-
-pub(crate) struct Merged<'d> {
-    pub state: DeferredGuard<'d, Sourced>,
-    pub pulled: i64,
-    pub facts: DeferredOwned<'d, MergeFacts>,
-}
-
-impl Merged<'_> {
-    pub(crate) fn is_current(&self, ws: &Workspace) -> bool {
-        self.state
-            .as_ref()
-            .is_some_and(|sourced| sourced.is_current(ws))
-    }
-}
-
-pub(crate) struct MergeError<'d> {
-    pub error: Error,
-    pub unwritten: Option<Box<DeferredGuard<'d, Sourced>>>,
-}
-
-#[derive(Default)]
-pub(crate) struct MergeFacts {
-    pub remote_counts: HashMap<String, usize>,
-    pub forks: Vec<String>,
-    pub confirmed: Vec<String>,
-    pub confirmed_pending: Vec<PathBuf>,
-    #[cfg(test)]
-    pub(crate) drop_probe: Option<crate::tx::DropProbe>,
-}
-
-impl MergeFacts {
-    pub(crate) fn is_empty(&self) -> bool {
-        let empty = self.remote_counts.is_empty()
-            && self.forks.is_empty()
-            && self.confirmed.is_empty()
-            && self.confirmed_pending.is_empty();
-        #[cfg(test)]
-        let empty = empty && self.drop_probe.is_none();
-        empty
     }
 }
 
@@ -148,16 +109,25 @@ impl Link<'_> {
         let mut merging = Merging::new(self, baseline, pending_cleanup, deferred);
         let (state, pulled) = match merging.run(tip) {
             Ok(done) => done,
-            Err(failed) => {
+            Err(mut failed) => {
+                if merging.wrote || !merging.facts.confirmed.is_empty() {
+                    failed.progress = MergeProgress::Merged;
+                }
                 for path in &merging.facts.confirmed_pending {
                     let _ = beadroll_store::remove(path);
                 }
                 return Err(failed);
             }
         };
+        let progress = if merging.wrote || pulled > 0 || !merging.facts.confirmed.is_empty() {
+            MergeProgress::Merged
+        } else {
+            MergeProgress::Untouched
+        };
         Ok(Merged {
             state,
             pulled,
+            progress,
             facts: merging.facts,
         })
     }
@@ -189,6 +159,7 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
         let plain = |error: Error| MergeError {
             error,
             unwritten: None,
+            progress: MergeProgress::Untouched,
         };
         self.link.memo = Some(Memo::load(self.link.ws));
         self.link.known.before_merge();
@@ -219,7 +190,11 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
                 let unwritten = matches!(error, Error::SyncRepoDamaged(_))
                     .then(|| self.found.take().map(Box::new))
                     .flatten();
-                return Err(MergeError { error, unwritten });
+                return Err(MergeError {
+                    error,
+                    unwritten,
+                    progress: MergeProgress::Untouched,
+                });
             }
         };
         self.link.save_memo();

@@ -5,9 +5,9 @@ use beadroll_sync::NetworkMode;
 use beadroll_test_support::Machine;
 
 use super::{
-    ClaimNextArgs, CommentArgs, Context, ContextBundle, CreateArgs, Failure, FilterArgs, Lookup,
-    Outcome, OwnershipArgs, Transition, TransitionArgs, UpdateArgs, claim, comments, create, dep,
-    history, import, info, show, transition, update,
+    ClaimNextArgs, CommentArgs, CommentsView, Context, ContextBundle, CreateArgs, Failure,
+    FilterArgs, Lookup, Outcome, OwnershipArgs, ShowArgs, Transition, TransitionArgs, UpdateArgs,
+    claim, comments, create, dep, history, import, info, show, transition, update,
 };
 use crate::testing::{actor, tracker, workspace};
 
@@ -268,6 +268,52 @@ fn a_write_with_nowhere_to_publish_itself_reads_no_state_after_it() {
 }
 
 #[test]
+fn an_offline_claimed_close_or_delete_reads_no_state_after_it() {
+    let (sandbox, machine) = tracker();
+    let [claimed_close, claimed_delete] =
+        ["claimed-close", "claimed-delete"].map(|title| issue(&machine, title));
+    for key in [&claimed_close, &claimed_delete] {
+        machine.bead(["claim", key.to_str().expect("a key")]);
+    }
+    let counted = [("BEAD_FAILPOINTS", "projection.read@nth(1000000)=sleep(0)")];
+    let ws = workspace(&machine, sandbox.origin(), &counted);
+    let actor = actor(&machine);
+    let ctx = Context::new(&ws, &actor, super::OutputMode::Human);
+    let (closed_reads, closed) = reads(&ws, || {
+        transit(
+            &ctx,
+            Transition::Close,
+            &claimed_close,
+            NetworkMode::Offline,
+        )
+    });
+    assert!(
+        holds(closed),
+        "an offline claimed close handed nothing over"
+    );
+    assert_eq!(
+        closed_reads, 1,
+        "an offline claimed close read the store again"
+    );
+    let (deleted_reads, deleted) = reads(&ws, || {
+        transit(
+            &ctx,
+            Transition::Delete,
+            &claimed_delete,
+            NetworkMode::Offline,
+        )
+    });
+    assert!(
+        holds(deleted),
+        "an offline claimed delete handed nothing over"
+    );
+    assert_eq!(
+        deleted_reads, 1,
+        "an offline claimed delete read the store again"
+    );
+}
+
+#[test]
 fn info_log_and_machines_hand_over_their_state_and_info_tolerates_bad_meta() {
     let (sandbox, machine) = tracker();
     let _one = issue(&machine, "one");
@@ -319,7 +365,14 @@ fn batch_show_fails_fast_without_hydrating_and_preserves_duplicates() {
     let actor = actor(&machine);
     let ctx = Context::new(&ws, &actor, super::OutputMode::Human);
 
-    let doubled = show(&ctx, &[valid.clone(), valid.clone()], &[], Lookup::Key)
+    let show_ids = |ids: Vec<OsString>| ShowArgs {
+        ids,
+        lookup: Lookup::Key,
+        last_comments: None,
+        comments: CommentsView::All,
+        fields: Vec::new(),
+    };
+    let doubled = show(&ctx, &show_ids(vec![valid.clone(), valid.clone()]))
         .expect("duplicate valid keys succeed");
     let rows = match doubled.result {
         Some(beadroll_core::json::Value::Array(rows)) => rows,
@@ -340,13 +393,11 @@ fn batch_show_fails_fast_without_hydrating_and_preserves_duplicates() {
     let before_journal = ws.settings.failpoints.hits("journal.before-read");
     let missing = show(
         &ctx,
-        &[
+        &show_ids(vec![
             valid,
             OsString::from("ex-missing-1"),
             OsString::from("ex-missing-2"),
-        ],
-        &[],
-        Lookup::Key,
+        ]),
     )
     .expect_err("missing target fails");
     assert_eq!(missing.code, beadroll_core::code::Code::IssueNotFound);

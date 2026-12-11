@@ -2,6 +2,7 @@ mod args;
 mod bundle;
 mod claims;
 mod comments;
+mod conflicts;
 mod context;
 mod create;
 mod delivered;
@@ -64,6 +65,7 @@ pub(crate) use args::{
 pub(crate) use bundle::{ContextArgs, GitContextMode, context};
 pub(crate) use claims::{ThreadActivity, claims};
 pub(crate) use comments::{CommentArgs, comments};
+pub(crate) use conflicts::{ResolveArgs, conflicts, resolve as resolve_conflict};
 pub(crate) use context::{Context, OutputMode};
 pub(crate) use create::{CreateArgs, create};
 pub(crate) use delivered::Delivered;
@@ -91,7 +93,7 @@ pub(crate) use queries::{
 };
 pub(crate) use recap::{Layout, RecapArgs, recap};
 pub(crate) use select::{Filters, first, listed, row};
-pub(crate) use show::show;
+pub(crate) use show::{CommentsView, ShowArgs, show};
 pub(crate) use snapshot::snapshot;
 pub(crate) use stats::{StatsArgs, stats};
 pub(crate) use statuses::StatusOf;

@@ -258,3 +258,26 @@ pub(super) const CLOSE: &[ArgSpec] = &[
     TRANSITION[4],
     TRANSITION[5],
 ];
+
+pub(super) const RESOLVE: &[ArgSpec] = &[
+    positional("id", Nargs::One)
+        .issue_ref()
+        .metavar("ID")
+        .help("the conflicted issue to settle"),
+    opt(&["--field"], "field")
+        .metavar("FIELD")
+        .help("which disputed field to settle (optional when only one is disputed)"),
+    opt(&["--take"], "take")
+        .exclusive_group("resolution")
+        .metavar("EVENT")
+        .help("adopt the value from this conflicting event id (or unique prefix)"),
+    opt(&["--value"], "value")
+        .exclusive_group("resolution")
+        .metavar("VALUE")
+        .help("settle the field to an explicit value"),
+    REASON.help("close or reopen reason when settling status"),
+    flag(&["--force"], "force").help("settle status even if someone else holds the claim"),
+    BY_UID,
+    OFFLINE_LOCAL,
+    REMOTE_COORDINATED,
+];

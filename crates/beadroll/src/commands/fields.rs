@@ -12,7 +12,8 @@ use super::{Failure, split_args, text};
 pub(crate) const BRIEF_FIELDS: &[&[&str]] = &[Brief::FIELD_NAMES];
 pub(crate) const READY_FIELDS: &[&[&str]] = &[Brief::FIELD_NAMES, &["leverage"]];
 pub(crate) const SEARCH_FIELDS: &[&[&str]] = &[Brief::FIELD_NAMES, &["matches"]];
-pub(crate) const DETAIL_FIELDS: &[&[&str]] = &[Detail::FIELD_NAMES];
+pub(crate) const DETAIL_FIELDS: &[&[&str]] =
+    &[Detail::FIELD_NAMES, &["claim_history", "reopen_reason"]];
 pub(crate) const TREE_FIELDS: &[&[&str]] = &[&[
     "id",
     "uid",

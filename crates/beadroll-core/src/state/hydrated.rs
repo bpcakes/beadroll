@@ -1,11 +1,12 @@
 use std::ops::Deref;
 
 use crate::event::Field;
+use crate::id::EventId;
 use crate::json::{Object, Value};
 
 use super::{
-    Comment, DepTags, EndedClaim, HydratedState, Issue, LostClaim, MissingTexts, Registers, Stale,
-    is_text,
+    Comment, DepTags, EndedClaim, HydratedState, Issue, LostClaim, MissingTexts, Registers,
+    ReleasedOffline, ReopenNote, Stale, is_text,
 };
 
 /// ```compile_fail,E0624
@@ -70,12 +71,24 @@ impl<'a> HydratedIssue<'a> {
         self.0.claim_history()
     }
 
+    pub fn released_offline(self) -> &'a [ReleasedOffline] {
+        self.0.released_offline()
+    }
+
+    pub fn reopen_reason(self) -> Option<&'a ReopenNote> {
+        self.0.reopen_reason()
+    }
+
     pub fn lost_claims(self) -> &'a [LostClaim] {
         self.0.lost_claims()
     }
 
     pub fn stale(self) -> &'a [Stale] {
         self.0.stale()
+    }
+
+    pub fn is_stale(self, event: EventId) -> bool {
+        self.0.stale().iter().any(|stale| stale.event == event)
     }
 }
 

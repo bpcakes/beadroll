@@ -35,7 +35,7 @@ const COMMANDS: &[Row<'static>] = &[
         "tree [ID]   stats [ID]   search TEXT   blocked [--bottlenecks]",
         "",
     ),
-    row("", "dep tree ID   dep cycles", ""),
+    row("", "dep tree ID   dep cycles   conflicts   resolve ID", ""),
     row(
         "Do work",
         "claim ID...",
@@ -216,9 +216,13 @@ const STEPS: &[Row<'static>] = &[
     row(
         "4. Finish",
         "bead close ID -r \"what was done\"",
-        "ends your claim and publishes at once",
+        "ends your claim, publishes at once, and reports what it unblocked",
     ),
-    row("", "bead release ID", "hand it back unfinished"),
+    row(
+        "",
+        "bead release ID -r \"why\"",
+        "hand it back unfinished with a note",
+    ),
     row(
         "",
         "bead sync",
@@ -237,8 +241,8 @@ const RULES: &[Row<'static>] = &[
     row(
         "",
         "",
-        "A conflict (two writers, same field) is listed under \"conflicts\" in show; a write that \
-         has seen both sides settles it. --offline claims are provisional, never exclusive.",
+        "Inspect concurrent conflicts with bead conflicts and settle them with bead resolve ID. \
+         --offline claims are provisional, never exclusive.",
     ),
     row(
         "",

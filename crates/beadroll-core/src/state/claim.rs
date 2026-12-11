@@ -55,8 +55,7 @@ impl Claim {
         place_branch(self.where_.as_deref())
     }
 
-    #[cfg(test)]
-    pub(crate) fn to_value(&self) -> Object {
+    pub fn to_value(&self) -> Object {
         Fields::new()
             .with("id", self.id.to_string())
             .with("owner", &*self.owner)
@@ -127,18 +126,48 @@ impl EndedClaim {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn ended(&self) -> String {
+    pub fn ended(&self) -> String {
         event_time(self.ending.millis())
     }
 
-    #[cfg(test)]
-    pub(crate) fn to_value(&self) -> Object {
+    pub fn to_value(&self) -> Object {
         Fields::from_object(self.claim.to_value())
             .with("ended", self.ended())
             .with("ended_by", &*self.ended_by)
             .with("how", self.how.as_str())
             .with_some("reason", self.reason.as_deref())
+            .into_object()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReopenNote {
+    pub event: EventId,
+    pub by: Arc<str>,
+    pub reason: String,
+}
+
+impl ReopenNote {
+    pub fn at(&self) -> String {
+        event_time(self.event.millis())
+    }
+
+    pub fn to_value(&self) -> Object {
+        Fields::new()
+            .with("reason", self.reason.as_str())
+            .with("by", &*self.by)
+            .with("at", self.at())
+            .with("event", self.event.to_string())
+            .into_object()
+    }
+
+    pub fn into_value(self) -> Object {
+        let at = self.at();
+        Fields::new()
+            .with("reason", self.reason)
+            .with("by", &*self.by)
+            .with("at", at)
+            .with("event", self.event.to_string())
             .into_object()
     }
 }
@@ -175,6 +204,37 @@ impl Provisional {
             .with("owner", &*self.owner)
             .with("since", since)
             .with_some("where", self.where_.map(Arc::unwrap_or_clone))
+            .into_object()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReleasedOffline {
+    pub claim: Provisional,
+    pub ending: EventId,
+    pub ended_by: Arc<str>,
+    pub reason: Option<String>,
+}
+
+impl ReleasedOffline {
+    pub fn ended(&self) -> String {
+        event_time(self.ending.millis())
+    }
+
+    pub fn to_value(&self) -> Object {
+        Fields::new()
+            .with("id", self.claim.id.to_string())
+            .with("owner", &*self.claim.owner)
+            .with("machine", &*self.claim.machine)
+            .with("agent", self.claim.agent.as_deref())
+            .with("thread", self.claim.thread.as_deref())
+            .with("since", self.claim.since())
+            .with("mode", "offline")
+            .with_some("where", self.claim.where_.as_deref().cloned())
+            .with("ended", self.ended())
+            .with("ended_by", &*self.ended_by)
+            .with("how", ClaimEnding::Release.as_str())
+            .with_some("reason", self.reason.as_deref())
             .into_object()
     }
 }
@@ -260,9 +320,44 @@ impl Unconfirmed {
     }
 }
 
+impl From<&EndedClaim> for Value {
+    fn from(ended: &EndedClaim) -> Value {
+        Value::from(ended.to_value())
+    }
+}
+
+impl From<EndedClaim> for Value {
+    fn from(ended: EndedClaim) -> Value {
+        Value::from(ended.to_value())
+    }
+}
+
+impl From<&ReopenNote> for Value {
+    fn from(note: &ReopenNote) -> Value {
+        Value::from(note.to_value())
+    }
+}
+
+impl From<ReopenNote> for Value {
+    fn from(note: ReopenNote) -> Value {
+        Value::from(note.into_value())
+    }
+}
 impl From<Provisional> for Value {
     fn from(provisional: Provisional) -> Value {
         Value::from(provisional.into_value())
+    }
+}
+
+impl From<&ReleasedOffline> for Value {
+    fn from(released: &ReleasedOffline) -> Value {
+        Value::from(released.to_value())
+    }
+}
+
+impl From<ReleasedOffline> for Value {
+    fn from(released: ReleasedOffline) -> Value {
+        Value::from(released.to_value())
     }
 }
 

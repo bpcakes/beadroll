@@ -143,6 +143,17 @@ impl<'a> Tx<'a> {
         self.materialized.state()
     }
 
+    pub fn hydrate(&mut self, uids: impl IntoIterator<Item = EventId>) -> Result<&State, Error> {
+        if let Some(replaced) =
+            self.materialized
+                .hydrate(self.ws, &self.replica, self.emitted.iter(), uids)?
+            && let Some(deferred) = self.deferred
+        {
+            deferred.defer_materialized(replaced);
+        }
+        self.materialized.state()
+    }
+
     fn judge_parent(&mut self, op: OpName, data: &Object) -> Result<(), Error> {
         if self.materialized.state().is_err() {
             self.state()?;
@@ -298,5 +309,9 @@ impl Spent {
             } => Some(projection),
             _ => None,
         }
+    }
+
+    pub fn state(&self) -> Option<&State> {
+        self.materialized.state().ok()
     }
 }

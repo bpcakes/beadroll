@@ -385,6 +385,19 @@ fn recent_sort_orders_by_parsed_instant_and_reopen_note_follows_winning_status()
         items.iter().map(|i| i.key()).collect::<Vec<_>>(),
         ["ex-offset", "ex-half", "ex-whole"]
     );
+
+    let target = st.resolve("ex-whole").unwrap();
+    assert_eq!(target.status(), "open");
+    let hydrated = target.hydrated().unwrap();
+    let note = hydrated
+        .reopen_reason()
+        .expect("winning reopen note survives later losing close");
+    assert_eq!(note.reason, "keep this note");
+    let reopen_id = EventId::parse("01900009-0000-7000-8000-000000000009").unwrap();
+    assert_eq!(
+        st.status_event_reason(hydrated, reopen_id).as_deref(),
+        Some("keep this note")
+    );
 }
 
 #[test]
