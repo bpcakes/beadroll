@@ -5,6 +5,7 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 
 use crate::layout;
+use beadroll_core::id::is_replica_id;
 use beadroll_core::json::{self, Fields, Format, Value};
 use beadroll_git::IoError;
 
@@ -62,11 +63,7 @@ fn read_replica_id(path: &Path) -> Result<String, Error> {
     let ident = json_text(&raw)
         .ok()
         .and_then(|value| match value.get("id") {
-            Some(Value::Str(id))
-                if id.len() == 8 && beadroll_core::text::is_lower_hex(id.as_bytes()) =>
-            {
-                Some(id.clone())
-            }
+            Some(Value::Str(id)) if is_replica_id(id) => Some(id.clone()),
             _ => None,
         });
     ident.ok_or_else(|| {

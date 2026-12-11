@@ -1,4 +1,4 @@
-use beadroll_store::{attempt_path, encode_events};
+use beadroll_store::{encode_events, validated_attempt_path};
 use beadroll_sync::PublishMode;
 
 use super::*;
@@ -89,7 +89,7 @@ fn a_pending_attempt_changes_the_tree_even_when_all_accepted_files_are_unchanged
         .string()
         .unwrap();
     assert_ne!(tree, before.tree);
-    let path = relative(&ws, &attempt_path(&ws, &pending));
+    let path = relative(&ws, validated_attempt_path(&ws, &pending).unwrap().path());
     let bytes = link
         .env
         .git(["show", &format!("{commit}:{path}")])
