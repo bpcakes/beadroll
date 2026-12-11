@@ -403,3 +403,22 @@ fn prime_warm_cache_emits_cursor_without_reading_projection_index() {
     let body = beadroll_test_support::parse_json(&warm.stdout).unwrap();
     assert_eq!(body["cursor"].as_str(), Some(expected_cursor.as_str()));
 }
+
+#[test]
+fn prime_branch_overflow_hint_names_runnable_command() {
+    let sandbox = crate::sandbox();
+    let a = machine(&sandbox, "a");
+    git(["checkout", "-q", "-b", "feat/many"], Some(a.checkout()));
+    for n in 0..6 {
+        let key = issue(&a, &format!("Branch issue {n}"));
+        a.bead(["claim", &key]);
+    }
+    let out = a.run(["prime", "--compact"]);
+    out.assert_ok();
+    assert!(
+        out.stdout.contains("and 1 more (bead prime --json)"),
+        "{}",
+        out.stdout
+    );
+    assert!(!out.stdout.contains("(bead show)"), "{}", out.stdout);
+}

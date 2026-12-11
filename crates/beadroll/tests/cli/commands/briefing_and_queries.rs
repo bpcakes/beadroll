@@ -470,34 +470,3 @@ fn list_search_and_log_support_pagination_filters_snippets_and_verbose_summaries
     assert!(entries[0].get("commit").is_some());
     let _ = Json::Null;
 }
-
-#[test]
-fn log_parses_timestamp_cutoffs_and_matches_canonical_actor_labels() {
-    let sandbox = crate::sandbox();
-    let a = init_machine(&sandbox, "a");
-    let key = create(&a, &["Log target"]);
-    a.bead(["comments", "add", &key, "noted"]);
-
-    let actor = a.bead(["prime"]).unwrap()["actor"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let by_canonical = a.bead(["log", &key, "--by", &actor]).unwrap();
-    let rows = by_canonical.as_array().unwrap();
-    assert!(!rows.is_empty(), "canonical actor {actor} should match");
-
-    let last = rows.last().unwrap();
-    let at = last["at"].as_str().unwrap();
-    let whole_second = format!("{}Z", &at[..19]);
-    let at_whole = a.bead(["log", &key, "--since", &whole_second]).unwrap();
-    assert!(
-        at_whole
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|row| row["event"] == last["event"]),
-        "whole-second cutoff {whole_second} must include subsecond event {at}"
-    );
-    let bad_since = a.run(["log", "--since", "not-a-timestamp", "--json"]);
-    assert_eq!(code(&bad_since), "VALIDATION");
-}

@@ -12,6 +12,7 @@ pub(super) struct Round {
     pub pulled: i64,
     pub progress: MergeProgress,
     pub failure_kind: SyncFailureKind,
+    pub forks: Vec<String>,
     pub outcome: Result<Outcome, Error>,
     pub unwritten: Option<Box<Kept<Sourced>>>,
 }
@@ -26,7 +27,6 @@ pub(super) struct Published {
     pub repacked: bool,
     pub counts: Object,
     pub state: Box<Kept<Sourced>>,
-    pub forks: Vec<String>,
     pub confirmed: Vec<String>,
 }
 
@@ -35,7 +35,6 @@ enum LockOutcome {
         pushed: i64,
         repacked: bool,
         counts: Object,
-        forks: Vec<String>,
         confirmed: Vec<String>,
     },
     Contended,
@@ -82,6 +81,7 @@ pub(super) fn sync_round(
     let mut pulled = 0;
     let mut progress = MergeProgress::Untouched;
     let mut push_uncertain = SyncFailureKind::BeforeMerge;
+    let mut forks = Vec::new();
     let tip = match link.fetch() {
         Ok(tip) => tip,
         Err(error) => {
@@ -89,6 +89,7 @@ pub(super) fn sync_round(
                 pulled,
                 progress,
                 failure_kind: SyncFailureKind::BeforeMerge,
+                forks,
                 outcome: Err(error),
                 unwritten: None,
             };
@@ -111,6 +112,7 @@ pub(super) fn sync_round(
         };
         pulled = merged.pulled;
         progress = progress.merge(merged.progress);
+        forks = std::mem::take(&mut merged.facts.forks);
         match publish_merged(lock, link, tip.as_deref(), &merged, &mut push_uncertain) {
             Ok(Some(published)) => {
                 out.keep(merged.state);
@@ -118,7 +120,6 @@ pub(super) fn sync_round(
                     pushed: published.pushed,
                     repacked: published.repacked,
                     counts: published.counts,
-                    forks: std::mem::take(&mut merged.facts.forks),
                     confirmed: std::mem::take(&mut merged.facts.confirmed),
                 })
             }
@@ -127,9 +128,7 @@ pub(super) fn sync_round(
                 Ok(LockOutcome::Contended)
             }
             Err(error) => {
-                if matches!(error, Error::SyncRepoDamaged(_)) {
-                    out.keep(merged.state);
-                }
+                out.keep(merged.state);
                 Err(error)
             }
         }
@@ -140,7 +139,6 @@ pub(super) fn sync_round(
                 pushed,
                 repacked,
                 counts,
-                forks,
                 confirmed,
             }),
             Some(state),
@@ -150,7 +148,6 @@ pub(super) fn sync_round(
                 repacked,
                 counts,
                 state: Box::new(state),
-                forks,
                 confirmed,
             })),
             None,
@@ -175,6 +172,7 @@ pub(super) fn sync_round(
         pulled,
         progress,
         failure_kind,
+        forks,
         outcome,
         unwritten,
     }

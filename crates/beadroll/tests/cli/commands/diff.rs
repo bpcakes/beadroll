@@ -1,5 +1,5 @@
 use beadroll_core::json::{Format, Style, write};
-use beadroll_test_support::{Json, Machine, code, git, parse_json};
+use beadroll_test_support::{Gate, Json, Machine, beside, code, git, parse_json};
 
 use super::fixtures::{clone_mirror, create, machine, rust_machine};
 
@@ -242,15 +242,7 @@ fn diff_epic_keeps_pre_move_activity_and_excludes_post_move_activity() {
     );
 }
 
-#[test]
-fn diff_sync_reports_forked_foreign_journal_replacement_and_key_rename() {
-    let sandbox = crate::sandbox();
-    let a = rust_machine(&sandbox, "a");
-    let key = create(&a, &["Published issue"]);
-    a.bead(["sync"]);
-    let b = crate::rust_only(&sandbox, "b");
-    b.bead(["sync"]);
-
+fn forge_foreign_issue_key(a: &Machine, b: &Machine, key: &str) -> (String, String) {
     let events_dir = a.store().join("events");
     let machine_dir = std::fs::read_dir(&events_dir)
         .unwrap()
@@ -274,7 +266,7 @@ fn diff_sync_reports_forked_foreign_journal_replacement_and_key_rename() {
     let forged = format!("{key}-forged");
     for row in &mut rows {
         if row["op"] == Json::from("create")
-            && row["data"]["key"] == Json::from(key.as_str())
+            && row["data"]["key"] == Json::from(key)
             && let Json::Object(obj) = row
             && let Some(Json::Object(data)) = obj.get_mut("data")
         {
@@ -291,7 +283,19 @@ fn diff_sync_reports_forked_foreign_journal_replacement_and_key_rename() {
         .map(|row| write(row, compact).unwrap() + "\n")
         .collect();
     std::fs::write(&foreign, rewritten).unwrap();
+    (rel, forged)
+}
 
+#[test]
+fn diff_sync_reports_forked_foreign_journal_replacement_and_key_rename() {
+    let sandbox = crate::sandbox();
+    let a = rust_machine(&sandbox, "a");
+    let key = create(&a, &["Published issue"]);
+    a.bead(["sync"]);
+    let b = crate::rust_only(&sandbox, "b");
+    b.bead(["sync"]);
+
+    let (rel, forged) = forge_foreign_issue_key(&a, &b, &key);
     let cursor = b.bead(["prime"]).unwrap()["cursor"]
         .as_str()
         .unwrap()
@@ -314,4 +318,132 @@ fn diff_sync_reports_forked_foreign_journal_replacement_and_key_rename() {
         }),
         "{diffed:?}"
     );
+}
+
+#[test]
+fn diff_sync_preserves_fork_and_rename_on_uncertain_push_and_contended_retry() {
+    let sandbox = crate::sandbox();
+    let a = rust_machine(&sandbox, "a");
+    let key = create(&a, &["Published issue"]);
+    a.bead(["sync"]);
+    let b = crate::rust_only(&sandbox, "b");
+    b.bead(["sync"]);
+
+    let (rel, forged) = forge_foreign_issue_key(&a, &b, &key);
+    create(&b, &["Offline work requiring push", "--offline"]);
+    let uncertain = b
+        .cmd(["diff", "--sync", "--json"])
+        .failpoints("push.reply=fail-reply;backoff@always=skip")
+        .run();
+    uncertain.assert_ok();
+    let body = parse_json(&uncertain.stdout).unwrap();
+    let note = body["sync_note"].as_str().unwrap();
+    assert!(
+        note.starts_with("Sync uncertain (REMOTE_UNREACHABLE):")
+            && note.contains("1 renamed")
+            && note.contains("1 forked journal(s) replaced"),
+        "{body:?}"
+    );
+    assert_eq!(
+        body["forked_journals"],
+        Json::Array(vec![Json::from(rel.as_str())])
+    );
+    assert!(
+        body["renamed"].as_array().unwrap().iter().any(|r| {
+            r["from"] == Json::from(forged.as_str()) && r["to"] == Json::from(key.as_str())
+        }),
+        "{body:?}"
+    );
+
+    // Now test contended retry: pause b at push.before after round 1 replaces a fork,
+    // advance origin from a so round 1 push is rejected, then confirm round 2 still reports the fork.
+    b.bead(["sync"]);
+    let (rel2, forged2) = forge_foreign_issue_key(&a, &b, &key);
+    create(&b, &["Offline work hitting contention", "--offline"]);
+    let gate = Gate::new(&sandbox, "diff-fork-retry");
+    let failpoints = format!("{};backoff@always=skip", gate.at("push.before"));
+    let (retried, met) = beside(
+        || {
+            b.cmd(["diff", "--sync", "--json"])
+                .failpoints(&failpoints)
+                .run()
+        },
+        |finished| {
+            gate.meet(finished, || {
+                create(&a, &["Concurrent remote push"]);
+                a.bead(["sync"]);
+            })
+        },
+    );
+    assert!(met.is_some(), "diff --sync never reached push.before");
+    retried.assert_ok();
+    let retry_body = parse_json(&retried.stdout).unwrap();
+    assert_eq!(
+        retry_body["forked_journals"],
+        Json::Array(vec![Json::from(rel2)])
+    );
+    assert!(
+        retry_body["renamed"].as_array().unwrap().iter().any(|r| {
+            r["from"] == Json::from(forged2.as_str()) && r["to"] == Json::from(key.as_str())
+        }),
+        "{retry_body:?}"
+    );
+}
+
+#[test]
+fn diff_epic_includes_incoming_dependency_changes_touching_subtree() {
+    let sandbox = crate::sandbox();
+    let a = machine(&sandbox, "a");
+    let epic = create(&a, &["Epic", "-t", "epic"]);
+    let child = create(&a, &["Child", "--parent", &epic]);
+    let outside = create(&a, &["Outside"]);
+
+    let baseline = a.bead(["diff", "--epic", &epic]).unwrap();
+    let cursor = baseline["cursor"].as_str().unwrap().to_owned();
+
+    a.bead(["dep", "add", &outside, &child]).unwrap();
+    a.bead(["dep", "remove", &outside, &child]).unwrap();
+
+    let delta = a
+        .bead(["diff", "--epic", &epic, "--since", &cursor])
+        .unwrap();
+    let ops: Vec<(&str, &str)> = delta["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| Some((e["issue"].as_str()?, e["op"].as_str()?)))
+        .collect();
+    assert_eq!(
+        ops,
+        [
+            (outside.as_str(), "dep_add"),
+            (outside.as_str(), "dep_remove")
+        ],
+        "{delta:?}"
+    );
+}
+
+#[test]
+fn diff_sync_since_ahead_cursor_reports_transport_error_instead_of_validation() {
+    let sandbox = crate::sandbox();
+    let a = rust_machine(&sandbox, "a");
+    let b = crate::rust_only(&sandbox, "b");
+    let key = create(&a, &["Shared"]);
+    a.bead(["sync"]);
+    b.bead(["sync"]);
+
+    b.bead(["comments", "add", &key, "peer event"]);
+    let cursor_b = b.bead(["prime"]).unwrap()["cursor"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let out = a
+        .cmd(["diff", "--sync", "--since", &cursor_b, "--json"])
+        .failpoints("fetch.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip")
+        .run();
+    assert_eq!(out.returncode(), 1, "{}", out.stdout);
+    assert_eq!(code(&out), "REMOTE_UNREACHABLE", "{}", out.stderr);
+    let err = parse_json(&out.stderr).unwrap();
+    assert_eq!(err["error"]["retryable"].as_bool(), Some(true), "{err:?}");
 }

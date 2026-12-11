@@ -193,4 +193,28 @@ fn redact_urls_in_text_strips_credentials_and_preserves_clean_text() {
     let clean =
         "actor codex:thr-1@aa000001 synced https://example.invalid/repo.git as bead@localhost";
     assert_eq!(redact_urls_in_text(clean), clean);
+
+    let ipv6_query = "fatal: unable to access \
+                      'https://[::1]:8443/repo.git?access_token=IPV6SECRET/': Connection refused";
+    let redacted = redact_urls_in_text(ipv6_query);
+    assert!(!redacted.contains("IPV6SECRET"), "{redacted}");
+    assert_eq!(
+        redacted,
+        "fatal: unable to access 'https://[::1]:8443/repo.git': Connection refused"
+    );
+
+    let ipv6_userinfo = "failed https://user:PASS@[2001:db8::1]:8443/repo.git?token=TOK and \
+         [https://[::1]:8443/repo.git?token=WRAPPED]:";
+    let redacted = redact_urls_in_text(ipv6_userinfo);
+    assert!(
+        !redacted.contains("PASS") && !redacted.contains("TOK") && !redacted.contains("WRAPPED"),
+        "{redacted}"
+    );
+    assert_eq!(
+        redacted,
+        "failed https://[2001:db8::1]:8443/repo.git and [https://[::1]:8443/repo.git]:"
+    );
+
+    let rejected = "! [remote rejected] refs/beads/journal -> refs/beads/journal";
+    assert_eq!(redact_urls_in_text(rejected), rejected);
 }

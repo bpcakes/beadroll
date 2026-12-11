@@ -1,5 +1,3 @@
-mod scope;
-
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 
@@ -12,7 +10,6 @@ use beadroll_core::snapshot::Snapshot;
 use beadroll_core::state::{Issue, Rename, State};
 use beadroll_store::{ViewError, load_journal, machine_aliases};
 
-use self::scope::epic_events;
 use super::history::logged;
 use super::recap::summary as event_summary;
 use super::sync::{ActiveWorkspace, sync_for_read};
@@ -55,6 +52,7 @@ pub(crate) fn diff(ctx: &Context<'_>, args: &DiffArgs) -> Result<Outcome, Failur
             renamed: synced.renamed,
             forked_journals: synced.forked_journals,
             integrity: synced.integrity,
+            fallback_error: synced.fallback_error,
         };
         (Some(info), synced.ws)
     } else {
@@ -84,6 +82,7 @@ struct DiffSync {
     renamed: Vec<Rename>,
     forked_journals: Vec<String>,
     integrity: usize,
+    fallback_error: Option<(Code, String)>,
 }
 
 struct DiffRequest<'a> {
@@ -110,13 +109,20 @@ fn build_diff_response(
         None => Window::All,
     };
     let recap = snapshot.recap(window);
-    if let Some(ids) = req.frontier {
-        check_cursor_known(ids, recap.placed_ids())?;
+    if let Some(ids) = req.frontier
+        && let Err(cursor_err) = check_cursor_known(ids, recap.placed_ids())
+    {
+        return Err(cursor_failure(cursor_err, req.sync.as_ref()));
     }
     let next_cursor = encode_cursor(recap.frontier());
     let aliases = machine_aliases(settings);
     let mut matched: Vec<&Event> = match epic_uid {
-        Some(uid) => epic_events(snapshot, uid, recap.event_ids()),
+        Some(uid) => snapshot
+            .epic_events(uid, recap.event_ids())
+            .map_err(ViewError::KeySpace)?
+            .into_iter()
+            .filter_map(|id| snapshot.event(id).map(|se| se.event()))
+            .collect(),
         None => recap.events().map(|se| se.event()).collect(),
     };
     let limit_mode = if req.frontier.is_some() {
@@ -226,6 +232,32 @@ pub(crate) fn check_cursor_known(frontier: &[EventId], placed: &[EventId]) -> Re
             )
             .into_value(),
     ))
+}
+
+fn cursor_failure(cursor_err: Failure, sync: Option<&DiffSync>) -> Failure {
+    match sync {
+        Some(DiffSync {
+            fallback_error: Some((code, safe_error)),
+            ..
+        }) => {
+            let mut err = Failure::new(
+                *code,
+                format!(
+                    "could not sync to resolve cursor ({}): {safe_error}",
+                    cursor_err.message
+                ),
+            );
+            if let Some(details) = cursor_err.details().cloned() {
+                err = err.with_details(details);
+            }
+            err
+        }
+        Some(_) => cursor_err.with_hint(
+            "sync succeeded, so the replica that produced this cursor may not have published yet; \
+             retry once it syncs",
+        ),
+        None => cursor_err,
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

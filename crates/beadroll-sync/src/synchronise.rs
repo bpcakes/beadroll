@@ -1,9 +1,8 @@
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::time::Duration;
 
-use beadroll_core::json::{self, Fields, Format, Value};
+use beadroll_core::json::{self, Format, Value};
 use beadroll_core::recap::encode_cursor;
-use beadroll_core::state::Rename;
 use beadroll_core::text::shell_quote;
 use beadroll_store::{
     Endpoint, Failpoints, FileMode, Fired, PublicationState, RemoteSource, Workspace, claim_files,
@@ -15,10 +14,13 @@ use crate::link::{Link, MergeProgress};
 use crate::tx::locked;
 
 pub(crate) use self::renamed::RenameBaseline;
+use self::report::ExchangeFacts;
+pub use self::report::{ExchangeOutcome, SyncAttempt, SyncFailureKind, SyncSideEffects, Synced};
 pub(crate) use self::round::Rebuild;
 use self::round::{AfterError, Outcome, sync_round};
 
 mod renamed;
+mod report;
 mod round;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -81,116 +83,27 @@ pub(crate) fn refused_attempt(link: &Link<'_>) -> Error {
     ))
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Synced {
-    pub pulled: i64,
-    pub pushed: i64,
-    pub attempts: u32,
-    pub tip: Option<String>,
-    pub remote: OsString,
-    pub ref_name: String,
-    pub sync_repo_rebuilt: Option<String>,
-    pub repacked: bool,
-    pub issues: usize,
-    pub renamed: Vec<Rename>,
-    pub forked_journals: Vec<String>,
-    pub confirmed: Vec<String>,
-    pub waiting_events: usize,
-    pub integrity: usize,
-    pub cursor: String,
-}
-
-impl From<Synced> for Value {
-    fn from(synced: Synced) -> Value {
-        Fields::new()
-            .with("pulled", synced.pulled)
-            .with("pushed", synced.pushed)
-            .with("attempts", i64::from(synced.attempts))
-            .with("tip", synced.tip)
-            .with("remote", synced.remote.to_string_lossy().into_owned())
-            .with("ref", synced.ref_name)
-            .with_some("sync_repo_rebuilt", synced.sync_repo_rebuilt)
-            .with_some("repacked", synced.repacked.then_some(true))
-            .with("issues", synced.issues as i64)
-            .with("renamed", synced.renamed)
-            .with("forked_journals", synced.forked_journals)
-            .with("confirmed", synced.confirmed)
-            .with("waiting_events", synced.waiting_events as i64)
-            .with("integrity", synced.integrity as i64)
-            .with("cursor", synced.cursor)
-            .into_value()
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum SyncFailureKind {
-    #[default]
-    BeforeMerge,
-    AfterMerge,
-    PushUncertain,
-}
-
-impl SyncFailureKind {
-    pub(crate) fn merge(self, other: Self) -> Self {
-        match (self, other) {
-            (Self::PushUncertain, _) | (_, Self::PushUncertain) => Self::PushUncertain,
-            (Self::AfterMerge, _) | (_, Self::AfterMerge) => Self::AfterMerge,
-            (Self::BeforeMerge, Self::BeforeMerge) => Self::BeforeMerge,
-        }
-    }
-}
-
-#[derive(Debug)]
-pub struct SyncAttempt {
-    pub outcome: Result<Synced, Error>,
-    pub adopted: Option<Workspace>,
-    pub failure_kind: SyncFailureKind,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ExchangeOutcome {
-    Synchronized,
-    MergedPushFailed { warning: String },
-    Unexchanged { warning: String },
-    Skipped,
-}
-
-impl ExchangeOutcome {
-    pub fn warning(&self) -> Option<&str> {
-        match self {
-            Self::MergedPushFailed { warning } | Self::Unexchanged { warning } => {
-                Some(warning.as_str())
-            }
-            Self::Synchronized | Self::Skipped => None,
-        }
-    }
-
-    pub fn into_warning(self) -> Option<String> {
-        match self {
-            Self::MergedPushFailed { warning } | Self::Unexchanged { warning } => Some(warning),
-            Self::Synchronized | Self::Skipped => None,
-        }
-    }
-
-    pub fn merged_remote(&self) -> bool {
-        matches!(self, Self::Synchronized | Self::MergedPushFailed { .. })
-    }
-}
-
 struct ExchangeResult {
     outcome: Result<Option<Synced>, Error>,
     adopted: Option<Workspace>,
     progress: MergeProgress,
     failure_kind: SyncFailureKind,
+    side_effects: SyncSideEffects,
 }
 
 impl ExchangeResult {
-    fn err(error: Error, progress: MergeProgress, failure_kind: SyncFailureKind) -> Self {
+    fn err(
+        error: Error,
+        progress: MergeProgress,
+        failure_kind: SyncFailureKind,
+        side_effects: SyncSideEffects,
+    ) -> Self {
         Self {
             outcome: Err(error),
             adopted: None,
             progress,
             failure_kind,
+            side_effects,
         }
     }
 }
@@ -208,6 +121,7 @@ pub fn synchronise_into(ws: &Workspace, remote: &Endpoint) -> SyncAttempt {
         outcome,
         adopted: result.adopted,
         failure_kind: result.failure_kind,
+        side_effects: result.side_effects,
     }
 }
 
@@ -219,54 +133,65 @@ fn exchange(ws: &Workspace, remote: &Endpoint, sync_report: SyncReport) -> Excha
                 error,
                 MergeProgress::Untouched,
                 SyncFailureKind::BeforeMerge,
+                SyncSideEffects::default(),
             );
         }
     };
     let mut baseline = RenameBaseline::for_report(sync_report);
+    let mut facts = ExchangeFacts::default();
     let mut pulled = 0;
     let mut progress = MergeProgress::Untouched;
     let mut failure_kind = SyncFailureKind::BeforeMerge;
     let mut rebuild = Rebuild::Available;
     let mut rounds = 1..=ROUNDS;
+    let fail = |error: Error,
+                progress: MergeProgress,
+                failure_kind: SyncFailureKind,
+                facts: &ExchangeFacts,
+                baseline: &RenameBaseline| {
+        ExchangeResult::err(
+            error,
+            progress,
+            failure_kind,
+            facts.side_effects(baseline, progress),
+        )
+    };
     let (attempts, published) = loop {
         let Some(attempt) = rounds.next() else {
-            return ExchangeResult::err(
-                Error::SyncConflict(format!(
-                    "the remote journal kept moving; run sync again{}",
-                    conflict_detail(&link)
-                )),
-                progress,
-                failure_kind,
-            );
+            let error = Error::SyncConflict(format!(
+                "the remote journal kept moving; run sync again{}",
+                conflict_detail(&link)
+            ));
+            return fail(error, progress, failure_kind, &facts, &baseline);
         };
         let round = sync_round(ws, &mut link, &mut baseline);
         pulled += round.pulled;
         progress = progress.merge(round.progress);
         failure_kind = failure_kind.merge(round.failure_kind);
+        facts.extend_forks(round.forks);
         match round.outcome {
             Ok(Outcome::Published(published)) => break (attempt, published),
             Ok(Outcome::Contended(state)) => {
+                facts.keep_for_retry(ws, &mut baseline, attempt, ROUNDS, Some(state));
                 if attempt < ROUNDS {
-                    baseline.on_retry(ws, Some(state.into_value()));
                     pause(attempt, &ws.settings.failpoints);
                 }
             }
             Err(error) => match rebuild.after_error(attempt, &error) {
                 AfterError::Rebuild => {
                     if let Err(rebuild_err) = locked(ws, || link.rebuild()) {
-                        return ExchangeResult::err(rebuild_err, progress, failure_kind);
+                        facts.record_state_opt(round.unwritten);
+                        return fail(rebuild_err, progress, failure_kind, &facts, &baseline);
                     }
-                    if attempt < ROUNDS {
-                        baseline.on_retry(ws, round.unwritten.map(|kept| kept.into_value()));
-                    }
+                    facts.keep_for_retry(ws, &mut baseline, attempt, ROUNDS, round.unwritten);
                 }
                 AfterError::ConsiderAdoption => {
-                    drop(round.unwritten);
+                    facts.record_state_opt(round.unwritten);
                     let adopted = match adopt_published(ws, remote, &error) {
                         Ok(Some(adopted)) => adopted,
-                        Ok(None) => return ExchangeResult::err(error, progress, failure_kind),
+                        Ok(None) => return fail(error, progress, failure_kind, &facts, &baseline),
                         Err(adopt_err) => {
-                            return ExchangeResult::err(adopt_err, progress, failure_kind);
+                            return fail(adopt_err, progress, failure_kind, &facts, &baseline);
                         }
                     };
                     let inner = exchange(&adopted, remote, sync_report);
@@ -275,9 +200,13 @@ fn exchange(ws: &Workspace, remote: &Endpoint, sync_report: SyncReport) -> Excha
                         adopted: inner.adopted.or(Some(adopted)),
                         progress: progress.merge(inner.progress),
                         failure_kind: failure_kind.merge(inner.failure_kind),
+                        side_effects: inner.side_effects,
                     };
                 }
-                AfterError::Stop => return ExchangeResult::err(error, progress, failure_kind),
+                AfterError::Stop => {
+                    facts.record_state_opt(round.unwritten);
+                    return fail(error, progress, failure_kind, &facts, &baseline);
+                }
             },
         }
     };
@@ -291,6 +220,7 @@ fn exchange(ws: &Workspace, remote: &Endpoint, sync_report: SyncReport) -> Excha
             pulled,
             attempts,
             published,
+            facts,
         },
     )
 }
@@ -300,6 +230,7 @@ struct CompletedExchange {
     pulled: i64,
     attempts: u32,
     published: round::Published,
+    facts: ExchangeFacts,
 }
 
 fn finish_exchange(
@@ -314,6 +245,7 @@ fn finish_exchange(
         pulled,
         attempts,
         published,
+        facts,
     } = done;
     ws.settings.failpoints.hit("sync.after-round");
     let mut values = Vec::new();
@@ -329,6 +261,7 @@ fn finish_exchange(
             adopted: None,
             progress: MergeProgress::Merged,
             failure_kind: SyncFailureKind::BeforeMerge,
+            side_effects: SyncSideEffects::default(),
         };
     }
     let state = published.state.state();
@@ -344,7 +277,7 @@ fn finish_exchange(
             repacked: published.repacked,
             issues: state.issues().count(),
             renamed: baseline.renamed(state),
-            forked_journals: published.forks,
+            forked_journals: facts.forks,
             confirmed: published.confirmed,
             waiting_events: state.pending().len(),
             integrity: state.integrity().len(),
@@ -353,6 +286,7 @@ fn finish_exchange(
         adopted: None,
         progress: MergeProgress::Merged,
         failure_kind: SyncFailureKind::BeforeMerge,
+        side_effects: SyncSideEffects::default(),
     }
 }
 

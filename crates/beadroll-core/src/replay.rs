@@ -1,7 +1,9 @@
 mod apply;
 mod batch;
+mod epic;
 
 pub(crate) use batch::Batch;
+pub(crate) use epic::{StepObserver, StepStage, epic_events};
 
 use std::collections::{HashMap, HashSet};
 
@@ -25,11 +27,16 @@ pub(crate) enum Contents {
 }
 
 pub fn replay(journal: Journal) -> Result<State, KeySpace> {
-    Ok(replay_with(journal, Event::take_rest)?.0)
+    Ok(replay_with(journal, Event::take_rest, &mut ())?.0)
 }
 
 pub(crate) fn replay_snapshot(journal: &Journal) -> Result<State, KeySpace> {
-    Ok(replay_with(journal.clone(), |event| Box::new(event.rest().clone()))?.0)
+    Ok(replay_with(
+        journal.clone(),
+        |event| Box::new(event.rest().clone()),
+        &mut (),
+    )?
+    .0)
 }
 
 pub(crate) struct Replayed {
@@ -43,12 +50,13 @@ struct Takeovers {
 }
 
 pub(crate) fn replayed(journal: Journal) -> Result<(State, Replayed), KeySpace> {
-    replay_with(journal, Event::take_rest)
+    replay_with(journal, Event::take_rest, &mut ())
 }
 
-fn replay_with(
+fn replay_with<O: StepObserver>(
     mut journal: Journal,
     operation: fn(&mut Event) -> Box<Rest>,
+    observer: &mut O,
 ) -> Result<(State, Replayed), KeySpace> {
     let mut order = Order::of(journal.settled_view());
     let placed_heads = crate::recap::frontier_indices(journal.settled_view(), &order.ordered);
@@ -103,6 +111,7 @@ fn replay_with(
             &mut applying,
             &inert,
             &takeovers.superseded,
+            observer,
         )?;
         let Some((initial, events)) = &saved else {
             break takeovers;
@@ -128,6 +137,7 @@ fn replay_with(
         if !refused {
             break takeovers;
         }
+        observer.reset();
         batch = Batch::new(initial.clone());
         applying = events.clone();
     };
@@ -298,36 +308,61 @@ fn settle_takeovers(
     }
 }
 
-fn apply_all(
+pub(super) struct ApplyStep<'a> {
+    pub(super) k: &'a Knowledge,
+    pub(super) at: usize,
+    pub(super) event: &'a Rest,
+    pub(super) inert: Option<&'a String>,
+    pub(super) superseded: &'a HashSet<EventId>,
+    pub(super) names: &'a Names,
+}
+
+fn apply_all<O: StepObserver>(
     batch: &mut Batch,
     k: &Knowledge,
     ordered: &[usize],
     applying: &mut [Option<Box<Rest>>],
     inert: &HashMap<usize, String>,
     superseded: &HashSet<EventId>,
+    observer: &mut O,
 ) -> Result<(), KeySpace> {
     let names = Names::default();
     for &at in ordered {
         let Some(event) = applying.get_mut(at).and_then(Option::take) else {
             continue;
         };
-        batch.apply(k, at, &event, inert.get(&at), superseded, &names)?;
+        batch.apply_observed(
+            ApplyStep {
+                k,
+                at,
+                event: &event,
+                inert: inert.get(&at),
+                superseded,
+                names: &names,
+            },
+            observer,
+        )?;
     }
     Ok(())
 }
 
-fn apply_one(
+fn apply_one<O: StepObserver>(
     st: &mut State,
-    k: &Knowledge,
-    at: usize,
-    event: &Rest,
-    inert: Option<&String>,
-    superseded: &HashSet<EventId>,
-    names: &Names,
+    step: ApplyStep<'_>,
+    observer: &mut O,
 ) -> Result<(), KeySpace> {
+    let ApplyStep {
+        k,
+        at,
+        event,
+        inert,
+        superseded,
+        names,
+    } = step;
     let Some((&id, trace)) = k.events.get_index(at) else {
         return Ok(());
     };
+    observer.on_step(st, id, event, StepStage::Before);
     let uid = event.issue.as_ref();
     if let Some(reason) = inert {
         if !reason.is_empty() {
@@ -339,6 +374,7 @@ fn apply_one(
                 origin: None,
             });
         }
+        observer.on_step(st, id, event, StepStage::AfterIgnored);
         return Ok(());
     }
     let actor = trace.actor();
@@ -378,6 +414,12 @@ fn apply_one(
             issue.where_ = Some(std::sync::Arc::clone(place));
         }
     }
+    let stage = if applied || matches!(event.op, Op::Create(_)) {
+        StepStage::AfterApplied
+    } else {
+        StepStage::AfterIgnored
+    };
+    observer.on_step(st, id, event, stage);
     Ok(())
 }
 

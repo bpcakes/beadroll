@@ -159,3 +159,41 @@ fn prime_sync_and_diff_sync_distinguish_uncertain_push_from_skipped_sync() {
     b.bead(["sync"]);
     assert_eq!(b.show(&second)["id"].as_str(), Some(second.as_str()));
 }
+
+#[test]
+fn prime_sync_and_diff_sync_redact_split_rewrite_config_errors() {
+    let sandbox = crate::sandbox();
+    let a = rust_machine(&sandbox, "a");
+    create(&a, &["Local issue"]);
+    let coord = "https://coord.invalid/org/repo.git";
+
+    for cmd in [
+        ["prime", "--sync", "--remote", coord, "--json"],
+        ["diff", "--sync", "--remote", coord, "--json"],
+    ] {
+        let out = a
+            .cmd(cmd)
+            .env("GIT_CONFIG_COUNT", "2")
+            .env(
+                "GIT_CONFIG_KEY_0",
+                "url.https://fetchuser:FETCHSECRET@fetch.invalid/org/repo.git?token=FETCHTOK.insteadOf",
+            )
+            .env("GIT_CONFIG_VALUE_0", coord)
+            .env(
+                "GIT_CONFIG_KEY_1",
+                "url.https://pushuser:PUSHSECRET@push.invalid/org/repo.git?token=PUSHTOK.pushInsteadOf",
+            )
+            .env("GIT_CONFIG_VALUE_1", coord)
+            .run();
+        assert_eq!(out.returncode(), 1, "{}", out.stdout);
+        assert_eq!(code(&out), "CONFIG", "{}", out.stderr);
+        for secret in ["FETCHSECRET", "FETCHTOK", "PUSHSECRET", "PUSHTOK"] {
+            assert!(
+                !out.stdout.contains(secret) && !out.stderr.contains(secret),
+                "{cmd:?} leaked {secret}: stdout={} stderr={}",
+                out.stdout,
+                out.stderr
+            );
+        }
+    }
+}

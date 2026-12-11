@@ -64,17 +64,26 @@ pub fn redact_urls_in_text(text: &str) -> String {
 }
 
 fn is_url_delimiter(ch: char) -> bool {
-    ch.is_whitespace()
-        || matches!(
-            ch,
-            '\'' | '"' | '`' | '<' | '>' | '(' | ')' | '[' | ']' | ',' | ';'
-        )
+    ch.is_whitespace() || matches!(ch, '\'' | '"' | '`' | '<' | '>' | '(' | ')' | ',' | ';')
 }
 
 fn push_redacted_token(out: &mut String, token: &str) {
-    let (core, suffix) = match token.strip_suffix(':') {
+    let (rest, colon) = match token.strip_suffix(':') {
         Some(stripped) => (stripped, ":"),
         None => (token, ""),
+    };
+    let (prefix, rest) = match rest.strip_prefix('[') {
+        Some(stripped) => ("[", stripped),
+        None => ("", rest),
+    };
+    let open = rest.bytes().filter(|b| *b == b'[').count();
+    let close = rest.bytes().filter(|b| *b == b']').count();
+    let (core, close_bracket) = if close > open
+        && let Some(stripped) = rest.strip_suffix(']')
+    {
+        (stripped, "]")
+    } else {
+        (rest, "")
     };
     let looks_like_remote = core.contains("://")
         || has_scheme_single_slash(core)
@@ -88,13 +97,17 @@ fn push_redacted_token(out: &mut String, token: &str) {
     }
     match safe_display_remote(OsStr::new(core)) {
         Some(safe) if safe.redaction == Redaction::Omitted => {
+            out.push_str(prefix);
             out.push_str(&String::from_utf8_lossy(&safe.bytes));
-            out.push_str(suffix);
+            out.push_str(close_bracket);
+            out.push_str(colon);
         }
         Some(_) => out.push_str(token),
         None => {
+            out.push_str(prefix);
             out.push_str("<remote>");
-            out.push_str(suffix);
+            out.push_str(close_bracket);
+            out.push_str(colon);
         }
     }
 }

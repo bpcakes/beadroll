@@ -1,3 +1,5 @@
+use beadroll_test_support::code;
+
 use super::super::fixtures::{create, machine};
 
 #[test]
@@ -99,5 +101,48 @@ fn log_by_matches_actor_components_exactly_case_insensitively() {
         let entries = rows.as_array().unwrap();
         assert_eq!(entries.len(), 1, "--by {filter}: {entries:?}");
         assert_eq!(entries[0]["thread"].as_str(), Some("thr-1"));
+    }
+}
+
+#[test]
+fn log_parses_timestamp_cutoffs_and_matches_canonical_actor_labels() {
+    let sandbox = crate::sandbox();
+    let a = machine(&sandbox, "a");
+    let key = create(&a, &["Log target"]);
+    a.bead(["comments", "add", &key, "noted"]);
+
+    let actor = a.bead(["prime"]).unwrap()["actor"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let by_canonical = a.bead(["log", &key, "--by", &actor]).unwrap();
+    let rows = by_canonical.as_array().unwrap();
+    assert!(!rows.is_empty(), "canonical actor {actor} should match");
+
+    let last = rows.last().unwrap();
+    let at = last["at"].as_str().unwrap();
+    let whole_second = format!("{}Z", &at[..19]);
+    let at_whole = a.bead(["log", &key, "--since", &whole_second]).unwrap();
+    assert!(
+        at_whole
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["event"] == last["event"]),
+        "whole-second cutoff {whole_second} must include subsecond event {at}"
+    );
+    let bad_since = a.run(["log", "--since", "not-a-timestamp", "--json"]);
+    assert_eq!(code(&bad_since), "VALIDATION");
+}
+
+#[test]
+fn log_rejects_empty_op_selection() {
+    let sandbox = crate::sandbox();
+    let a = machine(&sandbox, "a");
+    create(&a, &["Op filter target"]);
+
+    for raw in [",", "", " , "] {
+        let out = a.run(["log", "--op", raw, "--json"]);
+        assert_eq!(code(&out), "VALIDATION", "--op {raw:?}: {}", out.stdout);
     }
 }

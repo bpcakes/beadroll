@@ -129,11 +129,11 @@ fn one_repository(ws: &Workspace, env: &Env, remote: &Endpoint) -> Result<(), Er
     if place(&fetched) == place(&pushed) {
         return Ok(());
     }
-    let shown = |url: &OsStr| url.to_string_lossy().into_owned();
-    let named = remote
-        .name
-        .as_deref()
-        .map_or_else(|| shown(&remote.url), shown);
+    let shown = beadroll_git::display_remote_text;
+    let named = remote.name.as_deref().map_or_else(
+        || shown(&remote.url),
+        |name| name.to_string_lossy().into_owned(),
+    );
     Err(Error::Store(beadroll_store::Error::Config(format!(
         "{named} fetches from {} and pushes to {} (a url.*.pushInsteadOf rule): bead reads back \
          what it publishes, so it needs one repository: set remote.{named}.pushurl, or drop the rule",

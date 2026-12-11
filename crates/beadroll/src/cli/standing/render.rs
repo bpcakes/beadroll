@@ -136,7 +136,7 @@ pub(super) fn branch_match_line(branch: &str, matches: &[BranchMatch]) -> String
     format!(
         "On branch {}: matches {}.",
         visible(branch),
-        listed(names, "bead show")
+        listed(names, "bead prime --json")
     )
 }
 

@@ -100,6 +100,7 @@ struct LogFilters {
 }
 
 pub(crate) fn log(ctx: &Context<'_>, args: &LogArgs) -> Result<Outcome, Failure> {
+    let ops = parse_log_ops(&args.op)?;
     let filters = LogFilters {
         target: parse_log_target(args)?,
         since: parse_log_since(args.since.as_deref())?,
@@ -109,10 +110,7 @@ pub(crate) fn log(ctx: &Context<'_>, args: &LogArgs) -> Result<Outcome, Failure>
             .map(text)
             .transpose()?
             .map(|s| s.to_lowercase()),
-        ops: split_args(&args.op)
-            .iter()
-            .map(|item| text(item))
-            .collect::<Result<Vec<_>, _>>()?,
+        ops,
     };
     let aliases = machine_aliases(&ctx.ws.settings);
     if args.detail == LogDetail::Compact && !matches!(filters.since, LogSince::Cursor(_)) {
@@ -222,6 +220,23 @@ fn parse_log_since(raw: Option<&OsStr>) -> Result<LogSince, Failure> {
         )
     })?;
     Ok(LogSince::AfterNanos(nanos))
+}
+
+fn parse_log_ops(raw: &[OsString]) -> Result<Vec<String>, Failure> {
+    if raw.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ops: Vec<String> = split_args(raw)
+        .iter()
+        .map(|item| text(item))
+        .collect::<Result<_, _>>()?;
+    if ops.is_empty() {
+        return Err(Failure::new(
+            Code::Validation,
+            "--op needs at least one operation name, such as create,comment,close",
+        ));
+    }
+    Ok(ops)
 }
 
 fn parse_log_target(args: &LogArgs) -> Result<Option<super::IssueRef>, Failure> {

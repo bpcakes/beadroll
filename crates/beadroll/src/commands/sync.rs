@@ -38,6 +38,7 @@ pub(crate) struct ReadSync<'a> {
     pub(crate) renamed: Vec<Rename>,
     pub(crate) forked_journals: Vec<String>,
     pub(crate) integrity: usize,
+    pub(crate) fallback_error: Option<(Code, String)>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -61,6 +62,10 @@ pub(crate) fn sync_for_read<'a>(
             renamed: Vec::new(),
             forked_journals: Vec::new(),
             integrity: 0,
+            fallback_error: Some((
+                Code::NoRemote,
+                "no coordination remote configured".to_owned(),
+            )),
         });
     };
     let attempt = synchronise_into(ws, &endpoint);
@@ -71,7 +76,8 @@ pub(crate) fn sync_for_read<'a>(
     match attempt.outcome {
         Ok(synced) => {
             let note = format_read_sync_note(&synced);
-            let details = sync_detail_lines(&synced);
+            let details =
+                sync_detail_lines(&synced.renamed, &synced.forked_journals, synced.integrity);
             Ok(ReadSync {
                 ws: active,
                 note,
@@ -79,31 +85,44 @@ pub(crate) fn sync_for_read<'a>(
                 renamed: synced.renamed,
                 forked_journals: synced.forked_journals,
                 integrity: synced.integrity,
+                fallback_error: None,
             })
         }
         Err(error) if is_fallback_sync_error(error.code()) => {
             let safe_error = redact_urls_in_text(&error.to_string());
-            let code = error.code().as_str();
-            let note = match attempt.failure_kind {
+            let code = error.code();
+            let side = attempt.side_effects;
+            let mut note = match attempt.failure_kind {
                 SyncFailureKind::PushUncertain => format!(
-                    "Sync uncertain ({code}): {safe_error}; push may have reached the remote, \
-                     showing local state"
+                    "Sync uncertain ({}): {safe_error}; push may have reached the remote, \
+                     showing local state",
+                    code.as_str()
                 ),
                 SyncFailureKind::AfterMerge => format!(
-                    "Sync incomplete ({code}): {safe_error}; pulled changes merged locally, push \
-                     did not complete"
+                    "Sync incomplete ({}): {safe_error}; pulled changes merged locally, push \
+                     did not complete",
+                    code.as_str()
                 ),
-                SyncFailureKind::BeforeMerge => {
-                    format!("Sync skipped ({code}): {safe_error}; showing local state")
-                }
+                SyncFailureKind::BeforeMerge => format!(
+                    "Sync skipped ({}): {safe_error}; showing local state",
+                    code.as_str()
+                ),
             };
+            append_side_effect_counts(
+                &mut note,
+                &side.renamed,
+                &side.forked_journals,
+                side.integrity,
+            );
+            let details = sync_detail_lines(&side.renamed, &side.forked_journals, side.integrity);
             Ok(ReadSync {
                 ws: active,
                 note,
-                details: Vec::new(),
-                renamed: Vec::new(),
-                forked_journals: Vec::new(),
-                integrity: 0,
+                details,
+                renamed: side.renamed,
+                forked_journals: side.forked_journals,
+                integrity: side.integrity,
+                fallback_error: Some((code, safe_error)),
             })
         }
         Err(error) => Err(error.into()),
@@ -115,39 +134,56 @@ fn format_read_sync_note(synced: &Synced) -> String {
         "Synced: pulled {}, pushed {} event(s)",
         synced.pulled, synced.pushed
     );
-    if !synced.renamed.is_empty() {
-        note.push_str(&format!(", {} renamed", synced.renamed.len()));
-    }
-    if !synced.forked_journals.is_empty() {
-        note.push_str(&format!(
-            ", {} forked journal(s) replaced",
-            synced.forked_journals.len()
-        ));
-    }
-    if synced.integrity > 0 {
-        note.push_str(&format!(", {} integrity problem(s)", synced.integrity));
-    }
+    append_side_effect_counts(
+        &mut note,
+        &synced.renamed,
+        &synced.forked_journals,
+        synced.integrity,
+    );
     note
 }
 
-fn sync_detail_lines(synced: &Synced) -> Vec<String> {
-    let mut lines = Vec::new();
-    for renamed in &synced.renamed {
-        lines.push(format!(
-            "  renamed {} -> {} (created on machine {})",
-            renamed.from, renamed.to, renamed.replica
+fn append_side_effect_counts(
+    note: &mut String,
+    renamed: &[Rename],
+    forked_journals: &[String],
+    integrity: usize,
+) {
+    if !renamed.is_empty() {
+        note.push_str(&format!(", {} renamed", renamed.len()));
+    }
+    if !forked_journals.is_empty() {
+        note.push_str(&format!(
+            ", {} forked journal(s) replaced",
+            forked_journals.len()
         ));
     }
-    for path in &synced.forked_journals {
+    if integrity > 0 {
+        note.push_str(&format!(", {integrity} integrity problem(s)"));
+    }
+}
+
+fn sync_detail_lines(
+    renamed: &[Rename],
+    forked_journals: &[String],
+    integrity: usize,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    for item in renamed {
+        lines.push(format!(
+            "  renamed {} -> {} (created on machine {})",
+            item.from, item.to, item.replica
+        ));
+    }
+    for path in forked_journals {
         lines.push(format!(
             "  ! {path} differed from the published copy; ours was kept beside it and the \
              published copy used"
         ));
     }
-    if synced.integrity > 0 {
+    if integrity > 0 {
         lines.push(format!(
-            "  ! {} integrity problem(s); see `bead info`",
-            synced.integrity
+            "  ! {integrity} integrity problem(s); see `bead info`"
         ));
     }
     lines
@@ -189,7 +225,11 @@ pub(crate) fn sync(
         synced.pulled,
         synced.pushed
     )];
-    lines.extend(sync_detail_lines(&synced));
+    lines.extend(sync_detail_lines(
+        &synced.renamed,
+        &synced.forked_journals,
+        synced.integrity,
+    ));
     Ok(Outcome::new(synced, lines).in_workspace(attempt.adopted))
 }
 
