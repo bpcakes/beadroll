@@ -370,3 +370,42 @@ fn recursive_close_emits_structured_claimed_by_other_details() {
         assert!(item["owner"].as_str().is_some(), "{item:?}");
     }
 }
+
+#[test]
+fn schema_claim_declares_context_projection_variant() {
+    let sandbox = crate::sandbox();
+    let a = machine(&sandbox, "schema-claim");
+    let claim_schema = a.bead(["schema", "claim"]).unwrap();
+    let target = &claim_schema["commands"][0]["project_target"];
+    assert_eq!(target["kind"].as_str(), Some("root"), "{target:?}");
+    let default_fields: Vec<&str> = target["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Json::as_str)
+        .collect();
+    assert_eq!(default_fields, beadroll_core::view::Detail::FIELD_NAMES);
+
+    let variants = target["variants"].as_array().expect("claim variants");
+    assert_eq!(variants.len(), 1, "{target:?}");
+    assert_eq!(variants[0]["when"].as_str(), Some("context"));
+    assert_eq!(variants[0]["kind"].as_str(), Some("root"));
+    let ctx_fields: Vec<&str> = variants[0]["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Json::as_str)
+        .collect();
+    assert!(
+        ctx_fields.contains(&"issue") && ctx_fields.contains(&"ancestors"),
+        "{ctx_fields:?}"
+    );
+
+    let show_schema = a.bead(["schema", "show"]).unwrap();
+    assert!(
+        show_schema["commands"][0]["project_target"]
+            .get("variants")
+            .is_none(),
+        "commands without mode-specific fields omit variants: {show_schema:?}"
+    );
+}

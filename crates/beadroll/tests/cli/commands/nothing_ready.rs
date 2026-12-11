@@ -1,6 +1,6 @@
 use beadroll_test_support::{Json, Machine, Sandbox, json};
 
-use super::fixtures::{linked_record as issue, machine, ok};
+use super::fixtures::{create, linked_record as issue, machine, ok};
 
 const PLAIN: &str = "Nothing is ready";
 
@@ -233,4 +233,48 @@ fn a_limit_that_leaves_every_ready_issue_out_is_not_answered_with_why_nothing_is
             "{limit}"
         );
     }
+}
+
+#[test]
+fn uncontested_explains_contested_epic_exclusion_for_ready_and_claim_next() {
+    let sandbox = crate::sandbox();
+    let b = machine(&sandbox, "b");
+    let epic = create(&b, &["Contested epic", "--type", "epic"]);
+    let peer_task = create(&b, &["Peer task", "--parent", &epic]);
+    let sib_task = create(&b, &["Sibling task", "--parent", &epic]);
+    let _grand = create(&b, &["Grandchild task", "--parent", &sib_task]);
+    b.bead(["claim", &peer_task]);
+
+    let c = Machine::new(&sandbox, "c");
+    c.bead(["sync"]);
+    let uncontested_json = c.bead(["ready", &epic, "--uncontested"]).unwrap();
+    assert!(
+        uncontested_json.as_array().unwrap().is_empty(),
+        "epic, sibling, and grandchild must all be excluded under --uncontested: {uncontested_json:?}"
+    );
+
+    let ready_human = c.run(["ready", &epic, "--uncontested"]);
+    ready_human.assert_ok();
+    assert!(
+        ready_human
+            .stdout
+            .contains("in contested epics (--uncontested)"),
+        "ready --uncontested must explain contested exclusion: {}",
+        ready_human.stdout
+    );
+    assert!(
+        !ready_human.stdout.contains("not open or disputed"),
+        "contested open tasks must not be labeled not open or disputed: {}",
+        ready_human.stdout
+    );
+
+    let next_human = c.run(["claim", "--next", &epic, "--uncontested"]);
+    next_human.assert_ok();
+    assert!(
+        next_human
+            .stdout
+            .contains("in contested epics (--uncontested)"),
+        "claim --next --uncontested must explain contested exclusion: {}",
+        next_human.stdout
+    );
 }

@@ -1,10 +1,12 @@
 mod queries;
 
 use beadroll_core::event::{ESTIMATE_MAX, ESTIMATE_MIN};
+use beadroll_core::query::SortOrder;
 
 use super::{ArgSpec, Nargs, flag, opt, positional};
 pub(super) use queries::{
-    COMMENTS, DEP, HELP, LIST, LOG, MACHINES, READY, RECAP, SCHEMA, SEARCH, SHOW, SYNC,
+    BLOCKED, COMMENTS, CONTEXT, DEP, HELP, LIST, LOG, MACHINES, READY, RECAP, SCHEMA, SEARCH, SHOW,
+    STATS, SYNC, TREE,
 };
 
 const OFFLINE_LOCAL: ArgSpec = flag(&["--offline"], "offline")
@@ -29,6 +31,19 @@ const FIELDS: ArgSpec = opt(&["--fields"], "fields")
     .metavar("FIELDS")
     .help("keep only these JSON fields (repeat or use commas)")
     .presentation();
+const SORT: ArgSpec = opt(&["--sort"], "sort")
+    .choices(&SortOrder::NAMES)
+    .metavar("ORDER")
+    .help("priority (default), leverage, epic-finish, or recent");
+const MAX_PRIORITY: ArgSpec = opt(&["--max-priority"], "max_priority")
+    .metavar("P")
+    .help("at most this priority (0 is highest; 2 means P0-P2)");
+const EXCLUDE_LABEL: ArgSpec = opt(&["--exclude-label"], "exclude_label")
+    .append()
+    .metavar("LABEL")
+    .help("skip issues with any of these labels (repeat or use commas)");
+const UNCONTESTED: ArgSpec = flag(&["--uncontested"], "uncontested")
+    .help("skip epics where someone else holds an open issue");
 
 macro_rules! content_flags {
     () => {
@@ -168,6 +183,38 @@ pub(super) const CLAIM: &[ArgSpec] = &[
     flag(&["--next"], "next")
         .help("claim the first issue `bead ready [ID]` would list, judged on what the remote has now, and print it in full")
         .signed_when_given(),
+    opt(&["-t", "--type"], "type")
+        .append()
+        .requires("next")
+        .help("with --next: only these types (repeat it or use commas)")
+        .signed_when_given(),
+    opt(&["-l", "--label"], "label")
+        .append()
+        .requires("next")
+        .help("with --next: only issues with all these labels (repeat it or use commas)")
+        .signed_when_given(),
+    EXCLUDE_LABEL.requires("next").signed_when_given(),
+    opt(&["-p", "--priority"], "priority")
+        .requires("next")
+        .help("with --next: only this priority, 0 to 4")
+        .signed_when_given(),
+    MAX_PRIORITY.requires("next").signed_when_given(),
+    opt(&["--assignee"], "assignee")
+        .requires("next")
+        .help("with --next: only issues assigned to ASSIGNEE")
+        .signed_when_given(),
+    opt(&["--parent"], "parent")
+        .once()
+        .issue_ref()
+        .requires("next")
+        .metavar("ID")
+        .help("with --next: only ID's direct children")
+        .signed_when_given(),
+    SORT.requires("next").signed_when_given(),
+    UNCONTESTED.requires("next").signed_when_given(),
+    flag(&["--context"], "context")
+        .help("return the full context bundle (ancestors, predecessors, dependents, git)")
+        .presentation(),
     FIELDS,
     BY_UID,
     OFFLINE_COORDINATED,

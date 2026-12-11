@@ -300,3 +300,32 @@ fn corrupt_accepted_attempt_is_unresolved_and_not_retryable() {
         "corrupt accepted attempt must not prescribe bead sync retry: {err_json:?}"
     );
 }
+
+#[test]
+fn claim_next_retry_with_context_or_fields_recognizes_accepted_claim() {
+    let sandbox = crate::sandbox();
+    let a = machine(&sandbox, "a");
+    let first = create(&a, &["First ready", "-p", "0"]);
+    let _second = create(&a, &["Second ready", "-p", "1"]);
+    a.bead(["sync"]);
+
+    let crashed = crashing_after_push(&a, &["claim", "--next", "--json"]).run();
+    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
+
+    let retried = a
+        .bead(["claim", "--next", "--context", "--fields", "issue"])
+        .unwrap();
+    assert_eq!(
+        retried["issue"]["id"].as_str(),
+        Some(first.as_str()),
+        "retry with output flags must recognize the accepted claim: {retried:?}"
+    );
+    let claims = a.bead(["claims"]).unwrap();
+    let held = claims["claims"].as_array().unwrap();
+    assert_eq!(
+        held.len(),
+        1,
+        "output flags on retry must not claim a second issue: {held:?}"
+    );
+    assert_eq!(held[0]["id"].as_str(), Some(first.as_str()));
+}

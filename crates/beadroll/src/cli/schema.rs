@@ -7,7 +7,9 @@ use beadroll_core::json::{Fields, Value};
 use super::layout::lay_out;
 use super::parse::{GLOBAL, default_json};
 use super::spec::{Action, ArgRole, ArgSpec, ArgValue, COMMANDS, CommandSpec, Nargs, Scope, find};
-use crate::commands::{Failure, Line, Outcome, ProjectTarget, ProjectionSpec, Tone, VERSION};
+use crate::commands::{
+    Failure, Line, Outcome, ProjectTarget, ProjectionSpec, ProjectionVariant, Tone, VERSION,
+};
 
 pub(crate) fn run(command_name: Option<&OsStr>) -> Result<Outcome, Failure> {
     let commands: Vec<&CommandSpec> = match command_name.filter(|n| !n.is_empty()) {
@@ -93,22 +95,48 @@ fn command_schema(spec: &CommandSpec) -> Value {
 }
 
 fn project_target_schema(spec: ProjectionSpec) -> Value {
-    let fields: Vec<&str> = spec
-        .fields
+    let variants: Vec<Value> = spec
+        .variants
         .iter()
-        .flat_map(|group| group.iter().copied())
+        .copied()
+        .map(projection_variant_schema)
         .collect();
-    match spec.target {
-        ProjectTarget::Root => Fields::new()
-            .with("kind", "root")
-            .with("fields", fields)
-            .into_value(),
+    projection_fields(spec.target, spec.fields)
+        .with_non_empty("variants", variants)
+        .into_value()
+}
+
+fn projection_variant_schema(variant: ProjectionVariant) -> Value {
+    let mut fields = Fields::new().with("when", variant.when);
+    match variant.target {
+        ProjectTarget::Root => {
+            fields = fields.with("kind", "root");
+        }
+        ProjectTarget::ArrayKey(key) => {
+            fields = fields.with("kind", "array_key").with("key", key);
+        }
+    }
+    fields
+        .with("fields", flatten_fields(variant.fields))
+        .into_value()
+}
+
+fn projection_fields(target: ProjectTarget, groups: &[&[&str]]) -> Fields {
+    let fields = flatten_fields(groups);
+    match target {
+        ProjectTarget::Root => Fields::new().with("kind", "root").with("fields", fields),
         ProjectTarget::ArrayKey(key) => Fields::new()
             .with("kind", "array_key")
             .with("key", key)
-            .with("fields", fields)
-            .into_value(),
+            .with("fields", fields),
     }
+}
+
+fn flatten_fields<'a>(groups: &[&[&'a str]]) -> Vec<&'a str> {
+    groups
+        .iter()
+        .flat_map(|group| group.iter().copied())
+        .collect()
 }
 
 fn arg_schema(arg: &ArgSpec) -> Value {
@@ -334,15 +362,15 @@ mod tests {
             Some(&Value::Bool(true))
         );
 
-        let log = schema_doc(Some("log"));
-        let log_args = log
+        let tree = schema_doc(Some("tree"));
+        let tree_args = tree
             .get("commands")
             .and_then(Value::as_array)
             .expect("commands")[0]
             .get("args")
             .expect("args");
         assert_eq!(
-            find_by(log_args, "name", "key").get("required"),
+            find_by(tree_args, "name", "root").get("required"),
             Some(&Value::Bool(false))
         );
     }
