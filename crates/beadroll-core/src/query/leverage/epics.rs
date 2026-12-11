@@ -44,7 +44,7 @@ fn own_tally(state: &State, readiness: &Readiness<'_>, issue: &Issue) -> Subtree
     };
     if state.is_done(issue) {
         own.done = 1;
-    } else if issue.claim().is_some() || !issue.provisional_claims().is_empty() {
+    } else if issue.is_held() {
         own.held = 1;
     } else if state.is_ready(readiness, issue) {
         own.ready = 1;
@@ -117,10 +117,19 @@ pub(super) fn compute_epic_remaining(
     if epics.is_empty() {
         return out;
     }
-    let mut ordered: Vec<(EventId, usize)> = epics.iter().map(|e| (e.uid, e.remaining())).collect();
-    ordered.sort_by_key(|&(_, rem)| rem);
+    let mut ordered: Vec<(EventId, usize, bool)> = epics
+        .iter()
+        .map(|e| (e.uid, e.remaining(), e.ready_to_close()))
+        .collect();
+    ordered.sort_by_key(|&(_, rem, _)| rem);
     let mut done_visited: HashSet<EventId> = HashSet::new();
-    for (epic_uid, rem) in ordered {
+    for (epic_uid, rem, ready_to_close) in ordered {
+        if ready_to_close
+            && let Some(&at) = active_by_uid.get(&epic_uid)
+            && out[at].is_none()
+        {
+            out[at] = Some(0);
+        }
         let mut stack: Vec<EventId> = state.children(epic_uid).to_vec();
         while let Some(child_uid) = stack.pop() {
             if child_uid == epic_uid {

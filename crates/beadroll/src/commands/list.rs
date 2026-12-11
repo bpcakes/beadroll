@@ -5,7 +5,7 @@ use beadroll_core::code::Code;
 use beadroll_core::event::status;
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Int, Value};
-use beadroll_core::query::{IssueLeverage, Readiness, SortOrder};
+use beadroll_core::query::{IssueLeverage, Readiness, SortOrder, Subtree};
 use beadroll_core::state::{Issue, State};
 use beadroll_store::{Label, replica_id, view_outline};
 
@@ -278,7 +278,7 @@ pub(crate) fn list(ctx: &Context<'_>, args: &ListArgs) -> Result<Outcome, Failur
     need_tracker(&st)?;
     filterable(&st, &filters.status)?;
     let beneath = match &subtree {
-        Some(root) => Some(st.descendants(root.resolve(&st)?.uid())),
+        Some(root) => Some(st.subtree(root.resolve(&st)?.uid(), Subtree::IncludingRoot)),
         None => None,
     };
     let mut items: Vec<&Issue> = matching(&st, &filters)?
@@ -321,28 +321,48 @@ pub(crate) fn ready(ctx: &Context<'_>, args: &ReadyArgs) -> Result<Outcome, Fail
         otherwise,
         metrics,
     } = ready_in(&st, &scope, &args.filters, me.as_ref())?;
-    let nothing = if items.is_empty() {
-        otherwise.line(ctx.output)?
-    } else {
-        String::new()
-    };
+    let had_items = !items.is_empty();
     let (items, left_out) = first(items, &args.filters.limit);
-    let (issues, mut lines) = format_ready(&st, &items, metrics.as_ref(), &nothing);
+    let need_leverage = projected
+        .as_ref()
+        .is_some_and(|fields| fields.iter().any(|field| field == "leverage"));
+    let extra_metrics = (metrics.is_none() && need_leverage && !items.is_empty())
+        .then(|| st.leverage_with(&otherwise.held).metrics_for(&items));
+    let nothing = if had_items {
+        String::new()
+    } else {
+        otherwise.line(ctx.output)?
+    };
+    let display = match (&metrics, &extra_metrics) {
+        (Some(sorted), _) => LeverageDisplay::Full(sorted),
+        (None, Some(requested)) => LeverageDisplay::JsonOnly(requested),
+        (None, None) => LeverageDisplay::None,
+    };
+    let (issues, mut lines) = format_ready(&st, &items, display, &nothing);
     say_not_shown(&mut lines, items.len(), left_out, "issue", "issues");
     Ok(Outcome::new(Value::Array(issues), lines)
         .projected(projected, ProjectTarget::Root)
         .answered_from(st))
 }
 
+enum LeverageDisplay<'a> {
+    None,
+    Full(&'a HashMap<EventId, IssueLeverage>),
+    JsonOnly(&'a HashMap<EventId, IssueLeverage>),
+}
+
 fn format_ready(
     st: &State,
     items: &[&Issue],
-    metrics: Option<&HashMap<EventId, IssueLeverage>>,
+    display: LeverageDisplay<'_>,
     empty: &str,
 ) -> (Vec<Value>, Vec<Line>) {
-    let Some(metrics) = metrics else {
-        let listed = listed(st, items, empty);
-        return (listed.issues, listed.lines);
+    let metrics = match display {
+        LeverageDisplay::None => {
+            let listed = listed(st, items, empty);
+            return (listed.issues, listed.lines);
+        }
+        LeverageDisplay::Full(metrics) | LeverageDisplay::JsonOnly(metrics) => metrics,
     };
     let mut values = Vec::with_capacity(items.len());
     let mut lines = Vec::with_capacity(items.len());
@@ -355,7 +375,9 @@ fn format_ready(
             epic_remaining: None,
         });
         let mut line = row(st, issue);
-        if let Some(tag) = leverage_tag(issue, &info) {
+        if matches!(display, LeverageDisplay::Full(_))
+            && let Some(tag) = leverage_tag(issue, &info)
+        {
             line.push(Tone::Dim, format!("  [{tag}]"));
         }
         lines.push(line);
@@ -383,7 +405,11 @@ pub(crate) fn leverage_tag(issue: &Issue, info: &IssueLeverage) -> Option<String
         parts.push(format!("downstream {}", info.unblocks_transitive));
     }
     if let Some(remaining) = info.epic_remaining {
-        parts.push(format!("{remaining} left in epic"));
+        if remaining == 0 {
+            parts.push("ready to close".to_owned());
+        } else {
+            parts.push(format!("{remaining} left in epic"));
+        }
     }
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
@@ -415,7 +441,7 @@ pub(crate) fn ready_in<'s>(
 ) -> Result<Ready<'s>, Failure> {
     let sort = parse_sort(args.sort.as_deref())?;
     let beneath = match &scope.root {
-        Some(root) => Some(st.descendants(root.resolve(st)?.uid())),
+        Some(root) => Some(st.subtree(root.resolve(st)?.uid(), Subtree::DescendantsOnly)),
         None => None,
     };
     let filters = Filters {

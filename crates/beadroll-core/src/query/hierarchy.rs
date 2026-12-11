@@ -90,14 +90,23 @@ impl State {
         scope: TreeScope,
         max_depth: Option<usize>,
     ) -> HierarchyTree<'_> {
+        let bridges = (scope == TreeScope::Open).then(|| open_bridge_set(self));
         let roots: Vec<&Issue> = match root {
             Some(uid) => self.issue(uid).into_iter().collect(),
-            None => root_issues(self, scope),
+            None => root_issues(self, scope, bridges.as_ref()),
         };
         let mut raw = Vec::new();
         let mut expanded: HashMap<EventId, usize> = HashMap::new();
         for &r in &roots {
-            walk_root(self, r, scope, max_depth, &mut expanded, &mut raw);
+            walk_root(
+                self,
+                r,
+                scope,
+                bridges.as_ref(),
+                max_depth,
+                &mut expanded,
+                &mut raw,
+            );
         }
         let progress_uids = unique_uids_with_children(self, &raw);
         let counts = descendant_sums(
@@ -174,7 +183,7 @@ impl State {
                 let Some(child) = self.issue(child_uid) else {
                     continue;
                 };
-                if !self.is_done(child) && child.claim().is_some() {
+                if !self.is_done(child) && child.is_held() {
                     siblings.push(child);
                 }
             }
@@ -187,13 +196,7 @@ impl State {
         let foreign_held: Vec<EventId> = self
             .issues()
             .filter(|i| !self.is_done(i))
-            .filter(|issue| {
-                issue.claim().is_some_and(|c| is_foreign(&c.owner))
-                    || issue
-                        .provisional_claims()
-                        .iter()
-                        .any(|p| is_foreign(&p.owner))
-            })
+            .filter(|issue| issue.active_holders().any(|h| is_foreign(h.owner)))
             .map(Issue::uid)
             .collect();
         if foreign_held.is_empty() {
@@ -227,6 +230,21 @@ impl State {
             .filter(|e| blocking(e.kind()))
             .filter_map(|e| self.target(e.to()))
             .collect();
+        let mut seen_parents = HashSet::from([issue.uid()]);
+        let mut parent_queue = self.parents_of(issue);
+        while let Some(parent) = parent_queue.pop() {
+            if !seen_parents.insert(parent.uid()) || self.is_done(parent) {
+                continue;
+            }
+            predecessors.extend(
+                parent
+                    .deps()
+                    .keys()
+                    .filter(|e| blocking(e.kind()))
+                    .filter_map(|e| self.target(e.to())),
+            );
+            parent_queue.extend(self.parents_of(parent));
+        }
         predecessors.extend(self.open_blockers(issue));
         predecessors.sort_by(|a, b| a.key().cmp(b.key()));
         predecessors.dedup_by_key(|i| i.uid());
@@ -268,6 +286,7 @@ fn walk_root<'a>(
     st: &'a State,
     root: &'a Issue,
     scope: TreeScope,
+    bridges: Option<&HashSet<EventId>>,
     max_depth: Option<usize>,
     expanded: &mut HashMap<EventId, usize>,
     out: &mut Vec<RawEntry<'a>>,
@@ -306,11 +325,16 @@ fn walk_root<'a>(
                     position,
                     marker,
                 });
-                if marker != NodeMarker::Normal || remaining == 0 {
+                if marker != NodeMarker::Normal {
                     continue;
                 }
-                let children = visible_children(st, uid, scope);
+                if remaining == 0 {
+                    expanded.insert(uid, 0);
+                    continue;
+                }
+                let children = visible_children(st, uid, scope, bridges);
                 if children.is_empty() {
+                    expanded.insert(uid, usize::MAX);
                     continue;
                 }
                 expanded.insert(uid, remaining);
@@ -358,10 +382,43 @@ fn unique_open_issues<'a>(st: &'a State, entries: &[RawEntry<'a>]) -> Vec<&'a Is
     out
 }
 
-fn root_issues(st: &State, scope: TreeScope) -> Vec<&Issue> {
+fn open_bridge_set(st: &State) -> HashSet<EventId> {
+    let mut visible = HashSet::new();
+    let mut queue: VecDeque<&Issue> = VecDeque::new();
+    for issue in st.issues() {
+        if !st.is_done(issue) && visible.insert(issue.uid()) {
+            queue.push_back(issue);
+        }
+    }
+    while let Some(issue) = queue.pop_front() {
+        for parent in st.parents_of(issue) {
+            if visible.insert(parent.uid()) {
+                queue.push_back(parent);
+            }
+        }
+    }
+    visible
+}
+
+fn is_tree_visible(
+    st: &State,
+    issue: &Issue,
+    scope: TreeScope,
+    bridges: Option<&HashSet<EventId>>,
+) -> bool {
+    scope == TreeScope::All
+        || !st.is_done(issue)
+        || bridges.is_some_and(|set| set.contains(&issue.uid()))
+}
+
+fn root_issues<'a>(
+    st: &'a State,
+    scope: TreeScope,
+    bridges: Option<&HashSet<EventId>>,
+) -> Vec<&'a Issue> {
     let mut visible: Vec<&Issue> = st
         .issues()
-        .filter(|i| scope == TreeScope::All || !st.is_done(i))
+        .filter(|i| is_tree_visible(st, i, scope, bridges))
         .collect();
     sort_for_listing(&mut visible);
     let rank: HashMap<EventId, usize> = visible
@@ -436,12 +493,17 @@ fn mark_reachable(
     }
 }
 
-fn visible_children(st: &State, uid: EventId, scope: TreeScope) -> Vec<&Issue> {
+fn visible_children<'a>(
+    st: &'a State,
+    uid: EventId,
+    scope: TreeScope,
+    bridges: Option<&HashSet<EventId>>,
+) -> Vec<&'a Issue> {
     let mut children: Vec<&Issue> = st
         .children(uid)
         .iter()
         .filter_map(|child| st.issue(*child))
-        .filter(|child| scope == TreeScope::All || !st.is_done(child))
+        .filter(|child| is_tree_visible(st, child, scope, bridges))
         .collect();
     sort_for_listing(&mut children);
     children

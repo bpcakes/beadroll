@@ -92,9 +92,7 @@ pub(crate) fn blocked(ctx: &Context<'_>, args: &BlockedArgs) -> Result<Outcome, 
     let scope: Option<BTreeSet<EventId>> = match root {
         Some(target) => {
             let uid = target.resolve(&st)?.uid();
-            let mut set = st.descendants(uid);
-            set.insert(uid);
-            Some(set)
+            Some(st.subtree(uid, beadroll_core::query::Subtree::IncludingRoot))
         }
         None => None,
     };
@@ -205,7 +203,10 @@ pub(crate) fn search(ctx: &Context<'_>, args: &SearchArgs) -> Result<Outcome, Fa
         need_tracker(st)?;
         filterable(st, &filters.status)?;
         let beneath = match &epic {
-            Some(root) => Some(st.descendants(root.resolve(st)?.uid())),
+            Some(root) => Some(st.subtree(
+                root.resolve(st)?.uid(),
+                beadroll_core::query::Subtree::IncludingRoot,
+            )),
             None => None,
         };
         let candidate_uids: Vec<EventId> = matching(st, &filters)?

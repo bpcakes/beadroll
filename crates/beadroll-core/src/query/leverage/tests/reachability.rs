@@ -159,7 +159,7 @@ fn condensed_reach_deduplicates_chain_into_fork_and_epic_spine_reuses_diamond() 
 }
 
 #[test]
-fn condensed_reach_partitions_disconnected_forks_and_blocking_dependents_index_matches() {
+fn condensed_reach_partitions_disconnected_forks() {
     let mut b = Builder::new();
     let mut fork_roots = Vec::new();
     for idx in 0..12 {
@@ -187,19 +187,6 @@ fn condensed_reach_partitions_disconnected_forks_and_blocking_dependents_index_m
     }
 
     let st = b.build();
-    let hub_uid = st.resolve("ex-hub").unwrap().uid();
-    let mut hub_deps: Vec<&str> = st
-        .blocking_dependents(hub_uid)
-        .iter()
-        .filter_map(|uid| st.issue(*uid).map(crate::state::Issue::key))
-        .collect();
-    hub_deps.sort_unstable();
-    assert_eq!(hub_deps, ["ex-dl", "ex-dr"]);
-    assert!(
-        st.blocking_dependents(st.resolve("ex-sink").unwrap().uid())
-            .is_empty()
-    );
-
     let graph = build_relay_graph(&st);
     let exact_counts = oracle_transitive_counts(graph.active.len(), &graph.edges);
     let readiness = st.readiness();

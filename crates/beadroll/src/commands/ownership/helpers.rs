@@ -10,6 +10,7 @@ use beadroll_core::state::{Claim, Issue, State};
 use beadroll_store::{Actor, Holder, Label, ensure_replica_id};
 use beadroll_sync::{Accepted, Mode, Tx};
 
+use super::super::bundle::issue_commit;
 use super::super::show::ShownItem;
 use super::super::{
     Context, Delivered, Failure, IssueRef, Payload, Retryability, encodable, foreign_claim_details,
@@ -45,6 +46,7 @@ pub(crate) struct Claimed {
     pub(crate) mode: Mode,
     pub(crate) claims: Vec<EventId>,
     pub(crate) issues: Vec<EventId>,
+    pub(crate) prior_commits: Vec<(EventId, Option<String>)>,
 }
 
 impl ClaimStep<'_> {
@@ -59,6 +61,7 @@ impl ClaimStep<'_> {
         need_tracker(st)?;
         let mut issues = Vec::with_capacity(self.targets.len());
         let mut claims = Vec::new();
+        let mut prior_commits = Vec::new();
         let mut seen = HashSet::new();
         for target in self.targets {
             let issue = target.resolve(st)?;
@@ -102,6 +105,7 @@ impl ClaimStep<'_> {
                 }
                 data.set_text("reason", reason);
             }
+            let prior_commit = issue_commit(issue);
             let claim = tx.emit(
                 OpName::Claim,
                 Some(&issue.uid().to_string()),
@@ -110,11 +114,13 @@ impl ClaimStep<'_> {
             )?;
             encodable(data.valid)?;
             claims.push(claim);
+            prior_commits.push((issue.uid(), prior_commit));
         }
         Ok(Claimed {
             mode,
             claims,
             issues,
+            prior_commits,
         })
     }
 }

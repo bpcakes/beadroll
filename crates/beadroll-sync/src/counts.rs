@@ -158,6 +158,17 @@ pub fn unpublished_count(ws: &Workspace) -> Result<Option<Int>, Error> {
     unpublished_count_from(ws, &endpoint, &meta)
 }
 
+pub fn unpublished_count_strict(ws: &Workspace) -> Result<Option<Int>, Error> {
+    let Some(endpoint) = ws.endpoint(None)? else {
+        return Ok(None);
+    };
+    if endpoint.url.is_empty() {
+        return Ok(None);
+    }
+    let meta = ws.metadata(MetadataRead::Lenient)?;
+    unpublished_count_from(ws, &endpoint, &meta)
+}
+
 pub fn unpublished_count_from(
     ws: &Workspace,
     endpoint: &Endpoint,

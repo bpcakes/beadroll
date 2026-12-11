@@ -226,11 +226,8 @@ pub(super) fn matching<'s>(st: &'s State, filters: &Filters) -> Result<Vec<&'s I
 fn claim_matches(issue: &Issue, filter: &ClaimFilter) -> bool {
     match filter {
         ClaimFilter::Any => true,
-        ClaimFilter::Mine(me) => {
-            issue.claim().is_some_and(|c| me.is(&c.owner))
-                || issue.provisional_claims().iter().any(|p| me.is(&p.owner))
-        }
-        ClaimFilter::Unclaimed => issue.claim().is_none() && issue.provisional_claims().is_empty(),
+        ClaimFilter::Mine(me) => issue.active_holders().any(|h| me.is(h.owner)),
+        ClaimFilter::Unclaimed => !issue.is_held(),
     }
 }
 
@@ -282,7 +279,7 @@ pub(crate) fn nothing_ready<'a>(
     let mut neither = 0_usize;
     for issue in open {
         let waits = held.is_blocked(issue);
-        let owned = issue.claim().is_some() || !issue.provisional_claims().is_empty();
+        let owned = issue.is_held();
         let excluded =
             !waits && !owned && contested.contains(&issue.uid()) && st.is_ready(held, issue);
         blocked += usize::from(waits);

@@ -1260,7 +1260,7 @@ Options:
       --title-contains <TEXT>  only titles containing TEXT, in any case
       --id <ID>                only these ids (repeat it or use commas)
       --parent <ID>            only ID's direct children
-      --subtree <ID>           only issues in ID's subtree
+      --subtree <ID>           only ID and its subtree
       --mine                   only issues you currently hold
       --unclaimed              only issues nobody holds
       --conflicted             only issues with unresolved field conflicts
@@ -1304,7 +1304,7 @@ Options:
       --title-contains <TEXT>  only titles containing TEXT, in any case
       --id <ID>                only these ids (repeat it or use commas)
       --parent <ID>            only ID's direct children
-      --subtree <ID>           only issues in ID's subtree
+      --subtree <ID>           only ID and its subtree
       --mine                   only issues you currently hold
       --unclaimed              only issues nobody holds
       --conflicted             only issues with unresolved field conflicts
@@ -1417,7 +1417,7 @@ issues waiting on something (or --bottlenecks)
 Usage: bead blocked [OPTIONS] [ID]
 
 Arguments:
-  [ID]  only issues in ID's subtree
+  [ID]  only ID and its subtree
 
 Options:
       --bottlenecks  rank open blockers by how many issues they hold up
@@ -1438,7 +1438,7 @@ issues waiting on something (or --bottlenecks)
 Usage: bead blocked [OPTIONS] [ID]
 
 Arguments:
-  [ID]  only issues in ID's subtree
+  [ID]  only ID and its subtree
 
 Options:
       --bottlenecks  rank open blockers by how many issues they hold up
@@ -1560,7 +1560,7 @@ Options:
                                P0-P2)
       --assignee <ASSIGNEE>    only issues assigned to ASSIGNEE
       --limit <N>              at most N issues (default: all)
-      --epic <ID>              only issues in ID's subtree
+      --epic <ID>              only ID and its subtree
       --parent <ID>            only ID's direct children
       --snippets               print matching text excerpts under each hit
       --fields <FIELDS>        keep only these JSON fields (repeat or use
@@ -1598,7 +1598,7 @@ Options:
                                P0-P2)
       --assignee <ASSIGNEE>    only issues assigned to ASSIGNEE
       --limit <N>              at most N issues (default: all)
-      --epic <ID>              only issues in ID's subtree
+      --epic <ID>              only ID and its subtree
       --parent <ID>            only ID's direct children
       --snippets               print matching text excerpts under each hit
       --fields <FIELDS>        keep only these JSON fields (repeat or use

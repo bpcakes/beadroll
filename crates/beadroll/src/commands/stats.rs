@@ -4,10 +4,10 @@ use std::ffi::OsString;
 use beadroll_core::event::{Field, STATUSES};
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Int, Object, Value};
-use beadroll_core::query::{Edges, EpicProgress, Readiness};
+use beadroll_core::query::{Edges, EpicProgress, Readiness, Subtree};
 use beadroll_core::state::{Issue, State};
 use beadroll_store::{MetadataRead, view_selecting};
-use beadroll_sync::unpublished_count;
+use beadroll_sync::unpublished_count_strict;
 
 use super::{Context, Failure, Line, Lookup, Outcome, Tone, need_tracker};
 
@@ -42,9 +42,7 @@ pub(crate) fn stats(ctx: &Context<'_>, args: &StatsArgs) -> Result<Outcome, Fail
         let (scope_key, allowed): (Option<String>, Option<BTreeSet<EventId>>) = match &root_ref {
             Some(target) => {
                 let issue = target.resolve(outline)?;
-                let uid = issue.uid();
-                let mut set = outline.descendants(uid);
-                set.insert(uid);
+                let set = outline.subtree(issue.uid(), Subtree::IncludingRoot);
                 (Some(issue.key().to_owned()), Some(set))
             }
             None => (None, None),
@@ -63,9 +61,19 @@ pub(crate) fn stats(ctx: &Context<'_>, args: &StatsArgs) -> Result<Outcome, Fail
     })?;
     let readiness = st.readiness();
     let counts = tally_stats(&st, &readiness, allowed.as_ref())?;
-    let cycles = st.cycles_in(Edges::Blocking, allowed.as_ref()).len();
+    let active_scope: BTreeSet<EventId> = st
+        .issues()
+        .filter(|issue| {
+            !st.is_done(issue)
+                && allowed
+                    .as_ref()
+                    .is_none_or(|set| set.contains(&issue.uid()))
+        })
+        .map(Issue::uid)
+        .collect();
+    let cycles = st.cycles_in(Edges::WaitsFor, Some(&active_scope)).len();
     let epics = st.epic_progress(&readiness, allowed.as_ref());
-    let (unpublished, error) = match unpublished_count(ctx.ws) {
+    let (unpublished, error) = match unpublished_count_strict(ctx.ws) {
         Ok(counted) => (counted, None),
         Err(err) => (None, Some(err.to_string())),
     };
@@ -253,7 +261,7 @@ fn render_stats(
         health.push(format!("{} conflicted", counts.conflicted));
     }
     if cycles > 0 {
-        health.push(format!("{cycles} blocking cycle(s)"));
+        health.push(format!("{cycles} dependency cycle(s)"));
     }
     if counts.missing_acceptance > 0 {
         health.push(format!("{} missing acceptance", counts.missing_acceptance));

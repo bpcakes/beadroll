@@ -7,7 +7,7 @@ use beadroll_core::state::Issue;
 use beadroll_store::{view_outline, view_selecting};
 use beadroll_sync::{CoordinatedOrigin, NetworkMode, Tx, coordinated_until_answered};
 
-use super::bundle::{GitContextMode, build_context, context_uids};
+use super::bundle::{GitContext, build_context, context_uids, issue_commit};
 use super::list::{FilterArgs, ReadyScope, ready_in, validate_ready_filters};
 use super::ownership::{ClaimStep, claim_note, command_signature, still_holds};
 use super::show::{ShownItem, lines_of_shown};
@@ -46,7 +46,11 @@ pub(crate) struct ClaimNextArgs {
 enum Choice {
     Unasked,
     Nothing(String),
-    Issue(EventId, String),
+    Issue {
+        uid: EventId,
+        key: String,
+        prior_commit: Option<String>,
+    },
 }
 
 pub(crate) fn claim_next(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Outcome, Failure> {
@@ -102,9 +106,11 @@ pub(crate) fn claim_next(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Outc
         let listed = listed(&st, &[], &nothing);
         return Ok(Outcome::new(listed.issues, listed.lines).answered_from(st));
     }
-    let chosen = match choice {
-        Choice::Issue(uid, _) => Some(uid),
-        Choice::Nothing(_) | Choice::Unasked => None,
+    let (chosen, prior_commit) = match choice {
+        Choice::Issue {
+            uid, prior_commit, ..
+        } => (Some(uid), Some(prior_commit)),
+        Choice::Nothing(_) | Choice::Unasked => (None, None),
     };
     let uid = match done.origin {
         CoordinatedOrigin::Recognized => recognized_claim_next(done.accepted_events())?,
@@ -112,6 +118,12 @@ pub(crate) fn claim_next(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Outc
             recognized_claim_next(done.accepted_events())?
         }
         CoordinatedOrigin::Built => chosen.ok_or_else(unresolved_claim_next)?,
+    };
+    let git_context = match (done.origin, &prior_commit) {
+        (CoordinatedOrigin::Built, Some(commit)) if chosen == Some(uid) => {
+            GitContext::Commit(commit.as_deref())
+        }
+        _ => GitContext::FromIssue,
     };
     let (st, ()) = view_selecting(ctx.ws, |outline| {
         let needed = if args.bundle == ContextBundle::WithContext {
@@ -134,7 +146,7 @@ pub(crate) fn claim_next(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Outc
         return Err(gone);
     }
     let note = claim_note(done.mode);
-    let (value, lines) = render_claimed(ctx, &st, issue, note, args.bundle)?;
+    let (value, lines) = render_claimed(ctx, &st, issue, note, args.bundle, git_context)?;
     let retire = (done.accepted).map(|accepted| Delivered::new(move || Ok(accepted.retire()?)));
     let outcome = Outcome::new(value, lines)
         .projected(projected, ProjectTarget::Root)
@@ -148,6 +160,7 @@ fn render_claimed(
     issue: &Issue,
     note: &str,
     bundle: ContextBundle,
+    git_context: GitContext<'_>,
 ) -> Result<(Value, Vec<Line>), Failure> {
     let mut lines: Vec<Line> = vec![
         format!(
@@ -157,7 +170,7 @@ fn render_claimed(
         .into(),
     ];
     let value = if bundle == ContextBundle::WithContext {
-        let built = build_context(ctx, st, issue, GitContextMode::Include)?;
+        let built = build_context(ctx, st, issue, git_context)?;
         lines.extend(built.lines);
         built.value
     } else {
@@ -180,7 +193,7 @@ fn choose(
     let me = ctx.actor.label(tx.replica());
     let st = tx.state()?;
     need_tracker(st)?;
-    if let Choice::Issue(uid, key) = &*choice
+    if let Choice::Issue { uid, key, .. } = &*choice
         && (st.issue(*uid).and_then(Issue::claim)).is_some_and(|held| !me.is(&held.owner))
     {
         lost.push(key.clone());
@@ -201,7 +214,11 @@ fn choose(
     match ready.items.first() {
         Some(issue) => {
             let uid = issue.uid();
-            *choice = Choice::Issue(uid, issue.key().to_owned());
+            *choice = Choice::Issue {
+                uid,
+                key: issue.key().to_owned(),
+                prior_commit: issue_commit(issue),
+            };
             Ok(Some(uid))
         }
         None => {

@@ -1,7 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock};
 
-use super::claim::{Claim, Ended, EndedClaim, LostClaim, Provisional, Stale, Unconfirmed};
+use super::claim::{
+    ActiveHolder, Claim, ClaimKind, Ended, EndedClaim, LostClaim, Provisional, Stale, Unconfirmed,
+    place_branch,
+};
 use super::dangling::DanglingList;
 use super::edges::{DepTags, Deps, Target};
 use super::register::{Registers, StatusEntry};
@@ -223,6 +226,28 @@ impl Issue {
 
     pub fn provisional_claims(&self) -> &[Provisional] {
         &self.provisional_claims
+    }
+
+    pub fn is_held(&self) -> bool {
+        self.claim.is_some() || !self.provisional_claims.is_empty()
+    }
+
+    pub fn active_holders(&self) -> impl Iterator<Item = ActiveHolder<'_>> {
+        let confirmed = self.claim.as_deref().map(|held| ActiveHolder {
+            owner: &held.owner,
+            where_: held.where_.as_deref(),
+            kind: ClaimKind::Confirmed,
+        });
+        let provisional = self.provisional_claims.iter().map(|held| ActiveHolder {
+            owner: &held.owner,
+            where_: held.where_.as_deref(),
+            kind: ClaimKind::Provisional,
+        });
+        confirmed.into_iter().chain(provisional)
+    }
+
+    pub fn where_branch(&self) -> Option<String> {
+        place_branch(self.where_.as_deref())
     }
 
     pub(crate) fn lost_claims(&self) -> &[LostClaim] {

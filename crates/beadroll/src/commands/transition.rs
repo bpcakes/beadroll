@@ -387,8 +387,7 @@ fn left_as_they_are(count: usize) -> String {
 
 fn already(st: &State, issue: &Issue, status: &str) -> bool {
     issue.status() == status
-        && issue.claim().is_none()
-        && issue.provisional_claims().is_empty()
+        && !issue.is_held()
         && !st.disputed_fields(issue).contains(&Field::Status)
 }
 

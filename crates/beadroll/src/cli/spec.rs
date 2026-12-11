@@ -1,8 +1,8 @@
 use super::layout::Block;
 use super::texts;
 use crate::commands::{
-    BRIEF_FIELDS, CONTEXT_FIELDS, DETAIL_FIELDS, ProjectionSpec, READY_FIELDS, SEARCH_FIELDS,
-    TREE_FIELDS,
+    BRIEF_FIELDS, CONTEXT_FIELDS, DETAIL_FIELDS, ProjectionSpec, ProjectionVariant, READY_FIELDS,
+    SEARCH_FIELDS, TREE_FIELDS,
 };
 use args::{
     BLOCKED, CLAIM, CLOSE, COMMENTS, CONTEXT, CREATE, DEP, EXPORT, HELP, IMPORT, INIT, LIST, LOG,
@@ -305,7 +305,10 @@ pub(crate) const COMMANDS: [CommandSpec; 33] = [
         "take ownership; it lasts until release, close or takeover",
         CLAIM,
     )
-    .project_target(ProjectionSpec::root(DETAIL_FIELDS)),
+    .project_target(
+        ProjectionSpec::root(DETAIL_FIELDS)
+            .variants(&[ProjectionVariant::root("context", CONTEXT_FIELDS)]),
+    ),
     command("release", "give up your claim", RELEASE),
     command(
         "takeover",

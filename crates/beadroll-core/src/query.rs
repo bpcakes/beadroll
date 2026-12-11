@@ -23,6 +23,12 @@ pub use leverage::{Bottleneck, EpicProgress, IssueLeverage, Leverage, SortOrder,
 pub use loops::{GraphChange, OtherParents};
 pub use readiness::Readiness;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Subtree {
+    IncludingRoot,
+    DescendantsOnly,
+}
+
 const MAX_CYCLES: usize = 200;
 
 pub fn blocking(kind: &str) -> bool {
@@ -179,6 +185,14 @@ impl State {
             }
         }
         found
+    }
+
+    pub fn subtree(&self, root: EventId, mode: Subtree) -> BTreeSet<EventId> {
+        let mut set = self.descendants(root);
+        if mode == Subtree::IncludingRoot {
+            set.insert(root);
+        }
+        set
     }
 
     pub fn subtrees_leaf_up(&self, roots: &[EventId]) -> Vec<EventId> {

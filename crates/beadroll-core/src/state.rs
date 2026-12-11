@@ -33,7 +33,8 @@ pub(crate) use awaiting::AwaitedEntry;
 pub(crate) use awaiting::{Awaiting, named as awaited};
 pub use capabilities::{FullKnowledge, HydratedState, KnowledgeScope, MissingTexts};
 pub use claim::{
-    Claim, ClaimEnding, Ended, EndedClaim, LostClaim, Provisional, Stale, Unconfirmed,
+    ActiveHolder, Claim, ClaimEnding, ClaimKind, Ended, EndedClaim, LostClaim, Provisional, Stale,
+    Unconfirmed,
 };
 pub use dangling::{Dangling, DanglingIter, DanglingList};
 pub use edges::{DepTags, Deps, Edge, Meta, Target, TargetText};
@@ -161,7 +162,6 @@ pub struct State {
     pub(crate) comment_count: u64,
     pub(crate) last_by_thread: IndexMap<ThreadKey, EventId>,
     pub(crate) children: std::collections::HashMap<EventId, Vec<EventId>>,
-    pub(crate) blocking_dependents: std::collections::HashMap<EventId, Vec<EventId>>,
     pub(crate) awaiting: Awaiting,
     pub(crate) runs: Runs,
     pub(crate) texts_file: Option<TextsGeneration>,
@@ -184,7 +184,6 @@ impl State {
             comment_count: 0,
             last_by_thread: IndexMap::new(),
             children: std::collections::HashMap::new(),
-            blocking_dependents: std::collections::HashMap::new(),
             awaiting: Awaiting::default(),
             runs: Runs::default(),
             texts_file: None,
@@ -364,13 +363,6 @@ impl State {
         children
     }
 
-    pub fn blocking_dependents(&self, uid: EventId) -> &[EventId] {
-        self.blocking_dependents
-            .get(&uid)
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-    }
-
     pub fn clear_unconfirmed(&mut self) {
         for uid in std::mem::take(&mut self.unconfirmed_issues) {
             if let Some(issue) = self.issues.get_mut(&uid) {
@@ -426,25 +418,17 @@ impl State {
     pub(crate) fn index_children(&mut self) {
         let mut children: std::collections::HashMap<EventId, Vec<EventId>> =
             std::collections::HashMap::new();
-        let mut blocking_dependents: std::collections::HashMap<EventId, Vec<EventId>> =
-            std::collections::HashMap::new();
         tally(Work::Index, self.issues.len());
         for child in self.issues.values() {
             for edge in child.deps().keys() {
-                if let Some(target) = edge.to().id() {
-                    if edge.kind() == PARENT_CHILD {
-                        children.entry(target).or_default().push(child.uid);
-                    } else if crate::query::blocking(edge.kind()) {
-                        blocking_dependents
-                            .entry(target)
-                            .or_default()
-                            .push(child.uid);
-                    }
+                if edge.kind() == PARENT_CHILD
+                    && let Some(target) = edge.to().id()
+                {
+                    children.entry(target).or_default().push(child.uid);
                 }
             }
         }
         self.children = children;
-        self.blocking_dependents = blocking_dependents;
     }
 
     pub(crate) fn waits_for(&self, uid: EventId) -> Vec<EventId> {

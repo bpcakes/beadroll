@@ -49,9 +49,30 @@ pub(crate) enum ProjectTarget {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ProjectionVariant {
+    pub(crate) when: &'static str,
+    pub(crate) target: ProjectTarget,
+    pub(crate) fields: &'static [&'static [&'static str]],
+}
+
+impl ProjectionVariant {
+    pub(crate) const fn root(
+        when: &'static str,
+        fields: &'static [&'static [&'static str]],
+    ) -> ProjectionVariant {
+        ProjectionVariant {
+            when,
+            target: ProjectTarget::Root,
+            fields,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ProjectionSpec {
     pub(crate) target: ProjectTarget,
     pub(crate) fields: &'static [&'static [&'static str]],
+    pub(crate) variants: &'static [ProjectionVariant],
 }
 
 impl ProjectionSpec {
@@ -59,6 +80,7 @@ impl ProjectionSpec {
         ProjectionSpec {
             target: ProjectTarget::Root,
             fields,
+            variants: &[],
         }
     }
 
@@ -69,7 +91,16 @@ impl ProjectionSpec {
         ProjectionSpec {
             target: ProjectTarget::ArrayKey(key),
             fields,
+            variants: &[],
         }
+    }
+
+    pub(crate) const fn variants(
+        mut self,
+        variants: &'static [ProjectionVariant],
+    ) -> ProjectionSpec {
+        self.variants = variants;
+        self
     }
 }
 

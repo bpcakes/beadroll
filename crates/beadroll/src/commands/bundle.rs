@@ -5,7 +5,7 @@ use beadroll_core::event::Field;
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Value};
 use beadroll_core::query::EpicProgress;
-use beadroll_core::state::{Issue, State};
+use beadroll_core::state::{ClaimKind, Issue, State};
 use beadroll_core::text::str_of;
 use beadroll_store::{current_branch, recent_commits, view_selecting};
 
@@ -20,6 +20,22 @@ pub(crate) enum GitContextMode {
     #[default]
     Include,
     Skip,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GitContext<'a> {
+    Skip,
+    FromIssue,
+    Commit(Option<&'a str>),
+}
+
+pub(crate) fn issue_commit(issue: &Issue) -> Option<String> {
+    issue
+        .where_()
+        .and_then(|place| place.get("commit"))
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
 }
 
 pub(crate) struct ContextArgs {
@@ -45,7 +61,11 @@ pub(crate) fn context(ctx: &Context<'_>, args: &ContextArgs) -> Result<Outcome, 
     let issue = st
         .issue(uid)
         .ok_or_else(|| super::issue_not_found(uid.to_string().as_bytes()))?;
-    let built = build_context(ctx, &st, issue, args.git)?;
+    let git = match args.git {
+        GitContextMode::Include => GitContext::FromIssue,
+        GitContextMode::Skip => GitContext::Skip,
+    };
+    let built = build_context(ctx, &st, issue, git)?;
     Ok(Outcome::new(built.value, built.lines)
         .projected(projected, ProjectTarget::Root)
         .answered_from(st))
@@ -62,29 +82,40 @@ pub(crate) fn build_context(
     ctx: &Context<'_>,
     st: &State,
     issue: &Issue,
-    git_mode: GitContextMode,
+    git_context: GitContext<'_>,
 ) -> Result<BuiltContext, Failure> {
     let hydrated = issue.hydrated()?;
     let neighborhood = st.issue_neighborhood(issue);
     let detail = st.detail_with(hydrated, &neighborhood.dependents);
     let shown = ShownItem::from_hydrated(detail, hydrated);
     let readiness = st.readiness();
-    let ancestor_epic_uids: Vec<EventId> = neighborhood
+    let mut epic_uids: Vec<EventId> = neighborhood
         .ancestors
         .iter()
         .filter(|a| a.issue_type() == "epic")
         .map(|a| a.uid())
         .collect();
+    let own_epic = !st.is_done(issue) && issue.issue_type() == "epic";
+    if own_epic && !epic_uids.contains(&issue.uid()) {
+        epic_uids.push(issue.uid());
+    }
     let epic_by_uid: HashMap<EventId, EpicProgress> = st
-        .epic_progress_for(&ancestor_epic_uids, &readiness)
+        .epic_progress_for(&epic_uids, &readiness)
         .into_iter()
         .map(|prog| (prog.uid, prog))
         .collect();
     let epic_remaining = (!st.is_done(issue))
         .then(|| {
+            if own_epic
+                && epic_by_uid
+                    .get(&issue.uid())
+                    .is_some_and(EpicProgress::ready_to_close)
+            {
+                return Some(0);
+            }
             epic_by_uid
                 .values()
-                .filter(|prog| !prog.closed)
+                .filter(|prog| prog.uid != issue.uid() && !prog.closed)
                 .map(EpicProgress::remaining)
                 .min()
         })
@@ -96,10 +127,13 @@ pub(crate) fn build_context(
     let predecessors = build_predecessors(&neighborhood.predecessors)?;
     let dependents = build_dependents(neighborhood.dependents_list())?;
     let siblings = build_active_siblings(&neighborhood.active_siblings);
-    let git_info = if git_mode == GitContextMode::Include {
-        local_git_context(ctx, issue)
-    } else {
-        None
+    let git_info = match git_context {
+        GitContext::Skip => None,
+        GitContext::FromIssue => {
+            let commit = issue_commit(issue);
+            local_git_context(ctx, commit.as_deref())
+        }
+        GitContext::Commit(commit) => local_git_context(ctx, commit),
     };
     let mut lines = lines_of_shown(&shown);
     append_context_lines(
@@ -208,12 +242,10 @@ fn build_predecessors(preds: &[&Issue]) -> Result<Vec<SectionRow>, Failure> {
             .and_then(|c| c.get("text"))
             .filter(|v| v.truthy())
             .map(|v| str_of(&v));
-        let owner = pred.claim().map(|c| c.owner.to_string());
-        let branch = pred
-            .where_()
-            .and_then(|p| p.get("branch"))
-            .filter(|b| b.truthy())
-            .map(str_of);
+        let (owner, branch) = match pred.active_holders().next() {
+            Some(held) => (Some(held.owner.to_owned()), held.branch()),
+            None => (None, pred.where_branch()),
+        };
         let mut summary = format!("  {} [{}] {}", pred.key(), pred.status(), pred.title());
         if let Some(reason) = &close_reason {
             summary.push_str(&format!(" — {}", one_line(reason, 120)));
@@ -278,23 +310,21 @@ fn build_dependents(dependents: &[(&Issue, &str)]) -> Result<Vec<SectionRow>, Fa
 }
 
 fn build_active_siblings(siblings: &[&Issue]) -> Vec<SectionRow> {
-    siblings
-        .iter()
-        .filter_map(|&child| {
-            let held = child.claim()?;
-            let owner = held.owner.to_string();
-            let branch = held
-                .where_
-                .as_deref()
-                .and_then(|p| p.get("branch"))
-                .filter(|b| b.truthy())
-                .map(str_of);
+    let mut rows = Vec::new();
+    for &child in siblings {
+        for held in child.active_holders() {
+            let owner = held.owner.to_owned();
+            let branch = held.branch();
             let br_text = branch
                 .as_deref()
                 .map(|b| format!(" on {b}"))
                 .unwrap_or_default();
+            let kind_note = match held.kind {
+                ClaimKind::Confirmed => "",
+                ClaimKind::Provisional => " (provisional)",
+            };
             let line = Line::from(format!(
-                "  {} {} — held by {owner}{br_text}",
+                "  {} {} — held by {owner}{br_text}{kind_note}",
                 child.key(),
                 child.title()
             ));
@@ -304,10 +334,15 @@ fn build_active_siblings(siblings: &[&Issue]) -> Vec<SectionRow> {
                 .with("title", child.title())
                 .with("owner", owner)
                 .with_some("branch", branch)
+                .with_some(
+                    "provisional",
+                    (held.kind == ClaimKind::Provisional).then_some(Value::Bool(true)),
+                )
                 .into_value();
-            Some(SectionRow { line, value })
-        })
-        .collect()
+            rows.push(SectionRow { line, value });
+        }
+    }
+    rows
 }
 
 struct GitInfo {
@@ -315,13 +350,8 @@ struct GitInfo {
     value: Value,
 }
 
-fn local_git_context(ctx: &Context<'_>, issue: &Issue) -> Option<GitInfo> {
+fn local_git_context(ctx: &Context<'_>, commit: Option<&str>) -> Option<GitInfo> {
     let branch = current_branch(&ctx.ws.settings);
-    let commit = issue
-        .where_()
-        .and_then(|place| place.get("commit"))
-        .and_then(Value::as_str)
-        .filter(|text| !text.is_empty());
     let commits = match commit {
         Some(commit) => recent_commits(&ctx.ws.settings, commit, 5),
         None => Vec::new(),

@@ -17,7 +17,7 @@ pub(crate) use self::helpers::{
     ClaimStep, blocked_notes, claim_note, command_signature, map_details, map_details_of,
     retire_on_delivery, still_held_or_retire, still_holds,
 };
-use super::bundle::{GitContextMode, build_context, context_uids};
+use super::bundle::{GitContext, build_context, context_uids};
 use super::next::{ClaimNextArgs, ContextBundle};
 use super::show::ShownItem;
 use super::{
@@ -51,6 +51,7 @@ pub(crate) fn claim(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Outcome, 
     };
     let signature = command_signature(ctx.actor, &own.asked, None);
     let mut resolved = Vec::new();
+    let mut prior_commits = Vec::new();
     let mut done = coordinated_for_answer(
         ctx.ws,
         ctx.actor,
@@ -60,6 +61,7 @@ pub(crate) fn claim(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Outcome, 
         |tx, mode| {
             let claimed = step.run_claiming(tx, mode)?;
             resolved = claimed.issues;
+            prior_commits = claimed.prior_commits;
             Ok::<_, Failure>(claimed.mode)
         },
     )?;
@@ -88,17 +90,8 @@ pub(crate) fn claim(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Outcome, 
     if args.bundle == ContextBundle::WithContext
         && let Some(first) = after.first()
     {
-        let issue = first.resolve(&st)?;
-        let built = build_context(ctx, &st, issue, GitContextMode::Include)?;
-        let mut lines: Vec<Line> = vec![
-            format!(
-                "{} ({note})",
-                issue_line("Claimed", issue.key(), issue.title())
-            )
-            .into(),
-        ];
-        lines.extend(built.lines);
-        let outcome = Outcome::new(built.value, lines)
+        let (value, lines) = render_claim_context(ctx, &st, first, &prior_commits, note)?;
+        let outcome = Outcome::new(value, lines)
             .projected(projected, ProjectTarget::Root)
             .answered_from(st);
         return Ok(outcome.once_delivered(retire_on_delivery(done.accepted)));
@@ -133,6 +126,30 @@ pub(crate) fn claim(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Outcome, 
         .projected(projected, ProjectTarget::Root)
         .answered_from(st);
     Ok(outcome.once_delivered(retire_on_delivery(done.accepted)))
+}
+
+fn render_claim_context(
+    ctx: &Context<'_>,
+    st: &State,
+    target: &super::IssueRef,
+    prior_commits: &[(EventId, Option<String>)],
+    note: &str,
+) -> Result<(Value, Vec<Line>), Failure> {
+    let issue = target.resolve(st)?;
+    let git_context = match prior_commits.iter().find(|(uid, _)| *uid == issue.uid()) {
+        Some((_, commit)) => GitContext::Commit(commit.as_deref()),
+        None => GitContext::FromIssue,
+    };
+    let built = build_context(ctx, st, issue, git_context)?;
+    let mut lines: Vec<Line> = vec![
+        format!(
+            "{} ({note})",
+            issue_line("Claimed", issue.key(), issue.title())
+        )
+        .into(),
+    ];
+    lines.extend(built.lines);
+    Ok((built.value, lines))
 }
 
 pub(crate) fn takeover(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Outcome, Failure> {

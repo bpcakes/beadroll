@@ -18,8 +18,9 @@ use super::ownership::{blocked_notes, map_details, retire_on_delivery, still_hel
 use super::publish::{Published, publish_first};
 use super::{
     AnswerPolicy, ContentArgs, Context, Failure, IssueRef, Line, Lookup, Outcome, Payload,
-    StatusOf, Tone, arg_texts, coordinated_view, edge_data, encodable, ended_by, field_args,
-    holds_nothing, issue_line, need_tracker, refuse_foreign_claim, remove_edge, split_args,
+    Retryability, StatusOf, Tone, arg_texts, coordinated_view, edge_data, encodable, ended_by,
+    field_args, holds_nothing, issue_line, need_tracker, refuse_foreign_claim, remove_edge,
+    split_args,
 };
 use write::{ClaimIntent, WrittenTargets, write_update};
 
@@ -333,21 +334,29 @@ fn check(st: &State, issue: &Issue, change: &Change<'_>) -> Result<(), Failure> 
         me,
         ..
     } = *change;
-    if let Some(parent) = new_parent
-        && st.would_wait_for_itself(GraphChange::Parent {
+    if let Some(parent) = new_parent {
+        let planned = GraphChange::Parent {
             child: issue.uid(),
             parent,
             others: OtherParents::Replaced,
-        })
-    {
-        return Err(Failure::new(
-            Code::Cycle,
-            format!(
-                "{} cannot become a child of {}: it would wait for itself",
-                issue.key(),
-                st.target_key(&Target::Id(parent))
-            ),
-        ));
+        };
+        if st.would_wait_for_itself(planned) {
+            let mut failure = Failure::new(
+                Code::Cycle,
+                format!(
+                    "{} cannot become a child of {}: it would wait for itself",
+                    issue.key(),
+                    st.target_key(&Target::Id(parent))
+                ),
+            )
+            .with_retryable(Retryability::NotRetryable);
+            if let Some(cycle) = st.cycle_witness(planned) {
+                failure = failure
+                    .with_details(Fields::new().with("cycle", cycle).into_value())
+                    .with_hint("inspect the cycle path in `details.cycle` and adjust dependencies");
+            }
+            return Err(failure);
+        }
     }
     if status.is_some() && !args.force {
         refuse_foreign_claim(issue, me)?;

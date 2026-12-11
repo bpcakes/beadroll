@@ -1,5 +1,5 @@
 use beadroll_core::json::{Format, write};
-use beadroll_test_support::{Json, parse_json};
+use beadroll_test_support::{Json, Machine, git, parse_json, path_text};
 
 use super::fixtures::{create, machine, workspace_dir};
 
@@ -111,5 +111,92 @@ fn scoped_stats_hydrates_texts_only_for_open_in_scope_issues() {
     assert!(
         !texts_cache.exists(),
         "scoped stats with no open task/bug/feature issues must not hydrate texts"
+    );
+}
+
+#[test]
+fn stats_cycles_counts_active_waits_for_deadlocks_and_ignores_closed_cycles() {
+    let sandbox = crate::sandbox();
+    let a = machine(&sandbox, "a");
+    let b = Machine::new(&sandbox, "b");
+    let epic = create(&a, &["Deadlocked epic", "-t", "epic"]);
+    let child = create(&a, &["Deadlocked child"]);
+    let hist_a = create(&a, &["Closed loop A"]);
+    let hist_b = create(&a, &["Closed loop B"]);
+    a.bead(["sync"]);
+    b.bead(["sync"]);
+
+    a.bead([
+        "dep",
+        "add",
+        &child,
+        &epic,
+        "--type",
+        "parent-child",
+        "--offline",
+    ]);
+    b.bead(["dep", "add", &child, &epic, "--type", "blocks", "--offline"]);
+    a.bead(["dep", "add", &hist_a, &hist_b, "--offline"]);
+    b.bead(["dep", "add", &hist_b, &hist_a, "--offline"]);
+    a.bead(["sync"]);
+    b.bead(["sync"]);
+    a.bead(["sync"]);
+
+    assert_eq!(a.bead(["stats"]).unwrap()["cycles"].as_i64(), Some(2));
+
+    a.bead(["close", &hist_a, &hist_b, "-r", "resolved"])
+        .unwrap();
+    assert_eq!(a.bead(["stats"]).unwrap()["cycles"].as_i64(), Some(1));
+    let human = a.cmd(["stats"]).run();
+    human.assert_ok();
+    assert!(
+        human.stdout.contains("1 dependency cycle(s)"),
+        "{}",
+        human.stdout
+    );
+
+    a.bead(["close", &child, "-r", "unwedged"]).unwrap();
+    assert_eq!(a.bead(["stats"]).unwrap()["cycles"].as_i64(), Some(0));
+}
+
+#[test]
+fn stats_reports_unpublished_error_on_conflicting_coordination_remote() {
+    let sandbox = crate::sandbox();
+    let a = machine(&sandbox, "a");
+    create(&a, &["Tracked task"]);
+    let coord = sandbox.root().join("coord.git");
+    git(["init", "-q", "--bare", path_text(&coord)], None);
+    git(
+        ["remote", "add", "coord", path_text(&coord)],
+        Some(a.checkout()),
+    );
+    a.bead(["sync", "--remote", "coord"]).unwrap();
+    std::fs::write(
+        a.checkout().join(".beadroll.json"),
+        "{\"remote\": \"origin\"}\n",
+    )
+    .unwrap();
+
+    let stats = a.bead(["stats"]).unwrap();
+    assert_eq!(stats["unpublished"], Json::Null, "{stats:?}");
+    let err = stats["unpublished_error"]
+        .as_str()
+        .expect("conflicting remote must populate unpublished_error");
+    assert!(err.contains("coordinates through"), "{err:?}");
+
+    let human = a.cmd(["stats"]).run();
+    human.assert_ok();
+    assert!(
+        human.stdout.contains("unpublished count unavailable"),
+        "{}",
+        human.stdout
+    );
+
+    let listed = a.run(["list", "--json"]);
+    assert_eq!(
+        listed.returncode(),
+        0,
+        "read commands must remain usable with conflicting remote: {}",
+        listed.stderr
     );
 }

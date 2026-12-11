@@ -46,7 +46,7 @@ pub(in super::super) const LIST: &[ArgSpec] = &[
         .once()
         .issue_ref()
         .metavar("ID")
-        .help("only issues in ID's subtree"),
+        .help("only ID and its subtree"),
     flag(&["--mine"], "mine")
         .exclusive_group("claim_filter")
         .help("only issues you currently hold"),
@@ -105,7 +105,7 @@ pub(in super::super) const BLOCKED: &[ArgSpec] = &[
     positional("root", Nargs::Optional)
         .issue_ref()
         .metavar("ID")
-        .help("only issues in ID's subtree"),
+        .help("only ID and its subtree"),
     flag(&["--bottlenecks"], "bottlenecks")
         .help("rank open blockers by how many issues they hold up"),
     BY_UID,
@@ -130,7 +130,7 @@ pub(in super::super) const SEARCH: &[ArgSpec] = &[
         .once()
         .issue_ref()
         .metavar("ID")
-        .help("only issues in ID's subtree"),
+        .help("only ID and its subtree"),
     opt(&["--parent"], "parent")
         .once()
         .issue_ref()

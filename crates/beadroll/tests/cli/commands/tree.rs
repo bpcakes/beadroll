@@ -1,4 +1,4 @@
-use beadroll_test_support::{Json, json_ids};
+use beadroll_test_support::{Json, git, json_ids};
 
 use super::fixtures::{create, machine, parent_edge, progress_of, write_segment};
 
@@ -256,4 +256,89 @@ fn tree_independent_parent_cycles_with_leaves_keep_both_roots_and_progress() {
             .unwrap_or_else(|| panic!("missing primary node {key} in {nodes:?}"));
         assert_eq!(progress_of(node), Some(expected), "{key}: {node:?}");
     }
+}
+
+#[test]
+fn rooted_and_unscoped_tree_keep_open_descendants_under_closed_parent() {
+    let sandbox = crate::sandbox();
+    let m = machine(&sandbox, "bridge");
+    let epic = create(&m, &["Root epic", "-t", "epic"]);
+    let closed_parent = create(&m, &["Closed phase", "--parent", &epic]);
+    let open_child = create(&m, &["Open follow-up", "--parent", &closed_parent]);
+    let closed_done_parent = create(&m, &["Finished phase", "--parent", &epic]);
+    let closed_leaf = create(&m, &["Finished leaf", "--parent", &closed_done_parent]);
+    m.bead(["close", &closed_parent, &closed_done_parent, &closed_leaf])
+        .unwrap();
+
+    for tree in [m.bead(["tree", &epic]).unwrap(), m.bead(["tree"]).unwrap()] {
+        let nodes = tree["nodes"].as_array().unwrap();
+        let ids = json_ids(&tree["nodes"]);
+        assert_eq!(
+            ids,
+            [epic.as_str(), closed_parent.as_str(), open_child.as_str()],
+            "closed bridge parent must connect open descendant while closed-only branch stays hidden: {tree:?}"
+        );
+        let child_node = nodes
+            .iter()
+            .find(|n| n["id"].as_str() == Some(open_child.as_str()))
+            .unwrap();
+        assert_eq!(child_node["parent"].as_str(), Some(closed_parent.as_str()));
+        assert_eq!(child_node["depth"].as_i64(), Some(2));
+    }
+}
+
+#[test]
+fn tree_marks_shared_leaves_and_depth_capped_nodes_shared() {
+    let sandbox = crate::sandbox();
+    let m = machine(&sandbox, "shared");
+    let root = create(&m, &["Root", "-t", "epic"]);
+    let left = create(&m, &["Left", "--parent", &root, "-p", "1"]);
+    let right = create(&m, &["Right", "--parent", &root, "-p", "2"]);
+    let leaf = create(&m, &["Shared leaf", "--parent", &left]);
+    m.bead(["dep", "add", &leaf, &right, "--type", "parent-child"])
+        .unwrap();
+
+    let full = m.bead(["tree", &root]).unwrap();
+    let leaf_nodes: Vec<&Json> = full["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["id"].as_str() == Some(leaf.as_str()))
+        .collect();
+    assert_eq!(leaf_nodes.len(), 2, "{full:?}");
+    assert!(leaf_nodes[0].get("shared").is_none(), "{leaf_nodes:?}");
+    assert_eq!(leaf_nodes[1]["shared"], Json::Bool(true), "{leaf_nodes:?}");
+
+    let _deep = create(&m, &["Deep under shared", "--parent", &leaf]);
+    let capped = m.bead(["tree", &root, "--depth", "2"]).unwrap();
+    let capped_nodes: Vec<&Json> = capped["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["id"].as_str() == Some(leaf.as_str()))
+        .collect();
+    assert_eq!(capped_nodes.len(), 2, "{capped:?}");
+    assert!(capped_nodes[0].get("shared").is_none(), "{capped_nodes:?}");
+    assert_eq!(
+        capped_nodes[1]["shared"],
+        Json::Bool(true),
+        "{capped_nodes:?}"
+    );
+}
+
+#[test]
+fn tree_pairs_claim_owner_with_claim_branch_not_later_comment_branch() {
+    let sandbox = crate::sandbox();
+    let m = machine(&sandbox, "branch");
+    let task = create(&m, &["Branch attribution task"]);
+    git(["checkout", "-b", "feature-a"], Some(m.checkout()));
+    m.bead(["claim", &task, "--actor", "alice"]).unwrap();
+    git(["checkout", "main"], Some(m.checkout()));
+    m.bead(["comments", "add", &task, "review note", "--actor", "bob"])
+        .unwrap();
+
+    let tree = m.bead(["tree"]).unwrap();
+    let node = &tree["nodes"][0];
+    assert_eq!(node["claim_owner"].as_str(), Some("alice"), "{tree:?}");
+    assert_eq!(node["branch"].as_str(), Some("feature-a"), "{tree:?}");
 }

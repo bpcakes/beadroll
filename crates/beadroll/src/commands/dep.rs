@@ -278,7 +278,9 @@ fn cycle_failure(
     )
     .with_retryable(Retryability::NotRetryable);
     if let Some(cycle) = witness {
-        failure = failure.with_details(Fields::new().with("cycle", cycle).into_value());
+        failure = failure
+            .with_details(Fields::new().with("cycle", cycle).into_value())
+            .with_hint("inspect the cycle path in `details.cycle` and adjust dependencies");
     }
     failure
 }

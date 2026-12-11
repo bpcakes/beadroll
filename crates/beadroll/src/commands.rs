@@ -73,8 +73,8 @@ pub(crate) use failure::{
     Failure, Retryability, UnresolvedKind, issue_not_found, issue_not_found_in,
 };
 pub(crate) use fields::{
-    BRIEF_FIELDS, CONTEXT_FIELDS, DETAIL_FIELDS, ProjectTarget, ProjectionSpec, READY_FIELDS,
-    SEARCH_FIELDS, TREE_FIELDS, parse_fields, parse_sort, project_value,
+    BRIEF_FIELDS, CONTEXT_FIELDS, DETAIL_FIELDS, ProjectTarget, ProjectionSpec, ProjectionVariant,
+    READY_FIELDS, SEARCH_FIELDS, TREE_FIELDS, parse_fields, parse_sort, project_value,
 };
 pub(crate) use history::{log, machines};
 pub(crate) use import::import;

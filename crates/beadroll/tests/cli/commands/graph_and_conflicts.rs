@@ -1,4 +1,4 @@
-use beadroll_test_support::{Machine, code, json_ids};
+use beadroll_test_support::{Json, Machine, code, json_ids, parse_json};
 
 use super::fixtures::{create, machine as init_machine};
 
@@ -301,5 +301,145 @@ fn stats_and_blocked_bottlenecks_report_health_and_subtree_scopes() {
     assert_eq!(
         a.bead(["stats", &epic]).unwrap()["cycles"].as_i64(),
         Some(0)
+    );
+}
+
+#[test]
+fn epic_finish_ranks_ready_to_close_epic_ahead_of_unfinished_work() {
+    let sandbox = crate::sandbox();
+    let a = init_machine(&sandbox, "ef");
+    let finishable = create(&a, &["Finishable epic", "-t", "epic", "-p", "3"]);
+    let done_child = create(&a, &["Done child", "--parent", &finishable, "-p", "2"]);
+    a.bead(["close", &done_child, "-r", "done"]).unwrap();
+
+    let busy = create(&a, &["Busy epic", "-t", "epic", "-p", "0"]);
+    let busy_1 = create(&a, &["Busy 1", "--parent", &busy, "-p", "0"]);
+    let _busy_2 = create(&a, &["Busy 2", "--parent", &busy, "-p", "1"]);
+    let empty_epic = create(&a, &["Empty placeholder epic", "-t", "epic", "-p", "0"]);
+
+    let ranked = a.bead(["ready", "--sort", "epic-finish"]).unwrap();
+    let ids = json_ids(&ranked);
+    assert_eq!(ids[0], finishable, "{ranked:?}");
+    assert_eq!(
+        ranked[0]["leverage"]["epic_remaining"].as_i64(),
+        Some(0),
+        "{ranked:?}"
+    );
+    let busy_pos = ids.iter().position(|id| id == &busy_1).unwrap();
+    let empty_pos = ids.iter().position(|id| id == &empty_epic).unwrap();
+    assert!(
+        busy_pos < empty_pos,
+        "empty epic must not outrank unfinished epic: {ranked:?}"
+    );
+
+    let human = a.cmd(["ready", "--sort", "epic-finish"]).run();
+    human.assert_ok();
+    assert!(human.stdout.contains("ready to close"), "{}", human.stdout);
+
+    let ctx = a.bead(["context", &finishable]).unwrap();
+    assert_eq!(
+        ctx["leverage"]["epic_remaining"].as_i64(),
+        Some(0),
+        "{ctx:?}"
+    );
+
+    let claimed = a
+        .bead(["claim", "--next", "--sort", "epic-finish"])
+        .unwrap();
+    assert_eq!(claimed[0]["id"].as_str(), Some(finishable.as_str()));
+}
+
+#[test]
+fn ready_fields_leverage_populates_under_default_and_recent_sorts() {
+    let sandbox = crate::sandbox();
+    let a = init_machine(&sandbox, "lev-fields");
+    let blocker = create(&a, &["Root blocker", "-p", "2"]);
+    let waiter = create(&a, &["Blocked urgent", "-p", "0"]);
+    a.bead(["dep", "add", &waiter, &blocker]).unwrap();
+
+    let default_plain = a.bead(["ready"]).unwrap();
+    assert!(
+        default_plain[0].get("leverage").is_none(),
+        "default ready without --fields leverage stays compact: {default_plain:?}"
+    );
+
+    for args in [
+        vec!["ready", "--fields", "id,leverage"],
+        vec!["ready", "--fields", "leverage"],
+        vec!["ready", "--sort", "recent", "--fields", "id,leverage"],
+    ] {
+        let rows = a.bead(args).unwrap();
+        let arr = rows.as_array().unwrap();
+        assert_eq!(arr.len(), 1, "{rows:?}");
+        assert_eq!(
+            arr[0]["leverage"]["unblocks_now"].as_i64(),
+            Some(1),
+            "{rows:?}"
+        );
+        assert_eq!(
+            arr[0]["leverage"]["effective_priority"].as_i64(),
+            Some(0),
+            "{rows:?}"
+        );
+    }
+}
+
+#[test]
+fn update_parent_cycle_reports_witness_and_create_cycle_uses_code_true_hint() {
+    let sandbox = crate::sandbox();
+    let a = init_machine(&sandbox, "cyc-hint");
+    let parent = create(&a, &["Parent"]);
+    let child = create(&a, &["Child", "--parent", &parent]);
+
+    let self_parent = a.run(["update", &parent, "--parent", &parent, "--json"]);
+    assert_eq!(self_parent.returncode(), 1, "{}", self_parent.stdout);
+    assert_eq!(code(&self_parent), "CYCLE");
+    let self_err = parse_json(&self_parent.stderr).unwrap();
+    assert_eq!(self_err["error"]["retryable"], Json::Bool(false));
+    assert_eq!(
+        self_err["error"]["details"]["cycle"],
+        Json::Array(vec![
+            Json::from(parent.as_str()),
+            Json::from(parent.as_str())
+        ])
+    );
+    assert!(
+        self_err["error"]["hint"]
+            .as_str()
+            .is_some_and(|h| h.contains("details.cycle")),
+        "{self_err:?}"
+    );
+
+    let invert = a.run(["update", &parent, "--parent", &child, "--json"]);
+    assert_eq!(invert.returncode(), 1, "{}", invert.stdout);
+    assert_eq!(code(&invert), "CYCLE");
+    let invert_err = parse_json(&invert.stderr).unwrap();
+    assert!(
+        invert_err["error"]["details"]["cycle"]
+            .as_array()
+            .is_some_and(|path| path.len() >= 2),
+        "{invert_err:?}"
+    );
+
+    let created = a.run([
+        "create",
+        "Bad cycle child",
+        "--parent",
+        &parent,
+        "--deps",
+        &format!("blocks:{parent}"),
+        "--json",
+    ]);
+    assert_eq!(created.returncode(), 1, "{}", created.stdout);
+    assert_eq!(code(&created), "CYCLE");
+    let create_err = parse_json(&created.stderr).unwrap();
+    assert!(
+        create_err["error"].get("details").is_none(),
+        "{create_err:?}"
+    );
+    let hint = create_err["error"]["hint"].as_str().unwrap();
+    assert!(
+        !hint.contains("details") && !hint.contains("dep cycles"),
+        "default CYCLE hint must stay true when no details are attached: {hint:?}"
     );
 }

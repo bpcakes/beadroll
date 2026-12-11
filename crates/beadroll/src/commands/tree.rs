@@ -128,12 +128,10 @@ fn format_entries(
             .iter()
             .map(|b| b.key().to_owned())
             .collect();
-        let claim_owner = issue.claim().map(|c| c.owner.to_string());
-        let branch = issue
-            .where_()
-            .and_then(|p| p.get("branch"))
-            .filter(|b| b.truthy())
-            .map(beadroll_core::text::str_of);
+        let (claim_owner, branch) = match issue.active_holders().next() {
+            Some(held) => (Some(held.owner.to_owned()), held.branch()),
+            None => (None, issue.where_branch()),
+        };
         if output == OutputMode::Human {
             guides.truncate(entry.depth.saturating_sub(1));
             let prefix = branch_prefix(&guides, entry.position);

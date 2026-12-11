@@ -171,3 +171,154 @@ fn fields_projection_excludes_unrequested_unpublished_metadata() {
         "unpublished must not leak into projected claim --context: {claim_ctx:?}"
     );
 }
+
+#[test]
+fn context_retains_closed_inherited_prerequisite() {
+    let sandbox = crate::sandbox();
+    let a = machine(&sandbox, "inh");
+    let gate = create(&a, &["Inherited gate"]);
+    let epic = create(&a, &["Gated epic", "-t", "epic"]);
+    let child = create(&a, &["Unlocked child", "--parent", &epic]);
+    a.bead(["dep", "add", &epic, &gate]).unwrap();
+    a.bead(["comments", "add", &gate, "migration applied"])
+        .unwrap();
+    a.bead(["close", &gate, "-r", "schema ready"]).unwrap();
+
+    let ctx = a.bead(["context", &child]).unwrap();
+    assert_eq!(ctx["issue"]["blocked"], Json::Bool(false), "{ctx:?}");
+    assert_eq!(json_ids(&ctx["predecessors"]), [gate.as_str()], "{ctx:?}");
+    let pred = &ctx["predecessors"][0];
+    assert_eq!(pred["close_reason"].as_str(), Some("schema ready"));
+    assert_eq!(pred["last_comment"].as_str(), Some("migration applied"));
+
+    let claimed = a.bead(["claim", "--next", &epic, "--context"]).unwrap();
+    assert_eq!(claimed["issue"]["id"].as_str(), Some(child.as_str()));
+    assert_eq!(
+        json_ids(&claimed["predecessors"]),
+        [gate.as_str()],
+        "{claimed:?}"
+    );
+}
+
+#[test]
+fn context_active_siblings_include_provisional_claims() {
+    let sandbox = crate::sandbox();
+    let a = machine(&sandbox, "prov");
+    let epic = create(&a, &["Shared epic", "-t", "epic"]);
+    let sib = create(&a, &["Provisional sibling", "--parent", &epic]);
+    let target = create(&a, &["Target sibling", "--parent", &epic]);
+    a.bead(["claim", &sib, "--offline", "--actor", "peer"])
+        .unwrap();
+
+    let ctx = a.bead(["context", &target]).unwrap();
+    let siblings = ctx["active_siblings"].as_array().unwrap();
+    assert_eq!(siblings.len(), 1, "{ctx:?}");
+    assert_eq!(siblings[0]["id"].as_str(), Some(sib.as_str()));
+    assert_eq!(siblings[0]["owner"].as_str(), Some("peer"));
+    assert_eq!(siblings[0]["provisional"], Json::Bool(true));
+
+    let human = a.cmd(["context", &target]).run();
+    human.assert_ok();
+    assert!(human.stdout.contains("(provisional)"), "{}", human.stdout);
+}
+
+#[test]
+fn context_predecessors_pair_claim_owner_with_claim_branch() {
+    let sandbox = crate::sandbox();
+    let a = machine(&sandbox, "pred-br");
+    let pred = create(&a, &["Predecessor"]);
+    let waiter = create(&a, &["Waiter"]);
+    a.bead(["dep", "add", &waiter, &pred]).unwrap();
+    git(["checkout", "-b", "feature-pred"], Some(a.checkout()));
+    a.bead(["claim", &pred, "--actor", "alice"]).unwrap();
+    git(["checkout", "main"], Some(a.checkout()));
+    a.bead([
+        "comments",
+        "add",
+        &pred,
+        "follow up from main",
+        "--actor",
+        "bob",
+    ])
+    .unwrap();
+
+    let ctx = a.bead(["context", &waiter]).unwrap();
+    let row = &ctx["predecessors"][0];
+    assert_eq!(row["claim_owner"].as_str(), Some("alice"), "{ctx:?}");
+    assert_eq!(row["branch"].as_str(), Some("feature-pred"), "{ctx:?}");
+}
+
+#[test]
+fn claim_context_preserves_prior_work_commit_history() {
+    let sandbox = crate::sandbox();
+    let a = machine(&sandbox, "git-ctx");
+    git(["checkout", "-b", "work-branch"], Some(a.checkout()));
+    std::fs::write(a.checkout().join("prior.txt"), "prior\n").unwrap();
+    git(["add", "prior.txt"], Some(a.checkout()));
+    git(
+        [
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "-q",
+            "-m",
+            "prior-work-marker",
+        ],
+        Some(a.checkout()),
+    );
+    let named = create(&a, &["Named claim task", "-p", "0"]);
+    let next_task = create(&a, &["Next claim task", "-p", "1"]);
+
+    git(["checkout", "main"], Some(a.checkout()));
+    std::fs::write(a.checkout().join("claimant.txt"), "claimant\n").unwrap();
+    git(["add", "claimant.txt"], Some(a.checkout()));
+    git(
+        [
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "-q",
+            "-m",
+            "claimant-head-marker",
+        ],
+        Some(a.checkout()),
+    );
+
+    let before = a.bead(["context", &named]).unwrap();
+    let has_marker = |doc: &Json, needle: &str| {
+        doc["git"]["recent_commits"].as_array().is_some_and(|rows| {
+            rows.iter()
+                .any(|line| line.as_str().is_some_and(|s| s.contains(needle)))
+        })
+    };
+    assert!(has_marker(&before, "prior-work-marker"), "{before:?}");
+    assert!(!has_marker(&before, "claimant-head-marker"), "{before:?}");
+
+    let claimed_named = a.bead(["claim", &named, "--context"]).unwrap();
+    assert!(
+        has_marker(&claimed_named, "prior-work-marker"),
+        "{claimed_named:?}"
+    );
+    assert!(
+        !has_marker(&claimed_named, "claimant-head-marker"),
+        "{claimed_named:?}"
+    );
+
+    let claimed_next = a.bead(["claim", "--next", "--context"]).unwrap();
+    assert_eq!(
+        claimed_next["issue"]["id"].as_str(),
+        Some(next_task.as_str())
+    );
+    assert!(
+        has_marker(&claimed_next, "prior-work-marker"),
+        "{claimed_next:?}"
+    );
+    assert!(
+        !has_marker(&claimed_next, "claimant-head-marker"),
+        "{claimed_next:?}"
+    );
+}
