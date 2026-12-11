@@ -330,7 +330,9 @@ fn a_settled_attempt_keeps_its_sum_when_the_projection_catches_up() {
     let ws = store(home.path(), Some("this build"));
     begun(&ws);
     let attempt = [title(5, &[4], 2, "attempted")];
-    let path = crate::attempt_path(&ws, &attempt);
+    let path = crate::validated_attempt_path(&ws, &attempt)
+        .unwrap()
+        .into_path();
     write_attempt_file(&ws, &path, &attempt).unwrap();
     assert!(projection(&ws).unwrap().extendable());
     let summed = Some(content_sum(&std::fs::read(&path).unwrap()));
