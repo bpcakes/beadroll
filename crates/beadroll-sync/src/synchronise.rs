@@ -147,14 +147,8 @@ fn exchange(ws: &Workspace, remote: &Endpoint, sync_report: SyncReport) -> Excha
     let fail = |error: Error,
                 progress: MergeProgress,
                 failure_kind: SyncFailureKind,
-                facts: &ExchangeFacts,
-                baseline: &RenameBaseline| {
-        ExchangeResult::err(
-            error,
-            progress,
-            failure_kind,
-            facts.side_effects(baseline, progress),
-        )
+                facts: &ExchangeFacts| {
+        ExchangeResult::err(error, progress, failure_kind, facts.side_effects(progress))
     };
     let (attempts, published) = loop {
         let Some(attempt) = rounds.next() else {
@@ -162,7 +156,7 @@ fn exchange(ws: &Workspace, remote: &Endpoint, sync_report: SyncReport) -> Excha
                 "the remote journal kept moving; run sync again{}",
                 conflict_detail(&link)
             ));
-            return fail(error, progress, failure_kind, &facts, &baseline);
+            return fail(error, progress, failure_kind, &facts);
         };
         let round = sync_round(ws, &mut link, &mut baseline);
         pulled += round.pulled;
@@ -180,18 +174,18 @@ fn exchange(ws: &Workspace, remote: &Endpoint, sync_report: SyncReport) -> Excha
             Err(error) => match rebuild.after_error(attempt, &error) {
                 AfterError::Rebuild => {
                     if let Err(rebuild_err) = locked(ws, || link.rebuild()) {
-                        facts.record_state_opt(round.unwritten);
-                        return fail(rebuild_err, progress, failure_kind, &facts, &baseline);
+                        facts.record_state_opt(&baseline, round.unwritten);
+                        return fail(rebuild_err, progress, failure_kind, &facts);
                     }
                     facts.keep_for_retry(ws, &mut baseline, attempt, ROUNDS, round.unwritten);
                 }
                 AfterError::ConsiderAdoption => {
-                    facts.record_state_opt(round.unwritten);
+                    facts.record_state_opt(&baseline, round.unwritten);
                     let adopted = match adopt_published(ws, remote, &error) {
                         Ok(Some(adopted)) => adopted,
-                        Ok(None) => return fail(error, progress, failure_kind, &facts, &baseline),
+                        Ok(None) => return fail(error, progress, failure_kind, &facts),
                         Err(adopt_err) => {
-                            return fail(adopt_err, progress, failure_kind, &facts, &baseline);
+                            return fail(adopt_err, progress, failure_kind, &facts);
                         }
                     };
                     let inner = exchange(&adopted, remote, sync_report);
@@ -204,8 +198,8 @@ fn exchange(ws: &Workspace, remote: &Endpoint, sync_report: SyncReport) -> Excha
                     };
                 }
                 AfterError::Stop => {
-                    facts.record_state_opt(round.unwritten);
-                    return fail(error, progress, failure_kind, &facts, &baseline);
+                    facts.record_state_opt(&baseline, round.unwritten);
+                    return fail(error, progress, failure_kind, &facts);
                 }
             },
         }

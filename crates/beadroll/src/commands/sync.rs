@@ -2,11 +2,12 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt as _;
 
 use beadroll_core::code::Code;
+use beadroll_core::json::{Fields, Value};
 use beadroll_core::state::Rename;
 use beadroll_core::text::repr_bytes;
 use beadroll_git::{Redaction, redact_urls_in_text, safe_display_remote};
 use beadroll_store::{Endpoint, Workspace};
-use beadroll_sync::{SyncFailureKind, Synced, synchronise_into};
+use beadroll_sync::{SyncFailureKind, SyncSideEffects, Synced, synchronise_into};
 
 use super::{Context, Failure, Outcome};
 
@@ -125,8 +126,46 @@ pub(crate) fn sync_for_read<'a>(
                 fallback_error: Some((code, safe_error)),
             })
         }
-        Err(error) => Err(error.into()),
+        Err(error) => Err(attach_sync_side_effects(
+            error.into(),
+            &attempt.side_effects,
+        )),
     }
+}
+
+pub(crate) fn attach_sync_side_effects(mut failure: Failure, side: &SyncSideEffects) -> Failure {
+    if side.is_empty() {
+        return failure;
+    }
+    let mut summary = String::new();
+    append_side_effect_counts(
+        &mut summary,
+        &side.renamed,
+        &side.forked_journals,
+        side.integrity,
+    );
+    let summary = summary.trim_start_matches(", ");
+    failure.message.push_str(&format!(
+        " (local changes already applied during sync: {summary})"
+    ));
+    let mut fields = match failure.details() {
+        Some(Value::Object(existing)) => {
+            let mut f = Fields::new();
+            for (k, v) in existing.iter() {
+                f.set(k.as_str(), v.clone());
+            }
+            f
+        }
+        _ => Fields::new(),
+    };
+    fields = fields
+        .with_non_empty("renamed", side.renamed.clone())
+        .with_non_empty("forked_journals", side.forked_journals.clone())
+        .with_some(
+            "integrity",
+            (side.integrity > 0).then_some(side.integrity as i64),
+        );
+    failure.with_details(fields.into_value())
 }
 
 fn format_read_sync_note(synced: &Synced) -> String {
@@ -218,7 +257,9 @@ pub(crate) fn sync(
     expect_remote(ctx.ws, &remote, expected.remote)?;
     expect_ref(&ctx.ws.ref_name()?, expected.ref_name)?;
     let attempt = synchronise_into(ctx.ws, &remote);
-    let synced = attempt.outcome?;
+    let synced = attempt
+        .outcome
+        .map_err(|error| attach_sync_side_effects(error.into(), &attempt.side_effects))?;
     let mut lines = vec![format!(
         "Synced with {}: pulled {}, pushed {} event(s)",
         remote.url.to_string_lossy(),

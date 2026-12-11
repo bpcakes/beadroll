@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 
 use beadroll_core::code::Code;
@@ -9,10 +9,11 @@ use beadroll_core::recap::{Window, decode_cursor, encode_cursor};
 use beadroll_core::snapshot::Snapshot;
 use beadroll_core::state::{Issue, Rename, State};
 use beadroll_store::{ViewError, load_journal, machine_aliases};
+use beadroll_sync::SyncSideEffects;
 
 use super::history::logged;
 use super::recap::summary as event_summary;
-use super::sync::{ActiveWorkspace, sync_for_read};
+use super::sync::{ActiveWorkspace, attach_sync_side_effects, sync_for_read};
 use super::{Context, Failure, Line, Lookup, Outcome, Tone, need_tracker, text};
 
 const DEFAULT_BOOTSTRAP_LIMIT: usize = 20;
@@ -85,6 +86,16 @@ struct DiffSync {
     fallback_error: Option<(Code, String)>,
 }
 
+impl DiffSync {
+    fn side_effects(&self) -> SyncSideEffects {
+        SyncSideEffects {
+            renamed: self.renamed.clone(),
+            forked_journals: self.forked_journals.clone(),
+            integrity: self.integrity,
+        }
+    }
+}
+
 struct DiffRequest<'a> {
     since_str: Option<String>,
     frontier: Option<&'a [EventId]>,
@@ -99,9 +110,14 @@ fn build_diff_response(
     req: DiffRequest<'_>,
 ) -> Result<(Value, Vec<Line>), Failure> {
     let st = snapshot.state();
-    need_tracker(&st)?;
+    need_tracker(&st).map_err(|err| lookup_failure(err, req.sync.as_ref()))?;
     let epic_uid = match req.epic_ref {
-        Some(target) => Some(target.resolve(&st)?.uid()),
+        Some(target) => Some(
+            target
+                .resolve(&st)
+                .map_err(|err| lookup_failure(err, req.sync.as_ref()))?
+                .uid(),
+        ),
         None => None,
     };
     let window = match req.frontier {
@@ -132,28 +148,8 @@ fn build_diff_response(
     };
     let omitted = apply_diff_limit(&mut matched, limit_mode, req.limit);
     let (events, touched, mut lines) = build_diff_output(&matched, &st, &aliases);
-    let (sync_note, sync_renamed, sync_forked, sync_integrity) = match req.sync {
-        Some(info) => {
-            let mut header = vec![Line::toned(Tone::Dim, info.note.clone())];
-            for detail in info.details {
-                let tone = if detail.trim_start().starts_with('!') {
-                    Tone::Warning
-                } else {
-                    Tone::Dim
-                };
-                header.push(Line::toned(tone, detail));
-            }
-            header.append(&mut lines);
-            lines = header;
-            (
-                Some(info.note),
-                info.renamed,
-                info.forked_journals,
-                info.integrity,
-            )
-        }
-        None => (None, Vec::new(), Vec::new(), 0),
-    };
+    let (sync_note, sync_renamed, sync_forked, integrity_count) =
+        prepend_diff_headers(&mut lines, req.sync, st.integrity().len());
     if omitted > 0 {
         lines.push(Line::toned(
             Tone::Dim,
@@ -191,10 +187,50 @@ fn build_diff_response(
         .with_non_empty("forked_journals", sync_forked)
         .with_some(
             "integrity",
-            (sync_integrity > 0).then_some(sync_integrity as i64),
+            (integrity_count > 0).then_some(integrity_count as i64),
         )
         .into_value();
     Ok((result, lines))
+}
+
+fn prepend_diff_headers(
+    lines: &mut Vec<Line>,
+    sync: Option<DiffSync>,
+    local_integrity: usize,
+) -> (Option<String>, Vec<Rename>, Vec<String>, usize) {
+    match sync {
+        Some(info) => {
+            let mut header = vec![Line::toned(Tone::Dim, info.note.clone())];
+            for detail in info.details {
+                let tone = if detail.trim_start().starts_with('!') {
+                    Tone::Warning
+                } else {
+                    Tone::Dim
+                };
+                header.push(Line::toned(tone, detail));
+            }
+            header.append(lines);
+            *lines = header;
+            (
+                Some(info.note),
+                info.renamed,
+                info.forked_journals,
+                info.integrity.max(local_integrity),
+            )
+        }
+        None => {
+            if local_integrity > 0 {
+                lines.insert(
+                    0,
+                    Line::toned(
+                        Tone::Warning,
+                        format!("! {local_integrity} integrity problem(s); see `bead info`"),
+                    ),
+                );
+            }
+            (None, Vec::new(), Vec::new(), local_integrity)
+        }
+    }
 }
 
 pub(crate) fn check_cursor_known(frontier: &[EventId], placed: &[EventId]) -> Result<(), Failure> {
@@ -234,12 +270,32 @@ pub(crate) fn check_cursor_known(frontier: &[EventId], placed: &[EventId]) -> Re
     ))
 }
 
+fn lookup_failure(err: Failure, sync: Option<&DiffSync>) -> Failure {
+    let Some(info) = sync else {
+        return err;
+    };
+    let side = info.side_effects();
+    let wrapped = match &info.fallback_error {
+        Some((code, safe_error))
+            if matches!(err.code, Code::NotInitialized | Code::IssueNotFound) =>
+        {
+            Failure::new(
+                *code,
+                format!("could not sync before diff ({}): {safe_error}", err.message),
+            )
+        }
+        _ => err,
+    };
+    attach_sync_side_effects(wrapped, &side)
+}
+
 fn cursor_failure(cursor_err: Failure, sync: Option<&DiffSync>) -> Failure {
-    match sync {
-        Some(DiffSync {
-            fallback_error: Some((code, safe_error)),
-            ..
-        }) => {
+    let Some(info) = sync else {
+        return cursor_err;
+    };
+    let side = info.side_effects();
+    let wrapped = match &info.fallback_error {
+        Some((code, safe_error)) => {
             let mut err = Failure::new(
                 *code,
                 format!(
@@ -252,12 +308,16 @@ fn cursor_failure(cursor_err: Failure, sync: Option<&DiffSync>) -> Failure {
             }
             err
         }
-        Some(_) => cursor_err.with_hint(
+        None if !info.forked_journals.is_empty() => cursor_err.with_hint(
+            "sync replaced forked journal(s), removing the cursor head(s); run `bead diff` or \
+             `bead prime` to obtain a fresh cursor",
+        ),
+        None => cursor_err.with_hint(
             "sync succeeded, so the replica that produced this cursor may not have published yet; \
              retry once it syncs",
         ),
-        None => cursor_err,
-    }
+    };
+    attach_sync_side_effects(wrapped, &side)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -288,6 +348,11 @@ fn build_diff_output(
     st: &State,
     aliases: &BTreeMap<String, String>,
 ) -> (Vec<Value>, TouchedMap, Vec<Line>) {
+    let ignored: HashMap<EventId, &str> = st
+        .integrity()
+        .iter()
+        .filter_map(|entry| Some((entry.event?, entry.problem.as_str())))
+        .collect();
     let mut rows = Vec::with_capacity(events.len());
     let mut touched: TouchedMap = BTreeMap::new();
     let mut lines = Vec::new();
@@ -295,7 +360,11 @@ fn build_diff_output(
         let issue = event.issue().and_then(|target| st.target(target));
         let title = issue.map(Issue::title).filter(|t| !t.is_empty());
         let logged = logged(event, st, aliases, title);
-        let summary = event_summary(event.op(), st);
+        let rejected = ignored.get(&event.id()).copied();
+        let summary = match rejected {
+            Some(problem) => format!("ignored ({problem})"),
+            None => event_summary(event.op(), st),
+        };
         let commit = event
             .place()
             .filter(|p| p.truthy())
@@ -303,9 +372,18 @@ fn build_diff_output(
             .cloned()
             .unwrap_or(Value::Null);
         let mut line = logged.line;
-        line.push(Tone::Plain, format!("  {summary}"));
+        line.push(
+            if rejected.is_some() {
+                Tone::Warning
+            } else {
+                Tone::Plain
+            },
+            format!("  {summary}"),
+        );
         lines.push(line);
-        if let Some(issue) = issue {
+        if rejected.is_none()
+            && let Some(issue) = issue
+        {
             let entry = touched.entry(issue.key().to_owned()).or_insert_with(|| {
                 (
                     issue.title().to_owned(),

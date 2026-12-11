@@ -1,5 +1,7 @@
 mod render;
 
+use std::collections::BTreeSet;
+
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Int, Value};
 use beadroll_core::query::{Edges, EpicProgress, SortOrder};
@@ -8,18 +10,19 @@ use beadroll_core::state::{Claim, HydratedIssue, Issue, Provisional, State, Tip}
 use beadroll_core::text::{repr, str_of};
 use beadroll_core::time::event_time;
 use beadroll_core::view::Brief;
+use beadroll_git::redact_urls_in_text;
 use beadroll_store::{
     Actor, DefaultBranch, Holder, Label, MetadataRead, OtherThreads, Workspace, current_branch,
     machine_aliases, projection_selecting,
 };
-use beadroll_sync::unpublished_count;
+use beadroll_sync::unpublished_count_strict;
 
 pub(crate) use self::render::{
     Anomalies, BranchMatch, ElsewhereClaim, MergedIssue, PeerClaim, ReadyPreview,
 };
 use self::render::{
-    anomalies_line, branch_match_line, elsewhere_line, epics_line, merged_line, peers_line, span,
-    top_ready_line,
+    TrackerLine, anomalies_line, branch_match_line, elsewhere_line, epics_line, merged_line,
+    peers_line, span, top_ready_line, tracker_line,
 };
 use super::output::visible;
 use crate::commands::{Failure, ThreadActivity, need_tracker};
@@ -94,7 +97,7 @@ pub(crate) fn standing(ws: &Workspace, reader: &Reader<'_>) -> Result<Standing, 
         .collect();
     let epics: Vec<EpicProgress> = leverage.epics().to_vec();
     let anomalies = collect_anomalies(&st, waiting_attempts);
-    let summary = tracker_summary(ws, &st, reader.me, ready_count, waiting_attempts)?;
+    let summary = tracker_summary(ws, &st, reader.me, ready_count, waiting_attempts);
     let mut lines = vec![summary.line];
     if let Some(branch) = branch_now.as_deref()
         && !branch_matches.is_empty()
@@ -158,72 +161,66 @@ struct TrackerSummary {
     last_sync: Value,
 }
 
+pub(super) enum SyncStatus<'a> {
+    At(&'a str),
+    Never,
+    Unknown,
+}
+
 fn tracker_summary(
     ws: &Workspace,
     st: &State,
     me: &Label,
     ready: usize,
     waiting: usize,
-) -> Result<TrackerSummary, Failure> {
+) -> TrackerSummary {
     let held_issues: Vec<&Issue> = st
         .issues()
         .filter(|i| i.claim().is_some_and(|c| me.is(&c.owner)))
         .collect();
     let held_keys: Vec<&str> = held_issues.iter().map(|i| i.key()).collect();
     let held_by_me: Vec<Brief> = held_issues.iter().map(|i| st.brief(i)).collect();
-    let prefix = repr(st.prefix().unwrap_or(&Value::Null));
-    let mut line = format!(
-        "Tracker {prefix}: {ready} ready, {} held by you",
-        held_keys.len()
-    );
-    if !held_keys.is_empty() {
-        line.push_str(&format!(" ({})", held_keys.join(", ")));
-    }
     let prov_issues: Vec<&Issue> = (st.issues())
         .filter(|i| (i.provisional_claims().iter()).any(|p| me.is(&p.owner)))
         .collect();
     let prov_keys: Vec<&str> = prov_issues.iter().map(|i| i.key()).collect();
     let provisional_by_me: Vec<Brief> = prov_issues.iter().map(|i| st.brief(i)).collect();
-    if !prov_keys.is_empty() {
-        line.push_str(&format!(
-            ", {} claimed provisionally by you, offline and not exclusive ({})",
-            prov_keys.len(),
-            prov_keys.join(", ")
-        ));
-    }
-    if waiting > 0 {
-        line.push_str(&format!(
-            ", {waiting} attempt(s) of this machine awaiting the remote"
-        ));
-    }
-    let meta = ws.metadata(MetadataRead::Lenient)?;
-    let last_sync = meta.value("last_sync").cloned().unwrap_or(Value::Null);
-    let synced = if last_sync.truthy() {
-        str_of(&last_sync)
-    } else {
-        "never".to_owned()
+    let (last_sync, meta_unreadable) = match ws.metadata(MetadataRead::Strict) {
+        Ok(meta) => (
+            meta.value("last_sync").cloned().unwrap_or(Value::Null),
+            false,
+        ),
+        Err(_) => (Value::Null, true),
     };
-    let (unpublished, unpublished_error) = match unpublished_count(ws) {
+    let synced_at = last_sync.truthy().then(|| str_of(&last_sync));
+    let synced = match synced_at.as_deref() {
+        Some(stamp) => SyncStatus::At(stamp),
+        None if meta_unreadable => SyncStatus::Unknown,
+        None => SyncStatus::Never,
+    };
+    let (unpublished, unpublished_error) = match unpublished_count_strict(ws) {
         Ok(counted) => (counted, None),
-        Err(error) => (None, Some(error.to_string())),
+        Err(error) => (None, Some(redact_urls_in_text(&error.to_string()))),
     };
-    if let Some(behind) = unpublished.as_ref().filter(|n| **n > Int::from(0)) {
-        let plural = if *behind == Int::from(1) { "" } else { "s" };
-        line.push_str(&format!(
-            ", {behind} event{plural} not yet published: bead sync"
-        ));
-    } else if let Some(problem) = &unpublished_error {
-        line.push_str(&format!(", unpublished count unavailable ({problem})"));
-    }
-    line.push_str(&format!(". Last sync: {synced}."));
-    Ok(TrackerSummary {
+    let prefix = repr(st.prefix().unwrap_or(&Value::Null));
+    let line = tracker_line(&TrackerLine {
+        prefix: &prefix,
+        ready,
+        held_keys: &held_keys,
+        prov_keys: &prov_keys,
+        waiting,
+        unpublished: unpublished.as_ref(),
+        unpublished_error: unpublished_error.as_deref(),
+        synced,
+    });
+    TrackerSummary {
         line,
         held_by_me,
         provisional_by_me,
         unpublished,
         unpublished_error,
         last_sync,
-    })
+    }
 }
 
 fn matching_branch(
@@ -316,7 +313,12 @@ fn collect_anomalies(st: &State, waiting_attempts: usize) -> Anomalies {
         .filter(|i| !st.disputed_fields(i).is_empty())
         .map(|i| i.key().to_owned())
         .collect();
-    let cycles = st.cycles(Edges::Blocking).len();
+    let active: BTreeSet<EventId> = st
+        .issues()
+        .filter(|i| !st.is_done(i))
+        .map(Issue::uid)
+        .collect();
+    let cycles = st.cycles_in(Edges::WaitsFor, Some(&active)).len();
     let integrity = st.integrity().len();
     Anomalies {
         conflicts,

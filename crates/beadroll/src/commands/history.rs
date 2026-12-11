@@ -262,6 +262,11 @@ fn collect_verbose_extras(
     if detail != LogDetail::Verbose || rows.is_empty() {
         return HashMap::new();
     }
+    let ignored: HashMap<EventId, &str> = st
+        .integrity()
+        .iter()
+        .filter_map(|entry| Some((entry.event?, entry.problem.as_str())))
+        .collect();
     let mut extras = HashMap::with_capacity(rows.len());
     for row in rows {
         if let Some(event) = settled.event(row.id) {
@@ -271,7 +276,11 @@ fn collect_verbose_extras(
                 .and_then(|p| p.get("commit"))
                 .cloned()
                 .unwrap_or(Value::Null);
-            extras.insert(row.id, (event_summary(event.op(), st), commit));
+            let summary = match ignored.get(&row.id).copied() {
+                Some(problem) => format!("ignored ({problem})"),
+                None => event_summary(event.op(), st),
+            };
+            extras.insert(row.id, (summary, commit));
         }
     }
     extras

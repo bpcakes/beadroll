@@ -422,3 +422,64 @@ fn prime_branch_overflow_hint_names_runnable_command() {
     );
     assert!(!out.stdout.contains("(bead show)"), "{}", out.stdout);
 }
+
+#[test]
+fn prime_counts_active_epic_child_dependency_cycles() {
+    let sandbox = crate::sandbox();
+    let a = machine(&sandbox, "a");
+    let b = Machine::new(&sandbox, "b");
+    let epic = a.bead(["create", "Cycle epic", "-t", "epic"]).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let child = issue(&a, "Cycle task");
+    a.bead(["sync"]);
+    b.bead(["sync"]);
+
+    a.bead(["update", &child, "--parent", &epic, "--offline"]);
+    b.bead(["dep", "add", &child, &epic, "--offline"]);
+    a.bead(["sync"]);
+    b.bead(["sync"]);
+    a.bead(["sync"]);
+
+    let stats = a.bead(["stats"]).unwrap();
+    assert_eq!(stats["cycles"].as_i64(), Some(1), "{stats:?}");
+    let primed = a.bead(["prime"]).unwrap();
+    assert_eq!(
+        primed["anomalies"]["cycles"].as_i64(),
+        Some(1),
+        "prime must count active epic/child WaitsFor cycles like stats: {primed:?}"
+    );
+}
+
+#[test]
+fn prime_reports_unpublished_error_and_unknown_last_sync_on_corrupt_meta() {
+    let sandbox = crate::sandbox();
+    let a = machine(&sandbox, "a");
+    issue(&a, "Synced item");
+    a.bead(["sync"]);
+    std::fs::write(a.store().join("meta.json"), "{not valid json").unwrap();
+
+    let primed = a.bead(["prime"]).unwrap();
+    assert_eq!(
+        primed["unpublished"],
+        beadroll_test_support::Json::Null,
+        "{primed:?}"
+    );
+    assert_eq!(
+        primed["last_sync"],
+        beadroll_test_support::Json::Null,
+        "{primed:?}"
+    );
+    assert!(
+        primed["unpublished_error"].as_str().is_some(),
+        "corrupt meta.json must populate unpublished_error: {primed:?}"
+    );
+    let human = a.run(["prime", "--compact"]);
+    human.assert_ok();
+    assert!(
+        human.stdout.contains("Last sync: unknown."),
+        "corrupt meta.json must not claim Last sync: never: {}",
+        human.stdout
+    );
+}

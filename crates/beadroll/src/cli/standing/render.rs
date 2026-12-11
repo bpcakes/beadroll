@@ -5,7 +5,7 @@ use beadroll_core::view::Brief;
 use beadroll_store::OtherThreads;
 
 use super::super::output::visible;
-use super::Elsewhere;
+use super::{Elsewhere, SyncStatus};
 use crate::commands::leverage_tag;
 
 const NAMED: usize = 5;
@@ -125,6 +125,57 @@ impl From<ReadyPreview> for Value {
     }
 }
 
+pub(super) struct TrackerLine<'a> {
+    pub(super) prefix: &'a str,
+    pub(super) ready: usize,
+    pub(super) held_keys: &'a [&'a str],
+    pub(super) prov_keys: &'a [&'a str],
+    pub(super) waiting: usize,
+    pub(super) unpublished: Option<&'a Int>,
+    pub(super) unpublished_error: Option<&'a str>,
+    pub(super) synced: SyncStatus<'a>,
+}
+
+pub(super) fn tracker_line(info: &TrackerLine<'_>) -> String {
+    let mut line = format!(
+        "Tracker {}: {} ready, {} held by you",
+        info.prefix,
+        info.ready,
+        info.held_keys.len()
+    );
+    if !info.held_keys.is_empty() {
+        line.push_str(&format!(" ({})", info.held_keys.join(", ")));
+    }
+    if !info.prov_keys.is_empty() {
+        line.push_str(&format!(
+            ", {} claimed provisionally by you, offline and not exclusive ({})",
+            info.prov_keys.len(),
+            info.prov_keys.join(", ")
+        ));
+    }
+    if info.waiting > 0 {
+        line.push_str(&format!(
+            ", {} attempt(s) of this machine awaiting the remote",
+            info.waiting
+        ));
+    }
+    if let Some(behind) = info.unpublished.filter(|n| **n > Int::from(0)) {
+        let plural = if *behind == Int::from(1) { "" } else { "s" };
+        line.push_str(&format!(
+            ", {behind} event{plural} not yet published: bead sync"
+        ));
+    } else if let Some(problem) = info.unpublished_error {
+        line.push_str(&format!(", unpublished count unavailable ({problem})"));
+    }
+    let synced = match info.synced {
+        SyncStatus::At(stamp) => stamp,
+        SyncStatus::Never => "never",
+        SyncStatus::Unknown => "unknown",
+    };
+    line.push_str(&format!(". Last sync: {synced}."));
+    line
+}
+
 pub(super) fn branch_match_line(branch: &str, matches: &[BranchMatch]) -> String {
     let names: Vec<String> = matches
         .iter()
@@ -167,7 +218,7 @@ pub(super) fn anomalies_line(anomalies: &Anomalies) -> Option<String> {
     }
     if anomalies.cycles > 0 {
         parts.push(format!(
-            "{} blocking cycle(s) (bead dep cycles)",
+            "{} dependency cycle(s) (bead dep cycles)",
             anomalies.cycles
         ));
     }

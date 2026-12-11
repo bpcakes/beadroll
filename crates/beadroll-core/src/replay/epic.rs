@@ -35,6 +35,7 @@ pub(crate) fn epic_events(
         window: window.iter().copied().collect(),
         matched: Vec::new(),
         before_hit: false,
+        awaiting_waiters: Vec::new(),
     };
     let _ = super::replay_with(
         journal.clone(),
@@ -49,12 +50,14 @@ struct EpicObserver {
     window: HashSet<EventId>,
     matched: Vec<EventId>,
     before_hit: bool,
+    awaiting_waiters: Vec<EventId>,
 }
 
 impl StepObserver for EpicObserver {
     fn reset(&mut self) {
         self.matched.clear();
         self.before_hit = false;
+        self.awaiting_waiters.clear();
     }
 
     fn on_step(&mut self, st: &State, id: EventId, event: &Rest, stage: StepStage) {
@@ -64,18 +67,32 @@ impl StepObserver for EpicObserver {
         match stage {
             StepStage::Before => {
                 self.before_hit = source_in_subtree(st, event, self.epic);
+                self.awaiting_waiters = match &event.op {
+                    Op::Create(making) if !st.keys().contains_key(&making.key) => {
+                        st.awaiting.waiting(&making.key)
+                    }
+                    _ => Vec::new(),
+                };
             }
             StepStage::AfterApplied => {
-                if self.before_hit || after_in_subtree(st, id, event, self.epic) {
+                let bound_waiter = self.awaiting_waiters.iter().any(|&waiter| {
+                    in_subtree(st, waiter, self.epic)
+                        && st.issue(waiter).is_some_and(|issue| {
+                            issue.deps().keys().any(|edge| edge.to().id() == Some(id))
+                        })
+                });
+                if self.before_hit || bound_waiter || after_in_subtree(st, id, event, self.epic) {
                     self.matched.push(id);
                 }
                 self.before_hit = false;
+                self.awaiting_waiters.clear();
             }
             StepStage::AfterIgnored => {
                 if self.before_hit {
                     self.matched.push(id);
                 }
                 self.before_hit = false;
+                self.awaiting_waiters.clear();
             }
         }
     }
@@ -303,5 +320,67 @@ mod tests {
         let window: Vec<EventId> = (5..=11).map(eid).collect();
         let got = snapshot.epic_events(eid(2), &window).unwrap();
         assert_eq!(got, vec![eid(10), eid(11)]);
+    }
+
+    #[test]
+    fn epic_events_includes_create_that_binds_awaiting_dependency_of_epic_member() {
+        let init = raw_event(
+            1,
+            &[],
+            "init",
+            None,
+            Fields::new().with("prefix", "ex").into_object(),
+        );
+        let epic = raw_event(
+            2,
+            &[1],
+            "create",
+            Some(2),
+            Fields::new()
+                .with("key", "ex-a")
+                .with("imported", true)
+                .with(
+                    "fields",
+                    Fields::new()
+                        .with("title", "Epic A")
+                        .with("issue_type", "epic"),
+                )
+                .with(
+                    "dangling",
+                    vec![
+                        Fields::new()
+                            .with("depends_on_id", "ex-b")
+                            .with("type", "blocks")
+                            .into_value(),
+                    ],
+                )
+                .into_object(),
+        );
+        let blocker = raw_event(
+            3,
+            &[2],
+            "create",
+            Some(3),
+            Fields::new()
+                .with("key", "ex-b")
+                .with("imported", true)
+                .with("fields", Fields::new().with("title", "Blocker B"))
+                .into_object(),
+        );
+        let unrelated = raw_event(
+            4,
+            &[3],
+            "create",
+            Some(4),
+            Fields::new()
+                .with("key", "ex-c")
+                .with("imported", true)
+                .with("fields", Fields::new().with("title", "Unrelated C"))
+                .into_object(),
+        );
+        let snapshot =
+            Snapshot::from_journal(journal_of(vec![init, epic, blocker, unrelated])).unwrap();
+        let got = snapshot.epic_events(eid(2), &[eid(3), eid(4)]).unwrap();
+        assert_eq!(got, vec![eid(3)]);
     }
 }

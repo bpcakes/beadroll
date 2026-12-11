@@ -1,3 +1,5 @@
+mod sync_and_errors;
+
 use beadroll_core::json::{Format, Style, write};
 use beadroll_test_support::{Gate, Json, Machine, beside, code, git, parse_json};
 

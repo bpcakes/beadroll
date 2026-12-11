@@ -122,7 +122,8 @@ impl ExchangeOutcome {
 #[derive(Default)]
 pub(super) struct ExchangeFacts {
     pub(super) forks: Vec<String>,
-    last_state: Option<Box<Kept<Sourced>>>,
+    renamed: Vec<Rename>,
+    integrity: usize,
 }
 
 impl ExchangeFacts {
@@ -130,9 +131,16 @@ impl ExchangeFacts {
         push_unique(&mut self.forks, forks);
     }
 
-    pub(super) fn record_state_opt(&mut self, state: Option<Box<Kept<Sourced>>>) {
-        if let Some(state) = state {
-            self.last_state = Some(state);
+    pub(super) fn record_state_opt(
+        &mut self,
+        baseline: &RenameBaseline,
+        state: Option<Box<Kept<Sourced>>>,
+    ) {
+        if let Some(kept) = state {
+            let state = kept.state();
+            self.renamed = baseline.renamed(state);
+            self.integrity = state.integrity().len();
+            drop(kept);
         }
     }
 
@@ -147,34 +155,23 @@ impl ExchangeFacts {
         if attempt < rounds {
             if baseline.is_captured() {
                 baseline.unsettle();
-                self.record_state_opt(state);
+                self.record_state_opt(baseline, state);
             } else {
                 baseline.on_retry(ws, state.map(|kept| kept.into_value()));
             }
         } else {
-            self.record_state_opt(state);
+            self.record_state_opt(baseline, state);
         }
     }
 
-    pub(super) fn side_effects(
-        &self,
-        baseline: &RenameBaseline,
-        progress: MergeProgress,
-    ) -> SyncSideEffects {
+    pub(super) fn side_effects(&self, progress: MergeProgress) -> SyncSideEffects {
         if progress != MergeProgress::Merged && self.forks.is_empty() {
             return SyncSideEffects::default();
         }
-        let (renamed, integrity) = match self.last_state.as_deref() {
-            Some(kept) => {
-                let state = kept.state();
-                (baseline.renamed(state), state.integrity().len())
-            }
-            None => (Vec::new(), 0),
-        };
         SyncSideEffects {
-            renamed,
+            renamed: self.renamed.clone(),
             forked_journals: self.forks.clone(),
-            integrity,
+            integrity: self.integrity,
         }
     }
 }
