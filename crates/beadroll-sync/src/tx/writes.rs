@@ -3,14 +3,13 @@ use std::path::PathBuf;
 use beadroll_core::json::Value;
 use beadroll_core::state::State;
 use beadroll_store::{
-    Actor, PublicationState, Workspace, attempt_path, drop_unlanded, pending_paths,
-    write_attempt_file,
+    Actor, PublicationState, Workspace, drop_unlanded, pending_paths, validated_attempt_path,
 };
 
 use super::deferred::{Kept, with_lock_keeping};
 use super::{Spent, Tx};
 use crate::error::{Error, OWN_CHAIN};
-use crate::receipts::forget_receipts;
+use crate::receipts::{matching_actor_receipts, retire_actor_receipts};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WriteResult {
@@ -28,7 +27,9 @@ pub fn locked<T, E: From<Error>>(
 
 pub(crate) fn confirm_ownership(ws: &Workspace, events: &[Value]) -> Result<(), Error> {
     if !events.is_empty() {
-        write_attempt_file(ws, &attempt_path(ws, events), events)?;
+        validated_attempt_path(ws, events)?
+            .check(ws)?
+            .write(ws, events)?;
         ws.record_commit();
     }
     Ok(())
@@ -76,13 +77,28 @@ fn written<T, E: From<Error>>(
             tx.state()?;
         }
         let (mut prepared, retained) = tx.prepare(deferred);
+        let receipts = if prepared.has_writes() {
+            matching_actor_receipts(ws, &actor.value)?
+        } else {
+            Vec::new()
+        };
+        let ownership = if !prepared.ownership.is_empty() {
+            Some(
+                validated_attempt_path(ws, &prepared.ownership)
+                    .and_then(|target| target.check(ws))
+                    .map_err(Error::from)?,
+            )
+        } else {
+            None
+        };
         let sequenced = prepared.append(ws)?;
-        if !prepared.ownership.is_empty() {
-            confirm_ownership(ws, &prepared.ownership)?;
+        if let Some(target) = ownership {
+            target.write(ws, &prepared.ownership).map_err(Error::from)?;
+            ws.record_commit();
         }
         if sequenced || !prepared.ownership.is_empty() {
-            forget_receipts(ws, &actor.value)?;
             ws.set_wrote(PublicationState::Unpublished);
+            retire_actor_receipts(&receipts)?;
         }
         out.keep(retained);
         Ok(result)
@@ -141,12 +157,13 @@ mod tests {
             .as_str()
             .expect("an issue key")
             .to_owned();
+        let other = "0000bb02";
         let waiting = Event::new(&id(2), "create")
-            .replica("b")
+            .replica(other)
             .deps(&[&id(1)])
             .data(json!({"key": "ex-waiting", "fields": {}}))
             .json();
-        append_events(&machine_workspace(&sandbox, &machine, ""), "b", [waiting]).unwrap();
+        append_events(&machine_workspace(&sandbox, &machine, ""), other, [waiting]).unwrap();
         let ws = machine_workspace(&sandbox, &machine, "");
         let actor = Actor::writable(json!({"agent": "codex", "thread": "unreadable-state"}));
         assert!(!beadroll_store::projection(&ws).unwrap().extendable());
@@ -157,28 +174,28 @@ mod tests {
             };
             segment_files(&ws).unwrap().into_iter().map(read).collect()
         };
-        let unreadable = ws.events_dir.join("b").join("000002.jsonl");
-        let comment_then_lose_a_segment = |tx: &mut Tx<'_>| -> Result<(), Error> {
+        let symlinked = ws.events_dir.join(other).join("000002.jsonl");
+        let comment_then_symlink_a_segment = |tx: &mut Tx<'_>| -> Result<(), Error> {
             let uid = tx.state()?.resolve(&key).expect("the issue").uid();
             let mut data = Object::new();
             data.insert("text".into(), Value::from("unseen"));
             tx.emit(OpName::Comment, Some(&uid.to_string()), data, None)?;
-            std::os::unix::fs::symlink("gone", &unreadable).expect("a segment naming no file");
+            std::os::unix::fs::symlink("elsewhere", &symlinked).expect("a symlinked segment");
             Ok(())
         };
         let before = journal();
 
-        let refused = writing_state(&ws, &actor, comment_then_lose_a_segment)
+        let refused = writing_state(&ws, &actor, comment_then_symlink_a_segment)
             .expect_err("the state after the write cannot be read");
         assert_eq!(refused.code(), Code::Io);
         let said = refused.to_string();
-        assert!(said.ends_with(&unreadable.display().to_string()), "{said}");
-        std::fs::remove_file(&unreadable).unwrap();
+        assert!(said.contains(&symlinked.display().to_string()), "{said}");
+        std::fs::remove_file(&symlinked).unwrap();
         assert_eq!(journal(), before, "the refused write was recorded");
         assert!(!ws.wrote() && !ws.committed());
 
-        writing(&ws, &actor, comment_then_lose_a_segment).expect("a write that keeps no state");
-        std::fs::remove_file(&unreadable).unwrap();
+        writing(&ws, &actor, comment_then_symlink_a_segment).expect("a write keeping no state");
+        std::fs::remove_file(&symlinked).unwrap();
         let bytes = |files: &[(PathBuf, Vec<u8>)]| -> usize {
             files.iter().map(|(_, data)| data.len()).sum()
         };

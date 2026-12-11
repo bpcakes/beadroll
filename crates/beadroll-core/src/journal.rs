@@ -25,7 +25,10 @@ pub enum JournalOrder {
 
 pub use event::Event;
 pub(crate) use event::Rest;
-pub use read::{read_attempt, read_segment};
+pub use read::{
+    AttemptEnvelopes, AttemptLine, LegacyDigester, LegacyRecordKind, LegacyRecordMatch,
+    attempt_envelopes, classify_attempt_line, is_retained_segment_line, read_attempt, read_segment,
+};
 pub use settled::SettledJournal;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,7 +60,7 @@ pub struct Journal {
     quarantined: IndexMap<EventId, Vec<Event>>,
     pub(crate) invalid: Vec<Problem>,
     raw: Vec<Event>,
-    unplaced: HashSet<EventId>,
+    unplaced: HashMap<EventId, Event>,
     counter: u64,
     settled: bool,
     shared: Shared,
@@ -105,12 +108,16 @@ impl Journal {
             quarantined: IndexMap::new(),
             invalid: Vec::new(),
             raw: Vec::new(),
-            unplaced: HashSet::new(),
+            unplaced: HashMap::new(),
             counter: 0,
             settled: true,
             shared: Shared::default(),
             last_source: None,
         }
+    }
+
+    pub fn legacy_digester(&self) -> LegacyDigester {
+        LegacyDigester::new(self.shared.digester.clone())
     }
 
     pub fn add(&mut self, event: Value, replica: &str, origin: &str, journal_order: JournalOrder) {
@@ -145,7 +152,7 @@ impl Journal {
         let source = self.source(replica, origin, record.order);
         let record = Event::read(record, digest, &source, self.counter, &mut self.shared);
         let id = record.id();
-        let first = !self.events.contains_key(&id) && !self.unplaced.contains(&id);
+        let first = !self.events.contains_key(&id) && !self.unplaced.contains_key(&id);
         let fresh = first && record.own();
         self.raw.push(record.clone());
         if self.settled && fresh {
@@ -261,7 +268,7 @@ impl Journal {
                 );
                 self.invalid
                     .push(Problem::new(Some(id), origin.to_string(), problem));
-                self.unplaced.insert(id);
+                self.unplaced.insert(id, placement.clone());
                 continue;
             }
             self.install(placement.clone());
@@ -323,7 +330,7 @@ impl Journal {
         }
         self.order.retain(|_, chain| !chain.is_empty());
         self.quarantined.retain(|id, _| keep.contains_key(id));
-        self.unplaced.retain(|id| keep.contains_key(id));
+        self.unplaced.retain(|id, _| keep.contains_key(id));
         self.invalid
             .retain(|entry| entry.event.is_some_and(|id| keep.contains_key(&id)));
         self.raw.retain(|event| keep.contains_key(&event.id()));

@@ -157,7 +157,7 @@ fn an_ownership_fence_saves_published_counts_when_the_following_build_is_a_noop(
         )],
     );
     assert!(claim_command(&interrupted, &actor, &other).is_err());
-    assert_eq!(pending_files(&interrupted).len(), 1);
+    assert_eq!(pending_files(&interrupted).unwrap().len(), 1);
 
     let origin = sandbox.origin().to_str().unwrap();
     let before_tip = git(
@@ -179,7 +179,7 @@ fn an_ownership_fence_saves_published_counts_when_the_following_build_is_a_noop(
     .expect("no-op coordinated command after fence");
     assert_eq!(mode, Mode::Online);
     assert!(!noop.wrote());
-    assert!(pending_files(&noop).is_empty());
+    assert!(pending_files(&noop).unwrap().is_empty());
     let added = git(
         [
             "--git-dir",
@@ -249,7 +249,7 @@ fn an_ownership_fence_saves_published_counts_even_when_pending_cleanup_fails() {
         )],
     );
     assert!(claim_command(&interrupted, &actor, &other).is_err());
-    assert_eq!(pending_files(&interrupted).len(), 1);
+    assert_eq!(pending_files(&interrupted).unwrap().len(), 1);
     assert_eq!(
         a.bead(["info"]).expect("info")["unpublished"].as_i64(),
         Some(1)
@@ -322,7 +322,7 @@ fn an_ownership_fence_proceeds_when_post_fence_count_bookkeeping_fails() {
         )],
     );
     assert!(claim_command(&interrupted, &actor, &other).is_err());
-    assert_eq!(pending_files(&interrupted).len(), 1);
+    assert_eq!(pending_files(&interrupted).unwrap().len(), 1);
 
     let after_push = Gate::new(&sandbox, "fence-after-push");
     let before_tx = Gate::new(&sandbox, "fence-before-tx");
@@ -377,7 +377,7 @@ fn an_ownership_fence_proceeds_when_post_fence_count_bookkeeping_fails() {
     );
     assert!(ran_builder, "coordinated proceeded to run its builder");
     assert!(!ws.wrote());
-    assert!(pending_files(&ws).is_empty());
+    assert!(pending_files(&ws).unwrap().is_empty());
 }
 
 #[test]

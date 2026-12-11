@@ -1,3 +1,5 @@
+mod validation;
+
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -20,8 +22,8 @@ fn aged_by(dir: &Path, seconds: u64) {
 fn names_are_shared_until_added_removed_or_replaced() {
     let home = tempfile::tempdir().unwrap();
     let events = home.path().join("events");
-    let a = events.join("a/claims");
-    let b = events.join("b/claims");
+    let a = events.join("0000aa01/claims");
+    let b = events.join("0000bb02/claims");
     let mut claims = Claims::default();
     assert!(claims.files(&events).unwrap().is_empty());
     std::fs::create_dir_all(&a).unwrap();
@@ -35,7 +37,7 @@ fn names_are_shared_until_added_removed_or_replaced() {
         &[a.join("1.json"), a.join("2.json"), b.join("3.json")]
     );
     assert!(Arc::ptr_eq(&first, &claims.files(&events).unwrap()));
-    let unchanged = Arc::clone(&claims.directories[&b].1);
+    let unchanged = Arc::clone(&claims.directories[&b].files);
 
     std::fs::remove_file(a.join("2.json")).unwrap();
     std::fs::write(a.join("4.json"), b"four").unwrap();
@@ -46,7 +48,7 @@ fn names_are_shared_until_added_removed_or_replaced() {
         &*changed,
         &[a.join("1.json"), a.join("4.json"), b.join("3.json")]
     );
-    assert!(Arc::ptr_eq(&unchanged, &claims.directories[&b].1));
+    assert!(Arc::ptr_eq(&unchanged, &claims.directories[&b].files));
     assert!(!Arc::ptr_eq(&first, &changed));
 
     std::fs::rename(&a, home.path().join("old-claims")).unwrap();
@@ -56,7 +58,7 @@ fn names_are_shared_until_added_removed_or_replaced() {
         &*claims.files(&events).unwrap(),
         &[a.join("5.json"), b.join("3.json")]
     );
-    std::fs::remove_dir_all(events.join("b")).unwrap();
+    std::fs::remove_dir_all(events.join("0000bb02")).unwrap();
     assert_eq!(&*claims.files(&events).unwrap(), &[a.join("5.json")]);
 }
 
@@ -64,7 +66,7 @@ fn names_are_shared_until_added_removed_or_replaced() {
 fn a_stamp_follows_each_claims_directory_whatever_wrote_in_it() {
     let home = tempfile::tempdir().unwrap();
     let events = home.path().join("events");
-    let (a, b) = (events.join("a/claims"), events.join("b"));
+    let (a, b) = (events.join("0000aa01/claims"), events.join("0000bb02"));
     std::fs::create_dir_all(&a).unwrap();
     std::fs::create_dir_all(&b).unwrap();
     std::fs::write(a.join("1.json"), b"one").unwrap();
@@ -109,7 +111,7 @@ fn a_stamp_follows_each_claims_directory_whatever_wrote_in_it() {
 #[test]
 fn in_place_rewrites_reuse_names_and_a_file_key_never_vouches_for_bytes() {
     let home = tempfile::tempdir().unwrap();
-    let folder = home.path().join("a/claims");
+    let folder = home.path().join("0000aa01/claims");
     std::fs::create_dir_all(&folder).unwrap();
     let path = folder.join("1.json");
     std::fs::write(&path, b"before").unwrap();
@@ -130,7 +132,7 @@ fn in_place_rewrites_reuse_names_and_a_file_key_never_vouches_for_bytes() {
 #[test]
 fn an_unreadable_or_non_directory_is_not_hidden_by_cached_names() {
     let home = tempfile::tempdir().unwrap();
-    let folder = home.path().join("a/claims");
+    let folder = home.path().join("0000aa01/claims");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("1.json"), b"one").unwrap();
     let mut claims = Claims::default();
@@ -150,7 +152,7 @@ fn an_unreadable_or_non_directory_is_not_hidden_by_cached_names() {
 #[test]
 fn identities_are_kept_across_listings_but_for_what_bead_writes() {
     let home = tempfile::tempdir().unwrap();
-    let folder = home.path().join("a/claims");
+    let folder = home.path().join("0000aa01/claims");
     std::fs::create_dir_all(&folder).unwrap();
     let (one, two, three) = (
         folder.join("1.json"),
@@ -190,7 +192,7 @@ fn identities_are_kept_across_listings_but_for_what_bead_writes() {
 fn a_claims_directory_that_is_not_there_keeps_the_listing() {
     let home = tempfile::tempdir().unwrap();
     let events = home.path().join("events");
-    let (a, b) = (events.join("a/claims"), events.join("b"));
+    let (a, b) = (events.join("0000aa01/claims"), events.join("0000bb02"));
     std::fs::create_dir_all(&a).unwrap();
     std::fs::create_dir_all(&b).unwrap();
     std::fs::write(a.join("1.json"), b"one").unwrap();
@@ -228,11 +230,16 @@ fn walked(events: &Path) -> Vec<PathBuf> {
     };
     let mut files = Vec::new();
     for machine in sorted(events) {
+        let canonical = machine
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(beadroll_core::id::is_replica_id);
         let claims = machine.join("claims");
-        if machine.is_dir() && claims.is_dir() {
+        if canonical && machine.is_dir() && claims.is_dir() {
             files.extend(sorted(&claims).into_iter().filter(|file| {
-                let name = file.file_name().unwrap().to_string_lossy();
-                name.len() > ".json".len() && name.ends_with(".json")
+                file.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(beadroll_core::published::is_attempt_file)
             }));
         }
     }
@@ -246,7 +253,7 @@ fn a_random_walk_over_claims_directories_lists_what_the_tree_holds() {
     std::fs::create_dir_all(&events).unwrap();
     let mut claims = Claims::default();
     let mut rng = beadroll_test_support::values::Rng::new(0x1234_5678_9abc_def1);
-    let machines = ["a", "a-b", "b", "c", "d"];
+    let machines = ["0000aa01", "legacy-box", "0000bb02", "0000cc03", "0000dd04"];
     let mut listed_files = 0;
     for step in 0..4000_u64 {
         let machine = events.join(machines[rng.below(machines.len())]);
@@ -303,8 +310,8 @@ fn a_random_walk_over_claims_directories_lists_what_the_tree_holds() {
 fn a_failed_scan_preserves_the_last_complete_listing() {
     let home = tempfile::tempdir().unwrap();
     let events = home.path().join("events");
-    let a = events.join("a/claims");
-    let b = events.join("b/claims");
+    let a = events.join("0000aa01/claims");
+    let b = events.join("0000bb02/claims");
     std::fs::create_dir_all(&a).unwrap();
     std::fs::create_dir_all(&b).unwrap();
     std::fs::write(a.join("1.json"), b"one").unwrap();
@@ -313,7 +320,7 @@ fn a_failed_scan_preserves_the_last_complete_listing() {
     let files = claims.files(&events).unwrap();
     let stamp = claims.stamp().expect("stable stamp after files");
     let directories = claims.directories.clone();
-    assert_eq!(directories[&a].1.as_ref(), [a.join("1.json")]);
+    assert_eq!(directories[&a].files.as_ref(), [a.join("1.json")]);
 
     std::fs::write(a.join("3.json"), b"three").unwrap();
     aged(&a);
@@ -342,7 +349,7 @@ fn bootstrap_writes_keep_no_invalidations_for_an_empty_locked_listing() {
     let empty = claims.files(events.path()).unwrap();
     assert!(claims.keys(&empty, LockState::Locked).is_empty());
 
-    let folder = events.path().join("a/claims");
+    let folder = events.path().join("0000aa01/claims");
     std::fs::create_dir_all(&folder).unwrap();
     for name in ["1.json", "2.json", "3.json"] {
         let file = folder.join(name);
@@ -359,7 +366,7 @@ fn bootstrap_writes_keep_no_invalidations_for_an_empty_locked_listing() {
 #[test]
 fn keys_re_stats_forgotten_file_for_a_retained_listing_arc() {
     let home = tempfile::tempdir().unwrap();
-    let folder = home.path().join("a/claims");
+    let folder = home.path().join("0000aa01/claims");
     std::fs::create_dir_all(&folder).unwrap();
     let one = folder.join("1.json");
     let two = folder.join("2.json");
@@ -371,7 +378,7 @@ fn keys_re_stats_forgotten_file_for_a_retained_listing_arc() {
 
     set_modified(&two, SystemTime::now() - Duration::from_secs(60));
     std::fs::write(&one, b"rewritten-longer").unwrap();
-    claims.forget(&folder.join("new.json"));
+    claims.forget(&folder.join("0000000a.json"));
     assert_eq!(
         claims.identities(),
         2,

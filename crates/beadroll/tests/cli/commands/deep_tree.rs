@@ -28,7 +28,7 @@ impl Chain {
             .collect();
         let issue = issue.unwrap_or(&event_id).to_owned();
         self.events.push(json!({
-            "v": 1, "id": (event_id.as_str()), "replica": "tree", "deps": deps,
+            "v": 1, "id": (event_id.as_str()), "replica": "000077ee", "deps": deps,
             "actor": {"agent": "test", "thread": "tree-thread"},
             "op": op, "issue": issue, "data": data
         }));
@@ -86,7 +86,7 @@ fn deep_valid_dependency_tree_does_not_overflow() {
         let data = json!({"to": (pair[1].as_str()), "type": "blocks"});
         chain.emit("dep_add", Some(&pair[0]), data);
     }
-    append_events(&workspace, "tree", &chain.events).unwrap();
+    append_events(&workspace, "000077ee", &chain.events).unwrap();
 
     let result = sandbox
         .cmd(["dep", "tree", "ex-0", "--json"])
