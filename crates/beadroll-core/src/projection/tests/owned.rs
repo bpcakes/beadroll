@@ -45,7 +45,7 @@ pub(crate) fn answers(state: &State) -> String {
             json(Value::from(details.of(issue.hydrated().unwrap()))),
         );
     }
-    for record in state.export_records() {
+    for record in state.hydrated().unwrap().export_records() {
         out.push_str(&format!("export\t{}\n", json(Value::from(record))));
     }
     out
