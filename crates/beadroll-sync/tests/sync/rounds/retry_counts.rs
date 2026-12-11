@@ -263,7 +263,7 @@ fn a_recognised_retry_saves_merged_counts_even_when_retiring_newer_receipts_fail
             .code(),
         Code::Io
     );
-    for pending_json in pending_files(&failed) {
+    for pending_json in pending_files(&failed).unwrap() {
         std::fs::remove_file(pending_json).unwrap();
     }
     assert_eq!(

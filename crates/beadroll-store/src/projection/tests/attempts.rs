@@ -14,7 +14,9 @@ fn an_allocation_failure_reading_an_accepted_attempt_fails_the_view() {
     let mut data = Object::new();
     data.insert("mode".into(), Value::from("online"));
     let claim = [event(5, &[4], "claim", 2, data)];
-    let path = crate::attempt_path(&ws, &claim);
+    let path = crate::validated_attempt_path(&ws, &claim)
+        .unwrap()
+        .into_path();
     write_attempt_file(&ws, &path, &claim).unwrap();
 
     let errno = rustix::io::Errno::NOMEM.raw_os_error();
@@ -148,7 +150,12 @@ fn a_waiting_projection_reads_changed_records_only_during_replay() {
         match kind {
             JournalFile::Segment => append_events(&ws, HERE, &next).unwrap(),
             JournalFile::Attempt => {
-                write_attempt_file(&ws, &crate::attempt_path(&ws, &next), &next).unwrap();
+                write_attempt_file(
+                    &ws,
+                    crate::validated_attempt_path(&ws, &next).unwrap().path(),
+                    &next,
+                )
+                .unwrap();
             }
         }
         let projected = projection(&reader).unwrap();
@@ -181,7 +188,9 @@ fn a_waiting_projection_only_verifies_the_file_of_its_own_tick() {
                 path
             }
             JournalFile::Attempt => {
-                let path = crate::attempt_path(&ws, &waiting);
+                let path = crate::validated_attempt_path(&ws, &waiting)
+                    .unwrap()
+                    .into_path();
                 write_attempt_file(&ws, &path, &waiting).unwrap();
                 path
             }
@@ -213,7 +222,9 @@ fn a_changed_attempt_replays_without_reading_the_saved_index() {
         let ws = store(home.path(), Some("this build"));
         begun(&ws);
         let event = [title(5, &[4], 2, "initial")];
-        let path = crate::attempt_path(&ws, &event);
+        let path = crate::validated_attempt_path(&ws, &event)
+            .unwrap()
+            .into_path();
         write_attempt_file(&ws, &path, &event).unwrap();
         assert!(projection(&ws).unwrap().extendable());
         settle(&ws);
@@ -247,7 +258,9 @@ fn a_waiting_projection_replays_on_an_attempt_checksum_mismatch() {
     let ws = store(home.path(), Some("this build"));
     begun(&ws);
     let waiting = [title(6, &[4, 99], 2, "waiting")];
-    let path = crate::attempt_path(&ws, &waiting);
+    let path = crate::validated_attempt_path(&ws, &waiting)
+        .unwrap()
+        .into_path();
     write_attempt_file(&ws, &path, &waiting).unwrap();
     let tick = std::time::SystemTime::now() + Duration::from_secs(60);
     crate::testing::set_modified(&path, tick);

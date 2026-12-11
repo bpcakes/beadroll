@@ -127,12 +127,16 @@ impl Git<'_> {
     }
 
     pub fn run(self) -> Result<Output, Error> {
-        let (output, _) = self.execute()?;
+        self.run_on_start(|| {})
+    }
+
+    pub fn run_on_start(self, started: impl FnOnce()) -> Result<Output, Error> {
+        let (output, _) = self.execute(started)?;
         Ok(output)
     }
 
     pub fn check(self) -> Result<Output, Error> {
-        let (output, args) = self.execute()?;
+        let (output, args) = self.execute(|| {})?;
         if output.success() {
             return Ok(output);
         }
@@ -156,9 +160,9 @@ impl Git<'_> {
         &self.env.tmp
     }
 
-    fn execute(self) -> Result<(Output, Vec<OsString>), Error> {
+    fn execute(self, started: impl FnOnce()) -> Result<(Output, Vec<OsString>), Error> {
         let prepared = self.prepare()?;
-        let waited = wait_for(prepared.command, self.timeout, self.kill_scope)?;
+        let waited = wait_for(prepared.command, self.timeout, self.kill_scope, started)?;
         let Some(status) = waited else {
             let first = self.args.first().map(|a| a.to_string_lossy());
             return Err(Error::Timeout {
@@ -298,6 +302,7 @@ fn wait_for(
     mut command: Command,
     timeout: Option<Duration>,
     kill_scope: KillScope,
+    started: impl FnOnce(),
 ) -> Result<Option<ExitStatus>, Error> {
     let (give, child_slot) = mpsc::channel::<Child>();
     let (tell, done) = mpsc::channel::<io::Result<ExitStatus>>();
@@ -317,6 +322,7 @@ fn wait_for(
             return Err(spawn_error(&command, &error));
         }
     };
+    started();
     let pid = child.id();
     drop(command);
     if give.send(child).is_err() {
