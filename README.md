@@ -256,7 +256,7 @@ br sync --import-only
 ```
 
 Imports containing memory records (`_type: memory`) are rejected. Unimplemented
-Beads features include `stats`, `count`, `epic status`, `graph`, saved queries,
+Beads features include `count`, `epic status`, `graph`, saved queries,
 templates, external-project dependencies, and `bv`-style ranking.
 
 ## How it works

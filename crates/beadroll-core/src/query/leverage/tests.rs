@@ -350,7 +350,7 @@ fn recent_sort_orders_by_parsed_instant_and_reopen_note_follows_winning_status()
     use super::sort_recent;
 
     let mut j = Journal::new();
-    let raw = concat!(
+    let raw_a = concat!(
         r#"{"v":1,"id":"01900001-0000-7000-8000-000000000001","replica":"a1b2c3d4","deps":[],"actor":{"agent":"test"},"op":"init","issue":null,"data":{"prefix":"ex"}}"#,
         "\n",
         r#"{"v":1,"id":"01900002-0000-7000-8000-000000000002","replica":"a1b2c3d4","deps":["01900001-0000-7000-8000-000000000001"],"actor":{"agent":"test"},"op":"create","issue":"01900002-0000-7000-8000-000000000002","data":{"key":"ex-whole","fields":{"title":"Whole","issue_type":"task","priority":2,"status":"open","updated_at":"2026-10-09T12:00:00Z"},"imported":true}}"#,
@@ -362,15 +362,18 @@ fn recent_sort_orders_by_parsed_instant_and_reopen_note_follows_winning_status()
         r#"{"v":1,"id":"01900005-0000-7000-8000-000000000005","replica":"a1b2c3d4","deps":["01900004-0000-7000-8000-000000000004"],"actor":{"agent":"test"},"op":"close","issue":"01900002-0000-7000-8000-000000000002","data":{"reason":"first"}}"#,
         "\n",
         r#"{"v":1,"id":"01900009-0000-7000-8000-000000000009","replica":"a1b2c3d4","deps":["01900005-0000-7000-8000-000000000005"],"actor":{"agent":"test"},"op":"reopen","issue":"01900002-0000-7000-8000-000000000002","data":{"reason":"keep this note"}}"#,
-        "\n",
+        "\n"
+    );
+    let raw_b = concat!(
         r#"{"v":1,"id":"0190000a-0000-7000-8000-00000000000a","replica":"b1b2c3d4","deps":["01900005-0000-7000-8000-000000000005"],"actor":{"agent":"test"},"op":"comment","issue":"01900003-0000-7000-8000-000000000003","data":{"text":"delay"}}"#,
         "\n",
         r#"{"v":1,"id":"01900006-0000-7000-8000-000000000006","replica":"b1b2c3d4","deps":["0190000a-0000-7000-8000-00000000000a"],"actor":{"agent":"test"},"op":"close","issue":"01900002-0000-7000-8000-000000000002","data":{"reason":"skewed losing close"}}"#,
         "\n"
     );
-    j.add_segment(raw.as_bytes(), "a1b2c3d4", "test");
-    assert!(j.invalid.is_empty(), "{:?}", j.invalid);
+    j.add_segment(raw_a.as_bytes(), "a1b2c3d4", "test_a");
+    j.add_segment(raw_b.as_bytes(), "b1b2c3d4", "test_b");
     let st = replay(j).expect("replays");
+    assert!(st.integrity().is_empty(), "{:?}", st.integrity());
 
     let mut items = vec![
         st.resolve("ex-whole").unwrap(),

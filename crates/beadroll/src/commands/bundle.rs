@@ -242,15 +242,27 @@ fn build_predecessors(preds: &[&Issue]) -> Result<Vec<SectionRow>, Failure> {
             .and_then(|c| c.get("text"))
             .filter(|v| v.truthy())
             .map(|v| str_of(&v));
-        let (owner, branch) = match pred.active_holders().next() {
-            Some(held) => (Some(held.owner.to_owned()), held.branch()),
+        let (owner, branch) = match pred.claim() {
+            Some(held) => (Some(held.owner.to_string()), held.branch()),
             None => (None, pred.where_branch()),
         };
+        let mut provisional_owners: Vec<String> = pred
+            .provisional_claims()
+            .iter()
+            .map(|held| held.owner.to_string())
+            .collect();
+        provisional_owners.sort();
+        provisional_owners.dedup();
         let mut summary = format!("  {} [{}] {}", pred.key(), pred.status(), pred.title());
         if let Some(reason) = &close_reason {
             summary.push_str(&format!(" — {}", one_line(reason, 120)));
         } else if let Some(who) = &owner {
             summary.push_str(&format!(" (held by {who})"));
+        } else if !provisional_owners.is_empty() {
+            summary.push_str(&format!(
+                " (provisional: {})",
+                provisional_owners.join(", ")
+            ));
         }
         if let Some(comment) = &last_comment {
             summary.push_str(&format!(" · last note: {}", one_line(comment, 100)));
@@ -264,6 +276,7 @@ fn build_predecessors(preds: &[&Issue]) -> Result<Vec<SectionRow>, Failure> {
             .with_some("closed_on", closed_on)
             .with_some("last_comment", last_comment)
             .with_some("claim_owner", owner)
+            .with_non_empty("provisional_owners", provisional_owners)
             .with_some("branch", branch)
             .into_value();
         rows.push(SectionRow {

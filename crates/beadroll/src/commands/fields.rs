@@ -25,6 +25,7 @@ pub(crate) const TREE_FIELDS: &[&[&str]] = &[&[
     "blocked",
     "blocked_by",
     "claim_owner",
+    "provisional_owners",
     "branch",
     "children_done",
     "children_total",

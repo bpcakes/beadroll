@@ -1,4 +1,4 @@
-use beadroll_test_support::{Json, git, json_ids};
+use beadroll_test_support::{Json, Machine, git, json_ids};
 
 use super::fixtures::{create, machine, parent_edge, progress_of, write_segment};
 
@@ -341,4 +341,64 @@ fn tree_pairs_claim_owner_with_claim_branch_not_later_comment_branch() {
     let node = &tree["nodes"][0];
     assert_eq!(node["claim_owner"].as_str(), Some("alice"), "{tree:?}");
     assert_eq!(node["branch"].as_str(), Some("feature-a"), "{tree:?}");
+}
+
+#[test]
+fn tree_and_context_surface_competing_provisional_claims_separately() {
+    let sandbox = crate::sandbox();
+    let a = machine(&sandbox, "a");
+    let b = Machine::new(&sandbox, "b");
+    let pred = create(&a, &["Contested predecessor"]);
+    let waiter = create(&a, &["Waiting task"]);
+    a.bead(["dep", "add", &waiter, &pred]).unwrap();
+    a.bead(["sync"]).unwrap();
+    b.bead(["sync"]).unwrap();
+
+    a.bead(["claim", &pred, "--offline", "--actor", "alice"])
+        .unwrap();
+    b.bead(["claim", &pred, "--offline", "--actor", "bob"])
+        .unwrap();
+    a.bead(["sync"]).unwrap();
+    b.bead(["sync"]).unwrap();
+    a.bead(["sync"]).unwrap();
+
+    let tree = a.bead(["tree"]).unwrap();
+    let pred_node = tree["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["id"].as_str() == Some(pred.as_str()))
+        .unwrap();
+    assert!(
+        pred_node.get("claim_owner").is_none(),
+        "provisional claims must not masquerade as confirmed claim_owner: {pred_node:?}"
+    );
+    assert_eq!(
+        pred_node["provisional_owners"],
+        Json::Array(vec![Json::from("alice"), Json::from("bob")]),
+        "{pred_node:?}"
+    );
+    let human_tree = a.cmd(["tree"]).run();
+    human_tree.assert_ok();
+    assert!(
+        human_tree.stdout.contains("(provisional: alice, bob)"),
+        "{}",
+        human_tree.stdout
+    );
+
+    let ctx = a.bead(["context", &waiter]).unwrap();
+    let pred_row = &ctx["predecessors"][0];
+    assert!(pred_row.get("claim_owner").is_none(), "{pred_row:?}");
+    assert_eq!(
+        pred_row["provisional_owners"],
+        Json::Array(vec![Json::from("alice"), Json::from("bob")]),
+        "{pred_row:?}"
+    );
+    let human_ctx = a.cmd(["context", &waiter]).run();
+    human_ctx.assert_ok();
+    assert!(
+        human_ctx.stdout.contains("(provisional: alice, bob)"),
+        "{}",
+        human_ctx.stdout
+    );
 }

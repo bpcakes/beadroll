@@ -5,7 +5,7 @@ use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Int, Value};
 pub(crate) use beadroll_core::query::TreeScope;
 use beadroll_core::query::{NodeMarker, TreeEntry, TreePosition};
-use beadroll_core::state::{Issue, State};
+use beadroll_core::state::State;
 use beadroll_core::view::icon;
 use beadroll_store::view_outline;
 
@@ -34,6 +34,7 @@ struct TreeNode {
     blocked: bool,
     blocked_by: Vec<String>,
     claim_owner: Option<String>,
+    provisional_owners: Vec<String>,
     branch: Option<String>,
     children_done: usize,
     children_total: usize,
@@ -54,6 +55,7 @@ impl From<TreeNode> for Value {
             .with("blocked", node.blocked)
             .with_non_empty("blocked_by", node.blocked_by)
             .with_some("claim_owner", node.claim_owner)
+            .with_non_empty("provisional_owners", node.provisional_owners)
             .with_some("branch", node.branch)
             .with_some(
                 "children_done",
@@ -128,10 +130,17 @@ fn format_entries(
             .iter()
             .map(|b| b.key().to_owned())
             .collect();
-        let (claim_owner, branch) = match issue.active_holders().next() {
-            Some(held) => (Some(held.owner.to_owned()), held.branch()),
+        let (claim_owner, branch) = match issue.claim() {
+            Some(held) => (Some(held.owner.to_string()), held.branch()),
             None => (None, issue.where_branch()),
         };
+        let mut provisional_owners: Vec<String> = issue
+            .provisional_claims()
+            .iter()
+            .map(|held| held.owner.to_string())
+            .collect();
+        provisional_owners.sort();
+        provisional_owners.dedup();
         if output == OutputMode::Human {
             guides.truncate(entry.depth.saturating_sub(1));
             let prefix = branch_prefix(&guides, entry.position);
@@ -161,12 +170,11 @@ fn format_entries(
                 };
             lines.push(render_line(
                 &prefix,
-                issue,
-                (entry.children_done, entry.children_total),
+                entry,
                 claim_owner.as_deref(),
+                &provisional_owners,
                 branch.as_deref(),
                 shown_blockers,
-                entry.marker,
             ));
         }
         nodes.push(Value::from(TreeNode {
@@ -181,6 +189,7 @@ fn format_entries(
             blocked: !blockers.is_empty(),
             blocked_by: blockers,
             claim_owner,
+            provisional_owners,
             branch,
             children_done: entry.children_done,
             children_total: entry.children_total,
@@ -208,13 +217,15 @@ fn branch_prefix(guides: &[Guide], position: TreePosition) -> String {
 
 fn render_line(
     prefix: &str,
-    issue: &Issue,
-    (done, total): (usize, usize),
+    entry: &TreeEntry<'_>,
     owner: Option<&str>,
+    provisional_owners: &[String],
     branch: Option<&str>,
     blockers: &[String],
-    marker: NodeMarker,
 ) -> Line {
+    let issue = entry.issue;
+    let (done, total) = (entry.children_done, entry.children_total);
+    let marker = entry.marker;
     let status = issue.status();
     let priority = issue.priority().to_string();
     let mut line = Line::toned(Tone::Dim, prefix)
@@ -231,6 +242,12 @@ fn render_line(
     }
     if let Some(owner) = owner {
         line.push(Tone::Who, format!(" @{owner}"));
+    }
+    if !provisional_owners.is_empty() {
+        line.push(
+            Tone::Who,
+            format!(" (provisional: {})", provisional_owners.join(", ")),
+        );
     }
     if let Some(branch) = branch {
         line.push(Tone::Dim, format!(" ({branch})"));

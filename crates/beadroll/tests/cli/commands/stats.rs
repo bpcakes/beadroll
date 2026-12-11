@@ -200,3 +200,24 @@ fn stats_reports_unpublished_error_on_conflicting_coordination_remote() {
         listed.stderr
     );
 }
+
+#[test]
+fn stats_reports_unpublished_error_on_truncated_meta_with_explicit_remote() {
+    let sandbox = crate::sandbox();
+    let a = machine(&sandbox, "a");
+    create(&a, &["Published task"]);
+    a.bead(["sync"]).unwrap();
+
+    std::fs::write(workspace_dir(&a).join("meta.json"), "").unwrap();
+
+    let stats = a
+        .cmd(["stats"])
+        .env("BEAD_REMOTE", "origin")
+        .json()
+        .unwrap();
+    assert_eq!(stats["unpublished"], Json::Null, "{stats:?}");
+    assert!(
+        stats["unpublished_error"].as_str().is_some(),
+        "truncated meta.json must surface unpublished_error even with BEAD_REMOTE set: {stats:?}"
+    );
+}

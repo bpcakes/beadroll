@@ -322,3 +322,28 @@ fn claim_context_preserves_prior_work_commit_history() {
         "{claimed_next:?}"
     );
 }
+
+#[test]
+fn context_on_ready_epic_retains_closed_child_handoff_in_predecessors() {
+    let sandbox = crate::sandbox();
+    let a = machine(&sandbox, "ep-ctx");
+    let epic = create(&a, &["Ready epic", "-t", "epic"]);
+    let child = create(&a, &["Completed child", "--parent", &epic]);
+    a.bead(["comments", "add", &child, "implemented endpoint"])
+        .unwrap();
+    a.bead(["close", &child, "-r", "merged PR"]).unwrap();
+
+    let ctx = a.bead(["context", &epic]).unwrap();
+    assert_eq!(ctx["issue"]["blocked"], Json::Bool(false), "{ctx:?}");
+    assert_eq!(json_ids(&ctx["predecessors"]), [child.as_str()], "{ctx:?}");
+    let pred = &ctx["predecessors"][0];
+    assert_eq!(pred["close_reason"].as_str(), Some("merged PR"));
+    assert_eq!(pred["last_comment"].as_str(), Some("implemented endpoint"));
+
+    let claimed = a.bead(["claim", &epic, "--context"]).unwrap();
+    assert_eq!(
+        json_ids(&claimed["predecessors"]),
+        [child.as_str()],
+        "{claimed:?}"
+    );
+}

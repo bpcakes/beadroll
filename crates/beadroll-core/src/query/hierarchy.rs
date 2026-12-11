@@ -245,6 +245,13 @@ impl State {
             );
             parent_queue.extend(self.parents_of(parent));
         }
+        if issue.issue_type() == "epic" {
+            predecessors.extend(
+                self.children(issue.uid())
+                    .iter()
+                    .filter_map(|&uid| self.issue(uid)),
+            );
+        }
         predecessors.extend(self.open_blockers(issue));
         predecessors.sort_by(|a, b| a.key().cmp(b.key()));
         predecessors.dedup_by_key(|i| i.uid());
