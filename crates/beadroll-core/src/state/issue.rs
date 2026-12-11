@@ -172,11 +172,10 @@ impl Issue {
     }
 
     pub fn deps(&self) -> Deps<'_> {
-        tally(Work::Edge, self.dep_tags.len());
-        Deps(&self.dep_tags)
+        Deps(self.dependency_tags())
     }
 
-    pub fn dep_tags(&self) -> &DepTags {
+    pub(super) fn dependency_tags(&self) -> &DepTags {
         tally(Work::Edge, self.dep_tags.len());
         &self.dep_tags
     }

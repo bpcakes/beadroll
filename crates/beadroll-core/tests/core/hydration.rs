@@ -3,7 +3,7 @@ use beadroll_core::event::Field;
 use beadroll_core::id::EventId;
 use beadroll_core::projection::{decode_state, project};
 use beadroll_core::replay::replay;
-use beadroll_core::state::State;
+use beadroll_core::state::{State, Target};
 use beadroll_test_support::events::{Event, id, journal};
 use beadroll_test_support::json;
 
@@ -109,7 +109,7 @@ fn selective_reads_distinguish_unloaded_texts_from_empty_and_preserve_other_issu
 }
 
 #[test]
-fn dependency_summaries_match_full_details_without_loading_texts() {
+fn dependency_summaries_and_tag_ids_are_available_before_loading_edge_metadata() {
     let events = vec![
         Event::new(&id(0), "init")
             .data(json!({"prefix": "ex"}))
@@ -127,13 +127,18 @@ fn dependency_summaries_match_full_details_without_loading_texts() {
         Event::new(&id(3), "dep_add")
             .deps(&[&id(2)])
             .issue(&id(2))
-            .data(json!({"to": (id(1)), "type": "blocks"}))
+            .data(json!({"to": (id(1)), "type": "blocks", "meta": {"note": "first"}}))
+            .json(),
+        Event::new(&id(4), "dep_add")
+            .deps(&[&id(3)])
+            .issue(&id(2))
+            .data(json!({"to": (id(1)), "type": "blocks", "meta": {"note": "second"}}))
             .json(),
     ];
     let full = replay(journal(&events)).unwrap();
     assert!(full.integrity().is_empty());
     let (encoded, _) = project(journal(&events)).unwrap().encode(0);
-    let outline = decode_state(&encoded.state).unwrap();
+    let mut outline = decode_state(&encoded.state).unwrap();
     for issue in outline.issues() {
         assert!(issue.hydrated().is_err());
         let detail = full
@@ -147,4 +152,29 @@ fn dependency_summaries_match_full_details_without_loading_texts() {
                 .collect();
         assert_eq!(summary, selected);
     }
+
+    let target = Target::Id(uid(1));
+    let deps = outline.issue(uid(2)).unwrap().deps();
+    assert!(deps.contains(&target, "blocks"));
+    let (edge, tags) = deps.tag_ids().next().unwrap();
+    assert_eq!(edge.to(), &target);
+    assert_eq!(edge.kind(), "blocks");
+    assert_eq!(tags.iter().copied().collect::<Vec<_>>(), [uid(3), uid(4)]);
+    assert!(tags.contains(&uid(4)));
+    assert!(!tags.contains(&uid(2)));
+
+    load(&mut outline, uid(2), &encoded.texts);
+    let issue = outline.issue(uid(2)).unwrap().hydrated().unwrap();
+    let tags = issue.dep_tags().get(&target, "blocks").unwrap();
+    let notes: Vec<_> = tags
+        .iter()
+        .map(|(id, meta)| (*id, &meta.members().unwrap()["note"]))
+        .collect();
+    assert_eq!(
+        notes,
+        [(uid(3), &json!("first")), (uid(4), &json!("second"))]
+    );
+    let (_, active) = issue.dep_tags().active().next().unwrap();
+    assert_eq!(active.members().unwrap()["note"], json!("first"));
+    assert!(outline.issue(uid(1)).unwrap().hydrated().is_err());
 }

@@ -36,7 +36,7 @@ pub use claim::{
     Claim, ClaimEnding, Ended, EndedClaim, LostClaim, Provisional, Stale, Unconfirmed,
 };
 pub use dangling::{Dangling, DanglingIter, DanglingList};
-pub use edges::{DepTags, Deps, Edge, Meta, Target, TargetText};
+pub use edges::{DepTags, Deps, Edge, Meta, TagIds, Target, TargetText};
 pub use hydrated::HydratedIssue;
 pub use issue::{Comment, Issue};
 pub(crate) use issue::{Origin, Stamps};

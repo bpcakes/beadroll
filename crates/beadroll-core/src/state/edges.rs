@@ -163,54 +163,47 @@ impl Meta {
 pub struct Deps<'a>(pub(super) &'a DepTags);
 
 impl<'a> Deps<'a> {
-    pub fn iter(self) -> DepsIter<'a> {
-        let earliest: fn(_) -> _ = earliest;
-        self.0.into_iter().filter_map(earliest)
-    }
-
     pub fn keys(self) -> impl Iterator<Item = &'a Edge> {
-        self.iter().map(|(edge, _)| edge)
-    }
-
-    pub fn get(self, to: &Target, kind: &str) -> Option<&'a Meta> {
-        let tags = self.0.get(to, kind)?;
-        tags.first().map(|(_, meta)| meta)
+        self.0
+            .iter()
+            .filter(|(_, tags)| !tags.is_empty())
+            .map(|(edge, _)| edge)
     }
 
     pub fn contains(self, to: &Target, kind: &str) -> bool {
-        self.get(to, kind).is_some()
+        self.0.get(to, kind).is_some_and(|tags| !tags.is_empty())
     }
 
     pub fn len(self) -> usize {
-        self.iter().count()
+        self.keys().count()
     }
 
     pub fn is_empty(self) -> bool {
-        self.iter().next().is_none()
+        self.keys().next().is_none()
     }
-}
 
-impl<'a> IntoIterator for Deps<'a> {
-    type Item = (&'a Edge, &'a Meta);
-    type IntoIter = DepsIter<'a>;
-
-    fn into_iter(self) -> DepsIter<'a> {
-        self.iter()
+    /// Includes edges whose last tag was removed.
+    pub fn tag_ids(self) -> impl ExactSizeIterator<Item = (&'a Edge, TagIds<'a>)> {
+        self.0.iter().map(|(edge, tags)| (edge, TagIds(tags)))
     }
-}
-
-pub(crate) type DepsIter<'a> = std::iter::FilterMap<
-    <&'a DepTags as IntoIterator>::IntoIter,
-    fn((&'a Edge, &'a IdMap<Meta>)) -> Option<(&'a Edge, &'a Meta)>,
->;
-
-fn earliest<'a>((edge, tags): (&'a Edge, &'a IdMap<Meta>)) -> Option<(&'a Edge, &'a Meta)> {
-    tags.first().map(|(_, meta)| (edge, meta))
 }
 
 impl fmt::Debug for Deps<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_map().entries(self.iter()).finish()
+        f.debug_set().entries(self.keys()).finish()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct TagIds<'a>(&'a IdMap<Meta>);
+
+impl<'a> TagIds<'a> {
+    pub fn iter(self) -> impl ExactSizeIterator<Item = &'a EventId> {
+        self.0.slice().iter().map(|(id, _)| id)
+    }
+
+    pub fn contains(self, id: &EventId) -> bool {
+        self.0.contains_key(id)
     }
 }
 

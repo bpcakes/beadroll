@@ -392,8 +392,8 @@ pub(crate) fn remove_edge(
     kind: Option<&str>,
 ) -> Result<(), Failure> {
     let uid = issue.uid();
-    let imported = issue.dep_tags().iter().any(|(edge, tags)| {
-        edge.to() == to && kind.is_none_or(|kind| kind == edge.kind()) && tags.contains_key(&uid)
+    let imported = issue.deps().tag_ids().any(|(edge, tags)| {
+        edge.to() == to && kind.is_none_or(|kind| kind == edge.kind()) && tags.contains(&uid)
     });
     let kind = kind.map_or(Value::Null, Value::from);
     let data = Fields::new()

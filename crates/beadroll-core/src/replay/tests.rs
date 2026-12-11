@@ -82,7 +82,8 @@ fn answers(state: &State, flawed: HistoryKind) -> Vec<(String, String)> {
             format!("{:?}", state.cycles(edges)),
         );
     }
-    let export: Vec<String> = state.export_records().into_iter().map(shown).collect();
+    let records = state.hydrated().unwrap().export_records();
+    let export: Vec<String> = records.into_iter().map(shown).collect();
     say("export".into(), export.join("\n"));
     say("renames".into(), format!("{:?}", state.renames()));
     let mut integrity: Vec<String> = (state.integrity().iter())

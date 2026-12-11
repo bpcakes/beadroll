@@ -49,6 +49,12 @@ impl DepTags {
         self.into_iter()
     }
 
+    /// Each active edge carries the metadata of its earliest surviving tag.
+    pub fn active(&self) -> impl Iterator<Item = (&Edge, &Meta)> {
+        self.iter()
+            .filter_map(|(edge, tags)| tags.first().map(|(_, meta)| (edge, meta)))
+    }
+
     pub fn keys(&self) -> impl Iterator<Item = &Edge> {
         self.entries.iter().map(|(edge, _)| edge)
     }

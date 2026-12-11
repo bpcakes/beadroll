@@ -100,7 +100,7 @@ struct EdgeSummary {
 }
 
 fn edges(state: &State, n: u128) -> Vec<EdgeSummary> {
-    (issue(state, n).deps().iter())
+    (issue(state, n).hydrated().unwrap().dep_tags().active())
         .map(|(edge, meta)| EdgeSummary {
             to: state.target_key(edge.to()).into_owned(),
             kind: edge.kind().to_owned(),
@@ -464,7 +464,7 @@ pub(super) fn rendered(state: &State) -> String {
     let mut out = String::new();
     for issue in state.issues() {
         out.push_str(&format!("{} {}\n", issue.uid(), issue.key()));
-        for (edge, meta) in issue.deps().iter() {
+        for (edge, meta) in issue.hydrated().unwrap().dep_tags().active() {
             let (to, kind) = (edge.to(), edge.kind());
             out.push_str(&format!("  {to} {kind} {}\n", text(&edges::shown(meta))));
         }

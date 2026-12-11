@@ -135,7 +135,7 @@ impl Exercised {
             .collect();
         for issue in state.issues() {
             let created = event_time(issue.uid().millis());
-            for (edge, meta) in issue.deps().iter() {
+            for (edge, meta) in issue.hydrated().unwrap().dep_tags().active() {
                 let meta = edges::shown(meta);
                 let imported = meta.get("created_at").and_then(Value::as_str) == Some(&*created)
                     || meta.get("created_by").and_then(Value::as_str) == Some("importer");
