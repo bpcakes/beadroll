@@ -49,7 +49,8 @@ impl DepTags {
         self.into_iter()
     }
 
-    /// Each active edge carries the metadata of its earliest surviving tag.
+    /// Each active edge carries the metadata of its surviving tag with the smallest
+    /// [`EventId`](crate::id::EventId).
     pub fn active(&self) -> impl Iterator<Item = (&Edge, &Meta)> {
         self.iter()
             .filter_map(|(edge, tags)| tags.first().map(|(_, meta)| (edge, meta)))

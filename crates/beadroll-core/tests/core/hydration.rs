@@ -124,15 +124,15 @@ fn dependency_summaries_and_tag_ids_are_available_before_loading_edge_metadata()
             .deps(&[&id(1)])
             .data(json!({"key": "ex-two"}))
             .json(),
-        Event::new(&id(3), "dep_add")
+        Event::new(&id(4), "dep_add")
             .deps(&[&id(2)])
             .issue(&id(2))
-            .data(json!({"to": (id(1)), "type": "blocks", "meta": {"note": "first"}}))
+            .data(json!({"to": (id(1)), "type": "blocks", "meta": {"metadata": "causally-first"}}))
             .json(),
-        Event::new(&id(4), "dep_add")
-            .deps(&[&id(3)])
+        Event::new(&id(3), "dep_add")
+            .deps(&[&id(4)])
             .issue(&id(2))
-            .data(json!({"to": (id(1)), "type": "blocks", "meta": {"note": "second"}}))
+            .data(json!({"to": (id(1)), "type": "blocks", "meta": {"metadata": "smaller-id"}}))
             .json(),
     ];
     let full = replay(journal(&events)).unwrap();
@@ -166,15 +166,29 @@ fn dependency_summaries_and_tag_ids_are_available_before_loading_edge_metadata()
     load(&mut outline, uid(2), &encoded.texts);
     let issue = outline.issue(uid(2)).unwrap().hydrated().unwrap();
     let tags = issue.dep_tags().get(&target, "blocks").unwrap();
-    let notes: Vec<_> = tags
+    let metadata: Vec<_> = tags
         .iter()
-        .map(|(id, meta)| (*id, &meta.members().unwrap()["note"]))
+        .map(|(id, meta)| (*id, &meta.members().unwrap()["metadata"]))
         .collect();
     assert_eq!(
-        notes,
-        [(uid(3), &json!("first")), (uid(4), &json!("second"))]
+        metadata,
+        [
+            (uid(3), &json!("smaller-id")),
+            (uid(4), &json!("causally-first"))
+        ]
     );
     let (_, active) = issue.dep_tags().active().next().unwrap();
-    assert_eq!(active.members().unwrap()["note"], json!("first"));
+    assert_eq!(active.members().unwrap()["metadata"], json!("smaller-id"));
+    let exported = full
+        .hydrated()
+        .unwrap()
+        .export_records()
+        .into_iter()
+        .find(|record| record.get("id") == Some(&json!("ex-two")))
+        .unwrap();
+    assert_eq!(
+        exported["dependencies"].as_array().unwrap()[0]["metadata"],
+        json!("smaller-id")
+    );
     assert!(outline.issue(uid(1)).unwrap().hydrated().is_err());
 }
