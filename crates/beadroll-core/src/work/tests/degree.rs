@@ -81,7 +81,10 @@ fn added_removed_and_added_again(edges: usize) -> (History, u64) {
 
 fn edges_of(state: &State, key: &str) -> (usize, usize) {
     let issue = state.issues().find(|issue| issue.key() == key).unwrap();
-    let readded = issue.dep_tags().values().filter(|tags| tags.len() > 1);
+    let readded = issue
+        .deps()
+        .tag_ids()
+        .filter(|(_, ids)| ids.iter().len() > 1);
     (issue.deps().len(), readded.count())
 }
 

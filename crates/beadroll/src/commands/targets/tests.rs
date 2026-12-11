@@ -480,3 +480,21 @@ fn recognized_targets_verify_uid_operands_against_accepted_events() {
     .expect_err("empty accepted events must fail UNRESOLVED");
     assert_eq!(empty.code, Code::Unresolved);
 }
+
+#[test]
+fn unresolved_target_errors_carry_recovery_metadata() {
+    for err in [
+        super::unresolved_targets(),
+        super::unresolved_attempt_targets(),
+    ] {
+        assert_eq!(err.code, Code::Unresolved);
+        assert_eq!(
+            err.retryable(),
+            Some(crate::commands::Retryability::NotRetryable)
+        );
+        assert!(
+            err.hint().is_some_and(|h| h.contains("bead claims")),
+            "{err:?}"
+        );
+    }
+}

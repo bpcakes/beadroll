@@ -79,7 +79,7 @@ mod data_file_modes {
     fn data_files_are_0600_and_checkout_files_follow_umask() {
         let sandbox = crate::sandbox();
         for (umask, expected) in [(0o022, 0o644), (0o002, 0o664), (0o077, 0o600)] {
-            let m = Machine::new(&sandbox, &format!("v5-{umask:o}"))
+            let m = Machine::new(&sandbox, &format!("umask-{umask:o}"))
                 .with_bead(under_umask(&sandbox, umask));
             let remote = sandbox.bare(&format!("r{umask:o}.git"));
             let remote = remote.to_str().expect("a UTF-8 path");
@@ -162,7 +162,7 @@ mod retighten {
     #[test]
     fn a_write_retightens_a_relaxed_store() {
         let sandbox = crate::sandbox();
-        let m = Machine::new(&sandbox, "v5-relax");
+        let m = Machine::new(&sandbox, "relax");
         m.bead(["init", "--prefix", "ex"]);
         std::fs::set_permissions(m.home(), Permissions::from_mode(0o755)).unwrap();
         std::fs::set_permissions(m.store(), Permissions::from_mode(0o755)).unwrap();
@@ -186,7 +186,7 @@ mod retighten {
     #[test]
     fn existing_group_directory_becomes_owner_only() {
         let sandbox = crate::sandbox();
-        let m = Machine::new(&sandbox, "v5-group");
+        let m = Machine::new(&sandbox, "group");
         std::fs::create_dir(m.home()).unwrap();
         std::fs::set_permissions(m.home(), Permissions::from_mode(0o775)).unwrap();
         assert_eq!(format!("{:#o}", mode(m.home())), "0o775");
@@ -206,12 +206,12 @@ mod git_dir_in_hook {
     #[test]
     fn sync_repo_lands_in_the_store_with_git_dir_set() {
         let sandbox = crate::sandbox();
-        let publisher = Machine::new(&sandbox, "v5-pub");
+        let publisher = Machine::new(&sandbox, "publisher");
         publisher.bead(["init", "--prefix", "ex", "--remote", origin(&sandbox)]);
         publisher.bead(["create", "x"]);
         publisher.bead(["sync"]);
         for variant in ["rel", "abs"] {
-            let m = Machine::new(&sandbox, &format!("v5-hook-{variant}"));
+            let m = Machine::new(&sandbox, &format!("hook-{variant}"));
             let gitdir = if variant == "rel" {
                 PathBuf::from(".git")
             } else {
@@ -249,7 +249,7 @@ mod side_files_ignored {
     #[test]
     fn leftover_side_files_are_never_read_as_journal() {
         let sandbox = crate::sandbox();
-        let m = Machine::new(&sandbox, "v5-side");
+        let m = Machine::new(&sandbox, "side");
         m.bead(["init", "--prefix", "ex", "--remote", origin(&sandbox)]);
         let key = printed_id(m.bead(["create", "x"]));
         m.bead(["claim", &key]);
@@ -295,7 +295,7 @@ mod kill_at_rename {
     #[test]
     fn kill_at_rename_keeps_targets_whole() {
         let sandbox = crate::sandbox();
-        let m = crate::rust_only(&sandbox, "v5k");
+        let m = crate::rust_only(&sandbox, "killed");
         m.bead(["init", "--prefix", "ex", "--remote", origin(&sandbox)]);
         let key = printed_id(m.bead(["create", "one"]));
         let target = m.checkout().join("issues.jsonl");
@@ -344,7 +344,7 @@ mod kill_at_rename {
         let shown = m.show(&key);
         assert_eq!(
             json_member(json_member(&shown, "claim"), "owner").as_str(),
-            Some(format!("codex:v5k-thread-0001@{machine}").as_str())
+            Some(format!("codex:killed-thread-0001@{machine}").as_str())
         );
     }
 }
@@ -374,7 +374,7 @@ mod signing_config_is_inert {
             gpg.display()
         );
         std::fs::write(&config, settings).unwrap();
-        let mut m = Machine::new(&sandbox, "v5s");
+        let mut m = Machine::new(&sandbox, "signing");
         m.bead(["init", "--prefix", "ex", "--remote", origin(&sandbox)]);
         let key = printed_id(m.bead(["create", "one"]));
         m.extra.insert("GIT_CONFIG_GLOBAL".into(), config.into());
@@ -392,7 +392,7 @@ mod signing_config_is_inert {
             .expect("the machine's id");
         assert_eq!(
             json_member(json_member(&shown, "claim"), "owner").as_str(),
-            Some(format!("codex:v5s-thread-0001@{machine}").as_str())
+            Some(format!("codex:signing-thread-0001@{machine}").as_str())
         );
     }
 }

@@ -70,12 +70,12 @@ fn remote_url_shapes_that_are_already_safe() {
     );
     let plain = Machine::new(&sandbox, "ssh-user");
     let url = "ssh://alice@example.invalid/private.git";
-    plain.run(offline_init(url));
+    plain.run(offline_init(url)).assert_ok();
     let stored = meta(&plain);
     assert!(stored.contains(url), "{stored}");
     let scp = Machine::new(&sandbox, "scp");
     let url = "git@example.invalid:org/private.git";
-    scp.run(offline_init(url));
+    scp.run(offline_init(url)).assert_ok();
     let stored = meta(&scp);
     assert!(stored.contains(url), "{stored}");
 
@@ -109,7 +109,7 @@ fn remote_credentials_are_not_disclosed_or_world_readable() {
     let sandbox = crate::sandbox();
     let secret = "supersecret";
     let remote = format!("https://alice:{secret}@example.invalid/private.git");
-    let machine = Machine::new(&sandbox, "e02-secret");
+    let machine = Machine::new(&sandbox, "secret");
     let initialized = machine.run(offline_init(&remote).iter().chain(&["--json"]));
     assert_eq!(initialized.returncode(), 0, "{}", initialized.stderr);
     let info = machine.run(["info", "--json"]);

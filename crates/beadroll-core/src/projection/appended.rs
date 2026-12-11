@@ -2,6 +2,7 @@ use crate::id::EventId;
 use crate::journal::{Event, Journal, JournalOrder};
 use crate::json::Value;
 use crate::op::Op;
+use crate::state::Target;
 
 use super::Projection;
 
@@ -10,17 +11,7 @@ pub struct Record {
     pub value: Value,
     pub replica: String,
     pub origin: String,
-    pub sequenced: bool,
-}
-
-impl Record {
-    fn order(&self) -> JournalOrder {
-        if self.sequenced {
-            JournalOrder::Sequenced
-        } else {
-            JournalOrder::Attempt
-        }
-    }
+    pub order: JournalOrder,
 }
 
 #[derive(Clone, Debug)]
@@ -43,7 +34,7 @@ impl ReadableAppended {
     pub(super) fn about(&self, projection: &Projection) -> Vec<EventId> {
         let mut about = Vec::new();
         for event in self.records() {
-            about.extend(event.issue().and_then(EventId::parse));
+            about.extend(event.issue().and_then(Target::id));
             if let Op::Create(making) = event.op()
                 && !projection.state.by_key.contains_key(&making.key)
             {
@@ -102,8 +93,7 @@ impl Appended {
             return;
         }
         self.read(|journal| {
-            let order = record.order();
-            journal.try_add_record(record.value, &record.replica, &record.origin, order)
+            journal.try_add_record(record.value, &record.replica, &record.origin, record.order)
         });
     }
 
@@ -171,8 +161,7 @@ impl From<Vec<Record>> for Appended {
 pub(crate) fn journal_of(records: impl IntoIterator<Item = Record>) -> Journal {
     let mut journal = Journal::new();
     for record in records {
-        let order = record.order();
-        journal.add(record.value, &record.replica, &record.origin, order);
+        journal.add(record.value, &record.replica, &record.origin, record.order);
     }
     journal
 }

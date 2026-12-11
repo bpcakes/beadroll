@@ -1,0 +1,234 @@
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStrExt as _;
+
+use clap::builder::TypedValueParser;
+use clap::error::ErrorKind;
+use clap::{Arg, ArgAction, ArgMatches, Command};
+
+use super::Page;
+use crate::cli::paint::When;
+use crate::cli::spec::{ArgSpec, CommandSpec, Nargs, find};
+use crate::commands::OutputMode;
+
+pub(in crate::cli) struct GlobalSpec {
+    pub(in crate::cli) name: &'static str,
+    pub(in crate::cli) metavar: Option<&'static str>,
+    pub(in crate::cli) choices: Option<&'static [&'static str]>,
+    pub(in crate::cli) default: Option<&'static str>,
+    pub(in crate::cli) help: &'static str,
+}
+
+pub(in crate::cli) const GLOBAL: [GlobalSpec; 3] = [
+    GlobalSpec {
+        name: "json",
+        metavar: None,
+        choices: None,
+        default: None,
+        help: "machine output: one JSON document; an error as {\"error\": {\"code\", \
+               \"message\", \"retryable\", \"hint\"}} on stderr",
+    },
+    GlobalSpec {
+        name: "actor",
+        metavar: Some("NAME"),
+        choices: None,
+        default: None,
+        help: "the name to record and hold claims as",
+    },
+    GlobalSpec {
+        name: "color",
+        metavar: Some("WHEN"),
+        choices: Some(&When::NAMES),
+        default: Some("auto"),
+        help: "auto (the default: on a terminal, unless NO_COLOR), always or never",
+    },
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Globals {
+    pub(crate) output: OutputMode,
+    pub(crate) actor: Option<OsString>,
+    pub(crate) color: When,
+}
+
+impl Default for Globals {
+    fn default() -> Globals {
+        Globals {
+            output: OutputMode::Human,
+            actor: None,
+            color: When::Auto,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ColorWhen;
+
+impl TypedValueParser for ColorWhen {
+    type Value = When;
+
+    fn parse_ref(
+        &self,
+        command: &Command,
+        _arg: Option<&Arg>,
+        value: &OsStr,
+    ) -> Result<When, clap::Error> {
+        When::named(value).ok_or_else(|| {
+            let message = format!(
+                "invalid value '{}' for '--color <WHEN>' [possible values: auto, always, never]",
+                value.to_string_lossy()
+            );
+            command.clone().error(ErrorKind::ValueValidation, message)
+        })
+    }
+}
+
+pub(super) fn global_arg(spec: &GlobalSpec) -> Arg {
+    let arg = Arg::new(spec.name)
+        .long(spec.name)
+        .help(spec.help)
+        .global(true)
+        .help_heading("Global options");
+    match spec.name {
+        "json" => arg.action(ArgAction::SetTrue),
+        "actor" => arg
+            .value_name(spec.metavar.unwrap_or("NAME"))
+            .action(ArgAction::Set)
+            .value_parser(clap::value_parser!(OsString)),
+        "color" => arg
+            .value_name(spec.metavar.unwrap_or("WHEN"))
+            .action(ArgAction::Set)
+            .value_parser(ColorWhen),
+        _ => arg.action(ArgAction::SetTrue),
+    }
+}
+
+pub(super) fn globals_from(matches: &ArgMatches) -> Globals {
+    let active = matches.subcommand().map_or(matches, |(_, sub)| sub);
+    let output = if active.get_flag("json") || matches.get_flag("json") {
+        OutputMode::Json
+    } else {
+        OutputMode::Human
+    };
+    let actor = active
+        .get_one::<OsString>("actor")
+        .or_else(|| matches.get_one::<OsString>("actor"))
+        .cloned();
+    let color = active
+        .get_one::<When>("color")
+        .or_else(|| matches.get_one::<When>("color"))
+        .copied()
+        .unwrap_or(When::Auto);
+    Globals {
+        output,
+        actor,
+        color,
+    }
+}
+
+pub(super) fn scan_fallback(args: &[OsString]) -> (Page, Globals) {
+    let mut page = Page::Top;
+    let mut spec: Option<&'static CommandSpec> = None;
+    let mut help_seen = false;
+    let mut globals = Globals::default();
+    let mut index = 0;
+    while index < args.len() {
+        let token = &args[index];
+        if token == "--" {
+            break;
+        }
+        if let Some(next) = step_global(args, index, &mut globals) {
+            index = next;
+            continue;
+        }
+        match spec {
+            None => {
+                if is_help_flag(token) {
+                    help_seen = true;
+                } else if token != "-V"
+                    && token != "--version"
+                    && !token.as_bytes().starts_with(b"-")
+                {
+                    spec = token.to_str().and_then(find);
+                    if !help_seen && let Some(found) = spec {
+                        page = Page::Command(found);
+                    }
+                }
+                index += 1;
+            }
+            Some(active) => {
+                let consumed = value_arg(active, token).is_some_and(|arg| {
+                    consumes_next(arg, args.get(index + 1).map(OsString::as_os_str))
+                });
+                index += usize::from(consumed) + 1;
+            }
+        }
+    }
+    (page, globals)
+}
+
+fn step_global(args: &[OsString], index: usize, globals: &mut Globals) -> Option<usize> {
+    let token = &args[index];
+    if token == "--json" {
+        globals.output = OutputMode::Json;
+        return Some(index + 1);
+    }
+    if token == "--actor" {
+        let next_is_flag = args
+            .get(index + 1)
+            .is_some_and(|next| next.as_bytes().starts_with(b"-"));
+        let step = if next_is_flag {
+            1
+        } else {
+            usize::from(index + 1 < args.len()) + 1
+        };
+        return Some(index + step);
+    }
+    if token.as_bytes().starts_with(b"--actor=") {
+        return Some(index + 1);
+    }
+    if token == "--color" {
+        if let Some(when) = args.get(index + 1).and_then(|v| When::named(v)) {
+            globals.color = when;
+            return Some(index + 2);
+        }
+        return Some(index + 1);
+    }
+    if let Some(raw) = token.as_bytes().strip_prefix(b"--color=") {
+        if let Some(when) = When::named(OsStr::from_bytes(raw)) {
+            globals.color = when;
+        }
+        return Some(index + 1);
+    }
+    None
+}
+
+fn is_help_flag(token: &OsStr) -> bool {
+    token
+        .to_str()
+        .is_some_and(|text| text == "-h" || (text.len() >= 3 && "--help".starts_with(text)))
+}
+
+fn value_arg(spec: &CommandSpec, token: &OsStr) -> Option<&'static ArgSpec> {
+    let text = token.to_str()?;
+    if text.contains('=') || !text.starts_with('-') || text == "-" {
+        return None;
+    }
+    spec.args.iter().find(|arg| {
+        arg.nargs != Nargs::Zero
+            && (arg.flags.contains(&text)
+                || arg
+                    .aliases
+                    .iter()
+                    .any(|alias| text.strip_prefix("--") == Some(*alias)))
+    })
+}
+
+fn consumes_next(arg: &ArgSpec, next: Option<&OsStr>) -> bool {
+    let Some(next) = next else {
+        return false;
+    };
+    arg.allows_hyphen_values() || !next.as_bytes().starts_with(b"-")
+}
+
+#[cfg(test)]
+mod tests;

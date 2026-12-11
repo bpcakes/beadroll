@@ -8,12 +8,12 @@ mod text_codec;
 mod writeback;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::hash::{DefaultHasher, Hasher as _};
 
 use crate::id::EventId;
 use crate::journal::Journal;
 use crate::order::position;
 use crate::replay::replayed;
+pub use crate::state::{ContentSum, TextsGeneration};
 use crate::state::{KeySpace, State, TextPlace, Texts};
 
 use text_codec::read_texts;
@@ -27,7 +27,7 @@ pub use extension::Extension;
 pub use parts::decode_state;
 pub use writeback::Writeback;
 
-pub const ENCODING: u32 = 19;
+pub const ENCODING: u32 = 21;
 
 pub const COMPACTED: usize = 8;
 
@@ -45,19 +45,8 @@ pub struct Encoded {
     pub texts: Vec<u8>,
 }
 
-pub fn sum(bytes: &[u8]) -> [u8; 16] {
-    let half = |start: u8| {
-        let mut hasher = DefaultHasher::new();
-        hasher.write_u8(start);
-        hasher.write(bytes);
-        hasher.finish()
-    };
-    let mut out = [0; 16];
-    let halves = (half(0).to_le_bytes().into_iter()).chain(half(1).to_le_bytes());
-    for (slot, byte) in out.iter_mut().zip(halves) {
-        *slot = byte;
-    }
-    out
+pub fn sum(bytes: &[u8]) -> ContentSum {
+    ContentSum::of(bytes)
 }
 
 #[derive(Clone, Debug)]
@@ -277,12 +266,7 @@ fn names(state: &State) -> impl Iterator<Item = EventId> + '_ {
         };
         let texts = (texts.into_iter()).flat_map(|stored| stored.tags.iter());
         std::iter::once(issue.uid)
-            .chain(
-                issue
-                    .reg
-                    .values()
-                    .flat_map(|tags| tags.iter().map(|(id, _)| *id)),
-            )
+            .chain(issue.reg.iter().flat_map(crate::state::Register::ids))
             .chain(texts.flat_map(|(_, ids)| ids.iter().copied()))
             .chain(
                 issue

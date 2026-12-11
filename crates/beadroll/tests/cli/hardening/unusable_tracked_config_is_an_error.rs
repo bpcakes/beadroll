@@ -7,7 +7,7 @@ fn head(text: &str, count: usize) -> String {
 }
 
 fn set_up(sandbox: &Sandbox) -> (Machine, PathBuf) {
-    let a = Machine::new(sandbox, "g51");
+    let a = Machine::new(sandbox, "broken-config");
     let config = a.checkout().join(".beadroll.json");
     std::fs::write(&config, r#"{"workspace": "w-tracked"}"#).unwrap();
     a.bead(["init", "--prefix", "ex", "--offline"]);
@@ -80,7 +80,7 @@ fn following_the_hint_under_a_dangling_link_does_not_start_a_second_tracker() {
 fn empty_workspace_is_refused() {
     let sandbox = crate::sandbox();
     let _set_up = set_up(&sandbox);
-    let b = Machine::new(&sandbox, "g51-empty");
+    let b = Machine::new(&sandbox, "empty-workspace");
     std::fs::write(b.checkout().join(".beadroll.json"), r#"{"workspace": ""}"#).unwrap();
     let proc = b.run(["info", "--json"]);
     let found = (proc.returncode() == 0)

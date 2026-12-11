@@ -1,8 +1,37 @@
 use std::sync::Arc;
 
+use super::edges::Target;
 use crate::id::EventId;
 use crate::json::{Fields, Int, Object, Value};
+use crate::op::OpName;
+use crate::text::str_of;
 use crate::time::event_time;
+
+pub(crate) fn place_branch(where_: Option<&Value>) -> Option<String> {
+    where_
+        .and_then(|place| place.get("branch"))
+        .filter(|branch| branch.truthy())
+        .map(str_of)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClaimKind {
+    Confirmed,
+    Provisional,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ActiveHolder<'a> {
+    pub owner: &'a str,
+    pub where_: Option<&'a Value>,
+    pub kind: ClaimKind,
+}
+
+impl ActiveHolder<'_> {
+    pub fn branch(&self) -> Option<String> {
+        place_branch(self.where_)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Claim {
@@ -22,7 +51,12 @@ impl Claim {
         event_time(self.id.millis())
     }
 
-    pub fn to_value(&self) -> Object {
+    pub fn branch(&self) -> Option<String> {
+        place_branch(self.where_.as_deref())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn to_value(&self) -> Object {
         Fields::new()
             .with("id", self.id.to_string())
             .with("owner", &*self.owner)
@@ -35,20 +69,44 @@ impl Claim {
             .with_some("where", self.where_.as_deref().cloned())
             .into_object()
     }
+}
 
-    pub fn into_value(self) -> Object {
-        let since = self.since();
-        Fields::new()
-            .with("id", self.id.to_string())
-            .with("owner", &*self.owner)
-            .with("machine", &*self.machine)
-            .with("agent", self.agent.as_deref())
-            .with("thread", self.thread.as_deref())
-            .with("generation", self.generation)
-            .with("since", since)
-            .with("mode", &*self.mode)
-            .with_some("where", self.where_.map(Arc::unwrap_or_clone))
-            .into_object()
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ClaimEnding {
+    Takeover,
+    Release,
+    Close,
+    Reopen,
+    Delete,
+}
+
+impl ClaimEnding {
+    pub const ALL: [ClaimEnding; 5] = [
+        ClaimEnding::Takeover,
+        ClaimEnding::Release,
+        ClaimEnding::Close,
+        ClaimEnding::Reopen,
+        ClaimEnding::Delete,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ClaimEnding::Takeover => "takeover",
+            ClaimEnding::Release => "release",
+            ClaimEnding::Close => "close",
+            ClaimEnding::Reopen => "reopen",
+            ClaimEnding::Delete => "delete",
+        }
+    }
+
+    pub(crate) const fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl std::fmt::Display for ClaimEnding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
     }
 }
 
@@ -57,27 +115,29 @@ pub struct EndedClaim {
     pub claim: Claim,
     pub ending: EventId,
     pub ended_by: Arc<str>,
-    pub how: &'static str,
+    pub how: ClaimEnding,
     pub reason: Option<String>,
 }
 
 impl EndedClaim {
-    pub fn ending(&self) -> Ended {
+    pub(crate) fn ending(&self) -> Ended {
         Ended {
             by: Arc::clone(&self.ended_by),
             how: self.how,
         }
     }
 
-    pub fn ended(&self) -> String {
+    #[cfg(test)]
+    pub(crate) fn ended(&self) -> String {
         event_time(self.ending.millis())
     }
 
-    pub fn to_value(&self) -> Object {
+    #[cfg(test)]
+    pub(crate) fn to_value(&self) -> Object {
         Fields::from_object(self.claim.to_value())
             .with("ended", self.ended())
             .with("ended_by", &*self.ended_by)
-            .with("how", self.how)
+            .with("how", self.how.as_str())
             .with_some("reason", self.reason.as_deref())
             .into_object()
     }
@@ -86,7 +146,7 @@ impl EndedClaim {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ended {
     pub by: Arc<str>,
-    pub how: &'static str,
+    pub how: ClaimEnding,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -104,13 +164,8 @@ impl Provisional {
         event_time(self.id.millis())
     }
 
-    pub fn to_value(&self) -> Object {
-        Fields::new()
-            .with("id", self.id.to_string())
-            .with("owner", &*self.owner)
-            .with("since", self.since())
-            .with_some("where", self.where_.as_deref().cloned())
-            .into_object()
+    pub fn branch(&self) -> Option<String> {
+        place_branch(self.where_.as_deref())
     }
 
     pub fn into_value(self) -> Object {
@@ -146,80 +201,62 @@ impl LostClaim {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stale {
-    pub op: String,
+    pub op: OpName,
     pub by: Arc<str>,
-    pub at: String,
-    pub claim: Option<String>,
+    pub event: EventId,
+    pub claim: Option<Target>,
 }
 
 impl Stale {
-    pub fn to_value(&self) -> Object {
+    pub fn at(&self) -> String {
+        event_time(self.event.millis())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn to_value(&self) -> Object {
         Fields::new()
             .with("op", self.op.as_str())
             .with("by", &*self.by)
-            .with("at", self.at.as_str())
-            .with("claim", self.claim.clone())
+            .with("at", self.at())
+            .with("claim", self.claim.as_ref().map(Target::to_string))
             .into_object()
     }
 
     pub fn into_value(self) -> Object {
+        let at = self.at();
         Fields::new()
-            .with("op", self.op)
+            .with("op", self.op.as_str())
             .with("by", &*self.by)
-            .with("at", self.at)
-            .with("claim", self.claim)
+            .with("at", at)
+            .with("claim", self.claim.map(|claim| claim.to_string()))
             .into_object()
     }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Unconfirmed {
-    pub event: String,
-    pub op: Value,
+    pub event: EventId,
+    pub op: OpName,
     pub by: String,
-    pub at: String,
     pub where_: Option<Value>,
 }
 
 impl Unconfirmed {
-    pub fn to_value(&self) -> Object {
-        Fields::new()
-            .with("event", self.event.as_str())
-            .with("op", self.op.clone())
-            .with("by", self.by.as_str())
-            .with("at", self.at.as_str())
-            .with_some("where", self.where_.clone())
-            .into_object()
+    pub fn at(&self) -> String {
+        event_time(self.event.millis())
     }
 
     pub fn into_value(self) -> Object {
+        let at = self.at();
         Fields::new()
-            .with("event", self.event)
-            .with("op", self.op)
+            .with("event", self.event.to_string())
+            .with("op", self.op.as_str())
             .with("by", self.by)
-            .with("at", self.at)
+            .with("at", at)
             .with_some("where", self.where_)
             .into_object()
-    }
-}
-
-impl From<&Claim> for Value {
-    fn from(claim: &Claim) -> Value {
-        Value::from(claim.to_value())
-    }
-}
-
-impl From<Claim> for Value {
-    fn from(claim: Claim) -> Value {
-        Value::from(claim.into_value())
-    }
-}
-
-impl From<&Provisional> for Value {
-    fn from(provisional: &Provisional) -> Value {
-        Value::from(provisional.to_value())
     }
 }
 
@@ -229,33 +266,15 @@ impl From<Provisional> for Value {
     }
 }
 
-impl From<&LostClaim> for Value {
-    fn from(lost: &LostClaim) -> Value {
-        Value::from(lost.to_value())
-    }
-}
-
 impl From<LostClaim> for Value {
     fn from(lost: LostClaim) -> Value {
         Value::from(lost.to_value())
     }
 }
 
-impl From<&Stale> for Value {
-    fn from(stale: &Stale) -> Value {
-        Value::from(stale.to_value())
-    }
-}
-
 impl From<Stale> for Value {
     fn from(stale: Stale) -> Value {
         Value::from(stale.into_value())
-    }
-}
-
-impl From<&Unconfirmed> for Value {
-    fn from(unconfirmed: &Unconfirmed) -> Value {
-        Value::from(unconfirmed.to_value())
     }
 }
 

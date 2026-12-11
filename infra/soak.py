@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Random agent-like traffic against the beads POC on one machine. Logs one JSON line per command.
-Usage: soak.py BP REPO SECONDS SEED LOGFILE   (BEAD_HOME etc. come from the environment)
-BP is the bead to run, as its caller selected it, by its absolute path: the preflight reads it from where
+"""Random agent-like traffic against bead on one machine. Logs one JSON line per command.
+Usage: soak.py BEAD REPO SECONDS SEED LOGFILE   (BEAD_HOME etc. come from the environment)
+BEAD is the bead to run, as its caller selected it, by its absolute path: the preflight reads it from where
 this starts and the traffic runs it in REPO, so a relative path could name two beads, and it is refused
 before anything runs. Before any traffic, the log's first line records it (its path, the first line
-`--version` prints, its kind, native, script or missing, and a digest). A missing bead stops the soak, and
-with BEAD_EXPECT_VERSION set (0.2.0 at the cutover) so does one that reports another version or is a
-script: infra/selected.py's rules, repeated here because this file runs on hosts that have only it."""
+`--version` prints, and a digest). A missing bead stops the soak, and with BEAD_EXPECT_VERSION set so does
+one that reports another version: infra/selected.py's rules, repeated here because this file runs on hosts
+that have only it."""
 import hashlib
 import json
 import os
@@ -17,7 +17,7 @@ import time
 
 bead, repo, seconds, seed, logfile = sys.argv[1], sys.argv[2], float(sys.argv[3]), int(sys.argv[4]), sys.argv[5]
 if not os.path.isabs(bead):
-    sys.exit(f"soak.py: BP must be an absolute path, not {bead!r}")
+    sys.exit(f"soak.py: BEAD must be an absolute path, not {bead!r}")
 random.seed(seed)
 words = "ledger invoice export worker retry queue schema audit login token cache index proxy budget gate loop".split()
 log = open(logfile, "a")
@@ -28,9 +28,9 @@ TIMEOUT = 180
 
 
 def preflight():
-    """The bead's record, logged, as infra/selected.py's describe makes it: a bead that is not there is
-    recorded `missing`, one that does not run says why. The soak stops on a missing bead, which leaves it
-    nothing to run, and unless the bead is what BEAD_EXPECT_VERSION asks for."""
+    """The bead's record, logged, as infra/selected.py's describe makes it: a bead that is not there has an
+    empty digest, one that does not run says why. The soak stops on a missing bead, which leaves it nothing to
+    run, and unless the bead is what BEAD_EXPECT_VERSION asks for."""
     try:
         with open(bead, "rb") as file:
             data = file.read()
@@ -44,22 +44,19 @@ def preflight():
             version = lines[0] if lines else ""
         except (OSError, subprocess.TimeoutExpired) as error:
             version = f"(does not run: {error})"
-    kind = "missing" if data is None else "script" if data.startswith(b"#!") else "native"
-    row = {"preflight": bead, "version": version, "kind": kind,
+    row = {"preflight": bead, "version": version,
            "sha256": "" if data is None else hashlib.sha256(data).hexdigest()[:16]}
     log.write(json.dumps(row) + "\n")
     log.flush()
-    if kind == "missing":
+    if data is None:
         sys.exit(f"soak.py: {bead} does not exist")
     expect = os.environ.get("BEAD_EXPECT_VERSION", "")
-    if expect and (row["version"] != f"bead {expect}" or row["kind"] != "native"):
-        sys.exit(f"soak.py: {bead} is {row['kind']}, reporting {row['version']!r}, not a native 'bead {expect}'")
+    if expect and row["version"] != f"bead {expect}":
+        sys.exit(f"soak.py: {bead} reports {row['version']!r}, not 'bead {expect}'")
 
 
 preflight()
 mine = []  # issues this session has claimed
-EXPECTED = {"ALREADY_CLAIMED", "CLAIMED_BY_OTHER", "NOT_OWNER", "CYCLE", "STATUS_CONFLICT", "VALIDATION",
-            "ISSUE_NOT_FOUND", "SYNC_CONFLICT", "REMOTE_UNREACHABLE", "UNRESOLVED"}
 
 
 def run(*args):

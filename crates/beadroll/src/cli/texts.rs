@@ -1,6 +1,9 @@
-use super::layout::{BLANK, Block, Row, row};
+use beadroll_core::code::{Code, ErrorGroup};
 
-pub(crate) const OVERVIEW: &[Block] = &[
+use super::layout::{BLANK, Block, Row, lay_out, lay_out_lines, row};
+use crate::commands::Line;
+
+pub(crate) const OVERVIEW: &[Block<'static>] = &[
     Block::Text("Usage: bead [--json] [--actor NAME] [--color WHEN] COMMAND [ARGS...]"),
     Block::Text(
         "bead: a Beads-compatible issue tracker for agent crews working across worktrees and \
@@ -11,23 +14,28 @@ pub(crate) const OVERVIEW: &[Block] = &[
     Block::Rows(COMMANDS),
 ];
 
-const COMMANDS: &[Row] = &[
+const COMMANDS: &[Row<'static>] = &[
     row(
         "Find work",
         "ready [ID]",
-        "unblocked open issues nobody holds; ID: only its subtree",
+        "unblocked open issues nobody holds; --sort leverage, ID: subtree",
     ),
     row(
         "",
         "list [-s STATUS] [-a]",
-        "issues (open ones by default); --parent, -l, -t, -p filters",
+        "issues (open ones by default); --parent, --subtree, --mine, -l, -t, -p",
     ),
     row(
         "",
-        "show ID...",
-        "full detail: body, acceptance criteria, deps, comments, claim",
+        "show ID...   context ID",
+        "full detail, or full causal bundle (ancestors, blockers, dependents)",
     ),
-    row("", "search TEXT   blocked   dep tree ID   dep cycles", ""),
+    row(
+        "",
+        "tree [ID]   stats [ID]   search TEXT   blocked [--bottlenecks]",
+        "",
+    ),
+    row("", "dep tree ID   dep cycles", ""),
     row(
         "Do work",
         "claim ID...",
@@ -77,6 +85,11 @@ const COMMANDS: &[Row] = &[
         "prime",
         "the workflow to load at the start of a session",
     ),
+    row(
+        "",
+        "schema [COMMAND]",
+        "machine-readable CLI commands, flags and error codes (--json)",
+    ),
     row("", "onboard", "a snippet for CLAUDE.md / AGENTS.md"),
     row(
         "Data",
@@ -87,7 +100,7 @@ const COMMANDS: &[Row] = &[
     row(
         "Flags",
         "--json",
-        "anywhere, for machine output; errors are {\"error\":{\"code\",\"message\"}} on stderr",
+        "anywhere, for machine output; errors are {\"error\":{\"code\",\"message\",\"retryable\",\"hint\"}} on stderr",
     ),
     row("", "--actor NAME", "to name yourself"),
     row(
@@ -116,35 +129,74 @@ const COMMANDS: &[Row] = &[
 
 pub(crate) const PRIME_TITLE: &str = "beadroll workflow: read once per session, then act.";
 
-pub(crate) const PRIME: &[Block] = &[Block::Rows(STEPS), Block::Rows(RULES)];
+pub(crate) fn prime_text() -> String {
+    with_prime_blocks(|blocks| lay_out(blocks, None))
+}
 
-const STEPS: &[Row] = &[
+pub(crate) fn prime_lines(width: Option<usize>) -> Vec<Line> {
+    with_prime_blocks(|blocks| lay_out_lines(blocks, width))
+}
+
+fn with_prime_blocks<T>(render: impl FnOnce(&[Block<'_>]) -> T) -> T {
+    let abouts = prime_error_abouts();
+    let error_rows: Vec<Row<'_>> = ErrorGroup::ALL
+        .iter()
+        .enumerate()
+        .map(|(index, group)| {
+            row(
+                if index == 0 { "Errors" } else { "" },
+                group.label(),
+                &abouts[index],
+            )
+        })
+        .collect();
+    let blocks = [
+        Block::Rows(STEPS),
+        Block::Rows(RULES),
+        Block::Rows(&error_rows),
+    ];
+    render(&blocks)
+}
+
+fn prime_error_abouts() -> [String; 5] {
+    let specs: Vec<_> = Code::ALL.into_iter().map(Code::spec).collect();
+    ErrorGroup::ALL.map(|group| {
+        let mut members: Vec<_> = specs
+            .iter()
+            .filter(|spec| spec.group == group)
+            .copied()
+            .collect();
+        members.sort_by_key(|spec| (spec.prime_order, spec.code.as_str()));
+        let names: Vec<&str> = members.iter().map(|spec| spec.code.as_str()).collect();
+        format!("{}: {}", names.join(", "), group.guidance())
+    })
+}
+
+const STEPS: &[Row<'static>] = &[
     row(
         "1. Find work",
-        "bead ready [ID] --json",
-        "unblocked issues nobody holds (ID: only its subtree)",
+        "bead ready [ID] --sort leverage --json",
+        "unblocked issues ranked by critical-path impact",
     ),
     row(
         "",
-        "bead show ID --json",
-        "description, acceptance criteria, deps, comments, who holds it",
+        "bead context ID --json",
+        "issue + ancestors, closed blockers, dependents, active siblings",
     ),
     row(
         "",
-        "bead claims",
-        "what others hold, on which branch, since when",
+        "bead tree [ID]   bead stats [ID]   bead claims",
+        "hierarchy, health counts, and who holds what",
     ),
     row(
         "2. Take it",
-        "bead claim --next [ID]",
-        "the first ready issue (ID: only its subtree) as the remote has it now, claimed and \
-         printed in full: no ready or show needed",
+        "bead claim --next [ID] [--sort leverage] [--context]",
+        "claim the first ready issue as the remote has it now and print it in full",
     ),
     row(
         "",
         "bead claim ID",
-        "exclusive once the remote accepts it; ALREADY_CLAIMED: pick another (bead update ID \
-         --status in_progress does the same)",
+        "exclusive once the remote accepts it; ALREADY_CLAIMED: pick another",
     ),
     row(
         "3. Work",
@@ -174,7 +226,7 @@ const STEPS: &[Row] = &[
     ),
 ];
 
-const RULES: &[Row] = &[
+const RULES: &[Row<'static>] = &[
     row(
         "Rules",
         "",
@@ -191,27 +243,8 @@ const RULES: &[Row] = &[
     row(
         "",
         "",
-        "Use --json for machine output. Error codes: ALREADY_CLAIMED, CLAIMED_BY_OTHER, NOT_OWNER, \
-         STATUS_CONFLICT, CYCLE, VALIDATION, ISSUE_NOT_FOUND, REMOTE_UNREACHABLE (nothing is lost; \
-         retry later), REMOTE_REFUSED (the remote refuses bead's ref: tell a human; retrying will \
-         not help), REMOTE_DAMAGED (the remote lost objects: tell a human; retrying will not \
-         help), SYNC_REPO_DAMAGED (this machine's sync repository is damaged again after a \
-         rebuild: delete it, nothing in it is the only copy of anything, and run the command \
-         again), UNRESOLVED (an attempt of yours awaits the remote: run bead sync), \
-         SYNC_CONFLICT, IO (the store or a file could not be read or written; nothing \
-         half-done), USAGE (the command line is wrong: see bead help COMMAND), NOT_INITIALIZED (no \
-         tracker here yet: bead sync joins a published one, bead init starts one), NO_WORKSPACE \
-         (not in a git checkout: run bead from one, or set BEAD_WORKSPACE), WORKSPACE_MISMATCH \
-         (the published tracker is another workspace's: the message names what to set), \
-         NO_REMOTE (this tracker has no remote, so it cannot sync), EXPECTATION_MISMATCH (the \
-         remote or ref is not the one --expect-remote or --expect-ref named; nothing was \
-         exchanged: read the tracker again), CONFIG (a setting or \
-         .beadroll.json is unusable: the message names it), GIT_ERROR (git failed; the message \
-         quotes it), FORMAT_UNSUPPORTED (the published tracker is newer than this bead: upgrade \
-         bead), and, for each of these, tell a human, as retrying will not help: \
-         MANIFEST_MISSING (the published tracker has no readable manifest), ATTEMPT_FORK, \
-         JOURNAL_FORK and IDENTITY (this machine's identity is in use elsewhere or damaged), \
-         KEY_SPACE (no free key is left).",
+        "Use --json for machine output; errors include structured code, message, and recovery \
+         hints (details/retryable/hint). Run bead schema --json for full machine schemas.",
     ),
 ];
 
@@ -238,7 +271,7 @@ clone and machine of this repository, stored outside the working tree, never on 
      (tests, docs, merged where), and the branch or PR conventions a close reason should name. -->
 "#;
 
-pub(crate) const CREATE_EPILOG: &[Block] = &[
+pub(crate) const CREATE_EPILOG: &[Block<'static>] = &[
     Block::Text("A new issue is an open task at priority 2 unless -s, -t or -p say otherwise."),
     Block::Text(
         "--deps names the issues the new one depends on. ISSUE (or blocks:ISSUE) keeps it from \
@@ -247,7 +280,7 @@ pub(crate) const CREATE_EPILOG: &[Block] = &[
     ),
 ];
 
-pub(crate) const RECAP_EPILOG: &[Block] = &[
+pub(crate) const RECAP_EPILOG: &[Block<'static>] = &[
     Block::Text(
         "It reads every tracker under BEAD_HOME, from any directory, without git or the network: \
          sync a repository first to see the latest from its other machines.",
@@ -278,7 +311,7 @@ pub(crate) const RECAP_EPILOG: &[Block] = &[
     Block::Text("--json always lists every event in full."),
 ];
 
-pub(crate) const DEP_EPILOG: &[Block] = &[
+pub(crate) const DEP_EPILOG: &[Block<'static>] = &[
     Block::Rows(&[
         row(
             "forms:",
@@ -313,7 +346,7 @@ pub(crate) const DEP_EPILOG: &[Block] = &[
     ),
 ];
 
-pub(crate) const COMMENTS_EPILOG: &[Block] = &[Block::Rows(&[
+pub(crate) const COMMENTS_EPILOG: &[Block<'static>] = &[Block::Rows(&[
     row("forms:", "comments [list] ISSUE", "its comments"),
     row(
         "",

@@ -3,7 +3,7 @@ use beadroll_test_support::{Machine, printed_id};
 #[test]
 fn list_receipt_does_not_block_claims() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "g55-shape");
+    let a = Machine::new(&sandbox, "shape");
     a.bead(["init", "--prefix", "ex"]);
     let x = printed_id(a.bead(["create", "X"]));
     let y = printed_id(a.bead(["create", "Y"]));
@@ -16,10 +16,7 @@ fn list_receipt_does_not_block_claims() {
     std::fs::write(&receipt, "[]").unwrap();
     assert_eq!(a.run(["sync"]).returncode(), 0);
     assert!(receipt.exists());
-    let claim = a
-        .cmd(["claim", &x, "--json"])
-        .thread("g55-other-thread")
-        .run();
+    let claim = a.cmd(["claim", &x, "--json"]).thread("other-thread").run();
     assert!(!claim.crashed(), "{}", claim.stderr);
     assert_eq!(claim.returncode(), 0, "{}", claim.stderr);
     let mine = a.run(["claim", &y, "--json"]);

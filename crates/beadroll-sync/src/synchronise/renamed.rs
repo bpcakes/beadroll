@@ -61,13 +61,13 @@ impl RenameBaseline {
 
     pub(super) fn renamed(&self, state: &State) -> Vec<Rename> {
         match self {
-            Self::Captured(before) => renamed_by_merge(state, Some(before)),
+            Self::Captured(before) => renamed_by_merge(state, before),
             Self::Skip | Self::Pending => Vec::new(),
         }
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct KeysBefore {
     keys: Keys,
     renames: Vec<Rename>,
@@ -89,10 +89,7 @@ impl KeysBefore {
     }
 }
 
-pub(super) fn renamed_by_merge(state: &State, before: Option<&KeysBefore>) -> Vec<Rename> {
-    let Some(before) = before else {
-        return Vec::new();
-    };
+pub(super) fn renamed_by_merge(state: &State, before: &KeysBefore) -> Vec<Rename> {
     if !before.unsettled && state.renames().starts_with(&before.renames) {
         return state.renames()[before.renames.len()..].to_vec();
     }

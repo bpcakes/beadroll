@@ -1,8 +1,13 @@
 use super::layout::Block;
 use super::texts;
+use crate::commands::{
+    BRIEF_FIELDS, CONTEXT_FIELDS, DETAIL_FIELDS, ProjectionSpec, ProjectionVariant, READY_FIELDS,
+    SEARCH_FIELDS, TREE_FIELDS,
+};
 use args::{
-    CLAIM, CLOSE, COMMENTS, CREATE, DEP, EXPORT, HELP, IMPORT, INIT, LIST, LOG, MACHINES, READY,
-    RECAP, RELEASE, SEARCH, SHOW, SYNC, TAKEOVER, TRANSITION, UPDATE,
+    BLOCKED, CLAIM, CLOSE, COMMENTS, CONTEXT, CREATE, DEP, EXPORT, HELP, IMPORT, INIT, LIST, LOG,
+    MACHINES, READY, RECAP, RELEASE, SCHEMA, SEARCH, SHOW, STATS, SYNC, TAKEOVER, TRANSITION, TREE,
+    UPDATE,
 };
 
 mod args;
@@ -25,15 +30,25 @@ pub(crate) enum Action {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Kind {
+pub(crate) enum ArgValue {
+    Flag,
     Text,
-    Int,
+    IssueRef,
+    FieldList,
+    Int { min: Option<i64>, max: Option<i64> },
+    Choice(&'static [&'static str]),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Signed {
     Always,
     Given,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ArgRole {
+    Semantic(Signed),
+    Presentation,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -44,12 +59,14 @@ pub(crate) struct ArgSpec {
     pub(crate) metavar: Option<&'static str>,
     pub(crate) nargs: Nargs,
     pub(crate) action: Action,
-    pub(crate) kind: Kind,
+    pub(crate) value: ArgValue,
     pub(crate) default: Option<&'static str>,
     pub(crate) help: Option<&'static str>,
-    pub(crate) exclusive: bool,
+    pub(crate) exclusive_group: Option<&'static str>,
+    pub(crate) requires: Option<&'static str>,
     pub(crate) scope_with: Option<&'static str>,
-    pub(crate) signed: Signed,
+    pub(crate) required: bool,
+    pub(crate) role: ArgRole,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -58,7 +75,8 @@ pub(crate) struct CommandSpec {
     pub(crate) help: &'static str,
     pub(crate) args: &'static [ArgSpec],
     pub(crate) scope: Scope,
-    pub(crate) epilog: Option<&'static [Block]>,
+    pub(crate) epilog: Option<&'static [Block<'static>]>,
+    pub(crate) project_target: Option<ProjectionSpec>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,12 +94,14 @@ const fn opt(flags: &'static [&'static str], dest: &'static str) -> ArgSpec {
         metavar: None,
         nargs: Nargs::One,
         action: Action::Store,
-        kind: Kind::Text,
+        value: ArgValue::Text,
         default: None,
         help: None,
-        exclusive: false,
+        exclusive_group: None,
+        requires: None,
         scope_with: None,
-        signed: Signed::Always,
+        required: false,
+        role: ArgRole::Semantic(Signed::Always),
     }
 }
 
@@ -89,6 +109,7 @@ const fn flag(flags: &'static [&'static str], dest: &'static str) -> ArgSpec {
     ArgSpec {
         nargs: Nargs::Zero,
         action: Action::StoreTrue,
+        value: ArgValue::Flag,
         ..opt(flags, dest)
     }
 }
@@ -126,14 +147,52 @@ impl ArgSpec {
         self
     }
 
-    const fn int(mut self, default: Option<&'static str>) -> ArgSpec {
-        self.kind = Kind::Int;
+    const fn issue_ref(mut self) -> ArgSpec {
+        self.value = ArgValue::IssueRef;
+        self
+    }
+
+    const fn field_list(mut self) -> ArgSpec {
+        self.value = ArgValue::FieldList;
+        self
+    }
+
+    const fn int(self, default: Option<&'static str>) -> ArgSpec {
+        self.int_range(default, None, None)
+    }
+
+    const fn int_range(
+        mut self,
+        default: Option<&'static str>,
+        min: Option<i64>,
+        max: Option<i64>,
+    ) -> ArgSpec {
+        self.value = ArgValue::Int { min, max };
         self.default = default;
         self
     }
 
-    const fn exclusive(mut self) -> ArgSpec {
-        self.exclusive = true;
+    const fn non_negative_int(self, default: Option<&'static str>) -> ArgSpec {
+        self.int_range(default, Some(0), None)
+    }
+
+    const fn choices(mut self, values: &'static [&'static str]) -> ArgSpec {
+        self.value = ArgValue::Choice(values);
+        self
+    }
+
+    const fn default_text(mut self, value: &'static str) -> ArgSpec {
+        self.default = Some(value);
+        self
+    }
+
+    const fn exclusive_group(mut self, group: &'static str) -> ArgSpec {
+        self.exclusive_group = Some(group);
+        self
+    }
+
+    const fn requires(mut self, other: &'static str) -> ArgSpec {
+        self.requires = Some(other);
         self
     }
 
@@ -142,13 +201,51 @@ impl ArgSpec {
         self
     }
 
-    const fn signed_when_given(mut self) -> ArgSpec {
-        self.signed = Signed::Given;
+    const fn required(mut self) -> ArgSpec {
+        self.required = true;
         self
     }
 
-    pub(crate) fn is_positional(&self) -> bool {
+    const fn signed_when_given(mut self) -> ArgSpec {
+        self.role = ArgRole::Semantic(Signed::Given);
+        self
+    }
+
+    const fn presentation(mut self) -> ArgSpec {
+        self.role = ArgRole::Presentation;
+        self
+    }
+
+    pub(crate) const fn is_positional(&self) -> bool {
         self.flags.is_empty()
+    }
+
+    pub(crate) const fn is_required(&self) -> bool {
+        self.required
+            || (self.is_positional() && matches!(self.nargs, Nargs::One | Nargs::OneOrMore))
+    }
+
+    pub(crate) const fn is_int(&self) -> bool {
+        matches!(self.value, ArgValue::Int { .. })
+    }
+
+    pub(crate) const fn is_issue_ref(&self) -> bool {
+        matches!(self.value, ArgValue::IssueRef)
+    }
+
+    pub(crate) const fn allows_hyphen_values(&self) -> bool {
+        !self.is_positional()
+            && !matches!(self.nargs, Nargs::Zero)
+            && !matches!(self.value, ArgValue::FieldList)
+    }
+
+    pub(crate) fn primary_flag(&self) -> &'static str {
+        self.flags
+            .iter()
+            .copied()
+            .find(|flag| flag.starts_with("--"))
+            .or_else(|| self.flags.first().copied())
+            .unwrap_or(self.dest)
     }
 }
 
@@ -163,6 +260,7 @@ const fn command(name: &'static str, help: &'static str, args: &'static [ArgSpec
         args,
         scope: Scope::Workspace,
         epilog: None,
+        project_target: None,
     }
 }
 
@@ -181,13 +279,18 @@ const fn home(name: &'static str, help: &'static str, args: &'static [ArgSpec]) 
 }
 
 impl CommandSpec {
-    const fn epilog(mut self, text: &'static [Block]) -> CommandSpec {
+    const fn epilog(mut self, text: &'static [Block<'static>]) -> CommandSpec {
         self.epilog = Some(text);
+        self
+    }
+
+    const fn project_target(mut self, target: ProjectionSpec) -> CommandSpec {
+        self.project_target = Some(target);
         self
     }
 }
 
-pub(crate) const COMMANDS: [CommandSpec; 29] = [
+pub(crate) const COMMANDS: [CommandSpec; 33] = [
     command("init", "create the tracker for this repository", INIT),
     command("import", "import a Beads JSONL export", IMPORT),
     command("export", "write Beads-compatible JSONL", EXPORT),
@@ -201,6 +304,10 @@ pub(crate) const COMMANDS: [CommandSpec; 29] = [
         "claim",
         "take ownership; it lasts until release, close or takeover",
         CLAIM,
+    )
+    .project_target(
+        ProjectionSpec::root(DETAIL_FIELDS)
+            .variants(&[ProjectionVariant::root("context", CONTEXT_FIELDS)]),
     ),
     command("release", "give up your claim", RELEASE),
     command(
@@ -216,15 +323,40 @@ pub(crate) const COMMANDS: [CommandSpec; 29] = [
     command("close", "close issues", CLOSE),
     command("reopen", "reopen issues", TRANSITION),
     command("delete", "delete issues", TRANSITION),
-    command("show", "full detail for one or more issues", SHOW),
-    command("list", "list issues (open ones by default)", LIST),
-    command("ready", "open issues with nothing blocking them", READY),
-    command("blocked", "issues waiting on something", &[]),
+    command("show", "full detail for one or more issues", SHOW)
+        .project_target(ProjectionSpec::root(DETAIL_FIELDS)),
+    command(
+        "context",
+        "one-shot briefing: issue, ancestors, predecessors, dependents, git",
+        CONTEXT,
+    )
+    .project_target(ProjectionSpec::root(CONTEXT_FIELDS)),
+    command("list", "list issues (open ones by default)", LIST)
+        .project_target(ProjectionSpec::array_key("issues", BRIEF_FIELDS)),
+    command("ready", "open issues with nothing blocking them", READY)
+        .project_target(ProjectionSpec::root(READY_FIELDS)),
+    command(
+        "blocked",
+        "issues waiting on something (or --bottlenecks)",
+        BLOCKED,
+    ),
+    command(
+        "tree",
+        "top-down parent-child hierarchy with progress",
+        TREE,
+    )
+    .project_target(ProjectionSpec::array_key("nodes", TREE_FIELDS)),
+    command(
+        "stats",
+        "tracker or subtree counts, priorities and health",
+        STATS,
+    ),
     command(
         "search",
         "text search over ids, titles, bodies and comments",
         SEARCH,
-    ),
+    )
+    .project_target(ProjectionSpec::root(SEARCH_FIELDS)),
     command(
         "dep",
         "dependencies between issues: add, remove, list, tree, cycles",
@@ -267,6 +399,11 @@ pub(crate) const COMMANDS: [CommandSpec; 29] = [
         &[],
     ),
     free("onboard", "a snippet for CLAUDE.md / AGENTS.md", &[]),
+    free(
+        "schema",
+        "machine-readable CLI commands, flags, and error codes",
+        SCHEMA,
+    ),
 ];
 
 pub(crate) fn find(name: &str) -> Option<&'static CommandSpec> {

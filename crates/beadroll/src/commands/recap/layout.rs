@@ -1,9 +1,10 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use beadroll_core::journal::Event;
 use beadroll_core::json::Value;
 use beadroll_core::op::Op;
-use beadroll_core::state::{Issue, State};
+use beadroll_core::state::{Issue, State, Target};
 use beadroll_core::text::str_of;
 use beadroll_core::view::icon;
 
@@ -18,6 +19,8 @@ pub(crate) enum Layout {
 }
 
 impl Layout {
+    pub(crate) const NAMES: [&'static str; 3] = ["events", "issues", "full"];
+
     pub(crate) fn named(name: &str) -> Option<Layout> {
         match name {
             "events" => Some(Layout::Events),
@@ -46,8 +49,8 @@ pub(super) fn time(at: &str) -> String {
 }
 
 fn issue_lines(rows: &[RecapRow<'_>], st: &State) -> Vec<Line> {
-    let mut issues: Vec<(Option<&str>, Vec<usize>)> = Vec::new();
-    let mut found: BTreeMap<Option<&str>, usize> = BTreeMap::new();
+    let mut issues: Vec<(Option<&Target>, Vec<usize>)> = Vec::new();
+    let mut found: BTreeMap<Option<&Target>, usize> = BTreeMap::new();
     for (at, row) in rows.iter().enumerate() {
         let index = *found.entry(row.event.issue()).or_insert_with(|| {
             issues.push((row.event.issue(), Vec::new()));
@@ -63,9 +66,9 @@ fn issue_lines(rows: &[RecapRow<'_>], st: &State) -> Vec<Line> {
         let events: Vec<&Event> = (ats.iter().filter_map(|at| rows.get(*at)))
             .map(|row| row.event)
             .collect();
-        let issue = uid.and_then(|uid| st.issue_named(uid));
+        let issue = uid.and_then(|to| st.target(to));
         let status = issue.map_or("", Issue::status);
-        let key = uid.map_or("-", |uid| st.key_of(uid));
+        let key = uid.map_or(Cow::Borrowed("-"), |to| st.target_key(to));
         let mut line = Line::toned(Tone::Plain, "  ")
             .with(Tone::of_status(status), icon(status))
             .with(Tone::Plain, " ")

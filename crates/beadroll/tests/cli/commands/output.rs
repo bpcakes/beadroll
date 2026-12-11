@@ -1,7 +1,7 @@
 use std::io::Read as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Stdio};
 
 use beadroll_test_support::{Machine, Run, code, parse_json, printed_id};
 
@@ -9,14 +9,6 @@ use super::fixtures::{machine, metas, strict_json};
 
 fn mode(path: &Path) -> u32 {
     std::fs::metadata(path).unwrap().permissions().mode() & 0o7777
-}
-
-fn finished(output: Output) -> Run {
-    Run {
-        status: output.status,
-        stdout: String::from_utf8(output.stdout).unwrap(),
-        stderr: String::from_utf8(output.stderr).unwrap(),
-    }
 }
 
 fn communicate(mut command: Command) -> Run {
@@ -33,7 +25,7 @@ fn communicate(mut command: Command) -> Run {
 #[test]
 fn checkout_files_stay_readable_in_a_shared_tree() {
     let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "f04");
+    let machine = Machine::new(&sandbox, "shared-tree");
     let made = machine.run(["init", "--prefix", "ex", "--tracked", "--json"]);
     assert_eq!(made.returncode(), 0, "{}", made.stderr);
     let config = machine.checkout().join(".beadroll.json");
@@ -51,7 +43,7 @@ fn checkout_files_stay_readable_in_a_shared_tree() {
 #[test]
 fn human_output_escapes_tab_and_line_separators() {
     let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "f05");
+    let machine = machine(&sandbox, "separators");
     let created = machine.run(["create", "col\tFORGED\u{2028}line\u{202e}title"]);
     assert_eq!(created.returncode(), 0, "{}", created.stderr);
     for raw in ['\t', '\u{2028}', '\u{202e}'] {
@@ -73,7 +65,7 @@ fn human_output_escapes_tab_and_line_separators() {
 #[test]
 fn failed_command_with_closed_stderr_keeps_its_status() {
     let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "f06");
+    let machine = machine(&sandbox, "closed-stderr");
     let (read, write) = std::io::pipe().unwrap();
     drop(read);
     let mut command = machine.cmd(["create"]).command();
@@ -138,14 +130,6 @@ fn prime_matches_ready_and_help_outside_a_repository_is_silent() {
     let outside = sandbox.root().join("outside");
     std::fs::create_dir(&outside).unwrap();
     let state = sandbox.root().join("outside-state");
-    let env: Vec<_> = std::env::vars_os()
-        .filter(|(key, _)| {
-            let key = key.as_encoded_bytes();
-            !["BEAD_", "GIT_", "CLAUDE", "CODEX", "CURSOR", "ANTIGRAVITY"]
-                .iter()
-                .any(|prefix| key.starts_with(prefix.as_bytes()))
-        })
-        .collect();
     for args in [
         &["help"][..],
         &["help", "claim"],
@@ -153,15 +137,11 @@ fn prime_matches_ready_and_help_outside_a_repository_is_silent() {
         &["onboard"],
         &["--help"],
     ] {
-        let result = Command::new(sandbox.bead())
-            .args(args)
-            .current_dir(&outside)
-            .env_clear()
-            .envs(env.iter().cloned())
+        let result = sandbox
+            .cmd(args)
+            .cwd(&outside)
             .env("BEAD_HOME", &state)
-            .output()
-            .unwrap();
-        let result = finished(result);
+            .run();
         assert_eq!(result.returncode(), 0, "{args:?}: {}", result.stderr);
         assert!(!result.crashed(), "{args:?}: {}", result.stderr);
         assert!(!state.exists(), "{args:?} made {}", state.display());
@@ -171,7 +151,7 @@ fn prime_matches_ready_and_help_outside_a_repository_is_silent() {
 #[test]
 fn human_output_escapes_terminal_controls() {
     let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "e01-terminal");
+    let machine = machine(&sandbox, "terminal");
     let title = "safe\x1b]52;c;SGVsbG8=\x07\nFORGED: success";
     let created = machine.run(["create", title]);
     assert_eq!(created.returncode(), 0, "{}", created.stderr);
@@ -187,7 +167,7 @@ fn human_output_escapes_terminal_controls() {
 #[test]
 fn silent_create_still_honors_json_mode() {
     let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "e05-silent");
+    let machine = machine(&sandbox, "silent");
     let created = machine.run(["create", "machine result", "--silent", "--json"]);
     assert_eq!(created.returncode(), 0, "{}", created.stderr);
     let result = parse_json(&created.stdout).unwrap_or_else(|error| {
@@ -203,7 +183,7 @@ fn silent_create_still_honors_json_mode() {
 #[test]
 fn an_import_holding_nan_is_refused_whole_with_a_strict_json_error() {
     let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "e06-json");
+    let machine = machine(&sandbox, "nan-json");
     let source = sandbox.root().join("nonfinite.jsonl");
     let nonfinite = concat!(
         r#"{"id":"ex-nan","title":"bad number","status":"open","priority":2,"#,
@@ -224,7 +204,7 @@ fn an_import_holding_nan_is_refused_whole_with_a_strict_json_error() {
 #[test]
 fn closed_downstream_pipe_has_defined_quiet_exit() {
     let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "e07-pipe");
+    let machine = machine(&sandbox, "pipe");
     let key = printed_id(machine.bead(["create", "pipe target"]));
     let mut command = machine.cmd(["show", &key]).command();
     let mut child = command
@@ -252,7 +232,7 @@ fn closed_downstream_pipe_has_defined_quiet_exit() {
 #[test]
 fn machine_json_preserves_and_escapes_control_data() {
     let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "v01-json-control");
+    let machine = machine(&sandbox, "json-control");
     let title = "safe\x1b]52;c;SGVsbG8=\x07\nline";
     let result = machine.run(["create", title, "--json"]);
     assert_eq!(result.returncode(), 0, "{}", result.stderr);

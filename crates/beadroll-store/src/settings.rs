@@ -8,12 +8,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use beadroll_core::text::{parse_float, parse_integer, repr_str};
 use beadroll_git::{Checkout, Env, Fact, Output};
 
-use crate::CrashHooks;
 use crate::error::Error;
-use crate::failpoint::{Failpoints, Fired};
+use crate::failpoint::{CrashHooks, Failpoints, Fired};
 
 pub const ROTATE_BYTES: i128 = 256 * 1024;
-pub const NET_TIMEOUT: Duration = Duration::from_secs(45);
+const NET_TIMEOUT: Duration = Duration::from_secs(45);
 pub(crate) const REPACK_LOOSE: i128 = 1000;
 pub(crate) const REPACK_PACKS: i128 = 40;
 
@@ -28,14 +27,15 @@ impl Clock {
         Clock::default()
     }
 
-    pub fn shifted(offset_ns: i128) -> Clock {
+    #[cfg(test)]
+    pub(crate) fn shifted(offset_ns: i128) -> Clock {
         Clock {
             offset_ns,
             failpoints: None,
         }
     }
 
-    pub fn with_failpoints(failpoints: Arc<Failpoints>) -> Clock {
+    pub(crate) fn with_failpoints(failpoints: Arc<Failpoints>) -> Clock {
         Clock {
             offset_ns: 0,
             failpoints: Some(failpoints),
@@ -224,7 +224,7 @@ pub fn normalize_path(path: &OsStr) -> PathBuf {
     PathBuf::from(OsString::from_vec(out))
 }
 
-pub fn join_path(base: &Path, rest: &OsStr) -> PathBuf {
+pub(crate) fn join_path(base: &Path, rest: &OsStr) -> PathBuf {
     if rest.as_bytes().starts_with(b"/") {
         return normalize_path(rest);
     }

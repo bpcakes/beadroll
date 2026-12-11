@@ -3,7 +3,10 @@ use std::ops::Deref;
 use crate::event::Field;
 use crate::json::{Object, Value};
 
-use super::{Comment, EndedClaim, IdMap, Issue, LostClaim, MissingTexts, Stale, VecMap, is_text};
+use super::{
+    Comment, DepTags, EndedClaim, HydratedState, Issue, LostClaim, MissingTexts, Registers, Stale,
+    is_text,
+};
 
 /// ```compile_fail,E0624
 /// use beadroll_core::state::Issue;
@@ -12,6 +15,24 @@ use super::{Comment, EndedClaim, IdMap, Issue, LostClaim, MissingTexts, Stale, V
 /// ```compile_fail,E0308
 /// use beadroll_core::state::{Issue, State};
 /// fn detail(state: &State, issue: &Issue) { state.detail(issue); }
+/// ```
+/// ```compile_fail,E0599
+/// use beadroll_core::state::{Issue, Target};
+/// fn lookup(issue: &Issue, to: &Target) {
+///     if let Some(meta) = issue.deps().get(to, "blocks") { meta.members(); }
+/// }
+/// ```
+/// ```compile_fail,E0599
+/// use beadroll_core::state::Issue;
+/// fn metadata(issue: &Issue) { for (_, meta) in issue.deps().iter() { meta.members(); } }
+/// ```
+/// ```compile_fail,E0277
+/// use beadroll_core::state::Issue;
+/// fn metadata(issue: &Issue) { for (_, meta) in issue.deps() { meta.members(); } }
+/// ```
+/// ```compile_fail,E0599
+/// use beadroll_core::state::Issue;
+/// fn tags(issue: &Issue) { issue.dep_tags(); }
 /// ```
 #[derive(Clone, Copy, Debug)]
 pub struct HydratedIssue<'a>(&'a Issue);
@@ -29,8 +50,12 @@ impl<'a> HydratedIssue<'a> {
         self.0.get(field)
     }
 
-    pub fn registers(self) -> &'a VecMap<Field, IdMap<Value>> {
+    pub fn registers(self) -> &'a Registers {
         self.0.registers()
+    }
+
+    pub fn dep_tags(self) -> &'a DepTags {
+        self.0.dependency_tags()
     }
 
     pub fn comments(self) -> &'a [Comment] {
@@ -59,6 +84,12 @@ impl Deref for HydratedIssue<'_> {
 
     fn deref(&self) -> &Issue {
         self.0
+    }
+}
+
+impl HydratedState<'_> {
+    pub(crate) fn hydrated_issues_by_key(&self) -> impl Iterator<Item = HydratedIssue<'_>> {
+        self.issues_by_key().into_iter().map(HydratedIssue)
     }
 }
 

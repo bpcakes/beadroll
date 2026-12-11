@@ -9,14 +9,14 @@ fn args(list: &[&str]) -> Vec<OsString> {
 
 fn parsed(list: &[&str]) -> Namespace {
     match parse(&args(list)) {
-        Parsed::Command(namespace) => namespace,
+        Parsed::Command(namespace, _) => namespace,
         other => panic!("{list:?}: {other:?}"),
     }
 }
 
 fn usage(list: &[&str]) -> String {
     match parse(&args(list)) {
-        Parsed::Usage(usage) => String::from_utf8_lossy(&usage.message).into_owned(),
+        Parsed::Usage(usage, _) => String::from_utf8_lossy(&usage.message).into_owned(),
         other => panic!("{list:?}: {other:?}"),
     }
 }
@@ -39,11 +39,16 @@ fn texts(namespace: &Namespace, dest: &str) -> Vec<String> {
 fn the_table_builds_a_command_line_clap_accepts() {
     command(None).debug_assert();
     command(Some(40)).debug_assert();
+    strict_command().debug_assert();
     for spec in &COMMANDS {
         for arg in spec.args {
             let list = matches!(arg.nargs, Nargs::ZeroOrMore | Nargs::OneOrMore)
                 || arg.action == Action::Append;
-            assert!(!list || arg.kind == Kind::Text, "{}", arg.dest);
+            assert!(
+                !list || !matches!(arg.value, ArgValue::Flag | ArgValue::Int { .. }),
+                "{}",
+                arg.dest
+            );
         }
     }
 }
@@ -194,8 +199,8 @@ fn errors_name_what_is_missing_or_unknown_and_suggest() {
 #[test]
 fn help_is_answered_for_the_command_it_follows() {
     let page = |list: &[&str]| match parse(&args(list)) {
-        Parsed::Help(Page::Command(spec)) => spec.name.to_owned(),
-        Parsed::Help(Page::Top) => "bead".to_owned(),
+        Parsed::Help(Page::Command(spec), _) => spec.name.to_owned(),
+        Parsed::Help(Page::Top, _) => "bead".to_owned(),
         other => panic!("{list:?}: {other:?}"),
     };
     assert_eq!(page(&["create", "--help"]), "create");
@@ -203,13 +208,16 @@ fn help_is_answered_for_the_command_it_follows() {
     assert_eq!(page(&["list", "-h"]), "list");
     assert_eq!(page(&["-h", "create"]), "bead");
     assert_eq!(page(&["--he", "create"]), "bead");
+    assert_eq!(page(&["--actor", "alice", "create", "--help"]), "create");
+    assert_eq!(page(&["--json", "--help"]), "bead");
+    assert_eq!(page(&["--color=always", "list", "--help"]), "list");
 }
 
 #[test]
 fn bytes_that_are_not_utf8_stay_as_given() {
     let raw = OsString::from_vec(vec![b'x', 0xff]);
     let ns = match parse(&[OsString::from("create"), raw.clone()]) {
-        Parsed::Command(ns) => ns,
+        Parsed::Command(ns, _) => ns,
         other => panic!("{other:?}"),
     };
     assert_eq!(
@@ -218,7 +226,7 @@ fn bytes_that_are_not_utf8_stay_as_given() {
     );
     assert!(matches!(
         parse(&["list".into(), "--limit".into(), raw]),
-        Parsed::Usage(_)
+        Parsed::Usage(_, _)
     ));
 }
 
@@ -282,6 +290,11 @@ fn by_uid_is_accepted_on_every_issue_command_and_refused_elsewhere() {
         &["show", "--by-uid", uid],
         &["list", "--by-uid", "--id", uid, "--parent", uid],
         &["ready", "--by-uid", uid],
+        &["blocked", "--by-uid", uid],
+        &["search", "--by-uid", "needle", "--epic", uid],
+        &["tree", "--by-uid", uid],
+        &["stats", "--by-uid", uid],
+        &["context", "--by-uid", uid],
         &["dep", "--by-uid", "add", uid, uid],
         &["comments", "--by-uid", "add", "--", uid, "decision"],
         &["log", "--by-uid", uid],
@@ -292,8 +305,8 @@ fn by_uid_is_accepted_on_every_issue_command_and_refused_elsewhere() {
     let comments = parsed(&["comments", "--by-uid", "add", "--", uid, "decision"]);
     assert_eq!(texts(&comments, "words"), ["add", uid, "decision"]);
     for non_issue in [
-        "init", "import", "export", "claims", "blocked", "search", "lint", "sync", "info",
-        "machines", "recap", "help", "prime", "onboard",
+        "init", "import", "export", "claims", "lint", "sync", "info", "machines", "recap", "help",
+        "prime", "onboard", "schema",
     ] {
         assert!(
             usage(&[non_issue, "--by-uid"]).contains("--by-uid"),
@@ -371,4 +384,69 @@ fn dep_cycles_keeps_double_dash_b_abbreviation_alongside_by_uid() {
     let by = parsed(&["dep", "--by", "add", "ex-1", "ex-2"]);
     assert!(by.flag("by_uid"));
     assert!(!by.flag("blocking_only"));
+}
+
+#[test]
+fn claim_next_filter_flags_are_signed_only_when_given() {
+    let base = parsed(&["claim", "--next"]).asked();
+    assert_eq!(
+        base,
+        "{\"command\": \"claim\", \"ids\": null, \"next\": true, \"offline\": false, \
+         \"remote\": null}"
+    );
+    let filtered = parsed(&[
+        "claim",
+        "--next",
+        "-t",
+        "bug",
+        "--sort",
+        "leverage",
+        "--uncontested",
+        "--context",
+        "--fields",
+        "id,title",
+    ])
+    .asked();
+    for part in [
+        "\"type\": [\"bug\"]",
+        "\"sort\": \"leverage\"",
+        "\"uncontested\": true",
+    ] {
+        assert!(filtered.contains(part), "missing {part} in {filtered}");
+    }
+    for omitted in ["\"context\"", "\"fields\""] {
+        assert!(
+            !filtered.contains(omitted),
+            "output flag {omitted} must stay unsigned in {filtered}"
+        );
+    }
+    let upper = "01B22732-F396-7409-BC2D-C0BF5975FBB3";
+    let lower = "01b22732-f396-7409-bc2d-c0bf5975fbb3";
+    let with_parent = parsed(&["claim", "--next", "--parent", upper, "--by-uid"]).asked();
+    assert!(with_parent.contains("\"by_uid\": true"), "{with_parent}");
+    assert!(
+        with_parent.contains(&format!("\"parent\": \"{lower}\"")),
+        "{with_parent}"
+    );
+}
+
+#[test]
+fn declarative_requires_exclusive_groups_and_min_bounds_are_enforced() {
+    assert!(usage(&["claim", "ex-1", "--sort", "leverage"]).contains("--next"));
+    assert!(usage(&["claim", "ex-1", "--uncontested"]).contains("--next"));
+    assert!(usage(&["list", "--mine", "--unclaimed"]).contains("cannot be used with"));
+
+    let neg_offset = parsed(&["list", "--offset", "-1"])
+        .validate_bounds()
+        .expect_err("negative offset must fail validation");
+    assert_eq!(neg_offset.code, Code::Validation);
+    assert_eq!(neg_offset.message, "--offset cannot be negative");
+
+    let neg_depth = parsed(&["tree", "--depth", "-2"])
+        .validate_bounds()
+        .expect_err("negative depth must fail validation");
+    assert_eq!(neg_depth.code, Code::Validation);
+    assert_eq!(neg_depth.message, "--depth cannot be negative");
+
+    assert!(parsed(&["list", "--limit", "-1"]).validate_bounds().is_ok());
 }

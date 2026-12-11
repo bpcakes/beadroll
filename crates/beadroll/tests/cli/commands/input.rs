@@ -15,7 +15,7 @@ mod init_import;
 #[test]
 fn non_utf8_input_is_a_structured_error() {
     let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "f07");
+    let machine = machine(&sandbox, "non-utf8");
     let title = OsStr::from_bytes(b"bad\xfftitle");
     let created = machine
         .cmd([OsStr::new("create"), title, OsStr::new("--json")])
@@ -77,7 +77,7 @@ fn import_keeps_a_cycle_its_records_form_and_dep_cycles_reports_it() {
 #[test]
 fn import_probes_dependencies_before_writing() {
     let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "f08");
+    let machine = machine(&sandbox, "dep-probe");
     let typed = sandbox.root().join("typed.jsonl");
     let dependency = json!({"issue_id": "ex-a", "depends_on_id": "ex-b", "type": 1});
     let records = [
@@ -164,7 +164,7 @@ fn dangling_dependency_can_be_retracted_before_its_target_exists() {
     }
     let file = |name: &str| root.join(format!("{name}.jsonl")).display().to_string();
 
-    let retracted = machine(&sandbox, "f09");
+    let retracted = machine(&sandbox, "retracted");
     retracted.bead(["import", &file("a")]);
     let removed = retracted.run(["dep", "remove", "ex-a", "ex-b", "--json"]);
     assert_eq!(removed.returncode(), 0, "dep remove: {}", removed.stderr);
@@ -178,7 +178,7 @@ fn dangling_dependency_can_be_retracted_before_its_target_exists() {
     assert!(ready.contains("ex-a"), "dep remove: {ready:?}");
     assert!(!ready.contains("ex-b"), "dep remove: {ready:?}");
 
-    let reimported = machine(&sandbox, "f09-reimport");
+    let reimported = machine(&sandbox, "reimport");
     for name in ["a", "cleared", "b"] {
         reimported.bead(["import", &file(name)]);
     }
@@ -202,7 +202,7 @@ fn str_of(value: &Json) -> String {
 #[test]
 fn invalid_import_fails_instead_of_counting_an_inert_event() {
     let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "e04-import");
+    let machine = machine(&sandbox, "invalid-import");
     let source = sandbox.root().join("invalid.jsonl");
     let invalid = record_text(
         json!({"id": "ex-invalid", "title": "discarded"}),
@@ -219,7 +219,7 @@ fn invalid_import_fails_instead_of_counting_an_inert_event() {
 #[test]
 fn nullable_import_values_do_not_crash_render_or_export() {
     let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "e08-nullable");
+    let machine = machine(&sandbox, "nullable");
     let comments = sandbox.root().join("nullable-comment.jsonl");
     let commented = record_text(
         json!({"id": "ex-null", "title": "nullable comment"}),
@@ -261,11 +261,14 @@ fn a_record_without_a_creation_time_is_not_imported() {
     std::fs::write(&source, untimed + "\n").unwrap();
     let imported = machine.run(["import", &source.display().to_string(), "--json"]);
     assert_eq!(imported.returncode(), 1, "{}", imported.stdout);
+    let hint = beadroll_core::code::Code::Validation.spec().default_hint;
     assert_eq!(
         strict_json(&imported.stderr)["error"],
         json!({
             "code": "VALIDATION",
-            "message": "record 'ex-untimed' cannot be imported: field 'created_at' cannot be cleared"
+            "message": "record 'ex-untimed' cannot be imported: field 'created_at' cannot be cleared",
+            "retryable": false,
+            "hint": hint
         })
     );
     let listed = machine.bead(["list"]).unwrap();

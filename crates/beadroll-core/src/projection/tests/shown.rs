@@ -70,13 +70,10 @@ fn model(journal: &Journal, order: &Order<'_>, issue: &Issue, field: Field) -> S
     };
     let registers = issue.registers();
     let latest = |field: Field| {
-        let register = registers.get(&field)?;
-        register.iter().map(|(id, _)| order.place[id]).max()
+        let register = registers.get(field)?;
+        register.ids().map(|id| order.place[&id]).max()
     };
-    let member = |name: &str| {
-        let (_, value) = registers.get(&Field::Status)?.last()?;
-        value.get(name).cloned()
-    };
+    let status = || registers.status()?.last().map(|(_, entry)| entry);
     let exactly = match field {
         Field::CreatedAt => given(field).or_else(|| Some(Value::from(event_time(uid.millis())))),
         Field::CreatedBy => given(field).or_else(|| {
@@ -90,15 +87,15 @@ fn model(journal: &Journal, order: &Order<'_>, issue: &Issue, field: Field) -> S
         Field::UpdatedAt => {
             let created = given(field).unwrap_or_else(|| Value::from(event_time(uid.millis())));
             let mut times = vec![created];
-            let about = uid.to_string();
+            let about = crate::state::Target::Id(uid);
             for event in journal.events().values() {
-                if event.issue() == Some(about.as_str()) && !event.imported() {
+                if event.issue() == Some(&about) && !event.imported() {
                     times.push(Value::from(event_time(event.id().millis())));
                 }
             }
             return Shown::OneOf(times);
         }
-        Field::Status => member("status"),
+        Field::Status => status().map(|entry| entry.status.clone()),
         Field::ClosedAt | Field::CloseReason => {
             let own = match (latest(field), latest(Field::Status)) {
                 (Some(own), Some(status)) if own == status => {
@@ -113,20 +110,22 @@ fn model(journal: &Journal, order: &Order<'_>, issue: &Issue, field: Field) -> S
             };
             if own {
                 let (_, value) = registers
-                    .get(&field)
+                    .values(field)
                     .and_then(|r| r.last())
                     .expect("a value");
                 (*value != Value::Null).then(|| value.clone())
+            } else if field == Field::ClosedAt {
+                status().and_then(|entry| entry.closed_at.clone())
             } else {
-                member(field.name())
+                status().and_then(|entry| entry.close_reason.clone())
             }
         }
         _ if is_text(field) => {
-            let last = registers.get(&field).and_then(|r| r.last());
+            let last = registers.values(field).and_then(|r| r.last());
             last.filter(|(id, value)| **value != Value::Null || **id == uid)
                 .map(|(_, value)| value.clone())
         }
-        _ => match registers.get(&field) {
+        _ => match registers.values(field) {
             Some(register) if register.iter().all(|(id, _)| *id == uid) => {
                 register.last().map(|(_, value)| value.clone())
             }

@@ -318,11 +318,14 @@ beadroll workflow: read once per session, then act.
 You are codex:own-a-thread-0001@<MACHINE1> (machine, agent, thread).
 Tracker 'ow': 1 ready, 1 held by you (ow-7), 1 claimed provisionally by you, offline and not exclusive (ow-1), 2 events not yet published: bead sync. Last sync: <TIME>.
 
-1. Find work  bead ready [ID] --json      unblocked issues nobody holds (ID: only its subtree)
-              bead show ID --json         description, acceptance criteria, deps, comments, who holds it
-              bead claims                 what others hold, on which branch, since when
-2. Take it    bead claim --next [ID]      the first ready issue (ID: only its subtree) as the remote has it now, claimed and printed in full: no ready or show needed
-              bead claim ID               exclusive once the remote accepts it; ALREADY_CLAIMED: pick another (bead update ID --status in_progress does the same)
+1. Find work  bead ready [ID] --sort leverage --json
+                                          unblocked issues ranked by critical-path impact
+              bead context ID --json      issue + ancestors, closed blockers, dependents, active siblings
+              bead tree [ID]   bead stats [ID]   bead claims
+                                          hierarchy, health counts, and who holds what
+2. Take it    bead claim --next [ID] [--sort leverage] [--context]
+                                          claim the first ready issue as the remote has it now and print it in full
+              bead claim ID               exclusive once the remote accepts it; ALREADY_CLAIMED: pick another
 3. Work       bead comments add ID "..."  progress and decisions, for the next session and other agents
               bead update ID --notes "..." | --add-label L | --parent P
               bead create "title" --parent ID -t task
@@ -334,7 +337,13 @@ Tracker 'ow': 1 ready, 1 held by you (ow-7), 1 claimed provisionally by you, off
 
 Rules  Ownership belongs to your agent thread; a new session is a new owner. Continue your own earlier work with bead takeover ID -r "same task, new session". Never --force or take over someone else's work without a reason you have verified.
        A conflict (two writers, same field) is listed under "conflicts" in show; a write that has seen both sides settles it. --offline claims are provisional, never exclusive.
-       Use --json for machine output. Error codes: ALREADY_CLAIMED, CLAIMED_BY_OTHER, NOT_OWNER, STATUS_CONFLICT, CYCLE, VALIDATION, ISSUE_NOT_FOUND, REMOTE_UNREACHABLE (nothing is lost; retry later), REMOTE_REFUSED (the remote refuses bead's ref: tell a human; retrying will not help), REMOTE_DAMAGED (the remote lost objects: tell a human; retrying will not help), SYNC_REPO_DAMAGED (this machine's sync repository is damaged again after a rebuild: delete it, nothing in it is the only copy of anything, and run the command again), UNRESOLVED (an attempt of yours awaits the remote: run bead sync), SYNC_CONFLICT, IO (the store or a file could not be read or written; nothing half-done), USAGE (the command line is wrong: see bead help COMMAND), NOT_INITIALIZED (no tracker here yet: bead sync joins a published one, bead init starts one), NO_WORKSPACE (not in a git checkout: run bead from one, or set BEAD_WORKSPACE), WORKSPACE_MISMATCH (the published tracker is another workspace's: the message names what to set), NO_REMOTE (this tracker has no remote, so it cannot sync), EXPECTATION_MISMATCH (the remote or ref is not the one --expect-remote or --expect-ref named; nothing was exchanged: read the tracker again), CONFIG (a setting or .beadroll.json is unusable: the message names it), GIT_ERROR (git failed; the message quotes it), FORMAT_UNSUPPORTED (the published tracker is newer than this bead: upgrade bead), and, for each of these, tell a human, as retrying will not help: MANIFEST_MISSING (the published tracker has no readable manifest), ATTEMPT_FORK, JOURNAL_FORK and IDENTITY (this machine's identity is in use elsewhere or damaged), KEY_SPACE (no free key is left).
+       Use --json for machine output; errors include structured code, message, and recovery hints (details/retryable/hint). Run bead schema --json for full machine schemas.
+
+Errors  Retryable    REMOTE_UNREACHABLE, SYNC_CONFLICT: nothing is lost; retry the same command.
+        Unresolved   UNRESOLVED: check retryable and hint (`bead sync` when retryable; otherwise follow hint, e.g. `bead claims` or inspect the damaged attempt file).
+        Ownership    ALREADY_CLAIMED, CLAIMED_BY_OTHER, NOT_OWNER, STATUS_CONFLICT: pick another issue, check `bead claims`, or inspect `bead show ID` and settle disputed status.
+        Input & env  USAGE, VALIDATION, ISSUE_NOT_FOUND, CYCLE, NO_WORKSPACE, NOT_INITIALIZED, NO_REMOTE, WORKSPACE_MISMATCH, EXPECTATION_MISMATCH, GIT_ERROR, IO, SYNC_REPO_DAMAGED: follow the message and hint (for SYNC_REPO_DAMAGED, delete sync.git and retry).
+        Stop & ask   CONFIG, IDENTITY, KEY_SPACE, MANIFEST_MISSING, FORMAT_UNSUPPORTED, ATTEMPT_FORK, JOURNAL_FORK, REMOTE_DAMAGED, REMOTE_REFUSED: report to a human; retrying will not help.
 exit 0
 
 $ bead list --all
@@ -499,11 +508,14 @@ beadroll workflow: read once per session, then act.
 You are codex:own-b-thread-0001@<MACHINE2> (machine, agent, thread).
 Tracker 'ow': 3 ready, 2 held by you (ow-2, ow-6). Last sync: <TIME>.
 
-1. Find work  bead ready [ID] --json      unblocked issues nobody holds (ID: only its subtree)
-              bead show ID --json         description, acceptance criteria, deps, comments, who holds it
-              bead claims                 what others hold, on which branch, since when
-2. Take it    bead claim --next [ID]      the first ready issue (ID: only its subtree) as the remote has it now, claimed and printed in full: no ready or show needed
-              bead claim ID               exclusive once the remote accepts it; ALREADY_CLAIMED: pick another (bead update ID --status in_progress does the same)
+1. Find work  bead ready [ID] --sort leverage --json
+                                          unblocked issues ranked by critical-path impact
+              bead context ID --json      issue + ancestors, closed blockers, dependents, active siblings
+              bead tree [ID]   bead stats [ID]   bead claims
+                                          hierarchy, health counts, and who holds what
+2. Take it    bead claim --next [ID] [--sort leverage] [--context]
+                                          claim the first ready issue as the remote has it now and print it in full
+              bead claim ID               exclusive once the remote accepts it; ALREADY_CLAIMED: pick another
 3. Work       bead comments add ID "..."  progress and decisions, for the next session and other agents
               bead update ID --notes "..." | --add-label L | --parent P
               bead create "title" --parent ID -t task
@@ -515,7 +527,13 @@ Tracker 'ow': 3 ready, 2 held by you (ow-2, ow-6). Last sync: <TIME>.
 
 Rules  Ownership belongs to your agent thread; a new session is a new owner. Continue your own earlier work with bead takeover ID -r "same task, new session". Never --force or take over someone else's work without a reason you have verified.
        A conflict (two writers, same field) is listed under "conflicts" in show; a write that has seen both sides settles it. --offline claims are provisional, never exclusive.
-       Use --json for machine output. Error codes: ALREADY_CLAIMED, CLAIMED_BY_OTHER, NOT_OWNER, STATUS_CONFLICT, CYCLE, VALIDATION, ISSUE_NOT_FOUND, REMOTE_UNREACHABLE (nothing is lost; retry later), REMOTE_REFUSED (the remote refuses bead's ref: tell a human; retrying will not help), REMOTE_DAMAGED (the remote lost objects: tell a human; retrying will not help), SYNC_REPO_DAMAGED (this machine's sync repository is damaged again after a rebuild: delete it, nothing in it is the only copy of anything, and run the command again), UNRESOLVED (an attempt of yours awaits the remote: run bead sync), SYNC_CONFLICT, IO (the store or a file could not be read or written; nothing half-done), USAGE (the command line is wrong: see bead help COMMAND), NOT_INITIALIZED (no tracker here yet: bead sync joins a published one, bead init starts one), NO_WORKSPACE (not in a git checkout: run bead from one, or set BEAD_WORKSPACE), WORKSPACE_MISMATCH (the published tracker is another workspace's: the message names what to set), NO_REMOTE (this tracker has no remote, so it cannot sync), EXPECTATION_MISMATCH (the remote or ref is not the one --expect-remote or --expect-ref named; nothing was exchanged: read the tracker again), CONFIG (a setting or .beadroll.json is unusable: the message names it), GIT_ERROR (git failed; the message quotes it), FORMAT_UNSUPPORTED (the published tracker is newer than this bead: upgrade bead), and, for each of these, tell a human, as retrying will not help: MANIFEST_MISSING (the published tracker has no readable manifest), ATTEMPT_FORK, JOURNAL_FORK and IDENTITY (this machine's identity is in use elsewhere or damaged), KEY_SPACE (no free key is left).
+       Use --json for machine output; errors include structured code, message, and recovery hints (details/retryable/hint). Run bead schema --json for full machine schemas.
+
+Errors  Retryable    REMOTE_UNREACHABLE, SYNC_CONFLICT: nothing is lost; retry the same command.
+        Unresolved   UNRESOLVED: check retryable and hint (`bead sync` when retryable; otherwise follow hint, e.g. `bead claims` or inspect the damaged attempt file).
+        Ownership    ALREADY_CLAIMED, CLAIMED_BY_OTHER, NOT_OWNER, STATUS_CONFLICT: pick another issue, check `bead claims`, or inspect `bead show ID` and settle disputed status.
+        Input & env  USAGE, VALIDATION, ISSUE_NOT_FOUND, CYCLE, NO_WORKSPACE, NOT_INITIALIZED, NO_REMOTE, WORKSPACE_MISMATCH, EXPECTATION_MISMATCH, GIT_ERROR, IO, SYNC_REPO_DAMAGED: follow the message and hint (for SYNC_REPO_DAMAGED, delete sync.git and retry).
+        Stop & ask   CONFIG, IDENTITY, KEY_SPACE, MANIFEST_MISSING, FORMAT_UNSUPPORTED, ATTEMPT_FORK, JOURNAL_FORK, REMOTE_DAMAGED, REMOTE_REFUSED: report to a human; retrying will not help.
 exit 0
 
 $ bead list --all

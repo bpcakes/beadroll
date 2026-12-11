@@ -3,10 +3,12 @@ pub(crate) mod asked;
 mod awaiting;
 mod capabilities;
 mod claim;
+pub(crate) mod dangling;
 mod edges;
 mod hydrated;
 mod issue;
 mod issues;
+mod register;
 mod runs;
 mod seen;
 mod small;
@@ -20,6 +22,7 @@ use crate::id::EventId;
 use crate::journal::{Event, Journal};
 use crate::json::{Fields, Object, Value};
 use crate::key;
+use crate::op::OpName;
 #[cfg(test)]
 use crate::state::asked::KeyClaim;
 use crate::text::str_of;
@@ -29,23 +32,29 @@ use crate::work::{Work, tally};
 pub(crate) use awaiting::AwaitedEntry;
 pub(crate) use awaiting::{Awaiting, named as awaited};
 pub use capabilities::{FullKnowledge, HydratedState, KnowledgeScope, MissingTexts};
-pub use claim::{Claim, Ended, EndedClaim, LostClaim, Provisional, Stale, Unconfirmed};
-pub use edges::{DepTags, Deps, Edge, Meta, Target};
+pub use claim::{
+    ActiveHolder, Claim, ClaimEnding, ClaimKind, Ended, EndedClaim, LostClaim, Provisional, Stale,
+    Unconfirmed,
+};
+pub use dangling::{Dangling, DanglingIter, DanglingList};
+pub use edges::{DepTags, Deps, Edge, Meta, TagIds, Target, TargetText};
 pub use hydrated::HydratedIssue;
 pub use issue::{Comment, Issue};
 pub(crate) use issue::{Origin, Stamps};
 pub(crate) use issues::Issues;
+pub use register::{Register, RegisterIds, Registers, StatusEntry, ValueField};
 pub(crate) use runs::Runs;
 #[cfg(test)]
 pub(crate) use runs::used;
-pub(crate) use seen::{Arena, Knowledge, Place, raise, reached};
-pub use small::{IdMap, IdSet, VecMap};
-pub use texts::{Stored, TextPlace, Texts, is_text};
+pub(crate) use seen::{Arena, ChainId, ChainPos, EventIndex, Knowledge, Place, raise, reached};
+pub(crate) use small::IdSet;
+pub use small::{IdMap, VecMap};
+pub use texts::{ContentSum, Stored, TextPlace, Texts, TextsGeneration, is_text};
 pub use tips::Tip;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Integrity {
-    pub event: Option<String>,
+    pub event: Option<EventId>,
     pub issue: Option<String>,
     pub problem: String,
     pub origin: Option<String>,
@@ -62,7 +71,7 @@ pub struct Rename {
 impl Integrity {
     pub fn to_value(&self) -> Object {
         Fields::new()
-            .with("event", self.event.as_deref())
+            .with("event", self.event.map(|id| id.to_string()))
             .with("issue", self.issue.as_deref())
             .with("problem", self.problem.as_str())
             .with_some("origin", self.origin.as_deref())
@@ -71,7 +80,7 @@ impl Integrity {
 
     pub fn into_value(self) -> Object {
         Fields::new()
-            .with("event", self.event)
+            .with("event", self.event.map(|id| id.to_string()))
             .with("issue", self.issue)
             .with("problem", self.problem)
             .with_some("origin", self.origin)
@@ -155,7 +164,8 @@ pub struct State {
     pub(crate) children: std::collections::HashMap<EventId, Vec<EventId>>,
     pub(crate) awaiting: Awaiting,
     pub(crate) runs: Runs,
-    pub(crate) texts_file: Option<[u8; 16]>,
+    pub(crate) texts_file: Option<TextsGeneration>,
+    pub(crate) unconfirmed_issues: std::collections::BTreeSet<EventId>,
 }
 
 impl State {
@@ -177,14 +187,15 @@ impl State {
             awaiting: Awaiting::default(),
             runs: Runs::default(),
             texts_file: None,
+            unconfirmed_issues: std::collections::BTreeSet::new(),
         }
     }
 
-    pub fn texts_file(&self) -> Option<[u8; 16]> {
+    pub fn texts_file(&self) -> Option<TextsGeneration> {
         self.texts_file
     }
 
-    pub fn set_texts_file(&mut self, file: Option<[u8; 16]>) {
+    pub fn set_texts_file(&mut self, file: Option<TextsGeneration>) {
         self.texts_file = file;
     }
 
@@ -258,11 +269,13 @@ impl State {
         &self.pending
     }
 
-    pub fn orphans(&self) -> u64 {
+    #[cfg(test)]
+    pub(crate) fn orphans(&self) -> u64 {
         self.orphans
     }
 
-    pub fn comment_count(&self) -> u64 {
+    #[cfg(test)]
+    pub(crate) fn comment_count(&self) -> u64 {
         self.comment_count
     }
 
@@ -303,7 +316,7 @@ impl State {
         let mut taken: std::collections::HashSet<&str> =
             self.by_key.keys().map(String::as_str).collect();
         for issue in self.issues.values() {
-            taken.extend(issue.dangling.iter().filter_map(awaited));
+            taken.extend(issue.dangling.iter().map(awaited));
         }
         tally(Work::Key, taken.len());
         taken
@@ -358,26 +371,49 @@ impl State {
         children
     }
 
+    pub fn clear_unconfirmed(&mut self) {
+        for uid in std::mem::take(&mut self.unconfirmed_issues) {
+            if let Some(issue) = self.issues.get_mut(&uid) {
+                issue.unconfirmed.clear();
+            }
+        }
+    }
+
     pub fn add_unconfirmed(&mut self, event: &Value) -> bool {
-        let uid = event
+        let Some(uid) = event
             .get("issue")
             .and_then(Value::as_str)
-            .and_then(EventId::parse);
-        let Some(issue) = uid.and_then(|uid| self.issues.get_mut(&uid)) else {
+            .and_then(EventId::parse)
+        else {
             return false;
         };
-        let id = event.get("id").and_then(Value::as_str).unwrap_or_default();
+        let Some(id) = event
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(EventId::parse)
+        else {
+            return false;
+        };
+        let Some(op) = event
+            .get("op")
+            .and_then(Value::as_str)
+            .and_then(OpName::from_name)
+        else {
+            return false;
+        };
+        let Some(issue) = self.issues.get_mut(&uid) else {
+            return false;
+        };
+        self.unconfirmed_issues.insert(uid);
         let replica = event
             .get("replica")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        let millis = EventId::parse(id).map_or(0, EventId::millis);
         let actor = event.get("actor");
         issue.unconfirmed.push(Unconfirmed {
-            event: id.to_owned(),
-            op: event.get("op").cloned().unwrap_or(Value::Null),
+            event: id,
+            op,
             by: actor_label(actor, replica),
-            at: crate::time::event_time(millis),
             where_: event.get("where").filter(|place| place.truthy()).cloned(),
         });
         true
@@ -393,15 +429,17 @@ impl State {
         tally(Work::Index, self.issues.len());
         for child in self.issues.values() {
             for edge in child.deps().keys() {
-                if let (Some(parent), PARENT_CHILD) = (edge.to().id(), edge.kind()) {
-                    children.entry(parent).or_default().push(child.uid);
+                if edge.kind() == PARENT_CHILD
+                    && let Some(target) = edge.to().id()
+                {
+                    children.entry(target).or_default().push(child.uid);
                 }
             }
         }
         self.children = children;
     }
 
-    pub fn waits_for(&self, uid: EventId) -> Vec<EventId> {
+    pub(crate) fn waits_for(&self, uid: EventId) -> Vec<EventId> {
         let Some(issue) = self.issues.get(&uid) else {
             return Vec::new();
         };

@@ -1,7 +1,6 @@
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::LockState;
 
 #[test]
 fn an_allocation_failure_reading_an_accepted_attempt_fails_the_view() {
@@ -274,7 +273,9 @@ fn a_waiting_projection_replays_on_an_attempt_checksum_mismatch() {
         .find(|f| f.kind == JournalFile::Attempt)
         .unwrap();
     assert_eq!(FileKey::of(&path), Some(attempt.key));
-    attempt.sum.as_mut().unwrap()[0] ^= 1;
+    let mut corrupted = attempt.sum.unwrap().into_bytes();
+    corrupted[0] ^= 1;
+    attempt.sum = Some(ContentSum::from_bytes(corrupted));
     super::super::save(&ws, made, &mut cached);
     crate::testing::set_modified(&projection_path(&ws), tick);
 
@@ -306,7 +307,7 @@ fn an_attempt_is_stat_ed_once_a_locked_phase_and_again_once_bead_writes_it() {
     write_attempt_file(&ws, &path, &[title(5, &[4], 2, "before")]).unwrap();
     assert!(replays(&ws));
     assert_eq!(ws.claims.borrow().identities(), 0, "kept outside the lock");
-    ws.set_holding(LockState::Locked);
+    let guard = ws.lock().unwrap();
     assert!(replays(&ws));
     assert_eq!(ws.claims.borrow().identities(), 1);
     settle(&ws);
@@ -315,7 +316,7 @@ fn an_attempt_is_stat_ed_once_a_locked_phase_and_again_once_bead_writes_it() {
     let state = projection(&ws).unwrap().into_state();
     assert!(answers(&state).contains("AFTER!"));
     assert!(replays(&ws));
-    ws.set_holding(LockState::Unlocked);
+    drop(guard);
     assert_eq!(
         ws.claims.borrow().identities(),
         0,

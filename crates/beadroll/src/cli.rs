@@ -1,6 +1,7 @@
 mod args;
 #[cfg(test)]
 mod ending;
+mod env;
 mod free;
 mod help;
 mod layout;
@@ -9,36 +10,35 @@ mod paint;
 mod parse;
 mod recap;
 mod report;
+mod schema;
 mod spec;
 mod standing;
 mod tempdir;
 mod texts;
 
-use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::os::unix::ffi::OsStrExt as _;
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use args::{
-    comment_args, create_args, import_mode, init_args, list_args, lookup, network, ownership_args,
-    ready_args, remote, sync_expected, transition_args, update_args,
+    blocked_args, claim_args, comment_args, context_args, create_args, import_mode, init_args,
+    list_args, lookup, network, ownership_args, ready_args, remote, search_args, stats_args,
+    sync_expected, transition_args, tree_args, update_args,
 };
 use beadroll_core::code::Code;
 use beadroll_core::json::{self, Format, Value};
 use beadroll_core::query::Edges;
 use beadroll_store::{Clock, Settings, detect_actor, find_workspace, nearest_harness};
 use beadroll_sync::{NetworkMode, publish_soon_at};
+use env::{colors_for, run_ps, settings};
 use output::{Stream, Unwritten, emit};
-use paint::{Colors, When};
+use paint::Colors;
 use parse::{Namespace, Page, Parsed};
 use report::{report, warn};
 use spec::Scope;
 
-use crate::cli::paint::Color;
 use crate::commands::{
-    self, Context, Delivered, Failure, Held, Line, Outcome, OutputMode, SearchScope, Tone,
-    Transition, VERSION,
+    self, Context, Delivered, Failure, Held, Line, Outcome, OutputMode, Tone, Transition,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,124 +67,14 @@ pub(crate) fn main_with(argv: Vec<OsString>) -> ExitCode {
     ExitCode::from(run(argv, RunLifetime::Embedded))
 }
 
-struct Request {
-    output: OutputMode,
-    name: Option<OsString>,
-    color: Option<Option<OsString>>,
-    args: Vec<OsString>,
-}
-
-fn read_request(argv: Vec<OsString>) -> Request {
-    let cut = argv.iter().position(|a| a == "--").unwrap_or(argv.len());
-    let (head, tail) = argv.split_at(cut);
-    let output = if head.iter().any(|a| a == "--json") {
-        OutputMode::Json
-    } else {
-        OutputMode::Human
-    };
-    let mut head: Vec<OsString> = head.iter().filter(|a| *a != "--json").cloned().collect();
-    let mut name = None;
-    for index in 0..head.len() {
-        if head[index] == "--actor" && index + 1 < head.len() {
-            name = Some(head[index + 1].clone());
-            head.drain(index..index + 2);
-            break;
-        }
-        if let Some(value) = head[index].as_bytes().strip_prefix(b"--actor=") {
-            name = Some(OsString::from(std::ffi::OsStr::from_bytes(value)));
-            head.remove(index);
-            break;
-        }
-    }
-    let mut color = None;
-    let mut index = 0;
-    while index < head.len() {
-        if head[index] == "--color" {
-            color = Some(head.get(index + 1).cloned());
-            head.drain(index..(index + 2).min(head.len()));
-        } else if let Some(value) = head[index].as_bytes().strip_prefix(b"--color=") {
-            color = Some(Some(OsString::from(std::ffi::OsStr::from_bytes(value))));
-            head.remove(index);
-        } else {
-            index += 1;
-        }
-    }
-    head.extend(tail.iter().cloned());
-    Request {
-        output,
-        name,
-        color,
-        args: head,
-    }
-}
-
-fn colors_for(request: &Request) -> Result<Colors, Failure> {
-    let when = match &request.color {
-        None => When::Auto,
-        Some(given) => given.as_deref().and_then(When::named).ok_or_else(|| {
-            let shown = given
-                .as_deref()
-                .map_or_else(String::new, |g| g.to_string_lossy().into_owned());
-            Failure::usage(
-                format!(
-                    "invalid value '{shown}' for '--color <WHEN>' [possible values: auto, \
-                     always, never]"
-                ),
-                "",
-            )
-        })?,
-    };
-    if request.output == OutputMode::Json {
-        return Ok(Colors::default());
-    }
-    Ok(paint::colors(when, &|key| std::env::var_os(key)))
-}
-
-fn settings() -> Result<Settings, Failure> {
-    let vars: BTreeMap<OsString, OsString> = std::env::vars_os().collect();
-    let user_home = match vars.get(std::ffi::OsStr::new("HOME")) {
-        Some(home) => home.clone(),
-        None => std::env::home_dir().map(OsString::from).unwrap_or_default(),
-    };
-    let cwd = std::env::current_dir().ok();
-    let mut settings =
-        Settings::from_process(vars, cwd, user_home, std::env::temp_dir(), &home_of)?;
-    settings.build = build();
-    Ok(settings)
-}
-
-fn build() -> Option<String> {
-    use std::os::unix::fs::MetadataExt as _;
-    let meta = std::fs::metadata(std::env::current_exe().ok()?).ok()?;
-    Some(format!(
-        "{} {}:{} {} {}.{:09}",
-        VERSION,
-        meta.dev(),
-        meta.ino(),
-        meta.len(),
-        meta.mtime(),
-        meta.mtime_nsec()
-    ))
-}
-
-fn home_of(name: &std::ffi::OsStr) -> Option<OsString> {
-    let name = name.to_str()?;
-    let user = nix::unistd::User::from_name(name).ok()??;
-    Some(user.dir.into_os_string())
-}
-
 fn run(argv: Vec<OsString>, run_lifetime: RunLifetime) -> u8 {
-    let request = read_request(argv);
-    let output = request.output;
-    let colors = match colors_for(&request) {
-        Ok(colors) => colors,
-        Err(failure) => {
-            return report(&failure, output, Color::Plain);
-        }
-    };
-    match execute(&request, colors, run_lifetime) {
+    let parsed = parse::parse(&argv);
+    let globals = parsed.globals();
+    let output = globals.output;
+    let colors = colors_for(output, globals.color);
+    match execute(parsed, colors, run_lifetime) {
         Ok(None) => 0,
-        Ok(Some(printed)) => match emit(Some(&printed.text), Stream::Stdout) {
+        Ok(Some(printed)) => match emit(&printed.text, Stream::Stdout) {
             Ok(()) => match printed.delivered.map_or(Ok(()), Delivered::done) {
                 Ok(()) => 0,
                 Err(failure) => report(&failure, output, colors.stderr),
@@ -209,6 +99,7 @@ struct Dispatched {
 struct Answer {
     result: Option<Value>,
     lines: Option<Vec<Line>>,
+    projection: Option<commands::FieldProjection>,
 }
 
 struct Printed {
@@ -226,53 +117,38 @@ impl From<String> for Printed {
 }
 
 fn execute(
-    request: &Request,
+    parsed: Parsed,
     colors: Colors,
     run_lifetime: RunLifetime,
 ) -> Result<Option<Printed>, Failure> {
-    let output_mode = request.output;
     let mut settings = settings()?;
-    let args = &request.args;
-    if args.len() == 1 && (args[0] == "--version" || args[0] == "-V") {
-        return Ok(Some(Printed::from(help::version(request.output)?)));
-    }
-    if args.is_empty() || (args.len() == 1 && (args[0] == "-h" || args[0] == "--help")) {
-        return Ok(Some(Printed::from(help::overview(
-            output_mode,
-            &settings,
-            colors,
-        )?)));
-    }
-    let ns = match parse::parse(args) {
-        Parsed::Command(ns) => ns,
-        Parsed::Help(Page::Top) => {
+    let (ns, globals) = match parsed {
+        Parsed::Command(ns, globals) => (ns, globals),
+        Parsed::Version(globals) => {
+            return Ok(Some(Printed::from(help::version(globals.output)?)));
+        }
+        Parsed::Help(Page::Top, globals) => {
             return Ok(Some(Printed::from(help::overview(
-                output_mode,
+                globals.output,
                 &settings,
                 colors,
             )?)));
         }
-        Parsed::Help(Page::Command(spec)) => {
+        Parsed::Help(Page::Command(spec), globals) => {
+            if globals.output == OutputMode::Json {
+                return Ok(Some(Printed::from(help::page_json(spec)?)));
+            }
             let page = help::page(spec, layout::width(settings.var("COLUMNS")), colors.stdout);
             return match output::emit_raw(page.as_bytes()) {
                 Ok(()) | Err(Unwritten::Gone) => Ok(None),
                 Err(Unwritten::Failed(error)) => Err(beadroll_git::IoError::bare(&error).into()),
             };
         }
-        Parsed::Usage(usage) => return Err(Failure::usage(usage.message, usage.usage)),
+        Parsed::Usage(usage, _) => return Err(Failure::usage(usage.message, usage.usage)),
     };
-    if ns.spec.scope == Scope::Home {
-        let args = recap::args(&ns, output_mode, &settings.clock)?;
-        let recapped = commands::recap(&Arc::new(settings), &args)?;
-        let answer = Answer {
-            result: recapped.outcome.result,
-            lines: recapped.outcome.lines,
-        };
-        let text = rendered(answer, output_mode, colors)?;
-        return Ok(text.map(|text| Printed {
-            text,
-            delivered: recapped.delivered,
-        }));
+    let output_mode = globals.output;
+    if ns.spec.name == "schema" || ns.spec.scope == Scope::Home {
+        return run_home_or_schema(&ns, settings, output_mode, colors);
     }
     if ns.spec.name == "export"
         && output_mode == OutputMode::Json
@@ -293,13 +169,16 @@ fn execute(
         Err(error) if free && error.code() != Code::Io => None,
         Err(error) => return Err(error.into()),
     };
-    if request.name.as_ref().is_some_and(|name| name.is_empty()) {
+    if globals.actor.as_ref().is_some_and(|name| name.is_empty()) {
         return Err(Failure::new(Code::Validation, "--actor needs a name"));
     }
-    let actor = detect_actor(&settings, request.name.as_deref(), &|| {
+    let actor = detect_actor(&settings, globals.actor.as_deref(), &|| {
         nearest_harness(std::os::unix::process::parent_id(), &run_ps)
     });
-    if let Some(problem) = actor.problem().filter(|_| ns.spec.name != "help") {
+    if let Some(problem) = actor
+        .problem()
+        .filter(|_| !matches!(ns.spec.name, "help" | "schema"))
+    {
         return Err(Failure::new(Code::Validation, problem));
     }
     let mut dispatched = match &ws {
@@ -328,6 +207,35 @@ fn execute(
     Ok(text.map(|text| Printed { text, delivered }))
 }
 
+fn run_home_or_schema(
+    ns: &Namespace,
+    settings: Settings,
+    output_mode: OutputMode,
+    colors: Colors,
+) -> Result<Option<Printed>, Failure> {
+    if ns.spec.name == "schema" {
+        let outcome = schema::run(ns.text("command_name"))?;
+        let answer = Answer {
+            result: outcome.result,
+            lines: outcome.lines,
+            projection: outcome.projection,
+        };
+        return Ok(rendered(answer, output_mode, colors)?.map(Printed::from));
+    }
+    let args = recap::args(ns, output_mode, &settings.clock)?;
+    let recapped = commands::recap(&Arc::new(settings), &args)?;
+    let answer = Answer {
+        result: recapped.result,
+        lines: recapped.lines,
+        projection: recapped.projection,
+    };
+    let text = rendered(answer, output_mode, colors)?;
+    Ok(text.map(|text| Printed {
+        text,
+        delivered: recapped.delivered,
+    }))
+}
+
 fn said_after_the_answer(
     notes: commands::Notes,
     output: OutputMode,
@@ -341,7 +249,7 @@ fn said_after_the_answer(
     {
         let said = lines.split_off(1);
         let _ = output::emit(
-            Some(&paint::render_all(&said, colors.stderr)),
+            &paint::render_all(&said, colors.stderr),
             output::Stream::Stderr,
         );
     }
@@ -351,7 +259,14 @@ fn rendered(answer: Answer, output: OutputMode, colors: Colors) -> Result<Option
     Ok(match (answer.result, answer.lines) {
         (None, None) => None,
         (result, _) if output == OutputMode::Json => {
-            Some(json::write(&result.unwrap_or(Value::Null), Format::SPACED)?)
+            let value = match (result, answer.projection) {
+                (Some(value), Some(projection)) => {
+                    commands::project_value(value, &projection.fields, projection.target)
+                }
+                (Some(value), None) => value,
+                (None, _) => Value::Null,
+            };
+            Some(json::write(&value, Format::SPACED)?)
         }
         (_, lines) => Some(paint::render_all(&lines.unwrap_or_default(), colors.stdout)),
     })
@@ -369,6 +284,7 @@ fn finish(
         mut result,
         mut lines,
         raw,
+        projection,
         settled,
         held,
         count_warning,
@@ -400,18 +316,21 @@ fn finish(
             }
         }
     }
-    let Some(ws) = ws else {
-        return Ok(Some(Answer { result, lines }));
-    };
-    if let Some(warning) = publish_soon_at(ws, destination)
-        && let Some(lines) = &mut lines
-    {
-        lines.push(Line::toned(Tone::Warning, warning));
+    if let Some(ws) = ws {
+        if let Some(warning) = publish_soon_at(ws, destination)
+            && let Some(lines) = &mut lines
+        {
+            lines.push(Line::toned(Tone::Warning, warning));
+        }
+        if let Some(count_warning) = commands::note_unpublished(ws, &mut result, &mut lines)? {
+            warning(count_warning);
+        }
     }
-    if let Some(count_warning) = commands::note_unpublished(ws, &mut result, &mut lines)? {
-        warning(count_warning);
-    }
-    Ok(Some(Answer { result, lines }))
+    Ok(Some(Answer {
+        result,
+        lines,
+        projection,
+    }))
 }
 
 fn ended_with(held: Option<Box<dyn Held>>, after: AfterCommand, lifetime: RunLifetime) -> bool {
@@ -425,6 +344,7 @@ fn ended_with(held: Option<Box<dyn Held>>, after: AfterCommand, lifetime: RunLif
 }
 
 fn dispatch(ctx: &Context<'_>, ns: &Namespace) -> Result<Dispatched, Failure> {
+    ns.validate_bounds()?;
     let network = network(ns);
     let remote = remote(ns);
     let outcome = match ns.spec.name {
@@ -436,19 +356,14 @@ fn dispatch(ctx: &Context<'_>, ns: &Namespace) -> Result<Dispatched, Failure> {
         "close" => commands::transition(ctx, Transition::Close, &transition_args(ns))?,
         "reopen" => commands::transition(ctx, Transition::Reopen, &transition_args(ns))?,
         "delete" => commands::transition(ctx, Transition::Delete, &transition_args(ns))?,
-        "show" => commands::show(ctx, ns.texts("ids"), lookup(ns))?,
+        "show" => commands::show(ctx, ns.texts("ids"), ns.texts("fields"), lookup(ns))?,
+        "context" => commands::context(ctx, &context_args(ns))?,
         "list" => commands::list(ctx, &list_args(ns))?,
         "ready" => commands::ready(ctx, &ready_args(ns))?,
-        "blocked" => commands::blocked(ctx)?,
-        "search" => commands::search(
-            ctx,
-            ns.text("query").unwrap_or_default(),
-            if ns.flag("all") {
-                SearchScope::All
-            } else {
-                SearchScope::Open
-            },
-        )?,
+        "blocked" => commands::blocked(ctx, &blocked_args(ns))?,
+        "tree" => commands::tree(ctx, &tree_args(ns))?,
+        "stats" => commands::stats(ctx, &stats_args(ns))?,
+        "search" => commands::search(ctx, &search_args(ns))?,
         "dep" => commands::dep(
             ctx,
             ns.texts("words"),
@@ -468,8 +383,8 @@ fn dispatch(ctx: &Context<'_>, ns: &Namespace) -> Result<Dispatched, Failure> {
         "snapshot" => commands::snapshot(ctx)?,
         "machines" => commands::machines(ctx, ns.text("name"))?,
         "claims" => commands::claims(ctx, real_seconds(&ctx.ws.settings.clock))?,
-        "claim" if ns.flag("next") => commands::claim_next(ctx, &ownership_args(ns))?,
-        "claim" => commands::claim(ctx, &ownership_args(ns))?,
+        "claim" if ns.flag("next") => commands::claim_next(ctx, &claim_args(ns))?,
+        "claim" => commands::claim(ctx, &claim_args(ns))?,
         "takeover" => commands::takeover(ctx, &ownership_args(ns))?,
         "release" => commands::release(ctx, &ownership_args(ns))?,
         other => return Err(Failure::new(Code::Usage, format!("no command {other}"))),
@@ -483,14 +398,4 @@ fn dispatch(ctx: &Context<'_>, ns: &Namespace) -> Result<Dispatched, Failure> {
 
 fn real_seconds(clock: &Clock) -> f64 {
     clock.real_ns() as f64 / 1e9
-}
-
-fn run_ps(pid: u32) -> Option<(i32, String)> {
-    let output = std::process::Command::new("ps")
-        .args(["-o", "ppid=,args=", "-p", &pid.to_string()])
-        .stdin(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    let status = output.status.code().unwrap_or(-1);
-    Some((status, String::from_utf8_lossy(&output.stdout).into_owned()))
 }

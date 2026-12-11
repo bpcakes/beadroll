@@ -22,7 +22,8 @@ impl<K: PartialEq, V> VecMap<K, V> {
         self.0.iter().find(|(k, _)| k == key).map(|(_, v)| v)
     }
 
-    pub fn contains_key(&self, key: &K) -> bool {
+    #[cfg(test)]
+    pub(crate) fn contains_key(&self, key: &K) -> bool {
         self.get(key).is_some()
     }
 
@@ -56,10 +57,6 @@ impl<K: PartialEq, V> VecMap<K, V> {
 impl<K, V> VecMap<K, V> {
     pub(crate) fn from_distinct(entries: Vec<(K, V)>) -> VecMap<K, V> {
         VecMap(entries)
-    }
-
-    pub(crate) fn into_entries(self) -> Vec<(K, V)> {
-        self.0
     }
 
     pub fn len(&self) -> usize {
@@ -131,6 +128,10 @@ impl<V> IdMap<V> {
         self.0.is_empty()
     }
 
+    pub(crate) fn slice(&self) -> &[(EventId, V)] {
+        &self.0
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (&EventId, &V)> {
         self.0.iter().map(|(k, v)| (k, v))
     }
@@ -200,7 +201,7 @@ impl<'a, V> IntoIterator for &'a IdMap<V> {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct IdSet(Vec<EventId>);
+pub(crate) struct IdSet(Vec<EventId>);
 
 impl IdSet {
     pub(crate) fn from_ascending(ids: Vec<EventId>) -> Option<IdSet> {
@@ -212,19 +213,21 @@ impl IdSet {
         IdSet(vec![id])
     }
 
-    pub fn len(&self) -> usize {
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
         self.0.len()
     }
 
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
-    pub fn contains(&self, id: &EventId) -> bool {
+    #[cfg(test)]
+    pub(crate) fn contains(&self, id: &EventId) -> bool {
         self.0.binary_search(id).is_ok()
     }
 
-    pub fn iter(&self) -> std::slice::Iter<'_, EventId> {
+    pub(crate) fn iter(&self) -> std::slice::Iter<'_, EventId> {
         self.0.iter()
     }
 

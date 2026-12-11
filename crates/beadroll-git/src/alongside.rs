@@ -8,7 +8,7 @@ use crate::error::{Error, IoError};
 use crate::runner::{Git, Output, finished, kill, spawn_error};
 
 impl Git<'_> {
-    pub fn run_alongside<const N: usize>(
+    pub(crate) fn run_alongside<const N: usize>(
         self,
         others: [Git<'_>; N],
     ) -> (Result<Output, Error>, [Result<Output, Error>; N]) {

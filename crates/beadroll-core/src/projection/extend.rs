@@ -10,10 +10,10 @@ use crate::journal::{Event, Parts, Rest};
 use crate::op::Op;
 use crate::order::position;
 use crate::replay::{Batch, Contents, Names, Room, observe_one};
-use crate::state::{KeySpace, Texts, is_text};
+use crate::state::{ChainPos, EventIndex, KeySpace, Target, Texts, is_text};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TextAccess {
+enum TextAccess {
     Read,
     Change,
 }
@@ -39,7 +39,7 @@ impl Projection {
         let mut journal = records.into_journal();
         let settled = journal.settled_view();
         let reported: HashSet<EventId> = (self.state.integrity.iter())
-            .filter_map(|entry| entry.event.as_deref().and_then(EventId::parse))
+            .filter_map(|entry| entry.event)
             .collect();
         if !settled.invalid().is_empty()
             || !settled.quarantined().is_empty()
@@ -51,13 +51,13 @@ impl Projection {
         let Parts {
             mut events, order, ..
         } = journal.into_parts();
-        let mut numbers: HashMap<EventId, u32> = HashMap::new();
+        let mut numbers: HashMap<EventId, ChainPos> = HashMap::new();
         for (machine, added) in &order {
             let Some(length) = self.lengths.get(machine).copied() else {
                 return Ok(Extended::Replay);
             };
             for (n, id) in added.iter().enumerate() {
-                numbers.insert(*id, length.saturating_add(position(n)));
+                numbers.insert(*id, ChainPos::from_raw(length.saturating_add(position(n))));
             }
         }
         let mut doing = Vec::with_capacity(count);
@@ -92,9 +92,9 @@ impl Projection {
             else {
                 return Ok(Extended::Replay);
             };
-            let causes: Vec<u32> = (event.deps().iter())
+            let causes: Vec<EventIndex> = (event.deps().iter())
                 .filter_map(|dep| knowledge.events.get_index_of(dep))
-                .map(position)
+                .map(EventIndex::from_index)
                 .collect();
             if observe_one(
                 &mut knowledge,
@@ -136,7 +136,7 @@ impl Projection {
                 }
                 _ => (false, false),
             };
-            let issue = (what.issue.as_deref()).and_then(EventId::parse);
+            let issue = (what.issue.as_ref()).and_then(Target::id);
             if let Some(uid) = issue.filter(|_| needs)
                 && !self.texts_here(
                     uid,

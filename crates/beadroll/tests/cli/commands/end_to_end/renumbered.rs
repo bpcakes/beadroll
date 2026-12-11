@@ -1,4 +1,4 @@
-use beadroll_test_support::{Json, Machine, json, json_id, json_line};
+use beadroll_test_support::{Json, Machine, code, json, json_id, json_line, parse_json};
 
 use super::{TwoMachines, settle, two_machines_with};
 
@@ -380,5 +380,95 @@ fn a_child_follows_its_parent_after_a_peer_relays_it() {
             Some(now["P"].as_str()),
             "{shown:?}"
         );
+    }
+}
+
+#[test]
+fn issue_not_found_reports_unique_rename() {
+    let sandbox = crate::sandbox();
+    let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
+    let a_x1 = json_id(&a.bead(["create", "on a x", "--parent", &x]).unwrap());
+    assert_eq!(a_x1, format!("{x}.1"));
+    let b_x1 = offline(&b, "on b x", &x);
+    let b_x11 = offline(&b, "grand b x", &b_x1);
+    assert_eq!(b_x11, format!("{x}.1.1"));
+    settle(&[&a, &b]);
+
+    let held_x = keys(&b);
+    let renamed_x = &held_x["grand b x"];
+    let uid_x = b.show(renamed_x)["uid"].as_str().unwrap().to_owned();
+    let missing_unique = b.run(["show", &b_x11, "--json"]);
+    assert_eq!(missing_unique.returncode(), 1, "{}", missing_unique.stdout);
+    assert_eq!(code(&missing_unique), "ISSUE_NOT_FOUND");
+    let unique_err = parse_json(&missing_unique.stderr).unwrap();
+    assert_eq!(unique_err["error"]["retryable"], Json::Bool(false));
+    let details = &unique_err["error"]["details"];
+    assert_eq!(details["requested"].as_str(), Some(b_x11.as_str()));
+    assert_eq!(details["renamed_to"].as_str(), Some(renamed_x.as_str()));
+    assert_eq!(details["uid"].as_str(), Some(uid_x.as_str()));
+    assert!(details["replica"].as_str().is_some(), "{unique_err:?}");
+    assert!(details.get("candidates").is_none(), "{unique_err:?}");
+}
+
+#[test]
+fn issue_not_found_reports_ambiguous_rename_candidates() {
+    let sandbox = crate::sandbox();
+    let TwoMachines { a, b, y, .. } = two_machines(&sandbox);
+    let c = crate::rust_only(&sandbox, "c");
+    c.bead(["sync"]);
+
+    let a_y1 = json_id(&a.bead(["create", "on a y", "--parent", &y]).unwrap());
+    assert_eq!(a_y1, format!("{y}.1"));
+    let b_y1 = offline(&b, "on b y", &y);
+    let b_y11 = offline(&b, "grand b y", &b_y1);
+    assert_eq!(b_y11, format!("{y}.1.1"));
+    let c_y1 = offline(&c, "on c y", &y);
+    let c_y11 = offline(&c, "grand c y", &c_y1);
+    assert_eq!(c_y11, format!("{y}.1.1"));
+    settle(&[&a, &b, &c]);
+
+    let held_y = keys(&a);
+    let mut expected: Vec<(String, String)> = ["grand b y", "grand c y"]
+        .into_iter()
+        .map(|title| {
+            let id = held_y[title].clone();
+            let uid = a.show(&id)["uid"].as_str().unwrap().to_owned();
+            (id, uid)
+        })
+        .collect();
+    expected.sort();
+
+    let bare = b_y11.strip_prefix("ex-").unwrap();
+    for query in [b_y11.as_str(), bare] {
+        assert_ambiguous_rename(&a, query, &expected);
+    }
+}
+
+fn assert_ambiguous_rename(machine: &Machine, query: &str, expected: &[(String, String)]) {
+    let missing = machine.run(["show", query, "--json"]);
+    assert_eq!(missing.returncode(), 1, "{}", missing.stdout);
+    assert_eq!(code(&missing), "ISSUE_NOT_FOUND");
+    let err = parse_json(&missing.stderr).unwrap();
+    assert_eq!(err["error"]["retryable"], Json::Bool(false));
+    let details = &err["error"]["details"];
+    assert_eq!(details["requested"].as_str(), Some(query));
+    assert!(details.get("renamed_to").is_none(), "{err:?}");
+    assert!(details.get("uid").is_none(), "{err:?}");
+    let candidates = details["candidates"].as_array().expect("candidates array");
+    let got: Vec<(String, String)> = candidates
+        .iter()
+        .map(|entry| {
+            assert!(entry["replica"].as_str().is_some(), "{entry:?}");
+            (
+                entry["id"].as_str().unwrap().to_owned(),
+                entry["uid"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(got, expected, "{err:?}");
+    let hint = err["error"]["hint"].as_str().expect("hint present");
+    assert!(hint.contains("details.candidates"), "{hint}");
+    for (id, _) in expected {
+        assert!(hint.contains(id), "{hint}");
     }
 }

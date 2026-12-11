@@ -100,7 +100,7 @@ struct EdgeSummary {
 }
 
 fn edges(state: &State, n: u128) -> Vec<EdgeSummary> {
-    (issue(state, n).deps().iter())
+    (issue(state, n).hydrated().unwrap().dep_tags().active())
         .map(|(edge, meta)| EdgeSummary {
             to: state.target_key(edge.to()).into_owned(),
             kind: edge.kind().to_owned(),
@@ -110,7 +110,7 @@ fn edges(state: &State, n: u128) -> Vec<EdgeSummary> {
 }
 
 fn waiting(state: &State, n: u128) -> Vec<Value> {
-    issue(state, n).dangling().to_vec()
+    issue(state, n).dangling().iter().map(Value::from).collect()
 }
 
 fn edge(key: &str, kind: &str, meta: Value) -> EdgeSummary {
@@ -443,10 +443,7 @@ fn an_entry_keeps_its_number_however_many_before_it_go_batch_after_batch() {
         for state in [projection.state(), &replayed] {
             let issue = state.issue(uid).expect("the waiting issue");
             assert!(
-                issue
-                    .dangling()
-                    .iter()
-                    .all(|dep| !matches!(dep, Value::Null)),
+                !issue.dangling().has_holes(),
                 "finished batch after {key} must expose no temporary holes"
             );
             assert_eq!(issue.dangling().len(), listed.len());
@@ -467,12 +464,12 @@ pub(super) fn rendered(state: &State) -> String {
     let mut out = String::new();
     for issue in state.issues() {
         out.push_str(&format!("{} {}\n", issue.uid(), issue.key()));
-        for (edge, meta) in issue.deps().iter() {
+        for (edge, meta) in issue.hydrated().unwrap().dep_tags().active() {
             let (to, kind) = (edge.to(), edge.kind());
             out.push_str(&format!("  {to} {kind} {}\n", text(&edges::shown(meta))));
         }
         for dep in issue.dangling() {
-            out.push_str(&format!("  waits {}\n", text(dep)));
+            out.push_str(&format!("  waits {}\n", text(&Value::from(dep))));
         }
     }
     for rename in state.renames() {

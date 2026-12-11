@@ -9,16 +9,15 @@ mod testing;
 mod tx;
 
 pub use beadroll_git::PushOutcome;
-pub use counts::{unpublished_count, unpublished_count_from};
+pub use counts::{unpublished_count, unpublished_count_from, unpublished_count_strict};
 pub use error::Error;
 pub use link::{Link, PublishMode};
 pub use ownership::{
-    Coordinated, CoordinatedOrigin, Mode, Settled, coordinated, coordinated_for_answer,
-    coordinated_until_answered, settle_pending,
+    Coordinated, CoordinatedOrigin, Mode, coordinated_for_answer, coordinated_until_answered,
 };
 pub use receipts::{Accepted, AttemptEvent};
 pub use synchronise::{
-    NetworkMode, ROUNDS, Synced, adopt_published, destination, pause, publish_soon,
-    publish_soon_at, publish_soon_to, refused, synchronise,
+    NetworkMode, ROUNDS, Synced, destination, publish_soon, publish_soon_at, publish_soon_to,
+    synchronise,
 };
 pub use tx::{Attempt, Emitter, Minted, Spent, Tx, locked, writing, writing_spent, writing_state};

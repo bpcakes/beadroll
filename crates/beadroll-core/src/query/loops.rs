@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::event::PARENT_CHILD;
 use crate::id::EventId;
@@ -7,9 +7,11 @@ use crate::state::State;
 
 impl State {
     pub fn would_wait_for_itself(&self, change: GraphChange) -> bool {
-        let graph = Planned { st: self, change };
+        let graph = Planned {
+            st: self,
+            change: Some(change),
+        };
         let starts: Vec<Waiting> = match change {
-            GraphChange::Unchanged => return false,
             GraphChange::Prerequisite { issue, target } if issue == target => return true,
             GraphChange::Parent { child, parent, .. } if child == parent => return true,
             GraphChange::Prerequisite { issue, .. } => {
@@ -24,10 +26,54 @@ impl State {
         starts.into_iter().any(|start| graph.reaches(start, start))
     }
 
+    pub fn cycle_witness(&self, change: GraphChange) -> Option<Vec<String>> {
+        let graph = Planned {
+            st: self,
+            change: Some(change),
+        };
+        let key_of = |uid: EventId| {
+            self.issue(uid)
+                .map_or_else(|| uid.to_string(), |i| i.key().to_owned())
+        };
+        let starts: Vec<Waiting> = match change {
+            GraphChange::Prerequisite { issue, target } if issue == target => {
+                let key = key_of(issue);
+                return Some(vec![key.clone(), key]);
+            }
+            GraphChange::Parent { child, parent, .. } if child == parent => {
+                let key = key_of(child);
+                return Some(vec![key.clone(), key]);
+            }
+            GraphChange::Prerequisite { issue, .. } => {
+                vec![Waiting::Issue(issue), Waiting::Passed(issue)]
+            }
+            GraphChange::Parent { child, parent, .. } => vec![
+                Waiting::Issue(parent),
+                Waiting::Issue(child),
+                Waiting::Passed(child),
+            ],
+        };
+        for start in starts {
+            if let Some(nodes) = graph.shortest_cycle(start) {
+                let mut keys: Vec<String> = Vec::with_capacity(nodes.len());
+                for node in nodes {
+                    let key = key_of(node.id());
+                    if keys.last() != Some(&key) {
+                        keys.push(key);
+                    }
+                }
+                if keys.len() >= 2 {
+                    return Some(keys);
+                }
+            }
+        }
+        None
+    }
+
     pub fn passes_down_to(&self, parent: EventId, goal: EventId) -> bool {
         let graph = Planned {
             st: self,
-            change: GraphChange::Unchanged,
+            change: None,
         };
         graph.reaches(Waiting::Passed(parent), Waiting::Issue(goal))
     }
@@ -35,7 +81,7 @@ impl State {
     pub fn waits_on(&self, start: EventId, goal: EventId) -> bool {
         let graph = Planned {
             st: self,
-            change: GraphChange::Unchanged,
+            change: None,
         };
         start == goal || graph.reaches(Waiting::Issue(start), Waiting::Issue(goal))
     }
@@ -43,7 +89,6 @@ impl State {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GraphChange {
-    Unchanged,
     Prerequisite {
         issue: EventId,
         target: EventId,
@@ -67,12 +112,54 @@ enum Waiting {
     Passed(EventId),
 }
 
+impl Waiting {
+    fn id(self) -> EventId {
+        match self {
+            Waiting::Issue(id) | Waiting::Passed(id) => id,
+        }
+    }
+}
+
 struct Planned<'s> {
     st: &'s State,
-    change: GraphChange,
+    change: Option<GraphChange>,
 }
 
 impl Planned<'_> {
+    fn shortest_cycle(&self, start: Waiting) -> Option<Vec<Waiting>> {
+        let mut parent: HashMap<Waiting, Waiting> = HashMap::new();
+        let mut queue: VecDeque<Waiting> = VecDeque::new();
+        for next in self.next(start) {
+            if next == start {
+                return Some(vec![start, start]);
+            }
+            if let std::collections::hash_map::Entry::Vacant(slot) = parent.entry(next) {
+                slot.insert(start);
+                queue.push_back(next);
+            }
+        }
+        while let Some(node) = queue.pop_front() {
+            for next in self.next(node) {
+                if next == start {
+                    let mut path = vec![start];
+                    let mut cursor = node;
+                    while cursor != start {
+                        path.push(cursor);
+                        cursor = *parent.get(&cursor)?;
+                    }
+                    path.push(start);
+                    path.reverse();
+                    return Some(path);
+                }
+                if let std::collections::hash_map::Entry::Vacant(slot) = parent.entry(next) {
+                    slot.insert(node);
+                    queue.push_back(next);
+                }
+            }
+        }
+        None
+    }
+
     fn reaches(&self, start: Waiting, goal: Waiting) -> bool {
         let mut seen = HashSet::new();
         let mut stack = self.next(start);
@@ -112,7 +199,7 @@ impl Planned<'_> {
             .filter(|edge| blocking(edge.kind()))
             .filter_map(|edge| edge.to().id().filter(|to| self.st.issues.contains_key(to)))
             .collect();
-        if let GraphChange::Prerequisite { issue, target } = self.change
+        if let Some(GraphChange::Prerequisite { issue, target }) = self.change
             && issue == id
         {
             out.push(target);
@@ -121,7 +208,14 @@ impl Planned<'_> {
     }
 
     fn parents(&self, id: EventId) -> Vec<EventId> {
-        let replaced = matches!(self.change, GraphChange::Parent { child, others: OtherParents::Replaced, .. } if child == id);
+        let replaced = matches!(
+            self.change,
+            Some(GraphChange::Parent {
+                child,
+                others: OtherParents::Replaced,
+                ..
+            }) if child == id
+        );
         let mut out: Vec<EventId> = if replaced {
             Vec::new()
         } else {
@@ -131,7 +225,7 @@ impl Planned<'_> {
                 .filter_map(|edge| edge.to().id().filter(|to| self.st.issues.contains_key(to)))
                 .collect()
         };
-        if let GraphChange::Parent { child, parent, .. } = self.change
+        if let Some(GraphChange::Parent { child, parent, .. }) = self.change
             && child == id
         {
             out.push(parent);
@@ -141,11 +235,11 @@ impl Planned<'_> {
 
     fn children(&self, id: EventId) -> Vec<EventId> {
         let mut out: Vec<EventId> = self.st.children(id).to_vec();
-        if let GraphChange::Parent {
+        if let Some(GraphChange::Parent {
             child,
             parent,
             others,
-        } = self.change
+        }) = self.change
         {
             if others == OtherParents::Replaced && parent != id {
                 out.retain(|c| *c != child);

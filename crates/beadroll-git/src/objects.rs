@@ -8,10 +8,10 @@ use crate::session::{NoAnswer, Session};
 
 pub use walk::{
     MAX_TREE_DEPTH, MAX_TREE_ENTRIES, MAX_TREE_PATH_BYTES, MAX_TREE_RAW_BYTES, REGULAR_BLOB,
-    TreeEntry, TreeListing, WalkError, list_tree, list_tree_with_subtrees, walk_tree_with_subtrees,
+    TreeEntry, TreeListing, WalkError, list_tree_with_subtrees, walk_tree_with_subtrees,
 };
 #[cfg(test)]
-use walk::{TreeWalkLimits, parse_tree_entries, walk_tree_with_limits};
+use walk::{TreeWalkLimits, list_tree, parse_tree_entries, walk_tree_with_limits};
 
 pub const MAX_TAG_DEPTH: usize = 16;
 pub const MAX_PEEL_OBJECT_BYTES: usize = 4 * 1024 * 1024;

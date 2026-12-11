@@ -17,13 +17,13 @@ mod tree;
 mod url;
 mod writers;
 
-pub use checkout::{Checkout, Fact, HeadAnswers, ORIGIN_KEYS, head_and_branch};
+pub use checkout::{Checkout, Fact, HeadAnswers, head_and_branch};
 pub use classify::{
     PushOutcome, local_damage, lost_to_other_fetch, push_outcome, remote_lacks_objects,
 };
 pub use env::{
-    REPO_LOCATION_ENV, SYNC_REPO_CONFIG, TRANSPORT_KEYS, sync_env, transport_config,
-    transport_settings, with_settings,
+    REPO_LOCATION_ENV, SYNC_REPO_CONFIG, sync_env, transport_config, transport_settings,
+    with_settings,
 };
 pub use error::{Error, IoError, strerror};
 pub use format::{StoredFormat, stored_format};
@@ -31,7 +31,7 @@ pub use hash::{local_remote_digest, remote_digest};
 pub use objects::{
     MAX_PEEL_OBJECT_BYTES, MAX_TAG_DEPTH, MAX_TREE_DEPTH, MAX_TREE_ENTRIES, MAX_TREE_PATH_BYTES,
     MAX_TREE_RAW_BYTES, Object, Objects, REGULAR_BLOB, TreeEntry, TreeListing, WalkError,
-    batch_answers, commit_tree, is_object_name, list_tree, list_tree_with_subtrees, peel_commit,
+    batch_answers, commit_tree, is_object_name, list_tree_with_subtrees, peel_commit,
     peel_root_tree, root_tree, walk_tree_with_subtrees,
 };
 pub use path::{exists, realpath};
@@ -40,6 +40,6 @@ pub use session::NoAnswer;
 pub use tree::blob_tree_id;
 pub use url::{
     Redaction, SafeRemote, is_local_path, normalize_remote, safe_display_remote, strip_text_bytes,
-    without_password, without_query,
+    without_password,
 };
 pub use writers::{Hasher, Refs, Trees};

@@ -3,7 +3,9 @@ mod stores;
 
 use beadroll_core::json::{Format, write};
 use beadroll_store::{Clock, uuid7};
-use beadroll_test_support::{Json, Machine, code, git, json, parse_json, segments};
+use beadroll_test_support::{Json, Machine, code, git, json, parse_json, path_text, segments};
+
+use crate::fixtures::blocking_record;
 
 pub(crate) fn create(machine: &Machine, title: &str) -> String {
     machine.bead(["create", title]).unwrap()["id"]
@@ -28,17 +30,58 @@ pub(crate) fn recap(machine: &Machine) -> Json {
     machine.bead(["recap", "--advance"]).unwrap()
 }
 
-fn newer_event(machine: &Machine, op: &str) {
+fn newer_event(machine: &Machine, op: &str, issue: Option<&str>, data: Json) {
     let info = machine.bead(["info"]).unwrap();
     let id = uuid7(&Clock::system());
     let event = json!({
         "v": 1, "id": (id.as_str()), "replica": "feedface", "deps": (info["frontier"].clone()),
-        "actor": {"agent": "newer"}, "op": op, "issue": (id.as_str()), "data": {}
+        "actor": {"agent": "newer"}, "op": op, "issue": (issue.unwrap_or(&id)), "data": data
     });
     let folder = machine.store().join("events/feedface");
     std::fs::create_dir_all(&folder).unwrap();
     let line = write(&event, Format::COMPACT).unwrap();
     std::fs::write(folder.join("000001.jsonl"), line + "\n").unwrap();
+}
+
+#[test]
+fn recap_names_the_dependency_key_that_replay_removed() {
+    let sandbox = crate::sandbox();
+    let a = crate::rust_only(&sandbox, "a");
+    a.bead(["init", "--prefix", "ex"]);
+    let live = a.bead(["create", "Live dependency"]).unwrap();
+    let live_key = live["id"].as_str().unwrap();
+    let unrelated = a.bead(["create", "Unrelated issue"]).unwrap();
+    let dangling_key = unrelated["uid"].as_str().unwrap();
+    let source = blocking_record("ex-source", &[live_key, dangling_key]);
+    a.bead([
+        "import",
+        path_text(&sandbox.records("source.jsonl", &[source])),
+    ]);
+    let before = a.show("ex-source");
+    assert_eq!(
+        before["unresolved_dependencies"][0]["id"].as_str(),
+        Some(dangling_key)
+    );
+
+    newer_event(
+        &a,
+        "dep_remove",
+        before["uid"].as_str(),
+        json!({"to": (live["uid"].clone()), "key": dangling_key, "type": "blocks"}),
+    );
+    let after = a.show("ex-source");
+    assert!(after.get("unresolved_dependencies").is_none());
+    assert_eq!(after["dependencies"][0]["id"].as_str(), Some(live_key));
+    let answer = a.bead(["recap", "--all"]).unwrap();
+    let rows = events(&answer);
+    let removal = rows
+        .iter()
+        .find(|row| row["op"].as_str() == Some("dep_remove"))
+        .unwrap();
+    assert_eq!(
+        removal["summary"],
+        Json::from(format!("dep_remove blocks {dangling_key}"))
+    );
 }
 
 #[test]
@@ -334,7 +377,7 @@ fn an_event_this_bead_cannot_apply_is_reported_and_the_cursor_still_moves() {
     a.bead(["init", "--prefix", "ex"]);
     create(&a, "Before");
     recap(&a);
-    newer_event(&a, "archive");
+    newer_event(&a, "archive", None, json!({}));
     let shown = recap(&a);
     assert_eq!(each(&shown, "op"), ["archive"]);
     let problems = shown["workspaces"][0]["integrity"].as_array().unwrap();

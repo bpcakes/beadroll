@@ -30,6 +30,10 @@ impl Sourced {
         self.projection.state()
     }
 
+    pub fn projection(&self) -> &Projection {
+        &self.projection
+    }
+
     pub fn into_projection(self) -> Projection {
         self.projection
     }
@@ -38,7 +42,8 @@ impl Sourced {
         self.sources.as_ref().is_some_and(|s| s.unchanged(ws))
     }
 
-    pub fn into_current(self, ws: &Workspace) -> Option<Projection> {
+    #[cfg(test)]
+    pub(crate) fn into_current(self, ws: &Workspace) -> Option<Projection> {
         self.is_current(ws).then_some(self.projection)
     }
 }

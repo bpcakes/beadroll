@@ -47,6 +47,138 @@ fn global_json_actor_positions() {
         let info = parse_json(&result.stdout).unwrap();
         assert_eq!(info["actor"]["name"].as_str(), Some("reviewer"), "{args:?}");
     }
+
+    let repeated = a.run([
+        "--actor",
+        "first",
+        "info",
+        "--actor=second",
+        "--color=never",
+        "--json",
+    ]);
+    assert_eq!(repeated.returncode(), 0, "{}", repeated.stderr);
+    let info = parse_json(&repeated.stdout).unwrap();
+    assert_eq!(info["actor"]["name"].as_str(), Some("second"));
+
+    let missing_actor = a.run(["info", "--actor", "--json"]);
+    assert_eq!(missing_actor.returncode(), 2, "{}", missing_actor.stdout);
+    assert_eq!(code(&missing_actor), "USAGE");
+
+    let sub_help_json = a.run(["create", "--help", "--json"]);
+    assert_eq!(sub_help_json.returncode(), 0, "{}", sub_help_json.stderr);
+    let help_via_flag = parse_json(&sub_help_json.stdout).unwrap();
+    let help_via_cmd = a.bead(["help", "create"]).unwrap();
+    assert_eq!(help_via_flag, help_via_cmd);
+}
+
+#[test]
+fn option_values_resembling_global_flags_are_not_stolen() {
+    let CompatSetup {
+        sandbox: _sandbox,
+        a,
+        ..
+    } = set_up();
+    let offline_actor = a.run([
+        "--actor",
+        "alice",
+        "create",
+        "Task A",
+        "-d",
+        "--actor=bob",
+        "--offline",
+        "--json",
+    ]);
+    assert_eq!(offline_actor.returncode(), 0, "{}", offline_actor.stderr);
+    let made = parse_json(&offline_actor.stdout).unwrap();
+    assert_eq!(made["description"].as_str(), Some("--actor=bob"));
+    assert_eq!(made["created_by"].as_str(), Some("alice"));
+    assert_eq!(made["unpublished"].as_i64(), Some(1));
+
+    let offline_color = a.run([
+        "create",
+        "Task B",
+        "-d",
+        "--color=always",
+        "--offline",
+        "--json",
+    ]);
+    assert_eq!(offline_color.returncode(), 0, "{}", offline_color.stderr);
+    let made_b = parse_json(&offline_color.stdout).unwrap();
+    assert_eq!(made_b["description"].as_str(), Some("--color=always"));
+    assert_eq!(made_b["unpublished"].as_i64(), Some(2));
+
+    let offline_json = a.run(["create", "Task C", "-d", "--json", "--offline"]);
+    assert_eq!(offline_json.returncode(), 0, "{}", offline_json.stderr);
+    assert!(
+        offline_json.stdout.contains("Created "),
+        "expected human output, got: {}",
+        offline_json.stdout
+    );
+    assert!(
+        offline_json.stdout.contains("not yet published"),
+        "expected offline creation, got: {}",
+        offline_json.stdout
+    );
+    let listed = a.bead(["list", "--all"]).unwrap();
+    let task_c_id = listed["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["title"].as_str() == Some("Task C"))
+        .and_then(|row| row["id"].as_str())
+        .expect("Task C created");
+    assert_eq!(a.show(task_c_id)["description"].as_str(), Some("--json"));
+
+    let abbrev_value = a.run([
+        "--actor",
+        "alice",
+        "create",
+        "Task D",
+        "-d",
+        "--act=bob",
+        "--offline",
+        "--json",
+    ]);
+    assert_eq!(abbrev_value.returncode(), 0, "{}", abbrev_value.stderr);
+    let made_d = parse_json(&abbrev_value.stdout).unwrap();
+    assert_eq!(made_d["description"].as_str(), Some("--act=bob"));
+    assert_eq!(made_d["created_by"].as_str(), Some("alice"));
+}
+
+#[test]
+fn abbreviated_global_flags_are_refused_without_mutating_the_tracker() {
+    let CompatSetup {
+        sandbox: _sandbox,
+        a,
+        ..
+    } = set_up();
+    let before = a.export();
+
+    for argv in [
+        &["--act", "alice", "create", "Refused", "--offline"][..],
+        &["create", "Refused", "--act=alice", "--offline"],
+        &["--js", "--version"],
+        &["--js", "--help"],
+        &["--js", "show"],
+        &["--act", "list", "create", "--help"],
+        &["--col=always", "info"],
+    ] {
+        let result = a.run(argv);
+        assert_eq!(
+            result.returncode(),
+            2,
+            "{argv:?}: stdout={} stderr={}",
+            result.stdout,
+            result.stderr
+        );
+        assert_eq!(result.stdout, "", "{argv:?}");
+    }
+
+    let json_refused = a.run(["--json", "--act", "alice", "info"]);
+    assert_eq!(json_refused.returncode(), 2, "{}", json_refused.stderr);
+    assert_eq!(code(&json_refused), "USAGE");
+
+    assert_eq!(a.export(), before);
 }
 
 #[test]

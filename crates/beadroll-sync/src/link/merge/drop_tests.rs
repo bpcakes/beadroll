@@ -13,7 +13,7 @@ use beadroll_test_support::{Gate, Sandbox, built_bead, events, json};
 use super::Link;
 use super::tests::fixture;
 use crate::tx::{DropProbe, with_lock_deferred, with_lock_keeping};
-use crate::{Error, Mode, NetworkMode, coordinated, synchronise};
+use crate::{Error, Mode, NetworkMode, coordinated_for_answer, synchronise};
 
 struct Observation {
     lock: PathBuf,
@@ -176,7 +176,7 @@ fn accepted_receipt_destroys_its_unused_merge_after_unlocking() {
         Format::SORTED_ASCII,
     )
     .unwrap();
-    let result = coordinated(
+    let result = coordinated_for_answer(
         &ws,
         &actor,
         NetworkMode::Online,
@@ -195,7 +195,7 @@ fn accepted_receipt_destroys_its_unused_merge_after_unlocking() {
     assert_eq!(ws.settings.failpoints.hits("ownership.after-confirm"), 1);
     assert_eq!(pending_files(&ws).unwrap().len(), 1);
     let (result, states) = observe(&ws, || {
-        coordinated(
+        coordinated_for_answer(
             &ws,
             &actor,
             NetworkMode::Online,
@@ -204,7 +204,9 @@ fn accepted_receipt_destroys_its_unused_merge_after_unlocking() {
             |_, _| -> Result<Mode, Error> { panic!("accepted receipt must skip the build") },
         )
     });
-    assert_eq!(result.unwrap(), Mode::Online);
+    let done = result.unwrap();
+    assert_eq!(done.mode, Mode::Online);
+    done.accepted.expect("accepted receipt").retire().unwrap();
     assert!(pending_files(&ws).unwrap().is_empty());
     assert_eq!(states, [LockState::Unlocked]);
 }
@@ -282,7 +284,7 @@ fn coordinated_stale_merge_and_failed_tx_start_destroy_merged_views_after_unlock
             )
         });
         let outcome = observe(&ws, || {
-            coordinated(
+            coordinated_for_answer(
                 &ws,
                 &actor,
                 NetworkMode::Online,
@@ -295,7 +297,7 @@ fn coordinated_stale_merge_and_failed_tx_start_destroy_merged_views_after_unlock
         (outcome, side.join().unwrap())
     });
     assert!(met.is_some(), "stale-window gate reached");
-    assert_eq!(result.unwrap(), Mode::Online);
+    assert_eq!(result.unwrap().mode, Mode::Online);
     assert_eq!(states, [LockState::Unlocked]);
     drop(sandbox);
 
@@ -317,7 +319,7 @@ fn coordinated_stale_merge_and_failed_tx_start_destroy_merged_views_after_unlock
             )
         });
         let outcome = observe(&ws, || {
-            coordinated(
+            coordinated_for_answer(
                 &ws,
                 &actor,
                 NetworkMode::Online,

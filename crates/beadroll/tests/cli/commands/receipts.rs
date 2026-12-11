@@ -1,6 +1,6 @@
-use beadroll_test_support::printed_id;
+use beadroll_test_support::{Json, code, parse_json, printed_id};
 
-use super::fixtures::{count, machine, ops};
+use super::fixtures::{count, create, machine, ops, rust_machine, workspace_dir};
 use crate::fixtures::{crashing_after_push, pending_receipts};
 
 fn receipts(machine: &beadroll_test_support::Machine) -> usize {
@@ -10,7 +10,7 @@ fn receipts(machine: &beadroll_test_support::Machine) -> usize {
 #[test]
 fn failed_command_does_not_forget_an_accepted_retry() {
     let sandbox = crate::sandbox();
-    let owner = machine(&sandbox, "f01");
+    let owner = machine(&sandbox, "owner");
     let key = printed_id(owner.bead(["create", "close once"]));
     owner.bead(["sync"]);
     let close = ["update", &key, "--claim", "--status", "closed", "--json"];
@@ -23,7 +23,7 @@ fn failed_command_does_not_forget_an_accepted_retry() {
     assert_eq!(retry.returncode(), 0, "{}", retry.stderr);
     assert_eq!(count(&ops(&owner, &key), "close"), 1);
 
-    let parent = machine(&sandbox, "f01-parent");
+    let parent = machine(&sandbox, "parent");
     let first = printed_id(parent.bead(["create", "first"]));
     let second = printed_id(parent.bead(["create", "second"]));
     let child = printed_id(parent.bead(["create", "child", "--parent", &first]));
@@ -31,7 +31,8 @@ fn failed_command_does_not_forget_an_accepted_retry() {
     let move_child = ["update", &child, "--claim", "--parent", &second, "--json"];
     let crashed = crashing_after_push(&parent, &move_child).run();
     assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
-    parent.run(["claim", "missing-id", "--json"]);
+    let missed = parent.run(["claim", "missing-id", "--json"]);
+    assert_ne!(missed.returncode(), 0, "{}", missed.stdout);
     let retry = parent.run(move_child);
     assert_eq!(retry.returncode(), 0, "{}", retry.stderr);
     assert_eq!(
@@ -47,7 +48,7 @@ fn locale_retry_keeps_the_accepted_description() {
     let body = sandbox.root().join("cafe.txt");
     std::fs::write(&body, "café body\n".as_bytes()).unwrap();
     let body = body.to_str().unwrap();
-    let latin = machine(&sandbox, "f02-latin");
+    let latin = machine(&sandbox, "latin");
     let key = printed_id(latin.bead(["create", "locale"]));
     latin.bead(["sync"]);
     let describe = [
@@ -64,8 +65,6 @@ fn locale_retry_keeps_the_accepted_description() {
         .cmd(describe)
         .env("LC_ALL", "en_US.ISO8859-1")
         .env("LANG", "en_US.ISO8859-1")
-        .env("PYTHONUTF8", "0")
-        .env("PYTHONCOERCECLOCALE", "0")
         .run();
     assert_eq!(retry.returncode(), 0, "{}", retry.stderr);
     assert_eq!(
@@ -74,7 +73,7 @@ fn locale_retry_keeps_the_accepted_description() {
     );
     assert_eq!(count(&ops(&latin, &key), "set"), 1);
 
-    let sea = machine(&sandbox, "f02-c");
+    let sea = machine(&sandbox, "c-locale");
     let key = printed_id(sea.bead(["create", "locale c"]));
     sea.bead(["sync"]);
     let describe = [
@@ -87,13 +86,7 @@ fn locale_retry_keeps_the_accepted_description() {
     ];
     let crashed = crashing_after_push(&sea, &describe).run();
     assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
-    let retry = sea
-        .cmd(describe)
-        .env("LC_ALL", "C")
-        .env("LANG", "C")
-        .env("PYTHONUTF8", "0")
-        .env("PYTHONCOERCECLOCALE", "0")
-        .run();
+    let retry = sea.cmd(describe).env("LC_ALL", "C").env("LANG", "C").run();
     assert_eq!(retry.returncode(), 0, "{}", retry.stderr);
     assert!(!retry.crashed(), "{}", retry.stderr);
     assert_eq!(
@@ -169,13 +162,11 @@ fn receipt_identity_holds_for_actor_sync_stdin_and_json() {
 #[test]
 fn ascii_locale_cannot_turn_a_committed_create_into_failure() {
     let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "e12-ascii");
+    let machine = machine(&sandbox, "ascii");
     let result = machine
         .cmd(["create", "committed but failed"])
         .env("LC_ALL", "C")
         .env("LANG", "C")
-        .env("PYTHONUTF8", "0")
-        .env("PYTHONCOERCECLOCALE", "0")
         .run();
     assert_eq!(result.returncode(), 0, "{}", result.stderr);
     assert!(!result.crashed(), "{}", result.stderr);
@@ -200,7 +191,7 @@ fn ascii_locale_cannot_turn_a_committed_create_into_failure() {
 #[test]
 fn receipt_identity_includes_resolved_file_content() {
     let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "e13-receipt-file");
+    let machine = machine(&sandbox, "receipt-file");
     let key = printed_id(machine.bead(["create", "receipt target"]));
     machine.bead(["sync"]);
     let body = sandbox.root().join("description.txt");
@@ -240,7 +231,7 @@ fn an_unreadable_receipt_is_kept_and_reported() {
     let claim = ["claim", key.as_str(), "--json"];
     let crashed = owner
         .cmd(claim)
-        .env("BEAD_FAILPOINTS", "ownership.after-publish-ok=exit(99)")
+        .failpoints("ownership.after-publish-ok=exit(99)")
         .run();
     assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
     let receipt = pending_receipts(&owner).pop().expect("the claim's receipt");
@@ -262,4 +253,79 @@ fn an_unreadable_receipt_is_kept_and_reported() {
         1,
         "the retry was not recognised"
     );
+}
+
+#[test]
+fn corrupt_accepted_attempt_is_unresolved_and_not_retryable() {
+    let sandbox = crate::sandbox();
+    let a = rust_machine(&sandbox, "a");
+
+    let key = create(&a, &["Attempt target"]);
+    a.bead(["sync"]);
+    let claim = ["claim", &key, "--json"];
+    let crashed = a
+        .cmd(claim)
+        .failpoints("ownership.before-publish=exit(98)")
+        .run();
+    assert_eq!(crashed.returncode(), 98, "{}", crashed.stderr);
+
+    let ws_a = workspace_dir(&a);
+    let info_a = a.bead(["info"]).unwrap();
+    let machine_a = info_a["machine"].as_str().unwrap();
+    let pending_dir = ws_a.join("pending");
+    let receipt = std::fs::read_dir(&pending_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().and_then(|e| e.to_str()) == Some("command"))
+        .expect("pending receipt exists");
+    let attempt_id = receipt.file_stem().unwrap().to_str().unwrap().to_owned();
+    let _ = std::fs::remove_file(pending_dir.join(format!("{attempt_id}.json")));
+    let claims_dir = ws_a.join("events").join(machine_a).join("claims");
+    std::fs::create_dir_all(&claims_dir).unwrap();
+    std::fs::write(claims_dir.join(format!("{attempt_id}.json")), "{}\n").unwrap();
+
+    let broken = a.run(claim);
+    assert_eq!(broken.returncode(), 1, "{}", broken.stdout);
+    assert_eq!(code(&broken), "UNRESOLVED");
+    let err_json = parse_json(&broken.stderr).unwrap();
+    assert_eq!(
+        err_json["error"]["retryable"],
+        Json::Bool(false),
+        "corrupt accepted attempt must not be marked retryable: {err_json:?}"
+    );
+    assert!(
+        err_json["error"]["hint"]
+            .as_str()
+            .is_some_and(|h| h.contains("will not repair it")),
+        "corrupt accepted attempt must not prescribe bead sync retry: {err_json:?}"
+    );
+}
+
+#[test]
+fn claim_next_retry_with_context_or_fields_recognizes_accepted_claim() {
+    let sandbox = crate::sandbox();
+    let a = machine(&sandbox, "a");
+    let first = create(&a, &["First ready", "-p", "0"]);
+    let _second = create(&a, &["Second ready", "-p", "1"]);
+    a.bead(["sync"]);
+
+    let crashed = crashing_after_push(&a, &["claim", "--next", "--json"]).run();
+    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
+
+    let retried = a
+        .bead(["claim", "--next", "--context", "--fields", "issue"])
+        .unwrap();
+    assert_eq!(
+        retried["issue"]["id"].as_str(),
+        Some(first.as_str()),
+        "retry with output flags must recognize the accepted claim: {retried:?}"
+    );
+    let claims = a.bead(["claims"]).unwrap();
+    let held = claims["claims"].as_array().unwrap();
+    assert_eq!(
+        held.len(),
+        1,
+        "output flags on retry must not claim a second issue: {held:?}"
+    );
+    assert_eq!(held[0]["id"].as_str(), Some(first.as_str()));
 }

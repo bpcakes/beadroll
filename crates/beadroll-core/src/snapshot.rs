@@ -62,7 +62,7 @@ impl<'a> SnapshotEvent<'a> {
     pub fn issue(self) -> Option<&'a Issue> {
         self.event
             .issue()
-            .and_then(|uid| self.snapshot.state.issue_named(uid))
+            .and_then(|to| self.snapshot.state.target(to))
     }
 
     pub fn state(self) -> HydratedState<'a> {

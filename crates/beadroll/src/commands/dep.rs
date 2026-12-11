@@ -14,8 +14,8 @@ use beadroll_store::view_outline;
 use beadroll_sync::writing_spent;
 
 use super::{
-    Context, Failure, IssueRef, Line, Lookup, Outcome, TextValidity, Tone, arg_text, edge_data,
-    encodable, need_tracker, remove_edge, row,
+    Context, Failure, IssueRef, Line, Lookup, Outcome, Retryability, TextValidity, Tone, arg_text,
+    edge_data, encodable, need_tracker, remove_edge, row,
 };
 
 struct CyclesResult {
@@ -240,21 +240,49 @@ fn tree(st: &State, issue: &Issue) -> DepTree {
     DepTree { lines, nodes }
 }
 
-fn closes_a_loop(st: &State, issue: &Issue, target: &Issue, kind: &str) -> bool {
+fn planned_edge(issue: &Issue, target: &Issue, kind: &str) -> Option<GraphChange> {
     if blocking(kind) {
-        st.would_wait_for_itself(GraphChange::Prerequisite {
+        Some(GraphChange::Prerequisite {
             issue: issue.uid(),
             target: target.uid(),
         })
     } else if kind == PARENT_CHILD {
-        st.would_wait_for_itself(GraphChange::Parent {
+        Some(GraphChange::Parent {
             child: issue.uid(),
             parent: target.uid(),
             others: OtherParents::Kept,
         })
     } else {
-        false
+        None
     }
+}
+
+fn cycle_failure(
+    st: &State,
+    issue: &Issue,
+    target: &Issue,
+    planned: Option<GraphChange>,
+) -> Failure {
+    let witness = if issue.uid() == target.uid() {
+        Some(vec![issue.key().to_owned(), issue.key().to_owned()])
+    } else {
+        planned.and_then(|change| st.cycle_witness(change))
+    };
+    let mut failure = Failure::new(
+        Code::Cycle,
+        format!(
+            "{} -> {} would create a dependency cycle",
+            issue.key(),
+            target.key()
+        ),
+    )
+    .with_retryable(Retryability::NotRetryable);
+    if let Some(cycle) = witness {
+        failure = failure
+            .with_details(Fields::new().with("cycle", cycle).into_value())
+            .with_hint("inspect the cycle path in `details.cycle` and adjust dependencies");
+    }
+    failure
 }
 
 fn change(
@@ -286,31 +314,20 @@ fn change(
         let uid = issue.uid().to_string();
         let target = resolve_dep_target(st, issue, &dep_target, action)?;
         let shown = match (action, target) {
-            (Action::Add, Some(target)) => {
+            (Action::Add, DepTarget::Issue(target)) => {
                 let kind = kind.as_deref().unwrap_or(BLOCKS);
-                let looped = closes_a_loop(st, issue, target, kind);
-                if issue.uid() == target.uid() || looped {
-                    return Err(Failure::new(
-                        Code::Cycle,
-                        format!(
-                            "{} -> {} would create a dependency cycle",
-                            issue.key(),
-                            target.key()
-                        ),
-                    ));
+                let planned = planned_edge(issue, target, kind);
+                if issue.uid() == target.uid()
+                    || planned.is_some_and(|change| st.would_wait_for_itself(change))
+                {
+                    return Err(cycle_failure(st, issue, target, planned));
                 }
                 let edge = edge_data(&target.uid().to_string(), kind);
                 tx.emit(OpName::DepAdd, Some(&uid), edge, None)?;
                 encodable(validity)?;
                 target.key().to_owned()
             }
-            (_, None) => {
-                let key = match &dep_target {
-                    IssueRef::Key(target_key) => {
-                        dangling_key(st, issue, target_key).unwrap_or_default()
-                    }
-                    IssueRef::Uid(_) => String::new(),
-                };
+            (_, DepTarget::Dangling(key)) => {
                 let data = Fields::new()
                     .with("key", key.as_str())
                     .with("type", kind.clone().map_or(Value::Null, Value::from))
@@ -319,7 +336,7 @@ fn change(
                 encodable(validity)?;
                 key
             }
-            (_, Some(target)) => {
+            (_, DepTarget::Issue(target)) => {
                 let to = Target::Id(target.uid());
                 let depends = (issue.deps().keys()).any(|edge| {
                     *edge.to() == to && kind.as_deref().is_none_or(|k| k == edge.kind())
@@ -358,19 +375,25 @@ fn change(
     Ok(Outcome::new(result, vec![line]).wrote_in(spent))
 }
 
+enum DepTarget<'s> {
+    Issue(&'s Issue),
+    Dangling(String),
+}
+
 fn resolve_dep_target<'s>(
     st: &'s State,
     issue: &Issue,
     dep_target: &IssueRef,
     action: Action,
-) -> Result<Option<&'s Issue>, Failure> {
+) -> Result<DepTarget<'s>, Failure> {
     match dep_target.resolve(st) {
-        Ok(target) => Ok(Some(target)),
+        Ok(target) => Ok(DepTarget::Issue(target)),
         Err(failure) => match (dep_target, action) {
-            (IssueRef::Key(target_key), Action::Remove | Action::Rm)
-                if dangling_key(st, issue, target_key).is_some() =>
-            {
-                Ok(None)
+            (IssueRef::Key(target_key), Action::Remove | Action::Rm) => {
+                match dangling_key(st, issue, target_key) {
+                    Some(key) => Ok(DepTarget::Dangling(key)),
+                    None => Err(failure),
+                }
             }
             _ => Err(failure),
         },
@@ -380,11 +403,8 @@ fn resolve_dep_target<'s>(
 fn dangling_key(st: &State, issue: &Issue, given: &OsStr) -> Option<String> {
     let given = given.to_str()?;
     let prefixed = format!("{}-{given}", st.key_prefix());
-    issue
-        .dangling()
-        .iter()
-        .find_map(|d| match d.get("depends_on_id") {
-            Some(Value::Str(key)) if *key == given || *key == prefixed => Some(key.clone()),
-            _ => None,
-        })
+    issue.dangling().iter().find_map(|d| {
+        let key = d.depends_on_id();
+        (key == given || key == prefixed).then(|| key.to_owned())
+    })
 }

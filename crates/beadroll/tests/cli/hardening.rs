@@ -123,7 +123,7 @@ mod machines_name_keeps_aliases_it_could_not_read;
 mod materialised_dependency_exports_its_meta;
 mod merged_check_sees_origin_main;
 mod new_key_never_takes_an_awaited_key;
-mod non_utf8_git_and_ps_output_is_not_a_traceback;
+mod non_utf8_git_and_ps_output_does_not_crash;
 mod object_format;
 mod only_the_lock_holder_sweeps_pending;
 mod origin_is_where_git_pushes;

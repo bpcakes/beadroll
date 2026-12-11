@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use beadroll_core::id::EventId;
-use beadroll_core::projection::{Appended, Extended, Projection, decode_state, project};
+use beadroll_core::projection::{
+    Appended, ContentSum, Extended, Projection, TextsGeneration, decode_state, project,
+};
 use beadroll_core::replay::replay;
 use beadroll_core::state::State;
 use file::{Held, Made};
@@ -17,16 +19,19 @@ use sources::Sources;
 
 use crate::fs::{content_sum, read_keyed};
 use crate::journal::{
-    ContentSums, ViewError, claim_files_afresh, claim_keys, folder_name, load_journal, load_listed,
+    ContentSums, claim_files_afresh, claim_keys, folder_name, load_journal, load_listed,
     read_accepted, segment_files,
 };
 use crate::layout;
 use crate::listing::{Keys, Stamp};
 use crate::memo::FileKey;
 use crate::projection::texts::TextFileAccess;
+use crate::view::ViewError;
 use crate::workspace::Workspace;
 
-pub use extension::{extend_appended, extend_projection};
+pub use extension::extend_appended;
+#[cfg(test)]
+pub(crate) use extension::extend_projection;
 pub use sources::Sourced;
 pub(crate) use texts::texts_path;
 use writeback::save;
@@ -162,7 +167,7 @@ fn current(ws: &Workspace, want: Want) -> Result<Now, ViewError> {
         .collect::<Option<Vec<Held>>>();
     if let Some(files) = read.filter(|_| loaded.whole) {
         let build = build.to_owned();
-        let texts = [0; 16];
+        let texts = TextsGeneration::ZERO;
         save(
             ws,
             Made {
@@ -277,7 +282,7 @@ fn kept(
     path: &Path,
     key: Option<FileKey>,
     kind: JournalFile,
-    sum: Option<[u8; 16]>,
+    sum: Option<ContentSum>,
 ) -> Option<Held> {
     let path = path.strip_prefix(&ws.events_dir).ok()?.to_str()?.to_owned();
     Some(Held {
@@ -304,7 +309,7 @@ struct Tail {
     path: String,
     from: u64,
     grew: bool,
-    sum: Option<[u8; 16]>,
+    sum: Option<ContentSum>,
 }
 
 fn grown(made: &Made, segments: &[Held], settled: i128) -> Option<Vec<Tail>> {

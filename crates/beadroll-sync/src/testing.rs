@@ -2,8 +2,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::sync::Arc;
 
-use beadroll_core::json::Object;
-use beadroll_store::{Settings, Workspace};
+use beadroll_store::{Configuration, Settings, Workspace};
 use beadroll_test_support::{Machine, Sandbox};
 
 pub(crate) fn settings_in(sandbox: &Sandbox, extra: &[(&str, &str)]) -> Arc<Settings> {
@@ -26,8 +25,14 @@ pub(crate) fn settings_in(sandbox: &Sandbox, extra: &[(&str, &str)]) -> Arc<Sett
 }
 
 pub(crate) fn store(sandbox: &Sandbox, name: &str) -> Workspace {
-    Workspace::new(settings_in(sandbox, &[]), name, None, None, Object::new())
-        .expect("the scratch workspace")
+    Workspace::new(
+        settings_in(sandbox, &[]),
+        name,
+        None,
+        None,
+        Configuration::default(),
+    )
+    .expect("the scratch workspace")
 }
 
 pub(crate) fn machine_workspace(sandbox: &Sandbox, machine: &Machine, faults: &str) -> Workspace {
@@ -51,7 +56,7 @@ pub(crate) fn machine_workspace(sandbox: &Sandbox, machine: &Machine, faults: &s
         id,
         None,
         Some(sandbox.origin().as_os_str().to_owned()),
-        Object::new(),
+        Configuration::default(),
     )
     .expect("the machine's workspace")
 }

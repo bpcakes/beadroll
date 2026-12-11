@@ -22,7 +22,7 @@ pub(crate) fn number_too_long(key: &str) -> bool {
     split_number(key).is_some_and(|(_, digits)| digits.len() >= 4300)
 }
 
-pub fn free_key(key: &str, uid: &str, taken: &dyn Fn(&str) -> bool) -> Option<String> {
+pub(crate) fn free_key(key: &str, uid: &str, taken: &dyn Fn(&str) -> bool) -> Option<String> {
     if let Some((stem, digits)) = split_number(key) {
         let mut number = counted_from(digits).to_owned();
         loop {
@@ -66,7 +66,7 @@ pub enum MintError {
     NumberTooLong(String),
 }
 
-pub fn mint_key(
+pub(crate) fn mint_key(
     prefix: &str,
     seed: &str,
     parent: Option<&str>,

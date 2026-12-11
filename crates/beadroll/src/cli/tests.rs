@@ -41,11 +41,11 @@ fn another_users_home_comes_from_the_password_database() {
         .unwrap()
         .unwrap();
     assert_eq!(
-        home_of(std::ffi::OsStr::new(&root.name)),
+        env::home_of(std::ffi::OsStr::new(&root.name)),
         Some(root.dir.into_os_string())
     );
     assert_eq!(
-        home_of(std::ffi::OsStr::new("no-such-user-bead-test")),
+        env::home_of(std::ffi::OsStr::new("no-such-user-bead-test")),
         None
     );
 }

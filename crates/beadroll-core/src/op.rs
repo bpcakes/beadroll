@@ -4,6 +4,7 @@ use std::fmt;
 use crate::event::Field;
 use crate::id::EventId;
 use crate::json::{Int, Object, Value};
+use crate::state::{Dangling, Target};
 
 #[derive(Clone, Debug)]
 pub enum IntegerField {
@@ -27,14 +28,7 @@ impl IntegerField {
         }
     }
 
-    pub fn to_value(&self) -> Value {
-        match self {
-            IntegerField::Bool(flag) => Value::Bool(*flag),
-            IntegerField::Int(int) => Value::Int(int.clone()),
-        }
-    }
-
-    pub fn is_zero(&self) -> bool {
+    pub(crate) fn is_zero(&self) -> bool {
         self.number() == Int::from(0)
     }
 }
@@ -78,7 +72,7 @@ pub struct Create {
     pub labels: Vec<String>,
     pub extra: Object,
     pub comments: Vec<Object>,
-    pub dangling: Vec<Value>,
+    pub dangling: Vec<Dangling>,
     pub imported: bool,
     pub parent: Option<EventId>,
 }
@@ -88,7 +82,7 @@ pub const PROVISIONAL: &str = "offline";
 #[derive(Clone, Debug, PartialEq)]
 pub struct Claiming {
     pub mode: Option<String>,
-    pub takeover: Option<String>,
+    pub takeover: Option<Target>,
     pub reason: Option<String>,
     pub generation: Option<IntegerField>,
 }
@@ -98,15 +92,35 @@ impl Claiming {
         self.mode.as_deref() == Some(PROVISIONAL)
     }
 
-    pub fn takeover_of(&self) -> Option<&str> {
-        self.takeover.as_deref().filter(|named| !named.is_empty())
+    pub fn takeover_of(&self) -> Option<&Target> {
+        self.takeover.as_ref().filter(|named| !named.is_empty())
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ending {
-    pub claim: Option<String>,
+    pub claim: Option<Target>,
     pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DepRemoval {
+    Key(String),
+    To(Target),
+    MissingTarget,
+}
+
+impl DepRemoval {
+    fn read(data: &mut Object) -> Self {
+        // Format 1 replay gives a nonempty key precedence even when to is also present.
+        if let Some(key) = text(data, "key").filter(|key| !key.is_empty()) {
+            Self::Key(key)
+        } else if let Some(to) = text(data, "to").filter(|to| !to.is_empty()) {
+            Self::To(Target::from_string(to))
+        } else {
+            Self::MissingTarget
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -129,13 +143,12 @@ pub enum Op {
         author: Option<String>,
     },
     DepAdd {
-        to: String,
+        to: Target,
         kind: Option<String>,
         meta: Box<Object>,
     },
     DepRemove {
-        to: Option<String>,
-        key: Option<String>,
+        target: DepRemoval,
         kind: Option<String>,
     },
     LabelAdd(Vec<String>),
@@ -190,7 +203,7 @@ fn fields(data: &mut Object) -> Vec<(Field, Value)> {
 
 fn ending(data: &mut Object) -> Ending {
     Ending {
-        claim: text(data, "claim"),
+        claim: text(data, "claim").map(Target::from_string),
         reason: text(data, "reason"),
     }
 }
@@ -214,7 +227,7 @@ pub enum OpName {
 }
 
 impl OpName {
-    pub const ALL: [OpName; 14] = [
+    pub(crate) const ALL: [OpName; 14] = [
         OpName::Init,
         OpName::Create,
         OpName::Set,
@@ -253,6 +266,16 @@ impl OpName {
     pub fn from_name(name: &str) -> Option<OpName> {
         OpName::ALL.into_iter().find(|op| op.as_str() == name)
     }
+
+    pub(crate) fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl fmt::Display for OpName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 impl Op {
@@ -265,7 +288,7 @@ impl Op {
         }
     }
 
-    pub fn kind(&self) -> Option<OpName> {
+    pub(crate) fn kind(&self) -> Option<OpName> {
         Some(match self {
             Op::Init { .. } => OpName::Init,
             Op::Create(_) => OpName::Create,
@@ -310,14 +333,17 @@ impl Op {
                         _ => None,
                     })
                     .collect(),
-                dangling: items(data, "dangling"),
+                dangling: items(data, "dangling")
+                    .into_iter()
+                    .filter_map(Dangling::from_value)
+                    .collect(),
                 imported: data.get("imported").is_some_and(Value::truthy),
                 parent: text(data, "parent").as_deref().and_then(EventId::parse),
             })),
             OpName::Set => Op::Set(fields(data)),
             OpName::Claim => Op::Claim(Box::new(Claiming {
                 mode: text(data, "mode"),
-                takeover: text(data, "takeover"),
+                takeover: text(data, "takeover").map(Target::from_string),
                 reason: text(data, "reason"),
                 generation: data.get("generation").and_then(IntegerField::read),
             })),
@@ -332,13 +358,12 @@ impl Op {
                 author: text(data, "author"),
             },
             OpName::DepAdd => Op::DepAdd {
-                to: text(data, "to").unwrap_or_default(),
+                to: Target::from_string(text(data, "to").unwrap_or_default()),
                 kind: text(data, "type"),
                 meta: Box::new(object(data, "meta")),
             },
             OpName::DepRemove => Op::DepRemove {
-                to: text(data, "to"),
-                key: text(data, "key"),
+                target: DepRemoval::read(data),
                 kind: text(data, "type"),
             },
             OpName::LabelAdd => Op::LabelAdd(strings(data, "labels")),
@@ -350,9 +375,56 @@ impl Op {
 
 #[cfg(test)]
 mod tests {
-    use crate::json::Object;
+    use crate::event::payload_problem_of;
+    use crate::json::{Object, parse};
+    use crate::state::Target;
 
-    use super::{Op, OpName};
+    use super::{DepRemoval, Op, OpName};
+
+    #[test]
+    fn admitted_dependency_removals_use_a_nonempty_key_before_to() {
+        let by_key = || DepRemoval::Key("ex-wait".into());
+        let by_to = || DepRemoval::To(Target::of("ex-live"));
+        for (raw, expected) in [
+            (r#"{"key":"ex-wait"}"#, by_key()),
+            (r#"{"to":"ex-live","key":"ex-wait"}"#, by_key()),
+            (r#"{"to":"ex-live"}"#, by_to()),
+            (r#"{"to":"ex-live","key":null}"#, by_to()),
+            (r#"{"to":"ex-live","key":""}"#, by_to()),
+        ] {
+            let value = parse(raw.as_bytes()).unwrap().value;
+            let data = value.as_object().unwrap();
+            assert_eq!(
+                payload_problem_of("dep_remove", Some(data), None, None),
+                None,
+                "{raw}"
+            );
+            assert_eq!(
+                Op::read("dep_remove", data.clone()),
+                Op::DepRemove {
+                    target: expected,
+                    kind: None
+                },
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_valid_removal_key_does_not_excuse_an_invalid_to() {
+        for raw in [
+            r#"{"to":"","key":"ex-wait"}"#,
+            r#"{"to":null,"key":"ex-wait"}"#,
+        ] {
+            let value = parse(raw.as_bytes()).unwrap().value;
+            let problem = payload_problem_of("dep_remove", value.as_object(), None, None);
+            assert_eq!(
+                problem.as_deref(),
+                Some("dep_remove event has no valid target"),
+                "{raw}"
+            );
+        }
+    }
 
     #[test]
     fn every_operation_is_read_back_from_its_name() {

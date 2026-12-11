@@ -9,7 +9,7 @@ const READ_ONLY_SSH: &str = concat!(
     "if [ \"$1\" = \"-G\" ]; then exit 1; fi\n",
     "for last; do :; done\n",
     "case \"$last\" in\n",
-    "  git-receive-pack*) echo refused >> \"$G18_PUSHES\"; echo 'ERROR: The key you are authenticating with has been marked as read",
+    "  git-receive-pack*) echo refused >> \"$REFUSED_PUSHES\"; echo 'ERROR: The key you are authenticating with has been marked as read",
     " only.' >&2; exit 1 ;;\n",
     "  git-upload-pack*) eval \"exec $last\" ;;\n",
     "esac\nexit 2\n",
@@ -35,7 +35,7 @@ fn text<'e>(error: &'e Json, name: &str) -> &'e str {
 }
 
 fn set_up(sandbox: &Sandbox) -> PathBuf {
-    let config = sandbox.root().join("g18-empty.gitconfig");
+    let config = sandbox.root().join("empty.gitconfig");
     std::fs::write(&config, "").unwrap();
     config
 }
@@ -52,12 +52,12 @@ fn global(machine: &mut Machine, config: &Path) {
 fn policy_refusal_is_reported_at_once_with_the_remotes_reason() {
     let sandbox = crate::sandbox();
     let config = set_up(&sandbox);
-    let mut a = Machine::new(&sandbox, "g18p");
+    let mut a = Machine::new(&sandbox, "policy");
     global(&mut a, &config);
     a.bead(["init", "--prefix", "po"]);
     let key = printed_id(a.bead(["create", "x", "--offline"]));
     let hook = sandbox.origin().join("hooks").join("pre-receive");
-    let refusals = sandbox.root().join("g18-refusals");
+    let refusals = sandbox.root().join("refusals");
     let script = format!(
         "#!/bin/sh\necho refused >> '{}'\necho 'refs/beads/* may not be pushed here' >&2\nexit 1\n",
         refusals.display()
@@ -106,14 +106,14 @@ fn policy_refusal_is_reported_at_once_with_the_remotes_reason() {
 fn transport_refusal_reports_gits_reason_not_no_answer() {
     let sandbox = crate::sandbox();
     let config = set_up(&sandbox);
-    let mut writer = Machine::new(&sandbox, "g18w");
+    let mut writer = Machine::new(&sandbox, "writer");
     global(&mut writer, &config);
     writer.bead(["init", "--prefix", "ex"]);
     let key = printed_id(writer.bead(["create", "one"]));
     writer.bead(["sync"]);
-    let ssh = sandbox.root().join("g18-read-only-ssh.sh");
+    let ssh = sandbox.root().join("read-only-ssh.sh");
     executable(&ssh, READ_ONLY_SSH);
-    let mut reader = Machine::new(&sandbox, "g18r");
+    let mut reader = Machine::new(&sandbox, "reader");
     global(&mut reader, &config);
     let mut remote = OsString::from("ssh://fakehost");
     remote.push(sandbox.origin());
@@ -121,10 +121,10 @@ fn transport_refusal_reports_gits_reason_not_no_answer() {
         .extra
         .insert("GIT_SSH_COMMAND".into(), ssh.into_os_string());
     reader.extra.insert("BEAD_REMOTE".into(), remote);
-    let pushes = sandbox.root().join("g18-pushes");
+    let pushes = sandbox.root().join("pushes");
     reader
         .extra
-        .insert("G18_PUSHES".into(), pushes.clone().into_os_string());
+        .insert("REFUSED_PUSHES".into(), pushes.clone().into_os_string());
     reader.bead(["sync"]);
     reader.bead(["comments", "add", &key, "a note from a read-only clone"]);
     let argvs: [(&[&str], usize); 2] = [(&["sync"], 1), (&["claim", &key], 2)];

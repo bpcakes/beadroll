@@ -1,12 +1,53 @@
 use beadroll_core::event::Field;
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Int, Value};
-use beadroll_core::state::ThreadKey;
+use beadroll_core::state::{State, ThreadKey};
 use beadroll_core::text::str_of;
 use beadroll_core::time::event_time;
 use beadroll_store::{MetadataRead, machine_aliases, view_outline};
 
 use super::{Context, Failure, Line, Outcome, Tone, need_tracker};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ThreadActivity {
+    last: EventId,
+}
+
+impl ThreadActivity {
+    pub(crate) fn of(
+        st: &State,
+        machine: &str,
+        agent: Option<&str>,
+        thread: Option<&str>,
+        fallback: EventId,
+    ) -> ThreadActivity {
+        let key = ThreadKey {
+            machine: machine.to_owned(),
+            agent: agent.map(str::to_owned),
+            thread: thread.map(str::to_owned),
+        };
+        let last = st.last_by_thread().get(&key).copied().unwrap_or(fallback);
+        ThreadActivity { last }
+    }
+
+    pub(crate) fn millis(self) -> u64 {
+        self.last.millis()
+    }
+
+    pub(crate) fn time(self) -> String {
+        event_time(self.last.millis())
+    }
+
+    pub(crate) fn idle_minutes(self, now: f64) -> f64 {
+        ((now - self.last.millis() as f64 / 1000.0) / 60.0)
+            .trunc()
+            .max(0.0)
+    }
+
+    pub(crate) fn idle_int(self, now: f64) -> Option<Int> {
+        Int::from_f64(self.idle_minutes(now))
+    }
+}
 
 struct ConfirmedClaim {
     id: String,
@@ -93,13 +134,13 @@ pub(crate) fn claims(ctx: &Context<'_>, now: f64) -> Result<Outcome, Failure> {
             .cloned()
             .unwrap_or(Value::Null);
         if let Some(held) = issue.claim() {
-            let thread = ThreadKey {
-                machine: held.machine.to_string(),
-                agent: held.agent.as_deref().map(str::to_owned),
-                thread: held.thread.as_deref().map(str::to_owned),
-            };
-            let last: EventId = st.last_by_thread().get(&thread).copied().unwrap_or(held.id);
-            let millis = last.millis();
+            let activity = ThreadActivity::of(
+                &st,
+                &held.machine,
+                held.agent.as_deref(),
+                held.thread.as_deref(),
+                held.id,
+            );
             let machine = (aliases.get(&*held.machine))
                 .filter(|alias| !alias.is_empty())
                 .map_or(&*held.machine, String::as_str);
@@ -110,7 +151,6 @@ pub(crate) fn claims(ctx: &Context<'_>, now: f64) -> Result<Outcome, Failure> {
                 .and_then(|place| place.get("branch"))
                 .cloned()
                 .unwrap_or(Value::Null);
-            let idle = ((now - millis as f64 / 1000.0) / 60.0).trunc();
             push(ClaimEntry::Confirmed(ConfirmedClaim {
                 id: issue.key().to_owned(),
                 title: title.clone(),
@@ -121,8 +161,8 @@ pub(crate) fn claims(ctx: &Context<'_>, now: f64) -> Result<Outcome, Failure> {
                 generation: held.generation.clone(),
                 since: held.since(),
                 branch,
-                last_activity: event_time(millis),
-                idle_minutes: Int::from_f64(idle),
+                last_activity: activity.time(),
+                idle_minutes: activity.idle_int(now),
             }));
         }
         for attempt in issue.provisional_claims() {
@@ -139,8 +179,8 @@ pub(crate) fn claims(ctx: &Context<'_>, now: f64) -> Result<Outcome, Failure> {
                 id: issue.key().to_owned(),
                 title: title.clone(),
                 owner: Value::from(pending.by.as_str()),
-                since: Value::from(pending.at.as_str()),
-                state: format!("unconfirmed {}", str_of(&pending.op)),
+                since: Value::from(pending.at()),
+                state: format!("unconfirmed {}", pending.op),
             }));
         }
     }
@@ -204,5 +244,78 @@ fn line(row: &ClaimEntry) -> Line {
                 Tone::Plain,
                 format!("  since {}", head(&str_of(&row.since))),
             ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use beadroll_core::id::EventId;
+    use beadroll_core::json::{Int, Value};
+    use beadroll_core::replay::replay;
+    use beadroll_test_support::events::{Event, id_at, journal};
+    use beadroll_test_support::json;
+
+    use super::{ThreadActivity, claims};
+    use crate::commands::{Context, OutputMode};
+    use crate::testing::{actor, tracker, workspace};
+
+    #[test]
+    fn thread_activity_clamps_future_timestamps_and_tracks_last_event() {
+        let init_id = id_at(1_790_000_000_000, 1);
+        let create_id = id_at(1_790_000_060_000, 2);
+        let later_id = id_at(1_790_000_180_000, 3);
+        let st = replay(journal(&[
+            Event::new(&init_id, "init").replica("0000aa01").json(),
+            Event::new(&create_id, "create")
+                .replica("0000aa01")
+                .deps(&[&init_id])
+                .data(json!({"key": "ex-1", "fields": {"title": "Task"}}))
+                .json(),
+            Event::new(&later_id, "comment")
+                .replica("0000aa01")
+                .actor(json!({"agent": "codex", "thread": "t-1"}))
+                .deps(&[&create_id])
+                .issue(&create_id)
+                .data(json!({"text": "note"}))
+                .json(),
+        ]))
+        .unwrap();
+        let fallback = EventId::parse(&create_id).unwrap();
+        let expected_last = EventId::parse(&later_id).unwrap();
+
+        let recorded = ThreadActivity::of(&st, "0000aa01", Some("codex"), Some("t-1"), fallback);
+        assert_eq!(recorded.millis(), expected_last.millis());
+        assert_eq!(recorded.idle_minutes(1_790_000_000.0), 0.0);
+        assert_eq!(recorded.idle_int(1_790_000_000.0), Some(Int::from(0)));
+        assert_eq!(recorded.idle_minutes(1_790_000_330.0), 2.0);
+        assert_eq!(recorded.idle_int(1_790_000_330.0), Some(Int::from(2)));
+
+        let unseen = ThreadActivity::of(&st, "0000aa01", Some("codex"), Some("other"), fallback);
+        assert_eq!(unseen.millis(), fallback.millis());
+    }
+
+    #[test]
+    fn claims_clamps_idle_minutes_to_zero_under_clock_skew() {
+        let (sandbox, machine) = tracker();
+        let created = machine.bead(["create", "Skewed claim"]).unwrap();
+        let key = created
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap()
+            .to_owned();
+        machine.bead(["claim", &key]);
+
+        let ws = workspace(&machine, sandbox.origin(), &[]);
+        let who = actor(&machine);
+        let ctx = Context::new(&ws, &who, OutputMode::Json);
+        let outcome = claims(&ctx, 0.0).expect("claims succeeds");
+        let listed = outcome
+            .result
+            .as_ref()
+            .and_then(|v| v.get("claims"))
+            .and_then(Value::as_array)
+            .unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].get("idle_minutes"), Some(&Value::from(0)));
     }
 }

@@ -4,17 +4,18 @@ use std::ffi::{OsStr, OsString};
 use beadroll_core::code::Code;
 use beadroll_core::event::{Field, status};
 use beadroll_core::id::EventId;
-use beadroll_core::json::{Object, Value};
+use beadroll_core::json::{Fields, Object, Value};
 use beadroll_core::op::OpName;
-use beadroll_core::state::{Issue, State};
+use beadroll_core::state::{Claim, Issue, State, Target};
 use beadroll_core::view::Brief;
-use beadroll_store::{Label, view_outline};
+use beadroll_store::{Label, view_selecting};
 use beadroll_sync::{NetworkMode, Tx, writing_spent};
 
 use super::publish::{Published, after_releasing, publish_first};
 use super::{
-    Context, Failure, IssueRef, Line, Lookup, Outcome, Payload, Tone, encodable, ended_by,
-    issue_line, issue_not_found, need_tracker, refuse_foreign_claim, texts_in,
+    Context, Failure, IssueRef, Line, Lookup, Outcome, Payload, Retryability, Tone, encodable,
+    ended_by, foreign_claim_details, issue_line, issue_not_found, need_tracker,
+    refuse_foreign_claim,
 };
 
 pub(crate) struct TransitionArgs {
@@ -323,24 +324,39 @@ fn plan(st: &State, targets: &[IssueRef], args: &TransitionArgs) -> Result<Plan,
 }
 
 fn refuse_claimed(st: &State, issues: &[EventId], me: &Label) -> Result<(), Failure> {
-    let claimed: Vec<String> = issues
+    let claimed: Vec<(&Issue, &Claim)> = issues
         .iter()
         .filter_map(|uid| st.issue(*uid))
         .filter_map(|issue| {
             let held = issue.claim().filter(|held| !me.is(&held.owner))?;
-            Some(format!("{} is claimed by {}", issue.key(), held.owner))
+            Some((issue, held))
         })
         .collect();
-    if claimed.is_empty() {
-        return Ok(());
+    match claimed.as_slice() {
+        [] => Ok(()),
+        [(issue, _)] => refuse_foreign_claim(issue, me),
+        many => {
+            let summary: Vec<String> = many
+                .iter()
+                .map(|(issue, held)| format!("{} is claimed by {}", issue.key(), held.owner))
+                .collect();
+            let items: Vec<Value> = many
+                .iter()
+                .map(|(issue, held)| foreign_claim_details(issue, held))
+                .collect();
+            let details = Fields::new().with("claimed", items).into_value();
+            Err(Failure::new(
+                Code::ClaimedByOther,
+                format!(
+                    "{}: use `bead takeover` first, or --force",
+                    summary.join("; ")
+                ),
+            )
+            .with_details(details)
+            .with_retryable(Retryability::NotRetryable)
+            .with_hint("inspect with `bead claims`, then take over each issue or pass `--force`"))
+        }
     }
-    Err(Failure::new(
-        Code::ClaimedByOther,
-        format!(
-            "{}: use `bead takeover` first, or --force",
-            claimed.join("; ")
-        ),
-    ))
 }
 
 fn known(st: &State, uid: EventId) -> Result<&Issue, Failure> {
@@ -371,8 +387,7 @@ fn left_as_they_are(count: usize) -> String {
 
 fn already(st: &State, issue: &Issue, status: &str) -> bool {
     issue.status() == status
-        && issue.claim().is_none()
-        && issue.provisional_claims().is_empty()
+        && !issue.is_held()
         && !st.disputed_fields(issue).contains(&Field::Status)
 }
 
@@ -421,14 +436,16 @@ fn superseded(
     items: &mut Vec<TransitionItem>,
     notes: &mut Vec<String>,
 ) -> Result<(), Failure> {
-    let uids = named.iter().map(|entry| entry.issue);
-    let st = texts_in(ctx.ws, view_outline(ctx.ws)?, uids)?;
+    let (st, ()) = view_selecting(ctx.ws, |_| {
+        let uids: Vec<EventId> = named.iter().map(|entry| entry.issue).collect();
+        Ok::<_, Failure>(((), uids))
+    })?;
     let mut lost = Vec::new();
     for entry in named {
         if let Some(issue) = st.issue(entry.issue)
             && issue.hydrated()?.stale().iter().any(|stale| {
-                stale.op == op.op().as_str()
-                    && stale.claim.as_deref() == Some(&entry.claim.to_string())
+                stale.op == op.op()
+                    && stale.claim.as_ref().and_then(Target::id) == Some(entry.claim)
             })
         {
             lost.push(entry.issue);

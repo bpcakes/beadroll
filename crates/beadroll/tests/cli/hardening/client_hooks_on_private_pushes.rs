@@ -112,7 +112,7 @@ fn template_hook_is_not_copied_into_sync_git() {
     let template = template.to_str().expect("a UTF-8 path");
     h.configure(&format!("[init]\n\ttemplateDir = {template}\n"));
     let issue = h.tracker();
-    h.a.run(["sync", "--json"]);
+    h.a.run(["sync", "--json"]).assert_ok();
     h.configure("");
     let copied = h.a.store().join("sync.git").join("hooks").join("pre-push");
     assert!(

@@ -1,7 +1,7 @@
 use std::os::unix::fs::symlink;
 use std::sync::Arc;
 
-use beadroll_core::json::Object;
+use beadroll_core::configuration::Configuration;
 use beadroll_test_support::events::{Event, id};
 use beadroll_test_support::json;
 
@@ -159,7 +159,14 @@ fn segment_and_claims_listings_reject_symlinked_journal_directories() {
     let home = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
     let settings = Arc::new(Settings::at_home(home.path(), None));
-    let ws = Workspace::new(settings, "symlink-read", None, None, Object::new()).unwrap();
+    let ws = Workspace::new(
+        settings,
+        "symlink-read",
+        None,
+        None,
+        Configuration::default(),
+    )
+    .unwrap();
     std::fs::create_dir_all(&ws.dir).unwrap();
 
     symlink(outside.path(), &ws.events_dir).unwrap();

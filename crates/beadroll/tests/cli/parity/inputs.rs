@@ -2,6 +2,8 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
+use beadroll_core::code::{Code, RetryPolicy};
+use beadroll_core::text::json_ascii_bytes;
 use beadroll_test_support::{Json, Machine, json_id, json_ids, parse_json};
 
 use super::json;
@@ -179,7 +181,7 @@ const ARGUMENTS: [Case; 18] = [
         (
             1,
             "",
-            r#"{"error": {"code": "CYCLE", "message": "{key} -> {key} would create a dependency cycle"}}"#,
+            r#"{"error": {"code": "CYCLE", "message": "{key} -> {key} would create a dependency cycle", "details": {"cycle": ["{key}", "{key}"]}, "retryable": false, "hint": "inspect the cycle path in `details.cycle` and adjust dependencies"}}"#,
         ),
     ),
     (&[b"search", b"\xff"], (0, "No matches", ""), (0, "[]", "")),
@@ -230,6 +232,33 @@ const ARGUMENTS: [Case; 18] = [
     ),
 ];
 
+pub(super) fn with_error_defaults(stderr: &str) -> String {
+    let Some(prefix) = stderr.strip_suffix("}}") else {
+        return stderr.to_owned();
+    };
+    let Some(code) = Code::ALL
+        .into_iter()
+        .find(|code| stderr.contains(&format!("\"code\": \"{}\"", code.as_str())))
+    else {
+        return stderr.to_owned();
+    };
+    let spec = code.spec();
+    let retryable = if spec.retryability == RetryPolicy::Always {
+        "true"
+    } else {
+        "false"
+    };
+    if prefix.contains("\"hint\":") {
+        return stderr.to_owned();
+    }
+    let hint = json_ascii_bytes(spec.default_hint.as_bytes());
+    if prefix.contains("\"retryable\":") {
+        format!("{prefix}, \"hint\": {hint}}}}}")
+    } else {
+        format!("{prefix}, \"retryable\": {retryable}, \"hint\": {hint}}}}}")
+    }
+}
+
 pub(super) fn ask(machine: &Machine, dir: Option<&Path>, key: &str, case: &Case) {
     let (args, human, json) = case;
     for ((status, stdout, stderr), json_mode) in [(human, false), (json, true)] {
@@ -238,9 +267,14 @@ pub(super) fn ask(machine: &Machine, dir: Option<&Path>, key: &str, case: &Case)
             all.push(b"--json");
         }
         let shown: Vec<_> = all.iter().map(|a| String::from_utf8_lossy(a)).collect();
+        let expected_stderr = if json_mode && *status != 0 {
+            with_error_defaults(stderr)
+        } else {
+            (*stderr).to_owned()
+        };
         assert_eq!(
             answer(machine, dir, key, &all),
-            said(*status, stdout, stderr, key),
+            said(*status, stdout, &expected_stderr, key),
             "{shown:?}"
         );
     }
@@ -343,7 +377,12 @@ fn aliases_are_utf8_and_existing_members_survive_a_rename() {
         ])
         .run();
     assert_eq!(refused.returncode(), 1, "{}", refused.stdout);
-    assert_eq!(refused.stderr.trim(), NOT_UTF8_JSON.2, "{}", refused.stderr);
+    assert_eq!(
+        refused.stderr.trim(),
+        with_error_defaults(NOT_UTF8_JSON.2),
+        "{}",
+        refused.stderr
+    );
     assert_eq!(std::fs::read_to_string(&file).unwrap(), seeded);
     let own = format!("{replica}=host");
     for given in ["zz=new", "dup=again", own.as_str()] {

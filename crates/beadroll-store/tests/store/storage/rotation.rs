@@ -1,9 +1,9 @@
 use std::os::unix::fs::symlink;
 
-use beadroll_core::json::Object;
 use beadroll_store::{
-    Workspace, active_segment, append_events, check_attempt_target, encode_events, extend_segment,
-    pending_dir, repair_tail, segment_files, validated_attempt_path, write_attempt_file,
+    Configuration, Workspace, active_segment, append_events, check_attempt_target, encode_events,
+    extend_segment, pending_dir, repair_tail, segment_files, validated_attempt_path,
+    write_attempt_file,
 };
 use beadroll_test_support::events::{Event, id};
 use beadroll_test_support::json;
@@ -17,7 +17,7 @@ fn rotation_accepts_the_last_number_and_refuses_exhaustion_without_writing() {
             "rotation",
             None,
             None,
-            Object::new(),
+            Configuration::default(),
         )
         .unwrap();
         let replica = "0000aa01";
@@ -67,7 +67,7 @@ fn a_rotation_whose_name_would_sort_before_the_last_is_refused_without_writing()
             "rotation",
             None,
             None,
-            Object::new(),
+            Configuration::default(),
         )
         .unwrap()
     };
@@ -110,7 +110,7 @@ fn a_bare_jsonl_file_is_never_appended_to() {
         "rotation",
         None,
         None,
-        Object::new(),
+        Configuration::default(),
     )
     .unwrap();
     let replica = "0000aa01";
@@ -139,7 +139,7 @@ fn an_unnumbered_jsonl_file_after_segments_is_never_appended_to() {
         "rotation",
         None,
         None,
-        Object::new(),
+        Configuration::default(),
     )
     .unwrap();
     let replica = "0000aa01";
@@ -181,7 +181,7 @@ fn append_rejects_non_canonical_or_case_conflicting_replica_destinations() {
         "rotation",
         None,
         None,
-        Object::new(),
+        Configuration::default(),
     )
     .unwrap();
     let init = Event::new(&id(1), "init")
@@ -226,7 +226,7 @@ fn misplaced_events_in_excluded_jsonl_files_fail_closed_with_safe_guidance() {
         "rotation",
         None,
         None,
-        Object::new(),
+        Configuration::default(),
     )
     .unwrap();
     let replica = "0000aa01";
@@ -277,7 +277,7 @@ fn unreadable_excluded_jsonl_file_surfaces_io_error() {
         "rotation",
         None,
         None,
-        Object::new(),
+        Configuration::default(),
     )
     .unwrap();
     let replica = "0000aa01";
@@ -298,7 +298,7 @@ fn write_attempt_file_rejects_noncanonical_paths_under_events_while_allowing_pen
         "rotation",
         None,
         None,
-        Object::new(),
+        Configuration::default(),
     )
     .unwrap();
     let claim = [Event::new(&id(1), "claim").replica("0000aa01").json()];
@@ -347,7 +347,7 @@ fn validated_attempt_path_checks_raw_fields_before_joining() {
         "rotation",
         None,
         None,
-        Object::new(),
+        Configuration::default(),
     )
     .unwrap();
     let other_dir = ws.events_dir.join("0000aa01");
@@ -391,7 +391,7 @@ fn check_attempt_target_and_writes_reject_symlinked_journal_directories() {
         "symlink-preflight",
         None,
         None,
-        Object::new(),
+        Configuration::default(),
     )
     .unwrap();
     let machine_dir = ws.events_dir.join("0000aa01");

@@ -13,7 +13,7 @@ use crate::fixtures::info_in as info;
 type Env = BTreeMap<OsString, OsString>;
 
 fn git_env(root: &Path, more: &[(&str, &str)]) -> Env {
-    let home = root.join("v7-home");
+    let home = root.join("git-home");
     if !home.is_dir() {
         std::fs::create_dir(&home).unwrap();
     }

@@ -122,9 +122,9 @@ fn in_chain(state: &State, id: &str) -> bool {
     };
     let observed = knowledge.ancestry.observed(at);
     let broke = match knowledge.ancestry.place(at) {
-        Place::Sequenced(chain, number) => (knowledge.replicas.get(chain as usize))
+        Place::Sequenced(chain, number) => (knowledge.replicas.get(chain.index()))
             .and_then(|machine| knowledge.chain_breaks.get(machine))
-            .is_some_and(|breaks| breaks.contains(&(number as usize))),
+            .is_some_and(|breaks| breaks.contains(&number.index())),
         _ => false,
     };
     observed && !broke

@@ -11,7 +11,7 @@ mod non_utf8_identity_and_text {
     #[test]
     fn non_utf8_identity_and_text_are_validation_and_write_nothing() {
         let sandbox = crate::sandbox();
-        let machine = Machine::new(&sandbox, "v3-id");
+        let machine = Machine::new(&sandbox, "non-utf8-id");
         machine.bead(["init", "--prefix", "ex"]);
         let created = machine.bead(["create", "x"]).expect("the created issue");
         let key = created["id"].as_str().expect("an id").to_owned();
@@ -57,9 +57,15 @@ mod non_utf8_identity_and_text {
             assert!(!run.crashed(), "{label}: {}", run.stderr);
             assert_eq!(run.returncode(), 1, "{label}: {}", run.stderr);
             let error = parse_json(&run.stderr).expect("a JSON error");
+            let hint = beadroll_core::code::Code::Validation.spec().default_hint;
             assert_eq!(
                 error["error"],
-                json!({"code": "VALIDATION", "message": "text is not valid UTF-8"}),
+                json!({
+                    "code": "VALIDATION",
+                    "message": "text is not valid UTF-8",
+                    "retryable": false,
+                    "hint": hint
+                }),
                 "{label}"
             );
         }
@@ -80,7 +86,7 @@ mod import_shape_errors {
     #[test]
     fn import_shape_errors_are_validation() {
         let sandbox = crate::sandbox();
-        let machine = Machine::new(&sandbox, "v3-shape");
+        let machine = Machine::new(&sandbox, "import-shape");
         machine.bead(["init", "--prefix", "ex"]);
         let cases = [
             ("labels-str", json!({"labels": "a,b"})),
@@ -246,7 +252,7 @@ mod foreign_folder_default_quote_path {
     #[test]
     fn non_utf8_ref_folder_does_not_crash_sync_under_default_quotepath() {
         let sandbox = crate::sandbox();
-        let machine = Machine::new(&sandbox, "v3-lstree");
+        let machine = Machine::new(&sandbox, "quotepath");
         machine.bead(["init", "--prefix", "ex"]);
         machine.bead(["create", "x"]);
         machine.bead(["sync"]);

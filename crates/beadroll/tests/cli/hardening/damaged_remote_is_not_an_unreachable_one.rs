@@ -4,8 +4,8 @@ use beadroll_test_support::{Machine, git, parse_json};
 fn remote_ref_naming_lost_objects_is_reported_as_damage_naming_the_ref() {
     for lost in ["commit", "tree"] {
         let sandbox = crate::sandbox();
-        let a = Machine::new(&sandbox, &format!("g41a-{lost}"));
-        let b = Machine::new(&sandbox, &format!("g41b-{lost}"));
+        let a = Machine::new(&sandbox, &format!("writer-{lost}"));
+        let b = Machine::new(&sandbox, &format!("reader-{lost}"));
         a.bead(["init", "--prefix", "ex"]);
         a.bead(["sync"]);
         b.bead(["sync"]);

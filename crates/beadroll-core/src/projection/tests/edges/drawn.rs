@@ -172,7 +172,13 @@ impl Exercised {
             .map(|rename| rename.uid.to_string())
             .collect();
         for issue in state.issues() {
-            for (edge, tags) in issue.dep_tags().iter().filter(|(_, t)| !t.is_empty()) {
+            for (edge, tags) in issue
+                .hydrated()
+                .unwrap()
+                .dep_tags()
+                .iter()
+                .filter(|(_, t)| !t.is_empty())
+            {
                 let (to, kind) = (edge.to().to_string(), edge.kind().to_owned());
                 let ids: Vec<_> = tags.iter().map(|(id, _)| *id).collect();
                 let target = state.target(edge.to());
@@ -191,7 +197,7 @@ impl Exercised {
                 let concurrent = (ids.iter().enumerate())
                     .any(|(at, a)| ids[at + 1..].iter().any(|b| apart(*a, *b)));
                 self.concurrent += usize::from(concurrent);
-                let removals = [(to.clone(), Some(kind)), (to.clone(), None)];
+                let removals = [(edge.to().clone(), Some(kind)), (edge.to().clone(), None)];
                 let again = (removals.iter())
                     .filter_map(|removed| issue.retracted().get(removed))
                     .flat_map(|removals| removals.iter())

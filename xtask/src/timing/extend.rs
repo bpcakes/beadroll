@@ -33,7 +33,7 @@ fn record(value: Value) -> Record {
         value,
         replica: MACHINE.to_owned(),
         origin: String::new(),
-        sequenced: true,
+        order: JournalOrder::Sequenced,
     }
 }
 

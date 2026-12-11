@@ -11,7 +11,7 @@ use crate::journal::{Journal, JournalOrder};
 use crate::json::{Format, Object, Value, write};
 use crate::projection::Appended;
 use crate::replay::replay;
-use crate::state::{Ended, EndedClaim, LostClaim, Provisional, Stale, State, Texts};
+use crate::state::{ClaimEnding, Ended, EndedClaim, LostClaim, Provisional, Stale, State, Texts};
 
 pub(crate) fn answers(state: &State) -> String {
     let json = |value: Value| write(&value, Format::COMPACT).unwrap_or_default();
@@ -30,7 +30,11 @@ pub(crate) fn answers(state: &State) -> String {
         );
         let ended = issue.claim_history().iter().map(EndedClaim::to_value);
         say("ended", all(ended.collect()));
-        let offline = issue.provisional_claims().iter().map(Provisional::to_value);
+        let offline = issue
+            .provisional_claims()
+            .iter()
+            .cloned()
+            .map(Provisional::into_value);
         say("offline", all(offline.collect()));
         let lost = issue.lost_claims().iter().map(LostClaim::to_value);
         say("lost", all(lost.collect()));
@@ -41,7 +45,7 @@ pub(crate) fn answers(state: &State) -> String {
             json(Value::from(details.of(issue.hydrated().unwrap()))),
         );
     }
-    for record in state.export_records() {
+    for record in state.hydrated().unwrap().export_records() {
         out.push_str(&format!("export\t{}\n", json(Value::from(record))));
     }
     out
@@ -125,7 +129,7 @@ fn every_issue_of_the_stores_bead_built_answers_of_its_ownership_what_it_did() {
     let mut ended: Vec<&str> = state
         .issues()
         .flat_map(|issue| issue.claim_history())
-        .map(|e| e.how)
+        .map(|e| e.how.as_str())
         .collect();
     ended.sort_unstable();
     ended.dedup();
@@ -175,7 +179,7 @@ fn an_event_that_can_add_to_an_issues_history_waits_for_its_texts_and_has_them_w
     let issue = read.state().issue(uid).unwrap();
     assert!(issue.claim_history().is_empty());
     let ended = issue.last_ended().map(|ended| ended.how);
-    assert_eq!(ended, Some("release"));
+    assert_eq!(ended, Some(ClaimEnding::Release));
     let mut closing = naming.clone();
     closing.insert("reason".into(), Value::from("done"));
     for (op, data, adds) in [
@@ -240,9 +244,12 @@ fn texts_ending_another_claim_than_the_issues_are_never_read_in() {
     for ended in [
         Some(Ended {
             by: "someone else".into(),
-            how: "release",
+            how: ClaimEnding::Release,
         }),
-        Some(Ended { by, how: "close" }),
+        Some(Ended {
+            by,
+            how: ClaimEnding::Close,
+        }),
         None,
     ] {
         let mut changed = state.clone();
@@ -262,7 +269,7 @@ fn texts_ending_another_claim_than_the_issues_are_never_read_in() {
 
 #[derive(Debug, Default)]
 pub(super) struct Seen {
-    ended: std::collections::BTreeMap<String, usize>,
+    ended: std::collections::BTreeMap<ClaimEnding, usize>,
     reasons: usize,
     lost: usize,
     stale: std::collections::BTreeMap<String, usize>,
@@ -273,13 +280,13 @@ pub(super) struct Seen {
 
 impl Seen {
     pub(super) fn more_than(&self, n: usize) -> bool {
-        let every = |counts: &std::collections::BTreeMap<_, usize>, kinds: &[&str]| {
+        let every = |counts: &std::collections::BTreeMap<String, usize>, kinds: &[&str]| {
             (kinds.iter()).all(|kind| counts.iter().any(|(k, c)| k == kind && *c > n))
         };
-        every(
-            &self.ended,
-            &["close", "delete", "release", "reopen", "takeover"],
-        ) && every(&self.stale, &["close", "delete", "release"])
+        ClaimEnding::ALL
+            .iter()
+            .all(|how| self.ended.get(how).is_some_and(|count| *count > n))
+            && every(&self.stale, &["close", "delete", "release"])
             && [
                 self.reasons,
                 self.lost,
@@ -294,12 +301,13 @@ impl Seen {
     pub(super) fn count(&mut self, world: &World, state: &State) {
         for issue in state.issues() {
             for ended in issue.claim_history() {
-                *self.ended.entry(ended.how.to_owned()).or_default() += 1;
-                self.reasons += usize::from(ended.how == "takeover" && ended.reason.is_some());
+                *self.ended.entry(ended.how).or_default() += 1;
+                self.reasons +=
+                    usize::from(ended.how == ClaimEnding::Takeover && ended.reason.is_some());
             }
             self.lost += issue.lost_claims().len();
             for stale in issue.stale() {
-                *self.stale.entry(stale.op.clone()).or_default() += 1;
+                *self.stale.entry(stale.op.as_str().to_owned()).or_default() += 1;
             }
             self.offline += issue.provisional_claims().len();
         }
@@ -562,4 +570,35 @@ impl World {
         self.sync(1);
         self.sync(2);
     }
+}
+
+#[test]
+fn claim_endings_round_trip_in_declaration_order_and_reject_unknown_ordinals() {
+    use super::super::codec::{Reader, Unreadable, Writer};
+    use super::super::state_codec::{read_how, write_how};
+
+    let expected = [
+        (ClaimEnding::Takeover, 0, "takeover"),
+        (ClaimEnding::Release, 1, "release"),
+        (ClaimEnding::Close, 2, "close"),
+        (ClaimEnding::Reopen, 3, "reopen"),
+        (ClaimEnding::Delete, 4, "delete"),
+    ];
+    for (how, ordinal, name) in expected {
+        assert_eq!(ClaimEnding::ALL[ordinal], how);
+        assert_eq!(how.as_str(), name);
+        assert_eq!(how.to_string(), name);
+        let mut w = Writer::default();
+        write_how(&mut w, how);
+        let bytes = w.finish();
+        assert_eq!(bytes, [ordinal as u8]);
+        let mut r = Reader::new(&bytes);
+        assert_eq!(read_how(&mut r), Ok(how));
+        r.done().unwrap();
+    }
+    let mut w = Writer::default();
+    w.count(ClaimEnding::ALL.len());
+    let bytes = w.finish();
+    let mut r = Reader::new(&bytes);
+    assert_eq!(read_how(&mut r), Err(Unreadable("an ending")));
 }

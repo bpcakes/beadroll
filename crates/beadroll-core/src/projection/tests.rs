@@ -276,11 +276,14 @@ fn every_extension_is_replays_answer_or_declined() {
 
 #[test]
 fn unconfirmed_entries_round_trip_through_projection_codec() {
-    use crate::json::{Fields, Value};
+    use crate::json::Fields;
+    use crate::op::OpName;
     use crate::state::Unconfirmed;
 
     let mut projection = super::project(hostile::journal(&hostile::base())).unwrap();
     let uid = EventId::parse(&hostile::id(2)).unwrap();
+    let first_id = EventId::parse(&hostile::id(10)).unwrap();
+    let second_id = EventId::parse(&hostile::id(11)).unwrap();
     let with_where = Fields::new()
         .with("id", hostile::id(10))
         .with("replica", "aa000001")
@@ -311,15 +314,21 @@ fn unconfirmed_entries_round_trip_through_projection_codec() {
         .with("op", "release")
         .with("issue", hostile::id(2))
         .into_value();
+    let malformed_id = Fields::new()
+        .with("id", "not-a-uuid")
+        .with("replica", "bb000002")
+        .with("op", "release")
+        .with("issue", hostile::id(2))
+        .into_value();
+    assert!(!projection.state_mut().add_unconfirmed(&malformed_id));
     assert!(projection.state_mut().add_unconfirmed(&with_where));
     assert!(projection.state_mut().add_unconfirmed(&without_where));
 
     let expected = vec![
         Unconfirmed {
-            event: hostile::id(10),
-            op: Value::from("claim"),
+            event: first_id,
+            op: OpName::Claim,
             by: "codex:thr-one@aa000001".to_owned(),
-            at: crate::time::event_time(EventId::parse(&hostile::id(10)).unwrap().millis()),
             where_: Some(
                 Fields::new()
                     .with("branch", "feat/check")
@@ -328,13 +337,17 @@ fn unconfirmed_entries_round_trip_through_projection_codec() {
             ),
         },
         Unconfirmed {
-            event: hostile::id(11),
-            op: Value::from("release"),
+            event: second_id,
+            op: OpName::Release,
             by: "claude:thr-two@bb000002".to_owned(),
-            at: crate::time::event_time(EventId::parse(&hostile::id(11)).unwrap().millis()),
             where_: None,
         },
     ];
+    assert_eq!(expected[0].at(), crate::time::event_time(first_id.millis()));
+    assert_eq!(
+        expected[1].at(),
+        crate::time::event_time(second_id.millis())
+    );
     assert_eq!(
         projection.state().issue(uid).unwrap().unconfirmed(),
         expected
@@ -349,4 +362,65 @@ fn unconfirmed_entries_round_trip_through_projection_codec() {
     let mut file = TextFile::new();
     let back = read_back(&projection, &mut file, WriteBack::Encoded);
     assert_eq!(back.state().issue(uid).unwrap().unconfirmed(), expected);
+
+    let mut restored = decoded;
+    restored.state_mut().clear_unconfirmed();
+    assert!(
+        restored
+            .state()
+            .issue(uid)
+            .unwrap()
+            .unconfirmed()
+            .is_empty()
+    );
+}
+
+#[test]
+fn clearing_empty_unconfirmed_set_leaves_clean_issues_untouched() {
+    let mut clean = read_back(
+        &super::project(super::journal_of(history(3, 12, HistoryKind::Valid))).unwrap(),
+        &mut TextFile::new(),
+        WriteBack::Encoded,
+    );
+    let clean_before: Vec<bool> = (0..clean.state().issues.len())
+        .map(|at| clean.state().issues.changed(at))
+        .collect();
+    assert!(clean_before.iter().all(|changed| !changed));
+    clean.state_mut().clear_unconfirmed();
+    let clean_after: Vec<bool> = (0..clean.state().issues.len())
+        .map(|at| clean.state().issues.changed(at))
+        .collect();
+    assert_eq!(
+        clean_after, clean_before,
+        "clearing empty unconfirmed set must not mark issues dirty"
+    );
+}
+
+#[test]
+fn codec_value_reader_enforces_nesting_and_shared_container_budgets() {
+    use super::codec::{NESTING, Reader, Unreadable, Writer};
+    use crate::json::{Object, Value};
+
+    for prefix in [&[7, 1][..], &[8, 1, 1, b'k'][..]] {
+        let mut ok = prefix.repeat(NESTING);
+        ok.push(0);
+        assert!(Reader::new(&ok).value().is_ok());
+
+        let mut too_deep = prefix.repeat(NESTING + 1);
+        too_deep.push(0);
+        assert_eq!(Reader::new(&too_deep).value(), Err(Unreadable("nesting")));
+    }
+
+    let members: Object = (0..64).map(|n| (n.to_string(), Value::Null)).collect();
+    let mut items = vec![Value::Null; 100];
+    items[0] = Value::from(members);
+    let value = Value::Array(items);
+    let mut w = Writer::default();
+    w.value(&value);
+    let bytes = w.finish();
+    assert_eq!(Reader::new(&bytes).value(), Ok(value));
+    assert_eq!(
+        Reader::new(&bytes[..130]).value(),
+        Err(Unreadable("value container counts"))
+    );
 }

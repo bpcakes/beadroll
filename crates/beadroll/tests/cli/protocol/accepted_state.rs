@@ -117,7 +117,7 @@ fn damaged_immutable_attempt_cannot_replace_remote_transaction() {
     let text = read_text(&attempt);
     std::fs::write(&attempt, format!("{}\n", splitlines(&text)[0])).unwrap();
 
-    b.run(["sync", "--json"]);
+    b.run(["sync", "--json"]).assert_ok();
     c.bead(["sync"]);
     let shown = c.show(&key);
     assert_eq!(shown["title"], Json::from("accepted"), "{shown:?}");

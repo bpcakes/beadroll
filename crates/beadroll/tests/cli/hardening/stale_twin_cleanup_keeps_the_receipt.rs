@@ -6,7 +6,7 @@ use beadroll_store::glob_ending;
 #[test]
 fn damaged_twin_of_an_accepted_release_keeps_its_receipt() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "g54-twin");
+    let a = crate::rust_only(&sandbox, "twin");
     a.bead(["init", "--prefix", "ex"]);
     let created = a.bead(["create", "X"]).expect("the new issue");
     let x = created["id"].as_str().expect("an id").to_owned();

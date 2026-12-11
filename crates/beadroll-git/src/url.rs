@@ -99,7 +99,7 @@ fn has_scp_or_malformed_credentials(bytes: &[u8]) -> bool {
         .is_some_and(|at| head[..at].contains(&b':'))
 }
 
-pub fn without_query(bytes: &[u8]) -> (&[u8], bool) {
+fn without_query(bytes: &[u8]) -> (&[u8], bool) {
     let Some(scheme_end) = bytes.windows(3).position(|w| w == b"://") else {
         return (bytes, false);
     };
@@ -325,7 +325,7 @@ pub fn strip_text_bytes(bytes: &[u8]) -> &[u8] {
     &rest[..end]
 }
 
-pub(crate) fn lowercase_text_bytes(bytes: &[u8]) -> Vec<u8> {
+fn lowercase_text_bytes(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
     for unit in units(bytes) {
         match unit {

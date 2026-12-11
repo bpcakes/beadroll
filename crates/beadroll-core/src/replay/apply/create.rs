@@ -1,14 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Doing, Names, dangling_type};
-use crate::event::{Field, REGISTERS};
+use super::{Doing, Names};
+use crate::event::Field;
 use crate::id::EventId;
 use crate::json::{Fields, Int, Object, Value};
 use crate::key::child_number;
 use crate::op::Create;
 use crate::state::{
-    Comment, DepTags, Edge, IdMap, IdSet, Issue, KeySpace, Knowledge, Meta, Origin, Rename, Stamps,
-    State, Target, VecMap, awaited,
+    Comment, Dangling, DanglingList, DepTags, Edge, IdMap, IdSet, Issue, KeySpace, Knowledge, Meta,
+    Origin, Registers, Rename, Stamps, State, StatusEntry, Target, ValueField, awaited,
 };
 use crate::time::event_time;
 
@@ -42,12 +42,13 @@ pub(super) fn create(
     }
     let mut issue = new_issue(event, create, key.clone(), who, when);
     st.by_key.insert(key.clone(), eid);
-    for dep in std::mem::take(&mut issue.dangling) {
-        let target = (awaited(&dep))
-            .and_then(|named| st.by_key.get(named))
+    for dep in issue.dangling.take_all() {
+        let target = st
+            .by_key
+            .get(awaited(&dep))
             .filter(|target| **target != eid);
         match target {
-            Some(target) => bind(k, names, &mut issue, &dep, *target),
+            Some(target) => bind(k, names, &mut issue, dep, *target),
             None => issue.dangling.push(dep),
         }
     }
@@ -56,7 +57,7 @@ pub(super) fn create(
             continue;
         };
         if let Some(dep) = st.awaiting.take(other, number) {
-            bind(k, names, other, &dep, eid);
+            bind(k, names, other, dep, eid);
             other.texts_changed();
         }
     }
@@ -108,18 +109,18 @@ fn new_issue(event: &Doing<'_>, create: &Create, key: String, who: &str, when: &
         own_closed_at: false,
         own_close_reason: false,
     };
-    let mut reg = VecMap::default();
-    for field in REGISTERS {
-        if let Some(value) = given(field) {
-            reg.insert(field, IdMap::of(eid, value));
+    let mut reg = Registers::default();
+    for field in ValueField::REGISTERS {
+        if let Some(value) = given(field.field()) {
+            reg.insert_value(field, IdMap::of(eid, value));
         }
     }
-    let open = Value::from("open");
-    let mut status = Fields::new().with("status", given(Field::Status).unwrap_or(open));
-    for field in [Field::ClosedAt, Field::CloseReason] {
-        status.set_some(field.name(), given(field));
-    }
-    reg.insert(Field::Status, IdMap::of(eid, status.into_value()));
+    let status = StatusEntry {
+        status: given(Field::Status).unwrap_or_else(|| Value::from("open")),
+        closed_at: given(Field::ClosedAt),
+        close_reason: given(Field::CloseReason),
+    };
+    reg.insert_status(IdMap::of(eid, status));
     Issue {
         uid: eid,
         key,
@@ -134,7 +135,7 @@ fn new_issue(event: &Doing<'_>, create: &Create, key: String, who: &str, when: &
         labels: BTreeSet::new(),
         comments: create.comments.iter().map(imported_comment).collect(),
         extra: (!create.extra.is_empty()).then(|| Box::new(create.extra.clone())),
-        dangling: create.dangling.clone(),
+        dangling: DanglingList::from(create.dangling.clone()),
         retracted: BTreeMap::new(),
         claim: None,
         claim_generation: Int::from(0),
@@ -159,30 +160,34 @@ fn imported_comment(comment: &Object) -> Comment {
     Comment::Imported(members.into_object())
 }
 
-fn bind(k: &Knowledge, names: &Names, issue: &mut Issue, dep: &Value, target: EventId) {
+fn bind(k: &Knowledge, names: &Names, issue: &mut Issue, dep: Dangling, target: EventId) {
     let uid = issue.uid;
-    let kind = dangling_type(dep);
-    let text = target.to_string();
-    let removals = [(text.clone(), Some(kind.clone())), (text, None)];
-    let taken_back = removals
-        .iter()
-        .filter_map(|removed| issue.retracted.get(removed))
-        .flatten()
-        .any(|removal| k.saw(*removal, uid));
-    if taken_back {
-        return;
+    let kind_name = dep.kind();
+    if !issue.retracted.is_empty() {
+        let to = Target::Id(target);
+        let removals = [(to.clone(), Some(kind_name.to_owned())), (to, None)];
+        let taken_back = removals
+            .iter()
+            .filter_map(|removed| issue.retracted.get(removed))
+            .flatten()
+            .any(|removal| k.saw(*removal, uid));
+        if taken_back {
+            return;
+        }
     }
+    let kind = names.of(kind_name);
     let creator = k.who(uid).unwrap_or_default();
     let mut meta = Fields::new()
         .with("created_at", event_time(uid.millis()))
         .with("created_by", creator);
-    for name in ["created_at", "created_by", "metadata", "thread_id"] {
-        meta.set_some(name, dep.get(name).cloned());
-    }
+    meta.set_some("created_at", dep.created_at)
+        .set_some("created_by", dep.created_by)
+        .set_some("metadata", dep.metadata)
+        .set_some("thread_id", dep.thread_id);
     let meta = meta.into_object();
     let edge = Edge {
         to: Target::Id(target),
-        kind: names.of(&kind),
+        kind,
     };
     issue
         .dep_tags

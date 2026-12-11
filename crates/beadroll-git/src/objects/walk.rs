@@ -100,7 +100,8 @@ impl TreeWalkLimits {
     };
 }
 
-pub fn list_tree(
+#[cfg(test)]
+pub(super) fn list_tree(
     objects: &mut Objects,
     tip: &str,
 ) -> Result<Vec<(Vec<u8>, String)>, WalkError<NoAnswer>> {

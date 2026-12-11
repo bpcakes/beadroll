@@ -2,8 +2,8 @@ mod attempts;
 mod rotation;
 
 mod metadata {
-    use beadroll_core::json::{self, Format, Int, Object, Value};
-    use beadroll_store::Workspace;
+    use beadroll_core::json::{self, Format, Int, Value};
+    use beadroll_store::{Configuration, Workspace};
 
     #[test]
     fn typed_metadata_preserves_rewrites_and_refreshes_after_replacement() {
@@ -13,7 +13,7 @@ mod metadata {
             "typed",
             None,
             None,
-            Object::new(),
+            Configuration::default(),
         )
         .unwrap();
         std::fs::create_dir_all(&ws.dir).unwrap();
@@ -58,9 +58,9 @@ mod metadata {
             Some(Int::from(9))
         );
         assert_eq!(
-            ws.meta(beadroll_store::MetadataRead::Strict)
+            ws.metadata(beadroll_store::MetadataRead::Strict)
                 .unwrap()
-                .get("name"),
+                .value("name"),
             Some(&Value::from("next"))
         );
         assert_eq!(before.value("name"), Some(&Value::from("before")));
@@ -74,7 +74,7 @@ mod metadata {
             "typed",
             None,
             None,
-            Object::new(),
+            Configuration::default(),
         )
         .unwrap();
         std::fs::create_dir_all(&ws.dir).unwrap();
@@ -93,7 +93,7 @@ mod metadata {
             };
             assert!(error.contains(&diagnostic), "{error}");
             assert!(
-                ws.meta(beadroll_store::MetadataRead::Lenient)
+                ws.metadata(beadroll_store::MetadataRead::Lenient)
                     .unwrap()
                     .is_empty()
             );

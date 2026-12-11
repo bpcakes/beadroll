@@ -5,9 +5,9 @@ use beadroll_sync::NetworkMode;
 use beadroll_test_support::Machine;
 
 use super::{
-    CommentArgs, Context, CreateArgs, Failure, Lookup, Outcome, OwnershipArgs, Transition,
-    TransitionArgs, UpdateArgs, claim, comments, create, dep, history, import, info, transition,
-    update,
+    ClaimNextArgs, CommentArgs, Context, ContextBundle, CreateArgs, Failure, FilterArgs, Lookup,
+    Outcome, OwnershipArgs, Transition, TransitionArgs, UpdateArgs, claim, comments, create, dep,
+    history, import, info, show, transition, update,
 };
 use crate::testing::{actor, tracker, workspace};
 
@@ -122,13 +122,18 @@ fn a_write_that_publishes_or_fails_hands_over_nothing() {
     let ws = workspace(&machine, sandbox.origin(), &[]);
     let actor = actor(&machine);
     let ctx = Context::new(&ws, &actor, super::OutputMode::Human);
-    let taking = OwnershipArgs {
-        ids: vec![key.clone()],
-        reason: None,
-        network: NetworkMode::Online,
-        remote: None,
-        asked: "{}".to_owned(),
-        lookup: Lookup::Key,
+    let taking = ClaimNextArgs {
+        ownership: OwnershipArgs {
+            ids: vec![key.clone()],
+            reason: None,
+            network: NetworkMode::Online,
+            remote: None,
+            asked: "{}".to_owned(),
+            lookup: Lookup::Key,
+        },
+        parent: None,
+        filters: FilterArgs::default(),
+        bundle: ContextBundle::IssueOnly,
     };
     claim(&ctx, &taking).expect("a claim");
     let ended = transit(&ctx, Transition::Close, &key, NetworkMode::Online)
@@ -211,10 +216,12 @@ fn a_write_with_nowhere_to_publish_itself_reads_no_state_after_it() {
     let made = made.expect("create --parent");
     assert!(made.held.is_some(), "create --parent handed nothing over");
     let shown = {
-        let st = beadroll_store::view_outline(&ws).expect("the store's state");
-        let named = |issue: &&beadroll_core::state::Issue| issue.title() == "child";
-        let uid = st.issues().find(named).expect("the child").uid();
-        let st = super::texts_in(&ws, st, [uid]).expect("its texts");
+        let (st, uid) = beadroll_store::view_selecting(&ws, |st| {
+            let named = |issue: &&beadroll_core::state::Issue| issue.title() == "child";
+            let uid = st.issues().find(named).expect("the child").uid();
+            Ok::<_, Failure>((uid, vec![uid]))
+        })
+        .expect("its texts");
         let issue = st.issue(uid).expect("the child");
         beadroll_core::json::Value::from(st.detail(issue.hydrated().expect("its texts")))
     };
@@ -278,5 +285,84 @@ fn info_log_and_machines_hand_over_their_state_and_info_tolerates_bad_meta() {
     assert_eq!(
         body.get("last_sync"),
         Some(&beadroll_core::json::Value::Null)
+    );
+}
+
+#[test]
+fn batch_show_fails_fast_without_hydrating_and_preserves_duplicates() {
+    let (sandbox, machine) = tracker();
+    let made = machine
+        .bead(["create", "Stored", "-d", "body in texts file"])
+        .expect("an issue");
+    let valid = OsString::from(made["id"].as_str().expect("a key"));
+    machine.bead(["close", valid.to_str().expect("a key"), "-r", "done"]);
+
+    let counted = [(
+        "BEAD_FAILPOINTS",
+        "projection.read@nth(1000000)=sleep(0);journal.before-read@nth(1000000)=sleep(0)",
+    )];
+    let mut built = (*crate::testing::settings(&machine, &counted)).clone();
+    built.build = Some("test-build".to_owned());
+    let store = machine.store();
+    let id = store
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .expect("a store id");
+    let ws = Workspace::new(
+        std::sync::Arc::new(built),
+        id,
+        None,
+        Some(sandbox.origin().as_os_str().to_owned()),
+        beadroll_store::Configuration::default(),
+    )
+    .expect("the store");
+    let actor = actor(&machine);
+    let ctx = Context::new(&ws, &actor, super::OutputMode::Human);
+
+    let doubled = show(&ctx, &[valid.clone(), valid.clone()], &[], Lookup::Key)
+        .expect("duplicate valid keys succeed");
+    let rows = match doubled.result {
+        Some(beadroll_core::json::Value::Array(rows)) => rows,
+        other => panic!("expected array, got {other:?}"),
+    };
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].get("id"), rows[1].get("id"));
+    assert_eq!(
+        rows[0].get("description").and_then(|v| v.as_str()),
+        Some("body in texts file")
+    );
+
+    let texts = ws.dir.join("projection-texts");
+    assert!(texts.exists(), "projection-texts was cached");
+    std::fs::remove_file(&texts).expect("remove projection-texts");
+
+    let before_proj = ws.settings.failpoints.hits("projection.read");
+    let before_journal = ws.settings.failpoints.hits("journal.before-read");
+    let missing = show(
+        &ctx,
+        &[
+            valid,
+            OsString::from("ex-missing-1"),
+            OsString::from("ex-missing-2"),
+        ],
+        &[],
+        Lookup::Key,
+    )
+    .expect_err("missing target fails");
+    assert_eq!(missing.code, beadroll_core::code::Code::IssueNotFound);
+    assert!(
+        missing.message.contains("ex-missing-1"),
+        "{}",
+        missing.message
+    );
+    assert_eq!(
+        ws.settings.failpoints.hits("projection.read") - before_proj,
+        1,
+        "batch show fell back to full projection instead of failing fast"
+    );
+    assert_eq!(
+        ws.settings.failpoints.hits("journal.before-read") - before_journal,
+        0,
+        "batch show re-read journal segments on a missing target"
     );
 }

@@ -5,13 +5,12 @@ use std::sync::Arc;
 use beadroll_core::json::{Object, Value};
 
 use super::*;
+use crate::failpoint::CrashHooks;
 use crate::fs::{
     FileMode, dir_entries, prepare_atomic, private_dirs, write_atomic, write_atomic_keyed,
     write_atomic_unflushed, write_cache_parts, write_cache_whole,
 };
-use crate::{
-    CrashHooks, Settings, Workspace, append_events, ensure_replica_id, layout, write_attempt_file,
-};
+use crate::{Settings, Workspace, append_events, ensure_replica_id, layout, write_attempt_file};
 
 fn failpoints(spec: &str) -> Failpoints {
     Failpoints::from_env(Some(OsStr::new(spec)), CrashHooks::default()).unwrap()
@@ -74,7 +73,14 @@ fn caches_and_the_journal_memo_never_flush_their_directory() {
 
 fn workspace(home: &Path, spec: &str) -> Workspace {
     let settings = Arc::new(Settings::at_home(home, Some(spec)));
-    Workspace::new(settings, "store", None, None, Object::new()).unwrap()
+    Workspace::new(
+        settings,
+        "store",
+        None,
+        None,
+        crate::Configuration::default(),
+    )
+    .unwrap()
 }
 
 fn event(n: i64) -> Value {
@@ -89,7 +95,14 @@ fn a_segment_is_flushed_into_its_directory_before_its_first_record() {
     let home = tempfile::tempdir().unwrap();
     let mut settings = Settings::at_home(home.path(), Some("dir-flush:.jsonl@always=sleep(0)"));
     settings.rotate_bytes = 1;
-    let ws = Workspace::new(Arc::new(settings), "store", None, None, Object::new()).unwrap();
+    let ws = Workspace::new(
+        Arc::new(settings),
+        "store",
+        None,
+        None,
+        crate::Configuration::default(),
+    )
+    .unwrap();
     append_events(&ws, "0000ab01", [event(1)]).unwrap();
     assert_eq!(ws.settings.failpoints.hits("dir-flush:.jsonl"), 1);
     append_events(&ws, "0000ab01", [event(2)]).unwrap();
@@ -319,4 +332,13 @@ fn a_directory_that_cannot_be_read_is_written_into_unflushed() {
     written.unwrap();
     flushed.unwrap();
     assert_eq!(std::fs::read(&target).unwrap(), b"x\n");
+}
+
+#[test]
+fn parent_of_uses_the_current_directory_only_for_relative_names() {
+    assert_eq!(parent_of(Path::new("projection")), Path::new("."));
+    assert_eq!(parent_of(Path::new("./projection")), Path::new("."));
+    assert_eq!(parent_of(Path::new("a/b")), Path::new("a"));
+    assert_eq!(parent_of(Path::new("/a")), Path::new("/"));
+    assert_eq!(parent_of(Path::new("/")), Path::new("/"));
 }

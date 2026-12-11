@@ -3,6 +3,7 @@ use std::path::Path;
 
 use beadroll_core::history::{self as entries, HistoryEntry};
 use beadroll_core::order::causal_order;
+use beadroll_core::projection::ContentSum;
 
 use crate::{
     Error, FileKey, Workspace,
@@ -11,7 +12,7 @@ use crate::{
     layout,
 };
 
-const MAGIC: &[u8] = b"bead history 2\n";
+const MAGIC: &[u8] = b"bead history 3\n";
 
 pub fn history(ws: &Workspace) -> Result<Vec<HistoryEntry>, Error> {
     let segments = segment_files(ws)?;
@@ -31,11 +32,11 @@ pub fn history(ws: &Workspace) -> Result<Vec<HistoryEntry>, Error> {
     if ws.dir.is_dir()
         && loaded.whole
         && let Some(stamp) = loaded_stamp(ws, &segments, &loaded)
-        && let Some(bytes) = entries::cached(&rows)
     {
+        let bytes = entries::cached(&rows);
         let mut header = MAGIC.to_vec();
-        header.extend_from_slice(&stamp);
-        header.extend_from_slice(&content_sum(&bytes));
+        header.extend_from_slice(stamp.as_bytes());
+        header.extend_from_slice(content_sum(&bytes).as_bytes());
         abandoned::remove(&[&path]);
         let _ = write_cache_parts(&path, &[&header, &bytes], &ws.settings.failpoints);
     }
@@ -58,8 +59,8 @@ fn cached(
         stamp.settled(path, FileKey::of(path)?, written)?;
     }
     let bytes = bytes.strip_prefix(MAGIC)?;
-    let saved: [u8; 16] = bytes.get(..16)?.try_into().ok()?;
-    let sum: [u8; 16] = bytes.get(16..32)?.try_into().ok()?;
+    let saved = ContentSum::from_bytes(bytes.get(..16)?.try_into().ok()?);
+    let sum = ContentSum::from_bytes(bytes.get(16..32)?.try_into().ok()?);
     let data = bytes.get(32..)?;
     if saved != stamp.finish() || sum != content_sum(data) {
         return None;
@@ -74,7 +75,7 @@ fn loaded_stamp(
     ws: &Workspace,
     segments: &[std::path::PathBuf],
     loaded: &Loaded,
-) -> Option<[u8; 16]> {
+) -> Option<ContentSum> {
     let mut stamp = Stamp::new(ws)?;
     for (path, (key, _)) in segments.iter().zip(&loaded.segments) {
         stamp.add(path, (*key)?);
@@ -113,7 +114,7 @@ impl Stamp {
         Some(())
     }
 
-    fn finish(self) -> [u8; 16] {
+    fn finish(self) -> ContentSum {
         content_sum(&self.0)
     }
 }

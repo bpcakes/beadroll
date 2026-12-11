@@ -39,21 +39,13 @@ impl Mode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Settled {
+enum Settled {
     Clear,
     Moved,
     Unresolved,
 }
 
-pub fn settle_pending(
-    lock: &WorkspaceLock<'_>,
-    link: &mut Link<'_>,
-    tip: Option<&str>,
-) -> Result<Settled, Error> {
-    settle_pending_with_state(lock, link, tip, None, None)
-}
-
-fn settle_pending_with_state(
+fn settle_pending(
     lock: &WorkspaceLock<'_>,
     link: &mut Link<'_>,
     tip: Option<&str>,
@@ -78,18 +70,6 @@ fn settle_pending_with_state(
         PushOutcome::Rejected => Ok(Settled::Moved),
         PushOutcome::Uncertain => Ok(Settled::Unresolved),
     }
-}
-
-pub fn coordinated<E: From<Error>>(
-    ws: &Workspace,
-    actor: &Actor,
-    network_mode: NetworkMode,
-    remote: Option<&OsStr>,
-    signature: &str,
-    build: impl FnMut(&mut Tx<'_>, Mode) -> Result<Mode, E>,
-) -> Result<Mode, E> {
-    let receipts = Receipts::Retire;
-    coordinate(ws, actor, network_mode, remote, signature, receipts, build).map(|done| done.mode)
 }
 
 pub fn coordinated_for_answer<E: From<Error>>(
@@ -204,7 +184,7 @@ fn coordinate<E: From<Error>>(
             Ok(RoundOutcome::Done(answer)) => return Ok(answer),
             Ok(RoundOutcome::Recognized(recognized)) => {
                 let validated = recognized.validate().map_err(E::from)?;
-                return locked(ws, || validated.retire(receipts))
+                return locked(ws, || validated.retire())
                     .map(Coordinated::recognized)
                     .map_err(E::from);
             }
@@ -252,9 +232,7 @@ fn settle_before_build(
             note_remote_published(ws, request.remote, &facts.remote_counts);
             drop_confirmed_pending(&facts.confirmed_pending)?;
             let outcome = match request.receipts {
-                Receipts::Retire | Receipts::KeepRecognized => {
-                    RoundOutcome::Done(recovered.retire_without_events(request.receipts)?)
-                }
+                Receipts::KeepRecognized => RoundOutcome::Done(recovered.retire_without_events()?),
                 Receipts::UntilAnswered => RoundOutcome::Recovered(recovered),
             };
             return Ok(BeforeBuild::Done(outcome));
@@ -283,7 +261,7 @@ fn settle_before_build(
             return Err(error);
         }
     };
-    match settle_pending_with_state(lock, link, tip, state, Some(deferred))? {
+    match settle_pending(lock, link, tip, state, Some(deferred))? {
         Settled::Unresolved => return Err(unresolved(link)),
         Settled::Moved => return Ok(BeforeBuild::Done(RoundOutcome::Retry)),
         Settled::Clear => {}

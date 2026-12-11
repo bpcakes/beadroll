@@ -2,7 +2,6 @@ use std::ops::Deref;
 
 use crate::code::Code;
 use crate::id::EventId;
-use crate::json::Object;
 
 use super::State;
 
@@ -25,7 +24,7 @@ impl MissingTexts {
     }
 }
 
-/// ```compile_fail,E0624
+/// ```compile_fail,E0599
 /// use beadroll_core::state::State;
 /// fn export_partial(state: &State) { state.export_records(); }
 /// ```
@@ -35,10 +34,6 @@ pub struct HydratedState<'a>(&'a State);
 impl<'a> HydratedState<'a> {
     pub(crate) fn replayed(state: &'a State) -> Self {
         Self(state)
-    }
-
-    pub fn export_records(self) -> Vec<Object> {
-        self.0.export_records()
     }
 }
 

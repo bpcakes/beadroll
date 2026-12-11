@@ -1,5 +1,4 @@
 use super::*;
-use crate::CrashHooks;
 
 #[test]
 fn an_unreadable_files_error_names_its_path_after_the_strerror() {

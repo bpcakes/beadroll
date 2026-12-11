@@ -10,7 +10,10 @@ use crate::journal::{Event, Journal, Parts, Rest};
 use crate::json::Value;
 use crate::op::Op;
 use crate::order::Order;
-use crate::state::{Integrity, KeySpace, Knowledge, Place, State, actor_label, raise, reached};
+use crate::state::{
+    ChainId, ChainPos, EventIndex, Integrity, KeySpace, Knowledge, Place, State, Target,
+    actor_label, raise, reached,
+};
 use crate::time::event_time;
 
 pub(crate) use apply::Names;
@@ -109,8 +112,6 @@ fn replay_with(
             }
             let at = entry
                 .event
-                .as_deref()
-                .and_then(EventId::parse)
                 .and_then(|id| knowledge.events.get_index_of(&id));
             let Some(at) = at.filter(|at| !inert.contains_key(at)) else {
                 continue;
@@ -173,14 +174,14 @@ fn observe(
 
 #[derive(Default)]
 pub(crate) struct Room {
-    clock: Vec<(u32, u32)>,
-    spare: Vec<(u32, u32)>,
+    clock: Vec<(ChainId, ChainPos)>,
+    spare: Vec<(ChainId, ChainPos)>,
 }
 
 pub(crate) fn observe_one(
     k: &mut Knowledge,
     at: usize,
-    causes: &[u32],
+    causes: &[EventIndex],
     what: &Rest,
     doubled: Contents,
     room: &mut Room,
@@ -197,19 +198,21 @@ pub(crate) fn observe_one(
     ancestry.gather(causes, clock, spare);
     if let Place::Sequenced(chain, number) = ancestry.place(at) {
         let positions = applicable
-            .get(chain as usize)
+            .get(chain.index())
             .map(Vec::as_slice)
             .unwrap_or_default();
         let before = positions.partition_point(|position| *position < number);
-        let predecessor = (before.checked_sub(1))
+        let broke = (before.checked_sub(1))
             .and_then(|before| positions.get(before))
-            .map_or(-1, |position| i64::from(*position));
-        if reached(clock, chain).map_or(-1, i64::from) < predecessor {
-            let name = replicas.get(chain as usize).cloned().unwrap_or_default();
+            .is_some_and(|&predecessor| {
+                reached(clock, chain).is_none_or(|seen| seen < predecessor)
+            });
+        if broke {
+            let name = replicas.get(chain.index()).cloned().unwrap_or_default();
             chain_breaks
                 .entry(name.clone())
                 .or_default()
-                .push(number as usize);
+                .push(number.index());
             ancestry.record(at, clock, causes, replica);
             return (!matches!(what.op, Op::Quarantined | Op::Invalid)).then(|| {
                 format!(
@@ -251,7 +254,7 @@ fn settle_takeovers(
         let Some(takeover) = claiming.takeover_of() else {
             continue;
         };
-        let named = EventId::parse(takeover);
+        let named = takeover.id();
         awaiting |= named.is_some_and(|named| !k.events.contains_key(&named));
         struct PriorClaim<'a> {
             index: usize,
@@ -323,12 +326,12 @@ fn apply_one(
     let Some((&id, trace)) = k.events.get_index(at) else {
         return Ok(());
     };
-    let uid = event.issue.as_deref();
+    let uid = event.issue.as_ref();
     if let Some(reason) = inert {
         if !reason.is_empty() {
-            let issue = uid.map(|uid| st.key_of(uid).to_owned());
+            let issue = uid.map(|to| st.target_key(to).into_owned());
             st.integrity.push(Integrity {
-                event: Some(id.to_string()),
+                event: Some(id),
                 issue,
                 problem: reason.clone(),
                 origin: None,
@@ -357,7 +360,7 @@ fn apply_one(
         what: event,
     };
     let applied = apply::apply_event(st, k, &doing, names, &who, &when, superseded)?;
-    let target = uid.and_then(EventId::parse);
+    let target = uid.and_then(Target::id);
     if let Some(issue) = target
         .filter(|_| applied)
         .and_then(|uid| st.issues.get_mut(&uid))
@@ -382,8 +385,7 @@ fn finish_some(st: &mut State, doing: &[Box<Rest>]) {
     st.settle_awaiting();
     let mut relabelled: Vec<EventId> = (doing.iter())
         .filter(|what| relabels(&what.op))
-        .filter_map(|what| what.issue.as_deref())
-        .filter_map(EventId::parse)
+        .filter_map(|what| what.issue.as_ref().and_then(Target::id))
         .collect();
     relabelled.sort_unstable();
     relabelled.dedup();

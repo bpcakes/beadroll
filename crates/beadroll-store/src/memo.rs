@@ -23,13 +23,14 @@ pub fn memo_path(ws: &Workspace) -> PathBuf {
     ws.dir.join(layout::SYNC_GIT).join(layout::JOURNAL_MEMO)
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct FileKeyParts {
-    pub len: u64,
-    pub modified: i128,
-    pub changed: i128,
-    pub inode: u64,
-    pub device: u64,
+pub(crate) struct FileKeyParts {
+    pub(crate) len: u64,
+    pub(crate) modified: i128,
+    pub(crate) changed: i128,
+    pub(crate) inode: u64,
+    pub(crate) device: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,7 +47,7 @@ impl FileKey {
         FileKey::of_meta(&std::fs::metadata(path).ok()?)
     }
 
-    pub fn of_meta(meta: &std::fs::Metadata) -> Option<FileKey> {
+    pub(crate) fn of_meta(meta: &std::fs::Metadata) -> Option<FileKey> {
         let nanos = |secs: i64, nsecs: i64| i128::from(secs) * 1_000_000_000 + i128::from(nsecs);
         meta.is_file().then(|| FileKey {
             len: meta.len(),
@@ -57,31 +58,28 @@ impl FileKey {
         })
     }
 
-    pub fn len(&self) -> u64 {
+    pub(crate) fn len(&self) -> u64 {
         self.len
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-
-    pub fn written(&self) -> i128 {
+    pub(crate) fn written(&self) -> i128 {
         self.modified
     }
 
-    pub fn settled_before(&self, moment: i128) -> bool {
+    pub(crate) fn settled_before(&self, moment: i128) -> bool {
         self.modified < moment && self.changed < moment
     }
 
-    pub fn same_file(&self, other: &FileKey) -> bool {
+    pub(crate) fn same_file(&self, other: &FileKey) -> bool {
         self.inode == other.inode && self.device == other.device
     }
 
-    pub fn up_to(self, len: u64) -> FileKey {
+    pub(crate) fn up_to(self, len: u64) -> FileKey {
         FileKey { len, ..self }
     }
 
-    pub fn parts(&self) -> FileKeyParts {
+    #[cfg(test)]
+    pub(crate) fn parts(&self) -> FileKeyParts {
         FileKeyParts {
             len: self.len,
             modified: self.modified,
@@ -91,9 +89,9 @@ impl FileKey {
         }
     }
 
-    pub const BYTES: usize = 56;
+    pub(crate) const BYTES: usize = 56;
 
-    pub fn bytes(&self) -> [u8; FileKey::BYTES] {
+    pub(crate) fn bytes(&self) -> [u8; FileKey::BYTES] {
         let mut out = [0; FileKey::BYTES];
         out[..8].copy_from_slice(&self.len.to_le_bytes());
         out[8..24].copy_from_slice(&self.modified.to_le_bytes());
@@ -103,7 +101,7 @@ impl FileKey {
         out
     }
 
-    pub fn from_bytes(bytes: [u8; FileKey::BYTES]) -> FileKey {
+    pub(crate) fn from_bytes(bytes: [u8; FileKey::BYTES]) -> FileKey {
         let eight = |at: usize| {
             let mut part = [0; 8];
             part.copy_from_slice(&bytes[at..at + 8]);
@@ -123,7 +121,8 @@ impl FileKey {
         }
     }
 
-    pub fn from_parts(parts: FileKeyParts) -> FileKey {
+    #[cfg(test)]
+    pub(crate) fn from_parts(parts: FileKeyParts) -> FileKey {
         FileKey {
             len: parts.len,
             modified: parts.modified,

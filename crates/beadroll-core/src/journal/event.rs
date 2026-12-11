@@ -5,6 +5,7 @@ use crate::event::{Data, Envelope, FORMAT};
 use crate::id::EventId;
 use crate::json::{self, Format, Object, Value};
 use crate::op::{IntegerField, Op};
+use crate::state::Target;
 use crate::text::str_of;
 
 use super::JournalOrder;
@@ -25,7 +26,7 @@ struct Read {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Rest {
     pub(crate) op: Op,
-    pub(crate) issue: Option<Arc<str>>,
+    pub(crate) issue: Option<Target>,
     pub(crate) place: Option<Arc<Value>>,
     pub(crate) imported: bool,
     trouble: Option<Box<Trouble>>,
@@ -38,7 +39,7 @@ pub(crate) struct Rest {
 pub(crate) struct Source {
     pub(crate) replica: Arc<str>,
     pub(crate) origin: Arc<str>,
-    pub(crate) sequenced: bool,
+    pub(crate) order: JournalOrder,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -57,7 +58,7 @@ static TAKEN: LazyLock<Rest> = LazyLock::new(|| Rest {
     source: Arc::new(Source {
         replica: Arc::from(""),
         origin: Arc::from(""),
-        sequenced: false,
+        order: JournalOrder::Attempt,
     }),
     counter: 0,
 });
@@ -198,7 +199,7 @@ impl Event {
         let rest = Rest {
             imported: data.get("imported").is_some_and(Value::truthy),
             op: Op::read(&op, data),
-            issue: issue.as_deref().map(|issue| shared.text(issue)),
+            issue: issue.map(Target::from_string),
             place: place.as_ref().map(|place| shared.value(place)),
             trouble: trouble.map(|problem| Box::new(problem.report())),
             digest,
@@ -233,7 +234,7 @@ impl Event {
         placement: &Event,
         op: Op,
         deps: Box<[EventId]>,
-        issue: Option<Arc<str>>,
+        issue: Option<Target>,
     ) -> Event {
         let found = placement.rest();
         let source = Arc::clone(&found.source);
@@ -279,7 +280,7 @@ impl Event {
         &self.rest().op
     }
 
-    pub fn op_name(&self) -> &str {
+    pub(crate) fn op_name(&self) -> &str {
         self.op().name()
     }
 
@@ -287,8 +288,8 @@ impl Event {
         &self.0.replica
     }
 
-    pub fn issue(&self) -> Option<&str> {
-        self.rest().issue.as_deref()
+    pub fn issue(&self) -> Option<&Target> {
+        self.rest().issue.as_ref()
     }
 
     pub fn actor(&self) -> Option<&Value> {
@@ -307,7 +308,8 @@ impl Event {
         self.rest().place.as_deref()
     }
 
-    pub fn imported(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn imported(&self) -> bool {
         self.rest().imported
     }
 

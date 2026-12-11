@@ -1,9 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock};
 
-use super::claim::{Claim, Ended, EndedClaim, LostClaim, Provisional, Stale, Unconfirmed};
-use super::edges::{DepTags, Deps};
-use super::small::{IdMap, IdSet, VecMap};
+use super::claim::{
+    ActiveHolder, Claim, ClaimKind, Ended, EndedClaim, LostClaim, Provisional, Stale, Unconfirmed,
+    place_branch,
+};
+use super::dangling::DanglingList;
+use super::edges::{DepTags, Deps, Target};
+use super::register::{Registers, StatusEntry};
+use super::small::{IdSet, VecMap};
 use super::texts::{Texts, is_text};
 use crate::event::Field;
 use crate::id::EventId;
@@ -17,14 +22,14 @@ pub struct Issue {
     pub(crate) uid: EventId,
     pub(crate) key: String,
     pub(crate) stamps: Stamps,
-    pub(crate) reg: VecMap<Field, IdMap<Value>>,
+    pub(crate) reg: Registers,
     pub(crate) label_tags: VecMap<String, IdSet>,
     pub(crate) dep_tags: DepTags,
     pub(crate) labels: BTreeSet<String>,
     pub(crate) comments: Vec<Comment>,
     pub(crate) extra: Option<Box<Object>>,
-    pub(crate) dangling: Vec<Value>,
-    pub(crate) retracted: BTreeMap<(String, Option<String>), IdSet>,
+    pub(crate) dangling: DanglingList,
+    pub(crate) retracted: BTreeMap<(Target, Option<String>), IdSet>,
     pub(crate) claim: Option<Box<Claim>>,
     pub(crate) claim_generation: Int,
     pub(crate) claim_history: Vec<EndedClaim>,
@@ -110,13 +115,20 @@ impl Issue {
             Field::CreatedAt => return Some(&self.stamps.created_at),
             Field::CreatedBy => return Some(&self.stamps.created_by),
             Field::UpdatedAt => return Some(&self.stamps.updated_at),
-            Field::Status => return self.status_member("status"),
-            Field::ClosedAt | Field::CloseReason if !self.stamps.own(field) => {
-                return self.status_member(field.name());
+            Field::Status => return self.last_status().map(|entry| &entry.status),
+            Field::ClosedAt if !self.stamps.own(field) => {
+                return self
+                    .last_status()
+                    .and_then(|entry| entry.closed_at.as_ref());
+            }
+            Field::CloseReason if !self.stamps.own(field) => {
+                return self
+                    .last_status()
+                    .and_then(|entry| entry.close_reason.as_ref());
             }
             _ => {}
         }
-        let Some(register) = self.reg.get(&field) else {
+        let Some(register) = self.reg.values(field) else {
             return default(field);
         };
         let (id, value) = register.last()?;
@@ -124,8 +136,8 @@ impl Issue {
         (*value != Value::Null || created).then_some(value)
     }
 
-    fn status_member(&self, name: &str) -> Option<&Value> {
-        self.reg.get(&Field::Status)?.last()?.1.get(name)
+    fn last_status(&self) -> Option<&StatusEntry> {
+        self.reg.status()?.last().map(|(_, entry)| entry)
     }
 
     pub(crate) fn get(&self, field: Field) -> Option<&Value> {
@@ -154,7 +166,7 @@ impl Issue {
             .unwrap_or_else(|| IntegerField::from(2))
     }
 
-    pub(crate) fn registers(&self) -> &VecMap<Field, IdMap<Value>> {
+    pub(crate) fn registers(&self) -> &Registers {
         &self.reg
     }
 
@@ -162,21 +174,17 @@ impl Issue {
         &self.labels
     }
 
-    pub fn label_tags(&self) -> &VecMap<String, IdSet> {
-        &self.label_tags
-    }
-
     pub fn deps(&self) -> Deps<'_> {
-        tally(Work::Edge, self.dep_tags.len());
-        Deps(&self.dep_tags)
+        Deps(self.dependency_tags())
     }
 
-    pub fn dep_tags(&self) -> &DepTags {
+    pub(super) fn dependency_tags(&self) -> &DepTags {
         tally(Work::Edge, self.dep_tags.len());
         &self.dep_tags
     }
 
-    pub fn retracted(&self) -> &BTreeMap<(String, Option<String>), IdSet> {
+    #[cfg(test)]
+    pub(crate) fn retracted(&self) -> &BTreeMap<(Target, Option<String>), IdSet> {
         &self.retracted
     }
 
@@ -192,7 +200,7 @@ impl Issue {
         self.extra.get_or_insert_with(Box::default)
     }
 
-    pub fn dangling(&self) -> &[Value] {
+    pub fn dangling(&self) -> &DanglingList {
         &self.dangling
     }
 
@@ -217,6 +225,28 @@ impl Issue {
 
     pub fn provisional_claims(&self) -> &[Provisional] {
         &self.provisional_claims
+    }
+
+    pub fn is_held(&self) -> bool {
+        self.claim.is_some() || !self.provisional_claims.is_empty()
+    }
+
+    pub fn active_holders(&self) -> impl Iterator<Item = ActiveHolder<'_>> {
+        let confirmed = self.claim.as_deref().map(|held| ActiveHolder {
+            owner: &held.owner,
+            where_: held.where_.as_deref(),
+            kind: ClaimKind::Confirmed,
+        });
+        let provisional = self.provisional_claims.iter().map(|held| ActiveHolder {
+            owner: &held.owner,
+            where_: held.where_.as_deref(),
+            kind: ClaimKind::Provisional,
+        });
+        confirmed.into_iter().chain(provisional)
+    }
+
+    pub fn where_branch(&self) -> Option<String> {
+        place_branch(self.where_.as_deref())
     }
 
     pub(crate) fn lost_claims(&self) -> &[LostClaim] {
@@ -261,7 +291,7 @@ impl Issue {
         &self.origin.machine
     }
 
-    pub fn origin(&self) -> Object {
+    pub(crate) fn origin(&self) -> Object {
         let Origin {
             machine,
             actor,
@@ -326,14 +356,14 @@ impl Comment {
         }
     }
 
-    pub fn writer(&self) -> Option<&Arc<str>> {
+    pub(crate) fn writer(&self) -> Option<&Arc<str>> {
         match self {
             Comment::Native { author, by, .. } => Some(by.as_ref().unwrap_or(author)),
             Comment::Imported(_) => None,
         }
     }
 
-    pub fn uid(&self) -> Option<EventId> {
+    pub(crate) fn uid(&self) -> Option<EventId> {
         match self {
             Comment::Native { uid, .. } => Some(*uid),
             Comment::Imported(_) => None,

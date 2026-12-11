@@ -1,6 +1,6 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use beadroll_core::json::{Object, Value};
+use beadroll_store::Configuration;
 use beadroll_sync::NetworkMode;
 use beadroll_test_support::Gate;
 
@@ -22,7 +22,7 @@ fn with_nowhere_to_publish_what_the_write_held_is_handed_back() {
     assert_eq!(freed.load(Ordering::SeqCst), 0, "handed back whole");
     drop(held);
     let (_bare, alone) = tracker_without_remote();
-    let ws = without_origin(&alone, Object::new());
+    let ws = without_origin(&alone, Configuration::default());
     let (held, freed) = probe();
     let Published::Unsent {
         held,
@@ -40,12 +40,10 @@ fn a_remote_that_cannot_be_chosen_hands_it_back_and_says_why() {
     let (sandbox, machine) = tracker();
     let other = sandbox.bare("other.git");
     machine.bead(["sync", "--remote", other.to_str().expect("a path")]);
-    let mut config = Object::new();
     let elsewhere = sandbox.root().join("elsewhere.git");
-    config.insert(
-        "remote".into(),
-        Value::from(elsewhere.to_str().expect("a path")),
-    );
+    let config = Configuration::default()
+        .with_remote(elsewhere.to_str().expect("a path"))
+        .unwrap();
     let ws = without_origin(&machine, config);
     let (held, freed) = probe();
     let Published::Unsent {

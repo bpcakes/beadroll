@@ -1,10 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::id::EventId;
-use crate::json::Value;
 use crate::work::{Work, tally};
 
-use super::Issue;
+use super::{Dangling, Issue};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct AwaitedEntry {
@@ -28,13 +27,9 @@ pub(crate) struct Awaiting {
     unsettled: Vec<EventId>,
 }
 
-pub(crate) fn named(dep: &Value) -> Option<&str> {
+pub(crate) fn named(dep: &Dangling) -> &str {
     tally(Work::Waiting, 1);
-    dep.get("depends_on_id").and_then(Value::as_str)
-}
-
-fn taken(dep: &Value) -> bool {
-    matches!(dep, Value::Null)
+    dep.depends_on_id()
 }
 
 fn place(numbers: &BTreeMap<EventId, Vec<usize>>, uid: EventId, number: usize) -> Option<usize> {
@@ -55,13 +50,11 @@ impl Awaiting {
             return;
         }
         for (number, dep) in issue.dangling.iter().enumerate() {
-            if let Some(key) = named(dep) {
-                self.entries.insert(AwaitedEntry {
-                    key: key.to_owned(),
-                    uid: issue.uid,
-                    number,
-                });
-            }
+            self.entries.insert(AwaitedEntry {
+                key: named(dep).to_owned(),
+                uid: issue.uid,
+                number,
+            });
         }
         (self.numbers).insert(issue.uid, (0..issue.dangling.len()).collect());
     }
@@ -116,7 +109,7 @@ impl Awaiting {
         &mut self,
         issue: &mut Issue,
         key: &str,
-        chosen: impl Fn(&Value) -> bool,
+        chosen: impl Fn(&Dangling) -> bool,
     ) {
         let Awaiting {
             entries, numbers, ..
@@ -133,7 +126,7 @@ impl Awaiting {
         let retracted: Vec<usize> = (entries.extract_if(range, |entry| {
             tally(Work::Waiting, 1);
             (place(numbers, entry.uid, entry.number))
-                .and_then(|at| issue.dangling.get(at))
+                .and_then(|at| issue.dangling.slot(at))
                 .is_some_and(&chosen)
         }))
         .map(|entry| entry.number)
@@ -143,11 +136,11 @@ impl Awaiting {
         }
     }
 
-    pub(crate) fn take(&mut self, issue: &mut Issue, number: usize) -> Option<Value> {
+    pub(crate) fn take(&mut self, issue: &mut Issue, number: usize) -> Option<Dangling> {
         let at = place(&self.numbers, issue.uid, number)?;
-        let slot = issue.dangling.get_mut(at).filter(|dep| !taken(dep))?;
+        let dep = issue.dangling.take_slot(at)?;
         self.unsettled.push(issue.uid);
-        Some(std::mem::replace(slot, Value::Null))
+        Some(dep)
     }
 
     pub(crate) fn settle(&mut self, issues: &mut super::Issues) {
@@ -158,11 +151,11 @@ impl Awaiting {
             let Some(issue) = issues.get_mut(&uid) else {
                 continue;
             };
-            tally(Work::Waiting, issue.dangling.len());
+            tally(Work::Waiting, issue.dangling.slot_count());
             if let Some(numbers) = self.numbers.get_mut(&uid) {
                 let mut at = 0;
                 numbers.retain(|_| {
-                    let kept = issue.dangling.get(at).is_some_and(|dep| !taken(dep));
+                    let kept = issue.dangling.slot(at).is_some();
                     at += 1;
                     kept
                 });
@@ -170,7 +163,7 @@ impl Awaiting {
                     self.numbers.remove(&uid);
                 }
             }
-            issue.dangling.retain(|dep| !taken(dep));
+            issue.dangling.compact();
         }
     }
 
@@ -184,8 +177,8 @@ impl Awaiting {
                 let at = place(&self.numbers, entry.uid, entry.number).filter(|at| {
                     let dep = issues
                         .get(&entry.uid)
-                        .and_then(|issue| issue.dangling.get(*at));
-                    dep.and_then(named) == Some(entry.key.as_str())
+                        .and_then(|issue| issue.dangling.slot(*at));
+                    dep.map(named) == Some(entry.key.as_str())
                 });
                 ListedAwaited {
                     key: entry.key.clone(),

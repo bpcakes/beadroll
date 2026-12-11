@@ -1,3 +1,4 @@
+use beadroll_core::journal::JournalOrder;
 use beadroll_core::json::Value;
 use beadroll_core::projection::Record;
 use beadroll_store::{Workspace, append_events};
@@ -39,7 +40,7 @@ impl PreparedWrite<'_> {
         self.emitted
             .as_slice()
             .iter()
-            .any(|record| record.sequenced)
+            .any(|record| record.order == JournalOrder::Sequenced)
             || !self.ownership.is_empty()
     }
 
@@ -48,10 +49,10 @@ impl PreparedWrite<'_> {
             .emitted
             .as_slice()
             .iter()
-            .any(|record| record.sequenced);
+            .any(|record| record.order == JournalOrder::Sequenced);
         if sequenced {
             let pending = (&mut self.emitted)
-                .filter(|record| record.sequenced)
+                .filter(|record| record.order == JournalOrder::Sequenced)
                 .map(|record| record.value);
             append_events(ws, &self.replica, pending)?;
         }

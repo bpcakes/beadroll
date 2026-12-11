@@ -1,5 +1,6 @@
 use super::*;
 use crate::projection::{extend_projection, save, texts_path};
+use beadroll_core::journal::JournalOrder;
 use beadroll_core::projection::{Extended, Record};
 use beadroll_core::state::Texts;
 
@@ -36,7 +37,7 @@ fn failed_projection_writes_leave_new_texts_unacknowledged_for_retry() {
                 value: update.clone(),
                 replica: HERE.into(),
                 origin: "test".into(),
-                sequenced: true,
+                order: JournalOrder::Sequenced,
             })
             .collect(),
         )
@@ -122,7 +123,7 @@ fn a_missing_or_replaced_text_file_declines_the_prepared_batch() {
                     value: update.clone(),
                     replica: HERE.into(),
                     origin: "test".into(),
-                    sequenced: true,
+                    order: JournalOrder::Sequenced,
                 }]
             )
             .unwrap(),

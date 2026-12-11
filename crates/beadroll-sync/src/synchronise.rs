@@ -37,7 +37,7 @@ pub const ROUNDS: u32 = 24;
 
 const LONGEST_PAUSE: f64 = 2.0;
 
-pub fn pause(attempt: u32, failpoints: &Failpoints) {
+pub(crate) fn pause(attempt: u32, failpoints: &Failpoints) {
     if attempt >= ROUNDS {
         return;
     }
@@ -64,7 +64,7 @@ pub(crate) fn conflict_detail(link: &Link<'_>) -> String {
     }
 }
 
-pub fn refused(link: &Link<'_>) -> Error {
+pub(crate) fn refused(link: &Link<'_>) -> Error {
     Error::RemoteRefused(format!(
         "the remote refuses bead's update of {}; nothing was lost, and retrying will not help \
          until the remote allows it: {}",
@@ -98,30 +98,24 @@ pub struct Synced {
     pub integrity: usize,
 }
 
-impl Synced {
-    pub fn into_value(self) -> Value {
-        Fields::new()
-            .with("pulled", self.pulled)
-            .with("pushed", self.pushed)
-            .with("attempts", i64::from(self.attempts))
-            .with("tip", self.tip)
-            .with("remote", self.remote.to_string_lossy().into_owned())
-            .with("ref", self.ref_name)
-            .with_some("sync_repo_rebuilt", self.sync_repo_rebuilt)
-            .with_some("repacked", self.repacked.then_some(true))
-            .with("issues", self.issues as i64)
-            .with("renamed", self.renamed)
-            .with("forked_journals", self.forked_journals)
-            .with("confirmed", self.confirmed)
-            .with("waiting_events", self.waiting_events as i64)
-            .with("integrity", self.integrity as i64)
-            .into_value()
-    }
-}
-
 impl From<Synced> for Value {
     fn from(synced: Synced) -> Value {
-        synced.into_value()
+        Fields::new()
+            .with("pulled", synced.pulled)
+            .with("pushed", synced.pushed)
+            .with("attempts", i64::from(synced.attempts))
+            .with("tip", synced.tip)
+            .with("remote", synced.remote.to_string_lossy().into_owned())
+            .with("ref", synced.ref_name)
+            .with_some("sync_repo_rebuilt", synced.sync_repo_rebuilt)
+            .with_some("repacked", synced.repacked.then_some(true))
+            .with("issues", synced.issues as i64)
+            .with("renamed", synced.renamed)
+            .with("forked_journals", synced.forked_journals)
+            .with("confirmed", synced.confirmed)
+            .with("waiting_events", synced.waiting_events as i64)
+            .with("integrity", synced.integrity as i64)
+            .into_value()
     }
 }
 
@@ -234,7 +228,7 @@ fn nothing_published(ws: &Workspace, remote: &Endpoint) -> Error {
     Error::NotInitialized(message)
 }
 
-pub fn adopt_published(
+fn adopt_published(
     ws: &Workspace,
     remote: &Endpoint,
     error: &Error,

@@ -1,13 +1,11 @@
 # bead's nightly checks: the tests under the oldest git bead supports, 2.40, built from source,
-# beside the newer git every push already tests with (V8_Python312's replacement); a coverage
-# report of the suites, the slow ones included, kept as an artifact (roll-k2wy.14.5); the slow
-# suites, the stress models, the full ownership sweep, and the growth guards only time can keep,
-# timed in release (X15); and the fuzz targets of fuzz/, each for a time budget on the corpus
-# earlier nights grew and seeds of what bead writes in scratch stores, a crash failing the job and
-# kept as an artifact.
-# Until the cutover the tests also ran here against Python's launcher, and the first stress model
-# on a fleet that alternated the two implementations. Nothing here touches a real store or a real
-# remote: every test builds its own repositories and bare remotes in a temporary directory.
+# beside the newer git every push already tests with; a coverage report of the suites, the slow
+# ones included, kept as an artifact; the slow suites, the stress models, the full ownership
+# sweep, and the growth guards only time can keep, timed in release; and the fuzz targets of
+# fuzz/, each for a time budget on the corpus earlier nights grew and seeds of what bead writes in
+# scratch stores, a crash failing the job and kept as an artifact.
+# Nothing here touches a real store or a real remote: every test builds its own repositories and
+# bare remotes in a temporary directory.
 name: rust-nightly
 
 on:

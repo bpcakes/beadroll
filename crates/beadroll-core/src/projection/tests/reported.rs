@@ -122,7 +122,7 @@ fn a_takeover_of_an_id_no_event_has_keeps_the_projection_from_extending() {
         let entry = state
             .integrity()
             .iter()
-            .find(|entry| entry.event == Some(id(4)));
+            .find(|entry| entry.event == crate::id::EventId::parse(&id(4)));
         entry.map(|entry| entry.problem.clone())
     };
     let mut held = base();

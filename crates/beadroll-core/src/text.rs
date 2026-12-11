@@ -1,7 +1,7 @@
 mod number;
 mod printable;
 
-pub use number::{is_digits, parse_float, parse_integer};
+pub use number::{parse_float, parse_integer};
 
 use std::fmt::Write as _;
 
@@ -26,7 +26,7 @@ pub fn repr_str(text: &str) -> String {
     repr_units(text.chars().map(Ok))
 }
 
-pub fn surrogateescaped(data: &[u8]) -> Vec<Result<char, u8>> {
+pub(crate) fn surrogateescaped(data: &[u8]) -> Vec<Result<char, u8>> {
     let mut units = Vec::with_capacity(data.len());
     let mut rest = data;
     while !rest.is_empty() {
@@ -218,7 +218,7 @@ pub fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\"'\"'"))
 }
 
-pub fn b36(bytes: &[u8]) -> String {
+pub(crate) fn b36(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
     let mut number: Vec<u8> = bytes.iter().copied().skip_while(|b| *b == 0).collect();
     let mut out = String::new();

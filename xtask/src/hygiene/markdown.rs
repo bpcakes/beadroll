@@ -23,10 +23,8 @@ fn retired_citations(name: &str, text: &str, retired: &Regex) -> Vec<String> {
     (text.lines().enumerate())
         .filter_map(|(index, line)| {
             let found = retired.find(line)?;
-            if line.contains("git show ") {
-                return None;
-            }
-            Some(format!("{name}:{}: {}", index + 1, found.as_str()))
+            (!line.contains("git show "))
+                .then(|| format!("{name}:{}: {}", index + 1, found.as_str()))
         })
         .collect()
 }
@@ -53,25 +51,17 @@ fn only_the_consolidated_markdown_files_exist() {
 
 #[test]
 fn tracked_files_do_not_cite_retired_markdown_docs() {
-    let root = workspace::root();
+    let names = super::tracked(&[], "README.md");
+    let files = super::read_utf8_files(
+        &workspace::root(),
+        names.iter().map(String::as_str),
+        &[".png", ".jsonl"],
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
     let retired = retired_doc_pattern();
-    let mut found = Vec::new();
-    for name in super::tracked(&[], "README.md") {
-        let skipped = [".png", ".jsonl"]
-            .iter()
-            .any(|suffix| name.ends_with(suffix));
-        let path = root.join(&name);
-        if !path.is_file() || skipped {
-            continue;
-        }
-        let Ok(bytes) = std::fs::read(&path) else {
-            continue;
-        };
-        let Ok(text) = String::from_utf8(bytes) else {
-            continue;
-        };
-        found.extend(retired_citations(&name, &text, &retired));
-    }
+    let found: Vec<String> = (files.iter())
+        .flat_map(|(name, text)| retired_citations(name, text, &retired))
+        .collect();
     assert!(
         found.is_empty(),
         "stale references to retired markdown files:\n{}",
@@ -81,28 +71,22 @@ fn tracked_files_do_not_cite_retired_markdown_docs() {
 
 #[test]
 fn markdown_guards_catch_sprawl_and_stale_citations() {
-    let md = "md";
-    let docs = "docs";
+    let (md, docs) = ("md", "docs");
     let nested = format!("crates/beadroll-core/AGENTS.{md}");
     let extra_doc = format!("{docs}/NEW.{md}");
     assert_eq!(
         unexpected_markdown(["AGENTS.md", nested.as_str(), extra_doc.as_str()]),
         [nested, extra_doc]
     );
-    let retired = retired_doc_pattern();
     let sample = format!(
-        "see {}.{}
-and crates/beadroll/AGENTS.{}
-and {}/reviews/old.{}
-keep AGENTS.{}
-git show 5a6ea8d:{}/RUST-PORT.{}
-",
-        "REVIEWING", md, md, docs, md, md, docs, md
+        "see {}.{md}\nand crates/beadroll/AGENTS.{md}\nand {docs}/reviews/old.{md}\n\
+         keep AGENTS.{md}\ngit show 5a6ea8d:{docs}/RUST-PORT.{md}\n",
+        "REVIEWING"
     );
     assert_eq!(
-        retired_citations("x.rs", &sample, &retired),
+        retired_citations("x.rs", &sample, &retired_doc_pattern()),
         [
-            format!("x.rs:1: {}.{}", "REVIEWING", md),
+            format!("x.rs:1: {}.{md}", "REVIEWING"),
             format!("x.rs:2: beadroll/AGENTS.{md}"),
             format!("x.rs:3: {docs}/reviews/old.{md}"),
         ]

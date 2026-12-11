@@ -14,10 +14,10 @@ use indexmap::IndexMap;
 
 use crate::event::Envelope;
 use crate::id::EventId;
-use crate::json::{self, Format, Value};
+use crate::json::Value;
 use crate::op::Op;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum JournalOrder {
     Attempt,
     Sequenced,
@@ -33,13 +33,13 @@ pub use settled::SettledJournal;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Problem {
-    pub event: Option<String>,
+    pub event: Option<EventId>,
     pub origin: String,
     pub problem: String,
 }
 
 impl Problem {
-    fn new(event: Option<String>, origin: String, problem: impl Into<String>) -> Problem {
+    fn new(event: Option<EventId>, origin: String, problem: impl Into<String>) -> Problem {
         Problem {
             event,
             origin,
@@ -163,18 +163,17 @@ impl Journal {
     }
 
     fn source(&mut self, replica: &str, origin: &str, order: JournalOrder) -> Arc<Source> {
-        let sequenced = order == JournalOrder::Sequenced;
         if let Some(last) = &self.last_source
             && *last.replica == *replica
             && *last.origin == *origin
-            && last.sequenced == sequenced
+            && last.order == order
         {
             return Arc::clone(last);
         }
         let source = Arc::new(Source {
             replica: self.shared.text(replica),
             origin: self.shared.text(origin),
-            sequenced,
+            order,
         });
         self.last_source = Some(Arc::clone(&source));
         source
@@ -183,7 +182,7 @@ impl Journal {
     fn install(&mut self, event: Event) {
         let id = event.id();
         let source = Arc::clone(event.source());
-        if source.sequenced {
+        if source.order == JournalOrder::Sequenced {
             match self.order.get_mut(&*source.replica) {
                 Some(ids) => ids.push(id),
                 None => {
@@ -248,17 +247,14 @@ impl Journal {
                 } else {
                     Box::default()
                 };
-                let issue = placement.issue().map(|issue| self.shared.text(issue));
+                let issue = placement.issue().cloned();
                 let stand_in = Event::stand_in(placement, Op::Quarantined, trusted, issue);
                 self.install(stand_in);
                 continue;
             }
             if let Some(problem) = placement.problem() {
-                self.invalid.push(Problem::new(
-                    Some(id.to_string()),
-                    origin.to_string(),
-                    problem,
-                ));
+                self.invalid
+                    .push(Problem::new(Some(id), origin.to_string(), problem));
                 let stand_in =
                     Event::stand_in(placement, Op::Invalid, placement.deps().into(), None);
                 self.install(stand_in);
@@ -270,11 +266,8 @@ impl Journal {
                 let problem = format!(
                     "written by machine {writer} but found only in machine {replica}'s journal"
                 );
-                self.invalid.push(Problem::new(
-                    Some(id.to_string()),
-                    origin.to_string(),
-                    problem,
-                ));
+                self.invalid
+                    .push(Problem::new(Some(id), origin.to_string(), problem));
                 self.unplaced.insert(id, placement.clone());
                 continue;
             }
@@ -338,18 +331,14 @@ impl Journal {
         self.order.retain(|_, chain| !chain.is_empty());
         self.quarantined.retain(|id, _| keep.contains_key(id));
         self.unplaced.retain(|id, _| keep.contains_key(id));
-        self.invalid.retain(|entry| {
-            entry
-                .event
-                .as_deref()
-                .and_then(EventId::parse)
-                .is_some_and(|id| keep.contains_key(&id))
-        });
+        self.invalid
+            .retain(|entry| entry.event.is_some_and(|id| keep.contains_key(&id)));
         self.raw.retain(|event| keep.contains_key(&event.id()));
         Some(self)
     }
 
-    pub fn heads(&mut self) -> Vec<EventId> {
+    #[cfg(test)]
+    pub(crate) fn heads(&mut self) -> Vec<EventId> {
         self.settle();
         self.frontier()
     }
@@ -395,11 +384,14 @@ impl Journal {
         &self.raw
     }
 
-    pub fn is_settled(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn is_settled(&self) -> bool {
         self.settled
     }
 }
 
-pub fn canonical(event: &Value) -> String {
-    json::write(event, Format::CANONICAL).unwrap_or_else(|_| format!("{event:?}"))
+#[cfg(test)]
+pub(crate) fn canonical(event: &Value) -> String {
+    crate::json::write(event, crate::json::Format::CANONICAL)
+        .unwrap_or_else(|_| format!("{event:?}"))
 }

@@ -1,35 +1,8 @@
-use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::os::unix::ffi::OsStringExt as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use beadroll_test_support::{Run, Sandbox, executable, json, parse_json};
-
-fn scrubbed() -> BTreeMap<OsString, OsString> {
-    std::env::vars_os()
-        .filter(|(key, _)| {
-            let key = key.as_encoded_bytes();
-            !["BEAD_", "CLAUDE", "CODEX", "CURSOR", "ANTIGRAVITY", "GIT_"]
-                .iter()
-                .any(|prefix| key.starts_with(prefix.as_bytes()))
-        })
-        .collect()
-}
-
-fn python() -> Option<PathBuf> {
-    let output = Command::new("python3")
-        .args(["-I", "-c", "import sys; print(sys.executable)"])
-        .output()
-        .ok()
-        .filter(|output| output.status.success())?;
-    let mut executable = output.stdout;
-    if executable.pop() != Some(b'\n') || executable.is_empty() {
-        return None;
-    }
-    Some(PathBuf::from(OsString::from_vec(executable)))
-}
 
 fn which(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
@@ -48,24 +21,16 @@ fn info_with_sessions(
     path: &OsStr,
     sessions: &[(&str, &str)],
 ) -> Run {
-    let mut command = Command::new(sandbox.bead());
-    command
-        .args(["info", "--json"])
-        .current_dir(root)
-        .env_clear()
-        .envs(scrubbed())
+    let mut command = sandbox
+        .cmd(["info", "--json"])
+        .cwd(root)
         .env("BEAD_HOME", root.join("home"))
         .env("BEAD_WORKSPACE", "audit-identity")
         .env("PATH", path);
-    for (key, value) in sessions {
-        command.env(key, value);
+    for &(key, value) in sessions {
+        command = command.env(key, value);
     }
-    let output = command.output().unwrap();
-    Run {
-        status: output.status,
-        stdout: String::from_utf8(output.stdout).unwrap(),
-        stderr: String::from_utf8(output.stderr).unwrap(),
-    }
+    command.run()
 }
 
 fn nested_info(sandbox: &Sandbox, root: &Path, path: &OsStr) -> Run {
@@ -194,9 +159,6 @@ fn missing_ps_does_not_crash_nested_actor_detection() {
     let root = sandbox.root().join("identity-nops");
     let bin_dir = root.join("bin");
     std::fs::create_dir_all(&bin_dir).unwrap();
-    if let Some(python) = python() {
-        std::os::unix::fs::symlink(python, bin_dir.join("python3")).unwrap();
-    }
     let git = which("git").expect("git on the test's PATH");
     std::os::unix::fs::symlink(git, bin_dir.join("git")).unwrap();
     let p = nested_info(&sandbox, &root, bin_dir.as_os_str());

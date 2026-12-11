@@ -26,6 +26,8 @@ use beadroll_core::json::{self, Value};
 use beadroll_git::IoError;
 
 use crate::error::Error;
+#[cfg(test)]
+use crate::failpoint::CrashHooks;
 use crate::failpoint::Failpoints;
 use crate::memo::FileKey;
 
@@ -177,7 +179,7 @@ fn temporary(path: &Path) -> PathBuf {
     path.with_file_name(OsStr::from_bytes(&raw))
 }
 
-pub fn fsync(file: &File, path: &Path) -> Result<(), IoError> {
+pub(crate) fn fsync(file: &File, path: &Path) -> Result<(), IoError> {
     // Uses fsync(2), not F_FULLFSYNC.
     rustix::fs::fsync(file).map_err(|e| IoError::at(&io::Error::from(e), path))
 }
@@ -246,7 +248,7 @@ fn read_up_to(from: impl Read, len: u64) -> io::Result<Vec<u8>> {
     Ok(data)
 }
 
-pub(crate) fn content_sum(bytes: &[u8]) -> [u8; 16] {
+pub(crate) fn content_sum(bytes: &[u8]) -> beadroll_core::projection::ContentSum {
     beadroll_core::projection::sum(bytes)
 }
 
@@ -291,11 +293,11 @@ pub fn json_text(data: &[u8]) -> Result<Value, String> {
         .map_err(|error| error.to_string())
 }
 
-pub fn os_error_str(error: &io::Error, path: &Path) -> String {
+fn os_error_str(error: &io::Error, path: &Path) -> String {
     format!("{}: {}", beadroll_git::strerror(error), path.display())
 }
 
-pub fn utf8_error(data: &[u8], error: &std::str::Utf8Error) -> String {
+fn utf8_error(data: &[u8], error: &std::str::Utf8Error) -> String {
     let start = error.valid_up_to();
     let (end, reason) = match error.error_len() {
         None => (data.len(), "unexpected end of data"),

@@ -5,6 +5,7 @@ use crate::id::EventId;
 use crate::json::{Int, Object, Value, member};
 use crate::key::number_too_long;
 use crate::op::{IntegerField, OpName};
+use crate::state::Dangling;
 use crate::text::repr_str;
 
 pub(crate) use envelope::{Data, Envelope};
@@ -42,6 +43,10 @@ pub const BLOCKS: &str = "blocks";
 pub const PARENT_CHILD: &str = "parent-child";
 
 pub const MAX_NESTING: usize = 100;
+
+pub const ESTIMATE_MIN: i64 = 0;
+
+pub const ESTIMATE_MAX: i64 = 2_147_483_647;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FieldType {
@@ -89,7 +94,7 @@ impl Field {
         Field::CreatedBy,
     ];
 
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             Field::Title => "title",
             Field::Description => "description",
@@ -121,12 +126,18 @@ impl Field {
         }
     }
 
-    pub fn index(self) -> usize {
+    pub(crate) fn index(self) -> usize {
         self as usize
     }
 
-    pub fn bookkeeping(self) -> bool {
+    pub(crate) fn bookkeeping(self) -> bool {
         matches!(self, Field::CreatedAt | Field::UpdatedAt | Field::CreatedBy)
+    }
+}
+
+impl std::fmt::Display for Field {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
     }
 }
 
@@ -333,13 +344,7 @@ fn create_problem(data: Option<&Object>, strings: &dyn Fn(&str) -> bool) -> Opti
     }
     let dangling_valid = match get("dangling") {
         None => true,
-        Some(Value::Array(items)) => items.iter().all(|item| {
-            let Value::Object(dep) = item else {
-                return false;
-            };
-            matches!(dep.get("depends_on_id"), Some(Value::Str(target)) if !target.is_empty())
-                && str_or_none(dep.get("type"))
-        }),
+        Some(Value::Array(items)) => items.iter().all(Dangling::valid_value),
         Some(_) => false,
     };
     if !dangling_valid {
@@ -412,9 +417,12 @@ pub fn write_problem(event: &Value) -> Option<String> {
         }
         if name == "estimated_minutes"
             && let Some(value) = value.filter(|v| **v != Value::Null)
-            && !number(value).is_some_and(|m| Int::from(0) <= m && m <= Int::from(2_147_483_647))
+            && !number(value)
+                .is_some_and(|m| Int::from(ESTIMATE_MIN) <= m && m <= Int::from(ESTIMATE_MAX))
         {
-            return Some("estimated_minutes must be between 0 and 2147483647".into());
+            return Some(format!(
+                "estimated_minutes must be between {ESTIMATE_MIN} and {ESTIMATE_MAX}"
+            ));
         }
     }
     None

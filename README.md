@@ -157,10 +157,14 @@ Use `--actor NAME` or `BEAD_ACTOR` for an explicit identity. Verify who owns a
 task before taking it over; claims never expire automatically.
 
 For automation, use `--json` and inspect structured error codes such as
-`ALREADY_CLAIMED`. Issue objects returned by commands such as `create`, `show`,
-`list`, and `ready` include both the display key (`id`) and the permanent `uid`
-(`create --silent --json` omits `uid`, and non-issue rows such as
-`dep list --json` have no `uid`); pass `--by-uid` to resolve every issue
+`ALREADY_CLAIMED`; error documents include `code`, `message`, `retryable`,
+`hint`, and optional `details`, and `bead schema --json` exports the full
+command, argument, and error-code schema. Issue objects returned by commands
+such as `create`, `show`, `list`, and `ready` include both the display key
+(`id`) and the permanent `uid` (commands that accept `--fields`, such as `show`,
+`list`, `ready`, `search`, and `claim`, return only the requested fields;
+`create --silent --json` omits `uid`, and non-issue rows such as `dep list
+--json` have no `uid`); pass `--by-uid` to resolve every issue
 argument on a command strictly by UID rather than key, even if a key is
 renumbered after sync. If a write succeeds but bead cannot count unpublished
 events, the result stays on stdout and a warning goes to stderr
@@ -252,7 +256,7 @@ br sync --import-only
 ```
 
 Imports containing memory records (`_type: memory`) are rejected. Unimplemented
-Beads features include `stats`, `count`, `epic status`, `graph`, saved queries,
+Beads features include `count`, `epic status`, `graph`, saved queries,
 templates, external-project dependencies, and `bv`-style ranking.
 
 ## How it works

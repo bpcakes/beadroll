@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::layout;
+use beadroll_core::configuration::Configuration;
 use beadroll_core::json::{Object, Value};
-use beadroll_core::text::repr_str;
 use beadroll_git::{
     Fact, Git, IoError, Object as GitObject, Output, batch_answers, exists, is_local_path,
     normalize_remote, realpath, safe_display_remote, strip_text_bytes,
@@ -16,60 +16,6 @@ use crate::error::Error;
 use crate::fs::{json_text, read_json_text};
 use crate::settings::{Settings, join_path, normalize_path};
 use crate::workspace::{Workspace, configured_url, listed_url};
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ConfigType {
-    Text,
-    Bool,
-}
-
-impl ConfigType {
-    fn name(self) -> &'static str {
-        match self {
-            ConfigType::Text => "str",
-            ConfigType::Bool => "bool",
-        }
-    }
-
-    fn fits(self, value: &Value) -> bool {
-        matches!(
-            (self, value),
-            (ConfigType::Text, Value::Str(_)) | (ConfigType::Bool, Value::Bool(_))
-        )
-    }
-}
-
-const CONFIG_KEYS: [(&str, ConfigType); 4] = [
-    ("workspace", ConfigType::Text),
-    ("ref", ConfigType::Text),
-    ("remote", ConfigType::Text),
-    ("where", ConfigType::Bool),
-];
-
-pub fn checked_config(config: Value, path: &str) -> Result<Object, Error> {
-    let Value::Object(config) = config else {
-        return Err(Error::Config(format!("{path} must hold a JSON object")));
-    };
-    for (key, kind) in CONFIG_KEYS {
-        let Some(value) = config.get(key) else {
-            continue;
-        };
-        if !kind.fits(value) {
-            return Err(Error::Config(format!(
-                "{path}: {} must be a {}",
-                repr_str(key),
-                kind.name()
-            )));
-        }
-        if matches!(value, Value::Str(s) if s.is_empty()) {
-            return Err(Error::Config(format!(
-                "{path}: {} must not be empty",
-                repr_str(key)
-            )));
-        }
-    }
-    Ok(*config)
-}
 
 const COMMITTED_REFS: [&str; 2] = ["HEAD", "refs/remotes/origin/HEAD"];
 
@@ -84,19 +30,18 @@ fn committed_query(settings: &Settings) -> Git<'_> {
         .input(input.into_bytes())
 }
 
-fn committed_config(answer: Result<Output, beadroll_git::Error>) -> Result<Object, Error> {
+fn committed_config(answer: Result<Output, beadroll_git::Error>) -> Result<Configuration, Error> {
     let proc = answer?;
     let out: &[u8] = if proc.success() { &proc.stdout } else { b"" };
     let answers = batch_answers(out, COMMITTED_REFS.len());
     for (name, answer) in COMMITTED_REFS.iter().zip(answers) {
         if let Some(object) = answer.filter(|object| object.kind == "blob") {
             let origin = format!("{name}:.beadroll.json");
-            let config = beadroll_core::configuration::read(&object.data)
-                .map_err(|_| Error::Config(format!("{origin} is not valid JSON")))?;
-            return checked_config(config, &origin);
+            return Configuration::read(&object.data)
+                .map_err(|error| Error::Config(error.message(&origin)));
         }
     }
-    Ok(Object::new())
+    Ok(Configuration::default())
 }
 
 pub fn tracked_config_warning(ws: &Workspace) -> Result<Option<String>, Error> {
@@ -292,10 +237,7 @@ pub fn find_workspace(settings: &Arc<Settings>) -> Result<Workspace, Error> {
         Some(file) if file.exists() => {
             let shown = file.display().to_string();
             let bytes = std::fs::read(file).map_err(|error| IoError::at(&error, file))?;
-            let Ok(config) = beadroll_core::configuration::read(&bytes) else {
-                return Err(Error::Config(format!("{shown} is not valid JSON")));
-            };
-            checked_config(config, &shown)?
+            Configuration::read(&bytes).map_err(|error| Error::Config(error.message(&shown)))?
         }
         _ => committed_config(committed.unwrap_or_else(|| committed_query(settings).run()))?,
     };
@@ -317,10 +259,7 @@ pub fn find_workspace(settings: &Arc<Settings>) -> Result<Workspace, Error> {
         .as_ref()
         .map(|normalized| hex16(&Sha256::digest(normalized.as_bytes())));
     let overridden = settings.var("BEAD_WORKSPACE").map(OsStr::to_owned);
-    let tracked_id = match config.get("workspace") {
-        Some(Value::Str(id)) if !id.is_empty() => Some(id.clone()),
-        _ => None,
-    };
+    let tracked_id = config.workspace().map(str::to_owned);
     if overridden.is_none()
         && let Some(tracked) = &tracked_id
         && Some(tracked) != derived.as_ref()
@@ -413,9 +352,12 @@ mod tests {
 
     #[test]
     fn tracked_configuration_is_checked_by_type_and_emptiness() {
-        let parse = |text: &str| json_text(text.as_bytes()).unwrap();
-        assert!(checked_config(parse(r#"{"workspace": "w", "x": [1]}"#), "p").is_ok());
-        let error = |text: &str| checked_config(parse(text), "p").unwrap_err().to_string();
+        assert!(Configuration::read(br#"{"workspace": "w", "x": [1]}"#).is_ok());
+        let error = |text: &str| {
+            Configuration::read(text.as_bytes())
+                .unwrap_err()
+                .message("p")
+        };
         assert_eq!(error("[]"), "p must hold a JSON object");
         assert_eq!(error(r#"{"ref": 1}"#), "p: 'ref' must be a str");
         assert_eq!(error(r#"{"where": "yes"}"#), "p: 'where' must be a bool");

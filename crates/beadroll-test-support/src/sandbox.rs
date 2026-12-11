@@ -1,8 +1,12 @@
+mod command;
+
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use tempfile::TempDir;
+
+pub use command::SandboxInvocation;
 
 pub const UNDER_TEST: &str = "BEAD_UNDER_TEST";
 
@@ -189,6 +193,14 @@ impl Sandbox {
         &self.bead
     }
 
+    pub fn cmd<I, S>(&self, args: I) -> SandboxInvocation<'_>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        SandboxInvocation::new(self, args)
+    }
+
     pub fn bare(&self, name: &str) -> PathBuf {
         let path = self.root.join(name);
         let args: [&OsStr; 5] = [
@@ -236,7 +248,7 @@ impl Drop for Sandbox {
 
 /// Keeps the global and system git configuration of whoever runs the tests out of fixtures and of
 /// the git a machine's bead starts; a test that needs one sets its own `GIT_CONFIG_GLOBAL` after.
-pub const NO_GLOBAL_GIT_CONFIG: [(&str, &str); 2] = [
+pub(crate) const NO_GLOBAL_GIT_CONFIG: [(&str, &str); 2] = [
     ("GIT_CONFIG_GLOBAL", "/dev/null"),
     ("GIT_CONFIG_NOSYSTEM", "1"),
 ];

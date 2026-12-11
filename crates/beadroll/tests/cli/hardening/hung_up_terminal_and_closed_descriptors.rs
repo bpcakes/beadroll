@@ -169,7 +169,7 @@ fn failed_command_on_a_hung_up_terminal_keeps_its_status() {
 }
 
 #[test]
-fn closed_descriptors_do_not_turn_a_committed_create_into_a_traceback() {
+fn closed_descriptors_do_not_turn_a_committed_create_into_a_crash() {
     let sandbox = crate::sandbox();
     let machine = setup(&sandbox);
     let made = run_with_closed(&machine, ">&-", &["create", "made with stdout closed"]);

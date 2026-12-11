@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::layout;
+use beadroll_core::configuration::Configuration;
 use beadroll_core::json::{self, Format, Object, Value};
 use beadroll_core::metadata::Metadata;
 use beadroll_core::text::repr_str;
@@ -77,13 +78,6 @@ pub enum LockState {
     Locked,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LockPhase {
-    Unlocked,
-    Guarded,
-    External,
-}
-
 pub(crate) const DEFAULT_REF: &str = "refs/beads/journal";
 pub const REMOTE_REF: &str = "refs/beads/remote";
 
@@ -93,12 +87,12 @@ pub struct Workspace {
     pub name: Option<OsString>,
     pub origin: Option<OsString>,
     pub origin_push: bool,
-    pub config: Object,
+    pub config: Configuration,
     pub derived: Option<String>,
     pub dir: PathBuf,
     pub events_dir: PathBuf,
     pub settings: Arc<Settings>,
-    holding: Cell<LockPhase>,
+    holding: Cell<LockState>,
     command: Cell<CommandState>,
     pub(crate) claims: RefCell<Claims>,
     pub(crate) unrelated_segments: RefCell<UnrelatedFiles>,
@@ -113,7 +107,7 @@ impl Workspace {
         id: &str,
         name: Option<OsString>,
         origin: Option<OsString>,
-        config: Object,
+        config: Configuration,
     ) -> Result<Workspace, Error> {
         if !opaque_token(id) {
             return Err(Error::Config(format!(
@@ -132,7 +126,7 @@ impl Workspace {
             events_dir: dir.join(layout::EVENTS),
             dir,
             settings,
-            holding: Cell::new(LockPhase::Unlocked),
+            holding: Cell::new(LockState::Unlocked),
             command: Cell::new(CommandState::NEW),
             claims: RefCell::new(Claims::default()),
             unrelated_segments: RefCell::new(UnrelatedFiles::default()),
@@ -140,48 +134,24 @@ impl Workspace {
         })
     }
 
-    pub fn holding(&self) -> bool {
-        self.lock_state() == LockState::Locked
+    pub(crate) fn holding(&self) -> bool {
+        self.holding.get() == LockState::Locked
     }
 
-    pub fn lock_state(&self) -> LockState {
-        match self.holding.get() {
-            LockPhase::Unlocked => LockState::Unlocked,
-            LockPhase::Guarded | LockPhase::External => LockState::Locked,
-        }
-    }
-
-    pub(crate) fn is_guarded(&self) -> bool {
-        self.holding.get() == LockPhase::Guarded
+    pub(crate) fn lock_state(&self) -> LockState {
+        self.holding.get()
     }
 
     pub(crate) fn enter_guarded_lock(&self) {
-        self.holding.set(LockPhase::Guarded);
+        self.holding.set(LockState::Locked);
         *self.claims.borrow_mut() = Claims::default();
         self.unrelated_segments.borrow_mut().clear();
     }
 
     pub(crate) fn leave_guarded_lock(&self) {
-        self.holding.set(LockPhase::Unlocked);
+        self.holding.set(LockState::Unlocked);
         *self.claims.borrow_mut() = Claims::default();
         self.unrelated_segments.borrow_mut().clear();
-    }
-
-    pub fn set_holding(&self, holding: LockState) {
-        match (self.holding.get(), holding) {
-            (LockPhase::Guarded, _) => {}
-            (_, LockState::Locked) => {
-                self.holding.set(LockPhase::External);
-                *self.claims.borrow_mut() = Claims::default();
-                self.unrelated_segments.borrow_mut().clear();
-            }
-            (LockPhase::External, LockState::Unlocked) => {
-                self.holding.set(LockPhase::Unlocked);
-                *self.claims.borrow_mut() = Claims::default();
-                self.unrelated_segments.borrow_mut().clear();
-            }
-            (LockPhase::Unlocked, LockState::Unlocked) => {}
-        }
     }
 
     pub fn forget_claims(&self, written: &Path) {
@@ -202,18 +172,6 @@ impl Workspace {
 
     pub fn record_commit(&self) {
         self.command.set(self.command.get().committed());
-    }
-
-    pub fn config_str(&self, key: &str) -> Option<&str> {
-        match self.config.get(key) {
-            Some(Value::Str(value)) => Some(value),
-            _ => None,
-        }
-    }
-
-    pub fn meta(&self, metadata_read: MetadataRead) -> Result<Arc<Object>, Error> {
-        self.metadata(metadata_read)
-            .map(|meta| Arc::new((*meta).clone().into_object()))
     }
 
     pub fn metadata(&self, strict: MetadataRead) -> Result<Arc<Metadata>, Error> {
@@ -321,10 +279,7 @@ impl Workspace {
     }
 
     pub fn ref_name(&self) -> Result<String, Error> {
-        let name = match self.config.get("ref") {
-            Some(value) if value.truthy() => beadroll_core::text::str_of(value),
-            _ => DEFAULT_REF.to_owned(),
-        };
+        let name = self.config.ref_name().unwrap_or(DEFAULT_REF).to_owned();
         let bad = !name.starts_with("refs/")
             || ["refs/heads/", "refs/tags/", "refs/remotes/"]
                 .iter()

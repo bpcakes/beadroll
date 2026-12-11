@@ -23,7 +23,7 @@ fn answered(proc: &Run, what: &str) {
 }
 
 #[test]
-fn non_string_meta_remote_is_not_a_traceback() {
+fn non_string_meta_remote_does_not_crash() {
     let sandbox = crate::sandbox();
     let (a, key) = setup(&sandbox);
     let meta = a.store().join("meta.json");
@@ -63,7 +63,7 @@ fn non_string_meta_remote_is_not_a_traceback() {
 }
 
 #[test]
-fn replica_json_that_is_not_an_object_is_not_a_traceback() {
+fn replica_json_that_is_not_an_object_does_not_crash() {
     let sandbox = crate::sandbox();
     let (a, key) = setup(&sandbox);
     a.bead(["claim", &key]);

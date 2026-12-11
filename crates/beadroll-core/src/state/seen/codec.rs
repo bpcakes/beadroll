@@ -3,7 +3,7 @@ use std::ops::Range;
 
 use indexmap::IndexSet;
 
-use super::{Clock, Knowledge, Place, UNOBSERVED};
+use super::{ChainId, ChainPos, Clock, Knowledge, Place, SetId, UNOBSERVED};
 use crate::journal::Event;
 use crate::projection::codec::{Reader, TrailerReader, TrailerWriter, Unreadable, Writer};
 
@@ -33,13 +33,13 @@ impl Knowledge {
     pub(crate) fn write_places(&self, w: &mut Writer, from: usize) {
         for place in self.ancestry.places.iter().skip(from) {
             let (kind, chain, position) = match place {
-                Place::Nowhere => (0, 0, 0),
+                Place::Nowhere => (0, ChainId::ZERO, ChainPos::ZERO),
                 Place::Sequenced(chain, position) => (1, *chain, *position),
                 Place::Linked(chain, position) => (2, *chain, *position),
             };
             w.byte(kind);
-            w.number(u64::from(chain));
-            w.number(u64::from(position));
+            w.number(u64::from(chain.as_u32()));
+            w.number(u64::from(position.as_u32()));
         }
     }
 
@@ -48,6 +48,7 @@ impl Knowledge {
         places.reserve(n);
         for _ in 0..n {
             let (kind, chain, position) = (r.byte()?, r.small()?, r.small()?);
+            let (chain, position) = (ChainId::from_raw(chain), ChainPos::from_raw(position));
             places.push(match kind {
                 0 => Place::Nowhere,
                 1 => Place::Sequenced(chain, position),
@@ -62,7 +63,7 @@ impl Knowledge {
         for clock in self.ancestry.clocks.iter().skip(from) {
             w.byte(u8::from(*clock != UNOBSERVED));
             if *clock != UNOBSERVED {
-                w.number(u64::from(clock.set));
+                w.number(u64::from(clock.set.as_u32()));
                 w.count(clock.start);
             }
         }
@@ -74,7 +75,7 @@ impl Knowledge {
         for _ in 0..n {
             clocks.push(if r.flag()? {
                 Clock {
-                    set: r.small()?,
+                    set: SetId::from_raw(r.small()?),
                     start: r.index()?,
                 }
             } else {
@@ -93,21 +94,21 @@ impl Knowledge {
         for positions in &self.applicable {
             w.count(positions.len());
             for position in positions {
-                w.number(u64::from(*position));
+                w.number(u64::from(position.as_u32()));
             }
         }
         let ancestry = &self.ancestry;
-        w.number(u64::from(ancestry.sequenced));
+        w.number(u64::from(ancestry.sequenced.as_u32()));
         w.count(ancestry.lengths.len());
         for length in &ancestry.lengths {
             w.number(u64::from(*length));
         }
-        let mut last: Vec<(&String, &u32)> = ancestry.last.iter().collect();
+        let mut last: Vec<(&String, &ChainId)> = ancestry.last.iter().collect();
         last.sort();
         w.count(last.len());
         for (replica, chain) in last {
             w.text(replica);
-            w.number(u64::from(*chain));
+            w.number(u64::from(chain.as_u32()));
         }
     }
 
@@ -118,20 +119,20 @@ impl Knowledge {
         let mut applicable = Vec::new();
         for _ in 0..r.count()? {
             let positions = (0..r.count()?)
-                .map(|_| r.small())
+                .map(|_| r.small().map(ChainPos::from_raw))
                 .collect::<Result<_, _>>()?;
             applicable.push(positions);
         }
         self.applicable = applicable;
         let ancestry = &mut self.ancestry;
-        ancestry.sequenced = r.small()?;
+        ancestry.sequenced = ChainId::from_raw(r.small()?);
         ancestry.lengths = (0..r.count()?)
             .map(|_| r.small())
             .collect::<Result<_, _>>()?;
         let mut last = HashMap::new();
         for _ in 0..r.count()? {
             let replica = r.text()?;
-            last.insert(replica, r.small()?);
+            last.insert(replica, ChainId::from_raw(r.small()?));
         }
         ancestry.last = last;
         Ok(())
@@ -151,7 +152,7 @@ impl Knowledge {
         for set in ancestry.sets.iter().skip(sets) {
             w.count(set.len());
             for chain in set.iter() {
-                w.number(u64::from(*chain));
+                w.number(u64::from(chain.as_u32()));
             }
         }
         w.count(ancestry.positions.len());
@@ -159,7 +160,7 @@ impl Knowledge {
             w.copy(arena.positions);
         }
         for position in ancestry.positions.iter().skip(positions) {
-            w.number(u64::from(*position));
+            w.number(u64::from(position.as_u32()));
         }
     }
 
@@ -171,8 +172,8 @@ impl Knowledge {
         let from = r.at();
         let mut sets = IndexSet::with_capacity(n);
         for _ in 0..n {
-            let set: Box<[u32]> = (0..r.count()?)
-                .map(|_| r.small())
+            let set: Box<[ChainId]> = (0..r.count()?)
+                .map(|_| r.small().map(ChainId::from_raw))
                 .collect::<Result<_, _>>()?;
             if !sets.insert(set) {
                 return Err(Unreadable("a chain set twice"));
@@ -181,7 +182,9 @@ impl Knowledge {
         let set_bytes = from..r.at();
         let n = r.count()?;
         let from = r.at();
-        let positions = (0..n).map(|_| r.small()).collect::<Result<_, _>>()?;
+        let positions = (0..n)
+            .map(|_| r.small().map(ChainPos::from_raw))
+            .collect::<Result<_, _>>()?;
         let position_bytes = from..r.at();
         let ancestry = &mut self.ancestry;
         ancestry.sets = sets;

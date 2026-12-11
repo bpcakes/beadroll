@@ -12,7 +12,6 @@ use std::sync::Arc;
 use beadroll_core::id::{EventId, is_replica_id};
 use beadroll_core::journal::Journal;
 use beadroll_core::json::{self, Format, Value};
-use beadroll_core::state::{KeySpace, State};
 use beadroll_git::IoError;
 
 pub use attempts::{
@@ -149,13 +148,16 @@ pub fn load_journal_strict_into(
 pub(crate) struct AttemptFile {
     pub(crate) path: PathBuf,
     pub(crate) key: Option<FileKey>,
-    pub(crate) sum: Option<[u8; 16]>,
+    pub(crate) sum: Option<beadroll_core::projection::ContentSum>,
 }
 
 pub(crate) struct Loaded {
     pub(crate) journal: Journal,
     pub(crate) whole: bool,
-    pub(crate) segments: Vec<(Option<FileKey>, Option<[u8; 16]>)>,
+    pub(crate) segments: Vec<(
+        Option<FileKey>,
+        Option<beadroll_core::projection::ContentSum>,
+    )>,
     pub(crate) attempts: Vec<AttemptFile>,
     pub(crate) listing: (Arc<[PathBuf]>, Option<Stamp>),
 }
@@ -163,7 +165,10 @@ pub(crate) struct Loaded {
 struct LoadedMeta {
     ignored_attempt_deps: BTreeSet<EventId>,
     whole: bool,
-    segments: Vec<(Option<FileKey>, Option<[u8; 16]>)>,
+    segments: Vec<(
+        Option<FileKey>,
+        Option<beadroll_core::projection::ContentSum>,
+    )>,
     attempts: Vec<AttemptFile>,
     listing: (Arc<[PathBuf]>, Option<Stamp>),
 }
@@ -270,53 +275,5 @@ pub(crate) fn folder_name(path: &Path, up: usize) -> String {
         .into_owned()
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum ViewError {
-    #[error("{0}")]
-    Store(#[from] Error),
-    #[error("{0}")]
-    KeySpace(#[from] KeySpace),
-}
-
-pub fn view(ws: &Workspace) -> Result<State, ViewError> {
-    let state = crate::projection::state(ws)?;
-    pending_listed(ws, state)
-}
-
-pub fn view_outline(ws: &Workspace) -> Result<State, ViewError> {
-    let state = crate::projection::outline(ws)?;
-    pending_listed(ws, state)
-}
-
-pub fn pending_listed(ws: &Workspace, mut state: State) -> Result<State, ViewError> {
-    ws.settings.failpoints.hit("view.before-load-pending");
-    for attempt in load_pending(ws)? {
-        for event in &attempt {
-            state.add_unconfirmed(event);
-        }
-    }
-    Ok(state)
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    use beadroll_core::json::Object;
-
-    #[test]
-    fn events_encode_alike_given_by_value_or_by_reference() {
-        let events: Vec<Value> = (1..=3)
-            .map(|n| {
-                let mut event = Object::new();
-                event.insert("v".into(), Value::from(1));
-                event.insert("op".into(), Value::from("comment"));
-                event.insert("text".into(), Value::from(format!("line {n}: \u{e9}\n")));
-                Value::from(event)
-            })
-            .collect();
-        let by_reference = encode_events(&events).unwrap();
-        assert_eq!(by_reference.iter().filter(|b| **b == b'\n').count(), 3);
-        assert_eq!(encode_events(events).unwrap(), by_reference);
-    }
-}
+mod tests;

@@ -8,24 +8,24 @@ use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Object, Value};
 use beadroll_core::op::OpName;
 use beadroll_core::query::{GraphChange, OtherParents};
-use beadroll_core::state::{Issue, State};
+use beadroll_core::state::{Issue, State, Target};
 use beadroll_core::text::str_of;
 use beadroll_core::view::Detail;
-use beadroll_store::Label;
+use beadroll_store::{Label, view_selecting, view_written_selecting};
 use beadroll_sync::{Accepted, CoordinatedOrigin, Emitter, NetworkMode};
 
 use super::ownership::{blocked_notes, map_details, retire_on_delivery, still_held_or_retire};
 use super::publish::{Published, publish_first};
 use super::{
     AnswerPolicy, ContentArgs, Context, Failure, IssueRef, Line, Lookup, Outcome, Payload,
-    StatusOf, Tone, arg_texts, coordinated_view, edge_data, encodable, ended_by, field_args,
-    holds_nothing, issue_line, need_tracker, refuse_foreign_claim, remove_edge, split_args,
-    view_of, view_of_written,
+    Retryability, StatusOf, Tone, arg_texts, coordinated_view, edge_data, encodable, ended_by,
+    field_args, holds_nothing, issue_line, need_tracker, refuse_foreign_claim, remove_edge,
+    split_args,
 };
 use write::{ClaimIntent, WrittenTargets, write_update};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum UpdateKind {
+enum UpdateKind {
     Changed,
     Empty,
 }
@@ -139,7 +139,7 @@ pub(crate) fn update(ctx: &Context<'_>, args: &UpdateArgs) -> Result<Outcome, Fa
         status.as_deref(),
         intent,
     )?;
-    let (written, warning) = if wrote.ended.is_empty() {
+    let (written, warning) = if !wrote.ended_claims {
         (wrote.written, None)
     } else {
         match publish_first(ctx.ws, args.network, args.remote.as_deref(), wrote.written) {
@@ -150,9 +150,16 @@ pub(crate) fn update(ctx: &Context<'_>, args: &UpdateArgs) -> Result<Outcome, Fa
     let (after, st, mut accepted) = match wrote.targets {
         WrittenTargets::Built(resolved) => {
             let after = IssueRef::from_uids(&resolved);
-            let st = match written {
-                Some(written) => view_of_written(ctx.ws, written, &after)?,
-                None => view_of(ctx.ws, &after)?,
+            let select = |st: &State| {
+                let uids: Vec<EventId> = after
+                    .iter()
+                    .filter_map(|target| target.resolve(st).ok().map(Issue::uid))
+                    .collect();
+                Ok::<_, Failure>(((), uids))
+            };
+            let (st, ()) = match written {
+                Some(written) => view_written_selecting(ctx.ws, written, select)?,
+                None => view_selecting(ctx.ws, select)?,
             };
             (after, st, None)
         }
@@ -166,6 +173,7 @@ pub(crate) fn update(ctx: &Context<'_>, args: &UpdateArgs) -> Result<Outcome, Fa
                 events,
                 &targets,
                 AnswerPolicy::Update(&required),
+                |_, _| Vec::new(),
             )?;
             (after, st, accepted)
         }
@@ -230,7 +238,8 @@ fn answer(st: &State, targets: &[IssueRef], mut options: Answer<'_>) -> Result<O
     let unchanged = (options.kind == UpdateKind::Empty).then_some("nothing to update was given");
     let mut lines = Vec::with_capacity(targets.len());
     let mut blocked = Vec::new();
-    let result = map_details(st, targets, |detail| {
+    let result = map_details(st, targets, |shown| {
+        let detail = shown.detail;
         lines.push(Line::from(issue_line(
             done,
             &detail.id,
@@ -275,7 +284,7 @@ pub(super) fn edits(
     parent: Option<&IssueRef>,
     fields: &Payload,
     status: Option<&str>,
-) -> Result<(Vec<String>, Vec<EventId>), Failure> {
+) -> Result<(bool, Vec<EventId>), Failure> {
     need_tracker(st)?;
     let issues = targets
         .iter()
@@ -292,7 +301,7 @@ pub(super) fn edits(
         new_parent,
         me,
     };
-    let mut ended = Vec::new();
+    let mut ended = false;
     for issue in &issues {
         check(st, issue, &change)?;
         let ends = match status {
@@ -300,9 +309,7 @@ pub(super) fn edits(
             Some(status::OPEN) => issue.claim().is_some(),
             _ => false,
         };
-        if ends {
-            ended.push(issue.key().to_owned());
-        }
+        ended |= ends;
     }
     let resolved: Vec<EventId> = issues.iter().map(|issue| issue.uid()).collect();
     for issue in &issues {
@@ -327,21 +334,29 @@ fn check(st: &State, issue: &Issue, change: &Change<'_>) -> Result<(), Failure> 
         me,
         ..
     } = *change;
-    if let Some(parent) = new_parent
-        && st.would_wait_for_itself(GraphChange::Parent {
+    if let Some(parent) = new_parent {
+        let planned = GraphChange::Parent {
             child: issue.uid(),
             parent,
             others: OtherParents::Replaced,
-        })
-    {
-        return Err(Failure::new(
-            Code::Cycle,
-            format!(
-                "{} cannot become a child of {}: it would wait for itself",
-                issue.key(),
-                st.key_of(&parent.to_string())
-            ),
-        ));
+        };
+        if st.would_wait_for_itself(planned) {
+            let mut failure = Failure::new(
+                Code::Cycle,
+                format!(
+                    "{} cannot become a child of {}: it would wait for itself",
+                    issue.key(),
+                    st.target_key(&Target::Id(parent))
+                ),
+            )
+            .with_retryable(Retryability::NotRetryable);
+            if let Some(cycle) = st.cycle_witness(planned) {
+                failure = failure
+                    .with_details(Fields::new().with("cycle", cycle).into_value())
+                    .with_hint("inspect the cycle path in `details.cycle` and adjust dependencies");
+            }
+            return Err(failure);
+        }
     }
     if status.is_some() && !args.force {
         refuse_foreign_claim(issue, me)?;

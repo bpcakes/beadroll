@@ -7,7 +7,7 @@ use beadroll_core::event::BLOCKS;
 use beadroll_core::id::EventId;
 use beadroll_core::journal::Event;
 use beadroll_core::json::{self, Fields, Format, Value};
-use beadroll_core::op::Op;
+use beadroll_core::op::{DepRemoval, Op};
 use beadroll_core::recap::{Window, joined, unseen};
 use beadroll_core::state::{Integrity, Issue, State};
 use beadroll_core::text::str_of;
@@ -30,11 +30,6 @@ pub(crate) struct RecapArgs {
     pub(crate) advance: bool,
     pub(crate) layout: Layout,
     pub(crate) now: u64,
-}
-
-pub(crate) struct RecapOutcome {
-    pub(crate) outcome: Outcome,
-    pub(crate) delivered: Option<Delivered>,
 }
 
 pub(super) struct RecapEvent {
@@ -131,7 +126,7 @@ impl From<RecapResult> for Value {
     }
 }
 
-pub(crate) fn recap(settings: &Arc<Settings>, args: &RecapArgs) -> Result<RecapOutcome, Failure> {
+pub(crate) fn recap(settings: &Arc<Settings>, args: &RecapArgs) -> Result<Outcome, Failure> {
     let cursor = RecapCursor::read(settings)?;
     let aliases = machine_aliases(settings);
     let first = cursor.at.unwrap_or(args.now.saturating_sub(FIRST));
@@ -186,10 +181,7 @@ pub(crate) fn recap(settings: &Arc<Settings>, args: &RecapArgs) -> Result<RecapO
         let (settings, at) = (Arc::clone(settings), seen.then_some(args.now));
         Delivered::new(move || Ok(cursor.save(&settings, marks, at)?))
     });
-    Ok(RecapOutcome {
-        outcome: Outcome::new(result, lines),
-        delivered,
-    })
+    Ok(Outcome::new(result, lines).once_delivered(delivered))
 }
 
 fn owed(mark: Option<&Mark>, first: u64) -> Option<u64> {
@@ -273,7 +265,7 @@ fn tracker(
     let shown = unseen(journal, window);
     let mut rows = Vec::with_capacity(shown.events.len());
     for event in shown.events.iter().filter_map(|id| journal.event(*id)) {
-        let title = (event.issue().and_then(|uid| st.issue_named(uid)))
+        let title = (event.issue().and_then(|to| st.target(to)))
             .map(Issue::title)
             .filter(|title| !title.is_empty());
         let logged = logged(event, &st, aliases, title);
@@ -370,7 +362,15 @@ fn opening(
 }
 
 fn problem(row: &Integrity) -> String {
-    let about = row.issue.as_deref().or(row.event.as_deref());
+    let event;
+    let about = match (&row.issue, row.event) {
+        (Some(issue), _) => Some(issue.as_str()),
+        (None, Some(id)) => {
+            event = id.to_string();
+            Some(event.as_str())
+        }
+        (None, None) => None,
+    };
     match (about, row.origin.as_deref()) {
         (Some(about), Some(origin)) => format!("{about}: {} ({origin})", row.problem),
         (Some(about), None) => format!("{about}: {}", row.problem),
@@ -417,12 +417,16 @@ fn summary(op: &Op, st: &State) -> String {
         Op::Reopen { reason } => why(op.name(), reason.as_deref()),
         Op::DepAdd { to, kind, .. } => {
             let kind = kind.as_deref().filter(|k| !k.is_empty()).unwrap_or(BLOCKS);
-            format!("dep_add {kind} {}", st.key_of(to))
+            format!("dep_add {kind} {}", st.target_key(to))
         }
-        Op::DepRemove { to, key, kind } => {
-            let to = to.as_deref().or(key.as_deref()).unwrap_or("?");
+        Op::DepRemove { target, kind } => {
+            let shown = match target {
+                DepRemoval::Key(key) => key.as_str().into(),
+                DepRemoval::To(to) => st.target_key(to),
+                DepRemoval::MissingTarget => "?".into(),
+            };
             let kind = kind.as_deref().unwrap_or("every type");
-            format!("dep_remove {kind} {}", st.key_of(to))
+            format!("dep_remove {kind} {shown}")
         }
         Op::LabelAdd(labels) | Op::LabelRemove(labels) | Op::LabelSet(labels) => {
             format!("{} {}", op.name(), labels.join(", "))

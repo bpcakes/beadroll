@@ -11,13 +11,12 @@ use crate::event::{BLOCKS, DONE, Field};
 use crate::id::EventId;
 use crate::journal::{Event, Rest};
 use crate::json::{Fields, Object, Value};
-use crate::op::Op;
+use crate::op::{DepRemoval, Op, OpName};
 use crate::replay::apply::claims::EndingKind;
 use crate::state::{
     Awaiting, Comment, Edge, IdMap, IdSet, Integrity, Issue, KeySpace, Knowledge, Meta, Runs,
-    Stale, State, Target,
+    Stale, State, StatusEntry, Target, ValueField,
 };
-use crate::text::str_of;
 
 pub(super) const CLAIM_GENERATION_EXHAUSTED: &str = "claim generation is beyond what bead counts";
 
@@ -66,8 +65,8 @@ pub(super) fn apply_event(
         }
         other => other,
     };
-    let Some(uid) = (event.what.issue.as_deref())
-        .and_then(EventId::parse)
+    let Some(uid) = (event.what.issue.as_ref())
+        .and_then(Target::id)
         .filter(|uid| st.issues.contains_key(uid))
     else {
         st.orphans += 1;
@@ -98,7 +97,7 @@ pub(super) fn apply_event(
             Ok(applied) => applied,
             Err(problem) => {
                 st.integrity.push(Integrity {
-                    event: Some(event.id.to_string()),
+                    event: Some(event.id),
                     issue: Some(issue.key().to_owned()),
                     problem: problem.to_owned(),
                     origin: None,
@@ -115,7 +114,7 @@ pub(super) fn apply_event(
             comment(&c, issue, st.comment_count, text, author.as_deref())
         }
         Op::DepAdd { to, kind, meta } => dep_add(&c, issue, to, kind.as_deref(), meta),
-        Op::DepRemove { to, key, kind } => dep_remove(
+        Op::DepRemove { target, kind } => dep_remove(
             &c,
             issue,
             &mut DepRemoveContext {
@@ -123,8 +122,7 @@ pub(super) fn apply_event(
                 awaiting: &mut st.awaiting,
                 runs: &mut st.runs,
             },
-            to.as_deref(),
-            key.as_deref(),
+            target,
             kind.as_deref(),
         ),
         Op::LabelAdd(labels) => label(&c, issue, labels, Labels::Add),
@@ -160,12 +158,12 @@ impl Ctx<'_> {
         self.names.of(name)
     }
 
-    fn stale(&self, issue: &mut Issue, named: Option<&str>) -> bool {
+    fn stale(&self, issue: &mut Issue, op: OpName, claim: Option<Target>) -> bool {
         issue.ignored(Stale {
-            op: self.event.what.op.name().to_owned(),
+            op,
             by: self.name(self.who),
-            at: self.when.to_owned(),
-            claim: named.map(str::to_owned),
+            event: self.eid,
+            claim,
         });
         false
     }
@@ -188,7 +186,7 @@ impl Ctx<'_> {
         );
     }
 
-    fn write(&self, issue: &mut Issue, field: Field, value: Value, supersede: &[EventId]) {
+    fn write(&self, issue: &mut Issue, field: ValueField, value: Value, supersede: &[EventId]) {
         write_register(self.k, issue, field, (self.at, self.eid), value, supersede);
     }
 }
@@ -197,8 +195,8 @@ fn set(c: &Ctx<'_>, issue: &mut Issue, fields: &[(Field, Value)]) -> bool {
     for (field, value) in fields {
         if *field == Field::Status {
             c.write_status(issue, value.as_str().unwrap_or_default(), None, &[]);
-        } else {
-            c.write(issue, *field, value.clone(), &[]);
+        } else if let Some(field) = ValueField::new(*field) {
+            c.write(issue, field, value.clone(), &[]);
         }
     }
     true
@@ -217,10 +215,10 @@ fn comment(c: &Ctx<'_>, issue: &mut Issue, seq: u64, text: &str, author: Option<
     true
 }
 
-fn dep_add(c: &Ctx<'_>, issue: &mut Issue, to: &str, kind: Option<&str>, meta: &Object) -> bool {
+fn dep_add(c: &Ctx<'_>, issue: &mut Issue, to: &Target, kind: Option<&str>, meta: &Object) -> bool {
     let kind = kind.filter(|kind| !kind.is_empty()).unwrap_or(BLOCKS);
     let edge = Edge {
-        to: Target::of(to),
+        to: to.clone(),
         kind: c.name(kind),
     };
     let mut stamp = Fields::new()
@@ -246,33 +244,34 @@ fn dep_remove(
     c: &Ctx<'_>,
     issue: &mut Issue,
     ctx: &mut DepRemoveContext<'_>,
-    to: Option<&str>,
-    key: Option<&str>,
+    target: &DepRemoval,
     wanted: Option<&str>,
 ) -> bool {
     let matches = |kind: &str| wanted.is_none_or(|wanted| wanted == kind);
-    if let Some(key) = key.filter(|key| !key.is_empty()) {
-        ctx.awaiting
-            .retract(issue, key, |dep| matches(&dangling_type(dep)));
-        ctx.runs.forget(key);
-        if let Some(bound) = ctx.by_key.get(key).filter(|_| c.k.saw_at(c.at, c.uid)) {
-            issue
-                .dep_tags
-                .for_each_to(&Target::Id(*bound), |edge, tags| {
-                    if matches(&edge.kind) {
-                        tags.remove(&c.uid);
-                    }
-                });
-        }
-    } else {
-        let to = to.unwrap_or_default();
-        issue.dep_tags.for_each_to(&Target::of(to), |edge, tags| {
-            if matches(&edge.kind) {
-                tags.retain(|tag, _| !c.k.saw_at(c.at, *tag));
+    match target {
+        DepRemoval::Key(key) => {
+            ctx.awaiting.retract(issue, key, |dep| matches(dep.kind()));
+            ctx.runs.forget(key);
+            if let Some(bound) = ctx.by_key.get(key).filter(|_| c.k.saw_at(c.at, c.uid)) {
+                issue
+                    .dep_tags
+                    .for_each_to(&Target::Id(*bound), |edge, tags| {
+                        if matches(&edge.kind) {
+                            tags.remove(&c.uid);
+                        }
+                    });
             }
-        });
-        let removed = (to.to_owned(), wanted.map(str::to_owned));
-        issue.retracted.entry(removed).or_default().insert(c.eid);
+        }
+        DepRemoval::To(to) => {
+            issue.dep_tags.for_each_to(to, |edge, tags| {
+                if matches(&edge.kind) {
+                    tags.retain(|tag, _| !c.k.saw_at(c.at, *tag));
+                }
+            });
+            let removed = (to.clone(), wanted.map(str::to_owned));
+            issue.retracted.entry(removed).or_default().insert(c.eid);
+        }
+        DepRemoval::MissingTarget => return false,
     }
     true
 }
@@ -310,54 +309,59 @@ fn label(c: &Ctx<'_>, issue: &mut Issue, labels: &[String], how: Labels) -> bool
     true
 }
 
-fn dangling_type(dep: &Value) -> String {
-    dep.get("type")
-        .filter(|kind| kind.truthy())
-        .map_or_else(|| BLOCKS.to_owned(), str_of)
+fn write_entry<V>(
+    k: &Knowledge,
+    tags: &mut IdMap<V>,
+    (at, eid): (usize, EventId),
+    value: V,
+    supersede: &[EventId],
+) {
+    tags.retain(|old, _| !(supersede.contains(old) || k.saw_at(at, *old)));
+    tags.insert(eid, value);
 }
 
 fn write_register(
     k: &Knowledge,
     issue: &mut Issue,
-    field: Field,
-    (at, eid): (usize, EventId),
+    field: ValueField,
+    stamp: (usize, EventId),
     value: Value,
     supersede: &[EventId],
 ) {
-    let register = issue.reg.get_or_insert_with(field, IdMap::default);
-    register.retain(|old, _| !(supersede.contains(old) || k.saw_at(at, *old)));
-    register.insert(eid, value);
-    match field {
-        Field::Status => {
-            issue.stamps.wrote(Field::ClosedAt, Field::Status);
-            issue.stamps.wrote(Field::CloseReason, Field::Status);
-        }
-        Field::ClosedAt | Field::CloseReason => issue.stamps.wrote(field, field),
-        _ => {}
+    issue
+        .reg
+        .with_value_mut(field, |tags| write_entry(k, tags, stamp, value, supersede));
+    let raw = field.field();
+    if matches!(raw, Field::ClosedAt | Field::CloseReason) {
+        issue.stamps.wrote(raw, raw);
     }
 }
 
 fn write_status(
     k: &Knowledge,
     issue: &mut Issue,
-    (at, eid): (usize, EventId),
+    stamp: (usize, EventId),
     status: &str,
     when: &str,
     reason: Option<&str>,
     supersede: &[EventId],
 ) {
-    let mut value = Fields::new().with("status", status);
-    if DONE.contains(&status) {
-        value
-            .set("closed_at", when)
-            .set("close_reason", reason.unwrap_or_default());
-    }
-    write_register(
-        k,
-        issue,
-        Field::Status,
-        (at, eid),
-        value.into_value(),
-        supersede,
-    );
+    let (closed_at, close_reason) = if DONE.contains(&status) {
+        (
+            Some(Value::from(when)),
+            Some(Value::from(reason.unwrap_or_default())),
+        )
+    } else {
+        (None, None)
+    };
+    let entry = StatusEntry {
+        status: Value::from(status),
+        closed_at,
+        close_reason,
+    };
+    issue
+        .reg
+        .with_status_mut(|tags| write_entry(k, tags, stamp, entry, supersede));
+    issue.stamps.wrote(Field::ClosedAt, Field::Status);
+    issue.stamps.wrote(Field::CloseReason, Field::Status);
 }

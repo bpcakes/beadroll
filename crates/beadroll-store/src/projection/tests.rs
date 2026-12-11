@@ -4,18 +4,19 @@ use std::sync::Arc;
 
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Object, Value};
+use beadroll_core::projection::{ContentSum, TextsGeneration};
 use beadroll_core::replay::replay;
 use beadroll_core::state::{Issue, State};
 use beadroll_test_support::events::Event;
 
 use super::file::{Held, Made};
 use super::{file, grown, kept, projection, projection_path, read_texts, resummed, same};
-use crate::LockState;
 use crate::fs::content_sum;
-use crate::journal::{append_events, load_journal, view, write_attempt_file};
+use crate::journal::{append_events, load_journal, write_attempt_file};
 use crate::memo::FileKey;
 use crate::projection::JournalFile;
 use crate::settings::Settings;
+use crate::view::view;
 use crate::workspace::Workspace;
 
 const HERE: &str = "0000aa01";
@@ -27,7 +28,14 @@ fn store(home: &Path, build: Option<&str>) -> Workspace {
 fn failing(home: &Path, build: Option<&str>, failpoints: Option<&str>) -> Workspace {
     let mut settings = Settings::at_home(home, failpoints);
     settings.build = build.map(str::to_owned);
-    let ws = Workspace::new(Arc::new(settings), "store", None, None, Object::new()).unwrap();
+    let ws = Workspace::new(
+        Arc::new(settings),
+        "store",
+        None,
+        None,
+        crate::Configuration::default(),
+    )
+    .unwrap();
     std::fs::create_dir_all(ws.events_dir.join(HERE)).unwrap();
     ws
 }
@@ -171,7 +179,7 @@ fn a_journal_changed_otherwise_is_replayed() {
 #[test]
 fn an_identity_of_the_projections_own_tick_is_read_against_its_sum() {
     let path = format!("{HERE}/000001.jsonl");
-    let key = FileKey::from_parts(crate::FileKeyParts {
+    let key = FileKey::from_parts(crate::memo::FileKeyParts {
         len: 40,
         modified: 100,
         changed: 90,
@@ -187,15 +195,15 @@ fn an_identity_of_the_projections_own_tick_is_read_against_its_sum() {
     let made = |sum| Made {
         build: "this build".to_owned(),
         files: vec![held(sum)],
-        texts: [0; 16],
+        texts: TextsGeneration::ZERO,
     };
     let now = [held(None)];
-    let sum = Some([9; 16]);
+    let sum = Some(ContentSum::from_bytes([9; 16]));
     assert!(same(&made(sum), &now, &[], 101), "settled: nothing to read");
     assert_eq!(grown(&made(sum), &now, 101).unwrap().len(), 0);
     assert!(!same(&made(sum), &now, &[], 100), "of its own tick");
     let tails = grown(&made(sum), &now, 100).unwrap();
-    let read: Vec<(&str, u64, Option<[u8; 16]>)> = (tails.iter())
+    let read: Vec<(&str, u64, Option<ContentSum>)> = (tails.iter())
         .map(|tail| (tail.path.as_str(), tail.from, tail.sum))
         .collect();
     assert_eq!(read, [(path.as_str(), 40, sum)], "read whole, against it");
@@ -217,7 +225,10 @@ fn an_attempt_of_the_projections_own_tick_is_read_against_its_sum() {
     let was = |sum| Held { sum, ..now.clone() };
     let summed = was(Some(content_sum(&bytes)));
     assert_eq!(resummed(&ws, &path, &summed, &now), Some(summed.clone()));
-    assert_eq!(resummed(&ws, &path, &was(Some([0; 16])), &now), None);
+    assert_eq!(
+        resummed(&ws, &path, &was(Some(ContentSum::ZERO)), &now),
+        None
+    );
     assert_eq!(resummed(&ws, &path, &was(None), &now), None);
     let listed = Held {
         key: now.key.up_to(now.key.len() + 1),
@@ -333,7 +344,7 @@ fn an_attempt_written_here_is_listed_whatever_the_times_say() {
     let claims = ws.events_dir.join(HERE).join("claims");
     let attempt = |n: u128| claims.join(format!("{}.json", id(n)));
     write_attempt_file(&ws, &attempt(5), &[title(5, &[4], 2, "before")]).unwrap();
-    ws.set_holding(LockState::Locked);
+    let _guard = ws.lock().unwrap();
     let listed = crate::claim_files(&ws).unwrap();
     assert_eq!(&*listed, &[attempt(5)]);
     assert_eq!(ws.claims.borrow().listed(), 1, "the directory's names");

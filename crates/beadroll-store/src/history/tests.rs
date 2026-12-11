@@ -18,7 +18,7 @@ fn workspace(home: &Path, build: &str) -> Workspace {
         "history-test",
         None,
         None,
-        Object::new(),
+        crate::Configuration::default(),
     )
     .unwrap()
 }

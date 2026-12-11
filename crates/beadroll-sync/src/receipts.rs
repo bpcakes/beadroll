@@ -101,7 +101,6 @@ impl RetireAfterSuccess {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Receipts {
-    Retire,
     KeepRecognized,
     UntilAnswered,
 }
@@ -136,7 +135,7 @@ impl Accepted {
 
 pub(crate) fn summarize_events(events: &[Value], origin: &str) -> Result<Vec<AttemptEvent>, Error> {
     if events.is_empty() {
-        return Err(Error::Unresolved(format!(
+        return Err(Error::InvalidAcceptedAttempt(format!(
             "the accepted attempt is empty ({origin})"
         )));
     }
@@ -147,7 +146,7 @@ pub(crate) fn summarize_events(events: &[Value], origin: &str) -> Result<Vec<Att
             .and_then(Value::as_str)
             .and_then(EventId::parse)
         else {
-            return Err(Error::Unresolved(format!(
+            return Err(Error::InvalidAcceptedAttempt(format!(
                 "the accepted attempt has an event without a valid id ({origin})"
             )));
         };
@@ -156,7 +155,7 @@ pub(crate) fn summarize_events(events: &[Value], origin: &str) -> Result<Vec<Att
             .and_then(Value::as_str)
             .and_then(OpName::from_name)
         else {
-            return Err(Error::Unresolved(format!(
+            return Err(Error::InvalidAcceptedAttempt(format!(
                 "the accepted attempt has an unknown operation ({origin})"
             )));
         };
@@ -168,14 +167,14 @@ pub(crate) fn summarize_events(events: &[Value], origin: &str) -> Result<Vec<Att
             .and_then(Value::as_str)
             .and_then(EventId::parse)
         else {
-            return Err(Error::Unresolved(format!(
+            return Err(Error::InvalidAcceptedAttempt(format!(
                 "the accepted attempt has an event without a valid issue UID ({origin})"
             )));
         };
         summary.push(AttemptEvent { id, op, issue });
     }
     if summary.is_empty() {
-        return Err(Error::Unresolved(format!(
+        return Err(Error::InvalidAcceptedAttempt(format!(
             "the accepted attempt names no issue ({origin})"
         )));
     }
@@ -188,7 +187,7 @@ pub(crate) fn read_validated_attempt(path: &Path) -> Result<Vec<AttemptEvent>, E
     let mut problems = Vec::new();
     let events = beadroll_core::journal::read_attempt(&data, &origin, Some(&mut problems));
     if let Some(problem) = problems.first() {
-        return Err(Error::Unresolved(format!(
+        return Err(Error::InvalidAcceptedAttempt(format!(
             "the accepted attempt could not be read ({}: {})",
             problem.origin, problem.problem
         )));
@@ -203,7 +202,7 @@ pub(crate) fn read_validated_attempt(path: &Path) -> Result<Vec<AttemptEvent>, E
         .and_then(Value::as_str)
         .and_then(EventId::parse);
     if expected_id.is_none() || first_id != expected_id {
-        return Err(Error::Unresolved(format!(
+        return Err(Error::InvalidAcceptedAttempt(format!(
             "the accepted attempt does not match its receipt filename ({origin})"
         )));
     }
@@ -233,23 +232,15 @@ impl RecognizedRetry {
     }
 
     #[cfg(test)]
-    pub(crate) fn finish(self, receipts: Receipts) -> Result<Option<Accepted>, Error> {
-        self.validate()?.retire(receipts)
+    pub(crate) fn finish(self) -> Result<Accepted, Error> {
+        self.validate()?.retire()
     }
 }
 
 impl ValidatedRetry {
-    pub(crate) fn retire(self, receipts: Receipts) -> Result<Option<Accepted>, Error> {
+    pub(crate) fn retire(self) -> Result<Accepted, Error> {
         forget(&self.retire)?;
-        match receipts {
-            Receipts::Retire => {
-                remove(&self.accepted)?;
-                Ok(None)
-            }
-            Receipts::KeepRecognized | Receipts::UntilAnswered => {
-                Ok(Some(Accepted::new(self.events, self.accepted)))
-            }
-        }
+        Ok(Accepted::new(self.events, self.accepted))
     }
 }
 

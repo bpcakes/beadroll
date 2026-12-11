@@ -1,7 +1,7 @@
 use std::os::unix::fs::symlink;
 use std::path::Path;
 
-use beadroll_core::json::Object;
+use beadroll_core::configuration::Configuration;
 use beadroll_git::IoError;
 use beadroll_store::{
     AttemptTarget, Error, Workspace, encode_events, load_pending, pending_dir, pending_paths,
@@ -17,7 +17,7 @@ fn checked_attempt_write_rejects_post_check_symlink_swap_and_wrong_workspace() {
         "attempts-a",
         None,
         None,
-        Object::new(),
+        Configuration::default(),
     )
     .unwrap();
     let other_ws = Workspace::new(
@@ -25,7 +25,7 @@ fn checked_attempt_write_rejects_post_check_symlink_swap_and_wrong_workspace() {
         "attempts-b",
         None,
         None,
-        Object::new(),
+        Configuration::default(),
     )
     .unwrap();
     let replica = "0000aa01";
@@ -75,7 +75,7 @@ fn attempt_target_writers_require_canonical_event_ids_while_parser_accepts_legac
         "attempts-ids",
         None,
         None,
-        Object::new(),
+        Configuration::default(),
     )
     .unwrap();
     let replica = "0000aa01";
@@ -119,7 +119,7 @@ fn pending_workspace(home: &Path) -> Workspace {
         "store",
         None,
         None,
-        Object::new(),
+        Configuration::default(),
     )
     .unwrap();
     std::fs::create_dir_all(pending_dir(&ws)).unwrap();

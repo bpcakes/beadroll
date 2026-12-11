@@ -45,7 +45,7 @@ pub(super) fn record(value: Value, folder: &str, order: JournalOrder) -> Record 
         value,
         replica: folder.to_owned(),
         origin: format!("events/{folder}/000001.jsonl"),
-        sequenced: order == JournalOrder::Sequenced,
+        order,
     }
 }
 

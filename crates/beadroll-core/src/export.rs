@@ -6,9 +6,9 @@ use crate::event::{EXPORT_FIELDS, Field, status};
 use crate::id::EventId;
 use crate::json::{Fields, Int, Object, Value};
 use crate::op::IntegerField;
-use crate::state::{Comment, Issue, State};
+use crate::state::{Comment, HydratedIssue, HydratedState};
 
-pub(crate) const COMMENT_ID_BASE: u64 = 1 << 47;
+const COMMENT_ID_BASE: u64 = 1 << 47;
 
 pub(crate) fn reserved(name: &str) -> bool {
     EXPORT_FIELDS.iter().any(|field| field.name() == name)
@@ -33,7 +33,7 @@ fn beads_readable(field: Field, value: &Value) -> Option<Value> {
 
 const DELETION: [&str; 3] = ["deleted_at", "deleted_by", "delete_reason"];
 
-pub(crate) fn comment_id(uid: EventId) -> u64 {
+fn comment_id(uid: EventId) -> u64 {
     let digest = Sha256::digest(uid.to_string().as_bytes());
     let number = digest
         .iter()
@@ -64,8 +64,8 @@ fn exported_legacy_id(comment: &Object, taken: &mut HashSet<u64>) -> Value {
     Value::Int(id)
 }
 
-impl State {
-    pub(crate) fn export_records(&self) -> Vec<Object> {
+impl HydratedState<'_> {
+    pub fn export_records(self) -> Vec<Object> {
         let mut ours: Vec<EventId> = self
             .issues()
             .flat_map(|i| i.comments().iter().filter_map(Comment::uid))
@@ -81,13 +81,12 @@ impl State {
             ids.insert(uid, number);
         }
         let mut ids = CommentIds { ids, taken };
-        self.issues_by_key()
-            .into_iter()
+        self.hydrated_issues_by_key()
             .map(|issue| self.record(issue, &mut ids))
             .collect()
     }
 
-    fn record(&self, issue: &Issue, ids: &mut CommentIds) -> Object {
+    fn record(&self, issue: HydratedIssue<'_>, ids: &mut CommentIds) -> Object {
         let deleted = issue.status() == status::TOMBSTONE;
         let mut rec = Fields::from_object(
             issue
@@ -130,8 +129,8 @@ impl State {
         rec.into_object()
     }
 
-    fn dependencies(&self, issue: &Issue) -> Vec<Value> {
-        let deps = issue.deps().iter().map(|(edge, meta)| {
+    fn dependencies(&self, issue: HydratedIssue<'_>) -> Vec<Value> {
+        let deps = issue.dep_tags().active().map(|(edge, meta)| {
             let member = |name: &str, default: Value| {
                 (meta.members())
                     .and_then(|members| members.get(name).cloned())
@@ -147,21 +146,10 @@ impl State {
                 .with("thread_id", member("thread_id", Value::from("")))
                 .into_object()
         });
-        let dangling = issue.dangling().iter().map(|dep| {
-            let mut dep = dep.as_object().cloned().unwrap_or_default();
-            dep.insert("issue_id".into(), Value::from(issue.key()));
-            for (name, default) in [
-                ("created_at", Value::Null),
-                ("created_by", Value::Null),
-                ("metadata", Value::from("{}")),
-                ("thread_id", Value::from("")),
-            ] {
-                if !dep.contains_key(name) {
-                    dep.insert(name.into(), default);
-                }
-            }
-            dep
-        });
+        let dangling = issue
+            .dangling()
+            .iter()
+            .map(|dep| dep.to_exported_object(issue.key()));
         let mut dependencies: Vec<Object> = deps.chain(dangling).collect();
         dependencies.sort_by_key(|dep| {
             let text = |name: &str| {

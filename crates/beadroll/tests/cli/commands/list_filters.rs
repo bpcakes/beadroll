@@ -28,7 +28,7 @@ fn listed(machine: &Machine, args: &[&str]) -> Vec<String> {
 #[test]
 fn parent_filter_matches_every_direct_parent() {
     let sandbox = crate::sandbox();
-    let machine = machine(&sandbox, "e11-parents");
+    let machine = machine(&sandbox, "parents");
     let first = printed_id(machine.bead(["create", "parent one"]));
     let second = printed_id(machine.bead(["create", "parent two"]));
     let child = printed_id(machine.bead(["create", "child"]));

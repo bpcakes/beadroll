@@ -3,7 +3,7 @@ use beadroll_core::journal::{Journal, JournalOrder};
 use beadroll_core::json::Object;
 use beadroll_core::projection::{Extended, Projection, Record, decode_state, project};
 use beadroll_core::replay::replay;
-use beadroll_core::state::{Issue, State};
+use beadroll_core::state::{Edge, HydratedIssue, Issue, State};
 use beadroll_test_support::events::{Event, id};
 use beadroll_test_support::{Json, json};
 
@@ -62,7 +62,7 @@ impl History {
                 value: value.clone(),
                 replica: "a".into(),
                 origin: String::new(),
-                sequenced: true,
+                order: JournalOrder::Sequenced,
             })
             .collect()
     }
@@ -120,8 +120,20 @@ fn history() -> (History, String) {
     (history, hub)
 }
 
-fn hub<'a>(state: &'a State, uid: &str) -> &'a Issue {
-    state.issue(EventId::parse(uid).unwrap()).unwrap()
+fn hub<'a>(state: &'a State, uid: &str) -> HydratedIssue<'a> {
+    state
+        .issue(EventId::parse(uid).unwrap())
+        .unwrap()
+        .hydrated()
+        .unwrap()
+}
+
+fn tag_ids(issue: &Issue) -> Vec<(&Edge, Vec<EventId>)> {
+    issue
+        .deps()
+        .tag_ids()
+        .map(|(edge, ids)| (edge, ids.iter().copied().collect()))
+        .collect()
 }
 
 fn edges(state: &State, uid: &str) -> (Vec<String>, Vec<usize>) {
@@ -129,7 +141,11 @@ fn edges(state: &State, uid: &str) -> (Vec<String>, Vec<usize>) {
     let edges = (issue.deps().keys())
         .map(|edge| format!("{} {}", state.target_key(edge.to()), edge.kind()))
         .collect();
-    let tags = issue.dep_tags().values().map(|tags| tags.len()).collect();
+    let tags = issue
+        .deps()
+        .tag_ids()
+        .map(|(_, ids)| ids.iter().len())
+        .collect();
     (edges, tags)
 }
 
@@ -165,13 +181,7 @@ fn read_back(projection: &Projection, file: &mut Vec<u8>) -> Projection {
     let state = decoded.state_mut();
     for issue in state.issues() {
         let read = alone.issue(issue.uid()).unwrap();
-        let ids = |issue: &Issue| -> Vec<Vec<EventId>> {
-            (issue.dep_tags().values())
-                .map(|tags| tags.iter().map(|(id, _)| *id).collect())
-                .collect()
-        };
-        assert!(read.dep_tags().keys().eq(issue.dep_tags().keys()));
-        assert_eq!(ids(read), ids(issue));
+        assert_eq!(tag_ids(read), tag_ids(issue));
     }
     for (uid, place) in state.all_wanted_texts() {
         let at = usize::try_from(place.at).unwrap();

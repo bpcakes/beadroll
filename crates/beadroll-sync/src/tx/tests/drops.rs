@@ -8,7 +8,7 @@ use beadroll_store::LockState;
 use super::super::materialized::Materialized;
 use super::super::{Tx, locked, with_lock_deferred, writing};
 use super::{DropProbe, Fixture, comment};
-use crate::{Error, Mode, NetworkMode, coordinated};
+use crate::{Error, Mode, NetworkMode, coordinated_for_answer};
 
 #[derive(Clone, Copy, Debug)]
 enum View {
@@ -30,7 +30,7 @@ impl Fixture {
     ) -> Result<Mode, Error> {
         match write {
             Write::Local => writing(&self.ws, &self.actor, |tx| body(tx, Mode::Local)),
-            Write::Coordinated => coordinated(
+            Write::Coordinated => coordinated_for_answer(
                 &self.ws,
                 &self.actor,
                 NetworkMode::Online,
@@ -40,7 +40,8 @@ impl Fixture {
                     assert_eq!(mode, Mode::Online, "exercise the coordinated lock");
                     body(tx, mode)
                 },
-            ),
+            )
+            .map(|done| done.mode),
         }
     }
 }

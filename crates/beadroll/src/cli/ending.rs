@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use beadroll_core::json::{Object, Value};
+use beadroll_core::json::Value;
 use beadroll_store::{PublicationState, Workspace};
 use beadroll_sync::{NetworkMode, Spent};
 use beadroll_test_support::Gate;
@@ -123,7 +123,7 @@ fn a_command_that_wrote_nothing_keeps_what_it_held_though_it_is_not_offline() {
 #[test]
 fn a_write_on_a_tracker_with_no_remote_keeps_what_it_held_when_the_process_ends_with_it() {
     let (_sandbox, machine) = tracker_without_remote();
-    let ws = without_origin(&machine, Object::new());
+    let ws = without_origin(&machine, beadroll_store::Configuration::default());
     assert!(
         matches!(ws.endpoint(None), Ok(None)),
         "a tracker with no remote"
@@ -161,9 +161,10 @@ fn a_write_whose_remote_cannot_be_chosen_keeps_what_it_held_and_says_why() {
     let other = sandbox.bare("other.git");
     machine.bead(["sync", "--remote", other.to_str().expect("a path")]);
     let elsewhere = sandbox.root().join("elsewhere.git");
-    let mut config = Object::new();
     let elsewhere = elsewhere.to_str().expect("a path");
-    config.insert("remote".into(), Value::from(elsewhere));
+    let config = beadroll_store::Configuration::default()
+        .with_remote(elsewhere)
+        .unwrap();
     let ws = without_origin(&machine, config);
     assert!(ws.endpoint(None).is_err(), "two remotes chosen");
     let (answer, freed) = finishing(
@@ -194,7 +195,10 @@ fn a_write_given_an_unreachable_remote_tries_it_and_lets_go_of_what_it_held() {
         "recorded locally, not yet published (REMOTE_UNREACHABLE)",
     );
     let with_origin = workspace(&machine, sandbox.origin(), &[]);
-    for ws in [with_origin, without_origin(&machine, Object::new())] {
+    for ws in [
+        with_origin,
+        without_origin(&machine, beadroll_store::Configuration::default()),
+    ] {
         let (outcome, freed) = holding_a_probe();
         ws.set_wrote(PublicationState::Unpublished);
         let answer = finish(

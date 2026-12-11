@@ -141,10 +141,6 @@ impl Workspace {
         Ok(Endpoint::at(value))
     }
 
-    pub fn remote(&self, override_: Option<&OsStr>) -> Result<Option<OsString>, Error> {
-        Ok(self.endpoint(override_)?.map(|endpoint| endpoint.url))
-    }
-
     pub fn endpoint(&self, override_: Option<&OsStr>) -> Result<Option<Endpoint>, Error> {
         let typed = override_
             .filter(|value| !value.is_empty())
@@ -166,10 +162,7 @@ impl Workspace {
         &self,
         remembered: Result<Option<OsString>, Error>,
     ) -> Result<Option<Endpoint>, Error> {
-        let tracked = self
-            .config_str("remote")
-            .filter(|tracked| !tracked.is_empty())
-            .map(OsString::from);
+        let tracked = self.config.remote().map(OsString::from);
         let used = match remembered {
             Ok(used) => used.filter(|used| !used.is_empty()),
             Err(error) if tracked.is_none() => return Err(error),
@@ -204,7 +197,7 @@ impl Workspace {
         }
     }
 
-    pub fn origin_endpoint(&self) -> Option<Endpoint> {
+    pub(crate) fn origin_endpoint(&self) -> Option<Endpoint> {
         let origin = self.origin.clone()?;
         Some(Endpoint {
             url: without_password(&origin).0,

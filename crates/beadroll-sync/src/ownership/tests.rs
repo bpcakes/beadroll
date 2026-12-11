@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use beadroll_core::json::{Format, Int, Object, Value, write};
-use beadroll_store::{Endpoint, MetadataRead, Settings, Workspace, layout, published_to};
+use beadroll_store::{
+    Configuration, Endpoint, MetadataRead, Settings, Workspace, layout, published_to,
+};
 use beadroll_test_support::{Sandbox, built_bead};
 
 use super::{Mode, note_fetched, note_remote_published};
@@ -40,7 +42,7 @@ fn note_fetched_writes_published_entries_in_deterministic_order() {
             &format!("store-{round}"),
             None,
             None,
-            Object::new(),
+            Configuration::default(),
         )
         .unwrap();
         let mut initial = Object::new();
@@ -109,7 +111,7 @@ fn note_fetched_cleans_up_legacy_remembered_origin_when_counts_are_unchanged() {
         "fixed",
         None,
         Some(origin_a),
-        Object::new(),
+        Configuration::default(),
     )
     .unwrap();
     std::fs::create_dir_all(&ws_a.dir).unwrap();
@@ -136,7 +138,7 @@ fn note_fetched_cleans_up_legacy_remembered_origin_when_counts_are_unchanged() {
         "fixed",
         None,
         Some(origin_b.clone()),
-        Object::new(),
+        Configuration::default(),
     )
     .unwrap();
     assert_eq!(ws_b.remembered_remote().unwrap(), None);
@@ -240,7 +242,7 @@ fn note_fetched_checks_named_remote_once_and_skips_write_when_unchanged() {
         "coord-store",
         None,
         Some(OsString::from("https://forge.example/o/origin.git")),
-        Object::new(),
+        Configuration::default(),
     )
     .unwrap();
     std::fs::create_dir_all(&ws.dir).unwrap();
@@ -281,7 +283,7 @@ fn note_fetched_checks_rewrite_rules_once_when_cleaning_up_legacy_ssh_origin() {
         "ssh-origin-store",
         None,
         Some(OsString::from("https://forge.example/o/a.git")),
-        Object::new(),
+        Configuration::default(),
     )
     .unwrap();
     std::fs::create_dir_all(&ssh_ws.dir).unwrap();
@@ -318,7 +320,7 @@ fn note_remote_published_matches_published_counts_key_order() {
             &format!("remote-order-{round}"),
             None,
             None,
-            Object::new(),
+            Configuration::default(),
         )
         .unwrap();
         let a_dir = ws.events_dir.join("aaaa0001");

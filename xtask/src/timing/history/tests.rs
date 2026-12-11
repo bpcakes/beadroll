@@ -1,5 +1,6 @@
 use beadroll_core::journal::Journal;
 use beadroll_core::replay::replay;
+use beadroll_core::state::ClaimEnding;
 
 use super::*;
 
@@ -46,7 +47,7 @@ fn the_ownership_shape_is_heavy_in_attempts() {
     let taken_over = st
         .issues()
         .flat_map(|issue| issue.hydrated().unwrap().claim_history())
-        .filter(|ended| ended.how == "takeover")
+        .filter(|ended| ended.how == ClaimEnding::Takeover)
         .count();
     assert!(taken_over > 50, "{taken_over} takeovers");
     assert!(
@@ -66,7 +67,7 @@ fn the_churn_shape_keeps_its_state_the_size_it_is() {
                     .hydrated()
                     .unwrap()
                     .registers()
-                    .values()
+                    .iter()
                     .map(|tags| tags.len())
                     .sum::<usize>()
             })

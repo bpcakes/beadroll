@@ -1,5 +1,7 @@
+use std::borrow::Borrow;
 use std::cmp::Ordering;
 use std::fmt;
+use std::ops::Deref;
 use std::sync::Arc;
 
 use crate::id::EventId;
@@ -11,24 +13,79 @@ mod tags;
 
 pub use tags::DepTags;
 
+/// ```compile_fail,E0423
+/// let _ = beadroll_core::state::TargetText(Box::<str>::from("01a11621-e285-7398-ab1c-b9af4864eaa2"));
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TargetText(Box<str>);
+
+impl TargetText {
+    pub fn new(text: &str) -> Option<TargetText> {
+        EventId::parse(text)
+            .is_none()
+            .then(|| TargetText(text.into()))
+    }
+
+    pub(crate) fn from_string(text: String) -> Option<TargetText> {
+        EventId::parse(&text)
+            .is_none()
+            .then(|| TargetText(text.into_boxed_str()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Deref for TargetText {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for TargetText {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Borrow<str> for TargetText {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for TargetText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Target {
     Id(EventId),
-    Text(Box<str>),
+    Text(TargetText),
 }
 
 impl Target {
     pub fn of(text: &str) -> Target {
         match EventId::parse(text) {
             Some(id) => Target::Id(id),
-            None => Target::Text(text.into()),
+            None => Target::Text(TargetText(text.into())),
+        }
+    }
+
+    pub(crate) fn from_string(text: String) -> Target {
+        match EventId::parse(&text) {
+            Some(id) => Target::Id(id),
+            None => Target::Text(TargetText(text.into_boxed_str())),
         }
     }
 
     pub(crate) fn text(text: String) -> Option<Target> {
-        EventId::parse(&text)
-            .is_none()
-            .then(|| Target::Text(text.into()))
+        TargetText::from_string(text).map(Target::Text)
     }
 
     pub fn id(&self) -> Option<EventId> {
@@ -36,6 +93,10 @@ impl Target {
             Target::Id(id) => Some(*id),
             Target::Text(_) => None,
         }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        matches!(self, Target::Text(text) if text.is_empty())
     }
 }
 
@@ -53,8 +114,8 @@ impl Ord for Target {
         match (self, other) {
             (Target::Id(a), Target::Id(b)) => a.cmp(b),
             (Target::Text(a), Target::Text(b)) => a.cmp(b),
-            (Target::Id(a), Target::Text(b)) => a.to_string().as_str().cmp(b),
-            (Target::Text(a), Target::Id(b)) => (**a).cmp(b.to_string().as_str()),
+            (Target::Id(a), Target::Text(b)) => a.to_string().as_str().cmp(b.as_str()),
+            (Target::Text(a), Target::Id(b)) => a.as_str().cmp(b.to_string().as_str()),
         }
     }
 }
@@ -80,7 +141,7 @@ impl Edge {
         &self.kind
     }
 
-    pub fn is(&self, to: &Target, kind: &str) -> bool {
+    pub(crate) fn is(&self, to: &Target, kind: &str) -> bool {
         self.to == *to && *self.kind == *kind
     }
 }
@@ -102,54 +163,47 @@ impl Meta {
 pub struct Deps<'a>(pub(super) &'a DepTags);
 
 impl<'a> Deps<'a> {
-    pub fn iter(self) -> DepsIter<'a> {
-        let earliest: fn(_) -> _ = earliest;
-        self.0.into_iter().filter_map(earliest)
-    }
-
     pub fn keys(self) -> impl Iterator<Item = &'a Edge> {
-        self.iter().map(|(edge, _)| edge)
-    }
-
-    pub fn get(self, to: &Target, kind: &str) -> Option<&'a Meta> {
-        let tags = self.0.get(to, kind)?;
-        tags.first().map(|(_, meta)| meta)
+        self.0
+            .iter()
+            .filter(|(_, tags)| !tags.is_empty())
+            .map(|(edge, _)| edge)
     }
 
     pub fn contains(self, to: &Target, kind: &str) -> bool {
-        self.get(to, kind).is_some()
+        self.0.get(to, kind).is_some_and(|tags| !tags.is_empty())
     }
 
     pub fn len(self) -> usize {
-        self.iter().count()
+        self.keys().count()
     }
 
     pub fn is_empty(self) -> bool {
-        self.iter().next().is_none()
+        self.keys().next().is_none()
     }
-}
 
-impl<'a> IntoIterator for Deps<'a> {
-    type Item = (&'a Edge, &'a Meta);
-    type IntoIter = DepsIter<'a>;
-
-    fn into_iter(self) -> DepsIter<'a> {
-        self.iter()
+    /// Includes edges whose last tag was removed.
+    pub fn tag_ids(self) -> impl ExactSizeIterator<Item = (&'a Edge, TagIds<'a>)> {
+        self.0.iter().map(|(edge, tags)| (edge, TagIds(tags)))
     }
-}
-
-pub(crate) type DepsIter<'a> = std::iter::FilterMap<
-    <&'a DepTags as IntoIterator>::IntoIter,
-    fn((&'a Edge, &'a IdMap<Meta>)) -> Option<(&'a Edge, &'a Meta)>,
->;
-
-fn earliest<'a>((edge, tags): (&'a Edge, &'a IdMap<Meta>)) -> Option<(&'a Edge, &'a Meta)> {
-    tags.first().map(|(_, meta)| (edge, meta))
 }
 
 impl fmt::Debug for Deps<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_map().entries(self.iter()).finish()
+        f.debug_set().entries(self.keys()).finish()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct TagIds<'a>(&'a IdMap<Meta>);
+
+impl<'a> TagIds<'a> {
+    pub fn iter(self) -> impl ExactSizeIterator<Item = &'a EventId> {
+        self.0.slice().iter().map(|(id, _)| id)
+    }
+
+    pub fn contains(self, id: &EventId) -> bool {
+        self.0.contains_key(id)
     }
 }
 
@@ -171,6 +225,15 @@ mod tests {
             assert_eq!(target.id().is_some(), typed, "{text:?}");
             assert_eq!(target.to_string(), text);
             assert_eq!(Target::text(text.to_owned()).is_some(), !typed, "{text:?}");
+            match TargetText::new(text) {
+                Some(plain) => {
+                    assert!(!typed, "{text:?}");
+                    assert_eq!(plain.as_str(), text);
+                    assert_eq!(&*plain, text);
+                    assert_eq!(plain.to_string(), text);
+                }
+                None => assert!(typed, "{text:?}"),
+            }
         }
     }
 

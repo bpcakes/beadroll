@@ -76,9 +76,9 @@ and apply them once upgraded.
   committed via `commit-tree` (`bead <claim|fence|sync> <12 hex>`, `bead <bead@localhost>`) and
   pushed `--porcelain --no-verify` as a fast-forward.
 - CLI `--json`: one UTF-8 JSON document on stdout; errors on stderr as ASCII-escaped
-  `{"error": {"code": …, "message": …}}`; exit `0` on success or closed stdout (`EPIPE`/`EIO`),
-  `1` on error, `2` on `USAGE`. Never regenerate `tests/golden/` or `parity` fixtures to hide an
-  unintended diff.
+  `{"error": {"code": …, "message": …, "retryable": …, "hint": …}}` (plus optional `"details"`);
+  exit `0` on success or closed stdout (`EPIPE`/`EIO`), `1` on error, `2` on `USAGE`. Never
+  regenerate `tests/golden/` or `parity` fixtures to hide an unintended diff.
 
 ## Rules every crate keeps
 

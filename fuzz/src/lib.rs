@@ -13,7 +13,7 @@ pub fn lines<V: std::borrow::Borrow<Value>>(values: impl IntoIterator<Item = V>)
     text
 }
 
-pub fn identical(a: &Value, b: &Value) -> bool {
+fn identical(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Float(a), Value::Float(b)) => a.to_bits() == b.to_bits(),
         (Value::Array(a), Value::Array(b)) => {

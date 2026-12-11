@@ -13,7 +13,7 @@ fn untracked(checkout: &Path) -> Vec<String> {
 }
 
 fn setup(sandbox: &Sandbox) -> Machine {
-    let m = Machine::new(sandbox, "g35");
+    let m = Machine::new(sandbox, "checkout");
     std::fs::create_dir(m.checkout().join("src")).unwrap();
     m
 }

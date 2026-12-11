@@ -8,12 +8,12 @@ use crate::id::EventId;
 use crate::journal::Event;
 use crate::json::Value;
 use crate::projection::tests::HistoryKind;
-use crate::state::{Issue, Knowledge, TextPlace, Texts};
+use crate::state::{ContentSum, Issue, Knowledge, TextPlace, Texts};
 
 const ANEW: TextPlace = TextPlace {
     at: u64::MAX,
     len: u32::MAX,
-    sum: [0xff; 16],
+    sum: ContentSum::from_bytes([0xff; 16]),
 };
 
 pub(super) fn record_of(issue: &Issue, knowledge: &Knowledge) -> Vec<u8> {

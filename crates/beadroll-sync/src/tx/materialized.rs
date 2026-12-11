@@ -1,4 +1,3 @@
-use beadroll_core::journal::JournalOrder;
 use beadroll_core::projection::{Appended, Extended, Projection, Record};
 use beadroll_core::replay::replay;
 use beadroll_core::state::State;
@@ -76,16 +75,7 @@ impl Materialized {
         }
         let mut journal = load_journal(ws)?;
         for record in emitted {
-            journal.add(
-                record.value.clone(),
-                replica,
-                "",
-                if record.sequenced {
-                    JournalOrder::Sequenced
-                } else {
-                    JournalOrder::Attempt
-                },
-            );
+            journal.add(record.value.clone(), replica, "", record.order);
         }
         *self = Self::Replayed {
             state: Box::new(replay(journal)?),

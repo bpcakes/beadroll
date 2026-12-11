@@ -1,38 +1,27 @@
+mod globals;
+mod prefixes;
+mod receipt;
+
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt as _;
 
+use beadroll_core::code::Code;
 use beadroll_core::json::Int;
-use beadroll_core::text::{json_ascii_bytes, parse_integer};
+use beadroll_core::text::parse_integer;
 use clap::builder::TypedValueParser;
 use clap::builder::styling::{AnsiColor, Styles};
 use clap::error::ErrorKind;
 use clap::parser::ValueSource;
 use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command};
+pub(super) use globals::GLOBAL;
+pub(crate) use globals::Globals;
+use globals::{global_arg, globals_from, scan_fallback};
+use prefixes::{LongOwner, command_longs, help_arg, root_longs, unambiguous_prefixes, usage_error};
 
 use super::layout::lay_out_lines;
-use super::paint::render_all;
-use super::spec::{Action, ArgSpec, COMMANDS, CommandSpec, DESCRIPTION, Kind, Nargs, Signed, find};
-use crate::cli::paint::Color;
-use crate::commands::{Lookup, parse_uid_os};
-
-const GLOBAL: [(&str, Option<&str>, &str); 3] = [
-    (
-        "json",
-        None,
-        "machine output: one JSON document; an error as {\"error\": {\"code\", \"message\"}} on \
-         stderr",
-    ),
-    (
-        "actor",
-        Some("NAME"),
-        "the name to record and hold claims as",
-    ),
-    (
-        "color",
-        Some("WHEN"),
-        "auto (the default: on a terminal, unless NO_COLOR), always or never",
-    ),
-];
+use super::paint::{Color, render_all};
+use super::spec::{Action, ArgSpec, ArgValue, COMMANDS, CommandSpec, DESCRIPTION, Nargs, find};
+use crate::commands::Failure;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Value {
@@ -51,9 +40,21 @@ pub(crate) enum Page {
 
 #[derive(Debug)]
 pub(crate) enum Parsed {
-    Command(Namespace),
-    Help(Page),
-    Usage(Usage),
+    Command(Namespace, Globals),
+    Help(Page, Globals),
+    Version(Globals),
+    Usage(Usage, Globals),
+}
+
+impl Parsed {
+    pub(crate) fn globals(&self) -> &Globals {
+        match self {
+            Parsed::Command(_, globals)
+            | Parsed::Help(_, globals)
+            | Parsed::Version(globals)
+            | Parsed::Usage(_, globals) => globals,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -101,73 +102,31 @@ impl Namespace {
         }
     }
 
-    pub(crate) fn asked(&self) -> String {
-        let lookup = if self.flag("by_uid") {
-            Lookup::Uid
-        } else {
-            Lookup::Key
-        };
-        let unscoped_claim_next =
-            self.spec.name == "claim" && self.flag("next") && self.texts("ids").is_empty();
-        let mut entries: Vec<(&str, String)> =
-            vec![("command", json_ascii_bytes(self.spec.name.as_bytes()))];
-        let unsigned = |dest: &str, value: &Value| {
-            if dest == "by_uid" && unscoped_claim_next {
-                return true;
+    pub(crate) fn validate_bounds(&self) -> Result<(), Failure> {
+        for arg in self.spec.args {
+            if let ArgValue::Int { min, max } = arg.value
+                && let Some(given) = self.int(arg.dest)
+            {
+                let below = min.is_some_and(|lo| given.as_i128() < i128::from(lo));
+                let above = max.is_some_and(|hi| given.as_i128() > i128::from(hi));
+                if below || above {
+                    let flag = arg.primary_flag();
+                    let message = match (min, max) {
+                        (Some(lo), Some(hi)) => format!("{flag} must be between {lo} and {hi}"),
+                        (Some(0), None) => format!("{flag} cannot be negative"),
+                        (Some(lo), None) => format!("{flag} must be at least {lo}"),
+                        (None, Some(hi)) => format!("{flag} must be at most {hi}"),
+                        (None, None) => unreachable!(),
+                    };
+                    return Err(Failure::new(Code::Validation, message));
+                }
             }
-            let spec = self.spec.args.iter().find(|arg| arg.dest == dest);
-            spec.is_some_and(|arg| arg.signed == Signed::Given && *value == default(arg))
-        };
-        entries.extend(
-            (self.values.iter())
-                .filter(|(dest, value)| !unsigned(dest, value))
-                .map(|(dest, value)| (*dest, asked_json(dest, value, lookup))),
-        );
-        entries.sort_by(|a, b| a.0.cmp(b.0));
-        let members: Vec<String> = entries
-            .iter()
-            .map(|(dest, value)| format!("{}: {value}", json_ascii_bytes(dest.as_bytes())))
-            .collect();
-        format!("{{{}}}", members.join(", "))
-    }
-}
-
-fn asked_json(dest: &str, value: &Value, lookup: Lookup) -> String {
-    if lookup == Lookup::Uid && matches!(dest, "ids" | "parent" | "root" | "epic" | "key") {
-        let normalized = |raw: &OsStr| match parse_uid_os(raw) {
-            Some(uid) => json_ascii_bytes(uid.to_string().as_bytes()),
-            None => json_ascii_bytes(raw.as_bytes()),
-        };
-        return match value {
-            Value::Text(text) => normalized(text),
-            Value::List(items) => {
-                let items: Vec<String> = items.iter().map(|i| normalized(i)).collect();
-                format!("[{}]", items.join(", "))
-            }
-            _ => json_of(value),
-        };
-    }
-    json_of(value)
-}
-
-fn json_of(value: &Value) -> String {
-    match value {
-        Value::None => "null".to_owned(),
-        Value::Bool(true) => "true".to_owned(),
-        Value::Bool(false) => "false".to_owned(),
-        Value::Int(int) => int.to_string(),
-        Value::Text(text) => json_ascii_bytes(text.as_bytes()),
-        Value::List(items) => {
-            let items: Vec<String> = items
-                .iter()
-                .map(|i| json_ascii_bytes(i.as_bytes()))
-                .collect();
-            format!("[{}]", items.join(", "))
         }
+        Ok(())
     }
 }
 
-pub(crate) fn styles() -> Styles {
+fn styles() -> Styles {
     Styles::styled()
         .header(AnsiColor::Green.on_default().bold())
         .usage(AnsiColor::Green.on_default().bold())
@@ -178,49 +137,76 @@ pub(crate) fn styles() -> Styles {
         .invalid(AnsiColor::Yellow.on_default().bold())
 }
 
-pub(crate) fn command(width: Option<usize>) -> Command {
-    let subcommands = COMMANDS.iter().map(|spec| subcommand(spec, width));
-    let globals = GLOBAL.iter().map(|(name, value, help)| {
-        let arg = Arg::new(*name)
-            .long(*name)
-            .help(*help)
-            .global(true)
-            .help_heading("Global options");
-        match value {
-            Some(value) => arg.value_name(*value).action(ArgAction::Set),
-            None => arg.action(ArgAction::SetTrue),
-        }
-    });
-    settings(Command::new("bead"), width)
-        .about(DESCRIPTION)
-        .args(globals)
-        .disable_help_subcommand(true)
-        .disable_version_flag(true)
-        .subcommand_required(true)
-        .subcommand_value_name("COMMAND")
-        .subcommands(subcommands)
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Matching {
+    Native,
+    ExactGlobals,
 }
 
-fn settings(command: Command, width: Option<usize>) -> Command {
+pub(crate) fn command(width: Option<usize>) -> Command {
+    build_command(width, Matching::Native)
+}
+
+fn strict_command() -> Command {
+    build_command(None, Matching::ExactGlobals)
+}
+
+fn build_command(width: Option<usize>, matching: Matching) -> Command {
+    let subcommands = COMMANDS
+        .iter()
+        .map(|spec| subcommand(spec, width, matching));
+    let globals = GLOBAL.iter().map(global_arg);
+    let mut command = settings(Command::new("bead"), width, matching)
+        .about(DESCRIPTION)
+        .args(globals)
+        .arg(
+            Arg::new("version")
+                .short('V')
+                .long("version")
+                .action(ArgAction::SetTrue)
+                .hide(true),
+        )
+        .disable_help_subcommand(true)
+        .disable_version_flag(true)
+        .subcommand_value_name("COMMAND")
+        .subcommands(subcommands);
+    if matching == Matching::ExactGlobals {
+        command = command.arg(help_arg(&root_longs()));
+    }
     command
-        .infer_long_args(true)
+}
+
+fn settings(command: Command, width: Option<usize>, matching: Matching) -> Command {
+    let command = match matching {
+        Matching::Native => command.infer_long_args(true),
+        Matching::ExactGlobals => command.disable_help_flag(true),
+    };
+    command
         .args_override_self(true)
         .styles(styles())
         .term_width(width.unwrap_or(0))
 }
 
-fn subcommand(spec: &'static CommandSpec, width: Option<usize>) -> Command {
-    let mut command = settings(Command::new(spec.name), width)
+fn subcommand(spec: &'static CommandSpec, width: Option<usize>, matching: Matching) -> Command {
+    let longs = (matching == Matching::ExactGlobals).then(|| command_longs(spec));
+    let mut command = settings(Command::new(spec.name), width, matching)
         .about(spec.help)
-        .args(spec.args.iter().map(argument));
-    let scope: Vec<&str> = spec
-        .args
-        .iter()
-        .filter(|arg| arg.exclusive)
-        .map(|arg| arg.dest)
-        .collect();
-    if !scope.is_empty() {
-        command = command.group(ArgGroup::new("scope").args(scope).multiple(false));
+        .args(spec.args.iter().map(|arg| argument(arg, longs.as_deref())));
+    if let Some(longs) = &longs {
+        command = command.arg(help_arg(longs));
+    }
+    let mut groups: Vec<(&'static str, Vec<&'static str>)> = Vec::new();
+    for arg in spec.args {
+        if let Some(group) = arg.exclusive_group {
+            if let Some((_, members)) = groups.iter_mut().find(|(name, _)| *name == group) {
+                members.push(arg.dest);
+            } else {
+                groups.push((group, vec![arg.dest]));
+            }
+        }
+    }
+    for (group, members) in groups {
+        command = command.group(ArgGroup::new(group).args(members).multiple(false));
     }
     if let Some(epilog) = spec.epilog {
         command = command.after_help(render_all(&lay_out_lines(epilog, width), Color::Ansi));
@@ -228,10 +214,10 @@ fn subcommand(spec: &'static CommandSpec, width: Option<usize>) -> Command {
     command
 }
 
-fn argument(spec: &ArgSpec) -> Arg {
+fn argument(spec: &ArgSpec, all_longs: Option<&[(LongOwner, &'static str)]>) -> Arg {
     let positional = spec.is_positional();
     let mut arg = Arg::new(spec.dest);
-    let longs: Vec<&str> = spec
+    let longs: Vec<&'static str> = spec
         .flags
         .iter()
         .filter_map(|flag| flag.strip_prefix("--"))
@@ -245,14 +231,25 @@ fn argument(spec: &ArgSpec) -> Arg {
     if let Some((first, others)) = longs.split_first() {
         arg = arg.long(*first).visible_aliases(others.to_vec());
     }
-    if !spec.aliases.is_empty() {
-        arg = arg.aliases(spec.aliases.to_vec());
+    let mut aliases: Vec<&'static str> = spec.aliases.to_vec();
+    if let Some(all_longs) = all_longs {
+        aliases.extend(unambiguous_prefixes(
+            LongOwner::Arg(spec.dest),
+            &longs,
+            all_longs,
+        ));
+    }
+    if !aliases.is_empty() {
+        arg = arg.aliases(aliases);
     }
     if let Some((first, others)) = shorts.split_first() {
         arg = arg.short(*first).visible_short_aliases(others.to_vec());
     }
     if let Some(help) = spec.help {
         arg = arg.help(help);
+    }
+    if let Some(required) = spec.requires {
+        arg = arg.requires(required);
     }
     let name = spec
         .metavar
@@ -274,13 +271,15 @@ fn argument(spec: &ArgSpec) -> Arg {
         (_, Nargs::One) if positional => arg.action(ArgAction::Set).required(true),
         _ => arg.action(ArgAction::Set),
     };
-    if !positional && spec.nargs != Nargs::Zero {
+    if spec.allows_hyphen_values() {
         arg = arg.allow_hyphen_values(true);
     }
-    match (spec.nargs, spec.kind) {
-        (Nargs::Zero, _) => arg,
-        (_, Kind::Int) => arg.value_parser(Integer),
-        (_, Kind::Text) => arg.value_parser(clap::value_parser!(OsString)),
+    match spec.value {
+        ArgValue::Flag => arg,
+        ArgValue::Int { .. } => arg.value_parser(Integer),
+        ArgValue::Text | ArgValue::IssueRef | ArgValue::FieldList | ArgValue::Choice(_) => {
+            arg.value_parser(clap::value_parser!(OsString))
+        }
     }
 }
 
@@ -307,63 +306,80 @@ impl TypedValueParser for Integer {
     }
 }
 
+pub(super) fn default_json(spec: &ArgSpec) -> Option<beadroll_core::json::Value> {
+    match default(spec) {
+        Value::Bool(flag) => Some(beadroll_core::json::Value::Bool(flag)),
+        Value::Int(int) => Some(beadroll_core::json::Value::Int(int)),
+        Value::Text(text) => Some(beadroll_core::json::Value::from(
+            text.to_string_lossy().into_owned(),
+        )),
+        Value::None | Value::List(_) => None,
+    }
+}
+
 fn default(spec: &ArgSpec) -> Value {
-    match (spec.action, spec.kind, spec.default) {
-        (Action::StoreTrue, _, _) => Value::Bool(false),
-        (_, Kind::Int, Some(number)) => parse_integer(number).map_or(Value::None, Value::Int),
-        (_, _, Some(text)) => Value::Text(OsString::from(text)),
+    match (spec.value, spec.default) {
+        (ArgValue::Flag, _) => Value::Bool(false),
+        (ArgValue::Int { .. }, Some(number)) => {
+            parse_integer(number).map_or(Value::None, Value::Int)
+        }
+        (_, Some(text)) => Value::Text(OsString::from(text)),
         _ => Value::None,
     }
 }
 
 pub(crate) fn parse(args: &[OsString]) -> Parsed {
-    let mut root = command(None);
-    let argv = std::iter::once(OsString::from("bead")).chain(args.iter().cloned());
-    let matches = match root.try_get_matches_from_mut(argv) {
+    let mut root = strict_command();
+    let argv: Vec<OsString> = std::iter::once(OsString::from("bead"))
+        .chain(args.iter().cloned())
+        .collect();
+    let matches = match root.try_get_matches_from_mut(&argv) {
         Ok(matches) => matches,
-        Err(error) if error.kind() == ErrorKind::DisplayHelp => return Parsed::Help(page(args)),
-        Err(error) => return Parsed::Usage(usage(&error, args)),
+        Err(error) if error.kind() == ErrorKind::DisplayHelp => {
+            let (page, globals) = scan_fallback(args);
+            return Parsed::Help(page, globals);
+        }
+        Err(strict_err) => {
+            let (_, globals) = scan_fallback(args);
+            let error = usage_error(strict_err, command(None), &argv);
+            return Parsed::Usage(usage(&error, args), globals);
+        }
     };
-    if let Some((name, _, _)) = GLOBAL.iter().find(|(name, _, _)| {
-        matches
-            .subcommand()
-            .map_or(&matches, |(_, sub)| sub)
-            .value_source(name)
-            == Some(ValueSource::CommandLine)
-    }) {
-        let message = format!("write --{name} in full");
-        return Parsed::Usage(usage(
-            &root.error(ErrorKind::UnknownArgument, message),
-            args,
-        ));
+    let globals = globals_from(&matches);
+    if matches.get_flag("version") {
+        if matches.subcommand().is_some() {
+            let error = root.error(
+                ErrorKind::UnknownArgument,
+                "unexpected argument '--version' found",
+            );
+            return Parsed::Usage(usage(&error, args), globals);
+        }
+        return Parsed::Version(globals);
     }
-    let Some((spec, matches)) = matches
+    let Some((spec, sub)) = matches
         .subcommand()
-        .and_then(|(name, matches)| Some((find(name)?, matches)))
+        .and_then(|(name, sub)| Some((find(name)?, sub)))
     else {
-        return Parsed::Usage(usage(
-            &root.error(ErrorKind::MissingSubcommand, "no command"),
-            args,
-        ));
+        return Parsed::Help(Page::Top, globals);
     };
     let mut values = Vec::with_capacity(spec.args.len());
     for arg in spec.args {
-        match value(arg, matches) {
+        match value(arg, sub) {
             Ok(value) => values.push((arg.dest, value)),
             Err(message) => {
                 let error = match root.find_subcommand_mut(spec.name) {
                     Some(sub) => sub.error(ErrorKind::ArgumentConflict, message),
                     None => root.error(ErrorKind::ArgumentConflict, message),
                 };
-                return Parsed::Usage(usage(&error, args));
+                return Parsed::Usage(usage(&error, args), globals);
             }
         }
     }
-    Parsed::Command(Namespace { spec, values })
+    Parsed::Command(Namespace { spec, values }, globals)
 }
 
 fn value(arg: &ArgSpec, matches: &ArgMatches) -> Result<Value, String> {
-    if arg.action == Action::StoreTrue {
+    if arg.value == ArgValue::Flag {
         return Ok(Value::Bool(matches.get_flag(arg.dest)));
     }
     if matches.value_source(arg.dest) != Some(ValueSource::CommandLine) {
@@ -372,7 +388,7 @@ fn value(arg: &ArgSpec, matches: &ArgMatches) -> Result<Value, String> {
             _ => default(arg),
         });
     }
-    if arg.kind == Kind::Int {
+    if arg.is_int() {
         return Ok(matches
             .get_one::<Int>(arg.dest)
             .cloned()
@@ -402,16 +418,6 @@ fn value(arg: &ArgSpec, matches: &ArgMatches) -> Result<Value, String> {
     }
 }
 
-fn page(args: &[OsString]) -> Page {
-    match args.first() {
-        Some(first) if !first.as_bytes().starts_with(b"-") => first
-            .to_str()
-            .and_then(find)
-            .map_or(Page::Top, Page::Command),
-        _ => Page::Top,
-    }
-}
-
 fn usage(error: &clap::Error, args: &[OsString]) -> Usage {
     let rendered = error.render().to_string();
     let rendered = rendered.trim_end();
@@ -431,8 +437,7 @@ fn usage(error: &clap::Error, args: &[OsString]) -> Usage {
         }
         said_once.push_str(line);
     }
-    let said = said_once;
-    let mut message = said.into_bytes();
+    let mut message = said_once.into_bytes();
     for arg in args.iter().filter(|arg| arg.to_str().is_none()) {
         let shown = String::from_utf8_lossy(arg.as_bytes());
         message = replaced(&message, shown.as_bytes(), arg.as_bytes());

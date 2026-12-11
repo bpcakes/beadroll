@@ -41,11 +41,11 @@ fn record(value: Value) -> Record {
         value,
         replica: "a".into(),
         origin: "test".into(),
-        sequenced: true,
+        order: beadroll_core::journal::JournalOrder::Sequenced,
     }
 }
 
-fn decoded(encoded: Encoded, generation: [u8; 16]) -> Projection {
+fn decoded(encoded: Encoded, generation: beadroll_core::projection::TextsGeneration) -> Projection {
     let mut projection = Projection::decode(encoded).unwrap();
     projection.state_mut().set_texts_file(Some(generation));
     projection
@@ -134,7 +134,7 @@ fn attempt_admission_agrees_for_file_bytes_and_in_memory_records() {
             assert_eq!(problems[0].origin, "test:2");
         }
         let records = values.map(|value| Record {
-            sequenced: false,
+            order: beadroll_core::journal::JournalOrder::Attempt,
             ..record(value)
         });
         let mut source = records.iter().cloned();
@@ -197,28 +197,26 @@ fn admission_preserves_segment_and_format_rules_for_both_sources() {
     ] {
         let mut file = write(&value, Format::COMPACT).unwrap().into_bytes();
         file.push(b'\n');
-        for (sequenced, readable) in [(true, segment_ok), (false, attempt_ok)] {
+        for (order, readable) in [
+            (beadroll_core::journal::JournalOrder::Sequenced, segment_ok),
+            (beadroll_core::journal::JournalOrder::Attempt, attempt_ok),
+        ] {
             let mut bytes = Appended::new();
-            if sequenced {
-                bytes.add_segment(&file, "a", "test");
-            } else {
-                bytes.add_attempt(&file, "a", "test");
+            match order {
+                beadroll_core::journal::JournalOrder::Sequenced => {
+                    bytes.add_segment(&file, "a", "test");
+                }
+                beadroll_core::journal::JournalOrder::Attempt => {
+                    bytes.add_attempt(&file, "a", "test");
+                }
             }
             let mut built = Appended::new();
             built.add(Record {
-                sequenced,
+                order,
                 ..record(value.clone())
             });
-            assert_eq!(
-                bytes.is_readable(),
-                readable,
-                "{value:?}, sequenced={sequenced}"
-            );
-            assert_eq!(
-                built.is_readable(),
-                readable,
-                "{value:?}, sequenced={sequenced}"
-            );
+            assert_eq!(bytes.is_readable(), readable, "{value:?}, order={order:?}");
+            assert_eq!(built.is_readable(), readable, "{value:?}, order={order:?}");
         }
     }
 }
@@ -247,10 +245,13 @@ fn a_caller_built_record_must_round_trip_through_journal_json() {
             round_trip.is_some_and(|parsed| parsed.value == event),
             readable
         );
-        for sequenced in [false, true] {
+        for order in [
+            beadroll_core::journal::JournalOrder::Attempt,
+            beadroll_core::journal::JournalOrder::Sequenced,
+        ] {
             let mut batch = Appended::new();
             batch.add(Record {
-                sequenced,
+                order,
                 ..record(event.clone())
             });
             assert_eq!(batch.is_readable(), readable);

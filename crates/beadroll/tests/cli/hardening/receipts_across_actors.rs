@@ -53,7 +53,7 @@ mod receipts_are_per_actor {
     #[test]
     fn other_actor_on_the_same_machine_never_drops_a_receipt() {
         let sandbox = crate::sandbox();
-        let a = machine(&sandbox, "v2-actors");
+        let a = machine(&sandbox, "actors");
         let x = printed_id(a.bead(["create", "X"]));
         let y = printed_id(a.bead(["create", "Y"]));
         let z = printed_id(a.bead(["create", "Z"]));
@@ -120,7 +120,7 @@ mod in_flight_attempt_across_actors {
     fn in_flight(lands_first: PushOrder) -> Vec<String> {
         let sandbox = crate::sandbox();
         let n = u8::from(lands_first == PushOrder::First);
-        let m = rust_machine(&sandbox, &format!("v2-flight-{n}"), TrackerSetup::Init);
+        let m = rust_machine(&sandbox, &format!("flight-{n}"), TrackerSetup::Init);
         let x = printed_id(m.bead(["create", "X", "--offline"]));
         let y = printed_id(m.bead(["create", "Y", "--offline"]));
         m.cmd(["claim", &x]).thread("actor-a").json();
@@ -140,7 +140,7 @@ mod in_flight_attempt_across_actors {
                  touch {d}; exit 0\nfi\nexit 0\n"
             ),
         );
-        let between = Gate::new(&sandbox, "v2-between-rounds");
+        let between = Gate::new(&sandbox, "between-rounds");
         let failpoints = format!("backoff@always={}", between.action());
         let (released, seen) = beside(
             || {
@@ -173,7 +173,7 @@ mod in_flight_attempt_across_actors {
         );
         assert_eq!(pending(&m), Vec::<String>::new());
         m.bead(["sync"]);
-        let peer = rust_machine(&sandbox, &format!("v2-flight-peer-{n}"), TrackerSetup::Sync);
+        let peer = rust_machine(&sandbox, &format!("flight-peer-{n}"), TrackerSetup::Sync);
         for machine in [&m, &peer] {
             assert_eq!(machine.show(&x)["status"].as_str(), Some("open"));
             let shown = machine.show(&x);
@@ -216,7 +216,7 @@ mod confirmed_twin_keeps_the_retry_recognised {
     #[test]
     fn identical_pending_twin_confirms_and_the_retry_is_recognised() {
         let sandbox = crate::sandbox();
-        let a = rust_machine(&sandbox, "v2-twin", TrackerSetup::Init);
+        let a = rust_machine(&sandbox, "twin", TrackerSetup::Init);
         let x = printed_id(a.bead(["create", "X"]));
         a.bead(["claim", &x]);
         let crashed = a
