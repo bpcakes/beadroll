@@ -271,3 +271,29 @@ fn before_close_on_deep_nested_epic_chain_propagates_blockers_via_readiness() {
     let impact = after_st.close_impact(&after_r, &before_blocked, &chain_uids);
     assert_eq!(keys(&after_st, &impact.unblocked), ["ci-leaf"]);
 }
+
+#[test]
+fn before_close_deduplicates_repeated_closing_targets() {
+    let mut b = Builder::new();
+    let epic = b.create("ci-ep", "epic", 1);
+    let blocker = b.create("ci-blk", "task", 1);
+    b.parent(&blocker, &epic);
+    for idx in 0..20 {
+        let dep = b.create(&format!("ci-dep-{idx:02}"), "task", 2);
+        b.blocks(&dep, &blocker);
+    }
+
+    let before_st = b.build();
+    let blk_uid = before_st.resolve("ci-blk").unwrap().uid();
+    let repeated = vec![blk_uid; 50];
+    let before = before_st.before_close(&repeated);
+    assert_eq!(before.expand_seeds[&blk_uid].len(), 20);
+    assert_eq!(before.epic_seeds[&blk_uid].len(), 1);
+
+    b.close(&blocker);
+    let after_st = b.build();
+    let after_r = after_st.readiness();
+    let impact = after_st.close_impact(&after_r, &before, &repeated);
+    assert_eq!(impact.unblocked.len(), 21);
+    assert_eq!(impact.epic_progress.len(), 1);
+}

@@ -452,3 +452,33 @@ fn recognized_update_claim_close_retry_still_reports_status_conflict() {
         retried.stdout
     );
 }
+
+#[test]
+fn recognized_update_in_progress_retry_reports_status_conflict() {
+    let sandbox = crate::sandbox();
+    let a = rust_machine(&sandbox, "a");
+    let b = Machine::new(&sandbox, "b");
+    let key = create(&a, &["Crash recovery in-progress conflict"]);
+    b.bead(["sync"]).unwrap();
+
+    b.bead(["update", &key, "--status", "blocked", "--offline"])
+        .unwrap();
+
+    let crashed = a
+        .cmd(["update", &key, "--status", "in_progress"])
+        .failpoints("ownership.after-publish-ok=exit(99)")
+        .run();
+    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
+
+    b.bead(["sync"]).unwrap();
+
+    let retried = a.run(["update", &key, "--status", "in_progress"]);
+    retried.assert_ok();
+    assert!(
+        retried
+            .stdout
+            .contains("status has a concurrent conflict after sync; run `bead conflicts`"),
+        "recognized in_progress retry must report concurrent status conflict: {}",
+        retried.stdout
+    );
+}

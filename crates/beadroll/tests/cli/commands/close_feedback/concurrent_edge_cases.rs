@@ -176,3 +176,30 @@ fn stale_concurrent_close_by_same_actor_does_not_blame_takeover() {
         "stale close message should explain the claim was already closed: {superseded}"
     );
 }
+
+#[test]
+fn batch_close_of_children_under_closed_epics_omits_closed_epic_feedback() {
+    let sandbox = crate::sandbox();
+    let a = machine(&sandbox, "a");
+    let b = Machine::new(&sandbox, "b");
+    let mut children = Vec::new();
+    for idx in 0..4 {
+        let epic = create(&a, &[&format!("Closed epic {idx}"), "-t", "epic"]);
+        let child = create(&a, &[&format!("Open child {idx}"), "--parent", &epic]);
+        a.bead(["close", &epic, "-r", "closed early"]).unwrap();
+        children.push(child);
+    }
+    b.bead(["sync"]).unwrap();
+    let _peer_note = create(&b, &["Remote peer change"]);
+
+    let mut args = vec!["close"];
+    args.extend(children.iter().map(String::as_str));
+    let closed = a.bead(args).unwrap();
+    let rows = closed.as_array().unwrap();
+    assert_eq!(rows.len(), children.len(), "{rows:?}");
+    assert!(
+        rows.iter()
+            .all(|row| row.get("epic_progress").is_none() && row.get("unblocked").is_none()),
+        "closing children of already-closed epics must not emit epic_progress or unblocked: {rows:?}"
+    );
+}

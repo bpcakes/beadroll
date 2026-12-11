@@ -92,7 +92,7 @@ pub(super) fn apply_close_feedback(
         && st
             .ancestor_epics_of(&kept_closed)
             .into_iter()
-            .all(|epic| kept_closed.contains(&epic.uid()) || st.is_done(epic))
+            .all(|epic| st.is_done(epic))
     {
         return;
     }

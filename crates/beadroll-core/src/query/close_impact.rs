@@ -41,10 +41,13 @@ pub struct CloseImpact {
 
 impl State {
     pub fn before_close(&self, closing: &[EventId]) -> BeforeClose {
+        let mut closing_set: HashSet<EventId> = HashSet::new();
         let closing: Vec<EventId> = closing
             .iter()
             .copied()
-            .filter(|&uid| self.issue(uid).is_some_and(|issue| !self.is_done(issue)))
+            .filter(|&uid| {
+                self.issue(uid).is_some_and(|issue| !self.is_done(issue)) && closing_set.insert(uid)
+            })
             .collect();
         if closing.is_empty() {
             return BeforeClose::default();
@@ -55,7 +58,6 @@ impl State {
             .filter(|epic| !self.is_done(epic))
             .map(Issue::uid)
             .collect();
-        let closing_set: HashSet<EventId> = closing.iter().copied().collect();
         let rev_blocking = blocking_dependents_of(self, &closing_set);
         let mut potential: HashSet<EventId> = HashSet::new();
         let mut queued: HashSet<EventId> = HashSet::new();
@@ -135,18 +137,19 @@ impl State {
         before: &BeforeClose,
         kept_closed: &[EventId],
     ) -> CloseImpact {
+        let mut surviving_set: HashSet<EventId> = HashSet::new();
         let surviving: Vec<EventId> = kept_closed
             .iter()
             .copied()
-            .filter(|uid| {
-                before.closing.contains(uid)
-                    && self.issue(*uid).is_some_and(|issue| self.is_done(issue))
+            .filter(|&uid| {
+                before.closing.contains(&uid)
+                    && self.issue(uid).is_some_and(|issue| self.is_done(issue))
+                    && surviving_set.insert(uid)
             })
             .collect();
         if surviving.is_empty() {
             return CloseImpact::default();
         }
-        let surviving_set: HashSet<EventId> = surviving.iter().copied().collect();
         let pre_reach = before.reach_from(&surviving);
         let post_reach = if pre_reach.is_empty() {
             HashSet::new()

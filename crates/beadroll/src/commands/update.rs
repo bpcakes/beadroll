@@ -162,7 +162,6 @@ pub(crate) fn update(ctx: &Context<'_>, args: &UpdateArgs) -> Result<Outcome, Fa
             &st,
             &after,
             accepted.as_ref(),
-            status.as_deref(),
             &mut verified.superseded,
             &mut verified.disputed,
         )?;
@@ -247,7 +246,6 @@ fn verify_coordinated_state(
     st: &State,
     after: &[IssueRef],
     accepted: Option<&Accepted>,
-    status: Option<&str>,
     superseded: &mut HashMap<EventId, SupersededBy>,
     disputed: &mut HashSet<(EventId, Field)>,
 ) -> Result<(), Failure> {
@@ -261,14 +259,12 @@ fn verify_coordinated_state(
             }
         }
     }
-    if status.is_some() {
-        for target in after {
-            if let Ok(issue) = target.resolve(st)
-                && !superseded.contains_key(&issue.uid())
-                && st.disputed(issue, Field::Status)
-            {
-                disputed.insert((issue.uid(), Field::Status));
-            }
+    for target in after {
+        if let Ok(issue) = target.resolve(st)
+            && !superseded.contains_key(&issue.uid())
+            && st.disputed(issue, Field::Status)
+        {
+            disputed.insert((issue.uid(), Field::Status));
         }
     }
     Ok(())
