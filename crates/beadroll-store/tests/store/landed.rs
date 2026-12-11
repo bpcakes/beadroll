@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -41,9 +42,11 @@ impl History {
         let repo = dir.join("repo");
         git(["init", "-q", repo.to_str().unwrap()], None);
         let marks = dir.join("marks");
+        let mut export_marks = OsString::from("--export-marks=");
+        export_marks.push(&marks);
         let mut import = git_command()
-            .args(["fast-import", "--quiet", "--export-marks"])
-            .arg(&marks)
+            .args(["fast-import", "--quiet"])
+            .arg(export_marks)
             .current_dir(&repo)
             .stdin(Stdio::piped())
             .spawn()

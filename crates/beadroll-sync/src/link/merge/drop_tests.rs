@@ -193,7 +193,7 @@ fn accepted_receipt_destroys_its_unused_merge_after_unlocking() {
     );
     assert_eq!(result.unwrap_err().code(), Code::Io);
     assert_eq!(ws.settings.failpoints.hits("ownership.after-confirm"), 1);
-    assert_eq!(pending_files(&ws).len(), 1);
+    assert_eq!(pending_files(&ws).unwrap().len(), 1);
     let (result, states) = observe(&ws, || {
         coordinated_for_answer(
             &ws,
@@ -207,7 +207,7 @@ fn accepted_receipt_destroys_its_unused_merge_after_unlocking() {
     let done = result.unwrap();
     assert_eq!(done.mode, Mode::Online);
     done.accepted.expect("accepted receipt").retire().unwrap();
-    assert!(pending_files(&ws).is_empty());
+    assert!(pending_files(&ws).unwrap().is_empty());
     assert_eq!(states, [LockState::Unlocked]);
 }
 

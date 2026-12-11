@@ -113,6 +113,11 @@ fn the_plain_history_is_the_one_always_measured() {
     use sha2::{Digest as _, Sha256};
     let mut digest = Sha256::new();
     for machine in history(2000, Shape::Plain) {
+        assert!(
+            beadroll_core::id::is_replica_id(&machine.replica),
+            "{}",
+            machine.replica
+        );
         digest.update(machine.replica.as_bytes());
         digest.update(&machine.segment);
         assert!(machine.attempts.is_empty());
@@ -124,7 +129,7 @@ fn the_plain_history_is_the_one_always_measured() {
         .collect();
     assert_eq!(
         hex,
-        "de17de630f0a4b6dfcd50a0797a6a56a93ada20b0f175a1f885ba1549c8dcbfe"
+        "9659e6eef1e8574b58be22197f3a8fd77d66c0853191f429515bcb1167e6742f"
     );
 }
 

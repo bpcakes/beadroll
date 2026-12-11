@@ -18,6 +18,7 @@ use beadroll_git::normalize_remote;
 use crate::discover::anchored;
 use crate::error::Error;
 use crate::fs::{Unreadable, read_json_keyed, write_atomic_keyed};
+use crate::journal::paths::UnrelatedFiles;
 use crate::listing::Claims;
 use crate::memo::FileKey;
 use crate::settings::{Clock, Settings, normalize_path};
@@ -94,6 +95,7 @@ pub struct Workspace {
     holding: Cell<LockState>,
     command: Cell<CommandState>,
     pub(crate) claims: RefCell<Claims>,
+    pub(crate) unrelated_segments: RefCell<UnrelatedFiles>,
     meta_read: RefCell<Option<(FileKey, MetaRead)>>,
 }
 
@@ -127,6 +129,7 @@ impl Workspace {
             holding: Cell::new(LockState::Unlocked),
             command: Cell::new(CommandState::NEW),
             claims: RefCell::new(Claims::default()),
+            unrelated_segments: RefCell::new(UnrelatedFiles::default()),
             meta_read: RefCell::new(None),
         })
     }
@@ -142,11 +145,13 @@ impl Workspace {
     pub(crate) fn enter_guarded_lock(&self) {
         self.holding.set(LockState::Locked);
         *self.claims.borrow_mut() = Claims::default();
+        self.unrelated_segments.borrow_mut().clear();
     }
 
     pub(crate) fn leave_guarded_lock(&self) {
         self.holding.set(LockState::Unlocked);
         *self.claims.borrow_mut() = Claims::default();
+        self.unrelated_segments.borrow_mut().clear();
     }
 
     pub fn forget_claims(&self, written: &Path) {

@@ -353,7 +353,7 @@ fn adopt_published(
     }
     if !segment_files(ws)?.is_empty()
         || !claim_files(ws)?.is_empty()
-        || !pending_files(ws).is_empty()
+        || !pending_files(ws)?.is_empty()
     {
         return Ok(None);
     }

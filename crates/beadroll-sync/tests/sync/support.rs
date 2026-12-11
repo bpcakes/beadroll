@@ -57,6 +57,7 @@ pub(crate) fn text(value: &Json) -> String {
 
 pub(crate) fn pending_ids(ws: &Workspace) -> Vec<String> {
     pending_files(ws)
+        .unwrap()
         .iter()
         .flat_map(|path| read_attempt(path, None))
         .map(|event| text(&event["id"]))

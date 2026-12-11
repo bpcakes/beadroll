@@ -451,7 +451,7 @@ fn appended(
     for (path, now) in listed.paths.iter().zip(listed.held) {
         match before.get(now.path.as_str()) {
             Some(was) if was.key == now.key && was.key.settled_before(settled) => {
-                files.push(now);
+                files.push(now.with_sum(was.sum));
                 continue;
             }
             Some(was) if was.key != now.key => return None,
