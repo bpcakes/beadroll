@@ -153,7 +153,7 @@ fn malformed_attempt_is_inert_as_a_whole() {
     let claim = json!({
         "v": 1,
         "id": claim_id,
-        "replica": "corrupt",
+        "replica": "c0440001",
         "deps": [(created.clone())],
         "actor": {"agent": "test", "thread": "corrupt-thread"},
         "op": "claim",
@@ -163,7 +163,7 @@ fn malformed_attempt_is_inert_as_a_whole() {
     let path = a
         .store()
         .join("events")
-        .join("corrupt")
+        .join("c0440001")
         .join("claims")
         .join(format!("{claim_id}.json"));
     let folder = path.parent().expect("the attempt's folder");

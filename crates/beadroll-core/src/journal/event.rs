@@ -78,15 +78,24 @@ impl Rest {
 
 pub(super) struct Admitted {
     pub(super) order: JournalOrder,
-    id: EventId,
+    pub(super) id: EventId,
     deps: Vec<EventId>,
     op: String,
-    replica: String,
+    pub(super) replica: String,
     data: Object,
     issue: Option<String>,
     actor: Option<Value>,
     place: Option<Value>,
     trouble: Option<PendingTrouble>,
+}
+
+impl Admitted {
+    pub(super) fn is_invalid(&self) -> bool {
+        matches!(
+            self.trouble,
+            Some(PendingTrouble::Known(Trouble::Invalid(_)))
+        )
+    }
 }
 
 impl Admitted {
@@ -304,11 +313,19 @@ impl Event {
         self.rest().imported
     }
 
+    pub fn origin(&self) -> &str {
+        &self.rest().source.origin
+    }
+
     pub(crate) fn problem(&self) -> Option<&str> {
         match self.rest().trouble.as_deref() {
             Some(Trouble::Invalid(problem)) => Some(problem),
             _ => None,
         }
+    }
+
+    pub fn content_digest(&self) -> [u64; 2] {
+        *self.digest()
     }
 
     pub(crate) fn digest(&self) -> &Digest {

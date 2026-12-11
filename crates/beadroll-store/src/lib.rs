@@ -36,11 +36,12 @@ pub use fs::{
 pub use history::history;
 pub use identity::{ensure_replica_id, hex_token, machine_aliases, replica_id, uuid7};
 pub use journal::{
-    PendingLoaded, active_segment, append_events, attempt_path, claim_files, claim_keys,
-    complete_prefix, drop_unlanded, encode_events, extend_segment, load_journal, load_pending,
-    load_pending_files, load_pending_files_into, pending_dir, pending_files, pending_files_strict,
-    pending_paths, read_attempt, receipt_files, remove, repair_tail, segment_files, sweep_pending,
-    write_attempt_file, write_attempt_file_unflushed,
+    AttemptTarget, CheckedAttemptTarget, PendingLoaded, active_segment, append_events,
+    check_attempt_target, check_journal_destinations, claim_files, claim_keys, complete_prefix,
+    drop_unlanded, encode_events, ensure_pending_writable, extend_segment, load_journal,
+    load_journal_strict_into, load_pending, load_pending_files, load_pending_files_into,
+    pending_dir, pending_files, pending_paths, read_attempt, receipt_files, remove, repair_tail,
+    segment_files, sweep_pending, validated_attempt_path, write_attempt_file,
 };
 pub use landed::DefaultBranch;
 pub use memo::{FileKey, Memo, memo_path};

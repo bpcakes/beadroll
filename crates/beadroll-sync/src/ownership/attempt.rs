@@ -1,20 +1,20 @@
 use std::path::PathBuf;
 
-use beadroll_core::code::Code;
 use beadroll_core::json::Value;
+use beadroll_core::projection::Projection;
 use beadroll_git::PushOutcome;
 use beadroll_store::{
-    Fired, PublicationState, Unflushed, Workspace, attempt_path, drop_unlanded, pending_dir,
-    pending_paths, private_dirs, remove, write_atomic_unflushed, write_attempt_file_unflushed,
+    AttemptTarget, Fired, PublicationState, Unflushed, Workspace, drop_unlanded, pending_dir,
+    private_dirs, remove, validated_attempt_path, write_atomic_unflushed,
 };
 
 use super::Mode;
 use crate::error::Error;
-use crate::link::{Link, PublishMode};
+use crate::link::{Link, PublishFailure, PublishMode};
 use crate::receipts::{
     Accepted, AttemptEvent, Receipts, RetireAfterSuccess, read_validated_attempt, summarize_events,
 };
-use crate::tx::confirm_ownership;
+use crate::tx::{Deferred, confirm_ownership};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CoordinatedOrigin {
@@ -196,21 +196,20 @@ impl<'a> PendingAttempt<'a> {
         signature: &str,
         answer: Mode,
     ) -> Result<Self, Error> {
-        let (pending, receipt) = pending_paths(ws, events).ok_or_else(|| {
-            Error::Validation("an attempt whose first event has no id".to_owned())
-        })?;
-        let confirmed = attempt_path(ws, events);
+        let (pending, receipt) = AttemptTarget::pending(ws, events)?;
+        let confirmed = validated_attempt_path(ws, events)?.check(ws)?.into_path();
+        let pending = pending.check(ws)?;
         let failpoints = &ws.settings.failpoints;
         private_dirs(&pending_dir(ws), failpoints)?;
         let mut unflushed = Unflushed::new();
         write_atomic_unflushed(&receipt, signature.as_bytes(), &mut unflushed, failpoints)?;
-        write_attempt_file_unflushed(ws, &pending, events, &mut unflushed)?;
+        pending.write_unflushed(ws, events, &mut unflushed)?;
         unflushed.flush(failpoints)?;
         Ok(Self {
             events,
             files: AttemptFiles {
                 confirmed,
-                pending,
+                pending: pending.into_path(),
                 receipt,
             },
             answer,
@@ -222,18 +221,29 @@ impl<'a> PendingAttempt<'a> {
         ws: &Workspace,
         link: &mut Link<'_>,
         tip: Option<&str>,
+        projection: Option<&Projection>,
+        deferred: &Deferred,
     ) -> Result<AttemptOutcome<'a>, Error> {
         let failpoints = &ws.settings.failpoints;
         failpoints.hit("ownership.before-publish");
         failpoints.hit("claim.before-push");
-        let outcome = match link.publish(tip, "claim", self.events, PublishMode::IfChanged) {
+        let outcome = match link.publish_with_projection(
+            tip,
+            "claim",
+            self.events,
+            PublishMode::IfChanged,
+            projection,
+            Some(deferred),
+        ) {
             Ok(outcome) => outcome,
-            Err(error) if error.code() == Code::RemoteUnreachable => PushOutcome::Uncertain,
-            Err(error @ Error::SyncRepoDamaged(_)) => {
-                let _ = self.files.drop_pending();
+            Err(PublishFailure::BeforePush(error)) => {
+                self.files.drop_pending()?;
                 return Err(error);
             }
-            Err(error) => return Err(error),
+            Err(PublishFailure::AfterPushStarted(error)) => {
+                link.last_error = error.to_string();
+                PushOutcome::Uncertain
+            }
         };
         match outcome {
             PushOutcome::Ok => {
@@ -293,6 +303,7 @@ mod tests {
     use std::os::unix::ffi::OsStrExt as _;
     use std::path::Path;
 
+    use beadroll_core::code::Code;
     use beadroll_git::IoError;
     use beadroll_store::sweep_pending;
     use beadroll_test_support::events::{Event, id};
@@ -339,7 +350,7 @@ mod tests {
     fn a_refused_attempt_whose_receipt_cannot_be_removed_is_left_for_the_next_sweep() {
         let sandbox = Sandbox::new(built_bead());
         let ws = store(&sandbox, "refused");
-        let events = [Event::new(&id(1), "claim").json()];
+        let events = [Event::new(&id(1), "claim").replica("0000aa01").json()];
         let attempt = PendingAttempt::prepare(&ws, &events, "{}", Mode::Online).unwrap();
         let receipt = &attempt.files.receipt;
         std::fs::remove_file(receipt).unwrap();

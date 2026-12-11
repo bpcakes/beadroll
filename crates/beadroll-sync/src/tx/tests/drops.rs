@@ -96,11 +96,12 @@ fn leave_an_event_waiting_for_its_cause(fixture: &Fixture) {
     use beadroll_test_support::json;
 
     let waiting = Event::new(&id(2), "create")
-        .replica("b")
+        .replica("0000bb02")
         .deps(&[&id(1)])
         .data(json!({"key": "ex-waiting", "fields": {}}))
         .json();
-    beadroll_store::append_events(&fixture.ws, "b", [waiting]).expect("another machine's event");
+    beadroll_store::append_events(&fixture.ws, "0000bb02", [waiting])
+        .expect("another machine's event");
 }
 
 #[test]
