@@ -1,8 +1,8 @@
 use beadroll_test_support::{Machine, Sandbox, code, json, json_line, parse_json};
 
 use super::fixture::{
-    PLANTED_ATTEMPT_ID, error_message, planted_blobs_for, planted_machine_tree,
-    publish_events_tree_on, raw_tree_entry, set_up,
+    PLANTED_ATTEMPT_ID, error_message, plant_named_machine_folder, planted_blobs_for,
+    planted_machine_tree, publish_events_tree_on, raw_tree_entry, set_up,
 };
 
 const LEGACY_EVENT_ID: &str = "019a5555-5555-7000-8000-000000000001";
@@ -275,37 +275,42 @@ fn publishing_refuses_to_drop_legacy_attempt_required_by_canonical_deps() {
 }
 
 #[test]
-fn publishing_refuses_to_drop_symlink_mode_legacy_blob_required_by_canonical_deps() {
-    let sandbox = crate::sandbox();
-    let a = set_up(&sandbox);
-    let (legacy_segment, _) = planted_blobs_for(&sandbox, "legacy-box", "ex-legacy", "legacy-only");
-    let raw_symlink_entry = raw_tree_entry("120000", b"000001.jsonl", &legacy_segment);
-    let legacy_tree = sandbox.origin_plumbing(
-        &["hash-object", "-t", "tree", "--literally", "-w", "--stdin"],
-        Some(&raw_symlink_entry),
-    );
-    let planted_tip = plant_dependent_legacy_history(
-        &sandbox,
-        "legacy-box",
-        &legacy_tree,
-        LEGACY_EVENT_ID,
-        DependentMode::Regular,
-    );
+fn publishing_refuses_to_drop_readable_legacy_predecessors_regardless_of_entry_mode() {
+    for mode in ["120000", "160000"] {
+        let sandbox = crate::sandbox();
+        let a = set_up(&sandbox);
+        let (legacy_segment, _) =
+            planted_blobs_for(&sandbox, "legacy-box", "ex-legacy", "legacy-only");
+        let mut entries = raw_tree_entry(mode, b"000001.jsonl", &legacy_segment);
+        // Keep the blob reachable even when Git treats the journal entry as a submodule.
+        entries.extend(raw_tree_entry("100644", b"payload", &legacy_segment));
+        let legacy_tree = sandbox.origin_plumbing(
+            &["hash-object", "-t", "tree", "--literally", "-w", "--stdin"],
+            Some(&entries),
+        );
+        let planted_tip = plant_dependent_legacy_history(
+            &sandbox,
+            "legacy-box",
+            &legacy_tree,
+            LEGACY_EVENT_ID,
+            DependentMode::Regular,
+        );
 
-    let created = a.run(["create", "after-symlink-legacy-dep", "--json"]);
-    assert_eq!(created.returncode(), 0, "{}", created.stderr);
-    let failed = a.run(["sync", "--json"]);
-    assert_eq!(code(&failed), "REMOTE_DAMAGED", "{}", failed.stderr);
-    let message = error_message(&failed);
-    assert!(
-        message.contains("events/legacy-box/000001.jsonl"),
-        "{message}"
-    );
-    assert!(message.contains(LEGACY_EVENT_ID), "{message}");
-    assert_eq!(
-        sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
-        planted_tip
-    );
+        let created = a.run(["create", "after-legacy-dep", "--json"]);
+        assert_eq!(created.returncode(), 0, "{}", created.stderr);
+        let failed = a.run(["sync", "--json"]);
+        assert_eq!(code(&failed), "REMOTE_DAMAGED", "{}", failed.stderr);
+        let message = error_message(&failed);
+        assert!(
+            message.contains("events/legacy-box/000001.jsonl"),
+            "{message}"
+        );
+        assert!(message.contains(LEGACY_EVENT_ID), "{message}");
+        assert_eq!(
+            sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
+            planted_tip
+        );
+    }
 }
 
 #[test]
@@ -427,4 +432,43 @@ fn publishing_refuses_to_drop_noncanonical_filename_legacy_predecessors() {
         sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
         second_tip
     );
+}
+
+#[test]
+fn exceeding_the_legacy_scan_limit_leaves_no_pending_claim_or_receipt() {
+    let sandbox = crate::sandbox();
+    let a = set_up(&sandbox);
+    let key = a.bead(["list", "--all"]).unwrap()["issues"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let original_events =
+        sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal:events"], None);
+    let file = sandbox.root().join("legacy-segment");
+    std::fs::File::create(&file)
+        .unwrap()
+        .set_len(beadroll_git::MAX_TREE_RAW_BYTES as u64 + 1)
+        .unwrap();
+    let blob = sandbox.origin_plumbing(&["hash-object", "-w", file.to_str().unwrap()], None);
+    let tree = sandbox.origin_plumbing(
+        &["mktree"],
+        Some(format!("100644 blob {blob}\t000001.jsonl\n").as_bytes()),
+    );
+    let tip = plant_named_machine_folder(&sandbox, b"legacy-box", &tree);
+    let claim = a.run(["claim", &key, "--json"]);
+    assert_eq!(code(&claim), "GIT_ERROR", "{}", claim.stderr);
+    assert!(error_message(&claim).contains("exceeds the legacy scan limit"));
+    assert_eq!(
+        sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
+        tip
+    );
+    assert!(
+        std::fs::read_dir(a.store().join("pending"))
+            .unwrap()
+            .next()
+            .is_none()
+    );
+
+    publish_events_tree_on(&sandbox, "refs/beads/journal", &tip, &original_events);
+    a.bead(["claim", &key]).unwrap();
 }

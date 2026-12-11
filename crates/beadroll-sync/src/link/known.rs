@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use beadroll_core::id::is_replica_id;
-use beadroll_core::published::{JournalKind, JournalPath};
+use beadroll_core::published::{JournalEntryPath, JournalKind, JournalPath};
 use beadroll_git::{REGULAR_BLOB, TreeEntry, TreeListing};
 use beadroll_store::layout;
 
@@ -19,21 +19,26 @@ pub(super) struct LegacyBlob {
     pub oid: String,
 }
 
-pub(super) fn collect_legacy_blobs(files: &[TreeEntry]) -> Vec<LegacyBlob> {
-    let mut legacy = Vec::new();
-    for entry in files {
-        if entry.is_blob()
-            && let Ok(path) = std::str::from_utf8(&entry.path)
-            && let Some(parsed) = JournalPath::legacy(path)
-        {
-            legacy.push(LegacyBlob {
-                path: path.to_owned(),
-                replica: parsed.replica.to_owned(),
-                kind: parsed.kind,
-                oid: entry.oid.clone(),
-            });
+impl LegacyBlob {
+    fn new(path: &str, parsed: JournalEntryPath<'_>, oid: &str) -> Self {
+        Self {
+            path: path.to_owned(),
+            replica: parsed.replica.to_owned(),
+            kind: parsed.kind,
+            oid: oid.to_owned(),
         }
     }
+}
+
+pub(super) fn collect_legacy_blobs(files: &[TreeEntry]) -> Vec<LegacyBlob> {
+    let mut legacy: Vec<_> = files
+        .iter()
+        .filter_map(|entry| {
+            let path = std::str::from_utf8(&entry.path).ok()?;
+            let parsed = JournalPath::legacy(path)?;
+            Some(LegacyBlob::new(path, parsed, &entry.oid))
+        })
+        .collect();
     sort_legacy_blobs(&mut legacy);
     legacy
 }
@@ -87,7 +92,6 @@ impl KnownObjects {
         });
         let mut non_canonical =
             listing.non_canonical || missing_events || collides_with_journal_file;
-        let mut legacy = Vec::new();
         for entry in &listing.files {
             let Ok(path) = std::str::from_utf8(&entry.path) else {
                 continue;
@@ -116,19 +120,13 @@ impl KnownObjects {
                         non_canonical = true;
                     }
                 }
-                Some(JournalPath::Legacy(parsed)) if entry.is_blob() => {
-                    legacy.push(LegacyBlob {
-                        path: path.to_owned(),
-                        replica: parsed.replica.to_owned(),
-                        kind: parsed.kind,
-                        oid: entry.oid.clone(),
-                    });
+                Some(JournalPath::Legacy(parsed)) => {
+                    self.legacy.push(LegacyBlob::new(path, parsed, &entry.oid))
                 }
-                _ => {}
+                None => {}
             }
         }
-        sort_legacy_blobs(&mut legacy);
-        self.legacy = legacy;
+        sort_legacy_blobs(&mut self.legacy);
         self.trees = listing.subtrees;
         self.non_canonical_listed = non_canonical;
         self.listed_tip = Some(tip.to_owned());

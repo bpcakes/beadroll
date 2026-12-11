@@ -192,8 +192,8 @@ fn publish_merged(
     } else {
         PublishMode::IfChanged
     };
-    let state = merged.state.as_ref().map(Sourced::state);
-    match link.publish_with_state(tip, "sync", &[], fence, state, Some(deferred))? {
+    let projection = merged.state.as_ref().map(Sourced::projection);
+    match link.publish_with_projection(tip, "sync", &[], fence, projection, Some(deferred))? {
         PushOutcome::Ok => {
             remaining.drop_files()?;
             let repacked = link.maintain().unwrap_or(false);

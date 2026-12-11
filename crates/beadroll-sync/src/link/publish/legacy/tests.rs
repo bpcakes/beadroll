@@ -98,12 +98,12 @@ fn dag_aliased_legacy_blobs_are_scanned_once_and_resolve_matching_writer() {
     let err = with_lock_deferred(&ws, |_, deferred| -> Result<(), Error> {
         let fetched = link.fetch()?;
         let merged = link.merge_from(fetched.as_deref(), deferred)?;
-        let state = merged.state.as_ref().map(Sourced::state);
+        let projection = merged.state.as_ref().map(Sourced::projection);
         link.check_legacy_predecessors_with_limit(
             fetched.as_deref().unwrap(),
             &[],
             None,
-            state,
+            projection,
             Some(deferred),
             tight_limit,
         )
@@ -139,12 +139,12 @@ fn dag_aliased_legacy_blobs_are_scanned_once_and_resolve_matching_writer() {
     with_lock_deferred(&ws, |_, deferred| -> Result<(), Error> {
         let fetched = link.fetch()?;
         let merged = link.merge_from(fetched.as_deref(), deferred)?;
-        let state = merged.state.as_ref().map(Sourced::state);
+        let projection = merged.state.as_ref().map(Sourced::projection);
         link.check_legacy_predecessors_with_limit(
             fetched.as_deref().unwrap(),
             &[],
             None,
-            state,
+            projection,
             Some(deferred),
             unrelated_bytes.len() + 64,
         )
@@ -191,12 +191,12 @@ fn distinct_legacy_blobs_exceeding_scan_limit_fail_closed_as_git_error() {
     let err = with_lock_deferred(&ws, |_, deferred| -> Result<(), Error> {
         let fetched = link.fetch()?;
         let merged = link.merge_from(fetched.as_deref(), deferred)?;
-        let state = merged.state.as_ref().map(Sourced::state);
+        let projection = merged.state.as_ref().map(Sourced::projection);
         link.check_legacy_predecessors_with_limit(
             fetched.as_deref().unwrap(),
             &[],
             None,
-            state,
+            projection,
             Some(deferred),
             limit,
         )
@@ -273,4 +273,42 @@ fn legacy_digester_caps_distinct_variants_per_id_and_handles_invalid_and_unadmit
     let attempt_matches = digester.scan_attempt(attempt_bytes.as_bytes(), &wanted);
     assert_eq!(attempt_matches.len(), 1);
     assert_eq!(attempt_matches[0].kind, LegacyRecordKind::Unadmitted);
+}
+
+#[test]
+fn matching_records_share_the_listed_legacy_path() {
+    let sandbox = Sandbox::new(built_bead());
+    let a = Machine::new(&sandbox, "a");
+    a.bead(["init", "--prefix", "ex"]);
+    a.bead(["sync"]);
+    let mut records = String::new();
+    let mut wanted = BTreeSet::new();
+    for number in 1..=128 {
+        let event_id = id(number);
+        wanted.insert(EventId::parse(&event_id).unwrap());
+        records.push_str(&json_line(
+            &Event::new(&event_id, "comment")
+                .replica("legacy-box")
+                .json(),
+        ));
+        records.push('\n');
+    }
+    let oid = sandbox.origin_plumbing(&["hash-object", "-w", "--stdin"], Some(records.as_bytes()));
+    plant_many_legacy_folders(&sandbox, &id(1), &[("legacy-box", &oid)]);
+    let ws = machine_workspace(&sandbox, &a, "");
+    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin())).unwrap();
+    let tip = link.fetch().unwrap().unwrap();
+    let files = link.legacy_entries_at(&tip).unwrap();
+    let digester = Journal::new().legacy_digester();
+    let evidence = link
+        .scan_legacy(&tip, &files, &wanted, &digester, records.len())
+        .unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(evidence.len(), wanted.len());
+    for record in evidence.values() {
+        assert!(std::ptr::eq(
+            record.own_path.unwrap(),
+            files[0].path.as_str()
+        ));
+    }
 }

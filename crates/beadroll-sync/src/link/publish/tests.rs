@@ -2,14 +2,14 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use beadroll_core::journal::Journal;
-use beadroll_core::replay::replay;
+use beadroll_core::projection::project;
 use beadroll_git::PushOutcome;
 use beadroll_store::{Endpoint, Sourced, encode_events, layout};
 use beadroll_test_support::events::{Event, id};
 use beadroll_test_support::{Machine, Sandbox, built_bead, json, json_line};
 
 use super::{
-    BlobEntries, PublishMode, check_publish_tree_budget, pending_deps_resolved, published_tree_size,
+    BlobEntries, PublishMode, check_publish_tree_budget, clean_replay_ids, published_tree_size,
 };
 use crate::Error;
 use crate::link::Link;
@@ -41,6 +41,11 @@ fn plant_legacy_commit(sandbox: &Sandbox, dependent: Option<&str>) -> (String, S
     rows.push(format!("040000 tree {legacy_folder}\tlegacy-box"));
     let events_rows = rows.join("\n") + "\n";
     let events_tree = sandbox.origin_plumbing(&["mktree"], Some(events_rows.as_bytes()));
+    let legacy_tip = publish_events_tree(sandbox, &tip, &events_tree);
+    (legacy_tip, legacy_blob)
+}
+
+fn publish_events_tree(sandbox: &Sandbox, tip: &str, events_tree: &str) -> String {
     let manifest = sandbox.origin_plumbing(&["rev-parse", &format!("{tip}:manifest.json")], None);
     let root_tree = sandbox.origin_plumbing(
         &["mktree"],
@@ -49,15 +54,12 @@ fn plant_legacy_commit(sandbox: &Sandbox, dependent: Option<&str>) -> (String, S
                 .as_bytes(),
         ),
     );
-    let legacy_tip = sandbox.origin_plumbing(
-        &["commit-tree", &root_tree, "-p", &tip, "-m", "legacy"],
+    let commit = sandbox.origin_plumbing(
+        &["commit-tree", &root_tree, "-p", tip, "-m", "legacy"],
         None,
     );
-    sandbox.origin_plumbing(
-        &["update-ref", "refs/beads/journal", &legacy_tip, &tip],
-        None,
-    );
-    (legacy_tip, legacy_blob)
+    sandbox.origin_plumbing(&["update-ref", "refs/beads/journal", &commit, tip], None);
+    commit
 }
 
 fn unpack_and_corrupt_blob(sync_git: &Path, target_oid: &str) {
@@ -110,8 +112,8 @@ fn pending_deps_fast_path_accepts_resolved_attempts_and_rejects_missing_or_dupli
         .data(json!({"prefix": "ex"}))
         .json();
     journal.add_segment(&encode_events([&init]).unwrap(), "0000aa01", "seg");
-    let state = replay(journal).unwrap();
-    assert!(state.has_no_unresolved_deps());
+    let projection = project(journal).unwrap();
+    assert!(projection.state().has_no_unresolved_deps());
 
     let clean = [
         Event::new(&id(2), "claim")
@@ -123,22 +125,22 @@ fn pending_deps_fast_path_accepts_resolved_attempts_and_rejects_missing_or_dupli
             .deps(&[&id(2)])
             .json(),
     ];
-    assert!(pending_deps_resolved(&state, &clean));
+    assert!(clean_replay_ids(&projection, &clean).is_some());
 
     let missing = [Event::new(&id(4), "claim")
         .replica("0000aa01")
         .deps(&[&id(99)])
         .json()];
-    assert!(!pending_deps_resolved(&state, &missing));
+    assert!(clean_replay_ids(&projection, &missing).is_none());
 
     let collides = [Event::new(&id(1), "claim").replica("0000aa01").json()];
-    assert!(!pending_deps_resolved(&state, &collides));
+    assert!(clean_replay_ids(&projection, &collides).is_none());
 
     let dup = [
         Event::new(&id(5), "claim").replica("0000aa01").json(),
         Event::new(&id(5), "claim").replica("0000aa01").json(),
     ];
-    assert!(!pending_deps_resolved(&state, &dup));
+    assert!(clean_replay_ids(&projection, &dup).is_none());
 }
 
 #[test]
@@ -156,13 +158,13 @@ fn publish_with_clean_state_skips_load_journal_when_remote_has_independent_legac
         let fetched = link.fetch()?;
         let merged = link.merge_from(fetched.as_deref(), deferred)?;
         let before = ws.settings.failpoints.hits("journal.after-enumerate");
-        let state = merged.state.as_ref().map(Sourced::state);
-        let outcome = link.publish_with_state(
+        let projection = merged.state.as_ref().map(Sourced::projection);
+        let outcome = link.publish_with_projection(
             fetched.as_deref(),
             "fence",
             &[],
             PublishMode::Fence,
-            state,
+            projection,
             Some(deferred),
         )?;
         assert_eq!(outcome, PushOutcome::Ok);
@@ -249,17 +251,17 @@ fn unreadable_accepted_attempt_fails_closed_before_dropping_legacy_folder() {
     let err = with_lock_deferred(&ws, |_, deferred| -> Result<PushOutcome, Error> {
         let fetched = link.fetch()?;
         let merged = link.merge_from(fetched.as_deref(), deferred)?;
-        let state = merged.state.as_ref().map(Sourced::state);
-        let outcome = link.publish_with_state(
+        let projection = merged.state.as_ref().map(Sourced::projection);
+        let outcome = link.publish_with_projection(
             fetched.as_deref(),
             "fence",
             &[],
             PublishMode::Fence,
-            state,
+            projection,
             Some(deferred),
         );
         deferred_journals = deferred.deferred_journals();
-        outcome
+        outcome.map_err(Error::from)
     })
     .unwrap_err();
     assert_eq!(err.code().as_str(), "IO", "{err}");
@@ -275,7 +277,26 @@ fn unreadable_accepted_attempt_fails_closed_before_dropping_legacy_folder() {
 }
 
 #[test]
-fn dual_misplaced_conflicting_uuid_between_canonical_and_legacy_blocks_publish() {
+fn misplaced_canonical_record_keeps_its_legacy_conflict() {
+    check_legacy_variant("0000dd04", "different", ExpectedPublish::Refused);
+}
+
+#[test]
+fn resolved_canonical_record_keeps_its_legacy_conflict() {
+    check_legacy_variant("0000bb02", "different", ExpectedPublish::Refused);
+}
+
+#[test]
+fn identical_foreign_legacy_copy_can_be_removed() {
+    check_legacy_variant("0000bb02", "canonical", ExpectedPublish::Accepted);
+}
+
+enum ExpectedPublish {
+    Accepted,
+    Refused,
+}
+
+fn check_legacy_variant(writer: &str, legacy_text: &str, expected: ExpectedPublish) {
     let sandbox = Sandbox::new(built_bead());
     let a = Machine::new(&sandbox, "a");
     a.bead(["init", "--prefix", "ex"]);
@@ -283,18 +304,18 @@ fn dual_misplaced_conflicting_uuid_between_canonical_and_legacy_blocks_publish()
     a.bead(["sync"]);
 
     let tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
-    let canonical_misplaced = Event::new(&id(1), "comment")
-        .replica("0000dd04")
-        .data(json!({"text": "canonical-foreign"}))
+    let canonical_record = Event::new(&id(1), "comment")
+        .replica(writer)
+        .data(json!({"text": "canonical"}))
         .json();
-    let legacy_misplaced = Event::new(&id(1), "comment")
-        .replica("0000dd04")
-        .data(json!({"text": "legacy-foreign"}))
+    let legacy_record = Event::new(&id(1), "comment")
+        .replica(writer)
+        .data(json!({"text": (legacy_text)}))
         .json();
     let dependent = Event::new(&id(2), "comment")
         .replica("0000cc03")
         .deps(&[&id(1)])
-        .data(json!({"text": "depends on misplaced uuid"}))
+        .data(json!({"text": "depends on shared uuid"}))
         .json();
 
     let hash_line = |ev: &beadroll_core::json::Value| {
@@ -309,8 +330,8 @@ fn dual_misplaced_conflicting_uuid_between_canonical_and_legacy_blocks_publish()
             Some(format!("100644 blob {blob}\t000001.jsonl\n").as_bytes()),
         )
     };
-    let foreign_folder = folder_for(&hash_line(&canonical_misplaced));
-    let legacy_folder = folder_for(&hash_line(&legacy_misplaced));
+    let foreign_folder = folder_for(&hash_line(&canonical_record));
+    let legacy_folder = folder_for(&hash_line(&legacy_record));
     let dep_folder = folder_for(&hash_line(&dependent));
     let existing = sandbox.origin_plumbing(&["ls-tree", &format!("{tip}:events")], None);
     let events_rows = format!(
@@ -320,48 +341,34 @@ fn dual_misplaced_conflicting_uuid_between_canonical_and_legacy_blocks_publish()
          040000 tree {legacy_folder}\tlegacy-box\n"
     );
     let events_tree = sandbox.origin_plumbing(&["mktree"], Some(events_rows.as_bytes()));
-    let manifest = sandbox.origin_plumbing(&["rev-parse", &format!("{tip}:manifest.json")], None);
-    let root_tree = sandbox.origin_plumbing(
-        &["mktree"],
-        Some(
-            format!("040000 tree {events_tree}\tevents\n100644 blob {manifest}\tmanifest.json\n")
-                .as_bytes(),
-        ),
-    );
-    let planted_tip = sandbox.origin_plumbing(
-        &[
-            "commit-tree",
-            &root_tree,
-            "-p",
-            &tip,
-            "-m",
-            "dual misplaced",
-        ],
-        None,
-    );
-    sandbox.origin_plumbing(
-        &["update-ref", "refs/beads/journal", &planted_tip, &tip],
-        None,
-    );
-
+    let planted_tip = publish_events_tree(&sandbox, &tip, &events_tree);
     let b = Machine::new(&sandbox, "b");
     b.bead(["sync"]);
     let ws = machine_workspace(&sandbox, &b, "");
     let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin())).unwrap();
-    let err = with_lock_deferred(&ws, |_, deferred| -> Result<PushOutcome, Error> {
+    let outcome = with_lock_deferred(&ws, |_, deferred| -> Result<PushOutcome, Error> {
         let fetched = link.fetch()?;
         let merged = link.merge_from(fetched.as_deref(), deferred)?;
-        let state = merged.state.as_ref().map(Sourced::state);
-        link.publish_with_state(
+        let projection = merged.state.as_ref().map(Sourced::projection);
+        link.publish_with_projection(
             fetched.as_deref(),
             "fence",
             &[],
             PublishMode::Fence,
-            state,
+            projection,
             Some(deferred),
         )
-    })
-    .unwrap_err();
+        .map_err(Error::from)
+    });
+    if matches!(expected, ExpectedPublish::Accepted) {
+        assert_eq!(outcome.unwrap(), PushOutcome::Ok);
+        assert_ne!(
+            sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
+            planted_tip
+        );
+        return;
+    }
+    let err = outcome.unwrap_err();
     assert_eq!(err.code().as_str(), "REMOTE_DAMAGED", "{err}");
     let message = err.to_string();
     assert!(
@@ -404,17 +411,17 @@ fn corrupted_local_legacy_blob_reports_sync_repo_damaged_instead_of_dropping_rem
     let err = with_lock_deferred(&ws, |_, deferred| -> Result<PushOutcome, Error> {
         let fetched = link.fetch()?;
         let merged = link.merge_from(fetched.as_deref(), deferred)?;
-        let state = merged.state.as_ref().map(Sourced::state);
-        let outcome = link.publish_with_state(
+        let projection = merged.state.as_ref().map(Sourced::projection);
+        let outcome = link.publish_with_projection(
             fetched.as_deref(),
             "fence",
             &[],
             PublishMode::Fence,
-            state,
+            projection,
             Some(deferred),
         );
         deferred_journals = deferred.deferred_journals();
-        outcome
+        outcome.map_err(Error::from)
     })
     .unwrap_err();
     assert_eq!(err.code().as_str(), "SYNC_REPO_DAMAGED", "{err}");

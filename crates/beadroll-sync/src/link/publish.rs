@@ -5,8 +5,8 @@ use std::ffi::OsStr;
 
 use beadroll_core::event::FORMAT;
 use beadroll_core::json::{self, Fields, Format, Value};
+use beadroll_core::projection::Projection;
 use beadroll_core::published::{JournalKind, JournalPath};
-use beadroll_core::state::State;
 use beadroll_git::{
     Ended, KillScope, MAX_TREE_ENTRIES, MAX_TREE_PATH_BYTES, PushOutcome, blob_tree_id,
     push_outcome,
@@ -17,7 +17,7 @@ use beadroll_store::{
 };
 
 #[cfg(test)]
-use legacy::pending_deps_resolved;
+use legacy::clean_replay_ids;
 
 use super::Link;
 use super::helpers::TreeBatch;
@@ -29,6 +29,26 @@ use crate::tx::Deferred;
 pub enum PublishMode {
     IfChanged,
     Fence,
+}
+
+#[derive(Debug)]
+pub(crate) enum PublishFailure {
+    BeforePush(Error),
+    AfterPushStarted(Error),
+}
+
+impl From<Error> for PublishFailure {
+    fn from(error: Error) -> Self {
+        Self::BeforePush(error)
+    }
+}
+
+impl From<PublishFailure> for Error {
+    fn from(failure: PublishFailure) -> Self {
+        match failure {
+            PublishFailure::BeforePush(error) | PublishFailure::AfterPushStarted(error) => error,
+        }
+    }
 }
 
 type BlobEntries<'a> = Vec<(&'a str, &'a str)>;
@@ -184,22 +204,29 @@ impl Link<'_> {
         pending: &[Value],
         fence: PublishMode,
     ) -> Result<PushOutcome, Error> {
-        self.publish_with_state(tip, note, pending, fence, None, None)
+        self.publish_with_projection(tip, note, pending, fence, None, None)
+            .map_err(Error::from)
     }
 
-    pub(crate) fn publish_with_state(
+    pub(crate) fn publish_with_projection(
         &mut self,
         tip: Option<&str>,
         note: &str,
         pending: &[Value],
         fence: PublishMode,
-        state: Option<&State>,
+        projection: Option<&Projection>,
         deferred: Option<&Deferred>,
-    ) -> Result<PushOutcome, Error> {
+    ) -> Result<PushOutcome, PublishFailure> {
         let failpoints = std::sync::Arc::clone(&self.ws.settings.failpoints);
         failpoints.hit("publish.before");
         if let Some(Fired::Error(code)) = failpoints.hit("publish.result") {
-            return Err(Error::injected(code, "publish.result"));
+            let error = Error::injected(code, "publish.result");
+            return Err(match code {
+                beadroll_core::code::Code::RemoteUnreachable => {
+                    PublishFailure::AfterPushStarted(error)
+                }
+                _ => PublishFailure::BeforePush(error),
+            });
         }
         let BuiltTree {
             tree,
@@ -219,7 +246,7 @@ impl Link<'_> {
                 tip,
                 pending,
                 prepared_pending.as_ref(),
-                state,
+                projection,
                 deferred,
             )?;
         }
@@ -233,6 +260,7 @@ impl Link<'_> {
         let commit = self.git(&args, None)?;
         let refspec = format!("{commit}:{}", self.ref_name);
         failpoints.hit("push.before");
+        let mut started = false;
         let pushed = self
             .remote_env()?
             .git([
@@ -245,14 +273,15 @@ impl Link<'_> {
             ])
             .timeout(self.ws.settings.net_timeout)
             .reap(KillScope::Client)
-            .run();
+            .run_on_start(|| started = true);
         let mut push = match pushed {
             Ok(push) => push,
             Err(error @ beadroll_git::Error::Timeout { .. }) => {
                 self.last_error = error.to_string();
                 return Ok(PushOutcome::Uncertain);
             }
-            Err(error) => return Err(error.into()),
+            Err(error) if started => return Err(PublishFailure::AfterPushStarted(error.into())),
+            Err(error) => return Err(PublishFailure::BeforePush(error.into())),
         };
         let mut judged = push_outcome(push.ended, &push.stdout, &push.stderr, &refspec);
         if failpoints.hit("push.reply") == Some(Fired::FailReply) && judged.0 == PushOutcome::Ok {

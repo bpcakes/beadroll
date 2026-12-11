@@ -3,7 +3,7 @@ use std::ffi::OsStr;
 use std::path::PathBuf;
 
 use beadroll_core::json::{Int, Object, Value};
-use beadroll_core::state::State;
+use beadroll_core::projection::Projection;
 use beadroll_git::PushOutcome;
 use beadroll_store::{
     Actor, Endpoint, MetadataRead, PublicationState, Sourced, Workspace, WorkspaceLock,
@@ -49,7 +49,7 @@ fn settle_pending(
     lock: &WorkspaceLock<'_>,
     link: &mut Link<'_>,
     tip: Option<&str>,
-    state: Option<&State>,
+    projection: Option<&Projection>,
     deferred: Option<&Deferred>,
 ) -> Result<Settled, Error> {
     let ws = lock.workspace();
@@ -58,7 +58,14 @@ fn settle_pending(
         return Ok(Settled::Clear);
     }
     // Fence pending attempts absent at tip before deleting them so an in-flight push cannot land later.
-    match link.publish_with_state(tip, "fence", &[], PublishMode::Fence, state, deferred)? {
+    match link.publish_with_projection(
+        tip,
+        "fence",
+        &[],
+        PublishMode::Fence,
+        projection,
+        deferred,
+    )? {
         PushOutcome::Ok => {
             ws.set_wrote(PublicationState::Published);
             let endpoint = link.endpoint();
@@ -160,10 +167,10 @@ fn coordinate<E: From<Error>>(
                 return Ok(RoundOutcome::Done(Coordinated::unpushed(answer)));
             }
             let pending = PendingAttempt::prepare(ws, &prepared.ownership, signature, answer)?;
-            let publish_state = (!appended)
-                .then(|| retained.as_ref().and_then(Spent::unmodified_state))
+            let projection = (!appended)
+                .then(|| retained.as_ref().and_then(Spent::unmodified_projection))
                 .flatten();
-            match pending.publish(ws, &mut link, tip.as_deref(), publish_state, Some(deferred))? {
+            match pending.publish(ws, &mut link, tip.as_deref(), projection, deferred)? {
                 AttemptOutcome::Confirmed(confirmed) => {
                     let answer = confirmed.finish(stale, receipts)?;
                     published(ws, &mut link, &remote)?;
@@ -224,7 +231,7 @@ fn settle_before_build(
 ) -> Result<BeforeBuild, Error> {
     let ws = lock.workspace();
     let facts = &merged.facts;
-    let state = merged.state.as_ref().map(Sourced::state);
+    let projection = merged.state.as_ref().map(Sourced::projection);
     let prior = std::mem::replace(recovery, Recovery::Ready);
     match prior.check() {
         RecoveryCheck::Confirmed(recovered) => {
@@ -261,7 +268,7 @@ fn settle_before_build(
             return Err(error);
         }
     };
-    match settle_pending(lock, link, tip, state, Some(deferred))? {
+    match settle_pending(lock, link, tip, projection, Some(deferred))? {
         Settled::Unresolved => return Err(unresolved(link)),
         Settled::Moved => return Ok(BeforeBuild::Done(RoundOutcome::Retry)),
         Settled::Clear => {}

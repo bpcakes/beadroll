@@ -21,6 +21,11 @@ impl<'a> SettledJournal<'a> {
         self.0.event(id)
     }
 
+    /// Admitted source records, including the original contents behind replay placeholders.
+    pub fn records(self) -> impl Iterator<Item = &'a Event> {
+        self.0.raw.iter()
+    }
+
     pub fn unplaced_event(self, id: EventId) -> Option<&'a Event> {
         self.0.unplaced.get(&id)
     }

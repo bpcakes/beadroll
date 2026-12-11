@@ -289,9 +289,14 @@ impl Spent {
         matches!(self.materialized, Materialized::ReplayNeeded)
     }
 
-    pub(crate) fn unmodified_state(&self) -> Option<&State> {
-        (self.materialized.applied() == 0)
-            .then(|| self.materialized.state().ok())
-            .flatten()
+    pub(crate) fn unmodified_projection(&self) -> Option<&Projection> {
+        match &self.materialized {
+            Materialized::Projected {
+                applied: 0,
+                projection,
+                ..
+            } => Some(projection),
+            _ => None,
+        }
     }
 }

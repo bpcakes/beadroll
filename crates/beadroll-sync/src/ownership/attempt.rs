@@ -1,8 +1,7 @@
 use std::path::PathBuf;
 
-use beadroll_core::code::Code;
 use beadroll_core::json::Value;
-use beadroll_core::state::State;
+use beadroll_core::projection::Projection;
 use beadroll_git::PushOutcome;
 use beadroll_store::{
     AttemptTarget, Fired, PublicationState, Unflushed, Workspace, drop_unlanded, pending_dir,
@@ -11,7 +10,7 @@ use beadroll_store::{
 
 use super::Mode;
 use crate::error::Error;
-use crate::link::{Link, PublishMode};
+use crate::link::{Link, PublishFailure, PublishMode};
 use crate::receipts::{
     Accepted, AttemptEvent, Receipts, RetireAfterSuccess, read_validated_attempt, summarize_events,
 };
@@ -222,30 +221,29 @@ impl<'a> PendingAttempt<'a> {
         ws: &Workspace,
         link: &mut Link<'_>,
         tip: Option<&str>,
-        state: Option<&State>,
-        deferred: Option<&Deferred>,
+        projection: Option<&Projection>,
+        deferred: &Deferred,
     ) -> Result<AttemptOutcome<'a>, Error> {
         let failpoints = &ws.settings.failpoints;
         failpoints.hit("ownership.before-publish");
         failpoints.hit("claim.before-push");
-        let outcome = match link.publish_with_state(
+        let outcome = match link.publish_with_projection(
             tip,
             "claim",
             self.events,
             PublishMode::IfChanged,
-            state,
-            deferred,
+            projection,
+            Some(deferred),
         ) {
             Ok(outcome) => outcome,
-            Err(error) if error.code() == Code::RemoteUnreachable => PushOutcome::Uncertain,
-            Err(
-                error
-                @ (Error::SyncRepoDamaged(_) | Error::RemoteDamaged(_) | Error::Validation(_)),
-            ) => {
-                let _ = self.files.drop_pending();
+            Err(PublishFailure::BeforePush(error)) => {
+                self.files.drop_pending()?;
                 return Err(error);
             }
-            Err(error) => return Err(error),
+            Err(PublishFailure::AfterPushStarted(error)) => {
+                link.last_error = error.to_string();
+                PushOutcome::Uncertain
+            }
         };
         match outcome {
             PushOutcome::Ok => {
@@ -305,6 +303,7 @@ mod tests {
     use std::os::unix::ffi::OsStrExt as _;
     use std::path::Path;
 
+    use beadroll_core::code::Code;
     use beadroll_git::IoError;
     use beadroll_store::sweep_pending;
     use beadroll_test_support::events::{Event, id};

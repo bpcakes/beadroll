@@ -133,6 +133,10 @@ impl Projection {
         }
     }
 
+    pub fn event_ids(&self) -> &BTreeSet<EventId> {
+        &self.ids
+    }
+
     pub fn event_count(&self) -> usize {
         self.ids.len()
     }
