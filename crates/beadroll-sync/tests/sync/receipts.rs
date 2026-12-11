@@ -35,7 +35,7 @@ fn a_confirmed_attempts_receipt_recovers_commitment_without_another_transaction(
         !ws.wrote(),
         "confirmation failed before publication bookkeeping"
     );
-    assert_eq!(pending_files(&ws).len(), 1);
+    assert_eq!(pending_files(&ws).unwrap().len(), 1);
     assert_eq!(glob_ending(&ws.dir.join("pending"), ".command").len(), 1);
     let accepted = a.show(&key)["claim"].clone();
     assert_eq!(accepted["agent"], actor.value["agent"]);
@@ -66,7 +66,7 @@ fn a_confirmed_attempts_receipt_recovers_commitment_without_another_transaction(
             .hits("ownership.before-transaction"),
         0
     );
-    assert!(pending_files(&retry).is_empty());
+    assert!(pending_files(&retry).unwrap().is_empty());
     assert!(glob_ending(&retry.dir.join("pending"), ".command").is_empty());
     assert_eq!(a.show(&key)["claim"], accepted);
 }
@@ -86,7 +86,7 @@ fn a_recognised_retry_retires_newer_unaccepted_receipts() {
     let error = claim_command(&ws, &actor, &key).expect_err("stopped after confirmation");
     assert_eq!(error.code(), Code::Io);
     synchronise(&ws, &Endpoint::at(sandbox.origin())).expect("sync confirms");
-    assert!(pending_files(&ws).is_empty());
+    assert!(pending_files(&ws).unwrap().is_empty());
     let receipts = glob_ending(&ws.dir.join("pending"), ".command");
     assert_eq!(receipts.len(), 1);
     let accepted_receipt = std::fs::read(&receipts[0]).expect("accepted receipt bytes");
@@ -341,7 +341,7 @@ fn a_confirmed_claim_drops_its_pending_twin_before_retiring_older_receipts() {
 
     std::fs::remove_dir(&older).unwrap();
     assert!(
-        pending_files(&ws).is_empty(),
+        pending_files(&ws).unwrap().is_empty(),
         "confirmed pending .json twin must already be gone before older receipts retire"
     );
     let shown = a.show(&key);
@@ -429,7 +429,7 @@ fn a_recovered_until_answered_attempt_validates_events_and_keeps_receipt_until_r
     assert_eq!(done.accepted_events()[0].op, OpName::Claim);
     assert_eq!(done.accepted_events()[0].issue.to_string(), uid);
     assert!(!older.exists(), "older receipt must be retired under lock");
-    assert!(pending_files(&ws).is_empty());
+    assert!(pending_files(&ws).unwrap().is_empty());
     assert_eq!(
         glob_ending(&pending, ".command").len(),
         1,

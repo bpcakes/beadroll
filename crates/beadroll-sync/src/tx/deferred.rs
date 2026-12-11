@@ -46,15 +46,37 @@ impl Probe {
 }
 
 enum DeferredItem {
-    Projection { _value: Box<Projection> },
-    Sourced { sourced: Box<Sourced>, probe: Probe },
-    Facts { _value: MergeFacts },
-    Counts { _value: HashMap<String, usize> },
-    Materialized { _value: Materialized },
-    Records { _value: std::vec::IntoIter<Record> },
-    Values { _value: Vec<Value> },
-    Created { _value: HashMap<EventId, usize> },
-    Spent { _value: Spent },
+    Projection {
+        _value: Box<Projection>,
+    },
+    Sourced {
+        sourced: Box<Sourced>,
+        probe: Probe,
+    },
+    Facts {
+        _value: MergeFacts,
+    },
+    Counts {
+        _value: HashMap<String, usize>,
+    },
+    Materialized {
+        _value: Materialized,
+    },
+    Records {
+        _value: std::vec::IntoIter<Record>,
+    },
+    Values {
+        _value: Vec<Value>,
+    },
+    Created {
+        _value: HashMap<EventId, usize>,
+    },
+    Spent {
+        _value: Spent,
+    },
+    Journal {
+        _value: Box<beadroll_core::journal::Journal>,
+    },
 }
 
 pub(crate) trait Deferrable: Sized {
@@ -179,6 +201,21 @@ impl Deferred {
         }
     }
 
+    pub(crate) fn defer_journal(&self, journal: beadroll_core::journal::Journal) {
+        self.push(DeferredItem::Journal {
+            _value: Box::new(journal),
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn deferred_journals(&self) -> usize {
+        self.items
+            .borrow()
+            .iter()
+            .filter(|item| matches!(item, DeferredItem::Journal { .. }))
+            .count()
+    }
+
     pub(crate) fn take_sourced(&mut self) -> Option<Sourced> {
         let items = self.items.get_mut();
         let index = items
@@ -271,6 +308,28 @@ impl<T: Default + Deferrable> DerefMut for DeferredOwned<'_, T> {
 impl<T: Default + Deferrable> Drop for DeferredOwned<'_, T> {
     fn drop(&mut self) {
         std::mem::take(&mut self.value).defer_into(self.deferred, Probe::none());
+    }
+}
+
+pub(crate) struct HeldJournal<'d> {
+    pub(crate) journal: beadroll_core::journal::Journal,
+    deferred: Option<&'d Deferred>,
+}
+
+impl<'d> HeldJournal<'d> {
+    pub(crate) fn new(
+        journal: beadroll_core::journal::Journal,
+        deferred: Option<&'d Deferred>,
+    ) -> Self {
+        Self { journal, deferred }
+    }
+}
+
+impl Drop for HeldJournal<'_> {
+    fn drop(&mut self) {
+        if let Some(deferred) = self.deferred {
+            deferred.defer_journal(std::mem::take(&mut self.journal));
+        }
     }
 }
 

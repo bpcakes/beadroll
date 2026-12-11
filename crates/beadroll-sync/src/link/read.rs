@@ -1,10 +1,19 @@
 use std::ffi::OsStr;
 
-use beadroll_core::text::strip;
-use beadroll_git::{Object, Output, list_tree_with_subtrees, local_damage, root_tree};
+use beadroll_core::text::{shell_quote, strip};
+use beadroll_git::{
+    MAX_PEEL_OBJECT_BYTES, MAX_TREE_DEPTH, MAX_TREE_ENTRIES, MAX_TREE_PATH_BYTES,
+    MAX_TREE_RAW_BYTES, NoAnswer, Object, Output, TreeEntry, TreeListing, WalkError, commit_tree,
+    list_tree_with_subtrees, local_damage, peel_commit, root_tree, walk_tree_with_subtrees,
+};
 
 use super::Link;
 use crate::error::Error;
+
+pub(super) enum BoundedBlob {
+    Bytes(Vec<u8>),
+    TooLarge,
+}
 
 impl Link<'_> {
     pub(super) fn fetched_tip(&mut self, mine: &str) -> Result<String, Error> {
@@ -79,12 +88,32 @@ impl Link<'_> {
     }
 
     fn mismatched_root(&self, tip: &str) -> Result<Option<String>, Error> {
+        self.mismatched_root_bounded(tip, MAX_TREE_RAW_BYTES)
+    }
+
+    pub(super) fn mismatched_root_bounded(
+        &self,
+        tip: &str,
+        max_tree_bytes: usize,
+    ) -> Result<Option<String>, Error> {
         let root = format!("{tip}:");
         let name = self.run(&[OsStr::new("rev-parse"), "--verify".as_ref(), root.as_ref()])?;
         if !name.success() {
             return Ok(None);
         }
         let oid = name.stdout_text();
+        let check_args = [OsStr::new("cat-file"), OsStr::new("--batch-check")];
+        let checked = self.run_input(&check_args, format!("{oid}\n").into_bytes())?;
+        if !checked.success() {
+            return Ok(None);
+        }
+        match parse_batch_header(&checked.stdout_text(), &oid) {
+            BatchHeader::Known { size, .. } if size.is_none_or(|n| n > max_tree_bytes as u64) => {
+                return Err(self.remote_tree_too_large(tip));
+            }
+            BatchHeader::Known { .. } => {}
+            BatchHeader::Other => return Ok(None),
+        }
         let tree = self.run(&[OsStr::new("cat-file"), "tree".as_ref(), oid.as_ref()])?;
         if !tree.success() {
             return Ok(None);
@@ -127,84 +156,317 @@ impl Link<'_> {
         })
     }
 
-    pub(super) fn listing(&mut self, tip: &str) -> Result<Vec<(Vec<u8>, String)>, Error> {
-        if let Ok(commit) = self.helpers.objects.get(tip)
-            && let Ok(listing) = list_tree_with_subtrees(&mut self.helpers.objects, &commit)
-        {
-            self.known.listed_trees(listing.subtrees);
-            return Ok(listing.files);
-        }
-        let args = ["ls-tree", "-r", "-t", "-z", tip].map(OsStr::new);
-        let listing = self.run(&args)?;
-        if !listing.success() {
-            return Err(self.read_failed(tip, None, &args, &listing)?);
-        }
-        let listing = listing.stdout;
-        let mut rows = Vec::new();
-        for row in listing.split(|b| *b == 0) {
-            let Some(tab) = row.iter().position(|b| *b == b'\t') else {
-                continue;
-            };
-            let meta = String::from_utf8_lossy(&row[..tab]);
-            let mut fields = meta.split_whitespace();
-            let kind = fields.nth(1);
-            let Some(sha) = fields.next() else {
-                continue;
-            };
-            if kind == Some("tree") {
-                self.verify_tree(tip, sha)?;
-                continue;
-            }
-            rows.push((row[tab + 1..].to_vec(), sha.to_owned()));
-        }
-        Ok(rows)
+    pub(super) fn listing(&mut self, tip: &str) -> Result<Vec<TreeEntry>, Error> {
+        let listing = self.walk_tip(tip)?;
+        Ok(self.known.record_listing(tip, listing))
     }
 
-    fn verify_tree(&mut self, tip: &str, sha: &str) -> Result<(), Error> {
-        let object = match self.helpers.objects.get(sha) {
-            Ok(object) => object,
-            Err(_) => {
-                let args = ["cat-file", "tree", sha].map(OsStr::new);
-                let tree = self.run(&args)?;
-                if !tree.success() {
-                    return Err(self.read_failed(tip, None, &args, &tree)?);
+    pub(super) fn walk_tip(&mut self, tip: &str) -> Result<TreeListing, Error> {
+        match list_tree_with_subtrees(&mut self.helpers.objects, tip) {
+            Ok(listing) => return Ok(listing),
+            Err(WalkError::Read(NoAnswer) | WalkError::MalformedCommit) => {}
+            Err(error) => return Err(self.kept_walk_error(tip, error)),
+        }
+        let root = self
+            .fallback_root_tree(tip)
+            .map_err(|error| self.walk_error(tip, error))?;
+        walk_tree_with_subtrees(root, |oid, max_bytes| {
+            self.read_object_bounded(tip, oid, Some(max_bytes))
+        })
+        .map_err(|error| self.walk_error(tip, error))
+    }
+
+    fn fallback_root_tree(&self, tip: &str) -> Result<Object, WalkError<Error>> {
+        let commit = peel_commit(tip, |oid, max_bytes| {
+            self.read_object_bounded(tip, oid, Some(max_bytes))
+        })?;
+        let root_oid = match commit_tree(&commit.data, commit.oid.len()) {
+            Some(oid) => oid,
+            None => {
+                let root_spec = format!("{}:", commit.oid);
+                let root_args = [
+                    OsStr::new("rev-parse"),
+                    "--verify".as_ref(),
+                    root_spec.as_ref(),
+                ];
+                let root = self.run(&root_args).map_err(WalkError::Read)?;
+                if !root.success() {
+                    return Err(WalkError::Read(
+                        self.read_failed(tip, None, &root_args, &root)
+                            .map_err(WalkError::Read)?,
+                    ));
                 }
-                Object {
-                    oid: sha.to_owned(),
-                    kind: "tree".to_owned(),
-                    data: tree.stdout,
-                }
+                root.stdout_text()
             }
         };
-        if object.kind != "tree" || object.oid != sha || !object.matches_name() {
-            return Err(self.damage(&format!("tree {sha} does not hash to its name")));
+        self.read_object_bounded(tip, &root_oid, Some(MAX_TREE_RAW_BYTES))
+    }
+
+    fn kept_walk_error(&self, tip: &str, error: WalkError<NoAnswer>) -> Error {
+        self.walk_error(tip, error.map_read(|NoAnswer| unreachable_no_answer(tip)))
+    }
+
+    fn walk_error(&self, tip: &str, error: WalkError<Error>) -> Error {
+        match error {
+            WalkError::Read(error) => error,
+            WalkError::Mismatched { kind, oid } => {
+                self.damage(&format!("{kind} {oid} does not hash to its name"))
+            }
+            WalkError::TooDeep => self.remote_tree_too_deep(tip),
+            WalkError::TooLarge => self.remote_tree_too_large(tip),
+            WalkError::UnsafeEntry => {
+                self.remote_tree_damaged(tip, "contains a malformed tree with an unsafe entry name")
+            }
+            WalkError::Malformed => self.remote_tree_damaged(
+                tip,
+                "contains a tree with malformed encoding that cannot be parsed",
+            ),
+            WalkError::MalformedCommit => {
+                self.remote_tree_damaged(tip, "points to a malformed commit object")
+            }
+            WalkError::MalformedTag => {
+                self.remote_tree_damaged(tip, "points to a malformed tag object")
+            }
+            WalkError::TooManyTags => {
+                self.remote_tree_damaged(tip, "has too many chained tag objects")
+            }
+            WalkError::NotCommit { kind } => self.remote_tree_damaged(
+                tip,
+                &format!("points to a {kind} object instead of a commit"),
+            ),
+            WalkError::NotTree { kind, oid } => {
+                self.remote_tree_damaged(tip, &format!("references {kind} object {oid} as a tree"))
+            }
         }
-        Ok(())
+    }
+
+    fn remote_tree_too_deep(&self, tip: &str) -> Error {
+        Error::GitError(format!(
+            "{} on {} at {tip} exceeds the maximum tree depth ({MAX_TREE_DEPTH})",
+            self.ref_name,
+            self.url_text()
+        ))
+    }
+
+    fn remote_tree_too_large(&self, tip: &str) -> Error {
+        Error::GitError(format!(
+            "{} on {} at {tip} exceeds the maximum tree listing size ({MAX_TREE_ENTRIES} entries, \
+             {MAX_TREE_PATH_BYTES} path bytes, {MAX_TREE_RAW_BYTES} raw tree bytes, or \
+             {MAX_PEEL_OBJECT_BYTES} commit/tag bytes)",
+            self.ref_name,
+            self.url_text()
+        ))
+    }
+
+    fn remote_tree_damaged(&self, tip: &str, reason: &str) -> Error {
+        let (shown_ref, url) = (&self.ref_name, self.url_text());
+        let quoted_ref = shell_quote(shown_ref);
+        let quoted_tip = shell_quote(tip);
+        Error::RemoteDamaged(format!(
+            "{shown_ref} on {url} at {tip} {reason}; retrying will not help. Inspect and preserve \
+             {tip} in that repository before replacing {shown_ref} with a verified clean commit \
+             (`git update-ref {quoted_ref} <clean-commit> {quoted_tip}`), or conditionally delete \
+             that tip once every contributing machine's journal is accounted for (`git update-ref \
+             -d {quoted_ref} {quoted_tip}`)"
+        ))
+    }
+
+    fn read_object(&self, tip: &str, oid: &str) -> Result<Object, Error> {
+        let kind_args = [OsStr::new("cat-file"), OsStr::new("-t"), oid.as_ref()];
+        let kind_out = self.run(&kind_args)?;
+        if !kind_out.success() {
+            return Err(self.read_failed(tip, Some(oid), &kind_args, &kind_out)?);
+        }
+        let kind = kind_out.stdout_text();
+        let read_args = [OsStr::new("cat-file"), kind.as_ref(), oid.as_ref()];
+        let raw = self.run(&read_args)?;
+        if !raw.success() {
+            return Err(self.read_failed(tip, Some(oid), &read_args, &raw)?);
+        }
+        Ok(Object {
+            oid: oid.to_owned(),
+            kind,
+            data: raw.stdout,
+        })
+    }
+
+    fn read_object_bounded(
+        &self,
+        tip: &str,
+        sha: &str,
+        max_bytes: Option<usize>,
+    ) -> Result<Object, WalkError<Error>> {
+        let check_args = [OsStr::new("cat-file"), OsStr::new("--batch-check")];
+        let checked = self
+            .run_input(&check_args, format!("{sha}\n").into_bytes())
+            .map_err(WalkError::Read)?;
+        if !checked.success() {
+            return Err(WalkError::Read(
+                self.read_failed(tip, Some(sha), &check_args, &checked)
+                    .map_err(WalkError::Read)?,
+            ));
+        }
+        let (kind, size) = match parse_batch_header(&checked.stdout_text(), sha) {
+            BatchHeader::Known { kind, size } => (kind, size),
+            BatchHeader::Other => return self.read_object(tip, sha).map_err(WalkError::Read),
+        };
+        if max_bytes.is_some_and(|limit| size.is_none_or(|n| n > limit as u64)) {
+            return Err(WalkError::TooLarge);
+        }
+        let read_args = [OsStr::new("cat-file"), OsStr::new(&kind), sha.as_ref()];
+        let raw = self.run(&read_args).map_err(WalkError::Read)?;
+        if !raw.success() {
+            return Err(WalkError::Read(
+                self.read_failed(tip, Some(sha), &read_args, &raw)
+                    .map_err(WalkError::Read)?,
+            ));
+        }
+        Ok(Object {
+            oid: sha.to_owned(),
+            kind,
+            data: raw.stdout,
+        })
+    }
+
+    fn classify_non_blob(&self, tip: &str, sha: &str, actual: &Object) -> Option<Error> {
+        if actual.oid != sha || !actual.matches_name() {
+            return Some(self.damage(&format!("{} {sha} does not hash to its name", actual.kind)));
+        }
+        (actual.kind == "tag").then(|| {
+            self.remote_tree_damaged(
+                tip,
+                &format!("references {} object {sha} as a blob", actual.kind),
+            )
+        })
+    }
+
+    fn wrong_kind_object(
+        &self,
+        tip: &str,
+        sha: &str,
+        expected: &str,
+    ) -> Result<Option<Object>, Error> {
+        let kind_out = self.run(&[OsStr::new("cat-file"), OsStr::new("-t"), sha.as_ref()])?;
+        if kind_out.success() && kind_out.stdout_text() != expected {
+            return Ok(Some(self.read_object(tip, sha)?));
+        }
+        Ok(None)
+    }
+
+    fn accept_blob_object(
+        &self,
+        tip: &str,
+        sha: &str,
+        object: Object,
+    ) -> Result<Option<Vec<u8>>, Error> {
+        if object.kind == "blob" && object.oid == sha && object.matches_name() {
+            return Ok(Some(object.data));
+        }
+        if let Some(error) = self.classify_non_blob(tip, sha, &object) {
+            return Err(error);
+        }
+        Ok(None)
     }
 
     pub(super) fn blob(&mut self, tip: &str, sha: &str) -> Result<Vec<u8>, Error> {
         if let Ok(object) = self.helpers.objects.get(sha)
-            && object.kind == "blob"
+            && let Some(data) = self.accept_blob_object(tip, sha, object)?
         {
-            return Ok(object.data);
+            return Ok(data);
         }
         let args = ["cat-file", "blob", sha].map(OsStr::new);
         let blob = self.run(&args)?;
         if !blob.success() {
+            if !blob.killed()
+                && let Some(actual) = self.wrong_kind_object(tip, sha, "blob")?
+                && let Some(error) = self.classify_non_blob(tip, sha, &actual)
+            {
+                return Err(error);
+            }
             return Err(self.read_failed(tip, Some(sha), &args, &blob)?);
         }
-        Ok(blob.stdout)
+        let object = Object {
+            oid: sha.to_owned(),
+            kind: "blob".to_owned(),
+            data: blob.stdout,
+        };
+        if object.matches_name() {
+            return Ok(object.data);
+        }
+        if let Some(actual) = self.wrong_kind_object(tip, sha, "blob")?
+            && let Some(error) = self.classify_non_blob(tip, sha, &actual)
+        {
+            return Err(error);
+        }
+        Err(self.damage(&format!("blob {sha} does not hash to its name")))
+    }
+
+    pub(super) fn blob_bounded(
+        &mut self,
+        tip: &str,
+        sha: &str,
+        max_bytes: usize,
+    ) -> Result<BoundedBlob, Error> {
+        match self.helpers.objects.get_bounded(sha, max_bytes) {
+            Ok(object) => {
+                if let Some(data) = self.accept_blob_object(tip, sha, object)? {
+                    return Ok(BoundedBlob::Bytes(data));
+                }
+            }
+            Err(WalkError::TooLarge) => return Ok(BoundedBlob::TooLarge),
+            Err(_) => {}
+        }
+        match self.read_object_bounded(tip, sha, Some(max_bytes)) {
+            Ok(object) => {
+                if object.data.len() > max_bytes {
+                    return Ok(BoundedBlob::TooLarge);
+                }
+                if let Some(data) = self.accept_blob_object(tip, sha, object)? {
+                    return Ok(BoundedBlob::Bytes(data));
+                }
+                let args = ["cat-file", "blob", sha].map(OsStr::new);
+                let blob = self.run(&args)?;
+                Err(self.read_failed(tip, Some(sha), &args, &blob)?)
+            }
+            Err(WalkError::TooLarge) => Ok(BoundedBlob::TooLarge),
+            Err(error) => Err(self.walk_error(tip, error)),
+        }
     }
 
     pub(super) fn tip_tree(&mut self, tip: &str) -> Result<String, Error> {
-        if let Ok(commit) = self.helpers.objects.get(tip)
-            && let Ok(tree) = root_tree(&mut self.helpers.objects, &commit)
-        {
+        if let Ok(tree) = root_tree(&mut self.helpers.objects, tip) {
             return Ok(tree.oid);
         }
         let current = format!("{tip}^{{tree}}");
         self.git(&[OsStr::new("rev-parse"), current.as_ref()], None)
     }
+}
+
+enum BatchHeader {
+    Known { kind: String, size: Option<u64> },
+    Other,
+}
+
+fn parse_batch_header(header: &str, sha: &str) -> BatchHeader {
+    let fields: Vec<&str> = header.split(' ').collect();
+    let [oid, kind, size_text] = fields.as_slice() else {
+        return BatchHeader::Other;
+    };
+    if *oid != sha
+        || !matches!(*kind, "blob" | "tree" | "commit" | "tag")
+        || size_text.is_empty()
+        || !size_text.bytes().all(|b| b.is_ascii_digit())
+    {
+        return BatchHeader::Other;
+    }
+    BatchHeader::Known {
+        kind: (*kind).to_owned(),
+        size: size_text.parse::<u64>().ok(),
+    }
+}
+
+fn unreachable_no_answer(tip: &str) -> Error {
+    Error::GitError(format!("git object reader returned no answer for {tip}"))
 }
 
 fn tip_missing(present: &Output) -> bool {
@@ -229,61 +491,4 @@ fn walk_failed(listed: &Output) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use beadroll_git::Ended;
-
-    use super::*;
-
-    fn ended(ended: Ended, stdout: &str, stderr: &str) -> Output {
-        Output {
-            ended,
-            stdout: stdout.into(),
-            stderr: stderr.into(),
-        }
-    }
-
-    #[test]
-    fn a_blob_is_unreadable_only_when_git_failed_reading_it_and_types_it_a_blob() {
-        let stream = ended(
-            Ended::Exit(128),
-            "",
-            "fatal: unable to stream 02f5 to stdout",
-        );
-        let killed = ended(Ended::Signal(9), "", "");
-        let blob = ended(Ended::Exit(0), "blob\n", "");
-        assert!(blob_unreadable(&stream, &blob));
-        assert!(!blob_unreadable(&killed, &blob));
-        assert!(!blob_unreadable(
-            &stream,
-            &ended(Ended::Exit(0), "commit\n", "")
-        ));
-        assert!(!blob_unreadable(
-            &stream,
-            &ended(Ended::Exit(0), "tree\n", "")
-        ));
-        assert!(!blob_unreadable(
-            &stream,
-            &ended(Ended::Exit(128), "", "fatal: bad header")
-        ));
-        assert!(!blob_unreadable(&stream, &killed));
-    }
-
-    #[test]
-    fn a_tip_is_missing_when_git_says_so_by_its_own_exit() {
-        assert!(tip_missing(&ended(Ended::Exit(1), "", "")));
-        assert!(!tip_missing(&ended(Ended::Exit(0), "", "")));
-        assert!(!tip_missing(&ended(Ended::Signal(9), "", "")));
-    }
-
-    #[test]
-    fn a_failed_walk_is_damage_unless_a_signal_ended_it() {
-        let short = ended(Ended::Exit(128), "", "fatal: too-short tree object\n");
-        assert_eq!(
-            walk_failed(&short).as_deref(),
-            Some("fatal: too-short tree object")
-        );
-        let silent = walk_failed(&ended(Ended::Exit(1), "", ""));
-        assert_eq!(silent.as_deref(), Some("git rev-list ended with 1"));
-        assert_eq!(walk_failed(&ended(Ended::Signal(9), "", "")), None);
-    }
-}
+mod tests;

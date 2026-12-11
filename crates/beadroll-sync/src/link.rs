@@ -10,6 +10,7 @@ mod write;
 #[cfg(test)]
 pub(crate) use merge::drop_probe as merge_drop_probe;
 pub(crate) use merge::{MergeFacts, MergeProgress, Merged};
+pub(crate) use publish::PublishFailure;
 pub use publish::PublishMode;
 
 use std::collections::HashMap;
@@ -312,6 +313,10 @@ impl<'a> Link<'a> {
 
     fn run(&self, args: &[&OsStr]) -> Result<beadroll_git::Output, Error> {
         Ok(self.env.git(args).run()?)
+    }
+
+    fn run_input(&self, args: &[&OsStr], input: Vec<u8>) -> Result<beadroll_git::Output, Error> {
+        Ok(self.env.git(args).input(input).run()?)
     }
 
     fn damage(&self, said: &str) -> Error {

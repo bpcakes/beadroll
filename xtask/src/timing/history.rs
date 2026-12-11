@@ -118,7 +118,7 @@ impl Writer {
     fn new() -> Writer {
         let files: Vec<Files> = (0..6)
             .map(|n| Files {
-                replica: format!("{n:04x}machine"),
+                replica: format!("{n:08x}"),
                 segment: Vec::new(),
                 attempts: Vec::new(),
             })

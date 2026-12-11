@@ -1,10 +1,20 @@
-use std::collections::HashMap;
+mod walk;
 
-use crate::hash::{hex, object_id};
+#[cfg(test)]
+use crate::hash::hex;
+use crate::hash::object_id;
 use crate::runner::Env;
 use crate::session::{NoAnswer, Session};
 
-const MAX_DEPTH: usize = 256;
+pub use walk::{
+    MAX_TREE_DEPTH, MAX_TREE_ENTRIES, MAX_TREE_PATH_BYTES, MAX_TREE_RAW_BYTES, REGULAR_BLOB,
+    TreeEntry, TreeListing, WalkError, list_tree_with_subtrees, walk_tree_with_subtrees,
+};
+#[cfg(test)]
+use walk::{TreeWalkLimits, list_tree, parse_tree_entries, walk_tree_with_limits};
+
+pub const MAX_TAG_DEPTH: usize = 16;
+pub const MAX_PEEL_OBJECT_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Object {
@@ -51,6 +61,31 @@ impl Objects {
         self.ask("contents", name)
     }
 
+    pub fn get_bounded(
+        &mut self,
+        name: &str,
+        max_bytes: usize,
+    ) -> Result<Object, WalkError<NoAnswer>> {
+        if name.is_empty() || name.contains(['\n', '\r']) {
+            return Err(WalkError::Read(NoAnswer));
+        }
+        let session = match &mut self.session {
+            Some(session) => session,
+            slot @ None => slot.insert(
+                Session::start(&self.env, ["cat-file", "--batch-command"])
+                    .map_err(WalkError::Read)?,
+            ),
+        };
+        match ask_bounded(session, "contents", name, Some(max_bytes)) {
+            Ok(Some(object)) => Ok(object),
+            Ok(None) => Err(WalkError::Read(NoAnswer)),
+            Err(error) => {
+                self.session = None;
+                Err(error)
+            }
+        }
+    }
+
     fn ask(&mut self, command: &str, name: &str) -> Result<Object, NoAnswer> {
         if name.is_empty() || name.contains(['\n', '\r']) {
             return Err(NoAnswer);
@@ -59,10 +94,10 @@ impl Objects {
             Some(session) => session,
             slot @ None => slot.insert(Session::start(&self.env, ["cat-file", "--batch-command"])?),
         };
-        match ask(session, command, name) {
+        match ask_bounded(session, command, name, None) {
             Ok(Some(object)) => Ok(object),
             Ok(None) => Err(NoAnswer),
-            Err(NoAnswer) => {
+            Err(_) => {
                 self.session = None;
                 Err(NoAnswer)
             }
@@ -70,20 +105,32 @@ impl Objects {
     }
 }
 
-fn ask(session: &mut Session, command: &str, name: &str) -> Result<Option<Object>, NoAnswer> {
-    session.send(format!("{command} {name}\n").as_bytes())?;
-    let header = String::from_utf8(session.line()?).map_err(|_| NoAnswer)?;
+fn ask_bounded(
+    session: &mut Session,
+    command: &str,
+    name: &str,
+    max_bytes: Option<usize>,
+) -> Result<Option<Object>, WalkError<NoAnswer>> {
+    session
+        .send(format!("{command} {name}\n").as_bytes())
+        .map_err(WalkError::Read)?;
+    let header = String::from_utf8(session.line().map_err(WalkError::Read)?)
+        .map_err(|_| WalkError::Read(NoAnswer))?;
     if let Some(said) = header.strip_prefix(name)
         && matches!(said, " missing" | " ambiguous")
     {
         return Ok(None);
     }
-    let header = header_fields(&header).ok_or(NoAnswer)?;
+    let header = header_fields(&header).ok_or(WalkError::Read(NoAnswer))?;
     let mut data = Vec::new();
     if command == "contents" {
-        data = session.exact(u64::try_from(header.size).map_err(|_| NoAnswer)?)?;
-        if session.exact(1)? != b"\n" {
-            return Err(NoAnswer);
+        if max_bytes.is_some_and(|limit| header.size.is_none_or(|size| size > limit as u64)) {
+            return Err(WalkError::TooLarge);
+        }
+        let len = header.size.ok_or(WalkError::Read(NoAnswer))?;
+        data = session.exact(len).map_err(WalkError::Read)?;
+        if session.exact(1).map_err(WalkError::Read)? != b"\n" {
+            return Err(WalkError::Read(NoAnswer));
         }
     }
     Ok(Some(Object {
@@ -96,7 +143,7 @@ fn ask(session: &mut Session, command: &str, name: &str) -> Result<Option<Object
 struct Header<'a> {
     oid: &'a str,
     kind: &'a str,
-    size: usize,
+    size: Option<u64>,
 }
 
 fn header_fields(header: &str) -> Option<Header<'_>> {
@@ -111,7 +158,7 @@ fn header_fields(header: &str) -> Option<Header<'_>> {
     Some(Header {
         oid,
         kind,
-        size: size.parse().ok()?,
+        size: size.parse().ok(),
     })
 }
 
@@ -128,11 +175,12 @@ pub fn batch_answers(mut out: &[u8], count: usize) -> Vec<Option<Object>> {
                 return Some(None);
             }
             let header = header_fields(header)?;
-            let data = out.get(..header.size)?.to_vec();
-            if out.get(header.size) != Some(&b'\n') {
+            let size = header.size.and_then(|size| usize::try_from(size).ok())?;
+            let data = out.get(..size)?.to_vec();
+            if out.get(size) != Some(&b'\n') {
                 return None;
             }
-            out = out.get(header.size + 1..)?;
+            out = out.get(size + 1..)?;
             Some(Some(Object {
                 oid: header.oid.to_owned(),
                 kind: header.kind.to_owned(),
@@ -150,134 +198,116 @@ pub fn batch_answers(mut out: &[u8], count: usize) -> Vec<Option<Object>> {
     answers
 }
 
-pub fn root_tree(objects: &mut Objects, commit: &Object) -> Result<Object, NoAnswer> {
-    let hex_len = commit.oid.len();
-    if commit.kind != "commit" || !commit.matches_name() {
-        return Err(NoAnswer);
+pub fn peel_commit<E>(
+    tip: &str,
+    read_object: impl FnMut(&str, usize) -> Result<Object, WalkError<E>>,
+) -> Result<Object, WalkError<E>> {
+    peel_commit_with_limit(tip, MAX_PEEL_OBJECT_BYTES, read_object)
+}
+
+pub(crate) fn peel_commit_with_limit<E>(
+    tip: &str,
+    max_bytes: usize,
+    mut read_object: impl FnMut(&str, usize) -> Result<Object, WalkError<E>>,
+) -> Result<Object, WalkError<E>> {
+    let mut current = tip.to_owned();
+    for _ in 0..=MAX_TAG_DEPTH {
+        let object = read_object(&current, max_bytes)?;
+        if object.data.len() > max_bytes {
+            return Err(WalkError::TooLarge);
+        }
+        if object.oid != current || !object.matches_name() {
+            return Err(WalkError::Mismatched {
+                kind: object.kind,
+                oid: current,
+            });
+        }
+        match object.kind.as_str() {
+            "commit" => return Ok(object),
+            "tag" => {
+                current =
+                    tag_target(&object.data, object.oid.len()).ok_or(WalkError::MalformedTag)?;
+            }
+            other => {
+                return Err(WalkError::NotCommit {
+                    kind: other.to_owned(),
+                });
+            }
+        }
     }
-    let tree_oid = commit_tree(&commit.data, hex_len).ok_or(NoAnswer)?;
-    let tree = objects.get(&tree_oid)?;
-    if tree.kind != "tree" || tree.oid != tree_oid || !tree.matches_name() {
-        return Err(NoAnswer);
+    Err(WalkError::TooManyTags)
+}
+
+pub fn peel_root_tree<E>(
+    tip: &str,
+    mut read_object: impl FnMut(&str, usize) -> Result<Object, WalkError<E>>,
+) -> Result<Object, WalkError<E>> {
+    let commit = peel_commit(tip, &mut read_object)?;
+    let tree_oid = commit_tree(&commit.data, commit.oid.len()).ok_or(WalkError::MalformedCommit)?;
+    let tree = read_object(&tree_oid, MAX_TREE_RAW_BYTES)?;
+    if tree.data.len() > MAX_TREE_RAW_BYTES {
+        return Err(WalkError::TooLarge);
+    }
+    if tree.oid != tree_oid || !tree.matches_name() {
+        return Err(WalkError::Mismatched {
+            kind: tree.kind,
+            oid: tree_oid,
+        });
+    }
+    if tree.kind != "tree" {
+        return Err(WalkError::NotTree {
+            kind: tree.kind,
+            oid: tree_oid,
+        });
     }
     Ok(tree)
 }
 
-#[cfg(test)]
-pub(crate) fn list_tree(
+pub(crate) fn root_tree_bounded(
     objects: &mut Objects,
-    commit: &Object,
-) -> Result<Vec<(Vec<u8>, String)>, NoAnswer> {
-    Ok(list_tree_with_subtrees(objects, commit)?.files)
+    tip: &str,
+    max_bytes: usize,
+) -> Result<Object, WalkError<NoAnswer>> {
+    root_tree_with_limits(objects, tip, MAX_PEEL_OBJECT_BYTES, max_bytes)
 }
 
-#[derive(Debug)]
-pub struct TreeListing {
-    pub files: Vec<(Vec<u8>, String)>,
-    pub subtrees: HashMap<Vec<u8>, String>,
-}
-
-pub fn list_tree_with_subtrees(
+pub(crate) fn root_tree_with_limits(
     objects: &mut Objects,
-    commit: &Object,
-) -> Result<TreeListing, NoAnswer> {
-    let root = root_tree(objects, commit)?;
-    let mut listing = Listing {
-        objects,
-        raw_len: root.oid.len() / 2,
-        trees: HashMap::new(),
-        rows: Vec::new(),
-        subtrees: HashMap::new(),
-    };
-    listing.walk(&root.data, &[], 0)?;
-    Ok(TreeListing {
-        files: listing.rows,
-        subtrees: listing.subtrees,
-    })
-}
-
-struct Listing<'a> {
-    objects: &'a mut Objects,
-    raw_len: usize,
-    trees: HashMap<String, Vec<u8>>,
-    rows: Vec<(Vec<u8>, String)>,
-    subtrees: HashMap<Vec<u8>, String>,
-}
-
-impl Listing<'_> {
-    fn walk(&mut self, data: &[u8], prefix: &[u8], depth: usize) -> Result<(), NoAnswer> {
-        if depth > MAX_DEPTH {
-            return Err(NoAnswer);
-        }
-        for entry in tree_entries(data, self.raw_len).ok_or(NoAnswer)? {
-            if entry.mode > 0o177777 {
-                return Err(NoAnswer);
-            }
-            let mut path = prefix.to_vec();
-            path.extend_from_slice(entry.name);
-            let oid = hex(entry.oid);
-            if entry.mode & 0o170000 != 0o040000 {
-                self.rows.push((path, oid));
-                continue;
-            }
-            self.subtrees.insert(path.clone(), oid.clone());
-            let tree = match self.trees.get(&oid) {
-                Some(tree) => tree.clone(),
-                None => {
-                    let object = self.objects.get(&oid)?;
-                    if object.kind != "tree" || object.oid != oid || !object.matches_name() {
-                        return Err(NoAnswer);
-                    }
-                    self.trees.insert(oid, object.data.clone());
-                    object.data
-                }
-            };
-            path.push(b'/');
-            self.walk(&tree, &path, depth + 1)?;
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct Entry<'a> {
-    mode: u32,
-    name: &'a [u8],
-    oid: &'a [u8],
-}
-
-fn tree_entries(data: &[u8], raw_len: usize) -> Option<Vec<Entry<'_>>> {
-    let mut entries = Vec::new();
-    let mut rest = data;
-    while !rest.is_empty() {
-        let last_nul = rest.len().checked_sub(raw_len + 1)?;
-        if rest.len() < raw_len + 3 || rest.get(last_nul) != Some(&0) {
-            return None;
-        }
-        let digits = rest.iter().position(|b| !(b'0'..=b'7').contains(b))?;
-        if digits == 0 || rest.get(digits) != Some(&b' ') {
-            return None;
-        }
-        let mode = rest[..digits].iter().fold(0u32, |mode, d| {
-            (mode << 3).wrapping_add(u32::from(d - b'0'))
+    tip: &str,
+    max_peel_bytes: usize,
+    max_tree_bytes: usize,
+) -> Result<Object, WalkError<NoAnswer>> {
+    let commit = peel_commit_with_limit(tip, max_peel_bytes, |oid, limit| {
+        objects.get_bounded(oid, limit)
+    })?;
+    let tree_oid = commit_tree(&commit.data, commit.oid.len()).ok_or(WalkError::MalformedCommit)?;
+    let tree = objects.get_bounded(&tree_oid, max_tree_bytes)?;
+    if tree.oid != tree_oid || !tree.matches_name() {
+        return Err(WalkError::Mismatched {
+            kind: tree.kind,
+            oid: tree_oid,
         });
-        let named = rest.get(digits + 1..)?;
-        let end = named.iter().position(|b| *b == 0)?;
-        if end == 0 {
-            return None;
-        }
-        let oid = named.get(end + 1..end + 1 + raw_len)?;
-        entries.push(Entry {
-            mode,
-            name: &named[..end],
-            oid,
-        });
-        rest = named.get(end + 1 + raw_len..)?;
     }
-    Some(entries)
+    if tree.kind != "tree" {
+        return Err(WalkError::NotTree {
+            kind: tree.kind,
+            oid: tree_oid,
+        });
+    }
+    Ok(tree)
 }
 
-fn commit_tree(data: &[u8], hex_len: usize) -> Option<String> {
+pub fn root_tree(objects: &mut Objects, tip: &str) -> Result<Object, WalkError<NoAnswer>> {
+    root_tree_bounded(objects, tip, MAX_TREE_RAW_BYTES)
+}
+
+fn tag_target(data: &[u8], hex_len: usize) -> Option<String> {
+    let line = data.split(|b| *b == b'\n').next()?;
+    let target = std::str::from_utf8(line).ok()?.strip_prefix("object ")?;
+    (target.len() == hex_len && lower_hex(target)).then(|| target.to_owned())
+}
+
+pub fn commit_tree(data: &[u8], hex_len: usize) -> Option<String> {
     let tree_len = hex_len + 5;
     if data.len() <= tree_len + 1 || !data.starts_with(b"tree ") || data[tree_len] != b'\n' {
         return None;

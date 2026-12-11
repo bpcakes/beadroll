@@ -24,14 +24,17 @@ fn crash_after_confirmation_before_cleanup_is_idempotent() {
         error.to_string(),
         "IO injected by the ownership.after-confirm failpoint"
     );
-    assert_eq!(pending_files(&ws).len(), 1);
+    assert_eq!(pending_files(&ws).unwrap().len(), 1);
     assert_eq!(claim_files(&ws).unwrap().len(), 2);
 
     assert_eq!(a.show(&key)["status"].as_str(), Some("open"));
     let retry = a.run(["release", &key, "--json"]);
     assert_eq!(retry.returncode(), 0, "{}", retry.stderr);
     assert_eq!(a.show(&key)["status"].as_str(), Some("open"));
-    assert_eq!(pending_files(&ws), Vec::<std::path::PathBuf>::new());
+    assert_eq!(
+        pending_files(&ws).unwrap(),
+        Vec::<std::path::PathBuf>::new()
+    );
     let log = a.bead(["log", &key, "--limit", "0"]).unwrap();
     let releases = log
         .as_array()

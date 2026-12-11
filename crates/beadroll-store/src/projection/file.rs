@@ -25,6 +25,10 @@ impl Held {
     pub(super) fn is_segment(&self) -> bool {
         self.kind == JournalFile::Segment
     }
+
+    pub(super) fn with_sum(self, sum: Option<ContentSum>) -> Held {
+        Held { sum, ..self }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
