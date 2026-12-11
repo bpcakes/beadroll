@@ -46,6 +46,19 @@ pub(crate) enum Rebuild {
     Used,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Adoption {
+    Open,
+    Closed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Remedies {
+    rebuild: Rebuild,
+    adoption: Adoption,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum AfterError {
     Rebuild,
     ConsiderAdoption,
@@ -61,14 +74,27 @@ impl Rebuild {
             false
         }
     }
+}
 
-    pub(super) fn after_error(&mut self, attempt: u32, error: &Error) -> AfterError {
-        if self.consume_for_damage(error) {
-            AfterError::Rebuild
-        } else if attempt == 1 {
-            AfterError::ConsiderAdoption
-        } else {
-            AfterError::Stop
+impl Remedies {
+    pub(super) fn untried() -> Self {
+        Self {
+            rebuild: Rebuild::Available,
+            adoption: Adoption::Open,
+        }
+    }
+
+    pub(super) fn after_exchange(&mut self) {
+        self.adoption = Adoption::Closed;
+    }
+
+    pub(super) fn after_error(&mut self, error: &Error) -> AfterError {
+        if self.rebuild.consume_for_damage(error) {
+            return AfterError::Rebuild;
+        }
+        match std::mem::replace(&mut self.adoption, Adoption::Closed) {
+            Adoption::Open => AfterError::ConsiderAdoption,
+            Adoption::Closed => AfterError::Stop,
         }
     }
 }

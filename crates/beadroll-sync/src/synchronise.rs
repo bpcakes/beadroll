@@ -15,7 +15,7 @@ use crate::tx::locked;
 
 pub(crate) use self::renamed::RenameBaseline;
 pub(crate) use self::round::Rebuild;
-use self::round::{AfterError, Outcome, sync_round};
+use self::round::{AfterError, Outcome, Remedies, sync_round};
 
 mod renamed;
 mod round;
@@ -177,7 +177,7 @@ fn exchange(ws: &Workspace, remote: &Endpoint, sync_report: SyncReport) -> Excha
     let mut baseline = RenameBaseline::for_report(sync_report);
     let mut pulled = 0;
     let mut progress = MergeProgress::Untouched;
-    let mut rebuild = Rebuild::Available;
+    let mut remedies = Remedies::untried();
     let mut rounds = 1..=ROUNDS;
     let (attempts, published) = loop {
         let Some(attempt) = rounds.next() else {
@@ -195,12 +195,13 @@ fn exchange(ws: &Workspace, remote: &Endpoint, sync_report: SyncReport) -> Excha
         match round.outcome {
             Ok(Outcome::Published(published)) => break (attempt, published),
             Ok(Outcome::Contended(state)) => {
+                remedies.after_exchange();
                 if attempt < ROUNDS {
                     baseline.on_retry(ws, Some(state.into_value()));
                     pause(attempt, &ws.settings.failpoints);
                 }
             }
-            Err(error) => match rebuild.after_error(attempt, &error) {
+            Err(error) => match remedies.after_error(&error) {
                 AfterError::Rebuild => {
                     if let Err(rebuild_err) = locked(ws, || link.rebuild()) {
                         return ExchangeResult::err(rebuild_err, progress);
