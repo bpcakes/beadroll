@@ -200,6 +200,7 @@ fn prepend_diff_headers(
 ) -> (Option<String>, Vec<Rename>, Vec<String>, usize) {
     match sync {
         Some(info) => {
+            let integrity = info.integrity.max(local_integrity);
             let mut header = vec![Line::toned(Tone::Dim, info.note.clone())];
             for detail in info.details {
                 let tone = if detail.trim_start().starts_with('!') {
@@ -209,13 +210,19 @@ fn prepend_diff_headers(
                 };
                 header.push(Line::toned(tone, detail));
             }
+            if info.integrity == 0 && integrity > 0 {
+                header.push(Line::toned(
+                    Tone::Warning,
+                    format!("  ! {integrity} integrity problem(s); see `bead info`"),
+                ));
+            }
             header.append(lines);
             *lines = header;
             (
                 Some(info.note),
                 info.renamed,
                 info.forked_journals,
-                info.integrity.max(local_integrity),
+                integrity,
             )
         }
         None => {
@@ -343,12 +350,40 @@ fn apply_diff_limit<T>(items: &mut Vec<T>, mode: DiffWindow, limit: Option<usize
 
 type TouchedMap = BTreeMap<String, (String, String, Vec<String>)>;
 
+pub(crate) fn ignored_event_summary(
+    event: &Event,
+    st: &State,
+    integrity: &HashMap<EventId, &str>,
+) -> Option<String> {
+    if let Some(problem) = integrity.get(&event.id()).copied() {
+        return Some(format!("ignored ({problem})"));
+    }
+    let hydrated = event
+        .issue()
+        .and_then(|target| st.target(target))
+        .and_then(|issue| issue.hydrated().ok())?;
+    if hydrated.is_stale(event.id()) {
+        return Some(format!(
+            "ignored (stale {}: claim was superseded)",
+            event.op().name()
+        ));
+    }
+    if let Some(lost) = hydrated
+        .lost_claims()
+        .iter()
+        .find(|lost| lost.event == event.id())
+    {
+        return Some(format!("ignored (claim lost to {})", lost.held_by));
+    }
+    None
+}
+
 fn build_diff_output(
     events: &[&Event],
     st: &State,
     aliases: &BTreeMap<String, String>,
 ) -> (Vec<Value>, TouchedMap, Vec<Line>) {
-    let ignored: HashMap<EventId, &str> = st
+    let integrity: HashMap<EventId, &str> = st
         .integrity()
         .iter()
         .filter_map(|entry| Some((entry.event?, entry.problem.as_str())))
@@ -360,9 +395,9 @@ fn build_diff_output(
         let issue = event.issue().and_then(|target| st.target(target));
         let title = issue.map(Issue::title).filter(|t| !t.is_empty());
         let logged = logged(event, st, aliases, title);
-        let rejected = ignored.get(&event.id()).copied();
-        let summary = match rejected {
-            Some(problem) => format!("ignored ({problem})"),
+        let rejected = ignored_event_summary(event, st, &integrity);
+        let summary = match &rejected {
+            Some(reason) => reason.clone(),
             None => event_summary(event.op(), st),
         };
         let commit = event

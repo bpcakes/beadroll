@@ -19,7 +19,7 @@ use beadroll_store::{ViewError, history, load_journal, machine_aliases, view_out
 
 pub(crate) use self::machines::{machines, machines_seen};
 
-use super::diff::check_cursor_known;
+use super::diff::{check_cursor_known, ignored_event_summary};
 use super::recap::summary as event_summary;
 use super::{
     Context, Failure, Line, Lookup, Outcome, Tone, need_tracker, say_not_shown, split_args, text,
@@ -262,7 +262,7 @@ fn collect_verbose_extras(
     if detail != LogDetail::Verbose || rows.is_empty() {
         return HashMap::new();
     }
-    let ignored: HashMap<EventId, &str> = st
+    let integrity: HashMap<EventId, &str> = st
         .integrity()
         .iter()
         .filter_map(|entry| Some((entry.event?, entry.problem.as_str())))
@@ -276,10 +276,8 @@ fn collect_verbose_extras(
                 .and_then(|p| p.get("commit"))
                 .cloned()
                 .unwrap_or(Value::Null);
-            let summary = match ignored.get(&row.id).copied() {
-                Some(problem) => format!("ignored ({problem})"),
-                None => event_summary(event.op(), st),
-            };
+            let summary = ignored_event_summary(event, st, &integrity)
+                .unwrap_or_else(|| event_summary(event.op(), st));
             extras.insert(row.id, (summary, commit));
         }
     }

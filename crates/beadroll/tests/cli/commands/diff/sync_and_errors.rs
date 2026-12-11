@@ -1,7 +1,7 @@
 use std::os::unix::fs::PermissionsExt as _;
 
 use beadroll_core::json::{Fields, Format, Style, write};
-use beadroll_test_support::{Json, code, parse_json};
+use beadroll_test_support::{Json, Machine, code, parse_json};
 
 use super::super::fixtures::{create, machine, rust_machine};
 use super::forge_foreign_issue_key;
@@ -153,7 +153,7 @@ fn prime_sync_and_diff_sync_report_applied_side_effects_on_remote_refused() {
 #[test]
 fn diff_and_verbose_log_flag_ignored_additive_format1_updates() {
     let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
+    let a = rust_machine(&sandbox, "a");
     let key = create(&a, &["Original title"]);
     let cursor = a.bead(["prime"]).unwrap()["cursor"]
         .as_str()
@@ -213,11 +213,63 @@ fn diff_and_verbose_log_flag_ignored_additive_format1_updates() {
         "local diff must surface integrity count: {diffed:?}"
     );
 
+    let after_cursor = diffed["cursor"].as_str().unwrap().to_owned();
+    let fallback_human = a
+        .cmd(["diff", "--sync", "--since", &after_cursor])
+        .failpoints("fetch.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip")
+        .run();
+    fallback_human.assert_ok();
+    assert!(
+        fallback_human.stdout.contains("integrity problem(s)"),
+        "diff --sync fallback human output must retain local integrity warning: {}",
+        fallback_human.stdout
+    );
+
     let logged = a.bead(["log", "-v", "--since", &cursor]).unwrap();
     assert!(
         logged[0]["summary"]
             .as_str()
             .is_some_and(|s| s.starts_with("ignored (")),
+        "{logged:?}"
+    );
+}
+
+#[test]
+fn diff_and_verbose_log_mark_superseded_close_as_ignored() {
+    let sandbox = crate::sandbox();
+    let a = machine(&sandbox, "a");
+    let b = Machine::new(&sandbox, "b");
+    let key = create(&a, &["Contested task"]);
+    a.bead(["claim", &key]);
+    b.bead(["sync"]);
+
+    b.bead(["takeover", &key, "-r", "taking over"]);
+    let cursor = b.bead(["prime"]).unwrap()["cursor"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    a.bead(["close", &key, "-r", "late close"]);
+    b.bead(["sync"]);
+
+    let diffed = b.bead(["diff", "--since", &cursor]).unwrap();
+    assert_eq!(diffed["count"].as_i64(), Some(1), "{diffed:?}");
+    assert!(
+        diffed["events"][0]["summary"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("ignored (stale close")),
+        "{diffed:?}"
+    );
+    assert!(
+        diffed["issues_touched"].as_array().unwrap().is_empty(),
+        "superseded close must not appear in issues_touched: {diffed:?}"
+    );
+
+    let logged = b.bead(["log", "-v", "--since", &cursor]).unwrap();
+    assert!(
+        logged[0]["summary"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("ignored (stale close")),
         "{logged:?}"
     );
 }
