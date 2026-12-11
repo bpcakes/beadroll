@@ -125,7 +125,7 @@ fn a_projection_waiting_for_a_cause_is_set_aside_before_batch_preparation() {
         assert_eq!(reads(), before + 1, "record visited before full replay");
         visits.set(visits.get() + 1);
     });
-    view.ensure(ws, "a", emitted).unwrap();
+    view.ensure(ws, "a", emitted, None).unwrap();
     assert_eq!(visits.get(), 1);
     assert!(matches!(view, Materialized::Replayed { applied: 1, .. }));
     assert!(view.state().unwrap().resolve("ex-waiting").is_some());
@@ -155,7 +155,7 @@ fn replay_recovers_the_suffix_that_batch_preparation_leaves_unread() {
         visits[i].set(visits[i].get() + 1);
         record
     });
-    view.ensure(&fixture.ws, "a", emitted).unwrap();
+    view.ensure(&fixture.ws, "a", emitted, None).unwrap();
     assert_eq!(visits.map(std::cell::Cell::into_inner), [2, 1]);
     assert!(matches!(view, Materialized::Replayed { applied: 2, .. }));
     assert!(view.state().unwrap().resolve("ex-after").is_some());

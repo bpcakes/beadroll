@@ -138,18 +138,18 @@ impl<'a> Tx<'a> {
 
     pub fn state(&mut self) -> Result<&State, Error> {
         self.materialized
-            .ensure(self.ws, &self.replica, self.emitted.iter())?;
+            .ensure(self.ws, &self.replica, self.emitted.iter(), self.deferred)?;
         self.materialized.state()
     }
 
     pub fn hydrate(&mut self, uids: impl IntoIterator<Item = EventId>) -> Result<&State, Error> {
-        if let Some(replaced) =
-            self.materialized
-                .hydrate(self.ws, &self.replica, self.emitted.iter(), uids)?
-            && let Some(deferred) = self.deferred
-        {
-            deferred.defer_materialized(replaced);
-        }
+        self.materialized.hydrate(
+            self.ws,
+            &self.replica,
+            self.emitted.iter(),
+            uids,
+            self.deferred,
+        )?;
         self.materialized.state()
     }
 
