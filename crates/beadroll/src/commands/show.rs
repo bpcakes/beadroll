@@ -2,9 +2,9 @@ use std::ffi::OsString;
 
 use beadroll_core::event::{Field, status};
 use beadroll_core::id::EventId;
-use beadroll_core::json::{self, Format, Value};
+use beadroll_core::json::{self, Fields, Format, Value};
 use beadroll_core::op::IntegerField;
-use beadroll_core::state::Issue;
+use beadroll_core::state::{HydratedIssue, Issue};
 use beadroll_core::text::str_of;
 use beadroll_core::view::{Detail, Merged, icon};
 use beadroll_store::{merged_into_default, view_selecting};
@@ -13,6 +13,24 @@ use super::{
     Context, DETAIL_FIELDS, Failure, Line, Lookup, Outcome, ProjectTarget, Tone, issue_not_found,
     need_tracker, parse_fields, written,
 };
+
+pub(crate) struct ShownItem {
+    pub(crate) detail: Detail,
+}
+
+impl ShownItem {
+    pub(crate) fn from_hydrated(detail: Detail, _hydrated: HydratedIssue<'_>) -> ShownItem {
+        ShownItem { detail }
+    }
+
+    pub(crate) fn into_fields(self) -> Fields {
+        self.detail.into_fields()
+    }
+
+    pub(crate) fn into_value(self) -> Value {
+        self.into_fields().into_value()
+    }
+}
 
 pub(crate) fn show(
     ctx: &Context<'_>,
@@ -44,7 +62,8 @@ pub(crate) fn show(
     let mut result = Vec::with_capacity(issues.len());
     let mut lines = Vec::new();
     for (at, issue) in issues.into_iter().enumerate() {
-        let mut detail = details.of(issue.hydrated()?);
+        let hydrated = issue.hydrated()?;
+        let mut detail = details.of(hydrated);
         if closing[at].is_some() && detail.closed_on.is_some() {
             detail.merged = Some(match merged.next().flatten() {
                 Some(true) => Merged::Yes,
@@ -52,8 +71,9 @@ pub(crate) fn show(
                 None => Merged::Unknown,
             });
         }
-        lines.extend(lines_of(&detail));
-        result.push(Value::from(detail));
+        let shown = ShownItem::from_hydrated(detail, hydrated);
+        lines.extend(lines_of_shown(&shown));
+        result.push(shown.into_value());
     }
     Ok(Outcome::new(Value::Array(result), lines)
         .projected(projected, ProjectTarget::Root)
@@ -82,12 +102,12 @@ fn or(value: Option<&Value>, default: &str) -> String {
         .map_or_else(|| default.to_owned(), str_of)
 }
 
-pub(super) fn lines_of(item: &Detail) -> Vec<Line> {
-    let mut lines = summary(item);
-    lines.extend(texts(item));
-    lines.extend(dependencies(item).into_iter().map(Line::from));
-    lines.extend(comments(item));
-    lines.extend(losses(item).into_iter().map(Line::from));
+pub(super) fn lines_of_shown(shown: &ShownItem) -> Vec<Line> {
+    let mut lines = summary(&shown.detail);
+    lines.extend(texts(&shown.detail));
+    lines.extend(dependencies(&shown.detail).into_iter().map(Line::from));
+    lines.extend(comments(&shown.detail));
+    lines.extend(losses(&shown.detail).into_iter().map(Line::from));
     lines
 }
 

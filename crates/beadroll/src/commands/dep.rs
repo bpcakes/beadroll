@@ -14,8 +14,8 @@ use beadroll_store::view_outline;
 use beadroll_sync::writing_spent;
 
 use super::{
-    Context, Failure, IssueRef, Line, Lookup, Outcome, TextValidity, Tone, arg_text, edge_data,
-    encodable, need_tracker, remove_edge, row,
+    Context, Failure, IssueRef, Line, Lookup, Outcome, Retryability, TextValidity, Tone, arg_text,
+    edge_data, encodable, need_tracker, remove_edge, row,
 };
 
 struct CyclesResult {
@@ -240,21 +240,49 @@ fn tree(st: &State, issue: &Issue) -> DepTree {
     DepTree { lines, nodes }
 }
 
-fn closes_a_loop(st: &State, issue: &Issue, target: &Issue, kind: &str) -> bool {
+fn planned_edge(issue: &Issue, target: &Issue, kind: &str) -> Option<GraphChange> {
     if blocking(kind) {
-        st.would_wait_for_itself(GraphChange::Prerequisite {
+        Some(GraphChange::Prerequisite {
             issue: issue.uid(),
             target: target.uid(),
         })
     } else if kind == PARENT_CHILD {
-        st.would_wait_for_itself(GraphChange::Parent {
+        Some(GraphChange::Parent {
             child: issue.uid(),
             parent: target.uid(),
             others: OtherParents::Kept,
         })
     } else {
-        false
+        None
     }
+}
+
+fn cycle_failure(
+    st: &State,
+    issue: &Issue,
+    target: &Issue,
+    planned: Option<GraphChange>,
+) -> Failure {
+    let witness = if issue.uid() == target.uid() {
+        Some(vec![issue.key().to_owned(), issue.key().to_owned()])
+    } else {
+        planned.and_then(|change| st.cycle_witness(change))
+    };
+    let mut failure = Failure::new(
+        Code::Cycle,
+        format!(
+            "{} -> {} would create a dependency cycle",
+            issue.key(),
+            target.key()
+        ),
+    )
+    .with_retryable(Retryability::NotRetryable);
+    if let Some(cycle) = witness {
+        failure = failure
+            .with_details(Fields::new().with("cycle", cycle).into_value())
+            .with_hint("inspect the cycle path in `details.cycle` and adjust dependencies");
+    }
+    failure
 }
 
 fn change(
@@ -288,16 +316,11 @@ fn change(
         let shown = match (action, target) {
             (Action::Add, DepTarget::Issue(target)) => {
                 let kind = kind.as_deref().unwrap_or(BLOCKS);
-                let looped = closes_a_loop(st, issue, target, kind);
-                if issue.uid() == target.uid() || looped {
-                    return Err(Failure::new(
-                        Code::Cycle,
-                        format!(
-                            "{} -> {} would create a dependency cycle",
-                            issue.key(),
-                            target.key()
-                        ),
-                    ));
+                let planned = planned_edge(issue, target, kind);
+                if issue.uid() == target.uid()
+                    || planned.is_some_and(|change| st.would_wait_for_itself(change))
+                {
+                    return Err(cycle_failure(st, issue, target, planned));
                 }
                 let edge = edge_data(&target.uid().to_string(), kind);
                 tx.emit(OpName::DepAdd, Some(&uid), edge, None)?;

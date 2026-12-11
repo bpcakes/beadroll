@@ -62,6 +62,16 @@ fn command_specs_have_valid_constraints_roles_and_projection_targets() {
             "{} project_target must match --fields support",
             spec.name
         );
+        if let Some(target) = spec.project_target {
+            for variant in target.variants {
+                assert!(
+                    dests.contains(variant.when),
+                    "{} project_target variant references missing arg {}",
+                    spec.name,
+                    variant.when
+                );
+            }
+        }
         let mut groups: BTreeMap<&str, usize> = BTreeMap::new();
         for arg in spec.args {
             if let Some(required) = arg.requires {

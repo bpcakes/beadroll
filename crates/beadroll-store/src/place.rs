@@ -8,6 +8,20 @@ use crate::error::Error;
 use crate::settings::Settings;
 use crate::workspace::Workspace;
 
+pub fn current_branch(settings: &Settings) -> Option<String> {
+    let out = settings
+        .git
+        .git(["symbolic-ref", "--short", "-q", "HEAD"])
+        .run()
+        .ok()?;
+    if !out.success() {
+        return None;
+    }
+    let text = std::str::from_utf8(&out.stdout).ok()?;
+    let name = beadroll_core::text::strip(text);
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
 pub fn capture_where(ws: &Workspace) -> Result<Option<Value>, Error> {
     if ws.config.where_capture() == Some(WhereCapture::Disabled) {
         return Ok(None);
@@ -216,4 +230,39 @@ pub fn object_format(settings: &Settings) -> Result<Option<String>, Error> {
         String::new()
     };
     Ok(matches!(found.as_str(), "sha1" | "sha256").then_some(found))
+}
+
+pub fn recent_commits(settings: &Settings, commit: &str, limit: usize) -> Vec<String> {
+    if limit == 0 || !is_object_name(commit.as_bytes()) {
+        return Vec::new();
+    }
+    let mut vars = settings.git.vars().clone();
+    vars.insert("GIT_NO_LAZY_FETCH".into(), "1".into());
+    let Ok(git) = settings.git.with_vars(vars) else {
+        return Vec::new();
+    };
+    let count = limit.to_string();
+    let Ok(out) = git
+        .git([
+            "log",
+            "--no-show-signature",
+            "--format=%h %s",
+            "-n",
+            &count,
+            "--end-of-options",
+            commit,
+        ])
+        .run()
+    else {
+        return Vec::new();
+    };
+    if !out.success() {
+        return Vec::new();
+    }
+    out.stdout_text()
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect()
 }

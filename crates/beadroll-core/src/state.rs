@@ -33,7 +33,8 @@ pub(crate) use awaiting::AwaitedEntry;
 pub(crate) use awaiting::{Awaiting, named as awaited};
 pub use capabilities::{FullKnowledge, HydratedState, KnowledgeScope, MissingTexts};
 pub use claim::{
-    Claim, ClaimEnding, Ended, EndedClaim, LostClaim, Provisional, Stale, Unconfirmed,
+    ActiveHolder, Claim, ClaimEnding, ClaimKind, Ended, EndedClaim, LostClaim, Provisional, Stale,
+    Unconfirmed,
 };
 pub use dangling::{Dangling, DanglingIter, DanglingList};
 pub use edges::{DepTags, Deps, Edge, Meta, TagIds, Target, TargetText};
@@ -420,8 +421,10 @@ impl State {
         tally(Work::Index, self.issues.len());
         for child in self.issues.values() {
             for edge in child.deps().keys() {
-                if let (Some(parent), PARENT_CHILD) = (edge.to().id(), edge.kind()) {
-                    children.entry(parent).or_default().push(child.uid);
+                if edge.kind() == PARENT_CHILD
+                    && let Some(target) = edge.to().id()
+                {
+                    children.entry(target).or_default().push(child.uid);
                 }
             }
         }

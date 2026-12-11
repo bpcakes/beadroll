@@ -4,7 +4,34 @@ use super::edges::Target;
 use crate::id::EventId;
 use crate::json::{Fields, Int, Object, Value};
 use crate::op::OpName;
+use crate::text::str_of;
 use crate::time::event_time;
+
+pub(crate) fn place_branch(where_: Option<&Value>) -> Option<String> {
+    where_
+        .and_then(|place| place.get("branch"))
+        .filter(|branch| branch.truthy())
+        .map(str_of)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClaimKind {
+    Confirmed,
+    Provisional,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ActiveHolder<'a> {
+    pub owner: &'a str,
+    pub where_: Option<&'a Value>,
+    pub kind: ClaimKind,
+}
+
+impl ActiveHolder<'_> {
+    pub fn branch(&self) -> Option<String> {
+        place_branch(self.where_)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Claim {
@@ -22,6 +49,10 @@ pub struct Claim {
 impl Claim {
     pub fn since(&self) -> String {
         event_time(self.id.millis())
+    }
+
+    pub fn branch(&self) -> Option<String> {
+        place_branch(self.where_.as_deref())
     }
 
     #[cfg(test)]
@@ -131,6 +162,10 @@ pub struct Provisional {
 impl Provisional {
     pub fn since(&self) -> String {
         event_time(self.id.millis())
+    }
+
+    pub fn branch(&self) -> Option<String> {
+        place_branch(self.where_.as_deref())
     }
 
     pub fn into_value(self) -> Object {
