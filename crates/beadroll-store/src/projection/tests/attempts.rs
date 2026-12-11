@@ -310,3 +310,41 @@ fn an_attempt_is_stat_ed_once_a_locked_phase_and_again_once_bead_writes_it() {
         "forgotten with the lock"
     );
 }
+
+#[test]
+fn a_settled_attempt_keeps_its_sum_when_the_projection_catches_up() {
+    let home = tempfile::tempdir().unwrap();
+    let ws = store(home.path(), Some("this build"));
+    begun(&ws);
+    let attempt = [title(5, &[4], 2, "attempted")];
+    let path = crate::attempt_path(&ws, &attempt);
+    write_attempt_file(&ws, &path, &attempt).unwrap();
+    assert!(projection(&ws).unwrap().extendable());
+    let summed = Some(content_sum(&std::fs::read(&path).unwrap()));
+    let kept_sum = || {
+        let made = file::read(&projection_path(&ws)).unwrap().made;
+        let attempts: Vec<&Held> = (made.files.iter())
+            .filter(|held| held.kind == JournalFile::Attempt)
+            .collect();
+        assert_eq!(attempts.len(), 1, "{attempts:?}");
+        attempts[0].sum
+    };
+    assert_eq!(kept_sum(), summed);
+    settle(&ws);
+
+    append_events(&ws, HERE, &[title(6, &[5], 3, "appended")]).unwrap();
+    let reader = failing(
+        home.path(),
+        Some("this build"),
+        Some("journal.read-attempt@always=sleep(0)"),
+    );
+    let replays = || reader.settings.failpoints.hits("journal.read-attempt");
+    assert!(answers(&view(&reader).unwrap()).contains("appended"));
+    assert_eq!(replays(), 0, "caught up without reading the attempt");
+    assert_eq!(kept_sum(), summed);
+
+    unsettle(&ws);
+    assert!(answers(&view(&reader).unwrap()).contains("appended"));
+    assert_eq!(replays(), 0, "of its own tick, read against its sum");
+    assert_eq!(kept_sum(), summed);
+}
