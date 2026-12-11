@@ -36,7 +36,7 @@ pub use runner::{Ended, Env, Git, KillScope, Output};
 pub use session::NoAnswer;
 pub use tree::blob_tree_id;
 pub use url::{
-    Redaction, SafeRemote, is_local_path, normalize_remote, safe_display_remote, strip_text_bytes,
-    without_password,
+    Redaction, SafeRemote, display_remote_text, is_local_path, normalize_remote,
+    redact_urls_in_text, safe_display_remote, strip_text_bytes, without_password,
 };
 pub use writers::{Hasher, Refs, Trees};

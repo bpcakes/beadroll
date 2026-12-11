@@ -159,7 +159,7 @@ impl Link<'_> {
         let mut push = match pushed {
             Ok(push) => push,
             Err(error @ beadroll_git::Error::Timeout { .. }) => {
-                self.last_error = error.to_string();
+                self.last_error = self.redact_output(&error.to_string());
                 return Ok(PushOutcome::Uncertain);
             }
             Err(error) => return Err(error.into()),
@@ -178,7 +178,7 @@ impl Link<'_> {
             failpoints.hit("push.after-ok");
             return Ok(PushOutcome::Ok);
         }
-        self.last_error = said;
+        self.last_error = self.redact_output(&said);
         Ok(outcome)
     }
 }

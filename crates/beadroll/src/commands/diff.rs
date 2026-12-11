@@ -1,17 +1,18 @@
-use std::collections::{BTreeMap, BTreeSet};
+mod scope;
+
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 
 use beadroll_core::code::Code;
-use beadroll_core::event::PARENT_CHILD;
 use beadroll_core::id::EventId;
+use beadroll_core::journal::Event;
 use beadroll_core::json::{Fields, Int, Value};
-use beadroll_core::op::{DepRemoval, Op};
-use beadroll_core::query::Subtree;
 use beadroll_core::recap::{Window, decode_cursor, encode_cursor};
 use beadroll_core::snapshot::Snapshot;
-use beadroll_core::state::{Issue, Target};
+use beadroll_core::state::{Issue, Rename, State};
 use beadroll_store::{ViewError, load_journal, machine_aliases};
 
+use self::scope::epic_events;
 use super::history::logged;
 use super::recap::summary as event_summary;
 use super::sync::{ActiveWorkspace, sync_for_read};
@@ -46,134 +47,185 @@ pub(crate) fn diff(ctx: &Context<'_>, args: &DiffArgs) -> Result<Outcome, Failur
         .limit
         .as_ref()
         .map(|n| usize::try_from(n.as_i128()).unwrap_or(usize::MAX));
-    let (sync_note, active_ws) = if args.sync == SyncBefore::Sync {
+    let (sync_info, active_ws) = if args.sync == SyncBefore::Sync {
         let synced = sync_for_read(ctx.ws, args.remote.as_deref())?;
-        (Some(synced.note), synced.ws)
+        let info = DiffSync {
+            note: synced.note,
+            details: synced.details,
+            renamed: synced.renamed,
+            forked_journals: synced.forked_journals,
+            integrity: synced.integrity,
+        };
+        (Some(info), synced.ws)
     } else {
         (None, ActiveWorkspace::Original(ctx.ws))
     };
     let snapshot =
         Snapshot::from_journal(load_journal(active_ws.as_ref())?).map_err(ViewError::KeySpace)?;
-    let (result, lines) = {
-        let st = snapshot.state();
-        need_tracker(&st)?;
-        let scope: Option<BTreeSet<EventId>> = match &epic_ref {
-            Some(target) => {
-                let uid = target.resolve(&st)?.uid();
-                Some(st.subtree(uid, Subtree::IncludingRoot))
-            }
-            None => None,
-        };
-        let window = match frontier.as_deref() {
-            Some(ids) => Window::After(ids),
-            None => Window::All,
-        };
-        let recap = snapshot.recap(window);
-        let next_frontier = match frontier.as_deref() {
-            Some(incoming) => recap.joined(incoming),
-            None => recap.frontier().to_vec(),
-        };
-        let next_cursor = encode_cursor(&next_frontier);
-        let aliases = machine_aliases(&ctx.ws.settings);
-        let mut matched: Vec<&beadroll_core::journal::Event> = recap
-            .events()
-            .map(|se| se.event())
-            .filter(|event| in_scope(event, &st, scope.as_ref()))
-            .collect();
-        let limit_mode = if frontier.is_some() {
-            DiffWindow::Bounded
-        } else {
-            DiffWindow::Bootstrap
-        };
-        let omitted = apply_diff_limit(&mut matched, limit_mode, limit);
-        let (events, touched, mut lines) = build_diff_output(&matched, &st, &aliases);
-        if let Some(note) = &sync_note {
-            lines.insert(0, Line::toned(Tone::Dim, note.clone()));
-        }
-        if omitted > 0 {
-            lines.push(Line::toned(
-                Tone::Dim,
-                format!("{omitted} earlier event(s) omitted (--limit 0 shows all)"),
-            ));
-        }
-        lines.push(Line::toned(Tone::Dim, format!("Cursor: {next_cursor}")));
-        let new_conflicts: Vec<String> = touched
-            .keys()
-            .filter_map(|key| st.resolve(key))
-            .filter(|issue| !st.disputed_fields(issue).is_empty())
-            .map(|issue| issue.key().to_owned())
-            .collect();
-        let touched_rows: Vec<Value> = touched
-            .into_iter()
-            .map(|(id, (title, status, changes))| {
-                Fields::new()
-                    .with("id", id)
-                    .with("title", title)
-                    .with("status", status)
-                    .with("changes", changes)
-                    .into_value()
-            })
-            .collect();
-        let result = Fields::new()
-            .with_some("since", since_str)
-            .with("cursor", next_cursor)
-            .with("count", events.len() as i64)
-            .with("omitted", omitted as i64)
-            .with("events", events)
-            .with("issues_touched", touched_rows)
-            .with_non_empty("conflicts", new_conflicts)
-            .with_some("sync_note", sync_note)
-            .into_value();
-        (result, lines)
-    };
+    let (result, lines) = build_diff_response(
+        &snapshot,
+        &ctx.ws.settings,
+        DiffRequest {
+            since_str,
+            frontier: frontier.as_deref(),
+            epic_ref: epic_ref.as_ref(),
+            limit,
+            sync: sync_info,
+        },
+    )?;
     Ok(Outcome::new(result, lines)
         .answered_from_snapshot(snapshot)
         .in_workspace(active_ws.into_adopted()))
 }
 
-fn in_scope(
-    event: &beadroll_core::journal::Event,
-    st: &beadroll_core::state::State,
-    scope: Option<&BTreeSet<EventId>>,
-) -> bool {
-    let Some(scope) = scope else {
-        return true;
-    };
-    if event
-        .issue()
-        .and_then(Target::id)
-        .is_some_and(|uid| scope.contains(&uid))
-    {
-        return true;
-    }
-    match event.op() {
-        Op::DepRemove { target, kind } if kind.as_deref().is_none_or(|k| k == PARENT_CHILD) => {
-            match target {
-                DepRemoval::To(to) => dep_target_in_scope(Some(to), None, st, scope),
-                DepRemoval::Key(key) => dep_target_in_scope(None, Some(key.as_str()), st, scope),
-                DepRemoval::MissingTarget => false,
-            }
-        }
-        Op::DepAdd { to, kind, .. } if kind.as_deref() == Some(PARENT_CHILD) => {
-            dep_target_in_scope(Some(to), None, st, scope)
-        }
-        _ => false,
-    }
+struct DiffSync {
+    note: String,
+    details: Vec<String>,
+    renamed: Vec<Rename>,
+    forked_journals: Vec<String>,
+    integrity: usize,
 }
 
-fn dep_target_in_scope(
-    to: Option<&Target>,
-    key: Option<&str>,
-    st: &beadroll_core::state::State,
-    scope: &BTreeSet<EventId>,
-) -> bool {
-    let target_uid = to
-        .and_then(|target| match target {
-            Target::Id(id) => Some(*id),
-            Target::Text(raw) => st.resolve(raw.as_str()).map(Issue::uid),
+struct DiffRequest<'a> {
+    since_str: Option<String>,
+    frontier: Option<&'a [EventId]>,
+    epic_ref: Option<&'a super::IssueRef>,
+    limit: Option<usize>,
+    sync: Option<DiffSync>,
+}
+
+fn build_diff_response(
+    snapshot: &Snapshot,
+    settings: &beadroll_store::Settings,
+    req: DiffRequest<'_>,
+) -> Result<(Value, Vec<Line>), Failure> {
+    let st = snapshot.state();
+    need_tracker(&st)?;
+    let epic_uid = match req.epic_ref {
+        Some(target) => Some(target.resolve(&st)?.uid()),
+        None => None,
+    };
+    let window = match req.frontier {
+        Some(ids) => Window::After(ids),
+        None => Window::All,
+    };
+    let recap = snapshot.recap(window);
+    if let Some(ids) = req.frontier {
+        check_cursor_known(ids, recap.placed_ids())?;
+    }
+    let next_cursor = encode_cursor(recap.frontier());
+    let aliases = machine_aliases(settings);
+    let mut matched: Vec<&Event> = match epic_uid {
+        Some(uid) => epic_events(snapshot, uid, recap.event_ids()),
+        None => recap.events().map(|se| se.event()).collect(),
+    };
+    let limit_mode = if req.frontier.is_some() {
+        DiffWindow::Bounded
+    } else {
+        DiffWindow::Bootstrap
+    };
+    let omitted = apply_diff_limit(&mut matched, limit_mode, req.limit);
+    let (events, touched, mut lines) = build_diff_output(&matched, &st, &aliases);
+    let (sync_note, sync_renamed, sync_forked, sync_integrity) = match req.sync {
+        Some(info) => {
+            let mut header = vec![Line::toned(Tone::Dim, info.note.clone())];
+            for detail in info.details {
+                let tone = if detail.trim_start().starts_with('!') {
+                    Tone::Warning
+                } else {
+                    Tone::Dim
+                };
+                header.push(Line::toned(tone, detail));
+            }
+            header.append(&mut lines);
+            lines = header;
+            (
+                Some(info.note),
+                info.renamed,
+                info.forked_journals,
+                info.integrity,
+            )
+        }
+        None => (None, Vec::new(), Vec::new(), 0),
+    };
+    if omitted > 0 {
+        lines.push(Line::toned(
+            Tone::Dim,
+            format!("{omitted} earlier event(s) omitted (--limit 0 shows all)"),
+        ));
+    }
+    lines.push(Line::toned(Tone::Dim, format!("Cursor: {next_cursor}")));
+    let new_conflicts: Vec<String> = touched
+        .keys()
+        .filter_map(|key| st.resolve(key))
+        .filter(|issue| !st.disputed_fields(issue).is_empty())
+        .map(|issue| issue.key().to_owned())
+        .collect();
+    let touched_rows: Vec<Value> = touched
+        .into_iter()
+        .map(|(id, (title, status, changes))| {
+            Fields::new()
+                .with("id", id)
+                .with("title", title)
+                .with("status", status)
+                .with("changes", changes)
+                .into_value()
         })
-        .or_else(|| key.and_then(|raw| st.resolve(raw).map(Issue::uid)));
-    target_uid.is_some_and(|uid| scope.contains(&uid))
+        .collect();
+    let result = Fields::new()
+        .with_some("since", req.since_str)
+        .with("cursor", next_cursor)
+        .with("count", events.len() as i64)
+        .with("omitted", omitted as i64)
+        .with("events", events)
+        .with("issues_touched", touched_rows)
+        .with_non_empty("conflicts", new_conflicts)
+        .with_some("sync_note", sync_note)
+        .with_non_empty("renamed", sync_renamed)
+        .with_non_empty("forked_journals", sync_forked)
+        .with_some(
+            "integrity",
+            (sync_integrity > 0).then_some(sync_integrity as i64),
+        )
+        .into_value();
+    Ok((result, lines))
+}
+
+pub(crate) fn check_cursor_known(frontier: &[EventId], placed: &[EventId]) -> Result<(), Failure> {
+    let unknown: Vec<EventId> = frontier
+        .iter()
+        .copied()
+        .filter(|id| placed.binary_search(id).is_err())
+        .collect();
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    let sample: Vec<String> = unknown.iter().take(3).map(EventId::to_string).collect();
+    let suffix = if unknown.len() > sample.len() {
+        format!(", +{} more", unknown.len() - sample.len())
+    } else {
+        String::new()
+    };
+    Err(Failure::new(
+        Code::Validation,
+        format!(
+            "cursor names {} event(s) not present in this local tracker ({}{suffix})",
+            unknown.len(),
+            sample.join(", "),
+        ),
+    )
+    .with_hint("run `bead sync` (or pass `--sync` to `bead diff`) before using this cursor")
+    .with_details(
+        Fields::new()
+            .with(
+                "unknown_events",
+                unknown
+                    .into_iter()
+                    .map(|id| id.to_string())
+                    .collect::<Vec<_>>(),
+            )
+            .into_value(),
+    ))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -200,8 +252,8 @@ fn apply_diff_limit<T>(items: &mut Vec<T>, mode: DiffWindow, limit: Option<usize
 type TouchedMap = BTreeMap<String, (String, String, Vec<String>)>;
 
 fn build_diff_output(
-    events: &[&beadroll_core::journal::Event],
-    st: &beadroll_core::state::State,
+    events: &[&Event],
+    st: &State,
     aliases: &BTreeMap<String, String>,
 ) -> (Vec<Value>, TouchedMap, Vec<Line>) {
     let mut rows = Vec::with_capacity(events.len());

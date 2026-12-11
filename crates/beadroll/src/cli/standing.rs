@@ -234,7 +234,11 @@ fn matching_branch(
     let Some(branch) = branch else {
         return Vec::new();
     };
-    if default_branch.is_some_and(|d| d.name() == branch) || matches!(branch, "main" | "master") {
+    let is_default = match default_branch {
+        Some(default) => default.name() == branch,
+        None => matches!(branch, "main" | "master"),
+    };
+    if is_default {
         return Vec::new();
     }
     let mut found: Vec<BranchMatch> = st

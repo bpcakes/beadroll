@@ -85,6 +85,7 @@ pub(crate) fn write_state(
         w.optional_text(entry.origin.as_deref());
     }
     w.ids(st.pending.iter());
+    w.ids(st.placed_heads.iter());
     w.number(st.orphans);
     w.number(st.comment_count);
     w.count(st.last_by_thread.len());
@@ -166,6 +167,7 @@ pub(crate) fn read_state(
         });
     }
     st.pending = r.ids()?;
+    st.placed_heads = r.ids()?;
     st.orphans = r.number()?;
     st.comment_count = r.number()?;
     for _ in 0..r.count()? {

@@ -2,10 +2,11 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt as _;
 
 use beadroll_core::code::Code;
+use beadroll_core::state::Rename;
 use beadroll_core::text::repr_bytes;
-use beadroll_git::{Redaction, safe_display_remote};
+use beadroll_git::{Redaction, redact_urls_in_text, safe_display_remote};
 use beadroll_store::{Endpoint, Workspace};
-use beadroll_sync::synchronise_into;
+use beadroll_sync::{SyncFailureKind, Synced, synchronise_into};
 
 use super::{Context, Failure, Outcome};
 
@@ -33,6 +34,10 @@ impl ActiveWorkspace<'_> {
 pub(crate) struct ReadSync<'a> {
     pub(crate) ws: ActiveWorkspace<'a>,
     pub(crate) note: String,
+    pub(crate) details: Vec<String>,
+    pub(crate) renamed: Vec<Rename>,
+    pub(crate) forked_journals: Vec<String>,
+    pub(crate) integrity: usize,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -52,6 +57,10 @@ pub(crate) fn sync_for_read<'a>(
             note:
                 "Sync skipped (NO_REMOTE): no coordination remote configured; showing local state"
                     .to_owned(),
+            details: Vec::new(),
+            renamed: Vec::new(),
+            forked_journals: Vec::new(),
+            integrity: 0,
         });
     };
     let attempt = synchronise_into(ws, &endpoint);
@@ -60,22 +69,88 @@ pub(crate) fn sync_for_read<'a>(
         None => ActiveWorkspace::Original(ws),
     };
     match attempt.outcome {
-        Ok(synced) => Ok(ReadSync {
-            ws: active,
-            note: format!(
-                "Synced: pulled {}, pushed {} event(s)",
-                synced.pulled, synced.pushed
-            ),
-        }),
-        Err(error) if is_fallback_sync_error(error.code()) => Ok(ReadSync {
-            ws: active,
-            note: format!(
-                "Sync skipped ({}): {error}; showing local state",
-                error.code().as_str()
-            ),
-        }),
+        Ok(synced) => {
+            let note = format_read_sync_note(&synced);
+            let details = sync_detail_lines(&synced);
+            Ok(ReadSync {
+                ws: active,
+                note,
+                details,
+                renamed: synced.renamed,
+                forked_journals: synced.forked_journals,
+                integrity: synced.integrity,
+            })
+        }
+        Err(error) if is_fallback_sync_error(error.code()) => {
+            let safe_error = redact_urls_in_text(&error.to_string());
+            let code = error.code().as_str();
+            let note = match attempt.failure_kind {
+                SyncFailureKind::PushUncertain => format!(
+                    "Sync uncertain ({code}): {safe_error}; push may have reached the remote, \
+                     showing local state"
+                ),
+                SyncFailureKind::AfterMerge => format!(
+                    "Sync incomplete ({code}): {safe_error}; pulled changes merged locally, push \
+                     did not complete"
+                ),
+                SyncFailureKind::BeforeMerge => {
+                    format!("Sync skipped ({code}): {safe_error}; showing local state")
+                }
+            };
+            Ok(ReadSync {
+                ws: active,
+                note,
+                details: Vec::new(),
+                renamed: Vec::new(),
+                forked_journals: Vec::new(),
+                integrity: 0,
+            })
+        }
         Err(error) => Err(error.into()),
     }
+}
+
+fn format_read_sync_note(synced: &Synced) -> String {
+    let mut note = format!(
+        "Synced: pulled {}, pushed {} event(s)",
+        synced.pulled, synced.pushed
+    );
+    if !synced.renamed.is_empty() {
+        note.push_str(&format!(", {} renamed", synced.renamed.len()));
+    }
+    if !synced.forked_journals.is_empty() {
+        note.push_str(&format!(
+            ", {} forked journal(s) replaced",
+            synced.forked_journals.len()
+        ));
+    }
+    if synced.integrity > 0 {
+        note.push_str(&format!(", {} integrity problem(s)", synced.integrity));
+    }
+    note
+}
+
+fn sync_detail_lines(synced: &Synced) -> Vec<String> {
+    let mut lines = Vec::new();
+    for renamed in &synced.renamed {
+        lines.push(format!(
+            "  renamed {} -> {} (created on machine {})",
+            renamed.from, renamed.to, renamed.replica
+        ));
+    }
+    for path in &synced.forked_journals {
+        lines.push(format!(
+            "  ! {path} differed from the published copy; ours was kept beside it and the \
+             published copy used"
+        ));
+    }
+    if synced.integrity > 0 {
+        lines.push(format!(
+            "  ! {} integrity problem(s); see `bead info`",
+            synced.integrity
+        ));
+    }
+    lines
 }
 
 fn is_fallback_sync_error(code: Code) -> bool {
@@ -114,24 +189,7 @@ pub(crate) fn sync(
         synced.pulled,
         synced.pushed
     )];
-    for renamed in &synced.renamed {
-        lines.push(format!(
-            "  renamed {} -> {} (created on machine {})",
-            renamed.from, renamed.to, renamed.replica
-        ));
-    }
-    for path in &synced.forked_journals {
-        lines.push(format!(
-            "  ! {path} differed from the published copy; ours was kept beside it and the \
-             published copy used"
-        ));
-    }
-    if synced.integrity > 0 {
-        lines.push(format!(
-            "  ! {} integrity problem(s); see `bead info`",
-            synced.integrity
-        ));
-    }
+    lines.extend(sync_detail_lines(&synced));
     Ok(Outcome::new(synced, lines).in_workspace(attempt.adopted))
 }
 

@@ -1,4 +1,5 @@
-use beadroll_test_support::{Machine, code, git, parse_json};
+use beadroll_core::json::{Format, Style, write};
+use beadroll_test_support::{Json, Machine, code, git, parse_json};
 
 use super::fixtures::{clone_mirror, create, machine, rust_machine};
 
@@ -182,5 +183,135 @@ fn diff_epic_includes_parent_removal_when_child_leaves_epic() {
     assert!(
         !removed_issues.contains(&(child.as_str(), "dep_add")),
         "reparenting into Epic B must not leak Epic B dep_add into diff --epic A: {delta:?}"
+    );
+}
+
+#[test]
+fn diff_epic_keeps_pre_move_activity_and_excludes_post_move_activity() {
+    let sandbox = crate::sandbox();
+    let a = machine(&sandbox, "a");
+    let epic_a = create(&a, &["Epic A", "-t", "epic"]);
+    let epic_b = create(&a, &["Epic B", "-t", "epic"]);
+    let child = create(&a, &["Moved child", "--parent", &epic_a]);
+    let sub = create(&a, &["Moved sub-epic", "-t", "epic", "--parent", &epic_a]);
+    let grandchild = create(&a, &["Grandchild", "--parent", &sub]);
+
+    let baseline = a.bead(["diff", "--epic", &epic_a]).unwrap();
+    let cursor = baseline["cursor"].as_str().unwrap().to_owned();
+
+    a.bead(["comments", "add", &child, "comment while under epic A"]);
+    a.bead(["update", &child, "--parent", &epic_b]).unwrap();
+    a.bead(["comments", "add", &child, "comment after moving to epic B"]);
+
+    a.bead(["comments", "add", &grandchild, "grandchild under epic A"]);
+    a.bead(["update", &sub, "--parent", &epic_b]).unwrap();
+    a.bead(["comments", "add", &grandchild, "grandchild under epic B"]);
+
+    let delta = a
+        .bead(["diff", "--epic", &epic_a, "--since", &cursor])
+        .unwrap();
+    let summaries: Vec<&str> = delta["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["summary"].as_str())
+        .collect();
+    assert!(
+        summaries
+            .iter()
+            .any(|s| s.contains("comment while under epic A")),
+        "pre-move comment on reparented child must appear in diff --epic A: {delta:?}"
+    );
+    assert!(
+        summaries
+            .iter()
+            .any(|s| s.contains("grandchild under epic A")),
+        "pre-move comment on grandchild under moved sub-epic must appear: {delta:?}"
+    );
+    assert!(
+        !summaries
+            .iter()
+            .any(|s| s.contains("comment after moving to epic B")),
+        "post-move comment on child under epic B must not appear in diff --epic A: {delta:?}"
+    );
+    assert!(
+        !summaries
+            .iter()
+            .any(|s| s.contains("grandchild under epic B")),
+        "post-move comment on grandchild under epic B must not appear: {delta:?}"
+    );
+}
+
+#[test]
+fn diff_sync_reports_forked_foreign_journal_replacement_and_key_rename() {
+    let sandbox = crate::sandbox();
+    let a = rust_machine(&sandbox, "a");
+    let key = create(&a, &["Published issue"]);
+    a.bead(["sync"]);
+    let b = crate::rust_only(&sandbox, "b");
+    b.bead(["sync"]);
+
+    let events_dir = a.store().join("events");
+    let machine_dir = std::fs::read_dir(&events_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.is_dir())
+        .unwrap();
+    let segment = std::fs::read_dir(&machine_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+        .unwrap();
+    let rel = segment
+        .strip_prefix(a.store())
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let foreign = b.store().join(&rel);
+    let raw = std::fs::read_to_string(&foreign).unwrap();
+    let mut rows: Vec<Json> = raw.lines().map(|line| parse_json(line).unwrap()).collect();
+    let forged = format!("{key}-forged");
+    for row in &mut rows {
+        if row["op"] == Json::from("create")
+            && row["data"]["key"] == Json::from(key.as_str())
+            && let Json::Object(obj) = row
+            && let Some(Json::Object(data)) = obj.get_mut("data")
+        {
+            data.insert("key".into(), Json::from(forged.as_str()));
+        }
+    }
+    let compact = Format {
+        style: Style::Compact,
+        ascii: true,
+        sorted: false,
+    };
+    let rewritten: String = rows
+        .iter()
+        .map(|row| write(row, compact).unwrap() + "\n")
+        .collect();
+    std::fs::write(&foreign, rewritten).unwrap();
+
+    let cursor = b.bead(["prime"]).unwrap()["cursor"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let diffed = b.bead(["diff", "--sync", "--since", &cursor]).unwrap();
+    assert_eq!(diffed["count"].as_i64(), Some(0), "{diffed:?}");
+    let note = diffed["sync_note"].as_str().unwrap();
+    assert!(
+        note.contains("1 renamed") && note.contains("1 forked journal(s) replaced"),
+        "{diffed:?}"
+    );
+    assert_eq!(
+        diffed["forked_journals"],
+        Json::Array(vec![Json::from(rel)])
+    );
+    let renamed = diffed["renamed"].as_array().unwrap();
+    assert!(
+        renamed.iter().any(|r| {
+            r["from"] == Json::from(forged.as_str()) && r["to"] == Json::from(key.as_str())
+        }),
+        "{diffed:?}"
     );
 }

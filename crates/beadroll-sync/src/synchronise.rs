@@ -122,10 +122,29 @@ impl From<Synced> for Value {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SyncFailureKind {
+    #[default]
+    BeforeMerge,
+    AfterMerge,
+    PushUncertain,
+}
+
+impl SyncFailureKind {
+    pub(crate) fn merge(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::PushUncertain, _) | (_, Self::PushUncertain) => Self::PushUncertain,
+            (Self::AfterMerge, _) | (_, Self::AfterMerge) => Self::AfterMerge,
+            (Self::BeforeMerge, Self::BeforeMerge) => Self::BeforeMerge,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct SyncAttempt {
     pub outcome: Result<Synced, Error>,
     pub adopted: Option<Workspace>,
+    pub failure_kind: SyncFailureKind,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -162,14 +181,16 @@ struct ExchangeResult {
     outcome: Result<Option<Synced>, Error>,
     adopted: Option<Workspace>,
     progress: MergeProgress,
+    failure_kind: SyncFailureKind,
 }
 
 impl ExchangeResult {
-    fn err(error: Error, progress: MergeProgress) -> Self {
+    fn err(error: Error, progress: MergeProgress, failure_kind: SyncFailureKind) -> Self {
         Self {
             outcome: Err(error),
             adopted: None,
             progress,
+            failure_kind,
         }
     }
 }
@@ -186,17 +207,25 @@ pub fn synchronise_into(ws: &Workspace, remote: &Endpoint) -> SyncAttempt {
     SyncAttempt {
         outcome,
         adopted: result.adopted,
+        failure_kind: result.failure_kind,
     }
 }
 
 fn exchange(ws: &Workspace, remote: &Endpoint, sync_report: SyncReport) -> ExchangeResult {
     let mut link = match Link::new(ws, remote) {
         Ok(link) => link,
-        Err(error) => return ExchangeResult::err(error, MergeProgress::Untouched),
+        Err(error) => {
+            return ExchangeResult::err(
+                error,
+                MergeProgress::Untouched,
+                SyncFailureKind::BeforeMerge,
+            );
+        }
     };
     let mut baseline = RenameBaseline::for_report(sync_report);
     let mut pulled = 0;
     let mut progress = MergeProgress::Untouched;
+    let mut failure_kind = SyncFailureKind::BeforeMerge;
     let mut rebuild = Rebuild::Available;
     let mut rounds = 1..=ROUNDS;
     let (attempts, published) = loop {
@@ -207,11 +236,13 @@ fn exchange(ws: &Workspace, remote: &Endpoint, sync_report: SyncReport) -> Excha
                     conflict_detail(&link)
                 )),
                 progress,
+                failure_kind,
             );
         };
         let round = sync_round(ws, &mut link, &mut baseline);
         pulled += round.pulled;
         progress = progress.merge(round.progress);
+        failure_kind = failure_kind.merge(round.failure_kind);
         match round.outcome {
             Ok(Outcome::Published(published)) => break (attempt, published),
             Ok(Outcome::Contended(state)) => {
@@ -223,7 +254,7 @@ fn exchange(ws: &Workspace, remote: &Endpoint, sync_report: SyncReport) -> Excha
             Err(error) => match rebuild.after_error(attempt, &error) {
                 AfterError::Rebuild => {
                     if let Err(rebuild_err) = locked(ws, || link.rebuild()) {
-                        return ExchangeResult::err(rebuild_err, progress);
+                        return ExchangeResult::err(rebuild_err, progress, failure_kind);
                     }
                     if attempt < ROUNDS {
                         baseline.on_retry(ws, round.unwritten.map(|kept| kept.into_value()));
@@ -233,17 +264,20 @@ fn exchange(ws: &Workspace, remote: &Endpoint, sync_report: SyncReport) -> Excha
                     drop(round.unwritten);
                     let adopted = match adopt_published(ws, remote, &error) {
                         Ok(Some(adopted)) => adopted,
-                        Ok(None) => return ExchangeResult::err(error, progress),
-                        Err(adopt_err) => return ExchangeResult::err(adopt_err, progress),
+                        Ok(None) => return ExchangeResult::err(error, progress, failure_kind),
+                        Err(adopt_err) => {
+                            return ExchangeResult::err(adopt_err, progress, failure_kind);
+                        }
                     };
                     let inner = exchange(&adopted, remote, sync_report);
                     return ExchangeResult {
                         outcome: inner.outcome,
                         adopted: inner.adopted.or(Some(adopted)),
                         progress: progress.merge(inner.progress),
+                        failure_kind: failure_kind.merge(inner.failure_kind),
                     };
                 }
-                AfterError::Stop => return ExchangeResult::err(error, progress),
+                AfterError::Stop => return ExchangeResult::err(error, progress, failure_kind),
             },
         }
     };
@@ -294,6 +328,7 @@ fn finish_exchange(
             outcome: Ok(None),
             adopted: None,
             progress: MergeProgress::Merged,
+            failure_kind: SyncFailureKind::BeforeMerge,
         };
     }
     let state = published.state.state();
@@ -317,14 +352,15 @@ fn finish_exchange(
         })),
         adopted: None,
         progress: MergeProgress::Merged,
+        failure_kind: SyncFailureKind::BeforeMerge,
     }
 }
 
 fn nothing_published(ws: &Workspace, remote: &Endpoint) -> Error {
-    let shown = remote.url.to_string_lossy();
+    let shown = beadroll_git::display_remote_text(&remote.url);
     let sync = format!(
         "bead sync --remote {}",
-        shell_quote(&remote.chosen().to_string_lossy())
+        shell_quote(&beadroll_git::display_remote_text(remote.chosen()))
     );
     let mut message = format!(
         "no tracker here and none published on {shown}: run `bead init` to start one. If this \

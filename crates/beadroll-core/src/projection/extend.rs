@@ -231,10 +231,10 @@ impl Projection {
             .copied()
             .collect();
         self.heads.sort_unstable();
-        self.placed_heads.retain(|id| !named.contains(id));
-        self.placed_heads.extend(self.heads.iter().copied());
-        self.placed_heads.sort_unstable();
-        self.placed_heads.dedup();
+        self.state.placed_heads.retain(|id| !named.contains(id));
+        self.state.placed_heads.extend(self.heads.iter().copied());
+        self.state.placed_heads.sort_unstable();
+        self.state.placed_heads.dedup();
         self.ids.extend(events.keys().copied());
         if self.kept.is_some() {
             self.added.extend(events.keys().copied());

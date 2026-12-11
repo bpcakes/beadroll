@@ -148,3 +148,49 @@ fn safe_display_remote_redacts_urls_and_withholds_unparsed_credentials() {
         assert_eq!(show(unsafe_url), None, "{unsafe_url}");
     }
 }
+
+#[test]
+fn redact_urls_in_text_strips_credentials_and_preserves_clean_text() {
+    assert_eq!(
+        display_remote_text(OsStr::new(
+            "https://example.invalid/org/repo.git?access_token=SECRET"
+        )),
+        "https://example.invalid/org/repo.git"
+    );
+    assert_eq!(
+        display_remote_text(OsStr::new("https:/token@example.invalid/org/repo.git")),
+        "<remote>"
+    );
+
+    let git_err = "fatal: unable to access \
+                   'https://example.invalid/repo.git?access_token=SECRET/': Could not resolve host";
+    let redacted = redact_urls_in_text(git_err);
+    assert!(!redacted.contains("SECRET"), "{redacted}");
+    assert_eq!(
+        redacted,
+        "fatal: unable to access 'https://example.invalid/repo.git': Could not resolve host"
+    );
+
+    let userinfo = "failed fetching https://user:PASS@example.invalid/repo.git?token=TOK: denied";
+    let redacted = redact_urls_in_text(userinfo);
+    assert!(
+        !redacted.contains("PASS") && !redacted.contains("TOK"),
+        "{redacted}"
+    );
+    assert_eq!(
+        redacted,
+        "failed fetching https://example.invalid/repo.git: denied"
+    );
+
+    let malformed = "failed https:/token@example.invalid/repo.git and user:pw@host:org/repo.git";
+    let redacted = redact_urls_in_text(malformed);
+    assert!(
+        !redacted.contains("token") && !redacted.contains("pw"),
+        "{redacted}"
+    );
+    assert_eq!(redacted, "failed <remote> and <remote>");
+
+    let clean =
+        "actor codex:thr-1@aa000001 synced https://example.invalid/repo.git as bead@localhost";
+    assert_eq!(redact_urls_in_text(clean), clean);
+}

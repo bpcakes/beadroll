@@ -2,7 +2,7 @@ use beadroll_core::json::Object;
 use beadroll_git::PushOutcome;
 use beadroll_store::{Sourced, Workspace, WorkspaceLock, segment_files, sweep_pending};
 
-use super::{RenameBaseline, nothing_published, refused};
+use super::{RenameBaseline, SyncFailureKind, nothing_published, refused};
 use crate::PublishMode;
 use crate::error::Error;
 use crate::link::{Link, MergeProgress, Merged};
@@ -11,6 +11,7 @@ use crate::tx::{Kept, SweptPending, with_lock_keeping};
 pub(super) struct Round {
     pub pulled: i64,
     pub progress: MergeProgress,
+    pub failure_kind: SyncFailureKind,
     pub outcome: Result<Outcome, Error>,
     pub unwritten: Option<Box<Kept<Sourced>>>,
 }
@@ -80,12 +81,14 @@ pub(super) fn sync_round(
 ) -> Round {
     let mut pulled = 0;
     let mut progress = MergeProgress::Untouched;
+    let mut push_uncertain = SyncFailureKind::BeforeMerge;
     let tip = match link.fetch() {
         Ok(tip) => tip,
         Err(error) => {
             return Round {
                 pulled,
                 progress,
+                failure_kind: SyncFailureKind::BeforeMerge,
                 outcome: Err(error),
                 unwritten: None,
             };
@@ -108,7 +111,7 @@ pub(super) fn sync_round(
         };
         pulled = merged.pulled;
         progress = progress.merge(merged.progress);
-        match publish_merged(lock, link, tip.as_deref(), &merged) {
+        match publish_merged(lock, link, tip.as_deref(), &merged, &mut push_uncertain) {
             Ok(Some(published)) => {
                 out.keep(merged.state);
                 Ok(LockOutcome::Published {
@@ -161,9 +164,17 @@ pub(super) fn sync_round(
         ),
         (Err(error), kept) => (Err(error), kept.map(Box::new)),
     };
+    let failure_kind = if push_uncertain == SyncFailureKind::PushUncertain {
+        SyncFailureKind::PushUncertain
+    } else if progress == MergeProgress::Merged {
+        SyncFailureKind::AfterMerge
+    } else {
+        SyncFailureKind::BeforeMerge
+    };
     Round {
         pulled,
         progress,
+        failure_kind,
         outcome,
         unwritten,
     }
@@ -180,6 +191,7 @@ fn publish_merged(
     link: &mut Link<'_>,
     tip: Option<&str>,
     merged: &Merged<'_>,
+    failure_kind: &mut SyncFailureKind,
 ) -> Result<Option<PublishedMerge>, Error> {
     let ws = lock.workspace();
     if tip.is_none() && segment_files(ws)?.is_empty() {
@@ -204,11 +216,14 @@ fn publish_merged(
             }))
         }
         PushOutcome::Refused => Err(refused(link)),
-        PushOutcome::Uncertain => Err(Error::RemoteUnreachable(format!(
-            "the push did not complete; nothing was lost, run sync again once the cause is \
-             fixed: {}",
-            link.last_error
-        ))),
+        PushOutcome::Uncertain => {
+            *failure_kind = SyncFailureKind::PushUncertain;
+            Err(Error::RemoteUnreachable(format!(
+                "the push did not complete; nothing was lost, run sync again once the cause is \
+                 fixed: {}",
+                link.last_error
+            )))
+        }
         PushOutcome::Rejected => Ok(None),
     }
 }

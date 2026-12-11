@@ -89,3 +89,73 @@ fn prime_sync_preserves_fallback_details_and_propagates_fatal_errors() {
     assert_eq!(fatal_prime.returncode(), 1, "{}", fatal_prime.stdout);
     assert_eq!(code(&fatal_prime), "FORMAT_UNSUPPORTED");
 }
+
+#[test]
+fn prime_sync_and_diff_sync_redact_remote_query_and_userinfo_credentials() {
+    let sandbox = crate::sandbox();
+    let a = rust_machine(&sandbox, "a");
+    create(&a, &["Local issue"]);
+    let secret_remote = "https://demo:USERSECRET@127.0.0.1:1/org/repo.git?access_token=QUERYSECRET";
+
+    for cmd in [
+        ["prime", "--sync", "--remote", secret_remote, "--json"],
+        ["diff", "--sync", "--remote", secret_remote, "--json"],
+    ] {
+        let out = a.cmd(cmd).failpoints("backoff@always=skip").run();
+        out.assert_ok();
+        for secret in ["USERSECRET", "QUERYSECRET"] {
+            assert!(
+                !out.stdout.contains(secret) && !out.stderr.contains(secret),
+                "{cmd:?} leaked {secret}: stdout={} stderr={}",
+                out.stdout,
+                out.stderr
+            );
+        }
+        let body = parse_json(&out.stdout).unwrap();
+        let note = body["sync_note"].as_str().unwrap();
+        assert!(
+            note.contains("REMOTE_UNREACHABLE")
+                && note.contains("https://127.0.0.1:1/org/repo.git"),
+            "{cmd:?} sync_note should retain redacted URL and code: {note}"
+        );
+    }
+}
+
+#[test]
+fn prime_sync_and_diff_sync_distinguish_uncertain_push_from_skipped_sync() {
+    let sandbox = crate::sandbox();
+    let a = rust_machine(&sandbox, "a");
+    let b = crate::rust_only(&sandbox, "b");
+    a.bead(["sync"]);
+    b.bead(["sync"]);
+
+    let first = create(&a, &["Offline before prime", "--offline"]);
+    let prime_out = a
+        .cmd(["prime", "--sync", "--json"])
+        .failpoints("push.reply=fail-reply;backoff@always=skip")
+        .run();
+    prime_out.assert_ok();
+    let prime_body = parse_json(&prime_out.stdout).unwrap();
+    let prime_note = prime_body["sync_note"].as_str().unwrap();
+    assert!(
+        prime_note.starts_with("Sync uncertain (REMOTE_UNREACHABLE):"),
+        "uncertain push must not say Sync skipped: {prime_note}"
+    );
+    b.bead(["sync"]);
+    assert_eq!(b.show(&first)["id"].as_str(), Some(first.as_str()));
+
+    let second = create(&a, &["Offline before diff", "--offline"]);
+    let diff_out = a
+        .cmd(["diff", "--sync", "--json"])
+        .failpoints("push.reply=fail-reply;backoff@always=skip")
+        .run();
+    diff_out.assert_ok();
+    let diff_body = parse_json(&diff_out.stdout).unwrap();
+    let diff_note = diff_body["sync_note"].as_str().unwrap();
+    assert!(
+        diff_note.starts_with("Sync uncertain (REMOTE_UNREACHABLE):"),
+        "uncertain push must not say Sync skipped: {diff_note}"
+    );
+    b.bead(["sync"]);
+    assert_eq!(b.show(&second)["id"].as_str(), Some(second.as_str()));
+}

@@ -302,7 +302,7 @@ fn diff_returns_causal_delta_since_cursor_and_scopes_by_epic() {
 }
 
 #[test]
-fn diff_preserves_unseen_foreign_cursor_heads_across_later_sync() {
+fn diff_and_log_reject_ahead_of_local_cursor_until_synced() {
     let sandbox = crate::sandbox();
     let a = init_machine(&sandbox, "a");
     let b = Machine::new(&sandbox, "b");
@@ -316,12 +316,31 @@ fn diff_preserves_unseen_foreign_cursor_heads_across_later_sync() {
         .unwrap()
         .to_owned();
 
-    let before_sync = a.bead(["diff", "--since", &cursor_b]).unwrap();
-    let carried = before_sync["cursor"].as_str().unwrap().to_owned();
+    let diff_before = a.run(["diff", "--since", &cursor_b, "--json"]);
+    assert_eq!(code(&diff_before), "VALIDATION", "{}", diff_before.stdout);
+    let diff_err = parse_json(&diff_before.stderr).unwrap();
+    assert!(
+        diff_err["error"]["hint"]
+            .as_str()
+            .is_some_and(|h| h.contains("bead sync")),
+        "{diff_err:?}"
+    );
+    assert!(
+        !diff_err["error"]["details"]["unknown_events"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "{diff_err:?}"
+    );
+
+    let log_before = a.run(["log", "--since", &cursor_b, "--json"]);
+    assert_eq!(code(&log_before), "VALIDATION", "{}", log_before.stdout);
 
     b.bead(["sync"]);
-    let after_sync = a.bead(["diff", "--sync", "--since", &carried]).unwrap();
+    let after_sync = a.bead(["diff", "--sync", "--since", &cursor_b]).unwrap();
     assert_eq!(after_sync["count"].as_i64(), Some(0), "{after_sync:?}");
+    let log_after = a.bead(["log", "--since", &cursor_b]).unwrap();
+    assert!(log_after.as_array().unwrap().is_empty(), "{log_after:?}");
 }
 
 #[test]
@@ -401,14 +420,14 @@ fn list_search_and_log_support_pagination_filters_snippets_and_verbose_summaries
             "--limit",
             "1",
             "--offset",
-            "1",
+            "2",
             "--fields",
             "id,title",
         ])
         .unwrap();
-    assert_eq!(page["total"].as_i64(), Some(2));
+    assert_eq!(page["total"].as_i64(), Some(3));
     assert_eq!(page["limit"].as_i64(), Some(1));
-    assert_eq!(page["offset"].as_i64(), Some(1));
+    assert_eq!(page["offset"].as_i64(), Some(2));
     assert_eq!(page["has_more"].as_bool(), Some(false));
     let page_issues = page["issues"].as_array().unwrap();
     assert_eq!(page_issues.len(), 1);
@@ -425,7 +444,7 @@ fn list_search_and_log_support_pagination_filters_snippets_and_verbose_summaries
     let mine = a.bead(["list", "--mine"]).unwrap();
     assert_eq!(json_ids(&mine["issues"]), [i1.as_str()]);
     let unclaimed = a.bead(["list", "--unclaimed", "--subtree", &epic]).unwrap();
-    assert_eq!(json_ids(&unclaimed["issues"]), [i2.as_str()]);
+    assert_eq!(json_ids(&unclaimed["issues"]), [epic.as_str(), i2.as_str()]);
 
     let hits = a
         .bead(["search", "quantum", "-t", "bug", "--epic", &epic])

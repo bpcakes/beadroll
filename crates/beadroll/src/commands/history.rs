@@ -19,6 +19,7 @@ use beadroll_store::{ViewError, history, load_journal, machine_aliases, view_out
 
 pub(crate) use self::machines::{machines, machines_seen};
 
+use super::diff::check_cursor_known;
 use super::recap::summary as event_summary;
 use super::{
     Context, Failure, Line, Lookup, Outcome, Tone, need_tracker, say_not_shown, split_args, text,
@@ -145,7 +146,11 @@ fn log_from_snapshot(
         need_tracker(&st)?;
         let settled = snapshot.journal();
         let order: Vec<EventId> = match &filters.since {
-            LogSince::Cursor(frontier) => unseen(settled, Window::After(frontier)).events,
+            LogSince::Cursor(frontier) => {
+                let got = unseen(settled, Window::After(frontier));
+                check_cursor_known(frontier, &got.placed)?;
+                got.events
+            }
             LogSince::None | LogSince::AfterNanos(_) => causal_order(settled).0,
         };
         let entries: Vec<HistoryEntry> = order
@@ -333,18 +338,31 @@ fn actor_matches(
         String::new()
     };
     let agent = event.agent.as_deref().unwrap_or_default();
+    let effective_agent = if !agent.is_empty() {
+        agent
+    } else if name.is_empty() {
+        "human"
+    } else {
+        ""
+    };
     let thread = event.thread.as_deref().unwrap_or_default();
+    let agent_thread = if !effective_agent.is_empty() && !thread.is_empty() {
+        format!("{effective_agent}:{thread}")
+    } else {
+        String::new()
+    };
     [
         canonical.as_str(),
         aliased.as_str(),
+        agent_thread.as_str(),
         event.machine.as_str(),
         alias,
-        agent,
+        effective_agent,
         thread,
         name,
     ]
     .iter()
-    .any(|part| !part.is_empty() && part.to_lowercase().contains(needle))
+    .any(|part| !part.is_empty() && part.to_lowercase() == needle)
 }
 
 fn canonical_actor_label(event: &HistoryEntry, replica: &str) -> String {

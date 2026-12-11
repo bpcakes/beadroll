@@ -53,3 +53,51 @@ fn log_cursor_delta_returns_empty_then_verbose_summary_and_commit() {
         "verbose log must always include commit key: {entries:?}"
     );
 }
+
+#[test]
+fn log_by_matches_actor_components_exactly_case_insensitively() {
+    let sandbox = crate::sandbox();
+    let a = machine(&sandbox, "a");
+    let issue = create(&a, &["Actor filter exactness"]);
+
+    a.cmd(["comments", "add", &issue, "from ann"])
+        .env("BEAD_ACTOR", "ann")
+        .json()
+        .unwrap();
+    a.cmd(["comments", "add", &issue, "from joann"])
+        .env("BEAD_ACTOR", "joann")
+        .json()
+        .unwrap();
+    a.cmd(["comments", "add", &issue, "from thr-1"])
+        .thread("thr-1")
+        .json()
+        .unwrap();
+    a.cmd(["comments", "add", &issue, "from thr-10"])
+        .thread("thr-10")
+        .json()
+        .unwrap();
+
+    for filter in ["ann", "ANN"] {
+        let rows = a
+            .bead(["log", "-v", "--by", filter, "--op", "comment"])
+            .unwrap();
+        let entries = rows.as_array().unwrap();
+        assert_eq!(entries.len(), 1, "--by {filter}: {entries:?}");
+        assert_eq!(entries[0]["name"].as_str(), Some("ann"));
+    }
+
+    let joann = a
+        .bead(["log", "-v", "--by", "joann", "--op", "comment"])
+        .unwrap();
+    assert_eq!(joann.as_array().unwrap().len(), 1, "{joann:?}");
+    assert_eq!(joann[0]["name"].as_str(), Some("joann"));
+
+    for filter in ["thr-1", "codex:thr-1"] {
+        let rows = a
+            .bead(["log", "-v", "--by", filter, "--op", "comment"])
+            .unwrap();
+        let entries = rows.as_array().unwrap();
+        assert_eq!(entries.len(), 1, "--by {filter}: {entries:?}");
+        assert_eq!(entries[0]["thread"].as_str(), Some("thr-1"));
+    }
+}

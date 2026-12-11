@@ -71,6 +71,7 @@ fn same(a: &State, b: &State) -> bool {
         && a.renames == b.renames
         && a.integrity == b.integrity
         && a.pending == b.pending
+        && a.placed_heads == b.placed_heads
         && a.orphans == b.orphans
         && a.comment_count == b.comment_count
         && a.last_by_thread.iter().eq(b.last_by_thread.iter())
@@ -208,6 +209,7 @@ fn read_back(projection: &Projection, file: &mut TextFile, back: WriteBack) -> P
         }
     ));
     let mut state = decode_state(&encoded.state).unwrap();
+    assert_eq!(state.placed_heads(), projection.placed_heads());
     assert!(known::knows_writers_alone(&state, projection));
     assert_eq!(edges::outline(&state), edges::outline(original.state()));
     let some: Vec<EventId> = state.issues.keys().copied().step_by(2).collect();
@@ -225,7 +227,7 @@ fn equal(extended: &Projection, full: &Projection) -> bool {
         && answers_alike(extended, full.state())
         && (MACHINES.iter()).all(|machine| extended.causes_for(machine) == full.causes_for(machine))
         && extended.heads == full.heads
-        && extended.placed_heads == full.placed_heads
+        && extended.placed_heads() == full.placed_heads()
         && extended.ids == full.ids
         && extended.lengths == full.lengths
         && extended.lasts == full.lasts

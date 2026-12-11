@@ -257,7 +257,18 @@ impl<'a> Link<'a> {
     }
 
     pub(crate) fn url_text(&self) -> String {
-        self.url.to_string_lossy().into_owned()
+        beadroll_git::display_remote_text(&self.url)
+    }
+
+    pub(crate) fn redact_output(&self, text: &str) -> String {
+        let raw = self.url.to_string_lossy();
+        let safe = self.url_text();
+        let replaced = if !raw.is_empty() && raw.as_ref() != safe.as_str() {
+            text.replace(raw.as_ref(), &safe)
+        } else {
+            text.to_owned()
+        };
+        beadroll_git::redact_urls_in_text(&replaced)
     }
 
     fn remote_env(&self) -> Result<Env, Error> {
