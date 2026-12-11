@@ -14,6 +14,7 @@ use beadroll_store::{
 use beadroll_sync::unpublished_count_from;
 
 use super::info::{name_shown, pending_ids, remote_id_value, snapshot_remote_value};
+use super::show::ShownItem;
 use super::{Context, Failure, Outcome, OutputMode, need_tracker};
 
 const CONSISTENT_READS: usize = 4;
@@ -248,7 +249,8 @@ fn issues(st: &State) -> Result<Vec<Value>, Failure> {
     let details = st.details_of(issues.iter().copied());
     let mut shown = Vec::with_capacity(issues.len());
     for issue in issues {
-        shown.push(Value::from(details.of(issue.hydrated()?).into_object()));
+        let hydrated = issue.hydrated()?;
+        shown.push(ShownItem::from_hydrated(details.of(hydrated), hydrated).into_value());
     }
     Ok(shown)
 }

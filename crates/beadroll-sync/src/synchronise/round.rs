@@ -5,11 +5,12 @@ use beadroll_store::{Sourced, Workspace, WorkspaceLock, segment_files, sweep_pen
 use super::{RenameBaseline, nothing_published, refused};
 use crate::PublishMode;
 use crate::error::Error;
-use crate::link::{Link, Merged};
+use crate::link::{Link, MergeProgress, Merged};
 use crate::tx::{Kept, SweptPending, with_lock_keeping};
 
 pub(super) struct Round {
     pub pulled: i64,
+    pub progress: MergeProgress,
     pub outcome: Result<Outcome, Error>,
     pub unwritten: Option<Box<Kept<Sourced>>>,
 }
@@ -78,11 +79,13 @@ pub(super) fn sync_round(
     baseline: &mut RenameBaseline,
 ) -> Round {
     let mut pulled = 0;
+    let mut progress = MergeProgress::Untouched;
     let tip = match link.fetch() {
         Ok(tip) => tip,
         Err(error) => {
             return Round {
                 pulled,
+                progress,
                 outcome: Err(error),
                 unwritten: None,
             };
@@ -96,6 +99,7 @@ pub(super) fn sync_round(
         let mut merged = match link.merge_for_sync(tip.as_deref(), baseline, deferred) {
             Ok(merged) => merged,
             Err(failed) => {
+                progress = progress.merge(failed.progress);
                 if let Some(sourced) = failed.unwritten {
                     out.keep(*sourced);
                 }
@@ -103,6 +107,7 @@ pub(super) fn sync_round(
             }
         };
         pulled = merged.pulled;
+        progress = progress.merge(merged.progress);
         match publish_merged(lock, link, tip.as_deref(), &merged) {
             Ok(Some(published)) => {
                 out.keep(merged.state);
@@ -158,6 +163,7 @@ pub(super) fn sync_round(
     };
     Round {
         pulled,
+        progress,
         outcome,
         unwritten,
     }

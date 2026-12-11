@@ -294,6 +294,7 @@ fn by_uid_is_accepted_on_every_issue_command_and_refused_elsewhere() {
         &["search", "--by-uid", "needle", "--epic", uid],
         &["tree", "--by-uid", uid],
         &["stats", "--by-uid", uid],
+        &["resolve", "--by-uid", uid],
         &["context", "--by-uid", uid],
         &["dep", "--by-uid", "add", uid, uid],
         &["comments", "--by-uid", "add", "--", uid, "decision"],
@@ -305,8 +306,20 @@ fn by_uid_is_accepted_on_every_issue_command_and_refused_elsewhere() {
     let comments = parsed(&["comments", "--by-uid", "add", "--", uid, "decision"]);
     assert_eq!(texts(&comments, "words"), ["add", uid, "decision"]);
     for non_issue in [
-        "init", "import", "export", "claims", "lint", "sync", "info", "machines", "recap", "help",
-        "prime", "onboard", "schema",
+        "init",
+        "import",
+        "export",
+        "claims",
+        "conflicts",
+        "lint",
+        "sync",
+        "info",
+        "machines",
+        "recap",
+        "help",
+        "prime",
+        "onboard",
+        "schema",
     ] {
         assert!(
             usage(&[non_issue, "--by-uid"]).contains("--by-uid"),
@@ -434,6 +447,13 @@ fn claim_next_filter_flags_are_signed_only_when_given() {
 fn declarative_requires_exclusive_groups_and_min_bounds_are_enforced() {
     assert!(usage(&["claim", "ex-1", "--sort", "leverage"]).contains("--next"));
     assert!(usage(&["claim", "ex-1", "--uncontested"]).contains("--next"));
+    assert!(
+        usage(&["show", "ex-1", "--no-comments", "--last-comments", "1"])
+            .contains("cannot be used with")
+    );
+    assert!(
+        usage(&["resolve", "ex-1", "--take", "a", "--value", "b"]).contains("cannot be used with")
+    );
     assert!(usage(&["list", "--mine", "--unclaimed"]).contains("cannot be used with"));
 
     let neg_offset = parsed(&["list", "--offset", "-1"])
@@ -447,6 +467,12 @@ fn declarative_requires_exclusive_groups_and_min_bounds_are_enforced() {
         .expect_err("negative depth must fail validation");
     assert_eq!(neg_depth.code, Code::Validation);
     assert_eq!(neg_depth.message, "--depth cannot be negative");
+
+    let neg_comments = parsed(&["show", "ex-1", "--last-comments", "-1"])
+        .validate_bounds()
+        .expect_err("negative last-comments must fail validation");
+    assert_eq!(neg_comments.code, Code::Validation);
+    assert_eq!(neg_comments.message, "--last-comments cannot be negative");
 
     assert!(parsed(&["list", "--limit", "-1"]).validate_bounds().is_ok());
 }

@@ -9,6 +9,7 @@ mod finished;
 mod flawed;
 mod followed;
 mod forged;
+mod handoffs;
 pub(crate) mod hostile;
 mod known;
 mod lines;
@@ -422,5 +423,43 @@ fn codec_value_reader_enforces_nesting_and_shared_container_budgets() {
     assert_eq!(
         Reader::new(&bytes[..130]).value(),
         Err(Unreadable("value container counts"))
+    );
+}
+
+#[test]
+fn stale_event_id_round_trips_without_changing_json_shape() {
+    let uid = EventId::parse("01900002-0000-7000-8000-000000000002").unwrap();
+    let stale_id = EventId::parse("01900005-0000-7000-8000-000000000005").unwrap();
+    let win_id = EventId::parse("01900004-0000-7000-8000-000000000004").unwrap();
+    let raw_a = concat!(
+        r#"{"v":1,"id":"01900001-0000-7000-8000-000000000001","replica":"aa000001","deps":[],"actor":{"agent":"test"},"op":"init","issue":null,"data":{"prefix":"ex"}}"#,
+        "\n",
+        r#"{"v":1,"id":"01900002-0000-7000-8000-000000000002","replica":"aa000001","deps":["01900001-0000-7000-8000-000000000001"],"actor":{"agent":"test"},"op":"create","issue":"01900002-0000-7000-8000-000000000002","data":{"key":"ex-1","fields":{"title":"One"}}}"#,
+        "\n",
+        r#"{"v":1,"id":"01900003-0000-7000-8000-000000000003","replica":"aa000001","deps":["01900002-0000-7000-8000-000000000002"],"actor":{"agent":"test","thread":"a"},"op":"claim","issue":"01900002-0000-7000-8000-000000000002","data":{"mode":"online","generation":1}}"#,
+        "\n",
+        r#"{"v":1,"id":"01900005-0000-7000-8000-000000000005","replica":"aa000001","deps":["01900003-0000-7000-8000-000000000003"],"actor":{"agent":"test","thread":"a"},"op":"close","issue":"01900002-0000-7000-8000-000000000002","data":{"claim":"01900003-0000-7000-8000-000000000003","reason":"late"}}"#,
+        "\n",
+    );
+    let raw_b = concat!(
+        r#"{"v":1,"id":"01900004-0000-7000-8000-000000000004","replica":"bb000002","deps":["01900003-0000-7000-8000-000000000003"],"actor":{"agent":"test","thread":"b"},"op":"claim","issue":"01900002-0000-7000-8000-000000000002","data":{"mode":"online","generation":2,"takeover":"01900003-0000-7000-8000-000000000003","reason":"peer"}}"#,
+        "\n",
+    );
+    let mut j = crate::journal::Journal::new();
+    j.add_segment(raw_a.as_bytes(), "aa000001", "test-a");
+    j.add_segment(raw_b.as_bytes(), "bb000002", "test-b");
+    assert!(j.invalid.is_empty(), "{:?}", j.invalid);
+    let projection = super::project(j).unwrap();
+    let mut file = TextFile::new();
+    let back = read_back(&projection, &mut file, WriteBack::Encoded);
+    let mut decoded_state = back.into_state();
+    read_in(&mut decoded_state, &file, Some(vec![uid]));
+    let hydrated = decoded_state.issue(uid).unwrap().hydrated().unwrap();
+    assert!(hydrated.is_stale(stale_id));
+    assert!(!hydrated.is_stale(win_id));
+    let json_stale = hydrated.stale()[0].to_value();
+    assert!(
+        !json_stale.contains_key("event"),
+        "Format 1 JSON output for stale must omit internal event id: {json_stale:?}"
     );
 }

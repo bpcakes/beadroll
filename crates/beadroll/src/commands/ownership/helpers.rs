@@ -77,7 +77,7 @@ impl ClaimStep<'_> {
                 ));
             }
             if st.disputed(issue, Field::Status) {
-                return Err(status_conflict_failure(issue));
+                return Err(status_conflict_failure(st, issue));
             }
             if held.is_some_and(|held| me.is(&held.owner)) {
                 continue;
@@ -125,11 +125,17 @@ impl ClaimStep<'_> {
     }
 }
 
-fn status_conflict_failure(issue: &Issue) -> Failure {
+fn status_conflict_failure(st: &State, issue: &Issue) -> Failure {
+    let alternatives: Vec<Value> = st
+        .status_conflicts(issue)
+        .into_iter()
+        .map(Value::from)
+        .collect();
     let details = Fields::new()
         .with("issue", issue.key())
         .with("uid", issue.uid().to_string())
         .with("field", "status")
+        .with_non_empty("alternatives", alternatives)
         .into_value();
     Failure::new(
         Code::StatusConflict,
@@ -141,8 +147,8 @@ fn status_conflict_failure(issue: &Issue) -> Failure {
     .with_details(details)
     .with_retryable(Retryability::NotRetryable)
     .with_hint(
-        "inspect the issue named in `details` with `bead show` and settle its status before \
-         claiming",
+        "inspect the issue named in `details` with `bead show` and settle it with `bead resolve` \
+         before claiming",
     )
 }
 

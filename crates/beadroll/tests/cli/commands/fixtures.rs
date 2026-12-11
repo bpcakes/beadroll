@@ -30,6 +30,19 @@ pub(crate) fn workspace_dir(machine: &Machine) -> PathBuf {
     PathBuf::from(info["path"].as_str().expect("workspace path"))
 }
 
+pub(crate) fn first_event_id(machine: &Machine, replica: &str) -> String {
+    let path = workspace_dir(machine)
+        .join("events")
+        .join(replica)
+        .join("000001.jsonl");
+    let text = std::fs::read_to_string(path).expect("read segment");
+    let first = text.lines().next().expect("first event line");
+    parse_json(first).expect("event JSON")["id"]
+        .as_str()
+        .expect("event id")
+        .to_owned()
+}
+
 pub(crate) fn progress_of(node: &Json) -> Option<(i64, i64)> {
     Some((
         node.get("children_done")?.as_i64()?,

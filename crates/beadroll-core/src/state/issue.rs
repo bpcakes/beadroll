@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock};
 
 use super::claim::{
-    ActiveHolder, Claim, ClaimKind, Ended, EndedClaim, LostClaim, Provisional, Stale, Unconfirmed,
-    place_branch,
+    ActiveHolder, Claim, ClaimKind, Ended, EndedClaim, LostClaim, Provisional, ReleasedOffline,
+    ReopenNote, Stale, Unconfirmed, place_branch,
 };
 use super::dangling::DanglingList;
 use super::edges::{DepTags, Deps, Target};
@@ -33,8 +33,9 @@ pub struct Issue {
     pub(crate) claim: Option<Box<Claim>>,
     pub(crate) claim_generation: Int,
     pub(crate) claim_history: Vec<EndedClaim>,
+    pub(crate) reopen_notes: BTreeMap<EventId, ReopenNote>,
     pub(crate) provisional_claims: Vec<Provisional>,
-    pub(crate) released_offline: Vec<Provisional>,
+    pub(crate) released_offline: Vec<ReleasedOffline>,
     pub(crate) lost_claims: Vec<LostClaim>,
     pub(crate) stale: Vec<Stale>,
     pub(crate) unconfirmed: Vec<Unconfirmed>,
@@ -216,6 +217,19 @@ impl Issue {
         &self.claim_history
     }
 
+    pub(crate) fn released_offline(&self) -> &[ReleasedOffline] {
+        &self.released_offline
+    }
+
+    pub(crate) fn reopen_reason(&self) -> Option<&ReopenNote> {
+        let (win_id, _) = self.reg.status()?.last()?;
+        self.reopen_notes.get(win_id)
+    }
+
+    pub(crate) fn reopen_note_for(&self, event: EventId) -> Option<&ReopenNote> {
+        self.reopen_notes.get(&event)
+    }
+
     pub fn last_ended(&self) -> Option<Ended> {
         match &self.texts {
             Texts::There(stored) => stored.ended.clone(),
@@ -262,7 +276,14 @@ impl Issue {
         self.texts_changed();
     }
 
-    pub(crate) fn released(&mut self, released: Provisional) {
+    pub(crate) fn note_reopen(&mut self, note: ReopenNote) {
+        if self.reopen_notes.get(&note.event) != Some(&note) {
+            self.reopen_notes.insert(note.event, note);
+            self.texts_changed();
+        }
+    }
+
+    pub(crate) fn released(&mut self, released: ReleasedOffline) {
         self.released_offline.push(released);
         self.texts_changed();
     }

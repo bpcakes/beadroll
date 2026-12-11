@@ -1,7 +1,8 @@
+use beadroll_core::id::EventId;
 use beadroll_core::projection::{Appended, Extended, Projection, Record};
 use beadroll_core::replay::replay;
 use beadroll_core::state::State;
-use beadroll_store::{Workspace, extend_appended, load_journal};
+use beadroll_store::{Workspace, extend_appended, load_journal, read_texts};
 
 use crate::error::Error;
 
@@ -84,6 +85,39 @@ impl Materialized {
             drop_probe: None,
         };
         Ok(())
+    }
+
+    pub(super) fn hydrate<'a>(
+        &mut self,
+        ws: &Workspace,
+        replica: &str,
+        emitted: impl ExactSizeIterator<Item = &'a Record> + Clone,
+        uids: impl IntoIterator<Item = EventId>,
+    ) -> Result<Option<Materialized>, Error> {
+        self.ensure(ws, replica, emitted.clone())?;
+        let ok = match self {
+            Self::Projected { projection, .. } => read_texts(ws, projection.state_mut(), uids),
+            Self::Replayed { .. } => true,
+            Self::ReplayNeeded => false,
+        };
+        if ok {
+            return Ok(None);
+        }
+        let count = emitted.len();
+        let mut journal = load_journal(ws)?;
+        for record in emitted {
+            journal.add(record.value.clone(), replica, "", record.order);
+        }
+        let replaced = std::mem::replace(
+            self,
+            Self::Replayed {
+                state: Box::new(replay(journal)?),
+                applied: count,
+                #[cfg(test)]
+                drop_probe: None,
+            },
+        );
+        Ok(Some(replaced))
     }
 
     pub(super) fn state(&self) -> Result<&State, Error> {

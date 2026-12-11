@@ -5,6 +5,7 @@ use indexmap::IndexMap;
 
 use super::Projection;
 use super::appended::ReadableAppended;
+use crate::event::Field;
 use crate::id::EventId;
 use crate::journal::{Event, Parts, Rest};
 use crate::op::Op;
@@ -120,7 +121,8 @@ impl Projection {
             let (needs, changes) = match &what.op {
                 Op::Set(fields) => {
                     let texts = fields.iter().any(|(field, _)| is_text(*field));
-                    (texts, texts)
+                    let status = fields.iter().any(|(field, _)| *field == Field::Status);
+                    (texts || status, texts)
                 }
                 Op::Comment { .. } | Op::Delete(_) | Op::DepAdd { .. } | Op::DepRemove { .. } => {
                     (true, true)
