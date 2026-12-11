@@ -11,7 +11,9 @@ use beadroll_core::text::{parse_integer, repr_str, str_of};
 use beadroll_store::{Label, view_selecting, view_written_selecting};
 use beadroll_sync::{NetworkMode, Tx, writing_state};
 
-use super::super::publish::{DisputedCheck, TrackedEmit, VerifySpec, publish_and_verify};
+use super::super::publish::{
+    DisputedCheck, TrackedEmit, VerifySpec, classify_superseded, publish_and_verify,
+};
 use super::super::show::ShownItem;
 use super::super::{
     Context, Failure, IssueRef, Line, Lookup, Outcome, Tone, holds_nothing, need_tracker,
@@ -99,17 +101,14 @@ pub(crate) fn resolve(ctx: &Context<'_>, args: &ResolveArgs) -> Result<Outcome, 
         .issue(applied.uid)
         .ok_or_else(|| Failure::new(Code::IssueNotFound, format!("{} not found", applied.uid)))?;
     let hydrated = resolved_issue.hydrated()?;
-    let superseded = applied
-        .named
-        .filter(|_| {
-            verified.superseded.contains(&applied.uid) || hydrated.is_stale(applied.emitted)
-        })
-        .map(|op| {
-            format!(
-                "another owner took over before this {} reached the remote; it is ignored",
-                op.as_str()
-            )
-        });
+    let superseded = applied.named.and_then(|op| {
+        let by = verified
+            .superseded
+            .get(&applied.uid)
+            .copied()
+            .or_else(|| classify_superseded(hydrated, applied.emitted))?;
+        Some(by.message(op))
+    });
     let shown_key = resolved_issue.key().to_owned();
     let still_conflicted = superseded.is_none()
         && (verified.disputed.contains(&(applied.uid, applied.field))
@@ -241,16 +240,10 @@ fn pick_alternative<'a>(
 ) -> Result<&'a Alternative, Failure> {
     if let Some(prefix) = take {
         let lower = prefix.to_ascii_lowercase();
-        let mut matched: Vec<&Alternative> = alts
+        let matched: Vec<&Alternative> = alts
             .iter()
             .filter(|alt| alt.event.to_string().starts_with(&lower))
             .collect();
-        if matched.is_empty() {
-            matched = alts
-                .iter()
-                .filter(|alt| alt.event.to_string().ends_with(&lower))
-                .collect();
-        }
         return match matched.as_slice() {
             [only] => Ok(*only),
             [] => Err(Failure::new(
@@ -426,15 +419,15 @@ mod tests {
     }
 
     #[test]
-    fn unique_prefix_wins_over_suffix_match_on_another_alternative() {
+    fn take_matches_only_by_unique_prefix_and_rejects_suffix() {
         let first = alt("0190abcd-0000-7000-8000-000000000001", "first");
         let second = alt("01909999-0000-7000-8000-00000190abcd", "second");
-        let alts = [first.clone(), second.clone()];
+        let alts = [first.clone(), second];
 
         let by_prefix = pick_alternative(&alts, Some("0190abcd")).map(|a| a.event);
         assert_eq!(by_prefix.ok(), Some(first.event));
 
-        let by_suffix = pick_alternative(&alts, Some("00000190abcd")).map(|a| a.event);
-        assert_eq!(by_suffix.ok(), Some(second.event));
+        let by_suffix = pick_alternative(&alts, Some("00000190abcd"));
+        assert!(by_suffix.is_err(), "suffix must not match: {by_suffix:?}");
     }
 }

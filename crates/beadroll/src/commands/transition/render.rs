@@ -8,6 +8,13 @@ use beadroll_core::view::Brief;
 
 use super::super::{Failure, Line, Tone, issue_line, issue_not_found};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RowState {
+    Changed,
+    Already,
+    ChangedDuringSync,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct TransitionWords {
     pub(super) verb: &'static str,
@@ -67,26 +74,44 @@ pub(super) fn left_as_they_are(count: usize) -> String {
 
 pub(super) fn answer(
     items: &mut [TransitionItem],
-    unchanged: &[bool],
+    rows: &[RowState],
     words: TransitionWords,
     reason: Option<&OsStr>,
     mut notes: Vec<String>,
 ) -> Vec<Line> {
-    for (item, _) in items.iter_mut().zip(unchanged).filter(|(_, u)| **u) {
+    for (item, &row) in items.iter_mut().zip(rows) {
         if item.superseded.is_some() {
             continue;
         }
-        item.unchanged = Some(format!("already {}", words.past));
-        if reason.is_some_and(|r| !r.is_empty()) {
-            notes.push(format!(
-                "{} was already {}: the reason given is not recorded",
-                item.brief.id, words.past
-            ));
+        match row {
+            RowState::Changed => {}
+            RowState::Already => {
+                item.unchanged = Some(format!("already {}", words.past));
+                if reason.is_some_and(|r| !r.is_empty()) {
+                    notes.push(format!(
+                        "{} was already {}: the reason given is not recorded",
+                        item.brief.id, words.past
+                    ));
+                }
+            }
+            RowState::ChangedDuringSync => {
+                item.unchanged = Some("changed during sync".to_owned());
+            }
         }
     }
     let mut lines: Vec<Line> = items
         .iter()
-        .map(|item| {
+        .zip(rows)
+        .map(|(item, &row)| {
+            if row == RowState::ChangedDuringSync && item.unchanged.is_some() {
+                return Line::toned(
+                    Tone::Warning,
+                    format!(
+                        "! {}",
+                        issue_line("Skipped", &item.brief.id, &item.brief.title_text())
+                    ),
+                );
+            }
             let done = match item.unchanged {
                 Some(_) => format!("Already {}", words.past),
                 None => words.verb.to_owned(),

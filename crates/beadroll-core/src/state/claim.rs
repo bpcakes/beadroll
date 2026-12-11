@@ -209,6 +209,37 @@ impl Provisional {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct ReleasedOffline {
+    pub claim: Provisional,
+    pub ending: EventId,
+    pub ended_by: Arc<str>,
+    pub reason: Option<String>,
+}
+
+impl ReleasedOffline {
+    pub fn ended(&self) -> String {
+        event_time(self.ending.millis())
+    }
+
+    pub fn to_value(&self) -> Object {
+        Fields::new()
+            .with("id", self.claim.id.to_string())
+            .with("owner", &*self.claim.owner)
+            .with("machine", &*self.claim.machine)
+            .with("agent", self.claim.agent.as_deref())
+            .with("thread", self.claim.thread.as_deref())
+            .with("since", self.claim.since())
+            .with("mode", "offline")
+            .with_some("where", self.claim.where_.as_deref().cloned())
+            .with("ended", self.ended())
+            .with("ended_by", &*self.ended_by)
+            .with("how", ClaimEnding::Release.as_str())
+            .with_some("reason", self.reason.as_deref())
+            .into_object()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct LostClaim {
     pub by: Arc<str>,
     pub held_by: Arc<str>,
@@ -315,6 +346,18 @@ impl From<ReopenNote> for Value {
 impl From<Provisional> for Value {
     fn from(provisional: Provisional) -> Value {
         Value::from(provisional.into_value())
+    }
+}
+
+impl From<&ReleasedOffline> for Value {
+    fn from(released: &ReleasedOffline) -> Value {
+        Value::from(released.to_value())
+    }
+}
+
+impl From<ReleasedOffline> for Value {
+    fn from(released: ReleasedOffline) -> Value {
+        Value::from(released.to_value())
     }
 }
 

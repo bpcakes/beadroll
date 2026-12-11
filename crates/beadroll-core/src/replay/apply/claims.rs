@@ -7,7 +7,8 @@ use crate::journal::Event;
 use crate::json::Value;
 use crate::op::{Claiming, Ending, IntegerField, OpName};
 use crate::state::{
-    Claim, ClaimEnding, EndedClaim, Issue, LostClaim, Provisional, ReopenNote, Target, ValueField,
+    Claim, ClaimEnding, EndedClaim, Issue, LostClaim, Provisional, ReleasedOffline, ReopenNote,
+    Target, ValueField,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,8 +123,18 @@ pub(super) fn release(c: &Ctx<'_>, issue: &mut Issue, ending: &Ending) -> bool {
             .partition(|p| *p.owner == *c.who);
         issue.provisional_claims = kept;
         let released: Vec<Provisional> = released;
+        let reason = ending
+            .reason
+            .as_deref()
+            .filter(|reason| !reason.is_empty())
+            .map(str::to_owned);
         for offline in released {
-            issue.released(offline);
+            issue.released(ReleasedOffline {
+                claim: offline,
+                ending: c.eid,
+                ended_by: c.name(c.who),
+                reason: reason.clone(),
+            });
         }
         if c.claim.is_none() && issue.provisional_claims.is_empty() {
             c.write_status(issue, "open", None, &[]);

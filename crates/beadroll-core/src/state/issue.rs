@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock};
 
 use super::claim::{
-    ActiveHolder, Claim, ClaimKind, Ended, EndedClaim, LostClaim, Provisional, ReopenNote, Stale,
-    Unconfirmed, place_branch,
+    ActiveHolder, Claim, ClaimKind, Ended, EndedClaim, LostClaim, Provisional, ReleasedOffline,
+    ReopenNote, Stale, Unconfirmed, place_branch,
 };
 use super::dangling::DanglingList;
 use super::edges::{DepTags, Deps, Target};
@@ -35,7 +35,7 @@ pub struct Issue {
     pub(crate) claim_history: Vec<EndedClaim>,
     pub(crate) reopen_notes: BTreeMap<EventId, ReopenNote>,
     pub(crate) provisional_claims: Vec<Provisional>,
-    pub(crate) released_offline: Vec<Provisional>,
+    pub(crate) released_offline: Vec<ReleasedOffline>,
     pub(crate) lost_claims: Vec<LostClaim>,
     pub(crate) stale: Vec<Stale>,
     pub(crate) unconfirmed: Vec<Unconfirmed>,
@@ -217,6 +217,10 @@ impl Issue {
         &self.claim_history
     }
 
+    pub(crate) fn released_offline(&self) -> &[ReleasedOffline] {
+        &self.released_offline
+    }
+
     pub(crate) fn reopen_reason(&self) -> Option<&ReopenNote> {
         let (win_id, _) = self.reg.status()?.last()?;
         self.reopen_notes.get(win_id)
@@ -279,7 +283,7 @@ impl Issue {
         }
     }
 
-    pub(crate) fn released(&mut self, released: Provisional) {
+    pub(crate) fn released(&mut self, released: ReleasedOffline) {
         self.released_offline.push(released);
         self.texts_changed();
     }

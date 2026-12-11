@@ -11,6 +11,7 @@ use beadroll_core::json::{Fields, Object, Value};
 use beadroll_core::op::OpName;
 use beadroll_core::query::{BeforeClose, EpicProgress};
 use beadroll_core::state::{Claim, Issue, State};
+use beadroll_core::text::str_of;
 use beadroll_core::view::Brief;
 use beadroll_store::Label;
 use beadroll_sync::{NetworkMode, Tx, writing_spent};
@@ -18,7 +19,9 @@ use beadroll_sync::{NetworkMode, Tx, writing_spent};
 use self::feedback::{
     append_close_feedback, apply_close_feedback, finalize_close_feedback, has_close_candidates,
 };
-use self::render::{TransitionItem, TransitionWords, answer, items_of, known, left_as_they_are};
+use self::render::{
+    RowState, TransitionItem, TransitionWords, answer, items_of, known, left_as_they_are,
+};
 use super::publish::{DisputedCheck, TrackedEmit, VerifySpec, publish_and_verify};
 use super::{
     Context, Failure, IssueRef, Line, Lookup, Outcome, Payload, Retryability, encodable, ended_by,
@@ -46,7 +49,7 @@ struct WrittenTransition {
     ended: bool,
     tracked: Vec<TrackedEmit>,
     changed: Vec<EventId>,
-    unchanged: Vec<bool>,
+    rows: Vec<RowState>,
     plan: Plan,
     before_close: Option<BeforeClose>,
     unblocked: Vec<Brief>,
@@ -129,30 +132,16 @@ pub(crate) fn transition(
         let warning = verified.warning().map(str::to_owned);
         if let Some(st) = &verified.reloaded {
             written.items = items_of(st, &written.plan.issues)?;
+            refresh_rows(st, &mut written, words.status);
         }
-        for ((item, uid), &was_unchanged) in written
-            .items
-            .iter_mut()
-            .zip(&written.plan.issues)
-            .zip(&written.unchanged)
-        {
-            if verified.superseded.contains(uid) {
-                let text = format!(
-                    "another owner took over before this {} reached the remote; it is ignored",
-                    op.op().as_str()
-                );
-                notes.push(format!(
-                    "! {}: {text} (see `bead show`, under stale)",
-                    item.brief.id
-                ));
-                item.superseded = Some(text);
-            } else if !was_unchanged && verified.disputed.contains(&(*uid, Field::Status)) {
-                notes.push(format!(
-                    "! {}: status has a concurrent conflict after sync; run `bead conflicts`",
-                    item.brief.id
-                ));
-            }
-        }
+        collect_verify_notes(
+            op,
+            words,
+            &mut written,
+            &verified.superseded,
+            &verified.disputed,
+            &mut notes,
+        );
         if op == Transition::Close && warning.is_none() {
             let excluded = feedback::excluded_from(&verified.superseded, &verified.disputed);
             if let Some(st) = &verified.reloaded {
@@ -178,7 +167,7 @@ pub(crate) fn transition(
     }
     let mut lines = answer(
         &mut written.items,
-        &written.unchanged,
+        &written.rows,
         words,
         args.reason.as_deref(),
         notes,
@@ -200,6 +189,67 @@ pub(crate) fn transition(
     outcome.after_its_publish(ctx.ws, warning.as_deref())
 }
 
+fn refresh_rows(st: &State, written: &mut WrittenTransition, target_status: &str) {
+    for (row, &uid) in written.rows.iter_mut().zip(&written.plan.issues) {
+        if *row == RowState::Already
+            && st
+                .issue(uid)
+                .is_some_and(|issue| !already(st, issue, target_status))
+        {
+            *row = RowState::ChangedDuringSync;
+        }
+    }
+}
+
+fn collect_verify_notes(
+    op: Transition,
+    words: TransitionWords,
+    written: &mut WrittenTransition,
+    superseded: &HashMap<EventId, super::publish::SupersededBy>,
+    disputed: &HashSet<(EventId, Field)>,
+    notes: &mut Vec<String>,
+) {
+    for ((item, uid), &row) in written
+        .items
+        .iter_mut()
+        .zip(&written.plan.issues)
+        .zip(&written.rows)
+    {
+        if let Some(&by) = superseded.get(uid) {
+            let text = by.message(op.op());
+            notes.push(format!(
+                "! {}: {text} (see `bead show`, under stale)",
+                item.brief.id
+            ));
+            item.superseded = Some(text);
+        } else if row == RowState::ChangedDuringSync {
+            let current_status = str_of(&item.brief.status);
+            let note = if current_status != words.status {
+                format!(
+                    "! {}: was already {} locally, changed during sync (now {}); no {} was written",
+                    item.brief.id,
+                    words.past,
+                    current_status,
+                    op.op().as_str()
+                )
+            } else {
+                format!(
+                    "! {}: was already {} locally, changed during sync; no {} was written",
+                    item.brief.id,
+                    words.past,
+                    op.op().as_str()
+                )
+            };
+            notes.push(note);
+        } else if row == RowState::Changed && disputed.contains(&(*uid, Field::Status)) {
+            notes.push(format!(
+                "! {}: status has a concurrent conflict after sync; run `bead conflicts`",
+                item.brief.id
+            ));
+        }
+    }
+}
+
 fn write_transition(
     tx: &mut Tx<'_>,
     ctx: &Context<'_>,
@@ -218,10 +268,10 @@ fn write_transition(
             .issues
             .iter()
             .copied()
-            .filter(|&uid| st.issue(uid).is_some_and(|i| !already(st, i, words.status)))
+            .filter(|&uid| st.issue(uid).is_some_and(|i| !st.is_done(i)))
             .collect();
         let prepared = st.before_close(&closing);
-        prepared.has_candidates().then_some(prepared)
+        prepared.has_closing().then_some(prepared)
     } else {
         None
     };
@@ -272,8 +322,8 @@ fn write_transition(
         .issues
         .iter()
         .copied()
-        .zip(&decided.unchanged)
-        .filter_map(|(uid, &was_unchanged)| (!was_unchanged).then_some(uid))
+        .zip(&decided.rows)
+        .filter_map(|(uid, &row)| (row == RowState::Changed).then_some(uid))
         .collect();
     let tracked = decided.tracked();
     let items = items_of(after_st, &plan.issues)?;
@@ -282,7 +332,7 @@ fn write_transition(
         ended: decided.ended,
         tracked,
         changed,
-        unchanged: decided.unchanged,
+        rows: decided.rows,
         plan,
         before_close,
         unblocked: Vec::new(),
@@ -295,7 +345,7 @@ struct Decided {
     named: Vec<(EventId, Option<EventId>)>,
     named_at: HashMap<EventId, usize>,
     ended: bool,
-    unchanged: Vec<bool>,
+    rows: Vec<RowState>,
 }
 
 impl Decided {
@@ -352,7 +402,11 @@ fn decide(
     }
     decided.ended = decided.ended || held.is_some() || (names_claim && ended_by(issue, me));
     let settled = already(st, issue, status);
-    decided.unchanged.push(settled);
+    decided.rows.push(if settled {
+        RowState::Already
+    } else {
+        RowState::Changed
+    });
     if settled {
         return Ok(None);
     }

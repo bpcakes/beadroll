@@ -1,7 +1,7 @@
 mod edit;
 mod write;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 
 use beadroll_core::code::Code;
@@ -16,13 +16,15 @@ use beadroll_sync::{Accepted, CoordinatedOrigin, NetworkMode};
 
 use self::edit::edits;
 use super::ownership::{blocked_notes, map_details, retire_on_delivery, still_held_or_retire};
-use super::publish::{DisputedCheck, TrackedEmit, VerifySpec, publish_and_verify};
+use super::publish::{
+    DisputedCheck, SupersededBy, TrackedEmit, VerifySpec, classify_superseded, publish_and_verify,
+};
 use super::show::ShownItem;
 use super::{
     AnswerPolicy, ContentArgs, Context, Failure, IssueRef, Line, Lookup, Outcome, Payload,
     StatusOf, Tone, coordinated_view, field_args, holds_nothing, issue_line, split_args,
 };
-use write::{ClaimIntent, WrittenTargets, write_update};
+use write::{ClaimIntent, CoordinatedSync, WrittenTargets, write_update};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum UpdateKind {
@@ -48,7 +50,7 @@ pub(crate) struct UpdateArgs {
 struct UpdatedItem<'a> {
     shown: ShownItem,
     unchanged: Option<&'static str>,
-    superseded: Option<&'a str>,
+    superseded: Option<String>,
     unpublished: Option<&'a str>,
 }
 
@@ -148,50 +150,28 @@ pub(crate) fn update(ctx: &Context<'_>, args: &UpdateArgs) -> Result<Outcome, Fa
         status.as_deref(),
         intent,
     )?;
-    let verified = publish_written(ctx, args, intent, &mut wrote)?;
-    let (after, st, mut accepted) = match wrote.targets {
-        WrittenTargets::Built(resolved) => {
-            let after = IssueRef::from_uids(&resolved);
-            let st = match (verified.reloaded, verified.written) {
-                (Some(st), _) => st,
-                (None, Some(written)) => {
-                    view_written_selecting(ctx.ws, written, |_| {
-                        Ok::<_, Failure>(((), resolved.clone()))
-                    })?
-                    .0
-                }
-                (None, None) => {
-                    view_selecting(ctx.ws, |_| Ok::<_, Failure>(((), resolved.clone())))?.0
-                }
-            };
-            (after, st, None)
-        }
-        WrittenTargets::Recognized(accepted) => {
-            let events = accepted.as_ref().map_or(&[][..], Accepted::events);
-            let required = mandatory_update_ops(args, &fields, status.as_deref(), parent.as_ref());
-            let (after, st) = coordinated_view(
-                ctx.ws,
-                CoordinatedOrigin::Recognized,
-                &[],
-                events,
-                &targets,
-                AnswerPolicy::Update(&required),
-                |_, _| Vec::new(),
-            )?;
-            (after, st, accepted)
-        }
-    };
+    let mut verified = publish_written(ctx, args, intent, &mut wrote)?;
+    let required = mandatory_update_ops(args, &fields, status.as_deref(), parent.as_ref());
+    let (after, st, mut accepted) =
+        load_after_state(ctx, &targets, &required, wrote.targets, &mut verified)?;
     if wrote.check_held {
         still_held_or_retire(ctx, &st, &after, &mut accepted)?;
     }
-    let superseded_text =
-        "another owner took over before this close reached the remote; it is ignored";
+    if wrote.coordinated == CoordinatedSync::Synced {
+        verify_coordinated_state(
+            &st,
+            &after,
+            accepted.as_ref(),
+            status.as_deref(),
+            &mut verified.superseded,
+            &mut verified.disputed,
+        )?;
+    }
     append_verify_notes(
         &st,
         &after,
         &verified.superseded,
         &verified.disputed,
-        superseded_text,
         &mut wrote.notes,
     );
     let show_blocked = match (intent, ctx.output) {
@@ -206,7 +186,6 @@ pub(crate) fn update(ctx: &Context<'_>, args: &UpdateArgs) -> Result<Outcome, Fa
             show_blocked,
             notes: wrote.notes,
             superseded: &verified.superseded,
-            superseded_text,
             warning: verified.warning.as_deref(),
         },
     )?;
@@ -216,12 +195,83 @@ pub(crate) fn update(ctx: &Context<'_>, args: &UpdateArgs) -> Result<Outcome, Fa
         .after_its_publish(ctx.ws, verified.warning.as_deref())
 }
 
+fn load_after_state(
+    ctx: &Context<'_>,
+    targets: &[IssueRef],
+    required: &[OpName],
+    written_targets: WrittenTargets,
+    verified: &mut VerifiedUpdate,
+) -> Result<(Vec<IssueRef>, State, Option<Accepted>), Failure> {
+    match written_targets {
+        WrittenTargets::Built(resolved) => {
+            let after = IssueRef::from_uids(&resolved);
+            let st = match (verified.reloaded.take(), verified.written.take()) {
+                (Some(st), _) => st,
+                (None, Some(written)) => {
+                    view_written_selecting(ctx.ws, written, |_| {
+                        Ok::<_, Failure>(((), resolved.clone()))
+                    })?
+                    .0
+                }
+                (None, None) => {
+                    view_selecting(ctx.ws, |_| Ok::<_, Failure>(((), resolved.clone())))?.0
+                }
+            };
+            Ok((after, st, None))
+        }
+        WrittenTargets::Recognized(accepted) => {
+            let events = accepted.as_ref().map_or(&[][..], Accepted::events);
+            let (after, st) = coordinated_view(
+                ctx.ws,
+                CoordinatedOrigin::Recognized,
+                &[],
+                events,
+                targets,
+                AnswerPolicy::Update(required),
+                |_, _| Vec::new(),
+            )?;
+            Ok((after, st, accepted))
+        }
+    }
+}
+
 struct VerifiedUpdate {
     reloaded: Option<State>,
     written: Option<State>,
     warning: Option<String>,
-    superseded: HashSet<EventId>,
+    superseded: HashMap<EventId, SupersededBy>,
     disputed: HashSet<(EventId, Field)>,
+}
+
+fn verify_coordinated_state(
+    st: &State,
+    after: &[IssueRef],
+    accepted: Option<&Accepted>,
+    status: Option<&str>,
+    superseded: &mut HashMap<EventId, SupersededBy>,
+    disputed: &mut HashSet<(EventId, Field)>,
+) -> Result<(), Failure> {
+    if let Some(accepted) = accepted {
+        for event in accepted.events() {
+            if event.op == OpName::Close
+                && let Some(issue) = st.issue(event.issue)
+                && let Some(by) = classify_superseded(issue.hydrated()?, event.id)
+            {
+                superseded.insert(event.issue, by);
+            }
+        }
+    }
+    if status.is_some() {
+        for target in after {
+            if let Ok(issue) = target.resolve(st)
+                && !superseded.contains_key(&issue.uid())
+                && st.disputed(issue, Field::Status)
+            {
+                disputed.insert((issue.uid(), Field::Status));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn publish_written(
@@ -237,7 +287,7 @@ fn publish_written(
             reloaded: None,
             written: wrote.written.take(),
             warning: None,
-            superseded: HashSet::new(),
+            superseded: HashMap::new(),
             disputed: HashSet::new(),
         });
     }
@@ -277,9 +327,8 @@ fn publish_written(
 fn append_verify_notes(
     st: &State,
     after: &[IssueRef],
-    superseded: &HashSet<EventId>,
+    superseded: &HashMap<EventId, SupersededBy>,
     disputed: &HashSet<(EventId, Field)>,
-    superseded_text: &str,
     notes: &mut Vec<String>,
 ) {
     let mut noted = HashSet::new();
@@ -289,10 +338,11 @@ fn append_verify_notes(
             if !noted.insert(uid) {
                 continue;
             }
-            if superseded.contains(&uid) {
+            if let Some(&by) = superseded.get(&uid) {
                 notes.push(format!(
-                    "! {}: {superseded_text} (see `bead show`, under stale)",
-                    issue.key()
+                    "! {}: {} (see `bead show`, under stale)",
+                    issue.key(),
+                    by.message(OpName::Close)
                 ));
             } else if disputed.contains(&(uid, Field::Status)) {
                 notes.push(format!(
@@ -330,8 +380,7 @@ struct Answer<'a> {
     kind: UpdateKind,
     show_blocked: BlockedNotes,
     notes: Vec<String>,
-    superseded: &'a HashSet<EventId>,
-    superseded_text: &'a str,
+    superseded: &'a HashMap<EventId, SupersededBy>,
     warning: Option<&'a str>,
 }
 
@@ -354,8 +403,8 @@ fn answer(st: &State, targets: &[IssueRef], mut options: Answer<'_>) -> Result<O
         }
         let superseded = options
             .superseded
-            .contains(&shown.detail.uid)
-            .then_some(options.superseded_text);
+            .get(&shown.detail.uid)
+            .map(|by| by.message(OpName::Close));
         Value::from(UpdatedItem {
             shown,
             unchanged,

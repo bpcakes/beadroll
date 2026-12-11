@@ -347,3 +347,97 @@ fn parent_child_cycle_error_reports_full_planned_witness() {
         assert!(ppath.iter().any(|p| p == node), "{ppath:?}");
     }
 }
+
+#[test]
+fn snapshot_includes_claim_history_and_reopen_reason_like_show() {
+    let sandbox = crate::sandbox();
+    let a = init_machine(&sandbox, "a");
+    let key = create(&a, &["Snapshot handoff parity"]);
+    a.bead(["claim", &key]).unwrap();
+    a.bead(["release", &key, "-r", "paused for spec"]).unwrap();
+    a.bead(["claim", &key]).unwrap();
+    a.bead(["close", &key, "-r", "first pass"]).unwrap();
+    a.bead(["reopen", &key, "-r", "failed verification"])
+        .unwrap();
+
+    let shown = a.show(&key);
+    let snap = a.bead(["snapshot"]).unwrap();
+    let snap_issue = snap["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"].as_str() == Some(key.as_str()))
+        .expect("issue in snapshot");
+    assert_eq!(snap_issue["claim_history"], shown["claim_history"]);
+    assert_eq!(snap_issue["reopen_reason"], shown["reopen_reason"]);
+}
+
+#[test]
+fn offline_release_surfaces_handoff_reason_in_show_and_context() {
+    let sandbox = crate::sandbox();
+    let a = init_machine(&sandbox, "a");
+    let key = create(&a, &["Offline handoff"]);
+    a.bead(["claim", &key, "--offline"]).unwrap();
+    a.bead(["release", &key, "--offline", "-r", "waiting for review"])
+        .unwrap();
+    a.bead(["sync"]).unwrap();
+
+    let shown = a.show(&key);
+    let history = shown["claim_history"]
+        .as_array()
+        .expect("offline release should appear in claim_history");
+    assert_eq!(history.len(), 1, "{history:?}");
+    assert_eq!(history[0]["mode"].as_str(), Some("offline"));
+    assert_eq!(history[0]["how"].as_str(), Some("release"));
+    assert_eq!(history[0]["reason"].as_str(), Some("waiting for review"));
+
+    let human_show = a.run(["show", &key]);
+    human_show.assert_ok();
+    assert!(
+        human_show.stdout.contains("waiting for review") && human_show.stdout.contains("offline"),
+        "{}",
+        human_show.stdout
+    );
+
+    let ctx_json = a.bead(["context", &key]).unwrap();
+    assert_eq!(
+        ctx_json["issue"]["claim_history"][0]["reason"].as_str(),
+        Some("waiting for review")
+    );
+    let human_ctx = a.run(["context", &key]);
+    human_ctx.assert_ok();
+    assert!(
+        human_ctx.stdout.contains("waiting for review"),
+        "{}",
+        human_ctx.stdout
+    );
+}
+
+#[test]
+fn truncated_claim_history_hint_names_runnable_show_command() {
+    let sandbox = crate::sandbox();
+    let a = init_machine(&sandbox, "a");
+    let key = create(&a, &["Many claims"]);
+    for step in 1..=6 {
+        a.bead(["claim", &key]).unwrap();
+        a.bead(["release", &key, "-r", &format!("handoff {step}")])
+            .unwrap();
+    }
+
+    let human = a.run(["show", &key]);
+    human.assert_ok();
+    let expected_hint = format!("`bead show {key} --json`");
+    assert!(
+        human.stdout.contains(&expected_hint),
+        "truncation hint must suggest runnable command {expected_hint}: {}",
+        human.stdout
+    );
+
+    let full = a.run(["show", &key, "--json"]);
+    full.assert_ok();
+    let parsed = parse_json(&full.stdout).unwrap();
+    assert_eq!(
+        parsed[0]["claim_history"].as_array().map(<[_]>::len),
+        Some(6)
+    );
+}

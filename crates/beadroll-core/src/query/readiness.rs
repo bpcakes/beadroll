@@ -10,6 +10,7 @@ use super::blocking;
 pub struct Readiness<'a> {
     state: &'a State,
     held: Vec<bool>,
+    reached: Vec<bool>,
 }
 
 impl Readiness<'_> {
@@ -17,6 +18,13 @@ impl Readiness<'_> {
         match self.state.issues.get_index_of(&issue.uid()) {
             Some(at) => self.held.get(at).copied().unwrap_or(false),
             None => self.state.is_blocked(issue),
+        }
+    }
+
+    pub(super) fn passes_blocker_to_children(&self, issue: &Issue) -> bool {
+        match self.state.issues.get_index_of(&issue.uid()) {
+            Some(at) => self.reached.get(at).copied().unwrap_or(false),
+            None => false,
         }
     }
 }
@@ -76,7 +84,11 @@ impl State {
                     })
             })
             .collect();
-        Readiness { state: self, held }
+        Readiness {
+            state: self,
+            held,
+            reached,
+        }
     }
 
     pub fn is_blocked(&self, issue: &Issue) -> bool {
@@ -97,7 +109,7 @@ impl State {
         false
     }
 
-    fn holds_directly(&self, issue: &Issue) -> bool {
+    pub(super) fn holds_directly(&self, issue: &Issue) -> bool {
         (issue.deps().keys()).any(|edge| {
             blocking(edge.kind())
                 && self

@@ -4,7 +4,9 @@ use beadroll_core::event::{Field, status};
 use beadroll_core::id::EventId;
 use beadroll_core::json::{self, Format, Int, Value};
 use beadroll_core::op::IntegerField;
-use beadroll_core::state::{EndedClaim, HydratedIssue, Issue, ReopenNote};
+use beadroll_core::state::{
+    ClaimEnding, EndedClaim, HydratedIssue, Issue, ReleasedOffline, ReopenNote,
+};
 use beadroll_core::text::str_of;
 use beadroll_core::view::{Detail, Merged, icon};
 use beadroll_store::{merged_into_default, view_selecting};
@@ -31,17 +33,105 @@ pub(crate) struct ShowArgs {
     pub(crate) fields: Vec<OsString>,
 }
 
+pub(crate) enum HistoryItem {
+    Confirmed(EndedClaim),
+    Offline(ReleasedOffline),
+}
+
+impl HistoryItem {
+    fn sort_key(&self) -> (EventId, EventId) {
+        match self {
+            HistoryItem::Confirmed(ended) => (ended.ending, ended.claim.id),
+            HistoryItem::Offline(released) => (released.ending, released.claim.id),
+        }
+    }
+
+    fn owner(&self) -> &str {
+        match self {
+            HistoryItem::Confirmed(ended) => &ended.claim.owner,
+            HistoryItem::Offline(released) => &released.claim.owner,
+        }
+    }
+
+    fn how(&self) -> ClaimEnding {
+        match self {
+            HistoryItem::Confirmed(ended) => ended.how,
+            HistoryItem::Offline(_) => ClaimEnding::Release,
+        }
+    }
+
+    fn ended_by(&self) -> &str {
+        match self {
+            HistoryItem::Confirmed(ended) => &ended.ended_by,
+            HistoryItem::Offline(released) => &released.ended_by,
+        }
+    }
+
+    fn ended(&self) -> String {
+        match self {
+            HistoryItem::Confirmed(ended) => ended.ended(),
+            HistoryItem::Offline(released) => released.ended(),
+        }
+    }
+
+    fn where_(&self) -> Option<&Value> {
+        match self {
+            HistoryItem::Confirmed(ended) => ended.claim.where_.as_deref(),
+            HistoryItem::Offline(released) => released.claim.where_.as_deref(),
+        }
+    }
+
+    fn reason(&self) -> Option<&str> {
+        match self {
+            HistoryItem::Confirmed(ended) => ended.reason.as_deref(),
+            HistoryItem::Offline(released) => released.reason.as_deref(),
+        }
+    }
+
+    fn mode_note(&self) -> &'static str {
+        match self {
+            HistoryItem::Confirmed(_) => "",
+            HistoryItem::Offline(_) => ", offline",
+        }
+    }
+}
+
+impl From<HistoryItem> for Value {
+    fn from(item: HistoryItem) -> Value {
+        match item {
+            HistoryItem::Confirmed(ended) => Value::from(ended),
+            HistoryItem::Offline(released) => Value::from(released),
+        }
+    }
+}
+
 pub(crate) struct ShownItem {
     pub(crate) detail: Detail,
-    pub(crate) claim_history: Vec<EndedClaim>,
+    pub(crate) claim_history: Vec<HistoryItem>,
     pub(crate) reopen_reason: Option<ReopenNote>,
 }
 
 impl ShownItem {
     pub(crate) fn from_hydrated(detail: Detail, issue: HydratedIssue<'_>) -> ShownItem {
+        let mut claim_history: Vec<HistoryItem> = issue
+            .claim_history()
+            .iter()
+            .cloned()
+            .map(HistoryItem::Confirmed)
+            .chain(
+                issue
+                    .released_offline()
+                    .iter()
+                    .cloned()
+                    .map(HistoryItem::Offline),
+            )
+            .collect();
+        if !issue.released_offline().is_empty() {
+            claim_history.sort_by_key(HistoryItem::sort_key);
+        }
         ShownItem {
             detail,
-            claim_history: issue.claim_history().to_vec(),
+            claim_history,
             reopen_reason: issue.reopen_reason().cloned(),
         }
     }
@@ -170,24 +260,28 @@ fn handoffs(shown: &ShownItem) -> Vec<Line> {
     if skip > 0 {
         lines.push(Line::toned(
             Tone::Dim,
-            format!("  ({skip} earlier claim(s) omitted; `bead show --json` lists all)"),
+            format!(
+                "  ({skip} earlier claim(s) omitted; `bead show {} --json` lists all)",
+                shown.detail.id
+            ),
         ));
     }
     for ended in shown.claim_history.iter().skip(skip) {
         let when = head(&ended.ended(), 16);
         let branch = ended
-            .claim
-            .where_
-            .as_deref()
+            .where_()
             .and_then(|place| place.get("branch"))
             .filter(|b| b.truthy())
             .map(|b| format!(" on {}", str_of(b)))
             .unwrap_or_default();
+        let mode = ended.mode_note();
         let header = format!(
-            "prior claim: {} ({} by {} at {when}{branch})",
-            ended.claim.owner, ended.how, ended.ended_by
+            "prior claim: {} ({} by {} at {when}{branch}{mode})",
+            ended.owner(),
+            ended.how(),
+            ended.ended_by()
         );
-        match &ended.reason {
+        match ended.reason() {
             Some(reason) if !reason.is_empty() => {
                 lines.extend(written(INDENT, &format!("{header}:"), reason));
             }

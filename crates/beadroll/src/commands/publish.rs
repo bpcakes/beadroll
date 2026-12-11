@@ -1,15 +1,87 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 
 use beadroll_core::event::Field;
 use beadroll_core::id::EventId;
-use beadroll_core::state::State;
+use beadroll_core::op::OpName;
+use beadroll_core::state::{ClaimEnding, HydratedIssue, State, Target};
 use beadroll_store::{Workspace, view_selecting};
 use beadroll_sync::{
     ExchangeOutcome, NetworkMode, destination, publish_exchange_at, publish_exchange_to,
 };
 
 use super::Failure;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SupersededBy {
+    OtherOwnerTakeover,
+    SameOwnerTakeover,
+    Close,
+    Release,
+    Reopen,
+    Delete,
+    Ended,
+}
+
+impl SupersededBy {
+    pub(crate) fn message(self, op: OpName) -> String {
+        let verb = op.as_str();
+        match self {
+            SupersededBy::OtherOwnerTakeover => format!(
+                "another owner took over before this {verb} reached the remote; it is ignored"
+            ),
+            SupersededBy::SameOwnerTakeover => format!(
+                "the claim was taken over before this {verb} reached the remote; it is ignored"
+            ),
+            SupersededBy::Close => format!(
+                "the claim was already closed before this {verb} reached the remote; it is ignored"
+            ),
+            SupersededBy::Release => format!(
+                "the claim was already released before this {verb} reached the remote; it is ignored"
+            ),
+            SupersededBy::Reopen => format!(
+                "the issue was reopened before this {verb} reached the remote; it is ignored"
+            ),
+            SupersededBy::Delete => format!(
+                "the issue was deleted before this {verb} reached the remote; it is ignored"
+            ),
+            SupersededBy::Ended => {
+                format!("the claim ended before this {verb} reached the remote; it is ignored")
+            }
+        }
+    }
+}
+
+pub(crate) fn classify_superseded(
+    hydrated: HydratedIssue<'_>,
+    emitted: EventId,
+) -> Option<SupersededBy> {
+    let stale = hydrated
+        .stale()
+        .iter()
+        .find(|stale| stale.event == emitted)?;
+    let claim_id = stale.claim.as_ref().and_then(Target::id);
+    let ended = claim_id.and_then(|id| {
+        hydrated
+            .claim_history()
+            .iter()
+            .rev()
+            .find(|ended| ended.claim.id == id)
+    });
+    Some(match ended {
+        Some(ended) => match ended.how {
+            ClaimEnding::Takeover if ended.ended_by != ended.claim.owner => {
+                SupersededBy::OtherOwnerTakeover
+            }
+            ClaimEnding::Takeover => SupersededBy::SameOwnerTakeover,
+            ClaimEnding::Close => SupersededBy::Close,
+            ClaimEnding::Release => SupersededBy::Release,
+            ClaimEnding::Reopen => SupersededBy::Reopen,
+            ClaimEnding::Delete => SupersededBy::Delete,
+        },
+        None => SupersededBy::Ended,
+    })
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TrackedEmit {
@@ -39,7 +111,7 @@ pub(crate) struct VerifiedPublish<T> {
     pub(crate) held: Option<T>,
     pub(crate) outcome: ExchangeOutcome,
     pub(crate) reloaded: Option<State>,
-    pub(crate) superseded: HashSet<EventId>,
+    pub(crate) superseded: HashMap<EventId, SupersededBy>,
     pub(crate) disputed: HashSet<(EventId, Field)>,
 }
 
@@ -118,7 +190,7 @@ pub(crate) fn publish_and_verify<T: HeldState>(
         Published::Exchanged { outcome } => (None, outcome),
     };
     if !outcome.merged_remote() {
-        let mut superseded = HashSet::new();
+        let mut superseded = HashMap::new();
         let has_work =
             !spec.tracked.is_empty() || !spec.check_disputed.is_empty() || !spec.hydrate.is_empty();
         let mut need_local_check = held.is_none() && has_work;
@@ -131,8 +203,8 @@ pub(crate) fn publish_and_verify<T: HeldState>(
                         };
                         match issue.hydrated() {
                             Ok(hydrated) => {
-                                if hydrated.is_stale(entry.emitted) {
-                                    superseded.insert(entry.issue);
+                                if let Some(by) = classify_superseded(hydrated, entry.emitted) {
+                                    superseded.insert(entry.issue, by);
                                 }
                             }
                             Err(_) if !local.is_done(issue) => {
@@ -182,17 +254,17 @@ fn reload_and_verify<T>(
     let (st, ()) = after_releasing(held, || {
         view_selecting(ws, |_| Ok::<_, Failure>(((), need.clone())))
     })?;
-    let mut superseded = HashSet::new();
+    let mut superseded = HashMap::new();
     for entry in &spec.tracked {
         if let Some(issue) = st.issue(entry.issue)
-            && issue.hydrated()?.is_stale(entry.emitted)
+            && let Some(by) = classify_superseded(issue.hydrated()?, entry.emitted)
         {
-            superseded.insert(entry.issue);
+            superseded.insert(entry.issue, by);
         }
     }
     let mut disputed = HashSet::new();
     for check in &spec.check_disputed {
-        if !superseded.contains(&check.issue)
+        if !superseded.contains_key(&check.issue)
             && let Some(issue) = st.issue(check.issue)
             && st.disputed(issue, check.field)
         {

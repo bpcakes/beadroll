@@ -15,6 +15,12 @@ pub(super) enum ClaimIntent {
     Plain,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CoordinatedSync {
+    None,
+    Synced,
+}
+
 pub(super) enum WrittenTargets {
     Built(Vec<EventId>),
     Recognized(Option<Accepted>),
@@ -28,6 +34,7 @@ pub(super) struct WrittenUpdate {
     pub(super) written: Option<State>,
     pub(super) notes: Vec<String>,
     pub(super) check_held: bool,
+    pub(super) coordinated: CoordinatedSync,
 }
 
 pub(super) fn write_update(
@@ -86,6 +93,11 @@ pub(super) fn write_update(
             notes.push(format!("claim is {}", claim_note(Mode::Offline)));
         }
         let check_held = done.mode != Mode::Offline && status != Some(status::CLOSED);
+        let coordinated = if done.mode == Mode::Offline {
+            CoordinatedSync::None
+        } else {
+            CoordinatedSync::Synced
+        };
         let (ended, targets) = match done.origin {
             CoordinatedOrigin::Built => (ended, WrittenTargets::Built(resolved)),
             CoordinatedOrigin::Recognized => {
@@ -102,6 +114,7 @@ pub(super) fn write_update(
             written: None,
             notes,
             check_held,
+            coordinated,
         });
     }
     let (done, written) = writing_state(ctx.ws, ctx.actor, |tx| {
@@ -116,5 +129,6 @@ pub(super) fn write_update(
         written,
         notes: Vec::new(),
         check_held: false,
+        coordinated: CoordinatedSync::None,
     })
 }

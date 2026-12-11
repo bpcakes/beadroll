@@ -496,10 +496,26 @@ fn conflicts_and_resolve_list_and_settle_concurrent_field_and_status_disputes() 
         .iter()
         .find(|alt| alt["value"].as_str() == Some("Title from A"))
         .expect("alt A");
+    let other = title_alts
+        .iter()
+        .find(|alt| alt["value"].as_str() != Some("Title from A"))
+        .expect("alt B");
     let event_id = pick_a["event"].as_str().unwrap();
+    let other_id = other["event"].as_str().unwrap();
     let suffix = &event_id[event_id.len() - 12..];
+    let suffix_rejected = a.run([
+        "resolve", &key, "--field", "title", "--take", suffix, "--json",
+    ]);
+    assert_eq!(code(&suffix_rejected), "VALIDATION");
+    let unique_len = event_id
+        .bytes()
+        .zip(other_id.bytes())
+        .position(|(a, b)| a != b)
+        .expect("distinct event ids")
+        + 1;
+    let prefix = &event_id[..unique_len];
     let resolved_title = a
-        .bead(["resolve", &key, "--field", "title", "--take", suffix])
+        .bead(["resolve", &key, "--field", "title", "--take", prefix])
         .unwrap();
     assert_eq!(resolved_title["title"].as_str(), Some("Title from A"));
 

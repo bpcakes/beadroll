@@ -388,7 +388,12 @@ fn schema_claim_declares_context_projection_variant() {
         .iter()
         .filter_map(Json::as_str)
         .collect();
-    assert_eq!(default_fields, beadroll_core::view::Detail::FIELD_NAMES);
+    let expected_default_fields: Vec<&str> = beadroll_core::view::Detail::FIELD_NAMES
+        .iter()
+        .copied()
+        .chain(["claim_history", "reopen_reason"])
+        .collect();
+    assert_eq!(default_fields, expected_default_fields);
 
     let variants = target["variants"].as_array().expect("claim variants");
     assert_eq!(variants.len(), 1, "{target:?}");

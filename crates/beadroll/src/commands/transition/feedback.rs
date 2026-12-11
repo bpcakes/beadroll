@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use beadroll_core::event::Field;
 use beadroll_core::id::EventId;
@@ -9,15 +9,17 @@ use beadroll_core::view::Brief;
 use beadroll_store::view_outline;
 
 use super::WrittenTransition;
+use super::render::RowState;
+use crate::commands::publish::SupersededBy;
 use crate::commands::{Context, Failure, Line};
 
 const UNBLOCKED_NAMED: usize = 5;
 
 pub(super) fn excluded_from(
-    superseded: &HashSet<EventId>,
+    superseded: &HashMap<EventId, SupersededBy>,
     disputed: &HashSet<(EventId, Field)>,
 ) -> HashSet<EventId> {
-    let mut excluded = superseded.clone();
+    let mut excluded: HashSet<EventId> = superseded.keys().copied().collect();
     for &(uid, field) in disputed {
         if field == Field::Status {
             excluded.insert(uid);
@@ -61,17 +63,19 @@ pub(super) fn apply_close_feedback(
         return;
     };
     let survived = |uid: EventId| {
-        !excluded.contains(&uid) && st.issue(uid).is_some_and(|issue| st.is_done(issue))
+        before.closes(uid)
+            && !excluded.contains(&uid)
+            && st.issue(uid).is_some_and(|issue| st.is_done(issue))
     };
     let Some(last_pos) = written
         .plan
         .issues
         .iter()
         .copied()
-        .zip(&written.unchanged)
+        .zip(&written.rows)
         .enumerate()
         .rev()
-        .find_map(|(pos, (uid, &was_unchanged))| (!was_unchanged && survived(uid)).then_some(pos))
+        .find_map(|(pos, (uid, &row))| (row == RowState::Changed && survived(uid)).then_some(pos))
     else {
         return;
     };
@@ -82,6 +86,14 @@ pub(super) fn apply_close_feedback(
         .filter(|&uid| survived(uid))
         .collect();
     if kept_closed.is_empty() {
+        return;
+    }
+    if !before.has_candidates()
+        && st
+            .ancestor_epics_of(&kept_closed)
+            .into_iter()
+            .all(|epic| kept_closed.contains(&epic.uid()) || st.is_done(epic))
+    {
         return;
     }
     let readiness = st.readiness();

@@ -6,7 +6,7 @@ use crate::json::{Object, Value};
 
 use super::{
     Comment, DepTags, EndedClaim, HydratedState, Issue, LostClaim, MissingTexts, Registers,
-    ReopenNote, Stale, is_text,
+    ReleasedOffline, ReopenNote, Stale, is_text,
 };
 
 /// ```compile_fail,E0624
@@ -69,6 +69,10 @@ impl<'a> HydratedIssue<'a> {
 
     pub fn claim_history(self) -> &'a [EndedClaim] {
         self.0.claim_history()
+    }
+
+    pub fn released_offline(self) -> &'a [ReleasedOffline] {
+        self.0.released_offline()
     }
 
     pub fn reopen_reason(self) -> Option<&'a ReopenNote> {

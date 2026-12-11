@@ -362,6 +362,16 @@ fn write_status(
     issue
         .reg
         .with_status_mut(|tags| write_entry(k, tags, stamp, entry, supersede));
+    let notes_before = issue.reopen_notes.len();
+    issue.reopen_notes.retain(|event, _| {
+        issue
+            .reg
+            .status()
+            .is_some_and(|tags| tags.contains_key(event))
+    });
+    if issue.reopen_notes.len() != notes_before {
+        issue.texts_changed();
+    }
     issue.stamps.wrote(Field::ClosedAt, Field::Status);
     issue.stamps.wrote(Field::CloseReason, Field::Status);
 }

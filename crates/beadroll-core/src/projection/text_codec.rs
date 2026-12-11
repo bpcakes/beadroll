@@ -8,7 +8,7 @@ use crate::json::Object;
 use crate::query::split;
 use crate::state::{
     Comment, DepTags, EndedClaim, Issue, LostClaim, Meta, Provisional, Register, Registers,
-    ReopenNote, Stale, Stored, TextPlace, Texts, ValueField, is_text,
+    ReleasedOffline, ReopenNote, Stale, Stored, TextPlace, Texts, ValueField, is_text,
 };
 
 static NO_MEMBERS: std::sync::LazyLock<Object> = std::sync::LazyLock::new(Object::new);
@@ -126,7 +126,10 @@ fn write_history(w: &mut Writer, issue: &Issue) {
     }
     w.count(issue.released_offline.len());
     for offline in &issue.released_offline {
-        write_offline(w, offline);
+        write_offline(w, &offline.claim);
+        w.id(offline.ending);
+        w.name(&offline.ended_by);
+        w.optional_text(offline.reason.as_deref());
     }
     w.count(issue.lost_claims.len());
     for lost in &issue.lost_claims {
@@ -151,7 +154,7 @@ fn write_history(w: &mut Writer, issue: &Issue) {
 
 struct History {
     ended: Vec<EndedClaim>,
-    released: Vec<Provisional>,
+    released: Vec<ReleasedOffline>,
     lost: Vec<LostClaim>,
     stale: Vec<Stale>,
     reopen_notes: BTreeMap<EventId, ReopenNote>,
@@ -170,7 +173,12 @@ fn read_history(r: &mut Reader<'_>) -> Result<History, Unreadable> {
     }
     let mut released = Vec::new();
     for _ in 0..r.count()? {
-        released.push(read_offline(r)?);
+        released.push(ReleasedOffline {
+            claim: read_offline(r)?,
+            ending: r.id()?,
+            ended_by: r.name()?,
+            reason: r.optional_text()?,
+        });
     }
     let mut lost = Vec::new();
     for _ in 0..r.count()? {

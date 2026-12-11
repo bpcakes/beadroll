@@ -1,3 +1,4 @@
+mod concurrent_edge_cases;
 mod races;
 
 use beadroll_test_support::{Json, Machine, json_ids};
