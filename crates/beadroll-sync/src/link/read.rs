@@ -88,12 +88,32 @@ impl Link<'_> {
     }
 
     fn mismatched_root(&self, tip: &str) -> Result<Option<String>, Error> {
+        self.mismatched_root_bounded(tip, MAX_TREE_RAW_BYTES)
+    }
+
+    pub(super) fn mismatched_root_bounded(
+        &self,
+        tip: &str,
+        max_tree_bytes: usize,
+    ) -> Result<Option<String>, Error> {
         let root = format!("{tip}:");
         let name = self.run(&[OsStr::new("rev-parse"), "--verify".as_ref(), root.as_ref()])?;
         if !name.success() {
             return Ok(None);
         }
         let oid = name.stdout_text();
+        let check_args = [OsStr::new("cat-file"), OsStr::new("--batch-check")];
+        let checked = self.run_input(&check_args, format!("{oid}\n").into_bytes())?;
+        if !checked.success() {
+            return Ok(None);
+        }
+        match parse_batch_header(&checked.stdout_text(), &oid) {
+            BatchHeader::Known { size, .. } if size.is_none_or(|n| n > max_tree_bytes as u64) => {
+                return Err(self.remote_tree_too_large(tip));
+            }
+            BatchHeader::Known { .. } => {}
+            BatchHeader::Other => return Ok(None),
+        }
         let tree = self.run(&[OsStr::new("cat-file"), "tree".as_ref(), oid.as_ref()])?;
         if !tree.success() {
             return Ok(None);
@@ -286,23 +306,14 @@ impl Link<'_> {
                     .map_err(WalkError::Read)?,
             ));
         }
-        let header = checked.stdout_text();
-        let fields: Vec<&str> = header.split(' ').collect();
-        let [oid, kind, size_text] = fields.as_slice() else {
-            return self.read_object(tip, sha).map_err(WalkError::Read);
+        let (kind, size) = match parse_batch_header(&checked.stdout_text(), sha) {
+            BatchHeader::Known { kind, size } => (kind, size),
+            BatchHeader::Other => return self.read_object(tip, sha).map_err(WalkError::Read),
         };
-        if *oid != sha
-            || !matches!(*kind, "blob" | "tree" | "commit" | "tag")
-            || size_text.is_empty()
-            || !size_text.bytes().all(|b| b.is_ascii_digit())
-        {
-            return self.read_object(tip, sha).map_err(WalkError::Read);
-        }
-        let size = size_text.parse::<u64>().ok();
         if max_bytes.is_some_and(|limit| size.is_none_or(|n| n > limit as u64)) {
             return Err(WalkError::TooLarge);
         }
-        let read_args = [OsStr::new("cat-file"), OsStr::new(kind), sha.as_ref()];
+        let read_args = [OsStr::new("cat-file"), OsStr::new(&kind), sha.as_ref()];
         let raw = self.run(&read_args).map_err(WalkError::Read)?;
         if !raw.success() {
             return Err(WalkError::Read(
@@ -312,7 +323,7 @@ impl Link<'_> {
         }
         Ok(Object {
             oid: sha.to_owned(),
-            kind: (*kind).to_owned(),
+            kind,
             data: raw.stdout,
         })
     }
@@ -428,6 +439,29 @@ impl Link<'_> {
         }
         let current = format!("{tip}^{{tree}}");
         self.git(&[OsStr::new("rev-parse"), current.as_ref()], None)
+    }
+}
+
+enum BatchHeader {
+    Known { kind: String, size: Option<u64> },
+    Other,
+}
+
+fn parse_batch_header(header: &str, sha: &str) -> BatchHeader {
+    let fields: Vec<&str> = header.split(' ').collect();
+    let [oid, kind, size_text] = fields.as_slice() else {
+        return BatchHeader::Other;
+    };
+    if *oid != sha
+        || !matches!(*kind, "blob" | "tree" | "commit" | "tag")
+        || size_text.is_empty()
+        || !size_text.bytes().all(|b| b.is_ascii_digit())
+    {
+        return BatchHeader::Other;
+    }
+    BatchHeader::Known {
+        kind: (*kind).to_owned(),
+        size: size_text.parse::<u64>().ok(),
     }
 }
 

@@ -307,8 +307,149 @@ fn matching_records_share_the_listed_legacy_path() {
     assert_eq!(evidence.len(), wanted.len());
     for record in evidence.values() {
         assert!(std::ptr::eq(
-            record.own_path.unwrap(),
+            record.own_segment_path.unwrap(),
             files[0].path.as_str()
         ));
     }
+}
+
+fn plant_extra_claim(
+    sandbox: &Sandbox,
+    base_tip: &str,
+    own: &str,
+    claims_listing: &str,
+    extra_name: &str,
+    extra_blob: &str,
+) -> String {
+    let raw_rows = format!("{claims_listing}\n100644 blob {extra_blob}\t{extra_name}\n");
+    let mut lines: Vec<&str> = raw_rows.lines().collect();
+    lines.sort_by_key(|line| line.split_once('\t').map(|(_, name)| name).unwrap_or(""));
+    let claim_rows = lines.join("\n") + "\n";
+    let claims_tree = sandbox.origin_plumbing(&["mktree"], Some(claim_rows.as_bytes()));
+    let seg_blob = sandbox.origin_plumbing(
+        &[
+            "rev-parse",
+            &format!("{base_tip}:events/{own}/000001.jsonl"),
+        ],
+        None,
+    );
+    let machine_tree = sandbox.origin_plumbing(
+        &["mktree"],
+        Some(
+            format!("100644 blob {seg_blob}\t000001.jsonl\n040000 tree {claims_tree}\tclaims\n")
+                .as_bytes(),
+        ),
+    );
+    let events_tree = sandbox.origin_plumbing(
+        &["mktree"],
+        Some(format!("040000 tree {machine_tree}\t{own}\n").as_bytes()),
+    );
+    let manifest =
+        sandbox.origin_plumbing(&["rev-parse", &format!("{base_tip}:manifest.json")], None);
+    let root_tree = sandbox.origin_plumbing(
+        &["mktree"],
+        Some(
+            format!("040000 tree {events_tree}\tevents\n100644 blob {manifest}\tmanifest.json\n")
+                .as_bytes(),
+        ),
+    );
+    let next_tip = sandbox.origin_plumbing(
+        &["commit-tree", &root_tree, "-p", base_tip, "-m", extra_name],
+        None,
+    );
+    sandbox.origin_plumbing(
+        &["update-ref", "refs/beads/journal", &next_tip, base_tip],
+        None,
+    );
+    next_tip
+}
+
+#[test]
+fn identical_legacy_attempt_duplicate_in_canonical_claims_allows_publish_while_conflict_blocks() {
+    let sandbox = Sandbox::new(built_bead());
+    let a = Machine::new(&sandbox, "a");
+    a.bead(["init", "--prefix", "ex"]);
+    let key = a.bead(["create", "canonical"]).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    a.bead(["claim", &key]);
+    a.bead(["sync"]);
+
+    let own = a.replica_id();
+    let tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let claims_listing =
+        sandbox.origin_plumbing(&["ls-tree", &format!("{tip}:events/{own}/claims")], None);
+    let (claim_meta, claim_file) = claims_listing
+        .lines()
+        .next()
+        .and_then(|line| line.split_once('\t'))
+        .expect("a canonical claim entry");
+    let claim_blob = claim_meta
+        .split_whitespace()
+        .nth(2)
+        .expect("a claim blob oid");
+    let claim_id = claim_file.strip_suffix(".json").expect("a .json stem");
+
+    // 1. A byte-identical duplicate under a legacy filename in the same canonical claims/ dir
+    //    changes neither placement nor replay, so publishing a new edit succeeds.
+    let dup_tip = plant_extra_claim(
+        &sandbox,
+        &tip,
+        &own,
+        &claims_listing,
+        "LEGACY_COPY.json",
+        claim_blob,
+    );
+    let created = a.bead(["create", "after-identical-legacy-copy"]).unwrap();
+    assert!(
+        created.get("unpublished").is_none(),
+        "identical legacy attempt copy must not block publication: {created:?}"
+    );
+    let published_tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    assert_ne!(published_tip, dup_tip);
+
+    // 2. A conflicting payload for the same claim ID under a legacy filename still blocks publish.
+    let conflicting = Event::new(claim_id, "claim")
+        .replica(&own)
+        .data(json!({"mode": "offline", "conflict": true}))
+        .json();
+    let conflict_blob = sandbox.origin_plumbing(
+        &["hash-object", "-w", "--stdin"],
+        Some(format!("{}\n", json_line(&conflicting)).as_bytes()),
+    );
+    let conflict_tip = plant_extra_claim(
+        &sandbox,
+        &published_tip,
+        &own,
+        &claims_listing,
+        "LEGACY_CONFLICT.json",
+        &conflict_blob,
+    );
+    let ws = machine_workspace(&sandbox, &a, "");
+    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin())).unwrap();
+    let err = with_lock_deferred(&ws, |_, deferred| -> Result<(), Error> {
+        let fetched = link.fetch()?;
+        let merged = link.merge_from(fetched.as_deref(), deferred)?;
+        let projection = merged.state.as_ref().map(Sourced::projection);
+        link.check_legacy_predecessors(
+            fetched.as_deref().unwrap(),
+            &[],
+            None,
+            projection,
+            Some(deferred),
+        )
+    })
+    .unwrap_err();
+    assert_eq!(err.code().as_str(), "REMOTE_DAMAGED", "{err}");
+    let message = err.to_string();
+    assert!(
+        message.contains(&format!("events/{own}/claims/LEGACY_CONFLICT.json")),
+        "{message}"
+    );
+    assert!(message.contains(claim_id), "{message}");
+    assert_eq!(
+        sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
+        conflict_tip
+    );
 }

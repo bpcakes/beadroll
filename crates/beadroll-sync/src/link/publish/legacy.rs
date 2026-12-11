@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use beadroll_core::id::EventId;
 use beadroll_core::journal::{Journal, LegacyDigester, LegacyRecordKind, LegacyRecordMatch};
 use beadroll_core::json::Value;
+use beadroll_core::op::Op;
 use beadroll_core::projection::Projection;
 use beadroll_core::published::JournalKind;
 use beadroll_core::text::repr_str;
@@ -24,9 +25,24 @@ struct ScannedBlob {
     by_writer: HashMap<String, Vec<EventId>>,
 }
 
+#[derive(Clone, Copy)]
+enum CanonicalRecord {
+    Placed { digest: [u64; 2] },
+    Other { digest: [u64; 2] },
+}
+
+impl CanonicalRecord {
+    fn digest(self) -> [u64; 2] {
+        match self {
+            Self::Placed { digest } | Self::Other { digest } => digest,
+        }
+    }
+}
+
 #[derive(Default)]
 struct DepEvidence<'a> {
-    own_path: Option<&'a str>,
+    own_segment_path: Option<&'a str>,
+    own_attempt_path: Option<&'a str>,
     invalid_path: Option<&'a str>,
     first_digest: Option<([u64; 2], &'a str)>,
     conflict_path: Option<&'a str>,
@@ -34,6 +50,17 @@ struct DepEvidence<'a> {
 }
 
 impl<'a> DepEvidence<'a> {
+    fn record_own(&mut self, kind: JournalKind, path: &'a str) {
+        match kind {
+            JournalKind::Segment => {
+                self.own_segment_path.get_or_insert(path);
+            }
+            JournalKind::Attempt => {
+                self.own_attempt_path.get_or_insert(path);
+            }
+        }
+    }
+
     fn record_digest(&mut self, digest: [u64; 2], path: &'a str) {
         match &self.first_digest {
             None => self.first_digest = Some((digest, path)),
@@ -46,26 +73,36 @@ impl<'a> DepEvidence<'a> {
 
     fn collect_required(
         &self,
-        canonical_digest: Option<[u64; 2]>,
+        canonical: Option<CanonicalRecord>,
         paths: &mut BTreeSet<&'a str>,
     ) -> bool {
         let mut found = false;
         if let Some(conflict) = &self.conflict_path {
             found = true;
-            if let Some(own) = &self.own_path {
+            if let Some(own) = &self.own_segment_path {
+                paths.insert(*own);
+            }
+            if let Some(own) = &self.own_attempt_path {
                 paths.insert(*own);
             }
             if let Some((_, first)) = &self.first_digest {
                 paths.insert(*first);
             }
             paths.insert(*conflict);
-        } else if let Some(own) = &self.own_path {
+        } else if let Some(own) = &self.own_segment_path {
             found = true;
             paths.insert(*own);
+        } else if let Some(own) = &self.own_attempt_path {
+            let identical_placed = matches!(canonical, Some(CanonicalRecord::Placed { digest })
+                if self.first_digest.is_some_and(|(legacy_digest, _)| legacy_digest == digest));
+            if !identical_placed {
+                found = true;
+                paths.insert(*own);
+            }
         } else if let Some(invalid) = &self.invalid_path {
             found = true;
             paths.insert(*invalid);
-        } else if let Some(canonical_digest) = canonical_digest
+        } else if let Some(canonical_digest) = canonical.map(CanonicalRecord::digest)
             && let Some((legacy_digest, path)) = &self.first_digest
             && *legacy_digest != canonical_digest
         {
@@ -82,7 +119,7 @@ impl<'a> DepEvidence<'a> {
 
 struct CanonicalHistory {
     wanted: BTreeSet<EventId>,
-    digests: HashMap<EventId, [u64; 2]>,
+    records: HashMap<EventId, CanonicalRecord>,
 }
 
 impl CanonicalHistory {
@@ -103,16 +140,29 @@ impl CanonicalHistory {
         }
         let settled = journal.settled_view();
         ids.extend(settled.unresolved_deps());
-        let mut digests = HashMap::new();
+        let mut records = HashMap::new();
         for record in settled.records() {
-            ids.insert(record.id());
-            digests
-                .entry(record.id())
-                .or_insert(record.content_digest());
+            let id = record.id();
+            ids.insert(id);
+            records.entry(id).or_insert_with(|| {
+                let placed = settled
+                    .event(id)
+                    .is_some_and(|event| !matches!(event.op(), Op::Invalid | Op::Quarantined))
+                    && !settled.quarantined().contains_key(&id);
+                if placed {
+                    CanonicalRecord::Placed {
+                        digest: record.content_digest(),
+                    }
+                } else {
+                    CanonicalRecord::Other {
+                        digest: record.content_digest(),
+                    }
+                }
+            });
         }
         Ok(Self {
             wanted: ids,
-            digests,
+            records,
         })
     }
 }
@@ -164,23 +214,23 @@ impl Link<'_> {
             (ids, None)
         } else {
             let history = CanonicalHistory::load(self.ws, &mut journal.journal, prepared_pending)?;
-            (Cow::Owned(history.wanted), Some(history.digests))
+            (Cow::Owned(history.wanted), Some(history.records))
         };
         let evidence = self.scan_legacy(tip, &legacy_files, &wanted, &digester, max_scan_bytes)?;
         if evidence.is_empty() {
             return Ok(());
         }
-        let digests = match canonical {
-            Some(digests) => digests,
+        let records = match canonical {
+            Some(records) => records,
             None => {
-                CanonicalHistory::load(self.ws, &mut journal.journal, prepared_pending)?.digests
+                CanonicalHistory::load(self.ws, &mut journal.journal, prepared_pending)?.records
             }
         };
         drop(journal);
         let mut required_ids = Vec::new();
         let mut legacy_paths = BTreeSet::new();
         for (id, item) in evidence {
-            if item.collect_required(digests.get(&id).copied(), &mut legacy_paths) {
+            if item.collect_required(records.get(&id).copied(), &mut legacy_paths) {
                 required_ids.push(id.to_string());
             }
         }
@@ -218,8 +268,7 @@ impl Link<'_> {
                         evidence
                             .entry(id)
                             .or_default()
-                            .own_path
-                            .get_or_insert(entry.path.as_str());
+                            .record_own(entry.kind, entry.path.as_str());
                     }
                 }
                 continue;
@@ -251,7 +300,7 @@ impl Link<'_> {
                     LegacyRecordKind::Valid { writer, digest } => {
                         dep.record_digest(digest, &entry.path);
                         if writer == entry.replica {
-                            dep.own_path.get_or_insert(entry.path.as_str());
+                            dep.record_own(entry.kind, entry.path.as_str());
                         } else {
                             cached.by_writer.entry(writer).or_default().push(id);
                         }
