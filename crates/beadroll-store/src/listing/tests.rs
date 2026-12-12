@@ -62,14 +62,19 @@ fn names_are_shared_until_added_removed_or_replaced() {
     assert_eq!(&*claims.files(&events).unwrap(), &[a.join("5.json")]);
 }
 
-#[test]
-fn a_stamp_follows_each_claims_directory_whatever_wrote_in_it() {
-    let home = tempfile::tempdir().unwrap();
-    let events = home.path().join("events");
+fn one_claims_directory(events: &Path) -> (PathBuf, PathBuf) {
     let (a, b) = (events.join("0000aa01/claims"), events.join("0000bb02"));
     std::fs::create_dir_all(&a).unwrap();
     std::fs::create_dir_all(&b).unwrap();
     std::fs::write(a.join("1.json"), b"one").unwrap();
+    (a, b)
+}
+
+#[test]
+fn a_stamp_follows_each_claims_directory_whatever_wrote_in_it() {
+    let home = tempfile::tempdir().unwrap();
+    let events = home.path().join("events");
+    let (a, b) = one_claims_directory(&events);
     let mut claims = Claims::default();
     assert!(claims.stamp().is_none(), "no listing yet");
     claims.files(&events).unwrap();
@@ -192,10 +197,7 @@ fn identities_are_kept_across_listings_but_for_what_bead_writes() {
 fn a_claims_directory_that_is_not_there_keeps_the_listing() {
     let home = tempfile::tempdir().unwrap();
     let events = home.path().join("events");
-    let (a, b) = (events.join("0000aa01/claims"), events.join("0000bb02"));
-    std::fs::create_dir_all(&a).unwrap();
-    std::fs::create_dir_all(&b).unwrap();
-    std::fs::write(a.join("1.json"), b"one").unwrap();
+    let (a, b) = one_claims_directory(&events);
     let mut claims = Claims::default();
     let first = claims.files(&events).unwrap();
     assert_eq!(&*first, &[a.join("1.json")]);

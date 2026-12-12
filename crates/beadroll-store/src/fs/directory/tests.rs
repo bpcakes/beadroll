@@ -1,6 +1,5 @@
 use std::ffi::OsStr;
 use std::os::unix::fs::PermissionsExt as _;
-use std::sync::Arc;
 
 use beadroll_core::json::{Object, Value};
 
@@ -73,15 +72,8 @@ fn caches_and_the_journal_memo_never_flush_their_directory() {
 }
 
 fn workspace(home: &Path, spec: &str) -> Workspace {
-    let settings = Arc::new(Settings::at_home(home, Some(spec)));
-    Workspace::new(
-        settings,
-        "store",
-        None,
-        None,
-        crate::Configuration::default(),
-    )
-    .unwrap()
+    let settings = Settings::at_home(home, Some(spec));
+    crate::testing::workspace(settings, "store")
 }
 
 fn event(n: i64) -> Value {
@@ -96,14 +88,7 @@ fn a_segment_is_flushed_into_its_directory_before_its_first_record() {
     let home = tempfile::tempdir().unwrap();
     let mut settings = Settings::at_home(home.path(), Some("dir-flush:.jsonl@always=sleep(0)"));
     settings.rotate_bytes = 1;
-    let ws = Workspace::new(
-        Arc::new(settings),
-        "store",
-        None,
-        None,
-        crate::Configuration::default(),
-    )
-    .unwrap();
+    let ws = crate::testing::workspace(settings, "store");
     append_events(&ws, writer_id("0000ab01"), [event(1)]).unwrap();
     assert_eq!(ws.settings.failpoints.hits("dir-flush:.jsonl"), 1);
     append_events(&ws, writer_id("0000ab01"), [event(2)]).unwrap();

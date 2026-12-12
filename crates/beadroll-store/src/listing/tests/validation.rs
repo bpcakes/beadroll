@@ -1,12 +1,10 @@
 use std::os::unix::fs::symlink;
-use std::sync::Arc;
 
-use beadroll_core::configuration::Configuration;
 use beadroll_test_support::events::{Event, id};
 use beadroll_test_support::json;
 
 use super::{Claims, DirectoryKey, aged};
-use crate::{Settings, Workspace, segment_files};
+use crate::{Settings, segment_files};
 
 #[test]
 fn case_conflicting_claims_directory_is_reported_unless_exact_claims_exists() {
@@ -30,25 +28,28 @@ fn case_conflicting_claims_directory_is_reported_unless_exact_claims_exists() {
     }
 }
 
+fn claim_bytes() -> Vec<u8> {
+    let claim = Event::new(&id(1), "claim")
+        .replica("0000aa01")
+        .data(json!({"mode": "offline", "generation": 1}))
+        .json();
+    crate::encode_events([claim]).unwrap()
+}
+
 #[test]
 fn misplaced_valid_attempts_fail_closed_with_safe_guidance() {
     let home = tempfile::tempdir().unwrap();
     let events = home.path().join("events");
     let claims_dir = events.join("0000aa01/claims");
     std::fs::create_dir_all(&claims_dir).unwrap();
-    let claim_id = id(1);
-    let attempt = [Event::new(&claim_id, "claim")
-        .replica("0000aa01")
-        .data(json!({"mode": "offline", "generation": 1}))
-        .json()];
-    let bytes = crate::encode_events(&attempt).unwrap();
+    let bytes = claim_bytes();
 
     std::fs::write(claims_dir.join("notes.json"), b"{\"note\": 1}\n").unwrap();
     let mut claims = Claims::default();
     assert!(claims.files(&events).unwrap().is_empty());
 
     for name in [
-        format!("{}.json", claim_id.to_ascii_uppercase()),
+        format!("{}.json", id(1).to_ascii_uppercase()),
         "restored.json".to_owned(),
     ] {
         let excluded = claims_dir.join(&name);
@@ -117,12 +118,7 @@ fn cached_claims_listing_rechecks_excluded_files_overwritten_in_place_and_symlin
     let events = home.path().join("events");
     let claims_dir = events.join("0000aa01/claims");
     std::fs::create_dir_all(&claims_dir).unwrap();
-    let claim_id = id(1);
-    let claim = [Event::new(&claim_id, "claim")
-        .replica("0000aa01")
-        .data(json!({"mode": "offline", "generation": 1}))
-        .json()];
-    let claim_bytes = crate::encode_events(&claim).unwrap();
+    let claim_bytes = claim_bytes();
 
     let notes = claims_dir.join("notes.json");
     std::fs::write(&notes, b"{\"note\": 1}\n").unwrap();
@@ -158,15 +154,7 @@ fn cached_claims_listing_rechecks_excluded_files_overwritten_in_place_and_symlin
 fn segment_and_claims_listings_reject_symlinked_journal_directories() {
     let home = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
-    let settings = Arc::new(Settings::at_home(home.path(), None));
-    let ws = Workspace::new(
-        settings,
-        "symlink-read",
-        None,
-        None,
-        Configuration::default(),
-    )
-    .unwrap();
+    let ws = crate::testing::workspace(Settings::at_home(home.path(), None), "symlink-read");
     std::fs::create_dir_all(&ws.dir).unwrap();
 
     symlink(outside.path(), &ws.events_dir).unwrap();
