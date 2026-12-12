@@ -14,6 +14,14 @@ fn warning(machine: &Machine) -> Option<String> {
 }
 
 #[track_caller]
+fn push_clears_warning(a: &Machine) {
+    let said = warning(a).expect("a warning");
+    assert!(said.contains("not on origin's default branch"), "{said}");
+    a.git(&["push", "-q", "origin", "HEAD:main"]);
+    assert_eq!(warning(a), None);
+}
+
+#[track_caller]
 fn assert_changed(machine: &Machine) {
     edit_tracked(machine, "where", Json::Bool(false));
     let said = warning(machine).expect("a warning");
@@ -44,10 +52,7 @@ fn info_and_prime_warn_about_a_tracked_file_the_others_do_not_see() {
         "{said}"
     );
     a.git(&["commit", "-q", "-m", "tracker"]);
-    let said = warning(&a).expect("a warning");
-    assert!(said.contains("not on origin's default branch"), "{said}");
-    a.git(&["push", "-q", "origin", "HEAD:main"]);
-    assert_eq!(warning(&a), None);
+    push_clears_warning(&a);
     assert!(!a.run(["prime"]).stdout.contains("Warning:"));
     assert_changed(&a);
 }
@@ -100,8 +105,5 @@ fn a_committed_file_missing_here_is_still_checked_against_the_default_branch() {
     a.git(&["add", ".beadroll.json"]);
     a.git(&["commit", "-q", "-m", "tracker"]);
     std::fs::remove_file(a.checkout().join(".beadroll.json")).expect("the tracked file");
-    let said = warning(&a).expect("a warning");
-    assert!(said.contains("not on origin's default branch"), "{said}");
-    a.git(&["push", "-q", "origin", "HEAD:main"]);
-    assert_eq!(warning(&a), None);
+    push_clears_warning(&a);
 }

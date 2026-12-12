@@ -19,6 +19,12 @@ fn cursor(machine: &Machine) -> (Vec<Json>, Json) {
     (frontier, cursor["at"].clone())
 }
 
+fn second_recap(second: &Run) -> Json {
+    let saw = parse_json(&second.assert_ok().stdout).unwrap();
+    assert_eq!(each(&saw, "op"), ["create", "comment"]);
+    saw
+}
+
 fn held(machine: &Machine, gate: &Gate) -> Run {
     machine
         .cmd(["recap", "--advance", "--json"])
@@ -136,9 +142,7 @@ fn two_recaps_at_once_lose_neither_ones_mark() {
         ["First answer"]
     );
     let second = second.expect("the first recap reached its save");
-    assert_eq!(second.returncode(), 0, "{}", second.stderr);
-    let saw = parse_json(&second.stdout).unwrap();
-    assert_eq!(each(&saw, "op"), ["create", "comment"]);
+    second_recap(&second);
     let (frontier, at) = cursor(&a);
     assert_eq!(frontier.len(), 2, "{frontier:?}");
     assert!(events(&recap(&a)).is_empty());
@@ -186,9 +190,7 @@ fn recaps_that_overlap_one_after_another_keep_one_frontier() {
     assert_eq!(each(&parse_json(&first.stdout).unwrap(), "op"), ["create"]);
     let (second, met) = second.expect("the first recap reached its save");
     assert!(met.is_some(), "the second recap reached its save");
-    assert_eq!(second.returncode(), 0, "{}", second.stderr);
-    let saw = parse_json(&second.stdout).unwrap();
-    assert_eq!(each(&saw, "op"), ["create", "comment"]);
+    let saw = second_recap(&second);
     let (frontier, _) = cursor(&a);
     assert_eq!(frontier.len(), 1, "{frontier:?}");
     assert_eq!(frontier[0], saw["workspaces"][0]["events"][1]["event"]);

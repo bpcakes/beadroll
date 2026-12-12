@@ -38,6 +38,24 @@ fn prime(machine: &Machine, thread: &str) -> Run {
     primed
 }
 
+fn new_session(machine: &Machine) -> Json {
+    on(machine, "new", &["prime"]).expect("a prime document")
+}
+
+#[track_caller]
+fn held_elsewhere(machine: &Machine, primed: &Run, key: &str, branch: &str) -> Json {
+    assert_eq!(line(&primed.stdout, MERGED), None, "{}", primed.stdout);
+    let document = new_session(machine);
+    let row = &document["held_by_other_threads"][0];
+    assert_eq!(row["id"].as_str(), Some(key));
+    assert_eq!(row["state"].as_str(), Some("confirmed"));
+    assert_eq!(row["branch"].as_str(), Some(branch));
+    let owner = row["owner"].as_str().unwrap();
+    assert!(owner.starts_with("codex:old@"), "{owner}");
+    assert!(document["prime"].as_str().unwrap().contains(HELD));
+    document
+}
+
 fn line<'t>(text: &'t str, start: &str) -> Option<&'t str> {
     text.lines().find_map(|line| line.strip_prefix(start))
 }
@@ -67,16 +85,11 @@ fn prime_names_what_other_threads_of_the_agent_hold_on_this_machine() {
     );
     let takeover = "continue it: bead takeover ID -r \"same task, new session\".";
     assert!(held.ends_with(takeover), "{held}");
-    assert_eq!(line(&primed.stdout, MERGED), None, "{}", primed.stdout);
-    let document = on(&a, "new", &["prime"]).unwrap();
-    let row = &document["held_by_other_threads"][0];
-    assert_eq!(row["id"].as_str(), Some(key.as_str()));
-    assert_eq!(row["state"].as_str(), Some("confirmed"));
-    assert_eq!(row["branch"].as_str(), Some("feat/earlier"));
-    assert_eq!(row["merged"].as_bool(), Some(false));
-    let owner = row["owner"].as_str().unwrap();
-    assert!(owner.starts_with("codex:old@"), "{owner}");
-    assert!(document["prime"].as_str().unwrap().contains(HELD));
+    let document = held_elsewhere(&a, &primed, &key, "feat/earlier");
+    assert_eq!(
+        document["held_by_other_threads"][0]["merged"].as_bool(),
+        Some(false)
+    );
     let own = prime(&a, "old");
     assert!(own.stdout.contains(&format!("1 held by you ({key})")));
     assert_eq!(line(&own.stdout, HELD), None, "{}", own.stdout);
@@ -108,7 +121,7 @@ fn prime_does_not_name_what_another_agent_or_another_machine_holds() {
         !held.contains(&theirs) && !held.contains(&elsewhere),
         "{held}"
     );
-    let document = on(&a, "new", &["prime"]).unwrap();
+    let document = new_session(&a);
     assert_eq!(ids(&document, "held_by_other_threads"), [mine.as_str()]);
     let claims = a.bead(["claims"]).unwrap();
     let rows = claims["claims"].as_array().unwrap();
@@ -163,7 +176,7 @@ fn an_offline_claim_of_another_thread_is_named_provisional() {
     let held = line(&primed.stdout, HELD).expect("a line for other threads");
     let wanted = format!("{key} (provisional, main, idle ");
     assert!(held.starts_with(&wanted), "{held}");
-    let document = on(&a, "new", &["prime"]).unwrap();
+    let document = new_session(&a);
     let state = &document["held_by_other_threads"][0]["state"];
     assert_eq!(state.as_str(), Some("provisional"));
 }
@@ -191,7 +204,7 @@ fn each_list_names_five_and_counts_the_rest() {
         "{held}"
     );
     assert_eq!(line(&primed.stdout, MERGED), None, "{}", primed.stdout);
-    let document = on(&a, "new", &["prime"]).unwrap();
+    let document = new_session(&a);
     let members: Vec<&String> = document.as_object().unwrap().keys().collect();
     let wanted = [
         "prime",
@@ -224,7 +237,7 @@ fn each_list_names_five_and_counts_the_rest() {
     assert_eq!(named(merged), 5, "{merged}");
     let rest = ", and 2 more (bead prime --json). Verify and close: ";
     assert!(merged.contains(rest), "{merged}");
-    let document = on(&a, "new", &["prime"]).unwrap();
+    let document = new_session(&a);
     assert_eq!(
         ids(&document, "held_by_other_threads"),
         Vec::<String>::new()

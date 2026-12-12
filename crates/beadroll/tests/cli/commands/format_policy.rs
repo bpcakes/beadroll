@@ -59,8 +59,8 @@ fn list_and_show_print_legacy_boolean_priorities_as_numbers() {
 #[test]
 fn unapplicable_events_travel_untouched_and_hold_nothing_up() {
     let sandbox = crate::sandbox();
-    let (a, b) = (Machine::new(&sandbox, "a"), Machine::new(&sandbox, "b"));
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let b = Machine::new(&sandbox, "b");
     let x = a.create("x");
     a.bead(["sync"]);
     b.bead(["sync"]);

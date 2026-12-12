@@ -1,9 +1,16 @@
-use beadroll_test_support::{Json, Machine, code, json, json_id, json_line, parse_json};
+use beadroll_test_support::{Json, Machine, Sandbox, code, json, json_id, json_line, parse_json};
 
 use super::{TwoMachines, first_child, offline_child, settle, sync_renames, two_machines_with};
 
-fn two_machines(sandbox: &beadroll_test_support::Sandbox) -> TwoMachines {
+fn two_machines(sandbox: &Sandbox) -> TwoMachines {
     two_machines_with(sandbox, crate::rust_only)
+}
+
+fn three_machines(sandbox: &Sandbox) -> (TwoMachines, Machine) {
+    (
+        two_machines(sandbox),
+        crate::rust_only(sandbox, "c").synced(),
+    )
 }
 
 fn keys(machine: &Machine) -> std::collections::BTreeMap<String, String> {
@@ -89,8 +96,7 @@ fn a_grandchild_follows_its_parent_that_followed() {
 #[test]
 fn a_child_follows_the_parent_its_writer_meant_among_renames() {
     let sandbox = crate::sandbox();
-    let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
-    let c = crate::rust_only(&sandbox, "c").synced();
+    let (TwoMachines { a, b, x, .. }, c) = three_machines(&sandbox);
     offline_child(&a, "on a", &x);
     offline_child(&b, "on b", &x);
     b.bead(["sync"]);
@@ -115,10 +121,7 @@ fn a_child_follows_the_parent_its_writer_meant_among_renames() {
 fn a_child_does_not_follow_a_rename_its_writer_saw_made() {
     let sandbox = crate::sandbox();
     let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
-    let (c, d) = (
-        crate::rust_only(&sandbox, "c"),
-        crate::rust_only(&sandbox, "d"),
-    );
+    let [c, d] = ["c", "d"].map(|name| crate::rust_only(&sandbox, name));
     let titled = |machine: &Machine, title: &str| keys(machine)[title].clone();
     a.bead(["create", "A", "--parent", &x]);
     let on_b = offline_child(&b, "B", &x);
@@ -163,8 +166,7 @@ fn a_grandchild_follows_its_parent_past_a_key_its_writer_saw_held_otherwise() {
 #[test]
 fn a_child_follows_a_parent_renamed_twice() {
     let sandbox = crate::sandbox();
-    let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
-    let c = crate::rust_only(&sandbox, "c").synced();
+    let (TwoMachines { a, b, x, .. }, c) = three_machines(&sandbox);
     offline_child(&c, "Z", &x);
     a.bead(["create", "H", "--parent", &x]);
     offline_child(&b, "B", &x);
@@ -208,8 +210,7 @@ fn stage_rename(a: &Machine, b: &Machine, c: &Machine, parent: &str) {
 #[test]
 fn a_sync_reports_a_key_renamed_again() {
     let sandbox = crate::sandbox();
-    let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
-    let c = crate::rust_only(&sandbox, "c").synced();
+    let (TwoMachines { a, b, x, .. }, c) = three_machines(&sandbox);
     stage_rename(&a, &b, &c, &x);
     b.bead(["sync"]);
     let had = keys(&b);
@@ -231,10 +232,7 @@ fn a_sync_reports_a_key_renamed_again() {
 fn a_sync_reports_a_key_held_again() {
     let sandbox = crate::sandbox();
     let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
-    let (c, d) = (
-        crate::rust_only(&sandbox, "c"),
-        crate::rust_only(&sandbox, "d"),
-    );
+    let [c, d] = ["c", "d"].map(|name| crate::rust_only(&sandbox, name));
     c.bead(["sync"]);
     d.bead(["sync"]);
     stage_rename(&a, &b, &c, &x);
@@ -305,9 +303,7 @@ fn a_child_follows_its_parent_after_a_peer_relays_it() {
     c.bead(["sync", "--remote", relay]);
     let fresh = keys(&c);
     let shown = assert_parent(&c, &fresh["C"], &fresh["P"]);
-    let texts: Vec<&str> = (shown["comments"].as_array().expect("its comments").iter())
-        .filter_map(|comment| comment["text"].as_str())
-        .collect();
+    let texts = crate::fixtures::comment_texts(&shown);
     assert_eq!(texts, ["relayed by an older peer"], "{shown:?}");
     for machine in [&a, &b, &c] {
         machine.bead(["sync"]);
@@ -346,8 +342,7 @@ fn issue_not_found_reports_unique_rename() {
 #[test]
 fn issue_not_found_reports_ambiguous_rename_candidates() {
     let sandbox = crate::sandbox();
-    let TwoMachines { a, b, y, .. } = two_machines(&sandbox);
-    let c = crate::rust_only(&sandbox, "c").synced();
+    let (TwoMachines { a, b, y, .. }, c) = three_machines(&sandbox);
 
     first_child(&a, "on a y", &y);
     let b_y1 = offline_child(&b, "on b y", &y);

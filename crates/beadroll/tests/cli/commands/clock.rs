@@ -34,9 +34,7 @@ fn work_written_offline_months_ago_still_merges() {
     here.bead(["sync"]);
     for machine in [&away, &here] {
         let shown = machine.show(&key);
-        let texts: Vec<&str> = (shown["comments"].as_array().expect("its comments").iter())
-            .filter_map(|comment| comment["text"].as_str())
-            .collect();
+        let texts = crate::fixtures::comment_texts(&shown);
         assert_eq!(texts, ["written months ago"], "{}", machine.name());
         let written = shown["comments"][0]["created_at"]
             .as_str()

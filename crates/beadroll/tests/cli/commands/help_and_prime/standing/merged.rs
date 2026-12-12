@@ -1,4 +1,7 @@
-use super::{HELD, MERGED, empty_commit, ids, line, machine, merge, on, prime, release, work};
+use super::{
+    HELD, MERGED, empty_commit, held_elsewhere, ids, line, machine, merge, new_session, on, prime,
+    release, work,
+};
 use beadroll_test_support::Machine;
 
 fn assert_unmerged(machine: &Machine) {
@@ -7,7 +10,7 @@ fn assert_unmerged(machine: &Machine) {
 }
 
 fn assert_merged_commit(machine: &Machine, key: &str, commit: &str) {
-    let document = on(machine, "new", &["prime"]).unwrap();
+    let document = new_session(machine);
     assert_eq!(ids(&document, "merged_not_closed"), [key]);
     let row = &document["merged_not_closed"][0];
     assert_eq!(row["commit"].as_str(), Some(commit));
@@ -35,7 +38,7 @@ fn prime_names_work_a_merge_commit_brought_into_the_default_branch() {
     let wanted =
         format!("{key} (chore/merged). Verify and close: bead close ID -r \"what was done\".");
     assert_eq!(merged, wanted);
-    let document = on(&a, "new", &["prime"]).unwrap();
+    let document = new_session(&a);
     let row = &document["merged_not_closed"][0];
     assert_eq!(row["id"].as_str(), Some(key.as_str()));
     assert_eq!(row["branch"].as_str(), Some("chore/merged"));
@@ -65,10 +68,11 @@ fn an_issue_held_by_another_thread_and_merged_is_named_once() {
         "{held}"
     );
     assert!(held.ends_with("take it over, verify, close."), "{held}");
-    assert_eq!(line(&primed.stdout, MERGED), None, "{}", primed.stdout);
-    let document = on(&a, "new", &["prime"]).unwrap();
-    let row = &document["held_by_other_threads"][0];
-    assert_eq!(row["merged"].as_bool(), Some(true));
+    let document = held_elsewhere(&a, &primed, &key, "fix/merged");
+    assert_eq!(
+        document["held_by_other_threads"][0]["merged"].as_bool(),
+        Some(true)
+    );
     assert_eq!(ids(&document, "merged_not_closed"), [key]);
 }
 
@@ -125,7 +129,7 @@ fn work_claimed_offline_and_released_after_a_commit_is_named() {
     empty_commit(a.checkout(), "the work");
     release(&a, "old", &key, "fix/offline");
     merge(&a, "fix/offline");
-    let document = on(&a, "new", &["prime"]).unwrap();
+    let document = new_session(&a);
     assert_eq!(ids(&document, "merged_not_closed"), [key]);
 }
 
@@ -161,7 +165,7 @@ fn a_branch_just_created_off_the_default_branch_is_never_called_merged() {
         merged.starts_with(&format!("{other} (other). ")),
         "{merged}"
     );
-    let document = on(&a, "new", &["prime"]).unwrap();
+    let document = new_session(&a);
     assert_eq!(ids(&document, "merged_not_closed"), [other]);
 }
 
@@ -186,7 +190,7 @@ fn an_issue_only_touched_from_a_branch_by_someone_who_never_held_it_is_not_calle
     let filed = a.create("filed from the branch");
     a.git(&["checkout", "-q", "main"]);
     merge(&a, "feat/work");
-    let document = on(&a, "new", &["prime"]).unwrap();
+    let document = new_session(&a);
     assert_eq!(ids(&document, "merged_not_closed"), [worked.as_str()]);
     for key in [&noted, &triaged, &held, &filed] {
         let shown = on(&a, "new", &["show", key]).unwrap();
@@ -207,13 +211,13 @@ fn an_issue_claimed_on_a_branch_stacked_on_a_merged_one_is_named_until_its_branc
     merge(&a, "base");
     let mut both = vec![base.clone(), stacked.clone()];
     both.sort();
-    let document = on(&a, "new", &["prime"]).unwrap();
+    let document = new_session(&a);
     assert_eq!(ids(&document, "merged_not_closed"), both);
     a.git(&["checkout", "-q", "stacked"]);
     empty_commit(a.checkout(), "its own work");
     on(&a, "new", &["comments", "add", &stacked, "started"]);
     a.git(&["checkout", "-q", "main"]);
-    let document = on(&a, "new", &["prime"]).unwrap();
+    let document = new_session(&a);
     assert_eq!(ids(&document, "merged_not_closed"), [base]);
 }
 
@@ -225,10 +229,10 @@ fn an_issue_claimed_at_a_default_branch_tip_a_merge_made_a_second_parent_is_name
     empty_commit(a.checkout(), "on main");
     a.git(&["checkout", "-q", "-b", "fresh", "main"]);
     on(&a, "new", &["claim", &key]);
-    let document = on(&a, "new", &["prime"]).unwrap();
+    let document = new_session(&a);
     assert_eq!(ids(&document, "merged_not_closed"), Vec::<String>::new());
     merge_as_second_parent(&a, "elsewhere");
-    let document = on(&a, "new", &["prime"]).unwrap();
+    let document = new_session(&a);
     assert_eq!(ids(&document, "merged_not_closed"), [key]);
 }
 
@@ -247,11 +251,11 @@ fn an_issue_last_worked_on_the_default_branch_is_not_called_merged() {
     a.git(&["merge", "-q", "--ff-only", "main"]);
     on(&a, "new", &["comments", "add", &on_twin, "the same commit"]);
     merge_as_second_parent(&a, "made elsewhere");
-    let document = on(&a, "new", &["prime"]).unwrap();
+    let document = new_session(&a);
     assert_eq!(ids(&document, "merged_not_closed"), [on_twin.as_str()]);
     a.git(&["checkout", "-q", "main"]);
     on(&a, "new", &["comments", "add", &on_twin, "not done yet"]);
-    let document = on(&a, "new", &["prime"]).unwrap();
+    let document = new_session(&a);
     assert_eq!(ids(&document, "merged_not_closed"), Vec::<String>::new());
 }
 
@@ -267,6 +271,6 @@ fn work_fast_forwarded_or_squashed_is_left_unsaid() {
     a.git(&["merge", "-q", "--ff-only", "forwarded"]);
     let primed = prime(&a, "new");
     assert_eq!(line(&primed.stdout, MERGED), None, "{}", primed.stdout);
-    let document = on(&a, "new", &["prime"]).unwrap();
+    let document = new_session(&a);
     assert_eq!(ids(&document, "merged_not_closed"), Vec::<String>::new());
 }
