@@ -1,20 +1,15 @@
-use std::ffi::OsStr;
 use std::os::unix::fs::PermissionsExt as _;
 
 use beadroll_core::json::{Object, Value};
 
 use super::*;
-use crate::failpoint::CrashHooks;
 use crate::fs::{
     FileMode, dir_entries, prepare_atomic, private_dirs, write_atomic, write_atomic_keyed,
     write_atomic_unflushed, write_cache_parts, write_cache_whole,
 };
+use crate::testing::failpoints;
 use crate::{Settings, Workspace, append_events, ensure_replica_id, layout, write_attempt_file};
 use beadroll_test_support::events::writer_id;
-
-fn failpoints(spec: &str) -> Failpoints {
-    Failpoints::from_env(Some(OsStr::new(spec)), CrashHooks::default()).unwrap()
-}
 
 fn eio_at(dir: &Path) -> Error {
     let eio = io::Error::from_raw_os_error(rustix::io::Errno::IO.raw_os_error());

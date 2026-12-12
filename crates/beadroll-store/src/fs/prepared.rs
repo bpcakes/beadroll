@@ -126,17 +126,21 @@ impl Drop for PreparedAtomic {
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsStr;
     use std::os::unix::fs::PermissionsExt as _;
 
     use super::*;
-    use crate::failpoint::CrashHooks;
+    use crate::testing::failpoints;
 
-    #[test]
-    fn preparation_keeps_the_old_target_until_installation_and_drop_discards_it() {
+    fn existing_file() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("file");
         std::fs::write(&target, b"old").unwrap();
+        (dir, target)
+    }
+
+    #[test]
+    fn preparation_keeps_the_old_target_until_installation_and_drop_discards_it() {
+        let (_dir, target) = existing_file();
         let prepared = prepare_atomic(&target, b"new", &Failpoints::none()).unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"old");
         assert_eq!(std::fs::read(&prepared.temporary).unwrap(), b"new");
@@ -157,16 +161,10 @@ mod tests {
 
     #[test]
     fn failed_installation_preserves_the_target_and_removes_the_temporary_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("file");
-        std::fs::write(&target, b"old").unwrap();
+        let (_dir, target) = existing_file();
         let prepared = prepare_atomic(&target, b"new", &Failpoints::none()).unwrap();
         let temporary = prepared.temporary.clone();
-        let faults = Failpoints::from_env(
-            Some(OsStr::new("atomic-write:file=errno(ENOSPC)")),
-            CrashHooks::default(),
-        )
-        .unwrap();
+        let faults = failpoints("atomic-write:file=errno(ENOSPC)");
         assert!(prepared.install(&faults).is_err());
         assert_eq!(faults.hits("atomic-write:file"), 1);
         assert_eq!(std::fs::read(target).unwrap(), b"old");
@@ -175,16 +173,9 @@ mod tests {
 
     #[test]
     fn durable_preparation_flushes_before_installation_and_caches_do_not() {
-        let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("file");
-        std::fs::write(&target, b"old").unwrap();
-        let faults = Failpoints::from_env(
-            Some(OsStr::new(
-                "atomic-flushed:file@always=sleep(0);atomic-write:file@always=sleep(0)",
-            )),
-            CrashHooks::default(),
-        )
-        .unwrap();
+        let (_dir, target) = existing_file();
+        let faults =
+            failpoints("atomic-flushed:file@always=sleep(0);atomic-write:file@always=sleep(0)");
         let prepared = prepare_atomic(&target, b"new", &faults).unwrap();
         assert_eq!(faults.hits("atomic-flushed:file"), 1);
         assert_eq!(faults.hits("atomic-write:file"), 0);
@@ -208,16 +199,8 @@ mod tests {
 
     #[test]
     fn failed_preparation_flush_preserves_the_target_and_discards_the_temporary() {
-        let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("file");
-        std::fs::write(&target, b"old").unwrap();
-        let faults = Failpoints::from_env(
-            Some(OsStr::new(
-                "atomic-flush:file=errno(ENOSPC);atomic-flushed:file=sleep(0)",
-            )),
-            CrashHooks::default(),
-        )
-        .unwrap();
+        let (_dir, target) = existing_file();
+        let faults = failpoints("atomic-flush:file=errno(ENOSPC);atomic-flushed:file=sleep(0)");
         let Err(error) = prepare_atomic(&target, b"new", &faults) else {
             panic!("the flush must fail");
         };

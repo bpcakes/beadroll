@@ -12,9 +12,11 @@ pub struct Gate {
 
 impl Gate {
     pub fn new(sandbox: &Sandbox, name: &str) -> Gate {
-        Gate {
-            path: sandbox.root().join(name),
-        }
+        Self::from_path(sandbox.root().join(name))
+    }
+
+    pub fn from_path(path: PathBuf) -> Gate {
+        Gate { path }
     }
 
     pub fn action(&self) -> String {
@@ -30,9 +32,18 @@ impl Gate {
     }
 
     pub fn meet<T>(&self, finished: &dyn Fn() -> bool, step: impl FnOnce() -> T) -> Option<T> {
+        self.meet_for(PATIENCE, finished, step)
+    }
+
+    pub fn meet_for<T>(
+        &self,
+        timeout: Duration,
+        finished: &dyn Fn() -> bool,
+        step: impl FnOnce() -> T,
+    ) -> Option<T> {
         let ready = self.ready();
         let _open = Open(self.with(".go"));
-        let deadline = Instant::now() + PATIENCE;
+        let deadline = Instant::now() + timeout;
         while !ready.exists() {
             if finished() || Instant::now() > deadline {
                 return None;
