@@ -1,7 +1,7 @@
 use std::sync::Barrier;
 
 use crate::commands::fixtures::set_stamps;
-use beadroll_test_support::{Json, Machine, Run, Sandbox, code, json_member, parse_json};
+use beadroll_test_support::{Json, Machine, Run, Sandbox, code, json_member, parse_json, pool_map};
 
 fn set_up(sandbox: &Sandbox) -> (Machine, String) {
     set_up_with(sandbox, Machine::new)
@@ -36,21 +36,9 @@ fn claim_of(run: &Run) -> Json {
 
 fn race(runs: &[(&Machine, &[&str])]) -> Vec<Run> {
     let start = Barrier::new(runs.len());
-    std::thread::scope(|scope| {
-        let threads: Vec<_> = runs
-            .iter()
-            .map(|&(machine, args)| {
-                let start = &start;
-                scope.spawn(move || {
-                    start.wait();
-                    machine.run(args)
-                })
-            })
-            .collect();
-        threads
-            .into_iter()
-            .map(|thread| thread.join().expect("a racing bead's thread"))
-            .collect()
+    pool_map(runs.len(), runs, |&(machine, args)| {
+        start.wait();
+        machine.run(args)
     })
 }
 
@@ -81,11 +69,16 @@ fn six_simultaneous_claims_have_one_winner() {
     assert_eq!(json_member(&settle(&machines, &key), "claim"), &winner);
 }
 
+fn synced_pair(sandbox: &Sandbox) -> (Machine, Machine, String) {
+    let (a, key) = set_up(sandbox);
+    let b = Machine::new(sandbox, "root-b").synced();
+    (a, b, key)
+}
+
 #[test]
 fn claim_racing_release_matches_accepted_outcome() {
     let sandbox = crate::sandbox();
-    let (a, key) = set_up(&sandbox);
-    let b = Machine::new(&sandbox, "root-b").synced();
+    let (a, b, key) = synced_pair(&sandbox);
     let claimed = a.bead(["claim", &key]).expect("the claimed issue");
     let first = json_member(&claimed[0], "claim");
     let generation = first["generation"].as_i64().expect("a generation");
@@ -109,11 +102,8 @@ fn claim_racing_release_matches_accepted_outcome() {
 #[test]
 fn two_takeovers_are_serial_and_generation_increases() {
     let sandbox = crate::sandbox();
-    let (a, key) = set_up(&sandbox);
-    let (b, c) = (
-        Machine::new(&sandbox, "root-b").synced(),
-        Machine::new(&sandbox, "root-c").synced(),
-    );
+    let (a, b, key) = synced_pair(&sandbox);
+    let c = Machine::new(&sandbox, "root-c").synced();
     a.bead(["claim", &key]);
     let takeover = ["takeover", key.as_str(), "--reason", "synthetic", "--json"];
     let results = race(&[(&b, &takeover), (&c, &takeover)]);
@@ -136,8 +126,7 @@ fn two_takeovers_are_serial_and_generation_increases() {
 #[test]
 fn takeover_racing_release_ends_at_new_owner() {
     let sandbox = crate::sandbox();
-    let (a, key) = set_up(&sandbox);
-    let b = Machine::new(&sandbox, "root-b").synced();
+    let (a, b, key) = synced_pair(&sandbox);
     a.bead(["claim", &key]);
     let raced = race(&[
         (&a, &["release", &key, "--json"]),
@@ -157,8 +146,7 @@ fn takeover_racing_release_ends_at_new_owner() {
 #[test]
 fn forced_close_tombstone_and_reopen_generation() {
     let sandbox = crate::sandbox();
-    let (a, key) = set_up(&sandbox);
-    let b = Machine::new(&sandbox, "root-b").synced();
+    let (a, b, key) = synced_pair(&sandbox);
     a.bead(["claim", &key]);
     b.bead(["sync"]);
     b.bead(["close", &key, "--force"]);
@@ -189,40 +177,44 @@ fn provisional_release_and_same_thread_online_upgrade() {
     assert!(issue.get("provisional_claims").is_none(), "{issue:?}");
 }
 
+fn claimed_by_owner(sandbox: &Sandbox) -> (Machine, String) {
+    let (a, key) = set_up(sandbox);
+    a.cmd(["claim", &key]).thread("owner-thread").json();
+    (a, key)
+}
+
+#[track_caller]
+fn assert_status_refused(a: &Machine, key: &str, status: &str) {
+    let update = ["update", key, "--status", status, "--json"];
+    let changed = a.cmd(update).thread("other-thread").run();
+    assert_eq!(
+        code(&changed),
+        "CLAIMED_BY_OTHER",
+        "{status}: {}",
+        changed.stdout
+    );
+}
+
 #[test]
 fn nonowner_cannot_bypass_close_guard_with_status_update() {
     let sandbox = crate::sandbox();
-    let (a, key) = set_up(&sandbox);
-    a.cmd(["claim", &key]).thread("owner-thread").json();
+    let (a, key) = claimed_by_owner(&sandbox);
     let close = a
         .cmd(["close", &key, "--json"])
         .thread("other-thread")
         .run();
     assert_eq!(code(&close), "CLAIMED_BY_OTHER");
-    let status = ["update", &key, "--status", "closed", "--json"];
-    let changed = a.cmd(status).thread("other-thread").run();
-    assert_eq!(
-        code(&changed),
-        "CLAIMED_BY_OTHER",
-        "update --status closed bypassed close ownership check and left claim live"
-    );
+    assert_status_refused(&a, &key, "closed");
     let shown = a.show(&key);
-    assert_ne!(
-        shown["status"],
-        beadroll_test_support::Json::from("closed"),
-        "{shown:?}"
-    );
+    assert_ne!(shown["status"], Json::from("closed"), "{shown:?}");
     assert!(shown.get("claim").is_some(), "{shown:?}");
 }
 
 #[test]
 fn claimed_issue_is_not_ready_after_nonowner_status_update() {
     let sandbox = crate::sandbox();
-    let (a, key) = set_up(&sandbox);
-    a.cmd(["claim", &key]).thread("owner-thread").json();
-    let status = ["update", &key, "--status", "open", "--json"];
-    let refused = a.cmd(status).thread("other-thread").run();
-    assert_eq!(code(&refused), "CLAIMED_BY_OTHER", "{}", refused.stdout);
+    let (a, key) = claimed_by_owner(&sandbox);
+    assert_status_refused(&a, &key, "open");
     assert!(
         !a.ready().contains(&key),
         "ready offers an issue that still has a confirmed owner"

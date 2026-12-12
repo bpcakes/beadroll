@@ -184,25 +184,27 @@ fn claim_summaries(machine: &Machine, key: &str) -> Vec<String> {
         .collect()
 }
 
+fn claim_from_other_thread(a: &Machine, key: &str) {
+    a.cmd(["claim", key])
+        .thread("other-thread")
+        .run()
+        .assert_ok();
+}
+
 #[test]
 fn a_takeover_records_its_reason_in_every_claim_it_writes() {
     let sandbox = crate::sandbox();
     let a = crate::rust_only(&sandbox, "own-a").initialized("ex");
     let (theirs, free) = (a.create("theirs"), a.create("free"));
-    let claimed = a.cmd(["claim", &theirs]).thread("other-thread").run();
-    assert_eq!(claimed.returncode(), 0, "{}", claimed.stderr);
+    claim_from_other_thread(&a, &theirs);
     let reason = "same task, new session";
     let took = a.run(["takeover", &theirs, &free, "-r", reason]);
-    assert_eq!(took.returncode(), 0, "{}", took.stderr);
-    let lines: Vec<&str> = took.stdout.lines().collect();
     assert_eq!(
-        lines,
+        took.assert_ok().stdout.lines().collect::<Vec<_>>(),
         [
             format!("Took over {theirs} (generation 2): {reason}"),
             format!("Took over {free} (generation 1): {reason}"),
-        ],
-        "{}",
-        took.stdout
+        ]
     );
     assert_eq!(
         claim_summaries(&a, &theirs),
@@ -221,13 +223,11 @@ fn a_takeover_of_an_issue_already_yours_says_so_rather_than_echo_its_reason() {
         a.bead(["init", "--prefix", "ex"]);
         let (mine, theirs, free) = (a.create("mine"), a.create("theirs"), a.create("free"));
         a.bead(["claim", &mine]);
-        let claimed = a.cmd(["claim", &theirs]).thread("other-thread").run();
-        assert_eq!(claimed.returncode(), 0, "{}", claimed.stderr);
+        claim_from_other_thread(a, &theirs);
         let reason = "same task, new session";
         let took = a.run(["takeover", &mine, &theirs, &free, "-r", reason]);
-        assert_eq!(took.returncode(), 0, "{}", took.stderr);
         assert_eq!(
-            took.stdout.lines().collect::<Vec<_>>(),
+            took.assert_ok().stdout.lines().collect::<Vec<_>>(),
             [
                 format!("Already yours: {mine} (generation 1)"),
                 format!("Took over {theirs} (generation 2): {reason}"),
@@ -317,8 +317,7 @@ const TAKEOVER_REASON: &str = "other-thread went quiet";
 fn other_thread_claim(sandbox: &Sandbox) -> (Machine, String) {
     let a = crate::rust_only(sandbox, "own-a").initialized("ex");
     let theirs = a.create("theirs");
-    let claimed = a.cmd(["claim", &theirs]).thread("other-thread").run();
-    assert_eq!(claimed.returncode(), 0, "{}", claimed.stderr);
+    claim_from_other_thread(&a, &theirs);
     (a, theirs)
 }
 
