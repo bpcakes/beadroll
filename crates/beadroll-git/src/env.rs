@@ -212,6 +212,19 @@ mod tests {
     }
 
     #[test]
+    fn helpers_share_their_environment_until_variables_change() {
+        let env = checkout(&[("KEY", "local")]);
+        let helper = env.with_dir("/repo".into()).with_tmp("/tmp".into());
+        assert!(std::ptr::eq(env.vars(), helper.vars()));
+
+        let mut vars = helper.vars().clone();
+        vars.insert("KEY".into(), "remote".into());
+        let changed = helper.with_vars(vars).unwrap();
+        assert_eq!(get(&changed, "KEY"), Some("remote"));
+        assert_eq!(get(&env, "KEY"), Some("local"));
+    }
+
+    #[test]
     fn the_sync_environment_is_built_as_link_builds_it() {
         let base = checkout(&[
             ("GIT_DIR", "/elsewhere"),

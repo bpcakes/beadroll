@@ -30,16 +30,16 @@ pub use format::{StoredFormat, stored_format};
 pub use hash::{local_remote_digest, remote_digest};
 pub use objects::{
     MAX_PEEL_OBJECT_BYTES, MAX_TAG_DEPTH, MAX_TREE_DEPTH, MAX_TREE_ENTRIES, MAX_TREE_PATH_BYTES,
-    MAX_TREE_RAW_BYTES, Object, Objects, REGULAR_BLOB, TreeEntry, TreeListing, WalkError,
-    batch_answers, commit_tree, is_object_name, list_tree_with_subtrees, peel_commit,
+    MAX_TREE_RAW_BYTES, Object, Objects, REGULAR_BLOB, ReadError, TreeEntry, TreeListing,
+    WalkError, batch_answers, commit_tree, is_object_name, list_tree_with_subtrees, peel_commit,
     peel_root_tree, root_tree, walk_tree_with_subtrees,
 };
 pub use path::{exists, realpath};
 pub use runner::{Ended, Env, Git, KillScope, Output};
-pub use session::NoAnswer;
+pub use session::BrokenSession;
 pub use tree::blob_tree_id;
 pub use url::{
     Redaction, SafeRemote, display_remote_text, is_local_path, normalize_remote,
     redact_urls_in_text, safe_display_remote, strip_text_bytes, without_password,
 };
-pub use writers::{Hasher, Refs, Trees};
+pub use writers::{Hasher, Refs, Trees, WriteError};

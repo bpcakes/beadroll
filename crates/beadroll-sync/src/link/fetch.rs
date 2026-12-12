@@ -24,7 +24,7 @@ impl Link<'_> {
         }
         self.helpers.before_fetch();
         self.prepare_repository()?;
-        self.helpers.objects.start();
+        let _ = self.helpers.objects.start();
         let mut attempt = 1;
         let (proc, mine) = loop {
             let mine = format!("{FETCH_REFS}{}-{}", std::process::id(), hex_token(8));
@@ -41,7 +41,7 @@ impl Link<'_> {
         };
         let nothing = !proc.success() && found_nothing(&proc.stderr);
         if proc.success() || nothing {
-            self.helpers.after_fetch(&self.env);
+            self.helpers.after_fetch();
         }
         if !proc.success() {
             return self.fetch_failed(&proc.stderr);

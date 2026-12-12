@@ -4,11 +4,10 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
 use beadroll_core::published::JournalPath;
-use beadroll_git::NoAnswer;
+use beadroll_git::WriteError;
 use beadroll_store::{FileKey, Memo, REMOTE_REF, claim_files, claim_keys, relative, segment_files};
 
 use super::Link;
-use super::helpers::TreeBatch;
 use crate::error::Error;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,9 +82,24 @@ impl Link<'_> {
     }
 
     fn hash_files(&mut self, paths: &[&Path]) -> Result<Vec<String>, Error> {
-        match self.helpers.hash(&self.env, paths) {
+        match self.helpers.hasher.hash(paths) {
             Ok(shas) => Ok(shas),
-            Err(NoAnswer) => {
+            Err(WriteError::Rejected) => paths
+                .iter()
+                .map(|path| {
+                    self.git(
+                        &[
+                            OsStr::new("hash-object"),
+                            "-w".as_ref(),
+                            "--no-filters".as_ref(),
+                            "--".as_ref(),
+                            path.as_os_str(),
+                        ],
+                        None,
+                    )
+                })
+                .collect(),
+            Err(WriteError::BrokenSession) => {
                 let mut input = Vec::new();
                 for path in paths {
                     input.extend_from_slice(path.as_os_str().as_bytes());
@@ -99,29 +113,30 @@ impl Link<'_> {
     }
 
     pub(super) fn blob_of(&mut self, data: Vec<u8>) -> Result<String, Error> {
-        match self.helpers.hash_data(&self.env, &data) {
+        match self.helpers.hasher.hash_data(&data) {
             Ok(sha) => Ok(sha),
-            Err(NoAnswer) => {
+            Err(WriteError::Rejected | WriteError::BrokenSession) => {
                 let args = ["hash-object", "-w", "--stdin"].map(OsStr::new);
                 self.git(&args, Some(data))
             }
         }
     }
 
-    pub(super) fn make_tree(
-        &self,
-        trees: &mut TreeBatch,
-        entries: String,
-    ) -> Result<String, Error> {
-        if let Ok(tree) = trees.make(entries.as_bytes()) {
-            return Ok(tree);
+    pub(super) fn make_tree(&mut self, entries: String) -> Result<String, Error> {
+        match self.helpers.trees.make(entries.as_bytes()) {
+            Ok(tree) => Ok(tree),
+            Err(WriteError::Rejected) => Err(Error::GitError("invalid mktree input".into())),
+            Err(WriteError::BrokenSession) => {
+                self.git(&[OsStr::new("mktree")], Some(entries.into_bytes()))
+            }
         }
-        self.git(&[OsStr::new("mktree")], Some(entries.into_bytes()))
     }
 
     pub(super) fn keep_fetched(&mut self, tip: &str, mine: &str) -> Result<(), Error> {
         if self
-            .transaction(&[
+            .helpers
+            .refs
+            .apply(&[
                 format!("update {REMOTE_REF} {tip}"),
                 format!("delete {mine}"),
             ])
@@ -134,13 +149,11 @@ impl Link<'_> {
         Ok(())
     }
 
-    pub(super) fn ready_refs(&mut self) {
-        self.helpers.ready_refs(&self.env);
-    }
-
     pub(super) fn keep_published(&mut self, commit: &str) {
         if self
-            .transaction(&[format!("update {REMOTE_REF} {commit}")])
+            .helpers
+            .refs
+            .apply(&[format!("update {REMOTE_REF} {commit}")])
             .is_ok()
         {
             return;
@@ -150,9 +163,5 @@ impl Link<'_> {
             REMOTE_REF.as_ref(),
             commit.as_ref(),
         ]);
-    }
-
-    fn transaction(&mut self, commands: &[String]) -> Result<(), NoAnswer> {
-        self.helpers.transaction(&self.env, commands)
     }
 }

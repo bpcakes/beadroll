@@ -4,7 +4,7 @@ mod walk;
 use crate::hash::hex;
 use crate::hash::object_id;
 use crate::runner::Env;
-use crate::session::{NoAnswer, Session};
+use crate::session::{BrokenSession, Process, Session};
 
 pub use walk::{
     MAX_TREE_DEPTH, MAX_TREE_ENTRIES, MAX_TREE_PATH_BYTES, MAX_TREE_RAW_BYTES, REGULAR_BLOB,
@@ -29,115 +29,102 @@ impl Object {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ReadError {
+    #[error("the git object is missing")]
+    Missing,
+    #[error("the object name is invalid or ambiguous")]
+    Rejected,
+    #[error("the git object reader could not start or gave an invalid reply")]
+    BrokenSession,
+}
+
 #[derive(Debug)]
 pub struct Objects {
-    env: Env,
-    session: Option<Session>,
+    session: Session,
 }
 
 impl Objects {
-    pub fn new(env: &Env) -> Objects {
-        Objects {
-            env: env.clone(),
-            session: None,
+    pub fn new(env: &Env) -> Self {
+        Self {
+            session: Session::new(env, &["cat-file", "--batch-command"]),
         }
     }
 
-    pub fn start(&mut self) {
-        if self.session.is_none() {
-            self.session = Session::start(&self.env, ["cat-file", "--batch-command"]).ok();
-        }
+    pub fn start(&mut self) -> Result<(), BrokenSession> {
+        self.session.start()
     }
 
     pub fn stop(&mut self) {
-        self.session = None;
+        self.session.stop();
     }
 
-    pub fn name(&mut self, name: &str) -> Result<String, NoAnswer> {
-        self.ask("info", name).map(|object| object.oid)
+    pub fn name(&mut self, name: &str) -> Result<String, ReadError> {
+        self.ask("info", name, |_, header| Ok(header.oid.to_owned()))
     }
 
-    pub fn get(&mut self, name: &str) -> Result<Object, NoAnswer> {
-        self.ask("contents", name)
+    pub fn get(&mut self, name: &str) -> Result<Object, ReadError> {
+        self.ask("contents", name, contents)
     }
 
     pub fn get_bounded(
         &mut self,
         name: &str,
         max_bytes: usize,
-    ) -> Result<Object, WalkError<NoAnswer>> {
-        if name.is_empty() || name.contains(['\n', '\r']) {
-            return Err(WalkError::Read(NoAnswer));
-        }
-        let session = match &mut self.session {
-            Some(session) => session,
-            slot @ None => slot.insert(
-                Session::start(&self.env, ["cat-file", "--batch-command"])
-                    .map_err(WalkError::Read)?,
-            ),
-        };
-        match ask_bounded(session, "contents", name, Some(max_bytes)) {
-            Ok(Some(object)) => Ok(object),
-            Ok(None) => Err(WalkError::Read(NoAnswer)),
-            Err(error) => {
-                self.session = None;
-                Err(error)
+    ) -> Result<Object, WalkError<ReadError>> {
+        let object = self
+            .ask("contents", name, |process, header| {
+                if header.size.is_none_or(|size| size > max_bytes as u64) {
+                    return Ok(None);
+                }
+                contents(process, header).map(Some)
+            })
+            .map_err(WalkError::Read)?;
+        match object {
+            Some(object) => Ok(object),
+            None => {
+                // The rejected body is still in the pipe.
+                self.stop();
+                Err(WalkError::TooLarge)
             }
         }
     }
 
-    fn ask(&mut self, command: &str, name: &str) -> Result<Object, NoAnswer> {
-        if name.is_empty() || name.contains(['\n', '\r']) {
-            return Err(NoAnswer);
+    fn ask<T>(
+        &mut self,
+        command: &str,
+        name: &str,
+        read: impl FnOnce(&mut Process, Header<'_>) -> Result<T, BrokenSession>,
+    ) -> Result<T, ReadError> {
+        if name.is_empty() || name.contains(['\n', '\r', '\0']) {
+            return Err(ReadError::Rejected);
         }
-        let session = match &mut self.session {
-            Some(session) => session,
-            slot @ None => slot.insert(Session::start(&self.env, ["cat-file", "--batch-command"])?),
-        };
-        match ask_bounded(session, command, name, None) {
-            Ok(Some(object)) => Ok(object),
-            Ok(None) => Err(NoAnswer),
-            Err(_) => {
-                self.session = None;
-                Err(NoAnswer)
-            }
-        }
+        self.session
+            .request(|process| {
+                process.send(format!("{command} {name}\n").as_bytes())?;
+                let line = process.line()?;
+                let header = std::str::from_utf8(&line).map_err(|_| BrokenSession)?;
+                match header.strip_prefix(name) {
+                    Some(" missing") => return Ok(Err(ReadError::Missing)),
+                    Some(" ambiguous") => return Ok(Err(ReadError::Rejected)),
+                    _ => {}
+                }
+                read(process, header_fields(header).ok_or(BrokenSession)?).map(Ok)
+            })
+            .map_err(|BrokenSession| ReadError::BrokenSession)?
     }
 }
 
-fn ask_bounded(
-    session: &mut Session,
-    command: &str,
-    name: &str,
-    max_bytes: Option<usize>,
-) -> Result<Option<Object>, WalkError<NoAnswer>> {
-    session
-        .send(format!("{command} {name}\n").as_bytes())
-        .map_err(WalkError::Read)?;
-    let header = String::from_utf8(session.line().map_err(WalkError::Read)?)
-        .map_err(|_| WalkError::Read(NoAnswer))?;
-    if let Some(said) = header.strip_prefix(name)
-        && matches!(said, " missing" | " ambiguous")
-    {
-        return Ok(None);
+fn contents(process: &mut Process, header: Header<'_>) -> Result<Object, BrokenSession> {
+    let data = process.exact(header.size.ok_or(BrokenSession)?)?;
+    if process.exact(1)? != b"\n" {
+        return Err(BrokenSession);
     }
-    let header = header_fields(&header).ok_or(WalkError::Read(NoAnswer))?;
-    let mut data = Vec::new();
-    if command == "contents" {
-        if max_bytes.is_some_and(|limit| header.size.is_none_or(|size| size > limit as u64)) {
-            return Err(WalkError::TooLarge);
-        }
-        let len = header.size.ok_or(WalkError::Read(NoAnswer))?;
-        data = session.exact(len).map_err(WalkError::Read)?;
-        if session.exact(1).map_err(WalkError::Read)? != b"\n" {
-            return Err(WalkError::Read(NoAnswer));
-        }
-    }
-    Ok(Some(Object {
+    Ok(Object {
         oid: header.oid.to_owned(),
         kind: header.kind.to_owned(),
         data,
-    }))
+    })
 }
 
 struct Header<'a> {
@@ -267,7 +254,7 @@ pub(crate) fn root_tree_bounded(
     objects: &mut Objects,
     tip: &str,
     max_bytes: usize,
-) -> Result<Object, WalkError<NoAnswer>> {
+) -> Result<Object, WalkError<ReadError>> {
     root_tree_with_limits(objects, tip, MAX_PEEL_OBJECT_BYTES, max_bytes)
 }
 
@@ -276,7 +263,7 @@ pub(crate) fn root_tree_with_limits(
     tip: &str,
     max_peel_bytes: usize,
     max_tree_bytes: usize,
-) -> Result<Object, WalkError<NoAnswer>> {
+) -> Result<Object, WalkError<ReadError>> {
     let commit = peel_commit_with_limit(tip, max_peel_bytes, |oid, limit| {
         objects.get_bounded(oid, limit)
     })?;
@@ -297,7 +284,7 @@ pub(crate) fn root_tree_with_limits(
     Ok(tree)
 }
 
-pub fn root_tree(objects: &mut Objects, tip: &str) -> Result<Object, WalkError<NoAnswer>> {
+pub fn root_tree(objects: &mut Objects, tip: &str) -> Result<Object, WalkError<ReadError>> {
     root_tree_bounded(objects, tip, MAX_TREE_RAW_BYTES)
 }
 

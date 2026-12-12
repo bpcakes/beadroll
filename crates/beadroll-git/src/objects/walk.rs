@@ -9,7 +9,7 @@ use parse::{ParseBudget, ParsedTree, is_dir_mode, parse_tree};
 
 use super::{Object, Objects, root_tree_bounded};
 use crate::hash::hex;
-use crate::session::NoAnswer;
+use crate::objects::ReadError;
 
 pub const MAX_TREE_DEPTH: usize = 2048;
 pub const MAX_TREE_ENTRIES: usize = 524_288;
@@ -104,7 +104,7 @@ impl TreeWalkLimits {
 pub(super) fn list_tree(
     objects: &mut Objects,
     tip: &str,
-) -> Result<Vec<(Vec<u8>, String)>, WalkError<NoAnswer>> {
+) -> Result<Vec<(Vec<u8>, String)>, WalkError<ReadError>> {
     Ok(list_tree_with_subtrees(objects, tip)?
         .files
         .into_iter()
@@ -115,7 +115,7 @@ pub(super) fn list_tree(
 pub fn list_tree_with_subtrees(
     objects: &mut Objects,
     tip: &str,
-) -> Result<TreeListing, WalkError<NoAnswer>> {
+) -> Result<TreeListing, WalkError<ReadError>> {
     let root = root_tree_bounded(objects, tip, MAX_TREE_RAW_BYTES)?;
     walk_tree_with_subtrees(root, |oid, max_bytes| objects.get_bounded(oid, max_bytes))
 }

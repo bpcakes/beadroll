@@ -1,3 +1,4 @@
+mod session;
 mod walk;
 
 use super::*;
@@ -147,8 +148,11 @@ fn listings_trees_and_names_are_the_ones_git_gives() {
             (manifest.kind.as_str(), &manifest.data[..]),
             ("blob", &b"a\n"[..])
         );
-        assert_eq!(objects.get(&"2".repeat(commit.len())), Err(NoAnswer));
-        assert_eq!(objects.name("refs/beads/none"), Err(NoAnswer));
+        assert_eq!(
+            objects.get(&"2".repeat(commit.len())),
+            Err(ReadError::Missing)
+        );
+        assert_eq!(objects.name("refs/beads/none"), Err(ReadError::Missing));
         assert_eq!(objects.get(&commit).unwrap().oid, commit);
     }
 }

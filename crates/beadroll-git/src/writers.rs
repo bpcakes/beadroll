@@ -3,9 +3,23 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
 use crate::runner::Env;
-use crate::session::{NoAnswer, Session};
+use crate::session::{BrokenSession, Process, Session};
 
 const PATHS_AT_A_TIME: usize = 32;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum WriteError {
+    #[error("the git writer rejected the request before sending it")]
+    Rejected,
+    #[error("the git writer could not start or gave an invalid reply")]
+    BrokenSession,
+}
+
+impl From<BrokenSession> for WriteError {
+    fn from(_: BrokenSession) -> Self {
+        Self::BrokenSession
+    }
+}
 
 #[derive(Debug)]
 pub struct Hasher {
@@ -13,42 +27,61 @@ pub struct Hasher {
 }
 
 impl Hasher {
-    pub fn start(env: &Env) -> Result<Hasher, NoAnswer> {
-        let args = ["hash-object", "-w", "--no-filters", "--stdin-paths"];
-        Ok(Hasher {
-            session: Session::start(env, args)?,
-        })
+    pub fn new(env: &Env) -> Self {
+        Self {
+            session: Session::new(env, &["hash-object", "-w", "--no-filters", "--stdin-paths"]),
+        }
     }
 
-    pub fn hash(&mut self, paths: &[&Path]) -> Result<Vec<String>, NoAnswer> {
+    pub fn start(&mut self) -> Result<(), BrokenSession> {
+        self.session.start()
+    }
+
+    pub fn stop(&mut self) {
+        self.session.stop();
+    }
+
+    pub fn hash(&mut self, paths: &[&Path]) -> Result<Vec<String>, WriteError> {
         for path in paths {
             let bytes = path.as_os_str().as_bytes();
-            if bytes.is_empty() || bytes.contains(&b'\n') || bytes.starts_with(b"\"") {
-                return Err(NoAnswer);
+            if bytes.is_empty()
+                || bytes.contains(&b'\n')
+                || bytes.contains(&0)
+                || bytes.starts_with(b"\"")
+            {
+                return Err(WriteError::Rejected);
             }
         }
-        let mut names = Vec::with_capacity(paths.len());
-        for chunk in paths.chunks(PATHS_AT_A_TIME) {
-            let mut request = Vec::new();
-            for path in chunk {
-                request.extend_from_slice(path.as_os_str().as_bytes());
-                request.push(b'\n');
-            }
-            self.session.send(&request)?;
-            for _ in chunk {
-                names.push(read_object_name(&mut self.session)?);
-            }
+        if paths.is_empty() {
+            return Ok(Vec::new());
         }
-        Ok(names)
+        self.session
+            .request(|process| {
+                let mut names = Vec::with_capacity(paths.len());
+                for chunk in paths.chunks(PATHS_AT_A_TIME) {
+                    let mut request = Vec::new();
+                    for path in chunk {
+                        request.extend_from_slice(path.as_os_str().as_bytes());
+                        request.push(b'\n');
+                    }
+                    process.send(&request)?;
+                    for _ in chunk {
+                        names.push(read_object_name(process)?);
+                    }
+                }
+                Ok(names)
+            })
+            .map_err(Into::into)
     }
 
-    pub fn hash_data(&mut self, data: &[u8], tmp: &Path) -> Result<String, NoAnswer> {
-        let mut file = tempfile::NamedTempFile::new_in(tmp).map_err(|_| NoAnswer)?;
+    pub fn hash_data(&mut self, data: &[u8]) -> Result<String, WriteError> {
+        let mut file = tempfile::NamedTempFile::new_in(self.session.tmp())
+            .map_err(|_| WriteError::Rejected)?;
         file.write_all(data)
             .and_then(|()| file.flush())
-            .map_err(|_| NoAnswer)?;
+            .map_err(|_| WriteError::Rejected)?;
         let names = self.hash(&[file.path()])?;
-        names.into_iter().next().ok_or(NoAnswer)
+        names.into_iter().next().ok_or(WriteError::BrokenSession)
     }
 }
 
@@ -58,21 +91,33 @@ pub struct Trees {
 }
 
 impl Trees {
-    pub fn start(env: &Env) -> Result<Trees, NoAnswer> {
-        Ok(Trees {
-            session: Session::start(env, ["mktree", "--batch"])?,
-        })
+    pub fn new(env: &Env) -> Self {
+        Self {
+            session: Session::new(env, &["mktree", "--batch"]),
+        }
     }
 
-    pub fn make(&mut self, entries: &[u8]) -> Result<String, NoAnswer> {
+    pub fn start(&mut self) -> Result<(), BrokenSession> {
+        self.session.start()
+    }
+
+    pub fn stop(&mut self) {
+        self.session.stop();
+    }
+
+    pub fn make(&mut self, entries: &[u8]) -> Result<String, WriteError> {
         let blank = entries.starts_with(b"\n") || entries.windows(2).any(|w| w == b"\n\n");
-        if blank || !(entries.is_empty() || entries.ends_with(b"\n")) {
-            return Err(NoAnswer);
+        if blank || entries.contains(&0) || !(entries.is_empty() || entries.ends_with(b"\n")) {
+            return Err(WriteError::Rejected);
         }
         let mut request = entries.to_vec();
         request.push(b'\n');
-        self.session.send(&request)?;
-        read_object_name(&mut self.session)
+        self.session
+            .request(|process| {
+                process.send(&request)?;
+                read_object_name(process)
+            })
+            .map_err(Into::into)
     }
 }
 
@@ -82,43 +127,50 @@ pub struct Refs {
 }
 
 impl Refs {
-    pub fn start(env: &Env) -> Result<Refs, NoAnswer> {
-        Ok(Refs {
-            session: Session::start(env, ["update-ref", "--stdin"])?,
-        })
+    pub fn new(env: &Env) -> Self {
+        Self {
+            session: Session::new(env, &["update-ref", "--stdin"]),
+        }
     }
 
-    pub fn apply(&mut self, commands: &[String]) -> Result<(), NoAnswer> {
+    pub fn start(&mut self) -> Result<(), BrokenSession> {
+        self.session.start()
+    }
+
+    pub fn stop(&mut self) {
+        self.session.stop();
+    }
+
+    pub fn apply(&mut self, commands: &[String]) -> Result<(), WriteError> {
         let mut request = String::from("start\n");
         for command in commands {
-            if command.is_empty() || command.contains(['\n', '\r']) {
-                return Err(NoAnswer);
+            if command.is_empty() || command.contains(['\n', '\r', '\0']) {
+                return Err(WriteError::Rejected);
             }
             request.push_str(command);
             request.push('\n');
         }
         request.push_str("commit\n");
-        self.session.send(request.as_bytes())?;
-        for expected in [&b"start: ok"[..], b"commit: ok"] {
-            if self.session.line()? != expected {
-                self.session.poison();
-                return Err(NoAnswer);
-            }
-        }
-        Ok(())
+        self.session
+            .request(|process| {
+                process.send(request.as_bytes())?;
+                for expected in [&b"start: ok"[..], b"commit: ok"] {
+                    if process.line()? != expected {
+                        return Err(BrokenSession);
+                    }
+                }
+                Ok(())
+            })
+            .map_err(Into::into)
     }
 }
 
-fn read_object_name(session: &mut Session) -> Result<String, NoAnswer> {
-    let line = session.line()?;
-    if let Ok(name) = String::from_utf8(line)
-        && crate::objects::is_object_name(name.as_bytes())
-    {
-        Ok(name)
-    } else {
-        session.poison();
-        Err(NoAnswer)
+fn read_object_name(process: &mut Process) -> Result<String, BrokenSession> {
+    let line = process.line()?;
+    if !crate::objects::is_object_name(&line) {
+        return Err(BrokenSession);
     }
+    String::from_utf8(line).map_err(|_| BrokenSession)
 }
 
 #[cfg(test)]
@@ -129,8 +181,8 @@ mod tests {
         crate::testing::bare("sha1")
     }
 
-    fn echo_lines(env: &Env) -> Session {
-        Session::start(env, ["-c", "alias.echo-lines=!cat", "echo-lines"]).unwrap()
+    fn echo_lines(env: &Env) -> Process {
+        Process::start(env, ["-c", "alias.echo-lines=!cat", "echo-lines"]).unwrap()
     }
 
     #[test]
@@ -138,7 +190,7 @@ mod tests {
         let (dir, env) = repository();
         let file = dir.path().join("hello");
         std::fs::write(&file, b"hello\n").unwrap();
-        let mut hasher = Hasher::start(&env).unwrap();
+        let mut hasher = Hasher::new(&env);
         let paths: Vec<&Path> = std::iter::repeat_n(file.as_path(), 70).collect();
         let names = hasher.hash(&paths).unwrap();
         assert_eq!(names.len(), 70);
@@ -147,9 +199,9 @@ mod tests {
                 .iter()
                 .all(|n| n == "ce013625030ba8dba906f756967f9e9ca394464a")
         );
-        let blob = hasher.hash_data(b"hello\n", &std::env::temp_dir()).unwrap();
+        let blob = hasher.hash_data(b"hello\n").unwrap();
         assert_eq!(blob, names[0]);
-        let mut trees = Trees::start(&env).unwrap();
+        let mut trees = Trees::new(&env);
         let entry = format!("100644 blob {blob}\thello\n");
         let tree = trees.make(entry.as_bytes()).unwrap();
         let once = env.git(["mktree"]).input(entry).string().unwrap();
@@ -158,7 +210,7 @@ mod tests {
             trees.make(b"").unwrap(),
             "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
         );
-        assert_eq!(trees.make(b"x\n\ny\n"), Err(NoAnswer));
+        assert_eq!(trees.make(b"x\n\ny\n"), Err(WriteError::Rejected));
         let commit = env
             .git((crate::testing::IDENTITY.into_iter()).chain([
                 "commit-tree",
@@ -168,7 +220,7 @@ mod tests {
             ]))
             .string()
             .unwrap();
-        let mut refs = Refs::start(&env).unwrap();
+        let mut refs = Refs::new(&env);
         refs.apply(&[format!("update refs/beads/remote {commit}")])
             .unwrap();
         refs.apply(&["delete refs/beads/nothing-here".to_owned()])
@@ -178,12 +230,13 @@ mod tests {
             .string()
             .unwrap();
         assert_eq!(tip, commit);
-        refs.apply(&[format!("update refs/beads/remote {blob} {blob}")])
-            .unwrap_err();
+        let pid = refs.session.pid().unwrap();
         assert_eq!(
-            refs.apply(&["delete refs/beads/x".to_owned()]),
-            Err(NoAnswer)
+            refs.apply(&[format!("update refs/beads/remote {blob} {blob}")]),
+            Err(WriteError::BrokenSession)
         );
+        crate::testing::assert_reaped(pid);
+        refs.apply(&["delete refs/beads/x".to_owned()]).unwrap();
     }
 
     #[test]
@@ -200,8 +253,8 @@ mod tests {
         let mut paths = vec![file.as_path(); PATHS_AT_A_TIME];
         paths.push(Path::new("bad\npath"));
 
-        let mut hasher = Hasher::start(&env).unwrap();
-        assert_eq!(hasher.hash(&paths), Err(NoAnswer));
+        let mut hasher = Hasher::new(&env);
+        assert_eq!(hasher.hash(&paths), Err(WriteError::Rejected));
         let found = env
             .git(["cat-file", "--batch-check"])
             .input(format!("{oid}\n"))
@@ -213,34 +266,97 @@ mod tests {
 
     #[test]
     fn a_malformed_acknowledgement_reaps_the_ref_writer_before_retry() {
-        let (_dir, env) = crate::testing::scratch();
+        let (_dir, env) = repository();
         let commands = [String::from("delete refs/beads/test")];
         let ok = "start: ok\ncommit: ok\n";
         for malformed in ["unexpected\n", "start: ok\nunexpected\n"] {
-            let mut session = echo_lines(&env);
-            let pid = session.pid().unwrap();
-            session
+            let mut process = echo_lines(&env);
+            process
                 .send(format!("{ok}{malformed}{ok}").as_bytes())
                 .unwrap();
-            let mut refs = Refs { session };
+            let mut refs = Refs::new(&env);
+            refs.session.use_process(process);
+            let pid = refs.session.pid().unwrap();
             assert_eq!(refs.apply(&commands), Ok(()));
-            assert_eq!(refs.apply(&commands), Err(NoAnswer));
+            assert_eq!(refs.apply(&commands), Err(WriteError::BrokenSession));
             crate::testing::assert_reaped(pid);
-            assert_eq!(refs.apply(&commands), Err(NoAnswer));
+            assert_eq!(refs.apply(&commands), Ok(()));
+            refs.stop();
         }
     }
 
     #[test]
     fn a_malformed_batch_reply_cannot_answer_a_later_hash() {
-        let (_dir, env) = crate::testing::scratch();
-        let session = echo_lines(&env);
-        let pid = session.pid().unwrap();
-        let mut hasher = Hasher { session };
+        let (dir, env) = repository();
+        let mut hasher = Hasher::new(&env);
+        hasher.session.use_process(echo_lines(&env));
+        let pid = hasher.session.pid().unwrap();
         let oid = "ce013625030ba8dba906f756967f9e9ca394464a";
         let valid = Path::new(oid);
         assert_eq!(hasher.hash(&[valid]).unwrap(), [oid]);
-        assert_eq!(hasher.hash(&[Path::new("malformed"), valid]), Err(NoAnswer));
+        assert_eq!(
+            hasher.hash(&[Path::new("malformed"), valid]),
+            Err(WriteError::BrokenSession)
+        );
         crate::testing::assert_reaped(pid);
-        assert_eq!(hasher.hash(&[Path::new("later")]), Err(NoAnswer));
+        let file = dir.path().join("later");
+        std::fs::write(&file, b"").unwrap();
+        assert_eq!(
+            hasher.hash(&[&file]).unwrap(),
+            ["e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"]
+        );
+    }
+
+    #[test]
+    fn a_broken_tree_writer_discards_unread_replies_before_starting_again() {
+        let (_dir, env) = repository();
+        let mut trees = Trees::new(&env);
+        trees.session.use_process(echo_lines(&env));
+        let pid = trees.session.pid().unwrap();
+        assert_eq!(trees.make(b"bad\n"), Err(WriteError::BrokenSession));
+        crate::testing::assert_reaped(pid);
+        assert_eq!(
+            trees.make(b"").unwrap(),
+            "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+        );
+    }
+
+    #[test]
+    fn preflight_rejections_keep_each_writer_and_stop_reaps_it() {
+        let (_dir, env) = repository();
+        let mut hasher = Hasher::new(&env);
+        assert_eq!(hasher.hash(&[Path::new("")]), Err(WriteError::Rejected));
+        assert!(hasher.session.pid().is_none());
+        hasher.start().unwrap();
+        let pid = hasher.session.pid().unwrap();
+        assert_eq!(
+            hasher.hash(&[Path::new("bad\npath")]),
+            Err(WriteError::Rejected)
+        );
+        hasher.hash_data(b"").unwrap();
+        assert_eq!(hasher.session.pid(), Some(pid));
+        hasher.stop();
+        crate::testing::assert_reaped(pid);
+        hasher.hash_data(b"again").unwrap();
+
+        let mut trees = Trees::new(&env);
+        trees.start().unwrap();
+        let pid = trees.session.pid().unwrap();
+        assert_eq!(trees.make(b"\n"), Err(WriteError::Rejected));
+        trees.make(b"").unwrap();
+        assert_eq!(trees.session.pid(), Some(pid));
+        trees.stop();
+        crate::testing::assert_reaped(pid);
+        trees.make(b"").unwrap();
+
+        let mut refs = Refs::new(&env);
+        refs.start().unwrap();
+        let pid = refs.session.pid().unwrap();
+        assert_eq!(refs.apply(&["not\none".into()]), Err(WriteError::Rejected));
+        refs.apply(&[]).unwrap();
+        assert_eq!(refs.session.pid(), Some(pid));
+        refs.stop();
+        crate::testing::assert_reaped(pid);
+        refs.apply(&[]).unwrap();
     }
 }

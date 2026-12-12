@@ -8,115 +8,136 @@ use crate::runner::{Env, kill};
 const LINE_LIMIT: u64 = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("the long-lived git gave no usable answer")]
-pub struct NoAnswer;
-
-#[derive(Debug)]
-enum PipeState {
-    Ready {
-        child: Child,
-        input: ChildStdin,
-        output: BufReader<ChildStdout>,
-    },
-    Broken,
-}
+#[error("the git helper could not start or its reply was incomplete or malformed")]
+pub struct BrokenSession;
 
 #[derive(Debug)]
 pub(crate) struct Session {
-    state: PipeState,
+    env: Env,
+    args: &'static [&'static str],
+    process: Option<Process>,
 }
 
 impl Session {
-    pub(crate) fn start<I, S>(env: &Env, args: I) -> Result<Session, NoAnswer>
+    pub(crate) fn new(env: &Env, args: &'static [&'static str]) -> Self {
+        Self {
+            env: env.clone(),
+            args,
+            process: None,
+        }
+    }
+
+    fn process(&mut self) -> Result<&mut Process, BrokenSession> {
+        match &mut self.process {
+            Some(process) => Ok(process),
+            slot @ None => Ok(slot.insert(Process::start(&self.env, self.args)?)),
+        }
+    }
+
+    pub(crate) fn start(&mut self) -> Result<(), BrokenSession> {
+        self.process().map(|_| ())
+    }
+
+    pub(crate) fn stop(&mut self) {
+        self.process = None;
+    }
+
+    pub(crate) fn tmp(&self) -> &std::path::Path {
+        self.env.tmp()
+    }
+
+    pub(crate) fn request<T>(
+        &mut self,
+        ask: impl FnOnce(&mut Process) -> Result<T, BrokenSession>,
+    ) -> Result<T, BrokenSession> {
+        let reply = ask(self.process()?);
+        if reply.is_err() {
+            self.stop();
+        }
+        reply
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pid(&self) -> Option<rustix::process::Pid> {
+        self.process
+            .as_ref()
+            .map(|process| rustix::process::Pid::from_child(&process.child))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn use_process(&mut self, process: Process) {
+        self.process = Some(process);
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct Process {
+    child: Child,
+    input: ChildStdin,
+    output: BufReader<ChildStdout>,
+}
+
+impl Process {
+    pub(crate) fn start<I, S>(env: &Env, args: I) -> Result<Self, BrokenSession>
     where
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
-        let errors = tempfile::tempfile_in(env.tmp()).map_err(|_| NoAnswer)?;
+        let errors = tempfile::tempfile_in(env.tmp()).map_err(|_| BrokenSession)?;
         let mut command = env.command(args);
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(errors);
-        let mut child = command.spawn().map_err(|_| NoAnswer)?;
-        drop(command);
+        let mut child = command.spawn().map_err(|_| BrokenSession)?;
         match (child.stdin.take(), child.stdout.take()) {
-            (Some(input), Some(output)) => Ok(Session {
-                state: PipeState::Ready {
-                    child,
-                    input,
-                    output: BufReader::new(output),
-                },
+            (Some(input), Some(output)) => Ok(Self {
+                child,
+                input,
+                output: BufReader::new(output),
             }),
             _ => {
                 end(&mut child);
-                Err(NoAnswer)
+                Err(BrokenSession)
             }
         }
     }
 
-    pub(crate) fn poison(&mut self) {
-        if let PipeState::Ready {
-            mut child,
-            input,
-            output,
-        } = std::mem::replace(&mut self.state, PipeState::Broken)
-        {
-            drop(input);
-            drop(output);
-            end(&mut child);
-        }
+    pub(crate) fn send(&mut self, data: &[u8]) -> Result<(), BrokenSession> {
+        self.input
+            .write_all(data)
+            .and_then(|()| self.input.flush())
+            .map_err(|_| BrokenSession)
     }
 
-    #[cfg(test)]
-    pub(crate) fn pid(&self) -> Option<rustix::process::Pid> {
-        match &self.state {
-            PipeState::Ready { child, .. } => Some(rustix::process::Pid::from_child(child)),
-            PipeState::Broken => None,
-        }
-    }
-
-    pub(crate) fn send(&mut self, data: &[u8]) -> Result<(), NoAnswer> {
-        let PipeState::Ready { input, .. } = &mut self.state else {
-            return Err(NoAnswer);
-        };
-        if input.write_all(data).and_then(|()| input.flush()).is_err() {
-            self.poison();
-            return Err(NoAnswer);
-        }
-        Ok(())
-    }
-
-    pub(crate) fn line(&mut self) -> Result<Vec<u8>, NoAnswer> {
-        let PipeState::Ready { output, .. } = &mut self.state else {
-            return Err(NoAnswer);
-        };
+    pub(crate) fn line(&mut self) -> Result<Vec<u8>, BrokenSession> {
         let mut line = Vec::new();
-        let read = output.take(LINE_LIMIT).read_until(b'\n', &mut line);
-        if read.is_err() || line.pop() != Some(b'\n') {
-            self.poison();
-            return Err(NoAnswer);
+        (&mut self.output)
+            .take(LINE_LIMIT)
+            .read_until(b'\n', &mut line)
+            .map_err(|_| BrokenSession)?;
+        if line.pop() != Some(b'\n') {
+            return Err(BrokenSession);
         }
         Ok(line)
     }
 
-    pub(crate) fn exact(&mut self, size: u64) -> Result<Vec<u8>, NoAnswer> {
-        let PipeState::Ready { output, .. } = &mut self.state else {
-            return Err(NoAnswer);
-        };
+    pub(crate) fn exact(&mut self, size: u64) -> Result<Vec<u8>, BrokenSession> {
         let mut data = Vec::new();
-        let read = output.take(size).read_to_end(&mut data);
-        if read.is_err() || data.len() as u64 != size {
-            self.poison();
-            return Err(NoAnswer);
+        (&mut self.output)
+            .take(size)
+            .read_to_end(&mut data)
+            .map_err(|_| BrokenSession)?;
+        if data.len() as u64 != size {
+            return Err(BrokenSession);
         }
         Ok(data)
     }
 }
 
-impl Drop for Session {
+impl Drop for Process {
     fn drop(&mut self) {
-        self.poison();
+        end(&mut self.child);
     }
 }
 
@@ -132,18 +153,18 @@ mod tests {
     #[test]
     fn a_session_answers_question_after_question_and_is_reaped_when_dropped() {
         let (_dir, scratch) = crate::testing::scratch();
-        let mut session = Session::start(&scratch, ["hash-object", "--stdin-paths"]).unwrap();
+        let mut session = Session::new(&scratch, &["hash-object", "--stdin-paths"]);
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("hello");
         std::fs::write(&file, b"hello\n").unwrap();
+        let mut request = file.as_os_str().as_encoded_bytes().to_vec();
+        request.push(b'\n');
         for _ in 0..3 {
-            let mut request = file.as_os_str().as_encoded_bytes().to_vec();
-            request.push(b'\n');
-            session.send(&request).unwrap();
-            assert_eq!(
-                session.line().unwrap(),
-                b"ce013625030ba8dba906f756967f9e9ca394464a"
-            );
+            let reply = session.request(|process| {
+                process.send(&request)?;
+                process.line()
+            });
+            assert_eq!(reply.unwrap(), b"ce013625030ba8dba906f756967f9e9ca394464a");
         }
         let pid = session.pid().unwrap();
         drop(session);
@@ -153,28 +174,42 @@ mod tests {
     #[test]
     fn a_git_that_dies_answers_nothing() {
         let (_dir, scratch) = crate::testing::scratch();
-        let mut session = Session::start(&scratch, ["hash-object", "--stdin-paths"]).unwrap();
-        session.send(b"/nonexistent/bead/file\n").unwrap();
-        assert_eq!(session.line(), Err(NoAnswer));
-        assert!(session.pid().is_none(), "poisoned and reaped on EOF");
-        assert_eq!(session.exact(1), Err(NoAnswer));
+        let mut session = Session::new(&scratch, &["hash-object", "--stdin-paths"]);
+        session.start().unwrap();
+        let pid = session.pid().unwrap();
+        let reply = session.request(|process| {
+            process.send(b"/nonexistent/bead/file\n")?;
+            process.line()
+        });
+        assert_eq!(reply, Err(BrokenSession));
+        assert!(session.pid().is_none());
+        crate::testing::assert_reaped(pid);
+        session.start().unwrap();
+        assert!(session.pid().is_some());
     }
 
     #[test]
     fn an_oversized_line_poisons_and_reaps_the_session() {
         let (_dir, scratch) = crate::testing::scratch();
         let long = "a".repeat(usize::try_from(LINE_LIMIT).unwrap() + 128);
-        let mut session =
-            Session::start(&scratch, ["rev-parse", "--sq-quote", long.as_str()]).unwrap();
+        let mut session = Session::new(&scratch, &["--version"]);
+        session.use_process(
+            Process::start(&scratch, ["rev-parse", "--sq-quote", long.as_str()]).unwrap(),
+        );
         let pid = session.pid().unwrap();
-        assert_eq!(session.line(), Err(NoAnswer));
-        assert!(session.pid().is_none(), "session marked broken");
+        assert_eq!(session.request(Process::line), Err(BrokenSession));
+        assert!(session.pid().is_none());
         crate::testing::assert_reaped(pid);
-        assert_eq!(session.line(), Err(NoAnswer));
+        assert!(
+            session
+                .request(Process::line)
+                .unwrap()
+                .starts_with(b"git version ")
+        );
     }
 
     #[test]
-    fn a_git_that_cannot_start_is_no_answer() {
+    fn a_git_that_cannot_start_is_a_broken_session() {
         let empty = Env::new(
             [(
                 std::ffi::OsString::from("PATH"),
@@ -184,9 +219,9 @@ mod tests {
             std::env::temp_dir(),
         )
         .unwrap();
-        assert_eq!(
-            Session::start(&empty, ["cat-file", "--batch"]).err(),
-            Some(NoAnswer)
-        );
+        let mut session = Session::new(&empty, &["cat-file", "--batch"]);
+        assert_eq!(session.start(), Err(BrokenSession));
+        assert_eq!(session.request(Process::line), Err(BrokenSession));
+        assert!(session.pid().is_none());
     }
 }

@@ -22,6 +22,19 @@ fn assert_helpers_gone(before: usize) {
 }
 
 #[test]
+fn a_home_with_a_newline_publishes_paths_the_batch_writer_rejects() {
+    let sandbox = sandbox();
+    let a = Machine::new(&sandbox, "a");
+    let b = Machine::new(&sandbox, "b");
+    let home = sandbox.root().join("two\nlines");
+    let run = |args: &[&str]| a.cmd(args).env("BEAD_HOME", &home).json();
+    run(&["init", "--prefix", "ex"]);
+    let issue = run(&["create", "x"]).unwrap();
+    b.bead(["sync"]);
+    assert!(b.ready().contains(&text(&issue["id"])));
+}
+
+#[test]
 fn the_gits_a_link_keeps_end_with_it() {
     let sandbox = sandbox();
     let a = Machine::new(&sandbox, "a");
