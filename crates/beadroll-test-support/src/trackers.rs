@@ -1,4 +1,4 @@
-use crate::{Json, Machine, Sandbox, converge, printed_id};
+use crate::{Json, Machine, Sandbox, converge};
 
 pub fn published_issue(
     sandbox: &Sandbox,
@@ -8,7 +8,7 @@ pub fn published_issue(
     title: &str,
 ) -> (Machine, String) {
     let a = make(sandbox, name).initialized(prefix);
-    let key = printed_id(a.bead(["create", title]));
+    let key = a.create(title);
     (a.synced(), key)
 }
 
@@ -38,6 +38,6 @@ impl PublishedPair {
     }
 
     pub fn remote_tip(&self) -> String {
-        self.sandbox.remote_journal().expect("a remote journal")
+        self.sandbox.journal_tip()
     }
 }

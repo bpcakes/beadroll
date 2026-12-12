@@ -25,10 +25,14 @@ pub(crate) fn dependencies<'a>(links: impl Iterator<Item = (&'a str, &'a str)>) 
         .collect()
 }
 
+pub(crate) fn title(text: &str) -> Fields {
+    Fields::new().with("title", text)
+}
+
 pub(crate) fn creation(key: &str) -> Object {
     Fields::new()
         .with("key", key)
-        .with("fields", Fields::new().with("title", key))
+        .with("fields", title(key))
         .into_object()
 }
 

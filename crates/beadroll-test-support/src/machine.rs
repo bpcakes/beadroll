@@ -140,6 +140,10 @@ impl Machine {
         run.stdout
     }
 
+    pub fn create(&self, title: &str) -> String {
+        crate::printed_id(self.bead(["create", title]))
+    }
+
     pub fn show(&self, key: &str) -> Json {
         let shown = self.bead(["show", key]).expect("bead show prints a list");
         shown[0].clone()

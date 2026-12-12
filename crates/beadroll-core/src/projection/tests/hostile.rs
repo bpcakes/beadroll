@@ -3,7 +3,7 @@ use super::same;
 use super::shown::replayed;
 use crate::id::EventId;
 use crate::journal::{Journal, JournalOrder};
-use crate::json::{Object, Value};
+use crate::json::{Fields, Object, Value};
 
 pub(super) const HERE: &str = "0000aa01";
 
@@ -30,11 +30,9 @@ pub(crate) fn event(
 }
 
 pub(super) fn fields(title: &str) -> Object {
-    let mut fields = Object::new();
-    fields.insert("title".into(), Value::from(title));
-    let mut data = Object::new();
-    data.insert("fields".into(), Value::from(fields));
-    data
+    Fields::new()
+        .with("fields", crate::testing::title(title))
+        .into_object()
 }
 
 pub(super) fn record(value: Value, folder: &str, order: JournalOrder) -> Record {

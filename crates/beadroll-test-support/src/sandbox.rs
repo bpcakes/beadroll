@@ -131,38 +131,11 @@ impl Sandbox {
     }
 
     pub fn origin_plumbing(&self, args: &[&str], input: Option<&[u8]>) -> String {
-        let mut command = git_command();
-        command
-            .args(args)
-            .current_dir(&self.origin)
-            .env("GIT_DIR", &self.origin)
-            .env("GIT_AUTHOR_NAME", "t")
-            .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
-            .env("GIT_COMMITTER_NAME", "t")
-            .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
-            .stdin(if input.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut child = command.spawn().expect("git starts");
-        let pipe = child.stdin.take();
-        let output = std::thread::scope(|scope| {
-            if let (Some(mut pipe), Some(input)) = (pipe, input) {
-                scope.spawn(move || std::io::Write::write_all(&mut pipe, input));
-            }
-            child.wait_with_output().expect("git's output")
-        });
-        assert!(
-            output.status.success(),
-            "git {}: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let printed = String::from_utf8(output.stdout).expect("git's output is UTF-8");
-        printed.trim().to_owned()
+        plumbing(&self.origin, args, input, "t", "t@example.invalid")
+    }
+
+    pub fn journal_tip(&self) -> String {
+        self.remote_journal().expect("a remote journal")
     }
 
     pub fn remote_journal(&self) -> Option<String> {
@@ -285,6 +258,92 @@ where
         String::from_utf8_lossy(&output.stderr)
     );
     String::from_utf8(output.stdout).expect("git's output is UTF-8")
+}
+
+fn plumbing(
+    git_dir: &Path,
+    args: &[&str],
+    input: Option<&[u8]>,
+    name: &str,
+    email: &str,
+) -> String {
+    let mut command = git_command();
+    command
+        .args(args)
+        .current_dir(git_dir)
+        .env("GIT_DIR", git_dir)
+        .env("GIT_AUTHOR_NAME", name)
+        .env("GIT_AUTHOR_EMAIL", email)
+        .env("GIT_COMMITTER_NAME", name)
+        .env("GIT_COMMITTER_EMAIL", email)
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().expect("git starts");
+    let pipe = child.stdin.take();
+    let output = std::thread::scope(|scope| {
+        if let (Some(mut pipe), Some(input)) = (pipe, input) {
+            scope.spawn(move || std::io::Write::write_all(&mut pipe, input));
+        }
+        child.wait_with_output().expect("git's output")
+    });
+    assert!(
+        output.status.success(),
+        "git {}: {}",
+        args.join(" "),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let printed = String::from_utf8(output.stdout).expect("git's output is UTF-8");
+    printed.trim().to_owned()
+}
+
+pub fn plumbing_in(git_dir: &Path, args: &[&str], input: Option<&[u8]>) -> String {
+    plumbing(git_dir, args, input, "bead", "bead@localhost")
+}
+
+pub fn loose_object(git_dir: &Path, oid: &str) -> PathBuf {
+    git_dir.join("objects").join(&oid[..2]).join(&oid[2..])
+}
+
+pub fn replace_loose_object(git_dir: &Path, oid: &str, replacement: &str) {
+    let path = loose_object(git_dir, oid);
+    std::fs::remove_file(&path).unwrap();
+    std::fs::copy(loose_object(git_dir, replacement), path).unwrap();
+}
+
+pub fn unpack_objects(git_dir: &Path) {
+    let packs = git_dir.join("objects/pack");
+    if !packs.is_dir() {
+        return;
+    }
+    let aside = tempfile::tempdir_in(git_dir).unwrap();
+    let mut moved = Vec::new();
+    for entry in std::fs::read_dir(packs).unwrap() {
+        let path = entry.unwrap().path();
+        let target = aside.path().join(path.file_name().unwrap());
+        std::fs::rename(&path, &target).unwrap();
+        if target.extension().is_some_and(|ext| ext == "pack") {
+            moved.push(target);
+        }
+    }
+    for pack in moved {
+        let unpacked = git_command()
+            .arg("--git-dir")
+            .arg(git_dir)
+            .args(["unpack-objects", "-q"])
+            .stdin(Stdio::from(std::fs::File::open(pack).unwrap()))
+            .output()
+            .unwrap();
+        assert!(
+            unpacked.status.success(),
+            "{}",
+            String::from_utf8_lossy(&unpacked.stderr)
+        );
+    }
 }
 
 #[cfg(test)]
@@ -459,7 +518,7 @@ mod tests {
         git(["push", "-q", "origin", "HEAD:main"], Some(&work));
         let pushed = git(["rev-parse", "HEAD"], Some(&work));
         let pushed = pushed.trim();
-        let loose = origin.join("objects").join(&pushed[..2]).join(&pushed[2..]);
+        let loose = loose_object(origin, pushed);
         let packs: Vec<_> = std::fs::read_dir(origin.join("objects").join("pack"))
             .unwrap()
             .map(|entry| entry.unwrap().file_name())
