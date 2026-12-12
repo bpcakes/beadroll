@@ -126,9 +126,7 @@ fn stats_cycles_counts_active_waits_for_deadlocks_and_ignores_closed_cycles() {
     b.bead(["dep", "add", &child, &epic, "--type", "blocks", "--offline"]);
     a.bead(["dep", "add", &hist_a, &hist_b, "--offline"]);
     b.bead(["dep", "add", &hist_b, &hist_a, "--offline"]);
-    a.bead(["sync"]);
-    b.bead(["sync"]);
-    a.bead(["sync"]);
+    crate::fixtures::exchange(&a, &b);
 
     assert_eq!(a.bead(["stats"]).unwrap()["cycles"].as_i64(), Some(2));
 

@@ -129,9 +129,7 @@ fn machines_that_sync_answer_alike_with_and_without_their_projections() {
     a.bead(["sync"]);
     a.bead(["update", &keys[3], "--title", "from a"]);
     b.bead(["update", &keys[3], "--title", "also from b"]);
-    a.bead(["sync"]);
-    b.bead(["sync"]);
-    a.bead(["sync"]);
+    crate::fixtures::exchange(&a, &b);
     for machine in [&a, &b] {
         assert_matches_replay(machine, &keys);
     }

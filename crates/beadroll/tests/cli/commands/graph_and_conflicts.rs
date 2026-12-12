@@ -215,9 +215,7 @@ fn tree_handles_multi_parent_diamonds_depth_caps_and_rootless_parent_cycles() {
         "parent-child",
         "--offline",
     ]);
-    a.bead(["sync"]);
-    b.bead(["sync"]);
-    a.bead(["sync"]);
+    crate::fixtures::exchange(&a, &b);
 
     let with_cycle = a.bead(["tree"]).unwrap();
     let cycle_nodes = with_cycle["nodes"].as_array().unwrap();
@@ -272,9 +270,7 @@ fn stats_and_blocked_bottlenecks_report_health_and_subtree_scopes() {
     b.bead(["sync"]);
     a.bead(["dep", "add", &cyc_1, &cyc_2, "--offline"]);
     b.bead(["dep", "add", &cyc_2, &cyc_1, "--offline"]);
-    a.bead(["sync"]);
-    b.bead(["sync"]);
-    a.bead(["sync"]);
+    crate::fixtures::exchange(&a, &b);
     assert_eq!(a.bead(["stats"]).unwrap()["cycles"].as_i64(), Some(1));
     assert_eq!(
         a.bead(["stats", &epic]).unwrap()["cycles"].as_i64(),
@@ -449,9 +445,7 @@ fn conflicts_and_resolve_list_and_settle_concurrent_field_and_status_disputes() 
         "deferred",
         "--offline",
     ]);
-    a.bead(["sync"]);
-    b.bead(["sync"]);
-    a.bead(["sync"]);
+    crate::fixtures::exchange(&a, &b);
 
     let listed = a.bead(["conflicts"]).unwrap();
     assert_eq!(listed["count"].as_i64(), Some(1));
@@ -531,9 +525,7 @@ fn resolve_preserves_tombstone_reason_and_reports_superseded_named_close() {
         "--offline",
     ]);
     b.bead(["update", &deleted, "--status", "deferred", "--offline"]);
-    a.bead(["sync"]);
-    b.bead(["sync"]);
-    a.bead(["sync"]);
+    crate::fixtures::exchange(&a, &b);
 
     let listed = a.bead(["conflicts"]).unwrap();
     let alts = listed["conflicts"][0]["fields"]["status"]

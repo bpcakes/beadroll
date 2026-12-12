@@ -59,9 +59,7 @@ fn resolve_offline_succeeds_and_rejects_blank_issue_type() {
     b.bead(["update", &key, "--title", "From B", "--offline"]);
     a.bead(["update", &key2, "--type", "bug", "--offline"]);
     b.bead(["update", &key2, "--type", "feature", "--offline"]);
-    a.bead(["sync"]);
-    b.bead(["sync"]);
-    a.bead(["sync"]);
+    crate::fixtures::exchange(&a, &b);
 
     let offline = a.run([
         "resolve",
@@ -98,9 +96,7 @@ fn resolve_publishes_before_checking_still_conflicted() {
 
     a.bead(["update", &key, "--type", "bug", "--offline"]);
     b.bead(["update", &key, "--type", "feature", "--offline"]);
-    a.bead(["sync"]);
-    b.bead(["sync"]);
-    a.bead(["sync"]);
+    crate::fixtures::exchange(&a, &b);
 
     b.bead(["update", &key, "--type", "chore"]);
     let raced = a.run([
@@ -129,9 +125,7 @@ fn resolve_take_preserves_reopen_reason() {
 
     a.bead(["reopen", &key, "-r", "failed staging", "--offline"]);
     b.bead(["update", &key, "--status", "deferred", "--offline"]);
-    a.bead(["sync"]);
-    b.bead(["sync"]);
-    a.bead(["sync"]);
+    crate::fixtures::exchange(&a, &b);
 
     let conflicts = a.bead(["conflicts"]).unwrap();
     let reopen_entry = conflicts["conflicts"]
@@ -233,9 +227,7 @@ fn resolve_human_output_reports_observed_value_after_concurrent_local_update() {
 
     a.bead(["update", &key, "--title", "From A", "--offline"]);
     b.bead(["update", &key, "--title", "From B", "--offline"]);
-    a.bead(["sync"]);
-    b.bead(["sync"]);
-    a.bead(["sync"]);
+    crate::fixtures::exchange(&a, &b);
 
     let gate = Gate::new(&sandbox, "resolve-post-read");
     let failpoint = format!("projection.read@nth(3)={}", gate.action());
@@ -287,9 +279,7 @@ fn resolve_same_owner_winning_close_is_not_marked_superseded() {
         "--offline",
         "--force",
     ]);
-    a.bead(["sync"]);
-    b.bead(["sync"]);
-    a.bead(["sync"]);
+    crate::fixtures::exchange(&a, &b);
 
     publish_losing_close(&a, &b, &key, "shared-owner");
 
@@ -319,9 +309,7 @@ fn resolve_human_output_uses_post_sync_key_after_collision() {
     b.bead(["sync"]);
     a.bead(["update", &key, "--title", "Title A", "--offline"]);
     b.bead(["update", &key, "--title", "Title B", "--offline"]);
-    a.bead(["sync"]);
-    b.bead(["sync"]);
-    a.bead(["sync"]);
+    crate::fixtures::exchange(&a, &b);
 
     let key_uid = publish_key_collision(&a, &b, &key);
 

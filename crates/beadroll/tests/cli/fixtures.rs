@@ -126,6 +126,12 @@ pub(crate) fn replace_foreign_key(
     }
 }
 
+pub(crate) fn exchange(a: &Machine, b: &Machine) {
+    for machine in [a, b, a] {
+        machine.bead(["sync"]).unwrap();
+    }
+}
+
 pub(crate) fn synced_pair() -> PublishedPair {
     PublishedPair::new(crate::sandbox(), ["a", "b"], "x")
 }

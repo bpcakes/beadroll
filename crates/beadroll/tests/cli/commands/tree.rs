@@ -358,9 +358,7 @@ fn tree_and_context_surface_competing_provisional_claims_separately() {
         .unwrap();
     b.bead(["claim", &pred, "--offline", "--actor", "bob"])
         .unwrap();
-    a.bead(["sync"]).unwrap();
-    b.bead(["sync"]).unwrap();
-    a.bead(["sync"]).unwrap();
+    crate::fixtures::exchange(&a, &b);
 
     let tree = a.bead(["tree"]).unwrap();
     let pred_node = tree["nodes"]
