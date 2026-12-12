@@ -49,11 +49,7 @@ impl TwoMachines {
 #[test]
 fn rejected_fences_leave_attempt_pending_and_excluded() {
     let s = setup();
-    let crash =
-        s.a.cmd(["claim", &s.key])
-            .env("BEAD_TEST_CRASH_BEFORE_PUSH", "1")
-            .run();
-    assert_eq!(crash.returncode(), 98, "{}", crash.stderr);
+    crate::fixtures::crash_before_push(s.a.cmd(["claim", &s.key]));
     let before = s.pending_ids();
     assert_eq!(before.len(), 1);
     let hook = s.sandbox.origin().join("hooks").join("pre-receive");

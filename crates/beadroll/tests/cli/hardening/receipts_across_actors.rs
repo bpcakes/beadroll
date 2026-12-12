@@ -1,7 +1,7 @@
-use beadroll_store::glob_ending;
-use beadroll_test_support::{Machine, Sandbox, executable, json_member, printed_id, shell_quoted};
+use beadroll_test_support::{Machine, Sandbox, executable, json_member, shell_quoted};
 
-use crate::hardening::TrackerSetup;
+use crate::commands::fixtures::{count, ops};
+use crate::fixtures::{pending_receipts, remote_kinds};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PushOrder {
@@ -9,19 +9,8 @@ pub(crate) enum PushOrder {
     First,
 }
 
-fn machine(sandbox: &Sandbox, name: &str) -> Machine {
-    let machine = Machine::new(sandbox, name);
+fn offline(machine: Machine) -> Machine {
     machine.bead(["init", "--prefix", "ex", "--offline"]);
-    machine
-}
-
-fn rust_machine(sandbox: &Sandbox, name: &str, init: TrackerSetup) -> Machine {
-    let machine = crate::rust_only(sandbox, name);
-    if init == TrackerSetup::Init {
-        machine.bead(["init", "--prefix", "ex", "--offline"]);
-    } else {
-        machine.bead(["sync"]);
-    }
     machine
 }
 
@@ -39,12 +28,7 @@ fn pending(machine: &Machine) -> Vec<String> {
 }
 
 fn releases(machine: &Machine, key: &str) -> usize {
-    let log = machine.bead(["log", key, "--limit", "0"]).expect("a log");
-    let events = log.as_array().expect("bead log prints a list");
-    events
-        .iter()
-        .filter(|event| json_member(event, "op").as_str() == Some("release"))
-        .count()
+    count(&ops(machine, key), "release")
 }
 
 mod receipts_are_per_actor {
@@ -53,26 +37,17 @@ mod receipts_are_per_actor {
     #[test]
     fn other_actor_on_the_same_machine_never_drops_a_receipt() {
         let sandbox = crate::sandbox();
-        let a = machine(&sandbox, "actors");
+        let a = offline(Machine::new(&sandbox, "actors"));
         let x = a.create("X");
         let y = a.create("Y");
         let z = a.create("Z");
         a.bead(["claim", &x]);
         a.bead(["sync"]);
-        let lost = a
-            .cmd(["release", &x, "--json"])
-            .env("BEAD_TEST_CRASH_AFTER_PUSH", "1")
-            .run();
-        assert_eq!(lost.returncode(), 99, "{}", lost.stderr);
-        let other = a
-            .cmd(["claim", &z, "--json"])
-            .thread("other")
-            .env("BEAD_TEST_CRASH_BEFORE_PUSH", "1")
-            .run();
-        assert_eq!(other.returncode(), 98, "{}", other.stderr);
+        crate::fixtures::crash_after_push(&a, &["release", &x, "--json"]);
+        crate::fixtures::crash_before_push(a.cmd(["claim", &z, "--json"]).thread("other"));
         let landed = a.cmd(["claim", &y, "--json"]).thread("other").run();
         assert_eq!(landed.returncode(), 0, "{}", landed.stderr);
-        let receipts = glob_ending(&a.store().join("pending"), ".command");
+        let receipts = pending_receipts(&a);
         assert_eq!(receipts.len(), 1, "{:?}", pending(&a));
         let retry = a.run(["release", &x, "--json"]);
         assert_eq!(retry.returncode(), 0, "{}", retry.stderr);
@@ -92,7 +67,7 @@ mod in_flight_attempt_across_actors {
 
     use std::path::Path;
 
-    use beadroll_test_support::{REMOTE_SETTLES, git, wait_until};
+    use beadroll_test_support::{REMOTE_SETTLES, wait_until};
 
     use super::*;
     use beadroll_test_support::{Gate, beside};
@@ -109,20 +84,12 @@ mod in_flight_attempt_across_actors {
         sandbox.await_remote_settled();
     }
 
-    fn remote_notes(sandbox: &Sandbox) -> Vec<String> {
-        let args = ["log", "--reverse", "--format=%s", "refs/beads/journal"];
-        let subjects = git(args, Some(sandbox.origin()));
-        let words = subjects.split_whitespace();
-        let notes = words.filter(|word| ["claim", "fence", "sync"].contains(word));
-        notes.map(str::to_owned).collect()
-    }
-
     fn in_flight(lands_first: PushOrder) -> Vec<String> {
         let sandbox = crate::sandbox();
         let n = u8::from(lands_first == PushOrder::First);
-        let m = rust_machine(&sandbox, &format!("flight-{n}"), TrackerSetup::Init);
-        let x = printed_id(m.bead(["create", "X", "--offline"]));
-        let y = printed_id(m.bead(["create", "Y", "--offline"]));
+        let m = offline(crate::rust_only(&sandbox, &format!("flight-{n}")));
+        let x = m.create_with("X", &["--offline"]);
+        let y = m.create_with("Y", &["--offline"]);
         m.cmd(["claim", &x]).thread("actor-a").json();
         m.bead(["sync"]);
         let root = sandbox.root();
@@ -173,7 +140,7 @@ mod in_flight_attempt_across_actors {
         );
         assert_eq!(pending(&m), Vec::<String>::new());
         m.bead(["sync"]);
-        let peer = rust_machine(&sandbox, &format!("flight-peer-{n}"), TrackerSetup::Sync);
+        let peer = crate::rust_only(&sandbox, &format!("flight-peer-{n}")).synced();
         for machine in [&m, &peer] {
             assert_eq!(machine.show(&x)["status"].as_str(), Some("open"));
             let shown = machine.show(&x);
@@ -190,7 +157,7 @@ mod in_flight_attempt_across_actors {
         } else {
             &["claim", "fence", "claim", "claim"]
         };
-        assert_eq!(remote_notes(&sandbox), expected);
+        assert_eq!(remote_kinds(&sandbox), expected);
         pending_after_b
     }
 
@@ -216,19 +183,10 @@ mod confirmed_twin_keeps_the_retry_recognised {
     #[test]
     fn identical_pending_twin_confirms_and_the_retry_is_recognised() {
         let sandbox = crate::sandbox();
-        let a = rust_machine(&sandbox, "twin", TrackerSetup::Init);
+        let a = offline(crate::rust_only(&sandbox, "twin"));
         let x = a.create("X");
         a.bead(["claim", &x]);
-        let crashed = a
-            .cmd(["release", &x])
-            .env("BEAD_FAILPOINTS", "ownership.after-confirm=exit(97)")
-            .run();
-        assert_eq!(
-            crashed.returncode(),
-            97,
-            "crash after local confirm: {}",
-            crashed.stderr
-        );
+        crate::fixtures::crash_after_confirm(a.cmd(["release", &x]));
         let left = pending(&a);
         let mut kinds: Vec<&str> = left
             .iter()

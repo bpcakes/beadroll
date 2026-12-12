@@ -60,11 +60,7 @@ fn an_update_answers_with_the_unconfirmed_claim_as_show_does() {
 fn a_claim_stopped_before_its_push_leaves_no_false_owner() {
     let sandbox = crate::sandbox();
     let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
-    let crashed = a
-        .cmd(["claim", &x])
-        .env("BEAD_TEST_CRASH_BEFORE_PUSH", "1")
-        .run();
-    assert_eq!(crashed.returncode(), 98, "{}", crashed.stderr);
+    crate::fixtures::crash_before_push(a.cmd(["claim", &x]));
     assert!(a.show(&x).get("claim").is_none());
     let claimed = b.bead(["claim", &x]).unwrap();
     assert!(owner(&claimed[0]).contains("b-thread"), "{claimed:?}");

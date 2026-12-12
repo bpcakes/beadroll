@@ -31,12 +31,15 @@ fn descriptor_exhaustion_never_drops_a_pending_attempt() {
         let x = a.create("x");
         let y = a.create("y");
         a.bead(["sync"]);
-        let argv = ["update", x.as_str(), "--claim", "--status", "closed"];
-        let lost = a
-            .cmd(argv.iter().chain(&["--json"]))
-            .env("BEAD_TEST_CRASH_AFTER_PUSH", "1")
-            .run();
-        assert_eq!(lost.returncode(), 99, "{}", lost.stderr);
+        let argv = [
+            "update",
+            x.as_str(),
+            "--claim",
+            "--status",
+            "closed",
+            "--json",
+        ];
+        crate::fixtures::crash_after_push(&a, &argv);
         let mut confirmed = false;
         let commands: [&[&str]; 3] = [&["show", &x], &["claim", &y], &["sync"]];
         for cmd in commands {
@@ -60,7 +63,7 @@ fn descriptor_exhaustion_never_drops_a_pending_attempt() {
                 confirmed = true;
             }
         }
-        let retry = a.run(argv.iter().chain(&["--json"]));
+        let retry = a.run(argv);
         assert!(
             retry.returncode() == 0
                 || (confirmed && failure_code(&retry).as_deref() == Some("VALIDATION")),

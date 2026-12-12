@@ -168,11 +168,7 @@ fn troubled(sandbox: &Sandbox) -> Machine {
         b.bead(["comments", "add", &x, &format!("from b, {n}")]);
     }
     a.bead(["sync"]);
-    let stopped = a
-        .cmd(["claim", &y])
-        .env("BEAD_TEST_CRASH_AFTER_PUSH", "1")
-        .run();
-    assert_eq!(stopped.returncode(), 99, "{}", stopped.stderr);
+    crate::fixtures::crash_after_push(&a, &["claim", &y]);
     let store = a.store();
     let own = segments(&store)
         .into_iter()

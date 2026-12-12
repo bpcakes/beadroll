@@ -2,10 +2,12 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use beadroll_test_support::{
-    Gate, Machine, Run, Sandbox, beside, executable, git, shell_quoted, within,
+    Gate, Machine, Run, Sandbox, beside, executable, shell_quoted, within,
 };
 
-use crate::fixtures::{crash_after_push, pending_attempts as pending, published_issue};
+use crate::fixtures::{
+    crash_after_push, pending_attempts as pending, published_issue, remote_kinds,
+};
 
 struct ClaimedTarget {
     a: Machine,
@@ -19,18 +21,9 @@ fn claimed_target(
     make: fn(&Sandbox, &str) -> Machine,
 ) -> ClaimedTarget {
     let (a, key) = published_issue(sandbox, make, &format!("{name}-a"), "ex", "release target");
-    let b = make(sandbox, &format!("{name}-b"));
-    b.bead(["sync"]);
+    let b = make(sandbox, &format!("{name}-b")).synced();
     a.bead(["claim", &key]);
     ClaimedTarget { a, b, key }
-}
-
-fn remote_kinds(sandbox: &Sandbox) -> Vec<String> {
-    let args = ["log", "--reverse", "--format=%s", "refs/beads/journal"];
-    let subjects = git(args, Some(sandbox.origin()));
-    let words = subjects.split_whitespace();
-    let kinds = words.filter(|word| ["claim", "fence", "sync"].contains(word));
-    kinds.map(str::to_owned).collect()
 }
 
 fn hold_first_push(sandbox: &Sandbox, name: &str) -> PathBuf {

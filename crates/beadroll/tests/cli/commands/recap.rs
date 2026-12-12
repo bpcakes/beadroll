@@ -324,11 +324,7 @@ fn an_ownership_attempt_shows_once_the_remote_has_accepted_it() {
     let a = crate::rust_only(&sandbox, "a").initialized("ex");
     let key = a.create("Claim me");
     recap(&a);
-    let stopped = a
-        .cmd(["claim", &key])
-        .env("BEAD_TEST_CRASH_AFTER_PUSH", "1")
-        .run();
-    assert_eq!(stopped.returncode(), 99, "{}", stopped.stderr);
+    crate::fixtures::crash_after_push(&a, &["claim", &key]);
     assert!(events(&recap(&a)).is_empty());
     a.bead(["sync"]);
     assert_eq!(each(&recap(&a), "op"), ["claim"]);

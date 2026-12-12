@@ -5,30 +5,6 @@ use std::process::Stdio;
 
 use beadroll_test_support::{Machine, Sandbox, git, git_command, path_text};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TrackerSetup {
-    Sync,
-    Init,
-}
-
-impl TrackerSetup {
-    fn open(self, machine: Machine) -> Machine {
-        match self {
-            TrackerSetup::Init => machine.bead(["init", "--prefix", "ex"]),
-            TrackerSetup::Sync => machine.bead(["sync"]),
-        };
-        machine
-    }
-}
-
-pub(crate) fn tracker_machine(sandbox: &Sandbox, name: &str, setup: TrackerSetup) -> Machine {
-    setup.open(Machine::new(sandbox, name))
-}
-
-pub(crate) fn rust_tracker_machine(sandbox: &Sandbox, name: &str, setup: TrackerSetup) -> Machine {
-    setup.open(crate::rust_only(sandbox, name))
-}
-
 pub(crate) fn scratch_git_config(sandbox: &Sandbox, text: &str) -> BTreeMap<OsString, OsString> {
     let path = sandbox.root().join("global.gitconfig");
     std::fs::write(&path, text).expect("the scratch config");

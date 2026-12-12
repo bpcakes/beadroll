@@ -5,7 +5,7 @@ use std::process::Command;
 
 use beadroll_test_support::{Gate, Machine, Run, Sandbox, beside, code, skipped_as_root};
 
-use crate::fixtures::{crashing_after_push, pending_attempts, published_issue};
+use crate::fixtures::{crash_after_push, pending_attempts, published_issue};
 
 fn set_up(sandbox: &Sandbox, make: fn(&Sandbox, &str) -> Machine) -> (Machine, String) {
     published_issue(sandbox, make, "a", "gp", "x")
@@ -16,8 +16,7 @@ fn with_json(argv: &[String]) -> Vec<&str> {
 }
 
 fn lose_ack(a: &Machine, argv: &[String]) -> PathBuf {
-    let crashed = crashing_after_push(a, &with_json(argv)).run();
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
+    crash_after_push(a, &with_json(argv));
     let attempts = pending_attempts(a);
     assert_eq!(attempts.len(), 1);
     assert!(attempts[0].with_extension("command").exists());

@@ -5,8 +5,8 @@ use std::time::Duration;
 use beadroll_core::json::{Format, write};
 pub(crate) use beadroll_test_support::published_issue;
 use beadroll_test_support::{
-    Gate, Invocation, Json, Machine, ProcessGroup, PublishedPair, Spawned, code, files_ending,
-    json, json_member, parse_json, segments_in,
+    Gate, Invocation, Json, Machine, ProcessGroup, PublishedPair, Sandbox, Spawned, code,
+    files_ending, json, json_member, parse_json, segments_in,
 };
 
 pub(crate) const COMPACT_ASCII: Format = Format {
@@ -128,6 +128,27 @@ pub(crate) fn replace_foreign_key(
 
 pub(crate) fn synced_pair() -> PublishedPair {
     PublishedPair::new(crate::sandbox(), ["a", "b"], "x")
+}
+
+pub(crate) fn remote_kinds(sandbox: &Sandbox) -> Vec<String> {
+    let subjects = sandbox.origin_git(["log", "--reverse", "--format=%s", "refs/beads/journal"]);
+    subjects
+        .split_whitespace()
+        .filter(|word| ["claim", "fence", "sync"].contains(word))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[track_caller]
+pub(crate) fn crash_before_push(command: Invocation<'_>) {
+    let run = command.env("BEAD_TEST_CRASH_BEFORE_PUSH", "1").run();
+    assert_eq!(run.returncode(), 98, "{}", run.stderr);
+}
+
+#[track_caller]
+pub(crate) fn crash_after_confirm(command: Invocation<'_>) {
+    let run = command.failpoints("ownership.after-confirm=exit(97)").run();
+    assert_eq!(run.returncode(), 97, "{}", run.stderr);
 }
 
 pub(crate) fn crashing_after_push<'m>(machine: &'m Machine, args: &[&str]) -> Invocation<'m> {
