@@ -7,6 +7,8 @@ use crate::state::{Issue, State};
 const STRIPE_BITS: usize = 2048;
 const STRIPE_WORDS: usize = STRIPE_BITS / 64;
 
+type CountBits<W> = fn(&mut W, &[u64]);
+
 #[derive(Clone, Debug)]
 pub(crate) struct CondensedDag {
     assigned: Vec<usize>,
@@ -83,57 +85,19 @@ impl CondensedDag {
         is_zero: impl Fn(&W) -> bool,
         add: impl Fn(&mut W, W),
     ) -> Vec<W> {
-        self.resolve_reach(
-            queries,
-            scc_weight,
-            is_zero,
-            &add,
-            |totals, chunk, bits, words, query_locals, local_tree| {
-                for (slot, &q_local) in totals.iter_mut().zip(query_locals) {
-                    let Some(q_local) = q_local else {
-                        continue;
-                    };
-                    let slice = &bits[q_local * words..(q_local + 1) * words];
-                    for (word_idx, &word) in slice.iter().enumerate() {
-                        let mut rem = word;
-                        while rem != 0 {
-                            let bit = rem.trailing_zeros() as usize;
-                            add(slot, local_tree[chunk[word_idx * 64 + bit]]);
-                            rem &= rem - 1;
-                        }
-                    }
-                }
-            },
-        )
+        self.resolve_reach(queries, scc_weight, is_zero, &add, |_, _| None)
     }
 
     pub(crate) fn reachable_counts(&self, queries: &[usize], scc_weight: &[usize]) -> Vec<usize> {
+        fn count_bits(total: &mut usize, row: &[u64]) {
+            *total += row.iter().map(|w| w.count_ones() as usize).sum::<usize>();
+        }
         self.resolve_reach(
             queries,
             scc_weight,
             |&w| w == 0,
             &|acc, v| *acc += v,
-            |totals, chunk, bits, words, query_locals, local_tree| {
-                let all_ones = chunk.iter().all(|&m| local_tree[m] == 1);
-                for (slot, &q_local) in totals.iter_mut().zip(query_locals) {
-                    let Some(q_local) = q_local else {
-                        continue;
-                    };
-                    let slice = &bits[q_local * words..(q_local + 1) * words];
-                    if all_ones {
-                        *slot += slice.iter().map(|w| w.count_ones() as usize).sum::<usize>();
-                    } else {
-                        for (word_idx, &word) in slice.iter().enumerate() {
-                            let mut rem = word;
-                            while rem != 0 {
-                                let bit = rem.trailing_zeros() as usize;
-                                *slot += local_tree[chunk[word_idx * 64 + bit]];
-                                rem &= rem - 1;
-                            }
-                        }
-                    }
-                }
-            },
+            |chunk, weights| chunk.iter().all(|&m| weights[m] == 1).then_some(count_bits),
         )
     }
 
@@ -143,7 +107,7 @@ impl CondensedDag {
         scc_weight: &[W],
         is_zero: impl Fn(&W) -> bool,
         add: &impl Fn(&mut W, W),
-        mut accumulate: impl FnMut(&mut [W], &[usize], &[u64], usize, &[Option<usize>], &[W]),
+        unit_counter: impl Fn(&[usize], &[W]) -> Option<CountBits<W>>,
     ) -> Vec<W> {
         if queries.is_empty() {
             return Vec::new();
@@ -172,7 +136,25 @@ impl CondensedDag {
             &sub.local_edges,
             &merges,
             |chunk, bits, words| {
-                accumulate(&mut totals, chunk, bits, words, &query_locals, &local_tree);
+                let count = unit_counter(chunk, &local_tree);
+                for (slot, &local) in totals.iter_mut().zip(&query_locals) {
+                    let Some(local) = local else {
+                        continue;
+                    };
+                    let row = &bits[local * words..(local + 1) * words];
+                    if let Some(count) = count {
+                        count(slot, row);
+                        continue;
+                    }
+                    for (word_idx, &word) in row.iter().enumerate() {
+                        let mut rem = word;
+                        while rem != 0 {
+                            let bit = rem.trailing_zeros() as usize;
+                            add(slot, local_tree[chunk[word_idx * 64 + bit]]);
+                            rem &= rem - 1;
+                        }
+                    }
+                }
             },
         );
         totals
