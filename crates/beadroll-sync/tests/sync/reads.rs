@@ -25,8 +25,7 @@ fn keys_kept(ws: &Workspace) -> u64 {
 #[test]
 fn a_sync_that_brings_nothing_reads_the_state_once() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     a.bead(["create", "x"]);
     a.bead(["create", "y", "--offline"]);
     let ws = workspace(&a, sandbox.origin(), &[COUNTED]);
@@ -79,9 +78,8 @@ fn a_sync_that_brings_a_rename_reads_the_state_before_and_after_its_merge() {
 #[test]
 fn a_published_write_reads_the_state_for_its_transaction_and_its_merge() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = text(&a.bead(["create", "x"]).expect("an issue")["id"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let key = a.create("x");
     let ws = workspace(&a, sandbox.origin(), &[COUNTED]);
     let actor = actor(&a);
     writing(&ws, &actor, |tx| {
@@ -104,9 +102,8 @@ fn a_published_write_reads_the_state_for_its_transaction_and_its_merge() {
 #[test]
 fn a_claim_reads_the_state_once_a_round() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = text(&a.bead(["create", "x"]).expect("an issue")["id"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let key = a.create("x");
     let ws = workspace(&a, sandbox.origin(), &[COUNTED]);
     claim_command(&ws, &actor(&a), &key).expect("a claim");
     assert_eq!(reads(&ws), 1);

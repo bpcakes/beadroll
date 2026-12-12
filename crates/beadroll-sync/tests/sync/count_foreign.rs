@@ -125,14 +125,12 @@ impl Pair<'_> {
 #[test]
 fn the_count_is_the_slow_count_after_foreign_merges_takeovers_and_lost_acknowledgements() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     let key = a.bead(["create", "x"]).expect("a create")["id"]
         .as_str()
         .expect("a key")
         .to_owned();
-    let b = Machine::new(&sandbox, "b");
-    b.bead(["sync"]);
+    let b = Machine::new(&sandbox, "b").synced();
     let pair = Pair {
         sandbox: &sandbox,
         a: &a,

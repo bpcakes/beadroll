@@ -1,15 +1,15 @@
 use std::os::unix::fs::PermissionsExt as _;
 
 use beadroll_core::code::Code;
-use beadroll_core::json::{Int, Object, Value};
-use beadroll_core::op::OpName;
+use beadroll_core::json::Int;
 use beadroll_store::{Endpoint, pending_files};
 use beadroll_sync::{Error, Mode, NetworkMode, Tx, synchronise, unpublished_count};
-use beadroll_test_support::{Machine, git, skipped_as_root};
+use beadroll_test_support::{Machine, skipped_as_root};
 
-use super::damage_tip;
+use super::{damage_tip, set_title_and_claim};
 use crate::support::{
-    Gate, RestoreMode, actor, alongside, claim_command, coordinated, sandbox, text, workspace,
+    Gate, RestoreMode, actor, alongside, claim_command, coordinated, sandbox, shared_issue, text,
+    workspace,
 };
 
 fn set_title_and_claim_if_needed(tx: &mut Tx<'_>, mode: Mode, key: &str) -> Result<Mode, Error> {
@@ -18,38 +18,14 @@ fn set_title_and_claim_if_needed(tx: &mut Tx<'_>, mode: Mode, key: &str) -> Resu
     if issue.title() == "after" {
         return Ok(mode);
     }
-    let uid = issue.uid();
-    let mut fields = Object::new();
-    fields.insert("title".into(), Value::from("after"));
-    let mut set_data = Object::new();
-    set_data.insert("fields".into(), Value::from(fields));
-    emitter.emit(OpName::Set, Some(uid), set_data, None)?;
-    let mut claim_data = Object::new();
-    claim_data.insert("mode".into(), Value::from(mode.as_str()));
-    claim_data.insert("generation".into(), Value::from(1));
-    emitter.emit(OpName::Claim, Some(uid), claim_data, None)?;
-    Ok(mode)
+    set_title_and_claim(&mut emitter, issue.uid(), mode)
 }
 
 #[test]
 fn a_mixed_write_that_rebuilds_and_becomes_a_noop_stays_marked_unpublished() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = text(&a.bead(["create", "before"]).unwrap()["id"]);
-    b.bead(["sync"]);
-    let before_tip = git(
-        [
-            "--git-dir",
-            sandbox.origin().to_str().unwrap(),
-            "rev-parse",
-            "refs/beads/journal",
-        ],
-        None,
-    )
-    .trim()
-    .to_owned();
+    let (a, b, key) = shared_issue(&sandbox, "before");
+    let before_tip = sandbox.journal_tip();
     let gate = Gate::new(&sandbox, "mixed-publish");
     let faults = format!("publish.before={};backoff@always=skip", gate.action());
     let ws = workspace(&a, sandbox.origin(), &[("BEAD_FAILPOINTS", &faults)]);
@@ -87,11 +63,7 @@ fn a_mixed_write_that_rebuilds_and_becomes_a_noop_stays_marked_unpublished() {
 #[test]
 fn a_mixed_write_published_by_a_fence_clears_unpublished_before_a_noop_rebuild() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = text(&a.bead(["create", "before"]).unwrap()["id"]);
-    b.bead(["sync"]);
+    let (a, b, key) = shared_issue(&sandbox, "before");
     let ws = workspace(
         &a,
         sandbox.origin(),
@@ -131,7 +103,7 @@ fn an_ownership_fence_saves_published_counts_when_the_following_build_is_a_noop(
     let a = Machine::new(&sandbox, "a");
     let b = Machine::new(&sandbox, "b");
     a.bead(["init", "--prefix", "ex"]);
-    let other = text(&a.bead(["create", "interrupted"]).unwrap()["id"]);
+    let other = a.create("interrupted");
     let actor = actor(&a);
     let ws = workspace(&a, sandbox.origin(), &[]);
     b.bead(["sync"]);
@@ -160,13 +132,7 @@ fn an_ownership_fence_saves_published_counts_when_the_following_build_is_a_noop(
     assert!(claim_command(&interrupted, &actor, &other).is_err());
     assert_eq!(pending_files(&interrupted).unwrap().len(), 1);
 
-    let origin = sandbox.origin().to_str().unwrap();
-    let before_tip = git(
-        ["--git-dir", origin, "rev-parse", "refs/beads/journal"],
-        None,
-    )
-    .trim()
-    .to_owned();
+    let before_tip = sandbox.journal_tip();
 
     let noop = workspace(&a, sandbox.origin(), &[]);
     let mode = coordinated(
@@ -181,32 +147,17 @@ fn an_ownership_fence_saves_published_counts_when_the_following_build_is_a_noop(
     assert_eq!(mode, Mode::Online);
     assert!(!noop.wrote());
     assert!(pending_files(&noop).unwrap().is_empty());
-    let added = git(
-        [
-            "--git-dir",
-            origin,
-            "rev-list",
-            "--count",
-            &format!("{before_tip}..refs/beads/journal"),
-        ],
-        None,
-    );
+    let added = sandbox.origin_git([
+        "rev-list",
+        "--count",
+        &format!("{before_tip}..refs/beads/journal"),
+    ]);
     assert_eq!(
         added.trim(),
         "1",
         "the fence commit must be the only new commit on the remote"
     );
-    let subject = git(
-        [
-            "--git-dir",
-            origin,
-            "log",
-            "-1",
-            "--format=%s",
-            "refs/beads/journal",
-        ],
-        None,
-    );
+    let subject = sandbox.origin_git(["log", "-1", "--format=%s", "refs/beads/journal"]);
     assert!(
         subject.trim().starts_with("bead fence "),
         "unexpected commit subject: {subject}"
@@ -233,7 +184,7 @@ fn an_ownership_fence_saves_published_counts_even_when_pending_cleanup_fails() {
     let a = Machine::new(&sandbox, "a");
     let b = Machine::new(&sandbox, "b");
     a.bead(["init", "--prefix", "ex"]);
-    let other = text(&a.bead(["create", "interrupted"]).unwrap()["id"]);
+    let other = a.create("interrupted");
     let actor = actor(&a);
     b.bead(["sync"]);
 
@@ -256,18 +207,11 @@ fn an_ownership_fence_saves_published_counts_even_when_pending_cleanup_fails() {
         Some(1)
     );
 
-    let origin = sandbox.origin().to_str().unwrap();
-    let before_tip = git(
-        ["--git-dir", origin, "rev-parse", "refs/beads/journal"],
-        None,
-    )
-    .trim()
-    .to_owned();
+    let before_tip = sandbox.journal_tip();
     let ws = workspace(&a, sandbox.origin(), &[]);
     let pending = ws.dir.join("pending");
     let error = {
-        std::fs::set_permissions(&pending, std::fs::Permissions::from_mode(0o500)).unwrap();
-        let _restore = RestoreMode(pending, 0o700);
+        let _restore = RestoreMode::set(&pending, 0o500);
         coordinated(
             &ws,
             &actor,
@@ -280,16 +224,11 @@ fn an_ownership_fence_saves_published_counts_even_when_pending_cleanup_fails() {
     };
     assert_eq!(error.code(), Code::Io);
     assert!(!ws.wrote(), "accepted fence cleared unpublished flag");
-    let added = git(
-        [
-            "--git-dir",
-            origin,
-            "rev-list",
-            "--count",
-            &format!("{before_tip}..refs/beads/journal"),
-        ],
-        None,
-    );
+    let added = sandbox.origin_git([
+        "rev-list",
+        "--count",
+        &format!("{before_tip}..refs/beads/journal"),
+    ]);
     assert_eq!(added.trim(), "1");
     assert_eq!(
         unpublished_count(&ws).expect("unpublished after fence"),
@@ -310,9 +249,8 @@ fn an_ownership_fence_proceeds_when_post_fence_count_bookkeeping_fails() {
         return;
     }
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let other = text(&a.bead(["create", "interrupted"]).unwrap()["id"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let other = a.create("interrupted");
     let actor = actor(&a);
     let interrupted = workspace(
         &a,
@@ -384,11 +322,7 @@ fn an_ownership_fence_proceeds_when_post_fence_count_bookkeeping_fails() {
 #[test]
 fn a_mixed_write_failing_after_confirm_clears_unpublished_once_pushed() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = text(&a.bead(["create", "before"]).unwrap()["id"]);
-    b.bead(["sync"]);
+    let (a, b, key) = shared_issue(&sandbox, "before");
     let ws = workspace(
         &a,
         sandbox.origin(),

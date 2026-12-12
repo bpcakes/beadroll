@@ -5,9 +5,12 @@ use beadroll_core::id::ReplicaId;
 use beadroll_core::journal::{Journal, JournalOrder};
 use beadroll_core::projection::project;
 use beadroll_git::{Oid, PushOutcome};
-use beadroll_store::{AttemptPayload, Endpoint, Sourced, encode_events};
+use beadroll_store::{AttemptPayload, Endpoint, Sourced, Workspace, encode_events};
 use beadroll_test_support::events::{Event, id};
-use beadroll_test_support::{Machine, Sandbox, built_bead, json, json_line};
+use beadroll_test_support::{
+    Machine, Sandbox, built_bead, json, json_line, plumbing_in, replace_loose_object,
+    unpack_objects,
+};
 
 use super::{
     Folders, PublishMode, check_publish_tree_budget, clean_replay_ids, published_tree_size,
@@ -18,7 +21,7 @@ use crate::testing::machine_workspace;
 use crate::tx::with_lock_deferred;
 
 fn plant_legacy_commit(sandbox: &Sandbox, dependent: Option<&str>) -> (String, String) {
-    let tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let tip = sandbox.journal_tip();
     let legacy_ev = Event::new(&id(1), "comment")
         .replica("legacy-box")
         .data(json!({"text": "legacy"}))
@@ -63,46 +66,32 @@ fn publish_events_tree(sandbox: &Sandbox, tip: &str, events_tree: &str) -> Strin
     commit
 }
 
+fn failed_fence(sandbox: &Sandbox, ws: &Workspace) -> (Error, usize) {
+    let mut link = Link::new(ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
+    let mut deferred_journals = 0usize;
+    let err = with_lock_deferred(ws, |_, deferred| -> Result<PushOutcome, Error> {
+        let fetched = link.fetch()?;
+        let merged = link.merge_from(fetched.as_ref(), deferred)?;
+        let projection = merged.state.as_ref().map(Sourced::projection);
+        let outcome = link.publish_with_projection(
+            fetched.as_ref(),
+            "fence",
+            None,
+            PublishMode::Fence,
+            projection,
+            Some(deferred),
+        );
+        deferred_journals = deferred.deferred_journals();
+        outcome.map_err(Error::from)
+    })
+    .unwrap_err();
+    (err, deferred_journals)
+}
+
 fn unpack_and_corrupt_blob(sync_git: &Path, target_oid: &str) {
-    let pack_dir = sync_git.join("objects").join("pack");
-    if pack_dir.is_dir() {
-        let mut packs = Vec::new();
-        for entry in std::fs::read_dir(&pack_dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.extension().and_then(|ext| ext.to_str()) == Some("pack") {
-                packs.push(std::fs::read(&path).unwrap());
-            }
-            std::fs::remove_file(&path).unwrap();
-        }
-        for pack in packs {
-            let mut child = beadroll_test_support::git_command()
-                .arg("--git-dir")
-                .arg(sync_git)
-                .arg("unpack-objects")
-                .stdin(std::process::Stdio::piped())
-                .spawn()
-                .unwrap();
-            std::io::Write::write_all(child.stdin.as_mut().unwrap(), &pack).unwrap();
-            assert!(child.wait().unwrap().success());
-        }
-    }
-    let decoy = {
-        let mut child = beadroll_test_support::git_command()
-            .arg("--git-dir")
-            .arg(sync_git)
-            .args(["hash-object", "-w", "--stdin"])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        std::io::Write::write_all(child.stdin.as_mut().unwrap(), b"{}\n").unwrap();
-        let out = child.wait_with_output().unwrap();
-        assert!(out.status.success());
-        String::from_utf8(out.stdout).unwrap().trim().to_owned()
-    };
-    let loose = |sha: &str| sync_git.join("objects").join(&sha[..2]).join(&sha[2..]);
-    std::fs::remove_file(loose(target_oid)).unwrap();
-    std::fs::copy(loose(&decoy), loose(target_oid)).unwrap();
+    unpack_objects(sync_git);
+    let decoy = plumbing_in(sync_git, &["hash-object", "-w", "--stdin"], Some(b"{}\n"));
+    replace_loose_object(sync_git, target_oid, &decoy);
 }
 
 #[test]
@@ -151,8 +140,7 @@ fn pending_deps_fast_path_accepts_resolved_attempts_and_rejects_missing_or_dupli
 #[test]
 fn publish_with_clean_state_skips_load_journal_when_remote_has_independent_legacy_folder() {
     let sandbox = Sandbox::new(built_bead());
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     a.bead(["create", "canonical"]);
     a.bead(["sync"]);
     plant_legacy_commit(&sandbox, None);
@@ -240,8 +228,7 @@ fn publish_tree_budget_matches_reader_entry_and_path_byte_accounting() {
 #[test]
 fn unreadable_accepted_attempt_fails_closed_before_dropping_legacy_folder() {
     let sandbox = Sandbox::new(built_bead());
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     let key = a.bead(["create", "canonical"]).unwrap()["id"]
         .as_str()
         .unwrap()
@@ -251,31 +238,14 @@ fn unreadable_accepted_attempt_fails_closed_before_dropping_legacy_folder() {
     let (legacy_tip, _) = plant_legacy_commit(&sandbox, None);
 
     let ws = machine_workspace(&sandbox, &a, "journal.read-attempt@always=errno(EIO)");
-    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
-    let mut deferred_journals = 0usize;
-    let err = with_lock_deferred(&ws, |_, deferred| -> Result<PushOutcome, Error> {
-        let fetched = link.fetch()?;
-        let merged = link.merge_from(fetched.as_ref(), deferred)?;
-        let projection = merged.state.as_ref().map(Sourced::projection);
-        let outcome = link.publish_with_projection(
-            fetched.as_ref(),
-            "fence",
-            None,
-            PublishMode::Fence,
-            projection,
-            Some(deferred),
-        );
-        deferred_journals = deferred.deferred_journals();
-        outcome.map_err(Error::from)
-    })
-    .unwrap_err();
+    let (err, deferred_journals) = failed_fence(&sandbox, &ws);
     assert_eq!(err.code().as_str(), "IO", "{err}");
     assert_eq!(
         deferred_journals, 1,
         "partially loaded canonical journal must be deferred out of the lock on attempt read error"
     );
     assert_eq!(
-        sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
+        sandbox.journal_tip(),
         legacy_tip,
         "unreadable attempt must not authorize dropping legacy history"
     );
@@ -303,12 +273,11 @@ enum ExpectedPublish {
 
 fn check_legacy_variant(writer: &str, legacy_text: &str, expected: ExpectedPublish) {
     let sandbox = Sandbox::new(built_bead());
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     a.bead(["create", "canonical"]);
     a.bead(["sync"]);
 
-    let tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let tip = sandbox.journal_tip();
     let canonical_record = Event::new(&id(1), "comment")
         .replica(writer)
         .data(json!({"text": "canonical"}))
@@ -347,8 +316,7 @@ fn check_legacy_variant(writer: &str, legacy_text: &str, expected: ExpectedPubli
     );
     let events_tree = sandbox.origin_plumbing(&["mktree"], Some(events_rows.as_bytes()));
     let planted_tip = publish_events_tree(&sandbox, &tip, &events_tree);
-    let b = Machine::new(&sandbox, "b");
-    b.bead(["sync"]);
+    let b = Machine::new(&sandbox, "b").synced();
     let ws = machine_workspace(&sandbox, &b, "");
     let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
     let outcome = with_lock_deferred(&ws, |_, deferred| -> Result<PushOutcome, Error> {
@@ -367,10 +335,7 @@ fn check_legacy_variant(writer: &str, legacy_text: &str, expected: ExpectedPubli
     });
     if matches!(expected, ExpectedPublish::Accepted) {
         assert_eq!(outcome.unwrap(), PushOutcome::Ok);
-        assert_ne!(
-            sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
-            planted_tip
-        );
+        assert_ne!(sandbox.journal_tip(), planted_tip);
         return;
     }
     let err = outcome.unwrap_err();
@@ -381,17 +346,13 @@ fn check_legacy_variant(writer: &str, legacy_text: &str, expected: ExpectedPubli
         "{message}"
     );
     assert!(message.contains(&id(1)), "{message}");
-    assert_eq!(
-        sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
-        planted_tip
-    );
+    assert_eq!(sandbox.journal_tip(), planted_tip);
 }
 
 #[test]
 fn corrupted_local_legacy_blob_reports_sync_repo_damaged_instead_of_dropping_remote_history() {
     let sandbox = Sandbox::new(built_bead());
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     a.bead(["create", "canonical"]);
     a.bead(["sync"]);
 
@@ -406,29 +367,11 @@ fn corrupted_local_legacy_blob_reports_sync_repo_damaged_instead_of_dropping_rem
     );
     let (legacy_tip, legacy_blob) = plant_legacy_commit(&sandbox, Some(&dependent_blob));
 
-    let b = Machine::new(&sandbox, "b");
-    b.bead(["sync"]);
+    let b = Machine::new(&sandbox, "b").synced();
     let ws = machine_workspace(&sandbox, &b, "");
     unpack_and_corrupt_blob(&ws.dir.join("sync.git"), &legacy_blob);
 
-    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
-    let mut deferred_journals = 0usize;
-    let err = with_lock_deferred(&ws, |_, deferred| -> Result<PushOutcome, Error> {
-        let fetched = link.fetch()?;
-        let merged = link.merge_from(fetched.as_ref(), deferred)?;
-        let projection = merged.state.as_ref().map(Sourced::projection);
-        let outcome = link.publish_with_projection(
-            fetched.as_ref(),
-            "fence",
-            None,
-            PublishMode::Fence,
-            projection,
-            Some(deferred),
-        );
-        deferred_journals = deferred.deferred_journals();
-        outcome.map_err(Error::from)
-    })
-    .unwrap_err();
+    let (err, deferred_journals) = failed_fence(&sandbox, &ws);
     assert_eq!(err.code().as_str(), "SYNC_REPO_DAMAGED", "{err}");
     assert_eq!(
         deferred_journals, 1,
@@ -438,8 +381,5 @@ fn corrupted_local_legacy_blob_reports_sync_repo_damaged_instead_of_dropping_rem
         err.to_string().contains("does not hash to its name"),
         "{err}"
     );
-    assert_eq!(
-        sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
-        legacy_tip
-    );
+    assert_eq!(sandbox.journal_tip(), legacy_tip);
 }

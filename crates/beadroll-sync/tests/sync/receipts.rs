@@ -1,34 +1,22 @@
-use std::os::unix::fs::PermissionsExt as _;
-
 use beadroll_core::code::Code;
-use beadroll_core::json::{Format, Int, Object, Value, write};
+use beadroll_core::json::{Int, Object, Value};
 use beadroll_core::op::OpName;
 use beadroll_store::{Endpoint, glob_ending, pending_files};
 use beadroll_sync::{
     Coordinated, Mode, NetworkMode, coordinated_until_answered, synchronise, unpublished_count,
 };
-use beadroll_test_support::{Machine, json, skipped_as_root};
+use beadroll_test_support::{Machine, skipped_as_root};
 
 use crate::support::{
-    Gate, RestoreMode, actor, alongside, claim_command, coordinated, sandbox, text, workspace,
-    write_older_receipt,
+    ConfirmedClaim, Gate, RestoreMode, actor, alongside, assert_no_transaction, claim_command,
+    command_signature, coordinated, lost_acknowledgement, retry_without_transaction, sandbox,
+    shared_issue, stopped_after_confirmation, text, workspace, write_older_receipt,
 };
 
 #[test]
 fn a_confirmed_attempts_receipt_recovers_commitment_without_another_transaction() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = text(&a.bead(["create", "x"]).expect("an issue")["id"]);
-    let actor = actor(&a);
-    let ws = workspace(
-        &a,
-        sandbox.origin(),
-        &[("BEAD_FAILPOINTS", "ownership.after-confirm=error(IO)")],
-    );
-    let error = claim_command(&ws, &actor, &key).expect_err("stopped after confirmation");
-    assert_eq!(error.code(), Code::Io);
-    assert_eq!(ws.settings.failpoints.hits("ownership.after-confirm"), 1);
+    let ConfirmedClaim { a, actor, key, ws } = stopped_after_confirmation(&sandbox);
     assert!(ws.committed(), "the error does not undo confirmation");
     assert!(
         !ws.wrote(),
@@ -40,11 +28,7 @@ fn a_confirmed_attempts_receipt_recovers_commitment_without_another_transaction(
     assert_eq!(accepted["agent"], actor.value["agent"]);
     assert_eq!(accepted["thread"], actor.value["thread"]);
 
-    let retry = workspace(
-        &a,
-        sandbox.origin(),
-        &[("BEAD_FAILPOINTS", "ownership.before-transaction=exit(97)")],
-    );
+    let retry = retry_without_transaction(&sandbox, &a);
     assert!(
         !retry.committed(),
         "a new invocation has no recorded effect yet"
@@ -58,13 +42,7 @@ fn a_confirmed_attempts_receipt_recovers_commitment_without_another_transaction(
         "the accepted receipt belongs to this request"
     );
     assert!(!retry.wrote());
-    assert_eq!(
-        retry
-            .settings
-            .failpoints
-            .hits("ownership.before-transaction"),
-        0
-    );
+    assert_no_transaction(&retry);
     assert!(pending_files(&retry).unwrap().is_empty());
     assert!(glob_ending(&retry.dir.join("pending"), ".command").is_empty());
     assert_eq!(a.show(&key)["claim"], accepted);
@@ -73,17 +51,7 @@ fn a_confirmed_attempts_receipt_recovers_commitment_without_another_transaction(
 #[test]
 fn a_recognised_retry_retires_newer_unaccepted_receipts() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = text(&a.bead(["create", "x"]).expect("an issue")["id"]);
-    let actor = actor(&a);
-    let ws = workspace(
-        &a,
-        sandbox.origin(),
-        &[("BEAD_FAILPOINTS", "ownership.after-confirm=error(IO)")],
-    );
-    let error = claim_command(&ws, &actor, &key).expect_err("stopped after confirmation");
-    assert_eq!(error.code(), Code::Io);
+    let ConfirmedClaim { a, actor, key, ws } = stopped_after_confirmation(&sandbox);
     synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap()).expect("sync confirms");
     assert!(pending_files(&ws).unwrap().is_empty());
     let receipts = glob_ending(&ws.dir.join("pending"), ".command");
@@ -97,22 +65,12 @@ fn a_recognised_retry_retires_newer_unaccepted_receipts() {
     std::fs::write(&newer, &accepted_receipt).expect("write newer unaccepted receipt");
     assert_eq!(glob_ending(&ws.dir.join("pending"), ".command").len(), 2);
 
-    let retry = workspace(
-        &a,
-        sandbox.origin(),
-        &[("BEAD_FAILPOINTS", "ownership.before-transaction=exit(97)")],
-    );
+    let retry = retry_without_transaction(&sandbox, &a);
     assert_eq!(
         claim_command(&retry, &actor, &key).expect("recognised retry"),
         Mode::Online
     );
-    assert_eq!(
-        retry
-            .settings
-            .failpoints
-            .hits("ownership.before-transaction"),
-        0
-    );
+    assert_no_transaction(&retry);
     assert!(
         glob_ending(&retry.dir.join("pending"), ".command").is_empty(),
         "both the recognised receipt and the newer unaccepted receipt must be retired"
@@ -122,9 +80,8 @@ fn a_recognised_retry_retires_newer_unaccepted_receipts() {
 #[test]
 fn a_coordinated_sequential_only_write_marks_the_workspace_unpublished() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = text(&a.bead(["create", "x"]).expect("an issue")["id"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let key = a.create("x");
     let ws = workspace(&a, sandbox.origin(), &[]);
     let actor = actor(&a);
     let mode = coordinated(
@@ -155,21 +112,7 @@ fn a_recognised_retry_records_commitment_even_when_retiring_newer_receipts_fails
         return;
     }
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = text(&a.bead(["create", "x"]).expect("an issue")["id"]);
-    let actor = actor(&a);
-    let ws = workspace(
-        &a,
-        sandbox.origin(),
-        &[("BEAD_FAILPOINTS", "ownership.after-confirm=error(IO)")],
-    );
-    assert_eq!(
-        claim_command(&ws, &actor, &key)
-            .expect_err("stopped after confirmation")
-            .code(),
-        Code::Io
-    );
+    let ConfirmedClaim { a, actor, key, ws } = stopped_after_confirmation(&sandbox);
     synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap()).expect("sync confirms");
     let pending = ws.dir.join("pending");
     let receipts = glob_ending(&pending, ".command");
@@ -179,14 +122,9 @@ fn a_recognised_retry_records_commitment_even_when_retiring_newer_receipts_fails
     let newer = pending.join("ffffffff-ffff-7fff-8fff-ffffffffffff.command");
     std::fs::write(&newer, &accepted_bytes).expect("write newer unaccepted receipt");
 
-    let retry = workspace(
-        &a,
-        sandbox.origin(),
-        &[("BEAD_FAILPOINTS", "ownership.before-transaction=exit(97)")],
-    );
+    let retry = retry_without_transaction(&sandbox, &a);
     let blocked = {
-        std::fs::set_permissions(&pending, std::fs::Permissions::from_mode(0o500)).unwrap();
-        let _restore = RestoreMode(pending.clone(), 0o700);
+        let _restore = RestoreMode::set(&pending, 0o500);
         claim_command(&retry, &actor, &key).expect_err("unlinking newer receipt fails with IO")
     };
     assert_eq!(blocked.code(), Code::Io);
@@ -198,52 +136,25 @@ fn a_recognised_retry_records_commitment_even_when_retiring_newer_receipts_fails
         accepted.exists(),
         "matching accepted receipt must survive failed cleanup"
     );
-    assert_eq!(
-        retry
-            .settings
-            .failpoints
-            .hits("ownership.before-transaction"),
-        0
-    );
+    assert_no_transaction(&retry);
 
-    let recovered = workspace(
-        &a,
-        sandbox.origin(),
-        &[("BEAD_FAILPOINTS", "ownership.before-transaction=exit(97)")],
-    );
+    let recovered = retry_without_transaction(&sandbox, &a);
     assert_eq!(
         claim_command(&recovered, &actor, &key).expect("subsequent retry succeeds"),
         Mode::Online
     );
     assert!(recovered.committed());
-    assert_eq!(
-        recovered
-            .settings
-            .failpoints
-            .hits("ownership.before-transaction"),
-        0
-    );
+    assert_no_transaction(&recovered);
     assert!(glob_ending(&pending, ".command").is_empty());
 }
 
 #[test]
 fn a_recovered_lost_acknowledgement_records_commitment_before_receipt_cleanup_fails() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = text(&a.bead(["create", "claimable"]).expect("an issue")["id"]);
-    b.bead(["sync"]);
+    let (a, b, key) = shared_issue(&sandbox, "claimable");
     let actor = actor(&a);
     let gate = Gate::new(&sandbox, "lost-ack-commit");
-    let ws = workspace(
-        &a,
-        sandbox.origin(),
-        &[(
-            "BEAD_FAILPOINTS",
-            &format!("push.reply=fail-reply;backoff={}", gate.action()),
-        )],
-    );
+    let ws = lost_acknowledgement(&sandbox, &a, &gate);
     let pending = ws.dir.join("pending");
     let claims = ws.events_dir.join(a.id()).join("claims");
     let older = write_older_receipt(&ws, &actor);
@@ -281,24 +192,14 @@ fn a_recovered_lost_acknowledgement_records_commitment_before_receipt_cleanup_fa
     );
     std::fs::remove_dir(&older).unwrap();
     assert_eq!(glob_ending(&pending, ".command").len(), 1);
-    let retry = workspace(
-        &a,
-        sandbox.origin(),
-        &[("BEAD_FAILPOINTS", "ownership.before-transaction=exit(97)")],
-    );
+    let retry = retry_without_transaction(&sandbox, &a);
     assert_eq!(
         claim_command(&retry, &actor, &key).expect("retry recognises accepted receipt"),
         Mode::Online
     );
     assert!(retry.committed());
     assert!(!retry.wrote());
-    assert_eq!(
-        retry
-            .settings
-            .failpoints
-            .hits("ownership.before-transaction"),
-        0
-    );
+    assert_no_transaction(&retry);
     assert!(glob_ending(&pending, ".command").is_empty());
     b.bead(["sync"]);
     assert!(b.show(&key).get("claim").is_some());
@@ -307,9 +208,8 @@ fn a_recovered_lost_acknowledgement_records_commitment_before_receipt_cleanup_fa
 #[test]
 fn a_confirmed_claim_drops_its_pending_twin_before_retiring_older_receipts() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = text(&a.bead(["create", "claimable"]).expect("an issue")["id"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let key = a.create("claimable");
     let actor = actor(&a);
     let gate = Gate::new(&sandbox, "confirmed-stale-retire");
     let ws = workspace(
@@ -361,40 +261,25 @@ fn a_confirmed_claim_drops_its_pending_twin_before_retiring_older_receipts() {
         "this claim's .command receipt must remain on disk until retirement finishes"
     );
 
-    let retry = workspace(
-        &a,
-        sandbox.origin(),
-        &[("BEAD_FAILPOINTS", "ownership.before-transaction=exit(97)")],
-    );
+    let retry = retry_without_transaction(&sandbox, &a);
     assert_eq!(
         claim_command(&retry, &actor, &key).expect("retry recognises accepted receipt"),
         Mode::Online
     );
     assert!(retry.committed());
-    assert_eq!(
-        retry
-            .settings
-            .failpoints
-            .hits("ownership.before-transaction"),
-        0
-    );
+    assert_no_transaction(&retry);
     assert!(glob_ending(&pending, ".command").is_empty());
 }
 
 #[test]
 fn a_recovered_until_answered_attempt_validates_events_and_keeps_receipt_until_retired() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     let created = a.bead(["create", "claimable"]).expect("an issue");
     let key = text(&created["id"]);
     let uid = text(&created["uid"]);
     let actor = actor(&a);
-    let signature = write(
-        &json!({"actor": (actor.value.clone()), "args": {"command": "takeover"}, "request": null}),
-        Format::SORTED_ASCII,
-    )
-    .unwrap();
+    let signature = command_signature(&actor, "takeover");
     let ws = workspace(
         &a,
         sandbox.origin(),

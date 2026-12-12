@@ -106,12 +106,10 @@ struct Setup {
 }
 
 fn set_up(sandbox: &Sandbox) -> Setup {
-    let a = Machine::new(sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(sandbox, "a").initialized("ex");
     let created = a.bead(["create", "x"]).expect("a create");
     let key = created["id"].as_str().expect("a key").to_owned();
-    let b = Machine::new(sandbox, "b");
-    b.bead(["sync"]);
+    let b = Machine::new(sandbox, "b").synced();
     b.bead(["create", "from b"]);
     let ws = workspace(&a, sandbox.origin(), &[]);
     round(&ws, sandbox.origin());

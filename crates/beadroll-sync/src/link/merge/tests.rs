@@ -13,8 +13,7 @@ use crate::{Error, locked};
 
 pub(super) fn fixture(faults: &str) -> (Sandbox, Workspace) {
     let sandbox = Sandbox::new(built_bead());
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     a.bead(["create", "first"]);
     let ws = machine_workspace(&sandbox, &a, faults);
     (sandbox, ws)
@@ -39,8 +38,7 @@ fn completed_merges_keep_their_state_and_counts_across_failed_rounds() {
     assert_eq!(first_pulled, 0);
     let original_counts = first_facts.remote_counts.clone();
 
-    let b = Machine::new(&sandbox, "b");
-    b.bead(["sync"]);
+    let b = Machine::new(&sandbox, "b").synced();
     b.bead(["create", "second"]);
     with_lock_deferred(&ws, |_, deferred| -> Result<(), Error> {
         assert!(
