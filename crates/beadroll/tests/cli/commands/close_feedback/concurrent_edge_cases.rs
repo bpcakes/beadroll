@@ -7,13 +7,16 @@ fn batch_close_reports_peer_reopened_issue_as_skipped_not_already_closed() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
     let b = Machine::new(&sandbox, "b");
-    let x = a.create("Reopened by peer");
-    let y = a.create("Open sibling");
-    a.bead(["close", &x, "-r", "done"]).unwrap();
-    b.bead(["sync"]).unwrap();
+    let reopened_pair = || {
+        let x = a.create("Reopened by peer");
+        let y = a.create("Open sibling");
+        a.bead(["close", &x, "-r", "done"]).unwrap();
+        b.bead(["sync"]).unwrap();
+        b.bead(["reopen", &x, "-r", "needs rework"]).unwrap();
+        (x, y)
+    };
 
-    b.bead(["reopen", &x, "-r", "needs rework"]).unwrap();
-
+    let (x, y) = reopened_pair();
     let json_run = a.run(["close", &x, &y, "-r", "batch", "--json"]);
     json_run.assert_ok();
     let rows = parse_json(&json_run.stdout).unwrap();
@@ -30,12 +33,7 @@ fn batch_close_reports_peer_reopened_issue_as_skipped_not_already_closed() {
     assert_eq!(items[1]["status"].as_str(), Some("closed"), "{items:?}");
     assert!(items[1].get("unchanged").is_none(), "{items:?}");
 
-    let x2 = a.create("Reopened by peer human");
-    let y2 = a.create("Open sibling human");
-    a.bead(["close", &x2, "-r", "done"]).unwrap();
-    b.bead(["sync"]).unwrap();
-    b.bead(["reopen", &x2, "-r", "needs rework"]).unwrap();
-
+    let (x2, y2) = reopened_pair();
     let human = a.run(["close", &x2, &y2, "-r", "batch"]);
     human.assert_ok();
     assert!(
@@ -60,17 +58,21 @@ fn closing_tombstone_does_not_claim_peer_unblocked_dependent() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
     let b = Machine::new(&sandbox, "b");
-    let deleted = a.create("Deleted blocker");
-    let peer_blocker = a.create("Peer blocker");
-    let waiter = a.create("Waiting task");
-    a.bead(["dep", "add", &waiter, &deleted]).unwrap();
-    a.bead(["dep", "add", &waiter, &peer_blocker]).unwrap();
-    a.bead(["delete", &deleted, "-r", "obsolete"]).unwrap();
-    b.bead(["sync"]).unwrap();
+    let peer_unblocked = || {
+        let deleted = a.create("Deleted blocker");
+        let peer_blocker = a.create("Peer blocker");
+        let waiter = a.create("Waiting task");
+        for blocker in [&deleted, &peer_blocker] {
+            a.bead(["dep", "add", &waiter, blocker]).unwrap();
+        }
+        a.bead(["delete", &deleted, "-r", "obsolete"]).unwrap();
+        b.bead(["sync"]).unwrap();
+        b.bead(["close", &peer_blocker, "-r", "peer fixed it"])
+            .unwrap();
+        deleted
+    };
 
-    b.bead(["close", &peer_blocker, "-r", "peer fixed it"])
-        .unwrap();
-
+    let deleted = peer_unblocked();
     let closed = a.run(["close", &deleted, "-r", "close tombstone"]);
     closed.assert_ok();
     assert!(
@@ -79,16 +81,7 @@ fn closing_tombstone_does_not_claim_peer_unblocked_dependent() {
         closed.stdout
     );
 
-    let deleted2 = a.create("Deleted blocker json");
-    let peer_blocker2 = a.create("Peer blocker json");
-    let waiter2 = a.create("Waiting task json");
-    a.bead(["dep", "add", &waiter2, &deleted2]).unwrap();
-    a.bead(["dep", "add", &waiter2, &peer_blocker2]).unwrap();
-    a.bead(["delete", &deleted2, "-r", "obsolete"]).unwrap();
-    b.bead(["sync"]).unwrap();
-    b.bead(["close", &peer_blocker2, "-r", "peer fixed it"])
-        .unwrap();
-
+    let deleted2 = peer_unblocked();
     let closed_json = a
         .bead(["close", &deleted2, "-r", "close tombstone"])
         .unwrap();
@@ -106,12 +99,15 @@ fn closing_standalone_issue_reports_peer_added_parent_epic() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
     let b = Machine::new(&sandbox, "b");
-    let epic = a.create_with("Peer-linked epic", &["-t", "epic"]);
-    let solo = a.create("Standalone child");
-    b.bead(["sync"]).unwrap();
+    let linked_by_peer = || {
+        let epic = a.create_with("Peer-linked epic", &["-t", "epic"]);
+        let solo = a.create("Standalone child");
+        b.bead(["sync"]).unwrap();
+        b.bead(["update", &solo, "--parent", &epic]).unwrap();
+        (epic, solo)
+    };
 
-    b.bead(["update", &solo, "--parent", &epic]).unwrap();
-
+    let (epic, solo) = linked_by_peer();
     let human = a.run(["close", &solo, "-r", "finished"]);
     human.assert_ok();
     assert!(
@@ -122,11 +118,7 @@ fn closing_standalone_issue_reports_peer_added_parent_epic() {
         human.stdout
     );
 
-    let epic2 = a.create_with("Peer-linked epic json", &["-t", "epic"]);
-    let solo2 = a.create("Standalone child json");
-    b.bead(["sync"]).unwrap();
-    b.bead(["update", &solo2, "--parent", &epic2]).unwrap();
-
+    let (epic2, solo2) = linked_by_peer();
     let closed_json = a.bead(["close", &solo2, "-r", "finished"]).unwrap();
     assert!(
         json_ids(&closed_json[0]["epic_progress"]).contains(&epic2),

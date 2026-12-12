@@ -45,6 +45,12 @@ fn resolve_reports_superseded_even_when_push_fails_after_merge() {
     assert_superseded_with_warning(&resolved);
 }
 
+fn dispute_type(a: &Machine, b: &Machine, key: &str) {
+    a.bead(["update", key, "--type", "bug", "--offline"]);
+    b.bead(["update", key, "--type", "feature", "--offline"]);
+    crate::fixtures::exchange(a, b);
+}
+
 #[test]
 fn resolve_offline_succeeds_and_rejects_blank_issue_type() {
     let sandbox = crate::sandbox();
@@ -57,9 +63,7 @@ fn resolve_offline_succeeds_and_rejects_blank_issue_type() {
 
     a.bead(["update", &key, "--title", "From A", "--offline"]);
     b.bead(["update", &key, "--title", "From B", "--offline"]);
-    a.bead(["update", &key2, "--type", "bug", "--offline"]);
-    b.bead(["update", &key2, "--type", "feature", "--offline"]);
-    crate::fixtures::exchange(&a, &b);
+    dispute_type(&a, &b, &key2);
 
     let offline = a.run([
         "resolve",
@@ -94,9 +98,7 @@ fn resolve_publishes_before_checking_still_conflicted() {
     a.bead(["sync"]);
     b.bead(["sync"]);
 
-    a.bead(["update", &key, "--type", "bug", "--offline"]);
-    b.bead(["update", &key, "--type", "feature", "--offline"]);
-    crate::fixtures::exchange(&a, &b);
+    dispute_type(&a, &b, &key);
 
     b.bead(["update", &key, "--type", "chore"]);
     let raced = a.run([
@@ -155,30 +157,47 @@ fn resolve_take_preserves_reopen_reason() {
     );
 }
 
-#[test]
-fn resolve_take_adopts_custom_status() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
-    let key = a.create("Custom status conflict");
+fn competing_set(
+    sandbox: &Sandbox,
+    title: &str,
+    event_id: &str,
+    fields: Json,
+    [option, value]: [&str; 2],
+) -> (Machine, String) {
+    let a = machine(sandbox, "a");
+    let b = Machine::new(sandbox, "b");
+    let key = a.create(title);
     a.bead(["sync"]);
     b.bead(["sync"]);
 
-    let uid = a.show(&key)["uid"].as_str().unwrap().to_owned();
-    let custom_event = "01ff0000-0000-7000-8000-000000000001";
-    let event = Event::new(custom_event, "set")
+    let shown = a.show(&key);
+    let uid = shown["uid"].as_str().unwrap();
+    let event = Event::new(event_id, "set")
         .replica("b1b2c3d4")
-        .deps(&[&uid])
+        .deps(&[uid])
         .actor(json!({"agent": "codex"}))
-        .issue(&uid)
-        .data(json!({"fields": {"status": "reviewing"}}))
+        .issue(uid)
+        .data(json!({"fields": fields}))
         .json();
     write_segment(&b, "b1b2c3d4", &[event]);
 
-    a.bead(["update", &key, "--status", "blocked", "--offline"]);
+    a.bead(["update", &key, option, value, "--offline"]);
     b.bead(["sync"]);
     a.bead(["sync"]);
+    (a, key)
+}
 
+#[test]
+fn resolve_take_adopts_custom_status() {
+    let sandbox = crate::sandbox();
+    let custom_event = "01ff0000-0000-7000-8000-000000000001";
+    let (a, key) = competing_set(
+        &sandbox,
+        "Custom status conflict",
+        custom_event,
+        json!({"status": "reviewing"}),
+        ["--status", "blocked"],
+    );
     let taken = a.bead(["resolve", &key, "--take", custom_event]).unwrap();
     assert_eq!(taken["status"].as_str(), Some("reviewing"), "{taken:?}");
 }
@@ -186,27 +205,14 @@ fn resolve_take_adopts_custom_status() {
 #[test]
 fn resolve_take_normalizes_legacy_boolean_priority() {
     let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
-    let key = a.create("Legacy bool priority");
-    a.bead(["sync"]);
-    b.bead(["sync"]);
-
-    let uid = a.show(&key)["uid"].as_str().unwrap().to_owned();
     let bool_event = "01ff0000-0000-7000-8000-000000000021";
-    let event = Event::new(bool_event, "set")
-        .replica("b1b2c3d4")
-        .deps(&[&uid])
-        .actor(json!({"agent": "codex"}))
-        .issue(&uid)
-        .data(json!({"fields": {"priority": true}}))
-        .json();
-    write_segment(&b, "b1b2c3d4", &[event]);
-
-    a.bead(["update", &key, "-p", "3", "--offline"]);
-    b.bead(["sync"]);
-    a.bead(["sync"]);
-
+    let (a, key) = competing_set(
+        &sandbox,
+        "Legacy bool priority",
+        bool_event,
+        json!({"priority": true}),
+        ["-p", "3"],
+    );
     let resolved = a
         .bead(["resolve", &key, "--field", "priority", "--take", bool_event])
         .unwrap();
@@ -332,62 +338,49 @@ fn resolve_detects_superseded_after_sibling_worktree_merge_and_unexchanged_push(
     assert_superseded_with_warning(&resolved);
 }
 
-#[test]
-fn recognized_update_claim_close_retry_still_reports_status_conflict() {
+fn assert_retry_conflict(title: &str, options: &[&str]) {
     let sandbox = crate::sandbox();
     let a = rust_machine(&sandbox, "a");
     let b = Machine::new(&sandbox, "b");
-    let key = a.create("Crash recovery status conflict");
+    let key = a.create(title);
     b.bead(["sync"]).unwrap();
 
     b.bead(["update", &key, "--status", "blocked", "--offline"])
         .unwrap();
 
+    let mut args = vec!["update", key.as_str()];
+    args.extend_from_slice(options);
     let crashed = a
-        .cmd(["update", &key, "--claim", "--status", "closed"])
+        .cmd(&args)
         .failpoints("ownership.after-publish-ok=exit(99)")
         .run();
     assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
 
     b.bead(["sync"]).unwrap();
 
-    let retried = a.run(["update", &key, "--claim", "--status", "closed"]);
+    let retried = a.run(&args);
     retried.assert_ok();
     assert!(
         retried
             .stdout
             .contains("status has a concurrent conflict after sync; run `bead conflicts`"),
-        "recognized crash-recovery retry must still report status conflict: {}",
+        "retry of {args:?} must still report status conflict: {}",
         retried.stdout
     );
 }
 
 #[test]
+fn recognized_update_claim_close_retry_still_reports_status_conflict() {
+    assert_retry_conflict(
+        "Crash recovery status conflict",
+        &["--claim", "--status", "closed"],
+    );
+}
+
+#[test]
 fn recognized_update_in_progress_retry_reports_status_conflict() {
-    let sandbox = crate::sandbox();
-    let a = rust_machine(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
-    let key = a.create("Crash recovery in-progress conflict");
-    b.bead(["sync"]).unwrap();
-
-    b.bead(["update", &key, "--status", "blocked", "--offline"])
-        .unwrap();
-
-    let crashed = a
-        .cmd(["update", &key, "--status", "in_progress"])
-        .failpoints("ownership.after-publish-ok=exit(99)")
-        .run();
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
-
-    b.bead(["sync"]).unwrap();
-
-    let retried = a.run(["update", &key, "--status", "in_progress"]);
-    retried.assert_ok();
-    assert!(
-        retried
-            .stdout
-            .contains("status has a concurrent conflict after sync; run `bead conflicts`"),
-        "recognized in_progress retry must report concurrent status conflict: {}",
-        retried.stdout
+    assert_retry_conflict(
+        "Crash recovery in-progress conflict",
+        &["--status", "in_progress"],
     );
 }
