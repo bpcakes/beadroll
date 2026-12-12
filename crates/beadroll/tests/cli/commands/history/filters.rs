@@ -62,45 +62,32 @@ fn log_by_matches_actor_components_exactly_case_insensitively() {
     let a = machine(&sandbox, "a");
     let issue = a.create("Actor filter exactness");
 
-    a.cmd(["comments", "add", &issue, "from ann"])
-        .env("BEAD_ACTOR", "ann")
-        .json()
-        .unwrap();
-    a.cmd(["comments", "add", &issue, "from joann"])
-        .env("BEAD_ACTOR", "joann")
-        .json()
-        .unwrap();
-    a.cmd(["comments", "add", &issue, "from thr-1"])
-        .thread("thr-1")
-        .json()
-        .unwrap();
-    a.cmd(["comments", "add", &issue, "from thr-10"])
-        .thread("thr-10")
-        .json()
-        .unwrap();
-
-    for filter in ["ann", "ANN"] {
-        let rows = a
-            .bead(["log", "-v", "--by", filter, "--op", "comment"])
+    for name in ["ann", "joann"] {
+        a.cmd(["comments", "add", &issue, &format!("from {name}")])
+            .env("BEAD_ACTOR", name)
+            .json()
             .unwrap();
-        let entries = rows.as_array().unwrap();
-        assert_eq!(entries.len(), 1, "--by {filter}: {entries:?}");
-        assert_eq!(entries[0]["name"].as_str(), Some("ann"));
+    }
+    for thread in ["thr-1", "thr-10"] {
+        a.cmd(["comments", "add", &issue, &format!("from {thread}")])
+            .thread(thread)
+            .json()
+            .unwrap();
     }
 
-    let joann = a
-        .bead(["log", "-v", "--by", "joann", "--op", "comment"])
-        .unwrap();
-    assert_eq!(joann.as_array().unwrap().len(), 1, "{joann:?}");
-    assert_eq!(joann[0]["name"].as_str(), Some("joann"));
-
-    for filter in ["thr-1", "codex:thr-1"] {
+    for (filter, field, expected) in [
+        ("ann", "name", "ann"),
+        ("ANN", "name", "ann"),
+        ("joann", "name", "joann"),
+        ("thr-1", "thread", "thr-1"),
+        ("codex:thr-1", "thread", "thr-1"),
+    ] {
         let rows = a
             .bead(["log", "-v", "--by", filter, "--op", "comment"])
             .unwrap();
         let entries = rows.as_array().unwrap();
         assert_eq!(entries.len(), 1, "--by {filter}: {entries:?}");
-        assert_eq!(entries[0]["thread"].as_str(), Some("thr-1"));
+        assert_eq!(entries[0][field].as_str(), Some(expected), "--by {filter}");
     }
 }
 

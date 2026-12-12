@@ -12,6 +12,45 @@ use beadroll_test_support::{
     run_within,
 };
 
+pub(crate) const HELP_COMMANDS: [&str; 36] = [
+    "init",
+    "import",
+    "export",
+    "create",
+    "update",
+    "claim",
+    "release",
+    "takeover",
+    "claims",
+    "close",
+    "reopen",
+    "delete",
+    "show",
+    "context",
+    "list",
+    "ready",
+    "blocked",
+    "tree",
+    "stats",
+    "search",
+    "dep",
+    "comments",
+    "conflicts",
+    "resolve",
+    "lint",
+    "sync",
+    "diff",
+    "log",
+    "info",
+    "snapshot",
+    "machines",
+    "recap",
+    "help",
+    "prime",
+    "onboard",
+    "schema",
+];
+
 pub(crate) fn machine(sandbox: &Sandbox, name: &str) -> Machine {
     Machine::new(sandbox, name).initialized("ex")
 }
@@ -200,6 +239,12 @@ pub(crate) fn set(ids: &[&str]) -> BTreeSet<String> {
 }
 
 pub(crate) const CREATED: &str = "2026-01-01T00:00:00Z";
+
+pub(crate) fn import_for_rename(sandbox: &Sandbox, machine: &Machine) -> PathBuf {
+    let path = sandbox.records("ext.jsonl", &[record("ex-a", "A", json!({}))]);
+    machine.bead(["import", path_text(&path)]);
+    path
+}
 
 pub(crate) fn record_fields() -> Json {
     json!({

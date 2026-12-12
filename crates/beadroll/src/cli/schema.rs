@@ -221,20 +221,12 @@ mod tests {
     use std::ffi::OsStr;
 
     use beadroll_core::json::Value;
+    use beadroll_test_support::json_find;
 
     use super::run;
 
     fn schema_doc(command: Option<&str>) -> Value {
         run(command.map(OsStr::new)).expect("schema builds").result
-    }
-
-    fn find_by<'a>(items: &'a Value, key: &str, wanted: &str) -> &'a Value {
-        items
-            .as_array()
-            .expect("array")
-            .iter()
-            .find(|item| item.get(key).and_then(Value::as_str) == Some(wanted))
-            .unwrap_or_else(|| panic!("missing {key}={wanted}"))
     }
 
     #[test]
@@ -247,14 +239,14 @@ mod tests {
             .expect("list")[0]
             .get("args")
             .expect("args");
-        let all_flag = find_by(args, "name", "all");
+        let all_flag = json_find(args, "name", "all");
         assert_eq!(
             all_flag.get("type").and_then(Value::as_str),
             Some("boolean")
         );
         assert_eq!(all_flag.get("default"), Some(&Value::Bool(false)));
 
-        let limit_arg = find_by(args, "name", "limit");
+        let limit_arg = json_find(args, "name", "limit");
         assert_eq!(
             limit_arg.get("type").and_then(Value::as_str),
             Some("integer")
@@ -266,7 +258,7 @@ mod tests {
     fn schema_error_guidance_matches_io_and_unresolved_contracts() {
         let doc = schema_doc(None);
         let errors = doc.get("error_codes").expect("error_codes");
-        let io_entry = find_by(errors, "code", "IO");
+        let io_entry = json_find(errors, "code", "IO");
         let io_desc = io_entry
             .get("description")
             .and_then(Value::as_str)
@@ -276,7 +268,7 @@ mod tests {
             "{io_entry:?}"
         );
 
-        let unresolved = find_by(errors, "code", "UNRESOLVED");
+        let unresolved = json_find(errors, "code", "UNRESOLVED");
         assert!(unresolved.get("retryable").is_none(), "{unresolved:?}");
         assert_eq!(
             unresolved.get("retryability").and_then(Value::as_str),
@@ -334,15 +326,15 @@ mod tests {
             .get("args")
             .expect("args");
         assert_eq!(
-            find_by(takeover_args, "name", "reason").get("required"),
+            json_find(takeover_args, "name", "reason").get("required"),
             Some(&Value::Bool(true))
         );
         assert_eq!(
-            find_by(takeover_args, "name", "ids").get("required"),
+            json_find(takeover_args, "name", "ids").get("required"),
             Some(&Value::Bool(true))
         );
         assert_eq!(
-            find_by(takeover_args, "name", "offline").get("required"),
+            json_find(takeover_args, "name", "offline").get("required"),
             Some(&Value::Bool(false))
         );
 
@@ -354,11 +346,11 @@ mod tests {
             .get("args")
             .expect("args");
         assert_eq!(
-            find_by(close_args, "name", "reason").get("required"),
+            json_find(close_args, "name", "reason").get("required"),
             Some(&Value::Bool(false))
         );
         assert_eq!(
-            find_by(close_args, "name", "ids").get("required"),
+            json_find(close_args, "name", "ids").get("required"),
             Some(&Value::Bool(true))
         );
 
@@ -370,7 +362,7 @@ mod tests {
             .get("args")
             .expect("args");
         assert_eq!(
-            find_by(tree_args, "name", "root").get("required"),
+            json_find(tree_args, "name", "root").get("required"),
             Some(&Value::Bool(false))
         );
     }

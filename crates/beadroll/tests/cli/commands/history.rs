@@ -143,13 +143,8 @@ fn troubled(sandbox: &Sandbox) -> Machine {
     let mut b = Machine::new(sandbox, "b");
     b.extra.insert("BEAD_ROTATE_BYTES".into(), "600".into());
     b.bead(["sync"]);
-    let export = sandbox.records(
-        "ext.jsonl",
-        &[super::fixtures::record("ex-a", "A", json!({}))],
-    );
-    let export = export.to_str().unwrap();
-    a.bead(["import", export]);
-    b.bead(["import", export]);
+    let export = super::fixtures::import_for_rename(sandbox, &a);
+    b.bead(["import", export.to_str().unwrap()]);
     let x = a.create("claimed");
     a.bead(["claim", &x]);
     let y = a.create("to claim");

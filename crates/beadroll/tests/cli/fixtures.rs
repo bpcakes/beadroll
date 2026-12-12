@@ -237,7 +237,7 @@ pub(crate) fn synced_pair() -> PublishedPair {
 }
 
 #[track_caller]
-pub(crate) fn error_message(run: &Run, expected: &str) -> String {
+pub(crate) fn error_document(run: &Run, expected: &str) -> Json {
     assert_eq!(
         run.returncode(),
         1,
@@ -249,7 +249,12 @@ pub(crate) fn error_message(run: &Run, expected: &str) -> String {
         parse_json(&run.stderr).unwrap_or_else(|error| panic!("{error}: {}", run.stderr));
     let error = json_member(&document, "error");
     assert_eq!(error["code"].as_str(), Some(expected), "{}", run.stderr);
-    error["message"]
+    document
+}
+
+#[track_caller]
+pub(crate) fn error_message(run: &Run, expected: &str) -> String {
+    error_document(run, expected)["error"]["message"]
         .as_str()
         .expect("an error message")
         .to_owned()

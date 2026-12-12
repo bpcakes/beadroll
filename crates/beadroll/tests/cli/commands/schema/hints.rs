@@ -1,115 +1,90 @@
-use beadroll_test_support::{Json, code, parse_json};
+use beadroll_test_support::{Json, Machine, json, json_find, path_text};
 
-use super::super::fixtures::machine;
+use super::super::fixtures::{machine, record};
+use crate::fixtures::error_document;
+
+const SHELL_KEY: &str = "bad; $(id)";
+
+#[track_caller]
+fn assert_issue_hint(document: &Json, issue: &str, guidance: &[&str]) {
+    let error = &document["error"];
+    let hint = error["hint"].as_str().unwrap();
+    for &phrase in guidance {
+        assert!(hint.contains(phrase), "missing {phrase:?} in {hint:?}");
+    }
+    assert!(!hint.contains(issue), "{hint}");
+    assert_eq!(error["details"]["issue"].as_str(), Some(issue));
+    assert!(error["details"]["uid"].as_str().is_some(), "{error:?}");
+}
 
 #[test]
 fn ownership_hints_stay_conceptual_and_carry_issue_identity_in_details() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "quote-hints");
-    let export = sandbox.root().join("hostile-keys.jsonl");
-    let lines = [
-        r#"{"id":"bad; $(id)","title":"Shell key","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","created_by":"seed"}"#,
-        r#"{"id":"-leading","title":"Dash key","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-01T00:00:01Z","updated_at":"2026-01-01T00:00:01Z","created_by":"seed"}"#,
-    ];
-    std::fs::write(&export, format!("{}\n", lines.join("\n"))).unwrap();
-    a.bead(["import", &export.to_string_lossy()]).unwrap();
+    let later = "2026-01-01T00:00:01Z";
+    let export = sandbox.records(
+        "hostile-keys.jsonl",
+        &[
+            record(SHELL_KEY, "Shell key", json!({})),
+            record(
+                "-leading",
+                "Dash key",
+                json!({"created_at": later, "updated_at": later}),
+            ),
+        ],
+    );
+    a.bead(["import", path_text(&export)]).unwrap();
 
-    a.cmd(["claim", "--", "bad; $(id)", "-leading"])
+    a.cmd(["claim", "--", SHELL_KEY, "-leading"])
         .thread("thr-one")
         .json()
         .unwrap();
 
     let foreign = a
-        .cmd(["close", "--json", "--", "bad; $(id)"])
+        .cmd(["close", "--json", "--", SHELL_KEY])
         .thread("thr-two")
         .run();
-    assert_eq!(foreign.returncode(), 1, "{}", foreign.stderr);
-    assert_eq!(code(&foreign), "CLAIMED_BY_OTHER");
-    let foreign_err = parse_json(&foreign.stderr).unwrap();
-    let foreign_hint = foreign_err["error"]["hint"].as_str().unwrap();
-    assert!(
-        foreign_hint.contains("`bead takeover`") && !foreign_hint.contains("bad; $(id)"),
-        "{foreign_hint}"
-    );
-    assert_eq!(
-        foreign_err["error"]["details"]["issue"].as_str(),
-        Some("bad; $(id)")
-    );
-    assert!(foreign_err["error"]["details"]["uid"].as_str().is_some());
+    let foreign_err = error_document(&foreign, "CLAIMED_BY_OTHER");
+    assert_issue_hint(&foreign_err, SHELL_KEY, &["`bead takeover`"]);
 
     let same_agent = a
         .cmd(["claim", "--json", "--", "-leading"])
         .thread("thr-two")
         .run();
-    assert_eq!(same_agent.returncode(), 1, "{}", same_agent.stderr);
-    assert_eq!(code(&same_agent), "ALREADY_CLAIMED");
-    let same_err = parse_json(&same_agent.stderr).unwrap();
-    let same_hint = same_err["error"]["hint"].as_str().unwrap();
-    assert!(
-        same_hint.contains("`bead takeover`")
-            && same_hint.contains("same task, new session")
-            && !same_hint.contains("-leading"),
-        "{same_hint}"
-    );
-    assert_eq!(
-        same_err["error"]["details"]["issue"].as_str(),
-        Some("-leading")
+    let same_err = error_document(&same_agent, "ALREADY_CLAIMED");
+    assert_issue_hint(
+        &same_err,
+        "-leading",
+        &["`bead takeover`", "same task, new session"],
     );
     assert_eq!(
         same_err["error"]["details"]["same_agent_other_thread"],
         Json::Bool(true)
     );
-    assert!(same_err["error"]["details"]["uid"].as_str().is_some());
 }
 
 #[test]
 fn status_conflict_hint_stays_conceptual_and_carries_issue_identity_in_details() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "sc-a");
-    let export = sandbox.root().join("sc-hostile.jsonl");
-    let line = r#"{"id":"bad; $(id)","title":"Disputed","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","created_by":"seed"}"#;
-    std::fs::write(&export, format!("{line}\n")).unwrap();
-    a.bead(["import", &export.to_string_lossy()]).unwrap();
+    let export = sandbox.records(
+        "sc-hostile.jsonl",
+        &[record(SHELL_KEY, "Disputed", json!({}))],
+    );
+    a.bead(["import", path_text(&export)]).unwrap();
 
-    let b = beadroll_test_support::Machine::new(&sandbox, "sc-b");
+    let b = Machine::new(&sandbox, "sc-b");
     b.bead(["sync"]).unwrap();
-    a.bead([
-        "update",
-        "--offline",
-        "--status",
-        "blocked",
-        "--",
-        "bad; $(id)",
-    ])
-    .unwrap();
-    b.bead([
-        "update",
-        "--offline",
-        "--status",
-        "deferred",
-        "--",
-        "bad; $(id)",
-    ])
-    .unwrap();
+    for (peer, status) in [(&a, "blocked"), (&b, "deferred")] {
+        peer.bead(["update", "--offline", "--status", status, "--", SHELL_KEY])
+            .unwrap();
+    }
     a.bead(["sync"]).unwrap();
     b.bead(["sync"]).unwrap();
 
-    let conflict = b.run(["claim", "--json", "--", "bad; $(id)"]);
-    assert_eq!(conflict.returncode(), 1, "{}", conflict.stderr);
-    assert_eq!(code(&conflict), "STATUS_CONFLICT");
-    let err = parse_json(&conflict.stderr).unwrap();
-    let hint = err["error"]["hint"].as_str().unwrap();
-    assert!(
-        hint.contains("`bead show`")
-            && hint.contains("`bead resolve`")
-            && !hint.contains("bad; $(id)"),
-        "{hint}"
-    );
-    assert_eq!(
-        err["error"]["details"]["issue"].as_str(),
-        Some("bad; $(id)")
-    );
-    assert!(err["error"]["details"]["uid"].as_str().is_some());
+    let conflict = b.run(["claim", "--json", "--", SHELL_KEY]);
+    let err = error_document(&conflict, "STATUS_CONFLICT");
+    assert_issue_hint(&err, SHELL_KEY, &["`bead show`", "`bead resolve`"]);
 }
 
 #[test]
@@ -117,13 +92,7 @@ fn error_hints_qualify_workspace_mismatch_unresolved_remote_and_unreachable_reco
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "hint-contracts");
     let schema = a.bead(["schema"]).unwrap();
-    let errors = schema["error_codes"].as_array().unwrap();
-    let find_err = |wanted: &str| {
-        errors
-            .iter()
-            .find(|e| e["code"].as_str() == Some(wanted))
-            .unwrap_or_else(|| panic!("missing {wanted}"))
-    };
+    let find_err = |wanted: &str| json_find(&schema["error_codes"], "code", wanted);
 
     let mismatch = find_err("WORKSPACE_MISMATCH")["recovery"].as_str().unwrap();
     assert!(
@@ -161,9 +130,7 @@ fn error_hints_qualify_workspace_mismatch_unresolved_remote_and_unreachable_reco
         &missing_remote.to_string_lossy(),
         "--json",
     ]);
-    assert_eq!(unreachable.returncode(), 1, "{}", unreachable.stderr);
-    assert_eq!(code(&unreachable), "REMOTE_UNREACHABLE");
-    let err = parse_json(&unreachable.stderr).unwrap();
+    let err = error_document(&unreachable, "REMOTE_UNREACHABLE");
     assert_eq!(err["error"]["retryable"], Json::Bool(true), "{err:?}");
     let hint = err["error"]["hint"].as_str().unwrap();
     assert!(
