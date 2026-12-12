@@ -3,7 +3,9 @@ use std::collections::BTreeMap;
 use beadroll_test_support::events::Event;
 use beadroll_test_support::{Json, Machine, json, json_ids};
 
-use super::fixtures::{claim_then_comment_on_main, machine, progress_of, write_segment};
+use super::fixtures::{
+    claim_then_comment_on_main, machine, progress_of, workspace_dir, write_segment,
+};
 
 fn tree_with_cycles(machine: &Machine, replica: &str, edges: &[(&str, &str)]) -> Json {
     let mut uids = BTreeMap::new();
@@ -32,7 +34,7 @@ fn tree_with_cycles(machine: &Machine, replica: &str, edges: &[(&str, &str)]) ->
         );
         previous = Some(id);
     }
-    write_segment(machine, replica, &events);
+    write_segment(&workspace_dir(machine), replica, &events);
     machine.bead(["tree", "--all"]).unwrap()
 }
 

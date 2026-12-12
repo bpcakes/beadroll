@@ -1,10 +1,9 @@
 mod delivery;
 mod stores;
 
-use beadroll_core::json::{Format, write};
-use beadroll_store::{Clock, uuid7};
 use beadroll_test_support::{Json, Machine, code, git, json, parse_json, path_text, segments};
 
+use super::fixtures::{newer_event, write_segment};
 use crate::fixtures::blocking_record;
 
 pub(crate) fn events(answer: &Json) -> Vec<&Json> {
@@ -23,17 +22,12 @@ pub(crate) fn recap(machine: &Machine) -> Json {
     machine.bead(["recap", "--advance"]).unwrap()
 }
 
-fn newer_event(machine: &Machine, op: &str, issue: Option<&str>, data: Json) {
-    let info = machine.bead(["info"]).unwrap();
-    let id = uuid7(&Clock::system()).to_string();
-    let event = json!({
-        "v": 1, "id": (id.as_str()), "replica": "feedface", "deps": (info["frontier"].clone()),
-        "actor": {"agent": "newer"}, "op": op, "issue": (issue.unwrap_or(&id)), "data": data
-    });
-    let folder = machine.store().join("events/feedface");
-    std::fs::create_dir_all(&folder).unwrap();
-    let line = write(&event, Format::COMPACT).unwrap();
-    std::fs::write(folder.join("000001.jsonl"), line + "\n").unwrap();
+fn place_newer_event(machine: &Machine, op: &str, issue: Option<&str>, data: Json) {
+    write_segment(
+        &machine.store(),
+        "feedface",
+        &[newer_event(machine, op, issue, data)],
+    );
 }
 
 #[test]
@@ -55,7 +49,7 @@ fn recap_names_the_dependency_key_that_replay_removed() {
         Some(dangling_key)
     );
 
-    newer_event(
+    place_newer_event(
         &a,
         "dep_remove",
         before["uid"].as_str(),
@@ -359,7 +353,7 @@ fn an_event_this_bead_cannot_apply_is_reported_and_the_cursor_still_moves() {
     let a = Machine::new(&sandbox, "a").initialized("ex");
     a.create("Before");
     recap(&a);
-    newer_event(&a, "archive", None, json!({}));
+    place_newer_event(&a, "archive", None, json!({}));
     let shown = recap(&a);
     assert_eq!(each(&shown, "op"), ["archive"]);
     let problems = shown["workspaces"][0]["integrity"].as_array().unwrap();

@@ -269,10 +269,7 @@ fn a_childs_create_names_its_parent_among_its_causes() {
     let parent = a.create("P");
     let q_key = a.create("Q");
     offline_child(&a, "C", &parent);
-    let events: Vec<_> = beadroll_test_support::segments(&a.store())
-        .iter()
-        .flat_map(|path| crate::fixtures::events(path))
-        .collect();
+    let events = crate::fixtures::journal_events(&a);
     let create_of = |key: &str| {
         (events.iter())
             .find(|e| e["op"] == Json::from("create") && e["data"]["key"] == Json::from(key))

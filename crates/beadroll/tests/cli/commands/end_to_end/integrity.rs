@@ -1,9 +1,9 @@
 use std::collections::BTreeSet;
 
-use beadroll_core::json::{Format, write};
-use beadroll_test_support::{Json, Machine, code, copy_tree, json, parse_json, segments};
+use beadroll_test_support::{Json, Machine, code, copy_tree, json, segments};
 
 use super::{TwoMachines, column, length, settle, two_machines};
+use crate::fixtures::{journal_events, plant_ascii_journal};
 
 fn uuid_version(text: &str) -> Option<u128> {
     let hex = text.replace("urn:", "").replace("uuid:", "");
@@ -67,12 +67,7 @@ fn a_damaged_line_is_reported_not_fatal() {
 fn one_corrupt_event_does_not_stop_the_tracker() {
     let sandbox = crate::sandbox();
     let TwoMachines { a, x, y, .. } = two_machines(&sandbox);
-    let store = a.store();
-    let mut events = Vec::new();
-    for path in segments(&store) {
-        let text = std::fs::read_to_string(path).unwrap();
-        events.extend(text.lines().map(|row| parse_json(row).unwrap()));
-    }
+    let events = journal_events(&a);
     let victim = events
         .iter()
         .find(|e| e["op"].as_str() == Some("create") && title(e).as_str() == Some("Issue X"))
@@ -82,10 +77,7 @@ fn one_corrupt_event_does_not_stop_the_tracker() {
     let mut forged = victim.as_object().unwrap().clone();
     forged.insert("replica".into(), Json::from("ffffffff"));
     forged.insert("data".into(), Json::from(data));
-    let folder = store.join("events").join("ffffffff");
-    std::fs::create_dir(&folder).unwrap();
-    let line = write(&Json::from(forged), Format::ASCII).unwrap() + "\n";
-    std::fs::write(folder.join("000001.jsonl"), line).unwrap();
+    plant_ascii_journal(&a, "ffffffff", &[Json::from(forged)]);
     let info = a.bead(["info"]).unwrap();
     assert_eq!(length(&info["integrity"]), 1, "{info:?}");
     assert_eq!(info["waiting_events"].as_i64(), Some(0));

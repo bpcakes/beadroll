@@ -1,10 +1,10 @@
 use std::path::Path;
 use std::process::Stdio;
 
-use beadroll_core::json::{Format, write};
 use beadroll_test_support::events::{Event, id_at};
-use beadroll_test_support::{Gate, Json, Machine, Sandbox, beside, git, json};
+use beadroll_test_support::{Gate, Machine, Sandbox, beside, git, json};
 
+use super::fixtures::write_segment;
 use crate::fixtures::{crashing_after_push, pending_receipts as receipts};
 use crate::golden::Transcript;
 
@@ -114,10 +114,7 @@ pub(crate) fn plant_lost_claim(machine: &Machine, key: &str) {
         .deps(&[&created])
         .issue(&created)
         .data(json!({"mode": "online"}));
-    let line = write(&Json::from(claim), Format::COMPACT).expect("a record");
-    let journal = machine.store().join("events/fffffff1");
-    std::fs::create_dir_all(&journal).expect("a journal's folder");
-    std::fs::write(journal.join("000001.jsonl"), format!("{line}\n")).expect("its record");
+    write_segment(&machine.store(), "fffffff1", &[claim.json()]);
 }
 
 #[test]

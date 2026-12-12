@@ -1,8 +1,9 @@
-use std::path::Path;
-
-use super::fixtures::ok;
 use beadroll_store::{Clock, uuid7};
-use beadroll_test_support::{Json, Machine, json, json_line, json_lines, parse_json};
+use beadroll_test_support::events::Event;
+use beadroll_test_support::{Json, Machine, json, parse_json};
+
+use super::fixtures::{newer_event, ok};
+use crate::fixtures::{events, own_segments, plant_ascii_journal};
 
 #[derive(Clone, Copy, Debug)]
 enum Journal {
@@ -17,21 +18,8 @@ fn answers(out: &str) -> Vec<&str> {
     out.lines().filter(|line| line.starts_with('✓')).collect()
 }
 
-fn place(machine: &Machine, record: &Json) {
-    let folder = machine.store().join("events").join("feedface");
-    std::fs::create_dir_all(&folder).unwrap();
-    let line = json_line(record) + "\n";
-    std::fs::write(Path::new(&folder).join("000001.jsonl"), line).unwrap();
-}
-
 fn add(machine: &Machine, journal: Journal) {
-    let event = |op: &str, data: Json| {
-        let info = machine.bead(["info"]).unwrap();
-        let id = uuid7(&Clock::system()).to_string();
-        json!({"v": 1, "id": (id.as_str()), "replica": "feedface",
-               "deps": (info["frontier"].clone()), "actor": {"agent": "newer"},
-               "op": op, "issue": (id.as_str()), "data": data})
-    };
+    let event = |op, data| newer_event(machine, op, None, data);
     let (record, problem) = match journal {
         Journal::Clean => return,
         Journal::Newer => (event("archive", json!({})), "unknown operation 'archive'"),
@@ -43,7 +31,7 @@ fn add(machine: &Machine, journal: Journal) {
             "takeover names a claim that is not a claim on this issue",
         ),
     };
-    place(machine, &record);
+    plant_ascii_journal(machine, "feedface", &[record]);
     let info = machine.bead(["info"]).unwrap();
     let problems: Vec<&str> = (info["integrity"].as_array().unwrap().iter())
         .map(|entry| entry["problem"].as_str().unwrap())
@@ -173,6 +161,27 @@ fn a_transition_reads_the_state_once_more_and_again_only_before_an_issue_named_a
     }
 }
 
+fn waiting_event(id: &str, cause: &str) -> Json {
+    Event::new(id, "set")
+        .replica("feedface")
+        .actor(json!({"agent": "newer"}))
+        .deps(&[cause])
+        .data(json!({"fields": {"title": "x"}}))
+        .json()
+}
+
+fn close_again(machine: &Machine, claimed: &str, open: &str, last: &str) {
+    let closes = ok(machine, &["close", claimed, open, claimed, "--offline"]);
+    assert_eq!(
+        answers(&closes),
+        [
+            format!("✓ Closed {claimed}: claimed"),
+            format!("✓ Closed {open}: open"),
+            format!("✓ {last} {claimed}: claimed"),
+        ]
+    );
+}
+
 #[test]
 fn an_issue_named_again_after_an_event_that_waits_is_decided_as_it_was() {
     let sandbox = crate::sandbox();
@@ -182,27 +191,15 @@ fn an_issue_named_again_after_an_event_that_waits_is_decided_as_it_was() {
     ok(&a, &["claim", &claimed, "--offline"]);
     ok(&a, &["close", &closed]);
     let id = uuid7(&Clock::system()).to_string();
-    place(
-        &a,
-        &json!({"v": 1, "id": (id.as_str()), "replica": "feedface",
-                "deps": [(uuid7(&Clock::system()).to_string())], "actor": {"agent": "newer"},
-                "op": "set", "issue": (id.as_str()), "data": {"fields": {"title": "x"}}}),
-    );
+    let missing = uuid7(&Clock::system()).to_string();
+    plant_ascii_journal(&a, "feedface", &[waiting_event(&id, &missing)]);
     let waiting = || {
         a.bead(["info"]).unwrap()["waiting_events"]
             .as_i64()
             .unwrap()
     };
     assert_eq!(waiting(), 1);
-    let closes = ok(&a, &["close", &claimed, &open, &claimed, "--offline"]);
-    assert_eq!(
-        answers(&closes),
-        [
-            format!("✓ Closed {claimed}: claimed"),
-            format!("✓ Closed {open}: open"),
-            format!("✓ Closed {claimed}: claimed"),
-        ]
-    );
+    close_again(&a, &claimed, &open, "Closed");
     assert_eq!(waiting(), 4);
     let reopens = ok(&a, &["reopen", &closed, &closed, "--offline"]);
     assert_eq!(
@@ -244,27 +241,18 @@ fn an_issue_named_again_is_as_its_event_left_it_though_events_off_the_frontier_w
     ok(&a, &["claim", &claimed, "--offline"]);
     let [first, second] = [(); 2].map(|()| uuid7(&Clock::system()).to_string());
     let frontier = a.bead(["info"]).unwrap()["frontier"].clone();
-    let event = |id: &str, cause: &str| {
-        json!({"v": 1, "id": id, "replica": "feedface", "deps": [cause],
-               "actor": {"agent": "newer"}, "op": "set", "issue": id,
-               "data": {"fields": {"title": "x"}}})
-    };
-    let folder = a.store().join("events").join("feedface");
-    std::fs::create_dir_all(&folder).unwrap();
-    let lines = json_lines(&[event(&first, &second), event(&second, &first)]);
-    std::fs::write(folder.join("000001.jsonl"), lines).unwrap();
+    plant_ascii_journal(
+        &a,
+        "feedface",
+        &[
+            waiting_event(&first, &second),
+            waiting_event(&second, &first),
+        ],
+    );
     let info = a.bead(["info"]).unwrap();
     assert_eq!(info["waiting_events"].as_i64(), Some(2));
     assert_eq!(info["frontier"], frontier);
-    let closes = ok(&a, &["close", &claimed, &open, &claimed, "--offline"]);
-    assert_eq!(
-        answers(&closes),
-        [
-            format!("✓ Closed {claimed}: claimed"),
-            format!("✓ Closed {open}: open"),
-            format!("✓ Already closed {claimed}: claimed"),
-        ]
-    );
+    close_again(&a, &claimed, &open, "Already closed");
     assert_eq!(a.show(&claimed)["status"].as_str(), Some("closed"));
 }
 
@@ -280,32 +268,36 @@ fn an_issue_named_again_is_as_the_events_before_left_it_though_they_did_not_see_
     a.create("beta");
     let [change, first, second] = [(); 3].map(|()| uuid7(&Clock::system()).to_string());
     let event = |id: &str, deps: &[&str], issue: &str, data: Json| {
-        let deps = Json::Array(deps.iter().map(|dep| Json::from(*dep)).collect());
-        json!({"v": 1, "id": id, "replica": "feedface", "deps": deps,
-               "actor": {"agent": "other"}, "op": "set", "issue": issue, "data": data})
+        Event::new(id, "set")
+            .replica("feedface")
+            .actor(json!({"agent": "other"}))
+            .deps(deps)
+            .issue(issue)
+            .data(data)
+            .json()
     };
     let title = || json!({"fields": {"title": "x"}});
-    let folder = a.store().join("events").join("feedface");
-    std::fs::create_dir_all(&folder).unwrap();
-    let lines = json_lines(&[
-        event(
-            &change,
-            &[&uid],
-            &uid,
-            json!({"fields": {"status": "in_progress"}}),
-        ),
-        event(&first, &[&second, &change], &first, title()),
-        event(&second, &[&first], &second, title()),
-    ]);
-    std::fs::write(folder.join("000001.jsonl"), lines).unwrap();
+    plant_ascii_journal(
+        &a,
+        "feedface",
+        &[
+            event(
+                &change,
+                &[&uid],
+                &uid,
+                json!({"fields": {"status": "in_progress"}}),
+            ),
+            event(&first, &[&second, &change], &first, title()),
+            event(&second, &[&first], &second, title()),
+        ],
+    );
     let info = a.bead(["info"]).unwrap();
     assert_eq!(info["waiting_events"].as_i64(), Some(2));
     assert_eq!(info["frontier"].as_array().map(<[Json]>::len), Some(1));
     let own = || {
-        let me = a.id();
-        (std::fs::read_dir(a.store().join("events").join(me)).unwrap())
-            .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
-            .map(|text| text.lines().count())
+        own_segments(&a)
+            .iter()
+            .map(|path| events(path).len())
             .sum::<usize>()
     };
     let before = own();

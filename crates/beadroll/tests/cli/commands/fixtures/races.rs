@@ -48,7 +48,7 @@ pub(crate) fn publish_key_collision(local: &Machine, peer: &Machine, key: &str) 
             "fields": {"title": "Earlier owner", "issue_type": "task", "priority": 2, "status": "open"}
         }))
         .json();
-    write_segment(peer, "c1c2c3d4", &[create]);
+    write_segment(&workspace_dir(peer), "c1c2c3d4", &[create]);
     peer.bead(["sync"]).unwrap();
     uid
 }
@@ -73,6 +73,6 @@ pub(crate) fn publish_losing_close(local: &Machine, peer: &Machine, key: &str, o
         .issue(uid)
         .data(json!({"claim": claim_id, "reason": "peer later"}))
         .json();
-    write_segment(peer, "d1d2d3d4", &[close]);
+    write_segment(&workspace_dir(peer), "d1d2d3d4", &[close]);
     peer.bead(["sync"]).unwrap();
 }
