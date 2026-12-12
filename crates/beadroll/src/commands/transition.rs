@@ -24,7 +24,7 @@ use self::render::{
 };
 use super::publish::{DisputedCheck, TrackedEmit, VerifySpec, publish_and_verify};
 use super::{
-    Context, Failure, IssueRef, Line, Lookup, Outcome, Payload, Retryability, encodable, ended_by,
+    Context, Failure, IssueRef, Line, Lookup, Payload, Reply, Retryability, encodable, ended_by,
     foreign_claim_details, need_tracker, refuse_foreign_claim,
 };
 
@@ -104,7 +104,7 @@ pub(crate) fn transition(
     ctx: &Context<'_>,
     op: Transition,
     args: &TransitionArgs,
-) -> Result<Outcome, Failure> {
+) -> Result<Reply, Failure> {
     let targets = args.lookup.parse_all(&args.ids)?;
     let words = op.words();
     let (mut written, spent) = writing_spent(ctx.ws, ctx.actor, |tx| {
@@ -181,7 +181,7 @@ pub(crate) fn transition(
     if op == Transition::Close {
         append_close_feedback(&mut lines, &written.unblocked, &written.epic_progress);
     }
-    let outcome = Outcome::new(written.items, lines);
+    let outcome = Reply::new(written.items, lines);
     let outcome = match spent {
         Some(spent) => outcome.wrote_in(spent),
         None => outcome,

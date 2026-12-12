@@ -11,6 +11,8 @@ use args::{
 };
 
 mod args;
+mod command;
+pub(crate) use command::{CommandId, FreeCommand, WorkspaceCommand};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Nargs {
@@ -71,19 +73,11 @@ pub(crate) struct ArgSpec {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CommandSpec {
-    pub(crate) name: &'static str,
+    pub(crate) id: CommandId,
     pub(crate) help: &'static str,
     pub(crate) args: &'static [ArgSpec],
-    pub(crate) scope: Scope,
     pub(crate) epilog: Option<&'static [Block<'static>]>,
     pub(crate) project_target: Option<ProjectionSpec>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Scope {
-    Workspace,
-    Free,
-    Home,
 }
 
 const fn opt(flags: &'static [&'static str], dest: &'static str) -> ArgSpec {
@@ -253,28 +247,21 @@ pub(crate) const DESCRIPTION: &str = "bead: a Beads-compatible issue tracker for
      working across worktrees and machines. `bead help` gives the overview, `bead help COMMAND` \
      one command's page.";
 
-const fn command(name: &'static str, help: &'static str, args: &'static [ArgSpec]) -> CommandSpec {
+const fn workspace(
+    id: WorkspaceCommand,
+    help: &'static str,
+    args: &'static [ArgSpec],
+) -> CommandSpec {
+    command(CommandId::Workspace(id), help, args)
+}
+
+const fn command(id: CommandId, help: &'static str, args: &'static [ArgSpec]) -> CommandSpec {
     CommandSpec {
-        name,
+        id,
         help,
         args,
-        scope: Scope::Workspace,
         epilog: None,
         project_target: None,
-    }
-}
-
-const fn free(name: &'static str, help: &'static str, args: &'static [ArgSpec]) -> CommandSpec {
-    CommandSpec {
-        scope: Scope::Free,
-        ..command(name, help, args)
-    }
-}
-
-const fn home(name: &'static str, help: &'static str, args: &'static [ArgSpec]) -> CommandSpec {
-    CommandSpec {
-        scope: Scope::Home,
-        ..command(name, help, args)
     }
 }
 
@@ -291,17 +278,29 @@ impl CommandSpec {
 }
 
 pub(crate) const COMMANDS: [CommandSpec; 36] = [
-    command("init", "create the tracker for this repository", INIT),
-    command("import", "import a Beads JSONL export", IMPORT),
-    command("export", "write Beads-compatible JSONL", EXPORT),
-    command("create", "create an issue", CREATE).epilog(texts::CREATE_EPILOG),
-    command(
-        "update",
+    workspace(
+        WorkspaceCommand::Init,
+        "create the tracker for this repository",
+        INIT,
+    ),
+    workspace(
+        WorkspaceCommand::Import,
+        "import a Beads JSONL export",
+        IMPORT,
+    ),
+    workspace(
+        WorkspaceCommand::Export,
+        "write Beads-compatible JSONL",
+        EXPORT,
+    ),
+    workspace(WorkspaceCommand::Create, "create an issue", CREATE).epilog(texts::CREATE_EPILOG),
+    workspace(
+        WorkspaceCommand::Update,
         "change fields, labels or parent; --claim or --status in_progress claims",
         UPDATE,
     ),
-    command(
-        "claim",
+    workspace(
+        WorkspaceCommand::Claim,
         "take ownership; it lasts until release, close or takeover",
         CLAIM,
     )
@@ -309,116 +308,153 @@ pub(crate) const COMMANDS: [CommandSpec; 36] = [
         ProjectionSpec::root(DETAIL_FIELDS)
             .variants(&[ProjectionVariant::root("context", CONTEXT_FIELDS)]),
     ),
-    command("release", "give up your claim", RELEASE),
-    command(
-        "takeover",
+    workspace(WorkspaceCommand::Release, "give up your claim", RELEASE),
+    workspace(
+        WorkspaceCommand::Takeover,
         "replace the current owner after investigating; needs --reason",
         TAKEOVER,
     ),
-    command(
-        "claims",
+    workspace(
+        WorkspaceCommand::Claims,
         "who holds what, and when each owner was last active",
         &[],
     ),
-    command("close", "close issues", CLOSE),
-    command("reopen", "reopen issues", TRANSITION),
-    command("delete", "delete issues", TRANSITION),
-    command("show", "full detail for one or more issues", SHOW)
-        .project_target(ProjectionSpec::root(DETAIL_FIELDS)),
-    command(
-        "context",
+    workspace(WorkspaceCommand::Close, "close issues", CLOSE),
+    workspace(WorkspaceCommand::Reopen, "reopen issues", TRANSITION),
+    workspace(WorkspaceCommand::Delete, "delete issues", TRANSITION),
+    workspace(
+        WorkspaceCommand::Show,
+        "full detail for one or more issues",
+        SHOW,
+    )
+    .project_target(ProjectionSpec::root(DETAIL_FIELDS)),
+    workspace(
+        WorkspaceCommand::Context,
         "one-shot briefing: issue, ancestors, predecessors, dependents, git",
         CONTEXT,
     )
     .project_target(ProjectionSpec::root(CONTEXT_FIELDS)),
-    command("list", "list issues (open ones by default)", LIST)
-        .project_target(ProjectionSpec::array_key("issues", BRIEF_FIELDS)),
-    command("ready", "open issues with nothing blocking them", READY)
-        .project_target(ProjectionSpec::root(READY_FIELDS)),
-    command(
-        "blocked",
+    workspace(
+        WorkspaceCommand::List,
+        "list issues (open ones by default)",
+        LIST,
+    )
+    .project_target(ProjectionSpec::array_key("issues", BRIEF_FIELDS)),
+    workspace(
+        WorkspaceCommand::Ready,
+        "open issues with nothing blocking them",
+        READY,
+    )
+    .project_target(ProjectionSpec::root(READY_FIELDS)),
+    workspace(
+        WorkspaceCommand::Blocked,
         "issues waiting on something (or --bottlenecks)",
         BLOCKED,
     ),
-    command(
-        "tree",
+    workspace(
+        WorkspaceCommand::Tree,
         "top-down parent-child hierarchy with progress",
         TREE,
     )
     .project_target(ProjectionSpec::array_key("nodes", TREE_FIELDS)),
-    command(
-        "stats",
+    workspace(
+        WorkspaceCommand::Stats,
         "tracker or subtree counts, priorities and health",
         STATS,
     ),
-    command(
-        "search",
+    workspace(
+        WorkspaceCommand::Search,
         "text search over ids, titles, bodies and comments",
         SEARCH,
     )
     .project_target(ProjectionSpec::root(SEARCH_FIELDS)),
-    command(
-        "dep",
+    workspace(
+        WorkspaceCommand::Dep,
         "dependencies between issues: add, remove, list, tree, cycles",
         DEP,
     )
     .epilog(texts::DEP_EPILOG),
-    command(
-        "comments",
+    workspace(
+        WorkspaceCommand::Comments,
         "read an issue's comments, or `comments add ID TEXT` to record one",
         COMMENTS,
     )
     .epilog(texts::COMMENTS_EPILOG),
-    command(
-        "conflicts",
+    workspace(
+        WorkspaceCommand::Conflicts,
         "list unresolved concurrent field conflicts",
         &[],
     ),
-    command("resolve", "settle a concurrent field conflict", RESOLVE),
-    command("lint", "open work items without acceptance criteria", &[]),
-    command(
-        "sync",
+    workspace(
+        WorkspaceCommand::Resolve,
+        "settle a concurrent field conflict",
+        RESOLVE,
+    ),
+    workspace(
+        WorkspaceCommand::Lint,
+        "open work items without acceptance criteria",
+        &[],
+    ),
+    workspace(
+        WorkspaceCommand::Sync,
         "exchange the journal with other machines through the coordination ref",
         SYNC,
     ),
-    command(
-        "diff",
+    workspace(
+        WorkspaceCommand::Diff,
         "events and touched issues since a causal cursor",
         DIFF,
     ),
-    command(
-        "log",
+    workspace(
+        WorkspaceCommand::Log,
         "who did what: time, machine, actor (its name, else agent and thread), operation",
         LOG,
     ),
-    command("info", "where the tracker lives and who you are", &[]),
-    command(
-        "snapshot",
+    workspace(
+        WorkspaceCommand::Info,
+        "where the tracker lives and who you are",
+        &[],
+    ),
+    workspace(
+        WorkspaceCommand::Snapshot,
         "the whole tracker at once, for programs: info, the journal's frontier, every issue in full",
         &[],
     ),
-    command("machines", "machines seen in the journal", MACHINES),
-    home("recap", "new activity across every local tracker", RECAP).epilog(texts::RECAP_EPILOG),
-    free(
-        "help",
+    workspace(
+        WorkspaceCommand::Machines,
+        "machines seen in the journal",
+        MACHINES,
+    ),
+    command(
+        CommandId::Recap,
+        "new activity across every local tracker",
+        RECAP,
+    )
+    .epilog(texts::RECAP_EPILOG),
+    command(
+        CommandId::Free(FreeCommand::Help),
         "this overview, or `help COMMAND` for one command's usage",
         HELP,
     ),
-    free(
-        "prime",
+    command(
+        CommandId::Free(FreeCommand::Prime),
         "the workflow and live standing an agent should load at session start",
         PRIME,
     ),
-    free("onboard", "a snippet for CLAUDE.md / AGENTS.md", &[]),
-    free(
-        "schema",
+    command(
+        CommandId::Free(FreeCommand::Onboard),
+        "a snippet for CLAUDE.md / AGENTS.md",
+        &[],
+    ),
+    command(
+        CommandId::Schema,
         "machine-readable CLI commands, flags, and error codes",
         SCHEMA,
     ),
 ];
 
 pub(crate) fn find(name: &str) -> Option<&'static CommandSpec> {
-    COMMANDS.iter().find(|c| c.name == name)
+    COMMANDS.iter().find(|c| c.id.as_str() == name)
 }
 
 #[cfg(test)]

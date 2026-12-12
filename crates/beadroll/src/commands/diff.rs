@@ -14,7 +14,7 @@ use beadroll_sync::SyncSideEffects;
 use super::history::logged;
 use super::recap::summary as event_summary;
 use super::sync::{ActiveWorkspace, attach_sync_side_effects, sync_for_read};
-use super::{Context, Failure, Line, Lookup, Outcome, Tone, need_tracker, text};
+use super::{Context, Failure, Line, Lookup, Reply, Tone, need_tracker, text};
 
 const DEFAULT_BOOTSTRAP_LIMIT: usize = 20;
 
@@ -34,7 +34,7 @@ pub(crate) struct DiffArgs {
     pub(crate) lookup: Lookup,
 }
 
-pub(crate) fn diff(ctx: &Context<'_>, args: &DiffArgs) -> Result<Outcome, Failure> {
+pub(crate) fn diff(ctx: &Context<'_>, args: &DiffArgs) -> Result<Reply, Failure> {
     let since_str = args.since.as_deref().map(text).transpose()?;
     let frontier = since_str
         .as_deref()
@@ -72,7 +72,7 @@ pub(crate) fn diff(ctx: &Context<'_>, args: &DiffArgs) -> Result<Outcome, Failur
             sync: sync_info,
         },
     )?;
-    Ok(Outcome::new(result, lines)
+    Ok(Reply::new(result, lines)
         .answered_from_snapshot(snapshot)
         .in_workspace(active_ws.into_adopted()))
 }

@@ -12,9 +12,9 @@ use beadroll_sync::{NetworkMode, Tx, writing_spent};
 
 use super::publish::{VerifySpec, publish_and_verify};
 use super::{
-    ContentArgs, Context, Failure, IssueRef, Line, Lookup, Outcome, Payload, StatusOf,
-    TextValidity, Tone, arg_text, arg_texts, edge_data, encodable, field_args, holds_nothing,
-    need_tracker, rpartition, split_args, split_comma_operands,
+    ContentArgs, Context, Failure, IssueRef, Line, Lookup, Payload, Reply, StatusOf, TextValidity,
+    Tone, arg_text, arg_texts, edge_data, encodable, field_args, holds_nothing, need_tracker,
+    rpartition, split_args, split_comma_operands,
 };
 
 #[derive(Default)]
@@ -90,7 +90,7 @@ impl From<CreatedResult> for Value {
     }
 }
 
-pub(crate) fn create(ctx: &Context<'_>, args: &CreateArgs) -> Result<Outcome, Failure> {
+pub(crate) fn create(ctx: &Context<'_>, args: &CreateArgs) -> Result<Reply, Failure> {
     let title = [&args.title, &args.title_pos]
         .into_iter()
         .flatten()
@@ -132,16 +132,18 @@ pub(crate) fn create(ctx: &Context<'_>, args: &CreateArgs) -> Result<Outcome, Fa
         (None, Some(held)) => answer(args, written.shown, warning.clone()).wrote_in(held),
         (None, None) => answer(args, written.shown, warning.clone()),
     };
-    if let (Some(warning), Some(lines)) = (&warning, &mut outcome.lines) {
-        lines.push(Line::toned(Tone::Warning, warning.clone()));
+    if let Some(warning) = &warning {
+        outcome
+            .lines
+            .push(Line::toned(Tone::Warning, warning.clone()));
     }
     outcome.after_its_publish(ctx.ws, warning.as_deref())
 }
 
-fn answer(args: &CreateArgs, shown: CreatedDetail, warning: Option<String>) -> Outcome {
+fn answer(args: &CreateArgs, shown: CreatedDetail, warning: Option<String>) -> Reply {
     if args.silent {
         let line = shown.key.clone();
-        return Outcome::new(SilentCreated { id: shown.key }, vec![line]).first_line_alone();
+        return Reply::new(SilentCreated { id: shown.key }, vec![line]).first_line_alone();
     }
     let line = format!("✓ Created {}: {}", shown.key, shown.title);
     let result = CreatedResult {
@@ -149,7 +151,7 @@ fn answer(args: &CreateArgs, shown: CreatedDetail, warning: Option<String>) -> O
         unpublished: warning.clone(),
         publish_warning: warning,
     };
-    Outcome::new(result, vec![line])
+    Reply::new(result, vec![line])
 }
 
 fn shown(st: &State, uid: EventId) -> Result<CreatedDetail, Failure> {

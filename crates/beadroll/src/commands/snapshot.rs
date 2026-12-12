@@ -16,7 +16,7 @@ use beadroll_sync::unpublished_count_from;
 
 use super::info::{name_shown, pending_ids, remote_id_value, snapshot_remote_value};
 use super::show::ShownItem;
-use super::{Context, Failure, Outcome, OutputMode, need_tracker};
+use super::{Context, Failure, OutputMode, Reply, need_tracker};
 
 const CONSISTENT_READS: usize = 4;
 
@@ -33,7 +33,7 @@ struct SnapshotState {
     unpublished: Option<Int>,
 }
 
-pub(crate) fn snapshot(ctx: &Context<'_>) -> Result<Outcome, Failure> {
+pub(crate) fn snapshot(ctx: &Context<'_>) -> Result<Reply, Failure> {
     let ws = ctx.ws;
     let SnapshotState {
         events,
@@ -73,7 +73,7 @@ pub(crate) fn snapshot(ctx: &Context<'_>) -> Result<Outcome, Failure> {
         OutputMode::Json => {
             let issues = issues(&st)?;
             result.insert("issues".into(), Value::Array(issues));
-            Ok(Outcome::new(result, Vec::<String>::new())
+            Ok(Reply::new(result, Vec::<String>::new())
                 .with_unpublished(unpublished)
                 .answered_from(st))
         }
@@ -82,7 +82,7 @@ pub(crate) fn snapshot(ctx: &Context<'_>) -> Result<Outcome, Failure> {
                 .map(|(key, value)| format!("{key}: {}", str_of(value)))
                 .collect();
             lines.push(format!("issues: {}", st.issues().count()));
-            Ok(Outcome::new(Value::Null, lines)
+            Ok(Reply::new(Value::Null, lines)
                 .with_unpublished(unpublished)
                 .answered_from(st))
         }

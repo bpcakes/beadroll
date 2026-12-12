@@ -13,7 +13,7 @@ use beadroll_store::{
     write_atomic,
 };
 
-use crate::commands::{Context, Failure, Outcome, need_tracker, text};
+use crate::commands::{Context, Failure, Reply, need_tracker, text};
 
 struct MachineEntry {
     machine: String,
@@ -39,7 +39,7 @@ pub(crate) struct MachineStats {
     pub(crate) last: Option<EventId>,
 }
 
-pub(crate) fn machines(ctx: &Context<'_>, name: Option<&OsStr>) -> Result<Outcome, Failure> {
+pub(crate) fn machines(ctx: &Context<'_>, name: Option<&OsStr>) -> Result<Reply, Failure> {
     let projection = projection(ctx.ws)?;
     let named = name.map(alias_given).transpose()?;
     need_tracker(projection.state())?;
@@ -73,7 +73,7 @@ pub(crate) fn machines(ctx: &Context<'_>, name: Option<&OsStr>) -> Result<Outcom
     if lines.is_empty() {
         lines.push("No machines yet".to_owned());
     }
-    Ok(Outcome::new(rows, lines).answered_from(projection.into_state()))
+    Ok(Reply::new(rows, lines).answered_from(projection.into_state()))
 }
 
 pub(crate) fn machines_seen(

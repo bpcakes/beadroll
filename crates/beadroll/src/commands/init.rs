@@ -18,7 +18,7 @@ use beadroll_sync::{
 use super::import::{
     DryRunSource, Imported, answer_dry_run, export_records, import_read, read_only, tracker_prefix,
 };
-use super::{Context, Failure, ImportMode, Outcome, counted, holds_nothing, text};
+use super::{Context, Failure, ImportMode, Reply, counted, holds_nothing, text};
 
 struct InitResult {
     workspace: String,
@@ -369,7 +369,7 @@ fn prefix_not_applied<'g>(given: Option<&'g str>, prefix: &Value) -> Option<&'g 
     given.filter(|given| !given.is_empty() && prefix.as_str() != Some(*given))
 }
 
-pub(crate) fn init(ctx: &Context<'_>, args: InitArgs) -> Result<Outcome, Failure> {
+pub(crate) fn init(ctx: &Context<'_>, args: InitArgs) -> Result<Reply, Failure> {
     refuse_nothing_given(&args)?;
     if args.mode == ImportMode::DryRun {
         return dry_run(ctx, &args);
@@ -448,7 +448,7 @@ fn answer(
     written: InitWritten,
     joined: Option<&Joined>,
     notes: Vec<String>,
-) -> Outcome {
+) -> Reply {
     let InitWritten { prefix, imported } = written;
     let mut said = Vec::new();
     if imported.issues > 0 {
@@ -499,10 +499,10 @@ fn answer(
         joined: joined.is_some(),
         prefix_not_applied: unapplied.map(str::to_owned),
     };
-    Outcome::new(result, lines)
+    Reply::new(result, lines)
 }
 
-fn dry_run(ctx: &Context<'_>, args: &InitArgs) -> Result<Outcome, Failure> {
+fn dry_run(ctx: &Context<'_>, args: &InitArgs) -> Result<Reply, Failure> {
     if args.tracked || args.remote.is_some() {
         return Err(Failure::usage(
             "--dry-run plans only what --import would do: drop --tracked and --remote",

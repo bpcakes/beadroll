@@ -14,7 +14,7 @@ use beadroll_store::{
 };
 
 use super::history::machines_seen;
-use super::{Context, Failure, Outcome, VERSION, tracker_name};
+use super::{Context, Failure, Reply, VERSION, tracker_name};
 
 struct Info<'a> {
     version: &'static str,
@@ -86,7 +86,7 @@ impl Info<'_> {
     }
 }
 
-pub(crate) fn info(ctx: &Context<'_>) -> Result<Outcome, Failure> {
+pub(crate) fn info(ctx: &Context<'_>) -> Result<Reply, Failure> {
     let ws = ctx.ws;
     let projection = projection(ws)?;
     let result = collect(ctx, &projection)?.into_object();
@@ -94,7 +94,7 @@ pub(crate) fn info(ctx: &Context<'_>) -> Result<Outcome, Failure> {
         .iter()
         .map(|(key, value)| format!("{key}: {}", str_of(value)))
         .collect();
-    Ok(Outcome::new(result, lines).answered_from(projection.into_state()))
+    Ok(Reply::new(result, lines).answered_from(projection.into_state()))
 }
 
 fn remote_value(endpoint: &Result<Option<Endpoint>, StoreError>) -> Value {

@@ -18,7 +18,7 @@ use super::list::{FilterArgs, build_filters};
 use super::select::{Filters, matching};
 use super::statuses::filterable;
 use super::{
-    Context, Failure, Line, Lookup, Outcome, OutputMode, ProjectTarget, SEARCH_FIELDS, SearchScope,
+    Context, Failure, Line, Lookup, OutputMode, ProjectTarget, Reply, SEARCH_FIELDS, SearchScope,
     Tone, first, need_tracker, parse_fields, row, say_not_shown,
 };
 
@@ -85,7 +85,7 @@ impl From<BottleneckItem> for Value {
     }
 }
 
-pub(crate) fn blocked(ctx: &Context<'_>, args: &BlockedArgs) -> Result<Outcome, Failure> {
+pub(crate) fn blocked(ctx: &Context<'_>, args: &BlockedArgs) -> Result<Reply, Failure> {
     let root = args.lookup.parse_optional(args.root.as_deref())?;
     let st = view_outline(ctx.ws)?;
     need_tracker(&st)?;
@@ -135,10 +135,10 @@ pub(crate) fn blocked(ctx: &Context<'_>, args: &BlockedArgs) -> Result<Outcome, 
     if lines.is_empty() {
         lines.push("Nothing is blocked".into());
     }
-    Ok(Outcome::new(Value::Array(result), lines).answered_from(st))
+    Ok(Reply::new(Value::Array(result), lines).answered_from(st))
 }
 
-fn bottlenecks(st: beadroll_core::state::State, scope: Option<&BTreeSet<EventId>>) -> Outcome {
+fn bottlenecks(st: beadroll_core::state::State, scope: Option<&BTreeSet<EventId>>) -> Reply {
     let (result, lines) = {
         let readiness = st.readiness();
         let found = st.bottlenecks(&readiness, scope);
@@ -171,7 +171,7 @@ fn bottlenecks(st: beadroll_core::state::State, scope: Option<&BTreeSet<EventId>
         }
         (result, lines)
     };
-    Outcome::new(Value::Array(result), lines).answered_from(st)
+    Reply::new(Value::Array(result), lines).answered_from(st)
 }
 
 struct SearchHit {
@@ -188,7 +188,7 @@ impl From<SearchHit> for Value {
     }
 }
 
-pub(crate) fn search(ctx: &Context<'_>, args: &SearchArgs) -> Result<Outcome, Failure> {
+pub(crate) fn search(ctx: &Context<'_>, args: &SearchArgs) -> Result<Reply, Failure> {
     let projected = parse_fields(&args.filters.fields, SEARCH_FIELDS)?;
     let epic = args.lookup.parse_optional(args.epic.as_deref())?;
     let parent = args.lookup.parse_optional(args.parent.as_deref())?;
@@ -271,7 +271,7 @@ pub(crate) fn search(ctx: &Context<'_>, args: &SearchArgs) -> Result<Outcome, Fa
         lines.push("No matches".into());
     }
     say_not_shown(&mut lines, items.len(), left_out, "match", "matches");
-    Ok(Outcome::new(Value::Array(items), lines)
+    Ok(Reply::new(Value::Array(items), lines)
         .projected(projected, ProjectTarget::Root)
         .answered_from(st))
 }

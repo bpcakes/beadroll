@@ -6,7 +6,7 @@ use beadroll_test_support::Machine;
 
 use super::{
     ClaimNextArgs, CommentArgs, CommentsView, Context, ContextBundle, CreateArgs, Failure,
-    FilterArgs, LogArgs, LogDetail, Lookup, Outcome, OwnershipArgs, ShowArgs, Transition,
+    FilterArgs, LogArgs, LogDetail, Lookup, OwnershipArgs, Reply, ShowArgs, Transition,
     TransitionArgs, UpdateArgs, claim, comments, create, dep, history, import, info, show,
     transition, update,
 };
@@ -26,7 +26,7 @@ fn transit(
     op: Transition,
     key: &OsString,
     network: NetworkMode,
-) -> Result<Outcome, Failure> {
+) -> Result<Reply, Failure> {
     let args = TransitionArgs {
         ids: vec![key.clone()],
         reason: None,
@@ -39,7 +39,7 @@ fn transit(
     transition(ctx, op, &args)
 }
 
-fn holds(outcome: Result<Outcome, Failure>) -> bool {
+fn holds(outcome: Result<Reply, Failure>) -> bool {
     outcome.expect("the command answers").held.is_some()
 }
 
@@ -226,11 +226,7 @@ fn a_write_with_nowhere_to_publish_itself_reads_no_state_after_it() {
         let issue = st.issue(uid).expect("the child");
         beadroll_core::json::Value::from(st.detail(issue.hydrated().expect("its texts")))
     };
-    assert_eq!(
-        made.result.as_ref(),
-        Some(&shown),
-        "the answer of create --parent"
-    );
+    assert_eq!(made.result, shown, "the answer of create --parent");
     assert_eq!(alone, 1, "create read the store's state again");
     assert_eq!(child, alone, "create --parent read the store again");
     machine.bead(["close", plain.to_str().expect("a key")]);
@@ -337,7 +333,7 @@ fn info_log_and_machines_hand_over_their_state_and_info_tolerates_bad_meta() {
     std::fs::write(ws.dir.join(beadroll_store::layout::META), b"not json").expect("corrupt meta");
     let diagnosed = info::info(&ctx).expect("info diagnoses corrupt meta.json");
     assert!(diagnosed.held.is_some(), "info with corrupt meta");
-    let body = diagnosed.result.expect("info json");
+    let body = diagnosed.result;
     assert_eq!(
         body.get("last_sync"),
         Some(&beadroll_core::json::Value::Null)
@@ -385,7 +381,7 @@ fn batch_show_fails_fast_without_hydrating_and_preserves_duplicates() {
     let doubled = show(&ctx, &show_ids(vec![valid.clone(), valid.clone()]))
         .expect("duplicate valid keys succeed");
     let rows = match doubled.result {
-        Some(beadroll_core::json::Value::Array(rows)) => rows,
+        beadroll_core::json::Value::Array(rows) => rows,
         other => panic!("expected array, got {other:?}"),
     };
     assert_eq!(rows.len(), 2);

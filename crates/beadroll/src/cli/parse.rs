@@ -189,7 +189,7 @@ fn settings(command: Command, width: Option<usize>, matching: Matching) -> Comma
 
 fn subcommand(spec: &'static CommandSpec, width: Option<usize>, matching: Matching) -> Command {
     let longs = (matching == Matching::ExactGlobals).then(|| command_longs(spec));
-    let mut command = settings(Command::new(spec.name), width, matching)
+    let mut command = settings(Command::new(spec.id.as_str()), width, matching)
         .about(spec.help)
         .args(spec.args.iter().map(|arg| argument(arg, longs.as_deref())));
     if let Some(longs) = &longs {
@@ -367,7 +367,7 @@ pub(crate) fn parse(args: &[OsString]) -> Parsed {
         match value(arg, sub) {
             Ok(value) => values.push((arg.dest, value)),
             Err(message) => {
-                let error = match root.find_subcommand_mut(spec.name) {
+                let error = match root.find_subcommand_mut(spec.id.as_str()) {
                     Some(sub) => sub.error(ErrorKind::ArgumentConflict, message),
                     None => root.error(ErrorKind::ArgumentConflict, message),
                 };

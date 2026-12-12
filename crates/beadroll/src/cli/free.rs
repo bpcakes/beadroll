@@ -12,14 +12,14 @@ use beadroll_store::{Actor, Settings, Workspace, replica_id, tracked_config_warn
 use super::help;
 use super::layout::{self, lay_out, lay_out_lines, paragraph, paragraph_lines};
 use super::parse::Namespace;
-use super::spec::find;
+use super::spec::{FreeCommand, find};
 use super::standing::{
     Anomalies, BranchMatch, ElsewhereClaim, MergedIssue, PeerClaim, Reader, ReadyPreview, Standing,
     standing,
 };
 use super::texts::{ONBOARD, OVERVIEW, PRIME_TITLE, prime_lines, prime_text};
 use crate::cli::paint::Color;
-use crate::commands::{Failure, Line, Outcome, Tone, sync_for_read};
+use crate::commands::{Failure, Line, Reply, Tone, sync_for_read};
 
 struct TextResult {
     key: &'static str,
@@ -88,20 +88,21 @@ impl From<PrimeResult> for Value {
 }
 
 pub(crate) fn run(
+    command: FreeCommand,
     ns: &Namespace,
     ws: Option<&Workspace>,
     actor: &Actor,
     settings: &Settings,
     color_mode: Color,
-) -> Result<Outcome, Failure> {
-    match ns.spec.name {
-        "help" => help_page(ns.text("command_name"), settings, color_mode),
-        "prime" => prime(ns, ws, actor, settings),
-        _ => Ok(text_outcome("onboard", ONBOARD)),
+) -> Result<Reply, Failure> {
+    match command {
+        FreeCommand::Help => help_page(ns.text("command_name"), settings, color_mode),
+        FreeCommand::Prime => prime(ns, ws, actor, settings),
+        FreeCommand::Onboard => Ok(text_outcome("onboard", ONBOARD)),
     }
 }
 
-fn text_outcome(name: &'static str, text: &str) -> Outcome {
+fn text_outcome(name: &'static str, text: &str) -> Reply {
     let lines = text
         .trim_end_matches('\n')
         .split('\n')
@@ -110,15 +111,15 @@ fn text_outcome(name: &'static str, text: &str) -> Outcome {
     outcome_of(name, text.to_owned(), lines)
 }
 
-fn outcome_of(key: &'static str, text: String, shown: Vec<Line>) -> Outcome {
-    Outcome::new(TextResult { key, text }, shown)
+fn outcome_of(key: &'static str, text: String, shown: Vec<Line>) -> Reply {
+    Reply::new(TextResult { key, text }, shown)
 }
 
 fn help_page(
     name: Option<&OsStr>,
     settings: &Settings,
     color_mode: Color,
-) -> Result<Outcome, Failure> {
+) -> Result<Reply, Failure> {
     let Some(name) = name.filter(|n| !n.is_empty()) else {
         let width = layout::width(settings.var("COLUMNS"));
         return Ok(outcome_of(
@@ -151,7 +152,7 @@ fn prime(
     ws: Option<&Workspace>,
     actor: &Actor,
     settings: &Settings,
-) -> Result<Outcome, Failure> {
+) -> Result<Reply, Failure> {
     let sync = if ns.flag("sync") {
         match ws {
             Some(ws) => Some(sync_before_prime(ws, ns.text("remote"))?),
@@ -220,7 +221,7 @@ fn prime(
         shown.extend(prime_lines(width));
     }
     let (result, state) = prime_result(text, me.shown(), stands, sync);
-    let outcome = Outcome::new(result, shown);
+    let outcome = Reply::new(result, shown);
     Ok(match state {
         Some(state) => outcome.answered_from(state),
         None => outcome,

@@ -12,7 +12,7 @@ use beadroll_core::view::{Detail, Merged, icon};
 use beadroll_store::{merged_into_default, view_selecting};
 
 use super::{
-    Context, DETAIL_FIELDS, Failure, Line, Lookup, Outcome, ProjectTarget, Tone, issue_not_found,
+    Context, DETAIL_FIELDS, Failure, Line, Lookup, ProjectTarget, Reply, Tone, issue_not_found,
     need_tracker, parse_fields, written,
 };
 
@@ -148,7 +148,7 @@ impl ShownItem {
     }
 }
 
-pub(crate) fn show(ctx: &Context<'_>, args: &ShowArgs) -> Result<Outcome, Failure> {
+pub(crate) fn show(ctx: &Context<'_>, args: &ShowArgs) -> Result<Reply, Failure> {
     let last_comments = args
         .last_comments
         .as_ref()
@@ -180,8 +180,10 @@ pub(crate) fn show(ctx: &Context<'_>, args: &ShowArgs) -> Result<Outcome, Failur
         let hydrated = issue.hydrated()?;
         let mut detail = details.of(hydrated);
         trim_comments(&mut detail, args.comments, last_comments);
-        if closing[at].is_some() && detail.closed_on.is_some() {
-            detail.merged = Some(match merged.next().flatten() {
+        if closing[at].is_some()
+            && let Some(closed) = &mut detail.closed_on
+        {
+            closed.merged = Some(match merged.next().flatten() {
                 Some(true) => Merged::Yes,
                 Some(false) => Merged::No,
                 None => Merged::Unknown,
@@ -191,7 +193,7 @@ pub(crate) fn show(ctx: &Context<'_>, args: &ShowArgs) -> Result<Outcome, Failur
         lines.extend(lines_of_shown(&shown));
         result.push(shown.into_value());
     }
-    Ok(Outcome::new(Value::Array(result), lines)
+    Ok(Reply::new(Value::Array(result), lines)
         .projected(projected, ProjectTarget::Root)
         .answered_from(st))
 }
@@ -340,15 +342,15 @@ fn summary(item: &Detail) -> Vec<Line> {
         ));
     }
     if let Some(closed) = &item.closed_on {
-        let merged = match item.merged {
+        let merged = match closed.merged {
             Some(Merged::Yes) => " · merged into the default branch",
             Some(Merged::No) => " · NOT yet on the default branch",
             Some(Merged::Unknown) | None => "",
         };
         rest.push(format!(
             "  closed on {} at {}{merged}",
-            or(closed.get("branch"), "detached HEAD"),
-            head(&or(closed.get("commit"), ""), 12)
+            or(closed.place.get("branch"), "detached HEAD"),
+            head(&or(closed.place.get("commit"), ""), 12)
         ));
     }
     rest.push(format!(

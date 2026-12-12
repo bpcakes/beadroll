@@ -16,7 +16,7 @@ mod standing;
 mod tempdir;
 mod texts;
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -27,19 +27,20 @@ use args::{
     update_args,
 };
 use beadroll_core::code::Code;
-use beadroll_core::json::{self, Format, Value};
+use beadroll_core::json::{self, Format};
 use beadroll_core::query::Edges;
-use beadroll_store::{Clock, Settings, detect_actor, find_workspace, nearest_harness};
+use beadroll_store::{Actor, Clock, Settings, detect_actor, find_workspace, nearest_harness};
 use beadroll_sync::{NetworkMode, publish_soon_at};
 use env::{colors_for, run_ps, settings};
 use output::{Stream, Unwritten, emit};
 use paint::Colors;
-use parse::{Namespace, Page, Parsed};
+use parse::{Globals, Namespace, Page, Parsed};
 use report::{report, warn};
-use spec::Scope;
+use spec::{CommandId, FreeCommand, WorkspaceCommand};
 
 use crate::commands::{
-    self, Context, Delivered, Failure, Held, Line, Outcome, OutputMode, Tone, Transition,
+    self, Context, Delivered, Failure, Held, Line, Outcome, OutputMode, Publication, Reply, Tone,
+    Transition,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,12 +98,6 @@ struct Dispatched {
     remote: Option<OsString>,
 }
 
-struct Answer {
-    result: Option<Value>,
-    lines: Option<Vec<Line>>,
-    projection: Option<commands::FieldProjection>,
-}
-
 struct Printed {
     text: String,
     delivered: Option<Delivered>,
@@ -122,161 +117,148 @@ fn execute(
     colors: Colors,
     run_lifetime: RunLifetime,
 ) -> Result<Option<Printed>, Failure> {
-    let mut settings = settings()?;
-    let (ns, globals) = match parsed {
-        Parsed::Command(ns, globals) => (ns, globals),
-        Parsed::Version(globals) => {
-            return Ok(Some(Printed::from(help::version(globals.output)?)));
-        }
-        Parsed::Help(Page::Top, globals) => {
-            return Ok(Some(Printed::from(help::overview(
-                globals.output,
-                &settings,
-                colors,
-            )?)));
-        }
+    let settings = settings()?;
+    match parsed {
+        Parsed::Command(ns, globals) => run_command(&ns, globals, settings, colors, run_lifetime),
+        Parsed::Version(globals) => Ok(Some(Printed::from(help::version(globals.output)?))),
+        Parsed::Help(Page::Top, globals) => Ok(Some(Printed::from(help::overview(
+            globals.output,
+            &settings,
+            colors,
+        )?))),
         Parsed::Help(Page::Command(spec), globals) => {
             if globals.output == OutputMode::Json {
                 return Ok(Some(Printed::from(help::page_json(spec)?)));
             }
             let page = help::page(spec, layout::width(settings.var("COLUMNS")), colors.stdout);
-            return match output::emit_raw(page.as_bytes()) {
+            match output::emit_raw(page.as_bytes()) {
                 Ok(()) | Err(Unwritten::Gone) => Ok(None),
                 Err(Unwritten::Failed(error)) => Err(beadroll_git::IoError::bare(&error).into()),
-            };
+            }
         }
-        Parsed::Usage(usage, _) => return Err(Failure::usage(usage.message, usage.usage)),
-    };
+        Parsed::Usage(usage, _) => Err(Failure::usage(usage.message, usage.usage)),
+    }
+}
+
+fn run_command(
+    ns: &Namespace,
+    globals: Globals,
+    settings: Settings,
+    colors: Colors,
+    run_lifetime: RunLifetime,
+) -> Result<Option<Printed>, Failure> {
     let output_mode = globals.output;
-    if ns.spec.name == "schema" || ns.spec.scope == Scope::Home {
-        return run_home_or_schema(&ns, settings, output_mode, colors);
-    }
-    if ns.spec.name == "export"
-        && output_mode == OutputMode::Json
-        && ns.text("output").is_none_or(std::ffi::OsStr::is_empty)
-    {
-        return Err(Failure::new(
-            Code::Usage,
-            "export writes Beads JSONL, one document an issue, to standard output; with --json, \
-             give -o FILE, and the answer is what was written there",
-        ));
-    }
-    let free = ns.spec.scope == Scope::Free;
-    let require_workspace = ns.spec.name == "prime" && ns.flag("sync");
-    let tmp = tempdir::temporary_directory(settings.git.vars(), Some(settings.cwd.as_path()))?;
-    settings.git = settings.git.with_tmp(tmp);
-    let settings = Arc::new(settings);
-    let ws = match find_workspace(&settings) {
-        Ok(ws) => Some(ws),
-        Err(error)
-            if free
-                && error.code() != Code::Io
-                && (!require_workspace || error.code() == Code::NoWorkspace) =>
-        {
-            None
+    let (ws, dispatched) = match ns.spec.id {
+        CommandId::Schema => {
+            let reply = schema::run(ns.text("command_name"))?;
+            return rendered(reply, output_mode, colors).map(Some);
         }
-        Err(error) => return Err(error.into()),
+        CommandId::Recap => {
+            let args = recap::args(ns, output_mode, &settings.clock)?;
+            let reply = commands::recap(&Arc::new(settings), &args)?;
+            return rendered(reply, output_mode, colors).map(Some);
+        }
+        CommandId::Workspace(command) => {
+            if command == WorkspaceCommand::Export
+                && output_mode == OutputMode::Json
+                && ns.text("output").is_none_or(OsStr::is_empty)
+            {
+                return Err(Failure::new(
+                    Code::Usage,
+                    "export writes Beads JSONL, one document an issue, to standard output; with --json, \
+                     give -o FILE, and the answer is what was written there",
+                ));
+            }
+            let settings = with_tempdir(settings)?;
+            let ws = find_workspace(&settings)?;
+            let actor = actor(&settings, globals.actor.as_deref(), ns.spec.id)?;
+            let dispatched = dispatch(command, &Context::new(&ws, &actor, output_mode), ns)?;
+            (Some(ws), dispatched)
+        }
+        CommandId::Free(command) => {
+            let settings = with_tempdir(settings)?;
+            let require_workspace = command == FreeCommand::Prime && ns.flag("sync");
+            let ws = match find_workspace(&settings) {
+                Ok(ws) => Some(ws),
+                Err(error)
+                    if error.code() != Code::Io
+                        && (!require_workspace || error.code() == Code::NoWorkspace) =>
+                {
+                    None
+                }
+                Err(error) => return Err(error.into()),
+            };
+            let actor = actor(&settings, globals.actor.as_deref(), ns.spec.id)?;
+            let reply = free::run(command, ns, ws.as_ref(), &actor, &settings, colors.stdout)?;
+            (
+                None,
+                Dispatched {
+                    outcome: reply.into(),
+                    network: NetworkMode::Online,
+                    remote: None,
+                },
+            )
+        }
     };
-    if globals.actor.as_ref().is_some_and(|name| name.is_empty()) {
-        return Err(Failure::new(Code::Validation, "--actor needs a name"));
-    }
-    let actor = detect_actor(&settings, globals.actor.as_deref(), &|| {
-        nearest_harness(std::os::unix::process::parent_id(), &run_ps)
-    });
-    if let Some(problem) = actor
-        .problem()
-        .filter(|_| !matches!(ns.spec.name, "help" | "schema"))
-    {
-        return Err(Failure::new(Code::Validation, problem));
-    }
-    let mut dispatched = match &ws {
-        Some(ws) if !free => dispatch(&Context::new(ws, &actor, output_mode), &ns)?,
-        _ => Dispatched {
-            outcome: free::run(&ns, ws.as_ref(), &actor, &settings, colors.stdout)?,
-            network: NetworkMode::Online,
-            remote: None,
-        },
-    };
-    let notes = dispatched.outcome.notes;
-    let delivered = dispatched.outcome.delivered.take();
     let finished = finish(
         dispatched.outcome,
-        ws.as_ref().filter(|_| !free),
+        ws.as_ref(),
         dispatched.network,
         &dispatched.remote,
         run_lifetime,
         |warning| warn(&warning, output_mode, colors.stderr),
     )?;
-    let Some(mut answer) = finished else {
-        return Ok(None);
-    };
-    said_after_the_answer(notes, output_mode, colors, &mut answer);
-    let text = rendered(answer, output_mode, colors)?;
-    Ok(text.map(|text| Printed { text, delivered }))
+    finished
+        .map(|reply| rendered(reply, output_mode, colors))
+        .transpose()
 }
 
-fn run_home_or_schema(
-    ns: &Namespace,
-    settings: Settings,
-    output_mode: OutputMode,
-    colors: Colors,
-) -> Result<Option<Printed>, Failure> {
-    if ns.spec.name == "schema" {
-        let outcome = schema::run(ns.text("command_name"))?;
-        let answer = Answer {
-            result: outcome.result,
-            lines: outcome.lines,
-            projection: outcome.projection,
-        };
-        return Ok(rendered(answer, output_mode, colors)?.map(Printed::from));
+fn with_tempdir(mut settings: Settings) -> Result<Arc<Settings>, Failure> {
+    let tmp = tempdir::temporary_directory(settings.git.vars(), Some(settings.cwd.as_path()))?;
+    settings.git = settings.git.with_tmp(tmp);
+    Ok(Arc::new(settings))
+}
+
+fn actor(settings: &Settings, name: Option<&OsStr>, id: CommandId) -> Result<Actor, Failure> {
+    if name.is_some_and(OsStr::is_empty) {
+        return Err(Failure::new(Code::Validation, "--actor needs a name"));
     }
-    let args = recap::args(ns, output_mode, &settings.clock)?;
-    let recapped = commands::recap(&Arc::new(settings), &args)?;
-    let answer = Answer {
-        result: recapped.result,
-        lines: recapped.lines,
-        projection: recapped.projection,
-    };
-    let text = rendered(answer, output_mode, colors)?;
-    Ok(text.map(|text| Printed {
-        text,
-        delivered: recapped.delivered,
-    }))
-}
-
-fn said_after_the_answer(
-    notes: commands::Notes,
-    output: OutputMode,
-    colors: Colors,
-    answer: &mut Answer,
-) {
-    if notes == commands::Notes::OnStderr
-        && output == OutputMode::Human
-        && let Some(lines) = &mut answer.lines
-        && lines.len() > 1
+    let actor = detect_actor(settings, name, &|| {
+        nearest_harness(std::os::unix::process::parent_id(), &run_ps)
+    });
+    if let Some(problem) = actor.problem()
+        && id != CommandId::Free(FreeCommand::Help)
     {
-        let said = lines.split_off(1);
-        let _ = output::emit(
-            &paint::render_all(&said, colors.stderr),
-            output::Stream::Stderr,
-        );
+        return Err(Failure::new(Code::Validation, problem));
     }
+    Ok(actor)
 }
 
-fn rendered(answer: Answer, output: OutputMode, colors: Colors) -> Result<Option<String>, Failure> {
-    Ok(match (answer.result, answer.lines) {
-        (None, None) => None,
-        (result, _) if output == OutputMode::Json => {
-            let value = match (result, answer.projection) {
-                (Some(value), Some(projection)) => {
-                    commands::project_value(value, &projection.fields, projection.target)
+fn rendered(mut reply: Reply, output: OutputMode, colors: Colors) -> Result<Printed, Failure> {
+    let text = match output {
+        OutputMode::Json => {
+            let value = match reply.projection {
+                Some(projection) => {
+                    commands::project_value(reply.result, &projection.fields, projection.target)
                 }
-                (Some(value), None) => value,
-                (None, _) => Value::Null,
+                None => reply.result,
             };
-            Some(json::write(&value, Format::SPACED)?)
+            json::write(&value, Format::SPACED)?
         }
-        (_, lines) => Some(paint::render_all(&lines.unwrap_or_default(), colors.stdout)),
+        OutputMode::Human => {
+            if reply.notes == commands::Notes::OnStderr && reply.lines.len() > 1 {
+                let said = reply.lines.split_off(1);
+                let _ = output::emit(
+                    &paint::render_all(&said, colors.stderr),
+                    output::Stream::Stderr,
+                );
+            }
+            paint::render_all(&reply.lines, colors.stdout)
+        }
+    };
+    Ok(Printed {
+        text,
+        delivered: reply.delivered,
     })
 }
 
@@ -287,25 +269,34 @@ fn finish(
     remote: &Option<OsString>,
     run_lifetime: RunLifetime,
     mut warning: impl FnMut(Failure),
-) -> Result<Option<Answer>, Failure> {
-    let Outcome {
-        mut result,
-        mut lines,
-        raw,
-        projection,
-        settled,
-        held,
-        count_warning,
-        notes: _,
-        delivered: _,
-        active_workspace,
-    } = outcome;
-    let ws = active_workspace.as_ref().or(ws).filter(|_| !settled);
+) -> Result<Option<Reply>, Failure> {
+    let mut reply = match outcome {
+        Outcome::Structured(reply) => reply,
+        Outcome::Raw { text, state } => {
+            ended_with(Some(state), AfterCommand::Return, run_lifetime);
+            match output::emit_raw(text.as_bytes()) {
+                Ok(()) => {}
+                Err(Unwritten::Gone) => return Ok(None),
+                Err(Unwritten::Failed(error)) => {
+                    return Err(beadroll_git::IoError::bare(&error).into());
+                }
+            }
+            if let Some(ws) = ws {
+                beadroll_sync::unpublished_count(ws)?;
+            }
+            return Ok(None);
+        }
+    };
+    let active = reply.active_workspace.take();
+    let ws = active
+        .as_deref()
+        .or(ws)
+        .filter(|_| matches!(reply.publication, Publication::Pending));
     let destination = ws
         .filter(|ws| ws.wrote())
         .and_then(|ws| beadroll_sync::destination(ws, network_mode, remote.as_deref()));
     ended_with(
-        held,
+        reply.held.take(),
         if matches!(destination, Some(Ok(_))) {
             AfterCommand::Publish
         } else {
@@ -313,33 +304,20 @@ fn finish(
         },
         run_lifetime,
     );
-    if let Some(count_warning) = count_warning {
-        warning(count_warning);
-    }
-    if let Some(raw) = raw {
-        match output::emit_raw(raw.as_bytes()) {
-            Ok(()) => {}
-            Err(Unwritten::Gone) => return Ok(None),
-            Err(Unwritten::Failed(error)) => {
-                return Err(beadroll_git::IoError::bare(&error).into());
-            }
-        }
+    if let Publication::Settled(count_warning) = &mut reply.publication
+        && let Some(count_warning) = count_warning.take()
+    {
+        warning(*count_warning);
     }
     if let Some(ws) = ws {
-        if let Some(warning) = publish_soon_at(ws, destination)
-            && let Some(lines) = &mut lines
-        {
-            lines.push(Line::toned(Tone::Warning, warning));
+        if let Some(warning) = publish_soon_at(ws, destination) {
+            reply.lines.push(Line::toned(Tone::Warning, warning));
         }
-        if let Some(count_warning) = commands::note_unpublished(ws, &mut result, &mut lines)? {
+        if let Some(count_warning) = reply.note_unpublished(ws)? {
             warning(count_warning);
         }
     }
-    Ok(Some(Answer {
-        result,
-        lines,
-        projection,
-    }))
+    Ok(Some(reply))
 }
 
 fn ended_with(held: Option<Box<dyn Held>>, after: AfterCommand, lifetime: RunLifetime) -> bool {
@@ -352,28 +330,46 @@ fn ended_with(held: Option<Box<dyn Held>>, after: AfterCommand, lifetime: RunLif
     }
 }
 
-fn dispatch(ctx: &Context<'_>, ns: &Namespace) -> Result<Dispatched, Failure> {
+fn dispatch(
+    command: WorkspaceCommand,
+    ctx: &Context<'_>,
+    ns: &Namespace,
+) -> Result<Dispatched, Failure> {
     ns.validate_bounds()?;
     let network = network(ns);
     let remote = remote(ns);
-    let outcome = match ns.spec.name {
-        "init" => commands::init(ctx, init_args(ns))?,
-        "import" => commands::import(ctx, ns.text("path").unwrap_or_default(), import_mode(ns))?,
-        "export" => commands::export(ctx, ns.text("output"))?,
-        "create" => commands::create(ctx, &create_args(ns))?,
-        "update" => commands::update(ctx, &update_args(ns))?,
-        "close" => commands::transition(ctx, Transition::Close, &transition_args(ns))?,
-        "reopen" => commands::transition(ctx, Transition::Reopen, &transition_args(ns))?,
-        "delete" => commands::transition(ctx, Transition::Delete, &transition_args(ns))?,
-        "show" => commands::show(ctx, &show_args(ns))?,
-        "context" => commands::context(ctx, &context_args(ns))?,
-        "list" => commands::list(ctx, &list_args(ns))?,
-        "ready" => commands::ready(ctx, &ready_args(ns))?,
-        "blocked" => commands::blocked(ctx, &blocked_args(ns))?,
-        "tree" => commands::tree(ctx, &tree_args(ns))?,
-        "stats" => commands::stats(ctx, &stats_args(ns))?,
-        "search" => commands::search(ctx, &search_args(ns))?,
-        "dep" => commands::dep(
+    let outcome = match command {
+        WorkspaceCommand::Init => commands::init(ctx, init_args(ns))?,
+        WorkspaceCommand::Import => {
+            commands::import(ctx, ns.text("path").unwrap_or_default(), import_mode(ns))?
+        }
+        WorkspaceCommand::Export => {
+            return Ok(Dispatched {
+                outcome: commands::export(ctx, ns.text("output"))?,
+                network,
+                remote,
+            });
+        }
+        WorkspaceCommand::Create => commands::create(ctx, &create_args(ns))?,
+        WorkspaceCommand::Update => commands::update(ctx, &update_args(ns))?,
+        WorkspaceCommand::Close => {
+            commands::transition(ctx, Transition::Close, &transition_args(ns))?
+        }
+        WorkspaceCommand::Reopen => {
+            commands::transition(ctx, Transition::Reopen, &transition_args(ns))?
+        }
+        WorkspaceCommand::Delete => {
+            commands::transition(ctx, Transition::Delete, &transition_args(ns))?
+        }
+        WorkspaceCommand::Show => commands::show(ctx, &show_args(ns))?,
+        WorkspaceCommand::Context => commands::context(ctx, &context_args(ns))?,
+        WorkspaceCommand::List => commands::list(ctx, &list_args(ns))?,
+        WorkspaceCommand::Ready => commands::ready(ctx, &ready_args(ns))?,
+        WorkspaceCommand::Blocked => commands::blocked(ctx, &blocked_args(ns))?,
+        WorkspaceCommand::Tree => commands::tree(ctx, &tree_args(ns))?,
+        WorkspaceCommand::Stats => commands::stats(ctx, &stats_args(ns))?,
+        WorkspaceCommand::Search => commands::search(ctx, &search_args(ns))?,
+        WorkspaceCommand::Dep => commands::dep(
             ctx,
             ns.texts("words"),
             ns.text("type"),
@@ -384,25 +380,24 @@ fn dispatch(ctx: &Context<'_>, ns: &Namespace) -> Result<Dispatched, Failure> {
             },
             lookup(ns),
         )?,
-        "comments" => commands::comments(ctx, &comment_args(ns))?,
-        "conflicts" => commands::conflicts(ctx)?,
-        "resolve" => commands::resolve_conflict(ctx, &resolve_args(ns))?,
-        "lint" => commands::lint(ctx)?,
-        "sync" => commands::sync(ctx, remote.as_ref(), &sync_expected(ns))?,
-        "diff" => commands::diff(ctx, &diff_args(ns))?,
-        "log" => commands::log(ctx, &log_args(ns))?,
-        "info" => commands::info(ctx)?,
-        "snapshot" => commands::snapshot(ctx)?,
-        "machines" => commands::machines(ctx, ns.text("name"))?,
-        "claims" => commands::claims(ctx, real_seconds(&ctx.ws.settings.clock))?,
-        "claim" if ns.flag("next") => commands::claim_next(ctx, &claim_args(ns))?,
-        "claim" => commands::claim(ctx, &claim_args(ns))?,
-        "takeover" => commands::takeover(ctx, &ownership_args(ns))?,
-        "release" => commands::release(ctx, &ownership_args(ns))?,
-        other => return Err(Failure::new(Code::Usage, format!("no command {other}"))),
+        WorkspaceCommand::Comments => commands::comments(ctx, &comment_args(ns))?,
+        WorkspaceCommand::Conflicts => commands::conflicts(ctx)?,
+        WorkspaceCommand::Resolve => commands::resolve_conflict(ctx, &resolve_args(ns))?,
+        WorkspaceCommand::Lint => commands::lint(ctx)?,
+        WorkspaceCommand::Sync => commands::sync(ctx, remote.as_ref(), &sync_expected(ns))?,
+        WorkspaceCommand::Diff => commands::diff(ctx, &diff_args(ns))?,
+        WorkspaceCommand::Log => commands::log(ctx, &log_args(ns))?,
+        WorkspaceCommand::Info => commands::info(ctx)?,
+        WorkspaceCommand::Snapshot => commands::snapshot(ctx)?,
+        WorkspaceCommand::Machines => commands::machines(ctx, ns.text("name"))?,
+        WorkspaceCommand::Claims => commands::claims(ctx, real_seconds(&ctx.ws.settings.clock))?,
+        WorkspaceCommand::Claim if ns.flag("next") => commands::claim_next(ctx, &claim_args(ns))?,
+        WorkspaceCommand::Claim => commands::claim(ctx, &claim_args(ns))?,
+        WorkspaceCommand::Takeover => commands::takeover(ctx, &ownership_args(ns))?,
+        WorkspaceCommand::Release => commands::release(ctx, &ownership_args(ns))?,
     };
     Ok(Dispatched {
-        outcome,
+        outcome: outcome.into(),
         network,
         remote,
     })

@@ -10,7 +10,7 @@ use crate::text::str_of;
 pub use dependents::Dependents;
 pub use details::Details;
 pub use types::{
-    Brief, ClaimView, CommentView, DependencySummary, DependencyView, Detail, Merged,
+    Brief, ClaimView, ClosedOn, CommentView, DependencySummary, DependencyView, Detail, Merged,
     UnresolvedDependency,
 };
 
@@ -119,8 +119,13 @@ impl State {
             blocked,
             origin: issue.origin(),
             where_: issue.where_().filter(|place| place.truthy()).cloned(),
-            closed_on: issue.closed_on().filter(|place| place.truthy()).cloned(),
-            merged: None,
+            closed_on: issue
+                .closed_on()
+                .filter(|place| place.truthy())
+                .map(|place| ClosedOn {
+                    place: place.clone(),
+                    merged: None,
+                }),
             claim: issue.claim().map(ClaimView::from_claim),
             provisional_claims: issue.provisional_claims().to_vec(),
             lost_claims: issue.lost_claims().to_vec(),

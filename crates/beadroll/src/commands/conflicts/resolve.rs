@@ -16,7 +16,7 @@ use super::super::publish::{
 };
 use super::super::show::ShownItem;
 use super::super::{
-    Context, Failure, IssueRef, Line, Lookup, Outcome, Tone, holds_nothing, need_tracker,
+    Context, Failure, IssueRef, Line, Lookup, Reply, Tone, holds_nothing, need_tracker,
     parse_priority, refuse_foreign_claim, text,
 };
 
@@ -54,7 +54,7 @@ enum ForceMode {
     AllowForeign,
 }
 
-pub(crate) fn resolve(ctx: &Context<'_>, args: &ResolveArgs) -> Result<Outcome, Failure> {
+pub(crate) fn resolve(ctx: &Context<'_>, args: &ResolveArgs) -> Result<Reply, Failure> {
     let req = ResolveRequest {
         target: args.lookup.parse(&args.id)?,
         chosen_field: args.field.as_deref().map(parse_field_name).transpose()?,
@@ -148,7 +148,7 @@ pub(crate) fn resolve(ctx: &Context<'_>, args: &ResolveArgs) -> Result<Outcome, 
         )
         .with_some("publish_warning", warning.as_deref())
         .into_value();
-    Outcome::new(value, lines)
+    Reply::new(value, lines)
         .answered_from(st)
         .after_its_publish(ctx.ws, warning.as_deref())
 }

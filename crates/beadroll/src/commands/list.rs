@@ -13,8 +13,8 @@ use super::args::{TextValidity, parse_priority_arg};
 use super::select::{ClaimFilter, IdFilter, matching, nothing_ready, slice_window};
 use super::statuses::filterable;
 use super::{
-    BRIEF_FIELDS, Context, Failure, Filters, IssueRef, Line, Lookup, Outcome, OutputMode,
-    ProjectTarget, READY_FIELDS, Tone, first, holds_nothing, listed, need_tracker, parse_fields,
+    BRIEF_FIELDS, Context, Failure, Filters, IssueRef, Line, Lookup, OutputMode, ProjectTarget,
+    READY_FIELDS, Reply, Tone, first, holds_nothing, listed, need_tracker, parse_fields,
     parse_sort, parse_uid_arg, row, say_not_shown, split_args, split_comma_operands,
 };
 
@@ -248,7 +248,7 @@ impl From<ListResult> for Value {
     }
 }
 
-pub(crate) fn list(ctx: &Context<'_>, args: &ListArgs) -> Result<Outcome, Failure> {
+pub(crate) fn list(ctx: &Context<'_>, args: &ListArgs) -> Result<Reply, Failure> {
     let sort = parse_sort(args.filters.sort.as_deref())?;
     let projected = parse_fields(&args.filters.fields, BRIEF_FIELDS)?;
     let parent = args.lookup.parse_optional(args.parent.as_deref())?;
@@ -300,12 +300,12 @@ pub(crate) fn list(ctx: &Context<'_>, args: &ListArgs) -> Result<Outcome, Failur
         offset,
         has_more,
     });
-    Ok(Outcome::new(result, listed.lines)
+    Ok(Reply::new(result, listed.lines)
         .projected(projected, ProjectTarget::ArrayKey("issues"))
         .answered_from(st))
 }
 
-pub(crate) fn ready(ctx: &Context<'_>, args: &ReadyArgs) -> Result<Outcome, Failure> {
+pub(crate) fn ready(ctx: &Context<'_>, args: &ReadyArgs) -> Result<Reply, Failure> {
     let projected = parse_fields(&args.filters.fields, READY_FIELDS)?;
     let scope = ReadyScope::parse(args)?;
     let me = if args.filters.uncontested == UncontestedMode::Uncontested {
@@ -340,7 +340,7 @@ pub(crate) fn ready(ctx: &Context<'_>, args: &ReadyArgs) -> Result<Outcome, Fail
     };
     let (issues, mut lines) = format_ready(&st, &items, display, &nothing);
     say_not_shown(&mut lines, items.len(), left_out, "issue", "issues");
-    Ok(Outcome::new(Value::Array(issues), lines)
+    Ok(Reply::new(Value::Array(issues), lines)
         .projected(projected, ProjectTarget::Root)
         .answered_from(st))
 }

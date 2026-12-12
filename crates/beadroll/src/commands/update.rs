@@ -21,8 +21,8 @@ use super::publish::{
 };
 use super::show::ShownItem;
 use super::{
-    AnswerPolicy, AnswerTargets, ContentArgs, Context, Failure, IssueRef, Line, Lookup, Outcome,
-    Payload, StatusOf, Tone, field_args, holds_nothing, issue_line, split_args,
+    AnswerPolicy, AnswerTargets, ContentArgs, Context, Failure, IssueRef, Line, Lookup, Payload,
+    Reply, StatusOf, Tone, field_args, holds_nothing, issue_line, split_args,
 };
 use write::{ClaimIntent, CoordinatedSync, WrittenTargets, write_update};
 
@@ -119,7 +119,7 @@ fn update_kind(
     }
 }
 
-pub(crate) fn update(ctx: &Context<'_>, args: &UpdateArgs) -> Result<Outcome, Failure> {
+pub(crate) fn update(ctx: &Context<'_>, args: &UpdateArgs) -> Result<Reply, Failure> {
     if args.title.as_deref().is_some_and(holds_nothing) {
         return Err(Failure::new(Code::Validation, "a title cannot be empty"));
     }
@@ -376,7 +376,7 @@ struct Answer<'a> {
     warning: Option<&'a str>,
 }
 
-fn answer(st: &State, targets: &[IssueRef], mut options: Answer<'_>) -> Result<Outcome, Failure> {
+fn answer(st: &State, targets: &[IssueRef], mut options: Answer<'_>) -> Result<Reply, Failure> {
     let done = match options.kind {
         UpdateKind::Empty => "Unchanged",
         UpdateKind::Changed => "Updated",
@@ -423,5 +423,5 @@ fn answer(st: &State, targets: &[IssueRef], mut options: Answer<'_>) -> Result<O
     if let Some(warning) = options.warning {
         lines.push(Line::toned(Tone::Warning, warning));
     }
-    Ok(Outcome::new(Value::Array(result), lines))
+    Ok(Reply::new(Value::Array(result), lines))
 }

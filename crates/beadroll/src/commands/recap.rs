@@ -19,7 +19,7 @@ use beadroll_store::{
 
 use self::layout::{activity, time};
 use super::history::{LogEntry, logged};
-use super::{Delivered, Failure, Line, Outcome, Tone, counted, tracker_name};
+use super::{Delivered, Failure, Line, Reply, Tone, counted, tracker_name};
 
 pub(crate) use self::layout::Layout;
 
@@ -126,7 +126,7 @@ impl From<RecapResult> for Value {
     }
 }
 
-pub(crate) fn recap(settings: &Arc<Settings>, args: &RecapArgs) -> Result<Outcome, Failure> {
+pub(crate) fn recap(settings: &Arc<Settings>, args: &RecapArgs) -> Result<Reply, Failure> {
     let cursor = RecapCursor::read(settings)?;
     let aliases = machine_aliases(settings);
     let first = cursor.at.unwrap_or(args.now.saturating_sub(FIRST));
@@ -181,7 +181,7 @@ pub(crate) fn recap(settings: &Arc<Settings>, args: &RecapArgs) -> Result<Outcom
         let (settings, at) = (Arc::clone(settings), seen.then_some(args.now));
         Delivered::new(move || Ok(cursor.save(&settings, marks, at)?))
     });
-    Ok(Outcome::new(result, lines).once_delivered(delivered))
+    Ok(Reply::new(result, lines).once_delivered(delivered))
 }
 
 fn owed(mark: Option<&Mark>, first: u64) -> Option<u64> {

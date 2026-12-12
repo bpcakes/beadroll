@@ -23,7 +23,7 @@ use super::bundle::{GitContext, build_context, context_uids};
 use super::next::{ClaimNextArgs, ContextBundle};
 use super::show::ShownItem;
 use super::{
-    AnswerPolicy, AnswerTargets, Context, Failure, Line, Lookup, Outcome, Payload, ProjectTarget,
+    AnswerPolicy, AnswerTargets, Context, Failure, Line, Lookup, Payload, ProjectTarget, Reply,
     Tone, encodable, issue_line, need_tracker, parse_fields,
 };
 
@@ -45,7 +45,7 @@ fn claim_targets(done: &Coordinated<helpers::Claimed>) -> AnswerTargets<'_> {
     }
 }
 
-pub(crate) fn claim(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Outcome, Failure> {
+pub(crate) fn claim(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Reply, Failure> {
     let projected = parse_fields(&args.filters.fields, args.bundle.fields())?;
     let own = &args.ownership;
     if args.bundle == ContextBundle::WithContext && own.ids.len() > 1 {
@@ -93,7 +93,7 @@ pub(crate) fn claim(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Outcome, 
         && let Some(first) = after.first()
     {
         let (value, lines) = render_claim_context(ctx, &st, first, &prior_commits, note)?;
-        let outcome = Outcome::new(value, lines)
+        let outcome = Reply::new(value, lines)
             .projected(projected, ProjectTarget::Root)
             .answered_from(st);
         return Ok(outcome.once_delivered(retire_on_delivery(accepted)));
@@ -124,7 +124,7 @@ pub(crate) fn claim(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Outcome, 
         let notes = blocked_notes(&st, &blocked).into_iter();
         lines.extend(notes.map(|note| Line::toned(Tone::Warning, note)));
     }
-    let outcome = Outcome::new(Value::Array(result), lines)
+    let outcome = Reply::new(Value::Array(result), lines)
         .projected(projected, ProjectTarget::Root)
         .answered_from(st);
     Ok(outcome.once_delivered(retire_on_delivery(accepted)))
@@ -154,7 +154,7 @@ fn render_claim_context(
     Ok((built.value, lines))
 }
 
-pub(crate) fn takeover(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Outcome, Failure> {
+pub(crate) fn takeover(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Reply, Failure> {
     if args.network == NetworkMode::Offline {
         return Err(Failure::new(
             Code::Validation,
@@ -192,7 +192,7 @@ pub(crate) fn takeover(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Outcom
         .map(|target| target.resolve(&st))
         .collect::<Result<Vec<_>, Failure>>()?;
     let (result, lines) = taken_over(&st, &issues, &written, &printed_text(reason.as_bytes()))?;
-    let outcome = Outcome::new(Value::Array(result), lines).answered_from(st);
+    let outcome = Reply::new(Value::Array(result), lines).answered_from(st);
     Ok(outcome.once_delivered(retire_on_delivery(accepted)))
 }
 
@@ -251,7 +251,7 @@ fn taken_over(
     Ok((result, lines))
 }
 
-pub(crate) fn release(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Outcome, Failure> {
+pub(crate) fn release(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Reply, Failure> {
     let targets = args.lookup.parse_all(&args.ids)?;
     let signature = command_signature(ctx.actor, &args.asked, None);
     let done = coordinated_for_answer(
@@ -316,6 +316,6 @@ pub(crate) fn release(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Outcome
         lines.push(issue_line("Released", &item.id, &item.title_text()));
         result.push(Value::from(item));
     }
-    let outcome = Outcome::new(Value::Array(result), lines).answered_from(st);
+    let outcome = Reply::new(Value::Array(result), lines).answered_from(st);
     Ok(outcome.once_delivered(retire_on_delivery(accepted)))
 }

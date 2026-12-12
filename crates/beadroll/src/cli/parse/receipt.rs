@@ -3,7 +3,7 @@ use std::os::unix::ffi::OsStrExt as _;
 
 use beadroll_core::text::json_ascii_bytes;
 
-use super::super::spec::{ArgRole, ArgSpec, Signed};
+use super::super::spec::{ArgRole, ArgSpec, CommandId, Signed, WorkspaceCommand};
 use super::{Namespace, Value, default};
 use crate::commands::{Lookup, parse_uid_os};
 
@@ -14,12 +14,14 @@ impl Namespace {
         } else {
             Lookup::Key
         };
-        let unscoped_claim_next = self.spec.name == "claim"
+        let unscoped_claim_next = self.spec.id == CommandId::Workspace(WorkspaceCommand::Claim)
             && self.flag("next")
             && self.texts("ids").is_empty()
             && self.text("parent").is_none();
-        let mut entries: Vec<(&str, String)> =
-            vec![("command", json_ascii_bytes(self.spec.name.as_bytes()))];
+        let mut entries: Vec<(&str, String)> = vec![(
+            "command",
+            json_ascii_bytes(self.spec.id.as_str().as_bytes()),
+        )];
         for (dest, value) in &self.values {
             let arg = self.spec.args.iter().find(|arg| arg.dest == *dest);
             let omitted = (*dest == "by_uid" && unscoped_claim_next)

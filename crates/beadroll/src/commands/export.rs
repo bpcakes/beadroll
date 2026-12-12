@@ -5,7 +5,7 @@ use beadroll_core::json::{self, Fields, Format, Value};
 use beadroll_core::text::printed_text;
 use beadroll_store::{FileMode, normalize_path, view, write_atomic};
 
-use super::{Context, Failure, Outcome, need_tracker};
+use super::{Context, Failure, Outcome, Reply, need_tracker};
 
 struct ExportResult {
     exported: usize,
@@ -31,7 +31,10 @@ pub(crate) fn export(ctx: &Context<'_>, output: Option<&OsStr>) -> Result<Outcom
         text.push('\n');
     }
     let Some(output) = output else {
-        return Ok(Outcome::raw(text).answered_from(st));
+        return Ok(Outcome::Raw {
+            text,
+            state: Box::new(st),
+        });
     };
     if output.is_empty() {
         return Err(Failure::usage(
@@ -52,5 +55,5 @@ pub(crate) fn export(ctx: &Context<'_>, output: Option<&OsStr>) -> Result<Outcom
         exported: count,
         path: shown,
     };
-    Ok(Outcome::new(result, vec![line]).answered_from(st))
+    Ok(Reply::new(result, vec![line]).answered_from(st).into())
 }

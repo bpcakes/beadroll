@@ -20,6 +20,7 @@ mod init;
 mod line;
 mod list;
 mod next;
+mod outcome;
 mod ownership;
 mod publish;
 mod queries;
@@ -41,12 +42,12 @@ use std::os::unix::ffi::OsStrExt as _;
 
 use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
-use beadroll_core::json::{Fields, Int, Object, Value};
+use beadroll_core::json::{Fields, Object, Value};
 use beadroll_core::op::OpName;
 use beadroll_core::state::{ClaimEnding, Issue, State, Target};
 use beadroll_core::text::repr_str;
-use beadroll_store::{Label, Workspace, normalize_path};
-use beadroll_sync::{Emitter, Spent, unpublished_count};
+use beadroll_store::{Label, normalize_path};
+use beadroll_sync::Emitter;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SearchScope {
@@ -91,6 +92,7 @@ pub(crate) use list::{
     list, ready,
 };
 pub(crate) use next::{ClaimNextArgs, ContextBundle, claim_next};
+pub(crate) use outcome::{Held, Notes, Outcome, Publication, Reply};
 pub(crate) use ownership::{OwnershipArgs, claim, release, takeover};
 pub(crate) use queries::{
     BlockedArgs, BlockedView, SearchArgs, SnippetMode, blocked, lint, search,
@@ -111,191 +113,6 @@ pub(crate) use tree::{TreeArgs, TreeScope, tree};
 pub(crate) use update::{UpdateArgs, update};
 
 pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
-
-#[derive(Debug)]
-pub(crate) struct FieldProjection {
-    pub(crate) fields: Vec<String>,
-    pub(crate) target: ProjectTarget,
-}
-
-#[derive(Debug)]
-pub(crate) struct Outcome {
-    pub(crate) result: Option<Value>,
-    pub(crate) lines: Option<Vec<Line>>,
-    pub(crate) raw: Option<String>,
-    pub(crate) projection: Option<FieldProjection>,
-    pub(crate) settled: bool,
-    pub(crate) count_warning: Option<Failure>,
-    pub(crate) held: Option<Box<dyn Held>>,
-    pub(crate) notes: Notes,
-    pub(crate) delivered: Option<Delivered>,
-    pub(crate) active_workspace: Option<Workspace>,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Notes {
-    #[default]
-    WithAnswer,
-    OnStderr,
-}
-
-pub(crate) trait Held: std::fmt::Debug {}
-
-impl Held for State {}
-
-impl Held for Spent {}
-
-impl Held for beadroll_core::snapshot::Snapshot {}
-
-impl Outcome {
-    pub(crate) fn new<L: Into<Line>>(result: impl Into<Value>, lines: Vec<L>) -> Outcome {
-        Outcome {
-            result: Some(result.into()),
-            lines: Some(lines.into_iter().map(Into::into).collect()),
-            raw: None,
-            projection: None,
-            settled: false,
-            count_warning: None,
-            held: None,
-            notes: Notes::WithAnswer,
-            delivered: None,
-            active_workspace: None,
-        }
-    }
-
-    pub(crate) fn in_workspace(self, active_workspace: Option<Workspace>) -> Outcome {
-        Outcome {
-            active_workspace,
-            ..self
-        }
-    }
-
-    pub(crate) fn projected(self, fields: Option<Vec<String>>, target: ProjectTarget) -> Outcome {
-        let projection = fields.map(|fields| FieldProjection { fields, target });
-        Outcome { projection, ..self }
-    }
-
-    pub(crate) fn once_delivered(self, delivered: Option<Delivered>) -> Outcome {
-        Outcome { delivered, ..self }
-    }
-
-    pub(crate) fn first_line_alone(self) -> Outcome {
-        Outcome {
-            notes: Notes::OnStderr,
-            ..self
-        }
-    }
-
-    pub(crate) fn raw(text: String) -> Outcome {
-        Outcome {
-            result: None,
-            lines: None,
-            raw: Some(text),
-            projection: None,
-            settled: false,
-            count_warning: None,
-            held: None,
-            notes: Notes::WithAnswer,
-            delivered: None,
-            active_workspace: None,
-        }
-    }
-
-    pub(crate) fn published_itself(mut self, ws: &Workspace) -> Result<Outcome, Failure> {
-        self.count_warning = note_unpublished(ws, &mut self.result, &mut self.lines)?;
-        self.settled = true;
-        Ok(self)
-    }
-
-    pub(crate) fn with_unpublished(mut self, counted: Option<Int>) -> Outcome {
-        apply_unpublished(counted, &mut self.result, &mut self.lines);
-        self.settled = true;
-        self
-    }
-
-    pub(crate) fn after_its_publish(
-        self,
-        ws: &Workspace,
-        warning: Option<&str>,
-    ) -> Result<Outcome, Failure> {
-        match warning {
-            Some(_) => self.published_itself(ws),
-            None => Ok(self),
-        }
-    }
-
-    pub(crate) fn settled(self) -> Outcome {
-        Outcome {
-            settled: true,
-            ..self
-        }
-    }
-
-    pub(crate) fn answered_from(self, state: State) -> Outcome {
-        Outcome {
-            held: Some(Box::new(state)),
-            ..self
-        }
-    }
-
-    pub(crate) fn answered_from_snapshot(
-        self,
-        snapshot: beadroll_core::snapshot::Snapshot,
-    ) -> Outcome {
-        Outcome {
-            held: Some(Box::new(snapshot)),
-            ..self
-        }
-    }
-
-    pub(crate) fn wrote_in(self, spent: Spent) -> Outcome {
-        Outcome {
-            held: Some(Box::new(spent)),
-            ..self
-        }
-    }
-}
-
-pub(crate) fn note_unpublished(
-    ws: &Workspace,
-    result: &mut Option<Value>,
-    lines: &mut Option<Vec<Line>>,
-) -> Result<Option<Failure>, Failure> {
-    let counted = match unpublished_count(ws) {
-        Ok(counted) => counted,
-        Err(error) => {
-            let failure = Failure::from(error);
-            if !ws.committed() {
-                return Err(failure);
-            }
-            let mut raw = b"write recorded locally; unpublished count unavailable: ".to_vec();
-            raw.extend_from_slice(failure.raw.as_deref().unwrap_or(failure.message.as_bytes()));
-            return Ok(Some(Failure::bytes(failure.code, raw)));
-        }
-    };
-    apply_unpublished(counted, result, lines);
-    Ok(None)
-}
-
-fn apply_unpublished(
-    counted: Option<Int>,
-    result: &mut Option<Value>,
-    lines: &mut Option<Vec<Line>>,
-) {
-    let Some(behind) = counted.filter(|n| *n != Int::from(0)) else {
-        return;
-    };
-    if let Some(Value::Object(result)) = result {
-        result.insert("unpublished".into(), Value::Int(behind.clone()));
-    }
-    if let Some(lines) = lines {
-        let plural = if behind == Int::from(1) { "" } else { "s" };
-        lines.push(Line::toned(
-            Tone::Warning,
-            format!("{behind} event{plural} not yet published: bead sync"),
-        ));
-    }
-}
 
 pub(crate) fn text(value: &OsStr) -> Result<String, Failure> {
     value

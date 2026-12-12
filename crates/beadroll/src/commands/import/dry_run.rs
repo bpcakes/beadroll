@@ -9,7 +9,7 @@ use beadroll_core::state::State;
 use beadroll_core::text::printed_text;
 use beadroll_store::{Elsewhere, Workspace, elsewhere};
 
-use super::super::{Failure, Line, Outcome, Tone, counted};
+use super::super::{Failure, Line, Reply, Tone, counted};
 
 const BEADS_FILE: &str = ".beads/issues.jsonl";
 
@@ -115,7 +115,7 @@ pub(crate) fn answer_dry_run(
     ws: &Workspace,
     state: &State,
     source: DryRunSource<'_>,
-) -> Result<Outcome, Failure> {
+) -> Result<Reply, Failure> {
     let shown = printed_text(source.path.as_bytes());
     let mut lines = vec![Line::from("Dry run: nothing imported, no remote asked.")];
     let planned = read_records(source.content, &shown)
@@ -174,7 +174,7 @@ pub(crate) fn answer_dry_run(
         elsewhere,
         prefix_not_applied: source.prefix_not_applied,
     };
-    Ok(Outcome::new(result, lines))
+    Ok(Reply::new(result, lines))
 }
 
 fn importable_lines(lines: &mut Vec<Line>, would: &Preview, retracted: usize, shown: &str) {

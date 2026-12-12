@@ -6,7 +6,7 @@ use beadroll_core::text::str_of;
 use beadroll_core::time::event_time;
 use beadroll_store::{MetadataRead, machine_aliases, view_outline};
 
-use super::{Context, Failure, Line, Outcome, Tone, need_tracker};
+use super::{Context, Failure, Line, Reply, Tone, need_tracker};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ThreadActivity {
@@ -118,7 +118,7 @@ impl From<ClaimsResult> for Value {
     }
 }
 
-pub(crate) fn claims(ctx: &Context<'_>, now: f64) -> Result<Outcome, Failure> {
+pub(crate) fn claims(ctx: &Context<'_>, now: f64) -> Result<Reply, Failure> {
     let st = view_outline(ctx.ws)?;
     need_tracker(&st)?;
     let aliases = machine_aliases(&ctx.ws.settings);
@@ -204,7 +204,7 @@ pub(crate) fn claims(ctx: &Context<'_>, now: f64) -> Result<Outcome, Failure> {
         claims: rows,
         last_sync: synced.unwrap_or(Value::Null),
     };
-    Ok(Outcome::new(result, lines).answered_from(st))
+    Ok(Reply::new(result, lines).answered_from(st))
 }
 
 fn head(text: &str) -> String {
@@ -311,8 +311,7 @@ mod tests {
         let outcome = claims(&ctx, 0.0).expect("claims succeeds");
         let listed = outcome
             .result
-            .as_ref()
-            .and_then(|v| v.get("claims"))
+            .get("claims")
             .and_then(Value::as_array)
             .unwrap();
         assert_eq!(listed.len(), 1);

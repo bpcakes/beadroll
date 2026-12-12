@@ -58,7 +58,6 @@ fn brief_and_detail_serialize_canonical_lowercase_uid_alongside_id() {
         origin: Object::new(),
         where_: None,
         closed_on: None,
-        merged: None,
         claim: None,
         provisional_claims: Vec::new(),
         lost_claims: Vec::new(),
@@ -117,8 +116,10 @@ fn field_names_match_every_key_emitted_by_brief_and_detail() {
         blocked: true,
         origin: Object::new(),
         where_: Some(Value::from("here")),
-        closed_on: Some(Value::from("abc123")),
-        merged: Some(Merged::Yes),
+        closed_on: Some(ClosedOn {
+            place: Value::from("abc123"),
+            merged: Some(Merged::Yes),
+        }),
         claim: Some(ClaimView {
             id: uid,
             owner: Arc::from("alice"),
