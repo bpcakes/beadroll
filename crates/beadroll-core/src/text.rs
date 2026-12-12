@@ -26,49 +26,37 @@ pub fn repr_str(text: &str) -> String {
     repr_units(text.chars().map(Ok))
 }
 
-pub(crate) fn surrogateescaped(data: &[u8]) -> Vec<Result<char, u8>> {
-    let mut units = Vec::with_capacity(data.len());
-    let mut rest = data;
-    while !rest.is_empty() {
-        match std::str::from_utf8(rest) {
-            Ok(text) => {
-                units.extend(text.chars().map(Ok));
-                break;
-            }
-            Err(error) => {
-                let (valid, after) = rest.split_at(error.valid_up_to());
-                units.extend(
-                    std::str::from_utf8(valid)
-                        .unwrap_or_default()
-                        .chars()
-                        .map(Ok),
-                );
-                let bad = error.error_len().unwrap_or(after.len());
-                units.extend(after.iter().take(bad).map(|b| Err(*b)));
-                rest = after.get(bad..).unwrap_or_default();
-            }
-        }
-    }
-    units
+fn surrogateescaped(data: &[u8]) -> impl Iterator<Item = Result<char, u8>> + Clone {
+    data.utf8_chunks().flat_map(|chunk| {
+        chunk
+            .valid()
+            .chars()
+            .map(Ok)
+            .chain(chunk.invalid().iter().copied().map(Err))
+    })
 }
 
 pub fn repr_bytes(data: &[u8]) -> String {
-    repr_units(surrogateescaped(data).into_iter())
+    repr_units(surrogateescaped(data))
 }
 
 pub fn printed_text(data: &[u8]) -> String {
     surrogateescaped(data)
-        .into_iter()
         .map(|unit| unit.unwrap_or('?'))
         .collect()
 }
 
+fn json_chars(data: &[u8]) -> impl Iterator<Item = char> {
+    surrogateescaped(data).map(|unit| unit.unwrap_or('\u{fffd}'))
+}
+
+pub fn json_text_bytes(data: &[u8]) -> String {
+    json_chars(data).collect()
+}
+
 pub fn json_ascii_bytes(data: &[u8]) -> String {
     let mut out = String::with_capacity(data.len() + 2);
-    let chars = surrogateescaped(data)
-        .into_iter()
-        .map(|unit| unit.unwrap_or('\u{fffd}'));
-    crate::json::write_chars(&mut out, chars, crate::json::Format::ASCII);
+    crate::json::write_chars(&mut out, json_chars(data), crate::json::Format::ASCII);
     out
 }
 

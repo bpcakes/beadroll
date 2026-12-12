@@ -45,9 +45,11 @@ const EXCLUDE_LABEL: ArgSpec = opt(&["--exclude-label"], "exclude_label")
 const UNCONTESTED: ArgSpec = flag(&["--uncontested"], "uncontested")
     .help("skip epics where someone else holds an open issue");
 
-macro_rules! content_flags {
-    () => {
-        [
+macro_rules! content_args {
+    ($subject:expr, $title:expr, $($extra:expr),* $(,)?) => {
+        &[
+            $subject,
+            $title,
             opt(&["-d", "--description"], "description").help("the body"),
             opt(&["--description-file"], "description_file")
                 .metavar("FILE")
@@ -74,11 +76,10 @@ macro_rules! content_flags {
             opt(&["--parent"], "parent")
                 .issue_ref()
                 .help("the issue it is a child of"),
+            $($extra,)*
         ]
     };
 }
-
-const CONTENT: [ArgSpec; 12] = content_flags!();
 
 pub(super) const INIT: &[ArgSpec] = &[
     opt(&["--prefix"], "prefix").help("the issue id prefix (default: from the repository's name)"),
@@ -107,23 +108,11 @@ pub(super) const EXPORT: &[ArgSpec] = &[opt(&["-o", "--output"], "output")
     .metavar("FILE")
     .help("write to FILE instead of standard output")];
 
-pub(super) const CREATE: &[ArgSpec] = &[
+pub(super) const CREATE: &[ArgSpec] = content_args!(
     positional("title_pos", Nargs::Optional)
         .metavar("TITLE")
         .help("the issue's title"),
     opt(&["--title"], "title").help("the title, given as an option instead"),
-    CONTENT[0],
-    CONTENT[1],
-    CONTENT[2],
-    CONTENT[3],
-    CONTENT[4],
-    CONTENT[5],
-    CONTENT[6],
-    CONTENT[7],
-    CONTENT[8],
-    CONTENT[9],
-    CONTENT[10],
-    CONTENT[11],
     opt(&["-l", "--labels", "--label"], "labels")
         .append()
         .metavar("LABEL")
@@ -137,23 +126,11 @@ pub(super) const CREATE: &[ArgSpec] = &[
         .presentation(),
     BY_UID,
     OFFLINE_LOCAL,
-];
+);
 
-pub(super) const UPDATE: &[ArgSpec] = &[
+pub(super) const UPDATE: &[ArgSpec] = content_args!(
     IDS,
     opt(&["--title"], "title").help("the new title"),
-    CONTENT[0],
-    CONTENT[1],
-    CONTENT[2],
-    CONTENT[3],
-    CONTENT[4],
-    CONTENT[5],
-    CONTENT[6],
-    CONTENT[7],
-    CONTENT[8],
-    CONTENT[9],
-    CONTENT[10],
-    CONTENT[11],
     flag(&["--claim"], "claim").help("claim it too: the claim and the edits land together"),
     flag(&["--force"], "force").help("change the status of an issue someone else has claimed"),
     opt(&["--add-label"], "add_label")
@@ -170,7 +147,7 @@ pub(super) const UPDATE: &[ArgSpec] = &[
     BY_UID,
     OFFLINE_COORDINATED,
     REMOTE_COORDINATED,
-];
+);
 
 const CLAIM_IDS: ArgSpec = positional("ids", Nargs::OneOrMore)
     .issue_ref()
@@ -239,25 +216,26 @@ pub(super) const TAKEOVER: &[ArgSpec] = &[
     REMOTE_COORDINATED,
 ];
 
-pub(super) const TRANSITION: &[ArgSpec] = &[
-    IDS,
-    REASON.help("recorded with it: what was done, or why"),
-    flag(&["--force"], "force").help("act on an issue someone else has claimed"),
-    BY_UID,
-    OFFLINE_COORDINATED,
-    REMOTE_COORDINATED,
-];
+macro_rules! transition_args {
+    ($($extra:expr),* $(,)?) => {
+        &[
+            IDS,
+            REASON.help("recorded with it: what was done, or why"),
+            $($extra,)*
+            flag(&["--force"], "force").help("act on an issue someone else has claimed"),
+            BY_UID,
+            OFFLINE_COORDINATED,
+            REMOTE_COORDINATED,
+        ]
+    };
+}
 
-pub(super) const CLOSE: &[ArgSpec] = &[
-    TRANSITION[0],
-    TRANSITION[1],
+pub(super) const TRANSITION: &[ArgSpec] = transition_args!();
+
+pub(super) const CLOSE: &[ArgSpec] = transition_args!(
     flag(&["--recursive"], "recursive")
         .help("close everything beneath each ID too, children first"),
-    TRANSITION[2],
-    TRANSITION[3],
-    TRANSITION[4],
-    TRANSITION[5],
-];
+);
 
 pub(super) const RESOLVE: &[ArgSpec] = &[
     positional("id", Nargs::One)

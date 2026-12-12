@@ -5,7 +5,8 @@ use beadroll_core::code::Code;
 use beadroll_core::event::STATUSES;
 use beadroll_core::json::{Int, Object, Value};
 use beadroll_core::state::{Issue, State};
-use beadroll_core::text::{is_space, repr_bytes};
+use beadroll_core::text::repr_bytes;
+use beadroll_git::strip_text_bytes;
 
 use super::statuses::{StatusOf, not_settable};
 use super::{
@@ -78,72 +79,23 @@ pub(crate) fn encodable(valid: TextValidity) -> Result<(), Failure> {
     }
 }
 
-pub(crate) fn split_args(values: &[OsString]) -> Vec<OsString> {
+fn comma_parts(values: &[OsString]) -> impl Iterator<Item = &OsStr> {
     values
         .iter()
         .flat_map(|value| value.as_bytes().split(|b| *b == b','))
-        .map(strip_arg)
+        .map(strip_text_bytes)
+        .map(OsStr::from_bytes)
+}
+
+pub(crate) fn split_args(values: &[OsString]) -> Vec<OsString> {
+    comma_parts(values)
         .filter(|item| !item.is_empty())
-        .map(|item| OsStr::from_bytes(item).to_os_string())
+        .map(OsStr::to_owned)
         .collect()
 }
 
 pub(crate) fn split_comma_operands(values: &[OsString]) -> Vec<OsString> {
-    values
-        .iter()
-        .flat_map(|value| value.as_bytes().split(|b| *b == b','))
-        .map(strip_arg)
-        .map(|item| OsStr::from_bytes(item).to_os_string())
-        .collect()
-}
-
-struct ByteUnit {
-    start: usize,
-    end: usize,
-    ch: Option<char>,
-}
-
-fn strip_arg(data: &[u8]) -> &[u8] {
-    let mut units: Vec<ByteUnit> = Vec::new();
-    let mut at = 0;
-    while at < data.len() {
-        let (valid, bad) = match std::str::from_utf8(&data[at..]) {
-            Ok(_) => (data.len() - at, 0),
-            Err(error) => (
-                error.valid_up_to(),
-                error
-                    .error_len()
-                    .unwrap_or(data.len() - at - error.valid_up_to()),
-            ),
-        };
-        let text = std::str::from_utf8(&data[at..at + valid]).unwrap_or_default();
-        for (offset, c) in text.char_indices() {
-            units.push(ByteUnit {
-                start: at + offset,
-                end: at + offset + c.len_utf8(),
-                ch: Some(c),
-            });
-        }
-        for byte in at + valid..at + valid + bad {
-            units.push(ByteUnit {
-                start: byte,
-                end: byte + 1,
-                ch: None,
-            });
-        }
-        at += valid + bad;
-    }
-    let space = |unit: &&ByteUnit| unit.ch.is_some_and(is_space);
-    let start = units
-        .iter()
-        .find(|u| !space(u))
-        .map_or(data.len(), |u| u.start);
-    let end = units
-        .iter()
-        .rev()
-        .find(|u| !space(u))
-        .map_or(start, |u| u.end);
-    &data[start..end.max(start)]
+    comma_parts(values).map(OsStr::to_owned).collect()
 }
 
 pub(crate) fn rpartition(spec: &OsStr, sep: u8) -> (&OsStr, &OsStr) {
@@ -259,6 +211,21 @@ mod tests {
     use std::os::unix::ffi::OsStrExt as _;
 
     use super::{TextValidity, arg_texts, encodable};
+
+    #[test]
+    fn only_operand_lists_keep_empty_fields_when_splitting_and_trimming() {
+        let values = [
+            OsStr::from_bytes(b" \xc2\xa0x,\x1c,\xff \xe2\x82,").to_owned(),
+            " y ".into(),
+        ];
+        let invalid = OsStr::from_bytes(b"\xff \xe2\x82");
+        let (x, y, empty) = (OsStr::new("x"), OsStr::new("y"), OsStr::new(""));
+        assert_eq!(super::split_args(&values), [x, invalid, y]);
+        assert_eq!(
+            super::split_comma_operands(&values),
+            [x, empty, invalid, empty, y]
+        );
+    }
 
     #[test]
     fn texts_are_valid_together_only_if_each_is() {

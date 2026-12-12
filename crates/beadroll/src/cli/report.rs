@@ -1,41 +1,29 @@
 use beadroll_core::code::{Code, RetryPolicy};
 use beadroll_core::json::{self, Fields, Format, Value};
-use beadroll_core::text::json_ascii_bytes;
+use beadroll_core::text::json_text_bytes;
 
 use super::OutputMode;
 use super::output::{Stream, emit};
 use super::paint::{self, Color};
 use crate::commands::{Failure, Line, Retryability, Tone};
 
-struct ErrorEnvelope<'a> {
-    code: &'a str,
-    message: &'a str,
-    details: Option<&'a Value>,
-    retryable: bool,
-    hint: &'a str,
-}
-
-impl From<ErrorEnvelope<'_>> for Value {
-    fn from(envelope: ErrorEnvelope<'_>) -> Value {
-        let error = Fields::new()
-            .with("code", envelope.code)
-            .with("message", envelope.message)
-            .with_some("details", envelope.details.cloned())
-            .with("retryable", envelope.retryable)
-            .with("hint", envelope.hint)
-            .into_value();
-        Fields::new().with("error", error).into_value()
-    }
+fn message_fields(failure: &Failure) -> Fields {
+    let message = failure
+        .raw
+        .as_deref()
+        .map(json_text_bytes)
+        .unwrap_or_else(|| failure.message.clone());
+    Fields::new()
+        .with("code", failure.code.as_str())
+        .with("message", message)
 }
 
 pub(super) fn warn(failure: &Failure, output: OutputMode, color_mode: Color) {
     let text = if output == OutputMode::Json {
-        let raw = failure.raw.as_deref().unwrap_or(failure.message.as_bytes());
-        format!(
-            "{{\"warning\": {{\"code\": {}, \"message\": {}}}}}",
-            json_ascii_bytes(failure.code.as_str().as_bytes()),
-            json_ascii_bytes(raw)
-        )
+        let body = Fields::new()
+            .with("warning", message_fields(failure))
+            .into_value();
+        json::write(&body, Format::ASCII).unwrap_or_default()
     } else {
         let line = Line::toned(Tone::Warning, "Warning:")
             .with(Tone::Plain, " ")
@@ -53,36 +41,18 @@ pub(super) fn json_error(failure: &Failure) -> String {
         None => spec.retryability == RetryPolicy::Always,
     };
     let hint = failure.hint().unwrap_or(spec.default_hint);
-    match &failure.raw {
-        Some(raw) => {
-            let mut out = format!(
-                "{{\"error\": {{\"code\": {}, \"message\": {}",
-                json_ascii_bytes(failure.code.as_str().as_bytes()),
-                json_ascii_bytes(raw)
-            );
-            if let Some(details) = failure.details()
-                && let Ok(serialized) = json::write(details, Format::ASCII)
-            {
-                out.push_str(", \"details\": ");
-                out.push_str(&serialized);
-            }
-            out.push_str(", \"retryable\": ");
-            out.push_str(if retryable { "true" } else { "false" });
-            out.push_str(", \"hint\": ");
-            out.push_str(&json_ascii_bytes(hint.as_bytes()));
-            out.push_str("}}");
-            out
-        }
-        None => {
-            let body = Value::from(ErrorEnvelope {
-                code: failure.code.as_str(),
-                message: failure.message.as_str(),
-                details: failure.details(),
-                retryable,
-                hint,
-            });
-            json::write(&body, Format::ASCII).unwrap_or_default()
-        }
+    let render = |details: Option<&Value>| {
+        let error = message_fields(failure)
+            .with_some("details", details.cloned())
+            .with("retryable", retryable)
+            .with("hint", hint);
+        let body = Fields::new().with("error", error).into_value();
+        json::write(&body, Format::ASCII)
+    };
+    match render(failure.details()) {
+        Ok(rendered) => rendered,
+        Err(_) if failure.raw.is_some() => render(None).unwrap_or_default(),
+        Err(_) => String::new(),
     }
 }
 
@@ -170,6 +140,18 @@ mod tests {
         assert_eq!(
             err.get("hint").and_then(|v| v.as_str()),
             Some("custom raw hint")
+        );
+    }
+
+    #[test]
+    fn json_errors_replace_each_invalid_byte_and_keep_the_envelope_on_bad_details() {
+        let failure = Failure::bytes(Code::Io, b"bad \xe2\x82".to_vec())
+            .with_details(json::Value::Float(f64::NAN))
+            .with_hint("hint")
+            .with_retryable(Retryability::Retryable);
+        assert_eq!(
+            json_error(&failure),
+            r#"{"error": {"code": "IO", "message": "bad \ufffd\ufffd", "retryable": true, "hint": "hint"}}"#
         );
     }
 

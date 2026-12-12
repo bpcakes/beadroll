@@ -19,8 +19,7 @@ use beadroll_store::{ViewError, history, load_journal, machine_aliases, view_out
 
 pub(crate) use self::machines::{machines, machines_seen};
 
-use super::diff::{check_cursor_known, ignored_event_summary};
-use super::recap::summary as event_summary;
+use super::diff::{EventSummaries, check_cursor_known};
 use super::{
     Context, Failure, Line, Lookup, Reply, Tone, need_tracker, say_not_shown, split_args, text,
 };
@@ -262,26 +261,14 @@ fn collect_verbose_extras(
     if detail != LogDetail::Verbose || rows.is_empty() {
         return HashMap::new();
     }
-    let integrity: HashMap<EventId, &str> = st
-        .integrity()
-        .iter()
-        .filter_map(|entry| Some((entry.event?, entry.problem.as_str())))
-        .collect();
-    let mut extras = HashMap::with_capacity(rows.len());
-    for row in rows {
-        if let Some(event) = settled.event(row.id) {
-            let commit = event
-                .place()
-                .filter(|p| p.truthy())
-                .and_then(|p| p.get("commit"))
-                .cloned()
-                .unwrap_or(Value::Null);
-            let summary = ignored_event_summary(event, st, &integrity)
-                .unwrap_or_else(|| event_summary(event.op(), st));
-            extras.insert(row.id, (summary, commit));
-        }
-    }
-    extras
+    let summaries = EventSummaries::new(st);
+    rows.iter()
+        .filter_map(|row| {
+            let event = settled.event(row.id)?;
+            let summary = summaries.describe(event);
+            Some((row.id, (summary.text, summary.commit)))
+        })
+        .collect()
 }
 
 fn trim_log_rows(rows: &mut Vec<&HistoryEntry>, limit: Option<&Int>) -> usize {

@@ -350,32 +350,64 @@ fn apply_diff_limit<T>(items: &mut Vec<T>, mode: DiffWindow, limit: Option<usize
 
 type TouchedMap = BTreeMap<String, (String, String, Vec<String>)>;
 
-pub(crate) fn ignored_event_summary(
-    event: &Event,
-    st: &State,
-    integrity: &HashMap<EventId, &str>,
-) -> Option<String> {
-    if let Some(problem) = integrity.get(&event.id()).copied() {
-        return Some(format!("ignored ({problem})"));
+pub(super) struct EventSummaries<'a> {
+    state: &'a State,
+    integrity: HashMap<EventId, &'a str>,
+}
+
+pub(super) struct EventSummary {
+    pub(super) text: String,
+    pub(super) commit: Value,
+    ignored: bool,
+}
+
+impl<'a> EventSummaries<'a> {
+    pub(super) fn new(state: &'a State) -> Self {
+        let integrity = state
+            .integrity()
+            .iter()
+            .filter_map(|entry| Some((entry.event?, entry.problem.as_str())))
+            .collect();
+        Self { state, integrity }
     }
-    let hydrated = event
-        .issue()
-        .and_then(|target| st.target(target))
-        .and_then(|issue| issue.hydrated().ok())?;
-    if hydrated.is_stale(event.id()) {
-        return Some(format!(
-            "ignored (stale {}: claim was superseded)",
-            event.op().name()
-        ));
+
+    pub(super) fn describe(&self, event: &Event) -> EventSummary {
+        let reason = self.ignored_reason(event);
+        let commit = event
+            .place()
+            .and_then(|p| p.get("commit"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        EventSummary {
+            ignored: reason.is_some(),
+            text: reason.unwrap_or_else(|| event_summary(event.op(), self.state)),
+            commit,
+        }
     }
-    if let Some(lost) = hydrated
-        .lost_claims()
-        .iter()
-        .find(|lost| lost.event == event.id())
-    {
-        return Some(format!("ignored (claim lost to {})", lost.held_by));
+
+    fn ignored_reason(&self, event: &Event) -> Option<String> {
+        if let Some(problem) = self.integrity.get(&event.id()).copied() {
+            return Some(format!("ignored ({problem})"));
+        }
+        let hydrated = event
+            .issue()
+            .and_then(|target| self.state.target(target))
+            .and_then(|issue| issue.hydrated().ok())?;
+        if hydrated.is_stale(event.id()) {
+            return Some(format!(
+                "ignored (stale {}: claim was superseded)",
+                event.op().name()
+            ));
+        }
+        if let Some(lost) = hydrated
+            .lost_claims()
+            .iter()
+            .find(|lost| lost.event == event.id())
+        {
+            return Some(format!("ignored (claim lost to {})", lost.held_by));
+        }
+        None
     }
-    None
 }
 
 fn build_diff_output(
@@ -383,11 +415,7 @@ fn build_diff_output(
     st: &State,
     aliases: &BTreeMap<String, String>,
 ) -> (Vec<Value>, TouchedMap, Vec<Line>) {
-    let integrity: HashMap<EventId, &str> = st
-        .integrity()
-        .iter()
-        .filter_map(|entry| Some((entry.event?, entry.problem.as_str())))
-        .collect();
+    let summaries = EventSummaries::new(st);
     let mut rows = Vec::with_capacity(events.len());
     let mut touched: TouchedMap = BTreeMap::new();
     let mut lines = Vec::new();
@@ -395,30 +423,18 @@ fn build_diff_output(
         let issue = event.issue().and_then(|target| st.target(target));
         let title = issue.map(Issue::title).filter(|t| !t.is_empty());
         let logged = logged(event, st, aliases, title);
-        let rejected = ignored_event_summary(event, st, &integrity);
-        let summary = match &rejected {
-            Some(reason) => reason.clone(),
-            None => event_summary(event.op(), st),
-        };
-        let commit = event
-            .place()
-            .filter(|p| p.truthy())
-            .and_then(|p| p.get("commit"))
-            .cloned()
-            .unwrap_or(Value::Null);
+        let EventSummary {
+            text: summary,
+            commit,
+            ignored,
+        } = summaries.describe(event);
         let mut line = logged.line;
         line.push(
-            if rejected.is_some() {
-                Tone::Warning
-            } else {
-                Tone::Plain
-            },
+            if ignored { Tone::Warning } else { Tone::Plain },
             format!("  {summary}"),
         );
         lines.push(line);
-        if rejected.is_none()
-            && let Some(issue) = issue
-        {
+        if !ignored && let Some(issue) = issue {
             let entry = touched.entry(issue.key().to_owned()).or_insert_with(|| {
                 (
                     issue.title().to_owned(),

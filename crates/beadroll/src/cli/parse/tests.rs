@@ -1,3 +1,5 @@
+mod receipts;
+
 use std::os::unix::ffi::OsStringExt as _;
 
 use super::*;
@@ -231,33 +233,6 @@ fn bytes_that_are_not_utf8_stay_as_given() {
 }
 
 #[test]
-fn a_receipt_signs_every_destination_with_its_value_or_default() {
-    assert_eq!(
-        parsed(&["claim", "A", "B"]).asked(),
-        "{\"command\": \"claim\", \"ids\": [\"A\", \"B\"], \"offline\": false, \"remote\": null}"
-    );
-    assert_eq!(
-        parsed(&["close", "A", "-r", "done", "--force"]).asked(),
-        "{\"command\": \"close\", \"force\": true, \"ids\": [\"A\"], \"offline\": false, \
-         \"reason\": \"done\", \"recursive\": false, \"remote\": null}"
-    );
-}
-
-#[test]
-fn a_receipt_signs_an_argument_its_command_gained_later_only_when_given() {
-    assert_eq!(
-        parsed(&["claim", "--next"]).asked(),
-        "{\"command\": \"claim\", \"ids\": null, \"next\": true, \"offline\": false, \
-         \"remote\": null}"
-    );
-    assert_eq!(
-        parsed(&["claim", "A", "--next", "--remote", "r"]).asked(),
-        "{\"command\": \"claim\", \"ids\": [\"A\"], \"next\": true, \"offline\": false, \
-         \"remote\": \"r\"}"
-    );
-}
-
-#[test]
 fn a_flag_that_makes_a_positional_a_scope_takes_one_value_of_it_at_most() {
     let ns = parsed(&["claim", "--next"]);
     assert!(ns.flag("next"));
@@ -330,62 +305,6 @@ fn by_uid_is_accepted_on_every_issue_command_and_refused_elsewhere() {
 }
 
 #[test]
-fn by_uid_receipts_sign_flag_and_normalize_uid_case() {
-    let lower = "01a11621-e285-7398-ab1c-b9af4864eaa2";
-    let upper = "01A11621-E285-7398-AB1C-B9AF4864EAA2";
-    let parent_upper = "01B22732-F396-7409-BC2D-C0BF5975FBB3";
-    let parent_lower = "01b22732-f396-7409-bc2d-c0bf5975fbb3";
-
-    assert_eq!(
-        parsed(&["claim", "--by-uid", upper]).asked(),
-        parsed(&["claim", "--by-uid", lower]).asked()
-    );
-    assert_eq!(
-        parsed(&["claim", "--by-uid", upper]).asked(),
-        format!(
-            "{{\"by_uid\": true, \"command\": \"claim\", \"ids\": [\"{lower}\"], \
-             \"offline\": false, \"remote\": null}}"
-        )
-    );
-    assert_ne!(
-        parsed(&["claim", "--by-uid", lower]).asked(),
-        parsed(&["claim", lower]).asked()
-    );
-    assert_eq!(
-        parsed(&["claim", "--next"]).asked(),
-        parsed(&["claim", "--next", "--by-uid"]).asked()
-    );
-    assert_ne!(
-        parsed(&["claim", "--next", lower]).asked(),
-        parsed(&["claim", "--next", "--by-uid", lower]).asked()
-    );
-    assert_eq!(
-        parsed(&["claim", "--next", "--by-uid", upper]).asked(),
-        parsed(&["claim", "--next", "--by-uid", lower]).asked()
-    );
-    assert_eq!(
-        parsed(&[
-            "update",
-            "--by-uid",
-            upper,
-            "--parent",
-            parent_upper,
-            "--claim"
-        ])
-        .asked(),
-        parsed(&[
-            "update",
-            "--by-uid",
-            lower,
-            "--parent",
-            parent_lower,
-            "--claim"
-        ])
-        .asked()
-    );
-}
-
-#[test]
 fn dep_cycles_keeps_double_dash_b_abbreviation_alongside_by_uid() {
     let short = parsed(&["dep", "cycles", "--b"]);
     assert!(short.flag("blocking_only"));
@@ -398,50 +317,6 @@ fn dep_cycles_keeps_double_dash_b_abbreviation_alongside_by_uid() {
     let by = parsed(&["dep", "--by", "add", "ex-1", "ex-2"]);
     assert!(by.flag("by_uid"));
     assert!(!by.flag("blocking_only"));
-}
-
-#[test]
-fn claim_next_filter_flags_are_signed_only_when_given() {
-    let base = parsed(&["claim", "--next"]).asked();
-    assert_eq!(
-        base,
-        "{\"command\": \"claim\", \"ids\": null, \"next\": true, \"offline\": false, \
-         \"remote\": null}"
-    );
-    let filtered = parsed(&[
-        "claim",
-        "--next",
-        "-t",
-        "bug",
-        "--sort",
-        "leverage",
-        "--uncontested",
-        "--context",
-        "--fields",
-        "id,title",
-    ])
-    .asked();
-    for part in [
-        "\"type\": [\"bug\"]",
-        "\"sort\": \"leverage\"",
-        "\"uncontested\": true",
-    ] {
-        assert!(filtered.contains(part), "missing {part} in {filtered}");
-    }
-    for omitted in ["\"context\"", "\"fields\""] {
-        assert!(
-            !filtered.contains(omitted),
-            "output flag {omitted} must stay unsigned in {filtered}"
-        );
-    }
-    let upper = "01B22732-F396-7409-BC2D-C0BF5975FBB3";
-    let lower = "01b22732-f396-7409-bc2d-c0bf5975fbb3";
-    let with_parent = parsed(&["claim", "--next", "--parent", upper, "--by-uid"]).asked();
-    assert!(with_parent.contains("\"by_uid\": true"), "{with_parent}");
-    assert!(
-        with_parent.contains(&format!("\"parent\": \"{lower}\"")),
-        "{with_parent}"
-    );
 }
 
 #[test]
