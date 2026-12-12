@@ -178,6 +178,30 @@ fn recognized_targets_verify_key_operands_against_attempt_time_state() {
 }
 
 #[test]
+fn retry_order_comes_from_the_events_that_cover_all_the_issues() {
+    let st = test_state();
+    let claim_a = ev(10, OpName::Claim, 4);
+    let claim_b = ev(11, OpName::Claim, 5);
+    let set_b = ev(12, OpName::Set, 5);
+    let set_a = ev(13, OpName::Set, 4);
+    let retry = |events: &[_], order: &[u64]| {
+        let targets = order
+            .iter()
+            .map(|&n| IssueRef::Uid(uid(n)))
+            .collect::<Vec<_>>();
+        recognized_targets(&st, events, &targets, AnswerPolicy::Update(&[]), no_past)
+    };
+    let both = [claim_a, claim_b, set_b, set_a];
+    assert_eq!(retry(&both, &[5, 5, 4]).unwrap(), [uid(5), uid(5), uid(4)]);
+    assert_eq!(retry(&both, &[4, 5]).unwrap_err().code, Code::Unresolved);
+    let claimed = [claim_a, claim_b, set_b];
+    assert_eq!(retry(&claimed, &[5, 4]).unwrap_err().code, Code::Unresolved);
+    let split = [claim_a, set_b];
+    assert_eq!(retry(&split, &[5, 4]).unwrap(), [uid(5), uid(4)]);
+    assert_eq!(retry(&split, &[4]).unwrap_err().code, Code::Unresolved);
+}
+
+#[test]
 fn recognized_targets_preserve_order_and_require_mandatory_update_ops() {
     let full = shifted_journal(&[
         Event::new(&id(10), "claim")

@@ -1,5 +1,8 @@
-use beadroll_test_support::{Json, Machine, code, git, json, json_id, path_text, pool_map};
+use beadroll_test_support::{
+    Json, Machine, code, git, json, json_id, json_ids, path_text, pool_map,
+};
 
+use super::super::fixtures::{count, ops};
 use super::{TwoMachines, column, length, owner, settle, sorted_codes, two_machines};
 
 #[derive(Debug, PartialEq)]
@@ -121,33 +124,21 @@ fn releasing_a_provisional_claim_keeps_its_reason() {
 #[test]
 fn an_issue_named_twice_is_claimed_and_released_once() {
     let sandbox = crate::sandbox();
-    let TwoMachines { a, x, .. } = two_machines(&sandbox);
-    let claimed = a.bead(["claim", &x, &x]).expect("the claims");
-    assert_eq!(
-        claimed.as_array().map(<[Json]>::len),
-        Some(2),
-        "{claimed:?}"
-    );
-    assert_eq!(
-        claimed[0]["claim"]["generation"].as_i64(),
-        Some(1),
-        "{claimed:?}"
-    );
-    a.bead(["release", &x, &x]);
-    let log = a.bead(["log", &x, "--limit", "0"]).expect("a log");
-    let ops: Vec<&str> = (log.as_array().expect("a list").iter())
-        .filter_map(|event| event["op"].as_str())
-        .collect();
-    assert_eq!(
-        ops.iter().filter(|op| **op == "claim").count(),
-        1,
-        "{ops:?}"
-    );
-    assert_eq!(
-        ops.iter().filter(|op| **op == "release").count(),
-        1,
-        "{ops:?}"
-    );
+    let TwoMachines { a, x, y, .. } = two_machines(&sandbox);
+    let order = [x.as_str(), y.as_str(), x.as_str()];
+    let claimed = a.bead(["claim", &x, &y, &x]).expect("the claims");
+    assert_eq!(json_ids(&claimed), order);
+    for row in claimed.as_array().unwrap() {
+        assert_eq!(row["claim"]["generation"].as_i64(), Some(1), "{row:?}");
+    }
+    let released = a.bead(["release", &x, &y, &x]).expect("the releases");
+    assert_eq!(json_ids(&released), order);
+    for key in [&x, &y] {
+        let events = ops(&a, key);
+        for op in ["claim", "release"] {
+            assert_eq!(count(&events, op), 1, "{key}: {op} in {events:?}");
+        }
+    }
 }
 
 #[test]
