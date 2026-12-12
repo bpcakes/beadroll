@@ -2,12 +2,13 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use beadroll_core::code::Code;
-use beadroll_core::json::{Format, Int, Object, Value, write};
+use beadroll_core::json::{Int, Object, Value};
 use beadroll_core::op::OpName;
 use beadroll_store::{Actor, Workspace, glob_ending, pending_files, read_attempt};
 use beadroll_sync::{Error, Mode, NetworkMode, Tx, coordinated_for_answer, unpublished_count};
 use beadroll_test_support::events::titled;
-pub(crate) use beadroll_test_support::store::{actor, settings, workspace};
+use beadroll_test_support::store::receipt_signature;
+pub(crate) use beadroll_test_support::store::{actor, command_signature, settings, workspace};
 pub(crate) use beadroll_test_support::{Gate, RestoreMode, alongside};
 use beadroll_test_support::{Json, Machine, Sandbox, built_bead, json};
 
@@ -31,11 +32,6 @@ pub(crate) fn pending_ids(ws: &Workspace) -> Vec<String> {
 pub(crate) fn comments(issue: &Json) -> Vec<String> {
     let comments = issue["comments"].as_array().unwrap_or_default();
     comments.iter().map(|c| text(&c["text"])).collect()
-}
-
-fn signature(actor: &Actor, asked: Json, request: Json) -> String {
-    let receipt = json!({"actor": (actor.value.clone()), "args": asked, "request": request});
-    write(&receipt, Format::SORTED_ASCII).expect("a receipt")
 }
 
 pub(crate) fn claim(tx: &mut Tx<'_>, mode: Mode, key: &str) -> Result<Mode, Error> {
@@ -80,7 +76,7 @@ pub(crate) fn coordinated_at(
 
 pub(crate) fn claim_command(ws: &Workspace, actor: &Actor, key: &str) -> Result<Mode, Error> {
     let asked = json!({"command": "claim", "ids": [key], "offline": false, "remote": null});
-    let signature = signature(actor, asked, Json::Null);
+    let signature = receipt_signature(actor, asked, Json::Null);
     coordinated(ws, actor, &signature, |tx, mode| claim(tx, mode, key))
 }
 
@@ -100,7 +96,7 @@ pub(crate) fn claiming_update(
         "set_labels": null, "status": null, "title": title, "type": null
     });
     let request = json!({"fields": {"title": title}, "status": null});
-    let signature = signature(actor, asked, request);
+    let signature = receipt_signature(actor, asked, request);
     coordinated(ws, actor, &signature, |tx, mode| {
         let mode = claim(tx, mode, key)?;
         let mut tx = tx.attempt();
@@ -120,7 +116,7 @@ pub(crate) fn release_command(ws: &Workspace, actor: &Actor, key: &str) -> Resul
     let asked = json!({
         "command": "release", "ids": [key], "offline": false, "reason": null, "remote": null
     });
-    let signature = signature(actor, asked, Json::Null);
+    let signature = receipt_signature(actor, asked, Json::Null);
     coordinated(ws, actor, &signature, |tx, mode| {
         let st = tx.state()?.clone();
         let issue = st.resolve(key);
@@ -144,10 +140,6 @@ pub(crate) fn write_older_receipt(ws: &Workspace, actor: &Actor) -> PathBuf {
     let sig = command_signature(actor, "older");
     std::fs::write(&older, sig.as_bytes()).unwrap();
     older
-}
-
-pub(crate) fn command_signature(actor: &Actor, command: &str) -> String {
-    signature(actor, json!({"command": command}), Json::Null)
 }
 
 pub(crate) fn shared_issue(sandbox: &Sandbox, title: &str) -> (Machine, Machine, String) {

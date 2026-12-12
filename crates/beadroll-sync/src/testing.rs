@@ -2,17 +2,13 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::sync::Arc;
 
-use beadroll_core::json::{Format, write};
 use beadroll_store::{Actor, Configuration, Settings, Workspace};
+use beadroll_test_support::store::command_signature;
 use beadroll_test_support::{Machine, Sandbox, json};
 
 pub(crate) fn command_request(thread: &str, command: &str) -> (Actor, String) {
     let actor = Actor::writable(json!({"agent": "codex", "thread": thread}));
-    let signature = write(
-        &json!({"actor": (actor.value.clone()), "args": {"command": command}, "request": null}),
-        Format::SORTED_ASCII,
-    )
-    .unwrap();
+    let signature = command_signature(&actor, command);
     (actor, signature)
 }
 

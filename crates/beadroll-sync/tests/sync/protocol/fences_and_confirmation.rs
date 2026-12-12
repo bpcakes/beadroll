@@ -3,8 +3,8 @@ use beadroll_sync::{Error, Link, Mode, PublishMode, PushOutcome, Tx, locked, syn
 use beadroll_test_support::{Json, Machine, PublishedPair, REMOTE_SETTLES, wait_until};
 
 use crate::support::{
-    Gate, actor, alongside, claim, claiming_update, comments, pending_ids, release_command,
-    sandbox, workspace,
+    Gate, actor, alongside, claim, claiming_update, comments, lost_acknowledgement, pending_ids,
+    release_command, sandbox, workspace,
 };
 
 fn setup() -> PublishedPair {
@@ -102,7 +102,7 @@ fn reader_sees_all_or_none_of_accepted_claim_and_bundled_edits() {
 fn recovered_atomic_update_is_not_applied_again_after_a_later_observed_edit() {
     let s = setup();
     let gate = Gate::new(&s.sandbox, "backoff");
-    let ws = s.ws(&format!("push.reply=fail-reply;backoff={}", gate.action()));
+    let ws = lost_acknowledgement(&s.sandbox, &s.a, &gate);
     let actor = actor(&s.a);
     let (result, written) = alongside(
         || claiming_update(&ws, &actor, &s.key, "accepted first", None),
