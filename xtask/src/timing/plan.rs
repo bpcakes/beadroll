@@ -1,13 +1,12 @@
-use std::fmt::Write as _;
-
 use beadroll_core::import::dry_run::problems;
 use beadroll_core::import::{plan_import, read_records};
 use beadroll_core::journal::{Journal, JournalOrder};
-use beadroll_core::json::{Format, Object, Value, write};
+use beadroll_core::json::{Object, Value};
 use beadroll_core::replay::replay;
 use beadroll_core::state::State;
 
-use super::history::id;
+use super::history::{compact_line, id};
+use super::import::export_records;
 use super::world::profile;
 use crate::workspace::{Failure, json_string};
 
@@ -26,6 +25,12 @@ fn dependency(key: &str) -> Value {
     Value::from(dep)
 }
 
+fn dependencies(waiting: usize) -> Vec<Value> {
+    (0..waiting)
+        .map(|n| dependency(&format!("ex-d{n}")))
+        .collect()
+}
+
 const KNOWN: &str = "ex-known";
 
 pub(super) fn tracker(waiting: usize) -> Result<State, Failure> {
@@ -37,9 +42,7 @@ pub(super) fn tracker(waiting: usize) -> Result<State, Failure> {
     fields.insert("title".into(), Value::from("known"));
     create.insert("fields".into(), Value::from(fields));
     create.insert("imported".into(), Value::Bool(true));
-    let dangling: Vec<Value> = (0..waiting)
-        .map(|n| dependency(&format!("ex-d{n}")))
-        .collect();
+    let dangling = dependencies(waiting);
     if !dangling.is_empty() {
         create.insert("dangling".into(), Value::Array(dangling));
     }
@@ -54,12 +57,8 @@ pub(super) fn tracker(waiting: usize) -> Result<State, Failure> {
 }
 
 pub(super) fn export(records: usize) -> String {
-    let mut out = String::new();
-    for n in 0..records {
-        let mut record = Object::new();
-        record.insert("id".into(), Value::from(format!("ex-{n}")));
-        record.insert("title".into(), Value::from(format!("issue {n}")));
-        let last = records.saturating_sub(1);
+    let last = records.saturating_sub(1);
+    export_records(records, |n, record| {
         let to = if n == last { 0 } else { last };
         if records > 1 {
             record.insert(
@@ -67,22 +66,15 @@ pub(super) fn export(records: usize) -> String {
                 Value::Array(vec![dependency(&format!("ex-{to}"))]),
             );
         }
-        let line = write(&Value::from(record), Format::COMPACT).unwrap_or_default();
-        let _ = writeln!(out, "{line}");
-    }
-    out
+    })
 }
 
 pub(super) fn reimport(waiting: usize) -> String {
     let mut record = Object::new();
     record.insert("id".into(), Value::from(KNOWN));
     record.insert("title".into(), Value::from("known"));
-    let listed: Vec<Value> = (0..waiting)
-        .map(|n| dependency(&format!("ex-d{n}")))
-        .collect();
-    record.insert("dependencies".into(), Value::Array(listed));
-    let line = write(&Value::from(record), Format::COMPACT).unwrap_or_default();
-    format!("{line}\n")
+    record.insert("dependencies".into(), Value::Array(dependencies(waiting)));
+    compact_line(&Value::from(record))
 }
 
 fn fastest<T>(mut call: impl FnMut() -> Result<T, Failure>) -> Result<(f64, T), Failure> {

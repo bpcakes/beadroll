@@ -90,6 +90,12 @@ pub(crate) fn event(
         .json()
 }
 
+pub(super) fn compact_line(value: &Value) -> String {
+    let mut line = write(value, Format::COMPACT).unwrap_or_default();
+    line.push('\n');
+    line
+}
+
 fn record(id: &str, machine: &str, deps: Vec<String>, op: &str, issue: &str, data: Value) -> Event {
     Event::new(id, op)
         .replica(machine)
@@ -162,11 +168,7 @@ impl Writer {
             .actor(json!({"agent": "claude", "thread": (format!("t{m}"))}))
             .json();
         self.written += 1;
-        let mut line = write(&event, Format::COMPACT)
-            .unwrap_or_default()
-            .into_bytes();
-        line.push(b'\n');
-        line
+        compact_line(&event).into_bytes()
     }
 
     fn append(&mut self, m: usize, op: &str, issue: Option<&str>, data: Value) -> String {

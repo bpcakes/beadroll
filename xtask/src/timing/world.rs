@@ -218,6 +218,32 @@ mod tests {
     }
 
     #[test]
+    fn only_a_counted_command_reads_the_heap_report_from_standard_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let tool = PathBuf::from(crate::workspace::fake_tool(
+            dir.path(),
+            "measure",
+            r#"
+[ "$#" -gt 0 ] || exit 0
+[ "$BEAD_WORKSPACE" = timing ] && [ "$BEAD_ROTATE_BYTES" = 4096 ] || exit 2
+[ -d "$BEAD_HOME" ] && [ -d .git ] || exit 3
+case "$*" in
+    "bead counted" | "plain") ;;
+    *) exit 4 ;;
+esac
+echo 'heap peak: 100'
+echo 'heap peak: 200' >&2
+"#,
+        ));
+        let world = World::new(&dir.path().join("trial"), tool.clone(), 4096).unwrap();
+        assert_eq!(world.output(&["plain"], None).unwrap(), "heap peak: 100\n");
+        assert_eq!(world.peaks(&["plain"], None).unwrap().1.heap, None);
+        let (_, counted) = world.peaks(&["counted"], Some(&tool)).unwrap();
+        assert_eq!(counted.heap, Some(200));
+        assert!(world.peaks(&["other"], Some(&tool)).is_err());
+    }
+
+    #[test]
     fn a_journal_is_cut_where_bead_would_rotate_it() {
         let dir = tempfile::tempdir().unwrap();
         let files = history(400, Shape::Ownership);
