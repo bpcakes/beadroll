@@ -43,7 +43,41 @@ impl<'a> SettledJournal<'a> {
     }
 
     pub fn frontier(self) -> Vec<EventId> {
-        self.0.frontier()
+        self.heads(0..self.events().len(), self.events().values())
+    }
+
+    pub(crate) fn placed_frontier(self, ordered: &[usize]) -> Vec<EventId> {
+        let trusted = ordered.iter().filter_map(|&at| {
+            let (id, event) = self.events().get_index(at)?;
+            (!self.quarantined().contains_key(id)).then_some(event)
+        });
+        self.heads(ordered.iter().copied(), trusted)
+    }
+
+    fn heads(
+        self,
+        candidates: impl Iterator<Item = usize>,
+        dependents: impl Iterator<Item = &'a Event>,
+    ) -> Vec<EventId> {
+        let events = self.events();
+        let mut referenced = vec![false; events.len()];
+        for event in dependents {
+            for at in event
+                .deps()
+                .iter()
+                .filter_map(|dep| events.get_index_of(dep))
+            {
+                if let Some(flag) = referenced.get_mut(at) {
+                    *flag = true;
+                }
+            }
+        }
+        let mut heads: Vec<_> = candidates
+            .filter(|&at| referenced.get(at) == Some(&false))
+            .filter_map(|at| events.get_index(at).map(|(id, _)| *id))
+            .collect();
+        heads.sort_unstable();
+        heads
     }
 
     pub fn unresolved_deps(self) -> BTreeSet<EventId> {
