@@ -1,12 +1,12 @@
-use std::fs::Permissions;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
-use beadroll_test_support::{Machine, Run, code, parse_json, printed_id};
+use beadroll_test_support::{
+    Machine, RestoreMode, Run, code, files_ending, parse_json, printed_id,
+};
 
 fn under(m: &Machine, spec: &str, argv: &[&str]) -> Run {
     let argv = [argv, &["--json"]].concat();
-    m.cmd(argv).env("BEAD_FAILPOINTS", spec).run()
+    m.cmd(argv).failpoints(spec).run()
 }
 
 fn io_message(run: &Run) -> String {
@@ -25,13 +25,7 @@ fn names(message: &str, dir: &Path) -> bool {
 }
 
 fn ending(dir: &Path, suffix: &str) -> Vec<PathBuf> {
-    let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
-        .unwrap_or_else(|error| panic!("{dir:?}: {error}"))
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.to_string_lossy().ends_with(suffix))
-        .collect();
-    found.sort();
-    found
+    files_ending(dir, suffix).unwrap_or_else(|error| panic!("{dir:?}: {error}"))
 }
 
 #[test]
@@ -59,21 +53,20 @@ fn each_format_one_install_fails_its_command_when_its_directory_cannot_be_flushe
     );
     assert!(tracked.checkout().join(".beadroll.json").is_file());
 
-    let m = crate::rust_only(&sandbox, "m");
-    m.bead(["init", "--prefix", "ex"]);
+    let m = crate::rust_only(&sandbox, "m").initialized("ex");
     let id = m.id();
     let naming = ["machines", "--name", &format!("{id}=renamed")];
     let run = under(&m, "dir-flush:aliases.json=errno(EIO)", &naming);
     assert!(names(&io_message(&run), m.home()), "{}", run.stderr);
     assert!(m.home().join("aliases.json").is_file());
 
-    let key = printed_id(m.bead(["create", "claimed"]));
+    let key = m.create("claimed");
     let pending = m.store().join("pending");
     let run = under(&m, "dir-flush:.command=errno(EIO)", &["claim", &key]);
     assert!(names(&io_message(&run), &pending), "{}", run.stderr);
     assert_eq!(ending(&pending, ".command").len(), 1);
     assert_eq!(ending(&pending, ".json").len(), 1, "the attempt in place");
-    let other = printed_id(m.bead(["create", "claimed once"]));
+    let other = m.create("claimed once");
     let run = under(
         &m,
         "dir-flush:pending/@nth(2)=errno(EIO)",
@@ -137,11 +130,10 @@ fn caches_and_the_journal_memo_never_flush_their_directory() {
 #[test]
 fn a_sync_flushes_each_directory_it_brought_files_into_once() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = crate::rust_only(&sandbox, "a").initialized("ex");
     let claim_three = || {
         for n in 0..3 {
-            let key = printed_id(a.bead(["create", &format!("claimed {n}")]));
+            let key = a.create(&format!("claimed {n}"));
             a.bead(["claim", &key]);
         }
     };
@@ -173,11 +165,10 @@ fn a_sync_flushes_each_directory_it_brought_files_into_once() {
 #[test]
 fn a_pending_attempt_stays_until_the_copy_that_confirms_it_is_flushed() {
     let sandbox = crate::sandbox();
-    let m = crate::rust_only(&sandbox, "m");
-    m.bead(["init", "--prefix", "ex"]);
-    let key = printed_id(m.bead(["create", "claimed"]));
+    let m = crate::rust_only(&sandbox, "m").initialized("ex");
+    let key = m.create("claimed");
     let lost = (m.cmd(["claim", &key, "--json"]))
-        .env("BEAD_FAILPOINTS", "ownership.after-publish-ok=exit(99)")
+        .failpoints("ownership.after-publish-ok=exit(99)")
         .run();
     assert_eq!(lost.returncode(), 99, "{}", lost.stderr);
     let pending = m.store().join("pending");
@@ -198,8 +189,7 @@ fn a_pending_attempt_stays_until_the_copy_that_confirms_it_is_flushed() {
 #[test]
 fn an_export_flushes_the_directories_it_made_and_writes_where_it_cannot_read() {
     let sandbox = crate::sandbox();
-    let m = crate::rust_only(&sandbox, "m");
-    m.bead(["init", "--prefix", "ex"]);
+    let m = crate::rust_only(&sandbox, "m").initialized("ex");
     m.bead(["create", "exported"]);
     let root = sandbox.root().join("exports");
     std::fs::create_dir(&root).unwrap();
@@ -217,10 +207,10 @@ fn an_export_flushes_the_directories_it_made_and_writes_where_it_cannot_read() {
 
     let drop_box = sandbox.root().join("drop-box");
     std::fs::create_dir(&drop_box).unwrap();
-    std::fs::set_permissions(&drop_box, Permissions::from_mode(0o300)).unwrap();
+    let mode = RestoreMode::set(&drop_box, 0o300);
     let dropped = drop_box.join("issues.jsonl");
     let run = m.cmd(["export", "-o", dropped.to_str().unwrap()]).run();
-    std::fs::set_permissions(&drop_box, Permissions::from_mode(0o700)).unwrap();
+    drop(mode);
     assert_eq!(run.returncode(), 0, "{}", run.stderr);
     assert!(dropped.is_file());
 }

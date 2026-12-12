@@ -1,6 +1,30 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use beadroll_test_support::Gate;
 
 use super::*;
+
+fn write_attempt(ws: &Workspace, events: &[Value]) -> PathBuf {
+    let path = crate::validated_attempt_path(ws, events)
+        .unwrap()
+        .into_path();
+    write_attempt_file(ws, &path, events).unwrap();
+    path
+}
+
+fn claim_then_update(ws: &Workspace, n: u128) {
+    let mut data = Object::new();
+    data.insert("mode".into(), Value::from("online"));
+    data.insert("generation".into(), Value::from(1));
+    let claim = event(n, &[n - 1], "claim", 2, data);
+    write_attempt_file(ws, &claimed(ws, n), &[claim]).unwrap();
+    append_events(
+        ws,
+        writer_id(HERE),
+        &[title(n + 1, &[n], 2, "after the claim")],
+    )
+    .unwrap();
+}
 
 #[test]
 fn an_allocation_failure_reading_an_accepted_attempt_fails_the_view() {
@@ -14,10 +38,7 @@ fn an_allocation_failure_reading_an_accepted_attempt_fails_the_view() {
     let mut data = Object::new();
     data.insert("mode".into(), Value::from("online"));
     let claim = [event(5, &[4], "claim", 2, data)];
-    let path = crate::validated_attempt_path(&ws, &claim)
-        .unwrap()
-        .into_path();
-    write_attempt_file(&ws, &path, &claim).unwrap();
+    let path = write_attempt(&ws, &claim);
 
     let errno = rustix::io::Errno::NOMEM.raw_os_error();
     let expected = beadroll_git::IoError::at(&std::io::Error::from_raw_os_error(errno), &path);
@@ -52,17 +73,7 @@ fn attempts_are_listed_afresh_once_the_segments_are_read() {
         std::fs::create_dir_all(&claims).unwrap();
         let before = crate::claim_files(&ws).unwrap().to_vec();
         assert!(before.is_empty());
-        let mut data = Object::new();
-        data.insert("mode".into(), Value::from("online"));
-        data.insert("generation".into(), Value::from(1));
-        let claim = event(5, &[4], "claim", 2, data);
-        write_attempt_file(&ws, &claims.join(format!("{}.json", id(5))), &[claim]).unwrap();
-        append_events(
-            &ws,
-            writer_id(HERE),
-            &[title(6, &[5], 2, "after the claim")],
-        )
-        .unwrap();
+        claim_then_update(&ws, 5);
         ws.claims.borrow_mut().seed_same_tick(&claims, before);
         let read = projection(&ws).unwrap().into_state();
         assert!(
@@ -88,11 +99,9 @@ fn a_record_read_from_the_segments_finds_the_attempt_it_builds_on() {
             assert!(replays(&ws));
         }
         append_events(&ws, writer_id(HERE), &[title(5, &[4], 2, "grown")]).unwrap();
-        let claims = ws.events_dir.join(HERE).join("claims");
-        std::fs::create_dir_all(&claims).unwrap();
-        let gate = home.path().join("gate");
-        let with = |suffix: &str| home.path().join(format!("gate{suffix}"));
-        let spec = format!("journal.before-read=pause-until({})", gate.display());
+        std::fs::create_dir_all(ws.events_dir.join(HERE).join("claims")).unwrap();
+        let gate = Gate::from_path(home.path().join("gate"));
+        let spec = gate.at("journal.before-read");
         let read = std::thread::scope(|scope| {
             let reader = scope.spawn(|| {
                 let ws = failing(home.path(), Some("this build"), Some(&spec));
@@ -100,27 +109,10 @@ fn a_record_read_from_the_segments_finds_the_attempt_it_builds_on() {
                 let reads = ws.settings.failpoints.hits("journal.before-read");
                 (read.pending().is_empty(), answers(&read), reads)
             });
-            let started = Instant::now();
-            while !with(".ready").exists() && !reader.is_finished() {
-                assert!(started.elapsed() < Duration::from_secs(60), "never paused");
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            assert!(
-                with(".ready").exists(),
-                "stored {stored}: never read a segment"
-            );
-            let mut data = Object::new();
-            data.insert("mode".into(), Value::from("online"));
-            data.insert("generation".into(), Value::from(1));
-            let claim = event(6, &[5], "claim", 2, data);
-            write_attempt_file(&ws, &claims.join(format!("{}.json", id(6))), &[claim]).unwrap();
-            append_events(
-                &ws,
-                writer_id(HERE),
-                &[title(7, &[6], 2, "after the claim")],
-            )
-            .unwrap();
-            std::fs::write(with(".go"), b"").unwrap();
+            let met = gate.meet_for(Duration::from_secs(60), &|| reader.is_finished(), || {
+                claim_then_update(&ws, 6);
+            });
+            assert!(met.is_some(), "stored {stored}: never read a segment");
             reader.join().unwrap()
         });
         let (settled, answers, reads) = read;
@@ -160,12 +152,7 @@ fn a_waiting_projection_reads_changed_records_only_during_replay() {
         match kind {
             JournalOrder::Sequenced => append_events(&ws, writer_id(HERE), &next).unwrap(),
             JournalOrder::Attempt => {
-                write_attempt_file(
-                    &ws,
-                    crate::validated_attempt_path(&ws, &next).unwrap().path(),
-                    &next,
-                )
-                .unwrap();
+                write_attempt(&ws, &next);
             }
         }
         let projected = projection(&reader).unwrap();
@@ -197,13 +184,7 @@ fn a_waiting_projection_only_verifies_the_file_of_its_own_tick() {
                 std::fs::write(&path, crate::journal::encode_events(&waiting).unwrap()).unwrap();
                 path
             }
-            JournalOrder::Attempt => {
-                let path = crate::validated_attempt_path(&ws, &waiting)
-                    .unwrap()
-                    .into_path();
-                write_attempt_file(&ws, &path, &waiting).unwrap();
-                path
-            }
+            JournalOrder::Attempt => write_attempt(&ws, &waiting),
         };
         let tick = std::time::SystemTime::now() + Duration::from_secs(60);
         crate::testing::set_modified(&path, tick);
@@ -232,10 +213,7 @@ fn a_changed_attempt_replays_without_reading_the_saved_index() {
         let ws = store(home.path(), Some("this build"));
         begun(&ws);
         let event = [title(5, &[4], 2, "initial")];
-        let path = crate::validated_attempt_path(&ws, &event)
-            .unwrap()
-            .into_path();
-        write_attempt_file(&ws, &path, &event).unwrap();
+        let path = write_attempt(&ws, &event);
         assert!(projection(&ws).unwrap().extendable());
         settle(&ws);
         let reader = failing(
@@ -268,10 +246,7 @@ fn a_waiting_projection_replays_on_an_attempt_checksum_mismatch() {
     let ws = store(home.path(), Some("this build"));
     begun(&ws);
     let waiting = [title(6, &[4, 99], 2, "waiting")];
-    let path = crate::validated_attempt_path(&ws, &waiting)
-        .unwrap()
-        .into_path();
-    write_attempt_file(&ws, &path, &waiting).unwrap();
+    let path = write_attempt(&ws, &waiting);
     let tick = std::time::SystemTime::now() + Duration::from_secs(60);
     crate::testing::set_modified(&path, tick);
     let mut cached = projection(&ws).unwrap();
@@ -309,12 +284,7 @@ fn an_attempt_is_stat_ed_once_a_locked_phase_and_again_once_bead_writes_it() {
     let home = tempfile::tempdir().unwrap();
     let ws = store(home.path(), Some("this build"));
     begun(&ws);
-    let path = ws
-        .events_dir
-        .join(HERE)
-        .join("claims")
-        .join(format!("{}.json", id(5)));
-    write_attempt_file(&ws, &path, &[title(5, &[4], 2, "before")]).unwrap();
+    let path = title_attempt(&ws);
     assert!(replays(&ws));
     assert_eq!(ws.claims.borrow().identities(), 0, "kept outside the lock");
     let guard = ws.lock().unwrap();
@@ -340,10 +310,7 @@ fn a_settled_attempt_keeps_its_sum_when_the_projection_catches_up() {
     let ws = store(home.path(), Some("this build"));
     begun(&ws);
     let attempt = [title(5, &[4], 2, "attempted")];
-    let path = crate::validated_attempt_path(&ws, &attempt)
-        .unwrap()
-        .into_path();
-    write_attempt_file(&ws, &path, &attempt).unwrap();
+    let path = write_attempt(&ws, &attempt);
     assert!(projection(&ws).unwrap().extendable());
     let summed = Some(content_sum(&std::fs::read(&path).unwrap()));
     let kept_sum = || {

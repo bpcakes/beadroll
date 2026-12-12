@@ -1,21 +1,28 @@
 mod attempts;
 mod rotation;
 
+use beadroll_store::{Configuration, Workspace};
+use std::path::Path;
+
+fn workspace(home: &Path, name: &str, vars: &[(&str, &str)]) -> Workspace {
+    Workspace::new(
+        crate::settings(home, vars),
+        name,
+        None,
+        None,
+        Configuration::default(),
+    )
+    .expect("a test workspace")
+}
+
 mod metadata {
+    use super::workspace;
     use beadroll_core::json::{self, Format, Int, Value};
-    use beadroll_store::{Configuration, Workspace};
 
     #[test]
     fn typed_metadata_preserves_rewrites_and_refreshes_after_replacement() {
         let root = tempfile::tempdir().unwrap();
-        let ws = Workspace::new(
-            crate::settings(root.path(), &[]),
-            "typed",
-            None,
-            None,
-            Configuration::default(),
-        )
-        .unwrap();
+        let ws = workspace(root.path(), "typed", &[]);
         std::fs::create_dir_all(&ws.dir).unwrap();
         let path = ws.dir.join("meta.json");
         let original = br#"{"unknown":{"keep":[1]},"published":{"a":2,"legacy":"3","bad":[1]},"name":"before"}"#;
@@ -69,14 +76,7 @@ mod metadata {
     #[test]
     fn typed_metadata_retains_strict_errors_and_lenient_empty_results() {
         let root = tempfile::tempdir().unwrap();
-        let ws = Workspace::new(
-            crate::settings(root.path(), &[]),
-            "typed",
-            None,
-            None,
-            Configuration::default(),
-        )
-        .unwrap();
+        let ws = workspace(root.path(), "typed", &[]);
         std::fs::create_dir_all(&ws.dir).unwrap();
         for bytes in [b"[]".as_slice(), br#"{"remote":false}"#, b"{\xff}"] {
             let temp = ws.dir.join("replacement");

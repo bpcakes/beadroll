@@ -32,14 +32,34 @@ pub fn backdate(path: &Path, ago: Duration) {
         .expect("the path's time");
 }
 
-pub fn segments_in(dir: &Path) -> Vec<PathBuf> {
-    let entries = std::fs::read_dir(dir)
-        .unwrap_or_else(|error| panic!("a journal's folder {}: {error}", dir.display()));
-    let mut found: Vec<PathBuf> = entries
-        .map(|entry| entry.expect("a directory entry").path())
-        .filter(|path| path.is_file() && path.as_os_str().as_encoded_bytes().ends_with(b".jsonl"))
-        .collect();
+pub fn files_ending(dir: &Path, suffix: &str) -> std::io::Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path
+            .as_os_str()
+            .as_encoded_bytes()
+            .ends_with(suffix.as_bytes())
+        {
+            found.push(path);
+        }
+    }
     found.sort();
+    Ok(found)
+}
+
+pub fn temporary_names(dir: &Path) -> Vec<String> {
+    files_ending(dir, ".tmp")
+        .unwrap_or_else(|error| panic!("{}: {error}", dir.display()))
+        .iter()
+        .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+        .collect()
+}
+
+pub fn segments_in(dir: &Path) -> Vec<PathBuf> {
+    let mut found = files_ending(dir, ".jsonl")
+        .unwrap_or_else(|error| panic!("a journal's folder {}: {error}", dir.display()));
+    found.retain(|path| path.is_file());
     found
 }
 

@@ -26,8 +26,6 @@ use beadroll_core::json::{self, Value};
 use beadroll_git::IoError;
 
 use crate::error::Error;
-#[cfg(test)]
-use crate::failpoint::CrashHooks;
 use crate::failpoint::Failpoints;
 use crate::memo::FileKey;
 

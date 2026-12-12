@@ -1,8 +1,8 @@
 use beadroll_test_support::{Json, Machine, Run, Sandbox, code, copy_tree, json_line, parse_json};
 
-use super::{own_segment, remote_blob, setup, setup_with, two, two_with};
+use super::{last_own_segment, remote_blob, setup, setup_with, two, two_with};
 
-use crate::fixtures::{replace_foreign_key, rewrite_segment};
+use crate::fixtures::{replace_foreign_key, retitle, rewrite_segment};
 
 struct CopiedIdentity {
     twin: Machine,
@@ -32,7 +32,7 @@ fn bug_foreign_fork_report_must_not_replace_published_journal() {
     let sandbox = crate::sandbox();
     let (a, _) = setup(&sandbox);
     let b = two(&sandbox, &a);
-    let segment = own_segment(&a);
+    let segment = last_own_segment(&a);
     let path = segment.strip_prefix(a.store()).unwrap();
     let path = path.to_str().unwrap().to_owned();
     let remote_before = remote_blob(&sandbox, &path);
@@ -61,7 +61,7 @@ fn a_sync_that_puts_back_a_foreign_journal_reports_the_key_it_changed() {
     let sandbox = crate::sandbox();
     let (a, key) = setup_with(&sandbox, crate::rust_only);
     let b = two_with(&sandbox, &a, crate::rust_only);
-    let replacement = replace_foreign_key(&a, &b, &own_segment(&a), &key);
+    let replacement = replace_foreign_key(&a, &b, &last_own_segment(&a), &key);
     assert_eq!(
         b.show(&replacement.forged)["title"],
         a.show(&key)["title"],
@@ -71,20 +71,6 @@ fn a_sync_that_puts_back_a_foreign_journal_reports_the_key_it_changed() {
     assert_eq!(result.returncode(), 0, "{}", result.stderr);
     let report = parse_json(&result.stdout).unwrap();
     replacement.assert_renamed(&report);
-}
-
-fn retitle(row: &mut Json, title: &str) {
-    let fields = match row {
-        Json::Object(row) => match row.get_mut("data") {
-            Some(Json::Object(data)) => data.get_mut("fields"),
-            _ => None,
-        },
-        _ => None,
-    };
-    let Some(Json::Object(fields)) = fields else {
-        panic!("no data.fields in the last row");
-    };
-    fields.insert("title".into(), Json::from(title));
 }
 
 #[test]

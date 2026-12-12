@@ -29,11 +29,6 @@ fn setup(home: &Path, how: How) -> Workspace {
     ws
 }
 
-fn claimed(ws: &Workspace, n: u128) -> PathBuf {
-    let name = format!("{}.json", id(n));
-    ws.events_dir.join(HERE).join("claims").join(name)
-}
-
 fn replaced(ws: &Workspace, path: &Path) {
     let bytes = std::fs::read(path).unwrap();
     write_atomic(path, &bytes, FileMode::Private, &ws.settings.failpoints).unwrap();

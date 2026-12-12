@@ -3,15 +3,11 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use beadroll_test_support::{
-    Json, Machine, code, copy_tree, json, json_line, json_lines, json_member, parse_json,
+    Json, Machine, code, copy_tree, json, json_line, json_lines, json_member,
 };
 
-use super::{segments, set_up, two};
-
-fn segment(machine: &Machine) -> PathBuf {
-    let last = segments(machine).pop();
-    last.expect("a segment of the machine's own journal")
-}
+use super::{set_up, two};
+use crate::fixtures::{events, last_own_segment, retitle};
 
 fn relative(file: &Path, machine: &Machine) -> PathBuf {
     let store = machine.store();
@@ -45,23 +41,12 @@ fn named(folder: &Path, infix: &str) -> Vec<PathBuf> {
     paths.filter(|path| holds(path)).collect()
 }
 
-fn member_mut<'v>(value: &'v mut Json, key: &str) -> &'v mut Json {
-    match value {
-        Json::Object(members) => {
-            let found = members.get_mut(key);
-            found.unwrap_or_else(|| panic!("no {key:?} in the object"))
-        }
-        other => panic!("{other:?} is not an object"),
-    }
-}
-
-fn retitle(event: &mut Json, title: &str) {
-    match member_mut(member_mut(event, "data"), "fields") {
-        Json::Object(fields) => {
-            fields.insert("title".to_owned(), Json::from(title));
-        }
-        other => panic!("{other:?} is not an object"),
-    }
+fn damage_title(path: &Path, title: &str) -> String {
+    let mut rows = events(path);
+    retitle(rows.last_mut().expect("the segment's last event"), title);
+    let damaged = json_lines(&rows);
+    std::fs::write(path, &damaged).expect("the rewritten copy");
+    damaged
 }
 
 #[test]
@@ -69,7 +54,7 @@ fn invalid_own_remote_record_must_not_disable_sync() {
     let sandbox = crate::sandbox();
     let (a, key) = set_up(&sandbox, Machine::new);
     a.bead(["sync"]);
-    append(&segment(&a), b"null\n");
+    append(&last_own_segment(&a), b"null\n");
     let info = a.bead(["info"]).expect("bead info prints a record");
     let integrity = json_member(&info, "integrity");
     let rows = integrity.as_array().map(<[Json]>::len);
@@ -94,7 +79,7 @@ fn repair_preserves_a_complete_record_that_only_lacks_newline() {
     let sandbox = crate::sandbox();
     let (a, _) = set_up(&sandbox, Machine::new);
     let expected = a.export();
-    let segment = segment(&a);
+    let segment = last_own_segment(&a);
     let mut stripped = bytes(&segment);
     while stripped.last() == Some(&b'\n') {
         stripped.pop();
@@ -116,7 +101,7 @@ fn repair_foreign_fragment_before_publish_retains_authoritative_events() {
     let sandbox = crate::sandbox();
     let (a, _) = set_up(&sandbox, Machine::new);
     let b = two(&sandbox, &a, Machine::new);
-    let segment = segment(&a);
+    let segment = last_own_segment(&a);
     let relative = relative(&segment, &a);
     let foreign = b.store().join(relative);
     append(&foreign, br#"{"v":1,"id":"unfinished"#);
@@ -137,17 +122,11 @@ fn rewritten_foreign_file_preserves_local_backup_and_published_bytes() {
     let sandbox = crate::sandbox();
     let (a, _) = set_up(&sandbox, Machine::new);
     let b = two(&sandbox, &a, Machine::new);
-    let segment = segment(&a);
+    let segment = last_own_segment(&a);
     let relative = relative(&segment, &a);
     let foreign = b.store().join(&relative);
     let original = bytes(&foreign);
-    let text = String::from_utf8(original.clone()).expect("a segment is UTF-8");
-    let rows = text.lines().map(|line| parse_json(line).expect("an event"));
-    let mut rows: Vec<Json> = rows.collect();
-    let last = rows.last_mut().expect("the segment's last event");
-    retitle(last, "damaged local foreign title");
-    let damaged = json_lines(&rows);
-    std::fs::write(&foreign, &damaged).expect("the rewritten copy");
+    let damaged = damage_title(&foreign, "damaged local foreign title");
     let result = b.bead(["sync"]).expect("bead sync prints a record");
     let published = relative.to_str().expect("a UTF-8 path");
     assert_eq!(json_member(&result, "forked_journals"), &json!([published]));
@@ -165,22 +144,13 @@ fn a_file_forked_twice_keeps_both_copies_whatever_the_event_clock() {
     let sandbox = crate::sandbox();
     let (a, _) = set_up(&sandbox, crate::rust_only);
     let b = two(&sandbox, &a, crate::rust_only);
-    let segment = segment(&a);
+    let segment = last_own_segment(&a);
     let relative = relative(&segment, &a);
     let foreign = b.store().join(&relative);
     let original = bytes(&foreign);
     let pinned = "clock@always=at(1800000000000000000)";
     for n in 1..=2 {
-        let text = String::from_utf8(original.clone()).expect("a segment is UTF-8");
-        let mut rows: Vec<Json> = (text.lines())
-            .map(|line| parse_json(line).expect("an event"))
-            .collect();
-        retitle(
-            rows.last_mut().expect("the last event"),
-            &format!("changed here {n}"),
-        );
-        let changed = json_lines(&rows);
-        std::fs::write(&foreign, &changed).expect("the changed copy");
+        damage_title(&foreign, &format!("changed here {n}"));
         let synced = b
             .cmd(["sync", "--json"])
             .env("BEAD_FAILPOINTS", pinned)

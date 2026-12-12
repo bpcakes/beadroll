@@ -2,10 +2,8 @@ use std::fs::File;
 use std::io::{self, BufReader, Read as _, Write as _};
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::process::Command;
-use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use beadroll_core::configuration::Configuration;
 use beadroll_core::journal::Journal;
 use beadroll_core::replay::replay;
 use beadroll_test_support::events::{Event, id, writer_id};
@@ -364,8 +362,7 @@ fn negative_inspection_cache_reuses_settled_files_and_invalidates_on_change() {
 #[test]
 fn unrelated_file_cache_prunes_per_directory_and_drops_removed_replica_folders() {
     let home = tempfile::tempdir().unwrap();
-    let settings = Arc::new(crate::Settings::at_home(home.path(), None));
-    let ws = Workspace::new(settings, "cache-ws", None, None, Configuration::default()).unwrap();
+    let ws = crate::testing::workspace(crate::Settings::at_home(home.path(), None), "cache-ws");
     let dir_a = ws.events_dir.join("0000aa01");
     let dir_b = ws.events_dir.join("0000bb02");
     std::fs::create_dir_all(&dir_a).unwrap();
@@ -396,8 +393,7 @@ fn unrelated_file_cache_prunes_per_directory_and_drops_removed_replica_folders()
 #[test]
 fn symlinked_excluded_files_are_surfaced_without_caching_or_renaming() {
     let home = tempfile::tempdir().unwrap();
-    let settings = Arc::new(crate::Settings::at_home(home.path(), None));
-    let ws = Workspace::new(settings, "symlink-ws", None, None, Configuration::default()).unwrap();
+    let ws = crate::testing::workspace(crate::Settings::at_home(home.path(), None), "symlink-ws");
     let folder = ws.events_dir.join("0000aa01");
     let claims_dir = folder.join("claims");
     std::fs::create_dir_all(&claims_dir).unwrap();

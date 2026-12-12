@@ -10,23 +10,16 @@ fn edge_reads(machine: &beadroll_test_support::Machine, replaying: ReadPath) -> 
         &["dep", "cycles", "--json"],
         &["show", "ex-c", "ex-d", "ex-e"],
     ];
-    (reads.iter())
-        .map(|args| {
-            if replaying == ReadPath::Replay {
-                let _ = std::fs::remove_file(projection(machine));
-            }
-            let run = machine.run(*args);
-            assert_eq!(run.returncode(), 0, "{args:?}: {}", run.stderr);
-            run.stdout
-        })
+    reads
+        .into_iter()
+        .map(|args| replaying.read(machine, args))
         .collect()
 }
 
 #[test]
 fn edges_and_their_metadata_answer_alike_from_the_texts_and_from_the_journal() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "kept-a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = crate::rust_only(&sandbox, "kept-a").initialized("ex");
     let first = a.home().join("first.jsonl");
     let records = [
         r#"{"id": "ex-e", "title": "epic", "status": "open", "priority": 1, "issue_type": "epic"}"#,

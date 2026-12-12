@@ -1,5 +1,4 @@
 use std::path::Path;
-use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
 use beadroll_core::json::{Object, Value};
@@ -13,14 +12,7 @@ const MACHINE: &str = "0000aa01";
 fn workspace(home: &Path, build: &str) -> Workspace {
     let mut settings = Settings::at_home(home, Some("journal.before-read@always=sleep(0)"));
     settings.build = Some(build.to_owned());
-    Workspace::new(
-        Arc::new(settings),
-        "history-test",
-        None,
-        None,
-        crate::Configuration::default(),
-    )
-    .unwrap()
+    crate::testing::workspace(settings, "history-test")
 }
 
 fn id(n: u128) -> String {

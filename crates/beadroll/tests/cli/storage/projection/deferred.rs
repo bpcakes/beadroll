@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use beadroll_test_support::{Gate, Machine, beside, exited_within};
 
-use super::{answers, projection};
+use super::{answers, assert_matches_replay, projection};
 use crate::storage::projection::ReadPath;
 
 const TAIL: u64 = 64;
@@ -170,8 +170,7 @@ fn a_write_killed_between_its_steps_leaves_the_projection_it_found() {
     assert_eq!(std::fs::read(projection(&a)).unwrap(), stored);
     assert_eq!(journal_bytes(&a), segments, "killed before its own record");
     comment(&a, &keys[1], "after the kills");
-    let read = answers(&a, &keys, ReadPath::Projection);
-    assert_eq!(answers(&a, &keys, ReadPath::Replay), read);
+    assert_matches_replay(&a, &keys);
     let shown = a.run(["show", &keys[1], "--json"]);
     assert!(shown.stdout.contains("after the kills"), "{}", shown.stdout);
     assert!(

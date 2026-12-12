@@ -24,7 +24,10 @@ pub mod values;
 mod wait;
 
 pub use beadroll_core::json::Value as Json;
-pub use files::{RestoreMode, backdate, copy_tree, descendants, segments, segments_in};
+pub use files::{
+    RestoreMode, backdate, copy_tree, descendants, files_ending, segments, segments_in,
+    temporary_names,
+};
 pub use gate::{Gate, Open, alongside, beside};
 pub use isolation::assert_git_isolation;
 pub use machine::{

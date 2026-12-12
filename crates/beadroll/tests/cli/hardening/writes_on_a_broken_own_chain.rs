@@ -1,7 +1,7 @@
 use beadroll_core::json::write;
-use beadroll_test_support::{Json, Machine, code, parse_json, segments_in, tail};
+use beadroll_test_support::{Json, Machine, code, parse_json, tail};
 
-use crate::fixtures::COMPACT_ASCII;
+use crate::fixtures::{COMPACT_ASCII, first_own_segment};
 
 fn forked(event: &mut Json) {
     let Json::Object(members) = event else {
@@ -25,13 +25,7 @@ fn create_on_a_broken_own_chain_is_a_structured_error_and_writes_nothing() {
     a.bead(["init", "--prefix", "cb"]);
     let created = a.bead(["create", "before the break"]).expect("a result");
     let key = created["id"].as_str().expect("an id");
-    let info = a.bead(["info"]).expect("bead info prints a record");
-    let own = info.get("machine").expect("info's machine");
-    let own = own.as_str().expect("a machine id");
-    let segment = segments_in(&a.store().join("events").join(own))
-        .into_iter()
-        .next()
-        .expect("a segment of the machine's own journal");
+    let segment = first_own_segment(&a);
     let text = std::fs::read_to_string(&segment).unwrap();
     let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
     let mut bad = parse_json(lines.last().expect("an event")).unwrap();

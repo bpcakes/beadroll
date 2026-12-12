@@ -1,38 +1,52 @@
-use std::time::Duration;
+use beadroll_test_support::{
+    Gate, Json, Machine, Sandbox, beside, code, json, parse_json, printed_id,
+};
 
-use beadroll_test_support::{Gate, Json, Machine, ProcessGroup, beside, code, json, parse_json};
+use super::{issues, snapshot_with_pending};
+use crate::fixtures::{crash_after_push, pause_at, reject_claim, resume_json};
 
-use super::{issues, key};
+fn first_issue(sandbox: &Sandbox) -> (Machine, String) {
+    let a = crate::rust_only(sandbox, "a").initialized("ex").synced();
+    let key = a.create("First");
+    (a, key)
+}
+
+fn titles(snapshot: &Json) -> Vec<&str> {
+    issues(snapshot)
+        .iter()
+        .map(|issue| issue["title"].as_str().unwrap())
+        .collect()
+}
+
+fn snapshot_during(sandbox: &Sandbox, machine: &Machine, point: &str, step: impl FnOnce()) -> Json {
+    let gate = Gate::new(sandbox, "snapshot");
+    let (run, met) = beside(
+        || {
+            machine
+                .cmd(["snapshot", "--json"])
+                .failpoints(&gate.at(point))
+                .run()
+        },
+        |finished| gate.meet(finished, step),
+    );
+    assert!(
+        met.is_some(),
+        "snapshot never reached {point}: {}",
+        run.stderr
+    );
+    run.assert_ok();
+    parse_json(&run.stdout).unwrap()
+}
 
 #[test]
 fn snapshot_derives_pending_ownership_and_issue_unconfirmed_from_one_read() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    a.bead(["sync"]);
-    let first = key(a.bead(["create", "First"]));
-    let gate = Gate::new(&sandbox, "snapshot-pending");
-    let failpoints = gate.at("pending.after-list");
+    let (a, first) = first_issue(&sandbox);
     let mut second = String::new();
-    let (run, met) = beside(
-        || {
-            a.cmd(["snapshot", "--json"])
-                .env("BEAD_FAILPOINTS", &failpoints)
-                .run()
-        },
-        |finished| {
-            gate.meet(finished, || {
-                let stopped = (a.cmd(["claim", &first]))
-                    .env("BEAD_TEST_CRASH_AFTER_PUSH", "1")
-                    .run();
-                assert_eq!(stopped.returncode(), 99, "{}", stopped.stderr);
-                second = key(a.bead(["create", "Second", "--offline"]));
-            })
-        },
-    );
-    assert!(met.is_some(), "snapshot never reached pending.after-list");
-    assert_eq!(run.returncode(), 0, "{}", run.stderr);
-    let snapshot = parse_json(&run.stdout).unwrap();
+    let snapshot = snapshot_during(&sandbox, &a, "pending.after-list", || {
+        crash_after_push(&a, &["claim", &first]);
+        second = printed_id(a.bead(["create", "Second", "--offline"]));
+    });
     let shown = issues(&snapshot);
     let has_second = shown
         .iter()
@@ -54,23 +68,14 @@ fn snapshot_derives_pending_ownership_and_issue_unconfirmed_from_one_read() {
 #[test]
 fn snapshot_matches_info_pending_ownership_after_a_crash_after_confirm() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    a.bead(["sync"]);
-    let first = key(a.bead(["create", "First"]));
+    let (a, first) = first_issue(&sandbox);
     let stopped = a
         .cmd(["claim", &first, "--json"])
         .env("BEAD_FAILPOINTS", "ownership.after-confirm=exit(97)")
         .run();
     assert_eq!(stopped.returncode(), 97, "{}", stopped.stderr);
 
-    let snapshot = a.bead(["snapshot"]).unwrap();
-    let info = a.bead(["info"]).unwrap();
-    assert_eq!(snapshot["pending_ownership"], info["pending_ownership"]);
-    assert_eq!(
-        snapshot["pending_ownership"].as_array().map(<[Json]>::len),
-        Some(1)
-    );
+    let snapshot = snapshot_with_pending(&a);
     let shown = a.show(&first);
     assert_eq!(issues(&snapshot)[0]["unconfirmed"], shown["unconfirmed"]);
 }
@@ -79,32 +84,11 @@ fn snapshot_matches_info_pending_ownership_after_a_crash_after_confirm() {
 fn snapshot_never_loses_a_claim_confirmed_during_its_read() {
     for point in ["projection.read", "pending.after-list"] {
         let sandbox = crate::sandbox();
-        let a = crate::rust_only(&sandbox, "a");
-        a.bead(["init", "--prefix", "ex"]);
-        a.bead(["sync"]);
-        let first = key(a.bead(["create", "First"]));
-        let stopped = (a.cmd(["claim", &first]))
-            .env("BEAD_TEST_CRASH_AFTER_PUSH", "1")
-            .run();
-        assert_eq!(stopped.returncode(), 99, "{}", stopped.stderr);
-
-        let gate = Gate::new(&sandbox, "confirm-during-snapshot");
-        let failpoints = gate.at(point);
-        let (run, met) = beside(
-            || {
-                a.cmd(["snapshot", "--json"])
-                    .env("BEAD_FAILPOINTS", &failpoints)
-                    .run()
-            },
-            |finished| {
-                gate.meet(finished, || {
-                    a.bead(["sync"]);
-                })
-            },
-        );
-        assert!(met.is_some(), "snapshot never reached {point}");
-        assert_eq!(run.returncode(), 0, "{point}: {}", run.stderr);
-        let snapshot = parse_json(&run.stdout).unwrap();
+        let (a, first) = first_issue(&sandbox);
+        crash_after_push(&a, &["claim", &first]);
+        let snapshot = snapshot_during(&sandbox, &a, point, || {
+            a.bead(["sync"]);
+        });
         assert_eq!(snapshot["pending_ownership"], json!([]), "{point}");
         let shown = issues(&snapshot);
         assert_eq!(shown.len(), 1, "{point}");
@@ -120,38 +104,20 @@ fn snapshot_never_loses_a_claim_confirmed_during_its_read() {
 #[test]
 fn snapshot_retries_when_a_pending_claim_is_rejected_during_its_read() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    a.bead(["sync"]);
-    let b = crate::rust_only(&sandbox, "b");
-    b.bead(["sync"]);
-    let first = key(a.bead(["create", "First"]));
+    let a = crate::rust_only(&sandbox, "a").initialized("ex").synced();
+    let b = crate::rust_only(&sandbox, "b").synced();
+    let first = a.create("First");
     b.bead(["sync"]);
 
     let (publish, read) = (Gate::new(&sandbox, "publish"), Gate::new(&sandbox, "read"));
-    let mut claimer = a
-        .cmd(["claim", &first, "--json"])
-        .env("BEAD_FAILPOINTS", publish.at("publish.before"))
-        .spawn(ProcessGroup::Own);
-    claimer.wait_for(&publish.ready(), Duration::from_secs(10));
-
-    let mut reader = a
-        .cmd(["snapshot", "--json"])
-        .env("BEAD_FAILPOINTS", read.at("projection.read"))
-        .spawn(ProcessGroup::Own);
-    reader.wait_for(&read.ready(), Duration::from_secs(10));
-
-    let winner = b.bead(["claim", &first]).unwrap();
-    let winner_claim = winner[0]["claim"].clone();
-
-    publish.open();
-    let claimed = claimer.communicate(Duration::from_secs(15));
-    assert_eq!(code(&claimed), "ALREADY_CLAIMED", "{}", claimed.stderr);
-
-    read.open();
-    let read_out = reader.communicate(Duration::from_secs(10));
-    assert_eq!(read_out.returncode(), 0, "{}", read_out.stderr);
-    let snapshot = parse_json(&read_out.stdout).unwrap();
+    let claimer = pause_at(
+        a.cmd(["claim", &first, "--json"]),
+        &publish,
+        "publish.before",
+    );
+    let reader = pause_at(a.cmd(["snapshot", "--json"]), &read, "projection.read");
+    let winner_claim = reject_claim(claimer, &publish, &b, &first);
+    let snapshot = resume_json(reader, &read);
     assert_eq!(snapshot["pending_ownership"], json!([]));
     let shown = issues(&snapshot);
     assert_eq!(shown.len(), 1);
@@ -162,12 +128,10 @@ fn snapshot_retries_when_a_pending_claim_is_rejected_during_its_read() {
 #[test]
 fn snapshot_retries_when_journal_segments_change_during_its_read() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = crate::rust_only(&sandbox, "a").initialized("ex");
     a.bead(["create", "Initial A"]);
     a.bead(["sync"]);
-    let b = crate::rust_only(&sandbox, "b");
-    b.bead(["sync"]);
+    let b = crate::rust_only(&sandbox, "b").synced();
     b.bead(["create", "Initial B"]);
     b.bead(["sync"]);
     a.bead(["sync"]);
@@ -178,37 +142,16 @@ fn snapshot_retries_when_journal_segments_change_during_its_read() {
         std::fs::remove_file(&projection).unwrap();
     }
 
-    let gate = Gate::new(&sandbox, "between-segments");
-    let failpoints = format!("journal.before-read@nth(2)={}", gate.action());
-    let (run, met) = beside(
-        || {
-            a.cmd(["snapshot", "--json"])
-                .env("BEAD_FAILPOINTS", &failpoints)
-                .run()
-        },
-        |finished| {
-            gate.meet(finished, || {
-                first_machine.bead(["create", "Update first"]);
-                first_machine.bead(["sync"]);
-                second_machine.bead(["create", "Update second"]);
-                second_machine.bead(["sync"]);
-                a.bead(["sync"]);
-            })
-        },
-    );
+    let snapshot = snapshot_during(&sandbox, &a, "journal.before-read@nth(2)", || {
+        first_machine.bead(["create", "Update first"]);
+        first_machine.bead(["sync"]);
+        second_machine.bead(["create", "Update second"]);
+        second_machine.bead(["sync"]);
+        a.bead(["sync"]);
+    });
+    let titles = titles(&snapshot);
     assert!(
-        met.is_some(),
-        "snapshot never reached second segment read: {}",
-        run.stderr
-    );
-    assert_eq!(run.returncode(), 0, "{}", run.stderr);
-    let snapshot = parse_json(&run.stdout).unwrap();
-    let titles: Vec<String> = issues(&snapshot)
-        .iter()
-        .map(|issue| issue["title"].as_str().unwrap().to_owned())
-        .collect();
-    assert!(
-        titles.iter().any(|t| t == "Update first") && titles.iter().any(|t| t == "Update second"),
+        titles.contains(&"Update first") && titles.contains(&"Update second"),
         "expected both updates in consistent snapshot, got {titles:?}"
     );
 }
@@ -216,8 +159,7 @@ fn snapshot_retries_when_journal_segments_change_during_its_read() {
 #[test]
 fn snapshot_propagates_lock_error_after_retries_are_exhausted() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = crate::rust_only(&sandbox, "a").initialized("ex");
     a.bead(["create", "First"]);
 
     let lock = a.store().join("lock");
@@ -274,12 +216,10 @@ fn snapshot_propagates_lock_error_after_retries_are_exhausted() {
 #[test]
 fn snapshot_retries_when_sync_updates_meta_and_issues_during_its_read() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = crate::rust_only(&sandbox, "a").initialized("ex");
     a.bead(["create", "Initial"]);
     a.bead(["sync"]);
-    let b = crate::rust_only(&sandbox, "b");
-    b.bead(["sync"]);
+    let b = crate::rust_only(&sandbox, "b").synced();
     let second = sandbox.bare("second.git");
     let second_text = second.to_str().unwrap().to_owned();
     b.bead(["create", "Pulled from B"]);
@@ -289,34 +229,14 @@ fn snapshot_retries_when_sync_updates_meta_and_issues_during_its_read() {
     let before = a.bead(["snapshot"]).unwrap();
     assert_ne!(before["remote"].as_str(), Some(second_text.as_str()));
 
-    let gate = Gate::new(&sandbox, "sync-during-snapshot");
-    let failpoints = gate.at("projection.read-index");
-    let (run, met) = beside(
-        || {
-            a.cmd(["snapshot", "--json"])
-                .env("BEAD_FAILPOINTS", &failpoints)
-                .run()
-        },
-        |finished| {
-            gate.meet(finished, || {
-                a.bead(["sync", "--remote", &second_text]);
-            })
-        },
-    );
-    assert!(
-        met.is_some(),
-        "snapshot never reached projection.read-index"
-    );
-    assert_eq!(run.returncode(), 0, "{}", run.stderr);
-    let snapshot = parse_json(&run.stdout).unwrap();
+    let snapshot = snapshot_during(&sandbox, &a, "projection.read-index", || {
+        a.bead(["sync", "--remote", &second_text]);
+    });
     let expected_remote = a.bead(["info"]).unwrap()["remote"].clone();
     assert_eq!(snapshot["remote"], expected_remote);
-    let titles: Vec<String> = issues(&snapshot)
-        .iter()
-        .map(|issue| issue["title"].as_str().unwrap().to_owned())
-        .collect();
+    let titles = titles(&snapshot);
     assert!(
-        titles.iter().any(|t| t == "Pulled from B"),
+        titles.contains(&"Pulled from B"),
         "snapshot reported new remote without the pulled issue: {titles:?}"
     );
 }
@@ -324,8 +244,7 @@ fn snapshot_retries_when_sync_updates_meta_and_issues_during_its_read() {
 #[test]
 fn snapshot_reports_unreadable_pending_file_as_io_error() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     a.bead(["create", "First"]);
 
     let bad = a.store().join("pending").join("unreadable.json");
@@ -347,8 +266,7 @@ fn snapshot_reports_unreadable_pending_file_as_io_error() {
 #[test]
 fn snapshot_reports_unreadable_pending_directory_as_io_error() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     a.bead(["create", "First"]);
 
     let pending = a.store().join("pending");
@@ -378,26 +296,9 @@ fn snapshot_counts_unpublished_events_from_the_same_state_as_issues() {
     assert_eq!(before["unpublished"], json!(1));
     assert!(issues(&before).is_empty());
 
-    let gate = Gate::new(&sandbox, "offline-create-during-snapshot");
-    let failpoints = gate.at("projection.read-index");
-    let (run, met) = beside(
-        || {
-            a.cmd(["snapshot", "--json"])
-                .env("BEAD_FAILPOINTS", &failpoints)
-                .run()
-        },
-        |finished| {
-            gate.meet(finished, || {
-                a.bead(["create", "Made offline", "--offline"]);
-            })
-        },
-    );
-    assert!(
-        met.is_some(),
-        "snapshot never reached projection.read-index"
-    );
-    assert_eq!(run.returncode(), 0, "{}", run.stderr);
-    let snapshot = parse_json(&run.stdout).unwrap();
+    let snapshot = snapshot_during(&sandbox, &a, "projection.read-index", || {
+        a.bead(["create", "Made offline", "--offline"]);
+    });
     assert_eq!(snapshot["events"], json!(2), "{snapshot:?}");
     assert_eq!(snapshot["unpublished"], json!(2), "{snapshot:?}");
     assert_eq!(issues(&snapshot).len(), 1, "{snapshot:?}");
