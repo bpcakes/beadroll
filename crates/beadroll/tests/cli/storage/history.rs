@@ -1,9 +1,8 @@
-use beadroll_test_support::Machine;
+use beadroll_test_support::{Machine, temporary_names};
 
 fn seed(machine: &Machine) -> String {
     machine.bead(["init", "--prefix", "ex"]);
-    let made = machine.bead(["create", "first"]).unwrap();
-    let key = made["id"].as_str().unwrap().to_owned();
+    let key = machine.create("first");
     machine.bead(["create", "second"]);
     machine.bead([
         "--actor", "named", "update", &key, "--title", "renamed", "--notes", "note",
@@ -71,7 +70,7 @@ fn a_killed_or_failed_history_cache_write_keeps_the_journal_and_recovers() {
         std::fs::remove_file(a.store().join("history")).unwrap();
         let run = a
             .cmd(["log", "--limit", "0", "--json"])
-            .env("BEAD_FAILPOINTS", fault)
+            .failpoints(fault)
             .run();
         if fault.contains("exit(98)") {
             assert_eq!(run.returncode(), 98);
@@ -84,9 +83,10 @@ fn a_killed_or_failed_history_cache_write_keeps_the_journal_and_recovers() {
         let recovered = a.run(["log", "--limit", "0", "--json"]);
         assert_eq!(recovered.returncode(), 0, "{}", recovered.stderr);
         assert_eq!(recovered.stdout, original.stdout);
-        assert!(!std::fs::read_dir(a.store()).unwrap().any(|e| {
-            let name = e.unwrap().file_name().to_string_lossy().into_owned();
-            name.starts_with(".history.") && name.ends_with(".tmp")
-        }));
+        assert!(
+            !temporary_names(&a.store())
+                .iter()
+                .any(|name| name.starts_with(".history."))
+        );
     }
 }

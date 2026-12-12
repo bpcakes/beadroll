@@ -1,3 +1,5 @@
+use beadroll_test_support::temporary_names;
+
 use super::*;
 
 use crate::projection::{SLACK, outline, state, texts_path};
@@ -282,14 +284,7 @@ fn both_files_pass_the_failpoints_of_an_atomic_write() {
     assert!(replays(&full));
     assert!(!texts_path(&full).exists());
     assert!(!projection_path(&full).exists());
-    let left: Vec<_> = std::fs::read_dir(&full.dir)
-        .unwrap()
-        .map(|e| e.unwrap().file_name())
-        .collect();
-    assert!(
-        !left.iter().any(|n| n.to_string_lossy().ends_with(".tmp")),
-        "{left:?}"
-    );
+    assert_eq!(temporary_names(&full.dir), Vec::<String>::new());
 }
 
 #[test]
@@ -313,14 +308,7 @@ fn a_write_back_removes_what_killed_writers_of_either_cache_left() {
     for name in left(live).iter().chain(&left(dead)) {
         std::fs::write(ws.dir.join(name), "left behind").unwrap();
     }
-    let temporaries = || {
-        let mut names: Vec<String> = (std::fs::read_dir(&ws.dir).unwrap())
-            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|name| name.ends_with(".tmp"))
-            .collect();
-        names.sort();
-        names
-    };
+    let temporaries = || temporary_names(&ws.dir);
     append_events(&ws, writer_id(HERE), &[comment(7, &[6], 2, "another")]).unwrap();
     let before = std::fs::metadata(texts_path(&ws)).unwrap();
     assert!(replays(&ws));

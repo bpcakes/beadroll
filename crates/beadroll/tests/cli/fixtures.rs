@@ -5,8 +5,8 @@ use std::time::Duration;
 use beadroll_core::json::{Format, write};
 pub(crate) use beadroll_test_support::published_issue;
 use beadroll_test_support::{
-    Gate, Invocation, Json, Machine, ProcessGroup, PublishedPair, Spawned, code, json, json_member,
-    parse_json, segments_in,
+    Gate, Invocation, Json, Machine, ProcessGroup, PublishedPair, Spawned, code, files_ending,
+    json, json_member, parse_json, segments_in,
 };
 
 pub(crate) const COMPACT_ASCII: Format = Format {
@@ -169,21 +169,11 @@ pub(crate) fn resume_json(mut reader: Spawned, read: &Gate) -> Json {
 }
 
 fn ending_in(dir: &Path, suffix: &str) -> Vec<PathBuf> {
-    let entries = match std::fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Vec::new(),
+    match files_ending(dir, suffix) {
+        Ok(paths) => paths,
+        Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
         Err(error) => panic!("{}: {error}", dir.display()),
-    };
-    let mut found: Vec<PathBuf> = entries
-        .map(|entry| {
-            entry
-                .unwrap_or_else(|error| panic!("{}: {error}", dir.display()))
-                .path()
-        })
-        .filter(|path| path.to_string_lossy().ends_with(suffix))
-        .collect();
-    found.sort();
-    found
+    }
 }
 
 pub(crate) fn pending_receipts(machine: &Machine) -> Vec<PathBuf> {
