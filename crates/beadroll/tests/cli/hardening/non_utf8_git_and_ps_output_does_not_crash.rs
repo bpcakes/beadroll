@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::io::Write as _;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
-use beadroll_test_support::{Machine, Run, Sandbox, last_line, parse_json};
+use beadroll_test_support::{
+    InputMode, Machine, Run, Sandbox, last_line, output_with_input, parse_json,
+};
 
 fn is_space(byte: &u8) -> bool {
     b" \t\n\r\x0b\x0c".contains(byte)
@@ -27,22 +28,11 @@ fn git_bytes(
     let mut command = beadroll_test_support::git_command();
     command
         .args(args.iter().map(|arg| OsStr::from_bytes(arg)))
-        .current_dir(cwd)
-        .stdin(if data.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .current_dir(cwd);
     if let Some(env) = env {
         command.env_clear().envs(env);
     }
-    let mut child = command.spawn().expect("git starts");
-    if let (Some(mut input), Some(data)) = (child.stdin.take(), data) {
-        input.write_all(data).expect("git reads its input");
-    }
-    let output = child.wait_with_output().expect("git's output");
+    let output = output_with_input(&mut command, data, InputMode::Required).expect("git's output");
     assert!(
         output.status.success(),
         "{command:?} failed ({}): {}",

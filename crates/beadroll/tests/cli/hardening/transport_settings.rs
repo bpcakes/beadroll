@@ -3,12 +3,14 @@ use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader, Read as _, Write as _};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::hardening::{git_with_env as git, scratch_git_config};
-use beadroll_test_support::{Json, Machine, Sandbox, executable, path_text as utf8};
+use beadroll_test_support::{
+    InputMode, Json, Machine, Sandbox, executable, output_with_input, path_text as utf8,
+};
 
 type Env = BTreeMap<OsString, OsString>;
 
@@ -103,7 +105,7 @@ fn answer(stream: TcpStream, root: &Path, token: &str) -> io::Result<()> {
             cgi.env(name, value);
         }
     }
-    let out = run_with_input(cgi, body)?;
+    let out = output_with_input(&mut cgi, Some(&body), InputMode::BestEffort)?.stdout;
     let at = out.windows(4).position(|w| w == b"\r\n\r\n");
     let (head, payload) = at.map_or((&out[..], &[][..]), |at| (&out[..at], &out[at + 4..]));
     let head = std::str::from_utf8(head).expect("http-backend's headers are UTF-8");
@@ -166,21 +168,6 @@ fn chunked(reader: &mut impl BufRead) -> io::Result<Vec<u8>> {
         reader.read_exact(&mut body[start..])?;
         reader.read_line(&mut String::new())?;
     }
-}
-
-fn run_with_input(mut command: Command, input: Vec<u8>) -> io::Result<Vec<u8>> {
-    command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = command.spawn()?;
-    let mut stdin = child.stdin.take().expect("the child's input");
-    let feeder = std::thread::spawn(move || {
-        let _ = stdin.write_all(&input);
-    });
-    let output = child.wait_with_output()?;
-    let _ = feeder.join();
-    Ok(output.stdout)
 }
 
 fn reason(status: u16) -> &'static str {

@@ -4,8 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::machine::isolated_env;
-use crate::spawned::run_command;
-use crate::{Json, Machine, Run, Sandbox};
+use crate::{InputMode, Json, Machine, Run, Sandbox, output_with_input};
 
 pub type Invocation<'m> = BeadCommand<Session<'m>>;
 pub type SandboxInvocation<'s> = BeadCommand<&'s Sandbox>;
@@ -153,7 +152,10 @@ impl<C: Context> BeadCommand<C> {
     }
 
     pub fn run(self) -> Run {
-        run_command(self.command(), self.stdin)
+        let mut command = self.command();
+        let output = output_with_input(&mut command, self.stdin.as_deref(), InputMode::BestEffort)
+            .unwrap_or_else(|error| panic!("cannot run {:?}: {error}", command.get_program()));
+        Run::utf8(output)
     }
 
     fn insert_json_flag(&mut self) {

@@ -1,4 +1,4 @@
-use std::io::{Read, Write as _};
+use std::io::{self, Read, Write as _};
 use std::os::unix::process::CommandExt as _;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
@@ -34,33 +34,45 @@ pub fn run_within(command: Command, timeout: Duration) -> Run {
     Spawned::start(command, ProcessGroup::Inherited).communicate(timeout)
 }
 
-fn piped(mut command: Command, stdin: Stdio) -> Child {
+fn piped(command: &mut Command, stdin: Stdio) -> io::Result<Child> {
     command
         .stdin(stdin)
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    command
+        .stderr(Stdio::piped())
         .spawn()
-        .unwrap_or_else(|error| panic!("cannot start {:?}: {error}", command.get_program()))
 }
 
-pub(crate) fn run_command(command: Command, stdin: Option<Vec<u8>>) -> Run {
-    let input = if stdin.is_some() {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum InputMode {
+    Required,
+    BestEffort,
+}
+
+pub fn output_with_input(
+    command: &mut Command,
+    input: Option<&[u8]>,
+    mode: InputMode,
+) -> io::Result<Output> {
+    let stdin = if input.is_some() {
         Stdio::piped()
     } else {
         Stdio::null()
     };
-    let mut child = piped(command, input);
-    let feeder = child.stdin.take().zip(stdin).map(|(mut pipe, input)| {
-        std::thread::spawn(move || {
-            let _ = pipe.write_all(&input);
-        })
-    });
-    let output = child.wait_with_output().expect("bead's output");
-    if let Some(feeder) = feeder {
-        feeder.join().expect("the stdin writer");
-    }
-    Run::utf8(output)
+    let mut child = piped(command, stdin)?;
+    let pipe = child.stdin.take();
+    std::thread::scope(|scope| {
+        let feeder = pipe
+            .zip(input)
+            .map(|(mut pipe, bytes)| scope.spawn(move || pipe.write_all(bytes)));
+        let output = child.wait_with_output()?;
+        if let Some(feeder) = feeder {
+            let sent = feeder.join().expect("the stdin writer");
+            if mode == InputMode::Required {
+                sent?;
+            }
+        }
+        Ok(output)
+    })
 }
 
 impl Spawned {
@@ -68,7 +80,8 @@ impl Spawned {
         if group == ProcessGroup::Own {
             command.process_group(0);
         }
-        let mut child = piped(command, Stdio::null());
+        let mut child = piped(&mut command, Stdio::null())
+            .unwrap_or_else(|error| panic!("cannot start {:?}: {error}", command.get_program()));
         let stdout = drain(child.stdout.take().expect("the standard output"));
         let stderr = drain(child.stderr.take().expect("the standard error"));
         Spawned {
@@ -171,6 +184,26 @@ pub fn drain(mut pipe: impl Read + Send + 'static) -> Drained {
 mod tests {
     use super::*;
     use crate::{Machine, Sandbox, executable};
+
+    #[test]
+    fn large_binary_input_is_drained_while_the_command_writes() {
+        let bytes = (0..=255).cycle().take(2 * 1024 * 1024).collect::<Vec<u8>>();
+        let output =
+            output_with_input(&mut Command::new("cat"), Some(&bytes), InputMode::Required).unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, bytes);
+    }
+
+    #[test]
+    fn only_a_best_effort_writer_accepts_a_closed_input_pipe() {
+        let bytes = vec![0; 2 * 1024 * 1024];
+        let closed = |mode| output_with_input(&mut Command::new("true"), Some(&bytes), mode);
+        assert!(closed(InputMode::BestEffort).unwrap().status.success());
+        assert_eq!(
+            closed(InputMode::Required).unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe
+        );
+    }
 
     fn stand_in() -> (Sandbox, Machine) {
         let this = std::env::current_exe().expect("the running test's own executable");

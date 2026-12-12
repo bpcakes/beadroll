@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 
 use tempfile::TempDir;
 
-use crate::SandboxInvocation;
+use crate::{InputMode, SandboxInvocation, output_with_input};
 
 pub const UNDER_TEST: &str = "BEAD_UNDER_TEST";
 
@@ -223,7 +223,7 @@ fn plumbing(
     input: Option<&[u8]>,
     name: &str,
     email: &str,
-) -> String {
+) -> Vec<u8> {
     let mut command = git_command();
     command
         .args(args)
@@ -232,34 +232,25 @@ fn plumbing(
         .env("GIT_AUTHOR_NAME", name)
         .env("GIT_AUTHOR_EMAIL", email)
         .env("GIT_COMMITTER_NAME", name)
-        .env("GIT_COMMITTER_EMAIL", email)
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = command.spawn().expect("git starts");
-    let pipe = child.stdin.take();
-    let output = std::thread::scope(|scope| {
-        if let (Some(mut pipe), Some(input)) = (pipe, input) {
-            scope.spawn(move || std::io::Write::write_all(&mut pipe, input));
-        }
-        child.wait_with_output().expect("git's output")
-    });
+        .env("GIT_COMMITTER_EMAIL", email);
+    let output =
+        output_with_input(&mut command, input, InputMode::BestEffort).expect("git's output");
     assert!(
         output.status.success(),
         "git {}: {}",
         args.join(" "),
         String::from_utf8_lossy(&output.stderr)
     );
-    let printed = String::from_utf8(output.stdout).expect("git's output is UTF-8");
+    output.stdout
+}
+
+fn printed(bytes: Vec<u8>) -> String {
+    let printed = String::from_utf8(bytes).expect("git's output is UTF-8");
     printed.trim().to_owned()
 }
 
 pub fn plumbing_in(git_dir: &Path, args: &[&str], input: Option<&[u8]>) -> String {
-    plumbing(git_dir, args, input, "bead", "bead@localhost")
+    printed(plumbing(git_dir, args, input, "bead", "bead@localhost"))
 }
 
 pub fn raw_tree_entry_literal(mode: &str, name: &[u8], oid: &str) -> Vec<u8> {
