@@ -34,7 +34,7 @@ fn unreadable_identity_is_io_and_does_not_advise_a_new_identity() {
         closed.stderr.trim()
     );
     let again = a.run(["close", &key, "--json"]);
-    assert_eq!(again.returncode(), 0, "{}", again.stderr);
+    again.assert_ok();
     assert_eq!(a.show(&key)["status"].as_str(), Some("closed"));
 }
 

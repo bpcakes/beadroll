@@ -48,7 +48,7 @@ fn tracked_remote_that_looks_like_an_option_runs_nothing() {
     b.bead(["init", "--prefix", "ex"]);
     let other = b.create("work");
     let honest = b.run(["claim", &other, "--json"]);
-    assert_eq!(honest.returncode(), 0, "{}", honest.stderr);
+    honest.assert_ok();
     assert!(
         git(["for-each-ref", "--format=%(refname)"], Some(&bare)).contains("refs/beads/journal"),
         "the claim was not published to the dash-named remote"

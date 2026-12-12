@@ -36,7 +36,7 @@ fn no_arguments_and_help_print_the_overview_and_exit_zero() {
 fn help_command_shows_one_commands_usage() {
     let (_sandbox, a) = set_up();
     let result = a.run(["help", "claim"]);
-    assert_eq!(result.returncode(), 0, "{}", result.stderr);
+    result.assert_ok();
     assert!(
         result.stdout.contains("Usage: bead claim"),
         "{}",
@@ -70,7 +70,7 @@ fn every_command_has_help() {
 fn prime_names_every_error_code() {
     let (_sandbox, a) = set_up();
     let primed = a.run(["prime"]);
-    assert_eq!(primed.returncode(), 0, "{}", primed.stderr);
+    primed.assert_ok();
     let words: std::collections::BTreeSet<&str> = (primed.stdout)
         .split(|c: char| !(c.is_ascii_uppercase() || c == '_'))
         .collect();
@@ -85,21 +85,21 @@ fn prime_names_every_error_code() {
 fn prime_and_onboard_work_with_and_without_a_tracker() {
     let (sandbox, a) = set_up();
     let outside = a.cmd(["prime"]).cwd(sandbox.root()).run();
-    assert_eq!(outside.returncode(), 0, "{}", outside.stderr);
+    outside.assert_ok();
     assert!(
         outside.stdout.contains("Not inside a git repository"),
         "{}",
         outside.stdout
     );
     let before = a.run(["prime"]);
-    assert_eq!(before.returncode(), 0, "{}", before.stderr);
+    before.assert_ok();
     assert!(
         before.stdout.contains("No tracker here yet"),
         "{}",
         before.stdout
     );
     let onboard = a.run(["onboard"]);
-    assert_eq!(onboard.returncode(), 0, "{}", onboard.stderr);
+    onboard.assert_ok();
     assert!(!onboard.stdout.trim().is_empty(), "onboard printed nothing");
     a.bead(["init", "--prefix", "ex"]);
     let created = a.bead(["create", "primed"]).unwrap();
@@ -113,7 +113,7 @@ fn prime_and_onboard_work_with_and_without_a_tracker() {
     }
     assert!(actor.contains("help-a-thread-0001"), "{actor}");
     let onboard = a.run(["onboard"]);
-    assert_eq!(onboard.returncode(), 0, "{}", onboard.stderr);
+    onboard.assert_ok();
     assert!(onboard.stdout.contains("bead prime"), "{}", onboard.stdout);
     assert!(onboard.stdout.contains("bead ready"), "{}", onboard.stdout);
     let agents = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../AGENTS.md");
@@ -149,7 +149,7 @@ fn prime_says_what_is_held_provisionally_and_not_yet_published() {
     let key = a.create("x");
     a.bead(["claim", key.as_str(), "--offline"]);
     let primed = a.run(["prime"]);
-    assert_eq!(primed.returncode(), 0, "{}", primed.stderr);
+    primed.assert_ok();
     let text = primed.stdout.replace('\n', " ");
     assert!(
         text.contains("provisionally by you") && text.contains(&key),

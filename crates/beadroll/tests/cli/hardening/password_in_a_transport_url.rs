@@ -93,7 +93,7 @@ impl Fixture {
         machine.extra.insert("GIT_ASKPASS".into(), "".into());
         let args = ["init", "--prefix", "ex", "--remote", url];
         let made = machine.run(args.iter().chain(more));
-        assert_eq!(made.returncode(), 0, "{}", made.stderr);
+        made.assert_ok();
         let said = made.stdout + &made.stderr;
         (machine, said)
     }
@@ -115,7 +115,7 @@ fn password_in_transport_url_is_not_stored_or_shown() {
         said.push(printed);
         stored.push(remote(&read_json(&meta_path(&machine))));
         let info = machine.run(["info", "--json"]);
-        assert_eq!(info.returncode(), 0, "{}", info.stderr);
+        info.assert_ok();
         shown.push(remote(&parse_json(&info.stdout).unwrap()));
     }
     let [stored_helper, stored_plain] = &stored[..] else {

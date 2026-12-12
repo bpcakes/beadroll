@@ -122,7 +122,7 @@ fn a_name_rewritten_to_a_relative_path_is_compared_from_the_top() {
     remember_tracker(&a, &tracker);
     let below = subdirectory(&a);
     let synced = a.cmd(["sync", "--json"]).cwd(&below).run();
-    assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
+    synced.assert_ok();
 }
 
 #[test]

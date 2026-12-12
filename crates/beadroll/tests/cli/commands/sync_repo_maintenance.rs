@@ -71,7 +71,7 @@ fn a_repack_git_refuses_fails_neither_the_sync_nor_its_answer() {
         .env("BEAD_REPACK_PACKS", "1")
         .run();
     mode(0o755).expect("the pack directory back");
-    assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
+    synced.assert_ok();
     let result = parse_json(&synced.stdout).unwrap();
     assert_eq!(result["pushed"].as_i64(), Some(1), "{result:?}");
     assert!(

@@ -17,7 +17,7 @@ fn tracker(sandbox: &Sandbox) -> (Machine, String) {
     let rows = sandbox.records("issues.jsonl", &rows);
     a.bead(["init", "--prefix", "ex", "--import", rows.to_str().unwrap()]);
     let other = a.cmd(["claim", "ex-1"]).thread("another-thread").run();
-    assert_eq!(other.returncode(), 0, "{}", other.stderr);
+    other.assert_ok();
     let owner = a.show("ex-1")["claim"]["owner"]
         .as_str()
         .unwrap()

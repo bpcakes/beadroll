@@ -26,11 +26,11 @@ fn work_written_offline_months_ago_still_merges() {
         ])
         .env("BEAD_FAILPOINTS", "clock@always=offset(-180d)")
         .run();
-    assert_eq!(old.returncode(), 0, "{}", old.stderr);
+    old.assert_ok();
     here.bead(["update", &key, "--title", "kept working"]);
     here.bead(["create", "meanwhile"]);
     let synced = away.run(["sync", "--json"]);
-    assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
+    synced.assert_ok();
     here.bead(["sync"]);
     for machine in [&away, &here] {
         let shown = machine.show(&key);
@@ -88,7 +88,7 @@ fn clock_skew_does_not_override_causality() {
     past.bead(["sync"]);
     future.bead(["sync"]);
     let updated = behind(&future, &key, "from-b-behind");
-    assert_eq!(updated.returncode(), 0, "{}", updated.stderr);
+    updated.assert_ok();
     future.bead(["sync"]);
     past.bead(["sync"]);
     let shown = past.show(&key);
@@ -105,7 +105,7 @@ fn clock_skew_does_not_override_causality() {
     future.bead(["sync"]);
     past.bead(["update", &key2, "--title", "alpha"]);
     let other = behind(&future, &key2, "beta");
-    assert_eq!(other.returncode(), 0, "{}", other.stderr);
+    other.assert_ok();
     past.bead(["sync"]);
     future.bead(["sync"]);
     past.bead(["sync"]);

@@ -54,7 +54,7 @@ fn overlapping_key_takeover_after_renumbering_answers_from_accepted_attempt() {
                 .cmd(["claim", &setup.first, "--json"])
                 .thread("other-thread")
                 .run();
-            assert_eq!(claimed.returncode(), 0, "{}", claimed.stderr);
+            claimed.assert_ok();
         },
         || {
             crash_after_push(&setup.b, &args);
@@ -201,7 +201,7 @@ fn interrupted_partial_multi_target_takeover_without_renumbering_recovers() {
         .cmd(["claim", &setup.first, "--json"])
         .thread("other-thread")
         .run();
-    assert_eq!(other.returncode(), 0, "{}", other.stderr);
+    other.assert_ok();
 
     let args = ["takeover", &keep_key, &setup.first, "-r", "resume work"];
     crash_after_push(&setup.b, &args);

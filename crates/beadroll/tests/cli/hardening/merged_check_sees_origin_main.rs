@@ -54,7 +54,7 @@ fn commit_on_origin_main_is_merged_although_local_main_is_stale() {
         git(&a, &["rev-parse", "refs/remotes/origin/main"], a.checkout())
     );
     let human = a.run(["show", &key]);
-    assert_eq!(human.returncode(), 0, "{}", human.stderr);
+    human.assert_ok();
     assert_eq!(
         merged(&a, &key),
         Json::Bool(true),

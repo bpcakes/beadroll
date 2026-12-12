@@ -28,7 +28,7 @@ fn crash_after_confirmation_before_cleanup_is_idempotent() {
 
     assert_eq!(a.show(&key)["status"].as_str(), Some("open"));
     let retry = a.run(["release", &key, "--json"]);
-    assert_eq!(retry.returncode(), 0, "{}", retry.stderr);
+    retry.assert_ok();
     assert_eq!(a.show(&key)["status"].as_str(), Some("open"));
     assert_eq!(
         pending_files(&ws).unwrap(),

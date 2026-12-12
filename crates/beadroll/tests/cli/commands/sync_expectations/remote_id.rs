@@ -28,7 +28,7 @@ fn snapshot_omits_query_credentials_and_guards_sync_with_remote_id() {
         .cmd(["snapshot", "--json"])
         .env("BEAD_REMOTE", query_url)
         .run();
-    assert_eq!(with_query.returncode(), 0, "{}", with_query.stderr);
+    with_query.assert_ok();
     assert!(
         !with_query.stdout.contains("SAMPLE"),
         "snapshot leaked query token: {}",
@@ -46,12 +46,7 @@ fn snapshot_omits_query_credentials_and_guards_sync_with_remote_id() {
         .cmd(["info", "--json"])
         .env("BEAD_REMOTE", query_url)
         .run();
-    assert_eq!(
-        info_with_query.returncode(),
-        0,
-        "{}",
-        info_with_query.stderr
-    );
+    info_with_query.assert_ok();
     let info_parsed = parse_json(&info_with_query.stdout).unwrap();
     assert_eq!(info_parsed["remote_id"], parsed["remote_id"]);
 

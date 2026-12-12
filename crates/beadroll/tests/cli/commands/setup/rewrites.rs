@@ -37,7 +37,7 @@ fn sync_checks_the_git_config_count_before_discovering_the_workspace() {
         )
         .env("GIT_CONFIG_VALUE_0", path_text(sandbox.origin()))
         .run();
-    assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
+    synced.assert_ok();
     assert_eq!(sandbox.remote_journal(), Some(before));
     let reader = crate::rust_only(&sandbox, "reader");
     reader.set_origin(&other);
@@ -71,7 +71,7 @@ fn a_remote_git_rewrites_is_not_read_as_a_path() {
     a.git(&["config", &rewrite, "company/"]);
     a.git(&["remote", "add", "tracker", "company/tracker.git"]);
     let run = a.run(INIT_TRACKER.into_iter().chain(["--json"]));
-    assert_eq!(run.returncode(), 0, "{}", run.stderr);
+    run.assert_ok();
     json(&a, &["create", "published"]);
     assert_ne!(refs(&tracker), "", "nothing reached the rewritten remote");
     let result = parse_json(&run.stdout).expect("a result");
@@ -89,14 +89,14 @@ fn a_rewrite_to_a_relative_path_is_read_from_the_top() {
         .cmd(INIT_TRACKER.into_iter().chain(["--json"]))
         .cwd(&below)
         .run();
-    assert_eq!(run.returncode(), 0, "{}", run.stderr);
+    run.assert_ok();
     assert_ne!(
         refs(&tracker),
         "",
         "the tracker did not reach the rewritten remote"
     );
     let synced = a.cmd(["sync", "--json"]).cwd(&below).run();
-    assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
+    synced.assert_ok();
 }
 
 #[test]
@@ -121,7 +121,7 @@ fn a_remotes_own_push_url_is_pushed_to_as_git_pushes_to_it() {
     );
     json(&a, &["create", "after"]);
     let resynced = a.run(["sync", "--json"]);
-    assert_eq!(resynced.returncode(), 0, "{}", resynced.stderr);
+    resynced.assert_ok();
     assert_eq!(
         refs(&other),
         "",
@@ -142,7 +142,7 @@ fn the_remote_defined_for_a_push_inherits_no_urls() {
         .env("GIT_CONFIG_KEY_0", "remote.bead-coordination.pushurl")
         .env("GIT_CONFIG_VALUE_0", path_text(&other))
         .run();
-    assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
+    synced.assert_ok();
     assert_ne!(
         refs(&tracker),
         "",
@@ -257,7 +257,7 @@ fn an_inherited_remote_never_takes_an_alias_for_its_name() {
         .env("GIT_CONFIG_KEY_0", "remote.alias.url")
         .env("GIT_CONFIG_VALUE_0", path_text(&second))
         .run();
-    assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
+    synced.assert_ok();
     assert_ne!(
         refs(&first),
         "",
@@ -310,7 +310,7 @@ fn init_tracked_stores_a_rewritten_path_as_written() {
     );
     assert_eq!(tracked_file(&a)["remote"].as_str(), Some("link.git"));
     let synced = a.run(["sync", "--json"]);
-    assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
+    synced.assert_ok();
     assert_ne!(
         refs(&shared),
         "",
@@ -357,7 +357,7 @@ fn init_tracked_stores_a_rewritten_path_as_it_reads_back() {
     );
     assert_eq!(tracked_file(&a)["remote"].as_str(), Some("./tracker.git"));
     let synced = a.run(["sync", "--json"]);
-    assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
+    synced.assert_ok();
     assert_ne!(
         refs(&shared),
         "",

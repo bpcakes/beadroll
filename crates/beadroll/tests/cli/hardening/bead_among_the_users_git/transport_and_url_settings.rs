@@ -81,7 +81,7 @@ fn git_ssh_command_in_the_environment_is_honoured() {
     a.bead(["init"]);
     a.bead(["create", "one"]);
     let sync = a.run(["sync", "--json"]);
-    assert_eq!(sync.returncode(), 0, "{}", sync.stderr);
+    sync.assert_ok();
     let logged = std::fs::read_to_string(&log).unwrap();
     let lines: Vec<&str> = logged.lines().collect();
     let others: Vec<&&str> = lines
@@ -149,7 +149,7 @@ fn fetch_rc(dir: &Path, env: &Env) -> i32 {
 
 fn workspace(machine: &Machine, dir: &Path) -> String {
     let run = machine.cmd(["info", "--json"]).cwd(dir).run();
-    assert_eq!(run.returncode(), 0, "{}", run.stderr);
+    run.assert_ok();
     let info = parse_json(&run.stdout).expect("info prints JSON");
     info["workspace"].as_str().expect("a workspace").to_owned()
 }

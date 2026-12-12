@@ -45,7 +45,7 @@ fn stalled_receive_with_a_stderr_flood_is_given_up_before_the_stall_ends() {
     std::fs::remove_file(&hook).unwrap();
     sandbox.await_remote_settled();
     let settled = a.run(["sync", "--json"]);
-    assert_eq!(settled.returncode(), 0, "{}", settled.stderr);
+    settled.assert_ok();
     let info = a.bead(["info"]).expect("bead info prints a record");
     assert_eq!(
         json_member(&info, "pending_ownership"),
@@ -73,7 +73,7 @@ fn claim_whose_ack_is_held_by_a_slow_post_receive_is_recovered() {
         .cmd(["claim", &key, "--json"])
         .env("BEAD_NET_TIMEOUT", "1.5")
         .run();
-    assert_eq!(claimed.returncode(), 0, "{}", claimed.stderr);
+    claimed.assert_ok();
     assert!(gate.exists(), "the slow post-receive never ran");
     let printed = parse_json(&claimed.stdout).unwrap();
     let claim = json_member(&printed[0], "claim");

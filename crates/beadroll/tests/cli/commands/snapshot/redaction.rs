@@ -159,7 +159,7 @@ fn snapshot_redacts_conflicting_remote_config_errors() {
     .unwrap();
 
     let run = a.run(["snapshot", "--json"]);
-    assert_eq!(run.returncode(), 0, "{}", run.stderr);
+    run.assert_ok();
     for secret in ["REMEMBEREDSECRET", "TRACKEDSECRET"] {
         assert!(
             !run.stdout.contains(secret),

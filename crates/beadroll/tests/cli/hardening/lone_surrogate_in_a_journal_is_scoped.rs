@@ -45,7 +45,7 @@ fn export_survives_a_lone_surrogate_in_a_journal() {
         "export -o crashed: {}",
         last_line(&proc.stderr)
     );
-    assert_eq!(proc.returncode(), 0, "{}", proc.stderr);
+    proc.assert_ok();
     let written = std::fs::read(&out).unwrap();
     let text = std::str::from_utf8(&written).expect("export -o wrote UTF-8");
     let mut titles: Vec<(Json, Json)> = Vec::new();

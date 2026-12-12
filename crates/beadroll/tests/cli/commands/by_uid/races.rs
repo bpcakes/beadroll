@@ -119,7 +119,7 @@ fn crashed_by_uid_claim_recognizes_case_folded_retry_and_never_matches_key_claim
         ])
         .env("BEAD_THREAD", "other-thread")
         .run();
-    assert_eq!(other.returncode(), 0, "{}", other.stderr);
+    other.assert_ok();
     let taken: Json = parse_json(&other.stdout).unwrap();
     assert_eq!(taken[0]["uid"].as_str(), Some(a_uid.as_str()));
     assert_eq!(taken[0]["claim"]["generation"], Json::from(2));

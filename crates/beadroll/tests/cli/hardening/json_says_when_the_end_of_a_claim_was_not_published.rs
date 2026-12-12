@@ -51,7 +51,7 @@ fn json_close_delete_update_say_they_were_not_published() {
     let sandbox = crate::sandbox();
     let (a, keys) = setup(&sandbox);
     let control = a.run(["close", &keys[3], "--reason", "done", "--json"]);
-    assert_eq!(control.returncode(), 0, "{}", control.stderr);
+    control.assert_ok();
     let answer = parse_json(&control.stdout).unwrap();
     assert!(
         !members(first(&answer)).contains_key("unpublished"),

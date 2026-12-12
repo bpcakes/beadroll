@@ -32,8 +32,8 @@ fn history_cache_preserves_limits_filters_and_current_machine_aliases() {
             let cold = a.run(&args);
             assert!(cache.is_file(), "{args:?} left no history cache");
             let warm = a.run(&args);
-            assert_eq!(cold.returncode(), 0, "{}", cold.stderr);
-            assert_eq!(warm.returncode(), 0, "{}", warm.stderr);
+            cold.assert_ok();
+            warm.assert_ok();
             assert_eq!(cold.stdout, warm.stdout, "{args:?}");
         }
     }
@@ -81,7 +81,7 @@ fn a_killed_or_failed_history_cache_write_keeps_the_journal_and_recovers() {
             assert_eq!(run.stdout, original.stdout);
         }
         let recovered = a.run(["log", "--limit", "0", "--json"]);
-        assert_eq!(recovered.returncode(), 0, "{}", recovered.stderr);
+        recovered.assert_ok();
         assert_eq!(recovered.stdout, original.stdout);
         assert!(
             !temporary_names(&a.store())

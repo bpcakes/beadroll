@@ -280,7 +280,7 @@ mod real_exports {
         command.arg(&script).arg("--out").arg(&tmp);
         command.env(UNDER_TEST, sandbox.bead());
         let proc = run_within(command, Duration::from_secs(180));
-        assert_eq!(proc.returncode(), 0, "{}", proc.stderr);
+        proc.assert_ok();
         let summary = proc.stdout.lines().last().unwrap_or_default();
         let (script, bead) = (script.display(), sandbox.bead().display());
         eprintln!("{script} with {bead}: {summary}");

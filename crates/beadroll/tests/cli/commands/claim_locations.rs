@@ -73,7 +73,7 @@ fn a_bare_repository_without_a_commit_records_no_place() {
         .cmd(["create", "made in a bare repository", "--json"])
         .cwd(&bare)
         .run();
-    assert_eq!(made.returncode(), 0, "{}", made.stderr);
+    made.assert_ok();
     let made = beadroll_test_support::parse_json(&made.stdout).unwrap();
     assert!(made.get("where").is_none(), "{made:?}");
 }

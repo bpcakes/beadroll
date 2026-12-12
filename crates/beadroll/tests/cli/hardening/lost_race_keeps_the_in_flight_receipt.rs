@@ -34,7 +34,7 @@ fn ordinary_contention_after_a_settled_receipt_retries_the_claim() {
         "claim crashed after an ordinary refused push: {}",
         claimed.stderr
     );
-    assert_eq!(claimed.returncode(), 0, "{}", claimed.stderr);
+    claimed.assert_ok();
     assert_eq!(
         a.show(&y)["claim"]["thread"].as_str(),
         Some("contend-thread-0001")

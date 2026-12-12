@@ -134,7 +134,7 @@ fn successful_push_with_nonzero_exit_must_preserve_accepted_claim() {
     s.b.bead(["sync"]);
     let shown = s.b.show(&s.key);
     let accepted = shown.get("claim").expect("b sees the claim").clone();
-    assert_eq!(result.returncode(), 0, "{}", result.stderr);
+    result.assert_ok();
     s.a.bead(["comments", "add", &s.key, "work after retry"]);
     assert_eq!(s.a.bead(["sync"]).unwrap()["integrity"].as_i64(), Some(0));
     assert_eq!(s.a.show(&s.key)["claim"], accepted);

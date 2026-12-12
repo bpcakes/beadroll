@@ -181,7 +181,7 @@ fn the_three_layouts_show_the_same_activity() {
     let other = a.create("Untouched since");
     let shown = |layout: &str| {
         let run = a.run(["recap", "--all", "--format", layout, "--color", "never"]);
-        assert_eq!(run.returncode(), 0, "{}", run.stderr);
+        run.assert_ok();
         run.stdout
     };
     let events = shown("events");
@@ -189,7 +189,7 @@ fn the_three_layouts_show_the_same_activity() {
     let lines: Vec<&str> = events.lines().skip(1).collect();
     assert_eq!(lines.len(), 6, "{events}");
     let logged = a.run(["log", "--limit", "0", "--color", "never"]);
-    assert_eq!(logged.returncode(), 0, "{}", logged.stderr);
+    logged.assert_ok();
     let log = logged.stdout;
     assert_eq!(log.lines().count(), lines.len(), "{log}");
     for (line, logged) in lines.iter().zip(log.lines()) {
@@ -262,7 +262,7 @@ fn issue_rows_follow_the_order_of_each_ones_last_event() {
     let quiet = a.create("Created after it");
     a.bead(["comments", "add", &busy, "Still going"]);
     let shown = a.run(["recap", "--all", "--format", "issues", "--color", "never"]);
-    assert_eq!(shown.returncode(), 0, "{}", shown.stderr);
+    shown.assert_ok();
     let rows: Vec<&str> = shown.stdout.lines().skip(1).collect();
     assert_eq!(rows.len(), 2, "{}", shown.stdout);
     let quiet = format!("○ {quiet}  Created after it  created");
@@ -390,7 +390,7 @@ fn hostile_text_reaches_no_layout_raw_and_json_keeps_it() {
             .env("COLUMNS", "20")
             .env("NO_COLOR", "1")
             .run();
-        assert_eq!(shown.returncode(), 0, "{}", shown.stderr);
+        shown.assert_ok();
         assert!(
             !shown.stdout.contains(['\u{1b}', '\r', '\u{7}']),
             "{layout}"

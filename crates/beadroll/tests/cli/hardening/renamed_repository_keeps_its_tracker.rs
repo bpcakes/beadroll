@@ -21,7 +21,7 @@ fn machine_that_updates_origin_keeps_its_tracker() {
     let renamed = move_repository(&sandbox);
     a.set_origin(&renamed);
     let sync = a.run(["sync", "--json"]);
-    assert_eq!(sync.returncode(), 0, "{}", sync.stderr);
+    sync.assert_ok();
     assert_eq!(a.show(&issue)["title"].as_str(), Some("one"));
     a.bead(["claim", &issue]);
 }
@@ -34,7 +34,7 @@ fn fresh_clone_under_the_new_url_uses_the_published_tracker() {
     let renamed = move_repository(&sandbox);
     reclone(&c, &renamed);
     let sync = c.run(["sync", "--json"]);
-    assert_eq!(sync.returncode(), 0, "{}", sync.stderr);
+    sync.assert_ok();
     assert_eq!(c.show(&issue)["title"].as_str(), Some("one"));
     let listed = c.bead(["list"]).expect("bead list prints a record");
     assert_eq!(listed["total"].as_i64(), Some(1));

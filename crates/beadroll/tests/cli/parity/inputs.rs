@@ -316,7 +316,7 @@ fn a_filter_value_that_is_not_utf8_matches_nothing_beside_those_that_are() {
     let listed = |status: &[u8]| {
         let args = [&b"list"[..], b"--status", status, b"--json"];
         let run = m.cmd(args.iter().map(|a| OsStr::from_bytes(a))).run();
-        assert_eq!(run.returncode(), 0, "{}", run.stderr);
+        run.assert_ok();
         let said = parse_json(&run.stdout).expect("JSON");
         json_ids(&said["issues"])
     };
@@ -387,7 +387,7 @@ fn aliases_are_utf8_and_existing_members_survive_a_rename() {
     let own = format!("{replica}=host");
     for given in ["zz=new", "dup=again", own.as_str()] {
         let renamed = m.run(["machines", "--name", given]);
-        assert_eq!(renamed.returncode(), 0, "{}", renamed.stderr);
+        renamed.assert_ok();
     }
     let written = std::fs::read_to_string(&file).unwrap();
     assert_eq!(written.replace(&replica, "<replica>"), ALIASES);

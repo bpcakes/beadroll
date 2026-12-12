@@ -61,7 +61,7 @@ fn a_hand_edited_file_with_a_trailing_comma_keeps_every_name() {
     let sandbox = crate::sandbox();
     let (machine, aliases) = setup(&sandbox);
     let (named, after) = name_over(&machine, &aliases, &well_formed(), 0o600);
-    assert_eq!(named.returncode(), 0, "{}", named.stderr);
+    named.assert_ok();
     let merged = parse_json(&after).unwrap_or_else(|error| panic!("{error}: {after}"));
     let mut expected = beadroll_core::json::Object::new();
     expected.insert("abcd0001".into(), json!("desktop"));

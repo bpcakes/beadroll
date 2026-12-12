@@ -21,7 +21,7 @@ fn own_export_with_unicode_line_separators_imports_again() {
     let out = sandbox.root().join("export.jsonl");
     let out = out.to_str().expect("a UTF-8 path");
     let proc = src.run(["export", "-o", out, "--json"]);
-    assert_eq!(proc.returncode(), 0, "{}", proc.stderr);
+    proc.assert_ok();
     let raw = std::fs::read(out).unwrap();
     assert_eq!(raw.iter().filter(|byte| **byte == b'\n').count(), 3);
     let separator = "\u{2028}".as_bytes();

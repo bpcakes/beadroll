@@ -59,9 +59,9 @@ fn relative_tracked_remote_works_from_a_subdirectory() {
         "../tracker.git",
         "--json",
     ]);
-    assert_eq!(made.returncode(), 0, "{}", made.stderr);
+    made.assert_ok();
     let top = machine.run(["sync", "--json"]);
-    assert_eq!(top.returncode(), 0, "{}", top.stderr);
+    top.assert_ok();
     let sub = machine
         .cmd(["sync", "--json"])
         .cwd(machine.checkout().join("src"))
@@ -121,12 +121,12 @@ fn named_remote_with_a_relative_url_works_from_a_subdirectory() {
     git(add, Some(machine.checkout()));
     git(["ls-remote", "tr"], Some(&src));
     let init = machine.run(["init", "--prefix", "ex"]);
-    assert_eq!(init.returncode(), 0, "{}", init.stderr);
+    init.assert_ok();
     let sub = machine
         .cmd(["sync", "--remote", "tr", "--json"])
         .cwd(&src)
         .run();
-    assert_eq!(sub.returncode(), 0, "{}", sub.stderr);
+    sub.assert_ok();
 }
 
 #[test]
@@ -144,12 +144,12 @@ fn configured_remote_name_wins_over_a_same_named_directory() {
     let vendored = machine.checkout().join("upstream");
     nested_repository(&vendored);
     let init = machine.run(["init", "--prefix", "ex"]);
-    assert_eq!(init.returncode(), 0, "{}", init.stderr);
+    init.assert_ok();
     let info = machine.run(["info", "--json"]);
-    assert_eq!(info.returncode(), 0, "{}", info.stderr);
+    info.assert_ok();
     assert_eq!(remote(&info.stdout), team_path);
     let synced = machine.run(["sync", "--json"]);
-    assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
+    synced.assert_ok();
     assert_eq!(
         beads_refs(&vendored),
         "",
@@ -180,14 +180,14 @@ fn a_directory_named_like_the_remote_does_not_let_two_machines_claim_one_issue()
     let src = a.checkout().join("src");
     std::fs::create_dir(&src).unwrap();
     let init = a.cmd(["init", "--prefix", "ex"]).cwd(&src).run();
-    assert_eq!(init.returncode(), 0, "{}", init.stderr);
+    init.assert_ok();
     let key = printed_id(a.cmd(["create", "shared work"]).cwd(&src).json());
     a.cmd(["sync"]).cwd(&src).json();
     let init = b.run(["init", "--prefix", "ex"]);
-    assert_eq!(init.returncode(), 0, "{}", init.stderr);
+    init.assert_ok();
     b.bead(["sync"]);
     let first = a.run(["claim", &key, "--json"]);
-    assert_eq!(first.returncode(), 0, "{}", first.stderr);
+    first.assert_ok();
     let second = b.run(["claim", &key, "--json"]);
     let shown: String = second.stdout.trim().chars().take(200).collect();
     assert_ne!(

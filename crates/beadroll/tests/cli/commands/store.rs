@@ -115,7 +115,7 @@ fn stale_pending_twin_does_not_fork_a_matching_attempt() {
     let stem = attempt.file_stem().unwrap().to_str().unwrap();
     std::fs::write(pending.join(format!("{stem}.json")), twin).unwrap();
     let synced = reader.run(["sync", "--json"]);
-    assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
+    synced.assert_ok();
     assert!(!synced.stderr.contains("ATTEMPT_FORK"), "{}", synced.stderr);
     let shown = reader.show(&key);
     assert!(shown.get("claim").is_some(), "{shown:?}");
@@ -169,8 +169,8 @@ fn unreadable_pending_file_is_not_fenced_forever() {
     let first = machine.run(["sync", "--json"]);
     let second = machine.run(["sync", "--json"]);
     let after = journal_commits(&sandbox);
-    assert_eq!(first.returncode(), 0, "{}", first.stderr);
-    assert_eq!(second.returncode(), 0, "{}", second.stderr);
+    first.assert_ok();
+    second.assert_ok();
     assert!(!junk.exists());
     assert!(
         after <= before + 1,
@@ -185,7 +185,7 @@ fn local_state_files_are_strict_json() {
     let meta = machine.store().join("meta.json");
     std::fs::write(meta, "{\"last_sync\": NaN, \"name\": \"ex\"}\n").unwrap();
     let info = machine.run(["info", "--json"]);
-    assert_eq!(info.returncode(), 0, "{}", info.stderr);
+    info.assert_ok();
     assert!(!info.crashed(), "{}", info.stderr);
     assert_strict_json(&info);
 
@@ -203,7 +203,7 @@ fn local_state_files_are_strict_json() {
     std::fs::write(machine.home().join("aliases.json"), "[1, 2]\n").unwrap();
     let listed = machine.run(["machines", "--json"]);
     assert!(!listed.crashed(), "{}", listed.stderr);
-    assert_eq!(listed.returncode(), 0, "{}", listed.stderr);
+    listed.assert_ok();
 }
 
 #[test]
@@ -221,7 +221,7 @@ fn read_only_store_write_is_a_structured_error() {
     assert!(!created.crashed(), "{}", created.stderr);
     assert_eq!(code(&created), "IO", "{}", created.stderr);
     let shown = machine.run(["show", &key, "--json"]);
-    assert_eq!(shown.returncode(), 0, "{}", shown.stderr);
+    shown.assert_ok();
     assert_eq!(
         parse_json(&shown.stdout).unwrap()[0]["title"].as_str(),
         Some("kept")

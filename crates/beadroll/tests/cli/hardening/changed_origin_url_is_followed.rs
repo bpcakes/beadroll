@@ -18,11 +18,11 @@ fn set_url_is_followed() {
     a.set_origin(&moved);
     git(["fetch", "-q", "origin"], Some(a.checkout()));
     let sync = a.run(["sync", "--json"]);
-    assert_eq!(sync.returncode(), 0, "{}", sync.stderr);
+    sync.assert_ok();
     let info = a.bead(["info"]).expect("bead info prints a record");
     assert_eq!(info["remote"].as_str(), Some(path_text(&moved)));
     let claim = a.run(["claim", &issue, "--json"]);
-    assert_eq!(claim.returncode(), 0, "{}", claim.stderr);
+    claim.assert_ok();
 }
 
 #[test]

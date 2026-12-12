@@ -53,7 +53,7 @@ fn published(origin: &Path) -> bool {
 
 fn answer(machine: &Machine, args: &[&str]) -> Json {
     let run = machine.cmd(args.iter().chain(&["--json"])).run();
-    assert_eq!(run.returncode(), 0, "{}", run.stderr);
+    run.assert_ok();
     beadroll_test_support::parse_json(&run.stdout).unwrap()
 }
 
@@ -114,7 +114,7 @@ fn every_problem_is_listed_and_the_dry_run_still_answers() {
         ]
     );
     let human = a.run(["init", "--import", &file, "--dry-run"]);
-    assert_eq!(human.returncode(), 0, "{}", human.stderr);
+    human.assert_ok();
     assert!(
         human
             .stdout
@@ -144,7 +144,7 @@ fn a_worktree_is_judged_in_its_own_repository_whatever_the_callers_git_dir() {
         .env("GIT_DIR", &dot_git)
         .env("GIT_INDEX_FILE", dot_git.join("index"))
         .run();
-    assert_eq!(said.returncode(), 0, "{}", said.stderr);
+    said.assert_ok();
     let said: Json = beadroll_test_support::parse_json(&said.stdout).unwrap();
     let trees = said["elsewhere"]["worktrees"]
         .as_array()
@@ -203,7 +203,7 @@ fn branches_and_worktrees_with_tracker_changes_the_checkout_lacks_are_named() {
         ])
         .cwd(&sub)
         .run();
-    assert_eq!(from_sub.returncode(), 0, "{}", from_sub.stderr);
+    from_sub.assert_ok();
     let said = beadroll_test_support::parse_json(&from_sub.stdout).unwrap();
     assert_eq!(
         said["elsewhere"]["refs"].as_array().map(<[Json]>::len),
@@ -337,6 +337,6 @@ fn a_dry_run_refuses_what_it_would_not_apply() {
         "--json",
     ];
     let planned = machine.run(prefixed);
-    assert_eq!(planned.returncode(), 0, "{}", planned.stderr);
+    planned.assert_ok();
     assert!(!machine.home().exists(), "a dry run started a tracker");
 }

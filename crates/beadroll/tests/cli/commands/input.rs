@@ -24,7 +24,7 @@ fn non_utf8_input_is_a_structured_error() {
     assert!(!created.crashed(), "{}", created.stderr);
     assert_eq!(code(&created), "VALIDATION", "{}", created.stderr);
     let listed = machine.run(["list", "--all", "--limit", "0", "--json"]);
-    assert_eq!(listed.returncode(), 0, "{}", listed.stderr);
+    listed.assert_ok();
     let titles: Vec<_> = parse_json(&listed.stdout).unwrap()["issues"]
         .as_array()
         .unwrap()
@@ -67,7 +67,7 @@ fn import_keeps_a_cycle_its_records_form_and_dep_cycles_reports_it() {
     let looped = sandbox.root().join("looped.jsonl");
     std::fs::write(&looped, json_lines(&records)).unwrap();
     let imported = machine.run(["import", looped.to_str().unwrap(), "--json"]);
-    assert_eq!(imported.returncode(), 0, "{}", imported.stderr);
+    imported.assert_ok();
     let cycles = machine.bead(["dep", "cycles"]).expect("the cycles");
     assert_eq!(cycles["count"].as_i64(), Some(1), "{cycles:?}");
     let by_hand = machine.run(["dep", "add", "ex-b", "ex-a", "--json"]);
@@ -227,7 +227,7 @@ fn nullable_import_values_do_not_crash_render_or_export() {
     );
     std::fs::write(&comments, commented + "\n").unwrap();
     let imported = machine.run(["import", &comments.display().to_string(), "--json"]);
-    assert_eq!(imported.returncode(), 0, "{}", imported.stderr);
+    imported.assert_ok();
     for args in [["show", "ex-null"], ["comments", "ex-null"]] {
         let result = machine.run(args);
         assert_eq!(result.returncode(), 0, "{args:?}: {}", result.stderr);
@@ -243,9 +243,9 @@ fn nullable_import_values_do_not_crash_render_or_export() {
     );
     std::fs::write(&dependencies, depending + "\n").unwrap();
     let imported = machine.run(["import", &dependencies.display().to_string(), "--json"]);
-    assert_eq!(imported.returncode(), 0, "{}", imported.stderr);
+    imported.assert_ok();
     let exported = machine.run(["export"]);
-    assert_eq!(exported.returncode(), 0, "{}", exported.stderr);
+    exported.assert_ok();
 }
 
 #[test]
@@ -380,7 +380,7 @@ fn reserved_dangling_extra_cannot_crash_export() {
     std::fs::write(&path, json_line(&record) + "\n").unwrap();
     a.bead(["import", path.to_str().unwrap()]);
     let exported = a.run(["export"]);
-    assert_eq!(exported.returncode(), 0, "{}", exported.stderr);
+    exported.assert_ok();
     let exported = parse_json(&exported.stdout).unwrap();
     assert_eq!(exported["_dangling_dependencies"], json!("user supplied"));
 }

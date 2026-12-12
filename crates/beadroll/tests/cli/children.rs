@@ -136,7 +136,7 @@ fn discovery_reads_the_committed_configuration_only_where_the_tree_has_none() {
     let counted = Counted::new(&sandbox);
     let listed = |cwd: &Path, gits: &[&str]| -> String {
         let (run, seen) = counted.run(m.cmd(["list", "--json"]).cwd(cwd));
-        assert_eq!(run.returncode(), 0, "{}", run.stderr);
+        run.assert_ok();
         assert_eq!(seen, gits, "{}", cwd.display());
         run.stdout
     };
@@ -178,7 +178,7 @@ fn discovery_reads_the_committed_configuration_only_where_the_tree_has_none() {
     assert_eq!(discovered(true), committed);
     std::fs::remove_file(&file).unwrap();
     let (run, seen) = counted.run(m.cmd(["list", "--json"]).env("GIT_DIR", &elsewhere));
-    assert_eq!(run.returncode(), 0, "{}", run.stderr);
+    run.assert_ok();
     assert_eq!(run.stdout, tracked);
     assert_eq!(seen, committed);
 }
@@ -200,7 +200,7 @@ fn the_refs_a_fetch_leaves_are_set_in_one_transaction() {
     );
     let path = sandbox.git_shim("update-ref-shims", script);
     let run = m.cmd(["sync", "--json"]).env("PATH", path).run();
-    assert_eq!(run.returncode(), 0, "{}", run.stderr);
+    run.assert_ok();
     let logged = std::fs::read_to_string(&log).unwrap_or_default();
     assert_eq!(logged, "update-ref --stdin\n");
     let input = std::fs::read_to_string(&input).unwrap();
@@ -265,7 +265,7 @@ fn a_publish_goes_by_the_transport_settings_of_when_its_link_is_made() {
         .env("PATH", path)
         .env("BEAD_REMOTE", &remote)
         .run();
-    assert_eq!(run.returncode(), 0, "{}", run.stderr);
+    run.assert_ok();
     assert!(added.is_dir(), "the transaction never asked for HEAD");
     b.bead(["sync"]);
     assert_eq!(
@@ -370,7 +370,7 @@ fn a_sync_git_whose_config_lost_its_format_version_is_made_again() {
     git(["remote", "add", "origin", origin_path], Some(&project));
     let a = Machine::new(&sandbox, "a");
     let init = a.cmd(["init", "--prefix", "of"]).cwd(&project).run();
-    assert_eq!(init.returncode(), 0, "{}", init.stderr);
+    init.assert_ok();
     let sync_git = a.store().join("sync.git");
     let sync_git_path = sync_git.to_str().unwrap().to_owned();
     let format = || {
@@ -398,9 +398,9 @@ fn a_sync_git_whose_config_lost_its_format_version_is_made_again() {
         "git reads the config without its extensions"
     );
     let create = a.cmd(["create", "one", "--json"]).cwd(&project).run();
-    assert_eq!(create.returncode(), 0, "{}", create.stderr);
+    create.assert_ok();
     let sync = a.cmd(["sync", "--json"]).cwd(&project).run();
-    assert_eq!(sync.returncode(), 0, "{}", sync.stderr);
+    sync.assert_ok();
     assert_eq!(
         format(),
         "sha256",

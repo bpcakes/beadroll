@@ -17,9 +17,9 @@ fn list_receipt_does_not_block_claims() {
     assert!(receipt.exists());
     let claim = a.cmd(["claim", &x, "--json"]).thread("other-thread").run();
     assert!(!claim.crashed(), "{}", claim.stderr);
-    assert_eq!(claim.returncode(), 0, "{}", claim.stderr);
+    claim.assert_ok();
     let mine = a.run(["claim", &y, "--json"]);
-    assert_eq!(mine.returncode(), 0, "{}", mine.stderr);
+    mine.assert_ok();
     assert!(
         !receipt.exists(),
         "the receipt that is not an object was kept"

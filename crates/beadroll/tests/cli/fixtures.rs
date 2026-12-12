@@ -488,6 +488,6 @@ pub(crate) fn info_in(machine: &Machine, cwd: Option<&Path>) -> Json {
         invocation = invocation.cwd(cwd);
     }
     let run = invocation.run();
-    assert_eq!(run.returncode(), 0, "{}", run.stderr);
+    run.assert_ok();
     parse_json(&run.stdout).unwrap_or_else(|error| panic!("{error}: {}", run.stdout))
 }

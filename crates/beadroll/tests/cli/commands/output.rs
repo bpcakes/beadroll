@@ -24,12 +24,12 @@ fn checkout_files_stay_readable_in_a_shared_tree() {
     let sandbox = crate::sandbox();
     let machine = Machine::new(&sandbox, "shared-tree");
     let made = machine.run(["init", "--prefix", "ex", "--tracked", "--json"]);
-    assert_eq!(made.returncode(), 0, "{}", made.stderr);
+    made.assert_ok();
     let config = machine.checkout().join(".beadroll.json");
     let target = sandbox.root().join("shared").join("issues.jsonl");
     std::fs::create_dir(target.parent().unwrap()).unwrap();
     let exported = machine.run(["export", "-o", target.to_str().unwrap()]);
-    assert_eq!(exported.returncode(), 0, "{}", exported.stderr);
+    exported.assert_ok();
     for path in [&config, &target] {
         let mode = mode(path);
         let name = path.file_name().unwrap().to_string_lossy();
@@ -42,7 +42,7 @@ fn human_output_escapes_tab_and_line_separators() {
     let sandbox = crate::sandbox();
     let machine = machine(&sandbox, "separators");
     let created = machine.run(["create", "col\tFORGED\u{2028}line\u{202e}title"]);
-    assert_eq!(created.returncode(), 0, "{}", created.stderr);
+    created.assert_ok();
     for raw in ['\t', '\u{2028}', '\u{202e}'] {
         assert!(
             !created.stdout.contains(raw),
@@ -81,7 +81,7 @@ fn closed_stdout_on_success_exits_zero_and_store_stays_private() {
     let mut command = machine.cmd(["show", &key]).command();
     command.stdout(write).stderr(Stdio::piped());
     let proc = communicate(command);
-    assert_eq!(proc.returncode(), 0, "{}", proc.stderr);
+    proc.assert_ok();
     assert!(!proc.crashed(), "{}", proc.stderr);
     let meta = meta_path(&machine);
     assert_eq!(
@@ -99,7 +99,7 @@ fn json_keeps_bidi_text() {
     let machine = machine(&sandbox, "bidi");
     let title = "bidi-\u{202e}JSON";
     let created = machine.run(["create", title, "--json"]);
-    assert_eq!(created.returncode(), 0, "{}", created.stderr);
+    created.assert_ok();
     let result = parse_json(&created.stdout).unwrap();
     assert_eq!(result["title"].as_str(), Some(title));
 }
@@ -151,9 +151,9 @@ fn human_output_escapes_terminal_controls() {
     let machine = machine(&sandbox, "terminal");
     let title = "safe\x1b]52;c;SGVsbG8=\x07\nFORGED: success";
     let created = machine.run(["create", title]);
-    assert_eq!(created.returncode(), 0, "{}", created.stderr);
+    created.assert_ok();
     let listing = machine.run(["list"]);
-    assert_eq!(listing.returncode(), 0, "{}", listing.stderr);
+    listing.assert_ok();
     for output in [&created.stdout, &listing.stdout] {
         assert!(!output.contains('\x1b'), "{output:?}");
         assert!(!output.contains('\x07'), "{output:?}");
@@ -166,7 +166,7 @@ fn silent_create_still_honors_json_mode() {
     let sandbox = crate::sandbox();
     let machine = machine(&sandbox, "silent");
     let created = machine.run(["create", "machine result", "--silent", "--json"]);
-    assert_eq!(created.returncode(), 0, "{}", created.stderr);
+    created.assert_ok();
     let result = parse_json(&created.stdout).unwrap_or_else(|error| {
         panic!(
             "successful --json output was not JSON: {error}; bytes={:?}",
@@ -194,7 +194,7 @@ fn an_import_holding_nan_is_refused_whole_with_a_strict_json_error() {
     strict_json(&imported.stderr);
     assert_eq!(code(&imported), "VALIDATION", "{}", imported.stderr);
     let exported = machine.run(["export"]);
-    assert_eq!(exported.returncode(), 0, "{}", exported.stderr);
+    exported.assert_ok();
     assert_eq!(exported.stdout, "");
 }
 
@@ -222,7 +222,7 @@ fn closed_downstream_pipe_has_defined_quiet_exit() {
         stdout: String::new(),
         stderr: String::from_utf8_lossy(&stderr).into_owned(),
     };
-    assert_eq!(run.returncode(), 0, "{}", run.stderr);
+    run.assert_ok();
     assert_eq!(run.stderr, "");
 }
 
@@ -232,7 +232,7 @@ fn machine_json_preserves_and_escapes_control_data() {
     let machine = machine(&sandbox, "json-control");
     let title = "safe\x1b]52;c;SGVsbG8=\x07\nline";
     let result = machine.run(["create", title, "--json"]);
-    assert_eq!(result.returncode(), 0, "{}", result.stderr);
+    result.assert_ok();
     assert!(!result.stdout.contains('\x1b'), "{:?}", result.stdout);
     assert_eq!(strict_json(&result.stdout)["title"].as_str(), Some(title));
 }
@@ -246,7 +246,7 @@ fn export_with_json_needs_a_file() {
     assert_eq!(code(&refused), "USAGE", "{}", refused.stderr);
     assert!(refused.stdout.is_empty(), "{}", refused.stdout);
     let plain = machine.run(["export"]);
-    assert_eq!(plain.returncode(), 0, "{}", plain.stderr);
+    plain.assert_ok();
     assert_eq!(plain.stdout.lines().count(), 1);
     let target = sandbox.root().join("out.jsonl");
     let written = machine.run(["export", "-o", target.to_str().unwrap(), "--json"]);
@@ -285,7 +285,7 @@ fn create_silent_prints_the_id_alone_offline_too() {
     let sandbox = crate::sandbox();
     let machine = Machine::new(&sandbox, "a").initialized("ex");
     let made = machine.run(["create", "x", "--silent", "--offline"]);
-    assert_eq!(made.returncode(), 0, "{}", made.stderr);
+    made.assert_ok();
     assert_eq!(made.stdout.lines().count(), 1, "{:?}", made.stdout);
     assert!(made.stdout.trim().starts_with("ex-"), "{:?}", made.stdout);
     assert!(

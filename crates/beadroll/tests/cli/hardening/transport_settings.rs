@@ -210,7 +210,7 @@ fn assert_bead_syncs(machine: &Machine, checkout: &Path) {
         sync.stderr
     );
     let claim = machine.cmd(["claim", issue, "--json"]).cwd(checkout).run();
-    assert_eq!(claim.returncode(), 0, "{}", claim.stderr);
+    claim.assert_ok();
 }
 
 #[test]

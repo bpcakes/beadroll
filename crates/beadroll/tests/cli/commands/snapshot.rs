@@ -225,7 +225,7 @@ fn human_snapshot_reports_summary_without_reading_text_cache() {
     let texts = remove_text_cache(&a);
 
     let human = a.run(["snapshot"]);
-    assert_eq!(human.returncode(), 0, "{}", human.stderr);
+    human.assert_ok();
     assert!(human.stdout.contains("issues: 1"), "{}", human.stdout);
     assert!(
         !texts.exists(),

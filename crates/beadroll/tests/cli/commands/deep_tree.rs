@@ -95,7 +95,7 @@ fn deep_valid_dependency_tree_does_not_overflow() {
         .env("BEAD_AGENT", "test")
         .env("BEAD_THREAD", "tree-thread")
         .run();
-    assert_eq!(result.returncode(), 0, "{}", result.stderr);
+    result.assert_ok();
     let tree = parse_json(&result.stdout).unwrap();
     assert_eq!(tree["tree"].as_array().unwrap().len(), 1100);
 }

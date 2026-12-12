@@ -190,7 +190,7 @@ fn an_actor_that_is_not_utf8_holds_nothing() {
             OsStr::new("prime"),
         ];
         let primed = m.cmd(args).run();
-        assert_eq!(primed.returncode(), 0, "{}", primed.stderr);
+        primed.assert_ok();
         for wanted in ["You are ? (machine, agent, thread).", &tracker] {
             assert!(
                 primed.stdout.contains(wanted),

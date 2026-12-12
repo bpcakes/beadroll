@@ -109,7 +109,7 @@ fn forced_colour_reaches_neither_help_text_nor_json() {
     let machine = set_up(&sandbox);
     let forced = ("FORCE_COLOR", "1");
     let text = run_through_pipes(command(&machine, &["help", "create"], forced));
-    assert_eq!(text.returncode(), 0, "{}", text.stderr);
+    text.assert_ok();
     let stdout = &text.stdout;
     assert!(
         !stdout.contains("\\x1b["),
@@ -119,7 +119,7 @@ fn forced_colour_reaches_neither_help_text_nor_json() {
     assert!(!stdout.contains('\u{1b}'), "{:?}", head(stdout, 100));
     assert!(stdout.contains("Usage: bead create"), "{stdout}");
     let as_json = run_through_pipes(command(&machine, &["--json", "help", "create"], forced));
-    assert_eq!(as_json.returncode(), 0, "{}", as_json.stderr);
+    as_json.assert_ok();
     let document = parse_json(&as_json.stdout).unwrap();
     let page = document["help"].as_str().expect("the help page");
     assert_eq!(

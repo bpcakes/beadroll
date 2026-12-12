@@ -38,7 +38,7 @@ fn a_machine_runs_in_its_checkout_with_its_own_identity_and_nothing_inherited() 
     std::os::unix::fs::symlink("/usr/bin/env", &env).unwrap();
     let machine = Machine::new(&sandbox, "m").with_bead(&env);
     let shown = machine.cmd(["pwd"]).run();
-    assert_eq!(shown.returncode(), 0, "{}", shown.stderr);
+    shown.assert_ok();
     assert_eq!(
         PathBuf::from(shown.stdout.trim()),
         machine.checkout().canonicalize().unwrap()

@@ -110,6 +110,6 @@ fn export_output_path_errors_are_io_and_missing_parents_are_created() {
     assert_eq!(left, Vec::<PathBuf>::new());
     let target = root.join("new").join("deeper").join("out.jsonl");
     let proc = a.run(["export", "-o", path_text(&target), "--json"]);
-    assert_eq!(proc.returncode(), 0, "{}", proc.stderr);
+    proc.assert_ok();
     assert_eq!(line_count(&std::fs::read_to_string(&target).unwrap()), 1);
 }

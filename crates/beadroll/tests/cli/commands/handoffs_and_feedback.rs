@@ -24,7 +24,7 @@ fn show_surfaces_claim_history_and_reopen_reason_and_filters_comments() {
     a.bead(["comments", "add", &key, "third note"]);
 
     let human = a.run(["show", &key]);
-    assert_eq!(human.returncode(), 0, "{}", human.stderr);
+    human.assert_ok();
     assert!(
         human.stdout.contains("reopened by ") && human.stdout.contains("regression on empty input"),
         "{}",
@@ -117,7 +117,7 @@ fn close_reports_newly_unblocked_issues_and_completed_ancestor_epics() {
     a.bead(["dep", "add", &downstream, &first]);
 
     let closed_first = a.run(["close", &first, "-r", "parsed"]);
-    assert_eq!(closed_first.returncode(), 0, "{}", closed_first.stderr);
+    closed_first.assert_ok();
     assert!(
         closed_first.stdout.contains("Unblocked (now ready):"),
         "{}",
@@ -140,7 +140,7 @@ fn close_reports_newly_unblocked_issues_and_completed_ancestor_epics() {
 
     let extra = a.create_with("Follow-up", &["--parent", &epic]);
     let human = a.run(["close", &extra, "-r", "done"]);
-    assert_eq!(human.returncode(), 0, "{}", human.stderr);
+    human.assert_ok();
     assert!(human.stdout.contains("ready to close"), "{}", human.stdout);
 }
 
@@ -158,7 +158,7 @@ fn superseded_close_omits_unblocked_and_epic_progress_feedback() {
     b.bead(["takeover", &blocker, "-r", "taking over"]);
 
     let stale = a.run(["close", &blocker, "-r", "late close"]);
-    assert_eq!(stale.returncode(), 0, "{}", stale.stderr);
+    stale.assert_ok();
     assert!(
         stale.stdout.contains("ignored"),
         "expected superseded warning: {}",

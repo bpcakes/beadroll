@@ -35,9 +35,9 @@ fn worktree_on_an_older_branch_uses_the_repositorys_tracker() {
         "a worktree of the same repository resolves to another workspace"
     );
     let show = a.cmd(["show", &issue, "--json"]).cwd(&tree).run();
-    assert_eq!(show.returncode(), 0, "{}", show.stderr);
+    show.assert_ok();
     let claim = a.cmd(["claim", &issue, "--json"]).cwd(&tree).run();
-    assert_eq!(claim.returncode(), 0, "{}", claim.stderr);
+    claim.assert_ok();
     let bare = sandbox.root().join("bare.git");
     git(
         [
@@ -75,7 +75,7 @@ fn older_branch_checkout_keeps_the_tracked_coordination_remote() {
     let c = Machine::new(&sandbox, "c");
     git(["checkout", "-q", "release-1"], Some(c.checkout()));
     let sync = c.run(["sync", "--json"]);
-    assert_eq!(sync.returncode(), 0, "{}", sync.stderr);
+    sync.assert_ok();
     let resolved = coordination
         .canonicalize()
         .expect("the coordination remote");
@@ -98,9 +98,9 @@ fn a_checkout_whose_name_ends_in_a_space_reads_its_tracked_config() {
         .cmd(["init", "--prefix", "ex", "--offline", "--json"])
         .cwd(&dir)
         .run();
-    assert_eq!(made.returncode(), 0, "{}", made.stderr);
+    made.assert_ok();
     let shown = m.cmd(["info", "--json"]).cwd(&dir).run();
-    assert_eq!(shown.returncode(), 0, "{}", shown.stderr);
+    shown.assert_ok();
     let info = parse_json(&shown.stdout).unwrap();
     assert_eq!(
         info["workspace_source"].as_str(),

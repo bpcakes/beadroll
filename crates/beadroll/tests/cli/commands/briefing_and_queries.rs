@@ -43,7 +43,7 @@ fn prime_reports_branch_match_active_peers_anomalies_epics_top_ready_cursor_comp
     assert!(a.show(&peer_only)["id"].as_str() == Some(peer_only.as_str()));
 
     let compact = a.run(["prime", "--compact"]);
-    assert_eq!(compact.returncode(), 0, "{}", compact.stderr);
+    compact.assert_ok();
     assert!(
         compact.stdout.contains("Active peers:"),
         "{}",

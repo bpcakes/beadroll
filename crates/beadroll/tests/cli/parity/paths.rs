@@ -92,7 +92,7 @@ fn init_succeeds_when_tmpdir_does_not_exist() {
         .cmd(["init", "--prefix", "ex", "--json"])
         .env("TMPDIR", &missing)
         .run();
-    assert_eq!(init.returncode(), 0, "{}", init.stderr);
+    init.assert_ok();
 }
 
 #[test]

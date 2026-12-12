@@ -136,7 +136,7 @@ fn two_recaps_at_once_lose_neither_ones_mark() {
             })
         },
     );
-    assert_eq!(first.returncode(), 0, "{}", first.stderr);
+    first.assert_ok();
     assert_eq!(
         each(&parse_json(&first.stdout).unwrap(), "title"),
         ["First answer"]
@@ -186,7 +186,7 @@ fn recaps_that_overlap_one_after_another_keep_one_frontier() {
             })
         },
     );
-    assert_eq!(first.returncode(), 0, "{}", first.stderr);
+    first.assert_ok();
     assert_eq!(each(&parse_json(&first.stdout).unwrap(), "op"), ["create"]);
     let (second, met) = second.expect("the first recap reached its save");
     assert!(met.is_some(), "the second recap reached its save");

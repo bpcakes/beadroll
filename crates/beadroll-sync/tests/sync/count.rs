@@ -119,7 +119,7 @@ fn the_count_is_the_slow_count_on_every_path_and_whatever_the_memo_holds() {
     let rotated = counts(&a, &sandbox, "a rotated journal").expect("a count");
     assert_eq!(rotated, "4");
     let claim = a.run(["claim", &key, "--offline"]);
-    assert_eq!(claim.returncode(), 0, "{}", claim.stderr);
+    claim.assert_ok();
     let claimed = counts(&a, &sandbox, "a claim offline").expect("a count");
     assert!(
         claimed.parse::<i64>().unwrap() > 4,

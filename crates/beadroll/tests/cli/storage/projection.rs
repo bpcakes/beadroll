@@ -231,7 +231,7 @@ fn a_bead_killed_as_it_starts_its_text_file_leaves_a_copy_the_next_write_back_re
     let before = std::fs::metadata(texts(&a)).unwrap();
     a.bead(["comments", "add", &keys[0], "after the kill", "--offline"]);
     let listed = a.run(["list", "--json"]);
-    assert_eq!(listed.returncode(), 0, "{}", listed.stderr);
+    listed.assert_ok();
     let after = std::fs::metadata(texts(&a)).unwrap();
     assert!(
         after.ino() == before.ino() && after.len() > before.len(),

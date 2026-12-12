@@ -112,7 +112,7 @@ fn reader_racing_a_sync_keeps_the_receipt_the_sync_kept() {
         "a reader (show, no lock) deleted the receipt the locked sync kept"
     );
     let retry = a.cmd(with_json(&argv)).run();
-    assert_eq!(retry.returncode(), 0, "{}", retry.stderr);
+    retry.assert_ok();
 }
 
 #[test]
@@ -168,5 +168,5 @@ fn locked_sweep_does_not_delete_an_unreadable_attempt() {
     );
     assert_eq!(code(&synced), "IO", "{}", synced.stderr);
     let retry = a.cmd(with_json(&argv)).run();
-    assert_eq!(retry.returncode(), 0, "{}", retry.stderr);
+    retry.assert_ok();
 }

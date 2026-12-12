@@ -283,6 +283,7 @@ impl Run {
         }
     }
 
+    #[track_caller]
     pub fn assert_ok(&self) -> &Self {
         assert!(
             self.status.success(),

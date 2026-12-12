@@ -20,7 +20,7 @@ fn init_import_takes_the_prefix_its_records_share() {
         record("bd-2", "two", json!({})),
     ];
     let (_kept, a, run) = start("a", &shared, &[]);
-    assert_eq!(run.returncode(), 0, "{}", run.stderr);
+    run.assert_ok();
     assert_eq!(a.bead(["info"]).unwrap()["prefix"], json!("bd"));
     let made = a.bead(["create", "after"]).unwrap();
     assert!(made["id"].as_str().unwrap().starts_with("bd-"), "{made:?}");
@@ -32,7 +32,7 @@ fn init_import_takes_the_prefix_its_records_share() {
     assert_eq!(code(&refused), "VALIDATION", "{}", refused.stderr);
     assert!(refused.stderr.contains("--prefix"), "{}", refused.stderr);
     let (_kept, c, run) = start("c", &shared, &["--prefix", "own"]);
-    assert_eq!(run.returncode(), 0, "{}", run.stderr);
+    run.assert_ok();
     assert_eq!(c.bead(["info"]).unwrap()["prefix"], json!("own"));
     let shapes = [
         (
@@ -173,14 +173,14 @@ fn init_imports_standard_input_once_for_its_prefix_and_its_records() {
         .cmd(["init", "--import", "-", "--dry-run", "--json"])
         .stdin(records.clone())
         .run();
-    assert_eq!(planned.returncode(), 0, "{}", planned.stderr);
+    planned.assert_ok();
     let planned = parse_json(&planned.stdout).unwrap();
     assert_eq!(planned["importable"], json!(true), "{planned:?}");
     let started = machine
         .cmd(["init", "--import", "-", "--json"])
         .stdin(records)
         .run();
-    assert_eq!(started.returncode(), 0, "{}", started.stderr);
+    started.assert_ok();
     let started = parse_json(&started.stdout).unwrap();
     assert_eq!(
         (started["prefix"].clone(), started["imported"].clone()),

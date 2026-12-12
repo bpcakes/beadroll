@@ -348,7 +348,7 @@ fn where_is_absent_outside_a_checkout_and_when_switched_off() {
         .cwd(sandbox.root())
         .env("BEAD_WORKSPACE", store)
         .run();
-    assert_eq!(proc.returncode(), 0, "{}", proc.stderr);
+    proc.assert_ok();
     let created = json_id(&parse_json(&proc.stdout).unwrap());
     assert!(a.show(&created).get("where").is_none());
     let config = json!({"workspace": store, "where": false});

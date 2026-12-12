@@ -10,7 +10,7 @@ fn init_acknowledges_publication_but_repeat_and_join_do_not_claim_a_push() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a");
     let run = a.run(["init"]);
-    assert_eq!(run.returncode(), 0, "{}", run.stderr);
+    run.assert_ok();
     let expected = format!(
         "Published to {} (refs/beads/journal)",
         sandbox.origin().display()
@@ -33,7 +33,7 @@ fn init_acknowledges_publication_but_repeat_and_join_do_not_claim_a_push() {
     );
 
     let repeated = a.run(["init"]);
-    assert_eq!(repeated.returncode(), 0, "{}", repeated.stderr);
+    repeated.assert_ok();
     assert!(
         !repeated.stdout.contains("Published to"),
         "{}",
@@ -41,7 +41,7 @@ fn init_acknowledges_publication_but_repeat_and_join_do_not_claim_a_push() {
     );
     let b = Machine::new(&sandbox, "b");
     let joined = b.run(["init"]);
-    assert_eq!(joined.returncode(), 0, "{}", joined.stderr);
+    joined.assert_ok();
     assert!(joined.stdout.contains("joined it"), "{}", joined.stdout);
     assert!(!joined.stdout.contains("Published to"), "{}", joined.stdout);
 }
@@ -58,7 +58,7 @@ fn init_acknowledges_the_chosen_remote_and_ref() {
     )
     .unwrap();
     let run = a.run(["init", "--remote", "tracker"]);
-    assert_eq!(run.returncode(), 0, "{}", run.stderr);
+    run.assert_ok();
     let expected = format!("Published to {} (refs/beads/custom)", remote.display());
     assert!(
         run.stdout.lines().any(|line| line == expected),
@@ -81,7 +81,7 @@ fn a_tracker_without_a_remote_cannot_sync() {
     let a = Machine::new(&sandbox, "a");
     a.git(&["remote", "remove", "origin"]);
     let init = a.run(["init", "--prefix", "ex"]);
-    assert_eq!(init.returncode(), 0, "{}", init.stderr);
+    init.assert_ok();
     a.bead(["create", "local only"]);
     let before = a.export();
     let synced = a.run(["sync", "--json"]);
@@ -101,7 +101,7 @@ fn offline_init_and_init_without_a_remote_do_not_acknowledge_publication() {
             vec!["init"]
         };
         let run = a.run(args);
-        assert_eq!(run.returncode(), 0, "{}", run.stderr);
+        run.assert_ok();
         assert!(!run.stdout.contains("Published to"), "{}", run.stdout);
         if offline {
             assert!(
@@ -128,7 +128,7 @@ fn failed_init_publication_keeps_the_warning_without_an_acknowledgment() {
         .cmd(["init"])
         .env("BEAD_FAILPOINTS", "publish.result=error(REMOTE_REFUSED)")
         .run();
-    assert_eq!(run.returncode(), 0, "{}", run.stderr);
+    run.assert_ok();
     let said = "not yet published (REMOTE_REFUSED)";
     assert_eq!(run.stdout.matches(said).count(), 1, "{}", run.stdout);
     assert!(
@@ -151,7 +151,7 @@ fn init_json_remains_a_single_document_without_human_acknowledgments() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a");
     let run = a.run(["init", "--json"]);
-    assert_eq!(run.returncode(), 0, "{}", run.stderr);
+    run.assert_ok();
     assert!(run.stderr.is_empty(), "{}", run.stderr);
     let result = parse_json(&run.stdout).expect("one JSON document");
     assert_eq!(result["imported"].as_i64(), Some(0));
@@ -235,7 +235,7 @@ fn clones_spelling_one_origin_apart_count_one_publication() {
         .cmd(["create", "from the second clone", "--json"])
         .cwd(&second)
         .run();
-    assert_eq!(made.returncode(), 0, "{}", made.stderr);
+    made.assert_ok();
     assert_eq!(
         unpublished(a.checkout()),
         0,

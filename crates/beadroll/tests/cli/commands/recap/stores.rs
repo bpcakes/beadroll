@@ -90,7 +90,7 @@ fn every_tracker_shows_from_anywhere_without_git_or_the_network() {
     assert!(events(&anywhere().json().unwrap()).is_empty());
     assert!(events(&recap(&b)).is_empty());
     let told = a.run(["recap", "--all", "--color", "never"]);
-    assert_eq!(told.returncode(), 0, "{}", told.stderr);
+    told.assert_ok();
     let lines: Vec<&str> = told.stdout.lines().collect();
     let trackers = answer["workspaces"].as_array().unwrap();
     assert_eq!(lines.len(), 2 * trackers.len(), "{}", told.stdout);
@@ -159,7 +159,7 @@ fn a_home_without_trackers_says_so_and_succeeds() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a");
     let told = a.run(["recap"]);
-    assert_eq!(told.returncode(), 0, "{}", told.stderr);
+    told.assert_ok();
     assert!(told.stdout.contains("No local trackers"), "{}", told.stdout);
     let answer = a.bead(["recap"]).expect("bead recap prints a record");
     assert_eq!(answer["workspaces"], Json::Array(Vec::new()), "{answer:?}");
@@ -246,7 +246,7 @@ fn a_store_whose_journal_bead_cannot_inspect_is_reported_and_shows_once_it_can()
         let _restore = RestoreMode::set(&store, 0o600);
         a.run(["recap", "--advance", "--json"])
     };
-    assert_eq!(run.returncode(), 0, "{}", run.stderr);
+    run.assert_ok();
     let answer = parse_json(&run.stdout).unwrap();
     assert_eq!(each(&answer, "title"), ["Readable"]);
     let errors: Vec<&Json> = (answer["workspaces"].as_array().unwrap().iter())

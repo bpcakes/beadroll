@@ -226,7 +226,7 @@ pub(crate) fn validation_errors(machine: &Machine, args: &[&str]) -> (Run, Run) 
 
 pub(crate) fn ok(machine: &Machine, args: &[&str]) -> String {
     let run = machine.run(args);
-    assert_eq!(run.returncode(), 0, "{}", run.stderr);
+    run.assert_ok();
     run.stdout
 }
 

@@ -47,7 +47,7 @@ fn offline_keeps_it_local_and_says_so_until_the_next_publish() {
     let sandbox = crate::sandbox();
     let (a, b) = set_up(&sandbox);
     let made = a.run(["create", "local", "--offline", "--json"]);
-    assert_eq!(made.returncode(), 0, "{}", made.stderr);
+    made.assert_ok();
     let made = parse_json(&made.stdout).unwrap();
     assert_eq!(made["unpublished"].as_i64(), Some(1));
     let human = a.run(["create", "also local", "--offline"]);
@@ -77,7 +77,7 @@ fn an_unreachable_remote_never_fails_a_write() {
     let aside = sandbox.origin().with_file_name("origin.away");
     std::fs::rename(sandbox.origin(), &aside).unwrap();
     let made = a.run(["create", "while away", "--json"]);
-    assert_eq!(made.returncode(), 0, "{}", made.stderr);
+    made.assert_ok();
     assert_eq!(
         parse_json(&made.stdout).unwrap()["unpublished"].as_i64(),
         Some(1)
@@ -148,13 +148,13 @@ fn a_failed_publish_of_a_child_is_said_once_and_counted() {
     let made = (a.cmd(["create", "child", "--parent", &parent, "--json"]))
         .env(failing.0, failing.1)
         .run();
-    assert_eq!(made.returncode(), 0, "{}", made.stderr);
+    made.assert_ok();
     let made = parse_json(&made.stdout).unwrap();
     assert_eq!(made["unpublished"].as_i64(), Some(2), "{made:?}");
     let text = (a.cmd(["create", "another", "--parent", &parent]))
         .env(failing.0, failing.1)
         .run();
-    assert_eq!(text.returncode(), 0, "{}", text.stderr);
+    text.assert_ok();
     assert_eq!(text.stdout.matches(said).count(), 1, "{}", text.stdout);
     assert_eq!(
         text.stdout.trim().lines().last(),
@@ -179,7 +179,7 @@ fn a_child_whose_remote_cannot_be_chosen_says_so_in_json() {
     let tracked = json!({"remote": elsewhere});
     std::fs::write(a.checkout().join(".beadroll.json"), json_line(&tracked)).unwrap();
     let made = a.run(["create", "child", "--parent", &parent, "--json"]);
-    assert_eq!(made.returncode(), 0, "{}", made.stderr);
+    made.assert_ok();
     let made = parse_json(&made.stdout).unwrap();
     assert_eq!(
         made["unpublished"].as_str(),
@@ -212,7 +212,7 @@ fn init_with_an_import_publishes_the_tracker_at_once() {
     assert_eq!(listed(&two, "id"), ["im-1"]);
     let offline = Machine::new(&fresh, "three");
     let init = offline.run(["init", "--prefix", "im", "--offline", "--json"]);
-    assert_eq!(init.returncode(), 0, "{}", init.stderr);
+    init.assert_ok();
 }
 
 #[test]

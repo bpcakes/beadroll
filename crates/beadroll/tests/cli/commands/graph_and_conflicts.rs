@@ -124,7 +124,7 @@ fn tree_renders_hierarchy_progress_blockers_and_depth_limit() {
     a.bead(["close", &done, "-r", "shipped"]);
 
     let human = a.run(["tree", &epic]);
-    assert_eq!(human.returncode(), 0, "{}", human.stderr);
+    human.assert_ok();
     assert!(human.stdout.contains("[1/3]"), "{}", human.stdout);
     assert!(human.stdout.contains(&open), "{}", human.stdout);
     assert!(human.stdout.contains(&grand), "{}", human.stdout);
@@ -549,7 +549,7 @@ fn resolve_preserves_tombstone_reason_and_reports_superseded_named_close() {
         Some("duplicate of another task")
     );
     let exported = a.run(["export"]);
-    assert_eq!(exported.returncode(), 0, "{}", exported.stderr);
+    exported.assert_ok();
     assert!(
         exported
             .stdout
@@ -569,7 +569,7 @@ fn resolve_preserves_tombstone_reason_and_reports_superseded_named_close() {
     let stale = a.run([
         "resolve", &raced, "--value", "closed", "-r", "late", "--json",
     ]);
-    assert_eq!(stale.returncode(), 0, "{}", stale.stderr);
+    stale.assert_ok();
     let body = beadroll_test_support::parse_json(&stale.stdout).unwrap();
     assert!(
         body["superseded"]

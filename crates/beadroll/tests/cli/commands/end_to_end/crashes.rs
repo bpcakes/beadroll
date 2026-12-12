@@ -99,7 +99,7 @@ fn a_sync_that_fetched_before_a_lost_acknowledgement_confirms_it_in_its_first_ro
     assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
     assert_ne!(stale, claimed);
     assert_eq!(attempts.len(), 1, "{attempts:?}");
-    assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
+    synced.assert_ok();
     let report = parse_json(&synced.stdout).expect("the sync's report");
     assert_eq!(report["attempts"].as_i64(), Some(1), "{report:?}");
     assert_eq!(report["confirmed"], Json::Array(attempts), "{report:?}");

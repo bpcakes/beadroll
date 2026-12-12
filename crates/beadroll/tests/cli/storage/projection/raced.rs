@@ -48,14 +48,14 @@ fn overtaken(
             gate.meet(finished, || {
                 std::fs::remove_file(projection(machine)).unwrap();
                 let replayed = machine.run(["list", "--json"]);
-                assert_eq!(replayed.returncode(), 0, "{}", replayed.stderr);
+                replayed.assert_ok();
                 assert_ne!(generation(machine), read, "the text file was started again");
                 files(machine)
             })
         },
     );
     let left = met.unwrap_or_else(|| panic!("the list wrote nothing back: {}", list.stderr));
-    assert_eq!(list.returncode(), 0, "{}", list.stderr);
+    list.assert_ok();
     (list, left)
 }
 
@@ -123,12 +123,12 @@ fn a_write_back_whose_text_file_grew_under_it_writes_every_record_anew() {
         },
     );
     let grown = grown.unwrap_or_else(|| panic!("the list wrote nothing back: {}", list.stderr));
-    assert_eq!(list.returncode(), 0, "{}", list.stderr);
+    list.assert_ok();
     assert!(grown > 1 << 20, "the text file grew to {grown} bytes");
     let started = files(&c);
     assert!(started.texts.len() < 1 << 20, "a text file of its own");
     let shown = c.run(["show", &keys[2], "--json"]);
-    assert_eq!(shown.returncode(), 0, "{}", shown.stderr);
+    shown.assert_ok();
     assert_eq!(
         files(&c).texts_inode,
         started.texts_inode,

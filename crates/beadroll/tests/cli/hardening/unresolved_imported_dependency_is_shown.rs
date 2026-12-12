@@ -36,7 +36,7 @@ fn show_and_dep_list_report_an_unresolved_imported_dependency() {
         "dep list --json hides it: {listed}"
     );
     let human = machine.run(["show", "ex-a"]);
-    assert_eq!(human.returncode(), 0, "{}", human.stderr);
+    human.assert_ok();
     assert_eq!(
         human.stdout.matches("ex-b").count(),
         1,

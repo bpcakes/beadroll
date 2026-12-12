@@ -79,7 +79,7 @@ fn failed_later_command_does_not_make_the_retry_reapply_edits() {
     b.bead(["sync"]);
     crash_before_push(a.cmd(["claim", &y, "--json"]));
     let retry = a.run(retitle);
-    assert_eq!(retry.returncode(), 0, "{}", retry.stderr);
+    retry.assert_ok();
     a.bead(["sync"]);
     b.bead(["sync"]);
     assert_eq!(
