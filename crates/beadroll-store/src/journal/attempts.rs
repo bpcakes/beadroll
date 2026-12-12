@@ -294,20 +294,19 @@ pub fn ensure_pending_writable(ws: &Workspace) -> Result<(), Error> {
 }
 
 pub fn pending_files(ws: &Workspace) -> Result<Vec<PathBuf>, Error> {
-    let dir = pending_dir(ws);
-    reject_symlink_dir(&dir)?;
-    Ok(dir_entries(&dir)?
-        .into_iter()
-        .filter(|path| has_suffix(path, ".json"))
-        .collect())
+    pending_entries(ws, ".json")
 }
 
 pub fn receipt_files(ws: &Workspace) -> Result<Vec<PathBuf>, Error> {
+    pending_entries(ws, ".command")
+}
+
+fn pending_entries(ws: &Workspace, suffix: &str) -> Result<Vec<PathBuf>, Error> {
     let dir = pending_dir(ws);
     reject_symlink_dir(&dir)?;
     Ok(dir_entries(&dir)?
         .into_iter()
-        .filter(|path| has_suffix(path, ".command"))
+        .filter(|path| has_suffix(path, suffix))
         .collect())
 }
 

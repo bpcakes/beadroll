@@ -9,6 +9,7 @@ use beadroll_git::IoError;
 use rustix::fs::{Mode, OFlags};
 
 use crate::error::Error;
+use crate::fs::if_present;
 use crate::memo::FileKey;
 
 pub(super) const MAX_INSPECT_LINE_BYTES: usize = 8 * 1024 * 1024;
@@ -49,7 +50,33 @@ pub(crate) struct UnrelatedFiles {
 }
 
 impl UnrelatedFiles {
-    pub(crate) fn get(&self, dir: &Path, path: &Path) -> Option<FileStamp> {
+    pub(super) fn inspect<T>(
+        &mut self,
+        dir: &Path,
+        path: &Path,
+        settled_before: i128,
+        inspect: impl FnOnce(
+            &Path,
+            usize,
+            Option<FileStamp>,
+            i128,
+        ) -> Result<(T, Option<FileStamp>), Error>,
+    ) -> Result<T, Error> {
+        let cached = self.get(dir, path);
+        let result = inspect(path, MAX_INSPECT_LINE_BYTES, cached, settled_before);
+        match result {
+            Ok((outcome, next)) => {
+                self.update(dir, path, cached, next);
+                Ok(outcome)
+            }
+            Err(error) => {
+                self.update(dir, path, cached, None);
+                Err(error)
+            }
+        }
+    }
+
+    fn get(&self, dir: &Path, path: &Path) -> Option<FileStamp> {
         self.by_dir
             .get(dir)
             .and_then(|entries| entries.get(path))
@@ -77,7 +104,7 @@ impl UnrelatedFiles {
         }
     }
 
-    pub(crate) fn remove(&mut self, dir: &Path, path: &Path) {
+    fn remove(&mut self, dir: &Path, path: &Path) {
         let empty = if let Some(entries) = self.by_dir.get_mut(dir) {
             entries.remove(path);
             entries.is_empty()
@@ -122,9 +149,7 @@ impl UnrelatedFiles {
 
     #[cfg(test)]
     pub(crate) fn contains(&self, dir: &Path, path: &Path) -> bool {
-        self.by_dir
-            .get(dir)
-            .is_some_and(|entries| entries.contains_key(path))
+        self.get(dir, path).is_some()
     }
 
     #[cfg(test)]
@@ -166,59 +191,30 @@ fn current_regular_stamp(path: &Path) -> Option<FileStamp> {
         .flatten()
 }
 
-fn open_symlink_target(
-    path: &Path,
-    open: impl FnOnce(&Path) -> io::Result<File>,
-) -> Result<OpenedSource, Error> {
-    let target = match std::fs::metadata(path) {
-        Ok(meta) => meta,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(OpenedSource::Skip),
-        Err(error) => return Err(IoError::at(&error, path).into()),
-    };
-    if !target.is_file() {
-        return Ok(OpenedSource::Skip);
-    }
-    let file = match open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(OpenedSource::Skip),
-        Err(error) => return Err(IoError::at(&error, path).into()),
-    };
-    let fmeta = file.metadata().map_err(|error| IoError::at(&error, path))?;
-    if !fmeta.is_file() {
-        return Ok(OpenedSource::Skip);
-    }
-    Ok(OpenedSource::Open {
-        file,
-        limit: fmeta.len(),
-        before: None,
-    })
-}
-
 fn open_for_inspection_with(
     path: &Path,
     cached: Option<FileStamp>,
     settled_before: i128,
     open: impl FnOnce(&Path) -> io::Result<File>,
 ) -> Result<OpenedSource, Error> {
-    let lmeta = match std::fs::symlink_metadata(path) {
-        Ok(meta) => meta,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(OpenedSource::Skip),
-        Err(error) => return Err(IoError::at(&error, path).into()),
-    };
-    if lmeta.file_type().is_symlink() {
-        return open_symlink_target(path, open);
-    }
-    if !lmeta.file_type().is_file() {
+    let Some(meta) = if_present(path, std::fs::symlink_metadata(path))? else {
         return Ok(OpenedSource::Skip);
-    }
-    let before = FileStamp::of_meta(&lmeta);
+    };
+    let before = if meta.is_symlink() {
+        if !if_present(path, std::fs::metadata(path))?.is_some_and(|target| target.is_file()) {
+            return Ok(OpenedSource::Skip);
+        }
+        None
+    } else if meta.is_file() {
+        FileStamp::of_meta(&meta)
+    } else {
+        return Ok(OpenedSource::Skip);
+    };
     if before.is_some_and(|stamp| cached == Some(stamp) && stamp.settled_before(settled_before)) {
         return Ok(OpenedSource::CachedUnrelated);
     }
-    let file = match open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(OpenedSource::Skip),
-        Err(error) => return Err(IoError::at(&error, path).into()),
+    let Some(file) = if_present(path, open(path))? else {
+        return Ok(OpenedSource::Skip);
     };
     let fmeta = file.metadata().map_err(|error| IoError::at(&error, path))?;
     if !fmeta.is_file() {

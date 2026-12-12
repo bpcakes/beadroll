@@ -1,10 +1,10 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
-use std::io;
 use std::path::{Path, PathBuf};
 
 use beadroll_git::IoError;
 
+use super::{entry_type, if_present};
 use crate::error::Error;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,32 +153,26 @@ pub(super) fn not_directory_error(path: &Path) -> Error {
 }
 
 pub(crate) fn check_real_directory(path: &Path) -> Result<EntryPresence, Error> {
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_dir() => Ok(EntryPresence::Present),
-        Ok(meta) if meta.file_type().is_symlink() => Err(symlink_directory_error(path)),
-        Ok(_) => Err(not_directory_error(path)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(EntryPresence::Absent),
-        Err(error) => Err(IoError::at(&error, path).into()),
+    match non_symlink(path)? {
+        Some(kind) if kind.is_dir() => Ok(EntryPresence::Present),
+        Some(_) => Err(not_directory_error(path)),
+        None => Ok(EntryPresence::Absent),
+    }
+}
+
+fn non_symlink(path: &Path) -> Result<Option<std::fs::FileType>, Error> {
+    match entry_type(path)? {
+        Some(kind) if kind.is_symlink() => Err(symlink_directory_error(path)),
+        kind => Ok(kind),
     }
 }
 
 pub(crate) fn reject_symlink_dir(path: &Path) -> Result<(), Error> {
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() => Err(symlink_directory_error(path)),
-        Ok(_) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(IoError::at(&error, path).into()),
-    }
+    non_symlink(path).map(drop)
 }
 
 pub(crate) fn is_real_directory(path: &Path) -> Result<bool, Error> {
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_dir() => Ok(true),
-        Ok(meta) if meta.file_type().is_symlink() => Err(symlink_directory_error(path)),
-        Ok(_) => Ok(false),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(IoError::at(&error, path).into()),
-    }
+    Ok(non_symlink(path)?.is_some_and(|kind| kind.is_dir()))
 }
 
 pub(crate) fn check_exact_directory(parent: &Path, expected: &str) -> Result<EntryPresence, Error> {
@@ -222,18 +216,12 @@ fn check_exact_leaf_with(
 }
 
 fn target_exists(path: &Path) -> Result<bool, Error> {
-    match std::fs::symlink_metadata(path) {
-        Ok(_) => Ok(true),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(IoError::at(&error, path).into()),
-    }
+    Ok(entry_type(path)?.is_some())
 }
 
 fn scan_dir_for_entry(parent: &Path, expected: &str) -> Result<EntryLookup, Error> {
-    let entries = match std::fs::read_dir(parent) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(EntryLookup::Absent),
-        Err(error) => return Err(IoError::at(&error, parent).into()),
+    let Some(entries) = if_present(parent, std::fs::read_dir(parent))? else {
+        return Ok(EntryLookup::Absent);
     };
     let expected_os = OsStr::new(expected);
     let mut conflict: Option<String> = None;
@@ -257,10 +245,8 @@ fn scan_dir_for_entry(parent: &Path, expected: &str) -> Result<EntryLookup, Erro
 }
 
 fn read_dir_names(parent: &Path) -> Result<Option<DirNames>, Error> {
-    let entries = match std::fs::read_dir(parent) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(IoError::at(&error, parent).into()),
+    let Some(entries) = if_present(parent, std::fs::read_dir(parent))? else {
+        return Ok(None);
     };
     let mut exact = HashSet::new();
     let mut folded: HashMap<String, String> = HashMap::new();
@@ -305,6 +291,7 @@ fn alias_error(parent: &Path, expected: &str) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io;
 
     #[test]
     fn exact_entry_cache_refreshes_when_expected_entry_or_parent_appears_concurrently() {

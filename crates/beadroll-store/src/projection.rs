@@ -50,14 +50,15 @@ pub fn projection(ws: &Workspace) -> Result<Projection, ViewError> {
 }
 
 pub fn projection_sourced(ws: &Workspace) -> Result<Sourced, ViewError> {
-    match current(ws, Want::Projection)? {
-        Now::Projection(projection, sources) => Ok(Sourced::new(*projection, sources)),
-        Now::State(_) => Ok(Sourced::new(project(load_journal(ws)?)?, None)),
-    }
+    sourced(ws, Want::Projection)
 }
 
 pub fn projection_hydrated(ws: &Workspace) -> Result<Sourced, ViewError> {
-    match current(ws, Want::Full)? {
+    sourced(ws, Want::Full)
+}
+
+fn sourced(ws: &Workspace, want: Want) -> Result<Sourced, ViewError> {
+    match current(ws, want)? {
         Now::Projection(projection, sources) => Ok(Sourced::new(*projection, sources)),
         Now::State(_) => Ok(Sourced::new(project(load_journal(ws)?)?, None)),
     }
@@ -71,17 +72,11 @@ pub fn projection_replayed(ws: &Workspace) -> Result<Sourced, ViewError> {
 }
 
 pub(crate) fn state(ws: &Workspace) -> Result<State, ViewError> {
-    Ok(match current(ws, Want::Texts)? {
-        Now::State(state) => *state,
-        Now::Projection(projection, _) => projection.into_state(),
-    })
+    Ok(current(ws, Want::Texts)?.into_state())
 }
 
 pub(crate) fn outline(ws: &Workspace) -> Result<State, ViewError> {
-    Ok(match current(ws, Want::Outline)? {
-        Now::State(state) => *state,
-        Now::Projection(projection, _) => projection.into_state(),
-    })
+    Ok(current(ws, Want::Outline)?.into_state())
 }
 
 pub fn read_texts(
@@ -123,6 +118,15 @@ enum Want {
 enum Now {
     State(Box<State>),
     Projection(Box<Projection>, Option<Sources>),
+}
+
+impl Now {
+    fn into_state(self) -> State {
+        match self {
+            Self::State(state) => *state,
+            Self::Projection(projection, _) => projection.into_state(),
+        }
+    }
 }
 
 fn current(ws: &Workspace, want: Want) -> Result<Now, ViewError> {

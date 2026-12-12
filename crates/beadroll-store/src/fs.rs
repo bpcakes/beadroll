@@ -184,6 +184,18 @@ pub(crate) fn fsync(file: &File, path: &Path) -> Result<(), IoError> {
     rustix::fs::fsync(file).map_err(|e| IoError::at(&io::Error::from(e), path))
 }
 
+pub(crate) fn if_present<T>(path: &Path, result: io::Result<T>) -> Result<Option<T>, Error> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(IoError::at(&error, path).into()),
+    }
+}
+
+pub(crate) fn entry_type(path: &Path) -> Result<Option<std::fs::FileType>, Error> {
+    Ok(if_present(path, std::fs::symlink_metadata(path))?.map(|meta| meta.file_type()))
+}
+
 pub fn dir_entries(folder: &Path) -> Result<Vec<PathBuf>, Error> {
     let entries = match std::fs::read_dir(folder) {
         Ok(entries) => entries,

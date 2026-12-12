@@ -1,19 +1,17 @@
 mod inspect;
 
 use std::ffi::OsStr;
-use std::io;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 
 use beadroll_core::id::ReplicaId;
 use beadroll_core::journal::JournalOrder;
 use beadroll_core::published::{JournalEntryPath, is_segment_file};
-use beadroll_git::IoError;
 
 use crate::error::Error;
 use crate::fs::{
     EntryPresence, ExactEntryCache, check_exact_directory, check_exact_leaf, check_real_directory,
-    dir_entries,
+    dir_entries, entry_type,
 };
 use crate::layout;
 use crate::workspace::Workspace;
@@ -60,22 +58,12 @@ pub(super) fn replica_segments(ws: &Workspace, folder: &Path) -> Result<Vec<Path
         .borrow_mut()
         .prune_dir(folder, &excluded);
     for path in excluded {
-        let cached = ws.unrelated_segments.borrow().get(folder, path);
-        let (outcome, next_stamp) =
-            match inspect_segment(path, MAX_INSPECT_LINE_BYTES, cached, settled_before) {
-                Ok(result) => result,
-                Err(error) => {
-                    if cached.is_some() {
-                        ws.unrelated_segments.borrow_mut().remove(folder, path);
-                    }
-                    return Err(error);
-                }
-            };
-        if next_stamp != cached {
-            ws.unrelated_segments
-                .borrow_mut()
-                .update(folder, path, cached, next_stamp);
-        }
+        let outcome = ws.unrelated_segments.borrow_mut().inspect(
+            folder,
+            path,
+            settled_before,
+            inspect_segment,
+        )?;
         let shown = path.display();
         match outcome {
             SegmentOutcome::Unrelated => continue,
@@ -115,18 +103,7 @@ pub(crate) fn check_excluded_attempt(
         return Ok(());
     }
     let settled_before = now_ns.saturating_sub(SETTLE_MARGIN_NS);
-    let cached = unrelated.get(claims_dir, path);
-    let (outcome, next_stamp) =
-        match inspect_attempt(path, MAX_INSPECT_LINE_BYTES, cached, settled_before) {
-            Ok(result) => result,
-            Err(error) => {
-                if cached.is_some() {
-                    unrelated.remove(claims_dir, path);
-                }
-                return Err(error);
-            }
-        };
-    unrelated.update(claims_dir, path, cached, next_stamp);
+    let outcome = unrelated.inspect(claims_dir, path, settled_before, inspect_attempt)?;
     let shown = path.display();
     let dir = claims_dir.display();
     let message = match outcome {
@@ -169,15 +146,13 @@ pub(super) fn validated_replica_folder(
 }
 
 pub(super) fn reject_symlink_segment(path: &Path) -> Result<(), Error> {
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() => Err(Error::io_message(format!(
+    match entry_type(path)? {
+        Some(kind) if kind.is_symlink() => Err(Error::io_message(format!(
             "cannot use {}: segment files must be regular files, not symbolic links; remove or \
              replace it and try again",
             path.display()
         ))),
-        Ok(_) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(IoError::at(&error, path).into()),
+        Some(_) | None => Ok(()),
     }
 }
 
@@ -197,12 +172,11 @@ pub(crate) fn non_regular_attempt_error(path: &Path) -> Error {
 }
 
 fn check_attempt_leaf_kind(path: &Path) -> Result<(), Error> {
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_file() => Ok(()),
-        Ok(meta) if meta.file_type().is_symlink() => Err(symlink_attempt_error(path)),
-        Ok(_) => Err(non_regular_attempt_error(path)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(IoError::at(&error, path).into()),
+    match entry_type(path)? {
+        Some(kind) if kind.is_file() => Ok(()),
+        Some(kind) if kind.is_symlink() => Err(symlink_attempt_error(path)),
+        Some(_) => Err(non_regular_attempt_error(path)),
+        None => Ok(()),
     }
 }
 
