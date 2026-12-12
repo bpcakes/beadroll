@@ -37,12 +37,16 @@ fn by_target(to: u128, kind: Option<&str>) -> Object {
     data
 }
 
+pub(super) fn make(n: u128, replica: &str, after: u128, key: &str) -> Record {
+    at(n, replica, &[after], "create", n, creating(key, vec![]))
+}
+
 pub(super) fn base() -> Vec<Record> {
     let mut data = Object::new();
     data.insert("prefix".into(), Value::from("pr"));
     vec![
         at(1, HERE, &[], "init", 1, data),
-        at(2, THERE, &[1], "create", 2, creating("pr-base", vec![])),
+        make(2, THERE, 1, "pr-base"),
     ]
 }
 
@@ -96,7 +100,8 @@ pub(super) struct Taken {
     pub(super) declined: usize,
 }
 
-pub(super) fn every_way(base: &[Record], rest: &[Record]) -> (State, Taken) {
+pub(super) fn every_way(rest: &[Record]) -> (State, Taken) {
+    let base = &base();
     let mut all = base.to_vec();
     all.extend_from_slice(rest);
     let full = replayed(&all);
@@ -145,10 +150,18 @@ pub(super) fn every_way(base: &[Record], rest: &[Record]) -> (State, Taken) {
     (full, taken)
 }
 
-pub(super) const CHAINED: Taken = Taken {
-    in_one_batch: true,
-    declined: 0,
-};
+pub(super) fn one_batch(rest: &[Record]) -> State {
+    let (state, taken) = every_way(rest);
+    assert!(taken.in_one_batch);
+    state
+}
+
+pub(super) fn chained(rest: &[Record]) -> State {
+    let (state, taken) = every_way(rest);
+    assert!(taken.in_one_batch);
+    assert_eq!(taken.declined, 0);
+    state
+}
 
 #[test]
 fn imports_naming_keys_made_later_get_their_edges_as_each_arrives() {
@@ -167,12 +180,11 @@ fn imports_naming_keys_made_later_get_their_edges_as_each_arrives() {
     let gone = creating("pr-zz", vec![on("pr-gone", Some("blocks"), &[])]);
     let rest = vec![
         at(3, HERE, &[2], "create", 3, x),
-        at(4, HERE, &[3], "create", 4, creating("pr-b", vec![])),
+        make(4, HERE, 3, "pr-b"),
         at(5, HERE, &[4], "create", 5, gone),
-        at(6, HERE, &[5], "create", 6, creating("pr-a", vec![])),
+        make(6, HERE, 5, "pr-a"),
     ];
-    let (state, taken) = every_way(&base(), &rest);
-    assert_eq!(taken, CHAINED);
+    let state = chained(&rest);
     let imported = stamp(3, &[("created_by", "alice"), ("metadata", "m1")]);
     assert_eq!(
         edges(&state, 3),
@@ -201,10 +213,9 @@ fn a_key_named_again_and_in_several_types_gives_each_type_one_edge_and_waits_for
     let rest = vec![
         at(3, HERE, &[2], "create", 3, x),
         at(4, HERE, &[3], "create", 4, y),
-        at(5, HERE, &[4], "create", 5, creating("pr-k", vec![])),
+        make(5, HERE, 4, "pr-k"),
     ];
-    let (state, taken) = every_way(&base(), &rest);
-    assert_eq!(taken, CHAINED);
+    let state = chained(&rest);
     assert_eq!(
         edges(&state, 3),
         [
@@ -233,16 +244,14 @@ fn what_an_import_names_of_its_own_key_waits_until_it_is_taken_back() {
     let rest = vec![
         at(3, HERE, &[2], "create", 3, y),
         at(4, HERE, &[3], "create", 4, x),
-        at(5, HERE, &[4], "create", 5, creating("pr-t", vec![])),
+        make(5, HERE, 4, "pr-t"),
         at(6, HERE, &[5], "dep_remove", 4, by_key("pr-s", None)),
     ];
-    let (state, taken) = every_way(&base(), &rest[..3]);
-    assert_eq!(taken, CHAINED);
+    let state = chained(&rest[..3]);
     assert_eq!(edges(&state, 3), [edge("pr-s", "related", stamp(3, &[]))]);
     assert_eq!(edges(&state, 4), [edge("pr-t", "blocks", stamp(4, &[]))]);
     assert_eq!(waiting(&state, 4), [on("pr-s", Some("blocks"), &[])]);
-    let (state, taken) = every_way(&base(), &rest);
-    assert_eq!(taken, CHAINED);
+    let state = chained(&rest);
     assert!(waiting(&state, 4).is_empty(), "taken back by its key");
     assert_eq!(edges(&state, 4), [edge("pr-t", "blocks", stamp(4, &[]))]);
 }
@@ -260,14 +269,14 @@ fn waiting_for_siblings() -> Record {
 }
 
 fn competing_copy() -> Record {
-    at(6, THERE, &[2], "create", 6, creating("pr-k.1", vec![]))
+    make(6, THERE, 2, "pr-k.1")
 }
 
 fn removing_second_sibling() -> [Record; 4] {
     [
         waiting_for_siblings(),
         at(4, HERE, &[3], "dep_remove", 3, by_key("pr-k.2", None)),
-        at(5, HERE, &[4], "create", 5, creating("pr-k.1", vec![])),
+        make(5, HERE, 4, "pr-k.1"),
         competing_copy(),
     ]
 }
@@ -276,11 +285,10 @@ fn removing_second_sibling() -> [Record; 4] {
 fn a_copy_renamed_for_a_key_two_machines_made_takes_a_key_nothing_waits_for() {
     let rest = vec![
         waiting_for_siblings(),
-        at(5, HERE, &[3], "create", 5, creating("pr-k.1", vec![])),
+        make(5, HERE, 3, "pr-k.1"),
         competing_copy(),
     ];
-    let (state, taken) = every_way(&base(), &rest);
-    assert!(taken.in_one_batch);
+    let state = one_batch(&rest);
     let renamed = |to: &str| Rename {
         from: "pr-k.1".into(),
         to: to.into(),
@@ -297,8 +305,7 @@ fn a_copy_renamed_for_a_key_two_machines_made_takes_a_key_nothing_waits_for() {
         ]
     );
     let rest = removing_second_sibling();
-    let (state, taken) = every_way(&base(), &rest);
-    assert!(taken.in_one_batch);
+    let state = one_batch(&rest);
     assert_eq!(state.renames(), [renamed("pr-k.2")]);
     assert_eq!(edges(&state, 3), [edge("pr-k.1", "blocks", stamp(3, &[]))]);
     assert_eq!(waiting(&state, 3), [on("pr-k.3", Some("related"), &[])]);
@@ -333,7 +340,7 @@ fn a_renamed_copy_asks_of_each_key_it_tries_whether_an_issue_has_it_or_an_import
         awaited,
         mid_batch: true,
     };
-    let creates = at(4, HERE, &[3], "create", 4, creating("pr-k.1", vec![]));
+    let creates = make(4, HERE, 3, "pr-k.1");
     let rest = [waiting_for_siblings(), creates, competing_copy()];
     assert_eq!(
         checked_asks(&rest),
@@ -350,8 +357,8 @@ fn a_renamed_copy_asks_of_each_key_it_tries_whether_an_issue_has_it_or_an_import
         [ask("pr-k.1", true, false), ask("pr-k.2", false, false)]
     );
     let rest = [
-        at(3, HERE, &[2], "create", 3, creating("pr-k.2", vec![])),
-        at(4, HERE, &[3], "create", 4, creating("pr-k.1", vec![])),
+        make(3, HERE, 2, "pr-k.2"),
+        make(4, HERE, 3, "pr-k.1"),
         competing_copy(),
     ];
     let settled = |key: &str, claimed| asked::Ask {

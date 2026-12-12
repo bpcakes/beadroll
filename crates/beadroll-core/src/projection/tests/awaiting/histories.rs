@@ -1,4 +1,5 @@
 use super::super::batches::Schedule;
+use super::super::fixture::fields;
 use super::super::{World, load};
 use super::{by_key, creating, edges, fnv, on, rendered};
 
@@ -80,9 +81,7 @@ fn act(world: &mut World, m: usize) {
             "dep_add"
         }
         _ => {
-            let mut fields = Object::new();
-            fields.insert("title".into(), Value::from(format!("t{roll}")));
-            data.insert("fields".into(), Value::from(fields));
+            data = fields(&format!("t{roll}"));
             "set"
         }
     };

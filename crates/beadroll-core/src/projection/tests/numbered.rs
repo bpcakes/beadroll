@@ -1,7 +1,7 @@
 use crate::state::{Rename, State};
 
 use super::super::Record;
-use super::awaiting::{CHAINED, base, by_key, checked_asks, creating, every_way, on};
+use super::awaiting::{by_key, chained, checked_asks, creating, make, on, one_batch};
 use super::fixture::{HERE, THERE, at};
 
 const MOST: &str = "170141183460469231731687303715884105727";
@@ -17,10 +17,6 @@ pub(super) fn pairs(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
     (pairs.iter())
         .map(|(from, to)| ((*from).to_owned(), (*to).to_owned()))
         .collect()
-}
-
-fn make(n: u128, replica: &str, after: u128, key: &str) -> Record {
-    at(n, replica, &[after], "create", n, creating(key, vec![]))
 }
 
 fn chain(replica: &str, first: u128, after: u128, keys: &[&str]) -> Vec<Record> {
@@ -48,8 +44,7 @@ fn a_copy_counts_past_the_numbers_taken_and_a_later_one_can_take_a_lower_gap() {
     rest.extend(chain(HERE, 6, 5, &["pr-k.5", "pr-k.6", "pr-k.7"]));
     let copies = ["pr-k.5", "pr-k.1", "pr-k.2", "pr-k.7", "pr-k.3"];
     rest.extend(chain(THERE, 9, 2, &copies));
-    let (state, taken) = every_way(&base(), &rest);
-    assert!(taken.in_one_batch);
+    let state = one_batch(&rest);
     assert_eq!(
         renames(&state),
         pairs(&[
@@ -92,8 +87,7 @@ fn stems_count_apart_and_a_copy_counts_from_its_number_without_leading_zeros() {
         "pr-k.1",
     ];
     rest.extend(chain(THERE, 11, 2, &copies));
-    let (state, taken) = every_way(&base(), &rest);
-    assert!(taken.in_one_batch);
+    let state = one_batch(&rest);
     let mut renamed = renames(&state);
     let (from, digested) = renamed.remove(0);
     assert_eq!(from, "pr-a\nb.5");
@@ -115,30 +109,22 @@ fn stems_count_apart_and_a_copy_counts_from_its_number_without_leading_zeros() {
     );
 }
 
+fn waits(n: u128, after: u128, key: &str, named: &[&str]) -> Record {
+    let targets = named.iter().map(|named| on(named, None, &[])).collect();
+    at(n, HERE, &[after], "create", n, creating(key, targets))
+}
+
 #[test]
 fn a_copy_counts_past_the_keys_imports_wait_for_and_takes_one_no_longer_waited_for() {
-    let waits = |key: &str, named: &[&str]| {
-        creating(
-            key,
-            (named.iter()).map(|named| on(named, None, &[])).collect(),
-        )
-    };
     let rest = vec![
-        at(
-            3,
-            HERE,
-            &[2],
-            "create",
-            3,
-            waits("pr-v", &["pr-k.2", "pr-k.3", "pr-k.5"]),
-        ),
+        waits(3, 2, "pr-v", &["pr-k.2", "pr-k.3", "pr-k.5"]),
         make(4, HERE, 3, "pr-k.1"),
         make(5, THERE, 2, "pr-k.1"),
         at(6, HERE, &[4], "dep_remove", 3, by_key("pr-k.3", None)),
         make(7, THERE, 5, "pr-k.1"),
         make(8, THERE, 7, "pr-k.2"),
         make(9, THERE, 8, "pr-k.1"),
-        at(10, HERE, &[6], "create", 10, waits("pr-w", &["pr-k.7"])),
+        waits(10, 6, "pr-w", &["pr-k.7"]),
         make(11, THERE, 9, "pr-k.4"),
         at(12, HERE, &[10], "dep_remove", 10, by_key("pr-k.7", None)),
         at(13, HERE, &[12], "dep_remove", 3, by_key("pr-k.5", None)),
@@ -146,8 +132,7 @@ fn a_copy_counts_past_the_keys_imports_wait_for_and_takes_one_no_longer_waited_f
         make(15, THERE, 14, "pr-k.1"),
         make(16, THERE, 15, "pr-k.1"),
     ];
-    let (state, taken) = every_way(&base(), &rest);
-    assert!(taken.in_one_batch);
+    let state = one_batch(&rest);
     assert_eq!(
         renames(&state),
         pairs(&[
@@ -164,10 +149,9 @@ fn a_copy_counts_past_the_keys_imports_wait_for_and_takes_one_no_longer_waited_f
 
 #[test]
 fn a_key_two_imports_wait_for_stays_claimed_until_both_are_taken_back() {
-    let waits = |key: &str| creating(key, vec![on("pr-k.2", None, &[])]);
     let rest = vec![
-        at(3, HERE, &[2], "create", 3, waits("pr-v")),
-        at(4, HERE, &[3], "create", 4, waits("pr-w")),
+        waits(3, 2, "pr-v", &["pr-k.2"]),
+        waits(4, 3, "pr-w", &["pr-k.2"]),
         make(5, HERE, 4, "pr-k.1"),
         make(6, THERE, 2, "pr-k.1"),
         at(7, HERE, &[5], "dep_remove", 3, by_key("pr-k.2", None)),
@@ -182,8 +166,7 @@ fn a_key_two_imports_wait_for_stays_claimed_until_both_are_taken_back() {
         ),
         make(10, THERE, 8, "pr-k.1"),
     ];
-    let (state, taken) = every_way(&base(), &rest);
-    assert!(taken.in_one_batch);
+    let state = one_batch(&rest);
     assert_eq!(
         renames(&state),
         pairs(&[
@@ -202,14 +185,7 @@ fn copies_count_on_past_an_i128_and_carry_as_text() {
     let next = |number: &str| key(&format!("{}{number}", &MOST[..MOST.len() - 3]));
     let waited = next("730");
     let rest = vec![
-        at(
-            3,
-            HERE,
-            &[2],
-            "create",
-            3,
-            creating("pr-v", vec![on(&waited, None, &[])]),
-        ),
+        waits(3, 2, "pr-v", &[&waited]),
         make(4, HERE, 3, &key(BELOW)),
         make(5, HERE, 4, &key(MOST)),
         make(6, HERE, 5, &key(&nines)),
@@ -225,8 +201,7 @@ fn copies_count_on_past_an_i128_and_carry_as_text() {
         at(16, HERE, &[8], "dep_remove", 3, by_key(&waited, None)),
         make(17, THERE, 15, &key(MOST)),
     ];
-    let (state, taken) = every_way(&base(), &rest);
-    assert!(taken.in_one_batch);
+    let state = one_batch(&rest);
     let tens = |zeros: usize, last: &str| key(&format!("1{}{last}", "0".repeat(zeros)));
     let expected = [
         (key(MOST), next("728")),
@@ -243,18 +218,12 @@ fn copies_count_on_past_an_i128_and_carry_as_text() {
 
 #[test]
 fn runs_a_projection_keeps_between_batches_follow_the_imports_taken_back() {
-    let waits = |key: &str, named: &[&str]| {
-        creating(
-            key,
-            (named.iter()).map(|named| on(named, None, &[])).collect(),
-        )
-    };
     let removal = |n: u128, issue: u128, key: &str| {
         at(n, HERE, &[n - 1], "dep_remove", issue, by_key(key, None))
     };
     let waited = ["pr-k.2", "pr-k.3", "pr-k.4", "pr-k.5", "pr-k.6"];
     let rest = vec![
-        at(3, HERE, &[2], "create", 3, waits("pr-v", &waited)),
+        waits(3, 2, "pr-v", &waited),
         make(4, HERE, 3, "pr-k.1"),
         make(5, HERE, 4, "pr-k.1"),
         removal(6, 3, "pr-k.6"),
@@ -264,15 +233,14 @@ fn runs_a_projection_keeps_between_batches_follow_the_imports_taken_back() {
         removal(10, 3, "pr-k.4"),
         make(11, HERE, 10, "pr-k.1"),
         make(12, HERE, 11, "pr-k.1"),
-        at(13, HERE, &[12], "create", 13, waits("pr-w", &["pr-k.09"])),
+        waits(13, 12, "pr-w", &["pr-k.09"]),
         make(14, HERE, 13, "pr-k.9"),
         make(15, HERE, 14, "pr-k.10"),
         make(16, HERE, 15, "pr-k.8"),
         removal(17, 13, "pr-k.09"),
         make(18, HERE, 17, "pr-k.8"),
     ];
-    let (state, taken) = every_way(&base(), &rest);
-    assert_eq!(taken, CHAINED);
+    let state = chained(&rest);
     assert_eq!(
         renames(&state),
         pairs(&[
