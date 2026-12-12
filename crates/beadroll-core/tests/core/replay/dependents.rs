@@ -2,6 +2,7 @@ use beadroll_core::event::Field;
 use beadroll_core::json::{Format, write};
 use beadroll_core::state::{Issue, State};
 use beadroll_test_support::events::{Event, id, state};
+use beadroll_test_support::values::Draws;
 use beadroll_test_support::{Json, json};
 
 struct History {
@@ -372,18 +373,6 @@ fn issues_asked_twice_or_not_at_all_get_the_detail_they_would_alone() {
     }
 }
 
-struct Dice(u64);
-
-impl Dice {
-    fn below(&mut self, n: usize) -> usize {
-        self.0 = self
-            .0
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        ((self.0 >> 33) % n as u64) as usize
-    }
-}
-
 #[test]
 fn random_graphs_agree_with_every_detail_read_on_its_own() {
     const KINDS: [&str; 5] = [
@@ -395,7 +384,7 @@ fn random_graphs_agree_with_every_detail_read_on_its_own() {
     ];
     let mut listed = 0;
     for seed in 0..60_u64 {
-        let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(1));
+        let mut dice = Draws::graph(seed);
         let mut h = History::new();
         let mut n = 2;
         let mut uids = Vec::new();

@@ -1,9 +1,8 @@
-use crate::replay::replay;
 use crate::state::{Rename, State};
 
-use super::super::{Extended, Record, project};
-use super::awaiting::{CHAINED, THERE, asks_making, at, base, by_key, creating, every_way, on};
-use super::hostile::{HERE, journal};
+use super::super::Record;
+use super::awaiting::{CHAINED, THERE, at, base, by_key, checked_asks, creating, every_way, on};
+use super::hostile::HERE;
 
 const MOST: &str = "170141183460469231731687303715884105727";
 const BELOW: &str = "170141183460469231731687303715884105726";
@@ -31,18 +30,8 @@ fn chain(replica: &str, first: u128, after: u128, keys: &[&str]) -> Vec<Record> 
 }
 
 fn asked_of(rest: &[Record]) -> Vec<(String, bool)> {
-    let mut all = base();
-    all.extend_from_slice(rest);
-    let replayed = asks_making(|| replay(journal(&all)).unwrap());
-    let in_one_batch =
-        asks_making(
-            || match project(journal(&base())).unwrap().extend(rest.to_vec()) {
-                Ok(Extended::Applied(extended)) => extended.state().clone(),
-                _ => panic!("a projection takes them in one batch"),
-            },
-        );
-    assert_eq!(replayed, in_one_batch);
-    (replayed.into_iter())
+    checked_asks(rest)
+        .into_iter()
         .map(|ask| (ask.key, ask.claimed))
         .collect()
 }

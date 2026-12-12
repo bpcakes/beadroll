@@ -57,6 +57,12 @@ impl World {
         }
     }
 
+    pub(super) fn init(&mut self) {
+        let mut data = Object::new();
+        data.insert("prefix".into(), Value::from("pr"));
+        self.write(0, "init", None, data);
+    }
+
     pub(super) fn id_of(&self, at: usize) -> String {
         str_of(self.events[at].value.get("id"))
     }
@@ -374,9 +380,7 @@ pub(super) fn load(world: &World, held: &[usize]) -> Journal {
 
 pub(crate) fn history(seed: u64, batches: usize, flawed: HistoryKind) -> Vec<Record> {
     let mut world = World::of(seed, flawed);
-    let mut data = Object::new();
-    data.insert("prefix".into(), Value::from("pr"));
-    world.write(0, "init", None, data);
+    world.init();
     for _ in 0..batches {
         world.next_batch();
     }
@@ -385,50 +389,6 @@ pub(crate) fn history(seed: u64, batches: usize, flawed: HistoryKind) -> Vec<Rec
 }
 
 impl World {
-    pub(super) fn next_batch(&mut self) -> Vec<usize> {
-        loop {
-            let m = self.rng.below(self.machines.len());
-            if m == 0 && self.rng.chance(60) {
-                let before = self.events.len();
-                for _ in 0..1 + self.rng.below(3) {
-                    if self.chained && self.rng.chance(10) {
-                        self.chain_flaw(0);
-                    } else {
-                        self.act(0);
-                    }
-                }
-                return (before..self.events.len()).collect();
-            }
-            if m == 0 {
-                return self.sync(0);
-            }
-            if self.flawed && m == 3 && !self.rng.chance(20) {
-                continue;
-            }
-            if m == 4 && !self.rng.chance(5) {
-                continue;
-            }
-            if self.rng.chance(10) {
-                self.race();
-                continue;
-            }
-            self.pays(m);
-            if self.rng.chance(70) {
-                self.sync(m);
-            }
-            for _ in 0..1 + self.rng.below(3) {
-                if self.chained && self.rng.chance(6) {
-                    self.chain_flaw(m);
-                } else if self.flawed && self.rng.chance(15) {
-                    self.flaw(m);
-                } else {
-                    self.act(m);
-                }
-            }
-            self.sync(m);
-        }
-    }
-
     pub(super) fn takes_over(&self, batch: &[usize]) -> bool {
         (batch.iter()).any(|at| {
             let data = self.events[*at].value.get("data");

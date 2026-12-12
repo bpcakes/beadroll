@@ -4,7 +4,7 @@ use beadroll_core::json::{Format, Object, write};
 use beadroll_core::query::Alternative;
 use beadroll_core::replay::replay;
 use beadroll_core::state::{Issue, State};
-use beadroll_test_support::events::journal;
+use beadroll_test_support::events::{Event, journal, ordered_id};
 use beadroll_test_support::{Json, json};
 
 pub(crate) const MISSING: &str = "6f2c1b9a-3d4e-4f50-8a61-7b8c9d0e1f2a";
@@ -42,31 +42,39 @@ impl Fixture {
         data: Json,
     ) -> String {
         self.counter += 1;
-        let n = u64::try_from(self.counter).expect("a small event number");
-        let eid = beadroll_test_support::events::id_at(1_790_000_000_000 + n, n);
-        let deps = Json::Array(deps.iter().map(|d| Json::from(*d)).collect());
-        self.events.push(json!({
-            "v": 1,
-            "id": (eid.as_str()),
-            "replica": replica,
-            "deps": deps,
-            "actor": {"agent": "codex", "thread": (format!("{replica}-thread"))},
-            "op": op,
-            "issue": (issue.unwrap_or(&eid)),
-            "data": data
-        }));
+        let eid = ordered_id(self.counter);
+        let event = Event::new(&eid, op)
+            .replica(replica)
+            .deps(deps)
+            .actor(json!({"agent": "codex", "thread": (format!("{replica}-thread"))}))
+            .issue(issue.unwrap_or(&eid))
+            .data(data);
+        self.events.push(event.json());
         eid
     }
 
+    pub(crate) fn seed(&mut self, op: &str, issue: Option<&str>, data: Json) -> String {
+        self.event(op, issue, "seed", &[&self.last()], data)
+    }
+
     pub(crate) fn create(&mut self, key: &str) -> String {
-        let last = self.last();
-        self.event(
+        self.seed(
             "create",
             None,
-            "seed",
-            &[&last],
             json!({"key": key, "fields": {"title": key}}),
         )
+    }
+
+    pub(crate) fn link(&mut self, from: &str, to: &str, kind: &str) {
+        self.seed("dep_add", Some(from), json!({"to": to, "type": kind}));
+    }
+
+    pub(crate) fn adopt(&mut self, child: &str, parent: &str) {
+        self.link(child, parent, "parent-child");
+    }
+
+    pub(crate) fn wait(&mut self, issue: &str, prerequisite: &str) {
+        self.link(issue, prerequisite, "blocks");
     }
 
     pub(crate) fn last(&self) -> String {

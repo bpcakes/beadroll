@@ -1,72 +1,17 @@
+use beadroll_test_support::readiness::Shape;
+
 use crate::query::ReadyScope;
 use crate::state::State;
 
 use super::super::Work;
 use super::{History, grows_linearly, key};
 
-const WIDTH: usize = 4;
-
-const GATED_ROWS: usize = 16;
-
-const GATES: usize = GATED_ROWS * WIDTH;
-
-#[derive(Clone, Copy, Debug)]
-enum Shape {
-    ChainHeld,
-    ChainFree,
-    LatticeHeld,
-    LatticeGated,
-}
-
-impl Shape {
-    const ALL: [Shape; 4] = [
-        Shape::ChainHeld,
-        Shape::ChainFree,
-        Shape::LatticeHeld,
-        Shape::LatticeGated,
-    ];
-
-    fn linked(self, n: usize) -> Vec<(String, &'static str)> {
-        match self {
-            Shape::ChainHeld if n == 2 => vec![(key(1), "blocks")],
-            Shape::ChainHeld | Shape::ChainFree if n > 2 => vec![(key(n - 1), "parent-child")],
-            Shape::ChainHeld | Shape::ChainFree => Vec::new(),
-            Shape::LatticeHeld if n == 1 => Vec::new(),
-            Shape::LatticeHeld => {
-                let (row, column) = ((n - 2) / WIDTH, (n - 2) % WIDTH);
-                if row == 0 {
-                    return vec![(key(1), "blocks")];
-                }
-                let above = |column: usize| key(2 + (row - 1) * WIDTH + column % WIDTH);
-                vec![
-                    (above(column), "parent-child"),
-                    (above(column + 1), "parent-child"),
-                ]
-            }
-            Shape::LatticeGated if n <= GATES => Vec::new(),
-            Shape::LatticeGated => {
-                let (row, column) = ((n - GATES - 1) / WIDTH, (n - GATES - 1) % WIDTH);
-                let mut linked = Vec::new();
-                if row < GATED_ROWS {
-                    linked.push((key(n - GATES), "blocks"));
-                }
-                if row > 0 {
-                    let above = |column: usize| key(GATES + 1 + (row - 1) * WIDTH + column % WIDTH);
-                    linked.push((above(column), "parent-child"));
-                    linked.push((above(column + 1), "parent-child"));
-                }
-                linked
-            }
-        }
+fn state(shape: Shape, issues: usize) -> State {
+    let mut history = History::new();
+    for n in 1..=issues {
+        history.create(&key(n), &shape.linked(n), &[]);
     }
-
-    fn state(self, issues: usize) -> State {
-        let mut history = History::new();
-        for n in 1..=issues {
-            history.create(&key(n), &self.linked(n), &[]);
-        }
-        history.state()
-    }
+    history.state()
 }
 
 #[test]
@@ -75,7 +20,7 @@ fn judging_readiness_reads_each_edge_a_bounded_number_of_times() {
         grows_linearly(
             &format!("readiness of every issue of {shape:?}"),
             &[Work::Edge],
-            |issues| shape.state(issues),
+            |issues| state(shape, issues),
             |state| {
                 let readiness = state.readiness();
                 let held = state.issues().filter(|issue| readiness.is_blocked(issue));
@@ -85,7 +30,7 @@ fn judging_readiness_reads_each_edge_a_bounded_number_of_times() {
         grows_linearly(
             &format!("the ready issues of {shape:?}"),
             &[Work::Edge],
-            |issues| shape.state(issues),
+            |issues| state(shape, issues),
             |state| drop(state.ready(ReadyScope::All)),
         );
     }
@@ -136,7 +81,7 @@ fn listing_the_blockers_of_every_held_issue_reads_each_edge_a_bounded_number_of_
         grows_linearly(
             &format!("the blockers of every issue of {shape:?}"),
             &[Work::Edge],
-            |issues| shape.state(issues),
+            |issues| state(shape, issues),
             |state| {
                 let lists = state.blocker_lists();
                 let held = state.issues().filter(|issue| !lists.of(issue).is_empty());
@@ -152,7 +97,7 @@ fn the_details_of_every_issue_judge_readiness_reading_each_edge_a_bounded_number
         grows_linearly(
             &format!("the detail of every issue of {shape:?}, made together"),
             &[Work::Edge],
-            |issues| shape.state(issues),
+            |issues| state(shape, issues),
             |state| {
                 let details = state.details_of(state.issues());
                 for issue in state.issues() {
@@ -179,7 +124,7 @@ fn scoped_blocker_lists_share_ancestor_walks_and_skip_unrelated_edges() {
     grows_linearly(
         "inherited blocker shared by a batch of descendants",
         &[Work::Edge],
-        |issues| Shape::ChainHeld.state(issues),
+        |issues| state(Shape::ChainHeld, issues),
         |state| {
             let targets: Vec<_> = state.issues().skip(1).step_by(2).collect();
             let lists = state.blocker_lists_for(&targets);
@@ -189,7 +134,7 @@ fn scoped_blocker_lists_share_ancestor_walks_and_skip_unrelated_edges() {
         },
     );
     let edge_reads = |size| {
-        let state = Shape::ChainHeld.state(size);
+        let state = state(Shape::ChainHeld, size);
         let targets: Vec<_> = state.issues().take(6).collect();
         super::super::counted(|| {
             let lists = state.blocker_lists_for(&targets);

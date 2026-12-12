@@ -9,7 +9,6 @@ use super::{
     read_back, read_in, records, same, shown, whole,
 };
 use crate::journal::JournalOrder;
-use crate::json::{Object, Value};
 use crate::projection::tests::HistoryKind;
 use crate::projection::tests::edges::AnswerCoverage;
 use crate::replay::replay;
@@ -61,9 +60,7 @@ pub(super) fn differential(seeds: impl IntoIterator<Item = u64>, flawed: History
     };
     for seed in seeds {
         let mut world = World::of(20_261_012 + seed, flawed);
-        let mut data = Object::new();
-        data.insert("prefix".into(), Value::from("pr"));
-        world.write(0, "init", None, data);
+        world.init();
         let mut held: Vec<usize> = vec![0];
         let first = project(load(&world, &held)).unwrap();
         let mut tracks = WriteBack::EVERY.map(|back| (first.clone(), TextFile::new(), back, None));

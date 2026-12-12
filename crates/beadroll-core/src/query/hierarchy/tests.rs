@@ -1,96 +1,12 @@
 use std::collections::HashSet;
 
-use crate::journal::Journal;
-use crate::replay::replay;
-use crate::state::State;
+use crate::query::fixture::Builder;
 
 use super::{NodeMarker, TreePosition, TreeScope};
 
-struct Builder {
-    seq: u64,
-    deps: Vec<String>,
-    lines: Vec<String>,
-}
-
-impl Builder {
-    fn new() -> Builder {
-        let mut b = Builder {
-            seq: 1,
-            deps: Vec::new(),
-            lines: Vec::new(),
-        };
-        b.push("init", None, r#"{"prefix":"hx"}"#);
-        b
-    }
-
-    fn next_id(&mut self) -> String {
-        let n = self.seq;
-        self.seq += 1;
-        format!("0191{:04x}-0000-7000-8000-{:012x}", n % 0x1_0000, n)
-    }
-
-    fn push(&mut self, op: &str, issue: Option<&str>, data: &str) -> String {
-        let id = self.next_id();
-        let deps: Vec<String> = self.deps.iter().map(|d| format!("\"{d}\"")).collect();
-        let issue_field = match issue {
-            Some(uid) => format!("\"{uid}\""),
-            None if op == "create" => format!("\"{id}\""),
-            None => "null".to_owned(),
-        };
-        let line = format!(
-            r#"{{"v":1,"id":"{id}","replica":"a1b2c3d4","deps":[{deps}],"actor":{{"agent":"test"}},"op":"{op}","issue":{issue_field},"data":{data}}}"#,
-            deps = deps.join(",")
-        );
-        self.lines.push(line);
-        self.deps = vec![id.clone()];
-        id
-    }
-
-    fn create(&mut self, key: &str, kind: &str, prio: i64) -> String {
-        let data = format!(
-            r#"{{"key":"{key}","fields":{{"title":"{key}","issue_type":"{kind}","priority":{prio},"status":"open"}}}}"#
-        );
-        self.push("create", None, &data)
-    }
-
-    fn parent(&mut self, child: &str, parent: &str) {
-        let data = format!(r#"{{"to":"{parent}","type":"parent-child"}}"#);
-        self.push("dep_add", Some(child), &data);
-    }
-
-    fn blocks(&mut self, waiter: &str, blocker: &str) {
-        let data = format!(r#"{{"to":"{blocker}","type":"blocks"}}"#);
-        self.push("dep_add", Some(waiter), &data);
-    }
-
-    fn close(&mut self, uid: &str) {
-        self.push("close", Some(uid), "{}");
-    }
-
-    fn claim(&mut self, uid: &str, owner: &str) {
-        let id = self.next_id();
-        let deps: Vec<String> = self.deps.iter().map(|d| format!("\"{d}\"")).collect();
-        let line = format!(
-            r#"{{"v":1,"id":"{id}","replica":"a1b2c3d4","deps":[{deps}],"actor":{{"name":"{owner}"}},"op":"claim","issue":"{uid}","data":{{}}}}"#,
-            deps = deps.join(",")
-        );
-        self.lines.push(line);
-        self.deps = vec![id];
-    }
-
-    fn build(self) -> State {
-        let raw = format!("{}\n", self.lines.join("\n"));
-        let mut journal = Journal::new();
-        journal.add_segment(raw.as_bytes(), "a1b2c3d4", "test");
-        let invalid = journal.settled_view().invalid();
-        assert!(invalid.is_empty(), "{invalid:?}");
-        replay(journal).expect("state replays")
-    }
-}
-
 #[test]
 fn hierarchy_tree_handles_cycles_shared_subtrees_and_depth_reexpansion() {
-    let mut b = Builder::new();
+    let mut b = Builder::new("hx");
     let root_a = b.create("hx-a", "epic", 0);
     let mid = b.create("hx-mid", "task", 1);
     let shared_branch = b.create("hx-sh", "task", 1);
@@ -153,7 +69,7 @@ fn hierarchy_tree_handles_cycles_shared_subtrees_and_depth_reexpansion() {
 
 #[test]
 fn hierarchy_tree_progress_is_exact_on_two_wide_diamond_ladder() {
-    let mut b = Builder::new();
+    let mut b = Builder::new("hx");
     let layers = 24usize;
     let mut nodes = Vec::new();
     for layer in 0..layers {
@@ -189,7 +105,7 @@ fn hierarchy_tree_progress_is_exact_on_two_wide_diamond_ladder() {
 
 #[test]
 fn issue_neighborhood_and_contested_descendants_cover_all_related_issues() {
-    let mut b = Builder::new();
+    let mut b = Builder::new("hx");
     let epic = b.create("hx-ep", "epic", 0);
     let gate = b.create("hx-gate", "task", 1);
     let done_pred = b.create("hx-done-p", "task", 1);
@@ -232,7 +148,7 @@ fn issue_neighborhood_and_contested_descendants_cover_all_related_issues() {
     assert!(contested_for_both.is_empty());
 
     let chore = {
-        let mut b2 = Builder::new();
+        let mut b2 = Builder::new("hx");
         let t = b2.create("hx-t", "task", 1);
         let e = b2.create("hx-e", "epic", 1);
         let c = b2.create("hx-c", "chore", 1);
@@ -258,7 +174,7 @@ fn primary_progress(tree: &super::HierarchyTree<'_>, key: &str) -> (usize, usize
 
 #[test]
 fn hierarchy_tree_reuses_shared_sole_child_progress_across_roots_at_depth_zero() {
-    let mut b = Builder::new();
+    let mut b = Builder::new("hx");
     let shared = b.create("hx-shared", "task", 1);
     let mut prev = shared.clone();
     let mut chain = Vec::new();
@@ -287,7 +203,7 @@ fn hierarchy_tree_reuses_shared_sole_child_progress_across_roots_at_depth_zero()
 
 #[test]
 fn hierarchy_tree_progress_matches_diamond_chains_side_leaves_and_cross_edges() {
-    let mut b = Builder::new();
+    let mut b = Builder::new("hx");
     let d0 = b.create("hx-d0", "task", 1);
     let l0 = b.create("hx-l0", "task", 1);
     let r0 = b.create("hx-r0", "task", 1);
@@ -323,7 +239,7 @@ fn hierarchy_tree_progress_matches_diamond_chains_side_leaves_and_cross_edges() 
         assert_eq!(primary_progress(&tree, key), expected, "{key}");
     }
 
-    let mut b2 = Builder::new();
+    let mut b2 = Builder::new("hx");
     let u0 = b2.create("hx-u0", "epic", 1);
     let s0 = b2.create("hx-s0", "task", 1);
     let u1 = b2.create("hx-u1", "task", 1);
@@ -365,7 +281,7 @@ fn hierarchy_tree_progress_matches_diamond_chains_side_leaves_and_cross_edges() 
         assert_eq!(primary_progress(&tree2, key), expected, "{key}");
     }
 
-    let mut b3 = Builder::new();
+    let mut b3 = Builder::new("hx");
     let top = b3.create("hx-top", "epic", 1);
     let side = b3.create("hx-side", "task", 1);
     let hub = b3.create("hx-hub", "task", 1);
@@ -391,7 +307,7 @@ fn hierarchy_tree_progress_matches_diamond_chains_side_leaves_and_cross_edges() 
 
 #[test]
 fn hierarchy_tree_connected_cycles_pick_source_scc_and_independent_cycles_keep_progress() {
-    let mut b = Builder::new();
+    let mut b = Builder::new("hx");
     let ca = b.create("hx-a", "task", 2);
     let cb = b.create("hx-b", "task", 2);
     let cc = b.create("hx-c", "task", 0);
@@ -407,7 +323,7 @@ fn hierarchy_tree_connected_cycles_pick_source_scc_and_independent_cycles_keep_p
     assert_eq!(roots.len(), 1, "{roots:?}");
     assert!(matches!(roots[0], "hx-a" | "hx-b"), "{roots:?}");
 
-    let mut b2 = Builder::new();
+    let mut b2 = Builder::new("hx");
     let a1 = b2.create("hx-a1", "task", 1);
     let a2 = b2.create("hx-a2", "task", 1);
     let leaf1 = b2.create("hx-l1", "task", 2);

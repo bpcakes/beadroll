@@ -2,6 +2,8 @@ mod blockers;
 mod close_impact;
 mod cycles;
 mod dag;
+#[cfg(test)]
+mod fixture;
 mod hierarchy;
 mod leverage;
 mod loops;

@@ -4,32 +4,13 @@ use beadroll_core::event::{DONE, Field};
 use beadroll_core::id::EventId;
 use beadroll_core::query::{ReadyScope, sort_for_listing};
 use beadroll_core::state::{Issue, State};
+use beadroll_test_support::values::Draws;
 use beadroll_test_support::{Json, json};
 
 use super::properties::fixture::{Fixture, fields, issue};
 
-fn link(f: &mut Fixture, from: &str, to: &str, kind: &str) {
-    let last = f.last();
-    f.event(
-        "dep_add",
-        Some(from),
-        "seed",
-        &[&last],
-        json!({"to": to, "type": kind}),
-    );
-}
-
-fn adopt(f: &mut Fixture, child: &str, parent: &str) {
-    link(f, child, parent, "parent-child");
-}
-
-fn wait(f: &mut Fixture, issue: &str, prerequisite: &str) {
-    link(f, issue, prerequisite, "blocks");
-}
-
 fn apply(f: &mut Fixture, op: &str, uid: &str, data: Json) {
-    let last = f.last();
-    f.event(op, Some(uid), "seed", &[&last], data);
+    f.seed(op, Some(uid), data);
 }
 
 fn status(f: &mut Fixture, uid: &str, status: &str) {
@@ -37,12 +18,9 @@ fn status(f: &mut Fixture, uid: &str, status: &str) {
 }
 
 fn epic(f: &mut Fixture, key: &str) -> String {
-    let last = f.last();
-    f.event(
+    f.seed(
         "create",
         None,
-        "seed",
-        &[&last],
         json!({"key": key, "fields": {"title": key, "issue_type": "epic"}}),
     )
 }
@@ -138,7 +116,7 @@ fn chain(f: &mut Fixture, depth: usize) -> Vec<String> {
     let mut chain = vec![f.create("au-0")];
     for level in 1..depth {
         let child = f.create(&format!("au-{level}"));
-        adopt(f, &child, &chain[level - 1]);
+        f.adopt(&child, &chain[level - 1]);
         chain.push(child);
     }
     chain
@@ -150,7 +128,7 @@ fn a_chain_is_held_by_its_roots_prerequisite_until_a_done_ancestor_cuts_it_off()
     let gate = f.issue.clone();
     let chain = chain(&mut f, 2_000);
     assert!(agree(&f.state()).is_empty());
-    wait(&mut f, &chain[0], &gate);
+    f.wait(&chain[0], &gate);
     let st = f.state();
     let held = agree(&st);
     assert_eq!(held.len(), 2_000, "every issue of the chain, not the gate");
@@ -180,7 +158,7 @@ fn a_chain_far_deeper_than_a_thread_stack_takes_is_judged_without_recursion() {
     let mut f = Fixture::new();
     let gate = f.issue.clone();
     let chain = chain(&mut f, 20_000);
-    wait(&mut f, &chain[0], &gate);
+    f.wait(&chain[0], &gate);
     let st = f.state();
     let readiness = st.readiness();
     assert_eq!(
@@ -215,11 +193,11 @@ fn distinct_blockers_gather_down_a_lattice_and_each_issue_lists_every_one_above_
         for column in 0..3 {
             let issue = f.create(&format!("au-{row}-{column}"));
             let gate = f.create(&format!("au-gate-{row}-{column}"));
-            wait(&mut f, &issue, &gate);
+            f.wait(&issue, &gate);
             if let Some(above) = rows.last() {
                 let (left, right) = (above[column].clone(), above[(column + 1) % 3].clone());
-                adopt(&mut f, &issue, &left);
-                adopt(&mut f, &issue, &right);
+                f.adopt(&issue, &left);
+                f.adopt(&issue, &right);
             }
             made.push(issue);
         }
@@ -249,14 +227,14 @@ fn second_and_shared_parents_hold_through_whichever_of_them_is_held() {
     let free = f.create("au-free-parent");
     let held = f.create("au-held-parent");
     let child = f.create("au-child");
-    adopt(&mut f, &child, &free);
-    adopt(&mut f, &child, &held);
+    f.adopt(&child, &free);
+    f.adopt(&child, &held);
     let grandchild = f.create("au-grandchild");
-    adopt(&mut f, &grandchild, &child);
+    f.adopt(&grandchild, &child);
     let sibling = f.create("au-sibling");
-    adopt(&mut f, &sibling, &held);
+    f.adopt(&sibling, &held);
     assert!(agree(&f.state()).is_empty());
-    wait(&mut f, &held, &gate);
+    f.wait(&held, &gate);
     assert_eq!(
         agree(&f.state()),
         ["au-held-parent", "au-child", "au-grandchild", "au-sibling"]
@@ -279,23 +257,23 @@ fn a_merged_parent_cycle_ends_where_it_leads_back_and_a_self_parent_holds_nothin
     let m = f.create("au-m");
     let n = f.create("au-n");
     let z = f.create("au-z");
-    adopt(&mut f, &m, &k);
-    adopt(&mut f, &n, &m);
-    adopt(&mut f, &k, &n);
-    adopt(&mut f, &z, &n);
+    f.adopt(&m, &k);
+    f.adopt(&n, &m);
+    f.adopt(&k, &n);
+    f.adopt(&z, &n);
     assert!(agree(&f.state()).is_empty());
-    wait(&mut f, &m, &gate);
+    f.wait(&m, &gate);
     assert_eq!(agree(&f.state()), ["au-k", "au-m", "au-n", "au-z"]);
     apply(&mut f, "close", &n, json!({}));
     assert_eq!(agree(&f.state()), ["au-m", "au-n"]);
     apply(&mut f, "close", &m, json!({}));
     assert_eq!(agree(&f.state()), ["au-m"], "held by its own prerequisite");
     let own = f.create("au-own");
-    adopt(&mut f, &own, &own);
+    f.adopt(&own, &own);
     let beneath = f.create("au-beneath-own");
-    adopt(&mut f, &beneath, &own);
+    f.adopt(&beneath, &own);
     assert_eq!(agree(&f.state()), ["au-m"]);
-    wait(&mut f, &own, &gate);
+    f.wait(&own, &gate);
     assert_eq!(agree(&f.state()), ["au-m", "au-own", "au-beneath-own"]);
 }
 
@@ -322,19 +300,19 @@ fn done_and_disputed_statuses_count_as_the_lists_count_them() {
         ("disputed", &disputed),
     ] {
         let issue = f.create(&format!("au-waits-{name}"));
-        wait(&mut f, &issue, target);
+        f.wait(&issue, target);
         waiting.push(issue);
     }
     let done_parent = f.create("au-done-parent");
-    wait(&mut f, &done_parent, &gate);
+    f.wait(&done_parent, &gate);
     apply(&mut f, "close", &done_parent, json!({}));
     let under_done = f.create("au-under-done");
-    adopt(&mut f, &under_done, &done_parent);
+    f.adopt(&under_done, &done_parent);
     let disputed_parent = f.create("au-disputed-parent");
-    wait(&mut f, &disputed_parent, &gate);
+    f.wait(&disputed_parent, &gate);
     dispute(&mut f, &disputed_parent, "parent");
     let under_disputed = f.create("au-under-disputed");
-    adopt(&mut f, &under_disputed, &disputed_parent);
+    f.adopt(&under_disputed, &disputed_parent);
     let st = f.state();
     assert_eq!(issue(&st, &deferred).status(), "deferred");
     assert_eq!(issue(&st, &started).status(), "in_progress");
@@ -361,16 +339,16 @@ fn only_an_epic_waits_for_its_children_and_nothing_inherits_that_wait() {
     let mut f = Fixture::new();
     let epic_ = epic(&mut f, "au-epic");
     let child = f.create("au-child");
-    adopt(&mut f, &child, &epic_);
+    f.adopt(&child, &epic_);
     let grandchild = f.create("au-grandchild");
-    adopt(&mut f, &grandchild, &child);
+    f.adopt(&grandchild, &child);
     let plain = f.create("au-plain");
     let under_plain = f.create("au-under-plain");
-    adopt(&mut f, &under_plain, &plain);
+    f.adopt(&under_plain, &plain);
     let nested = epic(&mut f, "au-nested-epic");
-    adopt(&mut f, &nested, &epic_);
+    f.adopt(&nested, &epic_);
     let under_nested = f.create("au-under-nested");
-    adopt(&mut f, &under_nested, &nested);
+    f.adopt(&under_nested, &nested);
     assert_eq!(agree(&f.state()), ["au-epic", "au-nested-epic"]);
     apply(&mut f, "close", &child, json!({}));
     assert_eq!(agree(&f.state()), ["au-epic", "au-nested-epic"]);
@@ -392,16 +370,16 @@ fn claims_and_a_scope_restrict_what_is_listed_and_never_what_holds() {
     let gate = f.issue.clone();
     let root = f.create("au-root");
     let inside = f.create("au-inside");
-    adopt(&mut f, &inside, &root);
+    f.adopt(&inside, &root);
     let deeper = f.create("au-deeper");
-    adopt(&mut f, &deeper, &inside);
+    f.adopt(&deeper, &inside);
     let urgent = f.create("au-urgent");
-    adopt(&mut f, &urgent, &root);
+    f.adopt(&urgent, &root);
     apply(&mut f, "set", &urgent, fields(Field::Priority, json!(0)));
     let outsider = f.create("au-outsider");
     let twice = f.create("au-twice");
-    adopt(&mut f, &twice, &root);
-    adopt(&mut f, &twice, &outsider);
+    f.adopt(&twice, &root);
+    f.adopt(&twice, &outsider);
     let st = f.state();
     assert!(agree(&st).is_empty());
     assert_eq!(
@@ -409,8 +387,8 @@ fn claims_and_a_scope_restrict_what_is_listed_and_never_what_holds() {
         ["au-urgent", "au-inside", "au-deeper", "au-twice"],
         "priority first, then creation, the root never among them"
     );
-    wait(&mut f, &inside, &gate);
-    wait(&mut f, &outsider, &gate);
+    f.wait(&inside, &gate);
+    f.wait(&outsider, &gate);
     apply(
         &mut f,
         "claim",
@@ -444,23 +422,11 @@ fn claims_and_a_scope_restrict_what_is_listed_and_never_what_holds() {
     assert_eq!(agree_beneath(&st, &inside), ["au-deeper"]);
 }
 
-struct Dice(u64);
-
-impl Dice {
-    fn below(&mut self, n: usize) -> usize {
-        self.0 = self
-            .0
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        ((self.0 >> 33) as usize) % n
-    }
-}
-
 #[test]
 fn random_graphs_agree_with_the_blocker_lists() {
     let mut ever_held = 0;
     for seed in 0..80_u64 {
-        let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(1));
+        let mut dice = Draws::graph(seed);
         let mut f = Fixture::new();
         let mut uids = vec![f.issue.clone()];
         for n in 1..30 {
@@ -471,15 +437,15 @@ fn random_graphs_agree_with_the_blocker_lists() {
                 f.create(&key)
             });
         }
-        let pick = |dice: &mut Dice, uids: &[String]| uids[dice.below(uids.len())].clone();
+        let pick = |dice: &mut Draws, uids: &[String]| uids[dice.below(uids.len())].clone();
         for from in uids.clone() {
             for _ in 0..dice.below(3) {
                 let to = pick(&mut dice, &uids);
-                adopt(&mut f, &from, &to);
+                f.adopt(&from, &to);
             }
             if dice.below(3) == 0 {
                 let to = pick(&mut dice, &uids);
-                wait(&mut f, &from, &to);
+                f.wait(&from, &to);
             }
         }
         for (n, uid_) in uids.clone().iter().enumerate() {
@@ -513,20 +479,9 @@ fn second_parent_blockers_hold_child() {
     let first = f.create("au-free-parent");
     let second = f.create("au-blocked-parent");
     let gate = f.create("au-gate");
-    for (from, to, kind) in [
-        (&uid, &first, "parent-child"),
-        (&uid, &second, "parent-child"),
-        (&second, &gate, "blocks"),
-    ] {
-        let last = f.last();
-        f.event(
-            "dep_add",
-            Some(from),
-            "seed",
-            &[&last],
-            json!({"to": (to.as_str()), "type": kind}),
-        );
-    }
+    f.adopt(&uid, &first);
+    f.adopt(&uid, &second);
+    f.wait(&second, &gate);
     let st = f.state();
     let blockers: Vec<&str> = st
         .open_blockers(issue(&st, &uid))

@@ -32,7 +32,7 @@ mod workspace_isolation {
     use beadroll_test_support::{Json, json};
 
     fn audit_events() -> (Vec<Json>, String) {
-        let id = |n: u64| beadroll_test_support::events::id_at(1_790_000_000_000 + n, n);
+        use beadroll_test_support::events::ordered_id as id;
         let actor = json!({"agent": "codex", "thread": "seed-thread"});
         let init = Event::new(&id(1), "init")
             .replica("00005eed")

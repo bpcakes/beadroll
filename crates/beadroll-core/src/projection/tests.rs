@@ -1,4 +1,5 @@
 pub(crate) mod awaiting;
+mod batches;
 mod causes;
 mod chained;
 mod compacted;

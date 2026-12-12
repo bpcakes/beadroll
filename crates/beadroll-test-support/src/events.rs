@@ -30,6 +30,13 @@ pub fn id(n: u64) -> String {
     id_at(1_762_400_000_000, n)
 }
 
+pub fn ordered_id(n: impl TryInto<u64>) -> String {
+    let Ok(n) = n.try_into() else {
+        panic!("a small event number");
+    };
+    id_at(1_790_000_000_000 + n, n)
+}
+
 pub fn id_now(offset: u128) -> String {
     let millis = SystemTime::now()
         .duration_since(UNIX_EPOCH)

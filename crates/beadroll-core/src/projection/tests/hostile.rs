@@ -7,10 +7,7 @@ use crate::json::{Object, Value};
 
 pub(super) const HERE: &str = "0000aa01";
 
-pub(super) fn id(n: u128) -> String {
-    let n = u64::try_from(n).expect("a small event number");
-    beadroll_test_support::events::id_at(1_790_000_000_000 + n, n)
-}
+pub(super) use beadroll_test_support::events::ordered_id as id;
 
 pub(crate) fn event(
     n: u128,

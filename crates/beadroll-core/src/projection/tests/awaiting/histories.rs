@@ -1,10 +1,6 @@
-use super::super::super::{Extended, project};
-use super::super::{
-    MACHINES, TextFile, World, WriteBack, answers_alike, equal, load, read_back, read_in, records,
-    same, whole,
-};
+use super::super::batches::Schedule;
+use super::super::{World, load};
 use super::{by_key, creating, edges, fnv, on, rendered};
-use crate::projection::Appended;
 
 use crate::id::EventId;
 use crate::json::{Object, Value};
@@ -93,29 +89,6 @@ fn act(world: &mut World, m: usize) {
     world.write(m, op, Some(issue), data);
 }
 
-fn next_batch(world: &mut World) -> Vec<usize> {
-    loop {
-        let m = world.rng.below(MACHINES.len());
-        if m == 0 && world.rng.chance(60) {
-            let before = world.events.len();
-            for _ in 0..1 + world.rng.below(3) {
-                act(world, 0);
-            }
-            return (before..world.events.len()).collect();
-        }
-        if m == 0 {
-            return world.sync(0);
-        }
-        if world.rng.chance(70) {
-            world.sync(m);
-        }
-        for _ in 0..1 + world.rng.below(3) {
-            act(world, m);
-        }
-        world.sync(m);
-    }
-}
-
 #[derive(Debug, Default)]
 struct Exercised {
     waited: usize,
@@ -182,50 +155,17 @@ fn histories_heavy_in_imports_that_wait_agree_every_way_and_with_replay_before_t
     let mut answers = Vec::new();
     for seed in 0..30 {
         let mut answered = edges::START;
-        let mut world = World::new(20_261_015 + seed);
-        let mut data = Object::new();
-        data.insert("prefix".into(), Value::from("pr"));
-        world.write(0, "init", None, data);
-        let mut held: Vec<usize> = vec![0];
-        let first = project(load(&world, &held)).unwrap();
-        let mut tracks = WriteBack::EVERY.map(|back| (first.clone(), TextFile::new(), back));
-        for n in 0..50 {
-            let batch = next_batch(&mut world);
-            let reading_back = world.rng.chance(50);
-            held.extend(&batch);
-            let full = project(load(&world, &held)).unwrap();
-            let replayed = replay(load(&world, &held)).unwrap();
-            assert!(same(full.state(), &replayed) && answers_alike(&full, &replayed));
-            answered = edges::fold(
-                answered,
-                full.state(),
-                if n == 49 {
+        const BATCHES: usize = 50;
+        let (world, applied) =
+            Schedule::AWAITING.project_batches(20_261_015 + seed, BATCHES, act, |n, state| {
+                let coverage = if n + 1 == BATCHES {
                     AnswerCoverage::EveryWay
                 } else {
                     AnswerCoverage::Direct
-                },
-            );
-            let records = Appended::from(records(&world, &batch));
-            tracks = tracks.map(|(mut projection, mut file, back)| {
-                if reading_back {
-                    projection = read_back(&projection, &mut file, back);
-                }
-                let about = projection.about(&records);
-                read_in(projection.state_mut(), &file, Some(about));
-                let projection = match projection.extend(records.clone()).unwrap() {
-                    Extended::Applied(extended) => {
-                        assert!(
-                            equal(&whole(&extended, &file), &full),
-                            "seed {seed}, {back:?}"
-                        );
-                        exercised.applied += usize::from(back == WriteBack::Encoded);
-                        *extended
-                    }
-                    Extended::Replay => full.clone(),
                 };
-                (projection, file, back)
+                answered = edges::fold(answered, state, coverage);
             });
-        }
+        exercised.applied += applied;
         let everything: Vec<usize> = (0..world.events.len()).collect();
         let state = replay(load(&world, &everything)).unwrap();
         exercised.asks();

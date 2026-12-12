@@ -8,7 +8,7 @@ use beadroll_core::json::{Object, Value};
 use beadroll_core::projection::{ContentSum, TextsGeneration};
 use beadroll_core::replay::replay;
 use beadroll_core::state::{Issue, State};
-use beadroll_test_support::events::{Event, writer_id};
+use beadroll_test_support::events::{Event, ordered_id as id, writer_id};
 
 use super::file::{Held, Made};
 use super::{file, grown, kept, projection, projection_path, read_texts, resummed, same};
@@ -38,11 +38,6 @@ fn failing(home: &Path, build: Option<&str>, failpoints: Option<&str>) -> Worksp
     .unwrap();
     std::fs::create_dir_all(ws.events_dir.join(HERE)).unwrap();
     ws
-}
-
-fn id(n: u128) -> String {
-    let n = u64::try_from(n).expect("a small event number");
-    beadroll_test_support::events::id_at(1_790_000_000_000 + n, n)
 }
 
 fn event(n: u128, deps: &[u128], op: &str, issue: u128, data: Object) -> Value {

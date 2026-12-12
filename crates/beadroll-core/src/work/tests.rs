@@ -5,12 +5,15 @@ mod finished;
 mod import;
 mod renamed;
 
+use beadroll_test_support::readiness::key;
+
 use super::{Work, counted};
 use crate::journal::{Journal, JournalOrder};
 use crate::json::{Object, Value};
 use crate::projection::{Extended, Projection, Record, project};
 use crate::replay::replay;
 use crate::state::State;
+use crate::testing::{dependencies, imported};
 
 const SMALL: usize = 250;
 
@@ -40,15 +43,9 @@ fn grows_linearly<T>(
     }
 }
 
-fn id(n: u64) -> String {
-    beadroll_test_support::events::id_at(1_790_000_000_000 + n, n)
-}
+use beadroll_test_support::events::ordered_id as id;
 
 const MACHINE: &str = "a";
-
-fn key(n: usize) -> String {
-    format!("ex-{n}")
-}
 
 struct History {
     events: Vec<Value>,
@@ -82,22 +79,8 @@ impl History {
     }
 
     fn create(&mut self, key: &str, linked: &[(String, &str)], labels: &[&str]) -> u64 {
-        let mut fields = Object::new();
-        fields.insert("title".into(), Value::from(key));
-        let mut data = Object::new();
-        data.insert("key".into(), Value::from(key));
-        data.insert("fields".into(), Value::from(fields));
-        data.insert("imported".into(), Value::from(true));
-        if !labels.is_empty() {
-            let labels = labels.iter().map(|label| Value::from(*label)).collect();
-            data.insert("labels".into(), Value::Array(labels));
-        }
-        if !linked.is_empty() {
-            let deps = (linked.iter())
-                .map(|(named, kind)| Value::from(dependency(named, kind)))
-                .collect();
-            data.insert("dangling".into(), Value::Array(deps));
-        }
+        let deps = dependencies(linked.iter().map(|(key, kind)| (key.as_str(), *kind)));
+        let data = imported(key, labels, deps);
         self.add("create", None, data)
     }
 
@@ -127,13 +110,6 @@ impl History {
             })
             .collect()
     }
-}
-
-fn dependency(key: &str, kind: &str) -> Object {
-    let mut dep = Object::new();
-    dep.insert("depends_on_id".into(), Value::from(key));
-    dep.insert("type".into(), Value::from(kind));
-    dep
 }
 
 fn one_at_a_time(mut projection: Projection, records: Vec<Record>) -> Projection {
