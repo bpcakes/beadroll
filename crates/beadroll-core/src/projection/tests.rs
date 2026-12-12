@@ -453,7 +453,8 @@ fn stale_event_id_round_trips_without_changing_json_shape() {
     let mut j = crate::journal::Journal::new();
     j.add_segment(raw_a.as_bytes(), "aa000001", "test-a");
     j.add_segment(raw_b.as_bytes(), "bb000002", "test-b");
-    assert!(j.invalid.is_empty(), "{:?}", j.invalid);
+    let invalid = j.settled_view().invalid();
+    assert!(invalid.is_empty(), "{invalid:?}");
     let projection = super::project(j).unwrap();
     let mut file = TextFile::new();
     let back = read_back(&projection, &mut file, WriteBack::Encoded);

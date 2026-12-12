@@ -323,7 +323,8 @@ mod tests {
             files.push((path.into(), line(7, "aaaa0001", "").into_bytes()));
         }
         let tree = Tree::read(files, WORKSPACE).unwrap();
-        let journal = tree.journal();
+        let mut journal = tree.journal();
+        let journal = journal.settled_view();
         let order: Vec<String> = journal
             .order()
             .get("aaaa0001")
@@ -334,7 +335,8 @@ mod tests {
         assert_eq!(order, [id(1), id(2)]);
         assert!(journal.events().keys().any(|e| e.to_string() == id(9)));
         assert!(!journal.events().keys().any(|e| e.to_string() == id(7)));
-        assert!(journal.invalid.is_empty(), "{:?}", journal.invalid);
+        let invalid = journal.invalid();
+        assert!(invalid.is_empty(), "{invalid:?}");
     }
 
     #[test]

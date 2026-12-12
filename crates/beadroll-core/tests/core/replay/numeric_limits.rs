@@ -1,5 +1,5 @@
 use beadroll_core::id::EventId;
-use beadroll_core::journal::Journal;
+use beadroll_core::journal::{Journal, JournalOrder, Problem};
 use beadroll_core::json::Int;
 use beadroll_core::projection::{Extended, Record, project};
 use beadroll_core::replay::replay;
@@ -72,7 +72,7 @@ fn exhausted_reclaim_reports_integrity_without_changing_the_issue() {
             value: events[4].clone(),
             replica: "a".into(),
             origin: "native".into(),
-            order: beadroll_core::journal::JournalOrder::Sequenced,
+            order: JournalOrder::Sequenced,
         }])
         .apply()
         .unwrap()
@@ -85,6 +85,39 @@ fn exhausted_reclaim_reports_integrity_without_changing_the_issue() {
             after.detail(after.issue(uid).unwrap().hydrated().unwrap())
         );
     }
+}
+
+#[test]
+fn reported_exhaustion_does_not_refuse_a_valid_takeover() {
+    let mut events = claimed(i128::MAX - 1);
+    let takeover = Event::new(&id(4), "claim")
+        .replica("b")
+        .deps(&[&id(3)])
+        .issue(&id(2))
+        .data(json!({"takeover": (id(3)), "reason": "handoff"}))
+        .json();
+    events.push(takeover.clone());
+    let mut journal = journal(&events);
+    let expected = replay(journal.clone()).unwrap();
+    let uid = EventId::parse(&id(2)).unwrap();
+    let claim = expected.issue(uid).unwrap().claim().unwrap();
+    assert_eq!(claim.id, EventId::parse(&id(4)).unwrap());
+    assert_eq!(claim.generation, Int::from_i128(i128::MAX));
+
+    let problem = "claim generation is beyond what bead counts";
+    journal.report(Problem {
+        event: Some(claim.id),
+        origin: "reader".into(),
+        problem: problem.into(),
+    });
+    journal.add(takeover, "b", "copy", JournalOrder::Sequenced);
+    let state = replay(journal).unwrap();
+    assert_eq!(state.issue(uid).unwrap().claim(), Some(claim));
+    assert_eq!(state.integrity().len(), 1);
+    let report = &state.integrity()[0];
+    assert_eq!(report.event, Some(claim.id));
+    assert_eq!(report.origin.as_deref(), Some("reader"));
+    assert_eq!(report.problem, problem);
 }
 
 #[test]
@@ -135,6 +168,21 @@ fn exhausted_takeover_keeps_the_owner_and_does_not_silence_its_release() {
             beadroll_core::state::ClaimEnding::Release
         );
         assert_eq!(released.integrity().len(), 1);
+        assert_eq!(
+            released.integrity()[0].event,
+            EventId::parse(&id(claim + 1))
+        );
+
+        let mut reported = journal(&events);
+        reported.add_segment(b"not-json\n", "a", "reader");
+        let retried = replay(reported).unwrap();
+        assert_eq!(
+            retried.detail(retried.issue(uid).unwrap().hydrated().unwrap()),
+            released.detail(issue.hydrated().unwrap())
+        );
+        let (report, failures) = retried.integrity().split_first().unwrap();
+        assert_eq!(report.origin.as_deref(), Some("reader:1"));
+        assert_eq!(failures, released.integrity());
     }
 }
 
@@ -174,7 +222,7 @@ fn exhaustion_retry_keeps_a_missing_takeover_target_unsettled() {
                 value: arrived,
                 replica: "a".into(),
                 origin: "native".into(),
-                order: beadroll_core::journal::JournalOrder::Sequenced,
+                order: JournalOrder::Sequenced,
             }])
             .apply()
             .unwrap(),

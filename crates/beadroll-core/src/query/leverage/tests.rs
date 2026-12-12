@@ -75,7 +75,8 @@ impl Builder {
         let raw = format!("{}\n", self.lines.join("\n"));
         let mut journal = Journal::new();
         journal.add_segment(raw.as_bytes(), "a1b2c3d4", "test");
-        assert!(journal.invalid.is_empty(), "{:?}", journal.invalid);
+        let invalid = journal.settled_view().invalid();
+        assert!(invalid.is_empty(), "{invalid:?}");
         replay(journal).expect("state replays")
     }
 }

@@ -3,13 +3,13 @@ use beadroll_test_support::{Json, json, json_id};
 mod scale;
 
 use beadroll_core::event::{Field, FieldType, REGISTERS, REQUIRED_FIELDS};
-use beadroll_core::journal::{Journal, JournalOrder};
+use beadroll_core::journal::{Journal, JournalOrder, Problem};
 use beadroll_core::json::{Format, Int, write};
 use beadroll_core::replay::replay;
 use beadroll_core::state::State;
 use beadroll_test_support::events::{Event, journal, state as replayed};
 
-use super::builders::serial;
+use super::builders::{serial, uid};
 
 pub(crate) struct Fixture {
     serial: u64,
@@ -86,6 +86,56 @@ fn issue<'a>(st: &'a State, event: &Json) -> &'a beadroll_core::state::Issue {
 
 fn with(event: &Json, name: &str, value: Json) -> Json {
     serial::with(event, &[name], value)
+}
+
+#[test]
+fn resettling_preserves_reports_and_replaces_placement_findings() {
+    let (init, _) = Fixture::new().fixture();
+    let mut journal = Journal::new();
+    let reported = Problem {
+        event: Some(uid(&init)),
+        origin: "reader".into(),
+        problem: "reported for the init".into(),
+    };
+    journal.report(reported.clone());
+    journal.add(init.clone(), "b", "copy", JournalOrder::Sequenced);
+    let misplaced = Problem {
+        event: Some(uid(&init)),
+        origin: "copy".into(),
+        problem: "written by machine a but found only in machine b's journal".into(),
+    };
+    assert_eq!(
+        journal.settled_view().invalid(),
+        [reported.clone(), misplaced.clone()]
+    );
+
+    journal.add_segment(b"invalid JSON\n", "a", "segment");
+    let unreadable = Problem {
+        event: None,
+        origin: "segment:1".into(),
+        problem: "line is not valid JSON".into(),
+    };
+    assert_eq!(
+        journal.settled_view().invalid(),
+        [reported.clone(), misplaced.clone(), unreadable.clone()]
+    );
+    journal.add(init.clone(), "b", "another copy", JournalOrder::Sequenced);
+    assert_eq!(
+        journal.settled_view().invalid(),
+        [reported.clone(), unreadable.clone(), misplaced.clone()]
+    );
+
+    journal.report(misplaced.clone());
+    journal.add(init, "a", "original", JournalOrder::Sequenced);
+    let state = replay(journal).unwrap();
+    let problems: Vec<_> = state
+        .integrity()
+        .iter()
+        .map(|p| (p.event, p.origin.as_deref(), p.problem.as_str()))
+        .collect();
+    let expected = [&reported, &unreadable, &misplaced]
+        .map(|p| (p.event, Some(p.origin.as_str()), p.problem.as_str()));
+    assert_eq!(problems, expected);
 }
 
 #[test]
