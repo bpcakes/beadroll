@@ -137,39 +137,35 @@ pub(crate) fn build_context(
         GitContext::Commit(commit) => local_git_context(ctx, commit),
     };
     let mut lines = lines_of_shown(&shown);
-    append_context_lines(
-        &mut lines,
-        &ancestors,
-        &predecessors,
-        &dependents,
-        &siblings,
-        git_info.as_ref(),
-    );
-    let value = Fields::new()
+    let mut fields = Fields::new()
         .with("issue", shown.into_value())
-        .with("leverage", Value::from(&issue_leverage))
-        .with_non_empty(
-            "ancestors",
-            ancestors.into_iter().map(|a| a.value).collect::<Vec<_>>(),
-        )
-        .with_non_empty(
-            "predecessors",
-            predecessors
-                .into_iter()
-                .map(|p| p.value)
-                .collect::<Vec<_>>(),
-        )
-        .with_non_empty(
-            "dependents",
-            dependents.into_iter().map(|d| d.value).collect::<Vec<_>>(),
-        )
-        .with_non_empty(
-            "active_siblings",
-            siblings.into_iter().map(|s| s.value).collect::<Vec<_>>(),
-        )
-        .with_some("git", git_info.map(|g| g.value))
-        .into_value();
-    Ok(BuiltContext { value, lines })
+        .with("leverage", Value::from(&issue_leverage));
+    for (key, heading, rows) in [
+        ("ancestors", "Ancestors", ancestors),
+        ("predecessors", "Predecessors", predecessors),
+        ("dependents", "Dependents", dependents),
+        ("active_siblings", "Active siblings", siblings),
+    ] {
+        if rows.is_empty() {
+            continue;
+        }
+        lines.push(Line::toned(Tone::Heading, format!("{heading}:")));
+        let mut values = Vec::with_capacity(rows.len());
+        for row in rows {
+            lines.push(row.line);
+            values.push(row.value);
+        }
+        fields.set(key, values);
+    }
+    if let Some(git) = git_info {
+        lines.push(Line::toned(Tone::Heading, "Git:"));
+        lines.extend(git.lines);
+        fields.set("git", git.value);
+    }
+    Ok(BuiltContext {
+        value: fields.into_value(),
+        lines,
+    })
 }
 
 struct SectionRow {
@@ -385,33 +381,6 @@ fn local_git_context(ctx: &Context<'_>, commit: Option<&str>) -> Option<GitInfo>
         .with_non_empty("recent_commits", commits)
         .into_value();
     Some(GitInfo { lines, value })
-}
-
-fn append_context_lines(
-    lines: &mut Vec<Line>,
-    ancestors: &[SectionRow],
-    predecessors: &[SectionRow],
-    dependents: &[SectionRow],
-    siblings: &[SectionRow],
-    git_info: Option<&GitInfo>,
-) {
-    let sections: [(&str, &[SectionRow]); 4] = [
-        ("Ancestors", ancestors),
-        ("Predecessors", predecessors),
-        ("Dependents", dependents),
-        ("Active siblings", siblings),
-    ];
-    for (title, rows) in sections {
-        if rows.is_empty() {
-            continue;
-        }
-        lines.push(Line::toned(Tone::Heading, format!("{title}:")));
-        lines.extend(rows.iter().map(|r| r.line.clone()));
-    }
-    if let Some(git) = git_info {
-        lines.push(Line::toned(Tone::Heading, "Git:"));
-        lines.extend(git.lines.iter().cloned());
-    }
 }
 
 fn one_line(text: &str, limit: usize) -> String {
