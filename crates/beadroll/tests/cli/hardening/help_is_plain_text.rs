@@ -1,7 +1,7 @@
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use beadroll_test_support::{Machine, Run, Sandbox, drain, parse_json, uncoloured};
+use beadroll_test_support::{Machine, Run, Sandbox, drain, head, parse_json, uncoloured};
 
 use super::terminal;
 
@@ -22,17 +22,8 @@ fn command(machine: &Machine, args: &[&str], (name, value): (&str, &str)) -> Com
     command
 }
 
-fn start(text: &str) -> String {
-    text.chars().take(100).collect()
-}
-
 fn finished(command: Command) -> Run {
-    let output = terminal::capture(command, LIMIT, LIMIT);
-    Run {
-        status: output.status,
-        stdout: String::from_utf8(output.stdout).expect("bead's output is UTF-8"),
-        stderr: String::from_utf8(output.stderr).expect("bead's errors are UTF-8"),
-    }
+    terminal::utf8(terminal::capture(command, LIMIT, LIMIT))
 }
 
 fn run_through_pipes(mut command: Command) -> Run {
@@ -72,19 +63,19 @@ fn help_on_a_terminal_is_coloured_unless_no_color_and_never_shows_a_code() {
         assert!(
             !out.contains("\\x1b["),
             "{args:?} shows a code: {:?}",
-            start(&out)
+            head(&out, 100)
         );
         assert!(
             out.contains('\u{1b}'),
             "{args:?} is not coloured: {:?}",
-            start(&out)
+            head(&out, 100)
         );
         assert!(uncoloured(&out).contains("Usage: bead create"), "{out}");
         let mut plain = command(&machine, args, ("TERM", "xterm-256color"));
         plain.env("NO_COLOR", "1");
         let (status, out) = run_on_terminal(plain);
         assert_eq!(status, 0, "{out}");
-        assert!(!out.contains('\u{1b}'), "{args:?}: {:?}", start(&out));
+        assert!(!out.contains('\u{1b}'), "{args:?}: {:?}", head(&out, 100));
         assert!(out.contains("Usage: bead create"), "{out}");
     }
 }
@@ -99,7 +90,7 @@ fn clicolor_zero_and_a_dumb_terminal_turn_colour_off() {
     assert!(
         out.contains('\u{1b}'),
         "not coloured to begin with: {:?}",
-        start(&out)
+        head(&out, 100)
     );
     let mut clicolor = command(&machine, &args, ("TERM", "xterm-256color"));
     clicolor.env("CLICOLOR", "0");
@@ -107,7 +98,7 @@ fn clicolor_zero_and_a_dumb_terminal_turn_colour_off() {
     for (name, plain) in [("CLICOLOR=0", clicolor), ("TERM=dumb", dumb)] {
         let (status, out) = run_on_terminal(plain);
         assert_eq!(status, 0, "{name}: {out}");
-        assert!(!out.contains('\u{1b}'), "{name}: {:?}", start(&out));
+        assert!(!out.contains('\u{1b}'), "{name}: {:?}", head(&out, 100));
         assert!(out.contains("Usage: bead create"), "{name}: {out}");
     }
 }
@@ -123,9 +114,9 @@ fn forced_colour_reaches_neither_help_text_nor_json() {
     assert!(
         !stdout.contains("\\x1b["),
         "help through a pipe shows escaped colour codes: {:?}",
-        start(stdout)
+        head(stdout, 100)
     );
-    assert!(!stdout.contains('\u{1b}'), "{:?}", start(stdout));
+    assert!(!stdout.contains('\u{1b}'), "{:?}", head(stdout, 100));
     assert!(stdout.contains("Usage: bead create"), "{stdout}");
     let as_json = run_through_pipes(command(&machine, &["--json", "help", "create"], forced));
     assert_eq!(as_json.returncode(), 0, "{}", as_json.stderr);
@@ -135,7 +126,7 @@ fn forced_colour_reaches_neither_help_text_nor_json() {
         page.matches('\u{1b}').count(),
         0,
         "--json help carries ANSI codes: {:?}",
-        start(page)
+        head(page, 100)
     );
     assert!(page.contains("Usage: bead create"), "{page}");
 }

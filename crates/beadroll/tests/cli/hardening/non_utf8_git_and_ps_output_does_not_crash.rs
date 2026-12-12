@@ -3,7 +3,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::Write as _;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Stdio};
 
 use beadroll_test_support::{Machine, Run, Sandbox, last_line, parse_json};
 
@@ -85,14 +85,6 @@ fn nul_terminated(items: &[&[u8]], last: &[u8]) -> Vec<u8> {
     }
     data.extend_from_slice(last);
     data
-}
-
-fn finished(output: Output) -> Run {
-    Run {
-        status: output.status,
-        stdout: String::from_utf8(output.stdout).expect("bead's output is UTF-8"),
-        stderr: String::from_utf8(output.stderr).expect("bead's errors are UTF-8"),
-    }
 }
 
 fn assert_did_not_crash(proc: &Run, what: &str) {
@@ -272,7 +264,7 @@ fn nested_harness_whose_parent_argv_is_not_utf8() {
             .envs(&env)
             .output()
             .expect("sh starts");
-        let proc = finished(output);
+        let proc = super::terminal::utf8(output);
         let what = format!(
             "help under a parent whose argv holds {}",
             argument.escape_ascii()

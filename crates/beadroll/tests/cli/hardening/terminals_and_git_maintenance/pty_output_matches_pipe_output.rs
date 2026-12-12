@@ -2,12 +2,13 @@ use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::os::unix::fs::OpenOptionsExt as _;
-use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, ExitStatus, Output, Stdio};
+use std::process::{Child, ChildStdin, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use beadroll_test_support::{Drained, Machine, Run, drain, exited_within, shell_quoted};
+use beadroll_test_support::{
+    Drained, Machine, Run, drain, exited_within, shell_quoted, uncoloured,
+};
 use rustix::process::{Pid, Signal, kill_process};
 
 use super::script;
@@ -106,28 +107,6 @@ impl Drop for Terminal {
             let _ = self.script.wait();
         }
     }
-}
-
-fn returncode(status: ExitStatus) -> i32 {
-    status
-        .code()
-        .or_else(|| status.signal().map(|signal| -signal))
-        .expect("an exit code or a signal")
-}
-
-fn lf(bytes: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut rest = bytes;
-    while let Some((&first, tail)) = rest.split_first() {
-        if first == b'\r' && tail.first() == Some(&b'\n') {
-            out.push(b'\n');
-            rest = &tail[1..];
-        } else {
-            out.push(first);
-            rest = tail;
-        }
-    }
-    out
 }
 
 fn raw(c: char) -> bool {
@@ -259,34 +238,19 @@ fn pty_output_matches_pipe_output_and_escapes_hostile_text() {
 }
 
 fn assert_same_output(label: &str, pipe: Output, tty: Output) {
-    let (out, err) = (uncoloured(&tty.stdout), uncoloured(&tty.stderr));
-    let shown = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
-    assert_eq!(returncode(tty.status), returncode(pipe.status), "{label}");
-    assert!(
-        lf(&out) == pipe.stdout,
-        "{label}: standard output differs\n  terminal: {:?}\n  pipe:     {:?}",
-        shown(&out),
-        shown(&pipe.stdout)
-    );
-    assert!(
-        lf(&err) == pipe.stderr,
-        "{label}: standard error differs\n  terminal: {:?}\n  pipe:     {:?}",
-        shown(&err),
-        shown(&pipe.stderr)
-    );
-    if returncode(pipe.status) != 0 {
-        assert!(
-            out.is_empty(),
-            "{label}: an error wrote to stdout: {:?}",
-            shown(&out)
-        );
+    let pipe = terminal::utf8(pipe);
+    let tty = terminal::utf8(tty);
+    let plain = |text: &str| uncoloured(text).replace("\r\n", "\n");
+    let out = plain(&tty.stdout);
+    let err = plain(&tty.stderr);
+    assert_eq!(tty.returncode(), pipe.returncode(), "{label}");
+    assert_eq!(out, pipe.stdout, "{label}: standard output differs");
+    assert_eq!(err, pipe.stderr, "{label}: standard error differs");
+    if pipe.returncode() != 0 {
+        assert!(out.is_empty(), "{label}: an error wrote to stdout: {out:?}");
         assert!(!err.is_empty(), "{label}");
     }
-    let text = |bytes: Vec<u8>| {
-        let text = String::from_utf8(bytes).expect("bead's output is UTF-8");
-        text.replace("\r\n", "\n")
-    };
-    let text = text(out) + &text(err);
+    let text = out + &err;
     let found: Vec<char> = text.chars().filter(|c| raw(*c)).collect();
     assert_eq!(found, Vec::<char>::new(), "{label}: {text:?}");
     assert!(!text.contains("\nFORGED"), "{label}: {text:?}");
@@ -308,24 +272,4 @@ fn environment(machine: &Machine, coloured: ColorMode) -> BTreeMap<OsString, OsS
         env.insert("NO_COLOR".into(), "1".into());
     }
     env
-}
-
-fn uncoloured(bytes: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut at = 0;
-    while at < bytes.len() {
-        if bytes[at] == 0x1b && bytes.get(at + 1) == Some(&b'[') {
-            let end = bytes[at + 2..]
-                .iter()
-                .position(|b| !(b.is_ascii_digit() || *b == b';'))
-                .map(|n| at + 2 + n);
-            if let Some(end) = end.filter(|end| bytes[*end] == b'm') {
-                at = end + 1;
-                continue;
-            }
-        }
-        out.push(bytes[at]);
-        at += 1;
-    }
-    out
 }
