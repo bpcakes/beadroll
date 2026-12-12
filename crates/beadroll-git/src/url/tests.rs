@@ -65,6 +65,10 @@ fn local_paths_are_told_apart_from_urls() {
 
 #[test]
 fn bytes_that_are_not_text_survive_strip_and_lower() {
+    assert_eq!(strip_text_bytes(b""), b"");
+    assert_eq!(strip_text_bytes("\u{1c}\u{3000}".as_bytes()), b"");
+    assert_eq!(strip_text_bytes(b" \xff \xe2\x82"), b"\xff \xe2\x82");
+    assert_eq!(strip_text_bytes(b"\xc2\xa0\xff\xc2\xa0"), b"\xff");
     assert_eq!(strip_text_bytes(b" \xff A \xfe "), b"\xff A \xfe");
     assert_eq!(lowercase_text_bytes(b"A\xffB\xce\xa3"), b"a\xffb\xcf\x82");
 }
