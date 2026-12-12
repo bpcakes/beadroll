@@ -36,6 +36,24 @@ pub(crate) fn command_signature(actor: &Actor, asked: &str, request: Option<&Val
     )
 }
 
+pub(super) fn write_each_issue(
+    st: &State,
+    targets: &[IssueRef],
+    mut write: impl FnMut(&Issue) -> Result<(), Failure>,
+) -> Result<Vec<EventId>, Failure> {
+    need_tracker(st)?;
+    let mut order = Vec::with_capacity(targets.len());
+    let mut seen = HashSet::new();
+    for target in targets {
+        let issue = target.resolve(st)?;
+        order.push(issue.uid());
+        if seen.insert(issue.uid()) {
+            write(issue)?;
+        }
+    }
+    Ok(order)
+}
+
 pub(crate) struct ClaimStep<'a> {
     pub(crate) actor: &'a Actor,
     pub(crate) targets: &'a [IssueRef],
@@ -53,17 +71,9 @@ impl ClaimStep<'_> {
         let replica = tx.replica();
         let me = self.actor.label(replica);
         let (st, mut tx) = tx.lend()?;
-        need_tracker(st)?;
-        let mut issues = Vec::with_capacity(self.targets.len());
         let mut claims = Vec::new();
         let mut prior_commits = Vec::new();
-        let mut seen = HashSet::new();
-        for target in self.targets {
-            let issue = target.resolve(st)?;
-            issues.push(issue.uid());
-            if !seen.insert(issue.uid()) {
-                continue;
-            }
+        let issues = write_each_issue(st, self.targets, |issue| {
             let held = issue.claim();
             if st.is_done(issue) {
                 return Err(Failure::new(
@@ -75,7 +85,7 @@ impl ClaimStep<'_> {
                 return Err(status_conflict_failure(st, issue));
             }
             if held.is_some_and(|held| me.is(&held.owner)) {
-                continue;
+                return Ok(());
             }
             if let Some(held) = held
                 && self.takeover.is_none()
@@ -105,7 +115,8 @@ impl ClaimStep<'_> {
             encodable(data.valid)?;
             claims.push(claim);
             prior_commits.push((issue.uid(), prior_commit));
-        }
+            Ok(())
+        })?;
         Ok(Claimed {
             claims,
             issues,
