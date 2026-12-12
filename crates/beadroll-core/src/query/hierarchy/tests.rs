@@ -8,10 +8,8 @@ use super::{NodeMarker, TreePosition, TreeScope};
 fn hierarchy_tree_handles_cycles_shared_subtrees_and_depth_reexpansion() {
     let mut b = Builder::new("hx");
     let root_a = b.create("hx-a", "epic", 0);
-    let mid = b.create("hx-mid", "task", 1);
-    let shared_branch = b.create("hx-sh", "task", 1);
-    let leaf = b.create("hx-leaf", "task", 2);
-    let done_leaf = b.create("hx-done", "task", 2);
+    let [mid, shared_branch] = b.tasks(["hx-mid", "hx-sh"], 1);
+    let [leaf, done_leaf] = b.tasks(["hx-leaf", "hx-done"], 2);
     b.parent(&mid, &root_a);
     b.parent(&shared_branch, &mid);
     b.parent(&shared_branch, &root_a);
@@ -70,22 +68,8 @@ fn hierarchy_tree_handles_cycles_shared_subtrees_and_depth_reexpansion() {
 #[test]
 fn hierarchy_tree_progress_is_exact_on_two_wide_diamond_ladder() {
     let mut b = Builder::new("hx");
-    let layers = 24usize;
-    let mut nodes = Vec::new();
-    for layer in 0..layers {
-        let l = b.create(&format!("hx-l{layer:02}"), "task", 1);
-        let r = b.create(&format!("hx-r{layer:02}"), "task", 1);
-        nodes.push((l, r));
-    }
-    for layer in 0..(layers - 1) {
-        let (l, r) = &nodes[layer];
-        let (nl, nr) = &nodes[layer + 1];
-        b.parent(nl, l);
-        b.parent(nr, l);
-        b.parent(nl, r);
-        b.parent(nr, r);
-    }
-    b.close(&nodes[layers - 1].0);
+    let [last, _] = b.diamond_ladder("hx-", "task", 24);
+    b.close(&last);
     let st = b.build();
     let tree = st.hierarchy_tree(None, TreeScope::All, None);
     for entry in &tree.entries {
@@ -107,12 +91,8 @@ fn hierarchy_tree_progress_is_exact_on_two_wide_diamond_ladder() {
 fn issue_neighborhood_and_contested_descendants_cover_all_related_issues() {
     let mut b = Builder::new("hx");
     let epic = b.create("hx-ep", "epic", 0);
-    let gate = b.create("hx-gate", "task", 1);
-    let done_pred = b.create("hx-done-p", "task", 1);
-    let target = b.create("hx-target", "task", 1);
-    let sibling_mine = b.create("hx-sib-me", "task", 2);
-    let sibling_other = b.create("hx-sib-ot", "task", 2);
-    let waiter = b.create("hx-waiter", "task", 2);
+    let [gate, done_pred, target] = b.tasks(["hx-gate", "hx-done-p", "hx-target"], 1);
+    let [sibling_mine, sibling_other, waiter] = b.tasks(["hx-sib-me", "hx-sib-ot", "hx-waiter"], 2);
     b.parent(&target, &epic);
     b.parent(&sibling_mine, &epic);
     b.parent(&sibling_other, &epic);
@@ -201,16 +181,23 @@ fn hierarchy_tree_reuses_shared_sole_child_progress_across_roots_at_depth_zero()
     }
 }
 
+fn check_progress(b: &Builder, root: &str, expected: &[(&str, (usize, usize))]) {
+    let st = b.build();
+    let tree = st.hierarchy_tree(Some(st.resolve(root).unwrap().uid()), TreeScope::All, None);
+    for &(key, counts) in expected {
+        assert_eq!(primary_progress(&tree, key), counts, "{key}");
+    }
+}
+
 #[test]
 fn hierarchy_tree_progress_matches_diamond_chains_side_leaves_and_cross_edges() {
     let mut b = Builder::new("hx");
-    let d0 = b.create("hx-d0", "task", 1);
-    let l0 = b.create("hx-l0", "task", 1);
-    let r0 = b.create("hx-r0", "task", 1);
-    let d1 = b.create("hx-d1", "task", 1);
-    let l1 = b.create("hx-l1", "task", 1);
-    let r1 = b.create("hx-r1", "task", 1);
-    let d2 = b.create("hx-d2", "task", 1);
+    let [d0, l0, r0, d1, l1, r1, d2] = b.tasks(
+        [
+            "hx-d0", "hx-l0", "hx-r0", "hx-d1", "hx-l1", "hx-r1", "hx-d2",
+        ],
+        1,
+    );
     b.parent(&l0, &d0);
     b.parent(&r0, &d0);
     b.parent(&d1, &l0);
@@ -222,34 +209,27 @@ fn hierarchy_tree_progress_matches_diamond_chains_side_leaves_and_cross_edges() 
     b.parent(&d2, &r1);
     b.close(&r0);
     b.close(&d2);
-    let st = b.build();
-    let tree = st.hierarchy_tree(
-        Some(st.resolve("hx-d0").unwrap().uid()),
-        TreeScope::All,
-        None,
+    check_progress(
+        &b,
+        "hx-d0",
+        &[
+            ("hx-d0", (2, 6)),
+            ("hx-l0", (1, 4)),
+            ("hx-r0", (1, 4)),
+            ("hx-d1", (1, 3)),
+            ("hx-l1", (1, 1)),
+            ("hx-r1", (1, 1)),
+        ],
     );
-    for (key, expected) in [
-        ("hx-d0", (2, 6)),
-        ("hx-l0", (1, 4)),
-        ("hx-r0", (1, 4)),
-        ("hx-d1", (1, 3)),
-        ("hx-l1", (1, 1)),
-        ("hx-r1", (1, 1)),
-    ] {
-        assert_eq!(primary_progress(&tree, key), expected, "{key}");
-    }
 
     let mut b2 = Builder::new("hx");
     let u0 = b2.create("hx-u0", "epic", 1);
-    let s0 = b2.create("hx-s0", "task", 1);
-    let u1 = b2.create("hx-u1", "task", 1);
-    let s1 = b2.create("hx-s1", "task", 1);
-    let u2 = b2.create("hx-u2", "task", 1);
-    let s2 = b2.create("hx-s2", "task", 1);
-    let d_top = b2.create("hx-dt", "task", 1);
-    let dl = b2.create("hx-dl", "task", 1);
-    let dr = b2.create("hx-dr", "task", 1);
-    let d_bot = b2.create("hx-db", "task", 1);
+    let [s0, u1, s1, u2, s2, d_top, dl, dr, d_bot] = b2.tasks(
+        [
+            "hx-s0", "hx-u1", "hx-s1", "hx-u2", "hx-s2", "hx-dt", "hx-dl", "hx-dr", "hx-db",
+        ],
+        1,
+    );
     b2.parent(&s0, &u0);
     b2.parent(&u1, &u0);
     b2.parent(&s1, &u1);
@@ -264,29 +244,22 @@ fn hierarchy_tree_progress_matches_diamond_chains_side_leaves_and_cross_edges() 
     b2.close(&s2);
     b2.close(&dl);
     b2.close(&d_bot);
-    let st2 = b2.build();
-    let tree2 = st2.hierarchy_tree(
-        Some(st2.resolve("hx-u0").unwrap().uid()),
-        TreeScope::All,
-        None,
+    check_progress(
+        &b2,
+        "hx-u0",
+        &[
+            ("hx-u0", (4, 9)),
+            ("hx-u1", (3, 7)),
+            ("hx-u2", (3, 5)),
+            ("hx-dt", (2, 3)),
+            ("hx-dl", (1, 1)),
+            ("hx-dr", (1, 1)),
+        ],
     );
-    for (key, expected) in [
-        ("hx-u0", (4, 9)),
-        ("hx-u1", (3, 7)),
-        ("hx-u2", (3, 5)),
-        ("hx-dt", (2, 3)),
-        ("hx-dl", (1, 1)),
-        ("hx-dr", (1, 1)),
-    ] {
-        assert_eq!(primary_progress(&tree2, key), expected, "{key}");
-    }
 
     let mut b3 = Builder::new("hx");
     let top = b3.create("hx-top", "epic", 1);
-    let side = b3.create("hx-side", "task", 1);
-    let hub = b3.create("hx-hub", "task", 1);
-    let left = b3.create("hx-left", "task", 1);
-    let right = b3.create("hx-right", "task", 1);
+    let [side, hub, left, right] = b3.tasks(["hx-side", "hx-hub", "hx-left", "hx-right"], 1);
     b3.parent(&side, &top);
     b3.parent(&hub, &top);
     b3.parent(&left, &hub);
@@ -294,24 +267,18 @@ fn hierarchy_tree_progress_matches_diamond_chains_side_leaves_and_cross_edges() 
     b3.parent(&left, &right);
     b3.close(&side);
     b3.close(&left);
-    let st3 = b3.build();
-    let tree3 = st3.hierarchy_tree(
-        Some(st3.resolve("hx-top").unwrap().uid()),
-        TreeScope::All,
-        None,
+    check_progress(
+        &b3,
+        "hx-top",
+        &[("hx-top", (2, 4)), ("hx-hub", (1, 2)), ("hx-right", (1, 1))],
     );
-    for (key, expected) in [("hx-top", (2, 4)), ("hx-hub", (1, 2)), ("hx-right", (1, 1))] {
-        assert_eq!(primary_progress(&tree3, key), expected, "{key}");
-    }
 }
 
 #[test]
 fn hierarchy_tree_connected_cycles_pick_source_scc_and_independent_cycles_keep_progress() {
     let mut b = Builder::new("hx");
-    let ca = b.create("hx-a", "task", 2);
-    let cb = b.create("hx-b", "task", 2);
-    let cc = b.create("hx-c", "task", 0);
-    let cd = b.create("hx-d", "task", 0);
+    let [ca, cb] = b.tasks(["hx-a", "hx-b"], 2);
+    let [cc, cd] = b.tasks(["hx-c", "hx-d"], 0);
     b.parent(&cb, &ca);
     b.parent(&ca, &cb);
     b.parent(&cd, &cc);
@@ -324,12 +291,9 @@ fn hierarchy_tree_connected_cycles_pick_source_scc_and_independent_cycles_keep_p
     assert!(matches!(roots[0], "hx-a" | "hx-b"), "{roots:?}");
 
     let mut b2 = Builder::new("hx");
-    let a1 = b2.create("hx-a1", "task", 1);
-    let a2 = b2.create("hx-a2", "task", 1);
+    let [a1, a2] = b2.tasks(["hx-a1", "hx-a2"], 1);
     let leaf1 = b2.create("hx-l1", "task", 2);
-    let b1 = b2.create("hx-b1", "task", 1);
-    let b2_node = b2.create("hx-b2", "task", 1);
-    let b3 = b2.create("hx-b3", "task", 1);
+    let [b1, b2_node, b3] = b2.tasks(["hx-b1", "hx-b2", "hx-b3"], 1);
     let leaf2 = b2.create("hx-l2", "task", 2);
     b2.parent(&a2, &a1);
     b2.parent(&a1, &a2);

@@ -13,9 +13,7 @@ fn close_impact_tracks_direct_inherited_and_epic_unblocks() {
     let mut b = Builder::new("ci");
     let epic = b.create("ci-epic", "epic", 1);
     let blocker = b.create("ci-blk", "task", 1);
-    let waiter = b.create("ci-wait", "task", 2);
-    let sub = b.create("ci-sub", "task", 2);
-    let leaf = b.create("ci-leaf", "task", 2);
+    let [waiter, sub, _] = b.tasks(["ci-wait", "ci-sub", "ci-leaf"], 2);
     b.parent(&blocker, &epic);
     b.blocks(&waiter, &blocker);
     b.parent(&sub, &waiter);
@@ -39,16 +37,13 @@ fn close_impact_tracks_direct_inherited_and_epic_unblocks() {
     assert_eq!(impact.epic_progress.len(), 1);
     assert_eq!(impact.epic_progress[0].id, "ci-epic");
     assert!(impact.epic_progress[0].ready_to_close());
-    let _ = leaf;
 }
 
 #[test]
 fn close_impact_handles_blocked_parent_and_partial_supersession() {
     let mut b = Builder::new("ci");
-    let gate = b.create("ci-gate", "task", 1);
-    let parent = b.create("ci-par", "task", 1);
-    let child = b.create("ci-ch", "task", 2);
-    let grand = b.create("ci-gr", "task", 2);
+    let [gate, parent] = b.tasks(["ci-gate", "ci-par"], 1);
+    let [child, grand] = b.tasks(["ci-ch", "ci-gr"], 2);
     let other_blk = b.create("ci-ob", "task", 1);
     let other_wait = b.create("ci-ow", "task", 2);
     b.blocks(&parent, &gate);
@@ -112,8 +107,7 @@ fn close_impact_drops_candidate_when_blocking_dep_removed_concurrently() {
 #[test]
 fn closing_tombstone_does_not_credit_peer_unblock() {
     let mut b = Builder::new("ci");
-    let deleted = b.create("ci-del", "task", 1);
-    let peer_blk = b.create("ci-peer", "task", 1);
+    let [deleted, peer_blk] = b.tasks(["ci-del", "ci-peer"], 1);
     let waiter = b.create("ci-wait", "task", 2);
     b.blocks(&waiter, &deleted);
     b.blocks(&waiter, &peer_blk);

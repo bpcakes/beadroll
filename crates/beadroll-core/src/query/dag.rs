@@ -161,6 +161,31 @@ impl CondensedDag {
     }
 }
 
+pub(super) fn issue_positions(nodes: &[&Issue]) -> HashMap<EventId, usize> {
+    nodes
+        .iter()
+        .enumerate()
+        .map(|(at, issue)| (issue.uid(), at))
+        .collect()
+}
+
+pub(super) fn child_edges(
+    state: &State,
+    nodes: &[&Issue],
+    positions: &HashMap<EventId, usize>,
+) -> Vec<Vec<usize>> {
+    nodes
+        .iter()
+        .map(|issue| {
+            state
+                .children(issue.uid())
+                .iter()
+                .filter_map(|child| positions.get(child).copied())
+                .collect()
+        })
+        .collect()
+}
+
 pub(crate) fn descendant_sums<W: Copy + Default>(
     state: &State,
     roots: &[EventId],
@@ -194,16 +219,8 @@ pub(crate) fn descendant_sums<W: Copy + Default>(
             }
         }
     }
-    let mut adj = vec![Vec::new(); nodes.len()];
-    let mut own_weights = Vec::with_capacity(nodes.len());
-    for (at, issue) in nodes.iter().enumerate() {
-        own_weights.push(own(issue));
-        for child_uid in state.children(issue.uid()) {
-            if let Some(&c_at) = by_uid.get(child_uid) {
-                adj[at].push(c_at);
-            }
-        }
-    }
+    let adj = child_edges(state, &nodes, &by_uid);
+    let own_weights: Vec<_> = nodes.iter().copied().map(own).collect();
     let dag = CondensedDag::from_adjacency(nodes.len(), &adj);
     let mut scc_weights = vec![W::default(); dag.scc_count()];
     for (scc, members) in dag.sccs().iter().enumerate() {

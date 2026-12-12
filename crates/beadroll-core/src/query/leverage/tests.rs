@@ -44,10 +44,7 @@ fn effective_priority_inherits_highest_priority_downstream_waiter() {
 #[test]
 fn diamond_counts_sole_unblocks_and_deduplicates_transitive_reach() {
     let mut b = Builder::new("ex");
-    let a = b.create("ex-a", "task", 2);
-    let left = b.create("ex-b", "task", 2);
-    let right = b.create("ex-c", "task", 2);
-    let d = b.create("ex-d", "task", 2);
+    let [a, left, right, d] = b.tasks(["ex-a", "ex-b", "ex-c", "ex-d"], 2);
     b.blocks(&left, &a);
     b.blocks(&right, &a);
     b.blocks(&d, &left);
@@ -87,11 +84,9 @@ fn blocking_cycle_condenses_into_scc_without_infinite_recursion() {
 #[test]
 fn bottlenecks_attributes_transitive_blockage_to_actionable_root_blockers() {
     let mut b = Builder::new("ex");
-    let root = b.create("ex-root", "task", 2);
-    let mid = b.create("ex-mid", "task", 2);
+    let [root, mid] = b.tasks(["ex-root", "ex-mid"], 2);
     let leaf = b.create("ex-leaf", "task", 1);
-    let other_root = b.create("ex-other", "task", 2);
-    let other_leaf = b.create("ex-other-leaf", "task", 2);
+    let [other_root, other_leaf] = b.tasks(["ex-other", "ex-other-leaf"], 2);
     b.blocks(&mid, &root);
     b.blocks(&leaf, &mid);
     b.blocks(&other_leaf, &other_root);
@@ -123,16 +118,13 @@ fn bottlenecks_attributes_transitive_blockage_to_actionable_root_blockers() {
 fn epic_progress_and_epic_finish_sort_favor_nearly_finished_epics() {
     let mut b = Builder::new("ex");
     let almost = b.create("ex-almost", "epic", 2);
-    let a1 = b.create("ex-a1", "task", 2);
-    let a2 = b.create("ex-a2", "task", 2);
+    let [a1, a2] = b.tasks(["ex-a1", "ex-a2"], 2);
     b.parent(&a1, &almost);
     b.parent(&a2, &almost);
     b.close(&a1);
 
     let fresh = b.create("ex-fresh", "epic", 1);
-    let f1 = b.create("ex-f1", "task", 1);
-    let f2 = b.create("ex-f2", "task", 1);
-    let f3 = b.create("ex-f3", "task", 1);
+    let [f1, f2, f3] = b.tasks(["ex-f1", "ex-f2", "ex-f3"], 1);
     b.parent(&f1, &fresh);
     b.parent(&f2, &fresh);
     b.parent(&f3, &fresh);
@@ -159,9 +151,7 @@ fn epic_remaining_picks_nearest_ancestor_across_nested_epics_diamonds_and_closed
     let mut b = Builder::new("ex");
     let outer = b.create("ex-outer", "epic", 1);
     let inner = b.create("ex-inner", "epic", 2);
-    let closed_mid = b.create("ex-mid", "task", 2);
-    let leaf = b.create("ex-leaf", "task", 2);
-    let other = b.create("ex-other", "task", 2);
+    let [closed_mid, leaf, other] = b.tasks(["ex-mid", "ex-leaf", "ex-other"], 2);
     b.parent(&inner, &outer);
     b.parent(&closed_mid, &inner);
     b.parent(&leaf, &closed_mid);
@@ -191,14 +181,11 @@ fn cycle_witness_and_scoped_cycles_reflect_planned_and_restricted_graphs() {
     use crate::query::{Edges, GraphChange, OtherParents};
 
     let mut b = Builder::new("ex");
-    let a = b.create("ex-a", "task", 2);
-    let mid = b.create("ex-b", "task", 2);
-    let c = b.create("ex-c", "task", 2);
+    let [a, mid, c] = b.tasks(["ex-a", "ex-b", "ex-c"], 2);
     b.parent(&mid, &a);
     b.parent(&c, &mid);
 
-    let x = b.create("ex-x", "task", 2);
-    let y = b.create("ex-y", "task", 2);
+    let [x, y] = b.tasks(["ex-x", "ex-y"], 2);
     b.blocks(&x, &y);
     b.blocks(&y, &x);
 
@@ -242,8 +229,7 @@ fn cycle_witness_and_scoped_cycles_reflect_planned_and_restricted_graphs() {
 #[test]
 fn inherited_blockers_nested_epics_external_epic_blockers_and_recent_sort() {
     let mut b = Builder::new("ex");
-    let gate = b.create("ex-gate", "task", 3);
-    let gate2 = b.create("ex-gate2", "task", 3);
+    let [gate, gate2] = b.tasks(["ex-gate", "ex-gate2"], 3);
     let top_epic = b.create("ex-top", "epic", 2);
     let sub_epic = b.create("ex-sub", "epic", 2);
     let child_a = b.create("ex-ca", "task", 0);
@@ -360,8 +346,7 @@ fn closed_epic_is_not_ready_to_close_and_scoped_progress_and_ancestors_deduplica
 
     let root_epic = b.create("ex-re", "epic", 1);
     let sub_epic = b.create("ex-se", "epic", 1);
-    let leaf_a = b.create("ex-la", "task", 2);
-    let leaf_b = b.create("ex-lb", "task", 2);
+    let [leaf_a, leaf_b] = b.tasks(["ex-la", "ex-lb"], 2);
     b.parent(&sub_epic, &root_epic);
     b.parent(&leaf_a, &sub_epic);
     b.parent(&leaf_b, &sub_epic);

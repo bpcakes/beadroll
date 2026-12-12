@@ -5,7 +5,7 @@ use crate::id::EventId;
 use crate::op::IntegerField;
 use crate::state::{Issue, State};
 
-use super::super::dag::CondensedDag;
+use super::super::dag::{CondensedDag, child_edges, issue_positions};
 use super::super::{Readiness, blocking};
 use super::Bottleneck;
 
@@ -44,21 +44,8 @@ impl BlockerSummary {
 pub(super) fn build_relay_edges(state: &State) -> RelayEdges<'_> {
     let active: Vec<&Issue> = state.issues().filter(|i| !state.is_done(i)).collect();
     let real_count = active.len();
-    let active_by_uid: HashMap<EventId, usize> = active
-        .iter()
-        .enumerate()
-        .map(|(at, issue)| (issue.uid(), at))
-        .collect();
-    let active_children: Vec<Vec<usize>> = active
-        .iter()
-        .map(|issue| {
-            state
-                .children(issue.uid())
-                .iter()
-                .filter_map(|child| active_by_uid.get(child).copied())
-                .collect()
-        })
-        .collect();
+    let active_by_uid = issue_positions(&active);
+    let active_children = child_edges(state, &active, &active_by_uid);
     let mut relay_of = vec![None; real_count];
     let mut node_count = real_count;
     for (at, children) in active_children.iter().enumerate() {

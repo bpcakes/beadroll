@@ -21,8 +21,7 @@ fn condensed_reach_matches_exact_bitset_across_fanout_chains_and_cycles() {
         prev = cur;
     }
 
-    let cyc_a = b.create("ex-cyc-a", "task", 1);
-    let cyc_b = b.create("ex-cyc-b", "task", 1);
+    let [cyc_a, cyc_b] = b.tasks(["ex-cyc-a", "ex-cyc-b"], 1);
     b.blocks(&cyc_a, &stage);
     b.blocks(&cyc_b, &cyc_a);
     b.blocks(&cyc_a, &cyc_b);
@@ -49,9 +48,7 @@ fn condensed_reach_matches_exact_bitset_across_fanout_chains_and_cycles() {
 fn condensed_reach_deduplicates_chain_into_fork_and_epic_spine_reuses_diamond() {
     let mut b = Builder::new("ex");
     let sink = b.create("ex-sink", "task", 0);
-    let fork_a = b.create("ex-fa", "task", 1);
-    let fork_b = b.create("ex-fb", "task", 1);
-    let fork = b.create("ex-fork", "task", 1);
+    let [fork_a, fork_b, fork] = b.tasks(["ex-fa", "ex-fb", "ex-fork"], 1);
     b.blocks(&sink, &fork_a);
     b.blocks(&sink, &fork_b);
     b.blocks(&fork_a, &fork);
@@ -130,9 +127,7 @@ fn condensed_reach_partitions_disconnected_forks() {
         b.blocks(&right, &root);
     }
 
-    let hub = b.create("ex-hub", "task", 1);
-    let dl = b.create("ex-dl", "task", 1);
-    let dr = b.create("ex-dr", "task", 1);
+    let [hub, dl, dr] = b.tasks(["ex-hub", "ex-dl", "ex-dr"], 1);
     let sink = b.create("ex-sink", "task", 0);
     b.blocks(&dl, &hub);
     b.blocks(&dr, &hub);
@@ -174,9 +169,7 @@ fn epics_sharing_sole_child_chain_match_direct_epic_progress() {
     }
 
     let d_hub = b.create("ex-dhub", "task", 1);
-    let d_left = b.create("ex-dl", "task", 2);
-    let d_right = b.create("ex-dr", "task", 2);
-    let d_leaf = b.create("ex-dleaf", "task", 2);
+    let [d_left, d_right, d_leaf] = b.tasks(["ex-dl", "ex-dr", "ex-dleaf"], 2);
     b.parent(&d_left, &d_hub);
     b.parent(&d_right, &d_hub);
     b.parent(&d_leaf, &d_left);
