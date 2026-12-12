@@ -4,9 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use beadroll_git::{Ended, PushOutcome, push_outcome};
-use beadroll_test_support::{
-    Machine, Sandbox, executable, json_member, parse_json, printed_id, shell_quoted,
-};
+use beadroll_test_support::{Machine, Sandbox, executable, json_member, parse_json, shell_quoted};
 
 use super::{Env, Setting, WINNER_IDENTITY, applied, git_is_translated, locales};
 use crate::hardening::contains_bytes;
@@ -284,7 +282,7 @@ fn lost_races_are_recognised_and_retried_under_translated_git() {
             "git has no translation for {name} on this machine"
         );
         m.bead(["init", "--prefix", "ex"]);
-        let key = printed_id(m.bead(["create", "one"]));
+        let key = m.create("one");
         let first = m.cmd(["sync", "--json"]).env("LC_ALL", "C").run();
         assert_eq!(first.returncode(), 0, "{name}: {}", first.stderr);
         let gate = sandbox.root().join("raced");

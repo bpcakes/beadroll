@@ -1,4 +1,4 @@
-use beadroll_test_support::{Json, printed_id, reported_code};
+use beadroll_test_support::{Json, reported_code};
 
 use crate::fixtures::crashing_after_push;
 use crate::hardening::{TrackerSetup, tracker_machine};
@@ -17,7 +17,7 @@ fn owner(issue: &Json) -> String {
 fn claim_retry_after_a_takeover_does_not_say_claimed() {
     let sandbox = crate::sandbox();
     let a = tracker_machine(&sandbox, "moved", TrackerSetup::Init);
-    let x = printed_id(a.bead(["create", "X"]));
+    let x = a.create("X");
     a.bead(["sync"]);
     let b = tracker_machine(&sandbox, "moved-b", TrackerSetup::Sync);
     let crashed = crashing_after_push(&a, &["claim", &x]).run();
@@ -40,7 +40,7 @@ fn claim_retry_after_a_takeover_does_not_say_claimed() {
 fn claiming_update_retry_after_a_takeover_does_not_succeed() {
     let sandbox = crate::sandbox();
     let a = tracker_machine(&sandbox, "update", TrackerSetup::Init);
-    let x = printed_id(a.bead(["create", "X"]));
+    let x = a.create("X");
     a.bead(["sync"]);
     let b = tracker_machine(&sandbox, "update-b", TrackerSetup::Sync);
     let label = ["update", &x, "--claim", "--add-label", "mine"];
@@ -63,7 +63,7 @@ fn claiming_update_retry_after_a_takeover_does_not_succeed() {
 fn takeover_retry_after_the_claim_ended_does_not_crash() {
     let sandbox = crate::sandbox();
     let a = tracker_machine(&sandbox, "ended", TrackerSetup::Init);
-    let x = printed_id(a.bead(["create", "X"]));
+    let x = a.create("X");
     a.bead(["sync"]);
     let b = tracker_machine(&sandbox, "ended-b", TrackerSetup::Sync);
     b.bead(["claim", &x]);

@@ -14,8 +14,7 @@ fn problems(machine: &Machine) -> Vec<Json> {
 #[test]
 fn unreadable_line_stays_reported_when_a_duplicate_forces_a_rebuild() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "lr"]);
+    let a = Machine::new(&sandbox, "a").initialized("lr");
     a.bead(["create", "one"]);
     let segment = first_own_segment(&a);
     let text = std::fs::read_to_string(&segment).unwrap();

@@ -69,8 +69,7 @@ fn non_replica_machine_folders_in_the_remote_tree_are_ignored_and_do_not_break_s
 fn previously_imported_non_replica_folders_are_not_replayed_published_or_counted() {
     let sandbox = crate::sandbox();
     let a = set_up(&sandbox);
-    let b = Machine::new(&sandbox, "clean-b");
-    b.bead(["sync"]);
+    let b = Machine::new(&sandbox, "clean-b").synced();
 
     let (legacy_segment_bytes, legacy_attempt_bytes) =
         planted_lines_for("arbitrary-name", "ex-legacy", "legacy-only");
@@ -257,8 +256,7 @@ fn case_conflicting_local_folder_stops_merge_before_publication() {
 fn misplaced_events_in_unnumbered_segment_are_surfaced_and_recoverable() {
     let sandbox = crate::sandbox();
     let a = set_up(&sandbox);
-    let b = Machine::new(&sandbox, "recover-b");
-    b.bead(["sync"]);
+    let b = Machine::new(&sandbox, "recover-b").synced();
 
     a.bead(["create", "trapped-in-notes", "--offline"]);
     let own_dir = a.store().join("events").join(a.replica_id());
@@ -345,8 +343,7 @@ fn claim_preflights_confirmed_destination_before_publishing() {
 fn misplaced_attempt_filename_is_surfaced_and_recoverable() {
     let sandbox = crate::sandbox();
     let a = set_up(&sandbox);
-    let b = Machine::new(&sandbox, "claim-recover-b");
-    b.bead(["sync"]);
+    let b = Machine::new(&sandbox, "claim-recover-b").synced();
     let key = first_issue(&a);
     let claimed = a
         .cmd(["claim", &key, "--offline", "--json"])

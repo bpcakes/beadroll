@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-use beadroll_test_support::{Machine, Sandbox, git, path_text, printed_id};
+use beadroll_test_support::{Machine, Sandbox, git, path_text};
 
 fn has_journal(repo: &Path) -> bool {
     let status = beadroll_test_support::git_command()
@@ -63,15 +63,14 @@ fn pushurl_receives_the_tracker() {
 #[test]
 fn mirror_fetching_machine_joins_the_crews_tracker() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "pu"]);
-    let issue = printed_id(a.bead(["create", "one"]));
+    let a = Machine::new(&sandbox, "a").initialized("pu");
+    let issue = a.create("one");
     a.bead(["sync"]);
     let (m, _) = mirror_machine(&sandbox, "m");
     let sync = m.run(["sync", "--json"]);
     assert_eq!(sync.returncode(), 0, "{}", sync.stderr);
     assert_eq!(m.show(&issue)["title"].as_str(), Some("one"));
-    let added = printed_id(m.bead(["create", "two"]));
+    let added = m.create("two");
     m.bead(["sync"]);
     a.bead(["sync"]);
     assert_eq!(a.show(&added)["title"].as_str(), Some("two"));
@@ -80,9 +79,8 @@ fn mirror_fetching_machine_joins_the_crews_tracker() {
 #[test]
 fn second_url_does_not_move_the_tracker() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "pu"]);
-    let issue = printed_id(a.bead(["create", "one"]));
+    let a = Machine::new(&sandbox, "a").initialized("pu");
+    let issue = a.create("one");
     a.bead(["sync"]);
     let origin = path_text(sandbox.origin());
     let backup = sandbox.root().join("backup.git");

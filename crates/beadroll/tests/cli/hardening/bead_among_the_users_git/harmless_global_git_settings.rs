@@ -33,8 +33,7 @@ fn round(text: &str) {
         machine.extra.extend(genv.clone());
     }
     a.bead(["init"]);
-    let created = a.bead(["create", "one"]).expect("the created issue");
-    let issue = created["id"].as_str().expect("an id").to_owned();
+    let issue = a.create("one");
     a.bead(["sync"]);
     b.bead(["sync"]);
     b.bead(["claim", &issue]);

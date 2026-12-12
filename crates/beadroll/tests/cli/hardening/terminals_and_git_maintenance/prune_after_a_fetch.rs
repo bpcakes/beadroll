@@ -165,8 +165,7 @@ fn sync_harming_with(
     a.bead(["init", "--prefix", "ex"]);
     a.bead(["create", "x"]);
     a.bead(["sync"]);
-    let b = Machine::new(sandbox, "b");
-    b.bead(["sync"]);
+    let b = Machine::new(sandbox, "b").synced();
     b.bead(["create", "from b"]);
     b.bead(["sync"]);
     let (origin, sync_git) = (sandbox.origin(), a.store().join("sync.git"));
@@ -272,8 +271,7 @@ fn a_fetched_tree_git_cannot_walk_is_local_damage() {
 }
 
 fn sync_replaced_tip(sandbox: &Sandbox, listing: impl Fn(&Path) -> String) -> (Run, Machine) {
-    let a = crate::rust_only(sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = crate::rust_only(sandbox, "a").initialized("ex");
     a.bead(["create", "x"]);
     a.bead(["sync"]);
     let origin = sandbox.origin();
@@ -329,8 +327,7 @@ fn a_whole_tree_without_a_manifest_blob_is_still_manifest_missing() {
 #[test]
 fn a_tree_corrupt_beside_a_missing_manifest_is_local_damage_first() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = crate::rust_only(&sandbox, "a").initialized("ex");
     a.bead(["create", "x"]);
     a.bead(["sync"]);
     let origin = sandbox.origin();

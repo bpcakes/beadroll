@@ -2,7 +2,7 @@ use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
-use beadroll_test_support::{Machine, failure_code, printed_id, skipped_as_root};
+use beadroll_test_support::{Machine, failure_code, skipped_as_root};
 
 use super::replica_id;
 
@@ -43,9 +43,8 @@ fn store_damage_is_answered_with_a_structured_code() {
         return;
     }
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = printed_id(a.bead(["create", "x"]));
+    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let key = a.create("x");
     a.bead(["sync"]);
     let store = a.store();
     let replica = replica_id(&a);

@@ -1,4 +1,4 @@
-use beadroll_test_support::{Machine, failure_code, printed_id};
+use beadroll_test_support::{Machine, failure_code};
 
 use super::{limited, with_sh};
 
@@ -27,10 +27,9 @@ fn descriptor_exhaustion_never_drops_a_pending_attempt() {
     }
     for limit in LIMITS {
         let sandbox = crate::sandbox();
-        let a = Machine::new(&sandbox, &format!("fd{limit}"));
-        a.bead(["init", "--prefix", "ex"]);
-        let x = printed_id(a.bead(["create", "x"]));
-        let y = printed_id(a.bead(["create", "y"]));
+        let a = Machine::new(&sandbox, &format!("fd{limit}")).initialized("ex");
+        let x = a.create("x");
+        let y = a.create("y");
         a.bead(["sync"]);
         let argv = ["update", x.as_str(), "--claim", "--status", "closed"];
         let lost = a

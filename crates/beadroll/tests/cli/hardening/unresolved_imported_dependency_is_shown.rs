@@ -19,8 +19,7 @@ fn show_and_dep_list_report_an_unresolved_imported_dependency() {
     });
     let path = sandbox.root().join("a.jsonl");
     std::fs::write(&path, json_line(&rec) + "\n").unwrap();
-    let machine = Machine::new(&sandbox, "vis");
-    machine.bead(["init", "--prefix", "ex"]);
+    let machine = Machine::new(&sandbox, "vis").initialized("ex");
     machine.bead(["import", path.to_str().expect("a UTF-8 path")]);
 
     assert!(machine.export().contains("ex-b"));

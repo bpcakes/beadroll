@@ -125,8 +125,7 @@ fn reinit_does_not_move_the_checkout_to_another_ref() {
     write_indented(&config_path, config);
     commit_config(&a);
     git(["pull", "-q", "origin", "main"], Some(b.checkout()));
-    let created = a.bead(["create", "shared work"]).expect("the issue");
-    let key = created["id"].as_str().expect("an id").to_owned();
+    let key = a.create("shared work");
     a.bead(["sync"]);
     b.bead(["sync"]);
     let again = a.run(["init", "--tracked", "--remote", origin, "--json"]);

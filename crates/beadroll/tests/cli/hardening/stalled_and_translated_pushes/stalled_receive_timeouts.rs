@@ -51,8 +51,7 @@ fn stalled_receive_with_a_stderr_flood_is_given_up_before_the_stall_ends() {
         json_member(&info, "pending_ownership"),
         &Json::Array(Vec::new())
     );
-    let b = Machine::new(&sandbox, "b");
-    b.bead(["sync"]);
+    let b = Machine::new(&sandbox, "b").synced();
     let shown = write(&b.show(&key), Format::ASCII).unwrap();
     assert!(shown.contains("stalled"), "{shown}");
 }

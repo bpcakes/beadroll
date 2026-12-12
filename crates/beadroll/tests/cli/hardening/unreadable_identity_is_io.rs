@@ -24,10 +24,8 @@ struct Setup {
 }
 
 fn set_up(sandbox: &Sandbox) -> Setup {
-    let a = Machine::new(sandbox, "a");
-    a.bead(["init", "--prefix", "gi"]);
-    let created = a.bead(["create", "x"]).expect("bead printed a result");
-    let key = created["id"].as_str().expect("an id").to_owned();
+    let a = Machine::new(sandbox, "a").initialized("gi");
+    let key = a.create("x");
     a.bead(["claim", &key]);
     let replica = a.home().join("replica.json");
     Setup { a, key, replica }

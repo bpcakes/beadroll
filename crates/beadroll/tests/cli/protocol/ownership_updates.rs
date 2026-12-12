@@ -12,8 +12,7 @@ fn forced_close_through_update_publishes_like_forced_close() {
     let sandbox = crate::sandbox();
     let (a, key) = published_issue(&sandbox);
     a.bead(["claim", &key]);
-    let b = Machine::new(&sandbox, "root2-b");
-    b.bead(["sync"]);
+    let b = Machine::new(&sandbox, "root2-b").synced();
     let close = ["update", &key, "--status", "closed", "--force"];
     let updated = b.bead(close).expect("the updated issue");
     let result = &updated[0];
@@ -52,8 +51,7 @@ fn claim_update_cycle_validation_is_atomic_for_all_targets() {
     assert_eq!(code(&proc), "CYCLE");
     assert_eq!(a.export(), before);
     assert_eq!(claims(&a), Json::Array(Vec::new()));
-    let c = Machine::new(&sandbox, "root2-c");
-    c.bead(["sync"]);
+    let c = Machine::new(&sandbox, "root2-c").synced();
     assert_eq!(claims(&c), Json::Array(Vec::new()));
 }
 
@@ -62,8 +60,7 @@ fn failed_claim_does_not_publish_bundled_field_edit() {
     let sandbox = crate::sandbox();
     let (a, key) = published_issue(&sandbox);
     a.bead(["claim", &key]);
-    let b = Machine::new(&sandbox, "root2-b");
-    b.bead(["sync"]);
+    let b = Machine::new(&sandbox, "root2-b").synced();
     let proc = b.run([
         "update",
         &key,

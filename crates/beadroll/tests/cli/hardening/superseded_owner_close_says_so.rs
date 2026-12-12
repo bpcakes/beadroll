@@ -6,8 +6,7 @@ fn close_superseded_by_a_takeover_does_not_answer_closed() {
     let a = Machine::new(&sandbox, "a");
     let b = Machine::new(&sandbox, "b");
     a.bead(["init", "--prefix", "so"]);
-    let created = a.bead(["create", "x"]).expect("the created issue");
-    let key = created["id"].as_str().expect("an id").to_owned();
+    let key = a.create("x");
     a.bead(["sync"]);
     b.bead(["sync"]);
     a.bead(["claim", &key]);
@@ -45,10 +44,7 @@ fn a_close_replay_ignores_is_superseded_with_nothing_published() {
     let a = crate::rust_only(&sandbox, "a");
     git(["remote", "remove", "origin"], Some(a.checkout()));
     a.bead(["init", "--prefix", "so"]);
-    let key = a.bead(["create", "x"]).expect("the created issue")["id"]
-        .as_str()
-        .expect("an id")
-        .to_owned();
+    let key = a.create("x");
     a.bead(["claim", &key]);
     let shown = a.show(&key);
     let claim = shown["claim"]["id"].as_str().expect("a claim").to_owned();

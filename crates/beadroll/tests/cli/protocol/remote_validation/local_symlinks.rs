@@ -70,8 +70,7 @@ fn symlinked_claims_directories_are_rejected_before_push_and_during_merge() {
         // Now have machine A publish an accepted claim, and verify C's sequential merge rejects
         // a symlinked claims directory for A rather than following it outside the store.
         a.bead(["claim", &key]);
-        let c = Machine::new(&sandbox, "symlink-merge-c");
-        c.bead(["sync"]);
+        let c = Machine::new(&sandbox, "symlink-merge-c").synced();
         let c_a_claims = c.store().join("events").join(a.replica_id()).join("claims");
         std::fs::remove_dir_all(&c_a_claims).unwrap();
         let merge_outside = sandbox.root().join("outside-merge");
@@ -100,8 +99,7 @@ fn symlinked_pending_directory_is_rejected_without_deleting_external_files() {
     let sandbox = crate::sandbox();
     let a = set_up(&sandbox);
     let key = first_issue(&a);
-    let b = Machine::new(&sandbox, "pending-symlink-b");
-    b.bead(["sync"]);
+    let b = Machine::new(&sandbox, "pending-symlink-b").synced();
 
     let outside = sandbox.root().join("outside-pending");
     std::fs::create_dir(&outside).unwrap();
@@ -194,8 +192,7 @@ fn symlinked_claim_file_in_real_claims_dir_is_rejected_before_hash_or_publish() 
     // a local symlink standing in for that claim file.
     std::fs::remove_file(&claim_link).unwrap();
     a.bead(["claim", &key]);
-    let b = Machine::new(&sandbox, "claim-link-b");
-    b.bead(["sync"]);
+    let b = Machine::new(&sandbox, "claim-link-b").synced();
     let b_claims = b.store().join("events").join(a.replica_id()).join("claims");
     let accepted = std::fs::read_dir(&b_claims)
         .unwrap()
