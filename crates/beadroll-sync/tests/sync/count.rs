@@ -1,13 +1,15 @@
-use std::fs::{FileTimes, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use beadroll_core::json::{self, Value};
 use beadroll_store::{Workspace, memo_path};
 use beadroll_sync::unpublished_count;
 use beadroll_test_support::{Machine, Sandbox};
 
+use crate::memo::MemoChange;
 use crate::support::{sandbox, workspace};
+
+pub(crate) const HOUR: Duration = Duration::from_secs(3600);
 
 fn journal(dir: &Path) -> (Vec<(String, usize)>, Vec<String>) {
     let (mut segments, mut attempts) = (Vec::new(), Vec::new());
@@ -69,51 +71,38 @@ fn counted_slowly(ws: &Workspace) -> Option<String> {
     Some((behind + unpublished as i64).to_string())
 }
 
+fn counted(ws: &Workspace) -> Option<String> {
+    unpublished_count(ws)
+        .expect("a count")
+        .map(|n| n.to_string())
+}
+
 pub(crate) fn counts(a: &Machine, sandbox: &Sandbox, when: &str) -> Option<String> {
     let ws = workspace(a, sandbox.origin(), &[]);
-    let counted = unpublished_count(&ws)
-        .expect("a count")
-        .map(|n| n.to_string());
+    let counted = counted(&ws);
     assert_eq!(counted, counted_slowly(&ws), "{when}");
     counted
 }
 
-pub(crate) fn damage(ws: &Workspace, how: &str) {
-    let memo = memo_path(ws);
-    match how {
-        "missing" => std::fs::remove_file(&memo).expect("a memo"),
-        "older than every file" => {
-            let file = OpenOptions::new().write(true).open(&memo).expect("a memo");
-            let earlier = SystemTime::now() - Duration::from_secs(3600);
-            file.set_times(FileTimes::new().set_modified(earlier))
-                .expect("a time");
-        }
-        "trusted for every file" => {
-            let file = OpenOptions::new().write(true).open(&memo).expect("a memo");
-            let later = SystemTime::now() + Duration::from_secs(3600);
-            file.set_times(FileTimes::new().set_modified(later))
-                .expect("a time");
-        }
-        "garbage" => std::fs::write(&memo, b"bead journal memo 1\nnot a record").expect("a memo"),
-        "an attempt file's fields" => {
-            let text = std::fs::read_to_string(&memo).expect("a memo");
-            let at = text.find("/claims/").expect("an attempt file in the memo");
-            let (head, tail) = text.split_at(at);
-            let field = tail.find('\0').expect("a record") + 1;
-            let (path, fields) = tail.split_at(field);
-            let damaged = format!("{head}{path}x{fields}");
-            std::fs::write(&memo, damaged).expect("a memo");
-        }
-        other => panic!("{other}"),
+fn check_memos(a: &Machine, sandbox: &Sandbox, changes: &[MemoChange], expected: &str) {
+    for &change in changes {
+        change.apply(&workspace(a, sandbox.origin(), &[]));
+        let found = counts(a, sandbox, &format!("{change:?}"));
+        assert_eq!(found.as_deref(), Some(expected), "{change:?}");
     }
+}
+
+fn one_issue(sandbox: &Sandbox) -> (Machine, String) {
+    let a = Machine::new(sandbox, "a").initialized("ex");
+    let key = a.create("x");
+    (a, key)
 }
 
 #[test]
 fn the_count_is_the_slow_count_on_every_path_and_whatever_the_memo_holds() {
     let sandbox = sandbox();
-    let origin = sandbox.origin().to_path_buf();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
-    let key = a.create("x");
+    let origin = sandbox.origin();
+    let (a, key) = one_issue(&sandbox);
     assert_eq!(counts(&a, &sandbox, "published"), Some("0".into()));
 
     a.bead(["comments", "add", &key, "one", "--offline"]);
@@ -137,35 +126,43 @@ fn the_count_is_the_slow_count_on_every_path_and_whatever_the_memo_holds() {
         "its attempt file counts"
     );
 
-    assert!(memo_path(&workspace(&a, &origin, &[])).exists());
-    for how in ["older than every file", "garbage", "missing"] {
-        damage(&workspace(&a, &origin, &[]), how);
-        assert_eq!(counts(&a, &sandbox, how), Some(claimed.clone()), "{how}");
-    }
+    assert!(memo_path(&workspace(&a, origin, &[])).exists());
+    check_memos(
+        &a,
+        &sandbox,
+        &[
+            MemoChange::Older(HOUR),
+            MemoChange::Corrupt,
+            MemoChange::Remove,
+        ],
+        &claimed,
+    );
 
     a.bead(["sync"]);
     assert_eq!(counts(&a, &sandbox, "a sync"), Some("0".into()));
-    for how in [
-        "trusted for every file",
-        "an attempt file's fields",
-        "older than every file",
-        "missing",
-    ] {
-        damage(&workspace(&a, &origin, &[]), how);
-        assert_eq!(counts(&a, &sandbox, how), Some("0".into()), "{how}");
-    }
+    check_memos(
+        &a,
+        &sandbox,
+        &[
+            MemoChange::Newer(HOUR),
+            MemoChange::CorruptAttempt,
+            MemoChange::Older(HOUR),
+            MemoChange::Remove,
+        ],
+        "0",
+    );
     a.bead(["sync"]);
-    damage(&workspace(&a, &origin, &[]), "trusted for every file");
+    MemoChange::Newer(HOUR).apply(&workspace(&a, origin, &[]));
     a.bead(["comments", "add", &key, "five", "--offline"]);
     assert_eq!(counts(&a, &sandbox, "a write after it"), Some("1".into()));
 
-    let away = away_from(&origin);
-    std::fs::rename(&origin, &away).expect("the remote goes");
+    let away = away_from(origin);
+    std::fs::rename(origin, &away).expect("the remote goes");
     let failed = a.run(["sync"]);
     assert_ne!(failed.returncode(), 0, "the remote is gone");
     a.bead(["comments", "add", &key, "six", "--offline"]);
     assert_eq!(counts(&a, &sandbox, "a failed sync"), Some("2".into()));
-    std::fs::rename(&away, &origin).expect("the remote is back");
+    std::fs::rename(&away, origin).expect("the remote is back");
     a.bead(["sync"]);
     assert_eq!(counts(&a, &sandbox, "synced again"), Some("0".into()));
 
@@ -179,7 +176,7 @@ fn the_count_is_the_slow_count_on_every_path_and_whatever_the_memo_holds() {
     let never = json::write(&Value::Object(kept.clone()), json::Format::INDENTED).expect("json");
     std::fs::write(&meta, never).expect("meta.json");
     let all = counts(&a, &sandbox, "never published").expect("a count");
-    let (segments, attempts) = journal(&workspace(&a, &origin, &[]).dir);
+    let (segments, attempts) = journal(&workspace(&a, origin, &[]).dir);
     let lines: usize = segments.iter().map(|(_, lines)| lines).sum();
     assert_eq!(all, (lines + attempts.len()).to_string());
     kept.insert("last_sync".into(), Value::from("2026-10-16T00:00:00Z"));
@@ -191,14 +188,13 @@ fn the_count_is_the_slow_count_on_every_path_and_whatever_the_memo_holds() {
 #[test]
 fn a_vouched_segment_is_not_read_by_the_count() {
     let sandbox = sandbox();
-    let origin = sandbox.origin().to_path_buf();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
-    let key = a.create("x");
+    let origin = sandbox.origin();
+    let (a, key) = one_issue(&sandbox);
     a.bead(["comments", "add", &key, "one", "--offline"]);
     a.bead(["sync"]);
     assert_eq!(counts(&a, &sandbox, "synced"), Some("0".into()));
 
-    let ws = workspace(&a, &origin, &[]);
+    let ws = workspace(&a, origin, &[]);
     let memo = memo_path(&ws);
     let text = std::fs::read_to_string(&memo).expect("a memo");
     let (head, tail) = text.split_once(".jsonl\0").expect("a segment in the memo");
@@ -208,12 +204,10 @@ fn a_vouched_segment_is_not_read_by_the_count() {
     fields[5] = (lines + 5).to_string();
     let believed = format!("{head}.jsonl\0{}\n{rest}", fields.join(" "));
     std::fs::write(&memo, believed).expect("a memo");
-    damage(&ws, "trusted for every file");
+    MemoChange::Newer(HOUR).apply(&ws);
 
-    let ws = workspace(&a, &origin, &[]);
-    let counted = unpublished_count(&ws)
-        .expect("a count")
-        .map(|n| n.to_string());
+    let ws = workspace(&a, origin, &[]);
+    let counted = counted(&ws);
     assert_eq!(counted, Some("5".into()), "the memo is believed");
 }
 

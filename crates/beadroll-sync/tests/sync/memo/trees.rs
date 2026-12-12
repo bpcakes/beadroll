@@ -170,7 +170,7 @@ fn a_rebuild_forgets_created_blobs_and_merged_subtrees() {
     let tip = link.fetch().unwrap();
     locked(&ws, || link.merge(tip.as_ref())).unwrap();
     assert!(!link.hashed.is_empty(), "the old cache made local blobs");
-    memo_time(&ws, Duration::from_secs(60), TimeDirection::Later);
+    MemoChange::Newer(MINUTE).apply(&ws);
     let already_hashed = link.hashed.len();
     locked(&ws, || link.rebuild()).unwrap();
     git(

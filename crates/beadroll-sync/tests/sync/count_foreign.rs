@@ -1,7 +1,8 @@
 use beadroll_store::memo_path;
 use beadroll_test_support::{Machine, Sandbox};
 
-use crate::count::{away_from, counts, damage};
+use crate::count::{HOUR, away_from, counts};
+use crate::memo::MemoChange;
 use crate::support::{sandbox, workspace};
 
 struct Pair<'a> {
@@ -104,20 +105,20 @@ impl Pair<'_> {
     }
 
     fn damaged_memos(&self) {
-        for how in [
-            "an attempt file's fields",
-            "garbage",
-            "older than every file",
-            "trusted for every file",
-            "missing",
+        for change in [
+            MemoChange::CorruptAttempt,
+            MemoChange::Corrupt,
+            MemoChange::Older(HOUR),
+            MemoChange::Newer(HOUR),
+            MemoChange::Remove,
         ] {
             for machine in [self.a, self.b] {
                 let ws = workspace(machine, self.sandbox.origin(), &[]);
                 if memo_path(&ws).exists() {
-                    damage(&ws, how);
+                    change.apply(&ws);
                 }
             }
-            self.nothing_waits(how);
+            self.nothing_waits(&format!("{change:?}"));
         }
     }
 }

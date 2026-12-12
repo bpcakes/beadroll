@@ -1,6 +1,6 @@
 mod trees;
 
-use std::fs::{FileTimes, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::Write as _;
 use std::path::Path;
 use std::process::Stdio;
@@ -16,10 +16,44 @@ use beadroll_test_support::{Machine, Sandbox, git, loose_object};
 
 use crate::support::{actor, claim_command, open_link, sandbox, workspace};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TimeDirection {
-    Earlier,
-    Later,
+const MINUTE: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum MemoChange {
+    Remove,
+    Corrupt,
+    CorruptAttempt,
+    Older(Duration),
+    Newer(Duration),
+}
+
+impl MemoChange {
+    pub(crate) fn apply(self, ws: &Workspace) {
+        let memo = memo_path(ws);
+        let set_time = |time| {
+            OpenOptions::new()
+                .write(true)
+                .open(&memo)
+                .expect("a memo")
+                .set_modified(time)
+                .expect("the memo's time");
+        };
+        match self {
+            Self::Remove => std::fs::remove_file(&memo).expect("a memo"),
+            Self::Older(age) => set_time(SystemTime::now() - age),
+            Self::Newer(ahead) => set_time(SystemTime::now() + ahead),
+            Self::Corrupt => {
+                std::fs::write(&memo, b"bead journal memo 1\nnot a record").expect("a memo")
+            }
+            Self::CorruptAttempt => {
+                let mut text = std::fs::read_to_string(&memo).expect("a memo");
+                let at = text.find("/claims/").expect("an attempt file in the memo");
+                let field = text[at..].find('\0').expect("a record") + 1;
+                text.insert(at + field, 'x');
+                std::fs::write(&memo, text).expect("a memo");
+            }
+        }
+    }
 }
 
 struct Round {
@@ -63,23 +97,8 @@ fn round(ws: &Workspace, origin: &Path) -> Round {
     }
 }
 
-fn memo_time(ws: &Workspace, from_now: Duration, later: TimeDirection) {
-    let file = OpenOptions::new()
-        .write(true)
-        .open(memo_path(ws))
-        .expect("a memo to set the time of");
-    let now = SystemTime::now();
-    let moment = if later == TimeDirection::Later {
-        now + from_now
-    } else {
-        now - from_now
-    };
-    file.set_times(FileTimes::new().set_modified(moment))
-        .expect("the memo's time");
-}
-
 fn settled_round(ws: &Workspace, origin: &Path) -> Round {
-    memo_time(ws, Duration::from_secs(60), TimeDirection::Later);
+    MemoChange::Newer(MINUTE).apply(ws);
     round(ws, origin)
 }
 
@@ -203,14 +222,14 @@ fn a_memo_that_is_missing_stale_or_unreadable_is_not_trusted() {
     let all = journal_files(&ws);
     let memo = memo_path(&ws);
 
-    std::fs::remove_file(&memo).expect("a memo");
+    MemoChange::Remove.apply(&ws);
     let missing = round(&ws, origin);
     assert_eq!(
         (missing.hashed, missing.tree),
         (all.clone(), quiet.tree.clone())
     );
 
-    std::fs::write(&memo, b"bead journal memo 1\nnot a record").expect("a memo");
+    MemoChange::Corrupt.apply(&ws);
     assert_eq!(round(&ws, origin).hashed, all, "an unreadable memo");
     assert_eq!(
         settled_round(&ws, origin).hashed,
@@ -218,7 +237,7 @@ fn a_memo_that_is_missing_stale_or_unreadable_is_not_trusted() {
         "written again"
     );
 
-    std::fs::remove_file(&memo).expect("a memo");
+    MemoChange::Remove.apply(&ws);
     std::fs::create_dir(&memo).expect("a directory where the memo goes");
     for _ in 0..2 {
         let blocked = round(&ws, origin);
@@ -289,7 +308,7 @@ fn a_memo_written_before_a_file_says_nothing_of_it() {
     let quiet = settled_round(&ws, origin);
     assert_eq!(quiet.hashed, Vec::<String>::new(), "every file settled");
 
-    memo_time(&ws, Duration::from_secs(60), TimeDirection::Earlier);
+    MemoChange::Older(MINUTE).apply(&ws);
     let racy = round(&ws, origin);
     assert_eq!(racy.hashed, all, "a memo older than the files it names");
     assert_eq!(racy.tree, quiet.tree, "the tree hashing every file makes");
@@ -322,7 +341,7 @@ fn a_remembered_blob_sync_git_lost_is_hashed_again() {
     let Setup { a, ws, key, .. } = set_up(&sandbox);
     comment(&ws, &a, &key, "unpublished");
     let first = own_segment(&ws, 1);
-    memo_time(&ws, Duration::from_secs(60), TimeDirection::Later);
+    MemoChange::Newer(MINUTE).apply(&ws);
     let mut link = open_link(&ws, origin);
     let tip = link.fetch().expect("a fetch");
     locked(&ws, || link.merge(tip.as_ref())).expect("a merge");
