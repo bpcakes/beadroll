@@ -34,11 +34,7 @@ fn noise(proc: &Run) -> String {
 fn run_within(mut command: Command, limit: Duration) -> Run {
     command.stdin(Stdio::null());
     let output = terminal::capture(command, limit, limit);
-    Run {
-        status: output.status,
-        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-    }
+    Run::lossy(output)
 }
 
 fn setup(sandbox: &Sandbox) -> Machine {

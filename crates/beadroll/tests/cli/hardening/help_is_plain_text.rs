@@ -23,7 +23,7 @@ fn command(machine: &Machine, args: &[&str], (name, value): (&str, &str)) -> Com
 }
 
 fn finished(command: Command) -> Run {
-    terminal::utf8(terminal::capture(command, LIMIT, LIMIT))
+    Run::utf8(terminal::capture(command, LIMIT, LIMIT))
 }
 
 fn run_through_pipes(mut command: Command) -> Run {

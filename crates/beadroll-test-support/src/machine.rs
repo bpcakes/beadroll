@@ -3,7 +3,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::Write as _;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Command, ExitStatus, Output, Stdio};
 
 use crate::invocation::{Invocation, Session, isolated_env};
 use crate::{Json, Sandbox, parse_json};
@@ -254,11 +254,7 @@ pub(crate) fn run_command(mut command: Command, stdin: Option<Vec<u8>>) -> Run {
     if let Some(feeder) = feeder {
         feeder.join().expect("the stdin writer");
     }
-    Run {
-        status: output.status,
-        stdout: text(output.stdout, "standard output"),
-        stderr: text(output.stderr, "standard error"),
-    }
+    Run::utf8(output)
 }
 
 pub(crate) fn parse_json_output(args: &[OsString], run: &Run) -> Option<Json> {
@@ -289,6 +285,23 @@ pub struct Run {
 }
 
 impl Run {
+    #[track_caller]
+    pub fn utf8(output: Output) -> Self {
+        Self {
+            status: output.status,
+            stdout: text(output.stdout, "standard output"),
+            stderr: text(output.stderr, "standard error"),
+        }
+    }
+
+    pub fn lossy(output: Output) -> Self {
+        Self {
+            status: output.status,
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        }
+    }
+
     pub fn assert_ok(&self) -> &Self {
         assert!(
             self.status.success(),

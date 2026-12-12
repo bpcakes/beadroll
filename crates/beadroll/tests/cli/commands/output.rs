@@ -16,11 +16,7 @@ fn communicate(mut command: Command) -> Run {
     let child = command.stdin(Stdio::null()).spawn().unwrap();
     drop(command);
     let output = child.wait_with_output().unwrap();
-    Run {
-        status: output.status,
-        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-    }
+    Run::lossy(output)
 }
 
 #[test]

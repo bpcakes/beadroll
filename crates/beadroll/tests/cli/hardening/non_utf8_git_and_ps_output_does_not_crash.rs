@@ -264,7 +264,7 @@ fn nested_harness_whose_parent_argv_is_not_utf8() {
             .envs(&env)
             .output()
             .expect("sh starts");
-        let proc = super::terminal::utf8(output);
+        let proc = Run::utf8(output);
         let what = format!(
             "help under a parent whose argv holds {}",
             argument.escape_ascii()
