@@ -1,5 +1,3 @@
-use std::fs::OpenOptions;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use beadroll_test_support::{
@@ -21,12 +19,6 @@ fn parent(path: &Path) -> &Path {
 
 fn bytes(path: &Path) -> Vec<u8> {
     std::fs::read(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
-}
-
-fn append(path: &Path, bytes: &[u8]) {
-    let file = OpenOptions::new().append(true).create(true).open(path);
-    let mut file = file.unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-    file.write_all(bytes).expect("the appended bytes");
 }
 
 fn named(folder: &Path, infix: &str) -> Vec<PathBuf> {
@@ -54,7 +46,7 @@ fn invalid_own_remote_record_must_not_disable_sync() {
     let sandbox = crate::sandbox();
     let (a, key) = set_up(&sandbox, Machine::new);
     a.bead(["sync"]);
-    append(&last_own_segment(&a), b"null\n");
+    crate::fixtures::append_bytes(&last_own_segment(&a), b"null\n");
     let info = a.bead(["info"]).expect("bead info prints a record");
     let integrity = json_member(&info, "integrity");
     let rows = integrity.as_array().map(<[Json]>::len);
@@ -104,7 +96,7 @@ fn repair_foreign_fragment_before_publish_retains_authoritative_events() {
     let segment = last_own_segment(&a);
     let relative = relative(&segment, &a);
     let foreign = b.store().join(relative);
-    append(&foreign, br#"{"v":1,"id":"unfinished"#);
+    crate::fixtures::append_bytes(&foreign, br#"{"v":1,"id":"unfinished"#);
     let before = a.export();
     let result = b.bead(["sync"]).expect("bead sync prints a record");
     assert_eq!(json_member(&result, "integrity"), &json!(0));

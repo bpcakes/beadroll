@@ -1,4 +1,5 @@
-use std::io::ErrorKind;
+use std::fs::OpenOptions;
+use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -48,6 +49,15 @@ pub(crate) fn last_own_segment(machine: &Machine) -> PathBuf {
     own_segments(machine)
         .pop()
         .expect("a segment of the machine's own journal")
+}
+
+#[track_caller]
+pub(crate) fn append_bytes(path: &Path, bytes: &[u8]) {
+    OpenOptions::new()
+        .append(true)
+        .open(path)
+        .and_then(|mut file| file.write_all(bytes))
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
 }
 
 pub(crate) fn events(path: &Path) -> Vec<Json> {

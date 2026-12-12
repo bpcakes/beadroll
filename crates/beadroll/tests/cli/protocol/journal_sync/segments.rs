@@ -1,5 +1,3 @@
-use std::fs::OpenOptions;
-use std::io::Write as _;
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
@@ -13,18 +11,13 @@ use crate::fixtures::{events, titles};
 
 const TORN: &[u8] = br#"{"v":1,"id":"interrupted"#;
 
-fn append(path: &Path, bytes: &[u8]) {
-    let mut file = OpenOptions::new().append(true).open(path).unwrap();
-    file.write_all(bytes).unwrap();
-}
-
 fn size(path: &Path) -> u64 {
     std::fs::metadata(path).unwrap().len()
 }
 
 fn torn_tail(sandbox: &Sandbox) -> Machine {
     let (a, key) = setup(sandbox);
-    append(&last_own_segment(&a), TORN);
+    crate::fixtures::append_bytes(&last_own_segment(&a), TORN);
     assert_eq!(a.show(&key)["title"].as_str(), Some("Original issue"));
     a
 }

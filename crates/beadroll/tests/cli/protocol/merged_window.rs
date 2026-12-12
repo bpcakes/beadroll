@@ -118,8 +118,7 @@ fn a_claim_builds_on_an_event_appended_to_a_segment_it_has() {
     let causes = s.causes_of_a_claim_while(|| {
         let (theirs, ours) = (std::fs::read(&from).unwrap(), std::fs::read(&to).unwrap());
         let rest = theirs.strip_prefix(ours.as_slice()).expect("a longer copy");
-        let mut file = std::fs::OpenOptions::new().append(true).open(&to).unwrap();
-        std::io::Write::write_all(&mut file, rest).expect("an append");
+        crate::fixtures::append_bytes(&to, rest);
     });
     assert!(causes.contains(&written), "{written:?} among {causes:?}");
 }

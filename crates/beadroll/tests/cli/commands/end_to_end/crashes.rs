@@ -1,6 +1,3 @@
-use std::fs::OpenOptions;
-use std::io::Write as _;
-
 use beadroll_store::glob_ending;
 use beadroll_test_support::{Gate, Json, Machine, beside, parse_json, segments};
 
@@ -120,10 +117,8 @@ fn an_interrupted_append_is_repaired_before_the_next_write() {
     let a = Machine::new(&sandbox, "a").initialized("ex");
     a.bead(["create", "complete record"]);
     let segment = segments(&a.store()).remove(0);
-    let mut file = OpenOptions::new().append(true).open(&segment).unwrap();
     let torn = br#"{"v": 1, "id": "01a0c450-0000-7000-8000-00000000"#;
-    file.write_all(torn).unwrap();
-    drop(file);
+    crate::fixtures::append_bytes(&segment, torn);
     assert_eq!(a.bead(["list"]).unwrap()["total"].as_i64(), Some(1));
     a.bead(["create", "written after the interruption"]);
     assert_eq!(a.bead(["list"]).unwrap()["total"].as_i64(), Some(2));

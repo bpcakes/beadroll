@@ -1,5 +1,3 @@
-use std::fs::OpenOptions;
-use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
@@ -83,9 +81,7 @@ fn every_store_path_is_owner_only_under_umask_022() {
     let (own, foreign) = (a.replica_id(), b.replica_id());
     let events = a.store().join("events");
     let segment = last_segment(&events.join(&own));
-    let mut file = OpenOptions::new().append(true).open(&segment).unwrap();
-    file.write_all(br#"{"torn"#).unwrap();
-    drop(file);
+    crate::fixtures::append_bytes(&segment, br#"{"torn"#);
     a.bead(["create", "after torn"]);
     let theirs = last_segment(&events.join(&foreign));
     let text = std::fs::read_to_string(&theirs).unwrap();
@@ -146,9 +142,7 @@ fn two_torn_fragments_in_one_second_are_both_kept() {
         (br#"{"second"#, 1_791_394_588_250_000_001),
     ];
     for (fragment, at) in cuts {
-        let mut file = OpenOptions::new().append(true).open(&segment).unwrap();
-        file.write_all(fragment).unwrap();
-        drop(file);
+        crate::fixtures::append_bytes(&segment, fragment);
         let repaired = m
             .cmd(["sync", "--json"])
             .env("BEAD_FAILPOINTS", format!("clock@always=at({at})"))
