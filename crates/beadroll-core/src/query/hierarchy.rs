@@ -5,7 +5,7 @@ use crate::id::EventId;
 use crate::state::{Issue, State};
 use crate::view::Dependents;
 
-use super::dag::{CondensedDag, descendant_sums};
+use super::dag::{CondensedDag, child_edges, descendant_sums, issue_positions};
 use super::{blocking, sort_for_listing};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -428,19 +428,23 @@ fn root_issues<'a>(
         .filter(|i| is_tree_visible(st, i, scope, bridges))
         .collect();
     sort_for_listing(&mut visible);
-    let rank: HashMap<EventId, usize> = visible
-        .iter()
-        .enumerate()
-        .map(|(at, issue)| (issue.uid(), at))
-        .collect();
+    let rank = issue_positions(&visible);
     let mut roots: Vec<&Issue> = visible
         .iter()
         .copied()
         .filter(|i| !st.parents_of(i).iter().any(|p| rank.contains_key(&p.uid())))
         .collect();
-    let mut covered = HashSet::new();
-    for &root in &roots {
-        mark_reachable(st, root.uid(), &rank, &mut covered);
+    if roots.len() == visible.len() {
+        return roots;
+    }
+    let mut queue: VecDeque<_> = roots.iter().map(|root| root.uid()).collect();
+    let mut covered: HashSet<_> = queue.iter().copied().collect();
+    while let Some(uid) = queue.pop_front() {
+        for &child in st.children(uid) {
+            if rank.contains_key(&child) && covered.insert(child) {
+                queue.push_back(child);
+            }
+        }
     }
     if covered.len() < visible.len() {
         roots.extend(source_cycle_roots(st, &visible, &covered));
@@ -458,20 +462,8 @@ fn source_cycle_roots<'a>(
         .copied()
         .filter(|issue| !covered.contains(&issue.uid()))
         .collect();
-    let local: HashMap<EventId, usize> = uncovered
-        .iter()
-        .enumerate()
-        .map(|(at, issue)| (issue.uid(), at))
-        .collect();
-    let edges: Vec<Vec<usize>> = uncovered
-        .iter()
-        .map(|issue| {
-            st.children(issue.uid())
-                .iter()
-                .filter_map(|child| local.get(child).copied())
-                .collect()
-        })
-        .collect();
+    let local = issue_positions(&uncovered);
+    let edges = child_edges(st, &uncovered, &local);
     let dag = CondensedDag::from_adjacency(uncovered.len(), &edges);
     let mut chosen: Vec<usize> = dag
         .source_sccs()
@@ -479,25 +471,6 @@ fn source_cycle_roots<'a>(
         .collect();
     chosen.sort_unstable();
     chosen.into_iter().map(|idx| uncovered[idx]).collect()
-}
-
-fn mark_reachable(
-    st: &State,
-    start: EventId,
-    visible: &HashMap<EventId, usize>,
-    covered: &mut HashSet<EventId>,
-) {
-    if !covered.insert(start) {
-        return;
-    }
-    let mut queue = VecDeque::from([start]);
-    while let Some(uid) = queue.pop_front() {
-        for &child in st.children(uid) {
-            if visible.contains_key(&child) && covered.insert(child) {
-                queue.push_back(child);
-            }
-        }
-    }
 }
 
 fn visible_children<'a>(
