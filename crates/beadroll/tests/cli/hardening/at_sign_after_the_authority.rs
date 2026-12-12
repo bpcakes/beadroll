@@ -1,14 +1,6 @@
-use std::path::PathBuf;
-
 use beadroll_test_support::{Json, Machine, git, parse_json};
 
-fn meta(machine: &Machine) -> PathBuf {
-    let entries = std::fs::read_dir(machine.home()).expect("the machine's home");
-    entries
-        .map(|entry| entry.expect("a directory entry").path().join("meta.json"))
-        .find(|path| path.exists())
-        .expect("a meta.json in the machine's home")
-}
+use crate::fixtures::{meta_path, read_json};
 
 struct InitCheck {
     said: String,
@@ -21,8 +13,7 @@ fn init(machine: &Machine, url: &str) -> InitCheck {
     assert_eq!(made.returncode(), 0, "{}", made.stderr);
     let info = machine.run(["info", "--json"]);
     assert_eq!(info.returncode(), 0, "{}", info.stderr);
-    let meta = std::fs::read_to_string(meta(machine)).expect("meta.json");
-    let meta = parse_json(&meta).unwrap_or_else(|error| panic!("meta.json: {error}: {meta}"));
+    let meta = read_json(&meta_path(machine));
     let shown = parse_json(&info.stdout)
         .unwrap_or_else(|error| panic!("info --json: {error}: {}", info.stdout));
     let used = shown.get("remote").cloned();

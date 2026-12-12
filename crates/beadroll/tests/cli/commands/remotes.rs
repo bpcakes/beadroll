@@ -2,7 +2,7 @@ use std::os::unix::fs::PermissionsExt as _;
 
 use beadroll_test_support::{Machine, git, parse_json};
 
-use super::fixtures::metas;
+use crate::fixtures::{meta_path, metas};
 
 // Offline: the remote is recorded but never asked, so no test here needs the network.
 fn offline_init(url: &str) -> [&str; 6] {
@@ -10,8 +10,7 @@ fn offline_init(url: &str) -> [&str; 6] {
 }
 
 fn meta(machine: &Machine) -> String {
-    let first = metas(machine).into_iter().next();
-    std::fs::read_to_string(first.expect("a store with a meta.json")).unwrap()
+    std::fs::read_to_string(meta_path(machine)).unwrap()
 }
 
 #[test]

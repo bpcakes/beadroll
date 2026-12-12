@@ -102,6 +102,11 @@ pub(crate) fn commit_at(cwd: &Path, message: &str, date: Option<&str>) {
     run_within(command, Duration::from_secs(30)).assert_ok();
 }
 
+pub(crate) fn add_coord(sandbox: &Sandbox, machine: &Machine) {
+    let coord = sandbox.bare("coord.git");
+    machine.git(&["remote", "add", "coord", path_text(&coord)]);
+}
+
 pub(crate) fn set_origin(machine: &Machine, url: &Path) {
     git(
         ["remote", "set-url", "origin", path_text(url)],
@@ -184,16 +189,6 @@ pub(crate) fn ops(machine: &Machine, key: &str) -> Vec<String> {
 
 pub(crate) fn count(ops: &[String], op: &str) -> usize {
     ops.iter().filter(|each| *each == op).count()
-}
-
-pub(crate) fn metas(machine: &Machine) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(machine.home()) else {
-        return Vec::new();
-    };
-    entries
-        .map(|entry| entry.expect("a directory entry").path().join("meta.json"))
-        .filter(|path| path.exists())
-        .collect()
 }
 
 pub(crate) fn lines(machine: &Machine, args: &[&str]) -> Vec<String> {

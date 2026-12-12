@@ -4,8 +4,8 @@ use beadroll_test_support::{
     Gate, Json, Machine, Sandbox, beside, code, executable, git, parse_json, path_text,
 };
 
-use super::super::fixtures::metas;
 use super::{json, mirrored_tracker, set_origin, titles, workspace};
+use crate::fixtures::metas;
 
 fn import_records(sandbox: &Sandbox) -> PathBuf {
     let records = sandbox.root().join("import.jsonl");

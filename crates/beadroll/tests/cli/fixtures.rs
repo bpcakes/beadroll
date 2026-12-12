@@ -71,6 +71,30 @@ pub(crate) fn append_bytes(path: &Path, bytes: &[u8]) {
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
 }
 
+pub(crate) fn metas(machine: &Machine) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(machine.home()) else {
+        return Vec::new();
+    };
+    entries
+        .map(|entry| entry.expect("a directory entry").path().join("meta.json"))
+        .filter(|path| path.exists())
+        .collect()
+}
+
+pub(crate) fn meta_path(machine: &Machine) -> PathBuf {
+    metas(machine)
+        .into_iter()
+        .next()
+        .expect("a store's meta.json")
+}
+
+#[track_caller]
+pub(crate) fn read_json(path: &Path) -> Json {
+    let read =
+        std::fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    parse_json(&read).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
 pub(crate) fn events(path: &Path) -> Vec<Json> {
     let text =
         std::fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));

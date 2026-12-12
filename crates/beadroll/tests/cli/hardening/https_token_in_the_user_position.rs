@@ -2,7 +2,7 @@ use std::net::TcpListener;
 
 use beadroll_test_support::{Machine, git, json_member, parse_json};
 
-use crate::commands::fixtures::metas;
+use crate::fixtures::{meta_path, metas, read_json};
 
 const TOKEN: &str = "ghp_SECRETTOKEN0123";
 
@@ -39,12 +39,7 @@ fn token_user_part_is_not_written_to_tracked_config_or_meta() {
         let plain = Machine::new(&sandbox, &format!("{shape}-meta"));
         let made = plain.run(["init", "--prefix", "ex", "--remote", &url, "--json"]);
         assert_eq!(made.returncode(), 0, "shape={shape}: {}", made.stderr);
-        let first = metas(&plain)
-            .into_iter()
-            .next()
-            .expect("a store's meta.json");
-        let stored = std::fs::read_to_string(&first).unwrap();
-        let meta = parse_json(&stored).unwrap_or_else(|error| panic!("{error}: {stored}"));
+        let meta = read_json(&meta_path(&plain));
         let remote = json_member(&meta, "remote").as_str().expect("a remote");
         assert!(
             !remote.contains(TOKEN),

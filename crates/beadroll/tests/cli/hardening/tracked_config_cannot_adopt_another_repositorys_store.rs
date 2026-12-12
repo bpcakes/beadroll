@@ -2,10 +2,12 @@ use std::path::{Path, PathBuf};
 
 use beadroll_git::normalize_remote;
 use beadroll_test_support::{
-    Json, Machine, Run, Sandbox, code, git, head, json, json_line, json_member, parse_json,
-    path_text, printed_id,
+    Json, Machine, Run, Sandbox, code, git, head, json, json_line, json_member, path_text,
+    printed_id,
 };
 use sha2::{Digest as _, Sha256};
+
+use crate::fixtures::read_json;
 
 fn seed_repo(sandbox: &Sandbox, name: &str, origin: &Path, config: &Json) -> PathBuf {
     let checkout = sandbox.clone(name, Some(origin));
@@ -140,7 +142,7 @@ fn tracked_remote_change_does_not_silently_move_an_existing_store() {
     a.bead(["create", "work"]);
     a.bead(["sync"]);
     let config_path = a.checkout().join(".beadroll.json");
-    let config = parse_json(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
+    let config = read_json(&config_path);
     let Json::Object(mut config) = config else {
         panic!("{config:?} is not an object");
     };

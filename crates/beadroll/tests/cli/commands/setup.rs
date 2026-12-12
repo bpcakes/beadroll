@@ -1,9 +1,10 @@
 use std::path::{Path, PathBuf};
 
-use beadroll_test_support::{Json, Machine, Sandbox, code, git, parse_json, path_text};
+use beadroll_core::json::{Format, write};
+use beadroll_test_support::{Json, Machine, Run, Sandbox, code, git, parse_json, path_text};
 
 use super::fixtures::{clone_mirror, event_count, mirror, set_origin};
-use crate::fixtures::{commit_tracked_file, coordination_refs as refs, titles};
+use crate::fixtures::{commit_tracked_file, coordination_refs as refs, read_json, titles};
 
 mod adoption;
 mod chosen;
@@ -22,10 +23,32 @@ fn workspace(machine: &Machine) -> String {
     info["workspace"].as_str().expect("a workspace").to_owned()
 }
 
+fn init_store(machine: &Machine, args: &[&str]) -> PathBuf {
+    let init = json(machine, args);
+    PathBuf::from(init["path"].as_str().expect("a store path"))
+}
+
+fn new_store(sandbox: &Sandbox) -> (Machine, PathBuf) {
+    let a = Machine::new(sandbox, "a");
+    let store = init_store(&a, &["init", "--prefix", "ex"]);
+    (a, store)
+}
+
 fn tracked_file(machine: &Machine) -> Json {
-    let path = machine.checkout().join(".beadroll.json");
-    let body = std::fs::read_to_string(path).expect("a .beadroll.json");
-    parse_json(&body).expect("valid JSON")
+    read_json(&machine.checkout().join(".beadroll.json"))
+}
+
+fn set_field(path: &Path, field: &str, value: Json) {
+    let Json::Object(mut fields) = read_json(path) else {
+        panic!("{} must hold a JSON object", path.display());
+    };
+    fields.insert(field.into(), value);
+    let body = write(&Json::Object(fields), Format::INDENTED).expect("JSON text");
+    std::fs::write(path, body).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+}
+
+fn edit_tracked(machine: &Machine, field: &str, value: Json) {
+    set_field(&machine.checkout().join(".beadroll.json"), field, value);
 }
 
 fn subdirectory(machine: &Machine) -> PathBuf {
@@ -50,8 +73,7 @@ fn tracked_writer(sandbox: &Sandbox, title: &str) -> (Machine, Json) {
 }
 
 fn before_move(sandbox: &Sandbox) -> Machine {
-    let a = Machine::new(sandbox, "a");
-    json(&a, &["init", "--prefix", "ex"]);
+    let (a, _) = new_store(sandbox);
     json(&a, &["create", "before the move"]);
     a
 }
@@ -65,12 +87,38 @@ fn mirrored_tracker(sandbox: &Sandbox) -> (Machine, PathBuf) {
 fn empty_origin(sandbox: &Sandbox) -> PathBuf {
     let elsewhere = sandbox.root().join("elsewhere");
     std::fs::create_dir(&elsewhere).expect("a directory");
-    let moved = elsewhere.join("origin.git");
+    sandbox.bare("elsewhere/origin.git")
+}
+
+fn copy_branches(sandbox: &Sandbox, path: &Path) {
     git(
-        ["init", "-q", "--bare", "-b", "main", path_text(&moved)],
+        [
+            "--git-dir",
+            path_text(sandbox.origin()),
+            "push",
+            "-q",
+            path_text(path),
+            "refs/heads/*:refs/heads/*",
+        ],
         None,
     );
-    moved
+}
+
+#[track_caller]
+fn assert_move_advice(synced: &Run, old: &str, remote: &str) {
+    assert_eq!(code(synced), "NOT_INITIALIZED", "{}", synced.stderr);
+    let command = format!("BEAD_WORKSPACE={old} bead sync --remote {remote}");
+    assert!(synced.stderr.contains(&command), "{}", synced.stderr);
+}
+
+fn sync_as_advised(machine: &Machine, old: &str, remote: &str) {
+    let advised = ["sync", "--remote", remote, "--json"];
+    let published = machine.cmd(advised).env("BEAD_WORKSPACE", old).run();
+    assert_eq!(published.returncode(), 0, "{}", published.stderr);
+}
+
+fn two_remotes(sandbox: &Sandbox) -> (PathBuf, PathBuf) {
+    (sandbox.bare("A.git"), sandbox.bare("B.git"))
 }
 
 fn origin_with_push_rewrite(sandbox: &Sandbox, a: &Machine) -> (String, PathBuf) {
@@ -80,6 +128,15 @@ fn origin_with_push_rewrite(sandbox: &Sandbox, a: &Machine) -> (String, PathBuf)
     let rewrite = format!("url.{}.pushInsteadOf", path_text(&pushed));
     a.git(&["config", &rewrite, &own]);
     (own, pushed)
+}
+
+fn sync_rewritten_link(sandbox: &Sandbox, machine: &Machine, local: &Path, target: &Path) {
+    let link = sandbox.root().join("link.git");
+    std::os::unix::fs::symlink(local, &link).expect("a link");
+    let rule = format!("url.{}.insteadOf", path_text(target));
+    machine.git(&["config", &rule, path_text(&link)]);
+    machine.git(&["remote", "add", "tracker", path_text(&link)]);
+    json(machine, &["sync", "--remote", "tracker"]);
 }
 
 fn alias_both_ways(machine: &Machine, first: &Path, second: &Path) {
@@ -179,26 +236,11 @@ fn a_move_without_the_tracker_says_how_to_bring_it_along() {
     let a = before_move(&sandbox);
     let old = workspace(&a);
     let moved = empty_origin(&sandbox);
-    let origin = path_text(sandbox.origin());
-    git(
-        [
-            "--git-dir",
-            origin,
-            "push",
-            "-q",
-            path_text(&moved),
-            "refs/heads/*:refs/heads/*",
-        ],
-        None,
-    );
+    copy_branches(&sandbox, &moved);
     set_origin(&a, &moved);
     let synced = a.run(["sync", "--json"]);
-    assert_eq!(code(&synced), "NOT_INITIALIZED", "{}", synced.stderr);
-    let command = format!("BEAD_WORKSPACE={old} bead sync --remote origin");
-    assert!(synced.stderr.contains(&command), "{}", synced.stderr);
-    let advised = ["sync", "--remote", "origin", "--json"];
-    let published = a.cmd(advised).env("BEAD_WORKSPACE", &old).run();
-    assert_eq!(published.returncode(), 0, "{}", published.stderr);
+    assert_move_advice(&synced, &old, "origin");
+    sync_as_advised(&a, &old, "origin");
     json(&a, &["sync"]);
     assert_eq!(titles(&a), ["before the move"]);
     assert_eq!(workspace(&a), old);
@@ -250,15 +292,8 @@ fn the_advice_to_bring_a_tracker_along_names_the_remote_asked() {
     set_origin(&a, &moved);
     let tracker = sandbox.bare("tracker.git");
     let synced = a.run(["sync", "--remote", path_text(&tracker), "--json"]);
-    assert_eq!(code(&synced), "NOT_INITIALIZED", "{}", synced.stderr);
-    let command = format!(
-        "BEAD_WORKSPACE={old} bead sync --remote {}",
-        path_text(&tracker)
-    );
-    assert!(synced.stderr.contains(&command), "{}", synced.stderr);
-    let advised = ["sync", "--remote", path_text(&tracker), "--json"];
-    let published = a.cmd(advised).env("BEAD_WORKSPACE", &old).run();
-    assert_eq!(published.returncode(), 0, "{}", published.stderr);
+    assert_move_advice(&synced, &old, path_text(&tracker));
+    sync_as_advised(&a, &old, path_text(&tracker));
     assert_ne!(
         refs(&tracker),
         "",
@@ -311,7 +346,7 @@ fn an_adopted_tracker_does_not_remember_origin_by_its_push_url() {
     json(&b, &["sync"]);
     assert_eq!(workspace(&b), workspace(&a));
     let meta = b.home().join(workspace(&b)).join("meta.json");
-    let meta = parse_json(&std::fs::read_to_string(meta).expect("a meta.json")).expect("JSON");
+    let meta = read_json(&meta);
     assert_eq!(meta.get("remote"), None, "{meta:?}");
 }
 
@@ -379,8 +414,7 @@ fn a_local_origin_moved_away_keeps_its_tracker() {
 #[test]
 fn info_and_recap_name_a_moved_tracker_alike() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    json(&a, &["init", "--prefix", "ex"]);
+    let (a, _) = new_store(&sandbox);
     let before = json(&a, &["info"])["name"].clone();
     let moved = clone_mirror(&sandbox, "renamed.git");
     set_origin(&a, &moved);
@@ -401,8 +435,7 @@ fn info_and_recap_name_a_moved_tracker_alike() {
 #[test]
 fn a_file_url_clone_finds_the_tracker_its_path_has() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    json(&a, &["init", "--prefix", "ex"]);
+    let (a, _) = new_store(&sandbox);
     json(&a, &["create", "made from the path's clone"]);
     let link = sandbox.root().join("linked");
     std::os::unix::fs::symlink(sandbox.origin().parent().unwrap(), &link).unwrap();

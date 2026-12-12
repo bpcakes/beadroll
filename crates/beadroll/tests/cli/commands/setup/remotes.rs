@@ -1,11 +1,11 @@
 use std::path::{Path, PathBuf};
 
-use beadroll_core::json::{Format, write};
-use beadroll_test_support::{Json, Machine, Sandbox, code, executable, git, parse_json, path_text};
+use beadroll_test_support::{Json, Machine, code, executable, git, parse_json, path_text};
 
 use super::{
-    alias_both_ways, clone_mirror, commit_tracked_file, json, origin_with_push_rewrite, refs,
-    set_origin, subdirectory, titles, tracked_file,
+    alias_both_ways, clone_mirror, commit_tracked_file, copy_branches, edit_tracked, init_store,
+    json, new_store, origin_with_push_rewrite, refs, set_field, set_origin, subdirectory, titles,
+    tracked_file, two_remotes,
 };
 
 pub(super) const INIT_TRACKER: [&str; 6] =
@@ -17,18 +17,13 @@ pub(super) fn add_rewritten_tracker(machine: &Machine, rule: &str) {
 }
 
 pub(super) fn remember_tracker(machine: &Machine, tracker: &Path) -> PathBuf {
-    let store = PathBuf::from(
-        json(machine, &INIT_TRACKER)["path"]
-            .as_str()
-            .expect("a path"),
-    );
+    let store = init_store(machine, &INIT_TRACKER);
     save_remote(&store, path_text(tracker));
     store
 }
 
 pub(super) fn offline_store(machine: &Machine) -> PathBuf {
-    let init = json(machine, &["init", "--prefix", "ex", "--offline"]);
-    PathBuf::from(init["path"].as_str().expect("a path"))
+    init_store(machine, &["init", "--prefix", "ex", "--offline"])
 }
 
 pub(super) fn track_by_name(machine: &Machine) {
@@ -37,14 +32,7 @@ pub(super) fn track_by_name(machine: &Machine) {
 }
 
 pub(super) fn save_remote(store: &Path, remote: &str) {
-    let path = store.join("meta.json");
-    let body = std::fs::read_to_string(&path).expect("a meta.json");
-    let mut meta = parse_json(&body).expect("valid JSON");
-    if let Json::Object(fields) = &mut meta {
-        fields.insert("remote".into(), Json::Str(remote.to_owned()));
-    }
-    let body = write(&meta, Format::INDENTED).expect("JSON text");
-    std::fs::write(&path, body).expect("the meta.json");
+    set_field(&store.join("meta.json"), "remote", Json::from(remote));
 }
 
 #[test]
@@ -71,21 +59,20 @@ fn init_tracked_given_origins_url_stores_its_name() {
     assert_eq!(titles(&b), ["after the move", "before the move"]);
 }
 
-fn branches_only(sandbox: &Sandbox, path: &Path) {
+pub(super) fn add_push_url(a: &Machine, tracker: &Path) -> String {
+    let own = format!("file://{}", path_text(tracker));
+    a.git(&["remote", "add", "tracker", path_text(tracker)]);
+    a.git(&["remote", "set-url", "--push", "tracker", &own]);
+    own
+}
+
+fn bare_in_checkout(machine: &Machine, name: &str) -> PathBuf {
+    let inside = machine.checkout().join(name);
     git(
-        ["init", "-q", "--bare", "-b", "main", path_text(path)],
+        ["init", "-q", "--bare", "-b", "main", path_text(&inside)],
         None,
     );
-    let origin = path_text(sandbox.origin());
-    let pushed = [
-        "--git-dir",
-        origin,
-        "push",
-        "-q",
-        path_text(path),
-        "refs/heads/*:refs/heads/*",
-    ];
-    git(pushed, None);
+    inside
 }
 
 fn holds_the_tracker(path: &Path) -> bool {
@@ -108,8 +95,8 @@ fn a_tracked_origin_publishes_the_tracker_where_a_move_left_it_behind() {
     let id = tracked_file(&a)["workspace"].clone();
     json(&a, &["create", "before the move"]);
     commit_tracked_file(&a, "tracker");
-    let moved = sandbox.root().join("moved.git");
-    branches_only(&sandbox, &moved);
+    let moved = sandbox.bare("moved.git");
+    copy_branches(&sandbox, &moved);
     assert!(
         !holds_the_tracker(&moved),
         "the copy took the tracker's ref"
@@ -131,11 +118,7 @@ fn a_tracked_origin_publishes_the_tracker_where_a_move_left_it_behind() {
 fn bead_remote_names_a_remote_of_the_checkout() {
     let sandbox = crate::sandbox();
     let mut a = Machine::new(&sandbox, "a");
-    let mirror = sandbox.root().join("mirror.git");
-    git(
-        ["init", "-q", "--bare", "-b", "main", path_text(&mirror)],
-        None,
-    );
+    let mirror = sandbox.bare("mirror.git");
     a.git(&["remote", "add", "mirror", path_text(&mirror)]);
     a.extra.insert("BEAD_REMOTE".into(), "mirror".into());
     json(&a, &["init", "--prefix", "ex"]);
@@ -157,11 +140,7 @@ fn bead_remote_names_a_remote_of_the_checkout() {
 fn init_tracked_rewrites_a_remote_stored_as_a_url_to_origin() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a");
-    let other = sandbox.root().join("other.git");
-    git(
-        ["init", "-q", "--bare", "-b", "main", path_text(&other)],
-        None,
-    );
+    let other = sandbox.bare("other.git");
     let url = path_text(&other);
     json(
         &a,
@@ -223,10 +202,9 @@ fn init_joining_keeps_a_named_remote_as_it_was_chosen() {
     assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
     let claimed = b.run(["claim", &key, "--json"]);
     assert_eq!(claimed.returncode(), 0, "{}", claimed.stderr);
-    let stored = crate::commands::fixtures::metas(&b);
+    let stored = crate::fixtures::metas(&b);
     assert_eq!(stored.len(), 1, "{stored:?}");
-    let meta =
-        parse_json(&std::fs::read_to_string(&stored[0]).expect("a meta.json")).expect("JSON");
+    let meta = crate::fixtures::read_json(&stored[0]);
     assert_eq!(meta.get("remote"), None, "{meta:?}");
 }
 
@@ -272,23 +250,9 @@ fn a_checkout_whose_name_ends_in_a_space_reaches_its_remote() {
 fn a_remote_url_that_names_another_remote_is_still_a_path() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a");
-    let inside = a.checkout().join("origin");
-    git(
-        ["init", "-q", "--bare", "-b", "main", path_text(&inside)],
-        None,
-    );
+    let inside = bare_in_checkout(&a, "origin");
     a.git(&["remote", "add", "tracker", "origin"]);
-    let init = [
-        "init",
-        "--tracked",
-        "--prefix",
-        "ex",
-        "--remote",
-        "tracker",
-        "--json",
-    ];
-    let run = a.run(init);
-    assert_eq!(run.returncode(), 0, "{}", run.stderr);
+    json(&a, &INIT_TRACKER);
     assert_ne!(
         refs(&inside),
         "",
@@ -304,8 +268,7 @@ fn a_remote_url_that_names_another_remote_is_still_a_path() {
 #[test]
 fn a_typed_relative_path_is_read_from_where_it_was_typed() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    json(&a, &["init", "--prefix", "ex"]);
+    let (a, _) = new_store(&sandbox);
     let beside = sandbox.bare("tracker.git");
     let below = subdirectory(&a);
     let sync = ["sync", "--remote", "../tracker.git", "--json"];
@@ -340,16 +303,9 @@ fn a_tracked_remote_pushed_to_otherwise_is_a_change() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a");
     let tracker = sandbox.bare("tracker.git");
-    let own = format!("file://{}", path_text(&tracker));
-    a.git(&["remote", "add", "tracker", path_text(&tracker)]);
-    a.git(&["remote", "set-url", "--push", "tracker", &own]);
+    let own = add_push_url(&a, &tracker);
     json(&a, &INIT_TRACKER);
-    let mut config = tracked_file(&a);
-    if let Json::Object(fields) = &mut config {
-        fields.insert("remote".into(), Json::Str(own));
-    }
-    let body = write(&config, Format::INDENTED).expect("JSON text");
-    std::fs::write(a.checkout().join(".beadroll.json"), body).expect("the tracked file");
+    edit_tracked(&a, "remote", Json::Str(own));
     assert_eq!(code(&a.run(["sync", "--json"])), "CONFIG");
 }
 
@@ -357,11 +313,7 @@ fn a_tracked_remote_pushed_to_otherwise_is_a_change() {
 fn init_given_a_remotes_name_that_is_also_origins_path_reaches_the_remote() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a");
-    let inside = a.checkout().join("tracker");
-    git(
-        ["init", "-q", "--bare", "-b", "main", path_text(&inside)],
-        None,
-    );
+    let inside = bare_in_checkout(&a, "tracker");
     set_origin(&a, &inside);
     let named = sandbox.bare("named.git");
     a.git(&["remote", "add", "tracker", path_text(&named)]);
@@ -373,12 +325,10 @@ fn init_given_a_remotes_name_that_is_also_origins_path_reaches_the_remote() {
 #[test]
 fn a_url_that_names_another_remote_stays_a_url() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    json(&a, &["init", "--prefix", "ex"]);
-    let (first, second) = (sandbox.bare("A.git"), sandbox.bare("B.git"));
+    let (a, _) = new_store(&sandbox);
+    let (first, second) = two_remotes(&sandbox);
     alias_both_ways(&a, &first, &second);
-    let synced = a.run(["sync", "--remote", "tracker", "--json"]);
-    assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
+    json(&a, &["sync", "--remote", "tracker"]);
     json(&a, &["create", "after"]);
     assert_ne!(
         refs(&first),
@@ -396,19 +346,10 @@ fn a_url_that_names_another_remote_stays_a_url() {
 fn a_tracked_name_spelled_like_the_saved_alias_is_a_change() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a");
-    let (first, second) = (sandbox.bare("A.git"), sandbox.bare("B.git"));
+    let (first, second) = two_remotes(&sandbox);
     alias_both_ways(&a, &first, &second);
     json(&a, &INIT_TRACKER);
-    let mut config = tracked_file(&a);
-    if let Json::Object(fields) = &mut config {
-        fields.insert("remote".into(), Json::Str("alias".into()));
-    }
-    let body = beadroll_core::json::write(&config, beadroll_core::json::Format::INDENTED);
-    std::fs::write(
-        a.checkout().join(".beadroll.json"),
-        body.expect("JSON text"),
-    )
-    .unwrap();
+    edit_tracked(&a, "remote", Json::from("alias"));
     assert_eq!(code(&a.run(["sync", "--json"])), "CONFIG");
     assert_eq!(
         refs(&second),
@@ -420,9 +361,8 @@ fn a_tracked_name_spelled_like_the_saved_alias_is_a_change() {
 #[test]
 fn a_tracked_name_that_pushes_elsewhere_is_a_change() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    json(&a, &["init", "--prefix", "ex"]);
-    let (first, second) = (sandbox.bare("A.git"), sandbox.bare("B.git"));
+    let (a, _) = new_store(&sandbox);
+    let (first, second) = two_remotes(&sandbox);
     json(&a, &["sync", "--remote", path_text(&first)]);
     let fetched = format!("url.{}.insteadOf", path_text(&first));
     let pushed = format!("url.{}.pushInsteadOf", path_text(&second));

@@ -6,6 +6,8 @@ use beadroll_test_support::{
     Json, Machine, Sandbox, git, json_member, parse_json, path_text, skipped_as_root,
 };
 
+use crate::fixtures::read_json;
+
 fn origin_refs(sandbox: &Sandbox) -> String {
     let origin = sandbox.origin().to_str().expect("a UTF-8 path");
     git(
@@ -22,11 +24,6 @@ struct Fixture {
     key: String,
     other: String,
     meta: PathBuf,
-}
-
-fn read_json(path: &Path) -> Json {
-    let read = std::fs::read_to_string(path).unwrap();
-    parse_json(&read).unwrap_or_else(|error| panic!("{} ({error}): {read}", path.display()))
 }
 
 fn resolved(path: &Path) -> Json {

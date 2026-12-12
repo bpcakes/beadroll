@@ -1,7 +1,8 @@
 use beadroll_core::json::{Format, write};
-use beadroll_test_support::{Json, Machine, git, parse_json, path_text};
+use beadroll_test_support::{Json, Machine};
 
-use super::fixtures::{machine, workspace_dir};
+use super::fixtures::{add_coord, machine, workspace_dir};
+use crate::fixtures::read_json;
 
 #[test]
 fn stats_recomputes_scope_on_text_cache_fallback() {
@@ -43,8 +44,7 @@ fn stats_reports_unpublished_error_on_corrupt_meta() {
     a.bead(["sync"]);
 
     let meta_path = workspace_dir(&a).join("meta.json");
-    let raw_meta = std::fs::read_to_string(&meta_path).unwrap();
-    let mut meta = parse_json(&raw_meta).unwrap();
+    let mut meta = read_json(&meta_path);
     if let Json::Object(ref mut map) = meta
         && let Some(Json::Object(entries)) = map.get_mut("published")
     {
@@ -150,12 +150,7 @@ fn stats_reports_unpublished_error_on_conflicting_coordination_remote() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
     a.create("Tracked task");
-    let coord = sandbox.root().join("coord.git");
-    git(["init", "-q", "--bare", path_text(&coord)], None);
-    git(
-        ["remote", "add", "coord", path_text(&coord)],
-        Some(a.checkout()),
-    );
+    add_coord(&sandbox, &a);
     a.bead(["sync", "--remote", "coord"]).unwrap();
     std::fs::write(
         a.checkout().join(".beadroll.json"),

@@ -4,6 +4,7 @@ use beadroll_core::json::Value;
 use beadroll_test_support::{Machine, Sandbox, code, parse_json};
 
 use super::{MaximumCount, durable_inputs, extra_import, json, maximum_count};
+use crate::fixtures::read_json;
 
 fn assert_count_warning(stderr: &str) {
     let warning = parse_json(stderr).unwrap();
@@ -28,7 +29,7 @@ fn assert_published(sandbox: &Sandbox, machine: &Machine, path: &Path, bytes: &[
 
 impl MaximumCount {
     fn assert_unchanged(&self, machine: &Machine, after: &[(PathBuf, Vec<u8>)]) {
-        let saved = parse_json(&std::fs::read_to_string(&self.files.meta).unwrap()).unwrap();
+        let saved = read_json(&self.files.meta);
         assert_eq!(
             saved["published"],
             parse_json(&self.edited).unwrap()["published"]

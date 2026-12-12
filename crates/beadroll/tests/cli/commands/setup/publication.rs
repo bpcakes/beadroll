@@ -2,7 +2,8 @@ use std::path::Path;
 
 use beadroll_test_support::{Invocation, Machine, code, git, parse_json, path_text};
 
-use super::{json, refs};
+use super::{json, new_store, refs, sync_rewritten_link};
+use crate::commands::fixtures::add_coord;
 
 #[test]
 fn init_acknowledges_publication_but_repeat_and_join_do_not_claim_a_push() {
@@ -161,8 +162,7 @@ fn init_json_remains_a_single_document_without_human_acknowledgments() {
 #[test]
 fn a_remote_pushed_to_by_origins_url_is_not_forgotten_as_origin() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    json(&a, &["init", "--prefix", "ex"]);
+    let (a, _) = new_store(&sandbox);
     let origin = path_text(sandbox.origin());
     let pushed = sandbox.bare("push.git");
     let rewrite = format!("url.{}.pushInsteadOf", path_text(&pushed));
@@ -170,8 +170,7 @@ fn a_remote_pushed_to_by_origins_url_is_not_forgotten_as_origin() {
     let tracker = sandbox.bare("tracker.git");
     a.git(&["remote", "add", "tracker", path_text(&tracker)]);
     a.git(&["remote", "set-url", "--push", "tracker", origin]);
-    let synced = a.run(["sync", "--remote", "tracker", "--json"]);
-    assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
+    json(&a, &["sync", "--remote", "tracker"]);
     json(&a, &["create", "after"]);
     assert_eq!(
         refs(&pushed),
@@ -183,16 +182,10 @@ fn a_remote_pushed_to_by_origins_url_is_not_forgotten_as_origin() {
 #[test]
 fn a_remote_rewritten_away_from_origin_is_not_forgotten_as_origin() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    json(&a, &["init", "--prefix", "ex"]);
+    let (a, _) = new_store(&sandbox);
     let before = sandbox.journal_tip();
     let coord = sandbox.bare("coord.git");
-    let link = sandbox.root().join("link.git");
-    std::os::unix::fs::symlink(sandbox.origin(), &link).expect("a link");
-    let rule = format!("url.{}.insteadOf", path_text(&coord));
-    a.git(&["config", &rule, path_text(&link)]);
-    a.git(&["remote", "add", "tracker", path_text(&link)]);
-    json(&a, &["sync", "--remote", "tracker"]);
+    sync_rewritten_link(&sandbox, &a, sandbox.origin(), &coord);
     json(&a, &["create", "after"]);
     assert_eq!(
         sandbox.journal_tip(),
@@ -213,12 +206,7 @@ fn unpublished_count(info: Invocation<'_>) -> i64 {
 fn the_unpublished_count_is_of_the_remote_chosen_now() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a").initialized("ex");
-    let coord = sandbox.root().join("coord.git");
-    git(["init", "-q", "--bare", path_text(&coord)], None);
-    git(
-        ["remote", "add", "coord", path_text(&coord)],
-        Some(a.checkout()),
-    );
+    add_coord(&sandbox, &a);
     let unpublished = |remote: Option<&str>| {
         let mut cmd = a.cmd(["info", "--json"]);
         if let Some(remote) = remote {

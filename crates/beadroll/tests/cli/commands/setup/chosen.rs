@@ -1,15 +1,17 @@
 use std::path::Path;
 
-use beadroll_test_support::{Json, Machine, code, git, parse_json, path_text};
+use beadroll_test_support::{Json, Machine, code, git, path_text};
 
 use super::remotes::{
     add_rewritten_tracker, offline_store, remember_tracker, save_remote, track_by_name,
 };
-use super::{json, origin_with_push_rewrite, refs, subdirectory, tracked_file};
+use super::{
+    init_store, json, new_store, origin_with_push_rewrite, read_json, refs, subdirectory,
+    tracked_file,
+};
 
-fn meta(path: &str) -> Json {
-    let body = std::fs::read_to_string(Path::new(path).join("meta.json")).expect("a meta.json");
-    parse_json(&body).expect("valid JSON")
+fn meta(store: &Path) -> Json {
+    read_json(&store.join("meta.json"))
 }
 
 fn holds_tracker(remote: &Path) -> bool {
@@ -19,9 +21,7 @@ fn holds_tracker(remote: &Path) -> bool {
 #[test]
 fn a_remote_chosen_by_its_name_follows_its_url() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    let init = json(&a, &["init", "--prefix", "ex"]);
-    let store = init["path"].as_str().expect("a path").to_owned();
+    let (a, store) = new_store(&sandbox);
     let (first, second) = (sandbox.bare("first.git"), sandbox.bare("second.git"));
     a.git(&["remote", "add", "tracker", path_text(&first)]);
     json(&a, &["sync", "--remote", "tracker"]);
@@ -34,9 +34,7 @@ fn a_remote_chosen_by_its_name_follows_its_url() {
 #[test]
 fn origins_own_url_given_is_reached_as_origin() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    let init = json(&a, &["init", "--prefix", "ex"]);
-    let store = init["path"].as_str().expect("a path").to_owned();
+    let (a, store) = new_store(&sandbox);
     let (own, pushed) = origin_with_push_rewrite(&sandbox, &a);
     json(&a, &["create", "--offline", "waiting"]);
     json(&a, &["sync", "--remote", &own]);
@@ -56,8 +54,7 @@ fn origin_spelled_otherwise_is_origin_unless_a_rule_rewrites_it() {
         let ssh = "git@example.invalid:org/repo.git";
         machine.git(&["remote", "set-url", "origin", ssh]);
         let args = ["init", "--prefix", "ex", "--offline", "--remote", https];
-        let init = json(machine, &args);
-        meta(init["path"].as_str().expect("a path"))["remote"].clone()
+        meta(&init_store(machine, &args))["remote"].clone()
     };
     let a = Machine::new(&sandbox, "a");
     assert_eq!(remembered(&a), Json::Null, "origin was remembered");
