@@ -1,87 +1,6 @@
 use crate::id::EventId;
-use crate::journal::Journal;
-use crate::replay::replay;
+use crate::query::fixture::Builder;
 use crate::state::State;
-
-struct Builder {
-    seq: u64,
-    deps: Vec<String>,
-    lines: Vec<String>,
-}
-
-impl Builder {
-    fn new() -> Builder {
-        let mut b = Builder {
-            seq: 1,
-            deps: Vec::new(),
-            lines: Vec::new(),
-        };
-        b.push("init", None, r#"{"prefix":"ci"}"#);
-        b
-    }
-
-    fn next_id(&mut self) -> String {
-        let n = self.seq;
-        self.seq += 1;
-        format!("0192{:04x}-0000-7000-8000-{:012x}", n % 0x1_0000, n)
-    }
-
-    fn push(&mut self, op: &str, issue: Option<&str>, data: &str) -> String {
-        let id = self.next_id();
-        let deps: Vec<String> = self.deps.iter().map(|d| format!("\"{d}\"")).collect();
-        let issue_field = match issue {
-            Some(uid) => format!("\"{uid}\""),
-            None if op == "create" => format!("\"{id}\""),
-            None => "null".to_owned(),
-        };
-        let line = format!(
-            r#"{{"v":1,"id":"{id}","replica":"a1b2c3d4","deps":[{deps}],"actor":{{"agent":"test"}},"op":"{op}","issue":{issue_field},"data":{data}}}"#,
-            deps = deps.join(",")
-        );
-        self.lines.push(line);
-        self.deps = vec![id.clone()];
-        id
-    }
-
-    fn create(&mut self, key: &str, kind: &str, prio: i64) -> String {
-        let data = format!(
-            r#"{{"key":"{key}","fields":{{"title":"{key}","issue_type":"{kind}","priority":{prio},"status":"open"}}}}"#
-        );
-        self.push("create", None, &data)
-    }
-
-    fn parent(&mut self, child: &str, parent: &str) {
-        let data = format!(r#"{{"to":"{parent}","type":"parent-child"}}"#);
-        self.push("dep_add", Some(child), &data);
-    }
-
-    fn blocks(&mut self, waiter: &str, blocker: &str) {
-        let data = format!(r#"{{"to":"{blocker}","type":"blocks"}}"#);
-        self.push("dep_add", Some(waiter), &data);
-    }
-
-    fn unblocks(&mut self, waiter: &str, blocker: &str) {
-        let data = format!(r#"{{"to":"{blocker}","type":"blocks"}}"#);
-        self.push("dep_remove", Some(waiter), &data);
-    }
-
-    fn close(&mut self, uid: &str) {
-        self.push("close", Some(uid), "{}");
-    }
-
-    fn delete(&mut self, uid: &str) {
-        self.push("delete", Some(uid), "{}");
-    }
-
-    fn build(&self) -> State {
-        let raw = format!("{}\n", self.lines.join("\n"));
-        let mut journal = Journal::new();
-        journal.add_segment(raw.as_bytes(), "a1b2c3d4", "test");
-        let invalid = journal.settled_view().invalid();
-        assert!(invalid.is_empty(), "{invalid:?}");
-        replay(journal).expect("state replays")
-    }
-}
 
 fn keys(st: &State, uids: &[EventId]) -> Vec<String> {
     uids.iter()
@@ -91,7 +10,7 @@ fn keys(st: &State, uids: &[EventId]) -> Vec<String> {
 
 #[test]
 fn close_impact_tracks_direct_inherited_and_epic_unblocks() {
-    let mut b = Builder::new();
+    let mut b = Builder::new("ci");
     let epic = b.create("ci-epic", "epic", 1);
     let blocker = b.create("ci-blk", "task", 1);
     let waiter = b.create("ci-wait", "task", 2);
@@ -125,7 +44,7 @@ fn close_impact_tracks_direct_inherited_and_epic_unblocks() {
 
 #[test]
 fn close_impact_handles_blocked_parent_and_partial_supersession() {
-    let mut b = Builder::new();
+    let mut b = Builder::new("ci");
     let gate = b.create("ci-gate", "task", 1);
     let parent = b.create("ci-par", "task", 1);
     let child = b.create("ci-ch", "task", 2);
@@ -152,7 +71,7 @@ fn close_impact_handles_blocked_parent_and_partial_supersession() {
 
 #[test]
 fn closing_unblocked_epic_does_not_credit_unrelated_remote_unblock() {
-    let mut b = Builder::new();
+    let mut b = Builder::new("ci");
     let epic = b.create("ci-ep", "epic", 1);
     let child = b.create("ci-ch", "task", 2);
     let remote_blk = b.create("ci-rb", "task", 1);
@@ -173,7 +92,7 @@ fn closing_unblocked_epic_does_not_credit_unrelated_remote_unblock() {
 
 #[test]
 fn close_impact_drops_candidate_when_blocking_dep_removed_concurrently() {
-    let mut b = Builder::new();
+    let mut b = Builder::new("ci");
     let blocker = b.create("ci-b", "task", 1);
     let waiter = b.create("ci-w", "task", 2);
     b.blocks(&waiter, &blocker);
@@ -192,7 +111,7 @@ fn close_impact_drops_candidate_when_blocking_dep_removed_concurrently() {
 
 #[test]
 fn closing_tombstone_does_not_credit_peer_unblock() {
-    let mut b = Builder::new();
+    let mut b = Builder::new("ci");
     let deleted = b.create("ci-del", "task", 1);
     let peer_blk = b.create("ci-peer", "task", 1);
     let waiter = b.create("ci-wait", "task", 2);
@@ -217,7 +136,7 @@ fn closing_tombstone_does_not_credit_peer_unblock() {
 
 #[test]
 fn before_close_retains_closing_set_for_peer_added_epic() {
-    let mut b = Builder::new();
+    let mut b = Builder::new("ci");
     let epic = b.create("ci-epic", "epic", 1);
     let standalone = b.create("ci-solo", "task", 2);
 
@@ -239,7 +158,7 @@ fn before_close_retains_closing_set_for_peer_added_epic() {
 
 #[test]
 fn before_close_on_deep_nested_epic_chain_propagates_blockers_via_readiness() {
-    let mut b = Builder::new();
+    let mut b = Builder::new("ci");
     let gate = b.create("ci-gate", "task", 1);
     let mut chain: Vec<String> = Vec::new();
     for depth in 0..48 {
@@ -275,7 +194,7 @@ fn before_close_on_deep_nested_epic_chain_propagates_blockers_via_readiness() {
 
 #[test]
 fn before_close_deduplicates_repeated_closing_targets() {
-    let mut b = Builder::new();
+    let mut b = Builder::new("ci");
     let epic = b.create("ci-ep", "epic", 1);
     let blocker = b.create("ci-blk", "task", 1);
     b.parent(&blocker, &epic);

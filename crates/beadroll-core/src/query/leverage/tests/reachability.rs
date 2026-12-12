@@ -1,20 +1,14 @@
-use super::super::graph::build_relay_graph;
 use super::*;
 
 #[test]
 fn condensed_reach_matches_exact_bitset_across_fanout_chains_and_cycles() {
-    let mut b = Builder::new();
-    let mut keys = Vec::new();
+    let mut b = Builder::new("ex");
     let stage = b.create("ex-stage", "task", 1);
-    keys.push(stage.clone());
 
-    let mut roots = Vec::new();
     for idx in 0..8 {
         let key = format!("ex-pre-{idx}");
         let uid = b.create(&key, "task", 1);
         b.blocks(&stage, &uid);
-        roots.push(uid);
-        keys.push(key);
     }
 
     let chain_head = b.create("ex-ch-0", "task", 1);
@@ -46,30 +40,14 @@ fn condensed_reach_matches_exact_bitset_across_fanout_chains_and_cycles() {
     }
 
     let st = b.build();
-    let graph = build_relay_graph(&st);
-    let exact_counts = oracle_transitive_counts(graph.active.len(), &graph.edges);
     let readiness = st.readiness();
     let lev = st.leverage_with(&readiness);
-    let batched = lev.metrics_for(&graph.active);
-    for (idx, issue) in graph.active.iter().enumerate() {
-        assert_eq!(
-            batched.get(&issue.uid()).map(|m| m.unblocks_transitive),
-            Some(exact_counts[idx]),
-            "batched mismatch for {}",
-            issue.key()
-        );
-        assert_eq!(
-            lev.of(issue).unblocks_transitive,
-            exact_counts[idx],
-            "single mismatch for {}",
-            issue.key()
-        );
-    }
+    check_transitive_counts(&st, &lev);
 }
 
 #[test]
 fn condensed_reach_deduplicates_chain_into_fork_and_epic_spine_reuses_diamond() {
-    let mut b = Builder::new();
+    let mut b = Builder::new("ex");
     let sink = b.create("ex-sink", "task", 0);
     let fork_a = b.create("ex-fa", "task", 1);
     let fork_b = b.create("ex-fb", "task", 1);
@@ -114,27 +92,10 @@ fn condensed_reach_deduplicates_chain_into_fork_and_epic_spine_reuses_diamond() 
     }
 
     let st = b.build();
-    let graph = build_relay_graph(&st);
-    let exact_counts = oracle_transitive_counts(graph.active.len(), &graph.edges);
     let readiness = st.readiness();
     let lev = st.leverage_with(&readiness);
 
-    let forward: Vec<&crate::state::Issue> = graph.active.clone();
-    let reverse: Vec<&crate::state::Issue> = graph.active.iter().copied().rev().collect();
-    let interleaved: Vec<&crate::state::Issue> = (0..graph.active.len())
-        .map(|idx| graph.active[(idx * 17) % graph.active.len()])
-        .collect();
-    for order in [forward, reverse, interleaved] {
-        let batched = lev.metrics_for(&order);
-        for (idx, issue) in graph.active.iter().enumerate() {
-            assert_eq!(
-                batched.get(&issue.uid()).map(|m| m.unblocks_transitive),
-                Some(exact_counts[idx]),
-                "chain-to-fork mismatch for {}",
-                issue.key()
-            );
-        }
-    }
+    check_transitive_counts(&st, &lev);
 
     let epics = st.epic_progress(&readiness, None);
     assert_eq!(epics.len(), epic_keys.len());
@@ -160,15 +121,13 @@ fn condensed_reach_deduplicates_chain_into_fork_and_epic_spine_reuses_diamond() 
 
 #[test]
 fn condensed_reach_partitions_disconnected_forks() {
-    let mut b = Builder::new();
-    let mut fork_roots = Vec::new();
+    let mut b = Builder::new("ex");
     for idx in 0..12 {
         let root = b.create(&format!("ex-fr-{idx:02}"), "task", 1);
         let left = b.create(&format!("ex-fl-{idx:02}"), "task", 2);
         let right = b.create(&format!("ex-frr-{idx:02}"), "task", 2);
         b.blocks(&left, &root);
         b.blocks(&right, &root);
-        fork_roots.push(root);
     }
 
     let hub = b.create("ex-hub", "task", 1);
@@ -187,25 +146,14 @@ fn condensed_reach_partitions_disconnected_forks() {
     }
 
     let st = b.build();
-    let graph = build_relay_graph(&st);
-    let exact_counts = oracle_transitive_counts(graph.active.len(), &graph.edges);
     let readiness = st.readiness();
     let lev = st.leverage_with(&readiness);
-    let batched = lev.metrics_for(&graph.active);
-    for (idx, issue) in graph.active.iter().enumerate() {
-        assert_eq!(
-            batched.get(&issue.uid()).map(|m| m.unblocks_transitive),
-            Some(exact_counts[idx]),
-            "component partition mismatch for {}",
-            issue.key()
-        );
-    }
-    let _ = fork_roots;
+    check_transitive_counts(&st, &lev);
 }
 
 #[test]
 fn epics_sharing_sole_child_chain_match_direct_epic_progress() {
-    let mut b = Builder::new();
+    let mut b = Builder::new("ex");
     let shared = b.create("ex-shared", "task", 1);
     let mut prev = shared.clone();
     let mut chain = Vec::new();
