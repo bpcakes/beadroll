@@ -1,13 +1,13 @@
 use beadroll_store::{Endpoint, REMOTE_REF, Workspace, replica_id};
 use beadroll_sync::{Error, Link, PublishMode, PushOutcome, locked, synchronise};
 use beadroll_test_support::{
-    Machine, executable, git_on_path, plumbing_in, raw_tree_entry_literal, replace_loose_object,
-    shell_quoted, unpack_objects,
+    Machine, git_on_path, plumbing_in, raw_tree_entry_literal, replace_loose_object, shell_quoted,
+    unpack_objects,
 };
 use rustix::io::Errno;
 use rustix::process::{WaitOptions, wait};
 
-use crate::support::{actor, claim_command, sandbox, text, workspace};
+use crate::support::{actor, claim_command, sandbox, shared_issue, text, workspace};
 
 fn open_descriptors() -> usize {
     std::fs::read_dir("/dev/fd")
@@ -113,14 +113,12 @@ exec @git@ "$@"
 "#
     .replace("@log@", &shell_quoted(&log))
     .replace("@git@", &shell_quoted(git_on_path()));
-    let bin = sandbox.root().join("bin");
-    std::fs::create_dir(&bin).unwrap();
-    executable(bin.join("git"), script);
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let path = sandbox.git_shim("bin", script);
+    let path = path.to_str().expect("a UTF-8 test PATH");
     let ws = workspace(
         &a,
         sandbox.origin(),
-        &[("PATH", &path), ("BEAD_REPACK_LOOSE", "1")],
+        &[("PATH", path), ("BEAD_REPACK_LOOSE", "1")],
     );
     check_helper_lifetimes(&ws, &Endpoint::at(sandbox.origin()).unwrap(), |link| {
         assert!(link.maintain()?, "maintenance reached repack");
@@ -170,11 +168,7 @@ fn check_helper_lifetimes(
 #[test]
 fn a_failed_remote_ref_update_does_not_fail_an_accepted_publish() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = a.create("claimable");
-    b.bead(["sync"]);
+    let (a, b, key) = shared_issue(&sandbox, "claimable");
 
     let log = sandbox.root().join("update-ref-failures.log");
     let script = r#"#!/bin/sh
@@ -187,11 +181,9 @@ exec @git@ "$@"
 "#
     .replace("@log@", &shell_quoted(&log))
     .replace("@git@", &shell_quoted(git_on_path()));
-    let bin = sandbox.root().join("refuse-update-ref");
-    std::fs::create_dir(&bin).unwrap();
-    executable(bin.join("git"), script);
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-    let ws = workspace(&a, sandbox.origin(), &[("PATH", &path)]);
+    let path = sandbox.git_shim("refuse-update-ref", script);
+    let path = path.to_str().expect("a UTF-8 test PATH");
+    let ws = workspace(&a, sandbox.origin(), &[("PATH", path)]);
 
     let mode = claim_command(&ws, &actor(&a), &key)
         .expect("accepted claim succeeds despite update-ref failure");

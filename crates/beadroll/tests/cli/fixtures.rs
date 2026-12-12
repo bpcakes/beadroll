@@ -6,8 +6,7 @@ use beadroll_core::json::{Format, write};
 pub(crate) use beadroll_test_support::published_issue;
 use beadroll_test_support::{
     Gate, Invocation, Json, Machine, ProcessGroup, PublishedPair, Run, Sandbox, Spawned, code,
-    executable, files_ending, git, git_on_path, json, json_member, parse_json, segments_in,
-    shell_quoted,
+    files_ending, git, git_on_path, json, json_member, parse_json, segments_in, shell_quoted,
 };
 
 pub(crate) const COMPACT_ASCII: Format = Format {
@@ -159,20 +158,15 @@ pub(crate) fn worktree(checkout: &Path, path: &Path, branch: &str) {
 }
 
 pub(crate) fn refuse_kept_reader(sandbox: &Sandbox, name: &str, log: &Path) -> std::ffi::OsString {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let git = git_on_path();
-    let shims = sandbox.root().join(format!("refusing-reader-{name}"));
-    std::fs::create_dir(&shims).unwrap();
     let script = format!(
         "#!/bin/sh\nif [ \"$1\" = cat-file ] && [ \"$2\" = --batch-command ]; then\n\
          echo 'refused cat-file --batch-command' >> {log}\nexit 1\nfi\n\
          if [ \"$1\" = cat-file ] && [ \"$2\" = tree ]; then\n\
          printf 'cat-file tree %s\\n' \"$3\" >> {log}\nfi\nexec {git} \"$@\"\n",
         log = shell_quoted(log),
-        git = shell_quoted(git),
+        git = shell_quoted(git_on_path()),
     );
-    executable(shims.join("git"), script);
-    std::env::join_paths(std::iter::once(shims).chain(std::env::split_paths(&path))).unwrap()
+    sandbox.git_shim(&format!("refusing-reader-{name}"), script)
 }
 
 pub(crate) fn assert_fallback_ran(log: &Path, label: &str) -> String {

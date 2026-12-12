@@ -1,7 +1,20 @@
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+
+use crate::{Sandbox, executable};
+
+impl Sandbox {
+    pub fn git_shim(&self, name: &str, script: impl AsRef<[u8]>) -> OsString {
+        let bin = self.root().join(name);
+        std::fs::create_dir(&bin).expect("a Git shim directory");
+        executable(bin.join("git"), script);
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path)))
+            .expect("a PATH with the Git shim first")
+    }
+}
 
 pub fn shell_quoted(word: impl AsRef<OsStr>) -> String {
     let word = word.as_ref();

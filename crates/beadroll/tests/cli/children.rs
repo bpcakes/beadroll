@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use beadroll_test_support::{
-    Gate, Invocation, Json, Machine, Run, Sandbox, beside, executable, git, git_on_path,
-    parse_json, shell_quoted,
+    Gate, Invocation, Json, Machine, Run, Sandbox, beside, git, git_on_path, parse_json,
+    shell_quoted,
 };
 
 #[test]
@@ -12,8 +12,6 @@ fn git_inherits_no_descriptor_beyond_the_standard_three() {
     let sandbox = crate::sandbox();
     let m = Machine::new(&sandbox, "fds");
     m.bead(["init", "--prefix", "ex"]);
-    let shims = sandbox.root().join("shims");
-    std::fs::create_dir(&shims).unwrap();
     let log = sandbox.root().join("descriptor-7.log");
     let script = format!(
         "#!/bin/sh\nif ( : >&7 ) 2>/dev/null; then echo inherited >> {log}; else echo closed >> \
@@ -21,11 +19,8 @@ fn git_inherits_no_descriptor_beyond_the_standard_three() {
         log = shell_quoted(&log),
         git = shell_quoted(git_on_path()),
     );
-    executable(shims.join("git"), script);
     let mut env = m.env(None, "codex");
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let dirs = std::iter::once(shims).chain(std::env::split_paths(&path));
-    env.insert("PATH".into(), std::env::join_paths(dirs).unwrap());
+    env.insert("PATH".into(), sandbox.git_shim("shims", script));
     let bead = shell_quoted(m.executable());
     let out = Command::new("/bin/sh")
         .args([
@@ -55,18 +50,13 @@ struct Counted {
 
 impl Counted {
     fn new(sandbox: &Sandbox) -> Counted {
-        let shims = sandbox.root().join("counting-shims");
-        std::fs::create_dir(&shims).unwrap();
         let log = sandbox.root().join("gits.log");
         let script = format!(
             "#!/bin/sh\necho \"$1\" >> {log}\nexec {git} \"$@\"\n",
             log = shell_quoted(&log),
             git = shell_quoted(git_on_path()),
         );
-        executable(shims.join("git"), script);
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        let dirs = std::iter::once(shims).chain(std::env::split_paths(&path));
-        let path = std::env::join_paths(dirs).unwrap();
+        let path = sandbox.git_shim("counting-shims", script);
         Counted { path, log }
     }
 
@@ -199,8 +189,6 @@ fn the_refs_a_fetch_leaves_are_set_in_one_transaction() {
     let m = crate::rust_only(&sandbox, "refs");
     m.bead(["init", "--prefix", "ex"]);
     m.bead(["create", "x"]);
-    let shims = sandbox.root().join("update-ref-shims");
-    std::fs::create_dir(&shims).unwrap();
     let log = sandbox.root().join("update-refs.log");
     let input = sandbox.root().join("update-refs-input.log");
     let script = format!(
@@ -210,10 +198,8 @@ fn the_refs_a_fetch_leaves_are_set_in_one_transaction() {
         input = shell_quoted(&input),
         git = shell_quoted(git_on_path()),
     );
-    executable(shims.join("git"), script);
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let path = std::env::join_paths(std::iter::once(shims).chain(std::env::split_paths(&path)));
-    let run = m.cmd(["sync", "--json"]).env("PATH", path.unwrap()).run();
+    let path = sandbox.git_shim("update-ref-shims", script);
+    let run = m.cmd(["sync", "--json"]).env("PATH", path).run();
     assert_eq!(run.returncode(), 0, "{}", run.stderr);
     let logged = std::fs::read_to_string(&log).unwrap_or_default();
     assert_eq!(logged, "update-ref --stdin\n");
@@ -275,14 +261,10 @@ fn a_publish_goes_by_the_transport_settings_of_when_its_link_is_made() {
         key = shell_quoted(format!("url.{real}/.insteadOf")),
         prefix = shell_quoted(format!("{}/", elsewhere.display())),
     );
-    let shims = sandbox.root().join("setting-shims");
-    std::fs::create_dir(&shims).unwrap();
-    executable(shims.join("git"), script);
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let path = std::env::join_paths(std::iter::once(shims).chain(std::env::split_paths(&path)));
+    let path = sandbox.git_shim("setting-shims", script);
     let run = a
         .cmd(["create", "published where the setting says", "--json"])
-        .env("PATH", path.unwrap())
+        .env("PATH", path)
         .env("BEAD_REMOTE", &remote)
         .run();
     assert_eq!(run.returncode(), 0, "{}", run.stderr);
@@ -303,8 +285,6 @@ fn with_no_kept_git_every_question_uses_a_separate_git_call() {
     let b = crate::rust_only(&sandbox, "b");
     a.bead(["init", "--prefix", "ex"]);
     b.bead(["sync"]);
-    let shims = sandbox.root().join("refusing-shims");
-    std::fs::create_dir(&shims).unwrap();
     let log = sandbox.root().join("gits.log");
     let script = format!(
         "#!/bin/sh\nif [ -p /dev/stdin ]; then echo \"refused $1\" >> {log}; exit 1; fi\n\
@@ -313,10 +293,7 @@ fn with_no_kept_git_every_question_uses_a_separate_git_call() {
         log = shell_quoted(&log),
         git = shell_quoted(git_on_path()),
     );
-    executable(shims.join("git"), script);
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let path = std::env::join_paths(std::iter::once(shims).chain(std::env::split_paths(&path)));
-    let path = path.unwrap();
+    let path = sandbox.git_shim("refusing-shims", script);
     let refusing = |args: &[&str]| {
         let run = a.cmd(args).env("PATH", &path).run();
         assert_eq!(run.returncode(), 0, "{args:?}: {}", run.stderr);
