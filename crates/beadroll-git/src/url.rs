@@ -38,6 +38,91 @@ pub fn safe_display_remote(raw: &OsStr) -> Option<SafeRemote> {
     })
 }
 
+pub fn display_remote_text(raw: &OsStr) -> String {
+    match safe_display_remote(raw) {
+        Some(safe) => String::from_utf8_lossy(&safe.bytes).into_owned(),
+        None => "<remote>".to_owned(),
+    }
+}
+
+pub fn redact_urls_in_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut start = 0;
+    for (idx, ch) in text.char_indices() {
+        if is_url_delimiter(ch) {
+            if start < idx {
+                push_redacted_token(&mut out, &text[start..idx]);
+            }
+            out.push(ch);
+            start = idx + ch.len_utf8();
+        }
+    }
+    if start < text.len() {
+        push_redacted_token(&mut out, &text[start..]);
+    }
+    out
+}
+
+fn is_url_delimiter(ch: char) -> bool {
+    ch.is_whitespace() || matches!(ch, '\'' | '"' | '`' | '<' | '>' | '(' | ')' | ',' | ';')
+}
+
+fn push_redacted_token(out: &mut String, token: &str) {
+    let (rest, colon) = match token.strip_suffix(':') {
+        Some(stripped) => (stripped, ":"),
+        None => (token, ""),
+    };
+    let (prefix, rest) = match rest.strip_prefix('[') {
+        Some(stripped) => ("[", stripped),
+        None => ("", rest),
+    };
+    let open = rest.bytes().filter(|b| *b == b'[').count();
+    let close = rest.bytes().filter(|b| *b == b']').count();
+    let (core, close_bracket) = if close > open
+        && let Some(stripped) = rest.strip_suffix(']')
+    {
+        (stripped, "]")
+    } else {
+        (rest, "")
+    };
+    let looks_like_remote = core.contains("://")
+        || has_scheme_single_slash(core)
+        || core.find('@').is_some_and(|at| {
+            let (before, after) = (&core[..at], &core[at + 1..]);
+            before.contains(':') && !before.contains('/') && after.contains(':')
+        });
+    if !looks_like_remote {
+        out.push_str(token);
+        return;
+    }
+    match safe_display_remote(OsStr::new(core)) {
+        Some(safe) if safe.redaction == Redaction::Omitted => {
+            out.push_str(prefix);
+            out.push_str(&String::from_utf8_lossy(&safe.bytes));
+            out.push_str(close_bracket);
+            out.push_str(colon);
+        }
+        Some(_) => out.push_str(token),
+        None => {
+            out.push_str(prefix);
+            out.push_str("<remote>");
+            out.push_str(close_bracket);
+            out.push_str(colon);
+        }
+    }
+}
+
+fn has_scheme_single_slash(text: &str) -> bool {
+    let Some(colon) = text.find(':') else {
+        return false;
+    };
+    colon > 0
+        && text[..colon]
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-'))
+        && text[colon + 1..].starts_with('/')
+}
+
 fn has_unparsed_credentials(bytes: &[u8]) -> bool {
     if let Some((prefix_end, scheme)) = scheme_prefix(bytes) {
         let rest = &bytes[prefix_end..];

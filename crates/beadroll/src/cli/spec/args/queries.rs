@@ -1,5 +1,8 @@
 use super::super::{ArgSpec, Nargs, flag, opt, positional};
-use super::{BY_UID, EXCLUDE_LABEL, FIELDS, IDS, MAX_PRIORITY, OFFLINE_LOCAL, SORT, UNCONTESTED};
+use super::{
+    BY_UID, EXCLUDE_LABEL, FIELDS, IDS, MAX_PRIORITY, OFFLINE_LOCAL, REMOTE_COORDINATED, SORT,
+    UNCONTESTED,
+};
 use crate::commands::Layout;
 
 const fn filters(limit: &'static str, limit_help: &'static str) -> [ArgSpec; 5] {
@@ -202,6 +205,19 @@ pub(in super::super) const LOG: &[ArgSpec] = &[
         .int(Some("30"))
         .metavar("N")
         .help("the last N events (default 30; 0: all; -N: all but the first N)"),
+    flag(&["-v", "--verbose"], "verbose")
+        .help("show change summaries and commit hashes")
+        .presentation(),
+    opt(&["--since"], "since")
+        .metavar("WHEN")
+        .help("only events at/after an ISO timestamp, or after a cursor (v1:...)"),
+    opt(&["--by"], "by")
+        .metavar("ACTOR")
+        .help("only events by this actor, agent, thread or machine"),
+    opt(&["--op"], "op")
+        .append()
+        .metavar("OP")
+        .help("only these operations (repeat or use commas)"),
     BY_UID,
 ];
 
@@ -237,6 +253,32 @@ pub(in super::super) const CONTEXT: &[ArgSpec] = &[
         .presentation(),
     FIELDS,
     BY_UID,
+];
+
+pub(in super::super) const DIFF: &[ArgSpec] = &[
+    opt(&["--since"], "since")
+        .metavar("CURSOR")
+        .help("cursor returned by prime, sync, or an earlier diff"),
+    opt(&["--epic"], "epic")
+        .once()
+        .issue_ref()
+        .metavar("ID")
+        .help("only events touching ID or its subtree"),
+    flag(&["--sync"], "sync").help("sync with the remote before computing the diff"),
+    REMOTE_COORDINATED,
+    opt(&["--limit"], "limit")
+        .non_negative_int(None)
+        .metavar("N")
+        .help("at most N events (0: all; default: all with --since, 20 without)"),
+    BY_UID,
+];
+
+pub(in super::super) const PRIME: &[ArgSpec] = &[
+    flag(&["--sync"], "sync").help("sync with the remote before summarizing standing"),
+    REMOTE_COORDINATED,
+    flag(&["--compact"], "compact")
+        .help("print live standing only, omitting the static reference")
+        .presentation(),
 ];
 
 pub(in super::super) const SCHEMA: &[ArgSpec] = &[positional("command_name", Nargs::Optional)

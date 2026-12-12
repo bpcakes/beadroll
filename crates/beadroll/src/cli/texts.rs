@@ -78,12 +78,17 @@ const COMMANDS: &[Row<'static>] = &[
         "exchange journals with the other machines",
     ),
     row("", "claims", "who holds what, on which branch, since when"),
-    row("", "log ID   info   snapshot   machines", ""),
+    row(
+        "",
+        "diff --since CURSOR",
+        "changes since a prior cursor from prime, sync or diff",
+    ),
+    row("", "log ID [-v]   info   snapshot   machines", ""),
     row("", "recap", "new activity across every local tracker"),
     row(
         "Agents",
-        "prime",
-        "the workflow to load at the start of a session",
+        "prime [--sync] [--compact]",
+        "live briefing and workflow to load at the start of a session",
     ),
     row(
         "",
@@ -225,8 +230,8 @@ const STEPS: &[Row<'static>] = &[
     ),
     row(
         "",
-        "bead sync",
-        "catch up: after --offline, after \"not yet published\", after a long gap",
+        "bead sync   bead diff --since CURSOR",
+        "catch up or inspect only what changed since your last check",
     ),
 ];
 

@@ -40,7 +40,7 @@ pub fn writing<T, E: From<Error>>(
     actor: &Actor,
     body: impl FnOnce(&mut Tx<'_>) -> Result<T, E>,
 ) -> Result<T, E> {
-    written(ws, actor, WriteResult::DiscardState, body).map(|done| done.result)
+    written(ws, actor, WriteResult::DiscardState, body).map(|(result, _)| result)
 }
 
 pub fn writing_state<T, E: From<Error>>(
@@ -48,13 +48,8 @@ pub fn writing_state<T, E: From<Error>>(
     actor: &Actor,
     body: impl FnOnce(&mut Tx<'_>) -> Result<T, E>,
 ) -> Result<(T, Option<State>), E> {
-    written(ws, actor, WriteResult::KeepState, body).map(|done| {
-        let state = done
-            .applied
-            .then(|| done.spent.materialized.into_state().ok())
-            .flatten();
-        (done.result, state)
-    })
+    written(ws, actor, WriteResult::KeepState, body)
+        .map(|(result, spent)| (result, spent.materialized.into_state().ok()))
 }
 
 pub fn writing_spent<T, E: From<Error>>(
@@ -62,13 +57,7 @@ pub fn writing_spent<T, E: From<Error>>(
     actor: &Actor,
     body: impl FnOnce(&mut Tx<'_>) -> Result<T, E>,
 ) -> Result<(T, Spent), E> {
-    written(ws, actor, WriteResult::DiscardState, body).map(|done| (done.result, done.spent))
-}
-
-struct Written<T> {
-    result: T,
-    applied: bool,
-    spent: Spent,
+    written(ws, actor, WriteResult::DiscardState, body)
 }
 
 fn written<T, E: From<Error>>(
@@ -76,15 +65,17 @@ fn written<T, E: From<Error>>(
     actor: &Actor,
     keep: WriteResult,
     body: impl FnOnce(&mut Tx<'_>) -> Result<T, E>,
-) -> Result<Written<T>, E> {
-    let (result, spent) = with_lock_keeping(ws, |_, deferred, out| -> Result<(T, bool), E> {
+) -> Result<(T, Spent), E> {
+    let (result, spent) = with_lock_keeping(ws, |_, deferred, out| -> Result<T, E> {
         let mut tx = Tx::new_deferred(ws, actor, deferred)?;
         let replica = tx.replica.clone();
         if tx.state()?.chain_breaks().contains_key(&replica) {
             return Err(Error::JournalFork(OWN_CHAIN.to_owned()).into());
         }
         let result = body(&mut tx)?;
-        let applied = keep == WriteResult::KeepState && tx.state().is_ok();
+        if keep == WriteResult::KeepState {
+            tx.state()?;
+        }
         let (mut prepared, retained) = tx.prepare(deferred);
         let receipts = if prepared.has_writes() {
             matching_actor_receipts(ws, &actor.value)?
@@ -110,14 +101,9 @@ fn written<T, E: From<Error>>(
             retire_actor_receipts(&receipts)?;
         }
         out.keep(retained);
-        Ok((result, applied))
+        Ok(result)
     });
-    let (result, applied) = result?;
-    Ok(Written {
-        result,
-        applied,
-        spent: spent.map(Kept::into_value).unwrap_or_default(),
-    })
+    Ok((result?, spent.map(Kept::into_value).unwrap_or_default()))
 }
 
 pub(crate) struct SweptPending {
@@ -145,15 +131,80 @@ impl SweptPending {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use beadroll_core::code::Code;
+    use beadroll_core::json::{Object, Value};
+    use beadroll_core::op::OpName;
     use beadroll_store::{
-        pending_dir, pending_paths, private_dirs, sweep_pending, write_attempt_file,
+        Actor, append_events, pending_dir, pending_paths, private_dirs, segment_files,
+        sweep_pending, write_attempt_file,
     };
     use beadroll_test_support::events::{Event, id};
-    use beadroll_test_support::{Sandbox, built_bead};
+    use beadroll_test_support::{Machine, Sandbox, built_bead, json};
 
-    use super::SweptPending;
-    use crate::testing::store;
+    use super::{SweptPending, writing, writing_state};
+    use crate::Error;
+    use crate::testing::{machine_workspace, store};
+    use crate::tx::Tx;
+
+    #[test]
+    fn a_write_keeping_its_state_is_not_recorded_when_that_state_cannot_be_read() {
+        let sandbox = Sandbox::new(built_bead());
+        let machine = Machine::new(&sandbox, "a").with_bead(built_bead());
+        machine.bead(["init", "--prefix", "ex"]);
+        let key = machine.bead(["create", "x"]).expect("an issue")["id"]
+            .as_str()
+            .expect("an issue key")
+            .to_owned();
+        let other = "0000bb02";
+        let waiting = Event::new(&id(2), "create")
+            .replica(other)
+            .deps(&[&id(1)])
+            .data(json!({"key": "ex-waiting", "fields": {}}))
+            .json();
+        append_events(&machine_workspace(&sandbox, &machine, ""), other, [waiting]).unwrap();
+        let ws = machine_workspace(&sandbox, &machine, "");
+        let actor = Actor::writable(json!({"agent": "codex", "thread": "unreadable-state"}));
+        assert!(!beadroll_store::projection(&ws).unwrap().extendable());
+        let journal = || -> Vec<(PathBuf, Vec<u8>)> {
+            let read = |path: PathBuf| {
+                let data = std::fs::read(&path).unwrap();
+                (path, data)
+            };
+            segment_files(&ws).unwrap().into_iter().map(read).collect()
+        };
+        let symlinked = ws.events_dir.join(other).join("000002.jsonl");
+        let comment_then_symlink_a_segment = |tx: &mut Tx<'_>| -> Result<(), Error> {
+            let uid = tx.state()?.resolve(&key).expect("the issue").uid();
+            let mut data = Object::new();
+            data.insert("text".into(), Value::from("unseen"));
+            tx.emit(OpName::Comment, Some(&uid.to_string()), data, None)?;
+            std::os::unix::fs::symlink("elsewhere", &symlinked).expect("a symlinked segment");
+            Ok(())
+        };
+        let before = journal();
+
+        let refused = writing_state(&ws, &actor, comment_then_symlink_a_segment)
+            .expect_err("the state after the write cannot be read");
+        assert_eq!(refused.code(), Code::Io);
+        let said = refused.to_string();
+        assert!(said.contains(&symlinked.display().to_string()), "{said}");
+        std::fs::remove_file(&symlinked).unwrap();
+        assert_eq!(journal(), before, "the refused write was recorded");
+        assert!(!ws.wrote() && !ws.committed());
+
+        writing(&ws, &actor, comment_then_symlink_a_segment).expect("a write keeping no state");
+        std::fs::remove_file(&symlinked).unwrap();
+        let bytes = |files: &[(PathBuf, Vec<u8>)]| -> usize {
+            files.iter().map(|(_, data)| data.len()).sum()
+        };
+        assert!(
+            bytes(&journal()) > bytes(&before),
+            "the journal itself took the same write"
+        );
+        assert!(ws.wrote() && ws.committed());
+    }
 
     #[test]
     fn a_fenced_attempt_whose_receipt_cannot_be_removed_is_left_for_the_next_sweep() {

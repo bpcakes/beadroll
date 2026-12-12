@@ -85,6 +85,7 @@ pub(crate) fn write_state(
         w.optional_text(entry.origin.as_deref());
     }
     w.ids(st.pending.iter());
+    w.ids(st.placed_heads.iter());
     w.number(st.orphans);
     w.number(st.comment_count);
     w.count(st.last_by_thread.len());
@@ -92,6 +93,11 @@ pub(crate) fn write_state(
         w.text(&thread.machine);
         w.optional_text(thread.agent.as_deref());
         w.optional_text(thread.thread.as_deref());
+        w.id(*id);
+    }
+    w.count(st.last_by_owner.len());
+    for (owner, id) in &st.last_by_owner {
+        w.text(owner);
         w.id(*id);
     }
     let breaks = &st.knowledge.chain_breaks;
@@ -161,6 +167,7 @@ pub(crate) fn read_state(
         });
     }
     st.pending = r.ids()?;
+    st.placed_heads = r.ids()?;
     st.orphans = r.number()?;
     st.comment_count = r.number()?;
     for _ in 0..r.count()? {
@@ -170,6 +177,10 @@ pub(crate) fn read_state(
             thread: r.optional_text()?,
         };
         st.last_by_thread.insert(thread, r.id()?);
+    }
+    for _ in 0..r.count()? {
+        let owner = r.text()?;
+        st.last_by_owner.insert(owner, r.id()?);
     }
     for _ in 0..r.count()? {
         let replica = r.text()?;

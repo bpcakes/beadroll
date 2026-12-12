@@ -46,6 +46,10 @@ impl Snapshot {
             unseen: recap::unseen(self.journal(), window),
         }
     }
+
+    pub fn epic_events(&self, epic: EventId, window: &[EventId]) -> Result<Vec<EventId>, KeySpace> {
+        crate::replay::epic_events(&self.journal, epic, window)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]

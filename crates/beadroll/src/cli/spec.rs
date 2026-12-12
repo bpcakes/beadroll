@@ -5,9 +5,9 @@ use crate::commands::{
     SEARCH_FIELDS, TREE_FIELDS,
 };
 use args::{
-    BLOCKED, CLAIM, CLOSE, COMMENTS, CONTEXT, CREATE, DEP, EXPORT, HELP, IMPORT, INIT, LIST, LOG,
-    MACHINES, READY, RECAP, RELEASE, RESOLVE, SCHEMA, SEARCH, SHOW, STATS, SYNC, TAKEOVER,
-    TRANSITION, TREE, UPDATE,
+    BLOCKED, CLAIM, CLOSE, COMMENTS, CONTEXT, CREATE, DEP, DIFF, EXPORT, HELP, IMPORT, INIT, LIST,
+    LOG, MACHINES, PRIME, READY, RECAP, RELEASE, RESOLVE, SCHEMA, SEARCH, SHOW, STATS, SYNC,
+    TAKEOVER, TRANSITION, TREE, UPDATE,
 };
 
 mod args;
@@ -290,7 +290,7 @@ impl CommandSpec {
     }
 }
 
-pub(crate) const COMMANDS: [CommandSpec; 35] = [
+pub(crate) const COMMANDS: [CommandSpec; 36] = [
     command("init", "create the tracker for this repository", INIT),
     command("import", "import a Beads JSONL export", IMPORT),
     command("export", "write Beads-compatible JSONL", EXPORT),
@@ -382,6 +382,11 @@ pub(crate) const COMMANDS: [CommandSpec; 35] = [
         SYNC,
     ),
     command(
+        "diff",
+        "events and touched issues since a causal cursor",
+        DIFF,
+    ),
+    command(
         "log",
         "who did what: time, machine, actor (its name, else agent and thread), operation",
         LOG,
@@ -401,8 +406,8 @@ pub(crate) const COMMANDS: [CommandSpec; 35] = [
     ),
     free(
         "prime",
-        "the workflow an agent should load at the start of a session",
-        &[],
+        "the workflow and live standing an agent should load at session start",
+        PRIME,
     ),
     free("onboard", "a snippet for CLAUDE.md / AGENTS.md", &[]),
     free(

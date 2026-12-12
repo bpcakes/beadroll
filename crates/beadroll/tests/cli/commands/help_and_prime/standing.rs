@@ -212,8 +212,21 @@ fn each_list_names_five_and_counts_the_rest() {
     let wanted = [
         "prime",
         "actor",
+        "prefix",
+        "current_branch",
+        "branch_matches",
+        "held_by_me",
+        "provisional_by_me",
         "held_by_other_threads",
+        "active_peers",
         "merged_not_closed",
+        "ready_count",
+        "unpublished",
+        "last_sync",
+        "cursor",
+        "anomalies",
+        "epics",
+        "top_ready",
     ];
     assert_eq!(members, wanted);
     assert_eq!(ids(&document, "held_by_other_threads"), keys);
@@ -321,4 +334,152 @@ fn a_branch_name_is_printed_escaped() {
     let held = line(&primed.stdout, HELD).expect("a line for other threads");
     assert!(held.contains("(feat/\\u202etxt.evil, idle "), "{held}");
     assert!(!primed.stdout.contains('\u{202e}'), "{}", primed.stdout);
+}
+
+#[test]
+fn prime_shows_branch_matches_on_main_when_origin_head_is_another_branch() {
+    let sandbox = crate::sandbox();
+    let a = machine(&sandbox, "a");
+    let head = git(["rev-parse", "HEAD"], Some(a.checkout()));
+    let head = head.trim();
+    git(["branch", "develop", head], Some(a.checkout()));
+    git(
+        ["update-ref", "refs/remotes/origin/develop", head],
+        Some(a.checkout()),
+    );
+    git(
+        [
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/develop",
+        ],
+        Some(a.checkout()),
+    );
+    git(["checkout", "-q", "-B", "main"], Some(a.checkout()));
+
+    let key = issue(&a, "Claimed on non-default main");
+    a.bead(["claim", &key]);
+
+    let on_main = a.bead(["prime"]).unwrap();
+    assert_eq!(on_main["current_branch"].as_str(), Some("main"));
+    let matched: Vec<&str> = on_main["branch_matches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["id"].as_str())
+        .collect();
+    assert_eq!(
+        matched,
+        [key.as_str()],
+        "main must not be suppressed when origin/HEAD points to develop: {on_main:?}"
+    );
+
+    git(["checkout", "-q", "develop"], Some(a.checkout()));
+    let on_develop = a.bead(["prime"]).unwrap();
+    assert_eq!(on_develop["current_branch"].as_str(), Some("develop"));
+    assert!(
+        on_develop["branch_matches"].as_array().unwrap().is_empty(),
+        "discovered default branch develop must suppress branch_matches: {on_develop:?}"
+    );
+}
+
+#[test]
+fn prime_warm_cache_emits_cursor_without_reading_projection_index() {
+    let sandbox = crate::sandbox();
+    let a = crate::rust_only(&sandbox, "a");
+    a.bead(["init", "--prefix", "ex"]);
+    let key = issue(&a, "Warm cache issue");
+    for n in 0..5 {
+        a.bead(["comments", "add", &key, &format!("note {n}")]);
+    }
+    let first = a.bead(["prime"]).unwrap();
+    let expected_cursor = first["cursor"].as_str().unwrap().to_owned();
+
+    let warm = a
+        .cmd(["prime", "--compact", "--json"])
+        .failpoints("projection.read-index=exit(97)")
+        .run();
+    warm.assert_ok();
+    let body = beadroll_test_support::parse_json(&warm.stdout).unwrap();
+    assert_eq!(body["cursor"].as_str(), Some(expected_cursor.as_str()));
+}
+
+#[test]
+fn prime_branch_overflow_hint_names_runnable_command() {
+    let sandbox = crate::sandbox();
+    let a = machine(&sandbox, "a");
+    git(["checkout", "-q", "-b", "feat/many"], Some(a.checkout()));
+    for n in 0..6 {
+        let key = issue(&a, &format!("Branch issue {n}"));
+        a.bead(["claim", &key]);
+    }
+    let out = a.run(["prime", "--compact"]);
+    out.assert_ok();
+    assert!(
+        out.stdout.contains("and 1 more (bead prime --json)"),
+        "{}",
+        out.stdout
+    );
+    assert!(!out.stdout.contains("(bead show)"), "{}", out.stdout);
+}
+
+#[test]
+fn prime_counts_active_epic_child_dependency_cycles() {
+    let sandbox = crate::sandbox();
+    let a = machine(&sandbox, "a");
+    let b = Machine::new(&sandbox, "b");
+    let epic = a.bead(["create", "Cycle epic", "-t", "epic"]).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let child = issue(&a, "Cycle task");
+    a.bead(["sync"]);
+    b.bead(["sync"]);
+
+    a.bead(["update", &child, "--parent", &epic, "--offline"]);
+    b.bead(["dep", "add", &child, &epic, "--offline"]);
+    a.bead(["sync"]);
+    b.bead(["sync"]);
+    a.bead(["sync"]);
+
+    let stats = a.bead(["stats"]).unwrap();
+    assert_eq!(stats["cycles"].as_i64(), Some(1), "{stats:?}");
+    let primed = a.bead(["prime"]).unwrap();
+    assert_eq!(
+        primed["anomalies"]["cycles"].as_i64(),
+        Some(1),
+        "prime must count active epic/child WaitsFor cycles like stats: {primed:?}"
+    );
+}
+
+#[test]
+fn prime_reports_unpublished_error_and_unknown_last_sync_on_corrupt_meta() {
+    let sandbox = crate::sandbox();
+    let a = machine(&sandbox, "a");
+    issue(&a, "Synced item");
+    a.bead(["sync"]);
+    std::fs::write(a.store().join("meta.json"), "{not valid json").unwrap();
+
+    let primed = a.bead(["prime"]).unwrap();
+    assert_eq!(
+        primed["unpublished"],
+        beadroll_test_support::Json::Null,
+        "{primed:?}"
+    );
+    assert_eq!(
+        primed["last_sync"],
+        beadroll_test_support::Json::Null,
+        "{primed:?}"
+    );
+    assert!(
+        primed["unpublished_error"].as_str().is_some(),
+        "corrupt meta.json must populate unpublished_error: {primed:?}"
+    );
+    let human = a.run(["prime", "--compact"]);
+    human.assert_ok();
+    assert!(
+        human.stdout.contains("Last sync: unknown."),
+        "corrupt meta.json must not claim Last sync: never: {}",
+        human.stdout
+    );
 }
