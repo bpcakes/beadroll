@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -120,48 +121,71 @@ pub(crate) fn metas(machine: &Machine) -> Vec<PathBuf> {
         .collect()
 }
 
+pub(crate) fn lines(machine: &Machine, args: &[&str]) -> Vec<String> {
+    ok(machine, args).lines().map(str::to_owned).collect()
+}
+
+pub(crate) fn set(ids: &[&str]) -> BTreeSet<String> {
+    ids.iter().map(|id| (*id).to_owned()).collect()
+}
+
+pub(crate) const CREATED: &str = "2026-01-01T00:00:00Z";
+
 pub(crate) fn record_fields() -> Json {
     json!({
         "status": "open",
         "priority": 2,
         "issue_type": "task",
-        "created_at": "2026-01-01T00:00:00Z",
-        "updated_at": "2026-01-01T00:00:00Z",
+        "created_at": CREATED,
+        "updated_at": CREATED,
         "created_by": "seed",
     })
 }
 
-pub(crate) fn record(key: &str, title: &str, more: Json) -> Json {
+fn record_members(head: Json, tail: Json) -> Object {
     let mut members = Object::new();
-    members.insert("id".into(), Json::from(key));
-    members.insert("title".into(), Json::from(title));
-    for part in [record_fields(), more] {
-        match part {
-            Json::Object(part) => members.extend(*part),
-            other => panic!("{other:?} is not an object"),
-        }
+    for part in [head, record_fields(), tail] {
+        let Json::Object(part) = part else {
+            panic!("expected record members, got {part:?}");
+        };
+        members.extend(*part);
     }
-    Json::from(members)
+    members
+}
+
+pub(crate) fn record(key: &str, title: &str, more: Json) -> Json {
+    Json::from(named_record(key, title, more))
 }
 
 pub(crate) fn linked_record(key: &str, more: Json, parents: &[&str], blocked_by: &[&str]) -> Json {
+    let mut fields = named_record(key, key, more);
+    add_links(&mut fields, key, parents, blocked_by);
+    Json::from(fields)
+}
+
+pub(crate) fn add_links<T: AsRef<str>>(
+    fields: &mut Object,
+    key: &str,
+    parents: &[T],
+    blocked_by: &[T],
+) {
     let links = [("parent-child", parents), ("blocks", blocked_by)];
     let deps: Vec<Json> = links
         .into_iter()
         .flat_map(|(kind, targets)| {
             targets.iter().map(move |to| {
-                json!({"issue_id": key, "depends_on_id": (*to), "type": kind,
-                       "created_at": "2026-01-01T00:00:00Z", "created_by": "seed"})
+                json!({"issue_id": key, "depends_on_id": (to.as_ref()), "type": kind,
+                       "created_at": CREATED, "created_by": "seed"})
             })
         })
         .collect();
-    let mut made = record(key, key, more);
-    if let Json::Object(members) = &mut made
-        && !deps.is_empty()
-    {
-        members.insert("dependencies".into(), Json::Array(deps));
+    if !deps.is_empty() {
+        fields.insert("dependencies".into(), Json::Array(deps));
     }
-    made
+}
+
+pub(crate) fn named_record(key: &str, title: &str, more: Json) -> Object {
+    record_members(json!({"id": key, "title": title}), more)
 }
 
 pub(crate) fn strict_json(text: &str) -> Json {
@@ -169,13 +193,7 @@ pub(crate) fn strict_json(text: &str) -> Json {
 }
 
 pub(crate) fn record_text(head: Json, tail: Json) -> String {
-    let mut members = Object::new();
-    for part in [head, record_fields(), tail] {
-        let Json::Object(part) = part else {
-            panic!("members, not {part:?}");
-        };
-        members.extend(*part);
-    }
+    let members = record_members(head, tail);
     write(&Json::from(members), Format::ASCII).expect("a record")
 }
 

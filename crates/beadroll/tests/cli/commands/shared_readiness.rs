@@ -2,33 +2,16 @@ use std::collections::BTreeSet;
 
 use beadroll_test_support::{Json, Machine, json};
 
-use super::fixtures::{alone, as_written};
-
-const CREATED: &str = "2026-01-01T00:00:00Z";
+use super::fixtures::{CREATED, alone, as_written, linked_record, set};
 
 fn record(key: &str, kind: &str, status: &str, parents: &[&str], blocked_by: &[&str]) -> Json {
-    let links = [("parent-child", parents), ("blocks", blocked_by)];
-    let deps: Vec<Json> = links
-        .into_iter()
-        .flat_map(|(kind, targets)| {
-            targets.iter().map(move |to| {
-                json!({"issue_id": key, "depends_on_id": (*to), "type": kind,
-                       "created_at": CREATED, "created_by": "seed"})
-            })
-        })
-        .collect();
-    let mut record = json!({"id": key, "title": key, "status": status, "priority": 2,
-                            "issue_type": kind, "created_at": CREATED, "updated_at": CREATED,
-                            "created_by": "seed"});
-    if let Json::Object(members) = &mut record {
-        if status == "closed" {
-            members.insert("closed_at".into(), Json::from(CREATED));
-        }
-        if !deps.is_empty() {
-            members.insert("dependencies".into(), Json::Array(deps));
-        }
+    let mut fields = json!({"status": status, "issue_type": kind});
+    if status == "closed"
+        && let Json::Object(members) = &mut fields
+    {
+        members.insert("closed_at".into(), Json::from(CREATED));
     }
-    record
+    linked_record(key, fields, parents, blocked_by)
 }
 
 fn tree() -> Vec<Json> {
@@ -51,10 +34,6 @@ fn tree() -> Vec<Json> {
         record("ex-d1", "task", "open", &["ex-done"], &[]),
         record("ex-t", "task", "open", &[], &["ex-done"]),
     ]
-}
-
-fn set(ids: &[&str]) -> BTreeSet<String> {
-    ids.iter().map(|id| (*id).to_owned()).collect()
 }
 
 fn blocked(machine: &Machine) -> Vec<(String, Vec<String>)> {

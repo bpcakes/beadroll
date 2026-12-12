@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use beadroll_core::json::Object;
 use beadroll_test_support::{Json, Machine, Sandbox, code, json, json_ids};
 
-const CREATED: &str = "2026-01-01T00:00:00Z";
+use super::fixtures::{add_links, named_record, set};
 
 const SUBTREE: [&str; 6] = ["ex-d1", "ex-t", "ex-f", "ex-s", "ex-c1", "ex-f1"];
 
@@ -17,18 +17,7 @@ struct Record {
 
 impl Record {
     fn new(key: &str, title: &str, parents: &[&str]) -> Record {
-        let common = [
-            ("status", Json::from("open")),
-            ("priority", Json::from(2)),
-            ("issue_type", Json::from("task")),
-            ("created_at", Json::from(CREATED)),
-            ("updated_at", Json::from(CREATED)),
-            ("created_by", Json::from("seed")),
-        ];
-        let mut fields = Object::new();
-        fields.insert("id".into(), key.into());
-        fields.insert("title".into(), title.into());
-        fields.extend(common.map(|(name, value)| (name.to_owned(), value)));
+        let fields = named_record(key, title, json!({}));
         Record {
             key: key.to_owned(),
             fields,
@@ -47,26 +36,9 @@ impl Record {
         self
     }
 
-    fn json(self) -> Json {
-        let key = self.key.as_str();
-        let links = [
-            ("parent-child", &self.parents),
-            ("blocks", &self.blocked_by),
-        ];
-        let deps: Vec<Json> = links
-            .into_iter()
-            .flat_map(|(kind, targets)| {
-                targets.iter().map(move |to| {
-                    json!({"issue_id": key, "depends_on_id": (to.as_str()), "type": kind,
-                           "created_at": CREATED, "created_by": "seed"})
-                })
-            })
-            .collect();
-        let mut fields = self.fields;
-        if !deps.is_empty() {
-            fields.insert("dependencies".into(), Json::Array(deps));
-        }
-        Json::from(fields)
+    fn json(mut self) -> Json {
+        add_links(&mut self.fields, &self.key, &self.parents, &self.blocked_by);
+        Json::from(self.fields)
     }
 }
 
@@ -119,10 +91,6 @@ fn set_up() -> (Sandbox, Machine) {
 
 fn ids(machine: &Machine, args: &[&str]) -> Vec<String> {
     json_ids(&machine.bead(["ready"].iter().chain(args)).unwrap())
-}
-
-fn set(ids: &[&str]) -> BTreeSet<String> {
-    ids.iter().map(|id| (*id).to_owned()).collect()
 }
 
 #[test]
@@ -245,12 +213,29 @@ fn a_loop_through_the_root_and_a_chain_deeper_than_the_recursion_limit() {
     assert_eq!(ids(&a, &["ex-0"]), ["ex-1099"]);
 }
 
-#[test]
-fn a_scope_that_names_no_issue_is_an_error_whatever_else_filters() {
+fn check_filtered_errors(argvs: &[&[&str]], expected: &str) {
     let (_sandbox, a) = set_up();
     let fresh = crate::sandbox();
     let empty = Machine::new(&fresh, "empty");
     empty.bead(["init", "--prefix", "ex"]);
+    let cases: [(&Machine, &[&str]); 2] = [(&empty, &[]), (&a, &["--label", "absent"])];
+    for &argv in argvs {
+        for (machine, filters) in cases {
+            let label = format!("{argv:?} on {}", machine.name());
+            let proc = machine.run(argv.iter().chain(filters).chain(&["--json"]));
+            assert_eq!(
+                (proc.returncode(), proc.stdout.as_str()),
+                (1, ""),
+                "{label}: {}",
+                proc.stderr
+            );
+            assert_eq!(code(&proc), expected, "{label}");
+        }
+    }
+}
+
+#[test]
+fn a_scope_that_names_no_issue_is_an_error_whatever_else_filters() {
     let argvs: [&[&str]; 7] = [
         &["ready", "missing"],
         &["ready", "--epic", "missing"],
@@ -260,48 +245,18 @@ fn a_scope_that_names_no_issue_is_an_error_whatever_else_filters() {
         &["ready", "--epic", ""],
         &["list", "--parent", ""],
     ];
-    let cases: [(&Machine, &[&str]); 2] = [(&empty, &[]), (&a, &["--label", "absent"])];
-    for argv in argvs {
-        for (machine, filters) in cases {
-            let label = format!("{argv:?} on {}", machine.name());
-            let proc = machine.run(argv.iter().chain(filters).chain(&["--json"]));
-            assert_eq!(
-                (proc.returncode(), proc.stdout.as_str()),
-                (1, ""),
-                "{label}: {}",
-                proc.stderr
-            );
-            assert_eq!(code(&proc), "ISSUE_NOT_FOUND", "{label}");
-        }
-    }
+    check_filtered_errors(&argvs, "ISSUE_NOT_FOUND");
 }
 
 #[test]
 fn a_priority_that_is_none_is_an_error_whatever_else_filters() {
-    let (_sandbox, a) = set_up();
-    let fresh = crate::sandbox();
-    let empty = Machine::new(&fresh, "empty");
-    empty.bead(["init", "--prefix", "ex"]);
     let argvs: [&[&str]; 4] = [
         &["list", "-p", "9"],
         &["ready", "-p", "9"],
         &["list", "-s", "blocked", "-p", "urgent"],
         &["ready", "--priority", ""],
     ];
-    let cases: [(&Machine, &[&str]); 2] = [(&empty, &[]), (&a, &["--label", "absent"])];
-    for argv in argvs {
-        for (machine, filters) in cases {
-            let label = format!("{argv:?} on {}", machine.name());
-            let proc = machine.run(argv.iter().chain(filters).chain(&["--json"]));
-            assert_eq!(
-                (proc.returncode(), proc.stdout.as_str()),
-                (1, ""),
-                "{label}: {}",
-                proc.stderr
-            );
-            assert_eq!(code(&proc), "VALIDATION", "{label}");
-        }
-    }
+    check_filtered_errors(&argvs, "VALIDATION");
 }
 
 #[test]

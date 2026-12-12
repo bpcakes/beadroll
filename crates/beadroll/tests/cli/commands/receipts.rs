@@ -1,7 +1,7 @@
 use beadroll_test_support::{Json, code, parse_json, printed_id};
 
 use super::fixtures::{count, create, machine, ops, rust_machine, workspace_dir};
-use crate::fixtures::{crashing_after_push, pending_receipts};
+use crate::fixtures::{crash_after_push, crashing_after_push, pending_receipts};
 
 fn receipts(machine: &beadroll_test_support::Machine) -> usize {
     pending_receipts(machine).len()
@@ -14,8 +14,7 @@ fn failed_command_does_not_forget_an_accepted_retry() {
     let key = printed_id(owner.bead(["create", "close once"]));
     owner.bead(["sync"]);
     let close = ["update", &key, "--claim", "--status", "closed", "--json"];
-    let crashed = crashing_after_push(&owner, &close).run();
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
+    crash_after_push(&owner, &close);
     let missed = owner.run(["claim", "missing-id", "--json"]);
     assert_ne!(missed.returncode(), 0, "{}", missed.stdout);
     assert_eq!(receipts(&owner), 1);
@@ -29,8 +28,7 @@ fn failed_command_does_not_forget_an_accepted_retry() {
     let child = printed_id(parent.bead(["create", "child", "--parent", &first]));
     parent.bead(["sync"]);
     let move_child = ["update", &child, "--claim", "--parent", &second, "--json"];
-    let crashed = crashing_after_push(&parent, &move_child).run();
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
+    crash_after_push(&parent, &move_child);
     let missed = parent.run(["claim", "missing-id", "--json"]);
     assert_ne!(missed.returncode(), 0, "{}", missed.stdout);
     let retry = parent.run(move_child);
@@ -59,8 +57,7 @@ fn locale_retry_keeps_the_accepted_description() {
         body,
         "--json",
     ];
-    let crashed = crashing_after_push(&latin, &describe).run();
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
+    crash_after_push(&latin, &describe);
     let retry = latin
         .cmd(describe)
         .env("LC_ALL", "en_US.ISO8859-1")
@@ -84,8 +81,7 @@ fn locale_retry_keeps_the_accepted_description() {
         body,
         "--json",
     ];
-    let crashed = crashing_after_push(&sea, &describe).run();
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
+    crash_after_push(&sea, &describe);
     let retry = sea.cmd(describe).env("LC_ALL", "C").env("LANG", "C").run();
     assert_eq!(retry.returncode(), 0, "{}", retry.stderr);
     assert!(!retry.crashed(), "{}", retry.stderr);
@@ -113,8 +109,7 @@ fn receipt_identity_holds_for_actor_sync_stdin_and_json() {
         path,
         "--json",
     ];
-    let crashed = crashing_after_push(&m, &describe).run();
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
+    crash_after_push(&m, &describe);
     let other = m
         .cmd(["claim", "missing-id", "--json"])
         .thread("other-thread")
@@ -309,8 +304,7 @@ fn claim_next_retry_with_context_or_fields_recognizes_accepted_claim() {
     let _second = create(&a, &["Second ready", "-p", "1"]);
     a.bead(["sync"]);
 
-    let crashed = crashing_after_push(&a, &["claim", "--next", "--json"]).run();
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
+    crash_after_push(&a, &["claim", "--next", "--json"]);
 
     let retried = a
         .bead(["claim", "--next", "--context", "--fields", "issue"])
