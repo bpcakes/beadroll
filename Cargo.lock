@@ -62,6 +62,7 @@ dependencies = [
  "beadroll-sync",
  "beadroll-test-support",
  "clap",
+ "indexmap",
  "libc",
  "nix",
  "rustix",

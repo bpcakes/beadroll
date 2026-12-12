@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt as _;
 
@@ -10,6 +10,7 @@ use beadroll_core::state::{Issue, State};
 use beadroll_core::text::{repr_bytes, repr_str};
 use beadroll_store::{ViewError, Workspace, load_journal, view_selecting};
 use beadroll_sync::{AttemptEvent, Coordinated};
+use indexmap::IndexSet;
 
 use super::{Failure, UnresolvedKind, issue_not_found, resolve_arg};
 
@@ -139,12 +140,6 @@ impl<'a> AnswerPolicy<'a> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum EventFilter {
-    Claim,
-    Other,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum TargetOrder {
     Exact,
     Unordered,
@@ -152,60 +147,32 @@ enum TargetOrder {
 
 struct AcceptedIssues<'a> {
     events: &'a [AttemptEvent],
-    ordered: Vec<EventId>,
-    set: HashSet<EventId>,
+    issues: IndexSet<EventId>,
     order: TargetOrder,
 }
 
-fn distinct_issues(
-    events: &[AttemptEvent],
-    filter: EventFilter,
-) -> (Vec<EventId>, HashSet<EventId>) {
-    let mut issues = Vec::new();
-    let mut seen = HashSet::new();
-    for event in events {
-        let keep = match filter {
-            EventFilter::Claim => event.op == OpName::Claim,
-            EventFilter::Other => event.op != OpName::Claim,
-        };
-        if keep && seen.insert(event.issue) {
-            issues.push(event.issue);
-        }
-    }
-    (issues, seen)
-}
-
 fn accepted_issues(events: &[AttemptEvent]) -> AcceptedIssues<'_> {
-    let (edits, edits_set) = distinct_issues(events, EventFilter::Other);
-    let (claims, claims_set) = distinct_issues(events, EventFilter::Claim);
-    if !edits.is_empty() && claims.iter().all(|uid| edits_set.contains(uid)) {
-        return AcceptedIssues {
-            events,
-            ordered: edits,
-            set: edits_set,
-            order: TargetOrder::Exact,
-        };
-    }
-    if edits.iter().all(|uid| claims_set.contains(uid)) {
-        return AcceptedIssues {
-            events,
-            ordered: claims,
-            set: claims_set,
-            order: TargetOrder::Exact,
-        };
-    }
-    let mut combined = claims;
-    let mut combined_set = claims_set;
-    for uid in edits {
-        if combined_set.insert(uid) {
-            combined.push(uid);
+    let mut claims = IndexSet::new();
+    let mut edits = IndexSet::new();
+    for event in events {
+        if event.op == OpName::Claim {
+            claims.insert(event.issue);
+        } else {
+            edits.insert(event.issue);
         }
     }
+    let (issues, order) = if !edits.is_empty() && claims.is_subset(&edits) {
+        (edits, TargetOrder::Exact)
+    } else if edits.is_subset(&claims) {
+        (claims, TargetOrder::Exact)
+    } else {
+        claims.extend(edits);
+        (claims, TargetOrder::Unordered)
+    };
     AcceptedIssues {
         events,
-        ordered: combined,
-        set: combined_set,
-        order: TargetOrder::Unordered,
+        issues,
+        order,
     }
 }
 
@@ -307,17 +274,15 @@ fn check_pinned(
     accepted: &AcceptedIssues<'_>,
     policy: AnswerPolicy<'_>,
 ) -> bool {
-    let mut seen_uids = HashSet::with_capacity(pinned.len());
-    let mut found_accepted = Vec::with_capacity(accepted.ordered.len());
-    for &uid in pinned {
-        if accepted.set.contains(&uid) && seen_uids.insert(uid) {
-            found_accepted.push(uid);
-        }
-    }
-    if found_accepted.len() != accepted.ordered.len() {
-        return false;
-    }
-    if accepted.order == TargetOrder::Exact && found_accepted != accepted.ordered {
+    let distinct: IndexSet<_> = pinned.iter().copied().collect();
+    let covered = match accepted.order {
+        TargetOrder::Exact => distinct
+            .iter()
+            .filter(|uid| accepted.issues.contains(*uid))
+            .eq(accepted.issues.iter()),
+        TargetOrder::Unordered => accepted.issues.is_subset(&distinct),
+    };
+    if !covered {
         return false;
     }
     let required = policy.required_ops();
@@ -333,11 +298,7 @@ fn check_pinned(
     for &op in required {
         *needed.entry(op).or_default() += 1;
     }
-    let mut checked = HashSet::with_capacity(pinned.len());
-    for &uid in pinned {
-        if !checked.insert(uid) {
-            continue;
-        }
+    for uid in distinct {
         for (&op, &min_count) in &needed {
             if counts.get(&(uid, op)).copied().unwrap_or(0) < min_count {
                 return false;
@@ -349,7 +310,7 @@ fn check_pinned(
 
 fn resolve_in_state(
     st: &State,
-    unique: &[&IssueRef],
+    unique: &IndexSet<&IssueRef>,
     accepted: &AcceptedIssues<'_>,
     policy: AnswerPolicy<'_>,
 ) -> Option<Vec<EventId>> {
@@ -363,7 +324,7 @@ fn resolve_in_state(
 fn resolve_key_targets(
     st: &State,
     first_event: EventId,
-    unique: &[&IssueRef],
+    unique: &IndexSet<&IssueRef>,
     accepted: &AcceptedIssues<'_>,
     policy: AnswerPolicy<'_>,
     attempt_state: impl FnOnce(EventId) -> Result<Option<State>, Failure>,
@@ -408,7 +369,7 @@ fn recognized_targets(
         return Err(mismatch());
     }
     let accepted = accepted_issues(events);
-    if accepted.ordered.is_empty() {
+    if accepted.issues.is_empty() {
         return Err(mismatch());
     }
     if let Some(uids) = all_uids {
@@ -418,21 +379,14 @@ fn recognized_targets(
             Err(unresolved_attempt_targets())
         };
     }
-    let mut unique: Vec<&IssueRef> = Vec::with_capacity(targets.len());
-    let mut positions: HashMap<&IssueRef, usize> = HashMap::with_capacity(targets.len());
-    for target in targets {
-        if !positions.contains_key(target) {
-            positions.insert(target, unique.len());
-            unique.push(target);
-        }
-    }
+    let unique: IndexSet<_> = targets.iter().collect();
     let pinned = resolve_key_targets(st, first.id, &unique, &accepted, policy, attempt_state)?;
     targets
         .iter()
         .map(|target| {
-            positions
-                .get(target)
-                .and_then(|&index| pinned.get(index))
+            unique
+                .get_index_of(target)
+                .and_then(|index| pinned.get(index))
                 .copied()
                 .ok_or_else(unresolved_targets)
         })
