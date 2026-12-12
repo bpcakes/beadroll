@@ -2,9 +2,9 @@ use std::os::unix::fs::PermissionsExt as _;
 
 use beadroll_core::code::Code;
 use beadroll_core::json::Int;
-use beadroll_store::{Endpoint, pending_files};
+use beadroll_store::{Actor, Endpoint, pending_files};
 use beadroll_sync::{Error, Mode, NetworkMode, Tx, synchronise, unpublished_count};
-use beadroll_test_support::{Machine, skipped_as_root};
+use beadroll_test_support::{Machine, Sandbox, skipped_as_root};
 
 use super::{damage_tip, set_title_and_claim};
 use crate::support::{
@@ -97,21 +97,26 @@ fn a_mixed_write_published_by_a_fence_clears_unpublished_before_a_noop_rebuild()
     assert_eq!(text(&b.show(&key)["title"]), "after");
 }
 
+fn leave_pending_claim(sandbox: &Sandbox, a: &Machine, actor: &Actor, key: &str) {
+    let interrupted = workspace(
+        a,
+        sandbox.origin(),
+        &[(
+            "BEAD_FAILPOINTS",
+            "publish.result@always=error(REMOTE_UNREACHABLE)",
+        )],
+    );
+    assert!(claim_command(&interrupted, actor, key).is_err());
+    assert_eq!(pending_files(&interrupted).unwrap().len(), 1);
+}
+
 #[test]
 fn an_ownership_fence_saves_published_counts_when_the_following_build_is_a_noop() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
-    a.bead(["init", "--prefix", "ex"]);
-    let other = a.create("interrupted");
+    let (a, b, other) = shared_issue(&sandbox, "interrupted");
     let actor = actor(&a);
     let ws = workspace(&a, sandbox.origin(), &[]);
-    b.bead(["sync"]);
-
-    let offline_key = text(
-        &a.bead(["create", "offline edit", "--offline"])
-            .expect("offline create")["id"],
-    );
+    let offline_key = a.create_with("offline edit", &["--offline"]);
     assert_eq!(
         unpublished_count(&ws).expect("unpublished before fence"),
         Some(Int::from(1))
@@ -121,16 +126,7 @@ fn an_ownership_fence_saves_published_counts_when_the_following_build_is_a_noop(
         Some(1)
     );
 
-    let interrupted = workspace(
-        &a,
-        sandbox.origin(),
-        &[(
-            "BEAD_FAILPOINTS",
-            "publish.result@always=error(REMOTE_UNREACHABLE)",
-        )],
-    );
-    assert!(claim_command(&interrupted, &actor, &other).is_err());
-    assert_eq!(pending_files(&interrupted).unwrap().len(), 1);
+    leave_pending_claim(&sandbox, &a, &actor, &other);
 
     let before_tip = sandbox.journal_tip();
 
@@ -181,27 +177,10 @@ fn an_ownership_fence_saves_published_counts_even_when_pending_cleanup_fails() {
         return;
     }
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
-    a.bead(["init", "--prefix", "ex"]);
-    let other = a.create("interrupted");
+    let (a, b, other) = shared_issue(&sandbox, "interrupted");
     let actor = actor(&a);
-    b.bead(["sync"]);
-
-    let offline_key = text(
-        &a.bead(["create", "offline edit", "--offline"])
-            .expect("offline create")["id"],
-    );
-    let interrupted = workspace(
-        &a,
-        sandbox.origin(),
-        &[(
-            "BEAD_FAILPOINTS",
-            "publish.result@always=error(REMOTE_UNREACHABLE)",
-        )],
-    );
-    assert!(claim_command(&interrupted, &actor, &other).is_err());
-    assert_eq!(pending_files(&interrupted).unwrap().len(), 1);
+    let offline_key = a.create_with("offline edit", &["--offline"]);
+    leave_pending_claim(&sandbox, &a, &actor, &other);
     assert_eq!(
         a.bead(["info"]).expect("info")["unpublished"].as_i64(),
         Some(1)
@@ -252,16 +231,7 @@ fn an_ownership_fence_proceeds_when_post_fence_count_bookkeeping_fails() {
     let a = Machine::new(&sandbox, "a").initialized("ex");
     let other = a.create("interrupted");
     let actor = actor(&a);
-    let interrupted = workspace(
-        &a,
-        sandbox.origin(),
-        &[(
-            "BEAD_FAILPOINTS",
-            "publish.result@always=error(REMOTE_UNREACHABLE)",
-        )],
-    );
-    assert!(claim_command(&interrupted, &actor, &other).is_err());
-    assert_eq!(pending_files(&interrupted).unwrap().len(), 1);
+    leave_pending_claim(&sandbox, &a, &actor, &other);
 
     let after_push = Gate::new(&sandbox, "fence-after-push");
     let before_tx = Gate::new(&sandbox, "fence-before-tx");
