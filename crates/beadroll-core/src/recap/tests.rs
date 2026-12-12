@@ -22,6 +22,25 @@ fn taken_in(records: &[Record], order: &[usize]) -> Journal {
     journal
 }
 
+#[track_caller]
+fn check_frontiers(journal: &Journal, placed: &BTreeSet<EventId>, frontier: &[EventId]) {
+    let settled = journal.settled().unwrap();
+    let mut all: BTreeSet<_> = settled.events().keys().copied().collect();
+    let mut visible = placed.clone();
+    for (id, event) in settled.events() {
+        let trusted = placed.contains(id) && !settled.quarantined().contains_key(id);
+        for dep in event.deps() {
+            all.remove(dep);
+            if trusted {
+                visible.remove(dep);
+            }
+        }
+    }
+    assert_eq!(settled.frontier(), all.into_iter().collect::<Vec<_>>());
+    assert_eq!(frontier, visible.into_iter().collect::<Vec<_>>());
+    assert_eq!(super::placed_frontier(settled), frontier);
+}
+
 #[test]
 fn a_growing_store_shows_every_event_once_and_in_causal_order() {
     let mut quarantined = 0;
@@ -80,7 +99,7 @@ fn a_growing_store_shows_every_event_once_and_in_causal_order() {
                 if !turned {
                     assert_eq!(shown, new, "{at}: shown again");
                 }
-                assert!(got.frontier.iter().all(|id| ordered.contains(id)), "{at}");
+                check_frontiers(&journal, &placed, &got.frontier);
                 quarantined += quarantined_now.len();
                 (frontier, before, quarantined_before) = (got.frontier, now, quarantined_now);
             }
