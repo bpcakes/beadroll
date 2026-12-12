@@ -1,40 +1,12 @@
+mod fixtures;
 mod races;
 mod recovery;
 mod retries;
 
-use beadroll_test_support::{Json, Machine, code, json, json_id, json_lines, parse_json};
+use beadroll_test_support::{Machine, json, json_id, parse_json};
 
 use super::fixtures::{event_count, machine, record};
-
-#[track_caller]
-fn retry_without_rebuild(machine: &Machine, args: &[&str]) -> Json {
-    let run = machine
-        .cmd(args)
-        .env("BEAD_FAILPOINTS", retries::NO_REBUILD)
-        .run();
-    assert_eq!(run.returncode(), 0, "{args:?}: {}", run.stderr);
-    parse_json(&run.stdout).expect("JSON output")
-}
-
-fn uid_of(value: &Json) -> String {
-    value["uid"]
-        .as_str()
-        .expect("issue JSON has a string uid")
-        .to_owned()
-}
-
-fn bead_json(m: &Machine, args: &[&str]) -> Json {
-    let run = m.run(std::iter::once("--json").chain(args.iter().copied()));
-    assert_eq!(run.returncode(), 0, "{args:?}: {}", run.stderr);
-    parse_json(&run.stdout).expect("valid JSON output")
-}
-
-fn assert_code(m: &Machine, args: &[&str], expected: &str) {
-    let run = m.run(std::iter::once("--json").chain(args.iter().copied()));
-    assert_eq!(run.returncode(), 1, "{args:?}: {run:?}");
-    assert!(run.stdout.is_empty(), "{args:?}: {}", run.stdout);
-    assert_eq!(code(&run), expected, "{args:?}: {}", run.stderr);
-}
+use fixtures::{assert_code, bead_json, child_by_uid, uid_of};
 
 fn setup_collision(sandbox: &beadroll_test_support::Sandbox) -> (Machine, String, String, String) {
     let m = machine(sandbox, "collision");
@@ -42,9 +14,7 @@ fn setup_collision(sandbox: &beadroll_test_support::Sandbox) -> (Machine, String
     let a_key = json_id(&created);
     let a_uid = uid_of(&created);
 
-    let export = sandbox.root().join("collide.jsonl");
-    let b_record = record(&a_uid, "Issue B", json!({}));
-    std::fs::write(&export, json_lines(&[b_record])).expect("import file");
+    let export = sandbox.records("collide.jsonl", &[record(&a_uid, "Issue B", json!({}))]);
     m.bead(["import", export.to_str().expect("UTF-8 path")]);
 
     let shown_by_key = bead_json(&m, &["show", "--", &a_uid]);
@@ -132,9 +102,7 @@ fn query_issue_json_exposes_canonical_uid_while_other_contracts_stay_unchanged()
     assert!(silent.get("id").is_some());
     assert!(silent.get("uid").is_none(), "{silent:?}");
 
-    let child = m
-        .bead(["create", "Child", "--by-uid", "--parent", &parent_uid])
-        .unwrap();
+    let child = child_by_uid(&m, "Child", &parent_uid, &[]);
     let child_uid = uid_of(&child);
 
     let listed = m.bead(["list", "--all"]).unwrap();
@@ -216,17 +184,7 @@ fn uppercase_and_mixed_case_uids_work_across_every_issue_slot() {
     let related_upper = uid_of(&note_issue).to_ascii_uppercase();
 
     let deps = format!("blocks:{blocker_mixed}, related:{related_upper}");
-    let child = m
-        .bead([
-            "create",
-            "ex-not-a-uid-title",
-            "--by-uid",
-            "--parent",
-            &epic_a_upper,
-            "--deps",
-            &deps,
-        ])
-        .unwrap();
+    let child = child_by_uid(&m, "ex-not-a-uid-title", &epic_a_upper, &["--deps", &deps]);
     let child_uid = uid_of(&child);
     let child_upper = child_uid.to_ascii_uppercase();
     assert_eq!(child["title"].as_str(), Some("ex-not-a-uid-title"));
@@ -411,10 +369,9 @@ fn unknown_uids_non_create_event_ids_and_dangling_keys_return_issue_not_found() 
     assert_eq!(event_count(&m), before, "an unknown UID wrote an event");
 
     let dangling_uuid = "01900000-0000-7000-8000-0000000000aa";
-    let import = sandbox.root().join("dangling.jsonl");
     let dep = json!({"issue_id": "ex-wait", "depends_on_id": dangling_uuid, "type": "blocks"});
     let rec = record("ex-wait", "Waiting", json!({"dependencies": [dep]}));
-    std::fs::write(&import, json_lines(&[rec])).expect("dangling import");
+    let import = sandbox.records("dangling.jsonl", &[rec]);
     m.bead(["import", import.to_str().expect("UTF-8 path")]);
     let wait_uid = uid_of(&m.show("ex-wait"));
 

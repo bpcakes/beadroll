@@ -1,18 +1,18 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use beadroll_test_support::{
-    Gate, Machine, Sandbox, beside, code, json, json_id, json_lines, parse_json,
+use beadroll_test_support::events::Event;
+use beadroll_test_support::{Gate, Machine, Sandbox, beside, code, json, json_id};
+
+use super::fixtures::{
+    CollidingChildren, NO_REBUILD, child_by_uid, retry_without_rebuild, two_machines, uid_of,
 };
-
-use super::races::two_machines;
-use super::retries::{NO_REBUILD, setup_renumbered_children};
-use super::{retry_without_rebuild, uid_of};
 use crate::commands::fixtures::record;
-use crate::fixtures::{crash_after_push, crashing_after_push, pending_receipts};
+use crate::fixtures::{crash_after_push, error_message, pending_receipts};
 
 // Valid UUIDv7 at MAX_MILLIS (2100-01-01) so it passes timestamp checks and sorts after real IDs.
-pub(super) const LATER_VALID_ID: &str = "03bb2b08-0000-7000-8000-000000000001";
-pub(super) const TARGET_MISMATCH: &str = "targets can no longer be matched";
+const LATER_VALID_ID: &str = "03bb2b08-0000-7000-8000-000000000001";
+const TARGET_MISMATCH: &str = "targets can no longer be matched";
+const UID_MISMATCH: &str = "does not match the requested targets";
 
 struct ShiftedPair {
     a: Machine,
@@ -57,22 +57,9 @@ impl ShiftedPair {
 
 fn setup_shifted_pair(sandbox: &Sandbox) -> ShiftedPair {
     let (a, b, parent_key, parent_uid) = two_machines(sandbox);
-    let sibling_x = a
-        .bead([
-            "create",
-            "Sibling X",
-            "--by-uid",
-            "--parent",
-            &parent_uid,
-            "--offline",
-        ])
-        .unwrap();
-    let child_a = b
-        .bead(["create", "Child A", "--by-uid", "--parent", &parent_uid])
-        .unwrap();
-    let child_b = b
-        .bead(["create", "Child B", "--by-uid", "--parent", &parent_uid])
-        .unwrap();
+    let sibling_x = child_by_uid(&a, "Sibling X", &parent_uid, &["--offline"]);
+    let child_a = child_by_uid(&b, "Child A", &parent_uid, &[]);
+    let child_b = child_by_uid(&b, "Child B", &parent_uid, &[]);
     let first = format!("{parent_key}.1");
     let second = format!("{parent_key}.2");
     let third = format!("{parent_key}.3");
@@ -90,27 +77,62 @@ fn setup_shifted_pair(sandbox: &Sandbox) -> ShiftedPair {
     }
 }
 
-pub(super) fn plant_matching_attempt(
-    machine: &Machine,
-    event_id: &str,
-    attempt_bytes: &[u8],
-) -> (PathBuf, PathBuf) {
-    let receipts = pending_receipts(machine);
-    assert_eq!(receipts.len(), 1, "{receipts:?}");
-    let receipt_bytes = std::fs::read(&receipts[0]).expect("receipt bytes");
-    let attempt = machine
+fn attempt_path(machine: &Machine, event_id: &str) -> PathBuf {
+    machine
         .store()
         .join("events")
         .join(machine.id())
         .join("claims")
-        .join(format!("{event_id}.json"));
+        .join(format!("{event_id}.json"))
+}
+
+fn plant_matching_attempt(machine: &Machine, attempt_bytes: &[u8]) -> (PathBuf, PathBuf) {
+    let receipts = pending_receipts(machine);
+    assert_eq!(receipts.len(), 1, "{receipts:?}");
+    let attempt = attempt_path(machine, LATER_VALID_ID);
     let receipt = machine
         .store()
         .join("pending")
-        .join(format!("{event_id}.command"));
+        .join(format!("{LATER_VALID_ID}.command"));
     std::fs::write(&attempt, attempt_bytes).expect("plant attempt");
-    std::fs::write(&receipt, &receipt_bytes).expect("plant matching receipt");
+    let receipt_bytes = std::fs::read(&receipts[0]).expect("receipt bytes");
+    std::fs::write(&receipt, receipt_bytes).expect("plant matching receipt");
     (attempt, receipt)
+}
+
+enum KeptEvent<'a> {
+    Claim(&'a str),
+    Release(&'a str),
+}
+
+fn plant_partial(machine: &Machine, deps: &[&str], kept: KeptEvent<'_>) -> PathBuf {
+    let event = match kept {
+        KeptEvent::Claim(uid) => Event::new(LATER_VALID_ID, "claim")
+            .issue(uid)
+            .data(json!({"mode": "online", "generation": 1})),
+        KeptEvent::Release(uid) => Event::new(LATER_VALID_ID, "release").issue(uid),
+    }
+    .replica(&machine.id())
+    .actor(json!({"agent": "codex", "thread": (machine.default_thread())}))
+    .deps(deps);
+    let bytes = beadroll_store::encode_events([event.json()]).expect("one event");
+    plant_matching_attempt(machine, &bytes).1
+}
+
+#[track_caller]
+fn assert_unresolved(machine: &Machine, args: &[&str], receipt: &Path, expected: &str) {
+    let run = machine.cmd(args).env("BEAD_FAILPOINTS", NO_REBUILD).run();
+    let message = error_message(&run, "UNRESOLVED");
+    assert!(message.contains(expected), "{args:?}: {message}");
+    assert!(receipt.exists(), "{args:?} must keep {}", receipt.display());
+}
+
+fn claimed_pair(sandbox: &Sandbox, titles: [&str; 2]) -> (Machine, [String; 2], [String; 2]) {
+    let (_, b, _, _) = two_machines(sandbox);
+    let issues = titles.map(|title| b.bead(["create", title]).unwrap());
+    let keys = issues.each_ref().map(json_id);
+    b.bead(["claim", &keys[0], &keys[1]]);
+    (b, keys, issues.each_ref().map(uid_of))
 }
 
 #[test]
@@ -118,31 +140,13 @@ fn interrupted_partial_claim_after_settled_sibling_collision_recovers() {
     let sandbox = crate::sandbox();
     let (a, b, parent_key, parent_uid) = two_machines(&sandbox);
 
-    a.bead([
-        "create",
-        "Earlier sibling",
-        "--by-uid",
-        "--parent",
-        &parent_uid,
-        "--offline",
-    ]);
-    b.bead([
-        "create",
-        "Colliding sibling",
-        "--by-uid",
-        "--parent",
-        &parent_uid,
-        "--offline",
-    ]);
+    child_by_uid(&a, "Earlier sibling", &parent_uid, &["--offline"]);
+    child_by_uid(&b, "Colliding sibling", &parent_uid, &["--offline"]);
     a.bead(["sync"]);
     b.bead(["sync"]);
 
-    let third = b
-        .bead(["create", "Child 3", "--by-uid", "--parent", &parent_uid])
-        .unwrap();
-    let fourth = b
-        .bead(["create", "Child 4", "--by-uid", "--parent", &parent_uid])
-        .unwrap();
+    let third = child_by_uid(&b, "Child 3", &parent_uid, &[]);
+    let fourth = child_by_uid(&b, "Child 4", &parent_uid, &[]);
     let k3 = format!("{parent_key}.3");
     let k4 = format!("{parent_key}.4");
     let u3 = uid_of(&third);
@@ -180,9 +184,10 @@ fn interrupted_partial_claim_with_shortened_key_survives_exact_key_import() {
 
     // Another machine imports an issue whose exact key equals the shortened bare key `short_x`
     // without causing any rename in the tracker.
-    let export = sandbox.root().join("shadow.jsonl");
-    let imported = record(short_x, "Shadow exact key", json!({}));
-    std::fs::write(&export, json_lines(&[imported])).expect("write import");
+    let export = sandbox.records(
+        "shadow.jsonl",
+        &[record(short_x, "Shadow exact key", json!({}))],
+    );
     a.bead(["import", export.to_str().expect("UTF-8 path")]);
     a.bead(["sync"]);
 
@@ -224,36 +229,10 @@ fn repeated_unresolved_target_match_retries_keep_receipt_and_never_rebuild() {
         let args = pair.interrupt(command);
         pair.b.bead(["sync"]);
 
-        // Plant a valid-timestamp, matching-stem attempt whose dep is missing so
-        // read_validated_attempt succeeds and causal_past_of returns None in targets.rs.
         let missing_dep = "01900000-0000-7000-8000-000000000000";
-        let line = format!(
-            "{{\"v\":1,\"id\":\"{LATER_VALID_ID}\",\"replica\":\"{}\",\"deps\":[\"{missing_dep}\"],\
-             \"actor\":{{\"agent\":\"codex\",\"thread\":\"b-thread-0001\"}},\"op\":\"claim\",\
-             \"issue\":\"{}\",\"data\":{{\"mode\":\"online\",\"generation\":1}}}}\n",
-            pair.b.id(),
-            pair.b_uid,
-        );
-        let (_, bad_receipt) = plant_matching_attempt(&pair.b, LATER_VALID_ID, line.as_bytes());
-
-        for attempt in 1..=2 {
-            let retried = pair.b.cmd(&args).env("BEAD_FAILPOINTS", NO_REBUILD).run();
-            assert_eq!(retried.returncode(), 1, "{args:?} retry {attempt}");
-            assert_eq!(
-                code(&retried),
-                "UNRESOLVED",
-                "{args:?} retry {attempt}: {}",
-                retried.stderr
-            );
-            assert!(
-                retried.stderr.contains(TARGET_MISMATCH),
-                "{args:?} retry {attempt} must hit target reconstruction: {}",
-                retried.stderr
-            );
-            assert!(
-                bad_receipt.exists(),
-                "{args:?} retry {attempt} must keep its receipt on UNRESOLVED"
-            );
+        let receipt = plant_partial(&pair.b, &[missing_dep], KeptEvent::Claim(&pair.b_uid));
+        for _ in 0..2 {
+            assert_unresolved(&pair.b, &args, &receipt, TARGET_MISMATCH);
         }
         pair.assert_sibling_untouched();
     }
@@ -263,49 +242,54 @@ fn repeated_unresolved_target_match_retries_keep_receipt_and_never_rebuild() {
 fn damaged_two_issue_release_missing_second_event_returns_unresolved_and_keeps_receipt() {
     for mode in ["key", "uid"] {
         let sandbox = crate::sandbox();
-        let (_, b, _, _) = two_machines(&sandbox);
-        let issue_a = b.bead(["create", "Release A"]).unwrap();
-        let issue_b = b.bead(["create", "Release B"]).unwrap();
-        let a_key = json_id(&issue_a);
-        let b_key = json_id(&issue_b);
-        let a_uid = uid_of(&issue_a);
-        let b_uid = uid_of(&issue_b);
-        b.bead(["claim", &a_key, &b_key]);
-
-        let (args, expected_msg): (Vec<&str>, &str) = if mode == "uid" {
-            (
-                vec!["release", "--by-uid", &a_uid, &b_uid],
-                "does not match the requested targets",
-            )
+        let (b, [a_key, b_key], [a_uid, b_uid]) =
+            claimed_pair(&sandbox, ["Release A", "Release B"]);
+        let (mut args, expected_msg): (Vec<&str>, &str) = if mode == "uid" {
+            (vec!["release", "--by-uid", &a_uid, &b_uid], UID_MISMATCH)
         } else {
             (vec!["release", &a_key, &b_key], TARGET_MISMATCH)
         };
-        let crashed = crashing_after_push(&b, &args).run();
-        assert_eq!(crashed.returncode(), 99, "{mode}: {}", crashed.stderr);
+        crash_after_push(&b, &args);
         b.bead(["sync"]);
-
-        // Plant a valid-timestamp matching-stem release attempt whose causal past sees both A and B,
-        // but whose body only retained A's release line.
-        let single_line = format!(
-            "{{\"v\":1,\"id\":\"{LATER_VALID_ID}\",\"replica\":\"{}\",\"deps\":[\"{a_uid}\",\"{b_uid}\"],\
-             \"actor\":{{\"agent\":\"codex\",\"thread\":\"b-thread-0001\"}},\"op\":\"release\",\
-             \"issue\":\"{a_uid}\",\"data\":{{}}}}\n",
-            b.id(),
-        );
-        let (_, bad_receipt) = plant_matching_attempt(&b, LATER_VALID_ID, single_line.as_bytes());
-
-        let mut json_args = vec!["--json"];
-        json_args.extend_from_slice(&args);
-        let retried = b.cmd(json_args).env("BEAD_FAILPOINTS", NO_REBUILD).run();
-        assert_eq!(retried.returncode(), 1, "{mode}: {}", retried.stdout);
-        assert_eq!(code(&retried), "UNRESOLVED", "{mode}: {}", retried.stderr);
-        assert!(
-            retried.stderr.contains(expected_msg),
-            "{mode}: {}",
-            retried.stderr
-        );
-        assert!(bad_receipt.exists(), "{mode}: receipt must remain");
+        let receipt = plant_partial(&b, &[&a_uid, &b_uid], KeptEvent::Release(&a_uid));
+        args.insert(0, "--json");
+        assert_unresolved(&b, &args, &receipt, expected_msg);
     }
+}
+
+#[test]
+fn release_receipt_paired_with_wrong_issue_attempt_returns_unresolved_and_keeps_receipt() {
+    let sandbox = crate::sandbox();
+    let (b, [a_key, _], [a_uid, b_uid]) = claimed_pair(&sandbox, ["Issue A", "Issue B"]);
+    crash_after_push(&b, &["release", &a_key]);
+    b.bead(["sync"]);
+
+    let receipt = plant_partial(&b, &[&a_uid, &b_uid], KeptEvent::Release(&b_uid));
+    assert_unresolved(
+        &b,
+        &["--json", "release", &a_key],
+        &receipt,
+        TARGET_MISMATCH,
+    );
+}
+
+#[test]
+fn damaged_update_claim_close_missing_close_event_returns_unresolved_and_keeps_receipt() {
+    let sandbox = crate::sandbox();
+    let (_, b, _, _) = two_machines(&sandbox);
+    let issue = b.bead(["create", "Close target"]).unwrap();
+    let u_uid = uid_of(&issue);
+
+    let args = [
+        "update", "--by-uid", &u_uid, "--claim", "--status", "closed",
+    ];
+    crash_after_push(&b, &args);
+    b.bead(["sync"]);
+
+    let receipt = plant_partial(&b, &[&u_uid], KeptEvent::Claim(&u_uid));
+    let mut json_args = vec!["--json"];
+    json_args.extend_from_slice(&args);
+    assert_unresolved(&b, &json_args, &receipt, UID_MISMATCH);
 }
 
 #[test]
@@ -329,13 +313,7 @@ fn interrupted_update_claim_with_partial_label_removal_survives_key_shift() {
 
     let mut json_args = vec!["--json"];
     json_args.extend_from_slice(&args);
-    let retried = pair
-        .b
-        .cmd(json_args)
-        .env("BEAD_FAILPOINTS", NO_REBUILD)
-        .run();
-    assert_eq!(retried.returncode(), 0, "{}", retried.stderr);
-    let updated = parse_json(&retried.stdout).expect("JSON output");
+    let updated = retry_without_rebuild(&pair.b, &json_args);
     assert_eq!(updated[0]["uid"].as_str(), Some(pair.a_uid.as_str()));
     assert_eq!(updated[0]["id"].as_str(), Some(pair.second.as_str()));
     assert_eq!(updated[1]["uid"].as_str(), Some(pair.b_uid.as_str()));
@@ -349,7 +327,7 @@ fn interrupted_update_claim_with_partial_label_removal_survives_key_shift() {
 #[test]
 fn corrupt_mismatched_or_unreadable_attempt_on_release_retry_keeps_receipt_and_fails() {
     let sandbox = crate::sandbox();
-    let setup = setup_renumbered_children(&sandbox);
+    let setup = CollidingChildren::new(&sandbox, &[]);
     setup.b.bead(["claim", &setup.first]);
 
     crash_after_push(&setup.b, &["release", &setup.first]);
@@ -364,19 +342,12 @@ fn corrupt_mismatched_or_unreadable_attempt_on_release_retry_keeps_receipt_and_f
         .expect("receipt stem")
         .to_str()
         .expect("UTF-8 stem");
-    let attempt = setup
-        .b
-        .store()
-        .join("events")
-        .join(setup.b.id())
-        .join("claims")
-        .join(format!("{stem}.json"));
+    let attempt = attempt_path(&setup.b, stem);
     let original = std::fs::read(&attempt).expect("confirmed attempt bytes");
 
     // Both malformed bytes and a valid attempt copied from another filename must fail with
     // UNRESOLVED before retiring any receipt.
-    let (bad_attempt, bad_receipt) =
-        plant_matching_attempt(&setup.b, LATER_VALID_ID, b"not valid json\n");
+    let (bad_attempt, bad_receipt) = plant_matching_attempt(&setup.b, b"not valid json\n");
     for planted in [&b"not valid json\n"[..], &original[..]] {
         std::fs::write(&bad_attempt, planted).expect("plant attempt");
         let failed = setup
@@ -424,13 +395,7 @@ fn corrupt_mismatched_or_unreadable_attempt_on_release_retry_keeps_receipt_and_f
     // Restoring the attempt lets the retry answer with B (now p.2) and retire the receipt.
     std::fs::remove_dir(&attempt).expect("remove attempt dir");
     std::fs::write(&attempt, &original).expect("restore attempt");
-    let recovered = setup
-        .b
-        .cmd(["release", &setup.first, "--json"])
-        .env("BEAD_FAILPOINTS", NO_REBUILD)
-        .run();
-    assert_eq!(recovered.returncode(), 0, "{}", recovered.stderr);
-    let released = parse_json(&recovered.stdout).expect("JSON output");
+    let released = retry_without_rebuild(&setup.b, &["release", &setup.first, "--json"]);
     assert_eq!(
         released[0]["uid"].as_str(),
         Some(setup.child_b_uid.as_str())

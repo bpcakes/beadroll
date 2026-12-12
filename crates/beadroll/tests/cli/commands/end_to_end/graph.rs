@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use beadroll_test_support::{Json, Machine, code, json_id};
+use beadroll_test_support::{Json, Machine, Sandbox, code, json_id};
 
 use super::super::fixtures::event_count;
 use super::{TwoMachines, settle, two_machines};
@@ -60,12 +60,17 @@ fn a_parent_change_cannot_form_a_loop() {
     assert_eq!(cycles["count"].as_i64(), Some(0));
 }
 
+fn two_issues(sandbox: &Sandbox) -> (Machine, String, String) {
+    let a = Machine::new(sandbox, "a").initialized("ex");
+    let x = a.create("x");
+    let y = a.create("y");
+    (a, x, y)
+}
+
 #[test]
 fn a_new_issue_cannot_close_a_loop_through_its_parent() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
-    let x = a.create("x");
-    let y = a.create("y");
+    let (a, x, y) = two_issues(&sandbox);
     a.bead(["dep", "add", &y, &x]);
     let as_dependency = format!("parent-child:{x},blocks:{y}");
     let blocking = format!("blocks:{y}");
@@ -86,9 +91,7 @@ fn a_new_issue_cannot_close_a_loop_through_its_parent() {
 #[test]
 fn dep_answers_with_the_action_word_it_was_given() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
-    let x = a.create("x");
-    let y = a.create("y");
+    let (a, x, y) = two_issues(&sandbox);
     for (word, removing) in [
         ("add", false),
         ("remove", true),
@@ -113,9 +116,7 @@ fn dep_answers_with_the_action_word_it_was_given() {
 #[test]
 fn an_empty_dependency_type_is_no_type_given() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
-    let x = a.create("x");
-    let y = a.create("y");
+    let (a, x, y) = two_issues(&sandbox);
     let depends = |a: &Machine| -> Vec<String> {
         let listed = a.bead(["dep", "list", &x]).expect("a list");
         let rows = listed["dependencies"].as_array().unwrap_or_default();
@@ -141,9 +142,7 @@ fn an_empty_dependency_type_is_no_type_given() {
 #[test]
 fn removing_a_dependency_that_is_not_there_is_refused() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
-    let x = a.create("x");
-    let y = a.create("y");
+    let (a, x, y) = two_issues(&sandbox);
     let before = event_count(&a);
     let none = a.run(["dep", "remove", &x, &y, "--json"]);
     assert_eq!(code(&none), "VALIDATION", "{}", none.stderr);
@@ -200,8 +199,7 @@ fn blocked_lists_an_issue_whose_ending_is_disputed() {
 #[test]
 fn a_loop_through_an_inherited_prerequisite_is_refused() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
-    let (x, y) = (a.create("x"), a.create("y"));
+    let (a, x, y) = two_issues(&sandbox);
     a.bead(["dep", "add", &x, &y]);
     let refused = [
         a.run(["update", &y, "--parent", &x, "--json"]),
@@ -211,11 +209,8 @@ fn a_loop_through_an_inherited_prerequisite_is_refused() {
         assert_eq!(code(run), "CYCLE", "{}", run.stderr);
     }
     let parent = a.create("parent");
-    let child = json_id(&a.bead(["create", "child", "--parent", &parent]).unwrap());
-    let grandchild = json_id(
-        &a.bead(["create", "grandchild", "--parent", &child])
-            .unwrap(),
-    );
+    let child = a.create_with("child", &["--parent", &parent]);
+    let grandchild = a.create_with("grandchild", &["--parent", &child]);
     for target in [&child, &grandchild] {
         let run = a.run(["dep", "add", &parent, target, "--json"]);
         assert_eq!(code(&run), "CYCLE", "{target}: {}", run.stderr);
@@ -365,9 +360,7 @@ fn a_new_issue_under_two_parents_that_close_a_loop_is_refused() {
 #[test]
 fn only_dep_cycles_takes_blocking_only() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
-    let x = a.create("x");
-    let y = a.create("y");
+    let (a, x, y) = two_issues(&sandbox);
     let z = a.create("z");
     a.bead(["dep", "add", &x, &y]);
     let before = event_count(&a);

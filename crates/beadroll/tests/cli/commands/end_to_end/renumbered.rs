@@ -1,6 +1,6 @@
 use beadroll_test_support::{Json, Machine, code, json, json_id, json_line, parse_json};
 
-use super::{TwoMachines, settle, two_machines_with};
+use super::{TwoMachines, first_child, offline_child, settle, sync_renames, two_machines_with};
 
 fn two_machines(sandbox: &beadroll_test_support::Sandbox) -> TwoMachines {
     two_machines_with(sandbox, crate::rust_only)
@@ -13,13 +13,11 @@ fn keys(machine: &Machine) -> std::collections::BTreeMap<String, String> {
         .collect()
 }
 
-fn reported_renames(report: &Json) -> Vec<(String, String)> {
-    (report["renamed"].as_array().unwrap().iter())
-        .map(|row| {
-            let key = |name: &str| row[name].as_str().unwrap().to_owned();
-            (key("from"), key("to"))
-        })
-        .collect()
+#[track_caller]
+fn assert_parent(machine: &Machine, key: &str, parent: &str) -> Json {
+    let shown = machine.show(key);
+    assert_eq!(shown["parent"].as_str(), Some(parent), "{key}: {shown:?}");
+    shown
 }
 
 fn keys_name_their_parents(machines: &[&Machine]) -> std::collections::BTreeMap<String, String> {
@@ -34,41 +32,21 @@ fn keys_name_their_parents(machines: &[&Machine]) -> std::collections::BTreeMap<
             if !number.bytes().all(|b| b.is_ascii_digit()) {
                 continue;
             }
-            let shown = machine.show(key);
-            assert_eq!(shown["parent"].as_str(), Some(parent), "{key}: {shown:?}");
+            assert_parent(machine, key, parent);
         }
     }
     first
-}
-
-fn offline(machine: &Machine, title: &str, parent: &str) -> String {
-    json_id(
-        &machine
-            .bead(["create", title, "--parent", parent, "--offline"])
-            .unwrap(),
-    )
 }
 
 #[test]
 fn a_child_follows_its_parents_rename() {
     let sandbox = crate::sandbox();
     let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
-    let first = format!("{x}.1");
-    assert_eq!(
-        json_id(&a.bead(["create", "on a", "--parent", &x]).unwrap()),
-        first
-    );
-    let made = json_id(
-        &b.bead(["create", "on b", "--parent", &x, "--offline"])
-            .unwrap(),
-    );
-    let grand = json_id(
-        &b.bead(["create", "under b's", "--parent", &made, "--offline"])
-            .unwrap(),
-    );
+    let first = first_child(&a, "on a", &x);
+    let made = offline_child(&b, "on b", &x);
+    let grand = offline_child(&b, "under b's", &made);
     assert_eq!(grand, format!("{first}.1"));
-    let report = b.bead(["sync"]).unwrap();
-    let renamed: Vec<(String, String)> = reported_renames(&report);
+    let renamed = sync_renames(&b);
     let second = format!("{x}.2");
     assert_eq!(
         renamed,
@@ -79,16 +57,10 @@ fn a_child_follows_its_parents_rename() {
     );
     settle(&[&a, &b]);
     for machine in [&a, &b] {
-        assert_eq!(
-            machine.show(&format!("{second}.1"))["title"].as_str(),
-            Some("under b's")
-        );
-        assert_eq!(
-            machine.show(&format!("{second}.1"))["parent"].as_str(),
-            Some(second.as_str())
-        );
+        let shown = assert_parent(machine, &format!("{second}.1"), &second);
+        assert_eq!(shown["title"].as_str(), Some("under b's"));
     }
-    let next = json_id(&a.bead(["create", "next on a", "--parent", &first]).unwrap());
+    let next = a.create_with("next on a", &["--parent", &first]);
     assert_eq!(next, format!("{first}.1"), "a's child skipped a number");
 }
 
@@ -99,8 +71,7 @@ fn a_grandchild_follows_its_parent_that_followed() {
     a.bead(["create", "A", "--parent", &x]);
     let mut parent = x.clone();
     for title in ["B", "C", "G"] {
-        let made = b.bead(["create", title, "--parent", &parent, "--offline"]);
-        parent = json_id(&made.unwrap());
+        parent = offline_child(&b, title, &parent);
     }
     assert_eq!(parent, format!("{x}.1.1.1"));
     settle(&[&a, &b]);
@@ -111,12 +82,7 @@ fn a_grandchild_follows_its_parent_that_followed() {
             keys,
             [".2", ".2.1", ".2.1.1"].map(|tail| format!("{x}{tail}"))
         );
-        let shown = machine.show(&keys[2]);
-        assert_eq!(
-            shown["parent"].as_str(),
-            Some(keys[1].as_str()),
-            "{shown:?}"
-        );
+        assert_parent(machine, &keys[2], &keys[1]);
     }
 }
 
@@ -125,14 +91,13 @@ fn a_child_follows_the_parent_its_writer_meant_among_renames() {
     let sandbox = crate::sandbox();
     let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
     let c = crate::rust_only(&sandbox, "c").synced();
-    a.bead(["create", "on a", "--parent", &x, "--offline"]);
-    b.bead(["create", "on b", "--parent", &x, "--offline"]);
+    offline_child(&a, "on a", &x);
+    offline_child(&b, "on b", &x);
     b.bead(["sync"]);
-    c.bead(["create", "on c", "--parent", &x, "--offline"]);
+    offline_child(&c, "on c", &x);
     c.bead(["sync"]);
     assert_eq!(c.show(&format!("{x}.1"))["title"].as_str(), Some("on b"));
-    let under = ["create", "under b's", "--parent", &format!("{x}.1")];
-    assert_eq!(json_id(&c.bead(under).unwrap()), format!("{x}.1.1"));
+    first_child(&c, "under b's", &format!("{x}.1"));
     settle(&[&a, &b, &c]);
     let held = keys(&a);
     let (parent, child) = (held["on b"].clone(), held["under b's"].clone());
@@ -142,8 +107,7 @@ fn a_child_follows_the_parent_its_writer_meant_among_renames() {
         "the child follows another sibling"
     );
     for machine in [&a, &b, &c] {
-        let shown = machine.show(&child);
-        assert_eq!(shown["parent"].as_str(), Some(parent.as_str()), "{shown:?}");
+        assert_parent(machine, &child, &parent);
     }
 }
 
@@ -157,22 +121,18 @@ fn a_child_does_not_follow_a_rename_its_writer_saw_made() {
     );
     let titled = |machine: &Machine, title: &str| keys(machine)[title].clone();
     a.bead(["create", "A", "--parent", &x]);
-    let on_b = json_id(
-        &b.bead(["create", "B", "--parent", &x, "--offline"])
-            .unwrap(),
-    );
-    b.bead(["create", "R", "--parent", &on_b, "--offline"]);
+    let on_b = offline_child(&b, "B", &x);
+    offline_child(&b, "R", &on_b);
     c.bead(["sync"]);
     d.bead(["sync"]);
     let a_key = format!("{x}.1");
-    c.bead(["create", "H", "--parent", &a_key, "--offline"]);
-    d.bead(["create", "S", "--parent", &a_key, "--offline"]);
+    offline_child(&c, "H", &a_key);
+    offline_child(&d, "S", &a_key);
     b.bead(["sync"]);
     d.bead(["sync"]);
     assert_eq!(titled(&d, "R"), format!("{x}.2.1"));
     assert_eq!(titled(&d, "S"), format!("{x}.1.1"));
-    let under = ["create", "W", "--parent", &format!("{x}.1.1"), "--offline"];
-    d.bead(under);
+    offline_child(&d, "W", &format!("{x}.1.1"));
     c.bead(["sync"]);
     d.bead(["sync"]);
     settle(&[&a, &b, &c, &d]);
@@ -183,8 +143,7 @@ fn a_child_does_not_follow_a_rename_its_writer_saw_made() {
             format!("{s_key}.1"),
             "W follows another issue than S"
         );
-        let shown = machine.show(&w_key);
-        assert_eq!(shown["parent"].as_str(), Some(s_key.as_str()), "{shown:?}");
+        assert_parent(machine, &w_key, &s_key);
     }
 }
 
@@ -192,10 +151,10 @@ fn a_child_does_not_follow_a_rename_its_writer_saw_made() {
 fn a_grandchild_follows_its_parent_past_a_key_its_writer_saw_held_otherwise() {
     let sandbox = crate::sandbox();
     let TwoMachines { a, b: c, x, .. } = two_machines(&sandbox);
-    offline(&c, "C", &x);
-    offline(&a, "A1", &x);
-    let second = offline(&a, "A2", &x);
-    offline(&a, "G", &second);
+    offline_child(&c, "C", &x);
+    offline_child(&a, "A1", &x);
+    let second = offline_child(&a, "A2", &x);
+    offline_child(&a, "G", &second);
     settle(&[&a, &c]);
     let keys = keys_name_their_parents(&[&a, &c]);
     assert_eq!(keys["G"], format!("{}.1", keys["A2"]));
@@ -206,13 +165,13 @@ fn a_child_follows_a_parent_renamed_twice() {
     let sandbox = crate::sandbox();
     let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
     let c = crate::rust_only(&sandbox, "c").synced();
-    offline(&c, "Z", &x);
+    offline_child(&c, "Z", &x);
     a.bead(["create", "H", "--parent", &x]);
-    offline(&b, "B", &x);
+    offline_child(&b, "B", &x);
     b.bead(["sync"]);
     let renamed = keys(&b)["B"].clone();
     assert_eq!(renamed, format!("{x}.2"));
-    offline(&b, "G", &renamed);
+    offline_child(&b, "G", &renamed);
     settle(&[&a, &b, &c]);
     let keys = keys_name_their_parents(&[&a, &b, &c]);
     assert_eq!(keys["G"], format!("{}.1", keys["B"]));
@@ -223,15 +182,15 @@ fn a_grandchild_follows_its_own_subtree_among_renames_of_its_key() {
     let sandbox = crate::sandbox();
     let TwoMachines { a: b, b: c, x, .. } = two_machines(&sandbox);
     let d = crate::rust_only(&sandbox, "d").synced();
-    offline(&b, "H0", &x);
-    offline(&c, "H1", &x);
+    offline_child(&b, "H0", &x);
+    offline_child(&c, "H1", &x);
     c.bead(["sync"]);
-    let s = offline(&d, "S", &x);
-    offline(&d, "S1", &s);
+    let s = offline_child(&d, "S", &x);
+    offline_child(&d, "S1", &s);
     d.bead(["sync"]);
     let seen = keys(&d);
-    let child = offline(&d, "C", &seen["H1"]);
-    offline(&d, "G", &child);
+    let child = offline_child(&d, "C", &seen["H1"]);
+    offline_child(&d, "G", &child);
     b.bead(["sync"]);
     settle(&[&b, &c, &d]);
     let keys = keys_name_their_parents(&[&b, &c, &d]);
@@ -239,21 +198,24 @@ fn a_grandchild_follows_its_own_subtree_among_renames_of_its_key() {
     assert_eq!(keys["G"], format!("{}.1", keys["C"]));
 }
 
+fn stage_rename(a: &Machine, b: &Machine, c: &Machine, parent: &str) {
+    offline_child(a, "A1", parent);
+    c.create_with("H", &["--parent", parent]);
+    let made = offline_child(b, "B", parent);
+    offline_child(b, "C", &made);
+}
+
 #[test]
 fn a_sync_reports_a_key_renamed_again() {
     let sandbox = crate::sandbox();
     let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
     let c = crate::rust_only(&sandbox, "c").synced();
-    offline(&a, "A1", &x);
-    c.bead(["create", "H", "--parent", &x]);
-    let made = offline(&b, "B", &x);
-    offline(&b, "C", &made);
+    stage_rename(&a, &b, &c, &x);
     b.bead(["sync"]);
     let had = keys(&b);
     assert_eq!(had["C"], format!("{x}.2.1"));
     a.bead(["sync"]);
-    let report = b.bead(["sync"]).unwrap();
-    let reported: Vec<(String, String)> = reported_renames(&report);
+    let reported = sync_renames(&b);
     let now = keys(&b);
     for title in ["B", "C"] {
         let renamed = (had[title].clone(), now[title].clone());
@@ -275,10 +237,7 @@ fn a_sync_reports_a_key_held_again() {
     );
     c.bead(["sync"]);
     d.bead(["sync"]);
-    offline(&a, "A1", &x);
-    c.bead(["create", "H", "--parent", &x]);
-    let made = offline(&b, "B", &x);
-    offline(&b, "C", &made);
+    stage_rename(&a, &b, &c, &x);
     d.bead(["sync"]);
     let imported = format!("{x}.2.1");
     let file = sandbox.root().join("i.jsonl");
@@ -297,9 +256,8 @@ fn a_sync_reports_a_key_held_again() {
         "C did not displace the import"
     );
     a.bead(["sync"]);
-    let report = d.bead(["sync"]).unwrap();
+    let reported = sync_renames(&d);
     assert_eq!(keys(&d)["I"], imported);
-    let reported: Vec<(String, String)> = reported_renames(&report);
     let back = (format!("{x}.2.2"), imported);
     assert!(reported.contains(&back), "{back:?} not in {reported:?}");
 }
@@ -310,15 +268,11 @@ fn a_childs_create_names_its_parent_among_its_causes() {
     let a = crate::rust_only(&sandbox, "a").initialized("ex");
     let parent = a.create("P");
     let q_key = a.create("Q");
-    a.bead(["create", "C", "--parent", &parent, "--offline"]);
-    let mut events = Vec::new();
-    for segment in beadroll_test_support::segments(&a.store()) {
-        let text = std::fs::read_to_string(&segment).unwrap();
-        events.extend(
-            text.lines()
-                .map(|line| beadroll_test_support::parse_json(line).unwrap()),
-        );
-    }
+    offline_child(&a, "C", &parent);
+    let events: Vec<_> = beadroll_test_support::segments(&a.store())
+        .iter()
+        .flat_map(|path| crate::fixtures::events(path))
+        .collect();
     let create_of = |key: &str| {
         (events.iter())
             .find(|e| e["op"] == Json::from("create") && e["data"]["key"] == Json::from(key))
@@ -338,8 +292,8 @@ fn a_child_follows_its_parent_after_a_peer_relays_it() {
     let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
     let older = Machine::new(&sandbox, "older").synced();
     older.bead(["create", "Q", "--parent", &x]);
-    let parent = offline(&a, "P", &x);
-    offline(&a, "C", &parent);
+    let parent = offline_child(&a, "P", &x);
+    offline_child(&a, "C", &parent);
     a.bead(["sync"]);
     assert_eq!(keys(&a)["P"], format!("{x}.2"), "P gave way to Q");
     older.bead(["sync"]);
@@ -347,19 +301,13 @@ fn a_child_follows_its_parent_after_a_peer_relays_it() {
     older.bead(["comments", "add", &relayed, "relayed by an older peer"]);
     older.bead(["sync"]);
     b.bead(["sync"]);
-    let relay = sandbox.root().join("relay.git");
-    beadroll_test_support::git(["init", "-q", "--bare", relay.to_str().unwrap()], None);
+    let relay = sandbox.bare("relay.git");
     let relay = relay.to_str().unwrap();
     older.bead(["sync", "--remote", relay]);
     let c = crate::rust_only(&sandbox, "c");
     c.bead(["sync", "--remote", relay]);
     let fresh = keys(&c);
-    let shown = c.show(&fresh["C"]);
-    assert_eq!(
-        shown["parent"].as_str(),
-        Some(fresh["P"].as_str()),
-        "{shown:?}"
-    );
+    let shown = assert_parent(&c, &fresh["C"], &fresh["P"]);
     let texts: Vec<&str> = (shown["comments"].as_array().expect("its comments").iter())
         .filter_map(|comment| comment["text"].as_str())
         .collect();
@@ -368,12 +316,7 @@ fn a_child_follows_its_parent_after_a_peer_relays_it() {
         machine.bead(["sync"]);
         let now = keys(machine);
         assert_eq!(now["C"], format!("{}.1", now["P"]), "{now:?}");
-        let shown = machine.show(&now["C"]);
-        assert_eq!(
-            shown["parent"].as_str(),
-            Some(now["P"].as_str()),
-            "{shown:?}"
-        );
+        assert_parent(machine, &now["C"], &now["P"]);
     }
 }
 
@@ -381,10 +324,9 @@ fn a_child_follows_its_parent_after_a_peer_relays_it() {
 fn issue_not_found_reports_unique_rename() {
     let sandbox = crate::sandbox();
     let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
-    let a_x1 = json_id(&a.bead(["create", "on a x", "--parent", &x]).unwrap());
-    assert_eq!(a_x1, format!("{x}.1"));
-    let b_x1 = offline(&b, "on b x", &x);
-    let b_x11 = offline(&b, "grand b x", &b_x1);
+    first_child(&a, "on a x", &x);
+    let b_x1 = offline_child(&b, "on b x", &x);
+    let b_x11 = offline_child(&b, "grand b x", &b_x1);
     assert_eq!(b_x11, format!("{x}.1.1"));
     settle(&[&a, &b]);
 
@@ -410,13 +352,12 @@ fn issue_not_found_reports_ambiguous_rename_candidates() {
     let TwoMachines { a, b, y, .. } = two_machines(&sandbox);
     let c = crate::rust_only(&sandbox, "c").synced();
 
-    let a_y1 = json_id(&a.bead(["create", "on a y", "--parent", &y]).unwrap());
-    assert_eq!(a_y1, format!("{y}.1"));
-    let b_y1 = offline(&b, "on b y", &y);
-    let b_y11 = offline(&b, "grand b y", &b_y1);
+    first_child(&a, "on a y", &y);
+    let b_y1 = offline_child(&b, "on b y", &y);
+    let b_y11 = offline_child(&b, "grand b y", &b_y1);
     assert_eq!(b_y11, format!("{y}.1.1"));
-    let c_y1 = offline(&c, "on c y", &y);
-    let c_y11 = offline(&c, "grand c y", &c_y1);
+    let c_y1 = offline_child(&c, "on c y", &y);
+    let c_y11 = offline_child(&c, "grand c y", &c_y1);
     assert_eq!(c_y11, format!("{y}.1.1"));
     settle(&[&a, &b, &c]);
 

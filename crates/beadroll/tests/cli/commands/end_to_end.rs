@@ -43,6 +43,30 @@ pub(crate) fn two_machines(sandbox: &Sandbox) -> TwoMachines {
     two_machines_with(sandbox, Machine::new)
 }
 
+fn offline_child(machine: &Machine, title: &str, parent: &str) -> String {
+    machine.create_with(title, &["--parent", parent, "--offline"])
+}
+
+#[track_caller]
+fn first_child(machine: &Machine, title: &str, parent: &str) -> String {
+    let child = machine.create_with(title, &["--parent", parent]);
+    assert_eq!(child, format!("{parent}.1"));
+    child
+}
+
+fn sync_renames(machine: &Machine) -> Vec<(String, String)> {
+    let report = machine.bead(["sync"]).expect("a sync report");
+    report["renamed"]
+        .as_array()
+        .expect("renames")
+        .iter()
+        .map(|row| {
+            let key = |name: &str| row[name].as_str().expect("a key").to_owned();
+            (key("from"), key("to"))
+        })
+        .collect()
+}
+
 pub(crate) fn settle(machines: &[&Machine]) {
     converge(machines);
     let views: Vec<String> = machines
