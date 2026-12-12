@@ -44,20 +44,16 @@ fn relayed(line: &str) -> bool {
     line.starts_with("remote:") || line.contains("upload-pack:")
 }
 
+fn local_lines(said: &str) -> impl Iterator<Item = &str> {
+    split_lines(said).filter(|line| !relayed(line))
+}
+
 pub fn local_damage(said: &str) -> bool {
-    let local: Vec<&str> = split_lines(said)
-        .into_iter()
-        .filter(|line| !relayed(line))
-        .collect();
-    search(&LOCAL_DAMAGE, &local.join("\n"))
+    local_lines(said).any(|line| search(&LOCAL_DAMAGE, line))
 }
 
 pub fn remote_lacks_objects(said: &str) -> bool {
-    let relayed: Vec<&str> = split_lines(said)
-        .into_iter()
-        .filter(|line| relayed(line))
-        .collect();
-    search(&REMOTE_LACKS, &relayed.join("\n"))
+    split_lines(said).any(|line| relayed(line) && search(&REMOTE_LACKS, line))
 }
 
 pub fn lost_to_other_fetch(said: &str, namespace: &str) -> bool {
@@ -65,10 +61,7 @@ pub fn lost_to_other_fetch(said: &str, namespace: &str) -> bool {
         format!("bad object {namespace}"),
         format!("cannot lock ref '{namespace}"),
     );
-    split_lines(said)
-        .into_iter()
-        .filter(|line| !relayed(line))
-        .any(|line| line.contains(&listed) || line.contains(&locked))
+    local_lines(said).any(|line| line.contains(&listed) || line.contains(&locked))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,25 +79,22 @@ pub fn push_outcome(
     refspec: &str,
 ) -> (PushOutcome, String) {
     let stdout = String::from_utf8_lossy(stdout);
-    let status: Option<Vec<&str>> = split_lines(&stdout)
-        .into_iter()
-        .map(|line| line.split('\t').collect::<Vec<&str>>())
-        .find(|fields| fields.get(1) == Some(&refspec));
-    let flag = status.as_ref().and_then(|s| s.first()).copied();
+    let status = split_lines(&stdout).find_map(|line| {
+        let mut fields = line.split('\t');
+        let flag = fields.next()?;
+        (fields.next()? == refspec).then(|| (flag, fields.next().unwrap_or_default()))
+    });
+    let flag = status.map(|(flag, _)| flag);
     if ended == Ended::Exit(0) || matches!(flag, Some(" " | "+" | "*" | "=")) {
         return (PushOutcome::Ok, String::new());
     }
     let said = String::from_utf8_lossy(stderr);
-    let summary = status
-        .as_ref()
-        .and_then(|s| s.get(2))
-        .copied()
-        .unwrap_or_default();
-    let mut parts = vec![summary.to_owned()];
+    let summary = status.map(|(_, summary)| summary).unwrap_or_default();
+    let mut parts = vec![summary];
     for line in split_lines(&said) {
         let trimmed = strip(line);
         if !trimmed.is_empty() && !line.starts_with("To ") && !line.starts_with("hint:") {
-            parts.push(trimmed.to_owned());
+            parts.push(trimmed);
         }
     }
     let joined = parts.join(" ");
@@ -139,6 +129,31 @@ mod tests {
         for pattern in [&LOCAL_DAMAGE, &REMOTE_LACKS, &RACE, &VERDICT] {
             assert!(pattern.is_some());
         }
+    }
+
+    #[test]
+    fn local_and_relayed_damage_are_classified_line_by_line() {
+        let local = "remote: progress\r\nfatal: object file abc is empty";
+        assert!(local_damage(local));
+        assert!(!local_damage("error: object file abc\n is empty"));
+        assert!(!local_damage("remote: object file abc is empty"));
+        assert!(!local_damage("fatal: upload-pack: bad object header"));
+        assert!(!remote_lacks_objects("fatal: bad object abc\nremote: done"));
+        assert!(remote_lacks_objects("done\u{85}remote: bad tree object"));
+        assert!(remote_lacks_objects("fatal: upload-pack: not our ref"));
+    }
+
+    #[test]
+    fn the_first_matching_push_status_supplies_only_its_summary() {
+        let status = b" \tother\tok\n!\twanted\t[rejected]\textra\n \twanted\tok\n";
+        assert_eq!(
+            push_outcome(Ended::Exit(1), status, b"", "wanted"),
+            (PushOutcome::Rejected, "[rejected]".into())
+        );
+        assert_eq!(
+            push_outcome(Ended::Exit(1), b"!\twanted\n", b"error: failed", "wanted"),
+            (PushOutcome::Uncertain, "error: failed".into())
+        );
     }
 
     #[test]

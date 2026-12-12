@@ -153,13 +153,7 @@ fn plain_subsection(text: &[u8]) -> bool {
 }
 
 fn trim(line: &[u8]) -> &[u8] {
-    let blank = |b: &u8| matches!(b, b' ' | b'\t' | b'\r');
-    let start = line.iter().position(|b| !blank(b)).unwrap_or(line.len());
-    let end = line
-        .iter()
-        .rposition(|b| !blank(b))
-        .map_or(start, |at| at + 1);
-    &line[start..end]
+    crate::text::trim_bytes(line, |b| matches!(b, b' ' | b'\t' | b'\r'))
 }
 
 #[cfg(test)]
