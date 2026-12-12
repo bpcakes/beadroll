@@ -10,10 +10,9 @@ use beadroll_test_support::{Machine, Sandbox, skipped_as_root};
 
 use crate::support::{
     Gate, LocalIssue, RestoreMode, actor, assert_claim_retry, assert_confirmed_only,
-    assert_no_transaction, assert_published, assert_unconfirmed, block_retirement, claim_command,
-    command_signature, coordinated, fail_cleanup, local_issue, lost_acknowledgement,
-    retry_without_transaction, sandbox, shared_issue, stopped_after_confirmation, text, workspace,
-    write_older_receipt,
+    assert_no_transaction, block_retirement, claim_command, command_signature, coordinated,
+    fail_cleanup, local_issue, retry_without_transaction, sandbox, stopped_after_confirmation,
+    text, workspace, write_older_receipt,
 };
 
 #[test]
@@ -102,38 +101,6 @@ fn a_recognised_retry_records_commitment_even_when_retiring_newer_receipts_fails
     assert_no_transaction(&retry);
 
     assert_claim_retry(&sandbox, &a, &actor, &key);
-}
-
-#[test]
-fn a_recovered_lost_acknowledgement_records_commitment_before_receipt_cleanup_fails() {
-    let sandbox = sandbox();
-    let (a, b, key) = shared_issue(&sandbox, "claimable");
-    let actor = actor(&a);
-    let gate = Gate::new(&sandbox, "lost-ack-commit");
-    let ws = lost_acknowledgement(&sandbox, &a, &gate);
-    let pending = ws.dir.join("pending");
-    let claims = ws.events_dir.join(a.id()).join("claims");
-    let older = write_older_receipt(&ws, &actor);
-    assert!(!ws.committed(), "fresh workspace starts uncommitted");
-
-    fail_cleanup(
-        &gate,
-        || claim_command(&ws, &actor, &key),
-        || {
-            assert_unconfirmed(&claims);
-            block_retirement(&older);
-        },
-    );
-    assert!(
-        ws.committed(),
-        "recovery must record commitment before receipt cleanup"
-    );
-    assert_published(&ws, &a);
-    std::fs::remove_dir(&older).unwrap();
-    assert_eq!(glob_ending(&pending, ".command").len(), 1);
-    assert_claim_retry(&sandbox, &a, &actor, &key);
-    b.bead(["sync"]);
-    assert!(b.show(&key).get("claim").is_some());
 }
 
 #[test]

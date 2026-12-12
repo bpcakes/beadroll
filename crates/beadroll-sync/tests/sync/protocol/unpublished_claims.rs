@@ -3,9 +3,9 @@ use beadroll_store::Endpoint;
 use beadroll_sync::synchronise;
 use beadroll_test_support::{Json, PublishedPair};
 
+use super::during_lost_reply;
 use crate::support::{
-    Gate, actor, alongside, claim_command, claiming_update, comments, lost_acknowledgement,
-    pending_ids, sandbox,
+    Gate, actor, alongside, claim_command, claiming_update, comments, pending_ids, sandbox,
 };
 
 const UNREACHABLE: &str = "publish.result@always=error(REMOTE_UNREACHABLE)";
@@ -126,23 +126,10 @@ fn quiet_reconcile_of_unaccepted_claim_preserves_independent_work() {
 #[test]
 fn nonzero_applied_push_with_interleaved_writer_must_not_fork() {
     let s = setup();
-    let gate = Gate::new(&s.sandbox, "backoff");
-    let ws = lost_acknowledgement(&s.sandbox, &s.a, &gate);
-    let actor = actor(&s.a);
-    let (result, written) = alongside(
-        || claim_command(&ws, &actor, &s.key),
-        |done| {
-            gate.meet(done, || {
-                let note = "writer acquires lock between retries";
-                s.a.bead(["comments", "add", &s.key, note]);
-            })
-        },
-    );
-    assert_eq!(ws.settings.failpoints.hits("push.reply"), 1);
-    assert!(
-        written.is_some(),
-        "no round followed the lost acknowledgement"
-    );
+    let (result, ()) = during_lost_reply(&s, claim_command, || {
+        let note = "writer acquires lock between retries";
+        s.a.bead(["comments", "add", &s.key, note]);
+    });
     s.b.bead(["sync"]);
     assert!(s.b.show(&s.key).get("claim").is_some());
     assert!(

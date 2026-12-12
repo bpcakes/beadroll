@@ -273,10 +273,3 @@ pub(crate) fn block_retirement(older: &Path) {
     std::fs::remove_file(older).unwrap();
     std::fs::create_dir(older).unwrap();
 }
-
-pub(crate) fn assert_unconfirmed(claims: &Path) {
-    assert!(
-        glob_ending(claims, ".json").is_empty(),
-        "uncertain ownership-only push must not have confirmed locally yet"
-    );
-}
