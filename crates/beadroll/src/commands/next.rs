@@ -9,12 +9,13 @@ use beadroll_sync::{Coordinated, NetworkMode, Tx, coordinated_until_answered};
 
 use super::bundle::{GitContext, build_context, context_uids, issue_commit};
 use super::list::{FilterArgs, ReadyScope, ready_in, validate_ready_filters};
-use super::ownership::{ClaimStep, claim_note, command_signature, still_holds};
+use super::ownership::{
+    ClaimStep, claim_note, claimed_line, command_signature, retire_on_delivery, still_holds,
+};
 use super::show::{ShownItem, lines_of_shown};
 use super::{
-    CONTEXT_FIELDS, Context, DETAIL_FIELDS, Delivered, Failure, IssueRef, Line, OwnershipArgs,
-    ProjectTarget, Reply, Retryability, issue_line, listed, need_tracker, parse_fields,
-    recognized_claim_next,
+    CONTEXT_FIELDS, Context, DETAIL_FIELDS, Failure, IssueRef, Line, OwnershipArgs, ProjectTarget,
+    Reply, Retryability, listed, need_tracker, parse_fields, recognized_claim_next,
 };
 
 const NEXT_ATTEMPTS: usize = 5;
@@ -152,16 +153,14 @@ pub(crate) fn claim_next(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Repl
         return Err(gone);
     }
     let (value, lines) = render_claimed(ctx, &st, issue, note, args.bundle, git_context)?;
-    let retire = done
-        .into_accepted()
-        .map(|accepted| Delivered::new(move || Ok(accepted.retire()?)));
+    let retire = retire_on_delivery(done.into_accepted());
     let outcome = Reply::new(value, lines)
         .projected(projected, ProjectTarget::Root)
         .answered_from(st);
     Ok(outcome.once_delivered(retire))
 }
 
-fn render_claimed(
+pub(super) fn render_claimed(
     ctx: &Context<'_>,
     st: &beadroll_core::state::State,
     issue: &Issue,
@@ -169,13 +168,7 @@ fn render_claimed(
     bundle: ContextBundle,
     git_context: GitContext<'_>,
 ) -> Result<(Value, Vec<Line>), Failure> {
-    let mut lines: Vec<Line> = vec![
-        format!(
-            "{} ({note})",
-            issue_line("Claimed", issue.key(), issue.title())
-        )
-        .into(),
-    ];
+    let mut lines = vec![claimed_line(issue.key(), issue.title(), note)];
     let value = if bundle == ContextBundle::WithContext {
         let built = build_context(ctx, st, issue, git_context)?;
         lines.extend(built.lines);

@@ -9,7 +9,7 @@ use beadroll_core::replay::replay;
 use beadroll_core::state::{Issue, State};
 use beadroll_core::text::{repr_bytes, repr_str};
 use beadroll_store::{ViewError, Workspace, load_journal, view_selecting};
-use beadroll_sync::AttemptEvent;
+use beadroll_sync::{AttemptEvent, Coordinated};
 
 use super::{Failure, UnresolvedKind, issue_not_found, resolve_arg};
 
@@ -79,6 +79,20 @@ impl IssueRef {
                 .issue(*uid)
                 .ok_or_else(|| issue_not_found(uid.to_string().as_bytes())),
         }
+    }
+
+    pub(crate) fn resolve_all<'s>(
+        targets: &[Self],
+        st: &'s State,
+    ) -> Result<Vec<&'s Issue>, Failure> {
+        targets.iter().map(|target| target.resolve(st)).collect()
+    }
+
+    pub(crate) fn resolve_uids(targets: &[Self], st: &State) -> Result<Vec<EventId>, Failure> {
+        targets
+            .iter()
+            .map(|target| target.resolve(st).map(Issue::uid))
+            .collect()
     }
 
     pub(crate) fn from_uids(uids: &[EventId]) -> Vec<IssueRef> {
@@ -241,7 +255,19 @@ pub(crate) enum AnswerTargets<'a> {
     Recognized(&'a [AttemptEvent]),
 }
 
-impl AnswerTargets<'_> {
+impl<'a> AnswerTargets<'a> {
+    pub(crate) fn from_coordinated<T>(
+        done: &'a Coordinated<T>,
+        issues: impl FnOnce(&'a T) -> &'a [EventId],
+    ) -> Self {
+        match done {
+            Coordinated::Built { answer, .. } | Coordinated::Confirmed { answer, .. } => {
+                Self::Built(issues(answer))
+            }
+            Coordinated::Recognized(accepted) => Self::Recognized(accepted.events()),
+        }
+    }
+
     pub(crate) fn resolve(
         &self,
         ws: &Workspace,

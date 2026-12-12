@@ -8,7 +8,6 @@ use beadroll_core::query::{Edges, EpicProgress, SortOrder};
 use beadroll_core::recap::encode_cursor;
 use beadroll_core::state::{Claim, HydratedIssue, Issue, Provisional, State, Tip};
 use beadroll_core::text::{repr, str_of};
-use beadroll_core::time::event_time;
 use beadroll_core::view::Brief;
 use beadroll_git::redact_urls_in_text;
 use beadroll_store::{
@@ -25,7 +24,7 @@ use self::render::{
     peers_line, span, top_ready_line, tracker_line,
 };
 use super::output::visible;
-use crate::commands::{Failure, ThreadActivity, need_tracker};
+use crate::commands::{ClaimActivity, Failure, machine_name, need_tracker};
 
 const TOP_READY: usize = 3;
 const EXAMINED: usize = 50;
@@ -275,32 +274,13 @@ fn peer_claims(
         if others.is_some_and(|o| o.thread_of(&holder_of(held)).is_some()) {
             continue;
         }
-        let last = st
-            .last_by_owner()
-            .get(&*held.owner)
-            .copied()
-            .unwrap_or(held.id);
-        let idle = ((now - last.millis() as f64 / 1000.0) / 60.0)
-            .trunc()
-            .max(0.0);
-        let machine = aliases
-            .get(&*held.machine)
-            .filter(|a| !a.is_empty())
-            .map_or(&*held.machine, String::as_str);
-        let branch = held
-            .where_
-            .as_deref()
-            .and_then(|p| p.get("branch"))
-            .filter(|b| b.truthy())
-            .map(str_of);
         peers.push(PeerClaim {
             id: issue.key().to_owned(),
             title: issue.title().to_owned(),
             owner: held.owner.to_string(),
-            machine: machine.to_owned(),
-            branch,
-            last_activity: event_time(last.millis()),
-            idle_minutes: Int::from_f64(idle),
+            machine: machine_name(aliases, &held.machine).to_owned(),
+            branch: held.branch(),
+            activity: ClaimActivity::for_owner(st, held).view(now),
         });
     }
     peers
@@ -332,7 +312,7 @@ pub(super) struct Elsewhere<'s> {
     issue: &'s Issue,
     owner: &'s str,
     state: &'static str,
-    activity: ThreadActivity,
+    activity: ClaimActivity,
 }
 
 fn holder_of(claim: &Claim) -> Holder<'_> {
@@ -356,44 +336,32 @@ fn offline_holder(offline: &Provisional) -> Holder<'_> {
 fn held_elsewhere<'s>(st: &'s State, others: &OtherThreads) -> Vec<Elsewhere<'s>> {
     let mut found = Vec::new();
     for issue in st.issues().filter(|issue| !st.is_done(issue)) {
-        let offline = || {
-            let mut claims = issue.provisional_claims().iter();
-            claims.find(|claim| others.thread_of(&offline_holder(claim)).is_some())
+        let elsewhere = |holder: Holder<'s>, claimed, state| {
+            let thread = others.thread_of(&holder)?;
+            let activity = ClaimActivity::for_thread(
+                st,
+                holder.machine,
+                holder.agent,
+                (!thread.is_empty()).then_some(thread),
+                claimed,
+            );
+            Some(Elsewhere {
+                issue,
+                owner: holder.owner,
+                state,
+                activity,
+            })
         };
-        struct FoundClaim<'s> {
-            holder: Holder<'s>,
-            claimed: EventId,
-            state: &'static str,
+        let other = match issue.claim() {
+            Some(claim) => elsewhere(holder_of(claim), claim.id, "confirmed"),
+            None => issue
+                .provisional_claims()
+                .iter()
+                .find_map(|claim| elsewhere(offline_holder(claim), claim.id, "provisional")),
+        };
+        if let Some(other) = other {
+            found.push(other);
         }
-        let found_claim = match (issue.claim(), offline()) {
-            (Some(claim), _) => FoundClaim {
-                holder: holder_of(claim),
-                claimed: claim.id,
-                state: "confirmed",
-            },
-            (None, Some(claim)) => FoundClaim {
-                holder: offline_holder(claim),
-                claimed: claim.id,
-                state: "provisional",
-            },
-            (None, None) => continue,
-        };
-        let Some(thread) = others.thread_of(&found_claim.holder) else {
-            continue;
-        };
-        let activity = ThreadActivity::of(
-            st,
-            found_claim.holder.machine,
-            found_claim.holder.agent,
-            (!thread.is_empty()).then_some(thread),
-            found_claim.claimed,
-        );
-        found.push(Elsewhere {
-            issue,
-            owner: found_claim.holder.owner,
-            state: found_claim.state,
-            activity,
-        });
     }
     found.sort_by(|a, b| {
         (b.activity.millis().cmp(&a.activity.millis()))
@@ -428,8 +396,7 @@ impl Elsewhere<'_> {
             owner: self.owner.to_owned(),
             state: self.state,
             branch: self.issue.last_tip().map(|tip| tip.branch.to_owned()),
-            last_activity: self.activity.time(),
-            idle_minutes: self.activity.idle_int(now),
+            activity: self.activity.view(now),
             merged: self.merged(merged),
         }
     }

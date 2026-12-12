@@ -7,11 +7,12 @@ use crate::op::OpName;
 use crate::text::str_of;
 use crate::time::event_time;
 
+pub fn branch_value(place: &Value) -> Option<&Value> {
+    place.get("branch").filter(|branch| branch.truthy())
+}
+
 pub(crate) fn place_branch(where_: Option<&Value>) -> Option<String> {
-    where_
-        .and_then(|place| place.get("branch"))
-        .filter(|branch| branch.truthy())
-        .map(str_of)
+    where_.and_then(branch_value).map(str_of)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

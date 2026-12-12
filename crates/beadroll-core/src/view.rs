@@ -4,7 +4,7 @@ mod types;
 
 use crate::event::{EXPORT_FIELDS, Field};
 use crate::json::Value;
-use crate::state::{Comment, Edge, HydratedIssue, Issue, State};
+use crate::state::{Comment, Edge, HydratedIssue, Issue, State, branch_value};
 use crate::text::str_of;
 
 pub use dependents::Dependents;
@@ -30,12 +30,6 @@ fn field(issue: &Issue, name: Field) -> Value {
     issue.field(name).cloned().unwrap_or(Value::Null)
 }
 
-fn branch(place: Option<&Value>) -> Option<&Value> {
-    place
-        .and_then(|place| place.get("branch"))
-        .filter(|branch| branch.truthy())
-}
-
 fn disputed(st: &State, issue: &Issue) -> Vec<String> {
     let mut names: Vec<String> = (st.disputed_fields(issue).into_iter())
         .map(|field| field.name().to_owned())
@@ -55,7 +49,7 @@ impl State {
             issue_type: field(issue, Field::IssueType),
             assignee: issue.get(Field::Assignee).filter(|a| a.truthy()).cloned(),
             labels: issue.labels().iter().cloned().collect(),
-            branch: branch(issue.where_()).cloned(),
+            branch: issue.where_().and_then(branch_value).cloned(),
             conflicted: disputed(self, issue),
             created_at: field(issue, Field::CreatedAt),
             updated_at: field(issue, Field::UpdatedAt),
@@ -186,7 +180,7 @@ impl State {
                 .get(Field::Assignee)
                 .filter(|a| a.truthy())
                 .map(str_of),
-            branch: branch(issue.where_()).map(str_of),
+            branch: issue.where_branch(),
             disputed: disputed(self, issue),
         }
     }
@@ -275,6 +269,6 @@ fn shown_comment(comment: &Comment) -> CommentView {
         author: get("author"),
         text: get("text"),
         created_at: get("created_at"),
-        branch: branch(members.get("where")).cloned(),
+        branch: members.get("where").and_then(branch_value).cloned(),
     }
 }

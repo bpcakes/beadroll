@@ -36,6 +36,7 @@ mod transition;
 mod tree;
 mod update;
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::io::Read as _;
 use std::os::unix::ffi::OsStrExt as _;
@@ -44,7 +45,7 @@ use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Object, Value};
 use beadroll_core::op::OpName;
-use beadroll_core::state::{ClaimEnding, Issue, State, Target};
+use beadroll_core::state::{ClaimEnding, Issue, State, Target, branch_value};
 use beadroll_core::text::repr_str;
 use beadroll_store::{Label, normalize_path};
 use beadroll_sync::Emitter;
@@ -66,7 +67,7 @@ pub(crate) use args::{
     rpartition, split_args, split_comma_operands,
 };
 pub(crate) use bundle::{ContextArgs, GitContextMode, context};
-pub(crate) use claims::{ThreadActivity, claims};
+pub(crate) use claims::{ActivityView, ClaimActivity, claims};
 pub(crate) use comments::{CommentArgs, comments};
 pub(crate) use conflicts::{ResolveArgs, conflicts, resolve as resolve_conflict};
 pub(crate) use context::{Context, OutputMode};
@@ -186,13 +187,15 @@ pub(crate) fn read_utf8(path: &OsStr, what: &OsStr) -> Result<String, Failure> {
     })
 }
 
+pub(crate) fn machine_name<'a>(aliases: &'a BTreeMap<String, String>, id: &'a str) -> &'a str {
+    aliases
+        .get(id)
+        .filter(|alias| !alias.is_empty())
+        .map_or(id, String::as_str)
+}
+
 pub(crate) fn foreign_claim_details(issue: &Issue, held: &beadroll_core::state::Claim) -> Fields {
-    let branch = held
-        .where_
-        .as_deref()
-        .and_then(|place| place.get("branch"))
-        .filter(|b| b.truthy())
-        .cloned();
+    let branch = held.where_.as_deref().and_then(branch_value).cloned();
     Fields::new()
         .with("issue", issue.key())
         .with("uid", issue.uid().to_string())

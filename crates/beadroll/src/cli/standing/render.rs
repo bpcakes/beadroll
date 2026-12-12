@@ -6,7 +6,7 @@ use beadroll_store::OtherThreads;
 
 use super::super::output::visible;
 use super::{Elsewhere, SyncStatus};
-use crate::commands::leverage_tag;
+use crate::commands::{ActivityView, leverage_tag};
 
 const NAMED: usize = 5;
 
@@ -15,20 +15,20 @@ pub(crate) struct ElsewhereClaim {
     pub(crate) owner: String,
     pub(crate) state: &'static str,
     pub(crate) branch: Option<String>,
-    pub(crate) last_activity: String,
-    pub(crate) idle_minutes: Option<Int>,
+    pub(crate) activity: ActivityView,
     pub(crate) merged: bool,
 }
 
 impl From<ElsewhereClaim> for Value {
     fn from(claim: ElsewhereClaim) -> Value {
-        Fields::new()
+        let fields = Fields::new()
             .with("id", claim.id)
             .with("owner", claim.owner)
             .with("state", claim.state)
-            .with("branch", claim.branch)
-            .with("last_activity", claim.last_activity)
-            .with("idle_minutes", claim.idle_minutes)
+            .with("branch", claim.branch);
+        claim
+            .activity
+            .append_to(fields)
             .with("merged", claim.merged)
             .into_value()
     }
@@ -40,21 +40,18 @@ pub(crate) struct PeerClaim {
     pub(crate) owner: String,
     pub(crate) machine: String,
     pub(crate) branch: Option<String>,
-    pub(crate) last_activity: String,
-    pub(crate) idle_minutes: Option<Int>,
+    pub(crate) activity: ActivityView,
 }
 
 impl From<PeerClaim> for Value {
     fn from(peer: PeerClaim) -> Value {
-        Fields::new()
+        let fields = Fields::new()
             .with("id", peer.id)
             .with("title", peer.title)
             .with("owner", peer.owner)
             .with("machine", peer.machine)
-            .with("branch", peer.branch)
-            .with("last_activity", peer.last_activity)
-            .with("idle_minutes", peer.idle_minutes)
-            .into_value()
+            .with("branch", peer.branch);
+        peer.activity.append_to(fields).into_value()
     }
 }
 
@@ -199,7 +196,7 @@ pub(super) fn peers_line(peers: &[PeerClaim]) -> String {
             if let Some(b) = &p.branch {
                 parts.push(visible(b));
             }
-            if let Some(idle) = &p.idle_minutes {
+            if let Some(idle) = &p.activity.idle_minutes {
                 parts.push(format!("idle {}", span(idle.as_i128() as f64)));
             }
             format!("{} ({})", p.id, parts.join(", "))

@@ -19,12 +19,12 @@ pub(crate) use self::helpers::{
     ClaimStep, blocked_notes, claim_note, command_signature, map_details, map_details_of,
     retire_on_delivery, still_held_or_retire, still_holds,
 };
-use super::bundle::{GitContext, build_context, context_uids};
-use super::next::{ClaimNextArgs, ContextBundle};
+use super::bundle::{GitContext, context_uids};
+use super::next::{ClaimNextArgs, ContextBundle, render_claimed};
 use super::show::ShownItem;
 use super::{
-    AnswerPolicy, AnswerTargets, Context, Failure, Line, Lookup, Payload, ProjectTarget, Reply,
-    Tone, encodable, issue_line, need_tracker, parse_fields,
+    AnswerPolicy, AnswerTargets, Context, Failure, IssueRef, Line, Lookup, Payload, ProjectTarget,
+    Reply, Tone, encodable, issue_line, need_tracker, parse_fields,
 };
 
 pub(crate) struct OwnershipArgs {
@@ -36,13 +36,8 @@ pub(crate) struct OwnershipArgs {
     pub(crate) lookup: Lookup,
 }
 
-fn claim_targets(done: &Coordinated<helpers::Claimed>) -> AnswerTargets<'_> {
-    match done {
-        Coordinated::Built { answer, .. } | Coordinated::Confirmed { answer, .. } => {
-            AnswerTargets::Built(&answer.issues)
-        }
-        Coordinated::Recognized(accepted) => AnswerTargets::Recognized(accepted.events()),
-    }
+pub(super) fn claimed_line(id: &str, title: &str, note: &str) -> Line {
+    format!("{} ({note})", issue_line("Claimed", id, title)).into()
 }
 
 pub(crate) fn claim(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Reply, Failure> {
@@ -69,8 +64,11 @@ pub(crate) fn claim(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Reply, Fa
         &signature,
         |tx, mode| step.run_claiming(tx, mode),
     )?;
-    let (after, st) =
-        claim_targets(&done).view(ctx.ws, &targets, AnswerPolicy::Claim, |outline, uids| {
+    let (after, st) = AnswerTargets::from_coordinated(&done, |answer| &answer.issues).view(
+        ctx.ws,
+        &targets,
+        AnswerPolicy::Claim,
+        |outline, uids| {
             if args.bundle == ContextBundle::WithContext {
                 uids.first()
                     .map(|&uid| context_uids(outline, uid))
@@ -78,7 +76,8 @@ pub(crate) fn claim(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Reply, Fa
             } else {
                 Vec::new()
             }
-        })?;
+        },
+    )?;
     let mode = done.mode();
     let (prior_commits, mut accepted) = match done {
         Coordinated::Built { answer, .. } => (answer.prior_commits, None),
@@ -92,34 +91,27 @@ pub(crate) fn claim(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Reply, Fa
     if args.bundle == ContextBundle::WithContext
         && let Some(first) = after.first()
     {
-        let (value, lines) = render_claim_context(ctx, &st, first, &prior_commits, note)?;
+        let issue = first.resolve(&st)?;
+        let git_context = match prior_commits.iter().find(|(uid, _)| *uid == issue.uid()) {
+            Some((_, commit)) => GitContext::Commit(commit.as_deref()),
+            None => GitContext::FromIssue,
+        };
+        let (value, lines) = render_claimed(ctx, &st, issue, note, args.bundle, git_context)?;
         let outcome = Reply::new(value, lines)
             .projected(projected, ProjectTarget::Root)
             .answered_from(st);
         return Ok(outcome.once_delivered(retire_on_delivery(accepted)));
     }
-    let issues = (after.iter())
-        .map(|target| target.resolve(&st))
-        .collect::<Result<Vec<_>, Failure>>()?;
-    let details = st.details_of(issues.iter().copied());
-    let mut lines = Vec::with_capacity(issues.len());
+    let mut lines = Vec::with_capacity(after.len());
     let mut blocked = Vec::new();
-    let mut result = Vec::with_capacity(issues.len());
-    for issue in issues {
-        let hydrated = issue.hydrated()?;
-        let item = details.of(hydrated);
-        lines.push(
-            format!(
-                "{} ({note})",
-                issue_line("Claimed", &item.id, &item.title_text())
-            )
-            .into(),
-        );
+    let result = map_details(&st, &after, |shown| {
+        let item = &shown.detail;
+        lines.push(claimed_line(&item.id, &item.title_text(), note));
         if ctx.output == super::OutputMode::Human && item.blocked {
             blocked.push(item.id.clone());
         }
-        result.push(ShownItem::from_hydrated(item, hydrated).into_value());
-    }
+        shown.into_value()
+    })?;
     if !blocked.is_empty() {
         let notes = blocked_notes(&st, &blocked).into_iter();
         lines.extend(notes.map(|note| Line::toned(Tone::Warning, note)));
@@ -128,30 +120,6 @@ pub(crate) fn claim(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Reply, Fa
         .projected(projected, ProjectTarget::Root)
         .answered_from(st);
     Ok(outcome.once_delivered(retire_on_delivery(accepted)))
-}
-
-fn render_claim_context(
-    ctx: &Context<'_>,
-    st: &State,
-    target: &super::IssueRef,
-    prior_commits: &[(EventId, Option<String>)],
-    note: &str,
-) -> Result<(Value, Vec<Line>), Failure> {
-    let issue = target.resolve(st)?;
-    let git_context = match prior_commits.iter().find(|(uid, _)| *uid == issue.uid()) {
-        Some((_, commit)) => GitContext::Commit(commit.as_deref()),
-        None => GitContext::FromIssue,
-    };
-    let built = build_context(ctx, st, issue, git_context)?;
-    let mut lines: Vec<Line> = vec![
-        format!(
-            "{} ({note})",
-            issue_line("Claimed", issue.key(), issue.title())
-        )
-        .into(),
-    ];
-    lines.extend(built.lines);
-    Ok((built.value, lines))
 }
 
 pub(crate) fn takeover(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Reply, Failure> {
@@ -178,8 +146,12 @@ pub(crate) fn takeover(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Reply,
         &signature,
         |tx, mode| step.run_claiming(tx, mode),
     )?;
-    let (after, st) =
-        claim_targets(&done).view(ctx.ws, &targets, AnswerPolicy::Claim, |_, _| Vec::new())?;
+    let (after, st) = AnswerTargets::from_coordinated(&done, |answer| &answer.issues).view(
+        ctx.ws,
+        &targets,
+        AnswerPolicy::Claim,
+        |_, _| Vec::new(),
+    )?;
     let (written, mut accepted) = match done {
         Coordinated::Built { answer, .. } => (answer.claims, None),
         Coordinated::Confirmed { accepted, .. } | Coordinated::Recognized(accepted) => (
@@ -188,9 +160,7 @@ pub(crate) fn takeover(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Reply,
         ),
     };
     still_held_or_retire(ctx, &st, &after, &mut accepted)?;
-    let issues = (after.iter())
-        .map(|target| target.resolve(&st))
-        .collect::<Result<Vec<_>, Failure>>()?;
+    let issues = IssueRef::resolve_all(&after, &st)?;
     let (result, lines) = taken_over(&st, &issues, &written, &printed_text(reason.as_bytes()))?;
     let outcome = Reply::new(Value::Array(result), lines).answered_from(st);
     Ok(outcome.once_delivered(retire_on_delivery(accepted)))
@@ -280,12 +250,7 @@ pub(crate) fn release(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Reply, 
                 }
                 if let Some(held) = held.filter(|held| me.is(&held.owner)) {
                     data.set("claim", held.id.to_string());
-                    tx.emit(OpName::Release, Some(uid), data.values, None)?;
-                    encodable(data.valid)?;
-                } else if issue.provisional_claims().iter().any(|p| me.is(&p.owner)) {
-                    tx.emit(OpName::Release, Some(uid), data.values, None)?;
-                    encodable(data.valid)?;
-                } else {
+                } else if !issue.provisional_claims().iter().any(|p| me.is(&p.owner)) {
                     let mut message = format!("{} is not claimed by ", issue.key()).into_bytes();
                     message.extend_from_slice(me.as_bytes());
                     if let Some(held) = held {
@@ -295,19 +260,16 @@ pub(crate) fn release(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Reply, 
                     }
                     return Err(Failure::bytes(Code::NotOwner, message));
                 }
+                tx.emit(OpName::Release, Some(uid), data.values, None)?;
+                encodable(data.valid)?;
             }
             Ok(round)
         },
     )?;
     let st = view_outline(ctx.ws)?;
-    let resolved = match &done {
-        Coordinated::Built { answer, .. } | Coordinated::Confirmed { answer, .. } => {
-            AnswerTargets::Built(answer)
-        }
-        Coordinated::Recognized(accepted) => AnswerTargets::Recognized(accepted.events()),
-    };
+    let resolved = AnswerTargets::from_coordinated(&done, Vec::as_slice);
     let uids = resolved.resolve(ctx.ws, &st, &targets, AnswerPolicy::Release)?;
-    let after = super::IssueRef::from_uids(&uids);
+    let after = IssueRef::from_uids(&uids);
     let accepted = done.into_accepted();
     let mut result = Vec::with_capacity(after.len());
     let mut lines = Vec::with_capacity(after.len());
