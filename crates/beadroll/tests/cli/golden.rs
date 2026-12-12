@@ -120,44 +120,7 @@ fn help_pages() {
     t.record_with(&a, &["prime"], &[("COLUMNS", "")]);
     t.record_with(&a, &["help"], &wide);
     t.record_with(&a, &["-h", "x"], &wide);
-    for name in [
-        "init",
-        "import",
-        "export",
-        "create",
-        "update",
-        "claim",
-        "release",
-        "takeover",
-        "claims",
-        "close",
-        "reopen",
-        "delete",
-        "show",
-        "context",
-        "list",
-        "ready",
-        "blocked",
-        "tree",
-        "stats",
-        "search",
-        "dep",
-        "comments",
-        "conflicts",
-        "resolve",
-        "lint",
-        "sync",
-        "diff",
-        "log",
-        "info",
-        "snapshot",
-        "machines",
-        "recap",
-        "help",
-        "prime",
-        "onboard",
-        "schema",
-    ] {
+    for name in crate::commands::fixtures::HELP_COMMANDS {
         t.record_with(&a, &[name, "--help"], &wide);
         t.record_with(&a, &["help", name], &wide);
     }

@@ -5,7 +5,7 @@ use std::path::Path;
 
 use beadroll_test_support::{Machine, Sandbox, code, git, parse_json};
 
-use super::fixtures::{machine, rust_machine};
+use super::fixtures::{HELP_COMMANDS, machine, rust_machine};
 
 fn set_up() -> (Sandbox, Machine) {
     let sandbox = crate::sandbox();
@@ -48,49 +48,10 @@ fn help_command_shows_one_commands_usage() {
     assert_eq!(code(&a.run(["help", "nonsense", "--json"])), "USAGE");
 }
 
-const COMMANDS: [&str; 36] = [
-    "init",
-    "import",
-    "export",
-    "create",
-    "update",
-    "claim",
-    "release",
-    "takeover",
-    "claims",
-    "close",
-    "reopen",
-    "delete",
-    "show",
-    "context",
-    "list",
-    "ready",
-    "blocked",
-    "tree",
-    "stats",
-    "search",
-    "dep",
-    "comments",
-    "conflicts",
-    "resolve",
-    "lint",
-    "sync",
-    "diff",
-    "log",
-    "info",
-    "snapshot",
-    "machines",
-    "recap",
-    "help",
-    "prime",
-    "onboard",
-    "schema",
-];
-
 #[test]
 fn every_command_has_help() {
     let (_sandbox, a) = set_up();
-    for name in COMMANDS {
+    for name in HELP_COMMANDS {
         for argv in [[name, "--help"], ["help", name]] {
             let result = a.run(argv);
             assert_eq!(result.returncode(), 0, "{argv:?}: {}", result.stderr);

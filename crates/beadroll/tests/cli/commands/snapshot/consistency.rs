@@ -236,47 +236,34 @@ fn snapshot_retries_when_sync_updates_meta_and_issues_during_its_read() {
     );
 }
 
-#[test]
-fn snapshot_reports_unreadable_pending_file_as_io_error() {
+fn check_pending_error(expected: &str, damage: impl FnOnce(std::path::PathBuf)) {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a").initialized("ex");
     a.bead(["create", "First"]);
-
-    let bad = a.store().join("pending").join("unreadable.json");
-    std::fs::create_dir_all(&bad).unwrap();
+    damage(a.store().join("pending"));
 
     let failed = a.run(["snapshot", "--json"]);
     assert_eq!(failed.returncode(), 1, "{}", failed.stderr);
     assert_eq!(code(&failed), "IO", "{}", failed.stderr);
-    assert!(
-        failed.stderr.contains("unreadable.json"),
-        "{}",
-        failed.stderr
-    );
+    assert!(failed.stderr.contains(expected), "{}", failed.stderr);
+    a.run(["info", "--json"]).assert_ok();
+}
 
-    let info = a.run(["info", "--json"]);
-    assert_eq!(info.returncode(), 0, "{}", info.stderr);
+#[test]
+fn snapshot_reports_unreadable_pending_file_as_io_error() {
+    check_pending_error("unreadable.json", |pending| {
+        std::fs::create_dir_all(pending.join("unreadable.json")).unwrap();
+    });
 }
 
 #[test]
 fn snapshot_reports_unreadable_pending_directory_as_io_error() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
-    a.bead(["create", "First"]);
-
-    let pending = a.store().join("pending");
-    if pending.is_dir() {
-        std::fs::remove_dir_all(&pending).unwrap();
-    }
-    std::fs::write(&pending, b"not a directory").unwrap();
-
-    let failed = a.run(["snapshot", "--json"]);
-    assert_eq!(failed.returncode(), 1, "{}", failed.stderr);
-    assert_eq!(code(&failed), "IO", "{}", failed.stderr);
-    assert!(failed.stderr.contains("pending"), "{}", failed.stderr);
-
-    let info = a.run(["info", "--json"]);
-    assert_eq!(info.returncode(), 0, "{}", info.stderr);
+    check_pending_error("pending", |pending| {
+        if pending.is_dir() {
+            std::fs::remove_dir_all(&pending).unwrap();
+        }
+        std::fs::write(&pending, b"not a directory").unwrap();
+    });
 }
 
 #[test]

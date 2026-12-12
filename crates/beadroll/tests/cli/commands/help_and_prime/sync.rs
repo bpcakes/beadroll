@@ -89,35 +89,22 @@ fn prime_sync_and_diff_sync_distinguish_uncertain_push_from_skipped_sync() {
     a.bead(["sync"]);
     b.bead(["sync"]);
 
-    let first = a.create_with("Offline before prime", &["--offline"]);
-    let prime_out = a
-        .cmd(["prime", "--sync", "--json"])
-        .failpoints("push.reply=fail-reply;backoff@always=skip")
-        .run();
-    prime_out.assert_ok();
-    let prime_body = parse_json(&prime_out.stdout).unwrap();
-    let prime_note = prime_body["sync_note"].as_str().unwrap();
-    assert!(
-        prime_note.starts_with("Sync uncertain (REMOTE_UNREACHABLE):"),
-        "uncertain push must not say Sync skipped: {prime_note}"
-    );
-    b.bead(["sync"]);
-    assert_eq!(b.show(&first)["id"].as_str(), Some(first.as_str()));
-
-    let second = a.create_with("Offline before diff", &["--offline"]);
-    let diff_out = a
-        .cmd(["diff", "--sync", "--json"])
-        .failpoints("push.reply=fail-reply;backoff@always=skip")
-        .run();
-    diff_out.assert_ok();
-    let diff_body = parse_json(&diff_out.stdout).unwrap();
-    let diff_note = diff_body["sync_note"].as_str().unwrap();
-    assert!(
-        diff_note.starts_with("Sync uncertain (REMOTE_UNREACHABLE):"),
-        "uncertain push must not say Sync skipped: {diff_note}"
-    );
-    b.bead(["sync"]);
-    assert_eq!(b.show(&second)["id"].as_str(), Some(second.as_str()));
+    for command in ["prime", "diff"] {
+        let issue = a.create_with(&format!("Offline before {command}"), &["--offline"]);
+        let out = a
+            .cmd([command, "--sync", "--json"])
+            .failpoints("push.reply=fail-reply;backoff@always=skip")
+            .run();
+        out.assert_ok();
+        let body = parse_json(&out.stdout).unwrap();
+        let note = body["sync_note"].as_str().unwrap();
+        assert!(
+            note.starts_with("Sync uncertain (REMOTE_UNREACHABLE):"),
+            "{command} must distinguish an uncertain push from a skipped sync: {note}"
+        );
+        b.bead(["sync"]);
+        assert_eq!(b.show(&issue)["id"].as_str(), Some(issue.as_str()));
+    }
 }
 
 #[test]

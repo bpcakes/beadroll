@@ -32,7 +32,7 @@ fn without_key(issue: &Json, key: &str) -> Json {
 fn snapshot_says_what_info_says_and_details_every_issue_as_show_does() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a").initialized("ex");
-    let first = printed_id(a.bead(["create", "First", "--description", "a body"]));
+    let first = a.create_with("First", &["--description", "a body"]);
     let second = printed_id(a.bead(["create", "Second", "--parent", &first]));
     a.bead(["comments", "add", &first, "a note"]);
     let done = a.create("Done");
@@ -99,13 +99,8 @@ fn an_issue_keeps_its_uid_when_a_sync_renames_its_key() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a").initialized("ex").synced();
     let b = Machine::new(&sandbox, "b").synced();
-    let export = sandbox.records(
-        "ext.jsonl",
-        &[super::fixtures::record("ex-a", "A", json!({}))],
-    );
-    let export = export.to_str().unwrap();
-    a.bead(["import", export]);
-    b.bead(["import", export, "--offline"]);
+    let export = super::fixtures::import_for_rename(&sandbox, &a);
+    b.bead(["import", export.to_str().unwrap(), "--offline"]);
     let uid_of = |machine: &Machine| {
         let snapshot = machine.bead(["snapshot"]).unwrap();
         let issues = issues(&snapshot);
@@ -149,16 +144,21 @@ fn snapshot_before_any_tracker_is_not_initialized() {
     assert_eq!(code(&a.run(["snapshot", "--json"])), "NOT_INITIALIZED");
 }
 
+fn remove_text_cache(machine: &Machine) -> std::path::PathBuf {
+    let texts = machine.store().join("projection-texts");
+    assert!(texts.exists(), "{}", texts.display());
+    std::fs::remove_file(&texts).unwrap();
+    texts
+}
+
 #[test]
 fn snapshot_reads_the_journal_when_its_text_file_is_gone() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a").initialized("ex");
-    let first = printed_id(a.bead(["create", "First", "--description", "a body"]));
+    let first = a.create_with("First", &["--description", "a body"]);
     a.bead(["comments", "add", &first, "a note"]);
     let before = a.bead(["snapshot"]).unwrap();
-    let texts = a.store().join("projection-texts");
-    assert!(texts.exists(), "{}", texts.display());
-    std::fs::remove_file(&texts).unwrap();
+    let texts = remove_text_cache(&a);
     let after = a.bead(["snapshot"]).unwrap();
     assert_eq!(after, before);
     assert_eq!(issues(&after)[0]["description"], json!("a body"));
@@ -222,9 +222,7 @@ fn human_snapshot_reports_summary_without_reading_text_cache() {
     a.bead(["create", "First", "--description", "a body"]);
     a.bead(["snapshot"]).unwrap();
 
-    let texts = a.store().join("projection-texts");
-    assert!(texts.exists(), "{}", texts.display());
-    std::fs::remove_file(&texts).unwrap();
+    let texts = remove_text_cache(&a);
 
     let human = a.run(["snapshot"]);
     assert_eq!(human.returncode(), 0, "{}", human.stderr);
