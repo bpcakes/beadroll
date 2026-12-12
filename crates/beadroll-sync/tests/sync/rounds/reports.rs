@@ -6,14 +6,11 @@ use beadroll_test_support::{Machine, Sandbox, git};
 
 use super::damage_tip;
 use crate::support::{
-    Gate, actor, alongside, imported_record, new_pair, sandbox, shared_issue, sync_at, text,
-    workspace,
+    Gate, actor, alongside, imported_record, sandbox, shared_issue, sync_at, text, workspace,
 };
 
 fn imported_twice(sandbox: &Sandbox, network: NetworkMode) -> (Machine, Machine) {
-    let m1 = Machine::new(sandbox, "m1");
-    let m2 = Machine::new(sandbox, "m2");
-    let m3 = Machine::new(sandbox, "m3");
+    let [m1, m2, m3] = sandbox.machines(["m1", "m2", "m3"]);
     m1.bead(["init", "--prefix", "ex"]);
     m2.bead(["sync"]);
     m3.bead(["sync"]);
@@ -140,7 +137,7 @@ fn pending_twin(store: &Path, accepted: &Path) -> PathBuf {
 #[test]
 fn a_retry_reports_only_its_final_confirmations_and_all_incoming_events() {
     let sandbox = sandbox();
-    let (a, b) = new_pair(&sandbox);
+    let (a, b) = sandbox.initialized_pair("ex");
     let key = a.create("owned here");
     a.bead(["claim", &key]);
     a.bead(["release", &key]);
@@ -187,7 +184,7 @@ fn a_retry_reports_only_its_final_confirmations_and_all_incoming_events() {
 #[test]
 fn a_rebuilt_round_reports_the_rename_its_first_merge_made() {
     let sandbox = sandbox();
-    let (mut m1, m2) = (Machine::new(&sandbox, "m1"), Machine::new(&sandbox, "m2"));
+    let [mut m1, m2] = sandbox.machines(["m1", "m2"]);
     m1.extra.insert("BEAD_ROTATE_BYTES".into(), "1".into());
     m1.bead(["init", "--prefix", "ex"]);
     m2.bead(["sync"]);

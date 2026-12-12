@@ -1,4 +1,4 @@
-use beadroll_test_support::{Machine, alongside, code, git_command};
+use beadroll_test_support::{alongside, code, git_command};
 use std::process::Stdio;
 
 use super::converge_and_compare;
@@ -6,9 +6,7 @@ use super::converge_and_compare;
 #[test]
 fn prune_now_on_the_private_sync_repo_during_syncs_is_transient() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
-    a.bead(["init", "--prefix", "ex"]);
+    let (a, b) = sandbox.initialized_pair("ex");
     a.bead(["sync"]);
     b.bead(["sync"]);
     let sync_git = a.store().join("sync.git");

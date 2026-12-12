@@ -70,7 +70,7 @@ fn local_child_key_does_not_capture_an_imported_dependency() {
 #[test]
 fn merge_rename_does_not_capture_an_imported_dependency() {
     let sandbox = crate::sandbox();
-    let machines = ["m1", "m2", "m3"].map(|name| Machine::new(&sandbox, name));
+    let machines = sandbox.machines(["m1", "m2", "m3"]);
     let [m1, m2, m3] = &machines;
     m1.bead(["init", "--prefix", "ex"]);
     let epic = sandbox.root().join("epic.jsonl");

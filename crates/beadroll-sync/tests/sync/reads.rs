@@ -45,7 +45,7 @@ fn a_sync_that_brings_a_rename_reads_the_state_before_and_after_its_merge() {
     let sandbox = sandbox();
     let path = imported_record(&sandbox, Some("seed"));
     let path = path.to_str().expect("a UTF-8 path");
-    let (m1, m2) = (Machine::new(&sandbox, "m1"), Machine::new(&sandbox, "m2"));
+    let [m1, m2] = sandbox.machines(["m1", "m2"]);
     m1.bead(["init", "--prefix", "ex"]);
     m2.bead(["sync"]);
     m1.bead(["import", path]);

@@ -11,7 +11,7 @@ struct Setup {
 fn set_up(sandbox: &Sandbox) -> Setup {
     let config = sandbox.root().join("global.gitconfig");
     std::fs::write(&config, "").expect("the scratch config");
-    let (mut a, mut b) = (Machine::new(sandbox, "a"), Machine::new(sandbox, "b"));
+    let [mut a, mut b] = sandbox.machines(["a", "b"]);
     for m in [&mut a, &mut b] {
         m.extra
             .insert("GIT_CONFIG_GLOBAL".into(), config.as_os_str().to_owned());

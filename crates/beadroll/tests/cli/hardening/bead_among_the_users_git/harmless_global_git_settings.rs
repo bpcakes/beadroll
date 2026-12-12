@@ -1,4 +1,4 @@
-use beadroll_test_support::{Machine, code};
+use beadroll_test_support::code;
 
 use super::scratch_git_config;
 
@@ -27,8 +27,7 @@ const FORMAT_AND_HOUSEKEEPING: [&str; 4] = [
 fn round(text: &str) {
     let sandbox = crate::sandbox();
     let genv = scratch_git_config(&sandbox, text);
-    let mut a = Machine::new(&sandbox, "a");
-    let mut b = Machine::new(&sandbox, "b");
+    let [mut a, mut b] = sandbox.machines(["a", "b"]);
     for machine in [&mut a, &mut b] {
         machine.extra.extend(genv.clone());
     }

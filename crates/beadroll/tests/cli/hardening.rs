@@ -10,8 +10,7 @@ use beadroll_test_support::{
 
 fn origin_workspaces<const N: usize>(urls: [&str; N]) -> [[String; 4]; N] {
     let sandbox = crate::sandbox();
-    let one = Machine::new(&sandbox, "one");
-    let two = Machine::new(&sandbox, "two");
+    let [one, two] = sandbox.machines(["one", "two"]);
     let worktree = sandbox.root().join("one-wt");
     git(
         ["worktree", "add", "-q", path_text(&worktree)],

@@ -38,7 +38,7 @@ struct Setup {
 
 fn set_up(sandbox: &Sandbox) -> Setup {
     let config = format!(r#"{{"workspace": "ws-locale-0001", "ref": "{REF}"}}"#);
-    let (a, b) = (Machine::new(sandbox, "a"), Machine::new(sandbox, "b"));
+    let [a, b] = sandbox.machines(["a", "b"]);
     for machine in [&a, &b] {
         std::fs::write(machine.checkout().join(".beadroll.json"), &config).unwrap();
     }

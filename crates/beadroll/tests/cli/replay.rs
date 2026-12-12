@@ -25,22 +25,19 @@ mod thread_ownership {
 mod merged_cycles {
     use std::collections::BTreeSet;
 
-    use beadroll_test_support::{Machine, json, printed_id};
+    use beadroll_test_support::{converge, json};
 
     #[test]
     fn merged_parent_cycle_matches_br_readiness() {
         let sandbox = crate::sandbox();
-        let (a, b) = (Machine::new(&sandbox, "a"), Machine::new(&sandbox, "b"));
-        a.bead(["init", "--prefix", "ex"]);
-        let x = printed_id(a.bead(["create", "first task"]));
-        let y = printed_id(a.bead(["create", "second task"]));
+        let (a, b) = sandbox.initialized_pair("ex");
+        let x = a.create("first task");
+        let y = a.create("second task");
         a.bead(["sync"]);
         b.bead(["sync"]);
         a.bead(["update", &x, "--parent", &y]);
         b.bead(["update", &y, "--parent", &x]);
-        for m in [&a, &b, &a, &b] {
-            m.bead(["sync"]);
-        }
+        converge(&[&a, &b]);
         let cycles = a
             .bead(["dep", "cycles"])
             .expect("bead dep cycles prints a record");

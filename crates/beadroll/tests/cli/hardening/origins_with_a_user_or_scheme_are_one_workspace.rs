@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use beadroll_test_support::{Machine, git, json_member, parse_json, run_within, shell_quoted};
+use beadroll_test_support::{git, json_member, parse_json, run_within, shell_quoted};
 
 use crate::fixtures::info_in as info;
 
@@ -77,8 +77,7 @@ fn scp_origin_with_a_user_syncs_over_ssh() {
         .filter(|(key, _)| key.as_encoded_bytes().starts_with(b"GIT_") || *key == "FAKE_SSH_ROOT")
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
-    let mut a = Machine::new(&sandbox, "a");
-    let mut b = Machine::new(&sandbox, "b");
+    let [mut a, mut b] = sandbox.machines(["a", "b"]);
     for machine in [&mut a, &mut b] {
         machine.set_origin(url);
         machine.extra.extend(git_only.iter().cloned());

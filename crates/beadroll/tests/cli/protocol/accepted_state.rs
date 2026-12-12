@@ -51,7 +51,7 @@ fn read_text(path: &Path) -> String {
 #[test]
 fn damaged_immutable_attempt_cannot_replace_remote_transaction() {
     let sandbox = crate::sandbox();
-    let [a, b, c] = ["q01-a", "q01-b", "q01-c"].map(|name| Machine::new(&sandbox, name));
+    let [a, b, c] = sandbox.machines(["q01-a", "q01-b", "q01-c"]);
     a.bead(["init", "--prefix", "ex"]);
     let key = a.create("before");
     a.bead(["sync"]);

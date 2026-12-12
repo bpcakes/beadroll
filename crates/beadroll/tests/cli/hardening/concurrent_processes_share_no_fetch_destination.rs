@@ -16,9 +16,7 @@ fn message(run: &Run) -> String {
 #[test]
 fn concurrent_syncs_and_claims_on_one_machine_do_not_fail_on_the_shared_remote_ref() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
-    a.bead(["init", "--prefix", "ex"]);
+    let (a, b) = sandbox.initialized_pair("ex");
     let keys: Vec<_> = (0..6).map(|n| a.create(&format!("issue {n}"))).collect();
     a.bead(["sync"]);
     b.bead(["sync"]);

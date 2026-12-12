@@ -6,12 +6,12 @@ use beadroll_test_support::{Json, Machine, Sandbox, git, parse_json, skipped_as_
 
 use crate::support::{
     Gate, LocalIssue, RestoreMode, actor, alongside, assert_no_transaction, claim, claim_command,
-    coordinated_at, lost_acknowledgement, new_pair, release_command, retry_without_transaction,
-    sandbox, stopped_after_confirmation, sync_at, text, workspace,
+    coordinated_at, lost_acknowledgement, release_command, retry_without_transaction, sandbox,
+    stopped_after_confirmation, sync_at, text, workspace,
 };
 
 fn held_issue(sandbox: &Sandbox) -> (Machine, Machine, String) {
-    let (a, b) = new_pair(sandbox);
+    let (a, b) = sandbox.initialized_pair("ex");
     let key = a.create("held");
     a.bead(["claim", &key]);
     (a, b.synced(), key)

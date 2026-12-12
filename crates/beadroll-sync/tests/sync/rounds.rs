@@ -15,8 +15,7 @@ use beadroll_test_support::events::{claim_data, titled};
 use beadroll_test_support::{Machine, loose_object, unpack_objects};
 
 use crate::support::{
-    Gate, actor, alongside, claim_command, new_pair, sandbox, settings, shared_issue, sync_at,
-    workspace,
+    Gate, actor, alongside, claim_command, sandbox, settings, shared_issue, sync_at, workspace,
 };
 
 fn set_title_and_claim(emitter: &mut Emitter<'_>, uid: EventId, mode: Mode) -> Result<Mode, Error> {
@@ -111,7 +110,7 @@ fn damaged_copies(store: &Path) -> usize {
 #[test]
 fn a_rebuild_after_merging_keeps_the_pulled_count() {
     let sandbox = sandbox();
-    let (a, b) = new_pair(&sandbox);
+    let (a, b) = sandbox.initialized_pair("ex");
     b.bead(["sync"]);
     b.bead(["create", "from b"]);
     a.bead(["create", "from a", "--offline"]);

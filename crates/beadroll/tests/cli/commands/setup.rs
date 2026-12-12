@@ -58,7 +58,7 @@ fn subdirectory(machine: &Machine) -> PathBuf {
 }
 
 fn untracked_pair(sandbox: &Sandbox) -> (Machine, Machine) {
-    let (a, b) = (Machine::new(sandbox, "a"), Machine::new(sandbox, "b"));
+    let [a, b] = sandbox.machines(["a", "b"]);
     json(&a, &["init", "--prefix", "ex"]);
     json(&a, &["create", "shared"]);
     (a, b)
@@ -216,7 +216,7 @@ fn init_tracked_keeps_the_tracked_id_the_remote_publishes() {
 #[test]
 fn init_refuses_a_published_tracker_it_cannot_adopt() {
     let sandbox = crate::sandbox();
-    let (a, b) = (Machine::new(&sandbox, "a"), Machine::new(&sandbox, "b"));
+    let [a, b] = sandbox.machines(["a", "b"]);
     json(&a, &["init", "--prefix", "ex"]);
     let other = "{\"workspace\": \"01a12a00-0000-7000-8000-000000000000\"}\n";
     std::fs::write(b.checkout().join(".beadroll.json"), other).expect("a tracked file");
