@@ -10,7 +10,7 @@ use std::path::Path;
 
 use crate::fixtures::last_own_segment;
 
-use beadroll_test_support::{Machine, Sandbox, executable, git_on_path, shell_quoted};
+use beadroll_test_support::{Machine, Sandbox, git_on_path, shell_quoted};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HookPosition {
@@ -44,8 +44,6 @@ fn remote_blob(sandbox: &Sandbox, path: &str) -> String {
 }
 
 fn git_wrapper(sandbox: &Sandbox, action: &str, marker: &Path, after: HookPosition) -> OsString {
-    let folder = sandbox.root().join(format!("wrapper-{action}"));
-    std::fs::create_dir_all(&folder).unwrap();
     let (git, marker) = (shell_quoted(git_on_path()), shell_quoted(marker));
     let held = if after == HookPosition::After {
         format!(
@@ -56,10 +54,5 @@ fn git_wrapper(sandbox: &Sandbox, action: &str, marker: &Path, after: HookPositi
     };
     let script =
         format!("#!/bin/sh\nif [ \"$1\" = {action} ]; then\n{held}fi\nexec {git} \"$@\"\n");
-    let wrapper = folder.join("git");
-    executable(&wrapper, script);
-    let mut path = folder.into_os_string();
-    path.push(":");
-    path.push(std::env::var_os("PATH").expect("the test's PATH"));
-    path
+    sandbox.git_shim(&format!("wrapper-{action}"), script)
 }

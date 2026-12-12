@@ -1,51 +1,18 @@
-use std::ffi::OsString;
-use std::path::Path;
-
 use beadroll_sync::ROUNDS;
-use beadroll_test_support::{Machine, Sandbox, code, executable, git_on_path, shell_quoted};
+use beadroll_test_support::{Machine, code};
 
 use super::{setup, setup_with, two_with};
-
-fn hostile_git(sandbox: &Sandbox, counter: &Path) -> OsString {
-    let folder = sandbox.root().join("hostile-git");
-    std::fs::create_dir(&folder).unwrap();
-    let script = r#"#!/bin/sh
-if [ "$1" = push ]; then
-  hostile() {
-    GIT_AUTHOR_NAME=audit GIT_AUTHOR_EMAIL=audit@example.invalid \
-    GIT_COMMITTER_NAME=audit GIT_COMMITTER_EMAIL=audit@example.invalid \
-    @git@ --git-dir @origin@ "$@"
-  }
-  tip=$(hostile rev-parse refs/beads/journal) || exit 1
-  tree=$(hostile rev-parse "$tip^{tree}") || exit 1
-  moved=$(hostile commit-tree "$tree" -p "$tip" -m 'hostile advancement') || exit 1
-  hostile update-ref refs/beads/journal "$moved" || exit 1
-  echo moved >> @counter@
-fi
-exec @git@ "$@"
-"#
-    .replace("@git@", &shell_quoted(git_on_path()))
-    .replace("@origin@", &shell_quoted(sandbox.origin()))
-    .replace("@counter@", &shell_quoted(counter));
-    let wrapper = folder.join("git");
-    executable(&wrapper, script);
-    let mut path = folder.into_os_string();
-    path.push(":");
-    path.push(std::env::var_os("PATH").expect("the test's PATH"));
-    path
-}
 
 #[test]
 fn remote_rollback_and_deleted_ref_restore_from_surviving_copy() {
     let sandbox = crate::sandbox();
     let (a, _) = setup(&sandbox);
     a.bead(["sync"]);
-    let old_tip = sandbox.origin_git(["rev-parse", "refs/beads/journal"]);
-    let old_tip = old_tip.trim();
+    let old_tip = sandbox.journal_tip();
     a.bead(["create", "survives rollback"]);
     a.bead(["sync"]);
     let expected = a.export();
-    sandbox.origin_git(["update-ref", "refs/beads/journal", old_tip]);
+    sandbox.origin_git(["update-ref", "refs/beads/journal", &old_tip]);
     a.bead(["sync"]);
     let b = Machine::new(&sandbox, "b").synced();
     assert_eq!(b.export(), expected);
@@ -77,7 +44,7 @@ fn retry_exhaustion_retains_local_edits_and_no_partial_claim() {
     two_with(&sandbox, &a, crate::rust_only);
     a.bead(["create", "unpublished edit", "--offline"]);
     let counter = sandbox.root().join("rejections");
-    let path = hostile_git(&sandbox, &counter);
+    let path = sandbox.advance_before_push(&counter);
     let before = a.export();
     let commands: [&[&str]; 2] = [&["claim", &key, "--json"], &["sync", "--json"]];
     for (index, args) in (1..).zip(commands) {

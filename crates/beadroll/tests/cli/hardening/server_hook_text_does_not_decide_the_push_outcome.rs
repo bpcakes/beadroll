@@ -58,8 +58,6 @@ fn applied_release_is_not_reported_not_owner_because_a_hook_printed_rejected() {
 }
 
 fn keeping_git_stderr(sandbox: &Sandbox) -> (std::ffi::OsString, std::path::PathBuf) {
-    let shims = sandbox.root().join("stderr-keeping-shims");
-    std::fs::create_dir(&shims).unwrap();
     let kept = sandbox.root().join("git-stderr.log");
     let script = format!(
         "#!/bin/sh\nerr=$(mktemp)\n{git} \"$@\" 2>\"$err\"\nstatus=$?\ncat \"$err\" >&2\n\
@@ -67,10 +65,7 @@ fn keeping_git_stderr(sandbox: &Sandbox) -> (std::ffi::OsString, std::path::Path
         git = shell_quoted(git_on_path()),
         kept = shell_quoted(&kept),
     );
-    executable(shims.join("git"), script);
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let dirs = std::iter::once(shims).chain(std::env::split_paths(&path));
-    (std::env::join_paths(dirs).unwrap(), kept)
+    (sandbox.git_shim("stderr-keeping-shims", script), kept)
 }
 
 fn events_under(dir: &Path, found: &mut Vec<Json>) {

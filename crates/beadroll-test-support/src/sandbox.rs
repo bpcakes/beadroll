@@ -263,6 +263,14 @@ pub fn plumbing_in(git_dir: &Path, args: &[&str], input: Option<&[u8]>) -> Strin
     plumbing(git_dir, args, input, "bead", "bead@localhost")
 }
 
+pub fn raw_tree_entry_literal(mode: &str, name: &[u8], oid: &str) -> Vec<u8> {
+    let raw: Vec<u8> = (0..oid.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&oid[at..at + 2], 16).expect("a hex object id"))
+        .collect();
+    [mode.as_bytes(), b" ", name, b"\0", &raw].concat()
+}
+
 pub fn loose_object(git_dir: &Path, oid: &str) -> PathBuf {
     git_dir.join("objects").join(&oid[..2]).join(&oid[2..])
 }
