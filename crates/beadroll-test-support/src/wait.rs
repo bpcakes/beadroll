@@ -11,25 +11,32 @@ pub fn wait_until(what: &str, limit: Duration, done: impl FnMut() -> bool) {
 }
 
 pub fn within(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + limit;
+    poll_until(Instant::now() + limit, Duration::from_millis(10), || {
+        done().then_some(())
+    })
+    .is_some()
+}
+
+pub(crate) fn poll_until<T>(
+    deadline: Instant,
+    interval: Duration,
+    mut poll: impl FnMut() -> Option<T>,
+) -> Option<T> {
     loop {
-        if done() {
-            return true;
+        if let Some(value) = poll() {
+            return Some(value);
         }
         if Instant::now() >= deadline {
-            return false;
+            return None;
         }
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(interval);
     }
 }
 
 pub fn exited_within(child: &mut Child, limit: Duration) -> Option<ExitStatus> {
-    let mut ended = None;
-    within(limit, || {
-        ended = child.try_wait().expect("the child's status");
-        ended.is_some()
-    });
-    ended
+    poll_until(Instant::now() + limit, Duration::from_millis(10), || {
+        child.try_wait().expect("the child's status")
+    })
 }
 
 pub struct HeldPush {

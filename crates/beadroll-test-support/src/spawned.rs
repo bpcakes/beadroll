@@ -1,13 +1,14 @@
-use std::io::Read;
+use std::io::{Read, Write as _};
 use std::os::unix::process::CommandExt as _;
 use std::path::Path;
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 
-use crate::{Invocation, Run};
+use crate::wait::poll_until;
+use crate::{Invocation, Run, exited_within};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProcessGroup {
@@ -33,18 +34,41 @@ pub fn run_within(command: Command, timeout: Duration) -> Run {
     Spawned::start(command, ProcessGroup::Inherited).communicate(timeout)
 }
 
+fn piped(mut command: Command, stdin: Stdio) -> Child {
+    command
+        .stdin(stdin)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command
+        .spawn()
+        .unwrap_or_else(|error| panic!("cannot start {:?}: {error}", command.get_program()))
+}
+
+pub(crate) fn run_command(command: Command, stdin: Option<Vec<u8>>) -> Run {
+    let input = if stdin.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    };
+    let mut child = piped(command, input);
+    let feeder = child.stdin.take().zip(stdin).map(|(mut pipe, input)| {
+        std::thread::spawn(move || {
+            let _ = pipe.write_all(&input);
+        })
+    });
+    let output = child.wait_with_output().expect("bead's output");
+    if let Some(feeder) = feeder {
+        feeder.join().expect("the stdin writer");
+    }
+    Run::utf8(output)
+}
+
 impl Spawned {
     pub fn start(mut command: Command, group: ProcessGroup) -> Spawned {
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
         if group == ProcessGroup::Own {
             command.process_group(0);
         }
-        let mut child = command
-            .spawn()
-            .unwrap_or_else(|error| panic!("cannot start {:?}: {error}", command.get_program()));
+        let mut child = piped(command, Stdio::null());
         let stdout = drain(child.stdout.take().expect("the standard output"));
         let stderr = drain(child.stderr.take().expect("the standard error"));
         Spawned {
@@ -66,24 +90,40 @@ impl Spawned {
         }
     }
 
+    fn streams(&mut self) -> (Drained, Drained) {
+        self.output.take().expect("bead's output, read once")
+    }
+
     pub fn within(&mut self, limit: Duration) -> Option<Run> {
         let deadline = Instant::now() + limit;
-        let status = loop {
-            if let Some(status) = self.poll() {
-                break status;
-            }
-            if Instant::now() >= deadline {
-                return None;
-            }
-            std::thread::sleep(Duration::from_millis(10));
+        let status = exited_within(&mut self.child, limit)?;
+        let (stdout, stderr) = self.streams();
+        let receive = |pipe: Drained, stream: &str| {
+            let left = deadline.saturating_duration_since(Instant::now()) + Duration::from_secs(5);
+            pipe.recv_timeout(left)
+                .unwrap_or_else(|_| panic!("bead's {stream} had not ended"))
         };
-        let (stdout, stderr) = self.output.take().expect("bead's output, read once");
-        let left = || deadline.saturating_duration_since(Instant::now()) + Duration::from_secs(5);
-        Some(Run {
+        Some(Run::utf8(Output {
             status,
-            stdout: received(&stdout, left(), "standard output"),
-            stderr: received(&stderr, left(), "standard error"),
-        })
+            stdout: receive(stdout, "standard output"),
+            stderr: receive(stderr, "standard error"),
+        }))
+    }
+
+    pub fn finish_by(mut self, deadline: Instant) -> Option<Run> {
+        let (stdout, stderr) = self.streams();
+        let receive = |pipe: Drained| {
+            pipe.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .ok()
+        };
+        let stdout = receive(stdout)?;
+        let stderr = receive(stderr)?;
+        let status = poll_until(deadline, Duration::from_millis(1), || self.poll())?;
+        Some(Run::utf8(Output {
+            status,
+            stdout,
+            stderr,
+        }))
     }
 
     pub fn communicate(&mut self, limit: Duration) -> Run {
@@ -127,12 +167,6 @@ pub fn drain(mut pipe: impl Read + Send + 'static) -> Drained {
     receiver
 }
 
-fn received(receiver: &Drained, limit: Duration, stream: &str) -> String {
-    let bytes = receiver.recv_timeout(limit);
-    let bytes = bytes.unwrap_or_else(|_| panic!("bead's {stream} had not ended"));
-    String::from_utf8(bytes).unwrap_or_else(|error| panic!("bead's {stream} is not UTF-8: {error}"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -154,14 +188,24 @@ mod tests {
     #[test]
     fn what_a_spawned_bead_printed_comes_back_once_it_ends() {
         let (_sandbox, m) = stand_in();
-        let run = m
-            .cmd(["print"])
-            .spawn(ProcessGroup::Inherited)
-            .communicate(Duration::from_secs(10));
-        assert_eq!(
-            (run.returncode(), run.stdout.as_str(), run.stderr.as_str()),
-            (3, "out\n", "err\n")
-        );
+        let print = || m.cmd(["print"]).spawn(ProcessGroup::Inherited);
+        let limit = Duration::from_secs(10);
+        for run in [
+            print().communicate(limit),
+            print().finish_by(Instant::now() + limit).unwrap(),
+        ] {
+            assert_eq!(
+                (run.returncode(), run.stdout.as_str(), run.stderr.as_str()),
+                (3, "out\n", "err\n")
+            );
+        }
+    }
+
+    #[test]
+    fn finishing_by_a_deadline_returns_none_for_a_still_running_command() {
+        let (_sandbox, m) = stand_in();
+        let waiting = m.cmd(["wait"]).spawn(ProcessGroup::Own);
+        assert!(waiting.finish_by(Instant::now()).is_none());
     }
 
     #[test]

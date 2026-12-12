@@ -1,4 +1,3 @@
-mod command;
 mod origin;
 
 use std::ffi::{OsStr, OsString};
@@ -7,7 +6,7 @@ use std::process::{Command, Stdio};
 
 use tempfile::TempDir;
 
-pub use command::SandboxInvocation;
+use crate::SandboxInvocation;
 
 pub const UNDER_TEST: &str = "BEAD_UNDER_TEST";
 

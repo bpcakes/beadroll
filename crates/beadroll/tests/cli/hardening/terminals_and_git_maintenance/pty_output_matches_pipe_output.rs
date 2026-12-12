@@ -238,8 +238,8 @@ fn pty_output_matches_pipe_output_and_escapes_hostile_text() {
 }
 
 fn assert_same_output(label: &str, pipe: Output, tty: Output) {
-    let pipe = terminal::utf8(pipe);
-    let tty = terminal::utf8(tty);
+    let pipe = Run::utf8(pipe);
+    let tty = Run::utf8(tty);
     let plain = |text: &str| uncoloured(text).replace("\r\n", "\n");
     let out = plain(&tty.stdout);
     let err = plain(&tty.stderr);

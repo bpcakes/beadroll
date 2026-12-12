@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
-use std::io::Write as _;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{ExitStatus, Output};
 
+use crate::invocation::{Invocation, Session};
 use crate::sandbox::NO_GLOBAL_GIT_CONFIG;
 use crate::{Json, Sandbox, parse_json};
 
@@ -92,14 +92,38 @@ impl Machine {
     }
 
     pub fn env(&self, thread: Option<&str>, agent: &str) -> BTreeMap<OsString, OsString> {
-        let mut env = scrubbed(std::env::vars_os());
-        env.extend(NO_GLOBAL_GIT_CONFIG.map(|(name, value)| (name.into(), value.into())));
+        let mut env = isolated_env(std::env::vars_os());
+        self.configure(&mut env, thread, agent);
+        env
+    }
+
+    pub(crate) fn configure(
+        &self,
+        env: &mut BTreeMap<OsString, OsString>,
+        thread: Option<&str>,
+        agent: &str,
+    ) {
         let thread = thread.map_or_else(|| self.default_thread(), str::to_owned);
         env.insert("BEAD_HOME".into(), self.home.clone().into_os_string());
         env.insert("BEAD_AGENT".into(), agent.into());
         env.insert("BEAD_THREAD".into(), thread.into());
         env.extend(self.extra.clone());
-        env
+    }
+
+    pub(crate) fn assert_pinned(&self) {
+        assert_eq!(
+            self.origin,
+            ExecutableOrigin::Pinned,
+            "failpoints require a machine pinned via rust_only or Machine::with_bead(built_bead()), \
+             not Machine::new whose binary BEAD_UNDER_TEST can override"
+        );
+        let built = crate::built_bead();
+        assert!(
+            same_path(self.executable(), &built),
+            "failpoints require the built bead at {}, not {}",
+            built.display(),
+            self.executable().display()
+        );
     }
 
     pub fn cmd<I, S>(&self, args: I) -> Invocation<'_>
@@ -107,15 +131,12 @@ impl Machine {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
-        Invocation {
+        let session = Session {
             machine: self,
-            args: args.into_iter().map(|a| a.as_ref().to_owned()).collect(),
-            cwd: None,
             thread: None,
             agent: "codex".to_owned(),
-            more: BTreeMap::new(),
-            stdin: None,
-        }
+        };
+        Invocation::new(session, args)
     }
 
     pub fn run<I, S>(&self, args: I) -> Run
@@ -192,6 +213,14 @@ impl Machine {
     }
 }
 
+pub(crate) fn isolated_env(
+    inherited: impl Iterator<Item = (OsString, OsString)>,
+) -> BTreeMap<OsString, OsString> {
+    let mut env = scrubbed(inherited);
+    env.extend(NO_GLOBAL_GIT_CONFIG.map(|(name, value)| (name.into(), value.into())));
+    env
+}
+
 pub(crate) fn scrubbed(
     vars: impl Iterator<Item = (OsString, OsString)>,
 ) -> BTreeMap<OsString, OsString> {
@@ -204,138 +233,12 @@ pub(crate) fn scrubbed(
     .collect()
 }
 
-#[must_use = "an invocation does nothing until it runs"]
-pub struct Invocation<'m> {
-    machine: &'m Machine,
-    args: Vec<OsString>,
-    cwd: Option<PathBuf>,
-    thread: Option<String>,
-    agent: String,
-    more: BTreeMap<OsString, OsString>,
-    stdin: Option<Vec<u8>>,
-}
-
-impl Invocation<'_> {
-    pub fn cwd(mut self, dir: impl Into<PathBuf>) -> Self {
-        self.cwd = Some(dir.into());
-        self
-    }
-
-    pub fn thread(mut self, thread: impl Into<String>) -> Self {
-        self.thread = Some(thread.into());
-        self
-    }
-
-    pub fn agent(mut self, agent: impl Into<String>) -> Self {
-        self.agent = agent.into();
-        self
-    }
-
-    pub fn env(mut self, key: impl Into<OsString>, value: impl Into<OsString>) -> Self {
-        self.more.insert(key.into(), value.into());
-        self
-    }
-
-    pub fn failpoints(self, spec: &str) -> Self {
-        assert_eq!(
-            self.machine.origin,
-            ExecutableOrigin::Pinned,
-            "failpoints require a machine pinned via rust_only or Machine::with_bead(built_bead()), \
-             not Machine::new whose binary BEAD_UNDER_TEST can override"
-        );
-        let built = crate::built_bead();
-        assert!(
-            same_path(self.machine.executable(), &built),
-            "failpoints require the built bead at {}, not {}",
-            built.display(),
-            self.machine.executable().display()
-        );
-        self.env("BEAD_FAILPOINTS", spec)
-    }
-
-    pub fn stdin(mut self, input: impl Into<Vec<u8>>) -> Self {
-        self.stdin = Some(input.into());
-        self
-    }
-
-    pub fn command(&self) -> Command {
-        let mut env = self.machine.env(self.thread.as_deref(), &self.agent);
-        env.extend(self.more.clone());
-        let mut command = Command::new(&self.machine.bead);
-        command
-            .args(&self.args)
-            .current_dir(self.cwd.as_deref().unwrap_or(&self.machine.checkout))
-            .env_clear()
-            .envs(env);
-        command
-    }
-
-    pub fn run(self) -> Run {
-        run_command(self.command(), self.stdin)
-    }
-
-    pub fn json(mut self) -> Option<Json> {
-        let args = self.args.clone();
-        let insert_at = self
-            .args
-            .iter()
-            .position(|arg| arg == "--")
-            .unwrap_or(self.args.len());
-        self.args.insert(insert_at, "--json".into());
-        let run = self.run();
-        parse_json_output(&args, &run)
-    }
-}
-
 fn same_path(left: &Path, right: &Path) -> bool {
     left == right
         || matches!(
             (std::fs::canonicalize(left), std::fs::canonicalize(right)),
             (Ok(a), Ok(b)) if a == b
         )
-}
-
-pub(crate) fn run_command(mut command: Command, stdin: Option<Vec<u8>>) -> Run {
-    command
-        .stdin(if stdin.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = command
-        .spawn()
-        .unwrap_or_else(|error| panic!("cannot start {:?}: {error}", command.get_program()));
-    let feeder = child.stdin.take().zip(stdin).map(|(mut pipe, input)| {
-        std::thread::spawn(move || {
-            let _ = pipe.write_all(&input);
-        })
-    });
-    let output = child.wait_with_output().expect("bead's output");
-    if let Some(feeder) = feeder {
-        feeder.join().expect("the stdin writer");
-    }
-    Run {
-        status: output.status,
-        stdout: text(output.stdout, "standard output"),
-        stderr: text(output.stderr, "standard error"),
-    }
-}
-
-pub(crate) fn parse_json_output(args: &[OsString], run: &Run) -> Option<Json> {
-    let shown = args
-        .iter()
-        .map(|arg| arg.to_string_lossy())
-        .collect::<Vec<_>>()
-        .join(" ");
-    assert!(run.status.success(), "bead {shown} failed: {}", run.stderr);
-    if run.stdout.trim().is_empty() {
-        return None;
-    }
-    let document = crate::parse_json(&run.stdout)
-        .unwrap_or_else(|error| panic!("bead {shown} printed no JSON ({error}): {}", run.stdout));
-    Some(document)
 }
 
 fn text(bytes: Vec<u8>, stream: &str) -> String {
@@ -351,6 +254,23 @@ pub struct Run {
 }
 
 impl Run {
+    #[track_caller]
+    pub fn utf8(output: Output) -> Self {
+        Self {
+            status: output.status,
+            stdout: text(output.stdout, "standard output"),
+            stderr: text(output.stderr, "standard error"),
+        }
+    }
+
+    pub fn lossy(output: Output) -> Self {
+        Self {
+            status: output.status,
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        }
+    }
+
     pub fn assert_ok(&self) -> &Self {
         assert!(
             self.status.success(),

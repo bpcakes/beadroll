@@ -1,39 +1,7 @@
 use std::path::PathBuf;
-use std::process::{Output, Stdio};
-use std::sync::mpsc::{self, Receiver};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use beadroll_test_support::{Gate, Invocation, Json, Machine, Run, beside, code, parse_json};
-
-struct Started(Receiver<std::io::Result<Output>>);
-
-impl Started {
-    fn start(invocation: Invocation<'_>) -> Started {
-        let mut command = invocation.command();
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let child = command.spawn().expect("bead starts");
-        let (sender, receiver) = mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = sender.send(child.wait_with_output());
-        });
-        Started(receiver)
-    }
-
-    fn communicate(self, timeout: Duration) -> Run {
-        let output = self.0.recv_timeout(timeout);
-        let output = output.unwrap_or_else(|_| panic!("bead had not ended after {timeout:?}"));
-        let output = output.expect("bead's output");
-        let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("bead's output is UTF-8");
-        Run {
-            status: output.status,
-            stdout: text(output.stdout),
-            stderr: text(output.stderr),
-        }
-    }
-}
+use beadroll_test_support::{Gate, Json, Machine, ProcessGroup, Run, beside, code, parse_json};
 
 fn message(run: &Run) -> String {
     let document = parse_json(&run.stderr)
@@ -51,12 +19,7 @@ fn concurrent_syncs_and_claims_on_one_machine_do_not_fail_on_the_shared_remote_r
     let a = Machine::new(&sandbox, "a");
     let b = Machine::new(&sandbox, "b");
     a.bead(["init", "--prefix", "ex"]);
-    let keys: Vec<String> = (0..6)
-        .map(|n| {
-            let created = a.bead(["create", &format!("issue {n}")]).expect("an issue");
-            created["id"].as_str().expect("the issue's id").to_owned()
-        })
-        .collect();
+    let keys: Vec<_> = (0..6).map(|n| a.create(&format!("issue {n}"))).collect();
     a.bead(["sync"]);
     b.bead(["sync"]);
     let mut failures = Vec::new();
@@ -66,16 +29,20 @@ fn concurrent_syncs_and_claims_on_one_machine_do_not_fail_on_the_shared_remote_r
         let mut argvs: Vec<Vec<&str>> = vec![vec!["sync"]; 5];
         argvs.push(vec!["claim", &keys[2 * round_no]]);
         argvs.push(vec!["claim", &keys[2 * round_no + 1]]);
-        let procs: Vec<Started> = argvs
+        let procs: Vec<_> = argvs
             .iter()
             .enumerate()
             .map(|(i, argv)| {
                 let args = argv.iter().copied().chain(["--json"]);
-                Started::start(a.cmd(args).thread(format!("worker-{i}")))
+                a.cmd(args)
+                    .thread(format!("worker-{i}"))
+                    .spawn(ProcessGroup::Inherited)
             })
             .collect();
         for (argv, proc) in argvs.iter().zip(procs) {
-            let run = proc.communicate(Duration::from_secs(60));
+            let run = proc
+                .finish_by(Instant::now() + Duration::from_secs(60))
+                .expect("bead finishes within 60 seconds");
             if run.returncode() != 0 {
                 failures.push(format!("{}: {}", argv[0], message(&run)));
             }

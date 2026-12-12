@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Output};
 use std::time::Duration;
 
-use beadroll_test_support::{Drained, Run, drain, exited_within};
+use beadroll_test_support::{Drained, drain, exited_within};
 use rustix::io::{FdFlags, fcntl_setfd};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 
@@ -54,14 +54,5 @@ pub(super) fn capture(mut command: Command, limit: Duration, drain_limit: Durati
         status,
         stdout: read(stdout),
         stderr: read(stderr),
-    }
-}
-
-#[track_caller]
-pub(super) fn utf8(output: Output) -> Run {
-    Run {
-        status: output.status,
-        stdout: String::from_utf8(output.stdout).expect("bead's output is UTF-8"),
-        stderr: String::from_utf8(output.stderr).expect("bead's errors are UTF-8"),
     }
 }

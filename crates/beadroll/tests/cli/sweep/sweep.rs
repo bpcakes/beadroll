@@ -1,7 +1,6 @@
+use beadroll_test_support::pool_map;
 use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
 
 use super::call::{Step, tail};
 use super::run::Run;
@@ -54,28 +53,6 @@ fn driver_error(panic: &(dyn Any + Send)) -> String {
         .or_else(|| panic.downcast_ref::<&str>().copied())
         .unwrap_or("a panic without a message");
     format!("driver error: {said}")
-}
-
-fn run_all(chosen: &[Schedule], run: &(dyn Fn(Schedule) -> Report + Sync)) -> Vec<Report> {
-    let cores = std::thread::available_parallelism().map_or(4, usize::from);
-    let workers = cores.min(chosen.len()).max(1);
-    let next = AtomicUsize::new(0);
-    let reports = Mutex::new(Vec::new());
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            scope.spawn(|| {
-                while let Some(schedule) = chosen.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let report = run(*schedule);
-                    let mut reports = reports.lock().unwrap_or_else(PoisonError::into_inner);
-                    reports.push(report);
-                }
-            });
-        }
-    });
-    let mut reports = reports.into_inner().unwrap_or_else(PoisonError::into_inner);
-    let place = |report: &Report| chosen.iter().position(|s| *s == report.schedule);
-    reports.sort_by_key(place);
-    reports
 }
 
 fn describe(report: &Report, variant: Variant) -> String {
@@ -132,7 +109,10 @@ pub(super) fn verdict(
     variant: Variant,
     run: &(dyn Fn(Schedule) -> Report + Sync),
 ) -> Result<(), String> {
-    let reports = run_all(chosen, run);
+    let cores = std::thread::available_parallelism().map_or(4, usize::from);
+    let reports = pool_map(cores.min(chosen.len()).max(1), chosen, |&schedule| {
+        run(schedule)
+    });
     let failures: Vec<String> = reports
         .iter()
         .filter(|report| !report.violations.is_empty())

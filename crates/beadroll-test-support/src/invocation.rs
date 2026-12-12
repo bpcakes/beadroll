@@ -1,0 +1,338 @@
+use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use crate::machine::isolated_env;
+use crate::spawned::run_command;
+use crate::{Json, Machine, Run, Sandbox};
+
+pub type Invocation<'m> = BeadCommand<Session<'m>>;
+pub type SandboxInvocation<'s> = BeadCommand<&'s Sandbox>;
+
+pub struct Session<'m> {
+    pub(crate) machine: &'m Machine,
+    pub(crate) thread: Option<String>,
+    pub(crate) agent: String,
+}
+
+pub trait Context {
+    fn executable(&self) -> &Path;
+    fn directory(&self) -> &Path;
+    fn configure(&self, env: &mut BTreeMap<OsString, OsString>);
+}
+
+impl Context for Session<'_> {
+    fn executable(&self) -> &Path {
+        self.machine.executable()
+    }
+
+    fn directory(&self) -> &Path {
+        self.machine.checkout()
+    }
+
+    fn configure(&self, env: &mut BTreeMap<OsString, OsString>) {
+        self.machine
+            .configure(env, self.thread.as_deref(), &self.agent);
+    }
+}
+
+impl Context for &Sandbox {
+    fn executable(&self) -> &Path {
+        self.bead()
+    }
+
+    fn directory(&self) -> &Path {
+        self.root()
+    }
+
+    fn configure(&self, env: &mut BTreeMap<OsString, OsString>) {
+        env.insert(
+            "HOME".into(),
+            self.root().join("user-home").into_os_string(),
+        );
+        env.insert(
+            "BEAD_HOME".into(),
+            self.root().join("home").into_os_string(),
+        );
+    }
+}
+
+#[must_use = "an invocation does nothing until it runs"]
+pub struct BeadCommand<C> {
+    source: C,
+    args: Vec<OsString>,
+    cwd: Option<PathBuf>,
+    overrides: BTreeMap<OsString, Option<OsString>>,
+    stdin: Option<Vec<u8>>,
+}
+
+impl Invocation<'_> {
+    pub fn thread(mut self, thread: impl Into<String>) -> Self {
+        self.source.thread = Some(thread.into());
+        self
+    }
+
+    pub fn agent(mut self, agent: impl Into<String>) -> Self {
+        self.source.agent = agent.into();
+        self
+    }
+
+    pub fn failpoints(self, spec: &str) -> Self {
+        self.source.machine.assert_pinned();
+        self.env("BEAD_FAILPOINTS", spec)
+    }
+}
+
+impl SandboxInvocation<'_> {
+    pub fn env_remove(mut self, key: impl Into<OsString>) -> Self {
+        self.overrides.insert(key.into(), None);
+        self
+    }
+}
+
+impl<C: Context> BeadCommand<C> {
+    pub(crate) fn new<I, S>(source: C, args: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        Self {
+            source,
+            args: args.into_iter().map(|a| a.as_ref().to_owned()).collect(),
+            cwd: None,
+            overrides: BTreeMap::new(),
+            stdin: None,
+        }
+    }
+
+    pub fn cwd(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.cwd = Some(dir.into());
+        self
+    }
+
+    pub fn env(mut self, key: impl Into<OsString>, value: impl Into<OsString>) -> Self {
+        self.overrides.insert(key.into(), Some(value.into()));
+        self
+    }
+
+    pub fn stdin(mut self, input: impl Into<Vec<u8>>) -> Self {
+        self.stdin = Some(input.into());
+        self
+    }
+
+    fn build_env(
+        &self,
+        inherited: impl Iterator<Item = (OsString, OsString)>,
+    ) -> BTreeMap<OsString, OsString> {
+        let mut env = isolated_env(inherited);
+        self.source.configure(&mut env);
+        for (key, value) in &self.overrides {
+            if let Some(value) = value {
+                env.insert(key.clone(), value.clone());
+            } else {
+                env.remove(key);
+            }
+        }
+        env
+    }
+
+    pub fn command(&self) -> Command {
+        let env = self.build_env(std::env::vars_os());
+        let mut command = Command::new(self.source.executable());
+        command
+            .args(&self.args)
+            .current_dir(
+                self.cwd
+                    .as_deref()
+                    .unwrap_or_else(|| self.source.directory()),
+            )
+            .env_clear()
+            .envs(env);
+        command
+    }
+
+    pub fn run(self) -> Run {
+        run_command(self.command(), self.stdin)
+    }
+
+    fn insert_json_flag(&mut self) {
+        let insert_at = self
+            .args
+            .iter()
+            .position(|arg| arg == "--")
+            .unwrap_or(self.args.len());
+        self.args.insert(insert_at, "--json".into());
+    }
+
+    pub fn json(mut self) -> Option<Json> {
+        let args = self.args.clone();
+        self.insert_json_flag();
+        let run = self.run();
+        parse_json_output(&args, &run)
+    }
+}
+
+fn parse_json_output(args: &[OsString], run: &Run) -> Option<Json> {
+    let shown = || {
+        args.iter()
+            .map(|arg| arg.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    assert!(
+        run.status.success(),
+        "bead {} failed: {}",
+        shown(),
+        run.stderr
+    );
+    if run.stdout.trim().is_empty() {
+        return None;
+    }
+    let document = crate::parse_json(&run.stdout).unwrap_or_else(|error| {
+        panic!("bead {} printed no JSON ({error}): {}", shown(), run.stdout)
+    });
+    Some(document)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_commands_put_json_before_the_first_separator_and_forward_stdin() {
+        let sandbox = Sandbox::selecting("/bin/sh", None);
+        let machine = crate::Machine::new(&sandbox, "writer");
+        let probe = [
+            "-c",
+            r#"read -r line && printf '"%s|%s"' "$line" "$*""#,
+            "probe",
+        ];
+        for (tail, expected) in [
+            (&["list"][..], "input|list --json"),
+            (&["show", "--", "--", "x"][..], "input|show --json -- -- x"),
+        ] {
+            let args = probe.into_iter().chain(tail.iter().copied());
+            let expected = Some(Json::from(expected));
+            assert_eq!(sandbox.cmd(args.clone()).stdin("input\n").json(), expected);
+            assert_eq!(machine.cmd(args).stdin("input\n").json(), expected);
+        }
+    }
+
+    #[test]
+    fn command_overrides_follow_machine_defaults_and_the_last_sandbox_setting_wins() {
+        let sandbox = Sandbox::selecting("/bin/sh", None);
+        let mut machine = crate::Machine::new(&sandbox, "writer");
+        machine.extra.insert("BEAD_AGENT".into(), "extra".into());
+        let probe = ["-c", r#"printf '%s|%s' "$BEAD_AGENT" "$BEAD_THREAD""#];
+        let run = machine.cmd(probe).agent("agent").thread("thread").run();
+        assert_eq!(run.assert_ok().stdout, "extra|thread");
+        let run = machine.cmd(probe).env("BEAD_AGENT", "override").run();
+        assert_eq!(run.assert_ok().stdout, "override|writer-thread-0001");
+        let run = sandbox
+            .cmd(probe)
+            .env("BEAD_AGENT", "first")
+            .env_remove("BEAD_AGENT")
+            .env("BEAD_THREAD", "temporary")
+            .env_remove("BEAD_THREAD")
+            .env("BEAD_THREAD", "last")
+            .run();
+        assert_eq!(run.assert_ok().stdout, "|last");
+    }
+
+    #[test]
+    fn sandbox_cmd_scrubs_environment_isolates_home_and_runs_in_sandbox_root() {
+        let sandbox = Sandbox::selecting("/bin/sh", None);
+        let inherited = [
+            ("BEAD_HOME", "/real/home"),
+            ("BEAD_ACTOR", "leaked"),
+            ("BEAD_AGENT", "leaked"),
+            ("BEAD_THREAD", "leaked"),
+            ("BEAD_UNDER_TEST", "/other/bead"),
+            ("CLAUDE_CODE_SESSION_ID", "c1"),
+            ("CODEX_THREAD_ID", "x1"),
+            ("CURSOR_CONVERSATION_ID", "r1"),
+            ("ANTIGRAVITY_CONVERSATION_ID", "a1"),
+            ("GIT_DIR", "/real/.git"),
+            ("GIT_CONFIG_GLOBAL", "/real/.gitconfig"),
+            ("PATH", "/usr/bin"),
+            ("HOME", "/tmp/home"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (OsString::from(k), OsString::from(v)));
+        let env = sandbox.cmd(["-c", "true"]).build_env(inherited);
+        assert_eq!(
+            env.get(OsStr::new("HOME")).map(OsString::as_os_str),
+            Some(sandbox.root().join("user-home").as_os_str())
+        );
+        assert_eq!(
+            env.get(OsStr::new("BEAD_HOME")).map(OsString::as_os_str),
+            Some(sandbox.root().join("home").as_os_str())
+        );
+        assert_eq!(
+            env.get(OsStr::new("GIT_CONFIG_GLOBAL"))
+                .and_then(|v| v.to_str()),
+            Some("/dev/null")
+        );
+        assert_eq!(
+            env.get(OsStr::new("GIT_CONFIG_NOSYSTEM"))
+                .and_then(|v| v.to_str()),
+            Some("1")
+        );
+        assert_eq!(
+            env.get(OsStr::new("PATH")).and_then(|v| v.to_str()),
+            Some("/usr/bin")
+        );
+        for absent in [
+            "BEAD_AGENT",
+            "BEAD_THREAD",
+            "BEAD_ACTOR",
+            "BEAD_UNDER_TEST",
+            "CLAUDE_CODE_SESSION_ID",
+            "CODEX_THREAD_ID",
+            "CURSOR_CONVERSATION_ID",
+            "ANTIGRAVITY_CONVERSATION_ID",
+            "GIT_DIR",
+        ] {
+            assert!(
+                !env.contains_key(OsStr::new(absent)),
+                "unexpected {absent} in sandbox command env"
+            );
+        }
+
+        let command = sandbox.cmd(["-c", "true"]).command();
+        assert_eq!(command.get_program(), OsStr::new("/bin/sh"));
+        assert_eq!(command.get_current_dir(), Some(sandbox.root()));
+
+        let custom_dir = sandbox.root().join("sub");
+        std::fs::create_dir(&custom_dir).unwrap();
+        let custom_home = custom_dir.join("state");
+        let run = sandbox
+            .cmd(["-c", "printf '%s|%s' \"$PWD\" \"$BEAD_HOME\""])
+            .cwd(&custom_dir)
+            .env("BEAD_HOME", &custom_home)
+            .run();
+        run.assert_ok();
+        assert_eq!(
+            run.stdout,
+            format!("{}|{}", custom_dir.display(), custom_home.display())
+        );
+
+        let cleared = sandbox
+            .cmd(["-c", "printf '%s|%s' \"${BEAD_HOME-unset}\" \"$HOME\""])
+            .env_remove("BEAD_HOME")
+            .run();
+        cleared.assert_ok();
+        assert_eq!(
+            cleared.stdout,
+            format!("unset|{}", sandbox.root().join("user-home").display())
+        );
+
+        let mut with_dash = sandbox.cmd(["schema", "--", "list"]);
+        with_dash.insert_json_flag();
+        assert_eq!(
+            with_dash.args,
+            ["schema", "--json", "--", "list"].map(OsString::from)
+        );
+    }
+}
