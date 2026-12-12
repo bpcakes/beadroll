@@ -1,9 +1,9 @@
 use std::ffi::OsString;
 
-use beadroll_store::Workspace;
+use beadroll_store::{Actor, Workspace};
 use beadroll_sync::NetworkMode;
-use beadroll_test_support::Machine;
 use beadroll_test_support::store::configured_workspace;
+use beadroll_test_support::{Machine, Sandbox};
 
 use super::{
     ClaimNextArgs, CommentArgs, CommentsView, Context, ContextBundle, CreateArgs, Failure,
@@ -11,15 +11,20 @@ use super::{
     TransitionArgs, UpdateArgs, claim, comments, create, dep, history, import, info, show,
     transition, update,
 };
-use crate::testing::{actor, tracker, workspace};
+use crate::testing::{actor, args, tracker, workspace};
 
 fn issue(machine: &Machine, title: &str) -> OsString {
-    let made = machine.bead(["create", title]).expect("an issue");
-    OsString::from(made["id"].as_str().expect("a key"))
+    machine.create(title).into()
 }
 
-fn words(words: &[&str]) -> Vec<OsString> {
-    words.iter().map(OsString::from).collect()
+fn claim_each(machine: &Machine, keys: &[&OsString]) {
+    for key in keys {
+        machine.bead(["claim", key.to_str().expect("a key")]);
+    }
+}
+
+fn session(sandbox: &Sandbox, machine: &Machine, vars: &[(&str, &str)]) -> (Workspace, Actor) {
+    (workspace(machine, sandbox.origin(), vars), actor(machine))
 }
 
 fn transit(
@@ -48,8 +53,7 @@ fn holds(outcome: Result<Reply, Failure>) -> bool {
 fn a_write_hands_the_command_line_its_transaction_to_keep() {
     let (sandbox, machine) = tracker();
     let (one, two) = (issue(&machine, "one"), issue(&machine, "two"));
-    let ws = workspace(&machine, sandbox.origin(), &[]);
-    let actor = actor(&machine);
+    let (ws, actor) = session(&sandbox, &machine, &[]);
     let ctx = Context::new(&ws, &actor, super::OutputMode::Human);
     let made = create(
         &ctx,
@@ -60,7 +64,7 @@ fn a_write_hands_the_command_line_its_transaction_to_keep() {
     );
     assert!(holds(made), "create");
     let said = CommentArgs {
-        words: [words(&["add"]), vec![one.clone()], words(&["said"])].concat(),
+        words: [args(&["add"]), vec![one.clone()], args(&["said"])].concat(),
         message: None,
         file: None,
         author: None,
@@ -68,7 +72,7 @@ fn a_write_hands_the_command_line_its_transaction_to_keep() {
     };
     assert!(holds(comments(&ctx, &said)), "comments add");
     for action in ["add", "remove"] {
-        let edge = [words(&[action]), vec![one.clone(), two.clone()]].concat();
+        let edge = [args(&[action]), vec![one.clone(), two.clone()]].concat();
         assert!(
             holds(dep(
                 &ctx,
@@ -111,8 +115,7 @@ fn a_write_hands_the_command_line_its_transaction_to_keep() {
 fn a_write_that_publishes_or_fails_hands_over_nothing() {
     let (sandbox, machine) = tracker();
     let key = issue(&machine, "claimed");
-    let ws = workspace(&machine, sandbox.origin(), &[]);
-    let actor = actor(&machine);
+    let (ws, actor) = session(&sandbox, &machine, &[]);
     let ctx = Context::new(&ws, &actor, super::OutputMode::Human);
     let taking = ClaimNextArgs {
         ownership: OwnershipArgs {
@@ -136,7 +139,7 @@ fn a_write_that_publishes_or_fails_hands_over_nothing() {
     );
     assert!(!ws.wrote(), "the close was published");
     let unknown = CommentArgs {
-        words: words(&["add", "ex-nothing", "said"]),
+        words: args(&["add", "ex-nothing", "said"]),
         message: None,
         file: None,
         author: None,
@@ -192,11 +195,8 @@ fn a_write_with_nowhere_to_publish_itself_reads_no_state_after_it() {
     machine.bead(["claim", parent.to_str().expect("a key"), "--offline"]);
     let [claimed, updated, plain, other] =
         ["claimed", "updated", "plain", "other"].map(|title| issue(&machine, title));
-    for key in [&claimed, &updated] {
-        machine.bead(["claim", key.to_str().expect("a key")]);
-    }
-    let ws = workspace(&machine, sandbox.origin(), &COUNT_READS);
-    let actor = actor(&machine);
+    claim_each(&machine, &[&claimed, &updated]);
+    let (ws, actor) = session(&sandbox, &machine, &COUNT_READS);
     let ctx = Context::new(&ws, &actor, super::OutputMode::Human);
     let offline = |title: &str, parent: Option<&OsString>| {
         let fields = super::ContentArgs {
@@ -264,11 +264,8 @@ fn an_offline_claimed_close_or_delete_reads_no_state_after_it() {
     let (sandbox, machine) = tracker();
     let [claimed_close, claimed_delete] =
         ["claimed-close", "claimed-delete"].map(|title| issue(&machine, title));
-    for key in [&claimed_close, &claimed_delete] {
-        machine.bead(["claim", key.to_str().expect("a key")]);
-    }
-    let ws = workspace(&machine, sandbox.origin(), &COUNT_READS);
-    let actor = actor(&machine);
+    claim_each(&machine, &[&claimed_close, &claimed_delete]);
+    let (ws, actor) = session(&sandbox, &machine, &COUNT_READS);
     let ctx = Context::new(&ws, &actor, super::OutputMode::Human);
     for (op, key) in [
         (Transition::Close, claimed_close),
@@ -286,9 +283,8 @@ fn an_offline_claimed_close_or_delete_reads_no_state_after_it() {
 #[test]
 fn info_log_and_machines_hand_over_their_state_and_info_tolerates_bad_meta() {
     let (sandbox, machine) = tracker();
-    let _one = issue(&machine, "one");
-    let ws = workspace(&machine, sandbox.origin(), &[]);
-    let actor = actor(&machine);
+    machine.create("one");
+    let (ws, actor) = session(&sandbox, &machine, &[]);
     let ctx = Context::new(&ws, &actor, super::OutputMode::Human);
     assert!(holds(info::info(&ctx)), "info");
     let log_args = LogArgs {
@@ -316,10 +312,7 @@ fn info_log_and_machines_hand_over_their_state_and_info_tolerates_bad_meta() {
 #[test]
 fn batch_show_fails_fast_without_hydrating_and_preserves_duplicates() {
     let (sandbox, machine) = tracker();
-    let made = machine
-        .bead(["create", "Stored", "-d", "body in texts file"])
-        .expect("an issue");
-    let valid = OsString::from(made["id"].as_str().expect("a key"));
+    let valid = OsString::from(machine.create_with("Stored", &["-d", "body in texts file"]));
     machine.bead(["close", valid.to_str().expect("a key"), "-r", "done"]);
 
     let counted = [(
