@@ -3,60 +3,36 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use beadroll_test_support::{
-    Gate, Json, Machine, ProcessGroup, Run, Sandbox, code, json_member, parse_json, segments_in,
+    Gate, Json, Machine, ProcessGroup, Run, Sandbox, json_member, parse_json,
 };
 
-use crate::fixtures::pending_attempts as pending;
+use crate::fixtures::{
+    events, own_segments, pause_at, pending_attempts as pending, reject_claim, resume_json,
+};
 
 mod damaged;
 
 type Make = fn(&Sandbox, &str) -> Machine;
 
 fn set_up(sandbox: &Sandbox, make: Make) -> (Machine, String) {
-    let a = make(sandbox, "storage-a");
-    a.bead(["init", "--prefix", "ex"]);
-    let created = a.bead(["create", "storage survivor"]).expect("the issue");
-    let key = created["id"].as_str().expect("the issue's id").to_owned();
+    let a = make(sandbox, "storage-a").initialized("ex");
+    let key = a.create("storage survivor");
     (a, key)
 }
 
 fn two(sandbox: &Sandbox, a: &Machine, make: Make) -> Machine {
     a.bead(["sync"]);
-    let b = make(sandbox, "storage-b");
-    b.bead(["sync"]);
-    b
-}
-
-fn segments(machine: &Machine) -> Vec<PathBuf> {
-    let folder = machine.store().join("events").join(machine.id());
-    segments_in(&folder)
+    make(sandbox, "storage-b").synced()
 }
 
 fn journal(machine: &Machine) -> BTreeMap<PathBuf, Vec<u8>> {
-    segments(machine)
+    own_segments(machine)
         .into_iter()
         .map(|path| {
             let bytes = std::fs::read(&path).expect("a segment");
             (path, bytes)
         })
         .collect()
-}
-
-fn events(path: &Path) -> Vec<Json> {
-    let text = std::fs::read_to_string(path).expect("an attempt file");
-    let lines = text.lines().map(|line| parse_json(line).expect("an event"));
-    lines.collect()
-}
-
-fn claim(machine: &Machine, key: &str) -> Json {
-    let claimed = machine.bead(["claim", key]).expect("the claimed issue");
-    json_member(&claimed[0], "claim").clone()
-}
-
-fn shown(run: &Run) -> Json {
-    let printed = parse_json(&run.stdout)
-        .unwrap_or_else(|error| panic!("bead printed no JSON ({error}): {}", run.stdout));
-    printed[0].clone()
 }
 
 fn identity_temporaries(home: &Path) -> Vec<PathBuf> {
@@ -88,12 +64,8 @@ fn refused_claiming_update_leaves_the_journal_untouched_under_a_reader() {
         "refused",
         "--json",
     ];
-    let claiming = a
-        .cmd(update)
-        .env("BEAD_ROTATE_BYTES", "1")
-        .env("BEAD_FAILPOINTS", publish.at("publish.before"));
-    let mut claimer = claiming.spawn(ProcessGroup::Own);
-    claimer.wait_for(&publish.ready(), Duration::from_secs(10));
+    let claiming = a.cmd(update).env("BEAD_ROTATE_BYTES", "1");
+    let claimer = pause_at(claiming, &publish, "publish.before");
     let attempts = pending(&a);
     assert_eq!(attempts.len(), 1, "the attempt is one file");
     let ops: Vec<Json> = events(&attempts[0])
@@ -106,27 +78,19 @@ fn refused_claiming_update_leaves_the_journal_untouched_under_a_reader() {
         "claim, set and label_add form one attempt"
     );
     assert_eq!(journal(&a), journal_before);
-    let pausing = read.at("journal.after-enumerate@always");
-    let reading = a.cmd(["show", &key, "--json"]);
-    let mut reader = reading
-        .env("BEAD_FAILPOINTS", pausing)
-        .spawn(ProcessGroup::Own);
-    reader.wait_for(&read.ready(), Duration::from_secs(10));
-    let accepted = claim(&b, &key);
-    publish.open();
-    let claimed = claimer.communicate(Duration::from_secs(15));
-    assert_eq!(claimed.returncode(), 1, "{}", claimed.stderr);
-    assert_eq!(code(&claimed), "ALREADY_CLAIMED");
+    let reader = pause_at(
+        a.cmd(["show", &key, "--json"]),
+        &read,
+        "journal.after-enumerate@always",
+    );
+    let accepted = reject_claim(claimer, &publish, &b, &key);
     assert_eq!(
         pending(&a),
         Vec::<PathBuf>::new(),
         "a refused attempt leaves nothing behind"
     );
     assert_eq!(journal(&a), journal_before);
-    read.open();
-    let read_out = reader.communicate(Duration::from_secs(10));
-    assert_eq!(read_out.returncode(), 0, "{}", read_out.stderr);
-    let shown = shown(&read_out);
+    let shown = &resume_json(reader, &read)[0];
     assert_eq!(shown["title"].as_str(), Some("storage survivor"));
     let labels = shown.get("labels").and_then(Json::as_array);
     let labels = labels.unwrap_or_default();
@@ -148,36 +112,24 @@ fn reader_never_confirms_a_claim_whose_push_was_rejected() {
     let b = two(&sandbox, &a, crate::rust_only);
     let (publish, read) = (Gate::new(&sandbox, "claim"), Gate::new(&sandbox, "view"));
     let claiming = a.cmd(["claim", &key, "--json"]);
-    let mut claimer = claiming
-        .env("BEAD_FAILPOINTS", publish.at("publish.before"))
-        .spawn(ProcessGroup::Own);
-    claimer.wait_for(&publish.ready(), Duration::from_secs(10));
+    let claimer = pause_at(claiming, &publish, "publish.before");
     let attempt = pending(&a).into_iter().next();
     let attempt = attempt.expect("the claim's pending attempt");
     let failed_id = json_member(&events(&attempt)[0], "id").clone();
-    let pausing = read.at("view.before-load-pending@always");
-    let reading = a.cmd(["show", &key, "--json"]);
-    let mut reader = reading
-        .env("BEAD_FAILPOINTS", pausing)
-        .spawn(ProcessGroup::Own);
-    reader.wait_for(&read.ready(), Duration::from_secs(10));
-    let accepted = claim(&b, &key);
-    publish.open();
-    let claimed = claimer.communicate(Duration::from_secs(15));
-    assert_eq!(claimed.returncode(), 1, "{}", claimed.stderr);
-    assert_eq!(code(&claimed), "ALREADY_CLAIMED");
+    let reader = pause_at(
+        a.cmd(["show", &key, "--json"]),
+        &read,
+        "view.before-load-pending@always",
+    );
+    let accepted = reject_claim(claimer, &publish, &b, &key);
     assert_eq!(pending(&a), Vec::<PathBuf>::new());
     assert_ne!(json_member(&accepted, "id"), &failed_id);
-    read.open();
-    let read_out = reader.communicate(Duration::from_secs(10));
-    assert_eq!(read_out.returncode(), 0, "{}", read_out.stderr);
-    let shown = shown(&read_out);
+    let shown = &resume_json(reader, &read)[0];
     let shown_id = shown.get("claim").and_then(|claim| claim.get("id"));
     assert_ne!(
         shown_id,
         Some(&failed_id),
-        "reader promoted an online-rejected claim to a confirmed owner: {}",
-        read_out.stdout
+        "reader promoted an online-rejected claim to a confirmed owner: {shown:?}"
     );
 }
 
@@ -191,10 +143,7 @@ fn machine_identity_first_use_is_atomic_across_workspaces() {
         let init = fresh.cmd(["init", "--offline", "--json"]);
         init.env("BEAD_WORKSPACE", workspace)
     };
-    let pausing =
-        init("identity-one").env("BEAD_FAILPOINTS", gate.at("identity.before-link@always"));
-    let mut first = pausing.spawn(ProcessGroup::Own);
-    first.wait_for(&gate.ready(), Duration::from_secs(10));
+    let mut first = pause_at(init("identity-one"), &gate, "identity.before-link@always");
     let mut second = init("identity-two").spawn(ProcessGroup::Own);
     let second_done = second.within(Duration::from_secs(2));
     gate.open();
@@ -240,9 +189,7 @@ fn machine_identity_can_recover_from_first_use_crash() {
         let init = fresh.cmd(["init", "--offline", "--json"]);
         init.env("BEAD_WORKSPACE", "identity-crash")
     };
-    let pausing = init().env("BEAD_FAILPOINTS", gate.at("identity.before-link@always"));
-    let mut process = pausing.spawn(ProcessGroup::Own);
-    process.wait_for(&gate.ready(), Duration::from_secs(10));
+    let mut process = pause_at(init(), &gate, "identity.before-link@always");
     process.kill().expect("its process group");
     let killed = process.communicate(Duration::from_secs(10));
     assert_eq!(killed.returncode(), -9, "{}", killed.stderr);

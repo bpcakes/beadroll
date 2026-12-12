@@ -1,4 +1,6 @@
-use beadroll_test_support::{Json, Machine, segments_in};
+use beadroll_test_support::{Json, Machine};
+
+use crate::fixtures::first_own_segment;
 
 fn problems(machine: &Machine) -> Vec<Json> {
     let info = machine.bead(["info"]).expect("bead info prints a record");
@@ -15,13 +17,7 @@ fn unreadable_line_stays_reported_when_a_duplicate_forces_a_rebuild() {
     let a = Machine::new(&sandbox, "a");
     a.bead(["init", "--prefix", "lr"]);
     a.bead(["create", "one"]);
-    let info = a.bead(["info"]).expect("bead info prints a record");
-    let own = info.get("machine").expect("info's machine");
-    let own = own.as_str().expect("a machine id");
-    let segment = segments_in(&a.store().join("events").join(own))
-        .into_iter()
-        .next()
-        .expect("a segment of the machine's own journal");
+    let segment = first_own_segment(&a);
     let text = std::fs::read_to_string(&segment).unwrap();
     let first_event = text.lines().next().expect("an event");
     let foreign = a.store().join("events/fffffff0/000001.jsonl");

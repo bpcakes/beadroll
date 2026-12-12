@@ -8,7 +8,8 @@ use beadroll_test_support::{
     Gate, Json, Machine, ProcessGroup, UNPROFILED, parse_json, pool_map, segments, ulimit_block,
 };
 
-use super::{own_segment, setup, setup_with};
+use super::{last_own_segment, setup, setup_with};
+use crate::fixtures::events;
 
 const TORN: &[u8] = br#"{"v":1,"id":"interrupted"#;
 
@@ -21,16 +22,11 @@ fn size(path: &Path) -> u64 {
     std::fs::metadata(path).unwrap().len()
 }
 
-fn events(path: &Path) -> Vec<Json> {
-    let text = std::fs::read_to_string(path).unwrap();
-    text.lines().map(|line| parse_json(line).unwrap()).collect()
-}
-
 #[test]
 fn torn_tail_reader_ignores_only_unterminated_fragment() {
     let sandbox = crate::sandbox();
     let (a, key) = setup(&sandbox);
-    let segment = own_segment(&a);
+    let segment = last_own_segment(&a);
     append(&segment, TORN);
     assert_eq!(a.show(&key)["title"].as_str(), Some("Original issue"));
     assert_eq!(a.bead(["info"]).unwrap()["events"].as_i64(), Some(2));
@@ -40,7 +36,7 @@ fn torn_tail_reader_ignores_only_unterminated_fragment() {
 fn bug_torn_tail_followed_by_successful_append_must_stay_readable() {
     let sandbox = crate::sandbox();
     let (a, key) = setup(&sandbox);
-    let segment = own_segment(&a);
+    let segment = last_own_segment(&a);
     append(&segment, TORN);
     assert_eq!(a.show(&key)["title"].as_str(), Some("Original issue"));
     let created = a.run(["create", "Acknowledged after interruption", "--json"]);
@@ -59,7 +55,7 @@ fn bug_torn_tail_followed_by_successful_append_must_stay_readable() {
 fn bug_file_size_limit_partial_append_must_not_poison_next_write() {
     let sandbox = crate::sandbox();
     let (a, key) = setup(&sandbox);
-    let segment = own_segment(&a);
+    let segment = last_own_segment(&a);
     let block = ulimit_block(sandbox.root());
     let blocks = (size(&segment) + 100).div_ceil(block);
     let limit = blocks * block;
