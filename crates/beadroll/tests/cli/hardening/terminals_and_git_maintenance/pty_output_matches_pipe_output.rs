@@ -4,13 +4,14 @@ use std::fs::{File, OpenOptions};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use beadroll_test_support::{Drained, Machine, Run, drain, exited_within, shell_quoted};
 use rustix::process::{Pid, Signal, kill_process};
 
 use super::script;
+use crate::hardening::terminal;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ColorMode {
@@ -144,38 +145,24 @@ fn raw(c: char) -> bool {
     )
 }
 
-struct CapturedOutput {
-    status: ExitStatus,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
-}
-
-fn piped(machine: &Machine, args: &[String], env: &BTreeMap<OsString, OsString>) -> CapturedOutput {
-    let mut child = Command::new(machine.executable())
+fn bead(machine: &Machine, args: &[String], env: &BTreeMap<OsString, OsString>) -> Command {
+    let mut command = Command::new(machine.executable());
+    command
         .args(args)
         .current_dir(machine.checkout())
         .env_clear()
-        .envs(env)
+        .envs(env);
+    command
+}
+
+fn piped(machine: &Machine, args: &[String], env: &BTreeMap<OsString, OsString>) -> Output {
+    let mut command = bead(machine, args, env);
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("bead starts");
-    let stdout = drain(child.stdout.take().expect("bead's output"));
-    let stderr = drain(child.stderr.take().expect("bead's errors"));
-    let Some(status) = exited_within(&mut child, Duration::from_secs(60)) else {
-        let _ = child.kill();
-        let _ = child.wait();
-        panic!("bead {args:?} did not end within 60 s");
-    };
+        .stderr(Stdio::piped());
     let limit = Duration::from_secs(60);
-    let stdout = stdout.recv_timeout(limit).expect("bead's output ends");
-    let stderr = stderr.recv_timeout(limit).expect("bead's errors end");
-    CapturedOutput {
-        status,
-        stdout,
-        stderr,
-    }
+    terminal::capture(command, limit, limit)
 }
 
 fn on_terminals(
@@ -183,27 +170,19 @@ fn on_terminals(
     args: &[String],
     env: &BTreeMap<OsString, OsString>,
     ready: &[PathBuf; 2],
-) -> CapturedOutput {
+) -> Output {
     let out_terminal = Terminal::open(&ready[0]);
     let err_terminal = Terminal::open(&ready[1]);
     let out_slave = out_terminal.slave();
-    let mut command = Command::new(machine.executable());
+    let mut command = bead(machine, args, env);
     command
-        .args(args)
-        .current_dir(machine.checkout())
-        .env_clear()
-        .envs(env)
         .stdin(out_slave.try_clone().expect("the slave again"))
         .stdout(out_slave)
         .stderr(err_terminal.slave());
     let mut child = command.spawn().expect("bead starts");
     drop(command);
-    let Some(status) = exited_within(&mut child, Duration::from_secs(60)) else {
-        let _ = child.kill();
-        let _ = child.wait();
-        panic!("bead {args:?} did not end within 60 s on a terminal");
-    };
-    CapturedOutput {
+    let status = terminal::wait(&mut child, Duration::from_secs(60));
+    Output {
         status,
         stdout: out_terminal.close(),
         stderr: err_terminal.close(),
@@ -279,7 +258,7 @@ fn pty_output_matches_pipe_output_and_escapes_hostile_text() {
     }
 }
 
-fn assert_same_output(label: &str, pipe: CapturedOutput, tty: CapturedOutput) {
+fn assert_same_output(label: &str, pipe: Output, tty: Output) {
     let (out, err) = (uncoloured(&tty.stdout), uncoloured(&tty.stderr));
     let shown = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     assert_eq!(returncode(tty.status), returncode(pipe.status), "{label}");

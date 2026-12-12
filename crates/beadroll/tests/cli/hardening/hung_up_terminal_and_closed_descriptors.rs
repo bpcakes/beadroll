@@ -1,28 +1,15 @@
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::Write as _;
-use std::os::unix::ffi::OsStrExt as _;
-use std::os::unix::fs::OpenOptionsExt as _;
-use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use beadroll_test_support::{Drained, Machine, Run, Sandbox, drain, exited_within};
-use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+use beadroll_test_support::{Machine, Run, Sandbox, tail};
 
+use super::terminal;
 use crate::fixtures::titles;
 
 fn hung_up_terminal() -> File {
-    let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).expect("a pseudo-terminal");
-    grantpt(&master).expect("grantpt");
-    unlockpt(&master).expect("unlockpt");
-    let name = ptsname(&master, Vec::new()).expect("the terminal's name");
-    let name = Path::new(std::ffi::OsStr::from_bytes(name.as_bytes())).to_path_buf();
-    let terminal = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .custom_flags(libc::O_NOCTTY)
-        .open(&name)
-        .unwrap_or_else(|error| panic!("cannot open the terminal {}: {error}", name.display()));
+    let (master, terminal, name) = terminal::open();
     drop(master);
     let error = (&terminal).write_all(b"x");
     let error = error.expect_err("a write to a hung-up terminal fails");
@@ -37,35 +24,20 @@ fn hung_up_terminal() -> File {
 
 fn noise(proc: &Run) -> String {
     let stderr = &proc.stderr;
-    let from_end = stderr.char_indices().rev().nth(299);
-    let start = from_end.map_or(0, |(at, _)| at);
     format!(
         "exit {}, stderr ends: {:?}",
         proc.returncode(),
-        &stderr[start..]
+        tail(stderr, 300)
     )
 }
 
-fn decoded(reader: Option<Drained>) -> String {
-    let bytes = reader.map(|read| read.recv().expect("a reader"));
-    let bytes = bytes.unwrap_or_default();
-    String::from_utf8_lossy(&bytes).into_owned()
-}
-
 fn run_within(mut command: Command, limit: Duration) -> Run {
-    let mut child = command.stdin(Stdio::null()).spawn().expect("bead starts");
-    let stdout = child.stdout.take().map(drain);
-    let stderr = child.stderr.take().map(drain);
-    let late = exited_within(&mut child, limit).is_none();
-    if late {
-        let _ = child.kill();
-    }
-    let status = child.wait().expect("bead's status");
-    assert!(!late, "{command:?} ran longer than {limit:?}");
+    command.stdin(Stdio::null());
+    let output = terminal::capture(command, limit, limit);
     Run {
-        status,
-        stdout: decoded(stdout),
-        stderr: decoded(stderr),
+        status: output.status,
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
     }
 }
 

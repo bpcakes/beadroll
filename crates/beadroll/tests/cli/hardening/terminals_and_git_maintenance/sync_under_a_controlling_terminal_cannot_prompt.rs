@@ -1,10 +1,10 @@
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use beadroll_test_support::{Machine, drain, executable, exited_within, shell_quoted};
+use beadroll_test_support::{Machine, drain, executable, shell_quoted};
 
 use super::script;
-use crate::hardening::contains_bytes;
+use crate::hardening::{contains_bytes, terminal};
 
 #[test]
 fn sync_under_a_controlling_terminal_cannot_prompt() {
@@ -42,11 +42,7 @@ fn sync_under_a_controlling_terminal_cannot_prompt() {
     let input = child.stdin.take();
     let output = drain(child.stdout.take().expect("the terminal's output"));
     let errors = drain(child.stderr.take().expect("script's errors"));
-    let Some(status) = exited_within(&mut child, Duration::from_secs(80)) else {
-        let _ = child.kill();
-        let _ = child.wait();
-        panic!("bead sync hung on a transport that wants the terminal");
-    };
+    let status = terminal::wait(&mut child, Duration::from_secs(80));
     let out = output
         .recv_timeout(Duration::from_secs(40))
         .expect("the terminal's output ends");
