@@ -204,11 +204,7 @@ fn symlinked_canonical_segment_is_rejected_before_tail_repair_or_publish() {
             br#"{"external":"secret"}"#
         );
     }
-    let torn_files: Vec<_> = std::fs::read_dir(&machine_dir)
-        .unwrap()
-        .filter_map(Result::ok)
-        .filter(|entry| entry.file_name().to_string_lossy().contains(".torn-"))
-        .collect();
+    let torn_files = crate::fixtures::side_files(&seg_link, ".torn-");
     assert!(torn_files.is_empty(), "{torn_files:?}");
     assert_eq!(sandbox.journal_tip(), tip_before);
 }

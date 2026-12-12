@@ -30,19 +30,6 @@ fn under<'m>(invocation: Invocation<'m>, locale: &str) -> Invocation<'m> {
     invocation.env("LC_ALL", locale).env("LANG", locale)
 }
 
-fn coordination_refs(sandbox: &Sandbox) -> Vec<String> {
-    let listed = beadroll_test_support::git_command()
-        .args(["for-each-ref", "--format=%(refname)", "refs/beads"])
-        .current_dir(sandbox.origin())
-        .stdin(Stdio::null())
-        .output()
-        .expect("git starts");
-    let said = String::from_utf8_lossy(&listed.stderr);
-    assert!(listed.status.success(), "git for-each-ref: {said}");
-    let refs = String::from_utf8_lossy(&listed.stdout);
-    refs.split_whitespace().map(str::to_owned).collect()
-}
-
 struct Setup {
     a: Machine,
     b: Machine,
@@ -80,17 +67,7 @@ fn reads_a_valid_utf8_config(wanted: &str) {
 #[test]
 #[ignore = "needs locales and git's translations: nextest's locales profile runs it"]
 fn latin1_session_resolves_the_committed_ref() {
-    let latin1 = installed("en_US.ISO8859-1");
-    let sandbox = crate::sandbox();
-    let Setup { b, .. } = set_up(&sandbox);
-    let info = under(b.cmd(["info", "--json"]), &latin1).run();
-    assert_eq!(info.returncode(), 0, "{}", info.stderr);
-    let info = parse_json(&info.stdout).unwrap();
-    assert_eq!(
-        info["ref"].as_str(),
-        Some(REF),
-        "the committed ref was decoded in the locale's encoding"
-    );
+    reads_a_valid_utf8_config("en_US.ISO8859-1");
 }
 
 #[test]
@@ -103,7 +80,8 @@ fn latin1_claim_excludes_a_utf8_claim() {
     let first = under(claim, &latin1).run();
     assert_eq!(first.returncode(), 0, "{}", first.stderr);
     let second = a.cmd(["claim", &key, "--json"]).thread("a-agent").run();
-    let refs = coordination_refs(&sandbox);
+    let refs = crate::fixtures::coordination_refs(sandbox.origin());
+    let refs: Vec<_> = refs.lines().collect();
     assert_eq!(
         code(&second),
         "ALREADY_CLAIMED",

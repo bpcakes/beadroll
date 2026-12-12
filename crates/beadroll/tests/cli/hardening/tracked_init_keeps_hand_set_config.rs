@@ -1,9 +1,7 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use beadroll_core::json::{Format, Object, write};
-use beadroll_test_support::{
-    Json, Machine, Run, git, json, json_line, parse_json, path_text, segments,
-};
+use beadroll_test_support::{Json, Machine, Run, git, json, json_line, parse_json, path_text};
 
 fn outcome(run: &Run) -> String {
     if run.returncode() != 0 {
@@ -30,40 +28,37 @@ fn read_object(path: &Path) -> Object {
     }
 }
 
-fn write_indented(path: &Path, config: Object) {
-    let written = write(&Json::from(config), Format::INDENTED).expect("a config");
-    std::fs::write(path, written + "\n").unwrap();
-}
-
-fn update(config: &mut Object, members: Json) {
+fn init_with(machine: &Machine, options: &[&str], members: Json) -> PathBuf {
+    machine.bead(
+        ["init", "--prefix", "ex", "--tracked"]
+            .iter()
+            .chain(options),
+    );
+    let path = machine.checkout().join(".beadroll.json");
+    let mut config = read_object(&path);
     let Json::Object(members) = members else {
         panic!("{members:?} is not an object");
     };
     config.extend(*members);
+    let written = write(&Json::from(config), Format::INDENTED).expect("a config");
+    std::fs::write(&path, written + "\n").unwrap();
+    path
 }
 
 #[test]
 fn reinit_keeps_where_false_ref_and_unknown_keys() {
     let sandbox = crate::sandbox();
     let m = Machine::new(&sandbox, "reinit");
-    let made = m.run(["init", "--prefix", "ex", "--tracked", "--json"]);
-    assert_eq!(made.returncode(), 0, "{}", made.stderr);
-    let config_path = m.checkout().join(".beadroll.json");
-    let mut config = read_object(&config_path);
-    update(
-        &mut config,
+    let config_path = init_with(
+        &m,
+        &[],
         json!({"where": false, "ref": "refs/beads/team", "later_key": 1}),
     );
-    write_indented(&config_path, config);
     let other = sandbox.bare("other.git");
-    let again = m.run(["init", "--tracked", "--remote", path_text(&other), "--json"]);
-    assert_eq!(again.returncode(), 0, "{}", again.stderr);
+    m.bead(["init", "--tracked", "--remote", path_text(&other)]);
     m.bead(["create", "after re-init"]);
     let rewritten = read_object(&config_path);
-    let segment = segments(&m.store()).pop().expect("a journal segment");
-    let read = std::fs::read_to_string(&segment).unwrap();
-    let line = read.lines().last().expect("an event in the segment");
-    let last = parse_json(line).unwrap_or_else(|error| panic!("{error}: {line}"));
+    let last = crate::fixtures::last_event(&m);
     let last = last.as_object().expect("an event");
     assert_eq!(
         rewritten.get("remote"),
@@ -94,27 +89,13 @@ fn reinit_does_not_move_the_checkout_to_another_ref() {
     let a = Machine::new(&sandbox, "reinit-a");
     let b = Machine::new(&sandbox, "reinit-b");
     let origin = path_text(sandbox.origin());
-    let made = a.run([
-        "init",
-        "--prefix",
-        "ex",
-        "--tracked",
-        "--remote",
-        origin,
-        "--json",
-    ]);
-    assert_eq!(made.returncode(), 0, "{}", made.stderr);
-    let config_path = a.checkout().join(".beadroll.json");
-    let mut config = read_object(&config_path);
-    config.insert("ref".into(), Json::from("refs/beads/team"));
-    write_indented(&config_path, config);
+    init_with(&a, &["--remote", origin], json!({"ref": "refs/beads/team"}));
     crate::fixtures::commit_tracked_file(&a, "tracker");
     git(["pull", "-q", "origin", "main"], Some(b.checkout()));
     let key = a.create("shared work");
     a.bead(["sync"]);
     b.bead(["sync"]);
-    let again = a.run(["init", "--tracked", "--remote", origin, "--json"]);
-    assert_eq!(again.returncode(), 0, "{}", again.stderr);
+    a.bead(["init", "--tracked", "--remote", origin]);
     let claims: Vec<_> = [&a, &b]
         .into_iter()
         .map(|m| {
@@ -143,17 +124,12 @@ fn reinit_does_not_move_the_checkout_to_another_ref() {
 fn reinit_does_not_write_back_a_hand_set_password() {
     let sandbox = crate::sandbox();
     let m = Machine::new(&sandbox, "reinit-pw");
-    let made = m.run(["init", "--prefix", "ex", "--tracked", "--json"]);
-    assert_eq!(made.returncode(), 0, "{}", made.stderr);
-    let config_path = m.checkout().join(".beadroll.json");
-    let mut config = read_object(&config_path);
-    update(
-        &mut config,
+    let config_path = init_with(
+        &m,
+        &[],
         json!({"remote": "https://alice:supersecret@example.invalid/x.git", "where": false}),
     );
-    write_indented(&config_path, config);
-    let again = m.run(["init", "--tracked", "--json"]);
-    assert_eq!(again.returncode(), 0, "{}", again.stderr);
+    m.bead(["init", "--tracked"]);
     let rewritten = Json::from(read_object(&config_path));
     let dumped = json_line(&rewritten);
     assert!(!dumped.contains("supersecret"), "{dumped}");

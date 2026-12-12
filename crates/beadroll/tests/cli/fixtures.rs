@@ -1,4 +1,5 @@
-use std::io::ErrorKind;
+use std::fs::OpenOptions;
+use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -48,6 +49,26 @@ pub(crate) fn last_own_segment(machine: &Machine) -> PathBuf {
     own_segments(machine)
         .pop()
         .expect("a segment of the machine's own journal")
+}
+
+#[track_caller]
+pub(crate) fn side_files(path: &Path, mark: &str) -> Vec<PathBuf> {
+    let dir = path.parent().expect("a journal folder");
+    std::fs::read_dir(dir)
+        .unwrap_or_else(|error| panic!("{}: {error}", dir.display()))
+        .map(|entry| entry.expect("a directory entry"))
+        .filter(|entry| entry.file_name().to_string_lossy().contains(mark))
+        .map(|entry| entry.path())
+        .collect()
+}
+
+#[track_caller]
+pub(crate) fn append_bytes(path: &Path, bytes: &[u8]) {
+    OpenOptions::new()
+        .append(true)
+        .open(path)
+        .and_then(|mut file| file.write_all(bytes))
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
 }
 
 pub(crate) fn events(path: &Path) -> Vec<Json> {
@@ -239,6 +260,13 @@ pub(crate) fn assert_fallback_ran(log: &Path, label: &str) -> String {
         "{label}: {reads}"
     );
     reads
+}
+
+pub(crate) fn coordination_refs(remote: &Path) -> String {
+    git(
+        ["for-each-ref", "--format=%(refname)", "refs/beads"],
+        Some(remote),
+    )
 }
 
 pub(crate) fn commit_tracked_file(machine: &Machine, message: &str) {

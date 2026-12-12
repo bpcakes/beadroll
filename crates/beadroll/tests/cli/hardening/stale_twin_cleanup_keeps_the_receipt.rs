@@ -1,6 +1,3 @@
-use std::fs::OpenOptions;
-use std::io::Write as _;
-
 use beadroll_store::glob_ending;
 
 #[test]
@@ -14,9 +11,7 @@ fn damaged_twin_of_an_accepted_release_keeps_its_receipt() {
     assert_eq!(glob_ending(&pending, ".command").len(), 1);
     let twin = glob_ending(&pending, ".json");
     let twin = twin.first().expect("the pending twin");
-    let mut file = OpenOptions::new().append(true).open(twin).unwrap();
-    file.write_all(b"\n").unwrap();
-    drop(file);
+    crate::fixtures::append_bytes(twin, b"\n");
     let retry = a.run(["release", &x, "--json"]);
     assert_eq!(
         retry.returncode(),

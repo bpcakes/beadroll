@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use beadroll_test_support::{
-    Gate, Json, Machine, ProcessGroup, Run, Sandbox, json_member, parse_json,
+    Gate, Json, Machine, ProcessGroup, PublishedPair, Run, Sandbox, json_member, parse_json,
 };
 
 use crate::fixtures::{
@@ -20,9 +20,19 @@ fn set_up(sandbox: &Sandbox, make: Make) -> (Machine, String) {
     (a, key)
 }
 
-fn two(sandbox: &Sandbox, a: &Machine, make: Make) -> Machine {
-    a.bead(["sync"]);
-    make(sandbox, "storage-b").synced()
+fn pair(make: Make) -> PublishedPair {
+    PublishedPair::with_machines(
+        crate::sandbox(),
+        ["storage-a", "storage-b"],
+        "storage survivor",
+        make,
+    )
+}
+
+fn pending_events(a: &Machine) -> Vec<Json> {
+    let attempts = pending(a);
+    assert_eq!(attempts.len(), 1, "the attempt is one file");
+    events(&attempts[0])
 }
 
 fn journal(machine: &Machine) -> BTreeMap<PathBuf, Vec<u8>> {
@@ -49,9 +59,7 @@ fn identity_temporaries(home: &Path) -> Vec<PathBuf> {
 
 #[test]
 fn refused_claiming_update_leaves_the_journal_untouched_under_a_reader() {
-    let sandbox = crate::sandbox();
-    let (a, key) = set_up(&sandbox, crate::rust_only);
-    let b = two(&sandbox, &a, crate::rust_only);
+    let PublishedPair { sandbox, a, b, key } = pair(crate::rust_only);
     let (publish, read) = (Gate::new(&sandbox, "publish"), Gate::new(&sandbox, "read"));
     let journal_before = journal(&a);
     let update = [
@@ -66,9 +74,7 @@ fn refused_claiming_update_leaves_the_journal_untouched_under_a_reader() {
     ];
     let claiming = a.cmd(update).env("BEAD_ROTATE_BYTES", "1");
     let claimer = pause_at(claiming, &publish, "publish.before");
-    let attempts = pending(&a);
-    assert_eq!(attempts.len(), 1, "the attempt is one file");
-    let ops: Vec<Json> = events(&attempts[0])
+    let ops: Vec<Json> = pending_events(&a)
         .iter()
         .map(|event| json_member(event, "op").clone())
         .collect();
@@ -107,15 +113,11 @@ fn refused_claiming_update_leaves_the_journal_untouched_under_a_reader() {
 
 #[test]
 fn reader_never_confirms_a_claim_whose_push_was_rejected() {
-    let sandbox = crate::sandbox();
-    let (a, key) = set_up(&sandbox, crate::rust_only);
-    let b = two(&sandbox, &a, crate::rust_only);
+    let PublishedPair { sandbox, a, b, key } = pair(crate::rust_only);
     let (publish, read) = (Gate::new(&sandbox, "claim"), Gate::new(&sandbox, "view"));
     let claiming = a.cmd(["claim", &key, "--json"]);
     let claimer = pause_at(claiming, &publish, "publish.before");
-    let attempt = pending(&a).into_iter().next();
-    let attempt = attempt.expect("the claim's pending attempt");
-    let failed_id = json_member(&events(&attempt)[0], "id").clone();
+    let failed_id = json_member(&pending_events(&a)[0], "id").clone();
     let reader = pause_at(
         a.cmd(["show", &key, "--json"]),
         &read,
