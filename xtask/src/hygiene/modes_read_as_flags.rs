@@ -1,12 +1,9 @@
-use regex_lite::Regex;
-
 fn parameters(signature: &str) -> Vec<(String, String)> {
-    let function = Regex::new(r"(?s)\bfn\s+\w+(?:<[^>]*>)?\s*\((.*?)\)\s*(?:->|\{|where|;)")
-        .expect("a valid pattern");
+    let function = regex!(r"(?s)\bfn\s+\w+(?:<[^>]*>)?\s*\((.*?)\)\s*(?:->|\{|where|;)");
     let Some(found) = function.captures(signature) else {
         return Vec::new();
     };
-    let parameter = Regex::new(r"^\s*(?:mut\s+)?(\w+)\s*:\s*(.+?)\s*$").expect("a valid pattern");
+    let parameter = regex!(r"^\s*(?:mut\s+)?(\w+)\s*:\s*(.+?)\s*$");
     let mut depth = 0usize;
     let mut parts = vec![String::new()];
     for c in found[1].chars() {
@@ -28,9 +25,7 @@ fn parameters(signature: &str) -> Vec<(String, String)> {
 }
 
 fn flags(name: &str, text: &str) -> Vec<String> {
-    let read_as_flag =
-        Regex::new(r"\b(?:when|unless|if)\s+`(\w+)`\s*(?:[,.;:)]|$|and\b|or\b|else\b)")
-            .expect("a valid pattern");
+    let read_as_flag = regex!(r"\b(?:when|unless|if)\s+`(\w+)`\s*(?:[,.;:)]|$|and\b|or\b|else\b)");
     let lines: Vec<&str> = text.lines().collect();
     let mut found = Vec::new();
     let mut at = 0;
@@ -65,14 +60,7 @@ fn flags(name: &str, text: &str) -> Vec<String> {
 
 #[test]
 fn no_doc_reads_a_mode_as_a_flag() {
-    let found: Vec<String> = (super::rust_sources().iter())
-        .flat_map(|(name, text)| flags(name, text))
-        .collect();
-    assert!(
-        found.is_empty(),
-        "say which value of the mode is meant:\n{}",
-        found.join("\n")
-    );
+    super::check_rust_sources("say which value of the mode is meant:", flags);
 }
 
 #[test]

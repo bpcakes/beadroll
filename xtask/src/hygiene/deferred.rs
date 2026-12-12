@@ -1,5 +1,3 @@
-use regex_lite::Regex;
-
 use super::scan::{TokenKind, code_only, scan};
 
 const SYNC_SRC: &str = "crates/beadroll-sync/src/";
@@ -15,8 +13,7 @@ fn is_checked(name: &str) -> bool {
 
 fn without_inline_test_modules(text: &str) -> String {
     let code = code_only(text);
-    let start =
-        Regex::new(r"#\[cfg\(test\)\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{").expect("regex");
+    let start = regex!(r"#\[cfg\(test\)\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{");
     let mut out = String::with_capacity(code.len());
     let mut cursor = 0;
     while let Some(found) = start.find(&code[cursor..]) {
@@ -63,28 +60,22 @@ fn direct_projection_reads(name: &str, text: &str) -> Vec<String> {
         return Vec::new();
     }
     let scanned = without_inline_test_modules(text);
-    let import = Regex::new(
+    let import = regex!(
         r"(?s)\buse\s+(?:::)?beadroll_store(?:\s+as\b|::[^;]*(?:\bprojection(?:_sourced)?\b|\*|\bself\s+as\b))",
-    )
-    .expect("regex");
-    let qualified = Regex::new(r"\bbeadroll_store::projection(?:_sourced)?\b").expect("regex");
-    let mut found = Vec::new();
-    let mut import_spans = Vec::new();
-    for matched in import.find_iter(&scanned) {
-        import_spans.push(matched.range());
-        let line = scanned[..matched.start()].matches('\n').count() + 1;
-        found.push(format!("{name}:{line}: {}", text[matched.range()].trim()));
-    }
-    for matched in qualified.find_iter(&scanned) {
-        if import_spans
+    );
+    let qualified = regex!(r"\bbeadroll_store::projection(?:_sourced)?\b");
+    let imports: Vec<_> = import.find_iter(&scanned).collect();
+    let direct = qualified.find_iter(&scanned).filter(|matched| {
+        !imports
             .iter()
-            .any(|span| span.start <= matched.start() && matched.end() <= span.end)
-        {
-            continue;
-        }
-        let line = scanned[..matched.start()].matches('\n').count() + 1;
-        found.push(format!("{name}:{line}: {}", text[matched.range()].trim()));
-    }
+            .any(|span| span.start() <= matched.start() && matched.end() <= span.end())
+    });
+    let mut found: Vec<_> = imports
+        .iter()
+        .copied()
+        .chain(direct)
+        .map(|matched| super::diagnostic(name, text, matched.start(), text[matched.range()].trim()))
+        .collect();
     found.sort();
     found.dedup();
     found
@@ -92,13 +83,9 @@ fn direct_projection_reads(name: &str, text: &str) -> Vec<String> {
 
 #[test]
 fn sync_loads_projections_only_through_deferred() {
-    let found: Vec<String> = (super::rust_sources().iter())
-        .flat_map(|(name, text)| direct_projection_reads(name, text))
-        .collect();
-    assert!(
-        found.is_empty(),
-        "load projections in beadroll-sync through tx::Deferred:\n{}",
-        found.join("\n")
+    super::check_rust_sources(
+        "load projections in beadroll-sync through tx::Deferred:",
+        direct_projection_reads,
     );
 }
 

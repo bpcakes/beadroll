@@ -1,5 +1,3 @@
-use regex_lite::Regex;
-
 use super::scan::code_only;
 
 const ACCEPTED: [(&str, &str); 2] = [
@@ -31,10 +29,10 @@ fn closing_bracket(bytes: &[u8], open: usize) -> usize {
 
 fn unaccepted(name: &str, text: &str) -> Vec<String> {
     let code = code_only(text);
-    let header = Regex::new(r"#\s*(!)?\s*\[").expect("a valid pattern");
-    let allow_call = Regex::new(r"\ballow\s*\(([^)]*)\)").expect("a valid pattern");
-    let expect_call = Regex::new(r"\bexpect\s*\(").expect("a valid pattern");
-    let cfg_attr = Regex::new(r"\bcfg_attr\s*\(").expect("a valid pattern");
+    let header = regex!(r"#\s*(!)?\s*\[");
+    let allow_call = regex!(r"\ballow\s*\(([^)]*)\)");
+    let expect_call = regex!(r"\bexpect\s*\(");
+    let cfg_attr = regex!(r"\bcfg_attr\s*\(");
 
     let mut found = Vec::new();
     let (mut cursor, mut root_end) = (0usize, 0usize);
@@ -70,7 +68,7 @@ fn unaccepted(name: &str, text: &str) -> Vec<String> {
             || (cfg_attr.is_match(body) && allow_call.is_match(body))
             || bad_allow
         {
-            let line = code[..start].matches('\n').count() + 1;
+            let line = super::line_number(&code, start);
             found.push(format!("{name}:{line}"));
         }
         cursor = (close + 1).min(code.len());
@@ -80,14 +78,7 @@ fn unaccepted(name: &str, text: &str) -> Vec<String> {
 
 #[test]
 fn exemptions_sit_at_a_crate_or_module_root() {
-    let found: Vec<String> = (super::rust_sources().iter())
-        .flat_map(|(name, text)| unaccepted(name, text))
-        .collect();
-    assert!(
-        found.is_empty(),
-        "item-level exemptions:\n{}",
-        found.join("\n")
-    );
+    super::check_rust_sources("item-level exemptions:", unaccepted);
 }
 
 #[test]

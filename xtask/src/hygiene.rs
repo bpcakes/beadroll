@@ -1,5 +1,13 @@
 use std::path::Path;
 
+macro_rules! regex {
+    ($pattern:expr $(,)?) => {{
+        static RE: std::sync::LazyLock<regex_lite::Regex> =
+            std::sync::LazyLock::new(|| regex_lite::Regex::new($pattern).expect("a valid pattern"));
+        &*RE
+    }};
+}
+
 mod catch_alls;
 mod deferred;
 mod file_lengths;
@@ -46,6 +54,22 @@ pub(crate) fn sources(pathspecs: &[&str], expected: &str) -> Vec<(String, String
 
 pub(crate) fn rust_sources() -> Vec<(String, String)> {
     sources(&["*.rs"], "xtask/src/hygiene.rs")
+}
+
+fn check_rust_sources(message: &str, check: impl Fn(&str, &str) -> Vec<String>) {
+    let found: Vec<_> = rust_sources()
+        .iter()
+        .flat_map(|(name, text)| check(name, text))
+        .collect();
+    assert!(found.is_empty(), "{message}\n{}", found.join("\n"));
+}
+
+fn line_number(text: &str, at: usize) -> usize {
+    text[..at].matches('\n').count() + 1
+}
+
+fn diagnostic(name: &str, text: &str, at: usize, detail: &str) -> String {
+    format!("{name}:{}: {detail}", line_number(text, at))
 }
 
 pub(crate) fn read_utf8_files<'n>(

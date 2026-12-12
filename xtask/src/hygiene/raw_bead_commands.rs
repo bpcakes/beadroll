@@ -1,38 +1,30 @@
-use regex_lite::Regex;
-
 const COMMANDS_TESTS: &str = "crates/beadroll/tests/cli/commands/";
 
 fn raw_bead_commands(name: &str, text: &str) -> Vec<String> {
     if !name.starts_with(COMMANDS_TESTS) {
         return Vec::new();
     }
-    let pattern = Regex::new(
+    let pattern = regex!(
         r#"(?s)\bCommand::new\(\s*(?:[^();]*\.(?:bead|executable)\(\s*\)|(?:[a-z_][a-z0-9_]*::)*built_bead\(\s*\)|env!\(\s*"CARGO_BIN_EXE_bead"\s*\))"#,
-    )
-    .expect("a valid pattern");
+    );
     pattern
         .find_iter(text)
         .map(|found| {
-            let line = text[..found.start()].matches('\n').count() + 1;
             let summary: String = found
                 .as_str()
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" ");
-            format!("{name}:{line}: {summary}")
+            super::diagnostic(name, text, found.start(), &summary)
         })
         .collect()
 }
 
 #[test]
 fn cli_command_tests_use_sandbox_or_machine_cmd_instead_of_raw_command() {
-    let found: Vec<String> = (super::rust_sources().iter())
-        .flat_map(|(name, text)| raw_bead_commands(name, text))
-        .collect();
-    assert!(
-        found.is_empty(),
-        "use Sandbox::cmd or Machine::cmd instead of raw Command::new for bead:\n{}",
-        found.join("\n")
+    super::check_rust_sources(
+        "use Sandbox::cmd or Machine::cmd instead of raw Command::new for bead:",
+        raw_bead_commands,
     );
 }
 
