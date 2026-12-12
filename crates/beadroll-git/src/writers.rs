@@ -3,8 +3,7 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
 use crate::Oid;
-use crate::runner::Env;
-use crate::session::{BrokenSession, Process, Session};
+use crate::session::{BrokenSession, Process, git_client};
 
 const PATHS_AT_A_TIME: usize = 32;
 
@@ -22,26 +21,9 @@ impl From<BrokenSession> for WriteError {
     }
 }
 
-#[derive(Debug)]
-pub struct Hasher {
-    session: Session,
-}
+git_client!(Hasher, "hash-object", "-w", "--no-filters", "--stdin-paths");
 
 impl Hasher {
-    pub fn new(env: &Env) -> Self {
-        Self {
-            session: Session::new(env, &["hash-object", "-w", "--no-filters", "--stdin-paths"]),
-        }
-    }
-
-    pub fn start(&mut self) -> Result<(), BrokenSession> {
-        self.session.start()
-    }
-
-    pub fn stop(&mut self) {
-        self.session.stop();
-    }
-
     pub fn hash(&mut self, paths: &[&Path]) -> Result<Vec<Oid>, WriteError> {
         for path in paths {
             let bytes = path.as_os_str().as_bytes();
@@ -86,26 +68,9 @@ impl Hasher {
     }
 }
 
-#[derive(Debug)]
-pub struct Trees {
-    session: Session,
-}
+git_client!(Trees, "mktree", "--batch");
 
 impl Trees {
-    pub fn new(env: &Env) -> Self {
-        Self {
-            session: Session::new(env, &["mktree", "--batch"]),
-        }
-    }
-
-    pub fn start(&mut self) -> Result<(), BrokenSession> {
-        self.session.start()
-    }
-
-    pub fn stop(&mut self) {
-        self.session.stop();
-    }
-
     pub fn make(&mut self, entries: &[u8]) -> Result<Oid, WriteError> {
         let blank = entries.starts_with(b"\n") || entries.windows(2).any(|w| w == b"\n\n");
         if blank || entries.contains(&0) || !(entries.is_empty() || entries.ends_with(b"\n")) {
@@ -122,26 +87,9 @@ impl Trees {
     }
 }
 
-#[derive(Debug)]
-pub struct Refs {
-    session: Session,
-}
+git_client!(Refs, "update-ref", "--stdin");
 
 impl Refs {
-    pub fn new(env: &Env) -> Self {
-        Self {
-            session: Session::new(env, &["update-ref", "--stdin"]),
-        }
-    }
-
-    pub fn start(&mut self) -> Result<(), BrokenSession> {
-        self.session.start()
-    }
-
-    pub fn stop(&mut self) {
-        self.session.stop();
-    }
-
     pub fn apply(&mut self, commands: &[String]) -> Result<(), WriteError> {
         let mut request = String::from("start\n");
         for command in commands {
@@ -174,6 +122,7 @@ fn read_object_name(process: &mut Process) -> Result<Oid, BrokenSession> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Env;
 
     fn repository() -> (tempfile::TempDir, Env) {
         crate::testing::bare("sha1")

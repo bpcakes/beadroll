@@ -11,6 +11,33 @@ const LINE_LIMIT: u64 = 4096;
 #[error("the git helper could not start or its reply was incomplete or malformed")]
 pub struct BrokenSession;
 
+macro_rules! git_client {
+    ($name:ident, $($arg:literal),+ $(,)?) => {
+        #[derive(Debug)]
+        pub struct $name {
+            session: $crate::session::Session,
+        }
+
+        impl $name {
+            pub fn new(env: &$crate::Env) -> Self {
+                Self {
+                    session: $crate::session::Session::new(env, &[$($arg),+]),
+                }
+            }
+
+            pub fn start(&mut self) -> Result<(), $crate::BrokenSession> {
+                self.session.start()
+            }
+
+            pub fn stop(&mut self) {
+                self.session.stop();
+            }
+        }
+    };
+}
+
+pub(crate) use git_client;
+
 #[derive(Debug)]
 pub(crate) struct Session {
     env: Env,

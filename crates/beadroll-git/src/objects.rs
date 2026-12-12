@@ -7,8 +7,7 @@ pub use header::{ObjectHeader, ObjectKind};
 #[cfg(test)]
 use crate::hash::hex;
 use crate::hash::object_id;
-use crate::runner::Env;
-use crate::session::{BrokenSession, Process, Session};
+use crate::session::{BrokenSession, Process, git_client};
 
 pub use walk::{
     MAX_TREE_DEPTH, MAX_TREE_ENTRIES, MAX_TREE_PATH_BYTES, MAX_TREE_RAW_BYTES, REGULAR_BLOB,
@@ -43,26 +42,9 @@ pub enum ReadError {
     BrokenSession,
 }
 
-#[derive(Debug)]
-pub struct Objects {
-    session: Session,
-}
+git_client!(Objects, "cat-file", "--batch-command");
 
 impl Objects {
-    pub fn new(env: &Env) -> Self {
-        Self {
-            session: Session::new(env, &["cat-file", "--batch-command"]),
-        }
-    }
-
-    pub fn start(&mut self) -> Result<(), BrokenSession> {
-        self.session.start()
-    }
-
-    pub fn stop(&mut self) {
-        self.session.stop();
-    }
-
     pub fn name(&mut self, name: &str) -> Result<Oid, ReadError> {
         self.ask("info", name, |_, header| Ok(header.oid))
     }

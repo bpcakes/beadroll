@@ -2,6 +2,7 @@ mod session;
 mod walk;
 
 use super::*;
+use crate::Env;
 
 fn oid(name: &str) -> Oid {
     Oid::parse(name).unwrap()
