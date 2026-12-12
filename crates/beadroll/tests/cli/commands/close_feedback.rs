@@ -5,26 +5,60 @@ use beadroll_test_support::{Json, Machine, json_ids};
 
 use super::fixtures::machine;
 
+fn waiting_on(machine: &Machine, title: &str, blocker: &str) -> String {
+    let waiter = machine.create(title);
+    machine.bead(["dep", "add", &waiter, blocker]).unwrap();
+    waiter
+}
+
+#[track_caller]
+fn close_without_unblocking(machine: &Machine, blocker: &str) {
+    let closed = machine.bead(["close", blocker, "-r", "done"]).unwrap();
+    if let Some(list) = closed[0].get("unblocked") {
+        assert_eq!(list, &Json::Array(Vec::new()), "{closed:?}");
+    }
+}
+
+#[track_caller]
+fn close_pair(machine: &Machine, first: &str, second: &str, reason: &str) -> [Json; 2] {
+    let closed = machine
+        .bead(["close", first, second, "-r", reason])
+        .unwrap();
+    let Json::Array(rows) = closed else {
+        panic!("expected close results, got {closed:?}");
+    };
+    let pair: [Json; 2] = rows.try_into().expect("two close results");
+    assert!(pair[0].get("superseded").is_none(), "{pair:?}");
+    pair
+}
+
+#[track_caller]
+fn unblocked_by_pair(machine: &Machine, first: &str, second: &str, reason: &str) -> Vec<String> {
+    let [earlier, last] = close_pair(machine, first, second, reason);
+    assert!(earlier.get("unblocked").is_none(), "{earlier:?}");
+    json_ids(&last["unblocked"])
+}
+
+#[track_caller]
+fn assert_no_feedback(row: &Json) {
+    assert!(row.get("unblocked").is_none(), "{row:?}");
+    assert!(row.get("epic_progress").is_none(), "{row:?}");
+}
+
 #[test]
 fn close_feedback_excludes_unrelated_remote_work_and_claimed_waiters() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
     let b = Machine::new(&sandbox, "b");
     let blocker = a.create("Claimed blocker");
-    let waiter = a.create("Waiter");
-    a.bead(["dep", "add", &waiter, &blocker]);
+    let waiter = waiting_on(&a, "Waiter", &blocker);
     a.bead(["claim", &blocker]);
     b.bead(["sync"]);
 
     let _unrelated = b.create("Unrelated remote task");
     b.bead(["claim", &waiter]);
 
-    let closed = a.bead(["close", &blocker, "-r", "done"]).unwrap();
-    let unblocked = closed[0].get("unblocked").and_then(Json::as_array);
-    assert!(
-        unblocked.is_none_or(|list| list.is_empty()),
-        "claimed waiter and unrelated remote task must not appear in unblocked: {closed:?}"
-    );
+    close_without_unblocking(&a, &blocker);
 }
 
 #[test]
@@ -40,18 +74,10 @@ fn bulk_close_reports_leaves_unblocked_through_shared_ancestor_on_last_row() {
     let unrelated = a.create("Unrelated close");
     a.bead(["dep", "add", &g0, &blocker]);
 
-    let bulk = a
-        .bead(["close", &blocker, &unrelated, "-r", "batch"])
-        .unwrap();
-    let bulk_rows = bulk.as_array().unwrap();
-    assert!(
-        bulk_rows[0].get("unblocked").is_none(),
-        "batch unblocked feedback attaches to the last closed item: {bulk_rows:?}"
-    );
-    let last_unblocked = json_ids(&bulk_rows[1]["unblocked"]);
+    let last_unblocked = unblocked_by_pair(&a, &blocker, &unrelated, "batch");
     assert!(
         last_unblocked.contains(&leaf1) && last_unblocked.contains(&leaf2),
-        "batch close must report all leaves unblocked through shared ancestor chain: {bulk_rows:?}"
+        "batch close must report all leaves unblocked through shared ancestor chain: {last_unblocked:?}"
     );
 }
 
@@ -60,34 +86,27 @@ fn close_feedback_is_order_independent_for_blocked_epic_and_child() {
     let sandbox = crate::sandbox();
     let m = machine(&sandbox, "fb");
 
-    let e1 = m.create_with("Epic one", &["-t", "epic"]);
-    let a1 = m.create_with("Child A1", &["--parent", &e1]);
-    let c1 = m.create_with("Child C1", &["--parent", &e1]);
-    let b1 = m.create("Blocker B1");
-    m.bead(["dep", "add", &e1, &b1]).unwrap();
-    let closed_ab = m.bead(["close", &a1, &b1, "-r", "done"]).unwrap();
-    let ab_rows = closed_ab.as_array().unwrap();
-    let unblocked_ab = json_ids(&ab_rows[1]["unblocked"]);
+    let blocked_epic = |title: &str, n: u8| {
+        let epic = m.create_with(title, &["-t", "epic"]);
+        let child = m.create_with(&format!("Child A{n}"), &["--parent", &epic]);
+        let sibling = m.create_with(&format!("Child C{n}"), &["--parent", &epic]);
+        let blocker = m.create(&format!("Blocker B{n}"));
+        m.bead(["dep", "add", &epic, &blocker]).unwrap();
+        (child, blocker, sibling)
+    };
+
+    let (a1, b1, c1) = blocked_epic("Epic one", 1);
+    let unblocked_ab = unblocked_by_pair(&m, &a1, &b1, "done");
     assert!(
         unblocked_ab.contains(&c1),
-        "closing child before epic blocker must report unblocked sibling: {closed_ab:?}"
+        "closing child before epic blocker must report unblocked sibling: {unblocked_ab:?}"
     );
 
-    let e2 = m.create_with("Epic two", &["-t", "epic"]);
-    let a2 = m.create_with("Child A2", &["--parent", &e2]);
-    let c2 = m.create_with("Child C2", &["--parent", &e2]);
-    let b2 = m.create("Blocker B2");
-    m.bead(["dep", "add", &e2, &b2]).unwrap();
-    let closed_ba = m.bead(["close", &b2, &a2, "-r", "done"]).unwrap();
-    let ba_rows = closed_ba.as_array().unwrap();
-    assert!(
-        ba_rows[0].get("unblocked").is_none(),
-        "batch feedback attaches to the last closed item: {closed_ba:?}"
-    );
-    let unblocked_ba = json_ids(&ba_rows[1]["unblocked"]);
+    let (a2, b2, c2) = blocked_epic("Epic two", 2);
+    let unblocked_ba = unblocked_by_pair(&m, &b2, &a2, "done");
     assert!(
         unblocked_ba.contains(&c2),
-        "closing epic blocker before child must report unblocked sibling: {closed_ba:?}"
+        "closing epic blocker before child must report unblocked sibling: {unblocked_ba:?}"
     );
 }
 
@@ -138,18 +157,10 @@ fn batch_close_reports_inherited_unblocking_on_last_closed_row() {
     let unrelated = a.create("Unrelated sibling");
     a.bead(["dep", "add", &parent, &ext]);
 
-    let closed = a
-        .bead(["close", &parent, &unrelated, "-r", "done"])
-        .unwrap();
-    let rows = closed.as_array().unwrap();
-    assert_eq!(rows.len(), 2);
+    let unblocked = unblocked_by_pair(&a, &parent, &unrelated, "done");
     assert!(
-        rows[0].get("unblocked").is_none(),
-        "batch feedback attaches to the last closed item: {rows:?}"
-    );
-    assert!(
-        json_ids(&rows[1]["unblocked"]).contains(&child),
-        "closing parent that severed inherited blocker must report child unblocked: {rows:?}"
+        unblocked.contains(&child),
+        "closing parent that severed inherited blocker must report child unblocked: {unblocked:?}"
     );
 }
 
@@ -160,15 +171,12 @@ fn batch_close_attributes_feedback_to_closing_items_not_unchanged_siblings() {
 
     let epic1 = a.create_with("Epic one", &["--type", "epic"]);
     let b1 = a.create_with("Blocker one", &["--parent", &epic1]);
-    let w1 = a.create("Waiter one");
-    a.bead(["dep", "add", &w1, &b1]);
+    let w1 = waiting_on(&a, "Waiter one", &b1);
 
     let already = a.create("Already done");
     a.bead(["close", &already, "-r", "earlier"]);
 
-    let single_active = a.bead(["close", &b1, &already, "-r", "batch"]).unwrap();
-    let rows = single_active.as_array().unwrap();
-    assert_eq!(rows.len(), 2);
+    let rows = close_pair(&a, &b1, &already, "batch");
     assert!(
         json_ids(&rows[0]["unblocked"]).contains(&w1),
         "closing item must receive unblocked feedback: {rows:?}"
@@ -178,25 +186,18 @@ fn batch_close_attributes_feedback_to_closing_items_not_unchanged_siblings() {
         Some(epic1.as_str()),
         "closing item must receive epic progress: {rows:?}"
     );
-    assert!(rows[1].get("unblocked").is_none(), "{rows:?}");
-    assert!(rows[1].get("epic_progress").is_none(), "{rows:?}");
+    assert_no_feedback(&rows[1]);
 
-    let epic_a = a.create_with("Epic A", &["--type", "epic"]);
-    let task_a = a.create_with("Task A", &["--parent", &epic_a]);
-    let wait_a = a.create("Wait A");
-    a.bead(["dep", "add", &wait_a, &task_a]);
+    let with_waiter = |name| {
+        let epic = a.create_with(&format!("Epic {name}"), &["--type", "epic"]);
+        let task = a.create_with(&format!("Task {name}"), &["--parent", &epic]);
+        let waiter = waiting_on(&a, &format!("Wait {name}"), &task);
+        (epic, task, waiter)
+    };
+    let [(epic_a, task_a, wait_a), (epic_b, task_b, wait_b)] = ["A", "B"].map(with_waiter);
 
-    let epic_b = a.create_with("Epic B", &["--type", "epic"]);
-    let task_b = a.create_with("Task B", &["--parent", &epic_b]);
-    let wait_b = a.create("Wait B");
-    a.bead(["dep", "add", &wait_b, &task_b]);
-
-    let both = a.bead(["close", &task_a, &task_b, "-r", "pair"]).unwrap();
-    let pair = both.as_array().unwrap();
-    assert!(
-        pair[0].get("unblocked").is_none() && pair[0].get("epic_progress").is_none(),
-        "batch feedback attaches to the last closed item: {pair:?}"
-    );
+    let pair = close_pair(&a, &task_a, &task_b, "pair");
+    assert_no_feedback(&pair[0]);
     let p1_unblocked = json_ids(&pair[1]["unblocked"]);
     assert!(p1_unblocked.contains(&wait_a) && p1_unblocked.contains(&wait_b));
     let p1_epics = json_ids(&pair[1]["epic_progress"]);
@@ -206,8 +207,7 @@ fn batch_close_attributes_feedback_to_closing_items_not_unchanged_siblings() {
     );
 
     let dup_blocker = a.create("Dup blocker");
-    let dup_waiter = a.create("Dup waiter");
-    a.bead(["dep", "add", &dup_waiter, &dup_blocker]);
+    let dup_waiter = waiting_on(&a, "Dup waiter", &dup_blocker);
     let dup = a.bead(["close", &dup_blocker, &dup_blocker]).unwrap();
     let dup_rows = dup.as_array().unwrap();
     assert_eq!(

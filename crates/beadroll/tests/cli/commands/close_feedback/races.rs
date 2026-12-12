@@ -5,25 +5,12 @@ use super::super::fixtures::races::{
 };
 use super::super::fixtures::{machine, rust_machine};
 
-fn waiting_on(machine: &Machine, title: &str, blocker: &str) -> String {
-    let waiter = machine.create(title);
-    machine.bead(["dep", "add", &waiter, blocker]).unwrap();
-    waiter
-}
+use super::{assert_no_feedback, close_pair, close_without_unblocking, waiting_on};
 
 fn peer_takes_over(local: &Machine, peer: &Machine, key: &str) {
     local.bead(["claim", key]).unwrap();
     peer.bead(["sync"]).unwrap();
     peer.bead(["takeover", key, "-r", "peer owns it"]).unwrap();
-}
-
-fn close_pair(machine: &Machine, first: &str, second: &str) -> Json {
-    let rows = machine
-        .bead(["close", first, second, "-r", "done"])
-        .unwrap();
-    assert_eq!(rows.as_array().unwrap().len(), 2, "{rows:?}");
-    assert!(rows[0].get("superseded").is_none(), "{rows:?}");
-    rows
 }
 
 #[test]
@@ -37,8 +24,7 @@ fn close_omits_candidate_when_only_superseded_cause_lost_its_dependency() {
     peer_takes_over(&a, &b, &taken);
     b.bead(["dep", "remove", &waiter, &taken]).unwrap();
 
-    let closed = close_pair(&a, &keep, &taken);
-    let rows = closed.as_array().unwrap();
+    let rows = close_pair(&a, &keep, &taken, "done");
     assert!(
         rows[1]["superseded"].as_str().is_some(),
         "second issue must be superseded by takeover: {rows:?}"
@@ -207,63 +193,49 @@ fn unclaimed_online_close_publishes_before_reporting_unblocked() {
     let second_blocker = b.create("Remote second blocker");
     b.bead(["dep", "add", &waiter, &second_blocker]);
 
-    let closed = a.bead(["close", &blocker, "-r", "done"]).unwrap();
-    let unblocked = closed[0].get("unblocked").and_then(Json::as_array);
-    assert!(
-        unblocked.is_none_or(|list| list.is_empty()),
-        "online unclaimed close must publish and merge remote blocker before reporting unblocked: {closed:?}"
-    );
+    close_without_unblocking(&a, &blocker);
 
     b.bead(["sync"]);
     assert_eq!(b.show(&blocker)["status"].as_str(), Some("closed"));
 }
 
-fn surviving_child(machine: &Machine) -> (String, String, String) {
-    let epic = machine.create_with("Surviving epic", &["--type", "epic"]);
-    let child = machine.create_with("Surviving child", &["--parent", &epic]);
-    let waiter = waiting_on(machine, "Waiter on surviving", &child);
-    (epic, child, waiter)
-}
+fn mixed_close(prepare_sibling: impl FnOnce(&Machine, &Machine) -> String) -> Json {
+    let sandbox = crate::sandbox();
+    let a = machine(&sandbox, "a");
+    let b = Machine::new(&sandbox, "b");
+    let epic = a.create_with("Surviving epic", &["--type", "epic"]);
+    let child = a.create_with("Surviving child", &["--parent", &epic]);
+    let waiter = waiting_on(&a, "Waiter on surviving", &child);
+    let sibling = prepare_sibling(&a, &b);
 
-fn assert_surviving_feedback(row: &Json, epic: &str, waiter: &str) {
+    let [row, other] = close_pair(&a, &child, &sibling, "done");
     let mut unblocked = json_ids(&row["unblocked"]);
-    let mut expected = [epic, waiter];
+    let mut expected = [epic.as_str(), waiter.as_str()];
     unblocked.sort_unstable();
     expected.sort_unstable();
     assert_eq!(unblocked, expected, "{row:?}");
     assert_eq!(json_ids(&row["epic_progress"]), [epic], "{row:?}");
+    other
 }
 
 #[test]
 fn mixed_close_preserves_feedback_for_surviving_issue_when_sibling_is_superseded() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
-    let (epic, keep, waiter) = surviving_child(&a);
-    let epic_taken = a.create_with("Superseded epic", &["--type", "epic"]);
-    let taken = a.create_with("Superseded child", &["--parent", &epic_taken]);
-    waiting_on(&a, "Waiter on superseded", &taken);
-    peer_takes_over(&a, &b, &taken);
-    b.bead(["close", &taken, "-r", "peer finished it"]).unwrap();
-
-    let rows = close_pair(&a, &keep, &taken);
-    assert_surviving_feedback(&rows[0], &epic, &waiter);
-    assert!(rows[1]["superseded"].as_str().is_some(), "{rows:?}");
-    assert!(rows[1].get("unblocked").is_none(), "{rows:?}");
-    assert!(rows[1].get("epic_progress").is_none(), "{rows:?}");
+    let sibling = mixed_close(|a, b| {
+        let epic = a.create_with("Superseded epic", &["--type", "epic"]);
+        let taken = a.create_with("Superseded child", &["--parent", &epic]);
+        waiting_on(a, "Waiter on superseded", &taken);
+        peer_takes_over(a, b, &taken);
+        b.bead(["close", &taken, "-r", "peer finished it"]).unwrap();
+        taken
+    });
+    assert!(sibling["superseded"].as_str().is_some(), "{sibling:?}");
+    assert_no_feedback(&sibling);
 }
 
 #[test]
 fn mixed_close_preserves_feedback_for_surviving_issue_when_sibling_status_is_disputed() {
-    let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
-    let (epic, keep, waiter) = surviving_child(&a);
-    let disputed = disputed_child(&a, &b, "Disputed");
-
-    let rows = close_pair(&a, &keep, &disputed);
-    assert_surviving_feedback(&rows[0], &epic, &waiter);
-    assert_disputed(&rows[1]);
+    let sibling = mixed_close(|a, b| disputed_child(a, b, "Disputed"));
+    assert_disputed(&sibling);
 }
 
 #[test]

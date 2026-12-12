@@ -2,29 +2,30 @@ use beadroll_test_support::{Json, Machine, Run, Sandbox, code, git, json, json_i
 
 use super::fixtures::{linked_record, ok, record};
 
-pub(crate) fn issue(key: &str, priority: i64, parent: Option<&str>) -> Json {
+fn issue(key: &str, priority: i64, parent: Option<&str>) -> Json {
     let more = json!({"priority": priority, "title": (format!("Issue {key}"))});
     linked_record(key, more, parent.as_slice(), &[])
 }
 
-fn tracker(sandbox: &Sandbox, name: &str, rows: &[Json]) -> Machine {
-    published(sandbox, Machine::new(sandbox, name), rows)
+fn tracker(sandbox: &Sandbox, rows: &[Json]) -> Machine {
+    published(sandbox, Machine::new(sandbox, "a"), rows)
 }
 
-pub(crate) fn published(sandbox: &Sandbox, machine: Machine, rows: &[Json]) -> Machine {
-    machine.bead(["init", "--prefix", "ex"]);
+fn imported(sandbox: &Sandbox, machine: Machine, rows: &[Json]) -> Machine {
+    let machine = machine.initialized("ex");
     let export = sandbox.records("issues.jsonl", rows);
     machine.bead(["import", export.to_str().expect("a path")]);
-    machine.bead(["sync"]);
     machine
 }
 
-fn three() -> [Json; 3] {
-    [
-        issue("ex-1", 1, None),
-        issue("ex-2", 2, None),
-        issue("ex-3", 3, None),
-    ]
+pub(crate) fn published(sandbox: &Sandbox, machine: Machine, rows: &[Json]) -> Machine {
+    imported(sandbox, machine, rows).synced()
+}
+
+pub(crate) fn ranked_issues(count: i64) -> Vec<Json> {
+    (1..=count)
+        .map(|n| issue(&format!("ex-{n}"), n.min(4), None))
+        .collect()
 }
 
 pub(crate) fn ready(machine: &Machine, scope: &[&str]) -> Vec<String> {
@@ -62,7 +63,7 @@ fn claim_next_takes_the_first_issue_ready_lists() {
         issue("ex-1", 1, None),
         issue("ex-2a", 2, None),
     ];
-    let a = tracker(&sandbox, "a", &rows);
+    let a = tracker(&sandbox, &rows);
     let mut taken = Vec::new();
     while let Some(first) = ready(&a, &[]).into_iter().next() {
         assert_eq!(next(&a, &[]), std::slice::from_ref(&first));
@@ -86,7 +87,7 @@ fn claim_next_with_an_id_takes_from_that_subtree_only() {
         issue("ex-e.2", 2, Some("ex-e")),
         issue("ex-e.2.1", 4, Some("ex-e.2")),
     ];
-    let a = tracker(&sandbox, "a", &rows);
+    let a = tracker(&sandbox, &rows);
     assert_eq!(ready(&a, &[])[0], "ex-out");
     for expected in ["ex-e.2", "ex-e.1", "ex-e.2.1"] {
         assert_eq!(ready(&a, &["ex-e"])[0], expected);
@@ -102,6 +103,18 @@ fn claim_next_with_an_id_takes_from_that_subtree_only() {
     assert_eq!(holder(&a, "ex-out"), None);
 }
 
+fn first_taken(sandbox: &Sandbox) -> (Machine, Machine) {
+    let a = tracker(sandbox, &ranked_issues(3));
+    let b = Machine::new(sandbox, "b").synced();
+    b.bead(["claim", "ex-1"]);
+    (a, b)
+}
+
+fn check_second_on_peer(peer: &Machine) {
+    peer.bead(["sync"]);
+    assert_eq!(holder(peer, "ex-2").as_deref(), Some("a-thread-0001"));
+}
+
 #[track_caller]
 pub(crate) fn assert_second_claim(machine: &Machine, taken: &Run) {
     let answer = parse_json(&taken.assert_ok().stdout).expect("a list");
@@ -113,19 +126,24 @@ pub(crate) fn assert_second_claim(machine: &Machine, taken: &Run) {
 #[test]
 fn claim_next_passes_over_an_issue_claimed_elsewhere_since_the_last_sync() {
     let sandbox = crate::sandbox();
-    let a = tracker(&sandbox, "a", &three());
-    let b = Machine::new(&sandbox, "b").synced();
-    b.bead(["claim", "ex-1"]);
+    let (a, b) = first_taken(&sandbox);
     assert_eq!(ready(&a, &[]), ["ex-1", "ex-2", "ex-3"]);
     let taken = a.run(["claim", "--next", "--json"]);
     assert_second_claim(&a, &taken);
     assert_eq!(taken.stderr, "");
-    b.bead(["sync"]);
-    assert_eq!(holder(&b, "ex-2").as_deref(), Some("a-thread-0001"));
+    check_second_on_peer(&b);
     let c = Machine::new(&sandbox, "c").synced();
     b.bead(["claim", "ex-3"]);
     let refused = c.run(["claim", "ex-3", "--json"]);
     assert_eq!(code(&refused), "ALREADY_CLAIMED");
+}
+
+#[track_caller]
+fn claim_with_show(machine: &Machine, key: &str, line: &str) -> String {
+    let taken = ok(machine, &["claim", "--next"]);
+    let shown = ok(machine, &["show", key]);
+    assert_eq!(taken, format!("{line}\n{shown}"));
+    taken
 }
 
 #[test]
@@ -141,12 +159,8 @@ fn claim_next_prints_the_claim_line_and_the_issue_as_show_does() {
         record("ex-1", "Add cart endpoint", more),
         issue("ex-2", 2, None),
     ];
-    let a = tracker(&sandbox, "a", &rows);
-    let taken = a.run(["claim", "--next"]);
-    assert_eq!(taken.returncode(), 0, "{}", taken.stderr);
-    let shown = ok(&a, &["show", "ex-1"]);
-    let line = "Claimed ex-1: Add cart endpoint (confirmed)\n";
-    assert_eq!(taken.stdout, format!("{line}{shown}"));
+    let a = tracker(&sandbox, &rows);
+    let taken = claim_with_show(&a, "ex-1", "Claimed ex-1: Add cart endpoint (confirmed)");
     let texts = "
   description:
   │ POST /cart adds an item.
@@ -161,18 +175,14 @@ fn claim_next_prints_the_claim_line_and_the_issue_as_show_does() {
         texts,
         "start with the tests",
     ] {
-        assert!(
-            taken.stdout.contains(part),
-            "no {part:?} in {}",
-            taken.stdout
-        );
+        assert!(taken.contains(part), "no {part:?} in {taken}");
     }
 }
 
 #[test]
 fn claim_next_json_is_the_array_claim_answers_with() {
     let sandbox = crate::sandbox();
-    let a = tracker(&sandbox, "a", &three());
+    let a = tracker(&sandbox, &ranked_issues(3));
     let taken = a.run(["claim", "--next", "--json"]);
     assert_eq!(taken.returncode(), 0, "{}", taken.stderr);
     let named = a.run(["claim", "ex-1", "--json"]);
@@ -187,7 +197,7 @@ fn claim_next_json_is_the_array_claim_answers_with() {
 #[test]
 fn claim_next_with_nothing_ready_claims_nothing_and_says_so() {
     let sandbox = crate::sandbox();
-    let a = tracker(&sandbox, "a", &[issue("ex-1", 1, None)]);
+    let a = tracker(&sandbox, &ranked_issues(1));
     let b = Machine::new(&sandbox, "b").synced();
     b.bead(["claim", "ex-1"]);
     let published = sandbox.remote_journal();
@@ -221,7 +231,7 @@ fn claim_next_with_nothing_ready_says_why_as_ready_does_for_the_same_scope() {
         child("ex-e.3", &[]),
         linked_record("ex-out", json!({}), &[], &[]),
     ];
-    let a = tracker(&sandbox, "a", &rows);
+    let a = tracker(&sandbox, &rows);
     let b = Machine::new(&sandbox, "b").synced();
     b.bead(["claim", "ex-e.3"]);
     assert_eq!(ready(&a, &["ex-e"]), ["ex-e.3"]);
@@ -245,12 +255,9 @@ fn claim_next_passes_over_a_blocked_issue_and_so_prints_no_note_of_blockers() {
         linked_record("ex-1", json!({"priority": 0}), &[], &["ex-2"]),
         linked_record("ex-2", json!({"priority": 3}), &[], &[]),
     ];
-    let a = tracker(&sandbox, "a", &rows);
-    let taken = a.run(["claim", "--next"]);
-    assert_eq!(taken.returncode(), 0, "{}", taken.stderr);
-    let line = "Claimed ex-2: ex-2 (confirmed)\n";
-    assert_eq!(taken.stdout, format!("{line}{}", ok(&a, &["show", "ex-2"])));
-    assert!(!taken.stdout.contains("blocked by"), "{}", taken.stdout);
+    let a = tracker(&sandbox, &rows);
+    let taken = claim_with_show(&a, "ex-2", "Claimed ex-2: ex-2 (confirmed)");
+    assert!(!taken.contains("blocked by"), "{taken}");
     assert_eq!(a.show("ex-2")["blocked"], Json::Bool(false));
     let why = "Nothing is ready: 1 blocked (bead blocked), 1 held (bead claims)\n";
     assert_eq!(ok(&a, &["claim", "--next"]), why);
@@ -265,7 +272,7 @@ fn claim_next_passes_over_a_blocked_issue_and_so_prints_no_note_of_blockers() {
 #[test]
 fn claim_next_stops_as_claim_does_when_the_remote_cannot_be_reached() {
     let sandbox = crate::sandbox();
-    let a = tracker(&sandbox, "a", &three());
+    let a = tracker(&sandbox, &ranked_issues(3));
     let gone = sandbox.root().join("unreachable.git");
     let gone = gone.to_str().expect("a path");
     let named = a.run(["claim", "ex-1", "--remote", gone, "--json"]);
@@ -281,7 +288,7 @@ fn claim_next_stops_as_claim_does_when_the_remote_cannot_be_reached() {
 #[test]
 fn claim_next_refuses_several_ids_and_offline() {
     let sandbox = crate::sandbox();
-    let a = tracker(&sandbox, "a", &three());
+    let a = tracker(&sandbox, &ranked_issues(3));
     for args in [
         &["claim", "--next", "ex-1", "ex-2", "--json"][..],
         &["claim", "ex-1", "--next", "ex-2", "--json"],
@@ -315,29 +322,26 @@ fn claim_next_refuses_several_ids_and_offline() {
 #[test]
 fn claim_next_coordinates_with_the_remote_named_or_with_none() {
     let sandbox = crate::sandbox();
-    let a = tracker(&sandbox, "a", &three());
-    let b = Machine::new(&sandbox, "b").synced();
-    b.bead(["claim", "ex-1"]);
+    let (a, b) = first_taken(&sandbox);
     let origin = sandbox.origin().to_str().expect("a path");
     assert_eq!(next(&a, &["--remote", origin]), ["ex-2"]);
-    b.bead(["sync"]);
-    assert_eq!(holder(&b, "ex-2").as_deref(), Some("a-thread-0001"));
+    check_second_on_peer(&b);
 
     let alone = crate::sandbox();
     let l = Machine::new(&alone, "l");
     git(["remote", "remove", "origin"], Some(l.checkout()));
-    l.bead(["init", "--prefix", "ex"]);
-    let export = alone.records("issues.jsonl", &three());
-    l.bead(["import", export.to_str().expect("a path")]);
-    let taken = ok(&l, &["claim", "--next"]);
-    let line = "Claimed ex-1: Issue ex-1 (local tracker, no remote)\n";
-    assert_eq!(taken, format!("{line}{}", ok(&l, &["show", "ex-1"])));
+    let l = imported(&alone, l, &ranked_issues(3));
+    claim_with_show(
+        &l,
+        "ex-1",
+        "Claimed ex-1: Issue ex-1 (local tracker, no remote)",
+    );
 }
 
 #[test]
 fn a_claim_by_id_prints_one_line_an_issue() {
     let sandbox = crate::sandbox();
-    let a = tracker(&sandbox, "a", &three());
+    let a = tracker(&sandbox, &ranked_issues(3));
     assert_eq!(
         ok(&a, &["claim", "ex-2"]),
         "Claimed ex-2: Issue ex-2 (confirmed)\n"
