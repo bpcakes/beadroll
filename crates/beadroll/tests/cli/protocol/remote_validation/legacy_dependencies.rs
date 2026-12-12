@@ -370,10 +370,7 @@ fn publishing_refuses_to_drop_noncanonical_filename_legacy_predecessors() {
 fn exceeding_the_legacy_scan_limit_leaves_no_pending_claim_or_receipt() {
     let sandbox = crate::sandbox();
     let a = set_up(&sandbox);
-    let key = a.bead(["list", "--all"]).unwrap()["issues"][0]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let key = first_issue(&a);
     let original_events =
         sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal:events"], None);
     let file = sandbox.root().join("legacy-segment");

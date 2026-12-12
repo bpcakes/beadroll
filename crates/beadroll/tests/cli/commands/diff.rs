@@ -1,10 +1,9 @@
 mod sync_and_errors;
 
-use beadroll_core::json::write;
-use beadroll_test_support::{Gate, Json, Machine, Sandbox, beside, code, git, parse_json};
+use beadroll_test_support::{Gate, Machine, Sandbox, beside, code, git, parse_json};
 
 use super::fixtures::{clone_mirror, create, first_segment, machine, rust_machine};
-use crate::fixtures::{COMPACT_ASCII, published_issue};
+use crate::fixtures::{Replacement, published_issue, replace_foreign_key};
 
 #[test]
 fn diff_sync_rejects_negative_limit_before_adoption() {
@@ -258,60 +257,8 @@ fn prime_cursor(machine: &Machine) -> String {
         .to_owned()
 }
 
-struct Replacement {
-    path: String,
-    forged: String,
-    key: String,
-}
-
-impl Replacement {
-    #[track_caller]
-    fn check(&self, body: &Json) {
-        assert_eq!(
-            body["forked_journals"],
-            Json::Array(vec![Json::from(self.path.as_str())]),
-            "{body:?}"
-        );
-        assert!(
-            body["renamed"].as_array().unwrap().iter().any(|r| {
-                r["from"].as_str() == Some(&self.forged) && r["to"].as_str() == Some(&self.key)
-            }),
-            "{body:?}"
-        );
-    }
-}
-
 fn forge_foreign_issue_key(a: &Machine, b: &Machine, key: &str) -> Replacement {
-    let segment = first_segment(a);
-    let rel = segment
-        .strip_prefix(a.store())
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .to_owned();
-    let foreign = b.store().join(&rel);
-    let raw = std::fs::read_to_string(&foreign).unwrap();
-    let mut rows: Vec<Json> = raw.lines().map(|line| parse_json(line).unwrap()).collect();
-    let forged = format!("{key}-forged");
-    for row in &mut rows {
-        if row["op"] == Json::from("create")
-            && row["data"]["key"] == Json::from(key)
-            && let Json::Object(obj) = row
-            && let Some(Json::Object(data)) = obj.get_mut("data")
-        {
-            data.insert("key".into(), Json::from(forged.as_str()));
-        }
-    }
-    let rewritten: String = rows
-        .iter()
-        .map(|row| write(row, COMPACT_ASCII).unwrap() + "\n")
-        .collect();
-    std::fs::write(&foreign, rewritten).unwrap();
-    Replacement {
-        path: rel,
-        forged,
-        key: key.to_owned(),
-    }
+    replace_foreign_key(a, b, &first_segment(a), key)
 }
 
 #[test]
