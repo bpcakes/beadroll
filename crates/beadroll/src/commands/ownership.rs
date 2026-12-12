@@ -1,6 +1,5 @@
 mod helpers;
 
-use std::collections::HashSet;
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt as _;
 
@@ -19,12 +18,13 @@ pub(crate) use self::helpers::{
     ClaimStep, blocked_notes, claim_note, command_signature, map_details, map_details_of,
     retire_on_delivery, still_held_or_retire, still_holds,
 };
+use self::helpers::{Claimed, write_each_issue};
 use super::bundle::{GitContext, context_uids};
 use super::next::{ClaimNextArgs, ContextBundle, render_claimed};
 use super::show::ShownItem;
 use super::{
     AnswerPolicy, AnswerTargets, Context, Failure, IssueRef, Line, Lookup, Payload, ProjectTarget,
-    Reply, Tone, encodable, issue_line, need_tracker, parse_fields,
+    Reply, Tone, encodable, issue_line, parse_fields,
 };
 
 pub(crate) struct OwnershipArgs {
@@ -34,6 +34,30 @@ pub(crate) struct OwnershipArgs {
     pub(crate) remote: Option<OsString>,
     pub(crate) asked: String,
     pub(crate) lookup: Lookup,
+}
+
+impl ClaimStep<'_> {
+    fn answer_view(
+        &self,
+        ctx: &Context<'_>,
+        done: &Coordinated<Claimed>,
+        bundle: ContextBundle,
+    ) -> Result<(Vec<IssueRef>, State), Failure> {
+        AnswerTargets::from_coordinated(done, |answer| &answer.issues).view(
+            ctx.ws,
+            self.targets,
+            AnswerPolicy::Claim,
+            |outline, uids| {
+                if bundle == ContextBundle::WithContext {
+                    uids.first()
+                        .map(|&uid| context_uids(outline, uid))
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                }
+            },
+        )
+    }
 }
 
 pub(super) fn claimed_line(id: &str, title: &str, note: &str) -> Line {
@@ -64,20 +88,7 @@ pub(crate) fn claim(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Reply, Fa
         &signature,
         |tx, mode| step.run_claiming(tx, mode),
     )?;
-    let (after, st) = AnswerTargets::from_coordinated(&done, |answer| &answer.issues).view(
-        ctx.ws,
-        &targets,
-        AnswerPolicy::Claim,
-        |outline, uids| {
-            if args.bundle == ContextBundle::WithContext {
-                uids.first()
-                    .map(|&uid| context_uids(outline, uid))
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            }
-        },
-    )?;
+    let (after, st) = step.answer_view(ctx, &done, args.bundle)?;
     let mode = done.mode();
     let (prior_commits, mut accepted) = match done {
         Coordinated::Built { answer, .. } => (answer.prior_commits, None),
@@ -146,12 +157,7 @@ pub(crate) fn takeover(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Reply,
         &signature,
         |tx, mode| step.run_claiming(tx, mode),
     )?;
-    let (after, st) = AnswerTargets::from_coordinated(&done, |answer| &answer.issues).view(
-        ctx.ws,
-        &targets,
-        AnswerPolicy::Claim,
-        |_, _| Vec::new(),
-    )?;
+    let (after, st) = step.answer_view(ctx, &done, ContextBundle::IssueOnly)?;
     let (written, mut accepted) = match done {
         Coordinated::Built { answer, .. } => (answer.claims, None),
         Coordinated::Confirmed { accepted, .. } | Coordinated::Recognized(accepted) => (
@@ -233,15 +239,7 @@ pub(crate) fn release(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Reply, 
         |tx, _| -> Result<_, Failure> {
             let me = ctx.actor.label(tx.replica());
             let (st, mut tx) = tx.lend()?;
-            need_tracker(st)?;
-            let mut round = Vec::with_capacity(targets.len());
-            let mut seen = HashSet::new();
-            for target in &targets {
-                let issue = target.resolve(st)?;
-                round.push(issue.uid());
-                if !seen.insert(issue.uid()) {
-                    continue;
-                }
+            write_each_issue(st, &targets, |issue| {
                 let uid = issue.uid();
                 let held = issue.claim();
                 let mut data = Payload::new();
@@ -261,9 +259,8 @@ pub(crate) fn release(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Reply, 
                     return Err(Failure::bytes(Code::NotOwner, message));
                 }
                 tx.emit(OpName::Release, Some(uid), data.values, None)?;
-                encodable(data.valid)?;
-            }
-            Ok(round)
+                encodable(data.valid)
+            })
         },
     )?;
     let st = view_outline(ctx.ws)?;
