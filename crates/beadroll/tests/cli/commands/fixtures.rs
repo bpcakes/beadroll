@@ -20,6 +20,15 @@ pub(crate) fn rust_machine(sandbox: &Sandbox, name: &str) -> Machine {
     crate::rust_only(sandbox, name).initialized("ex")
 }
 
+pub(crate) fn claim_then_comment_on_main(machine: &Machine, key: &str, branch: &str) {
+    machine.git(&["checkout", "-b", branch]);
+    machine.bead(["claim", key, "--actor", "alice"]).unwrap();
+    machine.git(&["checkout", "main"]);
+    machine
+        .bead(["comments", "add", key, "review note", "--actor", "bob"])
+        .unwrap();
+}
+
 pub(crate) fn event_count(machine: &Machine) -> i64 {
     machine.bead(["info"]).expect("bead info")["events"]
         .as_i64()
