@@ -13,9 +13,7 @@ use beadroll_core::op::OpName;
 use beadroll_store::{Endpoint, PublicationState, Workspace, glob_ending, pending_files};
 use beadroll_sync::{Emitter, Error, Mode, ROUNDS, Synced, synchronise};
 use beadroll_test_support::events::titled;
-use beadroll_test_support::{
-    Machine, executable, git_on_path, loose_object, shell_quoted, unpack_objects,
-};
+use beadroll_test_support::{Machine, loose_object, unpack_objects};
 
 use crate::support::{
     Gate, actor, alongside, claim_command, sandbox, settings, shared_issue, workspace,
@@ -194,43 +192,18 @@ fn a_round_spent_rebuilding_leaves_adoption_to_the_next_round() {
     assert_eq!(ws.settings.failpoints.hits("backoff"), 0);
 }
 
-fn git_that_always_loses(sandbox: &beadroll_test_support::Sandbox) -> String {
-    let real = git_on_path();
-    let script = r#"#!/bin/sh
-if [ "$1" = push ]; then
-  ahead() {
-    GIT_AUTHOR_NAME=other GIT_AUTHOR_EMAIL=other@example.invalid \
-    GIT_COMMITTER_NAME=other GIT_COMMITTER_EMAIL=other@example.invalid \
-    @git@ --git-dir @origin@ "$@"
-  }
-  tip=$(ahead rev-parse refs/beads/journal) || exit 1
-  tree=$(ahead rev-parse "$tip^{tree}") || exit 1
-  moved=$(ahead commit-tree "$tree" -p "$tip" -m 'someone else first') || exit 1
-  ahead update-ref refs/beads/journal "$moved" || exit 1
-fi
-exec @git@ "$@"
-"#
-    .replace("@git@", &shell_quoted(&real))
-    .replace("@origin@", &shell_quoted(sandbox.origin()));
-    let folder = sandbox.root().join("git-that-always-loses");
-    std::fs::create_dir(&folder).unwrap();
-    executable(folder.join("git"), script);
-    format!(
-        "{}:{}",
-        folder.display(),
-        std::env::var("PATH").unwrap_or_default()
-    )
-}
-
 #[test]
 fn the_last_round_is_not_followed_by_a_wait() {
     let sandbox = sandbox();
     let a = Machine::new(&sandbox, "a").initialized("ex");
     let key = a.create("contended");
     a.bead(["create", "something to push", "--offline"]);
-    let path = git_that_always_loses(&sandbox);
+    let counter = sandbox.root().join("competing-pushes.log");
+    let path = sandbox.advance_before_push(&counter);
+    let attempts = || std::fs::read_to_string(&counter).unwrap().lines().count();
+    let rounds = usize::try_from(ROUNDS).unwrap();
     let vars = [
-        ("PATH", path.as_str()),
+        ("PATH", path.to_str().expect("a UTF-8 test PATH")),
         ("BEAD_FAILPOINTS", "backoff@always=skip"),
     ];
     let between = u64::from(ROUNDS) - 1;
@@ -240,11 +213,13 @@ fn the_last_round_is_not_followed_by_a_wait() {
     let lost = synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap_err();
     assert!(matches!(lost, Error::SyncConflict(_)), "{lost}");
     assert_eq!(ws.settings.failpoints.hits("backoff"), between);
+    assert_eq!(attempts(), rounds);
 
     let ws = workspace(&a, sandbox.origin(), &vars);
     let lost = claim_command(&ws, &actor(&a), &key).unwrap_err();
     assert!(matches!(lost, Error::SyncConflict(_)), "{lost}");
     assert_eq!(ws.settings.failpoints.hits("backoff"), between);
+    assert_eq!(attempts(), 2 * rounds);
 }
 
 #[test]

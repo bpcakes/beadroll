@@ -14,6 +14,36 @@ impl Sandbox {
         std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path)))
             .expect("a PATH with the Git shim first")
     }
+
+    pub fn nonzero_after_push(&self) -> OsString {
+        let git = shell_quoted(git_on_path());
+        let script = format!(
+            "#!/bin/sh\nif [ \"$1\" = push ]; then\n  {git} \"$@\" || exit $?\n  exit 1\nfi\nexec {git} \"$@\"\n"
+        );
+        self.git_shim("git-wrapper", script)
+    }
+
+    pub fn advance_before_push(&self, counter: &Path) -> OsString {
+        let script = r#"#!/bin/sh
+if [ "$1" = push ]; then
+  ahead() {
+    GIT_AUTHOR_NAME=audit GIT_AUTHOR_EMAIL=audit@example.invalid \
+    GIT_COMMITTER_NAME=audit GIT_COMMITTER_EMAIL=audit@example.invalid \
+    @git@ --git-dir @origin@ "$@"
+  }
+  tip=$(ahead rev-parse refs/beads/journal) || exit 1
+  tree=$(ahead rev-parse "$tip^{tree}") || exit 1
+  moved=$(ahead commit-tree "$tree" -p "$tip" -m 'another push') || exit 1
+  ahead update-ref refs/beads/journal "$moved" || exit 1
+  echo moved >> @counter@
+fi
+exec @git@ "$@"
+"#
+        .replace("@git@", &shell_quoted(git_on_path()))
+        .replace("@origin@", &shell_quoted(self.origin()))
+        .replace("@counter@", &shell_quoted(counter));
+        self.git_shim("competing-pushes", script)
+    }
 }
 
 pub fn shell_quoted(word: impl AsRef<OsStr>) -> String {

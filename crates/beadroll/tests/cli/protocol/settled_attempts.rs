@@ -2,7 +2,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use beadroll_test_support::{
-    Json, Open, PublishedPair, code, executable, git_on_path, shell_quoted, wait_until,
+    Json, Open, PublishedPair, code, executable, shell_quoted, wait_until,
 };
 
 use crate::fixtures::{crashing_after_push, pending_attempts, pending_ids};
@@ -146,17 +146,7 @@ fn delayed_push_after_timeout_and_absent_fetch_must_not_fork() {
 #[test]
 fn successful_push_with_nonzero_exit_must_preserve_accepted_claim() {
     let s = setup();
-    let wrapper = s.sandbox.root().join("git-wrapper");
-    std::fs::create_dir(&wrapper).unwrap();
-    let git = shell_quoted(git_on_path());
-    let script = format!(
-        "#!/bin/sh\nif [ \"$1\" = push ]; then\n  {git} \"$@\" || exit $?\n  exit 1\nfi\nexec \
-         {git} \"$@\"\n"
-    );
-    executable(wrapper.join("git"), &script);
-    let mut path = wrapper.into_os_string();
-    path.push(":");
-    path.push(std::env::var_os("PATH").expect("the test's PATH"));
+    let path = s.sandbox.nonzero_after_push();
     let result = s.a.cmd(["claim", &s.key, "--json"]).env("PATH", path).run();
     s.b.bead(["sync"]);
     let shown = s.b.show(&s.key);
