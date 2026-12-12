@@ -139,10 +139,7 @@ pub(crate) fn say_not_shown(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn texts(lines: &[Line]) -> Vec<String> {
-        lines.iter().map(Line::text).collect()
-    }
+    use crate::testing::texts;
 
     #[test]
     fn a_text_of_one_line_follows_its_head() {

@@ -1,7 +1,11 @@
 use std::collections::BTreeSet;
-use std::os::unix::fs::PermissionsExt as _;
+use std::path::PathBuf;
 
-use beadroll_test_support::{Json, Machine, Sandbox, code, parse_json, segments, skipped_as_root};
+use beadroll_test_support::{
+    Json, Machine, RestoreMode, Sandbox, code, parse_json, segments, skipped_as_root,
+};
+
+use crate::commands::fixtures::workspace_dir;
 
 use super::{each, events, recap};
 
@@ -11,6 +15,43 @@ fn beside(machine: &Machine, make: fn(&Sandbox, &str) -> Machine) -> (Sandbox, M
     let home = machine.home().as_os_str().to_owned();
     other.extra.insert("BEAD_HOME".into(), home);
     (sandbox, other)
+}
+
+fn after_recap(machine: &Machine, make: fn(&Sandbox, &str) -> Machine) -> (Sandbox, Machine) {
+    let second = beside(machine, make);
+    machine.bead(["init", "--prefix", "one"]);
+    machine.create("Seen");
+    recap(machine);
+    second
+}
+
+fn block_segment(store: PathBuf) -> impl FnOnce() {
+    let segment = segments(&store).pop().unwrap();
+    let original = std::fs::read(&segment).unwrap();
+    std::fs::remove_file(&segment).unwrap();
+    std::fs::create_dir(&segment).unwrap();
+    move || {
+        std::fs::remove_dir(&segment).unwrap();
+        std::fs::write(&segment, original).unwrap();
+    }
+}
+
+fn block_journals(store: PathBuf) -> impl FnOnce() {
+    let journals = store.join("events");
+    let held = journals.with_extension("held");
+    std::fs::rename(&journals, &held).unwrap();
+    std::fs::write(&journals, "").unwrap();
+    move || {
+        std::fs::remove_file(&journals).unwrap();
+        std::fs::rename(held, journals).unwrap();
+    }
+}
+
+fn earlier(machine: &Machine, args: &[&str]) {
+    machine
+        .cmd(args)
+        .env("BEAD_FAILPOINTS", "clock@always=offset(-2d)")
+        .json();
 }
 
 #[test]
@@ -64,17 +105,9 @@ fn every_tracker_shows_from_anywhere_without_git_or_the_network() {
 fn a_tracker_first_seen_after_a_recap_shows_what_came_since() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a");
-    let (_other, b) = beside(&a, crate::rust_only);
-    a.bead(["init", "--prefix", "one"]);
-    a.create("Seen");
-    recap(&a);
-    let before = |args: &[&str]| {
-        b.cmd(args)
-            .env("BEAD_FAILPOINTS", "clock@always=offset(-2d)")
-            .json()
-    };
-    before(&["init", "--prefix", "two"]);
-    before(&["create", "Older than the last recap"]);
+    let (_other, b) = after_recap(&a, crate::rust_only);
+    earlier(&b, &["init", "--prefix", "two"]);
+    earlier(&b, &["create", "Older than the last recap"]);
     b.create("Newer than the last recap");
     let shown = recap(&a);
     assert_eq!(each(&shown, "title"), ["Newer than the last recap"]);
@@ -91,10 +124,7 @@ fn a_tracker_first_seen_after_a_recap_shows_what_came_since() {
 fn a_recap_of_everything_marks_where_a_tracker_first_seen_after_it_starts() {
     let sandbox = crate::sandbox();
     let a = crate::rust_only(&sandbox, "a");
-    let (_other, b) = beside(&a, crate::rust_only);
-    a.bead(["init", "--prefix", "one"]);
-    a.create("Seen");
-    recap(&a);
+    let (_other, b) = after_recap(&a, crate::rust_only);
     let at = || {
         let text = std::fs::read_to_string(a.home().join(".recap.json")).unwrap();
         parse_json(&text).unwrap()["at"].as_i64().unwrap()
@@ -149,20 +179,9 @@ fn a_tracker_that_cannot_be_read_is_reported_and_the_others_still_show() {
     let name = named(&recap(&a));
     a.create("Unseen behind the damage");
     b.create("Unseen and readable");
-    let path = |m: &Machine| {
-        m.bead(["info"]).unwrap()["path"]
-            .as_str()
-            .unwrap()
-            .to_owned()
-    };
-    let (damaged, healthy) = (path(&a), path(&b));
-    let mut written = segments(std::path::Path::new(&damaged));
-    written.sort();
-    let segment = written.pop().unwrap();
-    let original = std::fs::read(&segment).unwrap();
-    std::fs::remove_file(&segment).unwrap();
-    std::fs::create_dir(&segment).unwrap();
-    std::fs::write(std::path::Path::new(&healthy).join("meta.json"), "{").unwrap();
+    let (damaged, healthy) = (workspace_dir(&a), workspace_dir(&b));
+    let restore = block_segment(damaged);
+    std::fs::write(healthy.join("meta.json"), "{").unwrap();
     std::fs::create_dir_all(a.home().join("old copy/events")).unwrap();
     let cursor = std::fs::read(a.home().join(".recap.json")).unwrap();
     let answer = recap(&a);
@@ -187,8 +206,7 @@ fn a_tracker_that_cannot_be_read_is_reported_and_the_others_still_show() {
         marks(&now)["workspaces"][&*id],
         marks(&cursor)["workspaces"][&*id]
     );
-    std::fs::remove_dir(&segment).unwrap();
-    std::fs::write(&segment, original).unwrap();
+    restore();
     assert_eq!(each(&recap(&a), "title"), ["Unseen behind the damage"]);
 }
 
@@ -223,15 +241,11 @@ fn a_store_whose_journal_bead_cannot_inspect_is_reported_and_shows_once_it_can()
     b.bead(["init", "--prefix", "two"]);
     a.create("Readable");
     b.create("Behind a directory bead cannot search");
-    let path = b.bead(["info"]).unwrap()["path"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let store = std::path::Path::new(&path);
-    let searchable = std::fs::metadata(store).unwrap().permissions();
-    std::fs::set_permissions(store, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let run = a.run(["recap", "--advance", "--json"]);
-    std::fs::set_permissions(store, searchable).unwrap();
+    let store = workspace_dir(&b);
+    let run = {
+        let _restore = RestoreMode::set(&store, 0o600);
+        a.run(["recap", "--advance", "--json"])
+    };
     assert_eq!(run.returncode(), 0, "{}", run.stderr);
     let answer = parse_json(&run.stdout).unwrap();
     assert_eq!(each(&answer, "title"), ["Readable"]);
@@ -250,89 +264,49 @@ fn a_store_whose_journal_bead_cannot_inspect_is_reported_and_shows_once_it_can()
     );
 }
 
-#[test]
-fn a_tracker_unreadable_when_first_found_is_owed_its_window_until_it_is_shown() {
+fn owed_after_repair<F: FnOnce()>(title: &str, message: &str, block: impl FnOnce(PathBuf) -> F) {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a");
-    let (_other, b) = beside(&a, Machine::new);
-    a.bead(["init", "--prefix", "one"]);
-    a.create("Seen");
-    recap(&a);
+    let (_other, b) = after_recap(&a, Machine::new);
     b.bead(["init", "--prefix", "two"]);
-    b.create("Written after the last recap");
-    let store = b.bead(["info"]).unwrap()["path"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let segment = segments(std::path::Path::new(&store)).pop().unwrap();
-    let original = std::fs::read(&segment).unwrap();
-    std::fs::remove_file(&segment).unwrap();
-    std::fs::create_dir(&segment).unwrap();
+    b.create(title);
+    let restore = block(workspace_dir(&b));
     a.create("Moves the cursor on");
     assert_eq!(each(&recap(&a), "title"), ["Moves the cursor on"]);
-    assert!(a.run(["recap"]).stdout.contains("cannot be read"));
-    std::fs::remove_dir(&segment).unwrap();
-    std::fs::write(&segment, original).unwrap();
-    let repaired = recap(&a);
-    assert_eq!(each(&repaired, "title"), ["Written after the last recap"]);
+    let told = a.run(["recap"]).stdout;
+    assert!(told.contains(message), "{told}");
+    restore();
+    assert_eq!(each(&recap(&a), "title"), [title]);
     assert!(events(&recap(&a)).is_empty());
 }
 
 #[test]
-fn a_store_whose_journal_path_is_unusable_when_first_found_is_owed_its_window() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    let (_other, b) = beside(&a, Machine::new);
-    a.bead(["init", "--prefix", "one"]);
-    a.create("Seen");
-    recap(&a);
-    b.bead(["init", "--prefix", "two"]);
-    b.create("Written before the cursor moved");
-    let store = b.bead(["info"]).unwrap()["path"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let journals = std::path::Path::new(&store).join("events");
-    let held = journals.with_extension("held");
-    std::fs::rename(&journals, &held).unwrap();
-    std::fs::write(&journals, "").unwrap();
-    a.create("Moves the cursor on");
-    assert_eq!(each(&recap(&a), "title"), ["Moves the cursor on"]);
-    let told = a.run(["recap"]).stdout;
-    assert!(told.contains("is not a directory"), "{told}");
-    std::fs::remove_file(&journals).unwrap();
-    std::fs::rename(&held, &journals).unwrap();
-    let repaired = recap(&a);
-    assert_eq!(
-        each(&repaired, "title"),
-        ["Written before the cursor moved"]
+fn a_tracker_unreadable_when_first_found_is_owed_its_window_until_it_is_shown() {
+    owed_after_repair(
+        "Written after the last recap",
+        "cannot be read",
+        block_segment,
     );
-    assert!(events(&recap(&a)).is_empty());
+}
+
+#[test]
+fn a_store_whose_journal_path_is_unusable_when_first_found_is_owed_its_window() {
+    owed_after_repair(
+        "Written before the cursor moved",
+        "is not a directory",
+        block_journals,
+    );
 }
 
 fn owed_until_its_events_can_show(held: usize) {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a");
-    let (_other, mut b) = beside(&a, crate::rust_only);
+    let (_other, mut b) = after_recap(&a, crate::rust_only);
     b.extra.insert("BEAD_ROTATE_BYTES".into(), "1".into());
-    a.bead(["init", "--prefix", "one"]);
-    a.create("Seen");
-    recap(&a);
-    let before = |args: &[&str]| {
-        b.cmd(args)
-            .env("BEAD_FAILPOINTS", "clock@always=offset(-2d)")
-            .json()
-    };
-    before(&["init", "--prefix", "two", "--offline"]);
-    before(&["create", "Older than the last recap", "--offline"]);
+    earlier(&b, &["init", "--prefix", "two", "--offline"]);
+    earlier(&b, &["create", "Older than the last recap", "--offline"]);
     b.bead(["create", "Newer than the last recap", "--offline"]);
-    let store = b.bead(["info"]).unwrap()["path"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let mut written = segments(std::path::Path::new(&store));
-    written.sort();
-    let segment = written.remove(held);
+    let segment = segments(&workspace_dir(&b)).remove(held);
     let away = segment.with_extension("held");
     std::fs::rename(&segment, &away).unwrap();
     let waiting = recap(&a);
@@ -363,10 +337,7 @@ fn a_tracker_with_only_its_init_in_causal_order_stays_owed_its_window() {
 fn a_recap_that_only_owes_a_window_leaves_the_time_a_later_tracker_starts_at() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a");
-    let (_other, b) = beside(&a, Machine::new);
-    a.bead(["init", "--prefix", "one"]);
-    a.create("Seen");
-    recap(&a);
+    let (_other, b) = after_recap(&a, Machine::new);
     let elsewhere = crate::sandbox();
     let c = Machine::new(&elsewhere, "c").initialized("three");
     c.create("Written between the recaps");

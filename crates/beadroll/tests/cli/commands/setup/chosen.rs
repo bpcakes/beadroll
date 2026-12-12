@@ -1,9 +1,11 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use beadroll_test_support::{Json, Machine, code, git, parse_json, path_text};
 
-use super::remotes::save_remote;
-use super::{json, origin_with_push_rewrite, refs, tracked_file};
+use super::remotes::{
+    add_rewritten_tracker, offline_store, remember_tracker, save_remote, track_by_name,
+};
+use super::{json, origin_with_push_rewrite, refs, subdirectory, tracked_file};
 
 fn meta(path: &str) -> Json {
     let body = std::fs::read_to_string(Path::new(path).join("meta.json")).expect("a meta.json");
@@ -119,13 +121,9 @@ fn a_name_rewritten_to_a_relative_path_is_compared_from_the_top() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a");
     let tracker = sandbox.bare("tracker.git");
-    a.git(&["config", "url.../.insteadOf", "company:"]);
-    a.git(&["remote", "add", "tracker", "company:tracker.git"]);
-    let init = ["init", "--tracked", "--prefix", "ex", "--remote", "tracker"];
-    let store = PathBuf::from(json(&a, &init)["path"].as_str().expect("a path"));
-    save_remote(&store, path_text(&tracker));
-    let below = a.checkout().join("src");
-    std::fs::create_dir(&below).expect("a subdirectory");
+    add_rewritten_tracker(&a, "url.../.insteadOf");
+    remember_tracker(&a, &tracker);
+    let below = subdirectory(&a);
     let synced = a.cmd(["sync", "--json"]).cwd(&below).run();
     assert_eq!(synced.returncode(), 0, "{}", synced.stderr);
 }
@@ -178,13 +176,11 @@ fn origins_relative_path_made_absolute_is_a_url_of_its_own() {
 fn a_saved_url_for_a_name_with_a_password_is_still_that_remote() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a");
-    let init = json(&a, &["init", "--prefix", "ex", "--offline"]);
-    let store = PathBuf::from(init["path"].as_str().expect("a path"));
+    let store = offline_store(&a);
     let url = "https://example.invalid/org/tracker.git";
     let configured = "https://user:secret@example.invalid/org/tracker.git";
     a.git(&["remote", "add", "tracker", configured]);
-    let tracked = a.checkout().join(".beadroll.json");
-    std::fs::write(tracked, "{\"remote\": \"tracker\"}\n").expect("a tracked file");
+    track_by_name(&a);
     save_remote(&store, url);
     let info = json(&a, &["info"]);
     assert_eq!(info["remote"].as_str(), Some(url), "{info:?}");

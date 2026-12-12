@@ -1,24 +1,23 @@
-use beadroll_test_support::{Machine, code, git, parse_json};
+use beadroll_test_support::{Json, Machine, code, parse_json};
 
-use super::super::fixtures::{clone_mirror, machine, rust_machine};
+use super::super::fixtures::{
+    assert_sync_errors, fallback_after_move, published_mirror, rust_machine, set_origin,
+};
+
+fn assert_adopted(body: &Json) {
+    assert_eq!(body["prefix"].as_str(), Some("ex"), "{body:?}");
+    assert_eq!(body["ready_count"].as_i64(), Some(1), "{body:?}");
+}
 
 #[test]
 fn prime_sync_reads_adopted_workspace_after_remote_move() {
     let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
-    a.create("Published before move");
-    a.bead(["sync"]);
-
-    let moved = clone_mirror(&sandbox, "moved-prime.git");
+    let (moved, _) = published_mirror(&sandbox, "moved-prime.git", "Published before move");
     let c = Machine::new(&sandbox, "c");
-    git(
-        ["remote", "set-url", "origin", moved.to_str().unwrap()],
-        Some(c.checkout()),
-    );
+    set_origin(&c, &moved);
 
     let primed = c.bead(["prime", "--sync"]).unwrap();
-    assert_eq!(primed["prefix"].as_str(), Some("ex"), "{primed:?}");
-    assert_eq!(primed["ready_count"].as_i64(), Some(1), "{primed:?}");
+    assert_adopted(&primed);
 }
 
 #[test]
@@ -38,55 +37,17 @@ fn prime_sync_propagates_config_errors_while_local_prime_succeeds() {
 #[test]
 fn prime_sync_keeps_adopted_workspace_when_retry_exchange_fails() {
     let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
-    a.create("Published before move");
-    a.bead(["sync"]);
-
-    let moved = clone_mirror(&sandbox, "moved-prime-retry.git");
+    let (moved, _) = published_mirror(&sandbox, "moved-prime-retry.git", "Published before move");
     let c = crate::rust_only(&sandbox, "c").synced();
-    git(
-        ["remote", "set-url", "origin", moved.to_str().unwrap()],
-        Some(c.checkout()),
-    );
+    set_origin(&c, &moved);
 
-    let prime_fallback = c
-        .cmd(["prime", "--sync", "--json"])
-        .failpoints("fetch.result@nth(2)=error(REMOTE_UNREACHABLE);backoff@always=skip")
-        .run();
-    prime_fallback.assert_ok();
-    let prime_body = parse_json(&prime_fallback.stdout).unwrap();
-    assert_eq!(prime_body["prefix"].as_str(), Some("ex"), "{prime_body:?}");
-    assert_eq!(
-        prime_body["ready_count"].as_i64(),
-        Some(1),
-        "{prime_body:?}"
-    );
+    let prime_body = fallback_after_move(&c, "prime");
+    assert_adopted(&prime_body);
 }
 
 #[test]
 fn prime_sync_preserves_fallback_details_and_propagates_fatal_errors() {
-    let sandbox = crate::sandbox();
-    let a = rust_machine(&sandbox, "a");
-    a.create("Local issue");
-
-    let prime_unreachable = a
-        .cmd(["prime", "--sync", "--json"])
-        .failpoints("fetch.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip")
-        .run();
-    prime_unreachable.assert_ok();
-    let prime_body = parse_json(&prime_unreachable.stdout).unwrap();
-    let prime_note = prime_body["sync_note"].as_str().unwrap();
-    assert!(
-        prime_note.contains("REMOTE_UNREACHABLE") && prime_note.contains("fetch.result"),
-        "prime fallback sync_note must retain error details: {prime_note}"
-    );
-
-    let fatal_prime = a
-        .cmd(["prime", "--sync", "--json"])
-        .failpoints("fetch.result@always=error(FORMAT_UNSUPPORTED)")
-        .run();
-    assert_eq!(fatal_prime.returncode(), 1, "{}", fatal_prime.stdout);
-    assert_eq!(code(&fatal_prime), "FORMAT_UNSUPPORTED");
+    assert_sync_errors("prime");
 }
 
 #[test]

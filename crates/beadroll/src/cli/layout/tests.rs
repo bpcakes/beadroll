@@ -1,8 +1,5 @@
 use super::*;
-
-fn texts(lines: Vec<Line>) -> Vec<String> {
-    lines.iter().map(Line::text).collect()
-}
+use crate::testing::texts;
 
 const ROWS: &[Row<'static>] = &[
     row(
@@ -79,7 +76,7 @@ fn a_long_term_has_its_line_and_brackets_and_hyphens_hold() {
         ),
     ];
     assert_eq!(
-        texts(table(rows, Some(40))),
+        texts(&table(rows, Some(40))),
         [
             "short  fits",
             "create TITLE [--parent P]",
@@ -96,7 +93,7 @@ fn a_long_term_has_its_line_and_brackets_and_hyphens_hold() {
 #[test]
 fn wide_characters_take_two_columns() {
     let rows = &[row("", "寛寛", "x"), row("", "ab", "y")];
-    assert_eq!(texts(table(rows, None)), ["寛寛  x", "ab    y"]);
+    assert_eq!(texts(&table(rows, None)), ["寛寛  x", "ab    y"]);
     assert_eq!(paragraph("寛寛 寛寛", Some(6)), "寛寛\n寛寛");
 }
 

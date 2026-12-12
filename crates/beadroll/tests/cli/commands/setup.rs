@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use beadroll_test_support::{Json, Machine, Sandbox, code, git, parse_json, path_text};
 
-use super::fixtures::{clone_mirror, event_count, mirror};
+use super::fixtures::{clone_mirror, event_count, mirror, set_origin};
 use crate::fixtures::commit_tracked_file;
 
 mod adoption;
@@ -46,6 +46,27 @@ fn refs(remote: &Path) -> String {
     )
 }
 
+fn subdirectory(machine: &Machine) -> PathBuf {
+    let path = machine.checkout().join("src");
+    std::fs::create_dir(&path).expect("a subdirectory");
+    path
+}
+
+fn untracked_pair(sandbox: &Sandbox) -> (Machine, Machine) {
+    let (a, b) = (Machine::new(sandbox, "a"), Machine::new(sandbox, "b"));
+    json(&a, &["init", "--prefix", "ex"]);
+    json(&a, &["create", "shared"]);
+    (a, b)
+}
+
+fn tracked_writer(sandbox: &Sandbox, title: &str) -> (Machine, Json) {
+    let a = Machine::new(sandbox, "a");
+    json(&a, &["init", "--tracked", "--prefix", "ex"]);
+    let id = tracked_file(&a)["workspace"].clone();
+    json(&a, &["create", title]);
+    (a, id)
+}
+
 fn before_move(sandbox: &Sandbox) -> Machine {
     let a = Machine::new(sandbox, "a");
     json(&a, &["init", "--prefix", "ex"]);
@@ -79,13 +100,6 @@ fn origin_with_push_rewrite(sandbox: &Sandbox, a: &Machine) -> (String, PathBuf)
     (own, pushed)
 }
 
-fn set_origin(machine: &Machine, url: &Path) {
-    git(
-        ["remote", "set-url", "origin", path_text(url)],
-        Some(machine.checkout()),
-    );
-}
-
 fn alias_both_ways(machine: &Machine, first: &Path, second: &Path) {
     let rewrite = format!("url.{}.insteadOf", path_text(first));
     machine.git(&["config", &rewrite, "alias"]);
@@ -96,9 +110,7 @@ fn alias_both_ways(machine: &Machine, first: &Path, second: &Path) {
 #[test]
 fn init_on_another_machine_joins_the_published_tracker() {
     let sandbox = crate::sandbox();
-    let (a, b) = (Machine::new(&sandbox, "a"), Machine::new(&sandbox, "b"));
-    json(&a, &["init", "--prefix", "ex"]);
-    json(&a, &["create", "shared"]);
+    let (a, b) = untracked_pair(&sandbox);
     let before = event_count(&a);
     let joined = json(&b, &["init", "--prefix", "other"]);
     assert_eq!(joined["joined"], Json::Bool(true), "{joined:?}");
@@ -112,10 +124,7 @@ fn init_on_another_machine_joins_the_published_tracker() {
 #[test]
 fn init_on_a_clone_without_the_tracked_file_adopts_the_published_tracker() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    json(&a, &["init", "--tracked", "--prefix", "ex"]);
-    let id = tracked_file(&a)["workspace"].clone();
-    json(&a, &["create", "from a"]);
+    let (a, id) = tracked_writer(&sandbox, "from a");
     let b = Machine::new(&sandbox, "b");
     assert!(!b.checkout().join(".beadroll.json").exists());
     let joined = json(&b, &["init"]);
@@ -142,9 +151,7 @@ fn init_after_a_move_adopts_the_tracker_published_under_the_old_id() {
 #[test]
 fn init_tracked_never_pins_a_url_derived_tracker() {
     let sandbox = crate::sandbox();
-    let (a, b) = (Machine::new(&sandbox, "a"), Machine::new(&sandbox, "b"));
-    json(&a, &["init", "--prefix", "ex"]);
-    json(&a, &["create", "shared"]);
+    let (a, b) = untracked_pair(&sandbox);
     for machine in [&b, &b, &a] {
         let refused = machine.run(["init", "--tracked", "--json"]);
         assert_eq!(code(&refused), "CONFIG", "{}", refused.stderr);
@@ -159,10 +166,7 @@ fn init_tracked_never_pins_a_url_derived_tracker() {
 #[test]
 fn init_tracked_keeps_the_tracked_id_the_remote_publishes() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    json(&a, &["init", "--tracked", "--prefix", "ex"]);
-    let id = tracked_file(&a)["workspace"].clone();
-    json(&a, &["create", "shared"]);
+    let (_a, id) = tracked_writer(&sandbox, "shared");
     let b = Machine::new(&sandbox, "b");
     let joined = json(&b, &["init", "--tracked"]);
     assert_eq!(joined["joined"], Json::Bool(true), "{joined:?}");
@@ -236,13 +240,10 @@ fn not_initialized_points_to_sync_first() {
 #[test]
 fn init_tracked_in_a_subdirectory_joins_the_tracker_its_path_leads_to() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    json(&a, &["init", "--tracked", "--prefix", "ex"]);
-    json(&a, &["create", "shared"]);
+    let (a, _) = tracked_writer(&sandbox, "shared");
     commit_tracked_file(&a, "tracker");
     let b = Machine::new(&sandbox, "b");
-    let below = b.checkout().join("src");
-    std::fs::create_dir(&below).expect("a subdirectory");
+    let below = subdirectory(&b);
     let init = [
         "init",
         "--tracked",
@@ -286,9 +287,7 @@ fn the_advice_to_bring_a_tracker_along_names_the_remote_asked() {
 #[test]
 fn init_tracked_names_the_tracker_an_earlier_init_adopted() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    json(&a, &["init", "--tracked", "--prefix", "ex"]);
-    json(&a, &["create", "shared"]);
+    let (a, _) = tracked_writer(&sandbox, "shared");
     let b = Machine::new(&sandbox, "b");
     let joined = json(&b, &["init"]);
     assert_eq!(joined["joined"], Json::Bool(true), "{joined:?}");
@@ -304,8 +303,7 @@ fn init_tracked_in_a_subdirectory_reads_a_missing_path_from_there() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a");
     let beside = sandbox.bare("tracker.git");
-    let below = a.checkout().join("src");
-    std::fs::create_dir(&below).expect("a subdirectory");
+    let below = subdirectory(&a);
     let init = [
         "init",
         "--tracked",

@@ -4,16 +4,17 @@ use std::os::unix::ffi::OsStringExt as _;
 
 use super::*;
 use crate::cli::spec::COMMANDS;
+use crate::testing::args;
 
-fn args(list: &[&str]) -> Vec<OsString> {
-    list.iter().map(OsString::from).collect()
+pub(super) fn with_globals(list: &[&str]) -> (Namespace, Globals) {
+    match parse(&args(list)) {
+        Parsed::Command(namespace, globals) => (namespace, globals),
+        other => panic!("{list:?}: {other:?}"),
+    }
 }
 
 fn parsed(list: &[&str]) -> Namespace {
-    match parse(&args(list)) {
-        Parsed::Command(namespace, _) => namespace,
-        other => panic!("{list:?}: {other:?}"),
-    }
+    with_globals(list).0
 }
 
 fn usage(list: &[&str]) -> String {
@@ -23,7 +24,7 @@ fn usage(list: &[&str]) -> String {
     }
 }
 
-fn text(namespace: &Namespace, dest: &str) -> Option<String> {
+pub(super) fn text(namespace: &Namespace, dest: &str) -> Option<String> {
     namespace
         .text(dest)
         .map(|t| t.to_string_lossy().into_owned())

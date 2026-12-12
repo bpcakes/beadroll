@@ -2,25 +2,10 @@ use std::ffi::OsString;
 
 use super::Globals;
 use crate::cli::paint::When;
-use crate::cli::parse::{Namespace, Page, Parsed, parse};
+use crate::cli::parse::tests::{text, with_globals as parsed};
+use crate::cli::parse::{Page, Parsed, parse};
 use crate::commands::OutputMode;
-
-fn args(list: &[&str]) -> Vec<OsString> {
-    list.iter().map(OsString::from).collect()
-}
-
-fn parsed(list: &[&str]) -> (Namespace, Globals) {
-    match parse(&args(list)) {
-        Parsed::Command(namespace, globals) => (namespace, globals),
-        other => panic!("{list:?}: {other:?}"),
-    }
-}
-
-fn text(namespace: &Namespace, dest: &str) -> Option<String> {
-    namespace
-        .text(dest)
-        .map(|value| value.to_string_lossy().into_owned())
-}
+use crate::testing::args;
 
 #[test]
 fn global_flags_do_not_steal_option_values() {

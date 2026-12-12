@@ -1,6 +1,6 @@
-use beadroll_test_support::{
-    Gate, Json, Machine, Sandbox, beside, git, json, json_line, parse_json, printed_id,
-};
+use beadroll_test_support::{Gate, Json, Machine, Sandbox, beside, json, json_line, parse_json};
+
+use super::fixtures::{clone_mirror, set_origin};
 
 fn set_up(sandbox: &Sandbox) -> (Machine, Machine) {
     let a = Machine::new(sandbox, "a").initialized("ex");
@@ -301,21 +301,9 @@ fn sync_after_remote_move_adopts_workspace_and_finalizes_against_it() {
     let _published = a.create("published");
     b.bead(["sync"]);
 
-    let moved = sandbox.root().join("moved-sync.git");
-    git(
-        [
-            "clone",
-            "--mirror",
-            sandbox.origin().to_str().unwrap(),
-            moved.to_str().unwrap(),
-        ],
-        None,
-    );
-    let local_id = printed_id(b.bead(["create", "offline before move", "--offline"]));
-    git(
-        ["remote", "set-url", "origin", moved.to_str().unwrap()],
-        Some(b.checkout()),
-    );
+    let moved = clone_mirror(&sandbox, "moved-sync.git");
+    let local_id = b.create_with("offline before move", &["--offline"]);
+    set_origin(&b, &moved);
     let synced_run = b.cmd(["sync", "--json"]).run();
     synced_run.assert_ok();
     let synced = parse_json(&synced_run.stdout).unwrap();
@@ -328,10 +316,7 @@ fn sync_after_remote_move_adopts_workspace_and_finalizes_against_it() {
         b.bead(["info"]).unwrap().get("unpublished").is_none(),
         "adopted workspace must have zero unpublished events"
     );
-    git(
-        ["remote", "set-url", "origin", moved.to_str().unwrap()],
-        Some(a.checkout()),
-    );
+    set_origin(&a, &moved);
     a.bead(["sync"]);
     assert_eq!(
         a.show(&local_id)["title"].as_str(),
@@ -348,7 +333,7 @@ fn create_parent_silent_returns_post_collision_key_after_sibling_sync_and_unexch
     let parent = a.create("Shared parent");
     b.bead(["sync"]);
 
-    let b_child = printed_id(b.bead(["create", "Child from B", "--parent", &parent]));
+    let b_child = b.create_with("Child from B", &["--parent", &parent]);
     assert_eq!(b_child, format!("{parent}.1"));
 
     let gate = Gate::new(&sandbox, "create-parent-sibling-merge");
