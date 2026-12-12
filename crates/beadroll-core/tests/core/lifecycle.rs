@@ -3,56 +3,39 @@ use beadroll_core::projection::{
     Appended, Encoded, Extended, OwnedRecords, Projection, Record, project,
 };
 use beadroll_core::replay::replay;
-use beadroll_core::state::{State, Texts};
+use beadroll_core::state::Texts;
 use beadroll_test_support::events::{Event, id, journal, uid};
 use beadroll_test_support::json;
 
+use crate::fixtures::{chained, init, load_texts, sequenced, text_bytes};
+
 fn history() -> Vec<Value> {
     vec![
-        Event::new(&id(0), "init")
-            .data(json!({"prefix": "ex"}))
-            .json(),
-        Event::new(&id(1), "create")
-            .deps(&[&id(0)])
+        init(0).json(),
+        chained(1, "create")
             .data(json!({"key": "ex-one", "fields": {"description": "before"}}))
             .json(),
-        Event::new(&id(2), "create")
-            .deps(&[&id(1)])
+        chained(2, "create")
             .data(json!({"key": "ex-two", "fields": {"notes": "unrelated"}}))
             .json(),
     ]
 }
 
 fn changed() -> Value {
-    Event::new(&id(3), "set")
-        .deps(&[&id(2)])
+    chained(3, "set")
         .issue(&id(1))
         .data(json!({"fields": {"description": "after"}}))
         .json()
 }
 
 fn record(value: Value) -> Record {
-    Record {
-        value,
-        replica: "a".into(),
-        origin: "test".into(),
-        order: beadroll_core::journal::JournalOrder::Sequenced,
-    }
+    sequenced(value, "test")
 }
 
 fn decoded(encoded: Encoded, generation: beadroll_core::projection::TextsGeneration) -> Projection {
     let mut projection = Projection::decode(encoded).unwrap();
     projection.state_mut().set_texts_file(Some(generation));
     projection
-}
-
-fn load(state: &mut State, file: &[u8]) {
-    for (uid, place) in state.all_wanted_texts() {
-        let at = place.at as usize;
-        state
-            .read_texts(uid, place, &file[at..at + place.len as usize])
-            .unwrap();
-    }
 }
 
 #[test]
@@ -90,13 +73,12 @@ fn attempt_admission_agrees_for_file_bytes_and_in_memory_records() {
     let projection = decoded(saved.encoded().clone(), saved.generation());
     let wanted = projection.state().wanted_texts([uid(1)]);
     assert_eq!(wanted.len(), 1);
-    let set = Event::new(&id(4), "set").deps(&[&id(3)]).issue(&id(1));
+    let set = chained(4, "set").issue(&id(1));
     let valid = set
         .clone()
         .data(json!({"fields": {"title": "second"}}))
         .json();
-    let suffix = Event::new(&id(5), "set")
-        .deps(&[&id(4)])
+    let suffix = chained(5, "set")
         .issue(&id(1))
         .data(json!({"fields": {"title": "last"}}))
         .json();
@@ -145,13 +127,8 @@ fn attempt_admission_agrees_for_file_bytes_and_in_memory_records() {
         ] {
             assert_eq!(prepared.wanted_texts(), expected, "{name}");
             for &(issue, place) in expected {
-                let at = place.at as usize;
                 prepared
-                    .read_texts(
-                        issue,
-                        place,
-                        &saved.encoded().texts[at..at + place.len as usize],
-                    )
+                    .read_texts(issue, place, text_bytes(&saved.encoded().texts, place))
                     .unwrap();
             }
             assert_eq!(
@@ -165,7 +142,7 @@ fn attempt_admission_agrees_for_file_bytes_and_in_memory_records() {
 
 #[test]
 fn admission_preserves_segment_and_format_rules_for_both_sources() {
-    let set = Event::new(&id(3), "set").deps(&[&id(2)]).issue(&id(1));
+    let set = chained(3, "set").issue(&id(1));
     for (value, attempt_ok, segment_ok) in [
         (set.clone().without("id").json(), false, false),
         (set.clone().with("deps", json!([0])).json(), false, true),
@@ -290,8 +267,7 @@ fn rejected_records_are_safe_to_discard_at_any_depth() {
 
     let mut events = history();
     events.push(
-        Event::new(&id(9), "set")
-            .deps(&[&id(8)])
+        chained(9, "set")
             .issue(&id(1))
             .data(json!({"fields": {"title": "waiting"}}))
             .json(),
@@ -319,8 +295,7 @@ fn an_unreadable_batch_requests_no_texts_for_its_valid_prefix() {
     let mut complete = read.clone().prepare_appended(batch.clone());
     assert_eq!(complete.wanted_texts(), expected);
     let (issue, place) = expected[0];
-    let at = place.at as usize;
-    let texts = &saved.encoded().texts[at..at + place.len as usize];
+    let texts = text_bytes(&saved.encoded().texts, place);
     complete.read_texts(issue, place, texts).unwrap();
     assert!(matches!(complete.apply().unwrap(), Extended::Applied(_)));
 
@@ -365,9 +340,8 @@ fn preparation_loads_only_its_batch_and_a_written_extension_reloads_as_replay() 
             .is_err()
     );
     assert!(extension.read_texts(issue, place, b"corrupt").is_err());
-    let at = place.at as usize;
     extension
-        .read_texts(issue, place, &file[at..at + place.len as usize])
+        .read_texts(issue, place, text_bytes(&file, place))
         .unwrap();
     let Extended::Applied(mut next) = extension.apply().unwrap() else {
         panic!("loaded extension")
@@ -382,7 +356,7 @@ fn preparation_loads_only_its_batch_and_a_written_extension_reloads_as_replay() 
     file.extend_from_slice(&after.texts);
     write.written();
     let mut reloaded = decoded(after, generation);
-    load(reloaded.state_mut(), &file);
+    load_texts(reloaded.state_mut(), &file);
     events.push(changed());
     let full = replay(journal(&events)).unwrap();
     assert_eq!(
@@ -442,9 +416,8 @@ fn rewriting_requires_all_texts_and_preserves_unloaded_locations_on_refusal() {
     let (encoded, generation) = (write.encoded().clone(), write.generation());
     let mut read = decoded(encoded.clone(), generation);
     let (issue, place) = read.state().all_wanted_texts()[0];
-    let at = place.at as usize;
     read.state_mut()
-        .read_texts(issue, place, &encoded.texts[at..at + place.len as usize])
+        .read_texts(issue, place, text_bytes(&encoded.texts, place))
         .unwrap();
     let before = read.state().all_wanted_texts();
     assert_eq!(read.prepare_rewrite(0).unwrap_err().issue, uid(2));
@@ -453,7 +426,7 @@ fn rewriting_requires_all_texts_and_preserves_unloaded_locations_on_refusal() {
         read.state().issue(uid(1)).unwrap().texts(),
         Texts::Read(_)
     ));
-    load(read.state_mut(), &encoded.texts);
+    load_texts(read.state_mut(), &encoded.texts);
     let rewrite = read.prepare_rewrite(0).unwrap();
     assert_eq!(rewrite.encoded().state, encoded.state);
     assert_eq!(rewrite.encoded().texts, encoded.texts);

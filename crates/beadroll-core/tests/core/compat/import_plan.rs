@@ -1,18 +1,16 @@
-use beadroll_core::id::EventId;
 use beadroll_core::import::dry_run::problems;
 use beadroll_core::import::{Step, Target, plan_import, read_records};
 use beadroll_core::json::Value;
 use beadroll_core::state::State;
-use beadroll_test_support::events::{Event, id, state};
+use beadroll_test_support::events::{state, uid};
 use beadroll_test_support::json;
+
+use crate::fixtures::{chained, init};
 
 fn tracker(dangling: Value) -> State {
     state(&[
-        Event::new(&id(1), "init")
-            .data(json!({"prefix": "ex"}))
-            .json(),
-        Event::new(&id(2), "create")
-            .deps(&[&id(1)])
+        init(1).json(),
+        chained(2, "create")
             .data(json!({
                 "key": "ex-known", "fields": {"title": "known"},
                 "imported": true, "dangling": dangling
@@ -68,7 +66,7 @@ fn targets_and_metadata_follow_record_and_dependency_order() {
             ),
             (
                 0,
-                Target::Issue(EventId::parse(&id(2)).unwrap()),
+                Target::Issue(uid(2)),
                 json!({"type": "relates-to", "meta": {}, "imported": true})
             ),
             (
@@ -111,7 +109,7 @@ fn reimport_matches_key_and_normalized_type_and_keeps_retraction_order() {
         .iter()
         .map(|step| match step {
             Step::DepRemove { issue, data } => {
-                assert_eq!(*issue, EventId::parse(&id(2)).unwrap());
+                assert_eq!(*issue, uid(2));
                 Value::from(data.clone())
             }
             _ => panic!("expected a retraction: {step:?}"),
@@ -158,11 +156,8 @@ fn dry_run_preserves_problem_phases_and_first_record_numbers() {
 #[test]
 fn an_export_of_legacy_integers_is_imported_again() {
     let legacy = state(&[
-        Event::new(&id(1), "init")
-            .data(json!({"prefix": "ex"}))
-            .json(),
-        Event::new(&id(2), "create")
-            .deps(&[&id(1)])
+        init(1).json(),
+        chained(2, "create")
             .data(json!({
                 "key": "ex-old",
                 "fields": {"title": "old", "priority": true, "estimated_minutes": (-7)}
@@ -184,9 +179,7 @@ fn an_export_of_legacy_integers_is_imported_again() {
                 + "\n"
         })
         .collect();
-    let fresh = state(&[Event::new(&id(9), "init")
-        .data(json!({"prefix": "ex"}))
-        .json()]);
+    let fresh = state(&[init(9).json()]);
     assert!(problems(&fresh, &text, "f").is_empty(), "{text}");
     let plan = plan_import(&fresh, &read_records(&text, "f").unwrap()).unwrap();
     assert_eq!(plan.imported, 1);

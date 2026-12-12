@@ -2,6 +2,7 @@
 
 mod commands;
 mod compat;
+mod fixtures;
 mod hardening;
 mod hydration;
 mod lifecycle;

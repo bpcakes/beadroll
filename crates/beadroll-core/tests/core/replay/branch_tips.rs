@@ -1,7 +1,8 @@
-use beadroll_core::id::EventId;
 use beadroll_core::state::{State, Tip};
-use beadroll_test_support::events::{Event, id, state};
+use beadroll_test_support::events::{Event, id, state, uid};
 use beadroll_test_support::{Json, json};
+
+use crate::fixtures::{chained, init};
 
 fn at(branch: &str, commit: &str) -> Json {
     json!({"branch": branch, "commit": commit})
@@ -12,15 +13,12 @@ fn tracker(created: Option<Json>, later: &[(&str, &str, Json, Option<Json>)]) ->
         Some(place) => event.with("where", place.clone()).json(),
         None => event.json(),
     };
-    let init = Event::new(&id(0), "init").data(json!({"prefix": "ex"}));
-    let create = Event::new(&id(1), "create")
-        .deps(&[&id(0)])
-        .data(json!({"key": "ex-one", "fields": {"title": "one"}}));
+    let init = init(0);
+    let create = chained(1, "create").data(json!({"key": "ex-one", "fields": {"title": "one"}}));
     let mut events = vec![init.json(), placed(create, &created)];
     for (n, (thread, op, data, place)) in (2u64..).zip(later) {
-        let event = Event::new(&id(n), op)
+        let event = chained(n, op)
             .actor(json!({"agent": "test", "thread": (*thread)}))
-            .deps(&[&id(n - 1)])
             .issue(&id(1))
             .data(data.clone());
         events.push(placed(event, place));
@@ -29,7 +27,7 @@ fn tracker(created: Option<Json>, later: &[(&str, &str, Json, Option<Json>)]) ->
 }
 
 fn judged(st: &State) -> (bool, Option<Tip<'_>>) {
-    let issue = st.issue(EventId::parse(&id(1)).unwrap()).unwrap();
+    let issue = st.issue(uid(1)).unwrap();
     (
         issue.hydrated().unwrap().held_on_last_branch(),
         issue.tip_since_created(),
@@ -211,7 +209,7 @@ fn a_released_offline_claim_still_shows_its_holder_on_the_branch() {
             ("a", "release", json!({}), Some(at("feat", "c1"))),
         ],
     );
-    let issue = st.issue(EventId::parse(&id(1)).unwrap()).unwrap();
+    let issue = st.issue(uid(1)).unwrap();
     assert!(issue.provisional_claims().is_empty());
     let last = Tip {
         branch: "feat",
@@ -226,7 +224,7 @@ fn a_comment_counts_as_its_writers_whatever_author_it_states() {
         Some(at("main", "c0")),
         &[("a", "claim", claim(1), Some(at("work", "c0")))],
     );
-    let issue = claimed.issue(EventId::parse(&id(1)).unwrap()).unwrap();
+    let issue = claimed.issue(uid(1)).unwrap();
     let holder = issue.claim().unwrap().owner.to_string();
     let posing = json!({"text": "progress", "author": (holder.as_str())});
     let posed = tracker(
