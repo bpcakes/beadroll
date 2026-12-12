@@ -1,5 +1,7 @@
 use beadroll_test_support::events::Event;
-use beadroll_test_support::{Gate, Json, Machine, beside, json, json_ids, parse_json};
+use beadroll_test_support::{
+    Gate, Json, Machine, Run, Sandbox, beside, json, json_ids, parse_json,
+};
 
 use super::super::fixtures::{create, first_event_id, machine, rust_machine, write_segment};
 
@@ -327,6 +329,24 @@ fn mixed_close_preserves_feedback_for_surviving_issue_when_sibling_status_is_dis
     assert!(rows[1].get("epic_progress").is_none(), "{rows:?}");
 }
 
+fn close_during_sync(sandbox: &Sandbox, a: &Machine, args: &[&str]) -> Run {
+    const NO_PUSH: &str = "publish.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip";
+    let gate = Gate::new(sandbox, "close-sibling-merge");
+    let failpoint = format!("fetch.fetched@nth(1)={};{NO_PUSH}", gate.action());
+    let (closed, met) = beside(
+        || a.cmd(args).failpoints(&failpoint).run(),
+        |finished| {
+            gate.meet(finished, || {
+                let pulled = a.cmd(["sync", "--json"]).failpoints(NO_PUSH).run();
+                assert_eq!(pulled.returncode(), 1, "{}", pulled.stdout);
+            })
+        },
+    );
+    assert!(met.is_some(), "close never reached fetch.fetched gate");
+    closed.assert_ok();
+    closed
+}
+
 #[test]
 fn close_detects_superseded_after_sibling_worktree_merge_and_unexchanged_push() {
     let sandbox = crate::sandbox();
@@ -337,31 +357,11 @@ fn close_detects_superseded_after_sibling_worktree_merge_and_unexchanged_push() 
     b.bead(["sync"]).unwrap();
     b.bead(["takeover", &key, "-r", "peer took over"]).unwrap();
 
-    let gate = Gate::new(&sandbox, "close-sibling-merge");
-    let failpoint = format!(
-        "fetch.fetched@nth(1)={};publish.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip",
-        gate.action()
+    let closed = close_during_sync(
+        &sandbox,
+        &a,
+        &["close", &key, "-r", "local close", "--json"],
     );
-    let (closed, met) = beside(
-        || {
-            a.cmd(["close", &key, "-r", "local close", "--json"])
-                .failpoints(&failpoint)
-                .run()
-        },
-        |finished| {
-            gate.meet(finished, || {
-                let pulled = a
-                    .cmd(["sync", "--json"])
-                    .failpoints(
-                        "publish.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip",
-                    )
-                    .run();
-                assert_eq!(pulled.returncode(), 1, "{}", pulled.stdout);
-            })
-        },
-    );
-    assert!(met.is_some(), "close never reached fetch.fetched gate");
-    closed.assert_ok();
     let rows = parse_json(&closed.stdout).unwrap();
     assert!(
         rows[0]["superseded"].as_str().is_some(),
@@ -382,31 +382,7 @@ fn unclaimed_close_reports_status_conflict_after_sibling_sync_and_unexchanged_pu
     b.bead(["sync"]).unwrap();
     b.bead(["update", &key, "--status", "blocked"]).unwrap();
 
-    let gate = Gate::new(&sandbox, "unclaimed-close-sibling-merge");
-    let failpoint = format!(
-        "fetch.fetched@nth(1)={};publish.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip",
-        gate.action()
-    );
-    let (closed, met) = beside(
-        || {
-            a.cmd(["close", &key, "-r", "local close"])
-                .failpoints(&failpoint)
-                .run()
-        },
-        |finished| {
-            gate.meet(finished, || {
-                let pulled = a
-                    .cmd(["sync", "--json"])
-                    .failpoints(
-                        "publish.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip",
-                    )
-                    .run();
-                assert_eq!(pulled.returncode(), 1, "{}", pulled.stdout);
-            })
-        },
-    );
-    assert!(met.is_some(), "close never reached fetch.fetched gate");
-    closed.assert_ok();
+    let closed = close_during_sync(&sandbox, &a, &["close", &key, "-r", "local close"]);
     assert!(
         closed.stdout.contains("status has a concurrent conflict"),
         "unclaimed close must report sibling-merged status conflict even on unexchanged push: {}",

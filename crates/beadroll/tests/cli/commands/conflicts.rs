@@ -1,14 +1,19 @@
 use beadroll_test_support::events::Event;
-use beadroll_test_support::{Gate, Json, Machine, beside, code, json, parse_json};
+use beadroll_test_support::{Gate, Json, Machine, Run, Sandbox, beside, code, json, parse_json};
 
 use super::fixtures::{create, first_event_id, machine, rust_machine, write_segment};
 
-#[test]
-fn resolve_reports_superseded_even_when_push_fails_after_merge() {
-    let sandbox = crate::sandbox();
-    let a = rust_machine(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
-    let key = create(&a, &["Disputed task"]);
+const NO_PUBLISH: &str = "publish.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip";
+
+fn fetch_without_publishing(a: &Machine) {
+    let sync = a.cmd(["sync", "--json"]).failpoints(NO_PUBLISH).run();
+    assert_eq!(sync.returncode(), 1, "{}", sync.stdout);
+}
+
+fn disputed_status(sandbox: &Sandbox, title: &str, reason: &str) -> (Machine, String) {
+    let a = rust_machine(sandbox, "a");
+    let b = Machine::new(sandbox, "b");
+    let key = a.create(title);
     a.bead(["claim", &key]).unwrap();
     b.bead(["sync"]).unwrap();
 
@@ -16,20 +21,25 @@ fn resolve_reports_superseded_even_when_push_fails_after_merge() {
         .unwrap();
     a.bead(["update", &key, "--status", "deferred", "--offline"])
         .unwrap();
-    let fetch_only = a
-        .cmd(["sync", "--json"])
-        .failpoints("publish.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip")
-        .run();
-    assert_eq!(fetch_only.returncode(), 1, "{}", fetch_only.stdout);
+    fetch_without_publishing(&a);
+    b.bead(["takeover", &key, "-r", reason]).unwrap();
+    (a, key)
+}
 
-    b.bead(["takeover", &key, "-r", "peer took over"]).unwrap();
+fn resolve_closed(a: &Machine, key: &str, faults: &str) -> Run {
+    a.cmd([
+        "resolve", key, "--field", "status", "--value", "closed", "--json",
+    ])
+    .failpoints(faults)
+    .run()
+}
 
-    let resolved = a
-        .cmd([
-            "resolve", &key, "--field", "status", "--value", "closed", "--json",
-        ])
-        .failpoints("publish.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip")
-        .run();
+#[test]
+fn resolve_reports_superseded_even_when_push_fails_after_merge() {
+    let sandbox = crate::sandbox();
+    let (a, key) = disputed_status(&sandbox, "Disputed task", "peer took over");
+
+    let resolved = resolve_closed(&a, &key, NO_PUBLISH);
     resolved.assert_ok();
     let body = parse_json(&resolved.stdout).unwrap();
     assert!(
@@ -368,45 +378,15 @@ fn resolve_human_output_uses_post_sync_key_after_collision() {
 #[test]
 fn resolve_detects_superseded_after_sibling_worktree_merge_and_unexchanged_push() {
     let sandbox = crate::sandbox();
-    let a = rust_machine(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
-    let key = create(&a, &["Shared tracker race"]);
-    a.bead(["claim", &key]).unwrap();
-    b.bead(["sync"]).unwrap();
-
-    b.bead(["update", &key, "--status", "blocked", "--force"])
-        .unwrap();
-    a.bead(["update", &key, "--status", "deferred", "--offline"])
-        .unwrap();
-    let fetch_only = a
-        .cmd(["sync", "--json"])
-        .failpoints("publish.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip")
-        .run();
-    assert_eq!(fetch_only.returncode(), 1, "{}", fetch_only.stdout);
-    b.bead(["takeover", &key, "-r", "peer owns it"]).unwrap();
+    let (a, key) = disputed_status(&sandbox, "Shared tracker race", "peer owns it");
 
     let gate = Gate::new(&sandbox, "resolve-sibling-merge");
-    let failpoint = format!(
-        "fetch.fetched@nth(1)={};publish.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip",
-        gate.action()
-    );
+    let failpoint = format!("fetch.fetched@nth(1)={};{NO_PUBLISH}", gate.action());
     let (resolved, met) = beside(
-        || {
-            a.cmd([
-                "resolve", &key, "--field", "status", "--value", "closed", "--json",
-            ])
-            .failpoints(&failpoint)
-            .run()
-        },
+        || resolve_closed(&a, &key, &failpoint),
         |finished| {
             gate.meet(finished, || {
-                let pulled = a
-                    .cmd(["sync", "--json"])
-                    .failpoints(
-                        "publish.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip",
-                    )
-                    .run();
-                assert_eq!(pulled.returncode(), 1, "{}", pulled.stdout);
+                fetch_without_publishing(&a);
             })
         },
     );

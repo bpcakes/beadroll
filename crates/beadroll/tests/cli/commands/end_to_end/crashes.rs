@@ -6,14 +6,13 @@ use beadroll_test_support::{Gate, Json, Machine, beside, parse_json, segments};
 
 use super::{TwoMachines, column, owner, settle, two_machines};
 
-const CRASH_AFTER_PUSH: &str = "BEAD_TEST_CRASH_AFTER_PUSH";
+use crate::fixtures::{crash_after_push, crashing_after_push};
 
 #[test]
 fn lost_acknowledgement_is_recovered_on_retry() {
     let sandbox = crate::sandbox();
     let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
-    let crashed = a.cmd(["claim", &x]).env(CRASH_AFTER_PUSH, "1").run();
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
+    crash_after_push(&a, &["claim", &x]);
     assert!(a.show(&x).get("claim").is_none());
     let again = a.bead(["claim", &x]).unwrap()[0]["claim"].clone();
     assert_eq!(again["generation"].as_i64(), Some(1));
@@ -28,8 +27,7 @@ fn lost_acknowledgement_is_recovered_on_retry() {
 fn local_work_after_a_lost_acknowledgement_does_not_fork_the_journal() {
     let sandbox = crate::sandbox();
     let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
-    let crashed = a.cmd(["claim", &x]).env(CRASH_AFTER_PUSH, "1").run();
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
+    crash_after_push(&a, &["claim", &x]);
     assert!(a.show(&x).get("claim").is_none());
     let claims = a.bead(["claims"]).unwrap();
     assert_eq!(
@@ -50,8 +48,7 @@ fn local_work_after_a_lost_acknowledgement_does_not_fork_the_journal() {
 fn an_update_answers_with_the_unconfirmed_claim_as_show_does() {
     let sandbox = crate::sandbox();
     let TwoMachines { a, x, .. } = two_machines(&sandbox);
-    let crashed = a.cmd(["claim", &x]).env(CRASH_AFTER_PUSH, "1").run();
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
+    crash_after_push(&a, &["claim", &x]);
     let updated = a.bead(["update", &x, "--title", "Retitled", "--offline"]);
     let updated = updated.unwrap()[0].clone();
     assert_eq!(updated["title"].as_str(), Some("Retitled"));
@@ -86,17 +83,11 @@ fn pending_attempts(machine: &Machine) -> Vec<Json> {
 #[test]
 fn a_sync_that_fetched_before_a_lost_acknowledgement_confirms_it_in_its_first_round() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = crate::rust_only(&sandbox, "a").initialized("ex");
     let x = a.bead(["create", "Issue X"]).unwrap()["id"].clone();
     let x = x.as_str().unwrap();
     a.bead(["sync"]);
-    let b = Machine::new(&sandbox, "b");
-    b.bead(["sync"]);
-    let head = || {
-        let head = sandbox.origin_git(["rev-parse", "refs/beads/journal"]);
-        head.trim().to_owned()
-    };
+    let b = Machine::new(&sandbox, "b").synced();
     let fetched = Gate::new(&sandbox, "fetched");
     let failpoints = fetched.at("fetch.fetched");
     let (synced, met) = beside(
@@ -106,10 +97,10 @@ fn a_sync_that_fetched_before_a_lost_acknowledgement_confirms_it_in_its_first_ro
         },
         |finished| {
             fetched.meet(finished, || {
-                let stale = head();
-                let claim = a.cmd(["claim", x]).env(CRASH_AFTER_PUSH, "1");
+                let stale = sandbox.journal_tip();
+                let claim = crashing_after_push(&a, &["claim", x]);
                 let crashed = claim.thread("a-claimer").run();
-                (stale, head(), crashed, pending_attempts(&a))
+                (stale, sandbox.journal_tip(), crashed, pending_attempts(&a))
             })
         },
     );
@@ -132,8 +123,7 @@ fn a_sync_that_fetched_before_a_lost_acknowledgement_confirms_it_in_its_first_ro
 #[test]
 fn an_interrupted_append_is_repaired_before_the_next_write() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     a.bead(["create", "complete record"]);
     let segment = segments(&a.store()).remove(0);
     let mut file = OpenOptions::new().append(true).open(&segment).unwrap();

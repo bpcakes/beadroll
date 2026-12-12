@@ -1,7 +1,7 @@
 use beadroll_test_support::{Json, git, json_ids};
 
 use super::fixtures::{create, machine};
-use crate::fixtures::crashing_after_push;
+use crate::fixtures::crash_after_push;
 
 fn keys_of(doc: &Json) -> Vec<&str> {
     doc.as_object()
@@ -112,8 +112,7 @@ fn fields_projection_excludes_unrequested_unpublished_metadata() {
     let sandbox = crate::sandbox();
     let m = machine(&sandbox, "proj");
     let next_task = create(&m, &["Published ready task", "-p", "0"]);
-    let crashed = crashing_after_push(&m, &["claim", "--next", "--json"]).run();
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
+    crash_after_push(&m, &["claim", "--next", "--json"]);
     let peer_offline = create(&m, &["Peer offline task", "--offline", "--actor", "peer"]);
     let next_ctx = m
         .bead(["claim", "--next", "--context", "--fields", "issue"])

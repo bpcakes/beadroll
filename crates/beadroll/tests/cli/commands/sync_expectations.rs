@@ -8,9 +8,7 @@ use beadroll_test_support::{Machine, code, git, git_command};
 #[test]
 fn sync_exchanges_only_through_the_remote_and_ref_it_expects() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    a.bead(["sync"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex").synced();
     let info = a.bead(["info"]).unwrap();
     let remote = info["remote"].as_str().unwrap().to_owned();
     let ref_name = info["ref"].as_str().unwrap().to_owned();
@@ -67,12 +65,28 @@ fn sync_exchanges_only_through_the_remote_and_ref_it_expects() {
     assert_ne!(sandbox.remote_journal(), published);
 }
 
+fn assert_redacted_mismatch(a: &Machine, expected: &str, secret: &str) {
+    for args in [
+        &["sync", "--json", "--expect-remote", expected][..],
+        &["sync", "--expect-remote", expected][..],
+    ] {
+        let refused = a.run(args);
+        assert_eq!(refused.returncode(), 1, "{}", refused.stderr);
+        if args.contains(&"--json") {
+            assert_eq!(code(&refused), "EXPECTATION_MISMATCH", "{}", refused.stderr);
+        }
+        assert!(
+            !refused.stderr.contains(secret),
+            "leaked {secret:?} in {}",
+            refused.stderr
+        );
+    }
+}
+
 #[test]
 fn remote_expectation_mismatch_redacts_credentials_from_stderr() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    a.bead(["sync"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex").synced();
 
     for (expected, secret) in [
         (
@@ -86,21 +100,7 @@ fn remote_expectation_mismatch_redacts_credentials_from_stderr() {
             "querysecret",
         ),
     ] {
-        for args in [
-            &["sync", "--json", "--expect-remote", expected][..],
-            &["sync", "--expect-remote", expected][..],
-        ] {
-            let refused = a.run(args);
-            assert_eq!(refused.returncode(), 1, "{}", refused.stderr);
-            if args.contains(&"--json") {
-                assert_eq!(code(&refused), "EXPECTATION_MISMATCH", "{}", refused.stderr);
-            }
-            assert!(
-                !refused.stderr.contains(secret),
-                "leaked {secret:?} in {}",
-                refused.stderr
-            );
-        }
+        assert_redacted_mismatch(&a, expected, secret);
     }
 
     let same_host = a.run([
@@ -154,8 +154,7 @@ fn remote_expectation_mismatch_redacts_credentials_from_stderr() {
 #[test]
 fn remote_expectation_refuses_lossy_question_mark_for_non_utf8_path() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
 
     let raw_remote = OsStr::from_bytes(b"/nonexistent/repo-\xff.git");
     let refused = a
@@ -179,8 +178,7 @@ fn remote_expectation_refuses_lossy_question_mark_for_non_utf8_path() {
 #[test]
 fn removing_an_expected_remote_is_an_expectation_mismatch() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     let remote = a.bead(["snapshot"]).unwrap()["remote"]
         .as_str()
         .unwrap()
@@ -340,8 +338,7 @@ fn guarded_sync_succeeds_through_non_utf8_remote_id() {
 #[test]
 fn malformed_credential_bearing_remote_expectations_never_leak_secrets() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     let cases = [
         (
             " https://user:leadingsecret@example.com/org/repo.git",
@@ -367,21 +364,7 @@ fn malformed_credential_bearing_remote_expectations_never_leak_secrets() {
     ];
 
     for (expected, secret) in cases {
-        for args in [
-            &["sync", "--json", "--expect-remote", expected][..],
-            &["sync", "--expect-remote", expected][..],
-        ] {
-            let refused = a.run(args);
-            assert_eq!(refused.returncode(), 1, "{}", refused.stderr);
-            if args.contains(&"--json") {
-                assert_eq!(code(&refused), "EXPECTATION_MISMATCH", "{}", refused.stderr);
-            }
-            assert!(
-                !refused.stderr.contains(secret),
-                "leaked {secret:?} in {}",
-                refused.stderr
-            );
-        }
+        assert_redacted_mismatch(&a, expected, secret);
     }
 
     git(["remote", "remove", "origin"], Some(a.checkout()));
@@ -399,8 +382,7 @@ fn malformed_credential_bearing_remote_expectations_never_leak_secrets() {
 #[test]
 fn malformed_actual_remote_is_not_echoed_on_mismatch() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
 
     for (actual, secret) in [
         (

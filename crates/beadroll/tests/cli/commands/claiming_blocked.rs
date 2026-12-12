@@ -1,6 +1,6 @@
 use beadroll_test_support::{Json, Machine, Sandbox, json};
 
-use super::fixtures::{as_written, linked_record as issue, ok};
+use super::fixtures::{as_written, lines, linked_record as issue};
 
 fn tracker(sandbox: &Sandbox) -> (Machine, String) {
     let a = Machine::new(sandbox, "a");
@@ -23,10 +23,6 @@ fn tracker(sandbox: &Sandbox) -> (Machine, String) {
         .unwrap()
         .to_owned();
     (a, owner)
-}
-
-fn lines(machine: &Machine, args: &[&str]) -> Vec<String> {
-    ok(machine, args).lines().map(str::to_owned).collect()
 }
 
 fn assert_claimed_by_me(machine: &Machine, key: &str) {

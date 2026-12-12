@@ -3,13 +3,8 @@ use beadroll_test_support::{Json, Machine, Sandbox, code, git, json, json_ids, p
 use super::fixtures::{linked_record, ok, record};
 
 pub(crate) fn issue(key: &str, priority: i64, parent: Option<&str>) -> Json {
-    let mut more = json!({"priority": priority});
-    if let (Some(parent), Json::Object(members)) = (parent, &mut more) {
-        let edge = json!({"issue_id": key, "depends_on_id": parent, "type": "parent-child",
-                          "created_at": "2026-01-01T00:00:00Z", "created_by": "seed"});
-        members.insert("dependencies".into(), Json::Array(vec![edge]));
-    }
-    record(key, &format!("Issue {key}"), more)
+    let more = json!({"priority": priority, "title": (format!("Issue {key}"))});
+    linked_record(key, more, parent.as_slice(), &[])
 }
 
 fn tracker(sandbox: &Sandbox, name: &str, rows: &[Json]) -> Machine {

@@ -1,11 +1,10 @@
-use beadroll_test_support::{Json, Machine, json_id, parse_json};
+use beadroll_test_support::{Json, Machine, Sandbox, json, json_id, parse_json};
 
-use super::{assert_code, bead_json, uid_of};
-use crate::fixtures::{crashing_after_push, pending_receipts};
+use super::{assert_code, bead_json, retry_without_rebuild, uid_of};
+use crate::commands::fixtures::record;
+use crate::fixtures::{crash_after_push, pending_receipts};
 
-pub(super) fn two_machines(
-    sandbox: &beadroll_test_support::Sandbox,
-) -> (Machine, Machine, String, String) {
+pub(super) fn two_machines(sandbox: &Sandbox) -> (Machine, Machine, String, String) {
     let a = crate::rust_only(sandbox, "a");
     let b = crate::rust_only(sandbox, "b");
     a.bead(["init", "--prefix", "ex"]);
@@ -155,34 +154,23 @@ fn claim_next_by_uid_stays_scoped_to_renamed_parent_subtree() {
     assert_ne!(claimed[0]["uid"].as_str(), Some(task_a_uid.as_str()));
 }
 
+fn key_matching_another_uid(sandbox: &Sandbox) -> (Machine, String) {
+    let a = crate::rust_only(sandbox, "a").initialized("ex");
+    let created = a.bead(["create", "Issue A"]).unwrap();
+    let uid = uid_of(&created);
+    let export = sandbox.records("b.jsonl", &[record(&uid, "Issue B", json!({}))]);
+    a.bead(["import", export.to_str().expect("UTF-8 path")]);
+    (a, uid)
+}
+
 #[test]
 fn crashed_by_uid_claim_recognizes_case_folded_retry_and_never_matches_key_claim() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let created = a.bead(["create", "Issue A"]).unwrap();
-    let a_uid = uid_of(&created);
-
-    let export = sandbox.root().join("b.jsonl");
-    let line = format!(
-        "{{\"id\":\"{a_uid}\",\"title\":\"Issue B\",\"status\":\"open\",\"priority\":2,\
-         \"issue_type\":\"task\",\"created_at\":\"2026-01-01T00:00:00Z\",\
-         \"updated_at\":\"2026-01-01T00:00:00Z\",\"created_by\":\"seed\"}}\n"
-    );
-    std::fs::write(&export, line).expect("import file");
-    a.bead(["import", export.to_str().expect("UTF-8 path")]);
-
-    let crashed =
-        crashing_after_push(&a, &["claim", "--by-uid", &a_uid.to_ascii_uppercase()]).run();
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
+    let (a, a_uid) = key_matching_another_uid(&sandbox);
+    crash_after_push(&a, &["claim", "--by-uid", &a_uid.to_ascii_uppercase()]);
 
     // Retry with lowercase --by-uid must recognise the receipt before starting a transaction.
-    let retried_run = a
-        .cmd(["claim", "--by-uid", &a_uid, "--json"])
-        .env("BEAD_FAILPOINTS", "ownership.before-transaction=exit(97)")
-        .run();
-    assert_eq!(retried_run.returncode(), 0, "{}", retried_run.stderr);
-    let retried = parse_json(&retried_run.stdout).unwrap();
+    let retried = retry_without_rebuild(&a, &["claim", "--by-uid", &a_uid, "--json"]);
     assert_eq!(retried[0]["uid"].as_str(), Some(a_uid.as_str()));
     assert_eq!(retried[0]["claim"]["generation"], Json::from(1));
     assert!(pending_receipts(&a).is_empty());
@@ -200,7 +188,7 @@ fn crashed_by_uid_claim_recognizes_case_folded_retry_and_never_matches_key_claim
         .env("BEAD_THREAD", "other-thread")
         .run();
     assert_eq!(other.returncode(), 0, "{}", other.stderr);
-    let taken: Json = beadroll_test_support::parse_json(&other.stdout).unwrap();
+    let taken: Json = parse_json(&other.stdout).unwrap();
     assert_eq!(taken[0]["uid"].as_str(), Some(a_uid.as_str()));
     assert_eq!(taken[0]["claim"]["generation"], Json::from(2));
     assert!(a.show(&a_uid).get("claim").is_none());
@@ -217,22 +205,8 @@ fn crashed_by_uid_claim_recognizes_case_folded_retry_and_never_matches_key_claim
 #[test]
 fn crashed_by_uid_claim_receipt_does_not_match_key_claim_of_same_string() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let created = a.bead(["create", "Issue A"]).unwrap();
-    let a_uid = uid_of(&created);
-
-    let export = sandbox.root().join("b.jsonl");
-    let line = format!(
-        "{{\"id\":\"{a_uid}\",\"title\":\"Issue B\",\"status\":\"open\",\"priority\":2,\
-         \"issue_type\":\"task\",\"created_at\":\"2026-01-01T00:00:00Z\",\
-         \"updated_at\":\"2026-01-01T00:00:00Z\",\"created_by\":\"seed\"}}\n"
-    );
-    std::fs::write(&export, line).expect("import file");
-    a.bead(["import", export.to_str().expect("UTF-8 path")]);
-
-    let crashed = crashing_after_push(&a, &["claim", "--by-uid", &a_uid]).run();
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
+    let (a, a_uid) = key_matching_another_uid(&sandbox);
+    crash_after_push(&a, &["claim", "--by-uid", &a_uid]);
 
     // Claiming without --by-uid must NOT treat the --by-uid receipt as a match:
     // it proceeds as a new command and claims B by key.
@@ -257,17 +231,11 @@ fn crashed_unscoped_claim_next_recognizes_retry_regardless_of_by_uid() {
     let first_uid = uid_of(&first);
     let second_uid = uid_of(&second);
 
-    let crashed = crashing_after_push(&a, &["claim", "--next"]).run();
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
+    crash_after_push(&a, &["claim", "--next"]);
 
     // Retrying with --by-uid added must recognize the accepted unscoped claim rather than
     // claiming the second ready issue.
-    let retried_run = a
-        .cmd(["claim", "--next", "--by-uid", "--json"])
-        .env("BEAD_FAILPOINTS", "ownership.before-transaction=exit(97)")
-        .run();
-    assert_eq!(retried_run.returncode(), 0, "{}", retried_run.stderr);
-    let retried = parse_json(&retried_run.stdout).expect("JSON output");
+    let retried = retry_without_rebuild(&a, &["claim", "--next", "--by-uid", "--json"]);
     assert_eq!(retried[0]["uid"].as_str(), Some(first_uid.as_str()));
     assert!(pending_receipts(&a).is_empty());
 

@@ -1,9 +1,10 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use beadroll_test_support::{
-    Gate, Json, Machine, Sandbox, beside, code, executable, git, parse_json, path_text,
-};
+use beadroll_test_support::{Json, Machine, Sandbox, code, git, parse_json, path_text};
 
+use super::fixtures::{clone_mirror, event_count, mirror};
+
+mod adoption;
 mod chosen;
 mod prefixes;
 mod publication;
@@ -31,21 +32,50 @@ fn workspace(machine: &Machine) -> String {
     info["workspace"].as_str().expect("a workspace").to_owned()
 }
 
-fn events(machine: &Machine) -> i64 {
-    json(machine, &["info"])["events"]
-        .as_i64()
-        .expect("a count")
-}
-
 fn tracked_file(machine: &Machine) -> Json {
     let path = machine.checkout().join(".beadroll.json");
     let body = std::fs::read_to_string(path).expect("a .beadroll.json");
     parse_json(&body).expect("valid JSON")
 }
 
-fn mirror(sandbox: &Sandbox, path: &Path) {
-    let from = path_text(sandbox.origin());
-    git(["clone", "-q", "--mirror", from, path_text(path)], None);
+fn refs(remote: &Path) -> String {
+    git(
+        ["--git-dir", path_text(remote), "for-each-ref", "refs/beads"],
+        None,
+    )
+}
+
+fn before_move(sandbox: &Sandbox) -> Machine {
+    let a = Machine::new(sandbox, "a");
+    json(&a, &["init", "--prefix", "ex"]);
+    json(&a, &["create", "before the move"]);
+    a
+}
+
+fn mirrored_tracker(sandbox: &Sandbox) -> (Machine, PathBuf) {
+    let a = before_move(sandbox);
+    let moved = clone_mirror(sandbox, "moved.git");
+    (a, moved)
+}
+
+fn empty_origin(sandbox: &Sandbox) -> PathBuf {
+    let elsewhere = sandbox.root().join("elsewhere");
+    std::fs::create_dir(&elsewhere).expect("a directory");
+    let moved = elsewhere.join("origin.git");
+    git(
+        ["init", "-q", "--bare", "-b", "main", path_text(&moved)],
+        None,
+    );
+    moved
+}
+
+fn origin_with_push_rewrite(sandbox: &Sandbox, a: &Machine) -> (String, PathBuf) {
+    let own = format!("file://{}", path_text(sandbox.origin()));
+    commit(a, &["remote", "set-url", "--push", "origin", &own]);
+    let pushed = sandbox.bare("push.git");
+    let rewrite = format!("url.{}.pushInsteadOf", path_text(&pushed));
+    commit(a, &["config", &rewrite, &own]);
+    (own, pushed)
 }
 
 fn set_origin(machine: &Machine, url: &Path) {
@@ -79,13 +109,13 @@ fn init_on_another_machine_joins_the_published_tracker() {
     let (a, b) = (Machine::new(&sandbox, "a"), Machine::new(&sandbox, "b"));
     json(&a, &["init", "--prefix", "ex"]);
     json(&a, &["create", "shared"]);
-    let before = events(&a);
+    let before = event_count(&a);
     let joined = json(&b, &["init", "--prefix", "other"]);
     assert_eq!(joined["joined"], Json::Bool(true), "{joined:?}");
     assert_eq!(joined["prefix"].as_str(), Some("ex"));
     assert_eq!(titles(&b), ["shared"]);
     json(&a, &["sync"]);
-    assert_eq!(events(&a), before, "a second init event was written");
+    assert_eq!(event_count(&a), before, "a second init event was written");
     assert_eq!(workspace(&b), workspace(&a));
 }
 
@@ -109,11 +139,7 @@ fn init_on_a_clone_without_the_tracked_file_adopts_the_published_tracker() {
 #[test]
 fn init_after_a_move_adopts_the_tracker_published_under_the_old_id() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    json(&a, &["init", "--prefix", "ex"]);
-    json(&a, &["create", "before the move"]);
-    let moved = sandbox.root().join("moved.git");
-    mirror(&sandbox, &moved);
+    let (a, moved) = mirrored_tracker(&sandbox);
     let b = Machine::new(&sandbox, "b");
     set_origin(&b, &moved);
     let joined = json(&b, &["init"]);
@@ -137,7 +163,7 @@ fn init_tracked_never_pins_a_url_derived_tracker() {
     }
     assert_eq!(titles(&b), ["shared"]);
     assert_eq!(workspace(&b), workspace(&a));
-    assert_eq!(events(&b), events(&a));
+    assert_eq!(event_count(&b), event_count(&a));
 }
 
 #[test]
@@ -152,41 +178,6 @@ fn init_tracked_keeps_the_tracked_id_the_remote_publishes() {
     assert_eq!(joined["joined"], Json::Bool(true), "{joined:?}");
     assert_eq!(tracked_file(&b)["workspace"], id);
     assert_eq!(titles(&b), ["shared"]);
-}
-
-#[test]
-fn init_starts_nothing_when_joining_the_published_tracker_fails() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    json(&a, &["init", "--prefix", "ex"]);
-    json(&a, &["create", "before the move"]);
-    let moved = sandbox.root().join("moved.git");
-    mirror(&sandbox, &moved);
-    let b = crate::rust_only(&sandbox, "b");
-    set_origin(&b, &moved);
-    let records = sandbox.root().join("import.jsonl");
-    let record = concat!(
-        r#"{"id":"ex-imp","title":"imported","status":"open","priority":2,"issue_type":"task","#,
-        r#""created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"}"#,
-    );
-    std::fs::write(&records, format!("{record}\n")).expect("an export");
-    let failed = b
-        .cmd(["init", "--import", path_text(&records), "--json"])
-        .env(
-            "BEAD_FAILPOINTS",
-            "fetch.result@nth(2)=error(REMOTE_UNREACHABLE)",
-        )
-        .run();
-    assert_eq!(code(&failed), "REMOTE_UNREACHABLE", "{}", failed.stderr);
-    json(&b, &["sync"]);
-    assert_eq!(titles(&b), ["before the move"]);
-    assert_eq!(workspace(&b), workspace(&a));
-    assert_eq!(
-        super::fixtures::metas(&b).len(),
-        1,
-        "{:?}",
-        super::fixtures::metas(&b)
-    );
 }
 
 #[test]
@@ -209,17 +200,9 @@ fn init_refuses_a_published_tracker_it_cannot_adopt() {
 #[test]
 fn a_move_without_the_tracker_says_how_to_bring_it_along() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    json(&a, &["init", "--prefix", "ex"]);
-    json(&a, &["create", "before the move"]);
+    let a = before_move(&sandbox);
     let old = workspace(&a);
-    let elsewhere = sandbox.root().join("elsewhere");
-    std::fs::create_dir(&elsewhere).expect("a directory");
-    let moved = elsewhere.join("origin.git");
-    git(
-        ["init", "-q", "--bare", "-b", "main", path_text(&moved)],
-        None,
-    );
+    let moved = empty_origin(&sandbox);
     let origin = path_text(sandbox.origin());
     git(
         [
@@ -261,66 +244,6 @@ fn not_initialized_points_to_sync_first() {
 }
 
 #[test]
-fn init_starts_nothing_when_the_adopted_tracker_vanishes() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    json(&a, &["init", "--prefix", "ex"]);
-    json(&a, &["create", "before the move"]);
-    let moved = sandbox.root().join("moved.git");
-    mirror(&sandbox, &moved);
-    let b = crate::rust_only(&sandbox, "b");
-    set_origin(&b, &moved);
-    let gate = Gate::new(&sandbox, "adopted-fetch");
-    let failpoints = format!("fetch.result@nth(2)={}", gate.action());
-    let gone = [
-        "--git-dir",
-        path_text(&moved),
-        "update-ref",
-        "-d",
-        "refs/beads/journal",
-    ];
-    let (run, met) = beside(
-        || {
-            let init = b.cmd(["init", "--json"]);
-            init.env("BEAD_FAILPOINTS", &failpoints).run()
-        },
-        |finished| gate.meet(finished, || git(gone, None)),
-    );
-    assert!(
-        met.is_some(),
-        "bead never reached the adopted tracker's fetch"
-    );
-    assert_eq!(code(&run), "NOT_INITIALIZED", "{}", run.stderr);
-    assert_eq!(code(&b.run(["list", "--json"])), "NOT_INITIALIZED");
-}
-
-#[test]
-fn init_reports_what_it_left_unpublished_in_the_adopted_tracker() {
-    let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    json(&a, &["init", "--prefix", "ex"]);
-    json(&a, &["create", "before the move"]);
-    let moved = sandbox.root().join("moved.git");
-    mirror(&sandbox, &moved);
-    let hook = moved.join("hooks").join("pre-receive");
-    executable(&hook, "#!/bin/sh\necho refused >&2\nexit 1\n");
-    let b = Machine::new(&sandbox, "b");
-    set_origin(&b, &moved);
-    let records = sandbox.root().join("import.jsonl");
-    let record = concat!(
-        r#"{"id":"ex-imp","title":"imported","status":"open","priority":2,"issue_type":"task","#,
-        r#""created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"}"#,
-    );
-    std::fs::write(&records, format!("{record}\n")).expect("an export");
-    let run = b.run(["init", "--import", path_text(&records), "--json"]);
-    assert_eq!(run.returncode(), 0, "{}", run.stderr);
-    let result = parse_json(&run.stdout).expect("a result");
-    assert_eq!(result["joined"], Json::Bool(true), "{result:?}");
-    let behind = result["unpublished"].as_i64();
-    assert!(behind.is_some_and(|n| n > 0), "{result:?}");
-}
-
-#[test]
 fn init_tracked_in_a_subdirectory_joins_the_tracker_its_path_leads_to() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a");
@@ -342,23 +265,15 @@ fn init_tracked_in_a_subdirectory_joins_the_tracker_its_path_leads_to() {
     let result = parse_json(&run.stdout).expect("a result");
     assert_eq!(result["joined"], Json::Bool(true), "{result:?}");
     assert_eq!(titles(&b), ["shared"]);
-    assert_eq!(events(&b), events(&a));
+    assert_eq!(event_count(&b), event_count(&a));
 }
 
 #[test]
 fn the_advice_to_bring_a_tracker_along_names_the_remote_asked() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    json(&a, &["init", "--prefix", "ex"]);
-    json(&a, &["create", "before the move"]);
+    let a = before_move(&sandbox);
     let old = workspace(&a);
-    let elsewhere = sandbox.root().join("elsewhere");
-    std::fs::create_dir(&elsewhere).expect("a directory");
-    let moved = elsewhere.join("origin.git");
-    git(
-        ["init", "-q", "--bare", "-b", "main", path_text(&moved)],
-        None,
-    );
+    let moved = empty_origin(&sandbox);
     set_origin(&a, &moved);
     let tracker = sandbox.bare("tracker.git");
     let synced = a.run(["sync", "--remote", path_text(&tracker), "--json"]);
@@ -371,14 +286,8 @@ fn the_advice_to_bring_a_tracker_along_names_the_remote_asked() {
     let advised = ["sync", "--remote", path_text(&tracker), "--json"];
     let published = a.cmd(advised).env("BEAD_WORKSPACE", &old).run();
     assert_eq!(published.returncode(), 0, "{}", published.stderr);
-    let refs = [
-        "--git-dir",
-        path_text(&tracker),
-        "for-each-ref",
-        "refs/beads",
-    ];
     assert_ne!(
-        git(refs, None),
+        refs(&tracker),
         "",
         "the tracker did not reach the remote asked"
     );
@@ -397,7 +306,7 @@ fn init_tracked_names_the_tracker_an_earlier_init_adopted() {
     assert_eq!(tracked_file(&b)["workspace"], tracked_file(&a)["workspace"]);
     assert_eq!(workspace(&b), workspace(&a));
     assert_eq!(titles(&b), ["shared"]);
-    assert_eq!(events(&b), events(&a));
+    assert_eq!(event_count(&b), event_count(&a));
 }
 
 #[test]
@@ -418,23 +327,13 @@ fn init_tracked_in_a_subdirectory_reads_a_missing_path_from_there() {
     let run = a.cmd(init.iter().chain(&["--json"])).cwd(&below).run();
     assert_eq!(run.returncode(), 0, "{}", run.stderr);
     assert_eq!(tracked_file(&a)["remote"].as_str(), Some("tracker.git"));
-    let refs = [
-        "--git-dir",
-        path_text(&beside),
-        "for-each-ref",
-        "refs/beads",
-    ];
-    assert_eq!(git(refs, None), "", "init published beside the checkout");
+    assert_eq!(refs(&beside), "", "init published beside the checkout");
 }
 
 #[test]
 fn an_adopted_tracker_does_not_remember_origin_by_its_push_url() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    json(&a, &["init", "--prefix", "ex"]);
-    json(&a, &["create", "before the move"]);
-    let moved = sandbox.root().join("moved.git");
-    mirror(&sandbox, &moved);
+    let (a, moved) = mirrored_tracker(&sandbox);
     let b = Machine::new(&sandbox, "b");
     set_origin(&b, &moved);
     let own = format!("file://{}", path_text(&moved));
@@ -513,8 +412,7 @@ fn info_and_recap_name_a_moved_tracker_alike() {
     let a = Machine::new(&sandbox, "a");
     json(&a, &["init", "--prefix", "ex"]);
     let before = json(&a, &["info"])["name"].clone();
-    let moved = sandbox.root().join("renamed.git");
-    mirror(&sandbox, &moved);
+    let moved = clone_mirror(&sandbox, "renamed.git");
     set_origin(&a, &moved);
     json(&a, &["sync"]);
     let info = json(&a, &["info"]);

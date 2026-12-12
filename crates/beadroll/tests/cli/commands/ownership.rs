@@ -3,7 +3,7 @@ use std::process::Stdio;
 
 use beadroll_core::json::{Format, write};
 use beadroll_test_support::events::{Event, id_at};
-use beadroll_test_support::{Gate, Json, Machine, beside, git, json, json_id};
+use beadroll_test_support::{Gate, Json, Machine, Sandbox, beside, git, json, json_id};
 
 use crate::fixtures::{crashing_after_push, pending_receipts as receipts};
 use crate::golden::Transcript;
@@ -316,45 +316,51 @@ fn a_takeover_recognised_after_a_rejected_round_answers_for_the_attempt_it_recog
     assert!(receipts(&a).is_empty(), "the answered receipt was kept");
 }
 
+const TAKEOVER_REASON: &str = "other-thread went quiet";
+
+fn other_thread_claim(sandbox: &Sandbox) -> (Machine, String) {
+    let a = crate::rust_only(sandbox, "own-a").initialized("ex");
+    let theirs = a.create("theirs");
+    let claimed = a.cmd(["claim", &theirs]).thread("other-thread").run();
+    assert_eq!(claimed.returncode(), 0, "{}", claimed.stderr);
+    (a, theirs)
+}
+
+fn check_takeover_answer(a: &Machine, takeover: [&str; 4], key: &str) {
+    let again = a.run(takeover);
+    again.assert_ok();
+    assert_eq!(
+        again.stdout,
+        format!("Took over {key} (generation 2): {TAKEOVER_REASON}\n")
+    );
+    assert!(receipts(a).is_empty(), "the answered receipt was kept");
+}
+
 #[test]
 fn a_takeover_stopped_before_it_answers_is_answered_for_by_the_next_run() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "own-a");
-    a.bead(["init", "--prefix", "ex"]);
-    let theirs = json_id(&a.bead(["create", "theirs"]).expect("an issue"));
-    let claimed = a.cmd(["claim", &theirs]).thread("other-thread").run();
-    assert_eq!(claimed.returncode(), 0, "{}", claimed.stderr);
-    let reason = "other-thread went quiet";
-    let takeover = ["takeover", theirs.as_str(), "-r", reason];
+    let (a, theirs) = other_thread_claim(&sandbox);
+    let takeover = ["takeover", theirs.as_str(), "-r", TAKEOVER_REASON];
     let stop = "view.before-load-pending=exit(97)";
     let stopped = a.cmd(takeover).env("BEAD_FAILPOINTS", stop).run();
     assert_eq!(stopped.returncode(), 97, "{}", stopped.stderr);
     assert_eq!(stopped.stdout, "");
-    let taken = ["claim".to_owned(), format!("takeover: {reason}")];
+    let taken = ["claim".to_owned(), format!("takeover: {TAKEOVER_REASON}")];
     assert_eq!(
         claim_summaries(&a, &theirs),
         taken,
         "stopped before its claim"
     );
     assert_eq!(receipts(&a).len(), 1, "the receipt went before the answer");
-    let again = a.run(takeover);
-    assert_eq!(again.returncode(), 0, "{}", again.stderr);
-    let line = format!("Took over {theirs} (generation 2): {reason}\n");
-    assert_eq!(again.stdout, line);
+    check_takeover_answer(&a, takeover, &theirs);
     assert_eq!(claim_summaries(&a, &theirs), taken, "claimed again");
-    assert!(receipts(&a).is_empty(), "the answered receipt was kept");
 }
 
 #[test]
 fn a_takeover_whose_reader_went_away_is_answered_for_by_the_next_run() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "own-a");
-    a.bead(["init", "--prefix", "ex"]);
-    let theirs = json_id(&a.bead(["create", "theirs"]).expect("an issue"));
-    let claimed = a.cmd(["claim", &theirs]).thread("other-thread").run();
-    assert_eq!(claimed.returncode(), 0, "{}", claimed.stderr);
-    let reason = "other-thread went quiet";
-    let takeover = ["takeover", theirs.as_str(), "-r", reason];
+    let (a, theirs) = other_thread_claim(&sandbox);
+    let takeover = ["takeover", theirs.as_str(), "-r", TAKEOVER_REASON];
     let (reader, writer) = std::io::pipe().expect("a pipe");
     drop(reader);
     let gone = (a.cmd(takeover).command())
@@ -365,9 +371,5 @@ fn a_takeover_whose_reader_went_away_is_answered_for_by_the_next_run() {
         .expect("a run");
     assert!(gone.status.success(), "{gone:?}");
     assert_eq!(receipts(&a).len(), 1, "the receipt went unanswered");
-    let again = a.run(takeover);
-    assert_eq!(again.returncode(), 0, "{}", again.stderr);
-    let line = format!("Took over {theirs} (generation 2): {reason}\n");
-    assert_eq!(again.stdout, line);
-    assert!(receipts(&a).is_empty(), "the answered receipt was kept");
+    check_takeover_answer(&a, takeover, &theirs);
 }

@@ -2,8 +2,8 @@ use beadroll_test_support::{Gate, Json, Machine, Sandbox, beside, code, json_id,
 
 use super::races::two_machines;
 use super::recovery::{LATER_VALID_ID, TARGET_MISMATCH, plant_matching_attempt};
-use super::uid_of;
-use crate::fixtures::{crashing_after_push, pending_receipts};
+use super::{retry_without_rebuild, uid_of};
+use crate::fixtures::{crash_after_push, pending_receipts};
 
 pub(super) const NO_REBUILD: &str = "ownership.before-transaction=exit(97)";
 
@@ -14,6 +14,16 @@ pub(super) struct RenumberedChildren {
     pub(super) second: String,
     pub(super) child_a_uid: String,
     pub(super) child_b_uid: String,
+}
+
+impl RenumberedChildren {
+    fn assert_untouched(&self, uid: &str, key: &str, title: &str) {
+        let shown = self.b.bead(["show", "--by-uid", uid]).unwrap();
+        let issue = &shown[0];
+        assert_eq!(issue["id"].as_str(), Some(key));
+        assert_eq!(issue["title"].as_str(), Some(title));
+        assert!(issue.get("claim").is_none(), "{shown:?}");
+    }
 }
 
 pub(super) fn setup_renumbered_children(sandbox: &Sandbox) -> RenumberedChildren {
@@ -104,8 +114,7 @@ fn overlapping_key_takeover_after_renumbering_answers_from_accepted_attempt() {
             assert_eq!(claimed.returncode(), 0, "{}", claimed.stderr);
         },
         || {
-            let crashed = crashing_after_push(&setup.b, &args).run();
-            assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
+            crash_after_push(&setup.b, &args);
             assert_eq!(pending_receipts(&setup.b).len(), 1);
         },
     );
@@ -117,12 +126,7 @@ fn overlapping_key_takeover_after_renumbering_answers_from_accepted_attempt() {
     assert!(taken[0].get("unchanged").is_none(), "{taken:?}");
     assert!(pending_receipts(&setup.b).is_empty());
 
-    let untouched = setup
-        .b
-        .bead(["show", "--by-uid", &setup.child_b_uid])
-        .unwrap();
-    assert_eq!(untouched[0]["id"].as_str(), Some(setup.second.as_str()));
-    assert!(untouched[0].get("claim").is_none(), "{untouched:?}");
+    setup.assert_untouched(&setup.child_b_uid, &setup.second, "From B");
 }
 
 #[test]
@@ -140,8 +144,7 @@ fn overlapping_key_claim_after_renumbering_answers_from_accepted_attempt() {
             setup.a.bead(["sync"]);
         },
         || {
-            let crashed = crashing_after_push(&setup.b, &args).run();
-            assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
+            crash_after_push(&setup.b, &args);
         },
     );
 
@@ -150,12 +153,7 @@ fn overlapping_key_claim_after_renumbering_answers_from_accepted_attempt() {
     assert_eq!(claimed[0]["title"].as_str(), Some("From A"));
     assert!(pending_receipts(&setup.b).is_empty());
 
-    let untouched = setup
-        .b
-        .bead(["show", "--by-uid", &setup.child_b_uid])
-        .unwrap();
-    assert_eq!(untouched[0]["id"].as_str(), Some(setup.second.as_str()));
-    assert!(untouched[0].get("claim").is_none(), "{untouched:?}");
+    setup.assert_untouched(&setup.child_b_uid, &setup.second, "From B");
 }
 
 #[test]
@@ -163,30 +161,18 @@ fn single_interrupted_key_claim_after_renumbering_answers_the_claimed_issue() {
     let sandbox = crate::sandbox();
     let setup = setup_renumbered_children(&sandbox);
 
-    let crashed = crashing_after_push(&setup.b, &["claim", &setup.first]).run();
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
+    crash_after_push(&setup.b, &["claim", &setup.first]);
 
     setup.a.bead(["sync"]);
 
-    let retried_run = setup
-        .b
-        .cmd(["claim", &setup.first, "--json"])
-        .env("BEAD_FAILPOINTS", NO_REBUILD)
-        .run();
-    assert_eq!(retried_run.returncode(), 0, "{}", retried_run.stderr);
-    let retried = parse_json(&retried_run.stdout).expect("JSON output");
+    let retried = retry_without_rebuild(&setup.b, &["claim", &setup.first, "--json"]);
     assert_eq!(retried[0]["uid"].as_str(), Some(setup.child_b_uid.as_str()));
     assert_eq!(retried[0]["id"].as_str(), Some(setup.second.as_str()));
     assert_eq!(retried[0]["title"].as_str(), Some("From B"));
     assert_eq!(retried[0]["claim"]["generation"], Json::from(1));
     assert!(pending_receipts(&setup.b).is_empty());
 
-    let untouched = setup
-        .b
-        .bead(["show", "--by-uid", &setup.child_a_uid])
-        .unwrap();
-    assert_eq!(untouched[0]["id"].as_str(), Some(setup.first.as_str()));
-    assert!(untouched[0].get("claim").is_none(), "{untouched:?}");
+    setup.assert_untouched(&setup.child_a_uid, &setup.first, "From A");
 }
 
 #[test]
@@ -206,8 +192,7 @@ fn overlapping_key_release_after_renumbering_answers_from_accepted_attempt() {
         },
         || {
             setup.b.bead(["claim", &setup.first]);
-            let crashed = crashing_after_push(&setup.b, &args).run();
-            assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
+            crash_after_push(&setup.b, &args);
         },
     );
 
@@ -245,8 +230,7 @@ fn overlapping_key_update_claim_after_renumbering_answers_from_accepted_attempt(
             setup.a.bead(["sync"]);
         },
         || {
-            let crashed = crashing_after_push(&setup.b, &args).run();
-            assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
+            crash_after_push(&setup.b, &args);
         },
     );
 
@@ -256,13 +240,7 @@ fn overlapping_key_update_claim_after_renumbering_answers_from_accepted_attempt(
     assert!(updated[0].get("claim").is_some(), "{updated:?}");
     assert!(pending_receipts(&setup.b).is_empty());
 
-    let untouched = setup
-        .b
-        .bead(["show", "--by-uid", &setup.child_b_uid])
-        .unwrap();
-    assert_eq!(untouched[0]["id"].as_str(), Some(setup.second.as_str()));
-    assert_eq!(untouched[0]["title"].as_str(), Some("From B"));
-    assert!(untouched[0].get("claim").is_none(), "{untouched:?}");
+    setup.assert_untouched(&setup.child_b_uid, &setup.second, "From B");
 }
 
 #[test]
@@ -283,23 +261,19 @@ fn interrupted_partial_multi_target_takeover_without_renumbering_recovers() {
     assert_eq!(other.returncode(), 0, "{}", other.stderr);
 
     let args = ["takeover", &keep_key, &setup.first, "-r", "resume work"];
-    let crashed = crashing_after_push(&setup.b, &args).run();
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
+    crash_after_push(&setup.b, &args);
 
-    let retried_run = setup
-        .b
-        .cmd([
+    let retried = retry_without_rebuild(
+        &setup.b,
+        &[
             "--json",
             "takeover",
             &keep_key,
             &setup.first,
             "-r",
             "resume work",
-        ])
-        .env("BEAD_FAILPOINTS", NO_REBUILD)
-        .run();
-    assert_eq!(retried_run.returncode(), 0, "{}", retried_run.stderr);
-    let retried = parse_json(&retried_run.stdout).expect("JSON output");
+        ],
+    );
     assert_eq!(retried[0]["uid"].as_str(), Some(keep_uid.as_str()));
     assert_eq!(retried[0]["id"].as_str(), Some(keep_key.as_str()));
     assert_eq!(retried[0]["unchanged"].as_str(), Some("already yours"));
@@ -322,8 +296,7 @@ fn release_receipt_paired_with_wrong_issue_attempt_returns_unresolved_and_keeps_
     let b_uid = uid_of(&issue_b);
     b.bead(["claim", &a_key, &b_key]);
 
-    let crashed = crashing_after_push(&b, &["release", &a_key]).run();
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
+    crash_after_push(&b, &["release", &a_key]);
     b.bead(["sync"]);
 
     // Plant a valid one-event release of B paired with A's release receipt.
@@ -359,8 +332,7 @@ fn damaged_update_claim_close_missing_close_event_returns_unresolved_and_keeps_r
     let args = [
         "update", "--by-uid", &u_uid, "--claim", "--status", "closed",
     ];
-    let crashed = crashing_after_push(&b, &args).run();
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
+    crash_after_push(&b, &args);
     b.bead(["sync"]);
 
     // Plant a damaged attempt that kept only the Claim line and lost the mandatory Close line.

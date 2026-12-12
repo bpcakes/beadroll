@@ -1,6 +1,6 @@
 use beadroll_test_support::{Machine, Sandbox, json, json_line};
 
-use super::fixtures::{machine, ok, record};
+use super::fixtures::{lines, machine, record};
 
 fn not_shown(count: usize, kind: &str) -> String {
     let (plural, pronoun) = if count == 1 {
@@ -26,10 +26,6 @@ fn with_open_issues(sandbox: &Sandbox, count: usize) -> Machine {
     std::fs::write(&src, records).unwrap();
     a.bead(["import", src.to_str().expect("a path")]);
     a
-}
-
-fn lines(machine: &Machine, args: &[&str]) -> Vec<String> {
-    ok(machine, args).lines().map(str::to_owned).collect()
 }
 
 #[test]

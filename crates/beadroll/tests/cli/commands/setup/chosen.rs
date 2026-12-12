@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use beadroll_test_support::{Json, Machine, code, git, parse_json, path_text};
 
 use super::remotes::save_remote;
-use super::{commit, json, tracked_file};
+use super::{commit, json, origin_with_push_rewrite, refs, tracked_file};
 
 fn meta(path: &str) -> Json {
     let body = std::fs::read_to_string(Path::new(path).join("meta.json")).expect("a meta.json");
@@ -11,8 +11,7 @@ fn meta(path: &str) -> Json {
 }
 
 fn holds_tracker(remote: &Path) -> bool {
-    let refs = ["--git-dir", path_text(remote), "for-each-ref", "refs/beads"];
-    !git(refs, None).is_empty()
+    !refs(remote).is_empty()
 }
 
 #[test]
@@ -36,11 +35,7 @@ fn origins_own_url_given_is_reached_as_origin() {
     let a = Machine::new(&sandbox, "a");
     let init = json(&a, &["init", "--prefix", "ex"]);
     let store = init["path"].as_str().expect("a path").to_owned();
-    let own = format!("file://{}", path_text(sandbox.origin()));
-    commit(&a, &["remote", "set-url", "--push", "origin", &own]);
-    let pushed = sandbox.bare("push.git");
-    let rewrite = format!("url.{}.pushInsteadOf", path_text(&pushed));
-    commit(&a, &["config", &rewrite, &own]);
+    let (own, pushed) = origin_with_push_rewrite(&sandbox, &a);
     json(&a, &["create", "--offline", "waiting"]);
     json(&a, &["sync", "--remote", &own]);
     json(&a, &["create", "after"]);
