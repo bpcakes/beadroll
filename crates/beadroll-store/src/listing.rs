@@ -48,8 +48,9 @@ pub(crate) type Keys = Arc<[Option<FileKey>]>;
 pub(crate) type Stamp = Arc<[(PathBuf, Option<DirectoryKey>)]>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ListingMode {
+pub(crate) enum ListingMode {
     Cached,
+    // Bypass the directory cache when a coarse clock could hide a second write in one tick.
     Afresh,
 }
 
@@ -94,32 +95,15 @@ pub(crate) struct Claims {
 impl Claims {
     #[cfg(test)]
     pub(crate) fn files(&mut self, events: &Path) -> Result<Arc<[PathBuf]>, Error> {
-        self.files_at(events, 0)
-    }
-
-    pub(crate) fn files_at(
-        &mut self,
-        events: &Path,
-        now_ns: i128,
-    ) -> Result<Arc<[PathBuf]>, Error> {
-        self.list(events, ListingMode::Cached, now_ns)
+        self.list(events, ListingMode::Cached, 0)
     }
 
     #[cfg(test)]
     pub(crate) fn files_afresh(&mut self, events: &Path) -> Result<Arc<[PathBuf]>, Error> {
-        self.files_afresh_at(events, 0)
+        self.list(events, ListingMode::Afresh, 0)
     }
 
-    pub(crate) fn files_afresh_at(
-        &mut self,
-        events: &Path,
-        now_ns: i128,
-    ) -> Result<Arc<[PathBuf]>, Error> {
-        // Bypass directory mtime caching: a coarse filesystem clock can keep the same mtime within one tick.
-        self.list(events, ListingMode::Afresh, now_ns)
-    }
-
-    fn list(
+    pub(crate) fn list(
         &mut self,
         events: &Path,
         mode: ListingMode,
