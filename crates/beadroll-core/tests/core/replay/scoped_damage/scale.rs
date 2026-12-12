@@ -8,7 +8,7 @@ use beadroll_core::replay::replay;
 use beadroll_test_support::events::journal;
 use beadroll_test_support::{Json, json, json_id};
 
-use super::{Fixture, projection};
+use super::{Fixture, Itself, Named, projection};
 
 struct Rng(beadroll_test_support::values::Rng);
 
@@ -64,7 +64,7 @@ fn build(rows: &[(Json, &str)], order: &[&str]) -> Journal {
 }
 
 fn mixed_envelope_rows(f: &mut Fixture, rng: &mut Rng) -> (Vec<(Json, &'static str)>, usize) {
-    let (init, create) = f.fixture();
+    let (init, create) = f.base();
     let uid = json_id(&create);
     let mut rows = vec![(init, "a"), (create, "a")];
     let mut heads: BTreeMap<&str, String> = BTreeMap::from([("a", uid.clone())]);
@@ -87,24 +87,24 @@ fn mixed_envelope_rows(f: &mut Fixture, rng: &mut Rng) -> (Vec<(Json, &'static s
                 "comment",
                 machine,
                 &deps,
-                Some(&uid),
+                Named(&uid),
                 json!(["invalid type"]),
             ),
-            1 => f.event("unknown_operation", machine, &deps, Some(&uid), text),
+            1 => f.event("unknown_operation", machine, &deps, Named(&uid), text),
             2 => with(
-                f.event("comment", machine, &deps, Some(&uid), text),
+                f.event("comment", machine, &deps, Named(&uid), text),
                 "v",
                 json!(2),
             ),
             3 => with(
-                f.event("comment", machine, &deps, Some(&uid), text),
+                f.event("comment", machine, &deps, Named(&uid), text),
                 "actor",
                 json!(["invalid type"]),
             ),
-            4 => f.event("set", machine, &deps, Some(&uid), json!({"fields": []})),
+            4 => f.event("set", machine, &deps, Named(&uid), json!({"fields": []})),
             _ => {
                 valid_comments += 1;
-                f.event("comment", machine, &deps, Some(&uid), text)
+                f.event("comment", machine, &deps, Named(&uid), text)
             }
         };
         heads.insert(machine, json_id(&event));
@@ -123,7 +123,7 @@ fn with(mut event: Json, name: &str, value: Json) -> Json {
 #[test]
 fn six_machine_3600_mixed_envelope_events_are_scoped_and_deterministic() {
     let mut rng = Rng(beadroll_test_support::values::Rng::new(901_834));
-    let mut f = Fixture::new();
+    let mut f = Fixture::scoped();
     let (rows, valid_comments) = mixed_envelope_rows(&mut f, &mut rng);
     let uid = json_id(&rows[1].0);
     let base = build(&rows, &MACHINES);
@@ -148,15 +148,15 @@ fn six_machine_3600_mixed_envelope_events_are_scoped_and_deterministic() {
 
 #[test]
 fn deep_valid_dependency_graph_does_not_overflow_cycle_scan() {
-    let mut f = Fixture::new();
-    let (init, first) = f.fixture();
+    let mut f = Fixture::scoped();
+    let (init, first) = f.base();
     let mut last = json_id(&first);
     let mut issues = vec![last.clone()];
     let mut events = vec![init, first];
     for n in 0..1500 {
         let data =
             json!({"key": (format!("ex-chain-{n}")), "fields": {"title": (format!("chain {n}"))}});
-        let event = f.event("create", "a", &[&last], None, data);
+        let event = f.event("create", "a", &[&last], Itself, data);
         last = json_id(&event);
         issues.push(last.clone());
         events.push(event);
@@ -166,7 +166,7 @@ fn deep_valid_dependency_graph_does_not_overflow_cycle_scan() {
             "dep_add",
             "a",
             &[&last],
-            Some(&pair[0]),
+            Named(&pair[0]),
             json!({"to": (pair[1].as_str()), "type": "blocks"}),
         );
         last = json_id(&event);
@@ -228,7 +228,7 @@ impl Bits {
 }
 
 fn converging_events(f: &mut Fixture, rng: &mut Rng) -> (Vec<Json>, Vec<Bits>) {
-    let (init, create) = f.fixture();
+    let (init, create) = f.base();
     let uid = json_id(&create);
     let mut ancestry = vec![Bits::default(), Bits::default()];
     ancestry[1].insert(0);
@@ -250,7 +250,7 @@ fn converging_events(f: &mut Fixture, rng: &mut Rng) -> (Vec<Json>, Vec<Bits>) {
         }
         let (op, data) = valid_payload(rng, n);
         let refs: Vec<&str> = deps.iter().map(String::as_str).collect();
-        let event = f.event(op, machine, &refs, Some(&uid), data);
+        let event = f.event(op, machine, &refs, Named(&uid), data);
         let mut ancestors = Bits::default();
         for dep in &deps {
             let at = index[dep];
@@ -271,7 +271,7 @@ fn converging_events(f: &mut Fixture, rng: &mut Rng) -> (Vec<Json>, Vec<Bits>) {
 #[test]
 fn valid_six_machine_6000_events_converge_and_ancestry_is_exact() {
     let mut rng = Rng(beadroll_test_support::values::Rng::new(901_833));
-    let mut f = Fixture::new();
+    let mut f = Fixture::scoped();
     let (events, ancestry) = converging_events(&mut f, &mut rng);
     let base = journal(&events);
     let expected = projection(base.clone());

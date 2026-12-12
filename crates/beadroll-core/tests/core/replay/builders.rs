@@ -20,6 +20,10 @@ pub(crate) fn event_id(text: &str) -> EventId {
     EventId::parse(text).unwrap()
 }
 
+pub(crate) fn with(event: &Json, name: &str, value: Json) -> Json {
+    serial::with(event, &[name], value)
+}
+
 pub(crate) mod numbered {
     use super::*;
 
@@ -32,11 +36,7 @@ pub(crate) mod numbered {
         data: Json,
     ) -> Json {
         let id = format!("019a4444-4444-7000-8000-{number:012x}");
-        let event = Event::new(&id, op).replica(replica).deps(deps).data(data);
-        match issue {
-            Some(issue) => event.issue(issue).json(),
-            None => event.json(),
-        }
+        serial::built(&id, op, replica, deps, issue, data)
     }
 
     pub(crate) fn journal(events: &[&Json]) -> Journal {
@@ -178,12 +178,26 @@ pub(crate) mod actors {
     }
 
     pub(crate) struct Fixture {
+        prefix: &'static str,
+        key: &'static str,
         serial: u64,
     }
 
     impl Fixture {
         pub(crate) fn new() -> Fixture {
-            Fixture { serial: 0 }
+            Fixture {
+                prefix: "019a3333-3333",
+                key: "ex-one",
+                serial: 0,
+            }
+        }
+
+        pub(crate) fn scoped() -> Fixture {
+            Fixture {
+                prefix: "019a1111-1111",
+                key: "ex-ok",
+                serial: 0,
+            }
         }
 
         pub(crate) fn event(
@@ -195,7 +209,7 @@ pub(crate) mod actors {
             data: Json,
         ) -> Json {
             self.serial += 1;
-            let eid = format!("019a3333-3333-7000-8000-{:012x}", self.serial);
+            let eid = format!("{}-7000-8000-{:012x}", self.prefix, self.serial);
             let event = Event::new(&eid, op)
                 .replica(replica)
                 .deps(deps)
@@ -215,7 +229,7 @@ pub(crate) mod actors {
                 "a",
                 &[&json_id(&init)],
                 Target::Itself,
-                json!({"key": "ex-one", "fields": {"title": "survivor"}}),
+                json!({"key": (self.key), "fields": {"title": "survivor"}}),
             );
             (init, create)
         }
