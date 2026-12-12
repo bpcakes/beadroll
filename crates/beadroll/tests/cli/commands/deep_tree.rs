@@ -16,8 +16,7 @@ struct Chain {
 impl Chain {
     fn next_id(&mut self) -> String {
         self.serial += 1;
-        let n = u64::try_from(self.serial).expect("a small event number");
-        beadroll_test_support::events::id_at(1_790_000_000_000 + n, n)
+        beadroll_test_support::events::ordered_id(self.serial)
     }
 
     fn emit(&mut self, op: &str, issue: Option<&str>, data: Json) -> String {

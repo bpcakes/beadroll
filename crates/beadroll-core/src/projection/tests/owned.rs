@@ -1,10 +1,12 @@
+mod actions;
+
 use super::super::{Extended, Projection, project};
 use super::awaiting::fnv;
+use super::batches::Schedule;
 use super::hostile::{HERE, base, event, id, journal, record};
 use super::shown::{FIXTURES, fixture, replayed};
 use super::{
-    MACHINES, TextFile, World, WriteBack, equal, load, read_back, read_in, records, same, str_of,
-    whole,
+    TextFile, World, WriteBack, equal, load, read_back, read_in, records, same, str_of, whole,
 };
 use crate::id::EventId;
 use crate::journal::{Journal, JournalOrder};
@@ -365,14 +367,12 @@ fn a_world_heavy_in_ownership_answers_what_it_did_replayed_extended_and_read_bac
     let (mut digest, mut seen) = (BASIS, Seen::default());
     for seed in 0..SEEDS {
         let mut world = World::new(20_261_017 + seed);
-        let mut data = Object::new();
-        data.insert("prefix".into(), Value::from("pr"));
-        world.write(0, "init", None, data);
+        world.init();
         let mut held: Vec<usize> = vec![0];
         let first = project(load(&world, &held)).unwrap();
         let mut tracks = WriteBack::EVERY.map(|back| (first.clone(), TextFile::new(), back, false));
         for _ in 0..BATCHES {
-            let batch = next_batch(&mut world);
+            let batch = Schedule::OWNED.next(&mut world, actions::act);
             let reading_back = world.rng.chance(50);
             held.extend(&batch);
             let full = project(load(&world, &held)).unwrap();
@@ -418,158 +418,6 @@ fn a_world_heavy_in_ownership_answers_what_it_did_replayed_extended_and_read_bac
     }
     assert!(seen.more_than(50), "{seen:?}");
     assert_eq!(digest, OWNED, "{digest:#x}");
-}
-
-fn next_batch(world: &mut World) -> Vec<usize> {
-    loop {
-        let m = world.rng.below(MACHINES.len());
-        if m == 0 && world.rng.chance(60) {
-            let before = world.events.len();
-            for _ in 0..1 + world.rng.below(3) {
-                act(world, 0);
-            }
-            return (before..world.events.len()).collect();
-        }
-        if m == 0 {
-            return world.sync(0);
-        }
-        if world.rng.chance(15) {
-            world.race();
-            continue;
-        }
-        if world.rng.chance(70) {
-            world.sync(m);
-        }
-        for _ in 0..1 + world.rng.below(3) {
-            act(world, m);
-        }
-        world.sync(m);
-    }
-}
-
-fn act(world: &mut World, m: usize) {
-    let (issues, _) = world.issues(m);
-    let roll = world.rng.below(100);
-    let issue = world.rng.pick(&issues).cloned();
-    let Some(issue) = issue.filter(|_| roll >= 10) else {
-        let mut fields = Object::new();
-        fields.insert("title".into(), Value::from(format!("t{roll}")));
-        fields.insert("status".into(), Value::from("open"));
-        let mut data = Object::new();
-        let key = ["a1", "b2", "c3", "d4", "e5", "f6"][world.rng.below(6)];
-        data.insert("key".into(), Value::from(format!("pr-{key}")));
-        data.insert("fields".into(), Value::from(fields));
-        world.write(m, "create", None, data);
-        return;
-    };
-    let mut data = Object::new();
-    match roll {
-        10..=15 => {
-            data.insert("text".into(), Value::from(format!("c{roll}")));
-            world.write(m, "comment", Some(issue), data);
-        }
-        16..=19 => {
-            let mut fields = Object::new();
-            fields.insert("description".into(), Value::from(format!("d{roll}")));
-            data.insert("fields".into(), Value::from(fields));
-            world.write(m, "set", Some(issue), data);
-        }
-        _ => world.own(m, issue),
-    }
-}
-
-struct Known {
-    id: String,
-    machine: usize,
-    thread: String,
-}
-
-impl World {
-    fn claims_on(&self, m: usize, issue: &str) -> Vec<Known> {
-        (self.machines[m].known.iter())
-            .filter_map(|at| {
-                let written = &self.events[*at];
-                let value = &written.value;
-                let claim = value.get("op").and_then(Value::as_str) == Some("claim");
-                (claim && str_of(value.get("issue")) == issue).then(|| Known {
-                    id: self.id_of(*at),
-                    machine: written.machine,
-                    thread: str_of(value.get("actor").and_then(|actor| actor.get("thread"))),
-                })
-            })
-            .collect()
-    }
-
-    pub(super) fn own(&mut self, m: usize, issue: String) {
-        let known = self.claims_on(m, &issue);
-        let mine: Vec<&Known> = known.iter().filter(|known| known.machine == m).collect();
-        let roll = self.rng.below(100);
-        let ended = self
-            .rng
-            .pick(&mine)
-            .map(|own| (own.id.clone(), own.thread.clone()));
-        let taken = self.rng.pick(&known).map(|other| other.id.clone());
-        let mut data = Object::new();
-        let (op, thread) = match roll {
-            0..=21 => {
-                data.insert("mode".into(), Value::from("online"));
-                ("claim", None)
-            }
-            22..=33 => {
-                data.insert("mode".into(), Value::from("offline"));
-                ("claim", None)
-            }
-            34..=43 => {
-                data.insert("mode".into(), Value::from("online"));
-                if let Some(taken) = taken {
-                    data.insert("takeover".into(), Value::from(taken));
-                    let reason = ["gone", "stale", "handed over"][roll % 3];
-                    data.insert("reason".into(), Value::from(reason));
-                }
-                ("claim", None)
-            }
-            44..=85 => {
-                let op = match roll {
-                    44..=61 => "release",
-                    62..=79 => "close",
-                    _ => "delete",
-                };
-                if op != "release" {
-                    data.insert("reason".into(), Value::from("done"));
-                } else if roll.is_multiple_of(2) {
-                    data.insert("reason".into(), Value::from("for now"));
-                }
-                match ended.filter(|_| op == "release" || !roll.is_multiple_of(3)) {
-                    Some((claim, thread)) => {
-                        data.insert("claim".into(), Value::from(claim));
-                        (op, Some(thread))
-                    }
-                    None => (op, None),
-                }
-            }
-            _ => ("reopen", None),
-        };
-        self.write_as(m, thread.as_deref(), op, Some(issue), data);
-    }
-
-    pub(super) fn race(&mut self) {
-        let (one, _) = self.issues(1);
-        let (two, _) = self.issues(2);
-        let both: Vec<String> = one
-            .into_iter()
-            .filter(|issue| two.contains(issue))
-            .collect();
-        let Some(issue) = self.rng.pick(&both).cloned() else {
-            return;
-        };
-        for m in [1, 2] {
-            let mut data = Object::new();
-            data.insert("mode".into(), Value::from("online"));
-            self.write(m, "claim", Some(issue.clone()), data);
-        }
-        self.sync(1);
-        self.sync(2);
-    }
 }
 
 #[test]

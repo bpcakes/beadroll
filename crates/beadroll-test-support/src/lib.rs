@@ -13,6 +13,7 @@ mod isolation;
 mod machine;
 mod output;
 mod pool;
+pub mod readiness;
 mod sandbox;
 mod shell;
 mod spawned;

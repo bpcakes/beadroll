@@ -1,5 +1,6 @@
-use crate::json::{Object, Value};
+use crate::json::Object;
 use crate::projection::{Projection, Record};
+use crate::testing::labels;
 
 use super::super::Work;
 use super::{History, SMALL, applied, counted, grows_linearly, key, one_at_a_time};
@@ -17,13 +18,6 @@ fn labelled(issues: usize) -> (History, Vec<u64>) {
         })
         .collect();
     (history, created)
-}
-
-fn labels(labels: &[&str]) -> Object {
-    let mut data = Object::new();
-    let labels = labels.iter().map(|label| Value::from(*label)).collect();
-    data.insert("labels".into(), Value::Array(labels));
-    data
 }
 
 fn each_issue(

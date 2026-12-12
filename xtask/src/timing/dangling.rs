@@ -7,12 +7,9 @@ use beadroll_core::replay::replay;
 use beadroll_core::state::State;
 
 use super::history::id;
+use super::ready::{MACHINE, RUNS, event, event_on, imported, key};
 use super::world::profile;
 use crate::workspace::{Failure, json_string};
-
-const RUNS: usize = 3;
-
-const MACHINE: &str = "a";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Shape {
@@ -57,39 +54,8 @@ impl Shape {
     }
 }
 
-fn key(n: usize) -> String {
-    format!("ex-{n}")
-}
-
-fn event(n: u64, op: &str, data: Object) -> Value {
-    event_on(n, op, &id(n), data)
-}
-
-fn event_on(n: u64, op: &str, issue: &str, data: Object) -> Value {
-    let after = n.checked_sub(1).filter(|earlier| *earlier > 0);
-    let deps = after.map(id).into_iter().collect();
-    super::history::event(id(n), MACHINE, deps, op, issue, Value::from(data))
-}
-
 fn create(n: usize, named: &[String]) -> Object {
-    let mut fields = Object::new();
-    fields.insert("title".into(), Value::from(format!("issue {n}")));
-    let mut data = Object::new();
-    data.insert("key".into(), Value::from(key(n)));
-    data.insert("fields".into(), Value::from(fields));
-    data.insert("imported".into(), Value::from(true));
-    if !named.is_empty() {
-        let deps = (named.iter())
-            .map(|named| {
-                let mut dep = Object::new();
-                dep.insert("depends_on_id".into(), Value::from(named.as_str()));
-                dep.insert("type".into(), Value::from("blocks"));
-                Value::from(dep)
-            })
-            .collect();
-        data.insert("dangling".into(), Value::Array(deps));
-    }
-    data
+    imported(n, named.iter().map(|key| (key.as_str(), "blocks")))
 }
 
 fn events(shape: Shape, issues: usize) -> Vec<Value> {

@@ -7,6 +7,7 @@ use crate::journal::JournalOrder;
 use crate::json::{Format, Object, Value, write};
 use crate::replay::replay;
 use crate::state::{Rename, State, asked};
+use crate::testing::{dependency, imported};
 use crate::time::event_time;
 
 mod histories;
@@ -15,11 +16,7 @@ mod removals;
 pub(super) const THERE: &str = "0000bb02";
 
 pub(super) fn on(key: &str, kind: Option<&str>, extra: &[(&str, &str)]) -> Value {
-    let mut dep = Object::new();
-    dep.insert("depends_on_id".into(), Value::from(key));
-    if let Some(kind) = kind {
-        dep.insert("type".into(), Value::from(kind));
-    }
+    let mut dep = dependency(key, kind);
     for (name, value) in extra {
         dep.insert((*name).into(), Value::from(*value));
     }
@@ -27,16 +24,7 @@ pub(super) fn on(key: &str, kind: Option<&str>, extra: &[(&str, &str)]) -> Value
 }
 
 pub(super) fn creating(key: &str, named: Vec<Value>) -> Object {
-    let mut fields = Object::new();
-    fields.insert("title".into(), Value::from(key));
-    let mut data = Object::new();
-    data.insert("key".into(), Value::from(key));
-    data.insert("fields".into(), Value::from(fields));
-    data.insert("imported".into(), Value::from(true));
-    if !named.is_empty() {
-        data.insert("dangling".into(), Value::Array(named));
-    }
-    data
+    imported(key, &[], named)
 }
 
 pub(super) fn by_key(key: &str, kind: Option<&str>) -> Object {
@@ -324,7 +312,22 @@ fn a_copy_renamed_for_a_key_two_machines_made_takes_a_key_nothing_waits_for() {
     assert_eq!(waiting(&state, 3), [on("pr-k.3", Some("related"), &[])]);
 }
 
-pub(super) fn asks_making(make: impl FnOnce() -> State) -> Vec<asked::Ask> {
+pub(super) fn checked_asks(rest: &[Record]) -> Vec<asked::Ask> {
+    let mut all = base();
+    all.extend_from_slice(rest);
+    let replayed = asks_making(|| replay(journal(&all)).unwrap());
+    let in_one_batch =
+        asks_making(
+            || match project(journal(&base())).unwrap().extend(rest.to_vec()) {
+                Ok(Extended::Applied(extended)) => extended.state().clone(),
+                _ => panic!("a projection takes them in one batch"),
+            },
+        );
+    assert_eq!(replayed, in_one_batch);
+    replayed
+}
+
+fn asks_making(make: impl FnOnce() -> State) -> Vec<asked::Ask> {
     asked::taken();
     make();
     asked::taken()
@@ -343,20 +346,6 @@ fn a_renamed_copy_asks_of_each_key_it_tries_whether_an_issue_has_it_or_an_import
     let copy = at(6, THERE, &[2], "create", 6, creating("pr-k.1", vec![]));
     let mine = at(5, HERE, &[4], "create", 5, creating("pr-k.1", vec![]));
     let removal = at(4, HERE, &[3], "dep_remove", 3, by_key("pr-k.2", None));
-    let made = |rest: &[Record]| {
-        let mut all = base();
-        all.extend_from_slice(rest);
-        let replayed = asks_making(|| replay(journal(&all)).unwrap());
-        let in_one_batch =
-            asks_making(
-                || match project(journal(&base())).unwrap().extend(rest.to_vec()) {
-                    Ok(Extended::Applied(extended)) => extended.state().clone(),
-                    _ => panic!("a projection takes them in one batch"),
-                },
-            );
-        assert_eq!(replayed, in_one_batch);
-        replayed
-    };
     let ask = |key: &str, claimed, awaited| asked::Ask {
         key: key.to_owned(),
         claimed,
@@ -370,7 +359,7 @@ fn a_renamed_copy_asks_of_each_key_it_tries_whether_an_issue_has_it_or_an_import
         copy.clone(),
     ];
     assert_eq!(
-        made(&rest),
+        checked_asks(&rest),
         [
             ask("pr-k.1", true, false),
             ask("pr-k.2", true, true),
@@ -385,7 +374,7 @@ fn a_renamed_copy_asks_of_each_key_it_tries_whether_an_issue_has_it_or_an_import
         copy.clone(),
     ];
     assert_eq!(
-        made(&rest),
+        checked_asks(&rest),
         [ask("pr-k.1", true, false), ask("pr-k.2", false, false)]
     );
     let rest = [
@@ -400,7 +389,7 @@ fn a_renamed_copy_asks_of_each_key_it_tries_whether_an_issue_has_it_or_an_import
         mid_batch: false,
     };
     assert_eq!(
-        made(&rest),
+        checked_asks(&rest),
         [
             settled("pr-k.1", true),
             settled("pr-k.2", true),

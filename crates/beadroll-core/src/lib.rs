@@ -18,6 +18,8 @@ pub mod recap;
 pub mod replay;
 pub mod snapshot;
 pub mod state;
+#[cfg(test)]
+mod testing;
 pub mod text;
 pub mod time;
 pub mod view;

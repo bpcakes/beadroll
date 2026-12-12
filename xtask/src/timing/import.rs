@@ -3,48 +3,33 @@ use std::path::PathBuf;
 
 use beadroll_core::json::{Format, Object, Value, write};
 
-use super::history::ROTATE_BYTES;
+use beadroll_test_support::values::Draws;
+
+use super::history::{ROTATE_BYTES, prose_from};
 use super::world::{World, bead, profile};
 use crate::workspace::{Failure, json_string};
 
-struct Draws(u64);
-
-impl Draws {
-    fn below(&mut self, n: usize) -> usize {
-        self.0 = (self.0)
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        usize::try_from((self.0 >> 33) % u64::try_from(n.max(1)).unwrap_or(1)).unwrap_or(0)
-    }
-
-    fn prose(&mut self, at_least: usize) -> String {
-        const WORDS: [&str; 16] = [
-            "the", "import", "keeps", "every", "record", "and", "its", "comments", "so", "that",
-            "each", "machine", "agrees", "on", "what", "issues",
-        ];
-        let target = at_least + self.below(at_least + 1);
-        let mut text = String::with_capacity(target + 16);
-        while text.len() < target {
-            if !text.is_empty() {
-                text.push(if self.below(12) == 0 { '\n' } else { ' ' });
-            }
-            text.push_str(WORDS[self.below(WORDS.len())]);
-        }
-        text
-    }
-}
-
+const WORDS: [&str; 16] = [
+    "the", "import", "keeps", "every", "record", "and", "its", "comments", "so", "that", "each",
+    "machine", "agrees", "on", "what", "issues",
+];
 fn export(records: usize) -> String {
-    let mut draws = Draws(0x1A9);
+    let mut draws = Draws::new(0x1A9);
     let mut out = String::new();
     let at = |n: usize| format!("2026-09-{:02}T{:02}:{:02}:00Z", 1 + n % 28, n % 24, n % 60);
     for n in 0..records {
         let mut record = Object::new();
         record.insert("id".into(), Value::from(format!("ex-{n}")));
         record.insert("title".into(), Value::from(format!("issue {n}")));
-        record.insert("description".into(), Value::from(draws.prose(1200)));
+        record.insert(
+            "description".into(),
+            Value::from(prose_from(&mut draws, 1200, &WORDS)),
+        );
         if draws.below(2) == 0 {
-            record.insert("notes".into(), Value::from(draws.prose(600)));
+            record.insert(
+                "notes".into(),
+                Value::from(prose_from(&mut draws, 600, &WORDS)),
+            );
         }
         let closed = draws.below(10) < 8;
         record.insert(
@@ -57,7 +42,10 @@ fn export(records: usize) -> String {
         record.insert("updated_at".into(), Value::from(at(n + 1)));
         if closed {
             record.insert("closed_at".into(), Value::from(at(n + 2)));
-            record.insert("close_reason".into(), Value::from(draws.prose(80)));
+            record.insert(
+                "close_reason".into(),
+                Value::from(prose_from(&mut draws, 80, &WORDS)),
+            );
         }
         let labels = ["ops", "db", "ui", "infra"];
         let label = Value::from(labels[draws.below(labels.len())]);
@@ -81,7 +69,10 @@ fn export(records: usize) -> String {
                 comment.insert("id".into(), Value::from((n * 4 + c) as i64));
                 comment.insert("issue_id".into(), Value::from(format!("ex-{n}")));
                 comment.insert("author".into(), Value::from("agent"));
-                comment.insert("text".into(), Value::from(draws.prose(300)));
+                comment.insert(
+                    "text".into(),
+                    Value::from(prose_from(&mut draws, 300, &WORDS)),
+                );
                 comment.insert("created_at".into(), Value::from(at(n + 1)));
                 Value::from(comment)
             })

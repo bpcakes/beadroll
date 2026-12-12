@@ -3,90 +3,21 @@ mod reachability;
 
 use std::collections::BTreeSet;
 
-use super::SortOrder;
+use super::graph::build_relay_graph;
+use super::{Leverage, SortOrder};
 use crate::id::EventId;
 use crate::journal::Journal;
 use crate::op::IntegerField;
+use crate::query::fixture::Builder;
 use crate::replay::replay;
 use crate::state::State;
 
-struct Builder {
-    seq: u64,
-    deps: Vec<String>,
-    lines: Vec<String>,
-}
-
-impl Builder {
-    fn new() -> Builder {
-        let mut b = Builder {
-            seq: 1,
-            deps: Vec::new(),
-            lines: Vec::new(),
-        };
-        b.push("init", None, r#"{"prefix":"ex"}"#);
-        b
-    }
-
-    fn next_id(&mut self) -> String {
-        let n = self.seq;
-        self.seq += 1;
-        format!("0190{:04x}-0000-7000-8000-{:012x}", n % 0x1_0000, n)
-    }
-
-    fn push(&mut self, op: &str, issue: Option<&str>, data: &str) -> String {
-        let id = self.next_id();
-        let deps: Vec<String> = self.deps.iter().map(|d| format!("\"{d}\"")).collect();
-        let issue_field = match issue {
-            Some(uid) => format!("\"{uid}\""),
-            None if op == "create" => format!("\"{id}\""),
-            None => "null".to_owned(),
-        };
-        let line = format!(
-            r#"{{"v":1,"id":"{id}","replica":"a1b2c3d4","deps":[{deps}],"actor":{{"agent":"test"}},"op":"{op}","issue":{issue_field},"data":{data}}}"#,
-            deps = deps.join(",")
-        );
-        self.lines.push(line);
-        self.deps = vec![id.clone()];
-        id
-    }
-
-    fn create(&mut self, key: &str, kind: &str, prio: i64) -> String {
-        let data = format!(
-            r#"{{"key":"{key}","fields":{{"title":"{key}","issue_type":"{kind}","priority":{prio},"status":"open"}}}}"#
-        );
-        self.push("create", None, &data)
-    }
-
-    fn blocks(&mut self, waiter: &str, blocker: &str) {
-        let data = format!(r#"{{"to":"{blocker}","type":"blocks"}}"#);
-        self.push("dep_add", Some(waiter), &data);
-    }
-
-    fn parent(&mut self, child: &str, parent: &str) {
-        let data = format!(r#"{{"to":"{parent}","type":"parent-child"}}"#);
-        self.push("dep_add", Some(child), &data);
-    }
-
-    fn close(&mut self, uid: &str) {
-        self.push("close", Some(uid), "{}");
-    }
-
-    fn build(self) -> State {
-        let raw = format!("{}\n", self.lines.join("\n"));
-        let mut journal = Journal::new();
-        journal.add_segment(raw.as_bytes(), "a1b2c3d4", "test");
-        let invalid = journal.settled_view().invalid();
-        assert!(invalid.is_empty(), "{invalid:?}");
-        replay(journal).expect("state replays")
-    }
-}
-
 #[test]
 fn effective_priority_inherits_highest_priority_downstream_waiter() {
-    let mut b = Builder::new();
+    let mut b = Builder::new("ex");
     let blocker = b.create("ex-blocker", "task", 3);
     let urgent = b.create("ex-urgent", "bug", 0);
-    let standalone = b.create("ex-other", "task", 1);
+    b.create("ex-other", "task", 1);
     b.blocks(&urgent, &blocker);
     let st = b.build();
     let r = st.readiness();
@@ -108,12 +39,11 @@ fn effective_priority_inherits_highest_priority_downstream_waiter() {
         ready.iter().map(|i| i.key()).collect::<Vec<_>>(),
         ["ex-blocker", "ex-other"]
     );
-    let _ = standalone;
 }
 
 #[test]
 fn diamond_counts_sole_unblocks_and_deduplicates_transitive_reach() {
-    let mut b = Builder::new();
+    let mut b = Builder::new("ex");
     let a = b.create("ex-a", "task", 2);
     let left = b.create("ex-b", "task", 2);
     let right = b.create("ex-c", "task", 2);
@@ -139,7 +69,7 @@ fn diamond_counts_sole_unblocks_and_deduplicates_transitive_reach() {
 
 #[test]
 fn blocking_cycle_condenses_into_scc_without_infinite_recursion() {
-    let mut b = Builder::new();
+    let mut b = Builder::new("ex");
     let a = b.create("ex-a", "task", 3);
     let c = b.create("ex-b", "task", 1);
     let leaf = b.create("ex-c", "task", 0);
@@ -156,7 +86,7 @@ fn blocking_cycle_condenses_into_scc_without_infinite_recursion() {
 
 #[test]
 fn bottlenecks_attributes_transitive_blockage_to_actionable_root_blockers() {
-    let mut b = Builder::new();
+    let mut b = Builder::new("ex");
     let root = b.create("ex-root", "task", 2);
     let mid = b.create("ex-mid", "task", 2);
     let leaf = b.create("ex-leaf", "task", 1);
@@ -191,7 +121,7 @@ fn bottlenecks_attributes_transitive_blockage_to_actionable_root_blockers() {
 
 #[test]
 fn epic_progress_and_epic_finish_sort_favor_nearly_finished_epics() {
-    let mut b = Builder::new();
+    let mut b = Builder::new("ex");
     let almost = b.create("ex-almost", "epic", 2);
     let a1 = b.create("ex-a1", "task", 2);
     let a2 = b.create("ex-a2", "task", 2);
@@ -226,7 +156,7 @@ fn epic_progress_and_epic_finish_sort_favor_nearly_finished_epics() {
 
 #[test]
 fn epic_remaining_picks_nearest_ancestor_across_nested_epics_diamonds_and_closed_parents() {
-    let mut b = Builder::new();
+    let mut b = Builder::new("ex");
     let outer = b.create("ex-outer", "epic", 1);
     let inner = b.create("ex-inner", "epic", 2);
     let closed_mid = b.create("ex-mid", "task", 2);
@@ -260,7 +190,7 @@ fn epic_remaining_picks_nearest_ancestor_across_nested_epics_diamonds_and_closed
 fn cycle_witness_and_scoped_cycles_reflect_planned_and_restricted_graphs() {
     use crate::query::{Edges, GraphChange, OtherParents};
 
-    let mut b = Builder::new();
+    let mut b = Builder::new("ex");
     let a = b.create("ex-a", "task", 2);
     let mid = b.create("ex-b", "task", 2);
     let c = b.create("ex-c", "task", 2);
@@ -311,7 +241,7 @@ fn cycle_witness_and_scoped_cycles_reflect_planned_and_restricted_graphs() {
 
 #[test]
 fn inherited_blockers_nested_epics_external_epic_blockers_and_recent_sort() {
-    let mut b = Builder::new();
+    let mut b = Builder::new("ex");
     let gate = b.create("ex-gate", "task", 3);
     let gate2 = b.create("ex-gate2", "task", 3);
     let top_epic = b.create("ex-top", "epic", 2);
@@ -421,7 +351,7 @@ fn closed_epic_is_not_ready_to_close_and_scoped_progress_and_ancestors_deduplica
 
     use crate::state::Issue;
 
-    let mut b = Builder::new();
+    let mut b = Builder::new("ex");
     let closed_epic = b.create("ex-ce", "epic", 1);
     let done_child = b.create("ex-dc", "task", 1);
     b.parent(&done_child, &closed_epic);
@@ -474,6 +404,37 @@ fn closed_epic_is_not_ready_to_close_and_scoped_progress_and_ancestors_deduplica
         .collect();
     ancestors.sort_unstable();
     assert_eq!(ancestors, ["ex-re", "ex-se"]);
+}
+
+fn check_transitive_counts(st: &State, leverage: &Leverage<'_>) {
+    let graph = build_relay_graph(st);
+    let active = &graph.active;
+    let n = active.len();
+    let exact = oracle_transitive_counts(n, &graph.edges);
+    let reverse = active.iter().copied().rev().collect::<Vec<_>>();
+    let interleaved = (0..17)
+        .flat_map(|offset| active.iter().skip(offset).step_by(17))
+        .copied()
+        .collect::<Vec<_>>();
+    for order in [active, &reverse, &interleaved] {
+        let batched = leverage.metrics_for(order);
+        for (issue, count) in active.iter().zip(&exact) {
+            assert_eq!(
+                batched.get(&issue.uid()).map(|m| m.unblocks_transitive),
+                Some(*count),
+                "batched mismatch for {}",
+                issue.key()
+            );
+        }
+    }
+    for (issue, count) in active.iter().zip(exact) {
+        assert_eq!(
+            leverage.of(issue).unblocks_transitive,
+            count,
+            "single mismatch for {}",
+            issue.key()
+        );
+    }
 }
 
 fn oracle_transitive_counts(active_len: usize, edges: &[Vec<usize>]) -> Vec<usize> {

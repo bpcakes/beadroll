@@ -1,9 +1,8 @@
-use super::super::graph::build_relay_graph;
 use super::*;
 
 #[test]
 fn striped_reach_handles_source_only_fan_in_roots_accurately() {
-    let mut b = Builder::new();
+    let mut b = Builder::new("ex");
     let target_a = b.create("ex-ta", "task", 1);
     let target_b = b.create("ex-tb", "task", 1);
     let downstream = b.create("ex-down", "task", 0);
@@ -24,8 +23,6 @@ fn striped_reach_handles_source_only_fan_in_roots_accurately() {
     b.blocks(&first_root, &upstream);
 
     let st = b.build();
-    let graph = build_relay_graph(&st);
-    let exact_counts = oracle_transitive_counts(graph.active.len(), &graph.edges);
     let r = st.readiness();
     let lev = st.leverage_with(&r);
 
@@ -37,20 +34,12 @@ fn striped_reach_handles_source_only_fan_in_roots_accurately() {
         "upstream must reach ex-src-00 and its downstream targets"
     );
 
-    let batched = lev.metrics_for(&graph.active);
-    for (idx, issue) in graph.active.iter().enumerate() {
-        assert_eq!(
-            batched.get(&issue.uid()).map(|m| m.unblocks_transitive),
-            Some(exact_counts[idx]),
-            "fan-in mismatch for {}",
-            issue.key()
-        );
-    }
+    check_transitive_counts(&st, &lev);
 }
 
 #[test]
 fn cyclic_open_epics_share_scc_progress_and_batched_closed_epics_match_direct() {
-    let mut b = Builder::new();
+    let mut b = Builder::new("ex");
     let e0 = b.create("ex-ce0", "epic", 1);
     let e1 = b.create("ex-ce1", "epic", 1);
     let e2 = b.create("ex-ce2", "epic", 1);
@@ -136,7 +125,7 @@ fn cyclic_open_epics_share_scc_progress_and_batched_closed_epics_match_direct() 
 
 #[test]
 fn diamond_chain_epics_with_chords_match_direct_epic_progress() {
-    let mut b = Builder::new();
+    let mut b = Builder::new("ex");
     let mut nodes = Vec::new();
     for idx in 0..=8 {
         nodes.push(b.create(&format!("ex-d{idx:02}"), "epic", 1));
@@ -195,7 +184,7 @@ fn diamond_chain_epics_with_chords_match_direct_epic_progress() {
 
 #[test]
 fn two_wide_diamond_ladder_epics_match_direct_epic_progress() {
-    let mut b = Builder::new();
+    let mut b = Builder::new("ex");
     let layers = 20usize;
     let mut pairs = Vec::new();
     for layer in 0..layers {
