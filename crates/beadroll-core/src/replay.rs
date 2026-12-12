@@ -117,7 +117,8 @@ fn replay_with<O: StepObserver>(
             break takeovers;
         };
         let mut refused = false;
-        for entry in batch.integrity() {
+        // Only failures from this pass can invalidate a takeover.
+        for entry in batch.integrity().iter().skip(initial.integrity.len()) {
             if entry.problem != apply::CLAIM_GENERATION_EXHAUSTED {
                 continue;
             }
