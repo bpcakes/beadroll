@@ -350,29 +350,7 @@ impl Journal {
 
     #[cfg(test)]
     pub(crate) fn heads(&mut self) -> Vec<EventId> {
-        self.settle();
-        self.frontier()
-    }
-
-    pub(crate) fn frontier(&self) -> Vec<EventId> {
-        let mut referenced = vec![false; self.events.len()];
-        for event in self.events.values() {
-            for at in event
-                .deps()
-                .iter()
-                .filter_map(|dep| self.events.get_index_of(dep))
-            {
-                if let Some(flag) = referenced.get_mut(at) {
-                    *flag = true;
-                }
-            }
-        }
-        let mut heads: Vec<EventId> = (self.events.keys().zip(referenced))
-            .filter(|(_, referenced)| !referenced)
-            .map(|(id, _)| *id)
-            .collect();
-        heads.sort_unstable();
-        heads
+        self.settled_view().frontier()
     }
 
     pub(crate) fn events(&self) -> &IndexMap<EventId, Event> {

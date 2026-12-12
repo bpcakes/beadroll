@@ -59,7 +59,7 @@ fn replay_with<O: StepObserver>(
     observer: &mut O,
 ) -> Result<(State, Replayed), KeySpace> {
     let mut order = Order::of(journal.settled_view());
-    let placed_heads = crate::recap::frontier_indices(journal.settled_view(), &order.ordered);
+    let placed_heads = journal.settled_view().placed_frontier(&order.ordered);
     let Parts {
         mut events,
         order: chains,
