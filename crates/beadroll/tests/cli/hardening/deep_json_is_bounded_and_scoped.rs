@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use beadroll_core::json::{Format, Object, write};
 use beadroll_test_support::{
-    Json, Machine, Run, Sandbox, code, json_ids, json_line, last_line, parse_json, path_text,
+    Json, Machine, Run, Sandbox, code, json_ids, json_line, last_line, parse_json, path_text, tail,
 };
 
 use crate::commands::fixtures::record_fields;
@@ -31,11 +31,6 @@ fn record(key: &str, depth: usize, field: &str) -> String {
     format!("{}, \"{field}\": {}}}\n", head(key, "deep"), nested(depth))
 }
 
-fn last_chars(text: &str, count: usize) -> String {
-    let skip = text.chars().count().saturating_sub(count);
-    text.chars().skip(skip).collect()
-}
-
 fn set_up(sandbox: &Sandbox) -> Machine {
     let m = Machine::new(sandbox, "deep");
     m.bead(["init", "--prefix", "ex"]);
@@ -49,7 +44,7 @@ fn assert_no_crash(run: &Run, what: &str) {
 
 fn assert_works(run: &Run, what: &str) {
     assert_no_crash(run, what);
-    let said = last_chars(&run.stderr, 400);
+    let said = tail(&run.stderr, 400);
     assert_eq!(run.returncode(), 0, "{what}: {said}");
 }
 

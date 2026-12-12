@@ -1,33 +1,11 @@
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use beadroll_test_support::{Invocation, Json, Machine, Sandbox, json, parse_json, printed_id};
+pub(crate) use beadroll_test_support::published_issue;
+use beadroll_test_support::{Invocation, Json, Machine, PublishedPair, json, parse_json};
 
-pub(crate) struct SyncedPair {
-    pub(crate) a: Machine,
-    pub(crate) b: Machine,
-    pub(crate) key: String,
-}
-
-pub(crate) fn published_issue(
-    sandbox: &Sandbox,
-    make: fn(&Sandbox, &str) -> Machine,
-    name: &str,
-    prefix: &str,
-    title: &str,
-) -> (Machine, String) {
-    let a = make(sandbox, name);
-    a.bead(["init", "--prefix", prefix]);
-    let key = printed_id(a.bead(["create", title]));
-    a.bead(["sync"]);
-    (a, key)
-}
-
-pub(crate) fn synced_pair(sandbox: &Sandbox) -> SyncedPair {
-    let (a, key) = published_issue(sandbox, Machine::new, "a", "ex", "x");
-    let b = Machine::new(sandbox, "b");
-    b.bead(["sync"]);
-    SyncedPair { a, b, key }
+pub(crate) fn synced_pair() -> PublishedPair {
+    PublishedPair::new(crate::sandbox(), ["a", "b"], "x")
 }
 
 pub(crate) fn crashing_after_push<'m>(machine: &'m Machine, args: &[&str]) -> Invocation<'m> {

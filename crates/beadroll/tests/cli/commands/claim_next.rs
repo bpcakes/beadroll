@@ -24,12 +24,6 @@ pub(crate) fn published(sandbox: &Sandbox, machine: Machine, rows: &[Json]) -> M
     machine
 }
 
-pub(crate) fn joined(sandbox: &Sandbox, name: &str) -> Machine {
-    let machine = Machine::new(sandbox, name);
-    machine.bead(["sync"]);
-    machine
-}
-
 fn three() -> [Json; 3] {
     [
         issue("ex-1", 1, None),
@@ -117,7 +111,7 @@ fn claim_next_with_an_id_takes_from_that_subtree_only() {
 fn claim_next_passes_over_an_issue_claimed_elsewhere_since_the_last_sync() {
     let sandbox = crate::sandbox();
     let a = tracker(&sandbox, "a", &three());
-    let b = joined(&sandbox, "b");
+    let b = Machine::new(&sandbox, "b").synced();
     b.bead(["claim", "ex-1"]);
     assert_eq!(ready(&a, &[]), ["ex-1", "ex-2", "ex-3"]);
     let taken = a.run(["claim", "--next", "--json"]);
@@ -129,7 +123,7 @@ fn claim_next_passes_over_an_issue_claimed_elsewhere_since_the_last_sync() {
     assert_eq!(holder(&a, "ex-2").as_deref(), Some("a-thread-0001"));
     b.bead(["sync"]);
     assert_eq!(holder(&b, "ex-2").as_deref(), Some("a-thread-0001"));
-    let c = joined(&sandbox, "c");
+    let c = Machine::new(&sandbox, "c").synced();
     b.bead(["claim", "ex-3"]);
     let refused = c.run(["claim", "ex-3", "--json"]);
     assert_eq!(code(&refused), "ALREADY_CLAIMED");
@@ -195,7 +189,7 @@ fn claim_next_json_is_the_array_claim_answers_with() {
 fn claim_next_with_nothing_ready_claims_nothing_and_says_so() {
     let sandbox = crate::sandbox();
     let a = tracker(&sandbox, "a", &[issue("ex-1", 1, None)]);
-    let b = joined(&sandbox, "b");
+    let b = Machine::new(&sandbox, "b").synced();
     b.bead(["claim", "ex-1"]);
     let published = sandbox.remote_journal();
     let none = a.run(["claim", "--next"]);
@@ -230,7 +224,7 @@ fn claim_next_with_nothing_ready_says_why_as_ready_does_for_the_same_scope() {
         linked_record("ex-out", json!({}), &[], &[]),
     ];
     let a = tracker(&sandbox, "a", &rows);
-    let b = joined(&sandbox, "b");
+    let b = Machine::new(&sandbox, "b").synced();
     b.bead(["claim", "ex-e.3"]);
     assert_eq!(ready(&a, &["ex-e"]), ["ex-e.3"]);
     let none = a.run(["claim", "--next", "ex-e"]);
@@ -324,7 +318,7 @@ fn claim_next_refuses_several_ids_and_offline() {
 fn claim_next_coordinates_with_the_remote_named_or_with_none() {
     let sandbox = crate::sandbox();
     let a = tracker(&sandbox, "a", &three());
-    let b = joined(&sandbox, "b");
+    let b = Machine::new(&sandbox, "b").synced();
     b.bead(["claim", "ex-1"]);
     let origin = sandbox.origin().to_str().expect("a path");
     assert_eq!(next(&a, &["--remote", origin]), ["ex-2"]);

@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::Command;
 
 use beadroll_test_support::values::Draws;
-use beadroll_test_support::{Machine, json, parse_json};
+use beadroll_test_support::{Machine, json, parse_json, tail};
 
 mod hangup_of_the_controlling_terminal;
 mod prune_after_a_fetch;
@@ -71,11 +71,6 @@ fn converge_and_compare(machines: &[&Machine], remote: &Path) -> BTreeMap<String
     claims
 }
 
-fn tail(text: &str, count: usize) -> String {
-    let chars: Vec<char> = text.chars().collect();
-    chars[chars.len().saturating_sub(count)..].iter().collect()
-}
-
 type Outcome = (
     BTreeMap<String, String>,
     Vec<(usize, String, Vec<String>, String)>,
@@ -120,7 +115,7 @@ fn mixed_ops(
             let code = parse_json(&run.stderr)
                 .ok()
                 .and_then(|error| error["error"]["code"].as_str().map(str::to_owned))
-                .unwrap_or_else(|| tail(&run.stderr, 300));
+                .unwrap_or_else(|| tail(&run.stderr, 300).to_owned());
             if !["ALREADY_CLAIMED", "NOT_OWNER", "ISSUE_NOT_FOUND"].contains(&code.as_str()) {
                 unexpected.push((step, machine.name().to_owned(), args, code));
             }

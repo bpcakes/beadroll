@@ -24,7 +24,7 @@ rustix.workspace = true
 textwrap.workspace = true
 
 [dev-dependencies]
-beadroll-test-support.workspace = true
+beadroll-test-support = { workspace = true, features = ["store"] }
 sha2.workspace = true
 rustix = { workspace = true, features = ["pty"] }
 

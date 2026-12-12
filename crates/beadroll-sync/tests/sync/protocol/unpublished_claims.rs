@@ -1,77 +1,43 @@
 use beadroll_core::code::Code;
-use beadroll_store::{Endpoint, Workspace};
+use beadroll_store::Endpoint;
 use beadroll_sync::synchronise;
-use beadroll_test_support::{Json, Machine, Sandbox};
+use beadroll_test_support::{Json, PublishedPair};
 
 use crate::support::{
-    Gate, actor, alongside, claim_command, claiming_update, comments, pending_ids, sandbox, text,
-    workspace,
+    Gate, actor, alongside, claim_command, claiming_update, comments, pending_ids, sandbox,
 };
 
 const UNREACHABLE: &str = "publish.result@always=error(REMOTE_UNREACHABLE)";
 
-struct Reaudit {
-    sandbox: Sandbox,
-    a: Machine,
-    b: Machine,
-    key: String,
+fn setup() -> PublishedPair {
+    PublishedPair::ownership(sandbox())
 }
 
-fn setup() -> Reaudit {
-    let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = text(&a.bead(["create", "ownership target"]).unwrap()["id"]);
-    a.bead(["sync"]);
-    let b = Machine::new(&sandbox, "b");
-    b.bead(["sync"]);
-    Reaudit { sandbox, a, b, key }
+fn interrupted_claim(s: &PublishedPair, update: Option<(&str, &str)>) {
+    let ws = s.ws(UNREACHABLE);
+    let actor = actor(&s.a);
+    let result = match update {
+        Some((title, label)) => claiming_update(&ws, &actor, &s.key, title, Some(label)),
+        None => claim_command(&ws, &actor, &s.key),
+    };
+    assert!(result.is_err(), "{result:?}");
+    assert!(s.a.show(&s.key).get("claim").is_none());
+    assert!(
+        !pending_ids(&ws).is_empty(),
+        "the interrupted claim left no attempt pending"
+    );
 }
 
-impl Reaudit {
-    fn ws(&self, failpoints: &str) -> Workspace {
-        workspace(
-            &self.a,
-            self.sandbox.origin(),
-            &[("BEAD_FAILPOINTS", failpoints)],
-        )
-    }
-
-    fn interrupted_claim(&self, update: Option<(&str, &str)>) {
-        let ws = self.ws(UNREACHABLE);
-        let actor = actor(&self.a);
-        let result = match update {
-            Some((title, label)) => claiming_update(&ws, &actor, &self.key, title, Some(label)),
-            None => claim_command(&ws, &actor, &self.key),
-        };
-        assert!(result.is_err(), "{result:?}");
-        assert!(self.a.show(&self.key).get("claim").is_none());
-        assert!(
-            !pending_ids(&ws).is_empty(),
-            "the interrupted claim left no attempt pending"
-        );
-    }
-
-    fn failed_sync(&self) {
-        let ws = self.ws(UNREACHABLE);
-        let error = synchronise(&ws, &Endpoint::at(self.sandbox.origin()).unwrap()).unwrap_err();
-        assert_eq!(error.code(), Code::RemoteUnreachable, "{error}");
-    }
-
-    fn settle(&self) -> Json {
-        for machine in [&self.a, &self.b, &self.a, &self.b] {
-            machine.bead(["sync"]);
-        }
-        assert_eq!(self.a.export(), self.b.export());
-        assert_eq!(self.a.show(&self.key), self.b.show(&self.key));
-        self.a.show(&self.key)
-    }
+fn failed_sync(s: &PublishedPair) {
+    let ws = s.ws(UNREACHABLE);
+    let error = synchronise(&ws, &Endpoint::at(s.sandbox.origin()).unwrap()).unwrap_err();
+    assert_eq!(error.code(), Code::RemoteUnreachable, "{error}");
 }
 
 #[test]
 fn refused_void_publish_must_not_activate_unaccepted_claim() {
     let s = setup();
-    s.interrupted_claim(None);
+    interrupted_claim(&s, None);
     let note = "local work after failed claim";
     s.a.bead(["comments", "add", &s.key, note, "--offline"]);
     let gate = Gate::new(&s.sandbox, "publish");
@@ -100,10 +66,10 @@ fn refused_void_publish_must_not_activate_unaccepted_claim() {
 #[test]
 fn failed_void_publish_retry_must_not_activate_unaccepted_claim() {
     let s = setup();
-    s.interrupted_claim(None);
+    interrupted_claim(&s, None);
     let note = "local work after failed claim";
     s.a.bead(["comments", "add", &s.key, note, "--offline"]);
-    s.failed_sync();
+    failed_sync(&s);
     let accepted = s.b.bead(["claim", &s.key]).unwrap()[0]["claim"].clone();
     let last = s.settle();
     assert_eq!(
@@ -115,10 +81,10 @@ fn failed_void_publish_retry_must_not_activate_unaccepted_claim() {
 #[test]
 fn failed_void_push_must_leave_original_claim_unconfirmed() {
     let s = setup();
-    s.interrupted_claim(None);
+    interrupted_claim(&s, None);
     let note = "local work after failed claim";
     s.a.bead(["comments", "add", &s.key, note, "--offline"]);
-    s.failed_sync();
+    failed_sync(&s);
     assert!(
         s.a.show(&s.key).get("claim").is_none(),
         "unconfirmed void masks itself but unmasks original claim while remote never accepted \
@@ -129,9 +95,9 @@ fn failed_void_push_must_leave_original_claim_unconfirmed() {
 #[test]
 fn failed_multievent_update_void_retry_must_not_commit_edits() {
     let s = setup();
-    s.interrupted_claim(Some(("unaccepted title", "unaccepted")));
+    interrupted_claim(&s, Some(("unaccepted title", "unaccepted")));
     s.a.bead(["comments", "add", &s.key, "independent work"]);
-    s.failed_sync();
+    failed_sync(&s);
     let last = s.settle();
     assert_eq!(
         last["title"].as_str(),
@@ -146,7 +112,7 @@ fn failed_multievent_update_void_retry_must_not_commit_edits() {
 #[test]
 fn quiet_reconcile_of_unaccepted_claim_preserves_independent_work() {
     let s = setup();
-    s.interrupted_claim(None);
+    interrupted_claim(&s, None);
     s.a.bead(["comments", "add", &s.key, "independent work"]);
     let last = s.settle();
     assert!(last.get("claim").is_none());

@@ -1,10 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use beadroll_test_support::{Machine, Sandbox, failure_code, git, parse_json};
-
-fn head(text: &str, count: usize) -> String {
-    text.chars().take(count).collect()
-}
+use beadroll_test_support::{Machine, Sandbox, failure_code, git, head, parse_json};
 
 fn set_up(sandbox: &Sandbox) -> (Machine, PathBuf) {
     let a = Machine::new(sandbox, "broken-config");
