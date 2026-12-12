@@ -26,9 +26,7 @@ const KINDS: [Option<&str>; 5] = [
 ];
 
 fn act(world: &mut World, m: usize) {
-    let (issues, _) = world.issues(m);
-    let roll = world.rng.below(100);
-    let issue = world.rng.pick(&issues).cloned();
+    let (roll, issue, issues) = world.draw_action(m);
     let mut data = Object::new();
     let Some(issue) = issue.filter(|_| roll >= 35) else {
         let made = key(world.rng.below(MADE));

@@ -212,6 +212,13 @@ impl World {
         (issues, claims)
     }
 
+    pub(super) fn draw_action(&mut self, m: usize) -> (usize, Option<String>, Vec<String>) {
+        let (issues, _) = self.issues(m);
+        let roll = self.rng.below(100);
+        let issue = self.rng.pick(&issues).cloned();
+        (roll, issue, issues)
+    }
+
     pub(super) fn create_issue(&mut self, m: usize, roll: usize, mut data: Object) {
         let key = format!("pr-{}", ["a1", "b2", "c3", "d4", "e5"][self.rng.below(5)]);
         data.insert("key".into(), Value::from(key));

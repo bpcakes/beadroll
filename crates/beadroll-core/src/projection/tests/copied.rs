@@ -1,10 +1,9 @@
 use super::super::parts::TABLE_SLACK;
-use super::super::{Extended, Projection, Record, project};
+use super::super::{Projection, Record, project};
 use super::fixture::{HERE, at, event, fields, journal, record};
 use super::{TextFile, WriteBack, equal, read_back};
 use crate::journal::JournalOrder;
 use crate::json::{Object, Value};
-use crate::projection::Appended;
 
 fn held() -> Vec<Record> {
     let mut create = fields("first");
@@ -29,14 +28,9 @@ fn held() -> Vec<Record> {
 }
 
 fn taken(projection: &Projection, file: &mut TextFile, batch: Vec<Record>) -> Projection {
-    let mut read = read_back(projection, file, WriteBack::Uncompacted);
-    let batch = Appended::from(batch);
-    let about = read.about(&batch);
-    super::read_in(read.state_mut(), file, Some(about));
-    match read.extend(batch).unwrap() {
-        Extended::Applied(extended) => *extended,
-        Extended::Replay => panic!("the batch is declined"),
-    }
+    read_back(projection, file, WriteBack::Uncompacted)
+        .extend_from(file, batch)
+        .expect("the batch must apply incrementally")
 }
 
 #[test]

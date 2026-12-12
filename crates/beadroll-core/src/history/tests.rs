@@ -65,9 +65,17 @@ fn eid(n: u64) -> EventId {
     EventId::parse(&id(n)).unwrap()
 }
 
+fn history_rows(events: impl IntoIterator<Item = Value>) -> Vec<HistoryEntry> {
+    let mut journal = Journal::new();
+    for event in events {
+        journal.add(event, "aa000001", "seg", JournalOrder::Sequenced);
+    }
+    let settled = journal.settled_view();
+    settled.events().values().map(HistoryEntry::from).collect()
+}
+
 #[test]
 fn history_entries_preserve_typed_operations_fields_targets_and_actor_strings() {
-    let mut journal = Journal::new();
     let set_event = event_header(&id(1), "aa000001", Vec::<String>::new())
         .with(
             "actor",
@@ -97,11 +105,7 @@ fn history_entries_preserve_typed_operations_fields_targets_and_actor_strings() 
         .with("issue", id(9))
         .with("data", Object::new())
         .into_value();
-    for event in [set_event, takeover_event, future_event] {
-        journal.add(event, "aa000001", "seg", JournalOrder::Sequenced);
-    }
-    let settled = journal.settled_view();
-    let rows: Vec<HistoryEntry> = settled.events().values().map(HistoryEntry::from).collect();
+    let rows = history_rows([set_event, takeover_event, future_event]);
     assert_eq!(rows.len(), 3);
 
     assert_eq!(rows[0].operation, OpName::Set);
@@ -138,14 +142,13 @@ fn journal_stand_ins_stay_distinct_from_wire_quarantined_and_invalid_operations(
         assert_eq!(unknown.to_string(), name);
     }
 
-    let mut journal = Journal::new();
     let event = |n: u64, deps: Vec<String>, op: &str, data: Value| {
         event_header(&id(n), "aa000001", deps)
             .with("op", op)
             .with("data", data)
             .into_value()
     };
-    for record in [
+    let rows = history_rows([
         event(
             1,
             Vec::new(),
@@ -161,11 +164,7 @@ fn journal_stand_ins_stay_distinct_from_wire_quarantined_and_invalid_operations(
         event(2, vec![id(1)], "set", Value::from(1)),
         event(3, vec![id(2)], "quarantined", Value::from(Object::new())),
         event(4, vec![id(3)], "invalid", Value::from(Object::new())),
-    ] {
-        journal.add(record, "aa000001", "seg", JournalOrder::Sequenced);
-    }
-    let settled = journal.settled_view();
-    let rows: Vec<HistoryEntry> = settled.events().values().map(HistoryEntry::from).collect();
+    ]);
     assert_eq!(rows.len(), 4);
 
     assert_eq!(rows[0].operation, HistoryOp::Quarantined);
