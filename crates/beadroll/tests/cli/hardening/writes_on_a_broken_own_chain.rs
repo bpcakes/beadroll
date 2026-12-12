@@ -1,11 +1,7 @@
-use beadroll_core::json::{Format, Style, write};
+use beadroll_core::json::write;
 use beadroll_test_support::{Json, Machine, code, parse_json, segments_in, tail};
 
-const COMPACT_ASCII: Format = Format {
-    style: Style::Compact,
-    ascii: true,
-    sorted: false,
-};
+use crate::fixtures::COMPACT_ASCII;
 
 fn forked(event: &mut Json) {
     let Json::Object(members) = event else {

@@ -1,7 +1,7 @@
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use beadroll_core::json::Format;
+use beadroll_core::json::{Format, write};
 pub(crate) use beadroll_test_support::published_issue;
 use beadroll_test_support::{Invocation, Json, Machine, PublishedPair, json, parse_json};
 
@@ -9,6 +9,80 @@ pub(crate) const COMPACT_ASCII: Format = Format {
     ascii: true,
     ..Format::COMPACT
 };
+
+pub(crate) fn rewrite_segment(path: &Path, change: impl FnOnce(&mut [Json])) {
+    let raw = std::fs::read_to_string(path).unwrap();
+    let mut rows: Vec<_> = raw.lines().map(|line| parse_json(line).unwrap()).collect();
+    change(&mut rows);
+    let rewritten: String = rows
+        .iter()
+        .map(|row| write(row, COMPACT_ASCII).unwrap() + "\n")
+        .collect();
+    std::fs::write(path, rewritten).unwrap();
+}
+
+pub(crate) struct Replacement {
+    pub(crate) path: String,
+    pub(crate) forged: String,
+    key: String,
+}
+
+impl Replacement {
+    #[track_caller]
+    pub(crate) fn check(&self, body: &Json) {
+        assert_eq!(
+            body["forked_journals"],
+            Json::Array(vec![Json::from(self.path.as_str())]),
+            "{body:?}"
+        );
+        self.assert_renamed(body);
+    }
+
+    #[track_caller]
+    pub(crate) fn assert_renamed(&self, body: &Json) {
+        assert!(
+            body["renamed"].as_array().unwrap().iter().any(|r| {
+                r["from"].as_str() == Some(&self.forged) && r["to"].as_str() == Some(&self.key)
+            }),
+            "{} -> {} missing from {body:?}",
+            self.forged,
+            self.key
+        );
+    }
+}
+
+pub(crate) fn replace_foreign_key(
+    a: &Machine,
+    b: &Machine,
+    segment: &Path,
+    key: &str,
+) -> Replacement {
+    let path = segment
+        .strip_prefix(a.store())
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let forged = format!("{key}-forged");
+    rewrite_segment(&b.store().join(&path), |rows| {
+        let row = rows
+            .iter_mut()
+            .find(|r| r["op"].as_str() == Some("create") && r["data"]["key"].as_str() == Some(key))
+            .expect("the issue's create");
+        let Json::Object(row) = row else {
+            panic!("a create event")
+        };
+        let Some(Json::Object(data)) = row.get_mut("data") else {
+            panic!("create data")
+        };
+        data.insert("key".into(), Json::from(forged.as_str()));
+    });
+    Replacement {
+        path,
+        forged,
+        key: key.to_owned(),
+    }
+}
 
 pub(crate) fn synced_pair() -> PublishedPair {
     PublishedPair::new(crate::sandbox(), ["a", "b"], "x")

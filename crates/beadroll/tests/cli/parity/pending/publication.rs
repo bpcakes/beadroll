@@ -1,8 +1,43 @@
-use beadroll_core::json::Value;
-use beadroll_test_support::{code, json_id, parse_json};
+use std::path::{Path, PathBuf};
 
-use super::super::on_remote;
-use super::{PublishedThree, durable_inputs, json, published_three};
+use beadroll_core::json::Value;
+use beadroll_test_support::{Machine, Sandbox, code, parse_json};
+
+use super::{MaximumCount, durable_inputs, extra_import, json, maximum_count};
+
+fn assert_count_warning(stderr: &str) {
+    let warning = parse_json(stderr).unwrap();
+    assert_eq!(warning["warning"]["code"].as_str(), Some("IO"));
+    assert!(
+        warning["warning"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("write recorded locally;")
+    );
+}
+
+fn assert_published(sandbox: &Sandbox, machine: &Machine, path: &Path, bytes: &[u8]) {
+    let relative = path
+        .strip_prefix(machine.store())
+        .unwrap()
+        .to_str()
+        .unwrap();
+    let object = format!("refs/beads/journal:{relative}");
+    assert_eq!(sandbox.origin_git(["show", &object]).as_bytes(), bytes);
+}
+
+impl MaximumCount {
+    fn assert_unchanged(&self, machine: &Machine, after: &[(PathBuf, Vec<u8>)]) {
+        let saved = parse_json(&std::fs::read_to_string(&self.files.meta).unwrap()).unwrap();
+        assert_eq!(
+            saved["published"],
+            parse_json(&self.edited).unwrap()["published"]
+        );
+        let refused = machine.run(["list", "--json"]);
+        assert_eq!(code(&refused), "IO");
+        assert_eq!(durable_inputs(&machine.store().join("events")), after);
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Recovery {
@@ -15,29 +50,10 @@ fn a_published_write_keeps_its_result_when_saving_counts_fails() {
     for command in ["comment", "init", "claim"] {
         let sandbox = crate::sandbox();
         let r = crate::rust_only(&sandbox, "r");
-        let PublishedThree {
-            meta,
-            original,
-            segment,
-            published,
-        } = published_three(&r);
-        let key = json_id(&json(&r, &["list"])["issues"][0]);
-        let edited = original.replacen(
-            &published,
-            &format!("\"{segment}\": \"{}\"", 3 - i128::MAX),
-            1,
-        );
-        std::fs::write(&meta, &edited).unwrap();
-        let listed = r.run(["list", "--json"]);
-        assert_eq!(listed.returncode(), 0, "{}", listed.stderr);
-        assert!(
-            listed
-                .stdout
-                .contains(&format!("\"unpublished\": {}", i128::MAX))
-        );
+        let counts = maximum_count(&r);
+        let key = &counts.key;
         let before = durable_inputs(&r.store().join("events"));
-        let import = sandbox.root().join("extra.jsonl");
-        std::fs::write(&import, "{\"id\":\"ex-imported\",\"title\":\"imported\"}\n").unwrap();
+        let import = extra_import(&sandbox);
         let (mut args, fault) = match command {
             "init" => (
                 vec![
@@ -49,9 +65,9 @@ fn a_published_write_keeps_its_result_when_saving_counts_fails() {
                 ],
                 "atomic-write:meta.json@nth(2)=errno(ENOSPC)",
             ),
-            "claim" => (vec!["claim", &key], "atomic-write:meta.json=errno(ENOSPC)"),
+            "claim" => (vec!["claim", key], "atomic-write:meta.json=errno(ENOSPC)"),
             _ => (
-                vec!["comments", "add", &key, "once"],
+                vec!["comments", "add", key, "once"],
                 "atomic-write:meta.json=errno(ENOSPC)",
             ),
         };
@@ -59,36 +75,17 @@ fn a_published_write_keeps_its_result_when_saving_counts_fails() {
         let written = r.cmd(args).env("BEAD_FAILPOINTS", fault).run();
         assert_eq!(written.returncode(), 0, "{command}: {}", written.stderr);
         let result = parse_json(&written.stdout).unwrap();
-        assert_result(command, &result, &key);
-        let warning = parse_json(&written.stderr).unwrap();
-        assert_eq!(warning["warning"]["code"].as_str(), Some("IO"));
-        assert!(
-            warning["warning"]["message"]
-                .as_str()
-                .unwrap()
-                .contains("write recorded locally;")
-        );
+        assert_result(command, &result, key);
+        assert_count_warning(&written.stderr);
         let after = durable_inputs(&r.store().join("events"));
         assert_ne!(after, before, "{command}");
         for (path, bytes) in &after {
-            let relative = path.strip_prefix(r.store()).unwrap().to_str().unwrap();
-            let object = format!("refs/beads/journal:{relative}");
-            assert_eq!(
-                on_remote(sandbox.origin(), &["show", &object]).as_bytes(),
-                bytes
-            );
+            assert_published(&sandbox, &r, path, bytes);
         }
-        let saved = parse_json(&std::fs::read_to_string(&meta).unwrap()).unwrap();
-        assert_eq!(
-            saved["published"],
-            parse_json(&edited).unwrap()["published"]
-        );
-        let refused = r.run(["list", "--json"]);
-        assert_eq!(code(&refused), "IO");
-        assert_eq!(durable_inputs(&r.store().join("events")), after);
-        std::fs::write(&meta, &original).unwrap();
+        counts.assert_unchanged(&r, &after);
+        counts.files.restore();
         if command == "comment" {
-            let shown = json(&r, &["show", &key]);
+            let shown = json(&r, &["show", key]);
             assert_eq!(shown[0]["comments"].as_array().unwrap().len(), 1);
         }
     }
@@ -115,26 +112,8 @@ fn an_earlier_invocations_accepted_receipt_keeps_its_result() {
 fn recovered_claim_keeps_result(restart: Recovery) {
     let sandbox = crate::sandbox();
     let r = crate::rust_only(&sandbox, "r");
-    let PublishedThree {
-        meta,
-        original,
-        segment,
-        published,
-    } = published_three(&r);
-    let key = json_id(&json(&r, &["list"])["issues"][0]);
-    let edited = original.replacen(
-        &published,
-        &format!("\"{segment}\": \"{}\"", 3 - i128::MAX),
-        1,
-    );
-    std::fs::write(&meta, &edited).unwrap();
-    let listed = r.run(["list", "--json"]);
-    assert_eq!(listed.returncode(), 0, "{}", listed.stderr);
-    assert!(
-        listed
-            .stdout
-            .contains(&format!("\"unpublished\": {}", i128::MAX))
-    );
+    let counts = maximum_count(&r);
+    let key = &counts.key;
     let before = durable_inputs(&r.store().join("events"));
     let args = ["claim", key.as_str(), "--json"];
     let fault = if restart == Recovery::Restart {
@@ -150,17 +129,10 @@ fn recovered_claim_keeps_result(restart: Recovery) {
     let recovered = r.cmd(args).env("BEAD_FAILPOINTS", fault).run();
     assert_eq!(recovered.returncode(), 0, "{}", recovered.stderr);
     let result = parse_json(&recovered.stdout).unwrap();
-    assert_result("claim", &result, &key);
+    assert_result("claim", &result, key);
     assert_eq!(result[0]["claim"]["generation"].as_i64(), Some(1));
     assert_eq!(result[0]["claim"]["mode"].as_str(), Some("online"));
-    let warning = parse_json(&recovered.stderr).unwrap();
-    assert_eq!(warning["warning"]["code"].as_str(), Some("IO"));
-    assert!(
-        warning["warning"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("write recorded locally;")
-    );
+    assert_count_warning(&recovered.stderr);
     let after = durable_inputs(&r.store().join("events"));
     let added: Vec<_> = after
         .iter()
@@ -171,18 +143,6 @@ fn recovered_claim_keeps_result(restart: Recovery) {
     let text = std::str::from_utf8(bytes).unwrap();
     assert_eq!(text.lines().count(), 1);
     assert_eq!(parse_json(text).unwrap()["op"].as_str(), Some("claim"));
-    let relative = path.strip_prefix(r.store()).unwrap().to_str().unwrap();
-    let object = format!("refs/beads/journal:{relative}");
-    assert_eq!(
-        on_remote(sandbox.origin(), &["show", &object]).as_bytes(),
-        bytes
-    );
-    let saved = parse_json(&std::fs::read_to_string(&meta).unwrap()).unwrap();
-    assert_eq!(
-        saved["published"],
-        parse_json(&edited).unwrap()["published"]
-    );
-    let refused = r.run(["list", "--json"]);
-    assert_eq!(code(&refused), "IO");
-    assert_eq!(durable_inputs(&r.store().join("events")), after);
+    assert_published(&sandbox, &r, path, bytes);
+    counts.assert_unchanged(&r, &after);
 }

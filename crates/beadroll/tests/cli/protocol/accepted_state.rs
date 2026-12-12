@@ -1,19 +1,14 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-use beadroll_core::json::{Format, Style, write};
+use beadroll_core::json::write;
 use beadroll_store::glob_ending;
 use beadroll_test_support::{
     Json, Machine, failure_code, git, json, json_line, parse_json, printed_id, segments,
 };
 
-const CRASH_AFTER_PUSH: &str = "BEAD_TEST_CRASH_AFTER_PUSH";
-
-const COMPACT_ASCII: Format = Format {
-    style: Style::Compact,
-    ascii: true,
-    sorted: false,
-};
+use crate::commands::fixtures::{count, ops};
+use crate::fixtures::{COMPACT_ASCII, crash_after_push};
 
 fn remote_blob(remote: &Path, revision_path: &str) -> Vec<u8> {
     let output = beadroll_test_support::git_command()
@@ -53,44 +48,12 @@ fn read_text(path: &Path) -> String {
         .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()))
 }
 
-fn splitlines(text: &str) -> Vec<&str> {
-    let mut lines = Vec::new();
-    let mut start = 0;
-    let mut chars = text.char_indices().peekable();
-    while let Some((at, c)) = chars.next() {
-        let breaks = matches!(
-            c,
-            '\n' | '\r'
-                | '\x0b'
-                | '\x0c'
-                | '\x1c'
-                | '\x1d'
-                | '\x1e'
-                | '\u{85}'
-                | '\u{2028}'
-                | '\u{2029}'
-        );
-        if !breaks {
-            continue;
-        }
-        lines.push(&text[start..at]);
-        start = at + c.len_utf8();
-        if c == '\r' && chars.next_if(|&(_, next)| next == '\n').is_some() {
-            start += 1;
-        }
-    }
-    if start < text.len() {
-        lines.push(&text[start..]);
-    }
-    lines
-}
-
 #[test]
 fn damaged_immutable_attempt_cannot_replace_remote_transaction() {
     let sandbox = crate::sandbox();
     let [a, b, c] = ["q01-a", "q01-b", "q01-c"].map(|name| Machine::new(&sandbox, name));
     a.bead(["init", "--prefix", "ex"]);
-    let key = printed_id(a.bead(["create", "before"]));
+    let key = a.create("before");
     a.bead(["sync"]);
     b.bead(["sync"]);
     a.bead([
@@ -106,7 +69,7 @@ fn damaged_immutable_attempt_cannot_replace_remote_transaction() {
 
     let attempt = attempts(&b)
         .into_iter()
-        .find(|path| splitlines(&read_text(path)).len() == 3)
+        .find(|path| read_text(path).lines().count() == 3)
         .expect("an attempt of three lines");
     let store = b.store();
     let rel = attempt
@@ -115,7 +78,11 @@ fn damaged_immutable_attempt_cannot_replace_remote_transaction() {
     let rel = rel.to_str().expect("a UTF-8 path");
     let accepted = remote_blob(sandbox.origin(), &format!("refs/beads/journal:{rel}"));
     let text = read_text(&attempt);
-    std::fs::write(&attempt, format!("{}\n", splitlines(&text)[0])).unwrap();
+    std::fs::write(
+        &attempt,
+        format!("{}\n", text.lines().next().expect("an attempt")),
+    )
+    .unwrap();
 
     b.run(["sync", "--json"]).assert_ok();
     c.bead(["sync"]);
@@ -131,15 +98,13 @@ fn damaged_immutable_attempt_cannot_replace_remote_transaction() {
 #[test]
 fn malformed_attempt_is_inert_as_a_whole() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "q01-malformed");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = printed_id(a.bead(["create", "survivor"]));
+    let a = Machine::new(&sandbox, "q01-malformed").initialized("ex");
+    let key = a.create("survivor");
     let records: Vec<Json> = segments(&a.store())
         .iter()
         .flat_map(|path| {
             let text = read_text(path);
-            let lines = splitlines(&text).into_iter();
-            lines
+            text.lines()
                 .map(|line| parse_json(line).expect("a journal line is JSON"))
                 .collect::<Vec<_>>()
         })
@@ -184,18 +149,15 @@ fn malformed_attempt_is_inert_as_a_whole() {
 #[test]
 fn retry_after_accepted_claiming_parent_move_keeps_parent() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "q02-a");
-    a.bead(["init", "--prefix", "ex"]);
-    let first = printed_id(a.bead(["create", "first parent"]));
-    let second = printed_id(a.bead(["create", "second parent"]));
+    let a = Machine::new(&sandbox, "q02-a").initialized("ex");
+    let first = a.create("first parent");
+    let second = a.create("second parent");
     let child = printed_id(a.bead(["create", "child", "--parent", &first]));
     a.bead(["sync"]);
-    let peer = Machine::new(&sandbox, "q02-peer");
-    peer.bead(["sync"]);
+    let peer = Machine::new(&sandbox, "q02-peer").synced();
 
     let move_child = ["update", &child, "--claim", "--parent", &second, "--json"];
-    let crashed = a.cmd(move_child).env(CRASH_AFTER_PUSH, "1").run();
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
+    crash_after_push(&a, &move_child);
     assert_eq!(a.show(&child)["parent"], Json::from(first.as_str()));
     let retry = a.run(move_child);
     assert_eq!(retry.returncode(), 0, "{}", retry.stderr);
@@ -208,29 +170,21 @@ fn retry_after_accepted_claiming_parent_move_keeps_parent() {
 #[test]
 fn retry_after_accepted_claiming_close_emits_one_close() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "q02-close");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = printed_id(a.bead(["create", "close once"]));
+    let a = Machine::new(&sandbox, "q02-close").initialized("ex");
+    let key = a.create("close once");
     a.bead(["sync"]);
     let close = ["update", &key, "--claim", "--status", "closed", "--json"];
-    let crashed = a.cmd(close).env(CRASH_AFTER_PUSH, "1").run();
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
+    crash_after_push(&a, &close);
     let retry = a.run(close);
     assert_eq!(retry.returncode(), 0, "{}", retry.stderr);
-    let log = a.bead(["log", &key, "--limit", "0"]).unwrap();
-    let events = log.as_array().expect("bead log prints a list");
-    let closes = events
-        .iter()
-        .filter(|event| event["op"] == Json::from("close"))
-        .count();
+    let closes = count(&ops(&a, &key), "close");
     assert_eq!(closes, 1, "the recovered command appended a second close");
 }
 
 #[test]
 fn future_manifest_is_refused_without_remote_rewrite() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "q04-a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "q04-a").initialized("ex");
     a.bead(["create", "published"]);
     a.bead(["sync"]);
 
@@ -288,7 +242,7 @@ fn future_manifest_is_refused_without_remote_rewrite() {
     let result = fresh.run(["sync", "--json"]);
     let after = sandbox.remote_journal().expect("a journal");
     let listing = sandbox.origin_git(["ls-tree", "-r", "--name-only", after.as_str()]);
-    let names = splitlines(&listing);
+    let names: Vec<_> = listing.lines().collect();
     let shown = sandbox.origin_git(["show", format!("{after}:manifest.json").as_str()]);
     let manifest = parse_json(&shown).expect("the manifest is JSON");
     assert_eq!(

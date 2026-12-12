@@ -23,10 +23,8 @@ fn setup(sandbox: &Sandbox) -> (Machine, String) {
 }
 
 fn setup_with(sandbox: &Sandbox, make: Make) -> (Machine, String) {
-    let a = make(sandbox, "a");
-    a.bead(["init", "--prefix", "audit"]);
-    let created = a.bead(["create", "Original issue"]).expect("the issue");
-    let key = created["id"].as_str().expect("the issue's id").to_owned();
+    let a = make(sandbox, "a").initialized("audit");
+    let key = a.create("Original issue");
     (a, key)
 }
 
@@ -36,15 +34,11 @@ fn two(sandbox: &Sandbox, a: &Machine) -> Machine {
 
 fn two_with(sandbox: &Sandbox, a: &Machine, make: Make) -> Machine {
     a.bead(["sync"]);
-    let b = make(sandbox, "b");
-    b.bead(["sync"]);
-    b
+    make(sandbox, "b").synced()
 }
 
 fn own_segment(machine: &Machine) -> PathBuf {
-    let info = machine.bead(["info"]).expect("bead info prints a record");
-    let own = info["machine"].as_str().expect("the machine's id");
-    let mut found = segments_in(&machine.store().join("events").join(own));
+    let mut found = segments_in(&machine.store().join("events").join(machine.id()));
     found.pop().expect("a segment of the machine's own journal")
 }
 

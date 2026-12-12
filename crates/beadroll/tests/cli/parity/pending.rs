@@ -1,8 +1,11 @@
-use beadroll_test_support::{Machine, code, json_id, parse_json, skipped_as_root};
+use beadroll_test_support::{
+    Machine, Sandbox, code, descendants, json_id, parse_json, skipped_as_root,
+};
 
 mod publication;
 
 use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
 
 use beadroll_core::json::{Format, Object, Value, write};
 use beadroll_core::op::OpName;
@@ -233,7 +236,7 @@ const COUNTS: [(&str, Option<&str>); 10] = [
 ];
 
 struct PublishedThree {
-    meta: std::path::PathBuf,
+    meta: PathBuf,
     original: String,
     segment: String,
     published: String,
@@ -259,19 +262,52 @@ fn published_three(machine: &Machine) -> PublishedThree {
     }
 }
 
+impl PublishedThree {
+    fn write_count(&self, count: &str) -> String {
+        let entry = format!("\"{}\": {count}", self.segment);
+        let edited = self.original.replacen(&self.published, &entry, 1);
+        std::fs::write(&self.meta, &edited).unwrap();
+        edited
+    }
+
+    fn restore(&self) {
+        std::fs::write(&self.meta, &self.original).unwrap();
+    }
+}
+
+struct MaximumCount {
+    files: PublishedThree,
+    key: String,
+    edited: String,
+}
+
+fn maximum_count(machine: &Machine) -> MaximumCount {
+    let files = published_three(machine);
+    let key = json_id(&json(machine, &["list"])["issues"][0]);
+    let edited = files.write_count(&format!("\"{}\"", 3 - i128::MAX));
+    let listed = machine.run(["list", "--json"]);
+    listed.assert_ok();
+    assert!(
+        listed
+            .stdout
+            .contains(&format!("\"unpublished\": {}", i128::MAX))
+    );
+    MaximumCount { files, key, edited }
+}
+
+fn extra_import(sandbox: &Sandbox) -> PathBuf {
+    let path = sandbox.root().join("extra.jsonl");
+    std::fs::write(&path, "{\"id\":\"ex-imported\",\"title\":\"imported\"}\n").unwrap();
+    path
+}
+
 #[test]
 fn unpublished_counts_handle_metadata_json_shapes() {
     let sandbox = crate::sandbox();
     let r = Machine::new(&sandbox, "r");
-    let PublishedThree {
-        meta,
-        original,
-        segment,
-        published,
-    } = published_three(&r);
+    let files = published_three(&r);
     for (count, unpublished) in COUNTS {
-        let edited = original.replacen(&published, &format!("\"{segment}\": {count}"), 1);
-        std::fs::write(&meta, edited).unwrap();
+        files.write_count(count);
         let listed = r.run(["list", "--json"]);
         assert_eq!(listed.returncode(), 0, "{count}: {}", listed.stderr);
         let said = listed.stdout.split("\"unpublished\": ").nth(1);
@@ -293,22 +329,16 @@ fn unpublished_counts_handle_metadata_json_shapes() {
 fn a_published_count_that_is_not_a_number_is_an_io_error() {
     let sandbox = crate::sandbox();
     let r = crate::rust_only(&sandbox, "r");
-    let PublishedThree {
-        meta,
-        original,
-        segment,
-        published,
-    } = published_three(&r);
+    let files = published_three(&r);
     for count in [
         "\"x\"",
         "\" 1_0 \"",
         "-99999999999999999999999999999999999999999999",
     ] {
-        let edited = original.replacen(&published, &format!("\"{segment}\": {count}"), 1);
-        std::fs::write(&meta, edited).unwrap();
+        files.write_count(count);
         let refused = r.run(["list", "--json"]);
         assert_eq!(code(&refused), "IO", "{count}: {}", refused.stderr);
-        let wanted = format!("the published count of {segment} is not a number");
+        let wanted = format!("the published count of {} is not a number", files.segment);
         assert!(
             refused.stderr.contains(&wanted),
             "{count}: {}",
@@ -387,31 +417,10 @@ fn a_committed_write_keeps_its_result_when_the_unpublished_count_overflows() {
     for shape in ["object", "array", "silent", "human", "init"] {
         let sandbox = crate::sandbox();
         let r = crate::rust_only(&sandbox, "r");
-        let PublishedThree {
-            meta,
-            original,
-            segment,
-            published,
-        } = published_three(&r);
-        let listed = json(&r, &["list"]);
-        let key = json_id(&listed["issues"][0]);
-        let edited = original.replacen(
-            &published,
-            &format!("\"{segment}\": \"{}\"", 3 - i128::MAX),
-            1,
-        );
-        std::fs::write(&meta, &edited).unwrap();
-        let listed = r.run(["list", "--json"]);
-        assert_eq!(listed.returncode(), 0, "{}", listed.stderr);
-        assert!(
-            listed
-                .stdout
-                .contains(&format!("\"unpublished\": {}", i128::MAX))
-        );
-        let path = r.store().join(&segment);
+        let MaximumCount { files, key, .. } = maximum_count(&r);
+        let path = r.store().join(&files.segment);
         let before = std::fs::read_to_string(&path).unwrap();
-        let import = sandbox.root().join("extra.jsonl");
-        std::fs::write(&import, "{\"id\":\"ex-imported\",\"title\":\"imported\"}\n").unwrap();
+        let import = extra_import(&sandbox);
         let mut args = match shape {
             "array" => vec!["update", &key, "--title", "after"],
             "silent" => vec!["create", "third", "--silent"],
@@ -437,7 +446,7 @@ fn a_committed_write_keeps_its_result_when_the_unpublished_count_overflows() {
         let refused = r.run(["list", "--json"]);
         assert_eq!(code(&refused), "IO");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), after);
-        std::fs::write(&meta, &original).unwrap();
+        files.restore();
         if matches!(shape, "object" | "human") {
             let shown = json(&r, &["show", &key]);
             let comments = shown[0]["comments"].as_array().unwrap();
@@ -471,17 +480,15 @@ fn assert_count_warning(shape: &str, stdout: &str, stderr: &str) {
     assert!(stderr.contains("repair it, or run"));
 }
 
-fn durable_inputs(dir: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
-    let mut files = Vec::new();
-    for entry in std::fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
-            files.extend(durable_inputs(&path));
-        } else {
+fn durable_inputs(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut files: Vec<_> = descendants(dir)
+        .into_iter()
+        .filter(|path| !path.is_dir())
+        .map(|path| {
             let bytes = std::fs::read(&path).unwrap();
-            files.push((path, bytes));
-        }
-    }
+            (path, bytes)
+        })
+        .collect();
     files.sort();
     files
 }

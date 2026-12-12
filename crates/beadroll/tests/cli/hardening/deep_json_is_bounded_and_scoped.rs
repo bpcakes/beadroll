@@ -85,11 +85,11 @@ fn deep_tracked_config_or_manifest_is_a_structured_error() {
     let sandbox = crate::sandbox();
     let m = set_up(&sandbox);
     m.bead(["sync"]);
-    let tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let tip = sandbox.journal_tip();
     let deep = foreign();
-    let blob = sandbox.origin_plumbing(&["hash-object", "-w", "--stdin"], Some(deep.as_bytes()));
+    let blob = sandbox.origin_blob(deep.as_bytes());
     let listing = format!("100644 blob {blob}\tmanifest.json\n");
-    let tree = sandbox.origin_plumbing(&["mktree"], Some(listing.as_bytes()));
+    let tree = sandbox.origin_tree(&listing);
     let commit_tree = ["commit-tree", &tree, "-p", &tip, "-m", "deep manifest"];
     let commit = sandbox.origin_plumbing(&commit_tree, None);
     sandbox.origin_plumbing(&["update-ref", "refs/beads/journal", &commit, &tip], None);

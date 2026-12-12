@@ -1,4 +1,5 @@
 mod command;
+mod origin;
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -103,20 +104,6 @@ impl Sandbox {
         path
     }
 
-    pub fn origin_git<I, S>(&self, args: I) -> String
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<OsStr>,
-    {
-        let at = [OsStr::new("--git-dir"), self.origin.as_os_str()];
-        git(
-            at.into_iter()
-                .map(OsStr::to_owned)
-                .chain(args.into_iter().map(|a| a.as_ref().to_owned())),
-            None,
-        )
-    }
-
     pub fn fake_ssh(&self) -> PathBuf {
         let path = self.root.join("fake-ssh");
         let script = concat!(
@@ -128,38 +115,6 @@ impl Sandbox {
         );
         crate::executable(&path, script);
         path
-    }
-
-    pub fn origin_plumbing(&self, args: &[&str], input: Option<&[u8]>) -> String {
-        plumbing(&self.origin, args, input, "t", "t@example.invalid")
-    }
-
-    pub fn journal_tip(&self) -> String {
-        self.remote_journal().expect("a remote journal")
-    }
-
-    pub fn remote_journal(&self) -> Option<String> {
-        let output = git_command()
-            .arg("--git-dir")
-            .arg(&self.origin)
-            .args(["rev-parse", "--verify", "--quiet", "refs/beads/journal"])
-            .stdin(Stdio::null())
-            .output()
-            .expect("git starts");
-        match output.status.code() {
-            Some(0) => Some(
-                String::from_utf8(output.stdout)
-                    .expect("a commit id")
-                    .trim()
-                    .to_owned(),
-            ),
-            Some(1) if output.stdout.is_empty() => None,
-            _ => panic!(
-                "git rev-parse refs/beads/journal on the remote failed ({}): {}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr)
-            ),
-        }
     }
 
     pub fn bead(&self) -> &Path {
