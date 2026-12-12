@@ -214,20 +214,20 @@ pub(crate) fn import_records(tx: &mut Tx<'_>, path: &OsStr) -> Result<Imported, 
 pub(crate) fn import_read(tx: &mut Tx<'_>, records: Vec<Value>) -> Result<Imported, Failure> {
     let plan = plan_import(tx.state()?, &records)?;
     drop(records);
-    let mut created: Vec<String> = Vec::new();
+    let mut created = Vec::new();
     let mut taken_back = 0;
     for step in plan.steps {
         match step {
             Step::DepRemove { issue, data } => {
-                tx.emit(OpName::DepRemove, Some(&issue.to_string()), data, None)?;
+                tx.emit(OpName::DepRemove, Some(issue), data, None)?;
                 taken_back += 1;
             }
             Step::Create(data) => {
-                created.push(tx.emit(OpName::Create, None, data, None)?.to_string());
+                created.push(tx.emit(OpName::Create, None, data, None)?);
             }
             Step::DepAdd { issue, to, data } => {
                 let made = |n: usize| {
-                    created.get(n).cloned().ok_or_else(|| {
+                    created.get(n).copied().ok_or_else(|| {
                         Failure::new(
                             Code::Validation,
                             format!("the import's plan names create {n}, which it does not hold"),
@@ -235,13 +235,13 @@ pub(crate) fn import_read(tx: &mut Tx<'_>, records: Vec<Value>) -> Result<Import
                     })
                 };
                 let to = match to {
-                    Target::Issue(uid) => uid.to_string(),
+                    Target::Issue(uid) => uid,
                     Target::Created(n) => made(n)?,
                 };
                 let mut payload = Fields::new().with("to", to);
                 payload.extend(data);
                 let issue = made(issue)?;
-                tx.emit(OpName::DepAdd, Some(&issue), payload.into_object(), None)?;
+                tx.emit(OpName::DepAdd, Some(issue), payload.into_object(), None)?;
             }
         }
     }

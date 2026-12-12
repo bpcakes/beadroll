@@ -40,6 +40,7 @@ use std::io::Read as _;
 use std::os::unix::ffi::OsStrExt as _;
 
 use beadroll_core::code::Code;
+use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Int, Object, Value};
 use beadroll_core::op::OpName;
 use beadroll_core::state::{ClaimEnding, Issue, State, Target};
@@ -418,7 +419,7 @@ pub(crate) fn issue_line(verb: &str, id: &str, title: &str) -> String {
     format!("{verb} {id}: {title}")
 }
 
-pub(crate) fn edge_data(to: &str, kind: &str) -> Object {
+pub(crate) fn edge_data(to: EventId, kind: &str) -> Object {
     Fields::new()
         .with("to", to)
         .with("type", kind)
@@ -441,13 +442,13 @@ pub(crate) fn remove_edge(
         .with("to", to.to_string())
         .with("type", kind.clone())
         .into_object();
-    tx.emit(OpName::DepRemove, Some(&uid.to_string()), data, None)?;
+    tx.emit(OpName::DepRemove, Some(uid), data, None)?;
     if imported {
         let data = Fields::new()
             .with("key", &*st.target_key(to))
             .with("type", kind)
             .into_object();
-        tx.emit(OpName::DepRemove, Some(&uid.to_string()), data, None)?;
+        tx.emit(OpName::DepRemove, Some(uid), data, None)?;
     }
     Ok(())
 }

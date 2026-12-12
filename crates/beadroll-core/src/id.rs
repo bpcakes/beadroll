@@ -83,6 +83,12 @@ impl EventId {
     }
 }
 
+impl From<EventId> for crate::json::Value {
+    fn from(id: EventId) -> Self {
+        Self::from(id.to_string())
+    }
+}
+
 impl fmt::Display for EventId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let hex = format!("{:032x}", self.0);

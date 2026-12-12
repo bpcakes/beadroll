@@ -1,3 +1,4 @@
+use beadroll_core::id::EventId;
 use beadroll_core::json::Value;
 use beadroll_core::replay::replay;
 use beadroll_core::state::State;
@@ -27,7 +28,12 @@ fn a_bare_suffix_resolves_under_the_prefix_init_named() {
         state.resolve("one").map(|issue| issue.key()),
         Some("ex-one")
     );
-    assert!(state.mint_key("seed", None).unwrap().starts_with("ex-"));
+    assert!(
+        state
+            .mint_key(EventId::from_u128(2), None)
+            .unwrap()
+            .starts_with("ex-")
+    );
 }
 
 #[test]
@@ -35,7 +41,12 @@ fn a_prefix_that_is_not_text_is_rendered_as_str_of_renders_it() {
     let state = tracker(Some(json!({"prefix": 5})), "5-one");
     assert_eq!(state.key_prefix(), "5");
     assert_eq!(state.resolve("one").map(|issue| issue.key()), Some("5-one"));
-    assert!(state.mint_key("seed", None).unwrap().starts_with("5-"));
+    assert!(
+        state
+            .mint_key(EventId::from_u128(2), None)
+            .unwrap()
+            .starts_with("5-")
+    );
 }
 
 #[test]
@@ -46,5 +57,10 @@ fn a_tracker_no_init_named_keys_its_issues_under_none() {
         state.resolve("one").map(|issue| issue.key()),
         Some("None-one")
     );
-    assert!(state.mint_key("seed", None).unwrap().starts_with("None-"));
+    assert!(
+        state
+            .mint_key(EventId::from_u128(2), None)
+            .unwrap()
+            .starts_with("None-")
+    );
 }

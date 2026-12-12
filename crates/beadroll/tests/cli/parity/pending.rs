@@ -100,8 +100,8 @@ fn leave_pending(ws: &Workspace, actor: &Value, issue: &str, publish: PendingSet
         let mut data = Object::new();
         data.insert("mode".into(), Value::from("online"));
         data.insert("generation".into(), Value::from(1));
-        tx.emit(OpName::Claim, Some(issue), data, None)?;
-        let first = tx.ownership()[0]["id"].as_str().unwrap().to_owned();
+        let issue = beadroll_core::id::EventId::parse(issue).unwrap();
+        let first = tx.emit(OpName::Claim, Some(issue), data, None)?;
         let folder = ws.dir.join("pending");
         let receipt = format!(
             "{{\"actor\": {}, \"args\": {{\"command\": \"claim\"}}, \"request\": null}}",

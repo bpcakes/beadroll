@@ -184,7 +184,7 @@ mod tests {
             let uid = tx.state()?.resolve(&key).expect("the issue").uid();
             let mut data = Object::new();
             data.insert("text".into(), Value::from("unseen"));
-            tx.emit(OpName::Comment, Some(&uid.to_string()), data, None)?;
+            tx.emit(OpName::Comment, Some(uid), data, None)?;
             std::os::unix::fs::symlink("elsewhere", &symlinked).expect("a symlinked segment");
             Ok(())
         };

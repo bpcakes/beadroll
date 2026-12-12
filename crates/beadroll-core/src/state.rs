@@ -369,10 +369,19 @@ impl State {
         claimed
     }
 
-    pub fn mint_key(&self, seed: &str, parent: Option<&Issue>) -> Result<String, key::MintError> {
+    pub fn mint_key(
+        &self,
+        seed: EventId,
+        parent: Option<&Issue>,
+    ) -> Result<String, key::MintError> {
         let taken = self.claimed_keys();
         let taken: Vec<&str> = taken.into_iter().collect();
-        key::mint_key(&self.key_prefix(), seed, parent.map(Issue::key), &taken)
+        key::mint_key(
+            &self.key_prefix(),
+            &seed.to_string(),
+            parent.map(Issue::key),
+            &taken,
+        )
     }
 
     pub fn children(&self, uid: EventId) -> &[EventId] {

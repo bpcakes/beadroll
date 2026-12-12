@@ -116,12 +116,12 @@ fn a_view_that_new_records_replace_is_destroyed_after_unlocking() {
         with_lock_deferred(&fixture.ws, |_, deferred| -> Result<(), Error> {
             let mut tx = Tx::new_deferred(&fixture.ws, &fixture.actor, deferred)?;
             let uid = tx.state()?.resolve(&fixture.key).expect("the issue");
-            let uid = uid.uid().to_string();
+            let uid = uid.uid();
             observe(&mut tx, view, &observed);
             if let Materialized::Projected { projection, .. } = &tx.materialized {
                 assert!(!projection.extendable(), "the projection can be extended");
             }
-            tx.emit(OpName::Comment, Some(&uid), comment(), None)?;
+            tx.emit(OpName::Comment, Some(uid), comment(), None)?;
             tx.state()?;
             assert!(
                 matches!(
@@ -148,9 +148,9 @@ fn a_projection_extended_in_place_is_destroyed_once_after_unlocking() {
     with_lock_deferred(&fixture.ws, |_, deferred| -> Result<(), Error> {
         let mut tx = Tx::new_deferred(&fixture.ws, &fixture.actor, deferred)?;
         let uid = tx.state()?.resolve(&fixture.key).expect("the issue");
-        let uid = uid.uid().to_string();
+        let uid = uid.uid();
         observe(&mut tx, View::Projection, &observed);
-        tx.emit(OpName::Comment, Some(&uid), comment(), None)?;
+        tx.emit(OpName::Comment, Some(uid), comment(), None)?;
         tx.state()?;
         assert!(matches!(
             tx.materialized,
@@ -178,12 +178,12 @@ fn a_projection_whose_texts_cannot_be_read_is_destroyed_after_unlocking() {
     .expect("the store under a build that keeps its projection");
     writing(&ws, &fixture.actor, |tx| -> Result<(), Error> {
         let uid = tx.state()?.resolve(&fixture.key).expect("the issue");
-        let uid = uid.uid().to_string();
+        let uid = uid.uid();
         let mut fields = Object::new();
         fields.insert("description".into(), Value::from("a text kept apart"));
         let mut data = Object::new();
         data.insert("fields".into(), Value::from(fields));
-        tx.emit(OpName::Set, Some(&uid), data, None)?;
+        tx.emit(OpName::Set, Some(uid), data, None)?;
         Ok(())
     })
     .expect("an issue with a text");
@@ -214,9 +214,9 @@ fn failed_append_keeps_unconsumed_records_for_deferred_drop_and_success_consumes
     let fixture = Fixture::new("");
     with_lock_deferred(&fixture.ws, |_, deferred| -> Result<(), Error> {
         let mut tx = Tx::new_deferred(&fixture.ws, &fixture.actor, deferred)?;
-        let uid = tx.state()?.resolve(&fixture.key).unwrap().uid().to_string();
-        tx.emit(OpName::Comment, Some(&uid), comment(), None)?;
-        tx.emit(OpName::Comment, Some(&uid), comment(), None)?;
+        let uid = tx.state()?.resolve(&fixture.key).unwrap().uid();
+        tx.emit(OpName::Comment, Some(uid), comment(), None)?;
+        tx.emit(OpName::Comment, Some(uid), comment(), None)?;
         let blocker = fixture
             .ws
             .events_dir
@@ -263,11 +263,11 @@ fn failed_persistence_destroys_the_view_after_unlocking() {
             let observed = Arc::new(Mutex::new(Vec::new()));
             let result = fixture.write(write, |tx, mode| {
                 let issue = tx.state()?.resolve(&fixture.key).expect("the issue");
-                let uid = issue.uid().to_string();
+                let uid = issue.uid();
                 let mut data = Object::new();
                 data.insert("mode".into(), Value::from(mode.as_str()));
                 data.insert("generation".into(), Value::Int(1.into()));
-                tx.emit(OpName::Claim, Some(&uid), data, None)?;
+                tx.emit(OpName::Claim, Some(uid), data, None)?;
                 observe(tx, view, &observed);
                 Ok(mode)
             });

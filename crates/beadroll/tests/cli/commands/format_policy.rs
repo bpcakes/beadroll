@@ -80,12 +80,12 @@ fn unapplicable_events_travel_untouched_and_hold_nothing_up() {
     let last = parse_json(text.lines().last().unwrap()).unwrap();
     let (uid, replica) = (&last["id"], &last["replica"]);
     let clock = Clock::system();
-    let archive = uuid7(&clock);
+    let archive = uuid7(&clock).to_string();
     let future = [
         json!({"v": 1, "id": (archive.as_str()), "replica": (replica.clone()),
                "deps": [(uid.clone())], "op": "archive", "issue": (uid.clone()),
                "data": {"until": "2030-01-01"}}),
-        json!({"v": 2, "id": (uuid7(&clock)), "replica": (replica.clone()),
+        json!({"v": 2, "id": (uuid7(&clock).to_string()), "replica": (replica.clone()),
                "deps": [(archive.as_str())], "op": "set", "issue": (uid.clone()),
                "data": {"fields": {"title": "from the future"}}}),
     ];

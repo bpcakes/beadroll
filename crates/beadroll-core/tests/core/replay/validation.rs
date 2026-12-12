@@ -82,7 +82,10 @@ fn key_numbers_are_ascii_digits() {
     };
     assert_eq!(state.renames(), [rename]);
     let parent = state.issue(uid(&parent)).unwrap();
-    assert_eq!(state.mint_key("seed", Some(parent)).unwrap(), "ex-p.1");
+    assert_eq!(
+        state.mint_key(uid(&second), Some(parent)).unwrap(),
+        "ex-p.1"
+    );
 }
 
 #[test]

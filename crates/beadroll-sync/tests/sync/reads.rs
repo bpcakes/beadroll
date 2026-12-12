@@ -88,7 +88,7 @@ fn a_published_write_reads_the_state_for_its_transaction_and_its_merge() {
         let uid = tx.state()?.resolve(&key).expect("the issue").uid();
         let mut data = Object::new();
         data.insert("text".into(), Value::from("noted"));
-        tx.emit(OpName::Comment, Some(&uid.to_string()), data, None)
+        tx.emit(OpName::Comment, Some(uid), data, None)
     })
     .expect("a comment");
     assert_eq!(reads(&ws), 1);

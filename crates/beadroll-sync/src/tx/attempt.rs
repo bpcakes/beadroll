@@ -35,7 +35,7 @@ impl Attempt<'_, '_> {
     pub fn emit(
         &mut self,
         op: OpName,
-        issue: Option<&str>,
+        issue: Option<EventId>,
         data: Object,
         event_id: Option<Minted>,
     ) -> Result<EventId, Error> {

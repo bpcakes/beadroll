@@ -41,7 +41,7 @@ fn place(machine: &Machine, record: &Json) {
 fn add(machine: &Machine, journal: Journal) {
     let event = |op: &str, data: Json| {
         let info = machine.bead(["info"]).unwrap();
-        let id = uuid7(&Clock::system());
+        let id = uuid7(&Clock::system()).to_string();
         json!({"v": 1, "id": (id.as_str()), "replica": "feedface",
                "deps": (info["frontier"].clone()), "actor": {"agent": "newer"},
                "op": op, "issue": (id.as_str()), "data": data})
@@ -52,7 +52,7 @@ fn add(machine: &Machine, journal: Journal) {
         Journal::Dangling => (
             event(
                 "claim",
-                json!({"mode": "online", "takeover": (uuid7(&Clock::system()))}),
+                json!({"mode": "online", "takeover": (uuid7(&Clock::system()).to_string())}),
             ),
             "takeover names a claim that is not a claim on this issue",
         ),
@@ -198,11 +198,11 @@ fn an_issue_named_again_after_an_event_that_waits_is_decided_as_it_was() {
         ["claimed", "open", "closed", "deleted"].map(|t| create(&a, t, None));
     ok(&a, &["claim", &claimed, "--offline"]);
     ok(&a, &["close", &closed]);
-    let id = uuid7(&Clock::system());
+    let id = uuid7(&Clock::system()).to_string();
     place(
         &a,
         &json!({"v": 1, "id": (id.as_str()), "replica": "feedface",
-                "deps": [(uuid7(&Clock::system()))], "actor": {"agent": "newer"},
+                "deps": [(uuid7(&Clock::system()).to_string())], "actor": {"agent": "newer"},
                 "op": "set", "issue": (id.as_str()), "data": {"fields": {"title": "x"}}}),
     );
     let waiting = || {
@@ -260,7 +260,7 @@ fn an_issue_named_again_is_as_its_event_left_it_though_events_off_the_frontier_w
     a.bead(["init", "--prefix", "ex"]);
     let [claimed, open] = ["claimed", "open"].map(|t| create(&a, t, None));
     ok(&a, &["claim", &claimed, "--offline"]);
-    let [first, second] = [(); 2].map(|()| uuid7(&Clock::system()));
+    let [first, second] = [(); 2].map(|()| uuid7(&Clock::system()).to_string());
     let frontier = a.bead(["info"]).unwrap()["frontier"].clone();
     let event = |id: &str, cause: &str| {
         json!({"v": 1, "id": id, "replica": "feedface", "deps": [cause],
@@ -297,7 +297,7 @@ fn an_issue_named_again_is_as_the_events_before_left_it_though_they_did_not_see_
         .unwrap()
         .to_owned();
     create(&a, "beta", None);
-    let [change, first, second] = [(); 3].map(|()| uuid7(&Clock::system()));
+    let [change, first, second] = [(); 3].map(|()| uuid7(&Clock::system()).to_string());
     let event = |id: &str, deps: &[&str], issue: &str, data: Json| {
         let deps = Json::Array(deps.iter().map(|dep| Json::from(*dep)).collect());
         json!({"v": 1, "id": id, "replica": "feedface", "deps": deps,

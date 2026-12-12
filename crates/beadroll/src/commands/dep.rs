@@ -311,7 +311,7 @@ fn change(
         let (st, mut tx) = tx.lend()?;
         need_tracker(st)?;
         let issue = issue_target.resolve(st)?;
-        let uid = issue.uid().to_string();
+        let uid = issue.uid();
         let target = resolve_dep_target(st, issue, &dep_target, action)?;
         let shown = match (action, target) {
             (Action::Add, DepTarget::Issue(target)) => {
@@ -322,8 +322,8 @@ fn change(
                 {
                     return Err(cycle_failure(st, issue, target, planned));
                 }
-                let edge = edge_data(&target.uid().to_string(), kind);
-                tx.emit(OpName::DepAdd, Some(&uid), edge, None)?;
+                let edge = edge_data(target.uid(), kind);
+                tx.emit(OpName::DepAdd, Some(uid), edge, None)?;
                 encodable(validity)?;
                 target.key().to_owned()
             }
@@ -332,7 +332,7 @@ fn change(
                     .with("key", key.as_str())
                     .with("type", kind.clone().map_or(Value::Null, Value::from))
                     .into_object();
-                tx.emit(OpName::DepRemove, Some(&uid), data, None)?;
+                tx.emit(OpName::DepRemove, Some(uid), data, None)?;
                 encodable(validity)?;
                 key
             }

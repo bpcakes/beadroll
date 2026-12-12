@@ -346,7 +346,6 @@ fn apply_resolution(
     let disputed = st.disputed_fields(issue);
     let field = pick_disputed_field(&key, &disputed, req.chosen_field)?;
     let (value, reason) = choose_resolution(st, issue, field, req)?;
-    let uid_str = uid.to_string();
     if field == Field::Status {
         if req.force == ForceMode::RefuseForeign {
             refuse_foreign_claim(issue, &me)?;
@@ -368,18 +367,18 @@ fn apply_resolution(
                     .with_some("claim", claim_id.map(|id| id.to_string()))
                     .with_some("reason", reason.as_deref().filter(|r| !r.is_empty()))
                     .into_object();
-                tx.emit(op, Some(&uid_str), data, None)?
+                tx.emit(op, Some(uid), data, None)?
             }
             status::OPEN => {
                 let data = Fields::new()
                     .with_some("reason", reason.as_deref().filter(|r| !r.is_empty()))
                     .into_object();
-                tx.emit(OpName::Reopen, Some(&uid_str), data, None)?
+                tx.emit(OpName::Reopen, Some(uid), data, None)?
             }
             other => {
                 let changed = Fields::new().with("status", other).into_object();
                 let data = Fields::new().with("fields", changed).into_object();
-                tx.emit(OpName::Set, Some(&uid_str), data, None)?
+                tx.emit(OpName::Set, Some(uid), data, None)?
             }
         };
         return Ok(AppliedResolution {
@@ -391,7 +390,7 @@ fn apply_resolution(
     }
     let changed = Fields::new().with(field.name(), value).into_object();
     let data = Fields::new().with("fields", changed).into_object();
-    let emitted = tx.emit(OpName::Set, Some(&uid_str), data, None)?;
+    let emitted = tx.emit(OpName::Set, Some(uid), data, None)?;
     Ok(AppliedResolution {
         uid,
         emitted,

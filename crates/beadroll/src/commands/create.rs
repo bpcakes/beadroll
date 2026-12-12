@@ -59,7 +59,7 @@ struct PlannedDep {
 
 struct PlannedIssue {
     deps: Vec<PlannedDep>,
-    parent_uid: Option<String>,
+    parent_uid: Option<EventId>,
     key: String,
 }
 
@@ -187,7 +187,7 @@ fn parse_refs(args: &CreateArgs) -> Result<CreateRefs, Failure> {
     Ok(CreateRefs { parent, deps })
 }
 
-fn plan_issue(st: &State, uid: &str, refs: &CreateRefs) -> Result<PlannedIssue, Failure> {
+fn plan_issue(st: &State, uid: EventId, refs: &CreateRefs) -> Result<PlannedIssue, Failure> {
     need_tracker(st)?;
     let parent = refs
         .parent
@@ -241,7 +241,7 @@ fn plan_issue(st: &State, uid: &str, refs: &CreateRefs) -> Result<PlannedIssue, 
     let key = st.mint_key(uid, parent)?;
     Ok(PlannedIssue {
         deps,
-        parent_uid: parent.map(|p| p.uid().to_string()),
+        parent_uid: parent.map(Issue::uid),
         key,
     })
 }
@@ -253,28 +253,27 @@ fn write_issue(
     fields: &Payload,
 ) -> Result<WrittenIssue, Failure> {
     let minted = tx.mint();
-    let uid = minted.as_str().to_owned();
-    let planned = plan_issue(tx.state()?, &uid, refs)?;
+    let planned = plan_issue(tx.state()?, minted.id(), refs)?;
     let (labels, labels_valid) = arg_texts(&split_args(&args.labels));
     let data = Fields::new()
         .with("key", planned.key)
         .with("fields", fields.values.clone())
         .with("labels", labels)
-        .with_some("parent", planned.parent_uid.as_deref())
+        .with_some("parent", planned.parent_uid)
         .into_object();
     let created = tx.emit(OpName::Create, None, data, Some(minted))?;
     encodable(fields.valid.and(labels_valid))?;
-    if let Some(parent) = &planned.parent_uid {
+    if let Some(parent) = planned.parent_uid {
         tx.emit(
             OpName::DepAdd,
-            Some(&uid),
+            Some(created),
             edge_data(parent, PARENT_CHILD),
             None,
         )?;
     }
     for dep in planned.deps {
-        let edge = edge_data(&dep.target.to_string(), &dep.kind);
-        tx.emit(OpName::DepAdd, Some(&uid), edge, None)?;
+        let edge = edge_data(dep.target, &dep.kind);
+        tx.emit(OpName::DepAdd, Some(created), edge, None)?;
         encodable(dep.valid)?;
     }
     let st = tx.state()?;

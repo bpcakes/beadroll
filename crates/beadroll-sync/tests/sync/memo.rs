@@ -89,13 +89,10 @@ fn same_tree_without_memo(ws: &Workspace, origin: &Path, with_memo: &Round) {
 
 fn comment(ws: &Workspace, machine: &Machine, key: &str, text: &str) {
     writing(ws, &actor(machine), |tx| -> Result<(), Error> {
-        let issue = tx
-            .state()?
-            .resolve(key)
-            .map(|issue| issue.uid().to_string());
+        let issue = tx.state()?.resolve(key).map(|issue| issue.uid());
         let mut data = Object::new();
         data.insert("text".into(), Value::from(text));
-        tx.emit(OpName::Comment, issue.as_deref(), data, None)?;
+        tx.emit(OpName::Comment, issue, data, None)?;
         Ok(())
     })
     .expect("a comment");

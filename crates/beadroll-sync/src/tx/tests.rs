@@ -95,6 +95,30 @@ impl Fixture {
 }
 
 #[test]
+fn the_minted_create_id_is_its_issue_and_the_target_of_following_events() {
+    let fixture = Fixture::new("");
+    locked(&fixture.ws, || -> Result<(), Error> {
+        let mut tx = Tx::new(&fixture.ws, &fixture.actor)?;
+        let minted = tx.mint();
+        let uid = minted.id();
+        let key = tx.state()?.mint_key(uid, None).unwrap();
+        let data = beadroll_core::json::Fields::new()
+            .with("key", key.as_str())
+            .with("fields", Object::new())
+            .into_object();
+        assert_eq!(tx.emit(OpName::Create, None, data, Some(minted))?, uid);
+        let note = tx.emit(OpName::Comment, Some(uid), comment(), None)?;
+        assert_eq!(tx.emitted[0].value["id"], Value::from(uid));
+        assert_eq!(tx.emitted[0].value["issue"], Value::from(uid));
+        assert_eq!(tx.emitted[1].value["id"], Value::from(note));
+        assert_eq!(tx.emitted[1].value["issue"], Value::from(uid));
+        assert_eq!(tx.state()?.issue(uid).unwrap().key(), key);
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
 fn a_projection_waiting_for_a_cause_is_set_aside_before_batch_preparation() {
     use beadroll_core::projection::Record;
     use beadroll_test_support::events::{Event, id};
@@ -174,15 +198,15 @@ fn an_event_nested_past_a_hundred_levels_is_refused() {
     };
     locked(&fixture.ws, || -> Result<(), Error> {
         let mut tx = Tx::new(&fixture.ws, &fixture.actor)?;
-        let uid = tx.state()?.resolve(&fixture.key).unwrap().uid().to_string();
+        let uid = tx.state()?.resolve(&fixture.key).unwrap().uid();
         let comment = |depth: usize| {
             let mut data = Object::new();
             data.insert("text".into(), Value::from("deep"));
             data.insert("x_deep".into(), nested(depth - 1));
             data
         };
-        tx.emit(OpName::Comment, Some(&uid), comment(98), None)?;
-        let refused = tx.emit(OpName::Comment, Some(&uid), comment(99), None);
+        tx.emit(OpName::Comment, Some(uid), comment(98), None)?;
+        let refused = tx.emit(OpName::Comment, Some(uid), comment(99), None);
         match refused {
             Err(Error::Validation(message)) => {
                 assert!(message.contains("more than 100 levels"), "{message}");
@@ -200,12 +224,12 @@ fn validation_mentioning_timestamp_is_not_mistaken_for_a_clock_past_2100() {
     let fixture = Fixture::new("");
     locked(&fixture.ws, || -> Result<(), Error> {
         let mut tx = Tx::new(&fixture.ws, &fixture.actor)?;
-        let uid = tx.state()?.resolve(&fixture.key).unwrap().uid().to_string();
+        let uid = tx.state()?.resolve(&fixture.key).unwrap().uid();
         let mut fields = Object::new();
         fields.insert("timestamp".into(), Value::from("2026-01-01T00:00:00Z"));
         let mut data = Object::new();
         data.insert("fields".into(), Value::from(fields));
-        let refused = tx.emit(OpName::Set, Some(&uid), data, None);
+        let refused = tx.emit(OpName::Set, Some(uid), data, None);
         assert_eq!(
             refused,
             Err(Error::Validation(
@@ -219,8 +243,8 @@ fn validation_mentioning_timestamp_is_not_mistaken_for_a_clock_past_2100() {
     let future = Fixture::new("clock@always=at(4429000000000000000)");
     locked(&future.ws, || -> Result<(), Error> {
         let mut tx = Tx::new(&future.ws, &future.actor)?;
-        let uid = tx.state()?.resolve(&future.key).unwrap().uid().to_string();
-        let refused = tx.emit(OpName::Comment, Some(&uid), comment(), None);
+        let uid = tx.state()?.resolve(&future.key).unwrap().uid();
+        let refused = tx.emit(OpName::Comment, Some(uid), comment(), None);
         assert_eq!(
             refused,
             Err(Error::Validation(
@@ -237,22 +261,22 @@ fn attempt_emission_is_scoped_even_after_an_error() {
     let fixture = Fixture::new("");
     locked(&fixture.ws, || -> Result<(), Error> {
         let mut tx = Tx::new(&fixture.ws, &fixture.actor)?;
-        let uid = tx.state()?.resolve(&fixture.key).unwrap().uid().to_string();
-        tx.emit(OpName::Comment, Some(&uid), comment(), None)?;
+        let uid = tx.state()?.resolve(&fixture.key).unwrap().uid();
+        tx.emit(OpName::Comment, Some(uid), comment(), None)?;
         {
             let mut attempt = tx.attempt();
-            attempt.emit(OpName::Comment, Some(&uid), comment(), None)?;
+            attempt.emit(OpName::Comment, Some(uid), comment(), None)?;
             let (_, mut emitter) = attempt.lend()?;
-            emitter.emit(OpName::Comment, Some(&uid), comment(), None)?;
+            emitter.emit(OpName::Comment, Some(uid), comment(), None)?;
             let mut malformed = Object::new();
             malformed.insert("text".into(), Value::from(1));
             assert!(
                 emitter
-                    .emit(OpName::Comment, Some(&uid), malformed, None)
+                    .emit(OpName::Comment, Some(uid), malformed, None)
                     .is_err()
             );
         }
-        let after = tx.emit(OpName::Comment, Some(&uid), comment(), None);
+        let after = tx.emit(OpName::Comment, Some(uid), comment(), None);
         assert!(matches!(after, Err(Error::Validation(_))), "{after:?}");
         assert_eq!(
             tx.emitted
@@ -309,14 +333,14 @@ fn a_record_of_the_journal_after_the_attempt_began_is_refused() {
     let fixture = Fixture::new("");
     locked(&fixture.ws, || -> Result<(), Error> {
         let mut tx = Tx::new(&fixture.ws, &fixture.actor)?;
-        let uid = tx.state()?.resolve(&fixture.key).unwrap().uid().to_string();
+        let uid = tx.state()?.resolve(&fixture.key).unwrap().uid();
         let labels = || {
             let mut data = Object::new();
             data.insert("labels".into(), Value::Array(vec![Value::from("ui")]));
             data
         };
-        let journal = tx.emit(OpName::Comment, Some(&uid), comment(), None)?;
-        let attempted = tx.attempt().emit(OpName::LabelAdd, Some(&uid), labels(), None)?;
+        let journal = tx.emit(OpName::Comment, Some(uid), comment(), None)?;
+        let attempted = tx.attempt().emit(OpName::LabelAdd, Some(uid), labels(), None)?;
         let deps = |tx: &Tx<'_>, at: usize| -> Vec<String> {
             match &tx.emitted[at].value["deps"] {
                 Value::Array(deps) => deps.iter().map(|dep| dep.as_str().unwrap().into()).collect(),
@@ -331,17 +355,17 @@ fn a_record_of_the_journal_after_the_attempt_began_is_refused() {
             if read_between {
                 tx.state()?;
             }
-            let undone = tx.emit(OpName::LabelRemove, Some(&uid), labels(), None);
+            let undone = tx.emit(OpName::LabelRemove, Some(uid), labels(), None);
             assert!(refused(undone), "read between: {read_between}");
             let elsewhere = tx.emit(OpName::Comment, None, comment(), None);
             assert!(refused(elsewhere), "read between: {read_between}");
             let mut claim = Object::new();
             claim.insert("mode".into(), Value::from("online"));
             claim.insert("generation".into(), Value::from(1));
-            assert!(tx.emit(OpName::Claim, Some(&uid), claim, None).is_ok(), "an attempt's");
+            assert!(tx.emit(OpName::Claim, Some(uid), claim, None).is_ok(), "an attempt's");
         }
         assert_eq!(tx.emitted.len(), 4, "nothing refused recorded");
-        let after = tx.attempt().emit(OpName::LabelRemove, Some(&uid), labels(), None)?;
+        let after = tx.attempt().emit(OpName::LabelRemove, Some(uid), labels(), None)?;
         assert_eq!(deps(&tx, 4), [tx.emitted[3].value["id"].as_str().unwrap().to_owned()]);
         assert!(after != attempted);
         Ok(())

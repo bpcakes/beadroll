@@ -196,7 +196,7 @@ fn write_tracked(ws: &Workspace, remote: Option<&OsStr>, id: WorkspaceId) -> Res
         Some(existing) => existing.to_owned(),
         None if id == WorkspaceId::Keep => ws.id.clone(),
         None if settings.var("BEAD_WORKSPACE").is_some() => ws.id.clone(),
-        None => uuid7(&settings.clock),
+        None => uuid7(&settings.clock).to_string(),
     };
     let mut config = ws.config.clone();
     config

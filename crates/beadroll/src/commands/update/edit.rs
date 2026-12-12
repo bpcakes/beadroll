@@ -144,11 +144,11 @@ fn edit(
         new_parent,
         me,
     } = *change;
-    let uid = issue.uid().to_string();
+    let uid = issue.uid();
     if !fields.values.is_empty() {
         tx.emit(
             OpName::Set,
-            Some(&uid),
+            Some(uid),
             with("fields", fields.values.clone()),
             None,
         )?;
@@ -163,17 +163,17 @@ fn edit(
                 .map(|held| held.id.to_string());
             let named = claim.is_some();
             let data = Fields::new().with_some("claim", claim).into_object();
-            let emitted = tx.emit(OpName::Close, Some(&uid), data, None)?;
+            let emitted = tx.emit(OpName::Close, Some(uid), data, None)?;
             if named {
                 tracked_close = Some(emitted);
             }
         }
         Some(status::OPEN) if DONE.contains(&issue.status()) || issue.claim().is_some() => {
-            tx.emit(OpName::Reopen, Some(&uid), Object::new(), None)?;
+            tx.emit(OpName::Reopen, Some(uid), Object::new(), None)?;
         }
         Some(status) => {
             let changed = Fields::new().with("status", status).into_object();
-            tx.emit(OpName::Set, Some(&uid), with("fields", changed), None)?;
+            tx.emit(OpName::Set, Some(uid), with("fields", changed), None)?;
         }
         None => {}
     }
@@ -188,7 +188,7 @@ fn edit(
                 named.retain(|label| has.iter().any(|held| OsStr::new(held.as_str()) == label));
             }
             if !named.is_empty() {
-                labels(tx, op, &uid, &named)?;
+                labels(tx, op, uid, &named)?;
             }
         }
     }
@@ -196,7 +196,7 @@ fn edit(
         labels(
             tx,
             OpName::LabelSet,
-            &uid,
+            uid,
             &split_args(std::slice::from_ref(set)),
         )?;
     }
@@ -206,8 +206,8 @@ fn edit(
                 remove_edge(tx, st, issue, edge.to(), Some(edge.kind()))?;
             }
         }
-        let edge = edge_data(&parent.to_string(), PARENT_CHILD);
-        tx.emit(OpName::DepAdd, Some(&uid), edge, None)?;
+        let edge = edge_data(parent, PARENT_CHILD);
+        tx.emit(OpName::DepAdd, Some(uid), edge, None)?;
     }
     Ok(tracked_close)
 }
@@ -216,7 +216,12 @@ fn with(name: &str, value: Object) -> Object {
     Fields::new().with(name, value).into_object()
 }
 
-fn labels(tx: &mut Emitter<'_>, op: OpName, uid: &str, items: &[OsString]) -> Result<(), Failure> {
+fn labels(
+    tx: &mut Emitter<'_>,
+    op: OpName,
+    uid: EventId,
+    items: &[OsString],
+) -> Result<(), Failure> {
     let (items, valid) = arg_texts(items);
     let data = Fields::new().with("labels", items).into_object();
     tx.emit(op, Some(uid), data, None)?;
