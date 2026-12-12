@@ -1,8 +1,3 @@
-use std::fmt;
-
-use indexmap::IndexMap;
-use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
-
 use crate::json::{self, Object, ParseError, Value};
 use crate::text::repr_str;
 
@@ -50,23 +45,15 @@ impl WhereCapture {
 /// ```
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Configuration {
-    workspace: Option<String>,
-    ref_name: Option<String>,
-    remote: Option<String>,
-    where_capture: Option<WhereCapture>,
-    members: IndexMap<String, Slot>,
+    members: Object,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-enum Slot {
-    Workspace,
-    Ref,
-    Remote,
-    Where,
-    Other(Value),
+fn nonempty(key: &'static str, text: &str) -> Result<(), ConfigurationError> {
+    if text.is_empty() {
+        return Err(ConfigurationError::Empty { key });
+    }
+    Ok(())
 }
-
-struct RawConfiguration(Configuration);
 
 pub fn read(bytes: &[u8]) -> Result<Configuration, ConfigurationError> {
     Configuration::read(bytes)
@@ -74,11 +61,7 @@ pub fn read(bytes: &[u8]) -> Result<Configuration, ConfigurationError> {
 
 impl Configuration {
     pub fn read(bytes: &[u8]) -> Result<Self, ConfigurationError> {
-        if let Ok(RawConfiguration(config)) = json::deserialize::<RawConfiguration>(bytes) {
-            return config.validated();
-        }
-        let parsed = json::parse(bytes)?;
-        Self::from_value(parsed.value)
+        Self::from_value(json::parse(bytes)?.value)
     }
 
     pub fn from_value(value: Value) -> Result<Self, ConfigurationError> {
@@ -97,9 +80,7 @@ impl Configuration {
                         expected: "str",
                     });
                 };
-                if text.is_empty() {
-                    return Err(ConfigurationError::Empty { key });
-                }
+                nonempty(key, text)?;
             }
         }
         if let Some(value) = members.get("where")
@@ -110,37 +91,7 @@ impl Configuration {
                 expected: "bool",
             });
         }
-        let mut config = Self {
-            members: IndexMap::with_capacity(members.len()),
-            ..Self::default()
-        };
-        for (name, value) in members {
-            let slot = match (name.as_str(), value) {
-                ("workspace", Value::Str(text)) => {
-                    config.workspace = Some(text);
-                    Slot::Workspace
-                }
-                ("ref", Value::Str(text)) => {
-                    config.ref_name = Some(text);
-                    Slot::Ref
-                }
-                ("remote", Value::Str(text)) => {
-                    config.remote = Some(text);
-                    Slot::Remote
-                }
-                ("where", Value::Bool(true)) => {
-                    config.where_capture = Some(WhereCapture::Enabled);
-                    Slot::Where
-                }
-                ("where", Value::Bool(false)) => {
-                    config.where_capture = Some(WhereCapture::Disabled);
-                    Slot::Where
-                }
-                (_, value) => Slot::Other(value),
-            };
-            config.members.insert(name, slot);
-        }
-        Ok(config)
+        Ok(Self { members })
     }
 
     pub fn is_empty(&self) -> bool {
@@ -148,57 +99,53 @@ impl Configuration {
     }
 
     pub fn workspace(&self) -> Option<&str> {
-        self.workspace.as_deref()
+        json::member(&self.members, "workspace").and_then(Value::as_str)
     }
 
     pub fn ref_name(&self) -> Option<&str> {
-        self.ref_name.as_deref()
+        json::member(&self.members, "ref").and_then(Value::as_str)
     }
 
     pub fn remote(&self) -> Option<&str> {
-        self.remote.as_deref()
+        json::member(&self.members, "remote").and_then(Value::as_str)
     }
 
     pub fn where_capture(&self) -> Option<WhereCapture> {
-        self.where_capture
+        json::member(&self.members, "where")
+            .and_then(Value::as_bool)
+            .map(|enabled| {
+                if enabled {
+                    WhereCapture::Enabled
+                } else {
+                    WhereCapture::Disabled
+                }
+            })
+    }
+
+    fn set_text(&mut self, key: &'static str, text: String) -> Result<(), ConfigurationError> {
+        nonempty(key, &text)?;
+        self.members.insert(key.to_owned(), Value::Str(text));
+        Ok(())
     }
 
     pub fn set_workspace(
         &mut self,
         workspace: impl Into<String>,
     ) -> Result<(), ConfigurationError> {
-        let workspace = workspace.into();
-        if workspace.is_empty() {
-            return Err(ConfigurationError::Empty { key: "workspace" });
-        }
-        self.workspace = Some(workspace);
-        self.members.insert("workspace".into(), Slot::Workspace);
-        Ok(())
+        self.set_text("workspace", workspace.into())
     }
 
     pub fn set_ref_name(&mut self, ref_name: impl Into<String>) -> Result<(), ConfigurationError> {
-        let ref_name = ref_name.into();
-        if ref_name.is_empty() {
-            return Err(ConfigurationError::Empty { key: "ref" });
-        }
-        self.ref_name = Some(ref_name);
-        self.members.insert("ref".into(), Slot::Ref);
-        Ok(())
+        self.set_text("ref", ref_name.into())
     }
 
     pub fn set_remote(&mut self, remote: impl Into<String>) -> Result<(), ConfigurationError> {
-        let remote = remote.into();
-        if remote.is_empty() {
-            return Err(ConfigurationError::Empty { key: "remote" });
-        }
-        self.remote = Some(remote);
-        self.members.insert("remote".into(), Slot::Remote);
-        Ok(())
+        self.set_text("remote", remote.into())
     }
 
     pub fn set_where_capture(&mut self, capture: WhereCapture) {
-        self.where_capture = Some(capture);
-        self.members.insert("where".into(), Slot::Where);
+        self.members
+            .insert("where".into(), Value::Bool(capture.is_enabled()));
     }
 
     pub fn with_ref_name(
@@ -215,70 +162,11 @@ impl Configuration {
     }
 
     pub fn to_object(&self) -> Object {
-        let mut out = Object::with_capacity(self.members.len());
-        for (name, slot) in &self.members {
-            let value = match slot {
-                Slot::Workspace => match &self.workspace {
-                    Some(workspace) => Value::from(workspace.as_str()),
-                    None => continue,
-                },
-                Slot::Ref => match &self.ref_name {
-                    Some(ref_name) => Value::from(ref_name.as_str()),
-                    None => continue,
-                },
-                Slot::Remote => match &self.remote {
-                    Some(remote) => Value::from(remote.as_str()),
-                    None => continue,
-                },
-                Slot::Where => match self.where_capture {
-                    Some(capture) => Value::Bool(capture.is_enabled()),
-                    None => continue,
-                },
-                Slot::Other(value) => value.clone(),
-            };
-            out.insert(name.clone(), value);
-        }
-        out
+        self.members.clone()
     }
 
-    pub fn into_object(mut self) -> Object {
-        let mut out = Object::with_capacity(self.members.len());
-        for (name, slot) in self.members {
-            let value = match slot {
-                Slot::Workspace => match self.workspace.take() {
-                    Some(workspace) => Value::Str(workspace),
-                    None => continue,
-                },
-                Slot::Ref => match self.ref_name.take() {
-                    Some(ref_name) => Value::Str(ref_name),
-                    None => continue,
-                },
-                Slot::Remote => match self.remote.take() {
-                    Some(remote) => Value::Str(remote),
-                    None => continue,
-                },
-                Slot::Where => match self.where_capture.take() {
-                    Some(capture) => Value::Bool(capture.is_enabled()),
-                    None => continue,
-                },
-                Slot::Other(value) => value,
-            };
-            out.insert(name, value);
-        }
-        out
-    }
-
-    fn validated(self) -> Result<Self, ConfigurationError> {
-        for (key, value) in [
-            ("workspace", self.workspace.as_deref()),
-            ("ref", self.ref_name.as_deref()),
-            ("remote", self.remote.as_deref()),
-        ] {
-            if value == Some("") {
-                return Err(ConfigurationError::Empty { key });
-            }
-        }
-        Ok(self)
+    pub fn into_object(self) -> Object {
+        self.members
     }
 }
 
@@ -291,56 +179,6 @@ impl From<&Configuration> for Value {
 impl From<Configuration> for Value {
     fn from(config: Configuration) -> Value {
         Value::from(config.into_object())
-    }
-}
-
-impl<'de> Deserialize<'de> for RawConfiguration {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Read;
-        impl<'de> Visitor<'de> for Read {
-            type Value = RawConfiguration;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a tracked configuration")
-            }
-            fn visit_map<A: MapAccess<'de>>(
-                self,
-                mut map: A,
-            ) -> Result<RawConfiguration, A::Error> {
-                let mut config = Configuration {
-                    members: IndexMap::with_capacity(map.size_hint().unwrap_or(0)),
-                    ..Configuration::default()
-                };
-                while let Some(name) = map.next_key::<String>()? {
-                    let slot = match name.as_str() {
-                        "workspace" => {
-                            config.workspace = Some(map.next_value::<String>()?);
-                            Slot::Workspace
-                        }
-                        "ref" => {
-                            config.ref_name = Some(map.next_value::<String>()?);
-                            Slot::Ref
-                        }
-                        "remote" => {
-                            config.remote = Some(map.next_value::<String>()?);
-                            Slot::Remote
-                        }
-                        "where" => {
-                            let capture = if map.next_value::<bool>()? {
-                                WhereCapture::Enabled
-                            } else {
-                                WhereCapture::Disabled
-                            };
-                            config.where_capture = Some(capture);
-                            Slot::Where
-                        }
-                        _ => Slot::Other(map.next_value::<Value>()?),
-                    };
-                    config.members.insert(name, slot);
-                }
-                Ok(RawConfiguration(config))
-            }
-        }
-        deserializer.deserialize_map(Read)
     }
 }
 
@@ -391,6 +229,26 @@ mod tests {
         assert_eq!(
             error(r#"{"where": "bad", "workspace": true}"#),
             "p: 'workspace' must be a str"
+        );
+    }
+
+    #[test]
+    fn duplicate_configuration_keys_are_validated_at_their_last_value() {
+        let bytes = br#"{"ref":false,"remote":"origin","ref":"refs/heads/topic","where":null,"where":true}"#;
+        let mut config = read(bytes).unwrap();
+        assert_eq!(config.where_capture(), Some(WhereCapture::Enabled));
+        assert_eq!(
+            config.set_remote(""),
+            Err(ConfigurationError::Empty { key: "remote" })
+        );
+        assert_eq!(config.remote(), Some("origin"));
+        assert_eq!(
+            write(&Value::from(config), Format::COMPACT).unwrap(),
+            r#"{"ref":"refs/heads/topic","remote":"origin","where":true}"#
+        );
+        assert_eq!(
+            read(br#"{"workspace":"one","workspace":""}"#),
+            Err(ConfigurationError::Empty { key: "workspace" })
         );
     }
 

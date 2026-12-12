@@ -6,9 +6,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::OnceLock;
 
-use crate::event::Field;
 use crate::id::EventId;
-use crate::json::Value;
 use crate::op::IntegerField;
 use crate::state::{Issue, State};
 use crate::time::parse_timestamp_nanos;
@@ -258,30 +256,18 @@ fn compare_leverage(
     b: &Issue,
     metrics: &HashMap<EventId, IssueLeverage>,
 ) -> std::cmp::Ordering {
-    let la = metrics.get(&a.uid());
-    let lb = metrics.get(&b.uid());
-    let eff_a = la.map_or_else(|| a.priority(), |l| l.effective_priority.clone());
-    let eff_b = lb.map_or_else(|| b.priority(), |l| l.effective_priority.clone());
-    let now_a = la.map_or(0, |l| l.unblocks_now);
-    let now_b = lb.map_or(0, |l| l.unblocks_now);
-    let trans_a = la.map_or(0, |l| l.unblocks_transitive);
-    let trans_b = lb.map_or(0, |l| l.unblocks_transitive);
-    let depth_a = la.map_or(0, |l| l.downstream_depth);
-    let depth_b = lb.map_or(0, |l| l.downstream_depth);
-    eff_a
-        .cmp(&eff_b)
-        .then_with(|| Reverse(now_a).cmp(&Reverse(now_b)))
-        .then_with(|| Reverse(trans_a).cmp(&Reverse(trans_b)))
-        .then_with(|| Reverse(depth_a).cmp(&Reverse(depth_b)))
-        .then_with(|| a.priority().cmp(&b.priority()))
-        .then_with(|| created(a).cmp(created(b)))
-        .then_with(|| a.key().cmp(b.key()))
-}
-
-fn created(issue: &Issue) -> &str {
-    (issue.get(Field::CreatedAt))
-        .and_then(Value::as_str)
-        .unwrap_or_default()
+    let rank = |issue: &Issue| {
+        let leverage = metrics.get(&issue.uid());
+        (
+            leverage.map_or_else(|| issue.priority(), |l| l.effective_priority.clone()),
+            Reverse(leverage.map_or(0, |l| l.unblocks_now)),
+            Reverse(leverage.map_or(0, |l| l.unblocks_transitive)),
+            Reverse(leverage.map_or(0, |l| l.downstream_depth)),
+        )
+    };
+    rank(a)
+        .cmp(&rank(b))
+        .then_with(|| super::listing_order(a, b))
 }
 
 impl State {

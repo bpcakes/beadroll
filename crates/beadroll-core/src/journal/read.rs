@@ -126,20 +126,20 @@ pub struct AttemptEnvelopes {
     pub deps: Vec<EventId>,
 }
 
+fn envelopes_with_id(data: &[u8]) -> impl Iterator<Item = (EventId, Vec<EventId>)> {
+    data.split(|b| *b == b'\n')
+        .filter(|line| strip_bytes(line).starts_with(b"{"))
+        .filter_map(|line| {
+            let envelope = json::deserialize::<Envelope>(line).ok()?;
+            Some((envelope.id?, envelope.deps))
+        })
+}
+
 pub fn attempt_envelopes(data: &[u8]) -> AttemptEnvelopes {
     let mut out = AttemptEnvelopes::default();
-    for line in data.split(|b| *b == b'\n') {
-        let trimmed = strip_bytes(line);
-        if trimmed.is_empty() || !trimmed.starts_with(b"{") {
-            continue;
-        }
-        let Ok(envelope) = json::deserialize::<Envelope>(line) else {
-            continue;
-        };
-        if let Some(id) = envelope.id {
-            out.ids.push(id);
-            out.deps.extend(envelope.deps);
-        }
+    for (id, deps) in envelopes_with_id(data) {
+        out.ids.push(id);
+        out.deps.extend(deps);
     }
     out
 }
@@ -270,18 +270,8 @@ impl SeenDigests {
 fn scan_unadmitted_attempt(data: &[u8], wanted: &BTreeSet<EventId>) -> Vec<LegacyRecordMatch> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
-    for line in data.split(|b| *b == b'\n') {
-        let trimmed = strip_bytes(line);
-        if trimmed.is_empty() || !trimmed.starts_with(b"{") {
-            continue;
-        }
-        let Ok(envelope) = json::deserialize::<Envelope>(line) else {
-            continue;
-        };
-        if let Some(id) = envelope.id
-            && wanted.contains(&id)
-            && seen.insert(id)
-        {
+    for (id, _) in envelopes_with_id(data) {
+        if wanted.contains(&id) && seen.insert(id) {
             out.push(LegacyRecordMatch {
                 id,
                 kind: LegacyRecordKind::Unadmitted,

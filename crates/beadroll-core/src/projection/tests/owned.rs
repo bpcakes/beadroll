@@ -38,7 +38,7 @@ pub(crate) fn answers(state: &State) -> String {
         say("offline", all(offline.collect()));
         let lost = issue.lost_claims().iter().map(LostClaim::to_value);
         say("lost", all(lost.collect()));
-        let stale = issue.stale().iter().map(Stale::to_value);
+        let stale = issue.stale().iter().cloned().map(Stale::into_value);
         say("stale", all(stale.collect()));
         say(
             "show",

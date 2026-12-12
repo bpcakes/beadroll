@@ -70,12 +70,7 @@ pub struct Rename {
 
 impl Integrity {
     pub fn to_value(&self) -> Object {
-        Fields::new()
-            .with("event", self.event.map(|id| id.to_string()))
-            .with("issue", self.issue.as_deref())
-            .with("problem", self.problem.as_str())
-            .with_some("origin", self.origin.as_deref())
-            .into_object()
+        self.clone().into_value()
     }
 
     pub fn into_value(self) -> Object {
@@ -102,12 +97,7 @@ impl From<Integrity> for Value {
 
 impl Rename {
     pub fn to_value(&self) -> Object {
-        Fields::new()
-            .with("from", self.from.as_str())
-            .with("to", self.to.as_str())
-            .with("replica", self.replica.as_str())
-            .with("uid", self.uid.to_string())
-            .into_object()
+        self.clone().into_value()
     }
 
     pub fn into_value(self) -> Object {

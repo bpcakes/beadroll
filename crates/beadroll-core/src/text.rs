@@ -65,27 +65,10 @@ pub fn printed_text(data: &[u8]) -> String {
 
 pub fn json_ascii_bytes(data: &[u8]) -> String {
     let mut out = String::with_capacity(data.len() + 2);
-    out.push('"');
-    for unit in surrogateescaped(data) {
-        let c = unit.unwrap_or('\u{fffd}');
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{c}' => out.push_str("\\f"),
-            ' '..='~' => out.push(c),
-            _ => {
-                let mut pair = [0u16; 2];
-                for half in c.encode_utf16(&mut pair) {
-                    let _ = write!(out, "\\u{half:04x}");
-                }
-            }
-        }
-    }
-    out.push('"');
+    let chars = surrogateescaped(data)
+        .into_iter()
+        .map(|unit| unit.unwrap_or('\u{fffd}'));
+    crate::json::write_chars(&mut out, chars, crate::json::Format::ASCII);
     out
 }
 

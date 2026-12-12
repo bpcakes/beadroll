@@ -15,7 +15,22 @@ fn claim_view_matches_claim_json_without_previous_assignee() {
     };
     let shown = ClaimView::from_claim(&claim).into_object();
     assert_eq!(shown, claim.to_value());
-    assert!(!shown.contains_key("assignee_before"));
+    assert_eq!(
+        shown.keys().map(String::as_str).collect::<Vec<_>>(),
+        [
+            "id",
+            "owner",
+            "machine",
+            "agent",
+            "thread",
+            "generation",
+            "since",
+            "mode",
+            "where"
+        ]
+    );
+    assert_eq!(shown["generation"], Value::from(2));
+    assert_eq!(shown["where"].get("branch"), Some(&Value::from("main")));
 }
 
 #[test]

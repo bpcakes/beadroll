@@ -51,7 +51,6 @@ fn stale_unconfirmed_and_integrity_entries_derive_json_fields_from_typed_ids() {
         claim: Some(Target::Id(claim)),
     };
     assert_eq!(stale.at(), at);
-    assert_eq!(stale.to_value(), stale.clone().into_value());
     assert_eq!(
         stale.into_value(),
         Fields::new()
