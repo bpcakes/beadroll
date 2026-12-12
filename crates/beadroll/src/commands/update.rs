@@ -16,8 +16,7 @@ use beadroll_sync::{Accepted, NetworkMode};
 use self::edit::edits;
 use super::ownership::{blocked_notes, map_details, retire_on_delivery, still_held_or_retire};
 use super::publish::{
-    DisputedCheck, SupersededBy, TrackedEmit, VerifiedPublish, VerifySpec, classify_superseded,
-    publish_and_verify,
+    SupersededBy, TrackedEmit, VerifiedPublish, VerifySpec, classify_superseded, publish_and_verify,
 };
 use super::show::ShownItem;
 use super::{
@@ -260,21 +259,13 @@ fn publish_written(
     if !should_publish {
         return Ok(VerifiedUpdate::skipped(wrote.written.take()));
     }
-    let hydrate = match &wrote.targets {
-        WrittenTargets::Built(resolved) => resolved.clone(),
-        WrittenTargets::Recognized(_) => Vec::new(),
-    };
     let spec = VerifySpec {
-        tracked: wrote.tracked.clone(),
-        check_disputed: wrote
-            .status_changed
-            .iter()
-            .map(|&issue| DisputedCheck {
-                issue,
-                field: Field::Status,
-            })
-            .collect(),
-        hydrate,
+        tracked: &wrote.tracked,
+        check_disputed: Some((Field::Status, &wrote.status_changed)),
+        hydrate: match &wrote.targets {
+            WrittenTargets::Built(resolved) => resolved,
+            WrittenTargets::Recognized(_) => &[],
+        },
     };
     publish_and_verify(
         ctx.ws,

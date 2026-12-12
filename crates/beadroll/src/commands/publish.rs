@@ -89,17 +89,21 @@ pub(crate) struct TrackedEmit {
     pub(crate) emitted: EventId,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct DisputedCheck {
-    pub(crate) issue: EventId,
-    pub(crate) field: Field,
+#[derive(Default)]
+pub(crate) struct VerifySpec<'a> {
+    pub(crate) tracked: &'a [TrackedEmit],
+    pub(crate) check_disputed: Option<(Field, &'a [EventId])>,
+    pub(crate) hydrate: &'a [EventId],
 }
 
-#[derive(Default)]
-pub(crate) struct VerifySpec {
-    pub(crate) tracked: Vec<TrackedEmit>,
-    pub(crate) check_disputed: Vec<DisputedCheck>,
-    pub(crate) hydrate: Vec<EventId>,
+impl VerifySpec<'_> {
+    fn has_work(&self) -> bool {
+        !self.tracked.is_empty()
+            || !self.hydrate.is_empty()
+            || self
+                .check_disputed
+                .is_some_and(|(_, issues)| !issues.is_empty())
+    }
 }
 
 pub(crate) enum Published<T> {
@@ -196,7 +200,7 @@ pub(crate) fn publish_and_verify<T: HeldState>(
     network: NetworkMode,
     remote: Option<&OsStr>,
     held: T,
-    spec: &VerifySpec,
+    spec: &VerifySpec<'_>,
 ) -> Result<VerifiedPublish<T>, Failure> {
     let (held, outcome) = match publish_first(ws, network, remote, held) {
         Published::Unsent { held, warning } => {
@@ -210,13 +214,11 @@ pub(crate) fn publish_and_verify<T: HeldState>(
     };
     if !outcome.merged_remote() {
         let mut superseded = HashMap::new();
-        let has_work =
-            !spec.tracked.is_empty() || !spec.check_disputed.is_empty() || !spec.hydrate.is_empty();
-        let mut need_local_check = held.is_none() && has_work;
+        let mut need_local_check = held.is_none() && spec.has_work();
         if !need_local_check && !spec.tracked.is_empty() {
             match held.as_ref().and_then(HeldState::local_state) {
                 Some(local) => {
-                    for entry in &spec.tracked {
+                    for entry in spec.tracked {
                         let Some(issue) = local.issue(entry.issue) else {
                             continue;
                         };
@@ -256,7 +258,7 @@ fn reload_and_verify<T>(
     ws: &Workspace,
     held: Option<T>,
     outcome: ExchangeOutcome,
-    spec: &VerifySpec,
+    spec: &VerifySpec<'_>,
 ) -> Result<VerifiedPublish<T>, Failure> {
     let mut need: Vec<EventId> = Vec::with_capacity(spec.tracked.len() + spec.hydrate.len());
     let mut seen = HashSet::new();
@@ -272,7 +274,7 @@ fn reload_and_verify<T>(
     }
     let st = after_releasing(held, || view_after_write(ws, None, &need))?;
     let mut superseded = HashMap::new();
-    for entry in &spec.tracked {
+    for entry in spec.tracked {
         if let Some(issue) = st.issue(entry.issue)
             && let Some(by) = classify_superseded(issue.hydrated()?, entry.emitted)
         {
@@ -280,12 +282,14 @@ fn reload_and_verify<T>(
         }
     }
     let mut disputed = HashSet::new();
-    for check in &spec.check_disputed {
-        if !superseded.contains_key(&check.issue)
-            && let Some(issue) = st.issue(check.issue)
-            && st.disputed(issue, check.field)
-        {
-            disputed.insert((check.issue, check.field));
+    if let Some((field, changed)) = spec.check_disputed {
+        for &uid in changed {
+            if !superseded.contains_key(&uid)
+                && let Some(issue) = st.issue(uid)
+                && st.disputed(issue, field)
+            {
+                disputed.insert((uid, field));
+            }
         }
     }
     Ok(VerifiedPublish {

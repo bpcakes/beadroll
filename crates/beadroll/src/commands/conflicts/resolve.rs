@@ -11,9 +11,7 @@ use beadroll_core::text::{parse_integer, repr_str, str_of};
 use beadroll_store::Label;
 use beadroll_sync::{NetworkMode, Tx, writing_state};
 
-use super::super::publish::{
-    DisputedCheck, TrackedEmit, VerifySpec, classify_superseded, publish_and_verify,
-};
+use super::super::publish::{TrackedEmit, VerifySpec, classify_superseded, publish_and_verify};
 use super::super::show::ShownItem;
 use super::super::{
     Context, Failure, IssueRef, Line, Lookup, Reply, Tone, holds_nothing, need_tracker,
@@ -69,24 +67,19 @@ pub(crate) fn resolve(ctx: &Context<'_>, args: &ResolveArgs) -> Result<Reply, Fa
     };
     let (applied, written) =
         writing_state(ctx.ws, ctx.actor, |tx| apply_resolution(tx, ctx, &req))?;
+    let tracked = applied.named.map(|_| TrackedEmit {
+        issue: applied.uid,
+        emitted: applied.emitted,
+    });
+    let issues = [applied.uid];
     let spec = VerifySpec {
-        tracked: applied
-            .named
-            .map(|_| TrackedEmit {
-                issue: applied.uid,
-                emitted: applied.emitted,
-            })
-            .into_iter()
-            .collect(),
-        check_disputed: vec![DisputedCheck {
-            issue: applied.uid,
-            field: applied.field,
-        }],
-        hydrate: vec![applied.uid],
+        tracked: tracked.as_slice(),
+        check_disputed: Some((applied.field, &issues)),
+        hydrate: &issues,
     };
     let mut verified =
         publish_and_verify(ctx.ws, args.network, args.remote.as_deref(), written, &spec)?;
-    let st = verified.state_for(ctx.ws, &[applied.uid])?;
+    let st = verified.state_for(ctx.ws, &issues)?;
     let warning = verified.warning();
     let resolved_issue = st
         .issue(applied.uid)

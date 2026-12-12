@@ -22,7 +22,7 @@ use self::feedback::{
 use self::render::{
     RowState, TransitionItem, TransitionWords, answer, items_of, known, left_as_they_are,
 };
-use super::publish::{DisputedCheck, TrackedEmit, VerifySpec, publish_and_verify};
+use super::publish::{TrackedEmit, VerifySpec, publish_and_verify};
 use super::{
     Context, Failure, IssueRef, Line, Lookup, Payload, Reply, Retryability, encodable, ended_by,
     foreign_claim_details, need_tracker, refuse_foreign_claim,
@@ -116,16 +116,9 @@ pub(crate) fn transition(
     let mut notes = Vec::new();
     let (spent, warning) = if should_publish {
         let spec = VerifySpec {
-            tracked: written.tracked.clone(),
-            check_disputed: written
-                .changed
-                .iter()
-                .map(|&issue| DisputedCheck {
-                    issue,
-                    field: Field::Status,
-                })
-                .collect(),
-            hydrate: Vec::new(),
+            tracked: &written.tracked,
+            check_disputed: Some((Field::Status, &written.changed)),
+            ..VerifySpec::default()
         };
         let verified =
             publish_and_verify(ctx.ws, args.network, args.remote.as_deref(), spent, &spec)?;
