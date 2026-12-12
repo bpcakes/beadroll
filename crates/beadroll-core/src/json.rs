@@ -25,6 +25,20 @@ pub enum Value {
     Object(Box<Object>),
 }
 
+macro_rules! from_object {
+    ($($source:ty => $method:ident),+ $(,)?) => {
+        $(
+            impl From<$source> for $crate::json::Value {
+                fn from(source: $source) -> Self {
+                    Self::from(source.$method())
+                }
+            }
+        )+
+    };
+}
+
+pub(crate) use from_object;
+
 const SCAN: usize = 12;
 
 pub(crate) fn member<'a>(members: &'a Object, key: &str) -> Option<&'a Value> {

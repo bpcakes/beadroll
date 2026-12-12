@@ -170,16 +170,9 @@ impl Configuration {
     }
 }
 
-impl From<&Configuration> for Value {
-    fn from(config: &Configuration) -> Value {
-        Value::from(config.to_object())
-    }
-}
-
-impl From<Configuration> for Value {
-    fn from(config: Configuration) -> Value {
-        Value::from(config.into_object())
-    }
+crate::json::from_object! {
+    &Configuration => to_object,
+    Configuration => into_object,
 }
 
 #[cfg(test)]

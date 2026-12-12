@@ -71,12 +71,6 @@ impl From<Brief> for Object {
     }
 }
 
-impl From<Brief> for Value {
-    fn from(brief: Brief) -> Value {
-        brief.into_fields().into_value()
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Merged {
     Yes,
@@ -113,12 +107,6 @@ impl DependencyView {
     }
 }
 
-impl From<DependencyView> for Value {
-    fn from(dep: DependencyView) -> Value {
-        Value::from(dep.into_object())
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnresolvedDependency {
     pub id: String,
@@ -131,12 +119,6 @@ impl UnresolvedDependency {
             .with("id", self.id)
             .with("dependency_type", self.dependency_type)
             .into_object()
-    }
-}
-
-impl From<UnresolvedDependency> for Value {
-    fn from(dep: UnresolvedDependency) -> Value {
-        Value::from(dep.into_object())
     }
 }
 
@@ -161,12 +143,6 @@ impl CommentView {
     }
 }
 
-impl From<CommentView> for Value {
-    fn from(comment: CommentView) -> Value {
-        Value::from(comment.into_object())
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct DependencySummary {
     pub dependencies: Vec<DependencyView>,
@@ -187,12 +163,6 @@ impl DependencySummary {
 impl From<DependencySummary> for Object {
     fn from(summary: DependencySummary) -> Object {
         summary.into_object()
-    }
-}
-
-impl From<DependencySummary> for Value {
-    fn from(summary: DependencySummary) -> Value {
-        Value::from(summary.into_object())
     }
 }
 
@@ -239,12 +209,6 @@ impl ClaimView {
             .with("mode", &*self.mode)
             .with_some("where", self.where_.map(Arc::unwrap_or_clone))
             .into_object()
-    }
-}
-
-impl From<ClaimView> for Value {
-    fn from(claim: ClaimView) -> Value {
-        Value::from(claim.into_object())
     }
 }
 
@@ -378,10 +342,14 @@ impl From<Detail> for Object {
     }
 }
 
-impl From<Detail> for Value {
-    fn from(detail: Detail) -> Value {
-        detail.into_fields().into_value()
-    }
+crate::json::from_object! {
+    Brief => into_fields,
+    DependencyView => into_object,
+    UnresolvedDependency => into_object,
+    CommentView => into_object,
+    DependencySummary => into_object,
+    ClaimView => into_object,
+    Detail => into_fields,
 }
 
 #[cfg(test)]

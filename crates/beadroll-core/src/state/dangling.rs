@@ -240,16 +240,9 @@ impl Dangling {
     }
 }
 
-impl From<&Dangling> for Value {
-    fn from(dangling: &Dangling) -> Value {
-        Value::from(dangling.to_object())
-    }
-}
-
-impl From<Dangling> for Value {
-    fn from(dangling: Dangling) -> Value {
-        Value::from(dangling.to_object())
-    }
+crate::json::from_object! {
+    &Dangling => to_object,
+    Dangling => to_object,
 }
 
 #[derive(Clone, Debug, Default)]
