@@ -59,14 +59,18 @@ impl Fake {
             source = source.display()
         );
         let tools = tools(root, "fake", &cargo, super::LlvmTools::Installed);
-        let (mut out, mut err) = (Vec::new(), Vec::new());
-        let passed = make(&tools, root, &self.out, options, &mut out, &mut err);
-        let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("UTF-8");
-        RunOutput {
-            passed,
-            out: text(out),
-            err: text(err),
-        }
+        run_with(&tools, root, &self.out, options)
+    }
+}
+
+fn run_with(tools: &Tools, root: &Path, destination: &Path, options: Options) -> RunOutput {
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let passed = make(tools, root, destination, options, &mut out, &mut err);
+    let text = |bytes| String::from_utf8(bytes).expect("UTF-8");
+    RunOutput {
+        passed,
+        out: text(out),
+        err: text(err),
     }
 }
 
@@ -200,15 +204,11 @@ fn missing_tools_stop_the_run_before_anything_runs() {
     let dir = tempfile::tempdir().expect("a scratch directory");
     let out = dir.path().join("coverage");
     let tools = tools(dir.path(), "none", NO_SUBCOMMAND, super::LlvmTools::Missing);
-    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-    let made = make(
-        &tools,
-        dir.path(),
-        &out,
-        Options::default(),
-        &mut stdout,
-        &mut stderr,
-    );
+    let RunOutput {
+        passed: made,
+        out: stdout,
+        ..
+    } = run_with(&tools, dir.path(), &out, Options::default());
     assert!(matches!(made, Err(Failure::Failed(_))), "{made:?}");
     assert!(stdout.is_empty() && !out.exists(), "something ran");
 }
@@ -258,20 +258,15 @@ fn a_step_that_fails_is_reported_failed_with_what_it_printed_and_never_as_done()
                  echo 'error: boom' >&2\nexit 1\n";
     let tools = tools(dir.path(), "boom", cargo, super::LlvmTools::Installed);
     let out = dir.path().join("coverage");
-    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-    let made = make(
-        &tools,
-        dir.path(),
-        &out,
-        Options::default(),
-        &mut stdout,
-        &mut stderr,
-    );
+    let RunOutput {
+        passed: made,
+        out: shown,
+        ..
+    } = run_with(&tools, dir.path(), &out, Options::default());
     assert!(
         matches!(made, Err(Failure::Failed(_))),
         "no report: {made:?}"
     );
-    let shown = String::from_utf8(stdout).expect("UTF-8");
     let failed = regex_lite::Regex::new(r"(?m)^(.{14}) failed, exit 1 \(\d+s\)\n    error: boom$")
         .expect("a valid pattern");
     let steps: Vec<&str> = (failed.captures_iter(&shown))
