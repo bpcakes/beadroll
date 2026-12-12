@@ -1,5 +1,3 @@
-use regex_lite::Regex;
-
 use crate::workspace;
 
 const NON_FINDING_PREFIXES: [&str; 11] = [
@@ -25,64 +23,48 @@ const PRIVATE_CODE_PATTERN: &str = concat!(
     r"|\b[Ee](?:0[1-9]|1[0-9])-[A-Za-z][A-Za-z0-9-]*\b",
 );
 
-fn named_for_a_finding(name: &str, text: &str) -> Vec<String> {
-    let item = Regex::new(
-        r"(?m)^[ \t]*(?:pub(?:\([a-z]+\))? )?(?:fn|mod) ([a-z]{1,2}[0-9]{2})_[a-z0-9_]*",
-    )
-    .expect("a valid pattern");
-    (item.captures_iter(text))
-        .filter(|found| !NON_FINDING_PREFIXES.contains(&&found[1]))
+fn named_items(name: &str, text: &str, item: &regex_lite::Regex, allowed: &[&str]) -> Vec<String> {
+    item.captures_iter(text)
+        .filter(|found| !allowed.contains(&&found[1]))
         .map(|found| {
             let at = found.get(0).expect("the match").start();
-            let line = text[..at].matches('\n').count() + 1;
-            format!("{name}:{line}: {}", found[0].trim())
+            super::diagnostic(name, text, at, found[0].trim())
         })
         .collect()
+}
+
+fn named_for_a_finding(name: &str, text: &str) -> Vec<String> {
+    let item =
+        regex!(r"(?m)^[ \t]*(?:pub(?:\([a-z]+\))? )?(?:fn|mod) ([a-z]{1,2}[0-9]{2})_[a-z0-9_]*",);
+    named_items(name, text, item, &NON_FINDING_PREFIXES)
 }
 
 fn named_for_an_issue(name: &str, text: &str) -> Vec<String> {
-    let item = Regex::new(
+    let item = regex!(
         r"(?m)^[ \t]*(?:pub(?:\([a-z]+\))? )?(?:fn|mod) (?:[a-z0-9_]*_)?roll_([a-z0-9]{4})(?:_[a-z0-9_]*)?\b",
-    )
-    .expect("a valid pattern");
-    (item.captures_iter(text))
-        .filter(|found| !NON_ISSUE_SUFFIXES.contains(&&found[1]))
-        .map(|found| {
-            let at = found.get(0).expect("the match").start();
-            let line = text[..at].matches('\n').count() + 1;
-            format!("{name}:{line}: {}", found[0].trim())
-        })
-        .collect()
+    );
+    named_items(name, text, item, &NON_ISSUE_SUFFIXES)
 }
 
 fn private_code_references(name: &str, text: &str) -> Vec<String> {
-    let pattern = Regex::new(PRIVATE_CODE_PATTERN).expect("a valid pattern");
+    let pattern = regex!(PRIVATE_CODE_PATTERN);
     (pattern.captures_iter(text))
         .map(|found| {
             let matched = found
                 .get(1)
                 .unwrap_or_else(|| found.get(0).expect("the match"));
-            let line = text[..matched.start()].matches('\n').count() + 1;
-            format!("{name}:{line}: {}", matched.as_str())
+            super::diagnostic(name, text, matched.start(), matched.as_str())
         })
         .collect()
 }
 
 #[test]
 fn nothing_is_named_for_a_finding() {
-    let sources = super::rust_sources();
-    let found: Vec<String> = (sources.iter())
-        .flat_map(|(name, text)| {
-            let mut found = named_for_a_finding(name, text);
-            found.extend(named_for_an_issue(name, text));
-            found
-        })
-        .collect();
-    assert!(
-        found.is_empty(),
-        "name these for what they check:\n{}",
-        found.join("\n")
-    );
+    super::check_rust_sources("name these for what they check:", |name, text| {
+        let mut found = named_for_a_finding(name, text);
+        found.extend(named_for_an_issue(name, text));
+        found
+    });
 }
 
 #[test]

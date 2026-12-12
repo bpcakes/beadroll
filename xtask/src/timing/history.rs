@@ -6,8 +6,9 @@ pub(crate) use beadroll_test_support::events::id_at as stamped;
 use beadroll_test_support::json;
 use beadroll_test_support::values::Draws;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Shape {
+    #[default]
     Plain,
     Ownership,
     Churn,

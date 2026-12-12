@@ -27,9 +27,11 @@ fn a_record_is_one_json_object() {
         command: &[OsString::from("cargo"), OsString::from("bench")],
         status: ExitStatus::from_raw(0),
         seconds: 1.5,
-        started: UNIX_EPOCH,
-        commit: None,
-        dirty: Some(false),
+        context: Context {
+            started: UNIX_EPOCH,
+            commit: None,
+            dirty: Some(false),
+        },
     };
     let json = record.to_json();
     assert!(json.starts_with(
@@ -37,6 +39,17 @@ fn a_record_is_one_json_object() {
          \"seconds\": 1.500, \"started\": \"1970-01-01T00:00:00Z\", \"commit\": null, \"dirty\": false"
     ), "{json}");
     assert!(!json.contains('\n'));
+    let parsed = beadroll_core::json::parse(json.as_bytes()).unwrap().value;
+    for key in ["started", "commit", "dirty", "os", "arch", "cpus"] {
+        assert!(parsed.get(key).is_some(), "{key}");
+    }
+}
+
+fn assert_usage(words: &[&str]) {
+    assert!(
+        matches!(parse(args(words)), Err(Failure::Usage(_))),
+        "{words:?}"
+    );
 }
 
 #[test]
@@ -44,11 +57,8 @@ fn the_command_follows_two_dashes() {
     let options = parse(args(&["--label", "x", "--", "sleep", "--label"])).unwrap();
     assert_eq!(options.label.as_deref(), Some("x"));
     assert_eq!(options.command, args(&["sleep", "--label"]));
-    assert!(matches!(
-        parse(args(&["--label", "x"])),
-        Err(Failure::Usage(_))
-    ));
-    assert!(matches!(parse(args(&["sleep"])), Err(Failure::Usage(_))));
+    assert_usage(&["--label", "x"]);
+    assert_usage(&["sleep"]);
 }
 
 #[test]
@@ -65,10 +75,7 @@ fn sync_takes_a_count_a_shape_and_a_rotation() {
         &["--replay", "10", "--rotate", "4096"],
         &["--rotate", "4096", "--", "true"],
     ] {
-        assert!(
-            matches!(parse(args(wrong)), Err(Failure::Usage(_))),
-            "{wrong:?}"
-        );
+        assert_usage(wrong);
     }
 }
 
@@ -103,132 +110,59 @@ fn contend_takes_machines_writes_and_a_latency() {
     assert!(parse(args(&["--contend", "2", "--read", "10"])).is_err());
 }
 
+fn single_measurement(words: &[&str], expected: Mode) -> Options {
+    let options = parse(args(words)).unwrap();
+    assert_eq!(options.mode, Some(expected));
+    let flag = words[0];
+    assert_usage(&[flag]);
+    assert_usage(&[flag, "many"]);
+    assert_usage(&[flag, "10", "--rotate", "4096"]);
+    for other in MODES {
+        if other.flag != flag {
+            assert_usage(&[flag, "10", other.flag, "10"]);
+        }
+    }
+    options
+}
+
 #[test]
 fn extend_takes_a_count_of_issues_and_is_a_measurement_of_its_own() {
-    let options = parse(args(&["--extend", "8000"])).unwrap();
-    assert_eq!(options.mode, Some(Mode::Extend(8000)));
-    for wrong in [
-        &["--extend", "many"][..],
-        &["--extend"],
-        &["--extend", "10", "--plan", "10"],
-        &["--extend", "10", "--replay", "10"],
-        &["--extend", "10", "--rotate", "4096"],
-    ] {
-        assert!(
-            matches!(parse(args(wrong)), Err(Failure::Usage(_))),
-            "{wrong:?}"
-        );
-    }
+    single_measurement(&["--extend", "8000"], Mode::Extend(8000));
 }
 
 #[test]
 fn dangling_takes_a_count_of_issues_and_is_a_measurement_of_its_own() {
-    let options = parse(args(&["--dangling", "16000"])).unwrap();
-    assert_eq!(options.mode, Some(Mode::Dangling(16000)));
-    for wrong in [
-        &["--dangling", "many"][..],
-        &["--dangling"],
-        &["--dangling", "10", "--extend", "10"],
-        &["--dangling", "10", "--replay", "10"],
-        &["--dangling", "10", "--rotate", "4096"],
-    ] {
-        assert!(
-            matches!(parse(args(wrong)), Err(Failure::Usage(_))),
-            "{wrong:?}"
-        );
-    }
+    single_measurement(&["--dangling", "16000"], Mode::Dangling(16000));
 }
 
 #[test]
 fn ready_takes_a_count_of_issues_and_is_a_measurement_of_its_own() {
-    let options = parse(args(&["--ready", "4000"])).unwrap();
-    assert_eq!(options.mode, Some(Mode::Ready(4000)));
-    for wrong in [
-        &["--ready", "many"][..],
-        &["--ready"],
-        &["--ready", "10", "--dangling", "10"],
-        &["--ready", "10", "--replay", "10"],
-        &["--ready", "10", "--rotate", "4096"],
-    ] {
-        assert!(
-            matches!(parse(args(wrong)), Err(Failure::Usage(_))),
-            "{wrong:?}"
-        );
-    }
+    single_measurement(&["--ready", "4000"], Mode::Ready(4000));
 }
 
 #[test]
 fn details_takes_a_count_of_issues_and_is_a_measurement_of_its_own() {
-    let options = parse(args(&["--details", "8000"])).unwrap();
-    assert_eq!(options.mode, Some(Mode::Details(8000)));
-    for wrong in [
-        &["--details", "many"][..],
-        &["--details"],
-        &["--details", "10", "--ready", "10"],
-        &["--details", "10", "--replay", "10"],
-        &["--details", "10", "--rotate", "4096"],
-    ] {
-        assert!(
-            matches!(parse(args(wrong)), Err(Failure::Usage(_))),
-            "{wrong:?}"
-        );
-    }
+    single_measurement(&["--details", "8000"], Mode::Details(8000));
 }
 
 #[test]
 fn renames_takes_a_count_of_copies_and_is_a_measurement_of_its_own() {
-    let options = parse(args(&["--renames", "8000"])).unwrap();
-    assert_eq!(options.mode, Some(Mode::Renames(8000)));
-    for wrong in [
-        &["--renames", "many"][..],
-        &["--renames"],
-        &["--renames", "10", "--details", "10"],
-        &["--renames", "10", "--replay", "10"],
-        &["--renames", "10", "--rotate", "4096"],
-    ] {
-        assert!(
-            matches!(parse(args(wrong)), Err(Failure::Usage(_))),
-            "{wrong:?}"
-        );
-    }
+    single_measurement(&["--renames", "8000"], Mode::Renames(8000));
 }
 
 #[test]
 fn decode_takes_a_count_of_events_a_shape_and_is_a_measurement_of_its_own() {
-    let options = parse(args(&["--decode", "200000", "--ownership"])).unwrap();
-    assert_eq!(options.mode, Some(Mode::Decode(200_000)));
+    let options = single_measurement(
+        &["--decode", "200000", "--ownership"],
+        Mode::Decode(200_000),
+    );
     assert_eq!(options.shape, history::Shape::Ownership);
-    for wrong in [
-        &["--decode", "many"][..],
-        &["--decode"],
-        &["--decode", "10", "--read", "10"],
-        &["--decode", "10", "--replay", "10"],
-        &["--decode", "10", "--rotate", "4096"],
-    ] {
-        assert!(
-            matches!(parse(args(wrong)), Err(Failure::Usage(_))),
-            "{wrong:?}"
-        );
-    }
 }
 
 #[test]
 fn parse_takes_a_count_of_files_a_shape_and_is_a_measurement_of_its_own() {
-    let options = parse(args(&["--parse", "92000", "--ownership"])).unwrap();
-    assert_eq!(options.mode, Some(Mode::Parse(92_000)));
+    let options = single_measurement(&["--parse", "92000", "--ownership"], Mode::Parse(92_000));
     assert_eq!(options.shape, history::Shape::Ownership);
-    for wrong in [
-        &["--parse", "many"][..],
-        &["--parse"],
-        &["--parse", "10", "--decode", "10"],
-        &["--parse", "10", "--replay", "10"],
-        &["--parse", "10", "--rotate", "4096"],
-    ] {
-        assert!(
-            matches!(parse(args(wrong)), Err(Failure::Usage(_))),
-            "{wrong:?}"
-        );
-    }
 }
 
 #[test]
@@ -248,10 +182,7 @@ fn ownership_shapes_a_replay_and_load_names_a_directory() {
         &["--replay", "10", "--no-replay"],
         &["--load"],
     ] {
-        assert!(
-            matches!(parse(args(wrong)), Err(Failure::Usage(_))),
-            "{wrong:?}"
-        );
+        assert_usage(wrong);
     }
 }
 

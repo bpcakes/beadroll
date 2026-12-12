@@ -34,7 +34,7 @@ fn findings<'n>(
                 if ALLOWED.contains(&shown.as_str()) {
                     continue;
                 }
-                let line = text[..shown.start()].matches('\n').count() + 1;
+                let line = super::line_number(&text, shown.start());
                 found.push(format!("{name}:{line}: {what}: {}", shown.as_str()));
             }
         }

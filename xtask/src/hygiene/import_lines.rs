@@ -1,12 +1,9 @@
 use std::collections::BTreeMap;
 
-use regex_lite::Regex;
-
 fn split(name: &str, text: &str) -> Vec<String> {
-    let line = Regex::new(
+    let line = regex!(
         r"(?m)^use ([a-z_][a-z0-9_]*(?:::[a-z_][a-z0-9_]*)*)::(?:\{[^{}]*\}|[A-Za-z_][A-Za-z0-9_]*(?: as [A-Za-z_][A-Za-z0-9_]*)?);",
-    )
-    .expect("a valid pattern");
+    );
     let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
     let mut found = Vec::new();
     for import in line.captures_iter(text) {
@@ -23,8 +20,7 @@ fn split(name: &str, text: &str) -> Vec<String> {
         let count = seen.entry(module).or_default();
         *count += 1;
         if *count > 1 {
-            let at = text[..whole.start()].matches('\n').count() + 1;
-            found.push(format!("{name}:{at}: {module}"));
+            found.push(super::diagnostic(name, text, whole.start(), module));
         }
     }
     found
@@ -32,14 +28,7 @@ fn split(name: &str, text: &str) -> Vec<String> {
 
 #[test]
 fn a_modules_items_are_imported_in_one_line() {
-    let found: Vec<String> = (super::rust_sources().iter())
-        .flat_map(|(name, text)| split(name, text))
-        .collect();
-    assert!(
-        found.is_empty(),
-        "merge these into the module's other import:\n{}",
-        found.join("\n")
-    );
+    super::check_rust_sources("merge these into the module's other import:", split);
 }
 
 #[test]

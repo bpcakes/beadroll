@@ -36,15 +36,8 @@ struct Options {
 }
 
 fn parse(args: Vec<OsString>) -> Result<Options, Failure> {
-    let mut options = Options::default();
-    for arg in args {
-        match arg.to_str() {
-            Some("--stress") => options.stress = true,
-            Some("--sweep") => options.sweep = true,
-            _ => return Err(Failure::unknown_option(&arg)),
-        }
-    }
-    Ok(options)
+    let [stress, sweep] = workspace::flags(args, ["--stress", "--sweep"])?;
+    Ok(Options { stress, sweep })
 }
 
 pub(crate) fn main(args: Vec<OsString>) -> Result<ExitCode, Failure> {

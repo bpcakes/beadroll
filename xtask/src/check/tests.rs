@@ -1,8 +1,8 @@
 use super::*;
+use crate::workspace::args;
 
 #[test]
 fn options_are_stress_and_real_and_nothing_else() {
-    let args = |list: &[&str]| list.iter().map(OsString::from).collect::<Vec<_>>();
     assert_eq!(parse(args(&[])).ok(), Some(Options::default()));
     let both = Options {
         stress: true,
@@ -146,4 +146,23 @@ fn the_executable_tested_is_the_one_cargo_reports_for_bead() {
     );
     assert!(built_executable(&[lib, done].join("\n")).is_err());
     assert!(built_executable(&[bin, bin].join("\n")).is_err());
+}
+
+#[test]
+fn the_binary_target_and_executable_come_from_the_same_cargo_message() {
+    let message = r#"{"name":"unrelated","target": {"kind":["bin"],"name":"bead"},"reason":"compiler-artifact","executable":"a \"name\":\"x\" \\ \u0007 \/ é \ud83c\udf31"}"#;
+    assert_eq!(
+        bead_artifact(message).as_deref(),
+        Some("a \"name\":\"x\" \\ \u{7} / é 🌱")
+    );
+    for wrong in [
+        message.replace("bead", "other"),
+        message.replace("compiler-artifact", "build-finished"),
+        message.replace(r#"["bin"]"#, r#"["lib","bin"]"#),
+        message.replace(r#""executable":"#, r#""executable":null,"other":"#),
+        message.replace(r"\u0007", r"\u12"),
+        message.trim_end_matches("\"}").to_owned(),
+    ] {
+        assert_eq!(bead_artifact(&wrong), None, "{wrong}");
+    }
 }

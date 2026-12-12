@@ -56,91 +56,35 @@ struct Measurement {
     mode: fn(usize) -> Mode,
 }
 
+const fn measurement(
+    flag: &'static str,
+    count: &'static str,
+    unit: &'static str,
+    mode: fn(usize) -> Mode,
+) -> Measurement {
+    Measurement {
+        flag,
+        count,
+        unit,
+        mode,
+    }
+}
+
 const MODES: [Measurement; 14] = [
-    Measurement {
-        flag: "--replay",
-        count: "N",
-        unit: "events",
-        mode: Mode::Replay,
-    },
-    Measurement {
-        flag: "--sync",
-        count: "N",
-        unit: "events",
-        mode: Mode::Sync,
-    },
-    Measurement {
-        flag: "--read",
-        count: "N",
-        unit: "events",
-        mode: Mode::Read,
-    },
-    Measurement {
-        flag: "--merge",
-        count: "N",
-        unit: "events",
-        mode: Mode::Merge,
-    },
-    Measurement {
-        flag: "--contend",
-        count: "M",
-        unit: "machines",
-        mode: Mode::Contend,
-    },
-    Measurement {
-        flag: "--import",
-        count: "N",
-        unit: "records",
-        mode: Mode::Import,
-    },
-    Measurement {
-        flag: "--plan",
-        count: "N",
-        unit: "records",
-        mode: Mode::Plan,
-    },
-    Measurement {
-        flag: "--extend",
-        count: "N",
-        unit: "issues",
-        mode: Mode::Extend,
-    },
-    Measurement {
-        flag: "--dangling",
-        count: "N",
-        unit: "issues",
-        mode: Mode::Dangling,
-    },
-    Measurement {
-        flag: "--ready",
-        count: "N",
-        unit: "issues",
-        mode: Mode::Ready,
-    },
-    Measurement {
-        flag: "--details",
-        count: "N",
-        unit: "issues",
-        mode: Mode::Details,
-    },
-    Measurement {
-        flag: "--renames",
-        count: "N",
-        unit: "copies",
-        mode: Mode::Renames,
-    },
-    Measurement {
-        flag: "--decode",
-        count: "N",
-        unit: "events",
-        mode: Mode::Decode,
-    },
-    Measurement {
-        flag: "--parse",
-        count: "N",
-        unit: "files",
-        mode: Mode::Parse,
-    },
+    measurement("--replay", "N", "events", Mode::Replay),
+    measurement("--sync", "N", "events", Mode::Sync),
+    measurement("--read", "N", "events", Mode::Read),
+    measurement("--merge", "N", "events", Mode::Merge),
+    measurement("--contend", "M", "machines", Mode::Contend),
+    measurement("--import", "N", "records", Mode::Import),
+    measurement("--plan", "N", "records", Mode::Plan),
+    measurement("--extend", "N", "issues", Mode::Extend),
+    measurement("--dangling", "N", "issues", Mode::Dangling),
+    measurement("--ready", "N", "issues", Mode::Ready),
+    measurement("--details", "N", "issues", Mode::Details),
+    measurement("--renames", "N", "copies", Mode::Renames),
+    measurement("--decode", "N", "events", Mode::Decode),
+    measurement("--parse", "N", "files", Mode::Parse),
 ];
 
 fn modes_listed() -> Vec<String> {
@@ -156,6 +100,7 @@ fn one_mode() -> Failure {
     Failure::Usage(format!("one of {} and {last}", listed.join(", ")))
 }
 
+#[derive(Default)]
 struct Options {
     label: Option<String>,
     out: Option<PathBuf>,
@@ -172,20 +117,7 @@ struct Options {
 }
 
 fn parse(args: Vec<OsString>) -> Result<Options, Failure> {
-    let mut options = Options {
-        label: None,
-        out: None,
-        command: Vec::new(),
-        mode: None,
-        batch: None,
-        concurrent: false,
-        writes: None,
-        latency: None,
-        rotate: None,
-        shape: history::Shape::Plain,
-        load: None,
-        no_replay: false,
-    };
+    let mut options = Options::default();
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         let text = arg.to_string_lossy().into_owned();
@@ -325,7 +257,7 @@ pub(crate) fn main(args: Vec<OsString>) -> Result<ExitCode, Failure> {
         None => None,
     };
     if let Some(measured) = measured {
-        let line = format!("{measured}{}", context(started));
+        let line = Context::capture(started).finish(&measured);
         append(&out, &line)?;
         println!("timing: {line}\nrecorded in {}", out.display());
         return Ok(ExitCode::SUCCESS);
@@ -346,9 +278,7 @@ pub(crate) fn main(args: Vec<OsString>) -> Result<ExitCode, Failure> {
         command: &options.command,
         status,
         seconds,
-        started,
-        commit: git(&["rev-parse", "HEAD"]).map(|out| out.trim().to_owned()),
-        dirty: git(&["status", "--porcelain"]).map(|out| !out.trim().is_empty()),
+        context: Context::capture(started),
     };
     append(&out, &record.to_json())?;
     println!("timing: {seconds:.3} s, recorded in {}", out.display());
@@ -420,14 +350,11 @@ struct Record<'a> {
     command: &'a [OsString],
     status: ExitStatus,
     seconds: f64,
-    started: SystemTime,
-    commit: Option<String>,
-    dirty: Option<bool>,
+    context: Context,
 }
 
 impl Record<'_> {
     fn to_json(&self) -> String {
-        let text = |value: Option<&str>| value.map_or_else(|| "null".to_owned(), json_string);
         let command: Vec<String> = self
             .command
             .iter()
@@ -438,37 +365,45 @@ impl Record<'_> {
             (None, Some(signal)) => (-signal).to_string(),
             (None, None) => "null".to_owned(),
         };
-        let cpus = std::thread::available_parallelism().map_or(0, usize::from);
-        format!(
-            "{{\"label\": {}, \"command\": [{}], \"status\": {status}, \"seconds\": {:.3}, \"started\": {}, \
-             \"commit\": {}, \"dirty\": {}, \"os\": {}, \"arch\": {}, \"cpus\": {cpus}}}",
-            text(self.label),
+        let fields = format!(
+            "{{\"label\": {}, \"command\": [{}], \"status\": {status}, \"seconds\": {:.3}, ",
+            self.label.map_or_else(|| "null".to_owned(), json_string),
             command.join(", "),
             self.seconds,
+        );
+        self.context.finish(&fields)
+    }
+}
+
+struct Context {
+    started: SystemTime,
+    commit: Option<String>,
+    dirty: Option<bool>,
+}
+
+impl Context {
+    fn capture(started: SystemTime) -> Self {
+        Self {
+            started,
+            commit: git(&["rev-parse", "HEAD"]).map(|out| out.trim().to_owned()),
+            dirty: git(&["status", "--porcelain"]).map(|out| !out.trim().is_empty()),
+        }
+    }
+
+    fn finish(&self, fields: &str) -> String {
+        let cpus = std::thread::available_parallelism().map_or(0, usize::from);
+        format!(
+            "{fields}\"started\": {}, \"commit\": {}, \"dirty\": {}, \"os\": {}, \"arch\": {}, \"cpus\": {cpus}}}",
             json_string(&utc(self.started)),
-            text(self.commit.as_deref()),
+            self.commit
+                .as_deref()
+                .map_or_else(|| "null".to_owned(), json_string),
             self.dirty
                 .map_or("null", |dirty| if dirty { "true" } else { "false" }),
             json_string(std::env::consts::OS),
             json_string(std::env::consts::ARCH),
         )
     }
-}
-
-fn context(started: SystemTime) -> String {
-    let commit = git(&["rev-parse", "HEAD"]).map(|out| out.trim().to_owned());
-    let dirty = git(&["status", "--porcelain"]).map(|out| !out.trim().is_empty());
-    let cpus = std::thread::available_parallelism().map_or(0, usize::from);
-    format!(
-        "\"started\": {}, \"commit\": {}, \"dirty\": {}, \"os\": {}, \"arch\": {}, \"cpus\": {cpus}}}",
-        json_string(&utc(started)),
-        commit
-            .as_deref()
-            .map_or_else(|| "null".to_owned(), json_string),
-        dirty.map_or("null", |dirty| if dirty { "true" } else { "false" }),
-        json_string(std::env::consts::OS),
-        json_string(std::env::consts::ARCH),
-    )
 }
 
 fn utc(time: SystemTime) -> String {
