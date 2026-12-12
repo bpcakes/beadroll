@@ -1,7 +1,7 @@
 use beadroll_core::event::Field;
 use beadroll_core::json::{Fields, Value};
-use beadroll_core::state::Issue;
 
+use super::super::select::{acceptance_candidates, lacks_acceptance};
 use super::super::{Context, Failure, Reply};
 
 struct LintFinding {
@@ -21,23 +21,14 @@ impl From<LintFinding> for Value {
 }
 
 pub(crate) fn lint(ctx: &Context<'_>) -> Result<Reply, Failure> {
-    let (st, candidate_uids) = ctx.select_issues(|st| {
-        Ok(st
-            .issues()
-            .filter(|issue| st.needs_acceptance_criteria(issue))
-            .map(Issue::uid)
-            .collect())
-    })?;
+    let (st, candidate_uids) = ctx.select_issues(|st| Ok(acceptance_candidates(st, None)))?;
     let mut missing = Vec::new();
     for uid in candidate_uids {
         let Some(issue) = st.issue(uid) else {
             continue;
         };
         let issue = issue.hydrated()?;
-        if !issue
-            .get(Field::AcceptanceCriteria)
-            .is_some_and(Value::truthy)
-        {
+        if lacks_acceptance(issue) {
             missing.push(issue);
         }
     }
