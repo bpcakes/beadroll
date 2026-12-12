@@ -293,73 +293,66 @@ fn inspection_bounds_reads_to_open_size_and_does_not_cache_growing_or_unsettled_
 
 #[test]
 fn negative_inspection_cache_reuses_settled_files_and_invalidates_on_change() {
+    check_cache(
+        "notes.jsonl",
+        init_bytes(1, "0000aa01", "ex"),
+        SegmentOutcome::Events(1),
+    );
+    check_cache(
+        "notes.json",
+        claim_bytes(2, "0000aa01", 1),
+        AttemptOutcome::Candidate,
+    );
+}
+
+fn check_cache<T: Inspection + std::fmt::Debug>(name: &str, replacement: Vec<u8>, expected: T) {
     let dir = tempfile::tempdir().unwrap();
-    let notes = dir.path().join("notes.jsonl");
+    let notes = dir.path().join(name);
     std::fs::write(&notes, "unrelated log\n").unwrap();
     std::fs::set_permissions(&notes, std::fs::Permissions::from_mode(0o600)).unwrap();
     crate::testing::set_modified(&notes, SystemTime::now() - Duration::from_secs(60));
-    let settled = FileStamp::of_meta(&std::fs::metadata(&notes).unwrap())
-        .unwrap()
-        .written()
-        + 120_000_000_000;
+    let settled_after = || {
+        FileStamp::of_meta(&std::fs::metadata(&notes).unwrap())
+            .unwrap()
+            .written()
+            + 120_000_000_000
+    };
+    let settled = settled_after();
 
     let mut opens = 0usize;
-    let (outcome, stamp) = SegmentOutcome::inspect_with(&notes, 4096, None, settled, |path| {
-        opens += 1;
-        File::open(path)
-    })
-    .unwrap();
-    assert_eq!(outcome, SegmentOutcome::Unrelated);
-    let stamp = stamp.expect("settled regular unrelated file yields a cache stamp");
-    assert_eq!(opens, 1);
-
-    let (outcome, cached_stamp) =
-        SegmentOutcome::inspect_with(&notes, 4096, Some(stamp), settled, |path| {
+    let mut inspect = |cached, before| {
+        let (outcome, stamp) = T::inspect_with(&notes, 4096, cached, before, |path| {
             opens += 1;
             File::open(path)
         })
         .unwrap();
-    assert_eq!(outcome, SegmentOutcome::Unrelated);
-    assert_eq!(cached_stamp, Some(stamp));
-    assert_eq!(opens, 1, "unchanged settled file must not be opened again");
+        (outcome, stamp, opens)
+    };
+    let (outcome, stamp, count) = inspect(None, settled);
+    assert_eq!(outcome, T::UNRELATED);
+    let stamp = stamp.expect("settled regular unrelated file yields a cache stamp");
+    assert_eq!(count, 1);
+    assert_eq!(
+        inspect(Some(stamp), settled),
+        (T::UNRELATED, Some(stamp), 1),
+        "unchanged settled file must not be opened again"
+    );
 
     std::fs::set_permissions(&notes, std::fs::Permissions::from_mode(0o644)).unwrap();
-    let after_chmod_settled = FileStamp::of_meta(&std::fs::metadata(&notes).unwrap())
-        .unwrap()
-        .written()
-        + 120_000_000_000;
-    let (outcome, chmod_stamp) =
-        SegmentOutcome::inspect_with(&notes, 4096, Some(stamp), after_chmod_settled, |path| {
-            opens += 1;
-            File::open(path)
-        })
-        .unwrap();
-    assert_eq!(outcome, SegmentOutcome::Unrelated);
-    assert_eq!(opens, 2);
+    let after_chmod = settled_after();
+    let (outcome, chmod_stamp, count) = inspect(Some(stamp), after_chmod);
+    assert_eq!(outcome, T::UNRELATED);
+    assert_eq!(count, 2);
     assert_ne!(chmod_stamp, Some(stamp));
 
-    std::fs::write(&notes, init_bytes(1, "0000aa01", "ex")).unwrap();
-    let (outcome, next_stamp) =
-        SegmentOutcome::inspect_with(&notes, 4096, chmod_stamp, after_chmod_settled, |path| {
-            opens += 1;
-            File::open(path)
-        })
-        .unwrap();
-    assert_eq!(outcome, SegmentOutcome::Events(1));
-    assert_eq!(next_stamp, None);
-    assert_eq!(opens, 3);
+    std::fs::write(&notes, replacement).unwrap();
+    assert_eq!(inspect(chmod_stamp, after_chmod), (expected, None, 3));
 
-    // Deterministic PermissionDenied on open propagates with the file path even as root.
     let deny = |_: &Path| Err(io::Error::from(io::ErrorKind::PermissionDenied));
-    let seg_err = SegmentOutcome::inspect_with(&notes, 4096, None, settled, deny).unwrap_err();
+    let error = T::inspect_with(&notes, 4096, None, settled, deny).unwrap_err();
     assert!(
-        matches!(&seg_err, Error::Io(io_err) if io_err.path.as_ref() == Some(&notes)),
-        "{seg_err}"
-    );
-    let att_err = AttemptOutcome::inspect_with(&notes, 4096, None, settled, deny).unwrap_err();
-    assert!(
-        matches!(&att_err, Error::Io(io_err) if io_err.path.as_ref() == Some(&notes)),
-        "{att_err}"
+        matches!(&error, Error::Io(io_err) if io_err.path.as_ref() == Some(&notes)),
+        "{error}"
     );
 }
 

@@ -84,38 +84,30 @@ mod tests {
             .expect("the waiter takes the lock once it is let go");
     }
 
+    fn assert_unlocks_before_close(path: &Path, guard: LockedFile) {
+        let inherited = guard.try_clone().unwrap();
+        let probe = File::options().read(true).write(true).open(path).unwrap();
+        assert!(matches!(
+            probe.try_lock_shared(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+        drop(guard);
+        probe
+            .try_lock()
+            .expect("unlocked while inherited descriptor is open");
+        drop(probe);
+        drop(inherited);
+    }
+
     #[test]
     fn dropping_a_locked_file_unlocks_it_while_cloned_descriptors_remain_open() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("lock");
-        let guard = LockedFile::open(&path).unwrap();
-        let inherited = guard.try_clone().unwrap();
-        let probe = File::options().read(true).write(true).open(&path).unwrap();
-        assert!(matches!(
-            probe.try_lock_shared(),
-            Err(std::fs::TryLockError::WouldBlock)
-        ));
-        drop(guard);
-        probe
-            .try_lock()
-            .expect("LockedFile::open unlocked before inherited descriptor closed");
-        drop(probe);
-        drop(inherited);
+        assert_unlocks_before_close(&path, LockedFile::open(&path).unwrap());
 
         let data = dir.path().join("texts");
         std::fs::write(&data, b"header").unwrap();
         let opened = File::options().read(true).write(true).open(&data).unwrap();
-        let guard = LockedFile::lock(opened).unwrap();
-        let inherited = guard.try_clone().unwrap();
-        let probe = File::options().read(true).write(true).open(&data).unwrap();
-        assert!(matches!(
-            probe.try_lock_shared(),
-            Err(std::fs::TryLockError::WouldBlock)
-        ));
-        drop(guard);
-        probe
-            .try_lock()
-            .expect("LockedFile::lock unlocked before inherited descriptor closed");
-        drop(inherited);
+        assert_unlocks_before_close(&data, LockedFile::lock(opened).unwrap());
     }
 }
