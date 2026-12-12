@@ -7,7 +7,7 @@ fn rebuilt_tree(ws: &Workspace, origin: &Path) -> String {
     let mut link = Link::new(ws, &Endpoint::at(origin).unwrap()).unwrap();
     let tip = link.fetch().unwrap();
     locked(ws, || {
-        link.publish(tip.as_deref(), "sync", None, PublishMode::IfChanged)
+        link.publish(tip.as_ref(), "sync", None, PublishMode::IfChanged)
     })
     .unwrap();
     assert!(link.reused_trees.is_empty());
@@ -68,10 +68,10 @@ fn a_pending_attempt_changes_the_tree_even_when_all_accepted_files_are_unchanged
     let mut link = Link::new(&ws, &Endpoint::at(origin).unwrap()).unwrap();
     let tip = link.fetch().unwrap();
     locked(&ws, || -> Result<(), Error> {
-        link.merge(tip.as_deref())?;
+        link.merge(tip.as_ref())?;
         assert_eq!(
             link.publish(
-                tip.as_deref(),
+                tip.as_ref(),
                 "claim",
                 Some(beadroll_store::AttemptPayload::parse(&pending)?),
                 beadroll_sync::PublishMode::IfChanged
@@ -108,10 +108,10 @@ fn a_new_merge_forgets_subtrees_no_longer_reachable_from_its_tip() {
     let earlier = link.fetch().unwrap();
     claim_command(&ws, &actor(&a), &key).unwrap();
     let tip = link.fetch().unwrap();
-    locked(&ws, || link.merge(tip.as_deref())).unwrap();
+    locked(&ws, || link.merge(tip.as_ref())).unwrap();
     let spec = format!(
         "{}:events/{}/claims",
-        tip.as_deref().unwrap(),
+        tip.as_ref().unwrap(),
         own_machine(&ws)
     );
     let forgotten = link.env.git(["rev-parse", &spec]).string().unwrap();
@@ -121,13 +121,13 @@ fn a_new_merge_forgets_subtrees_no_longer_reachable_from_its_tip() {
             origin.to_str().unwrap(),
             "update-ref",
             &link.ref_name,
-            earlier.as_deref().unwrap(),
+            earlier.as_ref().unwrap().as_str(),
         ],
         None,
     );
     let tip = link.fetch().unwrap();
     locked(&ws, || -> Result<(), Error> {
-        link.merge(tip.as_deref())?;
+        link.merge(tip.as_ref())?;
         link.env
             .git(["gc", "--prune=now", "--quiet"])
             .check()
@@ -142,7 +142,7 @@ fn a_new_merge_forgets_subtrees_no_longer_reachable_from_its_tip() {
         );
         assert_eq!(
             link.publish(
-                tip.as_deref(),
+                tip.as_ref(),
                 "sync",
                 None,
                 beadroll_sync::PublishMode::IfChanged
@@ -166,10 +166,10 @@ fn a_missing_reused_tree_is_rebuilt_from_local_files() {
     let mut link = Link::new(&ws, &Endpoint::at(origin).unwrap()).unwrap();
     let tip = link.fetch().unwrap();
     locked(&ws, || -> Result<(), Error> {
-        link.merge(tip.as_deref())?;
+        link.merge(tip.as_ref())?;
         let spec = format!(
             "{}:events/{}/claims",
-            tip.as_deref().unwrap(),
+            tip.as_ref().unwrap(),
             own_machine(&ws)
         );
         let tree = link.env.git(["rev-parse", &spec]).string().unwrap();
@@ -186,7 +186,7 @@ fn a_missing_reused_tree_is_rebuilt_from_local_files() {
         std::fs::remove_file(&loose).unwrap();
         assert_eq!(
             link.publish(
-                tip.as_deref(),
+                tip.as_ref(),
                 "sync",
                 None,
                 beadroll_sync::PublishMode::IfChanged
@@ -209,7 +209,7 @@ fn a_rebuild_forgets_created_blobs_and_merged_subtrees() {
     comment(&ws, &a, &key, "only in the old cache");
     let mut link = Link::new(&ws, &Endpoint::at(origin).unwrap()).unwrap();
     let tip = link.fetch().unwrap();
-    locked(&ws, || link.merge(tip.as_deref())).unwrap();
+    locked(&ws, || link.merge(tip.as_ref())).unwrap();
     assert!(!link.hashed.is_empty(), "the old cache made local blobs");
     memo_time(&ws, Duration::from_secs(60), TimeDirection::Later);
     let already_hashed = link.hashed.len();

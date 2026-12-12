@@ -3,7 +3,7 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 use beadroll_core::text::newlines;
-use beadroll_git::{IoError, is_object_name};
+use beadroll_git::{IoError, Oid};
 
 use crate::error::Error;
 use crate::fs::{read_keyed, write_cache_whole};
@@ -137,7 +137,7 @@ impl FileKey {
 struct Remembered {
     key: FileKey,
     lines: Option<usize>,
-    blob: Option<String>,
+    blob: Option<Oid>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -167,11 +167,11 @@ impl Memo {
         }
     }
 
-    pub fn blob(&self, path: &str, key: &FileKey) -> Option<&str> {
+    pub fn blob(&self, path: &str, key: &FileKey) -> Option<&Oid> {
         self.files
             .get(path)
             .filter(|file| file.key == *key)
-            .and_then(|file| file.blob.as_deref())
+            .and_then(|file| file.blob.as_ref())
     }
 
     pub fn lines(&mut self, path: &str, file: &Path) -> Result<usize, Error> {
@@ -187,13 +187,13 @@ impl Memo {
         let (data, key) = read_keyed(file).map_err(|e| IoError::at(&e, file))?;
         let lines = newlines(&data);
         if let Some(key) = key {
-            let blob = self.blob(path, &key).map(str::to_owned);
+            let blob = self.blob(path, &key).cloned();
             self.set(path, key, Some(lines), blob);
         }
         Ok(lines)
     }
 
-    pub fn hashed(&mut self, path: &str, key: FileKey, blob: &str) {
+    pub fn hashed(&mut self, path: &str, key: FileKey, blob: &Oid) {
         let lines = self
             .files
             .get(path)
@@ -202,9 +202,9 @@ impl Memo {
         self.set(path, key, lines, Some(blob.to_owned()));
     }
 
-    pub fn wrote(&mut self, path: &str, file: &Path, data: &[u8], blob: Option<&str>) {
+    pub fn wrote(&mut self, path: &str, file: &Path, data: &[u8], blob: Option<&Oid>) {
         if let Some(key) = FileKey::of(file) {
-            self.set(path, key, Some(newlines(data)), blob.map(str::to_owned));
+            self.set(path, key, Some(newlines(data)), blob.cloned());
         }
     }
 
@@ -233,7 +233,7 @@ impl Memo {
         }
     }
 
-    fn set(&mut self, path: &str, key: FileKey, lines: Option<usize>, blob: Option<String>) {
+    fn set(&mut self, path: &str, key: FileKey, lines: Option<usize>, blob: Option<Oid>) {
         let file = Remembered { key, lines, blob };
         if self.files.get(path) != Some(&file) {
             self.files.insert(path.to_owned(), file);
@@ -252,7 +252,7 @@ impl Memo {
                 device,
             } = file.key;
             let lines = file.lines.map_or_else(|| "-".to_owned(), |n| n.to_string());
-            let blob = file.blob.as_deref().unwrap_or("-");
+            let blob = file.blob.as_ref().map_or("-", Oid::as_str);
             out.extend_from_slice(path.as_bytes());
             out.push(0);
             out.extend_from_slice(
@@ -313,8 +313,7 @@ fn fields_of(fields: &str) -> Option<Remembered> {
     };
     let blob = match blob? {
         "-" => None,
-        blob if is_object_name(blob.as_bytes()) => Some(blob.to_owned()),
-        _ => return None,
+        name => Some(Oid::parse(name)?),
     };
     Some(Remembered { key, lines, blob })
 }
@@ -341,7 +340,7 @@ fn fields_are_written(fields: &str) -> bool {
         && number_is_written::<u64>(inode, 19)
         && number_is_written::<u64>(device, 19)
         && (lines == "-" || number_is_written::<usize>(lines, 9))
-        && (blob == "-" || is_object_name(blob.as_bytes()))
+        && (blob == "-" || Oid::is_hex(blob.as_bytes()))
 }
 
 fn number_is_written<N: std::str::FromStr>(text: &str, safe: usize) -> bool {

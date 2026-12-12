@@ -8,6 +8,7 @@ use beadroll_core::id::ReplicaId;
 use beadroll_core::journal::JournalOrder;
 use beadroll_core::published::JournalPath;
 use beadroll_core::text::newlines;
+use beadroll_git::Oid;
 use beadroll_store::{
     FileMode, Memo, Sourced, Unflushed, check_journal_destinations, complete_prefix,
     extend_segment, pending_files, read, relative, repair_tail, replica_id, segment_files,
@@ -60,7 +61,7 @@ struct Merging<'l, 'w, 'b, 'd> {
 }
 
 impl Link<'_> {
-    pub fn merge(&mut self, tip: Option<&str>) -> Result<i64, Error> {
+    pub fn merge(&mut self, tip: Option<&Oid>) -> Result<i64, Error> {
         self.retained = Spent::default();
         let mut baseline = RenameBaseline::Skip;
         let mut deferred = Deferred::detached();
@@ -84,7 +85,7 @@ impl Link<'_> {
 
     pub(crate) fn merge_for_sync<'d>(
         &mut self,
-        tip: Option<&str>,
+        tip: Option<&Oid>,
         baseline: &mut RenameBaseline,
         deferred: &'d Deferred,
     ) -> Result<Merged<'d>, MergeError<'d>> {
@@ -93,7 +94,7 @@ impl Link<'_> {
 
     pub(crate) fn merge_from<'d>(
         &mut self,
-        tip: Option<&str>,
+        tip: Option<&Oid>,
         deferred: &'d Deferred,
     ) -> Result<Merged<'d>, Error> {
         let mut baseline = RenameBaseline::Skip;
@@ -103,7 +104,7 @@ impl Link<'_> {
 
     fn merge_internal<'d>(
         &mut self,
-        tip: Option<&str>,
+        tip: Option<&Oid>,
         baseline: &mut RenameBaseline,
         pending_cleanup: PendingCleanup,
         deferred: &'d Deferred,
@@ -156,7 +157,7 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
 
     fn run(
         &mut self,
-        tip: Option<&str>,
+        tip: Option<&Oid>,
     ) -> Result<(DeferredGuard<'d, Sourced>, i64), MergeError<'d>> {
         let plain = |error: Error| MergeError {
             error,
@@ -219,7 +220,7 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
 
     fn merge_listing(
         &mut self,
-        tip: Option<&str>,
+        tip: Option<&Oid>,
         pending: &HashMap<String, PathBuf>,
         own: Option<ReplicaId>,
     ) -> Result<i64, Error> {
@@ -280,7 +281,7 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
         path: &str,
         target: &Path,
         data: &[u8],
-        blob: Option<&str>,
+        blob: Option<&Oid>,
     ) -> Result<(), Error> {
         self.before_writing();
         if self.baseline.is_captured() && target.exists() {
@@ -311,7 +312,7 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
         }
     }
 
-    fn wrote(&mut self, path: &str, target: &Path, data: &[u8], blob: Option<&str>) {
+    fn wrote(&mut self, path: &str, target: &Path, data: &[u8], blob: Option<&Oid>) {
         self.wrote = true;
         self.link.memo().wrote(path, target, data, blob);
     }
@@ -330,18 +331,18 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
 
     fn merge_attempt(
         &mut self,
-        tip: &str,
+        tip: &Oid,
         path: &str,
         file: &str,
-        sha: &str,
-        local: &BTreeMap<String, String>,
+        sha: &Oid,
+        local: &BTreeMap<String, Oid>,
         pending: &HashMap<String, PathBuf>,
     ) -> Result<bool, Error> {
         self.facts.remote_counts.insert(path.to_owned(), 1);
         let attempt_id = file.strip_suffix(".json").unwrap_or(file).to_owned();
         let target = self.link.ws.dir.join(path);
         let ours_pending = pending.get(&attempt_id);
-        if local.get(path).map(String::as_str) == Some(sha) && ours_pending.is_none() {
+        if local.get(path) == Some(sha) && ours_pending.is_none() {
             return Ok(false);
         }
         let theirs = self.link.blob(tip, sha)?;
@@ -356,7 +357,7 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
                      id: the machine identity is in use somewhere else"
                 )));
             }
-            if local.get(path).map(String::as_str) != Some(sha) {
+            if local.get(path) != Some(sha) {
                 self.write_journal(path, &target, &theirs, Some(sha))?;
                 self.link.ws.forget_claims(&target);
             }
@@ -383,15 +384,15 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
 
     fn merge_segment(
         &mut self,
-        tip: &str,
+        tip: &Oid,
         path: &str,
         replica: ReplicaId,
-        sha: &str,
-        local: &BTreeMap<String, String>,
+        sha: &Oid,
+        local: &BTreeMap<String, Oid>,
         own: Option<ReplicaId>,
     ) -> Result<i64, Error> {
         let target = self.link.ws.dir.join(path);
-        if local.get(path).map(String::as_str) == Some(sha) {
+        if local.get(path) == Some(sha) {
             let lines = self.link.memo().lines(path, &target)?;
             self.facts.remote_counts.insert(path.to_owned(), lines);
             return Ok(0);

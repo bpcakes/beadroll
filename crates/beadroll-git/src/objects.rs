@@ -1,7 +1,7 @@
 mod header;
 mod walk;
 
-use crate::ObjectFormat;
+use crate::{ObjectFormat, Oid};
 pub use header::{ObjectHeader, ObjectKind};
 
 #[cfg(test)]
@@ -22,15 +22,14 @@ pub const MAX_PEEL_OBJECT_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Object {
-    pub oid: String,
+    pub oid: Oid,
     pub kind: ObjectKind,
     pub data: Vec<u8>,
 }
 
 impl Object {
     pub fn matches_name(&self) -> bool {
-        ObjectFormat::from_hex_len(self.oid.len())
-            .is_some_and(|format| object_id(self.kind, &self.data, format) == self.oid)
+        object_id(self.kind, &self.data, self.oid.format()) == self.oid
     }
 }
 
@@ -64,8 +63,8 @@ impl Objects {
         self.session.stop();
     }
 
-    pub fn name(&mut self, name: &str) -> Result<String, ReadError> {
-        self.ask("info", name, |_, header| Ok(header.oid.to_owned()))
+    pub fn name(&mut self, name: &str) -> Result<Oid, ReadError> {
+        self.ask("info", name, |_, header| Ok(header.oid))
     }
 
     pub fn get(&mut self, name: &str) -> Result<Object, ReadError> {
@@ -74,11 +73,11 @@ impl Objects {
 
     pub fn get_bounded(
         &mut self,
-        name: &str,
+        name: &Oid,
         max_bytes: usize,
     ) -> Result<Object, WalkError<ReadError>> {
         let object = self
-            .ask("contents", name, |process, header| {
+            .ask("contents", name.as_str(), |process, header| {
                 if header.size.is_none_or(|size| size > max_bytes as u64) {
                     return Ok(None);
                 }
@@ -99,7 +98,7 @@ impl Objects {
         &mut self,
         command: &str,
         name: &str,
-        read: impl FnOnce(&mut Process, ObjectHeader<'_>) -> Result<T, BrokenSession>,
+        read: impl FnOnce(&mut Process, ObjectHeader) -> Result<T, BrokenSession>,
     ) -> Result<T, ReadError> {
         if name.is_empty() || name.contains(['\n', '\r', '\0']) {
             return Err(ReadError::Rejected);
@@ -120,13 +119,13 @@ impl Objects {
     }
 }
 
-fn contents(process: &mut Process, header: ObjectHeader<'_>) -> Result<Object, BrokenSession> {
+fn contents(process: &mut Process, header: ObjectHeader) -> Result<Object, BrokenSession> {
     let data = process.exact(header.size.ok_or(BrokenSession)?)?;
     if process.exact(1)? != b"\n" {
         return Err(BrokenSession);
     }
     Ok(Object {
-        oid: header.oid.to_owned(),
+        oid: header.oid,
         kind: header.kind,
         data,
     })
@@ -152,7 +151,7 @@ pub fn batch_answers(mut out: &[u8], count: usize) -> Vec<Option<Object>> {
             }
             out = out.get(size + 1..)?;
             Some(Some(Object {
-                oid: header.oid.to_owned(),
+                oid: header.oid,
                 kind: header.kind,
                 data,
             }))
@@ -169,16 +168,16 @@ pub fn batch_answers(mut out: &[u8], count: usize) -> Vec<Option<Object>> {
 }
 
 pub fn peel_commit<E>(
-    tip: &str,
-    read_object: impl FnMut(&str, usize) -> Result<Object, WalkError<E>>,
+    tip: &Oid,
+    read_object: impl FnMut(&Oid, usize) -> Result<Object, WalkError<E>>,
 ) -> Result<Object, WalkError<E>> {
     peel_commit_with_limit(tip, MAX_PEEL_OBJECT_BYTES, read_object)
 }
 
 pub(crate) fn peel_commit_with_limit<E>(
-    tip: &str,
+    tip: &Oid,
     max_bytes: usize,
-    mut read_object: impl FnMut(&str, usize) -> Result<Object, WalkError<E>>,
+    mut read_object: impl FnMut(&Oid, usize) -> Result<Object, WalkError<E>>,
 ) -> Result<Object, WalkError<E>> {
     let mut current = tip.to_owned();
     for _ in 0..=MAX_TAG_DEPTH {
@@ -196,7 +195,7 @@ pub(crate) fn peel_commit_with_limit<E>(
             ObjectKind::Commit => return Ok(object),
             ObjectKind::Tag => {
                 current =
-                    tag_target(&object.data, object.oid.len()).ok_or(WalkError::MalformedTag)?;
+                    tag_target(&object.data, object.oid.format()).ok_or(WalkError::MalformedTag)?;
             }
             kind @ (ObjectKind::Tree | ObjectKind::Blob) => {
                 return Err(WalkError::NotCommit { kind });
@@ -207,11 +206,12 @@ pub(crate) fn peel_commit_with_limit<E>(
 }
 
 pub fn peel_root_tree<E>(
-    tip: &str,
-    mut read_object: impl FnMut(&str, usize) -> Result<Object, WalkError<E>>,
+    tip: &Oid,
+    mut read_object: impl FnMut(&Oid, usize) -> Result<Object, WalkError<E>>,
 ) -> Result<Object, WalkError<E>> {
     let commit = peel_commit(tip, &mut read_object)?;
-    let tree_oid = commit_tree(&commit.data, commit.oid.len()).ok_or(WalkError::MalformedCommit)?;
+    let tree_oid =
+        commit_tree(&commit.data, commit.oid.format()).ok_or(WalkError::MalformedCommit)?;
     let tree = read_object(&tree_oid, MAX_TREE_RAW_BYTES)?;
     if tree.data.len() > MAX_TREE_RAW_BYTES {
         return Err(WalkError::TooLarge);
@@ -233,7 +233,7 @@ pub fn peel_root_tree<E>(
 
 pub(crate) fn root_tree_bounded(
     objects: &mut Objects,
-    tip: &str,
+    tip: &Oid,
     max_bytes: usize,
 ) -> Result<Object, WalkError<ReadError>> {
     root_tree_with_limits(objects, tip, MAX_PEEL_OBJECT_BYTES, max_bytes)
@@ -241,14 +241,15 @@ pub(crate) fn root_tree_bounded(
 
 pub(crate) fn root_tree_with_limits(
     objects: &mut Objects,
-    tip: &str,
+    tip: &Oid,
     max_peel_bytes: usize,
     max_tree_bytes: usize,
 ) -> Result<Object, WalkError<ReadError>> {
     let commit = peel_commit_with_limit(tip, max_peel_bytes, |oid, limit| {
         objects.get_bounded(oid, limit)
     })?;
-    let tree_oid = commit_tree(&commit.data, commit.oid.len()).ok_or(WalkError::MalformedCommit)?;
+    let tree_oid =
+        commit_tree(&commit.data, commit.oid.format()).ok_or(WalkError::MalformedCommit)?;
     let tree = objects.get_bounded(&tree_oid, max_tree_bytes)?;
     if tree.oid != tree_oid || !tree.matches_name() {
         return Err(WalkError::Mismatched {
@@ -265,47 +266,35 @@ pub(crate) fn root_tree_with_limits(
     Ok(tree)
 }
 
-pub fn root_tree(objects: &mut Objects, tip: &str) -> Result<Object, WalkError<ReadError>> {
+pub fn root_tree(objects: &mut Objects, tip: &Oid) -> Result<Object, WalkError<ReadError>> {
     root_tree_bounded(objects, tip, MAX_TREE_RAW_BYTES)
 }
 
-fn tag_target(data: &[u8], hex_len: usize) -> Option<String> {
+fn tag_target(data: &[u8], format: ObjectFormat) -> Option<Oid> {
     let line = data.split(|b| *b == b'\n').next()?;
     let target = std::str::from_utf8(line).ok()?.strip_prefix("object ")?;
-    (target.len() == hex_len && lower_hex(target)).then(|| target.to_owned())
+    Oid::parse(target).filter(|oid| oid.format() == format)
 }
 
-pub fn commit_tree(data: &[u8], hex_len: usize) -> Option<String> {
-    let tree_len = hex_len + 5;
+pub fn commit_tree(data: &[u8], format: ObjectFormat) -> Option<Oid> {
+    let tree_len = format.hex_len() + 5;
     if data.len() <= tree_len + 1 || !data.starts_with(b"tree ") || data[tree_len] != b'\n' {
         return None;
     }
-    let tree = std::str::from_utf8(&data[5..tree_len]).ok()?;
-    if !lower_hex(tree) {
-        return None;
-    }
-    let parent_len = hex_len + 7;
+    let tree = Oid::parse(std::str::from_utf8(&data[5..tree_len]).ok()?)?;
+    let parent_len = format.hex_len() + 7;
     let mut rest = &data[tree_len + 1..];
     while rest.len() > parent_len && rest.starts_with(b"parent ") {
         if rest.len() <= parent_len + 1 || rest[parent_len] != b'\n' {
             return None;
         }
-        let parent = std::str::from_utf8(&rest[7..parent_len]).ok()?;
-        if !lower_hex(parent) || parent == tree {
+        let parent = &rest[7..parent_len];
+        if !Oid::is_hex(parent) || parent == tree.as_str().as_bytes() {
             return None;
         }
         rest = &rest[parent_len + 1..];
     }
-    Some(tree.to_owned())
-}
-
-pub fn is_object_name(name: &[u8]) -> bool {
-    ObjectFormat::from_hex_len(name.len()).is_some()
-        && name.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
-fn lower_hex(text: &str) -> bool {
-    !text.is_empty() && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    Some(tree)
 }
 
 #[cfg(test)]

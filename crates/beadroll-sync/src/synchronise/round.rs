@@ -1,6 +1,6 @@
 use beadroll_core::json::Object;
 use beadroll_core::published::JournalPath;
-use beadroll_git::PushOutcome;
+use beadroll_git::{Oid, PushOutcome};
 use beadroll_store::{Sourced, Workspace, WorkspaceLock, relative, segment_files, sweep_pending};
 
 use super::{RenameBaseline, SyncFailureKind, nothing_published, refused};
@@ -127,7 +127,7 @@ pub(super) fn sync_round(
         if !sweep_pending(lock)?.is_empty() {
             tip = link.fetch()?;
         }
-        let mut merged = match link.merge_for_sync(tip.as_deref(), baseline, deferred) {
+        let mut merged = match link.merge_for_sync(tip.as_ref(), baseline, deferred) {
             Ok(merged) => merged,
             Err(failed) => {
                 progress = progress.merge(failed.progress);
@@ -143,7 +143,7 @@ pub(super) fn sync_round(
         match publish_merged(
             lock,
             link,
-            tip.as_deref(),
+            tip.as_ref(),
             &merged,
             deferred,
             &mut push_uncertain,
@@ -228,7 +228,7 @@ struct PublishedMerge {
 fn publish_merged(
     lock: &WorkspaceLock<'_>,
     link: &mut Link<'_>,
-    tip: Option<&str>,
+    tip: Option<&Oid>,
     merged: &Merged<'_>,
     deferred: &Deferred,
     failure_kind: &mut SyncFailureKind,

@@ -3,12 +3,12 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use beadroll_core::id::ReplicaId;
 use beadroll_core::journal::JournalOrder;
 use beadroll_core::published::{JournalEntryPath, JournalPath};
-use beadroll_git::{REGULAR_BLOB, TreeEntry, TreeListing};
+use beadroll_git::{Oid, REGULAR_BLOB, TreeEntry, TreeListing};
 use beadroll_store::layout;
 
 #[derive(Debug)]
 struct ListedEntry {
-    oid: String,
+    oid: Oid,
     mode: u32,
 }
 
@@ -17,11 +17,11 @@ pub(super) struct LegacyBlob {
     pub path: String,
     pub replica: String,
     pub kind: JournalOrder,
-    pub oid: String,
+    pub oid: Oid,
 }
 
 impl LegacyBlob {
-    fn new(path: &str, parsed: JournalEntryPath<'_, &str>, oid: &str) -> Self {
+    fn new(path: &str, parsed: JournalEntryPath<'_, &str>, oid: &Oid) -> Self {
         Self {
             path: path.to_owned(),
             replica: parsed.replica.to_owned(),
@@ -64,29 +64,29 @@ fn is_reserved_journal_dir(path: &str) -> bool {
 
 #[derive(Debug, Default)]
 pub(super) struct KnownObjects {
-    made: HashSet<String>,
-    listed_tip: Option<String>,
+    made: HashSet<Oid>,
+    listed_tip: Option<Oid>,
     listed: HashMap<String, ListedEntry>,
     manifest: Option<ListedEntry>,
     non_canonical_listed: bool,
     legacy: Vec<LegacyBlob>,
-    trees: HashMap<Vec<u8>, String>,
+    trees: HashMap<Vec<u8>, Oid>,
 }
 
 impl KnownObjects {
-    pub(super) fn contains_blob(&self, path: &str, blob: &str) -> bool {
+    pub(super) fn contains_blob(&self, path: &str, blob: &Oid) -> bool {
         self.made.contains(blob)
             || self
                 .listed
                 .get(path)
-                .is_some_and(|listed| listed.oid == blob && listed.mode == REGULAR_BLOB)
+                .is_some_and(|listed| &listed.oid == blob && listed.mode == REGULAR_BLOB)
     }
 
-    pub(super) fn made_blob(&mut self, blob: String) {
+    pub(super) fn made_blob(&mut self, blob: Oid) {
         self.made.insert(blob);
     }
 
-    pub(super) fn record_listing(&mut self, tip: &str, listing: TreeListing) -> Vec<TreeEntry> {
+    pub(super) fn record_listing(&mut self, tip: &Oid, listing: TreeListing) -> Vec<TreeEntry> {
         self.before_merge();
         let missing_events = !listing.subtrees.contains_key(layout::EVENTS.as_bytes());
         let collides_with_journal_file = listing.subtrees.keys().any(|path| {
@@ -136,8 +136,8 @@ impl KnownObjects {
         listing.files
     }
 
-    pub(super) fn listed_tip(&self) -> Option<&str> {
-        self.listed_tip.as_deref()
+    pub(super) fn listed_tip(&self) -> Option<&Oid> {
+        self.listed_tip.as_ref()
     }
 
     pub(super) fn legacy_blobs(&self) -> &[LegacyBlob] {
@@ -146,15 +146,15 @@ impl KnownObjects {
 
     pub(super) fn matches_listed(
         &self,
-        tip: &str,
-        manifest_sha: &str,
-        blobs: &BTreeMap<String, String>,
+        tip: &Oid,
+        manifest_sha: &Oid,
+        blobs: &BTreeMap<String, Oid>,
     ) -> bool {
         self.manifest
             .as_ref()
-            .is_some_and(|manifest| manifest.oid == manifest_sha && manifest.mode == REGULAR_BLOB)
+            .is_some_and(|manifest| &manifest.oid == manifest_sha && manifest.mode == REGULAR_BLOB)
             && !self.non_canonical_listed
-            && self.listed_tip.as_deref() == Some(tip)
+            && self.listed_tip.as_ref() == Some(tip)
             && self.listed.len() == blobs.len()
             && blobs.iter().all(|(path, sha)| {
                 self.listed
@@ -163,7 +163,7 @@ impl KnownObjects {
             })
     }
 
-    pub(super) fn tree(&self, path: &[u8]) -> Option<&String> {
+    pub(super) fn tree(&self, path: &[u8]) -> Option<&Oid> {
         self.trees.get(path)
     }
 

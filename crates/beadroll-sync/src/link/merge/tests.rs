@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use beadroll_core::published::JournalPath;
+use beadroll_git::Oid;
 use beadroll_store::{Endpoint, LockState, Workspace};
 use beadroll_test_support::{Machine, Sandbox, built_bead};
 
@@ -27,7 +28,7 @@ fn completed_merges_keep_their_state_and_counts_across_failed_rounds() {
     let (first, first_state) = with_lock_keeping(&ws, |_, deferred, out| -> Result<_, Error> {
         let tip = link.fetch()?;
         let mut merged = link
-            .merge_for_sync(tip.as_deref(), &mut baseline, deferred)
+            .merge_for_sync(tip.as_ref(), &mut baseline, deferred)
             .map_err(|failed| failed.error)?;
         out.keep(merged.state);
         Ok((merged.pulled, std::mem::take(&mut *merged.facts)))
@@ -43,12 +44,16 @@ fn completed_merges_keep_their_state_and_counts_across_failed_rounds() {
     b.bead(["create", "second"]);
     with_lock_deferred(&ws, |_, deferred| -> Result<(), Error> {
         assert!(
-            link.merge_for_sync(Some("missing-tip"), &mut baseline, deferred)
-                .is_err()
+            link.merge_for_sync(
+                Some(&Oid::parse(&"1".repeat(40)).unwrap()),
+                &mut baseline,
+                deferred
+            )
+            .is_err()
         );
         let tip = link.fetch()?;
         let second = link
-            .merge_for_sync(tip.as_deref(), &mut baseline, deferred)
+            .merge_for_sync(tip.as_ref(), &mut baseline, deferred)
             .map_err(|failed| failed.error)?;
         assert_eq!(
             (
@@ -61,7 +66,7 @@ fn completed_merges_keep_their_state_and_counts_across_failed_rounds() {
         assert_ne!(second.facts.remote_counts, original_counts);
         assert_eq!(first_state.state().issues().count(), 1);
         assert_eq!(first_facts.remote_counts, original_counts);
-        assert_eq!(link.merge(tip.as_deref())?, 0);
+        assert_eq!(link.merge(tip.as_ref())?, 0);
         assert_eq!(link.remote_counts, second.facts.remote_counts);
         assert_eq!(link.unpublished()?, 0);
         Ok(())
@@ -76,7 +81,7 @@ fn public_merge_keeps_its_view_until_the_link_is_dropped() {
         let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
         let observed = locked(&ws, || -> Result<_, Error> {
             let tip = link.fetch()?;
-            link.merge(tip.as_deref())?;
+            link.merge(tip.as_ref())?;
             let observed = link.retained.observe_drop(ws.dir.join("lock"));
             assert!(observed.lock().unwrap().is_empty());
             if expected == LockState::Locked {

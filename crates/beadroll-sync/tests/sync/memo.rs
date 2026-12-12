@@ -34,8 +34,8 @@ fn round(ws: &Workspace, origin: &Path) -> Round {
     let mut link = Link::new(ws, &Endpoint::at(origin).unwrap()).expect("a link");
     let tip = link.fetch().expect("a fetch");
     let outcome = locked(ws, || -> Result<PushOutcome, Error> {
-        link.merge(tip.as_deref())?;
-        link.publish(tip.as_deref(), "sync", None, PublishMode::IfChanged)
+        link.merge(tip.as_ref())?;
+        link.publish(tip.as_ref(), "sync", None, PublishMode::IfChanged)
     })
     .expect("a round");
     assert_eq!(outcome, PushOutcome::Ok);
@@ -306,7 +306,7 @@ fn a_remembered_blob_sync_git_lost_is_hashed_again() {
     memo_time(&ws, Duration::from_secs(60), TimeDirection::Later);
     let mut link = Link::new(&ws, &Endpoint::at(origin).unwrap()).expect("a link");
     let tip = link.fetch().expect("a fetch");
-    locked(&ws, || link.merge(tip.as_deref())).expect("a merge");
+    locked(&ws, || link.merge(tip.as_ref())).expect("a merge");
     assert_eq!(link.hashed, [first.as_str()]);
     drop(link);
     let sync_git = ws.dir.join("sync.git");

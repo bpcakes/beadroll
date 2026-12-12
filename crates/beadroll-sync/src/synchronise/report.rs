@@ -1,5 +1,6 @@
 use beadroll_core::json::{Fields, Value};
 use beadroll_core::state::Rename;
+use beadroll_git::Oid;
 use beadroll_store::{NonEmptyUrl, Sourced, Workspace};
 
 use super::RenameBaseline;
@@ -12,7 +13,7 @@ pub struct Synced {
     pub pulled: i64,
     pub pushed: i64,
     pub attempts: u32,
-    pub tip: Option<String>,
+    pub tip: Option<Oid>,
     pub remote: NonEmptyUrl,
     pub ref_name: String,
     pub sync_repo_rebuilt: Option<String>,
@@ -32,7 +33,7 @@ impl From<Synced> for Value {
             .with("pulled", synced.pulled)
             .with("pushed", synced.pushed)
             .with("attempts", i64::from(synced.attempts))
-            .with("tip", synced.tip)
+            .with("tip", synced.tip.as_ref().map(Oid::as_str))
             .with("remote", synced.remote.to_string_lossy().into_owned())
             .with("ref", synced.ref_name)
             .with_some("sync_repo_rebuilt", synced.sync_repo_rebuilt)

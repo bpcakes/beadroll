@@ -7,6 +7,7 @@ use beadroll_core::json::{Fields, Value};
 use beadroll_core::query::EpicProgress;
 use beadroll_core::state::{ClaimKind, Issue, State};
 use beadroll_core::text::str_of;
+use beadroll_git::Oid;
 use beadroll_store::{current_branch, recent_commits, view_selecting};
 
 use super::show::{ShownItem, lines_of_shown};
@@ -365,8 +366,8 @@ struct GitInfo {
 
 fn local_git_context(ctx: &Context<'_>, commit: Option<&str>) -> Option<GitInfo> {
     let branch = current_branch(&ctx.ws.settings);
-    let commits = match commit {
-        Some(commit) => recent_commits(&ctx.ws.settings, commit, 5),
+    let commits = match commit.and_then(Oid::parse) {
+        Some(commit) => recent_commits(&ctx.ws.settings, &commit, 5),
         None => Vec::new(),
     };
     if branch.is_none() && commits.is_empty() {

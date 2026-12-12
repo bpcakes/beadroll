@@ -14,7 +14,7 @@ fn remembered(len: u64, lines: Option<usize>, blob: Option<&str>) -> Remembered 
     Remembered {
         key: key(len),
         lines,
-        blob: blob.map(str::to_owned),
+        blob: blob.map(|name| Oid::parse(name).unwrap()),
     }
 }
 
@@ -23,8 +23,18 @@ fn a_memo_reads_back_as_it_was_written() {
     let mut memo = Memo::default();
     let sha1 = "0123456789abcdef0123456789abcdef01234567";
     let sha256 = "ab".repeat(32);
-    memo.set("events/m/000001.jsonl", key(10), Some(3), Some(sha1.into()));
-    memo.set("events/m/claims/x y.json", key(0), None, Some(sha256));
+    memo.set(
+        "events/m/000001.jsonl",
+        key(10),
+        Some(3),
+        Some(Oid::parse(sha1).unwrap()),
+    );
+    memo.set(
+        "events/m/claims/x y.json",
+        key(0),
+        None,
+        Some(Oid::parse(&sha256).unwrap()),
+    );
     memo.set("events/odd\nname/000002.jsonl", key(7), Some(1), None);
     let written = memo.render();
     assert!(written.starts_with(HEADER));
@@ -36,7 +46,12 @@ fn a_memo_reads_back_as_it_was_written() {
 fn a_memo_that_is_not_whole_is_none() {
     let mut memo = Memo::default();
     let sha = "0123456789abcdef0123456789abcdef01234567";
-    memo.set("events/m/000001.jsonl", key(10), Some(3), Some(sha.into()));
+    memo.set(
+        "events/m/000001.jsonl",
+        key(10),
+        Some(3),
+        Some(Oid::parse(sha).unwrap()),
+    );
     let written = memo.render();
     for cut in 0..written.len() {
         if cut != HEADER.len() {
@@ -66,8 +81,18 @@ fn a_memo_read_for_some_files_is_checked_whole() {
     let mut memo = Memo::default();
     let sha = "0123456789abcdef0123456789abcdef01234567";
     memo.set("events/m/000001.jsonl", key(10), Some(3), None);
-    memo.set("events/m/claims/a.json", key(4), Some(1), Some(sha.into()));
-    memo.set("events/m/claims/b.json", key(5), Some(1), Some(sha.into()));
+    memo.set(
+        "events/m/claims/a.json",
+        key(4),
+        Some(1),
+        Some(Oid::parse(sha).unwrap()),
+    );
+    memo.set(
+        "events/m/claims/b.json",
+        key(5),
+        Some(1),
+        Some(Oid::parse(sha).unwrap()),
+    );
     let written = memo.render();
     let segments = |path: &str| !path.contains("/claims/");
     let only = parse(&written, &segments).unwrap();
@@ -110,14 +135,15 @@ fn a_blob_is_remembered_only_for_the_identity_it_was_hashed_at() {
     let sha = "0123456789abcdef0123456789abcdef01234567";
     memo.files
         .insert("p".into(), remembered(10, Some(2), Some(sha)));
-    assert_eq!(memo.blob("p", &key(10)), Some(sha));
+    let oid = Oid::parse(sha).unwrap();
+    assert_eq!(memo.blob("p", &key(10)), Some(&oid));
     assert_eq!(memo.blob("p", &key(11)), None);
     assert_eq!(memo.blob("q", &key(10)), None);
-    memo.hashed("p", key(11), sha);
+    memo.hashed("p", key(11), &oid);
     assert_eq!(memo.files["p"], remembered(11, None, Some(sha)));
-    memo.hashed("p", key(11), sha);
+    memo.hashed("p", key(11), &oid);
     memo.changed = false;
-    memo.hashed("p", key(11), sha);
+    memo.hashed("p", key(11), &oid);
     assert!(!memo.changed, "nothing new was learnt");
     memo.files
         .insert("q".into(), remembered(3, Some(1), Some(sha)));
@@ -223,7 +249,7 @@ fn a_memo_read_for_some_files_holds_what_a_read_of_the_whole_holds_of_them() {
     let sha = "0123456789abcdef0123456789abcdef01234567";
     let mut memo = Memo::default();
     for n in 0..20u64 {
-        let blob = (n % 3 != 0).then(|| sha.to_owned());
+        let blob = (n % 3 != 0).then(|| Oid::parse(sha).unwrap());
         let lines = (n % 4 != 0).then_some(n as usize);
         memo.set(
             &format!("events/m/{n:06}.jsonl"),
@@ -291,10 +317,10 @@ fn a_count_remembered_for_an_identity_is_answered_without_reading_the_file() {
     let known = |lines| Remembered {
         key,
         lines,
-        blob: Some(sha.to_owned()),
+        blob: Some(Oid::parse(sha).unwrap()),
     };
     let mut memo = Memo::default();
-    memo.hashed("p", key, sha);
+    memo.hashed("p", key, &Oid::parse(sha).unwrap());
     assert_eq!(memo.lines("p", &file).unwrap(), 2);
     assert_eq!(memo.files["p"], known(Some(2)), "its blob is kept");
     memo.files.insert("p".into(), known(Some(7)));

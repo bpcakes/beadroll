@@ -2,6 +2,7 @@ use std::io::Write as _;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
+use crate::Oid;
 use crate::runner::Env;
 use crate::session::{BrokenSession, Process, Session};
 
@@ -41,7 +42,7 @@ impl Hasher {
         self.session.stop();
     }
 
-    pub fn hash(&mut self, paths: &[&Path]) -> Result<Vec<String>, WriteError> {
+    pub fn hash(&mut self, paths: &[&Path]) -> Result<Vec<Oid>, WriteError> {
         for path in paths {
             let bytes = path.as_os_str().as_bytes();
             if bytes.is_empty()
@@ -74,7 +75,7 @@ impl Hasher {
             .map_err(Into::into)
     }
 
-    pub fn hash_data(&mut self, data: &[u8]) -> Result<String, WriteError> {
+    pub fn hash_data(&mut self, data: &[u8]) -> Result<Oid, WriteError> {
         let mut file = tempfile::NamedTempFile::new_in(self.session.tmp())
             .map_err(|_| WriteError::Rejected)?;
         file.write_all(data)
@@ -105,7 +106,7 @@ impl Trees {
         self.session.stop();
     }
 
-    pub fn make(&mut self, entries: &[u8]) -> Result<String, WriteError> {
+    pub fn make(&mut self, entries: &[u8]) -> Result<Oid, WriteError> {
         let blank = entries.starts_with(b"\n") || entries.windows(2).any(|w| w == b"\n\n");
         if blank || entries.contains(&0) || !(entries.is_empty() || entries.ends_with(b"\n")) {
             return Err(WriteError::Rejected);
@@ -165,12 +166,9 @@ impl Refs {
     }
 }
 
-fn read_object_name(process: &mut Process) -> Result<String, BrokenSession> {
+fn read_object_name(process: &mut Process) -> Result<Oid, BrokenSession> {
     let line = process.line()?;
-    if !crate::objects::is_object_name(&line) {
-        return Err(BrokenSession);
-    }
-    String::from_utf8(line).map_err(|_| BrokenSession)
+    Oid::from_bytes(&line).ok_or(BrokenSession)
 }
 
 #[cfg(test)]
@@ -197,7 +195,7 @@ mod tests {
         assert!(
             names
                 .iter()
-                .all(|n| n == "ce013625030ba8dba906f756967f9e9ca394464a")
+                .all(|n| n.as_str() == "ce013625030ba8dba906f756967f9e9ca394464a")
         );
         let blob = hasher.hash_data(b"hello\n").unwrap();
         assert_eq!(blob, names[0]);
@@ -205,9 +203,9 @@ mod tests {
         let entry = format!("100644 blob {blob}\thello\n");
         let tree = trees.make(entry.as_bytes()).unwrap();
         let once = env.git(["mktree"]).input(entry).string().unwrap();
-        assert_eq!(tree, once);
+        assert_eq!(tree.as_str(), once);
         assert_eq!(
-            trees.make(b"").unwrap(),
+            trees.make(b"").unwrap().as_str(),
             "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
         );
         assert_eq!(trees.make(b"x\n\ny\n"), Err(WriteError::Rejected));
@@ -261,7 +259,7 @@ mod tests {
             .string()
             .unwrap();
         assert_eq!(found, format!("{oid} missing"));
-        assert_eq!(hasher.hash(&[&file]).unwrap(), [oid]);
+        assert_eq!(hasher.hash(&[&file]).unwrap(), [Oid::parse(&oid).unwrap()]);
     }
 
     #[test]
@@ -293,7 +291,7 @@ mod tests {
         let pid = hasher.session.pid().unwrap();
         let oid = "ce013625030ba8dba906f756967f9e9ca394464a";
         let valid = Path::new(oid);
-        assert_eq!(hasher.hash(&[valid]).unwrap(), [oid]);
+        assert_eq!(hasher.hash(&[valid]).unwrap(), [Oid::parse(oid).unwrap()]);
         assert_eq!(
             hasher.hash(&[Path::new("malformed"), valid]),
             Err(WriteError::BrokenSession)
@@ -303,7 +301,7 @@ mod tests {
         std::fs::write(&file, b"").unwrap();
         assert_eq!(
             hasher.hash(&[&file]).unwrap(),
-            ["e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"]
+            [Oid::parse("e69de29bb2d1d6434b8b29ae775ad8c2e48c5391").unwrap()]
         );
     }
 
@@ -316,7 +314,7 @@ mod tests {
         assert_eq!(trees.make(b"bad\n"), Err(WriteError::BrokenSession));
         crate::testing::assert_reaped(pid);
         assert_eq!(
-            trees.make(b"").unwrap(),
+            trees.make(b"").unwrap().as_str(),
             "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
         );
     }

@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use beadroll_core::configuration::WhereCapture;
 use beadroll_core::json::{Fields, Value};
-use beadroll_git::{Ended, Env, Fact, HeadAnswers, ObjectFormat, head_and_branch, is_object_name};
+use beadroll_git::{Ended, Env, Fact, HeadAnswers, ObjectFormat, Oid, head_and_branch};
 
 use crate::error::Error;
 use crate::settings::Settings;
@@ -33,10 +33,9 @@ pub fn capture_where(ws: &Workspace) -> Result<Option<Value>, Error> {
     let branch = std::str::from_utf8(&branch.stdout)
         .map(|text| beadroll_core::text::strip(text).to_owned())
         .unwrap_or_default();
-    let commit = String::from_utf8_lossy(&head.stdout);
-    if !is_object_name(beadroll_core::text::strip(&commit).as_bytes()) {
+    let Some(commit) = Oid::from_bytes(beadroll_core::text::strip_bytes(&head.stdout)) else {
         return Ok(None);
-    }
+    };
     let branch = if branch.is_empty() || branch == "HEAD" {
         Value::Null
     } else {
@@ -44,7 +43,7 @@ pub fn capture_where(ws: &Workspace) -> Result<Option<Value>, Error> {
     };
     let place = Fields::new()
         .with("branch", branch)
-        .with("commit", beadroll_core::text::strip(&commit))
+        .with("commit", commit.as_str())
         .into_value();
     Ok(Some(place))
 }
@@ -68,7 +67,7 @@ pub fn merged_into_default(
     if !refs.is_empty() {
         let (named, other): (Vec<&str>, Vec<&str>) = asked
             .into_iter()
-            .partition(|commit| is_object_name(commit.as_bytes()));
+            .partition(|commit| Oid::is_hex(commit.as_bytes()));
         let mut alone = match named.len() {
             0 | 1 => named,
             _ => screened(git, &refs, named, &mut answers)?,
@@ -136,9 +135,7 @@ fn screened<'c>(
     let peeled = (git.git(["cat-file", "--batch-check=%(objectname)"]))
         .input(input)
         .run()?;
-    let commits: Vec<Option<&[u8]>> = (lines(&peeled.stdout))
-        .map(|line| is_object_name(line).then_some(line))
-        .collect();
+    let commits: Vec<Option<Oid>> = lines(&peeled.stdout).map(Oid::from_bytes).collect();
     if !peeled.success() || commits.len() != named.len() {
         return Ok(named);
     }
@@ -146,7 +143,7 @@ fn screened<'c>(
         .flat_map(|target| format!("^{target}\n").into_bytes())
         .collect();
     for commit in commits.iter().flatten() {
-        input.extend_from_slice(commit);
+        input.extend_from_slice(commit.as_str().as_bytes());
         input.push(b'\n');
     }
     let listed = git.git(["rev-list", "--stdin"]).input(input).run()?;
@@ -157,7 +154,9 @@ fn screened<'c>(
     let mut unsure = Vec::new();
     for (name, commit) in named.into_iter().zip(commits) {
         match commit {
-            Some(commit) if listed.contains(commit) => unsure.push((name, commit)),
+            Some(commit) if listed.contains(commit.as_str().as_bytes()) => {
+                unsure.push((name, commit))
+            }
             Some(_) => {
                 answers.insert(name, Some(true));
             }
@@ -184,7 +183,7 @@ fn screened<'c>(
     let whole = !walked.is_empty() && walked.len() < bound;
     let mut alone = Vec::new();
     for (name, commit) in unsure {
-        if walked.contains(commit) {
+        if walked.contains(commit.as_str().as_bytes()) {
             answers.insert(name, Some(true));
         } else if whole {
             answers.insert(name, Some(false));
@@ -231,8 +230,8 @@ pub fn object_format(settings: &Settings) -> Result<Option<ObjectFormat>, Error>
     })
 }
 
-pub fn recent_commits(settings: &Settings, commit: &str, limit: usize) -> Vec<String> {
-    if limit == 0 || !is_object_name(commit.as_bytes()) {
+pub fn recent_commits(settings: &Settings, commit: &Oid, limit: usize) -> Vec<String> {
+    if limit == 0 {
         return Vec::new();
     }
     let mut vars = settings.git.vars().clone();
@@ -249,7 +248,7 @@ pub fn recent_commits(settings: &Settings, commit: &str, limit: usize) -> Vec<St
             "-n",
             &count,
             "--end-of-options",
-            commit,
+            commit.as_str(),
         ])
         .run()
     else {

@@ -29,6 +29,10 @@ impl ObjectFormat {
         }
     }
 
+    pub const fn raw_len(self) -> usize {
+        self.hex_len() / 2
+    }
+
     pub const fn from_hex_len(len: usize) -> Option<Self> {
         match len {
             40 => Some(Self::Sha1),

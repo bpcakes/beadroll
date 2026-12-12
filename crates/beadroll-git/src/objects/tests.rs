@@ -3,6 +3,10 @@ mod walk;
 
 use super::*;
 
+fn oid(name: &str) -> Oid {
+    Oid::parse(name).unwrap()
+}
+
 fn raw(hex: &str) -> Vec<u8> {
     (0..hex.len())
         .step_by(2)
@@ -20,9 +24,20 @@ const BLOB: &str = "ce013625030ba8dba906f756967f9e9ca394464a";
 fn a_commit_names_its_tree_as_git_reads_it() {
     let tree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
     let good = format!("tree {tree}\nparent {BLOB}\nauthor a <a> 1 +0000\n\nm\n");
-    assert_eq!(commit_tree(good.as_bytes(), 40).as_deref(), Some(tree));
+    assert_eq!(
+        commit_tree(good.as_bytes(), ObjectFormat::Sha1)
+            .as_ref()
+            .map(Oid::as_str),
+        Some(tree)
+    );
+    assert!(commit_tree(good.as_bytes(), ObjectFormat::Sha256).is_none());
     let bare = format!("tree {tree}\nauthor a\n");
-    assert_eq!(commit_tree(bare.as_bytes(), 40).as_deref(), Some(tree));
+    assert_eq!(
+        commit_tree(bare.as_bytes(), ObjectFormat::Sha1)
+            .as_ref()
+            .map(Oid::as_str),
+        Some(tree)
+    );
     for bad in [
         format!("tree {tree}\n"),
         format!("tree {}\nauthor a\n", tree.to_uppercase()),
@@ -32,12 +47,19 @@ fn a_commit_names_its_tree_as_git_reads_it() {
         format!("tree {tree}\nparent {BLOB}x\nauthor a\n"),
         format!("tree {tree}\nparent {tree}\nauthor a\n"),
     ] {
-        assert_eq!(commit_tree(bad.as_bytes(), 40), None, "{bad:?}");
+        assert_eq!(
+            commit_tree(bad.as_bytes(), ObjectFormat::Sha1),
+            None,
+            "{bad:?}"
+        );
     }
 }
 
-fn ls_tree(env: &Env, commit: &str) -> Vec<(Vec<u8>, String)> {
-    let listing = env.git(["ls-tree", "-r", "-z", commit]).check().unwrap();
+fn ls_tree(env: &Env, commit: &Oid) -> Vec<(Vec<u8>, Oid)> {
+    let listing = env
+        .git(["ls-tree", "-r", "-z", commit.as_str()])
+        .check()
+        .unwrap();
     let rows = listing
         .stdout
         .split(|b| *b == 0)
@@ -45,13 +67,13 @@ fn ls_tree(env: &Env, commit: &str) -> Vec<(Vec<u8>, String)> {
     rows.map(|row| {
         let tab = row.iter().position(|b| *b == b'\t').unwrap();
         let meta = String::from_utf8(row[..tab].to_vec()).unwrap();
-        let sha = meta.split_whitespace().nth(2).unwrap().to_owned();
+        let sha = oid(meta.split_whitespace().nth(2).unwrap());
         (row[tab + 1..].to_vec(), sha)
     })
     .collect()
 }
 
-fn journal_commit(env: &Env) -> String {
+fn journal_commit(env: &Env) -> Oid {
     let blob = |data: &str| {
         let hashed = env.git(["hash-object", "-w", "--stdin"]).input(data);
         hashed.string().unwrap()
@@ -72,7 +94,7 @@ fn journal_commit(env: &Env) -> String {
     ));
     let identity = crate::testing::IDENTITY;
     let args = identity.into_iter().chain(["commit-tree", &top, "-m", "m"]);
-    env.git(args).string().unwrap()
+    oid(&env.git(args).string().unwrap())
 }
 
 #[test]
@@ -117,29 +139,35 @@ fn listings_trees_and_names_are_the_ones_git_gives() {
                 env.git(["rev-parse", &format!("{commit}:{path}")])
                     .string()
                     .unwrap(),
-                oid
+                oid.as_str()
             );
         }
         let tree = env.git(["rev-parse", &format!("{commit}^{{tree}}")]);
         let tree_oid = tree.string().unwrap();
-        assert_eq!(root_tree(&mut objects, &commit).unwrap().oid, tree_oid);
+        assert_eq!(
+            root_tree(&mut objects, &commit).unwrap().oid,
+            oid(&tree_oid)
+        );
 
         let tag_body =
             format!("object {commit}\ntype commit\ntag snap\ntagger a <a> 1 +0000\n\nsnapshot\n");
         let tag = env.git(["mktag"]).input(tag_body).string().unwrap();
-        assert_eq!(root_tree(&mut objects, &tag).unwrap().oid, tree_oid);
         assert_eq!(
-            list_tree(&mut objects, &tag).unwrap(),
+            root_tree(&mut objects, &oid(&tag)).unwrap().oid,
+            oid(&tree_oid)
+        );
+        assert_eq!(
+            list_tree(&mut objects, &oid(&tag)).unwrap(),
             ls_tree(&env, &commit)
         );
         assert_eq!(
-            root_tree(&mut objects, &tree_oid),
+            root_tree(&mut objects, &oid(&tree_oid)),
             Err(WalkError::NotCommit {
                 kind: ObjectKind::Tree,
             })
         );
 
-        env.git(["update-ref", "refs/beads/x", &commit])
+        env.git(["update-ref", "refs/beads/x", commit.as_str()])
             .check()
             .unwrap();
         assert_eq!(objects.name("refs/beads/x"), Ok(commit.clone()));
@@ -149,11 +177,11 @@ fn listings_trees_and_names_are_the_ones_git_gives() {
             ("blob", &b"a\n"[..])
         );
         assert_eq!(
-            objects.get(&"2".repeat(commit.len())),
+            objects.get(&"2".repeat(commit.format().hex_len())),
             Err(ReadError::Missing)
         );
         assert_eq!(objects.name("refs/beads/none"), Err(ReadError::Missing));
-        assert_eq!(objects.get(&commit).unwrap().oid, commit);
+        assert_eq!(objects.get(commit.as_str()).unwrap().oid, commit);
     }
 }
 
@@ -176,8 +204,8 @@ fn an_object_that_is_not_what_its_name_says_is_reported_as_mismatched() {
             .join(&name[..2])
             .join(&name[2..])
     };
-    std::fs::remove_file(loose(&commit)).unwrap();
-    std::fs::copy(loose(&other), loose(&commit)).unwrap();
+    std::fs::remove_file(loose(commit.as_str())).unwrap();
+    std::fs::copy(loose(&other), loose(commit.as_str())).unwrap();
     let mut objects = Objects::new(&env);
     let expected = WalkError::Mismatched {
         kind: ObjectKind::Commit,
@@ -186,7 +214,7 @@ fn an_object_that_is_not_what_its_name_says_is_reported_as_mismatched() {
     assert_eq!(list_tree(&mut objects, &commit), Err(expected.clone()));
     assert_eq!(root_tree(&mut objects, &commit), Err(expected));
     assert!(
-        !env.git(["ls-tree", "-r", "-z", &commit])
+        !env.git(["ls-tree", "-r", "-z", commit.as_str()])
             .run()
             .unwrap()
             .success()
@@ -228,12 +256,12 @@ fn a_subtree_with_another_trees_content_is_never_listed() {
                 assert_ne!(ls_tree(&env, &commit), before);
                 let mut objects = Objects::new(&env);
                 assert!(!objects.get(&tree).unwrap().matches_name());
-                assert!(objects.get(&commit).unwrap().matches_name());
+                assert!(objects.get(commit.as_str()).unwrap().matches_name());
                 assert_eq!(
                     list_tree(&mut objects, &commit),
                     Err(WalkError::Mismatched {
                         kind: ObjectKind::Tree,
-                        oid: tree,
+                        oid: oid(&tree),
                     })
                 );
             }
@@ -248,7 +276,7 @@ fn batch_answers_are_objects_or_missing_in_order() {
     let out = format!("{blob} blob 3\nabc\nHEAD:x missing\n{tree} tree 0\n\n");
     let answers = batch_answers(out.as_bytes(), 3);
     let object = |oid: &str, kind: ObjectKind, data: &[u8]| Object {
-        oid: oid.to_owned(),
+        oid: Oid::parse(oid).unwrap(),
         kind,
         data: data.to_vec(),
     };
@@ -286,7 +314,7 @@ fn peel_commit_accepts_max_tag_depth_and_rejects_one_more() {
         .unwrap();
     let expected = ls_tree(&env, &commit);
 
-    let mut current = commit;
+    let mut current = commit.to_string();
     let mut target_type = "commit";
     for depth in 1..=MAX_TAG_DEPTH {
         let body = format!(
@@ -296,18 +324,21 @@ fn peel_commit_accepts_max_tag_depth_and_rejects_one_more() {
         target_type = "tag";
     }
     let mut objects = Objects::new(&env);
-    assert_eq!(root_tree(&mut objects, &current).unwrap().oid, tree_oid);
-    assert_eq!(list_tree(&mut objects, &current).unwrap(), expected);
+    assert_eq!(
+        root_tree(&mut objects, &oid(&current)).unwrap().oid,
+        oid(&tree_oid)
+    );
+    assert_eq!(list_tree(&mut objects, &oid(&current)).unwrap(), expected);
 
     let extra_body =
         format!("object {current}\ntype tag\ntag t_over\ntagger a <a> 1 +0000\n\nover limit\n");
     let one_too_many = env.git(["mktag"]).input(extra_body).string().unwrap();
     assert_eq!(
-        root_tree(&mut objects, &one_too_many),
+        root_tree(&mut objects, &oid(&one_too_many)),
         Err(WalkError::TooManyTags)
     );
     assert_eq!(
-        list_tree(&mut objects, &one_too_many),
+        list_tree(&mut objects, &oid(&one_too_many)),
         Err(WalkError::TooManyTags)
     );
 }
@@ -323,7 +354,7 @@ fn raw_tree_byte_budget_rejects_oversized_and_padded_trees_before_reading() {
         Err(WalkError::TooLarge)
     );
     assert_eq!(
-        objects.get(&root.oid).unwrap(),
+        objects.get(root.oid.as_str()).unwrap(),
         root,
         "aborting an oversized bounded read must leave Objects usable afterwards"
     );
@@ -352,7 +383,7 @@ fn raw_tree_byte_budget_rejects_oversized_and_padded_trees_before_reading() {
 
     let child_raw = entry("100644", "leaf", BLOB);
     let child_oid = object_id(ObjectKind::Tree, &child_raw, ObjectFormat::Sha1);
-    let parent_raw = entry("40000", "dir", &child_oid);
+    let parent_raw = entry("40000", "dir", child_oid.as_str());
     let parent_oid = object_id(ObjectKind::Tree, &parent_raw, ObjectFormat::Sha1);
     let parent = Object {
         oid: parent_oid,
@@ -384,7 +415,7 @@ fn tip_peeling_enforces_object_size_limit_for_commits_and_tags() {
         .string()
         .unwrap();
     let mut objects = Objects::new(&env);
-    let commit_len = objects.get(&commit).unwrap().data.len();
+    let commit_len = objects.get(commit.as_str()).unwrap().data.len();
 
     assert_eq!(
         root_tree_with_limits(&mut objects, &commit, commit_len - 1, MAX_TREE_RAW_BYTES),
@@ -394,7 +425,7 @@ fn tip_peeling_enforces_object_size_limit_for_commits_and_tags() {
         root_tree_with_limits(&mut objects, &commit, commit_len, MAX_TREE_RAW_BYTES)
             .unwrap()
             .oid,
-        tree_oid
+        oid(&tree_oid)
     );
 
     let big_note = "x".repeat(2048);
@@ -405,19 +436,19 @@ fn tip_peeling_enforces_object_size_limit_for_commits_and_tags() {
     assert!(tag_len > commit_len);
 
     assert_eq!(
-        root_tree_with_limits(&mut objects, &tag, tag_len - 1, MAX_TREE_RAW_BYTES),
+        root_tree_with_limits(&mut objects, &oid(&tag), tag_len - 1, MAX_TREE_RAW_BYTES),
         Err(WalkError::TooLarge)
     );
     assert_eq!(
-        root_tree_with_limits(&mut objects, &tag, tag_len, MAX_TREE_RAW_BYTES)
+        root_tree_with_limits(&mut objects, &oid(&tag), tag_len, MAX_TREE_RAW_BYTES)
             .unwrap()
             .oid,
-        tree_oid
+        oid(&tree_oid)
     );
 
     let huge_header = format!("{BLOB} tree 99999999999999999999999999");
     let overflow = ObjectHeader::parse(&huge_header).unwrap();
-    assert_eq!(overflow.oid, BLOB);
+    assert_eq!(overflow.oid.as_str(), BLOB);
     assert_eq!(overflow.kind, ObjectKind::Tree);
     assert_eq!(overflow.size, None);
 }

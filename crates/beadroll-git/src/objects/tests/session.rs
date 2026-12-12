@@ -12,7 +12,7 @@ fn negative_answers_and_invalid_names_leave_the_reader_in_sync() {
     objects.start().unwrap();
     assert_eq!(objects.name("refs/beads/none"), Err(ReadError::Missing));
     assert_eq!(
-        objects.get_bounded("nope", 0),
+        objects.get_bounded(&oid(&"b".repeat(40)), 0),
         Err(WalkError::Read(ReadError::Missing))
     );
     for name in ["", "bad\rname", "bad\0name"] {
@@ -27,7 +27,8 @@ fn negative_answers_and_invalid_names_leave_the_reader_in_sync() {
     assert_eq!(objects.session.pid(), Some(pid));
     objects.stop();
     assert_reaped(pid);
-    assert_eq!(objects.name(&oid), Ok(oid.clone()));
+    let oid = Oid::parse(&oid).unwrap();
+    assert_eq!(objects.name(oid.as_str()), Ok(oid.clone()));
     let pid = objects.session.pid().unwrap();
     assert_eq!(objects.get_bounded(&oid, 6), Err(WalkError::TooLarge));
     assert_reaped(pid);

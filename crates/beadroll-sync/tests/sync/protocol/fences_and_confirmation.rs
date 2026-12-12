@@ -90,14 +90,14 @@ fn fence_wins_against_a_real_push_still_running_after_timeout() {
     let outcome = locked(&ws, || -> Result<PushOutcome, Error> {
         let mut link = Link::new(&ws, &Endpoint::at(origin).unwrap())?;
         let tip = link.fetch()?;
-        link.merge(tip.as_deref())?;
+        link.merge(tip.as_ref())?;
         let mut tx = Tx::new(&ws, &actor)?;
         claim(&mut tx, Mode::Online, &s.key)?;
         let id = tx.ownership().summary()[0].id;
         let pending = ws.dir.join("pending").join(format!("{id}.json"));
         write_attempt_file(&ws, &pending, tx.ownership().payload()?.events())?;
         Link::new(&short, &Endpoint::at(origin).unwrap())?.publish(
-            tip.as_deref(),
+            tip.as_ref(),
             "claim",
             Some(tx.ownership().payload()?),
             PublishMode::IfChanged,
@@ -118,7 +118,7 @@ fn fence_wins_against_a_real_push_still_running_after_timeout() {
         finished.exists()
     });
     s.sandbox.await_remote_settled();
-    assert_eq!(s.remote_tip(), fenced);
+    assert_eq!(s.remote_tip(), fenced.as_str());
     s.b.bead(["sync"]);
     s.a.bead(["sync"]);
     assert!(s.a.show(&s.key).get("claim").is_none());

@@ -4,7 +4,7 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
 use beadroll_core::published::JournalPath;
-use beadroll_git::WriteError;
+use beadroll_git::{Oid, WriteError};
 use beadroll_store::{FileKey, Memo, REMOTE_REF, claim_files, claim_keys, relative, segment_files};
 
 use super::Link;
@@ -20,7 +20,7 @@ impl Link<'_> {
     pub(super) fn local_blobs(
         &mut self,
         for_tree: BlobUse,
-    ) -> Result<BTreeMap<String, String>, Error> {
+    ) -> Result<BTreeMap<String, Oid>, Error> {
         let ws = self.ws;
         let segments = segment_files(ws)?;
         let attempts = claim_files(ws)?;
@@ -81,13 +81,13 @@ impl Link<'_> {
         Ok(blobs)
     }
 
-    fn hash_files(&mut self, paths: &[&Path]) -> Result<Vec<String>, Error> {
+    fn hash_files(&mut self, paths: &[&Path]) -> Result<Vec<Oid>, Error> {
         match self.helpers.hasher.hash(paths) {
             Ok(shas) => Ok(shas),
             Err(WriteError::Rejected) => paths
                 .iter()
                 .map(|path| {
-                    self.git(
+                    self.git_oid(
                         &[
                             OsStr::new("hash-object"),
                             "-w".as_ref(),
@@ -107,32 +107,32 @@ impl Link<'_> {
                 }
                 let args = ["hash-object", "-w", "--no-filters", "--stdin-paths"].map(OsStr::new);
                 let printed = self.git(&args, Some(input))?;
-                Ok(printed.split_whitespace().map(str::to_owned).collect())
+                parse_hashes(&printed, paths.len())
             }
         }
     }
 
-    pub(super) fn blob_of(&mut self, data: Vec<u8>) -> Result<String, Error> {
+    pub(super) fn blob_of(&mut self, data: Vec<u8>) -> Result<Oid, Error> {
         match self.helpers.hasher.hash_data(&data) {
             Ok(sha) => Ok(sha),
             Err(WriteError::Rejected | WriteError::BrokenSession) => {
                 let args = ["hash-object", "-w", "--stdin"].map(OsStr::new);
-                self.git(&args, Some(data))
+                self.git_oid(&args, Some(data))
             }
         }
     }
 
-    pub(super) fn make_tree(&mut self, entries: String) -> Result<String, Error> {
+    pub(super) fn make_tree(&mut self, entries: String) -> Result<Oid, Error> {
         match self.helpers.trees.make(entries.as_bytes()) {
             Ok(tree) => Ok(tree),
             Err(WriteError::Rejected) => Err(Error::GitError("invalid mktree input".into())),
             Err(WriteError::BrokenSession) => {
-                self.git(&[OsStr::new("mktree")], Some(entries.into_bytes()))
+                self.git_oid(&[OsStr::new("mktree")], Some(entries.into_bytes()))
             }
         }
     }
 
-    pub(super) fn keep_fetched(&mut self, tip: &str, mine: &str) -> Result<(), Error> {
+    pub(super) fn keep_fetched(&mut self, tip: &Oid, mine: &str) -> Result<(), Error> {
         if self
             .helpers
             .refs
@@ -149,7 +149,7 @@ impl Link<'_> {
         Ok(())
     }
 
-    pub(super) fn keep_published(&mut self, commit: &str) {
+    pub(super) fn keep_published(&mut self, commit: &Oid) {
         if self
             .helpers
             .refs
@@ -163,5 +163,46 @@ impl Link<'_> {
             REMOTE_REF.as_ref(),
             commit.as_ref(),
         ]);
+    }
+}
+
+fn parse_hashes(printed: &str, paths: usize) -> Result<Vec<Oid>, Error> {
+    let names = printed
+        .lines()
+        .map(Link::parse_oid)
+        .collect::<Result<Vec<_>, _>>()?;
+    if names.len() != paths {
+        return Err(Error::GitError(
+            "git returned the wrong number of object IDs".into(),
+        ));
+    }
+    Ok(names)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fallback_hashes_require_one_full_object_id_per_path() {
+        let first = "a".repeat(40);
+        let last = "2".repeat(40);
+        let printed = format!("{first}\n{last}\n");
+        assert_eq!(
+            parse_hashes(&printed, 2).unwrap(),
+            [Oid::parse(&first).unwrap(), Oid::parse(&last).unwrap()]
+        );
+        for (answer, count) in [
+            ("", 1),
+            (&printed, 1),
+            (&printed, 3),
+            (&format!("{first}\nHEAD"), 2),
+            (&format!("{}\n{last}", first.to_uppercase()), 2),
+        ] {
+            assert!(
+                matches!(parse_hashes(answer, count), Err(Error::GitError(_))),
+                "{answer:?}"
+            );
+        }
     }
 }

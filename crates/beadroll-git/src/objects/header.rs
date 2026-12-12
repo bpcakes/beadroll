@@ -1,4 +1,4 @@
-use super::is_object_name;
+use crate::Oid;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ObjectKind {
@@ -35,33 +35,30 @@ impl std::fmt::Display for ObjectKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ObjectHeader<'a> {
-    pub oid: &'a str,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ObjectHeader {
+    pub oid: Oid,
     pub kind: ObjectKind,
     // A valid decimal beyond u64 still exceeds every read limit.
     pub size: Option<u64>,
 }
 
-impl<'a> ObjectHeader<'a> {
-    pub fn parse(line: &'a str) -> Option<Self> {
+impl ObjectHeader {
+    pub fn parse(line: &str) -> Option<Self> {
         let (oid, rest) = line.split_once(' ')?;
         let (kind, size) = rest.split_once(' ')?;
-        if !is_object_name(oid.as_bytes())
-            || size.is_empty()
-            || !size.bytes().all(|b| b.is_ascii_digit())
-        {
+        if size.is_empty() || !size.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
         Some(Self {
-            oid,
+            oid: Oid::parse(oid)?,
             kind: ObjectKind::parse(kind)?,
             size: size.parse().ok(),
         })
     }
 
-    pub fn for_object(line: &'a str, expected: &str) -> Option<Self> {
-        Self::parse(line).filter(|header| header.oid == expected)
+    pub fn for_object(line: &str, expected: &Oid) -> Option<Self> {
+        Self::parse(line).filter(|header| &header.oid == expected)
     }
 }
 
@@ -71,8 +68,8 @@ mod tests {
 
     #[test]
     fn only_a_complete_header_for_the_expected_object_can_supply_a_size() {
-        let oid = "a".repeat(40);
-        let other = "b".repeat(40);
+        let oid = Oid::parse(&"a".repeat(40)).unwrap();
+        let other = Oid::parse(&"b".repeat(40)).unwrap();
         for kind in [
             ObjectKind::Blob,
             ObjectKind::Tree,

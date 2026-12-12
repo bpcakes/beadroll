@@ -3,7 +3,7 @@ use std::ffi::OsStr;
 use beadroll_core::text::{shell_quote, strip};
 use beadroll_git::{
     MAX_PEEL_OBJECT_BYTES, MAX_TREE_DEPTH, MAX_TREE_ENTRIES, MAX_TREE_PATH_BYTES,
-    MAX_TREE_RAW_BYTES, Object, ObjectHeader, ObjectKind, Output, TreeEntry, TreeListing,
+    MAX_TREE_RAW_BYTES, Object, ObjectHeader, ObjectKind, Oid, Output, TreeEntry, TreeListing,
     WalkError, commit_tree, list_tree_with_subtrees, local_damage, peel_commit, root_tree,
     walk_tree_with_subtrees,
 };
@@ -17,14 +17,14 @@ pub(super) enum BoundedBlob {
 }
 
 impl Link<'_> {
-    pub(super) fn fetched_tip(&mut self, mine: &str) -> Result<String, Error> {
+    pub(super) fn fetched_tip(&mut self, mine: &str) -> Result<Oid, Error> {
         match self.helpers.objects.name(mine) {
             Ok(tip) => Ok(tip),
-            Err(_) => self.git(&[OsStr::new("rev-parse"), mine.as_ref()], None),
+            Err(_) => self.git_oid(&[OsStr::new("rev-parse"), mine.as_ref()], None),
         }
     }
 
-    pub(super) fn manifest(&mut self, tip: &str) -> Result<Option<Vec<u8>>, Error> {
+    pub(super) fn manifest(&mut self, tip: &Oid) -> Result<Option<Vec<u8>>, Error> {
         let name = format!("{tip}:manifest.json");
         if let Ok(object) = self.helpers.objects.get(&name)
             && object.kind == ObjectKind::Blob
@@ -43,7 +43,7 @@ impl Link<'_> {
 
     pub(super) fn lost(
         &self,
-        tip: &str,
+        tip: &Oid,
         object: Option<&str>,
         read: &Output,
     ) -> Result<Option<String>, Error> {
@@ -69,7 +69,14 @@ impl Link<'_> {
         {
             return Ok(Some(mismatch));
         }
-        let args = ["rev-list", "--objects", "--no-walk", "--missing=print", tip].map(OsStr::new);
+        let args = [
+            "rev-list",
+            "--objects",
+            "--no-walk",
+            "--missing=print",
+            tip.as_str(),
+        ]
+        .map(OsStr::new);
         let listed = self.run(&args)?;
         if !listed.success() {
             return Ok(walk_failed(&listed));
@@ -88,13 +95,13 @@ impl Link<'_> {
         )))
     }
 
-    fn mismatched_root(&self, tip: &str) -> Result<Option<String>, Error> {
+    fn mismatched_root(&self, tip: &Oid) -> Result<Option<String>, Error> {
         self.mismatched_root_bounded(tip, MAX_TREE_RAW_BYTES)
     }
 
     pub(super) fn mismatched_root_bounded(
         &self,
-        tip: &str,
+        tip: &Oid,
         max_tree_bytes: usize,
     ) -> Result<Option<String>, Error> {
         let root = format!("{tip}:");
@@ -102,7 +109,7 @@ impl Link<'_> {
         if !name.success() {
             return Ok(None);
         }
-        let oid = name.stdout_text();
+        let oid = Self::parse_oid(&name.stdout_text())?;
         let check_args = [OsStr::new("cat-file"), OsStr::new("--batch-check")];
         let checked = self.run_input(&check_args, format!("{oid}\n").into_bytes())?;
         if !checked.success() {
@@ -146,7 +153,7 @@ impl Link<'_> {
 
     fn read_failed(
         &self,
-        tip: &str,
+        tip: &Oid,
         object: Option<&str>,
         args: &[&OsStr],
         read: &Output,
@@ -157,12 +164,12 @@ impl Link<'_> {
         })
     }
 
-    pub(super) fn listing(&mut self, tip: &str) -> Result<Vec<TreeEntry>, Error> {
+    pub(super) fn listing(&mut self, tip: &Oid) -> Result<Vec<TreeEntry>, Error> {
         let listing = self.walk_tip(tip)?;
         Ok(self.known.record_listing(tip, listing))
     }
 
-    pub(super) fn walk_tip(&mut self, tip: &str) -> Result<TreeListing, Error> {
+    pub(super) fn walk_tip(&mut self, tip: &Oid) -> Result<TreeListing, Error> {
         match list_tree_with_subtrees(&mut self.helpers.objects, tip) {
             Ok(listing) => return Ok(listing),
             Err(WalkError::Read(_) | WalkError::MalformedCommit) => {}
@@ -182,11 +189,11 @@ impl Link<'_> {
         .map_err(|error| self.walk_error(tip, error))
     }
 
-    fn fallback_root_tree(&self, tip: &str) -> Result<Object, WalkError<Error>> {
+    fn fallback_root_tree(&self, tip: &Oid) -> Result<Object, WalkError<Error>> {
         let commit = peel_commit(tip, |oid, max_bytes| {
             self.read_object_bounded(tip, oid, Some(max_bytes))
         })?;
-        let root_oid = match commit_tree(&commit.data, commit.oid.len()) {
+        let root_oid = match commit_tree(&commit.data, commit.oid.format()) {
             Some(oid) => oid,
             None => {
                 let root_spec = format!("{}:", commit.oid);
@@ -202,13 +209,13 @@ impl Link<'_> {
                             .map_err(WalkError::Read)?,
                     ));
                 }
-                root.stdout_text()
+                Self::parse_oid(&root.stdout_text()).map_err(WalkError::Read)?
             }
         };
         self.read_object_bounded(tip, &root_oid, Some(MAX_TREE_RAW_BYTES))
     }
 
-    fn walk_error(&self, tip: &str, error: WalkError<Error>) -> Error {
+    fn walk_error(&self, tip: &Oid, error: WalkError<Error>) -> Error {
         match error {
             WalkError::Read(error) => error,
             WalkError::Mismatched { kind, oid } => {
@@ -242,7 +249,7 @@ impl Link<'_> {
         }
     }
 
-    fn remote_tree_too_deep(&self, tip: &str) -> Error {
+    fn remote_tree_too_deep(&self, tip: &Oid) -> Error {
         Error::GitError(format!(
             "{} on {} at {tip} exceeds the maximum tree depth ({MAX_TREE_DEPTH})",
             self.ref_name,
@@ -250,7 +257,7 @@ impl Link<'_> {
         ))
     }
 
-    fn remote_tree_too_large(&self, tip: &str) -> Error {
+    fn remote_tree_too_large(&self, tip: &Oid) -> Error {
         Error::GitError(format!(
             "{} on {} at {tip} exceeds the maximum tree listing size ({MAX_TREE_ENTRIES} entries, \
              {MAX_TREE_PATH_BYTES} path bytes, {MAX_TREE_RAW_BYTES} raw tree bytes, or \
@@ -260,10 +267,10 @@ impl Link<'_> {
         ))
     }
 
-    fn remote_tree_damaged(&self, tip: &str, reason: &str) -> Error {
+    fn remote_tree_damaged(&self, tip: &Oid, reason: &str) -> Error {
         let (shown_ref, url) = (&self.ref_name, self.url_text());
         let quoted_ref = shell_quote(shown_ref);
-        let quoted_tip = shell_quote(tip);
+        let quoted_tip = shell_quote(tip.as_str());
         Error::RemoteDamaged(format!(
             "{shown_ref} on {url} at {tip} {reason}; retrying will not help. Inspect and preserve \
              {tip} in that repository before replacing {shown_ref} with a verified clean commit \
@@ -273,11 +280,11 @@ impl Link<'_> {
         ))
     }
 
-    fn read_object(&self, tip: &str, oid: &str) -> Result<Object, Error> {
+    fn read_object(&self, tip: &Oid, oid: &Oid) -> Result<Object, Error> {
         let kind_args = [OsStr::new("cat-file"), OsStr::new("-t"), oid.as_ref()];
         let kind_out = self.run(&kind_args)?;
         if !kind_out.success() {
-            return Err(self.read_failed(tip, Some(oid), &kind_args, &kind_out)?);
+            return Err(self.read_failed(tip, Some(oid.as_str()), &kind_args, &kind_out)?);
         }
         let kind = ObjectKind::parse(&kind_out.stdout_text()).ok_or_else(|| {
             Error::GitError(format!("git reported an unknown object kind for {oid}"))
@@ -285,7 +292,7 @@ impl Link<'_> {
         let read_args = [OsStr::new("cat-file"), kind.as_str().as_ref(), oid.as_ref()];
         let raw = self.run(&read_args)?;
         if !raw.success() {
-            return Err(self.read_failed(tip, Some(oid), &read_args, &raw)?);
+            return Err(self.read_failed(tip, Some(oid.as_str()), &read_args, &raw)?);
         }
         Ok(Object {
             oid: oid.to_owned(),
@@ -296,8 +303,8 @@ impl Link<'_> {
 
     fn read_object_bounded(
         &self,
-        tip: &str,
-        sha: &str,
+        tip: &Oid,
+        sha: &Oid,
         max_bytes: Option<usize>,
     ) -> Result<Object, WalkError<Error>> {
         let check_args = [OsStr::new("cat-file"), OsStr::new("--batch-check")];
@@ -306,7 +313,7 @@ impl Link<'_> {
             .map_err(WalkError::Read)?;
         if !checked.success() {
             return Err(WalkError::Read(
-                self.read_failed(tip, Some(sha), &check_args, &checked)
+                self.read_failed(tip, Some(sha.as_str()), &check_args, &checked)
                     .map_err(WalkError::Read)?,
             ));
         }
@@ -325,7 +332,7 @@ impl Link<'_> {
         let raw = self.run(&read_args).map_err(WalkError::Read)?;
         if !raw.success() {
             return Err(WalkError::Read(
-                self.read_failed(tip, Some(sha), &read_args, &raw)
+                self.read_failed(tip, Some(sha.as_str()), &read_args, &raw)
                     .map_err(WalkError::Read)?,
             ));
         }
@@ -336,8 +343,8 @@ impl Link<'_> {
         })
     }
 
-    fn classify_non_blob(&self, tip: &str, sha: &str, actual: &Object) -> Option<Error> {
-        if actual.oid != sha || !actual.matches_name() {
+    fn classify_non_blob(&self, tip: &Oid, sha: &Oid, actual: &Object) -> Option<Error> {
+        if &actual.oid != sha || !actual.matches_name() {
             return Some(self.damage(&format!("{} {sha} does not hash to its name", actual.kind)));
         }
         (actual.kind == ObjectKind::Tag).then(|| {
@@ -350,8 +357,8 @@ impl Link<'_> {
 
     fn wrong_kind_object(
         &self,
-        tip: &str,
-        sha: &str,
+        tip: &Oid,
+        sha: &Oid,
         expected: ObjectKind,
     ) -> Result<Option<Object>, Error> {
         let kind_out = self.run(&[OsStr::new("cat-file"), OsStr::new("-t"), sha.as_ref()])?;
@@ -363,11 +370,11 @@ impl Link<'_> {
 
     fn accept_blob_object(
         &self,
-        tip: &str,
-        sha: &str,
+        tip: &Oid,
+        sha: &Oid,
         object: Object,
     ) -> Result<Option<Vec<u8>>, Error> {
-        if object.kind == ObjectKind::Blob && object.oid == sha && object.matches_name() {
+        if object.kind == ObjectKind::Blob && &object.oid == sha && object.matches_name() {
             return Ok(Some(object.data));
         }
         if let Some(error) = self.classify_non_blob(tip, sha, &object) {
@@ -376,13 +383,13 @@ impl Link<'_> {
         Ok(None)
     }
 
-    pub(super) fn blob(&mut self, tip: &str, sha: &str) -> Result<Vec<u8>, Error> {
-        if let Ok(object) = self.helpers.objects.get(sha)
+    pub(super) fn blob(&mut self, tip: &Oid, sha: &Oid) -> Result<Vec<u8>, Error> {
+        if let Ok(object) = self.helpers.objects.get(sha.as_str())
             && let Some(data) = self.accept_blob_object(tip, sha, object)?
         {
             return Ok(data);
         }
-        let args = ["cat-file", "blob", sha].map(OsStr::new);
+        let args = ["cat-file", "blob", sha.as_str()].map(OsStr::new);
         let blob = self.run(&args)?;
         if !blob.success() {
             if !blob.killed()
@@ -391,7 +398,7 @@ impl Link<'_> {
             {
                 return Err(error);
             }
-            return Err(self.read_failed(tip, Some(sha), &args, &blob)?);
+            return Err(self.read_failed(tip, Some(sha.as_str()), &args, &blob)?);
         }
         let object = Object {
             oid: sha.to_owned(),
@@ -411,8 +418,8 @@ impl Link<'_> {
 
     pub(super) fn blob_bounded(
         &mut self,
-        tip: &str,
-        sha: &str,
+        tip: &Oid,
+        sha: &Oid,
         max_bytes: usize,
     ) -> Result<BoundedBlob, Error> {
         match self.helpers.objects.get_bounded(sha, max_bytes) {
@@ -432,21 +439,21 @@ impl Link<'_> {
                 if let Some(data) = self.accept_blob_object(tip, sha, object)? {
                     return Ok(BoundedBlob::Bytes(data));
                 }
-                let args = ["cat-file", "blob", sha].map(OsStr::new);
+                let args = ["cat-file", "blob", sha.as_str()].map(OsStr::new);
                 let blob = self.run(&args)?;
-                Err(self.read_failed(tip, Some(sha), &args, &blob)?)
+                Err(self.read_failed(tip, Some(sha.as_str()), &args, &blob)?)
             }
             Err(WalkError::TooLarge) => Ok(BoundedBlob::TooLarge),
             Err(error) => Err(self.walk_error(tip, error)),
         }
     }
 
-    pub(super) fn tip_tree(&mut self, tip: &str) -> Result<String, Error> {
+    pub(super) fn tip_tree(&mut self, tip: &Oid) -> Result<Oid, Error> {
         if let Ok(tree) = root_tree(&mut self.helpers.objects, tip) {
             return Ok(tree.oid);
         }
         let current = format!("{tip}^{{tree}}");
-        self.git(&[OsStr::new("rev-parse"), current.as_ref()], None)
+        self.git_oid(&[OsStr::new("rev-parse"), current.as_ref()], None)
     }
 }
 
