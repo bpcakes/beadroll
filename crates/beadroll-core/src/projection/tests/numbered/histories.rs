@@ -1,9 +1,10 @@
-use crate::json::{Object, Value};
+use crate::json::Value;
 use crate::replay::replay;
 use crate::state::{Rename, asked, used};
 
 use super::super::awaiting::{by_key, creating, fnv, on, rendered};
 use super::super::batches::Schedule;
+use super::super::fixture::fields;
 use super::super::{World, load};
 
 const STEMS: [&str; 3] = ["pr-n", "pr-n.3", "pr-m"];
@@ -48,20 +49,15 @@ fn act(world: &mut World, m: usize) {
         world.write(m, "create", None, creating(&made, named));
         return;
     };
-    let mut data = Object::new();
-    let op = if roll < 85 {
+    let (op, data) = if roll < 85 {
         let waited = imported(world, m, &issue);
         let key = match world.rng.pick(&waited).cloned() {
             Some(key) if world.rng.chance(80) => key,
             _ => numbered(world),
         };
-        data = by_key(&key, None);
-        "dep_remove"
+        ("dep_remove", by_key(&key, None))
     } else {
-        let mut fields = Object::new();
-        fields.insert("title".into(), Value::from(format!("t{roll}")));
-        data.insert("fields".into(), Value::from(fields));
-        "set"
+        ("set", fields(&format!("t{roll}")))
     };
     world.write(m, op, Some(issue), data);
 }
@@ -89,9 +85,9 @@ fn histories_of_numbered_keys_agree_every_way_and_with_replay_before_the_runs() 
     let mut exercised = Exercised::default();
     used::taken();
     for seed in 0..20 {
-        let (world, applied) =
-            Schedule::NUMBERED.project_batches(20_261_026 + seed, 40, act, |_, _| {});
-        exercised.applied += applied;
+        let checked = Schedule::NUMBERED.project_batches(20_261_026 + seed, 40, act, |_, _| {});
+        exercised.applied += checked.applied;
+        let world = checked.world;
         asked::taken();
         let everything: Vec<usize> = (0..world.events.len()).collect();
         let state = replay(load(&world, &everything)).unwrap();

@@ -1,4 +1,5 @@
 use super::super::batches::Schedule;
+use super::super::fixture::fields;
 use super::super::{World, load};
 use super::{by_key, creating, edges, fnv, on, rendered};
 
@@ -80,9 +81,7 @@ fn act(world: &mut World, m: usize) {
             "dep_add"
         }
         _ => {
-            let mut fields = Object::new();
-            fields.insert("title".into(), Value::from(format!("t{roll}")));
-            data.insert("fields".into(), Value::from(fields));
+            data = fields(&format!("t{roll}"));
             "set"
         }
     };
@@ -156,7 +155,7 @@ fn histories_heavy_in_imports_that_wait_agree_every_way_and_with_replay_before_t
     for seed in 0..30 {
         let mut answered = edges::START;
         const BATCHES: usize = 50;
-        let (world, applied) =
+        let checked =
             Schedule::AWAITING.project_batches(20_261_015 + seed, BATCHES, act, |n, state| {
                 let coverage = if n + 1 == BATCHES {
                     AnswerCoverage::EveryWay
@@ -165,7 +164,8 @@ fn histories_heavy_in_imports_that_wait_agree_every_way_and_with_replay_before_t
                 };
                 answered = edges::fold(answered, state, coverage);
             });
-        exercised.applied += applied;
+        exercised.applied += checked.applied;
+        let world = checked.world;
         let everything: Vec<usize> = (0..world.events.len()).collect();
         let state = replay(load(&world, &everything)).unwrap();
         exercised.asks();

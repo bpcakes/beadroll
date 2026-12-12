@@ -5,9 +5,7 @@ use super::awaiting::fnv;
 use super::batches::Schedule;
 use super::fixture::{HERE, at, base, event_id, id, journal};
 use super::shown::{FIXTURES, fixture, replayed};
-use super::{
-    TextFile, World, WriteBack, equal, load, read_back, read_in, records, same, str_of, whole,
-};
+use super::{TextFile, World, WriteBack, load, read_back, read_in, same, str_of, whole};
 use crate::id::EventId;
 use crate::journal::Journal;
 use crate::json::{Fields, Format, Object, Value, write};
@@ -349,55 +347,20 @@ const BATCHES: usize = 50;
 fn a_world_heavy_in_ownership_answers_what_it_did_replayed_extended_and_read_back() {
     let (mut digest, mut seen) = (BASIS, Seen::default());
     for seed in 0..SEEDS {
-        let mut world = World::new(20_261_017 + seed);
-        world.init();
-        let mut held: Vec<usize> = vec![0];
-        let first = project(load(&world, &held)).unwrap();
-        let mut tracks = WriteBack::EVERY.map(|back| (first.clone(), TextFile::new(), back, false));
-        for _ in 0..BATCHES {
-            let batch = Schedule::OWNED.next(&mut world, actions::act);
-            let reading_back = world.rng.chance(50);
-            held.extend(&batch);
-            let full = project(load(&world, &held)).unwrap();
-            let records = Appended::from(records(&world, &batch));
-            for (projection, file, back, read) in &mut tracks {
-                if reading_back {
-                    *projection = read_back(projection, file, *back);
-                    *read = true;
-                }
-                let about = projection.about(&records);
-                read_in(projection.state_mut(), file, Some(about.clone()));
-                let before = histories(projection.state(), &about);
-                *projection = match projection.clone().extend(records.clone()).unwrap() {
-                    Extended::Applied(extended) => {
-                        assert!(
-                            equal(&whole(&extended, file), &full),
-                            "seed {seed}, {back:?}"
-                        );
-                        let counted = *back == WriteBack::Encoded;
-                        let added = added(&before, extended.state());
-                        seen.appended += usize::from(counted && *read && added);
-                        *extended
-                    }
-                    Extended::Replay => {
-                        *read = false;
-                        full.clone()
-                    }
-                };
-            }
-        }
-        let state = replay(load(&world, &held)).unwrap();
+        let mut checked =
+            Schedule::OWNED.project_batches(20_261_017 + seed, BATCHES, actions::act, |_, _| {});
+        seen.appended += checked.appended;
+        let state = replay(load(&checked.world, &checked.held)).unwrap();
         let said = answers(&state);
-        for (projection, file, back, _) in &mut tracks {
-            let read = whole(&read_back(projection, file, *back), file);
+        checked.check_reads(|back, read| {
             alike(
                 &format!("seed {seed} read back, {back:?}"),
-                &answers(read.state()),
+                &answers(read),
                 &said,
             );
-        }
+        });
         digest = fnv(digest, said.as_bytes());
-        seen.count(&world, &state);
+        seen.count(&checked.world, &state);
     }
     assert!(seen.more_than(50), "{seen:?}");
     assert_eq!(digest, OWNED, "{digest:#x}");

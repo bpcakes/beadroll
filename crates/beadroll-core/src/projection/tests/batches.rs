@@ -1,10 +1,27 @@
-use super::super::{Appended, Extended, project};
+use super::super::{Appended, Extended, Projection, project};
 use super::{
-    TextFile, World, WriteBack, answers_alike, equal, load, read_back, read_in, records, same,
-    whole,
+    TextFile, World, WriteBack, answers_alike, equal, load, owned, read_back, read_in, records,
+    same, whole,
 };
 use crate::replay::replay;
 use crate::state::State;
+
+pub(super) struct Checked {
+    pub(super) world: World,
+    pub(super) applied: usize,
+    pub(super) appended: usize,
+    pub(super) held: Vec<usize>,
+    tracks: [(Projection, TextFile, WriteBack, bool); WriteBack::EVERY.len()],
+}
+
+impl Checked {
+    pub(super) fn check_reads(&mut self, mut check: impl FnMut(WriteBack, &State)) {
+        for (projection, file, back, _) in &mut self.tracks {
+            let read = whole(&read_back(projection, file, *back), file);
+            check(*back, read.state());
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Schedule {
@@ -86,47 +103,73 @@ impl Schedule {
         batches: usize,
         act: fn(&mut World, usize),
         mut observe: impl FnMut(usize, &State),
-    ) -> (World, usize) {
+    ) -> Checked {
         let mut world = World::new(seed);
-        world.init();
-        let mut held = vec![0];
-        let first = project(load(&world, &held)).unwrap();
-        let mut tracks = WriteBack::EVERY.map(|back| (first.clone(), TextFile::new(), back));
-        let mut applied = 0;
+        let (mut held, first) = world.start_projection();
+        let mut tracks = WriteBack::EVERY.map(|back| (first.clone(), TextFile::new(), back, false));
+        let (mut applied, mut appended) = (0, 0);
         for n in 0..batches {
             let batch = self.next(&mut world, act);
             let reading_back = world.rng.chance(50);
             held.extend(&batch);
-            let full = project(load(&world, &held)).unwrap();
-            let replayed = replay(load(&world, &held)).unwrap();
-            assert!(same(full.state(), &replayed) && answers_alike(&full, &replayed));
+            let full = world.checked_projection(&held, seed);
             observe(n, full.state());
             let records = Appended::from(records(&world, &batch));
-            tracks = tracks.map(|(mut projection, mut file, back)| {
+            tracks = tracks.map(|(mut projection, mut file, back, mut read)| {
                 if reading_back {
                     projection = read_back(&projection, &mut file, back);
+                    read = true;
                 }
                 let about = projection.about(&records);
-                read_in(projection.state_mut(), &file, Some(about));
+                read_in(projection.state_mut(), &file, Some(about.clone()));
+                let before = owned::histories(projection.state(), &about);
                 let projection = match projection.extend(records.clone()).unwrap() {
                     Extended::Applied(extended) => {
                         assert!(
                             equal(&whole(&extended, &file), &full),
                             "seed {seed}, {back:?}"
                         );
-                        applied += usize::from(back == WriteBack::Encoded);
+                        if back == WriteBack::Encoded {
+                            applied += 1;
+                            appended +=
+                                usize::from(read && owned::added(&before, extended.state()));
+                        }
                         *extended
                     }
-                    Extended::Replay => full.clone(),
+                    Extended::Replay => {
+                        read = false;
+                        full.clone()
+                    }
                 };
-                (projection, file, back)
+                (projection, file, back, read)
             });
         }
-        (world, applied)
+        Checked {
+            world,
+            applied,
+            appended,
+            held,
+            tracks,
+        }
     }
 }
 
 impl World {
+    pub(super) fn start_projection(&mut self) -> (Vec<usize>, Projection) {
+        self.init();
+        let held = vec![0];
+        let first = project(load(self, &held)).unwrap();
+        (held, first)
+    }
+
+    pub(super) fn checked_projection(&self, held: &[usize], seed: u64) -> Projection {
+        let full = project(load(self, held)).unwrap();
+        let replayed = replay(load(self, held)).unwrap();
+        assert!(same(full.state(), &replayed), "seed {seed}");
+        assert!(answers_alike(&full, &replayed), "seed {seed}");
+        full
+    }
+
     pub(super) fn next_batch(&mut self) -> Vec<usize> {
         Schedule::MIXED.next(self, Self::act)
     }
