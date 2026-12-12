@@ -5,11 +5,7 @@ pub struct Int(i128);
 
 impl Int {
     pub(crate) fn parse(text: &str) -> Option<Int> {
-        let digits = text.strip_prefix('-').unwrap_or(text);
-        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        text.parse().ok().map(Int)
+        crate::text::parse_ascii_integer(text).map(Int)
     }
 
     pub fn from_u64(value: u64) -> Int {

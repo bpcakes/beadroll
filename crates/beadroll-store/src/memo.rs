@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
-use beadroll_core::text::newlines;
+use beadroll_core::text::{is_ascii_digits, newlines, parse_ascii_integer};
 use beadroll_git::{IoError, Oid};
 
 use crate::error::Error;
@@ -301,15 +301,15 @@ fn fields_of(fields: &str) -> Option<Remembered> {
         return None;
     }
     let key = FileKey {
-        len: number(len?)?,
-        modified: number(modified?)?,
-        changed: number(changed?)?,
-        inode: number(inode?)?,
-        device: number(device?)?,
+        len: parse_ascii_integer(len?)?,
+        modified: parse_ascii_integer(modified?)?,
+        changed: parse_ascii_integer(changed?)?,
+        inode: parse_ascii_integer(inode?)?,
+        device: parse_ascii_integer(device?)?,
     };
     let lines = match lines? {
         "-" => None,
-        lines => Some(number(lines)?),
+        lines => Some(parse_ascii_integer(lines)?),
     };
     let blob = match blob? {
         "-" => None,
@@ -344,16 +344,8 @@ fn fields_are_written(fields: &str) -> bool {
 }
 
 fn number_is_written<N: std::str::FromStr>(text: &str, safe: usize) -> bool {
-    let plain = !text.is_empty() && text.len() <= safe && text.bytes().all(|b| b.is_ascii_digit());
-    plain || number::<N>(text).is_some()
-}
-
-fn number<N: std::str::FromStr>(text: &str) -> Option<N> {
-    let digits = text.strip_prefix('-').unwrap_or(text);
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    text.parse().ok()
+    let plain = text.len() <= safe && is_ascii_digits(text);
+    plain || parse_ascii_integer::<N>(text).is_some()
 }
 
 #[cfg(test)]

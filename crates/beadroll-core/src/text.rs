@@ -1,7 +1,7 @@
 mod number;
 mod printable;
 
-pub use number::{parse_float, parse_integer};
+pub use number::{is_ascii_digits, parse_ascii_integer, parse_float, parse_integer};
 
 use std::fmt::Write as _;
 
