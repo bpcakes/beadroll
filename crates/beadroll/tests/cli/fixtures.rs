@@ -1,3 +1,5 @@
+pub(crate) mod tree;
+
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;

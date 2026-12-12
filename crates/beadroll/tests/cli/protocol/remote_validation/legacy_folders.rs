@@ -10,6 +10,25 @@ use super::fixture::{
 use crate::fixtures::error_message;
 
 #[test]
+fn planting_a_second_remote_folder_preserves_the_bytes_of_the_first() {
+    let sandbox = crate::sandbox();
+    let _existing = set_up(&sandbox);
+    let tree = legacy_tree(&sandbox);
+    let names = [b"bad\nname".as_slice(), b"caf\xe9"];
+    for name in names {
+        plant_named_machine_folder(&sandbox, name, &tree);
+    }
+    let listing =
+        sandbox.origin_bytes(&["ls-tree", "-z", "--name-only", "refs/beads/journal:events"]);
+    for name in names {
+        assert!(
+            listing.split(|byte| *byte == 0).any(|entry| entry == name),
+            "{name:?} missing in {listing:?}"
+        );
+    }
+}
+
+#[test]
 fn non_replica_machine_folders_in_the_remote_tree_are_ignored_and_do_not_break_sync() {
     let sandbox = crate::sandbox();
     let existing = set_up(&sandbox);

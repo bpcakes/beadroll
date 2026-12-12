@@ -127,124 +127,9 @@ mod import_shape_errors {
 }
 
 mod foreign_folder_default_quote_path {
-    use std::ffi::OsStr;
-    use std::io::Write as _;
-    use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
-    use std::path::Path;
-    use std::process::Stdio;
-
     use beadroll_test_support::Machine;
 
-    fn git(repo: &Path, args: &[&[u8]], data: Option<&[u8]>) -> Vec<u8> {
-        let mut command = beadroll_test_support::git_command();
-        command
-            .args(args.iter().map(|arg| OsStr::from_bytes(arg)))
-            .current_dir(repo)
-            .stdin(if data.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut child = command.spawn().expect("git starts");
-        if let (Some(mut stdin), Some(data)) = (child.stdin.take(), data) {
-            stdin.write_all(data).expect("git reads its input");
-        }
-        let output = child.wait_with_output().expect("git's output");
-        assert!(
-            output.status.success(),
-            "{command:?} failed ({}): {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr)
-        );
-        output.stdout
-    }
-
-    fn strip(bytes: &[u8]) -> Vec<u8> {
-        bytes.trim_ascii().to_vec()
-    }
-
-    fn entries(listing: &[u8]) -> Vec<Vec<u8>> {
-        listing
-            .split(|byte| *byte == 0)
-            .filter(|entry| !entry.is_empty())
-            .map(<[u8]>::to_vec)
-            .collect()
-    }
-
-    fn terminated(entries: &[Vec<u8>]) -> Vec<u8> {
-        let mut bytes = Vec::new();
-        for entry in entries {
-            bytes.extend_from_slice(entry);
-            bytes.push(0);
-        }
-        bytes
-    }
-
-    fn tree_entry(sha: &[u8], name: &[u8]) -> Vec<u8> {
-        [b"040000 tree ".as_slice(), sha, b"\t".as_slice(), name].concat()
-    }
-
-    fn add_foreign_folder(bare: &Path, name: &[u8]) {
-        let reference: &[u8] = b"refs/beads/journal";
-        let tip = strip(&git(bare, &[b"rev-parse", reference], None));
-        let root = entries(&git(bare, &[b"ls-tree", b"-z", &tip], None));
-        let events_sha = root
-            .iter()
-            .find(|entry| entry.ends_with(b"\tevents"))
-            .map(|entry| {
-                let head = entry.split(|byte| *byte == b'\t').next().expect("a mode");
-                let words: Vec<&[u8]> = head.split(|byte| *byte == b' ').collect();
-                words[2].to_vec()
-            })
-            .expect("the ref's tree has events");
-        let content: &[u8] = b"";
-        let blob = strip(&git(
-            bare,
-            &[b"hash-object", b"-w", b"--stdin"],
-            Some(content),
-        ));
-        let line = [b"100644 blob ".as_slice(), &blob, b"\t000001.jsonl\0"].concat();
-        let sub = strip(&git(bare, &[b"mktree", b"-z"], Some(line.as_slice())));
-        let mut folders = entries(&git(bare, &[b"ls-tree", b"-z", &events_sha], None));
-        folders.push(tree_entry(&sub, name));
-        let listing = terminated(&folders);
-        let events = strip(&git(bare, &[b"mktree", b"-z"], Some(listing.as_slice())));
-        let mut new_root: Vec<Vec<u8>> = root
-            .into_iter()
-            .filter(|entry| !entry.ends_with(b"\tevents"))
-            .collect();
-        new_root.push(tree_entry(&events, b"events"));
-        let listing = terminated(&new_root);
-        let tree = strip(&git(bare, &[b"mktree", b"-z"], Some(listing.as_slice())));
-        let commit = strip(&git(
-            bare,
-            &[
-                b"-c",
-                b"user.name=x",
-                b"-c",
-                b"user.email=x@example.invalid",
-                b"commit-tree",
-                &tree,
-                b"-p",
-                &tip,
-                b"-m",
-                b"foreign folder",
-            ],
-            None,
-        ));
-        git(bare, &[b"update-ref", reference, &commit], None);
-    }
-
-    fn listing(dir: &Path) -> Vec<Vec<u8>> {
-        let mut names: Vec<Vec<u8>> = std::fs::read_dir(dir)
-            .expect("the events folder")
-            .map(|entry| entry.expect("an entry").file_name().into_vec())
-            .collect();
-        names.sort();
-        names
-    }
+    use crate::fixtures::tree::{folder_names, plant_named_machine_folder};
 
     #[test]
     fn non_utf8_ref_folder_does_not_crash_sync_under_default_quotepath() {
@@ -255,9 +140,12 @@ mod foreign_folder_default_quote_path {
         let config = sandbox.root().join("gitconfig-empty");
         std::fs::write(&config, "").unwrap();
         let events = machine.store().join("events");
-        let folders = listing(&events);
+        let folders = folder_names(&events);
+        assert!(!folders.is_empty());
+        let blob = sandbox.origin_blob(b"");
+        let folder = sandbox.origin_tree(&format!("100644 blob {blob}\t000001.jsonl\n"));
         for name in [b"caf\xe9".as_slice(), "line\u{2028}sep".as_bytes()] {
-            add_foreign_folder(sandbox.origin(), name);
+            plant_named_machine_folder(&sandbox, name, &folder);
             let run = machine
                 .cmd(["sync", "--json"])
                 .env("GIT_CONFIG_GLOBAL", &config)
@@ -266,7 +154,7 @@ mod foreign_folder_default_quote_path {
             let shown = String::from_utf8_lossy(name);
             assert!(!run.crashed(), "{shown}: {}", run.stderr);
             assert_eq!(run.returncode(), 0, "{shown}: {}", run.stderr);
-            assert_eq!(listing(&events), folders, "{shown}");
+            assert_eq!(folder_names(&events), folders, "{shown}");
         }
     }
 }
