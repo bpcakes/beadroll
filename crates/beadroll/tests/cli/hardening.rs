@@ -8,6 +8,21 @@ use beadroll_test_support::{
     GIT_IDENTITY, Machine, Sandbox, git, git_command, path_text, run_within,
 };
 
+fn dangling_pair(sandbox: &Sandbox) -> (Machine, Machine) {
+    let a = Machine::new(sandbox, "m1").initialized("ex");
+    let source = crate::fixtures::blocking_record("ex-a", &["ex-b"]);
+    a.bead(["import", path_text(&sandbox.records("a.jsonl", &[source]))]);
+    a.bead(["sync"]);
+    let b = Machine::new(sandbox, "m2").synced();
+    assert_eq!(crate::fixtures::edges(&b, "ex-a"), []);
+    (a, b)
+}
+
+fn import_target(sandbox: &Sandbox, machine: &Machine, deps: &[&str]) {
+    let target = crate::fixtures::blocking_record("ex-b", deps);
+    machine.bead(["import", path_text(&sandbox.records("b.jsonl", &[target]))]);
+}
+
 pub(crate) fn scratch_git_config(sandbox: &Sandbox, text: &str) -> BTreeMap<OsString, OsString> {
     let path = sandbox.root().join("global.gitconfig");
     std::fs::write(&path, text).expect("the scratch config");

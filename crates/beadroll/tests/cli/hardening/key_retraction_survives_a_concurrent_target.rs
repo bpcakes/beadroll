@@ -1,27 +1,13 @@
-use beadroll_test_support::{Json, Machine, Sandbox, converge, path_text};
-
+use super::{dangling_pair, import_target};
 use crate::fixtures::{blocking_record as record, edges};
-
-fn pair(sandbox: &Sandbox) -> (Machine, Machine) {
-    let m1 = Machine::new(sandbox, "m1").initialized("ex");
-    m1.bead([
-        "import",
-        path_text(&sandbox.records("a.jsonl", &[record("ex-a", &["ex-b"])])),
-    ]);
-    m1.bead(["sync"]);
-    let m2 = Machine::new(sandbox, "m2").synced();
-    (m1, m2)
-}
+use beadroll_test_support::{Json, converge, path_text};
 
 #[test]
 fn dep_remove_of_a_dangling_key_survives_a_concurrent_target_import() {
     let sandbox = crate::sandbox();
-    let (m1, m2) = pair(&sandbox);
+    let (m1, m2) = dangling_pair(&sandbox);
     let none: Vec<(String, String)> = Vec::new();
-    m2.bead([
-        "import",
-        path_text(&sandbox.records("b.jsonl", &[record("ex-b", &["ex-a"])])),
-    ]);
+    import_target(&sandbox, &m2, &["ex-a"]);
     m1.bead(["dep", "remove", "ex-a", "ex-b"]);
     assert_eq!(edges(&m1, "ex-a"), none);
     converge(&[&m1, &m2]);
@@ -42,11 +28,8 @@ fn dep_remove_of_a_dangling_key_survives_a_concurrent_target_import() {
 #[test]
 fn reimport_that_drops_the_dependency_survives_a_concurrent_target_import() {
     let sandbox = crate::sandbox();
-    let (m1, m2) = pair(&sandbox);
-    m2.bead([
-        "import",
-        path_text(&sandbox.records("b.jsonl", &[record("ex-b", &[])])),
-    ]);
+    let (m1, m2) = dangling_pair(&sandbox);
+    import_target(&sandbox, &m2, &[]);
     m1.bead([
         "import",
         path_text(&sandbox.records("cleared.jsonl", &[record("ex-a", &[])])),

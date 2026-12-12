@@ -8,7 +8,7 @@ use super::fixture::{
     assert_sync_error_in_both_readers, both_readers, error_message, folder_names, issue_titles,
     plant_raw_tree_entry_on, plant_segment_tag, planted_blobs_for, planted_machine_tree,
     publish_events_tree_on, publish_root_tree_on, raw_tree_entry, raw_tree_entry_literal,
-    refuse_kept_reader, seed_sync_repo_objects, set_up, sync_with_reader,
+    seed_sync_repo_objects, set_up, sync_with_reader,
 };
 
 fn assert_unsafe_tree_refused(
@@ -286,28 +286,17 @@ fn shared_subtree_dag_hits_tree_size_limit_as_git_error_on_kept_and_fallback_rea
     let root_tree = sandbox.origin_tree(&root_entries);
     let _dag_tip = publish_root_tree_on(&sandbox, "refs/beads/journal", &tip, &root_tree);
 
-    let kept = Machine::new(&sandbox, "dag-kept");
-    let run = kept.run(["sync", "--json"]);
-    assert!(!run.crashed(), "{}", run.stderr);
-    assert_eq!(code(&run), "GIT_ERROR", "{}", run.stderr);
-    assert!(
-        run.stderr.contains("maximum tree listing size"),
-        "{}",
-        run.stderr
-    );
-
-    let fallback = Machine::new(&sandbox, "dag-fallback");
-    let log = sandbox.root().join("dag-fallback.log");
-    let path = refuse_kept_reader(&sandbox, "dag", &log);
-    let run = fallback.cmd(["sync", "--json"]).env("PATH", &path).run();
-    assert!(!run.crashed(), "{}", run.stderr);
-    assert_eq!(code(&run), "GIT_ERROR", "{}", run.stderr);
-    assert!(
-        run.stderr.contains("maximum tree listing size"),
-        "{}",
-        run.stderr
-    );
-    assert!(log.exists(), "fallback reader should have been exercised");
+    both_readers(&sandbox, "dag", |suffix, path| {
+        let machine = Machine::new(&sandbox, &format!("dag-{suffix}"));
+        let run = sync_with_reader(&machine, path);
+        assert!(!run.crashed(), "{}", run.stderr);
+        assert_eq!(code(&run), "GIT_ERROR", "{}", run.stderr);
+        assert!(
+            run.stderr.contains("maximum tree listing size"),
+            "{}",
+            run.stderr
+        );
+    });
 }
 
 #[test]

@@ -7,20 +7,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use beadroll_core::json::{Format, write};
 use beadroll_test_support::events::{Event, id_at};
 use beadroll_test_support::{
-    Json, Machine, code, git, json, json_id, json_ids, json_line, parse_json, pool_map, segments,
+    GIT_IDENTITY, Json, Machine, code, git, json, json_id, json_ids, json_line, parse_json,
+    pool_map, segments,
 };
 
 use super::{column, length, sorted_codes};
 
-use beadroll_test_support::GIT_IDENTITY;
-
-fn worktree(checkout: &Path, path: &Path, branch: &str) {
-    let path = path.to_str().unwrap();
-    git(
-        ["worktree", "add", "-q", path, "-b", branch],
-        Some(checkout),
-    );
-}
+use crate::fixtures::worktree;
 
 #[test]
 fn worktrees_and_clones_share_one_tracker_and_checkouts_stay_clean() {
