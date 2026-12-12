@@ -117,7 +117,7 @@ fn check_second_on_peer(peer: &Machine) {
 
 #[track_caller]
 pub(crate) fn assert_second_claim(machine: &Machine, taken: &Run) {
-    let answer = parse_json(&taken.assert_ok().stdout).expect("a list");
+    let answer = taken.assert_json();
     assert_eq!(json_ids(&answer), ["ex-2"]);
     assert_eq!(holder(machine, "ex-1").as_deref(), Some("b-thread-0001"));
     assert_eq!(holder(machine, "ex-2").as_deref(), Some("a-thread-0001"));
@@ -183,12 +183,11 @@ fn claim_next_prints_the_claim_line_and_the_issue_as_show_does() {
 fn claim_next_json_is_the_array_claim_answers_with() {
     let sandbox = crate::sandbox();
     let a = tracker(&sandbox, &ranked_issues(3));
-    let taken = a.run(["claim", "--next", "--json"]);
-    taken.assert_ok();
+    let answer = a.run(["claim", "--next", "--json"]);
+    let taken = answer.assert_json();
     let named = a.run(["claim", "ex-1", "--json"]);
     named.assert_ok();
-    assert_eq!(taken.stdout, named.stdout);
-    let taken = parse_json(&taken.stdout).expect("a list");
+    assert_eq!(answer.stdout, named.stdout);
     assert_eq!(json_ids(&taken), ["ex-1"]);
     assert_eq!(taken[0]["status"].as_str(), Some("in_progress"));
     assert_eq!(taken[0]["claim"]["mode"].as_str(), Some("online"));

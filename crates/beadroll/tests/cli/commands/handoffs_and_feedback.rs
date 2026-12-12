@@ -429,8 +429,7 @@ fn truncated_claim_history_hint_names_runnable_show_command() {
     );
 
     let full = a.run(["show", &key, "--json"]);
-    full.assert_ok();
-    let parsed = parse_json(&full.stdout).unwrap();
+    let parsed = full.assert_json();
     assert_eq!(
         parsed[0]["claim_history"].as_array().map(<[_]>::len),
         Some(6)

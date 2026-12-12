@@ -276,8 +276,7 @@ fn init_tracked_in_a_subdirectory_joins_the_tracker_its_path_leads_to() {
         "--json",
     ];
     let run = b.cmd(init).cwd(&below).run();
-    run.assert_ok();
-    let result = parse_json(&run.stdout).expect("a result");
+    let result = run.assert_json();
     assert_eq!(result["joined"], Json::Bool(true), "{result:?}");
     assert_eq!(titles(&b), ["shared"]);
     assert_eq!(event_count(&b), event_count(&a));
@@ -441,9 +440,8 @@ fn a_file_url_clone_finds_the_tracker_its_path_has() {
     let url = format!("file://{}", path_text(&named));
     git(["clone", "-q", &url, path_text(&clone)], None);
     let info = a.cmd(["info", "--json"]).cwd(&clone).run();
-    info.assert_ok();
     assert_eq!(
-        parse_json(&info.stdout).unwrap()["workspace"].as_str(),
+        info.assert_json()["workspace"].as_str(),
         Some(workspace(&a).as_str())
     );
     let listed = a.cmd(["list", "--json"]).cwd(&clone).run();

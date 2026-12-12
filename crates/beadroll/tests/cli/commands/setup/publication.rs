@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use beadroll_test_support::{Invocation, Machine, code, git, parse_json, path_text};
+use beadroll_test_support::{Invocation, Machine, code, git, path_text};
 
 use super::{json, new_store, refs, sync_rewritten_link};
 use crate::commands::fixtures::add_coord;
@@ -151,9 +151,8 @@ fn init_json_remains_a_single_document_without_human_acknowledgments() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a");
     let run = a.run(["init", "--json"]);
-    run.assert_ok();
+    let result = run.assert_json();
     assert!(run.stderr.is_empty(), "{}", run.stderr);
-    let result = parse_json(&run.stdout).expect("one JSON document");
     assert_eq!(result["imported"].as_i64(), Some(0));
     assert!(result.get("unpublished").is_none(), "{result:?}");
     assert!(!run.stdout.contains("Published to"), "{}", run.stdout);
@@ -196,10 +195,7 @@ fn a_remote_rewritten_away_from_origin_is_not_forgotten_as_origin() {
 
 fn unpublished_count(info: Invocation<'_>) -> i64 {
     let run = info.run();
-    run.assert_ok();
-    parse_json(&run.stdout).unwrap()["unpublished"]
-        .as_i64()
-        .unwrap_or(0)
+    run.assert_json()["unpublished"].as_i64().unwrap_or(0)
 }
 
 #[test]

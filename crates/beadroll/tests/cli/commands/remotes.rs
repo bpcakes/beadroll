@@ -1,6 +1,6 @@
 use std::os::unix::fs::PermissionsExt as _;
 
-use beadroll_test_support::{Machine, git, parse_json};
+use beadroll_test_support::{Machine, git};
 
 use crate::fixtures::{meta_path, metas};
 
@@ -94,10 +94,9 @@ fn remote_url_shapes_that_are_already_safe() {
     )
     .unwrap();
     let info = named.run(["info", "--json"]);
-    info.assert_ok();
-    assert!(!info.stdout.contains("supersecret"), "{}", info.stdout);
+    let reported = super::fixtures::redacted_json(&info, &["supersecret"]);
     assert_eq!(
-        parse_json(&info.stdout).unwrap()["remote"].as_str(),
+        reported["remote"].as_str(),
         Some("https://example.invalid/private.git")
     );
 }

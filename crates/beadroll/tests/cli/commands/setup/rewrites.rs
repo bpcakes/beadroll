@@ -1,4 +1,4 @@
-use beadroll_test_support::{Json, Machine, Sandbox, code, parse_json, path_text};
+use beadroll_test_support::{Json, Machine, Sandbox, code, path_text};
 
 use super::remotes::{INIT_TRACKER, add_push_url, add_rewritten_tracker};
 use super::{
@@ -71,10 +71,9 @@ fn a_remote_git_rewrites_is_not_read_as_a_path() {
     a.git(&["config", &rewrite, "company/"]);
     a.git(&["remote", "add", "tracker", "company/tracker.git"]);
     let run = a.run(INIT_TRACKER.into_iter().chain(["--json"]));
-    run.assert_ok();
+    let result = run.assert_json();
     json(&a, &["create", "published"]);
     assert_ne!(refs(&tracker), "", "nothing reached the rewritten remote");
-    let result = parse_json(&run.stdout).expect("a result");
     assert_eq!(result.get("unpublished"), None, "{result:?}");
 }
 

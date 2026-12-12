@@ -4,9 +4,7 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 use std::process::Command;
 
-use beadroll_test_support::{
-    InputMode, Machine, Run, Sandbox, last_line, output_with_input, parse_json,
-};
+use beadroll_test_support::{InputMode, Machine, Run, Sandbox, last_line, output_with_input};
 
 fn is_space(byte: &u8) -> bool {
     b" \t\n\r\x0b\x0c".contains(byte)
@@ -97,8 +95,7 @@ fn create_on_a_branch_whose_name_is_not_utf8() {
     assert_eq!(git_bytes(abbrev, m.checkout(), None, None), b"caf\xe9");
     let proc = m.run(["create", "on a latin-1 branch", "--json"]);
     assert_did_not_crash(&proc, "create on branch caf\\xe9");
-    proc.assert_ok();
-    let created = parse_json(&proc.stdout).unwrap();
+    let created = proc.assert_json();
     let shown = m.show(created["id"].as_str().expect("the new issue's id"));
     let issue = shown.as_object().expect("an issue");
     assert!(!issue.contains_key("branch"), "{shown:?}");

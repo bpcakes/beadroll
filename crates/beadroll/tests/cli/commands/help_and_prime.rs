@@ -28,7 +28,7 @@ fn no_arguments_and_help_print_the_overview_and_exit_zero() {
         }
         assert!(!result.crashed(), "{argv:?}: {}", result.stderr);
     }
-    let overview = parse_json(&a.run(["--json"]).stdout).unwrap();
+    let overview = a.run(["--json"]).assert_json();
     assert!(overview.get("help").is_some(), "{overview:?}");
 }
 
@@ -295,8 +295,7 @@ fn prime_reports_unborn_git_branch_before_first_commit() {
         .cwd(&unborn_dir)
         .env("BEAD_HOME", &unborn_home)
         .run();
-    prime_out.assert_ok();
-    let prime = parse_json(&prime_out.stdout).unwrap();
+    let prime = prime_out.assert_json();
     assert_eq!(
         prime["current_branch"].as_str(),
         Some("feat/unborn"),

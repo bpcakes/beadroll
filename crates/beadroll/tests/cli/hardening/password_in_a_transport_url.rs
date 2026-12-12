@@ -3,7 +3,7 @@ use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use beadroll_test_support::{Json, Machine, Sandbox, parse_json};
+use beadroll_test_support::{Json, Machine, Sandbox};
 
 use crate::fixtures::{meta_path, read_json};
 
@@ -115,8 +115,7 @@ fn password_in_transport_url_is_not_stored_or_shown() {
         said.push(printed);
         stored.push(remote(&read_json(&meta_path(&machine))));
         let info = machine.run(["info", "--json"]);
-        info.assert_ok();
-        shown.push(remote(&parse_json(&info.stdout).unwrap()));
+        shown.push(remote(&info.assert_json()));
     }
     let [stored_helper, stored_plain] = &stored[..] else {
         panic!("two remotes stored")

@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use beadroll_test_support::{Json, Machine, code, executable, git, parse_json, path_text};
+use beadroll_test_support::{Json, Machine, code, executable, git, path_text};
 
 use super::{
     alias_both_ways, clone_mirror, commit_tracked_file, copy_branches, edit_tracked, init_store,
@@ -382,8 +382,7 @@ fn init_publishes_only_where_it_chose_to() {
     let hook = sandbox.origin().join("hooks").join("pre-receive");
     executable(&hook, "#!/bin/sh\necho refused >&2\nexit 1\n");
     let run = a.run(["init", "--prefix", "ex", "--remote", &own, "--json"]);
-    run.assert_ok();
-    let result = parse_json(&run.stdout).expect("a result");
+    let result = run.assert_json();
     let behind = result["unpublished"].as_i64();
     assert!(behind.is_some_and(|n| n > 0), "{result:?}");
     assert_eq!(

@@ -394,8 +394,7 @@ fn prime_warm_cache_emits_cursor_without_reading_projection_index() {
         .cmd(["prime", "--compact", "--json"])
         .failpoints("projection.read-index=exit(97)")
         .run();
-    warm.assert_ok();
-    let body = beadroll_test_support::parse_json(&warm.stdout).unwrap();
+    let body = warm.assert_json();
     assert_eq!(body["cursor"].as_str(), Some(expected_cursor.as_str()));
 }
 

@@ -77,7 +77,7 @@ fn claim_next_keeps_its_choice_when_the_remote_moved_for_another_reason() {
     let taken = contended(&sandbox, &a, rounds, |round| {
         b.bead(["create", &format!("unrelated {round}"), "-p", "4"]);
     });
-    let taken = parse_json(&taken.assert_ok().stdout).expect("a list");
+    let taken = taken.assert_json();
     assert_eq!(json_ids(&taken), ["ex-1"]);
     assert_eq!(holder(&a, "ex-2"), None);
 }

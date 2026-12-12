@@ -53,8 +53,7 @@ fn published(origin: &Path) -> bool {
 
 fn answer(machine: &Machine, args: &[&str]) -> Json {
     let run = machine.cmd(args.iter().chain(&["--json"])).run();
-    run.assert_ok();
-    beadroll_test_support::parse_json(&run.stdout).unwrap()
+    run.assert_json()
 }
 
 #[test]
@@ -144,8 +143,7 @@ fn a_worktree_is_judged_in_its_own_repository_whatever_the_callers_git_dir() {
         .env("GIT_DIR", &dot_git)
         .env("GIT_INDEX_FILE", dot_git.join("index"))
         .run();
-    said.assert_ok();
-    let said: Json = beadroll_test_support::parse_json(&said.stdout).unwrap();
+    let said: Json = said.assert_json();
     let trees = said["elsewhere"]["worktrees"]
         .as_array()
         .map(<[Json]>::to_vec);
@@ -203,8 +201,7 @@ fn branches_and_worktrees_with_tracker_changes_the_checkout_lacks_are_named() {
         ])
         .cwd(&sub)
         .run();
-    from_sub.assert_ok();
-    let said = beadroll_test_support::parse_json(&from_sub.stdout).unwrap();
+    let said = from_sub.assert_json();
     assert_eq!(
         said["elsewhere"]["refs"].as_array().map(<[Json]>::len),
         Some(1),

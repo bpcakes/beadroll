@@ -165,8 +165,7 @@ fn a_recognised_retry_against_an_empty_remote_persists_empty_published_counts() 
         .cmd(["info", "--json"])
         .env("BEAD_REMOTE", &empty_remote)
         .run();
-    info_run.assert_ok();
-    let info = parse_json(&info_run.stdout).expect("info json");
+    let info = info_run.assert_json();
     assert_eq!(
         info["unpublished"].as_i64(),
         Some(3),

@@ -24,8 +24,7 @@ fn non_utf8_input_is_a_structured_error() {
     assert!(!created.crashed(), "{}", created.stderr);
     assert_eq!(code(&created), "VALIDATION", "{}", created.stderr);
     let listed = machine.run(["list", "--all", "--limit", "0", "--json"]);
-    listed.assert_ok();
-    let titles: Vec<_> = parse_json(&listed.stdout).unwrap()["issues"]
+    let titles: Vec<_> = listed.assert_json()["issues"]
         .as_array()
         .unwrap()
         .iter()
@@ -380,8 +379,7 @@ fn reserved_dangling_extra_cannot_crash_export() {
     std::fs::write(&path, json_line(&record) + "\n").unwrap();
     a.bead(["import", path.to_str().unwrap()]);
     let exported = a.run(["export"]);
-    exported.assert_ok();
-    let exported = parse_json(&exported.stdout).unwrap();
+    let exported = exported.assert_json();
     assert_eq!(exported["_dangling_dependencies"], json!("user supplied"));
 }
 

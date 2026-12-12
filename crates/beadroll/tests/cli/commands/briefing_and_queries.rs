@@ -74,10 +74,9 @@ fn schema_describes_all_commands_and_error_codes_without_creating_state() {
         .cwd(&root)
         .env("BEAD_HOME", &state)
         .run();
-    out.assert_ok();
+    let doc = out.assert_json();
     assert!(!state.exists(), "schema must not create BEAD_HOME");
 
-    let doc = parse_json(&out.stdout).unwrap();
     assert_eq!(doc["format"].as_i64(), Some(1));
     let cmd_names: Vec<&str> = doc["commands"]
         .as_array()
@@ -112,8 +111,7 @@ fn schema_describes_all_commands_and_error_codes_without_creating_state() {
         .cwd(&root)
         .env("BEAD_HOME", &state)
         .run();
-    one.assert_ok();
-    let single = parse_json(&one.stdout).unwrap();
+    let single = one.assert_json();
     assert_eq!(single["commands"].as_array().unwrap().len(), 1);
     assert_eq!(single["commands"][0]["name"].as_str(), Some("claim"));
     let ids_arg = &single["commands"][0]["args"][0];

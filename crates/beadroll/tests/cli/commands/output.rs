@@ -99,8 +99,7 @@ fn json_keeps_bidi_text() {
     let machine = machine(&sandbox, "bidi");
     let title = "bidi-\u{202e}JSON";
     let created = machine.run(["create", title, "--json"]);
-    created.assert_ok();
-    let result = parse_json(&created.stdout).unwrap();
+    let result = created.assert_json();
     assert_eq!(result["title"].as_str(), Some(title));
 }
 

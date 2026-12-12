@@ -1,4 +1,4 @@
-use beadroll_test_support::{Json, Machine, json_ids, parse_json};
+use beadroll_test_support::{Json, Machine, json_ids};
 
 use super::super::fixtures::machine;
 
@@ -18,8 +18,7 @@ fn batch_close_reports_peer_reopened_issue_as_skipped_not_already_closed() {
 
     let (x, y) = reopened_pair();
     let json_run = a.run(["close", &x, &y, "-r", "batch", "--json"]);
-    json_run.assert_ok();
-    let rows = parse_json(&json_run.stdout).unwrap();
+    let rows = json_run.assert_json();
     let items = rows.as_array().unwrap();
     assert_eq!(items.len(), 2, "{items:?}");
     assert_eq!(items[0]["id"].as_str(), Some(x.as_str()));
@@ -154,8 +153,7 @@ fn stale_concurrent_close_by_same_actor_does_not_blame_takeover() {
         "shared-owner",
         "--json",
     ]);
-    stale_close.assert_ok();
-    let rows = parse_json(&stale_close.stdout).unwrap();
+    let rows = stale_close.assert_json();
     let superseded = rows[0]["superseded"]
         .as_str()
         .expect("second close of ended claim must be superseded");

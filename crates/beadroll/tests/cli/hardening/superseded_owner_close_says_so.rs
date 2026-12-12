@@ -1,4 +1,4 @@
-use beadroll_test_support::{Machine, git, parse_json};
+use beadroll_test_support::{Machine, git};
 
 use crate::fixtures::{last_event, plant_comment_cycle};
 
@@ -23,8 +23,7 @@ fn close_superseded_by_a_takeover_does_not_answer_closed() {
     });
     let status = shown["status"].as_str().expect("a status");
     assert_eq!((status, stale), ("in_progress", vec!["close".to_owned()]));
-    closed.assert_ok();
-    let result = parse_json(&closed.stdout).expect("close printed JSON");
+    let result = closed.assert_json();
     assert_ne!(
         result[0]["status"].as_str(),
         Some("closed"),
@@ -55,9 +54,8 @@ fn a_close_replay_ignores_is_superseded_with_nothing_published() {
     let closed = (a.cmd(["close", &key, "--json"]))
         .env("BEAD_FAILPOINTS", "clock=offset(-1d)")
         .run();
-    closed.assert_ok();
+    let result = closed.assert_json();
     assert_eq!(a.show(&key)["status"].as_str(), Some("in_progress"));
-    let result = parse_json(&closed.stdout).expect("close printed JSON");
     assert!(
         result[0]["superseded"].as_str().is_some(),
         "{}",

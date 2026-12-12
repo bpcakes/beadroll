@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use beadroll_test_support::{Machine, RestoreMode, Run, files_ending, parse_json, printed_id};
+use beadroll_test_support::{Machine, RestoreMode, Run, files_ending, json_id};
 
 fn under(m: &Machine, spec: &str, argv: &[&str]) -> Run {
     let argv = [argv, &["--json"]].concat();
@@ -98,8 +98,7 @@ fn caches_and_the_journal_memo_never_flush_their_directory() {
     let run = under(&m, spec, &["init", "--prefix", "ex"]);
     run.assert_ok();
     let created = under(&m, spec, &["create", "cached"]);
-    created.assert_ok();
-    let key = printed_id(parse_json(&created.stdout).ok());
+    let key = json_id(&created.assert_json());
     for argv in [
         vec!["comments", "add", &key, "a comment"],
         vec!["claim", &key],

@@ -91,8 +91,7 @@ fn prime_sync_and_diff_sync_distinguish_uncertain_push_from_skipped_sync() {
             .cmd([command, "--sync", "--json"])
             .failpoints("push.reply=fail-reply;backoff@always=skip")
             .run();
-        out.assert_ok();
-        let body = parse_json(&out.stdout).unwrap();
+        let body = out.assert_json();
         let note = body["sync_note"].as_str().unwrap();
         assert!(
             note.starts_with("Sync uncertain (REMOTE_UNREACHABLE):"),

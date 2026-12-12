@@ -211,8 +211,7 @@ fn an_issue_named_again_after_an_event_that_waits_is_decided_as_it_was() {
     );
     assert_eq!(waiting(), 6);
     let deletes = a.run(["delete", &deleted, &deleted, "--offline", "--json"]);
-    deletes.assert_ok();
-    let deletes = parse_json(&deletes.stdout).unwrap();
+    let deletes = deletes.assert_json();
     assert_eq!(
         deletes.as_array().map(|items| items.len()),
         Some(2),
@@ -302,8 +301,7 @@ fn an_issue_named_again_is_as_the_events_before_left_it_though_they_did_not_see_
     };
     let before = own();
     let closes = a.run(["close", &alpha, &alpha, "--offline", "--json"]);
-    closes.assert_ok();
-    let closes = parse_json(&closes.stdout).unwrap();
+    let closes = closes.assert_json();
     let unchanged: Vec<bool> = (closes.as_array().unwrap().iter())
         .map(|item| item.get("unchanged").is_some())
         .collect();

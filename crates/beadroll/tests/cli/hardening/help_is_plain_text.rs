@@ -1,7 +1,7 @@
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use beadroll_test_support::{Machine, Run, Sandbox, drain, head, parse_json, uncoloured};
+use beadroll_test_support::{Machine, Run, Sandbox, drain, head, uncoloured};
 
 use super::terminal;
 
@@ -119,8 +119,7 @@ fn forced_colour_reaches_neither_help_text_nor_json() {
     assert!(!stdout.contains('\u{1b}'), "{:?}", head(stdout, 100));
     assert!(stdout.contains("Usage: bead create"), "{stdout}");
     let as_json = run_through_pipes(command(&machine, &["--json", "help", "create"], forced));
-    as_json.assert_ok();
-    let document = parse_json(&as_json.stdout).unwrap();
+    let document = as_json.assert_json();
     let page = document["help"].as_str().expect("the help page");
     assert_eq!(
         page.matches('\u{1b}').count(),

@@ -191,15 +191,44 @@ fn parse_json_output(args: &[OsString], run: &Run) -> Option<Json> {
     if run.stdout.trim().is_empty() {
         return None;
     }
-    let document = crate::parse_json(&run.stdout).unwrap_or_else(|error| {
-        panic!("bead {} printed no JSON ({error}): {}", shown(), run.stdout)
-    });
-    Some(document)
+    Some(run.json_document(|| format!("bead {}", shown())))
+}
+
+impl Run {
+    /// Return the single document printed by a successful command.
+    #[track_caller]
+    pub fn assert_json(&self) -> Json {
+        self.assert_ok().json_document(|| "bead".to_owned())
+    }
+
+    #[track_caller]
+    fn json_document(&self, command: impl FnOnce() -> String) -> Json {
+        match crate::parse_json(&self.stdout) {
+            Ok(document) => document,
+            Err(error) => panic!("{} printed no JSON ({error}): {}", command(), self.stdout),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[should_panic(expected = "bead exited with")]
+    fn a_valid_document_does_not_make_a_failed_command_succeed() {
+        let sandbox = Sandbox::selecting("/bin/sh", None);
+        sandbox.cmd(["-c", "echo 42; exit 1"]).run().assert_json();
+    }
+
+    #[test]
+    #[should_panic(expected = "printed no JSON")]
+    fn empty_output_is_allowed_only_when_the_document_is_optional() {
+        let sandbox = Sandbox::selecting("/bin/sh", None);
+        let quiet = ["-c", "true"];
+        assert_eq!(sandbox.cmd(quiet).json(), None);
+        sandbox.cmd(quiet).run().assert_json();
+    }
 
     #[test]
     fn both_commands_put_json_before_the_first_separator_and_forward_stdin() {

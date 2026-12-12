@@ -195,8 +195,7 @@ fn diff_sync_preserves_fork_and_rename_on_uncertain_push_and_contended_retry() {
         .cmd(["diff", "--sync", "--json"])
         .failpoints("push.reply=fail-reply;backoff@always=skip")
         .run();
-    uncertain.assert_ok();
-    let body = parse_json(&uncertain.stdout).unwrap();
+    let body = uncertain.assert_json();
     let note = body["sync_note"].as_str().unwrap();
     assert!(
         note.starts_with("Sync uncertain (REMOTE_UNREACHABLE):")
@@ -226,8 +225,7 @@ fn diff_sync_preserves_fork_and_rename_on_uncertain_push_and_contended_retry() {
         },
     );
     assert!(met.is_some(), "diff --sync never reached push.before");
-    retried.assert_ok();
-    let retry_body = parse_json(&retried.stdout).unwrap();
+    let retry_body = retried.assert_json();
     replacement.check(&retry_body);
 }
 

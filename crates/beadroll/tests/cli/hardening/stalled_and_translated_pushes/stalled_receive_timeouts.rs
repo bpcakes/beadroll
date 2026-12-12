@@ -3,8 +3,7 @@ use std::time::Instant;
 
 use beadroll_core::json::{Format, write};
 use beadroll_test_support::{
-    Json, Machine, REMOTE_SETTLES, Sandbox, code, executable, json_member, parse_json,
-    shell_quoted, wait_until,
+    Json, Machine, REMOTE_SETTLES, Sandbox, code, executable, json_member, shell_quoted, wait_until,
 };
 
 fn set_up(sandbox: &Sandbox) -> (Machine, String) {
@@ -73,9 +72,8 @@ fn claim_whose_ack_is_held_by_a_slow_post_receive_is_recovered() {
         .cmd(["claim", &key, "--json"])
         .env("BEAD_NET_TIMEOUT", "1.5")
         .run();
-    claimed.assert_ok();
+    let printed = claimed.assert_json();
     assert!(gate.exists(), "the slow post-receive never ran");
-    let printed = parse_json(&claimed.stdout).unwrap();
     let claim = json_member(&printed[0], "claim");
     assert_eq!(
         json_member(claim, "generation").as_i64(),

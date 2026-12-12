@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use beadroll_test_support::{git, json_member, parse_json, run_within, shell_quoted};
+use beadroll_test_support::{git, json_member, run_within, shell_quoted};
 
 use crate::fixtures::info_in as info;
 
@@ -100,8 +100,7 @@ fn scp_origin_with_a_user_syncs_over_ssh() {
     let made = a.run(["init", "--prefix", "ex", "--offline", "--json"]);
     made.assert_ok();
     let synced = a.run(["sync", "--json"]);
-    synced.assert_ok();
-    let result = parse_json(&synced.stdout).unwrap();
+    let result = synced.assert_json();
     assert_eq!(
         json_member(&result, "pushed").as_i64(),
         Some(1),

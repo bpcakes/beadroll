@@ -1,4 +1,4 @@
-use beadroll_test_support::{Json, code, json, json_lines, parse_json};
+use beadroll_test_support::{Json, code, json, json_lines};
 
 use super::record;
 
@@ -173,15 +173,13 @@ fn init_imports_standard_input_once_for_its_prefix_and_its_records() {
         .cmd(["init", "--import", "-", "--dry-run", "--json"])
         .stdin(records.clone())
         .run();
-    planned.assert_ok();
-    let planned = parse_json(&planned.stdout).unwrap();
+    let planned = planned.assert_json();
     assert_eq!(planned["importable"], json!(true), "{planned:?}");
     let started = machine
         .cmd(["init", "--import", "-", "--json"])
         .stdin(records)
         .run();
-    started.assert_ok();
-    let started = parse_json(&started.stdout).unwrap();
+    let started = started.assert_json();
     assert_eq!(
         (started["prefix"].clone(), started["imported"].clone()),
         (json!("bd"), json!(2))

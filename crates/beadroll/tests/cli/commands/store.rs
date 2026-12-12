@@ -221,11 +221,7 @@ fn read_only_store_write_is_a_structured_error() {
     assert!(!created.crashed(), "{}", created.stderr);
     assert_eq!(code(&created), "IO", "{}", created.stderr);
     let shown = machine.run(["show", &key, "--json"]);
-    shown.assert_ok();
-    assert_eq!(
-        parse_json(&shown.stdout).unwrap()[0]["title"].as_str(),
-        Some("kept")
-    );
+    assert_eq!(shown.assert_json()[0]["title"].as_str(), Some("kept"));
     chmod("u+w", &store);
 }
 

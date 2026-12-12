@@ -6,8 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use beadroll_test_support::events::{Event, id_at};
 use beadroll_test_support::{
-    GIT_IDENTITY, Json, Machine, code, git, json, json_id, json_ids, json_line, parse_json,
-    pool_map,
+    GIT_IDENTITY, Json, Machine, code, git, json, json_id, json_ids, json_line, pool_map,
 };
 
 use super::{column, length, sorted_codes};
@@ -348,8 +347,7 @@ fn where_is_absent_outside_a_checkout_and_when_switched_off() {
         .cwd(sandbox.root())
         .env("BEAD_WORKSPACE", store)
         .run();
-    proc.assert_ok();
-    let created = json_id(&parse_json(&proc.stdout).unwrap());
+    let created = json_id(&proc.assert_json());
     assert!(a.show(&created).get("where").is_none());
     let config = json!({"workspace": store, "where": false});
     let config = json_line(&config);

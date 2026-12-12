@@ -1,4 +1,4 @@
-use beadroll_test_support::{Json, Machine, Sandbox, json, json_line, parse_json};
+use beadroll_test_support::{Json, Machine, Sandbox, json, json_line};
 
 use super::fixtures::races::during_sibling_sync;
 use super::fixtures::{clone_mirror, rust_machine};
@@ -47,8 +47,7 @@ fn offline_keeps_it_local_and_says_so_until_the_next_publish() {
     let sandbox = crate::sandbox();
     let (a, b) = set_up(&sandbox);
     let made = a.run(["create", "local", "--offline", "--json"]);
-    made.assert_ok();
-    let made = parse_json(&made.stdout).unwrap();
+    let made = made.assert_json();
     assert_eq!(made["unpublished"].as_i64(), Some(1));
     let human = a.run(["create", "also local", "--offline"]);
     assert_eq!(
@@ -77,11 +76,7 @@ fn an_unreachable_remote_never_fails_a_write() {
     let aside = sandbox.origin().with_file_name("origin.away");
     std::fs::rename(sandbox.origin(), &aside).unwrap();
     let made = a.run(["create", "while away", "--json"]);
-    made.assert_ok();
-    assert_eq!(
-        parse_json(&made.stdout).unwrap()["unpublished"].as_i64(),
-        Some(1)
-    );
+    assert_eq!(made.assert_json()["unpublished"].as_i64(), Some(1));
     let text = a.run(["create", "still away"]).stdout;
     assert!(text.contains("not yet published"), "{text}");
     std::fs::rename(&aside, sandbox.origin()).unwrap();
@@ -148,8 +143,7 @@ fn a_failed_publish_of_a_child_is_said_once_and_counted() {
     let made = (a.cmd(["create", "child", "--parent", &parent, "--json"]))
         .env(failing.0, failing.1)
         .run();
-    made.assert_ok();
-    let made = parse_json(&made.stdout).unwrap();
+    let made = made.assert_json();
     assert_eq!(made["unpublished"].as_i64(), Some(2), "{made:?}");
     let text = (a.cmd(["create", "another", "--parent", &parent]))
         .env(failing.0, failing.1)
@@ -179,8 +173,7 @@ fn a_child_whose_remote_cannot_be_chosen_says_so_in_json() {
     let tracked = json!({"remote": elsewhere});
     std::fs::write(a.checkout().join(".beadroll.json"), json_line(&tracked)).unwrap();
     let made = a.run(["create", "child", "--parent", &parent, "--json"]);
-    made.assert_ok();
-    let made = parse_json(&made.stdout).unwrap();
+    let made = made.assert_json();
     assert_eq!(
         made["unpublished"].as_str(),
         Some("recorded locally, not yet published (CONFIG)"),
@@ -224,8 +217,7 @@ fn create_with_parent_preserves_publish_warning_alongside_unpublished_count() {
         .cmd(["create", "child", "--parent", &parent, "--json"])
         .failpoints("publish.result=error(REMOTE_UNREACHABLE)")
         .run();
-    run.assert_ok();
-    let made = parse_json(&run.stdout).unwrap();
+    let made = run.assert_json();
     assert_eq!(made["unpublished"].as_i64(), Some(2), "{made:?}");
     assert_eq!(
         made["publish_warning"].as_str(),
@@ -251,8 +243,7 @@ fn update_status_closed_and_claimed_reopen_verify_post_exchange_state() {
     let superseded_run = a
         .cmd(["update", &taken, "--status", "closed", "--json"])
         .run();
-    superseded_run.assert_ok();
-    let superseded = parse_json(&superseded_run.stdout).unwrap();
+    let superseded = superseded_run.assert_json();
     assert_eq!(
         superseded[0]["status"].as_str(),
         Some("in_progress"),
@@ -304,8 +295,7 @@ fn sync_after_remote_move_adopts_workspace_and_finalizes_against_it() {
     let local_id = b.create_with("offline before move", &["--offline"]);
     b.set_origin(&moved);
     let synced_run = b.cmd(["sync", "--json"]).run();
-    synced_run.assert_ok();
-    let synced = parse_json(&synced_run.stdout).unwrap();
+    let synced = synced_run.assert_json();
     assert_eq!(synced["pushed"].as_i64(), Some(1), "{synced:?}");
     assert!(
         synced.get("unpublished").is_none(),

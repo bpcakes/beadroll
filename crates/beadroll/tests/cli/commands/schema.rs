@@ -39,9 +39,8 @@ fn schema_runs_without_writable_tmp_and_exports_typed_defaults() {
         .env("TMPDIR", &missing_tmp)
         .env("BEAD_HOME", root.join("state"))
         .run();
-    out.assert_ok();
+    let doc = out.assert_json();
 
-    let doc = parse_json(&out.stdout).unwrap();
     let args = &doc["commands"][0]["args"];
     let all_flag = json_find(args, "name", "all");
     assert_eq!(all_flag["type"].as_str(), Some("boolean"));
@@ -65,8 +64,7 @@ fn schema_runs_without_writable_tmp_and_exports_typed_defaults() {
 fn schema_unresolved_guides_retryable_hint_and_claims() {
     let sandbox = crate::sandbox();
     let out = sandbox.cmd(["schema", "--json"]).run();
-    out.assert_ok();
-    let schema = parse_json(&out.stdout).unwrap();
+    let schema = out.assert_json();
     let unresolved = json_find(&schema["error_codes"], "code", "UNRESOLVED");
     assert!(unresolved.get("retryable").is_none(), "{unresolved:?}");
     assert_eq!(

@@ -316,8 +316,7 @@ fn a_filter_value_that_is_not_utf8_matches_nothing_beside_those_that_are() {
     let listed = |status: &[u8]| {
         let args = [&b"list"[..], b"--status", status, b"--json"];
         let run = m.cmd(args.iter().map(|a| OsStr::from_bytes(a))).run();
-        run.assert_ok();
-        let said = parse_json(&run.stdout).expect("JSON");
+        let said = run.assert_json();
         json_ids(&said["issues"])
     };
     assert_eq!(listed(b"open,\xff"), [open]);

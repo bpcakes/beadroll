@@ -569,8 +569,7 @@ fn resolve_preserves_tombstone_reason_and_reports_superseded_named_close() {
     let stale = a.run([
         "resolve", &raced, "--value", "closed", "-r", "late", "--json",
     ]);
-    stale.assert_ok();
-    let body = beadroll_test_support::parse_json(&stale.stdout).unwrap();
+    let body = stale.assert_json();
     assert!(
         body["superseded"]
             .as_str()

@@ -389,10 +389,7 @@ pub(crate) fn reject_claim(
 
 pub(crate) fn resume_json(mut reader: Spawned, read: &Gate) -> Json {
     read.open();
-    let run = reader.communicate(Duration::from_secs(10));
-    run.assert_ok();
-    parse_json(&run.stdout)
-        .unwrap_or_else(|error| panic!("bead printed no JSON ({error}): {}", run.stdout))
+    reader.communicate(Duration::from_secs(10)).assert_json()
 }
 
 fn ending_in(dir: &Path, suffix: &str) -> Vec<PathBuf> {
@@ -487,7 +484,5 @@ pub(crate) fn info_in(machine: &Machine, cwd: Option<&Path>) -> Json {
     if let Some(cwd) = cwd {
         invocation = invocation.cwd(cwd);
     }
-    let run = invocation.run();
-    run.assert_ok();
-    parse_json(&run.stdout).unwrap_or_else(|error| panic!("{error}: {}", run.stdout))
+    invocation.run().assert_json()
 }

@@ -143,8 +143,7 @@ fn owner_close_with_damaged_meta_stays_off_origin() {
         &Json::from("closed")
     );
     let info = s.b.run(["info", "--json"]);
-    info.assert_ok();
-    let reported = parse_json(&info.stdout).unwrap();
+    let reported = info.assert_json();
     let remote = json_member(&reported, "remote").as_str().expect("a remote");
     assert!(remote.contains("meta.json"), "{remote}");
 }

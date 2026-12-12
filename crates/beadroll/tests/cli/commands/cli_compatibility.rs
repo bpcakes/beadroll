@@ -53,8 +53,7 @@ fn global_json_actor_positions() {
         "--color=never",
         "--json",
     ]);
-    repeated.assert_ok();
-    let info = parse_json(&repeated.stdout).unwrap();
+    let info = repeated.assert_json();
     assert_eq!(info["actor"]["name"].as_str(), Some("second"));
 
     let missing_actor = a.run(["info", "--actor", "--json"]);
@@ -62,8 +61,7 @@ fn global_json_actor_positions() {
     assert_eq!(code(&missing_actor), "USAGE");
 
     let sub_help_json = a.run(["create", "--help", "--json"]);
-    sub_help_json.assert_ok();
-    let help_via_flag = parse_json(&sub_help_json.stdout).unwrap();
+    let help_via_flag = sub_help_json.assert_json();
     let help_via_cmd = a.bead(["help", "create"]).unwrap();
     assert_eq!(help_via_flag, help_via_cmd);
 }
@@ -85,8 +83,7 @@ fn option_values_resembling_global_flags_are_not_stolen() {
         "--offline",
         "--json",
     ]);
-    offline_actor.assert_ok();
-    let made = parse_json(&offline_actor.stdout).unwrap();
+    let made = offline_actor.assert_json();
     assert_eq!(made["description"].as_str(), Some("--actor=bob"));
     assert_eq!(made["created_by"].as_str(), Some("alice"));
     assert_eq!(made["unpublished"].as_i64(), Some(1));
@@ -99,8 +96,7 @@ fn option_values_resembling_global_flags_are_not_stolen() {
         "--offline",
         "--json",
     ]);
-    offline_color.assert_ok();
-    let made_b = parse_json(&offline_color.stdout).unwrap();
+    let made_b = offline_color.assert_json();
     assert_eq!(made_b["description"].as_str(), Some("--color=always"));
     assert_eq!(made_b["unpublished"].as_i64(), Some(2));
 
@@ -136,8 +132,7 @@ fn option_values_resembling_global_flags_are_not_stolen() {
         "--offline",
         "--json",
     ]);
-    abbrev_value.assert_ok();
-    let made_d = parse_json(&abbrev_value.stdout).unwrap();
+    let made_d = abbrev_value.assert_json();
     assert_eq!(made_d["description"].as_str(), Some("--act=bob"));
     assert_eq!(made_d["created_by"].as_str(), Some("alice"));
 }
@@ -190,8 +185,7 @@ fn description_stdin_multi_id_and_filters() {
         .cmd(["update", &x, &y, "--description-file", "-", "--json"])
         .stdin("multiline\nbody\n")
         .run();
-    p.assert_ok();
-    let updated = parse_json(&p.stdout).unwrap();
+    let updated = p.assert_json();
     let descriptions: Vec<Option<&str>> = updated
         .as_array()
         .unwrap()

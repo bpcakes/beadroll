@@ -1,4 +1,4 @@
-use beadroll_test_support::{Machine, Run, Sandbox, code, json, json_line, parse_json};
+use beadroll_test_support::{Machine, Run, Sandbox, code, json, json_line};
 
 use super::fixture::{
     PLANTED_ATTEMPT_ID, assert_no_pending, first_issue, legacy_blobs, legacy_tree,
@@ -89,8 +89,7 @@ fn assert_required(sandbox: &Sandbox, run: &Run, tip: &str, path: &str, event: &
 
 fn create_unpublished(machine: &Machine, title: &str) {
     let created = machine.run(["create", title, "--json"]);
-    created.assert_ok();
-    let body = parse_json(&created.stdout).expect("create JSON");
+    let body = created.assert_json();
     assert!(
         body["unpublished"].as_i64().is_some_and(|n| n > 0),
         "{body:?}"

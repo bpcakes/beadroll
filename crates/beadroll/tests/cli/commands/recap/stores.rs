@@ -246,8 +246,7 @@ fn a_store_whose_journal_bead_cannot_inspect_is_reported_and_shows_once_it_can()
         let _restore = RestoreMode::set(&store, 0o600);
         a.run(["recap", "--advance", "--json"])
     };
-    run.assert_ok();
-    let answer = parse_json(&run.stdout).unwrap();
+    let answer = run.assert_json();
     assert_eq!(each(&answer, "title"), ["Readable"]);
     let errors: Vec<&Json> = (answer["workspaces"].as_array().unwrap().iter())
         .map(|tracker| &tracker["error"])

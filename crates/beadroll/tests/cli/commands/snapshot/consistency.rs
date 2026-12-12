@@ -1,6 +1,4 @@
-use beadroll_test_support::{
-    Gate, Json, Machine, Sandbox, beside, code, json, parse_json, printed_id,
-};
+use beadroll_test_support::{Gate, Json, Machine, Sandbox, beside, code, json, printed_id};
 
 use super::{issues, snapshot_with_pending};
 use crate::fixtures::{crash_after_push, pause_at, reject_claim, resume_json};
@@ -34,8 +32,7 @@ fn snapshot_during(sandbox: &Sandbox, machine: &Machine, point: &str, step: impl
         "snapshot never reached {point}: {}",
         run.stderr
     );
-    run.assert_ok();
-    parse_json(&run.stdout).unwrap()
+    run.assert_json()
 }
 
 #[test]
