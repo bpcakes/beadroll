@@ -265,10 +265,7 @@ impl ExactSizeIterator for RegisterIds<'_> {}
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn id(n: u64) -> EventId {
-        EventId::parse(&beadroll_test_support::events::id_at(0x0190_0000_0000, n)).unwrap()
-    }
+    use crate::testing::id;
 
     #[test]
     fn registers_preserve_first_seen_order_and_reject_duplicate_fields() {

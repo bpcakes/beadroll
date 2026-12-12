@@ -3,7 +3,8 @@ use crate::import::{plan_import, read_records};
 use crate::json::{Format, Object, Value, write};
 
 use super::super::Work;
-use super::{History, dependency, grows_linearly, key};
+use super::{History, grows_linearly, key};
+use crate::testing::{dependencies, dependency};
 
 fn export(records: usize) -> String {
     let mut text = String::new();
@@ -12,7 +13,7 @@ fn export(records: usize) -> String {
         record.insert("id".into(), Value::from(key(n)));
         record.insert("title".into(), Value::from(format!("issue {n}")));
         let to = if n + 1 == records { 0 } else { records - 1 };
-        let dep = Value::from(dependency(&key(to), "blocks"));
+        let dep = Value::from(dependency(&key(to), Some("blocks")));
         record.insert("dependencies".into(), Value::Array(vec![dep]));
         text.push_str(&write(&Value::from(record), Format::COMPACT).unwrap());
         text.push('\n');
@@ -47,9 +48,7 @@ fn re_importing_an_issue_whose_dependencies_all_wait_reads_each_key_a_bounded_nu
         history.create("ex-known", &keys, &[]);
         let mut record = Object::new();
         record.insert("id".into(), Value::from("ex-known"));
-        let listed = (keys.iter())
-            .map(|(named, kind)| Value::from(dependency(named, kind)))
-            .collect();
+        let listed = dependencies(keys.iter().map(|(key, kind)| (key.as_str(), *kind)));
         record.insert("dependencies".into(), Value::Array(listed));
         (history.state(), vec![Value::from(record)])
     };

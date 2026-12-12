@@ -1,6 +1,10 @@
 use std::collections::BTreeSet;
 
 use beadroll_core::json::{Format, Object, Value, write};
+use beadroll_test_support::events::Event;
+pub(crate) use beadroll_test_support::events::id_at as stamped;
+use beadroll_test_support::json;
+use beadroll_test_support::values::Draws;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Shape {
@@ -57,22 +61,15 @@ pub(crate) fn segments(journal: &[u8], rotate: usize) -> Vec<&[u8]> {
 
 pub(crate) fn history(count: usize, shape: Shape) -> Vec<Files> {
     let mut writer = Writer::new();
+    if count > 0 {
+        writer.append(0, "init", None, init());
+    }
     match shape {
-        Shape::Plain => plain(&mut writer, count, Shape::Plain),
+        Shape::Plain | Shape::Text => plain(&mut writer, count, shape),
         Shape::Ownership => ownership(&mut writer, count),
         Shape::Churn => churn(&mut writer, count),
-        Shape::Text => plain(&mut writer, count, Shape::Text),
     }
     writer.files
-}
-
-pub(crate) fn stamped(millis: u64, n: u64) -> String {
-    format!(
-        "{:08x}-{:04x}-7000-8000-{:012x}",
-        millis >> 16,
-        millis & 0xffff,
-        n
-    )
 }
 
 pub(crate) fn id(n: u64) -> String {
@@ -87,20 +84,20 @@ pub(crate) fn event(
     issue: &str,
     data: Value,
 ) -> Value {
-    let mut actor = Object::new();
-    actor.insert("agent".into(), Value::from("timing"));
-    actor.insert("thread".into(), Value::from(machine));
-    let mut members = Object::new();
-    members.insert("v".into(), Value::from(1));
-    members.insert("id".into(), Value::from(id));
-    members.insert("replica".into(), Value::from(machine));
-    let deps = deps.into_iter().map(Value::from).collect();
-    members.insert("deps".into(), Value::Array(deps));
-    members.insert("actor".into(), Value::from(actor));
-    members.insert("op".into(), Value::from(op));
-    members.insert("issue".into(), Value::from(issue));
-    members.insert("data".into(), data);
-    Value::from(members)
+    record(&id, machine, deps, op, issue, data)
+        .actor(json!({"agent": "timing", "thread": machine}))
+        .json()
+}
+
+fn record(id: &str, machine: &str, deps: Vec<String>, op: &str, issue: &str, data: Value) -> Event {
+    Event::new(id, op)
+        .replica(machine)
+        .with(
+            "deps",
+            Value::Array(deps.into_iter().map(Value::from).collect()),
+        )
+        .issue(issue)
+        .data(data)
 }
 
 pub(crate) fn event_id(n: usize) -> String {
@@ -108,7 +105,7 @@ pub(crate) fn event_id(n: usize) -> String {
 }
 
 struct Writer {
-    seed: u64,
+    draws: Draws,
     files: Vec<Files>,
     heads: Vec<Vec<String>>,
     written: usize,
@@ -124,23 +121,24 @@ impl Writer {
             })
             .collect();
         Writer {
-            seed: 0x5EED,
+            draws: Draws::new(0x5EED),
             heads: vec![Vec::new(); files.len()],
             files,
             written: 0,
         }
     }
 
-    fn next(&mut self, n: usize) -> usize {
-        self.seed = self
-            .seed
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        usize::try_from((self.seed >> 33) % u64::try_from(n.max(1)).unwrap_or(1)).unwrap_or(0)
-    }
-
     fn id(&self) -> String {
         event_id(self.written)
+    }
+
+    fn next_machine(&mut self) -> usize {
+        let m = self.draws.below(self.files.len());
+        if self.draws.below(10) == 0 {
+            let other = self.draws.below(self.files.len());
+            self.sync(m, other);
+        }
+        m
     }
 
     fn sync(&mut self, m: usize, other: usize) {
@@ -158,25 +156,10 @@ impl Writer {
     }
 
     fn event(&mut self, m: usize, id: &str, op: &str, issue: &str, data: Value) -> Vec<u8> {
-        let deps: Vec<Value> = self.heads[m]
-            .iter()
-            .map(|d| Value::from(d.as_str()))
-            .collect();
-        let actor = obj(&[
-            ("agent", "claude".into()),
-            ("thread", format!("t{m}").into()),
-        ]);
-        let event = obj(&[
-            ("v", Value::from(1)),
-            ("id", id.into()),
-            ("replica", self.files[m].replica.clone().into()),
-            ("deps", Value::Array(deps)),
-            ("actor", actor),
-            ("op", op.into()),
-            ("issue", issue.into()),
-            ("data", data),
-        ]);
-        self.heads[m] = vec![id.to_owned()];
+        let deps = std::mem::replace(&mut self.heads[m], vec![id.to_owned()]);
+        let event = record(id, &self.files[m].replica, deps, op, issue, data)
+            .actor(json!({"agent": "claude", "thread": (format!("t{m}"))}))
+            .json();
         self.written += 1;
         let mut line = write(&event, Format::COMPACT)
             .unwrap_or_default()
@@ -208,17 +191,9 @@ impl Writer {
 fn plain(w: &mut Writer, count: usize, texts: Shape) {
     let mut issues: Vec<String> = Vec::new();
     let mut claims: Vec<(String, String)> = Vec::new();
-    for n in 0..count {
-        let m = if n == 0 { 0 } else { w.next(6) };
-        if n > 0 && w.next(10) == 0 {
-            let other = w.next(6);
-            w.sync(m, other);
-        }
-        if n == 0 {
-            w.append(m, "init", None, init());
-            continue;
-        }
-        if issues.is_empty() || w.next(10) == 0 {
+    for n in 1..count {
+        let m = w.next_machine();
+        if issues.is_empty() || w.draws.below(10) == 0 {
             let mut data = create(n);
             if texts == Shape::Text {
                 let description = prose(w, 1200);
@@ -227,10 +202,10 @@ fn plain(w: &mut Writer, count: usize, texts: Shape) {
             issues.push(w.append(m, "create", None, data));
             continue;
         }
-        let issue = issues[w.next(issues.len())].clone();
-        let (op, data) = match w.next(10) {
+        let issue = issues[w.draws.below(issues.len())].clone();
+        let (op, data) = match w.draws.below(10) {
             0..=2 if texts == Shape::Text => {
-                let field = if w.next(2) == 0 {
+                let field = if w.draws.below(2) == 0 {
                     "description"
                 } else {
                     "notes"
@@ -247,7 +222,7 @@ fn plain(w: &mut Writer, count: usize, texts: Shape) {
                 obj(&[("labels", Value::Array(vec!["p1".into()]))]),
             ),
             6 => {
-                let to = issues[w.next(issues.len())].clone();
+                let to = issues[w.draws.below(issues.len())].clone();
                 (
                     "dep_add",
                     obj(&[("to", to.into()), ("type", "blocks".into())]),
@@ -269,23 +244,15 @@ fn plain(w: &mut Writer, count: usize, texts: Shape) {
 
 fn churn(w: &mut Writer, count: usize) {
     let mut issues: Vec<String> = Vec::new();
-    for n in 0..count {
-        let m = if n == 0 { 0 } else { w.next(6) };
-        if n > 0 && w.next(10) == 0 {
-            let other = w.next(6);
-            w.sync(m, other);
-        }
-        if n == 0 {
-            w.append(m, "init", None, init());
-            continue;
-        }
+    for n in 1..count {
+        let m = w.next_machine();
         if issues.len() < CHURN_ISSUES {
             issues.push(w.append(m, "create", None, create(n)));
             continue;
         }
-        let issue = issues[w.next(issues.len())].clone();
+        let issue = issues[w.draws.below(issues.len())].clone();
         let label = || obj(&[("labels", Value::Array(vec!["p1".into()]))]);
-        let (op, data) = match w.next(3) {
+        let (op, data) = match w.draws.below(3) {
             0 => ("set", edit(n)),
             1 => ("label_add", label()),
             _ => ("label_remove", label()),
@@ -303,22 +270,18 @@ fn ownership(w: &mut Writer, count: usize) {
     let mut issues: Vec<(String, i64, Option<Held>)> = Vec::new();
     while w.written < count {
         let n = w.written;
-        if n == 0 {
-            w.append(0, "init", None, init());
-            continue;
-        }
-        let m = w.next(6);
-        if w.next(10) == 0 {
-            let other = w.next(6);
-            w.sync(m, other);
-        }
-        if issues.is_empty() || w.next(100) < 8 {
+        let m = w.next_machine();
+        if issues.is_empty() || w.draws.below(100) < 8 {
             let uid = w.append(m, "create", None, create(n));
             issues.push((uid, 0, None));
             continue;
         }
-        let at = w.next(issues.len());
-        let (roll, offline, with_edit) = (w.next(100), w.next(10) == 0, w.next(4) == 0);
+        let at = w.draws.below(issues.len());
+        let (roll, offline, with_edit) = (
+            w.draws.below(100),
+            w.draws.below(10) == 0,
+            w.draws.below(4) == 0,
+        );
         let Some((uid, generation, held)) = issues.get_mut(at) else {
             continue;
         };
@@ -403,13 +366,17 @@ fn prose(w: &mut Writer, at_least: usize) -> String {
         "so", "that", "each", "machine", "agrees", "on", "what", "an", "issue", "says", "when",
         "work", "merges", "after", "days", "offline", "with", "tests", "that", "pin", "it",
     ];
-    let target = at_least + w.next(at_least + 1);
+    prose_from(&mut w.draws, at_least, &WORDS)
+}
+
+pub(super) fn prose_from(draws: &mut Draws, at_least: usize, words: &[&str]) -> String {
+    let target = at_least + draws.below(at_least + 1);
     let mut text = String::with_capacity(target + 16);
     while text.len() < target {
         if !text.is_empty() {
-            text.push(if w.next(12) == 0 { '\n' } else { ' ' });
+            text.push(if draws.below(12) == 0 { '\n' } else { ' ' });
         }
-        text.push_str(WORDS[w.next(WORDS.len())]);
+        text.push_str(words[draws.below(words.len())]);
     }
     text
 }

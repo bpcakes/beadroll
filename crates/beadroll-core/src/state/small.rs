@@ -264,10 +264,7 @@ impl<'a> IntoIterator for &'a IdSet {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn id(n: u64) -> EventId {
-        EventId::parse(&beadroll_test_support::events::id_at(0x0190_0000_0000, n)).unwrap()
-    }
+    use crate::testing::id;
 
     #[test]
     fn a_vec_map_keeps_the_order_keys_were_first_made_in() {

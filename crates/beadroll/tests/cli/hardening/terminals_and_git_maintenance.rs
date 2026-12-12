@@ -3,6 +3,7 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::process::Command;
 
+use beadroll_test_support::values::Draws;
 use beadroll_test_support::{Machine, json, parse_json};
 
 mod hangup_of_the_controlling_terminal;
@@ -70,23 +71,6 @@ fn converge_and_compare(machines: &[&Machine], remote: &Path) -> BTreeMap<String
     claims
 }
 
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> f64 {
-        self.0 = self
-            .0
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        (self.0 >> 11) as f64 / (1u64 << 53) as f64
-    }
-
-    fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
-        let index = (self.next() * items.len() as f64) as usize;
-        &items[index.min(items.len() - 1)]
-    }
-}
-
 fn tail(text: &str, count: usize) -> String {
     let chars: Vec<char> = text.chars().collect();
     chars[chars.len().saturating_sub(count)..].iter().collect()
@@ -104,12 +88,12 @@ fn mixed_ops(
     seed: u64,
     mut after_remote_op: Option<&mut dyn FnMut()>,
 ) -> Outcome {
-    let mut rng = Rng(seed);
+    let mut rng = Draws::new(seed);
     let (mut owner, mut unexpected) = (BTreeMap::new(), Vec::new());
     for step in 0..steps {
         let machine = *rng.pick(machines);
         let key = rng.pick(keys).clone();
-        let roll = rng.next();
+        let roll = rng.unit();
         let (op, args) = if roll < 0.3 {
             ("sync", vec!["sync".to_owned()])
         } else if roll < 0.55 {
