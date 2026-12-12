@@ -47,6 +47,31 @@ impl Builder {
         })
     }
 
+    pub(super) fn tasks<const N: usize>(&mut self, keys: [&str; N], priority: i64) -> [String; N] {
+        keys.map(|key| self.create(key, "task", priority))
+    }
+
+    pub(super) fn diamond_ladder(
+        &mut self,
+        prefix: &str,
+        kind: &str,
+        layers: usize,
+    ) -> [String; 2] {
+        let mut nodes: Vec<_> = (0..layers)
+            .map(|layer| {
+                ["l", "r"].map(|side| self.create(&format!("{prefix}{side}{layer:02}"), kind, 1))
+            })
+            .collect();
+        for pair in nodes.windows(2) {
+            for parent in &pair[0] {
+                for child in &pair[1] {
+                    self.parent(child, parent);
+                }
+            }
+        }
+        nodes.pop().expect("a final layer")
+    }
+
     fn link(&mut self, op: &str, from: &str, to: &str, kind: &str) {
         self.push(op, |event| {
             event.issue(from).data(json!({"to": to, "type": kind}))

@@ -1,10 +1,21 @@
 use super::*;
+use crate::query::{EpicProgress, Readiness};
+
+fn check_progress(st: &State, readiness: &Readiness<'_>, epic: &EpicProgress) {
+    let direct = st.epic_progress_for(&[epic.uid], readiness);
+    assert_eq!(direct.as_slice(), std::slice::from_ref(epic), "{}", epic.id);
+    assert_eq!(
+        direct[0].ready_to_close(),
+        epic.ready_to_close(),
+        "{}",
+        epic.id
+    );
+}
 
 #[test]
 fn striped_reach_handles_source_only_fan_in_roots_accurately() {
     let mut b = Builder::new("ex");
-    let target_a = b.create("ex-ta", "task", 1);
-    let target_b = b.create("ex-tb", "task", 1);
+    let [target_a, target_b] = b.tasks(["ex-ta", "ex-tb"], 1);
     let downstream = b.create("ex-down", "task", 0);
     b.blocks(&downstream, &target_a);
     b.blocks(&downstream, &target_b);
@@ -43,8 +54,7 @@ fn cyclic_open_epics_share_scc_progress_and_batched_closed_epics_match_direct() 
     let e0 = b.create("ex-ce0", "epic", 1);
     let e1 = b.create("ex-ce1", "epic", 1);
     let e2 = b.create("ex-ce2", "epic", 1);
-    let leaf_done = b.create("ex-ld", "task", 2);
-    let leaf_open = b.create("ex-lo", "task", 2);
+    let [leaf_done, leaf_open] = b.tasks(["ex-ld", "ex-lo"], 2);
     b.parent(&e1, &e0);
     b.parent(&e2, &e1);
     b.parent(&e0, &e2);
@@ -55,8 +65,7 @@ fn cyclic_open_epics_share_scc_progress_and_batched_closed_epics_match_direct() 
     let c0 = b.create("ex-cl0", "epic", 1);
     let c1 = b.create("ex-cl1", "epic", 1);
     let c2 = b.create("ex-cl2", "epic", 1);
-    let open_leaf = b.create("ex-col", "task", 2);
-    let done_leaf = b.create("ex-cdl", "task", 2);
+    let [open_leaf, done_leaf] = b.tasks(["ex-col", "ex-cdl"], 2);
     b.parent(&c1, &c0);
     b.parent(&c2, &c1);
     b.parent(&open_leaf, &c2);
@@ -76,16 +85,7 @@ fn cyclic_open_epics_share_scc_progress_and_batched_closed_epics_match_direct() 
             .iter()
             .find(|epic| epic.uid == uid)
             .expect("cyclic open epic present");
-        let direct = st
-            .epic_progress_for(&[uid], &readiness)
-            .into_iter()
-            .next()
-            .unwrap();
-        assert_eq!(
-            (batched.done, batched.total, batched.ready, batched.held),
-            (direct.done, direct.total, direct.ready, direct.held),
-            "cyclic epic mismatch for {key}"
-        );
+        check_progress(&st, &readiness, batched);
     }
 
     let closed_uids: Vec<EventId> = ["ex-cl0", "ex-cl1", "ex-cl2"]
@@ -95,31 +95,7 @@ fn cyclic_open_epics_share_scc_progress_and_batched_closed_epics_match_direct() 
     let batched_closed = st.epic_progress_for(&closed_uids, &readiness);
     assert_eq!(batched_closed.len(), 3);
     for prog in batched_closed {
-        let direct = st
-            .epic_progress_for(&[prog.uid], &readiness)
-            .into_iter()
-            .next()
-            .unwrap();
-        assert_eq!(
-            (
-                prog.done,
-                prog.total,
-                prog.ready,
-                prog.held,
-                prog.closed,
-                prog.ready_to_close(),
-            ),
-            (
-                direct.done,
-                direct.total,
-                direct.ready,
-                direct.held,
-                direct.closed,
-                direct.ready_to_close(),
-            ),
-            "closed epic batch mismatch for {}",
-            prog.id
-        );
+        check_progress(&st, &readiness, &prog);
     }
 }
 
@@ -156,29 +132,7 @@ fn diamond_chain_epics_with_chords_match_direct_epic_progress() {
     let lev = st.leverage_with(&readiness);
     assert_eq!(lev.epics().len(), 9);
     for epic in lev.epics() {
-        let direct = st
-            .epic_progress_for(&[epic.uid], &readiness)
-            .into_iter()
-            .next()
-            .unwrap();
-        assert_eq!(
-            (
-                epic.done,
-                epic.total,
-                epic.ready,
-                epic.held,
-                epic.ready_to_close(),
-            ),
-            (
-                direct.done,
-                direct.total,
-                direct.ready,
-                direct.held,
-                direct.ready_to_close(),
-            ),
-            "diamond-chain epic progress mismatch for {}",
-            epic.id
-        );
+        check_progress(&st, &readiness, epic);
     }
 }
 
@@ -186,23 +140,10 @@ fn diamond_chain_epics_with_chords_match_direct_epic_progress() {
 fn two_wide_diamond_ladder_epics_match_direct_epic_progress() {
     let mut b = Builder::new("ex");
     let layers = 20usize;
-    let mut pairs = Vec::new();
-    for layer in 0..layers {
-        let l = b.create(&format!("ex-wl{layer:02}"), "epic", 1);
-        let r = b.create(&format!("ex-wr{layer:02}"), "epic", 1);
-        pairs.push((l, r));
-    }
-    for layer in 0..(layers - 1) {
-        let (l, r) = &pairs[layer];
-        let (nl, nr) = &pairs[layer + 1];
-        b.parent(nl, l);
-        b.parent(nr, l);
-        b.parent(nl, r);
-        b.parent(nr, r);
-    }
+    let [left, right] = b.diamond_ladder("ex-w", "epic", layers);
     let leaf = b.create("ex-wleaf", "task", 2);
-    b.parent(&leaf, &pairs[layers - 1].0);
-    b.parent(&leaf, &pairs[layers - 1].1);
+    b.parent(&leaf, &left);
+    b.parent(&leaf, &right);
     b.close(&leaf);
 
     let st = b.build();
@@ -210,11 +151,6 @@ fn two_wide_diamond_ladder_epics_match_direct_epic_progress() {
     let epics = st.epic_progress(&readiness, None);
     assert_eq!(epics.len(), layers * 2);
     for epic in &epics {
-        let direct = st
-            .epic_progress_for(&[epic.uid], &readiness)
-            .into_iter()
-            .next()
-            .unwrap();
-        assert_eq!(epic, &direct, "two-wide ladder mismatch for {}", epic.id);
+        check_progress(&st, &readiness, epic);
     }
 }
