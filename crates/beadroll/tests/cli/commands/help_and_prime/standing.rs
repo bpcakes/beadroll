@@ -1,16 +1,12 @@
 mod merged;
 
-use beadroll_test_support::{Json, Machine, Run, Sandbox, git, json_id};
+use beadroll_test_support::{Json, Machine, Run, git, json_id};
+
+use crate::commands::fixtures::machine;
 
 const HELD: &str = "Held by other threads of codex on this machine: ";
 
 const MERGED: &str = "Merged into the default branch, not closed: ";
-
-fn machine(sandbox: &Sandbox, name: &str) -> Machine {
-    let machine = Machine::new(sandbox, name);
-    machine.bead(["init", "--prefix", "ex"]);
-    machine
-}
 
 fn g(machine: &Machine, args: &[&str]) -> String {
     let identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];

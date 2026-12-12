@@ -1,45 +1,7 @@
+use beadroll_test_support::{Machine, alongside, code, git_command};
 use std::process::Stdio;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-
-use beadroll_test_support::{Machine, code};
 
 use super::converge_and_compare;
-
-struct Prune {
-    stop: Arc<AtomicBool>,
-    worker: Option<std::thread::JoinHandle<()>>,
-}
-
-impl Prune {
-    fn start(sync_git: &std::path::Path) -> Prune {
-        let stop = Arc::new(AtomicBool::new(false));
-        let (looping, sync_git) = (Arc::clone(&stop), sync_git.to_owned());
-        let worker = std::thread::spawn(move || {
-            while !looping.load(Ordering::SeqCst) {
-                let _ = beadroll_test_support::git_command()
-                    .arg("--git-dir")
-                    .arg(&sync_git)
-                    .args(["gc", "--prune=now", "--quiet"])
-                    .stdin(Stdio::null())
-                    .output();
-            }
-        });
-        Prune {
-            stop,
-            worker: Some(worker),
-        }
-    }
-}
-
-impl Drop for Prune {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
-    }
-}
 
 #[test]
 fn prune_now_on_the_private_sync_repo_during_syncs_is_transient() {
@@ -52,16 +14,27 @@ fn prune_now_on_the_private_sync_repo_during_syncs_is_transient() {
     let sync_git = a.store().join("sync.git");
     assert!(sync_git.is_dir(), "{}", sync_git.display());
     let mut codes = Vec::new();
-    {
-        let _prune = Prune::start(&sync_git);
-        for i in 0..30 {
-            a.bead(["create", &format!("t{i}")]);
-            let run = a.run(["sync", "--json"]);
-            if run.returncode() != 0 {
-                codes.push(code(&run));
+    alongside(
+        || {
+            for i in 0..30 {
+                a.bead(["create", &format!("t{i}")]);
+                let run = a.run(["sync", "--json"]);
+                if run.returncode() != 0 {
+                    codes.push(code(&run));
+                }
             }
-        }
-    }
+        },
+        |done| {
+            while !done() {
+                let _ = git_command()
+                    .arg("--git-dir")
+                    .arg(&sync_git)
+                    .args(["gc", "--prune=now", "--quiet"])
+                    .stdin(Stdio::null())
+                    .output();
+            }
+        },
+    );
     let transient = ["GIT_ERROR", "REMOTE_UNREACHABLE", "SYNC_REPO_DAMAGED"];
     assert!(
         codes.iter().all(|code| transient.contains(&code.as_str())),

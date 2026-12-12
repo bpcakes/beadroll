@@ -3,8 +3,8 @@ use std::process::Stdio;
 
 use beadroll_git::normalize_remote;
 use beadroll_test_support::{
-    Json, Machine, Run, Sandbox, code, git, json, json_line, json_member, parse_json, path_text,
-    printed_id,
+    Json, Machine, Run, Sandbox, code, git, head, json, json_line, json_member, parse_json,
+    path_text, printed_id,
 };
 use sha2::{Digest as _, Sha256};
 
@@ -42,10 +42,6 @@ fn sha256_hex(data: &[u8]) -> String {
 fn outcome(run: &Run) -> (i32, Option<String>) {
     let status = run.returncode();
     (status, (status != 0).then(|| code(run)))
-}
-
-fn head(text: &str, count: usize) -> String {
-    text.chars().take(count).collect()
 }
 
 #[test]

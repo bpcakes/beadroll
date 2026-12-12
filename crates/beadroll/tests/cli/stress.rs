@@ -1,10 +1,8 @@
 pub(crate) use seeded_random::Rng;
 
 use std::collections::BTreeSet;
-use std::ffi::OsStr;
 use std::path::Path;
 
-use crate::commands::fixtures::machine_settings;
 use beadroll_core::json::{Format, write};
 use beadroll_core::replay::replay;
 use beadroll_core::state::State;
@@ -73,18 +71,7 @@ pub(crate) fn joined<R>(thread: std::thread::ScopedJoinHandle<'_, R>) -> R {
 }
 
 fn workspace(machine: &Machine) -> Workspace {
-    let settings = machine_settings(machine);
-    let store = machine.store();
-    let wid = store.file_name().and_then(OsStr::to_str);
-    let wid = wid.unwrap_or_else(|| panic!("{} names no workspace", store.display()));
-    Workspace::new(
-        settings,
-        wid,
-        None,
-        None,
-        beadroll_store::Configuration::default(),
-    )
-    .expect("the workspace")
+    beadroll_test_support::store::without_origin(machine, beadroll_store::Configuration::default())
 }
 
 pub(crate) fn replayed(machine: &Machine) -> State {

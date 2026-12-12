@@ -1,16 +1,11 @@
 use beadroll_core::json::{Format, Style, write};
-use beadroll_test_support::{Json, Machine, code, parse_json, segments_in};
+use beadroll_test_support::{Json, Machine, code, parse_json, segments_in, tail};
 
 const COMPACT_ASCII: Format = Format {
     style: Style::Compact,
     ascii: true,
     sorted: false,
 };
-
-fn tail(text: &str, count: usize) -> String {
-    let skip = text.chars().count().saturating_sub(count);
-    text.chars().skip(skip).collect()
-}
 
 fn forked(event: &mut Json) {
     let Json::Object(members) = event else {
