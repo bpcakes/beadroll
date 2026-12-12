@@ -1,11 +1,9 @@
 use beadroll_store::{Endpoint, write_attempt_file};
 use beadroll_sync::{Error, Link, Mode, PublishMode, PushOutcome, Tx, locked, synchronise};
-use beadroll_test_support::{
-    Json, Machine, PublishedPair, REMOTE_SETTLES, executable, shell_quoted, wait_until,
-};
+use beadroll_test_support::{Json, Machine, PublishedPair, REMOTE_SETTLES, wait_until};
 
 use crate::support::{
-    Gate, Open, actor, alongside, claim, claiming_update, comments, pending_ids, release_command,
+    Gate, actor, alongside, claim, claiming_update, comments, pending_ids, release_command,
     sandbox, workspace,
 };
 
@@ -16,22 +14,7 @@ fn setup() -> PublishedPair {
 #[test]
 fn fence_wins_against_a_real_push_still_running_after_timeout() {
     let s = setup();
-    let root = s.sandbox.root();
-    let (gate, first, finished) = (
-        root.join("release-first-hook"),
-        root.join("first-hook"),
-        root.join("hook-finished"),
-    );
-    let hook = s.sandbox.origin().join("hooks").join("pre-receive");
-    let script = format!(
-        "#!/bin/sh\nif mkdir {} 2>/dev/null; then\n n=0\n while [ ! -f {} ] && [ \"$n\" -lt 1200 ]; \
-         do sleep .05; n=$((n+1)); done\n touch {}\nfi\nexit 0\n",
-        shell_quoted(&first),
-        shell_quoted(&gate),
-        shell_quoted(&finished)
-    );
-    executable(&hook, script);
-    let _release = Open(gate.clone());
+    let held = s.sandbox.hold_first_push();
     let origin = s.sandbox.origin().as_os_str();
     let ws = workspace(&s.a, s.sandbox.origin(), &[]);
     let short = workspace(&s.a, s.sandbox.origin(), &[("BEAD_NET_TIMEOUT", "2")]);
@@ -54,17 +37,17 @@ fn fence_wins_against_a_real_push_still_running_after_timeout() {
     })
     .unwrap();
     assert_eq!(outcome, PushOutcome::Uncertain);
-    assert!(first.exists());
-    assert!(!finished.exists());
+    assert!(held.started.exists());
+    assert!(!held.finished.exists());
     assert_eq!(pending_ids(&ws).len(), 1);
     assert!(s.a.show(&s.key).get("claim").is_none());
     s.a.bead(["comments", "add", &s.key, "independent local work"]);
     let synced = synchronise(&ws, &Endpoint::at(origin).unwrap()).unwrap();
     let fenced = synced.tip.unwrap();
     assert_eq!(pending_ids(&ws), Vec::<String>::new());
-    std::fs::write(&gate, b"").unwrap();
+    held.release();
     wait_until("the released hook to finish", REMOTE_SETTLES, || {
-        finished.exists()
+        held.finished.exists()
     });
     s.sandbox.await_remote_settled();
     assert_eq!(s.remote_tip(), fenced.as_str());

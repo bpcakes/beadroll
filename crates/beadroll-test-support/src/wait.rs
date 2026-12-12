@@ -1,7 +1,8 @@
+use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus};
 use std::time::{Duration, Instant};
 
-use crate::Sandbox;
+use crate::{Open, Sandbox, executable, shell_quoted};
 
 pub const REMOTE_SETTLES: Duration = Duration::from_secs(20);
 
@@ -31,7 +32,39 @@ pub fn exited_within(child: &mut Child, limit: Duration) -> Option<ExitStatus> {
     ended
 }
 
+pub struct HeldPush {
+    pub started: PathBuf,
+    pub finished: PathBuf,
+    release: Open,
+}
+
+impl HeldPush {
+    pub fn release(&self) {
+        std::fs::write(&self.release.0, b"").expect("release the first push");
+    }
+}
+
 impl Sandbox {
+    pub fn hold_first_push(&self) -> HeldPush {
+        let started = self.root().join("first-hook");
+        let finished = self.root().join("hook-finished");
+        let release = self.root().join("release-first-hook");
+        let hook = self.origin().join("hooks").join("pre-receive");
+        let script = format!(
+            "#!/bin/sh\nif mkdir {} 2>/dev/null; then\n n=0\n while [ ! -f {} ] && [ \"$n\" -lt 1200 ]; \
+             do sleep .05; n=$((n+1)); done\n touch {}\nfi\nexit 0\n",
+            shell_quoted(&started),
+            shell_quoted(&release),
+            shell_quoted(&finished)
+        );
+        executable(&hook, script);
+        HeldPush {
+            started,
+            finished,
+            release: Open(release),
+        }
+    }
+
     pub fn receive_pack_running(&self) -> bool {
         let pattern = format!("receive-pack.*{}", self.origin().display());
         let found = Command::new("pgrep")
@@ -72,13 +105,7 @@ mod tests {
         let this = std::env::current_exe().expect("the running test's own executable");
         let sandbox = Sandbox::selecting(this, None);
         assert!(!sandbox.receive_pack_running());
-        let release = sandbox.root().join("release");
-        let hook = sandbox.origin().join("hooks").join("pre-receive");
-        let script = format!(
-            "#!/bin/sh\nwhile [ ! -f '{}' ]; do sleep 0.05; done\nexit 0\n",
-            release.display()
-        );
-        crate::executable(&hook, script);
+        let held = sandbox.hold_first_push();
         let seed = sandbox.root().join("seed");
         crate::git(
             crate::GIT_IDENTITY
@@ -92,10 +119,12 @@ mod tests {
             .spawn()
             .expect("git push starts");
         wait_until("the push to reach the hook", REMOTE_SETTLES, || {
-            sandbox.receive_pack_running()
+            held.started.exists()
         });
-        std::fs::write(&release, b"").expect("the release");
+        assert!(sandbox.receive_pack_running());
+        held.release();
         sandbox.await_remote_settled();
         assert!(push.wait().expect("git push ends").success());
+        assert!(held.finished.exists());
     }
 }

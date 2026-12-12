@@ -1,9 +1,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use beadroll_test_support::{
-    Gate, Machine, PublishedPair, Run, Sandbox, beside, executable, shell_quoted, within,
-};
+use beadroll_test_support::{Gate, Machine, PublishedPair, Run, Sandbox, beside, within};
 
 use crate::fixtures::{crash_after_push, pending_attempts as pending, remote_kinds};
 
@@ -12,20 +10,6 @@ fn claimed_target(name: &str, make: fn(&Sandbox, &str) -> Machine) -> PublishedP
     let pair = PublishedPair::with_machines(crate::sandbox(), names, "release target", make);
     pair.a.bead(["claim", &pair.key]);
     pair
-}
-
-fn hold_first_push(sandbox: &Sandbox) -> PathBuf {
-    let first = sandbox.root().join("first-push");
-    let go = sandbox.root().join("go");
-    let hook = sandbox.origin().join("hooks").join("pre-receive");
-    let script = format!(
-        "#!/bin/sh\nif mkdir {} 2>/dev/null; then\n  i=0\n  while [ ! -e {} ] && [ $i -lt 1200 ]; \
-         do\n    sleep 0.05\n    i=$((i + 1))\n  done\nfi\nexit 0\n",
-        shell_quoted(&first),
-        shell_quoted(&go)
-    );
-    executable(&hook, script);
-    go
 }
 
 fn release(a: &Machine, key: &str, between: &Gate) -> Run {
@@ -50,7 +34,7 @@ enum FirstPush {
 
 fn check_timeout(first: FirstPush, expected: &[&str]) {
     let PublishedPair { sandbox, a, b, key } = claimed_target("timeout", crate::rust_only);
-    let go = hold_first_push(&sandbox);
+    let held = sandbox.hold_first_push();
     let before = remote_kinds(&sandbox).len();
     let between = Gate::new(&sandbox, "timeout-between-rounds");
     let (result, met) = beside(
@@ -58,16 +42,16 @@ fn check_timeout(first: FirstPush, expected: &[&str]) {
         |finished| {
             between.meet(finished, || match first {
                 FirstPush::Accepted => {
-                    std::fs::write(&go, b"").unwrap();
+                    held.release();
                     within(Duration::from_secs(60), || {
                         remote_kinds(&sandbox).len() > before
                     })
                 }
-                FirstPush::Fenced => true,
+                FirstPush::Fenced => held.started.exists() && !held.finished.exists(),
             })
         },
     );
-    std::fs::write(&go, b"").unwrap();
+    held.release();
     assert_eq!(
         met,
         Some(true),

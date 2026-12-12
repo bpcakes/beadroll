@@ -8,7 +8,7 @@ use beadroll_store::{Actor, Workspace, glob_ending, pending_files, read_attempt}
 use beadroll_sync::{Error, Mode, NetworkMode, Tx, coordinated_for_answer, unpublished_count};
 use beadroll_test_support::events::titled;
 pub(crate) use beadroll_test_support::store::{actor, settings, workspace};
-pub(crate) use beadroll_test_support::{Gate, Open, RestoreMode, alongside};
+pub(crate) use beadroll_test_support::{Gate, RestoreMode, alongside};
 use beadroll_test_support::{Json, Machine, Sandbox, built_bead, json};
 
 pub(crate) fn sandbox() -> Sandbox {
