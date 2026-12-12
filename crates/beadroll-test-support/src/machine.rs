@@ -1,11 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
-use std::io::Write as _;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Output, Stdio};
+use std::process::{ExitStatus, Output};
 
-use crate::invocation::{Invocation, Session, isolated_env};
+use crate::invocation::{Invocation, Session};
+use crate::sandbox::NO_GLOBAL_GIT_CONFIG;
 use crate::{Json, Sandbox, parse_json};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -213,6 +213,14 @@ impl Machine {
     }
 }
 
+pub(crate) fn isolated_env(
+    inherited: impl Iterator<Item = (OsString, OsString)>,
+) -> BTreeMap<OsString, OsString> {
+    let mut env = scrubbed(inherited);
+    env.extend(NO_GLOBAL_GIT_CONFIG.map(|(name, value)| (name.into(), value.into())));
+    env
+}
+
 pub(crate) fn scrubbed(
     vars: impl Iterator<Item = (OsString, OsString)>,
 ) -> BTreeMap<OsString, OsString> {
@@ -231,45 +239,6 @@ fn same_path(left: &Path, right: &Path) -> bool {
             (std::fs::canonicalize(left), std::fs::canonicalize(right)),
             (Ok(a), Ok(b)) if a == b
         )
-}
-
-pub(crate) fn run_command(mut command: Command, stdin: Option<Vec<u8>>) -> Run {
-    command
-        .stdin(if stdin.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = command
-        .spawn()
-        .unwrap_or_else(|error| panic!("cannot start {:?}: {error}", command.get_program()));
-    let feeder = child.stdin.take().zip(stdin).map(|(mut pipe, input)| {
-        std::thread::spawn(move || {
-            let _ = pipe.write_all(&input);
-        })
-    });
-    let output = child.wait_with_output().expect("bead's output");
-    if let Some(feeder) = feeder {
-        feeder.join().expect("the stdin writer");
-    }
-    Run::utf8(output)
-}
-
-pub(crate) fn parse_json_output(args: &[OsString], run: &Run) -> Option<Json> {
-    let shown = args
-        .iter()
-        .map(|arg| arg.to_string_lossy())
-        .collect::<Vec<_>>()
-        .join(" ");
-    assert!(run.status.success(), "bead {shown} failed: {}", run.stderr);
-    if run.stdout.trim().is_empty() {
-        return None;
-    }
-    let document = crate::parse_json(&run.stdout)
-        .unwrap_or_else(|error| panic!("bead {shown} printed no JSON ({error}): {}", run.stdout));
-    Some(document)
 }
 
 fn text(bytes: Vec<u8>, stream: &str) -> String {

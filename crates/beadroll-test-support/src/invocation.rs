@@ -3,8 +3,8 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::machine::{parse_json_output, run_command, scrubbed};
-use crate::sandbox::NO_GLOBAL_GIT_CONFIG;
+use crate::machine::isolated_env;
+use crate::spawned::run_command;
 use crate::{Json, Machine, Run, Sandbox};
 
 pub type Invocation<'m> = BeadCommand<Session<'m>>;
@@ -56,14 +56,6 @@ impl Context for &Sandbox {
             self.root().join("home").into_os_string(),
         );
     }
-}
-
-pub(crate) fn isolated_env(
-    inherited: impl Iterator<Item = (OsString, OsString)>,
-) -> BTreeMap<OsString, OsString> {
-    let mut env = scrubbed(inherited);
-    env.extend(NO_GLOBAL_GIT_CONFIG.map(|(name, value)| (name.into(), value.into())));
-    env
 }
 
 #[must_use = "an invocation does nothing until it runs"]
@@ -179,6 +171,28 @@ impl<C: Context> BeadCommand<C> {
         let run = self.run();
         parse_json_output(&args, &run)
     }
+}
+
+fn parse_json_output(args: &[OsString], run: &Run) -> Option<Json> {
+    let shown = || {
+        args.iter()
+            .map(|arg| arg.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    assert!(
+        run.status.success(),
+        "bead {} failed: {}",
+        shown(),
+        run.stderr
+    );
+    if run.stdout.trim().is_empty() {
+        return None;
+    }
+    let document = crate::parse_json(&run.stdout).unwrap_or_else(|error| {
+        panic!("bead {} printed no JSON ({error}): {}", shown(), run.stdout)
+    });
+    Some(document)
 }
 
 #[cfg(test)]

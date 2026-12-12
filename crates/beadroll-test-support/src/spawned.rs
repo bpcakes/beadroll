@@ -1,4 +1,4 @@
-use std::io::Read;
+use std::io::{Read, Write as _};
 use std::os::unix::process::CommandExt as _;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
@@ -34,18 +34,41 @@ pub fn run_within(command: Command, timeout: Duration) -> Run {
     Spawned::start(command, ProcessGroup::Inherited).communicate(timeout)
 }
 
+fn piped(mut command: Command, stdin: Stdio) -> Child {
+    command
+        .stdin(stdin)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command
+        .spawn()
+        .unwrap_or_else(|error| panic!("cannot start {:?}: {error}", command.get_program()))
+}
+
+pub(crate) fn run_command(command: Command, stdin: Option<Vec<u8>>) -> Run {
+    let input = if stdin.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    };
+    let mut child = piped(command, input);
+    let feeder = child.stdin.take().zip(stdin).map(|(mut pipe, input)| {
+        std::thread::spawn(move || {
+            let _ = pipe.write_all(&input);
+        })
+    });
+    let output = child.wait_with_output().expect("bead's output");
+    if let Some(feeder) = feeder {
+        feeder.join().expect("the stdin writer");
+    }
+    Run::utf8(output)
+}
+
 impl Spawned {
     pub fn start(mut command: Command, group: ProcessGroup) -> Spawned {
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
         if group == ProcessGroup::Own {
             command.process_group(0);
         }
-        let mut child = command
-            .spawn()
-            .unwrap_or_else(|error| panic!("cannot start {:?}: {error}", command.get_program()));
+        let mut child = piped(command, Stdio::null());
         let stdout = drain(child.stdout.take().expect("the standard output"));
         let stderr = drain(child.stderr.take().expect("the standard error"));
         Spawned {
