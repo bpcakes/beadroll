@@ -1,53 +1,23 @@
 use beadroll_test_support::{Json, Machine, Sandbox, json, json_id, parse_json};
 
-use super::{assert_code, bead_json, retry_without_rebuild, uid_of};
+use super::fixtures::{
+    CollidingChildren, assert_code, bead_json, child_by_uid, retry_without_rebuild, two_machines,
+    uid_of,
+};
 use crate::commands::fixtures::record;
 use crate::fixtures::{crash_after_push, pending_receipts};
-
-pub(super) fn two_machines(sandbox: &Sandbox) -> (Machine, Machine, String, String) {
-    let a = crate::rust_only(sandbox, "a");
-    let b = crate::rust_only(sandbox, "b");
-    a.bead(["init", "--prefix", "ex"]);
-    let parent = a.bead(["create", "Parent", "-t", "epic"]).unwrap();
-    let parent_key = json_id(&parent);
-    let parent_uid = uid_of(&parent);
-    b.bead(["sync"]);
-    (a, b, parent_key, parent_uid)
-}
 
 #[test]
 fn coordinated_claim_and_update_by_uid_survive_remote_key_renumbering() {
     let sandbox = crate::sandbox();
-    let (a, b, parent_key, parent_uid) = two_machines(&sandbox);
-
-    let child_a = a
-        .bead([
-            "create",
-            "From A",
-            "--by-uid",
-            "--parent",
-            &parent_uid,
-            "--offline",
-        ])
-        .unwrap();
-    let child_a_uid = uid_of(&child_a);
-
-    let child_b = b
-        .bead([
-            "create",
-            "From B",
-            "--by-uid",
-            "--parent",
-            &parent_uid,
-            "--offline",
-        ])
-        .unwrap();
-    let child_b_uid = uid_of(&child_b);
-    let first = format!("{parent_key}.1");
-    let second = format!("{parent_key}.2");
-    assert_eq!(json_id(&child_a), first);
-    assert_eq!(json_id(&child_b), first);
-
+    let CollidingChildren {
+        a,
+        b,
+        first,
+        second,
+        child_a_uid,
+        child_b_uid,
+    } = CollidingChildren::new(&sandbox, &["--offline"]);
     a.bead(["sync"]);
 
     // B has not synced yet, so child_b still has key `<parent>.1` locally.
@@ -86,58 +56,20 @@ fn claim_next_by_uid_stays_scoped_to_renamed_parent_subtree() {
     let sandbox = crate::sandbox();
     let (a, b, parent_key, parent_uid) = two_machines(&sandbox);
 
-    let sub_a = a
-        .bead([
-            "create",
-            "Epic A",
-            "-t",
-            "epic",
-            "--by-uid",
-            "--parent",
+    let subtree = |machine: &Machine, side: &str| {
+        let epic = child_by_uid(
+            machine,
+            &format!("Epic {side}"),
             &parent_uid,
-            "--offline",
-        ])
-        .unwrap();
-    let sub_a_uid = uid_of(&sub_a);
-    let task_a = a
-        .bead([
-            "create",
-            "Task under A",
-            "--by-uid",
-            "--parent",
-            &sub_a_uid,
-            "--offline",
-        ])
-        .unwrap();
-    let task_a_uid = uid_of(&task_a);
-
-    let sub_b = b
-        .bead([
-            "create",
-            "Epic B",
-            "-t",
-            "epic",
-            "--by-uid",
-            "--parent",
-            &parent_uid,
-            "--offline",
-        ])
-        .unwrap();
-    let sub_b_uid = uid_of(&sub_b);
-    let task_b = b
-        .bead([
-            "create",
-            "Task under B",
-            "--by-uid",
-            "--parent",
-            &sub_b_uid,
-            "--offline",
-        ])
-        .unwrap();
-    let task_b_uid = uid_of(&task_b);
-
-    assert_eq!(json_id(&sub_a), format!("{parent_key}.1"));
-    assert_eq!(json_id(&sub_b), format!("{parent_key}.1"));
+            &["-t", "epic", "--offline"],
+        );
+        let uid = uid_of(&epic);
+        let task = child_by_uid(machine, &format!("Task under {side}"), &uid, &["--offline"]);
+        assert_eq!(json_id(&epic), format!("{parent_key}.1"));
+        (uid, uid_of(&task))
+    };
+    let (_, task_a_uid) = subtree(&a, "A");
+    let (sub_b_uid, task_b_uid) = subtree(&b, "B");
 
     a.bead(["sync"]);
 

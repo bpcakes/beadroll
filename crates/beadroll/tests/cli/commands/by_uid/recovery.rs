@@ -1,12 +1,10 @@
 use std::path::PathBuf;
 
-use beadroll_test_support::{
-    Gate, Machine, Sandbox, beside, code, json, json_id, json_lines, parse_json,
-};
+use beadroll_test_support::{Gate, Machine, Sandbox, beside, code, json, json_id, parse_json};
 
-use super::races::two_machines;
-use super::retries::{NO_REBUILD, setup_renumbered_children};
-use super::{retry_without_rebuild, uid_of};
+use super::fixtures::{
+    CollidingChildren, NO_REBUILD, child_by_uid, retry_without_rebuild, two_machines, uid_of,
+};
 use crate::commands::fixtures::record;
 use crate::fixtures::{crash_after_push, crashing_after_push, pending_receipts};
 
@@ -57,22 +55,9 @@ impl ShiftedPair {
 
 fn setup_shifted_pair(sandbox: &Sandbox) -> ShiftedPair {
     let (a, b, parent_key, parent_uid) = two_machines(sandbox);
-    let sibling_x = a
-        .bead([
-            "create",
-            "Sibling X",
-            "--by-uid",
-            "--parent",
-            &parent_uid,
-            "--offline",
-        ])
-        .unwrap();
-    let child_a = b
-        .bead(["create", "Child A", "--by-uid", "--parent", &parent_uid])
-        .unwrap();
-    let child_b = b
-        .bead(["create", "Child B", "--by-uid", "--parent", &parent_uid])
-        .unwrap();
+    let sibling_x = child_by_uid(&a, "Sibling X", &parent_uid, &["--offline"]);
+    let child_a = child_by_uid(&b, "Child A", &parent_uid, &[]);
+    let child_b = child_by_uid(&b, "Child B", &parent_uid, &[]);
     let first = format!("{parent_key}.1");
     let second = format!("{parent_key}.2");
     let third = format!("{parent_key}.3");
@@ -118,31 +103,13 @@ fn interrupted_partial_claim_after_settled_sibling_collision_recovers() {
     let sandbox = crate::sandbox();
     let (a, b, parent_key, parent_uid) = two_machines(&sandbox);
 
-    a.bead([
-        "create",
-        "Earlier sibling",
-        "--by-uid",
-        "--parent",
-        &parent_uid,
-        "--offline",
-    ]);
-    b.bead([
-        "create",
-        "Colliding sibling",
-        "--by-uid",
-        "--parent",
-        &parent_uid,
-        "--offline",
-    ]);
+    child_by_uid(&a, "Earlier sibling", &parent_uid, &["--offline"]);
+    child_by_uid(&b, "Colliding sibling", &parent_uid, &["--offline"]);
     a.bead(["sync"]);
     b.bead(["sync"]);
 
-    let third = b
-        .bead(["create", "Child 3", "--by-uid", "--parent", &parent_uid])
-        .unwrap();
-    let fourth = b
-        .bead(["create", "Child 4", "--by-uid", "--parent", &parent_uid])
-        .unwrap();
+    let third = child_by_uid(&b, "Child 3", &parent_uid, &[]);
+    let fourth = child_by_uid(&b, "Child 4", &parent_uid, &[]);
     let k3 = format!("{parent_key}.3");
     let k4 = format!("{parent_key}.4");
     let u3 = uid_of(&third);
@@ -180,9 +147,10 @@ fn interrupted_partial_claim_with_shortened_key_survives_exact_key_import() {
 
     // Another machine imports an issue whose exact key equals the shortened bare key `short_x`
     // without causing any rename in the tracker.
-    let export = sandbox.root().join("shadow.jsonl");
-    let imported = record(short_x, "Shadow exact key", json!({}));
-    std::fs::write(&export, json_lines(&[imported])).expect("write import");
+    let export = sandbox.records(
+        "shadow.jsonl",
+        &[record(short_x, "Shadow exact key", json!({}))],
+    );
     a.bead(["import", export.to_str().expect("UTF-8 path")]);
     a.bead(["sync"]);
 
@@ -349,7 +317,7 @@ fn interrupted_update_claim_with_partial_label_removal_survives_key_shift() {
 #[test]
 fn corrupt_mismatched_or_unreadable_attempt_on_release_retry_keeps_receipt_and_fails() {
     let sandbox = crate::sandbox();
-    let setup = setup_renumbered_children(&sandbox);
+    let setup = CollidingChildren::new(&sandbox, &[]);
     setup.b.bead(["claim", &setup.first]);
 
     crash_after_push(&setup.b, &["release", &setup.first]);

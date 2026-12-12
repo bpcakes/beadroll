@@ -1,64 +1,8 @@
 use beadroll_test_support::{Gate, Json, Machine, Sandbox, beside, code, json_id, parse_json};
 
-use super::races::two_machines;
+use super::fixtures::{CollidingChildren, NO_REBUILD, retry_without_rebuild, two_machines, uid_of};
 use super::recovery::{LATER_VALID_ID, TARGET_MISMATCH, plant_matching_attempt};
-use super::{retry_without_rebuild, uid_of};
 use crate::fixtures::{crash_after_push, pending_receipts};
-
-pub(super) const NO_REBUILD: &str = "ownership.before-transaction=exit(97)";
-
-pub(super) struct RenumberedChildren {
-    pub(super) a: Machine,
-    pub(super) b: Machine,
-    pub(super) first: String,
-    pub(super) second: String,
-    pub(super) child_a_uid: String,
-    pub(super) child_b_uid: String,
-}
-
-impl RenumberedChildren {
-    fn assert_untouched(&self, uid: &str, key: &str, title: &str) {
-        let shown = self.b.bead(["show", "--by-uid", uid]).unwrap();
-        let issue = &shown[0];
-        assert_eq!(issue["id"].as_str(), Some(key));
-        assert_eq!(issue["title"].as_str(), Some(title));
-        assert!(issue.get("claim").is_none(), "{shown:?}");
-    }
-}
-
-pub(super) fn setup_renumbered_children(sandbox: &Sandbox) -> RenumberedChildren {
-    let (a, b, parent_key, parent_uid) = two_machines(sandbox);
-    let child_a = a
-        .bead([
-            "create",
-            "From A",
-            "--by-uid",
-            "--parent",
-            &parent_uid,
-            "--offline",
-        ])
-        .unwrap();
-    let child_a_uid = uid_of(&child_a);
-
-    let child_b = b
-        .bead(["create", "From B", "--by-uid", "--parent", &parent_uid])
-        .unwrap();
-    let child_b_uid = uid_of(&child_b);
-
-    let first = format!("{parent_key}.1");
-    let second = format!("{parent_key}.2");
-    assert_eq!(json_id(&child_a), first);
-    assert_eq!(json_id(&child_b), first);
-
-    RenumberedChildren {
-        a,
-        b,
-        first,
-        second,
-        child_a_uid,
-        child_b_uid,
-    }
-}
 
 fn run_overlapping(
     sandbox: &Sandbox,
@@ -96,7 +40,7 @@ fn run_overlapping(
 #[test]
 fn overlapping_key_takeover_after_renumbering_answers_from_accepted_attempt() {
     let sandbox = crate::sandbox();
-    let setup = setup_renumbered_children(&sandbox);
+    let setup = CollidingChildren::new(&sandbox, &[]);
 
     let args = ["takeover", &setup.first, "-r", "same task, new session"];
     let taken = run_overlapping(
@@ -132,7 +76,7 @@ fn overlapping_key_takeover_after_renumbering_answers_from_accepted_attempt() {
 #[test]
 fn overlapping_key_claim_after_renumbering_answers_from_accepted_attempt() {
     let sandbox = crate::sandbox();
-    let setup = setup_renumbered_children(&sandbox);
+    let setup = CollidingChildren::new(&sandbox, &[]);
 
     let args = ["claim", &setup.first];
     let claimed = run_overlapping(
@@ -159,7 +103,7 @@ fn overlapping_key_claim_after_renumbering_answers_from_accepted_attempt() {
 #[test]
 fn single_interrupted_key_claim_after_renumbering_answers_the_claimed_issue() {
     let sandbox = crate::sandbox();
-    let setup = setup_renumbered_children(&sandbox);
+    let setup = CollidingChildren::new(&sandbox, &[]);
 
     crash_after_push(&setup.b, &["claim", &setup.first]);
 
@@ -178,7 +122,7 @@ fn single_interrupted_key_claim_after_renumbering_answers_the_claimed_issue() {
 #[test]
 fn overlapping_key_release_after_renumbering_answers_from_accepted_attempt() {
     let sandbox = crate::sandbox();
-    let setup = setup_renumbered_children(&sandbox);
+    let setup = CollidingChildren::new(&sandbox, &[]);
     setup.b.bead(["claim", &setup.first]);
 
     let args = ["release", &setup.first];
@@ -218,7 +162,7 @@ fn overlapping_key_release_after_renumbering_answers_from_accepted_attempt() {
 #[test]
 fn overlapping_key_update_claim_after_renumbering_answers_from_accepted_attempt() {
     let sandbox = crate::sandbox();
-    let setup = setup_renumbered_children(&sandbox);
+    let setup = CollidingChildren::new(&sandbox, &[]);
 
     let args = ["update", &setup.first, "--claim", "--title", "Updated"];
     let updated = run_overlapping(
@@ -246,7 +190,7 @@ fn overlapping_key_update_claim_after_renumbering_answers_from_accepted_attempt(
 #[test]
 fn interrupted_partial_multi_target_takeover_without_renumbering_recovers() {
     let sandbox = crate::sandbox();
-    let setup = setup_renumbered_children(&sandbox);
+    let setup = CollidingChildren::new(&sandbox, &[]);
 
     let keep = setup.b.bead(["create", "Already held"]).unwrap();
     let keep_key = json_id(&keep);
