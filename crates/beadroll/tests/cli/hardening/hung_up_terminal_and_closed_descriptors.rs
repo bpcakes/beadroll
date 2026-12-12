@@ -9,6 +9,8 @@ use std::time::Duration;
 use beadroll_test_support::{Drained, Machine, Run, Sandbox, drain, exited_within};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 
+use crate::fixtures::titles;
+
 fn hung_up_terminal() -> File {
     let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).expect("a pseudo-terminal");
     grantpt(&master).expect("grantpt");
@@ -90,15 +92,6 @@ fn run_with_closed(machine: &Machine, redirection: &str, args: &[&str]) -> Run {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     run_within(command, Duration::from_secs(30))
-}
-
-fn titles(machine: &Machine) -> Vec<String> {
-    let listed = machine.bead(["list", "--all", "--limit", "0"]).unwrap();
-    let issues = listed["issues"].as_array().expect("the listed issues");
-    issues
-        .iter()
-        .map(|issue| issue["title"].as_str().expect("a title").to_owned())
-        .collect()
 }
 
 #[test]

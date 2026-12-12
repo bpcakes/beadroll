@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use beadroll_test_support::{Json, Machine, Sandbox, code, git, parse_json, path_text};
 
 use super::fixtures::{clone_mirror, event_count, mirror, set_origin};
-use crate::fixtures::commit_tracked_file;
+use crate::fixtures::{commit_tracked_file, titles};
 
 mod adoption;
 mod chosen;
@@ -15,17 +15,6 @@ mod warnings;
 
 fn json(machine: &Machine, args: &[&str]) -> Json {
     machine.bead(args).expect("bead printed a document")
-}
-
-fn titles(machine: &Machine) -> Vec<String> {
-    let listed = json(machine, &["list", "--all", "--limit", "0"]);
-    let issues = listed["issues"].as_array().expect("a list of issues");
-    let mut titles: Vec<String> = issues
-        .iter()
-        .map(|issue| issue["title"].as_str().expect("a title").to_owned())
-        .collect();
-    titles.sort();
-    titles
 }
 
 fn workspace(machine: &Machine) -> String {

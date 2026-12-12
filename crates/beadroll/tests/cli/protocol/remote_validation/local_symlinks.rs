@@ -1,19 +1,22 @@
 use std::os::unix::fs::symlink;
+use std::path::Path;
 
 use beadroll_test_support::{Machine, RestoreMode, code, git, path_text, skipped_as_root};
 
-use super::fixture::{error_message, first_issue, set_up};
+use super::fixture::{assert_claim_refused, first_issue, set_up, synced_replica};
+use crate::fixtures::{crash_after_push, error_message, titles};
 
 #[track_caller]
 fn assert_only_published(machine: &Machine, reason: &str) {
-    let listed = machine.bead(["list", "--all"]).unwrap();
-    let titles: Vec<&str> = listed["issues"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|issue| issue["title"].as_str())
-        .collect();
-    assert_eq!(titles, ["published"], "{reason}");
+    assert_eq!(titles(machine), ["published"], "{reason}");
+}
+
+const LINK_ERROR: &str = "not symbolic links";
+
+#[track_caller]
+fn assert_link_refused(machine: &Machine, args: &[&str]) {
+    let message = error_message(&machine.run(args), "IO");
+    assert!(message.contains(LINK_ERROR), "{args:?}: {message}");
 }
 
 #[derive(Clone, Copy)]
@@ -22,75 +25,50 @@ enum SymlinkKind {
     Dangling,
 }
 
+impl SymlinkKind {
+    fn link(self, outside: &Path, link: &Path) {
+        let target = match self {
+            Self::Live => {
+                std::fs::create_dir(outside).unwrap();
+                outside.to_owned()
+            }
+            Self::Dangling => outside.join("missing"),
+        };
+        symlink(target, link).unwrap();
+    }
+
+    #[track_caller]
+    fn assert_unchanged(self, outside: &Path) {
+        match self {
+            Self::Live => assert_eq!(std::fs::read_dir(outside).unwrap().count(), 0),
+            Self::Dangling => assert!(!outside.exists()),
+        }
+    }
+}
+
 #[test]
 fn symlinked_claims_directories_are_rejected_before_push_and_during_merge() {
     for kind in [SymlinkKind::Live, SymlinkKind::Dangling] {
         let sandbox = crate::sandbox();
         let a = set_up(&sandbox);
         let key = first_issue(&a);
-        let b = Machine::new(&sandbox, "symlink-claim-b");
-        std::fs::create_dir_all(b.home()).unwrap();
-        std::fs::write(
-            b.home().join("replica.json"),
-            "{\"id\": \"0000bb02\", \"alias\": \"symlink-claim-b\"}",
-        )
-        .unwrap();
-        b.bead(["sync"]);
-
+        let b = synced_replica(&sandbox, "symlink-claim-b", "0000bb02");
         let outside = sandbox.root().join("outside-claims");
-        let link_target = match kind {
-            SymlinkKind::Live => {
-                std::fs::create_dir(&outside).unwrap();
-                outside.clone()
-            }
-            SymlinkKind::Dangling => outside.join("missing"),
-        };
         let b_machine = b.store().join("events").join(b.replica_id());
         std::fs::create_dir_all(&b_machine).unwrap();
-        symlink(&link_target, b_machine.join("claims")).unwrap();
+        kind.link(&outside, &b_machine.join("claims"));
+        assert_claim_refused(&sandbox, &b, &key, LINK_ERROR);
+        kind.assert_unchanged(&outside);
 
-        let tip_before = sandbox.journal_tip();
-        let failed = b.run(["claim", &key, "--json"]);
-        assert_eq!(code(&failed), "IO", "{}", failed.stderr);
-        let message = error_message(&failed);
-        assert!(message.contains("not symbolic links"), "{message}");
-        assert_eq!(
-            sandbox.journal_tip(),
-            tip_before,
-            "claim must fail before pushing to the remote"
-        );
-        let pending_left = std::fs::read_dir(b.store().join("pending"))
-            .map(|entries| entries.count())
-            .unwrap_or(0);
-        assert_eq!(pending_left, 0);
-        if outside.exists() {
-            assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
-        }
-
-        // Now have machine A publish an accepted claim, and verify C's sequential merge rejects
-        // a symlinked claims directory for A rather than following it outside the store.
         a.bead(["claim", &key]);
         let c = Machine::new(&sandbox, "symlink-merge-c").synced();
         let c_a_claims = c.store().join("events").join(a.replica_id()).join("claims");
         std::fs::remove_dir_all(&c_a_claims).unwrap();
         let merge_outside = sandbox.root().join("outside-merge");
-        let merge_target = match kind {
-            SymlinkKind::Live => {
-                std::fs::create_dir(&merge_outside).unwrap();
-                merge_outside.clone()
-            }
-            SymlinkKind::Dangling => merge_outside.join("missing"),
-        };
-        symlink(&merge_target, &c_a_claims).unwrap();
+        kind.link(&merge_outside, &c_a_claims);
         a.bead(["release", &key]);
-
-        let synced = c.run(["sync", "--json"]);
-        assert_eq!(code(&synced), "IO", "{}", synced.stderr);
-        let sync_msg = error_message(&synced);
-        assert!(sync_msg.contains("not symbolic links"), "{sync_msg}");
-        if merge_outside.exists() {
-            assert_eq!(std::fs::read_dir(&merge_outside).unwrap().count(), 0);
-        }
+        assert_link_refused(&c, &["sync", "--json"]);
+        kind.assert_unchanged(&merge_outside);
     }
 }
 
@@ -119,13 +97,7 @@ fn symlinked_pending_directory_is_rejected_without_deleting_external_files() {
         vec!["create", "after-pending-link", "--json"],
         vec!["info", "--json"],
     ] {
-        let run = b.run(&args);
-        assert_eq!(code(&run), "IO", "{args:?}: {}", run.stderr);
-        let message = error_message(&run);
-        assert!(
-            message.contains("not symbolic links"),
-            "{args:?}: {message}"
-        );
+        assert_link_refused(&b, &args);
         assert_eq!(
             std::fs::read(&keep_json).unwrap(),
             b"not an attempt\n",
@@ -174,13 +146,7 @@ fn symlinked_claim_file_in_real_claims_dir_is_rejected_before_hash_or_publish() 
         vec!["claim", &key, "--json"],
         vec!["info", "--json"],
     ] {
-        let run = a.run(&args);
-        assert_eq!(code(&run), "IO", "{args:?}: {}", run.stderr);
-        let message = error_message(&run);
-        assert!(
-            message.contains("not symbolic links"),
-            "{args:?}: {message}"
-        );
+        assert_link_refused(&a, &args);
         assert_eq!(
             sandbox.journal_tip(),
             tip_before,
@@ -205,10 +171,7 @@ fn symlinked_claim_file_in_real_claims_dir_is_rejected_before_hash_or_publish() 
     std::fs::remove_file(&accepted).unwrap();
     symlink(&copied, &accepted).unwrap();
 
-    let synced = b.run(["sync", "--json"]);
-    assert_eq!(code(&synced), "IO", "{}", synced.stderr);
-    let message = error_message(&synced);
-    assert!(message.contains("not symbolic links"), "{message}");
+    assert_link_refused(&b, &["sync", "--json"]);
 }
 
 #[test]
@@ -228,13 +191,7 @@ fn symlinked_canonical_segment_is_rejected_before_tail_repair_or_publish() {
         vec!["sync", "--json"],
         vec!["info", "--json"],
     ] {
-        let run = a.run(&args);
-        assert_eq!(code(&run), "IO", "{args:?}: {}", run.stderr);
-        let message = error_message(&run);
-        assert!(
-            message.contains("not symbolic links"),
-            "{args:?}: {message}"
-        );
+        assert_link_refused(&a, &args);
         assert!(
             std::fs::symlink_metadata(&seg_link)
                 .unwrap()
@@ -290,10 +247,7 @@ fn symlinked_pending_directory_blocks_workspace_adoption() {
     let pending = derived_dir.join("pending");
     symlink(&outside, &pending).unwrap();
 
-    let failed = b.run(["sync", "--json"]);
-    assert_eq!(code(&failed), "IO", "{}", failed.stderr);
-    let message = error_message(&failed);
-    assert!(message.contains("not symbolic links"), "{message}");
+    assert_link_refused(&b, &["sync", "--json"]);
     assert!(
         !b.home().join("moved.json").exists(),
         "symlinked pending/ must not authorize workspace adoption"
@@ -317,11 +271,7 @@ fn readonly_pending_directory_refuses_receipt_retirement_before_appending() {
     let a = set_up(&sandbox);
     let key = first_issue(&a);
 
-    let crashed = a
-        .cmd(["claim", &key, "--json"])
-        .env("BEAD_FAILPOINTS", "ownership.after-publish-ok=exit(99)")
-        .run();
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
+    crash_after_push(&a, &["claim", &key, "--json"]);
 
     let pending = a.store().join("pending");
     let receipts_before = crate::fixtures::pending_receipts(&a);

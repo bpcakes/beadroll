@@ -1,11 +1,13 @@
 use std::collections::BTreeSet;
 
-use beadroll_test_support::{Json, Machine, code};
+use beadroll_test_support::{Json, Machine};
 
 use super::fixture::{
-    PLANTED_ATTEMPT_ID, assert_clean_sync, error_message, first_issue, folder_names, issue_titles,
-    plant_named_machine_folder, planted_blobs_for, planted_lines_for, planted_machine_tree, set_up,
+    PLANTED_ATTEMPT_ID, assert_claim_refused, assert_clean_sync, first_issue, folder_names,
+    issue_titles, legacy_tree, plant_named_machine_folder, planted_blobs_for, planted_lines_for,
+    planted_machine_tree, set_up, synced_replica,
 };
+use crate::fixtures::error_message;
 
 #[test]
 fn non_replica_machine_folders_in_the_remote_tree_are_ignored_and_do_not_break_sync() {
@@ -162,9 +164,7 @@ fn previously_imported_non_replica_folders_are_not_replayed_published_or_counted
 fn no_op_sync_preserves_remote_ref_with_non_replica_folder() {
     let sandbox = crate::sandbox();
     let a = set_up(&sandbox);
-    let (segment_blob, attempt_blob) =
-        planted_blobs_for(&sandbox, "legacy-box", "ex-legacy", "legacy-only");
-    let legacy_folder = planted_machine_tree(&sandbox, &segment_blob, &attempt_blob);
+    let legacy_folder = legacy_tree(&sandbox);
     let tip_with_legacy = plant_named_machine_folder(&sandbox, b"legacy-box", &legacy_folder);
     let expected_folders = folder_names(&a.store().join("events"));
     let expected_titles = BTreeSet::from(["published".to_owned()]);
@@ -200,8 +200,7 @@ fn case_conflicting_local_folder_stops_merge_before_publication() {
     let uppercase_dir = a.store().join("events").join("0000AB01");
     std::fs::create_dir_all(&uppercase_dir).unwrap();
     let failed = a.run(["sync", "--json"]);
-    assert_eq!(code(&failed), "IO", "{}", failed.stderr);
-    let message = error_message(&failed);
+    let message = error_message(&failed, "IO");
     assert!(message.contains("0000AB01"), "{message}");
     assert_eq!(
         sandbox.journal_tip(),
@@ -214,8 +213,7 @@ fn case_conflicting_local_folder_stops_merge_before_publication() {
     let uppercase_claims = a.store().join("events").join("0000ab01").join("CLAIMS");
     std::fs::create_dir_all(&uppercase_claims).unwrap();
     let failed_claims = a.run(["sync", "--json"]);
-    assert_eq!(code(&failed_claims), "IO", "{}", failed_claims.stderr);
-    let message = error_message(&failed_claims);
+    let message = error_message(&failed_claims, "IO");
     assert!(message.contains("CLAIMS"), "{message}");
     assert_eq!(sandbox.journal_tip(), tip_with_canonical);
 
@@ -241,8 +239,7 @@ fn case_conflicting_local_folder_stops_merge_before_publication() {
     std::fs::write(own_claims_upper.join("1.json"), "{}\n").unwrap();
     for args in [&["info", "--json"][..], &["sync", "--json"][..]] {
         let failed = a.run(args);
-        assert_eq!(code(&failed), "IO", "{args:?}: {}", failed.stderr);
-        let message = error_message(&failed);
+        let message = error_message(&failed, "IO");
         assert!(message.contains("CLAIMS"), "{args:?}: {message}");
     }
     assert_eq!(
@@ -279,8 +276,7 @@ fn misplaced_events_in_unnumbered_segment_are_surfaced_and_recoverable() {
     ];
     for args in commands {
         let failed = a.run(&args);
-        assert_eq!(code(&failed), "IO", "{args:?}: {}", failed.stderr);
-        let message = error_message(&failed);
+        let message = error_message(&failed, "IO");
         assert!(message.contains("notes.jsonl"), "{args:?}: {message}");
         assert!(message.contains("published tip"), "{args:?}: {message}");
         assert!(message.contains("0600"), "{args:?}: {message}");
@@ -308,33 +304,12 @@ fn claim_preflights_confirmed_destination_before_publishing() {
     let sandbox = crate::sandbox();
     let a = set_up(&sandbox);
     let key = first_issue(&a);
-    let b = Machine::new(&sandbox, "claim-b");
-    std::fs::create_dir_all(b.home()).unwrap();
-    std::fs::write(
-        b.home().join("replica.json"),
-        "{\"id\": \"0000bb02\", \"alias\": \"claim-b\"}",
-    )
-    .unwrap();
-    b.bead(["sync"]);
+    let b = synced_replica(&sandbox, "claim-b", "0000bb02");
     let b_upper = "0000BB02";
-    let tip_before = sandbox.journal_tip();
     let upper_dir = b.store().join("events").join(b_upper);
     std::fs::create_dir_all(&upper_dir).unwrap();
 
-    let failed = b.run(["claim", &key, "--json"]);
-    assert_eq!(code(&failed), "IO", "{}", failed.stderr);
-    let message = error_message(&failed);
-    assert!(message.contains(b_upper), "{message}");
-    assert_eq!(
-        sandbox.journal_tip(),
-        tip_before,
-        "claim must fail before pushing to the remote"
-    );
-    let pending = b.store().join("pending");
-    let left = std::fs::read_dir(&pending)
-        .map(|entries| entries.count())
-        .unwrap_or(0);
-    assert_eq!(left, 0, "no pending attempt files left behind");
+    assert_claim_refused(&sandbox, &b, &key, b_upper);
     a.bead(["sync"]);
     assert!(a.show(&key).get("claim").is_none());
 }
@@ -369,8 +344,7 @@ fn misplaced_attempt_filename_is_surfaced_and_recoverable() {
         &["sync", "--json"][..],
     ] {
         let failed = a.run(args);
-        assert_eq!(code(&failed), "IO", "{args:?}: {}", failed.stderr);
-        let message = error_message(&failed);
+        let message = error_message(&failed, "IO");
         assert!(
             message.contains(&stem.to_ascii_uppercase()),
             "{args:?}: {message}"

@@ -5,11 +5,12 @@ use beadroll_test_support::{Machine, code};
 
 use super::fixture::{
     TreePlacement, assert_journal_layout, assert_no_damaged_repos,
-    assert_sync_error_in_both_readers, both_readers, error_message, folder_names, issue_titles,
+    assert_sync_error_in_both_readers, both_readers, folder_names, issue_titles,
     plant_raw_tree_entry_on, plant_segment_tag, planted_blobs_for, planted_machine_tree,
     publish_events_tree_on, publish_root_tree_on, raw_tree_entry, raw_tree_entry_literal,
     seed_sync_repo_objects, set_up, sync_with_reader,
 };
+use crate::fixtures::error_message;
 
 fn assert_unsafe_tree_refused(
     machine: &Machine,
@@ -21,8 +22,7 @@ fn assert_unsafe_tree_refused(
 ) {
     let run = sync_with_reader(machine, shim_path);
     assert!(!run.crashed(), "{desc}: {}", run.stderr);
-    assert_eq!(code(&run), "REMOTE_DAMAGED", "{desc}: {}", run.stderr);
-    let message = error_message(&run);
+    let message = error_message(&run, "REMOTE_DAMAGED");
     assert!(
         message.contains(&format!(
             "git update-ref refs/beads/journal <clean-commit> {damaged_tip}"
@@ -218,8 +218,7 @@ fn unsafe_remote_tree_recovery_advice_shell_quotes_custom_ref() {
         &planted_folder,
     );
     let run = a.run(["sync", "--json"]);
-    assert_eq!(code(&run), "REMOTE_DAMAGED", "{}", run.stderr);
-    let message = error_message(&run);
+    let message = error_message(&run, "REMOTE_DAMAGED");
     assert!(
         message.contains(&format!(
             "git update-ref '{custom_ref}' <clean-commit> {damaged_tip}"
@@ -311,8 +310,7 @@ fn malformed_remote_tree_encoding_is_reported_distinctly_from_unsafe_entry_name(
     let _ = publish_events_tree_on(&sandbox, "refs/beads/journal", &tip, &bad_events);
 
     let failed = existing.run(["sync", "--json"]);
-    assert_eq!(code(&failed), "REMOTE_DAMAGED", "{}", failed.stderr);
-    let message = error_message(&failed);
+    let message = error_message(&failed, "REMOTE_DAMAGED");
     assert!(
         message.contains("malformed encoding that cannot be parsed"),
         "{message}"
