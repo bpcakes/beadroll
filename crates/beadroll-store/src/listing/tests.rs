@@ -22,12 +22,9 @@ fn aged_by(dir: &Path, seconds: u64) {
 fn names_are_shared_until_added_removed_or_replaced() {
     let home = tempfile::tempdir().unwrap();
     let events = home.path().join("events");
-    let a = events.join("0000aa01/claims");
-    let b = events.join("0000bb02/claims");
     let mut claims = Claims::default();
     assert!(claims.files(&events).unwrap().is_empty());
-    std::fs::create_dir_all(&a).unwrap();
-    std::fs::create_dir_all(&b).unwrap();
+    let [a, b] = ["0000aa01", "0000bb02"].map(|replica| claim_folder(&events, replica));
     std::fs::write(a.join("2.json"), b"two").unwrap();
     std::fs::write(a.join("1.json"), b"one").unwrap();
     std::fs::write(b.join("3.json"), b"three").unwrap();
@@ -62,11 +59,16 @@ fn names_are_shared_until_added_removed_or_replaced() {
     assert_eq!(&*claims.files(&events).unwrap(), &[a.join("5.json")]);
 }
 
+fn claim_folder(events: &Path, replica: &str) -> PathBuf {
+    let folder = events.join(replica).join("claims");
+    std::fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
 fn claims_directory(home: &Path) -> (PathBuf, PathBuf) {
     let events = home.join("events");
-    let claims = events.join("0000aa01/claims");
-    std::fs::create_dir_all(&claims).unwrap();
-    (events, claims)
+    let folder = claim_folder(&events, "0000aa01");
+    (events, folder)
 }
 
 fn one_claims_directory(home: &Path) -> (PathBuf, PathBuf, PathBuf) {
@@ -122,8 +124,7 @@ fn a_stamp_follows_each_claims_directory_whatever_wrote_in_it() {
 #[test]
 fn in_place_rewrites_reuse_names_and_a_file_key_never_vouches_for_bytes() {
     let home = tempfile::tempdir().unwrap();
-    let folder = home.path().join("0000aa01/claims");
-    std::fs::create_dir_all(&folder).unwrap();
+    let folder = claim_folder(home.path(), "0000aa01");
     let path = folder.join("1.json");
     std::fs::write(&path, b"before").unwrap();
     let mut claims = Claims::default();
@@ -143,8 +144,7 @@ fn in_place_rewrites_reuse_names_and_a_file_key_never_vouches_for_bytes() {
 #[test]
 fn an_unreadable_or_non_directory_is_not_hidden_by_cached_names() {
     let home = tempfile::tempdir().unwrap();
-    let folder = home.path().join("0000aa01/claims");
-    std::fs::create_dir_all(&folder).unwrap();
+    let folder = claim_folder(home.path(), "0000aa01");
     std::fs::write(folder.join("1.json"), b"one").unwrap();
     let mut claims = Claims::default();
     assert_eq!(claims.files(home.path()).unwrap().len(), 1);
@@ -163,8 +163,7 @@ fn an_unreadable_or_non_directory_is_not_hidden_by_cached_names() {
 #[test]
 fn identities_are_kept_across_listings_but_for_what_bead_writes() {
     let home = tempfile::tempdir().unwrap();
-    let folder = home.path().join("0000aa01/claims");
-    std::fs::create_dir_all(&folder).unwrap();
+    let folder = claim_folder(home.path(), "0000aa01");
     let (one, two, three) = (
         folder.join("1.json"),
         folder.join("2.json"),
@@ -318,10 +317,7 @@ fn a_random_walk_over_claims_directories_lists_what_the_tree_holds() {
 fn a_failed_scan_preserves_the_last_complete_listing() {
     let home = tempfile::tempdir().unwrap();
     let events = home.path().join("events");
-    let a = events.join("0000aa01/claims");
-    let b = events.join("0000bb02/claims");
-    std::fs::create_dir_all(&a).unwrap();
-    std::fs::create_dir_all(&b).unwrap();
+    let [a, b] = ["0000aa01", "0000bb02"].map(|replica| claim_folder(&events, replica));
     std::fs::write(a.join("1.json"), b"one").unwrap();
     std::fs::write(b.join("2.json"), b"two").unwrap();
     let mut claims = Claims::default();
@@ -357,8 +353,7 @@ fn bootstrap_writes_keep_no_invalidations_for_an_empty_locked_listing() {
     let empty = claims.files(events.path()).unwrap();
     assert!(claims.keys(&empty, LockState::Locked).is_empty());
 
-    let folder = events.path().join("0000aa01/claims");
-    std::fs::create_dir_all(&folder).unwrap();
+    let folder = claim_folder(events.path(), "0000aa01");
     for name in ["1.json", "2.json", "3.json"] {
         let file = folder.join(name);
         std::fs::write(&file, b"{}\n").unwrap();
@@ -374,8 +369,7 @@ fn bootstrap_writes_keep_no_invalidations_for_an_empty_locked_listing() {
 #[test]
 fn keys_re_stats_forgotten_file_for_a_retained_listing_arc() {
     let home = tempfile::tempdir().unwrap();
-    let folder = home.path().join("0000aa01/claims");
-    std::fs::create_dir_all(&folder).unwrap();
+    let folder = claim_folder(home.path(), "0000aa01");
     let one = folder.join("1.json");
     let two = folder.join("2.json");
     std::fs::write(&one, b"one").unwrap();
