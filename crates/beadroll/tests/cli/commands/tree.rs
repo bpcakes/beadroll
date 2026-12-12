@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 
 use beadroll_test_support::events::Event;
-use beadroll_test_support::{Json, Machine, git, json, json_ids};
+use beadroll_test_support::{Json, Machine, json, json_ids};
 
-use super::fixtures::{machine, progress_of, write_segment};
+use super::fixtures::{claim_then_comment_on_main, machine, progress_of, write_segment};
 
 fn tree_with_cycles(machine: &Machine, replica: &str, edges: &[(&str, &str)]) -> Json {
     let mut uids = BTreeMap::new();
@@ -303,32 +303,21 @@ fn tree_marks_shared_leaves_and_depth_capped_nodes_shared() {
     m.bead(["dep", "add", &leaf, &right, "--type", "parent-child"])
         .unwrap();
 
-    let full = m.bead(["tree", &root]).unwrap();
-    let leaf_nodes: Vec<&Json> = full["nodes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|n| n["id"].as_str() == Some(leaf.as_str()))
-        .collect();
-    assert_eq!(leaf_nodes.len(), 2, "{full:?}");
-    assert!(leaf_nodes[0].get("shared").is_none(), "{leaf_nodes:?}");
-    assert_eq!(leaf_nodes[1]["shared"], Json::Bool(true), "{leaf_nodes:?}");
+    let assert_shared = |tree: Json| {
+        let nodes: Vec<&Json> = tree["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|n| n["id"].as_str() == Some(leaf.as_str()))
+            .collect();
+        assert_eq!(nodes.len(), 2, "{tree:?}");
+        assert!(nodes[0].get("shared").is_none(), "{nodes:?}");
+        assert_eq!(nodes[1]["shared"], Json::Bool(true), "{nodes:?}");
+    };
+    assert_shared(m.bead(["tree", &root]).unwrap());
 
-    let _deep = m.create_with("Deep under shared", &["--parent", &leaf]);
-    let capped = m.bead(["tree", &root, "--depth", "2"]).unwrap();
-    let capped_nodes: Vec<&Json> = capped["nodes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|n| n["id"].as_str() == Some(leaf.as_str()))
-        .collect();
-    assert_eq!(capped_nodes.len(), 2, "{capped:?}");
-    assert!(capped_nodes[0].get("shared").is_none(), "{capped_nodes:?}");
-    assert_eq!(
-        capped_nodes[1]["shared"],
-        Json::Bool(true),
-        "{capped_nodes:?}"
-    );
+    m.create_with("Deep under shared", &["--parent", &leaf]);
+    assert_shared(m.bead(["tree", &root, "--depth", "2"]).unwrap());
 }
 
 #[test]
@@ -336,11 +325,7 @@ fn tree_pairs_claim_owner_with_claim_branch_not_later_comment_branch() {
     let sandbox = crate::sandbox();
     let m = machine(&sandbox, "branch");
     let task = m.create("Branch attribution task");
-    git(["checkout", "-b", "feature-a"], Some(m.checkout()));
-    m.bead(["claim", &task, "--actor", "alice"]).unwrap();
-    git(["checkout", "main"], Some(m.checkout()));
-    m.bead(["comments", "add", &task, "review note", "--actor", "bob"])
-        .unwrap();
+    claim_then_comment_on_main(&m, &task, "feature-a");
 
     let tree = m.bead(["tree"]).unwrap();
     let node = &tree["nodes"][0];
@@ -372,36 +357,23 @@ fn tree_and_context_surface_competing_provisional_claims_separately() {
         .iter()
         .find(|n| n["id"].as_str() == Some(pred.as_str()))
         .unwrap();
-    assert!(
-        pred_node.get("claim_owner").is_none(),
-        "provisional claims must not masquerade as confirmed claim_owner: {pred_node:?}"
-    );
-    assert_eq!(
-        pred_node["provisional_owners"],
-        Json::Array(vec![Json::from("alice"), Json::from("bob")]),
-        "{pred_node:?}"
-    );
-    let human_tree = a.cmd(["tree"]).run();
-    human_tree.assert_ok();
-    assert!(
-        human_tree.stdout.contains("(provisional: alice, bob)"),
-        "{}",
-        human_tree.stdout
-    );
-
-    let ctx = a.bead(["context", &waiter]).unwrap();
-    let pred_row = &ctx["predecessors"][0];
-    assert!(pred_row.get("claim_owner").is_none(), "{pred_row:?}");
-    assert_eq!(
-        pred_row["provisional_owners"],
-        Json::Array(vec![Json::from("alice"), Json::from("bob")]),
-        "{pred_row:?}"
-    );
-    let human_ctx = a.cmd(["context", &waiter]).run();
-    human_ctx.assert_ok();
-    assert!(
-        human_ctx.stdout.contains("(provisional: alice, bob)"),
-        "{}",
-        human_ctx.stdout
-    );
+    let context = a.bead(["context", &waiter]).unwrap();
+    for row in [pred_node, &context["predecessors"][0]] {
+        assert_eq!(row["id"].as_str(), Some(pred.as_str()), "{row:?}");
+        assert!(row.get("claim_owner").is_none(), "{row:?}");
+        assert_eq!(
+            row["provisional_owners"],
+            json!(["alice", "bob"]),
+            "{row:?}"
+        );
+    }
+    for args in [&["tree"][..], &["context", &waiter]] {
+        let human = a.run(args);
+        human.assert_ok();
+        assert!(
+            human.stdout.contains("(provisional: alice, bob)"),
+            "{}",
+            human.stdout
+        );
+    }
 }

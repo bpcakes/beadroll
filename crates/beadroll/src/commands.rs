@@ -234,6 +234,17 @@ pub(crate) fn ended_by(issue: &Issue, me: &Label) -> bool {
     })
 }
 
+fn issue_identity(issue: &Issue) -> Fields {
+    Fields::new()
+        .with("id", issue.key())
+        .with("uid", issue.uid().to_string())
+        .with("title", issue.title())
+}
+
+fn issue_summary(issue: &Issue) -> Fields {
+    issue_identity(issue).with("status", issue.status())
+}
+
 pub(crate) fn issue_line(verb: &str, id: &str, title: &str) -> String {
     format!("{verb} {id}: {title}")
 }

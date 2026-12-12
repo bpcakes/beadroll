@@ -10,10 +10,11 @@ use beadroll_core::text::str_of;
 use beadroll_git::Oid;
 use beadroll_store::{current_branch, recent_commits, view_selecting};
 
+use super::claims::IssueOwners;
 use super::show::{ShownItem, lines_of_shown};
 use super::{
-    CONTEXT_FIELDS, Context, Failure, Line, Lookup, ProjectTarget, Reply, Tone, need_tracker,
-    parse_fields,
+    CONTEXT_FIELDS, Context, Failure, Line, Lookup, ProjectTarget, Reply, Tone, issue_identity,
+    issue_summary, need_tracker, parse_fields,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -137,39 +138,35 @@ pub(crate) fn build_context(
         GitContext::Commit(commit) => local_git_context(ctx, commit),
     };
     let mut lines = lines_of_shown(&shown);
-    append_context_lines(
-        &mut lines,
-        &ancestors,
-        &predecessors,
-        &dependents,
-        &siblings,
-        git_info.as_ref(),
-    );
-    let value = Fields::new()
+    let mut fields = Fields::new()
         .with("issue", shown.into_value())
-        .with("leverage", Value::from(&issue_leverage))
-        .with_non_empty(
-            "ancestors",
-            ancestors.into_iter().map(|a| a.value).collect::<Vec<_>>(),
-        )
-        .with_non_empty(
-            "predecessors",
-            predecessors
-                .into_iter()
-                .map(|p| p.value)
-                .collect::<Vec<_>>(),
-        )
-        .with_non_empty(
-            "dependents",
-            dependents.into_iter().map(|d| d.value).collect::<Vec<_>>(),
-        )
-        .with_non_empty(
-            "active_siblings",
-            siblings.into_iter().map(|s| s.value).collect::<Vec<_>>(),
-        )
-        .with_some("git", git_info.map(|g| g.value))
-        .into_value();
-    Ok(BuiltContext { value, lines })
+        .with("leverage", Value::from(&issue_leverage));
+    for (key, heading, rows) in [
+        ("ancestors", "Ancestors", ancestors),
+        ("predecessors", "Predecessors", predecessors),
+        ("dependents", "Dependents", dependents),
+        ("active_siblings", "Active siblings", siblings),
+    ] {
+        if rows.is_empty() {
+            continue;
+        }
+        lines.push(Line::toned(Tone::Heading, format!("{heading}:")));
+        let mut values = Vec::with_capacity(rows.len());
+        for row in rows {
+            lines.push(row.line);
+            values.push(row.value);
+        }
+        fields.set(key, values);
+    }
+    if let Some(git) = git_info {
+        lines.push(Line::toned(Tone::Heading, "Git:"));
+        lines.extend(git.lines);
+        fields.set("git", git.value);
+    }
+    Ok(BuiltContext {
+        value: fields.into_value(),
+        lines,
+    })
 }
 
 struct SectionRow {
@@ -209,11 +206,7 @@ fn build_ancestors(
         if let Some(a) = &acceptance {
             text.push_str(&format!(" · ac: {}", one_line(a, 100)));
         }
-        let value = Fields::new()
-            .with("id", ancestor.key())
-            .with("uid", ancestor.uid().to_string())
-            .with("title", ancestor.title())
-            .with("status", ancestor.status())
+        let value = issue_summary(ancestor)
             .with("issue_type", ancestor.issue_type())
             .with("priority", ancestor.priority().number())
             .with_some("design", design)
@@ -243,43 +236,23 @@ fn build_predecessors(preds: &[&Issue]) -> Result<Vec<SectionRow>, Failure> {
             .and_then(|c| c.get("text"))
             .filter(|v| v.truthy())
             .map(|v| str_of(&v));
-        let (owner, branch) = match pred.claim() {
-            Some(held) => (Some(held.owner.to_string()), held.branch()),
-            None => (None, pred.where_branch()),
-        };
-        let mut provisional_owners: Vec<String> = pred
-            .provisional_claims()
-            .iter()
-            .map(|held| held.owner.to_string())
-            .collect();
-        provisional_owners.sort();
-        provisional_owners.dedup();
+        let owners = IssueOwners::of(pred);
         let mut summary = format!("  {} [{}] {}", pred.key(), pred.status(), pred.title());
         if let Some(reason) = &close_reason {
             summary.push_str(&format!(" — {}", one_line(reason, 120)));
-        } else if let Some(who) = &owner {
+        } else if let Some(who) = owners.confirmed {
             summary.push_str(&format!(" (held by {who})"));
-        } else if !provisional_owners.is_empty() {
-            summary.push_str(&format!(
-                " (provisional: {})",
-                provisional_owners.join(", ")
-            ));
+        } else if let Some(note) = owners.provisional_note() {
+            summary.push_str(&note);
         }
         if let Some(comment) = &last_comment {
             summary.push_str(&format!(" · last note: {}", one_line(comment, 100)));
         }
-        let value = Fields::new()
-            .with("id", pred.key())
-            .with("uid", pred.uid().to_string())
-            .with("title", pred.title())
-            .with("status", pred.status())
+        let fields = issue_summary(pred)
             .with_some("close_reason", close_reason)
             .with_some("closed_on", closed_on)
-            .with_some("last_comment", last_comment)
-            .with_some("claim_owner", owner)
-            .with_non_empty("provisional_owners", provisional_owners)
-            .with_some("branch", branch)
-            .into_value();
+            .with_some("last_comment", last_comment);
+        let value = owners.append_to(fields).into_value();
         rows.push(SectionRow {
             line: Line::from(summary),
             value,
@@ -305,11 +278,7 @@ fn build_dependents(dependents: &[(&Issue, &str)]) -> Result<Vec<SectionRow>, Fa
         if let Some(a) = &ac {
             text.push_str(&format!(" · ac: {}", one_line(a, 100)));
         }
-        let value = Fields::new()
-            .with("id", dep.key())
-            .with("uid", dep.uid().to_string())
-            .with("title", dep.title())
-            .with("status", dep.status())
+        let value = issue_summary(dep)
             .with("priority", dep.priority().number())
             .with("issue_type", dep.issue_type())
             .with("dependency_type", kind)
@@ -327,7 +296,7 @@ fn build_active_siblings(siblings: &[&Issue]) -> Vec<SectionRow> {
     let mut rows = Vec::new();
     for &child in siblings {
         for held in child.active_holders() {
-            let owner = held.owner.to_owned();
+            let owner = held.owner;
             let branch = held.branch();
             let br_text = branch
                 .as_deref()
@@ -342,10 +311,7 @@ fn build_active_siblings(siblings: &[&Issue]) -> Vec<SectionRow> {
                 child.key(),
                 child.title()
             ));
-            let value = Fields::new()
-                .with("id", child.key())
-                .with("uid", child.uid().to_string())
-                .with("title", child.title())
+            let value = issue_identity(child)
                 .with("owner", owner)
                 .with_some("branch", branch)
                 .with_some(
@@ -385,33 +351,6 @@ fn local_git_context(ctx: &Context<'_>, commit: Option<&str>) -> Option<GitInfo>
         .with_non_empty("recent_commits", commits)
         .into_value();
     Some(GitInfo { lines, value })
-}
-
-fn append_context_lines(
-    lines: &mut Vec<Line>,
-    ancestors: &[SectionRow],
-    predecessors: &[SectionRow],
-    dependents: &[SectionRow],
-    siblings: &[SectionRow],
-    git_info: Option<&GitInfo>,
-) {
-    let sections: [(&str, &[SectionRow]); 4] = [
-        ("Ancestors", ancestors),
-        ("Predecessors", predecessors),
-        ("Dependents", dependents),
-        ("Active siblings", siblings),
-    ];
-    for (title, rows) in sections {
-        if rows.is_empty() {
-            continue;
-        }
-        lines.push(Line::toned(Tone::Heading, format!("{title}:")));
-        lines.extend(rows.iter().map(|r| r.line.clone()));
-    }
-    if let Some(git) = git_info {
-        lines.push(Line::toned(Tone::Heading, "Git:"));
-        lines.extend(git.lines.iter().cloned());
-    }
 }
 
 fn one_line(text: &str, limit: usize) -> String {

@@ -1,6 +1,6 @@
 use beadroll_test_support::{Json, git, json_ids};
 
-use super::fixtures::machine;
+use super::fixtures::{claim_then_comment_on_main, machine};
 use crate::fixtures::crash_after_push;
 
 fn keys_of(doc: &Json) -> Vec<&str> {
@@ -171,6 +171,13 @@ fn fields_projection_excludes_unrequested_unpublished_metadata() {
     );
 }
 
+fn assert_handoff(context: &Json, key: &str, reason: &str, note: &str) {
+    assert_eq!(json_ids(&context["predecessors"]), [key], "{context:?}");
+    let pred = &context["predecessors"][0];
+    assert_eq!(pred["close_reason"].as_str(), Some(reason));
+    assert_eq!(pred["last_comment"].as_str(), Some(note));
+}
+
 #[test]
 fn context_retains_closed_inherited_prerequisite() {
     let sandbox = crate::sandbox();
@@ -185,18 +192,11 @@ fn context_retains_closed_inherited_prerequisite() {
 
     let ctx = a.bead(["context", &child]).unwrap();
     assert_eq!(ctx["issue"]["blocked"], Json::Bool(false), "{ctx:?}");
-    assert_eq!(json_ids(&ctx["predecessors"]), [gate.as_str()], "{ctx:?}");
-    let pred = &ctx["predecessors"][0];
-    assert_eq!(pred["close_reason"].as_str(), Some("schema ready"));
-    assert_eq!(pred["last_comment"].as_str(), Some("migration applied"));
+    assert_handoff(&ctx, &gate, "schema ready", "migration applied");
 
     let claimed = a.bead(["claim", "--next", &epic, "--context"]).unwrap();
     assert_eq!(claimed["issue"]["id"].as_str(), Some(child.as_str()));
-    assert_eq!(
-        json_ids(&claimed["predecessors"]),
-        [gate.as_str()],
-        "{claimed:?}"
-    );
+    assert_handoff(&claimed, &gate, "schema ready", "migration applied");
 }
 
 #[test]
@@ -228,18 +228,7 @@ fn context_predecessors_pair_claim_owner_with_claim_branch() {
     let pred = a.create("Predecessor");
     let waiter = a.create("Waiter");
     a.bead(["dep", "add", &waiter, &pred]).unwrap();
-    git(["checkout", "-b", "feature-pred"], Some(a.checkout()));
-    a.bead(["claim", &pred, "--actor", "alice"]).unwrap();
-    git(["checkout", "main"], Some(a.checkout()));
-    a.bead([
-        "comments",
-        "add",
-        &pred,
-        "follow up from main",
-        "--actor",
-        "bob",
-    ])
-    .unwrap();
+    claim_then_comment_on_main(&a, &pred, "feature-pred");
 
     let ctx = a.bead(["context", &waiter]).unwrap();
     let row = &ctx["predecessors"][0];
@@ -334,15 +323,8 @@ fn context_on_ready_epic_retains_closed_child_handoff_in_predecessors() {
 
     let ctx = a.bead(["context", &epic]).unwrap();
     assert_eq!(ctx["issue"]["blocked"], Json::Bool(false), "{ctx:?}");
-    assert_eq!(json_ids(&ctx["predecessors"]), [child.as_str()], "{ctx:?}");
-    let pred = &ctx["predecessors"][0];
-    assert_eq!(pred["close_reason"].as_str(), Some("merged PR"));
-    assert_eq!(pred["last_comment"].as_str(), Some("implemented endpoint"));
+    assert_handoff(&ctx, &child, "merged PR", "implemented endpoint");
 
     let claimed = a.bead(["claim", &epic, "--context"]).unwrap();
-    assert_eq!(
-        json_ids(&claimed["predecessors"]),
-        [child.as_str()],
-        "{claimed:?}"
-    );
+    assert_handoff(&claimed, &child, "merged PR", "implemented endpoint");
 }

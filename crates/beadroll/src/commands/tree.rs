@@ -9,9 +9,10 @@ use beadroll_core::state::State;
 use beadroll_core::view::icon;
 use beadroll_store::view_outline;
 
+use super::claims::IssueOwners;
 use super::{
     Context, Failure, Line, Lookup, OutputMode, ProjectTarget, Reply, TREE_FIELDS, Tone,
-    need_tracker, parse_fields,
+    issue_summary, need_tracker, parse_fields,
 };
 
 pub(crate) struct TreeArgs {
@@ -22,59 +23,30 @@ pub(crate) struct TreeArgs {
     pub(crate) lookup: Lookup,
 }
 
-struct TreeNode {
-    id: String,
-    uid: EventId,
-    title: String,
-    status: String,
-    priority: Value,
-    issue_type: String,
-    depth: usize,
-    parent: Option<String>,
-    blocked: bool,
-    blocked_by: Vec<String>,
-    claim_owner: Option<String>,
-    provisional_owners: Vec<String>,
-    branch: Option<String>,
-    children_done: usize,
-    children_total: usize,
-    marker: NodeMarker,
-}
-
-impl From<TreeNode> for Value {
-    fn from(node: TreeNode) -> Value {
-        Fields::new()
-            .with("id", node.id)
-            .with("uid", node.uid.to_string())
-            .with("title", node.title)
-            .with("status", node.status)
-            .with("priority", node.priority)
-            .with("issue_type", node.issue_type)
-            .with("depth", node.depth as i64)
-            .with_some("parent", node.parent)
-            .with("blocked", node.blocked)
-            .with_non_empty("blocked_by", node.blocked_by)
-            .with_some("claim_owner", node.claim_owner)
-            .with_non_empty("provisional_owners", node.provisional_owners)
-            .with_some("branch", node.branch)
-            .with_some(
-                "children_done",
-                (node.children_total > 0).then_some(Value::from(node.children_done as i64)),
-            )
-            .with_some(
-                "children_total",
-                (node.children_total > 0).then_some(Value::from(node.children_total as i64)),
-            )
-            .with_some(
-                "cycle",
-                (node.marker == NodeMarker::Cycle).then_some(Value::Bool(true)),
-            )
-            .with_some(
-                "shared",
-                (node.marker == NodeMarker::Shared).then_some(Value::Bool(true)),
-            )
-            .into_value()
+fn node_value(entry: &TreeEntry<'_>, blockers: Vec<String>, owners: IssueOwners<'_>) -> Value {
+    let issue = entry.issue;
+    let fields = issue_summary(issue)
+        .with("priority", issue.priority().number())
+        .with("issue_type", issue.issue_type())
+        .with("depth", entry.depth as i64)
+        .with_some("parent", entry.parent.map(|p| p.key()))
+        .with("blocked", !blockers.is_empty())
+        .with_non_empty("blocked_by", blockers);
+    let mut fields = owners.append_to(fields);
+    if entry.children_total > 0 {
+        fields.set("children_done", entry.children_done as i64);
+        fields.set("children_total", entry.children_total as i64);
     }
+    match entry.marker {
+        NodeMarker::Normal => {}
+        NodeMarker::Cycle => {
+            fields.set("cycle", true);
+        }
+        NodeMarker::Shared => {
+            fields.set("shared", true);
+        }
+    }
+    fields.into_value()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -130,17 +102,7 @@ fn format_entries(
             .iter()
             .map(|b| b.key().to_owned())
             .collect();
-        let (claim_owner, branch) = match issue.claim() {
-            Some(held) => (Some(held.owner.to_string()), held.branch()),
-            None => (None, issue.where_branch()),
-        };
-        let mut provisional_owners: Vec<String> = issue
-            .provisional_claims()
-            .iter()
-            .map(|held| held.owner.to_string())
-            .collect();
-        provisional_owners.sort();
-        provisional_owners.dedup();
+        let owners = IssueOwners::of(issue);
         if output == OutputMode::Human {
             guides.truncate(entry.depth.saturating_sub(1));
             let prefix = branch_prefix(&guides, entry.position);
@@ -168,33 +130,9 @@ fn format_entries(
                 } else {
                     &blockers
                 };
-            lines.push(render_line(
-                &prefix,
-                entry,
-                claim_owner.as_deref(),
-                &provisional_owners,
-                branch.as_deref(),
-                shown_blockers,
-            ));
+            lines.push(render_line(&prefix, entry, &owners, shown_blockers));
         }
-        nodes.push(Value::from(TreeNode {
-            id: issue.key().to_owned(),
-            uid: issue.uid(),
-            title: issue.title().to_owned(),
-            status: issue.status().to_owned(),
-            priority: Value::from(issue.priority().number()),
-            issue_type: issue.issue_type().to_owned(),
-            depth: entry.depth,
-            parent: entry.parent.map(|p| p.key().to_owned()),
-            blocked: !blockers.is_empty(),
-            blocked_by: blockers,
-            claim_owner,
-            provisional_owners,
-            branch,
-            children_done: entry.children_done,
-            children_total: entry.children_total,
-            marker: entry.marker,
-        }));
+        nodes.push(node_value(entry, blockers, owners));
     }
     (nodes, lines)
 }
@@ -218,9 +156,7 @@ fn branch_prefix(guides: &[Guide], position: TreePosition) -> String {
 fn render_line(
     prefix: &str,
     entry: &TreeEntry<'_>,
-    owner: Option<&str>,
-    provisional_owners: &[String],
-    branch: Option<&str>,
+    owners: &IssueOwners<'_>,
     blockers: &[String],
 ) -> Line {
     let issue = entry.issue;
@@ -240,16 +176,13 @@ fn render_line(
     if total > 0 {
         line.push(Tone::Dim, format!("  [{done}/{total}]"));
     }
-    if let Some(owner) = owner {
+    if let Some(owner) = owners.confirmed {
         line.push(Tone::Who, format!(" @{owner}"));
     }
-    if !provisional_owners.is_empty() {
-        line.push(
-            Tone::Who,
-            format!(" (provisional: {})", provisional_owners.join(", ")),
-        );
+    if let Some(note) = owners.provisional_note() {
+        line.push(Tone::Who, note);
     }
-    if let Some(branch) = branch {
+    if let Some(branch) = &owners.branch {
         line.push(Tone::Dim, format!(" ({branch})"));
     }
     if !blockers.is_empty() {
