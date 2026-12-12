@@ -1,14 +1,12 @@
 mod resolve;
 
 use beadroll_core::event::Field;
-use beadroll_core::id::EventId;
 use beadroll_core::json::{self, Fields, Format, Object, Value};
 use beadroll_core::query::Alternative;
 use beadroll_core::state::Issue;
 use beadroll_core::text::str_of;
-use beadroll_store::view_selecting;
 
-use super::{Context, Failure, Line, Reply, Tone, need_tracker};
+use super::{Context, Failure, Line, Reply, Tone};
 
 pub(crate) use resolve::{ResolveArgs, resolve};
 
@@ -36,23 +34,14 @@ impl From<ConflictedIssue> for Value {
 }
 
 pub(crate) fn conflicts(ctx: &Context<'_>) -> Result<Reply, Failure> {
-    let (st, disputed_uids) = view_selecting(ctx.ws, |st| {
-        need_tracker(st)?;
-        let uids: Vec<EventId> = st
+    let (st, disputed_uids) = ctx.select_issues(|st| {
+        Ok(st
             .issues_by_key()
             .into_iter()
             .filter(|issue| !st.disputed_fields(issue).is_empty())
             .map(Issue::uid)
-            .collect();
-        Ok::<_, Failure>((uids.clone(), uids))
+            .collect())
     })?;
-    if disputed_uids.is_empty() {
-        let result = Fields::new()
-            .with("conflicts", Value::Array(Vec::new()))
-            .with("count", 0_i64)
-            .into_value();
-        return Ok(Reply::new(result, vec!["No conflicts"]).answered_from(st));
-    }
     let mut rows = Vec::with_capacity(disputed_uids.len());
     let mut lines = Vec::new();
     for uid in disputed_uids {

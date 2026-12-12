@@ -12,7 +12,7 @@ use beadroll_core::id::EventId;
 use beadroll_core::json::Value;
 use beadroll_core::state::Issue;
 use beadroll_core::view::Brief;
-use beadroll_store::{view_outline, view_selecting};
+use beadroll_store::view_outline;
 
 use super::list::{FilterArgs, build_filters};
 use super::select::{Filters, matching};
@@ -199,8 +199,7 @@ pub(crate) fn search(ctx: &Context<'_>, args: &SearchArgs) -> Result<Reply, Fail
         ..build_filters(&args.status, &args.filters, None, &[], args.lookup)?
     };
     let needle = args.query.to_str().map(str::to_lowercase);
-    let (st, candidate_uids) = view_selecting(ctx.ws, |st| {
-        need_tracker(st)?;
+    let (st, candidate_uids) = ctx.select_issues(|st| {
         filterable(st, &filters.status)?;
         let beneath = match &epic {
             Some(root) => Some(st.subtree(
@@ -209,7 +208,11 @@ pub(crate) fn search(ctx: &Context<'_>, args: &SearchArgs) -> Result<Reply, Fail
             )),
             None => None,
         };
-        let candidate_uids: Vec<EventId> = matching(st, &filters)?
+        let candidates = matching(st, &filters)?;
+        if needle.is_none() {
+            return Ok(Vec::new());
+        }
+        Ok(candidates
             .into_iter()
             .filter(|issue| {
                 beneath
@@ -220,13 +223,7 @@ pub(crate) fn search(ctx: &Context<'_>, args: &SearchArgs) -> Result<Reply, Fail
                         && DONE.contains(&issue.status()))
             })
             .map(Issue::uid)
-            .collect();
-        let hydrate = if needle.is_some() {
-            candidate_uids.clone()
-        } else {
-            Vec::new()
-        };
-        Ok::<_, Failure>((candidate_uids, hydrate))
+            .collect())
     })?;
     let mut hits: Vec<&Issue> = Vec::new();
     if let Some(needle) = &needle {

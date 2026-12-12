@@ -9,11 +9,11 @@ use beadroll_core::state::{
 };
 use beadroll_core::text::str_of;
 use beadroll_core::view::{Detail, Merged, icon};
-use beadroll_store::{merged_into_default, view_selecting};
+use beadroll_store::merged_into_default;
 
 use super::{
     Context, DETAIL_FIELDS, Failure, IssueRef, Line, Lookup, ProjectTarget, Reply, Tone,
-    issue_not_found, need_tracker, parse_fields, written,
+    issue_not_found, parse_fields, written,
 };
 
 const HISTORY_SHOWN: usize = 5;
@@ -155,11 +155,7 @@ pub(crate) fn show(ctx: &Context<'_>, args: &ShowArgs) -> Result<Reply, Failure>
         .map(|n| usize::try_from(n.as_i128()).unwrap_or(usize::MAX));
     let projected = parse_fields(&args.fields, DETAIL_FIELDS)?;
     let targets = args.lookup.parse_all(&args.ids)?;
-    let (st, uids) = view_selecting(ctx.ws, |st| {
-        need_tracker(st)?;
-        let uids = IssueRef::resolve_uids(&targets, st)?;
-        Ok::<_, Failure>((uids.clone(), uids))
-    })?;
+    let (st, uids) = ctx.select_issues(|st| IssueRef::resolve_uids(&targets, st))?;
     let issues: Vec<&Issue> = uids
         .iter()
         .map(|&uid| {

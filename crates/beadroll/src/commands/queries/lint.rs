@@ -1,10 +1,8 @@
 use beadroll_core::event::Field;
-use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Value};
 use beadroll_core::state::Issue;
-use beadroll_store::view_selecting;
 
-use super::super::{Context, Failure, Reply, need_tracker};
+use super::super::{Context, Failure, Reply};
 
 struct LintFinding {
     id: String,
@@ -37,14 +35,12 @@ impl From<LintResult> for Value {
 }
 
 pub(crate) fn lint(ctx: &Context<'_>) -> Result<Reply, Failure> {
-    let (st, candidate_uids) = view_selecting(ctx.ws, |st| {
-        need_tracker(st)?;
-        let uids: Vec<EventId> = st
+    let (st, candidate_uids) = ctx.select_issues(|st| {
+        Ok(st
             .issues()
             .filter(|issue| st.needs_acceptance_criteria(issue))
             .map(Issue::uid)
-            .collect();
-        Ok::<_, Failure>((uids.clone(), uids))
+            .collect())
     })?;
     let mut missing = Vec::new();
     for uid in candidate_uids {

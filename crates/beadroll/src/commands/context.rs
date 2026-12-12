@@ -1,4 +1,8 @@
-use beadroll_store::{Actor, Workspace};
+use beadroll_core::id::EventId;
+use beadroll_core::state::State;
+use beadroll_store::{Actor, Workspace, view_issues};
+
+use super::{Failure, need_tracker};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OutputMode {
@@ -15,5 +19,15 @@ pub(crate) struct Context<'a> {
 impl<'a> Context<'a> {
     pub(crate) fn new(ws: &'a Workspace, actor: &'a Actor, output: OutputMode) -> Self {
         Self { ws, actor, output }
+    }
+
+    pub(super) fn select_issues(
+        &self,
+        select: impl Fn(&State) -> Result<Vec<EventId>, Failure>,
+    ) -> Result<(State, Vec<EventId>), Failure> {
+        view_issues(self.ws, |state| {
+            need_tracker(state)?;
+            select(state)
+        })
     }
 }
