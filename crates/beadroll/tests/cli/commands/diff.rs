@@ -1,23 +1,29 @@
 mod sync_and_errors;
 
-use beadroll_test_support::{Gate, Machine, Sandbox, beside, code, git, parse_json};
+use beadroll_test_support::{Gate, Json, Machine, Sandbox, beside, code, parse_json};
 
-use super::fixtures::{clone_mirror, first_segment, machine, rust_machine};
+use super::fixtures::{
+    assert_sync_errors, fallback_after_move, first_segment, machine, published_mirror,
+    rust_machine, set_origin,
+};
 use crate::fixtures::{Replacement, published_issue, replace_foreign_key};
+
+fn assert_touched(diff: &Json, key: &str) {
+    let touched = diff["issues_touched"].as_array().unwrap();
+    assert!(
+        touched
+            .iter()
+            .any(|issue| issue["id"].as_str() == Some(key)),
+        "{key} missing from {diff:?}"
+    );
+}
 
 #[test]
 fn diff_sync_rejects_negative_limit_before_adoption() {
     let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
-    a.create("Published before move");
-    a.bead(["sync"]);
-
-    let moved = clone_mirror(&sandbox, "moved-limit.git");
+    let (moved, _) = published_mirror(&sandbox, "moved-limit.git", "Published before move");
     let b = Machine::new(&sandbox, "b");
-    git(
-        ["remote", "set-url", "origin", moved.to_str().unwrap()],
-        Some(b.checkout()),
-    );
+    set_origin(&b, &moved);
 
     let bad_limit = b.run(["diff", "--sync", "--limit", "-1", "--json"]);
     assert_eq!(code(&bad_limit), "VALIDATION");
@@ -27,124 +33,45 @@ fn diff_sync_rejects_negative_limit_before_adoption() {
 #[test]
 fn diff_sync_reads_adopted_workspace_after_remote_move() {
     let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
-    let item = a.create("Published before move");
-    a.bead(["sync"]);
-
-    let moved = clone_mirror(&sandbox, "moved-read.git");
+    let (moved, item) = published_mirror(&sandbox, "moved-read.git", "Published before move");
     let b = Machine::new(&sandbox, "b");
-    git(
-        ["remote", "set-url", "origin", moved.to_str().unwrap()],
-        Some(b.checkout()),
-    );
+    set_origin(&b, &moved);
 
     let diffed = b.bead(["diff", "--sync"]).unwrap();
     assert!(diffed["count"].as_i64().unwrap_or(0) >= 1, "{diffed:?}");
-    assert!(
-        diffed["issues_touched"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|t| t["id"].as_str() == Some(item.as_str())),
-        "{diffed:?}"
-    );
+    assert_touched(&diffed, &item);
 }
 
 #[test]
 fn diff_sync_fallback_counts_unpublished_on_adopted_workspace() {
     let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
-    a.create("Published item");
-    a.bead(["sync"]);
-
-    let moved = clone_mirror(&sandbox, "moved-unpub.git");
+    let (moved, _) = published_mirror(&sandbox, "moved-unpub.git", "Published item");
     let b = crate::rust_only(&sandbox, "b").synced();
     let local = b.create_with("Local offline work", &["--offline"]);
-    git(
-        ["remote", "set-url", "origin", moved.to_str().unwrap()],
-        Some(b.checkout()),
-    );
+    set_origin(&b, &moved);
 
-    let diffed = b
-        .cmd(["diff", "--sync", "--json"])
-        .failpoints("fetch.result@nth(2)=error(REMOTE_UNREACHABLE);backoff@always=skip")
-        .run();
-    diffed.assert_ok();
-    let diff_body = parse_json(&diffed.stdout).unwrap();
+    let diff_body = fallback_after_move(&b, "diff");
     assert!(
         diff_body["unpublished"].as_i64().unwrap_or(0) >= 1,
         "diff --sync fallback must finalize unpublished count against adopted workspace: {diff_body:?}"
     );
-    assert!(
-        diff_body["issues_touched"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|t| t["id"].as_str() == Some(local.as_str())),
-        "{diff_body:?}"
-    );
+    assert_touched(&diff_body, &local);
 }
 
 #[test]
 fn diff_sync_keeps_adopted_workspace_when_retry_exchange_fails() {
     let sandbox = crate::sandbox();
-    let a = machine(&sandbox, "a");
-    let item = a.create("Published before move");
-    a.bead(["sync"]);
-
-    let moved = clone_mirror(&sandbox, "moved-retry.git");
+    let (moved, item) = published_mirror(&sandbox, "moved-retry.git", "Published before move");
     let b = crate::rust_only(&sandbox, "b").synced();
-    git(
-        ["remote", "set-url", "origin", moved.to_str().unwrap()],
-        Some(b.checkout()),
-    );
+    set_origin(&b, &moved);
 
-    let diff_fallback = b
-        .cmd(["diff", "--sync", "--json"])
-        .failpoints("fetch.result@nth(2)=error(REMOTE_UNREACHABLE);backoff@always=skip")
-        .run();
-    diff_fallback.assert_ok();
-    let diff_body = parse_json(&diff_fallback.stdout).unwrap();
-    assert!(
-        diff_body["sync_note"]
-            .as_str()
-            .is_some_and(|n| n.contains("REMOTE_UNREACHABLE")),
-        "{diff_body:?}"
-    );
-    assert!(
-        diff_body["issues_touched"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|t| t["id"].as_str() == Some(item.as_str())),
-        "diff fallback must read the adopted workspace journal: {diff_body:?}"
-    );
+    let diff_body = fallback_after_move(&b, "diff");
+    assert_touched(&diff_body, &item);
 }
 
 #[test]
 fn diff_sync_preserves_fallback_details_and_propagates_fatal_errors() {
-    let sandbox = crate::sandbox();
-    let a = rust_machine(&sandbox, "a");
-    a.create("Local issue");
-
-    let unreachable = a
-        .cmd(["diff", "--sync", "--json"])
-        .failpoints("fetch.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip")
-        .run();
-    unreachable.assert_ok();
-    let diff_body = parse_json(&unreachable.stdout).unwrap();
-    let note = diff_body["sync_note"].as_str().unwrap();
-    assert!(
-        note.contains("REMOTE_UNREACHABLE") && note.contains("fetch.result"),
-        "fallback sync_note must retain error details: {note}"
-    );
-
-    let fatal = a
-        .cmd(["diff", "--sync", "--json"])
-        .failpoints("fetch.result@always=error(FORMAT_UNSUPPORTED)")
-        .run();
-    assert_eq!(fatal.returncode(), 1, "{}", fatal.stdout);
-    assert_eq!(code(&fatal), "FORMAT_UNSUPPORTED");
+    assert_sync_errors("diff");
 }
 
 #[test]

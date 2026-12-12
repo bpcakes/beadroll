@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use beadroll_test_support::{Json, Machine, Sandbox, code, git, parse_json, path_text};
 
-use super::fixtures::{clone_mirror, event_count, mirror};
+use super::fixtures::{clone_mirror, event_count, mirror, set_origin};
 use crate::fixtures::commit_tracked_file;
 
 mod adoption;
@@ -77,13 +77,6 @@ fn origin_with_push_rewrite(sandbox: &Sandbox, a: &Machine) -> (String, PathBuf)
     let rewrite = format!("url.{}.pushInsteadOf", path_text(&pushed));
     a.git(&["config", &rewrite, &own]);
     (own, pushed)
-}
-
-fn set_origin(machine: &Machine, url: &Path) {
-    git(
-        ["remote", "set-url", "origin", path_text(url)],
-        Some(machine.checkout()),
-    );
 }
 
 fn alias_both_ways(machine: &Machine, first: &Path, second: &Path) {

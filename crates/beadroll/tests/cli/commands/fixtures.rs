@@ -5,7 +5,7 @@ use std::sync::Arc;
 use beadroll_core::json::{Format, Object, write};
 use beadroll_store::Settings;
 use beadroll_test_support::events::Event;
-use beadroll_test_support::{Json, Machine, Sandbox, git, json, parse_json, path_text};
+use beadroll_test_support::{Json, Machine, Sandbox, code, git, json, parse_json, path_text};
 
 pub(crate) fn machine(sandbox: &Sandbox, name: &str) -> Machine {
     Machine::new(sandbox, name).initialized("ex")
@@ -101,6 +101,59 @@ pub(crate) fn clone_mirror(sandbox: &Sandbox, name: &str) -> PathBuf {
     let moved = sandbox.root().join(name);
     mirror(sandbox, &moved);
     moved
+}
+
+pub(crate) fn set_origin(machine: &Machine, url: &Path) {
+    git(
+        ["remote", "set-url", "origin", path_text(url)],
+        Some(machine.checkout()),
+    );
+}
+
+pub(crate) fn published_mirror(sandbox: &Sandbox, name: &str, title: &str) -> (PathBuf, String) {
+    let (_writer, issue) =
+        crate::fixtures::published_issue(sandbox, Machine::new, "a", "ex", title);
+    (clone_mirror(sandbox, name), issue)
+}
+
+pub(crate) fn fallback_after_move(machine: &Machine, command: &str) -> Json {
+    let fallback = machine
+        .cmd([command, "--sync", "--json"])
+        .failpoints("fetch.result@nth(2)=error(REMOTE_UNREACHABLE);backoff@always=skip")
+        .run();
+    fallback.assert_ok();
+    let body = parse_json(&fallback.stdout).unwrap();
+    assert!(
+        body["sync_note"]
+            .as_str()
+            .is_some_and(|note| note.contains("REMOTE_UNREACHABLE")),
+        "{command} did not report the failed retry in {body:?}"
+    );
+    body
+}
+
+pub(crate) fn assert_sync_errors(command: &str) {
+    let sandbox = crate::sandbox();
+    let a = rust_machine(&sandbox, "a");
+    a.create("Local issue");
+    let run = |failpoints: &str| {
+        a.cmd([command, "--sync", "--json"])
+            .failpoints(failpoints)
+            .run()
+    };
+
+    let unreachable = run("fetch.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip");
+    unreachable.assert_ok();
+    let body = parse_json(&unreachable.stdout).unwrap();
+    let note = body["sync_note"].as_str().unwrap();
+    assert!(
+        note.contains("REMOTE_UNREACHABLE") && note.contains("fetch.result"),
+        "{command} fallback lost sync details in {note}"
+    );
+
+    let fatal = run("fetch.result@always=error(FORMAT_UNSUPPORTED)");
+    assert_eq!(fatal.returncode(), 1, "{}", fatal.stdout);
+    assert_eq!(code(&fatal), "FORMAT_UNSUPPORTED");
 }
 
 pub(crate) fn ok(machine: &Machine, args: &[&str]) -> String {
