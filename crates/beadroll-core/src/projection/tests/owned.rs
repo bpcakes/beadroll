@@ -1,6 +1,6 @@
 mod actions;
 
-use super::super::{Extended, Projection, project};
+use super::super::{Extended, Projection, Record, project};
 use super::awaiting::fnv;
 use super::batches::Schedule;
 use super::fixture::{HERE, at, base, event_id, id, journal};
@@ -10,7 +10,7 @@ use super::{
 };
 use crate::id::EventId;
 use crate::journal::Journal;
-use crate::json::{Format, Object, Value, write};
+use crate::json::{Fields, Format, Object, Value, write};
 use crate::projection::Appended;
 use crate::replay::replay;
 use crate::state::{ClaimEnding, Ended, EndedClaim, LostClaim, Provisional, Stale, State, Texts};
@@ -158,15 +158,24 @@ fn every_issue_of_the_stores_bead_built_answers_of_its_ownership_what_it_did() {
     );
 }
 
+fn online() -> Object {
+    Fields::new().with("mode", "online").into_object()
+}
+
+fn naming_claim() -> Object {
+    Fields::new().with("claim", id(4)).into_object()
+}
+
+fn released() -> Vec<Record> {
+    let mut records = base();
+    records.push(at(4, HERE, &[3], "claim", 2, online()));
+    records.push(at(5, HERE, &[4], "release", 2, naming_claim()));
+    records
+}
+
 #[test]
 fn an_event_that_can_add_to_an_issues_history_waits_for_its_texts_and_has_them_written_again() {
-    let mut records = base();
-    let mut online = Object::new();
-    online.insert("mode".into(), Value::from("online"));
-    records.push(at(4, HERE, &[3], "claim", 2, online.clone()));
-    let mut naming = Object::new();
-    naming.insert("claim".into(), Value::from(id(4)));
-    records.push(at(5, HERE, &[4], "release", 2, naming.clone()));
+    let records = released();
     let (encoded, _) = project(journal(&records)).unwrap().encode(0);
     let read = Projection::decode(encoded.clone()).unwrap();
     let uid = event_id(2);
@@ -174,12 +183,12 @@ fn an_event_that_can_add_to_an_issues_history_waits_for_its_texts_and_has_them_w
     assert!(issue.claim_history().is_empty());
     let ended = issue.last_ended().map(|ended| ended.how);
     assert_eq!(ended, Some(ClaimEnding::Release));
-    let mut closing = naming.clone();
+    let mut closing = naming_claim();
     closing.insert("reason".into(), Value::from("done"));
     for (op, data, adds) in [
-        ("claim", online, false),
+        ("claim", online(), false),
         ("reopen", Object::new(), false),
-        ("release", naming, true),
+        ("release", naming_claim(), true),
         ("close", closing, true),
         ("delete", Object::new(), true),
     ] {
@@ -208,13 +217,7 @@ fn an_event_that_can_add_to_an_issues_history_waits_for_its_texts_and_has_them_w
 
 #[test]
 fn texts_ending_another_claim_than_the_issues_are_never_read_in() {
-    let mut records = base();
-    let mut online = Object::new();
-    online.insert("mode".into(), Value::from("online"));
-    records.push(at(4, HERE, &[3], "claim", 2, online));
-    let mut naming = Object::new();
-    naming.insert("claim".into(), Value::from(id(4)));
-    records.push(at(5, HERE, &[4], "release", 2, naming));
+    let records = released();
     let (encoded, _) = project(journal(&records)).unwrap().encode(0);
     let state = Projection::decode(encoded.clone()).unwrap().state().clone();
     let uid = event_id(2);

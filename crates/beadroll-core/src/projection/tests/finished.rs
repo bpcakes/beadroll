@@ -7,7 +7,7 @@ use crate::json::{Object, Value};
 use crate::testing::{creation, dependencies, labels};
 use crate::text::str_of;
 
-fn one_at_a_time(base: &[Record], rest: &[Record]) {
+fn one_at_a_time(base: &[Record], rest: &[Record]) -> Projection {
     let mut projection = project(journal(base)).unwrap();
     let mut held: Vec<Record> = base.to_vec();
     for (n, next) in rest.iter().enumerate() {
@@ -25,6 +25,7 @@ fn one_at_a_time(base: &[Record], rest: &[Record]) {
             full.issues().collect::<Vec<_>>(),
         );
     }
+    projection
 }
 
 fn in_one_batch(base: &[Record], rest: &[Record]) -> Projection {
@@ -160,50 +161,37 @@ fn a_create_that_gives_a_waiting_import_its_edge_leaves_the_index_as_replay_does
     one_at_a_time(&base, &written);
 }
 
-fn extended(base: &[Record], rest: Vec<Record>) -> Projection {
-    let mut projection = project(journal(base)).unwrap();
-    for next in rest {
-        projection = match projection.extend(vec![next]).unwrap() {
-            Extended::Applied(extended) => *extended,
-            Extended::Replay => panic!("a projection applies these"),
-        };
-    }
-    projection
+fn interleaved_closes() -> [Record; 2] {
+    [
+        at(9, HERE, &[3], "close", 2, Object::new()),
+        at(4, HERE, &[9], "close", 3, Object::new()),
+    ]
+}
+
+fn assert_ascending(projection: &Projection, base: &[Record], rest: &[Record]) {
+    let mut every: Vec<String> = base
+        .iter()
+        .chain(rest)
+        .map(|r| str_of(r.value.get("id").unwrap()))
+        .collect();
+    every.sort();
+    let held: Vec<String> = projection.ids.iter().map(EventId::to_string).collect();
+    assert_eq!(held, every, "every id once, ascending");
 }
 
 #[test]
 fn the_ids_a_projection_holds_stay_ascending_however_the_events_sort() {
     let base = base();
-    let out_of_order = vec![
-        at(9, HERE, &[3], "close", 2, Object::new()),
-        at(4, HERE, &[9], "close", 3, Object::new()),
-    ];
-    let projection = extended(&base, out_of_order.clone());
-    let mut every: Vec<String> = (base.iter().chain(&out_of_order))
-        .filter_map(|r| r.value.get("id").map(str_of))
-        .collect();
-    every.sort();
-    let held: Vec<String> = (projection.ids.iter()).map(EventId::to_string).collect();
-    assert_eq!(held, every, "every id once, ascending");
-    let mut held = base;
-    held.extend(out_of_order);
-    assert!(same(projection.state(), &replayed(&held)));
+    let rest = interleaved_closes();
+    assert_ascending(&one_at_a_time(&base, &rest), &base, &rest);
 }
 
 #[test]
 fn ids_that_interleave_with_the_ones_held_go_in_where_they_belong_in_one_batch() {
     let base = base();
-    let interleaved = vec![
-        at(9, HERE, &[3], "close", 2, Object::new()),
-        at(4, HERE, &[9], "close", 3, Object::new()),
-    ];
-    let batched = in_one_batch(&base, &interleaved);
-    let held: Vec<String> = (batched.ids.iter()).map(EventId::to_string).collect();
-    let mut every: Vec<String> = (base.iter().chain(&interleaved))
-        .filter_map(|r| r.value.get("id").map(str_of))
-        .collect();
-    every.sort();
-    assert_eq!(held, every, "every id once, ascending");
+    let rest = interleaved_closes();
+    let batched = in_one_batch(&base, &rest);
+    assert_ascending(&batched, &base, &rest);
     let (encoded, _) = batched.encode(0);
     let read_back = Projection::decode(encoded).unwrap();
     assert_eq!(read_back.ids, batched.ids, "the bytes keep them ascending");
@@ -212,12 +200,9 @@ fn ids_that_interleave_with_the_ones_held_go_in_where_they_belong_in_one_batch()
 #[test]
 fn each_machines_latest_event_is_its_greatest_id_however_its_records_sort() {
     let base = base();
-    let out_of_order = vec![
-        at(9, HERE, &[3], "close", 2, Object::new()),
-        at(4, HERE, &[9], "close", 3, Object::new()),
-    ];
+    let rest = interleaved_closes();
     let mut held = base.clone();
-    held.extend(out_of_order.clone());
+    held.extend_from_slice(&rest);
     let nine = Some(event_id(9));
     let full = project(journal(&held)).unwrap();
     assert_eq!(
@@ -229,8 +214,8 @@ fn each_machines_latest_event_is_its_greatest_id_however_its_records_sort() {
         }]
     );
     assert_eq!(full.event_count(), 5);
-    let one_by_one = extended(&base, out_of_order.clone());
-    let batched = in_one_batch(&base, &out_of_order);
+    let one_by_one = one_at_a_time(&base, &rest);
+    let batched = in_one_batch(&base, &rest);
     for projection in [&one_by_one, &batched] {
         assert_eq!(projection.journals(), full.journals());
         assert_eq!(projection.event_count(), full.event_count());
