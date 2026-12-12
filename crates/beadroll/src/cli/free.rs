@@ -19,7 +19,7 @@ use super::standing::{
 };
 use super::texts::{ONBOARD, OVERVIEW, PRIME_TITLE, prime_lines, prime_text};
 use crate::cli::paint::Color;
-use crate::commands::{Failure, Line, Reply, Tone, sync_for_read};
+use crate::commands::{Failure, Line, ReadSync, Reply, Tone, sync_for_read};
 
 struct TextResult {
     key: &'static str,
@@ -153,21 +153,20 @@ fn prime(
     actor: &Actor,
     settings: &Settings,
 ) -> Result<Reply, Failure> {
-    let sync = if ns.flag("sync") {
-        match ws {
-            Some(ws) => Some(sync_before_prime(ws, ns.text("remote"))?),
-            None => None,
-        }
-    } else {
-        None
-    };
+    let mut sync = ws
+        .filter(|_| ns.flag("sync"))
+        .map(|ws| sync_for_read(ws, ns.text("remote")))
+        .transpose()?;
+    if let Some(synced) = &mut sync {
+        synced.note.push('.');
+    }
     let active_ws = sync.as_ref().and_then(|s| s.adopted.as_ref()).or(ws);
     let replica = replica_id(settings)?;
     let me = actor.label(replica);
     let mut context = vec![format!("You are {} (machine, agent, thread).", me.shown())];
     if let Some(synced) = &sync {
         context.push(synced.note.clone());
-        for detail in &synced.details {
+        for detail in synced.details() {
             context.push(detail.trim_start().to_owned());
         }
     }
@@ -228,22 +227,14 @@ fn prime(
     })
 }
 
-struct PrimeSync {
-    note: String,
-    details: Vec<String>,
-    renamed: Vec<Rename>,
-    forked_journals: Vec<String>,
-    adopted: Option<Workspace>,
-}
-
 fn prime_result(
     prime: String,
     actor: String,
     stands: Option<Standing>,
-    sync: Option<PrimeSync>,
+    sync: Option<ReadSync>,
 ) -> (PrimeResult, Option<beadroll_core::state::State>) {
     let (sync_note, renamed, forked_journals) = match sync {
-        Some(s) => (Some(s.note), s.renamed, s.forked_journals),
+        Some(s) => (Some(s.note), s.side.renamed, s.side.forked_journals),
         None => (None, Vec::new(), Vec::new()),
     };
     match stands {
@@ -300,15 +291,4 @@ fn prime_result(
             None,
         ),
     }
-}
-
-fn sync_before_prime(ws: &Workspace, remote: Option<&OsStr>) -> Result<PrimeSync, Failure> {
-    let synced = sync_for_read(ws, remote)?;
-    Ok(PrimeSync {
-        note: format!("{}.", synced.note),
-        details: synced.details,
-        renamed: synced.renamed,
-        forked_journals: synced.forked_journals,
-        adopted: synced.ws.into_adopted(),
-    })
 }

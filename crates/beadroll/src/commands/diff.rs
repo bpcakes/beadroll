@@ -7,13 +7,13 @@ use beadroll_core::journal::Event;
 use beadroll_core::json::{Fields, Int, Value};
 use beadroll_core::recap::{Window, decode_cursor, encode_cursor};
 use beadroll_core::snapshot::Snapshot;
-use beadroll_core::state::{Issue, Rename, State};
+use beadroll_core::state::{Issue, State};
 use beadroll_store::{ViewError, load_journal, machine_aliases};
 use beadroll_sync::SyncSideEffects;
 
 use super::history::logged;
 use super::recap::summary as event_summary;
-use super::sync::{ActiveWorkspace, attach_sync_side_effects, sync_for_read};
+use super::sync::{ReadSync, attach_sync_side_effects, side_effect_fields, sync_for_read};
 use super::{Context, Failure, Line, Lookup, Reply, Tone, need_tracker, text};
 
 const DEFAULT_BOOTSTRAP_LIMIT: usize = 20;
@@ -42,22 +42,12 @@ pub(crate) fn diff(ctx: &Context<'_>, args: &DiffArgs) -> Result<Reply, Failure>
         .transpose()?;
     let epic_ref = args.lookup.parse_optional(args.epic.as_deref())?;
     let limit = args.limit.as_ref().map(super::args::usize_or_max);
-    let (sync_info, active_ws) = if args.sync == SyncBefore::Sync {
-        let synced = sync_for_read(ctx.ws, args.remote.as_deref())?;
-        let info = DiffSync {
-            note: synced.note,
-            details: synced.details,
-            renamed: synced.renamed,
-            forked_journals: synced.forked_journals,
-            integrity: synced.integrity,
-            fallback_error: synced.fallback_error,
-        };
-        (Some(info), synced.ws)
-    } else {
-        (None, ActiveWorkspace::Original(ctx.ws))
-    };
-    let snapshot =
-        Snapshot::from_journal(load_journal(active_ws.as_ref())?).map_err(ViewError::KeySpace)?;
+    let mut sync = (args.sync == SyncBefore::Sync)
+        .then(|| sync_for_read(ctx.ws, args.remote.as_deref()))
+        .transpose()?;
+    let adopted = sync.as_mut().and_then(|info| info.adopted.take());
+    let active = adopted.as_ref().unwrap_or(ctx.ws);
+    let snapshot = Snapshot::from_journal(load_journal(active)?).map_err(ViewError::KeySpace)?;
     let (result, lines) = build_diff_response(
         &snapshot,
         &ctx.ws.settings,
@@ -66,31 +56,12 @@ pub(crate) fn diff(ctx: &Context<'_>, args: &DiffArgs) -> Result<Reply, Failure>
             frontier: frontier.as_deref(),
             epic_ref: epic_ref.as_ref(),
             limit,
-            sync: sync_info,
+            sync,
         },
     )?;
     Ok(Reply::new(result, lines)
         .answered_from_snapshot(snapshot)
-        .in_workspace(active_ws.into_adopted()))
-}
-
-struct DiffSync {
-    note: String,
-    details: Vec<String>,
-    renamed: Vec<Rename>,
-    forked_journals: Vec<String>,
-    integrity: usize,
-    fallback_error: Option<(Code, String)>,
-}
-
-impl DiffSync {
-    fn side_effects(&self) -> SyncSideEffects {
-        SyncSideEffects {
-            renamed: self.renamed.clone(),
-            forked_journals: self.forked_journals.clone(),
-            integrity: self.integrity,
-        }
-    }
+        .in_workspace(adopted))
 }
 
 struct DiffRequest<'a> {
@@ -98,7 +69,7 @@ struct DiffRequest<'a> {
     frontier: Option<&'a [EventId]>,
     epic_ref: Option<&'a super::IssueRef>,
     limit: Option<usize>,
-    sync: Option<DiffSync>,
+    sync: Option<ReadSync>,
 }
 
 fn build_diff_response(
@@ -145,8 +116,7 @@ fn build_diff_response(
     };
     let omitted = apply_diff_limit(&mut matched, limit_mode, req.limit);
     let (events, touched, mut lines) = build_diff_output(&matched, &st, &aliases);
-    let (sync_note, sync_renamed, sync_forked, integrity_count) =
-        prepend_diff_headers(&mut lines, req.sync, st.integrity().len());
+    let (sync_note, side) = prepend_diff_headers(&mut lines, req.sync, st.integrity().len());
     if omitted > 0 {
         lines.push(Line::toned(
             Tone::Dim,
@@ -179,27 +149,23 @@ fn build_diff_response(
         .with("events", events)
         .with("issues_touched", touched_rows)
         .with_non_empty("conflicts", new_conflicts)
-        .with_some("sync_note", sync_note)
-        .with_non_empty("renamed", sync_renamed)
-        .with_non_empty("forked_journals", sync_forked)
-        .with_some(
-            "integrity",
-            (integrity_count > 0).then_some(integrity_count as i64),
-        )
-        .into_value();
+        .with_some("sync_note", sync_note);
+    let result = side_effect_fields(result, side).into_value();
     Ok((result, lines))
 }
 
 fn prepend_diff_headers(
     lines: &mut Vec<Line>,
-    sync: Option<DiffSync>,
+    sync: Option<ReadSync>,
     local_integrity: usize,
-) -> (Option<String>, Vec<Rename>, Vec<String>, usize) {
+) -> (Option<String>, SyncSideEffects) {
     match sync {
-        Some(info) => {
-            let integrity = info.integrity.max(local_integrity);
+        Some(mut info) => {
+            if info.side.integrity == 0 {
+                info.side.integrity = local_integrity;
+            }
             let mut header = vec![Line::toned(Tone::Dim, info.note.clone())];
-            for detail in info.details {
+            for detail in info.details() {
                 let tone = if detail.trim_start().starts_with('!') {
                     Tone::Warning
                 } else {
@@ -207,20 +173,10 @@ fn prepend_diff_headers(
                 };
                 header.push(Line::toned(tone, detail));
             }
-            if info.integrity == 0 && integrity > 0 {
-                header.push(Line::toned(
-                    Tone::Warning,
-                    format!("  ! {integrity} integrity problem(s); see `bead info`"),
-                ));
-            }
             header.append(lines);
             *lines = header;
-            (
-                Some(info.note),
-                info.renamed,
-                info.forked_journals,
-                integrity,
-            )
+            info.side.integrity = info.side.integrity.max(local_integrity);
+            (Some(info.note), info.side)
         }
         None => {
             if local_integrity > 0 {
@@ -232,7 +188,13 @@ fn prepend_diff_headers(
                     ),
                 );
             }
-            (None, Vec::new(), Vec::new(), local_integrity)
+            (
+                None,
+                SyncSideEffects {
+                    integrity: local_integrity,
+                    ..SyncSideEffects::default()
+                },
+            )
         }
     }
 }
@@ -274,11 +236,10 @@ pub(crate) fn check_cursor_known(frontier: &[EventId], placed: &[EventId]) -> Re
     ))
 }
 
-fn lookup_failure(err: Failure, sync: Option<&DiffSync>) -> Failure {
+fn lookup_failure(err: Failure, sync: Option<&ReadSync>) -> Failure {
     let Some(info) = sync else {
         return err;
     };
-    let side = info.side_effects();
     let wrapped = match &info.fallback_error {
         Some((code, safe_error))
             if matches!(err.code, Code::NotInitialized | Code::IssueNotFound) =>
@@ -290,14 +251,13 @@ fn lookup_failure(err: Failure, sync: Option<&DiffSync>) -> Failure {
         }
         _ => err,
     };
-    attach_sync_side_effects(wrapped, &side)
+    attach_sync_side_effects(wrapped, &info.side)
 }
 
-fn cursor_failure(cursor_err: Failure, sync: Option<&DiffSync>) -> Failure {
+fn cursor_failure(mut cursor_err: Failure, sync: Option<&ReadSync>) -> Failure {
     let Some(info) = sync else {
         return cursor_err;
     };
-    let side = info.side_effects();
     let wrapped = match &info.fallback_error {
         Some((code, safe_error)) => {
             let mut err = Failure::new(
@@ -307,12 +267,12 @@ fn cursor_failure(cursor_err: Failure, sync: Option<&DiffSync>) -> Failure {
                     cursor_err.message
                 ),
             );
-            if let Some(details) = cursor_err.details().cloned() {
+            if let Some(details) = cursor_err.take_details() {
                 err = err.with_details(details);
             }
             err
         }
-        None if !info.forked_journals.is_empty() => cursor_err.with_hint(
+        None if !info.side.forked_journals.is_empty() => cursor_err.with_hint(
             "sync replaced forked journal(s), removing the cursor head(s); run `bead diff` or \
              `bead prime` to obtain a fresh cursor",
         ),
@@ -321,7 +281,7 @@ fn cursor_failure(cursor_err: Failure, sync: Option<&DiffSync>) -> Failure {
              retry once it syncs",
         ),
     };
-    attach_sync_side_effects(wrapped, &side)
+    attach_sync_side_effects(wrapped, &info.side)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

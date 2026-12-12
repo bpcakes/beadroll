@@ -7,39 +7,25 @@ use beadroll_core::state::Rename;
 use beadroll_core::text::repr_bytes;
 use beadroll_git::{Redaction, redact_urls_in_text, safe_display_remote};
 use beadroll_store::{Endpoint, Workspace};
-use beadroll_sync::{SyncFailureKind, SyncSideEffects, Synced, synchronise_into};
+use beadroll_sync::{SyncFailureKind, SyncSideEffects, synchronise_into};
 
 use super::{Context, Failure, Reply};
 
-pub(crate) enum ActiveWorkspace<'a> {
-    Original(&'a Workspace),
-    Adopted(Box<Workspace>),
-}
-
-impl ActiveWorkspace<'_> {
-    pub(crate) fn as_ref(&self) -> &Workspace {
-        match self {
-            ActiveWorkspace::Original(ws) => ws,
-            ActiveWorkspace::Adopted(ws) => ws,
-        }
-    }
-
-    pub(crate) fn into_adopted(self) -> Option<Workspace> {
-        match self {
-            ActiveWorkspace::Original(_) => None,
-            ActiveWorkspace::Adopted(ws) => Some(*ws),
-        }
-    }
-}
-
-pub(crate) struct ReadSync<'a> {
-    pub(crate) ws: ActiveWorkspace<'a>,
+pub(crate) struct ReadSync {
+    pub(crate) adopted: Option<Workspace>,
     pub(crate) note: String,
-    pub(crate) details: Vec<String>,
-    pub(crate) renamed: Vec<Rename>,
-    pub(crate) forked_journals: Vec<String>,
-    pub(crate) integrity: usize,
-    pub(crate) fallback_error: Option<(Code, String)>,
+    pub(crate) side: SyncSideEffects,
+    pub(super) fallback_error: Option<(Code, String)>,
+}
+
+impl ReadSync {
+    pub(crate) fn details(&self) -> Vec<String> {
+        sync_detail_lines(
+            &self.side.renamed,
+            &self.side.forked_journals,
+            self.side.integrity,
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -48,21 +34,14 @@ pub(crate) struct Expected<'a> {
     pub(crate) ref_name: Option<&'a OsStr>,
 }
 
-pub(crate) fn sync_for_read<'a>(
-    ws: &'a Workspace,
-    remote: Option<&OsStr>,
-) -> Result<ReadSync<'a>, Failure> {
-    let endpoint = ws.endpoint(remote)?;
-    let Some(endpoint) = endpoint else {
+pub(crate) fn sync_for_read(ws: &Workspace, remote: Option<&OsStr>) -> Result<ReadSync, Failure> {
+    let Some(endpoint) = ws.endpoint(remote)? else {
         return Ok(ReadSync {
-            ws: ActiveWorkspace::Original(ws),
+            adopted: None,
             note:
                 "Sync skipped (NO_REMOTE): no coordination remote configured; showing local state"
                     .to_owned(),
-            details: Vec::new(),
-            renamed: Vec::new(),
-            forked_journals: Vec::new(),
-            integrity: 0,
+            side: SyncSideEffects::default(),
             fallback_error: Some((
                 Code::NoRemote,
                 "no coordination remote configured".to_owned(),
@@ -70,30 +49,23 @@ pub(crate) fn sync_for_read<'a>(
         });
     };
     let attempt = synchronise_into(ws, &endpoint);
-    let active = match attempt.adopted {
-        Some(adopted) => ActiveWorkspace::Adopted(Box::new(adopted)),
-        None => ActiveWorkspace::Original(ws),
-    };
-    match attempt.outcome {
-        Ok(synced) => {
-            let note = format_read_sync_note(&synced);
-            let details =
-                sync_detail_lines(&synced.renamed, &synced.forked_journals, synced.integrity);
-            Ok(ReadSync {
-                ws: active,
-                note,
-                details,
+    let (mut note, side, fallback_error) = match attempt.outcome {
+        Ok(synced) => (
+            format!(
+                "Synced: pulled {}, pushed {} event(s)",
+                synced.pulled, synced.pushed
+            ),
+            SyncSideEffects {
                 renamed: synced.renamed,
                 forked_journals: synced.forked_journals,
                 integrity: synced.integrity,
-                fallback_error: None,
-            })
-        }
+            },
+            None,
+        ),
         Err(error) if is_fallback_sync_error(error.code()) => {
             let safe_error = redact_urls_in_text(&error.to_string());
             let code = error.code();
-            let side = attempt.side_effects;
-            let mut note = match attempt.failure_kind {
+            let note = match attempt.failure_kind {
                 SyncFailureKind::PushUncertain => format!(
                     "Sync uncertain ({}): {safe_error}; push may have reached the remote, \
                      showing local state",
@@ -109,28 +81,22 @@ pub(crate) fn sync_for_read<'a>(
                     code.as_str()
                 ),
             };
-            append_side_effect_counts(
-                &mut note,
-                &side.renamed,
-                &side.forked_journals,
-                side.integrity,
-            );
-            let details = sync_detail_lines(&side.renamed, &side.forked_journals, side.integrity);
-            Ok(ReadSync {
-                ws: active,
-                note,
-                details,
-                renamed: side.renamed,
-                forked_journals: side.forked_journals,
-                integrity: side.integrity,
-                fallback_error: Some((code, safe_error)),
-            })
+            (note, attempt.side_effects, Some((code, safe_error)))
         }
-        Err(error) => Err(attach_sync_side_effects(
-            error.into(),
-            &attempt.side_effects,
-        )),
-    }
+        Err(error) => {
+            return Err(attach_sync_side_effects(
+                error.into(),
+                &attempt.side_effects,
+            ));
+        }
+    };
+    append_side_effect_counts(&mut note, &side);
+    Ok(ReadSync {
+        adopted: attempt.adopted,
+        note,
+        side,
+        fallback_error,
+    })
 }
 
 pub(crate) fn attach_sync_side_effects(mut failure: Failure, side: &SyncSideEffects) -> Failure {
@@ -138,67 +104,40 @@ pub(crate) fn attach_sync_side_effects(mut failure: Failure, side: &SyncSideEffe
         return failure;
     }
     let mut summary = String::new();
-    append_side_effect_counts(
-        &mut summary,
-        &side.renamed,
-        &side.forked_journals,
-        side.integrity,
-    );
+    append_side_effect_counts(&mut summary, side);
     let summary = summary.trim_start_matches(", ");
     failure.message.push_str(&format!(
         " (local changes already applied during sync: {summary})"
     ));
-    let mut fields = match failure.details() {
-        Some(Value::Object(existing)) => {
-            let mut f = Fields::new();
-            for (k, v) in existing.iter() {
-                f.set(k.as_str(), v.clone());
-            }
-            f
-        }
+    let fields = match failure.take_details() {
+        Some(Value::Object(existing)) => Fields::from_object(*existing),
         _ => Fields::new(),
     };
-    fields = fields
-        .with_non_empty("renamed", side.renamed.clone())
-        .with_non_empty("forked_journals", side.forked_journals.clone())
+    failure.with_details(side_effect_fields(fields, side.clone()).into_value())
+}
+
+pub(super) fn side_effect_fields(fields: Fields, side: SyncSideEffects) -> Fields {
+    fields
+        .with_non_empty("renamed", side.renamed)
+        .with_non_empty("forked_journals", side.forked_journals)
         .with_some(
             "integrity",
             (side.integrity > 0).then_some(side.integrity as i64),
-        );
-    failure.with_details(fields.into_value())
+        )
 }
 
-fn format_read_sync_note(synced: &Synced) -> String {
-    let mut note = format!(
-        "Synced: pulled {}, pushed {} event(s)",
-        synced.pulled, synced.pushed
-    );
-    append_side_effect_counts(
-        &mut note,
-        &synced.renamed,
-        &synced.forked_journals,
-        synced.integrity,
-    );
-    note
-}
-
-fn append_side_effect_counts(
-    note: &mut String,
-    renamed: &[Rename],
-    forked_journals: &[String],
-    integrity: usize,
-) {
-    if !renamed.is_empty() {
-        note.push_str(&format!(", {} renamed", renamed.len()));
+fn append_side_effect_counts(note: &mut String, side: &SyncSideEffects) {
+    if !side.renamed.is_empty() {
+        note.push_str(&format!(", {} renamed", side.renamed.len()));
     }
-    if !forked_journals.is_empty() {
+    if !side.forked_journals.is_empty() {
         note.push_str(&format!(
             ", {} forked journal(s) replaced",
-            forked_journals.len()
+            side.forked_journals.len()
         ));
     }
-    if integrity > 0 {
-        note.push_str(&format!(", {integrity} integrity problem(s)"));
+    if side.integrity > 0 {
+        note.push_str(&format!(", {} integrity problem(s)", side.integrity));
     }
 }
 
