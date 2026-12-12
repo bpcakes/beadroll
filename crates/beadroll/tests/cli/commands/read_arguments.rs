@@ -1,18 +1,12 @@
 use beadroll_test_support::{Machine, code, json};
 
-use crate::commands::fixtures::event_count;
+use crate::commands::fixtures::{event_count, validation_errors};
 
-fn rejected(machine: &Machine, args: &[&str], syntax: &str) {
-    let human = machine.run(args);
-    assert_eq!(human.returncode(), 1, "{args:?}: {human:?}");
-    assert!(human.stdout.is_empty(), "{args:?}: {human:?}");
+fn rejected(machine: &Machine, args: &[&str], syntax: &str) -> String {
+    let (human, json) = validation_errors(machine, args);
     assert!(human.stderr.contains(syntax), "{args:?}: {human:?}");
-
-    let json = machine.run(args.iter().copied().chain(["--json"]));
-    assert_eq!(json.returncode(), 1, "{args:?}: {json:?}");
-    assert!(json.stdout.is_empty(), "{args:?}: {json:?}");
-    assert_eq!(code(&json), "VALIDATION", "{args:?}");
     assert!(json.stderr.contains(syntax), "{args:?}: {json:?}");
+    human.stderr
 }
 
 #[test]
@@ -414,9 +408,8 @@ fn an_unknown_status_to_set_is_refused_with_those_the_command_takes() {
         ),
     ];
     for (args, message) in refused {
-        rejected(&machine, args, &message);
-        let human = machine.run(args);
-        assert_eq!(human.stderr.trim_end(), format!("Error: {message}"));
+        let error = rejected(&machine, args, &message);
+        assert_eq!(error.trim_end(), format!("Error: {message}"));
     }
     assert_eq!(event_count(&machine), before, "a refused status wrote");
 }
