@@ -34,7 +34,7 @@ pub(crate) fn measure(count: usize, shape: Shape, label: Option<&str>) -> Result
     let dir = super::scratch(&format!("decode-{}-{count}", shape.name()))?;
     memory::write_files(&dir, &history(count, shape))?;
     let journal = memory::load(&dir)?;
-    std::fs::remove_dir_all(&dir).map_err(|error| Failure::io("cannot remove", &dir, &error))?;
+    super::remove_scratch(&dir)?;
     let projection =
         project(journal).map_err(|error| Failure::Failed(format!("replay failed: {error}")))?;
     let issues = projection.state().issues().count();
@@ -84,10 +84,7 @@ pub(crate) fn measure(count: usize, shape: Shape, label: Option<&str>) -> Result
         |bytes| Projection::decode(bytes).map_err(unreadable),
     )?;
     let worst_heap = held_whole(&worst_encoded)?;
-    let label = label.map_or_else(
-        || format!("decode of {count} {}", shape.events()),
-        str::to_owned,
-    );
+    let label = shape.label("decode", count, label);
     Ok(format!(
         "{{\"label\": {}, \"shape\": {}, \"events\": {count}, \"issues\": {issues}, \
          \"profile\": {}, \"runs\": {RUNS}, \"state_seconds\": {state_seconds:.4}, \

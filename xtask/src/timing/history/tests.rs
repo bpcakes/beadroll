@@ -34,11 +34,7 @@ fn every_event_of_every_shape_applies() {
 #[test]
 fn the_ownership_shape_is_heavy_in_attempts() {
     let files = history(3000, Shape::Ownership);
-    let attempted: usize = files
-        .iter()
-        .flat_map(|machine| &machine.attempts)
-        .map(|(_, data)| data.iter().filter(|b| **b == b'\n').count())
-        .sum();
+    let attempted = attempt_events(&files);
     assert!(
         attempted > 1200,
         "{attempted} of 3000 events in attempt files"

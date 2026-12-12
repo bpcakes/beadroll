@@ -1,5 +1,5 @@
-use super::history::{ROTATE_BYTES, Shape, history};
-use super::world::{RUNS, World, bead, profile, write_store};
+use super::history::{ROTATE_BYTES, Shape};
+use super::world::{RUNS, World, profile};
 use crate::workspace::{Failure, json_string};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,12 +17,7 @@ pub(crate) fn measure(
     concurrent: MergeHistory,
     label: Option<&str>,
 ) -> Result<String, Failure> {
-    let bead = bead()?;
-    let dir = super::scratch(&format!("merge-{}-{count}", shape.name()))?;
-    let files = history(count, shape);
-    let here = World::new(&dir, bead, ROTATE_BYTES)?;
-    let layout = write_store(&here.store(), &files, ROTATE_BYTES)?;
-    drop(files);
+    let (dir, here, layout) = World::populated("merge", count, shape, ROTATE_BYTES)?;
     here.bead(&["sync"])?;
     let other = here.another(&dir.join("other"))?;
     other.bead(&["sync"])?;
@@ -30,13 +25,7 @@ pub(crate) fn measure(
     for (cold, best) in [false, true].into_iter().zip(&mut best) {
         for run in 0..RUNS {
             for n in 0..batch {
-                other.bead(&[
-                    "comments",
-                    "add",
-                    "ex-1",
-                    &format!("{run}.{n}"),
-                    "--offline",
-                ])?;
+                other.write(&format!("{run}.{n}"))?;
             }
             other.bead(&["sync"])?;
             if concurrent == MergeHistory::Concurrent {
@@ -49,7 +38,7 @@ pub(crate) fn measure(
         }
     }
     let [warm, cold] = best;
-    std::fs::remove_dir_all(&dir).map_err(|error| Failure::io("cannot remove", &dir, &error))?;
+    super::remove_scratch(&dir)?;
     let label = label.map_or_else(
         || {
             let how = if concurrent == MergeHistory::Concurrent {
@@ -61,17 +50,14 @@ pub(crate) fn measure(
         },
         str::to_owned,
     );
+    let layout = layout.json_fields();
     Ok(format!(
         "{{\"label\": {}, \"shape\": {}, \"events\": {count}, \"batch\": {batch}, \
-         \"concurrent\": {}, \"segments\": {}, \"attempt_files\": {}, \
-         \"journal_bytes\": {}, \"profile\": {}, \"runs\": {RUNS}, \"seconds\": {warm:.4}, \
+         \"concurrent\": {}, {layout}, \"profile\": {}, \"runs\": {RUNS}, \"seconds\": {warm:.4}, \
          \"cold_seconds\": {cold:.4}, ",
         json_string(&label),
         json_string(shape.name()),
         concurrent == MergeHistory::Concurrent,
-        layout.segments,
-        layout.attempts,
-        layout.bytes,
         json_string(profile()),
     ))
 }

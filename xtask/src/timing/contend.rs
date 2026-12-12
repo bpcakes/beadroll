@@ -65,7 +65,7 @@ pub(crate) fn measure(
         .map(|world| world.output(&["export"], None))
         .collect::<Result<Vec<_>, Failure>>()?;
     let converged = exported.windows(2).all(|pair| pair[0] == pair[1]);
-    std::fs::remove_dir_all(&dir).map_err(|error| Failure::io("cannot remove", &dir, &error))?;
+    super::remove_scratch(&dir)?;
     let mut seconds: Vec<f64> = runs.iter().flatten().map(|(seconds, _)| *seconds).collect();
     seconds.sort_by(f64::total_cmp);
     let at = |fraction: f64| {

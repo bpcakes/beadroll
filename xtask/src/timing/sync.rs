@@ -1,5 +1,5 @@
-use super::history::{Shape, history};
-use super::world::{RUNS, World, bead, profile, write_store};
+use super::history::Shape;
+use super::world::{RUNS, World, profile};
 use crate::workspace::{Failure, json_string};
 
 pub(crate) use super::history::ROTATE_BYTES;
@@ -12,12 +12,7 @@ pub(crate) fn measure(
     rotate: usize,
     label: Option<&str>,
 ) -> Result<String, Failure> {
-    let bead = bead()?;
-    let dir = super::scratch(&format!("sync-{}-{count}", shape.name()))?;
-    let files = history(count, shape);
-    let world = World::new(&dir, bead, rotate)?;
-    let layout = write_store(&world.store(), &files, rotate)?;
-    drop(files);
+    let (dir, world, layout) = World::populated("sync", count, shape, rotate)?;
     let first = world.timed(&["sync"])?;
     let mut online = f64::INFINITY;
     for run in 0..RUNS {
@@ -38,22 +33,16 @@ pub(crate) fn measure(
         }
     }
     let [warm, unprojected, cold] = best;
-    std::fs::remove_dir_all(&dir).map_err(|error| Failure::io("cannot remove", &dir, &error))?;
-    let label = label.map_or_else(
-        || format!("sync of {count} {}", shape.events()),
-        str::to_owned,
-    );
+    super::remove_scratch(&dir)?;
+    let label = shape.label("sync", count, label);
+    let layout = layout.json_fields();
     Ok(format!(
         "{{\"label\": {}, \"shape\": {}, \"events\": {count}, \"rotate_bytes\": {rotate}, \
-         \"segments\": {}, \"attempt_files\": {}, \"journal_bytes\": {}, \"profile\": {}, \
-         \"runs\": {RUNS}, \"first_seconds\": {first:.4}, \"online_seconds\": {online:.4}, \
+         {layout}, \"profile\": {}, \"runs\": {RUNS}, \"first_seconds\": {first:.4}, \"online_seconds\": {online:.4}, \
          \"seconds\": {warm:.4}, \"unprojected_seconds\": {unprojected:.4}, \
          \"cold_seconds\": {cold:.4}, ",
         json_string(&label),
         json_string(shape.name()),
-        layout.segments,
-        layout.attempts,
-        layout.bytes,
         json_string(profile()),
     ))
 }

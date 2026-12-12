@@ -29,11 +29,8 @@ pub(crate) fn measure(count: usize, shape: Shape, label: Option<&str>) -> Result
     let peak = memory::peaks(&exe, &load)?;
     let no_replay = [load[0], load[1], load[2], OsStr::new("--no-replay")];
     let journal_peak = memory::peaks(&exe, &no_replay)?;
-    std::fs::remove_dir_all(&dir).map_err(|error| Failure::io("cannot remove", &dir, &error))?;
-    let label = label.map_or_else(
-        || format!("replay of {count} {}", shape.events()),
-        str::to_owned,
-    );
+    super::remove_scratch(&dir)?;
+    let label = shape.label("replay", count, label);
     Ok(format!(
         "{{\"label\": {}, \"shape\": {}, \"events\": {events}, \"attempted\": {attempted}, \
          \"issues\": {issues}, \"profile\": {}, \"runs\": {RUNS}, \"seconds\": {best:.4}, \

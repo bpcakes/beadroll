@@ -23,6 +23,15 @@ pub(super) struct Layout {
     pub(super) bytes: usize,
 }
 
+impl Layout {
+    pub(super) fn json_fields(&self) -> String {
+        format!(
+            "\"segments\": {}, \"attempt_files\": {}, \"journal_bytes\": {}",
+            self.segments, self.attempts, self.bytes
+        )
+    }
+}
+
 pub(super) fn write_journal(
     events: &Path,
     files: &[Files],
@@ -207,7 +216,7 @@ pub(super) fn peak_of(report: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::timing::history::{Shape, history};
+    use crate::timing::history::{Shape, attempt_events, history};
 
     #[test]
     fn both_reports_are_read() {
@@ -237,11 +246,7 @@ mod tests {
             .values()
             .map(Vec::len)
             .sum();
-        let attempted: usize = files
-            .iter()
-            .flat_map(|machine| &machine.attempts)
-            .map(|(_, data)| data.iter().filter(|b| **b == b'\n').count())
-            .sum();
+        let attempted = attempt_events(&files);
         assert_eq!(sequenced + attempted, 500);
         assert!(attempted > 0);
     }

@@ -137,7 +137,7 @@ pub(crate) fn measure(records: usize, label: Option<&str>) -> Result<String, Fai
             ));
         }
     }
-    std::fs::remove_dir_all(&dir).map_err(|error| Failure::io("cannot remove", &dir, &error))?;
+    super::remove_scratch(&dir)?;
     let label = label.map_or_else(|| format!("import of {records} records"), str::to_owned);
     Ok(format!(
         "{{\"label\": {}, \"records\": {records}, \"export_bytes\": {bytes}, \"profile\": {}, {}",
