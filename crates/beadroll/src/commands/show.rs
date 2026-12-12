@@ -5,7 +5,7 @@ use beadroll_core::id::EventId;
 use beadroll_core::json::{self, Format, Int, Value};
 use beadroll_core::op::IntegerField;
 use beadroll_core::state::{
-    ClaimEnding, EndedClaim, HydratedIssue, Issue, ReleasedOffline, ReopenNote,
+    ClaimEnding, EndedClaim, HydratedIssue, Issue, ReleasedOffline, ReopenNote, branch_value,
 };
 use beadroll_core::text::str_of;
 use beadroll_core::view::{Detail, Merged, icon};
@@ -74,10 +74,10 @@ impl HistoryItem {
         }
     }
 
-    fn where_(&self) -> Option<&Value> {
+    fn branch(&self) -> Option<String> {
         match self {
-            HistoryItem::Confirmed(ended) => ended.claim.where_.as_deref(),
-            HistoryItem::Offline(released) => released.claim.where_.as_deref(),
+            HistoryItem::Confirmed(ended) => ended.claim.branch(),
+            HistoryItem::Offline(released) => released.claim.branch(),
         }
     }
 
@@ -271,11 +271,8 @@ fn handoffs(shown: &ShownItem) -> Vec<Line> {
     for ended in shown.claim_history.iter().skip(skip) {
         let when = head(&ended.ended(), 16);
         let branch = ended
-            .where_()
-            .and_then(|place| place.get("branch"))
-            .filter(|b| b.truthy())
-            .map(|b| format!(" on {}", str_of(b)))
-            .unwrap_or_default();
+            .branch()
+            .map_or_else(String::new, |name| format!(" on {name}"));
         let mode = ended.mode_note();
         let header = format!(
             "prior claim: {} ({} by {} at {when}{branch}{mode})",
@@ -332,7 +329,7 @@ fn summary(item: &Detail) -> Vec<Line> {
         .with(Tone::Plain, "]");
     let mut rest = Vec::new();
     if let Some(place) = &item.where_
-        && let Some(branch) = place.get("branch").filter(|b| b.truthy())
+        && let Some(branch) = branch_value(place)
     {
         let commit = place.get("commit").map(str_of).unwrap_or_default();
         rest.push(format!(
@@ -365,11 +362,7 @@ fn summary(item: &Detail) -> Vec<Line> {
     ));
     if let Some(held) = &item.claim {
         let since = held.since();
-        let branch = held
-            .where_
-            .as_deref()
-            .and_then(|place| place.get("branch"))
-            .filter(|b| b.truthy());
+        let branch = held.where_.as_deref().and_then(branch_value);
         rest.push(format!(
             "  claimed by {} · generation {} · since {}{}",
             held.owner,

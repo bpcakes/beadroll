@@ -44,7 +44,7 @@ use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Object, Value};
 use beadroll_core::op::OpName;
-use beadroll_core::state::{ClaimEnding, Issue, State, Target};
+use beadroll_core::state::{ClaimEnding, Issue, State, Target, branch_value};
 use beadroll_core::text::repr_str;
 use beadroll_store::{Label, normalize_path};
 use beadroll_sync::Emitter;
@@ -187,12 +187,7 @@ pub(crate) fn read_utf8(path: &OsStr, what: &OsStr) -> Result<String, Failure> {
 }
 
 pub(crate) fn foreign_claim_details(issue: &Issue, held: &beadroll_core::state::Claim) -> Fields {
-    let branch = held
-        .where_
-        .as_deref()
-        .and_then(|place| place.get("branch"))
-        .filter(|b| b.truthy())
-        .cloned();
+    let branch = held.where_.as_deref().and_then(branch_value).cloned();
     Fields::new()
         .with("issue", issue.key())
         .with("uid", issue.uid().to_string())
