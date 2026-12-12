@@ -326,6 +326,8 @@ $ bead prime
 beadroll workflow: read once per session, then act.
 You are codex:own-a-thread-0001@<MACHINE1> (machine, agent, thread).
 Tracker 'ow': 1 ready, 1 held by you (ow-7), 1 claimed provisionally by you, offline and not exclusive (ow-1), 2 events not yet published: bead sync. Last sync: <TIME>.
+Active peers: ow-2 (codex:own-b-thread-0001@<MACHINE2>, main, idle <MINUTES>m), ow-6 (codex:own-b-thread-0001@<MACHINE2>, main, idle <MINUTES>m).
+Top ready: ow-5 [P2] Offline claim settled.
 
 1. Find work  bead ready [ID] --sort leverage --json
                                           unblocked issues ranked by critical-path impact
@@ -342,7 +344,8 @@ Tracker 'ow': 1 ready, 1 held by you (ow-7), 1 claimed provisionally by you, off
 4. Finish     bead close ID -r "what was done"
                                           ends your claim, publishes at once, and reports what it unblocked
               bead release ID -r "why"    hand it back unfinished with a note
-              bead sync                   catch up: after --offline, after "not yet published", after a long gap
+              bead sync   bead diff --since CURSOR
+                                          catch up or inspect only what changed since your last check
 
 Rules  Ownership belongs to your agent thread; a new session is a new owner. Continue your own earlier work with bead takeover ID -r "same task, new session". Never --force or take over someone else's work without a reason you have verified.
        Inspect concurrent conflicts with bead conflicts and settle them with bead resolve ID. --offline claims are provisional, never exclusive.
@@ -524,6 +527,7 @@ $ bead prime
 beadroll workflow: read once per session, then act.
 You are codex:own-b-thread-0001@<MACHINE2> (machine, agent, thread).
 Tracker 'ow': 3 ready, 2 held by you (ow-2, ow-6). Last sync: <TIME>.
+Top ready: ow-1 [P1] Released, ow-5 [P2] Offline claim settled, ow-7 [P2] Reopened, claimed, lost to.
 
 1. Find work  bead ready [ID] --sort leverage --json
                                           unblocked issues ranked by critical-path impact
@@ -540,7 +544,8 @@ Tracker 'ow': 3 ready, 2 held by you (ow-2, ow-6). Last sync: <TIME>.
 4. Finish     bead close ID -r "what was done"
                                           ends your claim, publishes at once, and reports what it unblocked
               bead release ID -r "why"    hand it back unfinished with a note
-              bead sync                   catch up: after --offline, after "not yet published", after a long gap
+              bead sync   bead diff --since CURSOR
+                                          catch up or inspect only what changed since your last check
 
 Rules  Ownership belongs to your agent thread; a new session is a new owner. Continue your own earlier work with bead takeover ID -r "same task, new session". Never --force or take over someone else's work without a reason you have verified.
        Inspect concurrent conflicts with bead conflicts and settle them with bead resolve ID. --offline claims are provisional, never exclusive.

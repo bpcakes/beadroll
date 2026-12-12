@@ -158,9 +158,11 @@ pub struct State {
     pub(crate) renames: Vec<Rename>,
     pub(crate) integrity: Vec<Integrity>,
     pub(crate) pending: Vec<EventId>,
+    pub(crate) placed_heads: Vec<EventId>,
     pub(crate) orphans: u64,
     pub(crate) comment_count: u64,
     pub(crate) last_by_thread: IndexMap<ThreadKey, EventId>,
+    pub(crate) last_by_owner: IndexMap<String, EventId>,
     pub(crate) children: std::collections::HashMap<EventId, Vec<EventId>>,
     pub(crate) awaiting: Awaiting,
     pub(crate) runs: Runs,
@@ -180,9 +182,11 @@ impl State {
             renames: Vec::new(),
             integrity: Vec::new(),
             pending: Vec::new(),
+            placed_heads: Vec::new(),
             orphans: 0,
             comment_count: 0,
             last_by_thread: IndexMap::new(),
+            last_by_owner: IndexMap::new(),
             children: std::collections::HashMap::new(),
             awaiting: Awaiting::default(),
             runs: Runs::default(),
@@ -269,6 +273,10 @@ impl State {
         &self.pending
     }
 
+    pub fn placed_heads(&self) -> &[EventId] {
+        &self.placed_heads
+    }
+
     #[cfg(test)]
     pub(crate) fn orphans(&self) -> u64 {
         self.orphans
@@ -281,6 +289,10 @@ impl State {
 
     pub fn last_by_thread(&self) -> &IndexMap<ThreadKey, EventId> {
         &self.last_by_thread
+    }
+
+    pub fn last_by_owner(&self) -> &IndexMap<String, EventId> {
+        &self.last_by_owner
     }
 
     pub fn chain_breaks(&self) -> &IndexMap<String, Vec<usize>> {

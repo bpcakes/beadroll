@@ -27,7 +27,7 @@ pub use extension::Extension;
 pub use parts::decode_state;
 pub use writeback::Writeback;
 
-pub const ENCODING: u32 = 22;
+pub const ENCODING: u32 = 25;
 
 pub const COMPACTED: usize = 8;
 
@@ -115,6 +115,10 @@ impl Projection {
 
     pub fn heads(&self) -> &[EventId] {
         &self.heads
+    }
+
+    pub fn placed_heads(&self) -> &[EventId] {
+        &self.state.placed_heads
     }
 
     pub fn causes_for(&self, machine: &str) -> Causes {
