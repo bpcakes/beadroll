@@ -11,13 +11,13 @@ use beadroll_core::json::Value;
 use beadroll_core::op::OpName;
 use beadroll_core::state::State;
 use beadroll_core::text::str_of;
-use beadroll_store::{view_selecting, view_written_selecting};
 use beadroll_sync::{Accepted, NetworkMode};
 
 use self::edit::edits;
 use super::ownership::{blocked_notes, map_details, retire_on_delivery, still_held_or_retire};
 use super::publish::{
-    DisputedCheck, SupersededBy, TrackedEmit, VerifySpec, classify_superseded, publish_and_verify,
+    DisputedCheck, SupersededBy, TrackedEmit, VerifiedPublish, VerifySpec, classify_superseded,
+    publish_and_verify,
 };
 use super::show::ShownItem;
 use super::{
@@ -185,13 +185,13 @@ pub(crate) fn update(ctx: &Context<'_>, args: &UpdateArgs) -> Result<Reply, Fail
             show_blocked,
             notes: wrote.notes,
             superseded: &verified.superseded,
-            warning: verified.warning.as_deref(),
+            warning: verified.warning(),
         },
     )?;
     outcome
         .answered_from(st)
         .once_delivered(retire_on_delivery(accepted))
-        .after_its_publish(ctx.ws, verified.warning.as_deref())
+        .after_its_publish(ctx.ws, verified.warning())
 }
 
 fn load_after_state(
@@ -204,18 +204,7 @@ fn load_after_state(
     match written_targets {
         WrittenTargets::Built(resolved) => {
             let after = IssueRef::from_uids(&resolved);
-            let st = match (verified.reloaded.take(), verified.written.take()) {
-                (Some(st), _) => st,
-                (None, Some(written)) => {
-                    view_written_selecting(ctx.ws, written, |_| {
-                        Ok::<_, Failure>(((), resolved.clone()))
-                    })?
-                    .0
-                }
-                (None, None) => {
-                    view_selecting(ctx.ws, |_| Ok::<_, Failure>(((), resolved.clone())))?.0
-                }
-            };
+            let st = verified.state_for(ctx.ws, &resolved)?;
             Ok((after, st, None))
         }
         WrittenTargets::Recognized(accepted) => {
@@ -230,13 +219,7 @@ fn load_after_state(
     }
 }
 
-struct VerifiedUpdate {
-    reloaded: Option<State>,
-    written: Option<State>,
-    warning: Option<String>,
-    superseded: HashMap<EventId, SupersededBy>,
-    disputed: HashSet<(EventId, Field)>,
-}
+type VerifiedUpdate = VerifiedPublish<Option<State>>;
 
 fn verify_coordinated_state(
     st: &State,
@@ -275,13 +258,7 @@ fn publish_written(
     let should_publish = !wrote.ended.is_empty()
         || (intent == ClaimIntent::Plain && !wrote.status_changed.is_empty());
     if !should_publish {
-        return Ok(VerifiedUpdate {
-            reloaded: None,
-            written: wrote.written.take(),
-            warning: None,
-            superseded: HashMap::new(),
-            disputed: HashSet::new(),
-        });
+        return Ok(VerifiedUpdate::skipped(wrote.written.take()));
     }
     let hydrate = match &wrote.targets {
         WrittenTargets::Built(resolved) => resolved.clone(),
@@ -299,21 +276,13 @@ fn publish_written(
             .collect(),
         hydrate,
     };
-    let verified = publish_and_verify(
+    publish_and_verify(
         ctx.ws,
         args.network,
         args.remote.as_deref(),
         wrote.written.take(),
         &spec,
-    )?;
-    let warning = verified.warning().map(str::to_owned);
-    Ok(VerifiedUpdate {
-        reloaded: verified.reloaded,
-        written: verified.held.flatten(),
-        warning,
-        superseded: verified.superseded,
-        disputed: verified.disputed,
-    })
+    )
 }
 
 fn append_verify_notes(

@@ -8,7 +8,7 @@ use beadroll_core::op::{IntegerField, OpName};
 use beadroll_core::query::Alternative;
 use beadroll_core::state::{Issue, State};
 use beadroll_core::text::{parse_integer, repr_str, str_of};
-use beadroll_store::{Label, view_selecting, view_written_selecting};
+use beadroll_store::Label;
 use beadroll_sync::{NetworkMode, Tx, writing_state};
 
 use super::super::publish::{
@@ -84,19 +84,10 @@ pub(crate) fn resolve(ctx: &Context<'_>, args: &ResolveArgs) -> Result<Reply, Fa
         }],
         hydrate: vec![applied.uid],
     };
-    let verified =
+    let mut verified =
         publish_and_verify(ctx.ws, args.network, args.remote.as_deref(), written, &spec)?;
-    let warning = verified.warning().map(str::to_owned);
-    let st = match (verified.reloaded, verified.held.flatten()) {
-        (Some(st), _) => st,
-        (None, Some(written)) => {
-            view_written_selecting(ctx.ws, written, |_| {
-                Ok::<_, Failure>(((), vec![applied.uid]))
-            })?
-            .0
-        }
-        (None, None) => view_selecting(ctx.ws, |_| Ok::<_, Failure>(((), vec![applied.uid])))?.0,
-    };
+    let st = verified.state_for(ctx.ws, &[applied.uid])?;
+    let warning = verified.warning();
     let resolved_issue = st
         .issue(applied.uid)
         .ok_or_else(|| Failure::new(Code::IssueNotFound, format!("{} not found", applied.uid)))?;
@@ -136,8 +127,8 @@ pub(crate) fn resolve(ctx: &Context<'_>, args: &ResolveArgs) -> Result<Reply, Fa
             applied.field.name()
         )));
     }
-    if let Some(warning) = &warning {
-        lines.push(Line::toned(Tone::Warning, warning.clone()));
+    if let Some(warning) = warning {
+        lines.push(Line::toned(Tone::Warning, warning));
     }
     let value = shown
         .into_fields()
@@ -146,11 +137,11 @@ pub(crate) fn resolve(ctx: &Context<'_>, args: &ResolveArgs) -> Result<Reply, Fa
             "still_conflicted",
             still_conflicted.then_some(Value::Bool(true)),
         )
-        .with_some("publish_warning", warning.as_deref())
+        .with_some("publish_warning", warning)
         .into_value();
     Reply::new(value, lines)
         .answered_from(st)
-        .after_its_publish(ctx.ws, warning.as_deref())
+        .after_its_publish(ctx.ws, warning)
 }
 
 fn parse_field_name(raw: &OsStr) -> Result<Field, Failure> {

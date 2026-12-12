@@ -5,7 +5,7 @@ use beadroll_core::event::Field;
 use beadroll_core::id::EventId;
 use beadroll_core::op::OpName;
 use beadroll_core::state::{ClaimEnding, HydratedIssue, State, Target};
-use beadroll_store::{Workspace, view_selecting};
+use beadroll_store::{Workspace, view_after_write};
 use beadroll_sync::{
     ExchangeOutcome, NetworkMode, destination, publish_exchange_at, publish_exchange_to,
 };
@@ -115,7 +115,26 @@ pub(crate) struct VerifiedPublish<T> {
     pub(crate) disputed: HashSet<(EventId, Field)>,
 }
 
+impl VerifiedPublish<Option<State>> {
+    pub(crate) fn state_for(&mut self, ws: &Workspace, uids: &[EventId]) -> Result<State, Failure> {
+        match self.reloaded.take() {
+            Some(state) => Ok(state),
+            None => Ok(view_after_write(ws, self.held.take().flatten(), uids)?),
+        }
+    }
+}
+
 impl<T> VerifiedPublish<T> {
+    pub(crate) fn skipped(held: T) -> Self {
+        Self {
+            held: Some(held),
+            outcome: ExchangeOutcome::Skipped,
+            reloaded: None,
+            superseded: HashMap::new(),
+            disputed: HashSet::new(),
+        }
+    }
+
     pub(crate) fn warning(&self) -> Option<&str> {
         self.outcome.warning()
     }
@@ -251,9 +270,7 @@ fn reload_and_verify<T>(
             need.push(uid);
         }
     }
-    let (st, ()) = after_releasing(held, || {
-        view_selecting(ws, |_| Ok::<_, Failure>(((), need.clone())))
-    })?;
+    let st = after_releasing(held, || view_after_write(ws, None, &need))?;
     let mut superseded = HashMap::new();
     for entry in &spec.tracked {
         if let Some(issue) = st.issue(entry.issue)

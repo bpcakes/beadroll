@@ -42,6 +42,19 @@ pub fn view_issues<E: From<ViewError>>(
     Ok((state, uids))
 }
 
+pub fn view_after_write(
+    ws: &Workspace,
+    written: Option<State>,
+    uids: &[EventId],
+) -> Result<State, ViewError> {
+    let state = match written {
+        Some(state) => state,
+        None => outline(ws)?,
+    };
+    let (state, _, _) = select_texts(ws, state, |_| Ok::<_, ViewError>(uids), |ids| ids)?;
+    Ok(state)
+}
+
 pub fn view_selecting<T, E: From<ViewError>>(
     ws: &Workspace,
     select: impl FnMut(&State) -> Result<(T, Vec<EventId>), E>,
@@ -114,7 +127,10 @@ mod tests {
     use beadroll_core::json::Fields;
     use beadroll_test_support::events::{Event, id, writer_id};
 
-    use super::{pending_listed, projection_selecting, view_issues, view_outline, view_selecting};
+    use super::{
+        pending_listed, projection_selecting, view_after_write, view_issues, view_outline,
+        view_selecting,
+    };
     use crate::journal::{append_events, encode_events, pending_dir, pending_paths};
     use crate::projection::texts_path;
     use crate::{Configuration, Settings, Workspace};
@@ -190,6 +206,10 @@ mod tests {
         assert_eq!(first, 1);
         assert_eq!(second, 1);
         assert_eq!(st.issue(uid).unwrap().unconfirmed().len(), 2);
+
+        let st = view_after_write(&ws, Some(st), &[uid]).unwrap();
+        assert!(st.issue(uid).unwrap().hydrated().is_ok());
+        assert_eq!(st.issue(uid).unwrap().unconfirmed().len(), 2);
     }
 
     #[test]
@@ -233,6 +253,14 @@ mod tests {
             })
             .unwrap();
         assert_eq!(count, 2);
+        assert!(st.issue(uid).unwrap().hydrated().is_ok());
+
+        let written = clear_texts();
+        let st = view_after_write(&ws, Some(written), &[uid]).unwrap();
+        assert!(st.issue(uid).unwrap().hydrated().is_ok());
+
+        clear_texts();
+        let st = view_after_write(&ws, None, &[uid, uid]).unwrap();
         assert!(st.issue(uid).unwrap().hydrated().is_ok());
 
         clear_texts();
