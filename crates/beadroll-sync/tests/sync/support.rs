@@ -99,10 +99,11 @@ pub(crate) fn coordinated<E: From<Error>>(
     build: impl FnMut(&mut Tx<'_>, Mode) -> Result<Mode, E>,
 ) -> Result<Mode, E> {
     let done = coordinated_for_answer(ws, actor, network_mode, remote, signature, build)?;
-    if let Some(accepted) = done.accepted {
+    let mode = done.mode();
+    if let Some(accepted) = done.into_accepted() {
         accepted.retire().map_err(E::from)?;
     }
-    Ok(done.mode)
+    Ok(mode)
 }
 
 pub(crate) fn claim_command(ws: &Workspace, actor: &Actor, key: &str) -> Result<Mode, Error> {

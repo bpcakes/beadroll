@@ -5,7 +5,7 @@ use beadroll_core::id::ReplicaId;
 use beadroll_core::journal::{Journal, JournalOrder};
 use beadroll_core::projection::project;
 use beadroll_git::PushOutcome;
-use beadroll_store::{Endpoint, Sourced, encode_events};
+use beadroll_store::{AttemptPayload, Endpoint, Sourced, encode_events};
 use beadroll_test_support::events::{Event, id};
 use beadroll_test_support::{Machine, Sandbox, built_bead, json, json_line};
 
@@ -126,22 +126,26 @@ fn pending_deps_fast_path_accepts_resolved_attempts_and_rejects_missing_or_dupli
             .deps(&[&id(2)])
             .json(),
     ];
-    assert!(clean_replay_ids(&projection, &clean).is_some());
+    assert!(clean_replay_ids(&projection, Some(AttemptPayload::parse(&clean).unwrap())).is_some());
 
     let missing = [Event::new(&id(4), "claim")
         .replica("0000aa01")
         .deps(&[&id(99)])
         .json()];
-    assert!(clean_replay_ids(&projection, &missing).is_none());
+    assert!(
+        clean_replay_ids(&projection, Some(AttemptPayload::parse(&missing).unwrap())).is_none()
+    );
 
     let collides = [Event::new(&id(1), "claim").replica("0000aa01").json()];
-    assert!(clean_replay_ids(&projection, &collides).is_none());
+    assert!(
+        clean_replay_ids(&projection, Some(AttemptPayload::parse(&collides).unwrap())).is_none()
+    );
 
     let dup = [
         Event::new(&id(5), "claim").replica("0000aa01").json(),
         Event::new(&id(5), "claim").replica("0000aa01").json(),
     ];
-    assert!(clean_replay_ids(&projection, &dup).is_none());
+    assert!(clean_replay_ids(&projection, Some(AttemptPayload::parse(&dup).unwrap())).is_none());
 }
 
 #[test]
@@ -163,7 +167,7 @@ fn publish_with_clean_state_skips_load_journal_when_remote_has_independent_legac
         let outcome = link.publish_with_projection(
             fetched.as_deref(),
             "fence",
-            &[],
+            None,
             PublishMode::Fence,
             projection,
             Some(deferred),
@@ -256,7 +260,7 @@ fn unreadable_accepted_attempt_fails_closed_before_dropping_legacy_folder() {
         let outcome = link.publish_with_projection(
             fetched.as_deref(),
             "fence",
-            &[],
+            None,
             PublishMode::Fence,
             projection,
             Some(deferred),
@@ -354,7 +358,7 @@ fn check_legacy_variant(writer: &str, legacy_text: &str, expected: ExpectedPubli
         link.publish_with_projection(
             fetched.as_deref(),
             "fence",
-            &[],
+            None,
             PublishMode::Fence,
             projection,
             Some(deferred),
@@ -416,7 +420,7 @@ fn corrupted_local_legacy_blob_reports_sync_repo_damaged_instead_of_dropping_rem
         let outcome = link.publish_with_projection(
             fetched.as_deref(),
             "fence",
-            &[],
+            None,
             PublishMode::Fence,
             projection,
             Some(deferred),

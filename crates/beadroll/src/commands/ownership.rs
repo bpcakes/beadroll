@@ -11,7 +11,9 @@ use beadroll_core::op::OpName;
 use beadroll_core::state::{Issue, State};
 use beadroll_core::text::printed_text;
 use beadroll_store::view_outline;
-use beadroll_sync::{Mode, NetworkMode, coordinated_for_answer, coordinated_until_answered};
+use beadroll_sync::{
+    Coordinated, Mode, NetworkMode, coordinated_for_answer, coordinated_until_answered,
+};
 
 pub(crate) use self::helpers::{
     ClaimStep, blocked_notes, claim_note, command_signature, map_details, map_details_of,
@@ -21,8 +23,8 @@ use super::bundle::{GitContext, build_context, context_uids};
 use super::next::{ClaimNextArgs, ContextBundle};
 use super::show::ShownItem;
 use super::{
-    AnswerPolicy, Context, Failure, Line, Lookup, Outcome, Payload, ProjectTarget, Tone,
-    coordinated_targets, coordinated_view, encodable, issue_line, need_tracker, parse_fields,
+    AnswerPolicy, AnswerTargets, Context, Failure, Line, Lookup, Outcome, Payload, ProjectTarget,
+    Tone, encodable, issue_line, need_tracker, parse_fields,
 };
 
 pub(crate) struct OwnershipArgs {
@@ -32,6 +34,15 @@ pub(crate) struct OwnershipArgs {
     pub(crate) remote: Option<OsString>,
     pub(crate) asked: String,
     pub(crate) lookup: Lookup,
+}
+
+fn claim_targets(done: &Coordinated<helpers::Claimed>) -> AnswerTargets<'_> {
+    match done {
+        Coordinated::Built { answer, .. } | Coordinated::Confirmed { answer, .. } => {
+            AnswerTargets::Built(&answer.issues)
+        }
+        Coordinated::Recognized(accepted) => AnswerTargets::Recognized(accepted.events()),
+    }
 }
 
 pub(crate) fn claim(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Outcome, Failure> {
@@ -50,30 +61,16 @@ pub(crate) fn claim(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Outcome, 
         takeover: None,
     };
     let signature = command_signature(ctx.actor, &own.asked, None);
-    let mut resolved = Vec::new();
-    let mut prior_commits = Vec::new();
-    let mut done = coordinated_for_answer(
+    let done = coordinated_for_answer(
         ctx.ws,
         ctx.actor,
         own.network,
         own.remote.as_deref(),
         &signature,
-        |tx, mode| {
-            let claimed = step.run_claiming(tx, mode)?;
-            resolved = claimed.issues;
-            prior_commits = claimed.prior_commits;
-            Ok::<_, Failure>(claimed.mode)
-        },
+        |tx, mode| step.run_claiming(tx, mode),
     )?;
-    let (events, policy) = (done.accepted_events(), AnswerPolicy::Claim);
-    let (after, st) = coordinated_view(
-        ctx.ws,
-        done.origin,
-        &resolved,
-        events,
-        &targets,
-        policy,
-        |outline, uids| {
+    let (after, st) =
+        claim_targets(&done).view(ctx.ws, &targets, AnswerPolicy::Claim, |outline, uids| {
             if args.bundle == ContextBundle::WithContext {
                 uids.first()
                     .map(|&uid| context_uids(outline, uid))
@@ -81,12 +78,17 @@ pub(crate) fn claim(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Outcome, 
             } else {
                 Vec::new()
             }
-        },
-    )?;
-    if done.mode != Mode::Offline {
-        still_held_or_retire(ctx, &st, &after, &mut done.accepted)?;
+        })?;
+    let mode = done.mode();
+    let (prior_commits, mut accepted) = match done {
+        Coordinated::Built { answer, .. } => (answer.prior_commits, None),
+        Coordinated::Confirmed { answer, accepted } => (answer.prior_commits, Some(accepted)),
+        Coordinated::Recognized(accepted) => (Vec::new(), Some(accepted)),
+    };
+    if mode != Mode::Offline {
+        still_held_or_retire(ctx, &st, &after, &mut accepted)?;
     }
-    let note = claim_note(done.mode);
+    let note = claim_note(mode);
     if args.bundle == ContextBundle::WithContext
         && let Some(first) = after.first()
     {
@@ -94,7 +96,7 @@ pub(crate) fn claim(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Outcome, 
         let outcome = Outcome::new(value, lines)
             .projected(projected, ProjectTarget::Root)
             .answered_from(st);
-        return Ok(outcome.once_delivered(retire_on_delivery(done.accepted)));
+        return Ok(outcome.once_delivered(retire_on_delivery(accepted)));
     }
     let issues = (after.iter())
         .map(|target| target.resolve(&st))
@@ -125,7 +127,7 @@ pub(crate) fn claim(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Outcome, 
     let outcome = Outcome::new(Value::Array(result), lines)
         .projected(projected, ProjectTarget::Root)
         .answered_from(st);
-    Ok(outcome.once_delivered(retire_on_delivery(done.accepted)))
+    Ok(outcome.once_delivered(retire_on_delivery(accepted)))
 }
 
 fn render_claim_context(
@@ -169,46 +171,29 @@ pub(crate) fn takeover(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Outcom
         takeover: Some(reason),
     };
     let signature = command_signature(ctx.actor, &args.asked, None);
-    let mut local = Vec::new();
-    let mut resolved = Vec::new();
-    let mut done = coordinated_until_answered(
+    let done = coordinated_until_answered(
         ctx.ws,
         ctx.actor,
         args.remote.as_deref(),
         &signature,
-        |tx, mode| {
-            let claimed = step.run_claiming(tx, mode)?;
-            resolved = claimed.issues;
-            if claimed.mode == Mode::Local {
-                local = claimed.claims;
-            }
-            Ok::<_, Failure>(claimed.mode)
-        },
+        |tx, mode| step.run_claiming(tx, mode),
     )?;
-    // Answer from the accepted attempt, not from what a round saw: a rejected round can be
-    // followed by one that recognises an earlier run's attempt by its receipt.
-    let accepted_events = done.accepted_events();
-    let written = done
-        .accepted
-        .as_ref()
-        .map_or(local, |_| accepted_events.iter().map(|e| e.id).collect());
-    let policy = AnswerPolicy::Claim;
-    let (after, st) = coordinated_view(
-        ctx.ws,
-        done.origin,
-        &resolved,
-        accepted_events,
-        &targets,
-        policy,
-        |_, _| Vec::new(),
-    )?;
-    still_held_or_retire(ctx, &st, &after, &mut done.accepted)?;
+    let (after, st) =
+        claim_targets(&done).view(ctx.ws, &targets, AnswerPolicy::Claim, |_, _| Vec::new())?;
+    let (written, mut accepted) = match done {
+        Coordinated::Built { answer, .. } => (answer.claims, None),
+        Coordinated::Confirmed { accepted, .. } | Coordinated::Recognized(accepted) => (
+            accepted.events().iter().map(|event| event.id).collect(),
+            Some(accepted),
+        ),
+    };
+    still_held_or_retire(ctx, &st, &after, &mut accepted)?;
     let issues = (after.iter())
         .map(|target| target.resolve(&st))
         .collect::<Result<Vec<_>, Failure>>()?;
     let (result, lines) = taken_over(&st, &issues, &written, &printed_text(reason.as_bytes()))?;
     let outcome = Outcome::new(Value::Array(result), lines).answered_from(st);
-    Ok(outcome.once_delivered(retire_on_delivery(done.accepted)))
+    Ok(outcome.once_delivered(retire_on_delivery(accepted)))
 }
 
 struct TakenOverItem {
@@ -269,14 +254,13 @@ fn taken_over(
 pub(crate) fn release(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Outcome, Failure> {
     let targets = args.lookup.parse_all(&args.ids)?;
     let signature = command_signature(ctx.actor, &args.asked, None);
-    let mut resolved = Vec::new();
     let done = coordinated_for_answer(
         ctx.ws,
         ctx.actor,
         args.network,
         args.remote.as_deref(),
         &signature,
-        |tx, mode| -> Result<Mode, Failure> {
+        |tx, _| -> Result<_, Failure> {
             let me = ctx.actor.label(tx.replica());
             let (st, mut tx) = tx.lend()?;
             need_tracker(st)?;
@@ -312,13 +296,19 @@ pub(crate) fn release(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Outcome
                     return Err(Failure::bytes(Code::NotOwner, message));
                 }
             }
-            resolved = round;
-            Ok(mode)
+            Ok(round)
         },
     )?;
     let st = view_outline(ctx.ws)?;
-    let policy = AnswerPolicy::Release;
-    let after = coordinated_targets(ctx.ws, &st, &done, &resolved, &targets, policy)?;
+    let resolved = match &done {
+        Coordinated::Built { answer, .. } | Coordinated::Confirmed { answer, .. } => {
+            AnswerTargets::Built(answer)
+        }
+        Coordinated::Recognized(accepted) => AnswerTargets::Recognized(accepted.events()),
+    };
+    let uids = resolved.resolve(ctx.ws, &st, &targets, AnswerPolicy::Release)?;
+    let after = super::IssueRef::from_uids(&uids);
+    let accepted = done.into_accepted();
     let mut result = Vec::with_capacity(after.len());
     let mut lines = Vec::with_capacity(after.len());
     for target in &after {
@@ -327,5 +317,5 @@ pub(crate) fn release(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Outcome
         result.push(Value::from(item));
     }
     let outcome = Outcome::new(Value::Array(result), lines).answered_from(st);
-    Ok(outcome.once_delivered(retire_on_delivery(done.accepted)))
+    Ok(outcome.once_delivered(retire_on_delivery(accepted)))
 }

@@ -1,11 +1,39 @@
 use beadroll_core::id::EventId;
 use beadroll_core::journal::JournalOrder;
-use beadroll_core::json::Object;
+use beadroll_core::json::{Object, Value};
 use beadroll_core::op::OpName;
 use beadroll_core::state::State;
+use beadroll_store::AttemptPayload;
 
 use super::{Emitter, Minted, Tx};
-use crate::Error;
+use crate::{AttemptEvent, Error};
+
+#[derive(Debug, Default)]
+pub struct OwnershipAttempt {
+    events: Vec<Value>,
+    summary: Vec<AttemptEvent>,
+}
+
+impl OwnershipAttempt {
+    pub(super) fn push(&mut self, event: AttemptEvent, value: Value) {
+        if event.op != OpName::Init {
+            self.summary.push(event);
+        }
+        self.events.push(value);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.events.is_empty()
+    }
+
+    pub fn summary(&self) -> &[AttemptEvent] {
+        &self.summary
+    }
+
+    pub fn payload(&self) -> Result<AttemptPayload<'_>, Error> {
+        Ok(AttemptPayload::parse(&self.events)?)
+    }
+}
 
 pub struct Attempt<'t, 'w> {
     tx: &'t mut Tx<'w>,

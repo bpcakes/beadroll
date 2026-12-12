@@ -101,7 +101,6 @@ fn dag_aliased_legacy_blobs_are_scanned_once_and_resolve_matching_writer() {
         let projection = merged.state.as_ref().map(Sourced::projection);
         link.check_legacy_predecessors_with_limit(
             fetched.as_deref().unwrap(),
-            &[],
             None,
             projection,
             Some(deferred),
@@ -142,7 +141,6 @@ fn dag_aliased_legacy_blobs_are_scanned_once_and_resolve_matching_writer() {
         let projection = merged.state.as_ref().map(Sourced::projection);
         link.check_legacy_predecessors_with_limit(
             fetched.as_deref().unwrap(),
-            &[],
             None,
             projection,
             Some(deferred),
@@ -194,7 +192,6 @@ fn distinct_legacy_blobs_exceeding_scan_limit_fail_closed_as_git_error() {
         let projection = merged.state.as_ref().map(Sourced::projection);
         link.check_legacy_predecessors_with_limit(
             fetched.as_deref().unwrap(),
-            &[],
             None,
             projection,
             Some(deferred),
@@ -434,7 +431,6 @@ fn identical_legacy_attempt_duplicate_in_canonical_claims_allows_publish_while_c
         let projection = merged.state.as_ref().map(Sourced::projection);
         link.check_legacy_predecessors(
             fetched.as_deref().unwrap(),
-            &[],
             None,
             projection,
             Some(deferred),

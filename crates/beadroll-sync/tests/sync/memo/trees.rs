@@ -7,7 +7,7 @@ fn rebuilt_tree(ws: &Workspace, origin: &Path) -> String {
     let mut link = Link::new(ws, &Endpoint::at(origin).unwrap()).unwrap();
     let tip = link.fetch().unwrap();
     locked(ws, || {
-        link.publish(tip.as_deref(), "sync", &[], PublishMode::IfChanged)
+        link.publish(tip.as_deref(), "sync", None, PublishMode::IfChanged)
     })
     .unwrap();
     assert!(link.reused_trees.is_empty());
@@ -73,7 +73,7 @@ fn a_pending_attempt_changes_the_tree_even_when_all_accepted_files_are_unchanged
             link.publish(
                 tip.as_deref(),
                 "claim",
-                &pending,
+                Some(beadroll_store::AttemptPayload::parse(&pending)?),
                 beadroll_sync::PublishMode::IfChanged
             )?,
             PushOutcome::Ok
@@ -144,7 +144,7 @@ fn a_new_merge_forgets_subtrees_no_longer_reachable_from_its_tip() {
             link.publish(
                 tip.as_deref(),
                 "sync",
-                &[],
+                None,
                 beadroll_sync::PublishMode::IfChanged
             )?,
             PushOutcome::Ok
@@ -188,7 +188,7 @@ fn a_missing_reused_tree_is_rebuilt_from_local_files() {
             link.publish(
                 tip.as_deref(),
                 "sync",
-                &[],
+                None,
                 beadroll_sync::PublishMode::IfChanged
             )?,
             PushOutcome::Ok
@@ -226,7 +226,7 @@ fn a_rebuild_forgets_created_blobs_and_merged_subtrees() {
     );
     assert_eq!(link.fetch().unwrap(), None);
     let result = locked(&ws, || {
-        link.publish(None, "sync", &[], PublishMode::IfChanged)
+        link.publish(None, "sync", None, PublishMode::IfChanged)
     })
     .unwrap();
     assert_eq!(result, PushOutcome::Ok);

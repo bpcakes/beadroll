@@ -2,7 +2,7 @@ use beadroll_core::event::status;
 use beadroll_core::id::EventId;
 use beadroll_core::json::Fields;
 use beadroll_core::state::State;
-use beadroll_sync::{Accepted, CoordinatedOrigin, Mode, coordinated_for_answer, writing_state};
+use beadroll_sync::{Accepted, Coordinated, Mode, coordinated_for_answer, writing_state};
 
 use super::super::ownership::{ClaimStep, claim_note, command_signature};
 use super::super::publish::TrackedEmit;
@@ -23,7 +23,7 @@ pub(super) enum CoordinatedSync {
 
 pub(super) enum WrittenTargets {
     Built(Vec<EventId>),
-    Recognized(Option<Accepted>),
+    Recognized(Accepted),
 }
 
 pub(super) struct WrittenUpdate {
@@ -46,9 +46,6 @@ pub(super) fn write_update(
     status: Option<&str>,
     intent: ClaimIntent,
 ) -> Result<WrittenUpdate, Failure> {
-    let mut resolved = Vec::new();
-    let mut tracked = Vec::new();
-    let mut status_changed = Vec::new();
     if intent == ClaimIntent::Claiming {
         let mut notes = Vec::new();
         let step = ClaimStep {
@@ -61,19 +58,18 @@ pub(super) fn write_update(
             .with("status", status.map(str::to_owned))
             .into_value();
         let signature = command_signature(ctx.actor, &args.asked, Some(&request));
-        let mut ended = Vec::new();
         let done = coordinated_for_answer(
             ctx.ws,
             ctx.actor,
             args.network,
             args.remote.as_deref(),
             &signature,
-            |tx, mode| -> Result<Mode, Failure> {
+            |tx, mode| {
                 let claimed = step.run_claiming(tx, mode)?;
                 let claimed_refs = IssueRef::from_uids(&claimed.issues);
                 let me = ctx.actor.label(tx.replica());
                 let mut attempt = tx.attempt();
-                let round = edits(
+                edits(
                     attempt.lend()?,
                     &me,
                     args,
@@ -81,30 +77,32 @@ pub(super) fn write_update(
                     parent,
                     fields,
                     status,
-                )?;
-                ended = round.ended;
-                resolved = round.resolved;
-                tracked = round.tracked;
-                status_changed = round.status_changed;
-                Ok(claimed.mode)
+                )
             },
         )?;
-        if done.mode == Mode::Offline {
+        let mode = done.mode();
+        if mode == Mode::Offline {
             notes.push(format!("claim is {}", claim_note(Mode::Offline)));
         }
-        let check_held = done.mode != Mode::Offline && status != Some(status::CLOSED);
-        let coordinated = if done.mode == Mode::Offline {
+        let check_held = mode != Mode::Offline && status != Some(status::CLOSED);
+        let coordinated = if mode == Mode::Offline {
             CoordinatedSync::None
         } else {
             CoordinatedSync::Synced
         };
-        let (ended, targets) = match done.origin {
-            CoordinatedOrigin::Built => (ended, WrittenTargets::Built(resolved)),
-            CoordinatedOrigin::Recognized => {
-                tracked.clear();
-                status_changed.clear();
-                (Vec::new(), WrittenTargets::Recognized(done.accepted))
-            }
+        let (ended, tracked, status_changed, targets) = match done {
+            Coordinated::Built { answer, .. } => (
+                answer.ended,
+                answer.tracked,
+                answer.status_changed,
+                WrittenTargets::Built(answer.resolved),
+            ),
+            Coordinated::Recognized(accepted) | Coordinated::Confirmed { accepted, .. } => (
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                WrittenTargets::Recognized(accepted),
+            ),
         };
         return Ok(WrittenUpdate {
             ended,

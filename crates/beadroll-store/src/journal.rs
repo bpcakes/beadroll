@@ -15,10 +15,10 @@ use beadroll_core::json::{self, Format, Value};
 use beadroll_git::IoError;
 
 pub use attempts::{
-    AttemptTarget, CheckedAttemptTarget, PendingLoaded, drop_unlanded, ensure_pending_writable,
-    load_pending, load_pending_files, load_pending_files_into, pending_dir, pending_files,
-    pending_paths, read_attempt, receipt_files, remove, sweep_pending, validated_attempt_path,
-    write_attempt_file,
+    AttemptPayload, AttemptTarget, CheckedAttemptTarget, PendingLoaded, drop_unlanded,
+    ensure_pending_writable, load_pending, load_pending_files, load_pending_files_into,
+    pending_dir, pending_files, pending_paths, read_attempt, receipt_files, remove, sweep_pending,
+    validated_attempt_path, write_attempt_file,
 };
 pub use paths::{check_attempt_target, check_journal_destinations};
 pub use segments::{active_segment, append_events, extend_segment, repair_tail};

@@ -12,7 +12,7 @@ use beadroll_core::op::OpName;
 use beadroll_core::state::State;
 use beadroll_core::text::str_of;
 use beadroll_store::{view_selecting, view_written_selecting};
-use beadroll_sync::{Accepted, CoordinatedOrigin, NetworkMode};
+use beadroll_sync::{Accepted, NetworkMode};
 
 use self::edit::edits;
 use super::ownership::{blocked_notes, map_details, retire_on_delivery, still_held_or_retire};
@@ -21,8 +21,8 @@ use super::publish::{
 };
 use super::show::ShownItem;
 use super::{
-    AnswerPolicy, ContentArgs, Context, Failure, IssueRef, Line, Lookup, Outcome, Payload,
-    StatusOf, Tone, coordinated_view, field_args, holds_nothing, issue_line, split_args,
+    AnswerPolicy, AnswerTargets, ContentArgs, Context, Failure, IssueRef, Line, Lookup, Outcome,
+    Payload, StatusOf, Tone, field_args, holds_nothing, issue_line, split_args,
 };
 use write::{ClaimIntent, CoordinatedSync, WrittenTargets, write_update};
 
@@ -219,17 +219,13 @@ fn load_after_state(
             Ok((after, st, None))
         }
         WrittenTargets::Recognized(accepted) => {
-            let events = accepted.as_ref().map_or(&[][..], Accepted::events);
-            let (after, st) = coordinated_view(
+            let (after, st) = AnswerTargets::Recognized(accepted.events()).view(
                 ctx.ws,
-                CoordinatedOrigin::Recognized,
-                &[],
-                events,
                 targets,
                 AnswerPolicy::Update(required),
                 |_, _| Vec::new(),
             )?;
-            Ok((after, st, accepted))
+            Ok((after, st, Some(accepted)))
         }
     }
 }

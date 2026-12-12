@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use beadroll_core::json::Value;
 use beadroll_core::state::State;
 use beadroll_store::{
-    Actor, PublicationState, Workspace, drop_unlanded, pending_paths, validated_attempt_path,
+    Actor, AttemptPayload, PublicationState, Workspace, drop_unlanded, pending_paths,
 };
 
 use super::deferred::{Kept, with_lock_keeping};
@@ -25,13 +25,12 @@ pub fn locked<T, E: From<Error>>(
     body()
 }
 
-pub(crate) fn confirm_ownership(ws: &Workspace, events: &[Value]) -> Result<(), Error> {
-    if !events.is_empty() {
-        validated_attempt_path(ws, events)?
-            .check(ws)?
-            .write(ws, events)?;
-        ws.record_commit();
-    }
+pub(crate) fn confirm_ownership(ws: &Workspace, payload: AttemptPayload<'_>) -> Result<(), Error> {
+    payload
+        .confirmed(ws)
+        .check(ws)?
+        .write(ws, payload.events())?;
+    ws.record_commit();
     Ok(())
 }
 
@@ -77,26 +76,9 @@ fn written<T, E: From<Error>>(
             tx.state()?;
         }
         let (mut prepared, retained) = tx.prepare(deferred);
-        let receipts = if prepared.has_writes() {
-            matching_actor_receipts(ws, &actor.value)?
-        } else {
-            Vec::new()
-        };
-        let ownership = if !prepared.ownership.is_empty() {
-            Some(
-                validated_attempt_path(ws, &prepared.ownership)
-                    .and_then(|target| target.check(ws))
-                    .map_err(Error::from)?,
-            )
-        } else {
-            None
-        };
-        let sequenced = prepared.append(ws)?;
-        if let Some(target) = ownership {
-            target.write(ws, &prepared.ownership).map_err(Error::from)?;
-            ws.record_commit();
-        }
-        if sequenced || !prepared.ownership.is_empty() {
+        if prepared.has_writes() {
+            let receipts = matching_actor_receipts(ws, &actor.value)?;
+            prepared.write_local(ws)?;
             ws.set_wrote(PublicationState::Unpublished);
             retire_actor_receipts(&receipts)?;
         }

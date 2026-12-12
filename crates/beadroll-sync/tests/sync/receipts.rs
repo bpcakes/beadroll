@@ -5,8 +5,7 @@ use beadroll_core::json::{Format, Int, Object, Value, write};
 use beadroll_core::op::OpName;
 use beadroll_store::{Endpoint, glob_ending, pending_files};
 use beadroll_sync::{
-    CoordinatedOrigin, Mode, NetworkMode, coordinated_until_answered, synchronise,
-    unpublished_count,
+    Coordinated, Mode, NetworkMode, coordinated_until_answered, synchronise, unpublished_count,
 };
 use beadroll_test_support::{Machine, json, skipped_as_root};
 
@@ -407,27 +406,22 @@ fn a_recovered_until_answered_attempt_validates_events_and_keeps_receipt_until_r
     let pending = ws.dir.join("pending");
     let older = write_older_receipt(&ws, &actor);
 
-    let done = coordinated_until_answered(
-        &ws,
-        &actor,
-        None,
-        &signature,
-        |tx, mode| -> Result<Mode, beadroll_sync::Error> {
-            let issue = tx.state()?.resolve(&key).expect("issue").uid();
-            let mut data = Object::new();
-            data.insert("mode".into(), Value::from(mode.as_str()));
-            data.insert("generation".into(), Value::from(1));
-            tx.emit(OpName::Claim, Some(issue), data, None)?;
-            Ok(mode)
-        },
-    )
+    let done = coordinated_until_answered(&ws, &actor, None, &signature, |tx, mode| {
+        let issue = tx.state()?.resolve(&key).expect("issue").uid();
+        let mut data = Object::new();
+        data.insert("mode".into(), Value::from(mode.as_str()));
+        data.insert("generation".into(), Value::from(1));
+        tx.emit(OpName::Claim, Some(issue), data, None)
+    })
     .expect("lost-ack recovery returns accepted attempt");
 
-    assert_eq!(done.mode, Mode::Online);
-    assert_eq!(done.origin, CoordinatedOrigin::Built);
-    assert_eq!(done.accepted_events().len(), 1);
-    assert_eq!(done.accepted_events()[0].op, OpName::Claim);
-    assert_eq!(done.accepted_events()[0].issue.to_string(), uid);
+    let Coordinated::Confirmed { answer, accepted } = done else {
+        panic!("expected confirmed attempt")
+    };
+    assert_eq!(accepted.events().len(), 1);
+    assert_eq!(accepted.events()[0].id, answer);
+    assert_eq!(accepted.events()[0].op, OpName::Claim);
+    assert_eq!(accepted.events()[0].issue.to_string(), uid);
     assert!(!older.exists(), "older receipt must be retired under lock");
     assert!(pending_files(&ws).unwrap().is_empty());
     assert_eq!(
@@ -435,9 +429,6 @@ fn a_recovered_until_answered_attempt_validates_events_and_keeps_receipt_until_r
         1,
         "matching receipt must stay on disk until the caller retires it"
     );
-    done.accepted
-        .expect("kept receipt")
-        .retire()
-        .expect("caller retires receipt");
+    accepted.retire().expect("caller retires receipt");
     assert!(glob_ending(&pending, ".command").is_empty());
 }

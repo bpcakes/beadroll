@@ -4,8 +4,8 @@ use std::path::Path;
 use beadroll_core::configuration::Configuration;
 use beadroll_git::IoError;
 use beadroll_store::{
-    AttemptTarget, Error, Workspace, encode_events, load_pending, pending_dir, pending_paths,
-    sweep_pending,
+    AttemptPayload, AttemptTarget, Error, Workspace, encode_events, load_pending, pending_dir,
+    pending_paths, sweep_pending,
 };
 use beadroll_test_support::events::{Event, id};
 
@@ -31,8 +31,9 @@ fn checked_attempt_write_rejects_post_check_symlink_swap_and_wrong_workspace() {
     let replica = "0000aa01";
     let event = Event::new(&id(1), "claim").replica(replica).json();
 
-    let (confirmed, writer) = AttemptTarget::confirmed(&ws, std::slice::from_ref(&event)).unwrap();
-    assert_eq!(writer.as_str(), replica);
+    let payload = AttemptPayload::parse(std::slice::from_ref(&event)).unwrap();
+    let confirmed = payload.confirmed(&ws);
+    assert_eq!(payload.replica().as_str(), replica);
     assert!(matches!(
         confirmed.check(&other_ws),
         Err(Error::Validation(_))
@@ -56,7 +57,7 @@ fn checked_attempt_write_rejects_post_check_symlink_swap_and_wrong_workspace() {
     assert!(err.to_string().contains("not symbolic links"), "{err}");
     assert_eq!(std::fs::read_dir(&outside_claims).unwrap().count(), 0);
 
-    let (pending, _) = AttemptTarget::pending(&ws, std::slice::from_ref(&event)).unwrap();
+    let (pending, _) = payload.pending(&ws);
     let checked_pending = pending.check(&ws).unwrap();
     let outside_pending = root.path().join("outside-pending");
     std::fs::create_dir(&outside_pending).unwrap();
@@ -80,20 +81,14 @@ fn attempt_target_writers_require_canonical_event_ids_while_parser_accepts_legac
     )
     .unwrap();
     let replica = "0000aa01";
+    assert!(matches!(
+        AttemptPayload::parse(&[]),
+        Err(Error::Validation(_))
+    ));
     for non_uuid in ["a", "1", "019a-dead"] {
         let event = Event::new(non_uuid, "claim").replica(replica).json();
         assert!(
-            matches!(
-                AttemptTarget::confirmed(&ws, std::slice::from_ref(&event)),
-                Err(Error::Validation(_))
-            ),
-            "{non_uuid}"
-        );
-        assert!(
-            matches!(
-                AttemptTarget::pending(&ws, &[event]),
-                Err(Error::Validation(_))
-            ),
+            matches!(AttemptPayload::parse(&[event]), Err(Error::Validation(_))),
             "{non_uuid}"
         );
         assert!(

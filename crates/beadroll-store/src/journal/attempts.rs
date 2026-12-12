@@ -31,71 +31,82 @@ pub struct AttemptTarget {
     kind: AttemptTargetKind,
 }
 
-impl AttemptTarget {
-    pub fn confirmed(ws: &Workspace, events: &[Value]) -> Result<(Self, ReplicaId), Error> {
+#[derive(Clone, Copy, Debug)]
+pub struct AttemptPayload<'a> {
+    events: &'a [Value],
+    replica: ReplicaId,
+    id: EventId,
+}
+
+impl<'a> AttemptPayload<'a> {
+    pub fn parse(events: &'a [Value]) -> Result<Self, Error> {
         let first = events.first().ok_or_else(|| {
             Error::Validation("an attempt must contain at least one event".to_owned())
         })?;
-        let replica = first
+        let writer = first
             .get("replica")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        let replica = super::checked_replica(replica)?;
+        let replica = super::checked_replica(writer)?;
         let id = first.get("id").and_then(Value::as_str).unwrap_or_default();
-        if EventId::parse(id).is_none() {
-            return Err(Error::Validation(format!(
+        let id = EventId::parse(id).ok_or_else(|| {
+            Error::Validation(format!(
                 "attempt id {id:?} is not a canonical attempt identifier"
-            )));
-        }
-        let file = format!("{id}.json");
+            ))
+        })?;
         if !events
             .iter()
-            .all(|event| event.get("replica").and_then(Value::as_str) == Some(replica.as_str()))
+            .skip(1)
+            .all(|event| event.get("replica").and_then(Value::as_str) == Some(writer))
         {
             return Err(Error::Validation(format!(
                 "attempt events must all belong to replica {replica}"
             )));
         }
+        Ok(Self {
+            events,
+            replica,
+            id,
+        })
+    }
+
+    pub fn events(self) -> &'a [Value] {
+        self.events
+    }
+
+    pub fn replica(self) -> ReplicaId {
+        self.replica
+    }
+
+    pub fn confirmed(self, ws: &Workspace) -> AttemptTarget {
+        let replica = self.replica;
+        let file = format!("{}.json", self.id);
         let path = ws
             .events_dir
             .join(replica.as_str())
             .join(layout::CLAIMS)
             .join(&file);
-        Ok((
-            Self {
-                workspace_dir: ws.dir.clone(),
-                path,
-                kind: AttemptTargetKind::Confirmed { replica, file },
-            },
-            replica,
-        ))
+        AttemptTarget {
+            workspace_dir: ws.dir.clone(),
+            path,
+            kind: AttemptTargetKind::Confirmed { replica, file },
+        }
     }
 
-    pub fn pending(ws: &Workspace, events: &[Value]) -> Result<(Self, PathBuf), Error> {
-        let id = events
-            .first()
-            .and_then(|event| event.get("id"))
-            .and_then(Value::as_str)
-            .filter(|id| !id.is_empty())
-            .ok_or_else(|| {
-                Error::Validation("an attempt whose first event has no id".to_owned())
-            })?;
-        if EventId::parse(id).is_none() {
-            return Err(Error::Validation(format!(
-                "attempt id {id:?} is not a canonical attempt identifier"
-            )));
-        }
-        let file = format!("{id}.json");
+    pub fn pending(self, ws: &Workspace) -> (AttemptTarget, PathBuf) {
+        let file = format!("{}.json", self.id);
         let folder = pending_dir(ws);
-        let receipt = folder.join(format!("{id}.command"));
-        let target = Self {
+        let receipt = folder.join(format!("{}.command", self.id));
+        let target = AttemptTarget {
             workspace_dir: ws.dir.clone(),
             path: folder.join(&file),
             kind: AttemptTargetKind::Pending { file },
         };
-        Ok((target, receipt))
+        (target, receipt)
     }
+}
 
+impl AttemptTarget {
     pub fn parse(ws: &Workspace, path: &Path) -> Result<Self, Error> {
         let invalid = || {
             Error::Validation(format!(
@@ -257,7 +268,7 @@ impl AsRef<Path> for CheckedAttemptTarget {
 }
 
 pub fn validated_attempt_path(ws: &Workspace, events: &[Value]) -> Result<AttemptTarget, Error> {
-    AttemptTarget::confirmed(ws, events).map(|(target, _)| target)
+    Ok(AttemptPayload::parse(events)?.confirmed(ws))
 }
 
 pub fn write_attempt_file(ws: &Workspace, path: &Path, events: &[Value]) -> Result<(), Error> {

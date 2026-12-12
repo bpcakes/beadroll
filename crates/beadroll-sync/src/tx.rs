@@ -24,7 +24,7 @@ use beadroll_store::{Actor, Sourced, Workspace, capture_where, ensure_replica_id
 
 use crate::error::Error;
 use crate::link::Merged;
-pub use attempt::Attempt;
+pub use attempt::{Attempt, OwnershipAttempt};
 use deferred::unlocked_projection;
 pub(crate) use deferred::{
     Deferrable, Deferred, DeferredGuard, DeferredOwned, HeldJournal, Kept, with_lock_deferred,
@@ -56,7 +56,7 @@ pub struct Tx<'a> {
     emitted: Vec<Record>,
     created: HashMap<EventId, usize>,
     place: Option<Value>,
-    ownership: Vec<Value>,
+    ownership: OwnershipAttempt,
     writable: bool,
 }
 
@@ -132,7 +132,7 @@ impl<'a> Tx<'a> {
             emitted: Vec::new(),
             created: HashMap::new(),
             place,
-            ownership: Vec::new(),
+            ownership: OwnershipAttempt::default(),
             writable: actor.writable,
         }
     }
@@ -182,7 +182,7 @@ impl<'a> Tx<'a> {
     ///     tx.ownership.clear();
     /// }
     /// ```
-    pub fn ownership(&self) -> &[Value] {
+    pub fn ownership(&self) -> &OwnershipAttempt {
         &self.ownership
     }
 
@@ -278,7 +278,7 @@ impl Drop for Tx<'_> {
         if let Some(deferred) = self.deferred {
             deferred.defer_materialized(std::mem::take(&mut self.materialized));
             deferred.defer_records(std::mem::take(&mut self.emitted).into_iter());
-            deferred.defer_values(std::mem::take(&mut self.ownership));
+            deferred.defer_attempt(std::mem::take(&mut self.ownership));
             deferred.defer_created(std::mem::take(&mut self.created));
         }
     }

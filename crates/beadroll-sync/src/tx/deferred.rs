@@ -3,12 +3,11 @@ use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 
 use beadroll_core::id::EventId;
-use beadroll_core::json::Value;
 use beadroll_core::projection::{Projection, Record};
 use beadroll_store::{Sourced, Workspace, WorkspaceLock, projection, projection_sourced};
 
-use super::Spent;
 use super::materialized::Materialized;
+use super::{OwnershipAttempt, Spent};
 use crate::error::Error;
 use crate::link::MergeFacts;
 
@@ -65,8 +64,8 @@ enum DeferredItem {
     Records {
         _value: std::vec::IntoIter<Record>,
     },
-    Values {
-        _value: Vec<Value>,
+    Attempt {
+        _value: OwnershipAttempt,
     },
     Created {
         _value: HashMap<EventId, usize>,
@@ -189,9 +188,9 @@ impl Deferred {
         }
     }
 
-    pub(super) fn defer_values(&self, values: Vec<Value>) {
-        if !values.is_empty() {
-            self.push(DeferredItem::Values { _value: values });
+    pub(super) fn defer_attempt(&self, attempt: OwnershipAttempt) {
+        if !attempt.is_empty() {
+            self.push(DeferredItem::Attempt { _value: attempt });
         }
     }
 

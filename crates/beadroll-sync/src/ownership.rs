@@ -19,8 +19,8 @@ use crate::tx::{Deferred, Spent, SweptPending, Tx, locked, with_lock_deferred, w
 use crate::{NetworkMode, PublishMode};
 
 mod attempt;
-use attempt::{AttemptOutcome, PendingAttempt, RecoveredAttempt, Recovery, RecoveryCheck};
-pub use attempt::{Coordinated, CoordinatedOrigin};
+pub use attempt::Coordinated;
+use attempt::{AttemptOutcome, PendingAttempt, Recovery};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -62,7 +62,7 @@ fn settle_pending(
     match link.publish_with_projection(
         tip,
         "fence",
-        &[],
+        None,
         PublishMode::Fence,
         projection,
         deferred,
@@ -79,43 +79,44 @@ fn settle_pending(
     }
 }
 
-pub fn coordinated_for_answer<E: From<Error>>(
+pub fn coordinated_for_answer<T, E: From<Error>>(
     ws: &Workspace,
     actor: &Actor,
     network_mode: NetworkMode,
     remote: Option<&OsStr>,
     signature: &str,
-    build: impl FnMut(&mut Tx<'_>, Mode) -> Result<Mode, E>,
-) -> Result<Coordinated, E> {
+    build: impl FnMut(&mut Tx<'_>, Mode) -> Result<T, E>,
+) -> Result<Coordinated<T>, E> {
     let receipts = Receipts::KeepRecognized;
     coordinate(ws, actor, network_mode, remote, signature, receipts, build)
 }
 
-pub fn coordinated_until_answered<E: From<Error>>(
+pub fn coordinated_until_answered<T, E: From<Error>>(
     ws: &Workspace,
     actor: &Actor,
     remote: Option<&OsStr>,
     signature: &str,
-    build: impl FnMut(&mut Tx<'_>, Mode) -> Result<Mode, E>,
-) -> Result<Coordinated, E> {
+    build: impl FnMut(&mut Tx<'_>, Mode) -> Result<T, E>,
+) -> Result<Coordinated<T>, E> {
     let (online, receipts) = (NetworkMode::Online, Receipts::UntilAnswered);
     coordinate(ws, actor, online, remote, signature, receipts, build)
 }
 
-fn coordinate<E: From<Error>>(
+fn coordinate<T, E: From<Error>>(
     ws: &Workspace,
     actor: &Actor,
     network_mode: NetworkMode,
     remote: Option<&OsStr>,
     signature: &str,
     receipts: Receipts,
-    mut build: impl FnMut(&mut Tx<'_>, Mode) -> Result<Mode, E>,
-) -> Result<Coordinated, E> {
+    mut build: impl FnMut(&mut Tx<'_>, Mode) -> Result<T, E>,
+) -> Result<Coordinated<T>, E> {
     let named = remote;
     let remote = match connection(ws, network_mode, named).map_err(E::from)? {
         Connection::Remote(remote) => remote,
         Connection::Local(mode) => {
-            return writing(ws, actor, |tx| build(tx, mode)).map(Coordinated::unpushed);
+            return writing(ws, actor, |tx| build(tx, mode))
+                .map(|answer| Coordinated::Built { mode, answer });
         }
     };
     let mut link = Link::new(ws, &remote).map_err(E::from)?;
@@ -127,10 +128,10 @@ fn coordinate<E: From<Error>>(
         signature,
         receipts,
     };
-    let mut recovery = Recovery::Ready;
+    let mut recovery = None;
     let mut rebuild = Rebuild::Available;
     for attempt in 1..=ROUNDS {
-        let round = with_lock_deferred(ws, |lock, deferred| -> Answered<E> {
+        let round = with_lock_deferred(ws, |lock, deferred| -> Answered<T, E> {
             let tip = link.fetch()?;
             let mut merged = link.merge_from(tip.as_deref(), deferred)?;
             let stale = match settle_before_build(
@@ -164,42 +165,39 @@ fn coordinate<E: From<Error>>(
             if prepared.ownership.is_empty() {
                 note_fetched(ws, &remote, named, &remote_counts);
                 stale.retire()?;
-                return Ok(RoundOutcome::Done(Coordinated::unpushed(answer)));
+                return Ok(RoundOutcome::Done(Coordinated::Built {
+                    mode: Mode::Online,
+                    answer,
+                }));
             }
-            let pending = PendingAttempt::prepare(ws, &prepared.ownership, signature, answer)?;
+            let pending = PendingAttempt::prepare(ws, &prepared.ownership, signature)?;
             let projection = (!appended)
                 .then(|| retained.as_ref().and_then(Spent::unmodified_projection))
                 .flatten();
             match pending.publish(ws, &mut link, tip.as_deref(), projection, deferred)? {
                 AttemptOutcome::Confirmed(confirmed) => {
-                    let answer = confirmed.finish(stale, receipts)?;
+                    let answer = confirmed.finish(answer, &prepared.ownership, stale, receipts)?;
                     published(ws, &mut link)?;
                     Ok(RoundOutcome::Done(answer))
                 }
                 AttemptOutcome::Refused => Err(refused_attempt(&link).into()),
                 AttemptOutcome::Rejected => Ok(RoundOutcome::Retry),
-                AttemptOutcome::Uncertain(attempt) => {
-                    recovery = Recovery::Awaiting {
-                        attempt,
-                        retire: stale,
-                    };
+                AttemptOutcome::Uncertain(files) => {
+                    recovery = Some(Recovery {
+                        files,
+                        answer,
+                        stale,
+                    });
                     Ok(RoundOutcome::Retry)
                 }
             }
         });
         match round {
-            Ok(RoundOutcome::Done(answer)) => return Ok(answer),
-            Ok(RoundOutcome::Recognized(recognized)) => {
-                let validated = recognized.validate().map_err(E::from)?;
-                return locked(ws, || validated.retire())
-                    .map(Coordinated::recognized)
-                    .map_err(E::from);
+            Ok(outcome) => {
+                if let Some(answer) = outcome.finish(ws)? {
+                    return Ok(answer);
+                }
             }
-            Ok(RoundOutcome::Recovered(recovered)) => {
-                let validated = recovered.validate().map_err(E::from)?;
-                return locked(ws, || validated.retire(receipts)).map_err(E::from);
-            }
-            Ok(RoundOutcome::Retry) => {}
             Err(Round::Sync(error)) if rebuild.consume_for_damage(&error) => {
                 locked(ws, || link.rebuild()).map_err(E::from)?;
                 continue;
@@ -220,31 +218,27 @@ struct RequestContext<'a> {
     receipts: Receipts,
 }
 
-fn settle_before_build(
+fn settle_before_build<T>(
     lock: &WorkspaceLock<'_>,
     link: &mut Link<'_>,
     request: &RequestContext<'_>,
     tip: Option<&str>,
     merged: &Merged<'_>,
     deferred: &Deferred,
-    recovery: &mut Recovery,
-) -> Result<BeforeBuild, Error> {
+    recovery: &mut Option<Recovery<T>>,
+) -> Result<BeforeBuild<T>, Error> {
     let ws = lock.workspace();
     let facts = &merged.facts;
     let projection = merged.state.as_ref().map(Sourced::projection);
-    let prior = std::mem::replace(recovery, Recovery::Ready);
-    match prior.check() {
-        RecoveryCheck::Confirmed(recovered) => {
-            ws.record_commit();
-            note_remote_published(ws, request.remote, &facts.remote_counts);
-            drop_confirmed_pending(&facts.confirmed_pending)?;
-            let outcome = match request.receipts {
-                Receipts::KeepRecognized => RoundOutcome::Done(recovered.retire_without_events()?),
-                Receipts::UntilAnswered => RoundOutcome::Recovered(recovered),
-            };
-            return Ok(BeforeBuild::Done(outcome));
-        }
-        RecoveryCheck::Unconfirmed(still) => *recovery = still,
+    if let Some(recovered) = recovery.take_if(|attempt| attempt.files.confirmed()) {
+        ws.record_commit();
+        note_remote_published(ws, request.remote, &facts.remote_counts);
+        drop_confirmed_pending(&facts.confirmed_pending)?;
+        let outcome = match request.receipts {
+            Receipts::KeepRecognized => RoundOutcome::Done(recovered.retire(None)?),
+            Receipts::UntilAnswered => RoundOutcome::Recovered(recovered),
+        };
+        return Ok(BeforeBuild::Done(outcome));
     }
     let retire = match settle(
         ws,
@@ -273,7 +267,7 @@ fn settle_before_build(
         Settled::Moved => return Ok(BeforeBuild::Done(RoundOutcome::Retry)),
         Settled::Clear => {}
     }
-    *recovery = Recovery::Ready;
+    *recovery = None;
     Ok(BeforeBuild::Build(retire))
 }
 
@@ -292,7 +286,7 @@ fn drop_confirmed_pending(paths: &[PathBuf]) -> Result<(), Error> {
     }
 }
 
-type Answered<E> = Result<RoundOutcome, Round<E>>;
+type Answered<T, E> = Result<RoundOutcome<T>, Round<E>>;
 
 enum Round<E> {
     Sync(Error),
@@ -381,16 +375,34 @@ fn note_fetched(
     let _ = ws.save_meta(&[("published", Value::from(published)), place]);
 }
 
-enum RoundOutcome {
-    Done(Coordinated),
+enum RoundOutcome<T> {
+    Done(Coordinated<T>),
     Recognized(RecognizedRetry),
-    Recovered(RecoveredAttempt),
+    Recovered(Recovery<T>),
     Retry,
 }
 
-enum BeforeBuild {
+impl<T> RoundOutcome<T> {
+    fn finish(self, ws: &Workspace) -> Result<Option<Coordinated<T>>, Error> {
+        let answer = match self {
+            Self::Done(answer) => answer,
+            Self::Recognized(retry) => {
+                let validated = retry.validate()?;
+                Coordinated::Recognized(locked(ws, || validated.retire())?)
+            }
+            Self::Recovered(recovery) => {
+                let events = recovery.validate()?;
+                locked(ws, || recovery.retire(Some(events)))?
+            }
+            Self::Retry => return Ok(None),
+        };
+        Ok(Some(answer))
+    }
+}
+
+enum BeforeBuild<T> {
     Build(RetireAfterSuccess),
-    Done(RoundOutcome),
+    Done(RoundOutcome<T>),
 }
 
 enum Connection {

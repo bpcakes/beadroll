@@ -250,7 +250,7 @@ fn publish_merged(
     };
     let projection = merged.state.as_ref().map(Sourced::projection);
     let outcome =
-        match link.publish_with_projection(tip, "sync", &[], fence, projection, Some(deferred)) {
+        match link.publish_with_projection(tip, "sync", None, fence, projection, Some(deferred)) {
             Ok(outcome) => outcome,
             Err(PublishFailure::BeforePush(error)) => return Err(error),
             Err(PublishFailure::AfterPushStarted(error)) => {

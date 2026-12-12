@@ -208,8 +208,10 @@ fn accepted_receipt_destroys_its_unused_merge_after_unlocking() {
         )
     });
     let done = result.unwrap();
-    assert_eq!(done.mode, Mode::Online);
-    done.accepted.expect("accepted receipt").retire().unwrap();
+    let crate::Coordinated::Recognized(accepted) = done else {
+        panic!("expected recognized receipt")
+    };
+    accepted.retire().unwrap();
     assert!(pending_files(&ws).unwrap().is_empty());
     assert_eq!(states, [LockState::Unlocked]);
 }
@@ -302,7 +304,7 @@ fn coordinated_stale_merge_and_failed_tx_start_destroy_merged_views_after_unlock
         (outcome, side.join().unwrap())
     });
     assert!(met.is_some(), "stale-window gate reached");
-    assert_eq!(result.unwrap().mode, Mode::Online);
+    assert_eq!(result.unwrap().mode(), Mode::Online);
     assert_eq!(states, [LockState::Unlocked]);
     drop(sandbox);
 

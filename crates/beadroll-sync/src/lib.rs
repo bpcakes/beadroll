@@ -12,13 +12,14 @@ pub use beadroll_git::PushOutcome;
 pub use counts::{unpublished_count, unpublished_count_from, unpublished_count_strict};
 pub use error::Error;
 pub use link::{Link, PublishMode};
-pub use ownership::{
-    Coordinated, CoordinatedOrigin, Mode, coordinated_for_answer, coordinated_until_answered,
-};
+pub use ownership::{Coordinated, Mode, coordinated_for_answer, coordinated_until_answered};
 pub use receipts::{Accepted, AttemptEvent};
 pub use synchronise::{
     ExchangeOutcome, NetworkMode, ROUNDS, SyncAttempt, SyncFailureKind, SyncSideEffects, Synced,
     destination, publish_exchange_at, publish_exchange_to, publish_soon, publish_soon_at,
     publish_soon_to, synchronise, synchronise_into,
 };
-pub use tx::{Attempt, Emitter, Minted, Spent, Tx, locked, writing, writing_spent, writing_state};
+pub use tx::{
+    Attempt, Emitter, Minted, OwnershipAttempt, Spent, Tx, locked, writing, writing_spent,
+    writing_state,
+};
