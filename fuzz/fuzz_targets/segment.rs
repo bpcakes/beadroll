@@ -8,9 +8,7 @@ use beadroll_core::journal::{Journal, JournalOrder, read_attempt, read_segment};
 use beadroll_core::json::{self, Format, Value};
 use beadroll_core::projection::{Projection, project};
 use beadroll_core::replay::replay;
-use beadroll_fuzz::{
-    MACHINE, all_identical, answers, attempt_path, first_difference, segment_path,
-};
+use beadroll_fuzz::{MACHINE, answers, attempt_path, first_difference, segment_path};
 use libfuzzer_sys::fuzz_target;
 
 fn machine_of(record: &Value) -> &str {
@@ -50,7 +48,10 @@ fuzz_target!(|data: &[u8]| {
     let read = read_segment(data, &segment_path(1), Some(&mut problems));
     let attempt = read_attempt(data, &attempt_path(), Some(&mut problems));
     if !attempt.is_empty() {
-        assert!(all_identical(&attempt, &read), "an attempt read otherwise");
+        assert!(
+            json::all_identical(&attempt, &read),
+            "an attempt read otherwise"
+        );
     }
     let lines = beadroll_fuzz::lines(&read);
     problems.clear();
@@ -60,7 +61,7 @@ fuzz_target!(|data: &[u8]| {
         "lines bead wrote are reported: {problems:?}"
     );
     assert!(
-        all_identical(&again, &read),
+        json::all_identical(&again, &read),
         "lines bead wrote read back otherwise"
     );
 

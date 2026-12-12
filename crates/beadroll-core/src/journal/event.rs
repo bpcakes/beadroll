@@ -353,53 +353,7 @@ pub(crate) struct Shared {
     pub(super) digester: Digester,
 }
 
-fn scalar(value: &Value) -> bool {
-    !matches!(value, Value::Array(_) | Value::Object(_))
-}
-
-fn same_scalar(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::Float(x), Value::Float(y)) => x.to_bits() == y.to_bits(),
-        (Value::Null | Value::Bool(_) | Value::Int(_) | Value::Str(_), _) => a == b,
-        _ => false,
-    }
-}
-
 const RECENT: usize = 4;
-
-fn written_alike(a: &Value, b: &Value) -> bool {
-    if let (Value::Object(x), Value::Object(y)) = (a, b)
-        && x.len() == y.len()
-        && x.values().all(scalar)
-    {
-        return x
-            .iter()
-            .zip(y.iter())
-            .all(|((key, value), (other_key, other))| {
-                key == other_key && same_scalar(value, other)
-            });
-    }
-    let mut stack = vec![(a, b)];
-    while let Some((a, b)) = stack.pop() {
-        match (a, b) {
-            (Value::Array(x), Value::Array(y)) if x.len() == y.len() => {
-                stack.extend(x.iter().zip(y.iter()));
-            }
-            (Value::Object(x), Value::Object(y)) if x.len() == y.len() => {
-                for ((key, value), (other_key, other)) in x.iter().zip(y.iter()) {
-                    if key != other_key {
-                        return false;
-                    }
-                    stack.push((value, other));
-                }
-            }
-            (Value::Float(x), Value::Float(y)) if x.to_bits() == y.to_bits() => {}
-            (Value::Null | Value::Bool(_) | Value::Int(_) | Value::Str(_), _) if a == b => {}
-            _ => return false,
-        }
-    }
-    true
-}
 
 impl Shared {
     pub(crate) fn text(&mut self, text: &str) -> Arc<str> {
@@ -412,7 +366,7 @@ impl Shared {
     }
 
     pub(crate) fn value(&mut self, value: &Value) -> Arc<Value> {
-        if let Some(held) = self.recent.iter().find(|held| written_alike(held, value)) {
+        if let Some(held) = self.recent.iter().find(|held| json::identical(held, value)) {
             return Arc::clone(held);
         }
         let held = match json::write(value, Format::COMPACT) {
