@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use beadroll_test_support::{Json, Machine, Sandbox, code, git, parse_json, path_text};
 
 use super::fixtures::{clone_mirror, event_count, mirror, set_origin};
-use crate::fixtures::{commit_tracked_file, titles};
+use crate::fixtures::{commit_tracked_file, coordination_refs as refs, titles};
 
 mod adoption;
 mod chosen;
@@ -26,13 +26,6 @@ fn tracked_file(machine: &Machine) -> Json {
     let path = machine.checkout().join(".beadroll.json");
     let body = std::fs::read_to_string(path).expect("a .beadroll.json");
     parse_json(&body).expect("valid JSON")
-}
-
-fn refs(remote: &Path) -> String {
-    git(
-        ["--git-dir", path_text(remote), "for-each-ref", "refs/beads"],
-        None,
-    )
 }
 
 fn subdirectory(machine: &Machine) -> PathBuf {

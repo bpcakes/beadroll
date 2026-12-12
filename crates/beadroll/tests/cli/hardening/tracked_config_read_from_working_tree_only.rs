@@ -82,16 +82,7 @@ fn older_branch_checkout_keeps_the_tracked_coordination_remote() {
     let result = parse_json(&sync.stdout).expect("sync --json prints JSON");
     assert_eq!(result["remote"].as_str(), Some(path_text(&resolved)));
     assert_eq!(c.show(&issue)["title"].as_str(), Some("shared issue"));
-    let refs = git(
-        [
-            "--git-dir",
-            path_text(sandbox.origin()),
-            "for-each-ref",
-            "--format=%(refname)",
-            "refs/beads",
-        ],
-        None,
-    );
+    let refs = crate::fixtures::coordination_refs(sandbox.origin());
     assert_eq!(refs, "", "bead published to the code origin");
 }
 

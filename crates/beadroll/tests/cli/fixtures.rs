@@ -262,6 +262,13 @@ pub(crate) fn assert_fallback_ran(log: &Path, label: &str) -> String {
     reads
 }
 
+pub(crate) fn coordination_refs(remote: &Path) -> String {
+    git(
+        ["for-each-ref", "--format=%(refname)", "refs/beads"],
+        Some(remote),
+    )
+}
+
 pub(crate) fn commit_tracked_file(machine: &Machine, message: &str) {
     machine.git(&["add", ".beadroll.json"]);
     machine.git(&["commit", "-q", "-m", message]);

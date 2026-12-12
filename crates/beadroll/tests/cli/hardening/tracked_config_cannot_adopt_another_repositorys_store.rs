@@ -1,5 +1,4 @@
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 
 use beadroll_git::normalize_remote;
 use beadroll_test_support::{
@@ -20,17 +19,6 @@ fn seed_repo(sandbox: &Sandbox, name: &str, origin: &Path, config: &Json) -> Pat
     );
     git(["push", "-q", "origin", "HEAD:main"], Some(&checkout));
     checkout
-}
-
-fn journal_refs(bare: &Path) -> String {
-    let output = beadroll_test_support::git_command()
-        .arg("--git-dir")
-        .arg(bare)
-        .args(["for-each-ref", "--format=%(refname)"])
-        .stdin(Stdio::null())
-        .output()
-        .expect("git starts");
-    String::from_utf8(output.stdout).expect("git's output is UTF-8")
 }
 
 fn sha256_hex(data: &[u8]) -> String {
@@ -84,7 +72,7 @@ fn foreign_derived_workspace_id_is_refused() {
         "sync inside the hostile checkout succeeded against the victim's store"
     );
     assert!(
-        !journal_refs(&collect).contains("refs/beads/journal"),
+        !crate::fixtures::coordination_refs(&collect).contains("refs/beads/journal"),
         "the victim's journal was published to the config's own remote"
     );
     let origin = sandbox.origin().canonicalize().unwrap();
@@ -167,7 +155,7 @@ fn tracked_remote_change_does_not_silently_move_an_existing_store() {
         head(&sync.stdout, 200)
     );
     assert!(
-        !journal_refs(&evil).contains("refs/beads/journal"),
+        !crate::fixtures::coordination_refs(&evil).contains("refs/beads/journal"),
         "the journal was republished to the config's new remote"
     );
     assert_eq!(
@@ -184,5 +172,5 @@ fn tracked_remote_change_does_not_silently_move_an_existing_store() {
         "a switch made with `init --tracked --remote` was refused: {}",
         head(&switched.stderr, 300)
     );
-    assert!(journal_refs(&third).contains("refs/beads/journal"));
+    assert!(crate::fixtures::coordination_refs(&third).contains("refs/beads/journal"));
 }

@@ -13,6 +13,14 @@ fn set_up(sandbox: &Sandbox) -> (Machine, Machine) {
     (a, obs)
 }
 
+fn claimed(sandbox: &Sandbox) -> (Machine, String) {
+    let (a, _) = set_up(sandbox);
+    let key = a.create("x");
+    a.bead(["sync"]);
+    a.bead(["claim", &key]);
+    (a, key)
+}
+
 fn full(a: &Machine, part: &str, argv: &[&str]) -> Run {
     let failpoints = format!("atomic-write:{part}@always=errno(ENOSPC)");
     a.cmd(argv).env("BEAD_FAILPOINTS", failpoints).run()
@@ -73,10 +81,7 @@ fn accepted_command_is_not_reported_as_io_when_meta_cannot_be_written() {
 #[test]
 fn recognised_retry_is_not_reported_as_io_when_meta_cannot_be_written() {
     let sandbox = crate::sandbox();
-    let (a, _) = set_up(&sandbox);
-    let key = a.create("x");
-    a.bead(["sync"]);
-    a.bead(["claim", &key]);
+    let (a, key) = claimed(&sandbox);
     crash_after_push(&a, &["release", &key, "--json"]);
     let before = meta(&a);
     let retry = full(&a, META, &["release", &key, "--json"]);
@@ -95,10 +100,7 @@ fn recognised_retry_is_not_reported_as_io_when_meta_cannot_be_written() {
 #[test]
 fn owner_close_whose_publish_hits_a_full_volume_is_recorded_not_failed() {
     let sandbox = crate::sandbox();
-    let (a, _) = set_up(&sandbox);
-    let key = a.create("x");
-    a.bead(["sync"]);
-    a.bead(["claim", &key]);
+    let (a, key) = claimed(&sandbox);
     let b = crate::rust_only(&sandbox, "b").synced();
     b.bead(["create", "growth on b"]);
     b.bead(["sync"]);
