@@ -117,11 +117,8 @@ fn mismatched_root_bounded_rejects_oversized_root_tree_before_reading() {
 
     let sha = "a".repeat(40);
     assert!(matches!(
-        parse_batch_header(&format!("{sha} tree 99999999999999999999999999"), &sha),
-        BatchHeader::Known { size: None, .. }
+        ObjectHeader::for_object(&format!("{sha} tree 99999999999999999999999999"), &sha),
+        Some(ObjectHeader { size: None, .. })
     ));
-    assert!(matches!(
-        parse_batch_header(&format!("{sha} missing"), &sha),
-        BatchHeader::Other
-    ));
+    assert!(ObjectHeader::for_object(&format!("{sha} missing"), &sha).is_none());
 }

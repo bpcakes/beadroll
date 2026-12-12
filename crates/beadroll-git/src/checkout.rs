@@ -104,7 +104,10 @@ fn combined_rev_parse(answer: Result<Output, Error>) -> Option<Vec<Vec<u8>>> {
         return None;
     };
     let absolute = top.starts_with(b"/") && common.starts_with(b"/");
-    let known = matches!(format.as_slice(), b"sha1" | b"sha256");
+    let known = std::str::from_utf8(format)
+        .ok()
+        .and_then(crate::ObjectFormat::parse)
+        .is_some();
     (absolute && known).then_some(lines)
 }
 

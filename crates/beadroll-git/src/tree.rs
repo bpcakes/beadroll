@@ -1,16 +1,14 @@
 use crate::hash::object_id;
+use crate::{ObjectFormat, ObjectKind};
 
-pub fn blob_tree_id(entries: &[(&str, &str)], hex_len: usize) -> Option<String> {
-    if !matches!(hex_len, 40 | 64) {
-        return None;
-    }
+pub fn blob_tree_id(entries: &[(&str, &str)], format: ObjectFormat) -> Option<String> {
     let mut data = Vec::new();
     let mut previous = None;
     for &(name, oid) in entries {
         if name.is_empty()
             || name.contains(['\0', '\n', '\r', '\t', '/', '"'])
             || previous.is_some_and(|before| before >= name)
-            || oid.len() != hex_len
+            || oid.len() != format.hex_len()
         {
             return None;
         }
@@ -27,17 +25,17 @@ pub fn blob_tree_id(entries: &[(&str, &str)], hex_len: usize) -> Option<String> 
         }
         previous = Some(name);
     }
-    object_id("tree", &data, hex_len)
+    Some(object_id(ObjectKind::Tree, &data, format))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::blob_tree_id;
+    use super::{ObjectFormat, blob_tree_id};
 
     #[test]
     fn ordinary_tree_names_match_mktree_in_both_object_formats() {
-        for format in ["sha1", "sha256"] {
-            let (_dir, env) = crate::testing::bare(format);
+        for format in [ObjectFormat::Sha1, ObjectFormat::Sha256] {
+            let (_dir, env) = crate::testing::bare(format.as_str());
             let blob = env
                 .git(["hash-object", "-w", "--stdin"])
                 .input(b"contents".to_vec())
@@ -55,13 +53,13 @@ mod tests {
                     .input(input.into_bytes())
                     .string()
                     .unwrap();
-                assert_eq!(blob_tree_id(&entries, blob.len()), Some(tree));
+                assert_eq!(blob_tree_id(&entries, format), Some(tree));
             }
             for name in ["", "\"quoted\"", "a/b", "a\nb", "a\tb", "a\0b"] {
-                assert!(blob_tree_id(&[(name, &blob)], blob.len()).is_none());
+                assert!(blob_tree_id(&[(name, &blob)], format).is_none());
             }
-            assert!(blob_tree_id(&[("b", &blob), ("a", &blob)], blob.len()).is_none());
-            assert!(blob_tree_id(&[("a", &blob), ("a", &blob)], blob.len()).is_none());
+            assert!(blob_tree_id(&[("b", &blob), ("a", &blob)], format).is_none());
+            assert!(blob_tree_id(&[("a", &blob), ("a", &blob)], format).is_none());
         }
     }
 }

@@ -10,8 +10,8 @@ use beadroll_core::json::{self, Fields, Format};
 use beadroll_core::projection::Projection;
 use beadroll_core::published::JournalPath;
 use beadroll_git::{
-    Ended, KillScope, MAX_TREE_ENTRIES, MAX_TREE_PATH_BYTES, PushOutcome, blob_tree_id,
-    push_outcome,
+    Ended, KillScope, MAX_TREE_ENTRIES, MAX_TREE_PATH_BYTES, ObjectFormat, PushOutcome,
+    blob_tree_id, push_outcome,
 };
 use beadroll_store::{
     AttemptPayload, Fired, encode_events, hex_token, layout, relative, repair_tail, segment_files,
@@ -166,10 +166,12 @@ impl Link<'_> {
             );
             if let Some(claims) = groups.get(&JournalOrder::Attempt) {
                 let path = format!("events/{replica}/claims");
-                let known = self
-                    .known
-                    .tree(path.as_bytes())
-                    .filter(|oid| blob_tree_id(claims, oid.len()).as_ref() == Some(oid));
+                let known = self.known.tree(path.as_bytes()).filter(|oid| {
+                    ObjectFormat::from_hex_len(oid.len())
+                        .and_then(|format| blob_tree_id(claims, format))
+                        .as_ref()
+                        == Some(oid)
+                });
                 let tree = if let Some(oid) = known {
                     self.reused_trees.push(path);
                     oid.clone()

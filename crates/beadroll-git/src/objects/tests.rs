@@ -135,7 +135,7 @@ fn listings_trees_and_names_are_the_ones_git_gives() {
         assert_eq!(
             root_tree(&mut objects, &tree_oid),
             Err(WalkError::NotCommit {
-                kind: "tree".to_owned(),
+                kind: ObjectKind::Tree,
             })
         );
 
@@ -180,7 +180,7 @@ fn an_object_that_is_not_what_its_name_says_is_reported_as_mismatched() {
     std::fs::copy(loose(&other), loose(&commit)).unwrap();
     let mut objects = Objects::new(&env);
     let expected = WalkError::Mismatched {
-        kind: "commit".to_owned(),
+        kind: ObjectKind::Commit,
         oid: commit.clone(),
     };
     assert_eq!(list_tree(&mut objects, &commit), Err(expected.clone()));
@@ -232,7 +232,7 @@ fn a_subtree_with_another_trees_content_is_never_listed() {
                 assert_eq!(
                     list_tree(&mut objects, &commit),
                     Err(WalkError::Mismatched {
-                        kind: "tree".to_owned(),
+                        kind: ObjectKind::Tree,
                         oid: tree,
                     })
                 );
@@ -247,17 +247,17 @@ fn batch_answers_are_objects_or_missing_in_order() {
     let tree = "b".repeat(64);
     let out = format!("{blob} blob 3\nabc\nHEAD:x missing\n{tree} tree 0\n\n");
     let answers = batch_answers(out.as_bytes(), 3);
-    let object = |oid: &str, kind: &str, data: &[u8]| Object {
+    let object = |oid: &str, kind: ObjectKind, data: &[u8]| Object {
         oid: oid.to_owned(),
-        kind: kind.to_owned(),
+        kind,
         data: data.to_vec(),
     };
     assert_eq!(
         answers,
         [
-            Some(object(&blob, "blob", b"abc")),
+            Some(object(&blob, ObjectKind::Blob, b"abc")),
             None,
-            Some(object(&tree, "tree", b""))
+            Some(object(&tree, ObjectKind::Tree, b""))
         ]
     );
 }
@@ -330,10 +330,10 @@ fn raw_tree_byte_budget_rejects_oversized_and_padded_trees_before_reading() {
 
     let padded_mode = format!("{}100644", "0".repeat(2048));
     let padded_raw = entry(&padded_mode, "a", BLOB);
-    let padded_oid = object_id("tree", &padded_raw, 40).unwrap();
+    let padded_oid = object_id(ObjectKind::Tree, &padded_raw, ObjectFormat::Sha1);
     let padded_tree = Object {
         oid: padded_oid,
-        kind: "tree".to_owned(),
+        kind: ObjectKind::Tree,
         data: padded_raw,
     };
     let limits = TreeWalkLimits {
@@ -351,12 +351,12 @@ fn raw_tree_byte_budget_rejects_oversized_and_padded_trees_before_reading() {
     );
 
     let child_raw = entry("100644", "leaf", BLOB);
-    let child_oid = object_id("tree", &child_raw, 40).unwrap();
+    let child_oid = object_id(ObjectKind::Tree, &child_raw, ObjectFormat::Sha1);
     let parent_raw = entry("40000", "dir", &child_oid);
-    let parent_oid = object_id("tree", &parent_raw, 40).unwrap();
+    let parent_oid = object_id(ObjectKind::Tree, &parent_raw, ObjectFormat::Sha1);
     let parent = Object {
         oid: parent_oid,
-        kind: "tree".to_owned(),
+        kind: ObjectKind::Tree,
         data: parent_raw.clone(),
     };
     let tight = TreeWalkLimits {
@@ -416,8 +416,8 @@ fn tip_peeling_enforces_object_size_limit_for_commits_and_tags() {
     );
 
     let huge_header = format!("{BLOB} tree 99999999999999999999999999");
-    let overflow = header_fields(&huge_header).unwrap();
+    let overflow = ObjectHeader::parse(&huge_header).unwrap();
     assert_eq!(overflow.oid, BLOB);
-    assert_eq!(overflow.kind, "tree");
+    assert_eq!(overflow.kind, ObjectKind::Tree);
     assert_eq!(overflow.size, None);
 }

@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use beadroll_core::configuration::WhereCapture;
 use beadroll_core::json::{Fields, Value};
-use beadroll_git::{Ended, Env, Fact, HeadAnswers, head_and_branch, is_object_name};
+use beadroll_git::{Ended, Env, Fact, HeadAnswers, ObjectFormat, head_and_branch, is_object_name};
 
 use crate::error::Error;
 use crate::settings::Settings;
@@ -222,14 +222,13 @@ fn ancestor_of_any(git: &Env, refs: &[String], commit: &str) -> Result<Option<bo
     })
 }
 
-pub fn object_format(settings: &Settings) -> Result<Option<String>, Error> {
+pub fn object_format(settings: &Settings) -> Result<Option<ObjectFormat>, Error> {
     let probe = settings.fact(Fact::ObjectFormat)?;
-    let found = if probe.success() {
-        probe.stdout_text()
+    Ok(if probe.success() {
+        ObjectFormat::parse(&probe.stdout_text())
     } else {
-        String::new()
-    };
-    Ok(matches!(found.as_str(), "sha1" | "sha256").then_some(found))
+        None
+    })
 }
 
 pub fn recent_commits(settings: &Settings, commit: &str, limit: usize) -> Vec<String> {

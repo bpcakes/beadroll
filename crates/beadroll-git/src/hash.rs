@@ -3,6 +3,8 @@ use std::os::unix::ffi::OsStrExt as _;
 
 use sha2::{Digest as _, Sha256};
 
+use crate::{ObjectFormat, ObjectKind};
+
 pub fn remote_digest(url: &OsStr) -> String {
     format!("sha256:{}", hex(&Sha256::digest(url.as_bytes())))
 }
@@ -18,19 +20,17 @@ pub fn local_remote_digest(url: &OsStr, resolved: &OsStr) -> String {
     format!("sha256:{}", hex(&hasher.finalize()))
 }
 
-pub(crate) fn object_id(kind: &str, data: &[u8], hex_len: usize) -> Option<String> {
+pub(crate) fn object_id(kind: ObjectKind, data: &[u8], format: ObjectFormat) -> String {
     let header = format!("{kind} {}\0", data.len());
-    let digest: Vec<u8> = match hex_len {
-        40 => sha1([header.as_bytes(), data]).to_vec(),
-        64 => {
+    match format {
+        ObjectFormat::Sha1 => hex(&sha1([header.as_bytes(), data])),
+        ObjectFormat::Sha256 => {
             let mut hasher = Sha256::new();
             hasher.update(header.as_bytes());
             hasher.update(data);
-            hasher.finalize().to_vec()
+            hex(&hasher.finalize())
         }
-        _ => return None,
-    };
-    Some(hex(&digest))
+    }
 }
 
 pub(crate) fn hex(raw: &[u8]) -> String {
@@ -138,22 +138,22 @@ mod tests {
     #[test]
     fn object_ids_are_gits() {
         assert_eq!(
-            object_id("blob", b"hello\n", 40).unwrap(),
+            object_id(ObjectKind::Blob, b"hello\n", ObjectFormat::Sha1),
             "ce013625030ba8dba906f756967f9e9ca394464a"
         );
         assert_eq!(
-            object_id("blob", b"hello\n", 64).unwrap(),
+            object_id(ObjectKind::Blob, b"hello\n", ObjectFormat::Sha256),
             "2cf8d83d9ee29543b34a87727421fdecb7e3f3a183d337639025de576db9ebb4"
         );
         assert_eq!(
-            object_id("tree", b"", 40).unwrap(),
+            object_id(ObjectKind::Tree, b"", ObjectFormat::Sha1),
             "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
         );
         assert_eq!(
-            object_id("tree", b"", 64).unwrap(),
+            object_id(ObjectKind::Tree, b"", ObjectFormat::Sha256),
             "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"
         );
-        assert_eq!(object_id("blob", b"", 41), None);
+        assert_eq!(ObjectFormat::from_hex_len(41), None);
     }
 
     #[test]
