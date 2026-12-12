@@ -4,7 +4,8 @@ use beadroll_test_support::{Json, Machine, code};
 
 use super::fixture::{
     PLANTED_ATTEMPT_ID, assert_clean_sync, error_message, first_issue, folder_names, issue_titles,
-    plant_named_machine_folder, planted_blobs_for, planted_lines_for, planted_machine_tree, set_up,
+    legacy_tree, plant_named_machine_folder, planted_blobs_for, planted_lines_for,
+    planted_machine_tree, set_up,
 };
 
 #[test]
@@ -162,9 +163,7 @@ fn previously_imported_non_replica_folders_are_not_replayed_published_or_counted
 fn no_op_sync_preserves_remote_ref_with_non_replica_folder() {
     let sandbox = crate::sandbox();
     let a = set_up(&sandbox);
-    let (segment_blob, attempt_blob) =
-        planted_blobs_for(&sandbox, "legacy-box", "ex-legacy", "legacy-only");
-    let legacy_folder = planted_machine_tree(&sandbox, &segment_blob, &attempt_blob);
+    let legacy_folder = legacy_tree(&sandbox);
     let tip_with_legacy = plant_named_machine_folder(&sandbox, b"legacy-box", &legacy_folder);
     let expected_folders = folder_names(&a.store().join("events"));
     let expected_titles = BTreeSet::from(["published".to_owned()]);

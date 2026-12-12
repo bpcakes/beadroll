@@ -71,6 +71,15 @@ pub(super) fn planted_blobs_for(
     )
 }
 
+pub(super) fn legacy_blobs(sandbox: &Sandbox) -> (String, String) {
+    planted_blobs_for(sandbox, "legacy-box", "ex-legacy", "legacy-only")
+}
+
+pub(super) fn legacy_tree(sandbox: &Sandbox) -> String {
+    let (segment, attempt) = legacy_blobs(sandbox);
+    planted_machine_tree(sandbox, &segment, &attempt)
+}
+
 pub(super) fn planted_machine_tree(
     sandbox: &Sandbox,
     segment_blob: &str,

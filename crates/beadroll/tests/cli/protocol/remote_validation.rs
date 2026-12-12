@@ -8,8 +8,10 @@ mod tree_repairs;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use beadroll_test_support::{Json, Machine, Sandbox, code, json, json_line};
-use fixture::set_up;
+use beadroll_test_support::{Json, Machine, Sandbox, code};
+use fixture::{
+    issue_titles, plant_named_machine_folder, planted_lines_for, publish_root_tree_on, set_up,
+};
 
 fn publish_manifest(sandbox: &Sandbox, manifest: &[u8]) -> String {
     let tip = sandbox.journal_tip();
@@ -17,10 +19,7 @@ fn publish_manifest(sandbox: &Sandbox, manifest: &[u8]) -> String {
     let blob = sandbox.origin_blob(manifest);
     let entries = format!("040000 tree {events}\tevents\n100644 blob {blob}\tmanifest.json\n");
     let tree = sandbox.origin_tree(&entries);
-    let message = "a manifest no bead wrote";
-    let commit = sandbox.origin_plumbing(&["commit-tree", &tree, "-p", &tip, "-m", message], None);
-    sandbox.origin_plumbing(&["update-ref", "refs/beads/journal", &commit, &tip], None);
-    commit
+    publish_root_tree_on(sandbox, "refs/beads/journal", &tip, &tree)
 }
 
 fn entries(dir: &Path, wanted: impl Fn(&[u8]) -> bool) -> Vec<PathBuf> {
@@ -58,39 +57,14 @@ fn a_manifest_that_only_equals_format_1_is_refused() {
 fn only_segments_numbered_in_ascii_digits_are_merged() {
     let sandbox = crate::sandbox();
     set_up(&sandbox);
-    let tip = sandbox.journal_tip();
-    let planted = json!({
-        "v": 1,
-        "id": "019a5555-5555-7000-8000-000000000001",
-        "replica": "ffffffff",
-        "deps": [],
-        "actor": {"agent": "test"},
-        "op": "create",
-        "issue": "019a5555-5555-7000-8000-000000000001",
-        "data": {"key": "ex-planted", "fields": {"title": "planted"}},
-    });
-    let line = json_line(&planted) + "\n";
+    let (line, _) = planted_lines_for("ffffffff", "ex-planted", "planted");
     let blob = sandbox.origin_blob(line.as_bytes());
     let name = "٠".repeat(5) + "١.jsonl";
     let entry = format!("100644 blob {blob}\t{name}\n");
     let folder = sandbox.origin_tree(&entry);
-    let listing = sandbox.origin_plumbing(&["ls-tree", &format!("{tip}:events")], None);
-    let entries = format!("{listing}\n040000 tree {folder}\tffffffff\n");
-    let events = sandbox.origin_tree(&entries);
-    let manifest = sandbox.origin_plumbing(&["rev-parse", &format!("{tip}:manifest.json")], None);
-    let entries = format!("040000 tree {events}\tevents\n100644 blob {manifest}\tmanifest.json\n");
-    let tree = sandbox.origin_tree(&entries);
-    let message = "a segment no bead wrote";
-    let commit = sandbox.origin_plumbing(&["commit-tree", &tree, "-p", &tip, "-m", message], None);
-    sandbox.origin_plumbing(&["update-ref", "refs/beads/journal", &commit, &tip], None);
+    plant_named_machine_folder(&sandbox, b"ffffffff", &folder);
     let b = Machine::new(&sandbox, "u06-b").synced();
-    let listed = b.bead(["list", "--all", "--limit", "0"]).unwrap();
-    let issues = listed["issues"].as_array().expect("a list of issues");
-    let titles: BTreeSet<&str> = issues
-        .iter()
-        .map(|issue| issue["title"].as_str().expect("a title"))
-        .collect();
-    assert_eq!(titles, BTreeSet::from(["published"]));
+    assert_eq!(issue_titles(&b), BTreeSet::from(["published".to_owned()]));
     let copied = b.store().join("events").join("ffffffff").join(&name);
     assert!(!copied.exists(), "{} was merged", copied.display());
 }
