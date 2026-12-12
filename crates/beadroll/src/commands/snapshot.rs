@@ -117,7 +117,7 @@ fn read_meta(ws: &Workspace) -> Result<ReadMeta, Failure> {
     let machine = replica_id(&ws.settings)?;
     let endpoint = ws.endpoint_from_meta(&meta);
     let unpublished = match &endpoint {
-        Ok(Some(ep)) if !ep.url.is_empty() => unpublished_count_from(ws, ep, &meta)?,
+        Ok(Some(ep)) => unpublished_count_from(ws, ep, &meta)?,
         _ => None,
     };
     let remote_id = remote_id_value(ws, &endpoint)?;

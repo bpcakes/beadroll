@@ -54,7 +54,7 @@ impl Reaudit {
 
     fn failed_sync(&self) {
         let ws = self.ws(UNREACHABLE);
-        let error = synchronise(&ws, &Endpoint::at(self.sandbox.origin())).unwrap_err();
+        let error = synchronise(&ws, &Endpoint::at(self.sandbox.origin()).unwrap()).unwrap_err();
         assert_eq!(error.code(), Code::RemoteUnreachable, "{error}");
     }
 
@@ -80,7 +80,7 @@ fn refused_void_publish_must_not_activate_unaccepted_claim() {
         gate.action()
     ));
     let (report, accepted) = alongside(
-        || synchronise(&ws, &Endpoint::at(s.sandbox.origin())),
+        || synchronise(&ws, &Endpoint::at(s.sandbox.origin()).unwrap()),
         |done| {
             gate.meet(done, || {
                 s.b.bead(["claim", &s.key]).unwrap()[0]["claim"].clone()

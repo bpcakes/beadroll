@@ -76,7 +76,8 @@ fn a_mixed_write_that_rebuilds_and_becomes_a_noop_stays_marked_unpublished() {
     b.bead(["sync"]);
     assert_eq!(text(&b.show(&key)["title"]), "before");
 
-    let synced = synchronise(&ws, &Endpoint::at(sandbox.origin())).expect("sync publishes edit");
+    let synced =
+        synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap()).expect("sync publishes edit");
     assert_eq!(synced.pushed, 1);
     assert!(!ws.wrote());
     b.bead(["sync"]);

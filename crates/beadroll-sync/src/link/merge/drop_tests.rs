@@ -74,7 +74,7 @@ fn merge_drop_probe_detects_destruction_while_locked() {
 #[test]
 fn dropping_a_locked_merge_defers_its_destruction_until_unlocked() {
     let (sandbox, ws) = fixture("");
-    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin())).unwrap();
+    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
     let (result, states) = observe(&ws, || {
         with_lock_deferred(&ws, |_, deferred| -> Result<(), Error> {
             let tip = link.fetch()?;
@@ -90,7 +90,7 @@ fn dropping_a_locked_merge_defers_its_destruction_until_unlocked() {
 #[test]
 fn replacing_a_kept_merge_defers_the_prior_view_until_unlocked() {
     let (sandbox, ws) = fixture("");
-    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin())).unwrap();
+    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
     let second_issue = events::Event::new(&events::id(11), "create")
         .replica("bbbb0002")
         .data(json!({"key": "ex-second", "fields": {}}))
@@ -143,7 +143,7 @@ fn replacing_a_kept_merge_defers_the_prior_view_until_unlocked() {
 #[test]
 fn dropping_a_locked_merge_defers_its_facts_until_unlocked() {
     let (sandbox, ws) = fixture("");
-    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin())).unwrap();
+    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
     let observed = Arc::new(Mutex::new(Vec::new()));
     with_lock_deferred(&ws, |_, deferred| -> Result<(), Error> {
         let tip = link.fetch()?;
@@ -161,7 +161,9 @@ fn dropping_a_locked_merge_defers_its_facts_until_unlocked() {
 #[test]
 fn failed_sync_destroys_its_unused_merge_after_unlocking() {
     let (sandbox, ws) = fixture("publish.result=error(IO)");
-    let (result, states) = observe(&ws, || synchronise(&ws, &Endpoint::at(sandbox.origin())));
+    let (result, states) = observe(&ws, || {
+        synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap())
+    });
     assert_eq!(result.unwrap_err().code(), Code::Io);
     assert_eq!(ws.settings.failpoints.hits("publish.result"), 1);
     assert_eq!(states, [LockState::Unlocked]);
@@ -224,7 +226,9 @@ fn failed_reporting_merge_destroys_its_starting_projection_after_unlocking() {
         write(&forked, Format::COMPACT).expect("compact event")
     );
     std::fs::write(ws.events_dir.join(&own).join("000001.jsonl"), line).unwrap();
-    let (result, states) = observe(&ws, || synchronise(&ws, &Endpoint::at(sandbox.origin())));
+    let (result, states) = observe(&ws, || {
+        synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap())
+    });
     assert!(matches!(result, Err(Error::JournalFork(_))), "{result:?}");
     assert_eq!(states, [LockState::Unlocked]);
 }
@@ -238,7 +242,7 @@ fn merge_with_own_chain_break_destroys_its_projection_after_unlocking() {
         .data(json!({"key": "ex-broken", "fields": {}}))
         .json();
     append_events(&ws, &own, [broken]).unwrap();
-    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin())).unwrap();
+    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
     let (result, states) = observe(&ws, || {
         with_lock_deferred(&ws, |_, deferred| -> Result<(), Error> {
             let tip = link.fetch()?;

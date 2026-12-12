@@ -153,7 +153,7 @@ fn publish_with_clean_state_skips_load_journal_when_remote_has_independent_legac
     plant_legacy_commit(&sandbox, None);
 
     let ws = machine_workspace(&sandbox, &a, "journal.after-enumerate@always=sleep(0)");
-    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin())).unwrap();
+    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
     with_lock_deferred(&ws, |_, deferred| -> Result<(), Error> {
         let fetched = link.fetch()?;
         let merged = link.merge_from(fetched.as_deref(), deferred)?;
@@ -246,7 +246,7 @@ fn unreadable_accepted_attempt_fails_closed_before_dropping_legacy_folder() {
     let (legacy_tip, _) = plant_legacy_commit(&sandbox, None);
 
     let ws = machine_workspace(&sandbox, &a, "journal.read-attempt@always=errno(EIO)");
-    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin())).unwrap();
+    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
     let mut deferred_journals = 0usize;
     let err = with_lock_deferred(&ws, |_, deferred| -> Result<PushOutcome, Error> {
         let fetched = link.fetch()?;
@@ -345,7 +345,7 @@ fn check_legacy_variant(writer: &str, legacy_text: &str, expected: ExpectedPubli
     let b = Machine::new(&sandbox, "b");
     b.bead(["sync"]);
     let ws = machine_workspace(&sandbox, &b, "");
-    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin())).unwrap();
+    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
     let outcome = with_lock_deferred(&ws, |_, deferred| -> Result<PushOutcome, Error> {
         let fetched = link.fetch()?;
         let merged = link.merge_from(fetched.as_deref(), deferred)?;
@@ -406,7 +406,7 @@ fn corrupted_local_legacy_blob_reports_sync_repo_damaged_instead_of_dropping_rem
     let ws = machine_workspace(&sandbox, &b, "");
     unpack_and_corrupt_blob(&ws.dir.join("sync.git"), &legacy_blob);
 
-    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin())).unwrap();
+    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
     let mut deferred_journals = 0usize;
     let err = with_lock_deferred(&ws, |_, deferred| -> Result<PushOutcome, Error> {
         let fetched = link.fetch()?;

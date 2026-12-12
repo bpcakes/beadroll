@@ -130,7 +130,7 @@ fn stored_remote(ws: &Workspace, typed: &OsStr, live: &Endpoint) -> Result<OsStr
             .as_ref()
             .and_then(|base| live.url.as_bytes().strip_prefix(base.as_slice()));
         return Ok(written.map_or_else(
-            || live.url.clone(),
+            || live.url.to_os_string(),
             |rest| OsStr::from_bytes(rest).to_owned(),
         ));
     }
@@ -164,7 +164,7 @@ fn join_published(
         Some(remote) => Some(remote.clone()),
         None => ws.endpoint(None)?,
     };
-    let Some(remote) = remote.filter(|remote| !remote.url.is_empty()) else {
+    let Some(remote) = remote else {
         return Ok(Published::Nothing);
     };
     if Link::publishes(ws, &remote)? != Some(true) {
@@ -329,7 +329,7 @@ fn publication_note(ws: &Workspace, live: Option<&Endpoint>) -> Result<Option<St
         Some(remote) => Some(remote.clone()),
         None => ws.endpoint(None)?,
     };
-    let Some(remote) = remote.filter(|remote| !remote.url.is_empty()) else {
+    let Some(remote) = remote else {
         return Ok(None);
     };
     Ok(Some(format!(

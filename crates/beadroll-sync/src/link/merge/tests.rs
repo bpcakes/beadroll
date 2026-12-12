@@ -22,7 +22,7 @@ pub(super) fn fixture(faults: &str) -> (Sandbox, Workspace) {
 #[test]
 fn completed_merges_keep_their_state_and_counts_across_failed_rounds() {
     let (sandbox, ws) = fixture("");
-    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin())).unwrap();
+    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
     let mut baseline = RenameBaseline::Pending;
     let (first, first_state) = with_lock_keeping(&ws, |_, deferred, out| -> Result<_, Error> {
         let tip = link.fetch()?;
@@ -73,7 +73,7 @@ fn completed_merges_keep_their_state_and_counts_across_failed_rounds() {
 fn public_merge_keeps_its_view_until_the_link_is_dropped() {
     let (sandbox, ws) = fixture("");
     for expected in [LockState::Locked, LockState::Unlocked] {
-        let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin())).unwrap();
+        let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
         let observed = locked(&ws, || -> Result<_, Error> {
             let tip = link.fetch()?;
             link.merge(tip.as_deref())?;

@@ -15,7 +15,7 @@ use crate::Link;
 use crate::testing::{settings_in, store};
 
 fn fetched_from(sandbox: &Sandbox) -> Endpoint {
-    Endpoint::at(sandbox.origin())
+    Endpoint::at(sandbox.origin()).unwrap()
 }
 
 fn public_remote_counts<'a>(link: &'a Link<'_>) -> &'a HashMap<String, usize> {
@@ -142,7 +142,10 @@ fn note_fetched_cleans_up_legacy_remembered_origin_when_counts_are_unchanged() {
     )
     .unwrap();
     assert_eq!(ws_b.remembered_remote().unwrap(), None);
-    assert_eq!(ws_b.endpoint(None).unwrap().unwrap().url, origin_b);
+    assert_eq!(
+        ws_b.endpoint(None).unwrap().unwrap().url.into_os_string(),
+        origin_b
+    );
 
     note_fetched(&ws_b, &fetched_from(&sandbox), None, &remote);
     assert_eq!(settings.failpoints.hits("atomic-write:meta.json"), 1);
@@ -164,8 +167,8 @@ fn one_published() -> Value {
 fn note_fetched_leaves_the_counts_of_another_remote_as_they_are() {
     let sandbox = Sandbox::new(built_bead());
     let ws = store(&sandbox, "two-remotes");
-    let usual = Endpoint::at(sandbox.root().join("usual.git"));
-    let other = Endpoint::at(sandbox.root().join("other.git"));
+    let usual = Endpoint::at(sandbox.root().join("usual.git")).unwrap();
+    let other = Endpoint::at(sandbox.root().join("other.git")).unwrap();
     let to = published_to(&ws, &usual);
     (ws.save_meta(&[("published", one_published()), ("published_to", to)])).unwrap();
     let fetched = HashMap::from([(SEGMENT.to_owned(), 5usize)]);
@@ -179,8 +182,8 @@ fn note_fetched_leaves_the_counts_of_another_remote_as_they_are() {
 fn note_fetched_takes_counts_with_no_place_for_the_usual_remotes() {
     let sandbox = Sandbox::new(built_bead());
     let ws = store(&sandbox, "no-place");
-    let usual = Endpoint::at(sandbox.root().join("usual.git"));
-    let other = Endpoint::at(sandbox.root().join("other.git"));
+    let usual = Endpoint::at(sandbox.root().join("usual.git")).unwrap();
+    let other = Endpoint::at(sandbox.root().join("other.git")).unwrap();
     (ws.save_meta(&[("published", one_published())])).unwrap();
     let place = |ws: &Workspace| {
         let meta = ws.metadata(MetadataRead::Strict).unwrap();
@@ -313,7 +316,7 @@ fn note_fetched_checks_rewrite_rules_once_when_cleaning_up_legacy_ssh_origin() {
 fn note_remote_published_matches_published_counts_key_order() {
     let sandbox = Sandbox::new(built_bead());
     let settings = settings_in(&sandbox, &[]);
-    let remote = Endpoint::at(sandbox.origin());
+    let remote = Endpoint::at(sandbox.origin()).unwrap();
     for round in 0..8 {
         let ws = Workspace::new(
             Arc::clone(&settings),

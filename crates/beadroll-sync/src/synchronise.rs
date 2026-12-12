@@ -384,11 +384,7 @@ pub fn destination(
     if network == NetworkMode::Offline {
         return None;
     }
-    match ws.endpoint(remote) {
-        Ok(Some(remote)) if !remote.url.is_empty() => Some(Ok(remote)),
-        Ok(_) => None,
-        Err(error) => Some(Err(error.into())),
-    }
+    ws.endpoint(remote).map_err(Error::from).transpose()
 }
 
 pub fn publish_soon_at(
@@ -416,9 +412,6 @@ pub fn publish_exchange_at(
 }
 
 pub fn publish_exchange_to(ws: &Workspace, remote: &Endpoint) -> ExchangeOutcome {
-    if remote.url.is_empty() {
-        return ExchangeOutcome::Skipped;
-    }
     let result = exchange(ws, remote, SyncReport::Skip);
     match result.outcome {
         Ok(_) => ExchangeOutcome::Synchronized,

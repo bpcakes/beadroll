@@ -91,7 +91,7 @@ fn mismatched_root_bounded_rejects_oversized_root_tree_before_reading() {
     );
 
     let ws = machine_workspace(&sandbox, &a, "");
-    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin())).unwrap();
+    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
     let fetch_err = link.fetch().unwrap_err();
     assert_eq!(fetch_err.code().as_str(), "MANIFEST_MISSING", "{fetch_err}");
 
