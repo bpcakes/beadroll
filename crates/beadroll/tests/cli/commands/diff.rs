@@ -3,7 +3,8 @@ mod sync_and_errors;
 use beadroll_test_support::{Gate, Json, Machine, Sandbox, beside, code, parse_json};
 
 use super::fixtures::{
-    assert_sync_errors, fallback_after_move, first_segment, machine, published_mirror, rust_machine,
+    assert_sync_errors, fallback_after_move, first_segment, machine, moved_reader,
+    published_mirror, rust_machine,
 };
 use crate::fixtures::{Replacement, published_issue, replace_foreign_key};
 
@@ -20,9 +21,7 @@ fn assert_touched(diff: &Json, key: &str) {
 #[test]
 fn diff_sync_rejects_negative_limit_before_adoption() {
     let sandbox = crate::sandbox();
-    let (moved, _) = published_mirror(&sandbox, "moved-limit.git", "Published before move");
-    let b = Machine::new(&sandbox, "b");
-    b.set_origin(&moved);
+    let (b, _) = moved_reader(&sandbox, "moved-limit.git", || Machine::new(&sandbox, "b"));
 
     let bad_limit = b.run(["diff", "--sync", "--limit", "-1", "--json"]);
     assert_eq!(code(&bad_limit), "VALIDATION");
@@ -32,9 +31,7 @@ fn diff_sync_rejects_negative_limit_before_adoption() {
 #[test]
 fn diff_sync_reads_adopted_workspace_after_remote_move() {
     let sandbox = crate::sandbox();
-    let (moved, item) = published_mirror(&sandbox, "moved-read.git", "Published before move");
-    let b = Machine::new(&sandbox, "b");
-    b.set_origin(&moved);
+    let (b, item) = moved_reader(&sandbox, "moved-read.git", || Machine::new(&sandbox, "b"));
 
     let diffed = b.bead(["diff", "--sync"]).unwrap();
     assert!(diffed["count"].as_i64().unwrap_or(0) >= 1, "{diffed:?}");
@@ -60,9 +57,9 @@ fn diff_sync_fallback_counts_unpublished_on_adopted_workspace() {
 #[test]
 fn diff_sync_keeps_adopted_workspace_when_retry_exchange_fails() {
     let sandbox = crate::sandbox();
-    let (moved, item) = published_mirror(&sandbox, "moved-retry.git", "Published before move");
-    let b = crate::rust_only(&sandbox, "b").synced();
-    b.set_origin(&moved);
+    let (b, item) = moved_reader(&sandbox, "moved-retry.git", || {
+        crate::rust_only(&sandbox, "b").synced()
+    });
 
     let diff_body = fallback_after_move(&b, "diff");
     assert_touched(&diff_body, &item);

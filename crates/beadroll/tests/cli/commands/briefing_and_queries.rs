@@ -334,21 +334,16 @@ fn local_only_prime_and_stats_report_unknown_publication_and_no_remote_sync_note
 
     let prime = local.bead(["prime", "--sync"]).unwrap();
     assert_eq!(prime["unpublished"], Json::Null, "{prime:?}");
-    assert!(
-        prime["sync_note"]
-            .as_str()
-            .is_some_and(|n| n.contains("NO_REMOTE")),
+    let note = "Sync skipped (NO_REMOTE): no coordination remote configured; showing local state";
+    assert_eq!(
+        prime["sync_note"],
+        Json::from(format!("{note}.")),
         "{prime:?}"
     );
     let stats = local.bead(["stats"]).unwrap();
     assert_eq!(stats["unpublished"], Json::Null, "{stats:?}");
     let diff = local.bead(["diff", "--sync"]).unwrap();
-    assert!(
-        diff["sync_note"]
-            .as_str()
-            .is_some_and(|n| n.contains("NO_REMOTE")),
-        "{diff:?}"
-    );
+    assert_eq!(diff["sync_note"].as_str(), Some(note), "{diff:?}");
 }
 
 #[test]

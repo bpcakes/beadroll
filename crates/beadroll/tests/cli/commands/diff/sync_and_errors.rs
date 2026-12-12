@@ -160,8 +160,12 @@ fn diff_and_verbose_log_flag_ignored_additive_format1_updates() {
         .failpoints("fetch.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip")
         .run();
     fallback_human.assert_ok();
-    assert!(
-        fallback_human.stdout.contains("integrity problem(s)"),
+    assert_eq!(
+        fallback_human
+            .stdout
+            .matches("integrity problem(s)")
+            .count(),
+        1,
         "diff --sync fallback human output must retain local integrity warning: {}",
         fallback_human.stdout
     );

@@ -161,6 +161,17 @@ pub(crate) fn published_mirror(sandbox: &Sandbox, name: &str, title: &str) -> (P
     (clone_mirror(sandbox, name), issue)
 }
 
+pub(crate) fn moved_reader(
+    sandbox: &Sandbox,
+    name: &str,
+    reader: impl FnOnce() -> Machine,
+) -> (Machine, String) {
+    let (moved, issue) = published_mirror(sandbox, name, "Published before move");
+    let machine = reader();
+    machine.set_origin(&moved);
+    (machine, issue)
+}
+
 pub(crate) fn fallback_after_move(machine: &Machine, command: &str) -> Json {
     let fallback = machine
         .cmd([command, "--sync", "--json"])
