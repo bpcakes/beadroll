@@ -7,9 +7,8 @@ use beadroll_store::{Configuration, LockState, Workspace};
 
 use super::super::materialized::Materialized;
 use super::super::{Tx, locked, with_lock_deferred, writing};
-use super::{DropProbe, Fixture, comment};
+use super::{DropProbe, Fixture, append_waiting_event, comment};
 use crate::{Error, Mode, NetworkMode, coordinated_for_answer};
-use beadroll_test_support::events::writer_id;
 
 #[derive(Clone, Copy, Debug)]
 enum View {
@@ -92,19 +91,6 @@ fn dropping_a_deferred_transaction_destroys_its_view_after_unlocking() {
     }
 }
 
-fn leave_an_event_waiting_for_its_cause(fixture: &Fixture) {
-    use beadroll_test_support::events::{Event, id};
-    use beadroll_test_support::json;
-
-    let waiting = Event::new(&id(2), "create")
-        .replica("0000bb02")
-        .deps(&[&id(1)])
-        .data(json!({"key": "ex-waiting", "fields": {}}))
-        .json();
-    beadroll_store::append_events(&fixture.ws, writer_id("0000bb02"), [waiting])
-        .expect("another machine's event");
-}
-
 #[derive(Clone, Copy, Debug)]
 enum AfterComment {
     Replayed,
@@ -154,7 +140,7 @@ fn a_view_that_new_records_replace_is_destroyed_after_unlocking() {
     for view in [View::Projection, View::Replay] {
         let fixture = Fixture::new("");
         if matches!(view, View::Projection) {
-            leave_an_event_waiting_for_its_cause(&fixture);
+            append_waiting_event(&fixture.ws);
         }
         comment_on_observed_view(&fixture, view, AfterComment::Replayed);
     }

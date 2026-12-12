@@ -4,10 +4,11 @@ use std::fs::{File, TryLockError};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use beadroll_core::id::EventId;
 use beadroll_core::json::{Object, Value};
 use beadroll_core::op::OpName;
 use beadroll_store::{Actor, LockState, Workspace};
-use beadroll_test_support::events::writer_id;
+use beadroll_test_support::events::{Event, id, writer_id};
 use beadroll_test_support::{Machine, Sandbox, built_bead, json};
 
 use super::materialized::Materialized;
@@ -68,6 +69,27 @@ impl Spent {
     }
 }
 
+pub(super) fn machine_with_issue() -> (Sandbox, Machine, String) {
+    let sandbox = Sandbox::new(built_bead());
+    let machine = Machine::new(&sandbox, "a")
+        .with_bead(built_bead())
+        .initialized("ex");
+    let key = machine.create("x");
+    (sandbox, machine, key)
+}
+
+pub(super) fn append_waiting_event(ws: &Workspace) -> &'static str {
+    let other = "0000bb02";
+    let waiting = Event::new(&id(2), "create")
+        .replica(other)
+        .deps(&[&id(1)])
+        .data(json!({"key": "ex-waiting", "fields": {}}))
+        .json();
+    beadroll_store::append_events(ws, writer_id(other), [waiting])
+        .expect("another machine's event");
+    other
+}
+
 struct Fixture {
     ws: Workspace,
     actor: Actor,
@@ -76,14 +98,17 @@ struct Fixture {
 }
 
 impl Fixture {
+    fn transaction(&self, check: impl FnOnce(&mut Tx<'_>, EventId) -> Result<(), Error>) {
+        locked(&self.ws, || -> Result<(), Error> {
+            let mut tx = Tx::new(&self.ws, &self.actor)?;
+            let uid = tx.state()?.resolve(&self.key).expect("the issue").uid();
+            check(&mut tx, uid)
+        })
+        .unwrap();
+    }
+
     fn new(fault: &str) -> Self {
-        let sandbox = Sandbox::new(built_bead());
-        let machine = Machine::new(&sandbox, "a").with_bead(built_bead());
-        machine.bead(["init", "--prefix", "ex"]);
-        let key = machine.bead(["create", "x"]).expect("an issue")["id"]
-            .as_str()
-            .expect("an issue key")
-            .to_owned();
+        let (sandbox, machine, key) = machine_with_issue();
         let ws = machine_workspace(&sandbox, &machine, fault);
         Self {
             ws,
@@ -121,16 +146,10 @@ fn the_minted_create_id_is_its_issue_and_the_target_of_following_events() {
 #[test]
 fn a_projection_waiting_for_a_cause_is_set_aside_before_batch_preparation() {
     use beadroll_core::projection::Record;
-    use beadroll_test_support::events::{Event, id};
 
     let fixture = Fixture::new("journal.after-enumerate@always=sleep(0)");
     let ws = &fixture.ws;
-    let waiting = Event::new(&id(2), "create")
-        .replica("0000bb02")
-        .deps(&[&id(1)])
-        .data(json!({"key": "ex-waiting", "fields": {}}))
-        .json();
-    beadroll_store::append_events(ws, writer_id("0000bb02"), [waiting]).unwrap();
+    append_waiting_event(ws);
     let projection = beadroll_store::projection(ws).unwrap();
     assert!(!projection.extendable());
     let mut view = Materialized::projected(projection);
@@ -160,7 +179,6 @@ fn a_projection_waiting_for_a_cause_is_set_aside_before_batch_preparation() {
 #[test]
 fn replay_recovers_the_suffix_that_batch_preparation_leaves_unread() {
     use beadroll_core::projection::Record;
-    use beadroll_test_support::events::{Event, id};
 
     let fixture = Fixture::new("");
     let projection = beadroll_store::projection(&fixture.ws).unwrap();
@@ -196,9 +214,7 @@ fn an_event_nested_past_a_hundred_levels_is_refused() {
             Value::Array(vec![inner])
         })
     };
-    locked(&fixture.ws, || -> Result<(), Error> {
-        let mut tx = Tx::new(&fixture.ws, &fixture.actor)?;
-        let uid = tx.state()?.resolve(&fixture.key).unwrap().uid();
+    fixture.transaction(|tx, uid| {
         let comment = |depth: usize| {
             let mut data = Object::new();
             data.insert("text".into(), Value::from("deep"));
@@ -215,16 +231,13 @@ fn an_event_nested_past_a_hundred_levels_is_refused() {
         }
         assert_eq!(tx.emitted.len(), 1, "the refused event was recorded");
         Ok(())
-    })
-    .unwrap();
+    });
 }
 
 #[test]
 fn validation_mentioning_timestamp_is_not_mistaken_for_a_clock_past_2100() {
     let fixture = Fixture::new("");
-    locked(&fixture.ws, || -> Result<(), Error> {
-        let mut tx = Tx::new(&fixture.ws, &fixture.actor)?;
-        let uid = tx.state()?.resolve(&fixture.key).unwrap().uid();
+    fixture.transaction(|tx, uid| {
         let mut fields = Object::new();
         fields.insert("timestamp".into(), Value::from("2026-01-01T00:00:00Z"));
         let mut data = Object::new();
@@ -237,13 +250,10 @@ fn validation_mentioning_timestamp_is_not_mistaken_for_a_clock_past_2100() {
             ))
         );
         Ok(())
-    })
-    .unwrap();
+    });
 
     let future = Fixture::new("clock@always=at(4429000000000000000)");
-    locked(&future.ws, || -> Result<(), Error> {
-        let mut tx = Tx::new(&future.ws, &future.actor)?;
-        let uid = tx.state()?.resolve(&future.key).unwrap().uid();
+    future.transaction(|tx, uid| {
         let refused = tx.emit(OpName::Comment, Some(uid), comment(), None);
         assert_eq!(
             refused,
@@ -252,16 +262,13 @@ fn validation_mentioning_timestamp_is_not_mistaken_for_a_clock_past_2100() {
             ))
         );
         Ok(())
-    })
-    .unwrap();
+    });
 }
 
 #[test]
 fn attempt_emission_is_scoped_even_after_an_error() {
     let fixture = Fixture::new("");
-    locked(&fixture.ws, || -> Result<(), Error> {
-        let mut tx = Tx::new(&fixture.ws, &fixture.actor)?;
-        let uid = tx.state()?.resolve(&fixture.key).unwrap().uid();
+    fixture.transaction(|tx, uid| {
         tx.emit(OpName::Comment, Some(uid), comment(), None)?;
         {
             let mut attempt = tx.attempt();
@@ -301,15 +308,13 @@ fn attempt_emission_is_scoped_even_after_an_error() {
             [tx.emitted[1].value.clone(), tx.emitted[2].value.clone()]
         );
         Ok(())
-    })
-    .unwrap();
+    });
 }
 
 #[test]
 fn a_create_the_state_applies_is_a_parent_only_if_replay_made_it() {
     use std::collections::HashMap;
 
-    use beadroll_core::id::EventId;
     use beadroll_core::journal::Journal;
 
     use super::emitter::checked_parent;
@@ -327,9 +332,7 @@ fn a_create_the_state_applies_is_a_parent_only_if_replay_made_it() {
 #[test]
 fn a_record_of_the_journal_after_the_attempt_began_is_refused() {
     let fixture = Fixture::new("");
-    locked(&fixture.ws, || -> Result<(), Error> {
-        let mut tx = Tx::new(&fixture.ws, &fixture.actor)?;
-        let uid = tx.state()?.resolve(&fixture.key).unwrap().uid();
+    fixture.transaction(|tx, uid| {
         let labels = || {
             let mut data = Object::new();
             data.insert("labels".into(), Value::Array(vec![Value::from("ui")]));
@@ -343,7 +346,7 @@ fn a_record_of_the_journal_after_the_attempt_began_is_refused() {
                 _ => Vec::new(),
             }
         };
-        assert_eq!(deps(&tx, 1), [journal.to_string()], "the attempt on the journal");
+        assert_eq!(deps(tx, 1), [journal.to_string()], "the attempt on the journal");
         let refused = |judged: Result<_, Error>| {
             matches!(&judged, Err(Error::Validation(problem)) if problem.contains("attempt"))
         };
@@ -362,11 +365,10 @@ fn a_record_of_the_journal_after_the_attempt_began_is_refused() {
         }
         assert_eq!(tx.emitted.len(), 4, "nothing refused recorded");
         let after = tx.attempt().emit(OpName::LabelRemove, Some(uid), labels(), None)?;
-        assert_eq!(deps(&tx, 4), [tx.emitted[3].value["id"].as_str().unwrap().to_owned()]);
+        assert_eq!(deps(tx, 4), [tx.emitted[3].value["id"].as_str().unwrap().to_owned()]);
         assert!(after != attempted);
         Ok(())
-    })
-    .unwrap();
+    });
 }
 
 fn comment() -> Object {

@@ -1,4 +1,5 @@
 use beadroll_core::id::EventId;
+use beadroll_core::journal::JournalOrder;
 use beadroll_core::json::{Object, Value};
 use beadroll_core::op::OpName;
 use beadroll_store::Workspace;
@@ -282,6 +283,61 @@ fn create_of(key: &str, parent: Option<&str>) -> Object {
     data
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Parent {
+    Applied,
+    SetAside,
+}
+
+fn check_parent(
+    ws: &Workspace,
+    machine: &Machine,
+    broken: Option<&str>,
+    order: JournalOrder,
+    expected: Parent,
+) {
+    let actor = actor(machine);
+    let key = match order {
+        JournalOrder::Sequenced => "ex-p",
+        JournalOrder::Attempt => "ex-q",
+    };
+    let create = |tx: &mut Tx<'_>, data| match order {
+        JournalOrder::Sequenced => tx.emit(OpName::Create, None, data, None),
+        JournalOrder::Attempt => tx.attempt().emit(OpName::Create, None, data, None),
+    };
+    for read_between in [false, true] {
+        locked(ws, || -> Result<(), Error> {
+            let mut tx = Tx::new(ws, &actor)?;
+            if let Some(replica) = broken {
+                assert!(
+                    tx.state()?.chain_breaks().contains_key(replica),
+                    "broken chain"
+                );
+            }
+            let parent = create(&mut tx, create_of(key, None))?;
+            if read_between {
+                assert_eq!(
+                    tx.state()?.issue(parent).is_some(),
+                    expected == Parent::Applied
+                );
+            }
+            let child = create_of(&format!("{key}.1"), Some(&parent.to_string()));
+            let judged = create(&mut tx, child);
+            match expected {
+                Parent::Applied => {
+                    assert!(judged.is_ok(), "read between: {read_between}: {judged:?}")
+                }
+                Parent::SetAside => assert!(
+                    matches!(judged, Err(Error::Validation(_))),
+                    "read between: {read_between}: {judged:?}"
+                ),
+            }
+            Ok(())
+        })
+        .expect("a transaction");
+    }
+}
+
 #[test]
 fn a_create_built_on_a_waiting_cause_is_no_parent_however_the_transaction_is_read() {
     let sandbox = sandbox();
@@ -296,25 +352,7 @@ fn a_create_built_on_a_waiting_cause_is_no_parent_however_the_transaction_is_rea
     });
     beadroll_store::append_events(&ws, writer_id("0000000f"), [&event])
         .expect("the foreign journal");
-    let actor = actor(&a);
-    for read_between in [false, true] {
-        locked(&ws, || -> Result<(), Error> {
-            let mut tx = Tx::new(&ws, &actor)?;
-            let parent = tx.emit(OpName::Create, None, create_of("ex-p", None), None)?;
-            if read_between {
-                let state = tx.state()?;
-                assert!(state.issue(parent).is_none(), "the parent waits");
-            }
-            let child = create_of("ex-p.1", Some(&parent.to_string()));
-            let judged = tx.emit(OpName::Create, None, child, None);
-            assert!(
-                matches!(judged, Err(Error::Validation(_))),
-                "read between: {read_between}: {judged:?}"
-            );
-            Ok(())
-        })
-        .expect("a transaction");
-    }
+    check_parent(&ws, &a, None, JournalOrder::Sequenced, Parent::SetAside);
 }
 
 fn broken_chain(
@@ -337,59 +375,25 @@ fn broken_chain(
 fn a_create_on_a_broken_chain_is_no_parent_however_the_transaction_is_read() {
     let sandbox = sandbox();
     let (a, replica, ws) = broken_chain(&sandbox, |event| event.data(json!({"text": "stray"})));
-    let actor = actor(&a);
-    for read_between in [false, true] {
-        locked(&ws, || -> Result<(), Error> {
-            let mut tx = Tx::new(&ws, &actor)?;
-            assert!(tx.state()?.chain_breaks().contains_key(&replica), "broken");
-            let parent = tx.emit(OpName::Create, None, create_of("ex-p", None), None)?;
-            if read_between {
-                assert!(tx.state()?.issue(parent).is_none(), "set aside");
-            }
-            let child = create_of("ex-p.1", Some(&parent.to_string()));
-            let judged = tx.emit(OpName::Create, None, child, None);
-            assert!(
-                matches!(judged, Err(Error::Validation(_))),
-                "read between: {read_between}: {judged:?}"
-            );
-            Ok(())
-        })
-        .expect("a transaction");
-        locked(&ws, || -> Result<(), Error> {
-            let mut tx = Tx::new(&ws, &actor)?;
-            let parent = tx
-                .attempt()
-                .emit(OpName::Create, None, create_of("ex-q", None), None)?;
-            if read_between {
-                assert!(tx.state()?.issue(parent).is_some(), "applied");
-            }
-            let child = create_of("ex-q.1", Some(&parent.to_string()));
-            let judged = tx.attempt().emit(OpName::Create, None, child, None);
-            assert!(judged.is_ok(), "read between: {read_between}: {judged:?}");
-            Ok(())
-        })
-        .expect("an attempt");
-    }
+    check_parent(
+        &ws,
+        &a,
+        Some(&replica),
+        JournalOrder::Sequenced,
+        Parent::SetAside,
+    );
+    check_parent(&ws, &a, None, JournalOrder::Attempt, Parent::Applied);
 }
 
 #[test]
 fn a_create_after_a_placeholder_that_broke_the_chain_is_a_parent() {
     let sandbox = sandbox();
     let (a, replica, ws) = broken_chain(&sandbox, |event| event.with("op", Value::from(7)));
-    let actor = actor(&a);
-    for read_between in [false, true] {
-        locked(&ws, || -> Result<(), Error> {
-            let mut tx = Tx::new(&ws, &actor)?;
-            assert!(tx.state()?.chain_breaks().contains_key(&replica), "a break");
-            let parent = tx.emit(OpName::Create, None, create_of("ex-p", None), None)?;
-            if read_between {
-                assert!(tx.state()?.issue(parent).is_some(), "applied");
-            }
-            let child = create_of("ex-p.1", Some(&parent.to_string()));
-            let judged = tx.emit(OpName::Create, None, child, None);
-            assert!(judged.is_ok(), "read between: {read_between}: {judged:?}");
-            Ok(())
-        })
-        .expect("a transaction");
-    }
+    check_parent(
+        &ws,
+        &a,
+        Some(&replica),
+        JournalOrder::Sequenced,
+        Parent::Applied,
+    );
 }
