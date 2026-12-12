@@ -186,7 +186,7 @@ pub(crate) fn read_utf8(path: &OsStr, what: &OsStr) -> Result<String, Failure> {
     })
 }
 
-pub(crate) fn foreign_claim_details(issue: &Issue, held: &beadroll_core::state::Claim) -> Value {
+pub(crate) fn foreign_claim_details(issue: &Issue, held: &beadroll_core::state::Claim) -> Fields {
     let branch = held
         .where_
         .as_deref()
@@ -200,13 +200,12 @@ pub(crate) fn foreign_claim_details(issue: &Issue, held: &beadroll_core::state::
         .with("generation", held.generation.clone())
         .with("since", held.since())
         .with_some("branch", branch)
-        .into_value()
 }
 
 pub(crate) fn refuse_foreign_claim(issue: &Issue, me: &Label) -> Result<(), Failure> {
     match issue.claim() {
         Some(held) if !me.is(&held.owner) => {
-            let details = foreign_claim_details(issue, held);
+            let details = foreign_claim_details(issue, held).into_value();
             Err(Failure::new(
                 Code::ClaimedByOther,
                 format!(

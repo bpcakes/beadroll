@@ -181,16 +181,7 @@ pub(crate) fn peel_commit_with_limit<E>(
 ) -> Result<Object, WalkError<E>> {
     let mut current = tip.to_owned();
     for _ in 0..=MAX_TAG_DEPTH {
-        let object = read_object(&current, max_bytes)?;
-        if object.data.len() > max_bytes {
-            return Err(WalkError::TooLarge);
-        }
-        if object.oid != current || !object.matches_name() {
-            return Err(WalkError::Mismatched {
-                kind: object.kind,
-                oid: current,
-            });
-        }
+        let object = checked_object(&current, max_bytes, &mut read_object)?;
         match object.kind {
             ObjectKind::Commit => return Ok(object),
             ObjectKind::Tag => {
@@ -207,21 +198,39 @@ pub(crate) fn peel_commit_with_limit<E>(
 
 pub fn peel_root_tree<E>(
     tip: &Oid,
-    mut read_object: impl FnMut(&Oid, usize) -> Result<Object, WalkError<E>>,
+    read_object: impl FnMut(&Oid, usize) -> Result<Object, WalkError<E>>,
 ) -> Result<Object, WalkError<E>> {
-    let commit = peel_commit(tip, &mut read_object)?;
-    let tree_oid =
-        commit_tree(&commit.data, commit.oid.format()).ok_or(WalkError::MalformedCommit)?;
-    let tree = read_object(&tree_oid, MAX_TREE_RAW_BYTES)?;
-    if tree.data.len() > MAX_TREE_RAW_BYTES {
+    read_root(tip, MAX_PEEL_OBJECT_BYTES, MAX_TREE_RAW_BYTES, read_object)
+}
+
+fn checked_object<E>(
+    oid: &Oid,
+    limit: usize,
+    read_object: impl FnOnce(&Oid, usize) -> Result<Object, WalkError<E>>,
+) -> Result<Object, WalkError<E>> {
+    let object = read_object(oid, limit)?;
+    if object.data.len() > limit {
         return Err(WalkError::TooLarge);
     }
-    if tree.oid != tree_oid || !tree.matches_name() {
+    if &object.oid != oid || !object.matches_name() {
         return Err(WalkError::Mismatched {
-            kind: tree.kind,
-            oid: tree_oid,
+            kind: object.kind,
+            oid: oid.clone(),
         });
     }
+    Ok(object)
+}
+
+fn read_root<E>(
+    tip: &Oid,
+    max_peel_bytes: usize,
+    max_tree_bytes: usize,
+    mut read_object: impl FnMut(&Oid, usize) -> Result<Object, WalkError<E>>,
+) -> Result<Object, WalkError<E>> {
+    let commit = peel_commit_with_limit(tip, max_peel_bytes, &mut read_object)?;
+    let tree_oid =
+        commit_tree(&commit.data, commit.oid.format()).ok_or(WalkError::MalformedCommit)?;
+    let tree = checked_object(&tree_oid, max_tree_bytes, read_object)?;
     if tree.kind != ObjectKind::Tree {
         return Err(WalkError::NotTree {
             kind: tree.kind,
@@ -245,25 +254,9 @@ pub(crate) fn root_tree_with_limits(
     max_peel_bytes: usize,
     max_tree_bytes: usize,
 ) -> Result<Object, WalkError<ReadError>> {
-    let commit = peel_commit_with_limit(tip, max_peel_bytes, |oid, limit| {
+    read_root(tip, max_peel_bytes, max_tree_bytes, |oid, limit| {
         objects.get_bounded(oid, limit)
-    })?;
-    let tree_oid =
-        commit_tree(&commit.data, commit.oid.format()).ok_or(WalkError::MalformedCommit)?;
-    let tree = objects.get_bounded(&tree_oid, max_tree_bytes)?;
-    if tree.oid != tree_oid || !tree.matches_name() {
-        return Err(WalkError::Mismatched {
-            kind: tree.kind,
-            oid: tree_oid,
-        });
-    }
-    if tree.kind != ObjectKind::Tree {
-        return Err(WalkError::NotTree {
-            kind: tree.kind,
-            oid: tree_oid,
-        });
-    }
-    Ok(tree)
+    })
 }
 
 pub fn root_tree(objects: &mut Objects, tip: &Oid) -> Result<Object, WalkError<ReadError>> {

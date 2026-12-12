@@ -86,7 +86,7 @@ fn push_redacted_token(out: &mut String, token: &str) {
         (rest, "")
     };
     let looks_like_remote = core.contains("://")
-        || has_scheme_single_slash(core)
+        || single_slash_scheme(core.as_bytes()).is_some()
         || core.find('@').is_some_and(|at| {
             let (before, after) = (&core[..at], &core[at + 1..]);
             before.contains(':') && !before.contains('/') && after.contains(':')
@@ -112,27 +112,33 @@ fn push_redacted_token(out: &mut String, token: &str) {
     }
 }
 
-fn has_scheme_single_slash(text: &str) -> bool {
-    let Some(colon) = text.find(':') else {
-        return false;
-    };
-    colon > 0
-        && text[..colon]
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-'))
-        && text[colon + 1..].starts_with('/')
+fn scheme_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'.' | b'-')
+}
+
+fn single_slash_scheme(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
+    let colon = bytes.iter().position(|b| *b == b':')?;
+    let scheme = &bytes[..colon];
+    let rest = bytes[colon + 1..].strip_prefix(b"/")?;
+    (!scheme.is_empty() && scheme.iter().copied().all(scheme_byte)).then_some((scheme, rest))
+}
+
+fn authority_has_credentials(scheme: &[u8], rest: &[u8]) -> bool {
+    let end = rest.iter().position(|b| *b == b'/').unwrap_or(rest.len());
+    let authority = &rest[..end];
+    authority
+        .iter()
+        .rposition(|b| *b == b'@')
+        .is_some_and(|at| {
+            scheme.eq_ignore_ascii_case(b"http")
+                || scheme.eq_ignore_ascii_case(b"https")
+                || authority[..at].contains(&b':')
+        })
 }
 
 fn has_unparsed_credentials(bytes: &[u8]) -> bool {
     if let Some((prefix_end, scheme)) = scheme_prefix(bytes) {
-        let rest = &bytes[prefix_end..];
-        let authority_end = rest.iter().position(|b| *b == b'/').unwrap_or(rest.len());
-        let authority = &rest[..authority_end];
-        if let Some(at) = authority.iter().rposition(|b| *b == b'@')
-            && (scheme.eq_ignore_ascii_case(b"http")
-                || scheme.eq_ignore_ascii_case(b"https")
-                || authority[..at].contains(&b':'))
-        {
+        if authority_has_credentials(scheme, &bytes[prefix_end..]) {
             return true;
         }
     } else {
@@ -156,26 +162,10 @@ fn has_scp_or_malformed_credentials(bytes: &[u8]) -> bool {
     if bytes.starts_with(b"/") {
         return false;
     }
-    if let Some(colon) = bytes.iter().position(|b| *b == b':')
-        && colon > 0
-        && let scheme = &bytes[..colon]
-        && scheme
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-'))
-        && let Some(after_slash) = bytes[colon + 1..].strip_prefix(b"/")
+    if let Some((scheme, rest)) = single_slash_scheme(bytes)
+        && authority_has_credentials(scheme, rest)
     {
-        let authority_end = after_slash
-            .iter()
-            .position(|b| *b == b'/')
-            .unwrap_or(after_slash.len());
-        let authority = &after_slash[..authority_end];
-        if let Some(at) = authority.iter().rposition(|b| *b == b'@')
-            && (scheme.eq_ignore_ascii_case(b"http")
-                || scheme.eq_ignore_ascii_case(b"https")
-                || authority[..at].contains(&b':'))
-        {
-            return true;
-        }
+        return true;
     }
     let head_end = bytes.iter().position(|b| *b == b'/').unwrap_or(bytes.len());
     let head = &bytes[..head_end];
@@ -239,32 +229,22 @@ pub fn without_password(url: &OsStr) -> (OsString, bool) {
     unchanged()
 }
 
-fn scheme_prefix(bytes: &[u8]) -> Option<(usize, &[u8])> {
-    let word = |from: usize| -> usize {
-        let Some(first) = bytes.get(from) else {
-            return from;
-        };
-        if !first.is_ascii_alphabetic() {
-            return from;
-        }
-        from + 1
-            + bytes[from + 1..]
-                .iter()
-                .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-'))
-                .count()
-    };
-    let scheme_at = |from: usize| -> Option<(usize, &[u8])> {
-        let end = word(from);
-        (end > from && bytes[end..].starts_with(b"://")).then(|| (end + 3, &bytes[from..end]))
-    };
-    let transport = word(0);
-    if transport > 0
-        && bytes[transport..].starts_with(b"::")
-        && let Some(found) = scheme_at(transport + 2)
-    {
-        return Some(found);
+fn scheme_word(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
+    if !bytes.first()?.is_ascii_alphabetic() {
+        return None;
     }
-    scheme_at(0)
+    let end = bytes.iter().take_while(|b| scheme_byte(**b)).count();
+    Some(bytes.split_at(end))
+}
+
+fn scheme_prefix(bytes: &[u8]) -> Option<(usize, &[u8])> {
+    let (word, tail) = scheme_word(bytes)?;
+    let (scheme, tail) = match tail.strip_prefix(b"::") {
+        Some(inner) => scheme_word(inner)?,
+        None => (word, tail),
+    };
+    let rest = tail.strip_prefix(b"://")?;
+    Some((bytes.len() - rest.len(), scheme))
 }
 
 fn host_and_port(text: &[u8]) -> bool {
@@ -299,16 +279,16 @@ pub fn normalize_remote(url: &OsStr, cwd: &Path) -> OsString {
             real.as_os_str().as_bytes(),
         )));
     }
-    let mut u: Vec<u8> = u.to_vec();
-    if let Some(end) = plain_scheme(&u) {
-        u.drain(..end);
-    }
+    let mut u = scheme_word(u)
+        .and_then(|(_, tail)| tail.strip_prefix(b"://"))
+        .unwrap_or(u);
     if let Some(at) = u.iter().position(|b| matches!(b, b'@' | b'/'))
         && at > 0
         && u[at] == b'@'
     {
-        u.drain(..=at);
+        u = &u[at + 1..];
     }
+    let mut u = u.to_vec();
     if let Some(colon) = u.iter().position(|b| matches!(b, b'/' | b':'))
         && colon > 0
         && u[colon] == b':'
@@ -322,17 +302,6 @@ pub fn normalize_remote(url: &OsStr, cwd: &Path) -> OsString {
         out.pop();
     }
     OsString::from_vec(lowercase_text_bytes(&out))
-}
-
-fn plain_scheme(bytes: &[u8]) -> Option<usize> {
-    if !bytes.first()?.is_ascii_alphabetic() {
-        return None;
-    }
-    let end = 1 + bytes[1..]
-        .iter()
-        .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-'))
-        .count();
-    bytes[end..].starts_with(b"://").then_some(end + 3)
 }
 
 fn without_dot_git(text: &[u8]) -> Vec<u8> {
@@ -367,56 +336,28 @@ pub fn is_local_path(url: &OsStr) -> bool {
     }
 }
 
-enum Unit<'a> {
-    Text(&'a str),
-    Byte(u8),
-}
-
-fn units(bytes: &[u8]) -> Vec<Unit<'_>> {
-    let mut out = Vec::new();
-    for chunk in bytes.utf8_chunks() {
-        if !chunk.valid().is_empty() {
-            out.push(Unit::Text(chunk.valid()));
-        }
-        out.extend(chunk.invalid().iter().map(|b| Unit::Byte(*b)));
-    }
-    out
-}
-
 pub fn strip_text_bytes(bytes: &[u8]) -> &[u8] {
-    let mut start = 0;
-    for chunk in bytes.utf8_chunks() {
-        let valid = chunk.valid();
-        let trimmed = valid.trim_start_matches(is_space);
-        start += valid.len() - trimmed.len();
-        if !trimmed.is_empty() || !chunk.invalid().is_empty() {
-            break;
-        }
-    }
-    let rest = &bytes[start..];
-    let mut end = rest.len();
-    let chunks: Vec<_> = rest.utf8_chunks().collect();
-    for chunk in chunks.iter().rev() {
-        if !chunk.invalid().is_empty() {
-            break;
-        }
-        let valid = chunk.valid();
-        let trimmed = valid.trim_end_matches(is_space);
-        end -= valid.len() - trimmed.len();
-        if !trimmed.is_empty() {
-            break;
-        }
-    }
-    &rest[..end]
+    let mut chunks = bytes.utf8_chunks();
+    let Some(first) = chunks.next() else {
+        return bytes;
+    };
+    let leading = first.valid();
+    let start = leading.len() - leading.trim_start_matches(is_space).len();
+    let last = chunks.last().unwrap_or(first);
+    let end = if last.invalid().is_empty() {
+        let trailing = last.valid();
+        bytes.len() - (trailing.len() - trailing.trim_end_matches(is_space).len())
+    } else {
+        bytes.len()
+    };
+    &bytes[start..end.max(start)]
 }
 
 fn lowercase_text_bytes(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
-    for unit in units(bytes) {
-        match unit {
-            Unit::Text(text) => out.extend_from_slice(text.to_lowercase().as_bytes()),
-            Unit::Byte(byte) => out.push(byte),
-        }
+    for chunk in bytes.utf8_chunks() {
+        out.extend_from_slice(chunk.valid().to_lowercase().as_bytes());
+        out.extend_from_slice(chunk.invalid());
     }
     out
 }

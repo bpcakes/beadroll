@@ -1,6 +1,6 @@
 use std::ffi::{OsStr, OsString};
 
-use beadroll_core::json::Int;
+use beadroll_core::json::{Int, WriteError};
 use beadroll_sync::NetworkMode;
 
 use super::parse::Namespace;
@@ -103,18 +103,18 @@ pub(super) fn log_args(ns: &Namespace) -> commands::LogArgs {
     }
 }
 
-pub(super) fn claim_args(ns: &Namespace) -> commands::ClaimNextArgs {
+pub(super) fn claim_args(ns: &Namespace) -> Result<commands::ClaimNextArgs, WriteError> {
     let bundle = if ns.flag("context") {
         commands::ContextBundle::WithContext
     } else {
         commands::ContextBundle::IssueOnly
     };
-    commands::ClaimNextArgs {
-        ownership: ownership_args(ns),
+    Ok(commands::ClaimNextArgs {
+        ownership: ownership_args(ns)?,
         parent: owned(ns, "parent"),
         filters: filters(ns),
         bundle,
-    }
+    })
 }
 
 pub(super) fn tree_args(ns: &Namespace) -> commands::TreeArgs {
@@ -208,8 +208,8 @@ pub(super) fn transition_args(ns: &Namespace) -> commands::TransitionArgs {
     }
 }
 
-pub(super) fn update_args(ns: &Namespace) -> commands::UpdateArgs {
-    commands::UpdateArgs {
+pub(super) fn update_args(ns: &Namespace) -> Result<commands::UpdateArgs, WriteError> {
+    Ok(commands::UpdateArgs {
         ids: ns.texts("ids").to_vec(),
         title: owned(ns, "title"),
         fields: content(ns),
@@ -220,9 +220,9 @@ pub(super) fn update_args(ns: &Namespace) -> commands::UpdateArgs {
         set_labels: owned(ns, "set_labels"),
         network: network(ns),
         remote: remote(ns),
-        asked: ns.asked(),
+        asked: ns.asked()?,
         lookup: lookup(ns),
-    }
+    })
 }
 
 pub(super) fn remote(ns: &Namespace) -> Option<OsString> {
@@ -268,15 +268,15 @@ pub(super) fn comment_args(ns: &Namespace) -> commands::CommentArgs {
     }
 }
 
-pub(super) fn ownership_args(ns: &Namespace) -> commands::OwnershipArgs {
-    commands::OwnershipArgs {
+pub(super) fn ownership_args(ns: &Namespace) -> Result<commands::OwnershipArgs, WriteError> {
+    Ok(commands::OwnershipArgs {
         ids: ns.texts("ids").to_vec(),
         reason: owned(ns, "reason"),
         network: network(ns),
         remote: remote(ns),
-        asked: ns.asked(),
+        asked: ns.asked()?,
         lookup: lookup(ns),
-    }
+    })
 }
 
 pub(super) fn lookup(ns: &Namespace) -> commands::Lookup {

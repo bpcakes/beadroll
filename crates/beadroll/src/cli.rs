@@ -351,7 +351,7 @@ fn dispatch(
             });
         }
         WorkspaceCommand::Create => commands::create(ctx, &create_args(ns))?,
-        WorkspaceCommand::Update => commands::update(ctx, &update_args(ns))?,
+        WorkspaceCommand::Update => commands::update(ctx, &update_args(ns)?)?,
         WorkspaceCommand::Close => {
             commands::transition(ctx, Transition::Close, &transition_args(ns))?
         }
@@ -391,10 +391,10 @@ fn dispatch(
         WorkspaceCommand::Snapshot => commands::snapshot(ctx)?,
         WorkspaceCommand::Machines => commands::machines(ctx, ns.text("name"))?,
         WorkspaceCommand::Claims => commands::claims(ctx, real_seconds(&ctx.ws.settings.clock))?,
-        WorkspaceCommand::Claim if ns.flag("next") => commands::claim_next(ctx, &claim_args(ns))?,
-        WorkspaceCommand::Claim => commands::claim(ctx, &claim_args(ns))?,
-        WorkspaceCommand::Takeover => commands::takeover(ctx, &ownership_args(ns))?,
-        WorkspaceCommand::Release => commands::release(ctx, &ownership_args(ns))?,
+        WorkspaceCommand::Claim if ns.flag("next") => commands::claim_next(ctx, &claim_args(ns)?)?,
+        WorkspaceCommand::Claim => commands::claim(ctx, &claim_args(ns)?)?,
+        WorkspaceCommand::Takeover => commands::takeover(ctx, &ownership_args(ns)?)?,
+        WorkspaceCommand::Release => commands::release(ctx, &ownership_args(ns)?)?,
     };
     Ok(Dispatched {
         outcome: outcome.into(),

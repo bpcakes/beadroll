@@ -469,7 +469,7 @@ fn refuse_claimed(st: &State, issues: &[EventId], me: &Label) -> Result<(), Fail
                 .collect();
             let items: Vec<Value> = many
                 .iter()
-                .map(|(issue, held)| foreign_claim_details(issue, held))
+                .map(|(issue, held)| foreign_claim_details(issue, held).into_value())
                 .collect();
             let details = Fields::new().with("claimed", items).into_value();
             Err(Failure::new(

@@ -157,19 +157,7 @@ fn already_claimed_failure(
             })
             .is_some()
     });
-    let branch = held
-        .where_
-        .as_deref()
-        .and_then(|place| place.get("branch"))
-        .filter(|b| b.truthy())
-        .cloned();
-    let details = Fields::new()
-        .with("issue", issue.key())
-        .with("uid", issue.uid().to_string())
-        .with("owner", &*held.owner)
-        .with("generation", held.generation.clone())
-        .with("since", held.since())
-        .with_some("branch", branch)
+    let details = foreign_claim_details(issue, held)
         .with("same_agent_other_thread", same_agent)
         .into_value();
     let hint = if same_agent {
@@ -228,7 +216,7 @@ fn holds(me: &Label, issue: &Issue) -> Result<(), Failure> {
                 held.owner
             ),
         )
-        .with_details(foreign_claim_details(issue, held))
+        .with_details(foreign_claim_details(issue, held).into_value())
         .with_retryable(Retryability::NotRetryable)
         .with_hint(
             "inspect the issue named in `details` with `bead show` or `bead claims` before \
