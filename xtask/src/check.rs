@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Output, Stdio};
 use std::time::Instant;
 
+use beadroll_core::json;
+
 use crate::workspace::{self, Failure};
 
 const COMPAT_REAL: &str =
@@ -16,15 +18,8 @@ struct Options {
 }
 
 fn parse(args: Vec<OsString>) -> Result<Options, Failure> {
-    let mut options = Options::default();
-    for arg in args {
-        match arg.to_str() {
-            Some("--stress") => options.stress = true,
-            Some("--real") => options.real = true,
-            _ => return Err(Failure::unknown_option(&arg)),
-        }
-    }
-    Ok(options)
+    let [stress, real] = workspace::flags(args, ["--stress", "--real"])?;
+    Ok(Options { stress, real })
 }
 
 pub(crate) fn main(args: Vec<OsString>) -> Result<ExitCode, Failure> {
@@ -101,14 +96,23 @@ fn build_command(root: &Path, profile: &Path) -> Result<Command, Failure> {
     Ok(command)
 }
 
+fn bead_artifact(line: &str) -> Option<String> {
+    let message = json::parse(line.as_bytes()).ok()?.value;
+    let target = message.get("target")?;
+    let [kind] = target.get("kind")?.as_array()? else {
+        return None;
+    };
+    if message.get("reason")?.as_str()? != "compiler-artifact"
+        || target.get("name")?.as_str()? != "bead"
+        || kind.as_str()? != "bin"
+    {
+        return None;
+    }
+    Some(message.get("executable")?.as_str()?.to_owned())
+}
+
 fn built_executable(messages: &str) -> Result<PathBuf, Failure> {
-    let found: Vec<String> = messages
-        .lines()
-        .filter(|line| line.contains(r#""reason":"compiler-artifact""#))
-        .filter(|line| line.contains(r#""kind":["bin"]"#))
-        .filter(|line| workspace::json_field(line, "name").as_deref() == Some("bead"))
-        .filter_map(|line| workspace::json_field(line, "executable"))
-        .collect();
+    let found: Vec<_> = messages.lines().filter_map(bead_artifact).collect();
     match found.as_slice() {
         [executable] => Ok(PathBuf::from(executable)),
         _ => Err(Failure::Failed(format!(

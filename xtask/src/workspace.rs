@@ -66,37 +66,18 @@ pub(crate) fn cargo() -> OsString {
     std::env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"))
 }
 
-pub(crate) fn json_field(line: &str, key: &str) -> Option<String> {
-    let pattern = format!("\"{key}\":\"");
-    let start = line.find(&pattern)? + pattern.len();
-    let mut chars = line.get(start..)?.chars();
-    let mut value = String::new();
-    while let Some(c) = chars.next() {
-        match c {
-            '"' => return Some(value),
-            '\\' => value.push(match chars.next()? {
-                '"' => '"',
-                '\\' => '\\',
-                '/' => '/',
-                'b' => '\u{8}',
-                'f' => '\u{c}',
-                'n' => '\n',
-                'r' => '\r',
-                't' => '\t',
-                'u' => {
-                    let digits: String = chars.by_ref().take(4).collect();
-                    if digits.len() != 4 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
-                        return None;
-                    }
-                    let unit = u32::from_str_radix(&digits, 16).ok()?;
-                    char::from_u32(unit).unwrap_or(char::REPLACEMENT_CHARACTER)
-                }
-                _ => return None,
-            }),
-            c => value.push(c),
-        }
+pub(crate) fn flags<const N: usize>(
+    args: Vec<OsString>,
+    names: [&str; N],
+) -> Result<[bool; N], Failure> {
+    let mut enabled = [false; N];
+    for arg in args {
+        let Some(index) = names.iter().position(|name| arg == *name) else {
+            return Err(Failure::unknown_option(&arg));
+        };
+        enabled[index] = true;
     }
-    None
+    Ok(enabled)
 }
 
 pub(crate) fn json_string(text: &str) -> String {
@@ -157,21 +138,16 @@ mod tests {
     }
 
     #[test]
-    fn a_field_is_read_from_the_objects_structure_only() {
-        let line = r#"{"src":"a \"name\":\"x\" \\ \u0007 \/ é","reason":"compiler-artifact","target":{"kind":["bin"],"name":"bead"},"executable":"/t/debug/bead","fresh":true}"#;
-        assert_eq!(json_field(line, "name").as_deref(), Some("bead"));
+    fn flags_allow_repetition_and_preserve_the_first_unknown_argument() {
+        let names = ["--stress", "--real"];
         assert_eq!(
-            json_field(line, "executable").as_deref(),
-            Some("/t/debug/bead")
+            flags(args(&["--real", "--real"]), names).unwrap(),
+            [false, true]
         );
-        assert_eq!(
-            json_field(line, "src").as_deref(),
-            Some("a \"name\":\"x\" \\ \u{7} / é")
-        );
-        assert_eq!(json_field(line, "fresh"), None, "not a string");
-        assert_eq!(json_field(r#"{"executable":null}"#, "executable"), None);
-        assert_eq!(json_field(r#"{"a":"open"#, "a"), None, "unterminated");
-        assert_eq!(json_field(r#"{"a":"\u12"}"#, "a"), None, "short escape");
+        assert!(matches!(
+            flags(args(&["--stress", "--first", "--second"]), names),
+            Err(Failure::Usage(message)) if message == "unknown option --first"
+        ));
     }
 
     #[test]
