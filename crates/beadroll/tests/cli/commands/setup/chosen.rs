@@ -6,7 +6,8 @@ use super::remotes::{
     add_rewritten_tracker, offline_store, remember_tracker, save_remote, track_by_name,
 };
 use super::{
-    init_store, json, origin_with_push_rewrite, read_json, refs, subdirectory, tracked_file,
+    init_store, json, new_store, origin_with_push_rewrite, read_json, refs, subdirectory,
+    tracked_file,
 };
 
 fn meta(store: &Path) -> Json {
@@ -20,8 +21,7 @@ fn holds_tracker(remote: &Path) -> bool {
 #[test]
 fn a_remote_chosen_by_its_name_follows_its_url() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    let store = init_store(&a, &["init", "--prefix", "ex"]);
+    let (a, store) = new_store(&sandbox);
     let (first, second) = (sandbox.bare("first.git"), sandbox.bare("second.git"));
     a.git(&["remote", "add", "tracker", path_text(&first)]);
     json(&a, &["sync", "--remote", "tracker"]);
@@ -34,8 +34,7 @@ fn a_remote_chosen_by_its_name_follows_its_url() {
 #[test]
 fn origins_own_url_given_is_reached_as_origin() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    let store = init_store(&a, &["init", "--prefix", "ex"]);
+    let (a, store) = new_store(&sandbox);
     let (own, pushed) = origin_with_push_rewrite(&sandbox, &a);
     json(&a, &["create", "--offline", "waiting"]);
     json(&a, &["sync", "--remote", &own]);

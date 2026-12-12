@@ -102,6 +102,11 @@ pub(crate) fn commit_at(cwd: &Path, message: &str, date: Option<&str>) {
     run_within(command, Duration::from_secs(30)).assert_ok();
 }
 
+pub(crate) fn add_coord(sandbox: &Sandbox, machine: &Machine) {
+    let coord = sandbox.bare("coord.git");
+    machine.git(&["remote", "add", "coord", path_text(&coord)]);
+}
+
 pub(crate) fn set_origin(machine: &Machine, url: &Path) {
     git(
         ["remote", "set-url", "origin", path_text(url)],
