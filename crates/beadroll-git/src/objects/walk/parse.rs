@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use super::{FILE_TYPE_MASK, TREE_MODE, WalkError};
 #[cfg(test)]
-use crate::session::NoAnswer;
+use crate::objects::ReadError;
 
 pub(super) struct EntrySpan {
     mode: u32,
@@ -207,7 +207,7 @@ pub(super) fn parse_tree<E>(
 pub(in crate::objects) fn parse_tree_entries(
     data: &[u8],
     raw_len: usize,
-) -> Result<Vec<Entry<'_>>, WalkError<NoAnswer>> {
+) -> Result<Vec<Entry<'_>>, WalkError<ReadError>> {
     let mut entries = Vec::new();
     let mut unsafe_entry = false;
     let mut offset = 0;

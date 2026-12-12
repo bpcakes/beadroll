@@ -3,7 +3,7 @@ use std::ffi::OsStr;
 use beadroll_core::text::{shell_quote, strip};
 use beadroll_git::{
     MAX_PEEL_OBJECT_BYTES, MAX_TREE_DEPTH, MAX_TREE_ENTRIES, MAX_TREE_PATH_BYTES,
-    MAX_TREE_RAW_BYTES, NoAnswer, Object, Output, TreeEntry, TreeListing, WalkError, commit_tree,
+    MAX_TREE_RAW_BYTES, Object, Output, TreeEntry, TreeListing, WalkError, commit_tree,
     list_tree_with_subtrees, local_damage, peel_commit, root_tree, walk_tree_with_subtrees,
 };
 
@@ -164,8 +164,13 @@ impl Link<'_> {
     pub(super) fn walk_tip(&mut self, tip: &str) -> Result<TreeListing, Error> {
         match list_tree_with_subtrees(&mut self.helpers.objects, tip) {
             Ok(listing) => return Ok(listing),
-            Err(WalkError::Read(NoAnswer) | WalkError::MalformedCommit) => {}
-            Err(error) => return Err(self.kept_walk_error(tip, error)),
+            Err(WalkError::Read(_) | WalkError::MalformedCommit) => {}
+            Err(error) => {
+                return Err(self.walk_error(
+                    tip,
+                    error.map_read(|error| Error::GitError(error.to_string())),
+                ));
+            }
         }
         let root = self
             .fallback_root_tree(tip)
@@ -200,10 +205,6 @@ impl Link<'_> {
             }
         };
         self.read_object_bounded(tip, &root_oid, Some(MAX_TREE_RAW_BYTES))
-    }
-
-    fn kept_walk_error(&self, tip: &str, error: WalkError<NoAnswer>) -> Error {
-        self.walk_error(tip, error.map_read(|NoAnswer| unreachable_no_answer(tip)))
     }
 
     fn walk_error(&self, tip: &str, error: WalkError<Error>) -> Error {
@@ -463,10 +464,6 @@ fn parse_batch_header(header: &str, sha: &str) -> BatchHeader {
         kind: (*kind).to_owned(),
         size: size_text.parse::<u64>().ok(),
     }
-}
-
-fn unreachable_no_answer(tip: &str) -> Error {
-    Error::GitError(format!("git object reader returned no answer for {tip}"))
 }
 
 fn tip_missing(present: &Output) -> bool {

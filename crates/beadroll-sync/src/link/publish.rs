@@ -21,7 +21,6 @@ use beadroll_store::{
 use legacy::clean_replay_ids;
 
 use super::Link;
-use super::helpers::TreeBatch;
 use crate::error::Error;
 use crate::link::write::BlobUse;
 use crate::tx::Deferred;
@@ -85,7 +84,6 @@ struct BuiltTree {
 
 impl Link<'_> {
     fn tree(&mut self, pending: Option<&PreparedPending<'_>>) -> Result<BuiltTree, Error> {
-        let mut trees = self.helpers.trees(&self.env);
         for path in segment_files(self.ws)? {
             if JournalPath::is_canonical_segment(&relative(self.ws, &path)) {
                 repair_tail(self.ws, &path)?;
@@ -96,7 +94,7 @@ impl Link<'_> {
             remembered,
         } = self.blobs(pending)?;
         let reused = self.reused_trees.len();
-        let events = match self.events_tree(&mut trees, &blobs) {
+        let events = match self.events_tree(&blobs) {
             Err(error)
                 if (remembered || self.reused_trees.len() > reused)
                     && !matches!(error, Error::SyncRepoDamaged(_) | Error::Validation(_)) =>
@@ -104,8 +102,7 @@ impl Link<'_> {
                 self.forget_blobs();
                 self.known.forget_trees();
                 blobs = self.blobs(pending)?.blobs;
-                trees.retry(&self.env);
-                self.events_tree(&mut trees, &blobs)?
+                self.events_tree(&blobs)?
             }
             built => built?,
         };
@@ -118,7 +115,7 @@ impl Link<'_> {
         let manifest_sha = self.blob_of(manifest.into_bytes())?;
         let top =
             format!("040000 tree {events}\tevents\n100644 blob {manifest_sha}\tmanifest.json\n");
-        let tree = self.make_tree(&mut trees, top)?;
+        let tree = self.make_tree(top)?;
         Ok(BuiltTree {
             tree,
             manifest: manifest_sha,
@@ -144,11 +141,7 @@ impl Link<'_> {
         Ok(PreparedBlobs { blobs, remembered })
     }
 
-    fn events_tree(
-        &mut self,
-        trees: &mut TreeBatch,
-        blobs: &BTreeMap<String, String>,
-    ) -> Result<String, Error> {
+    fn events_tree(&mut self, blobs: &BTreeMap<String, String>) -> Result<String, Error> {
         let mut folders: Folders<'_> = BTreeMap::new();
         for (path, sha) in blobs {
             let Some(parsed) = JournalPath::canonical(path) else {
@@ -181,14 +174,14 @@ impl Link<'_> {
                     self.reused_trees.push(path);
                     oid.clone()
                 } else {
-                    self.make_tree(trees, blob_entries(claims))?
+                    self.make_tree(blob_entries(claims))?
                 };
                 entries.push_str(&format!("040000 tree {tree}\tclaims\n"));
             }
-            let tree = self.make_tree(trees, entries)?;
+            let tree = self.make_tree(entries)?;
             rows.push_str(&format!("040000 tree {tree}\t{replica}\n"));
         }
-        self.make_tree(trees, rows)
+        self.make_tree(rows)
     }
 
     pub fn publish(
@@ -240,7 +233,7 @@ impl Link<'_> {
         if let Some(tip) = tip {
             self.check_legacy_predecessors(tip, pending.as_ref(), projection, deferred)?;
         }
-        self.ready_refs();
+        let _ = self.helpers.refs.start();
         let subject = format!("bead {note} {}", hex_token(12));
         let mut args: Vec<&OsStr> = vec![OsStr::new("commit-tree"), OsStr::new(&tree)];
         if let Some(tip) = tip {

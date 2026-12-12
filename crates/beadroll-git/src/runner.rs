@@ -8,7 +8,7 @@ use std::os::unix::fs::FileExt as _;
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use crate::env::ConfigCount;
@@ -24,7 +24,7 @@ pub enum KillScope {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Env {
-    vars: BTreeMap<OsString, OsString>,
+    vars: Arc<BTreeMap<OsString, OsString>>,
     dir: Option<PathBuf>,
     tmp: PathBuf,
 }
@@ -37,7 +37,11 @@ impl Env {
     ) -> Result<Env, Error> {
         let mut vars = vars.into_iter().collect();
         ConfigCount::normalize(&mut vars)?;
-        Ok(Env { vars, dir, tmp })
+        Ok(Env {
+            vars: Arc::new(vars),
+            dir,
+            tmp,
+        })
     }
 
     pub fn var(&self, name: impl AsRef<OsStr>) -> Option<&OsStr> {
@@ -58,7 +62,7 @@ impl Env {
 
     pub fn with_tmp(&self, tmp: PathBuf) -> Env {
         Env {
-            vars: self.vars.clone(),
+            vars: Arc::clone(&self.vars),
             dir: self.dir.clone(),
             tmp,
         }
@@ -66,7 +70,7 @@ impl Env {
 
     pub fn with_dir(&self, dir: PathBuf) -> Env {
         Env {
-            vars: self.vars.clone(),
+            vars: Arc::clone(&self.vars),
             dir: Some(dir),
             tmp: self.tmp.clone(),
         }
@@ -78,7 +82,7 @@ impl Env {
         S: AsRef<OsStr>,
     {
         let mut command = Command::new("git");
-        command.args(args).env_clear().envs(&self.vars);
+        command.args(args).env_clear().envs(self.vars());
         if let Some(dir) = &self.dir {
             command.current_dir(dir);
         }
