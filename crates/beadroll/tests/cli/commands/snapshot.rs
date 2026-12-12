@@ -99,11 +99,10 @@ fn an_issue_keeps_its_uid_when_a_sync_renames_its_key() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a").initialized("ex").synced();
     let b = Machine::new(&sandbox, "b").synced();
-    let record = json!({"id": "ex-a", "title": "A", "status": "open", "priority": 2,
-                        "issue_type": "task", "created_at": "2026-01-01T00:00:00Z",
-                        "updated_at": "2026-01-01T00:00:00Z", "created_by": "seed"});
-    let export = sandbox.root().join("ext.jsonl");
-    std::fs::write(&export, json_line(&record) + "\n").unwrap();
+    let export = sandbox.records(
+        "ext.jsonl",
+        &[super::fixtures::record("ex-a", "A", json!({}))],
+    );
     let export = export.to_str().unwrap();
     a.bead(["import", export]);
     b.bead(["import", export, "--offline"]);

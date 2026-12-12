@@ -122,9 +122,7 @@ fn an_issue_kept_back_by_its_status_alone_is_counted_apart() {
     let b = Machine::new(&sandbox, "b").synced();
     a.bead(["update", "ex-3", "--status", "deferred", "--offline"]);
     b.bead(["update", "ex-3", "--status", "open", "--offline"]);
-    for machine in [&a, &b, &a] {
-        machine.bead(["sync"]);
-    }
+    crate::fixtures::exchange(&a, &b);
     let shown = a.show("ex-3");
     assert_eq!(shown["status"].as_str(), Some("open"));
     assert!(shown["conflicts"].get("status").is_some(), "{shown:?}");

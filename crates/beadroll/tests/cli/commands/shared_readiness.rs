@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use beadroll_test_support::{Json, Machine, json};
+use beadroll_test_support::{Json, Machine, Sandbox, json, json_id};
 
 use super::fixtures::{CREATED, alone, as_written, linked_record, set};
 
@@ -14,8 +14,8 @@ fn record(key: &str, kind: &str, status: &str, parents: &[&str], blocked_by: &[&
     linked_record(key, fields, parents, blocked_by)
 }
 
-fn tree() -> Vec<Json> {
-    vec![
+fn imported_tree(sandbox: &Sandbox) -> (Machine, Vec<String>) {
+    let records = [
         record("ex-gate", "task", "open", &[], &[]),
         record("ex-root", "task", "open", &[], &["ex-gate"]),
         record("ex-c1", "task", "open", &["ex-root"], &[]),
@@ -33,7 +33,11 @@ fn tree() -> Vec<Json> {
         record("ex-done", "task", "closed", &[], &["ex-gate"]),
         record("ex-d1", "task", "open", &["ex-done"], &[]),
         record("ex-t", "task", "open", &[], &["ex-done"]),
-    ]
+    ];
+    let a = Machine::new(sandbox, "a");
+    let path = sandbox.records("records.jsonl", &records);
+    a.bead(["init", "--prefix", "ex", "--import", path.to_str().unwrap()]);
+    (a, records.iter().map(json_id).collect())
 }
 
 fn blocked(machine: &Machine) -> Vec<(String, Vec<String>)> {
@@ -48,16 +52,12 @@ fn blocked(machine: &Machine) -> Vec<(String, Vec<String>)> {
         .collect()
 }
 
-fn readers_agree(machine: &Machine, keys: &[&str], ready: &[&str]) {
+fn readers_agree(machine: &Machine, keys: &[String], ready: &[&str]) {
     let shown: Vec<(String, bool, bool)> = (keys.iter())
         .map(|key| {
             let detail = machine.show(key);
             let open = detail["status"].as_str() == Some("open");
-            (
-                (*key).to_owned(),
-                open,
-                detail["blocked"].as_bool().unwrap(),
-            )
+            (key.clone(), open, detail["blocked"].as_bool().unwrap())
         })
         .collect();
     assert_eq!(machine.ready(), set(ready));
@@ -88,14 +88,7 @@ fn readers_agree(machine: &Machine, keys: &[&str], ready: &[&str]) {
 #[test]
 fn ready_blocked_and_prime_judge_every_issue_at_once_as_show_judges_each() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    let path = sandbox.records("records.jsonl", &tree());
-    a.bead(["init", "--prefix", "ex", "--import", path.to_str().unwrap()]);
-    let keys: Vec<&str> = [
-        "ex-gate", "ex-root", "ex-c1", "ex-c2", "ex-c3", "ex-free", "ex-s", "ex-gate2", "ex-k",
-        "ex-m", "ex-z", "ex-e", "ex-x", "ex-y", "ex-done", "ex-d1", "ex-t",
-    ]
-    .to_vec();
+    let (a, keys) = imported_tree(&sandbox);
     readers_agree(
         &a,
         &keys,
@@ -151,14 +144,12 @@ fn ready_blocked_and_prime_judge_every_issue_at_once_as_show_judges_each() {
 #[test]
 fn several_issues_shown_in_full_are_judged_at_once_as_each_is_judged_alone() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    let path = sandbox.records("records.jsonl", &tree());
-    a.bead(["init", "--prefix", "ex", "--import", path.to_str().unwrap()]);
-    let keys = [
-        "ex-gate", "ex-root", "ex-c1", "ex-c2", "ex-c3", "ex-free", "ex-s", "ex-gate2", "ex-k",
-        "ex-m", "ex-z", "ex-e", "ex-x", "ex-y", "ex-done", "ex-d1", "ex-t", "ex-c3",
-    ];
-    let shown = a.bead(["show"].into_iter().chain(keys)).unwrap();
+    let (a, keys) = imported_tree(&sandbox);
+    let mut keys: Vec<_> = keys.iter().map(String::as_str).collect();
+    keys.push("ex-c3");
+    let shown = a
+        .bead(["show"].into_iter().chain(keys.iter().copied()))
+        .unwrap();
     assert_eq!(as_written(&shown), alone(&a, &keys));
     let held: BTreeSet<String> = (shown.as_array().unwrap().iter())
         .filter(|detail| detail["blocked"].as_bool().unwrap())
