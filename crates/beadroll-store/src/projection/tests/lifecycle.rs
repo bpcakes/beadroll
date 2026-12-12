@@ -14,9 +14,7 @@ enum Preparation {
 fn failed_projection_writes_leave_new_texts_unacknowledged_for_retry() {
     for preparation in [Preparation::Append, Preparation::Rewrite] {
         let point = "atomic-write:/projection";
-        let home = tempfile::tempdir().unwrap();
-        let ws = store(home.path(), Some("this build"));
-        begun(&ws);
+        let (home, ws) = populated_store();
         assert!(replays(&ws));
         let before = std::fs::read(texts_path(&ws)).unwrap();
         let mut projected = projection(&ws).unwrap();
@@ -96,9 +94,7 @@ fn failed_projection_writes_leave_new_texts_unacknowledged_for_retry() {
 #[test]
 fn a_missing_or_replaced_text_file_declines_the_prepared_batch() {
     for replacement in [None, Some(b"another generation".as_slice())] {
-        let home = tempfile::tempdir().unwrap();
-        let ws = store(home.path(), Some("this build"));
-        begun(&ws);
+        let (_home, ws) = populated_store();
         assert!(replays(&ws));
         let projected = projection(&ws).unwrap();
         match replacement {
