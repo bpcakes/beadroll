@@ -5,6 +5,8 @@ use std::sync::{Arc, Mutex};
 
 use beadroll_test_support::{Json, Machine, Sandbox, parse_json};
 
+use crate::fixtures::{meta_path, read_json};
+
 type Seen = Arc<Mutex<Vec<Option<String>>>>;
 
 fn recording_server() -> (u16, Seen) {
@@ -102,15 +104,6 @@ fn remote(document: &Json) -> String {
     remote.expect("a remote, as text").to_owned()
 }
 
-fn meta(machine: &Machine) -> Json {
-    let entries = std::fs::read_dir(machine.home()).unwrap();
-    let path = entries
-        .map(|entry| entry.unwrap().path().join("meta.json"))
-        .find(|path| path.exists())
-        .expect("a store's meta.json");
-    parse_json(&std::fs::read_to_string(path).unwrap()).unwrap()
-}
-
 #[test]
 fn password_in_transport_url_is_not_stored_or_shown() {
     let mut fixture = Fixture::new();
@@ -120,7 +113,7 @@ fn password_in_transport_url_is_not_stored_or_shown() {
     for url in [helper(), PLAIN.to_owned()] {
         let (machine, printed) = fixture.initialised(&url, &[]);
         said.push(printed);
-        stored.push(remote(&meta(&machine)));
+        stored.push(remote(&read_json(&meta_path(&machine))));
         let info = machine.run(["info", "--json"]);
         assert_eq!(info.returncode(), 0, "{}", info.stderr);
         shown.push(remote(&parse_json(&info.stdout).unwrap()));
@@ -151,7 +144,7 @@ fn password_in_transport_url_is_not_committed() {
     for url in [helper(), PLAIN.to_owned()] {
         let (machine, _) = fixture.initialised(&url, &["--tracked", "--json"]);
         let config = machine.checkout().join(".beadroll.json");
-        let config = parse_json(&std::fs::read_to_string(config).unwrap()).unwrap();
+        let config = read_json(&config);
         configs.push(remote(&config));
     }
     let [with_helper, plain] = &configs[..] else {

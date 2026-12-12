@@ -5,7 +5,8 @@ use std::process::{Command, Stdio};
 
 use beadroll_test_support::{Machine, Run, code, parse_json, printed_id};
 
-use super::fixtures::{machine, metas, strict_json};
+use super::fixtures::{machine, strict_json};
+use crate::fixtures::meta_path;
 
 fn mode(path: &Path) -> u32 {
     std::fs::metadata(path).unwrap().permissions().mode() & 0o7777
@@ -86,7 +87,7 @@ fn closed_stdout_on_success_exits_zero_and_store_stays_private() {
     let proc = communicate(command);
     assert_eq!(proc.returncode(), 0, "{}", proc.stderr);
     assert!(!proc.crashed(), "{}", proc.stderr);
-    let meta = metas(&machine).into_iter().next().expect("a meta.json");
+    let meta = meta_path(&machine);
     assert_eq!(
         mode(&meta) & 0o077,
         0,

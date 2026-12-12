@@ -186,16 +186,6 @@ pub(crate) fn count(ops: &[String], op: &str) -> usize {
     ops.iter().filter(|each| *each == op).count()
 }
 
-pub(crate) fn metas(machine: &Machine) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(machine.home()) else {
-        return Vec::new();
-    };
-    entries
-        .map(|entry| entry.expect("a directory entry").path().join("meta.json"))
-        .filter(|path| path.exists())
-        .collect()
-}
-
 pub(crate) fn lines(machine: &Machine, args: &[&str]) -> Vec<String> {
     ok(machine, args).lines().map(str::to_owned).collect()
 }
