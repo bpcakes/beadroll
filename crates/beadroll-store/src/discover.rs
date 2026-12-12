@@ -7,8 +7,8 @@ use crate::layout;
 use beadroll_core::configuration::Configuration;
 use beadroll_core::json::{Object, Value};
 use beadroll_git::{
-    Fact, Git, IoError, Object as GitObject, Output, batch_answers, exists, is_local_path,
-    normalize_remote, realpath, safe_display_remote, strip_text_bytes,
+    Fact, Git, IoError, Object as GitObject, ObjectKind, Output, batch_answers, exists,
+    is_local_path, normalize_remote, realpath, safe_display_remote, strip_text_bytes,
 };
 use sha2::{Digest as _, Sha256};
 
@@ -35,7 +35,7 @@ fn committed_config(answer: Result<Output, beadroll_git::Error>) -> Result<Confi
     let out: &[u8] = if proc.success() { &proc.stdout } else { b"" };
     let answers = batch_answers(out, COMMITTED_REFS.len());
     for (name, answer) in COMMITTED_REFS.iter().zip(answers) {
-        if let Some(object) = answer.filter(|object| object.kind == "blob") {
+        if let Some(object) = answer.filter(|object| object.kind == ObjectKind::Blob) {
             let origin = format!("{name}:.beadroll.json");
             return Configuration::read(&object.data)
                 .map_err(|error| Error::Config(error.message(&origin)));

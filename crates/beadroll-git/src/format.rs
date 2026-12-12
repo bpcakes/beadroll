@@ -1,9 +1,53 @@
 use std::path::Path;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ObjectFormat {
+    Sha1,
+    Sha256,
+}
+
+impl ObjectFormat {
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "sha1" => Some(Self::Sha1),
+            "sha256" => Some(Self::Sha256),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Sha1 => "sha1",
+            Self::Sha256 => "sha256",
+        }
+    }
+
+    pub const fn hex_len(self) -> usize {
+        match self {
+            Self::Sha1 => 40,
+            Self::Sha256 => 64,
+        }
+    }
+
+    pub const fn from_hex_len(len: usize) -> Option<Self> {
+        match len {
+            40 => Some(Self::Sha1),
+            64 => Some(Self::Sha256),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for ObjectFormat {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StoredFormat {
     Absent,
-    Named(String),
+    Named(ObjectFormat),
     Unsure,
 }
 
@@ -21,7 +65,7 @@ pub fn stored_format(git_dir: &Path) -> StoredFormat {
     }
 }
 
-fn named_format(text: &[u8]) -> Option<String> {
+fn named_format(text: &[u8]) -> Option<ObjectFormat> {
     #[derive(PartialEq)]
     enum Section {
         None,
@@ -88,11 +132,7 @@ fn named_format(text: &[u8]) -> Option<String> {
         (Some(b"0"), None) => b"sha1",
         _ => return None,
     };
-    match named {
-        b"sha1" => Some("sha1".to_owned()),
-        b"sha256" => Some("sha256".to_owned()),
-        _ => None,
-    }
+    ObjectFormat::parse(std::str::from_utf8(named).ok()?)
 }
 
 fn plain_name(name: &[u8]) -> bool {
@@ -126,15 +166,15 @@ mod tests {
     fn a_plain_config_names_its_format() {
         let sha256 = b"[core]\n\trepositoryformatversion = 1\n\tbare = true\n\
                        \tsharedrepository = 0600\n[extensions]\n\tobjectformat = sha256\n";
-        assert_eq!(named_format(sha256).as_deref(), Some("sha256"));
+        assert_eq!(named_format(sha256), Some(ObjectFormat::Sha256));
         let sha1 = b"[core]\n\trepositoryformatversion = 0\n\tbare = true\n";
-        assert_eq!(named_format(sha1).as_deref(), Some("sha1"));
+        assert_eq!(named_format(sha1), Some(ObjectFormat::Sha1));
         let cased = b"[Extensions]\n\tObjectFormat=sha256\n[remote \"x\"]\n\turl = /a/b\n\
                       [Core]\n\tRepositoryFormatVersion=1\n";
-        assert_eq!(named_format(cased).as_deref(), Some("sha256"));
+        assert_eq!(named_format(cased), Some(ObjectFormat::Sha256));
         let subsection =
             b"[extensions \"x\"]\n\tobjectformat = sha256\n[core]\n\trepositoryformatversion = 1\n";
-        assert_eq!(named_format(subsection).as_deref(), Some("sha1"));
+        assert_eq!(named_format(subsection), Some(ObjectFormat::Sha1));
     }
 
     #[test]
@@ -183,7 +223,10 @@ mod tests {
             let reported = env.git(["rev-parse", "--show-object-format"]).string();
             assert_eq!(reported.unwrap(), format);
             let stored = stored_format(&dir.path().join("r.git"));
-            assert_eq!(stored, StoredFormat::Named(format.to_owned()));
+            assert_eq!(
+                stored,
+                StoredFormat::Named(ObjectFormat::parse(format).unwrap())
+            );
         }
     }
 
@@ -214,7 +257,7 @@ mod tests {
                         let why = String::from_utf8_lossy(&git.stderr);
                         assert!(git.success(), "{case}: {why}");
                         assert_eq!(git.stdout_text(), format, "{case}");
-                        StoredFormat::Named(format.to_owned())
+                        StoredFormat::Named(ObjectFormat::parse(format).unwrap())
                     }
                     _ => StoredFormat::Unsure,
                 };

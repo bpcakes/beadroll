@@ -1,4 +1,8 @@
+mod header;
 mod walk;
+
+use crate::ObjectFormat;
+pub use header::{ObjectHeader, ObjectKind};
 
 #[cfg(test)]
 use crate::hash::hex;
@@ -19,13 +23,14 @@ pub const MAX_PEEL_OBJECT_BYTES: usize = 4 * 1024 * 1024;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Object {
     pub oid: String,
-    pub kind: String,
+    pub kind: ObjectKind,
     pub data: Vec<u8>,
 }
 
 impl Object {
     pub fn matches_name(&self) -> bool {
-        object_id(&self.kind, &self.data, self.oid.len()).as_deref() == Some(self.oid.as_str())
+        ObjectFormat::from_hex_len(self.oid.len())
+            .is_some_and(|format| object_id(self.kind, &self.data, format) == self.oid)
     }
 }
 
@@ -94,7 +99,7 @@ impl Objects {
         &mut self,
         command: &str,
         name: &str,
-        read: impl FnOnce(&mut Process, Header<'_>) -> Result<T, BrokenSession>,
+        read: impl FnOnce(&mut Process, ObjectHeader<'_>) -> Result<T, BrokenSession>,
     ) -> Result<T, ReadError> {
         if name.is_empty() || name.contains(['\n', '\r', '\0']) {
             return Err(ReadError::Rejected);
@@ -109,43 +114,21 @@ impl Objects {
                     Some(" ambiguous") => return Ok(Err(ReadError::Rejected)),
                     _ => {}
                 }
-                read(process, header_fields(header).ok_or(BrokenSession)?).map(Ok)
+                read(process, ObjectHeader::parse(header).ok_or(BrokenSession)?).map(Ok)
             })
             .map_err(|BrokenSession| ReadError::BrokenSession)?
     }
 }
 
-fn contents(process: &mut Process, header: Header<'_>) -> Result<Object, BrokenSession> {
+fn contents(process: &mut Process, header: ObjectHeader<'_>) -> Result<Object, BrokenSession> {
     let data = process.exact(header.size.ok_or(BrokenSession)?)?;
     if process.exact(1)? != b"\n" {
         return Err(BrokenSession);
     }
     Ok(Object {
         oid: header.oid.to_owned(),
-        kind: header.kind.to_owned(),
+        kind: header.kind,
         data,
-    })
-}
-
-struct Header<'a> {
-    oid: &'a str,
-    kind: &'a str,
-    size: Option<u64>,
-}
-
-fn header_fields(header: &str) -> Option<Header<'_>> {
-    let fields: Vec<&str> = header.split(' ').collect();
-    let [oid, kind, size] = fields.as_slice() else {
-        return None;
-    };
-    let known = matches!(*kind, "blob" | "tree" | "commit" | "tag");
-    if !known || !is_object_name(oid.as_bytes()) || !digits(size) {
-        return None;
-    }
-    Some(Header {
-        oid,
-        kind,
-        size: size.parse().ok(),
     })
 }
 
@@ -161,7 +144,7 @@ pub fn batch_answers(mut out: &[u8], count: usize) -> Vec<Option<Object>> {
             if header.ends_with(" missing") {
                 return Some(None);
             }
-            let header = header_fields(header)?;
+            let header = ObjectHeader::parse(header)?;
             let size = header.size.and_then(|size| usize::try_from(size).ok())?;
             let data = out.get(..size)?.to_vec();
             if out.get(size) != Some(&b'\n') {
@@ -170,7 +153,7 @@ pub fn batch_answers(mut out: &[u8], count: usize) -> Vec<Option<Object>> {
             out = out.get(size + 1..)?;
             Some(Some(Object {
                 oid: header.oid.to_owned(),
-                kind: header.kind.to_owned(),
+                kind: header.kind,
                 data,
             }))
         };
@@ -209,16 +192,14 @@ pub(crate) fn peel_commit_with_limit<E>(
                 oid: current,
             });
         }
-        match object.kind.as_str() {
-            "commit" => return Ok(object),
-            "tag" => {
+        match object.kind {
+            ObjectKind::Commit => return Ok(object),
+            ObjectKind::Tag => {
                 current =
                     tag_target(&object.data, object.oid.len()).ok_or(WalkError::MalformedTag)?;
             }
-            other => {
-                return Err(WalkError::NotCommit {
-                    kind: other.to_owned(),
-                });
+            kind @ (ObjectKind::Tree | ObjectKind::Blob) => {
+                return Err(WalkError::NotCommit { kind });
             }
         }
     }
@@ -241,7 +222,7 @@ pub fn peel_root_tree<E>(
             oid: tree_oid,
         });
     }
-    if tree.kind != "tree" {
+    if tree.kind != ObjectKind::Tree {
         return Err(WalkError::NotTree {
             kind: tree.kind,
             oid: tree_oid,
@@ -275,7 +256,7 @@ pub(crate) fn root_tree_with_limits(
             oid: tree_oid,
         });
     }
-    if tree.kind != "tree" {
+    if tree.kind != ObjectKind::Tree {
         return Err(WalkError::NotTree {
             kind: tree.kind,
             oid: tree_oid,
@@ -319,15 +300,12 @@ pub fn commit_tree(data: &[u8], hex_len: usize) -> Option<String> {
 }
 
 pub fn is_object_name(name: &[u8]) -> bool {
-    matches!(name.len(), 40 | 64) && name.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    ObjectFormat::from_hex_len(name.len()).is_some()
+        && name.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn lower_hex(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
-fn digits(text: &str) -> bool {
-    !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
 }
 
 #[cfg(test)]

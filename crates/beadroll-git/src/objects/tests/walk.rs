@@ -448,7 +448,7 @@ fn wide_single_tree_is_bounded_and_wrong_type_subtree_is_not_mismatched() {
     let bad_dir = make_tree(&env, entry("40000", "0000aa01", &blob));
     let commit = commit_tree(&env, &bad_dir, "wrong-type");
     let expected = WalkError::NotTree {
-        kind: "blob".to_owned(),
+        kind: ObjectKind::Blob,
         oid: blob.clone(),
     };
     assert_eq!(

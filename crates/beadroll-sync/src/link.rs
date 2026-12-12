@@ -20,8 +20,8 @@ use std::path::PathBuf;
 
 use beadroll_core::json::Object;
 use beadroll_git::{
-    Env, IoError, local_damage, normalize_remote, sync_env, transport_config, transport_settings,
-    with_settings,
+    Env, IoError, ObjectFormat, local_damage, normalize_remote, sync_env, transport_config,
+    transport_settings, with_settings,
 };
 use beadroll_store::{
     Endpoint, Memo, Workspace, dir_entries, has_suffix, hex_token, layout, private_dir,
@@ -48,7 +48,7 @@ pub struct Link<'a> {
     pub ref_name: String,
     pub git_dir: PathBuf,
     pub env: Env,
-    object_format: Option<String>,
+    object_format: Option<ObjectFormat>,
     pub(crate) last_error: String,
     pub(crate) remote_counts: HashMap<String, usize>,
     pub forks: Vec<String>,

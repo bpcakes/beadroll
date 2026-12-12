@@ -5,8 +5,8 @@ use beadroll_core::event::FORMAT;
 use beadroll_core::json::{self, Value};
 use beadroll_core::text::{repr, str_of, strip};
 use beadroll_git::{
-    IoError, Output, StoredFormat, local_damage, lost_to_other_fetch, remote_lacks_objects,
-    stored_format,
+    IoError, ObjectFormat, Output, StoredFormat, local_damage, lost_to_other_fetch,
+    remote_lacks_objects, stored_format,
 };
 use beadroll_store::{Failpoints, Fired, hex_token, object_format};
 
@@ -70,21 +70,23 @@ impl Link<'_> {
             .run()?)
     }
 
-    fn stored_format_differs(&self, wanted: &str) -> Result<bool, Error> {
+    fn stored_format_differs(&self, wanted: ObjectFormat) -> Result<bool, Error> {
         match stored_format(&self.git_dir) {
             StoredFormat::Absent => Ok(false),
             StoredFormat::Named(have) if have == wanted => Ok(false),
             StoredFormat::Named(_) | StoredFormat::Unsure => {
                 let have = self.run(&[OsStr::new("rev-parse"), "--show-object-format".as_ref()])?;
-                Ok(have.success() && have.stdout_text() != wanted)
+                Ok(have.success() && have.stdout_text() != wanted.as_str())
             }
         }
     }
 
     fn prepare_repository(&mut self) -> Result<(), Error> {
         if self.object_format.is_none() {
-            let wanted = object_format(&self.ws.settings)?.unwrap_or_default();
-            if !wanted.is_empty() && self.stored_format_differs(&wanted)? {
+            let wanted = object_format(&self.ws.settings)?;
+            if let Some(format) = wanted
+                && self.stored_format_differs(format)?
+            {
                 self.before_replacement();
                 let stale = self
                     .git_dir
@@ -97,7 +99,7 @@ impl Link<'_> {
                 }
                 let _ = std::fs::remove_dir_all(&stale);
             }
-            self.object_format = Some(wanted);
+            self.object_format = wanted;
         }
         self.ensure_repository()
     }
@@ -109,12 +111,11 @@ impl Link<'_> {
         if complete {
             return Ok(());
         }
-        let format = self.object_format.clone().unwrap_or_default();
         let mut args: Vec<OsString> = ["init", "--quiet", "--bare", "--template=", "--shared=0600"]
             .iter()
             .map(OsString::from)
             .collect();
-        if !format.is_empty() {
+        if let Some(format) = self.object_format {
             args.push(format!("--object-format={format}").into());
         }
         args.push(self.git_dir.clone().into_os_string());

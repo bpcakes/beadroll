@@ -7,9 +7,8 @@ use std::rc::Rc;
 pub(super) use parse::parse_tree_entries;
 use parse::{ParseBudget, ParsedTree, is_dir_mode, parse_tree};
 
-use super::{Object, Objects, root_tree_bounded};
+use super::{Object, ObjectKind, Objects, ReadError, root_tree_bounded};
 use crate::hash::hex;
-use crate::objects::ReadError;
 
 pub const MAX_TREE_DEPTH: usize = 2048;
 pub const MAX_TREE_ENTRIES: usize = 524_288;
@@ -50,9 +49,9 @@ pub enum WalkError<E> {
     MalformedCommit,
     MalformedTag,
     TooManyTags,
-    NotCommit { kind: String },
-    NotTree { kind: String, oid: String },
-    Mismatched { kind: String, oid: String },
+    NotCommit { kind: ObjectKind },
+    NotTree { kind: ObjectKind, oid: String },
+    Mismatched { kind: ObjectKind, oid: String },
     UnsafeEntry,
     TooDeep,
     TooLarge,
@@ -141,7 +140,7 @@ pub(super) fn walk_tree_with_limits<E>(
             oid: root.oid,
         });
     }
-    if root.kind != "tree" {
+    if root.kind != ObjectKind::Tree {
         return Err(WalkError::NotTree {
             kind: root.kind,
             oid: root.oid,
@@ -297,7 +296,7 @@ impl<E, F: FnMut(&str, usize) -> Result<Object, WalkError<E>>> Listing<F> {
                         oid,
                     });
                 }
-                if object.kind != "tree" {
+                if object.kind != ObjectKind::Tree {
                     return Err(WalkError::NotTree {
                         kind: object.kind,
                         oid,
