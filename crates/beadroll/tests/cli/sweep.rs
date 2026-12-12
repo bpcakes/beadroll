@@ -4,6 +4,7 @@ mod run;
 
 use std::collections::BTreeMap;
 
+use crate::fixtures::words;
 use call::Rc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,42 +39,38 @@ struct Op {
     argv: fn(&Keys) -> Vec<String>,
 }
 
-fn words(words: &[&str]) -> Vec<String> {
-    words.iter().map(|word| (*word).to_owned()).collect()
-}
-
 const OPS: [Op; 9] = [
     Op {
         name: "claim",
         pre: Pre::Free,
-        argv: |k| words(&["claim", k.of('X')]),
+        argv: |k| words(["claim", k.of('X')]),
     },
     Op {
         name: "release",
         pre: Pre::A1Holds,
-        argv: |k| words(&["release", k.of('X')]),
+        argv: |k| words(["release", k.of('X')]),
     },
     Op {
         name: "takeover",
         pre: Pre::B1Holds,
-        argv: |k| words(&["takeover", k.of('X'), "--reason", "sweep"]),
+        argv: |k| words(["takeover", k.of('X'), "--reason", "sweep"]),
     },
     Op {
         name: "close",
         pre: Pre::A1Holds,
-        argv: |k| words(&["close", k.of('X'), "--reason", "done"]),
+        argv: |k| words(["close", k.of('X'), "--reason", "done"]),
     },
     Op {
         name: "delete",
         pre: Pre::A1Holds,
-        argv: |k| words(&["delete", k.of('X'), "--reason", "gone"]),
+        argv: |k| words(["delete", k.of('X'), "--reason", "gone"]),
     },
     Op {
         name: "update-edits",
         pre: Pre::Free,
         argv: |k| {
             let x = k.of('X');
-            words(&[
+            words([
                 "update",
                 x,
                 "--claim",
@@ -87,17 +84,17 @@ const OPS: [Op; 9] = [
     Op {
         name: "update-parent",
         pre: Pre::Free,
-        argv: |k| words(&["update", k.of('X'), "--claim", "--parent", k.of('P')]),
+        argv: |k| words(["update", k.of('X'), "--claim", "--parent", k.of('P')]),
     },
     Op {
         name: "update-closed",
         pre: Pre::Free,
-        argv: |k| words(&["update", k.of('X'), "--claim", "--status", "closed"]),
+        argv: |k| words(["update", k.of('X'), "--claim", "--status", "closed"]),
     },
     Op {
         name: "sync",
         pre: Pre::Sync,
-        argv: |_| words(&["sync"]),
+        argv: |_| words(["sync"]),
     },
 ];
 

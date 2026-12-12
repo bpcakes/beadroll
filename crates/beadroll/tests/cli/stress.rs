@@ -7,16 +7,68 @@ use beadroll_core::json::{Format, write};
 use beadroll_core::replay::replay;
 use beadroll_core::state::State;
 use beadroll_store::{Workspace, load_journal, view};
-use beadroll_test_support::{Json, Machine, Run, Sandbox, parse_json};
+use beadroll_test_support::{Json, Machine, Run, Sandbox, parse_json, reported_code};
 
-pub(crate) fn machines(sandbox: &Sandbox, name: &str) -> Vec<Machine> {
-    (0..6)
-        .map(|n| crate::rust_only(sandbox, &format!("{name}{n}")))
-        .collect()
+use crate::fixtures::words;
+
+const MACHINES: usize = 6;
+
+fn seed_machines<const N: usize>(
+    sandbox: &Sandbox,
+    prefix: &str,
+    groups: [(&str, usize); N],
+) -> (Vec<Machine>, [Vec<String>; N]) {
+    let machines: Vec<_> = (0..MACHINES)
+        .map(|n| crate::rust_only(sandbox, &format!("{prefix}{n}")))
+        .collect();
+    let first = &machines[0];
+    first.bead(["init", "--prefix", prefix]);
+    let keys = groups.map(|(title, count)| {
+        (0..count)
+            .map(|n| first.create(&format!("{title} {n}")))
+            .collect()
+    });
+    for machine in &machines {
+        machine.bead(["sync"]);
+    }
+    (machines, keys)
 }
 
-pub(crate) fn words<const N: usize>(parts: [&str; N]) -> Vec<String> {
-    parts.map(str::to_owned).to_vec()
+fn random_update(rng: &mut Rng, key: &str, notes: &str, labels: &[&str]) -> Vec<String> {
+    let priority = rng.below(5).to_string();
+    let edit = *rng.choice(&["--add-label", "--remove-label"]);
+    let label = *rng.choice(labels);
+    words([
+        "update",
+        key,
+        "--notes",
+        notes,
+        "--priority",
+        &priority,
+        edit,
+        label,
+    ])
+}
+
+fn expected_error(run: &Run, row: &dyn std::fmt::Debug, extra: &[&str]) -> String {
+    let code =
+        reported_code(run).unwrap_or_else(|| panic!("{row:?}: unstructured error: {}", run.stderr));
+    let domain = matches!(
+        code.as_str(),
+        "ISSUE_NOT_FOUND"
+            | "VALIDATION"
+            | "STATUS_CONFLICT"
+            | "ALREADY_CLAIMED"
+            | "NOT_OWNER"
+            | "CLAIMED_BY_OTHER"
+            | "CYCLE"
+    );
+    assert!(
+        domain || extra.contains(&code.as_str()),
+        "{row:?}: {}",
+        run.stderr
+    );
+    code
 }
 
 pub(crate) fn run_json(machine: &Machine, args: &[String]) -> Run {
