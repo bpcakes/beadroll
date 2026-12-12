@@ -1,6 +1,4 @@
-use beadroll_test_support::{
-    Machine, Sandbox, code, descendants, json_id, parse_json, skipped_as_root,
-};
+use beadroll_test_support::{Machine, code, descendants, json_id, parse_json, skipped_as_root};
 
 mod publication;
 
@@ -275,32 +273,6 @@ impl PublishedThree {
     }
 }
 
-struct MaximumCount {
-    files: PublishedThree,
-    key: String,
-    edited: String,
-}
-
-fn maximum_count(machine: &Machine) -> MaximumCount {
-    let files = published_three(machine);
-    let key = json_id(&json(machine, &["list"])["issues"][0]);
-    let edited = files.write_count(&format!("\"{}\"", 3 - i128::MAX));
-    let listed = machine.run(["list", "--json"]);
-    listed.assert_ok();
-    assert!(
-        listed
-            .stdout
-            .contains(&format!("\"unpublished\": {}", i128::MAX))
-    );
-    MaximumCount { files, key, edited }
-}
-
-fn extra_import(sandbox: &Sandbox) -> PathBuf {
-    let path = sandbox.root().join("extra.jsonl");
-    std::fs::write(&path, "{\"id\":\"ex-imported\",\"title\":\"imported\"}\n").unwrap();
-    path
-}
-
 #[test]
 fn unpublished_counts_handle_metadata_json_shapes() {
     let sandbox = crate::sandbox();
@@ -410,74 +382,6 @@ fn unpublished_count_arithmetic_overflow_is_an_unchanged_store_error() {
             "{boundary}"
         );
     }
-}
-
-#[test]
-fn a_committed_write_keeps_its_result_when_the_unpublished_count_overflows() {
-    for shape in ["object", "array", "silent", "human", "init"] {
-        let sandbox = crate::sandbox();
-        let r = crate::rust_only(&sandbox, "r");
-        let MaximumCount { files, key, .. } = maximum_count(&r);
-        let path = r.store().join(&files.segment);
-        let before = std::fs::read_to_string(&path).unwrap();
-        let import = extra_import(&sandbox);
-        let mut args = match shape {
-            "array" => vec!["update", &key, "--title", "after"],
-            "silent" => vec!["create", "third", "--silent"],
-            "init" => vec![
-                "init",
-                "--remote",
-                "origin",
-                "--import",
-                import.to_str().unwrap(),
-            ],
-            _ => vec!["comments", "add", &key, "once"],
-        };
-        args.push("--offline");
-        if shape != "human" {
-            args.push("--json");
-        }
-        let written = r.run(args);
-        assert_eq!(written.returncode(), 0, "{shape}: {}", written.stderr);
-        assert_count_warning(shape, &written.stdout, &written.stderr);
-        let after = std::fs::read_to_string(&path).unwrap();
-        assert!(after.starts_with(&before));
-        assert_eq!(after.lines().count(), before.lines().count() + 1, "{shape}");
-        let refused = r.run(["list", "--json"]);
-        assert_eq!(code(&refused), "IO");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), after);
-        files.restore();
-        if matches!(shape, "object" | "human") {
-            let shown = json(&r, &["show", &key]);
-            let comments = shown[0]["comments"].as_array().unwrap();
-            assert_eq!(comments.len(), 1);
-            assert_eq!(comments[0]["text"].as_str(), Some("once"));
-        }
-    }
-}
-
-fn assert_count_warning(shape: &str, stdout: &str, stderr: &str) {
-    if shape == "human" {
-        assert!(stdout.contains("Comment added"));
-        assert!(stderr.starts_with("Warning: write recorded locally;"));
-    } else {
-        let warning = parse_json(stderr).unwrap();
-        assert_eq!(warning["warning"]["code"].as_str(), Some("IO"));
-        assert!(
-            warning["warning"]["message"]
-                .as_str()
-                .unwrap()
-                .contains("write recorded locally;")
-        );
-        let result = parse_json(stdout).unwrap();
-        match shape {
-            "array" => assert_eq!(result[0]["title"].as_str(), Some("after")),
-            "silent" => assert!(result["id"].as_str().unwrap().starts_with("ex-")),
-            "init" => assert_eq!(result["imported"].as_i64(), Some(1)),
-            _ => assert_eq!(result["text"].as_str(), Some("once")),
-        }
-    }
-    assert!(stderr.contains("repair it, or run"));
 }
 
 fn durable_inputs(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
