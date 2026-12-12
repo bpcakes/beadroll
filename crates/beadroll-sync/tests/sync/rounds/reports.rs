@@ -1,11 +1,71 @@
 use std::path::{Path, PathBuf};
 
-use beadroll_store::{Endpoint, claim_files, read_attempt};
-use beadroll_sync::{Error, Tx, locked, synchronise};
-use beadroll_test_support::{Machine, git, json, json_line};
+use beadroll_store::{Endpoint, Workspace, claim_files, read_attempt};
+use beadroll_sync::{Error, NetworkMode, Tx, locked, synchronise};
+use beadroll_test_support::{Machine, Sandbox, git, json};
 
 use super::damage_tip;
 use crate::support::{Gate, actor, alongside, sandbox, text, workspace};
+
+fn imported_record(sandbox: &Sandbox) -> PathBuf {
+    let record = json!({
+        "id": "ex-a", "title": "A", "status": "open", "priority": 2, "issue_type": "task",
+        "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z",
+    });
+    sandbox.records("ext.jsonl", &[record])
+}
+
+fn imported_twice(sandbox: &Sandbox, network: NetworkMode) -> (Machine, Machine) {
+    let m1 = Machine::new(sandbox, "m1");
+    let m2 = Machine::new(sandbox, "m2");
+    let m3 = Machine::new(sandbox, "m3");
+    m1.bead(["init", "--prefix", "ex"]);
+    m2.bead(["sync"]);
+    m3.bead(["sync"]);
+    let path = imported_record(sandbox);
+    let path = path.to_str().expect("a UTF-8 path");
+    match network {
+        NetworkMode::Online => m3.bead(["import", path]),
+        NetworkMode::Offline => m3.bead(["import", path, "--offline"]),
+    };
+    m2.bead(["import", path, "--offline"]);
+    (m2, m3)
+}
+
+fn segments(listing: &str) -> impl Iterator<Item = &str> {
+    listing
+        .lines()
+        .filter(|path| path.ends_with(".jsonl") && !path.contains("/claims/"))
+}
+
+fn damage_segment(
+    sandbox: &Sandbox,
+    machine: &Machine,
+    tip: &str,
+    segment: &str,
+) -> (Workspace, Gate) {
+    let retry = Gate::new(sandbox, "retry");
+    let faults = format!(
+        "fetch.fetched@nth(2)={};backoff@always=skip",
+        retry.action()
+    );
+    let ws = workspace(machine, sandbox.origin(), &[("BEAD_FAILPOINTS", &faults)]);
+    let sync_git = ws.dir.join("sync.git");
+    git(
+        [
+            "--git-dir",
+            sync_git.to_str().unwrap(),
+            "fetch",
+            "-q",
+            sandbox.origin().to_str().unwrap(),
+            "+refs/beads/journal:refs/beads/held",
+        ],
+        None,
+    );
+    let blob = sandbox.origin_git(["rev-parse", &format!("{tip}:{segment}")]);
+    damage_tip(&sync_git, blob.trim());
+    (ws, retry)
+}
 
 fn pending_twin(store: &Path, accepted: &Path) -> PathBuf {
     let pending = store.join("pending");
@@ -21,7 +81,7 @@ fn a_retry_reports_only_its_final_confirmations_and_all_incoming_events() {
     let a = Machine::new(&sandbox, "a");
     let b = Machine::new(&sandbox, "b");
     a.bead(["init", "--prefix", "ex"]);
-    let key = text(&a.bead(["create", "owned here"]).unwrap()["id"]);
+    let key = a.create("owned here");
     a.bead(["claim", &key]);
     a.bead(["release", &key]);
     b.bead(["sync"]);
@@ -88,80 +148,27 @@ fn a_rebuilt_round_reports_the_rename_its_first_merge_made() {
     m1.extra.insert("BEAD_ROTATE_BYTES".into(), "1".into());
     m1.bead(["init", "--prefix", "ex"]);
     m2.bead(["sync"]);
-    let record = json!({
-        "id": "ex-a", "title": "A", "status": "open", "priority": 2, "issue_type": "task",
-        "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z",
-    });
-    let path = sandbox.root().join("ext.jsonl");
-    std::fs::write(&path, json_line(&record) + "\n").unwrap();
+    let path = imported_record(&sandbox);
     let path = path.to_str().expect("a UTF-8 path");
     m1.bead(["import", path]);
     m1.bead(["create", "later"]);
     m2.bead(["import", path, "--offline"]);
-    let origin = sandbox.origin().to_str().unwrap();
-    let tip = git(
-        ["--git-dir", origin, "rev-parse", "refs/beads/journal"],
-        None,
-    );
-    let listed = git(
-        [
-            "--git-dir",
-            origin,
-            "ls-tree",
-            "-r",
-            "--name-only",
-            tip.trim(),
-        ],
-        None,
-    );
-    let last = (listed.lines())
-        .filter(|path| path.ends_with(".jsonl") && !path.contains("/claims/"))
+    let tip = sandbox.journal_tip();
+    let listed = sandbox.origin_git(["ls-tree", "-r", "--name-only", &tip]);
+    let last = segments(&listed)
         .max()
         .expect("m1's last segment")
         .to_owned();
-    let blob = git(
-        [
-            "--git-dir",
-            origin,
-            "rev-parse",
-            &format!("{}:{last}", tip.trim()),
-        ],
-        None,
-    );
-    let import = (listed.lines())
-        .filter(|path| path.ends_with(".jsonl") && !path.contains("/claims/") && *path != last)
+    let import = segments(&listed)
+        .filter(|path| *path != last)
         .find(|path| {
-            git(
-                [
-                    "--git-dir",
-                    origin,
-                    "show",
-                    &format!("{}:{path}", tip.trim()),
-                ],
-                None,
-            )
-            .contains("ex-a")
+            sandbox
+                .origin_git(["show", &format!("{tip}:{path}")])
+                .contains("ex-a")
         })
         .expect("m1's import segment")
         .to_owned();
-    let ws = workspace(&m2, sandbox.origin(), &[]);
-    let sync_git = ws.dir.join("sync.git");
-    let fetch = [
-        "--git-dir",
-        sync_git.to_str().unwrap(),
-        "fetch",
-        "-q",
-        origin,
-        "+refs/beads/journal:refs/beads/held",
-    ];
-    git(fetch, None);
-    damage_tip(&sync_git, blob.trim());
-    let retry = Gate::new(&sandbox, "retry");
-    let faults = format!(
-        "fetch.fetched@nth(2)={};backoff@always=skip",
-        retry.action()
-    );
-    let ws = workspace(&m2, sandbox.origin(), &[("BEAD_FAILPOINTS", &faults)]);
+    let (ws, retry) = damage_segment(&sandbox, &m2, &tip, &last);
     let (result, met) = alongside(
         || synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap()),
         |done| {
@@ -186,23 +193,7 @@ fn a_rebuilt_round_reports_the_rename_its_first_merge_made() {
 #[test]
 fn a_retried_round_reports_against_the_keys_the_sync_began_with() {
     let sandbox = sandbox();
-    let (m1, m2, m3) = (
-        Machine::new(&sandbox, "m1"),
-        Machine::new(&sandbox, "m2"),
-        Machine::new(&sandbox, "m3"),
-    );
-    m1.bead(["init", "--prefix", "ex"]);
-    m2.bead(["sync"]);
-    m3.bead(["sync"]);
-    let record = json!({
-        "id": "ex-a", "title": "A", "status": "open", "priority": 2, "issue_type": "task",
-        "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z",
-    });
-    let path = sandbox.root().join("ext.jsonl");
-    std::fs::write(&path, json_line(&record) + "\n").unwrap();
-    let path = path.to_str().expect("a UTF-8 path");
-    m3.bead(["import", path, "--offline"]);
-    m2.bead(["import", path, "--offline"]);
+    let (m2, m3) = imported_twice(&sandbox, NetworkMode::Offline);
     let publishing = Gate::new(&sandbox, "publishing");
     let backoff = Gate::new(&sandbox, "backoff");
     let faults = format!(
@@ -230,73 +221,14 @@ fn a_retried_round_reports_against_the_keys_the_sync_began_with() {
 #[test]
 fn a_merge_that_fails_before_writing_keeps_the_keys_the_sync_began_with() {
     let sandbox = sandbox();
-    let (m1, m2, m3) = (
-        Machine::new(&sandbox, "m1"),
-        Machine::new(&sandbox, "m2"),
-        Machine::new(&sandbox, "m3"),
-    );
-    m1.bead(["init", "--prefix", "ex"]);
-    m2.bead(["sync"]);
-    m3.bead(["sync"]);
-    let record = json!({
-        "id": "ex-a", "title": "A", "status": "open", "priority": 2, "issue_type": "task",
-        "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z",
-    });
-    let path = sandbox.root().join("ext.jsonl");
-    std::fs::write(&path, json_line(&record) + "\n").unwrap();
-    let path = path.to_str().expect("a UTF-8 path");
-    m3.bead(["import", path]);
-    m2.bead(["import", path, "--offline"]);
-    let origin = sandbox.origin().to_str().unwrap();
-    let tip = git(
-        ["--git-dir", origin, "rev-parse", "refs/beads/journal"],
-        None,
-    );
-    let listed = git(
-        [
-            "--git-dir",
-            origin,
-            "ls-tree",
-            "-r",
-            "--name-only",
-            tip.trim(),
-        ],
-        None,
-    );
-    let ours = |path: &&str| path.ends_with(".jsonl") && !path.contains("/claims/");
-    let segments: Vec<&str> = listed.lines().filter(ours).collect();
+    let (m2, _m3) = imported_twice(&sandbox, NetworkMode::Online);
+    let tip = sandbox.journal_tip();
+    let listed = sandbox.origin_git(["ls-tree", "-r", "--name-only", &tip]);
     let ws = workspace(&m2, sandbox.origin(), &[]);
-    let sync_git = ws.dir.join("sync.git");
-    git(
-        [
-            "--git-dir",
-            sync_git.to_str().unwrap(),
-            "fetch",
-            "-q",
-            origin,
-            "+refs/beads/journal:refs/beads/held",
-        ],
-        None,
-    );
-    let m3_segment = (segments.iter())
+    let m3_segment = segments(&listed)
         .find(|path| !ws.dir.join(path).exists())
         .expect("a segment m2 lacks");
-    let blob = git(
-        [
-            "--git-dir",
-            origin,
-            "rev-parse",
-            &format!("{}:{m3_segment}", tip.trim()),
-        ],
-        None,
-    );
-    damage_tip(&sync_git, blob.trim());
-    let retry = Gate::new(&sandbox, "retry");
-    let faults = format!(
-        "fetch.fetched@nth(2)={};backoff@always=skip",
-        retry.action()
-    );
-    let ws = workspace(&m2, sandbox.origin(), &[("BEAD_FAILPOINTS", &faults)]);
+    let (ws, retry) = damage_segment(&sandbox, &m2, &tip, m3_segment);
     let (result, met) = alongside(
         || synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap()),
         |done| retry.meet(done, || m2.bead(["sync"])),
@@ -315,27 +247,12 @@ fn a_key_restored_between_rounds_without_a_rename_is_reported() {
     let sandbox = sandbox();
     let (a, b) = (Machine::new(&sandbox, "a"), Machine::new(&sandbox, "b"));
     a.bead(["init", "--prefix", "ex"]);
-    let key = text(&a.bead(["create", "the issue"]).unwrap()["id"]);
+    let key = a.create("the issue");
     b.bead(["sync"]);
-    let origin = sandbox.origin().to_str().unwrap();
-    let tip = git(
-        ["--git-dir", origin, "rev-parse", "refs/beads/journal"],
-        None,
-    );
-    let listed = git(
-        [
-            "--git-dir",
-            origin,
-            "ls-tree",
-            "-r",
-            "--name-only",
-            tip.trim(),
-        ],
-        None,
-    );
+    let tip = sandbox.journal_tip();
+    let listed = sandbox.origin_git(["ls-tree", "-r", "--name-only", &tip]);
     let ws = workspace(&b, sandbox.origin(), &[]);
-    let segment = (listed.lines())
-        .filter(|path| path.ends_with(".jsonl") && !path.contains("/claims/"))
+    let segment = segments(&listed)
         .find(|path| std::fs::read_to_string(ws.dir.join(path)).is_ok_and(|t| t.contains(&key)))
         .expect("a's segment")
         .to_owned();
@@ -348,32 +265,7 @@ fn a_key_restored_between_rounds_without_a_rename_is_reported() {
     assert_ne!(rewritten, held, "the create names the key");
     std::fs::write(ws.dir.join(&segment), rewritten).unwrap();
     assert_eq!(text(&b.show(&forged)["title"]), "the issue");
-    let sync_git = ws.dir.join("sync.git");
-    let fetch = [
-        "--git-dir",
-        sync_git.to_str().unwrap(),
-        "fetch",
-        "-q",
-        origin,
-        "+refs/beads/journal:refs/beads/held",
-    ];
-    git(fetch, None);
-    let blob = git(
-        [
-            "--git-dir",
-            origin,
-            "rev-parse",
-            &format!("{}:{segment}", tip.trim()),
-        ],
-        None,
-    );
-    damage_tip(&sync_git, blob.trim());
-    let retry = Gate::new(&sandbox, "retry");
-    let faults = format!(
-        "fetch.fetched@nth(2)={};backoff@always=skip",
-        retry.action()
-    );
-    let ws = workspace(&b, sandbox.origin(), &[("BEAD_FAILPOINTS", &faults)]);
+    let (ws, retry) = damage_segment(&sandbox, &b, &tip, &segment);
     let (result, met) = alongside(
         || synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap()),
         |done| retry.meet(done, || b.bead(["sync"])),
