@@ -35,55 +35,27 @@ pub fn view_outline(ws: &Workspace) -> Result<State, ViewError> {
 
 pub fn view_selecting<T, E: From<ViewError>>(
     ws: &Workspace,
-    mut select: impl FnMut(&State) -> Result<(T, Vec<EventId>), E>,
+    select: impl FnMut(&State) -> Result<(T, Vec<EventId>), E>,
 ) -> Result<(State, T), E> {
-    let mut state = view_outline(ws).map_err(E::from)?;
-    let (selected, uids) = select(&state)?;
-    if read_texts(ws, &mut state, uids) {
-        return Ok((state, selected));
-    }
-    let state = view(ws).map_err(E::from)?;
-    let (selected, _) = select(&state)?;
-    Ok((state, selected))
+    view_written_selecting(ws, outline(ws).map_err(E::from)?, select)
 }
 
 pub fn view_written_selecting<T, E: From<ViewError>>(
     ws: &Workspace,
-    mut state: State,
-    mut select: impl FnMut(&State) -> Result<(T, Vec<EventId>), E>,
+    state: State,
+    select: impl FnMut(&State) -> Result<(T, Vec<EventId>), E>,
 ) -> Result<(State, T), E> {
-    pending_listed(ws, &mut state).map_err(E::from)?;
-    let (selected, uids) = select(&state)?;
-    if read_texts(ws, &mut state, uids) {
-        return Ok((state, selected));
-    }
-    let state = view(ws).map_err(E::from)?;
-    let (selected, _) = select(&state)?;
+    let (state, _, selected) = select_texts(ws, state, select)?;
     Ok((state, selected))
 }
 
 pub fn projection_selecting<T, E: From<ViewError>>(
     ws: &Workspace,
-    mut select: impl FnMut(&State) -> Result<(T, Vec<EventId>), E>,
+    select: impl FnMut(&State) -> Result<(T, Vec<EventId>), E>,
 ) -> Result<(StoreView, T), E> {
-    let mut state = outline(ws).map_err(E::from)?;
-    let pending_attempts = pending_listed(ws, &mut state).map_err(E::from)?;
-    let (selected, uids) = select(&state)?;
-    if read_texts(ws, &mut state, uids) {
-        let placed_heads = state.placed_heads().to_vec();
-        return Ok((
-            StoreView {
-                state,
-                placed_heads,
-                pending_attempts,
-            },
-            selected,
-        ));
-    }
-    let mut state = full_state(ws).map_err(E::from)?;
-    let pending_attempts = pending_listed(ws, &mut state).map_err(E::from)?;
+    let state = outline(ws).map_err(E::from)?;
+    let (state, pending_attempts, selected) = select_texts(ws, state, select)?;
     let placed_heads = state.placed_heads().to_vec();
-    let (selected, _) = select(&state)?;
     Ok((
         StoreView {
             state,
@@ -92,6 +64,22 @@ pub fn projection_selecting<T, E: From<ViewError>>(
         },
         selected,
     ))
+}
+
+fn select_texts<T, E: From<ViewError>>(
+    ws: &Workspace,
+    mut state: State,
+    mut select: impl FnMut(&State) -> Result<(T, Vec<EventId>), E>,
+) -> Result<(State, usize, T), E> {
+    let pending = pending_listed(ws, &mut state).map_err(E::from)?;
+    let (selected, uids) = select(&state)?;
+    if read_texts(ws, &mut state, uids) {
+        return Ok((state, pending, selected));
+    }
+    let mut state = full_state(ws).map_err(E::from)?;
+    let pending = pending_listed(ws, &mut state).map_err(E::from)?;
+    let (selected, _) = select(&state)?;
+    Ok((state, pending, selected))
 }
 
 pub(crate) fn pending_listed(ws: &Workspace, state: &mut State) -> Result<usize, ViewError> {
@@ -203,10 +191,12 @@ mod tests {
     fn selecting_views_re_run_selector_on_text_cache_fallback() {
         let home = tempfile::tempdir().unwrap();
         let (ws, uid) = seeded_workspace(home.path());
-        // Populate projection + texts cache.
-        let _ = view_outline(&ws).unwrap();
-        // Remove texts file to force fallback to full load.
-        let _ = std::fs::remove_file(texts_path(&ws));
+        let clear_texts = || {
+            let outline = view_outline(&ws).unwrap();
+            std::fs::remove_file(texts_path(&ws)).unwrap();
+            outline
+        };
+        clear_texts();
 
         let mut calls = 0usize;
         let (st, selected_uid) = view_selecting::<_, super::ViewError>(&ws, |st| {
@@ -219,9 +209,18 @@ mod tests {
         assert_eq!(selected_uid, uid);
         assert!(st.issue(uid).unwrap().hydrated().is_ok());
 
-        // Populate again, then delete texts cache and check projection_selecting.
-        let _ = view_outline(&ws).unwrap();
-        let _ = std::fs::remove_file(texts_path(&ws));
+        let written = clear_texts();
+        let mut written_calls = 0;
+        let (st, count) =
+            super::view_written_selecting::<_, super::ViewError>(&ws, written, |_| {
+                written_calls += 1;
+                Ok((written_calls, vec![uid]))
+            })
+            .unwrap();
+        assert_eq!(count, 2);
+        assert!(st.issue(uid).unwrap().hydrated().is_ok());
+
+        clear_texts();
         let mut proj_calls = 0usize;
         let (store_view, key) = projection_selecting::<_, super::ViewError>(&ws, |st| {
             proj_calls += 1;

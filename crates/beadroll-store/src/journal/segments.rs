@@ -49,14 +49,18 @@ pub fn repair_tail(ws: &Workspace, path: &Path) -> Result<(), Error> {
     write_atomic(path, &fixed, FileMode::Private, &ws.settings.failpoints)
 }
 
-fn inspect_tail(path: &Path) -> Result<TailState, Error> {
-    let fd = rustix::fs::open(
+fn open_segment(path: &Path, flags: OFlags) -> Result<File, IoError> {
+    rustix::fs::open(
         path,
-        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
-        Mode::empty(),
+        flags | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+        Mode::RUSR | Mode::WUSR,
     )
-    .map_err(|e| IoError::at(&io::Error::from(e), path))?;
-    let mut file = File::from(fd);
+    .map(File::from)
+    .map_err(|e| IoError::at(&io::Error::from(e), path))
+}
+
+fn inspect_tail(path: &Path) -> Result<TailState, Error> {
+    let mut file = open_segment(path, OFlags::RDONLY)?;
     let meta = file.metadata().map_err(|e| IoError::at(&e, path))?;
     if !meta.is_file() {
         return Ok(TailState::Torn(file));
@@ -150,13 +154,7 @@ pub fn append_events(
         private_dirs(parent, failpoints)?;
     }
     let data = encode_events(events)?;
-    let fd = rustix::fs::open(
-        &path,
-        OFlags::WRONLY | OFlags::APPEND | OFlags::CREATE | OFlags::CLOEXEC | OFlags::NOFOLLOW,
-        Mode::RUSR | Mode::WUSR,
-    )
-    .map_err(|e| IoError::at(&io::Error::from(e), &path))?;
-    let mut file = File::from(fd);
+    let mut file = open_segment(&path, OFlags::WRONLY | OFlags::APPEND | OFlags::CREATE)?;
     let began = file
         .seek(SeekFrom::End(0))
         .map_err(|e| IoError::at(&e, &path))?;
@@ -185,13 +183,7 @@ pub fn append_events(
 }
 
 pub fn extend_segment(path: &Path, more: &[u8]) -> Result<(), Error> {
-    let fd = rustix::fs::open(
-        path,
-        OFlags::WRONLY | OFlags::APPEND | OFlags::CLOEXEC | OFlags::NOFOLLOW,
-        Mode::empty(),
-    )
-    .map_err(|e| IoError::at(&io::Error::from(e), path))?;
-    let mut file = File::from(fd);
+    let mut file = open_segment(path, OFlags::WRONLY | OFlags::APPEND)?;
     file.seek(SeekFrom::End(0))
         .map_err(|e| IoError::at(&e, path))?;
     file.write_all(more).map_err(|e| IoError::at(&e, path))?;

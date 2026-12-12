@@ -1,4 +1,4 @@
-use beadroll_core::projection::Projection;
+use beadroll_core::projection::{Projection, Writeback};
 
 use super::file::{self, Made};
 use super::texts::{self, TextFileAccess};
@@ -6,7 +6,7 @@ use super::{SLACK, projection_path, texts_path};
 use crate::fs::{LockedFile, abandoned, write_cache_parts};
 use crate::workspace::Workspace;
 
-pub(super) fn save(ws: &Workspace, mut made: Made, projection: &mut Projection) {
+pub(super) fn save(ws: &Workspace, made: Made, projection: &mut Projection) {
     if made.files.is_empty() || !ws.events_dir.is_dir() {
         return;
     }
@@ -29,17 +29,8 @@ pub(super) fn save(ws: &Workspace, mut made: Made, projection: &mut Projection) 
             let Some(write) = projection.prepare_append(len) else {
                 return;
             };
-            let encoded = write.encoded();
-            made.texts = write.generation();
-            if texts::append(ws, &file, len, &encoded.texts)
-                && write_cache_parts(
-                    &projection_path(ws),
-                    &file::parts(&file::head(&made, encoded, catch_up), encoded),
-                    &ws.settings.failpoints,
-                )
-                .is_ok()
-            {
-                write.written();
+            if texts::append(ws, &file, len, &write.encoded().texts) {
+                save_projection(ws, made, catch_up, write);
             }
             return;
         }
@@ -47,16 +38,20 @@ pub(super) fn save(ws: &Workspace, mut made: Made, projection: &mut Projection) 
     let Ok(write) = projection.prepare_rewrite(texts::START) else {
         return;
     };
+    if texts::start(ws, write.generation(), &write.encoded().texts) {
+        save_projection(ws, made, catch_up, write);
+    }
+}
+
+fn save_projection(ws: &Workspace, mut made: Made, catch_up: file::CatchUp, write: Writeback<'_>) {
+    made.texts = write.generation();
     let encoded = write.encoded();
-    let generation = write.generation();
-    made.texts = generation;
-    if texts::start(ws, generation, &encoded.texts)
-        && write_cache_parts(
-            &projection_path(ws),
-            &file::parts(&file::head(&made, encoded, catch_up), encoded),
-            &ws.settings.failpoints,
-        )
-        .is_ok()
+    if write_cache_parts(
+        &projection_path(ws),
+        &file::parts(&file::head(&made, encoded, catch_up), encoded),
+        &ws.settings.failpoints,
+    )
+    .is_ok()
     {
         write.written();
     }
