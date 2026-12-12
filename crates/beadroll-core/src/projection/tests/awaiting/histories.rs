@@ -156,7 +156,7 @@ fn histories_heavy_in_imports_that_wait_agree_every_way_and_with_replay_before_t
     for seed in 0..30 {
         let mut answered = edges::START;
         const BATCHES: usize = 50;
-        let (world, applied) =
+        let checked =
             Schedule::AWAITING.project_batches(20_261_015 + seed, BATCHES, act, |n, state| {
                 let coverage = if n + 1 == BATCHES {
                     AnswerCoverage::EveryWay
@@ -165,7 +165,8 @@ fn histories_heavy_in_imports_that_wait_agree_every_way_and_with_replay_before_t
                 };
                 answered = edges::fold(answered, state, coverage);
             });
-        exercised.applied += applied;
+        exercised.applied += checked.applied;
+        let world = checked.world;
         let everything: Vec<usize> = (0..world.events.len()).collect();
         let state = replay(load(&world, &everything)).unwrap();
         exercised.asks();

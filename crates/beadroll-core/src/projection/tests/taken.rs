@@ -1,12 +1,12 @@
 use crate::projection::Appended;
 use std::collections::BTreeMap;
 
-use super::super::{Extended, Projection, Record, project, retained};
+use super::super::{Extended, Projection, Record, retained};
 use super::awaiting::fnv;
 use super::marked::{self, Records};
 use super::{
-    MACHINES, Rng, TextFile, World, WriteBack, answers_alike, edges, equal, flawed, load, owned,
-    read_back, read_in, records, same, shown, whole,
+    MACHINES, Rng, TextFile, World, WriteBack, edges, equal, flawed, load, owned, read_back,
+    read_in, records, shown, whole,
 };
 use crate::journal::JournalOrder;
 use crate::projection::tests::HistoryKind;
@@ -60,9 +60,7 @@ pub(super) fn differential(seeds: impl IntoIterator<Item = u64>, flawed: History
     };
     for seed in seeds {
         let mut world = World::of(20_261_012 + seed, flawed);
-        world.init();
-        let mut held: Vec<usize> = vec![0];
-        let first = project(load(&world, &held)).unwrap();
+        let (mut held, first) = world.start_projection();
         let mut tracks = WriteBack::EVERY.map(|back| (first.clone(), TextFile::new(), back, None));
         let mut stored = WriteBack::EVERY.map(|back| Stored::new(&first, back, seed));
         let mut answers = edges::START;
@@ -71,10 +69,7 @@ pub(super) fn differential(seeds: impl IntoIterator<Item = u64>, flawed: History
             let batch = world.next_batch();
             let reading_back = world.rng.chance(50);
             held.extend(&batch);
-            let full = project(load(&world, &held)).unwrap();
-            let replayed = replay(load(&world, &held)).unwrap();
-            assert!(same(full.state(), &replayed));
-            assert!(answers_alike(&full, &replayed), "seed {seed}");
+            let full = world.checked_projection(&held, seed);
             shown::agree(&load(&world, &held), full.state());
             answers = edges::fold(
                 answers,

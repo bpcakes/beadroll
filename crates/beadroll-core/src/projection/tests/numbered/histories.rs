@@ -89,9 +89,9 @@ fn histories_of_numbered_keys_agree_every_way_and_with_replay_before_the_runs() 
     let mut exercised = Exercised::default();
     used::taken();
     for seed in 0..20 {
-        let (world, applied) =
-            Schedule::NUMBERED.project_batches(20_261_026 + seed, 40, act, |_, _| {});
-        exercised.applied += applied;
+        let checked = Schedule::NUMBERED.project_batches(20_261_026 + seed, 40, act, |_, _| {});
+        exercised.applied += checked.applied;
+        let world = checked.world;
         asked::taken();
         let everything: Vec<usize> = (0..world.events.len()).collect();
         let state = replay(load(&world, &everything)).unwrap();
