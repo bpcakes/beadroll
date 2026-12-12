@@ -1,5 +1,7 @@
 use beadroll_test_support::{Machine, code, json};
 
+use crate::commands::fixtures::event_count;
+
 fn rejected(machine: &Machine, args: &[&str], syntax: &str) {
     let human = machine.run(args);
     assert_eq!(human.returncode(), 1, "{args:?}: {human:?}");
@@ -16,8 +18,7 @@ fn rejected(machine: &Machine, args: &[&str], syntax: &str) {
 #[test]
 fn comments_require_add_for_text_and_writing_options() {
     let sandbox = crate::sandbox();
-    let machine = crate::rust_only(&sandbox, "comments");
-    machine.bead(["init", "--prefix", "ex"]);
+    let machine = crate::rust_only(&sandbox, "comments").initialized("ex");
     let issue = machine.bead(["create", "Notes"]).unwrap();
     let key = issue["id"].as_str().unwrap();
     let before = machine.bead(["log", "--limit", "0"]).unwrap();
@@ -58,12 +59,9 @@ fn comments_require_add_for_text_and_writing_options() {
 #[test]
 fn dependency_reads_reject_surplus_issues_and_writing_options() {
     let sandbox = crate::sandbox();
-    let machine = crate::rust_only(&sandbox, "dependencies");
-    machine.bead(["init", "--prefix", "ex"]);
-    let a = machine.bead(["create", "A"]).unwrap();
-    let b = machine.bead(["create", "B"]).unwrap();
-    let a = a["id"].as_str().unwrap();
-    let b = b["id"].as_str().unwrap();
+    let machine = crate::rust_only(&sandbox, "dependencies").initialized("ex");
+    let (a, b) = (machine.create("A"), machine.create("B"));
+    let (a, b) = (a.as_str(), b.as_str());
     let before = machine.bead(["log", "--limit", "0"]).unwrap();
 
     for form in [vec!["dep", a], vec!["dep", "list", a]] {
@@ -90,8 +88,7 @@ fn dependency_reads_reject_surplus_issues_and_writing_options() {
 #[test]
 fn comment_reads_and_explicit_add_keep_their_meaning() {
     let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "comments");
-    machine.bead(["init", "--prefix", "ex"]);
+    let machine = Machine::new(&sandbox, "comments").initialized("ex");
     let issue = machine.bead(["create", "Notes"]).unwrap();
     let key = issue["id"].as_str().unwrap();
     for args in [vec!["comments", key], vec!["comments", "list", key]] {
@@ -122,12 +119,9 @@ fn comment_reads_and_explicit_add_keep_their_meaning() {
 #[test]
 fn dependency_reads_and_explicit_changes_keep_their_meaning() {
     let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "dependencies");
-    machine.bead(["init", "--prefix", "ex"]);
-    let a = machine.bead(["create", "A"]).unwrap();
-    let b = machine.bead(["create", "B"]).unwrap();
-    let a = a["id"].as_str().unwrap();
-    let b = b["id"].as_str().unwrap();
+    let machine = Machine::new(&sandbox, "dependencies").initialized("ex");
+    let (a, b) = (machine.create("A"), machine.create("B"));
+    let (a, b) = (a.as_str(), b.as_str());
     machine.bead(["dep", "add", a, b, "--type", "blocks"]);
     for args in [vec!["dep", a], vec!["dep", "list", a]] {
         let listed = machine.bead(args).unwrap();
@@ -157,12 +151,8 @@ fn dependency_reads_and_explicit_changes_keep_their_meaning() {
 #[test]
 fn a_comment_given_two_ways_is_refused() {
     let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "a");
-    machine.bead(["init", "--prefix", "ex"]);
-    let key = machine.bead(["create", "x"]).unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let machine = Machine::new(&sandbox, "a").initialized("ex");
+    let key = machine.create("x");
     let file = sandbox.root().join("comment.txt");
     std::fs::write(&file, "from the file").unwrap();
     let file = file.to_str().unwrap();
@@ -194,14 +184,9 @@ fn a_comment_given_two_ways_is_refused() {
 #[test]
 fn empty_titles_tombstone_creates_and_empty_labels_change_nothing() {
     let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "a");
-    machine.bead(["init", "--prefix", "ex"]);
-    let key = machine.bead(["create", "kept"]).unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let events = |m: &Machine| m.bead(["info"]).unwrap()["events"].clone();
-    let before = events(&machine);
+    let machine = Machine::new(&sandbox, "a").initialized("ex");
+    let key = machine.create("kept");
+    let before = event_count(&machine);
     for title in ["", "   "] {
         let refused = machine.run(["update", key.as_str(), "--title", title, "--json"]);
         assert_eq!(
@@ -232,7 +217,7 @@ fn empty_titles_tombstone_creates_and_empty_labels_change_nothing() {
         );
     }
     assert_eq!(
-        events(&machine),
+        event_count(&machine),
         before,
         "a refused or empty update wrote an event"
     );
@@ -241,17 +226,19 @@ fn empty_titles_tombstone_creates_and_empty_labels_change_nothing() {
 #[test]
 fn removing_a_label_the_issue_does_not_have_writes_nothing() {
     let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "a");
-    machine.bead(["init", "--prefix", "ex"]);
+    let machine = Machine::new(&sandbox, "a").initialized("ex");
     let key = machine.bead(["create", "x", "-l", "kept"]).unwrap()["id"]
         .as_str()
         .unwrap()
         .to_owned();
-    let events = |m: &Machine| m.bead(["info"]).unwrap()["events"].clone();
-    let before = events(&machine);
+    let before = event_count(&machine);
     let updated = machine.run(["update", key.as_str(), "--remove-label", "nosuch"]);
     assert_eq!(updated.returncode(), 0, "{}", updated.stderr);
-    assert_eq!(events(&machine), before, "a removal of nothing was written");
+    assert_eq!(
+        event_count(&machine),
+        before,
+        "a removal of nothing was written"
+    );
     machine.bead(["update", key.as_str(), "--remove-label", "kept"]);
     let shown = machine.bead(["show", key.as_str()]).unwrap();
     assert!(
@@ -263,8 +250,7 @@ fn removing_a_label_the_issue_does_not_have_writes_nothing() {
 #[test]
 fn missing_arguments_say_what_is_missing_and_how_to_give_it() {
     let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "a");
-    machine.bead(["init", "--prefix", "ex"]);
+    let machine = Machine::new(&sandbox, "a").initialized("ex");
     let claim = machine.run(["claim", "--json"]);
     assert_eq!(code(&claim), "USAGE", "{}", claim.stderr);
     assert!(
@@ -289,12 +275,8 @@ fn missing_arguments_say_what_is_missing_and_how_to_give_it() {
 #[test]
 fn an_empty_parent_or_type_is_refused() {
     let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "a");
-    machine.bead(["init", "--prefix", "ex"]);
-    let key = machine.bead(["create", "x"]).unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let machine = Machine::new(&sandbox, "a").initialized("ex");
+    let key = machine.create("x");
     for args in [
         &["update", key.as_str(), "--parent", ""][..],
         &["update", key.as_str(), "-t", ""],
@@ -323,14 +305,9 @@ fn an_empty_parent_or_type_is_refused() {
 #[test]
 fn update_refuses_what_it_would_undo_itself() {
     let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "a");
-    machine.bead(["init", "--prefix", "ex"]);
-    let key = machine.bead(["create", "x"]).unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let events = || machine.bead(["info"]).unwrap()["events"].clone();
-    let before = events();
+    let machine = Machine::new(&sandbox, "a").initialized("ex");
+    let key = machine.create("x");
+    let before = event_count(&machine);
     let claimed = machine.run([
         "update",
         key.as_str(),
@@ -362,7 +339,7 @@ fn update_refuses_what_it_would_undo_itself() {
         "--json",
     ]);
     assert_eq!(code(&removed), "USAGE", "{}", removed.stderr);
-    assert_eq!(events(), before, "a refused update wrote");
+    assert_eq!(event_count(&machine), before, "a refused update wrote");
 }
 
 #[test]
@@ -373,14 +350,9 @@ fn an_option_given_as_nothing_is_refused() {
         let run = fresh.run(args.iter().copied().chain(["--json"]));
         assert_eq!(code(&run), "VALIDATION", "{args:?}: {}", run.stderr);
     }
-    let machine = Machine::new(&sandbox, "a");
-    machine.bead(["init", "--prefix", "ex"]);
-    let key = machine.bead(["create", "x"]).unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let events = || machine.bead(["info"]).unwrap()["events"].clone();
-    let before = events();
+    let machine = Machine::new(&sandbox, "a").initialized("ex");
+    let key = machine.create("x");
+    let before = event_count(&machine);
     let refused: [(&[&str], &str); 8] = [
         (&["update", key.as_str(), "--status", ""], "VALIDATION"),
         (&["create", "y", "--status", " "], "VALIDATION"),
@@ -398,18 +370,16 @@ fn an_option_given_as_nothing_is_refused() {
         let run = machine.run(args.iter().copied().chain(["--json"]));
         assert_eq!(code(&run), expected, "{args:?}: {}", run.stderr);
     }
-    assert_eq!(events(), before, "a refused option wrote");
+    assert_eq!(event_count(&machine), before, "a refused option wrote");
 }
 
 #[test]
 fn an_unknown_status_to_set_is_refused_with_those_the_command_takes() {
     let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "a");
-    machine.bead(["init", "--prefix", "ex"]);
+    let machine = Machine::new(&sandbox, "a").initialized("ex");
     let created = machine.bead(["create", "x"]).unwrap();
     let key = created["id"].as_str().unwrap();
-    let events = || machine.bead(["info"]).unwrap()["events"].clone();
-    let before = events();
+    let before = event_count(&machine);
     let settable = "--status takes open, blocked, deferred or closed";
     let refused: [(&[&str], String); 6] = [
         (
@@ -448,5 +418,5 @@ fn an_unknown_status_to_set_is_refused_with_those_the_command_takes() {
         let human = machine.run(args);
         assert_eq!(human.stderr.trim_end(), format!("Error: {message}"));
     }
-    assert_eq!(events(), before, "a refused status wrote");
+    assert_eq!(event_count(&machine), before, "a refused status wrote");
 }

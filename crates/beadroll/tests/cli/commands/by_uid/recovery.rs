@@ -6,9 +6,9 @@ use beadroll_test_support::{
 
 use super::races::two_machines;
 use super::retries::{NO_REBUILD, setup_renumbered_children};
-use super::uid_of;
+use super::{retry_without_rebuild, uid_of};
 use crate::commands::fixtures::record;
-use crate::fixtures::{crashing_after_push, pending_receipts};
+use crate::fixtures::{crash_after_push, crashing_after_push, pending_receipts};
 
 // Valid UUIDv7 at MAX_MILLIS (2100-01-01) so it passes timestamp checks and sorts after real IDs.
 pub(super) const LATER_VALID_ID: &str = "03bb2b08-0000-7000-8000-000000000001";
@@ -23,6 +23,36 @@ struct ShiftedPair {
     x_uid: String,
     a_uid: String,
     b_uid: String,
+}
+
+enum PartialClaim {
+    Claim,
+    Update,
+}
+
+impl ShiftedPair {
+    fn interrupt(&self, command: PartialClaim) -> Vec<&str> {
+        self.b.bead(["claim", &self.first]);
+        let mut args = match command {
+            PartialClaim::Claim => vec!["claim", self.first.as_str(), self.second.as_str()],
+            PartialClaim::Update => vec![
+                "update",
+                self.first.as_str(),
+                self.second.as_str(),
+                "--claim",
+            ],
+        };
+        crash_after_push(&self.b, &args);
+        self.a.bead(["sync"]);
+        args.insert(0, "--json");
+        args
+    }
+
+    fn assert_sibling_untouched(&self) {
+        let shown = self.b.bead(["show", "--by-uid", &self.x_uid]).unwrap();
+        assert_eq!(shown[0]["id"].as_str(), Some(self.first.as_str()));
+        assert!(shown[0].get("claim").is_none(), "{shown:?}");
+    }
 }
 
 fn setup_shifted_pair(sandbox: &Sandbox) -> ShiftedPair {
@@ -121,15 +151,9 @@ fn interrupted_partial_claim_after_settled_sibling_collision_recovers() {
     assert_eq!(json_id(&fourth), k4);
 
     b.bead(["claim", &k3]);
-    let crashed = crashing_after_push(&b, &["claim", &k3, &k4]).run();
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
+    crash_after_push(&b, &["claim", &k3, &k4]);
 
-    let retried_run = b
-        .cmd(["--json", "claim", &k3, &k4])
-        .env("BEAD_FAILPOINTS", NO_REBUILD)
-        .run();
-    assert_eq!(retried_run.returncode(), 0, "{}", retried_run.stderr);
-    let retried = parse_json(&retried_run.stdout).expect("JSON output");
+    let retried = retry_without_rebuild(&b, &["--json", "claim", &k3, &k4]);
     assert_eq!(retried[0]["uid"].as_str(), Some(u3.as_str()));
     assert_eq!(retried[0]["id"].as_str(), Some(k3.as_str()));
     assert_eq!(retried[1]["uid"].as_str(), Some(u4.as_str()));
@@ -152,8 +176,7 @@ fn interrupted_partial_claim_with_shortened_key_survives_exact_key_import() {
     let short_y = y_key.strip_prefix("ex-").expect("ex- prefix");
 
     b.bead(["claim", &x_key]);
-    let crashed = crashing_after_push(&b, &["claim", short_x, short_y]).run();
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
+    crash_after_push(&b, &["claim", short_x, short_y]);
 
     // Another machine imports an issue whose exact key equals the shortened bare key `short_x`
     // without causing any rename in the tracker.
@@ -163,12 +186,7 @@ fn interrupted_partial_claim_with_shortened_key_survives_exact_key_import() {
     a.bead(["import", export.to_str().expect("UTF-8 path")]);
     a.bead(["sync"]);
 
-    let retried_run = b
-        .cmd(["--json", "claim", short_x, short_y])
-        .env("BEAD_FAILPOINTS", NO_REBUILD)
-        .run();
-    assert_eq!(retried_run.returncode(), 0, "{}", retried_run.stderr);
-    let retried = parse_json(&retried_run.stdout).expect("JSON output");
+    let retried = retry_without_rebuild(&b, &["--json", "claim", short_x, short_y]);
     assert_eq!(retried[0]["uid"].as_str(), Some(x_uid.as_str()));
     assert_eq!(retried[0]["id"].as_str(), Some(x_key.as_str()));
     assert_eq!(retried[1]["uid"].as_str(), Some(y_uid.as_str()));
@@ -182,65 +200,28 @@ fn interrupted_partial_claim_with_shortened_key_survives_exact_key_import() {
 
 #[test]
 fn interrupted_partial_claim_and_update_after_key_shift_recover_original_order() {
-    for command in [
-        ["claim", "", ""].as_slice(),
-        ["update", "", "", "--claim"].as_slice(),
-    ] {
+    for command in [PartialClaim::Claim, PartialClaim::Update] {
         let sandbox = crate::sandbox();
         let pair = setup_shifted_pair(&sandbox);
-        pair.b.bead(["claim", &pair.first]);
+        let args = pair.interrupt(command);
 
-        let mut args: Vec<&str> = command.to_vec();
-        args[1] = &pair.first;
-        args[2] = &pair.second;
-        let crashed = crashing_after_push(&pair.b, &args).run();
-        assert_eq!(crashed.returncode(), 99, "{args:?}: {}", crashed.stderr);
-
-        pair.a.bead(["sync"]);
-
-        let mut json_args = vec!["--json"];
-        json_args.extend_from_slice(&args);
-        let retried_run = pair
-            .b
-            .cmd(json_args)
-            .env("BEAD_FAILPOINTS", NO_REBUILD)
-            .run();
-        assert_eq!(
-            retried_run.returncode(),
-            0,
-            "{args:?}: {}",
-            retried_run.stderr
-        );
-        let retried = parse_json(&retried_run.stdout).expect("JSON output");
+        let retried = retry_without_rebuild(&pair.b, &args);
         assert_eq!(retried[0]["uid"].as_str(), Some(pair.a_uid.as_str()));
         assert_eq!(retried[0]["id"].as_str(), Some(pair.second.as_str()));
         assert_eq!(retried[1]["uid"].as_str(), Some(pair.b_uid.as_str()));
         assert_eq!(retried[1]["id"].as_str(), Some(pair.third.as_str()));
         assert!(pending_receipts(&pair.b).is_empty());
 
-        let shown_x = pair.b.bead(["show", "--by-uid", &pair.x_uid]).unwrap();
-        assert_eq!(shown_x[0]["id"].as_str(), Some(pair.first.as_str()));
-        assert!(shown_x[0].get("claim").is_none(), "{shown_x:?}");
+        pair.assert_sibling_untouched();
     }
 }
 
 #[test]
 fn repeated_unresolved_target_match_retries_keep_receipt_and_never_rebuild() {
-    for command in [
-        ["claim", "", ""].as_slice(),
-        ["update", "", "", "--claim"].as_slice(),
-    ] {
+    for command in [PartialClaim::Claim, PartialClaim::Update] {
         let sandbox = crate::sandbox();
         let pair = setup_shifted_pair(&sandbox);
-        pair.b.bead(["claim", &pair.first]);
-
-        let mut args: Vec<&str> = command.to_vec();
-        args[1] = &pair.first;
-        args[2] = &pair.second;
-        let crashed = crashing_after_push(&pair.b, &args).run();
-        assert_eq!(crashed.returncode(), 99, "{args:?}: {}", crashed.stderr);
-
-        pair.a.bead(["sync"]);
+        let args = pair.interrupt(command);
         pair.b.bead(["sync"]);
 
         // Plant a valid-timestamp, matching-stem attempt whose dep is missing so
@@ -255,14 +236,8 @@ fn repeated_unresolved_target_match_retries_keep_receipt_and_never_rebuild() {
         );
         let (_, bad_receipt) = plant_matching_attempt(&pair.b, LATER_VALID_ID, line.as_bytes());
 
-        let mut json_args = vec!["--json"];
-        json_args.extend_from_slice(&args);
         for attempt in 1..=2 {
-            let retried = pair
-                .b
-                .cmd(json_args.iter().copied())
-                .env("BEAD_FAILPOINTS", NO_REBUILD)
-                .run();
+            let retried = pair.b.cmd(&args).env("BEAD_FAILPOINTS", NO_REBUILD).run();
             assert_eq!(retried.returncode(), 1, "{args:?} retry {attempt}");
             assert_eq!(
                 code(&retried),
@@ -280,8 +255,7 @@ fn repeated_unresolved_target_match_retries_keep_receipt_and_never_rebuild() {
                 "{args:?} retry {attempt} must keep its receipt on UNRESOLVED"
             );
         }
-        let shown_x = pair.b.bead(["show", "--by-uid", &pair.x_uid]).unwrap();
-        assert!(shown_x[0].get("claim").is_none(), "{shown_x:?}");
+        pair.assert_sibling_untouched();
     }
 }
 
@@ -349,8 +323,7 @@ fn interrupted_update_claim_with_partial_label_removal_survives_key_shift() {
         "--remove-label",
         "urgent",
     ];
-    let crashed = crashing_after_push(&pair.b, &args).run();
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
+    crash_after_push(&pair.b, &args);
 
     pair.a.bead(["sync"]);
 
@@ -370,9 +343,7 @@ fn interrupted_update_claim_with_partial_label_removal_survives_key_shift() {
     assert!(updated[1].get("labels").is_none(), "{updated:?}");
     assert!(pending_receipts(&pair.b).is_empty());
 
-    let shown_x = pair.b.bead(["show", "--by-uid", &pair.x_uid]).unwrap();
-    assert_eq!(shown_x[0]["id"].as_str(), Some(pair.first.as_str()));
-    assert!(shown_x[0].get("claim").is_none(), "{shown_x:?}");
+    pair.assert_sibling_untouched();
 }
 
 #[test]
@@ -381,8 +352,7 @@ fn corrupt_mismatched_or_unreadable_attempt_on_release_retry_keeps_receipt_and_f
     let setup = setup_renumbered_children(&sandbox);
     setup.b.bead(["claim", &setup.first]);
 
-    let crashed = crashing_after_push(&setup.b, &["release", &setup.first]).run();
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
+    crash_after_push(&setup.b, &["release", &setup.first]);
 
     setup.a.bead(["sync"]);
     setup.b.bead(["sync"]);

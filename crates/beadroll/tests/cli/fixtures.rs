@@ -1,8 +1,14 @@
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use beadroll_core::json::Format;
 pub(crate) use beadroll_test_support::published_issue;
 use beadroll_test_support::{Invocation, Json, Machine, PublishedPair, json, parse_json};
+
+pub(crate) const COMPACT_ASCII: Format = Format {
+    ascii: true,
+    ..Format::COMPACT
+};
 
 pub(crate) fn synced_pair() -> PublishedPair {
     PublishedPair::new(crate::sandbox(), ["a", "b"], "x")
@@ -10,6 +16,12 @@ pub(crate) fn synced_pair() -> PublishedPair {
 
 pub(crate) fn crashing_after_push<'m>(machine: &'m Machine, args: &[&str]) -> Invocation<'m> {
     machine.cmd(args).env("BEAD_TEST_CRASH_AFTER_PUSH", "1")
+}
+
+#[track_caller]
+pub(crate) fn crash_after_push(machine: &Machine, args: &[&str]) {
+    let run = crashing_after_push(machine, args).run();
+    assert_eq!(run.returncode(), 99, "{args:?}: {}", run.stderr);
 }
 
 fn ending_in(dir: &Path, suffix: &str) -> Vec<PathBuf> {

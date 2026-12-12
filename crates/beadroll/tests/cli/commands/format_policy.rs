@@ -1,18 +1,11 @@
 use std::collections::BTreeSet;
 use std::io::Write as _;
-use std::path::PathBuf;
 
 use beadroll_core::json::Value;
-use beadroll_store::{Clock, glob_ending, uuid7};
+use beadroll_store::{Clock, uuid7};
 use beadroll_test_support::{Machine, json, json_line, json_lines, parse_json};
 
-fn first_segment(machine: &Machine) -> PathBuf {
-    let replicas = glob_ending(&machine.store().join("events"), "");
-    (replicas.into_iter().filter(|path| path.is_dir()))
-        .flat_map(|replica| glob_ending(&replica, ".jsonl"))
-        .next()
-        .expect("a segment in the store")
-}
+use super::fixtures::first_segment;
 
 #[test]
 fn list_and_show_print_legacy_boolean_priorities_as_numbers() {
