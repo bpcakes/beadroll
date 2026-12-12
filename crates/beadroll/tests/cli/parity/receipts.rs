@@ -1,9 +1,9 @@
 use std::collections::BTreeSet;
-use std::io::Write as _;
 use std::path::PathBuf;
-use std::process::{Command, Output, Stdio};
 
-use beadroll_test_support::{Json, Machine, Sandbox, parse_json};
+use beadroll_test_support::{Machine, Run, Sandbox};
+
+use super::json;
 
 pub(super) const CRASH_AFTER: (&str, &str) = ("BEAD_TEST_CRASH_AFTER_PUSH", "1");
 
@@ -19,45 +19,19 @@ fn issues() -> String {
         .collect()
 }
 
-pub(super) fn call(machine: &Machine, args: &[&str], stdin: &str, vars: &[(&str, &str)]) -> Output {
-    let mut child = Command::new(machine.executable())
-        .args(args)
-        .current_dir(machine.checkout())
-        .env_clear()
-        .envs(machine.env(None, "codex"))
-        .envs(vars.iter().copied())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("bead starts");
-    if let Some(mut input) = child.stdin.take() {
-        let _ = input.write_all(stdin.as_bytes());
+pub(super) fn call(machine: &Machine, args: &[&str], stdin: &str, vars: &[(&str, &str)]) -> Run {
+    let mut command = machine.cmd(args).stdin(stdin);
+    for &(key, value) in vars {
+        command = command.env(key, value);
     }
-    child.wait_with_output().expect("bead's output")
-}
-
-pub(super) fn ok(machine: &Machine, args: &[&str]) -> Json {
-    let mut all = args.to_vec();
-    all.push("--json");
-    let out = call(machine, &all, "", &[]);
-    assert!(
-        out.status.success(),
-        "{args:?} failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let printed = String::from_utf8_lossy(&out.stdout);
-    if printed.trim().is_empty() {
-        return Json::Null;
-    }
-    parse_json(&printed).expect("bead's JSON")
+    command.run()
 }
 
 pub(super) fn tracker(sandbox: &Sandbox, machine: &Machine) {
     let export = sandbox.root().join("issues.jsonl");
     std::fs::write(&export, issues()).expect("the export");
     let export = export.display().to_string();
-    ok(machine, &["init", "--prefix", "ex", "--import", &export]);
+    json(machine, &["init", "--prefix", "ex", "--import", &export]);
     std::fs::write(machine.checkout().join("desc.txt"), "from a file\n").expect("the file");
 }
 
@@ -222,23 +196,13 @@ fn run_cases(spelling: fn(&Case) -> &'static [&'static str]) -> Vec<Option<Strin
     let mut written = Vec::new();
     for case in &CASES {
         for (args, vars) in case.before {
-            let out = call(&m, args, "", vars);
-            assert!(
-                out.status.success(),
-                "{args:?}: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
+            call(&m, args, "", vars).assert_ok();
         }
         let known = receipts(&m);
         let args = spelling(case);
         let out = call(&m, args, case.stdin, &[CRASH_AFTER]);
         let status = if case.coordinated { 99 } else { 0 };
-        assert_eq!(
-            out.status.code(),
-            Some(status),
-            "{args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert_eq!(out.returncode(), status, "{args:?}: {}", out.stderr);
         let new: Vec<PathBuf> = receipts(&m).difference(&known).cloned().collect();
         written.push(match new.as_slice() {
             [] => None,
