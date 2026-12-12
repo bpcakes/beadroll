@@ -7,6 +7,52 @@ use std::fmt::Write as _;
 
 use crate::json::{Value, float_repr};
 
+macro_rules! unrecognized_text {
+    ($name:ident, $parse:path) => {
+        impl $name {
+            pub fn new(text: &str) -> Option<Self> {
+                $parse(text).is_none().then(|| Self(text.into()))
+            }
+
+            fn from_string(text: String) -> Option<Self> {
+                $parse(&text).is_none().then(|| Self(text.into_boxed_str()))
+            }
+
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl std::ops::Deref for $name {
+            type Target = str;
+
+            fn deref(&self) -> &str {
+                self.as_str()
+            }
+        }
+
+        impl AsRef<str> for $name {
+            fn as_ref(&self) -> &str {
+                self.as_str()
+            }
+        }
+
+        impl std::borrow::Borrow<str> for $name {
+            fn borrow(&self) -> &str {
+                self.as_str()
+            }
+        }
+
+        impl std::fmt::Display for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(self.as_str())
+            }
+        }
+    };
+}
+
+pub(crate) use unrecognized_text;
+
 pub(crate) fn is_printable(c: char) -> bool {
     let code = u32::from(c);
     printable::NON_PRINTABLE

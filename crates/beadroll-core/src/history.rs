@@ -1,6 +1,4 @@
-use std::borrow::Borrow;
 use std::fmt;
-use std::ops::Deref;
 
 use crate::event::Field;
 use crate::id::EventId;
@@ -17,49 +15,7 @@ use crate::state::Target;
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct UnknownOp(Box<str>);
 
-impl UnknownOp {
-    pub fn new(name: &str) -> Option<UnknownOp> {
-        OpName::from_name(name)
-            .is_none()
-            .then(|| UnknownOp(name.into()))
-    }
-
-    fn from_string(name: String) -> Option<UnknownOp> {
-        OpName::from_name(&name)
-            .is_none()
-            .then(|| UnknownOp(name.into_boxed_str()))
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl Deref for UnknownOp {
-    type Target = str;
-
-    fn deref(&self) -> &str {
-        &self.0
-    }
-}
-
-impl AsRef<str> for UnknownOp {
-    fn as_ref(&self) -> &str {
-        &self.0
-    }
-}
-
-impl Borrow<str> for UnknownOp {
-    fn borrow(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Display for UnknownOp {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
+crate::text::unrecognized_text!(UnknownOp, OpName::from_name);
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum HistoryOp {
