@@ -1,34 +1,115 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::NO_GLOBAL_GIT_CONFIG;
 use crate::machine::{parse_json_output, run_command, scrubbed};
-use crate::{Json, Run, Sandbox};
+use crate::sandbox::NO_GLOBAL_GIT_CONFIG;
+use crate::{Json, Machine, Run, Sandbox};
+
+pub type Invocation<'m> = BeadCommand<Session<'m>>;
+pub type SandboxInvocation<'s> = BeadCommand<&'s Sandbox>;
+
+pub struct Session<'m> {
+    pub(crate) machine: &'m Machine,
+    pub(crate) thread: Option<String>,
+    pub(crate) agent: String,
+}
+
+pub trait Context {
+    fn executable(&self) -> &Path;
+    fn directory(&self) -> &Path;
+    fn configure(&self, env: &mut BTreeMap<OsString, OsString>);
+}
+
+impl Context for Session<'_> {
+    fn executable(&self) -> &Path {
+        self.machine.executable()
+    }
+
+    fn directory(&self) -> &Path {
+        self.machine.checkout()
+    }
+
+    fn configure(&self, env: &mut BTreeMap<OsString, OsString>) {
+        self.machine
+            .configure(env, self.thread.as_deref(), &self.agent);
+    }
+}
+
+impl Context for &Sandbox {
+    fn executable(&self) -> &Path {
+        self.bead()
+    }
+
+    fn directory(&self) -> &Path {
+        self.root()
+    }
+
+    fn configure(&self, env: &mut BTreeMap<OsString, OsString>) {
+        env.insert(
+            "HOME".into(),
+            self.root().join("user-home").into_os_string(),
+        );
+        env.insert(
+            "BEAD_HOME".into(),
+            self.root().join("home").into_os_string(),
+        );
+    }
+}
+
+pub(crate) fn isolated_env(
+    inherited: impl Iterator<Item = (OsString, OsString)>,
+) -> BTreeMap<OsString, OsString> {
+    let mut env = scrubbed(inherited);
+    env.extend(NO_GLOBAL_GIT_CONFIG.map(|(name, value)| (name.into(), value.into())));
+    env
+}
 
 #[must_use = "an invocation does nothing until it runs"]
-pub struct SandboxInvocation<'s> {
-    sandbox: &'s Sandbox,
+pub struct BeadCommand<C> {
+    source: C,
     args: Vec<OsString>,
     cwd: Option<PathBuf>,
-    more: BTreeMap<OsString, OsString>,
-    removed: BTreeSet<OsString>,
+    overrides: BTreeMap<OsString, Option<OsString>>,
     stdin: Option<Vec<u8>>,
 }
 
-impl<'s> SandboxInvocation<'s> {
-    pub(super) fn new<I, S>(sandbox: &'s Sandbox, args: I) -> Self
+impl Invocation<'_> {
+    pub fn thread(mut self, thread: impl Into<String>) -> Self {
+        self.source.thread = Some(thread.into());
+        self
+    }
+
+    pub fn agent(mut self, agent: impl Into<String>) -> Self {
+        self.source.agent = agent.into();
+        self
+    }
+
+    pub fn failpoints(self, spec: &str) -> Self {
+        self.source.machine.assert_pinned();
+        self.env("BEAD_FAILPOINTS", spec)
+    }
+}
+
+impl SandboxInvocation<'_> {
+    pub fn env_remove(mut self, key: impl Into<OsString>) -> Self {
+        self.overrides.insert(key.into(), None);
+        self
+    }
+}
+
+impl<C: Context> BeadCommand<C> {
+    pub(crate) fn new<I, S>(source: C, args: I) -> Self
     where
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
         Self {
-            sandbox,
+            source,
             args: args.into_iter().map(|a| a.as_ref().to_owned()).collect(),
             cwd: None,
-            more: BTreeMap::new(),
-            removed: BTreeSet::new(),
+            overrides: BTreeMap::new(),
             stdin: None,
         }
     }
@@ -39,16 +120,7 @@ impl<'s> SandboxInvocation<'s> {
     }
 
     pub fn env(mut self, key: impl Into<OsString>, value: impl Into<OsString>) -> Self {
-        let key = key.into();
-        self.removed.remove(&key);
-        self.more.insert(key, value.into());
-        self
-    }
-
-    pub fn env_remove(mut self, key: impl Into<OsString>) -> Self {
-        let key = key.into();
-        self.more.remove(&key);
-        self.removed.insert(key);
+        self.overrides.insert(key.into(), Some(value.into()));
         self
     }
 
@@ -61,29 +133,28 @@ impl<'s> SandboxInvocation<'s> {
         &self,
         inherited: impl Iterator<Item = (OsString, OsString)>,
     ) -> BTreeMap<OsString, OsString> {
-        let mut env = scrubbed(inherited);
-        env.extend(NO_GLOBAL_GIT_CONFIG.map(|(name, value)| (name.into(), value.into())));
-        env.insert(
-            "HOME".into(),
-            self.sandbox.root().join("user-home").into_os_string(),
-        );
-        env.insert(
-            "BEAD_HOME".into(),
-            self.sandbox.root().join("home").into_os_string(),
-        );
-        for key in &self.removed {
-            env.remove(key);
+        let mut env = isolated_env(inherited);
+        self.source.configure(&mut env);
+        for (key, value) in &self.overrides {
+            if let Some(value) = value {
+                env.insert(key.clone(), value.clone());
+            } else {
+                env.remove(key);
+            }
         }
-        env.extend(self.more.clone());
         env
     }
 
     pub fn command(&self) -> Command {
         let env = self.build_env(std::env::vars_os());
-        let mut command = Command::new(self.sandbox.bead());
+        let mut command = Command::new(self.source.executable());
         command
             .args(&self.args)
-            .current_dir(self.cwd.as_deref().unwrap_or_else(|| self.sandbox.root()))
+            .current_dir(
+                self.cwd
+                    .as_deref()
+                    .unwrap_or_else(|| self.source.directory()),
+            )
             .env_clear()
             .envs(env);
         command
