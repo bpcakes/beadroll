@@ -119,7 +119,7 @@ fn an_unreadable_line_leaves_the_batch_unreadable() {
 
 #[test]
 fn an_incomplete_segment_stops_the_batch_before_parsing_its_prefix() {
-    use super::hostile::base;
+    use super::fixture::base;
     use crate::work::{Work, counted};
 
     let record = base().remove(0);
@@ -151,7 +151,7 @@ fn an_incomplete_segment_stops_the_batch_before_parsing_its_prefix() {
 
 #[test]
 fn catch_up_stops_at_a_bad_line_that_full_replay_reads_past() {
-    use super::hostile::base;
+    use super::fixture::base;
     use crate::journal::Journal;
     use crate::work::{Work, counted};
 
@@ -182,17 +182,10 @@ fn catch_up_stops_at_a_bad_line_that_full_replay_reads_past() {
 
 #[test]
 fn preparation_checks_for_replay_before_hashing_in_memory_records() {
-    use super::hostile::{HERE, base, event, fields, record};
-    use crate::journal::JournalOrder;
+    use super::fixture::{HERE, at, base, fields};
     use crate::work::{Work, counted};
 
-    let next = |deps: &[u128]| {
-        record(
-            event(4, HERE, deps, "set", 2, fields("next")),
-            HERE,
-            JournalOrder::Sequenced,
-        )
-    };
+    let next = |deps: &[u128]| at(4, HERE, deps, "set", 2, fields("next"));
     let open = project(journal_of(base())).unwrap();
     let mut held = base();
     held.push(next(&[99]));
@@ -218,19 +211,13 @@ fn preparation_checks_for_replay_before_hashing_in_memory_records() {
 
 #[test]
 fn applying_a_shared_batch_releases_its_operations_from_the_state() {
-    use super::hostile::{HERE, base, event, fields, record};
-    use crate::journal::{Event, JournalOrder};
+    use super::fixture::{HERE, at, base, fields};
+    use crate::journal::Event;
     use crate::replay::replay;
 
     let updates: Vec<Record> = [(4, "superseded"), (5, "current")]
         .into_iter()
-        .map(|(n, title)| {
-            record(
-                event(n, HERE, &[n - 1], "set", 2, fields(title)),
-                HERE,
-                JournalOrder::Sequenced,
-            )
-        })
+        .map(|(n, title)| at(n, HERE, &[n - 1], "set", 2, fields(title)))
         .collect();
     let batch = Appended::from(updates.clone());
     let mut journal = journal_of(base().into_iter().chain(updates));

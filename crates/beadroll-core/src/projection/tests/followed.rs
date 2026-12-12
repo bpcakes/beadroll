@@ -1,7 +1,6 @@
-use super::awaiting::{THERE, at, base, creating, every_way, on};
-use super::hostile::{HERE, id};
+use super::awaiting::{base, creating, every_way, on};
+use super::fixture::{HERE, THERE, at, event_id, id};
 use super::numbered::{pairs, renames};
-use crate::id::EventId;
 use crate::json::{Object, Value};
 use crate::projection::Appended;
 use crate::state::State;
@@ -28,7 +27,7 @@ fn parent_of(n: u128) -> Object {
 }
 
 fn key(state: &State, n: u128) -> String {
-    let uid = EventId::parse(&id(n)).unwrap();
+    let uid = event_id(n);
     state.issue(uid).unwrap().key().to_owned()
 }
 
@@ -82,7 +81,7 @@ fn a_childs_key_is_settled_at_its_create() {
     assert!(state.integrity().is_empty(), "{:?}", state.integrity());
     let keys = [22, 23].map(|n| key(&state, n));
     assert_eq!(keys, ["pr-base.2.1", "pr-base.1.1"]);
-    let imported = state.issue(EventId::parse(&id(15)).unwrap()).unwrap();
+    let imported = state.issue(event_id(15)).unwrap();
     assert!(imported.dangling().is_empty(), "{:?}", imported.dangling());
     let bound: Vec<String> = (imported.deps().keys())
         .map(|edge| state.target_key(edge.to()).into_owned())
@@ -121,17 +120,17 @@ fn a_parent_that_is_no_id_names_no_parent() {
         "pr-base.1.1",
         "it followed a parent it does not name"
     );
-    let event = super::hostile::event(25, HERE, &[24, 20], "create", 25, under("pr-base.1.1", 20));
+    let event = super::fixture::event(25, HERE, &[24, 20], "create", 25, under("pr-base.1.1", 20));
     assert_eq!(crate::event::write_problem(&event), None);
-    let event = super::hostile::event(25, HERE, &[24], "create", 25, under("pr-base.1.1", 20));
+    let event = super::fixture::event(25, HERE, &[24], "create", 25, under("pr-base.1.1", 20));
     assert!(crate::event::write_problem(&event).is_some_and(|p| p.contains("deps")));
-    let event = super::hostile::event(25, HERE, &[24, 25], "create", 25, under("pr-base.1.1", 25));
+    let event = super::fixture::event(25, HERE, &[24, 25], "create", 25, under("pr-base.1.1", 25));
     assert!(crate::event::write_problem(&event).is_some_and(|p| p.contains("itself")));
-    let event = super::hostile::event(25, HERE, &[24, 20], "create", 25, under("root", 20));
+    let event = super::fixture::event(25, HERE, &[24, 20], "create", 25, under("root", 20));
     assert!(crate::event::write_problem(&event).is_some_and(|p| p.contains("PARENT.N")));
     let mut data = written("pr-base.1.1");
     data.insert("parent".into(), Value::Null);
-    let event = super::hostile::event(25, HERE, &[24], "create", 25, data);
+    let event = super::fixture::event(25, HERE, &[24], "create", 25, data);
     assert!(crate::event::write_problem(&event).is_some_and(|p| p.contains("'parent'")));
 }
 
@@ -150,7 +149,7 @@ fn a_followed_key_passes_over_one_an_import_waits_for() {
     ));
     let (state, _) = every_way(&base(), &rest);
     assert_eq!(key(&state, 22), "pr-base.2.2");
-    let imported = state.issue(EventId::parse(&id(15)).unwrap()).unwrap();
+    let imported = state.issue(event_id(15)).unwrap();
     assert_eq!(
         imported.dangling().len(),
         1,
@@ -372,11 +371,11 @@ fn an_import_a_followed_child_leaves_waiting_is_not_written_again() {
         under("pr-base.1.1", 20),
     );
     let mut file = super::TextFile::new();
-    let projection = super::super::project(super::hostile::journal(&held)).unwrap();
+    let projection = super::super::project(super::fixture::journal(&held)).unwrap();
     let mut projection = super::read_back(&projection, &mut file, super::WriteBack::Encoded);
     let batch = Appended::from(vec![child]);
     let about = projection.about(&batch);
-    let import = EventId::parse(&id(15)).unwrap();
+    let import = event_id(15);
     assert!(
         about.contains(&import),
         "read in, in case the child binds to it"

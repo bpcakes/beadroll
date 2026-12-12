@@ -1,7 +1,6 @@
-use super::super::hostile::{HERE, fields};
+use super::super::fixture::{HERE, THERE, at, fields};
 use super::{
-    CHAINED, THERE, at, base, by_key, by_target, creating, edge, edges, every_way, on, stamp,
-    waiting,
+    CHAINED, base, by_key, by_target, creating, edge, edges, every_way, on, stamp, waiting,
 };
 
 use crate::json::{Object, Value};

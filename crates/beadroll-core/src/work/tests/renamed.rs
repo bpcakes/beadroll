@@ -2,7 +2,7 @@ use super::super::Work;
 use super::{MACHINE, grows_linearly, id, key};
 use crate::journal::{Journal, JournalOrder};
 use crate::json::{Object, Value};
-use crate::projection::tests::hostile;
+use crate::projection::tests::fixture;
 use crate::replay::replay;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,7 +124,7 @@ fn renaming_every_copy_of_keys_two_machines_minted_reads_a_bounded_number_of_key
 
 fn doing(n: u64, machine: &str, deps: &[u64], op: &str, issue: u64, data: Object) -> Value {
     let deps: Vec<u128> = deps.iter().map(|dep| u128::from(*dep)).collect();
-    hostile::event(n.into(), machine, &deps, op, issue.into(), data)
+    fixture::event(n.into(), machine, &deps, op, issue.into(), data)
 }
 
 fn taken_back_one_at_a_time(issues: usize) -> Journal {

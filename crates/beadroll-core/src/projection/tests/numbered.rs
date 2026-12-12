@@ -1,8 +1,8 @@
 use crate::state::{Rename, State};
 
 use super::super::Record;
-use super::awaiting::{CHAINED, THERE, at, base, by_key, checked_asks, creating, every_way, on};
-use super::hostile::HERE;
+use super::awaiting::{CHAINED, base, by_key, checked_asks, creating, every_way, on};
+use super::fixture::{HERE, THERE, at};
 
 const MOST: &str = "170141183460469231731687303715884105727";
 const BELOW: &str = "170141183460469231731687303715884105726";

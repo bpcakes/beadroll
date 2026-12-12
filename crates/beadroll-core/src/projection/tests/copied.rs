@@ -1,6 +1,6 @@
 use super::super::parts::TABLE_SLACK;
 use super::super::{Extended, Projection, Record, project};
-use super::hostile::{HERE, event, fields, journal, record};
+use super::fixture::{HERE, at, event, fields, journal, record};
 use super::{TextFile, WriteBack, equal, read_back};
 use crate::journal::JournalOrder;
 use crate::json::{Object, Value};
@@ -10,16 +10,8 @@ fn held() -> Vec<Record> {
     let mut create = fields("first");
     create.insert("key".into(), Value::from("pr-a1"));
     let mut records = vec![
-        record(
-            event(100, HERE, &[], "init", 100, Object::new()),
-            HERE,
-            JournalOrder::Sequenced,
-        ),
-        record(
-            event(101, HERE, &[100], "create", 101, create),
-            HERE,
-            JournalOrder::Sequenced,
-        ),
+        at(100, HERE, &[], "init", 100, Object::new()),
+        at(101, HERE, &[100], "create", 101, create),
     ];
     for n in (102..=120).step_by(2) {
         let before = if n == 102 { 101 } else { n - 2 };

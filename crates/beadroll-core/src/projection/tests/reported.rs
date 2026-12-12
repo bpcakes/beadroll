@@ -1,5 +1,5 @@
 use super::super::{Extended, Record, project};
-use super::hostile::{HERE, base, event, fields, id, journal, record};
+use super::fixture::{HERE, THERE, at, base, event, event_id, fields, id, journal, record};
 use super::same;
 use super::shown::replayed;
 use crate::journal::JournalOrder;
@@ -43,7 +43,6 @@ fn claim(n: u128, replica: &str, deps: &[u128], claim: Option<u128>) -> Record {
 
 #[test]
 fn a_journal_with_what_replay_reports_is_extended_past_it() {
-    const THERE: &str = "0000bb02";
     let set = |n, replica, deps: &[u128]| event(n, replica, deps, "set", 2, fields("x"));
     let mut bad_fields = Object::new();
     bad_fields.insert("fields".into(), Value::from(5));
@@ -54,19 +53,11 @@ fn a_journal_with_what_replay_reports_is_extended_past_it() {
     let cases: Vec<(&str, Vec<Record>)> = vec![
         (
             "unknown operation",
-            vec![record(
-                event(4, HERE, &[3], "future_op", 2, Object::new()),
-                HERE,
-                JournalOrder::Sequenced,
-            )],
+            vec![at(4, HERE, &[3], "future_op", 2, Object::new())],
         ),
         (
             "fields is not an object",
-            vec![record(
-                event(4, HERE, &[3], "set", 2, bad_fields),
-                HERE,
-                JournalOrder::Sequenced,
-            )],
+            vec![at(4, HERE, &[3], "set", 2, bad_fields)],
         ),
         (
             "data is not an object",
@@ -122,7 +113,7 @@ fn a_takeover_of_an_id_no_event_has_keeps_the_projection_from_extending() {
         let entry = state
             .integrity()
             .iter()
-            .find(|entry| entry.event == crate::id::EventId::parse(&id(4)));
+            .find(|entry| entry.event == Some(event_id(4)));
         entry.map(|entry| entry.problem.clone())
     };
     let mut held = base();
@@ -145,17 +136,12 @@ fn a_takeover_of_an_id_no_event_has_keeps_the_projection_from_extending() {
     ));
     let mut held = base();
     held.push(claim(4, HERE, &[3], Some(9)));
-    let write = vec![record(
-        event(5, HERE, &[4], "set", 2, fields("x")),
-        HERE,
-        JournalOrder::Sequenced,
-    )];
+    let write = vec![at(5, HERE, &[4], "set", 2, fields("x"))];
     assert!(!taken_after(&held[3..], "not a claim", write));
 }
 
 #[test]
 fn an_id_with_two_contents_placed_by_less_than_its_causes_keeps_the_projection_from_extending() {
-    const THERE: &str = "0000bb02";
     let two = |deps: &[u128]| {
         let first = event(4, THERE, deps, "set", 2, fields("x"));
         let mut second = first.as_object().cloned().unwrap();
@@ -166,11 +152,7 @@ fn an_id_with_two_contents_placed_by_less_than_its_causes_keeps_the_projection_f
         ]
     };
     let mut looped = two(&[5]);
-    looped.push(record(
-        event(5, HERE, &[4], "set", 2, fields("y")),
-        HERE,
-        JournalOrder::Sequenced,
-    ));
+    looped.push(at(5, HERE, &[4], "set", 2, fields("y")));
     let foreign = (two(&[3, 99]).into_iter())
         .map(|copy| record(copy.value, HERE, JournalOrder::Sequenced))
         .collect();
@@ -182,22 +164,13 @@ fn an_id_with_two_contents_placed_by_less_than_its_causes_keeps_the_projection_f
         let integrity = &projection.state().integrity;
         assert!((integrity.iter()).any(|entry| entry.problem.contains("different contents")));
     }
-    let write = vec![record(
-        event(5, HERE, &[4], "set", 2, fields("y")),
-        HERE,
-        JournalOrder::Sequenced,
-    )];
+    let write = vec![at(5, HERE, &[4], "set", 2, fields("y"))];
     assert!(taken_after(&two(&[3]), "different contents", write));
 }
 
 #[test]
 fn a_record_of_an_id_found_only_in_another_machines_journal_is_declined() {
-    const THERE: &str = "0000bb02";
-    let mut flawed = vec![record(
-        event(4, THERE, &[3], "set", 2, fields("x")),
-        THERE,
-        JournalOrder::Sequenced,
-    )];
+    let mut flawed = vec![at(4, THERE, &[3], "set", 2, fields("x"))];
     let copied = event(5, THERE, &[4], "set", 2, fields("y"));
     flawed.push(record(copied.clone(), HERE, JournalOrder::Sequenced));
     let mut other = copied.as_object().cloned().unwrap();

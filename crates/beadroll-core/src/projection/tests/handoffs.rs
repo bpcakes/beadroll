@@ -1,16 +1,14 @@
 use super::super::{Extended, project};
-use super::hostile::{HERE, base, event, id, journal, record};
+use super::fixture::{HERE, at, base, event_id, journal};
 use super::shown::replayed;
 use super::{TextFile, WriteBack, read_back, read_in, same, whole};
-use crate::id::EventId;
-use crate::journal::JournalOrder;
 use crate::json::{Object, Value};
 use crate::projection::Appended;
 
 #[test]
 fn superseded_reopen_notes_are_pruned_across_replay_and_extend() {
     let mut records = base();
-    let uid = EventId::parse(&id(2)).unwrap();
+    let uid = event_id(2);
     let mut last_seq = 3_u128;
     let mut text_sizes = Vec::new();
     let mut file = TextFile::new();
@@ -19,22 +17,14 @@ fn superseded_reopen_notes_are_pruned_across_replay_and_extend() {
 
     for cycle in 0..8_u128 {
         let close_seq = last_seq + 1;
-        let close_rec = record(
-            event(close_seq, HERE, &[last_seq], "close", 2, Object::new()),
-            HERE,
-            JournalOrder::Sequenced,
-        );
+        let close_rec = at(close_seq, HERE, &[last_seq], "close", 2, Object::new());
         let reopen_seq = last_seq + 2;
         let mut reopen_data = Object::new();
         reopen_data.insert(
             "reason".into(),
             Value::from(format!("reopen cycle {cycle} with repeated handoff note")),
         );
-        let reopen_rec = record(
-            event(reopen_seq, HERE, &[close_seq], "reopen", 2, reopen_data),
-            HERE,
-            JournalOrder::Sequenced,
-        );
+        let reopen_rec = at(reopen_seq, HERE, &[close_seq], "reopen", 2, reopen_data);
         let batch_records = vec![close_rec, reopen_rec];
         records.extend(batch_records.clone());
         let batch = Appended::from(batch_records);
@@ -67,11 +57,7 @@ fn superseded_reopen_notes_are_pruned_across_replay_and_extend() {
     status_fields.insert("status".into(), Value::from("blocked"));
     let mut set_data = Object::new();
     set_data.insert("fields".into(), Value::from(status_fields));
-    let block_rec = record(
-        event(last_seq + 1, HERE, &[last_seq], "set", 2, set_data),
-        HERE,
-        JournalOrder::Sequenced,
-    );
+    let block_rec = at(last_seq + 1, HERE, &[last_seq], "set", 2, set_data);
     records.push(block_rec.clone());
     let batch = Appended::from(vec![block_rec]);
     let about = projection.about(&batch);
@@ -97,21 +83,13 @@ fn superseded_reopen_notes_are_pruned_across_replay_and_extend() {
 #[test]
 fn offline_release_retains_handoff_reason_across_projection_roundtrip() {
     let mut records = base();
-    let uid = EventId::parse(&id(2)).unwrap();
+    let uid = event_id(2);
     let mut offline_claim = Object::new();
     offline_claim.insert("mode".into(), Value::from("offline"));
-    records.push(record(
-        event(4, HERE, &[3], "claim", 2, offline_claim),
-        HERE,
-        JournalOrder::Sequenced,
-    ));
+    records.push(at(4, HERE, &[3], "claim", 2, offline_claim));
     let mut release_data = Object::new();
     release_data.insert("reason".into(), Value::from("waiting for review"));
-    records.push(record(
-        event(5, HERE, &[4], "release", 2, release_data),
-        HERE,
-        JournalOrder::Sequenced,
-    ));
+    records.push(at(5, HERE, &[4], "release", 2, release_data));
 
     let full = replayed(&records);
     let projection = project(journal(&records)).unwrap();
@@ -128,5 +106,5 @@ fn offline_release_retains_handoff_reason_across_projection_roundtrip() {
     let released = hydrated.released_offline();
     assert_eq!(released.len(), 1);
     assert_eq!(released[0].reason.as_deref(), Some("waiting for review"));
-    assert_eq!(released[0].ending, EventId::parse(&id(5)).unwrap());
+    assert_eq!(released[0].ending, event_id(5));
 }

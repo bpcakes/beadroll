@@ -7,11 +7,12 @@ mod copied;
 mod edges;
 mod fields;
 mod finished;
+pub(crate) mod fixture;
 mod flawed;
 mod followed;
 mod forged;
 mod handoffs;
-pub(crate) mod hostile;
+mod hostile;
 mod known;
 mod lines;
 mod marked;
@@ -102,15 +103,18 @@ fn awaiting(state: &State) -> Option<Vec<AwaitedAt>> {
 
 type TextFile = Vec<u8>;
 
+fn text_at(file: &[u8], place: crate::state::TextPlace) -> &[u8] {
+    let at = usize::try_from(place.at).unwrap();
+    &file[at..][..place.len as usize]
+}
+
 fn read_in(state: &mut State, file: &[u8], uids: Option<Vec<EventId>>) {
     let wanted = match uids {
         Some(uids) => state.wanted_texts(uids),
         None => state.all_wanted_texts(),
     };
     for (uid, place) in wanted {
-        let at = usize::try_from(place.at).unwrap();
-        let bytes = &file[at..at + place.len as usize];
-        state.read_texts(uid, place, bytes).unwrap();
+        state.read_texts(uid, place, text_at(file, place)).unwrap();
     }
 }
 
@@ -287,12 +291,12 @@ fn unconfirmed_entries_round_trip_through_projection_codec() {
     use crate::op::OpName;
     use crate::state::Unconfirmed;
 
-    let mut projection = super::project(hostile::journal(&hostile::base())).unwrap();
-    let uid = EventId::parse(&hostile::id(2)).unwrap();
-    let first_id = EventId::parse(&hostile::id(10)).unwrap();
-    let second_id = EventId::parse(&hostile::id(11)).unwrap();
+    let mut projection = super::project(fixture::journal(&fixture::base())).unwrap();
+    let uid = fixture::event_id(2);
+    let first_id = fixture::event_id(10);
+    let second_id = fixture::event_id(11);
     let with_where = Fields::new()
-        .with("id", hostile::id(10))
+        .with("id", fixture::id(10))
         .with("replica", "aa000001")
         .with(
             "actor",
@@ -301,7 +305,7 @@ fn unconfirmed_entries_round_trip_through_projection_codec() {
                 .with("thread", "thr-one"),
         )
         .with("op", "claim")
-        .with("issue", hostile::id(2))
+        .with("issue", fixture::id(2))
         .with(
             "where",
             Fields::new()
@@ -310,7 +314,7 @@ fn unconfirmed_entries_round_trip_through_projection_codec() {
         )
         .into_value();
     let without_where = Fields::new()
-        .with("id", hostile::id(11))
+        .with("id", fixture::id(11))
         .with("replica", "bb000002")
         .with(
             "actor",
@@ -319,13 +323,13 @@ fn unconfirmed_entries_round_trip_through_projection_codec() {
                 .with("thread", "thr-two"),
         )
         .with("op", "release")
-        .with("issue", hostile::id(2))
+        .with("issue", fixture::id(2))
         .into_value();
     let malformed_id = Fields::new()
         .with("id", "not-a-uuid")
         .with("replica", "bb000002")
         .with("op", "release")
-        .with("issue", hostile::id(2))
+        .with("issue", fixture::id(2))
         .into_value();
     assert!(!projection.state_mut().add_unconfirmed(&malformed_id));
     assert!(projection.state_mut().add_unconfirmed(&with_where));

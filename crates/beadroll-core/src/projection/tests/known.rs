@@ -1,17 +1,14 @@
 use std::collections::HashSet;
 
 use super::super::{Extended, Projection, asked, decode_state, project, retained};
-use super::hostile::{HERE, base, event, fields, id, journal, record};
+use super::fixture::{HERE, THERE, at, base, event_id, fields, journal};
 use super::read_in;
 use super::shown::replayed;
 use crate::event::Field;
 use crate::id::EventId;
-use crate::journal::JournalOrder;
 use crate::json::{Object, Value};
 use crate::projection::parts::Compaction;
 use crate::state::State;
-
-const THERE: &str = "0000bb02";
 
 pub(super) fn knows_alike(
     decoded: &Projection,
@@ -48,20 +45,12 @@ pub(super) fn knows_writers_alone(state: &State, projection: &Projection) -> boo
 fn a_state_read_alone_knows_who_wrote_what_its_conflicts_name_and_the_index_every_cause() {
     let mut records = base();
     let (theirs, ours) = (fields("theirs"), fields("ours"));
-    records.push(record(
-        event(4, THERE, &[3], "set", 2, theirs),
-        THERE,
-        JournalOrder::Sequenced,
-    ));
-    records.push(record(
-        event(5, HERE, &[3], "set", 2, ours),
-        HERE,
-        JournalOrder::Sequenced,
-    ));
+    records.push(at(4, THERE, &[3], "set", 2, theirs));
+    records.push(at(5, HERE, &[3], "set", 2, ours));
     let projection = project(journal(&records)).unwrap();
     let (encoded, _) = projection.encode(0);
     let mut state = decode_state(&encoded.state).unwrap();
-    let both: Vec<EventId> = [4, 5].map(|n| EventId::parse(&id(n)).unwrap()).into();
+    let both: Vec<EventId> = [4, 5].map(event_id).into();
     assert_eq!(state.events().collect::<Vec<_>>(), both);
     assert!(knows_writers_alone(&state, &projection));
     let unloaded = state.issues().next().unwrap();
@@ -86,7 +75,7 @@ fn a_state_read_alone_knows_who_wrote_what_its_conflicts_name_and_the_index_ever
     assert!(knows_alike(&decoded, &projection, Compaction::Compact));
     assert_eq!(decoded.state.knowledge.events.len(), 3);
     let causes = |n| (decoded.state.knowledge.events.get(&both[n])).map(|event| event.deps());
-    let three = EventId::parse(&id(3)).unwrap();
+    let three = event_id(3);
     assert_eq!(causes(0), Some(&[three][..]));
     assert_eq!(causes(1), Some(&[three][..]));
 }
@@ -99,19 +88,11 @@ fn a_state_read_alone_knows_who_wrote_a_long_field_whose_texts_were_not_read_in(
         set.insert("design".into(), Value::from(design));
         let mut data = Object::new();
         data.insert("fields".into(), Value::from(set));
-        records.push(record(
-            event(n, folder, &[3], "set", 2, data),
-            folder,
-            JournalOrder::Sequenced,
-        ));
+        records.push(at(n, folder, &[3], "set", 2, data));
     }
     let (encoded, _) = project(journal(&records)).unwrap().encode(0);
     let mut file = encoded.texts.clone();
-    let retitle = record(
-        event(6, HERE, &[4, 5], "set", 2, fields("t")),
-        HERE,
-        JournalOrder::Sequenced,
-    );
+    let retitle = at(6, HERE, &[4, 5], "set", 2, fields("t"));
     records.push(retitle.clone());
     let read = Projection::decode(encoded).unwrap();
     let Extended::Applied(extended) = read.extend(vec![retitle]).unwrap() else {
@@ -122,7 +103,7 @@ fn a_state_read_alone_knows_who_wrote_a_long_field_whose_texts_were_not_read_in(
     file.extend_from_slice(&encoded.texts);
     let mut state = decode_state(&encoded.state).unwrap();
     read_in(&mut state, &file, None);
-    let both: Vec<EventId> = [4, 5].map(|n| EventId::parse(&id(n)).unwrap()).into();
+    let both: Vec<EventId> = [4, 5].map(event_id).into();
     assert_eq!(state.events().collect::<Vec<_>>(), both);
     let issue = |state: &State| {
         state

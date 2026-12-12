@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use super::super::Record;
-use super::hostile::journal;
+use super::fixture::journal;
 use crate::event::Field;
 use crate::id::EventId;
 use crate::journal::{Journal, JournalOrder};

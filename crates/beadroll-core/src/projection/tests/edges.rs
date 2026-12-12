@@ -5,7 +5,7 @@ use super::TextFile;
 use super::awaiting::fnv;
 use super::shown::{FIXTURES as SHOWN, fixture};
 use crate::id::EventId;
-use crate::journal::{Journal, JournalOrder};
+use crate::journal::Journal;
 use crate::json::{Format, Object, Value, write};
 use crate::projection::Appended;
 use crate::projection::tests::HistoryKind;
@@ -192,7 +192,7 @@ fn delivered(history_kind: HistoryKind) -> Vec<(u64, u64)> {
                 crate::replay::tests::BATCHES,
                 history_kind,
             );
-            let state = replay(super::hostile::journal(&records)).unwrap();
+            let state = replay(super::fixture::journal(&records)).unwrap();
             (seed, fold(START, &state, AnswerCoverage::EveryWay))
         })
         .collect()
@@ -247,7 +247,7 @@ fn export_and_show_print_the_same_with_edges_metadata_read_from_the_texts_as_fro
                     HistoryKind::Valid
                 },
             );
-            journals.push(super::hostile::journal(&records));
+            journals.push(super::fixture::journal(&records));
         }
     }
     let mut additions = 0;
@@ -291,7 +291,7 @@ fn export_and_show_print_the_same_with_edges_metadata_read_from_the_texts_as_fro
 
 #[test]
 fn a_create_of_an_awaited_key_extends_once_the_waiting_issues_texts_are_read_in() {
-    use super::hostile::{HERE, event, id, record};
+    use super::fixture::{HERE, at, event_id};
     let mut init = Object::new();
     init.insert("prefix".into(), Value::from("pr"));
     let create = |key: &str, dangling: Option<Value>| {
@@ -309,32 +309,20 @@ fn a_create_of_an_awaited_key_extends_once_the_waiting_issues_texts_are_read_in(
     dep.insert("type".into(), Value::from("tracks"));
     dep.insert("metadata".into(), Value::from("{\"why\":\"later\"}"));
     let held = vec![
-        record(
-            event(1, HERE, &[], "init", 1, init),
-            HERE,
-            JournalOrder::Sequenced,
-        ),
-        record(
-            event(2, HERE, &[1], "create", 2, create("pr-x", Some(dep.into()))),
-            HERE,
-            JournalOrder::Sequenced,
-        ),
+        at(1, HERE, &[], "init", 1, init),
+        at(2, HERE, &[1], "create", 2, create("pr-x", Some(dep.into()))),
     ];
-    let batch = vec![record(
-        event(3, HERE, &[2], "create", 3, create("pr-later", None)),
-        HERE,
-        JournalOrder::Sequenced,
-    )];
+    let batch = vec![at(3, HERE, &[2], "create", 3, create("pr-later", None))];
     let mut file = TextFile::new();
     let stored = super::read_back(
-        &project(super::hostile::journal(&held)).unwrap(),
+        &project(super::fixture::journal(&held)).unwrap(),
         &mut file,
         super::WriteBack::Encoded,
     );
-    let waiting = EventId::parse(&id(2)).unwrap();
+    let waiting = event_id(2);
     let appended = Appended::from(batch.clone());
     let about = stored.about(&appended);
-    assert_eq!(about, [EventId::parse(&id(3)).unwrap(), waiting]);
+    assert_eq!(about, [event_id(3), waiting]);
     let declined = stored.clone().extend(appended.clone()).unwrap();
     assert!(matches!(declined, Extended::Replay));
     let mut reading = stored;
@@ -344,7 +332,7 @@ fn a_create_of_an_awaited_key_extends_once_the_waiting_issues_texts_are_read_in(
     };
     let mut all = held;
     all.extend(batch);
-    let replayed = replay(super::hostile::journal(&all)).unwrap();
+    let replayed = replay(super::fixture::journal(&all)).unwrap();
     assert!(super::same(extended.state(), &replayed));
     let read = super::read_back(&extended, &mut file, super::WriteBack::Encoded);
     let mut state = read.into_state();
@@ -366,7 +354,7 @@ fn texts_whose_edges_differ_from_the_issues_are_never_read_in() {
     let [(uid, place)] = state.wanted_texts([edged])[..] else {
         panic!("its texts are there");
     };
-    let bytes = &file[usize::try_from(place.at).unwrap()..][..place.len as usize];
+    let bytes = super::text_at(&file, place);
     let later = EventId::from_u128(u128::MAX);
     let changes: [fn(&mut crate::state::DepTags, EventId); 4] = [
         |edges, later| {

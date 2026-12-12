@@ -1,9 +1,7 @@
 use super::super::{Extended, Record, project};
-use super::hostile::{HERE, event, id, journal, record};
+use super::fixture::{HERE, THERE, at, event_id, id, journal};
 use super::shown::replayed;
 use super::{TextFile, WriteBack, answers_alike, edges, read_back, same, whole};
-use crate::id::EventId;
-use crate::journal::JournalOrder;
 use crate::json::{Format, Object, Value, write};
 use crate::replay::replay;
 use crate::state::{Rename, State, asked};
@@ -12,8 +10,6 @@ use crate::time::event_time;
 
 mod histories;
 mod removals;
-
-pub(super) const THERE: &str = "0000bb02";
 
 pub(super) fn on(key: &str, kind: Option<&str>, extra: &[(&str, &str)]) -> Value {
     let mut dep = dependency(key, kind);
@@ -41,21 +37,6 @@ fn by_target(to: u128, kind: Option<&str>) -> Object {
     data
 }
 
-pub(super) fn at(
-    n: u128,
-    replica: &str,
-    deps: &[u128],
-    op: &str,
-    issue: u128,
-    data: Object,
-) -> Record {
-    record(
-        event(n, replica, deps, op, issue, data),
-        replica,
-        JournalOrder::Sequenced,
-    )
-}
-
 pub(super) fn base() -> Vec<Record> {
     let mut data = Object::new();
     data.insert("prefix".into(), Value::from("pr"));
@@ -66,7 +47,7 @@ pub(super) fn base() -> Vec<Record> {
 }
 
 fn stamp(n: u128, extra: &[(&str, &str)]) -> Value {
-    let uid = EventId::parse(&id(n)).unwrap();
+    let uid = event_id(n);
     let mut meta = Object::new();
     meta.insert("created_at".into(), Value::from(event_time(uid.millis())));
     meta.insert("created_by".into(), Value::from(format!("human@{HERE}")));
@@ -77,7 +58,7 @@ fn stamp(n: u128, extra: &[(&str, &str)]) -> Value {
 }
 
 fn issue(state: &State, n: u128) -> &crate::state::Issue {
-    state.issue(EventId::parse(&id(n)).unwrap()).unwrap()
+    state.issue(event_id(n)).unwrap()
 }
 
 #[derive(Debug, PartialEq)]
@@ -235,8 +216,8 @@ fn a_key_named_again_and_in_several_types_gives_each_type_one_edge_and_waits_for
     assert_eq!(waiting(&state, 3), [on("pr-l", Some("blocks"), &[])]);
     assert_eq!(edges(&state, 4), [edge("pr-k", "blocks", stamp(4, &[]))]);
     assert!(waiting(&state, 4).is_empty());
-    let k = EventId::parse(&id(5)).unwrap();
-    assert_eq!(state.children(k), [EventId::parse(&id(3)).unwrap()]);
+    let k = event_id(5);
+    assert_eq!(state.children(k), [event_id(3)]);
 }
 
 #[test]
@@ -288,7 +269,7 @@ fn a_copy_renamed_for_a_key_two_machines_made_takes_a_key_nothing_waits_for() {
         from: "pr-k.1".into(),
         to: to.into(),
         replica: THERE.into(),
-        uid: EventId::parse(&id(6)).unwrap(),
+        uid: event_id(6),
     };
     assert_eq!(state.renames(), [renamed("pr-k.4")]);
     assert_eq!(edges(&state, 3), [edge("pr-k.1", "blocks", stamp(3, &[]))]);
@@ -407,7 +388,7 @@ fn an_entry_keeps_its_number_however_many_before_it_go_batch_after_batch() {
     let mut held = base();
     held.push(at(3, HERE, &[2], "create", 3, creating("pr-x", named)));
     let mut projection = project(journal(&held)).unwrap();
-    let uid = EventId::parse(&id(3)).unwrap();
+    let uid = event_id(3);
     let mut listed: Vec<crate::state::AwaitedEntry> = (keys.iter().enumerate())
         .map(|(number, key)| crate::state::AwaitedEntry {
             key: (*key).to_owned(),

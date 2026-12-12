@@ -1,24 +1,16 @@
 use super::super::{Projection, Record, project};
-use super::hostile::{HERE, event, id, journal, record};
+use super::fixture::{HERE, THERE, at, event_id, journal};
 use super::shown::replayed;
 use crate::event::Field;
-use crate::id::EventId;
-use crate::journal::JournalOrder;
 use crate::json::{Object, Value};
 use crate::state::State;
-
-const THERE: &str = "0000bb02";
 
 fn describe(n: u128, replica: &str, deps: &[u128], value: Value) -> Record {
     let mut fields = Object::new();
     fields.insert("description".into(), value);
     let mut data = Object::new();
     data.insert("fields".into(), Value::from(fields));
-    record(
-        event(n, replica, deps, "set", 2, data),
-        replica,
-        JournalOrder::Sequenced,
-    )
+    at(n, replica, deps, "set", 2, data)
 }
 
 fn created(description: Option<Value>) -> Vec<Record> {
@@ -31,21 +23,13 @@ fn created(description: Option<Value>) -> Vec<Record> {
     create.insert("key".into(), Value::from("pr-a1"));
     create.insert("fields".into(), Value::from(fields));
     vec![
-        record(
-            event(1, HERE, &[], "init", 1, Object::new()),
-            HERE,
-            JournalOrder::Sequenced,
-        ),
-        record(
-            event(2, HERE, &[1], "create", 2, create),
-            HERE,
-            JournalOrder::Sequenced,
-        ),
+        at(1, HERE, &[], "init", 1, Object::new()),
+        at(2, HERE, &[1], "create", 2, create),
     ]
 }
 
 fn description(state: &State) -> Option<Value> {
-    let uid = EventId::parse(&id(2)).unwrap();
+    let uid = event_id(2);
     let issue = state.issue(uid).unwrap();
     issue.field(Field::Description).cloned()
 }
@@ -54,12 +38,7 @@ fn both(records: &[Record]) -> (State, State) {
     let replayed = replayed(records);
     let (encoded, _) = project(journal(records)).unwrap().encode(0);
     let mut projection = Projection::decode(encoded.clone()).unwrap();
-    let state = projection.state_mut();
-    for (uid, place) in state.all_wanted_texts() {
-        let at = usize::try_from(place.at).unwrap();
-        let bytes = &encoded.texts[at..at + place.len as usize];
-        state.read_texts(uid, place, bytes).unwrap();
-    }
+    super::read_in(projection.state_mut(), &encoded.texts, None);
     (replayed, projection.state().clone())
 }
 
@@ -68,7 +47,7 @@ fn a_long_text_is_held_once_and_written_once() {
     let text = "d".repeat(100_000);
     let mut records = created(Some(Value::from(text.as_str())));
     let state = replayed(&records);
-    let issue = state.issue(EventId::parse(&id(2)).unwrap()).unwrap();
+    let issue = state.issue(event_id(2)).unwrap();
     let register = issue.registers().values(Field::Description).unwrap();
     assert_eq!(
         register.last().map(|(_, value)| value),
@@ -104,6 +83,6 @@ fn a_long_field_shows_what_replay_always_showed() {
     let (replayed, projected) = both(&records);
     assert_eq!(description(&replayed), Some(Value::from("there")));
     assert_eq!(description(&projected), Some(Value::from("there")));
-    let issue = replayed.issue(EventId::parse(&id(2)).unwrap()).unwrap();
+    let issue = replayed.issue(event_id(2)).unwrap();
     assert_eq!(replayed.conflicts(issue.hydrated().unwrap()).len(), 1);
 }

@@ -1,13 +1,7 @@
 use super::super::project;
-use super::awaiting::{THERE, at};
-use super::hostile::{HERE, base, event, id, journal, record};
-use crate::id::EventId;
+use super::fixture::{HERE, THERE, at, base, event, event_id, journal, record};
 use crate::journal::JournalOrder;
 use crate::json::{Object, Value};
-
-fn event_id(n: u128) -> EventId {
-    EventId::parse(&id(n)).expect("an id")
-}
 
 fn comment(text: &str) -> Object {
     let mut data = Object::new();
