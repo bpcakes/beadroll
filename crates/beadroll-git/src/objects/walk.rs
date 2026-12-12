@@ -8,7 +8,7 @@ pub(super) use parse::parse_tree_entries;
 use parse::{ParseBudget, ParsedTree, is_dir_mode, parse_tree};
 
 use super::{Object, ObjectKind, Objects, ReadError, root_tree_bounded};
-use crate::hash::hex;
+use crate::{ObjectFormat, Oid};
 
 pub const MAX_TREE_DEPTH: usize = 2048;
 pub const MAX_TREE_ENTRIES: usize = 524_288;
@@ -25,7 +25,7 @@ const SYMLINK_MODE: u32 = 0o120000;
 pub struct TreeEntry {
     pub mode: u32,
     pub path: Vec<u8>,
-    pub oid: String,
+    pub oid: Oid,
 }
 
 impl TreeEntry {
@@ -50,8 +50,8 @@ pub enum WalkError<E> {
     MalformedTag,
     TooManyTags,
     NotCommit { kind: ObjectKind },
-    NotTree { kind: ObjectKind, oid: String },
-    Mismatched { kind: ObjectKind, oid: String },
+    NotTree { kind: ObjectKind, oid: Oid },
+    Mismatched { kind: ObjectKind, oid: Oid },
     UnsafeEntry,
     TooDeep,
     TooLarge,
@@ -78,7 +78,7 @@ impl<E> WalkError<E> {
 #[derive(Debug)]
 pub struct TreeListing {
     pub files: Vec<TreeEntry>,
-    pub subtrees: HashMap<Vec<u8>, String>,
+    pub subtrees: HashMap<Vec<u8>, Oid>,
     pub non_canonical: bool,
 }
 
@@ -102,8 +102,8 @@ impl TreeWalkLimits {
 #[cfg(test)]
 pub(super) fn list_tree(
     objects: &mut Objects,
-    tip: &str,
-) -> Result<Vec<(Vec<u8>, String)>, WalkError<ReadError>> {
+    tip: &Oid,
+) -> Result<Vec<(Vec<u8>, Oid)>, WalkError<ReadError>> {
     Ok(list_tree_with_subtrees(objects, tip)?
         .files
         .into_iter()
@@ -113,7 +113,7 @@ pub(super) fn list_tree(
 
 pub fn list_tree_with_subtrees(
     objects: &mut Objects,
-    tip: &str,
+    tip: &Oid,
 ) -> Result<TreeListing, WalkError<ReadError>> {
     let root = root_tree_bounded(objects, tip, MAX_TREE_RAW_BYTES)?;
     walk_tree_with_subtrees(root, |oid, max_bytes| objects.get_bounded(oid, max_bytes))
@@ -121,7 +121,7 @@ pub fn list_tree_with_subtrees(
 
 pub fn walk_tree_with_subtrees<E>(
     root: Object,
-    read_tree: impl FnMut(&str, usize) -> Result<Object, WalkError<E>>,
+    read_tree: impl FnMut(&Oid, usize) -> Result<Object, WalkError<E>>,
 ) -> Result<TreeListing, WalkError<E>> {
     walk_tree_with_limits(root, TreeWalkLimits::DEFAULT, read_tree)
 }
@@ -129,7 +129,7 @@ pub fn walk_tree_with_subtrees<E>(
 pub(super) fn walk_tree_with_limits<E>(
     root: Object,
     limits: TreeWalkLimits,
-    read_tree: impl FnMut(&str, usize) -> Result<Object, WalkError<E>>,
+    read_tree: impl FnMut(&Oid, usize) -> Result<Object, WalkError<E>>,
 ) -> Result<TreeListing, WalkError<E>> {
     if root.data.len() > limits.max_raw_bytes {
         return Err(WalkError::TooLarge);
@@ -146,10 +146,9 @@ pub(super) fn walk_tree_with_limits<E>(
             oid: root.oid,
         });
     }
-    let raw_len = root.oid.len() / 2;
     let mut listing = Listing {
         read_tree,
-        raw_len,
+        format: root.oid.format(),
         trees: HashMap::new(),
         rows: Vec::new(),
         subtrees: HashMap::new(),
@@ -174,17 +173,17 @@ struct Frame {
 
 struct Listing<F> {
     read_tree: F,
-    raw_len: usize,
-    trees: HashMap<String, Rc<ParsedTree>>,
+    format: ObjectFormat,
+    trees: HashMap<Oid, Rc<ParsedTree>>,
     rows: Vec<TreeEntry>,
-    subtrees: HashMap<Vec<u8>, String>,
+    subtrees: HashMap<Vec<u8>, Oid>,
     entries: usize,
     path_bytes: usize,
     raw_bytes: usize,
     non_canonical: bool,
 }
 
-impl<E, F: FnMut(&str, usize) -> Result<Object, WalkError<E>>> Listing<F> {
+impl<E, F: FnMut(&Oid, usize) -> Result<Object, WalkError<E>>> Listing<F> {
     fn parse_budget(&self, limits: TreeWalkLimits, prefix_len: usize, depth: usize) -> ParseBudget {
         ParseBudget {
             remaining_entries: limits.max_entries.saturating_sub(self.entries),
@@ -237,7 +236,7 @@ impl<E, F: FnMut(&str, usize) -> Result<Object, WalkError<E>>> Listing<F> {
     fn walk(&mut self, root_data: Vec<u8>, limits: TreeWalkLimits) -> Result<(), WalkError<E>> {
         self.charge_raw(root_data.len(), limits)?;
         let root_budget = self.parse_budget(limits, 0, 1);
-        let root_tree = Rc::new(parse_tree(root_data, self.raw_len, root_budget)?);
+        let root_tree = Rc::new(parse_tree(root_data, self.format, root_budget)?);
         self.non_canonical |= root_tree.non_canonical;
         self.charge_frame(&root_tree, 0, 1, limits)?;
         let mut stack = vec![Frame {
@@ -250,7 +249,7 @@ impl<E, F: FnMut(&str, usize) -> Result<Object, WalkError<E>>> Listing<F> {
             let Some(frame) = stack.last_mut() else {
                 break;
             };
-            let Some((mode, name, raw_oid)) = frame.tree.entry(frame.index, self.raw_len) else {
+            let Some((mode, name, raw_oid)) = frame.tree.entry(frame.index, self.format) else {
                 stack.pop();
                 continue;
             };
@@ -265,7 +264,7 @@ impl<E, F: FnMut(&str, usize) -> Result<Object, WalkError<E>>> Listing<F> {
                 .checked_add(name.len())
                 .and_then(|len| len.checked_add(usize::from(is_dir)))
                 .ok_or(WalkError::TooLarge)?;
-            let oid = hex(raw_oid);
+            let oid = Oid::from_raw(raw_oid, self.format).ok_or(WalkError::Malformed)?;
             let mut path = Vec::with_capacity(path_len);
             path.extend_from_slice(&frame.prefix);
             path.extend_from_slice(name);
@@ -304,7 +303,7 @@ impl<E, F: FnMut(&str, usize) -> Result<Object, WalkError<E>>> Listing<F> {
                 }
                 self.charge_raw(object.data.len(), limits)?;
                 let child_budget = self.parse_budget(limits, path.len(), depth + 1);
-                let parsed = Rc::new(parse_tree(object.data, self.raw_len, child_budget)?);
+                let parsed = Rc::new(parse_tree(object.data, self.format, child_budget)?);
                 self.non_canonical |= parsed.non_canonical;
                 self.charge_frame(&parsed, path.len(), depth + 1, limits)?;
                 self.trees.insert(oid, Rc::clone(&parsed));

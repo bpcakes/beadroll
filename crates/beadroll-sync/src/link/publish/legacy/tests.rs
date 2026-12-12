@@ -97,10 +97,10 @@ fn dag_aliased_legacy_blobs_are_scanned_once_and_resolve_matching_writer() {
     let tight_limit = matching_bytes.len() + 64;
     let err = with_lock_deferred(&ws, |_, deferred| -> Result<(), Error> {
         let fetched = link.fetch()?;
-        let merged = link.merge_from(fetched.as_deref(), deferred)?;
+        let merged = link.merge_from(fetched.as_ref(), deferred)?;
         let projection = merged.state.as_ref().map(Sourced::projection);
         link.check_legacy_predecessors_with_limit(
-            fetched.as_deref().unwrap(),
+            fetched.as_ref().unwrap(),
             None,
             projection,
             Some(deferred),
@@ -137,10 +137,10 @@ fn dag_aliased_legacy_blobs_are_scanned_once_and_resolve_matching_writer() {
     plant_many_legacy_folders(&sandbox, &id(1), &unrelated_entries);
     with_lock_deferred(&ws, |_, deferred| -> Result<(), Error> {
         let fetched = link.fetch()?;
-        let merged = link.merge_from(fetched.as_deref(), deferred)?;
+        let merged = link.merge_from(fetched.as_ref(), deferred)?;
         let projection = merged.state.as_ref().map(Sourced::projection);
         link.check_legacy_predecessors_with_limit(
-            fetched.as_deref().unwrap(),
+            fetched.as_ref().unwrap(),
             None,
             projection,
             Some(deferred),
@@ -188,10 +188,10 @@ fn distinct_legacy_blobs_exceeding_scan_limit_fail_closed_as_git_error() {
     let limit = len_a + len_b;
     let err = with_lock_deferred(&ws, |_, deferred| -> Result<(), Error> {
         let fetched = link.fetch()?;
-        let merged = link.merge_from(fetched.as_deref(), deferred)?;
+        let merged = link.merge_from(fetched.as_ref(), deferred)?;
         let projection = merged.state.as_ref().map(Sourced::projection);
         link.check_legacy_predecessors_with_limit(
-            fetched.as_deref().unwrap(),
+            fetched.as_ref().unwrap(),
             None,
             projection,
             Some(deferred),
@@ -427,14 +427,9 @@ fn identical_legacy_attempt_duplicate_in_canonical_claims_allows_publish_while_c
     let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
     let err = with_lock_deferred(&ws, |_, deferred| -> Result<(), Error> {
         let fetched = link.fetch()?;
-        let merged = link.merge_from(fetched.as_deref(), deferred)?;
+        let merged = link.merge_from(fetched.as_ref(), deferred)?;
         let projection = merged.state.as_ref().map(Sourced::projection);
-        link.check_legacy_predecessors(
-            fetched.as_deref().unwrap(),
-            None,
-            projection,
-            Some(deferred),
-        )
+        link.check_legacy_predecessors(fetched.as_ref().unwrap(), None, projection, Some(deferred))
     })
     .unwrap_err();
     assert_eq!(err.code().as_str(), "REMOTE_DAMAGED", "{err}");

@@ -79,7 +79,7 @@ fn dropping_a_locked_merge_defers_its_destruction_until_unlocked() {
     let (result, states) = observe(&ws, || {
         with_lock_deferred(&ws, |_, deferred| -> Result<(), Error> {
             let tip = link.fetch()?;
-            let merged = link.merge_from(tip.as_deref(), deferred)?;
+            let merged = link.merge_from(tip.as_ref(), deferred)?;
             drop(merged);
             Ok(())
         })
@@ -99,10 +99,10 @@ fn replacing_a_kept_merge_defers_the_prior_view_until_unlocked() {
     let ((result, kept), states) = observe(&ws, || {
         with_lock_keeping(&ws, |_, deferred, out| -> Result<(), Error> {
             let tip = link.fetch()?;
-            let first = link.merge_from(tip.as_deref(), deferred)?;
+            let first = link.merge_from(tip.as_ref(), deferred)?;
             assert_eq!(first.state.as_ref().unwrap().state().issues().count(), 1);
             append_events(&ws, writer_id("bbbb0002"), [second_issue.clone()])?;
-            let second = link.merge_from(tip.as_deref(), deferred)?;
+            let second = link.merge_from(tip.as_ref(), deferred)?;
             assert_eq!(second.state.as_ref().unwrap().state().issues().count(), 2);
             out.keep(first.state);
             out.keep(second.state);
@@ -122,10 +122,10 @@ fn replacing_a_kept_merge_defers_the_prior_view_until_unlocked() {
     let (result, states) = observe(&ws, || -> Result<(), Error> {
         let (result, kept) = with_lock_keeping(&ws, |_, deferred, out| -> Result<(), Error> {
             let tip = link.fetch()?;
-            let first = link.merge_from(tip.as_deref(), deferred)?;
+            let first = link.merge_from(tip.as_ref(), deferred)?;
             assert_eq!(first.state.as_ref().unwrap().state().issues().count(), 2);
             append_events(&ws, writer_id("bbbb0003"), [third_issue.clone()])?;
-            let second = link.merge_from(tip.as_deref(), deferred)?;
+            let second = link.merge_from(tip.as_ref(), deferred)?;
             assert_eq!(second.state.as_ref().unwrap().state().issues().count(), 3);
             out.keep(first.state);
             out.keep(second.state);
@@ -148,7 +148,7 @@ fn dropping_a_locked_merge_defers_its_facts_until_unlocked() {
     let observed = Arc::new(Mutex::new(Vec::new()));
     with_lock_deferred(&ws, |_, deferred| -> Result<(), Error> {
         let tip = link.fetch()?;
-        let mut merged = link.merge_from(tip.as_deref(), deferred)?;
+        let mut merged = link.merge_from(tip.as_ref(), deferred)?;
         merged.facts.drop_probe = Some(DropProbe::new(ws.dir.join("lock"), Arc::clone(&observed)));
         let _forks = std::mem::take(&mut merged.facts.forks);
         let _confirmed = std::mem::take(&mut merged.facts.confirmed);
@@ -249,7 +249,7 @@ fn merge_with_own_chain_break_destroys_its_projection_after_unlocking() {
     let (result, states) = observe(&ws, || {
         with_lock_deferred(&ws, |_, deferred| -> Result<(), Error> {
             let tip = link.fetch()?;
-            link.merge_from(tip.as_deref(), deferred)?;
+            link.merge_from(tip.as_ref(), deferred)?;
             Ok(())
         })
     });

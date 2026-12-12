@@ -5,7 +5,7 @@ use beadroll_core::event::FORMAT;
 use beadroll_core::json::{self, Value};
 use beadroll_core::text::{repr, str_of, strip};
 use beadroll_git::{
-    IoError, ObjectFormat, Output, StoredFormat, local_damage, lost_to_other_fetch,
+    IoError, ObjectFormat, Oid, Output, StoredFormat, local_damage, lost_to_other_fetch,
     remote_lacks_objects, stored_format,
 };
 use beadroll_store::{Failpoints, Fired, hex_token, object_format};
@@ -18,7 +18,7 @@ const FETCH_REFS: &str = "refs/beads/fetch/";
 const FETCH_ATTEMPTS: u32 = 5;
 
 impl Link<'_> {
-    pub fn fetch(&mut self) -> Result<Option<String>, Error> {
+    pub fn fetch(&mut self) -> Result<Option<Oid>, Error> {
         if let Some(Fired::Error(code)) = self.ws.settings.failpoints.hit("fetch.result") {
             return Err(Error::injected(code, "fetch.result"));
         }
@@ -127,7 +127,7 @@ impl Link<'_> {
         Ok(())
     }
 
-    fn fetch_failed(&self, stderr: &[u8]) -> Result<Option<String>, Error> {
+    fn fetch_failed(&self, stderr: &[u8]) -> Result<Option<Oid>, Error> {
         if found_nothing(stderr) {
             return Ok(None);
         }
@@ -151,7 +151,7 @@ impl Link<'_> {
         )))
     }
 
-    fn check_manifest(&mut self, tip: &str) -> Result<(), Error> {
+    fn check_manifest(&mut self, tip: &Oid) -> Result<(), Error> {
         let (shown_ref, url) = (self.ref_name.clone(), self.url_text());
         let Some(manifest) = self.manifest(tip)? else {
             return Err(Error::ManifestMissing(format!(

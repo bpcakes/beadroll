@@ -9,7 +9,7 @@ use beadroll_core::json::Value;
 use beadroll_core::op::Op;
 use beadroll_core::projection::Projection;
 use beadroll_core::text::repr_str;
-use beadroll_git::MAX_TREE_RAW_BYTES;
+use beadroll_git::{MAX_TREE_RAW_BYTES, Oid};
 use beadroll_store::{AttemptPayload, load_journal_strict_into};
 
 use super::PreparedPending;
@@ -169,7 +169,7 @@ impl CanonicalHistory {
 }
 
 impl Link<'_> {
-    fn legacy_entries_at(&mut self, tip: &str) -> Result<Vec<LegacyBlob>, Error> {
+    fn legacy_entries_at(&mut self, tip: &Oid) -> Result<Vec<LegacyBlob>, Error> {
         if self.known.listed_tip() == Some(tip) {
             return Ok(self.known.legacy_blobs().to_vec());
         }
@@ -179,7 +179,7 @@ impl Link<'_> {
 
     pub(super) fn check_legacy_predecessors(
         &mut self,
-        tip: &str,
+        tip: &Oid,
         pending: Option<&PreparedPending<'_>>,
         projection: Option<&Projection>,
         deferred: Option<&Deferred>,
@@ -195,7 +195,7 @@ impl Link<'_> {
 
     pub(super) fn check_legacy_predecessors_with_limit(
         &mut self,
-        tip: &str,
+        tip: &Oid,
         pending: Option<&PreparedPending<'_>>,
         projection: Option<&Projection>,
         deferred: Option<&Deferred>,
@@ -249,17 +249,17 @@ impl Link<'_> {
 
     fn scan_legacy<'a>(
         &mut self,
-        tip: &str,
+        tip: &Oid,
         legacy_files: &'a [LegacyBlob],
         wanted: &BTreeSet<EventId>,
         digester: &LegacyDigester,
         max_scan_bytes: usize,
     ) -> Result<BTreeMap<EventId, DepEvidence<'a>>, Error> {
         let mut evidence: BTreeMap<EventId, DepEvidence<'_>> = BTreeMap::new();
-        let mut scanned: HashMap<(&str, JournalOrder), ScannedBlob> = HashMap::new();
+        let mut scanned: HashMap<(&Oid, JournalOrder), ScannedBlob> = HashMap::new();
         let mut scanned_bytes = 0usize;
         for entry in legacy_files {
-            if let Some(cached) = scanned.get_mut(&(entry.oid.as_str(), entry.kind)) {
+            if let Some(cached) = scanned.get_mut(&(&entry.oid, entry.kind)) {
                 if let Some(ids) = cached.by_writer.remove(&entry.replica) {
                     for id in ids {
                         evidence
@@ -304,12 +304,12 @@ impl Link<'_> {
                     }
                 }
             }
-            scanned.insert((entry.oid.as_str(), entry.kind), cached);
+            scanned.insert((&entry.oid, entry.kind), cached);
         }
         Ok(evidence)
     }
 
-    fn legacy_scan_too_large(&self, tip: &str, max_scan_bytes: usize) -> Error {
+    fn legacy_scan_too_large(&self, tip: &Oid, max_scan_bytes: usize) -> Error {
         Error::GitError(format!(
             "refusing to publish {} on {} over {tip}: checking legacy journal files for \
              effects on canonical replay exceeds the legacy scan limit ({max_scan_bytes} \

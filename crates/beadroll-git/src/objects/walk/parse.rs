@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use super::{FILE_TYPE_MASK, TREE_MODE, WalkError};
+use super::{FILE_TYPE_MASK, ObjectFormat, TREE_MODE, WalkError};
 #[cfg(test)]
 use crate::objects::ReadError;
 
@@ -20,10 +20,12 @@ pub(super) struct ParsedTree {
 }
 
 impl ParsedTree {
-    pub(super) fn entry(&self, index: usize, raw_len: usize) -> Option<(u32, &[u8], &[u8])> {
+    pub(super) fn entry(&self, index: usize, format: ObjectFormat) -> Option<(u32, &[u8], &[u8])> {
         let span = self.entries.get(index)?;
         let name = self.raw.get(span.name_start..span.name_end)?;
-        let oid = self.raw.get(span.oid_start..span.oid_start + raw_len)?;
+        let oid = self
+            .raw
+            .get(span.oid_start..span.oid_start + format.raw_len())?;
         Some((span.mode, name, oid))
     }
 
@@ -61,7 +63,7 @@ pub(in crate::objects) struct Entry<'a> {
 fn next_entry<'a>(
     data: &'a [u8],
     offset: &mut usize,
-    raw_len: usize,
+    format: ObjectFormat,
 ) -> Result<Option<(Entry<'a>, EntrySpan)>, ()> {
     let rest = data.get(*offset..).ok_or(())?;
     if rest.is_empty() {
@@ -81,7 +83,7 @@ fn next_entry<'a>(
     let name_len = named.iter().position(|b| *b == 0).ok_or(())?;
     let name_end = name_start + name_len;
     let oid_start = name_end + 1;
-    let oid_end = oid_start.checked_add(raw_len).ok_or(())?;
+    let oid_end = oid_start.checked_add(format.raw_len()).ok_or(())?;
     let oid = data.get(oid_start..oid_end).ok_or(())?;
     let name = &data[name_start..name_end];
     *offset = oid_end;
@@ -128,7 +130,7 @@ pub(super) struct ParseBudget {
 
 pub(super) fn parse_tree<E>(
     raw: Vec<u8>,
-    raw_len: usize,
+    format: ObjectFormat,
     budget: ParseBudget,
 ) -> Result<ParsedTree, WalkError<E>> {
     let mut entries = Vec::new();
@@ -143,7 +145,7 @@ pub(super) fn parse_tree<E>(
     let mut local_path_bytes = 0usize;
     let mut offset = 0;
     while let Some((entry, span)) =
-        next_entry(&raw, &mut offset, raw_len).map_err(|()| WalkError::Malformed)?
+        next_entry(&raw, &mut offset, format).map_err(|()| WalkError::Malformed)?
     {
         if !is_safe_entry_name(entry.name) {
             unsafe_entry = true;
@@ -206,13 +208,13 @@ pub(super) fn parse_tree<E>(
 #[cfg(test)]
 pub(in crate::objects) fn parse_tree_entries(
     data: &[u8],
-    raw_len: usize,
+    format: ObjectFormat,
 ) -> Result<Vec<Entry<'_>>, WalkError<ReadError>> {
     let mut entries = Vec::new();
     let mut unsafe_entry = false;
     let mut offset = 0;
     while let Some((entry, _)) =
-        next_entry(data, &mut offset, raw_len).map_err(|()| WalkError::Malformed)?
+        next_entry(data, &mut offset, format).map_err(|()| WalkError::Malformed)?
     {
         if !is_safe_entry_name(entry.name) {
             unsafe_entry = true;

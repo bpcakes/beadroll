@@ -1,5 +1,6 @@
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
+use std::sync::Arc;
 
 use sha2::{Digest as _, Sha256};
 
@@ -20,9 +21,71 @@ pub fn local_remote_digest(url: &OsStr, resolved: &OsStr) -> String {
     format!("sha256:{}", hex(&hasher.finalize()))
 }
 
-pub(crate) fn object_id(kind: ObjectKind, data: &[u8], format: ObjectFormat) -> String {
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Oid(Arc<str>);
+
+impl Oid {
+    pub fn parse(hex: &str) -> Option<Self> {
+        Self::is_hex(hex.as_bytes()).then(|| Self(hex.into()))
+    }
+
+    pub fn from_bytes(hex: &[u8]) -> Option<Self> {
+        Self::parse(std::str::from_utf8(hex).ok()?)
+    }
+
+    pub fn is_hex(name: &[u8]) -> bool {
+        ObjectFormat::from_hex_len(name.len()).is_some()
+            && name.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn format(&self) -> ObjectFormat {
+        if self.0.len() == ObjectFormat::Sha1.hex_len() {
+            ObjectFormat::Sha1
+        } else {
+            ObjectFormat::Sha256
+        }
+    }
+
+    pub(crate) fn from_raw(bytes: &[u8], format: ObjectFormat) -> Option<Self> {
+        (bytes.len() == format.raw_len()).then(|| Self(hex(bytes).into()))
+    }
+
+    pub(crate) fn raw_bytes(&self) -> impl Iterator<Item = u8> {
+        let digit = |b: u8| {
+            if b.is_ascii_digit() {
+                b - b'0'
+            } else {
+                b - b'a' + 10
+            }
+        };
+        self.0
+            .as_bytes()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(move |[hi, lo]| digit(*hi) * 16 + digit(*lo))
+    }
+}
+
+impl std::fmt::Display for Oid {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl AsRef<OsStr> for Oid {
+    fn as_ref(&self) -> &OsStr {
+        OsStr::new(self.as_str())
+    }
+}
+
+pub(crate) fn object_id(kind: ObjectKind, data: &[u8], format: ObjectFormat) -> Oid {
     let header = format!("{kind} {}\0", data.len());
-    match format {
+    let name = match format {
         ObjectFormat::Sha1 => hex(&sha1([header.as_bytes(), data])),
         ObjectFormat::Sha256 => {
             let mut hasher = Sha256::new();
@@ -30,7 +93,8 @@ pub(crate) fn object_id(kind: ObjectKind, data: &[u8], format: ObjectFormat) -> 
             hasher.update(data);
             hex(&hasher.finalize())
         }
-    }
+    };
+    Oid(name.into())
 }
 
 pub(crate) fn hex(raw: &[u8]) -> String {
@@ -136,21 +200,37 @@ mod tests {
     }
 
     #[test]
+    fn object_ids_round_trip_only_full_lowercase_names_of_the_right_size() {
+        for format in [ObjectFormat::Sha1, ObjectFormat::Sha256] {
+            let bytes: Vec<u8> = (0..=u8::MAX).rev().take(format.raw_len()).collect();
+            let oid = Oid::from_raw(&bytes, format).unwrap();
+            assert_eq!(oid.format(), format);
+            assert_eq!(Oid::parse(oid.as_str()), Some(oid.clone()));
+            assert_eq!(oid.raw_bytes().collect::<Vec<_>>(), bytes);
+            assert!(Oid::from_raw(&bytes[1..], format).is_none());
+            assert!(Oid::parse(&oid.as_str()[1..]).is_none());
+            assert!(Oid::parse(&oid.as_str().to_uppercase()).is_none());
+            assert!(Oid::parse(&"g".repeat(format.hex_len())).is_none());
+        }
+        assert!(Oid::parse("HEAD").is_none());
+    }
+
+    #[test]
     fn object_ids_are_gits() {
         assert_eq!(
-            object_id(ObjectKind::Blob, b"hello\n", ObjectFormat::Sha1),
+            object_id(ObjectKind::Blob, b"hello\n", ObjectFormat::Sha1).as_str(),
             "ce013625030ba8dba906f756967f9e9ca394464a"
         );
         assert_eq!(
-            object_id(ObjectKind::Blob, b"hello\n", ObjectFormat::Sha256),
+            object_id(ObjectKind::Blob, b"hello\n", ObjectFormat::Sha256).as_str(),
             "2cf8d83d9ee29543b34a87727421fdecb7e3f3a183d337639025de576db9ebb4"
         );
         assert_eq!(
-            object_id(ObjectKind::Tree, b"", ObjectFormat::Sha1),
+            object_id(ObjectKind::Tree, b"", ObjectFormat::Sha1).as_str(),
             "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
         );
         assert_eq!(
-            object_id(ObjectKind::Tree, b"", ObjectFormat::Sha256),
+            object_id(ObjectKind::Tree, b"", ObjectFormat::Sha256).as_str(),
             "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"
         );
         assert_eq!(ObjectFormat::from_hex_len(41), None);

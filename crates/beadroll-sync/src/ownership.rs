@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use beadroll_core::id::ReplicaId;
 use beadroll_core::json::{Int, Object, Value};
 use beadroll_core::projection::Projection;
-use beadroll_git::PushOutcome;
+use beadroll_git::{Oid, PushOutcome};
 use beadroll_store::{
     Actor, Endpoint, MetadataRead, PublicationState, Sourced, Workspace, WorkspaceLock,
     ensure_replica_id, published_to, remove, sweep_pending,
@@ -49,7 +49,7 @@ enum Settled {
 fn settle_pending(
     lock: &WorkspaceLock<'_>,
     link: &mut Link<'_>,
-    tip: Option<&str>,
+    tip: Option<&Oid>,
     projection: Option<&Projection>,
     deferred: Option<&Deferred>,
 ) -> Result<Settled, Error> {
@@ -133,12 +133,12 @@ fn coordinate<T, E: From<Error>>(
     for attempt in 1..=ROUNDS {
         let round = with_lock_deferred(ws, |lock, deferred| -> Answered<T, E> {
             let tip = link.fetch()?;
-            let mut merged = link.merge_from(tip.as_deref(), deferred)?;
+            let mut merged = link.merge_from(tip.as_ref(), deferred)?;
             let stale = match settle_before_build(
                 lock,
                 &mut link,
                 &request,
-                tip.as_deref(),
+                tip.as_ref(),
                 &merged,
                 deferred,
                 &mut recovery,
@@ -174,7 +174,7 @@ fn coordinate<T, E: From<Error>>(
             let projection = (!appended)
                 .then(|| retained.as_ref().and_then(Spent::unmodified_projection))
                 .flatten();
-            match pending.publish(ws, &mut link, tip.as_deref(), projection, deferred)? {
+            match pending.publish(ws, &mut link, tip.as_ref(), projection, deferred)? {
                 AttemptOutcome::Confirmed(confirmed) => {
                     let answer = confirmed.finish(answer, &prepared.ownership, stale, receipts)?;
                     published(ws, &mut link)?;
@@ -222,7 +222,7 @@ fn settle_before_build<T>(
     lock: &WorkspaceLock<'_>,
     link: &mut Link<'_>,
     request: &RequestContext<'_>,
-    tip: Option<&str>,
+    tip: Option<&Oid>,
     merged: &Merged<'_>,
     deferred: &Deferred,
     recovery: &mut Option<Recovery<T>>,

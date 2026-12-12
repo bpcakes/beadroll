@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use beadroll_core::projection::Projection;
-use beadroll_git::PushOutcome;
+use beadroll_git::{Oid, PushOutcome};
 use beadroll_store::{
     AttemptPayload, Fired, PublicationState, Unflushed, Workspace, drop_unlanded, pending_dir,
     private_dirs, remove, write_atomic_unflushed,
@@ -160,7 +160,7 @@ impl<'a> PendingAttempt<'a> {
         self,
         ws: &Workspace,
         link: &mut Link<'_>,
-        tip: Option<&str>,
+        tip: Option<&Oid>,
         projection: Option<&Projection>,
         deferred: &Deferred,
     ) -> Result<AttemptOutcome, Error> {

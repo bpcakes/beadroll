@@ -20,7 +20,7 @@ use std::path::PathBuf;
 
 use beadroll_core::json::Object;
 use beadroll_git::{
-    Env, IoError, ObjectFormat, local_damage, normalize_remote, sync_env, transport_config,
+    Env, IoError, ObjectFormat, Oid, local_damage, normalize_remote, sync_env, transport_config,
     transport_settings, with_settings,
 };
 use beadroll_store::{
@@ -53,7 +53,7 @@ pub struct Link<'a> {
     pub(crate) remote_counts: HashMap<String, usize>,
     pub forks: Vec<String>,
     pub(crate) rebuilt: Option<String>,
-    pub last_commit: Option<String>,
+    pub last_commit: Option<Oid>,
     helpers: Helpers,
     memo: Option<Memo>,
     known: KnownObjects,
@@ -283,6 +283,14 @@ impl<'a> Link<'a> {
 
     pub(crate) fn endpoint(&self) -> &Endpoint {
         &self.endpoint
+    }
+
+    fn git_oid(&self, args: &[&OsStr], input: Option<Vec<u8>>) -> Result<Oid, Error> {
+        Self::parse_oid(&self.git(args, input)?)
+    }
+
+    fn parse_oid(text: &str) -> Result<Oid, Error> {
+        Oid::parse(text).ok_or_else(|| Error::GitError("git returned an invalid object ID".into()))
     }
 
     fn git(&self, args: &[&OsStr], input: Option<Vec<u8>>) -> Result<String, Error> {

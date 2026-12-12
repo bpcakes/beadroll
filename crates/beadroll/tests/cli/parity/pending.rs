@@ -95,7 +95,7 @@ fn leave_pending(ws: &Workspace, actor: &Value, issue: &str, publish: PendingSet
     let mut link = Link::new(ws, &remote).unwrap();
     locked(ws, || -> Result<(), beadroll_sync::Error> {
         let tip = link.fetch()?;
-        link.merge(tip.as_deref())?;
+        link.merge(tip.as_ref())?;
         let mut tx = Tx::new(ws, &beadroll_store::Actor::writable(actor.clone()))?;
         let mut data = Object::new();
         data.insert("mode".into(), Value::from("online"));
@@ -120,7 +120,7 @@ fn leave_pending(ws: &Workspace, actor: &Value, issue: &str, publish: PendingSet
         )?;
         if publish == PendingSetup::Published {
             let outcome = link.publish(
-                tip.as_deref(),
+                tip.as_ref(),
                 "claim",
                 Some(tx.ownership().payload()?),
                 PublishMode::IfChanged,

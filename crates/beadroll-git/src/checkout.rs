@@ -130,7 +130,7 @@ const HEAD_ARGS: [&str; 4] = ["rev-parse", "HEAD", "--abbrev-ref", "HEAD"];
 
 pub fn head_and_branch(env: &Env) -> Result<HeadAnswers, Error> {
     if let Some([head, branch]) = answer_lines(env.git(HEAD_ARGS).run()).as_deref()
-        && crate::objects::is_object_name(head)
+        && crate::Oid::is_hex(head)
         && !branch.is_empty()
     {
         let printed = |line: &[u8]| success([line, b"\n"].concat());

@@ -99,6 +99,7 @@ fn mismatched_root_bounded_rejects_oversized_root_tree_before_reading() {
         .origin_plumbing(&["cat-file", "-s", &root_without_manifest], None)
         .parse()
         .unwrap();
+    let no_manifest_tip = Oid::parse(&no_manifest_tip).unwrap();
     let too_large = link
         .mismatched_root_bounded(&no_manifest_tip, tree_size - 1)
         .unwrap_err();
@@ -115,7 +116,7 @@ fn mismatched_root_bounded_rejects_oversized_root_tree_before_reading() {
         None
     );
 
-    let sha = "a".repeat(40);
+    let sha = Oid::parse(&"a".repeat(40)).unwrap();
     assert!(matches!(
         ObjectHeader::for_object(&format!("{sha} tree 99999999999999999999999999"), &sha),
         Some(ObjectHeader { size: None, .. })

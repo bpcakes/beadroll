@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use beadroll_git::{Env, is_object_name};
+use beadroll_git::{Env, Oid};
 
 use crate::error::Error;
 use crate::place::{WALKED_PER_COMMIT, default_refs, lines};
@@ -39,20 +39,24 @@ impl DefaultBranch {
 
     pub fn merged(&self, commits: &[&str]) -> Result<Vec<bool>, Error> {
         let mut seen = HashSet::new();
-        let asked: Vec<&str> = (commits.iter().copied())
-            .filter(|commit| is_object_name(commit.as_bytes()) && seen.insert(*commit))
+        let asked: Vec<Oid> = (commits.iter().copied())
+            .filter(|commit| seen.insert(*commit))
+            .filter_map(Oid::parse)
             .collect();
         let merged: HashSet<&str> = if asked.is_empty() {
             HashSet::new()
         } else {
-            self.merged_among(&asked)?.into_iter().collect()
+            self.merged_among(&asked)?
+                .into_iter()
+                .map(Oid::as_str)
+                .collect()
         };
         Ok((commits.iter())
             .map(|commit| merged.contains(commit))
             .collect())
     }
 
-    fn tips(&self) -> Result<Option<Vec<String>>, Error> {
+    fn tips(&self) -> Result<Option<Vec<Oid>>, Error> {
         let mut ask = vec![
             "rev-parse".to_owned(),
             "--verify".to_owned(),
@@ -64,15 +68,15 @@ impl DefaultBranch {
             ask.push(format!("{target}^{{commit}}"));
             let tip = self.git.git(&ask).run()?;
             let tip = lines(&tip.stdout).next().filter(|_| tip.success());
-            match tip.filter(|tip| is_object_name(tip)) {
-                Some(tip) => tips.push(String::from_utf8_lossy(tip).into_owned()),
+            match tip.and_then(Oid::from_bytes) {
+                Some(tip) => tips.push(tip),
                 None => return Ok(None),
             }
         }
         Ok(Some(tips))
     }
 
-    fn merged_among<'c>(&self, asked: &[&'c str]) -> Result<Vec<&'c str>, Error> {
+    fn merged_among<'c>(&self, asked: &'c [Oid]) -> Result<Vec<&'c Oid>, Error> {
         let Some(tips) = self.tips()? else {
             return Ok(Vec::new());
         };
@@ -80,7 +84,7 @@ impl DefaultBranch {
             .flat_map(|tip| format!("^{tip}\n").into_bytes())
             .collect();
         for commit in asked {
-            input.extend_from_slice(commit.as_bytes());
+            input.extend_from_slice(commit.as_str().as_bytes());
             input.push(b'\n');
         }
         let outside = ["rev-list", UNKNOWN_PASSED_OVER, NOTHING_FETCHED, "--stdin"];
@@ -89,8 +93,9 @@ impl DefaultBranch {
             return Ok(Vec::new());
         }
         let outside: HashSet<&[u8]> = lines(&outside.stdout).collect();
-        let (listed, inside): (Vec<&str>, Vec<&str>) =
-            (asked.iter().copied()).partition(|commit| outside.contains(commit.as_bytes()));
+        let (listed, inside): (Vec<&Oid>, Vec<&Oid>) = asked
+            .iter()
+            .partition(|commit| outside.contains(commit.as_str().as_bytes()));
         let known = if inside.is_empty() {
             HashSet::new()
         } else {
@@ -109,8 +114,9 @@ impl DefaultBranch {
             lines(&known.stdout).map(<[u8]>::to_vec).collect()
         };
         let found = self.in_history(&tips, &listed)?;
-        let contained: Vec<&str> = (asked.iter().copied())
-            .filter(|commit| known.contains(commit.as_bytes()) || found.contains(commit))
+        let contained: Vec<&Oid> = asked
+            .iter()
+            .filter(|commit| known.contains(commit.as_str().as_bytes()) || found.contains(commit))
             .collect();
         if contained.is_empty() || !self.whole_history()? {
             return Ok(Vec::new());
@@ -124,17 +130,13 @@ impl DefaultBranch {
         Ok(merged)
     }
 
-    fn in_history<'c>(
-        &self,
-        tips: &[String],
-        listed: &[&'c str],
-    ) -> Result<HashSet<&'c str>, Error> {
+    fn in_history<'c>(&self, tips: &[Oid], listed: &[&'c Oid]) -> Result<HashSet<&'c Oid>, Error> {
         if listed.is_empty() {
             return Ok(HashSet::new());
         }
         let bound = WALKED_PER_COMMIT * listed.len();
         let mut walk = vec!["rev-list".to_owned(), format!("--max-count={bound}")];
-        walk.extend(tips.iter().cloned());
+        walk.extend(tips.iter().map(ToString::to_string));
         walk.push("--".to_owned());
         let history = self.git.git(&walk).run()?;
         if !history.success() {
@@ -142,7 +144,7 @@ impl DefaultBranch {
         }
         let walked: HashSet<&[u8]> = lines(&history.stdout).collect();
         Ok((listed.iter().copied())
-            .filter(|commit| walked.contains(commit.as_bytes()))
+            .filter(|commit| walked.contains(commit.as_str().as_bytes()))
             .collect())
     }
 
@@ -151,7 +153,7 @@ impl DefaultBranch {
         Ok(shallow.success() && lines(&shallow.stdout).eq([b"false".as_slice()]))
     }
 
-    fn on_mainline(&self, tips: &[String], contained: &[&str]) -> Result<Vec<Option<bool>>, Error> {
+    fn on_mainline(&self, tips: &[Oid], contained: &[&Oid]) -> Result<Vec<Option<bool>>, Error> {
         let mut answers = vec![Some(false); contained.len()];
         for tip in tips {
             let on = self.on_first_parents(tip, contained)?;
@@ -166,13 +168,13 @@ impl DefaultBranch {
         Ok(answers)
     }
 
-    fn on_first_parents(&self, tip: &str, contained: &[&str]) -> Result<Vec<Option<bool>>, Error> {
+    fn on_first_parents(&self, tip: &Oid, contained: &[&Oid]) -> Result<Vec<Option<bool>>, Error> {
         let bound = WALKED_PER_COMMIT * contained.len();
         let walk = [
             "rev-list",
             "--first-parent",
             &format!("--max-count={bound}"),
-            tip,
+            tip.as_str(),
             "--",
         ];
         let walked = self.git.git(walk).run()?;
@@ -185,7 +187,7 @@ impl DefaultBranch {
         let whole = !listed.is_empty() && listed.len() < bound;
         let mut answers: Vec<Option<bool>> = (contained.iter())
             .map(|commit| {
-                if listed.contains(commit.as_bytes()) {
+                if listed.contains(commit.as_str().as_bytes()) {
                     Some(true)
                 } else if whole {
                     Some(false)
@@ -194,7 +196,7 @@ impl DefaultBranch {
                 }
             })
             .collect();
-        let open: Vec<&str> = (answers.iter().zip(contained))
+        let open: Vec<&Oid> = (answers.iter().zip(contained))
             .filter(|(answer, _)| answer.is_none())
             .map(|(_, commit)| *commit)
             .collect();
@@ -205,7 +207,7 @@ impl DefaultBranch {
         input.extend_from_slice(last);
         input.push(b'\n');
         for commit in &open {
-            input.extend_from_slice(commit.as_bytes());
+            input.extend_from_slice(commit.as_str().as_bytes());
             input.push(b'\n');
         }
         let below = ["rev-list", "--ancestry-path", NOTHING_FETCHED, "--stdin"];
@@ -215,7 +217,7 @@ impl DefaultBranch {
         }
         let below: HashSet<&[u8]> = lines(&below.stdout).collect();
         for (answer, commit) in answers.iter_mut().zip(contained) {
-            if answer.is_none() && below.contains(commit.as_bytes()) {
+            if answer.is_none() && below.contains(commit.as_str().as_bytes()) {
                 *answer = Some(false);
             }
         }

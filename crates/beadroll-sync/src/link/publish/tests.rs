@@ -4,7 +4,7 @@ use std::path::Path;
 use beadroll_core::id::ReplicaId;
 use beadroll_core::journal::{Journal, JournalOrder};
 use beadroll_core::projection::project;
-use beadroll_git::PushOutcome;
+use beadroll_git::{Oid, PushOutcome};
 use beadroll_store::{AttemptPayload, Endpoint, Sourced, encode_events};
 use beadroll_test_support::events::{Event, id};
 use beadroll_test_support::{Machine, Sandbox, built_bead, json, json_line};
@@ -161,11 +161,11 @@ fn publish_with_clean_state_skips_load_journal_when_remote_has_independent_legac
     let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
     with_lock_deferred(&ws, |_, deferred| -> Result<(), Error> {
         let fetched = link.fetch()?;
-        let merged = link.merge_from(fetched.as_deref(), deferred)?;
+        let merged = link.merge_from(fetched.as_ref(), deferred)?;
         let before = ws.settings.failpoints.hits("journal.after-enumerate");
         let projection = merged.state.as_ref().map(Sourced::projection);
         let outcome = link.publish_with_projection(
-            fetched.as_deref(),
+            fetched.as_ref(),
             "fence",
             None,
             PublishMode::Fence,
@@ -185,7 +185,7 @@ fn publish_with_clean_state_skips_load_journal_when_remote_has_independent_legac
 
 #[test]
 fn publish_tree_budget_matches_reader_entry_and_path_byte_accounting() {
-    let sha = "a".repeat(40);
+    let sha = Oid::parse(&"a".repeat(40)).unwrap();
     let seg_a = "events/0000aa01/000001.jsonl".to_owned();
     let att_a = format!("events/0000aa01/claims/{}.json", id(1));
     let seg_b = "events/0000bb02/000001.jsonl".to_owned();
@@ -200,19 +200,19 @@ fn publish_tree_budget_matches_reader_entry_and_path_byte_accounting() {
         .or_default()
         .entry(JournalOrder::Sequenced)
         .or_default()
-        .push(("000001.jsonl", sha.as_str()));
+        .push(("000001.jsonl", &sha));
     folders
         .entry(ReplicaId::parse("0000aa01").unwrap())
         .or_default()
         .entry(JournalOrder::Attempt)
         .or_default()
-        .push(("0190-ab.json", sha.as_str()));
+        .push(("0190-ab.json", &sha));
     folders
         .entry(ReplicaId::parse("0000bb02").unwrap())
         .or_default()
         .entry(JournalOrder::Sequenced)
         .or_default()
-        .push(("000001.jsonl", sha.as_str()));
+        .push(("000001.jsonl", &sha));
 
     let expected_bytes = "events/".len()
         + "manifest.json".len()
@@ -255,10 +255,10 @@ fn unreadable_accepted_attempt_fails_closed_before_dropping_legacy_folder() {
     let mut deferred_journals = 0usize;
     let err = with_lock_deferred(&ws, |_, deferred| -> Result<PushOutcome, Error> {
         let fetched = link.fetch()?;
-        let merged = link.merge_from(fetched.as_deref(), deferred)?;
+        let merged = link.merge_from(fetched.as_ref(), deferred)?;
         let projection = merged.state.as_ref().map(Sourced::projection);
         let outcome = link.publish_with_projection(
-            fetched.as_deref(),
+            fetched.as_ref(),
             "fence",
             None,
             PublishMode::Fence,
@@ -353,10 +353,10 @@ fn check_legacy_variant(writer: &str, legacy_text: &str, expected: ExpectedPubli
     let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
     let outcome = with_lock_deferred(&ws, |_, deferred| -> Result<PushOutcome, Error> {
         let fetched = link.fetch()?;
-        let merged = link.merge_from(fetched.as_deref(), deferred)?;
+        let merged = link.merge_from(fetched.as_ref(), deferred)?;
         let projection = merged.state.as_ref().map(Sourced::projection);
         link.publish_with_projection(
-            fetched.as_deref(),
+            fetched.as_ref(),
             "fence",
             None,
             PublishMode::Fence,
@@ -415,10 +415,10 @@ fn corrupted_local_legacy_blob_reports_sync_repo_damaged_instead_of_dropping_rem
     let mut deferred_journals = 0usize;
     let err = with_lock_deferred(&ws, |_, deferred| -> Result<PushOutcome, Error> {
         let fetched = link.fetch()?;
-        let merged = link.merge_from(fetched.as_deref(), deferred)?;
+        let merged = link.merge_from(fetched.as_ref(), deferred)?;
         let projection = merged.state.as_ref().map(Sourced::projection);
         let outcome = link.publish_with_projection(
-            fetched.as_deref(),
+            fetched.as_ref(),
             "fence",
             None,
             PublishMode::Fence,

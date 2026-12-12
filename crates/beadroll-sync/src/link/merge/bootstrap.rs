@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use beadroll_core::journal::JournalOrder;
 use beadroll_core::published::JournalPath;
-use beadroll_git::{IoError, TreeEntry};
+use beadroll_git::{IoError, Oid, TreeEntry};
 use beadroll_store::{Failpoints, PreparedAtomic, complete_prefix, layout, prepare_atomic};
 
 use super::{Merging, newlines};
@@ -16,7 +16,7 @@ struct Download {
     path: String,
     target: PathBuf,
     data: Vec<u8>,
-    blob: Option<String>,
+    blob: Option<Oid>,
     order: JournalOrder,
     count: usize,
 }
@@ -26,7 +26,7 @@ impl Merging<'_, '_, '_, '_> {
         independent_targets(&self.link.ws.events_dir, listing)
     }
 
-    pub(super) fn bootstrap(&mut self, tip: &str, listing: &[TreeEntry]) -> Result<i64, Error> {
+    pub(super) fn bootstrap(&mut self, tip: &Oid, listing: &[TreeEntry]) -> Result<i64, Error> {
         let mut pulled = 0;
         let mut listing = listing.iter().peekable();
         while listing.peek().is_some() {
@@ -81,7 +81,7 @@ impl Merging<'_, '_, '_, '_> {
                         &download.path,
                         &download.target,
                         &download.data,
-                        download.blob.as_deref(),
+                        download.blob.as_ref(),
                     );
                     if download.order == JournalOrder::Attempt {
                         self.link.ws.forget_claims(&download.target);
@@ -185,7 +185,7 @@ mod tests {
             vec![TreeEntry {
                 mode: beadroll_git::REGULAR_BLOB,
                 path: format!("events/{machine}/000001.jsonl").into_bytes(),
-                oid: String::new(),
+                oid: Oid::parse(&"a".repeat(40)).unwrap(),
             }]
         };
         let canonical = listing("0000ab01");
@@ -216,7 +216,7 @@ mod tests {
         let claim = vec![TreeEntry {
             mode: beadroll_git::REGULAR_BLOB,
             path: b"events/0000ab01/claims/abc.json".to_vec(),
-            oid: String::new(),
+            oid: Oid::parse(&"a".repeat(40)).unwrap(),
         }];
         std::os::unix::fs::symlink(sandbox.root().join("absent"), machine.join("claims")).unwrap();
         assert!(!independent_targets(&events, &claim));

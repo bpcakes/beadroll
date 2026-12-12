@@ -10,8 +10,8 @@ use beadroll_core::json::{self, Fields, Format};
 use beadroll_core::projection::Projection;
 use beadroll_core::published::JournalPath;
 use beadroll_git::{
-    Ended, KillScope, MAX_TREE_ENTRIES, MAX_TREE_PATH_BYTES, ObjectFormat, PushOutcome,
-    blob_tree_id, push_outcome,
+    Ended, KillScope, MAX_TREE_ENTRIES, MAX_TREE_PATH_BYTES, Oid, PushOutcome, blob_tree_id,
+    push_outcome,
 };
 use beadroll_store::{
     AttemptPayload, Fired, encode_events, hex_token, layout, relative, repair_tail, segment_files,
@@ -51,7 +51,7 @@ impl From<PublishFailure> for Error {
     }
 }
 
-type BlobEntries<'a> = Vec<(&'a str, &'a str)>;
+type BlobEntries<'a> = Vec<(&'a str, &'a Oid)>;
 
 type Folders<'a> = BTreeMap<ReplicaId, BTreeMap<JournalOrder, BlobEntries<'a>>>;
 
@@ -72,14 +72,14 @@ impl<'a> PreparedPending<'a> {
 }
 
 struct PreparedBlobs {
-    blobs: BTreeMap<String, String>,
+    blobs: BTreeMap<String, Oid>,
     remembered: bool,
 }
 
 struct BuiltTree {
-    tree: String,
-    manifest: String,
-    blobs: BTreeMap<String, String>,
+    tree: Oid,
+    manifest: Oid,
+    blobs: BTreeMap<String, Oid>,
 }
 
 impl Link<'_> {
@@ -141,7 +141,7 @@ impl Link<'_> {
         Ok(PreparedBlobs { blobs, remembered })
     }
 
-    fn events_tree(&mut self, blobs: &BTreeMap<String, String>) -> Result<String, Error> {
+    fn events_tree(&mut self, blobs: &BTreeMap<String, Oid>) -> Result<Oid, Error> {
         let mut folders: Folders<'_> = BTreeMap::new();
         for (path, sha) in blobs {
             let Some(parsed) = JournalPath::canonical(path) else {
@@ -166,12 +166,10 @@ impl Link<'_> {
             );
             if let Some(claims) = groups.get(&JournalOrder::Attempt) {
                 let path = format!("events/{replica}/claims");
-                let known = self.known.tree(path.as_bytes()).filter(|oid| {
-                    ObjectFormat::from_hex_len(oid.len())
-                        .and_then(|format| blob_tree_id(claims, format))
-                        .as_ref()
-                        == Some(oid)
-                });
+                let known = self
+                    .known
+                    .tree(path.as_bytes())
+                    .filter(|oid| blob_tree_id(claims, oid.format()).as_ref() == Some(oid));
                 let tree = if let Some(oid) = known {
                     self.reused_trees.push(path);
                     oid.clone()
@@ -188,7 +186,7 @@ impl Link<'_> {
 
     pub fn publish(
         &mut self,
-        tip: Option<&str>,
+        tip: Option<&Oid>,
         note: &str,
         pending: Option<AttemptPayload<'_>>,
         fence: PublishMode,
@@ -199,7 +197,7 @@ impl Link<'_> {
 
     pub(crate) fn publish_with_projection(
         &mut self,
-        tip: Option<&str>,
+        tip: Option<&Oid>,
         note: &str,
         pending: Option<AttemptPayload<'_>>,
         fence: PublishMode,
@@ -242,7 +240,7 @@ impl Link<'_> {
             args.extend([OsStr::new("-p"), OsStr::new(tip)]);
         }
         args.extend([OsStr::new("-m"), OsStr::new(&subject)]);
-        let commit = self.git(&args, None)?;
+        let commit = self.git_oid(&args, None)?;
         let refspec = format!("{commit}:{}", self.ref_name);
         failpoints.hit("push.before");
         let mut started = false;
@@ -288,7 +286,7 @@ impl Link<'_> {
 }
 
 fn published_tree_size(
-    blobs: &BTreeMap<String, String>,
+    blobs: &BTreeMap<String, Oid>,
     folders: &Folders<'_>,
 ) -> Option<(usize, usize)> {
     // Top-level entries: "events/" directory + "manifest.json" blob.
@@ -318,7 +316,7 @@ fn published_tree_size(
 }
 
 fn check_publish_tree_budget(
-    blobs: &BTreeMap<String, String>,
+    blobs: &BTreeMap<String, Oid>,
     folders: &Folders<'_>,
     max_entries: usize,
     max_path_bytes: usize,
@@ -336,7 +334,7 @@ fn check_publish_tree_budget(
     Ok(())
 }
 
-fn blob_entries(entries: &[(&str, &str)]) -> String {
+fn blob_entries(entries: &[(&str, &Oid)]) -> String {
     entries
         .iter()
         .map(|(name, oid)| format!("100644 blob {oid}\t{name}\n"))

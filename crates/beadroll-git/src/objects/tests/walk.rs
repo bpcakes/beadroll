@@ -14,14 +14,16 @@ fn make_tree(env: &Env, body: Vec<u8>) -> String {
         .unwrap()
 }
 
-fn commit_tree(env: &Env, tree: &str, message: &str) -> String {
-    env.git(
-        crate::testing::IDENTITY
-            .into_iter()
-            .chain(["commit-tree", tree, "-m", message]),
-    )
-    .string()
-    .unwrap()
+fn commit_tree(env: &Env, tree: &str, message: &str) -> Oid {
+    let name = env
+        .git(
+            crate::testing::IDENTITY
+                .into_iter()
+                .chain(["commit-tree", tree, "-m", message]),
+        )
+        .string()
+        .unwrap();
+    oid(&name)
 }
 
 #[test]
@@ -31,12 +33,12 @@ fn tree_entries_are_read_as_git_reads_them() {
         entry("40000", "claims", BLOB),
     ]
     .concat();
-    let entries = parse_tree_entries(&data, 20).unwrap();
+    let entries = parse_tree_entries(&data, ObjectFormat::Sha1).unwrap();
     assert_eq!(entries.len(), 2);
     assert_eq!(entries[0].mode, 0o100644);
     assert_eq!(entries[1].name, b"claims");
     assert_eq!(hex(entries[1].oid), BLOB);
-    assert_eq!(parse_tree_entries(b"", 20), Ok(Vec::new()));
+    assert_eq!(parse_tree_entries(b"", ObjectFormat::Sha1), Ok(Vec::new()));
     for malformed in [
         entry(" 100644", "a", BLOB),
         entry("100648", "a", BLOB),
@@ -48,7 +50,7 @@ fn tree_entries_are_read_as_git_reads_them() {
         [entry("40000", "..", BLOB), b"1".to_vec()].concat(),
     ] {
         assert_eq!(
-            parse_tree_entries(&malformed, 20),
+            parse_tree_entries(&malformed, ObjectFormat::Sha1),
             Err(WalkError::Malformed),
             "{malformed:?}"
         );
@@ -63,7 +65,7 @@ fn tree_entries_are_read_as_git_reads_them() {
         entry("100644", "../000001.jsonl", BLOB),
     ] {
         assert_eq!(
-            parse_tree_entries(&unsafe_entry, 20),
+            parse_tree_entries(&unsafe_entry, ObjectFormat::Sha1),
             Err(WalkError::UnsafeEntry),
             "{unsafe_entry:?}"
         );
@@ -148,15 +150,12 @@ fn deep_valid_trees_walk_iteratively_and_depth_limit_is_distinct_from_unsafe_ent
             .string()
             .unwrap();
     }
-    let args = crate::testing::IDENTITY
-        .into_iter()
-        .chain(["commit-tree", &tree, "-m", "deep"]);
-    let commit = env.git(args).string().unwrap();
+    let commit = commit_tree(&env, &tree, "deep");
     let mut objects = Objects::new(&env);
     let listed = list_tree_with_subtrees(&mut objects, &commit).unwrap();
     assert_eq!(listed.files.len(), 1);
     assert_eq!(listed.files[0].mode, REGULAR_BLOB);
-    assert_eq!(listed.files[0].oid, blob);
+    assert_eq!(listed.files[0].oid.as_str(), blob);
     assert!(listed.files[0].path.ends_with(b"/leaf.txt"));
 
     let root_obj = root_tree(&mut objects, &commit).unwrap();
@@ -199,14 +198,7 @@ fn shared_subtree_dag_is_bounded_by_entry_and_path_byte_limits() {
             small_root = tree.clone();
         }
     }
-    let commit = env
-        .git(
-            crate::testing::IDENTITY
-                .into_iter()
-                .chain(["commit-tree", &tree, "-m", "dag"]),
-        )
-        .string()
-        .unwrap();
+    let commit = commit_tree(&env, &tree, "dag");
     let mut objects = Objects::new(&env);
     assert_eq!(
         list_tree_with_subtrees(&mut objects, &commit).unwrap_err(),
@@ -449,7 +441,7 @@ fn wide_single_tree_is_bounded_and_wrong_type_subtree_is_not_mismatched() {
     let commit = commit_tree(&env, &bad_dir, "wrong-type");
     let expected = WalkError::NotTree {
         kind: ObjectKind::Blob,
-        oid: blob.clone(),
+        oid: oid(&blob),
     };
     assert_eq!(
         list_tree_with_subtrees(&mut objects, &commit).unwrap_err(),

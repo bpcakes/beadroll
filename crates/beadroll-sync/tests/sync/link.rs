@@ -69,7 +69,7 @@ fn fetched_heads_are_kept_temporary_refs_removed_and_failed_bookkeeping_fails_no
             .git(["rev-parse", REMOTE_REF])
             .string()
             .expect("kept");
-        assert_eq!(kept, tip);
+        assert_eq!(kept, tip.as_str());
         let temporary = link
             .env
             .git(["for-each-ref", "refs/beads/fetch/"])
@@ -149,9 +149,9 @@ fn check_helper_lifetimes(
     let before = open_descriptors();
     let tip = link.fetch().unwrap();
     locked(ws, || -> Result<(), Error> {
-        link.merge(tip.as_deref())?;
+        link.merge(tip.as_ref())?;
         assert_eq!(
-            link.publish(tip.as_deref(), "sync", None, PublishMode::Fence)?,
+            link.publish(tip.as_ref(), "sync", None, PublishMode::Fence)?,
             PushOutcome::Ok
         );
         Ok(())
@@ -164,7 +164,7 @@ fn check_helper_lifetimes(
     let tip = link.fetch().unwrap();
     assert_eq!(tip, published);
     let outcome = locked(ws, || {
-        link.publish(tip.as_deref(), "sync", None, PublishMode::Fence)
+        link.publish(tip.as_ref(), "sync", None, PublishMode::Fence)
     })
     .unwrap();
     assert_eq!(outcome, PushOutcome::Ok);
@@ -230,7 +230,7 @@ exec @git@ "$@"
     let healthy = workspace(&a, sandbox.origin(), &[]);
     let synced =
         synchronise(&healthy, &Endpoint::at(sandbox.origin()).unwrap()).expect("sync recovers");
-    assert_eq!(synced.tip.as_deref(), Some(published_tip));
+    assert_eq!(synced.tip.unwrap().as_str(), published_tip);
     let kept = git(
         [
             "--git-dir",
@@ -269,14 +269,9 @@ fn publish_rejects_pending_attempts_with_non_canonical_or_escaping_replica_paths
     let mut publish = |events: &[beadroll_core::json::Value]| {
         locked(&ws, || {
             let tip = link.fetch()?;
-            link.merge(tip.as_deref())?;
+            link.merge(tip.as_ref())?;
             let payload = beadroll_store::AttemptPayload::parse(events)?;
-            link.publish(
-                tip.as_deref(),
-                "claim",
-                Some(payload),
-                PublishMode::IfChanged,
-            )
+            link.publish(tip.as_ref(), "claim", Some(payload), PublishMode::IfChanged)
         })
     };
     let escaped = sandbox.root().join("escaped");
@@ -396,8 +391,8 @@ fn corrupted_local_commit_pointing_to_unsafe_tree_reports_sync_repo_damaged() {
         None,
     );
     let loose = |sha: &str| sync_git.join("objects").join(&sha[..2]).join(&sha[2..]);
-    std::fs::remove_file(loose(&tip)).unwrap();
-    std::fs::copy(loose(&forged_commit), loose(&tip)).unwrap();
+    std::fs::remove_file(loose(tip.as_str())).unwrap();
+    std::fs::copy(loose(&forged_commit), loose(tip.as_str())).unwrap();
 
     // Kept reader rejects mismatched commit and falls back; fallback must verify the commit
     // bytes and report SYNC_REPO_DAMAGED instead of blaming the healthy remote.
@@ -437,7 +432,7 @@ fn annotated_tag_remote_tip_merges_and_distinguishes_local_tag_damage_from_non_c
     let ws = workspace(&b, origin, &[]);
     let mut link = Link::new(&ws, &Endpoint::at(origin).unwrap()).unwrap();
     let tip = locked(&ws, || link.fetch()).unwrap().expect("fetched tag");
-    assert_eq!(tip, tag);
+    assert_eq!(tip.as_str(), tag);
     locked(&ws, || link.merge(Some(&tip))).unwrap();
     assert_eq!(
         text(&b.bead(["show", &key]).unwrap()[0]["title"]),
