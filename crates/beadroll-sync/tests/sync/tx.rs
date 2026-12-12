@@ -22,12 +22,8 @@ fn preparing_a_write_keeps_sequential_and_conditional_events_together() {
         let uid = tx.state()?.resolve(&key).expect("the issue").uid();
         comment_on(&key, "before the claim")(tx)?;
         crate::support::claim(tx, beadroll_sync::Mode::Local, &key)?;
-        tx.attempt().emit(
-            OpName::Set,
-            Some(&uid.to_string()),
-            titled("with the claim"),
-            None,
-        )?;
+        tx.attempt()
+            .emit(OpName::Set, Some(uid), titled("with the claim"), None)?;
         let after = comment_on(&key, "after the attempt")(tx);
         assert!(matches!(after, Err(Error::Validation(_))), "{after:?}");
         Ok(())
@@ -70,15 +66,14 @@ fn a_lent_state_is_the_one_before_and_the_next_has_every_event() {
         locked(&ws, || -> Result<(), Error> {
             let mut tx = Tx::new(&ws, &actor)?;
             let uid = tx.state()?.resolve(&key).expect("the issue").uid();
-            let id = uid.to_string();
             for name in ["one", "two"] {
-                tx.emit(OpName::Set, Some(&id), titled(name), None)?;
+                tx.emit(OpName::Set, Some(uid), titled(name), None)?;
                 assert_eq!(title(&mut tx, uid), name);
             }
             {
                 let (st, mut emitter) = tx.lend()?;
-                emitter.emit(OpName::Set, Some(&id), titled("three"), None)?;
-                emitter.emit(OpName::Set, Some(&id), titled("four"), None)?;
+                emitter.emit(OpName::Set, Some(uid), titled("three"), None)?;
+                emitter.emit(OpName::Set, Some(uid), titled("four"), None)?;
                 assert_eq!(st.issue(uid).expect("the issue").title(), "two");
             }
             assert_eq!(title(&mut tx, uid), "four");
@@ -94,11 +89,11 @@ fn comment_on(key: &str, text: &str) -> impl FnOnce(&mut Tx<'_>) -> Result<Strin
     let (key, text) = (key.to_owned(), text.to_owned());
     move |tx| {
         let uid = (tx.state()?.resolve(&key))
-            .map(|issue| issue.uid().to_string())
+            .map(|issue| issue.uid())
             .ok_or_else(|| Error::Validation(format!("Issue not found: {key}")))?;
         let mut data = Object::new();
         data.insert("text".into(), Value::from(text.as_str()));
-        tx.emit(OpName::Comment, Some(&uid), data, None)?;
+        tx.emit(OpName::Comment, Some(uid), data, None)?;
         Ok(text)
     }
 }
@@ -158,12 +153,7 @@ fn a_written_state_survives_draining_and_publication_preserves_commitment() {
 
         let (said, state) = writing_state(&ws, &actor, |tx| -> Result<String, Error> {
             let uid = tx.state()?.resolve(&key).expect("the issue").uid();
-            tx.emit(
-                OpName::Set,
-                Some(&uid.to_string()),
-                titled(machine.name()),
-                None,
-            )?;
+            tx.emit(OpName::Set, Some(uid), titled(machine.name()), None)?;
             Ok(machine.name().to_owned())
         })
         .expect("a write with its state");
@@ -203,7 +193,7 @@ fn a_refused_create_leaves_its_parent_out_of_the_next_events_causes() {
         assert!(matches!(refused, Err(Error::Validation(_))), "{refused:?}");
         let mut said = Object::new();
         said.insert("text".into(), Value::from("after the refusal"));
-        let comment = tx.emit(OpName::Comment, Some(&commented.to_string()), said, None)?;
+        let comment = tx.emit(OpName::Comment, Some(commented), said, None)?;
         Ok((uid, comment))
     })
     .expect("a write");
@@ -238,7 +228,7 @@ fn a_create_whose_parent_is_no_issue_is_refused() {
         let uid = tx.state()?.resolve(&key).expect("the issue").uid();
         let mut said = Object::new();
         said.insert("text".into(), Value::from("a comment"));
-        let comment = tx.emit(OpName::Comment, Some(&uid.to_string()), said, None)?;
+        let comment = tx.emit(OpName::Comment, Some(uid), said, None)?;
         let refused = tx.emit(OpName::Create, None, create(&comment.to_string()), None);
         assert!(matches!(refused, Err(Error::Validation(_))), "{refused:?}");
         {

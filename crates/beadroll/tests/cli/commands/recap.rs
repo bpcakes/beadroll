@@ -32,7 +32,7 @@ pub(crate) fn recap(machine: &Machine) -> Json {
 
 fn newer_event(machine: &Machine, op: &str, issue: Option<&str>, data: Json) {
     let info = machine.bead(["info"]).unwrap();
-    let id = uuid7(&Clock::system());
+    let id = uuid7(&Clock::system()).to_string();
     let event = json!({
         "v": 1, "id": (id.as_str()), "replica": "feedface", "deps": (info["frontier"].clone()),
         "actor": {"agent": "newer"}, "op": op, "issue": (issue.unwrap_or(&id)), "data": data

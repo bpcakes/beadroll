@@ -77,7 +77,7 @@ impl Emitter<'_> {
     pub fn emit(
         &mut self,
         op: OpName,
-        issue: Option<&str>,
+        issue: Option<EventId>,
         data: Object,
         event_id: Option<Minted>,
     ) -> Result<EventId, Error> {
@@ -109,21 +109,20 @@ impl Emitter<'_> {
         let parent = parent.filter(|parent| !heads.contains(parent));
         let predecessor = (*self.predecessor)
             .filter(|predecessor| order == JournalOrder::Sequenced && parent != Some(*predecessor));
-        let id = event_id.unwrap_or_else(|| self.mint()).into_id();
-        let emitted =
-            EventId::parse(&id).ok_or_else(|| Error::Validation("id is not a UUID".to_owned()))?;
+        let emitted = event_id.unwrap_or_else(|| self.mint()).into_id();
         if emitted.millis() > MAX_MILLIS {
             return Err(Error::Validation(
                 "the clock is beyond the year 2100; fix it before writing".to_owned(),
             ));
         }
         let deps: Vec<Value> = (heads.iter().chain(&predecessor).chain(&parent))
-            .map(|id| Value::from(id.to_string()))
+            .copied()
+            .map(Value::from)
             .collect();
-        let issue = issue.filter(|issue| !issue.is_empty()).unwrap_or(&id);
+        let issue = issue.unwrap_or(emitted);
         let event = Fields::new()
             .with("v", FORMAT)
-            .with("id", id.as_str())
+            .with("id", emitted)
             .with("replica", self.replica)
             .with("deps", Value::Array(deps))
             .with("actor", self.actor.clone())

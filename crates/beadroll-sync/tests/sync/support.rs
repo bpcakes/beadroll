@@ -86,7 +86,7 @@ pub(crate) fn claim(tx: &mut Tx<'_>, mode: Mode, key: &str) -> Result<Mode, Erro
         .plus_one()
         .expect("a generation counts on");
     data.insert("generation".into(), Value::Int(generation));
-    tx.emit(OpName::Claim, Some(&issue.uid().to_string()), data, None)?;
+    tx.emit(OpName::Claim, Some(issue.uid()), data, None)?;
     Ok(mode)
 }
 
@@ -144,20 +144,17 @@ pub(crate) fn claiming_update(
         |tx, mode| {
             let mode = claim(tx, mode, key)?;
             let mut tx = tx.attempt();
-            let uid = tx
-                .state()?
-                .resolve(key)
-                .map(|issue| issue.uid().to_string());
-            let uid = uid.unwrap_or_default();
+            let uid = tx.state()?.resolve(key).map(|issue| issue.uid());
+            let uid = uid.expect("the claimed issue");
             let mut fields = Object::new();
             fields.insert("title".into(), Value::from(title));
             let mut data = Object::new();
             data.insert("fields".into(), Value::from(fields));
-            tx.emit(OpName::Set, Some(&uid), data, None)?;
+            tx.emit(OpName::Set, Some(uid), data, None)?;
             if let Some(label) = label {
                 let mut data = Object::new();
                 data.insert("labels".into(), json!([label]));
-                tx.emit(OpName::LabelAdd, Some(&uid), data, None)?;
+                tx.emit(OpName::LabelAdd, Some(uid), data, None)?;
             }
             Ok(mode)
         },
@@ -180,13 +177,13 @@ pub(crate) fn release_command(ws: &Workspace, actor: &Actor, key: &str) -> Resul
             let issue = st.resolve(key);
             let held = issue.and_then(|issue| {
                 let claim = issue.claim()?.id.to_string();
-                Some((issue.uid().to_string(), claim))
+                Some((issue.uid(), claim))
             });
             let (uid, claim) =
                 held.ok_or_else(|| Error::Validation(format!("{key} is not claimed")))?;
             let mut data = Object::new();
             data.insert("claim".into(), Value::from(claim));
-            tx.emit(OpName::Release, Some(&uid), data, None)?;
+            tx.emit(OpName::Release, Some(uid), data, None)?;
             Ok(mode)
         },
     )

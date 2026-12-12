@@ -135,10 +135,10 @@ fn a_coordinated_sequential_only_write_marks_the_workspace_unpublished() {
         None,
         "seq-only",
         |tx, mode| -> Result<Mode, beadroll_sync::Error> {
-            let uid = tx.state()?.resolve(&key).expect("issue").uid().to_string();
+            let uid = tx.state()?.resolve(&key).expect("issue").uid();
             let mut data = Object::new();
             data.insert("text".into(), Value::from("local note"));
-            tx.emit(OpName::Comment, Some(&uid), data, None)?;
+            tx.emit(OpName::Comment, Some(uid), data, None)?;
             Ok(mode)
         },
     )
@@ -413,11 +413,11 @@ fn a_recovered_until_answered_attempt_validates_events_and_keeps_receipt_until_r
         None,
         &signature,
         |tx, mode| -> Result<Mode, beadroll_sync::Error> {
-            let issue = tx.state()?.resolve(&key).expect("issue").uid().to_string();
+            let issue = tx.state()?.resolve(&key).expect("issue").uid();
             let mut data = Object::new();
             data.insert("mode".into(), Value::from(mode.as_str()));
             data.insert("generation".into(), Value::from(1));
-            tx.emit(OpName::Claim, Some(&issue), data, None)?;
+            tx.emit(OpName::Claim, Some(issue), data, None)?;
             Ok(mode)
         },
     )

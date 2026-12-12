@@ -293,7 +293,7 @@ fn write_transition(
     for &uid in &plan.issues {
         if unwritten.contains(&uid) {
             for (uid, data) in events.drain(..) {
-                let emitted = tx.emit(kind, Some(&uid.to_string()), data, None)?;
+                let emitted = tx.emit(kind, Some(uid), data, None)?;
                 decided.record_emitted(uid, emitted);
             }
             unwritten.clear();
@@ -311,7 +311,7 @@ fn write_transition(
         }
     }
     for (uid, data) in events {
-        let emitted = tx.emit(kind, Some(&uid.to_string()), data, None)?;
+        let emitted = tx.emit(kind, Some(uid), data, None)?;
         decided.record_emitted(uid, emitted);
     }
     if let Some(failure) = failure.or_else(|| plan.unknown.take()) {

@@ -2,6 +2,7 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 
 use beadroll_core::code::Code;
+use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Value};
 use beadroll_core::op::OpName;
 use beadroll_core::text::{str_of, strip};
@@ -81,7 +82,7 @@ pub(crate) fn comments(ctx: &Context<'_>, args: &CommentArgs) -> Result<Outcome,
 }
 
 struct CommentAdded {
-    id: String,
+    id: EventId,
     issue_id: String,
     text: String,
 }
@@ -141,15 +142,13 @@ fn add(
             let st = tx.state()?;
             need_tracker(st)?;
             let issue = target.resolve(st)?;
-            (issue.uid().to_string(), issue.key().to_owned())
+            (issue.uid(), issue.key().to_owned())
         };
         let data = Fields::new()
             .with("text", text.as_str())
             .with_some("author", author.as_ref().map(|(author, _)| author.as_str()))
             .into_object();
-        let id = tx
-            .emit(OpName::Comment, Some(&uid), data, None)?
-            .to_string();
+        let id = tx.emit(OpName::Comment, Some(uid), data, None)?;
         let author_valid = author.as_ref().map_or(TextValidity::Utf8, |(_, ok)| *ok);
         encodable(valid.and(author_valid))?;
         Ok::<_, Failure>((id, issue_key))

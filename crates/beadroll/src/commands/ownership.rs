@@ -288,7 +288,7 @@ pub(crate) fn release(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Outcome
                 if !seen.insert(issue.uid()) {
                     continue;
                 }
-                let uid = issue.uid().to_string();
+                let uid = issue.uid();
                 let held = issue.claim();
                 let mut data = Payload::new();
                 if let Some(reason) = args.reason.as_deref().filter(|r| !r.is_empty()) {
@@ -296,10 +296,10 @@ pub(crate) fn release(ctx: &Context<'_>, args: &OwnershipArgs) -> Result<Outcome
                 }
                 if let Some(held) = held.filter(|held| me.is(&held.owner)) {
                     data.set("claim", held.id.to_string());
-                    tx.emit(OpName::Release, Some(&uid), data.values, None)?;
+                    tx.emit(OpName::Release, Some(uid), data.values, None)?;
                     encodable(data.valid)?;
                 } else if issue.provisional_claims().iter().any(|p| me.is(&p.owner)) {
-                    tx.emit(OpName::Release, Some(&uid), data.values, None)?;
+                    tx.emit(OpName::Release, Some(uid), data.values, None)?;
                     encodable(data.valid)?;
                 } else {
                     let mut message = format!("{} is not claimed by ", issue.key()).into_bytes();

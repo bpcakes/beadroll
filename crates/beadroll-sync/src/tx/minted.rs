@@ -1,10 +1,11 @@
+use beadroll_core::id::EventId;
 use beadroll_store::{Workspace, uuid7};
 
 /// ```no_run
 /// # use beadroll_core::{json::Object, op::OpName};
 /// fn made(tx: &mut beadroll_sync::Tx<'_>, data: Object) -> Result<(), beadroll_sync::Error> {
 ///     let id = tx.mint();
-///     let _key_seed = id.as_str().to_owned();
+///     let _key_seed = id.id();
 ///     tx.emit(OpName::Create, None, data, Some(id))?;
 ///     Ok(())
 /// }
@@ -19,21 +20,21 @@ use beadroll_store::{Workspace, uuid7};
 /// }
 /// ```
 /// ```compile_fail,E0423
-/// let id = beadroll_sync::Minted("0190a8a2-5e9a-7000-8000-000000000000".to_owned());
+/// let id = beadroll_sync::Minted(beadroll_core::id::EventId::from_u128(0));
 /// ```
 #[derive(Debug, PartialEq, Eq)]
-pub struct Minted(pub(super) String);
+pub struct Minted(EventId);
 
 impl Minted {
     pub(super) fn new(ws: &Workspace) -> Minted {
         Minted(uuid7(&ws.settings.clock))
     }
 
-    pub(super) fn into_id(self) -> String {
+    pub(super) fn into_id(self) -> EventId {
         self.0
     }
 
-    pub fn as_str(&self) -> &str {
-        &self.0
+    pub fn id(&self) -> EventId {
+        self.0
     }
 }

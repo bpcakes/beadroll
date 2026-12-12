@@ -5,7 +5,7 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 
 use crate::layout;
-use beadroll_core::id::ReplicaId;
+use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_core::json::{self, Fields, Format, Value};
 use beadroll_git::IoError;
 
@@ -13,7 +13,7 @@ use crate::error::Error;
 use crate::fs::{FileMode, flush_parent, fsync, json_text, private_dir};
 use crate::settings::{Clock, Settings};
 
-pub fn uuid7(clock: &Clock) -> String {
+pub fn uuid7(clock: &Clock) -> EventId {
     let millis = (clock.now_ns().div_euclid(1_000_000) as u128) & ((1 << 48) - 1);
     let random = uuid::Uuid::new_v4().as_u128();
     let value = millis << 80
@@ -21,7 +21,7 @@ pub fn uuid7(clock: &Clock) -> String {
         | ((random >> 64) & 0xfff) << 64
         | 0b10 << 62
         | (random & ((1 << 62) - 1));
-    uuid::Uuid::from_u128(value).hyphenated().to_string()
+    EventId::from_u128(value)
 }
 
 pub fn hex_token(n: usize) -> String {
@@ -146,8 +146,9 @@ mod tests {
 
     #[test]
     fn event_ids_are_uuid7_with_the_clock_in_front() {
-        let id = uuid7(&Clock::shifted(0));
-        let parsed = beadroll_core::id::EventId::parse(&id).unwrap();
+        let parsed = uuid7(&Clock::shifted(0));
+        let id = parsed.to_string();
+        assert_eq!(EventId::parse(&id), Some(parsed));
         assert_eq!(&id[14..15], "7");
         assert!(matches!(&id[19..20], "8" | "9" | "a" | "b"));
         let now = Clock::system().now_ns() / 1_000_000;

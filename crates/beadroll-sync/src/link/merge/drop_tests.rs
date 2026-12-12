@@ -186,11 +186,11 @@ fn accepted_receipt_destroys_its_unused_merge_after_unlocking() {
         None,
         &signature,
         |tx, mode| -> Result<_, Error> {
-            let uid = tx.state()?.issues().next().unwrap().uid().to_string();
+            let uid = tx.state()?.issues().next().unwrap().uid();
             let mut data = Object::new();
             data.insert("mode".into(), Value::from(mode.as_str()));
             data.insert("generation".into(), Value::from(1));
-            tx.emit(OpName::Claim, Some(&uid), data, None)?;
+            tx.emit(OpName::Claim, Some(uid), data, None)?;
             Ok(mode)
         },
     );

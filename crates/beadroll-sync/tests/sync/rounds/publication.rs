@@ -18,16 +18,16 @@ fn set_title_and_claim_if_needed(tx: &mut Tx<'_>, mode: Mode, key: &str) -> Resu
     if issue.title() == "after" {
         return Ok(mode);
     }
-    let uid = issue.uid().to_string();
+    let uid = issue.uid();
     let mut fields = Object::new();
     fields.insert("title".into(), Value::from("after"));
     let mut set_data = Object::new();
     set_data.insert("fields".into(), Value::from(fields));
-    emitter.emit(OpName::Set, Some(&uid), set_data, None)?;
+    emitter.emit(OpName::Set, Some(uid), set_data, None)?;
     let mut claim_data = Object::new();
     claim_data.insert("mode".into(), Value::from(mode.as_str()));
     claim_data.insert("generation".into(), Value::from(1));
-    emitter.emit(OpName::Claim, Some(&uid), claim_data, None)?;
+    emitter.emit(OpName::Claim, Some(uid), claim_data, None)?;
     Ok(mode)
 }
 

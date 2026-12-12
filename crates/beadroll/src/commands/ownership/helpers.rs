@@ -106,12 +106,7 @@ impl ClaimStep<'_> {
                 data.set_text("reason", reason);
             }
             let prior_commit = issue_commit(issue);
-            let claim = tx.emit(
-                OpName::Claim,
-                Some(&issue.uid().to_string()),
-                data.values,
-                None,
-            )?;
+            let claim = tx.emit(OpName::Claim, Some(issue.uid()), data.values, None)?;
             encodable(data.valid)?;
             claims.push(claim);
             prior_commits.push((issue.uid(), prior_commit));

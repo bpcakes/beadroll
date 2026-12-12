@@ -26,16 +26,16 @@ fn mixed_set_and_claim(
         signature,
         |tx, mode| -> Result<Mode, Error> {
             let (st, mut emitter) = tx.lend()?;
-            let uid = st.resolve(key).expect("issue").uid().to_string();
+            let uid = st.resolve(key).expect("issue").uid();
             let mut fields = Object::new();
             fields.insert("title".into(), Value::from("after"));
             let mut set_data = Object::new();
             set_data.insert("fields".into(), Value::from(fields));
-            emitter.emit(OpName::Set, Some(&uid), set_data, None)?;
+            emitter.emit(OpName::Set, Some(uid), set_data, None)?;
             let mut claim_data = Object::new();
             claim_data.insert("mode".into(), Value::from(mode.as_str()));
             claim_data.insert("generation".into(), Value::from(1));
-            emitter.emit(OpName::Claim, Some(&uid), claim_data, None)?;
+            emitter.emit(OpName::Claim, Some(uid), claim_data, None)?;
             Ok(mode)
         },
     )
