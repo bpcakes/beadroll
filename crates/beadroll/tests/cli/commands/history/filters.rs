@@ -1,12 +1,12 @@
 use beadroll_test_support::code;
 
-use super::super::fixtures::{create, machine};
+use super::super::fixtures::machine;
 
 #[test]
 fn log_by_excludes_null_actor_fields() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
-    create(&a, &["Actor filter check"]);
+    a.create("Actor filter check");
 
     let by_none = a.bead(["log", "--by", "none"]).unwrap();
     assert!(
@@ -19,7 +19,7 @@ fn log_by_excludes_null_actor_fields() {
 fn log_cursor_delta_returns_empty_then_verbose_summary_and_commit() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
-    let issue = create(&a, &["Cursor delta target"]);
+    let issue = a.create("Cursor delta target");
 
     let cursor = a.bead(["prime"]).unwrap()["cursor"]
         .as_str()
@@ -60,7 +60,7 @@ fn log_cursor_delta_returns_empty_then_verbose_summary_and_commit() {
 fn log_by_matches_actor_components_exactly_case_insensitively() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
-    let issue = create(&a, &["Actor filter exactness"]);
+    let issue = a.create("Actor filter exactness");
 
     a.cmd(["comments", "add", &issue, "from ann"])
         .env("BEAD_ACTOR", "ann")
@@ -108,7 +108,7 @@ fn log_by_matches_actor_components_exactly_case_insensitively() {
 fn log_parses_timestamp_cutoffs_and_matches_canonical_actor_labels() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
-    let key = create(&a, &["Log target"]);
+    let key = a.create("Log target");
     a.bead(["comments", "add", &key, "noted"]);
 
     let actor = a.bead(["prime"]).unwrap()["actor"]
@@ -139,7 +139,7 @@ fn log_parses_timestamp_cutoffs_and_matches_canonical_actor_labels() {
 fn log_rejects_empty_op_selection() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
-    create(&a, &["Op filter target"]);
+    a.create("Op filter target");
 
     for raw in [",", "", " , "] {
         let out = a.run(["log", "--op", raw, "--json"]);

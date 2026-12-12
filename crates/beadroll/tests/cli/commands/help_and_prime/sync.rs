@@ -1,12 +1,12 @@
 use beadroll_test_support::{Machine, code, git, parse_json};
 
-use super::super::fixtures::{clone_mirror, create, machine, rust_machine};
+use super::super::fixtures::{clone_mirror, machine, rust_machine};
 
 #[test]
 fn prime_sync_reads_adopted_workspace_after_remote_move() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
-    create(&a, &["Published before move"]);
+    a.create("Published before move");
     a.bead(["sync"]);
 
     let moved = clone_mirror(&sandbox, "moved-prime.git");
@@ -39,7 +39,7 @@ fn prime_sync_propagates_config_errors_while_local_prime_succeeds() {
 fn prime_sync_keeps_adopted_workspace_when_retry_exchange_fails() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
-    create(&a, &["Published before move"]);
+    a.create("Published before move");
     a.bead(["sync"]);
 
     let moved = clone_mirror(&sandbox, "moved-prime-retry.git");
@@ -67,7 +67,7 @@ fn prime_sync_keeps_adopted_workspace_when_retry_exchange_fails() {
 fn prime_sync_preserves_fallback_details_and_propagates_fatal_errors() {
     let sandbox = crate::sandbox();
     let a = rust_machine(&sandbox, "a");
-    create(&a, &["Local issue"]);
+    a.create("Local issue");
 
     let prime_unreachable = a
         .cmd(["prime", "--sync", "--json"])
@@ -93,7 +93,7 @@ fn prime_sync_preserves_fallback_details_and_propagates_fatal_errors() {
 fn prime_sync_and_diff_sync_redact_remote_query_and_userinfo_credentials() {
     let sandbox = crate::sandbox();
     let a = rust_machine(&sandbox, "a");
-    create(&a, &["Local issue"]);
+    a.create("Local issue");
     let secret_remote = "https://demo:USERSECRET@127.0.0.1:1/org/repo.git?access_token=QUERYSECRET";
 
     for cmd in [
@@ -128,7 +128,7 @@ fn prime_sync_and_diff_sync_distinguish_uncertain_push_from_skipped_sync() {
     a.bead(["sync"]);
     b.bead(["sync"]);
 
-    let first = create(&a, &["Offline before prime", "--offline"]);
+    let first = a.create_with("Offline before prime", &["--offline"]);
     let prime_out = a
         .cmd(["prime", "--sync", "--json"])
         .failpoints("push.reply=fail-reply;backoff@always=skip")
@@ -143,7 +143,7 @@ fn prime_sync_and_diff_sync_distinguish_uncertain_push_from_skipped_sync() {
     b.bead(["sync"]);
     assert_eq!(b.show(&first)["id"].as_str(), Some(first.as_str()));
 
-    let second = create(&a, &["Offline before diff", "--offline"]);
+    let second = a.create_with("Offline before diff", &["--offline"]);
     let diff_out = a
         .cmd(["diff", "--sync", "--json"])
         .failpoints("push.reply=fail-reply;backoff@always=skip")
@@ -163,7 +163,7 @@ fn prime_sync_and_diff_sync_distinguish_uncertain_push_from_skipped_sync() {
 fn prime_sync_and_diff_sync_redact_split_rewrite_config_errors() {
     let sandbox = crate::sandbox();
     let a = rust_machine(&sandbox, "a");
-    create(&a, &["Local issue"]);
+    a.create("Local issue");
     let coord = "https://coord.invalid/org/repo.git";
 
     for cmd in [

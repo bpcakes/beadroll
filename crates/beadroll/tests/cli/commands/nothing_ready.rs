@@ -1,6 +1,6 @@
 use beadroll_test_support::{Json, Machine, Sandbox, json};
 
-use super::fixtures::{create, linked_record as issue, machine, ok};
+use super::fixtures::{linked_record as issue, machine, ok};
 
 const PLAIN: &str = "Nothing is ready";
 
@@ -238,10 +238,10 @@ fn a_limit_that_leaves_every_ready_issue_out_is_not_answered_with_why_nothing_is
 fn uncontested_explains_contested_epic_exclusion_for_ready_and_claim_next() {
     let sandbox = crate::sandbox();
     let b = machine(&sandbox, "b");
-    let epic = create(&b, &["Contested epic", "--type", "epic"]);
-    let peer_task = create(&b, &["Peer task", "--parent", &epic]);
-    let sib_task = create(&b, &["Sibling task", "--parent", &epic]);
-    let _grand = create(&b, &["Grandchild task", "--parent", &sib_task]);
+    let epic = b.create_with("Contested epic", &["--type", "epic"]);
+    let peer_task = b.create_with("Peer task", &["--parent", &epic]);
+    let sib_task = b.create_with("Sibling task", &["--parent", &epic]);
+    let _grand = b.create_with("Grandchild task", &["--parent", &sib_task]);
     b.bead(["claim", &peer_task]);
 
     let c = Machine::new(&sandbox, "c").synced();

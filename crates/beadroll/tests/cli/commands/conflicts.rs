@@ -1,7 +1,7 @@
 use beadroll_test_support::events::Event;
 use beadroll_test_support::{Gate, Json, Machine, Run, Sandbox, beside, code, json, parse_json};
 
-use super::fixtures::{create, first_event_id, machine, rust_machine, write_segment};
+use super::fixtures::{first_event_id, machine, rust_machine, write_segment};
 
 const NO_PUBLISH: &str = "publish.result@always=error(REMOTE_UNREACHABLE);backoff@always=skip";
 
@@ -57,8 +57,8 @@ fn resolve_offline_succeeds_and_rejects_blank_issue_type() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
     let b = Machine::new(&sandbox, "b");
-    let key = create(&a, &["Base title"]);
-    let key2 = create(&a, &["Type target"]);
+    let key = a.create("Base title");
+    let key2 = a.create("Type target");
     a.bead(["sync"]);
     b.bead(["sync"]);
 
@@ -99,7 +99,7 @@ fn resolve_publishes_before_checking_still_conflicted() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
     let b = Machine::new(&sandbox, "b");
-    let key = create(&a, &["Type race"]);
+    let key = a.create("Type race");
     a.bead(["sync"]);
     b.bead(["sync"]);
 
@@ -129,7 +129,7 @@ fn resolve_take_preserves_reopen_reason() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
     let b = Machine::new(&sandbox, "b");
-    let key = create(&a, &["Reopen conflict"]);
+    let key = a.create("Reopen conflict");
     a.bead(["close", &key, "-r", "done once"]);
     a.bead(["sync"]);
     b.bead(["sync"]);
@@ -173,7 +173,7 @@ fn resolve_take_adopts_custom_status() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
     let b = Machine::new(&sandbox, "b");
-    let key = create(&a, &["Custom status conflict"]);
+    let key = a.create("Custom status conflict");
     a.bead(["sync"]);
     b.bead(["sync"]);
 
@@ -201,7 +201,7 @@ fn resolve_take_normalizes_legacy_boolean_priority() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
     let b = Machine::new(&sandbox, "b");
-    let key = create(&a, &["Legacy bool priority"]);
+    let key = a.create("Legacy bool priority");
     a.bead(["sync"]);
     b.bead(["sync"]);
 
@@ -235,7 +235,7 @@ fn resolve_human_output_reports_observed_value_after_concurrent_local_update() {
     let sandbox = crate::sandbox();
     let a = rust_machine(&sandbox, "a");
     let b = crate::rust_only(&sandbox, "b");
-    let key = create(&a, &["Disputed title"]);
+    let key = a.create("Disputed title");
     b.bead(["sync"]);
 
     a.bead(["update", &key, "--title", "From A", "--offline"]);
@@ -274,7 +274,7 @@ fn resolve_same_owner_winning_close_is_not_marked_superseded() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
     let b = Machine::new(&sandbox, "b");
-    let key = create(&a, &["Same owner race"]);
+    let key = a.create("Same owner race");
     a.bead(["claim", &key, "--actor", "shared-owner"]);
     b.bead(["sync"]);
 
@@ -333,7 +333,7 @@ fn resolve_human_output_uses_post_sync_key_after_collision() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
     let b = Machine::new(&sandbox, "b");
-    let key = create(&a, &["Will collide on key"]);
+    let key = a.create("Will collide on key");
     b.bead(["sync"]);
     a.bead(["update", &key, "--title", "Title A", "--offline"]);
     b.bead(["update", &key, "--title", "Title B", "--offline"]);
@@ -408,7 +408,7 @@ fn recognized_update_claim_close_retry_still_reports_status_conflict() {
     let sandbox = crate::sandbox();
     let a = rust_machine(&sandbox, "a");
     let b = Machine::new(&sandbox, "b");
-    let key = create(&a, &["Crash recovery status conflict"]);
+    let key = a.create("Crash recovery status conflict");
     b.bead(["sync"]).unwrap();
 
     b.bead(["update", &key, "--status", "blocked", "--offline"])
@@ -438,7 +438,7 @@ fn recognized_update_in_progress_retry_reports_status_conflict() {
     let sandbox = crate::sandbox();
     let a = rust_machine(&sandbox, "a");
     let b = Machine::new(&sandbox, "b");
-    let key = create(&a, &["Crash recovery in-progress conflict"]);
+    let key = a.create("Crash recovery in-progress conflict");
     b.bead(["sync"]).unwrap();
 
     b.bead(["update", &key, "--status", "blocked", "--offline"])

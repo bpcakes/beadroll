@@ -5,7 +5,7 @@ use std::sync::Arc;
 use beadroll_core::json::{Format, Object, write};
 use beadroll_store::Settings;
 use beadroll_test_support::events::Event;
-use beadroll_test_support::{Json, Machine, Sandbox, git, json, json_id, parse_json, path_text};
+use beadroll_test_support::{Json, Machine, Sandbox, git, json, parse_json, path_text};
 
 pub(crate) fn machine(sandbox: &Sandbox, name: &str) -> Machine {
     Machine::new(sandbox, name).initialized("ex")
@@ -13,13 +13,6 @@ pub(crate) fn machine(sandbox: &Sandbox, name: &str) -> Machine {
 
 pub(crate) fn rust_machine(sandbox: &Sandbox, name: &str) -> Machine {
     crate::rust_only(sandbox, name).initialized("ex")
-}
-
-pub(crate) fn create(machine: &Machine, args: &[&str]) -> String {
-    let mut full = Vec::with_capacity(args.len() + 1);
-    full.push("create");
-    full.extend_from_slice(args);
-    json_id(&machine.bead(full).expect("create succeeds"))
 }
 
 pub(crate) fn event_count(machine: &Machine) -> i64 {

@@ -1,29 +1,17 @@
 use super::fixtures::ok;
 use beadroll_test_support::{Json, Machine, Sandbox, code, json_ids};
 
-fn create(machine: &Machine, title: &str, parent: Option<&str>) -> String {
-    let mut args = vec!["create", title];
-    args.extend(
-        parent
-            .map(|parent| ["--parent", parent])
-            .into_iter()
-            .flatten(),
-    );
-    let made = machine.bead(&args).expect("create prints the issue");
-    made["id"].as_str().unwrap().to_owned()
-}
-
 fn tree(sandbox: &Sandbox) -> (Machine, [String; 4]) {
     tree_on(Machine::new(sandbox, "a"))
 }
 
 fn tree_on(a: Machine) -> (Machine, [String; 4]) {
     a.bead(["init", "--prefix", "ex"]);
-    let e = create(&a, "epic", None);
+    let e = a.create("epic");
     ok(&a, &["update", &e, "--type", "epic"]);
-    let child_a = create(&a, "child a", Some(&e));
-    let child_b = create(&a, "child b", Some(&e));
-    let g = create(&a, "grandchild", Some(&child_a));
+    let child_a = a.create_with("child a", &["--parent", &e]);
+    let child_b = a.create_with("child b", &["--parent", &e]);
+    let g = a.create_with("grandchild", &["--parent", &child_a]);
     (a, [e, child_a, child_b, g])
 }
 
@@ -88,7 +76,7 @@ fn without_the_flag_close_closes_only_what_it_names() {
 fn issues_beneath_already_closed_or_deleted_are_left_as_they_are() {
     let sandbox = crate::sandbox();
     let (a, [e, child_a, child_b, g]) = tree(&sandbox);
-    let gone = create(&a, "deleted beneath", Some(&child_b));
+    let gone = a.create_with("deleted beneath", &["--parent", &child_b]);
     ok(&a, &["delete", &gone]);
     ok(&a, &["close", &g, "-r", "earlier"]);
     let said = ok(&a, &["close", "--recursive", &e]);
@@ -231,8 +219,8 @@ fn a_retry_of_an_unpublished_recursive_close_publishes_the_claim_it_ended() {
 fn overlapping_roots_close_each_issue_once_and_a_second_parent_outside_stays_open() {
     let sandbox = crate::sandbox();
     let (a, [e, child_a, child_b, g]) = tree(&sandbox);
-    let outsider = create(&a, "outsider", None);
-    let shared = create(&a, "shared", Some(&child_a));
+    let outsider = a.create("outsider");
+    let shared = a.create_with("shared", &["--parent", &child_a]);
     ok(
         &a,
         &["dep", "add", &shared, &outsider, "--type", "parent-child"],
@@ -267,9 +255,9 @@ fn overlapping_roots_close_each_issue_once_and_a_second_parent_outside_stays_ope
 fn a_parent_loop_merged_from_two_machines_ends() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a").initialized("ex");
-    let k = create(&a, "k", None);
-    let m = create(&a, "m", None);
-    let z = create(&a, "beneath m", Some(&m));
+    let k = a.create("k");
+    let m = a.create("m");
+    let z = a.create_with("beneath m", &["--parent", &m]);
     let b = Machine::new(&sandbox, "b").synced();
     ok(
         &a,

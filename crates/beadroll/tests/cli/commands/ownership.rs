@@ -3,7 +3,7 @@ use std::process::Stdio;
 
 use beadroll_core::json::{Format, write};
 use beadroll_test_support::events::{Event, id_at};
-use beadroll_test_support::{Gate, Json, Machine, Sandbox, beside, git, json, json_id};
+use beadroll_test_support::{Gate, Json, Machine, Sandbox, beside, git, json};
 
 use crate::fixtures::{crashing_after_push, pending_receipts as receipts};
 use crate::golden::Transcript;
@@ -188,8 +188,7 @@ fn claim_summaries(machine: &Machine, key: &str) -> Vec<String> {
 fn a_takeover_records_its_reason_in_every_claim_it_writes() {
     let sandbox = crate::sandbox();
     let a = crate::rust_only(&sandbox, "own-a").initialized("ex");
-    let create = |title: &str| json_id(&a.bead(["create", title]).expect("an issue"));
-    let (theirs, free) = (create("theirs"), create("free"));
+    let (theirs, free) = (a.create("theirs"), a.create("free"));
     let claimed = a.cmd(["claim", &theirs]).thread("other-thread").run();
     assert_eq!(claimed.returncode(), 0, "{}", claimed.stderr);
     let reason = "same task, new session";
@@ -220,8 +219,7 @@ fn a_takeover_of_an_issue_already_yours_says_so_rather_than_echo_its_reason() {
     git(["remote", "remove", "origin"], Some(local.checkout()));
     for a in [&online, &local] {
         a.bead(["init", "--prefix", "ex"]);
-        let create = |title: &str| json_id(&a.bead(["create", title]).expect("an issue"));
-        let (mine, theirs, free) = (create("mine"), create("theirs"), create("free"));
+        let (mine, theirs, free) = (a.create("mine"), a.create("theirs"), a.create("free"));
         a.bead(["claim", &mine]);
         let claimed = a.cmd(["claim", &theirs]).thread("other-thread").run();
         assert_eq!(claimed.returncode(), 0, "{}", claimed.stderr);
@@ -266,8 +264,7 @@ fn a_takeover_recognised_after_a_rejected_round_answers_for_the_attempt_it_recog
     let a = crate::rust_only(&sandbox, "own-a");
     let b = crate::rust_only(&sandbox, "own-b");
     a.bead(["init", "--prefix", "ex"]);
-    let create = |title: &str| json_id(&a.bead(["create", title]).expect("an issue"));
-    let (theirs, mine) = (create("theirs"), create("mine"));
+    let (theirs, mine) = (a.create("theirs"), a.create("mine"));
     b.bead(["sync"]);
     b.bead(["claim", &theirs, &mine]);
     let reason = "b went quiet";

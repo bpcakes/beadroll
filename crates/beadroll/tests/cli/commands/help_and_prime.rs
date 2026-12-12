@@ -5,7 +5,7 @@ use std::path::Path;
 
 use beadroll_test_support::{Machine, Sandbox, code, git, parse_json};
 
-use super::fixtures::{create, machine, rust_machine};
+use super::fixtures::{machine, rust_machine};
 
 fn set_up() -> (Sandbox, Machine) {
     let sandbox = crate::sandbox();
@@ -211,8 +211,8 @@ fn prime_says_what_is_held_provisionally_and_not_yet_published() {
 fn prime_counts_batch_pending_attempt_once() {
     let sandbox = crate::sandbox();
     let m = rust_machine(&sandbox, "batch");
-    let p1 = create(&m, &["Pending one"]);
-    let p2 = create(&m, &["Pending two"]);
+    let p1 = m.create("Pending one");
+    let p2 = m.create("Pending two");
     m.bead(["sync"]).unwrap();
 
     let stopped = m
@@ -242,8 +242,8 @@ fn prime_counts_batch_pending_attempt_once() {
 fn prime_active_peers_tracks_last_activity_per_owner() {
     let sandbox = crate::sandbox();
     let a = rust_machine(&sandbox, "a");
-    let i1 = create(&a, &["Alice task"]);
-    let i2 = create(&a, &["Bob task"]);
+    let i1 = a.create("Alice task");
+    let i2 = a.create("Bob task");
 
     let alice_claim = a.bead(["claim", &i1, "--actor", "alice"]).unwrap();
     let alice_since = alice_claim[0]["claim"]["since"]

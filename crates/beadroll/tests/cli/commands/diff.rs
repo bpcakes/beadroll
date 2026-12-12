@@ -2,14 +2,14 @@ mod sync_and_errors;
 
 use beadroll_test_support::{Gate, Machine, Sandbox, beside, code, git, parse_json};
 
-use super::fixtures::{clone_mirror, create, first_segment, machine, rust_machine};
+use super::fixtures::{clone_mirror, first_segment, machine, rust_machine};
 use crate::fixtures::{Replacement, published_issue, replace_foreign_key};
 
 #[test]
 fn diff_sync_rejects_negative_limit_before_adoption() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
-    create(&a, &["Published before move"]);
+    a.create("Published before move");
     a.bead(["sync"]);
 
     let moved = clone_mirror(&sandbox, "moved-limit.git");
@@ -28,7 +28,7 @@ fn diff_sync_rejects_negative_limit_before_adoption() {
 fn diff_sync_reads_adopted_workspace_after_remote_move() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
-    let item = create(&a, &["Published before move"]);
+    let item = a.create("Published before move");
     a.bead(["sync"]);
 
     let moved = clone_mirror(&sandbox, "moved-read.git");
@@ -54,12 +54,12 @@ fn diff_sync_reads_adopted_workspace_after_remote_move() {
 fn diff_sync_fallback_counts_unpublished_on_adopted_workspace() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
-    create(&a, &["Published item"]);
+    a.create("Published item");
     a.bead(["sync"]);
 
     let moved = clone_mirror(&sandbox, "moved-unpub.git");
     let b = crate::rust_only(&sandbox, "b").synced();
-    let local = create(&b, &["Local offline work", "--offline"]);
+    let local = b.create_with("Local offline work", &["--offline"]);
     git(
         ["remote", "set-url", "origin", moved.to_str().unwrap()],
         Some(b.checkout()),
@@ -89,7 +89,7 @@ fn diff_sync_fallback_counts_unpublished_on_adopted_workspace() {
 fn diff_sync_keeps_adopted_workspace_when_retry_exchange_fails() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
-    let item = create(&a, &["Published before move"]);
+    let item = a.create("Published before move");
     a.bead(["sync"]);
 
     let moved = clone_mirror(&sandbox, "moved-retry.git");
@@ -125,7 +125,7 @@ fn diff_sync_keeps_adopted_workspace_when_retry_exchange_fails() {
 fn diff_sync_preserves_fallback_details_and_propagates_fatal_errors() {
     let sandbox = crate::sandbox();
     let a = rust_machine(&sandbox, "a");
-    create(&a, &["Local issue"]);
+    a.create("Local issue");
 
     let unreachable = a
         .cmd(["diff", "--sync", "--json"])
@@ -151,11 +151,11 @@ fn diff_sync_preserves_fallback_details_and_propagates_fatal_errors() {
 fn diff_epic_includes_parent_removal_when_child_leaves_epic() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
-    let epic_a = create(&a, &["Epic A", "-t", "epic"]);
-    let epic_b = create(&a, &["Epic B", "-t", "epic"]);
-    let child = create(&a, &["Reparented child", "--parent", &epic_a]);
-    let sub = create(&a, &["Sub-epic", "-t", "epic", "--parent", &epic_a]);
-    let grandchild = create(&a, &["Detached grandchild", "--parent", &sub]);
+    let epic_a = a.create_with("Epic A", &["-t", "epic"]);
+    let epic_b = a.create_with("Epic B", &["-t", "epic"]);
+    let child = a.create_with("Reparented child", &["--parent", &epic_a]);
+    let sub = a.create_with("Sub-epic", &["-t", "epic", "--parent", &epic_a]);
+    let grandchild = a.create_with("Detached grandchild", &["--parent", &sub]);
 
     let baseline = a.bead(["diff", "--epic", &epic_a]).unwrap();
     let cursor = baseline["cursor"].as_str().unwrap().to_owned();
@@ -190,11 +190,11 @@ fn diff_epic_includes_parent_removal_when_child_leaves_epic() {
 fn diff_epic_keeps_pre_move_activity_and_excludes_post_move_activity() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
-    let epic_a = create(&a, &["Epic A", "-t", "epic"]);
-    let epic_b = create(&a, &["Epic B", "-t", "epic"]);
-    let child = create(&a, &["Moved child", "--parent", &epic_a]);
-    let sub = create(&a, &["Moved sub-epic", "-t", "epic", "--parent", &epic_a]);
-    let grandchild = create(&a, &["Grandchild", "--parent", &sub]);
+    let epic_a = a.create_with("Epic A", &["-t", "epic"]);
+    let epic_b = a.create_with("Epic B", &["-t", "epic"]);
+    let child = a.create_with("Moved child", &["--parent", &epic_a]);
+    let sub = a.create_with("Moved sub-epic", &["-t", "epic", "--parent", &epic_a]);
+    let grandchild = a.create_with("Grandchild", &["--parent", &sub]);
 
     let baseline = a.bead(["diff", "--epic", &epic_a]).unwrap();
     let cursor = baseline["cursor"].as_str().unwrap().to_owned();
@@ -282,7 +282,7 @@ fn diff_sync_preserves_fork_and_rename_on_uncertain_push_and_contended_retry() {
     let (a, b, key) = published_pair(&sandbox);
 
     let replacement = forge_foreign_issue_key(&a, &b, &key);
-    create(&b, &["Offline work requiring push", "--offline"]);
+    b.create_with("Offline work requiring push", &["--offline"]);
     let uncertain = b
         .cmd(["diff", "--sync", "--json"])
         .failpoints("push.reply=fail-reply;backoff@always=skip")
@@ -301,7 +301,7 @@ fn diff_sync_preserves_fork_and_rename_on_uncertain_push_and_contended_retry() {
     // Advance the remote between replacement and push to force a second round.
     b.bead(["sync"]);
     let replacement = forge_foreign_issue_key(&a, &b, &key);
-    create(&b, &["Offline work hitting contention", "--offline"]);
+    b.create_with("Offline work hitting contention", &["--offline"]);
     let gate = Gate::new(&sandbox, "diff-fork-retry");
     let failpoints = format!("{};backoff@always=skip", gate.at("push.before"));
     let (retried, met) = beside(
@@ -312,7 +312,7 @@ fn diff_sync_preserves_fork_and_rename_on_uncertain_push_and_contended_retry() {
         },
         |finished| {
             gate.meet(finished, || {
-                create(&a, &["Concurrent remote push"]);
+                a.create("Concurrent remote push");
                 a.bead(["sync"]);
             })
         },
@@ -327,9 +327,9 @@ fn diff_sync_preserves_fork_and_rename_on_uncertain_push_and_contended_retry() {
 fn diff_epic_includes_incoming_dependency_changes_touching_subtree() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
-    let epic = create(&a, &["Epic", "-t", "epic"]);
-    let child = create(&a, &["Child", "--parent", &epic]);
-    let outside = create(&a, &["Outside"]);
+    let epic = a.create_with("Epic", &["-t", "epic"]);
+    let child = a.create_with("Child", &["--parent", &epic]);
+    let outside = a.create("Outside");
 
     let baseline = a.bead(["diff", "--epic", &epic]).unwrap();
     let cursor = baseline["cursor"].as_str().unwrap().to_owned();
@@ -361,7 +361,7 @@ fn diff_sync_since_ahead_cursor_reports_transport_error_instead_of_validation() 
     let sandbox = crate::sandbox();
     let a = rust_machine(&sandbox, "a");
     let b = crate::rust_only(&sandbox, "b");
-    let key = create(&a, &["Shared"]);
+    let key = a.create("Shared");
     a.bead(["sync"]);
     b.bead(["sync"]);
 

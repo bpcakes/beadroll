@@ -3,7 +3,7 @@ use std::os::unix::fs::PermissionsExt as _;
 
 use beadroll_test_support::{Json, Machine, Sandbox, code, parse_json, segments, skipped_as_root};
 
-use super::{create, each, events, recap};
+use super::{each, events, recap};
 
 fn beside(machine: &Machine, make: fn(&Sandbox, &str) -> Machine) -> (Sandbox, Machine) {
     let sandbox = crate::sandbox();
@@ -20,8 +20,8 @@ fn every_tracker_shows_from_anywhere_without_git_or_the_network() {
     let (_other, b) = beside(&a, crate::rust_only);
     a.bead(["init", "--prefix", "one"]);
     b.bead(["init", "--prefix", "two"]);
-    let one = create(&a, "First repository");
-    let two = create(&b, "Second repository");
+    let one = a.create("First repository");
+    let two = b.create("Second repository");
     let listed = std::fs::read_dir(a.home()).unwrap().count();
     let anywhere = || {
         a.cmd(["recap", "--advance"])
@@ -66,7 +66,7 @@ fn a_tracker_first_seen_after_a_recap_shows_what_came_since() {
     let a = Machine::new(&sandbox, "a");
     let (_other, b) = beside(&a, crate::rust_only);
     a.bead(["init", "--prefix", "one"]);
-    create(&a, "Seen");
+    a.create("Seen");
     recap(&a);
     let before = |args: &[&str]| {
         b.cmd(args)
@@ -75,7 +75,7 @@ fn a_tracker_first_seen_after_a_recap_shows_what_came_since() {
     };
     before(&["init", "--prefix", "two"]);
     before(&["create", "Older than the last recap"]);
-    create(&b, "Newer than the last recap");
+    b.create("Newer than the last recap");
     let shown = recap(&a);
     assert_eq!(each(&shown, "title"), ["Newer than the last recap"]);
     let trackers = shown["workspaces"].as_array().unwrap();
@@ -93,7 +93,7 @@ fn a_recap_of_everything_marks_where_a_tracker_first_seen_after_it_starts() {
     let a = crate::rust_only(&sandbox, "a");
     let (_other, b) = beside(&a, crate::rust_only);
     a.bead(["init", "--prefix", "one"]);
-    create(&a, "Seen");
+    a.create("Seen");
     recap(&a);
     let at = || {
         let text = std::fs::read_to_string(a.home().join(".recap.json")).unwrap();
@@ -110,7 +110,7 @@ fn a_recap_of_everything_marks_where_a_tracker_first_seen_after_it_starts() {
     };
     before(&["init", "--prefix", "two"]);
     before(&["create", "Older than the recap of everything"]);
-    create(&b, "Newer than it");
+    b.create("Newer than it");
     let shown = recap(&a);
     assert_eq!(each(&shown, "title"), ["Newer than it"]);
     let trackers = shown["workspaces"].as_array().unwrap();
@@ -138,8 +138,8 @@ fn a_tracker_that_cannot_be_read_is_reported_and_the_others_still_show() {
     let (_other, b) = beside(&a, Machine::new);
     a.bead(["init", "--prefix", "one"]);
     b.bead(["init", "--prefix", "two"]);
-    create(&a, "In the damaged store");
-    create(&b, "In the healthy store");
+    a.create("In the damaged store");
+    b.create("In the healthy store");
     let healthy_id = b.bead(["info"]).unwrap()["workspace"].clone();
     let named = |answer: &Json| {
         let trackers = answer["workspaces"].as_array().unwrap();
@@ -147,8 +147,8 @@ fn a_tracker_that_cannot_be_read_is_reported_and_the_others_still_show() {
         tracker.expect("the healthy tracker")["name"].clone()
     };
     let name = named(&recap(&a));
-    create(&a, "Unseen behind the damage");
-    create(&b, "Unseen and readable");
+    a.create("Unseen behind the damage");
+    b.create("Unseen and readable");
     let path = |m: &Machine| {
         m.bead(["info"]).unwrap()["path"]
             .as_str()
@@ -196,7 +196,7 @@ fn a_tracker_that_cannot_be_read_is_reported_and_the_others_still_show() {
 fn an_entry_of_the_home_bead_cannot_inspect_is_reported_and_the_others_still_show() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a").initialized("one");
-    create(&a, "Shown all the same");
+    a.create("Shown all the same");
     let entry = a.home().join("loop");
     std::os::unix::fs::symlink("loop", &entry).unwrap();
     let answer = a.bead(["recap"]).unwrap();
@@ -221,8 +221,8 @@ fn a_store_whose_journal_bead_cannot_inspect_is_reported_and_shows_once_it_can()
     let (_other, b) = beside(&a, Machine::new);
     a.bead(["init", "--prefix", "one"]);
     b.bead(["init", "--prefix", "two"]);
-    create(&a, "Readable");
-    create(&b, "Behind a directory bead cannot search");
+    a.create("Readable");
+    b.create("Behind a directory bead cannot search");
     let path = b.bead(["info"]).unwrap()["path"]
         .as_str()
         .unwrap()
@@ -256,10 +256,10 @@ fn a_tracker_unreadable_when_first_found_is_owed_its_window_until_it_is_shown() 
     let a = Machine::new(&sandbox, "a");
     let (_other, b) = beside(&a, Machine::new);
     a.bead(["init", "--prefix", "one"]);
-    create(&a, "Seen");
+    a.create("Seen");
     recap(&a);
     b.bead(["init", "--prefix", "two"]);
-    create(&b, "Written after the last recap");
+    b.create("Written after the last recap");
     let store = b.bead(["info"]).unwrap()["path"]
         .as_str()
         .unwrap()
@@ -268,7 +268,7 @@ fn a_tracker_unreadable_when_first_found_is_owed_its_window_until_it_is_shown() 
     let original = std::fs::read(&segment).unwrap();
     std::fs::remove_file(&segment).unwrap();
     std::fs::create_dir(&segment).unwrap();
-    create(&a, "Moves the cursor on");
+    a.create("Moves the cursor on");
     assert_eq!(each(&recap(&a), "title"), ["Moves the cursor on"]);
     assert!(a.run(["recap"]).stdout.contains("cannot be read"));
     std::fs::remove_dir(&segment).unwrap();
@@ -284,10 +284,10 @@ fn a_store_whose_journal_path_is_unusable_when_first_found_is_owed_its_window() 
     let a = Machine::new(&sandbox, "a");
     let (_other, b) = beside(&a, Machine::new);
     a.bead(["init", "--prefix", "one"]);
-    create(&a, "Seen");
+    a.create("Seen");
     recap(&a);
     b.bead(["init", "--prefix", "two"]);
-    create(&b, "Written before the cursor moved");
+    b.create("Written before the cursor moved");
     let store = b.bead(["info"]).unwrap()["path"]
         .as_str()
         .unwrap()
@@ -296,7 +296,7 @@ fn a_store_whose_journal_path_is_unusable_when_first_found_is_owed_its_window() 
     let held = journals.with_extension("held");
     std::fs::rename(&journals, &held).unwrap();
     std::fs::write(&journals, "").unwrap();
-    create(&a, "Moves the cursor on");
+    a.create("Moves the cursor on");
     assert_eq!(each(&recap(&a), "title"), ["Moves the cursor on"]);
     let told = a.run(["recap"]).stdout;
     assert!(told.contains("is not a directory"), "{told}");
@@ -316,7 +316,7 @@ fn owed_until_its_events_can_show(held: usize) {
     let (_other, mut b) = beside(&a, crate::rust_only);
     b.extra.insert("BEAD_ROTATE_BYTES".into(), "1".into());
     a.bead(["init", "--prefix", "one"]);
-    create(&a, "Seen");
+    a.create("Seen");
     recap(&a);
     let before = |args: &[&str]| {
         b.cmd(args)
@@ -365,11 +365,11 @@ fn a_recap_that_only_owes_a_window_leaves_the_time_a_later_tracker_starts_at() {
     let a = Machine::new(&sandbox, "a");
     let (_other, b) = beside(&a, Machine::new);
     a.bead(["init", "--prefix", "one"]);
-    create(&a, "Seen");
+    a.create("Seen");
     recap(&a);
     let elsewhere = crate::sandbox();
     let c = Machine::new(&elsewhere, "c").initialized("three");
-    create(&c, "Written between the recaps");
+    c.create("Written between the recaps");
     b.bead(["init", "--prefix", "two"]);
     assert!(events(&recap(&a)).is_empty());
     let store = c.store();
@@ -400,7 +400,7 @@ fn the_cursor_files_cannot_be_taken_for_a_store() {
 fn a_cursor_that_is_not_one_is_reported_and_never_replaced() {
     let sandbox = crate::sandbox();
     let a = crate::rust_only(&sandbox, "a").initialized("ex");
-    create(&a, "Unseen");
+    a.create("Unseen");
     let path = a.home().join(".recap.json");
     for bytes in [
         "{",
@@ -434,7 +434,7 @@ fn a_cursor_that_is_not_one_is_reported_and_never_replaced() {
 fn the_cursor_keeps_a_frontier_however_long_the_history() {
     let sandbox = crate::sandbox();
     let a = crate::rust_only(&sandbox, "a").initialized("ex");
-    let key = create(&a, "Busy");
+    let key = a.create("Busy");
     for n in 0..30 {
         a.bead([
             "comments",

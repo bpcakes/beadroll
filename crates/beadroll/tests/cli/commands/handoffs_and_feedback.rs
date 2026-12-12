@@ -1,12 +1,12 @@
 use beadroll_test_support::{Json, Machine, code, parse_json};
 
-use super::fixtures::{create, machine as init_machine};
+use super::fixtures::machine as init_machine;
 
 #[test]
 fn show_surfaces_claim_history_and_reopen_reason_and_filters_comments() {
     let sandbox = crate::sandbox();
     let a = init_machine(&sandbox, "a");
-    let key = create(&a, &["Handoff target"]);
+    let key = a.create("Handoff target");
     a.bead(["claim", &key]);
     a.bead(["release", &key, "-r", "blocked on schema check"]);
     a.bead(["claim", &key]);
@@ -92,7 +92,7 @@ fn show_surfaces_claim_history_and_reopen_reason_and_filters_comments() {
 fn show_preserves_delete_reason_in_claim_history() {
     let sandbox = crate::sandbox();
     let a = init_machine(&sandbox, "a");
-    let doomed = create(&a, &["Deleted handoff"]);
+    let doomed = a.create("Deleted handoff");
     a.bead(["claim", &doomed]);
     a.bead(["delete", &doomed, "-r", "superseded by redesign"]);
     let deleted = a.show(&doomed);
@@ -109,10 +109,10 @@ fn show_preserves_delete_reason_in_claim_history() {
 fn close_reports_newly_unblocked_issues_and_completed_ancestor_epics() {
     let sandbox = crate::sandbox();
     let a = init_machine(&sandbox, "a");
-    let epic = create(&a, &["Ship auth", "-t", "epic", "-p", "1"]);
-    let first = create(&a, &["Token parser", "--parent", &epic]);
-    let second = create(&a, &["Middleware", "--parent", &epic]);
-    let downstream = create(&a, &["API route", "-p", "0"]);
+    let epic = a.create_with("Ship auth", &["-t", "epic", "-p", "1"]);
+    let first = a.create_with("Token parser", &["--parent", &epic]);
+    let second = a.create_with("Middleware", &["--parent", &epic]);
+    let downstream = a.create_with("API route", &["-p", "0"]);
     a.bead(["dep", "add", &second, &first]);
     a.bead(["dep", "add", &downstream, &first]);
 
@@ -138,7 +138,7 @@ fn close_reports_newly_unblocked_issues_and_completed_ancestor_epics() {
     assert_eq!(epics[0]["total"].as_i64(), Some(2));
     assert_eq!(epics[0]["ready_to_close"].as_bool(), Some(true));
 
-    let extra = create(&a, &["Follow-up", "--parent", &epic]);
+    let extra = a.create_with("Follow-up", &["--parent", &epic]);
     let human = a.run(["close", &extra, "-r", "done"]);
     assert_eq!(human.returncode(), 0, "{}", human.stderr);
     assert!(human.stdout.contains("ready to close"), "{}", human.stdout);
@@ -149,8 +149,8 @@ fn superseded_close_omits_unblocked_and_epic_progress_feedback() {
     let sandbox = crate::sandbox();
     let a = init_machine(&sandbox, "a");
     let b = Machine::new(&sandbox, "b");
-    let blocker = create(&a, &["Held blocker"]);
-    let waiter = create(&a, &["Waiting task"]);
+    let blocker = a.create("Held blocker");
+    let waiter = a.create("Waiting task");
     a.bead(["dep", "add", &waiter, &blocker]);
     a.bead(["claim", &blocker]);
     b.bead(["sync"]);
@@ -177,7 +177,7 @@ fn errors_include_structured_details_retryable_and_hint() {
     let a = init_machine(&sandbox, "a");
     let b = Machine::new(&sandbox, "b").synced();
 
-    let held = create(&a, &["Held task"]);
+    let held = a.create("Held task");
     a.cmd(["claim", &held]).thread("first").json().unwrap();
 
     let same_agent = a.cmd(["claim", &held, "--json"]).thread("second").run();
@@ -224,8 +224,8 @@ fn errors_include_structured_details_retryable_and_hint() {
     assert_eq!(err["details"]["issue"].as_str(), Some(held.as_str()));
     assert!(err["hint"].as_str().is_some());
 
-    let c1 = create(&a, &["Node one"]);
-    let c2 = create(&a, &["Node two"]);
+    let c1 = a.create("Node one");
+    let c2 = a.create("Node two");
     a.bead(["dep", "add", &c2, &c1]);
     let cycle = a.run(["dep", "add", &c1, &c2, "--json"]);
     assert_eq!(code(&cycle), "CYCLE");
@@ -239,11 +239,11 @@ fn errors_include_structured_details_retryable_and_hint() {
         .collect();
     assert_eq!(path, [c1.as_str(), c2.as_str(), c1.as_str()]);
 
-    let parent = create(&a, &["Parent"]);
+    let parent = a.create("Parent");
     a.bead(["sync"]);
     b.bead(["sync"]);
-    let child_a = create(&a, &["Child A", "--parent", &parent, "--offline"]);
-    let child_b = create(&b, &["Child B", "--parent", &parent, "--offline"]);
+    let child_a = a.create_with("Child A", &["--parent", &parent, "--offline"]);
+    let child_b = b.create_with("Child B", &["--parent", &parent, "--offline"]);
     assert_eq!(child_a, child_b);
     a.bead(["sync"]);
     b.bead(["sync"]);
@@ -270,8 +270,8 @@ fn renamed_key_error_names_the_new_key_and_status_conflict_lists_alternatives() 
     let sandbox = crate::sandbox();
     let a = init_machine(&sandbox, "a");
     let b = Machine::new(&sandbox, "b");
-    let parent = create(&a, &["Epic"]);
-    let disputed = create(&a, &["Disputed"]);
+    let parent = a.create("Epic");
+    let disputed = a.create("Disputed");
     a.bead(["sync"]);
     b.bead(["sync"]);
 
@@ -296,9 +296,9 @@ fn renamed_key_error_names_the_new_key_and_status_conflict_lists_alternatives() 
         "{err:?}"
     );
 
-    let b_child = create(&b, &["B child", "--parent", &parent, "--offline"]);
-    let a_child = create(&a, &["A child", "--parent", &parent, "--offline"]);
-    let a_grand = create(&a, &["A grandchild", "--parent", &a_child, "--offline"]);
+    let b_child = b.create_with("B child", &["--parent", &parent, "--offline"]);
+    let a_child = a.create_with("A child", &["--parent", &parent, "--offline"]);
+    let a_grand = a.create_with("A grandchild", &["--parent", &a_child, "--offline"]);
     assert_eq!(a_child, b_child);
     a.bead(["sync"]);
     b.bead(["sync"]);
@@ -327,9 +327,9 @@ fn error_json(stderr: &str) -> Json {
 fn parent_child_cycle_error_reports_full_planned_witness() {
     let sandbox = crate::sandbox();
     let a = init_machine(&sandbox, "a");
-    let pa = create(&a, &["Parent A"]);
-    let pb = create(&a, &["Parent B", "--parent", &pa]);
-    let pc = create(&a, &["Parent C", "--parent", &pb]);
+    let pa = a.create("Parent A");
+    let pb = a.create_with("Parent B", &["--parent", &pa]);
+    let pc = a.create_with("Parent C", &["--parent", &pb]);
 
     let parent_cycle = a.run(["dep", "add", &pa, &pc, "--type", "parent-child", "--json"]);
     assert_eq!(code(&parent_cycle), "CYCLE");
@@ -351,7 +351,7 @@ fn parent_child_cycle_error_reports_full_planned_witness() {
 fn snapshot_includes_claim_history_and_reopen_reason_like_show() {
     let sandbox = crate::sandbox();
     let a = init_machine(&sandbox, "a");
-    let key = create(&a, &["Snapshot handoff parity"]);
+    let key = a.create("Snapshot handoff parity");
     a.bead(["claim", &key]).unwrap();
     a.bead(["release", &key, "-r", "paused for spec"]).unwrap();
     a.bead(["claim", &key]).unwrap();
@@ -375,7 +375,7 @@ fn snapshot_includes_claim_history_and_reopen_reason_like_show() {
 fn offline_release_surfaces_handoff_reason_in_show_and_context() {
     let sandbox = crate::sandbox();
     let a = init_machine(&sandbox, "a");
-    let key = create(&a, &["Offline handoff"]);
+    let key = a.create("Offline handoff");
     a.bead(["claim", &key, "--offline"]).unwrap();
     a.bead(["release", &key, "--offline", "-r", "waiting for review"])
         .unwrap();
@@ -416,7 +416,7 @@ fn offline_release_surfaces_handoff_reason_in_show_and_context() {
 fn truncated_claim_history_hint_names_runnable_show_command() {
     let sandbox = crate::sandbox();
     let a = init_machine(&sandbox, "a");
-    let key = create(&a, &["Many claims"]);
+    let key = a.create("Many claims");
     for step in 1..=6 {
         a.bead(["claim", &key]).unwrap();
         a.bead(["release", &key, "-r", &format!("handoff {step}")])

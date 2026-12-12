@@ -1,6 +1,6 @@
 use beadroll_test_support::{Json, code, parse_json, printed_id};
 
-use super::fixtures::{count, create, machine, ops, rust_machine, workspace_dir};
+use super::fixtures::{count, machine, ops, rust_machine, workspace_dir};
 use crate::fixtures::{crash_after_push, crashing_after_push, pending_receipts};
 
 fn receipts(machine: &beadroll_test_support::Machine) -> usize {
@@ -254,7 +254,7 @@ fn corrupt_accepted_attempt_is_unresolved_and_not_retryable() {
     let sandbox = crate::sandbox();
     let a = rust_machine(&sandbox, "a");
 
-    let key = create(&a, &["Attempt target"]);
+    let key = a.create("Attempt target");
     a.bead(["sync"]);
     let claim = ["claim", &key, "--json"];
     let crashed = a
@@ -299,8 +299,8 @@ fn corrupt_accepted_attempt_is_unresolved_and_not_retryable() {
 fn claim_next_retry_with_context_or_fields_recognizes_accepted_claim() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
-    let first = create(&a, &["First ready", "-p", "0"]);
-    let _second = create(&a, &["Second ready", "-p", "1"]);
+    let first = a.create_with("First ready", &["-p", "0"]);
+    let _second = a.create_with("Second ready", &["-p", "1"]);
     a.bead(["sync"]);
 
     crash_after_push(&a, &["claim", "--next", "--json"]);

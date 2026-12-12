@@ -2,7 +2,7 @@ mod hints;
 
 use beadroll_test_support::{Json, code, parse_json};
 
-use super::fixtures::{create, machine};
+use super::fixtures::machine;
 
 #[test]
 fn schema_runs_without_writable_tmp_and_exports_typed_defaults() {
@@ -150,7 +150,7 @@ fn schema_unresolved_guides_retryable_hint_and_claims() {
 fn schema_resolve_marks_take_and_value_exclusive_and_cli_rejects_both() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
-    let key = create(&a, &["Any issue"]);
+    let key = a.create("Any issue");
 
     let schema = a.bead(["schema", "resolve"]).unwrap();
     let options = schema["commands"][0]["args"].as_array().unwrap();
@@ -179,7 +179,7 @@ fn schema_resolve_marks_take_and_value_exclusive_and_cli_rejects_both() {
 fn schema_takeover_marks_reason_required_while_missing_reason_returns_validation() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
-    let key = create(&a, &["Takeover target"]);
+    let key = a.create("Takeover target");
 
     let schema = a.bead(["schema", "takeover"]).unwrap();
     let args = schema["commands"][0]["args"].as_array().unwrap();
@@ -210,7 +210,7 @@ fn schema_takeover_marks_reason_required_while_missing_reason_returns_validation
 fn fields_projects_list_and_show_json_outputs() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "fields");
-    let key = create(&a, &["Projected item"]);
+    let key = a.create("Projected item");
 
     let listed = a.bead(["list", "--fields", "id,title"]).unwrap();
     assert_eq!(listed["total"].as_i64(), Some(1), "{listed:?}");
@@ -287,7 +287,7 @@ fn schema_error_recovery_and_prime_only_reference_registered_commands() {
 fn fields_rejects_missing_or_flag_like_values_before_claiming() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "fields-guard");
-    let key = create(&a, &["Guard target"]);
+    let key = a.create("Guard target");
 
     let missing = a.run(["claim", &key, "--fields", "--offline", "--json"]);
     assert_eq!(missing.returncode(), 2, "{}", missing.stderr);
@@ -335,9 +335,9 @@ fn fields_rejects_missing_or_flag_like_values_before_claiming() {
 fn recursive_close_emits_structured_claimed_by_other_details() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "rec-close");
-    let parent = create(&a, &["Parent"]);
-    let child_one = create(&a, &["Child one", "--parent", &parent]);
-    let child_two = create(&a, &["Child two", "--parent", &parent]);
+    let parent = a.create("Parent");
+    let child_one = a.create_with("Child one", &["--parent", &parent]);
+    let child_two = a.create_with("Child two", &["--parent", &parent]);
 
     a.cmd(["claim", &child_one]).thread("other").json();
     let single = a.run(["close", &child_one, "--recursive", "--json"]);

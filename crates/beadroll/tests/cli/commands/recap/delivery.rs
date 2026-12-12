@@ -6,7 +6,7 @@ use beadroll_test_support::{
     Gate, Json, Machine, Run, beside, code, exited_within, parse_json, wait_until,
 };
 
-use super::{create, each, events, recap};
+use super::{each, events, recap};
 use crate::hardening::help_is_plain_text::run_on_terminal;
 
 fn cursor(machine: &Machine) -> (Vec<Json>, Json) {
@@ -33,7 +33,7 @@ fn held(machine: &Machine, gate: &Gate) -> Run {
 fn only_output_to_a_terminal_marks_activity_seen_unless_advance_asks() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a").initialized("ex");
-    create(&a, "One");
+    a.create("One");
     let cursor = a.home().join(".recap.json");
     assert!(a.run(["recap"]).stdout.contains("One"));
     assert_eq!(each(&a.bead(["recap"]).unwrap(), "title"), ["One"]);
@@ -47,7 +47,7 @@ fn only_output_to_a_terminal_marks_activity_seen_unless_advance_asks() {
     assert_eq!(status, 0, "{shown}");
     assert!(shown.contains("One"), "{shown}");
     assert!(events(&a.bead(["recap"]).unwrap()).is_empty());
-    create(&a, "Two");
+    a.create("Two");
     assert!(a.run(["recap", "--advance"]).stdout.contains("Two"));
     assert!(events(&a.bead(["recap"]).unwrap()).is_empty());
     let both = a.run(["recap", "--advance", "--no-advance", "--json"]);
@@ -58,7 +58,7 @@ fn only_output_to_a_terminal_marks_activity_seen_unless_advance_asks() {
 fn a_reader_that_went_away_leaves_what_it_missed_unseen() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a").initialized("ex");
-    let key = create(&a, "Read");
+    let key = a.create("Read");
     recap(&a);
     a.bead(["comments", "add", &key, "Never read"]);
     let path = a.home().join(".recap.json");
@@ -86,7 +86,7 @@ fn a_reader_that_went_away_leaves_what_it_missed_unseen() {
 fn a_cursor_that_cannot_be_saved_says_so_and_the_activity_shows_again() {
     let sandbox = crate::sandbox();
     let a = crate::rust_only(&sandbox, "a").initialized("ex");
-    let key = create(&a, "Read once");
+    let key = a.create("Read once");
     recap(&a);
     a.bead(["comments", "add", &key, "Shown, not saved"]);
     let path = a.home().join(".recap.json");
@@ -119,7 +119,7 @@ fn a_cursor_that_cannot_be_saved_says_so_and_the_activity_shows_again() {
 fn two_recaps_at_once_lose_neither_ones_mark() {
     let sandbox = crate::sandbox();
     let a = crate::rust_only(&sandbox, "a").initialized("ex");
-    let key = create(&a, "First answer");
+    let key = a.create("First answer");
     let gate = Gate::new(&sandbox, "recap-save");
     let (first, second) = beside(
         || held(&a, &gate),
@@ -156,7 +156,7 @@ fn two_recaps_at_once_lose_neither_ones_mark() {
 fn recaps_that_overlap_one_after_another_keep_one_frontier() {
     let sandbox = crate::sandbox();
     let a = crate::rust_only(&sandbox, "a").initialized("ex");
-    let key = create(&a, "Busy");
+    let key = a.create("Busy");
     let (one, two) = (
         Gate::new(&sandbox, "first-save"),
         Gate::new(&sandbox, "second-save"),
@@ -199,7 +199,7 @@ fn recaps_that_overlap_one_after_another_keep_one_frontier() {
 fn a_recap_waiting_on_its_reader_holds_no_other_up() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a").initialized("ex");
-    let key = create(&a, "Long discussion");
+    let key = a.create("Long discussion");
     let long = "x".repeat(400_000);
     a.cmd(["comments", "add", &key, "-f", "-"])
         .stdin(long)

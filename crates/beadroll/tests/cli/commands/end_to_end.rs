@@ -32,7 +32,7 @@ pub(crate) fn two_machines_with(
     make: fn(&Sandbox, &str) -> Machine,
 ) -> TwoMachines {
     let a = make(sandbox, "a").initialized("ex");
-    let x = super::fixtures::create(&a, &["Issue X", "-d", "original"]);
+    let x = a.create_with("Issue X", &["-d", "original"]);
     let y = a.create("Issue Y");
     a.bead(["sync"]);
     let b = make(sandbox, "b").synced();
