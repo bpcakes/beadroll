@@ -6,7 +6,7 @@ use std::path::Path;
 use beadroll_core::id::EventId;
 use beadroll_core::json::Object;
 use beadroll_core::time::event_time;
-use beadroll_test_support::{Json, Machine, Sandbox, json, json_line, parse_json, segments};
+use beadroll_test_support::{Json, Machine, Sandbox, json, parse_json, segments};
 
 fn rows(machine: &Machine, key: &str) -> Vec<Vec<String>> {
     let run = machine.run(["log", key]);
@@ -143,27 +143,17 @@ fn troubled(sandbox: &Sandbox) -> Machine {
     let mut b = Machine::new(sandbox, "b");
     b.extra.insert("BEAD_ROTATE_BYTES".into(), "600".into());
     b.bead(["sync"]);
-    let record = json!({
-        "id": "ex-a",
-        "title": "A",
-        "status": "open",
-        "priority": 2,
-        "issue_type": "task",
-        "created_at": "2026-01-01T00:00:00Z",
-        "updated_at": "2026-01-01T00:00:00Z",
-        "created_by": "seed",
-    });
-    let export = sandbox.root().join("ext.jsonl");
-    std::fs::write(&export, json_line(&record) + "\n").unwrap();
+    let export = sandbox.records(
+        "ext.jsonl",
+        &[super::fixtures::record("ex-a", "A", json!({}))],
+    );
     let export = export.to_str().unwrap();
     a.bead(["import", export]);
     b.bead(["import", export]);
     let x = a.create("claimed");
     a.bead(["claim", &x]);
     let y = a.create("to claim");
-    for machine in [&a, &b, &a] {
-        machine.bead(["sync"]);
-    }
+    crate::fixtures::exchange(&a, &b);
     for n in 0..6 {
         b.bead(["comments", "add", &x, &format!("from b, {n}")]);
     }

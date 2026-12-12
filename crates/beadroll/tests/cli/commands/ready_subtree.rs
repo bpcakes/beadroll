@@ -166,9 +166,7 @@ fn claims_and_disputed_statuses_count_inside_as_everywhere() {
     let b = Machine::new(&sandbox, "b").synced();
     a.bead(["update", "ex-c1", "--status", "deferred", "--offline"]);
     b.bead(["update", "ex-c1", "--status", "open", "--offline"]);
-    for machine in [&a, &b, &a] {
-        machine.bead(["sync"]);
-    }
+    crate::fixtures::exchange(&a, &b);
     for machine in [&a, &b] {
         let name = machine.name();
         assert_eq!(

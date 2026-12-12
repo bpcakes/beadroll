@@ -1,6 +1,66 @@
-use beadroll_test_support::{Json, Machine, git, json_ids};
+use std::collections::BTreeMap;
 
-use super::fixtures::{machine, parent_edge, progress_of, write_segment};
+use beadroll_test_support::events::Event;
+use beadroll_test_support::{Json, Machine, git, json, json_ids};
+
+use super::fixtures::{machine, progress_of, write_segment};
+
+fn tree_with_cycles(machine: &Machine, replica: &str, edges: &[(&str, &str)]) -> Json {
+    let mut uids = BTreeMap::new();
+    for &(child, parent) in edges {
+        for key in [child, parent] {
+            uids.entry(key)
+                .or_insert_with(|| machine.show(key)["uid"].as_str().unwrap().to_owned());
+        }
+    }
+    let mut previous = None;
+    let mut events = Vec::new();
+    for (index, &(child, parent)) in edges.iter().enumerate() {
+        let id = format!("01ff0000-0000-7000-8000-{:012x}", index + 1);
+        let child = uids[child].as_str();
+        let parent = uids[parent].as_str();
+        let mut deps = Vec::from_iter(previous.as_deref());
+        deps.extend([child, parent]);
+        events.push(
+            Event::new(&id, "dep_add")
+                .replica(replica)
+                .deps(&deps)
+                .actor(json!({"agent": "codex"}))
+                .issue(child)
+                .data(json!({"to": parent, "type": "parent-child"}))
+                .json(),
+        );
+        previous = Some(id);
+    }
+    write_segment(machine, replica, &events);
+    machine.bead(["tree", "--all"]).unwrap()
+}
+
+fn assert_cycle_roots(tree: &Json, cycles: &[&[&str]]) {
+    let roots = tree["roots"].as_array().unwrap();
+    assert_eq!(roots.len(), cycles.len(), "{tree:?}");
+    for cycle in cycles {
+        assert!(
+            roots
+                .iter()
+                .any(|root| cycle.contains(&root.as_str().unwrap())),
+            "expected one root from {cycle:?} in {roots:?}"
+        );
+    }
+}
+
+fn assert_primary_progress(tree: &Json, key: &str, expected: (i64, i64)) {
+    let nodes = tree["nodes"].as_array().unwrap();
+    let node = nodes
+        .iter()
+        .find(|node| {
+            node["id"].as_str() == Some(key)
+                && node.get("shared").is_none()
+                && node.get("cycle").is_none()
+        })
+        .unwrap_or_else(|| panic!("missing primary node {key} in {nodes:?}"));
+    assert_eq!(progress_of(node), Some(expected), "{key}: {node:?}");
+}
 
 #[test]
 fn tree_depth_zero_reuses_shared_sole_child_progress_across_roots() {
@@ -24,13 +84,8 @@ fn tree_depth_zero_reuses_shared_sole_child_progress_across_roots() {
     }
 
     let shallow = m.bead(["tree", "--all", "--depth", "0"]).unwrap();
-    let shallow_nodes = shallow["nodes"].as_array().unwrap();
     for root in &roots {
-        let node = shallow_nodes
-            .iter()
-            .find(|n| n["id"].as_str() == Some(root.as_str()))
-            .unwrap_or_else(|| panic!("missing {root} in {shallow_nodes:?}"));
-        assert_eq!(progress_of(node), Some((1, 5)), "{root}: {node:?}");
+        assert_primary_progress(&shallow, root, (1, 5));
     }
 }
 
@@ -135,20 +190,15 @@ fn tree_diamond_chain_reports_exact_primary_progress() {
     m.bead(["close", &r0, &d2, "-r", "done"]).unwrap();
 
     let tree = m.bead(["tree", &d0, "--all"]).unwrap();
-    let nodes = tree["nodes"].as_array().unwrap();
-    for (id, expected) in [
-        (d0.as_str(), (2, 6)),
-        (l0.as_str(), (1, 4)),
-        (r0.as_str(), (1, 4)),
-        (d1.as_str(), (1, 3)),
-        (l1.as_str(), (1, 1)),
-        (r1.as_str(), (1, 1)),
+    for (key, expected) in [
+        (&d0, (2, 6)),
+        (&l0, (1, 4)),
+        (&r0, (1, 4)),
+        (&d1, (1, 3)),
+        (&l1, (1, 1)),
+        (&r1, (1, 1)),
     ] {
-        let node = nodes
-            .iter()
-            .find(|n| n["id"].as_str() == Some(id) && n.get("shared").is_none())
-            .unwrap_or_else(|| panic!("missing primary node {id} in {nodes:?}"));
-        assert_eq!(progress_of(node), Some(expected), "{id}: {node:?}");
+        assert_primary_progress(&tree, key, expected);
     }
 }
 
@@ -160,39 +210,18 @@ fn tree_connected_cycles_pick_only_upstream_source_scc_as_root() {
     let cyc_b = m.create_with("Upstream B", &["-p", "2"]);
     let cyc_c = m.create_with("Downstream C", &["-p", "0"]);
     let cyc_d = m.create_with("Downstream D", &["-p", "0"]);
-    let uid_of = |key: &str| m.show(key)["uid"].as_str().unwrap().to_owned();
-    let (ua, ub, uc, ud) = (
-        uid_of(&cyc_a),
-        uid_of(&cyc_b),
-        uid_of(&cyc_c),
-        uid_of(&cyc_d),
+    let cycle_tree = tree_with_cycles(
+        &m,
+        "e1e2e3e4",
+        &[
+            (&cyc_b, &cyc_a),
+            (&cyc_a, &cyc_b),
+            (&cyc_d, &cyc_c),
+            (&cyc_c, &cyc_d),
+            (&cyc_c, &cyc_a),
+        ],
     );
-    let id = |seq: u8| format!("01ff0000-0000-7000-8000-0000000000{seq:02x}");
-    let events = [
-        parent_edge(&id(1), "e1e2e3e4", None, &ub, &ua),
-        parent_edge(&id(2), "e1e2e3e4", Some(&id(1)), &ua, &ub),
-        parent_edge(&id(3), "e1e2e3e4", Some(&id(2)), &ud, &uc),
-        parent_edge(&id(4), "e1e2e3e4", Some(&id(3)), &uc, &ud),
-        parent_edge(&id(5), "e1e2e3e4", Some(&id(4)), &uc, &ua),
-    ];
-    write_segment(&m, "e1e2e3e4", &events);
-
-    let cycle_tree = m.bead(["tree", "--all"]).unwrap();
-    let roots: Vec<&str> = cycle_tree["roots"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(Json::as_str)
-        .collect();
-    assert_eq!(
-        roots.len(),
-        1,
-        "only the upstream source SCC should be chosen as root: {cycle_tree:?}"
-    );
-    assert!(
-        roots[0] == cyc_a || roots[0] == cyc_b,
-        "downstream cycle must not be emitted as a synthetic root: {cycle_tree:?}"
-    );
+    assert_cycle_roots(&cycle_tree, &[&[&cyc_a, &cyc_b]]);
 }
 
 #[test]
@@ -209,52 +238,28 @@ fn tree_independent_parent_cycles_with_leaves_keep_both_roots_and_progress() {
     m.bead(["close", &leaf1, "-r", "done"]).unwrap();
     m.bead(["close", &b2, "-r", "done"]).unwrap();
 
-    let uid_of = |key: &str| m.show(key)["uid"].as_str().unwrap().to_owned();
-    let (ua1, ua2, ul1) = (uid_of(&a1), uid_of(&a2), uid_of(&leaf1));
-    let (ub1, ub2, ub3, ul2) = (uid_of(&b1), uid_of(&b2), uid_of(&b3), uid_of(&leaf2));
-    let id = |seq: u8| format!("01fe0000-0000-7000-8000-0000000000{seq:02x}");
-    let events = [
-        parent_edge(&id(1), "c1c2c3c4", None, &ua2, &ua1),
-        parent_edge(&id(2), "c1c2c3c4", Some(&id(1)), &ua1, &ua2),
-        parent_edge(&id(3), "c1c2c3c4", Some(&id(2)), &ul1, &ua2),
-        parent_edge(&id(4), "c1c2c3c4", Some(&id(3)), &ub2, &ub1),
-        parent_edge(&id(5), "c1c2c3c4", Some(&id(4)), &ub3, &ub2),
-        parent_edge(&id(6), "c1c2c3c4", Some(&id(5)), &ub1, &ub3),
-        parent_edge(&id(7), "c1c2c3c4", Some(&id(6)), &ul2, &ub3),
-    ];
-    write_segment(&m, "c1c2c3c4", &events);
-
-    let tree = m.bead(["tree", "--all"]).unwrap();
-    let roots: Vec<&str> = tree["roots"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(Json::as_str)
-        .collect();
-    assert_eq!(
-        roots.len(),
-        2,
-        "both independent cycles with leaves must remain roots: {tree:?}"
+    let tree = tree_with_cycles(
+        &m,
+        "c1c2c3c4",
+        &[
+            (&a2, &a1),
+            (&a1, &a2),
+            (&leaf1, &a2),
+            (&b2, &b1),
+            (&b3, &b2),
+            (&b1, &b3),
+            (&leaf2, &b3),
+        ],
     );
-    assert!(
-        roots.iter().any(|&r| r == a1 || r == a2)
-            && roots.iter().any(|&r| r == b1 || r == b2 || r == b3),
-        "each independent cycle must contribute a root: {roots:?}"
-    );
-
-    let nodes = tree["nodes"].as_array().unwrap();
+    assert_cycle_roots(&tree, &[&[&a1, &a2], &[&b1, &b2, &b3]]);
     for (key, expected) in [
-        (a1.as_str(), (1, 2)),
-        (a2.as_str(), (1, 2)),
-        (b1.as_str(), (1, 3)),
-        (b2.as_str(), (0, 3)),
-        (b3.as_str(), (1, 3)),
+        (&a1, (1, 2)),
+        (&a2, (1, 2)),
+        (&b1, (1, 3)),
+        (&b2, (0, 3)),
+        (&b3, (1, 3)),
     ] {
-        let node = nodes
-            .iter()
-            .find(|n| n["id"].as_str() == Some(key) && n.get("cycle").is_none())
-            .unwrap_or_else(|| panic!("missing primary node {key} in {nodes:?}"));
-        assert_eq!(progress_of(node), Some(expected), "{key}: {node:?}");
+        assert_primary_progress(&tree, key, expected);
     }
 }
 

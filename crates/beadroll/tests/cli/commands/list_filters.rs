@@ -1,17 +1,11 @@
-use beadroll_test_support::{Machine, code, json, json_ids, json_lines, parse_json, printed_id};
+use beadroll_test_support::{Machine, json, json_ids, json_lines, parse_json, printed_id};
 
-use super::fixtures::{machine, record};
+use super::fixtures::{machine, record, validation_errors};
 
 const TAKEN: &str = "open, in_progress, blocked, deferred, closed or tombstone";
 
 fn refused(machine: &Machine, args: &[&str]) -> String {
-    let human = machine.run(args);
-    assert_eq!(human.returncode(), 1, "{args:?}: {human:?}");
-    assert!(human.stdout.is_empty(), "{args:?}: {human:?}");
-    let json = machine.run(args.iter().copied().chain(["--json"]));
-    assert_eq!(json.returncode(), 1, "{args:?}: {json:?}");
-    assert!(json.stdout.is_empty(), "{args:?}: {json:?}");
-    assert_eq!(code(&json), "VALIDATION", "{args:?}");
+    let (human, json) = validation_errors(machine, args);
     let error = parse_json(&json.stderr).expect("a structured error");
     let message = error["error"]["message"].as_str().expect("a message");
     assert_eq!(human.stderr.trim_end(), format!("Error: {message}"));
