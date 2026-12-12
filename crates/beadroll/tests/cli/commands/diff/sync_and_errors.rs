@@ -111,6 +111,26 @@ fn prime_sync_and_diff_sync_report_applied_side_effects_on_remote_refused() {
     }
 }
 
+fn assert_ignored(events: &Json, prefix: &str) {
+    assert!(
+        events[0]["summary"]
+            .as_str()
+            .is_some_and(|s| s.starts_with(prefix)),
+        "expected {prefix:?} in {events:?}"
+    );
+}
+
+fn ignored_delta(machine: &Machine, cursor: &str, prefix: &str) -> Json {
+    let diffed = machine.bead(["diff", "--since", cursor]).unwrap();
+    assert_eq!(diffed["count"].as_i64(), Some(1), "{diffed:?}");
+    assert_ignored(&diffed["events"], prefix);
+    assert!(
+        diffed["issues_touched"].as_array().unwrap().is_empty(),
+        "{diffed:?}"
+    );
+    diffed
+}
+
 #[test]
 fn diff_and_verbose_log_flag_ignored_additive_format1_updates() {
     let sandbox = crate::sandbox();
@@ -127,18 +147,8 @@ fn diff_and_verbose_log_flag_ignored_additive_format1_updates() {
 
     assert_eq!(a.show(&key)["title"].as_str(), Some("Original title"));
 
-    let diffed = a.bead(["diff", "--since", &cursor]).unwrap();
-    assert_eq!(diffed["count"].as_i64(), Some(1), "{diffed:?}");
-    assert!(
-        diffed["events"][0]["summary"]
-            .as_str()
-            .is_some_and(|s| s.starts_with("ignored (")),
-        "{diffed:?}"
-    );
-    assert!(
-        diffed["issues_touched"].as_array().unwrap().is_empty(),
-        "ignored update must not appear in issues_touched: {diffed:?}"
-    );
+    let prefix = "ignored (";
+    let diffed = ignored_delta(&a, &cursor, prefix);
     assert!(
         diffed["integrity"].as_i64().unwrap_or(0) >= 1,
         "local diff must surface integrity count: {diffed:?}"
@@ -157,12 +167,7 @@ fn diff_and_verbose_log_flag_ignored_additive_format1_updates() {
     );
 
     let logged = a.bead(["log", "-v", "--since", &cursor]).unwrap();
-    assert!(
-        logged[0]["summary"]
-            .as_str()
-            .is_some_and(|s| s.starts_with("ignored (")),
-        "{logged:?}"
-    );
+    assert_ignored(&logged, prefix);
 }
 
 #[test]
@@ -180,24 +185,8 @@ fn diff_and_verbose_log_mark_superseded_close_as_ignored() {
     a.bead(["close", &key, "-r", "late close"]);
     b.bead(["sync"]);
 
-    let diffed = b.bead(["diff", "--since", &cursor]).unwrap();
-    assert_eq!(diffed["count"].as_i64(), Some(1), "{diffed:?}");
-    assert!(
-        diffed["events"][0]["summary"]
-            .as_str()
-            .is_some_and(|s| s.starts_with("ignored (stale close")),
-        "{diffed:?}"
-    );
-    assert!(
-        diffed["issues_touched"].as_array().unwrap().is_empty(),
-        "superseded close must not appear in issues_touched: {diffed:?}"
-    );
-
+    let prefix = "ignored (stale close";
+    ignored_delta(&b, &cursor, prefix);
     let logged = b.bead(["log", "-v", "--since", &cursor]).unwrap();
-    assert!(
-        logged[0]["summary"]
-            .as_str()
-            .is_some_and(|s| s.starts_with("ignored (stale close")),
-        "{logged:?}"
-    );
+    assert_ignored(&logged, prefix);
 }
