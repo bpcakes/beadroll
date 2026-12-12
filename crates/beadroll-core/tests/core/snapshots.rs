@@ -1,4 +1,3 @@
-use beadroll_core::id::EventId;
 use beadroll_core::journal::{Journal, JournalOrder};
 use beadroll_core::json::{self, Format, Value};
 use beadroll_core::order::{causal_order, effective_deps};
@@ -8,12 +7,8 @@ use beadroll_core::recap::{Window, unseen};
 use beadroll_core::replay::replay;
 use beadroll_core::snapshot::Snapshot;
 use beadroll_core::state::{KnowledgeScope, State};
-use beadroll_test_support::events::{Event, id, journal};
+use beadroll_test_support::events::{Event, id, journal, uid as eid};
 use beadroll_test_support::json;
-
-fn eid(n: u64) -> EventId {
-    EventId::parse(&id(n)).unwrap()
-}
 
 fn records() -> Vec<Value> {
     vec![

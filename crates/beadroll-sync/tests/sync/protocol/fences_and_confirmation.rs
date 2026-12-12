@@ -1,7 +1,7 @@
-use beadroll_store::{Endpoint, Workspace, write_attempt_file};
+use beadroll_store::{Endpoint, write_attempt_file};
 use beadroll_sync::{Error, Link, Mode, PublishMode, PushOutcome, Tx, locked, synchronise};
 use beadroll_test_support::{
-    Json, Machine, REMOTE_SETTLES, Sandbox, executable, git, shell_quoted, wait_until,
+    Json, PublishedPair, REMOTE_SETTLES, executable, shell_quoted, wait_until,
 };
 
 use crate::support::{
@@ -9,43 +9,8 @@ use crate::support::{
     sandbox, text, workspace,
 };
 
-struct TwoMachines {
-    sandbox: Sandbox,
-    a: Machine,
-    b: Machine,
-    key: String,
-}
-
-fn setup() -> TwoMachines {
-    let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "fences-a");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = text(&a.bead(["create", "before"]).unwrap()["id"]);
-    a.bead(["sync"]);
-    let b = Machine::new(&sandbox, "fences-b");
-    b.bead(["sync"]);
-    TwoMachines { sandbox, a, b, key }
-}
-
-impl TwoMachines {
-    fn ws(&self, failpoints: &str) -> Workspace {
-        workspace(
-            &self.a,
-            self.sandbox.origin(),
-            &[("BEAD_FAILPOINTS", failpoints)],
-        )
-    }
-
-    fn remote_tip(&self) -> String {
-        let origin = self.sandbox.origin().as_os_str();
-        let args = [
-            "--git-dir".as_ref(),
-            origin,
-            "rev-parse".as_ref(),
-            "refs/beads/journal".as_ref(),
-        ];
-        git(args, None).trim().to_owned()
-    }
+fn setup() -> PublishedPair {
+    PublishedPair::new(sandbox(), ["fences-a", "fences-b"], "before")
 }
 
 #[derive(Debug, PartialEq, Eq)]

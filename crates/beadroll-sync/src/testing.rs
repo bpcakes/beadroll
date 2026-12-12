@@ -36,27 +36,9 @@ pub(crate) fn store(sandbox: &Sandbox, name: &str) -> Workspace {
 }
 
 pub(crate) fn machine_workspace(sandbox: &Sandbox, machine: &Machine, faults: &str) -> Workspace {
-    let mut env = machine.env(None, "codex");
-    env.insert("BEAD_FAILPOINTS".into(), faults.into());
-    let settings = Settings::from_process(
-        env,
-        Some(machine.checkout().to_path_buf()),
-        std::env::var_os("HOME").unwrap_or_default(),
-        std::env::temp_dir(),
-        &|_| None,
+    beadroll_test_support::store::workspace(
+        machine,
+        sandbox.origin(),
+        &[("BEAD_FAILPOINTS", faults)],
     )
-    .expect("the machine's settings");
-    let store = machine.store();
-    let id = store
-        .file_name()
-        .and_then(|s| s.to_str())
-        .expect("store id");
-    Workspace::new(
-        Arc::new(settings),
-        id,
-        None,
-        Some(sandbox.origin().as_os_str().to_owned()),
-        Configuration::default(),
-    )
-    .expect("the machine's workspace")
 }

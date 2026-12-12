@@ -1,30 +1,18 @@
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt as _;
 
+use crate::testing::attempt as ev;
 use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
 use beadroll_core::op::OpName;
 use beadroll_core::replay::replay;
-use beadroll_sync::AttemptEvent;
-use beadroll_test_support::events::{Event, id, journal};
+use beadroll_test_support::events::{Event, id, journal, uid};
 use beadroll_test_support::json;
 
 use super::{AnswerPolicy, IssueRef, Lookup, parse_uid_arg, parse_uid_os, recognized_targets};
 
 fn key(name: &str) -> IssueRef {
     IssueRef::Key(OsString::from(name))
-}
-
-fn uid(n: u64) -> EventId {
-    EventId::parse(&id(n)).expect("valid test event id")
-}
-
-fn ev(event_id: u64, op: OpName, issue: u64) -> AttemptEvent {
-    AttemptEvent {
-        id: uid(event_id),
-        op,
-        issue: uid(issue),
-    }
 }
 
 fn no_past(_: EventId) -> Result<Option<beadroll_core::state::State>, super::Failure> {

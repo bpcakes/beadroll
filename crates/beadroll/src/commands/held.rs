@@ -3,6 +3,7 @@ use std::ffi::OsString;
 use beadroll_store::Workspace;
 use beadroll_sync::NetworkMode;
 use beadroll_test_support::Machine;
+use beadroll_test_support::store::configured_workspace;
 
 use super::{
     ClaimNextArgs, CommentArgs, CommentsView, Context, ContextBundle, CreateArgs, Failure,
@@ -100,18 +101,8 @@ fn a_write_hands_the_command_line_its_transaction_to_keep() {
         "import"
     );
     let retitle = UpdateArgs {
-        ids: vec![one],
         title: Some("retitled".into()),
-        fields: Default::default(),
-        claim: false,
-        force: false,
-        add_label: Vec::new(),
-        remove_label: Vec::new(),
-        set_labels: None,
-        network: NetworkMode::Offline,
-        remote: None,
-        asked: "{}".to_owned(),
-        lookup: Lookup::Key,
+        ..offline_update(one)
     };
     assert!(holds(update(&ctx, &retitle)), "update");
 }
@@ -155,6 +146,9 @@ fn a_write_that_publishes_or_fails_hands_over_nothing() {
     drop(sandbox);
 }
 
+const COUNT_READS: [(&str, &str); 1] =
+    [("BEAD_FAILPOINTS", "projection.read@nth(1000000)=sleep(0)")];
+
 fn reads<T>(ws: &Workspace, run: impl FnOnce() -> T) -> (u64, T) {
     let before = ws.settings.failpoints.hits("projection.read");
     let done = run();
@@ -164,21 +158,27 @@ fn reads<T>(ws: &Workspace, run: impl FnOnce() -> T) -> (u64, T) {
     )
 }
 
-fn closing_update(key: &OsString, network: NetworkMode) -> UpdateArgs {
-    let fields = super::ContentArgs {
-        status: Some("closed".into()),
-        ..Default::default()
-    };
+fn closing_update(key: &OsString) -> UpdateArgs {
     UpdateArgs {
-        ids: vec![key.clone()],
+        fields: super::ContentArgs {
+            status: Some("closed".into()),
+            ..Default::default()
+        },
+        ..offline_update(key.clone())
+    }
+}
+
+fn offline_update(key: OsString) -> UpdateArgs {
+    UpdateArgs {
+        ids: vec![key],
         title: None,
-        fields,
+        fields: Default::default(),
         claim: false,
         force: false,
         add_label: Vec::new(),
         remove_label: Vec::new(),
         set_labels: None,
-        network,
+        network: NetworkMode::Offline,
         remote: None,
         asked: "{}".to_owned(),
         lookup: Lookup::Key,
@@ -195,8 +195,7 @@ fn a_write_with_nowhere_to_publish_itself_reads_no_state_after_it() {
     for key in [&claimed, &updated] {
         machine.bead(["claim", key.to_str().expect("a key")]);
     }
-    let counted = [("BEAD_FAILPOINTS", "projection.read@nth(1000000)=sleep(0)")];
-    let ws = workspace(&machine, sandbox.origin(), &counted);
+    let ws = workspace(&machine, sandbox.origin(), &COUNT_READS);
     let actor = actor(&machine);
     let ctx = Context::new(&ws, &actor, super::OutputMode::Human);
     let offline = |title: &str, parent: Option<&OsString>| {
@@ -246,13 +245,9 @@ fn a_write_with_nowhere_to_publish_itself_reads_no_state_after_it() {
         ending, unclaimed,
         "a reopen that ends a claim read the store again"
     );
-    let (unclaimed, closed) = reads(&ws, || {
-        update(&ctx, &closing_update(&other, NetworkMode::Offline))
-    });
+    let (unclaimed, closed) = reads(&ws, || update(&ctx, &closing_update(&other)));
     closed.expect("update --status closed");
-    let (ending, closed) = reads(&ws, || {
-        update(&ctx, &closing_update(&updated, NetworkMode::Offline))
-    });
+    let (ending, closed) = reads(&ws, || update(&ctx, &closing_update(&updated)));
     assert!(
         holds(closed),
         "an update that ends a claim handed nothing over"
@@ -272,42 +267,20 @@ fn an_offline_claimed_close_or_delete_reads_no_state_after_it() {
     for key in [&claimed_close, &claimed_delete] {
         machine.bead(["claim", key.to_str().expect("a key")]);
     }
-    let counted = [("BEAD_FAILPOINTS", "projection.read@nth(1000000)=sleep(0)")];
-    let ws = workspace(&machine, sandbox.origin(), &counted);
+    let ws = workspace(&machine, sandbox.origin(), &COUNT_READS);
     let actor = actor(&machine);
     let ctx = Context::new(&ws, &actor, super::OutputMode::Human);
-    let (closed_reads, closed) = reads(&ws, || {
-        transit(
-            &ctx,
-            Transition::Close,
-            &claimed_close,
-            NetworkMode::Offline,
-        )
-    });
-    assert!(
-        holds(closed),
-        "an offline claimed close handed nothing over"
-    );
-    assert_eq!(
-        closed_reads, 1,
-        "an offline claimed close read the store again"
-    );
-    let (deleted_reads, deleted) = reads(&ws, || {
-        transit(
-            &ctx,
-            Transition::Delete,
-            &claimed_delete,
-            NetworkMode::Offline,
-        )
-    });
-    assert!(
-        holds(deleted),
-        "an offline claimed delete handed nothing over"
-    );
-    assert_eq!(
-        deleted_reads, 1,
-        "an offline claimed delete read the store again"
-    );
+    for (op, key) in [
+        (Transition::Close, claimed_close),
+        (Transition::Delete, claimed_delete),
+    ] {
+        let (count, result) = reads(&ws, || transit(&ctx, op, &key, NetworkMode::Offline));
+        assert!(
+            holds(result),
+            "an offline claimed {op:?} handed nothing over"
+        );
+        assert_eq!(count, 1, "an offline claimed {op:?} read the store again");
+    }
 }
 
 #[test]
@@ -355,19 +328,12 @@ fn batch_show_fails_fast_without_hydrating_and_preserves_duplicates() {
     )];
     let mut built = (*crate::testing::settings(&machine, &counted)).clone();
     built.build = Some("test-build".to_owned());
-    let store = machine.store();
-    let id = store
-        .file_name()
-        .and_then(std::ffi::OsStr::to_str)
-        .expect("a store id");
-    let ws = Workspace::new(
+    let ws = configured_workspace(
+        &machine,
         std::sync::Arc::new(built),
-        id,
-        None,
-        Some(sandbox.origin().as_os_str().to_owned()),
+        Some(sandbox.origin()),
         beadroll_store::Configuration::default(),
-    )
-    .expect("the store");
+    );
     let actor = actor(&machine);
     let ctx = Context::new(&ws, &actor, super::OutputMode::Human);
 
