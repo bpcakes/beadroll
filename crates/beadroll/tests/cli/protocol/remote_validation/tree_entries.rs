@@ -1,13 +1,14 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use beadroll_test_support::{Json, Machine, code};
+use beadroll_test_support::{Machine, code};
 
 use super::fixture::{
-    Reader, TreePlacement, assert_fallback_ran, assert_remote_damaged_in_both_readers,
-    error_message, folder_names, issue_titles, plant_raw_tree_entry_on, planted_blobs_for,
-    planted_machine_tree, publish_events_tree_on, publish_root_tree_on, raw_tree_entry,
-    raw_tree_entry_literal, refuse_kept_reader, seed_sync_repo_objects, set_up,
+    TreePlacement, assert_journal_layout, assert_no_damaged_repos,
+    assert_sync_error_in_both_readers, both_readers, error_message, folder_names, issue_titles,
+    plant_raw_tree_entry_on, plant_segment_tag, planted_blobs_for, planted_machine_tree,
+    publish_events_tree_on, publish_root_tree_on, raw_tree_entry, raw_tree_entry_literal,
+    refuse_kept_reader, seed_sync_repo_objects, set_up, sync_with_reader,
 };
 
 fn assert_unsafe_tree_refused(
@@ -18,11 +19,7 @@ fn assert_unsafe_tree_refused(
     want_titles: Option<&BTreeSet<String>>,
     desc: &str,
 ) {
-    let mut cmd = machine.cmd(["sync", "--json"]);
-    if let Some(path) = shim_path {
-        cmd = cmd.env("PATH", path);
-    }
-    let run = cmd.run();
+    let run = sync_with_reader(machine, shim_path);
     assert!(!run.crashed(), "{desc}: {}", run.stderr);
     assert_eq!(code(&run), "REMOTE_DAMAGED", "{desc}: {}", run.stderr);
     let message = error_message(&run);
@@ -38,24 +35,14 @@ fn assert_unsafe_tree_refused(
         )),
         "{desc}: {message}"
     );
-    let info = machine.bead(["info"]).expect("info");
-    let damaged = info.get("damaged_sync_repos").and_then(Json::as_array);
-    assert_eq!(damaged.map_or(0, <[Json]>::len), 0, "{desc}: {info:?}");
-    let store = machine.store();
-    for forbidden in [
-        store.join("000001.jsonl"),
-        store.join("claims"),
-        store.join("events").join("000001.jsonl"),
-        store.join("events").join("claims"),
-        store.join("events").join("ffffffff"),
-    ] {
-        assert!(
-            !forbidden.exists(),
-            "{desc}: {} was written",
-            forbidden.display()
-        );
-    }
-    assert_eq!(folder_names(&store.join("events")), *want_folders, "{desc}");
+    assert_no_damaged_repos(machine, desc);
+    assert_journal_layout(machine, want_folders, desc);
+    let forbidden = machine.store().join("events").join("ffffffff");
+    assert!(
+        !forbidden.exists(),
+        "{desc}: {} was written",
+        forbidden.display()
+    );
     if let Some(expected) = want_titles {
         assert_eq!(issue_titles(machine), *expected, "{desc}");
     }
@@ -112,15 +99,7 @@ fn unsafe_remote_tree_entries_are_refused_in_both_readers() {
             name,
             oid,
         );
-        for reader in [Reader::Kept, Reader::Fallback] {
-            let suffix = match reader {
-                Reader::Kept => "kept",
-                Reader::Fallback => "fallback",
-            };
-            let log = sandbox.root().join(format!("reader-{label}-{suffix}.log"));
-            let shim_path = (matches!(reader, Reader::Fallback))
-                .then(|| refuse_kept_reader(&sandbox, &format!("{label}-{suffix}"), &log));
-
+        both_readers(&sandbox, label, |suffix, shim_path| {
             let fresh = Machine::new(&sandbox, &format!("fresh-{label}-{suffix}"));
             let empty_folders = BTreeSet::new();
             for (tag, machine, want_folders, want_titles) in [
@@ -134,17 +113,14 @@ fn unsafe_remote_tree_entries_are_refused_in_both_readers() {
             ] {
                 assert_unsafe_tree_refused(
                     machine,
-                    shim_path.as_deref(),
+                    shim_path,
                     &damaged_tip,
                     want_folders,
                     want_titles,
                     &format!("{tag} {label} ({suffix})"),
                 );
             }
-            if matches!(reader, Reader::Fallback) {
-                assert_fallback_ran(&log, label);
-            }
-        }
+        });
     }
 }
 
@@ -203,26 +179,16 @@ fn empty_tree_entry_name_is_refused_in_both_readers() {
         String::from_utf8_lossy(&updated.stderr)
     );
 
-    for reader in [Reader::Kept, Reader::Fallback] {
-        let suffix = match reader {
-            Reader::Kept => "kept",
-            Reader::Fallback => "fallback",
-        };
-        let log = sandbox.root().join(format!("reader-empty-{suffix}.log"));
-        let shim_path = (matches!(reader, Reader::Fallback))
-            .then(|| refuse_kept_reader(&sandbox, &format!("empty-{suffix}"), &log));
+    both_readers(&sandbox, "empty", |suffix, shim_path| {
         assert_unsafe_tree_refused(
             &existing,
-            shim_path.as_deref(),
+            shim_path,
             &damaged_tip,
             &expected_folders,
             Some(&expected_titles),
             &format!("empty-name ({suffix})"),
         );
-        if matches!(reader, Reader::Fallback) {
-            assert_fallback_ran(&log, "empty-name");
-        }
-    }
+    });
 }
 
 #[test]
@@ -286,21 +252,10 @@ fn deep_valid_unrelated_subtree_syncs_in_both_readers() {
 
     let expected_folders = folder_names(&existing.store().join("events"));
     let expected_titles = BTreeSet::from(["published".to_owned()]);
-    for reader in [Reader::Kept, Reader::Fallback] {
-        let suffix = match reader {
-            Reader::Kept => "kept",
-            Reader::Fallback => "fallback",
-        };
-        let log = sandbox.root().join(format!("reader-deep-{suffix}.log"));
-        let shim_path = (matches!(reader, Reader::Fallback))
-            .then(|| refuse_kept_reader(&sandbox, &format!("deep-{suffix}"), &log));
+    both_readers(&sandbox, "deep", |suffix, shim_path| {
         let fresh = Machine::new(&sandbox, &format!("fresh-deep-{suffix}"));
         for machine in [&fresh, &existing] {
-            let mut cmd = machine.cmd(["sync", "--json"]);
-            if let Some(path) = &shim_path {
-                cmd = cmd.env("PATH", path);
-            }
-            let run = cmd.run();
+            let run = sync_with_reader(machine, shim_path);
             assert_eq!(run.returncode(), 0, "deep ({suffix}): {}", run.stderr);
             assert_eq!(
                 folder_names(&machine.store().join("events")),
@@ -308,10 +263,7 @@ fn deep_valid_unrelated_subtree_syncs_in_both_readers() {
             );
             assert_eq!(issue_titles(machine), expected_titles);
         }
-        if matches!(reader, Reader::Fallback) {
-            assert_fallback_ran(&log, "deep");
-        }
-    }
+    });
     assert_eq!(sandbox.journal_tip(), deep_tip);
 }
 
@@ -399,10 +351,11 @@ fn directory_entry_pointing_to_blob_reports_remote_damaged_in_both_readers() {
         &[&blob, &bad_events, &root_tree, &commit],
         &commit,
     );
-    assert_remote_damaged_in_both_readers(
+    assert_sync_error_in_both_readers(
         &sandbox,
         &existing,
         "wrong-type-blob",
+        "REMOTE_DAMAGED",
         &format!("references blob object {blob} as a tree"),
     );
 }
@@ -425,10 +378,11 @@ fn peelable_wrong_kind_objects_report_remote_damaged_in_both_readers() {
         &[&commit_as_dir_events, &dir_root, &dir_commit],
         &dir_commit,
     );
-    assert_remote_damaged_in_both_readers(
+    assert_sync_error_in_both_readers(
         &sandbox,
         &existing,
         "wrong-type-commit-dir",
+        "REMOTE_DAMAGED",
         &format!("references commit object {tip} as a tree"),
     );
 
@@ -437,28 +391,19 @@ fn peelable_wrong_kind_objects_report_remote_damaged_in_both_readers() {
     let tag_body = format!(
         "object {blob}\ntype blob\ntag blob-tag\ntagger bead <bead@localhost> 0 +0000\n\npeelable\n"
     );
-    let tag = sandbox.origin_plumbing(
-        &["hash-object", "-t", "tag", "--literally", "-w", "--stdin"],
-        Some(tag_body.as_bytes()),
+    let tag = plant_segment_tag(
+        &sandbox,
+        &existing,
+        &dir_commit,
+        b"0000ab02",
+        &tag_body,
+        Some(&blob),
     );
-    let machine_tree = sandbox.literal_tree(&raw_tree_entry("100644", b"000001.jsonl", &tag));
-    let tag_events = sandbox.literal_tree(&raw_tree_entry("40000", b"0000ab02", &machine_tree));
-    let tag_commit =
-        publish_events_tree_on(&sandbox, "refs/beads/journal", &dir_commit, &tag_events);
-    let tag_root = sandbox.origin_plumbing(&["rev-parse", &format!("{tag_commit}^{{tree}}")], None);
-    let tag_oids = [
-        blob.as_str(),
-        &tag,
-        &machine_tree,
-        &tag_events,
-        &tag_root,
-        &tag_commit,
-    ];
-    seed_sync_repo_objects(&sandbox, &existing, &tag_oids, &tag_commit);
-    assert_remote_damaged_in_both_readers(
+    assert_sync_error_in_both_readers(
         &sandbox,
         &existing,
         "wrong-type-tag-blob",
+        "REMOTE_DAMAGED",
         &format!("references tag object {tag} as a blob"),
     );
 }

@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use beadroll_test_support::{Json, Machine, code};
 
 use super::fixture::{
-    PLANTED_ATTEMPT_ID, assert_clean_sync, error_message, folder_names, issue_titles,
+    PLANTED_ATTEMPT_ID, assert_clean_sync, error_message, first_issue, folder_names, issue_titles,
     plant_named_machine_folder, planted_blobs_for, planted_lines_for, planted_machine_tree, set_up,
 };
 
@@ -309,10 +309,7 @@ fn misplaced_events_in_unnumbered_segment_are_surfaced_and_recoverable() {
 fn claim_preflights_confirmed_destination_before_publishing() {
     let sandbox = crate::sandbox();
     let a = set_up(&sandbox);
-    let key = a.bead(["list", "--all"]).unwrap()["issues"][0]["id"]
-        .as_str()
-        .expect("an issue key")
-        .to_owned();
+    let key = first_issue(&a);
     let b = Machine::new(&sandbox, "claim-b");
     std::fs::create_dir_all(b.home()).unwrap();
     std::fs::write(
@@ -350,10 +347,7 @@ fn misplaced_attempt_filename_is_surfaced_and_recoverable() {
     let a = set_up(&sandbox);
     let b = Machine::new(&sandbox, "claim-recover-b");
     b.bead(["sync"]);
-    let key = a.bead(["list", "--all"]).unwrap()["issues"][0]["id"]
-        .as_str()
-        .expect("an issue key")
-        .to_owned();
+    let key = first_issue(&a);
     let claimed = a
         .cmd(["claim", &key, "--offline", "--json"])
         .env("BEAD_FAILPOINTS", "clock@always=at(1850000000000000000)")

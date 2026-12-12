@@ -1,11 +1,10 @@
 use std::collections::BTreeSet;
 
-use beadroll_test_support::{Json, Machine, code};
+use beadroll_test_support::Machine;
 
 use super::fixture::{
-    Reader, assert_fallback_ran, assert_remote_damaged_in_both_readers, error_message,
-    issue_titles, planted_blobs_for, planted_machine_tree, publish_events_tree_on, raw_tree_entry,
-    raw_tree_entry_literal, refuse_kept_reader, seed_sync_repo_objects, set_up,
+    assert_sync_error_in_both_readers, issue_titles, plant_segment_tag, planted_blobs_for,
+    planted_machine_tree, publish_events_tree_on, raw_tree_entry, raw_tree_entry_literal, set_up,
 };
 
 #[test]
@@ -337,24 +336,12 @@ fn non_peelable_tag_as_journal_blob_reports_remote_damaged_in_both_readers() {
     let tag_body = format!(
         "object {tip}\ntype commit\ntag commit-tag\ntagger bead <bead@localhost> 0 +0000\n\nnot a blob\n"
     );
-    let tag = sandbox.origin_plumbing(
-        &["hash-object", "-t", "tag", "--literally", "-w", "--stdin"],
-        Some(tag_body.as_bytes()),
-    );
-    let machine_tree = sandbox.literal_tree(&raw_tree_entry("100644", b"000001.jsonl", &tag));
-    let tag_events = sandbox.literal_tree(&raw_tree_entry("40000", b"0000ab03", &machine_tree));
-    let tag_commit = publish_events_tree_on(&sandbox, "refs/beads/journal", &tip, &tag_events);
-    let tag_root = sandbox.origin_plumbing(&["rev-parse", &format!("{tag_commit}^{{tree}}")], None);
-    seed_sync_repo_objects(
-        &sandbox,
-        &existing,
-        &[&tag, &machine_tree, &tag_events, &tag_root, &tag_commit],
-        &tag_commit,
-    );
-    assert_remote_damaged_in_both_readers(
+    let tag = plant_segment_tag(&sandbox, &existing, &tip, b"0000ab03", &tag_body, None);
+    assert_sync_error_in_both_readers(
         &sandbox,
         &existing,
         "wrong-type-tag-commit-blob",
+        "REMOTE_DAMAGED",
         &format!("references tag object {tag} as a blob"),
     );
 }
@@ -386,35 +373,12 @@ fn oversized_commit_and_tag_tips_fail_as_git_error_in_both_readers() {
             None,
         );
         current = target.to_owned();
-        for reader in [Reader::Kept, Reader::Fallback] {
-            let suffix = match reader {
-                Reader::Kept => "kept",
-                Reader::Fallback => "fallback",
-            };
-            let log = sandbox.root().join(format!("{label}-{suffix}.log"));
-            let shim = (matches!(reader, Reader::Fallback))
-                .then(|| refuse_kept_reader(&sandbox, &format!("{label}-{suffix}"), &log));
-            let mut cmd = existing.cmd(["sync", "--json"]);
-            if let Some(path) = &shim {
-                cmd = cmd.env("PATH", path);
-            }
-            let run = cmd.run();
-            assert_eq!(code(&run), "GIT_ERROR", "{label}-{suffix}: {}", run.stderr);
-            let message = error_message(&run);
-            assert!(
-                message.contains("exceeds the maximum tree listing size"),
-                "{label}-{suffix}: {message}"
-            );
-            let info = existing.bead(["info"]).expect("info");
-            let damaged = info.get("damaged_sync_repos").and_then(Json::as_array);
-            assert_eq!(
-                damaged.map_or(0, <[Json]>::len),
-                0,
-                "{label}-{suffix}: {info:?}"
-            );
-            if matches!(reader, Reader::Fallback) {
-                assert_fallback_ran(&log, label);
-            }
-        }
+        assert_sync_error_in_both_readers(
+            &sandbox,
+            &existing,
+            label,
+            "GIT_ERROR",
+            "exceeds the maximum tree listing size",
+        );
     }
 }

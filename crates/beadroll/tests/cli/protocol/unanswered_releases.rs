@@ -5,7 +5,7 @@ use beadroll_test_support::{
     Gate, Machine, Run, Sandbox, beside, executable, git, shell_quoted, within,
 };
 
-use crate::fixtures::{pending_attempts as pending, published_issue};
+use crate::fixtures::{crash_after_push, pending_attempts as pending, published_issue};
 
 struct ClaimedTarget {
     a: Machine,
@@ -54,6 +54,14 @@ fn release(a: &Machine, key: &str, between: &Gate) -> Run {
     release.env("BEAD_FAILPOINTS", &failpoints).run()
 }
 
+#[track_caller]
+fn assert_released(a: &Machine, b: &Machine, key: &str) {
+    b.bead(["sync"]);
+    assert!(a.show(key).get("claim").is_none());
+    assert!(b.show(key).get("claim").is_none());
+    assert_eq!(pending(a), Vec::<PathBuf>::new());
+}
+
 #[test]
 fn timed_out_accepted_release_returns_success() {
     let sandbox = crate::sandbox();
@@ -86,10 +94,7 @@ fn timed_out_accepted_release_returns_success() {
         result.stderr
     );
     assert_eq!(remote_kinds(&sandbox)[before.len()..], ["claim"]);
-    b.bead(["sync"]);
-    assert!(a.show(&key).get("claim").is_none());
-    assert!(b.show(&key).get("claim").is_none());
-    assert_eq!(pending(&a), Vec::<PathBuf>::new());
+    assert_released(&a, &b, &key);
 }
 
 #[test]
@@ -112,10 +117,7 @@ fn timed_out_release_fenced_by_its_own_next_round_is_built_again() {
     );
     assert_eq!(result.returncode(), 0, "{}", result.stderr);
     assert_eq!(remote_kinds(&sandbox)[before.len()..], ["fence", "claim"]);
-    b.bead(["sync"]);
-    assert!(a.show(&key).get("claim").is_none());
-    assert!(b.show(&key).get("claim").is_none());
-    assert_eq!(pending(&a), Vec::<PathBuf>::new());
+    assert_released(&a, &b, &key);
 }
 
 #[test]
@@ -123,16 +125,9 @@ fn crash_after_accepted_release_can_be_retried_idempotently() {
     let sandbox = crate::sandbox();
     let ClaimedTarget { a, b, key } = claimed_target(&sandbox, "crash", Machine::new);
 
-    let crashed = a
-        .cmd(["release", &key, "--json"])
-        .env("BEAD_TEST_CRASH_AFTER_PUSH", "1")
-        .run();
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
+    crash_after_push(&a, &["release", &key, "--json"]);
     let retry = a.run(["release", &key, "--json"]);
-    b.bead(["sync"]);
-    assert!(a.show(&key).get("claim").is_none());
-    assert!(b.show(&key).get("claim").is_none());
-    assert_eq!(pending(&a), Vec::<PathBuf>::new());
+    assert_released(&a, &b, &key);
     assert_eq!(
         retry.returncode(),
         0,

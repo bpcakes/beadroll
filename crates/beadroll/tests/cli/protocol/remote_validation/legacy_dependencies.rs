@@ -1,7 +1,7 @@
-use beadroll_test_support::{Machine, Sandbox, code, json, json_line, parse_json};
+use beadroll_test_support::{Machine, Run, Sandbox, code, json, json_line, parse_json};
 
 use super::fixture::{
-    PLANTED_ATTEMPT_ID, error_message, plant_named_machine_folder, planted_blobs_for,
+    PLANTED_ATTEMPT_ID, error_message, first_issue, plant_named_machine_folder, planted_blobs_for,
     planted_machine_tree, publish_events_tree_on, raw_tree_entry, set_up,
 };
 
@@ -56,87 +56,93 @@ fn plant_dependent_legacy_history(
     publish_events_tree_on(sandbox, "refs/beads/journal", &tip, &events_tree)
 }
 
+const LEGACY_SEGMENT: &str = "events/legacy-box/000001.jsonl";
+
+fn legacy_tree(sandbox: &Sandbox) -> String {
+    let (segment, attempt) = planted_blobs_for(sandbox, "legacy-box", "ex-legacy", "legacy-only");
+    planted_machine_tree(sandbox, &segment, &attempt)
+}
+
+struct RequiredSegment {
+    key: String,
+    tree: String,
+    tip: String,
+}
+
+fn required_segment(sandbox: &Sandbox, machine: &Machine) -> RequiredSegment {
+    let key = first_issue(machine);
+    let tree = legacy_tree(sandbox);
+    let tip = plant_dependent_legacy_history(
+        sandbox,
+        "legacy-box",
+        &tree,
+        LEGACY_EVENT_ID,
+        DependentMode::Regular,
+    );
+    RequiredSegment { key, tree, tip }
+}
+
+#[track_caller]
+fn assert_required(sandbox: &Sandbox, run: &Run, tip: &str, path: &str, event: &str) {
+    assert_eq!(code(run), "REMOTE_DAMAGED", "{}", run.stderr);
+    let message = error_message(run);
+    assert!(message.contains(path), "{message}");
+    assert!(message.contains(event), "{message}");
+    assert_eq!(sandbox.journal_tip(), tip);
+}
+
+fn create_unpublished(machine: &Machine, title: &str) {
+    let created = machine.run(["create", title, "--json"]);
+    created.assert_ok();
+    let body = parse_json(&created.stdout).expect("create JSON");
+    assert!(
+        body["unpublished"].as_i64().is_some_and(|n| n > 0),
+        "{body:?}"
+    );
+}
+
 #[test]
 fn publishing_edit_and_claim_refuse_to_drop_required_legacy_segment() {
     let sandbox = crate::sandbox();
     let a = set_up(&sandbox);
-    let existing_key = a.bead(["list", "--all"]).unwrap()["issues"][0]["id"]
-        .as_str()
-        .expect("an existing issue key")
-        .to_owned();
-    let (legacy_segment, legacy_attempt) =
-        planted_blobs_for(&sandbox, "legacy-box", "ex-legacy", "legacy-only");
-    let legacy_tree = planted_machine_tree(&sandbox, &legacy_segment, &legacy_attempt);
-    let planted_tip = plant_dependent_legacy_history(
-        &sandbox,
-        "legacy-box",
-        &legacy_tree,
-        LEGACY_EVENT_ID,
-        DependentMode::Regular,
-    );
+    let required = required_segment(&sandbox, &a);
 
     let b = Machine::new(&sandbox, "upgraded-b");
     let synced = b.bead(["sync"]).unwrap();
     assert_eq!(synced["waiting_events"].as_i64(), Some(1), "{synced:?}");
     assert!(!b.store().join("events").join("legacy-box").exists());
-    assert_eq!(sandbox.journal_tip(), planted_tip);
+    assert_eq!(sandbox.journal_tip(), required.tip);
 
-    let claimed = b.run(["claim", &existing_key, "--json"]);
-    assert_eq!(code(&claimed), "REMOTE_DAMAGED", "{}", claimed.stderr);
-    let claim_msg = error_message(&claimed);
-    assert!(
-        claim_msg.contains("events/legacy-box/000001.jsonl"),
-        "{claim_msg}"
+    let claimed = b.run(["claim", &required.key, "--json"]);
+    assert_required(
+        &sandbox,
+        &claimed,
+        &required.tip,
+        LEGACY_SEGMENT,
+        LEGACY_EVENT_ID,
     );
-    assert!(claim_msg.contains(LEGACY_EVENT_ID), "{claim_msg}");
-    assert_eq!(sandbox.journal_tip(), planted_tip);
     let pending_left = std::fs::read_dir(b.store().join("pending"))
         .map(|entries| entries.count())
         .unwrap_or(0);
     assert_eq!(pending_left, 0, "refused claim must drop unpushed pending");
 
-    let a_created = a.run(["create", "after-legacy-dep", "--json"]);
-    assert_eq!(a_created.returncode(), 0, "{}", a_created.stderr);
-    let created_json = parse_json(&a_created.stdout).expect("create JSON");
-    assert!(
-        created_json["unpublished"].as_i64().is_some_and(|n| n > 0),
-        "{created_json:?}"
-    );
-    assert_eq!(sandbox.journal_tip(), planted_tip);
+    create_unpublished(&a, "after-legacy-dep");
+    assert_eq!(sandbox.journal_tip(), required.tip);
     let sync_failed = a.run(["sync", "--json"]);
-    assert_eq!(
-        code(&sync_failed),
-        "REMOTE_DAMAGED",
-        "{}",
-        sync_failed.stderr
+    assert_required(
+        &sandbox,
+        &sync_failed,
+        &required.tip,
+        LEGACY_SEGMENT,
+        LEGACY_EVENT_ID,
     );
-    let sync_msg = error_message(&sync_failed);
-    assert!(
-        sync_msg.contains("events/legacy-box/000001.jsonl"),
-        "{sync_msg}"
-    );
-    assert!(sync_msg.contains(LEGACY_EVENT_ID), "{sync_msg}");
-    assert_eq!(sandbox.journal_tip(), planted_tip);
 }
 
 #[test]
 fn fencing_and_tree_repair_refuse_to_drop_required_legacy_segment() {
     let sandbox = crate::sandbox();
     let a = set_up(&sandbox);
-    let existing_key = a.bead(["list", "--all"]).unwrap()["issues"][0]["id"]
-        .as_str()
-        .expect("an existing issue key")
-        .to_owned();
-    let (legacy_segment, legacy_attempt) =
-        planted_blobs_for(&sandbox, "legacy-box", "ex-legacy", "legacy-only");
-    let legacy_tree = planted_machine_tree(&sandbox, &legacy_segment, &legacy_attempt);
-    let planted_tip = plant_dependent_legacy_history(
-        &sandbox,
-        "legacy-box",
-        &legacy_tree,
-        LEGACY_EVENT_ID,
-        DependentMode::Regular,
-    );
+    let required = required_segment(&sandbox, &a);
 
     let c = Machine::new(&sandbox, "fence-c");
     std::fs::create_dir_all(c.home()).unwrap();
@@ -157,7 +163,7 @@ fn fencing_and_tree_repair_refuse_to_drop_required_legacy_segment() {
         "deps": [],
         "actor": {"agent": "test"},
         "op": "claim",
-        "issue": existing_key,
+        "issue": (required.key),
         "data": {"mode": "online"},
     });
     std::fs::write(
@@ -167,12 +173,12 @@ fn fencing_and_tree_repair_refuse_to_drop_required_legacy_segment() {
     .unwrap();
     let fenced = c.run(["sync", "--json"]);
     assert_eq!(code(&fenced), "REMOTE_DAMAGED", "{}", fenced.stderr);
-    assert_eq!(sandbox.journal_tip(), planted_tip);
+    assert_eq!(sandbox.journal_tip(), required.tip);
 
     let non_canonical_tip = plant_dependent_legacy_history(
         &sandbox,
         "legacy-box",
-        &legacy_tree,
+        &required.tree,
         LEGACY_EVENT_ID,
         DependentMode::Executable,
     );
@@ -210,9 +216,7 @@ fn fencing_and_tree_repair_refuse_to_drop_required_legacy_segment() {
 fn publishing_refuses_to_drop_legacy_attempt_required_by_canonical_deps() {
     let sandbox = crate::sandbox();
     let a = set_up(&sandbox);
-    let (legacy_segment, legacy_attempt) =
-        planted_blobs_for(&sandbox, "legacy-box", "ex-legacy", "legacy-only");
-    let legacy_tree = planted_machine_tree(&sandbox, &legacy_segment, &legacy_attempt);
+    let legacy_tree = legacy_tree(&sandbox);
     let planted_tip = plant_dependent_legacy_history(
         &sandbox,
         "legacy-box",
@@ -226,24 +230,15 @@ fn publishing_refuses_to_drop_legacy_attempt_required_by_canonical_deps() {
     assert_eq!(synced["waiting_events"].as_i64(), Some(1), "{synced:?}");
     assert_eq!(sandbox.journal_tip(), planted_tip);
 
-    let created = a.run(["create", "after-legacy-attempt-dep", "--json"]);
-    assert_eq!(created.returncode(), 0, "{}", created.stderr);
-    let created_json = parse_json(&created.stdout).expect("create JSON");
-    assert!(
-        created_json["unpublished"].as_i64().is_some_and(|n| n > 0),
-        "{created_json:?}"
-    );
+    create_unpublished(&a, "after-legacy-attempt-dep");
     let failed = a.run(["sync", "--json"]);
-    assert_eq!(code(&failed), "REMOTE_DAMAGED", "{}", failed.stderr);
-    let message = error_message(&failed);
-    assert!(
-        message.contains(&format!(
-            "events/legacy-box/claims/{PLANTED_ATTEMPT_ID}.json"
-        )),
-        "{message}"
+    assert_required(
+        &sandbox,
+        &failed,
+        &planted_tip,
+        &format!("events/legacy-box/claims/{PLANTED_ATTEMPT_ID}.json"),
+        PLANTED_ATTEMPT_ID,
     );
-    assert!(message.contains(PLANTED_ATTEMPT_ID), "{message}");
-    assert_eq!(sandbox.journal_tip(), planted_tip);
 }
 
 #[test]
@@ -268,14 +263,13 @@ fn publishing_refuses_to_drop_readable_legacy_predecessors_regardless_of_entry_m
         let created = a.run(["create", "after-legacy-dep", "--json"]);
         assert_eq!(created.returncode(), 0, "{}", created.stderr);
         let failed = a.run(["sync", "--json"]);
-        assert_eq!(code(&failed), "REMOTE_DAMAGED", "{}", failed.stderr);
-        let message = error_message(&failed);
-        assert!(
-            message.contains("events/legacy-box/000001.jsonl"),
-            "{message}"
+        assert_required(
+            &sandbox,
+            &failed,
+            &planted_tip,
+            LEGACY_SEGMENT,
+            LEGACY_EVENT_ID,
         );
-        assert!(message.contains(LEGACY_EVENT_ID), "{message}");
-        assert_eq!(sandbox.journal_tip(), planted_tip);
     }
 }
 
@@ -284,9 +278,7 @@ fn publishing_refuses_to_drop_legacy_predecessor_of_unrecognized_canonical_attem
     let sandbox = crate::sandbox();
     let a = set_up(&sandbox);
     let tip = sandbox.journal_tip();
-    let (legacy_segment, legacy_attempt) =
-        planted_blobs_for(&sandbox, "legacy-box", "ex-legacy", "legacy-only");
-    let legacy_tree = planted_machine_tree(&sandbox, &legacy_segment, &legacy_attempt);
+    let legacy_tree = legacy_tree(&sandbox);
 
     let future_attempt_id = "019a5555-5555-7000-8000-000000000042";
     let future_attempt = json!({
@@ -314,14 +306,13 @@ fn publishing_refuses_to_drop_legacy_predecessor_of_unrecognized_canonical_attem
     let created = a.run(["create", "after-future-attempt-dep", "--json"]);
     assert_eq!(created.returncode(), 0, "{}", created.stderr);
     let failed = a.run(["sync", "--json"]);
-    assert_eq!(code(&failed), "REMOTE_DAMAGED", "{}", failed.stderr);
-    let message = error_message(&failed);
-    assert!(
-        message.contains("events/legacy-box/000001.jsonl"),
-        "{message}"
+    assert_required(
+        &sandbox,
+        &failed,
+        &planted_tip,
+        LEGACY_SEGMENT,
+        LEGACY_EVENT_ID,
     );
-    assert!(message.contains(LEGACY_EVENT_ID), "{message}");
-    assert_eq!(sandbox.journal_tip(), planted_tip);
 }
 
 #[test]
@@ -342,14 +333,13 @@ fn publishing_refuses_to_drop_noncanonical_filename_legacy_predecessors() {
     let created = a.run(["create", "after-unnumbered-legacy", "--json"]);
     assert_eq!(created.returncode(), 0, "{}", created.stderr);
     let failed = a.run(["sync", "--json"]);
-    assert_eq!(code(&failed), "REMOTE_DAMAGED", "{}", failed.stderr);
-    let message = error_message(&failed);
-    assert!(
-        message.contains("events/legacy-box/extra.jsonl"),
-        "{message}"
+    assert_required(
+        &sandbox,
+        &failed,
+        &planted_tip,
+        "events/legacy-box/extra.jsonl",
+        LEGACY_EVENT_ID,
     );
-    assert!(message.contains(LEGACY_EVENT_ID), "{message}");
-    assert_eq!(sandbox.journal_tip(), planted_tip);
 
     // A noncanonical claim filename inside a canonical replica folder is also protected when
     // canonical history depends on an event it defines.
@@ -367,14 +357,13 @@ fn publishing_refuses_to_drop_noncanonical_filename_legacy_predecessors() {
         DependentMode::Regular,
     );
     let failed = a.run(["sync", "--json"]);
-    assert_eq!(code(&failed), "REMOTE_DAMAGED", "{}", failed.stderr);
-    let message = error_message(&failed);
-    assert!(
-        message.contains("events/0000dd04/claims/LEGACY.json"),
-        "{message}"
+    assert_required(
+        &sandbox,
+        &failed,
+        &second_tip,
+        "events/0000dd04/claims/LEGACY.json",
+        PLANTED_ATTEMPT_ID,
     );
-    assert!(message.contains(PLANTED_ATTEMPT_ID), "{message}");
-    assert_eq!(sandbox.journal_tip(), second_tip);
 }
 
 #[test]
