@@ -1,8 +1,22 @@
 mod attempts;
 mod rotation;
 
-use beadroll_store::{Configuration, Workspace};
+use beadroll_core::code::Code;
+use beadroll_store::{Configuration, Error, Workspace};
 use std::path::Path;
+
+#[track_caller]
+fn io_failure<T: std::fmt::Debug>(result: Result<T, Error>) -> String {
+    let error = result.expect_err("the operation must fail");
+    assert_eq!(error.code(), Code::Io, "{error}");
+    error.to_string()
+}
+
+#[track_caller]
+fn refuses_symlink(result: Result<(), Error>) {
+    let message = io_failure(result);
+    assert!(message.contains("not symbolic links"), "{message}");
+}
 
 fn workspace(home: &Path, name: &str, vars: &[(&str, &str)]) -> Workspace {
     Workspace::new(
