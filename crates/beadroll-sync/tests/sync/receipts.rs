@@ -4,7 +4,7 @@ use beadroll_core::code::Code;
 use beadroll_core::json::{Object, Value};
 use beadroll_core::op::OpName;
 use beadroll_store::{Endpoint, glob_ending, pending_files};
-use beadroll_sync::{Coordinated, Mode, NetworkMode, coordinated_until_answered, synchronise};
+use beadroll_sync::{Coordinated, Mode, coordinated_until_answered, synchronise};
 use beadroll_test_support::{Machine, Sandbox, skipped_as_root};
 
 use crate::support::{
@@ -63,20 +63,13 @@ fn a_coordinated_sequential_only_write_marks_the_workspace_unpublished() {
     let key = a.create("x");
     let ws = workspace(&a, sandbox.origin(), &[]);
     let actor = actor(&a);
-    let mode = coordinated(
-        &ws,
-        &actor,
-        NetworkMode::Online,
-        None,
-        "seq-only",
-        |tx, mode| -> Result<Mode, beadroll_sync::Error> {
-            let uid = tx.state()?.resolve(&key).expect("issue").uid();
-            let mut data = Object::new();
-            data.insert("text".into(), Value::from("local note"));
-            tx.emit(OpName::Comment, Some(uid), data, None)?;
-            Ok(mode)
-        },
-    )
+    let mode = coordinated(&ws, &actor, "seq-only", |tx, mode| {
+        let uid = tx.state()?.resolve(&key).expect("issue").uid();
+        let mut data = Object::new();
+        data.insert("text".into(), Value::from("local note"));
+        tx.emit(OpName::Comment, Some(uid), data, None)?;
+        Ok(mode)
+    })
     .expect("sequential-only coordinated write");
     assert_eq!(mode, Mode::Online);
     assert!(

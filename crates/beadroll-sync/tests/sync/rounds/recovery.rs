@@ -1,28 +1,30 @@
 use beadroll_core::code::Code;
 use beadroll_store::{Actor, Workspace, glob_ending, pending_files};
-use beadroll_sync::{Error, Mode, NetworkMode};
-use beadroll_test_support::skipped_as_root;
+use beadroll_sync::{Error, Mode};
+use beadroll_test_support::{Machine, Sandbox, skipped_as_root};
 
 use super::set_title_and_claim;
 use crate::support::{
     ConfirmedClaim, Gate, RestoreMode, actor, assert_claim_retry, assert_confirmed_only,
-    assert_no_transaction, assert_published, assert_unconfirmed, block_retirement, claim_command,
-    command_signature, coordinated, fail_cleanup, lost_acknowledgement, retry_without_transaction,
-    sandbox, shared_issue, stopped_after_confirmation, text, write_older_receipt,
+    assert_no_transaction, assert_published, assert_retry, assert_unconfirmed, block_retirement,
+    claim_command, command_signature, coordinated, fail_cleanup, lost_acknowledgement,
+    retry_without_transaction, sandbox, shared_issue, stopped_after_confirmation, text,
+    write_older_receipt,
 };
 
-fn recognize_mixed_write(retry: &Workspace, actor: &Actor, signature: &str) {
-    let mode = coordinated(
-        retry,
-        actor,
-        NetworkMode::Online,
-        None,
-        signature,
-        |_, _| -> Result<Mode, Error> { panic!("retry must recognise accepted receipt") },
-    )
-    .expect("retry recognises accepted receipt");
-    assert_eq!(mode, Mode::Online);
-    assert_no_transaction(retry);
+fn retry_mixed_write(sandbox: &Sandbox, machine: &Machine, actor: &Actor, signature: &str) {
+    assert_retry(sandbox, machine, |retry| {
+        coordinated(retry, actor, signature, |_, _| {
+            panic!("retry must recognise accepted receipt")
+        })
+    });
+}
+
+fn assert_mixed_write(peer: &Machine, key: &str) {
+    peer.bead(["sync"]);
+    let shown = peer.show(key);
+    assert_eq!(text(&shown["title"]), "after");
+    assert!(shown.get("claim").is_some());
 }
 
 fn mixed_set_and_claim(
@@ -31,18 +33,11 @@ fn mixed_set_and_claim(
     signature: &str,
     key: &str,
 ) -> Result<Mode, Error> {
-    coordinated(
-        ws,
-        actor,
-        NetworkMode::Online,
-        None,
-        signature,
-        |tx, mode| -> Result<Mode, Error> {
-            let (st, mut emitter) = tx.lend()?;
-            let uid = st.resolve(key).expect("issue").uid();
-            set_title_and_claim(&mut emitter, uid, mode)
-        },
-    )
+    coordinated(ws, actor, signature, |tx, mode| {
+        let (st, mut emitter) = tx.lend()?;
+        let uid = st.resolve(key).expect("issue").uid();
+        set_title_and_claim(&mut emitter, uid, mode)
+    })
 }
 
 #[test]
@@ -65,14 +60,8 @@ fn a_recovered_mixed_write_clears_unpublished_before_receipt_cleanup_fails() {
     std::fs::remove_dir(&older).unwrap();
     assert_eq!(glob_ending(&pending, ".command").len(), 1);
 
-    let retry = retry_without_transaction(&sandbox, &a);
-    recognize_mixed_write(&retry, &actor, &signature);
-    assert!(retry.committed());
-    assert!(!retry.wrote());
-    assert!(glob_ending(&pending, ".command").is_empty());
-    b.bead(["sync"]);
-    assert_eq!(text(&b.show(&key)["title"]), "after");
-    assert!(b.show(&key).get("claim").is_some());
+    retry_mixed_write(&sandbox, &a, &actor, &signature);
+    assert_mixed_write(&b, &key);
 }
 
 #[test]
@@ -131,13 +120,8 @@ fn a_recovered_mixed_write_clears_unpublished_when_pending_is_read_only() {
     assert_published(&ws, &a);
     assert_eq!(pending_files(&ws).unwrap().len(), 1);
 
-    let retry = retry_without_transaction(&sandbox, &a);
-    recognize_mixed_write(&retry, &actor, &signature);
-    assert!(pending_files(&retry).unwrap().is_empty());
-    assert!(glob_ending(&pending, ".command").is_empty());
-    b.bead(["sync"]);
-    assert_eq!(text(&b.show(&key)["title"]), "after");
-    assert!(b.show(&key).get("claim").is_some());
+    retry_mixed_write(&sandbox, &a, &actor, &signature);
+    assert_mixed_write(&b, &key);
 }
 
 #[test]
