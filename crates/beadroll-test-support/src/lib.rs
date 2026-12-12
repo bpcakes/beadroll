@@ -36,8 +36,8 @@ pub use machine::{
 pub use output::{head, tail, uncoloured};
 pub use pool::pool_map;
 pub use sandbox::{
-    Sandbox, SandboxInvocation, UNDER_TEST, built_bead, git, git_command, loose_object,
-    plumbing_in, replace_loose_object, unpack_objects,
+    GIT_IDENTITY, Sandbox, SandboxInvocation, UNDER_TEST, built_bead, git, git_command,
+    loose_object, plumbing_in, replace_loose_object, unpack_objects,
 };
 pub use shell::{git_on_path, shell_quoted, ulimit_block};
 pub use spawned::{Drained, ProcessGroup, Spawned, drain};

@@ -1,9 +1,12 @@
 use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::Path;
-use std::process::Stdio;
+use std::process::Command;
+use std::time::Duration;
 
-use beadroll_test_support::{Machine, Sandbox, git, git_command, path_text};
+use beadroll_test_support::{
+    GIT_IDENTITY, Machine, ProcessGroup, Sandbox, Spawned, git, git_command, path_text,
+};
 
 pub(crate) fn scratch_git_config(sandbox: &Sandbox, text: &str) -> BTreeMap<OsString, OsString> {
     let path = sandbox.root().join("global.gitconfig");
@@ -14,29 +17,41 @@ pub(crate) fn scratch_git_config(sandbox: &Sandbox, text: &str) -> BTreeMap<OsSt
     ])
 }
 
-pub(crate) fn git_with_env(
-    args: &[&str],
+fn run_git<S: AsRef<OsStr>>(
+    mut command: Command,
+    args: &[S],
     cwd: Option<&Path>,
     env: &BTreeMap<OsString, OsString>,
 ) -> String {
-    let mut command = git_command();
-    command
-        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
-        .args(args)
-        .envs(env)
-        .stdin(Stdio::null());
+    command.args(GIT_IDENTITY).args(args).envs(env);
     if let Some(dir) = cwd {
         command.current_dir(dir);
     }
-    let output = command.output().expect("git starts");
+    let run = Spawned::start(command, ProcessGroup::Inherited).communicate(Duration::from_secs(30));
     assert!(
-        output.status.success(),
+        run.status.success(),
         "git {}: {}",
-        args.join(" "),
-        String::from_utf8_lossy(&output.stderr)
+        args.iter()
+            .map(|arg| arg.as_ref().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(" "),
+        run.stderr
     );
-    let stdout = String::from_utf8(output.stdout).expect("git's output is UTF-8");
-    stdout.trim().to_owned()
+    run.stdout.trim().to_owned()
+}
+
+fn git_with_env(args: &[&str], cwd: Option<&Path>, env: &BTreeMap<OsString, OsString>) -> String {
+    run_git(git_command(), args, cwd, env)
+}
+
+fn git_with_exact_env<S: AsRef<OsStr>>(
+    args: &[S],
+    cwd: Option<&Path>,
+    env: &BTreeMap<OsString, OsString>,
+) -> String {
+    let mut command = Command::new("git");
+    command.env_clear();
+    run_git(command, args, cwd, env)
 }
 
 pub(crate) fn reclone(machine: &Machine, origin: &Path) {

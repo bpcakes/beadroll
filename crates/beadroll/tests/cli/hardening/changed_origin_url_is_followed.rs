@@ -3,12 +3,7 @@ use beadroll_test_support::{Machine, code, git, path_text};
 
 fn track(machine: &Machine) {
     machine.bead(["init", "--prefix", "fz", "--tracked"]);
-    let checkout = machine.checkout();
-    git(["add", ".beadroll.json"], Some(checkout));
-    let identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
-    let commit = ["commit", "-q", "-m", "track bead"];
-    git(identity.into_iter().chain(commit), Some(checkout));
-    git(["push", "-q", "origin", "HEAD:main"], Some(checkout));
+    crate::fixtures::commit_tracked_file(machine, "track bead");
 }
 
 #[test]

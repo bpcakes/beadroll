@@ -1,5 +1,4 @@
-use std::path::Path;
-
+use crate::fixtures::commit_tracked_file;
 use beadroll_test_support::{Json, Machine, Sandbox, git, parse_json, path_text};
 
 fn workspace(info: Option<Json>) -> Json {
@@ -15,20 +14,12 @@ fn set_up(sandbox: &Sandbox) -> Machine {
     a
 }
 
-fn commit_and_push(checkout: &Path) {
-    git(["add", ".beadroll.json"], Some(checkout));
-    let identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
-    let commit = ["commit", "-q", "-m", "track bead"];
-    git(identity.into_iter().chain(commit), Some(checkout));
-    git(["push", "-q", "origin", "HEAD:main"], Some(checkout));
-}
-
 #[test]
 fn worktree_on_an_older_branch_uses_the_repositorys_tracker() {
     let sandbox = crate::sandbox();
     let a = set_up(&sandbox);
     a.bead(["init", "--tracked"]);
-    commit_and_push(a.checkout());
+    commit_tracked_file(&a, "track bead");
     let issue = a.create("fix the release build");
     a.bead(["sync"]);
     let tracked = workspace(a.bead(["info"]));
@@ -78,7 +69,7 @@ fn older_branch_checkout_keeps_the_tracked_coordination_remote() {
         "--remote",
         path_text(&coordination),
     ]);
-    commit_and_push(a.checkout());
+    commit_tracked_file(&a, "track bead");
     let issue = a.create("shared issue");
     a.bead(["sync"]);
     let c = Machine::new(&sandbox, "c");

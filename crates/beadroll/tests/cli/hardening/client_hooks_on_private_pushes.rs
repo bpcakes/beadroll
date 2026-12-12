@@ -1,29 +1,9 @@
-use std::collections::BTreeMap;
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use beadroll_store::glob_ending;
-use beadroll_test_support::{Json, Machine, Sandbox, executable, git_command};
+use beadroll_test_support::{Machine, Sandbox, executable, git_command};
 
-fn git(args: &[&str], cwd: &Path, env: &BTreeMap<OsString, OsString>) -> String {
-    let output = Command::new("git")
-        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
-        .args(args)
-        .current_dir(cwd)
-        .env_clear()
-        .envs(env)
-        .output()
-        .expect("git starts");
-    assert!(
-        output.status.success(),
-        "git {}: {}",
-        args.join(" "),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let stdout = String::from_utf8(output.stdout).expect("git's output is UTF-8");
-    stdout.trim().to_owned()
-}
+use super::{git_with_exact_env, scratch_git_config};
 
 struct Hooks {
     sandbox: Sandbox,
@@ -37,11 +17,8 @@ impl Hooks {
         let sandbox = crate::sandbox();
         let log = sandbox.root().join("hook.log");
         let config = sandbox.root().join("global.gitconfig");
-        std::fs::write(&config, "").unwrap();
         let mut a = Machine::new(&sandbox, "a");
-        let global = config.as_os_str().to_owned();
-        a.extra.insert("GIT_CONFIG_GLOBAL".into(), global);
-        a.extra.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
+        a.extra.extend(scratch_git_config(&sandbox, ""));
         Hooks {
             sandbox,
             log,
@@ -97,9 +74,7 @@ impl Hooks {
 
     fn tracker(&self) -> String {
         self.a.bead(["init", "--prefix", "hk"]);
-        let created = self.a.bead(["create", "one"]).expect("the new issue");
-        let key = created.get("id").and_then(Json::as_str);
-        key.expect("the issue's id").to_owned()
+        self.a.create("one")
     }
 }
 
@@ -135,9 +110,9 @@ fn global_hook_written_for_code_pushes_does_not_block_claims() {
     h.configure(&format!("[core]\n\thooksPath = {hooks}\n"));
     let env = h.a.env(None, "codex");
     let commit = ["commit", "-q", "--allow-empty", "-m", "work"];
-    git(&commit, h.a.checkout(), &env);
+    git_with_exact_env(&commit, Some(h.a.checkout()), &env);
     let push = ["push", "-q", "origin", "HEAD:refs/heads/topic"];
-    git(&push, h.a.checkout(), &env);
+    git_with_exact_env(&push, Some(h.a.checkout()), &env);
     assert!(
         h.ran().contains("ran in"),
         "the hook did not run on the user's own push"

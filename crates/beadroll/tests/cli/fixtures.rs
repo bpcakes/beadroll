@@ -130,6 +130,12 @@ pub(crate) fn synced_pair() -> PublishedPair {
     PublishedPair::new(crate::sandbox(), ["a", "b"], "x")
 }
 
+pub(crate) fn commit_tracked_file(machine: &Machine, message: &str) {
+    machine.git(&["add", ".beadroll.json"]);
+    machine.git(&["commit", "-q", "-m", message]);
+    machine.git(&["push", "-q", "origin", "HEAD:main"]);
+}
+
 pub(crate) fn remote_kinds(sandbox: &Sandbox) -> Vec<String> {
     let subjects = sandbox.origin_git(["log", "--reverse", "--format=%s", "refs/beads/journal"]);
     subjects

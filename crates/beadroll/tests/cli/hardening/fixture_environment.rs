@@ -78,9 +78,8 @@ fn git_at_home(
     if let Some(global) = global {
         command.env("GIT_CONFIG_GLOBAL", global);
     }
-    let identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
     let output = command
-        .args(identity)
+        .args(beadroll_test_support::GIT_IDENTITY)
         .args(args)
         .current_dir(dir)
         .stdin(Stdio::null())

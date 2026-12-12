@@ -13,9 +13,13 @@ fn nested_repository(path: &Path) {
         ],
         None,
     );
-    let identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
     let commit = ["commit", "-q", "--allow-empty", "-m", "v"];
-    git(identity.into_iter().chain(commit), Some(path));
+    git(
+        beadroll_test_support::GIT_IDENTITY
+            .into_iter()
+            .chain(commit),
+        Some(path),
+    );
 }
 
 fn beads_refs(path: &Path) -> String {

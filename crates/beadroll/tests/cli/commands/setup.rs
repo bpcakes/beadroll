@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use beadroll_test_support::{Json, Machine, Sandbox, code, git, parse_json, path_text};
 
 use super::fixtures::{clone_mirror, event_count, mirror};
+use crate::fixtures::commit_tracked_file;
 
 mod adoption;
 mod chosen;
@@ -71,10 +72,10 @@ fn empty_origin(sandbox: &Sandbox) -> PathBuf {
 
 fn origin_with_push_rewrite(sandbox: &Sandbox, a: &Machine) -> (String, PathBuf) {
     let own = format!("file://{}", path_text(sandbox.origin()));
-    commit(a, &["remote", "set-url", "--push", "origin", &own]);
+    a.git(&["remote", "set-url", "--push", "origin", &own]);
     let pushed = sandbox.bare("push.git");
     let rewrite = format!("url.{}.pushInsteadOf", path_text(&pushed));
-    commit(a, &["config", &rewrite, &own]);
+    a.git(&["config", &rewrite, &own]);
     (own, pushed)
 }
 
@@ -85,22 +86,11 @@ fn set_origin(machine: &Machine, url: &Path) {
     );
 }
 
-fn commit(machine: &Machine, args: &[&str]) {
-    let identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
-    git(identity.iter().chain(args), Some(machine.checkout()));
-}
-
-fn commit_tracked_file(a: &Machine) {
-    commit(a, &["add", ".beadroll.json"]);
-    commit(a, &["commit", "-q", "-m", "tracker"]);
-    commit(a, &["push", "-q", "origin", "HEAD:main"]);
-}
-
 fn alias_both_ways(machine: &Machine, first: &Path, second: &Path) {
     let rewrite = format!("url.{}.insteadOf", path_text(first));
-    commit(machine, &["config", &rewrite, "alias"]);
-    commit(machine, &["remote", "add", "alias", path_text(second)]);
-    commit(machine, &["remote", "add", "tracker", "alias"]);
+    machine.git(&["config", &rewrite, "alias"]);
+    machine.git(&["remote", "add", "alias", path_text(second)]);
+    machine.git(&["remote", "add", "tracker", "alias"]);
 }
 
 #[test]
@@ -249,7 +239,7 @@ fn init_tracked_in_a_subdirectory_joins_the_tracker_its_path_leads_to() {
     let a = Machine::new(&sandbox, "a");
     json(&a, &["init", "--tracked", "--prefix", "ex"]);
     json(&a, &["create", "shared"]);
-    commit_tracked_file(&a);
+    commit_tracked_file(&a, "tracker");
     let b = Machine::new(&sandbox, "b");
     let below = b.checkout().join("src");
     std::fs::create_dir(&below).expect("a subdirectory");
@@ -337,7 +327,7 @@ fn an_adopted_tracker_does_not_remember_origin_by_its_push_url() {
     let b = Machine::new(&sandbox, "b");
     set_origin(&b, &moved);
     let own = format!("file://{}", path_text(&moved));
-    commit(&b, &["remote", "set-url", "--push", "origin", &own]);
+    b.git(&["remote", "set-url", "--push", "origin", &own]);
     json(&b, &["sync"]);
     assert_eq!(workspace(&b), workspace(&a));
     let meta = b.home().join(workspace(&b)).join("meta.json");

@@ -18,8 +18,7 @@ fn beads_file(machine: &Machine, text: &str) -> String {
 }
 
 fn commit<'a>(args: &[&'a str]) -> Vec<&'a str> {
-    let identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
-    let mut command = identity.to_vec();
+    let mut command = beadroll_test_support::GIT_IDENTITY.to_vec();
     command.push("commit");
     command.extend(args);
     command

@@ -127,10 +127,14 @@ fn a_name_that_is_not_a_known_commits_is_not_merged() {
         all,
     } = merged_side_branch(dir.path());
     let repo = dir.path().join("repo");
-    let identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
     for (tag, number) in [("on-main", all[1]), ("on-side", all[2])] {
         let tagged = ["tag", "-a", "-m", "tagged", tag, names[&number].as_str()];
-        git(identity.into_iter().chain(tagged), Some(&repo));
+        git(
+            beadroll_test_support::GIT_IDENTITY
+                .into_iter()
+                .chain(tagged),
+            Some(&repo),
+        );
     }
     let name_of = |tag: &str| git(["rev-parse", tag], Some(&repo)).trim().to_owned();
     let (on_main, on_side) = (name_of("on-main"), name_of("on-side"));

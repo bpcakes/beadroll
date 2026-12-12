@@ -4,8 +4,8 @@ use beadroll_core::json::{Format, write};
 use beadroll_test_support::{Json, Machine, Sandbox, code, executable, git, parse_json, path_text};
 
 use super::{
-    alias_both_ways, clone_mirror, commit, commit_tracked_file, json, origin_with_push_rewrite,
-    refs, set_origin, titles, tracked_file,
+    alias_both_ways, clone_mirror, commit_tracked_file, json, origin_with_push_rewrite, refs,
+    set_origin, titles, tracked_file,
 };
 
 pub(super) fn save_remote(store: &Path, remote: &str) {
@@ -38,7 +38,7 @@ fn init_tracked_given_origins_url_stores_its_name() {
     assert_eq!(synced["remote"].as_str(), Some(path_text(&resolved)));
     let b = Machine::new(&sandbox, "b");
     set_origin(&b, &moved);
-    commit(&a, &["push", "-q", "origin", "HEAD:main"]);
+    a.git(&["push", "-q", "origin", "HEAD:main"]);
     json(&b, &["sync"]);
     assert_eq!(titles(&b), ["after the move", "before the move"]);
 }
@@ -79,7 +79,7 @@ fn a_tracked_origin_publishes_the_tracker_where_a_move_left_it_behind() {
     );
     let id = tracked_file(&a)["workspace"].clone();
     json(&a, &["create", "before the move"]);
-    commit_tracked_file(&a);
+    commit_tracked_file(&a, "tracker");
     let moved = sandbox.root().join("moved.git");
     branches_only(&sandbox, &moved);
     assert!(
@@ -108,7 +108,7 @@ fn bead_remote_names_a_remote_of_the_checkout() {
         ["init", "-q", "--bare", "-b", "main", path_text(&mirror)],
         None,
     );
-    commit(&a, &["remote", "add", "mirror", path_text(&mirror)]);
+    a.git(&["remote", "add", "mirror", path_text(&mirror)]);
     a.extra.insert("BEAD_REMOTE".into(), "mirror".into());
     json(&a, &["init", "--prefix", "ex"]);
     json(&a, &["create", "through the mirror"]);
@@ -183,7 +183,7 @@ fn init_joining_keeps_a_named_remote_as_it_was_chosen() {
         &["init", "--tracked", "--prefix", "ex", "--remote", "origin"],
     );
     assert_eq!(tracked_file(&a)["remote"].as_str(), Some("origin"));
-    commit_tracked_file(&a);
+    commit_tracked_file(&a, "tracker");
     let key = json(&a, &["create", "shared"])["id"]
         .as_str()
         .expect("an id")
@@ -208,8 +208,8 @@ fn a_tracked_remote_saved_as_git_rewrote_it_is_still_the_same_remote() {
     let a = Machine::new(&sandbox, "a");
     let tracker = sandbox.bare("tracker.git");
     let rewrite = format!("url.{}/.insteadOf", path_text(sandbox.root()));
-    commit(&a, &["config", &rewrite, "company:"]);
-    commit(&a, &["remote", "add", "tracker", "company:tracker.git"]);
+    a.git(&["config", &rewrite, "company:"]);
+    a.git(&["remote", "add", "tracker", "company:tracker.git"]);
     let init = ["init", "--tracked", "--prefix", "ex", "--remote", "tracker"];
     let store = PathBuf::from(json(&a, &init)["path"].as_str().expect("a path"));
     save_remote(&store, path_text(&tracker));
@@ -223,7 +223,7 @@ fn a_tracked_remote_saved_as_git_rewrote_it_is_still_the_same_remote() {
         "tracker",
         path_text(&elsewhere),
     ];
-    commit(&a, &push_url);
+    a.git(&push_url);
     save_remote(&store, path_text(&tracker));
     assert_eq!(code(&a.run(["sync", "--json"])), "CONFIG");
 }
@@ -252,7 +252,7 @@ fn a_remote_url_that_names_another_remote_is_still_a_path() {
         ["init", "-q", "--bare", "-b", "main", path_text(&inside)],
         None,
     );
-    commit(&a, &["remote", "add", "tracker", "origin"]);
+    a.git(&["remote", "add", "tracker", "origin"]);
     let init = [
         "init",
         "--tracked",
@@ -299,7 +299,7 @@ fn a_remote_name_an_older_bead_saved_is_that_remote() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a");
     let tracker = sandbox.bare("tracker.git");
-    commit(&a, &["remote", "add", "tracker", path_text(&tracker)]);
+    a.git(&["remote", "add", "tracker", path_text(&tracker)]);
     let init = json(&a, &["init", "--prefix", "ex", "--offline"]);
     let store = PathBuf::from(init["path"].as_str().expect("a path"));
     save_remote(&store, "tracker");
@@ -318,8 +318,8 @@ fn a_tracked_remote_pushed_to_otherwise_is_a_change() {
     let a = Machine::new(&sandbox, "a");
     let tracker = sandbox.bare("tracker.git");
     let own = format!("file://{}", path_text(&tracker));
-    commit(&a, &["remote", "add", "tracker", path_text(&tracker)]);
-    commit(&a, &["remote", "set-url", "--push", "tracker", &own]);
+    a.git(&["remote", "add", "tracker", path_text(&tracker)]);
+    a.git(&["remote", "set-url", "--push", "tracker", &own]);
     json(
         &a,
         &["init", "--tracked", "--prefix", "ex", "--remote", "tracker"],
@@ -344,7 +344,7 @@ fn init_given_a_remotes_name_that_is_also_origins_path_reaches_the_remote() {
     );
     set_origin(&a, &inside);
     let named = sandbox.bare("named.git");
-    commit(&a, &["remote", "add", "tracker", path_text(&named)]);
+    a.git(&["remote", "add", "tracker", path_text(&named)]);
     json(&a, &["init", "--prefix", "ex", "--remote", "tracker"]);
     assert_ne!(refs(&named), "", "nothing reached the remote named");
     assert_eq!(refs(&inside), "", "init took the name for origin's path");
@@ -409,9 +409,9 @@ fn a_tracked_name_that_pushes_elsewhere_is_a_change() {
     json(&a, &["sync", "--remote", path_text(&first)]);
     let fetched = format!("url.{}.insteadOf", path_text(&first));
     let pushed = format!("url.{}.pushInsteadOf", path_text(&second));
-    commit(&a, &["config", &fetched, "alias"]);
-    commit(&a, &["config", &pushed, "alias"]);
-    commit(&a, &["remote", "add", "tracker", "alias"]);
+    a.git(&["config", &fetched, "alias"]);
+    a.git(&["config", &pushed, "alias"]);
+    a.git(&["remote", "add", "tracker", "alias"]);
     let tracked = a.checkout().join(".beadroll.json");
     std::fs::write(tracked, "{\"remote\": \"tracker\"}\n").expect("a tracked file");
     assert_eq!(code(&a.run(["sync", "--json"])), "CONFIG");
@@ -446,9 +446,9 @@ fn a_tracked_name_reaching_another_place_than_the_saved_url_is_a_change() {
     let (named, saved) = (sandbox.bare("B.git"), sandbox.bare("C.git"));
     let to_named = format!("url.{}.insteadOf", path_text(&named));
     let to_saved = format!("url.{}.insteadOf", path_text(&saved));
-    commit(&a, &["config", &to_named, "alias:repo"]);
-    commit(&a, &["config", &to_saved, path_text(&named)]);
-    commit(&a, &["remote", "add", "tracker", "alias:repo"]);
+    a.git(&["config", &to_named, "alias:repo"]);
+    a.git(&["config", &to_saved, path_text(&named)]);
+    a.git(&["remote", "add", "tracker", "alias:repo"]);
     save_remote(&store, path_text(&named));
     let tracked = a.checkout().join(".beadroll.json");
     std::fs::write(tracked, "{\"remote\": \"tracker\"}\n").expect("a tracked file");

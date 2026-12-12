@@ -8,12 +8,6 @@ const HELD: &str = "Held by other threads of codex on this machine: ";
 
 const MERGED: &str = "Merged into the default branch, not closed: ";
 
-fn g(machine: &Machine, args: &[&str]) -> String {
-    let identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
-    let args = identity.iter().chain(args);
-    git(args, Some(machine.checkout())).trim().to_owned()
-}
-
 fn on(machine: &Machine, thread: &str, args: &[&str]) -> Option<Json> {
     machine.cmd(args).thread(thread).json()
 }
@@ -23,23 +17,23 @@ fn issue(machine: &Machine, title: &str) -> String {
 }
 
 fn work(machine: &Machine, thread: &str, key: &str, branch: &str) -> String {
-    g(machine, &["checkout", "-q", "-b", branch, "main"]);
+    machine.git(&["checkout", "-q", "-b", branch, "main"]);
     on(machine, thread, &["claim", key]);
-    g(machine, &["commit", "-q", "--allow-empty", "-m", branch]);
+    machine.git(&["commit", "-q", "--allow-empty", "-m", branch]);
     on(machine, thread, &["comments", "add", key, "progress"]);
-    let commit = g(machine, &["rev-parse", "HEAD"]);
-    g(machine, &["checkout", "-q", "main"]);
+    let commit = machine.git(&["rev-parse", "HEAD"]);
+    machine.git(&["checkout", "-q", "main"]);
     commit
 }
 
 fn release(machine: &Machine, thread: &str, key: &str, branch: &str) {
-    g(machine, &["checkout", "-q", branch]);
+    machine.git(&["checkout", "-q", branch]);
     on(machine, thread, &["release", key]);
-    g(machine, &["checkout", "-q", "main"]);
+    machine.git(&["checkout", "-q", "main"]);
 }
 
 fn merge(machine: &Machine, branch: &str) {
-    g(machine, &["merge", "-q", "--no-ff", "-m", "merge", branch]);
+    machine.git(&["merge", "-q", "--no-ff", "-m", "merge", branch]);
 }
 
 fn prime(machine: &Machine, thread: &str) -> Run {

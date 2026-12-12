@@ -12,7 +12,7 @@ use beadroll_test_support::{
 
 use super::{column, length, sorted_codes};
 
-const IDENTITY: [&str; 4] = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+use beadroll_test_support::GIT_IDENTITY;
 
 fn worktree(checkout: &Path, path: &Path, branch: &str) {
     let path = path.to_str().unwrap();
@@ -105,7 +105,7 @@ fn events_record_the_branch_and_a_close_knows_whether_it_is_merged() {
     std::fs::write(wt.join("work.txt"), "done\n").unwrap();
     git(["add", "-A"], Some(&wt));
     let commit = ["commit", "-q", "-m", "implement x"];
-    git(IDENTITY.into_iter().chain(commit), Some(&wt));
+    git(GIT_IDENTITY.into_iter().chain(commit), Some(&wt));
     let head = git(["rev-parse", "HEAD"], Some(&wt)).trim().to_owned();
     a.cmd(["claim", &x]).cwd(&wt).json();
     a.cmd(["comments", "add", &x, "halfway"]).cwd(&wt).json();
@@ -120,7 +120,7 @@ fn events_record_the_branch_and_a_close_knows_whether_it_is_merged() {
     let branches = column(&a.bead(["log", &x]).unwrap(), "branch");
     assert_eq!(branches.last(), Some(&Json::from("feature/x")));
     let merge = ["merge", "-q", "feature/x"];
-    git(IDENTITY.into_iter().chain(merge), Some(a.checkout()));
+    git(GIT_IDENTITY.into_iter().chain(merge), Some(a.checkout()));
     assert_eq!(a.show(&x)["merged"], Json::Bool(true));
     assert_eq!(
         a.bead(["claims"]).unwrap()["claims"],
@@ -134,7 +134,7 @@ fn show_of_several_closed_issues_says_of_each_whether_it_is_merged() {
     let a = Machine::new(&sandbox, "a").initialized("ex");
     let commit = |cwd: &Path, message: &str| {
         let commit = ["commit", "-q", "--allow-empty", "-m", message];
-        git(IDENTITY.into_iter().chain(commit), Some(cwd));
+        git(GIT_IDENTITY.into_iter().chain(commit), Some(cwd));
     };
     let closed_in = |cwd: &Path, title: &str| {
         let key = json_id(&a.bead(["create", title]).unwrap());
@@ -198,7 +198,7 @@ fn merged_with_the_clock_ahead(main_commits: usize) -> Vec<Json> {
     let a = Machine::new(&sandbox, "a").initialized("ex");
     let commit_at = |cwd: &Path, message: &str, date: &str| {
         let made = beadroll_test_support::git_command()
-            .args(IDENTITY)
+            .args(GIT_IDENTITY)
             .args(["commit", "-q", "--allow-empty", "-m", message])
             .env("GIT_COMMITTER_DATE", date)
             .env("GIT_AUTHOR_DATE", date)
@@ -248,7 +248,7 @@ fn merged_with_the_clock_ahead(main_commits: usize) -> Vec<Json> {
         .unwrap();
     assert!(import.wait().unwrap().success(), "git fast-import");
     let merge = ["merge", "-q", "--no-ff", "-m", "merge", "ahead"];
-    git(IDENTITY.into_iter().chain(merge), Some(&main));
+    git(GIT_IDENTITY.into_iter().chain(merge), Some(&main));
     let shown = a.bead(["show", &x, &y]).unwrap();
     assert_eq!(shown, Json::Array(vec![a.show(&x), a.show(&y)]));
     (0..2).map(|at| shown[at]["merged"].clone()).collect()
@@ -273,7 +273,7 @@ fn a_default_branch_that_is_no_commit_leaves_merged_unknown() {
     let main = a.checkout().to_path_buf();
     let closed = |title: &str| {
         let commit = ["commit", "-q", "--allow-empty", "-m", title];
-        git(IDENTITY.into_iter().chain(commit), Some(&main));
+        git(GIT_IDENTITY.into_iter().chain(commit), Some(&main));
         let key = json_id(&a.bead(["create", title]).unwrap());
         a.bead(["close", &key]);
         key
