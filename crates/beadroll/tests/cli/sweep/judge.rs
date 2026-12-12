@@ -199,17 +199,11 @@ impl Run {
     }
 
     fn judge_synced(&self, facts: &Facts<'_>, earlier: Option<&Earlier>) {
-        let (step, machine) = (facts.step, self.machine(&facts.step.machine));
-        let mine = self.call(
-            machine,
-            &["export"],
-            &step.thread,
-            None,
-            "export after sync",
-        );
-        let theirs = self.call(&self.obs, &["export"], OBS, None, "observer export");
-        let before = earlier.is_some_and(|earlier| mine.raw == earlier.export);
-        if mine.raw != theirs.raw && !before {
+        let step = facts.step;
+        let mine = Self::export(self.machine(&step.machine), &step.thread);
+        let theirs = Self::export(&self.obs, OBS);
+        let before = earlier.is_some_and(|earlier| mine == earlier.export);
+        if mine != theirs && !before {
             let why = "sync reported success but this machine's export differs from the remote's";
             self.bad(facts, why);
         }
@@ -275,7 +269,6 @@ fn a_refused_close_is_checked_against_the_remote() {
         code: Some(code.to_owned()),
         ms: 1,
         out: None,
-        raw: String::new(),
         err: String::new(),
     };
     let other = json!({"owner": "codex:m1-a2@aaaa0001"});

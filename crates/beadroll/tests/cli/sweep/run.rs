@@ -99,7 +99,6 @@ impl Run {
             code: ran.code,
             ms: ran.ms,
             out,
-            raw: ran.stdout,
             err: tail(&ran.stderr, 400).to_owned(),
         };
         if ran.crashed {
@@ -129,9 +128,15 @@ impl Run {
         out["id"].as_str().expect("the new issue's id").to_owned()
     }
 
-    fn export(machine: &Machine) -> String {
-        let ran = exec(machine.cmd(["export"]));
-        assert!(ran.rc.is(0), "bead export failed: {}", ran.stderr);
+    pub(super) fn export(machine: &Machine, thread: &str) -> String {
+        let ran = exec(machine.cmd(["export"]).thread(thread));
+        assert!(
+            ran.rc.is(0),
+            "bead export on {} exited {}: {}",
+            machine.name(),
+            ran.rc,
+            ran.stderr
+        );
         ran.stdout
     }
 
@@ -276,12 +281,9 @@ impl Run {
         run.judge(&first, &before, ("m1", A1), None);
         let pair = run.schedule.pair;
         if run.variant.concurrent {
-            let export = run
-                .call(&run.obs, &["export"], OBS, None, "observer export")
-                .raw;
             let earlier = Earlier {
                 remote: before,
-                export,
+                export: Self::export(&run.obs, OBS),
             };
             let op_argv = &op_argv;
             let done = std::thread::scope(|scope| {
@@ -321,4 +323,25 @@ impl Run {
             .collect();
         (lock(&self.violations).clone(), steps)
     }
+}
+
+#[test]
+fn a_successful_sync_is_checked_against_the_observers_actual_export() {
+    let variant = Variant {
+        gc: false,
+        concurrent: false,
+    };
+    let mut run = Run::new(super::schedule("claim", "crash-before-push", "RO"), variant);
+    run.prepare();
+    let synced = run.call(&run.m1, &["sync"], A1, None, "sync");
+    assert!(synced.rc.is(0), "{}", synced.err);
+    let remote = run.observe("sync");
+    let judge = || run.judge(&synced, &remote, ("m1", A1), None);
+    judge();
+    assert!(run.report().0.is_empty());
+    run.created(&["create", "only on one machine", "--offline"]);
+    judge();
+    let (violations, _) = run.report();
+    assert_eq!(violations.len(), 1, "{violations:?}");
+    assert!(violations[0].contains("export differs"), "{violations:?}");
 }

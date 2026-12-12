@@ -26,7 +26,7 @@ impl Run {
         let show = [&["show"][..], &keys[..]].concat();
         let mut seen = BTreeMap::new();
         for (machine, thread) in self.machines() {
-            let export = Run::export(machine);
+            let export = Run::export(machine, thread);
             let shows = self.call(machine, &show, thread, None, "final show").out;
             let listed = self
                 .call(machine, &["claims"], thread, None, "final claims")
