@@ -1,9 +1,11 @@
 use beadroll_test_support::{Machine, Run, Sandbox, code, json, json_line, parse_json};
 
 use super::fixture::{
-    PLANTED_ATTEMPT_ID, error_message, first_issue, legacy_blobs, legacy_tree,
+    PLANTED_ATTEMPT_ID, assert_no_pending, first_issue, legacy_blobs, legacy_tree,
     plant_named_machine_folder, planted_blobs_for, publish_events_tree_on, raw_tree_entry, set_up,
+    synced_replica,
 };
+use crate::fixtures::error_message;
 
 const LEGACY_EVENT_ID: &str = "019a5555-5555-7000-8000-000000000001";
 const CANONICAL_DEPENDENT_ID: &str = "019a5555-5555-7000-8000-000000000010";
@@ -79,8 +81,7 @@ fn required_segment(sandbox: &Sandbox, machine: &Machine) -> RequiredSegment {
 
 #[track_caller]
 fn assert_required(sandbox: &Sandbox, run: &Run, tip: &str, path: &str, event: &str) {
-    assert_eq!(code(run), "REMOTE_DAMAGED", "{}", run.stderr);
-    let message = error_message(run);
+    let message = error_message(run, "REMOTE_DAMAGED");
     assert!(message.contains(path), "{message}");
     assert!(message.contains(event), "{message}");
     assert_eq!(sandbox.journal_tip(), tip);
@@ -116,10 +117,7 @@ fn publishing_edit_and_claim_refuse_to_drop_required_legacy_segment() {
         LEGACY_SEGMENT,
         LEGACY_EVENT_ID,
     );
-    let pending_left = std::fs::read_dir(b.store().join("pending"))
-        .map(|entries| entries.count())
-        .unwrap_or(0);
-    assert_eq!(pending_left, 0, "refused claim must drop unpushed pending");
+    assert_no_pending(&b);
 
     create_unpublished(&a, "after-legacy-dep");
     assert_eq!(sandbox.journal_tip(), required.tip);
@@ -139,14 +137,7 @@ fn fencing_and_tree_repair_refuse_to_drop_required_legacy_segment() {
     let a = set_up(&sandbox);
     let required = required_segment(&sandbox, &a);
 
-    let c = Machine::new(&sandbox, "fence-c");
-    std::fs::create_dir_all(c.home()).unwrap();
-    std::fs::write(
-        c.home().join("replica.json"),
-        "{\"id\": \"0000dd04\", \"alias\": \"fence-c\"}",
-    )
-    .unwrap();
-    c.bead(["sync"]);
+    let c = synced_replica(&sandbox, "fence-c", "0000dd04");
     let pending_dir = c.store().join("pending");
     std::fs::create_dir_all(&pending_dir).unwrap();
     let stale_id = "019a5555-5555-7000-8000-000000000099";
@@ -356,8 +347,7 @@ fn exceeding_the_legacy_scan_limit_leaves_no_pending_claim_or_receipt() {
     let tree = sandbox.origin_tree(&format!("100644 blob {blob}\t000001.jsonl\n"));
     let tip = plant_named_machine_folder(&sandbox, b"legacy-box", &tree);
     let claim = a.run(["claim", &key, "--json"]);
-    assert_eq!(code(&claim), "GIT_ERROR", "{}", claim.stderr);
-    assert!(error_message(&claim).contains("exceeds the legacy scan limit"));
+    assert!(error_message(&claim, "GIT_ERROR").contains("exceeds the legacy scan limit"));
     assert_eq!(sandbox.journal_tip(), tip);
     assert!(
         std::fs::read_dir(a.store().join("pending"))

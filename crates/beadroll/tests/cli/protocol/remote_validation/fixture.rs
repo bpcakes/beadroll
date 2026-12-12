@@ -5,10 +5,10 @@ use std::path::Path;
 
 pub(super) use beadroll_test_support::raw_tree_entry_literal;
 use beadroll_test_support::{
-    Json, Machine, Run, Sandbox, code, git_command, json, json_line, parse_json,
+    Json, Machine, Run, Sandbox, git_command, json, json_line, parse_json,
 };
 
-use crate::fixtures::{assert_fallback_ran, refuse_kept_reader};
+use crate::fixtures::{assert_fallback_ran, error_message, refuse_kept_reader};
 
 pub(super) const PLANTED_ATTEMPT_ID: &str = "019a5555-5555-7000-8000-000000000002";
 
@@ -27,11 +27,34 @@ pub(super) fn first_issue(machine: &Machine) -> String {
     beadroll_test_support::json_id(&listed["issues"][0])
 }
 
-pub(super) fn error_message(run: &Run) -> String {
-    parse_json(&run.stderr).expect("a JSON error")["error"]["message"]
-        .as_str()
-        .expect("an error message")
-        .to_owned()
+pub(super) fn synced_replica(sandbox: &Sandbox, alias: &str, id: &str) -> Machine {
+    let machine = Machine::new(sandbox, alias);
+    std::fs::create_dir_all(machine.home()).unwrap();
+    let replica = json!({"id": id, "alias": alias});
+    std::fs::write(machine.home().join("replica.json"), json_line(&replica)).unwrap();
+    machine.synced()
+}
+
+#[track_caller]
+pub(super) fn assert_no_pending(machine: &Machine) {
+    let pending = folder_names(&machine.store().join("pending"));
+    assert!(
+        pending.is_empty(),
+        "refused claim left pending files: {pending:?}"
+    );
+}
+
+#[track_caller]
+pub(super) fn assert_claim_refused(sandbox: &Sandbox, machine: &Machine, key: &str, reason: &str) {
+    let before = sandbox.journal_tip();
+    let message = error_message(&machine.run(["claim", key, "--json"]), "IO");
+    assert!(message.contains(reason), "{message}");
+    assert_eq!(
+        sandbox.journal_tip(),
+        before,
+        "claim must fail before pushing to the remote"
+    );
+    assert_no_pending(machine);
 }
 
 pub(super) fn planted_lines_for(replica: &str, key: &str, title: &str) -> (String, String) {
@@ -300,13 +323,7 @@ pub(super) fn assert_sync_error_in_both_readers(
 ) {
     both_readers(sandbox, label, |suffix, path| {
         let run = sync_with_reader(machine, path);
-        assert_eq!(
-            code(&run),
-            expected_code,
-            "{label}-{suffix}: {}",
-            run.stderr
-        );
-        let message = error_message(&run);
+        let message = error_message(&run, expected_code);
         assert!(
             message.contains(expected_message),
             "{label}-{suffix}: {message}"
