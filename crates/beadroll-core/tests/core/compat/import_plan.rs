@@ -169,16 +169,7 @@ fn an_export_of_legacy_integers_is_imported_again() {
     assert_eq!(exported["priority"], json!(1), "{exported:?}");
     assert!(exported.get("estimated_minutes").is_none(), "{exported:?}");
     assert_eq!(exported["title"], json!("old"));
-    let text: String = (records.iter())
-        .map(|record| {
-            beadroll_core::json::write(
-                &Value::from(record.clone()),
-                beadroll_core::json::Format::COMPACT,
-            )
-            .unwrap()
-                + "\n"
-        })
-        .collect();
+    let text = legacy.hydrated().unwrap().export_jsonl().unwrap();
     let fresh = state(&[init(9).json()]);
     assert!(problems(&fresh, &text, "f").is_empty(), "{text}");
     let plan = plan_import(&fresh, &read_records(&text, "f").unwrap()).unwrap();

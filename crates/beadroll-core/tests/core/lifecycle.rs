@@ -1,4 +1,4 @@
-use beadroll_core::json::{Format, Value, write};
+use beadroll_core::json::{Format, Value, write, write_lines};
 use beadroll_core::projection::{
     Appended, Encoded, Extended, OwnedRecords, Projection, Record, project,
 };
@@ -93,11 +93,7 @@ fn attempt_admission_agrees_for_file_bytes_and_in_memory_records() {
         ("bad payload", set.data(json!({"fields": []})).json(), false),
     ] {
         let values = [changed(), middle, suffix.clone()];
-        let mut file = Vec::new();
-        for value in &values {
-            file.extend(write(value, Format::COMPACT).unwrap().bytes());
-            file.push(b'\n');
-        }
+        let file = write_lines(&values).unwrap().into_bytes();
         let mut bytes = Appended::new();
         bytes.add_attempt(&file, "a", "test");
         let mut problems = Vec::new();
@@ -167,8 +163,7 @@ fn admission_preserves_segment_and_format_rules_for_both_sources() {
             true,
         ),
     ] {
-        let mut file = write(&value, Format::COMPACT).unwrap().into_bytes();
-        file.push(b'\n');
+        let file = write_lines([&value]).unwrap().into_bytes();
         for (order, readable) in [
             (beadroll_core::journal::JournalOrder::Sequenced, segment_ok),
             (beadroll_core::journal::JournalOrder::Attempt, attempt_ok),
@@ -288,10 +283,9 @@ fn an_unreadable_batch_requests_no_texts_for_its_valid_prefix() {
     let expected = read.state().wanted_texts([uid(1)]);
     assert_eq!(expected.len(), 1);
 
-    let mut line = write(&changed(), Format::COMPACT).unwrap().into_bytes();
-    line.push(b'\n');
+    let line = write_lines([changed()]).unwrap();
     let mut batch = Appended::new();
-    batch.add_segment(&line, "a", "test");
+    batch.add_segment(line.as_bytes(), "a", "test");
     let mut complete = read.clone().prepare_appended(batch.clone());
     assert_eq!(complete.wanted_texts(), expected);
     let (issue, place) = expected[0];

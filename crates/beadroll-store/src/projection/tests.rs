@@ -15,7 +15,7 @@ use beadroll_test_support::events::{
 use super::file::{Held, Made};
 use super::{file, grown, kept, projection, projection_path, read_texts, resummed, same};
 use crate::fs::content_sum;
-use crate::journal::{append_events, load_journal, write_attempt_file};
+use crate::journal::{append_events, encode_events, load_journal, write_attempt_file};
 use crate::memo::FileKey;
 use crate::settings::Settings;
 use crate::view::view;
@@ -336,33 +336,21 @@ fn a_segment_rewritten_and_then_appended_to_is_replayed() {
 #[test]
 fn an_earlier_segment_that_grows_is_replayed() {
     let (_home, ws) = fresh_store();
-    let line = |value: &Value| {
-        let mut line = beadroll_core::json::write(value, beadroll_core::json::Format::COMPACT)
-            .unwrap()
-            .into_bytes();
-        line.push(b'\n');
-        line
-    };
     let mut init = Object::new();
     init.insert("prefix".into(), Value::from("pr"));
     let first = [event(1, &[], "init", 1, init), create(2, &[1], "pr-a1")];
+    std::fs::write(segment(&ws), encode_events(first).unwrap()).unwrap();
+    let second = ws.events_dir.join(HERE).join("000002.jsonl");
     std::fs::write(
-        segment(&ws),
-        first.iter().flat_map(line).collect::<Vec<u8>>(),
+        &second,
+        encode_events([title(3, &[2], 2, "second")]).unwrap(),
     )
     .unwrap();
-    let second = ws.events_dir.join(HERE).join("000002.jsonl");
-    std::fs::write(&second, line(&title(3, &[2], 2, "second"))).unwrap();
     assert!(replays(&ws));
     let mut labels = Object::new();
     labels.insert("labels".into(), Value::Array(vec![Value::from("ops")]));
-    let late = line(&event(4, &[3], "label_add", 2, labels));
-    let mut file = std::fs::OpenOptions::new()
-        .append(true)
-        .open(segment(&ws))
-        .unwrap();
-    std::io::Write::write_all(&mut file, &late).unwrap();
-    drop(file);
+    let late = encode_events([event(4, &[3], "label_add", 2, labels)]).unwrap();
+    beadroll_test_support::append_bytes(&segment(&ws), &late);
     assert!(replays(&ws));
 }
 
