@@ -29,9 +29,13 @@ fn assert_dag_matches_oracle(adj: &[Vec<usize>], node_weights: &[usize]) {
         .iter()
         .map(|members| members.iter().map(|&n| node_weights[n]).sum())
         .collect();
-    let all_queries: Vec<usize> = (0..adj.len()).map(|n| dag.assigned()[n]).collect();
-    let counts = dag.reachable_counts(&all_queries, &scc_weights);
-    let sums = dag.reachable_sums(&all_queries, &scc_weights, |&w| w == 0, |acc, v| *acc += v);
+    let counts = dag.reachable_counts(dag.assigned(), &scc_weights);
+    let sums = dag.reachable_sums(
+        dag.assigned(),
+        &scc_weights,
+        |&w| w == 0,
+        |acc, v| *acc += v,
+    );
     for node in 0..adj.len() {
         let expected = naive_reach_weight(adj, node, node_weights);
         assert_eq!(
@@ -114,23 +118,23 @@ fn cycles_self_loops_and_source_sccs_are_exact() {
     assert_eq!(source_members, vec![vec![0, 1, 2], vec![6, 7]]);
 }
 
+fn diamond_ladder(layers: usize) -> Vec<Vec<usize>> {
+    let mut adj = vec![Vec::new(); layers * 2];
+    for next in (2..adj.len()).step_by(2) {
+        for row in &mut adj[next - 2..next] {
+            row.extend([next, next + 1]);
+        }
+    }
+    adj
+}
+
 #[test]
 fn two_wide_diamond_ladder_matches_oracle_for_counts_and_tuple_sums() {
     let layers = 80usize;
-    let count = layers * 2;
-    let mut adj = vec![Vec::new(); count];
-    for layer in 0..(layers - 1) {
-        let l = layer * 2;
-        let r = l + 1;
-        let nl = (layer + 1) * 2;
-        let nr = nl + 1;
-        adj[l].push(nl);
-        adj[l].push(nr);
-        adj[r].push(nl);
-        adj[r].push(nr);
-        if layer + 2 < layers {
-            adj[l].push((layer + 2) * 2);
-        }
+    let mut adj = diamond_ladder(layers);
+    let count = adj.len();
+    for layer in 0..layers - 2 {
+        adj[layer * 2].push((layer + 2) * 2);
     }
     let weights: Vec<usize> = (0..count).map(|i| usize::from(i % 3 != 0)).collect();
     assert_dag_matches_oracle(&adj, &weights);
@@ -145,9 +149,8 @@ fn two_wide_diamond_ladder_matches_oracle_for_counts_and_tuple_sums() {
             })
         })
         .collect();
-    let queries: Vec<usize> = (0..count).map(|n| dag.assigned()[n]).collect();
     let got = dag.reachable_sums(
-        &queries,
+        dag.assigned(),
         &pair_weights,
         |&(a, b)| a == 0 && b == 0,
         |acc, v| {
@@ -168,20 +171,11 @@ fn two_wide_diamond_ladder_matches_oracle_for_counts_and_tuple_sums() {
 fn large_graph_above_stripe_cap_matches_exact_counts() {
     let ladder_layers = 1200usize;
     let chain_len = 2200usize;
-    let total = ladder_layers * 2 + chain_len;
+    let mut adj = diamond_ladder(ladder_layers);
+    let chain_start = adj.len();
+    let total = chain_start + chain_len;
     assert!(total > 4096);
-    let mut adj = vec![Vec::new(); total];
-    for layer in 0..(ladder_layers - 1) {
-        let l = layer * 2;
-        let r = l + 1;
-        let nl = (layer + 1) * 2;
-        let nr = nl + 1;
-        adj[l].push(nl);
-        adj[l].push(nr);
-        adj[r].push(nl);
-        adj[r].push(nr);
-    }
-    let chain_start = ladder_layers * 2;
+    adj.resize_with(total, Vec::new);
     adj[chain_start - 2].push(chain_start);
     adj[chain_start - 1].push(chain_start);
     for idx in 0..(chain_len - 1) {
@@ -189,8 +183,7 @@ fn large_graph_above_stripe_cap_matches_exact_counts() {
     }
     let dag = CondensedDag::from_adjacency(total, &adj);
     let scc_weights: Vec<usize> = dag.sccs().iter().map(Vec::len).collect();
-    let queries: Vec<usize> = (0..total).map(|n| dag.assigned()[n]).collect();
-    let counts = dag.reachable_counts(&queries, &scc_weights);
+    let counts = dag.reachable_counts(dag.assigned(), &scc_weights);
     for layer in 0..ladder_layers {
         let expected = 1 + (ladder_layers - layer - 1) * 2 + chain_len;
         assert_eq!(counts[layer * 2], expected);
