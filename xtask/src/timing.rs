@@ -3,6 +3,7 @@ mod dangling;
 mod decode;
 mod details;
 mod extend;
+mod graph;
 #[cfg(test)]
 mod growth;
 pub(crate) mod heap;

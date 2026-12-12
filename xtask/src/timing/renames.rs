@@ -1,13 +1,10 @@
 use beadroll_core::journal::{Journal, JournalOrder};
 use beadroll_core::json::{Object, Value};
-use beadroll_core::replay::replay;
 use beadroll_core::state::State;
 
+use super::graph;
 use super::history::id;
-use super::world::profile;
-use crate::workspace::{Failure, json_string};
-
-const RUNS: usize = 3;
+use crate::workspace::Failure;
 
 const MACHINES: [&str; 2] = ["a", "b"];
 
@@ -175,14 +172,6 @@ pub(super) fn journal(shape: Shape, issues: usize) -> Journal {
     journal
 }
 
-fn fastest(journal: &Journal) -> Result<(f64, State), Failure> {
-    super::fastest_of(
-        RUNS,
-        || journal.clone(),
-        |trial| replay(trial).map_err(|_| Failure::Failed("the probe needs a key".into())),
-    )
-}
-
 fn waiting(state: &State) -> usize {
     state.issues().map(|issue| issue.dangling().len()).sum()
 }
@@ -190,7 +179,7 @@ fn waiting(state: &State) -> usize {
 pub(crate) fn measure(issues: usize, label: Option<&str>) -> Result<String, Failure> {
     let mut figures = String::new();
     for shape in Shape::ALL {
-        let (seconds, state) = fastest(&journal(shape, issues))?;
+        let (seconds, state) = graph::fastest_replay(&journal(shape, issues))?;
         let name = shape.name();
         figures.push_str(&format!(
             "\"{name}_seconds\": {seconds:.4}, \"{name}_issues\": {}, \"{name}_renamed\": {}, \
@@ -209,16 +198,13 @@ pub(crate) fn measure(issues: usize, label: Option<&str>) -> Result<String, Fail
         },
         str::to_owned,
     );
-    Ok(format!(
-        "{{\"label\": {}, \"copies\": {issues}, \"profile\": {}, \"runs\": {RUNS}, {figures}",
-        json_string(&label),
-        json_string(profile()),
-    ))
+    Ok(graph::report(&label, "copies", issues, &figures))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use beadroll_core::replay::replay;
 
     fn replayed(shape: Shape, issues: usize) -> State {
         replay(journal(shape, issues)).unwrap()

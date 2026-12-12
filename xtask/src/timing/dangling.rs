@@ -3,13 +3,13 @@ use std::time::Instant;
 use beadroll_core::journal::{Journal, JournalOrder};
 use beadroll_core::json::{Object, Value};
 use beadroll_core::projection::{Extended, Projection, Record, project};
-use beadroll_core::replay::replay;
 use beadroll_core::state::State;
 
+use beadroll_test_support::readiness::key;
+
+use super::graph::{self, MACHINE, RUNS, event_on, imported, journal_of};
 use super::history::id;
-use super::ready::{MACHINE, RUNS, event, event_on, imported, key};
-use super::world::profile;
-use crate::workspace::{Failure, json_string};
+use crate::workspace::Failure;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Shape {
@@ -59,21 +59,11 @@ fn create(n: usize, named: &[String]) -> Object {
 }
 
 fn events(shape: Shape, issues: usize) -> Vec<Value> {
-    let mut data = Object::new();
-    data.insert("prefix".into(), Value::from("ex"));
-    let creates =
-        (1..=issues).map(|n| event(n as u64 + 1, "create", create(n, &shape.named(n, issues))));
-    std::iter::once(event(1, "init", data))
-        .chain(creates)
-        .collect()
+    graph::issue_events(issues, |n| create(n, &shape.named(n, issues))).collect()
 }
 
 pub(super) fn journal(shape: Shape, issues: usize) -> Journal {
-    let mut journal = Journal::new();
-    for value in events(shape, issues) {
-        journal.add(value, MACHINE, "", JournalOrder::Sequenced);
-    }
-    journal
+    journal_of(events(shape, issues))
 }
 
 pub(super) fn added(issues: usize) -> Journal {
@@ -114,21 +104,10 @@ fn dep_events(issues: usize, ops: &[&str]) -> Vec<Value> {
     values
 }
 
-fn journal_of(values: Vec<Value>) -> Journal {
-    let mut journal = Journal::new();
-    for value in values {
-        journal.add(value, MACHINE, "", JournalOrder::Sequenced);
-    }
-    journal
-}
-
 fn extension(shape: Shape, issues: usize) -> Result<(Projection, Vec<Record>), Failure> {
     let mut events = events(shape, issues);
     let rest = events.split_off(events.len().min(2));
-    let mut first = Journal::new();
-    for value in events {
-        first.add(value, MACHINE, "", JournalOrder::Sequenced);
-    }
+    let first = journal_of(events);
     let seed = project(first).map_err(|_| Failure::Failed("the probe needs a key".into()))?;
     let records = (rest.into_iter())
         .map(|value| Record {
@@ -171,11 +150,7 @@ fn counted(state: &State) -> (usize, usize) {
 }
 
 fn fastest(journal: &Journal) -> Result<(f64, (usize, usize)), Failure> {
-    let (best, state) = super::fastest_of(
-        RUNS,
-        || journal.clone(),
-        |trial| replay(trial).map_err(|_| Failure::Failed("the probe needs a key".into())),
-    )?;
+    let (best, state) = graph::fastest_replay(journal)?;
     Ok((best, counted(&state)))
 }
 
@@ -208,16 +183,14 @@ pub(crate) fn measure(issues: usize, label: Option<&str>) -> Result<String, Fail
         || format!("replay of {issues} creates naming keys not yet issues"),
         str::to_owned,
     );
-    Ok(format!(
-        "{{\"label\": {}, \"issues\": {issues}, \"profile\": {}, \"runs\": {RUNS}, {figures}",
-        json_string(&label),
-        json_string(profile()),
-    ))
+    Ok(graph::report(&label, "issues", issues, &figures))
 }
 
 #[cfg(test)]
 mod tests {
+    use super::graph::event;
     use super::*;
+    use beadroll_core::replay::replay;
 
     struct IssueShape {
         key: String,
