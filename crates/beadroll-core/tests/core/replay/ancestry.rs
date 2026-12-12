@@ -14,13 +14,7 @@ mod detached;
 fn non_chain_same_journal_must_not_invent_ancestry() {
     let mut f = Fixture::new();
     let uid = f.issue.clone();
-    let a = f.event(
-        "set",
-        Some(&uid),
-        "a",
-        &[&uid],
-        json!({"fields": {"priority": 1}}),
-    );
+    let a = f.set_priority(&uid, "a", &uid, 1);
     let independent = f.event(
         "comment",
         Some(&uid),
@@ -28,13 +22,7 @@ fn non_chain_same_journal_must_not_invent_ancestry() {
         &[&uid],
         json!({"text": "did not see a"}),
     );
-    let b = f.event(
-        "set",
-        Some(&uid),
-        "b",
-        &[&independent],
-        json!({"fields": {"priority": 4}}),
-    );
+    let b = f.set_priority(&uid, "b", &independent, 4);
     let st = f.state();
     assert!(
         !st.full_knowledge().unwrap().saw(event_id(&b), event_id(&a)),
@@ -54,13 +42,7 @@ fn non_chain_claim_cannot_bypass_pending_predecessor() {
         &[MISSING],
         json!({"text": "missing predecessor"}),
     );
-    f.event(
-        "claim",
-        Some(&uid),
-        "a",
-        &[&uid],
-        json!({"mode": "online", "generation": 1}),
-    );
+    f.first_claim(&uid, "a", &uid);
     let st = f.state();
     assert!(
         issue(&st, &uid).claim().is_none(),
@@ -72,20 +54,8 @@ fn non_chain_claim_cannot_bypass_pending_predecessor() {
 fn identical_id_in_different_machine_journals_is_order_independent() {
     let mut f = Fixture::new();
     let uid = f.issue.clone();
-    f.event(
-        "set",
-        Some(&uid),
-        "a",
-        &[&uid],
-        json!({"fields": {"priority": 1}}),
-    );
-    f.event(
-        "set",
-        Some(&uid),
-        "b",
-        &[&uid],
-        json!({"fields": {"priority": 4}}),
-    );
+    f.set_priority(&uid, "a", &uid, 1);
+    f.set_priority(&uid, "b", &uid, 4);
     let (a, b) = (f.events[2].clone(), f.events[3].clone());
     let mut views = Vec::new();
     for order in [["a", "b"], ["b", "a"]] {

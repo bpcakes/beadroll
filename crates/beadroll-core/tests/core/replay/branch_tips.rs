@@ -105,14 +105,6 @@ fn an_event_by_someone_who_never_held_it_shows_no_holder_there() {
         &[("b", "comment", comment(), Some(at("feat", "c1")))],
     );
     assert!(!judged(&unheld).0);
-    let held_elsewhere = tracker(
-        Some(at("main", "c0")),
-        &[
-            ("a", "claim", claim(1), Some(at("work", "c0"))),
-            ("b", "comment", comment(), Some(at("feat", "c1"))),
-        ],
-    );
-    assert!(!judged(&held_elsewhere).0);
     let set_there = tracker(
         Some(at("main", "c0")),
         &[
@@ -157,14 +149,16 @@ fn a_holder_on_the_last_branch_at_another_commit_was_there() {
 
 #[test]
 fn a_holder_on_another_branch_was_not_on_the_last_one() {
-    let st = tracker(
-        Some(at("main", "c0")),
-        &[
-            ("a", "claim", claim(1), Some(at("work", "c1"))),
-            ("b", "comment", comment(), Some(at("feat", "c1"))),
-        ],
-    );
-    assert!(!judged(&st).0);
+    for commit in ["c0", "c1"] {
+        let st = tracker(
+            Some(at("main", "c0")),
+            &[
+                ("a", "claim", claim(1), Some(at("work", commit))),
+                ("b", "comment", comment(), Some(at("feat", "c1"))),
+            ],
+        );
+        assert!(!judged(&st).0, "{commit}");
+    }
     let touched_twice = tracker(
         Some(at("main", "c0")),
         &[
