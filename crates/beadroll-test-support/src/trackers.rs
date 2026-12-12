@@ -21,9 +21,37 @@ pub struct PublishedPair {
 
 impl PublishedPair {
     pub fn new(sandbox: Sandbox, names: [&str; 2], title: &str) -> Self {
-        let (a, key) = published_issue(&sandbox, Machine::new, names[0], "ex", title);
-        let b = Machine::new(&sandbox, names[1]).synced();
+        Self::with_machines(sandbox, names, title, Machine::new)
+    }
+
+    pub fn with_machines(
+        sandbox: Sandbox,
+        names: [&str; 2],
+        title: &str,
+        make: fn(&Sandbox, &str) -> Machine,
+    ) -> Self {
+        let (a, key) = published_issue(&sandbox, make, names[0], "ex", title);
+        let b = make(&sandbox, names[1]).synced();
         Self { sandbox, a, b, key }
+    }
+
+    pub fn for_claim_update(sandbox: Sandbox, make: fn(&Sandbox, &str) -> Machine) -> Self {
+        Self::with_machines(sandbox, ["fences-a", "fences-b"], "before", make)
+    }
+
+    #[track_caller]
+    pub fn assert_atomic_update(issue: &Json) {
+        let claimed = issue.get("claim").is_some();
+        let title = issue["title"].as_str().expect("a title");
+        let labels = issue
+            .get("labels")
+            .map(|list| list.as_array().expect("a list of labels"))
+            .unwrap_or_default();
+        match (claimed, title, labels) {
+            (false, "before", []) => {}
+            (true, "after", [label]) if label.as_str() == Some("accepted") => {}
+            _ => panic!("a partial claim, title and label update was visible: {issue:?}"),
+        }
     }
 
     pub fn ownership(sandbox: Sandbox) -> Self {

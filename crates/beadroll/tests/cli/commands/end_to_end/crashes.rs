@@ -6,29 +6,27 @@ use beadroll_test_support::{Gate, Json, Machine, beside, parse_json, segments};
 
 use super::{TwoMachines, column, owner, settle, two_machines};
 
-use crate::fixtures::{crash_after_push, crashing_after_push};
+use crate::fixtures::{assert_claim_recovered, crash_after_push, crashing_after_push};
+
+fn lost_acknowledgement(sandbox: &beadroll_test_support::Sandbox) -> TwoMachines {
+    let pair = two_machines(sandbox);
+    crash_after_push(&pair.a, &["claim", &pair.x]);
+    assert!(pair.a.show(&pair.x).get("claim").is_none());
+    pair
+}
 
 #[test]
 fn lost_acknowledgement_is_recovered_on_retry() {
     let sandbox = crate::sandbox();
-    let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
-    crash_after_push(&a, &["claim", &x]);
-    assert!(a.show(&x).get("claim").is_none());
-    let again = a.bead(["claim", &x]).unwrap()[0]["claim"].clone();
-    assert_eq!(again["generation"].as_i64(), Some(1));
-    let ops = column(&a.bead(["log", &x]).unwrap(), "op");
-    let claims = ops.iter().filter(|op| op.as_str() == Some("claim"));
-    assert_eq!(claims.count(), 1, "{ops:?}");
-    b.bead(["sync"]);
-    assert_eq!(b.show(&x)["claim"]["owner"], again["owner"]);
+    let TwoMachines { a, b, x, .. } = lost_acknowledgement(&sandbox);
+    let again = a.bead(["claim", &x]).unwrap();
+    assert_claim_recovered(&a, &b, &x, &again[0]["claim"]);
 }
 
 #[test]
 fn local_work_after_a_lost_acknowledgement_does_not_fork_the_journal() {
     let sandbox = crate::sandbox();
-    let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
-    crash_after_push(&a, &["claim", &x]);
-    assert!(a.show(&x).get("claim").is_none());
+    let TwoMachines { a, b, x, .. } = lost_acknowledgement(&sandbox);
     let claims = a.bead(["claims"]).unwrap();
     assert_eq!(
         claims["claims"][0]["state"].as_str(),

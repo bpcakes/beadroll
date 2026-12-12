@@ -1,53 +1,20 @@
 use beadroll_store::{Endpoint, write_attempt_file};
 use beadroll_sync::{Error, Link, Mode, PublishMode, PushOutcome, Tx, locked, synchronise};
-use beadroll_test_support::{
-    Json, PublishedPair, REMOTE_SETTLES, executable, shell_quoted, wait_until,
-};
+use beadroll_test_support::{Json, Machine, PublishedPair, REMOTE_SETTLES, wait_until};
 
 use crate::support::{
-    Gate, Open, actor, alongside, claim, claiming_update, comments, pending_ids, release_command,
-    sandbox, text, workspace,
+    Gate, actor, alongside, claim, claiming_update, comments, pending_ids, release_command,
+    sandbox, workspace,
 };
 
 fn setup() -> PublishedPair {
-    PublishedPair::new(sandbox(), ["fences-a", "fences-b"], "before")
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct ObservedIssue {
-    claimed: bool,
-    title: String,
-    labels: Vec<String>,
-}
-
-fn seen(issue: &Json) -> ObservedIssue {
-    let labels = issue["labels"].as_array().unwrap_or_default();
-    ObservedIssue {
-        claimed: issue.get("claim").is_some(),
-        title: text(&issue["title"]),
-        labels: labels.iter().map(text).collect(),
-    }
+    PublishedPair::for_claim_update(sandbox(), Machine::new)
 }
 
 #[test]
 fn fence_wins_against_a_real_push_still_running_after_timeout() {
     let s = setup();
-    let root = s.sandbox.root();
-    let (gate, first, finished) = (
-        root.join("release-first-hook"),
-        root.join("first-hook"),
-        root.join("hook-finished"),
-    );
-    let hook = s.sandbox.origin().join("hooks").join("pre-receive");
-    let script = format!(
-        "#!/bin/sh\nif mkdir {} 2>/dev/null; then\n n=0\n while [ ! -f {} ] && [ \"$n\" -lt 1200 ]; \
-         do sleep .05; n=$((n+1)); done\n touch {}\nfi\nexit 0\n",
-        shell_quoted(&first),
-        shell_quoted(&gate),
-        shell_quoted(&finished)
-    );
-    executable(&hook, script);
-    let _release = Open(gate.clone());
+    let held = s.sandbox.hold_first_push();
     let origin = s.sandbox.origin().as_os_str();
     let ws = workspace(&s.a, s.sandbox.origin(), &[]);
     let short = workspace(&s.a, s.sandbox.origin(), &[("BEAD_NET_TIMEOUT", "2")]);
@@ -70,17 +37,17 @@ fn fence_wins_against_a_real_push_still_running_after_timeout() {
     })
     .unwrap();
     assert_eq!(outcome, PushOutcome::Uncertain);
-    assert!(first.exists());
-    assert!(!finished.exists());
+    assert!(held.started.exists());
+    assert!(!held.finished.exists());
     assert_eq!(pending_ids(&ws).len(), 1);
     assert!(s.a.show(&s.key).get("claim").is_none());
     s.a.bead(["comments", "add", &s.key, "independent local work"]);
     let synced = synchronise(&ws, &Endpoint::at(origin).unwrap()).unwrap();
     let fenced = synced.tip.unwrap();
     assert_eq!(pending_ids(&ws), Vec::<String>::new());
-    std::fs::write(&gate, b"").unwrap();
+    held.release();
     wait_until("the released hook to finish", REMOTE_SETTLES, || {
-        finished.exists()
+        held.finished.exists()
     });
     s.sandbox.await_remote_settled();
     assert_eq!(s.remote_tip(), fenced.as_str());
@@ -125,26 +92,10 @@ fn reader_sees_all_or_none_of_accepted_claim_and_bundled_edits() {
     );
     let observed: Vec<Json> = observed.into_iter().flatten().collect();
     assert_eq!(observed.len(), 2, "the reader did not run around the write");
-    let none = ObservedIssue {
-        claimed: false,
-        title: "before".to_owned(),
-        labels: Vec::new(),
-    };
-    let all = ObservedIssue {
-        claimed: true,
-        title: "after".to_owned(),
-        labels: vec!["accepted".to_owned()],
-    };
     for current in &observed {
-        let current = seen(current);
-        assert!(
-            current == none || current == all,
-            "accepted atomic update is visible as a confirmed claim with its bundled edits \
-             missing: {current:?}"
-        );
+        PublishedPair::assert_atomic_update(current);
     }
-    let last = seen(&observed[1]);
-    assert_eq!((last.title, last.labels), (all.title, all.labels));
+    assert_eq!(observed[1]["title"].as_str(), Some("after"));
 }
 
 #[test]

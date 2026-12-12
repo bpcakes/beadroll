@@ -257,6 +257,17 @@ pub(crate) fn remote_kinds(sandbox: &Sandbox) -> Vec<String> {
 }
 
 #[track_caller]
+pub(crate) fn assert_claim_recovered(a: &Machine, b: &Machine, key: &str, recovered: &Json) {
+    use crate::commands::fixtures::{count, ops};
+
+    assert_eq!(recovered["generation"].as_i64(), Some(1));
+    assert_eq!(count(&ops(a, key), "claim"), 1);
+    assert_eq!(json_member(&a.show(key), "claim"), recovered);
+    b.bead(["sync"]);
+    assert_eq!(json_member(&b.show(key), "claim"), recovered);
+}
+
+#[track_caller]
 pub(crate) fn crash_before_push(command: Invocation<'_>) {
     let run = command.env("BEAD_TEST_CRASH_BEFORE_PUSH", "1").run();
     assert_eq!(run.returncode(), 98, "{}", run.stderr);

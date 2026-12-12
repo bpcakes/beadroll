@@ -1,43 +1,15 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use beadroll_test_support::{
-    Gate, Machine, Run, Sandbox, beside, executable, shell_quoted, within,
-};
+use beadroll_test_support::{Gate, Machine, PublishedPair, Run, Sandbox, beside, within};
 
-use crate::fixtures::{
-    crash_after_push, pending_attempts as pending, published_issue, remote_kinds,
-};
+use crate::fixtures::{crash_after_push, pending_attempts as pending, remote_kinds};
 
-struct ClaimedTarget {
-    a: Machine,
-    b: Machine,
-    key: String,
-}
-
-fn claimed_target(
-    sandbox: &Sandbox,
-    name: &str,
-    make: fn(&Sandbox, &str) -> Machine,
-) -> ClaimedTarget {
-    let (a, key) = published_issue(sandbox, make, &format!("{name}-a"), "ex", "release target");
-    let b = make(sandbox, &format!("{name}-b")).synced();
-    a.bead(["claim", &key]);
-    ClaimedTarget { a, b, key }
-}
-
-fn hold_first_push(sandbox: &Sandbox, name: &str) -> PathBuf {
-    let first = sandbox.root().join(format!("{name}-first-push"));
-    let go = sandbox.root().join(format!("{name}-go"));
-    let hook = sandbox.origin().join("hooks").join("pre-receive");
-    let script = format!(
-        "#!/bin/sh\nif mkdir {} 2>/dev/null; then\n  i=0\n  while [ ! -e {} ] && [ $i -lt 1200 ]; \
-         do\n    sleep 0.05\n    i=$((i + 1))\n  done\nfi\nexit 0\n",
-        shell_quoted(&first),
-        shell_quoted(&go)
-    );
-    executable(&hook, script);
-    go
+fn claimed_target(name: &str, make: fn(&Sandbox, &str) -> Machine) -> PublishedPair {
+    let names: [&str; 2] = [&format!("{name}-a"), &format!("{name}-b")];
+    let pair = PublishedPair::with_machines(crate::sandbox(), names, "release target", make);
+    pair.a.bead(["claim", &pair.key]);
+    pair
 }
 
 fn release(a: &Machine, key: &str, between: &Gate) -> Run {
@@ -55,68 +27,56 @@ fn assert_released(a: &Machine, b: &Machine, key: &str) {
     assert_eq!(pending(a), Vec::<PathBuf>::new());
 }
 
-#[test]
-fn timed_out_accepted_release_returns_success() {
-    let sandbox = crate::sandbox();
-    let ClaimedTarget { a, b, key } = claimed_target(&sandbox, "timeout", crate::rust_only);
-    let go = hold_first_push(&sandbox, "timeout");
-    let before = remote_kinds(&sandbox);
+enum FirstPush {
+    Accepted,
+    Fenced,
+}
+
+fn check_timeout(first: FirstPush, expected: &[&str]) {
+    let PublishedPair { sandbox, a, b, key } = claimed_target("timeout", crate::rust_only);
+    let held = sandbox.hold_first_push();
+    let before = remote_kinds(&sandbox).len();
     let between = Gate::new(&sandbox, "timeout-between-rounds");
-    let (result, landed) = beside(
+    let (result, met) = beside(
         || release(&a, &key, &between),
         |finished| {
-            between.meet(finished, || {
-                std::fs::write(&go, b"").unwrap();
-                within(Duration::from_secs(60), || {
-                    remote_kinds(&sandbox).len() > before.len()
-                })
+            between.meet(finished, || match first {
+                FirstPush::Accepted => {
+                    held.release();
+                    within(Duration::from_secs(60), || {
+                        remote_kinds(&sandbox).len() > before
+                    })
+                }
+                FirstPush::Fenced => held.started.exists() && !held.finished.exists(),
             })
         },
     );
-    std::fs::write(&go, b"").unwrap();
+    held.release();
     assert_eq!(
-        landed,
+        met,
         Some(true),
         "bead did not wait between rounds, or the held push never landed: {}",
         result.stderr
     );
-    assert_eq!(
-        result.returncode(),
-        0,
-        "remote accepted the release, but recovery rebuilt it: {}",
-        result.stderr
-    );
-    assert_eq!(remote_kinds(&sandbox)[before.len()..], ["claim"]);
+    result.assert_ok();
+    assert_eq!(&remote_kinds(&sandbox)[before..], expected);
     assert_released(&a, &b, &key);
+}
+
+#[test]
+fn timed_out_accepted_release_returns_success() {
+    check_timeout(FirstPush::Accepted, &["claim"]);
 }
 
 #[test]
 fn timed_out_release_fenced_by_its_own_next_round_is_built_again() {
-    let sandbox = crate::sandbox();
-    let ClaimedTarget { a, b, key } = claimed_target(&sandbox, "fenced", crate::rust_only);
-    let go = hold_first_push(&sandbox, "fenced");
-    let before = remote_kinds(&sandbox);
-    let between = Gate::new(&sandbox, "fenced-between-rounds");
-    let (result, met) = beside(
-        || release(&a, &key, &between),
-        |finished| between.meet(finished, || ()),
-    );
-    std::fs::write(&go, b"").unwrap();
-    assert_eq!(
-        met,
-        Some(()),
-        "bead did not wait between rounds: {}",
-        result.stderr
-    );
-    assert_eq!(result.returncode(), 0, "{}", result.stderr);
-    assert_eq!(remote_kinds(&sandbox)[before.len()..], ["fence", "claim"]);
-    assert_released(&a, &b, &key);
+    check_timeout(FirstPush::Fenced, &["fence", "claim"]);
 }
 
 #[test]
 fn crash_after_accepted_release_can_be_retried_idempotently() {
-    let sandbox = crate::sandbox();
-    let ClaimedTarget { a, b, key } = claimed_target(&sandbox, "crash", Machine::new);
+    let pair = claimed_target("crash", Machine::new);
+    let PublishedPair { a, b, key, .. } = pair;
 
     crash_after_push(&a, &["release", &key, "--json"]);
     let retry = a.run(["release", &key, "--json"]);
