@@ -258,7 +258,7 @@ pub(crate) fn list(ctx: &Context<'_>, args: &ListArgs) -> Result<Outcome, Failur
         ClaimScope::Unclaimed => ClaimFilter::Unclaimed,
         ClaimScope::Mine => {
             let replica = replica_id(&ctx.ws.settings)?;
-            ClaimFilter::Mine(ctx.actor.label(replica.as_deref().unwrap_or("?")))
+            ClaimFilter::Mine(ctx.actor.label(replica))
         }
     };
     let filters = Filters {
@@ -310,7 +310,7 @@ pub(crate) fn ready(ctx: &Context<'_>, args: &ReadyArgs) -> Result<Outcome, Fail
     let scope = ReadyScope::parse(args)?;
     let me = if args.filters.uncontested == UncontestedMode::Uncontested {
         let replica = replica_id(&ctx.ws.settings)?;
-        Some(ctx.actor.label(replica.as_deref().unwrap_or("?")))
+        Some(ctx.actor.label(replica))
     } else {
         None
     };

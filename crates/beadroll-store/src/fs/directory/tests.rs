@@ -11,6 +11,7 @@ use crate::fs::{
     write_atomic_unflushed, write_cache_parts, write_cache_whole,
 };
 use crate::{Settings, Workspace, append_events, ensure_replica_id, layout, write_attempt_file};
+use beadroll_test_support::events::writer_id;
 
 fn failpoints(spec: &str) -> Failpoints {
     Failpoints::from_env(Some(OsStr::new(spec)), CrashHooks::default()).unwrap()
@@ -103,12 +104,12 @@ fn a_segment_is_flushed_into_its_directory_before_its_first_record() {
         crate::Configuration::default(),
     )
     .unwrap();
-    append_events(&ws, "0000ab01", [event(1)]).unwrap();
+    append_events(&ws, writer_id("0000ab01"), [event(1)]).unwrap();
     assert_eq!(ws.settings.failpoints.hits("dir-flush:.jsonl"), 1);
-    append_events(&ws, "0000ab01", [event(2)]).unwrap();
+    append_events(&ws, writer_id("0000ab01"), [event(2)]).unwrap();
     assert_eq!(ws.settings.failpoints.hits("dir-flush:.jsonl"), 2);
     let ws = workspace(home.path(), "dir-flush:.jsonl@always=sleep(0)");
-    append_events(&ws, "0000ab01", [event(3)]).unwrap();
+    append_events(&ws, writer_id("0000ab01"), [event(3)]).unwrap();
     assert_eq!(
         ws.settings.failpoints.hits("dir-flush:.jsonl"),
         0,
@@ -121,12 +122,12 @@ fn a_segment_is_flushed_into_its_directory_before_its_first_record() {
     );
     let journal = ws.events_dir.join("0000cd02");
     for _ in 0..2 {
-        let error = append_events(&ws, "0000cd02", [event(4)]).unwrap_err();
+        let error = append_events(&ws, writer_id("0000cd02"), [event(4)]).unwrap_err();
         assert_eq!(error, eio_at(&journal));
         assert_eq!(std::fs::read(journal.join("000001.jsonl")).unwrap(), b"");
     }
     let ws = workspace(home.path(), "dir-flush:0000cd02/000001.jsonl=sleep(0)");
-    append_events(&ws, "0000cd02", [event(4)]).unwrap();
+    append_events(&ws, writer_id("0000cd02"), [event(4)]).unwrap();
     assert_eq!(
         ws.settings
             .failpoints
@@ -154,21 +155,21 @@ fn a_journals_first_segment_flushes_every_directory_up_to_its_home() {
     );
     let part = format!("dir-flush:{}", beneath(home.path()));
     let ws = workspace(home.path(), &format!("{part}@always=sleep(0)"));
-    std::fs::create_dir_all(ws.events_dir.join(&id)).unwrap();
-    append_events(&ws, &id, [event(1)]).unwrap();
+    std::fs::create_dir_all(ws.events_dir.join(id.as_str())).unwrap();
+    append_events(&ws, id, [event(1)]).unwrap();
     assert_eq!(
         ws.settings.failpoints.hits(&part),
         5,
         "the journal's, the events', the workspace's, BEAD_HOME and the one holding it"
     );
-    append_events(&ws, &id, [event(2)]).unwrap();
+    append_events(&ws, id, [event(2)]).unwrap();
     assert_eq!(ws.settings.failpoints.hits(&part), 5);
 
     for (nth, dir) in [(4, home.path()), (5, home.path().parent().unwrap())] {
         let ws = workspace(home.path(), &format!("{part}@nth({nth})=errno(EIO)"));
         let machine = format!("0000ef0{nth}");
         std::fs::create_dir_all(ws.events_dir.join(&machine)).unwrap();
-        let error = append_events(&ws, &machine, [event(3)]).unwrap_err();
+        let error = append_events(&ws, writer_id(&machine), [event(3)]).unwrap_err();
         assert_eq!(error, eio_at(dir));
         let segment = ws.events_dir.join(machine).join("000001.jsonl");
         assert_eq!(std::fs::read(segment).unwrap(), b"", "nothing written");
@@ -222,7 +223,7 @@ fn a_minted_identity_is_flushed_into_its_home() {
     assert_eq!(settings.failpoints.hits("dir-flush:replica.json"), 1);
     let identity = home.path().join(layout::REPLICA);
     assert_eq!(dir_entries(home.path()).unwrap(), [identity]);
-    assert_eq!(ensure_replica_id(&settings).unwrap().len(), 8);
+    assert_eq!(ensure_replica_id(&settings).unwrap().as_str().len(), 8);
 }
 
 #[test]

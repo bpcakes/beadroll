@@ -1,7 +1,7 @@
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Component, Path, PathBuf};
 
-use beadroll_core::id::{EventId, is_replica_id};
+use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_core::journal::{self, Problem};
 use beadroll_core::json::Value;
 use beadroll_core::published::is_attempt_file;
@@ -21,7 +21,7 @@ use crate::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum AttemptTargetKind {
     Pending { file: String },
-    Confirmed { replica: String, file: String },
+    Confirmed { replica: ReplicaId, file: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,7 +32,7 @@ pub struct AttemptTarget {
 }
 
 impl AttemptTarget {
-    pub fn confirmed(ws: &Workspace, events: &[Value]) -> Result<Self, Error> {
+    pub fn confirmed(ws: &Workspace, events: &[Value]) -> Result<(Self, ReplicaId), Error> {
         let first = events.first().ok_or_else(|| {
             Error::Validation("an attempt must contain at least one event".to_owned())
         })?;
@@ -40,11 +40,7 @@ impl AttemptTarget {
             .get("replica")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        if !is_replica_id(replica) {
-            return Err(Error::Identity(format!(
-                "replica id {replica:?} is not eight lowercase hex digits"
-            )));
-        }
+        let replica = super::checked_replica(replica)?;
         let id = first.get("id").and_then(Value::as_str).unwrap_or_default();
         if EventId::parse(id).is_none() {
             return Err(Error::Validation(format!(
@@ -54,21 +50,25 @@ impl AttemptTarget {
         let file = format!("{id}.json");
         if !events
             .iter()
-            .all(|event| event.get("replica").and_then(Value::as_str) == Some(replica))
+            .all(|event| event.get("replica").and_then(Value::as_str) == Some(replica.as_str()))
         {
             return Err(Error::Validation(format!(
                 "attempt events must all belong to replica {replica}"
             )));
         }
-        let path = ws.events_dir.join(replica).join(layout::CLAIMS).join(&file);
-        Ok(Self {
-            workspace_dir: ws.dir.clone(),
-            path,
-            kind: AttemptTargetKind::Confirmed {
-                replica: replica.to_owned(),
-                file,
+        let path = ws
+            .events_dir
+            .join(replica.as_str())
+            .join(layout::CLAIMS)
+            .join(&file);
+        Ok((
+            Self {
+                workspace_dir: ws.dir.clone(),
+                path,
+                kind: AttemptTargetKind::Confirmed { replica, file },
             },
-        })
+            replica,
+        ))
     }
 
     pub fn pending(ws: &Workspace, events: &[Value]) -> Result<(Self, PathBuf), Error> {
@@ -137,11 +137,7 @@ impl AttemptTarget {
         let [machine, claims, file] = components.as_slice() else {
             return Err(invalid());
         };
-        if !is_replica_id(machine) {
-            return Err(Error::Identity(format!(
-                "replica id {machine:?} is not eight lowercase hex digits"
-            )));
-        }
+        let replica = super::checked_replica(machine)?;
         if *claims != layout::CLAIMS || !is_attempt_file(file) {
             return Err(invalid());
         }
@@ -149,7 +145,7 @@ impl AttemptTarget {
             workspace_dir: ws.dir.clone(),
             path: path.to_path_buf(),
             kind: AttemptTargetKind::Confirmed {
-                replica: (*machine).to_owned(),
+                replica,
                 file: (*file).to_owned(),
             },
         })
@@ -161,13 +157,6 @@ impl AttemptTarget {
 
     pub fn into_path(self) -> PathBuf {
         self.path
-    }
-
-    pub fn replica(&self) -> Option<&str> {
-        match &self.kind {
-            AttemptTargetKind::Confirmed { replica, .. } => Some(replica.as_str()),
-            AttemptTargetKind::Pending { .. } => None,
-        }
     }
 
     pub fn check(&self, ws: &Workspace) -> Result<CheckedAttemptTarget, Error> {
@@ -183,7 +172,7 @@ impl AttemptTarget {
                 paths::check_pending_attempt_path(ws, &self.path)?;
             }
             AttemptTargetKind::Confirmed { replica, file } => {
-                paths::check_confirmed_attempt_path(ws, replica, file, &self.path)?;
+                paths::check_confirmed_attempt_path(ws, *replica, file, &self.path)?;
             }
         }
         Ok(CheckedAttemptTarget {
@@ -268,7 +257,7 @@ impl AsRef<Path> for CheckedAttemptTarget {
 }
 
 pub fn validated_attempt_path(ws: &Workspace, events: &[Value]) -> Result<AttemptTarget, Error> {
-    AttemptTarget::confirmed(ws, events)
+    AttemptTarget::confirmed(ws, events).map(|(target, _)| target)
 }
 
 pub fn write_attempt_file(ws: &Workspace, path: &Path, events: &[Value]) -> Result<(), Error> {

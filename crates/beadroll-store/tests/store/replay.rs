@@ -28,6 +28,7 @@ mod workspace_isolation {
     use beadroll_core::replay::replay;
     use beadroll_store::{Configuration, Workspace, append_events, load_journal};
     use beadroll_test_support::events::Event;
+    use beadroll_test_support::events::writer_id;
     use beadroll_test_support::{Json, json};
 
     fn audit_events() -> (Vec<Json>, String) {
@@ -71,8 +72,8 @@ mod workspace_isolation {
         )
         .unwrap();
         let two = Workspace::new(settings, "two", None, None, Configuration::default()).unwrap();
-        append_events(&one, "00005eed", &events).unwrap();
-        append_events(&two, "00005eed", &other).unwrap();
+        append_events(&one, writer_id("00005eed"), &events).unwrap();
+        append_events(&two, writer_id("00005eed"), &other).unwrap();
         let states: Vec<_> = [&one, &two]
             .iter()
             .map(|ws| replay(load_journal(ws).unwrap()).unwrap())

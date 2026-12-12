@@ -1,15 +1,16 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use beadroll_core::journal::Journal;
+use beadroll_core::id::ReplicaId;
+use beadroll_core::journal::{Journal, JournalOrder};
 use beadroll_core::projection::project;
 use beadroll_git::PushOutcome;
-use beadroll_store::{Endpoint, Sourced, encode_events, layout};
+use beadroll_store::{Endpoint, Sourced, encode_events};
 use beadroll_test_support::events::{Event, id};
 use beadroll_test_support::{Machine, Sandbox, built_bead, json, json_line};
 
 use super::{
-    BlobEntries, PublishMode, check_publish_tree_budget, clean_replay_ids, published_tree_size,
+    Folders, PublishMode, check_publish_tree_budget, clean_replay_ids, published_tree_size,
 };
 use crate::Error;
 use crate::link::Link;
@@ -189,23 +190,23 @@ fn publish_tree_budget_matches_reader_entry_and_path_byte_accounting() {
         (att_a.clone(), sha.clone()),
         (seg_b.clone(), sha.clone()),
     ]);
-    let mut folders: BTreeMap<&str, BTreeMap<&str, BlobEntries<'_>>> = BTreeMap::new();
+    let mut folders: Folders<'_> = BTreeMap::new();
     folders
-        .entry("0000aa01")
+        .entry(ReplicaId::parse("0000aa01").unwrap())
         .or_default()
-        .entry("")
+        .entry(JournalOrder::Sequenced)
         .or_default()
         .push(("000001.jsonl", sha.as_str()));
     folders
-        .entry("0000aa01")
+        .entry(ReplicaId::parse("0000aa01").unwrap())
         .or_default()
-        .entry(layout::CLAIMS)
+        .entry(JournalOrder::Attempt)
         .or_default()
         .push(("0190-ab.json", sha.as_str()));
     folders
-        .entry("0000bb02")
+        .entry(ReplicaId::parse("0000bb02").unwrap())
         .or_default()
-        .entry("")
+        .entry(JournalOrder::Sequenced)
         .or_default()
         .push(("000001.jsonl", sha.as_str()));
 

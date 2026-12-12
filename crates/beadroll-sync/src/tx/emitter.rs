@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use beadroll_core::event::{FORMAT, MAX_NESTING, event_problem, payload_problem, write_problem};
-use beadroll_core::id::EventId;
+use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_core::journal::JournalOrder;
 use beadroll_core::json::{Fields, Object, Value};
 use beadroll_core::op::OpName;
@@ -10,7 +10,6 @@ use beadroll_core::state::State;
 use beadroll_core::time::MAX_MILLIS;
 use beadroll_store::{Workspace, encode_events};
 
-use super::attempt::Route;
 use super::heads::Heads;
 use super::{Minted, OWNERSHIP};
 use crate::error::Error;
@@ -19,7 +18,7 @@ use crate::error::Error;
 pub struct Emitter<'t> {
     pub(super) ws: &'t Workspace,
     pub(super) actor: &'t Value,
-    pub(super) replica: &'t str,
+    pub(super) replica: ReplicaId,
     pub(super) heads: &'t mut Heads,
     pub(super) emitted: &'t mut Vec<Record>,
     pub(super) created: &'t mut HashMap<EventId, usize>,
@@ -29,7 +28,7 @@ pub struct Emitter<'t> {
     pub(super) broken: bool,
     pub(super) place: &'t Option<Value>,
     pub(super) ownership: &'t mut Vec<Value>,
-    pub(super) route: Route,
+    pub(super) order: JournalOrder,
     pub(super) writable: bool,
     pub(super) known: Option<Made<'t>>,
 }
@@ -87,10 +86,10 @@ impl Emitter<'_> {
         {
             parent_problem(known, self.created, op, &data)?;
         }
-        let (order, lane) = if !OWNERSHIP.contains(&op) && self.route == Route::Journal {
-            (JournalOrder::Sequenced, Route::Journal)
+        let order = if OWNERSHIP.contains(&op) {
+            JournalOrder::Attempt
         } else {
-            (JournalOrder::Attempt, Route::Attempt)
+            self.order
         };
         let parent = (names_parent(op, &data))
             .then(|| {
@@ -99,7 +98,7 @@ impl Emitter<'_> {
                     .and_then(EventId::parse)
             })
             .flatten();
-        if !self.heads.admits(lane) {
+        if !self.heads.admits(order) {
             return Err(Error::Validation(
                 "a record of the journal must come before this command's ownership attempt: \
                  emit it through the attempt, or before it"
@@ -151,10 +150,10 @@ impl Emitter<'_> {
         if order == JournalOrder::Attempt {
             self.ownership.push(event.clone());
         }
-        self.heads.emitted(emitted, lane);
+        self.heads.emitted(emitted, order);
         self.emitted.push(Record {
             value: event,
-            replica: self.replica.to_owned(),
+            replica: self.replica.to_string(),
             origin: String::new(),
             order,
         });

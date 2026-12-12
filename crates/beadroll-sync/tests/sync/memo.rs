@@ -6,6 +6,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, SystemTime};
 
+use beadroll_core::id::ReplicaId;
 use beadroll_core::json::{Object, Value};
 use beadroll_core::op::OpName;
 use beadroll_store::{
@@ -121,9 +122,7 @@ fn set_up(sandbox: &Sandbox) -> Setup {
 }
 
 fn own_segment(ws: &Workspace, n: u32) -> String {
-    let me = replica_id(&ws.settings)
-        .expect("an identity")
-        .expect("this machine's identity");
+    let me = own_machine(ws);
     format!("events/{me}/{n:06}.jsonl")
 }
 
@@ -294,7 +293,7 @@ fn a_memo_written_before_a_file_says_nothing_of_it() {
     );
 }
 
-fn own_machine(ws: &Workspace) -> String {
+fn own_machine(ws: &Workspace) -> ReplicaId {
     replica_id(&ws.settings)
         .expect("an identity")
         .expect("this machine's identity")

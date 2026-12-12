@@ -45,7 +45,7 @@ fn failed_projection_writes_leave_new_texts_unacknowledged_for_retry() {
             panic!("sequential extension")
         };
         projected = *next;
-        append_events(&ws, HERE, &[update]).unwrap();
+        append_events(&ws, writer_id(HERE), &[update]).unwrap();
         let mut made = file::read(&projection_path(&ws)).unwrap().made;
         let bytes = std::fs::read(segment(&ws)).unwrap();
         for held in &mut made.files {
@@ -129,7 +129,7 @@ fn a_missing_or_replaced_text_file_declines_the_prepared_batch() {
             .unwrap(),
             Extended::Replay
         ));
-        append_events(&ws, HERE, &[update]).unwrap();
+        append_events(&ws, writer_id(HERE), &[update]).unwrap();
         assert!(replays(&ws));
     }
 }

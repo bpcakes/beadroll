@@ -3,6 +3,7 @@ use std::ffi::OsString;
 use std::sync::Arc;
 
 use beadroll_store::{Settings, Workspace, append_events};
+use beadroll_test_support::events::writer_id;
 use beadroll_test_support::{Json, json, parse_json};
 
 #[derive(Default)]
@@ -86,7 +87,7 @@ fn deep_valid_dependency_tree_does_not_overflow() {
         let data = json!({"to": (pair[1].as_str()), "type": "blocks"});
         chain.emit("dep_add", Some(&pair[0]), data);
     }
-    append_events(&workspace, "000077ee", &chain.events).unwrap();
+    append_events(&workspace, writer_id("000077ee"), &chain.events).unwrap();
 
     let result = sandbox
         .cmd(["dep", "tree", "ex-0", "--json"])

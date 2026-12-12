@@ -2,11 +2,12 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use beadroll_core::id::EventId;
-use beadroll_core::journal::{Journal, LegacyDigester, LegacyRecordKind, LegacyRecordMatch};
+use beadroll_core::journal::{
+    Journal, JournalOrder, LegacyDigester, LegacyRecordKind, LegacyRecordMatch,
+};
 use beadroll_core::json::Value;
 use beadroll_core::op::Op;
 use beadroll_core::projection::Projection;
-use beadroll_core::published::JournalKind;
 use beadroll_core::text::repr_str;
 use beadroll_git::MAX_TREE_RAW_BYTES;
 use beadroll_store::load_journal_strict_into;
@@ -50,12 +51,12 @@ struct DepEvidence<'a> {
 }
 
 impl<'a> DepEvidence<'a> {
-    fn record_own(&mut self, kind: JournalKind, path: &'a str) {
+    fn record_own(&mut self, kind: JournalOrder, path: &'a str) {
         match kind {
-            JournalKind::Segment => {
+            JournalOrder::Sequenced => {
                 self.own_segment_path.get_or_insert(path);
             }
-            JournalKind::Attempt => {
+            JournalOrder::Attempt => {
                 self.own_attempt_path.get_or_insert(path);
             }
         }
@@ -132,7 +133,7 @@ impl CanonicalHistory {
         if let Some(prepared) = pending
             && let Some(envelopes) = journal.add_attempt_collecting_unadmitted(
                 &prepared.bytes,
-                &prepared.replica,
+                prepared.replica.as_str(),
                 &prepared.place,
             )
         {
@@ -259,7 +260,7 @@ impl Link<'_> {
         max_scan_bytes: usize,
     ) -> Result<BTreeMap<EventId, DepEvidence<'a>>, Error> {
         let mut evidence: BTreeMap<EventId, DepEvidence<'_>> = BTreeMap::new();
-        let mut scanned: HashMap<(&str, JournalKind), ScannedBlob> = HashMap::new();
+        let mut scanned: HashMap<(&str, JournalOrder), ScannedBlob> = HashMap::new();
         let mut scanned_bytes = 0usize;
         for entry in legacy_files {
             if let Some(cached) = scanned.get_mut(&(entry.oid.as_str(), entry.kind)) {
@@ -282,8 +283,8 @@ impl Link<'_> {
             };
             scanned_bytes += bytes.len();
             let matches = match entry.kind {
-                JournalKind::Segment => digester.scan_segment(&bytes, wanted),
-                JournalKind::Attempt => digester.scan_attempt(&bytes, wanted),
+                JournalOrder::Sequenced => digester.scan_segment(&bytes, wanted),
+                JournalOrder::Attempt => digester.scan_attempt(&bytes, wanted),
             };
             drop(bytes);
             let mut cached = ScannedBlob::default();

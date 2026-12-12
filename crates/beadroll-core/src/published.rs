@@ -1,7 +1,7 @@
 use crate::code::Code;
 use crate::event::FORMAT;
-use crate::id::is_replica_id;
-use crate::journal::Journal;
+use crate::id::ReplicaId;
+use crate::journal::{Journal, JournalOrder};
 use crate::json::{self, Value};
 use crate::text::{repr, str_of};
 
@@ -29,12 +29,6 @@ impl TreeError {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum JournalKind {
-    Segment,
-    Attempt,
-}
-
 pub fn is_segment_file(name: &str) -> bool {
     name.strip_suffix(".jsonl")
         .is_some_and(|stem| !stem.is_empty() && stem.bytes().all(|b| b.is_ascii_digit()))
@@ -50,16 +44,16 @@ pub fn is_attempt_file(name: &str) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct JournalEntryPath<'a> {
-    pub replica: &'a str,
-    pub kind: JournalKind,
+pub struct JournalEntryPath<'a, R = ReplicaId> {
+    pub replica: R,
+    pub kind: JournalOrder,
     pub file: &'a str,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JournalPath<'a> {
     Canonical(JournalEntryPath<'a>),
-    Legacy(JournalEntryPath<'a>),
+    Legacy(JournalEntryPath<'a, &'a str>),
 }
 
 impl<'a> JournalPath<'a> {
@@ -79,7 +73,7 @@ impl<'a> JournalPath<'a> {
                 {
                     return None;
                 }
-                (JournalKind::Attempt, file, is_attempt_file(file))
+                (JournalOrder::Attempt, file, is_attempt_file(file))
             }
             Some(_) => return None,
             None => {
@@ -90,19 +84,21 @@ impl<'a> JournalPath<'a> {
                 {
                     return None;
                 }
-                (JournalKind::Segment, name, is_segment_file(name))
+                (JournalOrder::Sequenced, name, is_segment_file(name))
             }
         };
-        let entry = JournalEntryPath {
-            replica,
-            kind,
-            file,
-        };
-        if is_replica_id(replica) && canonical_file {
-            Some(Self::Canonical(entry))
-        } else {
-            Some(Self::Legacy(entry))
-        }
+        Some(match ReplicaId::parse(replica) {
+            Some(replica) if canonical_file => Self::Canonical(JournalEntryPath {
+                replica,
+                kind,
+                file,
+            }),
+            _ => Self::Legacy(JournalEntryPath {
+                replica,
+                kind,
+                file,
+            }),
+        })
     }
 
     pub fn canonical(path: &'a str) -> Option<JournalEntryPath<'a>> {
@@ -112,7 +108,7 @@ impl<'a> JournalPath<'a> {
         }
     }
 
-    pub fn legacy(path: &'a str) -> Option<JournalEntryPath<'a>> {
+    pub fn legacy(path: &'a str) -> Option<JournalEntryPath<'a, &'a str>> {
         match Self::parse(path)? {
             Self::Legacy(entry) => Some(entry),
             Self::Canonical(_) => None,
@@ -123,7 +119,7 @@ impl<'a> JournalPath<'a> {
         matches!(
             Self::canonical(path),
             Some(JournalEntryPath {
-                kind: JournalKind::Segment,
+                kind: JournalOrder::Sequenced,
                 ..
             })
         )
@@ -133,7 +129,7 @@ impl<'a> JournalPath<'a> {
         matches!(
             Self::canonical(path),
             Some(JournalEntryPath {
-                kind: JournalKind::Attempt,
+                kind: JournalOrder::Attempt,
                 ..
             })
         )
@@ -143,8 +139,8 @@ impl<'a> JournalPath<'a> {
 #[derive(Clone, Debug)]
 struct JournalFile {
     path: String,
-    replica: String,
-    kind: JournalKind,
+    replica: ReplicaId,
+    kind: JournalOrder,
     bytes: Vec<u8>,
 }
 
@@ -165,7 +161,7 @@ impl Tree {
             if path == "manifest.json" {
                 manifest = Some(bytes);
             } else if let Some(entry) = JournalPath::canonical(&path) {
-                let replica = entry.replica.to_owned();
+                let replica = entry.replica;
                 let kind = entry.kind;
                 files.push(JournalFile {
                     path,
@@ -212,8 +208,12 @@ impl Tree {
         let mut journal = Journal::new();
         for file in &self.files {
             match file.kind {
-                JournalKind::Attempt => journal.add_attempt(&file.bytes, &file.replica, &file.path),
-                JournalKind::Segment => journal.add_segment(&file.bytes, &file.replica, &file.path),
+                JournalOrder::Attempt => {
+                    journal.add_attempt(&file.bytes, file.replica.as_str(), &file.path)
+                }
+                JournalOrder::Sequenced => {
+                    journal.add_segment(&file.bytes, file.replica.as_str(), &file.path)
+                }
             }
         }
         journal.settle();
@@ -342,16 +342,16 @@ mod tests {
         assert_eq!(
             JournalPath::parse("events/aaaa0001/000001.jsonl"),
             Some(JournalPath::Canonical(JournalEntryPath {
-                replica: "aaaa0001",
-                kind: JournalKind::Segment,
+                replica: ReplicaId::parse("aaaa0001").unwrap(),
+                kind: JournalOrder::Sequenced,
                 file: "000001.jsonl",
             }))
         );
         assert_eq!(
             JournalPath::parse("events/aaaa0001/claims/019a5555-5555-7000-8000-000000000009.json"),
             Some(JournalPath::Canonical(JournalEntryPath {
-                replica: "aaaa0001",
-                kind: JournalKind::Attempt,
+                replica: ReplicaId::parse("aaaa0001").unwrap(),
+                kind: JournalOrder::Attempt,
                 file: "019a5555-5555-7000-8000-000000000009.json",
             }))
         );
@@ -359,7 +359,7 @@ mod tests {
             JournalPath::legacy("events/legacy-box/000001.jsonl"),
             Some(JournalEntryPath {
                 replica: "legacy-box",
-                kind: JournalKind::Segment,
+                kind: JournalOrder::Sequenced,
                 file: "000001.jsonl",
             })
         );
@@ -367,7 +367,7 @@ mod tests {
             JournalPath::legacy("events/0000AB01/claims/019a5555-5555-7000-8000-000000000009.json"),
             Some(JournalEntryPath {
                 replica: "0000AB01",
-                kind: JournalKind::Attempt,
+                kind: JournalOrder::Attempt,
                 file: "019a5555-5555-7000-8000-000000000009.json",
             })
         );
@@ -375,7 +375,7 @@ mod tests {
             JournalPath::legacy("events/legacy-box/notes.jsonl"),
             Some(JournalEntryPath {
                 replica: "legacy-box",
-                kind: JournalKind::Segment,
+                kind: JournalOrder::Sequenced,
                 file: "notes.jsonl",
             })
         );
@@ -383,7 +383,7 @@ mod tests {
             JournalPath::legacy("events/legacy-box/claims/UPPER.json"),
             Some(JournalEntryPath {
                 replica: "legacy-box",
-                kind: JournalKind::Attempt,
+                kind: JournalOrder::Attempt,
                 file: "UPPER.json",
             })
         );
@@ -391,7 +391,7 @@ mod tests {
             JournalPath::legacy("events/aaaa0001/notes.jsonl"),
             Some(JournalEntryPath {
                 replica: "aaaa0001",
-                kind: JournalKind::Segment,
+                kind: JournalOrder::Sequenced,
                 file: "notes.jsonl",
             })
         );

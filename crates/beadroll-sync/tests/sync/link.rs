@@ -251,7 +251,7 @@ fn publish_rejects_pending_attempts_with_non_canonical_or_escaping_replica_paths
     );
     let ws = workspace(&a, sandbox.origin(), &[]);
     let own = replica_id(&ws.settings).unwrap().unwrap();
-    let own_dir = ws.events_dir.join(&own);
+    let own_dir = ws.events_dir.join(own.as_str());
     let existing_claim = beadroll_store::claim_files(&ws).unwrap()[0].clone();
     let existing_bytes = std::fs::read(&existing_claim).unwrap();
     let existing_id = existing_claim
@@ -285,19 +285,19 @@ fn publish_rejects_pending_attempts_with_non_canonical_or_escaping_replica_paths
     for forged in [
         vec![
             Event::new(abs_id.to_str().unwrap(), "claim")
-                .replica(&own)
+                .replica(own.as_str())
                 .data(json!({"mode": "online", "generation": 99}))
                 .json(),
         ],
         vec![
             Event::new("../escape", "claim")
-                .replica(&own)
+                .replica(own.as_str())
                 .data(json!({"mode": "online", "generation": 99}))
                 .json(),
         ],
         vec![
             Event::new(&id(1), "claim")
-                .replica(&own)
+                .replica(own.as_str())
                 .data(json!({"mode": "online", "generation": 1}))
                 .json(),
             Event::new(&id(2), "update")
@@ -307,7 +307,7 @@ fn publish_rejects_pending_attempts_with_non_canonical_or_escaping_replica_paths
         ],
         vec![
             Event::new(&existing_id, "claim")
-                .replica(&own)
+                .replica(own.as_str())
                 .data(json!({"mode": "online", "generation": 99}))
                 .json(),
         ],

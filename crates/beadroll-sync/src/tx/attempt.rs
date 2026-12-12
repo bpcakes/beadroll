@@ -1,16 +1,11 @@
 use beadroll_core::id::EventId;
+use beadroll_core::journal::JournalOrder;
 use beadroll_core::json::Object;
 use beadroll_core::op::OpName;
 use beadroll_core::state::State;
 
 use super::{Emitter, Minted, Tx};
 use crate::Error;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Route {
-    Journal,
-    Attempt,
-}
 
 pub struct Attempt<'t, 'w> {
     tx: &'t mut Tx<'w>,
@@ -29,7 +24,7 @@ impl Attempt<'_, '_> {
 
     pub fn lend(&mut self) -> Result<(&State, Emitter<'_>), Error> {
         let (state, mut emitter) = self.tx.lend()?;
-        emitter.route = Route::Attempt;
+        emitter.order = JournalOrder::Attempt;
         Ok((state, emitter))
     }
 
@@ -48,7 +43,7 @@ impl Attempt<'_, '_> {
             self.tx.judge_parent(op, &data)?;
         }
         let mut emitter = self.tx.emitter();
-        emitter.route = Route::Attempt;
+        emitter.order = JournalOrder::Attempt;
         emitter.emit(op, issue, data, event_id)
     }
 }

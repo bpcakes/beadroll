@@ -4,7 +4,7 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use beadroll_core::id::is_replica_id;
+use beadroll_core::id::ReplicaId;
 use beadroll_core::published::is_attempt_file;
 use beadroll_git::IoError;
 
@@ -131,10 +131,13 @@ impl Claims {
         let mut present = Vec::new();
         let mut unstable = false;
         for folder in dir_entries(events)? {
-            let Some(replica) = folder.file_name().and_then(|name| name.to_str()) else {
+            let Some(replica) = folder
+                .file_name()
+                .and_then(|name| ReplicaId::from_bytes(name.as_encoded_bytes()))
+            else {
                 continue;
             };
-            if is_replica_id(replica) && is_real_directory(&folder)? {
+            if is_real_directory(&folder)? {
                 let path = folder.join(layout::CLAIMS);
                 let DirectoryRead {
                     files,
@@ -306,7 +309,7 @@ fn read_directory(
     existing: Option<&CachedDirectory>,
     absent: &Arc<[PathBuf]>,
     path: &Path,
-    replica: &str,
+    replica: ReplicaId,
     now_ns: i128,
     unrelated: &mut UnrelatedFiles,
 ) -> Result<DirectoryRead, Error> {

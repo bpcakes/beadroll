@@ -2,7 +2,7 @@ mod render;
 
 use std::collections::BTreeSet;
 
-use beadroll_core::id::EventId;
+use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_core::json::{Int, Value};
 use beadroll_core::query::{Edges, EpicProgress, SortOrder};
 use beadroll_core::recap::encode_cursor;
@@ -33,7 +33,7 @@ const EXAMINED: usize = 50;
 pub(crate) struct Reader<'a> {
     pub(crate) actor: &'a Actor,
     pub(crate) me: &'a Label,
-    pub(crate) replica: Option<&'a str>,
+    pub(crate) replica: Option<ReplicaId>,
     pub(crate) now: f64,
 }
 

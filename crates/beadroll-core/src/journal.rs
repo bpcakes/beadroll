@@ -17,10 +17,10 @@ use crate::id::EventId;
 use crate::json::Value;
 use crate::op::Op;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum JournalOrder {
-    Attempt,
     Sequenced,
+    Attempt,
 }
 
 pub use event::Event;

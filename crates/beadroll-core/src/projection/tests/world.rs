@@ -14,7 +14,7 @@ pub(super) const MACHINES: [&str; 3] = ["0000aa01", "0000bb02", "0000cc03"];
 pub(super) struct Written {
     pub(super) value: Value,
     pub(super) machine: usize,
-    pub(super) attempt: bool,
+    pub(super) order: JournalOrder,
 }
 
 #[derive(Default)]
@@ -128,7 +128,10 @@ impl World {
         event.insert("v".into(), Value::from(1));
         event.insert("id".into(), Value::from(id.as_str()));
         event.insert("replica".into(), Value::from(self.folders[m]));
-        let attempt = matches!(op, "claim" | "release");
+        let order = match op {
+            "claim" | "release" => JournalOrder::Attempt,
+            _ => JournalOrder::Sequenced,
+        };
         let causes = (self.chained && m == 0).then(|| {
             let known = self.machines[0].known.clone();
             crate::projection::project(load(self, &known))
@@ -137,7 +140,12 @@ impl World {
         });
         let deps = match &causes {
             Some(causes) => (causes.ids.iter())
-                .chain(causes.predecessor.iter().filter(|_| !attempt))
+                .chain(
+                    causes
+                        .predecessor
+                        .iter()
+                        .filter(|_| order == JournalOrder::Sequenced),
+                )
                 .map(|id| Value::from(id.to_string()))
                 .collect(),
             None => self.heads(m).into_iter().map(Value::from).collect(),
@@ -160,7 +168,7 @@ impl World {
         self.events.push(Written {
             value: Value::from(event),
             machine: m,
-            attempt,
+            order,
         });
         let at = self.events.len() - 1;
         self.learn(m, at);
@@ -327,20 +335,15 @@ pub(super) fn records(world: &World, batch: &[usize]) -> Vec<Record> {
             let written = &world.events[*at];
             let machine = world.folders[written.machine];
             let id = world.id_of(*at);
-            let origin = if written.attempt {
-                format!("events/{machine}/claims/{id}.json")
-            } else {
-                format!("events/{machine}/000001.jsonl")
+            let origin = match written.order {
+                JournalOrder::Attempt => format!("events/{machine}/claims/{id}.json"),
+                JournalOrder::Sequenced => format!("events/{machine}/000001.jsonl"),
             };
             Record {
                 value: written.value.clone(),
                 replica: machine.to_owned(),
                 origin,
-                order: if written.attempt {
-                    JournalOrder::Attempt
-                } else {
-                    JournalOrder::Sequenced
-                },
+                order: written.order,
             }
         })
         .collect()
@@ -352,28 +355,18 @@ pub(super) fn load(world: &World, held: &[usize]) -> Journal {
     for (m, folder) in MACHINES.iter().enumerate() {
         let here = |at: &&usize| world.folders[world.events[**at].machine] == *folder;
         for at in held.iter().filter(here) {
-            if world.events[*at].attempt {
+            if world.events[*at].order == JournalOrder::Attempt {
                 attempts.insert((m, world.id_of(*at)), *at);
                 continue;
             }
             for record in records(world, &[*at]) {
-                journal.add(
-                    record.value,
-                    &record.replica,
-                    &record.origin,
-                    JournalOrder::Sequenced,
-                );
+                journal.add(record.value, &record.replica, &record.origin, record.order);
             }
         }
     }
     for at in attempts.into_values() {
         for record in records(world, &[at]) {
-            journal.add(
-                record.value,
-                &record.replica,
-                &record.origin,
-                JournalOrder::Attempt,
-            );
+            journal.add(record.value, &record.replica, &record.origin, record.order);
         }
     }
     journal

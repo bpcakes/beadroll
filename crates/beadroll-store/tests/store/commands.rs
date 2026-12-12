@@ -275,6 +275,8 @@ mod other_threads {
     use beadroll_store::{Actor, Holder, detect_actor};
     use beadroll_test_support::json;
 
+    use beadroll_test_support::events::writer_id;
+
     const MACHINE: &str = "0a1b2c3d";
 
     fn detected(vars: &[(&str, &str)], name: Option<&str>) -> Actor {
@@ -303,7 +305,7 @@ mod other_threads {
     #[test]
     fn another_thread_of_the_agent_on_the_machine_is_told_from_everyone_else() {
         let reader = detected(&[("BEAD_AGENT", "claude"), ("BEAD_THREAD", "new")], None);
-        let others = reader.other_threads(MACHINE).unwrap();
+        let others = reader.other_threads(writer_id(MACHINE)).unwrap();
         assert_eq!(others.agent(), "claude");
         assert_eq!(
             others.thread_of(&made(MACHINE, "claude", Some("old"))),
@@ -328,7 +330,7 @@ mod other_threads {
     #[test]
     fn a_label_shaped_like_another_threads_is_not_one() {
         let reader = detected(&[("BEAD_AGENT", "claude"), ("BEAD_THREAD", "new")], None);
-        let others = reader.other_threads(MACHINE).unwrap();
+        let others = reader.other_threads(writer_id(MACHINE)).unwrap();
         assert_eq!(
             others.thread_of(&made(MACHINE, "claude:b", Some("c"))),
             None
@@ -353,7 +355,9 @@ mod other_threads {
     #[test]
     fn a_reader_without_a_thread_sees_its_agents_threads_as_others() {
         for (vars, agent) in [(&[("BEAD_AGENT", "claude")][..], "claude"), (&[], "human")] {
-            let others = detected(vars, None).other_threads(MACHINE).unwrap();
+            let others = detected(vars, None)
+                .other_threads(writer_id(MACHINE))
+                .unwrap();
             assert_eq!(others.agent(), agent);
             assert_eq!(others.thread_of(&made(MACHINE, agent, None)), None);
             assert_eq!(
@@ -361,7 +365,9 @@ mod other_threads {
                 Some("t1")
             );
         }
-        let others = detected(&[], None).other_threads(MACHINE).unwrap();
+        let others = detected(&[], None)
+            .other_threads(writer_id(MACHINE))
+            .unwrap();
         let unnamed = Holder {
             owner: "human:t1@0a1b2c3d",
             machine: MACHINE,
@@ -376,15 +382,19 @@ mod other_threads {
         let vars = [("BEAD_AGENT", "claude"), ("BEAD_THREAD", "new")];
         assert!(
             detected(&vars, Some("ada"))
-                .other_threads(MACHINE)
+                .other_threads(writer_id(MACHINE))
                 .is_none()
         );
         let from_env = [("BEAD_AGENT", "claude"), ("BEAD_ACTOR", "ada")];
-        assert!(detected(&from_env, None).other_threads(MACHINE).is_none());
+        assert!(
+            detected(&from_env, None)
+                .other_threads(writer_id(MACHINE))
+                .is_none()
+        );
         let read_back = Actor::writable(json!({"agent": "claude", "name": "ada"}));
-        assert!(read_back.other_threads(MACHINE).is_none());
+        assert!(read_back.other_threads(writer_id(MACHINE)).is_none());
         let unnamed = Actor::writable(json!({"agent": "claude", "thread": "new"}));
-        let others = unnamed.other_threads(MACHINE).unwrap();
+        let others = unnamed.other_threads(writer_id(MACHINE)).unwrap();
         assert_eq!(
             others.thread_of(&made(MACHINE, "claude", Some("old"))),
             Some("old")

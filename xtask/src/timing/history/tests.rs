@@ -114,7 +114,7 @@ fn the_plain_history_is_the_one_always_measured() {
     let mut digest = Sha256::new();
     for machine in history(2000, Shape::Plain) {
         assert!(
-            beadroll_core::id::is_replica_id(&machine.replica),
+            beadroll_core::id::ReplicaId::parse(&machine.replica).is_some(),
             "{}",
             machine.replica
         );

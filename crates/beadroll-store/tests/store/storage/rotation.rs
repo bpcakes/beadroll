@@ -5,7 +5,7 @@ use beadroll_store::{
     extend_segment, pending_dir, repair_tail, segment_files, validated_attempt_path,
     write_attempt_file,
 };
-use beadroll_test_support::events::{Event, id};
+use beadroll_test_support::events::{Event, id, writer_id};
 use beadroll_test_support::json;
 
 #[test]
@@ -20,18 +20,18 @@ fn rotation_accepts_the_last_number_and_refuses_exhaustion_without_writing() {
             Configuration::default(),
         )
         .unwrap();
-        let replica = "0000aa01";
-        let folder = ws.events_dir.join(replica);
+        let replica = writer_id("0000aa01");
+        let folder = ws.events_dir.join(replica.as_str());
         std::fs::create_dir_all(&folder).unwrap();
         let original = Event::new(&id(1), "init")
-            .replica(replica)
+            .replica(replica.as_str())
             .data(json!({"prefix": "ex"}))
             .json();
         let bytes = encode_events(&[original]).unwrap();
         let path = folder.join(format!("{last}.jsonl"));
         std::fs::write(&path, &bytes).unwrap();
         let next = Event::new(&id(2), "create")
-            .replica(replica)
+            .replica(replica.as_str())
             .deps(&[&id(1)])
             .data(json!({"key": "ex-1"}))
             .json();
@@ -72,18 +72,18 @@ fn a_rotation_whose_name_would_sort_before_the_last_is_refused_without_writing()
         .unwrap()
     };
     let ws = settings("1");
-    let replica = "0000aa01";
-    let folder = ws.events_dir.join(replica);
+    let replica = writer_id("0000aa01");
+    let folder = ws.events_dir.join(replica.as_str());
     std::fs::create_dir_all(&folder).unwrap();
     let original = Event::new(&id(1), "init")
-        .replica(replica)
+        .replica(replica.as_str())
         .data(json!({"prefix": "ex"}))
         .json();
     let bytes = encode_events(&[original]).unwrap();
     let path = folder.join("999999.jsonl");
     std::fs::write(&path, &bytes).unwrap();
     let next = Event::new(&id(2), "create")
-        .replica(replica)
+        .replica(replica.as_str())
         .deps(&[&id(1)])
         .data(json!({"key": "ex-1"}))
         .json();
@@ -113,14 +113,14 @@ fn a_bare_jsonl_file_is_never_appended_to() {
         Configuration::default(),
     )
     .unwrap();
-    let replica = "0000aa01";
-    let folder = ws.events_dir.join(replica);
+    let replica = writer_id("0000aa01");
+    let folder = ws.events_dir.join(replica.as_str());
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join(".jsonl"), b"").unwrap();
     let first = folder.join("000001.jsonl");
     assert_eq!(active_segment(&ws, replica).unwrap(), first);
     let init = Event::new(&id(1), "init")
-        .replica(replica)
+        .replica(replica.as_str())
         .data(json!({"prefix": "ex"}))
         .json();
     append_events(&ws, replica, [&init]).unwrap();
@@ -142,12 +142,12 @@ fn an_unnumbered_jsonl_file_after_segments_is_never_appended_to() {
         Configuration::default(),
     )
     .unwrap();
-    let replica = "0000aa01";
-    let folder = ws.events_dir.join(replica);
+    let replica = writer_id("0000aa01");
+    let folder = ws.events_dir.join(replica.as_str());
     std::fs::create_dir_all(&folder).unwrap();
     let first = folder.join("000001.jsonl");
     let init = Event::new(&id(1), "init")
-        .replica(replica)
+        .replica(replica.as_str())
         .data(json!({"prefix": "ex"}))
         .json();
     let initial = encode_events(&[init]).unwrap();
@@ -161,7 +161,7 @@ fn an_unnumbered_jsonl_file_after_segments_is_never_appended_to() {
     assert_eq!(segment_files(&ws).unwrap(), std::slice::from_ref(&first));
     assert_eq!(active_segment(&ws, replica).unwrap(), first);
     let created = Event::new(&id(2), "create")
-        .replica(replica)
+        .replica(replica.as_str())
         .deps(&[&id(1)])
         .data(json!({"key": "ex-1", "fields": {"title": "after"}}))
         .json();
@@ -189,12 +189,10 @@ fn append_rejects_non_canonical_or_case_conflicting_replica_destinations() {
         .data(json!({"prefix": "ex"}))
         .json();
     for bad in ["a", "0000AA01", "..", "arbitrary-name"] {
+        assert!(beadroll_core::id::ReplicaId::parse(bad).is_none());
+        let invalid = Event::new(&id(1), "init").replica(bad).json();
         assert_eq!(
-            active_segment(&ws, bad).unwrap_err().code().as_str(),
-            "IDENTITY"
-        );
-        assert_eq!(
-            append_events(&ws, bad, [&init])
+            validated_attempt_path(&ws, &[invalid])
                 .unwrap_err()
                 .code()
                 .as_str(),
@@ -204,7 +202,7 @@ fn append_rejects_non_canonical_or_case_conflicting_replica_destinations() {
     }
     let uppercase = ws.events_dir.join("0000AA01");
     std::fs::create_dir_all(&uppercase).unwrap();
-    let error = append_events(&ws, "0000aa01", [&init]).unwrap_err();
+    let error = append_events(&ws, writer_id("0000aa01"), [&init]).unwrap_err();
     assert_eq!(error.code().as_str(), "IO");
     assert!(error.to_string().contains("0000AA01"), "{error}");
     assert!(!uppercase.join("000001.jsonl").exists());
@@ -213,7 +211,7 @@ fn append_rejects_non_canonical_or_case_conflicting_replica_destinations() {
     let folder = ws.events_dir.join("0000aa01");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("000001.JSONL"), b"stray\n").unwrap();
-    let error = append_events(&ws, "0000aa01", [&init]).unwrap_err();
+    let error = append_events(&ws, writer_id("0000aa01"), [&init]).unwrap_err();
     assert_eq!(error.code().as_str(), "IO");
     assert!(error.to_string().contains("000001.JSONL"), "{error}");
 }
@@ -229,17 +227,17 @@ fn misplaced_events_in_excluded_jsonl_files_fail_closed_with_safe_guidance() {
         Configuration::default(),
     )
     .unwrap();
-    let replica = "0000aa01";
-    let folder = ws.events_dir.join(replica);
+    let replica = writer_id("0000aa01");
+    let folder = ws.events_dir.join(replica.as_str());
     std::fs::create_dir_all(&folder).unwrap();
     let init = Event::new(&id(1), "init")
-        .replica(replica)
+        .replica(replica.as_str())
         .data(json!({"prefix": "ex"}))
         .json();
     append_events(&ws, replica, [&init]).unwrap();
 
     let created = Event::new(&id(2), "create")
-        .replica(replica)
+        .replica(replica.as_str())
         .deps(&[&id(1)])
         .data(json!({"key": "ex-1", "fields": {"title": "trapped"}}))
         .json();
@@ -280,8 +278,8 @@ fn unreadable_excluded_jsonl_file_surfaces_io_error() {
         Configuration::default(),
     )
     .unwrap();
-    let replica = "0000aa01";
-    let folder = ws.events_dir.join(replica);
+    let replica = writer_id("0000aa01");
+    let folder = ws.events_dir.join(replica.as_str());
     std::fs::create_dir_all(&folder).unwrap();
     let blocked = folder.join("notes.jsonl");
     symlink(&blocked, &blocked).unwrap();
@@ -394,11 +392,14 @@ fn check_attempt_target_and_writes_reject_symlinked_journal_directories() {
         Configuration::default(),
     )
     .unwrap();
-    let machine_dir = ws.events_dir.join("0000aa01");
+    let replica = writer_id("0000aa01");
+    let machine_dir = ws.events_dir.join(replica.as_str());
     std::fs::create_dir_all(&machine_dir).unwrap();
     let claims_dir = machine_dir.join("claims");
     let claim_id = id(1);
-    let claim = [Event::new(&claim_id, "claim").replica("0000aa01").json()];
+    let claim = [Event::new(&claim_id, "claim")
+        .replica(replica.as_str())
+        .json()];
     let confirmed = claims_dir.join(format!("{claim_id}.json"));
 
     symlink(outside.path(), &claims_dir).unwrap();
@@ -429,24 +430,13 @@ fn check_attempt_target_and_writes_reject_symlinked_journal_directories() {
     std::fs::remove_dir(&claims_dir).unwrap();
     std::fs::remove_dir(&machine_dir).unwrap();
     symlink(outside.path(), &machine_dir).unwrap();
-    assert_eq!(
-        check_attempt_target(&ws, &confirmed)
-            .unwrap_err()
-            .code()
-            .as_str(),
-        "IO"
-    );
-    assert_eq!(
-        active_segment(&ws, "0000aa01").unwrap_err().code().as_str(),
-        "IO"
-    );
-    assert_eq!(
-        append_events(&ws, "0000aa01", &claim)
-            .unwrap_err()
-            .code()
-            .as_str(),
-        "IO"
-    );
+    for error in [
+        check_attempt_target(&ws, &confirmed).unwrap_err(),
+        active_segment(&ws, replica).unwrap_err(),
+        append_events(&ws, replica, &claim).unwrap_err(),
+    ] {
+        assert_eq!(error.code().as_str(), "IO", "{error}");
+    }
     assert!(!outside.path().join("000001.jsonl").exists());
     std::fs::remove_file(&machine_dir).unwrap();
 
@@ -473,7 +463,7 @@ fn check_attempt_target_and_writes_reject_symlinked_journal_directories() {
         "IO"
     );
     assert_eq!(
-        append_events(&ws, "0000aa01", &claim)
+        append_events(&ws, replica, &claim)
             .unwrap_err()
             .code()
             .as_str(),

@@ -1,3 +1,4 @@
+use beadroll_core::id::ReplicaId;
 use beadroll_core::journal::JournalOrder;
 use beadroll_core::json::Value;
 use beadroll_core::projection::Record;
@@ -8,7 +9,7 @@ use super::{Spent, Tx};
 use crate::Error;
 
 pub(crate) struct PreparedWrite<'d> {
-    replica: String,
+    replica: ReplicaId,
     pub(crate) ownership: Vec<Value>,
     pub(super) emitted: std::vec::IntoIter<Record>,
     deferred: &'d Deferred,
@@ -23,7 +24,7 @@ impl Tx<'_> {
         deferred.defer_created(std::mem::take(&mut self.created));
         (
             PreparedWrite {
-                replica: std::mem::take(&mut self.replica),
+                replica: self.replica,
                 ownership: std::mem::take(&mut self.ownership),
                 emitted: std::mem::take(&mut self.emitted).into_iter(),
                 deferred,
@@ -54,7 +55,7 @@ impl PreparedWrite<'_> {
             let pending = (&mut self.emitted)
                 .filter(|record| record.order == JournalOrder::Sequenced)
                 .map(|record| record.value);
-            append_events(ws, &self.replica, pending)?;
+            append_events(ws, self.replica, pending)?;
         }
         Ok(sequenced)
     }

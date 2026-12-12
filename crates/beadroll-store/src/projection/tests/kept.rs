@@ -32,7 +32,7 @@ fn a_projection_caught_up_for_a_write_is_written_back_once_the_records_after_it_
     let creates: Vec<Value> = (5..205)
         .map(|n| create(n, &[n - 1], &format!("pr-{n}")))
         .collect();
-    append_events(&ws, HERE, &creates).unwrap();
+    append_events(&ws, writer_id(HERE), &creates).unwrap();
     assert!(replays(&ws), "a read writes it back");
     let replayed = |ws: &Workspace| answers(&replay(load_journal(ws).unwrap()).unwrap());
     let mut stored = std::fs::read(projection_path(&ws)).unwrap();
@@ -41,7 +41,12 @@ fn a_projection_caught_up_for_a_write_is_written_back_once_the_records_after_it_
     while kept < 3 {
         n += 1;
         assert!(n < 2000, "{left} left, never written back");
-        append_events(&ws, HERE, &[title(n, &[n - 1], 5, &format!("title {n}"))]).unwrap();
+        append_events(
+            &ws,
+            writer_id(HERE),
+            &[title(n, &[n - 1], 5, &format!("title {n}"))],
+        )
+        .unwrap();
         let mut caught = projection(&ws).unwrap().into_state();
         let uids: Vec<EventId> = caught.issues().map(Issue::uid).collect();
         assert!(read_texts(&ws, &mut caught, uids));
@@ -56,7 +61,7 @@ fn a_projection_caught_up_for_a_write_is_written_back_once_the_records_after_it_
         }
     }
     assert!(left >= 3 * 10, "{left} left before 3 written back");
-    append_events(&ws, HERE, &[title(n + 1, &[n], 5, "after")]).unwrap();
+    append_events(&ws, writer_id(HERE), &[title(n + 1, &[n], 5, "after")]).unwrap();
     assert_eq!(answers(&view(&ws).unwrap()), replayed(&ws));
     assert_ne!(std::fs::read(projection_path(&ws)).unwrap(), stored);
     assert_eq!(made(&ws).unwrap().values().sum::<u64>(), length(&ws));

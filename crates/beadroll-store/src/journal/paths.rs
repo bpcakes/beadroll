@@ -5,8 +5,9 @@ use std::io;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 
-use beadroll_core::id::is_replica_id;
-use beadroll_core::published::{JournalEntryPath, JournalKind, is_segment_file};
+use beadroll_core::id::ReplicaId;
+use beadroll_core::journal::JournalOrder;
+use beadroll_core::published::{JournalEntryPath, is_segment_file};
 use beadroll_git::IoError;
 
 use crate::error::Error;
@@ -105,7 +106,7 @@ pub(super) fn replica_segments(ws: &Workspace, folder: &Path) -> Result<Vec<Path
 
 pub(crate) fn check_excluded_attempt(
     claims_dir: &Path,
-    replica: &str,
+    replica: ReplicaId,
     path: &Path,
     now_ns: i128,
     unrelated: &mut UnrelatedFiles,
@@ -156,12 +157,11 @@ pub(crate) fn check_excluded_attempt(
     Err(Error::io_message(message))
 }
 
-pub(super) fn validated_replica_folder(ws: &Workspace, replica: &str) -> Result<PathBuf, Error> {
-    if !is_replica_id(replica) {
-        return Err(Error::Identity(format!(
-            "replica id {replica:?} is not eight lowercase hex digits"
-        )));
-    }
+pub(super) fn validated_replica_folder(
+    ws: &Workspace,
+    replica: ReplicaId,
+) -> Result<PathBuf, Error> {
+    let replica = replica.as_str();
     if check_real_directory(&ws.events_dir)? == EntryPresence::Present {
         let _ = check_exact_directory(&ws.events_dir, replica)?;
     }
@@ -219,17 +219,18 @@ pub fn check_journal_destinations<'a>(
             }
             events_checked = true;
         }
-        if cache.check_directory(&ws.events_dir, target.replica)? == EntryPresence::Absent {
+        if cache.check_directory(&ws.events_dir, target.replica.as_str())? == EntryPresence::Absent
+        {
             continue;
         }
-        let machine_dir = ws.events_dir.join(target.replica);
+        let machine_dir = ws.events_dir.join(target.replica.as_str());
         match target.kind {
-            JournalKind::Segment => {
+            JournalOrder::Sequenced => {
                 if cache.check(&machine_dir, target.file)? == EntryPresence::Present {
                     reject_symlink_segment(&machine_dir.join(target.file))?;
                 }
             }
-            JournalKind::Attempt => {
+            JournalOrder::Attempt => {
                 if cache.check_directory(&machine_dir, layout::CLAIMS)? == EntryPresence::Present {
                     let claims_dir = machine_dir.join(layout::CLAIMS);
                     if cache.check(&claims_dir, target.file)? == EntryPresence::Present {
@@ -251,10 +252,11 @@ pub(super) fn check_pending_attempt_path(ws: &Workspace, path: &Path) -> Result<
 
 pub(super) fn check_confirmed_attempt_path(
     ws: &Workspace,
-    machine: &str,
+    machine: ReplicaId,
     file: &str,
     path: &Path,
 ) -> Result<(), Error> {
+    let machine = machine.as_str();
     if check_real_directory(&ws.events_dir)? == EntryPresence::Absent {
         return Ok(());
     }

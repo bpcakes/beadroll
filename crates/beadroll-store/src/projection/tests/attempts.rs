@@ -57,7 +57,12 @@ fn attempts_are_listed_afresh_once_the_segments_are_read() {
         data.insert("generation".into(), Value::from(1));
         let claim = event(5, &[4], "claim", 2, data);
         write_attempt_file(&ws, &claims.join(format!("{}.json", id(5))), &[claim]).unwrap();
-        append_events(&ws, HERE, &[title(6, &[5], 2, "after the claim")]).unwrap();
+        append_events(
+            &ws,
+            writer_id(HERE),
+            &[title(6, &[5], 2, "after the claim")],
+        )
+        .unwrap();
         ws.claims.borrow_mut().seed_same_tick(&claims, before);
         let read = projection(&ws).unwrap().into_state();
         assert!(
@@ -82,7 +87,7 @@ fn a_record_read_from_the_segments_finds_the_attempt_it_builds_on() {
         if stored {
             assert!(replays(&ws));
         }
-        append_events(&ws, HERE, &[title(5, &[4], 2, "grown")]).unwrap();
+        append_events(&ws, writer_id(HERE), &[title(5, &[4], 2, "grown")]).unwrap();
         let claims = ws.events_dir.join(HERE).join("claims");
         std::fs::create_dir_all(&claims).unwrap();
         let gate = home.path().join("gate");
@@ -109,7 +114,12 @@ fn a_record_read_from_the_segments_finds_the_attempt_it_builds_on() {
             data.insert("generation".into(), Value::from(1));
             let claim = event(6, &[5], "claim", 2, data);
             write_attempt_file(&ws, &claims.join(format!("{}.json", id(6))), &[claim]).unwrap();
-            append_events(&ws, HERE, &[title(7, &[6], 2, "after the claim")]).unwrap();
+            append_events(
+                &ws,
+                writer_id(HERE),
+                &[title(7, &[6], 2, "after the claim")],
+            )
+            .unwrap();
             std::fs::write(with(".go"), b"").unwrap();
             reader.join().unwrap()
         });
@@ -128,11 +138,11 @@ fn settle(ws: &Workspace) {
 
 #[test]
 fn a_waiting_projection_reads_changed_records_only_during_replay() {
-    for kind in [JournalFile::Segment, JournalFile::Attempt] {
+    for kind in [JournalOrder::Sequenced, JournalOrder::Attempt] {
         let home = tempfile::tempdir().unwrap();
         let ws = store(home.path(), Some("this build"));
         begun(&ws);
-        append_events(&ws, HERE, &[title(6, &[4, 99], 2, "waiting")]).unwrap();
+        append_events(&ws, writer_id(HERE), &[title(6, &[4, 99], 2, "waiting")]).unwrap();
         assert!(!projection(&ws).unwrap().extendable());
         settle(&ws);
 
@@ -148,8 +158,8 @@ fn a_waiting_projection_reads_changed_records_only_during_replay() {
 
         let next = [title(7, &[6], 3, "also waiting")];
         match kind {
-            JournalFile::Segment => append_events(&ws, HERE, &next).unwrap(),
-            JournalFile::Attempt => {
+            JournalOrder::Sequenced => append_events(&ws, writer_id(HERE), &next).unwrap(),
+            JournalOrder::Attempt => {
                 write_attempt_file(
                     &ws,
                     crate::validated_attempt_path(&ws, &next).unwrap().path(),
@@ -169,25 +179,25 @@ fn a_waiting_projection_reads_changed_records_only_during_replay() {
         assert_eq!(reads("journal.before-read"), 1, "{kind:?}");
         assert_eq!(
             reads("journal.read-attempt"),
-            u64::from(kind == JournalFile::Attempt)
+            u64::from(kind == JournalOrder::Attempt)
         );
     }
 }
 
 #[test]
 fn a_waiting_projection_only_verifies_the_file_of_its_own_tick() {
-    for kind in [JournalFile::Segment, JournalFile::Attempt] {
+    for kind in [JournalOrder::Sequenced, JournalOrder::Attempt] {
         let home = tempfile::tempdir().unwrap();
         let ws = store(home.path(), Some("this build"));
         begun(&ws);
         let waiting = [title(6, &[4, 99], 2, "waiting")];
         let path = match kind {
-            JournalFile::Segment => {
+            JournalOrder::Sequenced => {
                 let path = ws.events_dir.join(HERE).join("000002.jsonl");
                 std::fs::write(&path, crate::journal::encode_events(&waiting).unwrap()).unwrap();
                 path
             }
-            JournalFile::Attempt => {
+            JournalOrder::Attempt => {
                 let path = crate::validated_attempt_path(&ws, &waiting)
                     .unwrap()
                     .into_path();
@@ -209,7 +219,7 @@ fn a_waiting_projection_only_verifies_the_file_of_its_own_tick() {
         assert!(state.pending().contains(&EventId::parse(&id(6)).unwrap()));
         assert_eq!(
             reader.settings.failpoints.hits("journal.before-read"),
-            u64::from(kind == JournalFile::Segment)
+            u64::from(kind == JournalOrder::Sequenced)
         );
         assert_eq!(reader.settings.failpoints.hits("journal.read-attempt"), 0);
     }
@@ -270,7 +280,7 @@ fn a_waiting_projection_replays_on_an_attempt_checksum_mismatch() {
     let attempt = made
         .files
         .iter_mut()
-        .find(|f| f.kind == JournalFile::Attempt)
+        .find(|f| f.kind == JournalOrder::Attempt)
         .unwrap();
     assert_eq!(FileKey::of(&path), Some(attempt.key));
     let mut corrupted = attempt.sum.unwrap().into_bytes();
@@ -339,7 +349,7 @@ fn a_settled_attempt_keeps_its_sum_when_the_projection_catches_up() {
     let kept_sum = || {
         let made = file::read(&projection_path(&ws)).unwrap().made;
         let attempts: Vec<&Held> = (made.files.iter())
-            .filter(|held| held.kind == JournalFile::Attempt)
+            .filter(|held| held.kind == JournalOrder::Attempt)
             .collect();
         assert_eq!(attempts.len(), 1, "{attempts:?}");
         attempts[0].sum
@@ -347,7 +357,7 @@ fn a_settled_attempt_keeps_its_sum_when_the_projection_catches_up() {
     assert_eq!(kept_sum(), summed);
     settle(&ws);
 
-    append_events(&ws, HERE, &[title(6, &[5], 3, "appended")]).unwrap();
+    append_events(&ws, writer_id(HERE), &[title(6, &[5], 3, "appended")]).unwrap();
     let reader = failing(
         home.path(),
         Some("this build"),

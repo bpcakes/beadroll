@@ -162,7 +162,7 @@ fn prime(
     };
     let active_ws = sync.as_ref().and_then(|s| s.adopted.as_ref()).or(ws);
     let replica = replica_id(settings)?;
-    let me = actor.label(replica.as_deref().unwrap_or("?"));
+    let me = actor.label(replica);
     let mut context = vec![format!("You are {} (machine, agent, thread).", me.shown())];
     if let Some(synced) = &sync {
         context.push(synced.note.clone());
@@ -174,7 +174,7 @@ fn prime(
     let reader = Reader {
         actor,
         me: &me,
-        replica: replica.as_deref(),
+        replica,
         now: super::real_seconds(&settings.clock),
     };
     match active_ws {

@@ -2,6 +2,7 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 use std::sync::Arc;
 
+use beadroll_core::id::ReplicaId;
 use beadroll_core::json::{Int, Object, Value};
 use beadroll_core::metadata::Metadata;
 use beadroll_core::projection::Projection;
@@ -26,7 +27,7 @@ struct SnapshotState {
     state: State,
     pending: Vec<Vec<Value>>,
     meta: Arc<Metadata>,
-    machine: Option<String>,
+    machine: Option<ReplicaId>,
     remote: Value,
     remote_id: Value,
     unpublished: Option<Int>,
@@ -90,7 +91,7 @@ pub(crate) fn snapshot(ctx: &Context<'_>) -> Result<Outcome, Failure> {
 
 struct ReadMeta {
     meta: Arc<Metadata>,
-    machine: Option<String>,
+    machine: Option<ReplicaId>,
     remote: Value,
     remote_id: Value,
     unpublished: Option<Int>,

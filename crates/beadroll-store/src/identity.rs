@@ -5,7 +5,7 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 
 use crate::layout;
-use beadroll_core::id::is_replica_id;
+use beadroll_core::id::ReplicaId;
 use beadroll_core::json::{self, Fields, Format, Value};
 use beadroll_git::IoError;
 
@@ -33,7 +33,7 @@ pub fn hex_token(n: usize) -> String {
     out
 }
 
-pub fn replica_id(settings: &Settings) -> Result<Option<String>, Error> {
+pub fn replica_id(settings: &Settings) -> Result<Option<ReplicaId>, Error> {
     let path = settings.home()?.join(layout::REPLICA);
     if !path.exists() {
         return Ok(None);
@@ -41,7 +41,7 @@ pub fn replica_id(settings: &Settings) -> Result<Option<String>, Error> {
     read_replica_id(&path).map(Some)
 }
 
-pub fn ensure_replica_id(settings: &Settings) -> Result<String, Error> {
+pub fn ensure_replica_id(settings: &Settings) -> Result<ReplicaId, Error> {
     let home = settings.home()?;
     let path = home.join(layout::REPLICA);
     if !path.exists() {
@@ -51,7 +51,7 @@ pub fn ensure_replica_id(settings: &Settings) -> Result<String, Error> {
     read_replica_id(&path)
 }
 
-fn read_replica_id(path: &Path) -> Result<String, Error> {
+fn read_replica_id(path: &Path) -> Result<ReplicaId, Error> {
     let raw = std::fs::read(path).map_err(|error| {
         Error::io_message(format!(
             "{}: {} (fix its access; do not replace it: the claims this machine holds belong to \
@@ -62,10 +62,7 @@ fn read_replica_id(path: &Path) -> Result<String, Error> {
     })?;
     let ident = json_text(&raw)
         .ok()
-        .and_then(|value| match value.get("id") {
-            Some(Value::Str(id)) if is_replica_id(id) => Some(id.clone()),
-            _ => None,
-        });
+        .and_then(|value| ReplicaId::parse(value.get("id")?.as_str()?));
     ident.ok_or_else(|| {
         Error::Identity(format!(
             "{} is not a valid machine identity; restore it, or move it aside to mint a new one \
@@ -78,7 +75,10 @@ fn read_replica_id(path: &Path) -> Result<String, Error> {
 fn mint(path: &Path, settings: &Settings) -> Result<(), Error> {
     let tmp = path.with_file_name(format!(".replica.{}.tmp", std::process::id()));
     let body = Fields::new()
-        .with("id", hex_token(8))
+        .with(
+            "id",
+            ReplicaId::from_u32(uuid::Uuid::new_v4().as_fields().0),
+        )
         .with("alias", short_hostname())
         .into_value();
     let text = json::write(&body, Format::ASCII)?;

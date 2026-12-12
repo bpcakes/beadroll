@@ -1,6 +1,7 @@
 use super::taken::differential;
 use super::{MACHINES, Machine, World, load};
 use crate::id::EventId;
+use crate::journal::JournalOrder;
 use crate::json::{Object, Value};
 use crate::projection::tests::HistoryKind;
 use crate::replay::replay;
@@ -157,7 +158,7 @@ fn judged(seeds: impl IntoIterator<Item = u64>) -> Judged {
             }
             let state = replay(load(&world, &world.machines[0].known)).unwrap();
             for (at, causes) in built {
-                let sequenced = !world.events[at].attempt;
+                let sequenced = world.events[at].order == JournalOrder::Sequenced;
                 let id = world.id_of(at);
                 let held_back =
                     causes.waits || (sequenced && (causes.broken || causes.predecessor_waits));
@@ -170,7 +171,7 @@ fn judged(seeds: impl IntoIterator<Item = u64>) -> Judged {
                 );
                 let before: Vec<usize> = (0..at)
                     .filter(|at| world.folders[world.events[*at].machine] == MACHINES[0])
-                    .filter(|at| !world.events[*at].attempt)
+                    .filter(|at| world.events[*at].order == JournalOrder::Sequenced)
                     .collect();
                 let placeholder = (before.last()).is_some_and(|last| {
                     world.events[*last]

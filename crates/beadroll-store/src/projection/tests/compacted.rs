@@ -15,14 +15,19 @@ fn a_write_back_compacts_the_knowledge_only_once_it_holds_more_than_an_eighth_mo
     let creates: Vec<Value> = (5..45)
         .map(|n| create(n, &[n - 1], &format!("pr-{n}")))
         .collect();
-    append_events(&ws, HERE, &creates).unwrap();
+    append_events(&ws, writer_id(HERE), &creates).unwrap();
     assert!(replays(&ws), "made whole, and written back");
     let mut last = stored(&ws);
     assert_eq!(last.known(), last.compacted());
     let replayed = |ws: &Workspace| answers(&replay(load_journal(ws).unwrap()).unwrap());
     let (mut taken, mut compactions, mut left, mut by_writes) = (0, 0, 0, 0);
     for n in 45..240 {
-        append_events(&ws, HERE, &[title(n, &[n - 1], 5, &format!("title {n}"))]).unwrap();
+        append_events(
+            &ws,
+            writer_id(HERE),
+            &[title(n, &[n - 1], 5, &format!("title {n}"))],
+        )
+        .unwrap();
         taken += 1;
         let writing = (n / 16) % 2 == 0;
         let state = if writing {

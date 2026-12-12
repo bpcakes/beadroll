@@ -1,7 +1,7 @@
 use beadroll_core::code::Code;
 use beadroll_core::json::{Format, write};
 use beadroll_store::{Actor, layout};
-use beadroll_test_support::events::{Event, id};
+use beadroll_test_support::events::{Event, id, writer_id};
 use beadroll_test_support::{Sandbox, built_bead, json};
 
 use super::{Acceptance, Receipt, Retirement, Settlement, SignatureMatch, settle};
@@ -27,7 +27,7 @@ fn valid_claim_attempt(event_id: &str) -> Vec<u8> {
 fn a_recognised_retry_keeps_its_accepted_receipt_when_retiring_newer_receipts_fails() {
     let sandbox = Sandbox::new(built_bead());
     let ws = store(&sandbox, "receipt-order");
-    let replica = "aaaa0001";
+    let replica = writer_id("aaaa0001");
     let actor = Actor::writable(json!({"agent": "codex", "thread": "retry-order"}));
     let signature = write(
         &json!({"actor": (actor.value.clone()), "args": {"command": "claim"}, "request": null}),
@@ -36,7 +36,7 @@ fn a_recognised_retry_keeps_its_accepted_receipt_when_retiring_newer_receipts_fa
     .unwrap();
     let accepted_id = "0190a8a2-5e9a-7000-8000-000000000001";
     let newer_id = "ffffffff-ffff-7fff-8fff-ffffffffffff";
-    let claims = ws.events_dir.join(replica).join(layout::CLAIMS);
+    let claims = ws.events_dir.join(replica.as_str()).join(layout::CLAIMS);
     let pending = ws.dir.join("pending");
     std::fs::create_dir_all(&claims).unwrap();
     std::fs::create_dir_all(&pending).unwrap();
@@ -87,7 +87,7 @@ fn a_recognised_retry_keeps_its_accepted_receipt_when_retiring_newer_receipts_fa
 fn a_recognised_retry_keeps_its_receipt_when_attempt_is_unreadable_or_malformed() {
     let sandbox = Sandbox::new(built_bead());
     let ws = store(&sandbox, "receipt-attempt-errors");
-    let replica = "aaaa0001";
+    let replica = writer_id("aaaa0001");
     let actor = Actor::writable(json!({"agent": "codex", "thread": "retry-errors"}));
     let signature = write(
         &json!({"actor": (actor.value.clone()), "args": {"command": "release"}, "request": null}),
@@ -96,7 +96,7 @@ fn a_recognised_retry_keeps_its_receipt_when_attempt_is_unreadable_or_malformed(
     .unwrap();
     let accepted_id = "0190a8a2-5e9a-7000-8000-000000000002";
     let other_id = "0190a8a2-5e9a-7000-8000-000000000099";
-    let claims = ws.events_dir.join(replica).join(layout::CLAIMS);
+    let claims = ws.events_dir.join(replica.as_str()).join(layout::CLAIMS);
     let pending = ws.dir.join("pending");
     std::fs::create_dir_all(&claims).unwrap();
     std::fs::create_dir_all(&pending).unwrap();

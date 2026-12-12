@@ -113,7 +113,7 @@ mod tests {
 
     use beadroll_core::id::EventId;
     use beadroll_core::json::Fields;
-    use beadroll_test_support::events::{Event, id};
+    use beadroll_test_support::events::{Event, id, writer_id};
 
     use super::{pending_listed, projection_selecting, view_outline, view_selecting};
     use crate::journal::{append_events, encode_events, pending_dir, pending_paths};
@@ -155,7 +155,7 @@ mod tests {
                     .into_value(),
             )
             .json();
-        append_events(&ws, "aa000001", [init, create]).unwrap();
+        append_events(&ws, writer_id("aa000001"), [init, create]).unwrap();
         (ws, issue_id)
     }
 
