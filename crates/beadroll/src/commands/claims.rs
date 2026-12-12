@@ -1,12 +1,51 @@
 use beadroll_core::event::Field;
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Int, Value};
-use beadroll_core::state::{Claim, State, ThreadKey};
+use beadroll_core::state::{Claim, Issue, State, ThreadKey};
 use beadroll_core::text::str_of;
 use beadroll_core::time::event_time;
 use beadroll_store::{MetadataRead, machine_aliases, view_outline};
 
 use super::{Context, Failure, Line, Reply, Tone, machine_name, need_tracker};
+
+pub(super) struct IssueOwners<'a> {
+    pub(super) confirmed: Option<&'a str>,
+    pub(super) branch: Option<String>,
+    provisional: Vec<&'a str>,
+}
+
+impl<'a> IssueOwners<'a> {
+    pub(super) fn of(issue: &'a Issue) -> Self {
+        let (confirmed, branch) = match issue.claim() {
+            Some(held) => (Some(held.owner.as_ref()), held.branch()),
+            None => (None, issue.where_branch()),
+        };
+        let mut provisional: Vec<_> = issue
+            .provisional_claims()
+            .iter()
+            .map(|held| held.owner.as_ref())
+            .collect();
+        provisional.sort_unstable();
+        provisional.dedup();
+        Self {
+            confirmed,
+            branch,
+            provisional,
+        }
+    }
+
+    pub(super) fn provisional_note(&self) -> Option<String> {
+        (!self.provisional.is_empty())
+            .then(|| format!(" (provisional: {})", self.provisional.join(", ")))
+    }
+
+    pub(super) fn append_to(self, fields: Fields) -> Fields {
+        fields
+            .with_some("claim_owner", self.confirmed)
+            .with_non_empty("provisional_owners", self.provisional)
+            .with_some("branch", self.branch)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ClaimActivity {
