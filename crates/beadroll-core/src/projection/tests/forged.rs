@@ -1,7 +1,6 @@
 use super::super::codec::Unreadable;
 use super::super::{Encoded, Projection, Record, decode_state, project};
-use super::fixture::{HERE, at, event, event_id, fields, journal, record};
-use crate::journal::JournalOrder;
+use super::fixture::{HERE, at, event_id, fields, journal};
 use crate::json::{Object, Value};
 
 fn three() -> Vec<Record> {
@@ -142,20 +141,23 @@ fn an_index_naming_another_event_last_in_a_journal_is_refused() {
     );
 }
 
+fn assert_comment_requires_replay(projection: Projection, cause: u128, text: &str) {
+    let mut data = Object::new();
+    data.insert("text".into(), Value::from(text));
+    let comment = at(7, HERE, &[6, cause], "comment", 2, data);
+    let extended = projection.extend(vec![comment]).unwrap();
+    assert!(
+        matches!(extended, super::super::Extended::Replay),
+        "the event waits for a cause missing from the journal or its index"
+    );
+}
+
 #[test]
 fn an_id_the_journal_does_not_hold_is_no_cause_an_extension_applies_after() {
     let mut projection = project(journal(&three())).unwrap();
     let stale = event_id(90);
     projection.ids.insert(stale);
-    let mut data = Object::new();
-    data.insert("text".into(), Value::from("on the frontier and a stale id"));
-    let event = event(7, HERE, &[6, 90], "comment", 2, data);
-    let batch = vec![record(event, HERE, JournalOrder::Sequenced)];
-    let extended = projection.extend(batch).unwrap();
-    assert!(
-        matches!(extended, super::super::Extended::Replay),
-        "the event waits for a cause no journal holds"
-    );
+    assert_comment_requires_replay(projection, 90, "on the frontier and a stale id");
 }
 
 #[test]
@@ -163,15 +165,7 @@ fn a_record_kept_without_its_id_is_no_cause_an_extension_applies_after() {
     let mut projection = project(journal(&three())).unwrap();
     let held = event_id(2);
     assert!(projection.ids.remove(&held), "an issue's create, kept");
-    let mut data = Object::new();
-    data.insert("text".into(), Value::from("on the frontier and a create"));
-    let event = event(7, HERE, &[6, 2], "comment", 2, data);
-    let batch = vec![record(event, HERE, JournalOrder::Sequenced)];
-    let extended = projection.extend(batch).unwrap();
-    assert!(
-        matches!(extended, super::super::Extended::Replay),
-        "the event waits for a cause the journal does not hold"
-    );
+    assert_comment_requires_replay(projection, 2, "on the frontier and a create");
 }
 
 #[test]
@@ -180,8 +174,7 @@ fn an_index_naming_an_event_its_ids_lack_is_refused() {
     let mut data = Object::new();
     data.insert("text".into(), Value::from("built on the last create"));
     let there = "0000bb02";
-    let on = event(8, there, &[6], "comment", 2, data);
-    records.push(record(on, there, JournalOrder::Sequenced));
+    records.push(at(8, there, &[6], "comment", 2, data));
     let projection = project(journal(&records)).unwrap();
     let tail = event_id(6);
     assert_eq!(projection.tails.get(HERE), Some(&tail));
@@ -270,22 +263,23 @@ fn tabled_records_accept_references_and_refuse_inline_entries() {
     assert_eq!(tabled.trailer.number().unwrap(), 7);
     tabled.trailer.done().unwrap();
 
+    let inline = |value: Writer| {
+        let mut forged = TabledWriter::new(Table::default(), 0);
+        forged.records().copy(&value.finish());
+        let (trailer, _) = forged.write_table();
+        trailer.finish()
+    };
+
     let mut inline_name = Writer::default();
     inline_name.name(&label);
-    let mut forged = TabledWriter::new(Table::default(), 0);
-    forged.records().copy(&inline_name.finish());
-    let (trailer, _) = forged.write_table();
-    let bytes = trailer.finish();
+    let bytes = inline(inline_name);
     let mut tabled = Reader::tabled(&bytes).unwrap();
     assert_eq!(tabled.records.name(), Err(Unreadable("a name")));
     tabled.trailer.done().unwrap();
 
     let mut inline_shared = Writer::default();
     inline_shared.shared(&shared);
-    let mut forged = TabledWriter::new(Table::default(), 0);
-    forged.records().copy(&inline_shared.finish());
-    let (trailer, _) = forged.write_table();
-    let bytes = trailer.finish();
+    let bytes = inline(inline_shared);
     let mut tabled = Reader::tabled(&bytes).unwrap();
     assert_eq!(tabled.records.shared(), Err(Unreadable("a shared value")));
     tabled.trailer.done().unwrap();
@@ -370,51 +364,37 @@ fn text_decoder_refuses_duplicate_or_bookkeeping_fields_without_mutating_registe
     };
     let valid_texts = super::text_at(&encoded.texts, place);
     assert_eq!(&valid_texts[..3], &[3, Field::Title.index() as u8, 0]);
-    let before_reg = decoded
-        .state()
-        .issue(issue_uid)
-        .unwrap()
-        .registers()
-        .clone();
-
-    let mut dup_texts = valid_texts.to_vec();
-    dup_texts[0] = 4;
-    dup_texts.splice(3..3, [Field::Title.index() as u8, 0]);
-    let dup_place = TextPlace {
-        at: 0,
-        len: u32::try_from(dup_texts.len()).unwrap(),
-        sum: sum(&dup_texts),
-    };
-    let mut state = decoded.state().clone();
-    if let Texts::There(stored) = &mut state.issues.get_mut(&issue_uid).unwrap().texts {
-        stored.place = dup_place;
-    }
-    assert_eq!(
-        state.read_texts(issue_uid, dup_place, &dup_texts),
-        Err(Unreadable("a field twice"))
-    );
-    assert!(!state.issue(issue_uid).unwrap().texts().here());
-    assert_eq!(state.issue(issue_uid).unwrap().registers(), &before_reg);
-
-    for bookkeeping in [Field::CreatedAt, Field::UpdatedAt, Field::CreatedBy] {
-        let mut bad_texts = valid_texts.to_vec();
-        bad_texts[0] = 4;
-        bad_texts.splice(3..3, [bookkeeping.index() as u8, 0]);
+    let reject =
+        |mut state: crate::state::State, place: TextPlace, bytes: &[u8], reason: &'static str| {
+            let before = state.issue(issue_uid).unwrap().registers().clone();
+            assert_eq!(
+                state.read_texts(issue_uid, place, bytes),
+                Err(Unreadable(reason))
+            );
+            let issue = state.issue(issue_uid).unwrap();
+            assert!(!issue.texts().here());
+            assert_eq!(issue.registers(), &before);
+        };
+    for (field, reason) in [
+        (Field::Title, "a field twice"),
+        (Field::CreatedAt, "a register field"),
+        (Field::UpdatedAt, "a register field"),
+        (Field::CreatedBy, "a register field"),
+    ] {
+        let mut bytes = valid_texts.to_vec();
+        bytes[0] = 4;
+        bytes.splice(3..3, [field.index() as u8, 0]);
         let bad_place = TextPlace {
             at: 0,
-            len: u32::try_from(bad_texts.len()).unwrap(),
-            sum: sum(&bad_texts),
+            len: u32::try_from(bytes.len()).unwrap(),
+            sum: sum(&bytes),
         };
         let mut state = decoded.state().clone();
-        if let Texts::There(stored) = &mut state.issues.get_mut(&issue_uid).unwrap().texts {
-            stored.place = bad_place;
-        }
-        assert_eq!(
-            state.read_texts(issue_uid, bad_place, &bad_texts),
-            Err(Unreadable("a register field")),
-            "{bookkeeping:?}"
-        );
-        assert_eq!(state.issue(issue_uid).unwrap().registers(), &before_reg);
+        let Texts::There(stored) = &mut state.issues.get_mut(&issue_uid).unwrap().texts else {
+            panic!("expected deferred texts for {field:?}")
+        };
+        stored.place = bad_place;
+        reject(state, bad_place, &bytes, reason);
     }
 
     let mut state = decoded.state().clone();
@@ -425,16 +405,7 @@ fn text_decoder_refuses_duplicate_or_bookkeeping_fields_without_mutating_registe
         .unwrap()
         .reg
         .insert_value(desc, IdMap::of(issue_uid, Value::from("already here")));
-    let before_poisoned = state.issue(issue_uid).unwrap().registers().clone();
-    assert_eq!(
-        state.read_texts(issue_uid, place, valid_texts),
-        Err(Unreadable("a field twice"))
-    );
-    assert!(!state.issue(issue_uid).unwrap().texts().here());
-    assert_eq!(
-        state.issue(issue_uid).unwrap().registers(),
-        &before_poisoned
-    );
+    reject(state, place, valid_texts, "a field twice");
 
     let mut clean = decoded.state().clone();
     assert!(clean.read_texts(issue_uid, place, valid_texts).is_ok());
