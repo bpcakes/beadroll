@@ -4,8 +4,8 @@ use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use beadroll_core::json::Value;
 use beadroll_core::metadata::Metadata;
 use beadroll_git::{
-    is_local_path, local_remote_digest, normalize_remote, realpath, remote_digest,
-    safe_display_remote, without_password,
+    Output, is_local_path, local_remote_digest, normalize_remote, realpath, remote_digest,
+    safe_display_remote, strip_text_bytes, without_password,
 };
 
 use super::Workspace;
@@ -328,9 +328,9 @@ fn rewritten(git: &beadroll_git::Env, url: &OsStr) -> Result<bool, Error> {
         }))
 }
 
-struct Configured {
-    url: OsString,
-    push: bool,
+pub(crate) struct Configured {
+    pub(crate) url: OsString,
+    pub(crate) push: bool,
 }
 
 fn configured_remote(git: &beadroll_git::Env, name: &OsStr) -> Result<Option<Configured>, Error> {
@@ -339,84 +339,88 @@ fn configured_remote(git: &beadroll_git::Env, name: &OsStr) -> Result<Option<Con
     let listed = git
         .git(["config", "--get-regexp", pattern.as_str()])
         .run()?;
+    Ok(configured_url(&listed, name.as_bytes()))
+}
+
+pub(crate) fn configured_url(listed: &Output, name: &[u8]) -> Option<Configured> {
     if !listed.success() {
-        return Ok(None);
+        return None;
     }
-    let url = configured_url(&listed.stdout, name.as_bytes());
-    let push = listed_url(&listed.stdout, name.as_bytes(), b"pushurl").is_some();
-    Ok((!url.is_empty()).then(|| Configured {
-        url: OsString::from_vec(url),
-        push,
-    }))
-}
-
-pub(crate) fn configured_url(listed: &[u8], name: &[u8]) -> Vec<u8> {
-    listed_url(listed, name, b"pushurl")
-        .or_else(|| listed_url(listed, name, b"url"))
-        .map(<[u8]>::to_vec)
-        .unwrap_or_default()
-}
-
-pub(crate) fn listed_url<'a>(listed: &'a [u8], name: &[u8], key: &[u8]) -> Option<&'a [u8]> {
-    let wanted = [&b"remote."[..], name, b".", key].concat();
-    split_lines(listed).into_iter().find_map(|line| {
-        let (listed_key, url) = match line.iter().position(|b| *b == b' ') {
-            Some(at) => (&line[..at], &line[at + 1..]),
-            None => (line, &b""[..]),
+    let prefix = [&b"remote."[..], name, b"."].concat();
+    let mut fetch = None;
+    for line in listed.stdout_lines() {
+        let Some(at) = line.iter().position(|b| *b == b' ') else {
+            continue;
         };
-        let url = beadroll_git::strip_text_bytes(url);
-        (listed_key == wanted.as_slice() && !url.is_empty()).then_some(url)
-    })
-}
-
-fn split_lines(data: &[u8]) -> Vec<&[u8]> {
-    let mut lines = Vec::new();
-    let mut start = 0;
-    let mut at = 0;
-    while at < data.len() {
-        let width = match &data[at..] {
-            [b'\r', b'\n', ..] => 2,
-            [b'\n' | b'\r' | 0x0b | 0x0c | 0x1c | 0x1d | 0x1e, ..] => 1,
-            [0xc2, 0x85, ..] => 2,
-            [0xe2, 0x80, 0xa8 | 0xa9, ..] => 3,
-            _ => 0,
+        let Some(key) = line[..at].strip_prefix(prefix.as_slice()) else {
+            continue;
         };
-        if width == 0 {
-            at += 1;
+        let url = strip_text_bytes(&line[at + 1..]);
+        if url.is_empty() {
             continue;
         }
-        lines.push(&data[start..at]);
-        at += width;
-        start = at;
+        match key {
+            b"pushurl" => {
+                return Some(Configured {
+                    url: OsStr::from_bytes(url).to_owned(),
+                    push: true,
+                });
+            }
+            b"url" if fetch.is_none() => fetch = Some(OsStr::from_bytes(url)),
+            _ => {}
+        }
     }
-    if start < data.len() {
-        lines.push(&data[start..]);
-    }
-    lines
+    fetch.map(|url| Configured {
+        url: url.to_owned(),
+        push: false,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use beadroll_git::Ended;
+
+    fn listing(stdout: &[u8]) -> Output {
+        Output {
+            ended: Ended::Exit(0),
+            stdout: stdout.to_vec(),
+            stderr: Vec::new(),
+        }
+    }
 
     #[test]
     fn lines_split_at_unicode_boundaries() {
-        assert_eq!(
-            split_lines(b"a b\r\nc\xc2\x85d\xffe\n"),
-            [&b"a b"[..], b"c", b"d\xffe"]
-        );
+        let output = listing(b"a b\r\nc\xc2\x85d\xffe\n");
+        assert!(output.stdout_lines().eq([&b"a b"[..], b"c", b"d\xffe"]));
     }
 
     #[test]
     fn a_remotes_configured_url_is_its_first_push_url_else_its_first_url() {
-        let listed = b"remote.up.stream.url /fetch\nremote.up.stream.pushurl\n\
+        let listed = listing(
+            b"remote.up.stream.url /fetch\nremote.up.stream.pushurl\n\
                        remote.up.stream.pushurl /push\nremote.up.stream.pushurl /second\n\
-                       remote.Up.stream.pushurl /other\n";
-        assert_eq!(configured_url(listed, b"up.stream"), b"/push");
-        assert_eq!(configured_url(listed, b"Up.stream"), b"/other");
-        assert_eq!(configured_url(listed, b"up"), b"");
-        let fetched = b"remote.origin.url /fetch\nremote.origin.url /second\n";
-        assert_eq!(configured_url(fetched, b"origin"), b"/fetch");
+                       remote.Up.stream.pushurl /other\n",
+        );
+        let pushed = configured_url(&listed, b"up.stream").unwrap();
+        assert_eq!(pushed.url, "/push");
+        assert!(pushed.push);
+        assert_eq!(configured_url(&listed, b"Up.stream").unwrap().url, "/other");
+        assert!(configured_url(&listed, b"up").is_none());
+        let fetched = listing(b"remote.origin.url /fetch\nremote.origin.url /second\n");
+        let origin = configured_url(&fetched, b"origin").unwrap();
+        assert_eq!(origin.url, "/fetch");
+        assert!(!origin.push);
+    }
+
+    #[test]
+    fn empty_push_urls_and_unsuccessful_listings_do_not_override_remote_selection() {
+        let mut listed = listing(b"remote.x.url \xc2\xa0repo/\xff \r\nremote.x.pushurl \t \xe2\x80\xa8remote.y.pushurl /other");
+        let chosen = configured_url(&listed, b"x").unwrap();
+        assert_eq!(chosen.url.as_bytes(), b"repo/\xff");
+        assert!(!chosen.push);
+        listed.ended = Ended::Exit(1);
+        assert!(configured_url(&listed, b"x").is_none());
     }
 
     #[test]

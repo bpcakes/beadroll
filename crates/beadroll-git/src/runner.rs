@@ -275,6 +275,10 @@ impl Output {
         failure(&args, self)
     }
 
+    pub fn stdout_lines(&self) -> impl Iterator<Item = &[u8]> {
+        crate::text::byte_lines(&self.stdout)
+    }
+
     pub fn stdout_text(&self) -> String {
         String::from_utf8_lossy(strip_ascii(&self.stdout)).into_owned()
     }

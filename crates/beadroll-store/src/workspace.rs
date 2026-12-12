@@ -24,8 +24,8 @@ use crate::memo::FileKey;
 use crate::settings::{Clock, Settings, normalize_path};
 
 pub use lock::WorkspaceLock;
+pub(crate) use remote::configured_url;
 pub use remote::{Endpoint, NonEmptyUrl, RemoteSource};
-pub(crate) use remote::{configured_url, listed_url};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MetadataRead {
