@@ -1,11 +1,13 @@
 use std::collections::{HashMap, HashSet};
 
+use super::components::visit_components;
 use crate::id::EventId;
 use crate::state::{Issue, State};
 
-const UNVISITED: usize = usize::MAX;
 const STRIPE_BITS: usize = 2048;
 const STRIPE_WORDS: usize = STRIPE_BITS / 64;
+
+type CountBits<W> = fn(&mut W, &[u64]);
 
 #[derive(Clone, Debug)]
 pub(crate) struct CondensedDag {
@@ -17,7 +19,14 @@ pub(crate) struct CondensedDag {
 
 impl CondensedDag {
     pub(crate) fn from_adjacency(count: usize, adj: &[Vec<usize>]) -> CondensedDag {
-        let (sccs, assigned) = tarjan_sccs(count, adj);
+        let mut assigned = vec![usize::MAX; count];
+        let mut sccs = Vec::new();
+        visit_components(count, adj, |members| {
+            for &member in members {
+                assigned[member] = sccs.len();
+            }
+            sccs.push(members.to_vec());
+        });
         let scc_count = sccs.len();
         let mut edges = vec![Vec::new(); scc_count];
         for (u, targets) in adj.iter().take(count).enumerate() {
@@ -76,57 +85,19 @@ impl CondensedDag {
         is_zero: impl Fn(&W) -> bool,
         add: impl Fn(&mut W, W),
     ) -> Vec<W> {
-        self.resolve_reach(
-            queries,
-            scc_weight,
-            is_zero,
-            &add,
-            |totals, chunk, bits, words, query_locals, local_tree| {
-                for (slot, &q_local) in totals.iter_mut().zip(query_locals) {
-                    let Some(q_local) = q_local else {
-                        continue;
-                    };
-                    let slice = &bits[q_local * words..(q_local + 1) * words];
-                    for (word_idx, &word) in slice.iter().enumerate() {
-                        let mut rem = word;
-                        while rem != 0 {
-                            let bit = rem.trailing_zeros() as usize;
-                            add(slot, local_tree[chunk[word_idx * 64 + bit]]);
-                            rem &= rem - 1;
-                        }
-                    }
-                }
-            },
-        )
+        self.resolve_reach(queries, scc_weight, is_zero, &add, |_, _| None)
     }
 
     pub(crate) fn reachable_counts(&self, queries: &[usize], scc_weight: &[usize]) -> Vec<usize> {
+        fn count_bits(total: &mut usize, row: &[u64]) {
+            *total += row.iter().map(|w| w.count_ones() as usize).sum::<usize>();
+        }
         self.resolve_reach(
             queries,
             scc_weight,
             |&w| w == 0,
             &|acc, v| *acc += v,
-            |totals, chunk, bits, words, query_locals, local_tree| {
-                let all_ones = chunk.iter().all(|&m| local_tree[m] == 1);
-                for (slot, &q_local) in totals.iter_mut().zip(query_locals) {
-                    let Some(q_local) = q_local else {
-                        continue;
-                    };
-                    let slice = &bits[q_local * words..(q_local + 1) * words];
-                    if all_ones {
-                        *slot += slice.iter().map(|w| w.count_ones() as usize).sum::<usize>();
-                    } else {
-                        for (word_idx, &word) in slice.iter().enumerate() {
-                            let mut rem = word;
-                            while rem != 0 {
-                                let bit = rem.trailing_zeros() as usize;
-                                *slot += local_tree[chunk[word_idx * 64 + bit]];
-                                rem &= rem - 1;
-                            }
-                        }
-                    }
-                }
-            },
+            |chunk, weights| chunk.iter().all(|&m| weights[m] == 1).then_some(count_bits),
         )
     }
 
@@ -136,7 +107,7 @@ impl CondensedDag {
         scc_weight: &[W],
         is_zero: impl Fn(&W) -> bool,
         add: &impl Fn(&mut W, W),
-        mut accumulate: impl FnMut(&mut [W], &[usize], &[u64], usize, &[Option<usize>], &[W]),
+        unit_counter: impl Fn(&[usize], &[W]) -> Option<CountBits<W>>,
     ) -> Vec<W> {
         if queries.is_empty() {
             return Vec::new();
@@ -165,7 +136,25 @@ impl CondensedDag {
             &sub.local_edges,
             &merges,
             |chunk, bits, words| {
-                accumulate(&mut totals, chunk, bits, words, &query_locals, &local_tree);
+                let count = unit_counter(chunk, &local_tree);
+                for (slot, &local) in totals.iter_mut().zip(&query_locals) {
+                    let Some(local) = local else {
+                        continue;
+                    };
+                    let row = &bits[local * words..(local + 1) * words];
+                    if let Some(count) = count {
+                        count(slot, row);
+                        continue;
+                    }
+                    for (word_idx, &word) in row.iter().enumerate() {
+                        let mut rem = word;
+                        while rem != 0 {
+                            let bit = rem.trailing_zeros() as usize;
+                            add(slot, local_tree[chunk[word_idx * 64 + bit]]);
+                            rem &= rem - 1;
+                        }
+                    }
+                }
             },
         );
         totals
@@ -266,67 +255,6 @@ fn single_descendant_sum<W: Copy + Default>(
         }
     }
     total
-}
-
-fn tarjan_sccs(count: usize, adj: &[Vec<usize>]) -> (Vec<Vec<usize>>, Vec<usize>) {
-    let mut index = vec![UNVISITED; count];
-    let mut low = vec![UNVISITED; count];
-    let mut on_stack = vec![false; count];
-    let mut tarjan_stack = Vec::new();
-    let mut next_index = 0usize;
-    let mut sccs = Vec::new();
-    let mut assigned = vec![UNVISITED; count];
-    let mut work: Vec<(usize, usize)> = Vec::new();
-    for root in 0..count {
-        if index[root] != UNVISITED {
-            continue;
-        }
-        index[root] = next_index;
-        low[root] = next_index;
-        next_index += 1;
-        tarjan_stack.push(root);
-        on_stack[root] = true;
-        work.push((root, 0));
-        while let Some(&(u, edge_idx)) = work.last() {
-            if let Some(&v) = adj.get(u).and_then(|row| row.get(edge_idx)) {
-                if let Some(top) = work.last_mut() {
-                    top.1 += 1;
-                }
-                if v >= count {
-                    continue;
-                }
-                if index[v] == UNVISITED {
-                    index[v] = next_index;
-                    low[v] = next_index;
-                    next_index += 1;
-                    tarjan_stack.push(v);
-                    on_stack[v] = true;
-                    work.push((v, 0));
-                } else if on_stack[v] {
-                    low[u] = low[u].min(index[v]);
-                }
-                continue;
-            }
-            work.pop();
-            if let Some(&(parent, _)) = work.last() {
-                low[parent] = low[parent].min(low[u]);
-            }
-            if low[u] == index[u] {
-                let scc_id = sccs.len();
-                let mut members = Vec::new();
-                while let Some(member) = tarjan_stack.pop() {
-                    on_stack[member] = false;
-                    assigned[member] = scc_id;
-                    members.push(member);
-                    if member == u {
-                        break;
-                    }
-                }
-                sccs.push(members);
-            }
-        }
-    }
-    (sccs, assigned)
 }
 
 struct ReachableSubgraph {

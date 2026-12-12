@@ -1,5 +1,6 @@
 mod blockers;
 mod close_impact;
+mod components;
 mod cycles;
 mod dag;
 #[cfg(test)]

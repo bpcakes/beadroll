@@ -1,68 +1,35 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::Hash;
 
-use super::MAX_CYCLES;
+use indexmap::IndexSet;
 
-pub(crate) fn strongly_connected<N, F>(nodes: &[N], edges: &F) -> Vec<Vec<N>>
-where
-    N: Clone + Ord + Hash,
-    F: Fn(&N) -> Vec<N>,
-{
-    let mut index: HashMap<N, usize> = HashMap::new();
-    let mut low: HashMap<N, usize> = HashMap::new();
-    let (mut on_stack, mut stack, mut out) = (HashSet::new(), Vec::new(), Vec::new());
-    for root in nodes {
-        if index.contains_key(root) {
-            continue;
-        }
-        let mut work = vec![(root.clone(), edges(root).into_iter())];
-        index.insert(root.clone(), index.len());
-        low.insert(root.clone(), index.len() - 1);
-        stack.push(root.clone());
-        on_stack.insert(root.clone());
-        while let Some((node, children)) = work.last_mut() {
-            let node = node.clone();
-            if let Some(child) = children.next() {
-                if !index.contains_key(&child) {
-                    let at = index.len();
-                    index.insert(child.clone(), at);
-                    low.insert(child.clone(), at);
-                    stack.push(child.clone());
-                    on_stack.insert(child.clone());
-                    let next = edges(&child).into_iter();
-                    work.push((child, next));
-                } else if on_stack.contains(&child) {
-                    let reached = index.get(&child).copied().unwrap_or(usize::MAX);
-                    if let Some(own) = low.get_mut(&node) {
-                        *own = (*own).min(reached);
-                    }
-                }
-                continue;
-            }
-            work.pop();
-            let node_low = low.get(&node).copied().unwrap_or(usize::MAX);
-            if let Some((parent, _)) = work.last()
-                && let Some(parent_low) = low.get_mut(parent)
-            {
-                *parent_low = (*parent_low).min(node_low);
-            }
-            if Some(&node_low) == index.get(&node) {
-                let mut component = Vec::new();
-                while let Some(member) = stack.pop() {
-                    on_stack.remove(&member);
-                    let last = member == node;
-                    component.push(member);
-                    if last {
-                        break;
-                    }
-                }
-                if component.len() > 1 || edges(&node).contains(&node) {
-                    component.sort();
-                    out.push(component);
-                }
-            }
-        }
+use super::MAX_CYCLES;
+use super::components::visit_components;
+
+fn cyclic_components<N: Clone + Ord + Hash>(
+    roots: impl IntoIterator<Item = N>,
+    edges: &impl Fn(&N) -> Vec<N>,
+) -> Vec<BTreeSet<N>> {
+    let mut nodes: IndexSet<N> = roots.into_iter().collect();
+    let mut adj: Vec<Vec<usize>> = Vec::with_capacity(nodes.len());
+    while let Some(node) = nodes.get_index(adj.len()) {
+        let children = edges(node);
+        adj.push(
+            children
+                .into_iter()
+                .map(|child| nodes.insert_full(child).0)
+                .collect(),
+        );
     }
+    let mut out = Vec::new();
+    visit_components(nodes.len(), &adj, |members| {
+        if let [only] = members
+            && !adj[*only].contains(only)
+        {
+            return;
+        }
+        out.push(members.iter().map(|&i| nodes[i].clone()).collect());
+    });
     out
 }
 
@@ -72,12 +39,11 @@ where
     F: Fn(&N) -> Vec<N>,
 {
     let mut cycles: Vec<Vec<N>> = Vec::new();
-    let mut components = strongly_connected(nodes, edges);
+    let mut components = cyclic_components(nodes.iter().cloned(), edges);
     while cycles.len() < MAX_CYCLES {
-        let Some(component) = components.pop() else {
+        let Some(mut component) = components.pop() else {
             break;
         };
-        let mut component: BTreeSet<N> = component.into_iter().collect();
         let Some(start) = component.first().cloned() else {
             continue;
         };
@@ -126,9 +92,8 @@ where
             }
         }
         component.remove(&start);
-        let remaining: Vec<N> = component.iter().cloned().collect();
         let within = |uid: &N| inside(uid, &component);
-        components.extend(strongly_connected(&remaining, &within));
+        components.extend(cyclic_components(component.iter().cloned(), &within));
     }
     cycles
 }

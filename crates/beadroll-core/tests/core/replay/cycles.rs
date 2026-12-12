@@ -33,6 +33,22 @@ fn brute_force(size: usize, edges: &[BTreeSet<usize>]) -> BTreeSet<Vec<String>> 
 }
 
 #[test]
+fn cycles_keep_component_order_with_repeated_roots_and_unlisted_neighbors() {
+    let follow = |node: &usize| match node {
+        0 => vec![0],
+        1 => vec![2],
+        2 => vec![1],
+        3 => vec![4, 2],
+        4 => vec![3, 4],
+        _ => vec![],
+    };
+    assert_eq!(
+        find_cycles(&[4, 4, 0, 9], &follow),
+        [vec![0], vec![3, 4], vec![4], vec![1, 2]]
+    );
+}
+
+#[test]
 fn cycle_enumerator_matches_every_graph_through_four_nodes() {
     for size in 1..5usize {
         let pairs: Vec<(usize, usize)> = (0..size)
