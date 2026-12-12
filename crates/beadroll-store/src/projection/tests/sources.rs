@@ -24,7 +24,7 @@ fn setup(home: &Path, how: How) -> Workspace {
         assert!(replays(&ws));
     }
     if matches!(how, How::Appended) {
-        append_events(&ws, HERE, &[title(6, &[5], 2, "later")]).unwrap();
+        append_events(&ws, writer_id(HERE), &[title(6, &[5], 2, "later")]).unwrap();
     }
     ws
 }
@@ -53,7 +53,7 @@ type Write = fn(&Workspace);
 fn writes() -> Vec<(&'static str, Write)> {
     vec![
         ("an event appended to a segment", |ws| {
-            append_events(ws, HERE, &[title(7, &[6], 2, "window")]).unwrap();
+            append_events(ws, writer_id(HERE), &[title(7, &[6], 2, "window")]).unwrap();
         }),
         ("a segment of another machine", |ws| {
             let folder = ws.events_dir.join("0000bb02");
@@ -158,7 +158,7 @@ fn a_projection_read_after_the_write_is_current() {
     let ws = setup(home.path(), How::Stored);
     let _guard = ws.lock().unwrap();
     let read = projection_sourced(&ws).unwrap();
-    append_events(&ws, HERE, &[title(7, &[5], 2, "window")]).unwrap();
+    append_events(&ws, writer_id(HERE), &[title(7, &[5], 2, "window")]).unwrap();
     assert!(read.into_current(&ws).is_none());
     let again = projection_sourced(&ws).unwrap();
     let state = answers(again.state());

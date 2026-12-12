@@ -1,7 +1,8 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use beadroll_core::published::{JournalKind, JournalPath};
+use beadroll_core::journal::JournalOrder;
+use beadroll_core::published::JournalPath;
 use beadroll_git::{IoError, TreeEntry};
 use beadroll_store::{Failpoints, PreparedAtomic, complete_prefix, layout, prepare_atomic};
 
@@ -16,7 +17,7 @@ struct Download {
     target: PathBuf,
     data: Vec<u8>,
     blob: Option<String>,
-    attempt: bool,
+    order: JournalOrder,
     count: usize,
 }
 
@@ -41,10 +42,10 @@ impl Merging<'_, '_, '_, '_> {
                 let Some(parsed) = JournalPath::canonical(path) else {
                     continue;
                 };
-                let attempt = parsed.kind == JournalKind::Attempt;
+                let order = parsed.kind;
                 let sha = &entry.oid;
                 let blob = self.link.blob(tip, sha)?;
-                let (data, written) = if attempt {
+                let (data, written) = if order == JournalOrder::Attempt {
                     (blob, Some(sha.clone()))
                 } else {
                     let data = complete_prefix(&blob);
@@ -56,9 +57,13 @@ impl Merging<'_, '_, '_, '_> {
                     path: path.to_owned(),
                     target: self.link.ws.dir.join(path),
                     blob: written,
-                    count: if attempt { 1 } else { newlines(&data) },
+                    count: if order == JournalOrder::Attempt {
+                        1
+                    } else {
+                        newlines(&data)
+                    },
                     data,
-                    attempt,
+                    order,
                 });
             }
             let prepared = prepare(&downloads, &self.link.ws.settings.failpoints);
@@ -78,7 +83,7 @@ impl Merging<'_, '_, '_, '_> {
                         &download.data,
                         download.blob.as_deref(),
                     );
-                    if download.attempt {
+                    if download.order == JournalOrder::Attempt {
                         self.link.ws.forget_claims(&download.target);
                     }
                     pulled += download.count as i64;
@@ -101,14 +106,14 @@ fn independent_targets(events: &Path, listing: &[TreeEntry]) -> bool {
         let Some(parsed) = JournalPath::canonical(path) else {
             return true;
         };
-        let folder = events.join(parsed.replica);
+        let folder = events.join(parsed.replica.as_str());
         let target = match parsed.kind {
-            JournalKind::Segment => folder.join(parsed.file),
-            JournalKind::Attempt => folder.join(layout::CLAIMS).join(parsed.file),
+            JournalOrder::Sequenced => folder.join(parsed.file),
+            JournalOrder::Attempt => folder.join(layout::CLAIMS).join(parsed.file),
         };
         paths.insert(path)
             && unaliased_directory(&folder)
-            && (parsed.kind != JournalKind::Attempt
+            && (parsed.kind != JournalOrder::Attempt
                 || unaliased_directory(&folder.join(layout::CLAIMS)))
             && matches!(std::fs::symlink_metadata(target), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
     })
@@ -132,7 +137,7 @@ fn prepare(
                 let worker = std::thread::Builder::new()
                     .name("bead-download".to_owned())
                     .spawn_scoped(scope, move || {
-                        if !download.attempt && download.data.is_empty() {
+                        if download.order == JournalOrder::Sequenced && download.data.is_empty() {
                             Ok(None)
                         } else {
                             prepare_atomic(&download.target, &download.data, failpoints).map(Some)

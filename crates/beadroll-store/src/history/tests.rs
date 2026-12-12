@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
 use beadroll_core::json::{Object, Value};
-use beadroll_test_support::events::Event;
+use beadroll_test_support::events::{Event, writer_id};
 
 use super::*;
 use crate::{FileMode, Settings, append_events, encode_events, load_journal, write_atomic};
@@ -76,9 +76,9 @@ fn cached_as_journal(ws: &Workspace) {
 fn cached_history_invalidates_for_appends_replacements_rotations_and_removal() {
     let home = tempfile::tempdir().unwrap();
     let ws = workspace(home.path(), "one");
-    append_events(&ws, MACHINE, [event(1, None), event(2, Some(1))]).unwrap();
+    append_events(&ws, writer_id(MACHINE), [event(1, None), event(2, Some(1))]).unwrap();
     cached_as_journal(&ws);
-    append_events(&ws, MACHINE, [event(3, Some(2))]).unwrap();
+    append_events(&ws, writer_id(MACHINE), [event(3, Some(2))]).unwrap();
     cached_as_journal(&ws);
     let segment = segment_files(&ws).unwrap().remove(0);
     write_atomic(
@@ -109,7 +109,7 @@ fn cached_history_invalidates_for_appends_replacements_rotations_and_removal() {
 fn a_late_attempt_changes_causal_history_but_a_pending_attempt_does_not() {
     let home = tempfile::tempdir().unwrap();
     let ws = workspace(home.path(), "one");
-    append_events(&ws, MACHINE, [event(1, None), event(3, Some(2))]).unwrap();
+    append_events(&ws, writer_id(MACHINE), [event(1, None), event(3, Some(2))]).unwrap();
     cached_as_journal(&ws);
     let data = encode_events([event(2, Some(1))]).unwrap();
     write_atomic(
@@ -143,7 +143,7 @@ fn a_late_attempt_changes_causal_history_but_a_pending_attempt_does_not() {
 fn missing_truncated_corrupt_and_foreign_caches_are_rebuilt() {
     let home = tempfile::tempdir().unwrap();
     let ws = workspace(home.path(), "one");
-    append_events(&ws, MACHINE, [event(1, None)]).unwrap();
+    append_events(&ws, writer_id(MACHINE), [event(1, None)]).unwrap();
     cached_as_journal(&ws);
     let path = ws.dir.join("history");
     let bytes = std::fs::read(&path).unwrap();
@@ -168,7 +168,7 @@ fn missing_truncated_corrupt_and_foreign_caches_are_rebuilt() {
 fn an_unsettled_source_timestamp_cannot_validate_a_cache() {
     let home = tempfile::tempdir().unwrap();
     let ws = workspace(home.path(), "one");
-    append_events(&ws, MACHINE, [event(1, None)]).unwrap();
+    append_events(&ws, writer_id(MACHINE), [event(1, None)]).unwrap();
     history(&ws).unwrap();
     let segment = segment_files(&ws).unwrap().remove(0);
     let when = std::fs::metadata(segment).unwrap().modified().unwrap();

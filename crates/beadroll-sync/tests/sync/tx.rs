@@ -5,6 +5,7 @@ use beadroll_sync::{
     Error, NetworkMode, Tx, locked, publish_soon, writing, writing_spent, writing_state,
 };
 use beadroll_test_support::Machine;
+use beadroll_test_support::events::writer_id;
 
 use crate::support::{actor, comments, sandbox, text, workspace};
 
@@ -316,7 +317,8 @@ fn a_create_built_on_a_waiting_cause_is_no_parent_however_the_transaction_is_rea
         "actor": {"agent": "test", "thread": "f"},
         "op": "comment", "issue": (missing.as_str()), "data": {"text": "waits"}
     });
-    beadroll_store::append_events(&ws, "0000000f", [&event]).expect("the foreign journal");
+    beadroll_store::append_events(&ws, writer_id("0000000f"), [&event])
+        .expect("the foreign journal");
     let actor = actor(&a);
     for read_between in [false, true] {
         locked(&ws, || -> Result<(), Error> {
@@ -352,7 +354,7 @@ fn a_create_on_a_broken_chain_is_no_parent_however_the_transaction_is_read() {
         "actor": {"agent": "test", "thread": "a"},
         "op": "comment", "issue": (stray.as_str()), "data": {"text": "stray"}
     });
-    beadroll_store::append_events(&ws, &replica, [&event]).expect("the stray record");
+    beadroll_store::append_events(&ws, writer_id(&replica), [&event]).expect("the stray record");
     let actor = actor(&a);
     for read_between in [false, true] {
         locked(&ws, || -> Result<(), Error> {
@@ -402,7 +404,7 @@ fn a_create_after_a_placeholder_that_broke_the_chain_is_a_parent() {
         "actor": {"agent": "test", "thread": "a"},
         "op": 7, "issue": (stray.as_str()), "data": {}
     });
-    beadroll_store::append_events(&ws, &replica, [&event]).expect("the placeholder");
+    beadroll_store::append_events(&ws, writer_id(&replica), [&event]).expect("the placeholder");
     let actor = actor(&a);
     for read_between in [false, true] {
         locked(&ws, || -> Result<(), Error> {

@@ -22,7 +22,7 @@ fn written(ws: &Workspace) {
         described(5, &[4], 2, "why it matters, at length"),
         comment(6, &[5], 2, "noted"),
     ];
-    append_events(ws, HERE, &events).unwrap();
+    append_events(ws, writer_id(HERE), &events).unwrap();
 }
 
 fn listed(state: &State) -> Vec<String> {
@@ -63,7 +63,7 @@ fn a_write_adds_its_texts_to_the_file() {
     written(&ws);
     assert!(replays(&ws));
     let before = std::fs::read(texts_path(&ws)).unwrap();
-    append_events(&ws, HERE, &[comment(7, &[6], 3, "another")]).unwrap();
+    append_events(&ws, writer_id(HERE), &[comment(7, &[6], 3, "another")]).unwrap();
     assert!(replays(&ws));
     let after = std::fs::read(texts_path(&ws)).unwrap();
     assert!(after.len() > before.len());
@@ -114,7 +114,7 @@ fn a_text_file_mostly_no_longer_read_is_started_again() {
     let rewrites = 2 * SLACK / (64 * 1024) + 4;
     for n in 0..rewrites {
         let at = 7 + n as u128;
-        append_events(&ws, HERE, &[described(at, &[at - 1], 2, &long)]).unwrap();
+        append_events(&ws, writer_id(HERE), &[described(at, &[at - 1], 2, &long)]).unwrap();
         projection(&ws).unwrap();
     }
     let len = std::fs::metadata(texts_path(&ws)).unwrap().len();
@@ -132,7 +132,7 @@ fn texts_lost_behind_a_projection_are_never_read_as_its_own() {
     written(&ws);
     assert!(replays(&ws));
     let before = std::fs::read(texts_path(&ws)).unwrap();
-    append_events(&ws, HERE, &[comment(7, &[6], 3, "another")]).unwrap();
+    append_events(&ws, writer_id(HERE), &[comment(7, &[6], 3, "another")]).unwrap();
     assert!(replays(&ws));
     std::fs::write(texts_path(&ws), &before).unwrap();
     let mut short = outline(&ws).unwrap();
@@ -141,7 +141,7 @@ fn texts_lost_behind_a_projection_are_never_read_as_its_own() {
         "placed past its end"
     );
     let again = "why it matters, said again at greater length";
-    append_events(&ws, HERE, &[described(8, &[7], 2, again)]).unwrap();
+    append_events(&ws, writer_id(HERE), &[described(8, &[7], 2, again)]).unwrap();
     let mut extended = outline(&ws).unwrap();
     let wanted = extended.wanted_texts([uid(3)]);
     let [(_, place)] = wanted[..] else {
@@ -170,11 +170,11 @@ fn whatever_a_crash_leaves_of_the_two_files_answers_as_replay() {
     written(&ws);
     assert!(replays(&ws));
     let (first, first_texts) = both();
-    append_events(&ws, HERE, &[comment(7, &[6], 3, "another")]).unwrap();
+    append_events(&ws, writer_id(HERE), &[comment(7, &[6], 3, "another")]).unwrap();
     assert!(replays(&ws));
     let (appended, appended_texts) = both();
     assert!(appended_texts.starts_with(&first_texts));
-    append_events(&ws, HERE, &[comment(8, &[7], 2, "and more")]).unwrap();
+    append_events(&ws, writer_id(HERE), &[comment(8, &[7], 2, "and more")]).unwrap();
     std::fs::remove_file(projection_path(&ws)).unwrap();
     assert!(replays(&ws));
     let (whole, whole_texts) = both();
@@ -262,7 +262,7 @@ fn both_files_pass_the_failpoints_of_an_atomic_write() {
         [1, 1, 1, 1, 0],
         "started, and the projection written"
     );
-    append_events(&ws, HERE, &[comment(7, &[6], 3, "another")]).unwrap();
+    append_events(&ws, writer_id(HERE), &[comment(7, &[6], 3, "another")]).unwrap();
     assert!(replays(&ws));
     assert_eq!(
         hits(),
@@ -318,7 +318,7 @@ fn a_write_back_removes_what_killed_writers_of_either_cache_left() {
         names.sort();
         names
     };
-    append_events(&ws, HERE, &[comment(7, &[6], 2, "another")]).unwrap();
+    append_events(&ws, writer_id(HERE), &[comment(7, &[6], 2, "another")]).unwrap();
     let before = std::fs::metadata(texts_path(&ws)).unwrap();
     assert!(replays(&ws));
     let after = std::fs::metadata(texts_path(&ws)).unwrap();

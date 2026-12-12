@@ -9,7 +9,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use beadroll_core::id::{EventId, is_replica_id};
+use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_core::journal::Journal;
 use beadroll_core::json::{self, Format, Value};
 use beadroll_git::IoError;
@@ -40,6 +40,14 @@ pub(crate) enum ContentSums {
     Compute,
 }
 
+fn checked_replica(text: &str) -> Result<ReplicaId, Error> {
+    ReplicaId::parse(text).ok_or_else(|| {
+        Error::Identity(format!(
+            "replica id {text:?} is not eight lowercase hex digits"
+        ))
+    })
+}
+
 pub fn segment_files(ws: &Workspace) -> Result<Vec<PathBuf>, Error> {
     reject_symlink_dir(&ws.events_dir)?;
     let mut out = Vec::new();
@@ -48,7 +56,7 @@ pub fn segment_files(ws: &Workspace) -> Result<Vec<PathBuf>, Error> {
         let Some(replica) = folder.file_name().and_then(OsStr::to_str) else {
             continue;
         };
-        if is_replica_id(replica) && is_real_directory(&folder)? {
+        if ReplicaId::parse(replica).is_some() && is_real_directory(&folder)? {
             out.extend(paths::replica_segments(ws, &folder)?);
             seen_folders.push(folder);
         }

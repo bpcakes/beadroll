@@ -8,6 +8,7 @@ use super::{
     MACHINES, Rng, TextFile, World, WriteBack, answers_alike, edges, equal, flawed, load, owned,
     read_back, read_in, records, same, shown, whole,
 };
+use crate::journal::JournalOrder;
 use crate::json::{Object, Value};
 use crate::projection::tests::HistoryKind;
 use crate::projection::tests::edges::AnswerCoverage;
@@ -249,12 +250,12 @@ fn read_after(world: &World, since: &[usize]) -> Vec<Record> {
     for folder in MACHINES {
         let here = |at: &&usize| {
             let written = &world.events[**at];
-            !written.attempt && world.folders[written.machine] == folder
+            written.order == JournalOrder::Sequenced && world.folders[written.machine] == folder
         };
         order.extend(since.iter().filter(here));
     }
     let mut attempts: Vec<(&str, String, usize)> = (since.iter())
-        .filter(|at| world.events[**at].attempt)
+        .filter(|at| world.events[**at].order == JournalOrder::Attempt)
         .map(|at| {
             (
                 world.folders[world.events[*at].machine],

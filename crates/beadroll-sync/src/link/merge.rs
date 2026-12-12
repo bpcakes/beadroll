@@ -4,7 +4,9 @@ mod types;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
-use beadroll_core::published::{JournalKind, JournalPath};
+use beadroll_core::id::ReplicaId;
+use beadroll_core::journal::JournalOrder;
+use beadroll_core::published::JournalPath;
 use beadroll_core::text::newlines;
 use beadroll_store::{
     FileMode, Memo, Sourced, Unflushed, check_journal_destinations, complete_prefix,
@@ -184,7 +186,7 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
             .into_iter()
             .map(|path| (stem(&path), path))
             .collect();
-        pulled += match self.merge_listing(tip, &pending, own.as_deref()) {
+        pulled += match self.merge_listing(tip, &pending, own) {
             Ok(merged) => merged,
             Err(error) => {
                 let unwritten = matches!(error, Error::SyncRepoDamaged(_))
@@ -208,7 +210,7 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
         if let Some(own) = &own
             && merged
                 .as_ref()
-                .is_some_and(|sourced| sourced.state().chain_breaks().contains_key(own))
+                .is_some_and(|sourced| sourced.state().chain_breaks().contains_key(own.as_str()))
         {
             return Err(plain(Error::JournalFork(OWN_CHAIN.to_owned())));
         }
@@ -219,7 +221,7 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
         &mut self,
         tip: Option<&str>,
         pending: &HashMap<String, PathBuf>,
-        own: Option<&str>,
+        own: Option<ReplicaId>,
     ) -> Result<i64, Error> {
         let mut pulled = 0;
         if let Some(tip) = tip {
@@ -243,7 +245,7 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
                         continue;
                     };
                     match parsed.kind {
-                        JournalKind::Attempt => {
+                        JournalOrder::Attempt => {
                             if self.merge_attempt(
                                 tip,
                                 &path,
@@ -255,7 +257,7 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
                                 pulled += 1;
                             }
                         }
-                        JournalKind::Segment => {
+                        JournalOrder::Sequenced => {
                             pulled += self.merge_segment(
                                 tip,
                                 &path,
@@ -383,10 +385,10 @@ impl<'l, 'w, 'b, 'd> Merging<'l, 'w, 'b, 'd> {
         &mut self,
         tip: &str,
         path: &str,
-        replica: &str,
+        replica: ReplicaId,
         sha: &str,
         local: &BTreeMap<String, String>,
-        own: Option<&str>,
+        own: Option<ReplicaId>,
     ) -> Result<i64, Error> {
         let target = self.link.ws.dir.join(path);
         if local.get(path).map(String::as_str) == Some(sha) {

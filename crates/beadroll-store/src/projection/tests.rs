@@ -3,18 +3,18 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use beadroll_core::id::EventId;
+use beadroll_core::journal::JournalOrder;
 use beadroll_core::json::{Object, Value};
 use beadroll_core::projection::{ContentSum, TextsGeneration};
 use beadroll_core::replay::replay;
 use beadroll_core::state::{Issue, State};
-use beadroll_test_support::events::Event;
+use beadroll_test_support::events::{Event, writer_id};
 
 use super::file::{Held, Made};
 use super::{file, grown, kept, projection, projection_path, read_texts, resummed, same};
 use crate::fs::content_sum;
 use crate::journal::{append_events, load_journal, write_attempt_file};
 use crate::memo::FileKey;
-use crate::projection::JournalFile;
 use crate::settings::Settings;
 use crate::view::view;
 use crate::workspace::Workspace;
@@ -82,7 +82,7 @@ fn begun(ws: &Workspace) {
         create(3, &[2], "pr-b2"),
         title(4, &[3], 3, "renamed"),
     ];
-    append_events(ws, HERE, &events).unwrap();
+    append_events(ws, writer_id(HERE), &events).unwrap();
 }
 
 fn answers(state: &State) -> String {
@@ -138,7 +138,7 @@ fn records_appended_are_applied_after_it() {
     let ws = store(home.path(), Some("this build"));
     begun(&ws);
     assert!(replays(&ws));
-    append_events(&ws, HERE, &[title(5, &[4], 2, "later")]).unwrap();
+    append_events(&ws, writer_id(HERE), &[title(5, &[4], 2, "later")]).unwrap();
     let mut claim = Object::new();
     claim.insert("mode".into(), Value::from("offline"));
     let attempt = [event(6, &[5], "claim", 2, claim)];
@@ -189,7 +189,7 @@ fn an_identity_of_the_projections_own_tick_is_read_against_its_sum() {
     let held = |sum| Held {
         path: path.clone(),
         key,
-        kind: JournalFile::Segment,
+        kind: JournalOrder::Sequenced,
         sum,
     };
     let made = |sum| Made {
@@ -221,7 +221,7 @@ fn an_attempt_of_the_projections_own_tick_is_read_against_its_sum() {
         .join(format!("{}.json", id(5)));
     write_attempt_file(&ws, &path, &[title(5, &[4], 2, "before")]).unwrap();
     let bytes = std::fs::read(&path).unwrap();
-    let now = kept(&ws, &path, FileKey::of(&path), JournalFile::Attempt, None).unwrap();
+    let now = kept(&ws, &path, FileKey::of(&path), JournalOrder::Attempt, None).unwrap();
     let was = |sum| Held { sum, ..now.clone() };
     let summed = was(Some(content_sum(&bytes)));
     assert_eq!(resummed(&ws, &path, &summed, &now), Some(summed.clone()));
@@ -240,7 +240,7 @@ fn an_attempt_of_the_projections_own_tick_is_read_against_its_sum() {
         .replace("before", "AFTER!");
     std::fs::write(&path, &changed).unwrap();
     assert_eq!(resummed(&ws, &path, &summed, &now), None);
-    let now = kept(&ws, &path, FileKey::of(&path), JournalFile::Attempt, None).unwrap();
+    let now = kept(&ws, &path, FileKey::of(&path), JournalOrder::Attempt, None).unwrap();
     let after = was(Some(content_sum(changed.as_bytes())));
     assert_eq!(
         resummed(&ws, &path, &after, &now),
@@ -417,7 +417,7 @@ fn a_projection_that_cannot_be_written_leaves_the_last_one() {
     begun(&ws);
     assert!(replays(&ws));
     let before = std::fs::read(projection_path(&ws)).unwrap();
-    append_events(&ws, HERE, &[title(5, &[4], 2, "later")]).unwrap();
+    append_events(&ws, writer_id(HERE), &[title(5, &[4], 2, "later")]).unwrap();
     let full = failing(
         home.path(),
         Some("this build"),
@@ -447,7 +447,7 @@ fn a_segment_rewritten_and_then_appended_to_is_replayed() {
     assert!(replays(&ws));
     let data = std::fs::read_to_string(segment(&ws)).unwrap();
     std::fs::write(segment(&ws), data.replace("renamed", "RENAMED")).unwrap();
-    append_events(&ws, HERE, &[title(5, &[4], 2, "later")]).unwrap();
+    append_events(&ws, writer_id(HERE), &[title(5, &[4], 2, "later")]).unwrap();
     assert!(replays(&ws));
 }
 

@@ -5,7 +5,7 @@ use std::path::Path;
 use beadroll_core::projection::{ContentSum, ENCODING, Encoded, Projection, TextsGeneration, sum};
 
 use crate::memo::FileKey;
-use crate::projection::JournalFile;
+use beadroll_core::journal::JournalOrder;
 
 const MAGIC: &[u8; 16] = b"bead projection\n";
 
@@ -17,13 +17,13 @@ const HEADER: usize = 16 + 4 + 4 + 3 * 8 + 3 * 16;
 pub(super) struct Held {
     pub(super) path: String,
     pub(super) key: FileKey,
-    pub(super) kind: JournalFile,
+    pub(super) kind: JournalOrder,
     pub(super) sum: Option<ContentSum>,
 }
 
 impl Held {
     pub(super) fn is_segment(&self) -> bool {
-        self.kind == JournalFile::Segment
+        self.kind == JournalOrder::Sequenced
     }
 
     pub(super) fn with_sum(self, sum: Option<ContentSum>) -> Held {
@@ -175,7 +175,7 @@ fn made_bytes(made: &Made) -> Vec<u8> {
     out.extend_from_slice(&(made.files.len() as u64).to_le_bytes());
     for held in &made.files {
         text(&mut out, &held.path);
-        out.push(u8::from(held.kind == JournalFile::Segment));
+        out.push(u8::from(held.kind == JournalOrder::Sequenced));
         match held.sum {
             Some(sum) => {
                 out.push(1);
@@ -197,8 +197,8 @@ fn unmade(bytes: &[u8]) -> Option<Made> {
     for _ in 0..count {
         let path = at.text()?;
         let kind = match at.take::<1>()? {
-            [0] => JournalFile::Attempt,
-            [1] => JournalFile::Segment,
+            [0] => JournalOrder::Attempt,
+            [1] => JournalOrder::Sequenced,
             _ => return None,
         };
         let sum = match at.take::<1>()? {

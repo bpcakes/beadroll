@@ -14,7 +14,8 @@ pub(crate) use tests::DropProbe;
 
 use std::collections::HashMap;
 
-use beadroll_core::id::EventId;
+use beadroll_core::id::{EventId, ReplicaId};
+use beadroll_core::journal::JournalOrder;
 use beadroll_core::json::{Object, Value};
 use beadroll_core::op::OpName;
 use beadroll_core::projection::{Projection, Record};
@@ -24,7 +25,6 @@ use beadroll_store::{Actor, Sourced, Workspace, capture_where, ensure_replica_id
 use crate::error::Error;
 use crate::link::Merged;
 pub use attempt::Attempt;
-use attempt::Route;
 use deferred::unlocked_projection;
 pub(crate) use deferred::{
     Deferrable, Deferred, DeferredGuard, DeferredOwned, HeldJournal, Kept, with_lock_deferred,
@@ -46,7 +46,7 @@ pub struct Tx<'a> {
     ws: &'a Workspace,
     deferred: Option<&'a Deferred>,
     actor: Value,
-    replica: String,
+    replica: ReplicaId,
     materialized: Materialized,
     heads: Heads,
     waits: bool,
@@ -112,12 +112,12 @@ impl<'a> Tx<'a> {
     fn from_parts(
         ws: &'a Workspace,
         actor: &Actor,
-        replica: String,
+        replica: ReplicaId,
         place: Option<Value>,
         projection: Projection,
         deferred: Option<&'a Deferred>,
     ) -> Tx<'a> {
-        let causes = projection.causes_for(&replica);
+        let causes = projection.causes_for(replica.as_str());
         Tx {
             ws,
             deferred,
@@ -139,14 +139,14 @@ impl<'a> Tx<'a> {
 
     pub fn state(&mut self) -> Result<&State, Error> {
         self.materialized
-            .ensure(self.ws, &self.replica, self.emitted.iter(), self.deferred)?;
+            .ensure(self.ws, self.replica, self.emitted.iter(), self.deferred)?;
         self.materialized.state()
     }
 
     pub fn hydrate(&mut self, uids: impl IntoIterator<Item = EventId>) -> Result<&State, Error> {
         self.materialized.hydrate(
             self.ws,
-            &self.replica,
+            self.replica,
             self.emitted.iter(),
             uids,
             self.deferred,
@@ -170,11 +170,11 @@ impl<'a> Tx<'a> {
 
     /// ```compile_fail
     /// fn elsewhere(tx: &mut beadroll_sync::Tx<'_>) {
-    ///     tx.replica = "0000bb02".to_owned();
+    ///     tx.replica = beadroll_core::id::ReplicaId::from_u32(0xbb02);
     /// }
     /// ```
-    pub fn replica(&self) -> &str {
-        &self.replica
+    pub fn replica(&self) -> ReplicaId {
+        self.replica
     }
 
     /// ```compile_fail
@@ -207,7 +207,7 @@ impl<'a> Tx<'a> {
         Emitter {
             ws: self.ws,
             actor: &self.actor,
-            replica: &self.replica,
+            replica: self.replica,
             heads: &mut self.heads,
             emitted: &mut self.emitted,
             created: &mut self.created,
@@ -217,7 +217,7 @@ impl<'a> Tx<'a> {
             predecessor_waits: self.predecessor_waits,
             place: &self.place,
             ownership: &mut self.ownership,
-            route: Route::Journal,
+            order: JournalOrder::Sequenced,
             writable: self.writable,
             known: None,
         }
@@ -247,7 +247,7 @@ impl<'a> Tx<'a> {
         let emitter = Emitter {
             ws,
             actor,
-            replica,
+            replica: *replica,
             heads,
             emitted,
             created,
@@ -257,7 +257,7 @@ impl<'a> Tx<'a> {
             broken: *broken,
             place,
             ownership,
-            route: Route::Journal,
+            order: JournalOrder::Sequenced,
             writable: *writable,
             known: Some(Made {
                 state: Some(state),

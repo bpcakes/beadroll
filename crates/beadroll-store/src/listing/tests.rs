@@ -233,7 +233,8 @@ fn walked(events: &Path) -> Vec<PathBuf> {
         let canonical = machine
             .file_name()
             .and_then(|name| name.to_str())
-            .is_some_and(beadroll_core::id::is_replica_id);
+            .and_then(beadroll_core::id::ReplicaId::parse)
+            .is_some();
         let claims = machine.join("claims");
         if canonical && machine.is_dir() && claims.is_dir() {
             files.extend(sorted(&claims).into_iter().filter(|file| {

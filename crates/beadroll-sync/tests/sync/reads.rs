@@ -226,7 +226,7 @@ impl Window {
         let replica = replica_id(&ws.settings).expect("an identity");
         let claims = ws
             .events_dir
-            .join(replica.expect("a replica"))
+            .join(replica.expect("a replica").as_str())
             .join("claims");
         let files = glob_ending(&claims, ".json");
         assert_eq!(files.len(), 1, "the claims accepted: {files:?}");

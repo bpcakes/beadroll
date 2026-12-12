@@ -1,7 +1,40 @@
 use std::fmt;
 
-pub fn is_replica_id(id: &str) -> bool {
-    id.len() == 8 && crate::text::is_lower_hex(id.as_bytes())
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ReplicaId([u8; 8]);
+
+impl ReplicaId {
+    pub fn from_u32(value: u32) -> Self {
+        Self(std::array::from_fn(|i| {
+            let digit = (value >> (4 * (7 - i))) & 0xf;
+            b"0123456789abcdef"[digit as usize]
+        }))
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::from_bytes(text.as_bytes())
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        let digits = bytes.try_into().ok()?;
+        crate::text::is_lower_hex(bytes).then_some(Self(digits))
+    }
+
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.0).unwrap_or_default()
+    }
+}
+
+impl fmt::Display for ReplicaId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl From<ReplicaId> for crate::json::Value {
+    fn from(id: ReplicaId) -> Self {
+        Self::from(id.as_str())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -72,7 +105,12 @@ mod tests {
     #[test]
     fn replica_ids_are_eight_lowercase_hex_digits() {
         for good in ["00000000", "0123abcd", "deadbeef", "ffffffff"] {
-            assert!(is_replica_id(good), "{good:?}");
+            let parsed = ReplicaId::parse(good).unwrap();
+            assert_eq!(parsed.to_string(), good);
+            assert_eq!(
+                parsed,
+                ReplicaId::from_u32(u32::from_str_radix(good, 16).unwrap())
+            );
         }
         for bad in [
             "",
@@ -91,7 +129,7 @@ mod tests {
             "0000ab0\x01",
             "café0001",
         ] {
-            assert!(!is_replica_id(bad), "{bad:?}");
+            assert_eq!(ReplicaId::parse(bad), None, "{bad:?}");
         }
     }
 

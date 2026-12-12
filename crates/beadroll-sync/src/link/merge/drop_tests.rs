@@ -8,6 +8,7 @@ use beadroll_core::op::OpName;
 use beadroll_store::{
     Actor, Endpoint, LockState, Workspace, append_events, pending_files, replica_id,
 };
+use beadroll_test_support::events::writer_id;
 use beadroll_test_support::{Gate, Sandbox, built_bead, events, json};
 
 use super::Link;
@@ -100,7 +101,7 @@ fn replacing_a_kept_merge_defers_the_prior_view_until_unlocked() {
             let tip = link.fetch()?;
             let first = link.merge_from(tip.as_deref(), deferred)?;
             assert_eq!(first.state.as_ref().unwrap().state().issues().count(), 1);
-            append_events(&ws, "bbbb0002", [second_issue.clone()])?;
+            append_events(&ws, writer_id("bbbb0002"), [second_issue.clone()])?;
             let second = link.merge_from(tip.as_deref(), deferred)?;
             assert_eq!(second.state.as_ref().unwrap().state().issues().count(), 2);
             out.keep(first.state);
@@ -123,7 +124,7 @@ fn replacing_a_kept_merge_defers_the_prior_view_until_unlocked() {
             let tip = link.fetch()?;
             let first = link.merge_from(tip.as_deref(), deferred)?;
             assert_eq!(first.state.as_ref().unwrap().state().issues().count(), 2);
-            append_events(&ws, "bbbb0003", [third_issue.clone()])?;
+            append_events(&ws, writer_id("bbbb0003"), [third_issue.clone()])?;
             let second = link.merge_from(tip.as_deref(), deferred)?;
             assert_eq!(second.state.as_ref().unwrap().state().issues().count(), 3);
             out.keep(first.state);
@@ -218,14 +219,14 @@ fn failed_reporting_merge_destroys_its_starting_projection_after_unlocking() {
     let (sandbox, ws) = fixture("");
     let own = replica_id(&ws.settings).unwrap().expect("own replica");
     let forked = events::Event::new(&events::id(8), "create")
-        .replica(&own)
+        .replica(own.as_str())
         .data(json!({"key": "ex-forked", "fields": {}}))
         .json();
     let line = format!(
         "{}\n",
         write(&forked, Format::COMPACT).expect("compact event")
     );
-    std::fs::write(ws.events_dir.join(&own).join("000001.jsonl"), line).unwrap();
+    std::fs::write(ws.events_dir.join(own.as_str()).join("000001.jsonl"), line).unwrap();
     let (result, states) = observe(&ws, || {
         synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap())
     });
@@ -238,10 +239,10 @@ fn merge_with_own_chain_break_destroys_its_projection_after_unlocking() {
     let (sandbox, ws) = fixture("");
     let own = replica_id(&ws.settings).unwrap().expect("own replica");
     let broken = events::Event::new(&events::id(9), "create")
-        .replica(&own)
+        .replica(own.as_str())
         .data(json!({"key": "ex-broken", "fields": {}}))
         .json();
-    append_events(&ws, &own, [broken]).unwrap();
+    append_events(&ws, own, [broken]).unwrap();
     let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
     let (result, states) = observe(&ws, || {
         with_lock_deferred(&ws, |_, deferred| -> Result<(), Error> {

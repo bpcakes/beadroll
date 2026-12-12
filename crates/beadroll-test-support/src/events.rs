@@ -1,6 +1,6 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use beadroll_core::id::EventId;
+use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_core::journal::{Journal, JournalOrder};
 use beadroll_core::json::Object;
 use beadroll_core::replay::replay;
@@ -20,6 +20,10 @@ macro_rules! json {
         $crate::Json::Object(::std::boxed::Box::new([ $( (::std::string::String::from($key), $crate::json!($value)) ),+ ].into_iter().collect()))
     };
     ($other:expr) => { $crate::Json::from($other) };
+}
+
+pub fn writer_id(text: &str) -> ReplicaId {
+    ReplicaId::parse(text).expect("canonical fixture replica")
 }
 
 pub fn id(n: u64) -> String {

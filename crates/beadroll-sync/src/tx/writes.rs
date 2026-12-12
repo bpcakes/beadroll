@@ -68,8 +68,8 @@ fn written<T, E: From<Error>>(
 ) -> Result<(T, Spent), E> {
     let (result, spent) = with_lock_keeping(ws, |_, deferred, out| -> Result<T, E> {
         let mut tx = Tx::new_deferred(ws, actor, deferred)?;
-        let replica = tx.replica.clone();
-        if tx.state()?.chain_breaks().contains_key(&replica) {
+        let replica = tx.replica;
+        if tx.state()?.chain_breaks().contains_key(replica.as_str()) {
             return Err(Error::JournalFork(OWN_CHAIN.to_owned()).into());
         }
         let result = body(&mut tx)?;
@@ -140,7 +140,7 @@ mod tests {
         Actor, append_events, pending_dir, pending_paths, private_dirs, segment_files,
         sweep_pending, write_attempt_file,
     };
-    use beadroll_test_support::events::{Event, id};
+    use beadroll_test_support::events::{Event, id, writer_id};
     use beadroll_test_support::{Machine, Sandbox, built_bead, json};
 
     use super::{SweptPending, writing, writing_state};
@@ -163,7 +163,12 @@ mod tests {
             .deps(&[&id(1)])
             .data(json!({"key": "ex-waiting", "fields": {}}))
             .json();
-        append_events(&machine_workspace(&sandbox, &machine, ""), other, [waiting]).unwrap();
+        append_events(
+            &machine_workspace(&sandbox, &machine, ""),
+            writer_id(other),
+            [waiting],
+        )
+        .unwrap();
         let ws = machine_workspace(&sandbox, &machine, "");
         let actor = Actor::writable(json!({"agent": "codex", "thread": "unreadable-state"}));
         assert!(!beadroll_store::projection(&ws).unwrap().extendable());

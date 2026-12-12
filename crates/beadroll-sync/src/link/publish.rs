@@ -4,16 +4,17 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 
 use beadroll_core::event::FORMAT;
+use beadroll_core::id::ReplicaId;
+use beadroll_core::journal::JournalOrder;
 use beadroll_core::json::{self, Fields, Format, Value};
 use beadroll_core::projection::Projection;
-use beadroll_core::published::{JournalKind, JournalPath};
+use beadroll_core::published::JournalPath;
 use beadroll_git::{
     Ended, KillScope, MAX_TREE_ENTRIES, MAX_TREE_PATH_BYTES, PushOutcome, blob_tree_id,
     push_outcome,
 };
 use beadroll_store::{
-    Fired, encode_events, hex_token, layout, relative, repair_tail, segment_files,
-    validated_attempt_path,
+    AttemptTarget, Fired, encode_events, hex_token, layout, relative, repair_tail, segment_files,
 };
 
 #[cfg(test)]
@@ -53,9 +54,11 @@ impl From<PublishFailure> for Error {
 
 type BlobEntries<'a> = Vec<(&'a str, &'a str)>;
 
+type Folders<'a> = BTreeMap<ReplicaId, BTreeMap<JournalOrder, BlobEntries<'a>>>;
+
 pub(super) struct PreparedPending {
     pub(super) place: String,
-    pub(super) replica: String,
+    pub(super) replica: ReplicaId,
     pub(super) bytes: Vec<u8>,
 }
 
@@ -126,9 +129,8 @@ impl Link<'_> {
         let remembered = self.hashed.len() - hashed < blobs.len();
         let mut prepared_pending = None;
         if !pending.is_empty() {
-            let target = validated_attempt_path(self.ws, pending)?;
+            let (target, replica) = AttemptTarget::confirmed(self.ws, pending)?;
             let place = relative(self.ws, target.path());
-            let replica = target.replica().unwrap_or_default().to_owned();
             let bytes = encode_events(pending)?;
             let blob = self.blob_of(bytes.clone())?;
             if blobs.get(&place).is_some_and(|existing| existing != &blob) {
@@ -155,29 +157,29 @@ impl Link<'_> {
         trees: &mut TreeBatch,
         blobs: &BTreeMap<String, String>,
     ) -> Result<String, Error> {
-        let mut folders: BTreeMap<&str, BTreeMap<&str, BlobEntries<'_>>> = BTreeMap::new();
+        let mut folders: Folders<'_> = BTreeMap::new();
         for (path, sha) in blobs {
             let Some(parsed) = JournalPath::canonical(path) else {
                 return Err(Error::Validation(format!(
                     "{path} is not a journal segment or an attempt bead publishes"
                 )));
             };
-            let group = match parsed.kind {
-                JournalKind::Segment => "",
-                JournalKind::Attempt => layout::CLAIMS,
-            };
             folders
                 .entry(parsed.replica)
                 .or_default()
-                .entry(group)
+                .entry(parsed.kind)
                 .or_default()
                 .push((parsed.file, sha));
         }
         check_publish_tree_budget(blobs, &folders, MAX_TREE_ENTRIES, MAX_TREE_PATH_BYTES)?;
         let mut rows = String::new();
         for (replica, groups) in &folders {
-            let mut entries = blob_entries(groups.get("").map_or(&[], Vec::as_slice));
-            if let Some(claims) = groups.get(layout::CLAIMS) {
+            let mut entries = blob_entries(
+                groups
+                    .get(&JournalOrder::Sequenced)
+                    .map_or(&[], Vec::as_slice),
+            );
+            if let Some(claims) = groups.get(&JournalOrder::Attempt) {
                 let path = format!("events/{replica}/claims");
                 let known = self
                     .known
@@ -304,7 +306,7 @@ impl Link<'_> {
 
 fn published_tree_size(
     blobs: &BTreeMap<String, String>,
-    folders: &BTreeMap<&str, BTreeMap<&str, BlobEntries<'_>>>,
+    folders: &Folders<'_>,
 ) -> Option<(usize, usize)> {
     // Top-level entries: "events/" directory + "manifest.json" blob.
     let mut entries = 2usize;
@@ -314,10 +316,10 @@ fn published_tree_size(
         let replica_dir_bytes = layout::EVENTS
             .len()
             .checked_add(1)?
-            .checked_add(replica.len())?
+            .checked_add(replica.as_str().len())?
             .checked_add(1)?;
         path_bytes = path_bytes.checked_add(replica_dir_bytes)?;
-        if groups.contains_key(layout::CLAIMS) {
+        if groups.contains_key(&JournalOrder::Attempt) {
             entries = entries.checked_add(1)?;
             let claims_dir_bytes = replica_dir_bytes
                 .checked_add(layout::CLAIMS.len())?
@@ -334,7 +336,7 @@ fn published_tree_size(
 
 fn check_publish_tree_budget(
     blobs: &BTreeMap<String, String>,
-    folders: &BTreeMap<&str, BTreeMap<&str, BlobEntries<'_>>>,
+    folders: &Folders<'_>,
     max_entries: usize,
     max_path_bytes: usize,
 ) -> Result<(), Error> {

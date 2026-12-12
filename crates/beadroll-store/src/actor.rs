@@ -1,6 +1,7 @@
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 
+use beadroll_core::id::ReplicaId;
 use beadroll_core::json::{Fields, Value};
 use beadroll_core::state::actor_label;
 use beadroll_core::text::{printed_text, repr_str, strip};
@@ -77,7 +78,9 @@ impl Actor {
         }
     }
 
-    pub fn label(&self, replica: &str) -> Label {
+    pub fn label(&self, replica: impl Into<Option<ReplicaId>>) -> Label {
+        let replica = replica.into();
+        let replica = replica.as_ref().map_or("?", ReplicaId::as_str);
         let Some(given) = &self.given else {
             return Label(actor_label(Some(&self.value), replica).into_bytes());
         };
@@ -148,7 +151,7 @@ impl Actor {
 }
 
 impl Actor {
-    pub fn other_threads(&self, replica: &str) -> Option<OtherThreads> {
+    pub fn other_threads(&self, replica: ReplicaId) -> Option<OtherThreads> {
         let member = |key: &str| self.value.get(key).and_then(Value::as_str);
         let (agent, named) = match &self.given {
             Some(given) => (
@@ -162,7 +165,7 @@ impl Actor {
         };
         (!named).then(|| OtherThreads {
             agent,
-            machine: replica.to_owned(),
+            machine: replica,
             own: self.label(replica),
         })
     }
@@ -171,7 +174,7 @@ impl Actor {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OtherThreads {
     agent: Vec<u8>,
-    machine: String,
+    machine: ReplicaId,
     own: Label,
 }
 
@@ -185,7 +188,7 @@ pub struct Holder<'a> {
 
 impl OtherThreads {
     pub fn thread_of<'h>(&self, holder: &Holder<'h>) -> Option<&'h str> {
-        if self.own.is(holder.owner) || holder.machine != self.machine {
+        if self.own.is(holder.owner) || holder.machine != self.machine.as_str() {
             return None;
         }
         let agent = holder.agent.unwrap_or("human");
@@ -208,7 +211,7 @@ impl OtherThreads {
 fn ends_in_a_machine(name: &[u8]) -> bool {
     name.len() > 9
         && name[name.len() - 9] == b'@'
-        && (name[name.len() - 8..].iter()).all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+        && ReplicaId::from_bytes(&name[name.len() - 8..]).is_some()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

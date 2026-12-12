@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use beadroll_core::id::EventId;
+use beadroll_core::journal::JournalOrder;
 use beadroll_core::projection::{
     Appended, ContentSum, Extended, Projection, TextsGeneration, decode_state, project,
 };
@@ -35,12 +36,6 @@ pub(crate) use extension::extend_projection;
 pub use sources::Sourced;
 pub(crate) use texts::texts_path;
 use writeback::save;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum JournalFile {
-    Attempt,
-    Segment,
-}
 
 const SLACK: u64 = 1 << 20;
 
@@ -144,7 +139,7 @@ fn current(ws: &Workspace, want: Want) -> Result<Now, ViewError> {
         });
     };
     let stored = file::read(&projection_path(ws)).filter(|stored| stored.made.build == build);
-    if let (Some(stored), Some(seen)) = (stored, held(ws, &segments, JournalFile::Segment))
+    if let (Some(stored), Some(seen)) = (stored, held(ws, &segments, JournalOrder::Sequenced))
         && let Some(tails) = grown(&stored.made, &seen, stored.written)
         && let Some(now) = from_stored(ws, stored, seen, &tails, want)?
     {
@@ -154,13 +149,13 @@ fn current(ws: &Workspace, want: Want) -> Result<Now, ViewError> {
     let sources = Sources::read(ws, &segments, &loaded);
     let mut projection = project(loaded.journal)?;
     let read = (segments.iter().zip(loaded.segments))
-        .map(|(path, (key, sum))| kept(ws, path, key, JournalFile::Segment, sum))
+        .map(|(path, (key, sum))| kept(ws, path, key, JournalOrder::Sequenced, sum))
         .chain(loaded.attempts.iter().map(|attempt| {
             kept(
                 ws,
                 &attempt.path,
                 attempt.key,
-                JournalFile::Attempt,
+                JournalOrder::Attempt,
                 attempt.sum,
             )
         }))
@@ -271,7 +266,7 @@ fn kept_for(want: Want, tail: u64, size: u64) -> bool {
     want != Want::Projection || tail.saturating_mul(TAIL) > size
 }
 
-fn held(ws: &Workspace, paths: &[PathBuf], journal_file: JournalFile) -> Option<Vec<Held>> {
+fn held(ws: &Workspace, paths: &[PathBuf], journal_file: JournalOrder) -> Option<Vec<Held>> {
     (paths.iter())
         .map(|path| kept(ws, path, FileKey::of(path), journal_file, None))
         .collect()
@@ -281,7 +276,7 @@ fn kept(
     ws: &Workspace,
     path: &Path,
     key: Option<FileKey>,
-    kind: JournalFile,
+    kind: JournalOrder,
     sum: Option<ContentSum>,
 ) -> Option<Held> {
     let path = path.strip_prefix(&ws.events_dir).ok()?.to_str()?.to_owned();
@@ -363,7 +358,7 @@ fn resummed(ws: &Workspace, path: &Path, was: &Held, now: &Held) -> Option<Held>
     if was.sum != Some(content_sum(&data)) {
         return None;
     }
-    kept(ws, path, Some(key), JournalFile::Attempt, was.sum)
+    kept(ws, path, Some(key), JournalOrder::Attempt, was.sum)
 }
 
 fn machine(path: &str) -> &str {
@@ -403,7 +398,7 @@ fn read_tails(
             ws,
             &path,
             Some(key),
-            JournalFile::Segment,
+            JournalOrder::Sequenced,
             Some(content_sum(&data)),
         )?);
     }
@@ -421,7 +416,7 @@ fn attempts(ws: &Workspace) -> Result<Option<Listed>, ViewError> {
     let (paths, stamp) = claim_files_afresh(ws)?;
     let keys = claim_keys(ws, &paths);
     let held = (paths.iter().zip(keys.iter().copied()))
-        .map(|(path, key)| kept(ws, path, key, JournalFile::Attempt, None))
+        .map(|(path, key)| kept(ws, path, key, JournalOrder::Attempt, None))
         .collect::<Option<Vec<Held>>>();
     Ok(held.map(|held| Listed {
         paths,
@@ -440,7 +435,7 @@ fn appended(
     settled: i128,
 ) -> Option<(Made, Option<Sources>)> {
     let before: HashMap<&str, &Held> = (made.files.iter())
-        .filter(|held| held.kind == JournalFile::Attempt)
+        .filter(|held| held.kind == JournalOrder::Attempt)
         .map(|held| (held.path.as_str(), held))
         .collect();
     let still: HashSet<&str> = listed.held.iter().map(|held| held.path.as_str()).collect();
@@ -475,7 +470,7 @@ fn appended(
             ws,
             path,
             Some(key),
-            JournalFile::Attempt,
+            JournalOrder::Attempt,
             Some(content_sum(&data)),
         ));
     }

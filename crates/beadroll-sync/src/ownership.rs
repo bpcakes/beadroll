@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::PathBuf;
 
+use beadroll_core::id::ReplicaId;
 use beadroll_core::json::{Int, Object, Value};
 use beadroll_core::projection::Projection;
 use beadroll_git::PushOutcome;
@@ -121,7 +122,7 @@ fn coordinate<E: From<Error>>(
     let replica = ensure_replica_id(&ws.settings).map_err(|e| E::from(e.into()))?;
     let request = RequestContext {
         remote: &remote,
-        replica: &replica,
+        replica,
         actor,
         signature,
         receipts,
@@ -213,7 +214,7 @@ fn coordinate<E: From<Error>>(
 
 struct RequestContext<'a> {
     remote: &'a Endpoint,
-    replica: &'a str,
+    replica: ReplicaId,
     actor: &'a Actor,
     signature: &'a str,
     receipts: Receipts,

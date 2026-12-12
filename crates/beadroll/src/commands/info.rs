@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::os::unix::ffi::OsStrExt as _;
 
+use beadroll_core::id::ReplicaId;
 use beadroll_core::json::{Fields, Object, Value};
 use beadroll_core::metadata::Metadata;
 use beadroll_core::projection::Projection;
@@ -26,7 +27,7 @@ struct Info<'a> {
     remote: Value,
     remote_id: Value,
     ref_name: String,
-    machine: Option<String>,
+    machine: Option<ReplicaId>,
     actor: Value,
     actor_label: String,
     issues: usize,
@@ -171,7 +172,7 @@ fn collect<'a>(ctx: &Context<'_>, projection: &'a Projection) -> Result<Info<'a>
     };
     let meta = ws.metadata(MetadataRead::Lenient).unwrap_or_default();
     let name = name_shown(ws, &meta, st);
-    let label = ctx.actor.label(replica.as_deref().unwrap_or("?"));
+    let label = ctx.actor.label(replica);
     let events_by_machine = machines_seen(ws, projection)?
         .into_iter()
         .map(|(replica, stats)| (replica, stats.events))

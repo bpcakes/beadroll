@@ -1,4 +1,4 @@
-use beadroll_core::id::EventId;
+use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_core::projection::{Appended, Extended, Projection, Record};
 use beadroll_core::replay::replay;
 use beadroll_core::state::State;
@@ -45,7 +45,7 @@ impl Materialized {
     pub(super) fn ensure<'a>(
         &mut self,
         ws: &Workspace,
-        replica: &str,
+        replica: ReplicaId,
         emitted: impl ExactSizeIterator<Item = &'a Record> + Clone,
         deferred: Option<&Deferred>,
     ) -> Result<(), Error> {
@@ -85,7 +85,7 @@ impl Materialized {
     pub(super) fn hydrate<'a>(
         &mut self,
         ws: &Workspace,
-        replica: &str,
+        replica: ReplicaId,
         emitted: impl ExactSizeIterator<Item = &'a Record> + Clone,
         uids: impl IntoIterator<Item = EventId>,
         deferred: Option<&Deferred>,
@@ -105,13 +105,13 @@ impl Materialized {
 
     fn replayed<'a>(
         ws: &Workspace,
-        replica: &str,
+        replica: ReplicaId,
         emitted: impl ExactSizeIterator<Item = &'a Record>,
     ) -> Result<Self, Error> {
         let applied = emitted.len();
         let mut journal = load_journal(ws)?;
         for record in emitted {
-            journal.add(record.value.clone(), replica, "", record.order);
+            journal.add(record.value.clone(), replica.as_str(), "", record.order);
         }
         Ok(Self::Replayed {
             state: Box::new(replay(journal)?),

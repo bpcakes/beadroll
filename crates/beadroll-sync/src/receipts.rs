@@ -1,7 +1,7 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use beadroll_core::id::EventId;
+use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_core::json::Value;
 use beadroll_core::op::OpName;
 use beadroll_git::IoError;
@@ -263,7 +263,7 @@ pub(crate) enum Settlement {
 
 pub(crate) fn settle(
     ws: &Workspace,
-    replica: &str,
+    replica: ReplicaId,
     actor: &Actor,
     signature: &str,
     confirmed_pending: &[PathBuf],
@@ -278,7 +278,7 @@ pub(crate) fn settle(
             Receipt::Settled(matched) => settled.push((path, matched)),
         }
     }
-    let claims = ws.events_dir.join(replica).join(layout::CLAIMS);
+    let claims = ws.events_dir.join(replica.as_str()).join(layout::CLAIMS);
     let settled: Vec<_> = settled
         .into_iter()
         .map(|(path, matched)| {

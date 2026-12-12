@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use beadroll_core::id::is_replica_id;
-use beadroll_core::published::{JournalEntryPath, JournalKind, JournalPath};
+use beadroll_core::id::ReplicaId;
+use beadroll_core::journal::JournalOrder;
+use beadroll_core::published::{JournalEntryPath, JournalPath};
 use beadroll_git::{REGULAR_BLOB, TreeEntry, TreeListing};
 use beadroll_store::layout;
 
@@ -15,12 +16,12 @@ struct ListedEntry {
 pub(super) struct LegacyBlob {
     pub path: String,
     pub replica: String,
-    pub kind: JournalKind,
+    pub kind: JournalOrder,
     pub oid: String,
 }
 
 impl LegacyBlob {
-    fn new(path: &str, parsed: JournalEntryPath<'_>, oid: &str) -> Self {
+    fn new(path: &str, parsed: JournalEntryPath<'_, &str>, oid: &str) -> Self {
         Self {
             path: path.to_owned(),
             replica: parsed.replica.to_owned(),
@@ -51,9 +52,11 @@ fn is_reserved_journal_dir(path: &str) -> bool {
     let parts: Vec<&str> = path.split('/').collect();
     match parts.as_slice() {
         [events] => *events == layout::EVENTS,
-        [events, replica] => *events == layout::EVENTS && is_replica_id(replica),
+        [events, replica] => *events == layout::EVENTS && ReplicaId::parse(replica).is_some(),
         [events, replica, claims] => {
-            *events == layout::EVENTS && is_replica_id(replica) && *claims == layout::CLAIMS
+            *events == layout::EVENTS
+                && ReplicaId::parse(replica).is_some()
+                && *claims == layout::CLAIMS
         }
         _ => false,
     }

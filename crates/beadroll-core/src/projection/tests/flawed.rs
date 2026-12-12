@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use super::taken::{Tally, differential};
 use super::{MACHINES, Machine, World, Written, str_of};
+use crate::journal::JournalOrder;
 use crate::json::{Object, Value};
 use crate::projection::tests::HistoryKind;
 use crate::state::{Integrity, State};
@@ -39,7 +40,8 @@ impl World {
             4 => {
                 let own: Vec<usize> = (self.machines[m].known.iter().copied())
                     .filter(|at| self.folders[self.events[*at].machine] == self.folders[m])
-                    .filter(|at| !self.events[*at].attempt && !self.id_of(*at).is_empty())
+                    .filter(|at| self.events[*at].order == JournalOrder::Sequenced)
+                    .filter(|at| !self.id_of(*at).is_empty())
                     .collect();
                 if let Some(&at) = self.rng.pick(&own) {
                     let value = self.events[at].value.clone();
@@ -120,7 +122,7 @@ impl World {
         self.events.push(Written {
             value,
             machine: m,
-            attempt: false,
+            order: JournalOrder::Sequenced,
         });
         self.learn(m, self.events.len() - 1);
     }

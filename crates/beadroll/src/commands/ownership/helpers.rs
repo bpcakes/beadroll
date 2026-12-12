@@ -3,7 +3,7 @@ use std::ffi::OsStr;
 
 use beadroll_core::code::Code;
 use beadroll_core::event::Field;
-use beadroll_core::id::EventId;
+use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_core::json::{Fields, Format, Value, write};
 use beadroll_core::op::OpName;
 use beadroll_core::state::{Claim, Issue, State};
@@ -55,8 +55,8 @@ impl ClaimStep<'_> {
     }
 
     pub(crate) fn run_claiming(&self, tx: &mut Tx<'_>, mode: Mode) -> Result<Claimed, Failure> {
-        let replica = tx.replica().to_owned();
-        let me = self.actor.label(&replica);
+        let replica = tx.replica();
+        let me = self.actor.label(replica);
         let (st, mut tx) = tx.lend()?;
         need_tracker(st)?;
         let mut issues = Vec::with_capacity(self.targets.len());
@@ -85,7 +85,7 @@ impl ClaimStep<'_> {
             if let Some(held) = held
                 && self.takeover.is_none()
             {
-                return Err(already_claimed_failure(self.actor, &replica, issue, held));
+                return Err(already_claimed_failure(self.actor, replica, issue, held));
             }
             let mut data = Payload::new();
             data.set("mode", mode.as_str());
@@ -152,7 +152,12 @@ fn status_conflict_failure(st: &State, issue: &Issue) -> Failure {
     )
 }
 
-fn already_claimed_failure(actor: &Actor, replica: &str, issue: &Issue, held: &Claim) -> Failure {
+fn already_claimed_failure(
+    actor: &Actor,
+    replica: ReplicaId,
+    issue: &Issue,
+    held: &Claim,
+) -> Failure {
     let same_agent = actor.other_threads(replica).is_some_and(|others| {
         others
             .thread_of(&Holder {
@@ -205,7 +210,7 @@ pub(crate) fn still_held_or_retire(
     targets: &[IssueRef],
     accepted: &mut Option<Accepted>,
 ) -> Result<(), Failure> {
-    let me = ctx.actor.label(&ensure_replica_id(&ctx.ws.settings)?);
+    let me = ctx.actor.label(ensure_replica_id(&ctx.ws.settings)?);
     let check = targets
         .iter()
         .try_for_each(|target| holds(&me, target.resolve(st)?));
@@ -219,7 +224,7 @@ pub(crate) fn still_held_or_retire(
 }
 
 pub(crate) fn still_holds(ctx: &Context<'_>, issue: &Issue) -> Result<(), Failure> {
-    let me = ctx.actor.label(&ensure_replica_id(&ctx.ws.settings)?);
+    let me = ctx.actor.label(ensure_replica_id(&ctx.ws.settings)?);
     holds(&me, issue)
 }
 

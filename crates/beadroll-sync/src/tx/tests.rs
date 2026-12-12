@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use beadroll_core::json::{Object, Value};
 use beadroll_core::op::OpName;
 use beadroll_store::{Actor, LockState, Workspace};
+use beadroll_test_support::events::writer_id;
 use beadroll_test_support::{Machine, Sandbox, built_bead, json};
 
 use super::materialized::Materialized;
@@ -105,7 +106,7 @@ fn a_projection_waiting_for_a_cause_is_set_aside_before_batch_preparation() {
         .deps(&[&id(1)])
         .data(json!({"key": "ex-waiting", "fields": {}}))
         .json();
-    beadroll_store::append_events(ws, "0000bb02", [waiting]).unwrap();
+    beadroll_store::append_events(ws, writer_id("0000bb02"), [waiting]).unwrap();
     let projection = beadroll_store::projection(ws).unwrap();
     assert!(!projection.extendable());
     let mut view = Materialized::projected(projection);
@@ -125,7 +126,8 @@ fn a_projection_waiting_for_a_cause_is_set_aside_before_batch_preparation() {
         assert_eq!(reads(), before + 1, "record visited before full replay");
         visits.set(visits.get() + 1);
     });
-    view.ensure(ws, "0000aa01", emitted, None).unwrap();
+    view.ensure(ws, writer_id("0000aa01"), emitted, None)
+        .unwrap();
     assert_eq!(visits.get(), 1);
     assert!(matches!(view, Materialized::Replayed { applied: 1, .. }));
     assert!(view.state().unwrap().resolve("ex-waiting").is_some());
@@ -141,12 +143,12 @@ fn replay_recovers_the_suffix_that_batch_preparation_leaves_unread() {
     assert!(projection.extendable());
     let mut view = Materialized::projected(projection);
     let create = Event::new(&id(1), "create")
-        .replica("a")
+        .replica("0000aa01")
         .data(json!({"key": "ex-after", "fields": {}}))
         .json();
     let records = [Value::Null, create].map(|value| Record {
         value,
-        replica: "a".into(),
+        replica: "0000aa01".into(),
         origin: String::new(),
         order: beadroll_core::journal::JournalOrder::Sequenced,
     });
@@ -155,7 +157,8 @@ fn replay_recovers_the_suffix_that_batch_preparation_leaves_unread() {
         visits[i].set(visits[i].get() + 1);
         record
     });
-    view.ensure(&fixture.ws, "a", emitted, None).unwrap();
+    view.ensure(&fixture.ws, writer_id("0000aa01"), emitted, None)
+        .unwrap();
     assert_eq!(visits.map(std::cell::Cell::into_inner), [2, 1]);
     assert!(matches!(view, Materialized::Replayed { applied: 2, .. }));
     assert!(view.state().unwrap().resolve("ex-after").is_some());

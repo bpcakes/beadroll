@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 use beadroll_core::configuration::Configuration;
 use beadroll_core::journal::Journal;
 use beadroll_core::replay::replay;
-use beadroll_test_support::events::{Event, id};
+use beadroll_test_support::events::{Event, id, writer_id};
 use beadroll_test_support::json;
 
 use super::inspect::{
@@ -186,9 +186,10 @@ fn damaged_and_multi_event_misplaced_attempts_fail_closed_without_caching_as_unr
         assert_eq!(outcome, AttemptOutcome::Damaged, "{label}");
         assert_eq!(stamp, None, "{label}");
         let mut unrelated = UnrelatedFiles::default();
-        let err = check_excluded_attempt(&claims_dir, "0000aa01", &path, 0, &mut unrelated)
-            .unwrap_err()
-            .to_string();
+        let err =
+            check_excluded_attempt(&claims_dir, writer_id("0000aa01"), &path, 0, &mut unrelated)
+                .unwrap_err()
+                .to_string();
         assert!(err.contains("damaged or incomplete"), "{label}: {err}");
         assert!(err.contains("0600"), "{label}: {err}");
         assert!(!err.contains("rename"), "{label}: {err}");
@@ -216,9 +217,15 @@ fn damaged_and_multi_event_misplaced_attempts_fail_closed_without_caching_as_unr
     assert_eq!(outcome, AttemptOutcome::Candidate);
     assert_eq!(stamp, None);
     let mut unrelated = UnrelatedFiles::default();
-    let err = check_excluded_attempt(&claims_dir, "0000aa01", &combined, 0, &mut unrelated)
-        .unwrap_err()
-        .to_string();
+    let err = check_excluded_attempt(
+        &claims_dir,
+        writer_id("0000aa01"),
+        &combined,
+        0,
+        &mut unrelated,
+    )
+    .unwrap_err()
+    .to_string();
     assert!(err.contains("trusted journal or published commit"), "{err}");
     assert!(err.contains("0600"), "{err}");
     assert!(!err.contains("rename"), "{err}");
@@ -430,7 +437,7 @@ fn symlinked_excluded_files_are_surfaced_without_caching_or_renaming() {
     let mut unrelated = UnrelatedFiles::default();
     let link = claims_dir.join("restored.json");
     symlink(&backup_att, &link).unwrap();
-    let err = check_excluded_attempt(&claims_dir, "0000aa01", &link, 0, &mut unrelated)
+    let err = check_excluded_attempt(&claims_dir, writer_id("0000aa01"), &link, 0, &mut unrelated)
         .unwrap_err()
         .to_string();
     assert!(err.contains("restored.json"), "{err}");

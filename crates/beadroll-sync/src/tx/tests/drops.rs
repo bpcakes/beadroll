@@ -9,6 +9,7 @@ use super::super::materialized::Materialized;
 use super::super::{Tx, locked, with_lock_deferred, writing};
 use super::{DropProbe, Fixture, comment};
 use crate::{Error, Mode, NetworkMode, coordinated_for_answer};
+use beadroll_test_support::events::writer_id;
 
 #[derive(Clone, Copy, Debug)]
 enum View {
@@ -100,7 +101,7 @@ fn leave_an_event_waiting_for_its_cause(fixture: &Fixture) {
         .deps(&[&id(1)])
         .data(json!({"key": "ex-waiting", "fields": {}}))
         .json();
-    beadroll_store::append_events(&fixture.ws, "0000bb02", [waiting])
+    beadroll_store::append_events(&fixture.ws, writer_id("0000bb02"), [waiting])
         .expect("another machine's event");
 }
 
@@ -219,7 +220,7 @@ fn failed_append_keeps_unconsumed_records_for_deferred_drop_and_success_consumes
         let blocker = fixture
             .ws
             .events_dir
-            .join(tx.replica())
+            .join(tx.replica().as_str())
             .join("999999.jsonl");
         std::fs::create_dir_all(&blocker).unwrap();
         let (mut prepared, _spent) = tx.prepare(deferred);

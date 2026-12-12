@@ -31,7 +31,8 @@ fn checked_attempt_write_rejects_post_check_symlink_swap_and_wrong_workspace() {
     let replica = "0000aa01";
     let event = Event::new(&id(1), "claim").replica(replica).json();
 
-    let confirmed = AttemptTarget::confirmed(&ws, std::slice::from_ref(&event)).unwrap();
+    let (confirmed, writer) = AttemptTarget::confirmed(&ws, std::slice::from_ref(&event)).unwrap();
+    assert_eq!(writer.as_str(), replica);
     assert!(matches!(
         confirmed.check(&other_ws),
         Err(Error::Validation(_))

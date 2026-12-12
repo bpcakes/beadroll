@@ -1,3 +1,4 @@
+use beadroll_core::id::ReplicaId;
 use std::borrow::Borrow;
 use std::fs::File;
 use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
@@ -81,7 +82,7 @@ fn ends_whole(path: &Path) -> Result<bool, Error> {
     Ok(matches!(inspect_tail(path)?, TailState::Whole))
 }
 
-pub fn active_segment(ws: &Workspace, replica: &str) -> Result<PathBuf, Error> {
+pub fn active_segment(ws: &Workspace, replica: ReplicaId) -> Result<PathBuf, Error> {
     let folder = paths::validated_replica_folder(ws, replica)?;
     let segments = paths::replica_segments(ws, &folder)?;
     active_segment_in(ws, &folder, &segments)
@@ -128,9 +129,14 @@ fn active_segment_in(
     Ok(next)
 }
 
+/// ```compile_fail,E0308
+/// fn write(ws: &beadroll_store::Workspace, event: beadroll_core::json::Value) {
+///     beadroll_store::append_events(ws, "../not-a-replica", [event]);
+/// }
+/// ```
 pub fn append_events(
     ws: &Workspace,
-    replica: &str,
+    replica: ReplicaId,
     events: impl IntoIterator<Item = impl Borrow<Value>>,
 ) -> Result<(), Error> {
     let folder = paths::validated_replica_folder(ws, replica)?;

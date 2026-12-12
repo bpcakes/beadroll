@@ -179,8 +179,13 @@ fn replay_does_not_depend_on_delivery_order() {
     }
     let own = ensure_replica_id(&settings).unwrap();
     let mut partial = Journal::new();
-    for id in &journal.settled().unwrap().order()[&own] {
-        partial.add(written[id].clone(), &own, "", JournalOrder::Sequenced);
+    for id in &journal.settled().unwrap().order()[own.as_str()] {
+        partial.add(
+            written[id].clone(),
+            own.as_str(),
+            "",
+            JournalOrder::Sequenced,
+        );
     }
     let st = replay(partial).unwrap();
     assert!(!st.pending().is_empty());
