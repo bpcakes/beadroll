@@ -1,11 +1,11 @@
 use beadroll_store::{Endpoint, write_attempt_file};
-use beadroll_sync::{Error, Link, Mode, PublishMode, PushOutcome, Tx, locked, synchronise};
+use beadroll_sync::{Error, Link, Mode, PublishMode, PushOutcome, Tx, locked};
 use beadroll_test_support::{Json, Machine, PublishedPair, REMOTE_SETTLES, wait_until};
 
 use super::during_lost_reply;
 use crate::support::{
     Gate, actor, alongside, claim, claiming_update, comments, pending_ids, release_command,
-    sandbox, workspace,
+    sandbox, sync_at, workspace,
 };
 
 fn setup() -> PublishedPair {
@@ -16,9 +16,9 @@ fn setup() -> PublishedPair {
 fn fence_wins_against_a_real_push_still_running_after_timeout() {
     let s = setup();
     let held = s.sandbox.hold_first_push();
-    let origin = s.sandbox.origin().as_os_str();
-    let ws = workspace(&s.a, s.sandbox.origin(), &[]);
-    let short = workspace(&s.a, s.sandbox.origin(), &[("BEAD_NET_TIMEOUT", "2")]);
+    let origin = s.sandbox.origin();
+    let ws = workspace(&s.a, origin, &[]);
+    let short = workspace(&s.a, origin, &[("BEAD_NET_TIMEOUT", "2")]);
     let actor = actor(&s.a);
     let outcome = locked(&ws, || -> Result<PushOutcome, Error> {
         let mut link = Link::new(&ws, &Endpoint::at(origin).unwrap())?;
@@ -43,7 +43,7 @@ fn fence_wins_against_a_real_push_still_running_after_timeout() {
     assert_eq!(pending_ids(&ws).len(), 1);
     assert!(s.a.show(&s.key).get("claim").is_none());
     s.a.bead(["comments", "add", &s.key, "independent local work"]);
-    let synced = synchronise(&ws, &Endpoint::at(origin).unwrap()).unwrap();
+    let synced = sync_at(&ws, origin).unwrap();
     let fenced = synced.tip.unwrap();
     assert_eq!(pending_ids(&ws), Vec::<String>::new());
     held.release();

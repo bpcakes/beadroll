@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use beadroll_core::code::Code;
 use beadroll_core::json::{Object, Value};
 use beadroll_core::op::OpName;
-use beadroll_store::{Endpoint, glob_ending, pending_files};
-use beadroll_sync::{Coordinated, Mode, coordinated_until_answered, synchronise};
+use beadroll_store::{glob_ending, pending_files};
+use beadroll_sync::{Coordinated, Mode, coordinated_until_answered};
 use beadroll_test_support::events::claim_data;
 use beadroll_test_support::{Machine, Sandbox, skipped_as_root};
 
@@ -12,7 +12,7 @@ use crate::support::{
     Gate, LocalIssue, RestoreMode, actor, assert_claim_retry, assert_confirmed_only,
     assert_no_transaction, block_retirement, claim_command, command_signature, coordinated,
     fail_cleanup, local_issue, retry_without_transaction, sandbox, stopped_after_confirmation,
-    text, workspace, write_older_receipt,
+    sync_at, text, workspace, write_older_receipt,
 };
 
 #[test]
@@ -37,7 +37,7 @@ fn a_confirmed_attempts_receipt_recovers_commitment_without_another_transaction(
 fn newer_unaccepted_receipt(sandbox: &Sandbox) -> (LocalIssue, PathBuf) {
     let claim = stopped_after_confirmation(sandbox);
     let ws = &claim.ws;
-    synchronise(ws, &Endpoint::at(sandbox.origin()).unwrap()).expect("sync confirms");
+    sync_at(ws, sandbox.origin()).expect("sync confirms");
     assert!(pending_files(ws).unwrap().is_empty());
     let pending = ws.dir.join("pending");
     let mut receipts = glob_ending(&pending, ".command");

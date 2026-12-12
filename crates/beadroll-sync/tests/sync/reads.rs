@@ -1,12 +1,13 @@
 use beadroll_core::json::{Object, Value};
 use beadroll_core::op::OpName;
-use beadroll_store::{Endpoint, Workspace, replica_id};
-use beadroll_sync::{publish_soon, synchronise, writing};
+use beadroll_store::{Workspace, replica_id};
+use beadroll_sync::{publish_soon, writing};
+use beadroll_test_support::Machine;
 use beadroll_test_support::store::{Arrival, MergeWindow};
-use beadroll_test_support::{Machine, json, json_line};
 
 use crate::support::{
-    Gate, LocalIssue, actor, alongside, claim_command, local_issue, sandbox, workspace,
+    Gate, LocalIssue, actor, alongside, claim_command, imported_record, local_issue, sandbox,
+    sync_at, workspace,
 };
 
 const COUNTED: (&str, &str) = (
@@ -29,12 +30,12 @@ fn a_sync_that_brings_nothing_reads_the_state_once() {
     a.bead(["create", "x"]);
     a.bead(["create", "y", "--offline"]);
     let ws = workspace(&a, sandbox.origin(), &[COUNTED]);
-    let synced = synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap()).expect("a sync");
+    let synced = sync_at(&ws, sandbox.origin()).expect("a sync");
     assert_eq!(reads(&ws), 1);
     assert_eq!((synced.pulled, synced.pushed, synced.issues), (0, 1, 2));
     assert!(synced.renamed.is_empty(), "{:?}", synced.renamed);
     assert_eq!(keys_kept(&ws), 0);
-    let again = synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap()).expect("a sync");
+    let again = sync_at(&ws, sandbox.origin()).expect("a sync");
     assert_eq!(reads(&ws), 2);
     assert_eq!((again.pulled, again.pushed, again.issues), (0, 0, 2));
 }
@@ -42,19 +43,7 @@ fn a_sync_that_brings_nothing_reads_the_state_once() {
 #[test]
 fn a_sync_that_brings_a_rename_reads_the_state_before_and_after_its_merge() {
     let sandbox = sandbox();
-    let record = json!({
-        "id": "ex-a",
-        "title": "A",
-        "status": "open",
-        "priority": 2,
-        "issue_type": "task",
-        "created_at": "2026-01-01T00:00:00Z",
-        "updated_at": "2026-01-01T00:00:00Z",
-        "created_by": "seed",
-    });
-    let path = sandbox.root().join("ext.jsonl");
-    let line = json_line(&record) + "\n";
-    std::fs::write(&path, line).unwrap();
+    let path = imported_record(&sandbox, Some("seed"));
     let path = path.to_str().expect("a UTF-8 path");
     let (m1, m2) = (Machine::new(&sandbox, "m1"), Machine::new(&sandbox, "m2"));
     m1.bead(["init", "--prefix", "ex"]);
@@ -62,14 +51,14 @@ fn a_sync_that_brings_a_rename_reads_the_state_before_and_after_its_merge() {
     m1.bead(["import", path]);
     m2.bead(["import", path, "--offline"]);
     let ws = workspace(&m2, sandbox.origin(), &[COUNTED]);
-    let synced = synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap()).expect("a sync");
+    let synced = sync_at(&ws, sandbox.origin()).expect("a sync");
     assert_eq!(reads(&ws), 2);
     assert_eq!((synced.pulled, synced.issues), (1, 2));
     assert_eq!(synced.renamed.len(), 1, "{:?}", synced.renamed);
     let renamed = &synced.renamed[0];
     assert_eq!(renamed.from, "ex-a");
     assert_eq!(keys_kept(&ws), 1);
-    let again = synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap()).expect("a sync");
+    let again = sync_at(&ws, sandbox.origin()).expect("a sync");
     assert!(again.renamed.is_empty(), "{:?}", again.renamed);
     assert_eq!(reads(&ws), 3);
     assert_eq!(keys_kept(&ws), 1);

@@ -1,11 +1,9 @@
 use beadroll_core::code::Code;
-use beadroll_store::Endpoint;
-use beadroll_sync::synchronise;
 use beadroll_test_support::{Json, PublishedPair};
 
 use super::during_lost_reply;
 use crate::support::{
-    Gate, actor, alongside, claim_command, claiming_update, comments, pending_ids, sandbox,
+    Gate, actor, alongside, claim_command, claiming_update, comments, pending_ids, sandbox, sync_at,
 };
 
 const UNREACHABLE: &str = "publish.result@always=error(REMOTE_UNREACHABLE)";
@@ -39,7 +37,7 @@ fn work_after_interrupted_claim() -> PublishedPair {
 
 fn failed_sync(s: &PublishedPair) {
     let ws = s.ws(UNREACHABLE);
-    let error = synchronise(&ws, &Endpoint::at(s.sandbox.origin()).unwrap()).unwrap_err();
+    let error = sync_at(&ws, s.sandbox.origin()).unwrap_err();
     assert_eq!(error.code(), Code::RemoteUnreachable, "{error}");
 }
 
@@ -52,7 +50,7 @@ fn refused_void_publish_must_not_activate_unaccepted_claim() {
         gate.action()
     ));
     let (report, accepted) = alongside(
-        || synchronise(&ws, &Endpoint::at(s.sandbox.origin()).unwrap()),
+        || sync_at(&ws, s.sandbox.origin()),
         |done| {
             gate.meet(done, || {
                 s.b.bead(["claim", &s.key]).unwrap()[0]["claim"].clone()

@@ -9,7 +9,7 @@ use beadroll_sync::{
 use beadroll_test_support::events::{Event, creation, ordered_id, titled, writer_id};
 use beadroll_test_support::{Machine, Sandbox, json};
 
-use crate::support::{LocalIssue, actor, comments, local_issue, sandbox, workspace};
+use crate::support::{LocalIssue, actor, comments, local_issue, new_pair, sandbox, workspace};
 
 #[test]
 fn preparing_a_write_keeps_sequential_and_conditional_events_together() {
@@ -45,8 +45,7 @@ fn title(tx: &mut Tx<'_>, uid: EventId) -> String {
 #[test]
 fn a_lent_state_is_the_one_before_and_the_next_has_every_event() {
     let sandbox = sandbox();
-    let (a, b) = (Machine::new(&sandbox, "a"), Machine::new(&sandbox, "b"));
-    a.bead(["init", "--prefix", "ex"]);
+    let (a, b) = new_pair(&sandbox);
     let key = a.create("x");
     a.bead(["create", "y"]);
     for machine in [&a, &b] {
@@ -120,8 +119,7 @@ fn a_write_hands_over_its_transaction_where_it_is_asked_to() {
 #[test]
 fn a_written_state_survives_draining_and_publication_preserves_commitment() {
     let sandbox = sandbox();
-    let (a, b) = (Machine::new(&sandbox, "a"), Machine::new(&sandbox, "b"));
-    a.bead(["init", "--prefix", "ex"]);
+    let (a, b) = new_pair(&sandbox);
     let key = a.create("x");
     for machine in [&a, &b] {
         machine.bead(["sync"]);

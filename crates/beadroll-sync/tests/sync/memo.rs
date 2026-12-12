@@ -10,13 +10,11 @@ use beadroll_core::id::ReplicaId;
 use beadroll_core::json::{Object, Value};
 use beadroll_core::op::OpName;
 use beadroll_git::Oid;
-use beadroll_store::{
-    Endpoint, Workspace, claim_files, memo_path, relative, replica_id, segment_files,
-};
+use beadroll_store::{Workspace, claim_files, memo_path, relative, replica_id, segment_files};
 use beadroll_sync::{Error, Link, PublishMode, PushOutcome, locked, writing};
 use beadroll_test_support::{Machine, Sandbox, git, loose_object};
 
-use crate::support::{actor, claim_command, sandbox, workspace};
+use crate::support::{actor, claim_command, open_link, sandbox, workspace};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TimeDirection {
@@ -51,7 +49,7 @@ fn publish_sync(link: &mut Link<'_>, tip: Option<&Oid>) -> Result<(), Error> {
 }
 
 fn round(ws: &Workspace, origin: &Path) -> Round {
-    let mut link = Link::new(ws, &Endpoint::at(origin).unwrap()).expect("a link");
+    let mut link = open_link(ws, origin);
     merge_then(ws, &mut link, publish_sync);
     let commit = link.last_commit.clone().expect("the remote's head");
     let origin = origin.to_str().expect("a path in UTF-8");
@@ -325,7 +323,7 @@ fn a_remembered_blob_sync_git_lost_is_hashed_again() {
     comment(&ws, &a, &key, "unpublished");
     let first = own_segment(&ws, 1);
     memo_time(&ws, Duration::from_secs(60), TimeDirection::Later);
-    let mut link = Link::new(&ws, &Endpoint::at(origin).unwrap()).expect("a link");
+    let mut link = open_link(&ws, origin);
     let tip = link.fetch().expect("a fetch");
     locked(&ws, || link.merge(tip.as_ref())).expect("a merge");
     assert_eq!(link.hashed, [first.as_str()]);

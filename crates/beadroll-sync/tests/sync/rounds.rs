@@ -9,13 +9,14 @@ use std::process::Command;
 
 use beadroll_core::id::EventId;
 use beadroll_core::op::OpName;
-use beadroll_store::{Endpoint, PublicationState, Workspace, glob_ending, pending_files};
-use beadroll_sync::{Emitter, Error, Mode, ROUNDS, Synced, synchronise};
+use beadroll_store::{PublicationState, Workspace, glob_ending, pending_files};
+use beadroll_sync::{Emitter, Error, Mode, ROUNDS, Synced};
 use beadroll_test_support::events::{claim_data, titled};
 use beadroll_test_support::{Machine, loose_object, unpack_objects};
 
 use crate::support::{
-    Gate, actor, alongside, claim_command, sandbox, settings, shared_issue, workspace,
+    Gate, actor, alongside, claim_command, new_pair, sandbox, settings, shared_issue, sync_at,
+    workspace,
 };
 
 fn set_title_and_claim(emitter: &mut Emitter<'_>, uid: EventId, mode: Mode) -> Result<Mode, Error> {
@@ -77,7 +78,7 @@ fn sync_with_damaged_tip(
 ) -> Result<Synced, Error> {
     let sync_git = ws.dir.join("sync.git");
     let (result, met) = alongside(
-        || synchronise(ws, &Endpoint::at(origin).unwrap()),
+        || sync_at(ws, origin),
         |done| gate.meet(done, || damage_tip(&sync_git, tip)),
     );
     assert!(met.is_some(), "sync reached the gate");
@@ -110,9 +111,7 @@ fn damaged_copies(store: &Path) -> usize {
 #[test]
 fn a_rebuild_after_merging_keeps_the_pulled_count() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
-    a.bead(["init", "--prefix", "ex"]);
+    let (a, b) = new_pair(&sandbox);
     b.bead(["sync"]);
     b.bead(["create", "from b"]);
     a.bead(["create", "from a", "--offline"]);
@@ -148,7 +147,7 @@ fn a_second_damaged_round_stops_without_another_rebuild() {
     let ws = workspace(&a, sandbox.origin(), &[("BEAD_FAILPOINTS", &faults)]);
     ws.set_wrote(PublicationState::Unpublished);
     let result = damage_twice(&ws, &tip, [&fetched, &publishing], || {
-        synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap())
+        sync_at(&ws, sandbox.origin())
     });
     assert!(
         matches!(result, Err(Error::SyncRepoDamaged(_))),
@@ -206,7 +205,7 @@ fn the_last_round_is_not_followed_by_a_wait() {
 
     let ws = workspace(&a, sandbox.origin(), &vars);
     ws.set_wrote(PublicationState::Unpublished);
-    let lost = synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap_err();
+    let lost = sync_at(&ws, sandbox.origin()).unwrap_err();
     assert!(matches!(lost, Error::SyncConflict(_)), "{lost}");
     assert_eq!(ws.settings.failpoints.hits("backoff"), between);
     assert_eq!(attempts(), rounds);

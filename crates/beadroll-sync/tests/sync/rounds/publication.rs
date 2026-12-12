@@ -2,14 +2,14 @@ use std::os::unix::fs::PermissionsExt as _;
 
 use beadroll_core::code::Code;
 use beadroll_core::json::Int;
-use beadroll_store::{Actor, Endpoint, pending_files};
-use beadroll_sync::{Error, Mode, Tx, synchronise, unpublished_count};
+use beadroll_store::{Actor, pending_files};
+use beadroll_sync::{Error, Mode, Tx, unpublished_count};
 use beadroll_test_support::{Machine, Sandbox, skipped_as_root};
 
 use super::{damage_tip, set_title_and_claim};
 use crate::support::{
-    Gate, RestoreMode, actor, alongside, claim_command, coordinated, sandbox, shared_issue, text,
-    workspace,
+    Gate, RestoreMode, actor, alongside, claim_command, coordinated, sandbox, shared_issue,
+    sync_at, text, workspace,
 };
 
 fn set_title_and_claim_if_needed(tx: &mut Tx<'_>, mode: Mode, key: &str) -> Result<Mode, Error> {
@@ -47,8 +47,7 @@ fn a_mixed_write_that_rebuilds_and_becomes_a_noop_stays_marked_unpublished() {
     b.bead(["sync"]);
     assert_eq!(text(&b.show(&key)["title"]), "before");
 
-    let synced =
-        synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap()).expect("sync publishes edit");
+    let synced = sync_at(&ws, sandbox.origin()).expect("sync publishes edit");
     assert_eq!(synced.pushed, 1);
     assert!(!ws.wrote());
     b.bead(["sync"]);

@@ -2,10 +2,13 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use beadroll_core::code::Code;
-use beadroll_core::json::{Int, Object, Value};
+use beadroll_core::json::{Fields, Int, Object, Value};
 use beadroll_core::op::OpName;
-use beadroll_store::{Actor, Workspace, glob_ending, pending_files, read_attempt};
-use beadroll_sync::{Error, Mode, NetworkMode, Tx, coordinated_for_answer, unpublished_count};
+use beadroll_store::{Actor, Endpoint, Workspace, glob_ending, pending_files, read_attempt};
+use beadroll_sync::{
+    Error, Link, Mode, NetworkMode, Synced, Tx, coordinated_for_answer, synchronise,
+    unpublished_count,
+};
 use beadroll_test_support::events::{claim_data, titled};
 use beadroll_test_support::store::receipt_signature;
 pub(crate) use beadroll_test_support::store::{actor, command_signature, settings, workspace};
@@ -14,6 +17,30 @@ use beadroll_test_support::{Json, Machine, Sandbox, built_bead, json};
 
 pub(crate) fn sandbox() -> Sandbox {
     Sandbox::new(built_bead())
+}
+
+#[track_caller]
+pub(crate) fn open_link<'a>(ws: &'a Workspace, origin: &Path) -> Link<'a> {
+    Link::new(ws, &Endpoint::at(origin).expect("a remote")).expect("a link")
+}
+
+#[track_caller]
+pub(crate) fn sync_at(ws: &Workspace, origin: &Path) -> Result<Synced, Error> {
+    synchronise(ws, &Endpoint::at(origin).expect("a remote"))
+}
+
+pub(crate) fn imported_record(sandbox: &Sandbox, creator: Option<&str>) -> PathBuf {
+    let record = Fields::new()
+        .with("id", "ex-a")
+        .with("title", "A")
+        .with("status", "open")
+        .with("priority", 2)
+        .with("issue_type", "task")
+        .with("created_at", "2026-01-01T00:00:00Z")
+        .with("updated_at", "2026-01-01T00:00:00Z")
+        .with_some("created_by", creator)
+        .into_value();
+    sandbox.records("ext.jsonl", &[record])
 }
 
 pub(crate) fn text(value: &Json) -> String {
@@ -140,10 +167,14 @@ pub(crate) fn write_older_receipt(ws: &Workspace, actor: &Actor) -> PathBuf {
     older
 }
 
-pub(crate) fn shared_issue(sandbox: &Sandbox, title: &str) -> (Machine, Machine, String) {
+pub(crate) fn new_pair(sandbox: &Sandbox) -> (Machine, Machine) {
     let a = Machine::new(sandbox, "a");
     let b = Machine::new(sandbox, "b");
-    let a = a.initialized("ex");
+    (a.initialized("ex"), b)
+}
+
+pub(crate) fn shared_issue(sandbox: &Sandbox, title: &str) -> (Machine, Machine, String) {
+    let (a, b) = new_pair(sandbox);
     let key = a.create(title);
     (a, b.synced(), key)
 }
