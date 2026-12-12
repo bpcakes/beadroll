@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use beadroll_core::json::{Format, Object, write};
 use beadroll_store::Settings;
-use beadroll_test_support::events::Event;
 use beadroll_test_support::{
     GIT_IDENTITY, Json, Machine, Sandbox, code, git, git_command, json, parse_json, path_text,
     run_within,
@@ -55,26 +54,6 @@ pub(crate) fn write_segment(machine: &Machine, replica: &str, events: &[Json]) {
         body.push('\n');
     }
     std::fs::write(dir.join("000001.jsonl"), body).expect("write segment");
-}
-
-pub(crate) fn parent_edge(
-    id: &str,
-    replica: &str,
-    prev: Option<&str>,
-    child: &str,
-    parent: &str,
-) -> Json {
-    let deps: Vec<&str> = match prev {
-        Some(prev) => vec![prev, child, parent],
-        None => vec![child, parent],
-    };
-    Event::new(id, "dep_add")
-        .replica(replica)
-        .deps(&deps)
-        .actor(json!({"agent": "codex"}))
-        .issue(child)
-        .data(json!({"to": parent, "type": "parent-child"}))
-        .json()
 }
 
 pub(crate) fn mirror(sandbox: &Sandbox, path: &Path) {
