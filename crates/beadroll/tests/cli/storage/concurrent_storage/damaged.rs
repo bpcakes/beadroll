@@ -1,36 +1,54 @@
 use std::path::{Path, PathBuf};
 
 use beadroll_test_support::{
-    Json, Machine, code, copy_tree, json, json_line, json_lines, json_member,
+    Json, Machine, PublishedPair, code, copy_tree, json, json_line, json_lines, json_member,
 };
 
-use super::{set_up, two};
-use crate::fixtures::{events, last_own_segment, retitle};
+use super::{pair, set_up};
+use crate::fixtures::{events, last_own_segment, retitle, side_files};
 
-fn relative(file: &Path, machine: &Machine) -> PathBuf {
-    let store = machine.store();
-    let relative = file.strip_prefix(&store).expect("a file in the store");
-    relative.to_path_buf()
+struct ForeignFile {
+    path: PathBuf,
+    original: Vec<u8>,
 }
 
-fn parent(path: &Path) -> &Path {
-    path.parent().expect("a folder")
+impl ForeignFile {
+    fn from_peer(s: &PublishedPair, source: &Path) -> Self {
+        let relative = source
+            .strip_prefix(s.a.store())
+            .expect("a file in the store");
+        let path = s.b.store().join(relative);
+        let original = bytes(source);
+        assert_eq!(bytes(&path), original, "the peer holds the published bytes");
+        Self { path, original }
+    }
+
+    fn segment(s: &PublishedPair) -> Self {
+        Self::from_peer(s, &last_own_segment(&s.a))
+    }
+
+    #[track_caller]
+    fn assert_fork_repaired(&self, machine: &Machine, damaged: &[u8]) {
+        let result = machine.bead(["sync"]).expect("bead sync prints a record");
+        let relative = self
+            .path
+            .strip_prefix(machine.store())
+            .expect("a file in the store");
+        let published = relative.to_str().expect("a UTF-8 path");
+        assert_eq!(json_member(&result, "forked_journals"), &json!([published]));
+        assert_eq!(
+            bytes(&self.path),
+            self.original,
+            "the remote's copy did not win"
+        );
+        let kept = side_files(&self.path, ".fork-");
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(bytes(&kept[0]), damaged);
+    }
 }
 
 fn bytes(path: &Path) -> Vec<u8> {
     std::fs::read(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
-}
-
-fn named(folder: &Path, infix: &str) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(folder) else {
-        return Vec::new();
-    };
-    let holds = |path: &Path| {
-        let name = path.file_name().expect("a name").to_string_lossy();
-        name.contains(infix)
-    };
-    let paths = entries.map(|entry| entry.expect("a directory entry").path());
-    paths.filter(|path| holds(path)).collect()
 }
 
 fn damage_title(path: &Path, title: &str) -> String {
@@ -82,7 +100,7 @@ fn repair_preserves_a_complete_record_that_only_lacks_newline() {
     a.bead(["sync"]);
     let listed = a.bead(["list"]).expect("bead list prints a page");
     assert_eq!(json_member(&listed, "total"), &json!(2));
-    let torn = named(parent(&segment), ".torn-");
+    let torn = side_files(&segment, ".torn-");
     assert!(torn.is_empty(), "{torn:?}");
     let info = a.bead(["info"]).expect("bead info prints a record");
     assert_eq!(json_member(&info, "integrity"), &json!([]));
@@ -90,111 +108,83 @@ fn repair_preserves_a_complete_record_that_only_lacks_newline() {
 
 #[test]
 fn repair_foreign_fragment_before_publish_retains_authoritative_events() {
-    let sandbox = crate::sandbox();
-    let (a, _) = set_up(&sandbox, Machine::new);
-    let b = two(&sandbox, &a, Machine::new);
-    let segment = last_own_segment(&a);
-    let relative = relative(&segment, &a);
-    let foreign = b.store().join(relative);
-    crate::fixtures::append_bytes(&foreign, br#"{"v":1,"id":"unfinished"#);
-    let before = a.export();
-    let result = b.bead(["sync"]).expect("bead sync prints a record");
+    let s = pair(Machine::new);
+    let file = ForeignFile::segment(&s);
+    crate::fixtures::append_bytes(&file.path, br#"{"v":1,"id":"unfinished"#);
+    let before = s.a.export();
+    let result = s.b.bead(["sync"]).expect("bead sync prints a record");
     assert_eq!(json_member(&result, "integrity"), &json!(0));
-    assert_eq!(a.export(), before);
-    assert_eq!(b.export(), before);
-    assert_eq!(bytes(&foreign), bytes(&segment));
-    let torn = named(parent(&foreign), ".torn-");
+    assert_eq!(s.a.export(), before);
+    assert_eq!(s.b.export(), before);
+    assert_eq!(bytes(&file.path), file.original);
+    let torn = side_files(&file.path, ".torn-");
     assert_eq!(torn.len(), 1, "{torn:?}");
-    let synced = a.bead(["sync"]).expect("bead sync prints a record");
+    let synced = s.a.bead(["sync"]).expect("bead sync prints a record");
     assert_eq!(json_member(&synced, "integrity"), &json!(0));
 }
 
 #[test]
 fn rewritten_foreign_file_preserves_local_backup_and_published_bytes() {
-    let sandbox = crate::sandbox();
-    let (a, _) = set_up(&sandbox, Machine::new);
-    let b = two(&sandbox, &a, Machine::new);
-    let segment = last_own_segment(&a);
-    let relative = relative(&segment, &a);
-    let foreign = b.store().join(&relative);
-    let original = bytes(&foreign);
-    let damaged = damage_title(&foreign, "damaged local foreign title");
-    let result = b.bead(["sync"]).expect("bead sync prints a record");
-    let published = relative.to_str().expect("a UTF-8 path");
-    assert_eq!(json_member(&result, "forked_journals"), &json!([published]));
-    assert_eq!(bytes(&foreign), original);
-    let backups = named(parent(&foreign), ".fork-");
-    assert_eq!(backups.len(), 1, "{backups:?}");
-    assert_eq!(bytes(&backups[0]), damaged.as_bytes());
-    let synced = a.bead(["sync"]).expect("bead sync prints a record");
+    let s = pair(Machine::new);
+    let file = ForeignFile::segment(&s);
+    let damaged = damage_title(&file.path, "damaged local foreign title");
+    file.assert_fork_repaired(&s.b, damaged.as_bytes());
+    let synced = s.a.bead(["sync"]).expect("bead sync prints a record");
     assert_eq!(json_member(&synced, "integrity"), &json!(0));
-    assert_eq!(a.export(), b.export());
+    assert_eq!(s.a.export(), s.b.export());
 }
 
 #[test]
 fn a_file_forked_twice_keeps_both_copies_whatever_the_event_clock() {
-    let sandbox = crate::sandbox();
-    let (a, _) = set_up(&sandbox, crate::rust_only);
-    let b = two(&sandbox, &a, crate::rust_only);
-    let segment = last_own_segment(&a);
-    let relative = relative(&segment, &a);
-    let foreign = b.store().join(&relative);
-    let original = bytes(&foreign);
+    let s = pair(crate::rust_only);
+    let file = ForeignFile::segment(&s);
     let pinned = "clock@always=at(1800000000000000000)";
     for n in 1..=2 {
-        damage_title(&foreign, &format!("changed here {n}"));
-        let synced = b
-            .cmd(["sync", "--json"])
-            .env("BEAD_FAILPOINTS", pinned)
-            .run();
+        damage_title(&file.path, &format!("changed here {n}"));
+        let synced =
+            s.b.cmd(["sync", "--json"])
+                .env("BEAD_FAILPOINTS", pinned)
+                .run();
         assert_eq!(synced.returncode(), 0, "{n}: {}", synced.stderr);
         assert_eq!(
-            bytes(&foreign),
-            original,
+            bytes(&file.path),
+            file.original,
             "{n}: the remote's copy did not win"
         );
     }
-    let kept = named(parent(&foreign), ".fork-");
+    let kept = side_files(&file.path, ".fork-");
     assert_eq!(kept.len(), 2, "{kept:?}");
 }
 
 #[test]
 fn rewritten_confirmed_attempt_is_replaced_by_the_remote_copy_and_kept_beside_it() {
-    let sandbox = crate::sandbox();
-    let (a, key) = set_up(&sandbox, Machine::new);
-    let b = two(&sandbox, &a, Machine::new);
-    a.bead(["claim", &key]);
-    b.bead(["sync"]);
-    let claims = a.store().join("events").join(a.id()).join("claims");
-    let accepted = (std::fs::read_dir(&claims).expect("a's attempts"))
-        .map(|entry| entry.expect("an entry").path())
-        .find(|path| path.extension().is_some_and(|ext| ext == "json"))
+    let s = pair(Machine::new);
+    s.a.bead(["claim", &s.key]);
+    s.b.bead(["sync"]);
+    let claims = s.a.store().join("events").join(s.a.id()).join("claims");
+    let accepted = beadroll_test_support::files_ending(&claims, ".json")
+        .expect("a's attempts")
+        .pop()
         .expect("the claim's attempt");
-    let relative = relative(&accepted, &a);
-    let copy = b.store().join(&relative);
-    let original = bytes(&copy);
-    assert_eq!(original, bytes(&accepted), "b holds a's accepted attempt");
-    let mut changed = original.clone();
+    let file = ForeignFile::from_peer(&s, &accepted);
+    let mut changed = file.original.clone();
     changed.extend_from_slice(b"\n");
-    std::fs::write(&copy, &changed).expect("the changed copy");
-    let result = b.bead(["sync"]).expect("bead sync prints a record");
-    let published = relative.to_str().expect("a UTF-8 path");
-    assert_eq!(json_member(&result, "forked_journals"), &json!([published]));
-    assert_eq!(bytes(&copy), original, "the remote's copy did not win");
-    let kept = named(parent(&copy), ".fork-");
-    assert_eq!(kept.len(), 1, "{kept:?}");
-    assert_eq!(bytes(&kept[0]), changed);
+    std::fs::write(&file.path, &changed).expect("the changed copy");
+    file.assert_fork_repaired(&s.b, &changed);
     assert!(
-        b.show(&key).get("claim").is_some(),
+        s.b.show(&s.key).get("claim").is_some(),
         "the accepted claim was lost"
     );
 }
 
 #[test]
 fn copied_identity_divergence_across_rotation_refuses_remote_change() {
-    let sandbox = crate::sandbox();
-    let (mut a, key) = set_up(&sandbox, Machine::new);
-    let _ = two(&sandbox, &a, Machine::new);
+    let PublishedPair {
+        sandbox,
+        mut a,
+        key,
+        ..
+    } = pair(Machine::new);
     let mut twin = Machine::new(&sandbox, "identity-twin");
     copy_tree(a.home(), twin.home());
     a.extra.insert("BEAD_ROTATE_BYTES".into(), "1".into());

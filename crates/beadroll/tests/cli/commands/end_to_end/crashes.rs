@@ -122,12 +122,7 @@ fn an_interrupted_append_is_repaired_before_the_next_write() {
     assert_eq!(a.bead(["list"]).unwrap()["total"].as_i64(), Some(1));
     a.bead(["create", "written after the interruption"]);
     assert_eq!(a.bead(["list"]).unwrap()["total"].as_i64(), Some(2));
-    let folder = std::fs::read_dir(segment.parent().unwrap()).unwrap();
-    let names: Vec<String> = folder
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .collect();
-    assert!(
-        names.iter().any(|name| name.contains(".torn-")),
-        "{names:?}"
-    );
+    let saved = crate::fixtures::side_files(&segment, ".torn-");
+    assert_eq!(saved.len(), 1, "{saved:?}");
+    assert_eq!(std::fs::read(&saved[0]).unwrap(), torn);
 }

@@ -1,7 +1,9 @@
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use beadroll_test_support::{Machine, Sandbox, descendants, executable, shell_quoted};
+use beadroll_test_support::{Machine, Sandbox, descendants, executable, segments_in, shell_quoted};
+
+use crate::fixtures::{append_bytes, last_own_segment, side_files};
 
 fn machine(sandbox: &Sandbox, name: &str) -> Machine {
     let wrapper = sandbox.root().join("bead-umask-022");
@@ -32,40 +34,6 @@ fn loose(root: &Path) -> Vec<String> {
     out
 }
 
-fn names(dir: &Path) -> Vec<(PathBuf, String)> {
-    let entries = std::fs::read_dir(dir).expect("a directory");
-    entries
-        .map(|entry| {
-            let path = entry.expect("a directory entry").path();
-            let name = path.file_name().unwrap().to_str().unwrap().to_owned();
-            (path, name)
-        })
-        .collect()
-}
-
-fn last_segment(dir: &Path) -> PathBuf {
-    let mut segments: Vec<PathBuf> = names(dir)
-        .into_iter()
-        .filter(|(_, name)| name.ends_with(".jsonl"))
-        .map(|(path, _)| path)
-        .collect();
-    segments.sort();
-    segments.pop().expect("a segment")
-}
-
-fn beside_segments(store: &Path, mark: &str) -> Vec<PathBuf> {
-    let mut found = Vec::new();
-    for (journal, _) in names(&store.join("events")) {
-        if journal.is_dir() {
-            let marked = names(&journal)
-                .into_iter()
-                .filter(|(_, n)| n.contains(mark));
-            found.extend(marked.map(|(path, _)| path));
-        }
-    }
-    found
-}
-
 #[test]
 fn every_store_path_is_owner_only_under_umask_022() {
     let sandbox = crate::sandbox();
@@ -78,22 +46,20 @@ fn every_store_path_is_owner_only_under_umask_022() {
     b.bead(["create", "from b"]);
     b.bead(["sync"]);
     a.bead(["sync"]);
-    let (own, foreign) = (a.replica_id(), b.replica_id());
-    let events = a.store().join("events");
-    let segment = last_segment(&events.join(&own));
-    crate::fixtures::append_bytes(&segment, br#"{"torn"#);
+    let segment = last_own_segment(&a);
+    append_bytes(&segment, br#"{"torn"#);
     a.bead(["create", "after torn"]);
-    let theirs = last_segment(&events.join(&foreign));
+    let folder = a.store().join("events").join(b.replica_id());
+    let theirs = segments_in(&folder).pop().expect("a segment");
     let text = std::fs::read_to_string(&theirs).unwrap();
     std::fs::write(&theirs, text.replace("from b", "FROM B")).unwrap();
     a.bead(["sync"]);
-    let store = a.store();
     assert!(
-        !beside_segments(&store, ".torn-").is_empty(),
+        !side_files(&segment, ".torn-").is_empty(),
         "the scenario made no torn fragment"
     );
     assert!(
-        !beside_segments(&store, ".fork-").is_empty(),
+        !side_files(&theirs, ".fork-").is_empty(),
         "the scenario made no fork copy"
     );
     let loose = loose(a.home());
@@ -135,14 +101,13 @@ fn two_torn_fragments_in_one_second_are_both_kept() {
     let sandbox = crate::sandbox();
     let m = crate::rust_only(&sandbox, "torn").initialized("ex");
     m.bead(["create", "one"]);
-    let folder = m.store().join("events").join(m.replica_id());
-    let segment = last_segment(&folder);
+    let segment = last_own_segment(&m);
     let cuts: [(&[u8], i128); 2] = [
         (br#"{"first"#, 1_791_394_588_250_000_000),
         (br#"{"second"#, 1_791_394_588_250_000_001),
     ];
     for (fragment, at) in cuts {
-        crate::fixtures::append_bytes(&segment, fragment);
+        append_bytes(&segment, fragment);
         let repaired = m
             .cmd(["sync", "--json"])
             .env("BEAD_FAILPOINTS", format!("clock@always=at({at})"))
@@ -150,10 +115,15 @@ fn two_torn_fragments_in_one_second_are_both_kept() {
         assert_eq!(repaired.returncode(), 0, "{}", repaired.stderr);
     }
     let torn = format!("{}.torn-", segment.file_name().unwrap().to_str().unwrap());
-    let mut fragments: Vec<(String, Vec<u8>)> = names(&folder)
+    let mut fragments: Vec<(String, Vec<u8>)> = side_files(&segment, ".torn-")
         .into_iter()
-        .filter(|(_, name)| name.starts_with(&torn))
-        .map(|(path, name)| (name, std::fs::read(path).unwrap()))
+        .map(|path| {
+            (
+                path.file_name().unwrap().to_str().unwrap().to_owned(),
+                std::fs::read(path).unwrap(),
+            )
+        })
+        .filter(|(name, _)| name.starts_with(&torn))
         .collect();
     fragments.sort();
     let (stamped, mut kept): (Vec<String>, Vec<Vec<u8>>) = fragments.into_iter().unzip();

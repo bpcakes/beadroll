@@ -52,6 +52,17 @@ pub(crate) fn last_own_segment(machine: &Machine) -> PathBuf {
 }
 
 #[track_caller]
+pub(crate) fn side_files(path: &Path, mark: &str) -> Vec<PathBuf> {
+    let dir = path.parent().expect("a journal folder");
+    std::fs::read_dir(dir)
+        .unwrap_or_else(|error| panic!("{}: {error}", dir.display()))
+        .map(|entry| entry.expect("a directory entry"))
+        .filter(|entry| entry.file_name().to_string_lossy().contains(mark))
+        .map(|entry| entry.path())
+        .collect()
+}
+
+#[track_caller]
 pub(crate) fn append_bytes(path: &Path, bytes: &[u8]) {
     OpenOptions::new()
         .append(true)
