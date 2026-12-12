@@ -2,7 +2,7 @@ use beadroll_test_support::{
     Gate, Json, Machine, Run, Sandbox, beside, code, json_ids, parse_json,
 };
 
-use crate::commands::claim_next::{holder, issue, joined, next, published, ready};
+use crate::commands::claim_next::{holder, issue, next, published, ready};
 use crate::commands::fixtures::{count, ops};
 use crate::fixtures::{crashing_after_push, pending_receipts as receipts};
 
@@ -19,7 +19,7 @@ fn two_machines(sandbox: &Sandbox, count: i64) -> (Machine, Machine) {
         .map(|n| issue(&format!("ex-{n}"), n.min(4), None))
         .collect();
     let a = published(sandbox, crate::rust_only(sandbox, "a"), &rows);
-    (a, joined(sandbox, "b"))
+    (a, Machine::new(sandbox, "b").synced())
 }
 
 fn contended(

@@ -1,10 +1,7 @@
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
 use std::time::Duration;
 
-use beadroll_test_support::{Machine, Sandbox, git, within};
+use beadroll_test_support::{Machine, Sandbox, alongside, git, within};
 
 use super::{Outcome, converge_and_compare, mixed_ops};
 
@@ -59,62 +56,28 @@ impl Drop for RemoteGc {
 
 type Failure = (Vec<&'static str>, String);
 
-struct Maintenance {
-    stop: Arc<AtomicBool>,
-    failures: Arc<Mutex<Vec<Failure>>>,
-    worker: Option<JoinHandle<()>>,
-}
-
-impl Maintenance {
-    fn start(remote: &Path) -> Maintenance {
-        let stop = Arc::new(AtomicBool::new(false));
-        let failures: Arc<Mutex<Vec<Failure>>> = Arc::default();
-        let (looping, failed, remote) =
-            (Arc::clone(&stop), Arc::clone(&failures), remote.to_owned());
-        let worker = std::thread::spawn(move || {
-            let commands: [&[&'static str]; 3] = [
-                &["repack", "-adf", "-q"],
-                &["prune-packed"],
-                &["gc", "--auto", "--quiet"],
-            ];
-            while !looping.load(Ordering::SeqCst) {
-                for cmd in commands {
-                    let out = beadroll_test_support::git_command()
-                        .arg("--git-dir")
-                        .arg(&remote)
-                        .args(cmd)
-                        .output()
-                        .expect("git starts");
-                    if !out.status.success() {
-                        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-                        failed.lock().unwrap().push((cmd.to_vec(), stderr));
-                    }
-                }
+fn maintain(remote: &Path, done: &dyn Fn() -> bool) -> Vec<Failure> {
+    let mut failures = Vec::new();
+    let commands: [&[&'static str]; 3] = [
+        &["repack", "-adf", "-q"],
+        &["prune-packed"],
+        &["gc", "--auto", "--quiet"],
+    ];
+    while !done() {
+        for cmd in commands {
+            let out = beadroll_test_support::git_command()
+                .arg("--git-dir")
+                .arg(remote)
+                .args(cmd)
+                .output()
+                .expect("git starts");
+            if !out.status.success() {
+                let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+                failures.push((cmd.to_vec(), stderr));
             }
-        });
-        Maintenance {
-            stop,
-            failures,
-            worker: Some(worker),
         }
     }
-
-    fn stop(&mut self) -> Vec<Failure> {
-        self.stop.store(true, Ordering::SeqCst);
-        if let Some(worker) = self.worker.take() {
-            worker.join().expect("the maintenance loop");
-        }
-        self.failures.lock().unwrap().clone()
-    }
-}
-
-impl Drop for Maintenance {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
-    }
+    failures
 }
 
 #[test]
@@ -154,10 +117,11 @@ fn repack_and_auto_gc_running_concurrently_with_pushes_and_fetches() {
     ];
     git(config, None);
     let remote_gc = RemoteGc(origin.clone());
-    let mut maintenance = Maintenance::start(&origin);
     let all: Vec<&Machine> = machines.iter().collect();
-    let outcome = mixed_ops(&all, &keys, 60, 8, None);
-    let failures = maintenance.stop();
+    let (outcome, failures) = alongside(
+        || mixed_ops(&all, &keys, 60, 8, None),
+        |done| maintain(&origin, done),
+    );
     assert!(failures.is_empty(), "{failures:?}");
     remote_gc.wait();
     check(&machines, &origin, outcome);

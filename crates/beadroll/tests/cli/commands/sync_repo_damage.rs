@@ -1,9 +1,9 @@
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 
-use beadroll_test_support::{Json, Machine, git, parse_json};
+use beadroll_test_support::{Json, Machine, PublishedPair, git, parse_json};
 
-use crate::fixtures::{SyncedPair, synced_pair};
+use crate::fixtures::synced_pair;
 
 fn damage(a: &Machine) -> PathBuf {
     let sync_git = a.store().join("sync.git");
@@ -29,8 +29,12 @@ fn damage(a: &Machine) -> PathBuf {
 
 #[test]
 fn sync_rebuilds_a_damaged_sync_repo_once_and_info_lists_the_copy() {
-    let sandbox = crate::sandbox();
-    let SyncedPair { a, b, .. } = synced_pair(&sandbox);
+    let PublishedPair {
+        sandbox: _sandbox,
+        a,
+        b,
+        ..
+    } = synced_pair();
     b.bead(["create", "from b"]);
     b.bead(["sync"]);
     let sync_git = damage(&a);
@@ -74,8 +78,12 @@ fn sync_rebuilds_a_damaged_sync_repo_once_and_info_lists_the_copy() {
 
 #[test]
 fn a_claim_rebuilds_a_damaged_sync_repo_and_goes_through_it() {
-    let sandbox = crate::sandbox();
-    let SyncedPair { a, b, key } = synced_pair(&sandbox);
+    let PublishedPair {
+        sandbox: _sandbox,
+        a,
+        b,
+        key,
+    } = synced_pair();
     damage(&a);
     let claimed = a.run(["claim", &key, "--json"]);
     assert_eq!(claimed.returncode(), 0, "{}", claimed.stderr);

@@ -7,15 +7,11 @@ use beadroll_test_support::events::Event;
 use beadroll_test_support::{Json, Machine, Sandbox, git, json, json_id, parse_json};
 
 pub(crate) fn machine(sandbox: &Sandbox, name: &str) -> Machine {
-    let machine = Machine::new(sandbox, name);
-    machine.bead(["init", "--prefix", "ex"]);
-    machine
+    Machine::new(sandbox, name).initialized("ex")
 }
 
 pub(crate) fn rust_machine(sandbox: &Sandbox, name: &str) -> Machine {
-    let machine = crate::rust_only(sandbox, name);
-    machine.bead(["init", "--prefix", "ex"]);
-    machine
+    crate::rust_only(sandbox, name).initialized("ex")
 }
 
 pub(crate) fn create(machine: &Machine, args: &[&str]) -> String {
@@ -201,14 +197,7 @@ pub(crate) fn set_stamps(machine: &Machine, key: &str) -> Vec<i64> {
 }
 
 pub(crate) fn machine_settings(machine: &Machine) -> Arc<Settings> {
-    let settings = Settings::from_process(
-        machine.env(None, "codex"),
-        Some(machine.checkout().to_path_buf()),
-        std::env::var_os("HOME").unwrap_or_default(),
-        std::env::temp_dir(),
-        &|_| None,
-    );
-    Arc::new(settings.expect("the machine's settings"))
+    beadroll_test_support::store::settings(machine, &[])
 }
 
 pub(crate) fn as_written(value: &Json) -> String {

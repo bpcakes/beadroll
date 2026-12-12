@@ -1,91 +1,52 @@
-use std::ffi::OsStr;
 use std::path::Path;
 use std::time::Duration;
 
 use beadroll_test_support::{
-    Json, Machine, Open, Sandbox, code, executable, git, git_on_path, shell_quoted, wait_until,
+    Json, Open, PublishedPair, code, executable, git_on_path, shell_quoted, wait_until,
 };
 
-use crate::fixtures::{crashing_after_push, pending_attempts, pending_ids, published_issue};
-
-struct Reaudit {
-    sandbox: Sandbox,
-    a: Machine,
-    b: Machine,
-    key: String,
-}
+use crate::fixtures::{crashing_after_push, pending_attempts, pending_ids};
 
 const GIVE_UP: &str = "2";
 
-fn setup() -> Reaudit {
-    let sandbox = crate::sandbox();
-    let (a, key) = published_issue(&sandbox, Machine::new, "a", "ex", "ownership target");
-    let b = Machine::new(&sandbox, "b");
-    b.bead(["sync"]);
-    Reaudit { sandbox, a, b, key }
+fn setup() -> PublishedPair {
+    PublishedPair::ownership(crate::sandbox())
 }
 
-impl Reaudit {
-    fn pending_ids(&self) -> Vec<String> {
-        pending_ids(&self.a)
-    }
-
-    fn settle(&self) -> Json {
-        for machine in [&self.a, &self.b, &self.a, &self.b] {
-            machine.bead(["sync"]);
-        }
-        assert_eq!(self.a.export(), self.b.export());
-        assert_eq!(self.a.show(&self.key), self.b.show(&self.key));
-        self.a.show(&self.key)
-    }
-
-    fn remote_tip(&self) -> String {
-        let args = [
-            OsStr::new("--git-dir"),
-            self.sandbox.origin().as_os_str(),
-            OsStr::new("rev-parse"),
-            OsStr::new("refs/beads/journal"),
-        ];
-        git(args, None).trim().to_owned()
-    }
-
-    fn stalled_claim_stays_pending(&self, started: &Path, finished: &Path) {
-        let result = self
-            .a
-            .cmd(["claim", &self.key, "--json"])
+fn stalled_claim_stays_pending(s: &PublishedPair, started: &Path, finished: &Path) {
+    let result =
+        s.a.cmd(["claim", &s.key, "--json"])
             .env("BEAD_NET_TIMEOUT", GIVE_UP)
             .run();
-        assert_eq!(result.returncode(), 1, "{}", result.stderr);
-        let answer = code(&result);
-        assert!(
-            ["REMOTE_UNREACHABLE", "UNRESOLVED"].contains(&answer.as_str()),
-            "{answer}"
-        );
-        assert!(started.exists(), "timed out before receive hook");
-        assert!(!finished.exists(), "hook did not remain in flight");
-        assert_eq!(
-            self.pending_ids().len(),
-            1,
-            "the unanswered attempt must stay pending"
-        );
-        assert!(self.a.show(&self.key).get("claim").is_none());
-        let stalled = self
-            .a
-            .cmd(["sync", "--json"])
+    assert_eq!(result.returncode(), 1, "{}", result.stderr);
+    let answer = code(&result);
+    assert!(
+        ["REMOTE_UNREACHABLE", "UNRESOLVED"].contains(&answer.as_str()),
+        "{answer}"
+    );
+    assert!(started.exists(), "timed out before receive hook");
+    assert!(!finished.exists(), "hook did not remain in flight");
+    assert_eq!(
+        pending_ids(&s.a).len(),
+        1,
+        "the unanswered attempt must stay pending"
+    );
+    assert!(s.a.show(&s.key).get("claim").is_none());
+    let stalled =
+        s.a.cmd(["sync", "--json"])
             .env("BEAD_NET_TIMEOUT", GIVE_UP)
             .run();
-        assert_eq!(stalled.returncode(), 1, "{}", stalled.stdout);
-        assert_eq!(code(&stalled), "REMOTE_UNREACHABLE");
-        assert_eq!(
-            self.pending_ids().len(),
-            1,
-            "an unsettled attempt is never dropped on a guess"
-        );
-        let note = "work while the attempt is unsettled";
-        // the hook holds this push too: left to the default timeout it would outlast the hook
-        let commented = self.a.cmd(["comments", "add", &self.key, note]);
-        commented.env("BEAD_NET_TIMEOUT", GIVE_UP).json();
-    }
+    assert_eq!(stalled.returncode(), 1, "{}", stalled.stdout);
+    assert_eq!(code(&stalled), "REMOTE_UNREACHABLE");
+    assert_eq!(
+        pending_ids(&s.a).len(),
+        1,
+        "an unsettled attempt is never dropped on a guess"
+    );
+    let note = "work while the attempt is unsettled";
+    // the hook holds this push too: left to the default timeout it would outlast the hook
+    let commented = s.a.cmd(["comments", "add", &s.key, note]);
+    commented.env("BEAD_NET_TIMEOUT", GIVE_UP).json();
 }
 
 fn comments(issue: &Json) -> Vec<&str> {
@@ -144,7 +105,7 @@ fn delayed_push_after_timeout_and_absent_fetch_must_not_fork() {
     executable(&hook, &script);
     let previous_tip = s.remote_tip();
     let released = Open(release);
-    s.stalled_claim_stays_pending(&started, &finished);
+    stalled_claim_stays_pending(&s, &started, &finished);
     drop(released);
     let landed = || s.remote_tip() != previous_tip;
     wait_until("the delayed push to land", Duration::from_secs(30), landed);
@@ -162,7 +123,7 @@ fn delayed_push_after_timeout_and_absent_fetch_must_not_fork() {
         pending_attempts(&s.a)
     );
     assert_eq!(
-        s.pending_ids(),
+        pending_ids(&s.a),
         Vec::<String>::new(),
         "the attempt is settled one way or the other"
     );

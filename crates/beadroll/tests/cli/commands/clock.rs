@@ -1,18 +1,12 @@
 use std::collections::BTreeSet;
 
-use beadroll_test_support::{Json, Machine, Sandbox, printed_id, reported_code};
+use beadroll_test_support::{Json, Machine, printed_id, reported_code};
 
-use super::fixtures::set_stamps;
+use super::fixtures::{rust_machine as machine, set_stamps};
 
 const BEHIND: &str = "clock@always=offset(-48h)";
 
 const NEARLY_48_HOURS: i64 = 47 * 3600 * 1000;
-
-fn machine(sandbox: &Sandbox, name: &str) -> Machine {
-    let machine = crate::rust_only(sandbox, name);
-    machine.bead(["init", "--prefix", "ex"]);
-    machine
-}
 
 #[test]
 fn work_written_offline_months_ago_still_merges() {

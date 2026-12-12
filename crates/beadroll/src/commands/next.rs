@@ -234,24 +234,13 @@ fn choose(
 #[cfg(test)]
 mod tests {
     use beadroll_core::code::Code;
-    use beadroll_core::id::EventId;
     use beadroll_core::op::OpName;
     use beadroll_sync::AttemptEvent;
-    use beadroll_test_support::events::id;
+    use beadroll_test_support::events::uid;
 
     use super::super::{Retryability, recognized_claim_next};
 
-    fn uid(n: u64) -> EventId {
-        EventId::parse(&id(n)).expect("valid test event id")
-    }
-
-    fn event(event_id: u64, op: OpName, issue: u64) -> AttemptEvent {
-        AttemptEvent {
-            id: uid(event_id),
-            op,
-            issue: uid(issue),
-        }
-    }
+    use crate::testing::attempt as event;
 
     #[test]
     fn recognized_claim_next_accepts_only_a_single_claim_event() {

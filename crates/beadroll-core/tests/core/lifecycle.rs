@@ -1,16 +1,11 @@
-use beadroll_core::id::EventId;
 use beadroll_core::json::{Format, Value, write};
 use beadroll_core::projection::{
     Appended, Encoded, Extended, OwnedRecords, Projection, Record, project,
 };
 use beadroll_core::replay::replay;
 use beadroll_core::state::{State, Texts};
-use beadroll_test_support::events::{Event, id, journal};
+use beadroll_test_support::events::{Event, id, journal, uid};
 use beadroll_test_support::json;
-
-fn uid(n: u64) -> EventId {
-    EventId::parse(&id(n)).unwrap()
-}
 
 fn history() -> Vec<Value> {
     vec![

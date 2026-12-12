@@ -4,6 +4,7 @@ use std::process::{ExitStatus, Stdio};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
+pub(super) use beadroll_test_support::tail;
 use beadroll_test_support::{Invocation, Json, drain, parse_json};
 
 const HANG_AFTER: Duration = Duration::from_secs(180);
@@ -152,11 +153,4 @@ pub(super) fn answer(ran: &Ran) -> (Option<Json>, Option<String>) {
         })
     };
     (out, code)
-}
-
-pub(super) fn tail(text: &str, n: usize) -> &str {
-    let skip = text.chars().count().saturating_sub(n);
-    text.char_indices()
-        .nth(skip)
-        .map_or("", |(at, _)| &text[at..])
 }

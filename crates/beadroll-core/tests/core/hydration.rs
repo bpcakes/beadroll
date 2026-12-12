@@ -4,12 +4,8 @@ use beadroll_core::id::EventId;
 use beadroll_core::projection::{decode_state, project};
 use beadroll_core::replay::replay;
 use beadroll_core::state::{State, Target};
-use beadroll_test_support::events::{Event, id, journal};
+use beadroll_test_support::events::{Event, id, journal, uid};
 use beadroll_test_support::json;
-
-fn uid(n: u64) -> EventId {
-    EventId::parse(&id(n)).unwrap()
-}
 
 fn load(state: &mut State, issue: EventId, bytes: &[u8]) {
     for (uid, place) in state.wanted_texts([issue]) {

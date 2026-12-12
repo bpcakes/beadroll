@@ -11,12 +11,6 @@ fn set_up_with(sandbox: &Sandbox, make: fn(&Sandbox, &str) -> Machine) -> (Machi
     crate::fixtures::published_issue(sandbox, make, "root-a", "root", "ownership check")
 }
 
-fn machine(sandbox: &Sandbox, name: &str) -> Machine {
-    let machine = Machine::new(sandbox, name);
-    machine.bead(["sync"]);
-    machine
-}
-
 fn settle(machines: &[&Machine], key: &str) -> Json {
     for machine in machines.iter().chain(machines) {
         let report = machine.bead(["sync"]).expect("a sync report");
@@ -65,7 +59,7 @@ fn six_simultaneous_claims_have_one_winner() {
     let sandbox = crate::sandbox();
     let (a, key) = set_up(&sandbox);
     let others: Vec<Machine> = (0..5)
-        .map(|n| machine(&sandbox, &format!("root-{n}")))
+        .map(|n| Machine::new(&sandbox, &format!("root-{n}")).synced())
         .collect();
     let machines: Vec<&Machine> = std::iter::once(&a).chain(&others).collect();
     let claim = ["claim", key.as_str(), "--json"];
@@ -91,7 +85,7 @@ fn six_simultaneous_claims_have_one_winner() {
 fn claim_racing_release_matches_accepted_outcome() {
     let sandbox = crate::sandbox();
     let (a, key) = set_up(&sandbox);
-    let b = machine(&sandbox, "root-b");
+    let b = Machine::new(&sandbox, "root-b").synced();
     let claimed = a.bead(["claim", &key]).expect("the claimed issue");
     let first = json_member(&claimed[0], "claim");
     let generation = first["generation"].as_i64().expect("a generation");
@@ -116,7 +110,10 @@ fn claim_racing_release_matches_accepted_outcome() {
 fn two_takeovers_are_serial_and_generation_increases() {
     let sandbox = crate::sandbox();
     let (a, key) = set_up(&sandbox);
-    let (b, c) = (machine(&sandbox, "root-b"), machine(&sandbox, "root-c"));
+    let (b, c) = (
+        Machine::new(&sandbox, "root-b").synced(),
+        Machine::new(&sandbox, "root-c").synced(),
+    );
     a.bead(["claim", &key]);
     let takeover = ["takeover", key.as_str(), "--reason", "synthetic", "--json"];
     let results = race(&[(&b, &takeover), (&c, &takeover)]);
@@ -140,7 +137,7 @@ fn two_takeovers_are_serial_and_generation_increases() {
 fn takeover_racing_release_ends_at_new_owner() {
     let sandbox = crate::sandbox();
     let (a, key) = set_up(&sandbox);
-    let b = machine(&sandbox, "root-b");
+    let b = Machine::new(&sandbox, "root-b").synced();
     a.bead(["claim", &key]);
     let raced = race(&[
         (&a, &["release", &key, "--json"]),
@@ -161,7 +158,7 @@ fn takeover_racing_release_ends_at_new_owner() {
 fn forced_close_tombstone_and_reopen_generation() {
     let sandbox = crate::sandbox();
     let (a, key) = set_up(&sandbox);
-    let b = machine(&sandbox, "root-b");
+    let b = Machine::new(&sandbox, "root-b").synced();
     a.bead(["claim", &key]);
     b.bead(["sync"]);
     b.bead(["close", &key, "--force"]);

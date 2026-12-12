@@ -77,10 +77,24 @@ impl Machine {
         &self.bead
     }
 
+    pub fn initialized(self, prefix: &str) -> Self {
+        self.bead(["init", "--prefix", prefix]);
+        self
+    }
+
+    pub fn synced(self) -> Self {
+        self.bead(["sync"]);
+        self
+    }
+
+    pub fn default_thread(&self) -> String {
+        format!("{}-thread-0001", self.name)
+    }
+
     pub fn env(&self, thread: Option<&str>, agent: &str) -> BTreeMap<OsString, OsString> {
         let mut env = scrubbed(std::env::vars_os());
         env.extend(NO_GLOBAL_GIT_CONFIG.map(|(name, value)| (name.into(), value.into())));
-        let thread = thread.map_or_else(|| format!("{}-thread-0001", self.name), str::to_owned);
+        let thread = thread.map_or_else(|| self.default_thread(), str::to_owned);
         env.insert("BEAD_HOME".into(), self.home.clone().into_os_string());
         env.insert("BEAD_AGENT".into(), agent.into());
         env.insert("BEAD_THREAD".into(), thread.into());
