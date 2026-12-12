@@ -8,13 +8,14 @@ use beadroll_core::state::{
     ClaimEnding, EndedClaim, HydratedIssue, Issue, ReleasedOffline, ReopenNote, branch_value,
 };
 use beadroll_core::text::str_of;
-use beadroll_core::view::{DependencyView, Detail, Merged, icon};
+use beadroll_core::view::{CommentView, DependencyView, Detail, Merged, icon};
 use beadroll_store::merged_into_default;
 
 use super::conflicts::{AlternativeStyle, alternatives};
+use super::line::write_text;
 use super::{
     Context, DETAIL_FIELDS, Failure, IssueRef, Line, Lookup, ProjectTarget, Reply, Tone,
-    issue_not_found, parse_fields, written,
+    issue_not_found, parse_fields,
 };
 
 const HISTORY_SHOWN: usize = 5;
@@ -137,6 +138,16 @@ impl ShownItem {
         }
     }
 
+    pub(super) fn render(self, lines: &mut Vec<Line>) -> Value {
+        summary(lines, &self.detail);
+        handoffs(lines, &self);
+        texts(lines, &self.detail);
+        dependencies(lines, &self.detail);
+        comments(lines, INDENT, &self.detail.comments);
+        losses(lines, &self.detail);
+        self.into_value()
+    }
+
     pub(crate) fn into_fields(self) -> beadroll_core::json::Fields {
         self.detail
             .into_fields()
@@ -181,8 +192,7 @@ pub(crate) fn show(ctx: &Context<'_>, args: &ShowArgs) -> Result<Reply, Failure>
             });
         }
         let shown = ShownItem::from_hydrated(detail, hydrated);
-        lines.extend(lines_of_shown(&shown));
-        result.push(shown.into_value());
+        result.push(shown.render(&mut lines));
     }
     Ok(Reply::new(Value::Array(result), lines)
         .projected(projected, ProjectTarget::Root)
@@ -225,28 +235,18 @@ fn or(value: Option<&Value>, default: &str) -> String {
         .map_or_else(|| default.to_owned(), str_of)
 }
 
-pub(super) fn lines_of_shown(shown: &ShownItem) -> Vec<Line> {
-    let mut lines = summary(&shown.detail);
-    lines.extend(handoffs(shown));
-    lines.extend(texts(&shown.detail));
-    lines.extend(dependencies(&shown.detail).map(Line::from));
-    lines.extend(comments(&shown.detail));
-    lines.extend(losses(&shown.detail).into_iter().map(Line::from));
-    lines
-}
-
-fn handoffs(shown: &ShownItem) -> Vec<Line> {
-    let mut lines = Vec::new();
+fn handoffs(lines: &mut Vec<Line>, shown: &ShownItem) {
     if let Some(note) = &shown.reopen_reason {
         let when = head(&note.at(), 16);
-        lines.extend(written(
+        write_text(
+            lines,
             INDENT,
             &format!("reopened by {} ({when}):", note.by),
             &note.reason,
-        ));
+        );
     }
     if shown.claim_history.is_empty() {
-        return lines;
+        return;
     }
     let total = shown.claim_history.len();
     let skip = total.saturating_sub(HISTORY_SHOWN);
@@ -273,12 +273,11 @@ fn handoffs(shown: &ShownItem) -> Vec<Line> {
         );
         match ended.reason() {
             Some(reason) if !reason.is_empty() => {
-                lines.extend(written(INDENT, &format!("{header}:"), reason));
+                write_text(lines, INDENT, &format!("{header}:"), reason);
             }
             _ => lines.push(Line::from(format!("{INDENT}{header}"))),
         }
     }
-    lines
 }
 
 const INDENT: &str = "  ";
@@ -293,15 +292,7 @@ const TEXT_FIELDS: [Field; 7] = [
     Field::CloseReason,
 ];
 
-const WRITTEN: [Field; 5] = [
-    Field::Description,
-    Field::AcceptanceCriteria,
-    Field::Notes,
-    Field::Design,
-    Field::CloseReason,
-];
-
-fn summary(item: &Detail) -> Vec<Line> {
+fn summary(lines: &mut Vec<Line>, item: &Detail) {
     let status = field_text(item, Field::Status);
     let priority = item
         .field(Field::Priority)
@@ -318,12 +309,13 @@ fn summary(item: &Detail) -> Vec<Line> {
         .with(Tone::Plain, " · ")
         .with(Tone::of_status(&status), status.to_uppercase())
         .with(Tone::Plain, "]");
-    let mut rest = Vec::new();
+    lines.push(first);
+    let mut plain = |text: String| lines.push(Line::from(text));
     if let Some(place) = &item.where_
         && let Some(branch) = branch_value(place)
     {
         let commit = place.get("commit").map(str_of).unwrap_or_default();
-        rest.push(format!(
+        plain(format!(
             "  last worked on branch {} ({})",
             str_of(branch),
             head(&commit, 12)
@@ -335,13 +327,13 @@ fn summary(item: &Detail) -> Vec<Line> {
             Some(Merged::No) => " · NOT yet on the default branch",
             Some(Merged::Unknown) | None => "",
         };
-        rest.push(format!(
+        plain(format!(
             "  closed on {} at {}{merged}",
             or(closed.place.get("branch"), "detached HEAD"),
             head(&or(closed.place.get("commit"), ""), 12)
         ));
     }
-    rest.push(format!(
+    plain(format!(
         "  type {} · created {} by {}{}",
         field_text(item, Field::IssueType),
         head(&field_text(item, Field::CreatedAt), 10),
@@ -354,7 +346,7 @@ fn summary(item: &Detail) -> Vec<Line> {
     if let Some(held) = &item.claim {
         let since = held.since();
         let branch = held.where_.as_deref().and_then(branch_value);
-        rest.push(format!(
+        plain(format!(
             "  claimed by {} · generation {} · since {}{}",
             held.owner,
             held.generation,
@@ -363,101 +355,91 @@ fn summary(item: &Detail) -> Vec<Line> {
         ));
     }
     for pending in &item.unconfirmed {
-        rest.push(format!(
+        plain(format!(
             "  {} by {} awaiting the remote's acknowledgement",
             pending.op, pending.by
         ));
     }
     for attempt in &item.provisional_claims {
-        rest.push(format!(
+        plain(format!(
             "  provisional claim by {} since {} (not exclusive)",
             attempt.owner,
             head(&attempt.since(), 16)
         ));
     }
-    let mut lines = Vec::with_capacity(rest.len() + 1);
-    lines.push(first);
-    lines.extend(rest.into_iter().map(Line::from));
-    lines
 }
 
-fn texts(item: &Detail) -> Vec<Line> {
-    let mut lines = Vec::new();
+fn texts(lines: &mut Vec<Line>, item: &Detail) {
     for field in TEXT_FIELDS {
         let Some(value) = item.field(field).filter(|v| v.truthy()) else {
             continue;
         };
         let name = field.name();
         let value = str_of(value);
-        if WRITTEN.contains(&field) {
-            lines.extend(written(INDENT, &format!("{name}:"), &value));
-        } else {
+        if matches!(field, Field::ExternalRef | Field::EstimatedMinutes) {
             lines.push(Line::from(format!("{INDENT}{name}: {value}")));
+        } else {
+            write_text(lines, INDENT, &format!("{name}:"), &value);
         }
     }
     if !item.labels.is_empty() {
         lines.push(Line::from(format!("  labels: {}", item.labels.join(", "))));
     }
-    lines
 }
 
-fn dependencies(item: &Detail) -> impl Iterator<Item = String> + '_ {
+fn dependencies(lines: &mut Vec<Line>, item: &Detail) {
     let resolved = |label: &str, dep: &DependencyView| {
-        format!(
+        Line::from(format!(
             "  {label} ({}): {} [{}] {}",
             dep.dependency_type,
             dep.id,
             str_of(&dep.status),
             str_of(&dep.title)
-        )
+        ))
     };
-    let needs = item
-        .dependencies
-        .iter()
-        .map(move |dep| resolved("depends on", dep));
-    let missing = item.unresolved_dependencies.iter().map(|dep| {
-        format!(
+    for dep in &item.dependencies {
+        lines.push(resolved("depends on", dep));
+    }
+    for dep in &item.unresolved_dependencies {
+        lines.push(Line::from(format!(
             "  depends on ({}): {} (not an issue yet)",
             dep.dependency_type, dep.id
-        )
-    });
-    let needed_by = item
-        .dependents
-        .iter()
-        .map(move |dep| resolved("needed by", dep));
-    needs.chain(missing).chain(needed_by)
+        )));
+    }
+    for dep in &item.dependents {
+        lines.push(resolved("needed by", dep));
+    }
 }
 
-fn comments(item: &Detail) -> Vec<Line> {
-    let mut lines = Vec::new();
-    for comment in &item.comments {
+pub(super) fn comments(lines: &mut Vec<Line>, indent: &str, comments: &[CommentView]) {
+    for comment in comments {
         let said = format!(
             "[{}] {}:",
             head(&or(Some(&comment.created_at), "?"), 16),
             or(Some(&comment.author), "?")
         );
-        lines.extend(written(INDENT, &said, &str_of(&comment.text)));
+        write_text(lines, indent, &said, &str_of(&comment.text));
     }
-    lines
 }
 
-fn losses(item: &Detail) -> Vec<String> {
-    let mut lines = Vec::new();
+fn losses(lines: &mut Vec<Line>, item: &Detail) {
     for (field, options) in &item.conflicts {
         let shown = alternatives(options, AlternativeStyle::Inline);
-        lines.push(format!(
+        lines.push(Line::from(format!(
             "  ⚠ {} was changed on two machines at once: {shown}",
             field.name()
-        ));
+        )));
     }
     for lost in &item.lost_claims {
-        lines.push(format!("  ! claim by {} lost to {}", lost.by, lost.held_by));
+        lines.push(Line::from(format!(
+            "  ! claim by {} lost to {}",
+            lost.by, lost.held_by
+        )));
     }
     for old in &item.stale {
-        lines.push(format!(
+        lines.push(Line::from(format!(
             "  ! ignored {} by {}: it named a claim that is no longer current",
             old.op, old.by
-        ));
+        )));
     }
-    lines
 }

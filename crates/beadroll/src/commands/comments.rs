@@ -5,13 +5,13 @@ use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Fields, Value};
 use beadroll_core::op::OpName;
-use beadroll_core::text::{str_of, strip};
+use beadroll_core::text::strip;
 use beadroll_store::view_selecting;
 use beadroll_sync::writing_spent;
 
 use super::{
     Context, Failure, Line, Lookup, Reply, arg_text, encodable, holds_nothing, need_tracker,
-    read_utf8, written,
+    read_utf8,
 };
 use crate::commands::args::TextValidity;
 
@@ -58,27 +58,11 @@ pub(crate) fn comments(ctx: &Context<'_>, args: &CommentArgs) -> Result<Reply, F
         .ok_or_else(|| super::issue_not_found(uid.to_string().as_bytes()))?;
     let comments = st.comments(issue.hydrated()?);
     let mut lines: Vec<Line> = Vec::new();
-    let mut result = Vec::with_capacity(comments.len());
-    for comment in comments {
-        let or = |value: &Value| {
-            if value.truthy() {
-                str_of(value)
-            } else {
-                "?".to_owned()
-            }
-        };
-        let created: String = or(&comment.created_at).chars().take(16).collect();
-        lines.extend(written(
-            "",
-            &format!("[{created}] {}:", or(&comment.author)),
-            &str_of(&comment.text),
-        ));
-        result.push(Value::from(comment));
-    }
+    super::show::comments(&mut lines, "", &comments);
     if lines.is_empty() {
         lines.push("No comments".into());
     }
-    Ok(Reply::new(Value::Array(result), lines).answered_from(st))
+    Ok(Reply::new(Value::from(comments), lines).answered_from(st))
 }
 
 struct CommentAdded {

@@ -94,21 +94,21 @@ impl From<&str> for Line {
 
 const GUTTER: &str = "│";
 
-pub(crate) fn written(indent: &str, head: &str, text: &str) -> Vec<Line> {
-    let body: Vec<&str> = text.lines().collect();
-    if body.len() < 2 {
-        let only = body.first().copied().unwrap_or_default();
-        return vec![Line::from(format!("{indent}{head} {only}"))];
-    }
-    let mut lines = vec![Line::from(format!("{indent}{head}"))];
-    lines.extend(body.into_iter().map(|line| {
+pub(super) fn write_text(lines: &mut Vec<Line>, indent: &str, head: &str, text: &str) {
+    let mut body = text.lines();
+    let first = body.next().unwrap_or_default();
+    let Some(second) = body.next() else {
+        lines.push(Line::from(format!("{indent}{head} {first}")));
+        return;
+    };
+    lines.push(Line::from(format!("{indent}{head}")));
+    for line in [first, second].into_iter().chain(body) {
         let mut shown = Line::toned(Tone::Plain, indent).with(Tone::Dim, GUTTER);
         if !line.is_empty() {
             shown.push(Tone::Plain, format!(" {line}"));
         }
-        shown
-    }));
-    lines
+        lines.push(shown);
+    }
 }
 
 pub(crate) fn counted(count: usize, one: &str, many: &str) -> String {
@@ -140,6 +140,12 @@ pub(crate) fn say_not_shown(
 mod tests {
     use super::*;
     use crate::testing::texts;
+
+    fn written(indent: &str, head: &str, text: &str) -> Vec<Line> {
+        let mut lines = Vec::new();
+        write_text(&mut lines, indent, head, text);
+        lines
+    }
 
     #[test]
     fn a_text_of_one_line_follows_its_head() {

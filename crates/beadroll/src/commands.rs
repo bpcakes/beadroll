@@ -88,7 +88,7 @@ pub(crate) use history::{LogArgs, LogDetail, log, machines};
 pub(crate) use import::import;
 pub(crate) use info::info;
 pub(crate) use init::{InitArgs, init};
-pub(crate) use line::{Line, Tone, counted, say_not_shown, written};
+pub(crate) use line::{Line, Tone, counted, say_not_shown};
 pub(crate) use list::{
     ClaimScope, ConflictedMode, FilterArgs, ListArgs, ReadyArgs, UncontestedMode, leverage_tag,
     list, ready,

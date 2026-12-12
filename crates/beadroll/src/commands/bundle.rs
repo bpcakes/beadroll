@@ -11,7 +11,7 @@ use beadroll_git::Oid;
 use beadroll_store::{current_branch, recent_commits, view_selecting};
 
 use super::claims::IssueOwners;
-use super::show::{ShownItem, lines_of_shown};
+use super::show::ShownItem;
 use super::{
     CONTEXT_FIELDS, Context, Failure, Line, Lookup, ProjectTarget, Reply, Tone, issue_identity,
     issue_summary, need_tracker, parse_fields,
@@ -137,9 +137,9 @@ pub(crate) fn build_context(
         }
         GitContext::Commit(commit) => local_git_context(ctx, commit),
     };
-    let mut lines = lines_of_shown(&shown);
+    let mut lines = Vec::new();
     let mut fields = Fields::new()
-        .with("issue", shown.into_value())
+        .with("issue", shown.render(&mut lines))
         .with("leverage", Value::from(&issue_leverage));
     for (key, heading, rows) in [
         ("ancestors", "Ancestors", ancestors),

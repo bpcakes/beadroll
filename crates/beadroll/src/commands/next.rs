@@ -12,7 +12,7 @@ use super::list::{FilterArgs, ReadyScope, ready_in, validate_ready_filters};
 use super::ownership::{
     ClaimStep, claim_note, claimed_line, command_signature, retire_on_delivery, still_holds,
 };
-use super::show::{ShownItem, lines_of_shown};
+use super::show::ShownItem;
 use super::{
     CONTEXT_FIELDS, Context, DETAIL_FIELDS, Failure, IssueRef, Line, OwnershipArgs, ProjectTarget,
     Reply, Retryability, listed, need_tracker, parse_fields, recognized_claim_next,
@@ -176,8 +176,7 @@ pub(super) fn render_claimed(
     } else {
         let hydrated = issue.hydrated()?;
         let shown = ShownItem::from_hydrated(st.detail(hydrated), hydrated);
-        lines.extend(lines_of_shown(&shown));
-        Value::Array(vec![shown.into_value()])
+        Value::Array(vec![shown.render(&mut lines)])
     };
     Ok((value, lines))
 }
