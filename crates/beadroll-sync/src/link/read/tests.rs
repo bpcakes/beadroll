@@ -63,12 +63,11 @@ fn mismatched_root_bounded_rejects_oversized_root_tree_before_reading() {
     use crate::testing::machine_workspace;
 
     let sandbox = Sandbox::new(built_bead());
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     a.bead(["create", "canonical"]);
     a.bead(["sync"]);
 
-    let tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let tip = sandbox.journal_tip();
     let events_tree = sandbox.origin_plumbing(&["rev-parse", &format!("{tip}:events")], None);
     let root_without_manifest = sandbox.origin_plumbing(
         &["mktree"],

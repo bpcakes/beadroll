@@ -1,16 +1,31 @@
 use std::os::unix::fs::PermissionsExt as _;
 
 use beadroll_core::code::Code;
-use beadroll_core::json::{Format, Int, Object, Value, write};
-use beadroll_core::op::OpName;
+use beadroll_core::json::Int;
 use beadroll_store::{Actor, Workspace, glob_ending, pending_files};
 use beadroll_sync::{Error, Mode, NetworkMode, unpublished_count};
-use beadroll_test_support::{Machine, json, skipped_as_root};
+use beadroll_test_support::skipped_as_root;
 
+use super::set_title_and_claim;
 use crate::support::{
-    Gate, RestoreMode, actor, alongside, claim_command, coordinated, sandbox, text, workspace,
-    write_older_receipt,
+    ConfirmedClaim, Gate, RestoreMode, actor, alongside, assert_no_transaction, claim_command,
+    command_signature, coordinated, lost_acknowledgement, retry_without_transaction, sandbox,
+    shared_issue, stopped_after_confirmation, text, write_older_receipt,
 };
+
+fn recognize_mixed_write(retry: &Workspace, actor: &Actor, signature: &str) {
+    let mode = coordinated(
+        retry,
+        actor,
+        NetworkMode::Online,
+        None,
+        signature,
+        |_, _| -> Result<Mode, Error> { panic!("retry must recognise accepted receipt") },
+    )
+    .expect("retry recognises accepted receipt");
+    assert_eq!(mode, Mode::Online);
+    assert_no_transaction(retry);
+}
 
 fn mixed_set_and_claim(
     ws: &Workspace,
@@ -27,16 +42,7 @@ fn mixed_set_and_claim(
         |tx, mode| -> Result<Mode, Error> {
             let (st, mut emitter) = tx.lend()?;
             let uid = st.resolve(key).expect("issue").uid();
-            let mut fields = Object::new();
-            fields.insert("title".into(), Value::from("after"));
-            let mut set_data = Object::new();
-            set_data.insert("fields".into(), Value::from(fields));
-            emitter.emit(OpName::Set, Some(uid), set_data, None)?;
-            let mut claim_data = Object::new();
-            claim_data.insert("mode".into(), Value::from(mode.as_str()));
-            claim_data.insert("generation".into(), Value::from(1));
-            emitter.emit(OpName::Claim, Some(uid), claim_data, None)?;
-            Ok(mode)
+            set_title_and_claim(&mut emitter, uid, mode)
         },
     )
 }
@@ -44,26 +50,11 @@ fn mixed_set_and_claim(
 #[test]
 fn a_recovered_mixed_write_clears_unpublished_before_receipt_cleanup_fails() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = text(&a.bead(["create", "before"]).expect("an issue")["id"]);
-    b.bead(["sync"]);
+    let (a, b, key) = shared_issue(&sandbox, "before");
     let actor = actor(&a);
-    let signature = write(
-        &json!({"actor": (actor.value.clone()), "args": {"command": "mixed"}, "request": null}),
-        Format::SORTED_ASCII,
-    )
-    .unwrap();
+    let signature = command_signature(&actor, "mixed");
     let gate = Gate::new(&sandbox, "mixed-lost-ack-cleanup");
-    let ws = workspace(
-        &a,
-        sandbox.origin(),
-        &[(
-            "BEAD_FAILPOINTS",
-            &format!("push.reply=fail-reply;backoff={}", gate.action()),
-        )],
-    );
+    let ws = lost_acknowledgement(&sandbox, &a, &gate);
     let pending = ws.dir.join("pending");
     let older = write_older_receipt(&ws, &actor);
 
@@ -95,21 +86,8 @@ fn a_recovered_mixed_write_clears_unpublished_before_receipt_cleanup_fails() {
     std::fs::remove_dir(&older).unwrap();
     assert_eq!(glob_ending(&pending, ".command").len(), 1);
 
-    let retry = workspace(
-        &a,
-        sandbox.origin(),
-        &[("BEAD_FAILPOINTS", "ownership.before-transaction=exit(97)")],
-    );
-    let mode = coordinated(
-        &retry,
-        &actor,
-        NetworkMode::Online,
-        None,
-        &signature,
-        |_, _| -> Result<Mode, Error> { panic!("retry must recognise accepted receipt") },
-    )
-    .expect("retry recognises accepted receipt");
-    assert_eq!(mode, Mode::Online);
+    let retry = retry_without_transaction(&sandbox, &a);
+    recognize_mixed_write(&retry, &actor, &signature);
     assert!(retry.committed());
     assert!(!retry.wrote());
     assert!(glob_ending(&pending, ".command").is_empty());
@@ -124,21 +102,10 @@ fn a_recovered_lost_acknowledgement_records_confirmation_when_pending_is_read_on
         return;
     }
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = text(&a.bead(["create", "claimable"]).expect("an issue")["id"]);
-    b.bead(["sync"]);
+    let (a, b, key) = shared_issue(&sandbox, "claimable");
     let actor = actor(&a);
     let gate = Gate::new(&sandbox, "lost-ack-ro-pending");
-    let ws = workspace(
-        &a,
-        sandbox.origin(),
-        &[(
-            "BEAD_FAILPOINTS",
-            &format!("push.reply=fail-reply;backoff={}", gate.action()),
-        )],
-    );
+    let ws = lost_acknowledgement(&sandbox, &a, &gate);
     let pending = ws.dir.join("pending");
     let claims = ws.events_dir.join(a.id()).join("claims");
     assert!(!ws.committed(), "fresh workspace starts uncommitted");
@@ -179,24 +146,14 @@ fn a_recovered_lost_acknowledgement_records_confirmation_when_pending_is_read_on
     assert_eq!(pending_files(&ws).unwrap().len(), 1);
     assert_eq!(glob_ending(&pending, ".command").len(), 1);
 
-    let retry = workspace(
-        &a,
-        sandbox.origin(),
-        &[("BEAD_FAILPOINTS", "ownership.before-transaction=exit(97)")],
-    );
+    let retry = retry_without_transaction(&sandbox, &a);
     assert_eq!(
         claim_command(&retry, &actor, &key).expect("retry recognises accepted receipt"),
         Mode::Online
     );
     assert!(retry.committed());
     assert!(!retry.wrote());
-    assert_eq!(
-        retry
-            .settings
-            .failpoints
-            .hits("ownership.before-transaction"),
-        0
-    );
+    assert_no_transaction(&retry);
     assert!(pending_files(&retry).unwrap().is_empty());
     assert!(glob_ending(&pending, ".command").is_empty());
     b.bead(["sync"]);
@@ -209,26 +166,11 @@ fn a_recovered_mixed_write_clears_unpublished_when_pending_is_read_only() {
         return;
     }
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = text(&a.bead(["create", "before"]).expect("an issue")["id"]);
-    b.bead(["sync"]);
+    let (a, b, key) = shared_issue(&sandbox, "before");
     let actor = actor(&a);
-    let signature = write(
-        &json!({"actor": (actor.value.clone()), "args": {"command": "mixed-ro"}, "request": null}),
-        Format::SORTED_ASCII,
-    )
-    .unwrap();
+    let signature = command_signature(&actor, "mixed-ro");
     let gate = Gate::new(&sandbox, "mixed-lost-ack-ro-pending");
-    let ws = workspace(
-        &a,
-        sandbox.origin(),
-        &[(
-            "BEAD_FAILPOINTS",
-            &format!("push.reply=fail-reply;backoff={}", gate.action()),
-        )],
-    );
+    let ws = lost_acknowledgement(&sandbox, &a, &gate);
     let pending = ws.dir.join("pending");
 
     let (result, met) = {
@@ -261,21 +203,8 @@ fn a_recovered_mixed_write_clears_unpublished_when_pending_is_read_only() {
     );
     assert_eq!(pending_files(&ws).unwrap().len(), 1);
 
-    let retry = workspace(
-        &a,
-        sandbox.origin(),
-        &[("BEAD_FAILPOINTS", "ownership.before-transaction=exit(97)")],
-    );
-    let mode = coordinated(
-        &retry,
-        &actor,
-        NetworkMode::Online,
-        None,
-        &signature,
-        |_, _| -> Result<Mode, Error> { panic!("retry must recognise accepted receipt") },
-    )
-    .expect("retry recognises accepted receipt");
-    assert_eq!(mode, Mode::Online);
+    let retry = retry_without_transaction(&sandbox, &a);
+    recognize_mixed_write(&retry, &actor, &signature);
     assert!(pending_files(&retry).unwrap().is_empty());
     assert!(glob_ending(&pending, ".command").is_empty());
     b.bead(["sync"]);
@@ -290,21 +219,12 @@ fn a_recognised_retry_records_confirmation_when_pending_is_read_only_with_twin_a
         return;
     }
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = text(&a.bead(["create", "x"]).expect("an issue")["id"]);
-    let actor = actor(&a);
-    let failed = workspace(
-        &a,
-        sandbox.origin(),
-        &[("BEAD_FAILPOINTS", "ownership.after-confirm=error(IO)")],
-    );
-    assert_eq!(
-        claim_command(&failed, &actor, &key)
-            .expect_err("after-confirm error leaves twin, receipt, and stale meta.json")
-            .code(),
-        Code::Io
-    );
+    let ConfirmedClaim {
+        a,
+        actor,
+        key,
+        ws: failed,
+    } = stopped_after_confirmation(&sandbox);
     assert_eq!(
         a.bead(["info"]).expect("info before retry")["unpublished"].as_i64(),
         Some(1)
@@ -317,37 +237,22 @@ fn a_recognised_retry_records_confirmation_when_pending_is_read_only_with_twin_a
     )
     .unwrap();
 
-    let retry = workspace(
-        &a,
-        sandbox.origin(),
-        &[("BEAD_FAILPOINTS", "ownership.before-transaction=exit(97)")],
-    );
+    let retry = retry_without_transaction(&sandbox, &a);
     let error = {
-        std::fs::set_permissions(&pending, std::fs::Permissions::from_mode(0o500)).unwrap();
-        let _restore = RestoreMode(pending.clone(), 0o700);
+        let _restore = RestoreMode::set(&pending, 0o500);
         claim_command(&retry, &actor, &key).expect_err("cleanup in read-only pending/ returns IO")
     };
     assert_eq!(error.code(), Code::Io);
     assert!(retry.committed());
     assert!(!retry.wrote());
-    assert_eq!(
-        retry
-            .settings
-            .failpoints
-            .hits("ownership.before-transaction"),
-        0
-    );
+    assert_no_transaction(&retry);
     assert_eq!(
         unpublished_count(&retry).expect("unpublished after read-only retry"),
         Some(Int::from(0))
     );
     assert!(a.bead(["info"]).expect("info").get("unpublished").is_none());
 
-    let clean = workspace(
-        &a,
-        sandbox.origin(),
-        &[("BEAD_FAILPOINTS", "ownership.before-transaction=exit(97)")],
-    );
+    let clean = retry_without_transaction(&sandbox, &a);
     assert_eq!(
         claim_command(&clean, &actor, &key).expect("retry cleans up once pending/ is writable"),
         Mode::Online
@@ -362,21 +267,12 @@ fn an_unreadable_receipt_still_drops_confirmed_pending_twins() {
         return;
     }
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = text(&a.bead(["create", "x"]).expect("an issue")["id"]);
-    let actor = actor(&a);
-    let failed = workspace(
-        &a,
-        sandbox.origin(),
-        &[("BEAD_FAILPOINTS", "ownership.after-confirm=error(IO)")],
-    );
-    assert_eq!(
-        claim_command(&failed, &actor, &key)
-            .expect_err("after-confirm error leaves confirmed twin and receipt")
-            .code(),
-        Code::Io
-    );
+    let ConfirmedClaim {
+        a,
+        actor,
+        key,
+        ws: failed,
+    } = stopped_after_confirmation(&sandbox);
     let pending = failed.dir.join("pending");
     assert_eq!(pending_files(&failed).unwrap().len(), 1);
     let accepted = glob_ending(&pending, ".command")[0].clone();
@@ -384,24 +280,13 @@ fn an_unreadable_receipt_still_drops_confirmed_pending_twins() {
     let unreadable = pending.join("00000000-0000-7000-8000-000000000001.command");
     std::fs::write(&unreadable, b"{}").unwrap();
 
-    let retry = workspace(
-        &a,
-        sandbox.origin(),
-        &[("BEAD_FAILPOINTS", "ownership.before-transaction=exit(97)")],
-    );
+    let retry = retry_without_transaction(&sandbox, &a);
     let error = {
-        std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let _restore = RestoreMode(unreadable.clone(), 0o600);
+        let _restore = RestoreMode::set(&unreadable, 0o000);
         claim_command(&retry, &actor, &key).expect_err("unreadable receipt returns IO")
     };
     assert_eq!(error.code(), Code::Io);
-    assert_eq!(
-        retry
-            .settings
-            .failpoints
-            .hits("ownership.before-transaction"),
-        0
-    );
+    assert_no_transaction(&retry);
     assert!(
         pending_files(&retry).unwrap().is_empty(),
         "verified pending .json twin must be removed even when receipt classification fails"
@@ -428,22 +313,12 @@ fn an_unreadable_receipt_still_drops_confirmed_pending_twins() {
     );
 
     std::fs::remove_file(&unreadable).unwrap();
-    let clean = workspace(
-        &a,
-        sandbox.origin(),
-        &[("BEAD_FAILPOINTS", "ownership.before-transaction=exit(97)")],
-    );
+    let clean = retry_without_transaction(&sandbox, &a);
     assert_eq!(
         claim_command(&clean, &actor, &key).expect("retry recognises preserved accepted receipt"),
         Mode::Online
     );
     assert!(clean.committed());
-    assert_eq!(
-        clean
-            .settings
-            .failpoints
-            .hits("ownership.before-transaction"),
-        0
-    );
+    assert_no_transaction(&clean);
     assert!(glob_ending(&pending, ".command").is_empty());
 }

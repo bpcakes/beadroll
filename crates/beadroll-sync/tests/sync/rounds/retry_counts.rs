@@ -1,25 +1,28 @@
-use std::os::unix::fs::PermissionsExt as _;
-
 use beadroll_core::code::Code;
 use beadroll_core::json::{Int, Value};
 use beadroll_store::{Endpoint, glob_ending, layout, pending_files, published_to};
 use beadroll_sync::{Mode, NetworkMode, synchronise, unpublished_count};
-use beadroll_test_support::{Json, Machine, git, parse_json, skipped_as_root};
+use beadroll_test_support::{Json, Machine, Sandbox, git, parse_json, skipped_as_root};
 
 use crate::support::{
-    Gate, RestoreMode, actor, alongside, claim, claim_command, coordinated, release_command,
-    sandbox, text, workspace,
+    ConfirmedClaim, Gate, RestoreMode, actor, alongside, assert_no_transaction, claim,
+    claim_command, coordinated, lost_acknowledgement, release_command, retry_without_transaction,
+    sandbox, stopped_after_confirmation, text, workspace,
 };
+
+fn held_issue(sandbox: &Sandbox) -> (Machine, Machine, String) {
+    let a = Machine::new(sandbox, "a");
+    let b = Machine::new(sandbox, "b");
+    let a = a.initialized("ex");
+    let key = a.create("held");
+    a.bead(["claim", &key]);
+    (a, b.synced(), key)
+}
 
 #[test]
 fn a_recognised_retry_preserves_intervening_offline_writes_as_unpublished() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = text(&a.bead(["create", "held"]).unwrap()["id"]);
-    a.bead(["claim", &key]);
-    b.bead(["sync"]);
+    let (a, b, key) = held_issue(&sandbox);
     let actor = actor(&a);
 
     let failed = workspace(
@@ -45,22 +48,12 @@ fn a_recognised_retry_preserves_intervening_offline_writes_as_unpublished() {
         .expect("offline create")["id"],
     );
 
-    let retry = workspace(
-        &a,
-        sandbox.origin(),
-        &[("BEAD_FAILPOINTS", "ownership.before-transaction=exit(97)")],
-    );
+    let retry = retry_without_transaction(&sandbox, &a);
     assert_eq!(
         release_command(&retry, &actor, &key).expect("retry recognises accepted release"),
         Mode::Online
     );
-    assert_eq!(
-        retry
-            .settings
-            .failpoints
-            .hits("ownership.before-transaction"),
-        0
-    );
+    assert_no_transaction(&retry);
     assert_eq!(
         unpublished_count(&retry).expect("unpublished count after recognised retry"),
         Some(Int::from(1))
@@ -88,22 +81,10 @@ fn a_recognised_retry_preserves_intervening_offline_writes_as_unpublished() {
 #[test]
 fn a_recovered_lost_acknowledgement_preserves_intervening_offline_writes_as_unpublished() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = text(&a.bead(["create", "held"]).unwrap()["id"]);
-    a.bead(["claim", &key]);
-    b.bead(["sync"]);
+    let (a, b, key) = held_issue(&sandbox);
     let actor = actor(&a);
     let gate = Gate::new(&sandbox, "offline-during-backoff");
-    let ws = workspace(
-        &a,
-        sandbox.origin(),
-        &[(
-            "BEAD_FAILPOINTS",
-            &format!("push.reply=fail-reply;backoff={}", gate.action()),
-        )],
-    );
+    let ws = lost_acknowledgement(&sandbox, &a, &gate);
 
     let (result, offline_key) = alongside(
         || release_command(&ws, &actor, &key),
@@ -153,22 +134,12 @@ fn a_recovered_lost_acknowledgement_preserves_intervening_offline_writes_as_unpu
 #[test]
 fn a_recognised_retry_against_an_empty_remote_persists_empty_published_counts() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = text(&a.bead(["create", "x"]).unwrap()["id"]);
-    let actor = actor(&a);
-
-    let failed = workspace(
-        &a,
-        sandbox.origin(),
-        &[("BEAD_FAILPOINTS", "ownership.after-confirm=error(IO)")],
-    );
-    assert_eq!(
-        claim_command(&failed, &actor, &key)
-            .expect_err("after-confirm error retains receipt")
-            .code(),
-        Code::Io
-    );
+    let ConfirmedClaim {
+        a,
+        actor,
+        key,
+        ws: failed,
+    } = stopped_after_confirmation(&sandbox);
     synchronise(&failed, &Endpoint::at(sandbox.origin()).unwrap()).expect("sync on origin");
     assert_eq!(
         unpublished_count(&failed).expect("unpublished on origin"),
@@ -202,13 +173,7 @@ fn a_recognised_retry_against_an_empty_remote_persists_empty_published_counts() 
     )
     .expect("retry against empty remote recognises accepted receipt");
     assert_eq!(mode, Mode::Online);
-    assert_eq!(
-        retry
-            .settings
-            .failpoints
-            .hits("ownership.before-transaction"),
-        0
-    );
+    assert_no_transaction(&retry);
 
     let raw_meta = std::fs::read_to_string(retry.dir.join(layout::META)).expect("meta.json");
     let meta = parse_json(&raw_meta).expect("meta.json parses");
@@ -250,22 +215,12 @@ fn a_recognised_retry_saves_merged_counts_even_when_retiring_newer_receipts_fail
         return;
     }
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = text(&a.bead(["create", "x"]).unwrap()["id"]);
-    let actor = actor(&a);
-
-    let failed = workspace(
-        &a,
-        sandbox.origin(),
-        &[("BEAD_FAILPOINTS", "ownership.after-confirm=error(IO)")],
-    );
-    assert_eq!(
-        claim_command(&failed, &actor, &key)
-            .expect_err("after-confirm error leaves pre-claim meta.json")
-            .code(),
-        Code::Io
-    );
+    let ConfirmedClaim {
+        a,
+        actor,
+        key,
+        ws: failed,
+    } = stopped_after_confirmation(&sandbox);
     for pending_json in pending_files(&failed).unwrap() {
         std::fs::remove_file(pending_json).unwrap();
     }
@@ -279,14 +234,9 @@ fn a_recognised_retry_saves_merged_counts_even_when_retiring_newer_receipts_fail
     let newer = pending.join("ffffffff-ffff-7fff-8fff-ffffffffffff.command");
     std::fs::write(&newer, &accepted_bytes).expect("write newer unaccepted receipt");
 
-    let retry = workspace(
-        &a,
-        sandbox.origin(),
-        &[("BEAD_FAILPOINTS", "ownership.before-transaction=exit(97)")],
-    );
+    let retry = retry_without_transaction(&sandbox, &a);
     let error = {
-        std::fs::set_permissions(&pending, std::fs::Permissions::from_mode(0o500)).unwrap();
-        let _restore = RestoreMode(pending, 0o700);
+        let _restore = RestoreMode::set(&pending, 0o500);
         claim_command(&retry, &actor, &key).expect_err("retiring newer receipt fails with IO")
     };
     assert_eq!(error.code(), Code::Io);

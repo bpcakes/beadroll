@@ -16,7 +16,7 @@ fn plant_many_legacy_folders(
     dependent_id: &str,
     legacy_entries: &[(&str, &str)],
 ) -> String {
-    let tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let tip = sandbox.journal_tip();
     let dependent = Event::new(&id(2), "comment")
         .replica("0000cc03")
         .deps(&[dependent_id])
@@ -68,8 +68,7 @@ fn plant_many_legacy_folders(
 #[test]
 fn dag_aliased_legacy_blobs_are_scanned_once_and_resolve_matching_writer() {
     let sandbox = Sandbox::new(built_bead());
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     a.bead(["create", "canonical"]);
     a.bead(["sync"]);
 
@@ -90,8 +89,7 @@ fn dag_aliased_legacy_blobs_are_scanned_once_and_resolve_matching_writer() {
         .collect();
     let matching_tip = plant_many_legacy_folders(&sandbox, &id(1), &matching_entries);
 
-    let b = Machine::new(&sandbox, "b");
-    b.bead(["sync"]);
+    let b = Machine::new(&sandbox, "b").synced();
     let ws = machine_workspace(&sandbox, &b, "");
     let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
     let tight_limit = matching_bytes.len() + 64;
@@ -115,10 +113,7 @@ fn dag_aliased_legacy_blobs_are_scanned_once_and_resolve_matching_writer() {
         "{message}"
     );
     assert!(message.contains(&id(1)), "{message}");
-    assert_eq!(
-        sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
-        matching_tip
-    );
+    assert_eq!(sandbox.journal_tip(), matching_tip);
 
     // 200 paths aliasing one unrelated blob must also stay under the single-blob budget and pass.
     let unrelated_ev = Event::new(&id(99), "comment")
@@ -153,8 +148,7 @@ fn dag_aliased_legacy_blobs_are_scanned_once_and_resolve_matching_writer() {
 #[test]
 fn distinct_legacy_blobs_exceeding_scan_limit_fail_closed_as_git_error() {
     let sandbox = Sandbox::new(built_bead());
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     a.bead(["create", "canonical"]);
     a.bead(["sync"]);
 
@@ -181,8 +175,7 @@ fn distinct_legacy_blobs_exceeding_scan_limit_fail_closed_as_git_error() {
         ],
     );
 
-    let b = Machine::new(&sandbox, "b");
-    b.bead(["sync"]);
+    let b = Machine::new(&sandbox, "b").synced();
     let ws = machine_workspace(&sandbox, &b, "");
     let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
     let limit = len_a + len_b;
@@ -204,10 +197,7 @@ fn distinct_legacy_blobs_exceeding_scan_limit_fail_closed_as_git_error() {
         err.to_string().contains("exceeds the legacy scan limit"),
         "{err}"
     );
-    assert_eq!(
-        sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
-        planted_tip
-    );
+    assert_eq!(sandbox.journal_tip(), planted_tip);
 }
 
 #[test]
@@ -275,9 +265,7 @@ fn legacy_digester_caps_distinct_variants_per_id_and_handles_invalid_and_unadmit
 #[test]
 fn matching_records_share_the_listed_legacy_path() {
     let sandbox = Sandbox::new(built_bead());
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    a.bead(["sync"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex").synced();
     let mut records = String::new();
     let mut wanted = BTreeSet::new();
     for number in 1..=128 {
@@ -364,8 +352,7 @@ fn plant_extra_claim(
 #[test]
 fn identical_legacy_attempt_duplicate_in_canonical_claims_allows_publish_while_conflict_blocks() {
     let sandbox = Sandbox::new(built_bead());
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     let key = a.bead(["create", "canonical"]).unwrap()["id"]
         .as_str()
         .unwrap()
@@ -374,7 +361,7 @@ fn identical_legacy_attempt_duplicate_in_canonical_claims_allows_publish_while_c
     a.bead(["sync"]);
 
     let own = a.replica_id();
-    let tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let tip = sandbox.journal_tip();
     let claims_listing =
         sandbox.origin_plumbing(&["ls-tree", &format!("{tip}:events/{own}/claims")], None);
     let (claim_meta, claim_file) = claims_listing
@@ -403,7 +390,7 @@ fn identical_legacy_attempt_duplicate_in_canonical_claims_allows_publish_while_c
         created.get("unpublished").is_none(),
         "identical legacy attempt copy must not block publication: {created:?}"
     );
-    let published_tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let published_tip = sandbox.journal_tip();
     assert_ne!(published_tip, dup_tip);
 
     // 2. A conflicting payload for the same claim ID under a legacy filename still blocks publish.
@@ -439,8 +426,5 @@ fn identical_legacy_attempt_duplicate_in_canonical_claims_allows_publish_while_c
         "{message}"
     );
     assert!(message.contains(claim_id), "{message}");
-    assert_eq!(
-        sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
-        conflict_tip
-    );
+    assert_eq!(sandbox.journal_tip(), conflict_tip);
 }

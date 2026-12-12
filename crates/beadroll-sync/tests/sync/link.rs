@@ -1,9 +1,9 @@
-use std::path::Path;
-use std::process::Stdio;
-
 use beadroll_store::{Endpoint, REMOTE_REF, Workspace, replica_id};
 use beadroll_sync::{Error, Link, PublishMode, PushOutcome, locked, synchronise};
-use beadroll_test_support::{Machine, executable, git, git_command, git_on_path, shell_quoted};
+use beadroll_test_support::{
+    Machine, executable, git, git_on_path, plumbing_in, replace_loose_object, shell_quoted,
+    unpack_objects,
+};
 use rustix::io::Errno;
 use rustix::process::{WaitOptions, wait};
 
@@ -37,8 +37,7 @@ fn a_home_with_a_newline_publishes_paths_the_batch_writer_rejects() {
 #[test]
 fn the_gits_a_link_keeps_end_with_it() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     a.bead(["create", "x"]);
     a.bead(["sync"]);
     let ws = workspace(&a, sandbox.origin(), &[]);
@@ -57,8 +56,7 @@ fn the_gits_a_link_keeps_end_with_it() {
 #[test]
 fn fetched_heads_are_kept_temporary_refs_removed_and_failed_bookkeeping_fails_no_fetch() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     let ws = workspace(&a, sandbox.origin(), &[]);
     let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).expect("a link");
     for n in 0..2 {
@@ -94,8 +92,7 @@ fn fetched_heads_are_kept_temporary_refs_removed_and_failed_bookkeeping_fails_no
 #[test]
 fn rebuilding_a_live_link_ends_its_helpers_and_it_can_publish_again() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     a.bead(["create", "x"]);
     let ws = workspace(&a, sandbox.origin(), &[]);
     check_helper_lifetimes(&ws, &Endpoint::at(sandbox.origin()).unwrap(), |link| {
@@ -106,8 +103,7 @@ fn rebuilding_a_live_link_ends_its_helpers_and_it_can_publish_again() {
 #[test]
 fn maintaining_a_live_link_ends_its_helpers_and_it_can_publish_again() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     a.bead(["create", "x"]);
     let log = sandbox.root().join("repack-children");
     let script = r#"#!/bin/sh
@@ -179,7 +175,7 @@ fn a_failed_remote_ref_update_does_not_fail_an_accepted_publish() {
     let a = Machine::new(&sandbox, "a");
     let b = Machine::new(&sandbox, "b");
     a.bead(["init", "--prefix", "ex"]);
-    let key = text(&a.bead(["create", "claimable"]).unwrap()["id"]);
+    let key = a.create("claimable");
     b.bead(["sync"]);
 
     let log = sandbox.root().join("update-ref-failures.log");
@@ -249,11 +245,10 @@ fn publish_rejects_pending_attempts_with_non_canonical_or_escaping_replica_paths
     use beadroll_test_support::json;
 
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = text(&a.bead(["create", "existing"]).unwrap()["id"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let key = a.create("existing");
     a.bead(["claim", &key]);
-    let tip_before = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let tip_before = sandbox.journal_tip();
     let ws = workspace(&a, sandbox.origin(), &[]);
     let own = replica_id(&ws.settings).unwrap().unwrap();
     let own_dir = ws.events_dir.join(own.as_str());
@@ -323,52 +318,15 @@ fn publish_rejects_pending_attempts_with_non_canonical_or_escaping_replica_paths
         let err = publish(&forged).unwrap_err();
         assert_eq!(err.code().as_str(), "VALIDATION", "{err}");
     }
-    let tip_after = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let tip_after = sandbox.journal_tip();
     assert_eq!(tip_after, tip_before);
     assert_eq!(std::fs::read(&existing_claim).unwrap(), existing_bytes);
-}
-
-fn plumbing_in(git_dir: &Path, args: &[&str], input: Option<&[u8]>) -> String {
-    let mut command = git_command();
-    command
-        .args(args)
-        .env("GIT_DIR", git_dir)
-        .env("GIT_AUTHOR_NAME", "bead")
-        .env("GIT_AUTHOR_EMAIL", "bead@localhost")
-        .env("GIT_COMMITTER_NAME", "bead")
-        .env("GIT_COMMITTER_EMAIL", "bead@localhost")
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = command.spawn().expect("git starts");
-    let pipe = child.stdin.take();
-    let output = std::thread::scope(|scope| {
-        if let (Some(mut pipe), Some(input)) = (pipe, input) {
-            scope.spawn(move || std::io::Write::write_all(&mut pipe, input));
-        }
-        child.wait_with_output().expect("git output")
-    });
-    assert!(
-        output.status.success(),
-        "git {}: {}",
-        args.join(" "),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout)
-        .expect("utf-8 git output")
-        .trim()
-        .to_owned()
 }
 
 #[test]
 fn corrupted_local_commit_pointing_to_unsafe_tree_reports_sync_repo_damaged() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     let ws = workspace(&a, sandbox.origin(), &[]);
     let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
     let tip = locked(&ws, || link.fetch()).unwrap().expect("fetched tip");
@@ -390,9 +348,7 @@ fn corrupted_local_commit_pointing_to_unsafe_tree_reports_sync_repo_damaged() {
         &["commit-tree", &unsafe_tree, "-m", "forged"],
         None,
     );
-    let loose = |sha: &str| sync_git.join("objects").join(&sha[..2]).join(&sha[2..]);
-    std::fs::remove_file(loose(tip.as_str())).unwrap();
-    std::fs::copy(loose(&forged_commit), loose(tip.as_str())).unwrap();
+    replace_loose_object(&sync_git, tip.as_str(), &forged_commit);
 
     // Kept reader rejects mismatched commit and falls back; fallback must verify the commit
     // bytes and report SYNC_REPO_DAMAGED instead of blaming the healthy remote.
@@ -414,7 +370,7 @@ fn annotated_tag_remote_tip_merges_and_distinguishes_local_tag_damage_from_non_c
     a.bead(["sync"]);
     b.bead(["sync"]);
     c.bead(["sync"]);
-    let key = text(&a.bead(["create", "tagged issue"]).unwrap()["id"]);
+    let key = a.create("tagged issue");
     a.bead(["sync"]);
 
     let origin = sandbox.origin();
@@ -441,27 +397,12 @@ fn annotated_tag_remote_tip_merges_and_distinguishes_local_tag_damage_from_non_c
 
     // Unpack sync.git so the tag is loose, then overwrite it with another tag's bytes.
     let sync_git = ws.dir.join("sync.git");
-    let pack_dir = sync_git.join("objects").join("pack");
-    if pack_dir.is_dir() {
-        let mut packs = Vec::new();
-        for entry in std::fs::read_dir(&pack_dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.extension().and_then(|ext| ext.to_str()) == Some("pack") {
-                packs.push(std::fs::read(&path).unwrap());
-            }
-            std::fs::remove_file(&path).unwrap();
-        }
-        for pack in packs {
-            plumbing_in(&sync_git, &["unpack-objects"], Some(&pack));
-        }
-    }
+    unpack_objects(&sync_git);
     let alt_tag_body = format!(
         "object {commit}\ntype commit\ntag other-snap\ntagger bead <bead@localhost> 1700000001 +0000\n\nother\n"
     );
     let alt_tag = plumbing_in(&sync_git, &["mktag"], Some(alt_tag_body.as_bytes()));
-    let loose = |sha: &str| sync_git.join("objects").join(&sha[..2]).join(&sha[2..]);
-    std::fs::remove_file(loose(&tag)).unwrap();
-    std::fs::copy(loose(&alt_tag), loose(&tag)).unwrap();
+    replace_loose_object(&sync_git, &tag, &alt_tag);
     let mut link = Link::new(&ws, &Endpoint::at(origin).unwrap()).unwrap();
     let err = locked(&ws, || link.merge(Some(&tip))).unwrap_err();
     assert_eq!(err.code().as_str(), "SYNC_REPO_DAMAGED", "{err}");

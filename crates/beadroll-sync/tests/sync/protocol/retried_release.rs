@@ -2,14 +2,13 @@ use beadroll_core::code::Code;
 use beadroll_store::{claim_files, detect_actor, find_workspace, pending_files};
 use beadroll_test_support::Machine;
 
-use crate::support::{release_command, sandbox, settings, text};
+use crate::support::{release_command, sandbox, settings};
 
 #[test]
 fn crash_after_confirmation_before_cleanup_is_idempotent() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "q03-a");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = text(&a.bead(["create", "release once"]).unwrap()["id"]);
+    let a = Machine::new(&sandbox, "q03-a").initialized("ex");
+    let key = a.create("release once");
     a.bead(["claim", &key]);
 
     let settings = settings(

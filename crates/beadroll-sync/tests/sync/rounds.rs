@@ -5,13 +5,31 @@ mod retry_counts;
 
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
+use beadroll_core::id::EventId;
+use beadroll_core::json::Fields;
+use beadroll_core::op::OpName;
 use beadroll_store::{Endpoint, PublicationState, Workspace, glob_ending, pending_files};
-use beadroll_sync::{Error, Mode, ROUNDS, synchronise};
-use beadroll_test_support::{Machine, executable, git, git_on_path, shell_quoted};
+use beadroll_sync::{Emitter, Error, Mode, ROUNDS, synchronise};
+use beadroll_test_support::events::titled;
+use beadroll_test_support::{
+    Machine, executable, git_on_path, loose_object, shell_quoted, unpack_objects,
+};
 
-use crate::support::{Gate, actor, alongside, claim_command, sandbox, settings, text, workspace};
+use crate::support::{
+    Gate, actor, alongside, claim_command, sandbox, settings, shared_issue, workspace,
+};
+
+fn set_title_and_claim(emitter: &mut Emitter<'_>, uid: EventId, mode: Mode) -> Result<Mode, Error> {
+    emitter.emit(OpName::Set, Some(uid), titled("after"), None)?;
+    let claim = Fields::new()
+        .with("mode", mode.as_str())
+        .with("generation", 1)
+        .into_object();
+    emitter.emit(OpName::Claim, Some(uid), claim, None)?;
+    Ok(mode)
+}
 
 #[test]
 fn fixture_git_writes_ignore_inherited_repository_and_object_routing() {
@@ -51,35 +69,19 @@ fn fixture_git_isolation_keeps_the_selected_binary_without_a_default() {
 }
 
 pub(crate) fn damage_tip(sync_git: &Path, tip: &str) {
-    let packs = sync_git.join("objects/pack");
-    let aside = sync_git.join("packs-before-damage");
-    std::fs::create_dir(&aside).unwrap();
-    let mut moved = Vec::new();
-    for entry in std::fs::read_dir(packs).unwrap() {
-        let path = entry.unwrap().path();
-        let target = aside.join(path.file_name().unwrap());
-        std::fs::rename(&path, &target).unwrap();
-        if target.extension().is_some_and(|ext| ext == "pack") {
-            moved.push(target);
-        }
-    }
-    for pack in moved {
-        let unpacked = beadroll_test_support::git_command()
-            .arg("--git-dir")
-            .arg(sync_git)
-            .args(["unpack-objects", "-q"])
-            .stdin(Stdio::from(std::fs::File::open(pack).unwrap()))
-            .output()
-            .unwrap();
-        assert!(
-            unpacked.status.success(),
-            "{}",
-            String::from_utf8_lossy(&unpacked.stderr)
-        );
-    }
-    let object = sync_git.join("objects").join(&tip[..2]).join(&tip[2..]);
+    unpack_objects(sync_git);
+    let object = loose_object(sync_git, tip);
     std::fs::set_permissions(&object, std::fs::Permissions::from_mode(0o644)).unwrap();
     std::fs::write(object, b"").unwrap();
+}
+
+fn damage_twice<T>(ws: &Workspace, tip: &str, gates: [&Gate; 2], run: impl FnOnce() -> T) -> T {
+    let sync_git = ws.dir.join("sync.git");
+    let (result, met) = alongside(run, |done| {
+        gates.map(|gate| gate.meet(done, || damage_tip(&sync_git, tip)))
+    });
+    assert!(met.iter().all(Option::is_some), "both damage gates reached");
+    result
 }
 
 fn damaged_copies(store: &Path) -> usize {
@@ -105,22 +107,14 @@ fn a_rebuild_after_merging_keeps_the_pulled_count() {
     b.bead(["sync"]);
     b.bead(["create", "from b"]);
     a.bead(["create", "from a", "--offline"]);
-    let tip = git(
-        [
-            "--git-dir",
-            sandbox.origin().to_str().unwrap(),
-            "rev-parse",
-            "refs/beads/journal",
-        ],
-        None,
-    );
+    let tip = sandbox.journal_tip();
     let gate = Gate::new(&sandbox, "after-merge");
     let faults = format!("publish.before={};backoff@always=skip", gate.action());
     let ws = workspace(&a, sandbox.origin(), &[("BEAD_FAILPOINTS", &faults)]);
     ws.set_wrote(PublicationState::Unpublished);
     let (result, met) = alongside(
         || synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap()),
-        |done| gate.meet(done, || damage_tip(&ws.dir.join("sync.git"), tip.trim())),
+        |done| gate.meet(done, || damage_tip(&ws.dir.join("sync.git"), &tip)),
     );
     assert!(met.is_some(), "publication reached the gate");
     let synced = result.expect("the rebuilt round publishes");
@@ -136,18 +130,9 @@ fn a_rebuild_after_merging_keeps_the_pulled_count() {
 #[test]
 fn a_second_damaged_round_stops_without_another_rebuild() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     a.bead(["create", "local edit", "--offline"]);
-    let tip = git(
-        [
-            "--git-dir",
-            sandbox.origin().to_str().unwrap(),
-            "rev-parse",
-            "refs/beads/journal",
-        ],
-        None,
-    );
+    let tip = sandbox.journal_tip();
     let fetched = Gate::new(&sandbox, "fetched");
     let publishing = Gate::new(&sandbox, "publishing");
     let faults = format!(
@@ -157,18 +142,9 @@ fn a_second_damaged_round_stops_without_another_rebuild() {
     );
     let ws = workspace(&a, sandbox.origin(), &[("BEAD_FAILPOINTS", &faults)]);
     ws.set_wrote(PublicationState::Unpublished);
-    let (result, met) = alongside(
-        || synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap()),
-        |done| {
-            let first = fetched.meet(done, || damage_tip(&ws.dir.join("sync.git"), tip.trim()));
-            let second = publishing.meet(done, || damage_tip(&ws.dir.join("sync.git"), tip.trim()));
-            (first, second)
-        },
-    );
-    assert!(
-        met.0.is_some() && met.1.is_some(),
-        "both damage gates reached"
-    );
+    let result = damage_twice(&ws, &tip, [&fetched, &publishing], || {
+        synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap())
+    });
     assert!(
         matches!(result, Err(Error::SyncRepoDamaged(_))),
         "{result:?}"
@@ -178,26 +154,16 @@ fn a_second_damaged_round_stops_without_another_rebuild() {
     assert_eq!(ws.settings.failpoints.hits("backoff"), 0);
     assert!(ws.wrote());
     a.bead(["sync"]);
-    let b = Machine::new(&sandbox, "b");
-    b.bead(["sync"]);
+    let b = Machine::new(&sandbox, "b").synced();
     assert_eq!(a.export(), b.export());
 }
 
 #[test]
 fn a_round_spent_rebuilding_leaves_adoption_to_the_next_round() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     a.bead(["create", "published issue"]);
-    let tip = git(
-        [
-            "--git-dir",
-            sandbox.origin().to_str().unwrap(),
-            "rev-parse",
-            "refs/beads/journal",
-        ],
-        None,
-    );
+    let tip = sandbox.journal_tip();
     let gate = Gate::new(&sandbox, "before-mismatch");
     let faults = format!("fetch.fetched={};backoff@always=skip", gate.action());
     let mut ws = Workspace::new(
@@ -211,7 +177,7 @@ fn a_round_spent_rebuilding_leaves_adoption_to_the_next_round() {
     ws.derived = Some(ws.id.clone());
     let (result, met) = alongside(
         || synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap()),
-        |done| gate.meet(done, || damage_tip(&ws.dir.join("sync.git"), tip.trim())),
+        |done| gate.meet(done, || damage_tip(&ws.dir.join("sync.git"), &tip)),
     );
     assert!(met.is_some(), "the first fetch reached the gate");
     let synced = result.expect("the round after the rebuild adopts");
@@ -252,9 +218,8 @@ exec @git@ "$@"
 #[test]
 fn the_last_round_is_not_followed_by_a_wait() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = text(&a.bead(["create", "contended"]).unwrap()["id"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let key = a.create("contended");
     a.bead(["create", "something to push", "--offline"]);
     let path = git_that_always_loses(&sandbox);
     let vars = [
@@ -278,22 +243,8 @@ fn the_last_round_is_not_followed_by_a_wait() {
 #[test]
 fn a_damaged_claim_publish_rebuilds_without_a_spurious_fence_commit() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = text(&a.bead(["create", "claimable"]).unwrap()["id"]);
-    b.bead(["sync"]);
-    let before_tip = git(
-        [
-            "--git-dir",
-            sandbox.origin().to_str().unwrap(),
-            "rev-parse",
-            "refs/beads/journal",
-        ],
-        None,
-    )
-    .trim()
-    .to_owned();
+    let (a, b, key) = shared_issue(&sandbox, "claimable");
+    let before_tip = sandbox.journal_tip();
     let gate = Gate::new(&sandbox, "claim-publish");
     let faults = format!("publish.before={};backoff@always=skip", gate.action());
     let ws = workspace(&a, sandbox.origin(), &[("BEAD_FAILPOINTS", &faults)]);
@@ -305,16 +256,11 @@ fn a_damaged_claim_publish_rebuilds_without_a_spurious_fence_commit() {
     assert_eq!(result.expect("rebuilt claim succeeds"), Mode::Online);
     assert!(pending_files(&ws).unwrap().is_empty());
     assert!(glob_ending(&ws.dir.join("pending"), ".command").is_empty());
-    let added = git(
-        [
-            "--git-dir",
-            sandbox.origin().to_str().unwrap(),
-            "rev-list",
-            "--count",
-            &format!("{before_tip}..refs/beads/journal"),
-        ],
-        None,
-    );
+    let added = sandbox.origin_git([
+        "rev-list",
+        "--count",
+        &format!("{before_tip}..refs/beads/journal"),
+    ]);
     assert_eq!(
         added.trim(),
         "1",
@@ -327,20 +273,9 @@ fn a_damaged_claim_publish_rebuilds_without_a_spurious_fence_commit() {
 #[test]
 fn a_second_damaged_claim_leaves_no_orphan_pending_attempt() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = text(&a.bead(["create", "claimable"]).unwrap()["id"]);
-    let before_tip = git(
-        [
-            "--git-dir",
-            sandbox.origin().to_str().unwrap(),
-            "rev-parse",
-            "refs/beads/journal",
-        ],
-        None,
-    )
-    .trim()
-    .to_owned();
+    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let key = a.create("claimable");
+    let before_tip = sandbox.journal_tip();
     let fetched = Gate::new(&sandbox, "claim-fetched");
     let publishing = Gate::new(&sandbox, "claim-publishing");
     let faults = format!(
@@ -349,16 +284,9 @@ fn a_second_damaged_claim_leaves_no_orphan_pending_attempt() {
         publishing.action()
     );
     let ws = workspace(&a, sandbox.origin(), &[("BEAD_FAILPOINTS", &faults)]);
-    let (result, met) = alongside(
-        || claim_command(&ws, &actor(&a), &key),
-        |done| {
-            let first = fetched.meet(done, || damage_tip(&ws.dir.join("sync.git"), &before_tip));
-            let second =
-                publishing.meet(done, || damage_tip(&ws.dir.join("sync.git"), &before_tip));
-            (first, second)
-        },
-    );
-    assert!(met.0.is_some() && met.1.is_some(), "both gates reached");
+    let result = damage_twice(&ws, &before_tip, [&fetched, &publishing], || {
+        claim_command(&ws, &actor(&a), &key)
+    });
     assert!(
         matches!(result, Err(Error::SyncRepoDamaged(_))),
         "{result:?}"
@@ -371,14 +299,6 @@ fn a_second_damaged_claim_leaves_no_orphan_pending_attempt() {
         glob_ending(&ws.dir.join("pending"), ".command").is_empty(),
         "no orphan receipt"
     );
-    let after_tip = git(
-        [
-            "--git-dir",
-            sandbox.origin().to_str().unwrap(),
-            "rev-parse",
-            "refs/beads/journal",
-        ],
-        None,
-    );
-    assert_eq!(after_tip.trim(), before_tip);
+    let after_tip = sandbox.journal_tip();
+    assert_eq!(after_tip, before_tip);
 }

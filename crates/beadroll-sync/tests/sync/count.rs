@@ -112,8 +112,7 @@ pub(crate) fn damage(ws: &Workspace, how: &str) {
 fn the_count_is_the_slow_count_on_every_path_and_whatever_the_memo_holds() {
     let sandbox = sandbox();
     let origin = sandbox.origin().to_path_buf();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     let key = a.bead(["create", "x"]).expect("a create")["id"]
         .as_str()
         .expect("a key")
@@ -196,8 +195,7 @@ fn the_count_is_the_slow_count_on_every_path_and_whatever_the_memo_holds() {
 fn a_vouched_segment_is_not_read_by_the_count() {
     let sandbox = sandbox();
     let origin = sandbox.origin().to_path_buf();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     let key = a.bead(["create", "x"]).expect("a create")["id"]
         .as_str()
         .expect("a key")

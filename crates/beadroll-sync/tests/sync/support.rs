@@ -1,13 +1,15 @@
 use std::ffi::OsStr;
 use std::path::PathBuf;
 
+use beadroll_core::code::Code;
 use beadroll_core::json::{Format, Object, Value, write};
 use beadroll_core::op::OpName;
 use beadroll_store::{Actor, Workspace, pending_files, read_attempt};
 use beadroll_sync::{Error, Mode, NetworkMode, Tx, coordinated_for_answer};
+use beadroll_test_support::events::titled;
 pub(crate) use beadroll_test_support::store::{actor, settings, workspace};
 pub(crate) use beadroll_test_support::{Gate, Open, RestoreMode, alongside};
-use beadroll_test_support::{Json, Sandbox, built_bead, json};
+use beadroll_test_support::{Json, Machine, Sandbox, built_bead, json};
 
 pub(crate) fn sandbox() -> Sandbox {
     Sandbox::new(built_bead())
@@ -109,11 +111,7 @@ pub(crate) fn claiming_update(
             let mut tx = tx.attempt();
             let uid = tx.state()?.resolve(key).map(|issue| issue.uid());
             let uid = uid.expect("the claimed issue");
-            let mut fields = Object::new();
-            fields.insert("title".into(), Value::from(title));
-            let mut data = Object::new();
-            data.insert("fields".into(), Value::from(fields));
-            tx.emit(OpName::Set, Some(uid), data, None)?;
+            tx.emit(OpName::Set, Some(uid), titled(title), None)?;
             if let Some(label) = label {
                 let mut data = Object::new();
                 data.insert("labels".into(), json!([label]));
@@ -156,11 +154,61 @@ pub(crate) fn write_older_receipt(ws: &Workspace, actor: &Actor) -> PathBuf {
     let pending = ws.dir.join("pending");
     std::fs::create_dir_all(&pending).unwrap();
     let older = pending.join("00000000-0000-7000-8000-000000000001.command");
-    let sig = write(
-        &json!({"actor": (actor.value.clone()), "args": {"command": "older"}, "request": null}),
-        Format::SORTED_ASCII,
-    )
-    .unwrap();
+    let sig = command_signature(actor, "older");
     std::fs::write(&older, sig.as_bytes()).unwrap();
     older
+}
+
+pub(crate) fn command_signature(actor: &Actor, command: &str) -> String {
+    signature(actor, json!({"command": command}), Json::Null)
+}
+
+pub(crate) fn shared_issue(sandbox: &Sandbox, title: &str) -> (Machine, Machine, String) {
+    let a = Machine::new(sandbox, "a");
+    let b = Machine::new(sandbox, "b");
+    let a = a.initialized("ex");
+    let key = a.create(title);
+    (a, b.synced(), key)
+}
+
+pub(crate) struct ConfirmedClaim {
+    pub(crate) a: Machine,
+    pub(crate) key: String,
+    pub(crate) actor: Actor,
+    pub(crate) ws: Workspace,
+}
+
+pub(crate) fn stopped_after_confirmation(sandbox: &Sandbox) -> ConfirmedClaim {
+    let a = Machine::new(sandbox, "a").initialized("ex");
+    let key = a.create("x");
+    let actor = actor(&a);
+    let ws = workspace(
+        &a,
+        sandbox.origin(),
+        &[("BEAD_FAILPOINTS", "ownership.after-confirm=error(IO)")],
+    );
+    let error = claim_command(&ws, &actor, &key).expect_err("stopped after confirmation");
+    assert_eq!(error.code(), Code::Io);
+    assert_eq!(ws.settings.failpoints.hits("ownership.after-confirm"), 1);
+    ConfirmedClaim { a, key, actor, ws }
+}
+
+pub(crate) fn retry_without_transaction(sandbox: &Sandbox, machine: &Machine) -> Workspace {
+    workspace(
+        machine,
+        sandbox.origin(),
+        &[("BEAD_FAILPOINTS", "ownership.before-transaction=exit(97)")],
+    )
+}
+
+pub(crate) fn assert_no_transaction(ws: &Workspace) {
+    assert_eq!(
+        ws.settings.failpoints.hits("ownership.before-transaction"),
+        0
+    );
+}
+
+pub(crate) fn lost_acknowledgement(sandbox: &Sandbox, machine: &Machine, gate: &Gate) -> Workspace {
+    let faults = format!("push.reply=fail-reply;backoff={}", gate.action());
+    workspace(machine, sandbox.origin(), &[("BEAD_FAILPOINTS", &faults)])
 }

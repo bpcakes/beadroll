@@ -1,20 +1,20 @@
 use beadroll_core::id::EventId;
 use beadroll_core::json::{Object, Value};
 use beadroll_core::op::OpName;
+use beadroll_store::Workspace;
 use beadroll_sync::{
     Error, NetworkMode, Tx, locked, publish_soon, writing, writing_spent, writing_state,
 };
-use beadroll_test_support::Machine;
-use beadroll_test_support::events::writer_id;
+use beadroll_test_support::events::{Event, ordered_id, titled, writer_id};
+use beadroll_test_support::{Machine, Sandbox, json};
 
-use crate::support::{actor, comments, sandbox, text, workspace};
+use crate::support::{actor, comments, sandbox, workspace};
 
 #[test]
 fn preparing_a_write_keeps_sequential_and_conditional_events_together() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = text(&a.bead(["create", "x"]).expect("an issue")["id"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let key = a.create("x");
     let ws = workspace(&a, sandbox.origin(), &[]);
     let actor = actor(&a);
     let (_, state) = writing_state(&ws, &actor, |tx| -> Result<(), Error> {
@@ -39,14 +39,6 @@ fn preparing_a_write_keeps_sequential_and_conditional_events_together() {
     assert!(shown["claim"].as_object().is_some());
 }
 
-fn titled(title: &str) -> Object {
-    let mut fields = Object::new();
-    fields.insert("title".into(), Value::from(title));
-    let mut data = Object::new();
-    data.insert("fields".into(), Value::from(fields));
-    data
-}
-
 fn title(tx: &mut Tx<'_>, uid: EventId) -> String {
     let st = tx.state().expect("the state");
     st.issue(uid).expect("the issue").title().to_owned()
@@ -57,7 +49,7 @@ fn a_lent_state_is_the_one_before_and_the_next_has_every_event() {
     let sandbox = sandbox();
     let (a, b) = (Machine::new(&sandbox, "a"), Machine::new(&sandbox, "b"));
     a.bead(["init", "--prefix", "ex"]);
-    let key = text(&a.bead(["create", "x"]).expect("an issue")["id"]);
+    let key = a.create("x");
     a.bead(["create", "y"]);
     for machine in [&a, &b] {
         machine.bead(["sync"]);
@@ -101,9 +93,8 @@ fn comment_on(key: &str, text: &str) -> impl FnOnce(&mut Tx<'_>) -> Result<Strin
 #[test]
 fn a_write_hands_over_its_transaction_where_it_is_asked_to() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = text(&a.bead(["create", "x"]).expect("an issue")["id"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let key = a.create("x");
     let ws = workspace(&a, sandbox.origin(), &[]);
     let actor = actor(&a);
 
@@ -136,7 +127,7 @@ fn a_written_state_survives_draining_and_publication_preserves_commitment() {
     let sandbox = sandbox();
     let (a, b) = (Machine::new(&sandbox, "a"), Machine::new(&sandbox, "b"));
     a.bead(["init", "--prefix", "ex"]);
-    let key = text(&a.bead(["create", "x"]).expect("an issue")["id"]);
+    let key = a.create("x");
     for machine in [&a, &b] {
         machine.bead(["sync"]);
         let ws = workspace(machine, sandbox.origin(), &[]);
@@ -172,10 +163,9 @@ fn a_written_state_survives_draining_and_publication_preserves_commitment() {
 #[test]
 fn a_refused_create_leaves_its_parent_out_of_the_next_events_causes() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let parent = text(&a.bead(["create", "p"]).expect("an issue")["id"]);
-    let other = text(&a.bead(["create", "q"]).expect("an issue")["id"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let parent = a.create("p");
+    let other = a.create("q");
     let ws = workspace(&a, sandbox.origin(), &[]);
     let actor = actor(&a);
     let (parent_id, comment) = writing(&ws, &actor, |tx| -> Result<(EventId, EventId), Error> {
@@ -216,9 +206,8 @@ fn a_refused_create_leaves_its_parent_out_of_the_next_events_causes() {
 #[test]
 fn a_create_whose_parent_is_no_issue_is_refused() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = text(&a.bead(["create", "x"]).expect("an issue")["id"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let key = a.create("x");
     let ws = workspace(&a, sandbox.origin(), &[]);
     let actor = actor(&a);
     let child = format!("{key}.1");
@@ -245,9 +234,8 @@ fn a_create_whose_parent_is_no_issue_is_refused() {
 #[test]
 fn a_create_under_a_parent_is_judged_for_its_structure() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = text(&a.bead(["create", "x"]).expect("an issue")["id"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let key = a.create("x");
     let ws = workspace(&a, sandbox.origin(), &[]);
     let actor = actor(&a);
     locked(&ws, || -> Result<(), Error> {
@@ -297,8 +285,7 @@ fn create_of(key: &str, parent: Option<&str>) -> Object {
 #[test]
 fn a_create_built_on_a_waiting_cause_is_no_parent_however_the_transaction_is_read() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     let ws = workspace(&a, sandbox.origin(), &[]);
     let waiting = beadroll_test_support::events::id_at(1_790_000_000_001, 1);
     let missing = beadroll_test_support::events::id_at(1_790_000_000_002, 2);
@@ -330,21 +317,26 @@ fn a_create_built_on_a_waiting_cause_is_no_parent_however_the_transaction_is_rea
     }
 }
 
-#[test]
-fn a_create_on_a_broken_chain_is_no_parent_however_the_transaction_is_read() {
-    let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+fn broken_chain(
+    sandbox: &Sandbox,
+    event: impl FnOnce(Event) -> Event,
+) -> (Machine, String, Workspace) {
+    let a = Machine::new(sandbox, "a").initialized("ex");
     a.bead(["create", "x"]);
     let replica = a.id();
     let ws = workspace(&a, sandbox.origin(), &[]);
-    let stray = beadroll_test_support::events::id_at(1_790_000_000_001, 1);
-    let event = beadroll_test_support::json!({
-        "v": 1, "id": (stray.as_str()), "replica": (replica.as_str()), "deps": [],
-        "actor": {"agent": "test", "thread": "a"},
-        "op": "comment", "issue": (stray.as_str()), "data": {"text": "stray"}
-    });
-    beadroll_store::append_events(&ws, writer_id(&replica), [&event]).expect("the stray record");
+    let stray = Event::new(&ordered_id(1), "comment")
+        .replica(&replica)
+        .actor(json!({"agent": "test", "thread": "a"}));
+    beadroll_store::append_events(&ws, writer_id(&replica), [&event(stray).json()])
+        .expect("the chain break");
+    (a, replica, ws)
+}
+
+#[test]
+fn a_create_on_a_broken_chain_is_no_parent_however_the_transaction_is_read() {
+    let sandbox = sandbox();
+    let (a, replica, ws) = broken_chain(&sandbox, |event| event.data(json!({"text": "stray"})));
     let actor = actor(&a);
     for read_between in [false, true] {
         locked(&ws, || -> Result<(), Error> {
@@ -383,18 +375,7 @@ fn a_create_on_a_broken_chain_is_no_parent_however_the_transaction_is_read() {
 #[test]
 fn a_create_after_a_placeholder_that_broke_the_chain_is_a_parent() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    a.bead(["create", "x"]);
-    let replica = a.id();
-    let ws = workspace(&a, sandbox.origin(), &[]);
-    let stray = beadroll_test_support::events::id_at(1_790_000_000_001, 1);
-    let event = beadroll_test_support::json!({
-        "v": 1, "id": (stray.as_str()), "replica": (replica.as_str()), "deps": [],
-        "actor": {"agent": "test", "thread": "a"},
-        "op": 7, "issue": (stray.as_str()), "data": {}
-    });
-    beadroll_store::append_events(&ws, writer_id(&replica), [&event]).expect("the placeholder");
+    let (a, replica, ws) = broken_chain(&sandbox, |event| event.with("op", Value::from(7)));
     let actor = actor(&a);
     for read_between in [false, true] {
         locked(&ws, || -> Result<(), Error> {

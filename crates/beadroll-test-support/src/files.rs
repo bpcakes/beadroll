@@ -6,6 +6,18 @@ use std::time::{Duration, SystemTime};
 
 pub struct RestoreMode(pub PathBuf, pub u32);
 
+impl RestoreMode {
+    pub fn set(path: &Path, mode: u32) -> Self {
+        let saved = std::fs::metadata(path)
+            .expect("the original mode")
+            .permissions()
+            .mode();
+        std::fs::set_permissions(path, Permissions::from_mode(mode))
+            .expect("set temporary permissions");
+        Self(path.to_owned(), saved)
+    }
+}
+
 impl Drop for RestoreMode {
     fn drop(&mut self) {
         let _ = std::fs::set_permissions(&self.0, Permissions::from_mode(self.1));

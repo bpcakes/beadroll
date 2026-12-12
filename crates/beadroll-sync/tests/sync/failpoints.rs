@@ -7,9 +7,7 @@ use crate::support::{sandbox, workspace};
 #[test]
 fn a_lost_reply_drops_acceptance_whatever_the_exit_status() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    a.bead(["sync"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex").synced();
     let wrapper = sandbox.root().join("git-wrapper");
     std::fs::create_dir(&wrapper).unwrap();
     let real = shell_quoted(git_on_path());

@@ -2,7 +2,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use beadroll_core::id::{EventId, ReplicaId};
 use beadroll_core::journal::{Journal, JournalOrder};
-use beadroll_core::json::Object;
+use beadroll_core::json::{Fields, Object};
 use beadroll_core::replay::replay;
 use beadroll_core::state::State;
 
@@ -24,6 +24,12 @@ macro_rules! json {
 
 pub fn writer_id(text: &str) -> ReplicaId {
     ReplicaId::parse(text).expect("canonical fixture replica")
+}
+
+pub fn titled(title: &str) -> Object {
+    Fields::new()
+        .with("fields", Fields::new().with("title", title))
+        .into_object()
 }
 
 pub fn id(n: u64) -> String {
