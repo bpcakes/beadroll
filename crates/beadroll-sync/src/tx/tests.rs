@@ -8,7 +8,7 @@ use beadroll_core::id::EventId;
 use beadroll_core::json::{Object, Value};
 use beadroll_core::op::OpName;
 use beadroll_store::{Actor, LockState, Workspace};
-use beadroll_test_support::events::{Event, id, writer_id};
+use beadroll_test_support::events::{Event, id, text_field, writer_id};
 use beadroll_test_support::{Machine, Sandbox, built_bead, json};
 
 use super::materialized::Materialized;
@@ -238,10 +238,7 @@ fn an_event_nested_past_a_hundred_levels_is_refused() {
 fn validation_mentioning_timestamp_is_not_mistaken_for_a_clock_past_2100() {
     let fixture = Fixture::new("");
     fixture.transaction(|tx, uid| {
-        let mut fields = Object::new();
-        fields.insert("timestamp".into(), Value::from("2026-01-01T00:00:00Z"));
-        let mut data = Object::new();
-        data.insert("fields".into(), Value::from(fields));
+        let data = text_field("timestamp", "2026-01-01T00:00:00Z");
         let refused = tx.emit(OpName::Set, Some(uid), data, None);
         assert_eq!(
             refused,

@@ -157,11 +157,7 @@ fn a_waiting_projection_reads_changed_records_only_during_replay() {
         }
         let projected = projection(&reader).unwrap();
         let replayed = replay(load_journal(&ws).unwrap()).unwrap();
-        assert!(
-            replayed
-                .pending()
-                .contains(&EventId::parse(&id(7)).unwrap())
-        );
+        assert!(replayed.pending().contains(&uid(7)));
         assert_eq!(projected.state().pending(), replayed.pending());
         assert_eq!(reads("journal.before-read"), 1, "{kind:?}");
         assert_eq!(
@@ -197,7 +193,7 @@ fn a_waiting_projection_only_verifies_the_file_of_its_own_tick() {
             Some("journal.before-read@always=sleep(0);journal.read-attempt@always=sleep(0)"),
         );
         let state = view(&reader).unwrap();
-        assert!(state.pending().contains(&EventId::parse(&id(6)).unwrap()));
+        assert!(state.pending().contains(&uid(6)));
         assert_eq!(
             reader.settings.failpoints.hits("journal.before-read"),
             u64::from(kind == JournalOrder::Sequenced)
@@ -269,12 +265,7 @@ fn a_waiting_projection_replays_on_an_attempt_checksum_mismatch() {
         Some("this build"),
         Some("projection.read-index@always=sleep(0);journal.read-attempt@always=sleep(0)"),
     );
-    assert!(
-        view(&reader)
-            .unwrap()
-            .pending()
-            .contains(&EventId::parse(&id(6)).unwrap())
-    );
+    assert!(view(&reader).unwrap().pending().contains(&uid(6)));
     assert_eq!(reader.settings.failpoints.hits("journal.read-attempt"), 1);
     assert_eq!(reader.settings.failpoints.hits("projection.read-index"), 0);
 }

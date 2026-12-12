@@ -5,17 +5,7 @@ use super::*;
 use crate::projection::{SLACK, outline, state, texts_path};
 
 fn described(n: u128, deps: &[u128], issue: u128, text: &str) -> Value {
-    let mut fields = Object::new();
-    fields.insert("description".into(), Value::from(text));
-    let mut data = Object::new();
-    data.insert("fields".into(), Value::from(fields));
-    event(n, deps, "set", issue, data)
-}
-
-fn comment(n: u128, deps: &[u128], issue: u128, text: &str) -> Value {
-    let mut data = Object::new();
-    data.insert("text".into(), Value::from(text));
-    event(n, deps, "comment", issue, data)
+    event(n, deps, "set", issue, text_field("description", text))
 }
 
 fn written(ws: &Workspace) {
@@ -44,10 +34,6 @@ fn listed(state: &State) -> Vec<String> {
     (state.issues_by_key().iter())
         .map(|issue| format!("{:?}", state.brief(issue)))
         .collect()
-}
-
-fn uid(n: u128) -> EventId {
-    EventId::parse(&id(n)).unwrap()
 }
 
 #[test]

@@ -21,8 +21,10 @@ impl History {
 
     fn add(&mut self, n: u64, replica: &str, op: &str, issue: Option<&str>, data: Json) -> String {
         let eid = id(n);
-        let deps: Vec<&str> = self.last.as_deref().into_iter().collect();
-        let mut event = Event::new(&eid, op).replica(replica).deps(&deps).data(data);
+        let mut event = Event::new(&eid, op)
+            .replica(replica)
+            .deps(self.last.as_slice())
+            .data(data);
         if let Some(issue) = issue {
             event = event.issue(issue);
         }

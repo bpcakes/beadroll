@@ -6,7 +6,7 @@ use beadroll_store::Workspace;
 use beadroll_sync::{
     Error, NetworkMode, Tx, locked, publish_soon, writing, writing_spent, writing_state,
 };
-use beadroll_test_support::events::{Event, ordered_id, titled, writer_id};
+use beadroll_test_support::events::{Event, creation, ordered_id, titled, writer_id};
 use beadroll_test_support::{Machine, Sandbox, json};
 
 use crate::support::{actor, comments, sandbox, workspace};
@@ -271,11 +271,7 @@ fn a_create_under_a_parent_is_judged_for_its_structure() {
 }
 
 fn create_of(key: &str, parent: Option<&str>) -> Object {
-    let mut fields = Object::new();
-    fields.insert("title".into(), Value::from(key));
-    let mut data = Object::new();
-    data.insert("key".into(), Value::from(key));
-    data.insert("fields".into(), Value::from(fields));
+    let mut data = creation(key);
     data.insert("labels".into(), Value::Array(Vec::new()));
     if let Some(parent) = parent {
         data.insert("parent".into(), Value::from(parent));

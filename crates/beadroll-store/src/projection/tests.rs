@@ -8,7 +8,9 @@ use beadroll_core::json::{Object, Value};
 use beadroll_core::projection::{ContentSum, TextsGeneration};
 use beadroll_core::replay::replay;
 use beadroll_core::state::{Issue, State};
-use beadroll_test_support::events::{Event, ordered_id as id, writer_id};
+use beadroll_test_support::events::{
+    Event, creation, ordered_id as id, text_field, titled, writer_id,
+};
 
 use super::file::{Held, Made};
 use super::{file, grown, kept, projection, projection_path, read_texts, resummed, same};
@@ -35,7 +37,6 @@ fn failing(home: &Path, build: Option<&str>, failpoints: Option<&str>) -> Worksp
 
 fn event(n: u128, deps: &[u128], op: &str, issue: u128, data: Object) -> Value {
     let deps: Vec<String> = deps.iter().map(|dep| id(*dep)).collect();
-    let deps: Vec<&str> = deps.iter().map(String::as_str).collect();
     Event::new(&id(n), op)
         .replica(HERE)
         .deps(&deps)
@@ -45,20 +46,21 @@ fn event(n: u128, deps: &[u128], op: &str, issue: u128, data: Object) -> Value {
 }
 
 fn create(n: u128, deps: &[u128], key: &str) -> Value {
-    let mut fields = Object::new();
-    fields.insert("title".into(), Value::from(key));
-    let mut data = Object::new();
-    data.insert("key".into(), Value::from(key));
-    data.insert("fields".into(), Value::from(fields));
-    event(n, deps, "create", n, data)
+    event(n, deps, "create", n, creation(key))
 }
 
 fn title(n: u128, deps: &[u128], issue: u128, title: &str) -> Value {
-    let mut fields = Object::new();
-    fields.insert("title".into(), Value::from(title));
+    event(n, deps, "set", issue, titled(title))
+}
+
+fn comment(n: u128, deps: &[u128], issue: u128, text: &str) -> Value {
     let mut data = Object::new();
-    data.insert("fields".into(), Value::from(fields));
-    event(n, deps, "set", issue, data)
+    data.insert("text".into(), Value::from(text));
+    event(n, deps, "comment", issue, data)
+}
+
+fn uid(n: u128) -> EventId {
+    EventId::parse(&id(n)).unwrap()
 }
 
 fn begun(ws: &Workspace) {
