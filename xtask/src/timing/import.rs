@@ -6,6 +6,7 @@ use beadroll_core::json::{Format, Object, Value, write};
 use beadroll_test_support::values::Draws;
 
 use super::history::{ROTATE_BYTES, prose_from};
+use super::memory::peak_bytes;
 use super::world::{World, bead, profile};
 use crate::workspace::{Failure, json_string};
 
@@ -91,10 +92,6 @@ fn counted() -> Option<PathBuf> {
         return None;
     }
     std::env::current_exe().ok()
-}
-
-fn peak_bytes(peak: Option<u64>) -> String {
-    peak.map_or_else(|| "null".to_owned(), |peak| peak.to_string())
 }
 
 pub(crate) fn measure(records: usize, label: Option<&str>) -> Result<String, Failure> {

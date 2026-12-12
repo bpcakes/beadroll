@@ -39,9 +39,13 @@ pub(crate) fn root() -> PathBuf {
     manifest.parent().unwrap_or(manifest).to_path_buf()
 }
 
+pub(crate) fn executable() -> Result<PathBuf, Failure> {
+    std::env::current_exe()
+        .map_err(|error| Failure::Failed(format!("cannot find xtask's own executable: {error}")))
+}
+
 pub(crate) fn profile_dir() -> Result<PathBuf, Failure> {
-    let exe = std::env::current_exe()
-        .map_err(|error| Failure::Failed(format!("cannot find xtask's own executable: {error}")))?;
+    let exe = executable()?;
     exe.parent()
         .map(Path::to_path_buf)
         .ok_or_else(|| Failure::Failed(format!("{} has no directory", exe.display())))
