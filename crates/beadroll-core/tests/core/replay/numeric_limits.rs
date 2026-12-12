@@ -168,6 +168,21 @@ fn exhausted_takeover_keeps_the_owner_and_does_not_silence_its_release() {
             beadroll_core::state::ClaimEnding::Release
         );
         assert_eq!(released.integrity().len(), 1);
+        assert_eq!(
+            released.integrity()[0].event,
+            EventId::parse(&id(claim + 1))
+        );
+
+        let mut reported = journal(&events);
+        reported.add_segment(b"not-json\n", "a", "reader");
+        let retried = replay(reported).unwrap();
+        assert_eq!(
+            retried.detail(retried.issue(uid).unwrap().hydrated().unwrap()),
+            released.detail(issue.hydrated().unwrap())
+        );
+        let (report, failures) = retried.integrity().split_first().unwrap();
+        assert_eq!(report.origin.as_deref(), Some("reader:1"));
+        assert_eq!(failures, released.integrity());
     }
 }
 
