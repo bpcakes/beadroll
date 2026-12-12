@@ -276,6 +276,13 @@ fn attempt_emission_is_scoped_even_after_an_error() {
                     .is_err()
             );
         }
+        let summary = tx.ownership().summary();
+        assert_eq!(summary.len(), 2);
+        for (event, record) in summary.iter().zip(&tx.emitted[1..]) {
+            assert_eq!(event.id.to_string(), record.value["id"].as_str().unwrap());
+            assert_eq!(event.issue, uid);
+            assert_eq!(event.op, OpName::Comment);
+        }
         let after = tx.emit(OpName::Comment, Some(uid), comment(), None);
         assert!(matches!(after, Err(Error::Validation(_))), "{after:?}");
         assert_eq!(
@@ -290,7 +297,7 @@ fn attempt_emission_is_scoped_even_after_an_error() {
             ]
         );
         assert_eq!(
-            tx.ownership,
+            tx.ownership().payload()?.events(),
             [tx.emitted[1].value.clone(), tx.emitted[2].value.clone()]
         );
         Ok(())

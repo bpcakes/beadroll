@@ -43,17 +43,12 @@ pub(crate) struct ClaimStep<'a> {
 }
 
 pub(crate) struct Claimed {
-    pub(crate) mode: Mode,
     pub(crate) claims: Vec<EventId>,
     pub(crate) issues: Vec<EventId>,
     pub(crate) prior_commits: Vec<(EventId, Option<String>)>,
 }
 
 impl ClaimStep<'_> {
-    pub(crate) fn run(&self, tx: &mut Tx<'_>, mode: Mode) -> Result<Mode, Failure> {
-        self.run_claiming(tx, mode).map(|claimed| claimed.mode)
-    }
-
     pub(crate) fn run_claiming(&self, tx: &mut Tx<'_>, mode: Mode) -> Result<Claimed, Failure> {
         let replica = tx.replica();
         let me = self.actor.label(replica);
@@ -112,7 +107,6 @@ impl ClaimStep<'_> {
             prior_commits.push((issue.uid(), prior_commit));
         }
         Ok(Claimed {
-            mode,
             claims,
             issues,
             prior_commits,

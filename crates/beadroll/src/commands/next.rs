@@ -5,13 +5,12 @@ use beadroll_core::id::EventId;
 use beadroll_core::json::Value;
 use beadroll_core::state::Issue;
 use beadroll_store::{view_outline, view_selecting};
-use beadroll_sync::{CoordinatedOrigin, NetworkMode, Tx, coordinated_until_answered};
+use beadroll_sync::{Coordinated, NetworkMode, Tx, coordinated_until_answered};
 
 use super::bundle::{GitContext, build_context, context_uids, issue_commit};
 use super::list::{FilterArgs, ReadyScope, ready_in, validate_ready_filters};
 use super::ownership::{ClaimStep, claim_note, command_signature, still_holds};
 use super::show::{ShownItem, lines_of_shown};
-use super::targets::unresolved_claim_next;
 use super::{
     CONTEXT_FIELDS, Context, DETAIL_FIELDS, Delivered, Failure, IssueRef, Line, Outcome,
     OwnershipArgs, ProjectTarget, Retryability, issue_line, listed, need_tracker, parse_fields,
@@ -43,87 +42,94 @@ pub(crate) struct ClaimNextArgs {
     pub(crate) bundle: ContextBundle,
 }
 
+impl ClaimNextArgs {
+    fn ready_scope(&self) -> Result<ReadyScope, Failure> {
+        let own = &self.ownership;
+        let root = match own.ids.as_slice() {
+            [] => None,
+            [root] => Some(root.as_os_str()),
+            _ => {
+                return Err(Failure::new(
+                    Code::Usage,
+                    "claim --next takes one ID at most: the issue whose subtree it takes from",
+                ));
+            }
+        };
+        if own.network == NetworkMode::Offline {
+            return Err(Failure::new(
+                Code::Validation,
+                "claim --next takes what the remote says is free, so it cannot be --offline; to claim \
+             provisionally, name the issue: bead claim ID --offline",
+            ));
+        }
+        validate_ready_filters(&self.filters)?;
+        Ok(ReadyScope::beneath(
+            own.lookup.parse_optional(root)?,
+            own.lookup.parse_optional(self.parent.as_deref())?,
+        ))
+    }
+}
+
 enum Choice {
-    Unasked,
     Nothing(String),
     Issue {
         uid: EventId,
-        key: String,
         prior_commit: Option<String>,
     },
 }
 
 pub(crate) fn claim_next(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Outcome, Failure> {
     let projected = parse_fields(&args.filters.fields, args.bundle.fields())?;
+    let scope = args.ready_scope()?;
     let own = &args.ownership;
-    let root = match own.ids.as_slice() {
-        [] => None,
-        [root] => Some(root.as_os_str()),
-        _ => {
-            return Err(Failure::new(
-                Code::Usage,
-                "claim --next takes one ID at most: the issue whose subtree it takes from",
-            ));
-        }
-    };
-    if own.network == NetworkMode::Offline {
-        return Err(Failure::new(
-            Code::Validation,
-            "claim --next takes what the remote says is free, so it cannot be --offline; to claim \
-             provisionally, name the issue: bead claim ID --offline",
-        ));
-    }
-    validate_ready_filters(&args.filters)?;
-    let scope = ReadyScope::beneath(
-        own.lookup.parse_optional(root)?,
-        own.lookup.parse_optional(args.parent.as_deref())?,
-    );
     let signature = command_signature(ctx.actor, &own.asked, None);
-    let mut choice = Choice::Unasked;
+    let mut previous = None;
     let mut lost = Vec::new();
     let done = coordinated_until_answered(
         ctx.ws,
         ctx.actor,
         own.remote.as_deref(),
         &signature,
-        |tx, mode| match choose(ctx, tx, &scope, &args.filters, &mut choice, &mut lost)? {
-            Some(uid) => {
-                let target = [IssueRef::Uid(uid)];
+        |tx, mode| {
+            let choice = choose(ctx, tx, &scope, &args.filters, &mut previous, &mut lost)?;
+            if let Choice::Issue { uid, .. } = choice {
                 let step = ClaimStep {
                     actor: ctx.actor,
-                    targets: &target,
+                    targets: &[IssueRef::Uid(uid)],
                     takeover: None,
                 };
-                step.run(tx, mode)
+                step.run_claiming(tx, mode)?;
             }
-            None => Ok(mode),
+            Ok::<_, Failure>(choice)
         },
     )?;
-    if done.origin == CoordinatedOrigin::Built
-        && let Choice::Nothing(nothing) = choice
-    {
-        let st = view_outline(ctx.ws)?;
-        let listed = listed(&st, &[], &nothing);
-        return Ok(Outcome::new(listed.issues, listed.lines).answered_from(st));
-    }
-    let (chosen, prior_commit) = match choice {
-        Choice::Issue {
-            uid, prior_commit, ..
-        } => (Some(uid), Some(prior_commit)),
-        Choice::Nothing(_) | Choice::Unasked => (None, None),
-    };
-    let uid = match done.origin {
-        CoordinatedOrigin::Recognized => recognized_claim_next(done.accepted_events())?,
-        CoordinatedOrigin::Built if !done.accepted_events().is_empty() => {
-            recognized_claim_next(done.accepted_events())?
+    let note = claim_note(done.mode());
+    let (uid, prior_commit) = match &done {
+        Coordinated::Built {
+            answer: Choice::Nothing(nothing),
+            ..
+        } => {
+            let st = view_outline(ctx.ws)?;
+            let listed = listed(&st, &[], nothing);
+            return Ok(Outcome::new(listed.issues, listed.lines).answered_from(st));
         }
-        CoordinatedOrigin::Built => chosen.ok_or_else(unresolved_claim_next)?,
-    };
-    let git_context = match (done.origin, &prior_commit) {
-        (CoordinatedOrigin::Built, Some(commit)) if chosen == Some(uid) => {
-            GitContext::Commit(commit.as_deref())
+        Coordinated::Built {
+            answer: Choice::Issue { uid, prior_commit },
+            ..
+        } => (*uid, Some(prior_commit)),
+        Coordinated::Confirmed { answer, accepted } => {
+            let claimed = recognized_claim_next(accepted.events())?;
+            let prior = match answer {
+                Choice::Issue { uid, prior_commit } if *uid == claimed => Some(prior_commit),
+                _ => None,
+            };
+            (claimed, prior)
         }
-        _ => GitContext::FromIssue,
+        Coordinated::Recognized(accepted) => (recognized_claim_next(accepted.events())?, None),
+    };
+    let git_context = match prior_commit {
+        Some(commit) => GitContext::Commit(commit.as_deref()),
+        None => GitContext::FromIssue,
     };
     let (st, ()) = view_selecting(ctx.ws, |outline| {
         let needed = if args.bundle == ContextBundle::WithContext {
@@ -140,14 +146,15 @@ pub(crate) fn claim_next(ctx: &Context<'_>, args: &ClaimNextArgs) -> Result<Outc
         )
     })?;
     if let Err(gone) = still_holds(ctx, issue) {
-        if let Some(accepted) = done.accepted {
+        if let Some(accepted) = done.into_accepted() {
             accepted.retire()?;
         }
         return Err(gone);
     }
-    let note = claim_note(done.mode);
     let (value, lines) = render_claimed(ctx, &st, issue, note, args.bundle, git_context)?;
-    let retire = (done.accepted).map(|accepted| Delivered::new(move || Ok(accepted.retire()?)));
+    let retire = done
+        .into_accepted()
+        .map(|accepted| Delivered::new(move || Ok(accepted.retire()?)));
     let outcome = Outcome::new(value, lines)
         .projected(projected, ProjectTarget::Root)
         .answered_from(st);
@@ -187,16 +194,16 @@ fn choose(
     tx: &mut Tx<'_>,
     scope: &ReadyScope,
     filters: &FilterArgs,
-    choice: &mut Choice,
+    previous: &mut Option<(EventId, String)>,
     lost: &mut Vec<String>,
-) -> Result<Option<EventId>, Failure> {
+) -> Result<Choice, Failure> {
     let me = ctx.actor.label(tx.replica());
     let st = tx.state()?;
     need_tracker(st)?;
-    if let Choice::Issue { uid, key, .. } = &*choice
-        && (st.issue(*uid).and_then(Issue::claim)).is_some_and(|held| !me.is(&held.owner))
+    if let Some((uid, key)) = previous.take()
+        && (st.issue(uid).and_then(Issue::claim)).is_some_and(|held| !me.is(&held.owner))
     {
-        lost.push(key.clone());
+        lost.push(key);
     }
     if lost.len() >= NEXT_ATTEMPTS {
         return Err(Failure::new(
@@ -214,17 +221,13 @@ fn choose(
     match ready.items.first() {
         Some(issue) => {
             let uid = issue.uid();
-            *choice = Choice::Issue {
+            *previous = Some((uid, issue.key().to_owned()));
+            Ok(Choice::Issue {
                 uid,
-                key: issue.key().to_owned(),
                 prior_commit: issue_commit(issue),
-            };
-            Ok(Some(uid))
+            })
         }
-        None => {
-            *choice = Choice::Nothing(ready.otherwise.line(ctx.output)?);
-            Ok(None)
-        }
+        None => Ok(Choice::Nothing(ready.otherwise.line(ctx.output)?)),
     }
 }
 

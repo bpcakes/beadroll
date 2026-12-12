@@ -103,8 +103,8 @@ pub(crate) use stats::{StatsArgs, stats};
 pub(crate) use statuses::StatusOf;
 pub(crate) use sync::{Expected, sync, sync_for_read};
 pub(crate) use targets::{
-    AnswerPolicy, IssueRef, Lookup, coordinated_targets, coordinated_view, parse_uid_arg,
-    parse_uid_os, recognized_claim_next,
+    AnswerPolicy, AnswerTargets, IssueRef, Lookup, parse_uid_arg, parse_uid_os,
+    recognized_claim_next,
 };
 pub(crate) use transition::{Transition, TransitionArgs, transition};
 pub(crate) use tree::{TreeArgs, TreeScope, tree};

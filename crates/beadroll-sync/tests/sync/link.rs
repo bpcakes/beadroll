@@ -138,7 +138,7 @@ fn check_helper_lifetimes(
     locked(ws, || -> Result<(), Error> {
         link.merge(tip.as_deref())?;
         assert_eq!(
-            link.publish(tip.as_deref(), "sync", &[], PublishMode::Fence)?,
+            link.publish(tip.as_deref(), "sync", None, PublishMode::Fence)?,
             PushOutcome::Ok
         );
         Ok(())
@@ -151,7 +151,7 @@ fn check_helper_lifetimes(
     let tip = link.fetch().unwrap();
     assert_eq!(tip, published);
     let outcome = locked(ws, || {
-        link.publish(tip.as_deref(), "sync", &[], PublishMode::Fence)
+        link.publish(tip.as_deref(), "sync", None, PublishMode::Fence)
     })
     .unwrap();
     assert_eq!(outcome, PushOutcome::Ok);
@@ -240,15 +240,7 @@ fn publish_rejects_pending_attempts_with_non_canonical_or_escaping_replica_paths
     a.bead(["init", "--prefix", "ex"]);
     let key = text(&a.bead(["create", "existing"]).unwrap()["id"]);
     a.bead(["claim", &key]);
-    let tip_before = git(
-        [
-            "--git-dir",
-            sandbox.origin().to_str().unwrap(),
-            "rev-parse",
-            "refs/beads/journal",
-        ],
-        None,
-    );
+    let tip_before = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
     let ws = workspace(&a, sandbox.origin(), &[]);
     let own = replica_id(&ws.settings).unwrap().unwrap();
     let own_dir = ws.events_dir.join(own.as_str());
@@ -261,6 +253,19 @@ fn publish_rejects_pending_attempts_with_non_canonical_or_escaping_replica_paths
         .unwrap()
         .to_owned();
     let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
+    let mut publish = |events: &[beadroll_core::json::Value]| {
+        locked(&ws, || {
+            let tip = link.fetch()?;
+            link.merge(tip.as_deref())?;
+            let payload = beadroll_store::AttemptPayload::parse(events)?;
+            link.publish(
+                tip.as_deref(),
+                "claim",
+                Some(payload),
+                PublishMode::IfChanged,
+            )
+        })
+    };
     let escaped = sandbox.root().join("escaped");
     for bad_replica in [
         "legacy-box",
@@ -273,12 +278,7 @@ fn publish_rejects_pending_attempts_with_non_canonical_or_escaping_replica_paths
             .replica(bad_replica)
             .data(json!({"mode": "online", "generation": 99}))
             .json()];
-        let err = locked(&ws, || {
-            let tip = link.fetch()?;
-            link.merge(tip.as_deref())?;
-            link.publish(tip.as_deref(), "claim", &forged, PublishMode::IfChanged)
-        })
-        .unwrap_err();
+        let err = publish(&forged).unwrap_err();
         assert_eq!(err.code().as_str(), "IDENTITY", "{bad_replica}: {err}");
     }
     let abs_id = own_dir.join("claims").join(&existing_id);
@@ -312,23 +312,10 @@ fn publish_rejects_pending_attempts_with_non_canonical_or_escaping_replica_paths
                 .json(),
         ],
     ] {
-        let err = locked(&ws, || {
-            let tip = link.fetch()?;
-            link.merge(tip.as_deref())?;
-            link.publish(tip.as_deref(), "claim", &forged, PublishMode::IfChanged)
-        })
-        .unwrap_err();
+        let err = publish(&forged).unwrap_err();
         assert_eq!(err.code().as_str(), "VALIDATION", "{err}");
     }
-    let tip_after = git(
-        [
-            "--git-dir",
-            sandbox.origin().to_str().unwrap(),
-            "rev-parse",
-            "refs/beads/journal",
-        ],
-        None,
-    );
+    let tip_after = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
     assert_eq!(tip_after, tip_before);
     assert_eq!(std::fs::read(&existing_claim).unwrap(), existing_bytes);
 }

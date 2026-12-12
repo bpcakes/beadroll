@@ -48,7 +48,7 @@ fn a_lost_reply_drops_acceptance_whatever_the_exit_status() {
             let mut link = Link::new(&ws, &Endpoint::at(origin).unwrap())?;
             let fetched = link.fetch()?;
             link.merge(fetched.as_deref())?;
-            link.publish(fetched.as_deref(), "fence", &[], PublishMode::Fence)
+            link.publish(fetched.as_deref(), "fence", None, PublishMode::Fence)
         })
         .unwrap();
         assert_eq!(outcome, answer, "{failpoints:?}");

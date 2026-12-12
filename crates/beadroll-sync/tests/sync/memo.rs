@@ -35,7 +35,7 @@ fn round(ws: &Workspace, origin: &Path) -> Round {
     let tip = link.fetch().expect("a fetch");
     let outcome = locked(ws, || -> Result<PushOutcome, Error> {
         link.merge(tip.as_deref())?;
-        link.publish(tip.as_deref(), "sync", &[], PublishMode::IfChanged)
+        link.publish(tip.as_deref(), "sync", None, PublishMode::IfChanged)
     })
     .expect("a round");
     assert_eq!(outcome, PushOutcome::Ok);

@@ -1,53 +1,40 @@
 use std::path::PathBuf;
 
-use beadroll_core::json::Value;
 use beadroll_core::projection::Projection;
 use beadroll_git::PushOutcome;
 use beadroll_store::{
-    AttemptTarget, Fired, PublicationState, Unflushed, Workspace, drop_unlanded, pending_dir,
-    private_dirs, remove, validated_attempt_path, write_atomic_unflushed,
+    AttemptPayload, Fired, PublicationState, Unflushed, Workspace, drop_unlanded, pending_dir,
+    private_dirs, remove, write_atomic_unflushed,
 };
 
 use super::Mode;
 use crate::error::Error;
 use crate::link::{Link, PublishFailure, PublishMode};
 use crate::receipts::{
-    Accepted, AttemptEvent, Receipts, RetireAfterSuccess, read_validated_attempt, summarize_events,
+    Accepted, AttemptEvent, Receipts, RetireAfterSuccess, read_validated_attempt,
 };
-use crate::tx::{Deferred, confirm_ownership};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CoordinatedOrigin {
-    Built,
-    Recognized,
-}
+use crate::tx::{Deferred, OwnershipAttempt, confirm_ownership};
 
 #[derive(Debug)]
-pub struct Coordinated {
-    pub mode: Mode,
-    pub origin: CoordinatedOrigin,
-    pub accepted: Option<Accepted>,
+pub enum Coordinated<T> {
+    Built { mode: Mode, answer: T },
+    Confirmed { answer: T, accepted: Accepted },
+    Recognized(Accepted),
 }
 
-impl Coordinated {
-    pub(super) fn unpushed(mode: Mode) -> Coordinated {
-        Coordinated {
-            mode,
-            origin: CoordinatedOrigin::Built,
-            accepted: None,
+impl<T> Coordinated<T> {
+    pub fn mode(&self) -> Mode {
+        match self {
+            Self::Built { mode, .. } => *mode,
+            Self::Confirmed { .. } | Self::Recognized(_) => Mode::Online,
         }
     }
 
-    pub(super) fn recognized(accepted: Accepted) -> Coordinated {
-        Coordinated {
-            mode: Mode::Online,
-            origin: CoordinatedOrigin::Recognized,
-            accepted: Some(accepted),
+    pub fn into_accepted(self) -> Option<Accepted> {
+        match self {
+            Self::Built { .. } => None,
+            Self::Confirmed { accepted, .. } | Self::Recognized(accepted) => Some(accepted),
         }
-    }
-
-    pub fn accepted_events(&self) -> &[AttemptEvent] {
-        self.accepted.as_ref().map_or(&[], Accepted::events)
     }
 }
 
@@ -58,161 +45,114 @@ pub(super) struct AttemptFiles {
 }
 
 impl AttemptFiles {
+    pub(super) fn confirmed(&self) -> bool {
+        self.confirmed.exists()
+    }
+
     fn drop_pending(&self) -> Result<(), Error> {
         drop_unlanded(&self.pending)?;
         Ok(())
     }
 
-    fn retire_confirmed(
+    fn retire<T>(
         self,
-        events: Vec<AttemptEvent>,
+        answer: T,
         stale: RetireAfterSuccess,
-        receipts: Receipts,
-        answer: Mode,
-    ) -> Result<Coordinated, Error> {
+        events: Option<Vec<AttemptEvent>>,
+    ) -> Result<Coordinated<T>, Error> {
         remove(&self.pending)?;
         stale.retire()?;
-        let accepted = match receipts {
-            Receipts::KeepRecognized => {
+        match events {
+            Some(events) => Ok(Coordinated::Confirmed {
+                answer,
+                accepted: Accepted::new(events, self.receipt),
+            }),
+            None => {
                 remove(&self.receipt)?;
-                None
+                Ok(Coordinated::Built {
+                    mode: Mode::Online,
+                    answer,
+                })
             }
-            Receipts::UntilAnswered => Some(Accepted::new(events, self.receipt)),
-        };
-        Ok(Coordinated {
-            mode: answer,
-            origin: CoordinatedOrigin::Built,
-            accepted,
-        })
-    }
-}
-
-pub(super) struct UncertainAttempt {
-    files: AttemptFiles,
-    answer: Mode,
-}
-
-pub(super) enum Recovery {
-    Ready,
-    Awaiting {
-        attempt: UncertainAttempt,
-        retire: RetireAfterSuccess,
-    },
-}
-
-pub(super) enum RecoveryCheck {
-    Confirmed(RecoveredAttempt),
-    Unconfirmed(Recovery),
-}
-
-pub(super) struct RecoveredAttempt {
-    attempt: UncertainAttempt,
-    retire: RetireAfterSuccess,
-}
-
-pub(super) struct ValidatedRecovery {
-    files: AttemptFiles,
-    events: Vec<AttemptEvent>,
-    retire: RetireAfterSuccess,
-    answer: Mode,
-}
-
-impl RecoveredAttempt {
-    pub(super) fn retire_without_events(self) -> Result<Coordinated, Error> {
-        let UncertainAttempt { files, answer } = self.attempt;
-        files.retire_confirmed(Vec::new(), self.retire, Receipts::KeepRecognized, answer)
-    }
-
-    pub(super) fn validate(self) -> Result<ValidatedRecovery, Error> {
-        let UncertainAttempt { files, answer } = self.attempt;
-        let events = read_validated_attempt(&files.confirmed)?;
-        Ok(ValidatedRecovery {
-            files,
-            events,
-            retire: self.retire,
-            answer,
-        })
-    }
-}
-
-impl ValidatedRecovery {
-    pub(super) fn retire(self, receipts: Receipts) -> Result<Coordinated, Error> {
-        self.files
-            .retire_confirmed(self.events, self.retire, receipts, self.answer)
-    }
-}
-
-impl Recovery {
-    pub(super) fn check(self) -> RecoveryCheck {
-        match self {
-            Self::Awaiting { attempt, retire } if attempt.files.confirmed.exists() => {
-                RecoveryCheck::Confirmed(RecoveredAttempt { attempt, retire })
-            }
-            other => RecoveryCheck::Unconfirmed(other),
         }
     }
 }
 
-pub(super) enum AttemptOutcome<'a> {
-    Confirmed(ConfirmedAttempt<'a>),
+pub(super) struct Recovery<T> {
+    pub(super) files: AttemptFiles,
+    pub(super) answer: T,
+    pub(super) stale: RetireAfterSuccess,
+}
+
+impl<T> Recovery<T> {
+    pub(super) fn validate(&self) -> Result<Vec<AttemptEvent>, Error> {
+        read_validated_attempt(&self.files.confirmed)
+    }
+
+    pub(super) fn retire(self, events: Option<Vec<AttemptEvent>>) -> Result<Coordinated<T>, Error> {
+        self.files.retire(self.answer, self.stale, events)
+    }
+}
+
+pub(super) enum AttemptOutcome {
+    Confirmed(AttemptFiles),
     Rejected,
     Refused,
-    Uncertain(UncertainAttempt),
+    Uncertain(AttemptFiles),
 }
 
-pub(super) struct ConfirmedAttempt<'a> {
-    files: AttemptFiles,
-    events: &'a [Value],
-    answer: Mode,
-}
-
-impl ConfirmedAttempt<'_> {
-    pub(super) fn finish(
+impl AttemptFiles {
+    pub(super) fn finish<T>(
         self,
+        answer: T,
+        attempt: &OwnershipAttempt,
         stale: RetireAfterSuccess,
         receipts: Receipts,
-    ) -> Result<Coordinated, Error> {
+    ) -> Result<Coordinated<T>, Error> {
         let events = match receipts {
-            Receipts::KeepRecognized => Vec::new(),
+            Receipts::KeepRecognized => None,
             Receipts::UntilAnswered => {
-                summarize_events(self.events, &self.files.confirmed.display().to_string())?
+                if attempt.summary().is_empty() {
+                    return Err(Error::InvalidAcceptedAttempt(format!(
+                        "the accepted attempt names no issue ({})",
+                        self.confirmed.display()
+                    )));
+                }
+                Some(attempt.summary().to_vec())
             }
         };
-        self.files
-            .retire_confirmed(events, stale, receipts, self.answer)
+        self.retire(answer, stale, events)
     }
 }
 
 pub(super) struct PendingAttempt<'a> {
-    events: &'a [Value],
+    payload: AttemptPayload<'a>,
     files: AttemptFiles,
-    answer: Mode,
 }
 
 impl<'a> PendingAttempt<'a> {
     pub(super) fn prepare(
         ws: &Workspace,
-        events: &'a [Value],
+        attempt: &'a OwnershipAttempt,
         signature: &str,
-        answer: Mode,
     ) -> Result<Self, Error> {
-        let (pending, receipt) = AttemptTarget::pending(ws, events)?;
-        let confirmed = validated_attempt_path(ws, events)?.check(ws)?.into_path();
+        let payload = attempt.payload()?;
+        let (pending, receipt) = payload.pending(ws);
+        let confirmed = payload.confirmed(ws).check(ws)?.into_path();
         let pending = pending.check(ws)?;
         let failpoints = &ws.settings.failpoints;
         private_dirs(&pending_dir(ws), failpoints)?;
         let mut unflushed = Unflushed::new();
         write_atomic_unflushed(&receipt, signature.as_bytes(), &mut unflushed, failpoints)?;
-        pending.write_unflushed(ws, events, &mut unflushed)?;
+        pending.write_unflushed(ws, payload.events(), &mut unflushed)?;
         unflushed.flush(failpoints)?;
         Ok(Self {
-            events,
+            payload,
             files: AttemptFiles {
                 confirmed,
                 pending: pending.into_path(),
                 receipt,
             },
-            answer,
         })
     }
 
@@ -223,14 +163,14 @@ impl<'a> PendingAttempt<'a> {
         tip: Option<&str>,
         projection: Option<&Projection>,
         deferred: &Deferred,
-    ) -> Result<AttemptOutcome<'a>, Error> {
+    ) -> Result<AttemptOutcome, Error> {
         let failpoints = &ws.settings.failpoints;
         failpoints.hit("ownership.before-publish");
         failpoints.hit("claim.before-push");
         let outcome = match link.publish_with_projection(
             tip,
             "claim",
-            self.events,
+            Some(self.payload),
             PublishMode::IfChanged,
             projection,
             Some(deferred),
@@ -249,17 +189,13 @@ impl<'a> PendingAttempt<'a> {
             PushOutcome::Ok => {
                 ws.set_wrote(PublicationState::Published);
                 failpoints.hit("ownership.after-publish-ok");
-                if let Err(error) = confirm_ownership(ws, self.events) {
+                if let Err(error) = confirm_ownership(ws, self.payload) {
                     return Err(accepted_unrecorded(error));
                 }
                 if let Some(Fired::Error(code)) = failpoints.hit("ownership.after-confirm") {
                     return Err(Error::injected(code, "ownership.after-confirm"));
                 }
-                Ok(AttemptOutcome::Confirmed(ConfirmedAttempt {
-                    files: self.files,
-                    events: self.events,
-                    answer: self.answer,
-                }))
+                Ok(AttemptOutcome::Confirmed(self.files))
             }
             PushOutcome::Refused | PushOutcome::Rejected => {
                 self.files.drop_pending()?;
@@ -269,10 +205,7 @@ impl<'a> PendingAttempt<'a> {
                     AttemptOutcome::Rejected
                 })
             }
-            PushOutcome::Uncertain => Ok(AttemptOutcome::Uncertain(UncertainAttempt {
-                files: self.files,
-                answer: self.answer,
-            })),
+            PushOutcome::Uncertain => Ok(AttemptOutcome::Uncertain(self.files)),
         }
     }
 }
@@ -304,9 +237,12 @@ mod tests {
     use std::path::Path;
 
     use beadroll_core::code::Code;
+    use beadroll_core::json::Fields;
+    use beadroll_core::op::OpName;
     use beadroll_git::IoError;
+    use beadroll_store::Actor;
     use beadroll_store::sweep_pending;
-    use beadroll_test_support::events::{Event, id};
+    use beadroll_test_support::json;
     use beadroll_test_support::{Sandbox, built_bead};
 
     use super::*;
@@ -350,15 +286,24 @@ mod tests {
     fn a_refused_attempt_whose_receipt_cannot_be_removed_is_left_for_the_next_sweep() {
         let sandbox = Sandbox::new(built_bead());
         let ws = store(&sandbox, "refused");
-        let events = [Event::new(&id(1), "claim").replica("0000aa01").json()];
-        let attempt = PendingAttempt::prepare(&ws, &events, "{}", Mode::Online).unwrap();
+        let actor = Actor::writable(json!({"agent": "codex"}));
+        let mut tx = crate::Tx::new(&ws, &actor).unwrap();
+        let data = Fields::new()
+            .with("mode", "online")
+            .with("generation", 1)
+            .into_object();
+        tx.emit(OpName::Claim, None, data, None).unwrap();
+        let attempt = PendingAttempt::prepare(&ws, tx.ownership(), "{}").unwrap();
         let receipt = &attempt.files.receipt;
         std::fs::remove_file(receipt).unwrap();
         std::fs::create_dir(receipt).unwrap();
 
         assert_eq!(attempt.files.drop_pending().unwrap_err().code(), Code::Io);
         let lock = ws.lock().unwrap();
-        assert_eq!(sweep_pending(&lock).unwrap(), std::slice::from_ref(&events));
+        assert_eq!(
+            sweep_pending(&lock).unwrap(),
+            [tx.ownership().payload().unwrap().events()]
+        );
 
         std::fs::remove_dir(receipt).unwrap();
         attempt.files.drop_pending().unwrap();

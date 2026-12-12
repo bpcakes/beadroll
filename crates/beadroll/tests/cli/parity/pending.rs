@@ -113,12 +113,16 @@ fn leave_pending(ws: &Workspace, actor: &Value, issue: &str, publish: PendingSet
             FileMode::Private,
             &ws.settings.failpoints,
         )?;
-        write_attempt_file(ws, &folder.join(format!("{first}.json")), tx.ownership())?;
+        write_attempt_file(
+            ws,
+            &folder.join(format!("{first}.json")),
+            tx.ownership().payload()?.events(),
+        )?;
         if publish == PendingSetup::Published {
             let outcome = link.publish(
                 tip.as_deref(),
                 "claim",
-                tx.ownership(),
+                Some(tx.ownership().payload()?),
                 PublishMode::IfChanged,
             )?;
             assert_eq!(outcome, PushOutcome::Ok);

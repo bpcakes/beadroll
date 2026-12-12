@@ -42,7 +42,7 @@ impl Fixture {
                     body(tx, mode)
                 },
             )
-            .map(|done| done.mode),
+            .map(|done| done.mode()),
         }
     }
 }

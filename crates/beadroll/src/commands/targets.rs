@@ -9,7 +9,7 @@ use beadroll_core::replay::replay;
 use beadroll_core::state::{Issue, State};
 use beadroll_core::text::{repr_bytes, repr_str};
 use beadroll_store::{ViewError, Workspace, load_journal, view_selecting};
-use beadroll_sync::{AttemptEvent, Coordinated, CoordinatedOrigin};
+use beadroll_sync::AttemptEvent;
 
 use super::{Failure, UnresolvedKind, issue_not_found, resolve_arg};
 
@@ -236,48 +236,44 @@ pub(crate) fn recognized_claim_next(events: &[AttemptEvent]) -> Result<EventId, 
     }
 }
 
-pub(crate) fn coordinated_view(
-    ws: &Workspace,
-    origin: CoordinatedOrigin,
-    built: &[EventId],
-    events: &[AttemptEvent],
-    targets: &[IssueRef],
-    policy: AnswerPolicy<'_>,
-    mut extra_uids: impl FnMut(&State, &[EventId]) -> Vec<EventId>,
-) -> Result<(Vec<IssueRef>, State), Failure> {
-    let (st, after) = view_selecting(ws, |outline| {
-        let uids = match origin {
-            CoordinatedOrigin::Built => built.to_vec(),
-            CoordinatedOrigin::Recognized => {
-                recognized_targets(outline, events, targets, policy, |event| {
-                    state_before_attempt(ws, event)
-                })?
-            }
-        };
-        let mut hydrate = uids.clone();
-        hydrate.extend(extra_uids(outline, &uids));
-        Ok::<_, Failure>((IssueRef::from_uids(&uids), hydrate))
-    })?;
-    Ok((after, st))
+pub(crate) enum AnswerTargets<'a> {
+    Built(&'a [EventId]),
+    Recognized(&'a [AttemptEvent]),
 }
 
-pub(crate) fn coordinated_targets(
-    ws: &Workspace,
-    st: &State,
-    done: &Coordinated,
-    built: &[EventId],
-    targets: &[IssueRef],
-    policy: AnswerPolicy<'_>,
-) -> Result<Vec<IssueRef>, Failure> {
-    let uids = match done.origin {
-        CoordinatedOrigin::Built => built.to_vec(),
-        CoordinatedOrigin::Recognized => {
-            recognized_targets(st, done.accepted_events(), targets, policy, |event| {
+impl AnswerTargets<'_> {
+    pub(crate) fn resolve(
+        &self,
+        ws: &Workspace,
+        st: &State,
+        targets: &[IssueRef],
+        policy: AnswerPolicy<'_>,
+    ) -> Result<Vec<EventId>, Failure> {
+        match self {
+            Self::Built(uids) => Ok(uids.to_vec()),
+            Self::Recognized(events) => recognized_targets(st, events, targets, policy, |event| {
                 state_before_attempt(ws, event)
-            })?
+            }),
         }
-    };
-    Ok(IssueRef::from_uids(&uids))
+    }
+
+    pub(crate) fn view(
+        self,
+        ws: &Workspace,
+        targets: &[IssueRef],
+        policy: AnswerPolicy<'_>,
+        mut extra_uids: impl FnMut(&State, &[EventId]) -> Vec<EventId>,
+    ) -> Result<(Vec<IssueRef>, State), Failure> {
+        let (st, after) = view_selecting(ws, |outline| {
+            let uids = self.resolve(ws, outline, targets, policy)?;
+            let after = IssueRef::from_uids(&uids);
+            let extra = extra_uids(outline, &uids);
+            let mut hydrate = uids;
+            hydrate.extend(extra);
+            Ok::<_, Failure>((after, hydrate))
+        })?;
+        Ok((after, st))
+    }
 }
 
 fn check_pinned(

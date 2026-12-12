@@ -6,7 +6,7 @@ use std::ffi::OsStr;
 use beadroll_core::event::FORMAT;
 use beadroll_core::id::ReplicaId;
 use beadroll_core::journal::JournalOrder;
-use beadroll_core::json::{self, Fields, Format, Value};
+use beadroll_core::json::{self, Fields, Format};
 use beadroll_core::projection::Projection;
 use beadroll_core::published::JournalPath;
 use beadroll_git::{
@@ -14,7 +14,7 @@ use beadroll_git::{
     push_outcome,
 };
 use beadroll_store::{
-    AttemptTarget, Fired, encode_events, hex_token, layout, relative, repair_tail, segment_files,
+    AttemptPayload, Fired, encode_events, hex_token, layout, relative, repair_tail, segment_files,
 };
 
 #[cfg(test)]
@@ -56,27 +56,35 @@ type BlobEntries<'a> = Vec<(&'a str, &'a str)>;
 
 type Folders<'a> = BTreeMap<ReplicaId, BTreeMap<JournalOrder, BlobEntries<'a>>>;
 
-pub(super) struct PreparedPending {
-    pub(super) place: String,
-    pub(super) replica: ReplicaId,
-    pub(super) bytes: Vec<u8>,
+struct PreparedPending<'a> {
+    place: String,
+    payload: AttemptPayload<'a>,
+    bytes: Vec<u8>,
+}
+
+impl<'a> PreparedPending<'a> {
+    fn new(ws: &beadroll_store::Workspace, payload: AttemptPayload<'a>) -> Result<Self, Error> {
+        Ok(Self {
+            place: relative(ws, payload.confirmed(ws).path()),
+            bytes: encode_events(payload.events())?,
+            payload,
+        })
+    }
 }
 
 struct PreparedBlobs {
     blobs: BTreeMap<String, String>,
     remembered: bool,
-    prepared_pending: Option<PreparedPending>,
 }
 
 struct BuiltTree {
     tree: String,
     manifest: String,
     blobs: BTreeMap<String, String>,
-    prepared_pending: Option<PreparedPending>,
 }
 
 impl Link<'_> {
-    fn tree(&mut self, pending: &[Value]) -> Result<BuiltTree, Error> {
+    fn tree(&mut self, pending: Option<&PreparedPending<'_>>) -> Result<BuiltTree, Error> {
         let mut trees = self.helpers.trees(&self.env);
         for path in segment_files(self.ws)? {
             if JournalPath::is_canonical_segment(&relative(self.ws, &path)) {
@@ -86,7 +94,6 @@ impl Link<'_> {
         let PreparedBlobs {
             mut blobs,
             remembered,
-            mut prepared_pending,
         } = self.blobs(pending)?;
         let reused = self.reused_trees.len();
         let events = match self.events_tree(&mut trees, &blobs) {
@@ -96,9 +103,7 @@ impl Link<'_> {
             {
                 self.forget_blobs();
                 self.known.forget_trees();
-                let refreshed = self.blobs(pending)?;
-                blobs = refreshed.blobs;
-                prepared_pending = refreshed.prepared_pending;
+                blobs = self.blobs(pending)?.blobs;
                 trees.retry(&self.env);
                 self.events_tree(&mut trees, &blobs)?
             }
@@ -118,38 +123,25 @@ impl Link<'_> {
             tree,
             manifest: manifest_sha,
             blobs,
-            prepared_pending,
         })
     }
 
-    fn blobs(&mut self, pending: &[Value]) -> Result<PreparedBlobs, Error> {
+    fn blobs(&mut self, pending: Option<&PreparedPending<'_>>) -> Result<PreparedBlobs, Error> {
         let hashed = self.hashed.len();
         let mut blobs = self.local_blobs(BlobUse::Publication)?;
         self.save_memo();
         let remembered = self.hashed.len() - hashed < blobs.len();
-        let mut prepared_pending = None;
-        if !pending.is_empty() {
-            let (target, replica) = AttemptTarget::confirmed(self.ws, pending)?;
-            let place = relative(self.ws, target.path());
-            let bytes = encode_events(pending)?;
-            let blob = self.blob_of(bytes.clone())?;
-            if blobs.get(&place).is_some_and(|existing| existing != &blob) {
+        if let Some(pending) = pending {
+            let place = &pending.place;
+            let blob = self.blob_of(pending.bytes.clone())?;
+            if blobs.get(place).is_some_and(|existing| existing != &blob) {
                 return Err(Error::Validation(format!(
                     "{place} already exists as an accepted attempt with different contents"
                 )));
             }
             blobs.insert(place.clone(), blob);
-            prepared_pending = Some(PreparedPending {
-                place,
-                replica,
-                bytes,
-            });
         }
-        Ok(PreparedBlobs {
-            blobs,
-            remembered,
-            prepared_pending,
-        })
+        Ok(PreparedBlobs { blobs, remembered })
     }
 
     fn events_tree(
@@ -203,7 +195,7 @@ impl Link<'_> {
         &mut self,
         tip: Option<&str>,
         note: &str,
-        pending: &[Value],
+        pending: Option<AttemptPayload<'_>>,
         fence: PublishMode,
     ) -> Result<PushOutcome, Error> {
         self.publish_with_projection(tip, note, pending, fence, None, None)
@@ -214,7 +206,7 @@ impl Link<'_> {
         &mut self,
         tip: Option<&str>,
         note: &str,
-        pending: &[Value],
+        pending: Option<AttemptPayload<'_>>,
         fence: PublishMode,
         projection: Option<&Projection>,
         deferred: Option<&Deferred>,
@@ -230,12 +222,14 @@ impl Link<'_> {
                 _ => PublishFailure::BeforePush(error),
             });
         }
+        let pending = pending
+            .map(|payload| PreparedPending::new(self.ws, payload))
+            .transpose()?;
         let BuiltTree {
             tree,
             manifest,
             blobs,
-            prepared_pending,
-        } = self.tree(pending)?;
+        } = self.tree(pending.as_ref())?;
         if let Some(tip) = tip
             && fence == PublishMode::IfChanged
             && (self.tip_tree(tip)? == tree || self.known.matches_listed(tip, &manifest, &blobs))
@@ -244,13 +238,7 @@ impl Link<'_> {
             return Ok(PushOutcome::Ok);
         }
         if let Some(tip) = tip {
-            self.check_legacy_predecessors(
-                tip,
-                pending,
-                prepared_pending.as_ref(),
-                projection,
-                deferred,
-            )?;
+            self.check_legacy_predecessors(tip, pending.as_ref(), projection, deferred)?;
         }
         self.ready_refs();
         let subject = format!("bead {note} {}", hex_token(12));

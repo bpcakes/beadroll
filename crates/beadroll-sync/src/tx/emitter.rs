@@ -11,7 +11,8 @@ use beadroll_core::time::MAX_MILLIS;
 use beadroll_store::{Workspace, encode_events};
 
 use super::heads::Heads;
-use super::{Minted, OWNERSHIP};
+use super::{Minted, OWNERSHIP, OwnershipAttempt};
+use crate::AttemptEvent;
 use crate::error::Error;
 
 #[derive(Debug)]
@@ -27,7 +28,7 @@ pub struct Emitter<'t> {
     pub(super) predecessor_waits: bool,
     pub(super) broken: bool,
     pub(super) place: &'t Option<Value>,
-    pub(super) ownership: &'t mut Vec<Value>,
+    pub(super) ownership: &'t mut OwnershipAttempt,
     pub(super) order: JournalOrder,
     pub(super) writable: bool,
     pub(super) known: Option<Made<'t>>,
@@ -147,7 +148,14 @@ impl Emitter<'_> {
             return Err(Error::Validation("text is not valid UTF-8".to_owned()));
         }
         if order == JournalOrder::Attempt {
-            self.ownership.push(event.clone());
+            self.ownership.push(
+                AttemptEvent {
+                    id: emitted,
+                    op,
+                    issue,
+                },
+                event.clone(),
+            );
         }
         self.heads.emitted(emitted, order);
         self.emitted.push(Record {

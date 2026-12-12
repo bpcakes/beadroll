@@ -10,7 +10,7 @@ use beadroll_core::op::Op;
 use beadroll_core::projection::Projection;
 use beadroll_core::text::repr_str;
 use beadroll_git::MAX_TREE_RAW_BYTES;
-use beadroll_store::load_journal_strict_into;
+use beadroll_store::{AttemptPayload, load_journal_strict_into};
 
 use super::PreparedPending;
 use crate::error::Error;
@@ -127,13 +127,13 @@ impl CanonicalHistory {
     fn load(
         ws: &beadroll_store::Workspace,
         journal: &mut Journal,
-        pending: Option<&PreparedPending>,
+        pending: Option<&PreparedPending<'_>>,
     ) -> Result<Self, Error> {
         let mut ids = load_journal_strict_into(ws, journal)?;
         if let Some(prepared) = pending
             && let Some(envelopes) = journal.add_attempt_collecting_unadmitted(
                 &prepared.bytes,
-                prepared.replica.as_str(),
+                prepared.payload.replica().as_str(),
                 &prepared.place,
             )
         {
@@ -180,15 +180,13 @@ impl Link<'_> {
     pub(super) fn check_legacy_predecessors(
         &mut self,
         tip: &str,
-        pending: &[Value],
-        prepared_pending: Option<&PreparedPending>,
+        pending: Option<&PreparedPending<'_>>,
         projection: Option<&Projection>,
         deferred: Option<&Deferred>,
     ) -> Result<(), Error> {
         self.check_legacy_predecessors_with_limit(
             tip,
             pending,
-            prepared_pending,
             projection,
             deferred,
             MAX_LEGACY_SCAN_BYTES,
@@ -198,8 +196,7 @@ impl Link<'_> {
     pub(super) fn check_legacy_predecessors_with_limit(
         &mut self,
         tip: &str,
-        pending: &[Value],
-        prepared_pending: Option<&PreparedPending>,
+        pending: Option<&PreparedPending<'_>>,
         projection: Option<&Projection>,
         deferred: Option<&Deferred>,
         max_scan_bytes: usize,
@@ -210,11 +207,12 @@ impl Link<'_> {
         }
         let mut journal = HeldJournal::new(Journal::new(), deferred);
         let digester = journal.journal.legacy_digester();
-        let clean = projection.and_then(|p| clean_replay_ids(p, pending));
+        let clean =
+            projection.and_then(|p| clean_replay_ids(p, pending.map(|attempt| attempt.payload)));
         let (wanted, canonical) = if let Some(ids) = clean {
             (ids, None)
         } else {
-            let history = CanonicalHistory::load(self.ws, &mut journal.journal, prepared_pending)?;
+            let history = CanonicalHistory::load(self.ws, &mut journal.journal, pending)?;
             (Cow::Owned(history.wanted), Some(history.records))
         };
         let evidence = self.scan_legacy(tip, &legacy_files, &wanted, &digester, max_scan_bytes)?;
@@ -223,9 +221,7 @@ impl Link<'_> {
         }
         let records = match canonical {
             Some(records) => records,
-            None => {
-                CanonicalHistory::load(self.ws, &mut journal.journal, prepared_pending)?.records
-            }
+            None => CanonicalHistory::load(self.ws, &mut journal.journal, pending)?.records,
         };
         drop(journal);
         let mut required_ids = Vec::new();
@@ -327,13 +323,13 @@ impl Link<'_> {
 
 pub(super) fn clean_replay_ids<'a>(
     projection: &'a Projection,
-    pending: &[Value],
+    pending: Option<AttemptPayload<'_>>,
 ) -> Option<Cow<'a, BTreeSet<EventId>>> {
     if !projection.state().has_no_unresolved_deps() {
         return None;
     }
     let mut ids = Cow::Borrowed(projection.event_ids());
-    for event in pending {
+    for event in pending.into_iter().flat_map(AttemptPayload::events) {
         let id = event.get("id")?.as_str().and_then(EventId::parse)?;
         let Value::Array(deps) = event.get("deps")? else {
             return None;

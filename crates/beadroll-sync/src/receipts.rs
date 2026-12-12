@@ -133,7 +133,7 @@ impl Accepted {
     }
 }
 
-pub(crate) fn summarize_events(events: &[Value], origin: &str) -> Result<Vec<AttemptEvent>, Error> {
+fn summarize_events(events: Vec<Value>, origin: &str) -> Result<Vec<AttemptEvent>, Error> {
     if events.is_empty() {
         return Err(Error::InvalidAcceptedAttempt(format!(
             "the accepted attempt is empty ({origin})"
@@ -206,7 +206,7 @@ pub(crate) fn read_validated_attempt(path: &Path) -> Result<Vec<AttemptEvent>, E
             "the accepted attempt does not match its receipt filename ({origin})"
         )));
     }
-    summarize_events(&events, &origin)
+    summarize_events(events, &origin)
 }
 
 pub(crate) struct RecognizedRetry {
