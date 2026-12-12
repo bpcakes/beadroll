@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
@@ -10,12 +11,6 @@ use beadroll_test_support::{
 pub(super) const PLANTED_ATTEMPT_ID: &str = "019a5555-5555-7000-8000-000000000002";
 
 #[derive(Clone, Copy)]
-pub(super) enum Reader {
-    Kept,
-    Fallback,
-}
-
-#[derive(Clone, Copy)]
 pub(super) enum TreePlacement {
     UnderEvents,
     AtRoot,
@@ -23,6 +18,11 @@ pub(super) enum TreePlacement {
 
 pub(super) fn set_up(sandbox: &Sandbox) -> Machine {
     crate::fixtures::published_issue(sandbox, Machine::new, "u05-a", "ex", "published").0
+}
+
+pub(super) fn first_issue(machine: &Machine) -> String {
+    let listed = machine.bead(["list", "--all"]).expect("a list of issues");
+    beadroll_test_support::json_id(&listed["issues"][0])
 }
 
 pub(super) fn error_message(run: &Run) -> String {
@@ -64,8 +64,8 @@ pub(super) fn planted_blobs_for(
 ) -> (String, String) {
     let (segment, attempt) = planted_lines_for(replica, key, title);
     (
-        sandbox.origin_plumbing(&["hash-object", "-w", "--stdin"], Some(segment.as_bytes())),
-        sandbox.origin_plumbing(&["hash-object", "-w", "--stdin"], Some(attempt.as_bytes())),
+        sandbox.origin_blob(segment.as_bytes()),
+        sandbox.origin_blob(attempt.as_bytes()),
     )
 }
 
@@ -75,10 +75,10 @@ pub(super) fn planted_machine_tree(
     attempt_blob: &str,
 ) -> String {
     let claim_entry = format!("100644 blob {attempt_blob}\t{PLANTED_ATTEMPT_ID}.json\n");
-    let claims = sandbox.origin_plumbing(&["mktree"], Some(claim_entry.as_bytes()));
+    let claims = sandbox.origin_tree(&claim_entry);
     let machine_entries =
         format!("100644 blob {segment_blob}\t000001.jsonl\n040000 tree {claims}\tclaims\n");
-    sandbox.origin_plumbing(&["mktree"], Some(machine_entries.as_bytes()))
+    sandbox.origin_tree(&machine_entries)
 }
 
 pub(super) fn publish_root_tree_on(
@@ -104,7 +104,7 @@ pub(super) fn publish_events_tree_on(
     let manifest = sandbox.origin_plumbing(&["rev-parse", &format!("{tip}:manifest.json")], None);
     let root_entries =
         format!("040000 tree {events}\tevents\n100644 blob {manifest}\tmanifest.json\n");
-    let tree = sandbox.origin_plumbing(&["mktree"], Some(root_entries.as_bytes()));
+    let tree = sandbox.origin_tree(&root_entries);
     publish_root_tree_on(sandbox, ref_name, tip, &tree)
 }
 
@@ -153,25 +153,19 @@ pub(super) fn plant_raw_tree_entry_on(
     match placement {
         TreePlacement::UnderEvents => {
             append_ls_tree_entries(sandbox, &format!("{base_tip}:events"), &mut raw);
-            let events = sandbox.origin_plumbing(
-                &["hash-object", "-t", "tree", "--literally", "-w", "--stdin"],
-                Some(&raw),
-            );
+            let events = sandbox.literal_tree(&raw);
             publish_events_tree_on(sandbox, ref_name, &tip, &events)
         }
         TreePlacement::AtRoot => {
             append_ls_tree_entries(sandbox, &format!("{base_tip}^{{tree}}"), &mut raw);
-            let root = sandbox.origin_plumbing(
-                &["hash-object", "-t", "tree", "--literally", "-w", "--stdin"],
-                Some(&raw),
-            );
+            let root = sandbox.literal_tree(&raw);
             publish_root_tree_on(sandbox, ref_name, &tip, &root)
         }
     }
 }
 
 pub(super) fn plant_named_machine_folder(sandbox: &Sandbox, name: &[u8], folder: &str) -> String {
-    let tip = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let tip = sandbox.journal_tip();
     let existing = sandbox.origin_plumbing(&["ls-tree", &format!("{tip}:events")], None);
     let mut listing = Vec::new();
     for line in existing.lines() {
@@ -227,20 +221,11 @@ pub(super) fn refuse_kept_reader(sandbox: &Sandbox, name: &str, log: &Path) -> s
     std::env::join_paths(std::iter::once(shims).chain(std::env::split_paths(&path))).unwrap()
 }
 
-pub(super) fn assert_clean_sync(
+pub(super) fn assert_journal_layout(
     machine: &Machine,
     expected_folders: &BTreeSet<Vec<u8>>,
-    expected_titles: &BTreeSet<String>,
     label: &str,
 ) {
-    let run = machine.run(["sync", "--json"]);
-    assert!(!run.crashed(), "{label}: {}", run.stderr);
-    assert_eq!(run.returncode(), 0, "{label}: {}", run.stderr);
-    let synced = parse_json(&run.stdout).expect("a sync record");
-    assert!(
-        synced.get("sync_repo_rebuilt").is_none(),
-        "{label}: {synced:?}"
-    );
     let store = machine.store();
     for forbidden in [
         store.join("000001.jsonl"),
@@ -259,10 +244,27 @@ pub(super) fn assert_clean_sync(
         *expected_folders,
         "{label}"
     );
+}
+
+pub(super) fn assert_clean_sync(
+    machine: &Machine,
+    expected_folders: &BTreeSet<Vec<u8>>,
+    expected_titles: &BTreeSet<String>,
+    label: &str,
+) {
+    let run = machine.run(["sync", "--json"]);
+    assert!(!run.crashed(), "{label}: {}", run.stderr);
+    assert_eq!(run.returncode(), 0, "{label}: {}", run.stderr);
+    let synced = parse_json(&run.stdout).expect("a sync record");
+    assert!(
+        synced.get("sync_repo_rebuilt").is_none(),
+        "{label}: {synced:?}"
+    );
+    assert_journal_layout(machine, expected_folders, label);
     assert_eq!(issue_titles(machine), *expected_titles, "{label}");
 }
 
-pub(super) fn assert_fallback_ran(log: &Path, label: &str) {
+fn assert_fallback_ran(log: &Path, label: &str) {
     let reads = std::fs::read_to_string(log).expect("the shim log");
     assert!(
         reads
@@ -298,28 +300,41 @@ pub(super) fn seed_sync_repo_objects(
     assert!(update.success(), "pre-seeding sync.git ref failed");
 }
 
-pub(super) fn assert_remote_damaged_in_both_readers(
+pub(super) fn both_readers(sandbox: &Sandbox, label: &str, check: impl Fn(&str, Option<&OsStr>)) {
+    check("kept", None);
+    let name = format!("{label}-fallback");
+    let log = sandbox.root().join(format!("{name}.log"));
+    let shim = refuse_kept_reader(sandbox, &name, &log);
+    check("fallback", Some(&shim));
+    assert_fallback_ran(&log, label);
+}
+
+pub(super) fn sync_with_reader(machine: &Machine, shim: Option<&OsStr>) -> Run {
+    let mut command = machine.cmd(["sync", "--json"]);
+    if let Some(path) = shim {
+        command = command.env("PATH", path);
+    }
+    command.run()
+}
+
+pub(super) fn assert_no_damaged_repos(machine: &Machine, label: &str) {
+    let info = machine.bead(["info"]).expect("info");
+    let damaged = info.get("damaged_sync_repos").and_then(Json::as_array);
+    assert_eq!(damaged.map_or(0, <[Json]>::len), 0, "{label}: {info:?}");
+}
+
+pub(super) fn assert_sync_error_in_both_readers(
     sandbox: &Sandbox,
     machine: &Machine,
     label: &str,
+    expected_code: &str,
     expected_message: &str,
 ) {
-    for reader in [Reader::Kept, Reader::Fallback] {
-        let suffix = match reader {
-            Reader::Kept => "kept",
-            Reader::Fallback => "fallback",
-        };
-        let log = sandbox.root().join(format!("{label}-{suffix}.log"));
-        let shim_path = (matches!(reader, Reader::Fallback))
-            .then(|| refuse_kept_reader(sandbox, &format!("{label}-{suffix}"), &log));
-        let mut cmd = machine.cmd(["sync", "--json"]);
-        if let Some(path) = &shim_path {
-            cmd = cmd.env("PATH", path);
-        }
-        let run = cmd.run();
+    both_readers(sandbox, label, |suffix, path| {
+        let run = sync_with_reader(machine, path);
         assert_eq!(
             code(&run),
-            "REMOTE_DAMAGED",
+            expected_code,
             "{label}-{suffix}: {}",
             run.stderr
         );
@@ -328,15 +343,28 @@ pub(super) fn assert_remote_damaged_in_both_readers(
             message.contains(expected_message),
             "{label}-{suffix}: {message}"
         );
-        let info = machine.bead(["info"]).expect("info");
-        let damaged = info.get("damaged_sync_repos").and_then(Json::as_array);
-        assert_eq!(
-            damaged.map_or(0, <[Json]>::len),
-            0,
-            "{label}-{suffix}: {info:?}"
-        );
-        if matches!(reader, Reader::Fallback) {
-            assert_fallback_ran(&log, label);
-        }
-    }
+        assert_no_damaged_repos(machine, &format!("{label}-{suffix}"));
+    });
+}
+
+pub(super) fn plant_segment_tag(
+    sandbox: &Sandbox,
+    machine: &Machine,
+    tip: &str,
+    replica: &[u8],
+    tag_body: &str,
+    target_blob: Option<&str>,
+) -> String {
+    let tag = sandbox.origin_plumbing(
+        &["hash-object", "-t", "tag", "--literally", "-w", "--stdin"],
+        Some(tag_body.as_bytes()),
+    );
+    let folder = sandbox.literal_tree(&raw_tree_entry("100644", b"000001.jsonl", &tag));
+    let events = sandbox.literal_tree(&raw_tree_entry("40000", replica, &folder));
+    let commit = publish_events_tree_on(sandbox, "refs/beads/journal", tip, &events);
+    let root = sandbox.origin_plumbing(&["rev-parse", &format!("{commit}^{{tree}}")], None);
+    let mut objects: Vec<&str> = target_blob.into_iter().collect();
+    objects.extend([tag.as_str(), &folder, &events, &root, &commit]);
+    seed_sync_repo_objects(sandbox, machine, &objects, &commit);
+    tag
 }

@@ -1,13 +1,8 @@
-use beadroll_core::json::{Format, Style, write};
 use beadroll_test_support::{Json, Machine, Run, Sandbox, code, copy_tree, json_line, parse_json};
 
 use super::{own_segment, remote_blob, setup, setup_with, two, two_with};
 
-const DUMPS_COMPACT: Format = Format {
-    style: Style::Compact,
-    ascii: true,
-    sorted: false,
-};
+use crate::fixtures::{replace_foreign_key, rewrite_segment};
 
 struct CopiedIdentity {
     twin: Machine,
@@ -42,14 +37,9 @@ fn bug_foreign_fork_report_must_not_replace_published_journal() {
     let path = path.to_str().unwrap().to_owned();
     let remote_before = remote_blob(&sandbox, &path);
     let foreign = b.store().join(&path);
-    let text = std::fs::read_to_string(&foreign).unwrap();
-    let mut rows: Vec<Json> = text.lines().map(|row| parse_json(row).unwrap()).collect();
-    retitle(rows.last_mut().unwrap(), "rewritten foreign history");
-    let rows: Vec<String> = rows
-        .iter()
-        .map(|row| write(row, DUMPS_COMPACT).unwrap() + "\n")
-        .collect();
-    std::fs::write(&foreign, rows.concat()).unwrap();
+    rewrite_segment(&foreign, |rows| {
+        retitle(rows.last_mut().unwrap(), "rewritten foreign history");
+    });
     let result = b.run(["sync", "--json"]);
     if result.returncode() != 0 {
         assert_eq!(code(&result), "JOURNAL_FORK");
@@ -71,42 +61,16 @@ fn a_sync_that_puts_back_a_foreign_journal_reports_the_key_it_changed() {
     let sandbox = crate::sandbox();
     let (a, key) = setup_with(&sandbox, crate::rust_only);
     let b = two_with(&sandbox, &a, crate::rust_only);
-    let segment = own_segment(&a);
-    let path = segment.strip_prefix(a.store()).unwrap();
-    let path = path.to_str().unwrap().to_owned();
-    let foreign = b.store().join(&path);
-    let text = std::fs::read_to_string(&foreign).unwrap();
-    let mut rows: Vec<Json> = text.lines().map(|row| parse_json(row).unwrap()).collect();
-    let forged = format!("{key}-forged");
-    let create = (rows.iter_mut())
-        .find(|row| {
-            row["op"] == Json::from("create") && row["data"]["key"] == Json::from(key.as_str())
-        })
-        .expect("the issue's create");
-    if let Json::Object(row) = create
-        && let Some(Json::Object(data)) = row.get_mut("data")
-    {
-        data.insert("key".into(), Json::from(forged.as_str()));
-    }
-    let rows: Vec<String> = (rows.iter())
-        .map(|row| write(row, DUMPS_COMPACT).unwrap() + "\n")
-        .collect();
-    std::fs::write(&foreign, rows.concat()).unwrap();
+    let replacement = replace_foreign_key(&a, &b, &own_segment(&a), &key);
     assert_eq!(
-        b.show(&forged)["title"],
+        b.show(&replacement.forged)["title"],
         a.show(&key)["title"],
         "b reads the rewritten key"
     );
     let result = b.run(["sync", "--json"]);
     assert_eq!(result.returncode(), 0, "{}", result.stderr);
     let report = parse_json(&result.stdout).unwrap();
-    let back =
-        |r: &Json| r["from"] == Json::from(forged.as_str()) && r["to"] == Json::from(key.as_str());
-    let renamed = report["renamed"].as_array().unwrap();
-    assert!(
-        renamed.iter().any(back),
-        "{forged} -> {key} not in {renamed:?}"
-    );
+    replacement.assert_renamed(&report);
 }
 
 fn retitle(row: &mut Json, title: &str) {

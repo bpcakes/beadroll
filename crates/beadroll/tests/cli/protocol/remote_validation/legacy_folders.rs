@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use beadroll_test_support::{Json, Machine, code};
 
 use super::fixture::{
-    PLANTED_ATTEMPT_ID, assert_clean_sync, error_message, folder_names, issue_titles,
+    PLANTED_ATTEMPT_ID, assert_clean_sync, error_message, first_issue, folder_names, issue_titles,
     plant_named_machine_folder, planted_blobs_for, planted_lines_for, planted_machine_tree, set_up,
 };
 
@@ -36,7 +36,7 @@ fn non_replica_machine_folders_in_the_remote_tree_are_ignored_and_do_not_break_s
             &format!("fresh {label}"),
         );
         assert_eq!(
-            sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
+            sandbox.journal_tip(),
             planted_tip,
             "fresh no-op {label} should preserve the ref"
         );
@@ -48,7 +48,7 @@ fn non_replica_machine_folders_in_the_remote_tree_are_ignored_and_do_not_break_s
             &format!("existing {label}"),
         );
         assert_eq!(
-            sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
+            sandbox.journal_tip(),
             planted_tip,
             "existing no-op {label} should preserve the ref"
         );
@@ -111,23 +111,14 @@ fn previously_imported_non_replica_folders_are_not_replayed_published_or_counted
     assert_eq!(machines, BTreeSet::from([a.replica_id().as_str()]));
     assert_eq!(issue_titles(&a), BTreeSet::from(["published".to_owned()]));
 
-    let tip_before = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let tip_before = sandbox.journal_tip();
     let sync_a = a.bead(["sync"]).unwrap();
     assert_eq!(sync_a["pushed"].as_i64(), Some(0), "{sync_a:?}");
-    assert_eq!(
-        sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
-        tip_before
-    );
+    assert_eq!(sandbox.journal_tip(), tip_before);
     b.bead(["sync"]);
-    assert_eq!(
-        sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
-        tip_before
-    );
+    assert_eq!(sandbox.journal_tip(), tip_before);
     a.bead(["sync"]);
-    assert_eq!(
-        sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
-        tip_before
-    );
+    assert_eq!(sandbox.journal_tip(), tip_before);
 
     assert_eq!(
         std::fs::read_to_string(&legacy_segment).unwrap(),
@@ -162,13 +153,10 @@ fn previously_imported_non_replica_folders_are_not_replayed_published_or_counted
         BTreeSet::from(["published".to_owned(), "after".to_owned()])
     );
 
-    let tip_after = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let tip_after = sandbox.journal_tip();
     a.bead(["sync"]);
     b.bead(["sync"]);
-    assert_eq!(
-        sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
-        tip_after
-    );
+    assert_eq!(sandbox.journal_tip(), tip_after);
 }
 
 #[test]
@@ -183,25 +171,16 @@ fn no_op_sync_preserves_remote_ref_with_non_replica_folder() {
     let expected_titles = BTreeSet::from(["published".to_owned()]);
 
     assert_clean_sync(&a, &expected_folders, &expected_titles, "existing no-op 1");
-    assert_eq!(
-        sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
-        tip_with_legacy
-    );
+    assert_eq!(sandbox.journal_tip(), tip_with_legacy);
     let b = Machine::new(&sandbox, "fresh-mixed");
     assert_clean_sync(&b, &expected_folders, &expected_titles, "fresh no-op");
-    assert_eq!(
-        sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
-        tip_with_legacy
-    );
+    assert_eq!(sandbox.journal_tip(), tip_with_legacy);
     assert_clean_sync(&a, &expected_folders, &expected_titles, "existing no-op 2");
-    assert_eq!(
-        sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
-        tip_with_legacy
-    );
+    assert_eq!(sandbox.journal_tip(), tip_with_legacy);
 
     a.bead(["create", "real-edit"]);
     a.bead(["sync"]);
-    let tip_after_edit = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let tip_after_edit = sandbox.journal_tip();
     assert_ne!(tip_after_edit, tip_with_legacy);
     b.bead(["sync"]);
     assert_eq!(
@@ -226,7 +205,7 @@ fn case_conflicting_local_folder_stops_merge_before_publication() {
     let message = error_message(&failed);
     assert!(message.contains("0000AB01"), "{message}");
     assert_eq!(
-        sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
+        sandbox.journal_tip(),
         tip_with_canonical,
         "conflicting sync must not drop the remote folder"
     );
@@ -239,10 +218,7 @@ fn case_conflicting_local_folder_stops_merge_before_publication() {
     assert_eq!(code(&failed_claims), "IO", "{}", failed_claims.stderr);
     let message = error_message(&failed_claims);
     assert!(message.contains("CLAIMS"), "{message}");
-    assert_eq!(
-        sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
-        tip_with_canonical
-    );
+    assert_eq!(sandbox.journal_tip(), tip_with_canonical);
 
     std::fs::remove_dir_all(a.store().join("events").join("0000ab01")).unwrap();
     a.bead(["sync"]);
@@ -271,7 +247,7 @@ fn case_conflicting_local_folder_stops_merge_before_publication() {
         assert!(message.contains("CLAIMS"), "{args:?}: {message}");
     }
     assert_eq!(
-        sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
+        sandbox.journal_tip(),
         tip_with_canonical,
         "local CLAIMS conflict must stop before publication"
     );
@@ -333,10 +309,7 @@ fn misplaced_events_in_unnumbered_segment_are_surfaced_and_recoverable() {
 fn claim_preflights_confirmed_destination_before_publishing() {
     let sandbox = crate::sandbox();
     let a = set_up(&sandbox);
-    let key = a.bead(["list", "--all"]).unwrap()["issues"][0]["id"]
-        .as_str()
-        .expect("an issue key")
-        .to_owned();
+    let key = first_issue(&a);
     let b = Machine::new(&sandbox, "claim-b");
     std::fs::create_dir_all(b.home()).unwrap();
     std::fs::write(
@@ -346,7 +319,7 @@ fn claim_preflights_confirmed_destination_before_publishing() {
     .unwrap();
     b.bead(["sync"]);
     let b_upper = "0000BB02";
-    let tip_before = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let tip_before = sandbox.journal_tip();
     let upper_dir = b.store().join("events").join(b_upper);
     std::fs::create_dir_all(&upper_dir).unwrap();
 
@@ -355,7 +328,7 @@ fn claim_preflights_confirmed_destination_before_publishing() {
     let message = error_message(&failed);
     assert!(message.contains(b_upper), "{message}");
     assert_eq!(
-        sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
+        sandbox.journal_tip(),
         tip_before,
         "claim must fail before pushing to the remote"
     );
@@ -374,10 +347,7 @@ fn misplaced_attempt_filename_is_surfaced_and_recoverable() {
     let a = set_up(&sandbox);
     let b = Machine::new(&sandbox, "claim-recover-b");
     b.bead(["sync"]);
-    let key = a.bead(["list", "--all"]).unwrap()["issues"][0]["id"]
-        .as_str()
-        .expect("an issue key")
-        .to_owned();
+    let key = first_issue(&a);
     let claimed = a
         .cmd(["claim", &key, "--offline", "--json"])
         .env("BEAD_FAILPOINTS", "clock@always=at(1850000000000000000)")

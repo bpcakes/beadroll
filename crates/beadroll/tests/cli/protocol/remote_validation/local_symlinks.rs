@@ -1,8 +1,20 @@
-use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::os::unix::fs::symlink;
 
 use beadroll_test_support::{Machine, RestoreMode, code, git, path_text, skipped_as_root};
 
-use super::fixture::{error_message, set_up};
+use super::fixture::{error_message, first_issue, set_up};
+
+#[track_caller]
+fn assert_only_published(machine: &Machine, reason: &str) {
+    let listed = machine.bead(["list", "--all"]).unwrap();
+    let titles: Vec<&str> = listed["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|issue| issue["title"].as_str())
+        .collect();
+    assert_eq!(titles, ["published"], "{reason}");
+}
 
 #[derive(Clone, Copy)]
 enum SymlinkKind {
@@ -15,10 +27,7 @@ fn symlinked_claims_directories_are_rejected_before_push_and_during_merge() {
     for kind in [SymlinkKind::Live, SymlinkKind::Dangling] {
         let sandbox = crate::sandbox();
         let a = set_up(&sandbox);
-        let key = a.bead(["list", "--all"]).unwrap()["issues"][0]["id"]
-            .as_str()
-            .expect("an issue key")
-            .to_owned();
+        let key = first_issue(&a);
         let b = Machine::new(&sandbox, "symlink-claim-b");
         std::fs::create_dir_all(b.home()).unwrap();
         std::fs::write(
@@ -40,13 +49,13 @@ fn symlinked_claims_directories_are_rejected_before_push_and_during_merge() {
         std::fs::create_dir_all(&b_machine).unwrap();
         symlink(&link_target, b_machine.join("claims")).unwrap();
 
-        let tip_before = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+        let tip_before = sandbox.journal_tip();
         let failed = b.run(["claim", &key, "--json"]);
         assert_eq!(code(&failed), "IO", "{}", failed.stderr);
         let message = error_message(&failed);
         assert!(message.contains("not symbolic links"), "{message}");
         assert_eq!(
-            sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
+            sandbox.journal_tip(),
             tip_before,
             "claim must fail before pushing to the remote"
         );
@@ -90,10 +99,7 @@ fn symlinked_claims_directories_are_rejected_before_push_and_during_merge() {
 fn symlinked_pending_directory_is_rejected_without_deleting_external_files() {
     let sandbox = crate::sandbox();
     let a = set_up(&sandbox);
-    let key = a.bead(["list", "--all"]).unwrap()["issues"][0]["id"]
-        .as_str()
-        .expect("an issue key")
-        .to_owned();
+    let key = first_issue(&a);
     let b = Machine::new(&sandbox, "pending-symlink-b");
     b.bead(["sync"]);
 
@@ -136,37 +142,17 @@ fn symlinked_pending_directory_is_rejected_without_deleting_external_files() {
 
     // Verify that the failed `create` did NOT durably append a local event before rejecting `pending`.
     std::fs::remove_file(&pending).unwrap();
-    let listed = b.bead(["list", "--all"]).unwrap();
-    let titles: Vec<&str> = listed["issues"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|issue| issue["title"].as_str())
-        .collect();
-    assert_eq!(
-        titles,
-        vec!["published"],
-        "failed create must not append to the local journal"
-    );
+    assert_only_published(&b, "failed create must not append to the local journal");
 
     if !skipped_as_root("chmod 0000 on pending/ does not block reading as root") {
         std::fs::create_dir(&pending).unwrap();
-        std::fs::set_permissions(&pending, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let _restore = RestoreMode(pending, 0o700);
+        let restore = RestoreMode::set(&pending, 0o000);
         let denied = b.run(["create", "after-unreadable-pending", "--json"]);
         assert_eq!(code(&denied), "IO", "{}", denied.stderr);
-        drop(_restore);
-        let listed = b.bead(["list", "--all"]).unwrap();
-        let titles: Vec<&str> = listed["issues"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|issue| issue["title"].as_str())
-            .collect();
-        assert_eq!(
-            titles,
-            vec!["published"],
-            "create with unreadable pending/ must fail before appending"
+        drop(restore);
+        assert_only_published(
+            &b,
+            "create with unreadable pending/ must fail before appending",
         );
     }
 }
@@ -175,11 +161,8 @@ fn symlinked_pending_directory_is_rejected_without_deleting_external_files() {
 fn symlinked_claim_file_in_real_claims_dir_is_rejected_before_hash_or_publish() {
     let sandbox = crate::sandbox();
     let a = set_up(&sandbox);
-    let key = a.bead(["list", "--all"]).unwrap()["issues"][0]["id"]
-        .as_str()
-        .expect("an issue key")
-        .to_owned();
-    let tip_before = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let key = first_issue(&a);
+    let tip_before = sandbox.journal_tip();
 
     let outside = sandbox.root().join("external-claim.json");
     std::fs::write(&outside, b"external secret bytes\n").unwrap();
@@ -201,7 +184,7 @@ fn symlinked_claim_file_in_real_claims_dir_is_rejected_before_hash_or_publish() 
             "{args:?}: {message}"
         );
         assert_eq!(
-            sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
+            sandbox.journal_tip(),
             tip_before,
             "{args:?} must not publish external bytes through a symlinked claim file"
         );
@@ -235,7 +218,7 @@ fn symlinked_claim_file_in_real_claims_dir_is_rejected_before_hash_or_publish() 
 fn symlinked_canonical_segment_is_rejected_before_tail_repair_or_publish() {
     let sandbox = crate::sandbox();
     let a = set_up(&sandbox);
-    let tip_before = sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None);
+    let tip_before = sandbox.journal_tip();
     let outside = sandbox.root().join("external.json");
     std::fs::write(&outside, br#"{"external":"secret"}"#).unwrap();
 
@@ -273,10 +256,7 @@ fn symlinked_canonical_segment_is_rejected_before_tail_repair_or_publish() {
         .filter(|entry| entry.file_name().to_string_lossy().contains(".torn-"))
         .collect();
     assert!(torn_files.is_empty(), "{torn_files:?}");
-    assert_eq!(
-        sandbox.origin_plumbing(&["rev-parse", "refs/beads/journal"], None),
-        tip_before
-    );
+    assert_eq!(sandbox.journal_tip(), tip_before);
 }
 
 #[test]
@@ -338,10 +318,7 @@ fn readonly_pending_directory_refuses_receipt_retirement_before_appending() {
     }
     let sandbox = crate::sandbox();
     let a = set_up(&sandbox);
-    let key = a.bead(["list", "--all"]).unwrap()["issues"][0]["id"]
-        .as_str()
-        .expect("an issue key")
-        .to_owned();
+    let key = first_issue(&a);
 
     let crashed = a
         .cmd(["claim", &key, "--json"])
@@ -350,22 +327,16 @@ fn readonly_pending_directory_refuses_receipt_retirement_before_appending() {
     assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
 
     let pending = a.store().join("pending");
-    let receipts_before: Vec<_> = std::fs::read_dir(&pending)
-        .unwrap()
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("command"))
-        .collect();
+    let receipts_before = crate::fixtures::pending_receipts(&a);
     assert!(
         !receipts_before.is_empty(),
         "crashed claim must leave a command receipt in pending/"
     );
 
-    std::fs::set_permissions(&pending, std::fs::Permissions::from_mode(0o500)).unwrap();
-    let _restore = RestoreMode(pending, 0o700);
+    let restore = RestoreMode::set(&pending, 0o500);
     let denied = a.run(["create", "should-not-append", "--offline", "--json"]);
     assert_eq!(code(&denied), "IO", "{}", denied.stderr);
-    drop(_restore);
+    drop(restore);
 
     for receipt in &receipts_before {
         assert!(
@@ -373,16 +344,8 @@ fn readonly_pending_directory_refuses_receipt_retirement_before_appending() {
             "receipt must remain intact after refused retirement"
         );
     }
-    let listed = a.bead(["list", "--all"]).unwrap();
-    let titles: Vec<&str> = listed["issues"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|issue| issue["title"].as_str())
-        .collect();
-    assert_eq!(
-        titles,
-        vec!["published"],
-        "failed create with read-only pending/ must not append to the local journal"
+    assert_only_published(
+        &a,
+        "failed create with read-only pending/ must not append to the local journal",
     );
 }
