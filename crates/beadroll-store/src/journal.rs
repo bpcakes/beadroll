@@ -29,7 +29,7 @@ use crate::{
     error::Error,
     failpoint::Fired,
     fs::{content_sum, dir_entries, is_real_directory, read_keyed, reject_symlink_dir},
-    listing::Stamp,
+    listing::{ListingMode, Stamp},
     memo::FileKey,
     workspace::Workspace,
 };
@@ -68,19 +68,22 @@ pub fn segment_files(ws: &Workspace) -> Result<Vec<PathBuf>, Error> {
 }
 
 pub fn claim_files(ws: &Workspace) -> Result<Arc<[PathBuf]>, Error> {
-    ws.claims
-        .borrow_mut()
-        .files_at(&ws.events_dir, ws.settings.clock.real_ns())
+    ws.claims.borrow_mut().list(
+        &ws.events_dir,
+        ListingMode::Cached,
+        ws.settings.clock.real_ns(),
+    )
 }
 
 pub(crate) fn claim_files_afresh(ws: &Workspace) -> Result<(Arc<[PathBuf]>, Option<Stamp>), Error> {
     let now_ns = ws.settings.clock.real_ns();
     let mut claims = ws.claims.borrow_mut();
-    let files = if ws.holding() {
-        claims.files_at(&ws.events_dir, now_ns)?
+    let mode = if ws.holding() {
+        ListingMode::Cached
     } else {
-        claims.files_afresh_at(&ws.events_dir, now_ns)?
+        ListingMode::Afresh
     };
+    let files = claims.list(&ws.events_dir, mode, now_ns)?;
     Ok((files, claims.stamp()))
 }
 

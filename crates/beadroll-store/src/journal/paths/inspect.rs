@@ -50,20 +50,14 @@ pub(crate) struct UnrelatedFiles {
 }
 
 impl UnrelatedFiles {
-    pub(super) fn inspect<T>(
+    pub(super) fn inspect<T: Inspection>(
         &mut self,
         dir: &Path,
         path: &Path,
         settled_before: i128,
-        inspect: impl FnOnce(
-            &Path,
-            usize,
-            Option<FileStamp>,
-            i128,
-        ) -> Result<(T, Option<FileStamp>), Error>,
     ) -> Result<T, Error> {
         let cached = self.get(dir, path);
-        let result = inspect(path, MAX_INSPECT_LINE_BYTES, cached, settled_before);
+        let result = T::inspect(path, MAX_INSPECT_LINE_BYTES, cached, settled_before);
         match result {
             Ok((outcome, next)) => {
                 self.update(dir, path, cached, next);
@@ -357,139 +351,100 @@ pub(super) fn open_nonblocking(path: &Path) -> io::Result<File> {
     Ok(File::from(fd))
 }
 
-fn inspect_with<T: Copy + Eq>(
-    path: &Path,
-    cached: Option<FileStamp>,
-    settled_before: i128,
-    unrelated: T,
-    open: impl FnOnce(&Path) -> io::Result<File>,
-    read: impl FnOnce(&mut BufReader<io::Take<File>>) -> Result<T, Error>,
-) -> Result<(T, Option<FileStamp>), Error> {
-    let (file, limit, before) = match open_for_inspection_with(path, cached, settled_before, open)?
-    {
-        OpenedSource::CachedUnrelated => return Ok((unrelated, cached)),
-        OpenedSource::Skip => return Ok((unrelated, None)),
-        OpenedSource::Open {
-            file,
-            limit,
-            before,
-        } => (file, limit, before),
-    };
-    let mut reader = BufReader::new(file.take(limit));
-    let outcome = read(&mut reader)?;
-    if outcome == unrelated {
-        let stable = before.filter(|stamp| current_regular_stamp(path) == Some(*stamp));
-        return Ok((unrelated, stable));
+pub(super) trait Inspection: Sized + Eq {
+    const UNRELATED: Self;
+
+    fn read(reader: &mut impl BufRead, path: &Path, max_bytes: usize) -> Result<Self, Error>;
+
+    fn inspect(
+        path: &Path,
+        max_bytes: usize,
+        cached: Option<FileStamp>,
+        settled_before: i128,
+    ) -> Result<(Self, Option<FileStamp>), Error> {
+        Self::inspect_with(path, max_bytes, cached, settled_before, open_nonblocking)
     }
-    Ok((outcome, None))
+
+    fn inspect_with(
+        path: &Path,
+        max_bytes: usize,
+        cached: Option<FileStamp>,
+        settled_before: i128,
+        open: impl FnOnce(&Path) -> io::Result<File>,
+    ) -> Result<(Self, Option<FileStamp>), Error> {
+        let (file, limit, before) =
+            match open_for_inspection_with(path, cached, settled_before, open)? {
+                OpenedSource::CachedUnrelated => return Ok((Self::UNRELATED, cached)),
+                OpenedSource::Skip => return Ok((Self::UNRELATED, None)),
+                OpenedSource::Open {
+                    file,
+                    limit,
+                    before,
+                } => (file, limit, before),
+            };
+        let mut reader = BufReader::new(file.take(limit));
+        let outcome = Self::read(&mut reader, path, max_bytes)?;
+        let stable = before.filter(|stamp| {
+            outcome == Self::UNRELATED && current_regular_stamp(path) == Some(*stamp)
+        });
+        Ok((outcome, stable))
+    }
 }
 
-pub(super) fn inspect_segment(
-    path: &Path,
-    max_bytes: usize,
-    cached: Option<FileStamp>,
-    settled_before: i128,
-) -> Result<(SegmentOutcome, Option<FileStamp>), Error> {
-    inspect_segment_with(path, max_bytes, cached, settled_before, open_nonblocking)
-}
+impl Inspection for SegmentOutcome {
+    const UNRELATED: Self = Self::Unrelated;
 
-pub(super) fn inspect_segment_with(
-    path: &Path,
-    max_bytes: usize,
-    cached: Option<FileStamp>,
-    settled_before: i128,
-    open: impl FnOnce(&Path) -> io::Result<File>,
-) -> Result<(SegmentOutcome, Option<FileStamp>), Error> {
-    inspect_with(
-        path,
-        cached,
-        settled_before,
-        SegmentOutcome::Unrelated,
-        open,
-        |reader| inspect_segment_reader(reader, path, max_bytes),
-    )
-}
-
-pub(super) fn inspect_segment_reader(
-    reader: &mut impl BufRead,
-    path: &Path,
-    max_bytes: usize,
-) -> Result<SegmentOutcome, Error> {
-    let mut line = Vec::new();
-    let mut count = 0;
-    loop {
-        match read_candidate_line(reader, path, &mut line, max_bytes)? {
-            CandidateLine::Eof => break,
-            CandidateLine::Empty | CandidateLine::NotJsonObject => {}
-            CandidateLine::TooLarge => return Ok(SegmentOutcome::TooLarge),
-            CandidateLine::Object => {
-                if is_retained_segment_line(&line) {
-                    count += 1;
+    fn read(reader: &mut impl BufRead, path: &Path, max_bytes: usize) -> Result<Self, Error> {
+        let mut line = Vec::new();
+        let mut count = 0;
+        loop {
+            match read_candidate_line(reader, path, &mut line, max_bytes)? {
+                CandidateLine::Eof => break,
+                CandidateLine::Empty | CandidateLine::NotJsonObject => {}
+                CandidateLine::TooLarge => return Ok(Self::TooLarge),
+                CandidateLine::Object => {
+                    if is_retained_segment_line(&line) {
+                        count += 1;
+                    }
                 }
             }
         }
+        Ok(if count == 0 {
+            Self::Unrelated
+        } else {
+            Self::Events(count)
+        })
     }
-    Ok(if count == 0 {
-        SegmentOutcome::Unrelated
-    } else {
-        SegmentOutcome::Events(count)
-    })
 }
 
-pub(super) fn inspect_attempt(
-    path: &Path,
-    max_bytes: usize,
-    cached: Option<FileStamp>,
-    settled_before: i128,
-) -> Result<(AttemptOutcome, Option<FileStamp>), Error> {
-    inspect_attempt_with(path, max_bytes, cached, settled_before, open_nonblocking)
-}
+impl Inspection for AttemptOutcome {
+    const UNRELATED: Self = Self::Unrelated;
 
-pub(super) fn inspect_attempt_with(
-    path: &Path,
-    max_bytes: usize,
-    cached: Option<FileStamp>,
-    settled_before: i128,
-    open: impl FnOnce(&Path) -> io::Result<File>,
-) -> Result<(AttemptOutcome, Option<FileStamp>), Error> {
-    inspect_with(
-        path,
-        cached,
-        settled_before,
-        AttemptOutcome::Unrelated,
-        open,
-        |reader| inspect_attempt_reader(reader, path, max_bytes),
-    )
-}
-
-pub(super) fn inspect_attempt_reader(
-    reader: &mut impl BufRead,
-    path: &Path,
-    max_bytes: usize,
-) -> Result<AttemptOutcome, Error> {
-    let mut line = Vec::new();
-    let mut saw_valid = false;
-    let mut saw_damaged = false;
-    let mut saw_other = false;
-    loop {
-        match read_candidate_line(reader, path, &mut line, max_bytes)? {
-            CandidateLine::Eof => break,
-            CandidateLine::Empty => {}
-            CandidateLine::NotJsonObject => saw_other = true,
-            CandidateLine::TooLarge => return Ok(AttemptOutcome::TooLarge),
-            CandidateLine::Object => match classify_attempt_line(&line) {
-                AttemptLine::Empty => {}
-                AttemptLine::Valid => saw_valid = true,
-                AttemptLine::Damaged => saw_damaged = true,
-                AttemptLine::Other => saw_other = true,
-            },
+    fn read(reader: &mut impl BufRead, path: &Path, max_bytes: usize) -> Result<Self, Error> {
+        let mut line = Vec::new();
+        let mut saw_valid = false;
+        let mut saw_damaged = false;
+        let mut saw_other = false;
+        loop {
+            match read_candidate_line(reader, path, &mut line, max_bytes)? {
+                CandidateLine::Eof => break,
+                CandidateLine::Empty => {}
+                CandidateLine::NotJsonObject => saw_other = true,
+                CandidateLine::TooLarge => return Ok(Self::TooLarge),
+                CandidateLine::Object => match classify_attempt_line(&line) {
+                    AttemptLine::Empty => {}
+                    AttemptLine::Valid => saw_valid = true,
+                    AttemptLine::Damaged => saw_damaged = true,
+                    AttemptLine::Other => saw_other = true,
+                },
+            }
         }
+        if saw_damaged || (saw_valid && saw_other) {
+            return Ok(Self::Damaged);
+        }
+        if saw_valid {
+            return Ok(Self::Candidate);
+        }
+        Ok(Self::Unrelated)
     }
-    if saw_damaged || (saw_valid && saw_other) {
-        return Ok(AttemptOutcome::Damaged);
-    }
-    if saw_valid {
-        return Ok(AttemptOutcome::Candidate);
-    }
-    Ok(AttemptOutcome::Unrelated)
 }
