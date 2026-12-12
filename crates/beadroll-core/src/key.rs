@@ -1,21 +1,15 @@
 use sha2::{Digest, Sha256};
 
 use crate::json::Int;
-use crate::text::b36;
+use crate::text::{b36, is_ascii_digits};
 
 pub(crate) fn split_number(key: &str) -> Option<(&str, &str)> {
-    let (stem, digits) = key.rsplit_once('.')?;
-    let numbered = !stem.is_empty()
-        && !stem.contains('\n')
-        && !digits.is_empty()
-        && digits.bytes().all(|b| b.is_ascii_digit());
-    numbered.then_some((stem, digits))
+    child_number(key).filter(|(stem, _)| !stem.contains('\n'))
 }
 
 pub(crate) fn child_number(minted: &str) -> Option<(&str, &str)> {
     let (parent, number) = minted.rsplit_once('.')?;
-    let numbered = !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit());
-    (numbered && !parent.is_empty()).then_some((parent, number))
+    (!parent.is_empty() && is_ascii_digits(number)).then_some((parent, number))
 }
 
 pub(crate) fn number_too_long(key: &str) -> bool {
@@ -82,7 +76,7 @@ pub(crate) fn mint_key(
             else {
                 continue;
             };
-            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            if !is_ascii_digits(digits) {
                 continue;
             }
             let number = Int::parse(digits).ok_or_else(too_long)?;

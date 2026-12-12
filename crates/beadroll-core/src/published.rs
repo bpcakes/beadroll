@@ -3,7 +3,7 @@ use crate::event::FORMAT;
 use crate::id::ReplicaId;
 use crate::journal::{Journal, JournalOrder};
 use crate::json::{self, Value};
-use crate::text::{repr, str_of};
+use crate::text::{is_ascii_digits, repr, str_of};
 
 pub const MANIFEST: &str = "manifest.json";
 
@@ -58,8 +58,7 @@ impl TreeError {
 }
 
 pub fn is_segment_file(name: &str) -> bool {
-    name.strip_suffix(".jsonl")
-        .is_some_and(|stem| !stem.is_empty() && stem.bytes().all(|b| b.is_ascii_digit()))
+    name.strip_suffix(".jsonl").is_some_and(is_ascii_digits)
 }
 
 pub fn is_attempt_file(name: &str) -> bool {
