@@ -175,8 +175,7 @@ fn superseded_close_omits_unblocked_and_epic_progress_feedback() {
 fn errors_include_structured_details_retryable_and_hint() {
     let sandbox = crate::sandbox();
     let a = init_machine(&sandbox, "a");
-    let b = Machine::new(&sandbox, "b");
-    b.bead(["sync"]);
+    let b = Machine::new(&sandbox, "b").synced();
 
     let held = create(&a, &["Held task"]);
     a.cmd(["claim", &held]).thread("first").json().unwrap();

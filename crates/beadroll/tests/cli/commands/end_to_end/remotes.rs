@@ -36,8 +36,7 @@ fn full_segments_are_never_rewritten() {
     for path in &segments[..segments.len() - 1] {
         assert_eq!(before[*path], after[*path], "{path}");
     }
-    let b = Machine::new(&sandbox, "b");
-    b.bead(["sync"]);
+    let b = Machine::new(&sandbox, "b").synced();
     let listed = b.bead(["list", "--limit", "0"]).unwrap();
     assert_eq!(listed["total"].as_i64(), Some(13));
 }
@@ -85,8 +84,7 @@ fn tracked_workspace_id_and_a_separate_coordination_remote() {
         git(args, None).trim().to_owned()
     };
     assert_eq!(count("--all"), count("refs/beads/journal"));
-    let c = Machine::new(&sandbox, "c");
-    c.bead(["init", "--prefix", "zz"]);
+    let c = Machine::new(&sandbox, "c").initialized("zz");
     let refused = c.run(["sync", "--remote", coordination, "--json"]);
     assert_eq!(code(&refused), "WORKSPACE_MISMATCH");
 }

@@ -29,9 +29,9 @@ fn listed(machine: &Machine, args: &[&str]) -> Vec<String> {
 fn parent_filter_matches_every_direct_parent() {
     let sandbox = crate::sandbox();
     let machine = machine(&sandbox, "parents");
-    let first = printed_id(machine.bead(["create", "parent one"]));
-    let second = printed_id(machine.bead(["create", "parent two"]));
-    let child = printed_id(machine.bead(["create", "child"]));
+    let first = machine.create("parent one");
+    let second = machine.create("parent two");
+    let child = machine.create("child");
     machine.bead(["dep", "add", &child, &first, "--type", "parent-child"]);
     machine.bead(["dep", "add", &child, &second, "--type", "parent-child"]);
     for parent in [&first, &second] {
@@ -47,8 +47,8 @@ fn parent_filter_matches_every_direct_parent() {
 fn a_status_named_beside_all_still_filters() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
-    let open = printed_id(a.bead(["create", "open one"]));
-    let closed = printed_id(a.bead(["create", "closed one"]));
+    let open = a.create("open one");
+    let closed = a.create("closed one");
     a.bead(["close", &closed, "--reason", "done"]);
     for args in [
         &["list", "-s", "closed"][..],
@@ -196,10 +196,10 @@ fn a_status_of_another_tool_filters_while_an_issue_has_it() {
 fn a_blank_status_is_no_filter() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
-    let open = printed_id(a.bead(["create", "open one"]));
-    let blocked = printed_id(a.bead(["create", "blocked one"]));
+    let open = a.create("open one");
+    let blocked = a.create("blocked one");
     a.bead(["update", &blocked, "--status", "blocked"]);
-    let closed = printed_id(a.bead(["create", "closed one"]));
+    let closed = a.create("closed one");
     a.bead(["close", &closed, "--reason", "done"]);
     let mut shown = vec![open.clone(), blocked.clone()];
     shown.sort();
@@ -222,8 +222,8 @@ fn a_blank_status_is_no_filter() {
 fn a_status_of_deferred_lists_deferred_issues() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
-    let open = printed_id(a.bead(["create", "open one"]));
-    let deferred = printed_id(a.bead(["create", "deferred one"]));
+    let open = a.create("open one");
+    let deferred = a.create("deferred one");
     a.bead(["update", &deferred, "--status", "deferred"]);
     assert_eq!(listed(&a, &[]), std::slice::from_ref(&open));
     assert_eq!(

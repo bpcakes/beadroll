@@ -43,8 +43,7 @@ fn prime_sync_keeps_adopted_workspace_when_retry_exchange_fails() {
     a.bead(["sync"]);
 
     let moved = clone_mirror(&sandbox, "moved-prime-retry.git");
-    let c = crate::rust_only(&sandbox, "c");
-    c.bead(["sync"]);
+    let c = crate::rust_only(&sandbox, "c").synced();
     git(
         ["remote", "set-url", "origin", moved.to_str().unwrap()],
         Some(c.checkout()),

@@ -58,8 +58,7 @@ fn diff_sync_fallback_counts_unpublished_on_adopted_workspace() {
     a.bead(["sync"]);
 
     let moved = clone_mirror(&sandbox, "moved-unpub.git");
-    let b = crate::rust_only(&sandbox, "b");
-    b.bead(["sync"]);
+    let b = crate::rust_only(&sandbox, "b").synced();
     let local = create(&b, &["Local offline work", "--offline"]);
     git(
         ["remote", "set-url", "origin", moved.to_str().unwrap()],
@@ -94,8 +93,7 @@ fn diff_sync_keeps_adopted_workspace_when_retry_exchange_fails() {
     a.bead(["sync"]);
 
     let moved = clone_mirror(&sandbox, "moved-retry.git");
-    let b = crate::rust_only(&sandbox, "b");
-    b.bead(["sync"]);
+    let b = crate::rust_only(&sandbox, "b").synced();
     git(
         ["remote", "set-url", "origin", moved.to_str().unwrap()],
         Some(b.checkout()),

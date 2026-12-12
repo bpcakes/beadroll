@@ -46,8 +46,7 @@ fn newer_event(machine: &Machine, op: &str, issue: Option<&str>, data: Json) {
 #[test]
 fn recap_names_the_dependency_key_that_replay_removed() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = crate::rust_only(&sandbox, "a").initialized("ex");
     let live = a.bead(["create", "Live dependency"]).unwrap();
     let live_key = live["id"].as_str().unwrap();
     let unrelated = a.bead(["create", "Unrelated issue"]).unwrap();
@@ -133,8 +132,7 @@ fn the_first_recap_shows_the_last_day_and_counts_what_came_before() {
 #[test]
 fn each_event_is_its_log_row_with_title_summary_machine_and_commit() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     git(["checkout", "-b", "feature/recap"], Some(a.checkout()));
     let key = create(&a, "Original");
     a.bead(["update", &key, "--title", "Renamed", "-p", "1"]);
@@ -187,8 +185,7 @@ fn each_event_is_its_log_row_with_title_summary_machine_and_commit() {
 #[test]
 fn the_three_layouts_show_the_same_activity() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     let key = create(&a, "Fix the flaky sync test");
     a.bead(["claim", &key]);
     a.bead(["comments", "add", &key, "Reproduced on macOS"]);
@@ -247,8 +244,7 @@ fn the_three_layouts_show_the_same_activity() {
 #[test]
 fn an_issue_row_names_who_wrote_its_last_event_and_when() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = crate::rust_only(&sandbox, "a").initialized("ex");
     let created = a
         .cmd(["create", "Reviewed"])
         .env("BEAD_FAILPOINTS", "clock@always=offset(-2h)")
@@ -274,8 +270,7 @@ fn an_issue_row_names_who_wrote_its_last_event_and_when() {
 #[test]
 fn issue_rows_follow_the_order_of_each_ones_last_event() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     let busy = create(&a, "Written to last");
     let quiet = create(&a, "Created after it");
     a.bead(["comments", "add", &busy, "Still going"]);
@@ -333,8 +328,7 @@ fn an_event_from_a_machine_whose_clock_is_behind_shows_when_it_arrives() {
 #[test]
 fn an_ownership_attempt_shows_once_the_remote_has_accepted_it() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = crate::rust_only(&sandbox, "a").initialized("ex");
     let key = create(&a, "Claim me");
     recap(&a);
     let stopped = a
@@ -373,8 +367,7 @@ fn events_waiting_for_a_cause_show_once_it_arrives() {
 #[test]
 fn an_event_this_bead_cannot_apply_is_reported_and_the_cursor_still_moves() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     create(&a, "Before");
     recap(&a);
     newer_event(&a, "archive", None, json!({}));
@@ -404,8 +397,7 @@ fn an_event_this_bead_cannot_apply_is_reported_and_the_cursor_still_moves() {
 #[test]
 fn hostile_text_reaches_no_layout_raw_and_json_keeps_it() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     let title = "題名\u{1b}[31m\nforged\u{202e}";
     let key = create(&a, title);
     a.bead(["comments", "add", &key, "text\r\u{1b}]8;;bad\u{7}"]);
@@ -435,12 +427,8 @@ fn hostile_text_reaches_no_layout_raw_and_json_keeps_it() {
 #[test]
 fn a_reopen_says_why() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = a.bead(["create", "x"]).unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let key = a.create("x");
     a.bead(["delete", key.as_str(), "-r", "a duplicate"]);
     a.bead(["reopen", key.as_str(), "-r", "not a duplicate"]);
     let recap = a.bead(["recap", "--all"]).unwrap();

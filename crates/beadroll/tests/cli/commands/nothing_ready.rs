@@ -119,8 +119,7 @@ fn an_issue_kept_back_by_its_status_alone_is_counted_apart() {
             issue("ex-3", json!({}), &[], &[]),
         ],
     );
-    let b = Machine::new(&sandbox, "b");
-    b.bead(["sync"]);
+    let b = Machine::new(&sandbox, "b").synced();
     a.bead(["update", "ex-3", "--status", "deferred", "--offline"]);
     b.bead(["update", "ex-3", "--status", "open", "--offline"]);
     for machine in [&a, &b, &a] {
@@ -245,8 +244,7 @@ fn uncontested_explains_contested_epic_exclusion_for_ready_and_claim_next() {
     let _grand = create(&b, &["Grandchild task", "--parent", &sib_task]);
     b.bead(["claim", &peer_task]);
 
-    let c = Machine::new(&sandbox, "c");
-    c.bead(["sync"]);
+    let c = Machine::new(&sandbox, "c").synced();
     let uncontested_json = c.bead(["ready", &epic, "--uncontested"]).unwrap();
     assert!(
         uncontested_json.as_array().unwrap().is_empty(),

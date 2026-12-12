@@ -2,10 +2,9 @@ use super::fixtures::ok;
 use beadroll_test_support::{Json, Machine, Sandbox, parse_json};
 
 fn set_up(sandbox: &Sandbox) -> (Machine, String) {
-    let a = Machine::new(sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let made = a.bead(["create", "Repeated"]).unwrap();
-    (a, made["id"].as_str().unwrap().to_owned())
+    let a = Machine::new(sandbox, "a").initialized("ex");
+    let key = a.create("Repeated");
+    (a, key)
 }
 
 fn ops(machine: &Machine, key: &str) -> Vec<String> {
@@ -86,8 +85,7 @@ fn an_update_that_asks_for_nothing_writes_nothing_and_says_so() {
 fn a_repeated_close_still_settles_a_disputed_status() {
     let sandbox = crate::sandbox();
     let (a, key) = set_up(&sandbox);
-    let b = Machine::new(&sandbox, "b");
-    b.bead(["sync"]);
+    let b = Machine::new(&sandbox, "b").synced();
     ok(&b, &["update", &key, "--status", "deferred", "--offline"]);
     ok(&a, &["close", &key, "-r", "by a"]);
     b.bead(["sync"]);

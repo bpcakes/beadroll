@@ -11,7 +11,7 @@ fn receipts(machine: &beadroll_test_support::Machine) -> usize {
 fn failed_command_does_not_forget_an_accepted_retry() {
     let sandbox = crate::sandbox();
     let owner = machine(&sandbox, "owner");
-    let key = printed_id(owner.bead(["create", "close once"]));
+    let key = owner.create("close once");
     owner.bead(["sync"]);
     let close = ["update", &key, "--claim", "--status", "closed", "--json"];
     crash_after_push(&owner, &close);
@@ -23,8 +23,8 @@ fn failed_command_does_not_forget_an_accepted_retry() {
     assert_eq!(count(&ops(&owner, &key), "close"), 1);
 
     let parent = machine(&sandbox, "parent");
-    let first = printed_id(parent.bead(["create", "first"]));
-    let second = printed_id(parent.bead(["create", "second"]));
+    let first = parent.create("first");
+    let second = parent.create("second");
     let child = printed_id(parent.bead(["create", "child", "--parent", &first]));
     parent.bead(["sync"]);
     let move_child = ["update", &child, "--claim", "--parent", &second, "--json"];
@@ -47,7 +47,7 @@ fn locale_retry_keeps_the_accepted_description() {
     std::fs::write(&body, "café body\n".as_bytes()).unwrap();
     let body = body.to_str().unwrap();
     let latin = machine(&sandbox, "latin");
-    let key = printed_id(latin.bead(["create", "locale"]));
+    let key = latin.create("locale");
     latin.bead(["sync"]);
     let describe = [
         "update",
@@ -71,7 +71,7 @@ fn locale_retry_keeps_the_accepted_description() {
     assert_eq!(count(&ops(&latin, &key), "set"), 1);
 
     let sea = machine(&sandbox, "c-locale");
-    let key = printed_id(sea.bead(["create", "locale c"]));
+    let key = sea.create("locale c");
     sea.bead(["sync"]);
     let describe = [
         "update",
@@ -96,7 +96,7 @@ fn locale_retry_keeps_the_accepted_description() {
 fn receipt_identity_holds_for_actor_sync_stdin_and_json() {
     let sandbox = crate::sandbox();
     let m = machine(&sandbox, "receipt-ok");
-    let key = printed_id(m.bead(["create", "receipt"]));
+    let key = m.create("receipt");
     m.bead(["sync"]);
     let body = sandbox.root().join("body.txt");
     std::fs::write(&body, "first body").unwrap();
@@ -125,7 +125,7 @@ fn receipt_identity_holds_for_actor_sync_stdin_and_json() {
     assert_eq!(m.show(&key)["description"].as_str(), Some("second body"));
 
     let piped = machine(&sandbox, "receipt-stdin");
-    let key = printed_id(piped.bead(["create", "stdin"]));
+    let key = piped.create("stdin");
     piped.bead(["sync"]);
     let from_stdin = [
         "update",
@@ -144,7 +144,7 @@ fn receipt_identity_holds_for_actor_sync_stdin_and_json() {
     assert_eq!(piped.show(&key)["description"].as_str(), Some("stdin two"));
 
     let flagged = machine(&sandbox, "receipt-json");
-    let key = printed_id(flagged.bead(["create", "json flag"]));
+    let key = flagged.create("json flag");
     flagged.bead(["sync"]);
     let crashed =
         crashing_after_push(&flagged, &["update", &key, "--claim", "--title", "once"]).run();
@@ -187,7 +187,7 @@ fn ascii_locale_cannot_turn_a_committed_create_into_failure() {
 fn receipt_identity_includes_resolved_file_content() {
     let sandbox = crate::sandbox();
     let machine = machine(&sandbox, "receipt-file");
-    let key = printed_id(machine.bead(["create", "receipt target"]));
+    let key = machine.create("receipt target");
     machine.bead(["sync"]);
     let body = sandbox.root().join("description.txt");
     let file = body.display().to_string();
@@ -218,10 +218,9 @@ fn an_unreadable_receipt_is_kept_and_reported() {
         return;
     }
     let sandbox = crate::sandbox();
-    let owner = crate::rust_only(&sandbox, "unreadable");
-    owner.bead(["init", "--prefix", "ex"]);
-    let key = printed_id(owner.bead(["create", "claimed once"]));
-    let other = printed_id(owner.bead(["create", "claimed after"]));
+    let owner = crate::rust_only(&sandbox, "unreadable").initialized("ex");
+    let key = owner.create("claimed once");
+    let other = owner.create("claimed after");
     owner.bead(["sync"]);
     let claim = ["claim", key.as_str(), "--json"];
     let crashed = owner

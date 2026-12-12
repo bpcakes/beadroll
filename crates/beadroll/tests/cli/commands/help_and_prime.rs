@@ -184,12 +184,8 @@ fn help_needs_no_repository_and_creates_no_state() {
 #[test]
 fn prime_says_what_is_held_provisionally_and_not_yet_published() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = a.bead(["create", "x"]).unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let key = a.create("x");
     a.bead(["claim", key.as_str(), "--offline"]);
     let primed = a.run(["prime"]);
     assert_eq!(primed.returncode(), 0, "{}", primed.stderr);

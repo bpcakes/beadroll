@@ -32,8 +32,7 @@ fn held(machine: &Machine, gate: &Gate) -> Run {
 #[test]
 fn only_output_to_a_terminal_marks_activity_seen_unless_advance_asks() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     create(&a, "One");
     let cursor = a.home().join(".recap.json");
     assert!(a.run(["recap"]).stdout.contains("One"));
@@ -58,8 +57,7 @@ fn only_output_to_a_terminal_marks_activity_seen_unless_advance_asks() {
 #[test]
 fn a_reader_that_went_away_leaves_what_it_missed_unseen() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     let key = create(&a, "Read");
     recap(&a);
     a.bead(["comments", "add", &key, "Never read"]);
@@ -87,8 +85,7 @@ fn a_reader_that_went_away_leaves_what_it_missed_unseen() {
 #[test]
 fn a_cursor_that_cannot_be_saved_says_so_and_the_activity_shows_again() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = crate::rust_only(&sandbox, "a").initialized("ex");
     let key = create(&a, "Read once");
     recap(&a);
     a.bead(["comments", "add", &key, "Shown, not saved"]);
@@ -121,8 +118,7 @@ fn a_cursor_that_cannot_be_saved_says_so_and_the_activity_shows_again() {
 #[test]
 fn two_recaps_at_once_lose_neither_ones_mark() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = crate::rust_only(&sandbox, "a").initialized("ex");
     let key = create(&a, "First answer");
     let gate = Gate::new(&sandbox, "recap-save");
     let (first, second) = beside(
@@ -159,8 +155,7 @@ fn two_recaps_at_once_lose_neither_ones_mark() {
 #[test]
 fn recaps_that_overlap_one_after_another_keep_one_frontier() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = crate::rust_only(&sandbox, "a").initialized("ex");
     let key = create(&a, "Busy");
     let (one, two) = (
         Gate::new(&sandbox, "first-save"),
@@ -203,8 +198,7 @@ fn recaps_that_overlap_one_after_another_keep_one_frontier() {
 #[test]
 fn a_recap_waiting_on_its_reader_holds_no_other_up() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     let key = create(&a, "Long discussion");
     let long = "x".repeat(400_000);
     a.cmd(["comments", "add", &key, "-f", "-"])

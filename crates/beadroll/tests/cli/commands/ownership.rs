@@ -187,8 +187,7 @@ fn claim_summaries(machine: &Machine, key: &str) -> Vec<String> {
 #[test]
 fn a_takeover_records_its_reason_in_every_claim_it_writes() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "own-a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = crate::rust_only(&sandbox, "own-a").initialized("ex");
     let create = |title: &str| json_id(&a.bead(["create", title]).expect("an issue"));
     let (theirs, free) = (create("theirs"), create("free"));
     let claimed = a.cmd(["claim", &theirs]).thread("other-thread").run();

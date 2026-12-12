@@ -109,8 +109,7 @@ fn prime_does_not_name_what_another_agent_or_another_machine_holds() {
     on(&a, "old", &["claim", &mine]);
     let other_agent = a.cmd(["claim", &theirs]).agent("claude").thread("old");
     other_agent.json();
-    let b = Machine::new(&sandbox, "b");
-    b.bead(["sync"]);
+    let b = Machine::new(&sandbox, "b").synced();
     on(&b, "old", &["claim", &elsewhere]);
     a.bead(["sync"]);
     let primed = prime(&a, "new");
@@ -247,8 +246,7 @@ fn each_list_names_five_and_counts_the_rest() {
 #[test]
 fn prime_reads_local_state_and_contacts_no_remote() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = crate::rust_only(&sandbox, "a").initialized("ex");
     let (held, merged) = (issue(&a, "held"), issue(&a, "merged"));
     work(&a, "old", &held, "feat/held");
     work(&a, "old", &merged, "feat/merged");
@@ -382,8 +380,7 @@ fn prime_shows_branch_matches_on_main_when_origin_head_is_another_branch() {
 #[test]
 fn prime_warm_cache_emits_cursor_without_reading_projection_index() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = crate::rust_only(&sandbox, "a").initialized("ex");
     let key = issue(&a, "Warm cache issue");
     for n in 0..5 {
         a.bead(["comments", "add", &key, &format!("note {n}")]);

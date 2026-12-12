@@ -187,7 +187,7 @@ fn an_online_child_answers_the_key_its_publish_settled() {
 fn closes_with_different_reasons_are_a_conflict_a_new_close_settles() {
     let sandbox = crate::sandbox();
     let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
-    let after = json_id(&a.bead(["create", "after x"]).unwrap());
+    let after = a.create("after x");
     a.bead(["dep", "add", &after, &x]);
     b.bead(["sync"]);
     a.bead(["close", &x, "-r", "fixed in abc", "--offline"]);
@@ -220,7 +220,7 @@ fn closes_with_different_reasons_are_a_conflict_a_new_close_settles() {
 fn deletes_with_different_reasons_are_one_tombstone() {
     let sandbox = crate::sandbox();
     let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
-    let after = json_id(&a.bead(["create", "after x"]).unwrap());
+    let after = a.create("after x");
     a.bead(["dep", "add", &after, &x]);
     b.bead(["sync"]);
     a.bead(["delete", &x, "-r", "a duplicate", "--offline"]);
@@ -248,8 +248,7 @@ fn closes_with_the_same_reason_agree() {
 fn concurrent_sync_from_three_machines_all_succeed() {
     let sandbox = crate::sandbox();
     let TwoMachines { a, b, .. } = two_machines(&sandbox);
-    let c = Machine::new(&sandbox, "c");
-    c.bead(["sync"]);
+    let c = Machine::new(&sandbox, "c").synced();
     for machine in [&a, &b, &c] {
         for n in 0..3 {
             let title = format!("{} item {n}", machine.name());

@@ -195,8 +195,7 @@ fn a_tracker_that_cannot_be_read_is_reported_and_the_others_still_show() {
 #[test]
 fn an_entry_of_the_home_bead_cannot_inspect_is_reported_and_the_others_still_show() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "one"]);
+    let a = Machine::new(&sandbox, "a").initialized("one");
     create(&a, "Shown all the same");
     let entry = a.home().join("loop");
     std::os::unix::fs::symlink("loop", &entry).unwrap();
@@ -369,8 +368,7 @@ fn a_recap_that_only_owes_a_window_leaves_the_time_a_later_tracker_starts_at() {
     create(&a, "Seen");
     recap(&a);
     let elsewhere = crate::sandbox();
-    let c = Machine::new(&elsewhere, "c");
-    c.bead(["init", "--prefix", "three"]);
+    let c = Machine::new(&elsewhere, "c").initialized("three");
     create(&c, "Written between the recaps");
     b.bead(["init", "--prefix", "two"]);
     assert!(events(&recap(&a)).is_empty());
@@ -401,8 +399,7 @@ fn the_cursor_files_cannot_be_taken_for_a_store() {
 #[test]
 fn a_cursor_that_is_not_one_is_reported_and_never_replaced() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = crate::rust_only(&sandbox, "a").initialized("ex");
     create(&a, "Unseen");
     let path = a.home().join(".recap.json");
     for bytes in [
@@ -436,8 +433,7 @@ fn a_cursor_that_is_not_one_is_reported_and_never_replaced() {
 #[test]
 fn the_cursor_keeps_a_frontier_however_long_the_history() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = crate::rust_only(&sandbox, "a").initialized("ex");
     let key = create(&a, "Busy");
     for n in 0..30 {
         a.bead([

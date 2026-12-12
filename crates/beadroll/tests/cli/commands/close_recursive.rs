@@ -61,8 +61,7 @@ fn closes_the_subtree_children_first_in_one_command_and_publishes_it() {
     for key in [&e, &child_a, &child_b, &g] {
         assert_eq!(a.show(key)["close_reason"].as_str(), Some("all done"));
     }
-    let b = Machine::new(&sandbox, "b");
-    b.bead(["sync"]);
+    let b = Machine::new(&sandbox, "b").synced();
     for key in [&e, &child_a, &child_b, &g] {
         assert_eq!(status(&b, key), "closed", "{key}");
     }
@@ -162,8 +161,7 @@ fn another_owners_claim_beneath_refuses_all_and_names_each_until_forced() {
 fn another_owners_claim_on_a_deleted_issue_beneath_refuses_too() {
     let sandbox = crate::sandbox();
     let (a, [e, child_a, _, g]) = tree(&sandbox);
-    let b = Machine::new(&sandbox, "b");
-    b.bead(["sync"]);
+    let b = Machine::new(&sandbox, "b").synced();
     ok(&a, &["claim", &g, "--actor", "other"]);
     ok(&b, &["delete", &g, "--offline"]);
     b.bead(["sync"]);
@@ -199,8 +197,7 @@ fn this_actors_claim_beneath_ends_with_the_close() {
         "{closed:?}"
     );
     assert!(a.show(&child_a)["claim"] == Json::Null);
-    let b = Machine::new(&sandbox, "b");
-    b.bead(["sync"]);
+    let b = Machine::new(&sandbox, "b").synced();
     assert_eq!(status(&b, &child_a), "closed");
     assert!(b.show(&child_a)["claim"] == Json::Null);
 }
@@ -269,13 +266,11 @@ fn overlapping_roots_close_each_issue_once_and_a_second_parent_outside_stays_ope
 #[test]
 fn a_parent_loop_merged_from_two_machines_ends() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     let k = create(&a, "k", None);
     let m = create(&a, "m", None);
     let z = create(&a, "beneath m", Some(&m));
-    let b = Machine::new(&sandbox, "b");
-    b.bead(["sync"]);
+    let b = Machine::new(&sandbox, "b").synced();
     ok(
         &a,
         &["dep", "add", &m, &k, "--type", "parent-child", "--offline"],
@@ -304,8 +299,7 @@ fn offline_it_is_recorded_and_said_to_be_unpublished() {
             .any(|line| line == "4 events not yet published: bead sync"),
         "{said}"
     );
-    let b = Machine::new(&sandbox, "b");
-    b.bead(["sync"]);
+    let b = Machine::new(&sandbox, "b").synced();
     for key in [&e, &child_a, &child_b, &g] {
         assert_eq!(status(&b, key), "open", "{key}");
     }
