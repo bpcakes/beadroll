@@ -1,3 +1,5 @@
+mod window;
+
 use std::ffi::OsStr;
 use std::path::Path;
 use std::sync::Arc;
@@ -6,6 +8,7 @@ use beadroll_core::json::{Format, write};
 use beadroll_store::{Actor, Configuration, Settings, Workspace};
 
 use crate::{Json, Machine, PublishedPair, json};
+pub use window::{Arrival, MergeWindow};
 
 pub fn receipt_signature(actor: &Actor, args: Json, request: Json) -> String {
     let receipt = json!({"actor": (actor.value.clone()), "args": args, "request": request});

@@ -1,8 +1,18 @@
-use std::fs::{File, FileTimes, Permissions};
+use std::fs::{File, FileTimes, OpenOptions, Permissions};
+use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
+
+#[track_caller]
+pub fn append_bytes(path: &Path, bytes: &[u8]) {
+    OpenOptions::new()
+        .append(true)
+        .open(path)
+        .and_then(|mut file| file.write_all(bytes))
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+}
 
 pub struct RestoreMode(pub PathBuf, pub u32);
 

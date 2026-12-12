@@ -1,14 +1,12 @@
-use std::path::{Path, PathBuf};
-use std::time::Duration;
-
 use beadroll_core::json::{Object, Value};
 use beadroll_core::op::OpName;
-use beadroll_store::{Endpoint, Workspace, glob_ending, json_text, read_attempt, replica_id};
+use beadroll_store::{Endpoint, Workspace, replica_id};
 use beadroll_sync::{publish_soon, synchronise, writing};
-use beadroll_test_support::{Machine, Sandbox, backdate, json, json_line};
+use beadroll_test_support::store::{Arrival, MergeWindow};
+use beadroll_test_support::{Machine, json, json_line};
 
 use crate::support::{
-    Gate, LocalIssue, actor, alongside, claim_command, local_issue, sandbox, text, workspace,
+    Gate, LocalIssue, actor, alongside, claim_command, local_issue, sandbox, workspace,
 };
 
 const COUNTED: (&str, &str) = (
@@ -107,219 +105,76 @@ fn a_claim_reads_the_state_once_a_round() {
     assert!(a.show(&key).get("claim").is_some());
 }
 
-struct Window {
-    sandbox: Sandbox,
-    a: Machine,
-    b: Machine,
-    keys: [String; 3],
+fn window() -> MergeWindow {
+    MergeWindow::new(sandbox(), Machine::new, ["x"; 3])
 }
 
-impl Window {
-    fn new() -> Window {
-        let sandbox = sandbox();
-        let (a, b) = (Machine::new(&sandbox, "a"), Machine::new(&sandbox, "b"));
-        let a = a.initialized("ex");
-        let keys = std::array::from_fn(|_| a.create("x"));
-        b.bead(["sync"]);
-        Window {
-            sandbox,
-            a,
-            b,
-            keys,
-        }
-    }
-
-    fn theirs(&self) -> String {
-        let folders = |machine: &Machine| -> Vec<String> {
-            let events = machine.store().join("events");
-            let names = std::fs::read_dir(events).expect("a store's events");
-            names
-                .map(|entry| entry.expect("an entry").file_name())
-                .map(|name| name.to_string_lossy().into_owned())
-                .collect()
-        };
-        self.only_on_peer(folders)
-    }
-
-    fn only_on_peer(&self, names: impl Fn(&Machine) -> Vec<String>) -> String {
-        let known = names(&self.a);
-        let mut own: Vec<String> = (names(&self.b).into_iter())
-            .filter(|name| !known.contains(name))
-            .collect();
-        assert_eq!(own.len(), 1, "the entries b wrote alone: {own:?}");
-        own.pop().expect("a single new entry")
-    }
-
-    fn check_change(&self, path: &str, write: impl FnOnce(&Path, &Path) + Send) {
-        let from = self.b.store().join("events").join(path);
-        let to = self.a.store().join("events").join(path);
-        let written = last_id(&from);
-        let ws = self.claim_while(|| write(&from, &to));
-        let causes = self.causes(&ws);
-        assert!(causes.contains(&written), "{written} among {causes:?}");
-    }
-
-    fn rename_over(&self, path: &str) -> impl FnOnce() + Send + use<> {
-        let target = self.a.store().join("events").join(path);
-        move || {
-            let new = target.with_extension("json.window");
-            std::fs::copy(&target, &new).expect("a copy");
-            std::fs::rename(&new, &target).expect("a rename");
-            aged(target.parent().expect("a folder"));
-        }
-    }
-
-    fn lacking(&self, folder: &str) -> String {
-        let names = |machine: &Machine| -> Vec<String> {
-            let claims = machine.store().join("events").join(folder).join("claims");
-            let files = glob_ending(&claims, ".json");
-            let name = |file: &PathBuf| file.file_name().map(|n| n.to_string_lossy().into_owned());
-            files.iter().filter_map(name).collect()
-        };
-        self.only_on_peer(names)
-    }
-
-    fn claim_while(&self, write: impl FnOnce() + Send) -> Workspace {
-        let gate = Gate::new(&self.sandbox, "window");
-        let spec = format!(
-            "projection.read@nth(1000000)=sleep(0);ownership.before-transaction={}",
-            gate.action()
-        );
-        let ws = workspace(
-            &self.a,
-            self.sandbox.origin(),
-            &[("BEAD_FAILPOINTS", &spec)],
-        );
-        let actor = actor(&self.a);
-        let (claimed, met) = alongside(
-            || claim_command(&ws, &actor, &self.keys[0]),
-            |done| gate.meet(done, write),
-        );
-        claimed.expect("a claim");
-        assert!(met.is_some(), "the claim never reached the window");
-        assert_eq!(reads(&ws), 2, "the merge's read, and the store read again");
-        ws
-    }
-
-    fn causes(&self, ws: &Workspace) -> Vec<String> {
-        let replica = replica_id(&ws.settings).expect("an identity");
-        let claims = ws
-            .events_dir
-            .join(replica.expect("a replica").as_str())
-            .join("claims");
-        let files = glob_ending(&claims, ".json");
-        assert_eq!(files.len(), 1, "the claims accepted: {files:?}");
-        let events = read_attempt(&files[0], None);
-        assert_eq!(events.len(), 1, "{events:?}");
-        let deps = events[0]["deps"].as_array().expect("causes");
-        deps.iter().map(text).collect()
-    }
+fn claim_while(s: &MergeWindow, write: impl FnOnce() + Send) {
+    let gate = Gate::new(&s.sandbox, "window");
+    let spec = format!(
+        "projection.read@nth(1000000)=sleep(0);ownership.before-transaction={}",
+        gate.action()
+    );
+    let ws = workspace(&s.a, s.sandbox.origin(), &[("BEAD_FAILPOINTS", &spec)]);
+    let actor = actor(&s.a);
+    let (claimed, met) = alongside(
+        || claim_command(&ws, &actor, &s.keys[0]),
+        |done| gate.meet(done, write),
+    );
+    claimed.expect("a claim");
+    assert!(met.is_some(), "the claim never reached the window");
+    assert_eq!(reads(&ws), 2, "the merge's read, and the store read again");
+    assert_eq!(
+        replica_id(&ws.settings).unwrap().unwrap().as_str(),
+        s.a.replica_id()
+    );
 }
 
-fn copy_over(from: &Path, to: &Path) {
-    let folder = to.parent().expect("a folder");
-    std::fs::create_dir_all(folder).expect("a folder");
-    std::fs::copy(from, to).expect("a copy");
-    aged(folder);
-}
-
-fn append_rest(from: &Path, to: &Path) {
-    let (theirs, ours) = (std::fs::read(from).unwrap(), std::fs::read(to).unwrap());
-    let rest = theirs.strip_prefix(ours.as_slice()).expect("a longer copy");
-    let mut segment = std::fs::OpenOptions::new().append(true).open(to).unwrap();
-    std::io::Write::write_all(&mut segment, rest).expect("an append");
-}
-
-fn only_claim(claims: &Path) -> String {
-    let files = glob_ending(claims, ".json");
-    assert_eq!(files.len(), 1, "{files:?}");
-    files[0]
-        .file_name()
-        .expect("a name")
-        .to_string_lossy()
-        .into_owned()
-}
-
-fn aged(dir: &Path) {
-    backdate(dir, Duration::from_secs(60));
-}
-
-fn last_id(file: &Path) -> String {
-    let data = std::fs::read(file).expect("a journal file");
-    let last = data.split(|b| *b == b'\n').rfind(|line| !line.is_empty());
-    let event = json_text(last.expect("an event")).expect("an event");
-    text(&event["id"])
-}
-
-#[test]
-fn a_segment_written_after_the_merge_is_read_by_the_claims_transaction() {
-    let s = Window::new();
-    s.b.bead([
-        "comments",
-        "add",
-        &s.keys[1],
-        "written meanwhile",
-        "--offline",
-    ]);
-    let segment = format!("{}/000001.jsonl", s.theirs());
-    s.check_change(&segment, copy_over);
+fn check_change(arrival: Arrival) {
+    let s = window();
+    let (written, write) = s.prepare(arrival);
+    claim_while(&s, write);
+    s.assert_cause(&written);
     assert!(s.a.show(&s.keys[0]).get("claim").is_some());
 }
 
 #[test]
+fn a_segment_written_after_the_merge_is_read_by_the_claims_transaction() {
+    check_change(Arrival::NewSegment);
+}
+
+#[test]
 fn an_event_appended_to_a_segment_after_the_merge_is_read_by_the_claims_transaction() {
-    let s = Window::new();
-    s.b.bead(["comments", "add", &s.keys[1], "published"]);
-    let theirs = s.theirs();
-    s.a.bead(["sync"]);
-    s.b.bead(["comments", "add", &s.keys[1], "kept back", "--offline"]);
-    let segment = format!("{theirs}/000001.jsonl");
-    s.check_change(&segment, append_rest);
+    check_change(Arrival::AppendedEvent);
 }
 
 #[test]
 fn an_attempt_file_written_after_the_merge_is_read_by_the_claims_transaction() {
-    let s = Window::new();
-    s.b.bead(["claim", &s.keys[1], "--offline"]);
-    let theirs = s.theirs();
-    let attempts = s.b.store().join("events").join(&theirs).join("claims");
-    let name = only_claim(&attempts);
-    s.check_change(&format!("{theirs}/claims/{name}"), copy_over);
+    check_change(Arrival::FirstAttempt);
 }
 
 #[test]
 fn an_attempt_file_added_to_a_claims_directory_after_the_merge_is_read_by_the_claims_transaction() {
-    let s = Window::new();
-    s.b.bead(["claim", &s.keys[1]]);
-    let theirs = s.theirs();
-    s.a.bead(["sync"]);
-    s.b.bead(["claim", &s.keys[2], "--offline"]);
-    let name = s.lacking(&theirs);
-    s.check_change(&format!("{theirs}/claims/{name}"), copy_over);
+    check_change(Arrival::AdditionalAttempt);
 }
 
 #[test]
 fn an_attempt_file_replaced_after_the_merge_is_read_by_the_claims_transaction() {
-    let s = Window::new();
-    s.b.bead(["claim", &s.keys[1]]);
-    let theirs = s.theirs();
-    s.a.bead(["sync"]);
-    let claims = s.a.store().join("events").join(&theirs).join("claims");
-    let name = only_claim(&claims);
-    s.claim_while(s.rename_over(&format!("{theirs}/claims/{name}")));
+    let s = window();
+    claim_while(&s, s.replace_attempt());
 }
 
 #[test]
 fn a_claim_whose_merge_wrote_files_still_reads_the_state_once() {
     let writes: [&[&str]; 2] = [&["comments", "add", "KEY", "meanwhile"], &["claim", "KEY"]];
     for write in writes {
-        let s = Window::new();
+        let s = window();
         let args = write.iter().map(|arg| arg.replace("KEY", &s.keys[1]));
         s.b.bead(args.collect::<Vec<String>>());
         let ws = workspace(&s.a, s.sandbox.origin(), &[COUNTED]);
         claim_command(&ws, &actor(&s.a), &s.keys[0]).expect("a claim");
         assert_eq!(reads(&ws), 1, "after {write:?}");
-        let causes = s.causes(&ws);
+        let causes = s.causes();
         assert_eq!(causes.len(), 1, "{causes:?}");
         assert!(s.a.show(&s.keys[0]).get("claim").is_some());
     }

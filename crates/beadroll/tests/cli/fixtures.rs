@@ -1,15 +1,14 @@
-use std::fs::OpenOptions;
-use std::io::{ErrorKind, Write as _};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use beadroll_core::json::{Format, write};
 use beadroll_test_support::events::{Event, id_at};
-pub(crate) use beadroll_test_support::published_issue;
 use beadroll_test_support::{
     Gate, Invocation, Json, Machine, ProcessGroup, PublishedPair, Run, Sandbox, Spawned, code,
     files_ending, git, git_on_path, json, json_member, parse_json, segments_in, shell_quoted,
 };
+pub(crate) use beadroll_test_support::{append_bytes, published_issue};
 
 pub(crate) const COMPACT_ASCII: Format = Format {
     ascii: true,
@@ -60,15 +59,6 @@ pub(crate) fn side_files(path: &Path, mark: &str) -> Vec<PathBuf> {
         .filter(|entry| entry.file_name().to_string_lossy().contains(mark))
         .map(|entry| entry.path())
         .collect()
-}
-
-#[track_caller]
-pub(crate) fn append_bytes(path: &Path, bytes: &[u8]) {
-    OpenOptions::new()
-        .append(true)
-        .open(path)
-        .and_then(|mut file| file.write_all(bytes))
-        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
 }
 
 pub(crate) fn metas(machine: &Machine) -> Vec<PathBuf> {
