@@ -17,6 +17,9 @@ pub mod readiness;
 mod sandbox;
 mod shell;
 mod spawned;
+#[cfg(feature = "store")]
+pub mod store;
+mod trackers;
 pub mod values;
 mod wait;
 
@@ -27,11 +30,12 @@ pub use isolation::assert_git_isolation;
 pub use machine::{
     Invocation, Machine, Run, UNPROFILED, code, converge, failure_code, reported_code,
 };
-pub use output::uncoloured;
+pub use output::{head, tail, uncoloured};
 pub use pool::pool_map;
 pub use sandbox::{Sandbox, SandboxInvocation, UNDER_TEST, built_bead, git, git_command};
 pub use shell::{git_on_path, shell_quoted, ulimit_block};
 pub use spawned::{Drained, ProcessGroup, Spawned, drain};
+pub use trackers::{PublishedPair, published_issue};
 pub use wait::{REMOTE_SETTLES, exited_within, wait_until, within};
 
 pub fn parse_json(text: &str) -> Result<Json, String> {

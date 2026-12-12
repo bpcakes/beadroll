@@ -37,6 +37,10 @@ pub fn ordered_id(n: impl TryInto<u64>) -> String {
     id_at(1_790_000_000_000 + n, n)
 }
 
+pub fn uid(n: u64) -> EventId {
+    EventId::parse(&id(n)).expect("valid test event id")
+}
+
 pub fn id_now(offset: u128) -> String {
     let millis = SystemTime::now()
         .duration_since(UNIX_EPOCH)
