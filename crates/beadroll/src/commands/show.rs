@@ -12,8 +12,8 @@ use beadroll_core::view::{Detail, Merged, icon};
 use beadroll_store::{merged_into_default, view_selecting};
 
 use super::{
-    Context, DETAIL_FIELDS, Failure, Line, Lookup, ProjectTarget, Reply, Tone, issue_not_found,
-    need_tracker, parse_fields, written,
+    Context, DETAIL_FIELDS, Failure, IssueRef, Line, Lookup, ProjectTarget, Reply, Tone,
+    issue_not_found, need_tracker, parse_fields, written,
 };
 
 const HISTORY_SHOWN: usize = 5;
@@ -157,10 +157,7 @@ pub(crate) fn show(ctx: &Context<'_>, args: &ShowArgs) -> Result<Reply, Failure>
     let targets = args.lookup.parse_all(&args.ids)?;
     let (st, uids) = view_selecting(ctx.ws, |st| {
         need_tracker(st)?;
-        let uids: Vec<EventId> = targets
-            .iter()
-            .map(|target| target.resolve(st).map(Issue::uid))
-            .collect::<Result<Vec<_>, _>>()?;
+        let uids = IssueRef::resolve_uids(&targets, st)?;
         Ok::<_, Failure>((uids.clone(), uids))
     })?;
     let issues: Vec<&Issue> = uids

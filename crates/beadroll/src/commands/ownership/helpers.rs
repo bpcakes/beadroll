@@ -238,9 +238,7 @@ pub(crate) fn map_details<T>(
     targets: &[IssueRef],
     mut map: impl FnMut(ShownItem) -> T,
 ) -> Result<Vec<T>, Failure> {
-    let issues = (targets.iter())
-        .map(|target| target.resolve(st))
-        .collect::<Result<Vec<_>, Failure>>()?;
+    let issues = IssueRef::resolve_all(targets, st)?;
     map_details_of(st, &issues, &mut map)
 }
 

@@ -28,10 +28,7 @@ pub(super) fn edits(
     status: Option<&str>,
 ) -> Result<WrittenEdits, Failure> {
     need_tracker(st)?;
-    let issues = targets
-        .iter()
-        .map(|target| target.resolve(st))
-        .collect::<Result<Vec<_>, Failure>>()?;
+    let issues = IssueRef::resolve_all(targets, st)?;
     let new_parent: Option<EventId> = match parent {
         Some(parent) => Some(parent.resolve(st)?.uid()),
         None => None,

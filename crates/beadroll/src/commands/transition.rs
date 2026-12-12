@@ -432,10 +432,7 @@ fn plan(st: &State, targets: &[IssueRef], args: &TransitionArgs) -> Result<Plan,
         }
         return Ok(plan);
     }
-    let named = targets
-        .iter()
-        .map(|target| target.resolve(st).map(Issue::uid))
-        .collect::<Result<Vec<EventId>, Failure>>()?;
+    let named = IssueRef::resolve_uids(targets, st)?;
     for uid in st.subtrees_leaf_up(&named) {
         let beneath = !named.contains(&uid);
         let done = st.issue(uid).is_none_or(|issue| {
