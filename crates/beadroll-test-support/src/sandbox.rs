@@ -129,7 +129,7 @@ impl Sandbox {
         SandboxInvocation::new(self, args)
     }
 
-    pub fn bare(&self, name: &str) -> PathBuf {
+    pub fn bare(&self, name: impl AsRef<Path>) -> PathBuf {
         let path = self.root.join(name);
         let args: [&OsStr; 5] = [
             "init".as_ref(),

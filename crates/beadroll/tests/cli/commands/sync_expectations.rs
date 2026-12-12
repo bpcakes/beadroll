@@ -3,7 +3,36 @@ mod remote_id;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 
-use beadroll_test_support::{Machine, code, git, git_command};
+use beadroll_test_support::{Json, Machine, Run, code, git};
+
+use crate::fixtures::error_document;
+
+#[track_caller]
+fn mismatch(run: Run) -> String {
+    error_document(&run, "EXPECTATION_MISMATCH");
+    run.stderr
+}
+
+fn remote_mismatch(machine: &Machine, remote: impl AsRef<OsStr>, expected: &str) -> String {
+    mismatch(machine.run([
+        OsStr::new("sync"),
+        OsStr::new("--json"),
+        OsStr::new("--remote"),
+        remote.as_ref(),
+        OsStr::new("--expect-remote"),
+        OsStr::new(expected),
+    ]))
+}
+
+fn offline_snapshot(machine: &Machine, origin: impl AsRef<OsStr>) -> Json {
+    machine.set_origin(origin);
+    machine.bead(["init", "--prefix", "ex", "--offline"]);
+    let info = machine.bead(["info"]).unwrap();
+    let snapshot = machine.bead(["snapshot"]).unwrap();
+    assert_eq!(info["remote"], snapshot["remote"]);
+    assert_eq!(info["remote_id"], snapshot["remote_id"]);
+    snapshot
+}
 
 #[test]
 fn sync_exchanges_only_through_the_remote_and_ref_it_expects() {
@@ -16,38 +45,21 @@ fn sync_exchanges_only_through_the_remote_and_ref_it_expects() {
     let published = sandbox.remote_journal();
     assert!(published.is_some());
 
-    let elsewhere = a.run(["sync", "--json", "--expect-remote", "/elsewhere.git"]);
-    assert_eq!(
-        code(&elsewhere),
-        "EXPECTATION_MISMATCH",
-        "{}",
-        elsewhere.stderr
-    );
-    let other_ref = a.run(["sync", "--json", "--expect-ref", "refs/beads/other"]);
-    assert_eq!(
-        code(&other_ref),
-        "EXPECTATION_MISMATCH",
-        "{}",
-        other_ref.stderr
-    );
+    mismatch(a.run(["sync", "--json", "--expect-remote", "/elsewhere.git"]));
+    mismatch(a.run(["sync", "--json", "--expect-ref", "refs/beads/other"]));
     assert_eq!(sandbox.remote_journal(), published);
 
     let config = a.checkout().join(".beadroll.json");
     std::fs::write(&config, "{\n \"ref\": \"refs/beads/other\"\n}\n").unwrap();
-    let moved = a.run([
+    let moved = mismatch(a.run([
         "sync",
         "--json",
         "--expect-remote",
         &remote,
         "--expect-ref",
         &ref_name,
-    ]);
-    assert_eq!(code(&moved), "EXPECTATION_MISMATCH", "{}", moved.stderr);
-    assert!(
-        moved.stderr.contains("refs/beads/other"),
-        "{}",
-        moved.stderr
-    );
+    ]));
+    assert!(moved.contains("refs/beads/other"), "{moved}");
     assert_eq!(sandbox.remote_journal(), published);
     std::fs::remove_file(&config).unwrap();
 
@@ -66,20 +78,11 @@ fn sync_exchanges_only_through_the_remote_and_ref_it_expects() {
 }
 
 fn assert_redacted_mismatch(a: &Machine, expected: &str, secret: &str) {
-    for args in [
-        &["sync", "--json", "--expect-remote", expected][..],
-        &["sync", "--expect-remote", expected][..],
-    ] {
-        let refused = a.run(args);
-        assert_eq!(refused.returncode(), 1, "{}", refused.stderr);
-        if args.contains(&"--json") {
-            assert_eq!(code(&refused), "EXPECTATION_MISMATCH", "{}", refused.stderr);
-        }
-        assert!(
-            !refused.stderr.contains(secret),
-            "leaked {secret:?} in {}",
-            refused.stderr
-        );
+    let json = mismatch(a.run(["sync", "--json", "--expect-remote", expected]));
+    let human = a.run(["sync", "--expect-remote", expected]);
+    assert_eq!(human.returncode(), 1, "{}", human.stderr);
+    for said in [json, human.stderr] {
+        assert!(!said.contains(secret), "leaked {secret:?} in {said}");
     }
 }
 
@@ -103,52 +106,22 @@ fn remote_expectation_mismatch_redacts_credentials_from_stderr() {
         assert_redacted_mismatch(&a, expected, secret);
     }
 
-    let same_host = a.run([
-        "sync",
-        "--json",
-        "--remote",
-        "https://user:actualsecret@example.com/org/repo.git",
-        "--expect-remote",
-        "https://user:actualsecret@example.com/org/repo.git",
-    ]);
-    assert_eq!(
-        code(&same_host),
-        "EXPECTATION_MISMATCH",
-        "{}",
-        same_host.stderr
-    );
-    assert!(
-        !same_host.stderr.contains("actualsecret"),
-        "leaked password in {}",
-        same_host.stderr
-    );
+    let remote = "https://user:actualsecret@example.com/org/repo.git";
+    let same_host = remote_mismatch(&a, remote, remote);
+    assert!(!same_host.contains("actualsecret"), "{same_host}");
 
-    let query_both = a.run([
-        "sync",
-        "--json",
-        "--remote",
+    let query_both = remote_mismatch(
+        &a,
         "https://example.com/org/repo.git?access_token=actualquery",
-        "--expect-remote",
         "https://example.com/org/repo.git?access_token=expectedquery",
-    ]);
-    assert_eq!(
-        code(&query_both),
-        "EXPECTATION_MISMATCH",
-        "{}",
-        query_both.stderr
     );
     for secret in ["actualquery", "expectedquery"] {
         assert!(
-            !query_both.stderr.contains(secret),
-            "leaked {secret:?} in {}",
-            query_both.stderr
+            !query_both.contains(secret),
+            "leaked {secret:?} in {query_both}"
         );
     }
-    assert!(
-        query_both.stderr.contains("(credentials omitted)"),
-        "{}",
-        query_both.stderr
-    );
+    assert!(query_both.contains("(credentials omitted)"), "{query_both}");
 }
 
 #[test]
@@ -157,21 +130,10 @@ fn remote_expectation_refuses_lossy_question_mark_for_non_utf8_path() {
     let a = Machine::new(&sandbox, "a").initialized("ex");
 
     let raw_remote = OsStr::from_bytes(b"/nonexistent/repo-\xff.git");
-    let refused = a
-        .cmd([
-            OsStr::new("sync"),
-            OsStr::new("--json"),
-            OsStr::new("--remote"),
-            raw_remote,
-            OsStr::new("--expect-remote"),
-            OsStr::new("/nonexistent/repo-?.git"),
-        ])
-        .run();
-    assert_eq!(code(&refused), "EXPECTATION_MISMATCH", "{}", refused.stderr);
+    let refused = remote_mismatch(&a, raw_remote, "/nonexistent/repo-?.git");
     assert!(
-        refused.stderr.contains(r"\\udcff"),
-        "expected reversible byte escape in {}",
-        refused.stderr
+        refused.contains(r"\\udcff"),
+        "expected reversible byte escape in {refused}"
     );
 }
 
@@ -185,44 +147,19 @@ fn removing_an_expected_remote_is_an_expectation_mismatch() {
         .to_owned();
     git(["remote", "remove", "origin"], Some(a.checkout()));
 
-    let guarded = a.run(["sync", "--json", "--expect-remote", &remote]);
-    assert_eq!(code(&guarded), "EXPECTATION_MISMATCH", "{}", guarded.stderr);
-
-    let secret_guarded = a.run([
-        "sync",
-        "--json",
-        "--expect-remote",
-        "https://user:removedsecret@example.com/org/repo.git",
-    ]);
-    assert_eq!(
-        code(&secret_guarded),
-        "EXPECTATION_MISMATCH",
-        "{}",
-        secret_guarded.stderr
-    );
-    assert!(
-        !secret_guarded.stderr.contains("removedsecret"),
-        "leaked password in {}",
-        secret_guarded.stderr
-    );
-
-    let query_removed = a.run([
-        "sync",
-        "--json",
-        "--expect-remote",
-        "https://example.com/org/repo.git?access_token=removedquery",
-    ]);
-    assert_eq!(
-        code(&query_removed),
-        "EXPECTATION_MISMATCH",
-        "{}",
-        query_removed.stderr
-    );
-    assert!(
-        !query_removed.stderr.contains("removedquery"),
-        "leaked query token in {}",
-        query_removed.stderr
-    );
+    mismatch(a.run(["sync", "--json", "--expect-remote", &remote]));
+    for (expected, secret) in [
+        (
+            "https://user:removedsecret@example.com/org/repo.git",
+            "removedsecret",
+        ),
+        (
+            "https://example.com/org/repo.git?access_token=removedquery",
+            "removedquery",
+        ),
+    ] {
+        assert_redacted_mismatch(&a, expected, secret);
+    }
 
     let unguarded = a.run(["sync", "--json"]);
     assert_eq!(code(&unguarded), "NO_REMOTE", "{}", unguarded.stderr);
@@ -232,66 +169,19 @@ fn removing_an_expected_remote_is_an_expectation_mismatch() {
 fn non_utf8_remote_reported_by_info_and_snapshot_cannot_match_a_question_mark_path() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a");
-    let status = git_command()
-        .args([
-            OsStr::new("config"),
-            OsStr::new("remote.origin.url"),
-            OsStr::from_bytes(b"/nonexistent/repo-\xff.git"),
-        ])
-        .current_dir(a.checkout())
-        .status()
-        .unwrap();
-    assert!(status.success());
-    a.bead(["init", "--prefix", "ex", "--offline"]);
-
-    let info = a.bead(["info"]).unwrap();
-    let snapshot = a.bead(["snapshot"]).unwrap();
-    assert_eq!(info["remote"], snapshot["remote"]);
-    assert_eq!(info["remote_id"], snapshot["remote_id"]);
+    let snapshot = offline_snapshot(&a, OsStr::from_bytes(b"/nonexistent/repo-\xff.git"));
     let remote_id = snapshot["remote_id"].as_str().unwrap();
     assert!(remote_id.starts_with("sha256:"), "{remote_id:?}");
     let shown = snapshot["remote"].as_str().unwrap();
     assert!(shown.starts_with("unknown (non-utf8: "), "{shown:?}");
     assert_ne!(shown, "/nonexistent/repo-?.git");
 
-    let switched = a.run([
-        "sync",
-        "--json",
-        "--remote",
-        "/nonexistent/repo-?.git",
-        "--expect-remote",
-        shown,
-    ]);
-    assert_eq!(
-        code(&switched),
-        "EXPECTATION_MISMATCH",
-        "{}",
-        switched.stderr
-    );
-
-    let unchanged = a.run(["sync", "--json", "--expect-remote", shown]);
-    assert_eq!(
-        code(&unchanged),
-        "EXPECTATION_MISMATCH",
-        "{}",
-        unchanged.stderr
-    );
-
-    let other_invalid = a
-        .cmd([
-            OsStr::new("sync"),
-            OsStr::new("--json"),
-            OsStr::new("--remote"),
-            OsStr::from_bytes(b"/nonexistent/repo-\xfe.git"),
-            OsStr::new("--expect-remote"),
-            OsStr::new(remote_id),
-        ])
-        .run();
-    assert_eq!(
-        code(&other_invalid),
-        "EXPECTATION_MISMATCH",
-        "{}",
-        other_invalid.stderr
+    remote_mismatch(&a, "/nonexistent/repo-?.git", shown);
+    mismatch(a.run(["sync", "--json", "--expect-remote", shown]));
+    remote_mismatch(
+        &a,
+        OsStr::from_bytes(b"/nonexistent/repo-\xfe.git"),
+        remote_id,
     );
 
     let guarded_unchanged = a.run(["sync", "--json", "--expect-remote", remote_id]);
@@ -308,28 +198,8 @@ fn non_utf8_remote_reported_by_info_and_snapshot_cannot_match_a_question_mark_pa
 fn guarded_sync_succeeds_through_non_utf8_remote_id() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a");
-    let mut bare_bytes = sandbox.root().as_os_str().as_bytes().to_vec();
-    bare_bytes.extend_from_slice(b"/remote-\xff.git");
-    let bare = std::path::PathBuf::from(OsStr::from_bytes(&bare_bytes));
-    std::fs::create_dir(&bare).unwrap();
-    let init_bare = git_command()
-        .args([OsStr::new("init"), OsStr::new("--bare"), OsStr::new("-q")])
-        .arg(&bare)
-        .status()
-        .unwrap();
-    assert!(init_bare.success());
-    let set_bare = git_command()
-        .args([OsStr::new("config"), OsStr::new("remote.origin.url")])
-        .arg(&bare)
-        .current_dir(a.checkout())
-        .status()
-        .unwrap();
-    assert!(set_bare.success());
-    a.bead(["init", "--prefix", "ex", "--offline"]);
-
-    let info = a.bead(["info"]).unwrap();
-    let snapshot = a.bead(["snapshot"]).unwrap();
-    assert_eq!(info["remote_id"], snapshot["remote_id"]);
+    let bare = sandbox.bare(OsStr::from_bytes(b"remote-\xff.git"));
+    let snapshot = offline_snapshot(&a, bare);
     let remote_id = snapshot["remote_id"].as_str().unwrap();
     let synced = a.bead(["sync", "--expect-remote", remote_id]).unwrap();
     assert_eq!(synced["pushed"].as_i64(), Some(1));
@@ -369,13 +239,7 @@ fn malformed_credential_bearing_remote_expectations_never_leak_secrets() {
 
     git(["remote", "remove", "origin"], Some(a.checkout()));
     for (expected, secret) in cases {
-        let refused = a.run(["sync", "--json", "--expect-remote", expected]);
-        assert_eq!(code(&refused), "EXPECTATION_MISMATCH", "{}", refused.stderr);
-        assert!(
-            !refused.stderr.contains(secret),
-            "leaked {secret:?} with no remote in {}",
-            refused.stderr
-        );
+        assert_redacted_mismatch(&a, expected, secret);
     }
 }
 
@@ -394,15 +258,11 @@ fn malformed_actual_remote_is_not_echoed_on_mismatch() {
             "actualmissing",
         ),
     ] {
-        let refused = a
-            .cmd(["sync", "--json", "--expect-remote", "/other.git"])
-            .env("BEAD_REMOTE", actual)
-            .run();
-        assert_eq!(code(&refused), "EXPECTATION_MISMATCH", "{}", refused.stderr);
-        assert!(
-            !refused.stderr.contains(secret),
-            "leaked {secret:?} in {}",
-            refused.stderr
+        let refused = mismatch(
+            a.cmd(["sync", "--json", "--expect-remote", "/other.git"])
+                .env("BEAD_REMOTE", actual)
+                .run(),
         );
+        assert!(!refused.contains(secret), "leaked {secret:?} in {refused}");
     }
 }
