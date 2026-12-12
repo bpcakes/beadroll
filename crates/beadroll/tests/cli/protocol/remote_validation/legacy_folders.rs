@@ -3,9 +3,9 @@ use std::collections::BTreeSet;
 use beadroll_test_support::{Json, Machine};
 
 use super::fixture::{
-    PLANTED_ATTEMPT_ID, assert_claim_refused, assert_clean_sync, first_issue, folder_names,
-    issue_titles, legacy_tree, plant_named_machine_folder, planted_blobs_for, planted_lines_for,
-    planted_machine_tree, set_up, synced_replica,
+    PLANTED_ATTEMPT_ID, PublishedJournal, assert_claim_refused, first_issue, issue_titles,
+    legacy_tree, plant_named_machine_folder, planted_blobs_for, planted_lines_for,
+    planted_machine_tree, planted_segment_and_folder, set_up, synced_replica, take_last_event,
 };
 use crate::fixtures::error_message;
 
@@ -32,11 +32,8 @@ fn planting_a_second_remote_folder_preserves_the_bytes_of_the_first() {
 fn non_replica_machine_folders_in_the_remote_tree_are_ignored_and_do_not_break_sync() {
     let sandbox = crate::sandbox();
     let existing = set_up(&sandbox);
-    let (segment_blob, attempt_blob) =
-        planted_blobs_for(&sandbox, "ffffffff", "ex-planted", "planted");
-    let planted_folder = planted_machine_tree(&sandbox, &segment_blob, &attempt_blob);
-    let expected_folders = folder_names(&existing.store().join("events"));
-    let mut expected_titles = BTreeSet::from(["published".to_owned()]);
+    let (_, planted_folder) = planted_segment_and_folder(&sandbox);
+    let mut expected = PublishedJournal::new(&existing);
 
     let cases: [(&str, &[u8]); 7] = [
         ("newline", b"bad\nname"),
@@ -50,39 +47,19 @@ fn non_replica_machine_folders_in_the_remote_tree_are_ignored_and_do_not_break_s
     for (label, name) in cases {
         let planted_tip = plant_named_machine_folder(&sandbox, name, &planted_folder);
         let fresh = Machine::new(&sandbox, &format!("fresh-{label}"));
-        assert_clean_sync(
-            &fresh,
-            &expected_folders,
-            &expected_titles,
-            &format!("fresh {label}"),
-        );
-        assert_eq!(
-            sandbox.journal_tip(),
-            planted_tip,
-            "fresh no-op {label} should preserve the ref"
-        );
-
-        assert_clean_sync(
-            &existing,
-            &expected_folders,
-            &expected_titles,
-            &format!("existing {label}"),
-        );
-        assert_eq!(
-            sandbox.journal_tip(),
-            planted_tip,
-            "existing no-op {label} should preserve the ref"
-        );
+        for (machine, stage) in [(&fresh, "fresh"), (&existing, "existing")] {
+            expected.assert_clean_sync(machine, &format!("{stage} {label}"));
+            assert_eq!(
+                sandbox.journal_tip(),
+                planted_tip,
+                "{stage} no-op {label} should preserve the ref"
+            );
+        }
 
         let title = format!("after-{label}");
         existing.bead(["create", &title]);
-        expected_titles.insert(title);
-        assert_clean_sync(
-            &existing,
-            &expected_folders,
-            &expected_titles,
-            &format!("publish-after-{label}"),
-        );
+        expected.titles.insert(title);
+        expected.assert_clean_sync(&existing, &format!("publish-after-{label}"));
     }
 }
 
@@ -185,15 +162,14 @@ fn no_op_sync_preserves_remote_ref_with_non_replica_folder() {
     let a = set_up(&sandbox);
     let legacy_folder = legacy_tree(&sandbox);
     let tip_with_legacy = plant_named_machine_folder(&sandbox, b"legacy-box", &legacy_folder);
-    let expected_folders = folder_names(&a.store().join("events"));
-    let expected_titles = BTreeSet::from(["published".to_owned()]);
+    let expected = PublishedJournal::new(&a);
 
-    assert_clean_sync(&a, &expected_folders, &expected_titles, "existing no-op 1");
+    expected.assert_clean_sync(&a, "existing no-op 1");
     assert_eq!(sandbox.journal_tip(), tip_with_legacy);
     let b = Machine::new(&sandbox, "fresh-mixed");
-    assert_clean_sync(&b, &expected_folders, &expected_titles, "fresh no-op");
+    expected.assert_clean_sync(&b, "fresh no-op");
     assert_eq!(sandbox.journal_tip(), tip_with_legacy);
-    assert_clean_sync(&a, &expected_folders, &expected_titles, "existing no-op 2");
+    expected.assert_clean_sync(&a, "existing no-op 2");
     assert_eq!(sandbox.journal_tip(), tip_with_legacy);
 
     a.bead(["create", "real-edit"]);
@@ -275,12 +251,7 @@ fn misplaced_events_in_unnumbered_segment_are_surfaced_and_recoverable() {
     let b = Machine::new(&sandbox, "recover-b").synced();
 
     a.bead(["create", "trapped-in-notes", "--offline"]);
-    let own_dir = a.store().join("events").join(a.replica_id());
-    let first = own_dir.join("000001.jsonl");
-    let full = std::fs::read_to_string(&first).unwrap();
-    let mut lines: Vec<&str> = full.lines().collect();
-    let trapped_line = format!("{}\n", lines.pop().expect("the offline create line"));
-    std::fs::write(&first, format!("{}\n", lines.join("\n"))).unwrap();
+    let (own_dir, trapped_line) = take_last_event(&a);
     let notes = own_dir.join("notes.jsonl");
     std::fs::write(&notes, format!("stray header\n{trapped_line}")).unwrap();
 

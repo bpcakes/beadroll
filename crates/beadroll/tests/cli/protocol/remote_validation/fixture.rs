@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
+use std::path::PathBuf;
 
 pub(super) use beadroll_test_support::raw_tree_entry_literal;
 use beadroll_test_support::{
@@ -95,6 +96,16 @@ pub(super) fn planted_blobs_for(
     )
 }
 
+pub(super) fn planted_blobs(sandbox: &Sandbox) -> (String, String) {
+    planted_blobs_for(sandbox, "ffffffff", "ex-planted", "planted")
+}
+
+pub(super) fn planted_segment_and_folder(sandbox: &Sandbox) -> (String, String) {
+    let (segment, attempt) = planted_blobs(sandbox);
+    let folder = planted_machine_tree(sandbox, &segment, &attempt);
+    (segment, folder)
+}
+
 pub(super) fn legacy_blobs(sandbox: &Sandbox) -> (String, String) {
     planted_blobs_for(sandbox, "legacy-box", "ex-legacy", "legacy-only")
 }
@@ -149,6 +160,20 @@ pub(super) fn plant_raw_tree_entry_on(
     }
 }
 
+pub(super) fn take_last_event(machine: &Machine) -> (PathBuf, String) {
+    let dir = machine.store().join("events").join(machine.replica_id());
+    let first = dir.join("000001.jsonl");
+    let full = std::fs::read_to_string(&first).unwrap();
+    let last = full
+        .split_inclusive('\n')
+        .next_back()
+        .expect("an offline event");
+    let earlier = full.strip_suffix(last).unwrap();
+    assert!(!earlier.is_empty());
+    std::fs::write(&first, earlier).unwrap();
+    (dir, last.to_owned())
+}
+
 pub(super) fn issue_titles(machine: &Machine) -> BTreeSet<String> {
     crate::fixtures::titles(machine).into_iter().collect()
 }
@@ -178,22 +203,35 @@ pub(super) fn assert_journal_layout(
     );
 }
 
-pub(super) fn assert_clean_sync(
-    machine: &Machine,
-    expected_folders: &BTreeSet<Vec<u8>>,
-    expected_titles: &BTreeSet<String>,
-    label: &str,
-) {
-    let run = machine.run(["sync", "--json"]);
-    assert!(!run.crashed(), "{label}: {}", run.stderr);
-    assert_eq!(run.returncode(), 0, "{label}: {}", run.stderr);
-    let synced = parse_json(&run.stdout).expect("a sync record");
-    assert!(
-        synced.get("sync_repo_rebuilt").is_none(),
-        "{label}: {synced:?}"
-    );
-    assert_journal_layout(machine, expected_folders, label);
-    assert_eq!(issue_titles(machine), *expected_titles, "{label}");
+pub(super) struct PublishedJournal {
+    folders: BTreeSet<Vec<u8>>,
+    pub(super) titles: BTreeSet<String>,
+}
+
+impl PublishedJournal {
+    pub(super) fn new(machine: &Machine) -> Self {
+        Self {
+            folders: folder_names(&machine.store().join("events")),
+            titles: BTreeSet::from(["published".to_owned()]),
+        }
+    }
+
+    pub(super) fn check(&self, machine: &Machine, label: &str) {
+        assert_journal_layout(machine, &self.folders, label);
+        assert_eq!(issue_titles(machine), self.titles, "{label}");
+    }
+
+    pub(super) fn assert_clean_sync(&self, machine: &Machine, label: &str) {
+        let run = machine.run(["sync", "--json"]);
+        assert!(!run.crashed(), "{label}: {}", run.stderr);
+        assert_eq!(run.returncode(), 0, "{label}: {}", run.stderr);
+        let synced = parse_json(&run.stdout).expect("a sync record");
+        assert!(
+            synced.get("sync_repo_rebuilt").is_none(),
+            "{label}: {synced:?}"
+        );
+        self.check(machine, label);
+    }
 }
 
 pub(super) fn seed_sync_repo_objects(
