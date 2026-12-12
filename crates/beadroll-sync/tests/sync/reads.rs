@@ -7,7 +7,9 @@ use beadroll_store::{Endpoint, Workspace, glob_ending, json_text, read_attempt, 
 use beadroll_sync::{publish_soon, synchronise, writing};
 use beadroll_test_support::{Machine, Sandbox, backdate, json, json_line};
 
-use crate::support::{Gate, actor, alongside, claim_command, sandbox, text, workspace};
+use crate::support::{
+    Gate, LocalIssue, actor, alongside, claim_command, local_issue, sandbox, text, workspace,
+};
 
 const COUNTED: (&str, &str) = (
     "BEAD_FAILPOINTS",
@@ -78,10 +80,7 @@ fn a_sync_that_brings_a_rename_reads_the_state_before_and_after_its_merge() {
 #[test]
 fn a_published_write_reads_the_state_for_its_transaction_and_its_merge() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
-    let key = a.create("x");
-    let ws = workspace(&a, sandbox.origin(), &[COUNTED]);
-    let actor = actor(&a);
+    let LocalIssue { a, key, ws, actor } = local_issue(&sandbox, &[COUNTED]);
     writing(&ws, &actor, |tx| {
         let uid = tx.state()?.resolve(&key).expect("the issue").uid();
         let mut data = Object::new();
@@ -102,10 +101,8 @@ fn a_published_write_reads_the_state_for_its_transaction_and_its_merge() {
 #[test]
 fn a_claim_reads_the_state_once_a_round() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
-    let key = a.create("x");
-    let ws = workspace(&a, sandbox.origin(), &[COUNTED]);
-    claim_command(&ws, &actor(&a), &key).expect("a claim");
+    let LocalIssue { a, key, ws, actor } = local_issue(&sandbox, &[COUNTED]);
+    claim_command(&ws, &actor, &key).expect("a claim");
     assert_eq!(reads(&ws), 1);
     assert!(a.show(&key).get("claim").is_some());
 }
@@ -121,9 +118,8 @@ impl Window {
     fn new() -> Window {
         let sandbox = sandbox();
         let (a, b) = (Machine::new(&sandbox, "a"), Machine::new(&sandbox, "b"));
-        a.bead(["init", "--prefix", "ex"]);
-        let key = || text(&a.bead(["create", "x"]).expect("an issue")["id"]);
-        let keys = [key(), key(), key()];
+        let a = a.initialized("ex");
+        let keys = std::array::from_fn(|_| a.create("x"));
         b.bead(["sync"]);
         Window {
             sandbox,
@@ -142,34 +138,25 @@ impl Window {
                 .map(|name| name.to_string_lossy().into_owned())
                 .collect()
         };
-        let known = folders(&self.a);
-        let own: Vec<String> = (folders(&self.b).into_iter())
-            .filter(|folder| !known.contains(folder))
+        self.only_on_peer(folders)
+    }
+
+    fn only_on_peer(&self, names: impl Fn(&Machine) -> Vec<String>) -> String {
+        let known = names(&self.a);
+        let mut own: Vec<String> = (names(&self.b).into_iter())
+            .filter(|name| !known.contains(name))
             .collect();
-        assert_eq!(own.len(), 1, "the folders b wrote alone: {own:?}");
-        own.into_iter().next().unwrap_or_default()
+        assert_eq!(own.len(), 1, "the entries b wrote alone: {own:?}");
+        own.pop().expect("a single new entry")
     }
 
-    fn copy_over(&self, path: &str) -> impl FnOnce() + Send + use<> {
+    fn check_change(&self, path: &str, write: impl FnOnce(&Path, &Path) + Send) {
         let from = self.b.store().join("events").join(path);
         let to = self.a.store().join("events").join(path);
-        move || {
-            let folder = to.parent().expect("a folder");
-            std::fs::create_dir_all(folder).expect("a folder");
-            std::fs::copy(from, &to).expect("a copy");
-            aged(folder);
-        }
-    }
-
-    fn append_rest(&self, path: &str) -> impl FnOnce() + Send + use<> {
-        let from = self.b.store().join("events").join(path);
-        let to = self.a.store().join("events").join(path);
-        move || {
-            let (theirs, ours) = (std::fs::read(from).unwrap(), std::fs::read(&to).unwrap());
-            let rest = theirs.strip_prefix(ours.as_slice()).expect("a longer copy");
-            let mut segment = std::fs::OpenOptions::new().append(true).open(to).unwrap();
-            std::io::Write::write_all(&mut segment, rest).expect("an append");
-        }
+        let written = last_id(&from);
+        let ws = self.claim_while(|| write(&from, &to));
+        let causes = self.causes(&ws);
+        assert!(causes.contains(&written), "{written} among {causes:?}");
     }
 
     fn rename_over(&self, path: &str) -> impl FnOnce() + Send + use<> {
@@ -189,15 +176,10 @@ impl Window {
             let name = |file: &PathBuf| file.file_name().map(|n| n.to_string_lossy().into_owned());
             files.iter().filter_map(name).collect()
         };
-        let known = names(&self.a);
-        let own: Vec<String> = (names(&self.b).into_iter())
-            .filter(|name| !known.contains(name))
-            .collect();
-        assert_eq!(own.len(), 1, "the attempt files b wrote alone: {own:?}");
-        own.into_iter().next().unwrap_or_default()
+        self.only_on_peer(names)
     }
 
-    fn claim_while(&self, write: impl FnOnce() + Send) -> (Workspace, u64) {
+    fn claim_while(&self, write: impl FnOnce() + Send) -> Workspace {
         let gate = Gate::new(&self.sandbox, "window");
         let spec = format!(
             "projection.read@nth(1000000)=sleep(0);ownership.before-transaction={}",
@@ -215,8 +197,8 @@ impl Window {
         );
         claimed.expect("a claim");
         assert!(met.is_some(), "the claim never reached the window");
-        let reads = reads(&ws);
-        (ws, reads)
+        assert_eq!(reads(&ws), 2, "the merge's read, and the store read again");
+        ws
     }
 
     fn causes(&self, ws: &Workspace) -> Vec<String> {
@@ -232,6 +214,30 @@ impl Window {
         let deps = events[0]["deps"].as_array().expect("causes");
         deps.iter().map(text).collect()
     }
+}
+
+fn copy_over(from: &Path, to: &Path) {
+    let folder = to.parent().expect("a folder");
+    std::fs::create_dir_all(folder).expect("a folder");
+    std::fs::copy(from, to).expect("a copy");
+    aged(folder);
+}
+
+fn append_rest(from: &Path, to: &Path) {
+    let (theirs, ours) = (std::fs::read(from).unwrap(), std::fs::read(to).unwrap());
+    let rest = theirs.strip_prefix(ours.as_slice()).expect("a longer copy");
+    let mut segment = std::fs::OpenOptions::new().append(true).open(to).unwrap();
+    std::io::Write::write_all(&mut segment, rest).expect("an append");
+}
+
+fn only_claim(claims: &Path) -> String {
+    let files = glob_ending(claims, ".json");
+    assert_eq!(files.len(), 1, "{files:?}");
+    files[0]
+        .file_name()
+        .expect("a name")
+        .to_string_lossy()
+        .into_owned()
 }
 
 fn aged(dir: &Path) {
@@ -256,11 +262,7 @@ fn a_segment_written_after_the_merge_is_read_by_the_claims_transaction() {
         "--offline",
     ]);
     let segment = format!("{}/000001.jsonl", s.theirs());
-    let written = last_id(&s.b.store().join("events").join(&segment));
-    let (ws, reads) = s.claim_while(s.copy_over(&segment));
-    assert_eq!(reads, 2, "the merge's read, and the store read again");
-    let causes = s.causes(&ws);
-    assert!(causes.contains(&written), "{written} among {causes:?}");
+    s.check_change(&segment, copy_over);
     assert!(s.a.show(&s.keys[0]).get("claim").is_some());
 }
 
@@ -272,11 +274,7 @@ fn an_event_appended_to_a_segment_after_the_merge_is_read_by_the_claims_transact
     s.a.bead(["sync"]);
     s.b.bead(["comments", "add", &s.keys[1], "kept back", "--offline"]);
     let segment = format!("{theirs}/000001.jsonl");
-    let written = last_id(&s.b.store().join("events").join(&segment));
-    let (ws, reads) = s.claim_while(s.append_rest(&segment));
-    assert_eq!(reads, 2, "the merge's read, and the store read again");
-    let causes = s.causes(&ws);
-    assert!(causes.contains(&written), "{written} among {causes:?}");
+    s.check_change(&segment, append_rest);
 }
 
 #[test]
@@ -285,14 +283,8 @@ fn an_attempt_file_written_after_the_merge_is_read_by_the_claims_transaction() {
     s.b.bead(["claim", &s.keys[1], "--offline"]);
     let theirs = s.theirs();
     let attempts = s.b.store().join("events").join(&theirs).join("claims");
-    let files = glob_ending(&attempts, ".json");
-    assert_eq!(files.len(), 1, "{files:?}");
-    let name = files[0].file_name().expect("a name").to_string_lossy();
-    let written = last_id(&files[0]);
-    let (ws, reads) = s.claim_while(s.copy_over(&format!("{theirs}/claims/{name}")));
-    assert_eq!(reads, 2, "the merge's read, and the store read again");
-    let causes = s.causes(&ws);
-    assert!(causes.contains(&written), "{written} among {causes:?}");
+    let name = only_claim(&attempts);
+    s.check_change(&format!("{theirs}/claims/{name}"), copy_over);
 }
 
 #[test]
@@ -303,17 +295,7 @@ fn an_attempt_file_added_to_a_claims_directory_after_the_merge_is_read_by_the_cl
     s.a.bead(["sync"]);
     s.b.bead(["claim", &s.keys[2], "--offline"]);
     let name = s.lacking(&theirs);
-    let written = last_id(
-        &s.b.store()
-            .join("events")
-            .join(&theirs)
-            .join("claims")
-            .join(&name),
-    );
-    let (ws, reads) = s.claim_while(s.copy_over(&format!("{theirs}/claims/{name}")));
-    assert_eq!(reads, 2, "the merge's read, and the store read again");
-    let causes = s.causes(&ws);
-    assert!(causes.contains(&written), "{written} among {causes:?}");
+    s.check_change(&format!("{theirs}/claims/{name}"), copy_over);
 }
 
 #[test]
@@ -323,11 +305,8 @@ fn an_attempt_file_replaced_after_the_merge_is_read_by_the_claims_transaction() 
     let theirs = s.theirs();
     s.a.bead(["sync"]);
     let claims = s.a.store().join("events").join(&theirs).join("claims");
-    let files = glob_ending(&claims, ".json");
-    assert_eq!(files.len(), 1, "{files:?}");
-    let name = files[0].file_name().expect("a name").to_string_lossy();
-    let (_, reads) = s.claim_while(s.rename_over(&format!("{theirs}/claims/{name}")));
-    assert_eq!(reads, 2, "the merge's read, and the store read again");
+    let name = only_claim(&claims);
+    s.claim_while(s.rename_over(&format!("{theirs}/claims/{name}")));
 }
 
 #[test]

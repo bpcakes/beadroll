@@ -9,15 +9,12 @@ use beadroll_sync::{
 use beadroll_test_support::events::{Event, creation, ordered_id, titled, writer_id};
 use beadroll_test_support::{Machine, Sandbox, json};
 
-use crate::support::{actor, comments, sandbox, workspace};
+use crate::support::{LocalIssue, actor, comments, local_issue, sandbox, workspace};
 
 #[test]
 fn preparing_a_write_keeps_sequential_and_conditional_events_together() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
-    let key = a.create("x");
-    let ws = workspace(&a, sandbox.origin(), &[]);
-    let actor = actor(&a);
+    let LocalIssue { a, key, ws, actor } = local_issue(&sandbox, &[]);
     let (_, state) = writing_state(&ws, &actor, |tx| -> Result<(), Error> {
         comment_on(&key, "before the read")(tx)?;
         let uid = tx.state()?.resolve(&key).expect("the issue").uid();
@@ -94,10 +91,7 @@ fn comment_on(key: &str, text: &str) -> impl FnOnce(&mut Tx<'_>) -> Result<Strin
 #[test]
 fn a_write_hands_over_its_transaction_where_it_is_asked_to() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
-    let key = a.create("x");
-    let ws = workspace(&a, sandbox.origin(), &[]);
-    let actor = actor(&a);
+    let LocalIssue { a, key, ws, actor } = local_issue(&sandbox, &[]);
 
     let (said, spent) =
         writing_spent(&ws, &actor, comment_on(&key, "kept")).expect("a write that keeps");
@@ -207,10 +201,7 @@ fn a_refused_create_leaves_its_parent_out_of_the_next_events_causes() {
 #[test]
 fn a_create_whose_parent_is_no_issue_is_refused() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
-    let key = a.create("x");
-    let ws = workspace(&a, sandbox.origin(), &[]);
-    let actor = actor(&a);
+    let LocalIssue { key, ws, actor, .. } = local_issue(&sandbox, &[]);
     let child = format!("{key}.1");
     let create = |parent: &str| create_of(&child, Some(parent));
     locked(&ws, || -> Result<(), Error> {
@@ -235,10 +226,7 @@ fn a_create_whose_parent_is_no_issue_is_refused() {
 #[test]
 fn a_create_under_a_parent_is_judged_for_its_structure() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
-    let key = a.create("x");
-    let ws = workspace(&a, sandbox.origin(), &[]);
-    let actor = actor(&a);
+    let LocalIssue { key, ws, actor, .. } = local_issue(&sandbox, &[]);
     locked(&ws, || -> Result<(), Error> {
         let mut tx = Tx::new(&ws, &actor)?;
         let uid = tx

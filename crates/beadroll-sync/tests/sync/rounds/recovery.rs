@@ -5,7 +5,7 @@ use beadroll_test_support::{Machine, Sandbox, skipped_as_root};
 
 use super::set_title_and_claim;
 use crate::support::{
-    ConfirmedClaim, Gate, RestoreMode, actor, assert_claim_retry, assert_confirmed_only,
+    Gate, LocalIssue, RestoreMode, actor, assert_claim_retry, assert_confirmed_only,
     assert_no_transaction, assert_published, assert_retry, assert_unconfirmed, block_retirement,
     claim_command, command_signature, coordinated, fail_cleanup, lost_acknowledgement,
     retry_without_transaction, sandbox, shared_issue, stopped_after_confirmation, text,
@@ -131,7 +131,7 @@ fn a_recognised_retry_records_confirmation_when_pending_is_read_only_with_twin_a
         return;
     }
     let sandbox = sandbox();
-    let ConfirmedClaim {
+    let LocalIssue {
         a,
         actor,
         key,
@@ -167,7 +167,7 @@ fn an_unreadable_receipt_still_drops_confirmed_pending_twins() {
         return;
     }
     let sandbox = sandbox();
-    let ConfirmedClaim {
+    let LocalIssue {
         a,
         actor,
         key,

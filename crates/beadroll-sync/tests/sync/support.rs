@@ -158,26 +158,34 @@ pub(crate) fn shared_issue(sandbox: &Sandbox, title: &str) -> (Machine, Machine,
     (a, b.synced(), key)
 }
 
-pub(crate) struct ConfirmedClaim {
+pub(crate) struct LocalIssue {
     pub(crate) a: Machine,
     pub(crate) key: String,
     pub(crate) actor: Actor,
     pub(crate) ws: Workspace,
 }
 
-pub(crate) fn stopped_after_confirmation(sandbox: &Sandbox) -> ConfirmedClaim {
+pub(crate) fn local_issue(sandbox: &Sandbox, vars: &[(&str, &str)]) -> LocalIssue {
     let a = Machine::new(sandbox, "a").initialized("ex");
     let key = a.create("x");
     let actor = actor(&a);
-    let ws = workspace(
-        &a,
-        sandbox.origin(),
+    let ws = workspace(&a, sandbox.origin(), vars);
+    LocalIssue { a, key, actor, ws }
+}
+
+pub(crate) fn stopped_after_confirmation(sandbox: &Sandbox) -> LocalIssue {
+    let issue = local_issue(
+        sandbox,
         &[("BEAD_FAILPOINTS", "ownership.after-confirm=error(IO)")],
     );
-    let error = claim_command(&ws, &actor, &key).expect_err("stopped after confirmation");
+    let error =
+        claim_command(&issue.ws, &issue.actor, &issue.key).expect_err("stopped after confirmation");
     assert_eq!(error.code(), Code::Io);
-    assert_eq!(ws.settings.failpoints.hits("ownership.after-confirm"), 1);
-    ConfirmedClaim { a, key, actor, ws }
+    assert_eq!(
+        issue.ws.settings.failpoints.hits("ownership.after-confirm"),
+        1
+    );
+    issue
 }
 
 pub(crate) fn retry_without_transaction(sandbox: &Sandbox, machine: &Machine) -> Workspace {
