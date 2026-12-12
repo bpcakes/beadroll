@@ -295,61 +295,15 @@ impl Unconfirmed {
     }
 }
 
-impl From<&EndedClaim> for Value {
-    fn from(ended: &EndedClaim) -> Value {
-        Value::from(ended.to_value())
-    }
-}
-
-impl From<EndedClaim> for Value {
-    fn from(ended: EndedClaim) -> Value {
-        Value::from(ended.to_value())
-    }
-}
-
-impl From<&ReopenNote> for Value {
-    fn from(note: &ReopenNote) -> Value {
-        Value::from(note.to_value())
-    }
-}
-
-impl From<ReopenNote> for Value {
-    fn from(note: ReopenNote) -> Value {
-        Value::from(note.into_value())
-    }
-}
-impl From<Provisional> for Value {
-    fn from(provisional: Provisional) -> Value {
-        Value::from(provisional.into_value())
-    }
-}
-
-impl From<&ReleasedOffline> for Value {
-    fn from(released: &ReleasedOffline) -> Value {
-        Value::from(released.to_value())
-    }
-}
-
-impl From<ReleasedOffline> for Value {
-    fn from(released: ReleasedOffline) -> Value {
-        Value::from(released.to_value())
-    }
-}
-
-impl From<LostClaim> for Value {
-    fn from(lost: LostClaim) -> Value {
-        Value::from(lost.to_value())
-    }
-}
-
-impl From<Stale> for Value {
-    fn from(stale: Stale) -> Value {
-        Value::from(stale.into_value())
-    }
-}
-
-impl From<Unconfirmed> for Value {
-    fn from(unconfirmed: Unconfirmed) -> Value {
-        Value::from(unconfirmed.into_value())
-    }
+crate::json::from_object! {
+    &EndedClaim => to_value,
+    EndedClaim => to_value,
+    &ReopenNote => to_value,
+    ReopenNote => into_value,
+    Provisional => into_value,
+    &ReleasedOffline => to_value,
+    ReleasedOffline => to_value,
+    LostClaim => to_value,
+    Stale => into_value,
+    Unconfirmed => into_value,
 }

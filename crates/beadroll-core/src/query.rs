@@ -65,16 +65,9 @@ impl Alternative {
     }
 }
 
-impl From<&Alternative> for Value {
-    fn from(alternative: &Alternative) -> Value {
-        Value::from(alternative.to_value())
-    }
-}
-
-impl From<Alternative> for Value {
-    fn from(alternative: Alternative) -> Value {
-        Value::from(alternative.into_value())
-    }
+crate::json::from_object! {
+    &Alternative => to_value,
+    Alternative => into_value,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

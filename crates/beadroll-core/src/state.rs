@@ -83,18 +83,6 @@ impl Integrity {
     }
 }
 
-impl From<&Integrity> for Value {
-    fn from(integrity: &Integrity) -> Value {
-        Value::from(integrity.to_value())
-    }
-}
-
-impl From<Integrity> for Value {
-    fn from(integrity: Integrity) -> Value {
-        Value::from(integrity.into_value())
-    }
-}
-
 impl Rename {
     pub fn to_value(&self) -> Object {
         self.clone().into_value()
@@ -110,16 +98,11 @@ impl Rename {
     }
 }
 
-impl From<&Rename> for Value {
-    fn from(rename: &Rename) -> Value {
-        Value::from(rename.to_value())
-    }
-}
-
-impl From<Rename> for Value {
-    fn from(rename: Rename) -> Value {
-        Value::from(rename.into_value())
-    }
+crate::json::from_object! {
+    &Integrity => to_value,
+    Integrity => into_value,
+    &Rename => to_value,
+    Rename => into_value,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
