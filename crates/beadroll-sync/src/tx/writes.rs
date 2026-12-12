@@ -119,38 +119,22 @@ mod tests {
     use beadroll_core::json::{Object, Value};
     use beadroll_core::op::OpName;
     use beadroll_store::{
-        Actor, append_events, pending_dir, pending_paths, private_dirs, segment_files,
-        sweep_pending, write_attempt_file,
+        Actor, pending_dir, pending_paths, private_dirs, segment_files, sweep_pending,
+        write_attempt_file,
     };
-    use beadroll_test_support::events::{Event, id, writer_id};
-    use beadroll_test_support::{Machine, Sandbox, built_bead, json};
+    use beadroll_test_support::events::{Event, id};
+    use beadroll_test_support::{Sandbox, built_bead, json};
 
     use super::{SweptPending, writing, writing_state};
     use crate::Error;
     use crate::testing::{machine_workspace, store};
     use crate::tx::Tx;
+    use crate::tx::tests::{append_waiting_event, machine_with_issue};
 
     #[test]
     fn a_write_keeping_its_state_is_not_recorded_when_that_state_cannot_be_read() {
-        let sandbox = Sandbox::new(built_bead());
-        let machine = Machine::new(&sandbox, "a").with_bead(built_bead());
-        machine.bead(["init", "--prefix", "ex"]);
-        let key = machine.bead(["create", "x"]).expect("an issue")["id"]
-            .as_str()
-            .expect("an issue key")
-            .to_owned();
-        let other = "0000bb02";
-        let waiting = Event::new(&id(2), "create")
-            .replica(other)
-            .deps(&[&id(1)])
-            .data(json!({"key": "ex-waiting", "fields": {}}))
-            .json();
-        append_events(
-            &machine_workspace(&sandbox, &machine, ""),
-            writer_id(other),
-            [waiting],
-        )
-        .unwrap();
+        let (sandbox, machine, key) = machine_with_issue();
+        let other = append_waiting_event(&machine_workspace(&sandbox, &machine, ""));
         let ws = machine_workspace(&sandbox, &machine, "");
         let actor = Actor::writable(json!({"agent": "codex", "thread": "unreadable-state"}));
         assert!(!beadroll_store::projection(&ws).unwrap().extendable());

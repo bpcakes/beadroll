@@ -6,6 +6,10 @@ use beadroll_store::{Endpoint, Sourced};
 use beadroll_test_support::events::{Event, id};
 use beadroll_test_support::{Machine, Sandbox, built_bead, json, json_line};
 
+use super::super::tests::{
+    canonical_machine, claimed_machine, dependent_blob, event_blob, publish_events_tree,
+    segment_tree,
+};
 use crate::Error;
 use crate::link::Link;
 use crate::testing::machine_workspace;
@@ -17,19 +21,7 @@ fn plant_many_legacy_folders(
     legacy_entries: &[(&str, &str)],
 ) -> String {
     let tip = sandbox.journal_tip();
-    let dependent = Event::new(&id(2), "comment")
-        .replica("0000cc03")
-        .deps(&[dependent_id])
-        .data(json!({"text": "waits on legacy"}))
-        .json();
-    let dependent_blob = sandbox.origin_plumbing(
-        &["hash-object", "-w", "--stdin"],
-        Some(format!("{}\n", json_line(&dependent)).as_bytes()),
-    );
-    let dependent_folder = sandbox.origin_plumbing(
-        &["mktree"],
-        Some(format!("100644 blob {dependent_blob}\t000001.jsonl\n").as_bytes()),
-    );
+    let dependent_folder = segment_tree(sandbox, &dependent_blob(sandbox, dependent_id));
     let existing = sandbox.origin_plumbing(&["ls-tree", &format!("{tip}:events")], None);
     let mut rows: Vec<String> = existing
         .lines()
@@ -41,71 +33,60 @@ fn plant_many_legacy_folders(
         .collect();
     rows.push(format!("040000 tree {dependent_folder}\t0000cc03"));
     for (folder, blob_oid) in legacy_entries {
-        let folder_tree = sandbox.origin_plumbing(
-            &["mktree"],
-            Some(format!("100644 blob {blob_oid}\t000001.jsonl\n").as_bytes()),
-        );
+        let folder_tree = segment_tree(sandbox, blob_oid);
         rows.push(format!("040000 tree {folder_tree}\t{folder}"));
     }
-    let events_tree =
-        sandbox.origin_plumbing(&["mktree"], Some((rows.join("\n") + "\n").as_bytes()));
-    let manifest = sandbox.origin_plumbing(&["rev-parse", &format!("{tip}:manifest.json")], None);
-    let root_tree = sandbox.origin_plumbing(
-        &["mktree"],
-        Some(
-            format!("040000 tree {events_tree}\tevents\n100644 blob {manifest}\tmanifest.json\n")
-                .as_bytes(),
-        ),
-    );
-    let new_tip = sandbox.origin_plumbing(
-        &["commit-tree", &root_tree, "-p", &tip, "-m", "legacy fanout"],
-        None,
-    );
-    sandbox.origin_plumbing(&["update-ref", "refs/beads/journal", &new_tip, &tip], None);
-    new_tip
+    let events_tree = sandbox.origin_tree(&(rows.join("\n") + "\n"));
+    publish_events_tree(sandbox, &tip, &events_tree, "legacy fanout")
+}
+
+fn check_predecessors(link: &mut Link<'_>, limit: Option<usize>) -> Result<(), Error> {
+    with_lock_deferred(link.ws, |_, deferred| {
+        let fetched = link.fetch()?;
+        let merged = link.merge_from(fetched.as_ref(), deferred)?;
+        let projection = merged.state.as_ref().map(Sourced::projection);
+        let tip = fetched.as_ref().expect("a published journal");
+        match limit {
+            Some(bytes) => link.check_legacy_predecessors_with_limit(
+                tip,
+                None,
+                projection,
+                Some(deferred),
+                bytes,
+            ),
+            None => link.check_legacy_predecessors(tip, None, projection, Some(deferred)),
+        }
+    })
 }
 
 #[test]
 fn dag_aliased_legacy_blobs_are_scanned_once_and_resolve_matching_writer() {
     let sandbox = Sandbox::new(built_bead());
-    let a = Machine::new(&sandbox, "a").initialized("ex");
-    a.bead(["create", "canonical"]);
-    a.bead(["sync"]);
+    let _a = canonical_machine(&sandbox);
 
     let padding = "p".repeat(4096);
-    let matching_ev = Event::new(&id(1), "comment")
-        .replica("legacy-0199")
-        .data(json!({"text": (padding.as_str())}))
-        .json();
-    let matching_bytes = format!("{}\n", json_line(&matching_ev));
-    let matching_blob = sandbox.origin_plumbing(
-        &["hash-object", "-w", "--stdin"],
-        Some(matching_bytes.as_bytes()),
-    );
     let names: Vec<String> = (0..200).map(|i| format!("legacy-{i:04}")).collect();
-    let matching_entries: Vec<(&str, &str)> = names
-        .iter()
-        .map(|name| (name.as_str(), matching_blob.as_str()))
-        .collect();
-    let matching_tip = plant_many_legacy_folders(&sandbox, &id(1), &matching_entries);
-
+    let plant = |number, replica: &str| {
+        let event = Event::new(&id(number), "comment")
+            .replica(replica)
+            .data(json!({"text": (padding.as_str())}))
+            .json();
+        let bytes = format!("{}\n", json_line(&event));
+        let blob = sandbox.origin_blob(bytes.as_bytes());
+        let entries: Vec<_> = names
+            .iter()
+            .map(|name| (name.as_str(), blob.as_str()))
+            .collect();
+        (
+            plant_many_legacy_folders(&sandbox, &id(1), &entries),
+            bytes.len() + 64,
+        )
+    };
+    let (matching_tip, tight_limit) = plant(1, "legacy-0199");
     let b = Machine::new(&sandbox, "b").synced();
     let ws = machine_workspace(&sandbox, &b, "");
     let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
-    let tight_limit = matching_bytes.len() + 64;
-    let err = with_lock_deferred(&ws, |_, deferred| -> Result<(), Error> {
-        let fetched = link.fetch()?;
-        let merged = link.merge_from(fetched.as_ref(), deferred)?;
-        let projection = merged.state.as_ref().map(Sourced::projection);
-        link.check_legacy_predecessors_with_limit(
-            fetched.as_ref().unwrap(),
-            None,
-            projection,
-            Some(deferred),
-            tight_limit,
-        )
-    })
-    .unwrap_err();
+    let err = check_predecessors(&mut link, Some(tight_limit)).unwrap_err();
     assert_eq!(err.code().as_str(), "REMOTE_DAMAGED", "{err}");
     let message = err.to_string();
     assert!(
@@ -116,41 +97,14 @@ fn dag_aliased_legacy_blobs_are_scanned_once_and_resolve_matching_writer() {
     assert_eq!(sandbox.journal_tip(), matching_tip);
 
     // 200 paths aliasing one unrelated blob must also stay under the single-blob budget and pass.
-    let unrelated_ev = Event::new(&id(99), "comment")
-        .replica("legacy-0000")
-        .data(json!({"text": (padding.as_str())}))
-        .json();
-    let unrelated_bytes = format!("{}\n", json_line(&unrelated_ev));
-    let unrelated_blob = sandbox.origin_plumbing(
-        &["hash-object", "-w", "--stdin"],
-        Some(unrelated_bytes.as_bytes()),
-    );
-    let unrelated_entries: Vec<(&str, &str)> = names
-        .iter()
-        .map(|name| (name.as_str(), unrelated_blob.as_str()))
-        .collect();
-    plant_many_legacy_folders(&sandbox, &id(1), &unrelated_entries);
-    with_lock_deferred(&ws, |_, deferred| -> Result<(), Error> {
-        let fetched = link.fetch()?;
-        let merged = link.merge_from(fetched.as_ref(), deferred)?;
-        let projection = merged.state.as_ref().map(Sourced::projection);
-        link.check_legacy_predecessors_with_limit(
-            fetched.as_ref().unwrap(),
-            None,
-            projection,
-            Some(deferred),
-            unrelated_bytes.len() + 64,
-        )
-    })
-    .unwrap();
+    let (_, limit) = plant(99, "legacy-0000");
+    check_predecessors(&mut link, Some(limit)).unwrap();
 }
 
 #[test]
 fn distinct_legacy_blobs_exceeding_scan_limit_fail_closed_as_git_error() {
     let sandbox = Sandbox::new(built_bead());
-    let a = Machine::new(&sandbox, "a").initialized("ex");
-    a.bead(["create", "canonical"]);
-    a.bead(["sync"]);
+    let _a = canonical_machine(&sandbox);
 
     let make_blob = |n: u64, fill: char| {
         let ev = Event::new(&id(100 + n), "comment")
@@ -158,8 +112,7 @@ fn distinct_legacy_blobs_exceeding_scan_limit_fail_closed_as_git_error() {
             .data(json!({"text": (fill.to_string().repeat(2048))}))
             .json();
         let bytes = format!("{}\n", json_line(&ev));
-        let oid =
-            sandbox.origin_plumbing(&["hash-object", "-w", "--stdin"], Some(bytes.as_bytes()));
+        let oid = sandbox.origin_blob(bytes.as_bytes());
         (oid, bytes.len())
     };
     let (blob_a, len_a) = make_blob(1, 'a');
@@ -178,20 +131,7 @@ fn distinct_legacy_blobs_exceeding_scan_limit_fail_closed_as_git_error() {
     let b = Machine::new(&sandbox, "b").synced();
     let ws = machine_workspace(&sandbox, &b, "");
     let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
-    let limit = len_a + len_b;
-    let err = with_lock_deferred(&ws, |_, deferred| -> Result<(), Error> {
-        let fetched = link.fetch()?;
-        let merged = link.merge_from(fetched.as_ref(), deferred)?;
-        let projection = merged.state.as_ref().map(Sourced::projection);
-        link.check_legacy_predecessors_with_limit(
-            fetched.as_ref().unwrap(),
-            None,
-            projection,
-            Some(deferred),
-            limit,
-        )
-    })
-    .unwrap_err();
+    let err = check_predecessors(&mut link, Some(len_a + len_b)).unwrap_err();
     assert_eq!(err.code().as_str(), "GIT_ERROR", "{err}");
     assert!(
         err.to_string().contains("exceeds the legacy scan limit"),
@@ -278,7 +218,7 @@ fn matching_records_share_the_listed_legacy_path() {
         ));
         records.push('\n');
     }
-    let oid = sandbox.origin_plumbing(&["hash-object", "-w", "--stdin"], Some(records.as_bytes()));
+    let oid = sandbox.origin_blob(records.as_bytes());
     plant_many_legacy_folders(&sandbox, &id(1), &[("legacy-box", &oid)]);
     let ws = machine_workspace(&sandbox, &a, "");
     let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
@@ -310,7 +250,7 @@ fn plant_extra_claim(
     let mut lines: Vec<&str> = raw_rows.lines().collect();
     lines.sort_by_key(|line| line.split_once('\t').map(|(_, name)| name).unwrap_or(""));
     let claim_rows = lines.join("\n") + "\n";
-    let claims_tree = sandbox.origin_plumbing(&["mktree"], Some(claim_rows.as_bytes()));
+    let claims_tree = sandbox.origin_tree(&claim_rows);
     let seg_blob = sandbox.origin_plumbing(
         &[
             "rev-parse",
@@ -318,47 +258,17 @@ fn plant_extra_claim(
         ],
         None,
     );
-    let machine_tree = sandbox.origin_plumbing(
-        &["mktree"],
-        Some(
-            format!("100644 blob {seg_blob}\t000001.jsonl\n040000 tree {claims_tree}\tclaims\n")
-                .as_bytes(),
-        ),
-    );
-    let events_tree = sandbox.origin_plumbing(
-        &["mktree"],
-        Some(format!("040000 tree {machine_tree}\t{own}\n").as_bytes()),
-    );
-    let manifest =
-        sandbox.origin_plumbing(&["rev-parse", &format!("{base_tip}:manifest.json")], None);
-    let root_tree = sandbox.origin_plumbing(
-        &["mktree"],
-        Some(
-            format!("040000 tree {events_tree}\tevents\n100644 blob {manifest}\tmanifest.json\n")
-                .as_bytes(),
-        ),
-    );
-    let next_tip = sandbox.origin_plumbing(
-        &["commit-tree", &root_tree, "-p", base_tip, "-m", extra_name],
-        None,
-    );
-    sandbox.origin_plumbing(
-        &["update-ref", "refs/beads/journal", &next_tip, base_tip],
-        None,
-    );
-    next_tip
+    let machine_tree = sandbox.origin_tree(&format!(
+        "100644 blob {seg_blob}\t000001.jsonl\n040000 tree {claims_tree}\tclaims\n"
+    ));
+    let events_tree = sandbox.origin_tree(&format!("040000 tree {machine_tree}\t{own}\n"));
+    publish_events_tree(sandbox, base_tip, &events_tree, extra_name)
 }
 
 #[test]
 fn identical_legacy_attempt_duplicate_in_canonical_claims_allows_publish_while_conflict_blocks() {
     let sandbox = Sandbox::new(built_bead());
-    let a = Machine::new(&sandbox, "a").initialized("ex");
-    let key = a.bead(["create", "canonical"]).unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    a.bead(["claim", &key]);
-    a.bead(["sync"]);
+    let a = claimed_machine(&sandbox);
 
     let own = a.replica_id();
     let tip = sandbox.journal_tip();
@@ -398,10 +308,7 @@ fn identical_legacy_attempt_duplicate_in_canonical_claims_allows_publish_while_c
         .replica(&own)
         .data(json!({"mode": "offline", "conflict": true}))
         .json();
-    let conflict_blob = sandbox.origin_plumbing(
-        &["hash-object", "-w", "--stdin"],
-        Some(format!("{}\n", json_line(&conflicting)).as_bytes()),
-    );
+    let conflict_blob = event_blob(&sandbox, &conflicting);
     let conflict_tip = plant_extra_claim(
         &sandbox,
         &published_tip,
@@ -412,13 +319,7 @@ fn identical_legacy_attempt_duplicate_in_canonical_claims_allows_publish_while_c
     );
     let ws = machine_workspace(&sandbox, &a, "");
     let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
-    let err = with_lock_deferred(&ws, |_, deferred| -> Result<(), Error> {
-        let fetched = link.fetch()?;
-        let merged = link.merge_from(fetched.as_ref(), deferred)?;
-        let projection = merged.state.as_ref().map(Sourced::projection);
-        link.check_legacy_predecessors(fetched.as_ref().unwrap(), None, projection, Some(deferred))
-    })
-    .unwrap_err();
+    let err = check_predecessors(&mut link, None).unwrap_err();
     assert_eq!(err.code().as_str(), "REMOTE_DAMAGED", "{err}");
     let message = err.to_string();
     assert!(

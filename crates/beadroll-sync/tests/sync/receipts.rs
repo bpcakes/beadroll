@@ -1,16 +1,17 @@
+use std::path::PathBuf;
+
 use beadroll_core::code::Code;
-use beadroll_core::json::{Int, Object, Value};
+use beadroll_core::json::{Object, Value};
 use beadroll_core::op::OpName;
 use beadroll_store::{Endpoint, glob_ending, pending_files};
-use beadroll_sync::{
-    Coordinated, Mode, NetworkMode, coordinated_until_answered, synchronise, unpublished_count,
-};
-use beadroll_test_support::{Machine, skipped_as_root};
+use beadroll_sync::{Coordinated, Mode, NetworkMode, coordinated_until_answered, synchronise};
+use beadroll_test_support::{Machine, Sandbox, skipped_as_root};
 
 use crate::support::{
-    ConfirmedClaim, Gate, RestoreMode, actor, alongside, assert_no_transaction, claim_command,
-    command_signature, coordinated, lost_acknowledgement, retry_without_transaction, sandbox,
-    shared_issue, stopped_after_confirmation, text, workspace, write_older_receipt,
+    ConfirmedClaim, Gate, RestoreMode, actor, assert_claim_retry, assert_confirmed_only,
+    assert_no_transaction, assert_published, assert_unconfirmed, block_retirement, claim_command,
+    command_signature, coordinated, fail_cleanup, lost_acknowledgement, retry_without_transaction,
+    sandbox, shared_issue, stopped_after_confirmation, text, workspace, write_older_receipt,
 };
 
 #[test]
@@ -28,53 +29,31 @@ fn a_confirmed_attempts_receipt_recovers_commitment_without_another_transaction(
     assert_eq!(accepted["agent"], actor.value["agent"]);
     assert_eq!(accepted["thread"], actor.value["thread"]);
 
-    let retry = retry_without_transaction(&sandbox, &a);
-    assert!(
-        !retry.committed(),
-        "a new invocation has no recorded effect yet"
-    );
-    assert_eq!(
-        claim_command(&retry, &actor, &key).expect("recognised retry"),
-        Mode::Online
-    );
-    assert!(
-        retry.committed(),
-        "the accepted receipt belongs to this request"
-    );
-    assert!(!retry.wrote());
-    assert_no_transaction(&retry);
-    assert!(pending_files(&retry).unwrap().is_empty());
-    assert!(glob_ending(&retry.dir.join("pending"), ".command").is_empty());
+    assert_claim_retry(&sandbox, &a, &actor, &key);
     assert_eq!(a.show(&key)["claim"], accepted);
+}
+
+fn newer_unaccepted_receipt(sandbox: &Sandbox) -> (ConfirmedClaim, PathBuf) {
+    let claim = stopped_after_confirmation(sandbox);
+    let ws = &claim.ws;
+    synchronise(ws, &Endpoint::at(sandbox.origin()).unwrap()).expect("sync confirms");
+    assert!(pending_files(ws).unwrap().is_empty());
+    let pending = ws.dir.join("pending");
+    let mut receipts = glob_ending(&pending, ".command");
+    assert_eq!(receipts.len(), 1);
+    let accepted = receipts.pop().expect("a single receipt");
+    let bytes = std::fs::read(&accepted).expect("accepted receipt bytes");
+    let newer = pending.join("ffffffff-ffff-7fff-8fff-ffffffffffff.command");
+    std::fs::write(&newer, bytes).expect("write newer unaccepted receipt");
+    assert_eq!(glob_ending(&pending, ".command").len(), 2);
+    (claim, accepted)
 }
 
 #[test]
 fn a_recognised_retry_retires_newer_unaccepted_receipts() {
     let sandbox = sandbox();
-    let ConfirmedClaim { a, actor, key, ws } = stopped_after_confirmation(&sandbox);
-    synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap()).expect("sync confirms");
-    assert!(pending_files(&ws).unwrap().is_empty());
-    let receipts = glob_ending(&ws.dir.join("pending"), ".command");
-    assert_eq!(receipts.len(), 1);
-    let accepted_receipt = std::fs::read(&receipts[0]).expect("accepted receipt bytes");
-
-    let newer = ws
-        .dir
-        .join("pending")
-        .join("ffffffff-ffff-7fff-8fff-ffffffffffff.command");
-    std::fs::write(&newer, &accepted_receipt).expect("write newer unaccepted receipt");
-    assert_eq!(glob_ending(&ws.dir.join("pending"), ".command").len(), 2);
-
-    let retry = retry_without_transaction(&sandbox, &a);
-    assert_eq!(
-        claim_command(&retry, &actor, &key).expect("recognised retry"),
-        Mode::Online
-    );
-    assert_no_transaction(&retry);
-    assert!(
-        glob_ending(&retry.dir.join("pending"), ".command").is_empty(),
-        "both the recognised receipt and the newer unaccepted receipt must be retired"
-    );
+    let (claim, _) = newer_unaccepted_receipt(&sandbox);
+    assert_claim_retry(&sandbox, &claim.a, &claim.actor, &claim.key);
 }
 
 #[test]
@@ -112,16 +91,8 @@ fn a_recognised_retry_records_commitment_even_when_retiring_newer_receipts_fails
         return;
     }
     let sandbox = sandbox();
-    let ConfirmedClaim { a, actor, key, ws } = stopped_after_confirmation(&sandbox);
-    synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap()).expect("sync confirms");
+    let (ConfirmedClaim { a, actor, key, ws }, accepted) = newer_unaccepted_receipt(&sandbox);
     let pending = ws.dir.join("pending");
-    let receipts = glob_ending(&pending, ".command");
-    assert_eq!(receipts.len(), 1);
-    let accepted = receipts[0].clone();
-    let accepted_bytes = std::fs::read(&accepted).expect("accepted receipt bytes");
-    let newer = pending.join("ffffffff-ffff-7fff-8fff-ffffffffffff.command");
-    std::fs::write(&newer, &accepted_bytes).expect("write newer unaccepted receipt");
-
     let retry = retry_without_transaction(&sandbox, &a);
     let blocked = {
         let _restore = RestoreMode::set(&pending, 0o500);
@@ -138,14 +109,7 @@ fn a_recognised_retry_records_commitment_even_when_retiring_newer_receipts_fails
     );
     assert_no_transaction(&retry);
 
-    let recovered = retry_without_transaction(&sandbox, &a);
-    assert_eq!(
-        claim_command(&recovered, &actor, &key).expect("subsequent retry succeeds"),
-        Mode::Online
-    );
-    assert!(recovered.committed());
-    assert_no_transaction(&recovered);
-    assert!(glob_ending(&pending, ".command").is_empty());
+    assert_claim_retry(&sandbox, &a, &actor, &key);
 }
 
 #[test]
@@ -160,47 +124,22 @@ fn a_recovered_lost_acknowledgement_records_commitment_before_receipt_cleanup_fa
     let older = write_older_receipt(&ws, &actor);
     assert!(!ws.committed(), "fresh workspace starts uncommitted");
 
-    let (result, met) = alongside(
+    fail_cleanup(
+        &gate,
         || claim_command(&ws, &actor, &key),
-        |done| {
-            gate.meet(done, || {
-                assert!(
-                    glob_ending(&claims, ".json").is_empty(),
-                    "uncertain ownership-only push must not have confirmed locally yet"
-                );
-                std::fs::remove_file(&older).unwrap();
-                std::fs::create_dir(&older).unwrap();
-            })
+        || {
+            assert_unconfirmed(&claims);
+            block_retirement(&older);
         },
     );
-    assert!(met.is_some(), "backoff gate reached");
-    let error = result.expect_err("failing to retire older receipt returns IO");
-    assert_eq!(error.code(), Code::Io);
     assert!(
         ws.committed(),
-        "lost-acknowledgement recovery must record commitment before receipt cleanup"
+        "recovery must record commitment before receipt cleanup"
     );
-    assert!(!ws.wrote());
-    assert_eq!(
-        unpublished_count(&ws).expect("unpublished after lost-ack recovery cleanup failure"),
-        Some(Int::from(0)),
-        "merged remote counts must be saved before older receipt cleanup fails"
-    );
-    assert!(
-        a.bead(["info"]).expect("info").get("unpublished").is_none(),
-        "bead info must see zero unpublished events once lost-ack recovery saved counts"
-    );
+    assert_published(&ws, &a);
     std::fs::remove_dir(&older).unwrap();
     assert_eq!(glob_ending(&pending, ".command").len(), 1);
-    let retry = retry_without_transaction(&sandbox, &a);
-    assert_eq!(
-        claim_command(&retry, &actor, &key).expect("retry recognises accepted receipt"),
-        Mode::Online
-    );
-    assert!(retry.committed());
-    assert!(!retry.wrote());
-    assert_no_transaction(&retry);
-    assert!(glob_ending(&pending, ".command").is_empty());
+    assert_claim_retry(&sandbox, &a, &actor, &key);
     b.bead(["sync"]);
     assert!(b.show(&key).get("claim").is_some());
 }
@@ -223,18 +162,11 @@ fn a_confirmed_claim_drops_its_pending_twin_before_retiring_older_receipts() {
     let pending = ws.dir.join("pending");
     let older = write_older_receipt(&ws, &actor);
 
-    let (result, met) = alongside(
+    fail_cleanup(
+        &gate,
         || claim_command(&ws, &actor, &key),
-        |done| {
-            gate.meet(done, || {
-                std::fs::remove_file(&older).unwrap();
-                std::fs::create_dir(&older).unwrap();
-            })
-        },
+        || block_retirement(&older),
     );
-    assert!(met.is_some(), "publish.before gate reached");
-    let error = result.expect_err("failing to retire older receipt returns IO");
-    assert_eq!(error.code(), Code::Io);
     assert!(ws.committed());
     assert!(!ws.wrote());
 
@@ -243,32 +175,14 @@ fn a_confirmed_claim_drops_its_pending_twin_before_retiring_older_receipts() {
         pending_files(&ws).unwrap().is_empty(),
         "confirmed pending .json twin must already be gone before older receipts retire"
     );
-    let shown = a.show(&key);
-    assert!(shown.get("claim").is_some(), "active claim must be shown");
-    assert!(
-        shown.get("unconfirmed").is_none(),
-        "confirmed claim must not also be reported as unconfirmed: {shown:?}"
-    );
-    let info = a.bead(["info"]).expect("info");
-    assert_eq!(
-        info["pending_ownership"].as_array().map(<[_]>::len),
-        Some(0),
-        "confirmed claim must not appear in pending_ownership: {info:?}"
-    );
+    assert_confirmed_only(&a, &key);
     assert_eq!(
         glob_ending(&pending, ".command").len(),
         1,
         "this claim's .command receipt must remain on disk until retirement finishes"
     );
 
-    let retry = retry_without_transaction(&sandbox, &a);
-    assert_eq!(
-        claim_command(&retry, &actor, &key).expect("retry recognises accepted receipt"),
-        Mode::Online
-    );
-    assert!(retry.committed());
-    assert_no_transaction(&retry);
-    assert!(glob_ending(&pending, ".command").is_empty());
+    assert_claim_retry(&sandbox, &a, &actor, &key);
 }
 
 #[test]

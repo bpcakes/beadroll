@@ -1,6 +1,6 @@
 use beadroll_core::code::Code;
 use beadroll_core::json::{Int, Value};
-use beadroll_store::{Endpoint, glob_ending, layout, pending_files, published_to};
+use beadroll_store::{Endpoint, Workspace, glob_ending, layout, pending_files, published_to};
 use beadroll_sync::{Mode, NetworkMode, synchronise, unpublished_count};
 use beadroll_test_support::{Json, Machine, Sandbox, git, parse_json, skipped_as_root};
 
@@ -17,6 +17,33 @@ fn held_issue(sandbox: &Sandbox) -> (Machine, Machine, String) {
     let key = a.create("held");
     a.bead(["claim", &key]);
     (a, b.synced(), key)
+}
+
+fn publish_offline_edit(
+    sandbox: &Sandbox,
+    ws: &Workspace,
+    a: &Machine,
+    b: &Machine,
+    key: &str,
+    title: &str,
+) {
+    assert_eq!(
+        unpublished_count(ws).expect("unpublished before sync"),
+        Some(Int::from(1))
+    );
+    assert_eq!(
+        a.bead(["info"]).expect("info")["unpublished"].as_i64(),
+        Some(1)
+    );
+    let synced = synchronise(ws, &Endpoint::at(sandbox.origin()).unwrap()).expect("sync publishes");
+    assert_eq!(synced.pushed, 1);
+    assert_eq!(
+        unpublished_count(ws).expect("unpublished count after sync"),
+        Some(Int::from(0))
+    );
+    assert!(a.bead(["info"]).expect("info").get("unpublished").is_none());
+    b.bead(["sync"]);
+    assert_eq!(text(&b.show(key)["title"]), title);
 }
 
 #[test]
@@ -37,45 +64,15 @@ fn a_recognised_retry_preserves_intervening_offline_writes_as_unpublished() {
         Code::Io
     );
 
-    let offline_key = text(
-        &a.bead([
-            "create",
-            "offline after release",
-            "--offline",
-            "--actor",
-            "other",
-        ])
-        .expect("offline create")["id"],
-    );
-
+    let title = "offline after release";
+    let offline_key = a.create_with(title, &["--offline", "--actor", "other"]);
     let retry = retry_without_transaction(&sandbox, &a);
     assert_eq!(
         release_command(&retry, &actor, &key).expect("retry recognises accepted release"),
         Mode::Online
     );
     assert_no_transaction(&retry);
-    assert_eq!(
-        unpublished_count(&retry).expect("unpublished count after recognised retry"),
-        Some(Int::from(1))
-    );
-    assert_eq!(
-        a.bead(["info"]).expect("info")["unpublished"].as_i64(),
-        Some(1)
-    );
-
-    let synced =
-        synchronise(&retry, &Endpoint::at(sandbox.origin()).unwrap()).expect("sync publishes");
-    assert_eq!(synced.pushed, 1);
-    assert_eq!(
-        unpublished_count(&retry).expect("unpublished count after sync"),
-        Some(Int::from(0))
-    );
-    assert!(a.bead(["info"]).expect("info").get("unpublished").is_none());
-    b.bead(["sync"]);
-    assert_eq!(
-        text(&b.show(&offline_key)["title"]),
-        "offline after release"
-    );
+    publish_offline_edit(&sandbox, &retry, &a, &b, &offline_key, title);
 }
 
 #[test]
@@ -86,20 +83,12 @@ fn a_recovered_lost_acknowledgement_preserves_intervening_offline_writes_as_unpu
     let gate = Gate::new(&sandbox, "offline-during-backoff");
     let ws = lost_acknowledgement(&sandbox, &a, &gate);
 
+    let title = "offline during backoff";
     let (result, offline_key) = alongside(
         || release_command(&ws, &actor, &key),
         |done| {
             gate.meet(done, || {
-                text(
-                    &a.bead([
-                        "create",
-                        "offline during backoff",
-                        "--offline",
-                        "--actor",
-                        "other",
-                    ])
-                    .expect("offline create")["id"],
-                )
+                a.create_with(title, &["--offline", "--actor", "other"])
             })
         },
     );
@@ -107,28 +96,7 @@ fn a_recovered_lost_acknowledgement_preserves_intervening_offline_writes_as_unpu
     assert_eq!(result.expect("recovered release succeeds"), Mode::Online);
     assert!(ws.committed());
     assert!(!ws.wrote());
-    assert_eq!(
-        unpublished_count(&ws).expect("unpublished count after recovery"),
-        Some(Int::from(1))
-    );
-    assert_eq!(
-        a.bead(["info"]).expect("info")["unpublished"].as_i64(),
-        Some(1)
-    );
-
-    let synced =
-        synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap()).expect("sync publishes");
-    assert_eq!(synced.pushed, 1);
-    assert_eq!(
-        unpublished_count(&ws).expect("unpublished count after sync"),
-        Some(Int::from(0))
-    );
-    assert!(a.bead(["info"]).expect("info").get("unpublished").is_none());
-    b.bead(["sync"]);
-    assert_eq!(
-        text(&b.show(&offline_key)["title"]),
-        "offline during backoff"
-    );
+    publish_offline_edit(&sandbox, &ws, &a, &b, &offline_key, title);
 }
 
 #[test]

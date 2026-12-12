@@ -7,9 +7,8 @@ use beadroll_store::{Configuration, LockState, Workspace};
 
 use super::super::materialized::Materialized;
 use super::super::{Tx, locked, with_lock_deferred, writing};
-use super::{DropProbe, Fixture, comment};
+use super::{DropProbe, Fixture, append_waiting_event, comment};
 use crate::{Error, Mode, NetworkMode, coordinated_for_answer};
-use beadroll_test_support::events::writer_id;
 
 #[derive(Clone, Copy, Debug)]
 enum View {
@@ -92,17 +91,48 @@ fn dropping_a_deferred_transaction_destroys_its_view_after_unlocking() {
     }
 }
 
-fn leave_an_event_waiting_for_its_cause(fixture: &Fixture) {
-    use beadroll_test_support::events::{Event, id};
-    use beadroll_test_support::json;
+#[derive(Clone, Copy, Debug)]
+enum AfterComment {
+    Replayed,
+    Extended,
+}
 
-    let waiting = Event::new(&id(2), "create")
-        .replica("0000bb02")
-        .deps(&[&id(1)])
-        .data(json!({"key": "ex-waiting", "fields": {}}))
-        .json();
-    beadroll_store::append_events(&fixture.ws, writer_id("0000bb02"), [waiting])
-        .expect("another machine's event");
+fn comment_on_observed_view(fixture: &Fixture, view: View, expected: AfterComment) {
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    with_lock_deferred(&fixture.ws, |_, deferred| -> Result<(), Error> {
+        let mut tx = Tx::new_deferred(&fixture.ws, &fixture.actor, deferred)?;
+        let uid = tx.state()?.resolve(&fixture.key).expect("the issue").uid();
+        observe(&mut tx, view, &observed);
+        if let Materialized::Projected { projection, .. } = &tx.materialized {
+            assert_eq!(
+                projection.extendable(),
+                matches!(expected, AfterComment::Extended)
+            );
+        }
+        tx.emit(OpName::Comment, Some(uid), comment(), None)?;
+        tx.state()?;
+        assert!(
+            matches!(
+                (&tx.materialized, expected),
+                (
+                    Materialized::Replayed {
+                        applied: 1,
+                        drop_probe: None,
+                        ..
+                    },
+                    AfterComment::Replayed
+                ) | (
+                    Materialized::Projected { applied: 1, .. },
+                    AfterComment::Extended
+                )
+            ),
+            "{view:?}: expected {expected:?} after adding a comment"
+        );
+        assert!(observed.lock().unwrap().is_empty(), "seen destroyed early");
+        Ok(())
+    })
+    .expect("the deferred lock");
+    assert_eq!(*observed.lock().unwrap(), [LockState::Unlocked], "{view:?}");
 }
 
 #[test]
@@ -110,57 +140,15 @@ fn a_view_that_new_records_replace_is_destroyed_after_unlocking() {
     for view in [View::Projection, View::Replay] {
         let fixture = Fixture::new("");
         if matches!(view, View::Projection) {
-            leave_an_event_waiting_for_its_cause(&fixture);
+            append_waiting_event(&fixture.ws);
         }
-        let observed = Arc::new(Mutex::new(Vec::new()));
-        with_lock_deferred(&fixture.ws, |_, deferred| -> Result<(), Error> {
-            let mut tx = Tx::new_deferred(&fixture.ws, &fixture.actor, deferred)?;
-            let uid = tx.state()?.resolve(&fixture.key).expect("the issue");
-            let uid = uid.uid();
-            observe(&mut tx, view, &observed);
-            if let Materialized::Projected { projection, .. } = &tx.materialized {
-                assert!(!projection.extendable(), "the projection can be extended");
-            }
-            tx.emit(OpName::Comment, Some(uid), comment(), None)?;
-            tx.state()?;
-            assert!(
-                matches!(
-                    tx.materialized,
-                    Materialized::Replayed {
-                        applied: 1,
-                        drop_probe: None,
-                        ..
-                    }
-                ),
-                "{view:?}: the observed view was not replaced by a replay"
-            );
-            Ok(())
-        })
-        .expect("the deferred lock");
-        assert_eq!(*observed.lock().unwrap(), [LockState::Unlocked], "{view:?}");
+        comment_on_observed_view(&fixture, view, AfterComment::Replayed);
     }
 }
 
 #[test]
 fn a_projection_extended_in_place_is_destroyed_once_after_unlocking() {
-    let fixture = Fixture::new("");
-    let observed = Arc::new(Mutex::new(Vec::new()));
-    with_lock_deferred(&fixture.ws, |_, deferred| -> Result<(), Error> {
-        let mut tx = Tx::new_deferred(&fixture.ws, &fixture.actor, deferred)?;
-        let uid = tx.state()?.resolve(&fixture.key).expect("the issue");
-        let uid = uid.uid();
-        observe(&mut tx, View::Projection, &observed);
-        tx.emit(OpName::Comment, Some(uid), comment(), None)?;
-        tx.state()?;
-        assert!(matches!(
-            tx.materialized,
-            Materialized::Projected { applied: 1, .. }
-        ));
-        assert!(observed.lock().unwrap().is_empty(), "seen destroyed early");
-        Ok(())
-    })
-    .expect("the deferred lock");
-    assert_eq!(*observed.lock().unwrap(), [LockState::Unlocked]);
+    comment_on_observed_view(&Fixture::new(""), View::Projection, AfterComment::Extended);
 }
 
 #[test]

@@ -20,48 +20,68 @@ use crate::link::Link;
 use crate::testing::machine_workspace;
 use crate::tx::with_lock_deferred;
 
+pub(super) fn canonical_machine(sandbox: &Sandbox) -> Machine {
+    let a = Machine::new(sandbox, "a").initialized("ex");
+    a.create("canonical");
+    a.synced()
+}
+
+pub(super) fn claimed_machine(sandbox: &Sandbox) -> Machine {
+    let a = Machine::new(sandbox, "a").initialized("ex");
+    let key = a.create("canonical");
+    a.bead(["claim", &key]);
+    a.synced()
+}
+
+pub(super) fn event_blob(sandbox: &Sandbox, event: &beadroll_test_support::Json) -> String {
+    sandbox.origin_blob(format!("{}\n", json_line(event)).as_bytes())
+}
+
+pub(super) fn segment_tree(sandbox: &Sandbox, blob: &str) -> String {
+    sandbox.origin_tree(&format!("100644 blob {blob}\t000001.jsonl\n"))
+}
+
+pub(super) fn dependent_blob(sandbox: &Sandbox, dependency: &str) -> String {
+    let dependent = Event::new(&id(2), "comment")
+        .replica("0000cc03")
+        .deps(&[dependency])
+        .data(json!({"text": "waits on legacy"}))
+        .json();
+    event_blob(sandbox, &dependent)
+}
+
 fn plant_legacy_commit(sandbox: &Sandbox, dependent: Option<&str>) -> (String, String) {
     let tip = sandbox.journal_tip();
     let legacy_ev = Event::new(&id(1), "comment")
         .replica("legacy-box")
         .data(json!({"text": "legacy"}))
         .json();
-    let legacy_blob = sandbox.origin_plumbing(
-        &["hash-object", "-w", "--stdin"],
-        Some(format!("{}\n", json_line(&legacy_ev)).as_bytes()),
-    );
-    let legacy_folder = sandbox.origin_plumbing(
-        &["mktree"],
-        Some(format!("100644 blob {legacy_blob}\t000001.jsonl\n").as_bytes()),
-    );
+    let legacy_blob = event_blob(sandbox, &legacy_ev);
+    let legacy_folder = segment_tree(sandbox, &legacy_blob);
     let mut rows = vec![sandbox.origin_plumbing(&["ls-tree", &format!("{tip}:events")], None)];
     if let Some(dep_blob) = dependent {
-        let dep_folder = sandbox.origin_plumbing(
-            &["mktree"],
-            Some(format!("100644 blob {dep_blob}\t000001.jsonl\n").as_bytes()),
-        );
+        let dep_folder = segment_tree(sandbox, dep_blob);
         rows.push(format!("040000 tree {dep_folder}\t0000cc03"));
     }
     rows.push(format!("040000 tree {legacy_folder}\tlegacy-box"));
     let events_rows = rows.join("\n") + "\n";
-    let events_tree = sandbox.origin_plumbing(&["mktree"], Some(events_rows.as_bytes()));
-    let legacy_tip = publish_events_tree(sandbox, &tip, &events_tree);
+    let events_tree = sandbox.origin_tree(&events_rows);
+    let legacy_tip = publish_events_tree(sandbox, &tip, &events_tree, "legacy");
     (legacy_tip, legacy_blob)
 }
 
-fn publish_events_tree(sandbox: &Sandbox, tip: &str, events_tree: &str) -> String {
+pub(super) fn publish_events_tree(
+    sandbox: &Sandbox,
+    tip: &str,
+    events_tree: &str,
+    message: &str,
+) -> String {
     let manifest = sandbox.origin_plumbing(&["rev-parse", &format!("{tip}:manifest.json")], None);
-    let root_tree = sandbox.origin_plumbing(
-        &["mktree"],
-        Some(
-            format!("040000 tree {events_tree}\tevents\n100644 blob {manifest}\tmanifest.json\n")
-                .as_bytes(),
-        ),
-    );
-    let commit = sandbox.origin_plumbing(
-        &["commit-tree", &root_tree, "-p", tip, "-m", "legacy"],
-        None,
-    );
+    let root_tree = sandbox.origin_tree(&format!(
+        "040000 tree {events_tree}\tevents\n100644 blob {manifest}\tmanifest.json\n"
+    ));
+    let commit =
+        sandbox.origin_plumbing(&["commit-tree", &root_tree, "-p", tip, "-m", message], None);
     sandbox.origin_plumbing(&["update-ref", "refs/beads/journal", &commit, tip], None);
     commit
 }
@@ -140,9 +160,7 @@ fn pending_deps_fast_path_accepts_resolved_attempts_and_rejects_missing_or_dupli
 #[test]
 fn publish_with_clean_state_skips_load_journal_when_remote_has_independent_legacy_folder() {
     let sandbox = Sandbox::new(built_bead());
-    let a = Machine::new(&sandbox, "a").initialized("ex");
-    a.bead(["create", "canonical"]);
-    a.bead(["sync"]);
+    let a = canonical_machine(&sandbox);
     plant_legacy_commit(&sandbox, None);
 
     let ws = machine_workspace(&sandbox, &a, "journal.after-enumerate@always=sleep(0)");
@@ -228,13 +246,7 @@ fn publish_tree_budget_matches_reader_entry_and_path_byte_accounting() {
 #[test]
 fn unreadable_accepted_attempt_fails_closed_before_dropping_legacy_folder() {
     let sandbox = Sandbox::new(built_bead());
-    let a = Machine::new(&sandbox, "a").initialized("ex");
-    let key = a.bead(["create", "canonical"]).unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    a.bead(["claim", &key]);
-    a.bead(["sync"]);
+    let a = claimed_machine(&sandbox);
     let (legacy_tip, _) = plant_legacy_commit(&sandbox, None);
 
     let ws = machine_workspace(&sandbox, &a, "journal.read-attempt@always=errno(EIO)");
@@ -273,9 +285,7 @@ enum ExpectedPublish {
 
 fn check_legacy_variant(writer: &str, legacy_text: &str, expected: ExpectedPublish) {
     let sandbox = Sandbox::new(built_bead());
-    let a = Machine::new(&sandbox, "a").initialized("ex");
-    a.bead(["create", "canonical"]);
-    a.bead(["sync"]);
+    let _a = canonical_machine(&sandbox);
 
     let tip = sandbox.journal_tip();
     let canonical_record = Event::new(&id(1), "comment")
@@ -292,21 +302,10 @@ fn check_legacy_variant(writer: &str, legacy_text: &str, expected: ExpectedPubli
         .data(json!({"text": "depends on shared uuid"}))
         .json();
 
-    let hash_line = |ev: &beadroll_core::json::Value| {
-        sandbox.origin_plumbing(
-            &["hash-object", "-w", "--stdin"],
-            Some(format!("{}\n", json_line(ev)).as_bytes()),
-        )
-    };
-    let folder_for = |blob: &str| {
-        sandbox.origin_plumbing(
-            &["mktree"],
-            Some(format!("100644 blob {blob}\t000001.jsonl\n").as_bytes()),
-        )
-    };
-    let foreign_folder = folder_for(&hash_line(&canonical_record));
-    let legacy_folder = folder_for(&hash_line(&legacy_record));
-    let dep_folder = folder_for(&hash_line(&dependent));
+    let folder_for = |event| segment_tree(&sandbox, &event_blob(&sandbox, event));
+    let foreign_folder = folder_for(&canonical_record);
+    let legacy_folder = folder_for(&legacy_record);
+    let dep_folder = folder_for(&dependent);
     let existing = sandbox.origin_plumbing(&["ls-tree", &format!("{tip}:events")], None);
     let events_rows = format!(
         "{existing}\n\
@@ -314,8 +313,8 @@ fn check_legacy_variant(writer: &str, legacy_text: &str, expected: ExpectedPubli
          040000 tree {dep_folder}\t0000cc03\n\
          040000 tree {legacy_folder}\tlegacy-box\n"
     );
-    let events_tree = sandbox.origin_plumbing(&["mktree"], Some(events_rows.as_bytes()));
-    let planted_tip = publish_events_tree(&sandbox, &tip, &events_tree);
+    let events_tree = sandbox.origin_tree(&events_rows);
+    let planted_tip = publish_events_tree(&sandbox, &tip, &events_tree, "legacy");
     let b = Machine::new(&sandbox, "b").synced();
     let ws = machine_workspace(&sandbox, &b, "");
     let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
@@ -352,19 +351,9 @@ fn check_legacy_variant(writer: &str, legacy_text: &str, expected: ExpectedPubli
 #[test]
 fn corrupted_local_legacy_blob_reports_sync_repo_damaged_instead_of_dropping_remote_history() {
     let sandbox = Sandbox::new(built_bead());
-    let a = Machine::new(&sandbox, "a").initialized("ex");
-    a.bead(["create", "canonical"]);
-    a.bead(["sync"]);
+    let _a = canonical_machine(&sandbox);
 
-    let dependent = Event::new(&id(2), "comment")
-        .replica("0000cc03")
-        .deps(&[&id(1)])
-        .data(json!({"text": "waits on legacy"}))
-        .json();
-    let dependent_blob = sandbox.origin_plumbing(
-        &["hash-object", "-w", "--stdin"],
-        Some(format!("{}\n", json_line(&dependent)).as_bytes()),
-    );
+    let dependent_blob = dependent_blob(&sandbox, &id(1));
     let (legacy_tip, legacy_blob) = plant_legacy_commit(&sandbox, Some(&dependent_blob));
 
     let b = Machine::new(&sandbox, "b").synced();
