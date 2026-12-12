@@ -1,5 +1,5 @@
 use std::ffi::{OsStr, OsString};
-use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -15,7 +15,7 @@ use sha2::{Digest as _, Sha256};
 use crate::error::Error;
 use crate::fs::{json_text, read_json_text};
 use crate::settings::{Settings, join_path, normalize_path};
-use crate::workspace::{Workspace, configured_url, listed_url};
+use crate::workspace::{Workspace, configured_url};
 
 const COMMITTED_REFS: [&str; 2] = ["HEAD", "refs/remotes/origin/HEAD"];
 
@@ -198,16 +198,6 @@ fn may_read_committed(settings: &Settings) -> bool {
     true
 }
 
-fn origin(asked: Result<Output, beadroll_git::Error>) -> Result<(OsString, bool), Error> {
-    let proc = asked?;
-    if !proc.success() {
-        return Ok((OsString::new(), false));
-    }
-    let push = listed_url(&proc.stdout, b"origin", b"pushurl").is_some();
-    let url = configured_url(&proc.stdout, b"origin");
-    Ok((OsString::from_vec(url), push))
-}
-
 pub(crate) fn anchored(origin: &OsStr, root: Option<&Path>) -> OsString {
     match root {
         Some(root) if is_local_path(origin) && !origin.as_bytes().starts_with(b"/") => {
@@ -241,7 +231,9 @@ pub fn find_workspace(settings: &Arc<Settings>) -> Result<Workspace, Error> {
         }
         _ => committed_config(committed.unwrap_or_else(|| committed_query(settings).run()))?,
     };
-    let (origin, origin_push) = origin(origin_urls)?;
+    let (origin, origin_push) = configured_url(&origin_urls?, b"origin")
+        .map(|remote| (remote.url, remote.push))
+        .unwrap_or_default();
     let cwd = &settings.cwd;
     let normalized =
         (!origin.is_empty()).then(|| normalize_remote(&anchored(&origin, root.as_deref()), cwd));
