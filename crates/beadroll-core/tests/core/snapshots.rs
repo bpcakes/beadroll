@@ -1,53 +1,47 @@
 use beadroll_core::journal::{Journal, JournalOrder};
 use beadroll_core::json::{self, Format, Value};
 use beadroll_core::order::{causal_order, effective_deps};
-use beadroll_core::projection::{Extended, Projection, Record, decode_state, project};
+use beadroll_core::projection::{Extended, Projection, decode_state, project};
 use beadroll_core::published::Tree;
 use beadroll_core::recap::{Window, unseen};
 use beadroll_core::replay::replay;
 use beadroll_core::snapshot::Snapshot;
-use beadroll_core::state::{KnowledgeScope, State};
+use beadroll_core::state::KnowledgeScope;
 use beadroll_test_support::events::{Event, id, journal, uid as eid};
 use beadroll_test_support::json;
 
+use crate::fixtures::{chained, init, load_texts, sequenced, text_bytes};
+
 fn records() -> Vec<Value> {
     vec![
-        Event::new(&id(0), "init")
-            .data(json!({"prefix": "ex"}))
-            .json(),
-        Event::new(&id(1), "create")
-            .deps(&[&id(0)])
+        init(0).json(),
+        chained(1, "create")
             .data(json!({
                 "key": "ex-one", "fields": {"title": "before", "description": "long description"},
                 "extra": {"x-origin": "imported"}
             }))
             .json(),
-        Event::new(&id(2), "create")
-            .deps(&[&id(1)])
+        chained(2, "create")
             .data(json!({
                 "key": "ex-two", "fields": {"title": "two", "notes": "long notes"}
             }))
             .json(),
-        Event::new(&id(3), "comment")
-            .deps(&[&id(2)])
+        chained(3, "comment")
             .issue(&id(1))
             .data(json!({"text": "a comment"}))
             .json(),
-        Event::new(&id(4), "dep_add")
-            .deps(&[&id(3)])
+        chained(4, "dep_add")
             .issue(&id(1))
             .data(json!({"to": (id(2)), "type": "blocks", "meta": {"metadata": "kept"}}))
             .json(),
     ]
 }
 
-fn load_texts(state: &mut State, texts: &[u8]) {
-    for (uid, place) in state.all_wanted_texts() {
-        let at = usize::try_from(place.at).unwrap();
-        state
-            .read_texts(uid, place, &texts[at..at + place.len as usize])
-            .unwrap();
-    }
+fn retitle() -> Value {
+    chained(5, "set")
+        .issue(&id(1))
+        .data(json!({"fields": {"title": "after"}}))
+        .json()
 }
 
 #[test]
@@ -89,9 +83,8 @@ fn complete_export_requires_every_issues_texts_and_failed_loading_grants_nothing
     let (uid, place) = summary.all_wanted_texts()[0];
     assert!(summary.read_texts(uid, place, b"damaged").is_err());
     assert!(summary.hydrated().is_err());
-    let at = place.at as usize;
     summary
-        .read_texts(uid, place, &encoded.texts[at..at + place.len as usize])
+        .read_texts(uid, place, text_bytes(&encoded.texts, place))
         .unwrap();
     assert_eq!(summary.hydrated().unwrap_err().issue, eid(2));
     assert_eq!(
@@ -123,13 +116,7 @@ fn complete_export_requires_every_issues_texts_and_failed_loading_grants_nothing
 #[test]
 fn projections_never_claim_full_history_even_when_hydrated_or_extended() {
     let mut events = records();
-    events.push(
-        Event::new(&id(5), "set")
-            .deps(&[&id(4)])
-            .issue(&id(1))
-            .data(json!({"fields": {"title": "after"}}))
-            .json(),
-    );
+    events.push(retitle());
     let full = replay(journal(&events)).unwrap();
     let knowledge = full.full_knowledge().unwrap();
     assert_eq!(full.knowledge_scope(), KnowledgeScope::Full);
@@ -153,18 +140,12 @@ fn projections_never_claim_full_history_even_when_hydrated_or_extended() {
     assert!(decoded.state().hydrated().is_err());
     load_texts(decoded.state_mut(), &encoded.texts);
     assert!(decoded.state().full_knowledge().is_none());
-    let next = Event::new(&id(6), "comment")
-        .deps(&[&id(5)])
+    let next = chained(6, "comment")
         .issue(&id(1))
         .data(json!({"text": "next"}))
         .json();
     let extended = decoded
-        .prepare_extension(vec![Record {
-            value: next,
-            replica: "a".into(),
-            origin: "next".into(),
-            order: JournalOrder::Sequenced,
-        }])
+        .prepare_extension(vec![sequenced(next, "next")])
         .apply()
         .unwrap();
     let Extended::Applied(extended) = extended else {
@@ -207,13 +188,7 @@ fn tree_snapshot_binds_activity_export_and_issue_resolution_to_one_read() {
     let mut events = records();
     let old = tree(&events).snapshot().unwrap();
     let selected = old.recap(Window::All);
-    events.push(
-        Event::new(&id(5), "set")
-            .deps(&[&id(4)])
-            .issue(&id(1))
-            .data(json!({"fields": {"title": "after"}}))
-            .json(),
-    );
+    events.push(retitle());
     let new = tree(&events).snapshot().unwrap();
     let created = selected
         .events()
@@ -306,8 +281,7 @@ fn pending_ancestry_recognizes_only_named_causes_until_the_event_is_placed() {
 #[test]
 fn bound_recap_keeps_pending_and_quarantined_events_in_its_own_read() {
     let mut events = records();
-    let effect = Event::new(&id(6), "comment")
-        .deps(&[&id(5)])
+    let effect = chained(6, "comment")
         .issue(&id(1))
         .data(json!({"text": "waiting"}))
         .json();

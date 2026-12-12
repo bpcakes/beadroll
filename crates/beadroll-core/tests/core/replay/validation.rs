@@ -7,12 +7,8 @@ use beadroll_core::replay::replay;
 use beadroll_core::state::{Integrity, Issue, Rename, State};
 use beadroll_test_support::{Json, json};
 
-use super::builders::numbered::event;
-use super::builders::{id_of, serial, uid};
-
-fn with(event: &Json, name: &str, value: Json) -> Json {
-    serial::with(event, &[name], value)
-}
+use super::builders::numbered::{event, journal};
+use super::builders::{id_of, uid, with};
 
 fn merged(base: &Json, extra: &Json) -> Json {
     let mut members = base.as_object().unwrap().clone();
@@ -63,12 +59,7 @@ fn key_numbers_are_ascii_digits() {
         None,
         json!({"key": "x.٣", "fields": {"title": "two"}}),
     );
-    let mut journal = Journal::new();
-    for event in [&init, &parent, &child, &first, &second] {
-        let replica = event["replica"].as_str().unwrap().to_owned();
-        journal.add(event.clone(), &replica, "", JournalOrder::Sequenced);
-    }
-    let state = replay(journal).unwrap();
+    let state = replay(journal(&[&init, &parent, &child, &first, &second])).unwrap();
     let renamed = state.issue(uid(&second)).unwrap().key().to_owned();
     assert!(
         renamed.starts_with("x.٣") && renamed.chars().count() > "x.٣".chars().count(),
@@ -118,10 +109,7 @@ fn payloads_that_reached_the_last_resort_are_refused_by_name() {
             json!({"to": (id_of(&target)), "key": ["ex-t"]}),
         ),
     ];
-    let mut journal = Journal::new();
-    for event in [&init, &target, &taken] {
-        journal.add(event.clone(), "seed", "", JournalOrder::Sequenced);
-    }
+    let mut journal = journal(&[&init, &target, &taken]);
     let mut previous = id_of(&taken).to_owned();
     for (number, (problem, data)) in (4..).zip(&rows) {
         let op = problem.split_whitespace().next().unwrap();
@@ -228,11 +216,7 @@ fn imported_comments_carry_neither_a_uid_nor_a_where() {
         None,
         json!({"key": "ex-2", "comments": [placed]}),
     );
-    let mut journal = Journal::new();
-    for event in [&init, &kept, &refused] {
-        journal.add(event.clone(), "a", "", JournalOrder::Sequenced);
-    }
-    let state = replay(journal).unwrap();
+    let state = replay(journal(&[&init, &kept, &refused])).unwrap();
     assert_eq!(
         state.issues().map(Issue::uid).collect::<Vec<_>>(),
         [uid(&kept)]

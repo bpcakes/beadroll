@@ -7,11 +7,12 @@ use beadroll_core::state::{State, Target};
 use beadroll_test_support::events::{Event, id, journal, uid};
 use beadroll_test_support::json;
 
+use crate::fixtures::{chained, init, text_bytes};
+
 fn load(state: &mut State, issue: EventId, bytes: &[u8]) {
     for (uid, place) in state.wanted_texts([issue]) {
-        let at = place.at as usize;
         state
-            .read_texts(uid, place, &bytes[at..at + place.len as usize])
+            .read_texts(uid, place, text_bytes(bytes, place))
             .unwrap();
     }
 }
@@ -30,31 +31,24 @@ fn unloaded_texts_are_errors(state: &State) {
 #[test]
 fn selective_reads_distinguish_unloaded_texts_from_empty_and_preserve_other_issues() {
     let events = vec![
-        Event::new(&id(0), "init")
-            .data(json!({"prefix": "ex"}))
-            .json(),
-        Event::new(&id(1), "create")
-            .deps(&[&id(0)])
+        init(0).json(),
+        chained(1, "create")
             .data(json!({
                 "key": "ex-one", "fields": {"title": "one", "description": "first"},
                 "extra": {"imported-note": "kept"}
             }))
             .json(),
-        Event::new(&id(2), "create")
-            .deps(&[&id(1)])
+        chained(2, "create")
             .data(json!({"key": "ex-empty", "fields": {"title": "empty", "description": ""}}))
             .json(),
-        Event::new(&id(3), "create")
-            .deps(&[&id(2)])
+        chained(3, "create")
             .data(json!({"key": "ex-other", "fields": {"title": "other", "notes": "unread"}}))
             .json(),
-        Event::new(&id(4), "comment")
-            .deps(&[&id(3)])
+        chained(4, "comment")
             .issue(&id(1))
             .data(json!({"text": "a comment"}))
             .json(),
-        Event::new(&id(5), "set")
-            .deps(&[&id(4)])
+        chained(5, "set")
             .issue(&id(1))
             .data(json!({"fields": {"description": "left"}}))
             .json(),
@@ -107,19 +101,13 @@ fn selective_reads_distinguish_unloaded_texts_from_empty_and_preserve_other_issu
 #[test]
 fn dependency_summaries_and_tag_ids_are_available_before_loading_edge_metadata() {
     let events = vec![
-        Event::new(&id(0), "init")
-            .data(json!({"prefix": "ex"}))
-            .json(),
-        Event::new(&id(1), "create")
-            .deps(&[&id(0)])
+        init(0).json(),
+        chained(1, "create")
             .data(json!({"key": "ex-one", "imported": true,
                 "fields": {"description": "unloaded"},
                 "dangling": [{"depends_on_id": "ex-missing", "type": "related"}]}))
             .json(),
-        Event::new(&id(2), "create")
-            .deps(&[&id(1)])
-            .data(json!({"key": "ex-two"}))
-            .json(),
+        chained(2, "create").data(json!({"key": "ex-two"})).json(),
         Event::new(&id(4), "dep_add")
             .deps(&[&id(2)])
             .issue(&id(2))

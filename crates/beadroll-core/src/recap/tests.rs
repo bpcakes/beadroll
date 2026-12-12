@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use super::{Window, joined, unseen};
 use crate::id::EventId;
 use crate::journal::{Journal, JournalOrder};
-use crate::json::{Object, Value};
+use crate::json::Value;
 use crate::order::causal_order;
 use crate::projection::Record;
 use crate::projection::tests::{HistoryKind, Rng, history};
@@ -151,18 +151,10 @@ fn two_reads_that_saw_different_events_mark_what_both_placed_once_joined() {
 
 fn event(n: u64, millis: u64, replica: &str, deps: &[EventId], text: &str) -> (EventId, Value) {
     let id = beadroll_test_support::events::id_at(millis, n);
-    let mut data = Object::new();
-    data.insert("text".into(), Value::from(text));
-    let mut event = Object::new();
-    event.insert("v".into(), Value::from(1));
-    event.insert("id".into(), Value::from(id.as_str()));
-    event.insert("replica".into(), Value::from(replica));
-    let deps = deps.iter().map(|d| Value::from(d.to_string())).collect();
-    event.insert("deps".into(), Value::Array(deps));
-    event.insert("op".into(), Value::from("comment"));
-    event.insert("issue".into(), Value::from(id.as_str()));
-    event.insert("data".into(), Value::from(data));
-    (EventId::parse(&id).unwrap(), Value::from(event))
+    (
+        EventId::parse(&id).unwrap(),
+        crate::testing::comment(&id, replica, deps, text),
+    )
 }
 
 fn journal(records: &[(&Value, bool)]) -> Journal {
@@ -242,18 +234,21 @@ fn an_event_that_arrives_late_shows_whatever_its_clock_said() {
     assert_eq!((later.events, later.frontier), (vec![x], vec![x, b]));
 }
 
-#[test]
-fn an_event_waiting_for_a_cause_shows_once_the_cause_arrives() {
+fn missing_cause() -> ([EventId; 3], Journal, Journal) {
     let (a, ea) = event(1, T, "0000aa", &[], "a");
     let (b, eb) = event(2, T + 1, "0000bb", &[a], "cause");
     let (c, ec) = event(3, T + 2, "0000bb", &[a, b], "effect");
-    let first = unseen(
-        journal(&[(&ea, false), (&ec, false)]).settled().unwrap(),
-        Window::All,
-    );
+    let partial = journal(&[(&ea, false), (&ec, false)]);
+    let complete = journal(&[(&ea, false), (&eb, false), (&ec, false)]);
+    ([a, b, c], partial, complete)
+}
+
+#[test]
+fn an_event_waiting_for_a_cause_shows_once_the_cause_arrives() {
+    let ([a, b, c], partial, complete) = missing_cause();
+    let first = unseen(partial.settled().unwrap(), Window::All);
     assert_eq!((first.events, &first.frontier), (vec![a], &vec![a]));
-    let all = journal(&[(&ea, false), (&eb, false), (&ec, false)]);
-    let later = unseen(all.settled().unwrap(), Window::After(&first.frontier));
+    let later = unseen(complete.settled().unwrap(), Window::After(&first.frontier));
     assert_eq!((later.events, later.frontier), (vec![b, c], vec![c]));
 }
 
@@ -293,15 +288,11 @@ fn a_first_window_shows_what_is_recent_and_counts_the_rest() {
 
 #[test]
 fn placed_frontier_omits_events_waiting_for_a_missing_cause() {
-    let (a, ea) = event(1, T, "0000aa", &[], "a");
-    let (b, eb) = event(2, T + 1, "0000bb", &[a], "cause");
-    let (c, ec) = event(3, T + 2, "0000bb", &[a, b], "effect");
-    let partial = journal(&[(&ea, false), (&ec, false)]);
+    let ([a, b, c], partial, complete) = missing_cause();
     let settled = partial.settled().unwrap();
     assert_eq!(settled.frontier(), vec![c]);
     let placed = super::placed_frontier(settled);
     assert_eq!(placed, vec![a]);
-    let complete = journal(&[(&ea, false), (&eb, false), (&ec, false)]);
     let after = unseen(complete.settled().unwrap(), Window::After(&placed));
     assert_eq!((after.events, after.frontier), (vec![b, c], vec![c]));
 }

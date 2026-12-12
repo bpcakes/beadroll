@@ -5,6 +5,47 @@ pub(crate) fn id(n: u64) -> EventId {
     EventId::parse(&beadroll_test_support::events::id_at(0x0190_0000_0000, n)).unwrap()
 }
 
+pub(crate) fn event_header(
+    id: &str,
+    replica: &str,
+    deps: impl IntoIterator<Item = impl Into<Value>>,
+) -> Fields {
+    let ids = deps.into_iter().map(Into::into).collect();
+    Fields::new()
+        .with("v", 1)
+        .with("id", id)
+        .with("replica", replica)
+        .with("deps", Value::Array(ids))
+}
+
+pub(crate) fn ordered_event<N: Copy + TryInto<u64>>(
+    n: N,
+    replica: &str,
+    deps: &[N],
+    op: &str,
+    issue: N,
+    data: Object,
+) -> Value {
+    use beadroll_test_support::events::ordered_id;
+    event_header(
+        &ordered_id(n),
+        replica,
+        deps.iter().copied().map(ordered_id),
+    )
+    .with("op", op)
+    .with("issue", ordered_id(issue))
+    .with("data", data)
+    .into_value()
+}
+
+pub(crate) fn comment(id: &str, replica: &str, deps: &[impl ToString], text: &str) -> Value {
+    event_header(id, replica, deps.iter().map(ToString::to_string))
+        .with("op", "comment")
+        .with("issue", id)
+        .with("data", Fields::new().with("text", text))
+        .into_value()
+}
+
 pub(crate) fn labels(names: &[&str]) -> Object {
     let labels = names.iter().map(|name| Value::from(*name)).collect();
     Fields::new()

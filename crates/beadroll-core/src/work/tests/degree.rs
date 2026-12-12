@@ -6,23 +6,18 @@ use crate::state::State;
 use super::super::{Work, counted};
 use super::{History, SMALL, applied, grows_linearly, id, key, one_at_a_time};
 
-fn has_many(issues: usize) -> History {
+fn with_hub(issues: usize) -> (History, u64) {
     let mut history = History::new();
     for n in 1..issues {
         history.create(&key(n), &[], &[]);
     }
-    let named: Vec<(String, &str)> = (1..issues).map(|n| (key(n), "blocks")).collect();
-    history.create(&key(issues), &named, &[]);
-    history
+    let named: Vec<_> = (1..issues).map(|n| (key(n), "blocks")).collect();
+    let hub = history.create(&key(issues), &named, &[]);
+    (history, hub)
 }
 
 fn unbound(issues: usize) -> History {
-    let mut history = History::new();
-    for n in 1..issues {
-        history.create(&key(n), &[], &[]);
-    }
-    let named: Vec<(String, &str)> = (1..issues).map(|n| (key(n), "blocks")).collect();
-    let hub = history.create(&key(issues), &named, &[]);
+    let (mut history, hub) = with_hub(issues);
     for n in 1..issues {
         let mut data = Object::new();
         data.insert("key".into(), Value::from(key(n)));
@@ -90,13 +85,13 @@ fn edges_of(state: &State, key: &str) -> (usize, usize) {
 
 #[test]
 fn an_issue_given_many_edges_by_one_import_looks_at_each_once() {
-    let (state, work) = counted(|| replay(has_many(SMALL).journal()).unwrap());
+    let (state, work) = counted(|| replay(with_hub(SMALL).0.journal()).unwrap());
     assert_eq!(edges_of(&state, &key(SMALL)), (SMALL - 1, 0));
     assert!(work.of(Work::Probe) >= SMALL - 1, "{work:?}");
     grows_linearly(
         "replaying an import that names the key of every other issue",
         &[Work::Probe],
-        |issues| has_many(issues).journal(),
+        |issues| with_hub(issues).0.journal(),
         |journal| drop(replay(journal).unwrap()),
     );
 }

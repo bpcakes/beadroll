@@ -1,35 +1,22 @@
 use super::super::{COMPACTED, Extended, Projection, Record, Unreadable, project};
-use super::hostile::{HERE, event, fields, journal, record};
+use super::fixture::{HERE, at, fields, journal};
 use super::shown::replayed;
 use super::{TextFile, WriteBack, answers_alike, read_back, same, whole};
-use crate::journal::JournalOrder;
 use crate::json::{Object, Value};
 use crate::projection::parts::Compaction;
 
 fn created(last: u128) -> Vec<Record> {
-    let mut records = vec![record(
-        event(1, HERE, &[], "init", 1, Object::new()),
-        HERE,
-        JournalOrder::Sequenced,
-    )];
+    let mut records = vec![at(1, HERE, &[], "init", 1, Object::new())];
     for n in 2..=last {
         let mut create = fields("first");
         create.insert("key".into(), Value::from(format!("pr-{n}")));
-        records.push(record(
-            event(n, HERE, &[n - 1], "create", n, create),
-            HERE,
-            JournalOrder::Sequenced,
-        ));
+        records.push(at(n, HERE, &[n - 1], "create", n, create));
     }
     records
 }
 
 fn retitle(n: u128) -> Record {
-    record(
-        event(n, HERE, &[n - 1], "set", 2, fields(&format!("title {n}"))),
-        HERE,
-        JournalOrder::Sequenced,
-    )
+    at(n, HERE, &[n - 1], "set", 2, fields(&format!("title {n}")))
 }
 
 #[test]

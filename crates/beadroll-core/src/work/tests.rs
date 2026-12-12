@@ -13,7 +13,7 @@ use crate::json::{Object, Value};
 use crate::projection::{Extended, Projection, Record, project};
 use crate::replay::replay;
 use crate::state::State;
-use crate::testing::{dependencies, imported};
+use crate::testing::{dependencies, imported, ordered_event};
 
 const SMALL: usize = 250;
 
@@ -62,19 +62,15 @@ impl History {
 
     fn add(&mut self, op: &str, issue: Option<u64>, data: Object) -> u64 {
         let n = self.events.len() as u64 + 1;
-        let mut event = Object::new();
-        event.insert("v".into(), Value::from(1));
-        event.insert("id".into(), Value::from(id(n)));
-        event.insert("replica".into(), Value::from(MACHINE));
-        let deps = (n > 1)
-            .then(|| Value::from(id(n - 1)))
-            .into_iter()
-            .collect();
-        event.insert("deps".into(), Value::Array(deps));
-        event.insert("op".into(), Value::from(op));
-        event.insert("issue".into(), Value::from(id(issue.unwrap_or(n))));
-        event.insert("data".into(), Value::from(data));
-        self.events.push(Value::from(event));
+        let previous = (n > 1).then_some(n - 1);
+        self.events.push(ordered_event(
+            n,
+            MACHINE,
+            previous.as_slice(),
+            op,
+            issue.unwrap_or(n),
+            data,
+        ));
         n
     }
 

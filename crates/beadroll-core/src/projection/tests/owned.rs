@@ -1,16 +1,16 @@
 mod actions;
 
-use super::super::{Extended, Projection, project};
+use super::super::{Extended, Projection, Record, project};
 use super::awaiting::fnv;
 use super::batches::Schedule;
-use super::hostile::{HERE, base, event, id, journal, record};
+use super::fixture::{HERE, at, base, event_id, id, journal};
 use super::shown::{FIXTURES, fixture, replayed};
 use super::{
     TextFile, World, WriteBack, equal, load, read_back, read_in, records, same, str_of, whole,
 };
 use crate::id::EventId;
-use crate::journal::{Journal, JournalOrder};
-use crate::json::{Format, Object, Value, write};
+use crate::journal::Journal;
+use crate::json::{Fields, Format, Object, Value, write};
 use crate::projection::Appended;
 use crate::replay::replay;
 use crate::state::{ClaimEnding, Ended, EndedClaim, LostClaim, Provisional, Stale, State, Texts};
@@ -158,44 +158,41 @@ fn every_issue_of_the_stores_bead_built_answers_of_its_ownership_what_it_did() {
     );
 }
 
+fn online() -> Object {
+    Fields::new().with("mode", "online").into_object()
+}
+
+fn naming_claim() -> Object {
+    Fields::new().with("claim", id(4)).into_object()
+}
+
+fn released() -> Vec<Record> {
+    let mut records = base();
+    records.push(at(4, HERE, &[3], "claim", 2, online()));
+    records.push(at(5, HERE, &[4], "release", 2, naming_claim()));
+    records
+}
+
 #[test]
 fn an_event_that_can_add_to_an_issues_history_waits_for_its_texts_and_has_them_written_again() {
-    let mut records = base();
-    let mut online = Object::new();
-    online.insert("mode".into(), Value::from("online"));
-    records.push(record(
-        event(4, HERE, &[3], "claim", 2, online.clone()),
-        HERE,
-        JournalOrder::Sequenced,
-    ));
-    let mut naming = Object::new();
-    naming.insert("claim".into(), Value::from(id(4)));
-    records.push(record(
-        event(5, HERE, &[4], "release", 2, naming.clone()),
-        HERE,
-        JournalOrder::Sequenced,
-    ));
+    let records = released();
     let (encoded, _) = project(journal(&records)).unwrap().encode(0);
     let read = Projection::decode(encoded.clone()).unwrap();
-    let uid = EventId::parse(&id(2)).unwrap();
+    let uid = event_id(2);
     let issue = read.state().issue(uid).unwrap();
     assert!(issue.claim_history().is_empty());
     let ended = issue.last_ended().map(|ended| ended.how);
     assert_eq!(ended, Some(ClaimEnding::Release));
-    let mut closing = naming.clone();
+    let mut closing = naming_claim();
     closing.insert("reason".into(), Value::from("done"));
     for (op, data, adds) in [
-        ("claim", online, false),
+        ("claim", online(), false),
         ("reopen", Object::new(), false),
-        ("release", naming, true),
+        ("release", naming_claim(), true),
         ("close", closing, true),
         ("delete", Object::new(), true),
     ] {
-        let batch = vec![record(
-            event(6, HERE, &[5], op, 2, data),
-            HERE,
-            JournalOrder::Sequenced,
-        )];
+        let batch = vec![at(6, HERE, &[5], op, 2, data)];
         let appended = Appended::from(batch.clone());
         let declined = read.clone().extend(appended.clone()).unwrap();
         assert!(matches!(declined, Extended::Replay), "{op}");
@@ -220,28 +217,14 @@ fn an_event_that_can_add_to_an_issues_history_waits_for_its_texts_and_has_them_w
 
 #[test]
 fn texts_ending_another_claim_than_the_issues_are_never_read_in() {
-    let mut records = base();
-    let mut online = Object::new();
-    online.insert("mode".into(), Value::from("online"));
-    records.push(record(
-        event(4, HERE, &[3], "claim", 2, online),
-        HERE,
-        JournalOrder::Sequenced,
-    ));
-    let mut naming = Object::new();
-    naming.insert("claim".into(), Value::from(id(4)));
-    records.push(record(
-        event(5, HERE, &[4], "release", 2, naming),
-        HERE,
-        JournalOrder::Sequenced,
-    ));
+    let records = released();
     let (encoded, _) = project(journal(&records)).unwrap().encode(0);
     let state = Projection::decode(encoded.clone()).unwrap().state().clone();
-    let uid = EventId::parse(&id(2)).unwrap();
+    let uid = event_id(2);
     let [(_, place)] = state.wanted_texts([uid])[..] else {
         panic!("its texts are there");
     };
-    let bytes = &encoded.texts[usize::try_from(place.at).unwrap()..][..place.len as usize];
+    let bytes = super::text_at(&encoded.texts, place);
     let by = state.issue(uid).unwrap().last_ended().unwrap().by;
     for ended in [
         Some(Ended {

@@ -7,6 +7,8 @@ use beadroll_core::state::{Edge, HydratedIssue, Issue, State};
 use beadroll_test_support::events::{Event, id};
 use beadroll_test_support::{Json, json};
 
+use crate::fixtures::{load_texts, sequenced};
+
 const NAMED: usize = 12;
 
 const REFERENCES: usize = 12;
@@ -58,12 +60,7 @@ impl History {
 
     fn after(&self, held: usize) -> Vec<Record> {
         (self.0[held..].iter())
-            .map(|value| Record {
-                value: value.clone(),
-                replica: "a".into(),
-                origin: String::new(),
-                order: JournalOrder::Sequenced,
-            })
+            .map(|value| sequenced(value.clone(), ""))
             .collect()
     }
 }
@@ -183,11 +180,7 @@ fn read_back(projection: &Projection, file: &mut Vec<u8>) -> Projection {
         let read = alone.issue(issue.uid()).unwrap();
         assert_eq!(tag_ids(read), tag_ids(issue));
     }
-    for (uid, place) in state.all_wanted_texts() {
-        let at = usize::try_from(place.at).unwrap();
-        let bytes = &file[at..][..place.len as usize];
-        state.read_texts(uid, place, bytes).unwrap();
-    }
+    load_texts(state, file);
     decoded
 }
 

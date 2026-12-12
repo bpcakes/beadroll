@@ -1,7 +1,6 @@
-use super::super::hostile::{HERE, fields};
+use super::super::fixture::{HERE, THERE, at, fields};
 use super::{
-    CHAINED, THERE, at, base, by_key, by_target, creating, edge, edges, every_way, on, stamp,
-    waiting,
+    CHAINED, base, by_key, by_target, creating, edge, edges, every_way, on, stamp, waiting,
 };
 
 use crate::json::{Object, Value};
@@ -48,19 +47,21 @@ fn a_removal_by_key_takes_back_what_waits_of_its_type_and_then_the_edge_it_becam
     assert!(waiting(&state, 3).is_empty());
 }
 
+fn waiting_for_both_types() -> super::Record {
+    let x = creating(
+        "pr-x",
+        vec![
+            on("pr-k", Some("blocks"), &[]),
+            on("pr-k", Some("related"), &[]),
+        ],
+    );
+    at(3, HERE, &[2], "create", 3, x)
+}
+
 #[test]
 fn a_removal_by_target_before_the_target_exists_takes_back_only_an_import_it_had_seen() {
-    let x = || {
-        creating(
-            "pr-x",
-            vec![
-                on("pr-k", Some("blocks"), &[]),
-                on("pr-k", Some("related"), &[]),
-            ],
-        )
-    };
     let rest = vec![
-        at(3, HERE, &[2], "create", 3, x()),
+        waiting_for_both_types(),
         at(4, HERE, &[3], "dep_remove", 3, by_target(5, Some("blocks"))),
         at(5, HERE, &[4], "create", 5, creating("pr-k", vec![])),
     ];
@@ -69,7 +70,7 @@ fn a_removal_by_target_before_the_target_exists_takes_back_only_an_import_it_had
     assert_eq!(edges(&state, 3), [edge("pr-k", "related", stamp(3, &[]))]);
     assert!(waiting(&state, 3).is_empty());
     let rest = vec![
-        at(3, HERE, &[2], "create", 3, x()),
+        waiting_for_both_types(),
         at(4, THERE, &[2], "dep_remove", 3, by_target(5, None)),
         at(5, HERE, &[3], "create", 5, creating("pr-k", vec![])),
     ];
@@ -104,15 +105,8 @@ fn a_compaction_before_the_key_arrives_keeps_the_create_of_an_import_no_register
 
 #[test]
 fn a_compaction_before_the_target_exists_keeps_a_removal_off_the_frontier() {
-    let x = creating(
-        "pr-x",
-        vec![
-            on("pr-k", Some("blocks"), &[]),
-            on("pr-k", Some("related"), &[]),
-        ],
-    );
     let rest = vec![
-        at(3, HERE, &[2], "create", 3, x),
+        waiting_for_both_types(),
         at(4, HERE, &[3], "dep_remove", 3, by_target(6, Some("blocks"))),
         at(5, HERE, &[4], "set", 2, fields("elsewhere")),
         at(6, HERE, &[5], "create", 6, creating("pr-k", vec![])),

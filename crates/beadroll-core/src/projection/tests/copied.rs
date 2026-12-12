@@ -1,6 +1,6 @@
 use super::super::parts::TABLE_SLACK;
 use super::super::{Extended, Projection, Record, project};
-use super::hostile::{HERE, event, fields, journal, record};
+use super::fixture::{HERE, at, event, fields, journal, record};
 use super::{TextFile, WriteBack, equal, read_back};
 use crate::journal::JournalOrder;
 use crate::json::{Object, Value};
@@ -10,16 +10,8 @@ fn held() -> Vec<Record> {
     let mut create = fields("first");
     create.insert("key".into(), Value::from("pr-a1"));
     let mut records = vec![
-        record(
-            event(100, HERE, &[], "init", 100, Object::new()),
-            HERE,
-            JournalOrder::Sequenced,
-        ),
-        record(
-            event(101, HERE, &[100], "create", 101, create),
-            HERE,
-            JournalOrder::Sequenced,
-        ),
+        at(100, HERE, &[], "init", 100, Object::new()),
+        at(101, HERE, &[100], "create", 101, create),
     ];
     for n in (102..=120).step_by(2) {
         let before = if n == 102 { 101 } else { n - 2 };
@@ -70,18 +62,26 @@ fn ids_taken_in_before_and_among_those_held_are_merged_where_they_sort() {
 
 #[test]
 fn a_state_part_table_is_made_anew_once_it_holds_an_eighth_more_entries_and_a_few() {
-    let mut records = held();
+    let records = held();
+    let changes = (121..=520).map(|n| branch_edit(n, 101, "placed", &format!("branch {n}")));
+    let (most, made_anew) = check_rewrites(records, changes);
+    assert!(most > TABLE_SLACK, "the table grew to {most} entries");
+    assert!(made_anew >= 4, "made anew {made_anew} times");
+}
+
+fn branch_edit(n: u128, issue: u128, title: &str, branch: &str) -> Record {
+    let set = event(n, HERE, &[n - 1], "set", issue, fields(title));
+    record(placed_on(set, branch), HERE, JournalOrder::Sequenced)
+}
+
+fn check_rewrites(
+    mut records: Vec<Record>,
+    changes: impl Iterator<Item = Record>,
+) -> (usize, usize) {
     let mut projection = project(journal(&records)).unwrap();
     let mut file = TextFile::new();
     let (mut most, mut made_anew) = (0, 0);
-    for n in 121..=520 {
-        let mut set = event(n, HERE, &[n - 1], "set", 101, fields("placed"));
-        let mut place = Object::new();
-        place.insert("branch".into(), Value::from(format!("branch {n}")));
-        if let Value::Object(members) = &mut set {
-            members.insert("where".into(), Value::from(place));
-        }
-        let set = record(set, HERE, JournalOrder::Sequenced);
+    for set in changes {
         records.push(set.clone());
         projection = taken(&projection, &mut file, vec![set]);
         let kept = projection.kept.as_deref().unwrap();
@@ -93,11 +93,10 @@ fn a_state_part_table_is_made_anew_once_it_holds_an_eighth_more_entries_and_a_fe
         most = most.max(entries);
         made_anew += usize::from(entries <= kept.fresh + 1);
     }
-    assert!(most > TABLE_SLACK, "the table grew to {most} entries");
-    assert!(made_anew >= 4, "made anew {made_anew} times");
     let full = project(journal(&records)).unwrap();
     let read = read_back(&projection, &mut file, WriteBack::Uncompacted);
     assert!(equal(&super::whole(&read, &file), &full));
+    (most, made_anew)
 }
 
 fn placed_on(mut value: Value, branch: &str) -> Value {
@@ -118,29 +117,12 @@ fn a_table_made_anew_has_every_record_written_again_those_unchanged_too() {
     let init = event(100, HERE, &[], "init", 100, Object::new());
     let still = placed_on(event(101, HERE, &[100], "create", 101, still), "home");
     let moving = event(103, HERE, &[101], "create", 103, moving);
-    let mut records = vec![
+    let records = vec![
         record(init, HERE, JournalOrder::Sequenced),
         record(still, HERE, JournalOrder::Sequenced),
         record(moving, HERE, JournalOrder::Sequenced),
     ];
-    let mut projection = project(journal(&records)).unwrap();
-    let mut file = TextFile::new();
-    let mut made_anew = 0;
-    for n in 104..=500 {
-        let set = event(n, HERE, &[n - 1], "set", 103, fields("moved"));
-        let set = record(
-            placed_on(set, &format!("b{n}")),
-            HERE,
-            JournalOrder::Sequenced,
-        );
-        records.push(set.clone());
-        projection = taken(&projection, &mut file, vec![set]);
-        let kept = projection.kept.as_deref().unwrap();
-        let entries = kept.state_table.names.len() + kept.state_table.values.len();
-        made_anew += usize::from(entries <= kept.fresh + 1);
-    }
+    let changes = (104..=500).map(|n| branch_edit(n, 103, "moved", &format!("b{n}")));
+    let (_, made_anew) = check_rewrites(records, changes);
     assert!(made_anew >= 3, "made anew {made_anew} times");
-    let full = project(journal(&records)).unwrap();
-    let read = read_back(&projection, &mut file, WriteBack::Uncompacted);
-    assert!(equal(&super::whole(&read, &file), &full));
 }

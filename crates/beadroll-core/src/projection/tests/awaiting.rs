@@ -1,9 +1,7 @@
 use super::super::{Extended, Record, project};
-use super::hostile::{HERE, event, id, journal, record};
+use super::fixture::{HERE, THERE, at, event_id, id, journal};
 use super::shown::replayed;
 use super::{TextFile, WriteBack, answers_alike, edges, read_back, same, whole};
-use crate::id::EventId;
-use crate::journal::JournalOrder;
 use crate::json::{Format, Object, Value, write};
 use crate::replay::replay;
 use crate::state::{Rename, State, asked};
@@ -12,8 +10,6 @@ use crate::time::event_time;
 
 mod histories;
 mod removals;
-
-pub(super) const THERE: &str = "0000bb02";
 
 pub(super) fn on(key: &str, kind: Option<&str>, extra: &[(&str, &str)]) -> Value {
     let mut dep = dependency(key, kind);
@@ -41,21 +37,6 @@ fn by_target(to: u128, kind: Option<&str>) -> Object {
     data
 }
 
-pub(super) fn at(
-    n: u128,
-    replica: &str,
-    deps: &[u128],
-    op: &str,
-    issue: u128,
-    data: Object,
-) -> Record {
-    record(
-        event(n, replica, deps, op, issue, data),
-        replica,
-        JournalOrder::Sequenced,
-    )
-}
-
 pub(super) fn base() -> Vec<Record> {
     let mut data = Object::new();
     data.insert("prefix".into(), Value::from("pr"));
@@ -66,7 +47,7 @@ pub(super) fn base() -> Vec<Record> {
 }
 
 fn stamp(n: u128, extra: &[(&str, &str)]) -> Value {
-    let uid = EventId::parse(&id(n)).unwrap();
+    let uid = event_id(n);
     let mut meta = Object::new();
     meta.insert("created_at".into(), Value::from(event_time(uid.millis())));
     meta.insert("created_by".into(), Value::from(format!("human@{HERE}")));
@@ -77,7 +58,7 @@ fn stamp(n: u128, extra: &[(&str, &str)]) -> Value {
 }
 
 fn issue(state: &State, n: u128) -> &crate::state::Issue {
-    state.issue(EventId::parse(&id(n)).unwrap()).unwrap()
+    state.issue(event_id(n)).unwrap()
 }
 
 #[derive(Debug, PartialEq)]
@@ -235,8 +216,8 @@ fn a_key_named_again_and_in_several_types_gives_each_type_one_edge_and_waits_for
     assert_eq!(waiting(&state, 3), [on("pr-l", Some("blocks"), &[])]);
     assert_eq!(edges(&state, 4), [edge("pr-k", "blocks", stamp(4, &[]))]);
     assert!(waiting(&state, 4).is_empty());
-    let k = EventId::parse(&id(5)).unwrap();
-    assert_eq!(state.children(k), [EventId::parse(&id(3)).unwrap()]);
+    let k = event_id(5);
+    assert_eq!(state.children(k), [event_id(3)]);
 }
 
 #[test]
@@ -266,8 +247,7 @@ fn what_an_import_names_of_its_own_key_waits_until_it_is_taken_back() {
     assert_eq!(edges(&state, 4), [edge("pr-t", "blocks", stamp(4, &[]))]);
 }
 
-#[test]
-fn a_copy_renamed_for_a_key_two_machines_made_takes_a_key_nothing_waits_for() {
+fn waiting_for_siblings() -> Record {
     let v = creating(
         "pr-v",
         vec![
@@ -276,11 +256,28 @@ fn a_copy_renamed_for_a_key_two_machines_made_takes_a_key_nothing_waits_for() {
             on("pr-k.3", Some("related"), &[]),
         ],
     );
-    let copy = at(6, THERE, &[2], "create", 6, creating("pr-k.1", vec![]));
+    at(3, HERE, &[2], "create", 3, v)
+}
+
+fn competing_copy() -> Record {
+    at(6, THERE, &[2], "create", 6, creating("pr-k.1", vec![]))
+}
+
+fn removing_second_sibling() -> [Record; 4] {
+    [
+        waiting_for_siblings(),
+        at(4, HERE, &[3], "dep_remove", 3, by_key("pr-k.2", None)),
+        at(5, HERE, &[4], "create", 5, creating("pr-k.1", vec![])),
+        competing_copy(),
+    ]
+}
+
+#[test]
+fn a_copy_renamed_for_a_key_two_machines_made_takes_a_key_nothing_waits_for() {
     let rest = vec![
-        at(3, HERE, &[2], "create", 3, v.clone()),
+        waiting_for_siblings(),
         at(5, HERE, &[3], "create", 5, creating("pr-k.1", vec![])),
-        copy.clone(),
+        competing_copy(),
     ];
     let (state, taken) = every_way(&base(), &rest);
     assert!(taken.in_one_batch);
@@ -288,7 +285,7 @@ fn a_copy_renamed_for_a_key_two_machines_made_takes_a_key_nothing_waits_for() {
         from: "pr-k.1".into(),
         to: to.into(),
         replica: THERE.into(),
-        uid: EventId::parse(&id(6)).unwrap(),
+        uid: event_id(6),
     };
     assert_eq!(state.renames(), [renamed("pr-k.4")]);
     assert_eq!(edges(&state, 3), [edge("pr-k.1", "blocks", stamp(3, &[]))]);
@@ -299,12 +296,7 @@ fn a_copy_renamed_for_a_key_two_machines_made_takes_a_key_nothing_waits_for() {
             on("pr-k.3", Some("related"), &[])
         ]
     );
-    let rest = vec![
-        at(3, HERE, &[2], "create", 3, v),
-        at(4, HERE, &[3], "dep_remove", 3, by_key("pr-k.2", None)),
-        at(5, HERE, &[4], "create", 5, creating("pr-k.1", vec![])),
-        copy,
-    ];
+    let rest = removing_second_sibling();
     let (state, taken) = every_way(&base(), &rest);
     assert!(taken.in_one_batch);
     assert_eq!(state.renames(), [renamed("pr-k.2")]);
@@ -335,17 +327,6 @@ fn asks_making(make: impl FnOnce() -> State) -> Vec<asked::Ask> {
 
 #[test]
 fn a_renamed_copy_asks_of_each_key_it_tries_whether_an_issue_has_it_or_an_import_waits_for_it() {
-    let v = creating(
-        "pr-v",
-        vec![
-            on("pr-k.1", Some("blocks"), &[]),
-            on("pr-k.2", Some("blocks"), &[]),
-            on("pr-k.3", Some("related"), &[]),
-        ],
-    );
-    let copy = at(6, THERE, &[2], "create", 6, creating("pr-k.1", vec![]));
-    let mine = at(5, HERE, &[4], "create", 5, creating("pr-k.1", vec![]));
-    let removal = at(4, HERE, &[3], "dep_remove", 3, by_key("pr-k.2", None));
     let ask = |key: &str, claimed, awaited| asked::Ask {
         key: key.to_owned(),
         claimed,
@@ -353,11 +334,7 @@ fn a_renamed_copy_asks_of_each_key_it_tries_whether_an_issue_has_it_or_an_import
         mid_batch: true,
     };
     let creates = at(4, HERE, &[3], "create", 4, creating("pr-k.1", vec![]));
-    let rest = [
-        at(3, HERE, &[2], "create", 3, v.clone()),
-        creates,
-        copy.clone(),
-    ];
+    let rest = [waiting_for_siblings(), creates, competing_copy()];
     assert_eq!(
         checked_asks(&rest),
         [
@@ -367,12 +344,7 @@ fn a_renamed_copy_asks_of_each_key_it_tries_whether_an_issue_has_it_or_an_import
             ask("pr-k.4", false, false)
         ]
     );
-    let rest = [
-        at(3, HERE, &[2], "create", 3, v),
-        removal,
-        mine,
-        copy.clone(),
-    ];
+    let rest = removing_second_sibling();
     assert_eq!(
         checked_asks(&rest),
         [ask("pr-k.1", true, false), ask("pr-k.2", false, false)]
@@ -380,7 +352,7 @@ fn a_renamed_copy_asks_of_each_key_it_tries_whether_an_issue_has_it_or_an_import
     let rest = [
         at(3, HERE, &[2], "create", 3, creating("pr-k.2", vec![])),
         at(4, HERE, &[3], "create", 4, creating("pr-k.1", vec![])),
-        copy,
+        competing_copy(),
     ];
     let settled = |key: &str, claimed| asked::Ask {
         key: key.to_owned(),
@@ -407,7 +379,7 @@ fn an_entry_keeps_its_number_however_many_before_it_go_batch_after_batch() {
     let mut held = base();
     held.push(at(3, HERE, &[2], "create", 3, creating("pr-x", named)));
     let mut projection = project(journal(&held)).unwrap();
-    let uid = EventId::parse(&id(3)).unwrap();
+    let uid = event_id(3);
     let mut listed: Vec<crate::state::AwaitedEntry> = (keys.iter().enumerate())
         .map(|(number, key)| crate::state::AwaitedEntry {
             key: (*key).to_owned(),

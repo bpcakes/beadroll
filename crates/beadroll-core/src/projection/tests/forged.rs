@@ -1,7 +1,6 @@
 use super::super::codec::Unreadable;
 use super::super::{Encoded, Projection, Record, decode_state, project};
-use super::hostile::{HERE, event, fields, id, journal, record};
-use crate::id::EventId;
+use super::fixture::{HERE, at, event, event_id, fields, journal, record};
 use crate::journal::JournalOrder;
 use crate::json::{Object, Value};
 
@@ -9,18 +8,10 @@ fn three() -> Vec<Record> {
     let create = |n: u128, key: &str, after: u128| {
         let mut data = fields(&format!("issue {n}"));
         data.insert("key".into(), Value::from(key));
-        record(
-            event(n, HERE, &[after], "create", n, data),
-            HERE,
-            JournalOrder::Sequenced,
-        )
+        at(n, HERE, &[after], "create", n, data)
     };
     vec![
-        record(
-            event(1, HERE, &[], "init", 1, Object::new()),
-            HERE,
-            JournalOrder::Sequenced,
-        ),
+        at(1, HERE, &[], "init", 1, Object::new()),
         create(2, "pr-a", 1),
         create(4, "pr-b", 2),
         create(6, "pr-c", 4),
@@ -34,7 +25,7 @@ fn find(bytes: &[u8], needle: &[u8]) -> usize {
 }
 
 fn uid(n: u128) -> [u8; 16] {
-    EventId::parse(&id(n)).unwrap().as_u128().to_be_bytes()
+    event_id(n).as_u128().to_be_bytes()
 }
 
 fn twice(state: &[u8], from: usize, to: usize) -> Vec<u8> {
@@ -154,7 +145,7 @@ fn an_index_naming_another_event_last_in_a_journal_is_refused() {
 #[test]
 fn an_id_the_journal_does_not_hold_is_no_cause_an_extension_applies_after() {
     let mut projection = project(journal(&three())).unwrap();
-    let stale = EventId::parse(&id(90)).unwrap();
+    let stale = event_id(90);
     projection.ids.insert(stale);
     let mut data = Object::new();
     data.insert("text".into(), Value::from("on the frontier and a stale id"));
@@ -170,7 +161,7 @@ fn an_id_the_journal_does_not_hold_is_no_cause_an_extension_applies_after() {
 #[test]
 fn a_record_kept_without_its_id_is_no_cause_an_extension_applies_after() {
     let mut projection = project(journal(&three())).unwrap();
-    let held = EventId::parse(&id(2)).unwrap();
+    let held = event_id(2);
     assert!(projection.ids.remove(&held), "an issue's create, kept");
     let mut data = Object::new();
     data.insert("text".into(), Value::from("on the frontier and a create"));
@@ -192,7 +183,7 @@ fn an_index_naming_an_event_its_ids_lack_is_refused() {
     let on = event(8, there, &[6], "comment", 2, data);
     records.push(record(on, there, JournalOrder::Sequenced));
     let projection = project(journal(&records)).unwrap();
-    let tail = EventId::parse(&id(6)).unwrap();
+    let tail = event_id(6);
     assert_eq!(projection.tails.get(HERE), Some(&tail));
     assert!(
         !projection.heads.contains(&tail),
@@ -201,13 +192,13 @@ fn an_index_naming_an_event_its_ids_lack_is_refused() {
     let refused = |forged: Projection| refusal(forged.encode(0).0) == Some(UNHELD);
     let lacking = |n: u128| {
         let mut forged = projection.clone();
-        assert!(forged.ids.remove(&EventId::parse(&id(n)).unwrap()), "{n}");
+        assert!(forged.ids.remove(&event_id(n)), "{n}");
         forged
     };
     assert!(refused(lacking(6)), "the tail");
     assert!(refused(lacking(8)), "the frontier");
     assert!(refused(lacking(2)), "a create the state names");
-    let stale = EventId::parse(&id(90)).unwrap();
+    let stale = event_id(90);
     let mut forged = projection.clone();
     forged.lasts.insert(HERE.to_owned(), stale);
     assert!(refused(forged), "a machine's latest");
@@ -237,21 +228,9 @@ fn a_state_naming_a_create_the_index_holds_pending_is_refused() {
     data.insert("key".into(), Value::from("pr-a"));
     let there = "0000bb02";
     let records = vec![
-        record(
-            event(1, HERE, &[], "init", 1, Object::new()),
-            HERE,
-            JournalOrder::Sequenced,
-        ),
-        record(
-            event(4, HERE, &[1, 3], "create", 4, data),
-            HERE,
-            JournalOrder::Sequenced,
-        ),
-        record(
-            event(3, there, &[], "init", 3, Object::new()),
-            there,
-            JournalOrder::Sequenced,
-        ),
+        at(1, HERE, &[], "init", 1, Object::new()),
+        at(4, HERE, &[1, 3], "create", 4, data),
+        at(3, there, &[], "init", 3, Object::new()),
     ];
     let (before, _) = project(journal(&records[..2])).unwrap().encode(0);
     let after = project(journal(&records)).unwrap();
@@ -322,7 +301,7 @@ fn state_decoder_refuses_duplicate_or_bookkeeping_short_registers() {
     let mut entry = Writer::default();
     entry.count(Field::Title.index());
     entry.count(1);
-    entry.id(EventId::parse(&id(2)).unwrap());
+    entry.id(event_id(2));
     entry.value(&Value::from("issue 2"));
     let title_bytes = entry.finish();
     let at = find(state, &title_bytes);
@@ -380,25 +359,16 @@ fn text_decoder_refuses_duplicate_or_bookkeeping_fields_without_mutating_registe
         f.insert("description".into(), Value::from("long body"));
     }
     let records = vec![
-        record(
-            event(1, HERE, &[], "init", 1, Object::new()),
-            HERE,
-            JournalOrder::Sequenced,
-        ),
-        record(
-            event(2, HERE, &[1], "create", 2, create),
-            HERE,
-            JournalOrder::Sequenced,
-        ),
+        at(1, HERE, &[], "init", 1, Object::new()),
+        at(2, HERE, &[1], "create", 2, create),
     ];
     let (encoded, _) = project(journal(&records)).unwrap().encode(0);
     let decoded = Projection::decode(encoded.clone()).unwrap();
-    let issue_uid = EventId::parse(&id(2)).unwrap();
+    let issue_uid = event_id(2);
     let [(_, place)] = decoded.state().all_wanted_texts()[..] else {
         panic!("one issue with texts");
     };
-    let start = usize::try_from(place.at).unwrap();
-    let valid_texts = &encoded.texts[start..start + place.len as usize];
+    let valid_texts = super::text_at(&encoded.texts, place);
     assert_eq!(&valid_texts[..3], &[3, Field::Title.index() as u8, 0]);
     let before_reg = decoded
         .state()

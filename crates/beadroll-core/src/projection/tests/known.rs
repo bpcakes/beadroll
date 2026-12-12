@@ -1,17 +1,14 @@
 use std::collections::HashSet;
 
-use super::super::{Extended, Projection, asked, decode_state, project, retained};
-use super::hostile::{HERE, base, event, fields, id, journal, record};
+use super::super::{Extended, Projection, Record, asked, decode_state, project, retained};
+use super::fixture::{HERE, THERE, at, base, event_id, fields, journal};
 use super::read_in;
 use super::shown::replayed;
 use crate::event::Field;
 use crate::id::EventId;
-use crate::journal::JournalOrder;
-use crate::json::{Object, Value};
+use crate::json::Fields;
 use crate::projection::parts::Compaction;
 use crate::state::State;
-
-const THERE: &str = "0000bb02";
 
 pub(super) fn knows_alike(
     decoded: &Projection,
@@ -44,24 +41,36 @@ pub(super) fn knows_writers_alone(state: &State, projection: &Projection) -> boo
         })
 }
 
+fn concurrent_sets(field: &str) -> Vec<Record> {
+    let mut records = base();
+    for (n, machine, value) in [(4, THERE, "theirs"), (5, HERE, "ours")] {
+        let data = Fields::new().with("fields", Fields::new().with(field, value));
+        records.push(at(n, machine, &[3], "set", 2, data.into_object()));
+    }
+    records
+}
+
+fn assert_conflict(state: &State, expected: &State, field: Field) {
+    let first = |state: &State| state.conflicts(state.issues().next().unwrap().hydrated().unwrap());
+    let conflicts = first(state);
+    assert_eq!(conflicts, first(expected));
+    let [(disputed, alternatives)] = conflicts.as_slice() else {
+        panic!("one conflict expected, got {conflicts:?}");
+    };
+    assert_eq!(*disputed, field);
+    assert!(
+        alternatives.iter().all(|each| !each.by.is_empty()),
+        "{alternatives:?}"
+    );
+}
+
 #[test]
 fn a_state_read_alone_knows_who_wrote_what_its_conflicts_name_and_the_index_every_cause() {
-    let mut records = base();
-    let (theirs, ours) = (fields("theirs"), fields("ours"));
-    records.push(record(
-        event(4, THERE, &[3], "set", 2, theirs),
-        THERE,
-        JournalOrder::Sequenced,
-    ));
-    records.push(record(
-        event(5, HERE, &[3], "set", 2, ours),
-        HERE,
-        JournalOrder::Sequenced,
-    ));
+    let records = concurrent_sets("title");
     let projection = project(journal(&records)).unwrap();
     let (encoded, _) = projection.encode(0);
     let mut state = decode_state(&encoded.state).unwrap();
-    let both: Vec<EventId> = [4, 5].map(|n| EventId::parse(&id(n)).unwrap()).into();
+    let both = [4, 5].map(event_id);
     assert_eq!(state.events().collect::<Vec<_>>(), both);
     assert!(knows_writers_alone(&state, &projection));
     let unloaded = state.issues().next().unwrap();
@@ -69,49 +78,22 @@ fn a_state_read_alone_knows_who_wrote_what_its_conflicts_name_and_the_index_ever
     assert!(unloaded.hydrated().is_err());
     read_in(&mut state, &encoded.texts, None);
     assert!(knows_writers_alone(&state, &projection));
-    let issue = |state: &State| {
-        state
-            .issues()
-            .next()
-            .map(|issue| state.conflicts(issue.hydrated().unwrap()))
-    };
-    let conflicts = issue(&state).unwrap();
-    assert_eq!(conflicts.len(), 1);
-    assert_eq!(conflicts[0].0, Field::Title);
-    assert_eq!(
-        format!("{conflicts:?}"),
-        format!("{:?}", issue(projection.state()).unwrap())
-    );
+    assert_conflict(&state, projection.state(), Field::Title);
     let decoded = Projection::decode(encoded).unwrap();
     assert!(knows_alike(&decoded, &projection, Compaction::Compact));
     assert_eq!(decoded.state.knowledge.events.len(), 3);
     let causes = |n| (decoded.state.knowledge.events.get(&both[n])).map(|event| event.deps());
-    let three = EventId::parse(&id(3)).unwrap();
+    let three = event_id(3);
     assert_eq!(causes(0), Some(&[three][..]));
     assert_eq!(causes(1), Some(&[three][..]));
 }
 
 #[test]
 fn a_state_read_alone_knows_who_wrote_a_long_field_whose_texts_were_not_read_in() {
-    let mut records = base();
-    for (n, folder, design) in [(4, THERE, "theirs"), (5, HERE, "ours")] {
-        let mut set = Object::new();
-        set.insert("design".into(), Value::from(design));
-        let mut data = Object::new();
-        data.insert("fields".into(), Value::from(set));
-        records.push(record(
-            event(n, folder, &[3], "set", 2, data),
-            folder,
-            JournalOrder::Sequenced,
-        ));
-    }
+    let mut records = concurrent_sets("design");
     let (encoded, _) = project(journal(&records)).unwrap().encode(0);
     let mut file = encoded.texts.clone();
-    let retitle = record(
-        event(6, HERE, &[4, 5], "set", 2, fields("t")),
-        HERE,
-        JournalOrder::Sequenced,
-    );
+    let retitle = at(6, HERE, &[4, 5], "set", 2, fields("t"));
     records.push(retitle.clone());
     let read = Projection::decode(encoded).unwrap();
     let Extended::Applied(extended) = read.extend(vec![retitle]).unwrap() else {
@@ -122,22 +104,7 @@ fn a_state_read_alone_knows_who_wrote_a_long_field_whose_texts_were_not_read_in(
     file.extend_from_slice(&encoded.texts);
     let mut state = decode_state(&encoded.state).unwrap();
     read_in(&mut state, &file, None);
-    let both: Vec<EventId> = [4, 5].map(|n| EventId::parse(&id(n)).unwrap()).into();
+    let both = [4, 5].map(event_id);
     assert_eq!(state.events().collect::<Vec<_>>(), both);
-    let issue = |state: &State| {
-        state
-            .issues()
-            .next()
-            .map(|issue| state.conflicts(issue.hydrated().unwrap()))
-    };
-    let conflicts = issue(&state).unwrap();
-    assert_eq!(conflicts.len(), 1);
-    assert_eq!(conflicts[0].0, Field::Design);
-    let by: Vec<&str> = conflicts[0].1.iter().map(|each| each.by.as_str()).collect();
-    assert!(by.iter().all(|by| !by.is_empty()), "{by:?}");
-    let replayed = replayed(&records);
-    assert_eq!(
-        format!("{conflicts:?}"),
-        format!("{:?}", issue(&replayed).unwrap())
-    );
+    assert_conflict(&state, &replayed(&records), Field::Design);
 }

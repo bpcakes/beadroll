@@ -7,6 +7,8 @@ use beadroll_core::time::event_time;
 use beadroll_test_support::events::{Event, id, id_at, journal};
 use beadroll_test_support::{Json, json};
 
+use crate::fixtures::load_texts;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CreateOrigin {
     Local,
@@ -58,12 +60,7 @@ fn both(events: &[Json]) -> [State; 2] {
 
 fn hydrate(state: &mut State, events: &[Json]) {
     let (encoded, _) = project(journal(events)).unwrap().encode(0);
-    for (uid, place) in state.all_wanted_texts() {
-        let at = place.at as usize;
-        state
-            .read_texts(uid, place, &encoded.texts[at..at + place.len as usize])
-            .unwrap();
-    }
+    load_texts(state, &encoded.texts);
 }
 
 fn shown(events: &[Json], field: Field) -> Option<Json> {
@@ -90,7 +87,7 @@ fn shown(events: &[Json], field: Field) -> Option<Json> {
 }
 
 fn time(n: u64) -> Json {
-    let id = beadroll_core::id::EventId::parse(&id(n)).unwrap();
+    let id = beadroll_test_support::events::uid(n);
     Json::from(event_time(id.millis()))
 }
 

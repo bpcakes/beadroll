@@ -1,12 +1,12 @@
 use super::*;
 use crate::journal::{Journal, JournalOrder};
 use crate::json::{Fields, Object};
+use crate::testing::event_header;
 
 fn entries() -> Vec<HistoryEntry> {
-    let id = |n: u64| EventId::parse(&format!("0190{n:04x}-0000-7000-8000-{n:012x}")).unwrap();
     vec![
         HistoryEntry {
-            id: id(1),
+            id: eid(1),
             machine: "a".to_owned(),
             agent: None,
             thread: None,
@@ -18,19 +18,19 @@ fn entries() -> Vec<HistoryEntry> {
             takeover_of: None,
         },
         HistoryEntry {
-            id: id(2),
+            id: eid(2),
             machine: "b".to_owned(),
             agent: Some("claude".to_owned()),
             thread: Some("t-1".to_owned()),
             name: Some("ünïcode".to_owned()),
             operation: HistoryOp::Known(OpName::Set),
-            issue: Some(Target::Id(id(1))),
+            issue: Some(Target::Id(eid(1))),
             branch: Some("main".to_owned()),
             changed_fields: vec![Field::Title, Field::Priority],
-            takeover_of: Some(Target::Id(id(1))),
+            takeover_of: Some(Target::Id(eid(1))),
         },
         HistoryEntry {
-            id: id(3),
+            id: eid(3),
             machine: "c".to_owned(),
             agent: Some(String::new()),
             thread: None,
@@ -57,16 +57,18 @@ fn an_empty_history_can_have_a_redundant_count_byte() {
     assert_eq!(from_cached(&[0x80, 0]), Some(Vec::new()));
 }
 
+fn id(n: u64) -> String {
+    format!("0190{n:04x}-0000-7000-8000-{n:012x}")
+}
+
+fn eid(n: u64) -> EventId {
+    EventId::parse(&id(n)).unwrap()
+}
+
 #[test]
 fn history_entries_preserve_typed_operations_fields_targets_and_actor_strings() {
-    let id = |n: u64| format!("0190{n:04x}-0000-7000-8000-{n:012x}");
-    let eid = |n: u64| EventId::parse(&id(n)).unwrap();
     let mut journal = Journal::new();
-    let set_event = Fields::new()
-        .with("v", 1)
-        .with("id", id(1))
-        .with("replica", "aa000001")
-        .with("deps", Vec::<String>::new())
+    let set_event = event_header(&id(1), "aa000001", Vec::<String>::new())
         .with(
             "actor",
             Fields::new()
@@ -85,20 +87,12 @@ fn history_entries_preserve_typed_operations_fields_targets_and_actor_strings() 
         )
         .with("where", Fields::new().with("branch", "feat/typed"))
         .into_value();
-    let takeover_event = Fields::new()
-        .with("v", 1)
-        .with("id", id(2))
-        .with("replica", "aa000001")
-        .with("deps", vec![id(1)])
+    let takeover_event = event_header(&id(2), "aa000001", [id(1)])
         .with("op", "claim")
         .with("issue", "ex-orphan")
         .with("data", Fields::new().with("takeover", id(1)))
         .into_value();
-    let future_event = Fields::new()
-        .with("v", 1)
-        .with("id", id(3))
-        .with("replica", "aa000001")
-        .with("deps", vec![id(2)])
+    let future_event = event_header(&id(3), "aa000001", [id(2)])
         .with("op", "archive")
         .with("issue", id(9))
         .with("data", Object::new())
@@ -144,14 +138,9 @@ fn journal_stand_ins_stay_distinct_from_wire_quarantined_and_invalid_operations(
         assert_eq!(unknown.to_string(), name);
     }
 
-    let id = |n: u64| format!("0190{n:04x}-0000-7000-8000-{n:012x}");
     let mut journal = Journal::new();
     let event = |n: u64, deps: Vec<String>, op: &str, data: Value| {
-        Fields::new()
-            .with("v", 1)
-            .with("id", id(n))
-            .with("replica", "aa000001")
-            .with("deps", deps)
+        event_header(&id(n), "aa000001", deps)
             .with("op", op)
             .with("data", data)
             .into_value()
