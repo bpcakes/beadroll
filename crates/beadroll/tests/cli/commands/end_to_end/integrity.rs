@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use beadroll_core::json::{Format, write};
-use beadroll_test_support::{Json, Machine, code, copy_tree, json, json_id, parse_json, segments};
+use beadroll_test_support::{Json, Machine, code, copy_tree, json, parse_json, segments};
 
 use super::{TwoMachines, column, length, settle, two_machines};
 
@@ -50,9 +50,8 @@ fn every_event_carries_machine_agent_and_thread() {
 #[test]
 fn a_damaged_line_is_reported_not_fatal() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = json_id(&a.bead(["create", "survivor"]).unwrap());
+    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let key = a.create("survivor");
     let segment = segments(&a.store()).remove(0);
     let text = std::fs::read_to_string(&segment).unwrap();
     let mut rows: Vec<&str> = text.lines().collect();

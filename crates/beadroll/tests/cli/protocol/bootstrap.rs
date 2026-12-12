@@ -80,12 +80,8 @@ fn prepared_bytes(root: &Path, target: &Path) -> Vec<u8> {
 }
 
 fn seeded(sandbox: &Sandbox) -> Machine {
-    let a = crate::rust_only(sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = a.bead(["create", "work"]).unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let a = crate::rust_only(sandbox, "a").initialized("ex");
+    let key = a.create("work");
     for _ in 0..10 {
         a.bead(["claim", &key]);
         a.bead(["release", &key]);

@@ -68,9 +68,7 @@ fn run_within(mut command: Command, limit: Duration) -> Run {
 }
 
 fn setup(sandbox: &Sandbox) -> Machine {
-    let machine = Machine::new(sandbox, "tty");
-    machine.bead(["init", "--prefix", "ex"]);
-    machine
+    Machine::new(sandbox, "tty").initialized("ex")
 }
 
 fn run_bead(machine: &Machine, args: &[&str], stdout: Stdio, stderr: Stdio) -> Run {

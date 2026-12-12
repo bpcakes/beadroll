@@ -1,6 +1,6 @@
 use beadroll_test_support::{Json, git, json_ids};
 
-use super::fixtures::{create, machine};
+use super::fixtures::machine;
 use crate::fixtures::crash_after_push;
 
 fn keys_of(doc: &Json) -> Vec<&str> {
@@ -15,11 +15,11 @@ fn keys_of(doc: &Json) -> Vec<&str> {
 fn context_reports_progress_for_nested_closed_epic_ancestors() {
     let sandbox = crate::sandbox();
     let m = machine(&sandbox, "ctx");
-    let e0 = create(&m, &["Closed epic 0", "-t", "epic"]);
-    let e1 = create(&m, &["Closed epic 1", "-t", "epic", "--parent", &e0]);
-    let e2 = create(&m, &["Closed epic 2", "-t", "epic", "--parent", &e1]);
-    let open_leaf = create(&m, &["Open leaf", "--parent", &e2]);
-    let done_leaf = create(&m, &["Done leaf", "--parent", &e2]);
+    let e0 = m.create_with("Closed epic 0", &["-t", "epic"]);
+    let e1 = m.create_with("Closed epic 1", &["-t", "epic", "--parent", &e0]);
+    let e2 = m.create_with("Closed epic 2", &["-t", "epic", "--parent", &e1]);
+    let open_leaf = m.create_with("Open leaf", &["--parent", &e2]);
+    let done_leaf = m.create_with("Done leaf", &["--parent", &e2]);
     m.bead(["close", &done_leaf, "-r", "done"]).unwrap();
     m.bead(["close", &e0, &e1, &e2, "-r", "closed early"])
         .unwrap();
@@ -45,9 +45,9 @@ fn context_reports_progress_for_nested_closed_epic_ancestors() {
 fn context_includes_inherited_parent_blockers() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
-    let gate = create(&a, &["External prerequisite"]);
-    let epic = create(&a, &["Blocked epic", "-t", "epic"]);
-    let child = create(&a, &["Blocked child", "--parent", &epic]);
+    let gate = a.create("External prerequisite");
+    let epic = a.create_with("Blocked epic", &["-t", "epic"]);
+    let child = a.create_with("Blocked child", &["--parent", &epic]);
     a.bead(["dep", "add", &epic, &gate]);
 
     let bundle = a.bead(["context", &child]).unwrap();
@@ -59,7 +59,7 @@ fn context_includes_inherited_parent_blockers() {
 fn context_recent_commits_ignores_log_show_signature() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
-    let issue = create(&a, &["Signature check"]);
+    let issue = a.create("Signature check");
 
     git(["config", "log.showSignature", "true"], Some(a.checkout()));
     let ctx = a.bead(["context", &issue]).unwrap();
@@ -78,8 +78,8 @@ fn context_recent_commits_ignores_log_show_signature() {
 fn context_marks_closed_epic_ancestor_not_ready_to_close() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
-    let epic = create(&a, &["Done epic", "--type", "epic"]);
-    let task = create(&a, &["Done task", "--parent", &epic]);
+    let epic = a.create_with("Done epic", &["--type", "epic"]);
+    let task = a.create_with("Done task", &["--parent", &epic]);
     a.bead(["close", &task]);
     a.bead(["close", &epic]);
 
@@ -98,7 +98,7 @@ fn context_on_detached_head_exposes_recent_commits() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
     git(["checkout", "--detach", "HEAD"], Some(a.checkout()));
-    let detached = create(&a, &["Recorded on detached HEAD"]);
+    let detached = a.create("Recorded on detached HEAD");
     let detached_ctx = a.bead(["context", &detached]).unwrap();
     let commits = detached_ctx["git"]["recent_commits"].as_array().unwrap();
     assert!(
@@ -111,9 +111,9 @@ fn context_on_detached_head_exposes_recent_commits() {
 fn fields_projection_excludes_unrequested_unpublished_metadata() {
     let sandbox = crate::sandbox();
     let m = machine(&sandbox, "proj");
-    let next_task = create(&m, &["Published ready task", "-p", "0"]);
+    let next_task = m.create_with("Published ready task", &["-p", "0"]);
     crash_after_push(&m, &["claim", "--next", "--json"]);
-    let peer_offline = create(&m, &["Peer offline task", "--offline", "--actor", "peer"]);
+    let peer_offline = m.create_with("Peer offline task", &["--offline", "--actor", "peer"]);
     let next_ctx = m
         .bead(["claim", "--next", "--context", "--fields", "issue"])
         .unwrap();
@@ -135,7 +135,7 @@ fn fields_projection_excludes_unrequested_unpublished_metadata() {
         "peer offline write remains unpublished across recognized claim --next retry"
     );
 
-    let target = create(&m, &["Primary task", "--offline"]);
+    let target = m.create_with("Primary task", &["--offline"]);
     let full_ctx = m.bead(["context", &target]).unwrap();
     assert!(
         full_ctx["unpublished"].as_i64().unwrap_or(0) >= 1,
@@ -175,9 +175,9 @@ fn fields_projection_excludes_unrequested_unpublished_metadata() {
 fn context_retains_closed_inherited_prerequisite() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "inh");
-    let gate = create(&a, &["Inherited gate"]);
-    let epic = create(&a, &["Gated epic", "-t", "epic"]);
-    let child = create(&a, &["Unlocked child", "--parent", &epic]);
+    let gate = a.create("Inherited gate");
+    let epic = a.create_with("Gated epic", &["-t", "epic"]);
+    let child = a.create_with("Unlocked child", &["--parent", &epic]);
     a.bead(["dep", "add", &epic, &gate]).unwrap();
     a.bead(["comments", "add", &gate, "migration applied"])
         .unwrap();
@@ -203,9 +203,9 @@ fn context_retains_closed_inherited_prerequisite() {
 fn context_active_siblings_include_provisional_claims() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "prov");
-    let epic = create(&a, &["Shared epic", "-t", "epic"]);
-    let sib = create(&a, &["Provisional sibling", "--parent", &epic]);
-    let target = create(&a, &["Target sibling", "--parent", &epic]);
+    let epic = a.create_with("Shared epic", &["-t", "epic"]);
+    let sib = a.create_with("Provisional sibling", &["--parent", &epic]);
+    let target = a.create_with("Target sibling", &["--parent", &epic]);
     a.bead(["claim", &sib, "--offline", "--actor", "peer"])
         .unwrap();
 
@@ -225,8 +225,8 @@ fn context_active_siblings_include_provisional_claims() {
 fn context_predecessors_pair_claim_owner_with_claim_branch() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "pred-br");
-    let pred = create(&a, &["Predecessor"]);
-    let waiter = create(&a, &["Waiter"]);
+    let pred = a.create("Predecessor");
+    let waiter = a.create("Waiter");
     a.bead(["dep", "add", &waiter, &pred]).unwrap();
     git(["checkout", "-b", "feature-pred"], Some(a.checkout()));
     a.bead(["claim", &pred, "--actor", "alice"]).unwrap();
@@ -267,8 +267,8 @@ fn claim_context_preserves_prior_work_commit_history() {
         ],
         Some(a.checkout()),
     );
-    let named = create(&a, &["Named claim task", "-p", "0"]);
-    let next_task = create(&a, &["Next claim task", "-p", "1"]);
+    let named = a.create_with("Named claim task", &["-p", "0"]);
+    let next_task = a.create_with("Next claim task", &["-p", "1"]);
 
     git(["checkout", "main"], Some(a.checkout()));
     std::fs::write(a.checkout().join("claimant.txt"), "claimant\n").unwrap();
@@ -326,8 +326,8 @@ fn claim_context_preserves_prior_work_commit_history() {
 fn context_on_ready_epic_retains_closed_child_handoff_in_predecessors() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "ep-ctx");
-    let epic = create(&a, &["Ready epic", "-t", "epic"]);
-    let child = create(&a, &["Completed child", "--parent", &epic]);
+    let epic = a.create_with("Ready epic", &["-t", "epic"]);
+    let child = a.create_with("Completed child", &["--parent", &epic]);
     a.bead(["comments", "add", &child, "implemented endpoint"])
         .unwrap();
     a.bead(["close", &child, "-r", "merged PR"]).unwrap();

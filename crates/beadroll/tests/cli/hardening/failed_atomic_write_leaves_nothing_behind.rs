@@ -6,8 +6,7 @@ use beadroll_test_support::{
 };
 
 fn setup(sandbox: &Sandbox) -> (Machine, Vec<String>) {
-    let m = Machine::new(sandbox, "atomic");
-    m.bead(["init", "--prefix", "ex"]);
+    let m = Machine::new(sandbox, "atomic").initialized("ex");
     let keys = (0..6)
         .map(|n| {
             let title = format!("issue {n} {}", "x".repeat(100));

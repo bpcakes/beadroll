@@ -3,7 +3,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use beadroll_test_support::{
-    Json, Machine, Sandbox, git, json_member, parse_json, path_text, printed_id, skipped_as_root,
+    Json, Machine, Sandbox, git, json_member, parse_json, path_text, skipped_as_root,
 };
 
 fn origin_refs(sandbox: &Sandbox) -> String {
@@ -39,8 +39,8 @@ impl Fixture {
         let coord = sandbox.bare("coord.git");
         let a = Machine::new(&sandbox, "a");
         a.bead(["init", "--prefix", "ex", "--remote", path_text(&coord)]);
-        let key = printed_id(a.bead(["create", "contested"]));
-        let other = printed_id(a.bead(["create", "uncontested"]));
+        let key = a.create("contested");
+        let other = a.create("uncontested");
         a.bead(["sync"]);
         let b = Machine::new(&sandbox, "b");
         b.bead(["sync", "--remote", path_text(&coord)]);

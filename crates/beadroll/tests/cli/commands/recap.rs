@@ -7,13 +7,6 @@ use beadroll_test_support::{Json, Machine, code, git, json, parse_json, path_tex
 
 use crate::fixtures::blocking_record;
 
-pub(crate) fn create(machine: &Machine, title: &str) -> String {
-    machine.bead(["create", title]).unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned()
-}
-
 pub(crate) fn events(answer: &Json) -> Vec<&Json> {
     (answer["workspaces"].as_array().unwrap().iter())
         .flat_map(|ws| ws["events"].as_array().into_iter().flatten())
@@ -46,8 +39,7 @@ fn newer_event(machine: &Machine, op: &str, issue: Option<&str>, data: Json) {
 #[test]
 fn recap_names_the_dependency_key_that_replay_removed() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = crate::rust_only(&sandbox, "a").initialized("ex");
     let live = a.bead(["create", "Live dependency"]).unwrap();
     let live_key = live["id"].as_str().unwrap();
     let unrelated = a.bead(["create", "Unrelated issue"]).unwrap();
@@ -101,7 +93,7 @@ fn the_first_recap_shows_the_last_day_and_counts_what_came_before() {
             .env("BEAD_FAILPOINTS", hours_ago(hours));
         old.json();
     }
-    create(&a, "Today's");
+    a.create("Today's");
     let shown = a.run(["recap"]);
     assert!(
         shown
@@ -115,7 +107,7 @@ fn the_first_recap_shows_the_last_day_and_counts_what_came_before() {
     let tracker = &first["workspaces"][0];
     assert_eq!(tracker["earlier"].as_i64(), Some(1));
     assert!(tracker["since"].as_str().is_some_and(|s| s.ends_with('Z')));
-    create(&a, "Tomorrow's");
+    a.create("Tomorrow's");
     let later = recap(&a);
     assert_eq!(each(&later, "title"), ["Tomorrow's"]);
     assert_eq!(later["workspaces"][0]["since"], Json::Null);
@@ -133,10 +125,9 @@ fn the_first_recap_shows_the_last_day_and_counts_what_came_before() {
 #[test]
 fn each_event_is_its_log_row_with_title_summary_machine_and_commit() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     git(["checkout", "-b", "feature/recap"], Some(a.checkout()));
-    let key = create(&a, "Original");
+    let key = a.create("Original");
     a.bead(["update", &key, "--title", "Renamed", "-p", "1"]);
     a.cmd(["comments", "add", &key, "The reason", "--actor", "Alex"])
         .agent("claude")
@@ -187,14 +178,13 @@ fn each_event_is_its_log_row_with_title_summary_machine_and_commit() {
 #[test]
 fn the_three_layouts_show_the_same_activity() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = create(&a, "Fix the flaky sync test");
+    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let key = a.create("Fix the flaky sync test");
     a.bead(["claim", &key]);
     a.bead(["comments", "add", &key, "Reproduced on macOS"]);
     a.bead(["update", &key, "--notes", "see the fetch ref"]);
     a.bead(["close", &key, "-r", "fixed"]);
-    let other = create(&a, "Untouched since");
+    let other = a.create("Untouched since");
     let shown = |layout: &str| {
         let run = a.run(["recap", "--all", "--format", layout, "--color", "never"]);
         assert_eq!(run.returncode(), 0, "{}", run.stderr);
@@ -247,8 +237,7 @@ fn the_three_layouts_show_the_same_activity() {
 #[test]
 fn an_issue_row_names_who_wrote_its_last_event_and_when() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = crate::rust_only(&sandbox, "a").initialized("ex");
     let created = a
         .cmd(["create", "Reviewed"])
         .env("BEAD_FAILPOINTS", "clock@always=offset(-2h)")
@@ -274,10 +263,9 @@ fn an_issue_row_names_who_wrote_its_last_event_and_when() {
 #[test]
 fn issue_rows_follow_the_order_of_each_ones_last_event() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let busy = create(&a, "Written to last");
-    let quiet = create(&a, "Created after it");
+    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let busy = a.create("Written to last");
+    let quiet = a.create("Created after it");
     a.bead(["comments", "add", &busy, "Still going"]);
     let shown = a.run(["recap", "--all", "--format", "issues", "--color", "never"]);
     assert_eq!(shown.returncode(), 0, "{}", shown.stderr);
@@ -295,7 +283,7 @@ fn an_event_from_a_machine_whose_clock_is_behind_shows_when_it_arrives() {
     let a = Machine::new(&sandbox, "a");
     let b = crate::rust_only(&sandbox, "b");
     a.bead(["init", "--prefix", "ex"]);
-    let key = create(&a, "Shared");
+    let key = a.create("Shared");
     b.bead(["sync"]);
     b.bead(["comments", "add", &key, "Seen first"]);
     a.bead(["sync"]);
@@ -333,9 +321,8 @@ fn an_event_from_a_machine_whose_clock_is_behind_shows_when_it_arrives() {
 #[test]
 fn an_ownership_attempt_shows_once_the_remote_has_accepted_it() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = create(&a, "Claim me");
+    let a = crate::rust_only(&sandbox, "a").initialized("ex");
+    let key = a.create("Claim me");
     recap(&a);
     let stopped = a
         .cmd(["claim", &key])
@@ -353,7 +340,7 @@ fn events_waiting_for_a_cause_show_once_it_arrives() {
     let mut a = Machine::new(&sandbox, "a");
     a.extra.insert("BEAD_ROTATE_BYTES".into(), "1".into());
     a.bead(["init", "--prefix", "ex"]);
-    let key = create(&a, "Waiting");
+    let key = a.create("Waiting");
     recap(&a);
     a.bead(["comments", "add", &key, "Cause", "--offline"]);
     let mut written = segments(&a.store());
@@ -373,16 +360,15 @@ fn events_waiting_for_a_cause_show_once_it_arrives() {
 #[test]
 fn an_event_this_bead_cannot_apply_is_reported_and_the_cursor_still_moves() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    create(&a, "Before");
+    let a = Machine::new(&sandbox, "a").initialized("ex");
+    a.create("Before");
     recap(&a);
     newer_event(&a, "archive", None, json!({}));
     let shown = recap(&a);
     assert_eq!(each(&shown, "op"), ["archive"]);
     let problems = shown["workspaces"][0]["integrity"].as_array().unwrap();
     assert_eq!(problems.len(), 1, "{shown:?}");
-    create(&a, "After");
+    a.create("After");
     let later = recap(&a);
     assert_eq!(each(&later, "title"), ["After"]);
     let told = a.run(["recap"]).stdout;
@@ -404,10 +390,9 @@ fn an_event_this_bead_cannot_apply_is_reported_and_the_cursor_still_moves() {
 #[test]
 fn hostile_text_reaches_no_layout_raw_and_json_keeps_it() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     let title = "題名\u{1b}[31m\nforged\u{202e}";
-    let key = create(&a, title);
+    let key = a.create(title);
     a.bead(["comments", "add", &key, "text\r\u{1b}]8;;bad\u{7}"]);
     for layout in ["events", "issues", "full"] {
         let shown = a
@@ -435,12 +420,8 @@ fn hostile_text_reaches_no_layout_raw_and_json_keeps_it() {
 #[test]
 fn a_reopen_says_why() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = a.bead(["create", "x"]).unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let key = a.create("x");
     a.bead(["delete", key.as_str(), "-r", "a duplicate"]);
     a.bead(["reopen", key.as_str(), "-r", "not a duplicate"]);
     let recap = a.bead(["recap", "--all"]).unwrap();

@@ -1,14 +1,14 @@
 use beadroll_test_support::{Json, Machine, json_ids, parse_json};
 
-use super::super::fixtures::{create, machine};
+use super::super::fixtures::machine;
 
 #[test]
 fn batch_close_reports_peer_reopened_issue_as_skipped_not_already_closed() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
     let b = Machine::new(&sandbox, "b");
-    let x = create(&a, &["Reopened by peer"]);
-    let y = create(&a, &["Open sibling"]);
+    let x = a.create("Reopened by peer");
+    let y = a.create("Open sibling");
     a.bead(["close", &x, "-r", "done"]).unwrap();
     b.bead(["sync"]).unwrap();
 
@@ -30,8 +30,8 @@ fn batch_close_reports_peer_reopened_issue_as_skipped_not_already_closed() {
     assert_eq!(items[1]["status"].as_str(), Some("closed"), "{items:?}");
     assert!(items[1].get("unchanged").is_none(), "{items:?}");
 
-    let x2 = create(&a, &["Reopened by peer human"]);
-    let y2 = create(&a, &["Open sibling human"]);
+    let x2 = a.create("Reopened by peer human");
+    let y2 = a.create("Open sibling human");
     a.bead(["close", &x2, "-r", "done"]).unwrap();
     b.bead(["sync"]).unwrap();
     b.bead(["reopen", &x2, "-r", "needs rework"]).unwrap();
@@ -60,9 +60,9 @@ fn closing_tombstone_does_not_claim_peer_unblocked_dependent() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
     let b = Machine::new(&sandbox, "b");
-    let deleted = create(&a, &["Deleted blocker"]);
-    let peer_blocker = create(&a, &["Peer blocker"]);
-    let waiter = create(&a, &["Waiting task"]);
+    let deleted = a.create("Deleted blocker");
+    let peer_blocker = a.create("Peer blocker");
+    let waiter = a.create("Waiting task");
     a.bead(["dep", "add", &waiter, &deleted]).unwrap();
     a.bead(["dep", "add", &waiter, &peer_blocker]).unwrap();
     a.bead(["delete", &deleted, "-r", "obsolete"]).unwrap();
@@ -79,9 +79,9 @@ fn closing_tombstone_does_not_claim_peer_unblocked_dependent() {
         closed.stdout
     );
 
-    let deleted2 = create(&a, &["Deleted blocker json"]);
-    let peer_blocker2 = create(&a, &["Peer blocker json"]);
-    let waiter2 = create(&a, &["Waiting task json"]);
+    let deleted2 = a.create("Deleted blocker json");
+    let peer_blocker2 = a.create("Peer blocker json");
+    let waiter2 = a.create("Waiting task json");
     a.bead(["dep", "add", &waiter2, &deleted2]).unwrap();
     a.bead(["dep", "add", &waiter2, &peer_blocker2]).unwrap();
     a.bead(["delete", &deleted2, "-r", "obsolete"]).unwrap();
@@ -106,8 +106,8 @@ fn closing_standalone_issue_reports_peer_added_parent_epic() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
     let b = Machine::new(&sandbox, "b");
-    let epic = create(&a, &["Peer-linked epic", "-t", "epic"]);
-    let solo = create(&a, &["Standalone child"]);
+    let epic = a.create_with("Peer-linked epic", &["-t", "epic"]);
+    let solo = a.create("Standalone child");
     b.bead(["sync"]).unwrap();
 
     b.bead(["update", &solo, "--parent", &epic]).unwrap();
@@ -122,8 +122,8 @@ fn closing_standalone_issue_reports_peer_added_parent_epic() {
         human.stdout
     );
 
-    let epic2 = create(&a, &["Peer-linked epic json", "-t", "epic"]);
-    let solo2 = create(&a, &["Standalone child json"]);
+    let epic2 = a.create_with("Peer-linked epic json", &["-t", "epic"]);
+    let solo2 = a.create("Standalone child json");
     b.bead(["sync"]).unwrap();
     b.bead(["update", &solo2, "--parent", &epic2]).unwrap();
 
@@ -139,7 +139,7 @@ fn stale_concurrent_close_by_same_actor_does_not_blame_takeover() {
     let sandbox = crate::sandbox();
     let a = machine(&sandbox, "a");
     let b = Machine::new(&sandbox, "b");
-    let key = create(&a, &["Shared-actor claimed issue"]);
+    let key = a.create("Shared-actor claimed issue");
     a.bead(["claim", &key, "--actor", "shared-owner"]).unwrap();
     b.bead(["sync"]).unwrap();
 
@@ -184,13 +184,13 @@ fn batch_close_of_children_under_closed_epics_omits_closed_epic_feedback() {
     let b = Machine::new(&sandbox, "b");
     let mut children = Vec::new();
     for idx in 0..4 {
-        let epic = create(&a, &[&format!("Closed epic {idx}"), "-t", "epic"]);
-        let child = create(&a, &[&format!("Open child {idx}"), "--parent", &epic]);
+        let epic = a.create_with(&format!("Closed epic {idx}"), &["-t", "epic"]);
+        let child = a.create_with(&format!("Open child {idx}"), &["--parent", &epic]);
         a.bead(["close", &epic, "-r", "closed early"]).unwrap();
         children.push(child);
     }
     b.bead(["sync"]).unwrap();
-    let _peer_note = create(&b, &["Remote peer change"]);
+    let _peer_note = b.create("Remote peer change");
 
     let mut args = vec!["close"];
     args.extend(children.iter().map(String::as_str));

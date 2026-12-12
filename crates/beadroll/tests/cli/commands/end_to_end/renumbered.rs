@@ -124,8 +124,7 @@ fn a_grandchild_follows_its_parent_that_followed() {
 fn a_child_follows_the_parent_its_writer_meant_among_renames() {
     let sandbox = crate::sandbox();
     let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
-    let c = crate::rust_only(&sandbox, "c");
-    c.bead(["sync"]);
+    let c = crate::rust_only(&sandbox, "c").synced();
     a.bead(["create", "on a", "--parent", &x, "--offline"]);
     b.bead(["create", "on b", "--parent", &x, "--offline"]);
     b.bead(["sync"]);
@@ -206,8 +205,7 @@ fn a_grandchild_follows_its_parent_past_a_key_its_writer_saw_held_otherwise() {
 fn a_child_follows_a_parent_renamed_twice() {
     let sandbox = crate::sandbox();
     let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
-    let c = crate::rust_only(&sandbox, "c");
-    c.bead(["sync"]);
+    let c = crate::rust_only(&sandbox, "c").synced();
     offline(&c, "Z", &x);
     a.bead(["create", "H", "--parent", &x]);
     offline(&b, "B", &x);
@@ -224,8 +222,7 @@ fn a_child_follows_a_parent_renamed_twice() {
 fn a_grandchild_follows_its_own_subtree_among_renames_of_its_key() {
     let sandbox = crate::sandbox();
     let TwoMachines { a: b, b: c, x, .. } = two_machines(&sandbox);
-    let d = crate::rust_only(&sandbox, "d");
-    d.bead(["sync"]);
+    let d = crate::rust_only(&sandbox, "d").synced();
     offline(&b, "H0", &x);
     offline(&c, "H1", &x);
     c.bead(["sync"]);
@@ -246,8 +243,7 @@ fn a_grandchild_follows_its_own_subtree_among_renames_of_its_key() {
 fn a_sync_reports_a_key_renamed_again() {
     let sandbox = crate::sandbox();
     let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
-    let c = crate::rust_only(&sandbox, "c");
-    c.bead(["sync"]);
+    let c = crate::rust_only(&sandbox, "c").synced();
     offline(&a, "A1", &x);
     c.bead(["create", "H", "--parent", &x]);
     let made = offline(&b, "B", &x);
@@ -311,10 +307,9 @@ fn a_sync_reports_a_key_held_again() {
 #[test]
 fn a_childs_create_names_its_parent_among_its_causes() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let parent = json_id(&a.bead(["create", "P"]).unwrap());
-    let q_key = json_id(&a.bead(["create", "Q"]).unwrap());
+    let a = crate::rust_only(&sandbox, "a").initialized("ex");
+    let parent = a.create("P");
+    let q_key = a.create("Q");
     a.bead(["create", "C", "--parent", &parent, "--offline"]);
     let mut events = Vec::new();
     for segment in beadroll_test_support::segments(&a.store()) {
@@ -341,8 +336,7 @@ fn a_childs_create_names_its_parent_among_its_causes() {
 fn a_child_follows_its_parent_after_a_peer_relays_it() {
     let sandbox = crate::sandbox();
     let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
-    let older = Machine::new(&sandbox, "older");
-    older.bead(["sync"]);
+    let older = Machine::new(&sandbox, "older").synced();
     older.bead(["create", "Q", "--parent", &x]);
     let parent = offline(&a, "P", &x);
     offline(&a, "C", &parent);
@@ -414,8 +408,7 @@ fn issue_not_found_reports_unique_rename() {
 fn issue_not_found_reports_ambiguous_rename_candidates() {
     let sandbox = crate::sandbox();
     let TwoMachines { a, b, y, .. } = two_machines(&sandbox);
-    let c = crate::rust_only(&sandbox, "c");
-    c.bead(["sync"]);
+    let c = crate::rust_only(&sandbox, "c").synced();
 
     let a_y1 = json_id(&a.bead(["create", "on a y", "--parent", &y]).unwrap());
     assert_eq!(a_y1, format!("{y}.1"));

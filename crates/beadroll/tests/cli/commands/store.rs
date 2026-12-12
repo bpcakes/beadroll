@@ -2,9 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use beadroll_store::glob_ending;
-use beadroll_test_support::{
-    Machine, Run, Sandbox, code, git, parse_json, printed_id, skipped_as_root,
-};
+use beadroll_test_support::{Machine, Run, Sandbox, code, git, parse_json, skipped_as_root};
 
 use super::fixtures::machine;
 
@@ -73,10 +71,9 @@ fn assert_strict_json(info: &Run) {
 fn non_event_json_makes_the_whole_attempt_inert() {
     let sandbox = crate::sandbox();
     let writer = machine(&sandbox, "inert-writer");
-    let key = printed_id(writer.bead(["create", "attempt"]));
+    let key = writer.create("attempt");
     writer.bead(["sync"]);
-    let reader = Machine::new(&sandbox, "inert-reader");
-    reader.bead(["sync"]);
+    let reader = Machine::new(&sandbox, "inert-reader").synced();
     writer.bead([
         "update",
         &key,
@@ -105,10 +102,9 @@ fn non_event_json_makes_the_whole_attempt_inert() {
 fn stale_pending_twin_does_not_fork_a_matching_attempt() {
     let sandbox = crate::sandbox();
     let writer = machine(&sandbox, "twin-writer");
-    let key = printed_id(writer.bead(["create", "twin"]));
+    let key = writer.create("twin");
     writer.bead(["sync"]);
-    let reader = Machine::new(&sandbox, "twin-reader");
-    reader.bead(["sync"]);
+    let reader = Machine::new(&sandbox, "twin-reader").synced();
     writer.bead(["claim", &key]);
     reader.bead(["sync"]);
     let attempt = attempts(&reader).into_iter().next().expect("an attempt");
@@ -129,10 +125,9 @@ fn stale_pending_twin_does_not_fork_a_matching_attempt() {
 fn a_pending_attempt_that_differs_from_the_remote_one_is_an_attempt_fork() {
     let sandbox = crate::sandbox();
     let writer = machine(&sandbox, "fork-writer");
-    let key = printed_id(writer.bead(["create", "forked"]));
+    let key = writer.create("forked");
     writer.bead(["sync"]);
-    let reader = Machine::new(&sandbox, "fork-reader");
-    reader.bead(["sync"]);
+    let reader = Machine::new(&sandbox, "fork-reader").synced();
     writer.bead(["claim", &key]);
     let attempt = attempts(&writer).into_iter().next().expect("an attempt");
     let mut other = std::fs::read(&attempt).unwrap();
@@ -218,7 +213,7 @@ fn read_only_store_write_is_a_structured_error() {
     }
     let sandbox = crate::sandbox();
     let machine = machine(&sandbox, "read-only");
-    let key = printed_id(machine.bead(["create", "kept"]));
+    let key = machine.create("kept");
     let store = machine.store();
     chmod("a-w", &store);
     let created = machine.run(["create", "nope", "--json"]);

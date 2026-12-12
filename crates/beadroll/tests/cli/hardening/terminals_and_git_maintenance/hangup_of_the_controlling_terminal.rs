@@ -3,8 +3,7 @@ use beadroll_test_support::{Machine, Sandbox};
 #[test]
 fn hangup_of_the_controlling_terminal_ends_bead_quietly() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     for i in 0..40 {
         a.bead(["create", &format!("bulk {i} {}", "y".repeat(1500))]);
     }

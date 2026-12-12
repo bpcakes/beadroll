@@ -141,7 +141,12 @@ impl Machine {
     }
 
     pub fn create(&self, title: &str) -> String {
-        crate::printed_id(self.bead(["create", title]))
+        self.create_with(title, &[])
+    }
+
+    pub fn create_with(&self, title: &str, options: &[&str]) -> String {
+        let args = ["create", title].into_iter().chain(options.iter().copied());
+        crate::printed_id(self.bead(args))
     }
 
     pub fn show(&self, key: &str) -> Json {

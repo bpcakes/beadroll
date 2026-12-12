@@ -30,8 +30,7 @@ fn a_mismatched_root_is_local_damage_with_or_without_its_manifest() {
                 );
             }
             assert_rebuilt_and_synced(&run, &a);
-            let c = Machine::new(&sandbox, "c");
-            c.bead(["sync"]);
+            let c = Machine::new(&sandbox, "c").synced();
             assert_eq!(a.export(), c.export());
         }
     }
@@ -43,8 +42,7 @@ fn a_mismatched_subtree_is_rebuilt_before_a_fresh_machine_syncs() {
         let sandbox = crate::sandbox();
         let (run, a) = sync_harming(&sandbox, B_FOLDER, Harm::OtherTree { empty });
         assert_rebuilt_and_synced(&run, &a);
-        let c = Machine::new(&sandbox, "c");
-        c.bead(["sync"]);
+        let c = Machine::new(&sandbox, "c").synced();
         assert_eq!(a.export(), c.export());
         a.bead(["sync"]);
         assert_eq!(a.export(), c.export());
@@ -72,8 +70,7 @@ fn a_mismatched_subtree_reached_only_by_git_is_local_damage() {
         },
     );
     assert_rebuilt_and_synced(&run, &a);
-    let c = Machine::new(&sandbox, "c");
-    c.bead(["sync"]);
+    let c = Machine::new(&sandbox, "c").synced();
     assert_eq!(a.export(), c.export());
 }
 
@@ -115,8 +112,7 @@ fn a_mismatched_subtree_without_a_kept_reader_is_local_damage() {
             "{reads}"
         );
         assert_rebuilt_and_synced(&run, &a);
-        let c = Machine::new(&sandbox, "c");
-        c.bead(["sync"]);
+        let c = Machine::new(&sandbox, "c").synced();
         assert_eq!(a.export(), c.export());
     }
 }

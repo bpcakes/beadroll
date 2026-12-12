@@ -264,7 +264,7 @@ fn ending_a_claim_gives_back_the_assignee_from_before_it() {
         }
         assert_eq!(assignee(&a, &key), Some(json!("bob")), "{end}");
     }
-    let unassigned = json_id(&a.bead(["create", "nobody's"]).unwrap());
+    let unassigned = a.create("nobody's");
     a.bead(["claim", &unassigned]);
     a.bead(["reopen", &unassigned]);
     assert_eq!(assignee(&a, &unassigned), None);
@@ -273,9 +273,8 @@ fn ending_a_claim_gives_back_the_assignee_from_before_it() {
 #[test]
 fn an_accepted_claim_whose_recording_fails_says_it_stands() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = json_id(&a.bead(["create", "x"]).unwrap());
+    let a = crate::rust_only(&sandbox, "a").initialized("ex");
+    let key = a.create("x");
     let failed = a
         .cmd(["claim", &key, "--json"])
         .env("BEAD_FAILPOINTS", "atomic-flush:claims=errno(EIO)")

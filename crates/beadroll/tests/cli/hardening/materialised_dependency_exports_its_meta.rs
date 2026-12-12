@@ -45,12 +45,10 @@ fn is_string(dependency: &Json, key: &str) -> bool {
 fn incremental_import_stamps_the_dependency_like_one_shot() {
     let sandbox = crate::sandbox();
     setup(&sandbox);
-    let split = Machine::new(&sandbox, "split");
-    split.bead(["init", "--prefix", "ex"]);
+    let split = Machine::new(&sandbox, "split").initialized("ex");
     split.bead(["import", &file(&sandbox, "a")]);
     split.bead(["import", &file(&sandbox, "b")]);
-    let one = Machine::new(&sandbox, "one");
-    one.bead(["init", "--prefix", "ex"]);
+    let one = Machine::new(&sandbox, "one").initialized("ex");
     one.bead(["import", &file(&sandbox, "ab")]);
     assert!(is_string(&dependency(&one, "ex-a"), "created_at"));
     assert!(is_string(&dependency(&one, "ex-a"), "created_by"));

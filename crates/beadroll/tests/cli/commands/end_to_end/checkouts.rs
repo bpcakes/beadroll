@@ -81,9 +81,8 @@ fn parallel_writers_lose_nothing_and_claim_is_exclusive() {
 #[test]
 fn reads_work_when_the_store_is_read_only() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let key = json_id(&a.bead(["create", "readable"]).unwrap());
+    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let key = a.create("readable");
     let status = Command::new("chmod")
         .args(["-R", "a-w"])
         .arg(a.home())
@@ -99,9 +98,8 @@ fn reads_work_when_the_store_is_read_only() {
 #[test]
 fn events_record_the_branch_and_a_close_knows_whether_it_is_merged() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let x = json_id(&a.bead(["create", "feature work"]).unwrap());
+    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let x = a.create("feature work");
     let wt = sandbox.root().join("wt-feature");
     worktree(a.checkout(), &wt, "feature/x");
     std::fs::write(wt.join("work.txt"), "done\n").unwrap();
@@ -133,8 +131,7 @@ fn events_record_the_branch_and_a_close_knows_whether_it_is_merged() {
 #[test]
 fn show_of_several_closed_issues_says_of_each_whether_it_is_merged() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     let commit = |cwd: &Path, message: &str| {
         let commit = ["commit", "-q", "--allow-empty", "-m", message];
         git(IDENTITY.into_iter().chain(commit), Some(cwd));
@@ -146,10 +143,7 @@ fn show_of_several_closed_issues_says_of_each_whether_it_is_merged() {
     };
     let main = a.checkout().to_path_buf();
     commit(&main, "one");
-    let (m1, m2) = (
-        json_id(&a.bead(["create", "m1"]).unwrap()),
-        json_id(&a.bead(["create", "m2"]).unwrap()),
-    );
+    let (m1, m2) = (a.create("m1"), a.create("m2"));
     a.bead(["close", &m1, &m2]);
     commit(&main, "two");
     let m3 = closed_in(&main, "m3");
@@ -163,7 +157,7 @@ fn show_of_several_closed_issues_says_of_each_whether_it_is_merged() {
     let elsewhere = sandbox.clone("a-elsewhere", None);
     commit(&elsewhere, "five");
     let u = closed_in(&elsewhere, "u");
-    let open = json_id(&a.bead(["create", "open"]).unwrap());
+    let open = a.create("open");
     let keys = [&m1, &f1, &u, &m2, &open, &f2, &m3, &f1];
     let shown = a
         .bead(["show"].into_iter().chain(keys.map(String::as_str)))
@@ -201,8 +195,7 @@ fn show_of_several_closed_issues_says_of_each_whether_it_is_merged() {
 
 fn merged_with_the_clock_ahead(main_commits: usize) -> Vec<Json> {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     let commit_at = |cwd: &Path, message: &str, date: &str| {
         let made = beadroll_test_support::git_command()
             .args(IDENTITY)
@@ -276,8 +269,7 @@ fn a_commit_made_with_the_clock_ahead_is_merged_however_long_main_is() {
 #[test]
 fn a_default_branch_that_is_no_commit_leaves_merged_unknown() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     let main = a.checkout().to_path_buf();
     let closed = |title: &str| {
         let commit = ["commit", "-q", "--allow-empty", "-m", title];
@@ -338,8 +330,7 @@ fn closed_elsewhere(a: &Machine, titles: &[(&str, &str)]) -> Vec<String> {
 #[test]
 fn a_closing_commit_from_another_machine_is_read_only_as_a_commit() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     let head = git(["rev-parse", "HEAD"], Some(a.checkout()));
     let titles = [
         ("nul", "a\0b"),
@@ -358,8 +349,7 @@ fn a_closing_commit_from_another_machine_is_read_only_as_a_commit() {
 #[test]
 fn a_closing_commit_that_is_no_object_name_in_hex_is_unknown() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     let head = git(["rev-parse", "HEAD"], Some(a.checkout()));
     let upper = head.trim().to_uppercase();
     let titles = [
@@ -380,8 +370,7 @@ fn a_closing_commit_that_is_no_object_name_in_hex_is_unknown() {
 #[test]
 fn where_is_absent_outside_a_checkout_and_when_switched_off() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     let store = a.store();
     let store = store.file_name().unwrap().to_str().unwrap();
     let proc = a
@@ -395,6 +384,6 @@ fn where_is_absent_outside_a_checkout_and_when_switched_off() {
     let config = json!({"workspace": store, "where": false});
     let config = json_line(&config);
     std::fs::write(a.checkout().join(".beadroll.json"), config).unwrap();
-    let quiet = json_id(&a.bead(["create", "no branch recorded"]).unwrap());
+    let quiet = a.create("no branch recorded");
     assert!(a.show(&quiet).get("where").is_none());
 }

@@ -9,8 +9,7 @@ fn record(key: &str, depends_on: &[(&str, &str)]) -> Json {
 #[test]
 fn import_refuses_a_self_dependency_whole() {
     let sandbox = crate::sandbox();
-    let machine = Machine::new(&sandbox, "self");
-    machine.bead(["init", "--prefix", "ex"]);
+    let machine = Machine::new(&sandbox, "self").initialized("ex");
     for (n, kind) in ["blocks", "related", "parent-child"]
         .into_iter()
         .enumerate()

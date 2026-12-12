@@ -9,21 +9,14 @@ use super::{TwoMachines, settle, two_machines};
 fn readiness_follows_the_rule_br_uses() {
     let sandbox = crate::sandbox();
     let a = Machine::new(&sandbox, "a").initialized("ex");
-    let create = |args: &[&str]| json_id(&a.bead(args).unwrap());
-    let gate = create(&["create", "prerequisite"]);
-    let epic = create(&["create", "epic", "-t", "epic"]);
-    let feature = create(&[
-        "create",
+    let gate = a.create("prerequisite");
+    let epic = a.create_with("epic", &["-t", "epic"]);
+    let feature = a.create_with(
         "feature with a subtask",
-        "-t",
-        "feature",
-        "--parent",
-        &epic,
-        "--deps",
-        &gate,
-    ]);
-    let subtask = create(&["create", "subtask", "--parent", &feature]);
-    let plain = create(&["create", "plain parent", "-t", "feature"]);
+        &["-t", "feature", "--parent", &epic, "--deps", &gate],
+    );
+    let subtask = a.create_with("subtask", &["--parent", &feature]);
+    let plain = a.create_with("plain parent", &["-t", "feature"]);
     a.bead(["create", "its child", "--parent", &plain]);
     assert!(!a.ready().contains(&epic));
     assert!(a.ready().contains(&plain));

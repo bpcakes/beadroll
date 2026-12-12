@@ -3,10 +3,8 @@ use beadroll_test_support::{
 };
 
 fn set_up(sandbox: &Sandbox) -> (Machine, Machine) {
-    let a = Machine::new(sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let b = Machine::new(sandbox, "b");
-    b.bead(["sync"]);
+    let a = Machine::new(sandbox, "a").initialized("ex");
+    let b = Machine::new(sandbox, "b").synced();
     (a, b)
 }
 
@@ -23,9 +21,9 @@ fn listed(machine: &Machine, field: &str) -> Vec<String> {
 fn writes_reach_the_other_machine_without_the_writer_syncing() {
     let sandbox = crate::sandbox();
     let (a, b) = set_up(&sandbox);
-    let x = printed_id(a.bead(["create", "x"]));
+    let x = a.create("x");
     a.bead(["comments", "add", &x, "note"]);
-    let y = printed_id(a.bead(["create", "y"]));
+    let y = a.create("y");
     a.bead(["dep", "add", &y, &x]);
     a.bead(["update", &x, "--title", "x renamed"]);
     b.bead(["sync"]);
@@ -97,8 +95,7 @@ fn an_unreachable_remote_never_fails_a_write() {
 #[test]
 fn a_failed_publish_of_an_ended_claim_is_said_once_and_not_tried_again() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = crate::rust_only(&sandbox, "a").initialized("ex");
     let tip = || sandbox.remote_journal();
     let endings: [&[&str]; 3] = [
         &["close", "-r", "done"],
@@ -106,7 +103,7 @@ fn a_failed_publish_of_an_ended_claim_is_said_once_and_not_tried_again() {
         &["update", "--status", "closed"],
     ];
     for ending in endings {
-        let key = printed_id(a.bead(["create", "held"]));
+        let key = a.create("held");
         a.bead(["claim", &key]);
         let before = tip();
         let (verb, rest) = ending.split_first().unwrap();
@@ -139,9 +136,8 @@ fn a_failed_publish_of_an_ended_claim_is_said_once_and_not_tried_again() {
 #[test]
 fn a_failed_publish_of_a_child_is_said_once_and_counted() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let parent = printed_id(a.bead(["create", "parent"]));
+    let a = crate::rust_only(&sandbox, "a").initialized("ex");
+    let parent = a.create("parent");
     let before = sandbox.remote_journal();
     let failing = (
         "BEAD_FAILPOINTS",
@@ -173,9 +169,8 @@ fn a_failed_publish_of_a_child_is_said_once_and_counted() {
 #[test]
 fn a_child_whose_remote_cannot_be_chosen_says_so_in_json() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let parent = printed_id(a.bead(["create", "parent"]));
+    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let parent = a.create("parent");
     let other = sandbox.bare("other.git");
     a.bead(["sync", "--remote", other.to_str().unwrap()]);
     let elsewhere = sandbox.root().join("elsewhere.git");
@@ -212,8 +207,7 @@ fn init_with_an_import_publishes_the_tracker_at_once() {
         .unwrap();
     assert_eq!(made["imported"].as_i64(), Some(1));
     assert!(one.bead(["info"]).unwrap().get("unpublished").is_none());
-    let two = Machine::new(&fresh, "two");
-    two.bead(["sync"]);
+    let two = Machine::new(&fresh, "two").synced();
     assert_eq!(listed(&two, "id"), ["im-1"]);
     let offline = Machine::new(&fresh, "three");
     let init = offline.run(["init", "--prefix", "im", "--offline", "--json"]);
@@ -223,9 +217,8 @@ fn init_with_an_import_publishes_the_tracker_at_once() {
 #[test]
 fn create_with_parent_preserves_publish_warning_alongside_unpublished_count() {
     let sandbox = crate::sandbox();
-    let a = crate::rust_only(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let parent = printed_id(a.bead(["create", "parent"]));
+    let a = crate::rust_only(&sandbox, "a").initialized("ex");
+    let parent = a.create("parent");
     let run = a
         .cmd(["create", "child", "--parent", &parent, "--json"])
         .failpoints("publish.result=error(REMOTE_UNREACHABLE)")
@@ -246,9 +239,9 @@ fn update_status_closed_and_claimed_reopen_verify_post_exchange_state() {
     let a = crate::rust_only(&sandbox, "a");
     let b = crate::rust_only(&sandbox, "b");
     a.bead(["init", "--prefix", "ex"]);
-    let taken = printed_id(a.bead(["create", "taken over before update close"]));
-    let disputed_update = printed_id(a.bead(["create", "concurrent update close"]));
-    let disputed_reopen = printed_id(a.bead(["create", "concurrent claimed reopen"]));
+    let taken = a.create("taken over before update close");
+    let disputed_update = a.create("concurrent update close");
+    let disputed_reopen = a.create("concurrent claimed reopen");
     a.bead(["claim", &taken]);
     a.bead(["claim", &disputed_reopen]);
     b.bead(["sync"]);
@@ -305,7 +298,7 @@ fn sync_after_remote_move_adopts_workspace_and_finalizes_against_it() {
     let a = crate::rust_only(&sandbox, "a");
     let b = crate::rust_only(&sandbox, "b");
     a.bead(["init", "--prefix", "ex"]);
-    let _published = printed_id(a.bead(["create", "published"]));
+    let _published = a.create("published");
     b.bead(["sync"]);
 
     let moved = sandbox.root().join("moved-sync.git");
@@ -352,7 +345,7 @@ fn create_parent_silent_returns_post_collision_key_after_sibling_sync_and_unexch
     let a = crate::rust_only(&sandbox, "a");
     let b = Machine::new(&sandbox, "b");
     a.bead(["init", "--prefix", "ex"]);
-    let parent = printed_id(a.bead(["create", "Shared parent"]));
+    let parent = a.create("Shared parent");
     b.bead(["sync"]);
 
     let b_child = printed_id(b.bead(["create", "Child from B", "--parent", &parent]));

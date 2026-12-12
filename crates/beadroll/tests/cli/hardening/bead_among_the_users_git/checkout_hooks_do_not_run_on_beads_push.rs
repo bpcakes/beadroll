@@ -19,8 +19,7 @@ fn checkout_and_husky_pre_push_hooks_never_run() {
     }
     git(["config", "core.hooksPath", ".husky"], Some(a.checkout()));
     a.bead(["init"]);
-    let created = a.bead(["create", "one"]).expect("the created issue");
-    let issue = created["id"].as_str().expect("an id").to_owned();
+    let issue = a.create("one");
     a.bead(["sync"]);
     assert!(
         !marker.exists(),

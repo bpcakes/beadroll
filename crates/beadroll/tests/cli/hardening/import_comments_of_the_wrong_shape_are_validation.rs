@@ -23,8 +23,7 @@ fn with_comments(key: &str, title: &str, comments: Json) -> Json {
 #[test]
 fn wrong_comment_shapes_fail_the_import_with_validation() {
     let sandbox = crate::sandbox();
-    let m = Machine::new(&sandbox, "comments");
-    m.bead(["init", "--prefix", "ex"]);
+    let m = Machine::new(&sandbox, "comments").initialized("ex");
     let good = record("ex-good", "good", json!({}));
     for (name, comments) in shapes() {
         let path = sandbox
