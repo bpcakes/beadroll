@@ -1,9 +1,9 @@
 use std::collections::{HashMap, HashSet};
 
+use super::components::visit_components;
 use crate::id::EventId;
 use crate::state::{Issue, State};
 
-const UNVISITED: usize = usize::MAX;
 const STRIPE_BITS: usize = 2048;
 const STRIPE_WORDS: usize = STRIPE_BITS / 64;
 
@@ -17,7 +17,14 @@ pub(crate) struct CondensedDag {
 
 impl CondensedDag {
     pub(crate) fn from_adjacency(count: usize, adj: &[Vec<usize>]) -> CondensedDag {
-        let (sccs, assigned) = tarjan_sccs(count, adj);
+        let mut assigned = vec![usize::MAX; count];
+        let mut sccs = Vec::new();
+        visit_components(count, adj, |members| {
+            for &member in members {
+                assigned[member] = sccs.len();
+            }
+            sccs.push(members.to_vec());
+        });
         let scc_count = sccs.len();
         let mut edges = vec![Vec::new(); scc_count];
         for (u, targets) in adj.iter().take(count).enumerate() {
@@ -266,67 +273,6 @@ fn single_descendant_sum<W: Copy + Default>(
         }
     }
     total
-}
-
-fn tarjan_sccs(count: usize, adj: &[Vec<usize>]) -> (Vec<Vec<usize>>, Vec<usize>) {
-    let mut index = vec![UNVISITED; count];
-    let mut low = vec![UNVISITED; count];
-    let mut on_stack = vec![false; count];
-    let mut tarjan_stack = Vec::new();
-    let mut next_index = 0usize;
-    let mut sccs = Vec::new();
-    let mut assigned = vec![UNVISITED; count];
-    let mut work: Vec<(usize, usize)> = Vec::new();
-    for root in 0..count {
-        if index[root] != UNVISITED {
-            continue;
-        }
-        index[root] = next_index;
-        low[root] = next_index;
-        next_index += 1;
-        tarjan_stack.push(root);
-        on_stack[root] = true;
-        work.push((root, 0));
-        while let Some(&(u, edge_idx)) = work.last() {
-            if let Some(&v) = adj.get(u).and_then(|row| row.get(edge_idx)) {
-                if let Some(top) = work.last_mut() {
-                    top.1 += 1;
-                }
-                if v >= count {
-                    continue;
-                }
-                if index[v] == UNVISITED {
-                    index[v] = next_index;
-                    low[v] = next_index;
-                    next_index += 1;
-                    tarjan_stack.push(v);
-                    on_stack[v] = true;
-                    work.push((v, 0));
-                } else if on_stack[v] {
-                    low[u] = low[u].min(index[v]);
-                }
-                continue;
-            }
-            work.pop();
-            if let Some(&(parent, _)) = work.last() {
-                low[parent] = low[parent].min(low[u]);
-            }
-            if low[u] == index[u] {
-                let scc_id = sccs.len();
-                let mut members = Vec::new();
-                while let Some(member) = tarjan_stack.pop() {
-                    on_stack[member] = false;
-                    assigned[member] = scc_id;
-                    members.push(member);
-                    if member == u {
-                        break;
-                    }
-                }
-                sccs.push(members);
-            }
-        }
-    }
-    (sccs, assigned)
 }
 
 struct ReachableSubgraph {
