@@ -48,13 +48,7 @@ pub struct Alternative {
 
 impl Alternative {
     pub fn to_value(&self) -> Object {
-        Fields::new()
-            .with("value", self.value.clone())
-            .with_some("close_reason", self.close_reason.clone())
-            .with("by", self.by.as_str())
-            .with("at", self.at.as_str())
-            .with("event", self.event.to_string())
-            .into_object()
+        self.clone().into_value()
     }
 
     pub fn into_value(self) -> Object {
@@ -206,13 +200,22 @@ impl State {
     }
 
     pub fn parents_of(&self, issue: &Issue) -> Vec<&Issue> {
-        let mut edges: Vec<&Edge> = issue.deps().keys().collect();
-        edges.sort();
-        edges
-            .into_iter()
-            .filter(|edge| edge.kind() == PARENT_CHILD)
-            .filter_map(|edge| self.target(edge.to()))
+        self.sorted_targets(issue, |kind| kind == PARENT_CHILD)
             .collect()
+    }
+
+    fn sorted_targets(
+        &self,
+        issue: &Issue,
+        include: impl Fn(&str) -> bool,
+    ) -> impl Iterator<Item = &Issue> {
+        let mut edges: Vec<&Edge> = issue
+            .deps()
+            .keys()
+            .filter(|edge| include(edge.kind()))
+            .collect();
+        edges.sort();
+        edges.into_iter().filter_map(|edge| self.target(edge.to()))
     }
 
     pub fn descendants(&self, uid: EventId) -> BTreeSet<EventId> {
@@ -262,12 +265,7 @@ impl State {
     }
 
     pub(crate) fn direct_blockers(&self, issue: &Issue) -> Vec<&Issue> {
-        let mut edges: Vec<&Edge> = issue.deps().keys().collect();
-        edges.sort();
-        edges
-            .into_iter()
-            .filter(|edge| blocking(edge.kind()))
-            .filter_map(|edge| self.target(edge.to()))
+        self.sorted_targets(issue, blocking)
             .filter(|target| !self.is_done(target))
             .collect()
     }
@@ -375,11 +373,14 @@ impl State {
 }
 
 pub fn sort_for_listing(items: &mut [&Issue]) {
-    items.sort_by(|a, b| {
-        (a.priority().cmp(&b.priority()))
-            .then_with(|| created(a).cmp(created(b)))
-            .then_with(|| a.key().cmp(b.key()))
-    });
+    items.sort_by(|a, b| listing_order(a, b));
+}
+
+fn listing_order(a: &Issue, b: &Issue) -> std::cmp::Ordering {
+    a.priority()
+        .cmp(&b.priority())
+        .then_with(|| created(a).cmp(created(b)))
+        .then_with(|| a.key().cmp(b.key()))
 }
 
 fn created(issue: &Issue) -> &str {

@@ -198,20 +198,14 @@ impl BeforeClose {
             }
             if let Some(seeds) = self.expand_seeds.get(&uid) {
                 for &seed in seeds {
-                    reached.insert(seed);
-                    if expanded.insert(seed) {
-                        stack.push(seed);
-                    }
+                    enqueue(seed, &mut reached, &mut expanded, &mut stack);
                 }
             }
         }
         while let Some(cur) = stack.pop() {
             if let Some(children) = self.expand_edges.get(&cur) {
                 for &child in children {
-                    reached.insert(child);
-                    if expanded.insert(child) {
-                        stack.push(child);
-                    }
+                    enqueue(child, &mut reached, &mut expanded, &mut stack);
                 }
             }
         }
@@ -270,8 +264,9 @@ fn post_reach_from(
     surviving_set: &HashSet<EventId>,
 ) -> HashSet<EventId> {
     let rev_blocking = blocking_dependents_of(st, surviving_set);
+    let is_active = |issue: &Issue| !st.is_done(issue) || surviving_set.contains(&issue.uid());
     let post_passes = (surviving.len() > POINT_QUERY_LIMIT)
-        .then(|| post_passes_blocker_to_children(st, surviving_set));
+        .then(|| post_passes_blocker_to_children(st, is_active));
     let mut reached = HashSet::new();
     let mut expanded = HashSet::new();
     let mut stack = Vec::new();
@@ -284,7 +279,7 @@ fn post_reach_from(
         if let Some(issue) = st.issue(uid) {
             let passed = match &post_passes {
                 Some(set) => set.contains(&uid),
-                None => still_had_blocker(st, issue, surviving_set),
+                None => st.has_blocker(issue, is_active),
             };
             if passed {
                 for &child in st.children(uid) {
@@ -313,47 +308,23 @@ fn post_reach_from(
     reached
 }
 
-fn still_had_blocker(st: &State, root: &Issue, surviving: &HashSet<EventId>) -> bool {
-    let mut seen = HashSet::from([root.uid()]);
-    let mut stack = vec![root];
-    while let Some(cur) = stack.pop() {
-        let directly_blocked = cur.deps().keys().filter(|e| blocking(e.kind())).any(|e| {
-            st.target(e.to())
-                .is_some_and(|t| !st.is_done(t) || surviving.contains(&t.uid()))
-        });
-        if directly_blocked {
-            return true;
-        }
-        for parent in st.parents_of(cur) {
-            if (!st.is_done(parent) || surviving.contains(&parent.uid()))
-                && seen.insert(parent.uid())
-            {
-                stack.push(parent);
-            }
-        }
-    }
-    false
-}
-
-fn post_passes_blocker_to_children(st: &State, surviving: &HashSet<EventId>) -> HashSet<EventId> {
-    let is_active = |issue: &Issue| !st.is_done(issue) || surviving.contains(&issue.uid());
+fn post_passes_blocker_to_children(
+    st: &State,
+    is_active: impl Fn(&Issue) -> bool,
+) -> HashSet<EventId> {
     let mut reached = HashSet::new();
     let mut stack = Vec::new();
     for issue in st.issues() {
         if !is_active(issue) {
             continue;
         }
-        let directly_blocked = issue.deps().keys().filter(|e| blocking(e.kind())).any(|e| {
-            st.target(e.to())
-                .is_some_and(|t| !st.is_done(t) || surviving.contains(&t.uid()))
-        });
-        if directly_blocked && reached.insert(issue.uid()) {
+        if st.holds_directly(issue, &is_active) && reached.insert(issue.uid()) {
             stack.push(issue.uid());
         }
     }
     while let Some(uid) = stack.pop() {
         for &child in st.children(uid) {
-            if st.issue(child).is_some_and(is_active) && reached.insert(child) {
+            if st.issue(child).is_some_and(&is_active) && reached.insert(child) {
                 stack.push(child);
             }
         }
@@ -369,22 +340,7 @@ fn passes_blocker_to_children(
     if let Some(held) = readiness {
         return held.passes_blocker_to_children(issue);
     }
-    if issue.issue_type() != "epic" {
-        return st.is_blocked(issue);
-    }
-    let mut seen = HashSet::from([issue.uid()]);
-    let mut stack = vec![issue];
-    while let Some(cur) = stack.pop() {
-        if st.holds_directly(cur) {
-            return true;
-        }
-        for parent in st.parents_of(cur) {
-            if !st.is_done(parent) && seen.insert(parent.uid()) {
-                stack.push(parent);
-            }
-        }
-    }
-    false
+    st.has_blocker(issue, |target| !st.is_done(target))
 }
 
 fn enqueue(

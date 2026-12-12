@@ -275,6 +275,20 @@ fn cycle_witness_and_scoped_cycles_reflect_planned_and_restricted_graphs() {
     let st = b.build();
     let a_uid = EventId::parse(&a).unwrap();
     let c_uid = EventId::parse(&c).unwrap();
+    for change in [
+        GraphChange::Prerequisite {
+            issue: a_uid,
+            target: a_uid,
+        },
+        GraphChange::Parent {
+            child: a_uid,
+            parent: a_uid,
+            others: OtherParents::Replaced,
+        },
+    ] {
+        assert!(st.would_wait_for_itself(change));
+        assert_eq!(st.cycle_witness(change).unwrap(), ["ex-a", "ex-a"]);
+    }
     let witness = st
         .cycle_witness(GraphChange::Parent {
             child: a_uid,

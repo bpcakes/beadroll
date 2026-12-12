@@ -92,16 +92,20 @@ impl State {
     }
 
     pub fn is_blocked(&self, issue: &Issue) -> bool {
-        if self.holds_directly(issue) || self.waits_for_children(issue) {
+        self.waits_for_children(issue) || self.has_blocker(issue, |target| !self.is_done(target))
+    }
+
+    pub(super) fn has_blocker(&self, issue: &Issue, active: impl Fn(&Issue) -> bool) -> bool {
+        if self.holds_directly(issue, &active) {
             return true;
         }
         let mut seen = HashSet::from([issue.uid()]);
         let mut pending: Vec<&Issue> = self.parent_issues(issue).collect();
         while let Some(parent) = pending.pop() {
-            if !seen.insert(parent.uid()) || self.is_done(parent) {
+            if !seen.insert(parent.uid()) || !active(parent) {
                 continue;
             }
-            if self.holds_directly(parent) {
+            if self.holds_directly(parent, &active) {
                 return true;
             }
             pending.extend(self.parent_issues(parent));
@@ -109,13 +113,11 @@ impl State {
         false
     }
 
-    pub(super) fn holds_directly(&self, issue: &Issue) -> bool {
-        (issue.deps().keys()).any(|edge| {
-            blocking(edge.kind())
-                && self
-                    .target(edge.to())
-                    .is_some_and(|target| !self.is_done(target))
-        })
+    pub(super) fn holds_directly(&self, issue: &Issue, active: impl Fn(&Issue) -> bool) -> bool {
+        issue
+            .deps()
+            .keys()
+            .any(|edge| blocking(edge.kind()) && self.target(edge.to()).is_some_and(&active))
     }
 
     fn waits_for_children(&self, issue: &Issue) -> bool {

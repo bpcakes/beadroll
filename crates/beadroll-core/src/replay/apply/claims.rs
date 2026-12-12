@@ -3,7 +3,6 @@ use std::sync::Arc;
 use super::{CLAIM_GENERATION_EXHAUSTED, Ctx, Held};
 use crate::event::{Field, status};
 use crate::id::EventId;
-use crate::journal::Event;
 use crate::json::Value;
 use crate::op::{Claiming, Ending, IntegerField, OpName};
 use crate::state::{
@@ -53,8 +52,8 @@ pub(super) fn claim(
                 id: c.eid,
                 owner: c.name(who),
                 machine: Arc::clone(c.event.trace.shared_replica()),
-                agent: actor_text(c.event.trace, "agent").map(|agent| c.name(agent)),
-                thread: actor_text(c.event.trace, "thread").map(|thread| c.name(thread)),
+                agent: actor_name(c, "agent"),
+                thread: actor_name(c, "thread"),
                 where_: c.place.cloned(),
             });
             if c.claim.is_none() {
@@ -84,8 +83,8 @@ pub(super) fn claim(
             id: c.eid,
             owner: c.name(who),
             machine: Arc::clone(c.event.trace.shared_replica()),
-            agent: actor_text(c.event.trace, "agent").map(|agent| c.name(agent)),
-            thread: actor_text(c.event.trace, "thread").map(|thread| c.name(thread)),
+            agent: actor_name(c, "agent"),
+            thread: actor_name(c, "thread"),
             generation: issue.claim_generation.clone(),
             mode: c.name(mode),
             where_: c.place.cloned(),
@@ -210,10 +209,13 @@ fn takes_over(claim: Option<Held>, claiming: &Claiming) -> bool {
     claim.is_some_and(|held| named == Some(held.id))
 }
 
-fn actor_text<'a>(trace: &'a Event, key: &str) -> Option<&'a str> {
-    (trace.actor())
-        .and_then(|actor| actor.get(key))
-        .and_then(Value::as_str)
+fn actor_name(c: &Ctx<'_>, key: &str) -> Option<Arc<str>> {
+    c.event
+        .trace
+        .actor()?
+        .get(key)?
+        .as_str()
+        .map(|name| c.name(name))
 }
 
 fn end_claim(c: &Ctx<'_>, issue: &mut Issue, how: ClaimEnding, reason: Option<&str>) {

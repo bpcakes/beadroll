@@ -9,8 +9,8 @@ pub use fields::Fields;
 pub use int::Int;
 pub(crate) use read::deserialize;
 pub use read::{MAX_DEPTH, ParseError, Parsed, parse};
-pub(crate) use write::record_line;
 pub use write::{Format, Style, WriteError, float_repr, write};
+pub(crate) use write::{record_line, write_chars};
 
 pub type Object = IndexMap<String, Value>;
 

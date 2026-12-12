@@ -173,8 +173,12 @@ fn close(out: &mut String, style: Style, level: usize, bracket: char) {
 }
 
 pub(crate) fn write_str(out: &mut String, text: &str, format: Format) {
+    write_chars(out, text.chars(), format);
+}
+
+pub(crate) fn write_chars(out: &mut String, chars: impl Iterator<Item = char>, format: Format) {
     out.push('"');
-    for c in text.chars() {
+    for c in chars {
         match c {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),

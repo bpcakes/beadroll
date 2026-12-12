@@ -432,56 +432,35 @@ fn finish(st: &mut State) {
 
 fn finish_some(st: &mut State, doing: &[Box<Rest>]) {
     st.settle_awaiting();
-    let mut relabelled: Vec<EventId> = (doing.iter())
-        .filter(|what| relabels(&what.op))
-        .filter_map(|what| what.issue.as_ref().and_then(Target::id))
-        .collect();
+    let mut relabelled = Vec::new();
+    let mut reindex = false;
+    for what in doing {
+        match &what.op {
+            Op::Create(_) | Op::LabelAdd(_) | Op::LabelRemove(_) | Op::LabelSet(_) => {
+                relabelled.extend(what.issue.as_ref().and_then(Target::id));
+                reindex |= matches!(what.op, Op::Create(_));
+            }
+            Op::DepAdd { .. } | Op::DepRemove { .. } => reindex = true,
+            Op::Init { .. }
+            | Op::Set(_)
+            | Op::Claim(_)
+            | Op::Release(_)
+            | Op::Close(_)
+            | Op::Reopen { .. }
+            | Op::Delete(_)
+            | Op::Comment { .. }
+            | Op::Quarantined
+            | Op::Invalid
+            | Op::Unknown(_) => {}
+        }
+    }
     relabelled.sort_unstable();
     relabelled.dedup();
     for uid in relabelled {
         st.issues.relabel(&uid);
     }
-    if doing.iter().any(|what| rewires(&what.op)) {
+    if reindex {
         st.index_children();
-    }
-}
-
-fn relabels(op: &Op) -> bool {
-    match op {
-        Op::Create(_) | Op::LabelAdd(_) | Op::LabelRemove(_) | Op::LabelSet(_) => true,
-        Op::Init { .. }
-        | Op::Set(_)
-        | Op::Claim(_)
-        | Op::Release(_)
-        | Op::Close(_)
-        | Op::Reopen { .. }
-        | Op::Delete(_)
-        | Op::Comment { .. }
-        | Op::DepAdd { .. }
-        | Op::DepRemove { .. }
-        | Op::Quarantined
-        | Op::Invalid
-        | Op::Unknown(_) => false,
-    }
-}
-
-fn rewires(op: &Op) -> bool {
-    match op {
-        Op::Create(_) | Op::DepAdd { .. } | Op::DepRemove { .. } => true,
-        Op::Init { .. }
-        | Op::Set(_)
-        | Op::Claim(_)
-        | Op::Release(_)
-        | Op::Close(_)
-        | Op::Reopen { .. }
-        | Op::Delete(_)
-        | Op::Comment { .. }
-        | Op::LabelAdd(_)
-        | Op::LabelRemove(_)
-        | Op::LabelSet(_)
-        | Op::Quarantined
-        | Op::Invalid
-        | Op::Unknown(_) => false,
     }
 }
 

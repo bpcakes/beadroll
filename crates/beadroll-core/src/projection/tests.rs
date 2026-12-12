@@ -463,7 +463,7 @@ fn stale_event_id_round_trips_without_changing_json_shape() {
     let hydrated = decoded_state.issue(uid).unwrap().hydrated().unwrap();
     assert!(hydrated.is_stale(stale_id));
     assert!(!hydrated.is_stale(win_id));
-    let json_stale = hydrated.stale()[0].to_value();
+    let json_stale = hydrated.stale()[0].clone().into_value();
     assert!(
         !json_stale.contains_key("event"),
         "Format 1 JSON output for stale must omit internal event id: {json_stale:?}"

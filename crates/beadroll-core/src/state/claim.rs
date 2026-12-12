@@ -56,17 +56,7 @@ impl Claim {
     }
 
     pub fn to_value(&self) -> Object {
-        Fields::new()
-            .with("id", self.id.to_string())
-            .with("owner", &*self.owner)
-            .with("machine", &*self.machine)
-            .with("agent", self.agent.as_deref())
-            .with("thread", self.thread.as_deref())
-            .with("generation", self.generation.clone())
-            .with("since", self.since())
-            .with("mode", &*self.mode)
-            .with_some("where", self.where_.as_deref().cloned())
-            .into_object()
+        crate::view::ClaimView::from_claim(self).into_object()
     }
 }
 
@@ -153,12 +143,7 @@ impl ReopenNote {
     }
 
     pub fn to_value(&self) -> Object {
-        Fields::new()
-            .with("reason", self.reason.as_str())
-            .with("by", &*self.by)
-            .with("at", self.at())
-            .with("event", self.event.to_string())
-            .into_object()
+        self.clone().into_value()
     }
 
     pub fn into_value(self) -> Object {
@@ -274,23 +259,12 @@ impl Stale {
         event_time(self.event.millis())
     }
 
-    #[cfg(test)]
-    pub(crate) fn to_value(&self) -> Object {
+    pub fn into_value(self) -> Object {
         Fields::new()
             .with("op", self.op.as_str())
             .with("by", &*self.by)
             .with("at", self.at())
             .with("claim", self.claim.as_ref().map(Target::to_string))
-            .into_object()
-    }
-
-    pub fn into_value(self) -> Object {
-        let at = self.at();
-        Fields::new()
-            .with("op", self.op.as_str())
-            .with("by", &*self.by)
-            .with("at", at)
-            .with("claim", self.claim.map(|claim| claim.to_string()))
             .into_object()
     }
 }
