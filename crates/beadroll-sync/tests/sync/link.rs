@@ -1,8 +1,8 @@
 use beadroll_store::{Endpoint, REMOTE_REF, Workspace, replica_id};
 use beadroll_sync::{Error, Link, PublishMode, PushOutcome, locked, synchronise};
 use beadroll_test_support::{
-    Machine, executable, git, git_on_path, plumbing_in, replace_loose_object, shell_quoted,
-    unpack_objects,
+    Machine, executable, git_on_path, plumbing_in, raw_tree_entry_literal, replace_loose_object,
+    shell_quoted, unpack_objects,
 };
 use rustix::io::Errno;
 use rustix::process::{WaitOptions, wait};
@@ -53,6 +53,15 @@ fn the_gits_a_link_keeps_end_with_it() {
     assert_helpers_gone(before);
 }
 
+fn assert_fetch_refs_removed(link: &Link<'_>) {
+    let temporary = link
+        .env
+        .git(["for-each-ref", "refs/beads/fetch/"])
+        .string()
+        .expect("temporary refs");
+    assert!(temporary.is_empty(), "{temporary}");
+}
+
 #[test]
 fn fetched_heads_are_kept_temporary_refs_removed_and_failed_bookkeeping_fails_no_fetch() {
     let sandbox = sandbox();
@@ -68,23 +77,12 @@ fn fetched_heads_are_kept_temporary_refs_removed_and_failed_bookkeeping_fails_no
             .string()
             .expect("kept");
         assert_eq!(kept, tip.as_str());
-        let temporary = link
-            .env
-            .git(["for-each-ref", "refs/beads/fetch/"])
-            .string()
-            .expect("temporary refs");
-        assert!(temporary.is_empty(), "{temporary}");
+        assert_fetch_refs_removed(&link);
     }
     let lock = link.git_dir.join("refs/beads/remote.lock");
     std::fs::write(&lock, b"").expect("block bookkeeping");
     assert!(link.fetch().expect("bookkeeping is best effort").is_some());
-    assert!(
-        link.env
-            .git(["for-each-ref", "refs/beads/fetch/"])
-            .string()
-            .expect("temporary refs")
-            .is_empty()
-    );
+    assert_fetch_refs_removed(&link);
     std::fs::remove_file(lock).expect("unblock bookkeeping");
     assert!(link.fetch().expect("a fresh ref writer").is_some());
 }
@@ -205,16 +203,7 @@ exec @git@ "$@"
     b.bead(["sync"]);
     assert_eq!(a.export(), b.export());
 
-    let published_tip = git(
-        [
-            "--git-dir",
-            sandbox.origin().to_str().unwrap(),
-            "rev-parse",
-            "refs/beads/journal",
-        ],
-        None,
-    );
-    let published_tip = published_tip.trim();
+    let published_tip = sandbox.journal_tip();
     let logged = std::fs::read_to_string(&log).expect("update-ref failure log");
     let expected_fallback = format!("update-ref {REMOTE_REF} {published_tip}");
     assert!(
@@ -227,16 +216,12 @@ exec @git@ "$@"
     let synced =
         synchronise(&healthy, &Endpoint::at(sandbox.origin()).unwrap()).expect("sync recovers");
     assert_eq!(synced.tip.unwrap().as_str(), published_tip);
-    let kept = git(
-        [
-            "--git-dir",
-            healthy.dir.join("sync.git").to_str().unwrap(),
-            "rev-parse",
-            REMOTE_REF,
-        ],
+    let kept = plumbing_in(
+        &healthy.dir.join("sync.git"),
+        &["rev-parse", REMOTE_REF],
         None,
     );
-    assert_eq!(kept.trim(), published_tip);
+    assert_eq!(kept, published_tip);
 }
 
 #[test]
@@ -323,6 +308,14 @@ fn publish_rejects_pending_attempts_with_non_canonical_or_escaping_replica_paths
     assert_eq!(std::fs::read(&existing_claim).unwrap(), existing_bytes);
 }
 
+fn assert_damaged_object(err: Error) {
+    assert_eq!(err.code().as_str(), "SYNC_REPO_DAMAGED", "{err}");
+    assert!(
+        err.to_string().contains("does not hash to its name"),
+        "{err}"
+    );
+}
+
 #[test]
 fn corrupted_local_commit_pointing_to_unsafe_tree_reports_sync_repo_damaged() {
     let sandbox = sandbox();
@@ -333,11 +326,7 @@ fn corrupted_local_commit_pointing_to_unsafe_tree_reports_sync_repo_damaged() {
 
     let sync_git = ws.dir.join("sync.git");
     let blob = plumbing_in(&sync_git, &["hash-object", "-w", "--stdin"], Some(b"x\n"));
-    let raw_oid: Vec<u8> = (0..blob.len())
-        .step_by(2)
-        .map(|at| u8::from_str_radix(&blob[at..at + 2], 16).unwrap())
-        .collect();
-    let unsafe_raw = [b"100644 ../escape.jsonl\0".as_slice(), &raw_oid].concat();
+    let unsafe_raw = raw_tree_entry_literal("100644", b"../escape.jsonl", &blob);
     let unsafe_tree = plumbing_in(
         &sync_git,
         &["hash-object", "-t", "tree", "--literally", "-w", "--stdin"],
@@ -352,12 +341,7 @@ fn corrupted_local_commit_pointing_to_unsafe_tree_reports_sync_repo_damaged() {
 
     // Kept reader rejects mismatched commit and falls back; fallback must verify the commit
     // bytes and report SYNC_REPO_DAMAGED instead of blaming the healthy remote.
-    let err = locked(&ws, || link.merge(Some(&tip))).unwrap_err();
-    assert_eq!(err.code().as_str(), "SYNC_REPO_DAMAGED", "{err}");
-    assert!(
-        err.to_string().contains("does not hash to its name"),
-        "{err}"
-    );
+    assert_damaged_object(locked(&ws, || link.merge(Some(&tip))).unwrap_err());
 }
 
 #[test]
@@ -374,7 +358,7 @@ fn annotated_tag_remote_tip_merges_and_distinguishes_local_tag_damage_from_non_c
     a.bead(["sync"]);
 
     let origin = sandbox.origin();
-    let commit = plumbing_in(origin, &["rev-parse", "refs/beads/journal"], None);
+    let commit = sandbox.journal_tip();
     let tag_body = format!(
         "object {commit}\ntype commit\ntag journal-snap\ntagger bead <bead@localhost> 1700000000 +0000\n\nsnapshot\n"
     );
@@ -404,12 +388,7 @@ fn annotated_tag_remote_tip_merges_and_distinguishes_local_tag_damage_from_non_c
     let alt_tag = plumbing_in(&sync_git, &["mktag"], Some(alt_tag_body.as_bytes()));
     replace_loose_object(&sync_git, &tag, &alt_tag);
     let mut link = Link::new(&ws, &Endpoint::at(origin).unwrap()).unwrap();
-    let err = locked(&ws, || link.merge(Some(&tip))).unwrap_err();
-    assert_eq!(err.code().as_str(), "SYNC_REPO_DAMAGED", "{err}");
-    assert!(
-        err.to_string().contains("does not hash to its name"),
-        "{err}"
-    );
+    assert_damaged_object(locked(&ws, || link.merge(Some(&tip))).unwrap_err());
 
     // Pointing the remote ref directly at a tree object must report REMOTE_DAMAGED, not
     // SYNC_REPO_DAMAGED.

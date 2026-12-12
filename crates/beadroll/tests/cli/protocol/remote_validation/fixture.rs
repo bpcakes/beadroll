@@ -3,6 +3,7 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
+pub(super) use beadroll_test_support::raw_tree_entry_literal;
 use beadroll_test_support::{
     Json, Machine, Run, Sandbox, code, git_command, json, json_line, parse_json,
 };
@@ -109,19 +110,8 @@ pub(super) fn publish_events_tree_on(
     publish_root_tree_on(sandbox, ref_name, tip, &tree)
 }
 
-fn raw_oid(hex: &str) -> Vec<u8> {
-    (0..hex.len())
-        .step_by(2)
-        .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).expect("a hex object id"))
-        .collect()
-}
-
 pub(super) fn raw_tree_entry(mode: &str, name: &[u8], oid: &str) -> Vec<u8> {
     raw_tree_entry_literal(mode.trim_start_matches('0'), name, oid)
-}
-
-pub(super) fn raw_tree_entry_literal(mode: &str, name: &[u8], oid: &str) -> Vec<u8> {
-    [mode.as_bytes(), b" ", name, b"\0", &raw_oid(oid)].concat()
 }
 
 fn append_ls_tree_entries(sandbox: &Sandbox, rev: &str, raw: &mut Vec<u8>) {
