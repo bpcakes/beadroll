@@ -113,10 +113,7 @@ fn the_count_is_the_slow_count_on_every_path_and_whatever_the_memo_holds() {
     let sandbox = sandbox();
     let origin = sandbox.origin().to_path_buf();
     let a = Machine::new(&sandbox, "a").initialized("ex");
-    let key = a.bead(["create", "x"]).expect("a create")["id"]
-        .as_str()
-        .expect("a key")
-        .to_owned();
+    let key = a.create("x");
     assert_eq!(counts(&a, &sandbox, "published"), Some("0".into()));
 
     a.bead(["comments", "add", &key, "one", "--offline"]);
@@ -196,10 +193,7 @@ fn a_vouched_segment_is_not_read_by_the_count() {
     let sandbox = sandbox();
     let origin = sandbox.origin().to_path_buf();
     let a = Machine::new(&sandbox, "a").initialized("ex");
-    let key = a.bead(["create", "x"]).expect("a create")["id"]
-        .as_str()
-        .expect("a key")
-        .to_owned();
+    let key = a.create("x");
     a.bead(["comments", "add", &key, "one", "--offline"]);
     a.bead(["sync"]);
     assert_eq!(counts(&a, &sandbox, "synced"), Some("0".into()));

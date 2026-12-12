@@ -54,18 +54,26 @@ pub(crate) fn claim(tx: &mut Tx<'_>, mode: Mode, key: &str) -> Result<Mode, Erro
     Ok(mode)
 }
 
-pub(crate) fn coordinated<E: From<Error>>(
+pub(crate) fn coordinated(
     ws: &Workspace,
     actor: &Actor,
-    network_mode: NetworkMode,
+    signature: &str,
+    build: impl FnMut(&mut Tx<'_>, Mode) -> Result<Mode, Error>,
+) -> Result<Mode, Error> {
+    coordinated_at(ws, actor, None, signature, build)
+}
+
+pub(crate) fn coordinated_at(
+    ws: &Workspace,
+    actor: &Actor,
     remote: Option<&OsStr>,
     signature: &str,
-    build: impl FnMut(&mut Tx<'_>, Mode) -> Result<Mode, E>,
-) -> Result<Mode, E> {
-    let done = coordinated_for_answer(ws, actor, network_mode, remote, signature, build)?;
+    build: impl FnMut(&mut Tx<'_>, Mode) -> Result<Mode, Error>,
+) -> Result<Mode, Error> {
+    let done = coordinated_for_answer(ws, actor, NetworkMode::Online, remote, signature, build)?;
     let mode = done.mode();
     if let Some(accepted) = done.into_accepted() {
-        accepted.retire().map_err(E::from)?;
+        accepted.retire()?;
     }
     Ok(mode)
 }
@@ -73,14 +81,7 @@ pub(crate) fn coordinated<E: From<Error>>(
 pub(crate) fn claim_command(ws: &Workspace, actor: &Actor, key: &str) -> Result<Mode, Error> {
     let asked = json!({"command": "claim", "ids": [key], "offline": false, "remote": null});
     let signature = signature(actor, asked, Json::Null);
-    coordinated(
-        ws,
-        actor,
-        NetworkMode::Online,
-        None,
-        &signature,
-        |tx, mode| claim(tx, mode, key),
-    )
+    coordinated(ws, actor, &signature, |tx, mode| claim(tx, mode, key))
 }
 
 pub(crate) fn claiming_update(
@@ -100,26 +101,19 @@ pub(crate) fn claiming_update(
     });
     let request = json!({"fields": {"title": title}, "status": null});
     let signature = signature(actor, asked, request);
-    coordinated(
-        ws,
-        actor,
-        NetworkMode::Online,
-        None,
-        &signature,
-        |tx, mode| {
-            let mode = claim(tx, mode, key)?;
-            let mut tx = tx.attempt();
-            let uid = tx.state()?.resolve(key).map(|issue| issue.uid());
-            let uid = uid.expect("the claimed issue");
-            tx.emit(OpName::Set, Some(uid), titled(title), None)?;
-            if let Some(label) = label {
-                let mut data = Object::new();
-                data.insert("labels".into(), json!([label]));
-                tx.emit(OpName::LabelAdd, Some(uid), data, None)?;
-            }
-            Ok(mode)
-        },
-    )
+    coordinated(ws, actor, &signature, |tx, mode| {
+        let mode = claim(tx, mode, key)?;
+        let mut tx = tx.attempt();
+        let uid = tx.state()?.resolve(key).map(|issue| issue.uid());
+        let uid = uid.expect("the claimed issue");
+        tx.emit(OpName::Set, Some(uid), titled(title), None)?;
+        if let Some(label) = label {
+            let mut data = Object::new();
+            data.insert("labels".into(), json!([label]));
+            tx.emit(OpName::LabelAdd, Some(uid), data, None)?;
+        }
+        Ok(mode)
+    })
 }
 
 pub(crate) fn release_command(ws: &Workspace, actor: &Actor, key: &str) -> Result<Mode, Error> {
@@ -127,27 +121,20 @@ pub(crate) fn release_command(ws: &Workspace, actor: &Actor, key: &str) -> Resul
         "command": "release", "ids": [key], "offline": false, "reason": null, "remote": null
     });
     let signature = signature(actor, asked, Json::Null);
-    coordinated(
-        ws,
-        actor,
-        NetworkMode::Online,
-        None,
-        &signature,
-        |tx, mode| {
-            let st = tx.state()?.clone();
-            let issue = st.resolve(key);
-            let held = issue.and_then(|issue| {
-                let claim = issue.claim()?.id.to_string();
-                Some((issue.uid(), claim))
-            });
-            let (uid, claim) =
-                held.ok_or_else(|| Error::Validation(format!("{key} is not claimed")))?;
-            let mut data = Object::new();
-            data.insert("claim".into(), Value::from(claim));
-            tx.emit(OpName::Release, Some(uid), data, None)?;
-            Ok(mode)
-        },
-    )
+    coordinated(ws, actor, &signature, |tx, mode| {
+        let st = tx.state()?.clone();
+        let issue = st.resolve(key);
+        let held = issue.and_then(|issue| {
+            let claim = issue.claim()?.id.to_string();
+            Some((issue.uid(), claim))
+        });
+        let (uid, claim) =
+            held.ok_or_else(|| Error::Validation(format!("{key} is not claimed")))?;
+        let mut data = Object::new();
+        data.insert("claim".into(), Value::from(claim));
+        tx.emit(OpName::Release, Some(uid), data, None)?;
+        Ok(mode)
+    })
 }
 
 pub(crate) fn write_older_receipt(ws: &Workspace, actor: &Actor) -> PathBuf {
@@ -171,26 +158,34 @@ pub(crate) fn shared_issue(sandbox: &Sandbox, title: &str) -> (Machine, Machine,
     (a, b.synced(), key)
 }
 
-pub(crate) struct ConfirmedClaim {
+pub(crate) struct LocalIssue {
     pub(crate) a: Machine,
     pub(crate) key: String,
     pub(crate) actor: Actor,
     pub(crate) ws: Workspace,
 }
 
-pub(crate) fn stopped_after_confirmation(sandbox: &Sandbox) -> ConfirmedClaim {
+pub(crate) fn local_issue(sandbox: &Sandbox, vars: &[(&str, &str)]) -> LocalIssue {
     let a = Machine::new(sandbox, "a").initialized("ex");
     let key = a.create("x");
     let actor = actor(&a);
-    let ws = workspace(
-        &a,
-        sandbox.origin(),
+    let ws = workspace(&a, sandbox.origin(), vars);
+    LocalIssue { a, key, actor, ws }
+}
+
+pub(crate) fn stopped_after_confirmation(sandbox: &Sandbox) -> LocalIssue {
+    let issue = local_issue(
+        sandbox,
         &[("BEAD_FAILPOINTS", "ownership.after-confirm=error(IO)")],
     );
-    let error = claim_command(&ws, &actor, &key).expect_err("stopped after confirmation");
+    let error =
+        claim_command(&issue.ws, &issue.actor, &issue.key).expect_err("stopped after confirmation");
     assert_eq!(error.code(), Code::Io);
-    assert_eq!(ws.settings.failpoints.hits("ownership.after-confirm"), 1);
-    ConfirmedClaim { a, key, actor, ws }
+    assert_eq!(
+        issue.ws.settings.failpoints.hits("ownership.after-confirm"),
+        1
+    );
+    issue
 }
 
 pub(crate) fn retry_without_transaction(sandbox: &Sandbox, machine: &Machine) -> Workspace {
@@ -214,13 +209,21 @@ pub(crate) fn lost_acknowledgement(sandbox: &Sandbox, machine: &Machine, gate: &
 }
 
 pub(crate) fn assert_claim_retry(sandbox: &Sandbox, machine: &Machine, actor: &Actor, key: &str) {
+    assert_retry(sandbox, machine, |retry| claim_command(retry, actor, key));
+}
+
+pub(crate) fn assert_retry(
+    sandbox: &Sandbox,
+    machine: &Machine,
+    repeat: impl FnOnce(&Workspace) -> Result<Mode, Error>,
+) {
     let retry = retry_without_transaction(sandbox, machine);
     assert!(
         !retry.committed(),
         "a new invocation has no recorded effect yet"
     );
     assert_eq!(
-        claim_command(&retry, actor, key).expect("retry recognises accepted receipt"),
+        repeat(&retry).expect("retry recognises accepted receipt"),
         Mode::Online
     );
     assert!(

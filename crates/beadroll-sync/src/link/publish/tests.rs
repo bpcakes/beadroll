@@ -33,6 +33,11 @@ pub(super) fn claimed_machine(sandbox: &Sandbox) -> Machine {
     a.synced()
 }
 
+pub(super) fn synced_peer(sandbox: &Sandbox) -> Workspace {
+    let peer = Machine::new(sandbox, "b").synced();
+    machine_workspace(sandbox, &peer, "")
+}
+
 pub(super) fn event_blob(sandbox: &Sandbox, event: &beadroll_test_support::Json) -> String {
     sandbox.origin_blob(format!("{}\n", json_line(event)).as_bytes())
 }
@@ -315,8 +320,7 @@ fn check_legacy_variant(writer: &str, legacy_text: &str, expected: ExpectedPubli
     );
     let events_tree = sandbox.origin_tree(&events_rows);
     let planted_tip = publish_events_tree(&sandbox, &tip, &events_tree, "legacy");
-    let b = Machine::new(&sandbox, "b").synced();
-    let ws = machine_workspace(&sandbox, &b, "");
+    let ws = synced_peer(&sandbox);
     let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
     let outcome = with_lock_deferred(&ws, |_, deferred| -> Result<PushOutcome, Error> {
         let fetched = link.fetch()?;
@@ -356,8 +360,7 @@ fn corrupted_local_legacy_blob_reports_sync_repo_damaged_instead_of_dropping_rem
     let dependent_blob = dependent_blob(&sandbox, &id(1));
     let (legacy_tip, legacy_blob) = plant_legacy_commit(&sandbox, Some(&dependent_blob));
 
-    let b = Machine::new(&sandbox, "b").synced();
-    let ws = machine_workspace(&sandbox, &b, "");
+    let ws = synced_peer(&sandbox);
     unpack_and_corrupt_blob(&ws.dir.join("sync.git"), &legacy_blob);
 
     let (err, deferred_journals) = failed_fence(&sandbox, &ws);

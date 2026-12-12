@@ -11,7 +11,7 @@ use beadroll_core::id::EventId;
 use beadroll_core::json::Fields;
 use beadroll_core::op::OpName;
 use beadroll_store::{Endpoint, PublicationState, Workspace, glob_ending, pending_files};
-use beadroll_sync::{Emitter, Error, Mode, ROUNDS, synchronise};
+use beadroll_sync::{Emitter, Error, Mode, ROUNDS, Synced, synchronise};
 use beadroll_test_support::events::titled;
 use beadroll_test_support::{
     Machine, executable, git_on_path, loose_object, shell_quoted, unpack_objects,
@@ -75,6 +75,21 @@ pub(crate) fn damage_tip(sync_git: &Path, tip: &str) {
     std::fs::write(object, b"").unwrap();
 }
 
+fn sync_with_damaged_tip(
+    ws: &Workspace,
+    origin: &Path,
+    gate: &Gate,
+    tip: &str,
+) -> Result<Synced, Error> {
+    let sync_git = ws.dir.join("sync.git");
+    let (result, met) = alongside(
+        || synchronise(ws, &Endpoint::at(origin).unwrap()),
+        |done| gate.meet(done, || damage_tip(&sync_git, tip)),
+    );
+    assert!(met.is_some(), "sync reached the gate");
+    result
+}
+
 fn damage_twice<T>(ws: &Workspace, tip: &str, gates: [&Gate; 2], run: impl FnOnce() -> T) -> T {
     let sync_git = ws.dir.join("sync.git");
     let (result, met) = alongside(run, |done| {
@@ -112,11 +127,7 @@ fn a_rebuild_after_merging_keeps_the_pulled_count() {
     let faults = format!("publish.before={};backoff@always=skip", gate.action());
     let ws = workspace(&a, sandbox.origin(), &[("BEAD_FAILPOINTS", &faults)]);
     ws.set_wrote(PublicationState::Unpublished);
-    let (result, met) = alongside(
-        || synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap()),
-        |done| gate.meet(done, || damage_tip(&ws.dir.join("sync.git"), &tip)),
-    );
-    assert!(met.is_some(), "publication reached the gate");
+    let result = sync_with_damaged_tip(&ws, sandbox.origin(), &gate, &tip);
     let synced = result.expect("the rebuilt round publishes");
     assert_eq!((synced.pulled, synced.pushed, synced.attempts), (1, 1, 2));
     assert_eq!(synced.issues, 2);
@@ -175,11 +186,7 @@ fn a_round_spent_rebuilding_leaves_adoption_to_the_next_round() {
     )
     .unwrap();
     ws.derived = Some(ws.id.clone());
-    let (result, met) = alongside(
-        || synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap()),
-        |done| gate.meet(done, || damage_tip(&ws.dir.join("sync.git"), &tip)),
-    );
-    assert!(met.is_some(), "the first fetch reached the gate");
+    let result = sync_with_damaged_tip(&ws, sandbox.origin(), &gate, &tip);
     let synced = result.expect("the round after the rebuild adopts");
     assert_eq!(damaged_copies(&ws.dir), 1, "the first round rebuilt");
     assert_eq!((synced.attempts, synced.issues), (1, 1));

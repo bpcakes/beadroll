@@ -1,13 +1,13 @@
 use beadroll_core::code::Code;
 use beadroll_core::json::{Int, Value};
 use beadroll_store::{Endpoint, Workspace, glob_ending, layout, pending_files, published_to};
-use beadroll_sync::{Mode, NetworkMode, synchronise, unpublished_count};
+use beadroll_sync::{Mode, synchronise, unpublished_count};
 use beadroll_test_support::{Json, Machine, Sandbox, git, parse_json, skipped_as_root};
 
 use crate::support::{
-    ConfirmedClaim, Gate, RestoreMode, actor, alongside, assert_no_transaction, claim,
-    claim_command, coordinated, lost_acknowledgement, release_command, retry_without_transaction,
-    sandbox, stopped_after_confirmation, text, workspace,
+    Gate, LocalIssue, RestoreMode, actor, alongside, assert_no_transaction, claim, claim_command,
+    coordinated_at, lost_acknowledgement, release_command, retry_without_transaction, sandbox,
+    stopped_after_confirmation, text, workspace,
 };
 
 fn held_issue(sandbox: &Sandbox) -> (Machine, Machine, String) {
@@ -102,7 +102,7 @@ fn a_recovered_lost_acknowledgement_preserves_intervening_offline_writes_as_unpu
 #[test]
 fn a_recognised_retry_against_an_empty_remote_persists_empty_published_counts() {
     let sandbox = sandbox();
-    let ConfirmedClaim {
+    let LocalIssue {
         a,
         actor,
         key,
@@ -131,10 +131,9 @@ fn a_recognised_retry_against_an_empty_remote_persists_empty_published_counts() 
     let signature =
         std::fs::read_to_string(&glob_ending(&retry.dir.join("pending"), ".command")[0])
             .expect("accepted receipt signature");
-    let mode = coordinated(
+    let mode = coordinated_at(
         &retry,
         &actor,
-        NetworkMode::Online,
         Some(empty_remote.as_os_str()),
         &signature,
         |tx, mode| claim(tx, mode, &key),
@@ -183,7 +182,7 @@ fn a_recognised_retry_saves_merged_counts_even_when_retiring_newer_receipts_fail
         return;
     }
     let sandbox = sandbox();
-    let ConfirmedClaim {
+    let LocalIssue {
         a,
         actor,
         key,

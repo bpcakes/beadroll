@@ -4,20 +4,21 @@ use beadroll_core::code::Code;
 use beadroll_core::json::{Object, Value};
 use beadroll_core::op::OpName;
 use beadroll_store::{Endpoint, glob_ending, pending_files};
-use beadroll_sync::{Coordinated, Mode, NetworkMode, coordinated_until_answered, synchronise};
+use beadroll_sync::{Coordinated, Mode, coordinated_until_answered, synchronise};
 use beadroll_test_support::{Machine, Sandbox, skipped_as_root};
 
 use crate::support::{
-    ConfirmedClaim, Gate, RestoreMode, actor, assert_claim_retry, assert_confirmed_only,
+    Gate, LocalIssue, RestoreMode, actor, assert_claim_retry, assert_confirmed_only,
     assert_no_transaction, assert_published, assert_unconfirmed, block_retirement, claim_command,
-    command_signature, coordinated, fail_cleanup, lost_acknowledgement, retry_without_transaction,
-    sandbox, shared_issue, stopped_after_confirmation, text, workspace, write_older_receipt,
+    command_signature, coordinated, fail_cleanup, local_issue, lost_acknowledgement,
+    retry_without_transaction, sandbox, shared_issue, stopped_after_confirmation, text, workspace,
+    write_older_receipt,
 };
 
 #[test]
 fn a_confirmed_attempts_receipt_recovers_commitment_without_another_transaction() {
     let sandbox = sandbox();
-    let ConfirmedClaim { a, actor, key, ws } = stopped_after_confirmation(&sandbox);
+    let LocalIssue { a, actor, key, ws } = stopped_after_confirmation(&sandbox);
     assert!(ws.committed(), "the error does not undo confirmation");
     assert!(
         !ws.wrote(),
@@ -33,7 +34,7 @@ fn a_confirmed_attempts_receipt_recovers_commitment_without_another_transaction(
     assert_eq!(a.show(&key)["claim"], accepted);
 }
 
-fn newer_unaccepted_receipt(sandbox: &Sandbox) -> (ConfirmedClaim, PathBuf) {
+fn newer_unaccepted_receipt(sandbox: &Sandbox) -> (LocalIssue, PathBuf) {
     let claim = stopped_after_confirmation(sandbox);
     let ws = &claim.ws;
     synchronise(ws, &Endpoint::at(sandbox.origin()).unwrap()).expect("sync confirms");
@@ -59,24 +60,14 @@ fn a_recognised_retry_retires_newer_unaccepted_receipts() {
 #[test]
 fn a_coordinated_sequential_only_write_marks_the_workspace_unpublished() {
     let sandbox = sandbox();
-    let a = Machine::new(&sandbox, "a").initialized("ex");
-    let key = a.create("x");
-    let ws = workspace(&a, sandbox.origin(), &[]);
-    let actor = actor(&a);
-    let mode = coordinated(
-        &ws,
-        &actor,
-        NetworkMode::Online,
-        None,
-        "seq-only",
-        |tx, mode| -> Result<Mode, beadroll_sync::Error> {
-            let uid = tx.state()?.resolve(&key).expect("issue").uid();
-            let mut data = Object::new();
-            data.insert("text".into(), Value::from("local note"));
-            tx.emit(OpName::Comment, Some(uid), data, None)?;
-            Ok(mode)
-        },
-    )
+    let LocalIssue { key, ws, actor, .. } = local_issue(&sandbox, &[]);
+    let mode = coordinated(&ws, &actor, "seq-only", |tx, mode| {
+        let uid = tx.state()?.resolve(&key).expect("issue").uid();
+        let mut data = Object::new();
+        data.insert("text".into(), Value::from("local note"));
+        tx.emit(OpName::Comment, Some(uid), data, None)?;
+        Ok(mode)
+    })
     .expect("sequential-only coordinated write");
     assert_eq!(mode, Mode::Online);
     assert!(
@@ -91,7 +82,7 @@ fn a_recognised_retry_records_commitment_even_when_retiring_newer_receipts_fails
         return;
     }
     let sandbox = sandbox();
-    let (ConfirmedClaim { a, actor, key, ws }, accepted) = newer_unaccepted_receipt(&sandbox);
+    let (LocalIssue { a, actor, key, ws }, accepted) = newer_unaccepted_receipt(&sandbox);
     let pending = ws.dir.join("pending");
     let retry = retry_without_transaction(&sandbox, &a);
     let blocked = {

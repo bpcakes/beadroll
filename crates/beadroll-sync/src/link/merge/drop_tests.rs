@@ -72,18 +72,22 @@ fn merge_drop_probe_detects_destruction_while_locked() {
     assert_eq!(states, [LockState::Locked]);
 }
 
-#[test]
-fn dropping_a_locked_merge_defers_its_destruction_until_unlocked() {
-    let (sandbox, ws) = fixture("");
-    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
-    let (result, states) = observe(&ws, || {
-        with_lock_deferred(&ws, |_, deferred| -> Result<(), Error> {
+fn observe_merge(sandbox: &Sandbox, ws: &Workspace) -> (Result<(), Error>, Vec<LockState>) {
+    let mut link = Link::new(ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
+    observe(ws, || {
+        with_lock_deferred(ws, |_, deferred| -> Result<(), Error> {
             let tip = link.fetch()?;
             let merged = link.merge_from(tip.as_ref(), deferred)?;
             drop(merged);
             Ok(())
         })
-    });
+    })
+}
+
+#[test]
+fn dropping_a_locked_merge_defers_its_destruction_until_unlocked() {
+    let (sandbox, ws) = fixture("");
+    let (result, states) = observe_merge(&sandbox, &ws);
     result.unwrap();
     assert_eq!(states, [LockState::Unlocked]);
 }
@@ -250,14 +254,7 @@ fn merge_with_own_chain_break_destroys_its_projection_after_unlocking() {
         .data(json!({"key": "ex-broken", "fields": {}}))
         .json();
     append_events(&ws, own, [broken]).unwrap();
-    let mut link = Link::new(&ws, &Endpoint::at(sandbox.origin()).unwrap()).unwrap();
-    let (result, states) = observe(&ws, || {
-        with_lock_deferred(&ws, |_, deferred| -> Result<(), Error> {
-            let tip = link.fetch()?;
-            link.merge_from(tip.as_ref(), deferred)?;
-            Ok(())
-        })
-    });
+    let (result, states) = observe_merge(&sandbox, &ws);
     assert!(matches!(result, Err(Error::JournalFork(_))), "{result:?}");
     assert_eq!(states, [LockState::Unlocked]);
 }

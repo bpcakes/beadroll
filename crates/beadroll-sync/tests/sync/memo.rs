@@ -9,11 +9,12 @@ use std::time::{Duration, SystemTime};
 use beadroll_core::id::ReplicaId;
 use beadroll_core::json::{Object, Value};
 use beadroll_core::op::OpName;
+use beadroll_git::Oid;
 use beadroll_store::{
     Endpoint, Workspace, claim_files, memo_path, relative, replica_id, segment_files,
 };
 use beadroll_sync::{Error, Link, PublishMode, PushOutcome, locked, writing};
-use beadroll_test_support::{Machine, Sandbox, git};
+use beadroll_test_support::{Machine, Sandbox, git, loose_object};
 
 use crate::support::{actor, claim_command, sandbox, workspace};
 
@@ -30,15 +31,28 @@ struct Round {
     reused_trees: Vec<String>,
 }
 
+fn merge_then<T>(
+    ws: &Workspace,
+    link: &mut Link<'_>,
+    after: impl FnOnce(&mut Link<'_>, Option<&Oid>) -> Result<T, Error>,
+) -> T {
+    let tip = link.fetch().expect("a fetch");
+    locked(ws, || {
+        link.merge(tip.as_ref())?;
+        after(link, tip.as_ref())
+    })
+    .expect("a round")
+}
+
+fn publish_sync(link: &mut Link<'_>, tip: Option<&Oid>) -> Result<(), Error> {
+    let outcome = link.publish(tip, "sync", None, PublishMode::IfChanged)?;
+    assert_eq!(outcome, PushOutcome::Ok);
+    Ok(())
+}
+
 fn round(ws: &Workspace, origin: &Path) -> Round {
     let mut link = Link::new(ws, &Endpoint::at(origin).unwrap()).expect("a link");
-    let tip = link.fetch().expect("a fetch");
-    let outcome = locked(ws, || -> Result<PushOutcome, Error> {
-        link.merge(tip.as_ref())?;
-        link.publish(tip.as_ref(), "sync", None, PublishMode::IfChanged)
-    })
-    .expect("a round");
-    assert_eq!(outcome, PushOutcome::Ok);
+    merge_then(ws, &mut link, publish_sync);
     let commit = link.last_commit.clone().expect("the remote's head");
     let origin = origin.to_str().expect("a path in UTF-8");
     let spec = format!("{commit}^{{tree}}");
@@ -107,13 +121,18 @@ struct Setup {
 
 fn set_up(sandbox: &Sandbox) -> Setup {
     let a = Machine::new(sandbox, "a").initialized("ex");
-    let created = a.bead(["create", "x"]).expect("a create");
-    let key = created["id"].as_str().expect("a key").to_owned();
+    let key = a.create("x");
     let b = Machine::new(sandbox, "b").synced();
     b.bead(["create", "from b"]);
     let ws = workspace(&a, sandbox.origin(), &[]);
     round(&ws, sandbox.origin());
     Setup { a, ws, key, b }
+}
+
+fn claimed(sandbox: &Sandbox) -> Setup {
+    let setup = set_up(sandbox);
+    claim_command(&setup.ws, &actor(&setup.a), &setup.key).expect("a claim");
+    setup
 }
 
 fn own_segment(ws: &Workspace, n: u32) -> String {
@@ -235,37 +254,32 @@ fn a_memo_that_is_missing_stale_or_unreadable_is_not_trusted() {
         .find(|path| !path.starts_with(&format!("events/{}", own_machine(&ws))))
         .expect("b's segment")
         .clone();
-    let file = ws.dir.join(&foreign);
-    let mut bytes = std::fs::read(&file).expect("b's segment");
-    let at = bytes.iter().position(|b| *b == b'{').expect("a record");
-    bytes[at] = b'[';
-    std::fs::write(&file, &bytes).expect("damage");
-    let damaged = settled_round(&ws, origin);
-    assert_eq!(damaged.hashed, [foreign.as_str()]);
-    assert_eq!(damaged.forks, [foreign.as_str()]);
-    assert_eq!(damaged.tree, quiet.tree, "the published copy is back");
+    check_repair(&ws, origin, &foreign, &quiet);
 }
 
 #[test]
 fn an_attempt_the_merge_replaces_is_known_by_its_new_identity() {
     let sandbox = sandbox();
     let origin = sandbox.origin();
-    let Setup { a, ws, key, .. } = set_up(&sandbox);
-    claim_command(&ws, &actor(&a), &key).expect("a claim");
+    let Setup { ws, .. } = claimed(&sandbox);
     let attempt = relative(&ws, &claim_files(&ws).expect("the attempt files")[0]);
     let quiet = settled_round(&ws, origin);
     assert_eq!(quiet.hashed, [attempt.as_str()]);
 
-    let file = ws.dir.join(&attempt);
-    let mut bytes = std::fs::read(&file).expect("the attempt file");
+    check_repair(&ws, origin, &attempt, &quiet);
+    assert_eq!(settled_round(&ws, origin).hashed, Vec::<String>::new());
+}
+
+fn check_repair(ws: &Workspace, origin: &Path, path: &str, quiet: &Round) {
+    let file = ws.dir.join(path);
+    let mut bytes = std::fs::read(&file).expect("a journal file");
     let at = bytes.iter().position(|b| *b == b'{').expect("a record");
     bytes[at] = b'[';
     std::fs::write(&file, &bytes).expect("damage");
-    let damaged = settled_round(&ws, origin);
-    assert_eq!(damaged.forks, [attempt.as_str()]);
-    assert_eq!(damaged.hashed, [attempt.as_str()], "the damaged copy, once");
+    let damaged = settled_round(ws, origin);
+    assert_eq!(damaged.forks, [path]);
+    assert_eq!(damaged.hashed, [path], "the damaged copy, once");
     assert_eq!(damaged.tree, quiet.tree, "the published copy is back");
-    assert_eq!(settled_round(&ws, origin).hashed, Vec::<String>::new());
 }
 
 #[test]
@@ -294,6 +308,15 @@ fn own_machine(ws: &Workspace) -> ReplicaId {
         .expect("this machine's identity")
 }
 
+fn blob_id(ws: &Workspace, path: &str) -> String {
+    git(
+        ["hash-object", ws.dir.join(path).to_str().expect("UTF-8")],
+        None,
+    )
+    .trim()
+    .to_owned()
+}
+
 #[test]
 fn a_remembered_blob_sync_git_lost_is_hashed_again() {
     let sandbox = sandbox();
@@ -308,11 +331,7 @@ fn a_remembered_blob_sync_git_lost_is_hashed_again() {
     assert_eq!(link.hashed, [first.as_str()]);
     drop(link);
     let sync_git = ws.dir.join("sync.git");
-    let blob = git(
-        ["hash-object", ws.dir.join(&first).to_str().expect("UTF-8")],
-        None,
-    );
-    let blob = blob.trim();
+    let blob = blob_id(&ws, &first);
     let has = |blob: &str| {
         beadroll_test_support::git_command()
             .arg("--git-dir")
@@ -324,16 +343,16 @@ fn a_remembered_blob_sync_git_lost_is_hashed_again() {
             .expect("git runs")
             .success()
     };
-    assert!(has(blob), "the merge wrote it");
+    assert!(has(&blob), "the merge wrote it");
     let sync_dir = sync_git.to_str().expect("UTF-8");
     git(
         ["--git-dir", sync_dir, "gc", "--prune=now", "--quiet"],
         None,
     );
-    assert!(!has(blob), "the gc dropped it");
+    assert!(!has(&blob), "the gc dropped it");
     let after = settled_round(&ws, origin);
     assert_eq!(after.hashed, [first.as_str()]);
-    assert!(has(blob));
+    assert!(has(&blob));
 }
 
 #[test]
@@ -343,16 +362,8 @@ fn a_published_blob_sync_git_lost_is_made_again() {
     let Setup { ws, .. } = set_up(&sandbox);
     let quiet = round(&ws, origin);
     let first = own_segment(&ws, 1);
-    let blob = git(
-        ["hash-object", ws.dir.join(&first).to_str().expect("UTF-8")],
-        None,
-    );
-    let blob = blob.trim();
-    let loose = ws
-        .dir
-        .join("sync.git/objects")
-        .join(&blob[..2])
-        .join(&blob[2..]);
+    let blob = blob_id(&ws, &first);
+    let loose = loose_object(&ws.dir.join("sync.git"), &blob);
     assert!(loose.exists(), "a's own blob is loose in its sync.git");
     std::fs::remove_file(&loose).expect("the loose object");
     let healed = round(&ws, origin);

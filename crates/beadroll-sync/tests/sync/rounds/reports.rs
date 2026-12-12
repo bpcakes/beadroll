@@ -1,11 +1,11 @@
 use std::path::{Path, PathBuf};
 
 use beadroll_store::{Endpoint, Workspace, claim_files, read_attempt};
-use beadroll_sync::{Error, NetworkMode, Tx, locked, synchronise};
+use beadroll_sync::{Error, NetworkMode, Synced, Tx, locked, synchronise};
 use beadroll_test_support::{Machine, Sandbox, git, json};
 
 use super::damage_tip;
-use crate::support::{Gate, actor, alongside, sandbox, text, workspace};
+use crate::support::{Gate, actor, alongside, sandbox, shared_issue, text, workspace};
 
 fn imported_record(sandbox: &Sandbox) -> PathBuf {
     let record = json!({
@@ -30,6 +30,12 @@ fn imported_twice(sandbox: &Sandbox, network: NetworkMode) -> (Machine, Machine)
     };
     m2.bead(["import", path, "--offline"]);
     (m2, m3)
+}
+
+fn journal_listing(sandbox: &Sandbox) -> (String, String) {
+    let tip = sandbox.journal_tip();
+    let listed = sandbox.origin_git(["ls-tree", "-r", "--name-only", &tip]);
+    (tip, listed)
 }
 
 fn segments(listing: &str) -> impl Iterator<Item = &str> {
@@ -67,6 +73,33 @@ fn damage_segment(
     (ws, retry)
 }
 
+fn sync_during_rebuild(sandbox: &Sandbox, machine: &Machine, tip: &str, segment: &str) -> Synced {
+    let (ws, retry) = damage_segment(sandbox, machine, tip, segment);
+    let (result, met) = alongside(
+        || synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap()),
+        |done| retry.meet(done, || machine.bead(["sync"])),
+    );
+    assert!(met.is_some(), "the rebuilt round fetched");
+    let synced = result.expect("the rebuilt round succeeds");
+    assert!(
+        synced.sync_repo_rebuilt.is_some(),
+        "the first merge found sync.git damaged"
+    );
+    synced
+}
+
+fn retry_workspace(sandbox: &Sandbox, machine: &Machine) -> (Workspace, Gate, Gate) {
+    let publishing = Gate::new(sandbox, "publishing");
+    let backoff = Gate::new(sandbox, "backoff");
+    let faults = format!(
+        "publish.before={};backoff={}",
+        publishing.action(),
+        backoff.action()
+    );
+    let ws = workspace(machine, sandbox.origin(), &[("BEAD_FAILPOINTS", &faults)]);
+    (ws, publishing, backoff)
+}
+
 fn pending_twin(store: &Path, accepted: &Path) -> PathBuf {
     let pending = store.join("pending");
     std::fs::create_dir_all(&pending).unwrap();
@@ -88,14 +121,7 @@ fn a_retry_reports_only_its_final_confirmations_and_all_incoming_events() {
     a.bead(["create", "local edit", "--offline"]);
     b.bead(["create", "before the first merge"]);
 
-    let publishing = Gate::new(&sandbox, "publishing");
-    let backoff = Gate::new(&sandbox, "backoff");
-    let faults = format!(
-        "publish.before={};backoff={}",
-        publishing.action(),
-        backoff.action()
-    );
-    let ws = workspace(&a, sandbox.origin(), &[("BEAD_FAILPOINTS", &faults)]);
+    let (ws, publishing, backoff) = retry_workspace(&sandbox, &a);
     let attempts = claim_files(&ws).unwrap();
     let attempt = |op: &str| {
         attempts
@@ -153,8 +179,7 @@ fn a_rebuilt_round_reports_the_rename_its_first_merge_made() {
     m1.bead(["import", path]);
     m1.bead(["create", "later"]);
     m2.bead(["import", path, "--offline"]);
-    let tip = sandbox.journal_tip();
-    let listed = sandbox.origin_git(["ls-tree", "-r", "--name-only", &tip]);
+    let (tip, listed) = journal_listing(&sandbox);
     let last = segments(&listed)
         .max()
         .expect("m1's last segment")
@@ -194,14 +219,7 @@ fn a_rebuilt_round_reports_the_rename_its_first_merge_made() {
 fn a_retried_round_reports_against_the_keys_the_sync_began_with() {
     let sandbox = sandbox();
     let (m2, m3) = imported_twice(&sandbox, NetworkMode::Offline);
-    let publishing = Gate::new(&sandbox, "publishing");
-    let backoff = Gate::new(&sandbox, "backoff");
-    let faults = format!(
-        "publish.before={};backoff={}",
-        publishing.action(),
-        backoff.action()
-    );
-    let ws = workspace(&m2, sandbox.origin(), &[("BEAD_FAILPOINTS", &faults)]);
+    let (ws, publishing, backoff) = retry_workspace(&sandbox, &m2);
     let (result, met) = alongside(
         || synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap()),
         |done| {
@@ -222,35 +240,20 @@ fn a_retried_round_reports_against_the_keys_the_sync_began_with() {
 fn a_merge_that_fails_before_writing_keeps_the_keys_the_sync_began_with() {
     let sandbox = sandbox();
     let (m2, _m3) = imported_twice(&sandbox, NetworkMode::Online);
-    let tip = sandbox.journal_tip();
-    let listed = sandbox.origin_git(["ls-tree", "-r", "--name-only", &tip]);
+    let (tip, listed) = journal_listing(&sandbox);
     let ws = workspace(&m2, sandbox.origin(), &[]);
     let m3_segment = segments(&listed)
         .find(|path| !ws.dir.join(path).exists())
         .expect("a segment m2 lacks");
-    let (ws, retry) = damage_segment(&sandbox, &m2, &tip, m3_segment);
-    let (result, met) = alongside(
-        || synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap()),
-        |done| retry.meet(done, || m2.bead(["sync"])),
-    );
-    assert!(met.is_some(), "the rebuilt round fetched");
-    let synced = result.expect("the rebuilt round succeeds");
-    assert!(
-        synced.sync_repo_rebuilt.is_some(),
-        "the first merge found sync.git damaged"
-    );
+    let synced = sync_during_rebuild(&sandbox, &m2, &tip, m3_segment);
     reports_the_copy_that_gave_way(&m2, sandbox.origin(), &synced.renamed);
 }
 
 #[test]
 fn a_key_restored_between_rounds_without_a_rename_is_reported() {
     let sandbox = sandbox();
-    let (a, b) = (Machine::new(&sandbox, "a"), Machine::new(&sandbox, "b"));
-    a.bead(["init", "--prefix", "ex"]);
-    let key = a.create("the issue");
-    b.bead(["sync"]);
-    let tip = sandbox.journal_tip();
-    let listed = sandbox.origin_git(["ls-tree", "-r", "--name-only", &tip]);
+    let (_a, b, key) = shared_issue(&sandbox, "the issue");
+    let (tip, listed) = journal_listing(&sandbox);
     let ws = workspace(&b, sandbox.origin(), &[]);
     let segment = segments(&listed)
         .find(|path| std::fs::read_to_string(ws.dir.join(path)).is_ok_and(|t| t.contains(&key)))
@@ -265,17 +268,7 @@ fn a_key_restored_between_rounds_without_a_rename_is_reported() {
     assert_ne!(rewritten, held, "the create names the key");
     std::fs::write(ws.dir.join(&segment), rewritten).unwrap();
     assert_eq!(text(&b.show(&forged)["title"]), "the issue");
-    let (ws, retry) = damage_segment(&sandbox, &b, &tip, &segment);
-    let (result, met) = alongside(
-        || synchronise(&ws, &Endpoint::at(sandbox.origin()).unwrap()),
-        |done| retry.meet(done, || b.bead(["sync"])),
-    );
-    assert!(met.is_some(), "the rebuilt round fetched");
-    let synced = result.expect("the rebuilt round succeeds");
-    assert!(
-        synced.sync_repo_rebuilt.is_some(),
-        "the first merge found sync.git damaged"
-    );
+    let synced = sync_during_rebuild(&sandbox, &b, &tip, &segment);
     let back = |r: &beadroll_core::state::Rename| r.from == forged && r.to == key;
     assert!(synced.renamed.iter().any(back), "{:?}", synced.renamed);
 }

@@ -3,7 +3,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use beadroll_core::code::Code;
 use beadroll_core::json::Int;
 use beadroll_store::{Actor, Endpoint, pending_files};
-use beadroll_sync::{Error, Mode, NetworkMode, Tx, synchronise, unpublished_count};
+use beadroll_sync::{Error, Mode, Tx, synchronise, unpublished_count};
 use beadroll_test_support::{Machine, Sandbox, skipped_as_root};
 
 use super::{damage_tip, set_title_and_claim};
@@ -32,14 +32,9 @@ fn a_mixed_write_that_rebuilds_and_becomes_a_noop_stays_marked_unpublished() {
     let actor = actor(&a);
     let (result, met) = alongside(
         || {
-            coordinated(
-                &ws,
-                &actor,
-                NetworkMode::Online,
-                None,
-                "mixed-rebuild-noop",
-                |tx, mode| set_title_and_claim_if_needed(tx, mode, &key),
-            )
+            coordinated(&ws, &actor, "mixed-rebuild-noop", |tx, mode| {
+                set_title_and_claim_if_needed(tx, mode, &key)
+            })
         },
         |done| gate.meet(done, || damage_tip(&ws.dir.join("sync.git"), &before_tip)),
     );
@@ -73,14 +68,9 @@ fn a_mixed_write_published_by_a_fence_clears_unpublished_before_a_noop_rebuild()
         )],
     );
     let actor = actor(&a);
-    let mode = coordinated(
-        &ws,
-        &actor,
-        NetworkMode::Online,
-        None,
-        "mixed-fence-noop",
-        |tx, mode| set_title_and_claim_if_needed(tx, mode, &key),
-    )
+    let mode = coordinated(&ws, &actor, "mixed-fence-noop", |tx, mode| {
+        set_title_and_claim_if_needed(tx, mode, &key)
+    })
     .expect("fenced retry succeeds");
     assert_eq!(mode, Mode::Online);
     assert!(ws.committed());
@@ -131,15 +121,8 @@ fn an_ownership_fence_saves_published_counts_when_the_following_build_is_a_noop(
     let before_tip = sandbox.journal_tip();
 
     let noop = workspace(&a, sandbox.origin(), &[]);
-    let mode = coordinated(
-        &noop,
-        &actor,
-        NetworkMode::Online,
-        None,
-        "noop-after-fence",
-        |_, mode| Ok::<_, Error>(mode),
-    )
-    .expect("no-op coordinated command after fence");
+    let mode = coordinated(&noop, &actor, "noop-after-fence", |_, mode| Ok(mode))
+        .expect("no-op coordinated command after fence");
     assert_eq!(mode, Mode::Online);
     assert!(!noop.wrote());
     assert!(pending_files(&noop).unwrap().is_empty());
@@ -191,15 +174,8 @@ fn an_ownership_fence_saves_published_counts_even_when_pending_cleanup_fails() {
     let pending = ws.dir.join("pending");
     let error = {
         let _restore = RestoreMode::set(&pending, 0o500);
-        coordinated(
-            &ws,
-            &actor,
-            NetworkMode::Online,
-            None,
-            "fence-cleanup-fails",
-            |_, mode| Ok::<_, Error>(mode),
-        )
-        .expect_err("pending cleanup must surface IO")
+        coordinated(&ws, &actor, "fence-cleanup-fails", |_, mode| Ok(mode))
+            .expect_err("pending cleanup must surface IO")
     };
     assert_eq!(error.code(), Code::Io);
     assert!(!ws.wrote(), "accepted fence cleared unpublished flag");
@@ -251,17 +227,10 @@ fn an_ownership_fence_proceeds_when_post_fence_count_bookkeeping_fails() {
     let mut ran_builder = false;
     let (result, met) = alongside(
         || {
-            coordinated(
-                &ws,
-                &actor,
-                NetworkMode::Online,
-                None,
-                "fence-count-bookkeeping",
-                |_, mode| {
-                    ran_builder = true;
-                    Ok::<_, Error>(mode)
-                },
-            )
+            coordinated(&ws, &actor, "fence-count-bookkeeping", |_, mode| {
+                ran_builder = true;
+                Ok(mode)
+            })
         },
         |done| {
             let _restore = RestoreMode(events_dir.clone(), 0o700);
@@ -299,14 +268,9 @@ fn a_mixed_write_failing_after_confirm_clears_unpublished_once_pushed() {
         &[("BEAD_FAILPOINTS", "ownership.after-confirm=error(IO)")],
     );
     let actor = actor(&a);
-    let error = coordinated(
-        &ws,
-        &actor,
-        NetworkMode::Online,
-        None,
-        "mixed-after-confirm",
-        |tx, mode| set_title_and_claim_if_needed(tx, mode, &key),
-    )
+    let error = coordinated(&ws, &actor, "mixed-after-confirm", |tx, mode| {
+        set_title_and_claim_if_needed(tx, mode, &key)
+    })
     .expect_err("after-confirm failpoint returns IO");
     assert_eq!(error.code(), Code::Io);
     assert!(ws.committed());
