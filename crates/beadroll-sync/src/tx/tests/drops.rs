@@ -4,6 +4,7 @@ use beadroll_core::code::Code;
 use beadroll_core::json::{Object, Value};
 use beadroll_core::op::OpName;
 use beadroll_store::{Configuration, LockState, Workspace};
+use beadroll_test_support::events::text_field;
 
 use super::super::materialized::Materialized;
 use super::super::{Tx, locked, with_lock_deferred, writing};
@@ -167,10 +168,7 @@ fn a_projection_whose_texts_cannot_be_read_is_destroyed_after_unlocking() {
     writing(&ws, &fixture.actor, |tx| -> Result<(), Error> {
         let uid = tx.state()?.resolve(&fixture.key).expect("the issue");
         let uid = uid.uid();
-        let mut fields = Object::new();
-        fields.insert("description".into(), Value::from("a text kept apart"));
-        let mut data = Object::new();
-        data.insert("fields".into(), Value::from(fields));
+        let data = text_field("description", "a text kept apart");
         tx.emit(OpName::Set, Some(uid), data, None)?;
         Ok(())
     })

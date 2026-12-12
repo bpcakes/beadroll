@@ -8,7 +8,9 @@ use beadroll_core::json::{Object, Value};
 use beadroll_core::projection::{ContentSum, TextsGeneration};
 use beadroll_core::replay::replay;
 use beadroll_core::state::{Issue, State};
-use beadroll_test_support::events::{Event, ordered_id as id, writer_id};
+use beadroll_test_support::events::{
+    Event, creation, ordered_id as id, text_field, titled, writer_id,
+};
 
 use super::file::{Held, Made};
 use super::{file, grown, kept, projection, projection_path, read_texts, resummed, same};
@@ -33,9 +35,20 @@ fn failing(home: &Path, build: Option<&str>, failpoints: Option<&str>) -> Worksp
     ws
 }
 
+fn fresh_store() -> (tempfile::TempDir, Workspace) {
+    let home = tempfile::tempdir().unwrap();
+    let ws = store(home.path(), Some("this build"));
+    (home, ws)
+}
+
+fn populated_store() -> (tempfile::TempDir, Workspace) {
+    let (home, ws) = fresh_store();
+    begun(&ws);
+    (home, ws)
+}
+
 fn event(n: u128, deps: &[u128], op: &str, issue: u128, data: Object) -> Value {
     let deps: Vec<String> = deps.iter().map(|dep| id(*dep)).collect();
-    let deps: Vec<&str> = deps.iter().map(String::as_str).collect();
     Event::new(&id(n), op)
         .replica(HERE)
         .deps(&deps)
@@ -45,20 +58,21 @@ fn event(n: u128, deps: &[u128], op: &str, issue: u128, data: Object) -> Value {
 }
 
 fn create(n: u128, deps: &[u128], key: &str) -> Value {
-    let mut fields = Object::new();
-    fields.insert("title".into(), Value::from(key));
-    let mut data = Object::new();
-    data.insert("key".into(), Value::from(key));
-    data.insert("fields".into(), Value::from(fields));
-    event(n, deps, "create", n, data)
+    event(n, deps, "create", n, creation(key))
 }
 
 fn title(n: u128, deps: &[u128], issue: u128, title: &str) -> Value {
-    let mut fields = Object::new();
-    fields.insert("title".into(), Value::from(title));
+    event(n, deps, "set", issue, titled(title))
+}
+
+fn comment(n: u128, deps: &[u128], issue: u128, text: &str) -> Value {
     let mut data = Object::new();
-    data.insert("fields".into(), Value::from(fields));
-    event(n, deps, "set", issue, data)
+    data.insert("text".into(), Value::from(text));
+    event(n, deps, "comment", issue, data)
+}
+
+fn uid(n: u128) -> EventId {
+    EventId::parse(&id(n)).unwrap()
 }
 
 fn begun(ws: &Workspace) {
@@ -73,6 +87,22 @@ fn begun(ws: &Workspace) {
     append_events(ws, writer_id(HERE), &events).unwrap();
 }
 
+fn append_creates(ws: &Workspace, numbers: std::ops::Range<u128>) {
+    let creates: Vec<_> = numbers
+        .map(|n| create(n, &[n - 1], &format!("pr-{n}")))
+        .collect();
+    append_events(ws, writer_id(HERE), &creates).unwrap();
+}
+
+fn append_title(ws: &Workspace, n: u128) {
+    append_events(
+        ws,
+        writer_id(HERE),
+        &[title(n, &[n - 1], 5, &format!("title {n}"))],
+    )
+    .unwrap();
+}
+
 fn answers(state: &State) -> String {
     let issues: Vec<String> = (state.issues_by_key().iter())
         .map(|issue| format!("{issue:?}"))
@@ -80,13 +110,21 @@ fn answers(state: &State) -> String {
     format!("{issues:?} {:?} {:?}", state.integrity(), state.renames())
 }
 
-fn replays(ws: &Workspace) -> bool {
-    let replayed = answers(&replay(load_journal(ws).unwrap()).unwrap());
+fn replayed(ws: &Workspace) -> String {
+    answers(&replay(load_journal(ws).unwrap()).unwrap())
+}
+
+fn hydrated_projection(ws: &Workspace) -> State {
     let mut projected = projection(ws).unwrap().into_state();
     let uids: Vec<EventId> = projected.issues().map(Issue::uid).collect();
-    read_texts(ws, &mut projected, uids)
-        && answers(&view(ws).unwrap()) == replayed
-        && answers(&projected) == replayed
+    assert!(read_texts(ws, &mut projected, uids));
+    projected
+}
+
+fn replays(ws: &Workspace) -> bool {
+    let replayed = replayed(ws);
+    let projected = hydrated_projection(ws);
+    answers(&view(ws).unwrap()) == replayed && answers(&projected) == replayed
 }
 
 fn made(ws: &Workspace) -> Option<BTreeMap<String, u64>> {
@@ -102,11 +140,19 @@ fn segment(ws: &Workspace) -> PathBuf {
     ws.events_dir.join(HERE).join("000001.jsonl")
 }
 
+fn claims(ws: &Workspace) -> PathBuf {
+    ws.events_dir.join(HERE).join("claims")
+}
+
 fn claimed(ws: &Workspace, n: u128) -> PathBuf {
-    ws.events_dir
-        .join(HERE)
-        .join("claims")
-        .join(format!("{}.json", id(n)))
+    claims(ws).join(format!("{}.json", id(n)))
+}
+
+fn offline_claim(ws: &Workspace, n: u128, dep: u128, issue: u128) {
+    let mut claim = Object::new();
+    claim.insert("mode".into(), Value::from("offline"));
+    let attempt = [event(n, &[dep], "claim", issue, claim)];
+    write_attempt_file(ws, &claimed(ws, n), &attempt).unwrap();
 }
 
 fn title_attempt(ws: &Workspace) -> PathBuf {
@@ -115,16 +161,28 @@ fn title_attempt(ws: &Workspace) -> PathBuf {
     path
 }
 
-fn unsettle(ws: &Workspace) {
+fn aged(path: &Path) {
     let earlier = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-    crate::testing::set_modified(&projection_path(ws), earlier);
+    crate::testing::set_modified(path, earlier);
+}
+
+fn unsettle(ws: &Workspace) {
+    aged(&projection_path(ws));
+}
+
+fn damaged_copies(bytes: &[u8], step: usize, mask: u8) -> impl Iterator<Item = Vec<u8>> {
+    let cuts = (0..bytes.len()).map(|cut| bytes[..cut].to_vec());
+    let flips = (0..bytes.len()).step_by(step).map(move |at| {
+        let mut damaged = bytes.to_vec();
+        damaged[at] ^= mask;
+        damaged
+    });
+    cuts.chain(flips)
 }
 
 #[test]
 fn a_projection_is_kept_and_read_back_as_the_journal_replayed() {
-    let home = tempfile::tempdir().unwrap();
-    let ws = store(home.path(), Some("this build"));
-    begun(&ws);
+    let (_home, ws) = populated_store();
     assert!(made(&ws).is_none(), "nothing is kept before a command asks");
     assert!(replays(&ws));
     let size = std::fs::metadata(segment(&ws)).unwrap().len();
@@ -135,15 +193,10 @@ fn a_projection_is_kept_and_read_back_as_the_journal_replayed() {
 
 #[test]
 fn records_appended_are_applied_after_it() {
-    let home = tempfile::tempdir().unwrap();
-    let ws = store(home.path(), Some("this build"));
-    begun(&ws);
+    let (_home, ws) = populated_store();
     assert!(replays(&ws));
     append_events(&ws, writer_id(HERE), &[title(5, &[4], 2, "later")]).unwrap();
-    let mut claim = Object::new();
-    claim.insert("mode".into(), Value::from("offline"));
-    let attempt = [event(6, &[5], "claim", 2, claim)];
-    write_attempt_file(&ws, &claimed(&ws, 6), &attempt).unwrap();
+    offline_claim(&ws, 6, 5, 2);
     assert!(replays(&ws));
     let made = made(&ws).unwrap();
     assert_eq!(made.len(), 2, "{made:?}");
@@ -153,9 +206,7 @@ fn records_appended_are_applied_after_it() {
 
 #[test]
 fn a_journal_changed_otherwise_is_replayed() {
-    let home = tempfile::tempdir().unwrap();
-    let ws = store(home.path(), Some("this build"));
-    begun(&ws);
+    let (_home, ws) = populated_store();
     assert!(replays(&ws));
     unsettle(&ws);
     let data = std::fs::read_to_string(segment(&ws)).unwrap();
@@ -207,162 +258,26 @@ fn an_identity_of_the_projections_own_tick_is_read_against_its_sum() {
 }
 
 #[test]
-fn an_attempt_of_the_projections_own_tick_is_read_against_its_sum() {
-    let home = tempfile::tempdir().unwrap();
-    let ws = store(home.path(), Some("this build"));
-    let path = title_attempt(&ws);
-    let bytes = std::fs::read(&path).unwrap();
-    let now = kept(&ws, &path, FileKey::of(&path), JournalOrder::Attempt, None).unwrap();
-    let was = |sum| Held { sum, ..now.clone() };
-    let summed = was(Some(content_sum(&bytes)));
-    assert_eq!(resummed(&ws, &path, &summed, &now), Some(summed.clone()));
-    assert_eq!(
-        resummed(&ws, &path, &was(Some(ContentSum::ZERO)), &now),
-        None
-    );
-    assert_eq!(resummed(&ws, &path, &was(None), &now), None);
-    let listed = Held {
-        key: now.key.up_to(now.key.len() + 1),
-        ..now.clone()
-    };
-    assert_eq!(resummed(&ws, &path, &summed, &listed), None);
-    let changed = String::from_utf8(bytes)
-        .unwrap()
-        .replace("before", "AFTER!");
-    std::fs::write(&path, &changed).unwrap();
-    assert_eq!(resummed(&ws, &path, &summed, &now), None);
-    let now = kept(&ws, &path, FileKey::of(&path), JournalOrder::Attempt, None).unwrap();
-    let after = was(Some(content_sum(changed.as_bytes())));
-    assert_eq!(
-        resummed(&ws, &path, &after, &now),
-        Some(Held {
-            sum: after.sum,
-            ..now
-        }),
-        "the file it is now, against the sum of its bytes now"
-    );
-}
-
-#[test]
-fn an_attempt_rewritten_in_place_invalidates_the_projection() {
-    let home = tempfile::tempdir().unwrap();
-    let ws = store(home.path(), Some("this build"));
-    begun(&ws);
-    let path = title_attempt(&ws);
-    assert!(replays(&ws));
-    unsettle(&ws);
-    let data = std::fs::read_to_string(&path).unwrap();
-    std::fs::write(&path, data.replace("before", "AFTER!")).unwrap();
-    assert!(replays(&ws));
-    let state = view(&ws).unwrap();
-    assert!(answers(&state).contains("AFTER!"));
-    std::fs::remove_file(&path).unwrap();
-    assert!(replays(&ws));
-}
-
-#[test]
-fn a_new_lock_phase_lists_attempts_afresh() {
-    let home = tempfile::tempdir().unwrap();
-    let ws = store(home.path(), Some("this build"));
-    title_attempt(&ws);
-    let guard = ws.lock().unwrap();
-    let first = crate::claim_files(&ws).unwrap();
-    assert!(std::sync::Arc::ptr_eq(
-        &first,
-        &crate::claim_files(&ws).unwrap()
-    ));
-    drop(guard);
-    let _guard = ws.lock().unwrap();
-    let again = crate::claim_files(&ws).unwrap();
-    assert_eq!(first, again);
-    assert!(!std::sync::Arc::ptr_eq(&first, &again));
-}
-
-#[test]
-fn leaving_a_lock_guard_ends_the_cache_phase_on_error_and_unwind() {
-    let home = tempfile::tempdir().unwrap();
-    let ws = store(home.path(), Some("this build"));
-    let mut before = None;
-    let mut fail = || -> Result<(), &'static str> {
-        let _guard = ws.lock().unwrap();
-        assert!(ws.holding());
-        before = Some(crate::claim_files(&ws).unwrap());
-        Err("caller failed")
-    };
-    let error = fail();
-    assert_eq!(error, Err("caller failed"));
-    assert!(!ws.holding());
-    let probe = std::fs::File::options()
-        .read(true)
-        .write(true)
-        .open(ws.dir.join("lock"))
-        .unwrap();
-    probe.try_lock().expect("released after error");
-    probe.unlock().unwrap();
-    let after = crate::claim_files(&ws).unwrap();
-    assert!(!Arc::ptr_eq(before.as_ref().unwrap(), &after));
-
-    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _guard = ws.lock().unwrap();
-        before = Some(crate::claim_files(&ws).unwrap());
-        panic!("caller unwinds");
-    }));
-    assert!(panic.is_err());
-    assert!(!ws.holding());
-    probe.try_lock().expect("released after unwind");
-    probe.unlock().unwrap();
-    let _guard = ws.lock().unwrap();
-    assert!(!Arc::ptr_eq(
-        before.as_ref().unwrap(),
-        &crate::claim_files(&ws).unwrap()
-    ));
-}
-
-#[test]
-fn an_attempt_written_here_is_listed_whatever_the_times_say() {
-    let home = tempfile::tempdir().unwrap();
-    let ws = store(home.path(), Some("this build"));
-    let claims = ws.events_dir.join(HERE).join("claims");
-    title_attempt(&ws);
-    let _guard = ws.lock().unwrap();
-    let listed = crate::claim_files(&ws).unwrap();
-    assert_eq!(&*listed, &[claimed(&ws, 5)]);
-    assert_eq!(ws.claims.borrow().listed(), 1, "the directory's names");
-    let when = std::fs::metadata(&claims).unwrap().modified().unwrap();
-    write_attempt_file(&ws, &claimed(&ws, 6), &[title(6, &[5], 2, "after")]).unwrap();
-    assert_eq!(ws.claims.borrow().listed(), 0, "forgotten by the write");
-    crate::testing::set_modified(&claims, when);
-    let both = crate::claim_files(&ws).unwrap();
-    assert_eq!(&*both, &[claimed(&ws, 5), claimed(&ws, 6)]);
-}
-
-#[test]
 fn a_damaged_projection_is_never_trusted() {
-    let home = tempfile::tempdir().unwrap();
-    let ws = store(home.path(), Some("this build"));
-    begun(&ws);
+    let (_home, ws) = populated_store();
     assert!(replays(&ws));
     let path = projection_path(&ws);
     let good = std::fs::read(&path).unwrap();
-    let mut damaged: Vec<Vec<u8>> = (0..good.len()).map(|cut| good[..cut].to_vec()).collect();
-    for at in (0..good.len()).step_by(7) {
-        let mut flipped = good.clone();
-        flipped[at] ^= 0x10;
-        damaged.push(flipped);
-    }
-    for bytes in damaged {
+    let assert_repaired = || {
+        assert!(replays(&ws));
+        assert_eq!(std::fs::read(&path).unwrap(), good);
+    };
+    for bytes in damaged_copies(&good, 7, 0x10) {
         std::fs::write(&path, &bytes).unwrap();
         assert!(
             file::read(&path)
                 .and_then(|stored| stored.decode(&ws.settings.failpoints))
                 .is_none()
         );
-        assert!(replays(&ws));
-        assert_eq!(std::fs::read(&path).unwrap(), good);
+        assert_repaired();
     }
     std::fs::remove_file(&path).unwrap();
-    assert!(replays(&ws));
-    assert_eq!(std::fs::read(&path).unwrap(), good);
+    assert_repaired();
 }
 
 #[test]
@@ -383,8 +298,7 @@ fn another_builds_projection_is_not_read() {
 
 #[test]
 fn nothing_is_kept_where_there_is_no_store() {
-    let home = tempfile::tempdir().unwrap();
-    let ws = store(home.path(), Some("this build"));
+    let (_home, ws) = fresh_store();
     std::fs::remove_dir_all(&ws.dir).unwrap();
     assert!(view(&ws).unwrap().prefix().is_none());
     assert!(!ws.dir.exists(), "a read made the store");
@@ -392,9 +306,7 @@ fn nothing_is_kept_where_there_is_no_store() {
 
 #[test]
 fn a_projection_that_cannot_be_written_leaves_the_last_one() {
-    let home = tempfile::tempdir().unwrap();
-    let ws = store(home.path(), Some("this build"));
-    begun(&ws);
+    let (home, ws) = populated_store();
     assert!(replays(&ws));
     let before = std::fs::read(projection_path(&ws)).unwrap();
     append_events(&ws, writer_id(HERE), &[title(5, &[4], 2, "later")]).unwrap();
@@ -405,25 +317,15 @@ fn a_projection_that_cannot_be_written_leaves_the_last_one() {
     );
     assert!(replays(&full));
     assert_eq!(std::fs::read(projection_path(&ws)).unwrap(), before);
-    let left: Vec<_> = std::fs::read_dir(&ws.dir)
-        .unwrap()
-        .map(|e| e.unwrap().file_name())
-        .collect();
-    assert!(
-        !left
-            .iter()
-            .any(|name| name.to_string_lossy().ends_with(".tmp")),
-        "{left:?}"
-    );
+    let left = beadroll_test_support::temporary_names(&ws.dir);
+    assert!(left.is_empty(), "{left:?}");
     assert!(replays(&ws));
     assert_ne!(std::fs::read(projection_path(&ws)).unwrap(), before);
 }
 
 #[test]
 fn a_segment_rewritten_and_then_appended_to_is_replayed() {
-    let home = tempfile::tempdir().unwrap();
-    let ws = store(home.path(), Some("this build"));
-    begun(&ws);
+    let (_home, ws) = populated_store();
     assert!(replays(&ws));
     let data = std::fs::read_to_string(segment(&ws)).unwrap();
     std::fs::write(segment(&ws), data.replace("renamed", "RENAMED")).unwrap();
@@ -433,8 +335,7 @@ fn a_segment_rewritten_and_then_appended_to_is_replayed() {
 
 #[test]
 fn an_earlier_segment_that_grows_is_replayed() {
-    let home = tempfile::tempdir().unwrap();
-    let ws = store(home.path(), Some("this build"));
+    let (_home, ws) = fresh_store();
     let line = |value: &Value| {
         let mut line = beadroll_core::json::write(value, beadroll_core::json::Format::COMPACT)
             .unwrap()

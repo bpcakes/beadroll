@@ -39,7 +39,6 @@ fn created(fields: Json, imported: CreateOrigin) -> Vec<Json> {
 
 fn on(n: u64, replica: &str, deps: &[u64], op: &str, data: Json) -> Json {
     let deps: Vec<String> = deps.iter().map(|n| id(*n)).collect();
-    let deps: Vec<&str> = deps.iter().map(String::as_str).collect();
     Event::new(&id(n), op)
         .replica(replica)
         .deps(&deps)

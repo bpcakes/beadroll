@@ -26,30 +26,17 @@ fn length(ws: &Workspace) -> u64 {
 
 #[test]
 fn a_projection_caught_up_for_a_write_is_written_back_once_the_records_after_it_are_many() {
-    let home = tempfile::tempdir().unwrap();
-    let ws = store(home.path(), Some("this build"));
-    begun(&ws);
-    let creates: Vec<Value> = (5..205)
-        .map(|n| create(n, &[n - 1], &format!("pr-{n}")))
-        .collect();
-    append_events(&ws, writer_id(HERE), &creates).unwrap();
+    let (_home, ws) = populated_store();
+    append_creates(&ws, 5..205);
     assert!(replays(&ws), "a read writes it back");
-    let replayed = |ws: &Workspace| answers(&replay(load_journal(ws).unwrap()).unwrap());
     let mut stored = std::fs::read(projection_path(&ws)).unwrap();
     let mut since = length(&ws);
     let (mut left, mut kept, mut n) = (0, 0, 204);
     while kept < 3 {
         n += 1;
         assert!(n < 2000, "{left} left, never written back");
-        append_events(
-            &ws,
-            writer_id(HERE),
-            &[title(n, &[n - 1], 5, &format!("title {n}"))],
-        )
-        .unwrap();
-        let mut caught = projection(&ws).unwrap().into_state();
-        let uids: Vec<EventId> = caught.issues().map(Issue::uid).collect();
-        assert!(read_texts(&ws, &mut caught, uids));
+        append_title(&ws, n);
+        let caught = hydrated_projection(&ws);
         assert_eq!(answers(&caught), replayed(&ws), "write {n}");
         let now = std::fs::read(projection_path(&ws)).unwrap();
         if (length(&ws) - since) * TAIL > stored.len() as u64 {

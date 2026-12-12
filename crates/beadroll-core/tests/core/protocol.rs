@@ -41,11 +41,10 @@ mod ancestry {
                     uid.clone(),
                 ),
             };
-            let deps: Vec<&str> = previous.iter().map(String::as_str).collect();
             let event = Event::new(&eid, op)
                 .replica(&replica)
                 .actor(json!({"agent": "audit", "thread": "one-owner"}))
-                .deps(&deps)
+                .deps(previous.as_slice())
                 .issue(&issue)
                 .data(data);
             events.push(event.json());

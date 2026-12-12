@@ -12,35 +12,24 @@ enum How {
     Uncached,
 }
 
-fn setup(home: &Path, how: How) -> Workspace {
+fn setup(how: How) -> (tempfile::TempDir, Workspace) {
+    let home = tempfile::tempdir().unwrap();
     let build = (!matches!(how, How::Uncached)).then_some("this build");
-    let ws = store(home, build);
+    let ws = store(home.path(), build);
     begun(&ws);
-    let mut claim = Object::new();
-    claim.insert("mode".into(), Value::from("offline"));
-    let attempt = [event(5, &[4], "claim", 2, claim)];
-    write_attempt_file(&ws, &claimed(&ws, 5), &attempt).unwrap();
+    offline_claim(&ws, 5, 4, 2);
     if matches!(how, How::Stored | How::Appended) {
         assert!(replays(&ws));
     }
     if matches!(how, How::Appended) {
         append_events(&ws, writer_id(HERE), &[title(6, &[5], 2, "later")]).unwrap();
     }
-    ws
+    (home, ws)
 }
 
 fn replaced(ws: &Workspace, path: &Path) {
     let bytes = std::fs::read(path).unwrap();
     write_atomic(path, &bytes, FileMode::Private, &ws.settings.failpoints).unwrap();
-}
-
-fn aged(dir: &Path) {
-    let earlier = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-    crate::testing::set_modified(dir, earlier);
-}
-
-fn claims(ws: &Workspace) -> PathBuf {
-    ws.events_dir.join(HERE).join("claims")
 }
 
 type Write = fn(&Workspace);
@@ -62,10 +51,7 @@ fn writes() -> Vec<(&'static str, Write)> {
             std::fs::remove_file(segment(ws)).unwrap();
         }),
         ("an attempt file written", |ws| {
-            let mut claim = Object::new();
-            claim.insert("mode".into(), Value::from("offline"));
-            let attempt = [event(8, &[5], "claim", 3, claim)];
-            write_attempt_file(ws, &claimed(ws, 8), &attempt).unwrap();
+            offline_claim(ws, 8, 5, 3);
         }),
         ("an attempt file replaced by the same bytes", |ws| {
             let path = claimed(ws, 5);
@@ -109,48 +95,44 @@ fn writes() -> Vec<(&'static str, Write)> {
     ]
 }
 
-#[test]
-fn a_projection_is_current_while_the_journal_is_the_one_it_was_made_from() {
+fn for_each_source(check: impl Fn(&Workspace, Sourced, &str)) {
     for how in [How::Replayed, How::Stored, How::Appended, How::Uncached] {
         for locked in [false, true] {
-            let home = tempfile::tempdir().unwrap();
-            let ws = setup(home.path(), how);
+            let (_home, ws) = setup(how);
             let _guard = locked.then(|| ws.lock().unwrap());
             let read = projection_sourced(&ws).unwrap();
-            let state = answers(read.state());
-            let projection = read.into_current(&ws);
-            let message = format!("{how:?}, locked {locked}");
-            assert_eq!(
-                projection.map(|p| answers(p.state())),
-                Some(state),
-                "{message}"
-            );
+            check(&ws, read, &format!("{how:?}, locked {locked}"));
         }
     }
 }
 
 #[test]
+fn a_projection_is_current_while_the_journal_is_the_one_it_was_made_from() {
+    for_each_source(|ws, read, message| {
+        let state = answers(read.state());
+        let projection = read.into_current(ws);
+        assert_eq!(
+            projection.map(|p| answers(p.state())),
+            Some(state),
+            "{message}"
+        );
+    });
+}
+
+#[test]
 fn a_projection_is_not_current_once_a_journal_file_is_written() {
-    for how in [How::Replayed, How::Stored, How::Appended, How::Uncached] {
-        for locked in [false, true] {
-            for (what, write) in writes() {
-                let home = tempfile::tempdir().unwrap();
-                let ws = setup(home.path(), how);
-                let _guard = locked.then(|| ws.lock().unwrap());
-                let read = projection_sourced(&ws).unwrap();
-                write(&ws);
-                let message = format!("{how:?}, locked {locked}: {what}");
-                assert!(read.into_current(&ws).is_none(), "{message}");
-                assert!(replays(&ws), "{message}");
-            }
-        }
+    for (what, write) in writes() {
+        for_each_source(|ws, read, message| {
+            write(ws);
+            assert!(read.into_current(ws).is_none(), "{message}: {what}");
+            assert!(replays(ws), "{message}: {what}");
+        });
     }
 }
 
 #[test]
 fn a_projection_read_after_the_write_is_current() {
-    let home = tempfile::tempdir().unwrap();
-    let ws = setup(home.path(), How::Stored);
+    let (_home, ws) = setup(How::Stored);
     let _guard = ws.lock().unwrap();
     let read = projection_sourced(&ws).unwrap();
     append_events(&ws, writer_id(HERE), &[title(7, &[5], 2, "window")]).unwrap();
@@ -164,8 +146,7 @@ fn a_projection_read_after_the_write_is_current() {
 
 #[test]
 fn a_projection_that_cannot_name_its_files_is_not_current() {
-    let home = tempfile::tempdir().unwrap();
-    let ws = setup(home.path(), How::Stored);
+    let (_home, ws) = setup(How::Stored);
     let _guard = ws.lock().unwrap();
     let read = projection_sourced(&ws).unwrap();
     let projection = read.into_projection();
@@ -202,17 +183,10 @@ fn each_comparison_of_the_sources_is_made() {
             sources.stamp = Arc::from([]);
         }),
     ];
-    for how in [How::Replayed, How::Stored, How::Appended, How::Uncached] {
-        for locked in [false, true] {
-            for (what, alter) in alterations {
-                let home = tempfile::tempdir().unwrap();
-                let ws = setup(home.path(), how);
-                let _guard = locked.then(|| ws.lock().unwrap());
-                let mut read = projection_sourced(&ws).unwrap();
-                alter(read.sources.as_mut().expect("sources"));
-                let message = format!("{how:?}, locked {locked}: {what}");
-                assert!(read.into_current(&ws).is_none(), "{message}");
-            }
-        }
+    for (what, alter) in alterations {
+        for_each_source(|ws, mut read, message| {
+            alter(read.sources.as_mut().expect("sources"));
+            assert!(read.into_current(ws).is_none(), "{message}: {what}");
+        });
     }
 }

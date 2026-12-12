@@ -74,28 +74,65 @@ fn ls_tree(env: &Env, commit: &Oid) -> Vec<(Vec<u8>, Oid)> {
     .collect()
 }
 
-fn journal_commit(env: &Env) -> Oid {
-    let blob = |data: &str| {
-        let hashed = env.git(["hash-object", "-w", "--stdin"]).input(data);
-        hashed.string().unwrap()
+fn make_blob(env: &Env, body: &str) -> String {
+    env.git(["hash-object", "-w", "--stdin"])
+        .input(body)
+        .string()
+        .unwrap()
+}
+
+fn mktree(env: &Env, entries: String) -> String {
+    env.git(["mktree"]).input(entries).string().unwrap()
+}
+
+fn rev_parse(env: &Env, revision: &str) -> String {
+    env.git(["rev-parse", revision]).string().unwrap()
+}
+
+fn replace_loose_object(dir: &tempfile::TempDir, name: &str, other: &str) {
+    let loose = |name: &str| {
+        dir.path()
+            .join("r.git/objects")
+            .join(&name[..2])
+            .join(&name[2..])
     };
-    let mktree = |entries: String| env.git(["mktree"]).input(entries).string().unwrap();
-    let (a, b) = (blob("a\n"), blob("b\n"));
+    std::fs::remove_file(loose(name)).unwrap();
+    std::fs::copy(loose(other), loose(name)).unwrap();
+}
+
+fn write_commit(env: &Env, tree: &str, message: &str) -> Oid {
+    let name = env
+        .git(
+            crate::testing::IDENTITY
+                .into_iter()
+                .chain(["commit-tree", tree, "-m", message]),
+        )
+        .string()
+        .unwrap();
+    oid(&name)
+}
+
+fn journal_commit(env: &Env) -> Oid {
+    let a = make_blob(env, "a\n");
+    let b = make_blob(env, "b\n");
     let missing = "1".repeat(a.len());
-    let claims = mktree(format!("100644 blob {a}\t0190-ab.json\n"));
-    let replica = mktree(format!(
-        "100644 blob {a}\t000001.jsonl\n100755 blob {b}\trun\n120000 blob {b}\tlink\n\
-         040000 tree {claims}\tclaims\n160000 commit {missing}\tmodule\n"
-    ));
-    let events = mktree(format!(
-        "040000 tree {replica}\tm1\n040000 tree {replica}\tm\u{e9}2\n"
-    ));
-    let top = mktree(format!(
-        "040000 tree {events}\tevents\n100644 blob {a}\tmanifest.json\n"
-    ));
-    let identity = crate::testing::IDENTITY;
-    let args = identity.into_iter().chain(["commit-tree", &top, "-m", "m"]);
-    oid(&env.git(args).string().unwrap())
+    let claims = mktree(env, format!("100644 blob {a}\t0190-ab.json\n"));
+    let replica = mktree(
+        env,
+        format!(
+            "100644 blob {a}\t000001.jsonl\n100755 blob {b}\trun\n120000 blob {b}\tlink\n\
+             040000 tree {claims}\tclaims\n160000 commit {missing}\tmodule\n"
+        ),
+    );
+    let events = mktree(
+        env,
+        format!("040000 tree {replica}\tm1\n040000 tree {replica}\tm\u{e9}2\n"),
+    );
+    let top = mktree(
+        env,
+        format!("040000 tree {events}\tevents\n100644 blob {a}\tmanifest.json\n"),
+    );
+    write_commit(env, &top, "m")
 }
 
 #[test]
@@ -136,15 +173,9 @@ fn listings_trees_and_names_are_the_ones_git_gives() {
         }));
         for (path, oid) in listed.subtrees {
             let path = String::from_utf8(path).unwrap();
-            assert_eq!(
-                env.git(["rev-parse", &format!("{commit}:{path}")])
-                    .string()
-                    .unwrap(),
-                oid.as_str()
-            );
+            assert_eq!(rev_parse(&env, &format!("{commit}:{path}")), oid.as_str());
         }
-        let tree = env.git(["rev-parse", &format!("{commit}^{{tree}}")]);
-        let tree_oid = tree.string().unwrap();
+        let tree_oid = rev_parse(&env, &format!("{commit}^{{tree}}"));
         assert_eq!(
             root_tree(&mut objects, &commit).unwrap().oid,
             oid(&tree_oid)
@@ -190,23 +221,8 @@ fn listings_trees_and_names_are_the_ones_git_gives() {
 fn an_object_that_is_not_what_its_name_says_is_reported_as_mismatched() {
     let (dir, env) = crate::testing::bare("sha1");
     let commit = journal_commit(&env);
-    let identity = crate::testing::IDENTITY;
-    let other = env
-        .git(
-            identity
-                .into_iter()
-                .chain(["commit-tree", &format!("{commit}^{{tree}}"), "-m", "x"]),
-        )
-        .string()
-        .unwrap();
-    let loose = |name: &str| {
-        dir.path()
-            .join("r.git/objects")
-            .join(&name[..2])
-            .join(&name[2..])
-    };
-    std::fs::remove_file(loose(commit.as_str())).unwrap();
-    std::fs::copy(loose(&other), loose(commit.as_str())).unwrap();
+    let other = write_commit(&env, &format!("{commit}^{{tree}}"), "x");
+    replace_loose_object(&dir, commit.as_str(), other.as_str());
     let mut objects = Objects::new(&env);
     let expected = WalkError::Mismatched {
         kind: ObjectKind::Commit,
@@ -232,28 +248,15 @@ fn a_subtree_with_another_trees_content_is_never_listed() {
                 let (dir, env) = crate::testing::bare(format);
                 let commit = journal_commit(&env);
                 let before = ls_tree(&env, &commit);
-                let tree = env
-                    .git(["rev-parse", &format!("{commit}:{path}")])
-                    .string()
-                    .unwrap();
-                let blob = env
-                    .git(["rev-parse", &format!("{commit}:manifest.json")])
-                    .string()
-                    .unwrap();
+                let tree = rev_parse(&env, &format!("{commit}:{path}"));
+                let blob = rev_parse(&env, &format!("{commit}:manifest.json"));
                 let entries = if empty {
                     String::new()
                 } else {
                     format!("100644 blob {blob}\tother\n")
                 };
-                let other = env.git(["mktree"]).input(entries).string().unwrap();
-                let loose = |name: &str| {
-                    dir.path()
-                        .join("r.git/objects")
-                        .join(&name[..2])
-                        .join(&name[2..])
-                };
-                std::fs::remove_file(loose(&tree)).unwrap();
-                std::fs::copy(loose(&other), loose(&tree)).unwrap();
+                let other = mktree(&env, entries);
+                replace_loose_object(&dir, &tree, &other);
                 assert_ne!(ls_tree(&env, &commit), before);
                 let mut objects = Objects::new(&env);
                 assert!(!objects.get(&tree).unwrap().matches_name());
@@ -309,10 +312,7 @@ fn an_unreadable_batch_answer_ends_the_reading() {
 fn peel_commit_accepts_max_tag_depth_and_rejects_one_more() {
     let (_dir, env) = crate::testing::bare("sha1");
     let commit = journal_commit(&env);
-    let tree_oid = env
-        .git(["rev-parse", &format!("{commit}^{{tree}}")])
-        .string()
-        .unwrap();
+    let tree_oid = rev_parse(&env, &format!("{commit}^{{tree}}"));
     let expected = ls_tree(&env, &commit);
 
     let mut current = commit.to_string();
@@ -411,10 +411,7 @@ fn raw_tree_byte_budget_rejects_oversized_and_padded_trees_before_reading() {
 fn tip_peeling_enforces_object_size_limit_for_commits_and_tags() {
     let (_dir, env) = crate::testing::bare("sha1");
     let commit = journal_commit(&env);
-    let tree_oid = env
-        .git(["rev-parse", &format!("{commit}^{{tree}}")])
-        .string()
-        .unwrap();
+    let tree_oid = rev_parse(&env, &format!("{commit}^{{tree}}"));
     let mut objects = Objects::new(&env);
     let commit_len = objects.get(commit.as_str()).unwrap().data.len();
 

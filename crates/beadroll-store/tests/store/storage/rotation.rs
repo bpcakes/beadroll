@@ -18,10 +18,11 @@ fn rotating(home: &Path, limit: &str) -> Workspace {
     workspace(home, "rotation", &[("BEAD_ROTATE_BYTES", limit)])
 }
 
-fn replica_folder(ws: &Workspace, replica: ReplicaId) -> PathBuf {
+fn replica_folder(ws: &Workspace) -> (ReplicaId, PathBuf) {
+    let replica = writer_id(REPLICA);
     let path = ws.events_dir.join(replica.as_str());
     std::fs::create_dir_all(&path).unwrap();
-    path
+    (replica, path)
 }
 
 fn initial_event() -> Json {
@@ -31,7 +32,18 @@ fn initial_event() -> Json {
         .json()
 }
 
-fn create_event(data: Json) -> Json {
+fn initial_segment(folder: &Path, name: &str) -> (PathBuf, Vec<u8>) {
+    let path = folder.join(name);
+    let bytes = encode_events(&[initial_event()]).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    (path, bytes)
+}
+
+fn create_event(title: Option<&str>) -> Json {
+    let data = match title {
+        Some(title) => json!({"key": "ex-1", "fields": {"title": title}}),
+        None => json!({"key": "ex-1"}),
+    };
     Event::new(&id(2), "create")
         .replica(REPLICA)
         .deps(&[&id(1)])
@@ -44,13 +56,9 @@ fn rotation_accepts_the_last_number_and_refuses_exhaustion_without_writing() {
     for last in [i128::MAX - 1, i128::MAX] {
         let root = tempfile::tempdir().unwrap();
         let ws = rotating(root.path(), "1");
-        let replica = writer_id(REPLICA);
-        let folder = replica_folder(&ws, replica);
-        let init = initial_event();
-        let bytes = encode_events(&[init]).unwrap();
-        let path = folder.join(format!("{last}.jsonl"));
-        std::fs::write(&path, &bytes).unwrap();
-        let next = create_event(json!({"key": "ex-1"}));
+        let (replica, folder) = replica_folder(&ws);
+        let (path, bytes) = initial_segment(&folder, &format!("{last}.jsonl"));
+        let next = create_event(None);
         if last == i128::MAX {
             let error = append_events(&ws, replica, [&next]).unwrap_err();
             assert_eq!(error.code().as_str(), "IO");
@@ -78,13 +86,9 @@ fn rotation_accepts_the_last_number_and_refuses_exhaustion_without_writing() {
 fn a_rotation_whose_name_would_sort_before_the_last_is_refused_without_writing() {
     let root = tempfile::tempdir().unwrap();
     let ws = rotating(root.path(), "1");
-    let replica = writer_id(REPLICA);
-    let folder = replica_folder(&ws, replica);
-    let init = initial_event();
-    let bytes = encode_events(&[init]).unwrap();
-    let path = folder.join("999999.jsonl");
-    std::fs::write(&path, &bytes).unwrap();
-    let next = create_event(json!({"key": "ex-1"}));
+    let (replica, folder) = replica_folder(&ws);
+    let (path, bytes) = initial_segment(&folder, "999999.jsonl");
+    let next = create_event(None);
     let error = append_events(&ws, replica, [&next]).unwrap_err();
     assert_eq!(error.code().as_str(), "IO");
     let said = error.to_string();
@@ -104,8 +108,7 @@ fn a_rotation_whose_name_would_sort_before_the_last_is_refused_without_writing()
 fn a_bare_jsonl_file_is_never_appended_to() {
     let root = tempfile::tempdir().unwrap();
     let ws = workspace(root.path(), "rotation", &[]);
-    let replica = writer_id(REPLICA);
-    let folder = replica_folder(&ws, replica);
+    let (replica, folder) = replica_folder(&ws);
     std::fs::write(folder.join(".jsonl"), b"").unwrap();
     let first = folder.join("000001.jsonl");
     assert_eq!(active_segment(&ws, replica).unwrap(), first);
@@ -122,12 +125,8 @@ fn a_bare_jsonl_file_is_never_appended_to() {
 fn an_unnumbered_jsonl_file_after_segments_is_never_appended_to() {
     let root = tempfile::tempdir().unwrap();
     let ws = workspace(root.path(), "rotation", &[]);
-    let replica = writer_id(REPLICA);
-    let folder = replica_folder(&ws, replica);
-    let first = folder.join("000001.jsonl");
-    let init = initial_event();
-    let initial = encode_events(&[init]).unwrap();
-    std::fs::write(&first, &initial).unwrap();
+    let (replica, folder) = replica_folder(&ws);
+    let (first, initial) = initial_segment(&folder, "000001.jsonl");
     let notes = folder.join("notes.jsonl");
     std::fs::write(&notes, b"stray\n").unwrap();
     let legacy = ws.events_dir.join("arbitrary-name").join("000001.jsonl");
@@ -136,7 +135,7 @@ fn an_unnumbered_jsonl_file_after_segments_is_never_appended_to() {
 
     assert_eq!(segment_files(&ws).unwrap(), std::slice::from_ref(&first));
     assert_eq!(active_segment(&ws, replica).unwrap(), first);
-    let created = create_event(json!({"key": "ex-1", "fields": {"title": "after"}}));
+    let created = create_event(Some("after"));
     append_events(&ws, replica, [&created]).unwrap();
     let mut expected = initial;
     expected.extend(encode_events(&[created]).unwrap());
@@ -182,12 +181,11 @@ fn append_rejects_non_canonical_or_case_conflicting_replica_destinations() {
 fn misplaced_events_in_excluded_jsonl_files_fail_closed_with_safe_guidance() {
     let root = tempfile::tempdir().unwrap();
     let ws = workspace(root.path(), "rotation", &[]);
-    let replica = writer_id(REPLICA);
-    let folder = replica_folder(&ws, replica);
+    let (replica, folder) = replica_folder(&ws);
     let init = initial_event();
     append_events(&ws, replica, [&init]).unwrap();
 
-    let created = create_event(json!({"key": "ex-1", "fields": {"title": "trapped"}}));
+    let created = create_event(Some("trapped"));
     let mut mixed = b"unrelated header\n".to_vec();
     mixed.extend(encode_events([&created]).unwrap());
     for name in ["notes.jsonl", "000002.JSONL", "000001a.jsonl"] {
@@ -218,8 +216,7 @@ fn misplaced_events_in_excluded_jsonl_files_fail_closed_with_safe_guidance() {
 fn unreadable_excluded_jsonl_file_surfaces_io_error() {
     let root = tempfile::tempdir().unwrap();
     let ws = workspace(root.path(), "rotation", &[]);
-    let replica = writer_id(REPLICA);
-    let folder = replica_folder(&ws, replica);
+    let (_, folder) = replica_folder(&ws);
     let blocked = folder.join("notes.jsonl");
     symlink(&blocked, &blocked).unwrap();
     let error = segment_files(&ws).unwrap_err();
@@ -310,8 +307,7 @@ fn check_attempt_target_and_writes_reject_symlinked_journal_directories() {
     let root = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
     let ws = workspace(root.path(), "symlink-preflight", &[]);
-    let replica = writer_id(REPLICA);
-    let machine_dir = replica_folder(&ws, replica);
+    let (replica, machine_dir) = replica_folder(&ws);
     let claims_dir = machine_dir.join("claims");
     let claim_id = id(1);
     let claim = [Event::new(&claim_id, "claim")

@@ -5,17 +5,7 @@ use super::*;
 use crate::projection::{SLACK, outline, state, texts_path};
 
 fn described(n: u128, deps: &[u128], issue: u128, text: &str) -> Value {
-    let mut fields = Object::new();
-    fields.insert("description".into(), Value::from(text));
-    let mut data = Object::new();
-    data.insert("fields".into(), Value::from(fields));
-    event(n, deps, "set", issue, data)
-}
-
-fn comment(n: u128, deps: &[u128], issue: u128, text: &str) -> Value {
-    let mut data = Object::new();
-    data.insert("text".into(), Value::from(text));
-    event(n, deps, "comment", issue, data)
+    event(n, deps, "set", issue, text_field("description", text))
 }
 
 fn written(ws: &Workspace) {
@@ -25,6 +15,13 @@ fn written(ws: &Workspace) {
         comment(6, &[5], 2, "noted"),
     ];
     append_events(ws, writer_id(HERE), &events).unwrap();
+}
+
+fn store_with_texts() -> (tempfile::TempDir, Workspace) {
+    let (home, ws) = fresh_store();
+    written(&ws);
+    assert!(replays(&ws));
+    (home, ws)
 }
 
 fn add_comment(ws: &Workspace) {
@@ -46,16 +43,9 @@ fn listed(state: &State) -> Vec<String> {
         .collect()
 }
 
-fn uid(n: u128) -> EventId {
-    EventId::parse(&id(n)).unwrap()
-}
-
 #[test]
 fn texts_are_read_in_only_where_a_command_needs_them() {
-    let home = tempfile::tempdir().unwrap();
-    let ws = store(home.path(), Some("this build"));
-    written(&ws);
-    assert!(replays(&ws));
+    let (_home, ws) = store_with_texts();
     assert!(texts_path(&ws).is_file());
     let outlined = outline(&ws).unwrap();
     assert!(outlined.issues().all(|issue| !issue.texts().here()));
@@ -73,8 +63,7 @@ fn texts_are_read_in_only_where_a_command_needs_them() {
 
 #[test]
 fn a_write_adds_its_texts_to_the_file() {
-    let home = tempfile::tempdir().unwrap();
-    let ws = store(home.path(), Some("this build"));
+    let (_home, ws) = fresh_store();
     let before = texts_before_comment(&ws);
     let after = std::fs::read(texts_path(&ws)).unwrap();
     assert!(after.len() > before.len());
@@ -87,40 +76,29 @@ fn a_write_adds_its_texts_to_the_file() {
 
 #[test]
 fn a_text_file_damaged_cut_gone_or_anothers_is_never_trusted() {
-    let home = tempfile::tempdir().unwrap();
-    let ws = store(home.path(), Some("this build"));
-    written(&ws);
-    assert!(replays(&ws));
+    let (_home, ws) = store_with_texts();
     let replayed = listed(&replay(load_journal(&ws).unwrap()).unwrap());
     let path = texts_path(&ws);
     let good = std::fs::read(&path).unwrap();
-    let mut damaged: Vec<Vec<u8>> = (0..good.len()).map(|cut| good[..cut].to_vec()).collect();
-    for at in 0..good.len() {
-        let mut flipped = good.clone();
-        flipped[at] ^= 0x01;
-        damaged.push(flipped);
-    }
-    for bytes in damaged {
+    let assert_repaired = || {
+        assert_eq!(listed(&view(&ws).unwrap()), replayed);
+        assert_eq!(std::fs::read(&path).unwrap(), good);
+        assert!(replays(&ws));
+    };
+    for bytes in damaged_copies(&good, 1, 0x01) {
         std::fs::write(&path, &bytes).unwrap();
         assert_eq!(listed(&outline(&ws).unwrap()), replayed);
         let mut projected = projection(&ws).unwrap().into_state();
         assert!(!read_texts(&ws, &mut projected, [uid(2), uid(3)]));
-        assert_eq!(listed(&view(&ws).unwrap()), replayed);
-        assert_eq!(std::fs::read(&path).unwrap(), good);
-        assert!(replays(&ws));
+        assert_repaired();
     }
     std::fs::remove_file(&path).unwrap();
-    assert_eq!(listed(&view(&ws).unwrap()), replayed);
-    assert_eq!(std::fs::read(&path).unwrap(), good);
-    assert!(replays(&ws));
+    assert_repaired();
 }
 
 #[test]
 fn a_text_file_mostly_no_longer_read_is_started_again() {
-    let home = tempfile::tempdir().unwrap();
-    let ws = store(home.path(), Some("this build"));
-    written(&ws);
-    assert!(replays(&ws));
+    let (_home, ws) = store_with_texts();
     let long = "x".repeat(64 * 1024);
     let rewrites = 2 * SLACK / (64 * 1024) + 4;
     for n in 0..rewrites {
@@ -138,8 +116,7 @@ fn a_text_file_mostly_no_longer_read_is_started_again() {
 
 #[test]
 fn texts_lost_behind_a_projection_are_never_read_as_its_own() {
-    let home = tempfile::tempdir().unwrap();
-    let ws = store(home.path(), Some("this build"));
+    let (_home, ws) = fresh_store();
     let before = texts_before_comment(&ws);
     std::fs::write(texts_path(&ws), &before).unwrap();
     let mut short = outline(&ws).unwrap();
@@ -161,21 +138,18 @@ fn texts_lost_behind_a_projection_are_never_read_as_its_own() {
         "other texts there now"
     );
     assert!(!read_texts(&ws, &mut extended, [uid(3)]));
-    let replayed = answers(&replay(load_journal(&ws).unwrap()).unwrap());
+    let replayed = replayed(&ws);
     assert_eq!(answers(&view(&ws).unwrap()), replayed);
     assert!(replays(&ws));
 }
 
 #[test]
 fn whatever_a_crash_leaves_of_the_two_files_answers_as_replay() {
-    let home = tempfile::tempdir().unwrap();
-    let ws = store(home.path(), Some("this build"));
+    let (_home, ws) = store_with_texts();
     let both = || {
         let read = |path: PathBuf| std::fs::read(path).unwrap();
         (read(projection_path(&ws)), read(texts_path(&ws)))
     };
-    written(&ws);
-    assert!(replays(&ws));
     let (first, first_texts) = both();
     add_comment(&ws);
     let (appended, appended_texts) = both();
@@ -293,10 +267,7 @@ fn a_write_back_removes_what_killed_writers_of_either_cache_left() {
 
     use crate::fs::abandoned::testing::{ended, process};
 
-    let home = tempfile::tempdir().unwrap();
-    let ws = store(home.path(), Some("this build"));
-    written(&ws);
-    assert!(replays(&ws));
+    let (_home, ws) = store_with_texts();
     let running = process();
     let (live, dead) = (running.id(), ended(process()));
     let left = |pid: u32| {

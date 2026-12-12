@@ -1,4 +1,3 @@
-use std::ffi::OsStr;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt as _;
@@ -6,12 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::{Arc, Mutex};
 
-use beadroll_git::without_password;
-
-fn wp(url: &str) -> (String, bool) {
-    let (out, dropped) = without_password(OsStr::new(url));
-    (out.into_string().unwrap(), dropped)
-}
+use super::stripped_url;
 
 fn git_env(root: &Path, more: &[(&str, &str)]) -> Vec<(String, String)> {
     let home = root.join("git-home");
@@ -123,6 +117,34 @@ fn auth_server() -> (u16, Arc<Mutex<Vec<String>>>) {
 }
 
 #[test]
+fn passwords_go_and_users_stay_as_git_reads_them() {
+    assert_eq!(
+        stripped_url("ext::ssh://git:secret@host/x"),
+        ("ext::ssh://git@host/x".into(), true)
+    );
+    assert_eq!(
+        stripped_url("a::b::c://u:p@h/x"),
+        ("a::b::c://u:p@h/x".into(), false)
+    );
+    assert_eq!(
+        stripped_url("ssh://user:pass/word@host/x"),
+        ("ssh://user@host/x".into(), true)
+    );
+    assert_eq!(
+        stripped_url("ssh://u@h/a@b"),
+        ("ssh://u@h/a@b".into(), false)
+    );
+    assert_eq!(
+        stripped_url("https://h/a@b"),
+        ("https://h/a@b".into(), false)
+    );
+    assert_eq!(
+        stripped_url("https://[::1]x/a@b"),
+        ("https://b".into(), true)
+    );
+}
+
+#[test]
 fn git_confirmed_password_shapes_are_dropped() {
     let dropped = [
         (
@@ -159,7 +181,7 @@ fn git_confirmed_password_shapes_are_dropped() {
         ),
     ];
     for (url, expected) in dropped {
-        assert_eq!(wp(url), (expected.into(), true), "{url}");
+        assert_eq!(stripped_url(url), (expected.into(), true), "{url}");
     }
     let unchanged = [
         "ssh://git@host.example:2222/org/repo.git",
@@ -171,7 +193,7 @@ fn git_confirmed_password_shapes_are_dropped() {
         "file:///srv/git/a@b/repo.git",
     ];
     for url in unchanged {
-        assert_eq!(wp(url), (url.into(), false), "{url}");
+        assert_eq!(stripped_url(url), (url.into(), false), "{url}");
     }
 }
 
@@ -245,7 +267,7 @@ fn http_secrets_git_sends_are_the_ones_bead_drops() {
             sent.iter().any(|auth| auth.contains(secret)),
             "git did not send {secret:?} from {url}: {sent:?}"
         );
-        let (rewritten, was_dropped) = wp(&url);
+        let (rewritten, was_dropped) = stripped_url(&url);
         assert!(was_dropped);
         seen.lock().unwrap().clear();
         ls_remote(&root, &rewritten, &[]);
@@ -305,7 +327,7 @@ fn ssh_logins_bead_keeps_are_what_git_hands_ssh() {
         args.contains(&"git:secret@host.example".to_owned()),
         "git does not hand ssh the user:password login: {args:?}"
     );
-    let rewritten = wp("ssh://git:secret@host.example/org/repo.git");
+    let rewritten = stripped_url("ssh://git:secret@host.example/org/repo.git");
     assert_eq!(
         rewritten,
         ("ssh://git@host.example/org/repo.git".into(), true)
@@ -333,6 +355,6 @@ fn ssh_logins_bead_keeps_are_what_git_hands_ssh() {
                 "git handed ssh {args:?} for {url}"
             );
         }
-        assert_eq!(wp(url), (url.into(), false), "{url}");
+        assert_eq!(stripped_url(url), (url.into(), false), "{url}");
     }
 }

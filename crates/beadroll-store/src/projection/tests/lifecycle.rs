@@ -4,15 +4,6 @@ use beadroll_core::journal::JournalOrder;
 use beadroll_core::projection::{Extended, Record};
 use beadroll_core::state::Texts;
 
-fn comment() -> Value {
-    let mut data = Object::new();
-    data.insert(
-        "text".into(),
-        Value::from("written after the cached snapshot"),
-    );
-    event(5, &[4], "comment", 2, data)
-}
-
 #[derive(Clone, Copy)]
 enum Preparation {
     Append,
@@ -23,13 +14,11 @@ enum Preparation {
 fn failed_projection_writes_leave_new_texts_unacknowledged_for_retry() {
     for preparation in [Preparation::Append, Preparation::Rewrite] {
         let point = "atomic-write:/projection";
-        let home = tempfile::tempdir().unwrap();
-        let ws = store(home.path(), Some("this build"));
-        begun(&ws);
+        let (home, ws) = populated_store();
         assert!(replays(&ws));
         let before = std::fs::read(texts_path(&ws)).unwrap();
         let mut projected = projection(&ws).unwrap();
-        let update = comment();
+        let update = comment(5, &[4], 2, "written after the cached snapshot");
         let Extended::Applied(next) = extend_projection(
             &ws,
             projected,
@@ -67,7 +56,7 @@ fn failed_projection_writes_leave_new_texts_unacknowledged_for_retry() {
         );
         save(&failure, made.clone(), &mut projected);
         assert_eq!(failure.settings.failpoints.hits(point), 1);
-        let uid = EventId::parse(&id(2)).unwrap();
+        let uid = uid(2);
         assert!(matches!(
             projected.state().issue(uid).unwrap().texts(),
             Texts::Here
@@ -105,16 +94,14 @@ fn failed_projection_writes_leave_new_texts_unacknowledged_for_retry() {
 #[test]
 fn a_missing_or_replaced_text_file_declines_the_prepared_batch() {
     for replacement in [None, Some(b"another generation".as_slice())] {
-        let home = tempfile::tempdir().unwrap();
-        let ws = store(home.path(), Some("this build"));
-        begun(&ws);
+        let (_home, ws) = populated_store();
         assert!(replays(&ws));
         let projected = projection(&ws).unwrap();
         match replacement {
             None => std::fs::remove_file(texts_path(&ws)).unwrap(),
             Some(bytes) => std::fs::write(texts_path(&ws), bytes).unwrap(),
         }
-        let update = comment();
+        let update = comment(5, &[4], 2, "written after the cached snapshot");
         assert!(matches!(
             extend_projection(
                 &ws,

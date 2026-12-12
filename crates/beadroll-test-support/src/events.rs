@@ -26,9 +26,20 @@ pub fn writer_id(text: &str) -> ReplicaId {
     ReplicaId::parse(text).expect("canonical fixture replica")
 }
 
-pub fn titled(title: &str) -> Object {
+pub fn creation(key: &str) -> Object {
     Fields::new()
-        .with("fields", Fields::new().with("title", title))
+        .with("key", key)
+        .with("fields", Fields::new().with("title", key))
+        .into_object()
+}
+
+pub fn titled(title: &str) -> Object {
+    text_field("title", title)
+}
+
+pub fn text_field(field: &str, value: &str) -> Object {
+    Fields::new()
+        .with("fields", Fields::new().with(field, value))
         .into_object()
 }
 
@@ -90,10 +101,10 @@ impl Event {
         self
     }
 
-    pub fn deps(mut self, deps: &[&str]) -> Event {
+    pub fn deps(mut self, deps: &[impl AsRef<str>]) -> Event {
         self.0.insert(
             "deps".into(),
-            Json::Array(deps.iter().map(|d| Json::from(*d)).collect()),
+            Json::Array(deps.iter().map(|d| Json::from(d.as_ref())).collect()),
         );
         self
     }

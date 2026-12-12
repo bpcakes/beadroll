@@ -1,10 +1,5 @@
 use super::*;
 
-fn wp(url: &str) -> (String, bool) {
-    let (out, dropped) = without_password(OsStr::new(url));
-    (out.into_string().unwrap(), dropped)
-}
-
 fn norm(url: &str) -> String {
     normalize_remote(OsStr::new(url), Path::new("/nonexistent-cwd"))
         .into_string()
@@ -27,22 +22,6 @@ fn a_missing_absolute_path_resolves_as_an_existing_one() {
         "/nonexistent-root/origin"
     );
     assert_eq!(norm("/nonexistent-root/./x.git/"), "/nonexistent-root/x");
-}
-
-#[test]
-fn passwords_go_and_users_stay_as_git_reads_them() {
-    assert_eq!(
-        wp("ext::ssh://git:secret@host/x"),
-        ("ext::ssh://git@host/x".into(), true)
-    );
-    assert_eq!(wp("a::b::c://u:p@h/x"), ("a::b::c://u:p@h/x".into(), false));
-    assert_eq!(
-        wp("ssh://user:pass/word@host/x"),
-        ("ssh://user@host/x".into(), true)
-    );
-    assert_eq!(wp("ssh://u@h/a@b"), ("ssh://u@h/a@b".into(), false));
-    assert_eq!(wp("https://h/a@b"), ("https://h/a@b".into(), false));
-    assert_eq!(wp("https://[::1]x/a@b"), ("https://b".into(), true));
 }
 
 #[test]

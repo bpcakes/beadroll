@@ -1,8 +1,8 @@
 use std::path::Path;
 use std::time::{Duration, UNIX_EPOCH};
 
-use beadroll_core::json::{Object, Value};
-use beadroll_test_support::events::{Event, writer_id};
+use beadroll_core::json::Value;
+use beadroll_test_support::events::{Event, titled, writer_id};
 
 use super::*;
 use crate::{FileMode, Settings, append_events, encode_events, load_journal, write_atomic};
@@ -21,17 +21,12 @@ fn id(n: u128) -> String {
 }
 
 fn event(n: u128, parent: Option<u128>) -> Value {
-    let mut fields = Object::new();
-    fields.insert("title".into(), Value::from(format!("value {n}")));
-    let mut data = Object::new();
-    data.insert("fields".into(), Value::from(fields));
     let deps: Vec<String> = parent.into_iter().map(id).collect();
-    let deps: Vec<&str> = deps.iter().map(String::as_str).collect();
     Event::new(&id(n), "set")
         .replica(MACHINE)
         .deps(&deps)
         .issue(&id(1))
-        .data(Value::from(data))
+        .data(Value::from(titled(&format!("value {n}"))))
         .json()
 }
 
