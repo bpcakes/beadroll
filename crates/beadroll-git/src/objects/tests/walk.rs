@@ -1,12 +1,5 @@
 use super::*;
 
-fn make_blob(env: &Env, body: &[u8]) -> String {
-    env.git(["hash-object", "-w", "--stdin"])
-        .input(body.to_vec())
-        .string()
-        .unwrap()
-}
-
 fn make_tree(env: &Env, body: Vec<u8>) -> String {
     env.git(["hash-object", "-t", "tree", "--literally", "-w", "--stdin"])
         .input(body)
@@ -14,16 +7,10 @@ fn make_tree(env: &Env, body: Vec<u8>) -> String {
         .unwrap()
 }
 
-fn commit_tree(env: &Env, tree: &str, message: &str) -> Oid {
-    let name = env
-        .git(
-            crate::testing::IDENTITY
-                .into_iter()
-                .chain(["commit-tree", tree, "-m", message]),
-        )
-        .string()
-        .unwrap();
-    oid(&name)
+fn leaf_tree(env: &Env) -> (String, String) {
+    let blob = make_blob(env, "leaf\n");
+    let tree = mktree(env, format!("100644 blob {blob}\tleaf.txt\n"));
+    (blob, tree)
 }
 
 #[test]
@@ -76,7 +63,7 @@ fn tree_entries_are_read_as_git_reads_them() {
 fn trees_with_dot_parent_or_slash_entry_names_are_refused() {
     for format in ["sha1", "sha256"] {
         let (_dir, env) = crate::testing::bare(format);
-        let blob = make_blob(&env, b"a\n");
+        let blob = make_blob(&env, "a\n");
         let sub = make_tree(&env, entry("100644", "000001.jsonl", &blob));
         let cases = [
             make_tree(
@@ -115,7 +102,7 @@ fn trees_with_dot_parent_or_slash_entry_names_are_refused() {
         ];
         let mut objects = Objects::new(&env);
         for root in cases {
-            let commit = commit_tree(&env, &root, "bad tree");
+            let commit = write_commit(&env, &root, "bad tree");
             assert_eq!(
                 list_tree(&mut objects, &commit),
                 Err(WalkError::UnsafeEntry)
@@ -137,20 +124,11 @@ fn trees_with_dot_parent_or_slash_entry_names_are_refused() {
 #[test]
 fn deep_valid_trees_walk_iteratively_and_depth_limit_is_distinct_from_unsafe_entry() {
     let (_dir, env) = crate::testing::bare("sha1");
-    let blob = make_blob(&env, b"leaf\n");
-    let mut tree = env
-        .git(["mktree"])
-        .input(format!("100644 blob {blob}\tleaf.txt\n"))
-        .string()
-        .unwrap();
+    let (blob, mut tree) = leaf_tree(&env);
     for _ in 0..300 {
-        tree = env
-            .git(["mktree"])
-            .input(format!("040000 tree {tree}\td\n"))
-            .string()
-            .unwrap();
+        tree = mktree(&env, format!("040000 tree {tree}\td\n"));
     }
-    let commit = commit_tree(&env, &tree, "deep");
+    let commit = write_commit(&env, &tree, "deep");
     let mut objects = Objects::new(&env);
     let listed = list_tree_with_subtrees(&mut objects, &commit).unwrap();
     assert_eq!(listed.files.len(), 1);
@@ -181,24 +159,18 @@ fn deep_valid_trees_walk_iteratively_and_depth_limit_is_distinct_from_unsafe_ent
 #[test]
 fn shared_subtree_dag_is_bounded_by_entry_and_path_byte_limits() {
     let (_dir, env) = crate::testing::bare("sha1");
-    let blob = make_blob(&env, b"leaf\n");
-    let mut tree = env
-        .git(["mktree"])
-        .input(format!("100644 blob {blob}\tleaf.txt\n"))
-        .string()
-        .unwrap();
+    let (_, mut tree) = leaf_tree(&env);
     let mut small_root = String::new();
     for level in 0..22 {
-        tree = env
-            .git(["mktree"])
-            .input(format!("040000 tree {tree}\ta\n040000 tree {tree}\tb\n"))
-            .string()
-            .unwrap();
+        tree = mktree(
+            &env,
+            format!("040000 tree {tree}\ta\n040000 tree {tree}\tb\n"),
+        );
         if level == 2 {
             small_root = tree.clone();
         }
     }
-    let commit = commit_tree(&env, &tree, "dag");
+    let commit = write_commit(&env, &tree, "dag");
     let mut objects = Objects::new(&env);
     assert_eq!(
         list_tree_with_subtrees(&mut objects, &commit).unwrap_err(),
@@ -259,17 +231,33 @@ fn shared_subtree_dag_is_bounded_by_entry_and_path_byte_limits() {
     );
 }
 
+fn assert_non_canonical(objects: &mut Objects, commit: &Oid, label: &str) {
+    assert!(
+        list_tree_with_subtrees(objects, commit)
+            .unwrap()
+            .non_canonical,
+        "{label} (kept)"
+    );
+    let root_obj = root_tree(objects, commit).unwrap();
+    assert!(
+        walk_tree_with_subtrees(root_obj, |oid, max| objects.get_bounded(oid, max))
+            .unwrap()
+            .non_canonical,
+        "{label} (walked)"
+    );
+}
+
 #[test]
 fn duplicate_directory_entries_are_flagged_by_tree_listing() {
     let (_dir, env) = crate::testing::bare("sha1");
-    let make_blob = |data: &[u8]| {
-        env.git(["hash-object", "-w", "--stdin"])
-            .input(data.to_vec())
-            .string()
-            .unwrap()
-    };
-    let first = make_tree(&env, entry("100644", "000001.jsonl", &make_blob(b"one\n")));
-    let second = make_tree(&env, entry("100644", "000002.jsonl", &make_blob(b"two\n")));
+    let first = make_tree(
+        &env,
+        entry("100644", "000001.jsonl", &make_blob(&env, "one\n")),
+    );
+    let second = make_tree(
+        &env,
+        entry("100644", "000002.jsonl", &make_blob(&env, "two\n")),
+    );
     let events = make_tree(
         &env,
         [
@@ -279,20 +267,15 @@ fn duplicate_directory_entries_are_flagged_by_tree_listing() {
         .concat(),
     );
     let root = make_tree(&env, entry("40000", "events", &events));
-    let commit = commit_tree(&env, &root, "dup");
+    let commit = write_commit(&env, &root, "dup");
     let mut objects = Objects::new(&env);
-    let kept = list_tree_with_subtrees(&mut objects, &commit).unwrap();
-    assert!(kept.non_canonical);
-    let root_obj = root_tree(&mut objects, &commit).unwrap();
-    let walked =
-        walk_tree_with_subtrees(root_obj, |oid, max| objects.get_bounded(oid, max)).unwrap();
-    assert!(walked.non_canonical);
+    assert_non_canonical(&mut objects, &commit, "dup");
 }
 
 #[test]
 fn unsorted_tree_entries_are_flagged_as_non_canonical_using_git_ordering() {
     let (_dir, env) = crate::testing::bare("sha1");
-    let blob = make_blob(&env, b"x\n");
+    let blob = make_blob(&env, "x\n");
     let sub = make_tree(&env, entry("100644", "leaf", &blob));
     // Valid Git order: blob "foo-bar" sorts before tree "foo" (treated as "foo/").
     let sorted = make_tree(
@@ -303,7 +286,7 @@ fn unsorted_tree_entries_are_flagged_as_non_canonical_using_git_ordering() {
         ]
         .concat(),
     );
-    let commit = commit_tree(&env, &sorted, "sorted");
+    let commit = write_commit(&env, &sorted, "sorted");
     let mut objects = Objects::new(&env);
     assert!(
         !list_tree_with_subtrees(&mut objects, &commit)
@@ -330,27 +313,15 @@ fn unsorted_tree_entries_are_flagged_as_non_canonical_using_git_ordering() {
         ),
     ] {
         let bad = make_tree(&env, raw);
-        let commit = commit_tree(&env, &bad, label);
-        assert!(
-            list_tree_with_subtrees(&mut objects, &commit)
-                .unwrap()
-                .non_canonical,
-            "{label} (kept)"
-        );
-        let root_obj = root_tree(&mut objects, &commit).unwrap();
-        assert!(
-            walk_tree_with_subtrees(root_obj, |oid, max| objects.get_bounded(oid, max))
-                .unwrap()
-                .non_canonical,
-            "{label} (walked)"
-        );
+        let commit = write_commit(&env, &bad, label);
+        assert_non_canonical(&mut objects, &commit, label);
     }
 }
 
 #[test]
 fn non_canonical_directory_mode_is_flagged_as_non_canonical() {
     let (_dir, env) = crate::testing::bare("sha1");
-    let blob = make_blob(&env, b"x\n");
+    let blob = make_blob(&env, "x\n");
     let leaf = make_tree(&env, entry("100644", "000001.jsonl", &blob));
     let zero_padded_leaf = make_tree(&env, entry("0100644", "000001.jsonl", &blob));
     let mut objects = Objects::new(&env);
@@ -369,27 +340,15 @@ fn non_canonical_directory_mode_is_flagged_as_non_canonical() {
         ),
     ] {
         let root = make_tree(&env, entry("40000", "events", &events));
-        let commit = commit_tree(&env, &root, label);
-        assert!(
-            list_tree_with_subtrees(&mut objects, &commit)
-                .unwrap()
-                .non_canonical,
-            "{label} (kept)"
-        );
-        let root_obj = root_tree(&mut objects, &commit).unwrap();
-        assert!(
-            walk_tree_with_subtrees(root_obj, |oid, max| objects.get_bounded(oid, max))
-                .unwrap()
-                .non_canonical,
-            "{label} (walked)"
-        );
+        let commit = write_commit(&env, &root, label);
+        assert_non_canonical(&mut objects, &commit, label);
     }
 }
 
 #[test]
 fn wide_single_tree_is_bounded_and_wrong_type_subtree_is_not_mismatched() {
     let (_dir, env) = crate::testing::bare("sha1");
-    let blob = make_blob(&env, b"x\n");
+    let blob = make_blob(&env, "x\n");
     let mut wide_raw = Vec::new();
     let mut total_bytes = 0usize;
     for i in 0..64usize {
@@ -438,7 +397,7 @@ fn wide_single_tree_is_bounded_and_wrong_type_subtree_is_not_mismatched() {
     );
 
     let bad_dir = make_tree(&env, entry("40000", "0000aa01", &blob));
-    let commit = commit_tree(&env, &bad_dir, "wrong-type");
+    let commit = write_commit(&env, &bad_dir, "wrong-type");
     let expected = WalkError::NotTree {
         kind: ObjectKind::Blob,
         oid: oid(&blob),
@@ -457,7 +416,7 @@ fn wide_single_tree_is_bounded_and_wrong_type_subtree_is_not_mismatched() {
 #[test]
 fn nested_first_entry_directories_account_for_unvisited_siblings_in_budget() {
     let (_dir, env) = crate::testing::bare("sha1");
-    let blob = make_blob(&env, b"x\n");
+    let blob = make_blob(&env, "x\n");
     let mut subtree = make_tree(&env, entry("100644", "leaf.jsonl", &blob));
     for _ in 0..8 {
         let mut raw = entry("40000", "a", &subtree);
