@@ -14,6 +14,24 @@ pub(crate) const COMPACT_ASCII: Format = Format {
     ..Format::COMPACT
 };
 
+#[track_caller]
+pub(crate) fn titles(machine: &Machine) -> Vec<String> {
+    let listed = machine
+        .bead(["list", "--all", "--limit", "0"])
+        .expect("a list of issues");
+    let issues = listed["issues"].as_array().expect("the listed issues");
+    assert_eq!(
+        listed["total"].as_i64(),
+        Some(i64::try_from(issues.len()).unwrap())
+    );
+    let mut titles: Vec<String> = issues
+        .iter()
+        .map(|issue| issue["title"].as_str().expect("a title").to_owned())
+        .collect();
+    titles.sort();
+    titles
+}
+
 pub(crate) fn own_segments(machine: &Machine) -> Vec<PathBuf> {
     segments_in(&machine.store().join("events").join(machine.id()))
 }

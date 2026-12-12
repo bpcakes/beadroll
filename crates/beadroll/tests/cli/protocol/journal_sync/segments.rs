@@ -5,11 +5,11 @@ use std::process::Command;
 use std::time::Duration;
 
 use beadroll_test_support::{
-    Gate, Json, Machine, ProcessGroup, UNPROFILED, parse_json, pool_map, segments, ulimit_block,
+    Gate, Json, Machine, ProcessGroup, Sandbox, UNPROFILED, pool_map, segments, ulimit_block,
 };
 
 use super::{last_own_segment, setup, setup_with};
-use crate::fixtures::events;
+use crate::fixtures::{events, titles};
 
 const TORN: &[u8] = br#"{"v":1,"id":"interrupted"#;
 
@@ -22,33 +22,34 @@ fn size(path: &Path) -> u64 {
     std::fs::metadata(path).unwrap().len()
 }
 
+fn torn_tail(sandbox: &Sandbox) -> Machine {
+    let (a, key) = setup(sandbox);
+    append(&last_own_segment(&a), TORN);
+    assert_eq!(a.show(&key)["title"].as_str(), Some("Original issue"));
+    a
+}
+
+#[track_caller]
+fn assert_recovered(machine: &Machine, title: &str) {
+    let mut expected = ["Original issue", title];
+    expected.sort();
+    assert_eq!(titles(machine), expected);
+}
+
 #[test]
 fn torn_tail_reader_ignores_only_unterminated_fragment() {
     let sandbox = crate::sandbox();
-    let (a, key) = setup(&sandbox);
-    let segment = last_own_segment(&a);
-    append(&segment, TORN);
-    assert_eq!(a.show(&key)["title"].as_str(), Some("Original issue"));
+    let a = torn_tail(&sandbox);
     assert_eq!(a.bead(["info"]).unwrap()["events"].as_i64(), Some(2));
 }
 
 #[test]
 fn bug_torn_tail_followed_by_successful_append_must_stay_readable() {
     let sandbox = crate::sandbox();
-    let (a, key) = setup(&sandbox);
-    let segment = last_own_segment(&a);
-    append(&segment, TORN);
-    assert_eq!(a.show(&key)["title"].as_str(), Some("Original issue"));
-    let created = a.run(["create", "Acknowledged after interruption", "--json"]);
-    assert_eq!(created.returncode(), 0, "{}", created.stderr);
-    let read = a.run(["list", "--all", "--json"]);
-    assert_eq!(
-        read.returncode(),
-        0,
-        "successful append poisoned the journal: {}",
-        read.stderr
-    );
-    assert_eq!(parse_json(&read.stdout).unwrap()["total"].as_i64(), Some(2));
+    let a = torn_tail(&sandbox);
+    let title = "Acknowledged after interruption";
+    a.create(title);
+    assert_recovered(&a, title);
 }
 
 #[test]
@@ -79,20 +80,9 @@ fn bug_file_size_limit_partial_append_must_not_poison_next_write() {
     assert!(!proc.status.success(), "{:?}", proc.status);
     assert_eq!(size(&segment), limit);
     assert_eq!(a.show(&key)["title"].as_str(), Some("Original issue"));
-    let after = a.run(["create", "After full disk cleared", "--json"]);
-    assert_eq!(after.returncode(), 0, "{}", after.stderr);
-    let read = a.run(["list", "--all", "--json"]);
-    assert_eq!(
-        read.returncode(),
-        0,
-        "partial failed write poisons the next accepted append: {}",
-        read.stderr
-    );
-    assert!(
-        read.stdout.contains("After full disk cleared"),
-        "{}",
-        read.stdout
-    );
+    let title = "After full disk cleared";
+    a.create(title);
+    assert_recovered(&a, title);
 }
 
 #[test]
@@ -111,22 +101,10 @@ fn bug_kill_mid_append_then_successful_write_must_stay_readable() {
     let killed = worker.communicate(Duration::from_secs(5));
     assert_eq!(killed.returncode(), -9, "{}", killed.stderr);
     assert_eq!(a.show(&key)["title"].as_str(), Some("Original issue"));
-    let later = a.run(["create", "accepted after killed writer", "--json"]);
-    assert_eq!(later.returncode(), 0, "{}", later.stderr);
-    let result = a.run(["sync", "--json"]);
-    assert_eq!(
-        result.returncode(),
-        0,
-        "killed append and next accepted write prevent sync: {}",
-        result.stderr
-    );
-    let read = a.run(["list", "--all", "--json"]);
-    assert_eq!(read.returncode(), 0, "{}", read.stderr);
-    assert!(
-        read.stdout.contains("accepted after killed writer"),
-        "{}",
-        read.stdout
-    );
+    let title = "accepted after killed writer";
+    a.create(title);
+    a.bead(["sync"]);
+    assert_recovered(&a, title);
 }
 
 #[test]

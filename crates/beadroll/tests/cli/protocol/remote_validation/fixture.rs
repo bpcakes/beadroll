@@ -180,13 +180,7 @@ pub(super) fn plant_named_machine_folder(sandbox: &Sandbox, name: &[u8], folder:
 }
 
 pub(super) fn issue_titles(machine: &Machine) -> BTreeSet<String> {
-    let listed = machine.bead(["list", "--all", "--limit", "0"]).unwrap();
-    listed["issues"]
-        .as_array()
-        .expect("a list of issues")
-        .iter()
-        .map(|issue| issue["title"].as_str().expect("a title").to_owned())
-        .collect()
+    crate::fixtures::titles(machine).into_iter().collect()
 }
 
 pub(super) fn folder_names(dir: &Path) -> BTreeSet<Vec<u8>> {
