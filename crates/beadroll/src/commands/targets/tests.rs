@@ -4,8 +4,11 @@ use std::os::unix::ffi::OsStrExt as _;
 use crate::testing::attempt as ev;
 use beadroll_core::code::Code;
 use beadroll_core::id::EventId;
+use beadroll_core::journal::Journal;
+use beadroll_core::json::Value;
 use beadroll_core::op::OpName;
 use beadroll_core::replay::replay;
+use beadroll_core::state::State;
 use beadroll_test_support::events::{Event, id, journal, uid};
 use beadroll_test_support::json;
 
@@ -15,11 +18,18 @@ fn key(name: &str) -> IssueRef {
     IssueRef::Key(OsString::from(name))
 }
 
-fn no_past(_: EventId) -> Result<Option<beadroll_core::state::State>, super::Failure> {
+fn no_past(_: EventId) -> Result<Option<State>, super::Failure> {
     Ok(None)
 }
 
-fn shifted_journal(extra: &[beadroll_core::json::Value]) -> beadroll_core::journal::Journal {
+fn claim(number: u64, parent: u64, issue: u64) -> Event {
+    Event::new(&id(number), "claim")
+        .deps(&[id(parent)])
+        .issue(&id(issue))
+        .data(json!({"mode": "online", "generation": 1}))
+}
+
+fn shifted_journal(extra: &[Value]) -> Journal {
     let mut events = vec![
         Event::new(&id(1), "init")
             .without("issue")
@@ -50,9 +60,8 @@ fn shifted_journal(extra: &[beadroll_core::json::Value]) -> beadroll_core::journ
 }
 
 fn past_from(
-    full: &beadroll_core::journal::Journal,
-) -> impl FnOnce(EventId) -> Result<Option<beadroll_core::state::State>, super::Failure> + Copy + '_
-{
+    full: &Journal,
+) -> impl FnOnce(EventId) -> Result<Option<State>, super::Failure> + Copy + '_ {
     move |event| {
         Ok(full
             .clone()
@@ -61,7 +70,7 @@ fn past_from(
     }
 }
 
-fn test_state() -> beadroll_core::state::State {
+fn test_state() -> State {
     replay(shifted_journal(&[])).expect("replay")
 }
 
@@ -106,70 +115,28 @@ fn uid_parsing_rejects_malformed_shapes_and_non_utf8_with_validation() {
 #[test]
 fn recognized_targets_verify_key_operands_against_attempt_time_state() {
     let full = shifted_journal(&[
-        Event::new(&id(10), "claim")
-            .replica("b")
-            .deps(&[&id(5)])
-            .issue(&id(4))
-            .data(json!({"mode": "online", "generation": 1}))
-            .json(),
-        Event::new(&id(11), "claim")
-            .replica("b")
-            .deps(&[&id(5)])
-            .issue(&id(4))
-            .data(json!({"mode": "online", "generation": 1}))
-            .json(),
-        Event::new(&id(12), "claim")
-            .replica("b")
-            .deps(&[&id(11)])
-            .issue(&id(5))
-            .data(json!({"mode": "online", "generation": 1}))
-            .json(),
+        claim(10, 5, 4).replica("b").json(),
+        claim(11, 5, 4).replica("b").json(),
+        claim(12, 11, 5).replica("b").json(),
     ]);
     let st = replay(full.clone()).expect("replay");
     let single = [ev(10, OpName::Claim, 4)];
-    assert_eq!(
-        recognized_targets(
-            &st,
-            &single,
-            &[key("ex-p.1")],
-            AnswerPolicy::Claim,
-            past_from(&full)
-        )
-        .expect("single target"),
-        vec![uid(4)]
-    );
-    assert_eq!(
-        recognized_targets(
-            &st,
-            &single,
-            &[key("ex-p.1"), key("ex-p.1")],
-            AnswerPolicy::Claim,
-            past_from(&full)
-        )
-        .expect("duplicated target"),
-        vec![uid(4), uid(4)]
-    );
     let shifted = [ev(11, OpName::Claim, 4), ev(12, OpName::Claim, 5)];
+    let retry = |events: &[_], keys: &[&str]| {
+        let targets = keys.iter().map(|name| key(name)).collect::<Vec<_>>();
+        recognized_targets(&st, events, &targets, AnswerPolicy::Claim, past_from(&full))
+    };
+    assert_eq!(retry(&single, &["ex-p.1"]).unwrap(), [uid(4)]);
     assert_eq!(
-        recognized_targets(
-            &st,
-            &shifted,
-            &[key("ex-p.1"), key("ex-p.2")],
-            AnswerPolicy::Claim,
-            past_from(&full)
-        )
-        .expect("shifted multi-target"),
-        vec![uid(4), uid(5)]
+        retry(&single, &["ex-p.1", "ex-p.1"]).unwrap(),
+        [uid(4), uid(4)]
     );
-    // Pairing a single-key receipt with an unrelated one-event attempt must fail UNRESOLVED.
-    let mismatched = recognized_targets(
-        &st,
-        &single,
-        &[key("ex-p.2")],
-        AnswerPolicy::Claim,
-        past_from(&full),
-    )
-    .expect_err("wrong issue must not be paired by position");
+    assert_eq!(
+        retry(&shifted, &["ex-p.1", "ex-p.2"]).unwrap(),
+        [uid(4), uid(5)]
+    );
+    let mismatched =
+        retry(&single, &["ex-p.2"]).expect_err("wrong issue must not be paired by position");
     assert_eq!(mismatched.code, Code::Unresolved);
     let unverified =
         recognized_targets(&st, &single, &[key("ex-p.1")], AnswerPolicy::Claim, no_past)
@@ -204,18 +171,8 @@ fn retry_order_comes_from_the_events_that_cover_all_the_issues() {
 #[test]
 fn recognized_targets_preserve_order_and_require_mandatory_update_ops() {
     let full = shifted_journal(&[
-        Event::new(&id(10), "claim")
-            .replica("b")
-            .deps(&[&id(5)])
-            .issue(&id(5))
-            .data(json!({"mode": "online", "generation": 1}))
-            .json(),
-        Event::new(&id(20), "claim")
-            .replica("b")
-            .deps(&[&id(5)])
-            .issue(&id(4))
-            .data(json!({"mode": "online", "generation": 1}))
-            .json(),
+        claim(10, 5, 5).replica("b").json(),
+        claim(20, 5, 4).replica("b").json(),
     ]);
     let st = replay(full.clone()).expect("replay");
     let edits_cover = [
@@ -276,37 +233,13 @@ fn recognized_targets_preserve_order_and_require_mandatory_update_ops() {
 
 #[test]
 fn recognized_targets_recover_partial_claims_from_attempt_time_keys_and_reject_missing_past() {
-    let full = shifted_journal(&[Event::new(&id(12), "claim")
-        .replica("b")
-        .deps(&[&id(5)])
-        .issue(&id(5))
-        .data(json!({"mode": "online", "generation": 1}))
-        .json()]);
+    let full = shifted_journal(&[claim(12, 5, 5).replica("b").json()]);
     let current = replay(full.clone()).expect("replay");
     assert_eq!(current.issue(uid(3)).unwrap().key(), "ex-p.1");
     assert_eq!(current.issue(uid(4)).unwrap().key(), "ex-p.2");
     assert_eq!(current.issue(uid(5)).unwrap().key(), "ex-p.3");
 
-    let shifted_partial = [ev(12, OpName::Claim, 5)];
-    let recovered = recognized_targets(
-        &current,
-        &shifted_partial,
-        &[key("ex-p.1"), key("ex-p.2")],
-        AnswerPolicy::Claim,
-        past_from(&full),
-    )
-    .expect("recovered from attempt-time keys");
-    assert_eq!(recovered, vec![uid(4), uid(5)]);
-
-    let error = recognized_targets(
-        &current,
-        &shifted_partial,
-        &[key("ex-p.1"), key("ex-p.2")],
-        AnswerPolicy::Claim,
-        no_past,
-    )
-    .expect_err("missing causal past must be unresolved");
-    assert_eq!(error.code, Code::Unresolved);
+    check_partial_claim(&current, &full, ["ex-p.1", "ex-p.2"]);
 
     let st = test_state();
     let empty_err = recognized_targets(&st, &[], &[key("ex-p.1")], AnswerPolicy::Release, no_past)
@@ -329,11 +262,7 @@ fn recognized_targets_recover_shortened_keys_after_exact_key_import_without_rena
             .deps(&[&id(4)])
             .data(json!({"key": "ex-y", "fields": {"title": "Newly claimed"}}))
             .json(),
-        Event::new(&id(12), "claim")
-            .deps(&[&id(5)])
-            .issue(&id(5))
-            .data(json!({"mode": "online", "generation": 1}))
-            .json(),
+        claim(12, 5, 5).json(),
         Event::new(&id(13), "create")
             .deps(&[&id(12)])
             .data(json!({"key": "x", "fields": {"title": "Imported exact key"}}))
@@ -344,25 +273,24 @@ fn recognized_targets_recover_shortened_keys_after_exact_key_import_without_rena
     assert!(current.renames().is_empty());
     assert_eq!(current.resolve("x").unwrap().uid(), uid(13));
 
+    check_partial_claim(&current, &full, ["x", "y"]);
+}
+
+fn check_partial_claim(current: &State, full: &Journal, names: [&str; 2]) {
+    let targets = names.map(key);
     let partial = [ev(12, OpName::Claim, 5)];
     let recovered = recognized_targets(
-        &current,
+        current,
         &partial,
-        &[key("x"), key("y")],
+        &targets,
         AnswerPolicy::Claim,
-        past_from(&full),
+        past_from(full),
     )
-    .expect("shortened key recovers original issue from attempt-time state");
-    assert_eq!(recovered, vec![uid(4), uid(5)]);
+    .expect("recover the keys as of the claim");
+    assert_eq!(recovered, [uid(4), uid(5)]);
 
-    let unresolved = recognized_targets(
-        &current,
-        &partial,
-        &[key("x"), key("y")],
-        AnswerPolicy::Claim,
-        no_past,
-    )
-    .expect_err("missing causal past must not fall back to shadowed short key");
+    let unresolved = recognized_targets(current, &partial, &targets, AnswerPolicy::Claim, no_past)
+        .expect_err("missing causal past must not fall back to shadowed short key");
     assert_eq!(unresolved.code, Code::Unresolved);
 }
 
