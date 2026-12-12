@@ -70,15 +70,7 @@ pub(crate) fn conflicts(ctx: &Context<'_>) -> Result<Reply, Failure> {
             fields: found,
         });
     }
-    if lines.is_empty() {
-        lines.push("No conflicts".into());
-    }
-    let count = rows.len() as i64;
-    let result = Fields::new()
-        .with("conflicts", rows)
-        .with("count", count)
-        .into_value();
-    Ok(Reply::new(result, lines).answered_from(st))
+    Ok(Reply::counted_rows("conflicts", rows, lines, "No conflicts").answered_from(st))
 }
 
 fn format_alt(alt: &Alternative) -> String {

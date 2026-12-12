@@ -20,20 +20,6 @@ impl From<LintFinding> for Value {
     }
 }
 
-struct LintResult {
-    findings: Vec<LintFinding>,
-}
-
-impl From<LintResult> for Value {
-    fn from(result: LintResult) -> Value {
-        let count = result.findings.len() as i64;
-        Fields::new()
-            .with("findings", result.findings)
-            .with("count", count)
-            .into_value()
-    }
-}
-
 pub(crate) fn lint(ctx: &Context<'_>) -> Result<Reply, Failure> {
     let (st, candidate_uids) = ctx.select_issues(|st| {
         Ok(st
@@ -65,12 +51,9 @@ pub(crate) fn lint(ctx: &Context<'_>) -> Result<Reply, Failure> {
             problem,
         })
         .collect();
-    let mut lines: Vec<String> = findings
+    let lines: Vec<String> = findings
         .iter()
         .map(|finding| format!("{}: {}", finding.id, finding.problem))
         .collect();
-    if lines.is_empty() {
-        lines.push("Clean".to_owned());
-    }
-    Ok(Reply::new(LintResult { findings }, lines).answered_from(st))
+    Ok(Reply::counted_rows("findings", findings, lines, "Clean").answered_from(st))
 }

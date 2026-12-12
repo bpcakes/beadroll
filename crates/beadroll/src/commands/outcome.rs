@@ -1,4 +1,4 @@
-use beadroll_core::json::{Int, Value};
+use beadroll_core::json::{Fields, Int, Value};
 use beadroll_core::state::State;
 use beadroll_store::Workspace;
 use beadroll_sync::{Spent, unpublished_count};
@@ -68,6 +68,24 @@ impl Reply {
             delivered: None,
             active_workspace: None,
         }
+    }
+
+    pub(super) fn counted_rows(
+        name: &str,
+        rows: Vec<impl Into<Value>>,
+        lines: Vec<impl Into<Line>>,
+        empty: &str,
+    ) -> Reply {
+        let count = rows.len() as i64;
+        let result = Fields::new()
+            .with(name, rows)
+            .with("count", count)
+            .into_value();
+        let mut reply = Self::new(result, lines);
+        if reply.lines.is_empty() {
+            reply.lines.push(Line::from(empty));
+        }
+        reply
     }
 
     pub(crate) fn in_workspace(self, active_workspace: Option<Workspace>) -> Reply {
