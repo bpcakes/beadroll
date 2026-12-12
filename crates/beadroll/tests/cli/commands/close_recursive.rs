@@ -267,9 +267,7 @@ fn a_parent_loop_merged_from_two_machines_ends() {
         &b,
         &["dep", "add", &k, &m, "--type", "parent-child", "--offline"],
     );
-    a.bead(["sync"]);
-    b.bead(["sync"]);
-    a.bead(["sync"]);
+    crate::fixtures::exchange(&a, &b);
     let cycles = a.bead(["dep", "cycles"]).unwrap();
     assert_eq!(cycles["count"].as_i64(), Some(1), "{cycles:?}");
     let closed = a.bead(["close", "--recursive", &k]).unwrap();

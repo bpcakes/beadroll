@@ -420,9 +420,7 @@ fn prime_counts_active_epic_child_dependency_cycles() {
 
     a.bead(["update", &child, "--parent", &epic, "--offline"]);
     b.bead(["dep", "add", &child, &epic, "--offline"]);
-    a.bead(["sync"]);
-    b.bead(["sync"]);
-    a.bead(["sync"]);
+    crate::fixtures::exchange(&a, &b);
 
     let stats = a.bead(["stats"]).unwrap();
     assert_eq!(stats["cycles"].as_i64(), Some(1), "{stats:?}");

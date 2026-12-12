@@ -277,9 +277,7 @@ fn renamed_key_error_names_the_new_key_and_status_conflict_lists_alternatives() 
 
     a.bead(["update", &disputed, "--status", "blocked", "--offline"]);
     b.bead(["close", &disputed, "-r", "done", "--offline"]);
-    a.bead(["sync"]);
-    b.bead(["sync"]);
-    a.bead(["sync"]);
+    crate::fixtures::exchange(&a, &b);
 
     let conflict = a.run(["claim", &disputed, "--json"]);
     assert_eq!(code(&conflict), "STATUS_CONFLICT");
@@ -300,9 +298,7 @@ fn renamed_key_error_names_the_new_key_and_status_conflict_lists_alternatives() 
     let a_child = a.create_with("A child", &["--parent", &parent, "--offline"]);
     let a_grand = a.create_with("A grandchild", &["--parent", &a_child, "--offline"]);
     assert_eq!(a_child, b_child);
-    a.bead(["sync"]);
-    b.bead(["sync"]);
-    a.bead(["sync"]);
+    crate::fixtures::exchange(&a, &b);
     let gone = a.run(["show", &a_grand, "--json"]);
     assert_eq!(code(&gone), "ISSUE_NOT_FOUND");
     let err = error_json(&gone.stderr);

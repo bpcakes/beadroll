@@ -115,9 +115,7 @@ fn list_filters_and_pagination_cover_ownership_conflicts_subtree_and_offset() {
     a.bead(["update", &free, "-t", "bug", "--offline"]).unwrap();
     b.bead(["update", &free, "-t", "feature", "--offline"])
         .unwrap();
-    a.bead(["sync"]).unwrap();
-    b.bead(["sync"]).unwrap();
-    a.bead(["sync"]).unwrap();
+    crate::fixtures::exchange(&a, &b);
 
     let mine_res = a.bead(["list", "--mine", "--actor", "me"]).unwrap();
     assert_eq!(
