@@ -1,32 +1,16 @@
 use beadroll_store::{Endpoint, write_attempt_file};
 use beadroll_sync::{Error, Link, Mode, PublishMode, PushOutcome, Tx, locked, synchronise};
 use beadroll_test_support::{
-    Json, PublishedPair, REMOTE_SETTLES, executable, shell_quoted, wait_until,
+    Json, Machine, PublishedPair, REMOTE_SETTLES, executable, shell_quoted, wait_until,
 };
 
 use crate::support::{
     Gate, Open, actor, alongside, claim, claiming_update, comments, pending_ids, release_command,
-    sandbox, text, workspace,
+    sandbox, workspace,
 };
 
 fn setup() -> PublishedPair {
-    PublishedPair::new(sandbox(), ["fences-a", "fences-b"], "before")
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct ObservedIssue {
-    claimed: bool,
-    title: String,
-    labels: Vec<String>,
-}
-
-fn seen(issue: &Json) -> ObservedIssue {
-    let labels = issue["labels"].as_array().unwrap_or_default();
-    ObservedIssue {
-        claimed: issue.get("claim").is_some(),
-        title: text(&issue["title"]),
-        labels: labels.iter().map(text).collect(),
-    }
+    PublishedPair::for_claim_update(sandbox(), Machine::new)
 }
 
 #[test]
@@ -125,26 +109,10 @@ fn reader_sees_all_or_none_of_accepted_claim_and_bundled_edits() {
     );
     let observed: Vec<Json> = observed.into_iter().flatten().collect();
     assert_eq!(observed.len(), 2, "the reader did not run around the write");
-    let none = ObservedIssue {
-        claimed: false,
-        title: "before".to_owned(),
-        labels: Vec::new(),
-    };
-    let all = ObservedIssue {
-        claimed: true,
-        title: "after".to_owned(),
-        labels: vec!["accepted".to_owned()],
-    };
     for current in &observed {
-        let current = seen(current);
-        assert!(
-            current == none || current == all,
-            "accepted atomic update is visible as a confirmed claim with its bundled edits \
-             missing: {current:?}"
-        );
+        PublishedPair::assert_atomic_update(current);
     }
-    let last = seen(&observed[1]);
-    assert_eq!((last.title, last.labels), (all.title, all.labels));
+    assert_eq!(observed[1]["title"].as_str(), Some("after"));
 }
 
 #[test]
