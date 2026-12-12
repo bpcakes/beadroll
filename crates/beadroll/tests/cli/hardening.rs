@@ -5,7 +5,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use beadroll_test_support::{
-    GIT_IDENTITY, Machine, ProcessGroup, Sandbox, Spawned, git, git_command, path_text,
+    GIT_IDENTITY, Machine, Sandbox, git, git_command, path_text, run_within,
 };
 
 pub(crate) fn scratch_git_config(sandbox: &Sandbox, text: &str) -> BTreeMap<OsString, OsString> {
@@ -27,7 +27,7 @@ fn run_git<S: AsRef<OsStr>>(
     if let Some(dir) = cwd {
         command.current_dir(dir);
     }
-    let run = Spawned::start(command, ProcessGroup::Inherited).communicate(Duration::from_secs(30));
+    let run = run_within(command, Duration::from_secs(30));
     assert!(
         run.status.success(),
         "git {}: {}",

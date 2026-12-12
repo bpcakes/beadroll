@@ -5,7 +5,7 @@ use std::time::Duration;
 use beadroll_core::json::{Format, write};
 pub(crate) use beadroll_test_support::published_issue;
 use beadroll_test_support::{
-    Gate, Invocation, Json, Machine, ProcessGroup, PublishedPair, Sandbox, Spawned, code,
+    Gate, Invocation, Json, Machine, ProcessGroup, PublishedPair, Run, Sandbox, Spawned, code,
     files_ending, json, json_member, parse_json, segments_in,
 };
 
@@ -128,6 +128,25 @@ pub(crate) fn replace_foreign_key(
 
 pub(crate) fn synced_pair() -> PublishedPair {
     PublishedPair::new(crate::sandbox(), ["a", "b"], "x")
+}
+
+#[track_caller]
+pub(crate) fn error_message(run: &Run, expected: &str) -> String {
+    assert_eq!(
+        run.returncode(),
+        1,
+        "stdout={:?} stderr={:?}",
+        run.stdout,
+        run.stderr
+    );
+    let document =
+        parse_json(&run.stderr).unwrap_or_else(|error| panic!("{error}: {}", run.stderr));
+    let error = json_member(&document, "error");
+    assert_eq!(error["code"].as_str(), Some(expected), "{}", run.stderr);
+    error["message"]
+        .as_str()
+        .expect("an error message")
+        .to_owned()
 }
 
 pub(crate) fn commit_tracked_file(machine: &Machine, message: &str) {

@@ -1,17 +1,13 @@
+use crate::fixtures::error_message;
+use beadroll_test_support::{Machine, Run, Sandbox, descendants, ulimit_block};
 use std::path::Path;
-use std::process::{Command, Stdio};
-
-use beadroll_test_support::{
-    Machine, Run, Sandbox, UNPROFILED, descendants, parse_json, ulimit_block,
-};
 
 fn setup(sandbox: &Sandbox) -> (Machine, Vec<String>) {
     let m = Machine::new(sandbox, "atomic").initialized("ex");
     let keys = (0..6)
         .map(|n| {
             let title = format!("issue {n} {}", "x".repeat(100));
-            let created = m.bead(["create", &title]).expect("create prints the issue");
-            created["id"].as_str().expect("the issue's id").to_owned()
+            m.create(&title)
         })
         .collect();
     (m, keys)
@@ -32,44 +28,9 @@ fn leftovers(root: &Path) -> Vec<String> {
     found
 }
 
-fn error(run: &Run) -> (String, String) {
-    let document = parse_json(&run.stderr).ok();
-    let error = document.as_ref().and_then(|d| d.get("error"));
-    let code = error.and_then(|e| e.get("code"));
-    let message = error.and_then(|e| e.get("message"));
-    match (code, message) {
-        (Some(code), Some(message)) => {
-            let text = |value: &beadroll_test_support::Json| {
-                value
-                    .as_str()
-                    .map_or_else(|| format!("{value:?}"), str::to_owned)
-            };
-            (text(code), text(message))
-        }
-        _ if run.crashed() => ("CRASH".to_owned(), run.stderr.clone()),
-        _ => (format!("rc {}", run.returncode()), run.stderr.clone()),
-    }
-}
-
 fn limited(machine: &Machine, dir: &Path, kib: u64, args: &[&str]) -> Run {
     let blocks = kib * 1024 / ulimit_block(dir);
-    let output = Command::new("/bin/sh")
-        .args(["-c", &format!("ulimit -f {blocks} && exec \"$@\""), "sh"])
-        .arg(machine.executable())
-        .args(args)
-        .arg("--json")
-        .current_dir(machine.checkout())
-        .env_clear()
-        .envs(machine.env(None, "codex"))
-        .envs([UNPROFILED])
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    Run {
-        status: output.status,
-        stdout: String::from_utf8(output.stdout).expect("UTF-8 output"),
-        stderr: String::from_utf8(output.stderr).expect("UTF-8 errors"),
-    }
+    super::refusals_of_the_system::limited(machine, &format!("-f {blocks}"), args)
 }
 
 #[test]
@@ -78,8 +39,7 @@ fn export_onto_a_directory_leaves_no_copy_and_names_the_target() {
     let (m, _) = setup(&sandbox);
     std::fs::create_dir(m.checkout().join("out")).unwrap();
     let failed = m.run(["export", "-o", "out", "--json"]);
-    let (code, message) = error(&failed);
-    assert_eq!(code, "IO", "{message}");
+    let message = error_message(&failed, "IO");
     assert_eq!(
         leftovers(m.checkout()),
         Vec::<String>::new(),
@@ -97,8 +57,7 @@ fn export_that_cannot_be_written_whole_leaves_nothing() {
     let sandbox = crate::sandbox();
     let (m, _) = setup(&sandbox);
     let failed = limited(&m, sandbox.root(), 1, &["export", "-o", "big.jsonl"]);
-    let (code, message) = error(&failed);
-    assert_eq!(code, "IO", "{message}");
+    error_message(&failed, "IO");
     assert!(!m.checkout().join("big.jsonl").exists());
     assert_eq!(
         leftovers(m.checkout()),
@@ -123,8 +82,7 @@ fn failed_store_write_leaves_no_temporary_file() {
     let big = big.to_str().expect("a UTF-8 path");
     let args = ["update", &keys[0], "--claim", "--description-file", big];
     let failed = limited(&m, sandbox.root(), 16, &args);
-    let (code, message) = error(&failed);
-    assert_eq!(code, "IO", "{message}");
+    error_message(&failed, "IO");
     assert_eq!(
         leftovers(&m.store()),
         Vec::<String>::new(),

@@ -1,8 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use beadroll_test_support::{
-    Machine, RestoreMode, Run, code, files_ending, parse_json, printed_id,
-};
+use beadroll_test_support::{Machine, RestoreMode, Run, files_ending, parse_json, printed_id};
 
 fn under(m: &Machine, spec: &str, argv: &[&str]) -> Run {
     let argv = [argv, &["--json"]].concat();
@@ -10,10 +8,7 @@ fn under(m: &Machine, spec: &str, argv: &[&str]) -> Run {
 }
 
 fn io_message(run: &Run) -> String {
-    assert_eq!(code(run), "IO", "{}", run.stderr);
-    let document = parse_json(&run.stderr).expect("a structured error");
-    let message = document["error"]["message"].as_str().expect("a message");
-    message.to_owned()
+    crate::fixtures::error_message(run, "IO")
 }
 
 fn names(message: &str, dir: &Path) -> bool {

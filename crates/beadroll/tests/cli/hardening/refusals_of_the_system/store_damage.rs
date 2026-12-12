@@ -1,10 +1,6 @@
-use std::fs::Permissions;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
-use beadroll_test_support::{Machine, failure_code, skipped_as_root};
-
-use super::replica_id;
+use beadroll_test_support::{Machine, RestoreMode, failure_code, skipped_as_root};
 
 type Repair = Box<dyn FnOnce()>;
 
@@ -21,10 +17,9 @@ fn as_dir(path: &Path) -> Repair {
     })
 }
 
-fn chmod(path: &Path, mode: u32, back: u32) -> Repair {
-    std::fs::set_permissions(path, Permissions::from_mode(mode)).unwrap();
-    let path = path.to_owned();
-    Box::new(move || std::fs::set_permissions(&path, Permissions::from_mode(back)).unwrap())
+fn chmod(path: &Path, mode: u32) -> Repair {
+    let restore = RestoreMode::set(path, mode);
+    Box::new(move || drop(restore))
 }
 
 fn pending_file(store: &Path) -> Repair {
@@ -47,21 +42,20 @@ fn store_damage_is_answered_with_a_structured_code() {
     let key = a.create("x");
     a.bead(["sync"]);
     let store = a.store();
-    let replica = replica_id(&a);
-    let replica = replica.as_str().expect("a replica id");
-    let seg = store.join("events").join(replica).join("000001.jsonl");
-    let claims = store.join("events").join(replica).join("claims");
+    let journal = store.join("events").join(a.replica_id());
+    let seg = journal.join("000001.jsonl");
+    let claims = journal.join("claims");
     if let Err(error) = std::fs::create_dir(&claims) {
         assert!(claims.is_dir(), "{error}");
     }
     let damage = |name: &str| -> Repair {
         match name {
             "lock dir" => as_dir(&store.join("lock")),
-            "lock 000" => chmod(&store.join("lock"), 0o000, 0o600),
-            "segment 000" => chmod(&seg, 0o000, 0o600),
+            "lock 000" => chmod(&store.join("lock"), 0o000),
+            "segment 000" => chmod(&seg, 0o000),
             "segment dir" => as_dir(&seg),
             "pending file" => pending_file(&store),
-            "claims 0500" => chmod(&claims, 0o500, 0o700),
+            "claims 0500" => chmod(&claims, 0o500),
             other => panic!("no damage {other:?}"),
         }
     };

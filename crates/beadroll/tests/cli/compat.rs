@@ -119,9 +119,7 @@ mod real_exports {
 
     use std::time::Duration;
 
-    use beadroll_test_support::{
-        Json, ProcessGroup, Run, Spawned, UNDER_TEST, json, json_line, parse_json,
-    };
+    use beadroll_test_support::{Json, UNDER_TEST, json, json_line, parse_json, run_within};
     use rustix::fs::{Access, access};
 
     fn helper() -> PathBuf {
@@ -174,10 +172,6 @@ mod real_exports {
             .collect();
         found.sort();
         found
-    }
-
-    fn run(command: Command, timeout: Duration) -> Run {
-        Spawned::start(command, ProcessGroup::Inherited).communicate(timeout)
     }
 
     fn field<'v>(value: &'v Json, key: &str) -> Result<&'v Json, String> {
@@ -285,7 +279,7 @@ mod real_exports {
         let mut command = Command::new("python3");
         command.arg(&script).arg("--out").arg(&tmp);
         command.env(UNDER_TEST, sandbox.bead());
-        let proc = run(command, Duration::from_secs(180));
+        let proc = run_within(command, Duration::from_secs(180));
         assert_eq!(proc.returncode(), 0, "{}", proc.stderr);
         let summary = proc.stdout.lines().last().unwrap_or_default();
         let (script, bead) = (script.display(), sandbox.bead().display());
