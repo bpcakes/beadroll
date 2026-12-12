@@ -52,11 +52,14 @@ fn entering_and_leaving_a_lock_always_resets_stale_claim_identities() {
     std::fs::create_dir_all(&claims).unwrap();
     std::fs::write(claims.join("1.json"), b"{}\n").unwrap();
 
-    let _ = claim_files(&ws).unwrap();
-    assert_eq!(ws.claims.borrow().listed(), 1);
-
-    let guard = ws.lock().unwrap();
-    assert_empty();
+    let lock_after_listing = || {
+        let _ = claim_files(&ws).unwrap();
+        assert_eq!(ws.claims.borrow().listed(), 1);
+        let guard = ws.lock().unwrap();
+        assert_empty();
+        guard
+    };
+    let guard = lock_after_listing();
 
     let listed = claim_files(&ws).unwrap();
     let _ = claim_keys(&ws, &listed);
@@ -65,10 +68,6 @@ fn entering_and_leaving_a_lock_always_resets_stale_claim_identities() {
     drop(guard);
     assert_empty();
 
-    let _ = claim_files(&ws).unwrap();
-    assert_eq!(ws.claims.borrow().listed(), 1);
-
-    let guard = ws.lock().unwrap();
-    assert_empty();
+    let guard = lock_after_listing();
     drop(guard);
 }

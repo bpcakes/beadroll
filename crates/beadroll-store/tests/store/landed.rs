@@ -10,6 +10,9 @@ use beadroll_test_support::{git, git_command};
 
 use crate::settings_in;
 
+const EARLY_DATE: i64 = 978_307_200;
+const LATE_DATE: i64 = 3_786_912_000;
+
 #[derive(Default)]
 struct History {
     stream: String,
@@ -159,13 +162,12 @@ fn a_name_that_is_not_a_known_commits_is_not_merged() {
 fn commit_dates_do_not_decide_what_is_merged() {
     let dir = tempfile::tempdir().unwrap();
     let mut history = History::default();
-    let (ahead, behind) = (3_786_912_000, 978_307_200);
-    let root = history.commit("main", &[], behind);
-    let was_tip = history.commit("main", &[root], ahead);
-    let on_side = history.commit("side", &[was_tip], ahead + 1);
-    let later = history.chain("main", was_tip, 8, behind + 100);
-    let merge = history.commit("main", &[later, on_side], behind + 200);
-    history.chain("main", merge, 8, behind + 300);
+    let root = history.commit("main", &[], EARLY_DATE);
+    let was_tip = history.commit("main", &[root], LATE_DATE);
+    let on_side = history.commit("side", &[was_tip], LATE_DATE + 1);
+    let later = history.chain("main", was_tip, 8, EARLY_DATE + 100);
+    let merge = history.commit("main", &[later, on_side], EARLY_DATE + 200);
+    history.chain("main", merge, 8, EARLY_DATE + 300);
     let (settings, names) = history.import(dir.path());
     assert_eq!(
         merged(&settings, &names, &[was_tip, on_side]),
@@ -233,11 +235,10 @@ fn recent_merges_on_a_long_history_are_all_named() {
 fn a_merged_commit_dated_ahead_is_merged_whatever_the_walk_lists() {
     let dir = tempfile::tempdir().unwrap();
     let mut history = History::default();
-    let (ahead, behind) = (3_786_912_000, 978_307_200);
-    let root = history.commit("main", &[], behind);
-    let side = history.commit("side", &[root], ahead);
-    let merge = history.commit("main", &[root, side], behind + 10);
-    history.chain("main", merge, 20, behind + 20);
+    let root = history.commit("main", &[], EARLY_DATE);
+    let side = history.commit("side", &[root], LATE_DATE);
+    let merge = history.commit("main", &[root, side], EARLY_DATE + 10);
+    history.chain("main", merge, 20, EARLY_DATE + 20);
     let (settings, names) = history.import(dir.path());
     let repo = dir.path().join("repo");
     let base = [

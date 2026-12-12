@@ -36,6 +36,13 @@ fn placing(marks: BTreeMap<String, Mark>) -> BTreeMap<String, (Mark, Vec<EventId
         .collect()
 }
 
+fn saved_cursor(settings: &Settings, initial: BTreeMap<String, Mark>) -> RecapCursor {
+    RecapCursor::default()
+        .save(settings, placing(initial), Some(100))
+        .unwrap();
+    RecapCursor::read(settings).unwrap()
+}
+
 #[test]
 fn a_save_keeps_what_a_recap_that_saved_meanwhile_did() {
     let home = tempfile::tempdir().unwrap();
@@ -47,10 +54,7 @@ fn a_save_keeps_what_a_recap_that_saved_meanwhile_did() {
         ("both-owed", Mark::Owed(100)),
         ("untouched", shown(&[1])),
     ]);
-    RecapCursor::default()
-        .save(&settings, placing(start), Some(100))
-        .unwrap();
-    let read = RecapCursor::read(&settings).unwrap();
+    let read = saved_cursor(&settings, start);
     let second = marks(&[
         ("both-shown", shown(&[2])),
         ("owed-then-shown", shown(&[5])),
@@ -85,14 +89,7 @@ fn a_save_keeps_what_a_recap_that_saved_meanwhile_did() {
 fn a_frontier_that_is_not_the_one_read_replaces_it_when_nobody_raced() {
     let home = tempfile::tempdir().unwrap();
     let settings = Settings::at_home(home.path(), None);
-    RecapCursor::default()
-        .save(
-            &settings,
-            placing(marks(&[("store", shown(&[5, 6]))])),
-            Some(100),
-        )
-        .unwrap();
-    let read = RecapCursor::read(&settings).unwrap();
+    let read = saved_cursor(&settings, marks(&[("store", shown(&[5, 6]))]));
     read.save(
         &settings,
         placing(marks(&[("store", shown(&[2]))])),
@@ -107,14 +104,7 @@ fn a_frontier_that_is_not_the_one_read_replaces_it_when_nobody_raced() {
 fn a_save_of_owed_windows_alone_keeps_the_time_of_the_last_recap_that_marked_anything() {
     let home = tempfile::tempdir().unwrap();
     let settings = Settings::at_home(home.path(), None);
-    RecapCursor::default()
-        .save(
-            &settings,
-            placing(marks(&[("shown", shown(&[1]))])),
-            Some(100),
-        )
-        .unwrap();
-    let read = RecapCursor::read(&settings).unwrap();
+    let read = saved_cursor(&settings, marks(&[("shown", shown(&[1]))]));
     read.save(&settings, placing(marks(&[("new", Mark::Owed(100))])), None)
         .unwrap();
     let saved = RecapCursor::read(&settings).unwrap();
@@ -128,10 +118,7 @@ fn a_save_of_no_marks_moves_only_the_time() {
     let home = tempfile::tempdir().unwrap();
     let settings = Settings::at_home(home.path(), None);
     let kept = marks(&[("owed", Mark::Owed(50)), ("shown", shown(&[1]))]);
-    RecapCursor::default()
-        .save(&settings, placing(kept.clone()), Some(100))
-        .unwrap();
-    let read = RecapCursor::read(&settings).unwrap();
+    let read = saved_cursor(&settings, kept.clone());
     read.save(&settings, BTreeMap::new(), Some(200)).unwrap();
     let saved = RecapCursor::read(&settings).unwrap();
     assert_eq!((saved.marks, saved.at), (kept, Some(200)));
