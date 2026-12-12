@@ -1,11 +1,11 @@
-use std::fmt::Write as _;
 use std::path::PathBuf;
 
-use beadroll_core::json::{Format, Object, Value, write};
+use beadroll_core::json::{Object, Value};
 
 use beadroll_test_support::values::Draws;
 
-use super::history::{ROTATE_BYTES, prose_from};
+use super::history::{ROTATE_BYTES, compact_line, prose_from};
+use super::memory::peak_bytes;
 use super::world::{World, bead, profile};
 use crate::workspace::{Failure, json_string};
 
@@ -13,14 +13,23 @@ const WORDS: [&str; 16] = [
     "the", "import", "keeps", "every", "record", "and", "its", "comments", "so", "that", "each",
     "machine", "agrees", "on", "what", "issues",
 ];
-fn export(records: usize) -> String {
-    let mut draws = Draws::new(0x1A9);
+
+pub(super) fn export_records(records: usize, mut fill: impl FnMut(usize, &mut Object)) -> String {
     let mut out = String::new();
-    let at = |n: usize| format!("2026-09-{:02}T{:02}:{:02}:00Z", 1 + n % 28, n % 24, n % 60);
     for n in 0..records {
         let mut record = Object::new();
         record.insert("id".into(), Value::from(format!("ex-{n}")));
         record.insert("title".into(), Value::from(format!("issue {n}")));
+        fill(n, &mut record);
+        out.push_str(&compact_line(&Value::from(record)));
+    }
+    out
+}
+
+fn export(records: usize) -> String {
+    let mut draws = Draws::new(0x1A9);
+    let at = |n: usize| format!("2026-09-{:02}T{:02}:{:02}:00Z", 1 + n % 28, n % 24, n % 60);
+    export_records(records, |n, record| {
         record.insert(
             "description".into(),
             Value::from(prose_from(&mut draws, 1200, &WORDS)),
@@ -80,10 +89,7 @@ fn export(records: usize) -> String {
         if !comments.is_empty() {
             record.insert("comments".into(), Value::Array(comments));
         }
-        let line = write(&Value::from(record), Format::COMPACT).unwrap_or_default();
-        let _ = writeln!(out, "{line}");
-    }
-    out
+    })
 }
 
 fn counted() -> Option<PathBuf> {
@@ -91,10 +97,6 @@ fn counted() -> Option<PathBuf> {
         return None;
     }
     std::env::current_exe().ok()
-}
-
-fn peak_bytes(peak: Option<u64>) -> String {
-    peak.map_or_else(|| "null".to_owned(), |peak| peak.to_string())
 }
 
 pub(crate) fn measure(records: usize, label: Option<&str>) -> Result<String, Failure> {

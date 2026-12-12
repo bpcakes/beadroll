@@ -3,15 +3,11 @@ use std::ffi::OsStr;
 use beadroll_core::replay::replay;
 
 use super::history::{Shape, history};
-use super::memory;
+use super::memory::{self, peak_bytes};
 use super::world::profile;
 use crate::workspace::{Failure, json_string};
 
 const RUNS: usize = 7;
-
-fn bytes(peak: Option<u64>) -> String {
-    peak.map_or_else(|| "null".to_owned(), |peak| peak.to_string())
-}
 
 pub(crate) fn measure(count: usize, shape: Shape, label: Option<&str>) -> Result<String, Failure> {
     let dir = super::scratch(&format!("replay-{}-{count}", shape.name()))?;
@@ -28,8 +24,7 @@ pub(crate) fn measure(count: usize, shape: Shape, label: Option<&str>) -> Result
     let issues = state.issues().count();
     drop(state);
     drop(parsed);
-    let exe = std::env::current_exe()
-        .map_err(|error| Failure::Failed(format!("cannot find xtask's own executable: {error}")))?;
+    let exe = crate::workspace::executable()?;
     let load = [OsStr::new("timing"), OsStr::new("--load"), dir.as_os_str()];
     let peak = memory::peaks(&exe, &load)?;
     let no_replay = [load[0], load[1], load[2], OsStr::new("--no-replay")];
@@ -47,9 +42,9 @@ pub(crate) fn measure(count: usize, shape: Shape, label: Option<&str>) -> Result
         json_string(&label),
         json_string(shape.name()),
         json_string(profile()),
-        bytes(peak.resident),
-        bytes(journal_peak.resident),
-        bytes(peak.heap),
-        bytes(journal_peak.heap),
+        peak_bytes(peak.resident),
+        peak_bytes(journal_peak.resident),
+        peak_bytes(peak.heap),
+        peak_bytes(journal_peak.heap),
     ))
 }

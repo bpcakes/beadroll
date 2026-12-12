@@ -1,11 +1,10 @@
-use beadroll_core::journal::{Journal, JournalOrder};
 use beadroll_core::json::{Object, Value};
-use beadroll_core::replay::replay;
 use beadroll_core::state::{Edge, Issue, State, Target};
 
-use super::ready::{MACHINE, RUNS, create, event, fastest, key};
-use super::world::profile;
-use crate::workspace::{Failure, json_string};
+use beadroll_test_support::readiness::key;
+
+use super::graph::{self, Question, fastest};
+use crate::workspace::Failure;
 
 fn linked(n: usize) -> Vec<(String, &'static str)> {
     let mut linked = Vec::new();
@@ -19,20 +18,7 @@ fn linked(n: usize) -> Vec<(String, &'static str)> {
 }
 
 fn state(issues: usize) -> Result<State, Failure> {
-    let mut data = Object::new();
-    data.insert("prefix".into(), Value::from("ex"));
-    let mut journal = Journal::new();
-    journal.add(event(1, "init", data), MACHINE, "", JournalOrder::Sequenced);
-    for n in 1..=issues {
-        let create = create(n, &linked(n));
-        journal.add(
-            event(n as u64 + 1, "create", create),
-            MACHINE,
-            "",
-            JournalOrder::Sequenced,
-        );
-    }
-    replay(journal).map_err(|_| Failure::Failed("the probe needs a key".into()))
+    graph::linked_state(issues, linked)
 }
 
 fn listed(detail: &Object) -> usize {
@@ -52,8 +38,6 @@ fn scanned(state: &State, issue: &Issue) -> usize {
     }
     found
 }
-
-type Question<'s> = (&'static str, Box<dyn Fn() -> usize + 's>);
 
 fn questions(state: &State) -> Result<[Question<'_>; 7], Failure> {
     let one = (state.issues().nth(state.issues().count() / 4))
@@ -124,11 +108,7 @@ pub(crate) fn measure(issues: usize, label: Option<&str>) -> Result<String, Fail
         || format!("details of {issues} issues and their dependents, seven ways"),
         str::to_owned,
     );
-    Ok(format!(
-        "{{\"label\": {}, \"issues\": {issues}, \"profile\": {}, \"runs\": {RUNS}, {figures}",
-        json_string(&label),
-        json_string(profile()),
-    ))
+    Ok(graph::report(&label, "issues", issues, &figures))
 }
 
 #[cfg(test)]

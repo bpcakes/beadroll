@@ -1,11 +1,12 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::time::Instant;
 
-use super::history::{Files, segments};
+use super::history::Files;
 use super::memory::{self, Peaks};
-use crate::workspace::{self, Failure};
+use crate::workspace::Failure;
+pub(super) use crate::workspace::bead;
 
 pub(super) const RUNS: usize = 5;
 
@@ -19,44 +20,12 @@ pub(super) fn profile() -> &'static str {
 
 const WORKSPACE: &str = "timing";
 
-pub(super) fn bead() -> Result<PathBuf, Failure> {
-    workspace::bead()
-}
-
-pub(super) struct Layout {
-    pub(super) segments: usize,
-    pub(super) attempts: usize,
-    pub(super) bytes: usize,
-}
-
-pub(super) fn write_store(store: &Path, files: &[Files], rotate: usize) -> Result<Layout, Failure> {
-    let mut layout = Layout {
-        segments: 0,
-        attempts: 0,
-        bytes: 0,
-    };
-    for machine in files {
-        let folder = store.join("events").join(&machine.replica);
-        let claims = folder.join("claims");
-        std::fs::create_dir_all(&claims)
-            .map_err(|error| Failure::io("cannot create", &claims, &error))?;
-        let segments = segments(&machine.segment, rotate);
-        for (n, data) in segments.iter().enumerate() {
-            let path = folder.join(format!("{:06}.jsonl", n + 1));
-            std::fs::write(&path, data)
-                .map_err(|error| Failure::io("cannot write", &path, &error))?;
-            layout.bytes += data.len();
-        }
-        layout.segments += segments.len();
-        for (name, data) in &machine.attempts {
-            let path = claims.join(name);
-            std::fs::write(&path, data)
-                .map_err(|error| Failure::io("cannot write", &path, &error))?;
-            layout.bytes += data.len();
-        }
-        layout.attempts += machine.attempts.len();
-    }
-    Ok(layout)
+pub(super) fn write_store(
+    store: &Path,
+    files: &[Files],
+    rotate: usize,
+) -> Result<memory::Layout, Failure> {
+    memory::write_journal(&store.join("events"), files, rotate)
 }
 
 pub(super) struct World {
@@ -67,16 +36,25 @@ pub(super) struct World {
 }
 
 impl World {
-    pub(super) fn new(dir: &Path, bead: PathBuf, rotate: usize) -> Result<World, Failure> {
-        let origin = dir.join("origin.git");
-        let checkout = dir.join("work");
+    fn prepare(dir: &Path, bead: PathBuf, rotate: usize) -> Result<Self, Failure> {
         let home = dir.join("home");
         std::fs::create_dir_all(&home)
             .map_err(|error| Failure::io("cannot create", &home, &error))?;
+        Ok(Self {
+            bead,
+            checkout: dir.join("work"),
+            home,
+            rotate,
+        })
+    }
+
+    pub(super) fn new(dir: &Path, bead: PathBuf, rotate: usize) -> Result<World, Failure> {
+        let world = Self::prepare(dir, bead, rotate)?;
+        let origin = dir.join("origin.git");
         git(dir, &["init", "--quiet", "--bare", "origin.git"])?;
         git(dir, &["init", "--quiet", "work"])?;
         let origin = origin.to_string_lossy().into_owned();
-        git(&checkout, &["remote", "add", "origin", &origin])?;
+        git(&world.checkout, &["remote", "add", "origin", &origin])?;
         let identity = [
             "-c",
             "user.name=timing",
@@ -84,13 +62,8 @@ impl World {
             "user.email=timing@example.invalid",
         ];
         let commit = ["commit", "--quiet", "--allow-empty", "-m", "timing"];
-        git(&checkout, &[&identity[..], &commit[..]].concat())?;
-        Ok(World {
-            bead,
-            checkout,
-            home,
-            rotate,
-        })
+        git(&world.checkout, &[&identity[..], &commit[..]].concat())?;
+        Ok(world)
     }
 
     pub(super) fn store(&self) -> PathBuf {
@@ -108,32 +81,31 @@ impl World {
         self.output(args, None).map(drop)
     }
 
-    pub(super) fn output(
-        &self,
-        args: &[&str],
-        failpoints: Option<&str>,
-    ) -> Result<String, Failure> {
-        let mut command = isolated(&self.bead);
+    fn configure_bead(&self, command: &mut Command, args: &[&str]) {
+        isolate(command);
         command
             .args(args)
             .current_dir(&self.checkout)
             .env("BEAD_HOME", &self.home)
             .env("BEAD_WORKSPACE", WORKSPACE)
-            .env("BEAD_ROTATE_BYTES", self.rotate.to_string())
-            .stdin(Stdio::null());
+            .env("BEAD_ROTATE_BYTES", self.rotate.to_string());
+    }
+
+    pub(super) fn output(
+        &self,
+        args: &[&str],
+        failpoints: Option<&str>,
+    ) -> Result<String, Failure> {
+        let mut command = Command::new(&self.bead);
+        self.configure_bead(&mut command, args);
         if let Some(failpoints) = failpoints {
             command.env("BEAD_FAILPOINTS", failpoints);
         }
         let output = command
+            .stdin(Stdio::null())
             .output()
             .map_err(|error| Failure::Failed(format!("cannot run bead: {error}")))?;
-        if !output.status.success() {
-            return Err(Failure::Failed(format!(
-                "bead {} failed: {}",
-                args.join(" "),
-                String::from_utf8_lossy(&output.stderr).trim()
-            )));
-        }
+        check_output("bead", args, &output)?;
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
@@ -142,55 +114,21 @@ impl World {
         args: &[&str],
         counted: Option<&Path>,
     ) -> Result<(f64, Peaks), Failure> {
-        let flag = if cfg!(target_os = "macos") {
-            "-l"
-        } else {
-            "-v"
-        };
         let program = counted.unwrap_or(&self.bead);
-        let run = |timed: bool| {
-            let mut command = isolated(if timed {
-                Path::new("/usr/bin/time")
-            } else {
-                program
-            });
-            if timed {
-                command.arg(flag).arg(program);
-            }
+        let timed = memory::timed(program, |command| {
             if counted.is_some() {
                 command.arg("bead");
             }
-            command
-                .args(args)
-                .current_dir(&self.checkout)
-                .env("BEAD_HOME", &self.home)
-                .env("BEAD_WORKSPACE", WORKSPACE)
-                .env("BEAD_ROTATE_BYTES", self.rotate.to_string())
-                .stdin(Stdio::null())
-                .output()
-        };
-        let clock = Instant::now();
-        let (output, timed) = match run(true) {
-            Ok(output) => (output, true),
-            Err(_) => (
-                run(false).map_err(|error| Failure::Failed(format!("cannot run bead: {error}")))?,
-                false,
-            ),
-        };
-        let seconds = clock.elapsed().as_secs_f64();
-        if !output.status.success() {
-            return Err(Failure::Failed(format!(
-                "bead {} failed: {}",
-                args.join(" "),
-                String::from_utf8_lossy(&output.stderr).trim()
-            )));
-        }
-        let report = String::from_utf8_lossy(&output.stderr);
+            self.configure_bead(command, args);
+        })
+        .map_err(|error| Failure::Failed(format!("cannot run bead: {error}")))?;
+        check_output("bead", args, &timed.output)?;
         let peaks = Peaks {
-            resident: timed.then(|| memory::peak_of(&report)).flatten(),
-            heap: counted.and_then(|_| memory::heap_of(&report)),
+            resident: timed.resident,
+            heap: counted
+                .and_then(|_| memory::heap_of(&String::from_utf8_lossy(&timed.output.stderr))),
         };
-        Ok((seconds, peaks))
+        Ok((timed.seconds, peaks))
     }
 
     pub(super) fn write(&self, text: &str) -> Result<(), Failure> {
@@ -218,42 +156,38 @@ impl World {
 
     pub(super) fn another(&self, dir: &Path) -> Result<World, Failure> {
         let origin = self.checkout.with_file_name("origin.git");
-        let checkout = dir.join("work");
-        let home = dir.join("home");
-        std::fs::create_dir_all(&home)
-            .map_err(|error| Failure::io("cannot create", &home, &error))?;
+        let world = Self::prepare(dir, self.bead.clone(), self.rotate)?;
         let origin = origin.to_string_lossy().into_owned();
         git(dir, &["clone", "--quiet", &origin, "work"])?;
-        Ok(World {
-            bead: self.bead.clone(),
-            checkout,
-            home,
-            rotate: self.rotate,
-        })
+        Ok(world)
     }
 }
 
-fn isolated(program: impl AsRef<OsStr>) -> Command {
-    let mut command = Command::new(program);
+fn isolate(command: &mut Command) {
     for (key, _) in std::env::vars_os() {
         let name = key.to_string_lossy();
         if name.starts_with("BEAD_") || name.starts_with("GIT_") {
             command.env_remove(&key);
         }
     }
-    command
 }
 
 pub(super) fn git(dir: &Path, args: &[&str]) -> Result<(), Failure> {
-    let output = isolated("git")
+    let mut command = Command::new("git");
+    isolate(&mut command);
+    let output = command
         .args(args.iter().map(OsStr::new))
         .current_dir(dir)
         .stdin(Stdio::null())
         .output()
         .map_err(|error| Failure::Failed(format!("cannot run git: {error}")))?;
+    check_output("git", args, &output)
+}
+
+fn check_output(tool: &str, args: &[&str], output: &Output) -> Result<(), Failure> {
     if !output.status.success() {
         return Err(Failure::Failed(format!(
-            "git {} failed: {}",
+            "{tool} {} failed: {}",
             args.join(" "),
             String::from_utf8_lossy(&output.stderr).trim()
         )));
@@ -269,7 +203,8 @@ mod tests {
 
     #[test]
     fn the_scratch_gits_and_beads_inherit_no_repository_or_store() {
-        let command = isolated("git");
+        let mut command = Command::new("git");
+        isolate(&mut command);
         let removed: Vec<String> = command
             .get_envs()
             .filter(|(_, value)| value.is_none())
@@ -280,6 +215,32 @@ mod tests {
             let ours = name.starts_with("BEAD_") || name.starts_with("GIT_");
             assert_eq!(removed.contains(&name), ours, "{name}");
         }
+    }
+
+    #[test]
+    fn only_a_counted_command_reads_the_heap_report_from_standard_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let tool = PathBuf::from(crate::workspace::fake_tool(
+            dir.path(),
+            "measure",
+            r#"
+[ "$#" -gt 0 ] || exit 0
+[ "$BEAD_WORKSPACE" = timing ] && [ "$BEAD_ROTATE_BYTES" = 4096 ] || exit 2
+[ -d "$BEAD_HOME" ] && [ -d .git ] || exit 3
+case "$*" in
+    "bead counted" | "plain") ;;
+    *) exit 4 ;;
+esac
+echo 'heap peak: 100'
+echo 'heap peak: 200' >&2
+"#,
+        ));
+        let world = World::new(&dir.path().join("trial"), tool.clone(), 4096).unwrap();
+        assert_eq!(world.output(&["plain"], None).unwrap(), "heap peak: 100\n");
+        assert_eq!(world.peaks(&["plain"], None).unwrap().1.heap, None);
+        let (_, counted) = world.peaks(&["counted"], Some(&tool)).unwrap();
+        assert_eq!(counted.heap, Some(200));
+        assert!(world.peaks(&["other"], Some(&tool)).is_err());
     }
 
     #[test]

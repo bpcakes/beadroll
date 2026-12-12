@@ -1,6 +1,7 @@
 use std::ffi::OsString;
 use std::path::Path;
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Command, ExitCode, Output, Stdio};
+use std::time::Instant;
 
 use beadroll_core::journal::Journal;
 use beadroll_core::replay::replay;
@@ -15,25 +16,45 @@ pub(crate) enum LoadMode {
     Replay,
 }
 
-pub(crate) fn write_files(dir: &Path, files: &[Files]) -> Result<(), Failure> {
+#[derive(Default)]
+pub(super) struct Layout {
+    pub(super) segments: usize,
+    pub(super) attempts: usize,
+    pub(super) bytes: usize,
+}
+
+pub(super) fn write_journal(
+    events: &Path,
+    files: &[Files],
+    rotate: usize,
+) -> Result<Layout, Failure> {
+    let mut layout = Layout::default();
+    let write = |path: &Path, data: &[u8]| {
+        std::fs::write(path, data).map_err(|error| Failure::io("cannot write", path, &error))?;
+        Ok::<usize, Failure>(data.len())
+    };
     for machine in files {
-        let claims = dir.join(&machine.replica).join("claims");
+        let folder = events.join(&machine.replica);
+        let claims = folder.join("claims");
         std::fs::create_dir_all(&claims)
             .map_err(|error| Failure::io("cannot create", &claims, &error))?;
-        for (n, data) in segments(&machine.segment, ROTATE_BYTES).iter().enumerate() {
-            let segment = dir
-                .join(&machine.replica)
-                .join(format!("{:06}.jsonl", n + 1));
-            std::fs::write(&segment, data)
-                .map_err(|error| Failure::io("cannot write", &segment, &error))?;
+        let segments = segments(&machine.segment, rotate);
+        for (n, data) in segments.iter().enumerate() {
+            let path = folder.join(format!("{:06}.jsonl", n + 1));
+            layout.bytes += write(&path, data)?;
         }
+        layout.segments += segments.len();
         for (name, data) in &machine.attempts {
             let path = claims.join(name);
-            std::fs::write(&path, data)
-                .map_err(|error| Failure::io("cannot write", &path, &error))?;
+            layout.bytes += write(&path, data)?;
         }
+        layout.attempts += machine.attempts.len();
     }
-    Ok(())
+    Ok(layout)
+}
+
+pub(crate) fn write_files(dir: &Path, files: &[Files]) -> Result<(), Failure> {
+    write_journal(dir, files, ROTATE_BYTES).map(drop)
 }
 
 pub(crate) fn load(dir: &Path) -> Result<Journal, Failure> {
@@ -113,42 +134,58 @@ pub(crate) struct Peaks {
     pub(crate) heap: Option<u64>,
 }
 
-pub(crate) fn peaks(program: &Path, args: &[&std::ffi::OsStr]) -> Result<Peaks, Failure> {
+pub(super) struct Timed {
+    pub(super) output: Output,
+    pub(super) seconds: f64,
+    pub(super) resident: Option<u64>,
+}
+
+pub(super) fn timed(program: &Path, configure: impl Fn(&mut Command)) -> std::io::Result<Timed> {
     let flag = if cfg!(target_os = "macos") {
         "-l"
     } else {
         "-v"
     };
-    let timed = Command::new("/usr/bin/time")
-        .arg(flag)
-        .arg(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .output();
-    let (output, timed) = match timed {
-        Ok(output) => (output, true),
-        Err(_) => {
-            let output = Command::new(program)
-                .args(args)
-                .stdin(Stdio::null())
-                .output()
-                .map_err(|error| Failure::io("cannot run", program, &error))?;
-            (output, false)
-        }
+    let run = |command: &mut Command| {
+        configure(command);
+        command.stdin(Stdio::null()).output()
     };
-    if !output.status.success() {
+    let clock = Instant::now();
+    let (output, measured) = match run(Command::new("/usr/bin/time").arg(flag).arg(program)) {
+        Ok(output) => (output, true),
+        Err(_) => (run(&mut Command::new(program))?, false),
+    };
+    let seconds = clock.elapsed().as_secs_f64();
+    let resident = measured
+        .then(|| peak_of(&String::from_utf8_lossy(&output.stderr)))
+        .flatten();
+    Ok(Timed {
+        output,
+        seconds,
+        resident,
+    })
+}
+
+pub(crate) fn peaks(program: &Path, args: &[&std::ffi::OsStr]) -> Result<Peaks, Failure> {
+    let timed = timed(program, |command| {
+        command.args(args);
+    })
+    .map_err(|error| Failure::io("cannot run", program, &error))?;
+    if !timed.output.status.success() {
         return Err(Failure::Failed(format!(
             "{} failed: {}",
             program.display(),
-            String::from_utf8_lossy(&output.stderr).trim()
+            String::from_utf8_lossy(&timed.output.stderr).trim()
         )));
     }
     Ok(Peaks {
-        resident: timed
-            .then(|| peak_of(&String::from_utf8_lossy(&output.stderr)))
-            .flatten(),
-        heap: heap_of(&String::from_utf8_lossy(&output.stdout)),
+        resident: timed.resident,
+        heap: heap_of(&String::from_utf8_lossy(&timed.output.stdout)),
     })
+}
+
+pub(super) fn peak_bytes(peak: Option<u64>) -> String {
+    peak.map_or_else(|| "null".to_owned(), |peak| peak.to_string())
 }
 
 pub(super) fn heap_of(said: &str) -> Option<u64> {

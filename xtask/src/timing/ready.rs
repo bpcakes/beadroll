@@ -1,74 +1,13 @@
-use beadroll_core::journal::{Journal, JournalOrder};
-use beadroll_core::json::{Object, Value};
 use beadroll_core::query::ReadyScope;
-use beadroll_core::replay::replay;
 use beadroll_core::state::State;
-
-use beadroll_test_support::json;
 use beadroll_test_support::readiness::Shape;
-pub(super) use beadroll_test_support::readiness::key;
 
-use super::history::id;
-use super::world::profile;
-use crate::workspace::{Failure, json_string};
-
-pub(super) const RUNS: usize = 3;
-
-pub(super) const MACHINE: &str = "a";
-
-pub(super) fn event(n: u64, op: &str, data: Object) -> Value {
-    event_on(n, op, &id(n), data)
-}
-
-pub(super) fn event_on(n: u64, op: &str, issue: &str, data: Object) -> Value {
-    let after = n.checked_sub(1).filter(|earlier| *earlier > 0);
-    let deps = after.map(id).into_iter().collect();
-    super::history::event(id(n), MACHINE, deps, op, issue, Value::from(data))
-}
-
-pub(super) fn create(n: usize, linked: &[(String, &str)]) -> Object {
-    imported(n, linked.iter().map(|(key, kind)| (key.as_str(), *kind)))
-}
-
-pub(super) fn imported<'a>(n: usize, links: impl Iterator<Item = (&'a str, &'a str)>) -> Object {
-    let mut fields = Object::new();
-    fields.insert("title".into(), Value::from(format!("issue {n}")));
-    let mut data = Object::new();
-    data.insert("key".into(), Value::from(key(n)));
-    data.insert("fields".into(), Value::from(fields));
-    data.insert("imported".into(), Value::from(true));
-    let deps: Vec<_> = links
-        .map(|(key, kind)| json!({"depends_on_id": key, "type": kind}))
-        .collect();
-    if !deps.is_empty() {
-        data.insert("dangling".into(), Value::Array(deps));
-    }
-    data
-}
+use super::graph::{self, Question, fastest};
+use crate::workspace::Failure;
 
 fn state(shape: Shape, issues: usize) -> Result<State, Failure> {
-    let mut data = Object::new();
-    data.insert("prefix".into(), Value::from("ex"));
-    let mut journal = Journal::new();
-    journal.add(event(1, "init", data), MACHINE, "", JournalOrder::Sequenced);
-    for n in 1..=issues {
-        let create = create(n, &shape.linked(n));
-        journal.add(
-            event(n as u64 + 1, "create", create),
-            MACHINE,
-            "",
-            JournalOrder::Sequenced,
-        );
-    }
-    replay(journal).map_err(|_| Failure::Failed("the probe needs a key".into()))
+    graph::linked_state(issues, |n| shape.linked(n))
 }
-
-pub(super) fn fastest(ask: impl Fn() -> usize) -> (f64, usize) {
-    let Ok(timed) = super::fastest_of(RUNS, || (), |()| Ok::<_, std::convert::Infallible>(ask()));
-    timed
-}
-
-type Question<'s> = (&'static str, Box<dyn Fn() -> usize + 's>);
 
 fn questions(state: &State) -> [Question<'_>; 5] {
     [
@@ -125,17 +64,13 @@ pub(crate) fn measure(issues: usize, label: Option<&str>) -> Result<String, Fail
         || format!("readiness of {issues} issues judged five ways"),
         str::to_owned,
     );
-    Ok(format!(
-        "{{\"label\": {}, \"issues\": {issues}, \"profile\": {}, \"runs\": {RUNS}, {figures}",
-        json_string(&label),
-        json_string(profile()),
-    ))
+    Ok(graph::report(&label, "issues", issues, &figures))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use beadroll_test_support::readiness::{GATED_ROWS, GATES, WIDTH};
+    use beadroll_test_support::readiness::{GATED_ROWS, GATES, WIDTH, key};
 
     fn answers(shape: Shape, issues: usize) -> Vec<usize> {
         let state = state(shape, issues).unwrap();
