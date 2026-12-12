@@ -1,3 +1,5 @@
+use beadroll_test_support::temporary_names;
+
 use super::*;
 
 use crate::projection::{SLACK, outline, state, texts_path};
@@ -23,6 +25,19 @@ fn written(ws: &Workspace) {
         comment(6, &[5], 2, "noted"),
     ];
     append_events(ws, writer_id(HERE), &events).unwrap();
+}
+
+fn add_comment(ws: &Workspace) {
+    append_events(ws, writer_id(HERE), &[comment(7, &[6], 3, "another")]).unwrap();
+    assert!(replays(ws));
+}
+
+fn texts_before_comment(ws: &Workspace) -> Vec<u8> {
+    written(ws);
+    assert!(replays(ws));
+    let before = std::fs::read(texts_path(ws)).unwrap();
+    add_comment(ws);
+    before
 }
 
 fn listed(state: &State) -> Vec<String> {
@@ -60,11 +75,7 @@ fn texts_are_read_in_only_where_a_command_needs_them() {
 fn a_write_adds_its_texts_to_the_file() {
     let home = tempfile::tempdir().unwrap();
     let ws = store(home.path(), Some("this build"));
-    written(&ws);
-    assert!(replays(&ws));
-    let before = std::fs::read(texts_path(&ws)).unwrap();
-    append_events(&ws, writer_id(HERE), &[comment(7, &[6], 3, "another")]).unwrap();
-    assert!(replays(&ws));
+    let before = texts_before_comment(&ws);
     let after = std::fs::read(texts_path(&ws)).unwrap();
     assert!(after.len() > before.len());
     assert_eq!(
@@ -129,11 +140,7 @@ fn a_text_file_mostly_no_longer_read_is_started_again() {
 fn texts_lost_behind_a_projection_are_never_read_as_its_own() {
     let home = tempfile::tempdir().unwrap();
     let ws = store(home.path(), Some("this build"));
-    written(&ws);
-    assert!(replays(&ws));
-    let before = std::fs::read(texts_path(&ws)).unwrap();
-    append_events(&ws, writer_id(HERE), &[comment(7, &[6], 3, "another")]).unwrap();
-    assert!(replays(&ws));
+    let before = texts_before_comment(&ws);
     std::fs::write(texts_path(&ws), &before).unwrap();
     let mut short = outline(&ws).unwrap();
     assert!(
@@ -170,8 +177,7 @@ fn whatever_a_crash_leaves_of_the_two_files_answers_as_replay() {
     written(&ws);
     assert!(replays(&ws));
     let (first, first_texts) = both();
-    append_events(&ws, writer_id(HERE), &[comment(7, &[6], 3, "another")]).unwrap();
-    assert!(replays(&ws));
+    add_comment(&ws);
     let (appended, appended_texts) = both();
     assert!(appended_texts.starts_with(&first_texts));
     append_events(&ws, writer_id(HERE), &[comment(8, &[7], 2, "and more")]).unwrap();
@@ -262,8 +268,7 @@ fn both_files_pass_the_failpoints_of_an_atomic_write() {
         [1, 1, 1, 1, 0],
         "started, and the projection written"
     );
-    append_events(&ws, writer_id(HERE), &[comment(7, &[6], 3, "another")]).unwrap();
-    assert!(replays(&ws));
+    add_comment(&ws);
     assert_eq!(
         hits(),
         [1, 1, 2, 2, 1],
@@ -279,14 +284,7 @@ fn both_files_pass_the_failpoints_of_an_atomic_write() {
     assert!(replays(&full));
     assert!(!texts_path(&full).exists());
     assert!(!projection_path(&full).exists());
-    let left: Vec<_> = std::fs::read_dir(&full.dir)
-        .unwrap()
-        .map(|e| e.unwrap().file_name())
-        .collect();
-    assert!(
-        !left.iter().any(|n| n.to_string_lossy().ends_with(".tmp")),
-        "{left:?}"
-    );
+    assert_eq!(temporary_names(&full.dir), Vec::<String>::new());
 }
 
 #[test]
@@ -310,14 +308,7 @@ fn a_write_back_removes_what_killed_writers_of_either_cache_left() {
     for name in left(live).iter().chain(&left(dead)) {
         std::fs::write(ws.dir.join(name), "left behind").unwrap();
     }
-    let temporaries = || {
-        let mut names: Vec<String> = (std::fs::read_dir(&ws.dir).unwrap())
-            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|name| name.ends_with(".tmp"))
-            .collect();
-        names.sort();
-        names
-    };
+    let temporaries = || temporary_names(&ws.dir);
     append_events(&ws, writer_id(HERE), &[comment(7, &[6], 2, "another")]).unwrap();
     let before = std::fs::metadata(texts_path(&ws)).unwrap();
     assert!(replays(&ws));

@@ -6,9 +6,11 @@ mod segments;
 mod stalls;
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use beadroll_test_support::{Machine, Sandbox, executable, git_on_path, segments_in, shell_quoted};
+use crate::fixtures::last_own_segment;
+
+use beadroll_test_support::{Machine, Sandbox, executable, git_on_path, shell_quoted};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HookPosition {
@@ -35,11 +37,6 @@ fn two(sandbox: &Sandbox, a: &Machine) -> Machine {
 fn two_with(sandbox: &Sandbox, a: &Machine, make: Make) -> Machine {
     a.bead(["sync"]);
     make(sandbox, "b").synced()
-}
-
-fn own_segment(machine: &Machine) -> PathBuf {
-    let mut found = segments_in(&machine.store().join("events").join(machine.id()));
-    found.pop().expect("a segment of the machine's own journal")
 }
 
 fn remote_blob(sandbox: &Sandbox, path: &str) -> String {

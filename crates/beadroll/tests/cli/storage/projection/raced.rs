@@ -59,6 +59,12 @@ fn overtaken(
     (list, left)
 }
 
+fn assert_list_matches_replay(machine: &Machine, keys: &[String], list: &Run) {
+    let replayed = answers(machine, keys, ReadPath::Replay);
+    assert_eq!(list.stdout, replayed[0]);
+    assert_eq!(answers(machine, keys, ReadPath::Projection), replayed);
+}
+
 #[test]
 fn a_write_back_overtaken_by_a_text_file_started_again_writes_nothing_or_every_text_anew() {
     let sandbox = crate::sandbox();
@@ -66,12 +72,9 @@ fn a_write_back_overtaken_by_a_text_file_started_again_writes_nothing_or_every_t
     let keys = tracker(&a);
     let (list, left) = overtaken(&sandbox, &a, &keys[0], "raced-a");
     assert_eq!(files(&a), left, "the overtaken write-back wrote nothing");
-    let replayed = answers(&a, &keys, ReadPath::Replay);
-    assert_eq!(list.stdout, replayed[0]);
-    assert_eq!(answers(&a, &keys, ReadPath::Projection), replayed);
+    assert_list_matches_replay(&a, &keys, &list);
     let sandbox = crate::sandbox();
-    let b = crate::rust_only(&sandbox, "raced-b");
-    b.bead(["init", "--prefix", "ex"]);
+    let b = crate::rust_only(&sandbox, "raced-b").initialized("ex");
     let only = b.bead(["create", "only"]).expect("an issue");
     let only = vec![only["id"].as_str().expect("its key").to_owned()];
     let (list, left) = overtaken(&sandbox, &b, &only[0], "raced-b");
@@ -84,9 +87,7 @@ fn a_write_back_overtaken_by_a_text_file_started_again_writes_nothing_or_every_t
         now.texts_inode, left.texts_inode,
         "texts file written again"
     );
-    let replayed = answers(&b, &only, ReadPath::Replay);
-    assert_eq!(list.stdout, replayed[0]);
-    assert_eq!(answers(&b, &only, ReadPath::Projection), replayed);
+    assert_list_matches_replay(&b, &only, &list);
 }
 
 #[test]

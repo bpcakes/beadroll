@@ -1,7 +1,6 @@
 use std::os::unix::fs::symlink;
 use std::path::Path;
 
-use beadroll_core::configuration::Configuration;
 use beadroll_git::IoError;
 use beadroll_store::{
     AttemptPayload, AttemptTarget, Error, Workspace, encode_events, load_pending, pending_dir,
@@ -9,25 +8,13 @@ use beadroll_store::{
 };
 use beadroll_test_support::events::{Event, id};
 
+use super::workspace;
+
 #[test]
 fn checked_attempt_write_rejects_post_check_symlink_swap_and_wrong_workspace() {
     let root = tempfile::tempdir().unwrap();
-    let ws = Workspace::new(
-        crate::settings(root.path(), &[]),
-        "attempts-a",
-        None,
-        None,
-        Configuration::default(),
-    )
-    .unwrap();
-    let other_ws = Workspace::new(
-        crate::settings(root.path(), &[]),
-        "attempts-b",
-        None,
-        None,
-        Configuration::default(),
-    )
-    .unwrap();
+    let ws = workspace(root.path(), "attempts-a", &[]);
+    let other_ws = workspace(root.path(), "attempts-b", &[]);
     let replica = "0000aa01";
     let event = Event::new(&id(1), "claim").replica(replica).json();
 
@@ -72,14 +59,7 @@ fn checked_attempt_write_rejects_post_check_symlink_swap_and_wrong_workspace() {
 #[test]
 fn attempt_target_writers_require_canonical_event_ids_while_parser_accepts_legacy_stems() {
     let root = tempfile::tempdir().unwrap();
-    let ws = Workspace::new(
-        crate::settings(root.path(), &[]),
-        "attempts-ids",
-        None,
-        None,
-        Configuration::default(),
-    )
-    .unwrap();
+    let ws = workspace(root.path(), "attempts-ids", &[]);
     let replica = "0000aa01";
     assert!(matches!(
         AttemptPayload::parse(&[]),
@@ -110,14 +90,7 @@ fn attempt_target_writers_require_canonical_event_ids_while_parser_accepts_legac
 }
 
 fn pending_workspace(home: &Path) -> Workspace {
-    let ws = Workspace::new(
-        crate::settings(home, &[]),
-        "store",
-        None,
-        None,
-        Configuration::default(),
-    )
-    .unwrap();
+    let ws = workspace(home, "store", &[]);
     std::fs::create_dir_all(pending_dir(&ws)).unwrap();
     ws
 }

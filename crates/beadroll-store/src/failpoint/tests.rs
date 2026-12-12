@@ -1,16 +1,9 @@
+use beadroll_test_support::{Gate, alongside};
 use std::ffi::OsStr;
 
 use super::*;
 
-fn points(spec: &str) -> Result<Failpoints, Error> {
-    Failpoints::from_env(
-        Some(OsStr::new(spec)),
-        CrashHooks {
-            before_push: false,
-            after_push: false,
-        },
-    )
-}
+use crate::testing::points;
 
 fn refused(spec: &str) -> String {
     match points(spec) {
@@ -149,18 +142,14 @@ fn the_crash_hooks_are_failpoints() {
 #[test]
 fn a_pause_waits_for_its_go_file() {
     let dir = tempfile::tempdir().unwrap();
-    let at = dir.path().join("gate");
-    let fp = points(&format!("push.before=pause-until({})", at.display())).unwrap();
-    let go = at.with_extension("go");
-    let ready = at.with_extension("ready");
-    let opener = std::thread::spawn(move || {
-        while !ready.exists() {
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        std::fs::write(go, b"").unwrap();
-    });
-    assert_eq!(fp.hit("push.before"), None);
-    opener.join().unwrap();
+    let gate = Gate::from_path(dir.path().join("gate"));
+    let fp = points(&gate.at("push.before")).unwrap();
+    let (result, met) = alongside(
+        || fp.hit("push.before"),
+        |finished| gate.meet(finished, || ()),
+    );
+    assert_eq!(result, None);
+    assert_eq!(met, Some(()), "push did not reach the gate");
 }
 
 #[test]

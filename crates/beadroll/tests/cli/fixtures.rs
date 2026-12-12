@@ -1,18 +1,60 @@
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use beadroll_core::json::{Format, write};
 pub(crate) use beadroll_test_support::published_issue;
-use beadroll_test_support::{Invocation, Json, Machine, PublishedPair, json, parse_json};
+use beadroll_test_support::{
+    Gate, Invocation, Json, Machine, ProcessGroup, PublishedPair, Spawned, code, files_ending,
+    json, json_member, parse_json, segments_in,
+};
 
 pub(crate) const COMPACT_ASCII: Format = Format {
     ascii: true,
     ..Format::COMPACT
 };
 
+pub(crate) fn own_segments(machine: &Machine) -> Vec<PathBuf> {
+    segments_in(&machine.store().join("events").join(machine.id()))
+}
+
+pub(crate) fn first_own_segment(machine: &Machine) -> PathBuf {
+    own_segments(machine)
+        .into_iter()
+        .next()
+        .expect("a segment of the machine's own journal")
+}
+
+pub(crate) fn last_own_segment(machine: &Machine) -> PathBuf {
+    own_segments(machine)
+        .pop()
+        .expect("a segment of the machine's own journal")
+}
+
+pub(crate) fn events(path: &Path) -> Vec<Json> {
+    let text =
+        std::fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    text.lines()
+        .map(|line| parse_json(line).expect("an event"))
+        .collect()
+}
+
+pub(crate) fn retitle(row: &mut Json, title: &str) {
+    let fields = match row {
+        Json::Object(row) => match row.get_mut("data") {
+            Some(Json::Object(data)) => data.get_mut("fields"),
+            _ => None,
+        },
+        _ => None,
+    };
+    let Some(Json::Object(fields)) = fields else {
+        panic!("no data.fields in the last row");
+    };
+    fields.insert("title".into(), Json::from(title));
+}
+
 pub(crate) fn rewrite_segment(path: &Path, change: impl FnOnce(&mut [Json])) {
-    let raw = std::fs::read_to_string(path).unwrap();
-    let mut rows: Vec<_> = raw.lines().map(|line| parse_json(line).unwrap()).collect();
+    let mut rows = events(path);
     change(&mut rows);
     let rewritten: String = rows
         .iter()
@@ -98,22 +140,40 @@ pub(crate) fn crash_after_push(machine: &Machine, args: &[&str]) {
     assert_eq!(run.returncode(), 99, "{args:?}: {}", run.stderr);
 }
 
+pub(crate) fn pause_at(command: Invocation<'_>, gate: &Gate, point: &str) -> Spawned {
+    let mut child = command.failpoints(&gate.at(point)).spawn(ProcessGroup::Own);
+    child.wait_for(&gate.ready(), Duration::from_secs(10));
+    child
+}
+
+pub(crate) fn reject_claim(
+    mut claimer: Spawned,
+    publish: &Gate,
+    winner: &Machine,
+    key: &str,
+) -> Json {
+    let claimed = winner.bead(["claim", key]).expect("the claimed issue");
+    publish.open();
+    let rejected = claimer.communicate(Duration::from_secs(15));
+    assert_eq!(rejected.returncode(), 1, "{}", rejected.stderr);
+    assert_eq!(code(&rejected), "ALREADY_CLAIMED", "{}", rejected.stderr);
+    json_member(&claimed[0], "claim").clone()
+}
+
+pub(crate) fn resume_json(mut reader: Spawned, read: &Gate) -> Json {
+    read.open();
+    let run = reader.communicate(Duration::from_secs(10));
+    run.assert_ok();
+    parse_json(&run.stdout)
+        .unwrap_or_else(|error| panic!("bead printed no JSON ({error}): {}", run.stdout))
+}
+
 fn ending_in(dir: &Path, suffix: &str) -> Vec<PathBuf> {
-    let entries = match std::fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Vec::new(),
+    match files_ending(dir, suffix) {
+        Ok(paths) => paths,
+        Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
         Err(error) => panic!("{}: {error}", dir.display()),
-    };
-    let mut found: Vec<PathBuf> = entries
-        .map(|entry| {
-            entry
-                .unwrap_or_else(|error| panic!("{}: {error}", dir.display()))
-                .path()
-        })
-        .filter(|path| path.to_string_lossy().ends_with(suffix))
-        .collect();
-    found.sort();
-    found
+    }
 }
 
 pub(crate) fn pending_receipts(machine: &Machine) -> Vec<PathBuf> {

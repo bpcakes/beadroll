@@ -1,14 +1,23 @@
 mod consistency;
 mod redaction;
 
-use beadroll_test_support::{Json, Machine, code, json, json_line};
+use beadroll_test_support::{Json, Machine, code, json, json_id, json_line, printed_id};
 
-pub(super) fn key(answer: Option<Json>) -> String {
-    answer.unwrap()["id"].as_str().unwrap().to_owned()
+use crate::fixtures::crash_after_push;
+
+fn issues(snapshot: &Json) -> &[Json] {
+    snapshot["issues"].as_array().unwrap()
 }
 
-pub(super) fn issues(snapshot: &Json) -> Vec<Json> {
-    snapshot["issues"].as_array().unwrap().to_vec()
+fn snapshot_with_pending(machine: &Machine) -> Json {
+    let snapshot = machine.bead(["snapshot"]).unwrap();
+    let info = machine.bead(["info"]).unwrap();
+    assert_eq!(snapshot["pending_ownership"], info["pending_ownership"]);
+    assert_eq!(
+        snapshot["pending_ownership"].as_array().map(<[Json]>::len),
+        Some(1)
+    );
+    snapshot
 }
 
 fn without_key(issue: &Json, key: &str) -> Json {
@@ -22,14 +31,13 @@ fn without_key(issue: &Json, key: &str) -> Json {
 #[test]
 fn snapshot_says_what_info_says_and_details_every_issue_as_show_does() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let first = key(a.bead(["create", "First", "--description", "a body"]));
-    let second = key(a.bead(["create", "Second", "--parent", &first]));
+    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let first = printed_id(a.bead(["create", "First", "--description", "a body"]));
+    let second = printed_id(a.bead(["create", "Second", "--parent", &first]));
     a.bead(["comments", "add", &first, "a note"]);
-    let done = key(a.bead(["create", "Done"]));
+    let done = a.create("Done");
     a.bead(["close", &done, "--reason", "finished"]);
-    let gone = key(a.bead(["create", "Gone"]));
+    let gone = a.create("Gone");
     a.bead(["delete", &gone, "--reason", "not needed"]);
 
     let snapshot = a.bead(["snapshot"]).unwrap();
@@ -53,9 +61,7 @@ fn snapshot_says_what_info_says_and_details_every_issue_as_show_does() {
         assert_eq!(snapshot[member], info[member], "{member}");
     }
     let issues = issues(&snapshot);
-    let keys: Vec<String> = (issues.iter())
-        .map(|issue| issue["id"].as_str().unwrap().to_owned())
-        .collect();
+    let keys: Vec<String> = (issues.iter()).map(json_id).collect();
     let mut ordered = keys.clone();
     ordered.sort_unstable();
     assert_eq!(keys, ordered);
@@ -70,7 +76,7 @@ fn snapshot_says_what_info_says_and_details_every_issue_as_show_does() {
     uids.sort_unstable();
     uids.dedup();
     assert_eq!(uids.len(), issues.len());
-    for issue in &issues {
+    for issue in issues {
         let members: Vec<&String> = issue.as_object().unwrap().keys().collect();
         assert_eq!(members[..2], ["id", "uid"]);
         if issue["id"] == Json::from(gone.as_str()) {
@@ -91,11 +97,8 @@ fn snapshot_says_what_info_says_and_details_every_issue_as_show_does() {
 #[test]
 fn an_issue_keeps_its_uid_when_a_sync_renames_its_key() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    a.bead(["sync"]);
-    let b = Machine::new(&sandbox, "b");
-    b.bead(["sync"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex").synced();
+    let b = Machine::new(&sandbox, "b").synced();
     let record = json!({"id": "ex-a", "title": "A", "status": "open", "priority": 2,
                         "issue_type": "task", "created_at": "2026-01-01T00:00:00Z",
                         "updated_at": "2026-01-01T00:00:00Z", "created_by": "seed"});
@@ -105,7 +108,8 @@ fn an_issue_keeps_its_uid_when_a_sync_renames_its_key() {
     a.bead(["import", export]);
     b.bead(["import", export, "--offline"]);
     let uid_of = |machine: &Machine| {
-        let issues = issues(&machine.bead(["snapshot"]).unwrap());
+        let snapshot = machine.bead(["snapshot"]).unwrap();
+        let issues = issues(&snapshot);
         assert_eq!(issues.len(), 1, "{issues:?}");
         assert_eq!(issues[0]["id"], json!("ex-a"));
         issues[0]["uid"].as_str().unwrap().to_owned()
@@ -127,7 +131,8 @@ fn an_issue_keeps_its_uid_when_a_sync_renames_its_key() {
         &ours
     };
     for machine in [&a, &b] {
-        let after = issues(&machine.bead(["snapshot"]).unwrap());
+        let snapshot = machine.bead(["snapshot"]).unwrap();
+        let after = issues(&snapshot);
         let key_of = |uid: &str| {
             (after.iter())
                 .find(|issue| issue["uid"] == Json::from(uid))
@@ -148,9 +153,8 @@ fn snapshot_before_any_tracker_is_not_initialized() {
 #[test]
 fn snapshot_reads_the_journal_when_its_text_file_is_gone() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let first = key(a.bead(["create", "First", "--description", "a body"]));
+    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let first = printed_id(a.bead(["create", "First", "--description", "a body"]));
     a.bead(["comments", "add", &first, "a note"]);
     let before = a.bead(["snapshot"]).unwrap();
     let texts = a.store().join("projection-texts");
@@ -165,33 +169,21 @@ fn snapshot_reads_the_journal_when_its_text_file_is_gone() {
 #[test]
 fn snapshot_lists_the_attempts_awaiting_the_remote_as_info_does() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    a.bead(["sync"]);
-    let first = key(a.bead(["create", "First"]));
+    let a = Machine::new(&sandbox, "a").initialized("ex").synced();
+    let first = a.create("First");
     assert_eq!(
         a.bead(["snapshot"]).unwrap()["pending_ownership"],
         json!([])
     );
-    let stopped = (a.cmd(["claim", &first]))
-        .env("BEAD_TEST_CRASH_AFTER_PUSH", "1")
-        .run();
-    assert_eq!(stopped.returncode(), 99, "{}", stopped.stderr);
-    let snapshot = a.bead(["snapshot"]).unwrap();
-    let info = a.bead(["info"]).unwrap();
-    assert_eq!(snapshot["pending_ownership"], info["pending_ownership"]);
-    assert_eq!(
-        (snapshot["pending_ownership"].as_array()).map(<[Json]>::len),
-        Some(1)
-    );
+    crash_after_push(&a, &["claim", &first]);
+    snapshot_with_pending(&a);
 }
 
 #[test]
 fn snapshot_reports_quarantined_events_under_integrity_as_info_does() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
-    let first = key(a.bead(["create", "First"]));
+    let a = Machine::new(&sandbox, "a").initialized("ex");
+    let first = a.create("First");
     let before = a.bead(["snapshot"]).unwrap();
     let replica = before["machine"].as_str().unwrap().to_owned();
     let head = before["frontier"][0].as_str().unwrap().to_owned();
@@ -227,8 +219,7 @@ fn snapshot_reports_quarantined_events_under_integrity_as_info_does() {
 #[test]
 fn human_snapshot_reports_summary_without_reading_text_cache() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     a.bead(["create", "First", "--description", "a body"]);
     a.bead(["snapshot"]).unwrap();
 
@@ -249,8 +240,7 @@ fn human_snapshot_reports_summary_without_reading_text_cache() {
 #[test]
 fn snapshot_fails_with_path_when_meta_json_is_corrupt() {
     let sandbox = crate::sandbox();
-    let a = Machine::new(&sandbox, "a");
-    a.bead(["init", "--prefix", "ex"]);
+    let a = Machine::new(&sandbox, "a").initialized("ex");
     a.bead(["create", "Synced"]);
     a.bead(["sync"]);
     let healthy = a.bead(["snapshot"]).unwrap();

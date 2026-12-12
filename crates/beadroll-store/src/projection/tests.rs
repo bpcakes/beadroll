@@ -28,14 +28,7 @@ fn store(home: &Path, build: Option<&str>) -> Workspace {
 fn failing(home: &Path, build: Option<&str>, failpoints: Option<&str>) -> Workspace {
     let mut settings = Settings::at_home(home, failpoints);
     settings.build = build.map(str::to_owned);
-    let ws = Workspace::new(
-        Arc::new(settings),
-        "store",
-        None,
-        None,
-        crate::Configuration::default(),
-    )
-    .unwrap();
+    let ws = crate::testing::workspace(settings, "store");
     std::fs::create_dir_all(ws.events_dir.join(HERE)).unwrap();
     ws
 }
@@ -109,6 +102,19 @@ fn segment(ws: &Workspace) -> PathBuf {
     ws.events_dir.join(HERE).join("000001.jsonl")
 }
 
+fn claimed(ws: &Workspace, n: u128) -> PathBuf {
+    ws.events_dir
+        .join(HERE)
+        .join("claims")
+        .join(format!("{}.json", id(n)))
+}
+
+fn title_attempt(ws: &Workspace) -> PathBuf {
+    let path = claimed(ws, 5);
+    write_attempt_file(ws, &path, &[title(5, &[4], 2, "before")]).unwrap();
+    path
+}
+
 fn unsettle(ws: &Workspace) {
     let earlier = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
     crate::testing::set_modified(&projection_path(ws), earlier);
@@ -137,12 +143,7 @@ fn records_appended_are_applied_after_it() {
     let mut claim = Object::new();
     claim.insert("mode".into(), Value::from("offline"));
     let attempt = [event(6, &[5], "claim", 2, claim)];
-    let path = ws
-        .events_dir
-        .join(HERE)
-        .join("claims")
-        .join(format!("{}.json", id(6)));
-    write_attempt_file(&ws, &path, &attempt).unwrap();
+    write_attempt_file(&ws, &claimed(&ws, 6), &attempt).unwrap();
     assert!(replays(&ws));
     let made = made(&ws).unwrap();
     assert_eq!(made.len(), 2, "{made:?}");
@@ -209,12 +210,7 @@ fn an_identity_of_the_projections_own_tick_is_read_against_its_sum() {
 fn an_attempt_of_the_projections_own_tick_is_read_against_its_sum() {
     let home = tempfile::tempdir().unwrap();
     let ws = store(home.path(), Some("this build"));
-    let path = ws
-        .events_dir
-        .join(HERE)
-        .join("claims")
-        .join(format!("{}.json", id(5)));
-    write_attempt_file(&ws, &path, &[title(5, &[4], 2, "before")]).unwrap();
+    let path = title_attempt(&ws);
     let bytes = std::fs::read(&path).unwrap();
     let now = kept(&ws, &path, FileKey::of(&path), JournalOrder::Attempt, None).unwrap();
     let was = |sum| Held { sum, ..now.clone() };
@@ -252,12 +248,7 @@ fn an_attempt_rewritten_in_place_invalidates_the_projection() {
     let home = tempfile::tempdir().unwrap();
     let ws = store(home.path(), Some("this build"));
     begun(&ws);
-    let path = ws
-        .events_dir
-        .join(HERE)
-        .join("claims")
-        .join(format!("{}.json", id(5)));
-    write_attempt_file(&ws, &path, &[title(5, &[4], 2, "before")]).unwrap();
+    let path = title_attempt(&ws);
     assert!(replays(&ws));
     unsettle(&ws);
     let data = std::fs::read_to_string(&path).unwrap();
@@ -273,12 +264,7 @@ fn an_attempt_rewritten_in_place_invalidates_the_projection() {
 fn a_new_lock_phase_lists_attempts_afresh() {
     let home = tempfile::tempdir().unwrap();
     let ws = store(home.path(), Some("this build"));
-    let path = ws
-        .events_dir
-        .join(HERE)
-        .join("claims")
-        .join(format!("{}.json", id(5)));
-    write_attempt_file(&ws, &path, &[title(5, &[4], 2, "before")]).unwrap();
+    title_attempt(&ws);
     let guard = ws.lock().unwrap();
     let first = crate::claim_files(&ws).unwrap();
     assert!(std::sync::Arc::ptr_eq(
@@ -337,18 +323,17 @@ fn an_attempt_written_here_is_listed_whatever_the_times_say() {
     let home = tempfile::tempdir().unwrap();
     let ws = store(home.path(), Some("this build"));
     let claims = ws.events_dir.join(HERE).join("claims");
-    let attempt = |n: u128| claims.join(format!("{}.json", id(n)));
-    write_attempt_file(&ws, &attempt(5), &[title(5, &[4], 2, "before")]).unwrap();
+    title_attempt(&ws);
     let _guard = ws.lock().unwrap();
     let listed = crate::claim_files(&ws).unwrap();
-    assert_eq!(&*listed, &[attempt(5)]);
+    assert_eq!(&*listed, &[claimed(&ws, 5)]);
     assert_eq!(ws.claims.borrow().listed(), 1, "the directory's names");
     let when = std::fs::metadata(&claims).unwrap().modified().unwrap();
-    write_attempt_file(&ws, &attempt(6), &[title(6, &[5], 2, "after")]).unwrap();
+    write_attempt_file(&ws, &claimed(&ws, 6), &[title(6, &[5], 2, "after")]).unwrap();
     assert_eq!(ws.claims.borrow().listed(), 0, "forgotten by the write");
     crate::testing::set_modified(&claims, when);
     let both = crate::claim_files(&ws).unwrap();
-    assert_eq!(&*both, &[attempt(5), attempt(6)]);
+    assert_eq!(&*both, &[claimed(&ws, 5), claimed(&ws, 6)]);
 }
 
 #[test]
