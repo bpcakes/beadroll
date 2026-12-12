@@ -1,0 +1,24 @@
+name: Set up Rust tests
+description: Install the pinned toolchain and cargo-nextest and cache Rust artifacts.
+inputs:
+  components:
+    description: Additional Rust components for this job.
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Install Rust toolchain
+      uses: actions-rust-lang/setup-rust-toolchain@46268bd060767258de96ed93c1251119784f2ab6 # v1
+      with:
+        cache: false
+        rustflags: ""
+        components: ${{ inputs.components }}
+    - name: Install cargo-nextest
+      uses: taiki-e/install-action@13608cbb45b01feb47ef444ab1a42dc41ad56f1a # v2.79.11
+      with:
+        tool: cargo-nextest@0.9.130
+    - name: Cache Rust artifacts
+      uses: Swatinem/rust-cache@42dc69e1aa15d09112580998cf2ef0119e2e91ae # v2
+      with:
+        shared-key: rust-${{ runner.os }}-${{ github.job }}
