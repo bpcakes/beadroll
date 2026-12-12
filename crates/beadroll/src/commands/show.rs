@@ -149,10 +149,7 @@ impl ShownItem {
 }
 
 pub(crate) fn show(ctx: &Context<'_>, args: &ShowArgs) -> Result<Reply, Failure> {
-    let last_comments = args
-        .last_comments
-        .as_ref()
-        .map(|n| usize::try_from(n.as_i128()).unwrap_or(usize::MAX));
+    let last_comments = args.last_comments.as_ref().map(super::args::usize_or_max);
     let projected = parse_fields(&args.fields, DETAIL_FIELDS)?;
     let targets = args.lookup.parse_all(&args.ids)?;
     let (st, uids) = ctx.select_issues(|st| IssueRef::resolve_uids(&targets, st))?;

@@ -41,10 +41,7 @@ pub(crate) fn diff(ctx: &Context<'_>, args: &DiffArgs) -> Result<Reply, Failure>
         .map(|raw| decode_cursor(raw).map_err(|e| Failure::new(Code::Validation, e.to_string())))
         .transpose()?;
     let epic_ref = args.lookup.parse_optional(args.epic.as_deref())?;
-    let limit = args
-        .limit
-        .as_ref()
-        .map(|n| usize::try_from(n.as_i128()).unwrap_or(usize::MAX));
+    let limit = args.limit.as_ref().map(super::args::usize_or_max);
     let (sync_info, active_ws) = if args.sync == SyncBefore::Sync {
         let synced = sync_for_read(ctx.ws, args.remote.as_deref())?;
         let info = DiffSync {
