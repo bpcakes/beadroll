@@ -8,6 +8,13 @@ pub(crate) fn room_for_one<T>(entries: &mut Vec<T>) {
     }
 }
 
+type Pairs<'a, K, V> =
+    std::iter::Map<std::slice::Iter<'a, (K, V)>, fn(&'a (K, V)) -> (&'a K, &'a V)>;
+
+fn pairs<K, V>(entries: &[(K, V)]) -> Pairs<'_, K, V> {
+    entries.iter().map(|(k, v)| (k, v))
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct VecMap<K, V>(Vec<(K, V)>);
 
@@ -68,7 +75,7 @@ impl<K, V> VecMap<K, V> {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
-        self.0.iter().map(|(k, v)| (k, v))
+        pairs(&self.0)
     }
 
     pub fn keys(&self) -> impl Iterator<Item = &K> {
@@ -76,7 +83,7 @@ impl<K, V> VecMap<K, V> {
     }
 
     pub fn values(&self) -> impl Iterator<Item = &V> {
-        self.0.iter().map(|(_, v)| v)
+        self.iter().map(|(_, v)| v)
     }
 }
 
@@ -92,10 +99,10 @@ impl<K: PartialEq, V> FromIterator<(K, V)> for VecMap<K, V> {
 
 impl<'a, K, V> IntoIterator for &'a VecMap<K, V> {
     type Item = (&'a K, &'a V);
-    type IntoIter = std::iter::Map<std::slice::Iter<'a, (K, V)>, fn(&'a (K, V)) -> (&'a K, &'a V)>;
+    type IntoIter = Pairs<'a, K, V>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.0.iter().map(|(k, v)| (k, v))
+        pairs(&self.0)
     }
 }
 
@@ -133,19 +140,23 @@ impl<V> IdMap<V> {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&EventId, &V)> {
-        self.0.iter().map(|(k, v)| (k, v))
+        pairs(&self.0)
     }
 
     pub fn values(&self) -> impl Iterator<Item = &V> {
-        self.0.iter().map(|(_, v)| v)
+        self.iter().map(|(_, v)| v)
     }
 
     pub(crate) fn values_mut(&mut self) -> impl Iterator<Item = &mut V> {
         self.0.iter_mut().map(|(_, v)| v)
     }
 
+    fn position(&self, id: &EventId) -> Result<usize, usize> {
+        self.0.binary_search_by_key(id, |(k, _)| *k)
+    }
+
     pub fn contains_key(&self, id: &EventId) -> bool {
-        self.0.binary_search_by_key(id, |(k, _)| *k).is_ok()
+        self.position(id).is_ok()
     }
 
     pub fn first(&self) -> Option<(&EventId, &V)> {
@@ -157,28 +168,29 @@ impl<V> IdMap<V> {
     }
 
     pub(crate) fn insert(&mut self, id: EventId, value: V) {
-        match self.0.binary_search_by_key(&id, |(k, _)| *k) {
+        match self.position(&id) {
             Ok(at) => {
                 if let Some(slot) = self.0.get_mut(at) {
                     slot.1 = value;
                 }
             }
-            Err(at) => {
-                room_for_one(&mut self.0);
-                self.0.insert(at, (id, value));
-            }
+            Err(at) => self.insert_at(at, id, value),
         }
     }
 
     pub(crate) fn insert_if_absent(&mut self, id: EventId, value: V) {
-        if let Err(at) = self.0.binary_search_by_key(&id, |(k, _)| *k) {
-            room_for_one(&mut self.0);
-            self.0.insert(at, (id, value));
+        if let Err(at) = self.position(&id) {
+            self.insert_at(at, id, value);
         }
     }
 
+    fn insert_at(&mut self, at: usize, id: EventId, value: V) {
+        room_for_one(&mut self.0);
+        self.0.insert(at, (id, value));
+    }
+
     pub(crate) fn remove(&mut self, id: &EventId) {
-        if let Ok(at) = self.0.binary_search_by_key(id, |(k, _)| *k) {
+        if let Ok(at) = self.position(id) {
             self.0.remove(at);
         }
     }
@@ -190,13 +202,10 @@ impl<V> IdMap<V> {
 
 impl<'a, V> IntoIterator for &'a IdMap<V> {
     type Item = (&'a EventId, &'a V);
-    type IntoIter = std::iter::Map<
-        std::slice::Iter<'a, (EventId, V)>,
-        fn(&'a (EventId, V)) -> (&'a EventId, &'a V),
-    >;
+    type IntoIter = Pairs<'a, EventId, V>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.0.iter().map(|(k, v)| (k, v))
+        pairs(&self.0)
     }
 }
 
