@@ -4,7 +4,7 @@ use beadroll_test_support::{
 
 use crate::commands::claim_next::{holder, issue, next, published, ready};
 use crate::commands::fixtures::{count, ops};
-use crate::fixtures::{crashing_after_push, pending_receipts as receipts};
+use crate::fixtures::{crash_after_push, pending_receipts as receipts};
 
 const BETWEEN_FETCH_AND_PUSH: [&str; 5] = [
     "ownership.before-transaction",
@@ -121,8 +121,11 @@ fn claim_next_stops_once_it_has_lost_as_many_issues_as_it_goes_for() {
 }
 
 fn stopped_after_the_push(machine: &Machine) -> String {
-    let crashed = crashing_after_push(machine, &["claim", "--next"]).run();
-    assert_eq!(crashed.returncode(), 99, "{}", crashed.stderr);
+    crash_after_push(machine, &["claim", "--next"]);
+    signed_receipt(machine)
+}
+
+fn signed_receipt(machine: &Machine) -> String {
     let left = receipts(machine);
     assert_eq!(left.len(), 1, "{left:?}");
     std::fs::read_to_string(&left[0]).expect("a receipt")
@@ -158,20 +161,24 @@ fn stopped_before_the_answer(machine: &Machine, faults: &[&str]) {
     assert_eq!(stopped.stdout, "");
 }
 
+fn retry_answered_once(a: &Machine) {
+    assert_eq!(holder(a, "ex-1").as_deref(), Some("a-thread-0001"));
+    assert_eq!(receipts(a).len(), 1, "the receipt went before the answer");
+    let again = a.run(["claim", "--next", "--json"]);
+    assert_eq!(again.returncode(), 0, "{}", again.stderr);
+    let again = parse_json(&again.stdout).expect("a list");
+    assert_eq!(json_ids(&again), ["ex-1"]);
+    assert_eq!(count(&ops(a, "ex-1"), "claim"), 1, "claimed again");
+    assert_eq!(holder(a, "ex-2"), None);
+    assert!(receipts(a).is_empty(), "the answered receipt was kept");
+}
+
 #[test]
 fn claim_next_stopped_before_it_answers_is_answered_for_by_the_next_run() {
     let sandbox = crate::sandbox();
     let (a, _b) = two_machines(&sandbox, 3);
     stopped_before_the_answer(&a, &[]);
-    assert_eq!(holder(&a, "ex-1").as_deref(), Some("a-thread-0001"));
-    assert_eq!(receipts(&a).len(), 1, "the receipt went before the answer");
-    let again = a.run(["claim", "--next", "--json"]);
-    assert_eq!(again.returncode(), 0, "{}", again.stderr);
-    let again = parse_json(&again.stdout).expect("a list");
-    assert_eq!(json_ids(&again), ["ex-1"]);
-    assert_eq!(count(&ops(&a, "ex-1"), "claim"), 1, "claimed again");
-    assert_eq!(holder(&a, "ex-2"), None);
-    assert!(receipts(&a).is_empty(), "the answered receipt was kept");
+    retry_answered_once(&a);
     assert_eq!(next(&a, &[]), ["ex-2"]);
 }
 
@@ -187,15 +194,7 @@ fn claim_next_recovered_after_a_lost_push_reply_and_stopped_before_it_answers_is
         Json::Array(Vec::new()),
         "{recovered}"
     );
-    assert_eq!(holder(&a, "ex-1").as_deref(), Some("a-thread-0001"));
-    assert_eq!(receipts(&a).len(), 1, "the receipt went before the answer");
-    let again = a.run(["claim", "--next", "--json"]);
-    assert_eq!(again.returncode(), 0, "{}", again.stderr);
-    let again = parse_json(&again.stdout).expect("a list");
-    assert_eq!(json_ids(&again), ["ex-1"]);
-    assert_eq!(count(&ops(&a, "ex-1"), "claim"), 1, "claimed again");
-    assert_eq!(holder(&a, "ex-2"), None);
-    assert!(receipts(&a).is_empty(), "the answered receipt was kept");
+    retry_answered_once(&a);
 }
 
 #[test]
@@ -204,12 +203,7 @@ fn claim_next_retry_stopped_before_it_answers_leaves_the_receipt_for_the_next() 
     let (a, _b) = two_machines(&sandbox, 3);
     let signed = stopped_after_the_push(&a);
     stopped_before_the_answer(&a, &[]);
-    let left = receipts(&a);
-    assert_eq!(left.len(), 1, "{left:?}");
-    assert_eq!(
-        std::fs::read_to_string(&left[0]).expect("a receipt"),
-        signed
-    );
+    assert_eq!(signed_receipt(&a), signed);
     let again = a.run(["claim", "--next"]);
     assert_eq!(again.returncode(), 0, "{}", again.stderr);
     assert!(
