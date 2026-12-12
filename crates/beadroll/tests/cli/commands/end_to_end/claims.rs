@@ -1,6 +1,4 @@
-use beadroll_test_support::{
-    Json, Machine, code, git, json, json_id, json_ids, path_text, pool_map,
-};
+use beadroll_test_support::{Json, Machine, Sandbox, code, json, json_ids, path_text, pool_map};
 
 use super::super::fixtures::{count, ops};
 use super::{TwoMachines, column, length, owner, settle, sorted_codes, two_machines};
@@ -73,12 +71,17 @@ fn claim_lasts_until_its_owner_releases_or_closes_it() {
     }
 }
 
+fn both_claimed(sandbox: &Sandbox) -> TwoMachines {
+    let pair = two_machines(sandbox);
+    pair.a.bead(["claim", &pair.x]);
+    pair.a.bead(["claim", &pair.y]);
+    pair
+}
+
 #[test]
 fn update_to_open_ends_your_claim_as_reopen_does() {
     let sandbox = crate::sandbox();
-    let TwoMachines { a, b, x, y } = two_machines(&sandbox);
-    a.bead(["claim", &x]);
-    a.bead(["claim", &y]);
+    let TwoMachines { a, b, x, y } = both_claimed(&sandbox);
     let updated = a.run(["update", &x, "--status", "open", "--json"]);
     assert_eq!(updated.returncode(), 0, "{}", updated.stderr);
     a.bead(["reopen", &y]);
@@ -141,14 +144,16 @@ fn an_issue_named_twice_is_claimed_and_released_once() {
     }
 }
 
+fn unpublished(machine: &Machine) -> i64 {
+    let info = machine.bead(["info"]).expect("bead info prints a record");
+    info.get("unpublished")
+        .map_or(0, |count| count.as_i64().expect("an unpublished count"))
+}
+
 #[test]
 fn a_refused_claim_counts_nothing_it_fetched_as_unpublished() {
     let sandbox = crate::sandbox();
     let TwoMachines { a, b, x, .. } = two_machines(&sandbox);
-    let unpublished = |machine: &Machine| {
-        let info = machine.bead(["info"]).expect("bead info prints a record");
-        info.get("unpublished").and_then(Json::as_i64).unwrap_or(0)
-    };
     a.bead(["claim", &x]);
     let refused = b.run(["claim", &x, "--json"]);
     assert_eq!(code(&refused), "ALREADY_CLAIMED", "{}", refused.stderr);
@@ -179,9 +184,7 @@ fn a_claim_already_held_counts_nothing_it_fetched_as_unpublished() {
     assert_eq!(again.returncode(), 0, "{}", again.stderr);
     assert_eq!(again.stdout.lines().count(), 1, "{}", again.stdout);
     assert!(again.stdout.starts_with("Claimed "), "{}", again.stdout);
-    let info = a.bead(["info"]).expect("bead info prints a record");
-    let unpublished = info.get("unpublished").and_then(Json::as_i64);
-    assert_eq!(unpublished.unwrap_or(0), 0, "what it fetched counts as a's");
+    assert_eq!(unpublished(&a), 0, "what it fetched counts as a's");
     assert!(a.show(&y).get("claim").is_some(), "the fetch brought b's");
 }
 
@@ -190,21 +193,16 @@ fn a_claim_through_another_remote_credits_nothing_it_fetched_to_the_usual_one() 
     let sandbox = crate::sandbox();
     let TwoMachines { a, b, x, y } = two_machines(&sandbox);
     a.bead(["claim", &x]);
-    let mirror = sandbox.root().join("mirror.git");
-    let bare = ["init", "-q", "--bare", "-b", "main", path_text(&mirror)];
-    git(bare, None);
+    let mirror = sandbox.bare("mirror.git");
     for machine in [&a, &b] {
-        let add = ["remote", "add", "mirror", path_text(&mirror)];
-        git(add, Some(machine.checkout()));
+        machine.git(&["remote", "add", "mirror", path_text(&mirror)]);
     }
     b.bead(["comments", "add", &y, "only on the mirror", "--offline"]);
     b.bead(["sync", "--remote", "mirror"]);
     let again = a.run(["claim", &x, "--remote", "mirror"]);
     assert_eq!(again.returncode(), 0, "{}", again.stderr);
     assert!(a.show(&y).get("comments").is_some(), "no fetch");
-    let info = a.bead(["info"]).expect("bead info prints a record");
-    let unpublished = info.get("unpublished").and_then(Json::as_i64);
-    assert_eq!(unpublished, Some(1), "counted as on origin");
+    assert_eq!(unpublished(&a), 1, "counted as on origin");
 }
 
 #[test]
@@ -240,7 +238,7 @@ fn ending_a_claim_gives_back_the_assignee_from_before_it() {
     let TwoMachines { a, b, .. } = two_machines(&sandbox);
     let assignee = |machine: &Machine, key: &str| machine.show(key).get("assignee").cloned();
     for end in ["release", "reopen", "open", "takeover"] {
-        let key = json_id(&a.bead(["create", end, "--assignee", "bob"]).unwrap());
+        let key = a.create_with(end, &["--assignee", "bob"]);
         a.bead(["claim", &key]);
         match end {
             "release" => drop(a.bead(["release", &key])),
@@ -312,9 +310,7 @@ fn a_takeover_is_refused_offline() {
 #[test]
 fn takeover_fences_the_previous_owner() {
     let sandbox = crate::sandbox();
-    let TwoMachines { a, b, x, y } = two_machines(&sandbox);
-    a.bead(["claim", &x]);
-    a.bead(["claim", &y]);
+    let TwoMachines { a, b, x, y } = both_claimed(&sandbox);
     let unexplained = b.run(["takeover", &x, "--json"]);
     assert_eq!(code(&unexplained), "VALIDATION");
     a.bead(["close", &y, "--reason", "finished", "--offline"]);
