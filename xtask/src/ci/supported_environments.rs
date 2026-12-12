@@ -1,6 +1,6 @@
 use regex_lite::Regex;
 
-use super::{read, workflow};
+use super::{job, read, step_with, workflow};
 
 #[test]
 fn the_suite_runs_on_linux_macos_and_the_oldest_supported_git() {
@@ -56,17 +56,34 @@ fn every_workflow_installs_the_nextest_the_settings_require() {
         .captures(&settings)
         .map(|found| found[1].to_owned())
         .expect(".config/nextest.toml sets nextest-version");
-    for path in [
-        ".github/workflows/rust.yml",
-        ".github/workflows/rust-nightly.yml",
+    let setup = workflow(".github/actions/setup-tests/action.yml");
+    assert_eq!(nextest_installs(&setup), [required]);
+    assert!(setup.contains("components: ${{ inputs.components }}"));
+    for (path, jobs) in [
+        (".github/workflows/rust.yml", &["test"][..]),
+        (
+            ".github/workflows/rust-nightly.yml",
+            &["oldest-git", "coverage", "slow", "seeds"][..],
+        ),
     ] {
-        let installed = nextest_installs(&workflow(path));
+        let workflow = workflow(path);
         assert!(
-            !installed.is_empty(),
-            "{path} installs no cargo-nextest@VERSION"
+            nextest_installs(&workflow).is_empty(),
+            "{path} pins its own nextest"
         );
-        for version in installed {
-            assert_eq!(version, required, "{path} installs cargo-nextest@{version}");
+        for name in jobs {
+            let (_, steps) = job(&workflow, name);
+            let checkout = step_with(&steps, &["uses: actions/checkout@"]);
+            let setup = step_with(&steps, &["uses: ./.github/actions/setup-tests"]);
+            let run = steps
+                .iter()
+                .position(|step| {
+                    step.iter().any(|line| {
+                        line.contains("cargo nextest") || line.contains("xtask coverage")
+                    })
+                })
+                .expect("a test run");
+            assert!(checkout < setup && setup < run, "{path} job {name}");
         }
     }
 }

@@ -1,5 +1,5 @@
 # cargo-nextest settings. nextest-version is the minimum this repository
-# needs; CI installs exactly this version (.github/workflows/rust.yml).
+# needs; CI installs exactly this version (.github/actions/setup-tests/action.yml).
 nextest-version = "0.9.130"
 
 [profile.default]
