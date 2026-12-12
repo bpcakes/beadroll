@@ -1,16 +1,24 @@
 use std::os::unix::fs::PermissionsExt as _;
 
-use beadroll_core::json::{Fields, Format, Style, write};
-use beadroll_test_support::{Json, Machine, code, parse_json};
+use beadroll_core::json::write;
+use beadroll_test_support::events::Event;
+use beadroll_test_support::{Json, Machine, code, json, parse_json};
 
-use super::super::fixtures::{create, machine, rust_machine};
-use super::forge_foreign_issue_key;
+use super::super::fixtures::{create, first_segment, machine, rust_machine};
+use super::{forge_foreign_issue_key, prime_cursor, published_pair};
+use crate::fixtures::COMPACT_ASCII;
 
-const COMPACT: Format = Format {
-    style: Style::Compact,
-    ascii: true,
-    sorted: false,
-};
+fn append_after_last(path: &std::path::Path, event: Event) {
+    let raw = std::fs::read_to_string(path).unwrap();
+    let last: Json = parse_json(raw.lines().last().unwrap()).unwrap();
+    let next = event
+        .replica(last["replica"].as_str().unwrap())
+        .deps(&[last["id"].as_str().unwrap()])
+        .issue(last["issue"].as_str().unwrap())
+        .json();
+    let line = write(&next, COMPACT_ASCII).unwrap();
+    std::fs::write(path, format!("{raw}{line}\n")).unwrap();
+}
 
 #[test]
 fn diff_sync_surfaces_transport_error_for_missing_epic_and_uninitialized_clone() {
@@ -56,54 +64,25 @@ fn diff_sync_surfaces_transport_error_for_missing_epic_and_uninitialized_clone()
 #[test]
 fn diff_sync_since_fork_invalidated_cursor_reports_replaced_journal_and_rename() {
     let sandbox = crate::sandbox();
-    let a = rust_machine(&sandbox, "a");
-    let key = create(&a, &["Published issue"]);
-    a.bead(["sync"]);
-    let b = crate::rust_only(&sandbox, "b");
-    b.bead(["sync"]);
+    let (a, b, key) = published_pair(&sandbox);
 
-    let (rel, forged) = forge_foreign_issue_key(&a, &b, &key);
-    let foreign = b.store().join(&rel);
-    let raw = std::fs::read_to_string(&foreign).unwrap();
-    let last: Json = parse_json(raw.lines().last().unwrap()).unwrap();
+    let replacement = forge_foreign_issue_key(&a, &b, &key);
     let extra_id = "01999999-0000-7000-8000-000000000099";
-    let extra = Fields::new()
-        .with("v", 1)
-        .with("id", extra_id)
-        .with("replica", last["replica"].as_str().unwrap())
-        .with("deps", vec![Json::from(last["id"].as_str().unwrap())])
-        .with("actor", Fields::new().with("agent", "test"))
-        .with("op", "comment")
-        .with("issue", last["issue"].as_str().unwrap())
-        .with("data", Fields::new().with("text", "divergent foreign note"))
-        .into_value();
-    let extra_line = write(&extra, COMPACT).unwrap() + "\n";
-    std::fs::write(&foreign, format!("{raw}{extra_line}")).unwrap();
+    append_after_last(
+        &b.store().join(&replacement.path),
+        Event::new(extra_id, "comment")
+            .actor(json!({"agent": "test"}))
+            .data(json!({"text": "divergent foreign note"})),
+    );
 
-    let cursor = b.bead(["prime"]).unwrap()["cursor"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let cursor = prime_cursor(&b);
     assert!(cursor.contains(extra_id), "{cursor}");
 
     let out = b.run(["diff", "--sync", "--since", &cursor, "--json"]);
     assert_eq!(out.returncode(), 1, "{}", out.stdout);
     assert_eq!(code(&out), "VALIDATION", "{}", out.stderr);
     let err = parse_json(&out.stderr).unwrap();
-    assert_eq!(
-        err["error"]["details"]["forked_journals"],
-        Json::Array(vec![Json::from(rel)])
-    );
-    assert!(
-        err["error"]["details"]["renamed"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|r| {
-                r["from"] == Json::from(forged.as_str()) && r["to"] == Json::from(key.as_str())
-            }),
-        "{err:?}"
-    );
+    replacement.check(&err["error"]["details"]);
     assert!(
         err["error"]["hint"]
             .as_str()
@@ -115,38 +94,20 @@ fn diff_sync_since_fork_invalidated_cursor_reports_replaced_journal_and_rename()
 #[test]
 fn prime_sync_and_diff_sync_report_applied_side_effects_on_remote_refused() {
     let sandbox = crate::sandbox();
-    let a = rust_machine(&sandbox, "a");
-    let key = create(&a, &["Published issue"]);
-    a.bead(["sync"]);
-    let b = crate::rust_only(&sandbox, "b");
-    b.bead(["sync"]);
+    let (a, b, key) = published_pair(&sandbox);
 
     let hook = sandbox.origin().join("hooks").join("pre-receive");
     std::fs::write(&hook, "#!/bin/sh\necho 'refused by policy' >&2\nexit 1\n").unwrap();
     std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     for cmd in [["prime", "--sync", "--json"], ["diff", "--sync", "--json"]] {
-        let (rel, forged) = forge_foreign_issue_key(&a, &b, &key);
+        let replacement = forge_foreign_issue_key(&a, &b, &key);
         create(&b, &["Offline edit blocked by hook", "--offline"]);
         let out = b.run(cmd);
         assert_eq!(out.returncode(), 1, "{cmd:?}: {}", out.stdout);
         assert_eq!(code(&out), "REMOTE_REFUSED", "{cmd:?}: {}", out.stderr);
         let err = parse_json(&out.stderr).unwrap();
-        assert_eq!(
-            err["error"]["details"]["forked_journals"],
-            Json::Array(vec![Json::from(rel)]),
-            "{cmd:?}: {err:?}"
-        );
-        assert!(
-            err["error"]["details"]["renamed"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|r| {
-                    r["from"] == Json::from(forged.as_str()) && r["to"] == Json::from(key.as_str())
-                }),
-            "{cmd:?}: {err:?}"
-        );
+        replacement.check(&err["error"]["details"]);
     }
 }
 
@@ -155,44 +116,14 @@ fn diff_and_verbose_log_flag_ignored_additive_format1_updates() {
     let sandbox = crate::sandbox();
     let a = rust_machine(&sandbox, "a");
     let key = create(&a, &["Original title"]);
-    let cursor = a.bead(["prime"]).unwrap()["cursor"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let cursor = prime_cursor(&a);
 
-    let events_dir = a.store().join("events");
-    let machine_dir = std::fs::read_dir(&events_dir)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .find(|path| path.is_dir())
-        .unwrap();
-    let segment = std::fs::read_dir(&machine_dir)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .find(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
-        .unwrap();
-    let raw = std::fs::read_to_string(&segment).unwrap();
-    let last: Json = parse_json(raw.lines().last().unwrap()).unwrap();
-    let future_set = Fields::new()
-        .with("v", 1)
-        .with("id", "01999999-0000-7000-8000-000000000123")
-        .with("replica", last["replica"].as_str().unwrap())
-        .with("deps", vec![Json::from(last["id"].as_str().unwrap())])
-        .with("actor", Fields::new().with("agent", "future"))
-        .with("op", "set")
-        .with("issue", last["issue"].as_str().unwrap())
-        .with(
-            "data",
-            Fields::new().with(
-                "fields",
-                Fields::new()
-                    .with("title", "Unapplied title")
-                    .with("future_field", 1),
-            ),
-        )
-        .into_value();
-    let line = write(&future_set, COMPACT).unwrap() + "\n";
-    std::fs::write(&segment, format!("{raw}{line}")).unwrap();
+    append_after_last(
+        &first_segment(&a),
+        Event::new("01999999-0000-7000-8000-000000000123", "set")
+            .actor(json!({"agent": "future"}))
+            .data(json!({"fields": {"title": "Unapplied title", "future_field": 1}})),
+    );
 
     assert_eq!(a.show(&key)["title"].as_str(), Some("Original title"));
 
@@ -244,10 +175,7 @@ fn diff_and_verbose_log_mark_superseded_close_as_ignored() {
     b.bead(["sync"]);
 
     b.bead(["takeover", &key, "-r", "taking over"]);
-    let cursor = b.bead(["prime"]).unwrap()["cursor"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let cursor = prime_cursor(&b);
 
     a.bead(["close", &key, "-r", "late close"]);
     b.bead(["sync"]);

@@ -34,6 +34,13 @@ pub(crate) fn workspace_dir(machine: &Machine) -> PathBuf {
     PathBuf::from(info["path"].as_str().expect("workspace path"))
 }
 
+pub(crate) fn first_segment(machine: &Machine) -> PathBuf {
+    beadroll_test_support::segments(&machine.store())
+        .into_iter()
+        .next()
+        .expect("a segment in the store")
+}
+
 pub(crate) fn first_event_id(machine: &Machine, replica: &str) -> String {
     let path = workspace_dir(machine)
         .join("events")

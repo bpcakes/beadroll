@@ -1,8 +1,14 @@
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use beadroll_core::json::Format;
 pub(crate) use beadroll_test_support::published_issue;
 use beadroll_test_support::{Invocation, Json, Machine, PublishedPair, json, parse_json};
+
+pub(crate) const COMPACT_ASCII: Format = Format {
+    ascii: true,
+    ..Format::COMPACT
+};
 
 pub(crate) fn synced_pair() -> PublishedPair {
     PublishedPair::new(crate::sandbox(), ["a", "b"], "x")
